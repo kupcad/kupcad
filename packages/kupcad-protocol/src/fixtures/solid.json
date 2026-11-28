@@ -24,8 +24,8 @@
       "nodes": ["bolt", "bolt_2"],
       "color": "#cc3333",
       "opacity": 1,
-      "volume": 62.05325736611558,
-      "size": [3.9813718920726613, 3.9906750767621566, 5],
+      "volume": 62.116570824604985,
+      "size": [4, 4, 5],
       "provisional": false,
       "source": {
         "line": 3,
