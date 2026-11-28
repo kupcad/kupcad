@@ -4415,6 +4415,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // the turn, the rest inside, unclassified (classify.departure: the point in the
         // fragment)
         "solids 1 8 0 0 2 1 0 0 3 4 1 1 4 3 0 0 1 1 1 3 3 2 3 4 1 2 0 3 4 3 2 10 11 1 1 7 3 2 0 2 4 0 2 2 4 0 0 2 2 11 2 9 12 1 2 2 2 4 1 2 0 4 1 2 7 -2 -2 7 0 1 3 1 4 2 3 4 4 0 3 4 2 3 0 1 2 5 6 5 6 0",
+        // The locus session on 3b5e72da (ff, run 3075): (plate ∩ plate) - hull, the hull's
+        // corner put on the plate's bottom edge 7.4e-5 off the plane of its face sloping
+        // beside it; sliced where that face is 1.6e-4 across, the trace's middle fell outside
+        // it, the piece between its edges' crossings was dropped and the section was empty
+        // (section.middle: a piece's middle from mark to mark)
+        "solids 2 0 4 1 4 0 4 0 0 6 3 0 13 9 3 2 3 3 0 4 4 0 4 0 2 3 1 1 4 1 3 3 0 16 2 2 1 5 1 1 0 4 0 1 3 3 1 4 2 1 2 2 1 1 3 12 9 1 5 1",
         // The locus_solids session on 3b5e72da (fg, run 118563): (hull ∪ wall) ∪ box ∪
         // tetrahedron, the box's bottom along the wall's side's boundary, the wall's corner
         // past the front the tolerance to rounding: the walk round the side's loop that met

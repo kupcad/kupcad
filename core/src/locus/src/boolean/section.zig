@@ -4,8 +4,9 @@
 //! on the face: the trace is split where the face's edges cross the plane
 //! (`intersect/curve_surface.zig`, each edge's crossings computed once, so the faces on
 //! either side of an edge split at the same points), and each piece is kept when its middle
-//! lies inside the face by its loops (`query/in_face.zig`'s `byLoops`), however near the
-//! boundary: a piece between two boundary points is in the face or out of it whole. Each
+//! (the middle of the piece the section gives, between its two boundary points) lies inside
+//! the face by its loops (`query/in_face.zig`'s `byLoops`), however near the boundary: a
+//! piece between two boundary points is in the face or out of it whole. Each
 //! kept piece bounds the section with the material on its left, running along `n_plane ×
 //! n_face`. The pieces are one input of the overlay (§7.3), and the faces it winds about
 //! once are the section's faces.
@@ -387,7 +388,17 @@ const Section = struct {
     /// The piece of `curve` from `a` to `b`, kept when its middle is inside face `f` by the
     /// face's loops (`in_face.byLoops`): the piece runs between two of the points where
     /// the face's boundary meets the plane, so it lies in the face or out of it whole, however
-    /// near the boundary its middle is. A piece between the two ends of an edge of the face
+    /// near the boundary its middle is. The middle of the piece as the section gives it,
+    /// between the two marks (`middle`), not of the trace: the marks are where the face's
+    /// edges cross the plane, by their vertices (D28), which a boolean leaves off the face's
+    /// surface by up to their gaps, so they lie off the trace by that height over the sine
+    /// of the face's slope, while the loops the middle is tested against run through the
+    /// same vertices. A plate less a hull whose corner the paves put on the plate's bottom
+    /// edge 7.4e-5 off the plane of the hull's face sloping 19.5° beside it: sliced where
+    /// the face is 1.6e-4 across, its edges' crossings lay 1.6e-4 from its trace, the
+    /// trace's middle outside the face by its loops, and the piece between the crossings
+    /// was dropped, the outline left open and the section empty (the solids oracle's slice
+    /// on 3b5e72da, ff). A piece between the two ends of an edge of the face
     /// lying in the plane is that edge, which `edgeInPlane` gives (`ownEdgeInPlane`). Not by
     /// the zone about the boundary:
     /// a face narrower than two zones has no point beyond it, and the piece across it was
@@ -397,11 +408,21 @@ const Section = struct {
     fn piece(self: *Section, f: types.FaceIndex, curve: Curve, a: Mark, b: Mark) Error!void {
         if (self.tol.samePoint(a.p, b.p) and b.t - a.t < std.math.pi) return;
         if (try self.ownEdgeInPlane(f, a.p, b.p)) return;
-        const mid = curve.eval((a.t + b.t) / 2);
+        const mid = middle(curve, a, b);
         if (try in_face.byLoops(self.body, f, mid, null, self.diag) != .inside) return;
         const uv = in_face.uvOf(self.body, f, mid);
         const dir = vec.cross(self.plane.n, in_face.outwardNormal(self.body, f, uv));
         try self.add(curve, a, b, dir);
+    }
+
+    /// The middle of the piece of `curve` from `a` to `b` as `add` gives it: a line's
+    /// halfway between the two marks themselves (the piece runs from mark to mark), an
+    /// arc's at the middle parameter on its circle.
+    fn middle(curve: Curve, a: Mark, b: Mark) Vec3 {
+        return switch (curve) {
+            .line => vec.lerp(a.p, b.p, 0.5),
+            else => curve.eval((a.t + b.t) / 2),
+        };
     }
 
     /// Whether `p` and `q`, two of the points where face `f`'s boundary meets the plane,

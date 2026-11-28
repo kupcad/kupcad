@@ -881,7 +881,7 @@ traces at the same points. The imprint on a face is the trace split at the face'
 points, every point the cuts put on the plane a mark of the trace nearest it, not measured
 again (a vertex on the plane within the zone lies its height over the sine of the face's
 slope from the trace, past the intersection tolerance under 30°, and was dropped, the
-outline left open at it; the audit of decisions made twice, 2026-11-22), and each piece kept when its middle is inside the face by the face's loops, not by the
+outline left open at it; the audit of decisions made twice, 2026-11-22), and each piece kept when its middle is inside the face by the face's loops (the middle of the piece as the section gives it, from mark to mark, not of the trace: the marks are the face's edges' crossings, by vertices a boolean leaves off the face's surface within their gaps, D28, so they lie off the trace by that height over the sine of the face's slope, while the loops run through the same vertices; a hull's face sloping 19.5°, a corner of it put on a plate's bottom edge 7.4e-5 off its plane, sliced where the face was 1.6e-4 across: its crossings lay 1.6e-4 from its trace, the trace's middle fell outside the face and the section was left empty, find ff, 2026-11-28), not by the
 zone about its boundary (a piece between two boundary points is in the face or out of it
 whole, and a face narrower than two zones has no point past the zone: a strip 2e-5 wide
 extruded, the trace across its end face was dropped and the section left open, find cc,

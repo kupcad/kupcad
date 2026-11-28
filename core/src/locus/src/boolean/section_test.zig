@@ -153,6 +153,35 @@ const NOTCH_NUDGES = [_]f64{ EZ_BOX_MOVES[1][1], 0, -2e-5, 0.5 };
 const NOTCH_EDGE_HEIGHT: f64 = 2;
 const NOTCH_PLATE_AREA: f64 = 6;
 const NOTCH_PROBE: Vec2 = .{ 2.5, 3.5 };
+/// Find ff (the solids oracle's slice on 3b5e72da, locus.2), as the fuzzer drew it: a plate
+/// 2.5 intersection tolerances thick about z = 1 at a zone of 1e-4, 4 by 1, less a hull at
+/// a zone of 1e-5 whose edge pierces the plate's side y = 2 1.75e-4 over its bottom, within
+/// the intersection tolerance: the paves put that corner on the bottom's edge, its gap
+/// 7.8e-5, 7.4e-5 off the plane of the hull's face sloping 19.5° beside it. Sliced at
+/// 0.999935, the plane crossing that face where it is 1.6e-4 across, and a point of the
+/// plate.
+const FF_PLATE = [2]Vec3{ .{ 0, 2, 1 - 2.5e-4 }, .{ 4, 3, 1 + 2.5e-4 } };
+const FF_PLATE_NUDGE: Vec3 = .{ 5e-5, 5e-5, 0 };
+const FF_ZONE: f64 = 1e-4;
+const FF_HULL = [_]Vec3{ .{ 1, 1, 0 }, .{ 4, 0, 1 }, .{ 3, 3, 1 }, .{ 4, 2, 1 }, .{ 2, 2, 1 } };
+const FF_HULL_MOVE: Vec3 = .{ 0, 0, 0.5 };
+const FF_HULL_NUDGE: Vec3 = .{ -2.0000000005684343e-4, 1.999999999431566e-4, 0 };
+const FF_HEIGHT: f64 = 0.999935;
+const FF_POINT: Vec2 = .{ 0.8400499999999999, 2.12998909999999 };
+/// The plate's section, 4 by 1, and how near a section's area is held to it: the zone
+/// along the plate's side, 4 long (the plane crosses the edges from the corner on the
+/// bottom's edge, 3.5e-5 off the side's plane by its gap, within the zone of the side, and
+/// the outline runs through those crossings, D28; the notch's own share is 3e-8).
+const FF_PLATE_AREA: f64 = 4;
+const FF_AREA_SLACK: f64 = FF_ZONE * 4;
+/// The family about ff: the hull nudged along y by `FF_NUDGES` (the find's among them),
+/// moving where its edge pierces the plate's side from 1.25e-4 to 1.95e-4 over the bottom,
+/// within the intersection tolerance, and sliced at `FF_HEIGHTS`, each past the zone from
+/// the corner on the bottom's edge, moved as the ridge family is; a point of the hull's
+/// section off the plate.
+const FF_NUDGES = [_]f64{ FF_HULL_NUDGE[1], 2.6e-4, 3e-4, 1.6e-4 };
+const FF_HEIGHTS = [_]f64{ FF_HEIGHT, 0.99994, 0.99996, 0.99999, 1.00005 };
+const FF_HULL_POINT: Vec2 = .{ 2.1, 1.2 };
 
 /// The section of `body` at `height`, checked as a sheet: valid, on `z = 0`.
 fn sliced(body: *const Body, height: f64) !Body {
@@ -857,4 +886,72 @@ fn expectProbe(solid: *const Body, place: Affine, probe: Vec2, height: f64, want
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     try testing.expectEqual(want, try sketch_query.contains(&sheet, .{ p[0], p[1] }, 0, &diag));
+}
+
+/// Find ff's plate, as the fuzzer placed it.
+fn ffPlate() !Body {
+    var drawn = try helpers.boxAt(tolerance.Tolerance.fromZone(FF_ZONE), FF_PLATE[0], FF_PLATE[1]);
+    defer drawn.deinit();
+    return helpers.moved(&drawn, FF_PLATE_NUDGE);
+}
+
+test "slice: a plate less a hull whose corner the paves put on the plate's bottom edge, off the hull's face, keeps the plate (find ff)" {
+    // Find ff: the hull's edge pierces the plate's side within the intersection tolerance
+    // over its bottom, and the paves merge that corner onto the bottom's edge, 7.4e-5 off
+    // the plane of the hull's sloping face (D28, within its gap). The plane crosses that
+    // face's edges at points 5.4e-5 off its plane, and its trace on the face's plane runs
+    // 1.6e-4 from them across a face 1.6e-4 wide there: the trace's middle lay outside the
+    // face by its loops, the piece between the two crossings was dropped and the outline
+    // left open, an empty section. A piece is kept by the middle of the piece the section
+    // gives, between its two marks (`Section.middle`)
+    var plate = try ffPlate();
+    defer plate.deinit();
+    var hull_body = try degeneracy.fuzzHullPlaced(&FF_HULL, vec.Z3, 0, null, FF_HULL_MOVE, FF_HULL_NUDGE);
+    defer hull_body.deinit();
+    var notched = try helpers.sound(&plate, &hull_body, .difference);
+    defer notched.deinit();
+    var sheet = try sliced(&notched, FF_HEIGHT);
+    defer sheet.deinit();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    try testing.expect(try sketch_query.contains(&sheet, FF_POINT, 0, &diag));
+    try testing.expectEqual(@as(usize, 1), sheet.counts().faces);
+    try testing.expectApproxEqAbs(FF_PLATE_AREA, try areaOf(&sheet), FF_AREA_SLACK);
+}
+
+test "slice: the family about ff, a plate less a hull whose corner the paves put on the plate's bottom edge, and the hull less the plate, turned, mirrored and moved far" {
+    talloc.begin();
+    defer talloc.end();
+    // The plate less the hull's section is the plate's less the notch, the hull less the
+    // plate's the hull's less the plate's footprint, the find's point in the first only and
+    // the hull's point in the second only, and each section holds what its solid holds.
+    // Before, the sloping face's piece was kept by its trace's middle, outside the face
+    // where the face is narrower than its edges' crossings lie off the trace: the outline
+    // open, the section empty. (The two operands' intersection, the notch, is a sliver whose
+    // section the sketch refuses below the minimum feature size)
+    var plate = try ffPlate();
+    defer plate.deinit();
+    for (FF_NUDGES) |nudge| {
+        var hull_body = try degeneracy.fuzzHullPlaced(&FF_HULL, vec.Z3, 0, null, FF_HULL_MOVE, .{ FF_HULL_NUDGE[0], nudge, 0 });
+        defer hull_body.deinit();
+        var notched = try helpers.sound(&plate, &hull_body, .difference);
+        defer notched.deinit();
+        var bitten = try helpers.sound(&hull_body, &plate, .difference);
+        defer bitten.deinit();
+        for (FF_HEIGHTS) |height| {
+            var whole = try sliced(&hull_body, height);
+            defer whole.deinit();
+            const hull_area = try areaOf(&whole);
+            for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| for (RIDGE_SHIFTS) |shift| {
+                errdefer std.debug.print("nudged {e}, sliced at {d}, quarter turns {d}, mirrored {}, shifted {any}\n", .{ nudge, height, quarter, mirrored, shift });
+                const place = placement(quarter, mirrored, shift);
+                try testing.expectApproxEqAbs(FF_PLATE_AREA, try placedArea(&notched, place, height), FF_AREA_SLACK);
+                try testing.expectApproxEqAbs(hull_area, try placedArea(&bitten, place, height), FF_AREA_SLACK);
+                try expectProbe(&notched, place, FF_POINT, height, true);
+                try expectProbe(&bitten, place, FF_POINT, height, false);
+                try expectProbe(&notched, place, FF_HULL_POINT, height, false);
+                try expectProbe(&bitten, place, FF_HULL_POINT, height, true);
+            };
+        }
+    }
 }
