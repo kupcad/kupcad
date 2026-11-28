@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const talloc = @import("../test_alloc.zig");
 const vec = @import("../math/vec.zig");
 const mat = @import("../math/mat.zig");
 const tolerance = @import("../tolerance.zig");
@@ -101,9 +102,9 @@ const ELLIPSE_INSETS = [_]f64{ 0.001, 0.003, 0.005, 0.01 };
 const ELLIPSE_HOLE_SIDES = [_]f64{ 0.05, 0.1 };
 
 fn meshOf(body: *const Body, resolution: tolerance.Resolution) !Mesh {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    return tessellate.tessellate(testing.allocator, body, resolution, .{}, &diag);
+    return tessellate.tessellate(talloc.allocator(), body, resolution, .{}, &diag);
 }
 
 fn area(mesh: Mesh) f64 {
@@ -129,7 +130,7 @@ fn signedVolume(mesh: Mesh) f64 {
 fn expectEdgePairs(mesh: Mesh) !void {
     // `CHECK_EDGE_PAIRS` in the checker's words: closed, no singular vertex, nothing
     // degenerate (mesh/validate.zig)
-    const verdict = try validate.grade(testing.allocator, mesh.triangles, mesh.positions.len);
+    const verdict = try validate.grade(talloc.allocator(), mesh.triangles, mesh.positions.len);
     errdefer std.debug.print("mesh: {s}, {d} singular vertices, {d} degenerate triangles\n", .{ verdict.grade.condition.word(), verdict.grade.singular_vertices, verdict.degenerate_triangles });
     try testing.expect(verdict.isManifoldClosed());
 }
@@ -151,12 +152,12 @@ fn countStatus(mesh: Mesh, status: tessellate.Status) usize {
 }
 
 test "tessellate: a box is eight vertices and twelve triangles, two per face, closed and outward" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var box = try primitives.box(testing.allocator, tol, 2, 3, 4, false, &diag);
+    var box = try primitives.box(talloc.allocator(), tol, 2, 3, 4, false, &diag);
     defer box.deinit();
     var mesh = try meshOf(&box, .{});
-    defer mesh.deinit(testing.allocator);
+    defer mesh.deinit(talloc.allocator());
     try testing.expectEqual(@as(usize, 8), mesh.positions.len);
     try testing.expectEqual(@as(usize, 12), mesh.triangles.len);
     try testing.expectEqual(@as(usize, 6), mesh.faces.len);
@@ -171,16 +172,16 @@ test "tessellate: a box is eight vertices and twelve triangles, two per face, cl
 }
 
 test "tessellate: a slab with a hole, every face planar with a hole or a notch, closed and exact" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const outer = [_]Vec2{ .{ 0, 0 }, .{ 10, 0 }, .{ 10, 10 }, .{ 0, 10 } };
     const inner = [_]Vec2{ .{ 2, 2 }, .{ 2, 4 }, .{ 4, 4 }, .{ 4, 2 } };
-    var sheet = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &outer, &inner }, &diag);
+    var sheet = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &outer, &inner }, &diag);
     defer sheet.deinit();
-    var slab = try sweep.extrude(testing.allocator, &sheet, .{ 0, 0, 3 }, .{}, &diag);
+    var slab = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, 3 }, .{}, &diag);
     defer slab.deinit();
     var mesh = try meshOf(&slab, .{});
-    defer mesh.deinit(testing.allocator);
+    defer mesh.deinit(talloc.allocator());
     try testing.expectEqual(@as(usize, 16), mesh.positions.len);
     try testing.expectEqual(@as(usize, 10), mesh.faces.len);
     try testing.expectEqual(@as(usize, 10), countStatus(mesh, .ok));
@@ -193,14 +194,14 @@ test "tessellate: a slab with a hole, every face planar with a hole or a notch, 
 }
 
 test "tessellate: a sketch with a hole is a sheet of n + 2h − 2 triangles facing up" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const outer = [_]Vec2{ .{ 0, 0 }, .{ 10, 0 }, .{ 10, 10 }, .{ 0, 10 } };
     const inner = [_]Vec2{ .{ 2, 2 }, .{ 2, 4 }, .{ 4, 4 }, .{ 4, 2 } };
-    var sheet = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &outer, &inner }, &diag);
+    var sheet = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &outer, &inner }, &diag);
     defer sheet.deinit();
     var mesh = try meshOf(&sheet, .{});
-    defer mesh.deinit(testing.allocator);
+    defer mesh.deinit(talloc.allocator());
     try testing.expectEqual(@as(usize, 8), mesh.triangles.len);
     try testing.expectApproxEqRel(@as(f64, 96), area(mesh), CLOSE);
     for (mesh.triangles) |t| {
@@ -210,13 +211,13 @@ test "tessellate: a sketch with a hole is a sheet of n + 2h − 2 triangles faci
 }
 
 test "tessellate: a cylinder's caps are polygons on the circle's grid and its sides the quads between, closed, the mesh engine's vertices" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var cyl = try primitives.cylinder(testing.allocator, tol, 2, 5, false, &diag);
+    var cyl = try primitives.cylinder(talloc.allocator(), tol, 2, 5, false, &diag);
     defer cyl.deinit();
     const n: u32 = 16;
     var mesh = try meshOf(&cyl, .{ .segments = n });
-    defer mesh.deinit(testing.allocator);
+    defer mesh.deinit(talloc.allocator());
     try testing.expectEqual(mesh.faces.len, countStatus(mesh, .ok));
     // The grid's 16 points on each circle and no other: what Manifold's cylinder has
     try testing.expectEqual(@as(usize, 2 * n), mesh.positions.len);
@@ -244,12 +245,12 @@ test "tessellate: a cylinder's caps are polygons on the circle's grid and its si
 }
 
 test "tessellate: an odd segment count gives the circle's grid plus the half-circles' meeting point" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var disc = try primitives.circle(testing.allocator, tol, 2, &diag);
+    var disc = try primitives.circle(talloc.allocator(), tol, 2, &diag);
     defer disc.deinit();
-    var points = try edges.discretize(testing.allocator, &disc, .{ .segments = 7 }, &diag);
-    defer points.deinit(testing.allocator);
+    var points = try edges.discretize(talloc.allocator(), &disc, .{ .segments = 7 }, &diag);
+    defer points.deinit(talloc.allocator());
     // Two half-circle edges: angle 0 and π are the vertices; grid angles 1..3 and 4..6
     // of 2π/7 lie strictly inside them
     var total: usize = 0;
@@ -258,13 +259,13 @@ test "tessellate: an odd segment count gives the circle's grid plus the half-cir
 }
 
 test "tessellate: a sphere is a closed latitude-longitude mesh facing out, its poles fans, within the chords of the exact ball" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var ball = try primitives.sphere(testing.allocator, tol, 3, &diag);
+    var ball = try primitives.sphere(talloc.allocator(), tol, 3, &diag);
     defer ball.deinit();
     for ([_]tolerance.Resolution{ .{ .segments = 8 }, .{}, .{ .segments = 64 } }) |resolution| {
         var mesh = try meshOf(&ball, resolution);
-        defer mesh.deinit(testing.allocator);
+        defer mesh.deinit(talloc.allocator());
         try testing.expectEqual(mesh.faces.len, countStatus(mesh, .ok));
         try testing.expectEqual(@as(usize, 0), diag.warnings());
         try expectEdgePairs(mesh);
@@ -288,18 +289,18 @@ test "tessellate: a sphere is a closed latitude-longitude mesh facing out, its p
     }
     // At 16 a turn: two poles and 7 parallels of 16, the latitude-longitude grid
     var grid = try meshOf(&ball, .{ .segments = 16 });
-    defer grid.deinit(testing.allocator);
+    defer grid.deinit(talloc.allocator());
     try testing.expectEqual(@as(usize, 2 + 7 * 16), grid.positions.len);
     try testing.expectEqual(@as(usize, 2 * 16 + 6 * 16 * 2), grid.triangles.len);
 }
 
 test "tessellate: a cone's side fans to its apex, a frustum's joins two grids, closed and facing out" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var cone = try primitives.cone(testing.allocator, tol, 3, 0, 4, false, &diag);
+    var cone = try primitives.cone(talloc.allocator(), tol, 3, 0, 4, false, &diag);
     defer cone.deinit();
     var mesh = try meshOf(&cone, .{ .segments = 12 });
-    defer mesh.deinit(testing.allocator);
+    defer mesh.deinit(talloc.allocator());
     try testing.expectEqual(mesh.faces.len, countStatus(mesh, .ok));
     try expectEdgePairs(mesh);
     try expectNoDegenerate(mesh);
@@ -309,10 +310,10 @@ test "tessellate: a cone's side fans to its apex, a frustum's joins two grids, c
     try testing.expectApproxEqRel(base_area * 4 / 3, signedVolume(mesh), 1e-9);
     // A frustum of radii 3 and 1: the two circles have grids of their own (3 by angle,
     // 1 by length at the default resolution), joined across the side
-    var frustum = try primitives.cone(testing.allocator, tol, 3, 1, 4, false, &diag);
+    var frustum = try primitives.cone(talloc.allocator(), tol, 3, 1, 4, false, &diag);
     defer frustum.deinit();
     var side = try meshOf(&frustum, .{});
-    defer side.deinit(testing.allocator);
+    defer side.deinit(talloc.allocator());
     try testing.expectEqual(side.faces.len, countStatus(side, .ok));
     try expectEdgePairs(side);
     try expectNoDegenerate(side);
@@ -322,12 +323,12 @@ test "tessellate: a cone's side fans to its apex, a frustum's joins two grids, c
 }
 
 test "tessellate: a torus is a closed grid of its ring and tube circles, facing out, within the chords of the exact one" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var ring = try primitives.torus(testing.allocator, tol, 5, 1, &diag);
+    var ring = try primitives.torus(talloc.allocator(), tol, 5, 1, &diag);
     defer ring.deinit();
     var mesh = try meshOf(&ring, .{ .segments = 16 });
-    defer mesh.deinit(testing.allocator);
+    defer mesh.deinit(talloc.allocator());
     try testing.expectEqual(mesh.faces.len, countStatus(mesh, .ok));
     try testing.expectEqual(@as(usize, 0), diag.warnings());
     try expectEdgePairs(mesh);
@@ -346,12 +347,12 @@ test "tessellate: a torus is a closed grid of its ring and tube circles, facing 
 }
 
 test "tessellate: the edges' polylines of a box are its twelve edges, two vertices each, creases" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var box = try primitives.box(testing.allocator, tol, 2, 3, 4, false, &diag);
+    var box = try primitives.box(talloc.allocator(), tol, 2, 3, 4, false, &diag);
     defer box.deinit();
     var mesh = try meshOf(&box, .{});
-    defer mesh.deinit(testing.allocator);
+    defer mesh.deinit(talloc.allocator());
     try testing.expectEqual(@as(usize, 12), mesh.edges.len);
     try testing.expectEqual(@as(usize, 24), mesh.edge_vertices.len);
     for (mesh.edges, 0..) |e, i| {
@@ -365,15 +366,15 @@ test "tessellate: the edges' polylines of a box are its twelve edges, two vertic
 }
 
 test "tessellate: a mirrored box keeps its triangles facing out" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var box = try primitives.box(testing.allocator, tol, 2, 3, 4, false, &diag);
+    var box = try primitives.box(talloc.allocator(), tol, 2, 3, 4, false, &diag);
     defer box.deinit();
     const affine = mat.Affine.mirror(vec.X3);
-    var mirrored = try transform.transform(testing.allocator, &box, &affine, .{}, &diag);
+    var mirrored = try transform.transform(talloc.allocator(), &box, &affine, .{}, &diag);
     defer mirrored.deinit();
     var mesh = try meshOf(&mirrored, .{});
-    defer mesh.deinit(testing.allocator);
+    defer mesh.deinit(talloc.allocator());
     try expectEdgePairs(mesh);
     try testing.expectApproxEqRel(@as(f64, 24), signedVolume(mesh), CLOSE);
 }
@@ -383,49 +384,49 @@ test "tessellate: a union whose boundary passes a vertex twice, once along a str
     // line y = 0.8x through (3, 2.4), a vertex its other passage turns at; the straight
     // run's pieces were once merged into one edge through that vertex, which no
     // triangulation could take. All faces are triangulated and cover the exact area.
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const a0 = [_]Vec2{ .{ 6, 4 }, .{ 2, 0 }, .{ 6, 5 } };
     const a1 = [_]Vec2{ .{ 3, 1 }, .{ 3, 6 }, .{ 6, 2 }, .{ 1, 2 }, .{ 6, 3 }, .{ 3, 5 }, .{ 0, 2 } };
-    var first = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &a0, &a1 }, &diag);
+    var first = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &a0, &a1 }, &diag);
     defer first.deinit();
     const b0 = [_]Vec2{ .{ 2, 6 }, .{ 5, 4 }, .{ 1, 0 }, .{ 4, 0 }, .{ 0, 6 }, .{ 1, 4 }, .{ 0, 4 } };
     const b1 = [_]Vec2{ .{ 2, 5 }, .{ 0, 1 }, .{ 5, 4 }, .{ 0, 0 }, .{ 3, 2 }, .{ 5, 6 }, .{ 5, 2 }, .{ 0, 1 } };
-    var second = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &b0, &b1 }, &diag);
+    var second = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &b0, &b1 }, &diag);
     defer second.deinit();
-    var joined = try boolean.boolean(testing.allocator, &.{ &first, &second }, .@"union", .{}, &diag);
+    var joined = try boolean.boolean(talloc.allocator(), &.{ &first, &second }, .@"union", .{}, &diag);
     defer joined.deinit();
     var mesh = try meshOf(&joined, .{});
-    defer mesh.deinit(testing.allocator);
+    defer mesh.deinit(talloc.allocator());
     try testing.expectEqual(mesh.faces.len, countStatus(mesh, .ok));
     try testing.expectApproxEqRel((try mass.mass(&joined, .{}, &diag)).area, area(mesh), 1e-9);
     try testing.expectEqual(@as(usize, 0), diag.warnings());
 }
 
 test "tessellate: the same body twice gives the same mesh" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const outer = [_]Vec2{ .{ 0, 0 }, .{ 10, 0 }, .{ 10, 10 }, .{ 0, 10 } };
     const inner = [_]Vec2{ .{ 2, 2 }, .{ 2, 4 }, .{ 4, 4 }, .{ 4, 2 } };
-    var sheet = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &outer, &inner }, &diag);
+    var sheet = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &outer, &inner }, &diag);
     defer sheet.deinit();
-    var slab = try sweep.extrude(testing.allocator, &sheet, .{ 0, 0, 3 }, .{}, &diag);
+    var slab = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, 3 }, .{}, &diag);
     defer slab.deinit();
     var first = try meshOf(&slab, .{});
-    defer first.deinit(testing.allocator);
+    defer first.deinit(talloc.allocator());
     var second = try meshOf(&slab, .{});
-    defer second.deinit(testing.allocator);
+    defer second.deinit(talloc.allocator());
     try testing.expectEqualSlices([3]u32, first.triangles, second.triangles);
     try testing.expectEqualSlices(Vec3, first.positions, second.positions);
 }
 
 test "tessellate: a cancel flag set before the call is error.Canceled" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var box = try primitives.box(testing.allocator, tol, 2, 3, 4, false, &diag);
+    var box = try primitives.box(talloc.allocator(), tol, 2, 3, 4, false, &diag);
     defer box.deinit();
     var flag = std.atomic.Value(bool).init(true);
-    try testing.expectError(error.Canceled, tessellate.tessellate(testing.allocator, &box, .{}, .{ .cancel = &flag }, &diag));
+    try testing.expectError(error.Canceled, tessellate.tessellate(talloc.allocator(), &box, .{}, .{ .cancel = &flag }, &diag));
 }
 
 test "tessellate: a crescent of two circles tangent at a point is simple at every resolution (a cusp)" {
@@ -433,7 +434,7 @@ test "tessellate: a crescent of two circles tangent at a point is simple at ever
     // (0, −1), tangent at (0, 1): a crescent whose two arcs meet at the cusp. Their
     // chords crossed near it however fine the grids; the flatter arc now takes points
     // at the tighter arc's tangent coordinates (edges.matchCusps). Area 2.25π
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const Arc = primitives.OutlineArc;
     const outer = [_]primitives.OutlineEdge{
@@ -444,11 +445,11 @@ test "tessellate: a crescent of two circles tangent at a point is simple at ever
         .{ .a = .{ 0, 1 }, .b = .{ 0, -3 }, .arc = Arc{ .c = .{ 0, -1 }, .r = 2, .ccw = true } },
         .{ .a = .{ 0, -3 }, .b = .{ 0, 1 }, .arc = Arc{ .c = .{ 0, -1 }, .r = 2, .ccw = true } },
     };
-    var crescent = try primitives.outlines(testing.allocator, tol, &.{ &outer, &inner }, &diag);
+    var crescent = try primitives.outlines(talloc.allocator(), tol, &.{ &outer, &inner }, &diag);
     defer crescent.deinit();
     for ([_]tolerance.Resolution{ .{}, .{ .segments = 8 }, .{ .segments = 64 } }) |resolution| {
         var mesh = try meshOf(&crescent, resolution);
-        defer mesh.deinit(testing.allocator);
+        defer mesh.deinit(talloc.allocator());
         for (mesh.faces) |range| try testing.expectEqual(tessellate.Status.ok, range.status);
         try testing.expect(mesh.triangles.len > 0);
         // Within the chords' share of the area: a few percent at the coarsest
@@ -457,15 +458,15 @@ test "tessellate: a crescent of two circles tangent at a point is simple at ever
 }
 
 test "tessellate: a sheet with an elliptic side extruded is closed, its side the ellipse's certified chords, within the chords of the exact volume" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var sheet = try test_bodies.ellipseSheet(testing.allocator, tol, &diag);
+    var sheet = try test_bodies.ellipseSheet(talloc.allocator(), tol, &diag);
     defer sheet.deinit();
-    var block = try sweep.extrude(testing.allocator, &sheet, .{ 0, 0, 4 }, .{}, &diag);
+    var block = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, 4 }, .{}, &diag);
     defer block.deinit();
     for ([_]tolerance.Resolution{ .{}, .{ .segments = 64 } }) |resolution| {
         var mesh = try meshOf(&block, resolution);
-        defer mesh.deinit(testing.allocator);
+        defer mesh.deinit(talloc.allocator());
         try testing.expectEqual(mesh.faces.len, countStatus(mesh, .ok));
         try testing.expectEqual(@as(usize, 0), diag.warnings());
         try expectEdgePairs(mesh);
@@ -490,14 +491,14 @@ test "tessellate: a sheet with an elliptic side extruded is closed, its side the
 }
 
 test "tessellate: a quarter disc with a rational arc extruded, and a spline profile revolved, mesh closed within the chords of the exact volume" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var disc = try test_bodies.quarterDisc(testing.allocator, tol, &diag);
+    var disc = try test_bodies.quarterDisc(talloc.allocator(), tol, &diag);
     defer disc.deinit();
-    var wedge = try sweep.extrude(testing.allocator, &disc, .{ 0, 0, 3 }, .{}, &diag);
+    var wedge = try sweep.extrude(talloc.allocator(), &disc, .{ 0, 0, 3 }, .{}, &diag);
     defer wedge.deinit();
     var mesh = try meshOf(&wedge, .{ .segments = 32 });
-    defer mesh.deinit(testing.allocator);
+    defer mesh.deinit(talloc.allocator());
     try testing.expectEqual(mesh.faces.len, countStatus(mesh, .ok));
     try expectEdgePairs(mesh);
     try expectNoDegenerate(mesh);
@@ -512,16 +513,16 @@ test "tessellate: a quarter disc with a rational arc extruded, and a spline prof
     // The spline sheet shifted to x in [1, 3] and stood up, turned about z: a ring whose
     // outer and inner walls are surfaces of revolution (the spline is straight, so the
     // exact volume is the rectangle's 6 swept at its centroid's radius 2)
-    var sheet = try test_bodies.splineSheet(testing.allocator, tol, &diag);
+    var sheet = try test_bodies.splineSheet(talloc.allocator(), tol, &diag);
     defer sheet.deinit();
-    var shifted = try transform.transform(testing.allocator, &sheet, &mat.Affine.translate(.{ 1, 0, 0 }), .{}, &diag);
+    var shifted = try transform.transform(talloc.allocator(), &sheet, &mat.Affine.translate(.{ 1, 0, 0 }), .{}, &diag);
     defer shifted.deinit();
-    var profile = try transform.transform(testing.allocator, &shifted, &mat.Affine.rotate(vec.X3, PI / 2.0), .{}, &diag);
+    var profile = try transform.transform(talloc.allocator(), &shifted, &mat.Affine.rotate(vec.X3, PI / 2.0), .{}, &diag);
     defer profile.deinit();
-    var ring = try sweep.revolve(testing.allocator, &profile, vec.ZERO3, vec.Z3, 2 * PI, .{}, &diag);
+    var ring = try sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Z3, 2 * PI, .{}, &diag);
     defer ring.deinit();
     var ring_mesh = try meshOf(&ring, .{ .segments = 24 });
-    defer ring_mesh.deinit(testing.allocator);
+    defer ring_mesh.deinit(talloc.allocator());
     try testing.expectEqual(ring_mesh.faces.len, countStatus(ring_mesh, .ok));
     try expectEdgePairs(ring_mesh);
     try expectNoDegenerate(ring_mesh);
@@ -532,22 +533,22 @@ test "tessellate: a quarter disc with a rational arc extruded, and a spline prof
 }
 
 test "tessellate: a box with a bilinear top is two triangles when flat and a refined saddle when not, closed, the exact volume within the chords" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var flat = try test_bodies.patchTopBox(testing.allocator, tol, 0, &diag);
+    var flat = try test_bodies.patchTopBox(talloc.allocator(), tol, 0, &diag);
     defer flat.deinit();
     var mesh = try meshOf(&flat, .{});
-    defer mesh.deinit(testing.allocator);
+    defer mesh.deinit(talloc.allocator());
     try testing.expectEqual(mesh.faces.len, countStatus(mesh, .ok));
     try testing.expectEqual(@as(usize, 8), mesh.positions.len);
     try testing.expectEqual(@as(usize, 12), mesh.triangles.len);
     try expectEdgePairs(mesh);
     try testing.expectApproxEqRel(@as(f64, 24), signedVolume(mesh), CLOSE);
 
-    var saddle = try test_bodies.patchTopBox(testing.allocator, tol, 2, &diag);
+    var saddle = try test_bodies.patchTopBox(talloc.allocator(), tol, 2, &diag);
     defer saddle.deinit();
     var refined = try meshOf(&saddle, .{});
-    defer refined.deinit(testing.allocator);
+    defer refined.deinit(talloc.allocator());
     try testing.expectEqual(refined.faces.len, countStatus(refined, .ok));
     try expectEdgePairs(refined);
     try expectNoDegenerate(refined);
@@ -564,18 +565,20 @@ test "tessellate: a box with a bilinear top is two triangles when flat and a ref
 }
 
 test "tessellate: a budget bounds a provisional mesh by edge, face and body, closed still; a body within it gets its full mesh unmarked" {
-    var diag = Diagnostics.init(testing.allocator);
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var ball = try primitives.sphere(testing.allocator, tol, 3, &diag);
+    var ball = try primitives.sphere(talloc.allocator(), tol, 3, &diag);
     defer ball.deinit();
     const fine: tolerance.Resolution = .{ .segments = 256 };
-    var full = try tessellate.tessellate(testing.allocator, &ball, fine, .{}, &diag);
-    defer full.deinit(testing.allocator);
+    var full = try tessellate.tessellate(talloc.allocator(), &ball, fine, .{}, &diag);
+    defer full.deinit(talloc.allocator());
     try testing.expect(!full.provisional);
     try testing.expectEqual(@as(usize, 2 + 127 * 256), full.positions.len);
     const budget: tessellate.Budget = .{ .points_per_edge = 16, .points_per_face = 1000, .points_per_body = 4000 };
-    var bounded = try tessellate.tessellateWithin(testing.allocator, &ball, fine, budget, .{}, &diag);
-    defer bounded.deinit(testing.allocator);
+    var bounded = try tessellate.tessellateWithin(talloc.allocator(), &ball, fine, budget, .{}, &diag);
+    defer bounded.deinit(talloc.allocator());
     try testing.expect(bounded.provisional);
     try testing.expect(bounded.positions.len <= 4000 + 2 + 4 * 16);
     try testing.expect(bounded.positions.len > 100);
@@ -588,21 +591,21 @@ test "tessellate: a budget bounds a provisional mesh by edge, face and body, clo
     // Each meridian half has its 16 interior points at most
     for (bounded.edges) |e| try testing.expect(e.count <= 16 + 2);
     // The same mesh with an unbounded budget, and a box, which no cap touches
-    var free = try tessellate.tessellateWithin(testing.allocator, &ball, fine, tessellate.Budget.unbounded, .{}, &diag);
-    defer free.deinit(testing.allocator);
+    var free = try tessellate.tessellateWithin(talloc.allocator(), &ball, fine, tessellate.Budget.unbounded, .{}, &diag);
+    defer free.deinit(talloc.allocator());
     try testing.expect(!free.provisional);
     try testing.expectEqualSlices([3]u32, full.triangles, free.triangles);
-    var box = try primitives.box(testing.allocator, tol, 2, 3, 4, false, &diag);
+    var box = try primitives.box(talloc.allocator(), tol, 2, 3, 4, false, &diag);
     defer box.deinit();
-    var small = try tessellate.tessellateWithin(testing.allocator, &box, .{}, .{ .points_per_edge = 1, .points_per_face = 1, .points_per_body = 1 }, .{}, &diag);
-    defer small.deinit(testing.allocator);
+    var small = try tessellate.tessellateWithin(talloc.allocator(), &box, .{}, .{ .points_per_edge = 1, .points_per_face = 1, .points_per_body = 1 }, .{}, &diag);
+    defer small.deinit(talloc.allocator());
     try testing.expect(!small.provisional);
     try testing.expectEqual(@as(usize, 12), small.triangles.len);
     // A cylinder's circles resampled to 8 points per half: still closed, on the circle
-    var cyl = try primitives.cylinder(testing.allocator, tol, 2, 5, false, &diag);
+    var cyl = try primitives.cylinder(talloc.allocator(), tol, 2, 5, false, &diag);
     defer cyl.deinit();
-    var coarse = try tessellate.tessellateWithin(testing.allocator, &cyl, .{ .segments = 64 }, .{ .points_per_edge = 8, .points_per_face = 1 << 20, .points_per_body = 1 << 20 }, .{}, &diag);
-    defer coarse.deinit(testing.allocator);
+    var coarse = try tessellate.tessellateWithin(talloc.allocator(), &cyl, .{ .segments = 64 }, .{ .points_per_edge = 8, .points_per_face = 1 << 20, .points_per_body = 1 << 20 }, .{}, &diag);
+    defer coarse.deinit(talloc.allocator());
     try testing.expect(coarse.provisional);
     try testing.expectEqual(@as(usize, 4 + 4 * 8), coarse.positions.len);
     try expectEdgePairs(coarse);
@@ -617,7 +620,7 @@ test "tessellate: two long arcs tangent at a cusp, each sweeping past a quarter 
     // the flatter arc's reach by its far end's place along the tangent, behind the
     // tangent for an arc past a quarter turn, and matched nothing; the face's chords
     // crossed at every doubling
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const Arc = primitives.OutlineArc;
     // Built as the fuzzer built it: the ring with its two coincident arcs, which cancel
@@ -640,12 +643,12 @@ test "tessellate: two long arcs tangent at a cusp, each sweeping past a quarter 
             outline[k].arc = Arc{ .c = c, .r = vec.distance2(a, c), .ccw = r.ccw };
         }
     }
-    var sheet = try primitives.outlines(testing.allocator, tol, &.{&outline}, &diag);
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
     defer sheet.deinit();
     const exact = (try mass.mass(&sheet, .{}, &diag)).area;
     for ([_]tolerance.Resolution{ .{}, .{ .segments = 8 }, .{ .segments = 64 } }) |resolution| {
         var mesh = try meshOf(&sheet, resolution);
-        defer mesh.deinit(testing.allocator);
+        defer mesh.deinit(talloc.allocator());
         for (mesh.faces) |range| try testing.expectEqual(tessellate.Status.ok, range.status);
         try testing.expectApproxEqRel(exact, area(mesh), 0.05);
     }
@@ -657,7 +660,7 @@ test "tessellate: an arc's grid point within the zone of its end is the end's: n
     // 3.54 tangent to it at the circle's grid angle π, the arc ending 1.2e-8 rad before
     // it. The grid point at π was the arc's own, 4.2e-8 from its end and on the line, and
     // the ring ran back along the line from it (not simple: the face failed)
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const Arc = primitives.OutlineArc;
     const a: Vec2 = .{ 100000, -199995.9593898218 };
@@ -668,7 +671,7 @@ test "tessellate: an arc's grid point within the zone of its end is the end's: n
         .{ .a = b, .b = c, .arc = Arc{ .c = .{ 100003.53553390593, -199995.75735931288 }, .r = 3.5355339059327378, .ccw = false } },
         .{ .a = c, .b = a },
     };
-    var sheet = try primitives.outlines(testing.allocator, tol, &.{&outline}, &diag);
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
     defer sheet.deinit();
     const exact = (try mass.mass(&sheet, .{}, &diag)).area;
     // The sliver is a few chords' segments wide: the mesh within the arc's whole segment,
@@ -678,7 +681,7 @@ test "tessellate: an arc's grid point within the zone of its end is the end's: n
     const segment = r * r * (span - @sin(span)) / 2;
     for ([_]tolerance.Resolution{ .{}, .{ .segments = 8 }, .{ .segments = 64 } }) |resolution| {
         var mesh = try meshOf(&sheet, resolution);
-        defer mesh.deinit(testing.allocator);
+        defer mesh.deinit(talloc.allocator());
         for (mesh.faces) |range| try testing.expectEqual(tessellate.Status.ok, range.status);
         try testing.expectApproxEqAbs(exact, area(mesh), segment * (1 + 1e-6));
     }
@@ -690,7 +693,7 @@ test "tessellate: solids touching at a corner, along an edge or apex to apex are
     // no); a vertex where solids touch is now a mesh vertex for each, at one place
     const pipeline = @import("../boolean/pipeline.zig");
     const helpers = @import("../boolean/pipeline_test.zig");
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var a = try helpers.box(.{ 0, 0, 0 }, .{ 1, 1, 1 });
     defer a.deinit();
@@ -699,18 +702,18 @@ test "tessellate: solids touching at a corner, along an edge or apex to apex are
     var edge = try helpers.box(.{ 1, 1, 0 }, .{ 2, 2, 1 });
     defer edge.deinit();
     const hull = @import("../construct/hull.zig");
-    var down = try hull.hull(testing.allocator, tol, &.{ .{ 0, 0, 0 }, .{ 1, -1, -2 }, .{ -1, -1, -2 }, .{ 0, 1.5, -2 } }, &diag);
+    var down = try hull.hull(talloc.allocator(), tol, &.{ .{ 0, 0, 0 }, .{ 1, -1, -2 }, .{ -1, -1, -2 }, .{ 0, 1.5, -2 } }, &diag);
     defer down.deinit();
-    var up = try hull.hull(testing.allocator, tol, &.{ .{ 0, 0, 0 }, .{ 1, -1, 2 }, .{ -1, -1, 2 }, .{ 0, 1.5, 2 } }, &diag);
+    var up = try hull.hull(talloc.allocator(), tol, &.{ .{ 0, 0, 0 }, .{ 1, -1, 2 }, .{ -1, -1, 2 }, .{ 0, 1.5, 2 } }, &diag);
     defer up.deinit();
     const pairs = [_][2]*const Body{ .{ &a, &corner }, .{ &a, &edge }, .{ &down, &up } };
     for (pairs, [_]usize{ 16, 16, 8 }) |pair, vertices| {
-        var u = try pipeline.boolean(testing.allocator, pair[0], pair[1], .@"union", .{}, &diag, null);
+        var u = try pipeline.boolean(talloc.allocator(), pair[0], pair[1], .@"union", .{}, &diag, null);
         defer u.deinit();
         try testing.expectEqual(@as(usize, 2), u.counts().shells);
         var mesh = try meshOf(&u, .{});
-        defer mesh.deinit(testing.allocator);
-        const verdict = try validate.grade(testing.allocator, mesh.triangles, mesh.positions.len);
+        defer mesh.deinit(talloc.allocator());
+        const verdict = try validate.grade(talloc.allocator(), mesh.triangles, mesh.positions.len);
         try testing.expect(verdict.isManifoldClosed());
         // Each solid its own vertices where they touch
         try testing.expectEqual(vertices, mesh.positions.len);
@@ -748,40 +751,42 @@ fn wedgeSheet(rings: []const []const WedgePoint, quarter: usize, mirrored: bool,
         }
         outlines[r] = storage[r][0..ring.len];
     }
-    return primitives.outlines(testing.allocator, tol, outlines[0..rings.len], diag);
+    return primitives.outlines(talloc.allocator(), tol, outlines[0..rings.len], diag);
 }
 
 /// The sheet and its extrusion by 1 each meshed with every face triangulated at
 /// `MESH_RESOLUTIONS`, every triangle of some area, the extrusion's mesh closed with no
 /// singular vertex (each solid of regions touching at a corner its own vertices there).
 fn expectSheetAndSolidMeshed(sheet: *const Body) !void {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (MESH_RESOLUTIONS) |resolution| {
         errdefer std.debug.print("resolution {any}\n", .{resolution});
         var flat = try meshOf(sheet, resolution);
-        defer flat.deinit(testing.allocator);
+        defer flat.deinit(talloc.allocator());
         for (flat.faces) |range| try testing.expectEqual(tessellate.Status.ok, range.status);
         try expectNoDegenerate(flat);
-        var solid = try sweep.extrude(testing.allocator, sheet, .{ 0, 0, 1 }, .{}, &diag);
+        var solid = try sweep.extrude(talloc.allocator(), sheet, .{ 0, 0, 1 }, .{}, &diag);
         defer solid.deinit();
         var mesh = try meshOf(&solid, resolution);
-        defer mesh.deinit(testing.allocator);
+        defer mesh.deinit(talloc.allocator());
         for (mesh.faces) |range| try testing.expectEqual(tessellate.Status.ok, range.status);
         try expectNoDegenerate(mesh);
-        const verdict = try validate.grade(testing.allocator, mesh.triangles, mesh.positions.len);
+        const verdict = try validate.grade(talloc.allocator(), mesh.triangles, mesh.positions.len);
         errdefer std.debug.print("mesh {s}, {d} singular\n", .{ verdict.grade.condition.word(), verdict.grade.singular_vertices });
         try testing.expect(verdict.isManifoldClosed());
     }
 }
 
 test "tessellate: two arcs leaving a vertex 7° apart, curving the same way, are chorded so that their polylines do not cross, the extrusion's mesh closed, in every quarter turn, mirrored or not (fuzz find bw)" {
+    talloc.begin();
+    defer talloc.end();
     // The 2D chain fuzzer's find (2026-11-21, bw): the flatter arc's one chord from (2, 0)
     // passed over the other arc's grid point 0.2 from the vertex, 1.5e-3 above it, and the
     // face's chorded outline crossed itself there; the triangulator took it, the region
     // between the chords wound twice and covered twice, and the extrusion's top cap was
     // left a side used once, its triangles overlapping
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("quarter turns {d}, mirrored {}\n", .{ quarter, mirrored });
@@ -792,10 +797,12 @@ test "tessellate: two arcs leaving a vertex 7° apart, curving the same way, are
 }
 
 test "tessellate: the lune of two circles through a vertex, their tangents there past the angular tolerance apart, as a sheet or a hole, is meshed and its extrusion closed in every quarter turn, mirrored or not" {
+    talloc.begin();
+    defer talloc.end();
     // The configuration of the find above: two arcs leaving one vertex into a narrow wedge,
     // both curving to one side, where a chord of the flatter can pass over the other's
     // polyline; within the angular tolerance the two are a cusp, matched (`edges.zig`)
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (LUNE_ANGLES) |degrees| for ([_]bool{ false, true }) |as_hole| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("{d}°, as a hole {}, quarter turns {d}, mirrored {}\n", .{ degrees, as_hole, quarter, mirrored });
@@ -824,18 +831,20 @@ test "tessellate: the lune of two circles through a vertex, their tangents there
         };
         const with_square = [_][]const primitives.OutlineEdge{ &square, &lune };
         const alone = [_][]const primitives.OutlineEdge{&lune};
-        var sheet = try primitives.outlines(testing.allocator, tol, if (as_hole) &with_square else &alone, &diag);
+        var sheet = try primitives.outlines(talloc.allocator(), tol, if (as_hole) &with_square else &alone, &diag);
         defer sheet.deinit();
         try expectSheetAndSolidMeshed(&sheet);
     };
 }
 
 test "tessellate: two arcs from one vertex to points of one line, their chords fallen onto it, are refined until the region between them has area, its extrusion closed, in every quarter turn, mirrored or not (fuzz find cf)" {
+    talloc.begin();
+    defer talloc.end();
     // The 2D chain fuzzer's find (2026-11-22, cf): each arc one chord along the line, the
     // region's polygon three points of one line, its one triangle of no area; neither
     // neighbour of the fold one mesh vertex, so the spike went unpruned and its arcs
     // unrefined
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("quarter turns {d}, mirrored {}\n", .{ quarter, mirrored });
@@ -846,9 +855,11 @@ test "tessellate: two arcs from one vertex to points of one line, their chords f
 }
 
 test "tessellate: the region between two arcs leaving one vertex to points of one line, and the line, as a sheet or a hole, is meshed with area and its extrusion closed in every quarter turn, mirrored or not" {
+    talloc.begin();
+    defer talloc.end();
     // The configuration of the find above: both centres over the line, the outer arc to the
     // farther point; where each arc is one chord, the region's chords are the line's
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (FOLD_DIRECTIONS) |direction| for (FOLD_HEIGHTS) |height| for (FOLD_REACHES) |reach| for ([_]bool{ false, true }) |as_hole| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("direction {any}, height {d}, reach {any}, as a hole {}, quarter turns {d}, mirrored {}\n", .{ direction, height, reach, as_hole, quarter, mirrored });
@@ -876,7 +887,7 @@ test "tessellate: the region between two arcs leaving one vertex to points of on
         };
         const with_square = [_][]const primitives.OutlineEdge{ &square, &region };
         const alone = [_][]const primitives.OutlineEdge{&region};
-        var sheet = try primitives.outlines(testing.allocator, tol, if (as_hole) &with_square else &alone, &diag);
+        var sheet = try primitives.outlines(talloc.allocator(), tol, if (as_hole) &with_square else &alone, &diag);
         defer sheet.deinit();
         try expectSheetAndSolidMeshed(&sheet);
     };
@@ -907,7 +918,7 @@ fn cuspSheet(share: f64, reach: f64, quarter: usize, mirrored: bool, as_hole: bo
     };
     const with_square = [_][]const primitives.OutlineEdge{ &square, &sliver };
     const alone = [_][]const primitives.OutlineEdge{&sliver};
-    return primitives.outlines(testing.allocator, tol, if (as_hole) &with_square else &alone, diag);
+    return primitives.outlines(talloc.allocator(), tol, if (as_hole) &with_square else &alone, diag);
 }
 
 test "tessellate: a short tighter arc tangent to a long flatter one at a cusp has its far vertex matched too, the sliver meshed and its extrusion closed in every quarter turn, mirrored or not, as a sheet or a hole" {
@@ -918,7 +929,7 @@ test "tessellate: a short tighter arc tangent to a long flatter one at a cusp ha
     // vertex steeper than the tighter arc's only chord, the outline inverted, and no
     // doubling brought it under (the face failed at the default resolution and at 8
     // segments a circle)
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for ([_]bool{ false, true }) |as_hole| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("as a hole {}, quarter turns {d}, mirrored {}\n", .{ as_hole, quarter, mirrored });
@@ -929,7 +940,7 @@ test "tessellate: a short tighter arc tangent to a long flatter one at a cusp ha
 }
 
 test "tessellate: tighter arcs of a half, a tenth and a hundredth of a flatter one's radius, tangent to it at a cusp and ending at three tangent coordinates, are meshed and their extrusions closed in every quarter turn, mirrored or not" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (CUSP_TIGHT_SHARES) |share| for (CUSP_TIGHT_REACHES) |reach| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("radius share {d}, reach {d}, quarter turns {d}, mirrored {}\n", .{ share, reach, quarter, mirrored });
@@ -950,18 +961,20 @@ fn quarterAffine(quarter: usize, mirrored: bool) mat.Affine {
 }
 
 test "tessellate: a half ellipse's plate with a square hole near its rim, its chords across the hole, has the ellipse refined until the face meshes, its extrusion closed, in every quarter turn, mirrored or not" {
+    talloc.begin();
+    defer talloc.end();
     // The mesher audit (2026-11-22, finding 4): an ellipse's certified chord bows up to
     // `Resolution.chordBow` off it and passed through a hole 0.005 inside the rim; the
     // tessellator refined only circles, so a face whose curved edges are free-form failed
     // at once (fan-filled), at the default resolution
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (ELLIPSE_INSETS) |inset| for (ELLIPSE_HOLE_SIDES) |side| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("inset {d}, side {d}, quarter turns {d}, mirrored {}\n", .{ inset, side, quarter, mirrored });
-        var drawn = try test_bodies.ellipseSheetWithHole(testing.allocator, tol, inset, side, &diag);
+        var drawn = try test_bodies.ellipseSheetWithHole(talloc.allocator(), tol, inset, side, &diag);
         defer drawn.deinit();
         const affine = quarterAffine(quarter, mirrored);
-        var sheet = try transform.transform(testing.allocator, &drawn, &affine, .{}, &diag);
+        var sheet = try transform.transform(talloc.allocator(), &drawn, &affine, .{}, &diag);
         defer sheet.deinit();
         try expectSheetAndSolidMeshed(&sheet);
     };
@@ -973,7 +986,7 @@ test "tessellate: a crescent whose outer arc's chord passes through the inner ar
     // region's side of the outer arc's chord, and the triangulator, simple to the exact
     // turns, made a triangle across the touch of no area in 3D. A touch within rounding
     // is refused as not simple (`triangulate.expectNoCrossing`), and the arcs refined
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("quarter turns {d}, mirrored {}\n", .{ quarter, mirrored });
@@ -986,7 +999,7 @@ test "tessellate: a crescent whose outer arc's chord passes through the inner ar
                 ring[k].arc = .{ .c = wedgeMove(arc.c, quarter, mirrored), .r = arc.r, .ccw = arc.ccw != mirrored };
             }
         }
-        var sheet = try primitives.outlines(testing.allocator, tol, &.{&ring}, &diag);
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&ring}, &diag);
         defer sheet.deinit();
         try expectSheetAndSolidMeshed(&sheet);
     };

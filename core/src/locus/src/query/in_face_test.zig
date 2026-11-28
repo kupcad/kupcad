@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const talloc = @import("../test_alloc.zig");
 const vec = @import("../math/vec.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
@@ -45,7 +46,7 @@ fn disc(centre: Vec2, start: f64, short: f64, mirrored: bool, diag: *Diagnostics
         .{ .a = a, .b = b, .arc = .{ .c = c, .r = DISC_RADIUS, .ccw = !mirrored } },
         .{ .a = b, .b = a, .arc = .{ .c = c, .r = DISC_RADIUS, .ccw = !mirrored } },
     };
-    return primitives.outlines(testing.allocator, tol, &.{&ring}, diag);
+    return primitives.outlines(talloc.allocator(), tol, &.{&ring}, diag);
 }
 
 fn placeOf(sheet: *const @import("../topology/body.zig").Body, p: Vec2, diag: *Diagnostics) !in_face.Place {
@@ -58,7 +59,7 @@ test "in face: a point inside a disc of two arcs is inside, however the circle i
     // The long arc winds 2π − 0.32 about the find's point; measured the short way, whole
     // and by its halves, it read −0.32, the halves agreeing, and the point was outside its
     // own cap (in_face.sweptAngle)
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var sheet = try disc(DISC_CENTRE, 0, FIND_SHORT_ARC, false, &diag);
     defer sheet.deinit();
@@ -66,7 +67,7 @@ test "in face: a point inside a disc of two arcs is inside, however the circle i
 }
 
 test "in face: points about a disc of two arcs are inside within the rim and outside past it, the cut anywhere, mirrored or not" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (SHORT_ARCS) |short| for (ARC_STARTS) |start| for ([_]bool{ false, true }) |mirrored| {
         var sheet = try disc(DISC_CENTRE, start, short, mirrored, &diag);
@@ -83,11 +84,13 @@ test "in face: points about a disc of two arcs are inside within the rim and out
 }
 
 test "in face: points about an ellipse of two edges, thin up to 100 to 1, inside within it and outside past it, wherever it is cut" {
+    talloc.begin();
+    defer talloc.end();
     // The audit of 2026-11-22 (kind 7, site 6): a piece and both its halves measured
     // under a quarter radian was taken for its chord's angle, which holds for a circle's
     // pieces and not a thin ellipse's: from a point near one end of an ellipse 100 to 1,
     // a piece's ends and middle all lie one way while the piece goes round the point
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const test_bodies = @import("../construct/test_bodies.zig");
     // The ellipse's axes turned by quarter turns, and mirrored (its y axis the other way)
@@ -95,7 +98,7 @@ test "in face: points about an ellipse of two edges, thin up to 100 to 1, inside
     for ([_]f64{ 2, 8, 12, 20, 50, 100 }) |aspect| for (axes) |axis| for ([_]f64{ 0, 0.7, 2.2, 4.0, 5.5 }) |t0| for ([_]f64{ 0.5, 2.5, std.math.pi, 5 }) |span| {
         const a = 10.0;
         const b = a / aspect;
-        var sheet = try test_bodies.ellipseDisc(testing.allocator, tol, axis[0], axis[1], a, b, t0, span, &diag);
+        var sheet = try test_bodies.ellipseDisc(talloc.allocator(), tol, axis[0], axis[1], a, b, t0, span, &diag);
         defer sheet.deinit();
         const at = struct {
             fn at(x: vec.Vec3, y: vec.Vec3, u: f64, v: f64) Vec2 {

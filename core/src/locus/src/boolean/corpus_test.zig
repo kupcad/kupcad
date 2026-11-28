@@ -21,6 +21,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const talloc = @import("../test_alloc.zig");
 const vec = @import("../math/vec.zig");
 const mat = @import("../math/mat.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
@@ -779,7 +780,7 @@ fn expectCase(name: []const u8, a: *const Body, b: *const Body, op: pipeline.Op,
     // The result passes the checker, the overlap rules and its report's own checks
     var result = try helpers.sound(a, b, op);
     defer result.deinit();
-    var report = pipeline.Report.init(testing.allocator);
+    var report = pipeline.Report.init(talloc.allocator());
     defer report.deinit();
     var again = try helpers.reported(a, b, op, .{}, &report);
     defer again.deinit();
@@ -789,7 +790,7 @@ fn expectCase(name: []const u8, a: *const Body, b: *const Body, op: pipeline.Op,
     if (want.edges) |e| try testing.expectEqual(e, counts.edges);
     try testing.expectEqual(want.faces, counts.faces);
     try testing.expectEqual([2]usize{ want.solids, want.voids }, helpers.shellKinds(&result));
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const m = try mass.mass(&result, .{}, &diag);
     try testing.expectApproxEqAbs(want.area, m.area, want.slack);
@@ -843,9 +844,9 @@ fn rigidMoves() [3]mat.Affine {
 }
 
 fn movedBy(body: *const Body, move: *const mat.Affine) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    return transform.transform(testing.allocator, body, move, .{}, &diag);
+    return transform.transform(talloc.allocator(), body, move, .{}, &diag);
 }
 
 /// `a op b` and the boolean of `a` and `b` under each rigid move: the same counts and
@@ -860,7 +861,7 @@ fn expectCommutes(a: *const Body, b: *const Body, op: pipeline.Op, slack: f64) !
 fn expectCommutesUnder(a: *const Body, b: *const Body, op: pipeline.Op, slack: f64, moves: []const mat.Affine) !void {
     var result = try helpers.sound(a, b, op);
     defer result.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const m = try mass.mass(&result, .{}, &diag);
     for (moves, 0..) |move, k| {
@@ -908,6 +909,8 @@ const HULLS = [_]struct { name: []const u8, a: []const Vec3, b: []const Vec3, pi
 };
 
 test "corpus: rigid moves commute with the boolean on every case, every operation" {
+    talloc.begin();
+    defer talloc.end();
     for (CASES) |case| {
         errdefer std.debug.print("case \"{s}\"\n", .{case.name});
         var a = try helpers.box(case.a[0], case.a[1]);
@@ -921,18 +924,18 @@ test "corpus: rigid moves commute with the boolean on every case, every operatio
 }
 
 test "corpus: rigid moves commute with the boolean on hulls, every operation" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (HULLS) |pair| {
         errdefer std.debug.print("hulls \"{s}\"\n", .{pair.name});
-        var a = try solid_hull.hull(testing.allocator, tol, pair.a, &diag);
+        var a = try solid_hull.hull(talloc.allocator(), tol, pair.a, &diag);
         defer a.deinit();
-        var b = try solid_hull.hull(testing.allocator, tol, pair.b, &diag);
+        var b = try solid_hull.hull(talloc.allocator(), tol, pair.b, &diag);
         defer b.deinit();
         for ([_]pipeline.Op{ .@"union", .intersection, .difference }) |op| {
             if (pair.pinched == op) {
                 diag.clear();
-                try testing.expectError(error.Degenerate, pipeline.boolean(testing.allocator, &a, &b, op, .{}, &diag, null));
+                try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), &a, &b, op, .{}, &diag, null));
                 try testing.expectEqual(diagnostics.Code.pinched, diag.first().?.code);
                 continue;
             }
@@ -960,6 +963,8 @@ fn turnedGap(row: Turned, e: Expect) Expect {
 }
 
 test "corpus: OCCT's turned box pairs, each operation's counts, area, volume and largest gap, the operands either way" {
+    talloc.begin();
+    defer talloc.end();
     for (TURNED) |row| {
         var pair = try turnedPair(row);
         defer for (&pair) |*body| body.deinit();
@@ -1001,6 +1006,8 @@ test "corpus: the volume identities hold on every turned pair, both differences"
 }
 
 test "corpus: rigid moves commute with the boolean on every turned pair, both differences" {
+    talloc.begin();
+    defer talloc.end();
     // The far move alone (turned about (1, 1, 0) and taken to coordinates of 1e5): the
     // pairs are turned already, and every move of CASES is three times their booleans
     const moves = rigidMoves();
@@ -1022,20 +1029,20 @@ test "corpus: rigid moves commute with the boolean on every turned pair, both di
 /// `operands` folded by `op`, checked: every rule of the checker and the overlap rules
 /// pass it.
 fn soundChain(operands: []const *const Body, op: pipeline.Op, report: *pipeline.Report) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var result = pipeline.chain(testing.allocator, operands, op, .{}, &diag, report) catch |e| {
+    var result = pipeline.chain(talloc.allocator(), operands, op, .{}, &diag, report) catch |e| {
         std.debug.print("chain {s}: {f}\n", .{ @tagName(op), diag });
         return e;
     };
     errdefer result.deinit();
-    var checked = try check.run(testing.allocator, &result, .global);
-    defer checked.deinit(testing.allocator);
+    var checked = try check.run(talloc.allocator(), &result, .global);
+    defer checked.deinit(talloc.allocator());
     if (checked.first()) |f| {
         std.debug.print("chain {s}, the checker: {f}\n", .{ @tagName(op), f });
         return error.TestUnexpectedResult;
     }
-    overlap_rules.check(testing.allocator, &result, .{}, &diag) catch |e| {
+    overlap_rules.check(talloc.allocator(), &result, .{}, &diag) catch |e| {
         std.debug.print("chain {s}, the overlap rules: {f}\n", .{ @tagName(op), diag });
         return e;
     };
@@ -1051,7 +1058,7 @@ fn expectMeasures(body: *const Body, max_gap: f64, want: Expect) !void {
     if (want.edges) |e| try testing.expectEqual(e, counts.edges);
     try testing.expectEqual(want.faces, counts.faces);
     try testing.expectEqual([2]usize{ want.solids, want.voids }, helpers.shellKinds(body));
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const m = try mass.mass(body, .{}, &diag);
     try testing.expectApproxEqAbs(want.area, m.area, want.slack);
@@ -1076,7 +1083,7 @@ test "corpus: OCCT's chains of pockets, slots and contacts, each result's counts
             operands[made] = &bodies[made];
             made += 1;
         }
-        var report = pipeline.Report.init(testing.allocator);
+        var report = pipeline.Report.init(talloc.allocator());
         defer report.deinit();
         var result = try soundChain(operands[0..made], chain.op, &report);
         defer result.deinit();
@@ -1092,16 +1099,16 @@ test "corpus: OCCT's U-shaped prism, a slot across its arms whose far wall is on
     // sides x = 0 and x = 3 and the notch's x = 1 and x = 2 notched, the slot's floor and
     // near wall in two each, its far wall y = 3 one face with the notch's end (a T): 16
     // faces; area unchanged (six unit squares taken, six added), volume 24 − 2
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var outline = try primitives.polygon(testing.allocator, tol, &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 3 }, .{ 2, 3 }, .{ 2, 0 }, .{ 3, 0 }, .{ 3, 5 }, .{ 0, 5 } }, &diag);
+    var outline = try primitives.polygon(talloc.allocator(), tol, &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 3 }, .{ 2, 3 }, .{ 2, 0 }, .{ 3, 0 }, .{ 3, 5 }, .{ 0, 5 } }, &diag);
     defer outline.deinit();
-    var u = try sweep.extrude(testing.allocator, &outline, .{ 0, 0, 2 }, .{}, &diag);
+    var u = try sweep.extrude(talloc.allocator(), &outline, .{ 0, 0, 2 }, .{}, &diag);
     defer u.deinit();
     try expectMeasures(&u, 0, .{ .vertices = 16, .edges = 24, .faces = 10, .solids = 1, .area = 68, .volume = 24 });
     var slot = try boxBy(.{ .{ -1, 2, 1 }, .{ 5, 1, 3 } });
     defer slot.deinit();
-    var report = pipeline.Report.init(testing.allocator);
+    var report = pipeline.Report.init(talloc.allocator());
     defer report.deinit();
     var cut = try soundChain(&.{ &u, &slot }, .difference, &report);
     defer cut.deinit();
@@ -1124,14 +1131,14 @@ test "corpus: OCCT's slab of 16 cubes joined, then its copy moved onto it (bug27
         operands[made] = &bodies[made];
         made += 1;
     }
-    var report = pipeline.Report.init(testing.allocator);
+    var report = pipeline.Report.init(talloc.allocator());
     defer report.deinit();
     var slab = try soundChain(&operands, .@"union", &report);
     defer slab.deinit();
     try expectMeasures(&slab, report.max_gap, boxOf(4, 4, 1));
     var above = try helpers.moved(&slab, .{ 0.5, 0.5, 1 });
     defer above.deinit();
-    var again = pipeline.Report.init(testing.allocator);
+    var again = pipeline.Report.init(talloc.allocator());
     defer again.deinit();
     var both = try soundChain(&.{ &slab, &above }, .@"union", &again);
     defer both.deinit();

@@ -28,6 +28,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const testing = std.testing;
+const talloc = @import("test_alloc.zig");
 const Smith = testing.Smith;
 const vec = @import("math/vec.zig");
 const tolerance = @import("tolerance.zig");
@@ -497,10 +498,10 @@ const TALLIED_ERRORS = 8;
 
 // The name is `-Dfuzz-target`'s filter in build.zig: renaming it means changing that.
 test "fuzz: the body JSON reader takes any input" {
-    const buf = try testing.allocator.create([MAX_JSON_BYTES]u8);
-    defer testing.allocator.destroy(buf);
-    var seeds = try jsonSeeds(testing.allocator);
-    defer freeSeeds(testing.allocator, &seeds);
+    const buf = try talloc.allocator().create([MAX_JSON_BYTES]u8);
+    defer talloc.allocator().destroy(buf);
+    var seeds = try jsonSeeds(talloc.allocator());
+    defer freeSeeds(talloc.allocator(), &seeds);
     try testing.fuzz(buf, readJson, .{ .corpus = seeds.items });
 }
 
@@ -532,21 +533,21 @@ fn freeSeeds(allocator: std.mem.Allocator, seeds: *std.ArrayList([]const u8)) vo
 
 fn readJson(buf: *[MAX_JSON_BYTES]u8, smith: *Smith) anyerror!void {
     const text = buf[0..smith.slice(buf)];
-    var body = body_json.load(testing.allocator, text) catch |err| switch (err) {
+    var body = body_json.load(talloc.allocator(), text) catch |err| switch (err) {
         error.OutOfMemory => return err,
         else => return, // a clean refusal of what isn't a body
     };
     defer body.deinit();
     // What loads is a body the checker can grade, never one that trips it
-    var report = try check.run(testing.allocator, &body, .global);
-    defer report.deinit(testing.allocator);
+    var report = try check.run(talloc.allocator(), &body, .global);
+    defer report.deinit(talloc.allocator());
     // A sheet the checker passes is one the sheet rule grades too, as a sheet from outside
     // the kernel is gated before any operation or the mesher reads it (Leo, 2026-11-16):
     // sound or a fault, never a trip
     if (!report.ok() or body.kind != .sheet) return;
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    overlap.check(testing.allocator, &body, &diag) catch |err| switch (err) {
+    overlap.check(talloc.allocator(), &body, &diag) catch |err| switch (err) {
         error.OutOfMemory => return err,
         else => {},
     };
@@ -600,11 +601,11 @@ fn checkFreeFormChords(smith: anytype) anyerror!void {
         if (t1 > 1) t1 = 1;
         if (!(t1 > t0)) return;
     }
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var out: std.ArrayList(f64) = .empty;
-    defer out.deinit(testing.allocator);
-    chords.sampleParams(testing.allocator, curve, t0, t1, resolution, &out, &diag, .none) catch |err| {
+    defer out.deinit(talloc.allocator());
+    chords.sampleParams(talloc.allocator(), curve, t0, t1, resolution, &out, &diag, .none) catch |err| {
         if (err == error.OutOfMemory) return err;
         try testing.expectEqual(error.LimitExceeded, err);
         return;
@@ -652,6 +653,8 @@ fn sketchChain(_: void, smith: *Smith) anyerror!void {
 }
 
 test "Fuzz chains: generated sketch chains run clean on a plain test run, most of them checked" {
+    talloc.begin();
+    defer talloc.end();
     var prng = std.Random.DefaultPrng.init(PLAIN_RUN_SEED);
     var source = RandomSource{ .random = prng.random() };
     var checked: usize = 0;
@@ -704,7 +707,7 @@ fn Recording(comptime Inner: type) type {
         }
 
         fn keep(self: *Self, v: i64) void {
-            self.draws.append(testing.allocator, v) catch @panic("out of memory keeping a fuzz run's draws");
+            self.draws.append(talloc.allocator(), v) catch @panic("out of memory keeping a fuzz run's draws");
             if (self.log) |l| l.add(v);
         }
 
@@ -713,7 +716,7 @@ fn Recording(comptime Inner: type) type {
         fn deinit(self: *Self) void {
             if (self.watched) fuzz_watch.end();
             if (self.log) |l| l.clear();
-            self.draws.deinit(testing.allocator);
+            self.draws.deinit(talloc.allocator());
         }
 
         /// Prints the run's draws as one `replay:` line of `kind` (a line of a file given
@@ -914,8 +917,8 @@ fn replayLine(line: []const u8) !void {
     var words = std.mem.tokenizeAny(u8, line, " \t\r");
     const kind = std.meta.stringToEnum(ReplayKind, words.next() orelse return error.InvalidReplay) orelse return error.InvalidReplay;
     var draws: std.ArrayList(i64) = .empty;
-    defer draws.deinit(testing.allocator);
-    while (words.next()) |w| try draws.append(testing.allocator, std.fmt.parseInt(i64, w, 10) catch return error.InvalidReplay);
+    defer draws.deinit(talloc.allocator());
+    while (words.next()) |w| try draws.append(talloc.allocator(), std.fmt.parseInt(i64, w, 10) catch return error.InvalidReplay);
     var source: ScriptedSource = .{ .draws = draws.items };
     switch (kind) {
         .chain => _ = try runChain(&source, null),
@@ -943,6 +946,8 @@ test "Fuzz replay: the finds given with -Dfuzz-replay=FILE run clean" {
 }
 
 test "Fuzz replay: a recorded run plays back draw for draw, a chain, a curve, an arrangement and a solid chain" {
+    talloc.begin();
+    defer talloc.end();
     var prng = std.Random.DefaultPrng.init(PLAIN_RUN_SEED ^ 0x7e91);
     var source = RandomSource{ .random = prng.random() };
     for (std.enums.values(ReplayKind)) |kind| {
@@ -969,12 +974,12 @@ test "Fuzz replay: a recorded run plays back draw for draw, a chain, a curve, an
     }
     // A line read as the test reads a file's
     var line: std.ArrayList(u8) = .empty;
-    defer line.deinit(testing.allocator);
+    defer line.deinit(talloc.allocator());
     var recorded: Recording(*RandomSource) = .{ .inner = &source };
     defer recorded.deinit();
     _ = try runChain(&recorded, null);
-    try line.appendSlice(testing.allocator, "chain");
-    for (recorded.draws.items) |v| try line.print(testing.allocator, " {d}", .{v});
+    try line.appendSlice(talloc.allocator(), "chain");
+    for (recorded.draws.items) |v| try line.print(talloc.allocator(), " {d}", .{v});
     try replayLine(line.items);
     try testing.expectError(error.InvalidReplay, replayLine("ball 1 2 3"));
     try testing.expectError(error.InvalidReplay, replayLine("chain 1 x"));
@@ -1025,25 +1030,25 @@ test "Fuzz replay: a run's draws are written down as drawn; a run that never end
         defer if (!ended) recording.deinit();
         _ = try runSolids(&recording, null);
         // As a panic in the run's last call would leave it
-        const text = try tmp.dir.readFileAlloc(io, DRAWS_FILE_PREFIX ++ "solids.txt", testing.allocator, .limited(1 << 20));
-        defer testing.allocator.free(text);
+        const text = try tmp.dir.readFileAlloc(io, DRAWS_FILE_PREFIX ++ "solids.txt", talloc.allocator(), .limited(1 << 20));
+        defer talloc.allocator().free(text);
         var expected: std.ArrayList(u8) = .empty;
-        defer expected.deinit(testing.allocator);
-        try expected.appendSlice(testing.allocator, "replay: solids");
-        for (recording.draws.items) |v| try expected.print(testing.allocator, " {d}", .{v});
+        defer expected.deinit(talloc.allocator());
+        try expected.appendSlice(talloc.allocator(), "replay: solids");
+        for (recording.draws.items) |v| try expected.print(talloc.allocator(), " {d}", .{v});
         try testing.expectEqualStrings(expected.items, text);
         try replayLine(text["replay:".len..]);
         // The run ended: its line is gone, and the next one starts afresh
         recording.deinit();
         ended = true;
-        const after = try tmp.dir.readFileAlloc(io, DRAWS_FILE_PREFIX ++ "solids.txt", testing.allocator, .limited(1 << 20));
-        defer testing.allocator.free(after);
+        const after = try tmp.dir.readFileAlloc(io, DRAWS_FILE_PREFIX ++ "solids.txt", talloc.allocator(), .limited(1 << 20));
+        defer talloc.allocator().free(after);
         try testing.expectEqual(@as(usize, 0), after.len);
     }
 }
 
 test "Fuzz tally: a refusal past its share of the runs fails a plain run, refusals spread pass" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var spread: RefusalTally = .{};
     var dominant: RefusalTally = .{};
@@ -1071,6 +1076,8 @@ test "Fuzz tally: a refusal past its share of the runs fails a plain run, refusa
 }
 
 test "Fuzz overlay: generated arrangements label by their inputs' areas on a plain test run" {
+    talloc.begin();
+    defer talloc.end();
     var prng = std.Random.DefaultPrng.init(PLAIN_RUN_SEED ^ 0x0e71a7);
     var source = RandomSource{ .random = prng.random() };
     var checked: usize = 0;
@@ -1103,13 +1110,13 @@ fn runArrangement(source: anytype, tally: ?*RefusalTally) !Outcome {
 
 /// `runArrangement`'s run; a refusal's error into `refused`.
 fn arrangement(source: anytype, refused: *?anyerror) !Outcome {
-    var o = overlay_mod.Overlay.init(testing.allocator, tol);
+    var o = overlay_mod.Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     const n_inputs = source.valueRangeAtMost(u8, 1, MAX_INPUTS);
     var own_area: [MAX_INPUTS]f64 = @splat(0);
     var perimeter: [MAX_INPUTS]f64 = @splat(0);
     var given: [MAX_INPUTS]std.ArrayList(overlay_mod.InputEdge) = @splat(.empty);
-    defer for (&given) |*g| g.deinit(testing.allocator);
+    defer for (&given) |*g| g.deinit(talloc.allocator());
     for (0..n_inputs) |k| {
         _ = o.addInput() catch |err| return refuse(refused, err);
         const rings = source.valueRangeAtMost(u8, 1, MAX_INPUT_RINGS);
@@ -1118,7 +1125,7 @@ fn arrangement(source: anytype, refused: *?anyerror) !Outcome {
             const n = try arrangementRing(source, &ring);
             for (ring[0..n]) |e| {
                 o.addEdge(e) catch |err| return refuse(refused, err);
-                try given[k].append(testing.allocator, e);
+                try given[k].append(talloc.allocator(), e);
                 own_area[k] += greenTerm(e, given[k].items[0].a) / 2;
                 perimeter[k] += edgeLength(e);
             }
@@ -1156,19 +1163,19 @@ fn expectArrangementMovedWhole(source: anytype, inputs: []const []const overlay_
     const shift = MOVE_SHIFTS_2D[source.index(MOVE_SHIFTS_2D.len)];
     errdefer std.debug.print("moved whole: turned {d} about z, shifted ({d}, {d})\n", .{ angle, shift[0], shift[1] });
     const turn: Vec2 = .{ @cos(angle), @sin(angle) };
-    var moved = overlay_mod.Overlay.init(testing.allocator, tol);
+    var moved = overlay_mod.Overlay.init(talloc.allocator(), tol);
     defer moved.deinit();
     var own_area: [MAX_INPUTS]f64 = @splat(0);
     var perimeter: [MAX_INPUTS]f64 = @splat(0);
     var given: [MAX_INPUTS]std.ArrayList(overlay_mod.InputEdge) = @splat(.empty);
-    defer for (&given) |*g| g.deinit(testing.allocator);
+    defer for (&given) |*g| g.deinit(talloc.allocator());
     for (inputs, 0..) |edges_k, k| {
         _ = moved.addInput() catch |err| return refusedMove(err);
         for (edges_k) |e| {
             var m: overlay_mod.InputEdge = .{ .a = movedPoint(e.a, turn, shift), .b = movedPoint(e.b, turn, shift) };
             if (e.arc) |arc| m.arc = .{ .c = movedPoint(arc.c, turn, shift), .r = arc.r, .ccw = arc.ccw };
             moved.addEdge(m) catch |err| return refusedMove(err);
-            try given[k].append(testing.allocator, m);
+            try given[k].append(talloc.allocator(), m);
             own_area[k] += greenTerm(m, given[k].items[0].a) / 2;
             perimeter[k] += edgeLength(m);
         }
@@ -1196,7 +1203,7 @@ fn movedPoint(p: Vec2, turn: Vec2, shift: Vec2) Vec2 {
 /// exact one (`overlay.arcCrossings`, `orient2d`).
 fn expectLabels(o: *const overlay_mod.Overlay, inputs: []const []const overlay_mod.InputEdge) !void {
     var face_edges: std.ArrayList(overlay_mod.InputEdge) = .empty;
-    defer face_edges.deinit(testing.allocator);
+    defer face_edges.deinit(talloc.allocator());
     for (o.faces.items, 0..) |f, fi| {
         // The face's cycles as edges, and its outer cycle's longest piece
         face_edges.clearRetainingCapacity();
@@ -1204,14 +1211,14 @@ fn expectLabels(o: *const overlay_mod.Overlay, inputs: []const []const overlay_m
         var longest_length: f64 = 0;
         for (o.halvesOf(f.outer)) |h| {
             const e = halfEdge(o, h);
-            try face_edges.append(testing.allocator, e);
+            try face_edges.append(talloc.allocator(), e);
             const length = edgeLength(e);
             if (length > longest_length) {
                 longest_length = length;
                 longest = e;
             }
         }
-        for (o.holesOf(@intCast(fi))) |hole| for (o.halvesOf(hole)) |h| try face_edges.append(testing.allocator, halfEdge(o, h));
+        for (o.holesOf(@intCast(fi))) |hole| for (o.halvesOf(hole)) |h| try face_edges.append(talloc.allocator(), halfEdge(o, h));
         const along = longest orelse continue;
         if (longest_length < LABEL_PROBE_MIN * tol.zone) continue;
         const p = leftOfMiddle(along, @max(LABEL_PROBE_SHARE * longest_length, LABEL_PROBE_MIN * tol.zone));
@@ -1310,7 +1317,7 @@ test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting
     // input's edges once. (The other nesting find of that day, a lens beside two arcs'
     // lowest point, went wrong in the sketch builder's nesting of its boundary, after the
     // overlay: the sheet overlap rule sees that one.)
-    var o = overlay_mod.Overlay.init(testing.allocator, tol);
+    var o = overlay_mod.Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     const r = 2.1213203435596424;
     const v: Vec2 = .{ 3.3708286933869704, -0.4999999999999998 };
@@ -1435,7 +1442,7 @@ const Log = struct {
     text: std.ArrayList(u8) = .empty,
 
     fn add(self: *Log, comptime fmt: []const u8, args: anytype) !void {
-        try self.text.print(testing.allocator, fmt, args);
+        try self.text.print(talloc.allocator(), fmt, args);
     }
 };
 
@@ -1443,9 +1450,9 @@ const Op = enum { boolean, offset, hull, extrude, queries };
 
 fn runChain(smith: anytype, tally: ?*RefusalTally) !Outcome {
     var log: Log = .{};
-    defer log.text.deinit(testing.allocator);
+    defer log.text.deinit(talloc.allocator());
     errdefer std.debug.print("the chain that failed:\n{s}", .{log.text.items});
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     defer if (tally) |t| t.add(&diag);
 
@@ -1453,7 +1460,7 @@ fn runChain(smith: anytype, tally: ?*RefusalTally) !Outcome {
     defer current.deinit();
     try expectSound(&current, &diag);
     // The chain's first sheet and the steps that made the next, for the chain moved whole
-    var first = try current.clone(testing.allocator);
+    var first = try current.clone(talloc.allocator());
     defer first.deinit();
     var steps: std.ArrayList(SheetStep) = .empty;
     defer {
@@ -1461,7 +1468,7 @@ fn runChain(smith: anytype, tally: ?*RefusalTally) !Outcome {
             .boolean => |*s| s.other.deinit(),
             else => {},
         };
-        steps.deinit(testing.allocator);
+        steps.deinit(talloc.allocator());
     }
 
     const ops = smith.valueRangeAtMost(u8, 0, MAX_OPS);
@@ -1473,11 +1480,11 @@ fn runChain(smith: anytype, tally: ?*RefusalTally) !Outcome {
                 const op = pick(boolean.Op, smith);
                 try log.add("  {s}\n", .{@tagName(op)});
                 try expectAreaIdentities(&current, &other, &diag);
-                var result = boolean.boolean(testing.allocator, &.{ &current, &other }, op, .{}, &diag) catch |err| return clean(err);
+                var result = boolean.boolean(talloc.allocator(), &.{ &current, &other }, op, .{}, &diag) catch |err| return clean(err);
                 errdefer result.deinit();
                 try expectSound(&result, &diag);
-                var kept = try other.clone(testing.allocator);
-                steps.append(testing.allocator, .{ .boolean = .{ .other = kept, .op = op } }) catch |err| {
+                var kept = try other.clone(talloc.allocator());
+                steps.append(talloc.allocator(), .{ .boolean = .{ .other = kept, .op = op } }) catch |err| {
                     kept.deinit();
                     return err;
                 };
@@ -1490,23 +1497,23 @@ fn runChain(smith: anytype, tally: ?*RefusalTally) !Outcome {
                 const join = pick(offset.Join, smith);
                 const limit: f64 = if (extreme) EXTREMES[smith.index(EXTREMES.len)] else @floatFromInt(smith.valueRangeAtMost(u8, 2, 4));
                 try log.add("  offset {d} {s} miter {d}\n", .{ delta, @tagName(join), limit });
-                var result = offset.offset(testing.allocator, &current, delta, join, limit, .{}, &diag) catch |err| return clean(err);
+                var result = offset.offset(talloc.allocator(), &current, delta, join, limit, .{}, &diag) catch |err| return clean(err);
                 errdefer result.deinit();
                 try expectSound(&result, &diag);
                 // Shrunk, the sheet holds its result; grown, the result holds the sheet
                 if (delta < 0) try expectWithin(&result, &current, &diag) else try expectWithin(&current, &result, &diag);
-                try steps.append(testing.allocator, .{ .offset = .{ .delta = delta, .join = join, .limit = limit } });
+                try steps.append(talloc.allocator(), .{ .offset = .{ .delta = delta, .join = join, .limit = limit } });
                 current.deinit();
                 current = result;
             },
             .hull => {
                 try log.add("  hull\n", .{});
-                var result = hull.hull(testing.allocator, &.{&current}, .{}, &diag) catch |err| return clean(err);
+                var result = hull.hull(talloc.allocator(), &.{&current}, .{}, &diag) catch |err| return clean(err);
                 errdefer result.deinit();
                 try expectSound(&result, &diag);
                 // A hull holds its own vertices and is convex
                 try testing.expect(try query.isConvex(&result, &diag));
-                try steps.append(testing.allocator, .hull);
+                try steps.append(talloc.allocator(), .hull);
                 current.deinit();
                 current = result;
             },
@@ -1520,8 +1527,8 @@ fn runChain(smith: anytype, tally: ?*RefusalTally) !Outcome {
                 try log.add("  queries at ({d}, {d})\n", .{ p[0], p[1] });
                 _ = try query.contains(&current, p, tol.zone, &diag);
                 _ = try query.isConvex(&current, &diag);
-                var contours = try query.contours(testing.allocator, &current, .{}, &diag);
-                defer contours.deinit(testing.allocator);
+                var contours = try query.contours(talloc.allocator(), &current, .{}, &diag);
+                defer contours.deinit(talloc.allocator());
                 // One contour per loop; none for the empty sheet
                 try testing.expectEqual(current.counts().loops, contours.count());
             },
@@ -1563,19 +1570,19 @@ fn expectSheetMovedWhole(source: anytype, log: *Log, first: *const Body, steps: 
         errdefer std.debug.print("the chain's result, moved\n", .{});
         try expectMovedSheet(&held, diag);
     }
-    var moved = transform.transform(testing.allocator, first, &move, .{}, diag) catch |err| return refusedMove(err);
+    var moved = transform.transform(talloc.allocator(), first, &move, .{}, diag) catch |err| return refusedMove(err);
     defer moved.deinit();
     try expectSound(&moved, diag);
     for (steps) |step| {
         if (step == .hull and hasArcs(&moved)) return;
         var next = switch (step) {
             .boolean => |s| made: {
-                var other = transform.transform(testing.allocator, &s.other, &move, .{}, diag) catch |err| return refusedMove(err);
+                var other = transform.transform(talloc.allocator(), &s.other, &move, .{}, diag) catch |err| return refusedMove(err);
                 defer other.deinit();
-                break :made boolean.boolean(testing.allocator, &.{ &moved, &other }, s.op, .{}, diag);
+                break :made boolean.boolean(talloc.allocator(), &.{ &moved, &other }, s.op, .{}, diag);
             },
-            .offset => |s| offset.offset(testing.allocator, &moved, s.delta, s.join, s.limit, .{}, diag),
-            .hull => hull.hull(testing.allocator, &.{&moved}, .{}, diag),
+            .offset => |s| offset.offset(talloc.allocator(), &moved, s.delta, s.join, s.limit, .{}, diag),
+            .hull => hull.hull(talloc.allocator(), &.{&moved}, .{}, diag),
         } catch |err| {
             _ = try clean(err);
             return;
@@ -1730,7 +1737,7 @@ fn sheet(smith: anytype, log: *Log, diag: *Diagnostics) !?Body {
         try log.add(";", .{});
     }
     try log.add("\n", .{});
-    return primitives.outlines(testing.allocator, tol, rings[0..ring_count], diag) catch |err| {
+    return primitives.outlines(talloc.allocator(), tol, rings[0..ring_count], diag) catch |err| {
         _ = try clean(err);
         return null;
     };
@@ -1754,14 +1761,14 @@ fn expectMovedSheet(body: *const Body, diag: *Diagnostics) !void {
 }
 
 fn expectSheet(body: *const Body, moved: bool, diag: *Diagnostics) !void {
-    var report = try check.run(testing.allocator, body, .global);
-    defer report.deinit(testing.allocator);
+    var report = try check.run(talloc.allocator(), body, .global);
+    defer report.deinit(talloc.allocator());
     if (!report.ok()) {
         std.debug.print("the checker: {f}\n", .{report.first().?});
         return error.ResultNotValid;
     }
     // No two faces over one region (the rule the checker cannot run: it needs the overlay)
-    overlap.check(testing.allocator, body, diag) catch |err| {
+    overlap.check(talloc.allocator(), body, diag) catch |err| {
         if (moved) {
             if (oracle.clean(err)) |_| return else |_| {}
         }
@@ -1776,8 +1783,8 @@ fn expectSheet(body: *const Body, moved: bool, diag: *Diagnostics) !void {
     try testing.expect(m.area > 0);
     // Its triangulation covers its outline polygon exactly, and that polygon is within
     // the chords' sagitta areas of the exact area
-    var mesh = try tessellate.tessellate(testing.allocator, body, .{}, .{}, diag);
-    defer mesh.deinit(testing.allocator);
+    var mesh = try tessellate.tessellate(talloc.allocator(), body, .{}, .{}, diag);
+    defer mesh.deinit(talloc.allocator());
     var covered: f64 = 0;
     for (mesh.triangles) |t| {
         const a = mesh.positions[t[0]];
@@ -1785,8 +1792,8 @@ fn expectSheet(body: *const Body, moved: bool, diag: *Diagnostics) !void {
         const c = mesh.positions[t[2]];
         covered += vec.cross(vec.sub(b, a), vec.sub(c, a))[2] / 2;
     }
-    var outline = try query.contours(testing.allocator, body, .{}, diag);
-    defer outline.deinit(testing.allocator);
+    var outline = try query.contours(talloc.allocator(), body, .{}, diag);
+    defer outline.deinit(talloc.allocator());
     var polygon_area: f64 = 0;
     var perimeter: f64 = 0;
     for (0..outline.count()) |i| {
@@ -1816,25 +1823,25 @@ fn expectSheet(body: *const Body, moved: bool, diag: *Diagnostics) !void {
 /// exact one within the chords' share (the sides' quads run between the caps' chords); a
 /// refusal of the extrusion is clean.
 fn expectSolidMesh(sheet_body: *const Body, height: f64, diag: *Diagnostics) !void {
-    var solid = sweep.extrude(testing.allocator, sheet_body, .{ 0, 0, height }, .{}, diag) catch |err| {
+    var solid = sweep.extrude(talloc.allocator(), sheet_body, .{ 0, 0, height }, .{}, diag) catch |err| {
         _ = try clean(err);
         return;
     };
     defer solid.deinit();
-    var report = try check.run(testing.allocator, &solid, .global);
-    defer report.deinit(testing.allocator);
+    var report = try check.run(talloc.allocator(), &solid, .global);
+    defer report.deinit(talloc.allocator());
     if (!report.ok()) {
         std.debug.print("the checker on the extrusion: {f}\n", .{report.first().?});
         return error.ResultNotValid;
     }
     // Its faces meet only on their boundaries and its solids lie apart (the planar pairs:
     // curved ones are M5's)
-    solid_overlap.check(testing.allocator, &solid, .{}, diag) catch |err| {
+    solid_overlap.check(talloc.allocator(), &solid, .{}, diag) catch |err| {
         std.debug.print("the overlap rules on the extrusion: {f}\n", .{diag});
         return err;
     };
-    var mesh = try tessellate.tessellate(testing.allocator, &solid, .{}, .{}, diag);
-    defer mesh.deinit(testing.allocator);
+    var mesh = try tessellate.tessellate(talloc.allocator(), &solid, .{}, .{}, diag);
+    defer mesh.deinit(talloc.allocator());
     errdefer {
         std.debug.print("the solid's mesh: {d} vertices, {d} triangles; faces:", .{ mesh.positions.len, mesh.triangles.len });
         for (mesh.faces) |range| std.debug.print(" {s}", .{@tagName(range.status)});
@@ -1848,7 +1855,7 @@ fn expectSolidMesh(sheet_body: *const Body, height: f64, diag: *Diagnostics) !vo
     // itself (a sheet's slit, or a ring through a point twice, extruded) the sweep refuses,
     // `pinched`, as the boolean does; and every mesh is watertight, each directed side
     // matched by as many reverses, with nothing degenerate
-    const verdict = try validate.grade(testing.allocator, mesh.triangles, mesh.positions.len);
+    const verdict = try validate.grade(talloc.allocator(), mesh.triangles, mesh.positions.len);
     try testing.expectEqual(@as(u32, 0), verdict.degenerate_triangles);
     var body_singular = false;
     for (report.shells.items) |sg| {
@@ -1863,11 +1870,11 @@ fn expectSolidMesh(sheet_body: *const Body, height: f64, diag: *Diagnostics) !vo
     // Watertight still, checked below
     if (!sliver) try testing.expect(verdict.grade.isManifoldClosed());
     var sides: std.AutoHashMapUnmanaged([2]u32, i32) = .empty;
-    defer sides.deinit(testing.allocator);
+    defer sides.deinit(talloc.allocator());
     for (mesh.triangles) |t| for (0..3) |k| {
         const a = t[k];
         const b = t[(k + 1) % 3];
-        const entry = try sides.getOrPut(testing.allocator, .{ @min(a, b), @max(a, b) });
+        const entry = try sides.getOrPut(talloc.allocator(), .{ @min(a, b), @max(a, b) });
         if (!entry.found_existing) entry.value_ptr.* = 0;
         entry.value_ptr.* += if (a < b) 1 else -1;
     };
@@ -1899,7 +1906,7 @@ fn expectSolidMesh(sheet_body: *const Body, height: f64, diag: *Diagnostics) !vo
 fn expectSlices(solid: *const Body, sheet_body: *const Body, height: f64, diag: *Diagnostics) !void {
     const a_sheet = (try mass.mass(sheet_body, .{}, diag)).area;
     for ([_]f64{ 0, height * oracle.SLICE_AT, height }) |z| {
-        var cut = section.slice(testing.allocator, solid, z, .{}, diag) catch |err| {
+        var cut = section.slice(talloc.allocator(), solid, z, .{}, diag) catch |err| {
             _ = try clean(err);
             continue;
         };
@@ -1915,7 +1922,7 @@ fn expectSlices(solid: *const Body, sheet_body: *const Body, height: f64, diag: 
         try expectWithin(&cut, sheet_body, diag);
         try expectWithin(sheet_body, &cut, diag);
     }
-    var lying = transform.transform(testing.allocator, solid, &Affine.rotate(vec.X3, std.math.pi / 2.0), .{}, diag) catch |err| {
+    var lying = transform.transform(talloc.allocator(), solid, &Affine.rotate(vec.X3, std.math.pi / 2.0), .{}, diag) catch |err| {
         _ = try clean(err);
         return;
     };
@@ -1933,10 +1940,10 @@ fn expectSlices(solid: *const Body, sheet_body: *const Body, height: f64, diag: 
 /// is (`oracle.clean`). Nothing for the empty solid.
 fn expectSliced(solid: *const Body, strict: bool, diag: *Diagnostics) !void {
     if (solid.isEmpty()) return;
-    var index = try solid_query.FaceIndex.build(testing.allocator, solid, diag);
-    defer index.deinit(testing.allocator);
+    var index = try solid_query.FaceIndex.build(talloc.allocator(), solid, diag);
+    defer index.deinit(talloc.allocator());
     const z = index.box.min[2] + oracle.SLICE_AT * index.box.size()[2];
-    var cut = section.slice(testing.allocator, solid, z, .{}, diag) catch |err| return sliceRefused(err, strict);
+    var cut = section.slice(talloc.allocator(), solid, z, .{}, diag) catch |err| return sliceRefused(err, strict);
     defer cut.deinit();
     errdefer std.debug.print("the section at {d}\n", .{z});
     try expectSound(&cut, diag);
@@ -1955,8 +1962,8 @@ fn sliceRefused(err: anyerror, strict: bool) anyerror!void {
 /// left), and at the ray's midpoint the count is the midpoint's containment (when the
 /// midpoint is off the boundary); a refusal of a classification is clean.
 fn expectQueries(solid: *const Body, height: f64, diag: *Diagnostics) !void {
-    var index = try solid_query.FaceIndex.build(testing.allocator, solid, diag);
-    defer index.deinit(testing.allocator);
+    var index = try solid_query.FaceIndex.build(talloc.allocator(), solid, diag);
+    defer index.deinit(talloc.allocator());
     // Over the solid's own box (a hull's or an offset's arcs reach past the grid), from
     // outside it to outside it
     const box = index.box;
@@ -1970,11 +1977,11 @@ fn expectQueries(solid: *const Body, height: f64, diag: *Diagnostics) !void {
         rays[QUERY_RAYS + i] = .{ .o = .{ box.min[0] - 1, y, height * 0.43 }, .e = .{ box.max[0] + 1, y + 0.17, height * 0.43 } };
     }
     for (rays) |ray| {
-        const hits = solid_query.raycast.cast(testing.allocator, solid, &index, ray.o, ray.e, .{}, diag) catch |err| {
+        const hits = solid_query.raycast.cast(talloc.allocator(), solid, &index, ray.o, ray.e, .{}, diag) catch |err| {
             _ = try clean(err);
             continue;
         };
-        defer testing.allocator.free(hits);
+        defer talloc.allocator().free(hits);
         errdefer {
             std.debug.print("ray {any} → {any}:", .{ ray.o, ray.e });
             for (hits) |h| std.debug.print(" ({d}, {d})", .{ h.t, h.crossing });
@@ -1990,7 +1997,7 @@ fn expectQueries(solid: *const Body, height: f64, diag: *Diagnostics) !void {
         }
         try testing.expectEqual(@as(i32, 0), count);
         const mid = vec.lerp(ray.o, ray.e, 0.5);
-        const place = solid_query.point_in_body.classify(testing.allocator, solid, &index, mid, .{}, diag) catch |err| {
+        const place = solid_query.point_in_body.classify(talloc.allocator(), solid, &index, mid, .{}, diag) catch |err| {
             _ = try clean(err);
             continue;
         };
@@ -2003,8 +2010,8 @@ fn expectQueries(solid: *const Body, height: f64, diag: *Diagnostics) !void {
 /// sagitta area of one segment of its circle's grid, `½ r² (θ − sin θ)`.
 fn chordBound(body: *const Body, diag: *Diagnostics) !f64 {
     const resolution: tolerance.Resolution = .{};
-    var edge_points = try edges.discretize(testing.allocator, body, resolution, diag);
-    defer edge_points.deinit(testing.allocator);
+    var edge_points = try edges.discretize(talloc.allocator(), body, resolution, diag);
+    defer edge_points.deinit(talloc.allocator());
     var bound: f64 = 0;
     for (body.edges.items, 0..) |e, i| {
         if (e.flags.tombstone) continue;
@@ -2022,7 +2029,7 @@ fn chordBound(body: *const Body, diag: *Diagnostics) !f64 {
 /// `inner` lies within `outer`: A(inner ∩ outer) = A(inner) (a refusal of the
 /// intersection is a clean error, not a failure).
 fn expectWithin(inner: *const Body, outer: *const Body, diag: *Diagnostics) !void {
-    var both = boolean.boolean(testing.allocator, &.{ inner, outer }, .intersection, .{}, diag) catch |err| {
+    var both = boolean.boolean(talloc.allocator(), &.{ inner, outer }, .intersection, .{}, diag) catch |err| {
         _ = try clean(err);
         return;
     };
@@ -2040,8 +2047,8 @@ fn weldingSlack(body: *const Body, diag: *Diagnostics) !f64 {
 
 /// A sheet's perimeter, chorded at the default resolution (a fair measure of it).
 fn perimeterOf(body: *const Body, diag: *Diagnostics) !f64 {
-    var outline = try query.contours(testing.allocator, body, .{}, diag);
-    defer outline.deinit(testing.allocator);
+    var outline = try query.contours(talloc.allocator(), body, .{}, diag);
+    defer outline.deinit(talloc.allocator());
     var perimeter: f64 = 0;
     for (0..outline.count()) |i| {
         const contour = outline.contour(i);
@@ -2060,7 +2067,7 @@ fn expectAreaIdentities(p: *const Body, q: *const Body, diag: *Diagnostics) !voi
     const ops = [_]boolean.Op{ .@"union", .intersection, .difference };
     var areas: [3]f64 = undefined;
     for (ops, 0..) |op, i| {
-        results[i] = boolean.boolean(testing.allocator, &.{ p, q }, op, .{}, diag) catch |err| {
+        results[i] = boolean.boolean(talloc.allocator(), &.{ p, q }, op, .{}, diag) catch |err| {
             _ = try clean(err);
             return;
         };
@@ -2072,6 +2079,8 @@ fn expectAreaIdentities(p: *const Body, q: *const Body, diag: *Diagnostics) !voi
 }
 
 test "Fuzz chords: generated free-form curves on a plain test run are certified or refused, the 2026-11-12 find included" {
+    talloc.begin();
+    defer talloc.end();
     // A rational cubic whose weights run from 2.8e-3 to 4.6e3: its hull certified a span
     // 6e-12 short of where the curve reached, by rounding; the certificate now leaves room
     // for the curve's own rounding, so such a curve's edge is refused
@@ -2082,11 +2091,11 @@ test "Fuzz chords: generated free-form curves on a plain test run are certified 
         .{ -4.17e-3, 21.3, 5.48, 2.81e-3 },      .{ -0.451, 0.936, 51.2, 0.903 },
     };
     const curve: curves.Curve = .{ .nurbs = .{ .degree = 3, .knots = &knots, .points = &points } };
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var out: std.ArrayList(f64) = .empty;
-    defer out.deinit(testing.allocator);
-    try testing.expectError(error.LimitExceeded, chords.sampleParams(testing.allocator, curve, 0.13, 1, .{ .segments = 179 }, &out, &diag, .none));
+    defer out.deinit(talloc.allocator());
+    try testing.expectError(error.LimitExceeded, chords.sampleParams(talloc.allocator(), curve, 0.13, 1, .{ .segments = 179 }, &out, &diag, .none));
     // And many generated curves, each certified to the dense check or refused
     var prng = std.Random.DefaultPrng.init(PLAIN_RUN_SEED);
     var source: RandomSource = .{ .random = prng.random() };
@@ -2175,6 +2184,8 @@ fn solidChain(_: void, smith: *Smith) anyerror!void {
 }
 
 test "Fuzz solids: generated chains of booleans of solids run clean on a plain test run, most of them checked" {
+    talloc.begin();
+    defer talloc.end();
     var prng = std.Random.DefaultPrng.init(PLAIN_RUN_SEED ^ 0x5011d5);
     var source = RandomSource{ .random = prng.random() };
     var checked: usize = 0;
@@ -2190,6 +2201,8 @@ test "Fuzz solids: generated chains of booleans of solids run clean on a plain t
 }
 
 test "Fuzz solids: a union along a sloped face, its edge within the intersection tolerance of the face, stays sound moved by the chains' turns and shifts" {
+    talloc.begin();
+    defer talloc.end();
     // Audit 2's item 4: a result's gaps were set at its own size, and the checker after a
     // move far out measures them with the rounding there. The union of find bx's operands
     // where it is made (the plate's edge within the tolerance of the hull's sloped face),
@@ -2211,7 +2224,7 @@ test "Fuzz solids: a union along a sloped face, its edge within the intersection
 /// the overlap rules too, which take most of the time, or their refusal of a relation the
 /// move put at the tolerance to rounding).
 fn expectMovedEverywhere(result: *const Body) !void {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (MOVE_SHIFTS) |shift| {
         errdefer std.debug.print("moved: shifted ({d}, {d}, {d})\n", .{ shift[0], shift[1], shift[2] });
@@ -2229,7 +2242,7 @@ fn expectMovedEverywhere(result: *const Body) !void {
 /// A made body under a rigid move, which `transform` checks: null for a clean refusal;
 /// one the checker refuses (`NotValid`) is a find.
 fn resultMoved(result: *const Body, move: *const Affine, diag: *Diagnostics) !?Body {
-    return transform.transform(testing.allocator, result, move, .{}, diag) catch |err| {
+    return transform.transform(talloc.allocator(), result, move, .{}, diag) catch |err| {
         if (err == error.NotValid) std.debug.print("the moved result: {f}\n", .{diag.first().?});
         try oracle.clean(err);
         return null;
@@ -2237,6 +2250,8 @@ fn resultMoved(result: *const Body, move: *const Affine, diag: *Diagnostics) !?B
 }
 
 test "Fuzz solids: a plate's corner edge put on a hull's face within the tolerance off its plane is sliced as the solid holds it, as far as the solid knows its boundary" {
+    talloc.begin();
+    defer talloc.end();
     // The locus session's find ei on 5e73cbcd, as the fuzzer drew it: a plate's corner
     // edge on a hull's face 1.77e-5 off that face's plane, within the intersection
     // tolerance, by design. The section runs along the edge's line, the classification
@@ -2254,6 +2269,8 @@ test "Fuzz solids: a plate's corner edge put on a hull's face within the toleran
 }
 
 test "Fuzz solids: a plate's face put on the plane of its coplanar group off its edges is sliced as the solid holds it, as far as the solid knows its boundary" {
+    talloc.begin();
+    defer talloc.end();
     // The locus_solids session's find el on 5e73cbcd, ei's the other way, as the fuzzer drew
     // it: two plates touching along a line, the second's bottom 6e-6 under the first's top,
     // one plane to the paves (D28: the group's plane, the first's top), its edges where
@@ -2274,6 +2291,8 @@ test "Fuzz solids: a plate's face put on the plane of its coplanar group off its
 }
 
 test "Fuzz solids: a point past a wedge's thin edge, between its faces' planes, is classified as the section holds it, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The locus session's find ep on 621b9ee0, as the fuzzer drew it: a box turned 1e-6
     // about x, intersected with a plate turned 0.3 about z, the plate's bottom about 2e-5
     // under the box's top. The result is a wedge, the two faces meeting by the tolerance at
@@ -2292,7 +2311,7 @@ test "Fuzz solids: a point past a wedge's thin edge, between its faces' planes, 
         Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
     };
     const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var box_shape = try boxFrom(EP_BOX[0], EP_BOX[1], tol, &diag);
     defer box_shape.deinit();
@@ -2302,13 +2321,13 @@ test "Fuzz solids: a point past a wedge's thin edge, between its faces' planes, 
         errdefer std.debug.print("the box turned {e}, the plate lifted {e}, move {d}\n", .{ turn, lift, m });
         const box_place = Affine.translate(EP_BOX_NUDGE).compose(&Affine.translate(EP_BOX_MOVE).compose(&Affine.rotateAbout(middle, vec.X3, turn)));
         const plate_place = Affine.translate(vec.add(EP_PLATE_NUDGE, .{ 0, 0, lift })).compose(&Affine.translate(EP_PLATE_MOVE).compose(&Affine.scaleBy(EP_PLATE_SCALE).compose(&Affine.rotateAbout(middle, vec.Z3, EP_PLATE_TURN))));
-        var placed = [2]Body{ try transform.transform(testing.allocator, &box_shape, &box_place, .{}, &diag), try transform.transform(testing.allocator, &plate_shape, &plate_place, .{}, &diag) };
+        var placed = [2]Body{ try transform.transform(talloc.allocator(), &box_shape, &box_place, .{}, &diag), try transform.transform(talloc.allocator(), &plate_shape, &plate_place, .{}, &diag) };
         defer for (&placed) |*body| body.deinit();
-        var operands = [2]Body{ try transform.transform(testing.allocator, &placed[0], &move, .{}, &diag), try transform.transform(testing.allocator, &placed[1], &move, .{}, &diag) };
+        var operands = [2]Body{ try transform.transform(talloc.allocator(), &placed[0], &move, .{}, &diag), try transform.transform(talloc.allocator(), &placed[1], &move, .{}, &diag) };
         defer for (&operands) |*body| body.deinit();
         try expectSlicedEitherWay(&operands, .intersection, 0);
         for ([2][2]*const Body{ .{ &operands[0], &operands[1] }, .{ &operands[1], &operands[0] } }) |pair| {
-            var result = solid_boolean.pipeline.boolean(testing.allocator, pair[0], pair[1], .intersection, .{}, &diag, null) catch |err| {
+            var result = solid_boolean.pipeline.boolean(talloc.allocator(), pair[0], pair[1], .intersection, .{}, &diag, null) catch |err| {
                 try oracle.clean(err);
                 continue;
             };
@@ -2324,8 +2343,8 @@ test "Fuzz solids: a point past a wedge's thin edge, between its faces' planes, 
 /// at 0 or 1 and end at the end's containment, where that is off the boundary
 /// (`raycast.cast`; KupCAD's `ray_cast`). A refusal is clean.
 fn expectSegmentsThroughFeet(solid: *const Body, probe: vec.Vec3, diag: *Diagnostics) !void {
-    var index = try solid_query.FaceIndex.build(testing.allocator, solid, diag);
-    defer index.deinit(testing.allocator);
+    var index = try solid_query.FaceIndex.build(talloc.allocator(), solid, diag);
+    defer index.deinit(talloc.allocator());
     for (0..solid.faces.items.len) |i| {
         const f = types.FaceIndex.of(@intCast(i));
         if (solid.face(f).flags.tombstone) continue;
@@ -2333,11 +2352,11 @@ fn expectSegmentsThroughFeet(solid: *const Body, probe: vec.Vec3, diag: *Diagnos
         const foot = solid.geometry.surface(solid.face(f).surface).eval(uv[0], uv[1]);
         const end = vec.add(foot, vec.sub(foot, probe));
         if (vec.distance(probe, end) == 0) continue;
-        const hits = solid_query.raycast.cast(testing.allocator, solid, &index, probe, end, .{}, diag) catch |err| {
+        const hits = solid_query.raycast.cast(talloc.allocator(), solid, &index, probe, end, .{}, diag) catch |err| {
             _ = try clean(err);
             continue;
         };
-        defer testing.allocator.free(hits);
+        defer talloc.allocator().free(hits);
         errdefer {
             std.debug.print("segment {any} → {any} (face {d}):", .{ probe, end, i });
             for (hits) |h| std.debug.print(" ({d}, {d})", .{ h.t, h.crossing });
@@ -2348,7 +2367,7 @@ fn expectSegmentsThroughFeet(solid: *const Body, probe: vec.Vec3, diag: *Diagnos
             count += h.crossing;
             try testing.expect(count == 0 or count == 1);
         }
-        const place = solid_query.point_in_body.classify(testing.allocator, solid, &index, end, .{}, diag) catch |err| {
+        const place = solid_query.point_in_body.classify(talloc.allocator(), solid, &index, end, .{}, diag) catch |err| {
             _ = try clean(err);
             continue;
         };
@@ -2358,6 +2377,8 @@ fn expectSegmentsThroughFeet(solid: *const Body, probe: vec.Vec3, diag: *Diagnos
 }
 
 test "Fuzz solids: a point under a plate, beside a box whose corner its bottom's edge ends at off that edge's line, is outside their union, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The locus_solids session's find eq on 621b9ee0, as the fuzzer drew it: a box (zone
     // 1e-5) and a plate over it (zone 1e-4), the plate's front 1.9e-4 before the box's,
     // within the tolerance, united, then less a hull. The union's bottom face runs along
@@ -2378,13 +2399,13 @@ test "Fuzz solids: a point under a plate, beside a box whose corner its bottom's
         Affine.translate(EI_FAR),
         Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
     };
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var box_shape = try boxFrom(EQ_BOX[0], EQ_BOX[1], tol, &diag);
     defer box_shape.deinit();
     var plate_shape = try boxFrom(EQ_PLATE[0], EQ_PLATE[1], tolerance.Tolerance.fromZone(EQ_PLATE_ZONE), &diag);
     defer plate_shape.deinit();
-    var hull_shape = try solid_hull.hull(testing.allocator, tol, &EQ_HULL, &diag);
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &EQ_HULL, &diag);
     defer hull_shape.deinit();
     for (EQ_PLATE_Y_NUDGES) |y_nudge| for (moves, 0..) |move, m| {
         const places = [3]Affine{
@@ -2396,21 +2417,21 @@ test "Fuzz solids: a point under a plate, beside a box whose corner its bottom's
         var built: usize = 0;
         defer for (operands[0..built]) |*body| body.deinit();
         for ([_]*const Body{ &box_shape, &plate_shape, &hull_shape }, places) |shape, place| {
-            var placed = try transform.transform(testing.allocator, shape, &place, .{}, &diag);
+            var placed = try transform.transform(talloc.allocator(), shape, &place, .{}, &diag);
             defer placed.deinit();
-            operands[built] = try transform.transform(testing.allocator, &placed, &move, .{}, &diag);
+            operands[built] = try transform.transform(talloc.allocator(), &placed, &move, .{}, &diag);
             built += 1;
         }
         for ([_]bool{ false, true }) |plate_first| {
             errdefer std.debug.print("the plate nudged {e} in y, move {d}, the plate first {}\n", .{ y_nudge, m, plate_first });
             var joined = if (plate_first) try solid_boolean.tests.sound(&operands[1], &operands[0], .@"union") else try solid_boolean.tests.sound(&operands[0], &operands[1], .@"union");
             defer joined.deinit();
-            var index = try solid_query.FaceIndex.build(testing.allocator, &joined, &diag);
-            defer index.deinit(testing.allocator);
+            var index = try solid_query.FaceIndex.build(talloc.allocator(), &joined, &diag);
+            defer index.deinit(talloc.allocator());
             for (EQ_PROBE_YS) |y| {
                 const probe = move.point(.{ EQ_PROBE_X, y, EQ_PROBE_Z });
                 errdefer std.debug.print("the probe {any}\n", .{probe});
-                try testing.expectEqual(solid_query.point_in_body.Place.outside, try solid_query.point_in_body.classify(testing.allocator, &joined, &index, probe, .{}, &diag));
+                try testing.expectEqual(solid_query.point_in_body.Place.outside, try solid_query.point_in_body.classify(talloc.allocator(), &joined, &index, probe, .{}, &diag));
             }
             try expectStepWith(&joined, &operands[2], &diag);
         }
@@ -2418,6 +2439,8 @@ test "Fuzz solids: a point under a plate, beside a box whose corner its bottom's
 }
 
 test "Fuzz solids: a face across a union's corner edge just past the tolerance from a face over it, the corner's top in one plane with the cutter's, is classified, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The locus_solids session's find et on 621b9ee0, as boxes: a hull united with a box
     // whose top's back edge crosses a hull's face at a sine of 1/3, then a box beside it
     // whose top is in the box's top's plane and whose side crosses the edge where it lies
@@ -2439,11 +2462,11 @@ test "Fuzz solids: a face across a union's corner edge just past the tolerance f
         Affine.translate(EI_FAR),
         Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
     };
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var points: [ET_HULL.len]vec.Vec3 = undefined;
     for (ET_HULL, &points) |q, *moved| moved.* = vec.add(q, ET_HULL_NUDGE);
-    var hull_shape = try solid_hull.hull(testing.allocator, tol, &points, &diag);
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &points, &diag);
     defer hull_shape.deinit();
     var box_shape = try boxFrom(ET_BOX[0], ET_BOX[1], tol, &diag);
     defer box_shape.deinit();
@@ -2455,7 +2478,7 @@ test "Fuzz solids: a face across a union's corner edge just past the tolerance f
             var built: usize = 0;
             defer for (operands[0..built]) |*body| body.deinit();
             for ([_]*const Body{ &hull_shape, &box_shape, &cut_shape }) |shape| {
-                operands[built] = try transform.transform(testing.allocator, shape, &move, .{}, &diag);
+                operands[built] = try transform.transform(talloc.allocator(), shape, &move, .{}, &diag);
                 built += 1;
             }
             errdefer std.debug.print("the side {e} off the hull's face, move {d}\n", .{ off_face, m });
@@ -2468,6 +2491,8 @@ test "Fuzz solids: a face across a union's corner edge just past the tolerance f
 }
 
 test "Fuzz solids: a hull's apex at a thin wall's top corner, a sliver of its face within the tolerance of the top and the side, is decided by the corners the paves put off them, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The nightly's find eu on 5b10f355 (locus, run 2065), as the fuzzer drew it: two
     // walls and a box joined, less a hull whose apex lies at the first wall's top back
     // corner, 1e-5 over its top. The hull's face there leaves a triangle between the apex,
@@ -2490,7 +2515,7 @@ test "Fuzz solids: a hull's apex at a thin wall's top corner, a sliver of its fa
         Affine.translate(EI_FAR),
         Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
     };
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var first_shape = try euWall(.{ 2, 1, 0 }, .{ 3, 2, 0 }, .{ 4, 4, 4 }, EU_WALL_XSECTS[0], &diag);
     defer first_shape.deinit();
@@ -2509,15 +2534,15 @@ test "Fuzz solids: a hull's apex at a thin wall's top corner, a sliver of its fa
     var running = try solid_boolean.tests.sound(&joined, &second, .@"union");
     defer running.deinit();
     for (EU_HULL_LIFTS) |lift| {
-        var drawn = try solid_hull.hull(testing.allocator, tol, &EU_HULL, &diag);
+        var drawn = try solid_hull.hull(talloc.allocator(), tol, &EU_HULL, &diag);
         defer drawn.deinit();
         var hull_shape = try euPlaced(&drawn, 0, null, vec.ZERO3, vec.add(EU_HULL_NUDGE, .{ 0, 0, lift }), &diag);
         defer hull_shape.deinit();
         for (moves, 0..) |move, m| {
             errdefer std.debug.print("the hull lifted {e} more, move {d}\n", .{ lift, m });
-            var a = try transform.transform(testing.allocator, &running, &move, .{}, &diag);
+            var a = try transform.transform(talloc.allocator(), &running, &move, .{}, &diag);
             defer a.deinit();
-            var b = try transform.transform(testing.allocator, &hull_shape, &move, .{}, &diag);
+            var b = try transform.transform(talloc.allocator(), &hull_shape, &move, .{}, &diag);
             defer b.deinit();
             try expectStepWith(&a, &b, &diag);
             try expectStepWith(&b, &a, &diag);
@@ -2526,6 +2551,8 @@ test "Fuzz solids: a hull's apex at a thin wall's top corner, a sliver of its fa
 }
 
 test "Fuzz solids: a common block whose faces' planes tie with the other operand's to rounding takes the line of the planes they may take, either way round, turned, mirrored and far" {
+    talloc.begin();
+    defer talloc.end();
     // The locus_solids session's find ev on 73d5d8ee (run 164113), as the fuzzer drew it:
     // ((plate ∪ box) ∩ hull) ∩ wall at one zone, the wall's top in one plane with the
     // hull's top to rounding and its front 5e-5 before the box's front. The tops' group
@@ -2554,7 +2581,7 @@ test "Fuzz solids: a common block whose faces' planes tie with the other operand
         Affine.translate(EI_FAR),
         Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
     };
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var plate_shape = try boxFrom(EV_PLATE[0], EV_PLATE[1], coarse, &diag);
     defer plate_shape.deinit();
@@ -2566,7 +2593,7 @@ test "Fuzz solids: a common block whose faces' planes tie with the other operand
     defer box_body.deinit();
     var joined = try solid_boolean.tests.sound(&plate, &box_body, .@"union");
     defer joined.deinit();
-    var drawn = try solid_hull.hull(testing.allocator, tol, &EV_HULL, &diag);
+    var drawn = try solid_hull.hull(talloc.allocator(), tol, &EV_HULL, &diag);
     defer drawn.deinit();
     var hull_body = try euPlaced(&drawn, 0, null, EV_HULL_MOVE, EV_HULL_NUDGE, &diag);
     defer hull_body.deinit();
@@ -2579,9 +2606,9 @@ test "Fuzz solids: a common block whose faces' planes tie with the other operand
         var wall_body = try euPlaced(&wall_shape, 0, null, vec.ZERO3, vec.add(EV_WALL_NUDGE, .{ side, front, 0 }), &diag);
         defer wall_body.deinit();
         for (moves, 0..) |move, m| {
-            var a = try transform.transform(testing.allocator, &running, &move, .{}, &diag);
+            var a = try transform.transform(talloc.allocator(), &running, &move, .{}, &diag);
             defer a.deinit();
-            var b = try transform.transform(testing.allocator, &wall_body, &move, .{}, &diag);
+            var b = try transform.transform(talloc.allocator(), &wall_body, &move, .{}, &diag);
             defer b.deinit();
             for ([_]solid_boolean.pipeline.Op{ .@"union", .intersection }) |op| {
                 const forward = try booleanOutcome(&a, &b, op);
@@ -2598,6 +2625,8 @@ test "Fuzz solids: a common block whose faces' planes tie with the other operand
 }
 
 test "Fuzz solids: a fragment whose corners lie on one side of a face it crosses at a shallow angle is on that side, whatever the turn at its section, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The locus_solids session's find ew on 73d5d8ee (run 156222), as the fuzzer drew it:
     // (box ∪ box) - wall. The first box's bottom, 0.97° off the wall's bottom, crossed it;
     // in front of the second box's front a triangle of that bottom narrowed to a tip where
@@ -2621,18 +2650,18 @@ test "Fuzz solids: a fragment whose corners lie on one side of a face it crosses
         Affine.translate(EI_FAR),
         Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
     };
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
     var box_shape = try boxFrom(EW_BOX[0], EW_BOX[1], tol, &diag);
     defer box_shape.deinit();
     const box_place = Affine.translate(EW_BOX_NUDGE).compose(&Affine.scaleBy(EW_BOX_SCALE).compose(&Affine.rotateAbout(middle, vec.normalized(EW_BOX_AXIS).?, EW_BOX_TURN)));
-    var box_body = try transform.transform(testing.allocator, &box_shape, &box_place, .{}, &diag);
+    var box_body = try transform.transform(talloc.allocator(), &box_shape, &box_place, .{}, &diag);
     defer box_body.deinit();
     var second_shape = try boxFrom(EW_SECOND[0], EW_SECOND[1], tol, &diag);
     defer second_shape.deinit();
     const second_place = Affine.translate(EW_SECOND_NUDGE).compose(&Affine.rotateAbout(middle, vec.X3, std.math.pi / 2.0));
-    var second = try transform.transform(testing.allocator, &second_shape, &second_place, .{}, &diag);
+    var second = try transform.transform(talloc.allocator(), &second_shape, &second_place, .{}, &diag);
     defer second.deinit();
     var joined = try solid_boolean.tests.sound(&box_body, &second, .@"union");
     defer joined.deinit();
@@ -2643,9 +2672,9 @@ test "Fuzz solids: a fragment whose corners lie on one side of a face it crosses
         var wall_body = try euPlaced(&wall_shape, 0, null, EW_WALL_MOVE, vec.add(EW_WALL_NUDGE, .{ 0, 0, lift }), &diag);
         defer wall_body.deinit();
         for (moves, 0..) |move, m| {
-            var a = try transform.transform(testing.allocator, &joined, &move, .{}, &diag);
+            var a = try transform.transform(talloc.allocator(), &joined, &move, .{}, &diag);
             defer a.deinit();
-            var b = try transform.transform(testing.allocator, &wall_body, &move, .{}, &diag);
+            var b = try transform.transform(talloc.allocator(), &wall_body, &move, .{}, &diag);
             defer b.deinit();
             for ([_]solid_boolean.pipeline.Op{ .@"union", .intersection }) |op| {
                 const forward = try booleanOutcome(&a, &b, op);
@@ -2662,6 +2691,8 @@ test "Fuzz solids: a fragment whose corners lie on one side of a face it crosses
 }
 
 test "Fuzz solids: a section beside a face by its loops, the face's boundary within reach of it through a corner off the other face, is refused, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The locus session's find ex on 73d5d8ee (run 146682), as the fuzzer drew it:
     // ((tetrahedron ∪ hull) - hull) - plate. A face of the joined hull, 19° to the plate's
     // bottom, has two corners 1.5e-5 over the bottom, which the paves put on it, and the
@@ -2687,20 +2718,20 @@ test "Fuzz solids: a section beside a face by its loops, the face's boundary wit
         Affine.translate(EI_FAR),
         Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
     };
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const tetra: GapShape = .{ .kind = .tetrahedron, .at = EX_TETRA_AT, .lo = vec.ZERO3, .hi = vec.ZERO3, .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, 3).? };
     var tetra_shape = try tetra.build(tol, &diag);
     defer tetra_shape.deinit();
     var tetra_body = try euPlaced(&tetra_shape, 0, null, vec.ZERO3, EX_TETRA_NUDGE, &diag);
     defer tetra_body.deinit();
-    var first_shape = try solid_hull.hull(testing.allocator, tol, &EX_FIRST_HULL, &diag);
+    var first_shape = try solid_hull.hull(talloc.allocator(), tol, &EX_FIRST_HULL, &diag);
     defer first_shape.deinit();
     var first = try euPlaced(&first_shape, 0, EX_FIRST_SCALE, vec.ZERO3, EX_FIRST_NUDGE, &diag);
     defer first.deinit();
     var joined = try solid_boolean.tests.sound(&tetra_body, &first, .@"union");
     defer joined.deinit();
-    var second_shape = try solid_hull.hull(testing.allocator, tol, &EX_SECOND_HULL, &diag);
+    var second_shape = try solid_hull.hull(talloc.allocator(), tol, &EX_SECOND_HULL, &diag);
     defer second_shape.deinit();
     var second = try euPlaced(&second_shape, 0, null, EX_SECOND_MOVE, EX_SECOND_NUDGE, &diag);
     defer second.deinit();
@@ -2712,9 +2743,9 @@ test "Fuzz solids: a section beside a face by its loops, the face's boundary wit
         var plate = try euPlaced(&plate_shape, 0, EX_PLATE_SCALE, EX_PLATE_MOVE, vec.add(EX_PLATE_NUDGE, .{ 0, 0, lift }), &diag);
         defer plate.deinit();
         for (moves, 0..) |move, m| {
-            var a = try transform.transform(testing.allocator, &running, &move, .{}, &diag);
+            var a = try transform.transform(talloc.allocator(), &running, &move, .{}, &diag);
             defer a.deinit();
-            var b = try transform.transform(testing.allocator, &plate, &move, .{}, &diag);
+            var b = try transform.transform(talloc.allocator(), &plate, &move, .{}, &diag);
             defer b.deinit();
             for ([_]solid_boolean.pipeline.Op{ .@"union", .intersection }) |op| {
                 const forward = try booleanOutcome(&a, &b, op);
@@ -2731,6 +2762,8 @@ test "Fuzz solids: a section beside a face by its loops, the face's boundary wit
 }
 
 test "Fuzz solids: plates in one plane at three corners of their overlap and past the tolerance at the fourth are refused alike, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The locus_solids session's find fe on 419c261b (run 302081), as the fuzzer drew it:
     // plate ∩ plate at a zone of 1e-4, the second's bottom over the first's top by the
     // intersection tolerance and 1.4e-12, turned 1e-9 rad. Three corners of where the two
@@ -2754,7 +2787,7 @@ test "Fuzz solids: plates in one plane at three corners of their overlap and pas
         Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
     };
     const zone = tolerance.Tolerance.fromZone(FE_ZONE);
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
     var first_shape = try boxFrom(FE_FIRST[0], FE_FIRST[1], zone, &diag);
@@ -2765,13 +2798,13 @@ test "Fuzz solids: plates in one plane at three corners of their overlap and pas
     defer second_shape.deinit();
     for (FE_LIFTS) |lift| {
         const place = Affine.translate(vec.add(FE_SECOND_NUDGE, .{ 0, 0, lift })).compose(&Affine.translate(FE_SECOND_MOVE).compose(&Affine.rotateAbout(middle, vec.normalized(FE_AXIS).?, FE_TURN)));
-        var second = try transform.transform(testing.allocator, &second_shape, &place, .{}, &diag);
+        var second = try transform.transform(talloc.allocator(), &second_shape, &place, .{}, &diag);
         defer second.deinit();
         var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
         for (moves, 0..) |move, m| {
-            var a = try transform.transform(testing.allocator, &first, &move, .{}, &diag);
+            var a = try transform.transform(talloc.allocator(), &first, &move, .{}, &diag);
             defer a.deinit();
-            var b = try transform.transform(testing.allocator, &second, &move, .{}, &diag);
+            var b = try transform.transform(talloc.allocator(), &second, &move, .{}, &diag);
             defer b.deinit();
             errdefer std.debug.print("the second plate lifted {e} more, move {d}\n", .{ lift, m });
             outcomes[m] = try expectStepEitherWay(&a, &b, &diag);
@@ -2785,6 +2818,8 @@ test "Fuzz solids: plates in one plane at three corners of their overlap and pas
 }
 
 test "Fuzz solids: a sliver of a fragment beside its section with a face a hair off parallel, within the tolerance of it all over, does not show the fragment's side, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The locus session's find fa on 419c261b (run 67819), as the fuzzer drew it: (plate ∪
     // box ∪ hull) ∩ plate, the cutter turned by the angular tolerance less D27's band, its
     // top 0.61° off the hull's and hinged on it where its front edge crossed the hull's top.
@@ -2807,7 +2842,7 @@ test "Fuzz solids: a sliver of a fragment beside its section with a face a hair 
         Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
     };
     const plate_tol = tolerance.Tolerance.fromZone(PLATE_ZONE);
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
     var plate_shape = try boxFrom(FA_PLATE[0], FA_PLATE[1], plate_tol, &diag);
@@ -2816,11 +2851,11 @@ test "Fuzz solids: a sliver of a fragment beside its section with a face a hair 
     defer plate.deinit();
     var box_shape = try boxFrom(FA_BOX[0], FA_BOX[1], tol, &diag);
     defer box_shape.deinit();
-    var box = try transform.transform(testing.allocator, &box_shape, &Affine.translate(FA_BOX_NUDGE).compose(&Affine.rotateAbout(middle, vec.Y3, 1e-6)), .{}, &diag);
+    var box = try transform.transform(talloc.allocator(), &box_shape, &Affine.translate(FA_BOX_NUDGE).compose(&Affine.rotateAbout(middle, vec.Y3, 1e-6)), .{}, &diag);
     defer box.deinit();
     var first = try solid_boolean.tests.sound(&plate, &box, .@"union");
     defer first.deinit();
-    var hull_shape = try solid_hull.hull(testing.allocator, tol, &FA_HULL, &diag);
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FA_HULL, &diag);
     defer hull_shape.deinit();
     var hull_body = try euPlaced(&hull_shape, 0.3, null, vec.ZERO3, FA_HULL_NUDGE, &diag);
     defer hull_body.deinit();
@@ -2830,12 +2865,12 @@ test "Fuzz solids: a sliver of a fragment beside its section with a face a hair 
     defer cutter_shape.deinit();
     for (FA_CUTTER_LIFTS) |lift| {
         const place = Affine.translate(vec.add(FA_CUTTER_NUDGE, .{ 0, 0, lift })).compose(&Affine.scaleBy(FA_CUTTER_SCALE).compose(&Affine.rotateAbout(middle, vec.normalized(FA_CUTTER_AXIS).?, FA_CUTTER_TURN)));
-        var cutter = try transform.transform(testing.allocator, &cutter_shape, &place, .{}, &diag);
+        var cutter = try transform.transform(talloc.allocator(), &cutter_shape, &place, .{}, &diag);
         defer cutter.deinit();
         for (moves, 0..) |move, m| {
-            var a = try transform.transform(testing.allocator, &joined, &move, .{}, &diag);
+            var a = try transform.transform(talloc.allocator(), &joined, &move, .{}, &diag);
             defer a.deinit();
-            var b = try transform.transform(testing.allocator, &cutter, &move, .{}, &diag);
+            var b = try transform.transform(talloc.allocator(), &cutter, &move, .{}, &diag);
             defer b.deinit();
             errdefer std.debug.print("the cutter lifted {e} more, move {d}\n", .{ lift, m });
             _ = try expectStepEitherWay(&a, &b, &diag);
@@ -2844,6 +2879,8 @@ test "Fuzz solids: a sliver of a fragment beside its section with a face a hair 
 }
 
 test "Fuzz solids: a strip of a wall's face beside its section with a plate's end, within the tolerance of the end all over, does not show the face's side, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The locus_solids session's find fd on 419c261b (run 404245), as the fuzzer drew it:
     // ((hull - box) ∪ plate) ∪ wall. A fragment of the wall's face, its normal a quarter of
     // π off the plate's end, met the end along a section and ran beside it in a strip
@@ -2864,18 +2901,18 @@ test "Fuzz solids: a strip of a wall's face beside its section with a plate's en
         Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
     };
     const plate_tol = tolerance.Tolerance.fromZone(PLATE_ZONE);
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
-    var hull_shape = try solid_hull.hull(testing.allocator, tol, &FD_HULL, &diag);
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FD_HULL, &diag);
     defer hull_shape.deinit();
     const hull_place = Affine.translate(vec.add(FD_HULL_MOVE, FD_HULL_NUDGE)).compose(&Affine.rotateAbout(middle, vec.normalized(FD_HULL_AXIS).?, FD_HULL_TURN));
-    var hull_body = try transform.transform(testing.allocator, &hull_shape, &hull_place, .{}, &diag);
+    var hull_body = try transform.transform(talloc.allocator(), &hull_shape, &hull_place, .{}, &diag);
     defer hull_body.deinit();
     var box_shape = try boxFrom(FD_BOX[0], FD_BOX[1], tol, &diag);
     defer box_shape.deinit();
     const box_place = Affine.translate(vec.add(FD_BOX_MOVE, FD_BOX_NUDGE)).compose(&Affine.rotateAbout(middle, vec.X3, std.math.pi / 4.0));
-    var box = try transform.transform(testing.allocator, &box_shape, &box_place, .{}, &diag);
+    var box = try transform.transform(talloc.allocator(), &box_shape, &box_place, .{}, &diag);
     defer box.deinit();
     var cut = try solid_boolean.tests.sound(&hull_body, &box, .difference);
     defer cut.deinit();
@@ -2890,12 +2927,12 @@ test "Fuzz solids: a strip of a wall's face beside its section with a plate's en
     defer wall_shape.deinit();
     for (FD_WALL_SHIFTS) |shift| {
         const place = Affine.translate(vec.add(FD_WALL_NUDGE, .{ shift, 0, 0 })).compose(&Affine.rotateAbout(middle, vec.Y3, std.math.pi / 4.0));
-        var wall_body = try transform.transform(testing.allocator, &wall_shape, &place, .{}, &diag);
+        var wall_body = try transform.transform(talloc.allocator(), &wall_shape, &place, .{}, &diag);
         defer wall_body.deinit();
         for (moves, 0..) |move, m| {
-            var a = try transform.transform(testing.allocator, &joined, &move, .{}, &diag);
+            var a = try transform.transform(talloc.allocator(), &joined, &move, .{}, &diag);
             defer a.deinit();
-            var b = try transform.transform(testing.allocator, &wall_body, &move, .{}, &diag);
+            var b = try transform.transform(talloc.allocator(), &wall_body, &move, .{}, &diag);
             defer b.deinit();
             errdefer std.debug.print("the wall shifted {e} more, move {d}\n", .{ shift, m });
             _ = try expectStepEitherWay(&a, &b, &diag);
@@ -2904,6 +2941,8 @@ test "Fuzz solids: a strip of a wall's face beside its section with a plate's en
 }
 
 test "Fuzz solids: a box's corner put on a hull's edge past the tolerance, its gap the rest, is held on the edge's line by record when the edge is joined, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The locus_solids session's find fb on 419c261b (run 230456), as the fuzzer drew it:
     // (hull ∪ wall) ∪ box. The box's corner lay 2.12e-5 off the hull's edge along y, past
     // the tolerance (2e-5): the paves put it on the edge with a gap of the rest, and the
@@ -2925,29 +2964,29 @@ test "Fuzz solids: a box's corner put on a hull's edge past the tolerance, its g
         Affine.translate(EI_FAR),
         Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
     };
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
-    var hull_shape = try solid_hull.hull(testing.allocator, tol, &FB_HULL, &diag);
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FB_HULL, &diag);
     defer hull_shape.deinit();
     var hull_body = try euPlaced(&hull_shape, 0, FB_HULL_SCALE, vec.ZERO3, FB_HULL_NUDGE, &diag);
     defer hull_body.deinit();
     const wall: GapShape = .{ .kind = .wall, .at = FB_WALL_AT, .lo = FB_WALL_LO, .hi = FB_WALL_HI, .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, FB_WALL_XSECTS).? };
     var wall_shape = try wall.build(tol, &diag);
     defer wall_shape.deinit();
-    var wall_body = try transform.transform(testing.allocator, &wall_shape, &Affine.translate(FB_WALL_NUDGE).compose(&Affine.rotateAbout(middle, vec.normalized(FB_WALL_AXIS).?, std.math.pi)), .{}, &diag);
+    var wall_body = try transform.transform(talloc.allocator(), &wall_shape, &Affine.translate(FB_WALL_NUDGE).compose(&Affine.rotateAbout(middle, vec.normalized(FB_WALL_AXIS).?, std.math.pi)), .{}, &diag);
     defer wall_body.deinit();
     var joined = try solid_boolean.tests.sound(&hull_body, &wall_body, .@"union");
     defer joined.deinit();
     var box_shape = try boxFrom(FB_BOX[0], FB_BOX[1], tol, &diag);
     defer box_shape.deinit();
     for (FB_BOX_SHIFTS) |shift| {
-        var box = try transform.transform(testing.allocator, &box_shape, &Affine.translate(vec.add(FB_BOX_NUDGE, shift)), .{}, &diag);
+        var box = try transform.transform(talloc.allocator(), &box_shape, &Affine.translate(vec.add(FB_BOX_NUDGE, shift)), .{}, &diag);
         defer box.deinit();
         for (moves, 0..) |move, m| {
-            var a = try transform.transform(testing.allocator, &joined, &move, .{}, &diag);
+            var a = try transform.transform(talloc.allocator(), &joined, &move, .{}, &diag);
             defer a.deinit();
-            var b = try transform.transform(testing.allocator, &box, &move, .{}, &diag);
+            var b = try transform.transform(talloc.allocator(), &box, &move, .{}, &diag);
             defer b.deinit();
             errdefer std.debug.print("the box shifted {any} more, move {d}\n", .{ shift, m });
             _ = try expectStepEitherWay(&a, &b, &diag);
@@ -2956,6 +2995,8 @@ test "Fuzz solids: a box's corner put on a hull's edge past the tolerance, its g
 }
 
 test "Fuzz solids: a piece two edges of one solid hold takes the line its faces lie nearest, mirrored, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The locus session's find fc on 419c261b (run 108208), as the fuzzer drew it: (plate ∪
     // hull) ∪ plate, the second plate's end 3e-4 short of a hull's corner, its bottom
     // through it. Where the second plate's end crossed one of two edges of the hull leaving
@@ -2978,13 +3019,13 @@ test "Fuzz solids: a piece two edges of one solid hold takes the line its faces 
         Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
     };
     const plate_tol = tolerance.Tolerance.fromZone(PLATE_ZONE);
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var plate_shape = try boxFrom(FC_PLATE[0], FC_PLATE[1], plate_tol, &diag);
     defer plate_shape.deinit();
     var plate = try euPlaced(&plate_shape, 0, null, vec.ZERO3, FC_PLATE_NUDGE, &diag);
     defer plate.deinit();
-    var hull_shape = try solid_hull.hull(testing.allocator, tol, &FC_HULL, &diag);
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FC_HULL, &diag);
     defer hull_shape.deinit();
     var hull_body = try euPlaced(&hull_shape, 0, FC_HULL_SCALE, FC_HULL_MOVE, FC_HULL_NUDGE, &diag);
     defer hull_body.deinit();
@@ -2997,13 +3038,13 @@ test "Fuzz solids: a piece two edges of one solid hold takes the line its faces 
         for (moves, 0..) |move, m| {
             // The chain moved from its first solids, as the mirrored replay takes it: the
             // join's edges numbered as the moved solids give them
-            var plate_moved = try transform.transform(testing.allocator, &plate, &move, .{}, &diag);
+            var plate_moved = try transform.transform(talloc.allocator(), &plate, &move, .{}, &diag);
             defer plate_moved.deinit();
-            var hull_moved = try transform.transform(testing.allocator, &hull_body, &move, .{}, &diag);
+            var hull_moved = try transform.transform(talloc.allocator(), &hull_body, &move, .{}, &diag);
             defer hull_moved.deinit();
             var a = try solid_boolean.tests.sound(&plate_moved, &hull_moved, .@"union");
             defer a.deinit();
-            var b = try transform.transform(testing.allocator, &second, &move, .{}, &diag);
+            var b = try transform.transform(talloc.allocator(), &second, &move, .{}, &diag);
             defer b.deinit();
             errdefer std.debug.print("the second plate shifted {e} more, move {d}\n", .{ shift, m });
             outcomes[m] = try expectStepEitherWay(&a, &b, &diag);
@@ -3045,7 +3086,7 @@ fn euPlaced(shape: *const Body, turn: f64, scale: ?vec.Vec3, move: vec.Vec3, nud
     if (scale) |by| place = Affine.scaleBy(by).compose(&place);
     place = Affine.translate(move).compose(&place);
     place = Affine.translate(nudge).compose(&place);
-    return transform.transform(testing.allocator, shape, &place, .{}, diag);
+    return transform.transform(talloc.allocator(), shape, &place, .{}, diag);
 }
 
 /// The solids fuzzer's wall (`GapShape.wall`) of find eu at the tests' tolerance.
@@ -3056,6 +3097,8 @@ fn euWall(at: vec.Vec3, lo: vec.Vec3, hi: vec.Vec3, xsects: f64, diag: *Diagnost
 }
 
 test "Fuzz solids: a box's edge crossing a union's face at the band's edge past its corner is decided alike mirrored, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The locus session's find er on 621b9ee0, as the fuzzer drew it: (plate ∪ hull) ∩
     // box, the box nudged the intersection tolerance and one band of D27's, its edge
     // crossing the hull's bottom that far past the hull's corner. In place the union was
@@ -3066,20 +3109,20 @@ test "Fuzz solids: a box's edge crossing a union's face at the band's edge past 
     // (`geometry/transform.zig`). The box nudged by `ER_BANDS` about the find's, moved by
     // each of `ER_MOVES`, mirrored in x or not, all three operations either way round: the
     // mirror's outcome the original's
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const half = ER_PLATE_XSECTS * tol.xsect / 2;
     var plate_shape = try boxFrom(.{ ER_PLATE[0][0], ER_PLATE[0][1], ER_PLATE[0][2] - half }, .{ ER_PLATE[1][0], ER_PLATE[1][1], ER_PLATE[1][2] + half }, tol, &diag);
     defer plate_shape.deinit();
-    var plate = try transform.transform(testing.allocator, &plate_shape, &Affine.translate(ER_PLATE_MOVE), .{}, &diag);
+    var plate = try transform.transform(talloc.allocator(), &plate_shape, &Affine.translate(ER_PLATE_MOVE), .{}, &diag);
     defer plate.deinit();
-    var er_hull = try solid_hull.hull(testing.allocator, tol, &ER_HULL, &diag);
+    var er_hull = try solid_hull.hull(talloc.allocator(), tol, &ER_HULL, &diag);
     defer er_hull.deinit();
     var box_shape = try boxFrom(ER_BOX[0], ER_BOX[1], tol, &diag);
     defer box_shape.deinit();
     for (ER_BANDS) |bands| {
         const nudge: vec.Vec3 = .{ 0, tol.xsect + bands * ER_BAND, 0 };
-        var box = try transform.transform(testing.allocator, &box_shape, &Affine.translate(nudge).compose(&Affine.translate(ER_BOX_MOVE)), .{}, &diag);
+        var box = try transform.transform(talloc.allocator(), &box_shape, &Affine.translate(nudge).compose(&Affine.translate(ER_BOX_MOVE)), .{}, &diag);
         defer box.deinit();
         for (ER_MOVES, 0..) |m, mi| {
             const move = Affine.translate(m.shift).compose(&Affine.rotate(vec.normalized(m.axis).?, m.angle));
@@ -3091,10 +3134,10 @@ test "Fuzz solids: a box's edge crossing a union's face at the band's edge past 
                 defer for (operands[0..built]) |*body| body.deinit();
                 for ([_]*const Body{ &plate, &er_hull, &box }) |body| {
                     // In place, the bodies as drawn (a move, even the identity, maps them)
-                    operands[built] = if (mi == 0 and !mirrored) try body.clone(testing.allocator) else try transform.transform(testing.allocator, body, &place, .{}, &diag);
+                    operands[built] = if (mi == 0 and !mirrored) try body.clone(talloc.allocator()) else try transform.transform(talloc.allocator(), body, &place, .{}, &diag);
                     built += 1;
                 }
-                var joined = try solid_boolean.pipeline.boolean(testing.allocator, &operands[0], &operands[1], .@"union", .{}, &diag, null);
+                var joined = try solid_boolean.pipeline.boolean(talloc.allocator(), &operands[0], &operands[1], .@"union", .{}, &diag, null);
                 defer joined.deinit();
                 for (oracle.OPS, 0..) |op, o| {
                     outcomes[side][o] = .{ try booleanOutcome(&joined, &operands[2], op), try booleanOutcome(&operands[2], &joined, op) };
@@ -3107,6 +3150,8 @@ test "Fuzz solids: a box's edge crossing a union's face at the band's edge past 
 }
 
 test "Fuzz solids: a copy of a face's edge where two solids touch along it lies on the face's boundary by record, the chain moved whole, mirrored and either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The locus session's find es on 621b9ee0, as the fuzzer drew it, at mixed zones: (box
     // - plate) ∪ plate ∪ box. The last union keeps two solids touching along a line, one
     // edge for each there, both on one line record, their vertices the intersection
@@ -3119,7 +3164,7 @@ test "Fuzz solids: a copy of a face's edge where two solids touch along it lies 
     // The gap plate nudged by `ES_BANDS`, the chain moved by `ES_MOVES`, mirrored or not,
     // each union either way round: every step made sound (the overlap rules too) or
     // refused by design
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const coarse = tolerance.Tolerance.fromZone(ES_COARSE);
     const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
@@ -3142,7 +3187,7 @@ test "Fuzz solids: a copy of a face's edge where two solids touch along it lies 
         var built: usize = 0;
         defer for (drawn[0..built]) |*body| body.deinit();
         for (&shapes, places) |*shape, place| {
-            drawn[built] = try transform.transform(testing.allocator, shape, &place, .{}, &diag);
+            drawn[built] = try transform.transform(talloc.allocator(), shape, &place, .{}, &diag);
             built += 1;
         }
         for (ES_MOVES, 0..) |m, mi| for ([_]bool{ false, true }) |mirrored| for ([_]bool{ false, true }) |swapped| {
@@ -3153,14 +3198,14 @@ test "Fuzz solids: a copy of a face's edge where two solids touch along it lies 
             var moved: usize = 0;
             defer for (operands[0..moved]) |*body| body.deinit();
             for (&drawn) |*body| {
-                operands[moved] = if (mi == 0 and !mirrored) try body.clone(testing.allocator) else try transform.transform(testing.allocator, body, &move, .{}, &diag);
+                operands[moved] = if (mi == 0 and !mirrored) try body.clone(talloc.allocator()) else try transform.transform(talloc.allocator(), body, &move, .{}, &diag);
                 moved += 1;
             }
-            var current = try operands[0].clone(testing.allocator);
+            var current = try operands[0].clone(talloc.allocator());
             defer current.deinit();
             for ([_]solid_boolean.pipeline.Op{ .difference, .@"union", .@"union" }, operands[1..]) |op, *other| {
                 const either = op != .difference and swapped;
-                var next = (if (either) solid_boolean.pipeline.boolean(testing.allocator, other, &current, op, .{}, &diag, null) else solid_boolean.pipeline.boolean(testing.allocator, &current, other, op, .{}, &diag, null)) catch |err| {
+                var next = (if (either) solid_boolean.pipeline.boolean(talloc.allocator(), other, &current, op, .{}, &diag, null) else solid_boolean.pipeline.boolean(talloc.allocator(), &current, other, op, .{}, &diag, null)) catch |err| {
                     try oracle.clean(err);
                     break;
                 };
@@ -3177,9 +3222,9 @@ test "Fuzz solids: a copy of a face's edge where two solids touch along it lies 
 const BooleanOutcome = union(enum) { made: Body.Counts, refused: diagnostics.Code };
 
 fn booleanOutcome(a: *const Body, b: *const Body, op: solid_boolean.pipeline.Op) !BooleanOutcome {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var result = solid_boolean.pipeline.boolean(testing.allocator, a, b, op, .{}, &diag, null) catch |err| {
+    var result = solid_boolean.pipeline.boolean(talloc.allocator(), a, b, op, .{}, &diag, null) catch |err| {
         try oracle.clean(err);
         return .{ .refused = diag.first().?.code };
     };
@@ -3197,9 +3242,9 @@ fn expectStepWith(a: *const Body, b: *const Body, diag: *Diagnostics) !void {
     var made: usize = 0;
     defer for (results[0..made]) |*r| r.deinit();
     for (oracle.OPS) |op| {
-        var report = solid_boolean.pipeline.Report.init(testing.allocator);
+        var report = solid_boolean.pipeline.Report.init(talloc.allocator());
         defer report.deinit();
-        results[made] = solid_boolean.pipeline.boolean(testing.allocator, a, b, op, .{}, diag, &report) catch |err| return oracle.clean(err);
+        results[made] = solid_boolean.pipeline.boolean(talloc.allocator(), a, b, op, .{}, diag, &report) catch |err| return oracle.clean(err);
         made += 1;
         shifts[made - 1] = report.shift;
         gaps[made - 1] = report.max_gap;
@@ -3213,11 +3258,11 @@ fn expectStepWith(a: *const Body, b: *const Body, diag: *Diagnostics) !void {
 /// boundary or where the solid knows a face only so far (`knownNear`); a refusal as
 /// `expectSliced`'s.
 fn expectProbeSliced(solid: *const Body, probe: vec.Vec3, diag: *Diagnostics) !void {
-    var index = try solid_query.FaceIndex.build(testing.allocator, solid, diag);
-    defer index.deinit(testing.allocator);
-    const place = solid_query.point_in_body.classify(testing.allocator, solid, &index, probe, .{}, diag) catch |err| return sliceRefused(err, true);
+    var index = try solid_query.FaceIndex.build(talloc.allocator(), solid, diag);
+    defer index.deinit(talloc.allocator());
+    const place = solid_query.point_in_body.classify(talloc.allocator(), solid, &index, probe, .{}, diag) catch |err| return sliceRefused(err, true);
     if (place == .boundary) return;
-    var cut = section.slice(testing.allocator, solid, probe[2], .{}, diag) catch |err| return sliceRefused(err, true);
+    var cut = section.slice(talloc.allocator(), solid, probe[2], .{}, diag) catch |err| return sliceRefused(err, true);
     defer cut.deinit();
     if ((place == .inside) == try query.contains(&cut, .{ probe[0], probe[1] }, 0, diag)) return;
     errdefer std.debug.print("the probe {any}: the solid says {t}, the section the other\n", .{ probe, place });
@@ -3231,9 +3276,9 @@ fn expectProbeSliced(solid: *const Body, probe: vec.Vec3, diag: *Diagnostics) !v
 fn expectSlicedEitherWay(operands: *const [2]Body, op: solid_boolean.pipeline.Op, off: f64) !void {
     var refused: [2]?diagnostics.Code = .{ null, null };
     for ([2][2]*const Body{ .{ &operands[0], &operands[1] }, .{ &operands[1], &operands[0] } }, &refused) |pair, *code| {
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
-        var made = solid_boolean.pipeline.boolean(testing.allocator, pair[0], pair[1], op, .{}, &diag, null) catch |err| {
+        var made = solid_boolean.pipeline.boolean(talloc.allocator(), pair[0], pair[1], op, .{}, &diag, null) catch |err| {
             try oracle.clean(err);
             code.* = diag.first().?.code;
             continue;
@@ -3251,7 +3296,7 @@ fn expectSlicedEitherWay(operands: *const [2]Body, op: solid_boolean.pipeline.Op
 /// in x and y), nudged `nudge`, turned `quarter` quarter turns about z through the origin,
 /// mirrored in x or not and shifted `shift` (exact: `degeneracy.tieMove`).
 fn exactPlate(across: [2]vec.Vec3, xsects: f64, nudge: vec.Vec3, quarter: usize, mirrored: bool, shift: vec.Vec3) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const half = xsects * tol.xsect / 2;
     const drawn = [2]vec.Vec3{ vec.add(.{ across[0][0], across[0][1], across[0][2] - half }, nudge), vec.add(.{ across[1][0], across[1][1], across[1][2] + half }, nudge) };
@@ -3270,13 +3315,13 @@ fn exactPlate(across: [2]vec.Vec3, xsects: f64, nudge: vec.Vec3, quarter: usize,
 /// turns about z through the origin, mirrored in x or not, and shifted `shift`, built from
 /// their placed corners and points.
 fn cornerOnFaceOperands(off_face: f64, quarter: usize, mirrored: bool, shift: vec.Vec3) ![2]Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var plate = try exactPlate(EI_PLATE, EI_PLATE_XSECTS, .{ EI_PLATE_MOVE[0], EI_PLATE_Y_AT_FACE - off_face * std.math.sqrt2, EI_PLATE_MOVE[2] }, quarter, mirrored, shift);
     errdefer plate.deinit();
     var points: [EI_HULL.len]vec.Vec3 = undefined;
     for (EI_HULL, &points) |q, *moved| moved.* = vec.add(degeneracy.tieMove(vec.add(q, EI_HULL_NUDGE), quarter, mirrored), shift);
-    return .{ plate, try solid_hull.hull(testing.allocator, tol, &points, &diag) };
+    return .{ plate, try solid_hull.hull(talloc.allocator(), tol, &points, &diag) };
 }
 
 test "Fuzz chains: a sheet whose corner is a rounding past the zone from an edge, moved far, is sound or refused by the overlap rule at the tolerance" {
@@ -3287,14 +3332,14 @@ test "Fuzz chains: a sheet whose corner is a rounding past the zone from an edge
     // where the oracle asked it sound. Here a square's corners `EJ_PAST_ZONE` past the zone
     // from a neighbour's side, turned, mirrored and moved near and far: sound, or refused
     // so (`expectMovedSheet`); the find's corner moved as the find was is refused
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var refused: usize = 0;
     for (EJ_PAST_ZONE) |past| {
         const gap = tol.zone + past;
         const left = [_]Vec2{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } };
         const right = [_]Vec2{ .{ 1 + gap, 0.25 }, .{ 2, 0.25 }, .{ 2, 0.75 }, .{ 1 + gap, 0.75 } };
-        var sheet_body = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &left, &right }, &diag);
+        var sheet_body = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &left, &right }, &diag);
         defer sheet_body.deinit();
         try expectSound(&sheet_body, &diag);
         for (EJ_TURNS) |angle| for ([_]bool{ false, true }) |mirrored| for (EJ_SHIFTS) |shift| {
@@ -3304,7 +3349,7 @@ test "Fuzz chains: a sheet whose corner is a rounding past the zone from an edge
             var moved = (try resultMoved(&sheet_body, &move, &diag)) orelse continue;
             defer moved.deinit();
             try expectMovedSheet(&moved, &diag);
-            overlap.check(testing.allocator, &moved, &diag) catch |err| {
+            overlap.check(talloc.allocator(), &moved, &diag) catch |err| {
                 try testing.expectEqual(error.Degenerate, err);
                 try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
                 try testing.expect(shift[0] != 0);
@@ -3318,6 +3363,8 @@ test "Fuzz chains: a sheet whose corner is a rounding past the zone from an edge
 }
 
 test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and the nightly's" {
+    talloc.begin();
+    defer talloc.end();
     const finds = [_][]const u8{
         // a cut's corner on the face it was cut from, the cut open elsewhere: a pinch at a point, refused
         "solids 0 0 4 0 3 1 3 3 2 -1 1 2 14 1 1 1 7 3 3 2 1 2 4 2 1 4 2 2 0 0 1 4 1 1 2 0 2 2 2 1 1 0 2 8 1",
@@ -4222,9 +4269,9 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
 /// failing on valid planar operands (`NotValid`, `IntersectionFailed`) is a find.
 fn runSolids(source: anytype, tally: ?*RefusalTally) !Outcome {
     var log: Log = .{};
-    defer log.text.deinit(testing.allocator);
+    defer log.text.deinit(talloc.allocator());
     errdefer std.debug.print("the solid chain that failed:\n{s}", .{log.text.items});
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     // A refusal of a solid drawn below the minimum feature size, as an operand: expected
     var expected = false;
@@ -4236,18 +4283,18 @@ fn runSolids(source: anytype, tally: ?*RefusalTally) !Outcome {
     const thin_current = drawn.thin;
     try expectSolid(&current, &diag);
     // The chain's first solid and its boolean steps, for the chain moved whole
-    var first = try current.clone(testing.allocator);
+    var first = try current.clone(talloc.allocator());
     defer first.deinit();
     var steps: std.ArrayList(SolidStep) = .empty;
     defer {
         for (steps.items) |*step| step.other.deinit();
-        steps.deinit(testing.allocator);
+        steps.deinit(talloc.allocator());
     }
     // Every result the chain made, moved at its end by the move it is moved whole by
     var made_results: std.ArrayList(Body) = .empty;
     defer {
         for (made_results.items) |*r| r.deinit();
-        made_results.deinit(testing.allocator);
+        made_results.deinit(talloc.allocator());
     }
 
     const ops = source.valueRangeAtMost(u8, 1, MAX_SOLID_OPS);
@@ -4261,13 +4308,13 @@ fn runSolids(source: anytype, tally: ?*RefusalTally) !Outcome {
             const extreme = source.valueRangeAtMost(u8, 1, EXTREME_ONE_IN) == 1;
             const at = if (extreme) EXTREMES[source.index(EXTREMES.len)] else @as(f64, @floatFromInt(source.valueRangeAtMost(i32, -2, 2 * SOLID_GRID))) * 0.5;
             try log.add("  trim by {d} {d} {d} at {d}\n", .{ normal[0], normal[1], normal[2], at });
-            var front_report = solid_boolean.pipeline.Report.init(testing.allocator);
+            var front_report = solid_boolean.pipeline.Report.init(talloc.allocator());
             defer front_report.deinit();
-            var back_report = solid_boolean.pipeline.Report.init(testing.allocator);
+            var back_report = solid_boolean.pipeline.Report.init(talloc.allocator());
             defer back_report.deinit();
-            var front = solid_boolean.trim.trimByPlane(testing.allocator, &current, normal, at, .{}, &diag, &front_report) catch |err| return thinRefused(err, &front_report, thin_current, &expected);
+            var front = solid_boolean.trim.trimByPlane(talloc.allocator(), &current, normal, at, .{}, &diag, &front_report) catch |err| return thinRefused(err, &front_report, thin_current, &expected);
             defer front.deinit();
-            var back = solid_boolean.trim.trimByPlane(testing.allocator, &current, vec.neg(normal), -at, .{}, &diag, &back_report) catch |err| return thinRefused(err, &back_report, thin_current, &expected);
+            var back = solid_boolean.trim.trimByPlane(talloc.allocator(), &current, vec.neg(normal), -at, .{}, &diag, &back_report) catch |err| return thinRefused(err, &back_report, thin_current, &expected);
             defer back.deinit();
             try expectSolid(&front, &diag);
             try expectSolid(&back, &diag);
@@ -4290,9 +4337,9 @@ fn runSolids(source: anytype, tally: ?*RefusalTally) !Outcome {
         var made: usize = 0;
         defer for (results[0..made]) |*r| r.deinit();
         for ([_]solid_boolean.pipeline.Op{ .@"union", .intersection, .difference }) |each| {
-            var report = solid_boolean.pipeline.Report.init(testing.allocator);
+            var report = solid_boolean.pipeline.Report.init(talloc.allocator());
             defer report.deinit();
-            results[made] = solid_boolean.pipeline.boolean(testing.allocator, &current, &other, each, .{}, &diag, &report) catch |err| {
+            results[made] = solid_boolean.pipeline.boolean(talloc.allocator(), &current, &other, each, .{}, &diag, &report) catch |err| {
                 const outcome = try thinRefused(err, &report, thin, &expected);
                 // Refused mirrored too, and the union and the intersection up to it alike
                 // the other way round, which `expectStep` takes only for a step made whole
@@ -4328,8 +4375,8 @@ fn runSolids(source: anytype, tally: ?*RefusalTally) !Outcome {
             .intersection => 1,
             .difference => 2,
         };
-        try steps.ensureUnusedCapacity(testing.allocator, 1);
-        steps.appendAssumeCapacity(.{ .other = try other.clone(testing.allocator), .op = op });
+        try steps.ensureUnusedCapacity(talloc.allocator(), 1);
+        steps.appendAssumeCapacity(.{ .other = try other.clone(talloc.allocator()), .op = op });
         // The kept result is the chain's now, its slot handed over before anything can
         // fail (the others are freed): checked first, a failing section freed it twice,
         // once as a result and once as the chain's (find ea's run, a segfault)
@@ -4364,8 +4411,8 @@ const SolidStep = oracle.Step;
 
 /// A copy of a result the chain made, kept for its end (`runSolids`).
 fn keepMade(made_results: *std.ArrayList(Body), result: *const Body) !void {
-    try made_results.ensureUnusedCapacity(testing.allocator, 1);
-    made_results.appendAssumeCapacity(try result.clone(testing.allocator));
+    try made_results.ensureUnusedCapacity(talloc.allocator(), 1);
+    made_results.appendAssumeCapacity(try result.clone(talloc.allocator()));
 }
 
 /// The chain again with its first solid and every other operand under one drawn rigid move
@@ -4420,7 +4467,7 @@ const SolidShape = union(enum) {
     fn build(self: *const SolidShape, t: tolerance.Tolerance, diag: *Diagnostics) !Body {
         switch (self.*) {
             .box => |b| return boxFrom(b[0], b[1], t, diag),
-            .hull => |h| return solid_hull.hull(testing.allocator, t, h.points[0..h.n], diag),
+            .hull => |h| return solid_hull.hull(talloc.allocator(), t, h.points[0..h.n], diag),
             .gap => |g| return g.build(t, diag),
         }
     }
@@ -4428,9 +4475,9 @@ const SolidShape = union(enum) {
 
 /// The box from `lo` to `hi` at the tolerance `t`.
 fn boxFrom(lo: vec.Vec3, hi: vec.Vec3, t: tolerance.Tolerance, diag: *Diagnostics) !Body {
-    var unit = try primitives.box(testing.allocator, t, hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], false, diag);
+    var unit = try primitives.box(talloc.allocator(), t, hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], false, diag);
     defer unit.deinit();
-    return transform.transform(testing.allocator, &unit, &Affine.translate(lo), .{}, diag);
+    return transform.transform(talloc.allocator(), &unit, &Affine.translate(lo), .{}, diag);
 }
 
 /// A solid two of whose own features are `GAP_XSECTS[xsects]` of its intersection tolerance
@@ -4457,9 +4504,9 @@ const GapShape = struct {
                 defer outer.deinit();
                 var cavity = try boxFrom(.{ at[0] - WALL_DEPTH, self.lo[1] + WALL_INSET, self.lo[2] + WALL_INSET }, .{ at[0] - half, self.hi[1] - WALL_INSET, self.hi[2] - WALL_INSET }, t, diag);
                 defer cavity.deinit();
-                return solid_boolean.pipeline.boolean(testing.allocator, &outer, &cavity, .difference, .{}, diag, null);
+                return solid_boolean.pipeline.boolean(talloc.allocator(), &outer, &cavity, .difference, .{}, diag, null);
             },
-            .tetrahedron => return solid_hull.hull(testing.allocator, t, &.{
+            .tetrahedron => return solid_hull.hull(talloc.allocator(), t, &.{
                 .{ at[0] - 1, at[1], at[2] - half },
                 .{ at[0] + 1, at[1], at[2] - half },
                 .{ at[0], at[1] - 1, at[2] + half },
@@ -4577,7 +4624,7 @@ fn generatedBody(source: anytype, log: *Log, with: ?tolerance.Tolerance, diag: *
     if (source.valueRangeAtMost(u8, 1, EXTREME_ONE_IN) == 1) move[source.index(3)] = EXTREMES[source.index(EXTREMES.len)];
     try log.add(", moved ({d}, {d}, {d})", .{ move[0], move[1], move[2] });
     place = Affine.translate(move).compose(&place);
-    var placed = transform.transform(testing.allocator, &shape, &place, .{}, diag) catch |err| {
+    var placed = transform.transform(talloc.allocator(), &shape, &place, .{}, diag) catch |err| {
         try log.add("\n", .{});
         return refusedSolid(err);
     };
@@ -4607,10 +4654,10 @@ fn generatedBody(source: anytype, log: *Log, with: ?tolerance.Tolerance, diag: *
     if (own.zone == tol.zone and !nudged) return placed;
     placed.deinit();
     place = Affine.translate(nudge).compose(&place);
-    if (own.zone == tol.zone) return transform.transform(testing.allocator, &shape, &place, .{}, diag) catch |err| refusedSolid(err);
+    if (own.zone == tol.zone) return transform.transform(talloc.allocator(), &shape, &place, .{}, diag) catch |err| refusedSolid(err);
     var resized = drawn.build(own, diag) catch |err| return refusedSolid(err);
     defer resized.deinit();
-    return transform.transform(testing.allocator, &resized, &place, .{}, diag) catch |err| refusedSolid(err);
+    return transform.transform(talloc.allocator(), &resized, &place, .{}, diag) catch |err| refusedSolid(err);
 }
 
 /// The largest side of a box.

@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const talloc = @import("../test_alloc.zig");
 const vec = @import("../math/vec.zig");
 const Affine = @import("../math/mat.zig").Affine;
 const tolerance = @import("../tolerance.zig");
@@ -155,13 +156,13 @@ const NOTCH_PROBE: Vec2 = .{ 2.5, 3.5 };
 
 /// The section of `body` at `height`, checked as a sheet: valid, on `z = 0`.
 fn sliced(body: *const Body, height: f64) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var sheet = try section.slice(testing.allocator, body, height, .{}, &diag);
+    var sheet = try section.slice(talloc.allocator(), body, height, .{}, &diag);
     errdefer sheet.deinit();
     try testing.expectEqual(.sheet, sheet.kind);
-    var report = try check.run(testing.allocator, &sheet, .geometric);
-    defer report.deinit(testing.allocator);
+    var report = try check.run(talloc.allocator(), &sheet, .geometric);
+    defer report.deinit(talloc.allocator());
     if (report.first()) |f| {
         var buf: [256]u8 = undefined;
         var w: std.Io.Writer = .fixed(&buf);
@@ -174,7 +175,7 @@ fn sliced(body: *const Body, height: f64) !Body {
 }
 
 fn areaOf(sheet: *const Body) !f64 {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     return (try mass.mass(sheet, .{}, &diag)).area;
 }
@@ -198,22 +199,22 @@ fn arcs(body: *const Body, height: f64) !usize {
 }
 
 fn turned(body: *const Body, affine: Affine) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    return transform.transform(testing.allocator, body, &affine, .{}, &diag);
+    return transform.transform(talloc.allocator(), body, &affine, .{}, &diag);
 }
 
 fn expectRefused(body: *const Body, height: f64, err: diagnostics.Error) !diagnostics.Finding {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    try testing.expectError(err, section.slice(testing.allocator, body, height, .{}, &diag));
+    try testing.expectError(err, section.slice(talloc.allocator(), body, height, .{}, &diag));
     return diag.first().?;
 }
 
 test "slice: a box inside, on its bottom (its bottom square), on its top and beside it (nothing)" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var box = try primitives.box(testing.allocator, tol, 10, 4, 6, false, &diag);
+    var box = try primitives.box(talloc.allocator(), tol, 10, 4, 6, false, &diag);
     defer box.deinit();
     try expectSection(&box, 3, 40, 1);
     try expectSection(&box, 0, 40, 1);
@@ -232,15 +233,15 @@ test "slice: a box inside, on its bottom (its bottom square), on its top and bes
 }
 
 test "slice: a cylinder, a sphere, a cone and a torus are cut in exact circles; touching them gives nothing" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var cyl = try primitives.cylinder(testing.allocator, tol, 5, 10, false, &diag);
+    var cyl = try primitives.cylinder(talloc.allocator(), tol, 5, 10, false, &diag);
     defer cyl.deinit();
     try expectSection(&cyl, 3, 25 * PI, 1);
     try expectSection(&cyl, 0, 25 * PI, 1);
     try expectSection(&cyl, 10, 0, 0);
     try testing.expect(try arcs(&cyl, 3) >= 1);
-    var ball = try primitives.sphere(testing.allocator, tol, 5, &diag);
+    var ball = try primitives.sphere(talloc.allocator(), tol, 5, &diag);
     defer ball.deinit();
     try expectSection(&ball, 3, 16 * PI, 1);
     try expectSection(&ball, -3, 16 * PI, 1);
@@ -248,14 +249,14 @@ test "slice: a cylinder, a sphere, a cone and a torus are cut in exact circles; 
     try expectSection(&ball, 5, 0, 0);
     try expectSection(&ball, -5, 0, 0);
     try testing.expect(try arcs(&ball, 1) >= 1);
-    var cone = try primitives.cone(testing.allocator, tol, 5, 2, 6, false, &diag);
+    var cone = try primitives.cone(talloc.allocator(), tol, 5, 2, 6, false, &diag);
     defer cone.deinit();
     try expectSection(&cone, 2, 16 * PI, 1);
-    var spike = try primitives.cone(testing.allocator, tol, 3, 0, 6, false, &diag);
+    var spike = try primitives.cone(talloc.allocator(), tol, 3, 0, 6, false, &diag);
     defer spike.deinit();
     try expectSection(&spike, 4, PI, 1);
     try expectSection(&spike, 6, 0, 0);
-    var ring = try primitives.torus(testing.allocator, tol, 5, 1, &diag);
+    var ring = try primitives.torus(talloc.allocator(), tol, 5, 1, &diag);
     defer ring.deinit();
     try expectSection(&ring, 0, 20 * PI, 1);
     try expectSection(&ring, 0.5, 20 * PI * @sqrt(0.75), 1);
@@ -264,9 +265,9 @@ test "slice: a cylinder, a sphere, a cone and a torus are cut in exact circles; 
 }
 
 test "slice: a cylinder lying down is cut in a band between two lines, and touched along its sides gives nothing" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var cyl = try primitives.cylinder(testing.allocator, tol, 2, 10, false, &diag);
+    var cyl = try primitives.cylinder(talloc.allocator(), tol, 2, 10, false, &diag);
     defer cyl.deinit();
     // Turned a right angle about x: its axis along −y, its side from z = −2 to 2
     var lying = try turned(&cyl, Affine.rotate(vec.X3, PI / 2.0));
@@ -279,25 +280,25 @@ test "slice: a cylinder lying down is cut in a band between two lines, and touch
 }
 
 test "slice: a plate with a hole is a face with a hole; a stepped solid at its step is its upper part" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var square = try primitives.square(testing.allocator, tol, 10, 10, true, &diag);
+    var square = try primitives.square(talloc.allocator(), tol, 10, 10, true, &diag);
     defer square.deinit();
-    var hole = try primitives.circle(testing.allocator, tol, 2, &diag);
+    var hole = try primitives.circle(talloc.allocator(), tol, 2, &diag);
     defer hole.deinit();
     const sketch_boolean = @import("../sketch/boolean.zig");
-    var plate_sheet = try sketch_boolean.boolean(testing.allocator, &.{ &square, &hole }, .difference, .{}, &diag);
+    var plate_sheet = try sketch_boolean.boolean(talloc.allocator(), &.{ &square, &hole }, .difference, .{}, &diag);
     defer plate_sheet.deinit();
-    var plate = try sweep.extrude(testing.allocator, &plate_sheet, .{ 0, 0, 3 }, .{}, &diag);
+    var plate = try sweep.extrude(talloc.allocator(), &plate_sheet, .{ 0, 0, 3 }, .{}, &diag);
     defer plate.deinit();
     try expectSection(&plate, 1.5, 100 - 4 * PI, 1);
     var sheet = try sliced(&plate, 1.5);
     defer sheet.deinit();
     try testing.expectEqual(@as(usize, 2), sheet.counts().loops);
     // A step: radius 4 up to 2, radius 2 up to 5, revolved about y and stood up
-    var profile = try primitives.polygon(testing.allocator, tol, &.{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 2 }, .{ 2, 2 }, .{ 2, 5 }, .{ 0, 5 } }, &diag);
+    var profile = try primitives.polygon(talloc.allocator(), tol, &.{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 2 }, .{ 2, 2 }, .{ 2, 5 }, .{ 0, 5 } }, &diag);
     defer profile.deinit();
-    var lathe = try sweep.revolve(testing.allocator, &profile, vec.ZERO3, vec.Y3, 2 * PI, .{}, &diag);
+    var lathe = try sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Y3, 2 * PI, .{}, &diag);
     defer lathe.deinit();
     var stepped = try turned(&lathe, Affine.rotate(vec.X3, PI / 2.0));
     defer stepped.deinit();
@@ -308,11 +309,11 @@ test "slice: a plate with a hole is a face with a hole; a stepped solid at its s
 }
 
 test "slice: two faces rising from one edge on the plane (a groove's floor) cancel; above it they bound a band" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var profile = try primitives.polygon(testing.allocator, tol, &.{ .{ -5, 2 }, .{ 0, 0 }, .{ 5, 2 }, .{ 5, 5 }, .{ -5, 5 } }, &diag);
+    var profile = try primitives.polygon(talloc.allocator(), tol, &.{ .{ -5, 2 }, .{ 0, 0 }, .{ 5, 2 }, .{ 5, 5 }, .{ -5, 5 } }, &diag);
     defer profile.deinit();
-    var prism = try sweep.extrude(testing.allocator, &profile, .{ 0, 0, 10 }, .{}, &diag);
+    var prism = try sweep.extrude(talloc.allocator(), &profile, .{ 0, 0, 10 }, .{}, &diag);
     defer prism.deinit();
     // The profile's y up: its floor the edge along y = 0 at the valley
     var groove = try turned(&prism, Affine.rotate(vec.X3, PI / 2.0));
@@ -324,11 +325,11 @@ test "slice: two faces rising from one edge on the plane (a groove's floor) canc
 }
 
 test "slice: a tetrahedron by its corners: its base, a scaled triangle, its apex" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const points = [_]Vec3{ .{ 0, 0, 0 }, .{ 6, 0, 0 }, .{ 0, 6, 0 }, .{ 0, 0, 6 } };
     const triangles = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 1, 2, 3 }, .{ 0, 3, 2 } };
-    var tetra = try primitives.polyhedron(testing.allocator, tol, &points, &triangles, &diag);
+    var tetra = try primitives.polyhedron(talloc.allocator(), tol, &points, &triangles, &diag);
     defer tetra.deinit();
     try expectSection(&tetra, 0, 18, 1);
     try expectSection(&tetra, 3, 4.5, 1);
@@ -350,9 +351,9 @@ fn integrated(body: *const Body, low: f64, high: f64, n: usize) !f64 {
 }
 
 test "slice: the areas of a turned box's and a turned sphere's slices integrate to their volumes" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var box = try primitives.box(testing.allocator, tol, 4, 5, 6, true, &diag);
+    var box = try primitives.box(talloc.allocator(), tol, 4, 5, 6, true, &diag);
     defer box.deinit();
     var tilted = try turned(&box, Affine.rotateXyzDegrees(30, 40, 10));
     defer tilted.deinit();
@@ -360,7 +361,7 @@ test "slice: the areas of a turned box's and a turned sphere's slices integrate 
     // The area is piecewise quadratic in the height: Simpson's rule is exact on each piece,
     // and the pieces' ends cost little at this count
     try testing.expectApproxEqRel(@as(f64, 120), try integrated(&tilted, bounds.min[2], bounds.max[2], 120), 1e-3);
-    var ball = try primitives.sphere(testing.allocator, tol, 3, &diag);
+    var ball = try primitives.sphere(talloc.allocator(), tol, 3, &diag);
     defer ball.deinit();
     var moved = try turned(&ball, Affine.translate(.{ 1, 2, 3 }).compose(&Affine.rotateXyzDegrees(20, 70, 0)));
     defer moved.deinit();
@@ -368,19 +369,19 @@ test "slice: the areas of a turned box's and a turned sphere's slices integrate 
 }
 
 test "slice: two parts are two faces" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var two = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &.{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 2 }, .{ 0, 2 } }, &.{ .{ 5, 0 }, .{ 8, 0 }, .{ 8, 3 }, .{ 5, 3 } } }, &diag);
+    var two = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &.{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 2 }, .{ 0, 2 } }, &.{ .{ 5, 0 }, .{ 8, 0 }, .{ 8, 3 }, .{ 5, 3 } } }, &diag);
     defer two.deinit();
-    var blocks = try sweep.extrude(testing.allocator, &two, .{ 0, 0, 4 }, .{}, &diag);
+    var blocks = try sweep.extrude(talloc.allocator(), &two, .{ 0, 0, 4 }, .{}, &diag);
     defer blocks.deinit();
     try expectSection(&blocks, 2, 13, 2);
 }
 
 test "slice: a tilted cylinder's ellipse, a free-form face, a sheet and a height that is not a number are refused" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var cyl = try primitives.cylinder(testing.allocator, tol, 2, 10, false, &diag);
+    var cyl = try primitives.cylinder(talloc.allocator(), tol, 2, 10, false, &diag);
     defer cyl.deinit();
     var tilted = try turned(&cyl, Affine.rotate(vec.X3, PI / 6.0));
     defer tilted.deinit();
@@ -388,19 +389,19 @@ test "slice: a tilted cylinder's ellipse, a free-form face, a sheet and a height
     try testing.expectEqual(.not_implemented, ellipse.code);
     try testing.expectEqual(.face, ellipse.entity.kind);
     // Below the box's free-form top only its flat sides are cut
-    var patch = try test_bodies.patchTopBox(testing.allocator, tol, 1, &diag);
+    var patch = try test_bodies.patchTopBox(talloc.allocator(), tol, 1, &diag);
     defer patch.deinit();
     try expectSection(&patch, 2, 6, 1);
     const free = try expectRefused(&patch, 4.2, error.NotImplemented);
     try testing.expectEqual(.face, free.entity.kind);
-    var square = try primitives.square(testing.allocator, tol, 1, 1, false, &diag);
+    var square = try primitives.square(talloc.allocator(), tol, 1, 1, false, &diag);
     defer square.deinit();
     _ = try expectRefused(&square, 0, error.InvalidInput);
     _ = try expectRefused(&cyl, std.math.nan(f64), error.InvalidInput);
 }
 
 test "slice: an empty solid's section is empty" {
-    var empty = Body.empty(testing.allocator, tol);
+    var empty = Body.empty(talloc.allocator(), tol);
     defer empty.deinit();
     try expectSection(&empty, 0, 0, 0);
 }
@@ -410,9 +411,9 @@ test "slice: a box tilted the zone each way across its bottom and top, at them: 
     // zone of z = 0, so the bottom lies in the plane though its box is 1.8e-5 tall. By that
     // box the bottom was not in the plane while its edges, their ends within the zone,
     // were, and the section at the bottom was empty
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var box = try primitives.box(testing.allocator, tol, 10, 4, 6, false, &diag);
+    var box = try primitives.box(talloc.allocator(), tol, 10, 4, 6, false, &diag);
     defer box.deinit();
     // Tilted about x through the middle of the box: its faces' long sides 0.9e-5 under
     // and over their planes' middle heights
@@ -449,17 +450,17 @@ test "slice: a side face two zones wide (a tab's end) bounds the section at ever
     var made: usize = 0;
     for (TAB_LINES) |lines| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("tab between {d} and {d}, quarter turns {d}, mirrored {}\n", .{ lines[0], lines[1], quarter, mirrored });
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
         const low = lines[1] - 1;
         const drawn = [_]Vec2{ .{ 0, low }, .{ 1, low }, .{ 1, lines[0] }, .{ 3, lines[0] }, .{ 3, lines[1] }, .{ 0, lines[1] } };
         var points: [drawn.len]Vec2 = undefined;
         // Mirrored, the outline taken backwards, so it runs counter-clockwise still
         for (drawn, 0..) |p, i| points[if (mirrored) drawn.len - 1 - i else i] = quarterTurned(p, quarter, mirrored);
-        var sheet = try primitives.polygon(testing.allocator, tol, &points, &diag);
+        var sheet = try primitives.polygon(talloc.allocator(), tol, &points, &diag);
         defer sheet.deinit();
         const want = try areaOf(&sheet);
-        var solid = sweep.extrude(testing.allocator, &sheet, .{ 0, 0, TAB_EXTRUSION }, .{}, &diag) catch |e| {
+        var solid = sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, TAB_EXTRUSION }, .{}, &diag) catch |e| {
             if (e != error.Degenerate or diag.first().?.code != .at_tolerance) return e;
             try testing.expect(@abs(@abs(lines[1] - lines[0]) - tol.xsect) < 1e-12);
             continue;
@@ -515,7 +516,7 @@ test "slice: a vertex on the plane within the zone, on a face at under 30° to i
     // 2026-11-22). A point the cuts put on the plane is the face's mark, not measured again
     for (WEDGE_SLOPES) |degrees| for (WEDGE_RISES) |rise| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("slope {d}°, corner {d} zones over, quarter turns {d}, mirrored {}\n", .{ degrees, rise, quarter, mirrored });
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
         const slope = @tan(degrees * PI / 180);
         const v_z = WEDGE_HEIGHT + rise * tol.zone;
@@ -525,7 +526,7 @@ test "slice: a vertex on the plane within the zone, on a face at under 30° to i
             const q = quarterTurned(.{ p[0], p[1] }, quarter, mirrored);
             corners[i] = .{ q[0], q[1], p[2] };
         }
-        var solid = try hull.hull(testing.allocator, tol, &corners, &diag);
+        var solid = try hull.hull(talloc.allocator(), tol, &corners, &diag);
         defer solid.deinit();
         var sheet = try sliced(&solid, WEDGE_HEIGHT);
         defer sheet.deinit();
@@ -547,7 +548,7 @@ test "slice: a face crossing the plane parallel to it within the angular toleran
     // angular tolerance, sliced
     for (SHALLOW_TILTS) |tilt| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("slope {d}, quarter turns {d}, mirrored {}\n", .{ tilt.slope, quarter, mirrored });
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
         const at = tilt.slope * SHALLOW_BOTTOM[SHALLOW_CORNER][1] + tol.zone / 2;
         var points: [2 * SHALLOW_BOTTOM.len]Vec3 = undefined;
@@ -556,14 +557,14 @@ test "slice: a face crossing the plane parallel to it within the angular toleran
             points[i] = .{ q[0], q[1], tilt.slope * p[1] };
             points[SHALLOW_BOTTOM.len + i] = .{ q[0], q[1], 1 };
         }
-        var prism = try hull.hull(testing.allocator, tol, &points, &diag);
+        var prism = try hull.hull(talloc.allocator(), tol, &points, &diag);
         defer prism.deinit();
         if (tilt.refused) {
-            try testing.expectError(error.Degenerate, section.slice(testing.allocator, &prism, at, .{}, &diag));
+            try testing.expectError(error.Degenerate, section.slice(talloc.allocator(), &prism, at, .{}, &diag));
             try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
             continue;
         }
-        var cut = try section.slice(testing.allocator, &prism, at, .{}, &diag);
+        var cut = try section.slice(talloc.allocator(), &prism, at, .{}, &diag);
         defer cut.deinit();
         // The solid just above the plane: the bottom below it, where y < at / slope, to
         // the strip the corner on the plane by the zone moves the outline across (the zone
@@ -616,7 +617,7 @@ test "slice: a groove's walls falling from a ridge on the plane within the zone 
     defer grooved.deinit();
     var sheet = try sliced(&grooved, ED_HEIGHT);
     defer sheet.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     try testing.expect(try sketch_query.contains(&sheet, ED_POINT, 0, &diag));
     try testing.expectEqual(@as(usize, 1), sheet.counts().faces);
@@ -626,14 +627,14 @@ test "slice: a groove's walls falling from a ridge on the plane within the zone 
 test "slice: the family about ed, a ridge's walls at two slopes, sliced under it within the zone and over it, turned, mirrored and moved far" {
     var plate = try helpers.box(RIDGE_PLATE[0], RIDGE_PLATE[1]);
     defer plate.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var points: [6]Vec3 = undefined;
     for (RIDGE_ENDS, 0..) |end, i| {
         points[3 * i] = end;
         for (RIDGE_FEET, 0..) |foot, k| points[3 * i + 1 + k] = vec.add(end, .{ foot, 0, -1 });
     }
-    var prism = try hull.hull(testing.allocator, tol, &points, &diag);
+    var prism = try hull.hull(talloc.allocator(), tol, &points, &diag);
     defer prism.deinit();
     var grooved = try helpers.sound(&plate, &prism, .difference);
     defer grooved.deinit();
@@ -672,7 +673,7 @@ test "slice: a plate's top a hair over the plane, under another plate's walls on
     defer joined.deinit();
     var sheet = try sliced(&joined, EE_HEIGHT);
     defer sheet.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     try testing.expect(try sketch_query.contains(&sheet, EE_POINT, 0, &diag));
     try testing.expectEqual(@as(usize, 1), sheet.counts().faces);
@@ -702,13 +703,13 @@ test "slice: the family about ee, a plate on another a hair into it, sliced with
             const z = bottom - depth;
             var sheet = try sliced(&moved, z);
             defer sheet.deinit();
-            var diag = Diagnostics.init(testing.allocator);
+            var diag = Diagnostics.init(talloc.allocator());
             defer diag.deinit();
-            var index = try FaceIndex.build(testing.allocator, &moved, &diag);
-            defer index.deinit(testing.allocator);
+            var index = try FaceIndex.build(talloc.allocator(), &moved, &diag);
+            defer index.deinit(talloc.allocator());
             for (PARALLEL_PROBES) |probe| {
                 const p = place.point(.{ probe[0], probe[1], z });
-                const place_of = try point_in_body.classify(testing.allocator, &moved, &index, p, .{}, &diag);
+                const place_of = try point_in_body.classify(talloc.allocator(), &moved, &index, p, .{}, &diag);
                 if (place_of == .boundary) continue;
                 if ((place_of == .inside) == try sketch_query.contains(&sheet, .{ p[0], p[1] }, 0, &diag)) continue;
                 errdefer std.debug.print("the probe {any}: the solid says {t}, the section the other\n", .{ probe, place_of });
@@ -748,7 +749,7 @@ test "slice: a plate less a box whose top is turned within the angular tolerance
     defer notched.deinit();
     var sheet = try sliced(&notched, EZ_HEIGHT);
     defer sheet.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     try testing.expect(!try sketch_query.contains(&sheet, EZ_POINT, 0, &diag));
     try testing.expectEqual(@as(usize, 1), sheet.counts().faces);
@@ -771,10 +772,10 @@ fn placedArea(solid: *const Body, place: Affine, height: f64) !f64 {
     const z = place.point(.{ 0, 0, height })[2];
     var sheet = try sliced(&moved, z);
     defer sheet.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var index = try FaceIndex.build(testing.allocator, &moved, &diag);
-    defer index.deinit(testing.allocator);
+    var index = try FaceIndex.build(talloc.allocator(), &moved, &diag);
+    defer index.deinit(talloc.allocator());
     try oracle.expectSliceHolds(&moved, &index, &sheet, z, true, &diag);
     return areaOf(&sheet);
 }
@@ -786,12 +787,12 @@ test "slice: the family about ez, a step whose bottom leaves its edge on the pla
     // a steep bottom does. Before: the rising bottom gave nothing, the wall's bound alone
     // and nothing else bounding the left half, an empty section; the falling one gave a
     // second bound, and the overlay kept the left half only
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (STEP_SLOPES) |slope| {
-        var profile = try primitives.polygon(testing.allocator, tol, &.{ .{ -1, -1 }, .{ 0, -1 }, .{ 0, 0 }, .{ 1, slope }, .{ 1, 1 }, .{ -1, 1 } }, &diag);
+        var profile = try primitives.polygon(talloc.allocator(), tol, &.{ .{ -1, -1 }, .{ 0, -1 }, .{ 0, 0 }, .{ 1, slope }, .{ 1, 1 }, .{ -1, 1 } }, &diag);
         defer profile.deinit();
-        var prism = try sweep.extrude(testing.allocator, &profile, .{ 0, 0, STEP_DEPTH }, .{}, &diag);
+        var prism = try sweep.extrude(talloc.allocator(), &profile, .{ 0, 0, STEP_DEPTH }, .{}, &diag);
         defer prism.deinit();
         // The profile's y up
         var step = try turned(&prism, Affine.rotate(vec.X3, PI / 2.0));
@@ -805,6 +806,8 @@ test "slice: the family about ez, a step whose bottom leaves its edge on the pla
 }
 
 test "slice: the family about ez, a plate less a box whose top rises from the plate's side within the angular tolerance, either way round, turned, mirrored and moved far" {
+    talloc.begin();
+    defer talloc.end();
     // The difference's section is the plate's less the notch, the intersection's the
     // notch, either way round: their areas add up to the plate's, the probe in the notch
     // in the intersection's only, and each section holds what its solid holds. Before, the
@@ -851,7 +854,7 @@ fn expectProbe(solid: *const Body, place: Affine, probe: Vec2, height: f64, want
     const p = place.point(.{ probe[0], probe[1], height });
     var sheet = try sliced(&moved, p[2]);
     defer sheet.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     try testing.expectEqual(want, try sketch_query.contains(&sheet, .{ p[0], p[1] }, 0, &diag));
 }

@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const talloc = @import("../test_alloc.zig");
 const vec = @import("../math/vec.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const diagnostics = @import("../diagnostics.zig");
@@ -103,38 +104,38 @@ pub fn box(lo: Vec3, hi: Vec3) !Body {
 
 /// A box from `lo` to `hi` at the tolerance `t`.
 pub fn boxAt(t: Tolerance, lo: Vec3, hi: Vec3) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var unit = try primitives.box(testing.allocator, t, hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], false, &diag);
+    var unit = try primitives.box(talloc.allocator(), t, hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], false, &diag);
     defer unit.deinit();
-    return transform.transform(testing.allocator, &unit, &mat.Affine.translate(lo), .{}, &diag);
+    return transform.transform(talloc.allocator(), &unit, &mat.Affine.translate(lo), .{}, &diag);
 }
 
 /// `a op b`, checked: every rule of the checker and the overlap rules pass it, and its
 /// report fits it.
 pub fn sound(a: *const Body, b: *const Body, op: Op) !Body {
-    var r = pipeline.Report.init(testing.allocator);
+    var r = pipeline.Report.init(talloc.allocator());
     defer r.deinit();
     return soundReported(a, b, op, &r);
 }
 
 /// `sound`, its report in `r`.
 pub fn soundReported(a: *const Body, b: *const Body, op: Op, r: *pipeline.Report) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var result = pipeline.boolean(testing.allocator, a, b, op, .{}, &diag, r) catch |e| {
+    var result = pipeline.boolean(talloc.allocator(), a, b, op, .{}, &diag, r) catch |e| {
         std.debug.print("boolean {s}: {f}\n", .{ @tagName(op), diag });
         return e;
     };
     errdefer result.deinit();
     try expectReportFits(r, a, b, &result, op);
-    var report = try check.run(testing.allocator, &result, .global);
-    defer report.deinit(testing.allocator);
+    var report = try check.run(talloc.allocator(), &result, .global);
+    defer report.deinit(talloc.allocator());
     if (report.first()) |f| {
         std.debug.print("boolean {s}, the checker: {f}\n", .{ @tagName(op), f });
         return error.TestUnexpectedResult;
     }
-    overlap.check(testing.allocator, &result, .{}, &diag) catch |e| {
+    overlap.check(talloc.allocator(), &result, .{}, &diag) catch |e| {
         std.debug.print("boolean {s}, the overlap rules: {f}\n", .{ @tagName(op), diag });
         return e;
     };
@@ -150,8 +151,8 @@ pub fn soundReported(a: *const Body, b: *const Body, op: Op, r: *pipeline.Report
 pub fn expectReportFits(r: *const pipeline.Report, a: *const Body, b: *const Body, result: *const Body, op: Op) !void {
     try testing.expectEqual(op, r.op);
     try testing.expectEqual(@as(?pipeline.Stage, null), r.failed_in);
-    const covered = try testing.allocator.alloc(bool, result.faces.items.len);
-    defer testing.allocator.free(covered);
+    const covered = try talloc.allocator().alloc(bool, result.faces.items.len);
+    defer talloc.allocator().free(covered);
     @memset(covered, false);
     for (r.faces.items) |m| {
         const input = if (m.operand == 0) a else b;
@@ -169,7 +170,7 @@ pub fn expectReportFits(r: *const pipeline.Report, a: *const Body, b: *const Bod
 }
 
 pub fn volume(body: *const Body) !f64 {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     return (try mass.mass(body, .{}, &diag)).volume;
 }
@@ -202,7 +203,7 @@ pub fn expectIdentities(a: *const Body, b: *const Body) !void {
 /// count either way (its thickness times the smaller operand's area) and what each
 /// result's faces moved onto their coplanar groups' planes (the reports' shift, D28).
 pub fn expectIdentitiesAtTolerance(a: *const Body, b: *const Body) !void {
-    var reports: [3]pipeline.Report = .{ .init(testing.allocator), .init(testing.allocator), .init(testing.allocator) };
+    var reports: [3]pipeline.Report = .{ .init(talloc.allocator()), .init(talloc.allocator()), .init(talloc.allocator()) };
     defer for (&reports) |*r| r.deinit();
     var u = try soundReported(a, b, .@"union", &reports[0]);
     defer u.deinit();
@@ -210,7 +211,7 @@ pub fn expectIdentitiesAtTolerance(a: *const Body, b: *const Body) !void {
     defer i.deinit();
     var d = try soundReported(a, b, .difference, &reports[2]);
     defer d.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const ma = try mass.mass(a, .{}, &diag);
     const mb = try mass.mass(b, .{}, &diag);
@@ -340,7 +341,7 @@ test "boolean: a box with itself, and a box flush inside another's corner" {
 test "boolean: an empty operand answers at once; a curved one is refused naming its face" {
     var a = try box(.{ 0, 0, 0 }, .{ 1, 1, 1 });
     defer a.deinit();
-    var empty = Body.empty(testing.allocator, tol);
+    var empty = Body.empty(talloc.allocator(), tol);
     empty.kind = .solid;
     defer empty.deinit();
     var u = try sound(&a, &empty, .@"union");
@@ -349,44 +350,44 @@ test "boolean: an empty operand answers at once; a curved one is refused naming 
     var d = try sound(&empty, &a, .difference);
     defer d.deinit();
     try testing.expect(d.isEmpty());
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var cylinder = try primitives.cylinder(testing.allocator, tol, 1, 1, false, &diag);
+    var cylinder = try primitives.cylinder(talloc.allocator(), tol, 1, 1, false, &diag);
     defer cylinder.deinit();
-    try testing.expectError(error.NotImplemented, pipeline.boolean(testing.allocator, &a, &cylinder, .@"union", .{}, &diag, null));
+    try testing.expectError(error.NotImplemented, pipeline.boolean(talloc.allocator(), &a, &cylinder, .@"union", .{}, &diag, null));
     try testing.expectEqual(diagnostics.EntityKind.face, diag.first().?.entity.kind);
 }
 
 /// `body` moved by `by`.
 pub fn moved(body: *const Body, by: Vec3) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    return transform.transform(testing.allocator, body, &mat.Affine.translate(by), .{}, &diag);
+    return transform.transform(talloc.allocator(), body, &mat.Affine.translate(by), .{}, &diag);
 }
 
 /// `body` mirrored across the plane through the origin normal to `normal`.
 pub fn mirrored(body: *const Body, normal: Vec3) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    return transform.transform(testing.allocator, body, &mat.Affine.mirror(normal), .{}, &diag);
+    return transform.transform(talloc.allocator(), body, &mat.Affine.mirror(normal), .{}, &diag);
 }
 
 /// `body` turned by `angle` about `axis` through `origin`.
 pub fn turned(body: *const Body, origin: Vec3, axis: Vec3, angle: f64) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    return transform.transform(testing.allocator, body, &mat.Affine.rotateAbout(origin, vec.normalized(axis).?, angle), .{}, &diag);
+    return transform.transform(talloc.allocator(), body, &mat.Affine.rotateAbout(origin, vec.normalized(axis).?, angle), .{}, &diag);
 }
 
 /// The prism from y = -4 to 0 at `t` whose front, the rectangle x 2..8, z 0..3, is
 /// notched down from its top to the apex (5, 0, `apex`), the notch's sides at 63.4° to
 /// the top.
 pub fn notchedPrism(t: Tolerance, apex: f64) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var outline = try primitives.polygon(testing.allocator, t, &.{ .{ 2, 0 }, .{ 8, 0 }, .{ 8, 3 }, .{ 6, 3 }, .{ 5, apex }, .{ 4, 3 }, .{ 2, 3 } }, &diag);
+    var outline = try primitives.polygon(talloc.allocator(), t, &.{ .{ 2, 0 }, .{ 8, 0 }, .{ 8, 3 }, .{ 6, 3 }, .{ 5, apex }, .{ 4, 3 }, .{ 2, 3 } }, &diag);
     defer outline.deinit();
-    var along = try sweep.extrude(testing.allocator, &outline, .{ 0, 0, 4 }, .{}, &diag);
+    var along = try sweep.extrude(talloc.allocator(), &outline, .{ 0, 0, 4 }, .{}, &diag);
     defer along.deinit();
     // A quarter turn about x takes y to z and z to −y
     return turned(&along, .{ 0, 0, 0 }, vec.X3, std.math.pi / 2.0);
@@ -480,9 +481,9 @@ test "boolean: a box touching another's face along a line from inside; the diffe
     try testing.expectApproxEqAbs(try volume(&a) + try volume(&b), try volume(&u) + try volume(&i), CLOSE);
     // The pocket left in `a` meets its front face along the line: one shell touching
     // itself along an edge, which no shell's Euler–Poincaré count admits, refused by design
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    try testing.expectError(error.Degenerate, pipeline.boolean(testing.allocator, &a, &b, .difference, .{}, &diag, null));
+    try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), &a, &b, .difference, .{}, &diag, null));
     try testing.expectEqual(diagnostics.Code.pinched, diag.first().?.code);
     try testing.expectEqual(diagnostics.EntityKind.shell, diag.first().?.entity.kind);
 }
@@ -493,9 +494,9 @@ test "boolean: warnings name what they concern: faces a hair from one plane, sol
     // A top five hundred-thousandths above the other's: a step that thin in the union
     var b = try box(.{ 0.5, 0.25, 0.25 }, .{ 1.5, 0.75, 1 + 5e-5 });
     defer b.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var u = try pipeline.boolean(testing.allocator, &a, &b, .@"union", .{}, &diag, null);
+    var u = try pipeline.boolean(talloc.allocator(), &a, &b, .@"union", .{}, &diag, null);
     defer u.deinit();
     var near: usize = 0;
     for (diag.findings.items) |f| {
@@ -510,7 +511,7 @@ test "boolean: warnings name what they concern: faces a hair from one plane, sol
     var corner = try box(.{ 1, 1, 0 }, .{ 2, 2, 1 });
     defer corner.deinit();
     diag.clear();
-    var pair = try pipeline.boolean(testing.allocator, &a, &corner, .@"union", .{}, &diag, null);
+    var pair = try pipeline.boolean(talloc.allocator(), &a, &corner, .@"union", .{}, &diag, null);
     defer pair.deinit();
     try testing.expectEqual(@as(usize, 1), diag.warnings());
     const w = diag.findings.items[0];
@@ -521,9 +522,9 @@ test "boolean: warnings name what they concern: faces a hair from one plane, sol
 
 /// `a op b` with its report.
 pub fn reported(a: *const Body, b: *const Body, op: Op, options: pipeline.Options, r: *pipeline.Report) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    return pipeline.boolean(testing.allocator, a, b, op, options, &diag, r);
+    return pipeline.boolean(talloc.allocator(), a, b, op, options, &diag, r);
 }
 
 pub fn roleOf(r: *const pipeline.Report, operand: u32, input: u32) ?pipeline.Role {
@@ -545,7 +546,7 @@ test "report: overlapping at a corner, the faces away from the other preserved, 
     defer a.deinit();
     var b = try box(.{ 1, 1, 1 }, .{ 3, 3, 3 });
     defer b.deinit();
-    var r = pipeline.Report.init(testing.allocator);
+    var r = pipeline.Report.init(talloc.allocator());
     defer r.deinit();
     var u = try reported(&a, &b, .@"union", .{}, &r);
     defer u.deinit();
@@ -560,7 +561,7 @@ test "report: overlapping at a corner, the faces away from the other preserved, 
     // Every result face from one input face here: twelve entries, one per face
     try testing.expectEqual(@as(usize, 12), r.faces.items.len);
     // In a difference the second's notch faces are its faces inside the first, reversed
-    var d_report = pipeline.Report.init(testing.allocator);
+    var d_report = pipeline.Report.init(talloc.allocator());
     defer d_report.deinit();
     var d = try reported(&a, &b, .difference, .{}, &d_report);
     defer d.deinit();
@@ -574,7 +575,7 @@ test "report: boxes touching face to face, coincident, their contacts the shared
     defer a.deinit();
     var b = try box(.{ 1, 0, 0 }, .{ 2, 1, 1 });
     defer b.deinit();
-    var r = pipeline.Report.init(testing.allocator);
+    var r = pipeline.Report.init(talloc.allocator());
     defer r.deinit();
     var u = try reported(&a, &b, .@"union", .{}, &r);
     defer u.deinit();
@@ -593,7 +594,7 @@ test "report: boxes touching along an edge, and at a corner a hair apart, approx
     defer a.deinit();
     var edge = try box(.{ 1, 1, 0 }, .{ 2, 2, 1 });
     defer edge.deinit();
-    var r = pipeline.Report.init(testing.allocator);
+    var r = pipeline.Report.init(talloc.allocator());
     defer r.deinit();
     var u = try reported(&a, &edge, .@"union", .{}, &r);
     defer u.deinit();
@@ -603,7 +604,7 @@ test "report: boxes touching along an edge, and at a corner a hair apart, approx
     // A corner five millionths off the other's: one vertex at their middle
     var corner = try box(.{ 1 + 5e-6, 1, 1 }, .{ 2, 2, 2 });
     defer corner.deinit();
-    var q = pipeline.Report.init(testing.allocator);
+    var q = pipeline.Report.init(talloc.allocator());
     defer q.deinit();
     var v = try reported(&a, &corner, .@"union", .{}, &q);
     defer v.deinit();
@@ -618,7 +619,7 @@ test "report: boxes touching along an edge, and at a corner a hair apart, approx
 fn rootNames(table: *const @import("../topology/tags.zig").Table, tag: @import("../topology/types.zig").Tag, out: *std.ArrayList(u32)) !void {
     const row = table.row(tag) orelse return;
     switch (row.source) {
-        .named => |n| try out.append(testing.allocator, n),
+        .named => |n| try out.append(talloc.allocator(), n),
         .split => |parent| try rootNames(table, parent, out),
         .merged, .pair => |parents| for (parents) |t| try rootNames(table, t, out),
     }
@@ -630,14 +631,14 @@ test "report: the result's faces carry their input faces' tags, split and merged
     var b = try box(.{ 1, 1, 0 }, .{ 3, 3, 1 });
     defer b.deinit();
     for ([2]*Body{ &a, &b }, [2]u32{ 100, 200 }) |body, base| {
-        for (body.faces.items, 0..) |*f, i| f.tag = try body.tags.named(testing.allocator, 1, base + @as(u32, @intCast(i)));
+        for (body.faces.items, 0..) |*f, i| f.tag = try body.tags.named(talloc.allocator(), 1, base + @as(u32, @intCast(i)));
     }
-    var r = pipeline.Report.init(testing.allocator);
+    var r = pipeline.Report.init(talloc.allocator());
     defer r.deinit();
     var u = try reported(&a, &b, .@"union", .{ .tag_op = 7 }, &r);
     defer u.deinit();
     var names: std.ArrayList(u32) = .empty;
-    defer names.deinit(testing.allocator);
+    defer names.deinit(talloc.allocator());
     for (r.faces.items) |m| {
         names.clearRetainingCapacity();
         try rootNames(&u.tags, u.face(@import("../topology/types.zig").FaceIndex.of(m.result)).tag, &names);
@@ -690,7 +691,7 @@ test "report: the trace gets it beside the phases; a refusal's names the stage i
     var b = try box(.{ 1, 1, 1 }, .{ 3, 3, 3 });
     defer b.deinit();
     Sink.count = 0;
-    var r = pipeline.Report.init(testing.allocator);
+    var r = pipeline.Report.init(talloc.allocator());
     defer r.deinit();
     var u = try reported(&a, &b, .@"union", .{ .common = .{ .trace = .{ .write = Sink.write } } }, &r);
     defer u.deinit();
@@ -704,17 +705,17 @@ test "report: the trace gets it beside the phases; a refusal's names the stage i
     var cut = try box(.{ 0.25, 0.25, 1.5 * xsect }, .{ 2, 2, 1 });
     defer cut.deinit();
     Sink.count = 0;
-    var refused = pipeline.Report.init(testing.allocator);
+    var refused = pipeline.Report.init(talloc.allocator());
     defer refused.deinit();
     try testing.expectError(error.TooSmallEdge, reported(&slab, &cut, .difference, .{ .common = .{ .trace = .{ .write = Sink.write } } }, &refused));
     try testing.expectEqual(@as(?pipeline.Stage, .edge_face), refused.failed_in);
     try testing.expect(std.mem.indexOf(u8, Sink.report[0..Sink.report_len], "\"failed_in\": \"edge_face\"") != null);
     // A curved operand, refused before any interference
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var cylinder = try primitives.cylinder(testing.allocator, tol, 1, 1, false, &diag);
+    var cylinder = try primitives.cylinder(talloc.allocator(), tol, 1, 1, false, &diag);
     defer cylinder.deinit();
-    var curved = pipeline.Report.init(testing.allocator);
+    var curved = pipeline.Report.init(talloc.allocator());
     defer curved.deinit();
     try testing.expectError(error.NotImplemented, reported(&a, &cylinder, .@"union", .{}, &curved));
     try testing.expectEqual(@as(?pipeline.Stage, .operands), curved.failed_in);
@@ -747,11 +748,11 @@ test "containment: operands that meet nowhere are answered by the table as the g
     // one of whose shells is inside a box
     const pairs = [_][2]*const Body{ .{ &outer, &inner }, .{ &inner, &outer }, .{ &inner, &away }, .{ &hollow, &inner }, .{ &inner, &hollow }, .{ &twins, &outer }, .{ &outer, &twins } };
     for (pairs) |pair| for ([_]Op{ .@"union", .difference, .intersection }) |op| {
-        var fast = pipeline.Report.init(testing.allocator);
+        var fast = pipeline.Report.init(talloc.allocator());
         defer fast.deinit();
         var by_table = try reported(pair[0], pair[1], op, .{}, &fast);
         defer by_table.deinit();
-        var slow = pipeline.Report.init(testing.allocator);
+        var slow = pipeline.Report.init(talloc.allocator());
         defer slow.deinit();
         var by_path = try reported(pair[0], pair[1], op, .{ .fast_paths = false }, &slow);
         defer by_path.deinit();
@@ -812,11 +813,11 @@ test "boolean: classification by seams, then contagion, agrees with each fragmen
     var contagion_used = false;
     var checked = false;
     for (pairs) |pair| for ([_]Op{ .@"union", .difference, .intersection }) |op| {
-        var by_component = pipeline.Report.init(testing.allocator);
+        var by_component = pipeline.Report.init(talloc.allocator());
         defer by_component.deinit();
         var with = try reported(pair[0], pair[1], op, .{ .fast_paths = false }, &by_component);
         defer with.deinit();
-        var by_fragment = pipeline.Report.init(testing.allocator);
+        var by_fragment = pipeline.Report.init(talloc.allocator());
         defer by_fragment.deinit();
         var without = try reported(pair[0], pair[1], op, .{ .fast_paths = false, .contagion = false }, &by_fragment);
         defer without.deinit();
@@ -883,11 +884,11 @@ test "chain: unions, differences and intersections folded from the left, the rep
     defer b.deinit();
     var c = try box(.{ 2, 0, 0 }, .{ 4, 1, 1 });
     defer c.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var r = pipeline.Report.init(testing.allocator);
+    var r = pipeline.Report.init(talloc.allocator());
     defer r.deinit();
-    var row = try pipeline.chain(testing.allocator, &.{ &a, &b, &c }, .@"union", .{}, &diag, &r);
+    var row = try pipeline.chain(talloc.allocator(), &.{ &a, &b, &c }, .@"union", .{}, &diag, &r);
     defer row.deinit();
     // One bar, four long: six faces, each from faces of the operands
     try expectShape(&row, 4, 6, 1);
@@ -903,9 +904,9 @@ test "chain: unions, differences and intersections folded from the left, the rep
     defer drill1.deinit();
     var drill2 = try box(.{ 3, 0.5, -1 }, .{ 4, 1.5, 2 });
     defer drill2.deinit();
-    var holes = pipeline.Report.init(testing.allocator);
+    var holes = pipeline.Report.init(talloc.allocator());
     defer holes.deinit();
-    var drilled = try pipeline.chain(testing.allocator, &.{ &slab, &drill1, &drill2 }, .difference, .{}, &diag, &holes);
+    var drilled = try pipeline.chain(talloc.allocator(), &.{ &slab, &drill1, &drill2 }, .difference, .{}, &diag, &holes);
     defer drilled.deinit();
     try expectShape(&drilled, 10 - 2, 6 + 8, 1);
     var reversed: usize = 0;
@@ -917,14 +918,14 @@ test "chain: unions, differences and intersections folded from the left, the rep
     }
     try testing.expectEqual(@as(usize, 8), reversed);
     // What all three hold: the middle unit
-    var common = try pipeline.chain(testing.allocator, &.{ &a, &b, &c }, .intersection, .{}, &diag, null);
+    var common = try pipeline.chain(talloc.allocator(), &.{ &a, &b, &c }, .intersection, .{}, &diag, null);
     defer common.deinit();
     try testing.expect(common.isEmpty());
-    var middle = try pipeline.chain(testing.allocator, &.{ &a, &b }, .intersection, .{}, &diag, null);
+    var middle = try pipeline.chain(talloc.allocator(), &.{ &a, &b }, .intersection, .{}, &diag, null);
     defer middle.deinit();
     try expectShape(&middle, 1, 6, 1);
     // One operand: its copy
-    var alone = try pipeline.chain(testing.allocator, &.{&a}, .difference, .{}, &diag, null);
+    var alone = try pipeline.chain(talloc.allocator(), &.{&a}, .difference, .{}, &diag, null);
     defer alone.deinit();
     try expectShape(&alone, 2, 6, 1);
 }
@@ -934,15 +935,15 @@ test "chain: an empty step goes on; a refusal names its step and stage" {
     defer a.deinit();
     var b = try box(.{ 2, 0, 0 }, .{ 3, 1, 1 });
     defer b.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     // Nothing left after the first step, the next union gives the third back
-    var r = pipeline.Report.init(testing.allocator);
+    var r = pipeline.Report.init(talloc.allocator());
     defer r.deinit();
-    var gone = try pipeline.chain(testing.allocator, &.{ &a, &a, &b }, .difference, .{}, &diag, &r);
+    var gone = try pipeline.chain(talloc.allocator(), &.{ &a, &a, &b }, .difference, .{}, &diag, &r);
     defer gone.deinit();
     try testing.expect(gone.isEmpty());
-    var back = try pipeline.chain(testing.allocator, &.{ &a, &b, &b }, .intersection, .{}, &diag, null);
+    var back = try pipeline.chain(talloc.allocator(), &.{ &a, &b, &b }, .intersection, .{}, &diag, null);
     defer back.deinit();
     try testing.expect(back.isEmpty());
     // A slab too thin to split, cut in the second step
@@ -953,9 +954,9 @@ test "chain: an empty step goes on; a refusal names its step and stage" {
     defer big.deinit();
     var cut = try box(.{ 0.25, 0.25, 1.5 * xsect }, .{ 2, 2, 1 });
     defer cut.deinit();
-    var failed = pipeline.Report.init(testing.allocator);
+    var failed = pipeline.Report.init(talloc.allocator());
     defer failed.deinit();
-    try testing.expectError(error.TooSmallEdge, pipeline.chain(testing.allocator, &.{ &slab, &big, &cut }, .intersection, .{}, &diag, &failed));
+    try testing.expectError(error.TooSmallEdge, pipeline.chain(talloc.allocator(), &.{ &slab, &big, &cut }, .intersection, .{}, &diag, &failed));
     try testing.expectEqual(@as(?u32, 2), failed.failed_step);
     try testing.expectEqual(@as(?pipeline.Stage, .edge_face), failed.failed_in);
 }
@@ -974,13 +975,13 @@ fn expectIdentitiesMerged(a: *const Body, b: *const Body) !void {
         results[made] = try sound(a, b, op);
         made += 1;
         try testing.expectEqual(merged.zone, results[made - 1].tol.zone);
-        var report = pipeline.Report.init(testing.allocator);
+        var report = pipeline.Report.init(talloc.allocator());
         defer report.deinit();
         var again = try reported(a, b, op, .{}, &report);
         again.deinit();
         shifts[k] = report.shift;
     }
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const ma = try mass.mass(a, .{}, &diag);
     const mb = try mass.mass(b, .{}, &diag);
@@ -1014,11 +1015,11 @@ test "boolean: operands of different tolerances merge to the larger: a 200 mm pl
         try expectIdentitiesMerged(peg, &plate);
     }
     // All of them on the plate: one solid, its volume the plate's and the pegs' above it
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var report = pipeline.Report.init(testing.allocator);
+    var report = pipeline.Report.init(talloc.allocator());
     defer report.deinit();
-    var all = try pipeline.chain(testing.allocator, &.{ &plate, &sunk, &standing, &hovering }, .@"union", .{}, &diag, &report);
+    var all = try pipeline.chain(talloc.allocator(), &.{ &plate, &sunk, &standing, &hovering }, .@"union", .{}, &diag, &report);
     defer all.deinit();
     try testing.expectEqual(plate_tol.zone, all.tol.zone);
     try testing.expectEqual([2]usize{ 1, 0 }, shellKinds(&all));
@@ -1030,15 +1031,15 @@ test "boolean: a small cavity near the tolerance's reach stays a void" {
     // The result's shells are told outer from void by their signed volumes; summed from the
     // world's origin, terms of 1e20 for a volume under 0.1, the sign was the rounding's
     const far = mat.Affine.translate(.{ 6e6, -7e6, 8e6 }).compose(&mat.Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, 0.3));
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var outer_near = try box(.{ 0, 0, 0 }, .{ 1, 1, 1 });
     defer outer_near.deinit();
     var cavity_near = try box(.{ 0.3, 0.3, 0.3 }, .{ 0.7, 0.7, 0.7 });
     defer cavity_near.deinit();
-    var outer = try transform.transform(testing.allocator, &outer_near, &far, .{}, &diag);
+    var outer = try transform.transform(talloc.allocator(), &outer_near, &far, .{}, &diag);
     defer outer.deinit();
-    var cavity = try transform.transform(testing.allocator, &cavity_near, &far, .{}, &diag);
+    var cavity = try transform.transform(talloc.allocator(), &cavity_near, &far, .{}, &diag);
     defer cavity.deinit();
     var hollow = try sound(&outer, &cavity, .difference);
     defer hollow.deinit();
@@ -1093,7 +1094,7 @@ test "boolean: faces the paves found in one plane take the plane that moves them
         const face = types.FaceIndex.of(facing(&u, .{ -1, 0, 0 }));
         const plane = u.geometry.planes.items[u.face(face).surface.index];
         try testing.expectEqual(2.00001, @abs(vec.dot(plane.frame.origin, plane.frame.z)));
-        var report = pipeline.Report.init(testing.allocator);
+        var report = pipeline.Report.init(talloc.allocator());
         defer report.deinit();
         var again = try reported(pair[0], pair[1], .@"union", .{}, &report);
         defer again.deinit();
@@ -1135,11 +1136,11 @@ test "boolean: the report's largest gap covers a vertex paved onto an edge from 
     // review, 2026-11-14: OCCT measures the distance and grows the tolerance; Locus reports it)
     var a = try box(.{ 0, 0, 0 }, .{ 2, 2, 2 });
     defer a.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var b = try @import("../construct/hull.zig").hull(testing.allocator, tol, &.{ .{ 1, 1.5e-5, 2 }, .{ 0.5, 0.5, 3 }, .{ 1.5, 0.5, 3 }, .{ 1, 1, 3 } }, &diag);
+    var b = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &.{ .{ 1, 1.5e-5, 2 }, .{ 0.5, 0.5, 3 }, .{ 1.5, 0.5, 3 }, .{ 1, 1, 3 } }, &diag);
     defer b.deinit();
-    var report = pipeline.Report.init(testing.allocator);
+    var report = pipeline.Report.init(talloc.allocator());
     defer report.deinit();
     var u = try reported(&a, &b, .@"union", .{}, &report);
     defer u.deinit();
@@ -1151,17 +1152,17 @@ test "boolean: the report's largest gap covers a vertex paved onto an edge from 
 /// the solids fuzzer's grid middle, then moved by `move` and by `nudge`, as the fuzzer
 /// composes a placement (one rounding of each, in its order).
 pub fn fuzzPlaced(t: Tolerance, size: Vec3, lo: Vec3, axis: Vec3, turn: f64, move: Vec3, nudge: Vec3) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var unit = try primitives.box(testing.allocator, t, size[0], size[1], size[2], false, &diag);
+    var unit = try primitives.box(talloc.allocator(), t, size[0], size[1], size[2], false, &diag);
     defer unit.deinit();
-    var shape = try transform.transform(testing.allocator, &unit, &mat.Affine.translate(lo), .{}, &diag);
+    var shape = try transform.transform(talloc.allocator(), &unit, &mat.Affine.translate(lo), .{}, &diag);
     defer shape.deinit();
     var place = mat.Affine.translate(.{ 0, 0, 0 });
     if (turn != 0) place = mat.Affine.rotateAbout(.{ 2, 2, 2 }, vec.normalized(axis).?, turn).compose(&place);
     place = mat.Affine.translate(move).compose(&place);
     place = mat.Affine.translate(nudge).compose(&place);
-    return transform.transform(testing.allocator, &shape, &place, .{}, &diag);
+    return transform.transform(talloc.allocator(), &shape, &place, .{}, &diag);
 }
 
 test "boolean: a box and a plate the tolerance apart, a merged crossing in an edge's end strip, refused" {
@@ -1179,13 +1180,13 @@ test "boolean: a box and a plate the tolerance apart, a merged crossing in an ed
     defer plate.deinit();
     const whole = mat.Affine.translate(.{ 1e5, -2e5, 3e5 }).compose(&mat.Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, std.math.pi / 4.0));
     for ([_]mat.Affine{ mat.Affine.translate(.{ 0, 0, 0 }), whole }) |move| {
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
-        var ma = try transform.transform(testing.allocator, &a, &move, .{}, &diag);
+        var ma = try transform.transform(talloc.allocator(), &a, &move, .{}, &diag);
         defer ma.deinit();
-        var mp = try transform.transform(testing.allocator, &plate, &move, .{}, &diag);
+        var mp = try transform.transform(talloc.allocator(), &plate, &move, .{}, &diag);
         defer mp.deinit();
-        try testing.expectError(error.TooSmallEdge, pipeline.boolean(testing.allocator, &ma, &mp, .@"union", .{}, &diag, null));
+        try testing.expectError(error.TooSmallEdge, pipeline.boolean(talloc.allocator(), &ma, &mp, .@"union", .{}, &diag, null));
         try testing.expectEqual(diagnostics.Code.edge_too_short, diag.first().?.code);
     }
 }
@@ -1208,9 +1209,9 @@ test "boolean: a step whose riser is 1.025 tolerances high is made; the next boo
     // Since the operand precondition (2026-11-15) the riser's long edges, 2.05e-5 apart,
     // are below the boolean's minimum feature size: every boolean with the step refused
     for ([_]Op{ .@"union", .intersection, .difference }) |op| {
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
-        try testing.expectError(error.Degenerate, pipeline.boolean(testing.allocator, &step, &b, op, .{}, &diag, null));
+        try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), &step, &b, op, .{}, &diag, null));
         try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
     }
 }
@@ -1221,18 +1222,18 @@ test "boolean: an operand valid at its own tolerance but not at the larger one t
     // met away from their boundaries, and the union came out failing the overlap rules.
     // Here 6e-5 apart, past its own minimum feature size (twice its tolerance, 4e-5), so
     // that at one tolerance it is joined
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var tetra = try @import("../construct/hull.zig").hull(testing.allocator, tol, &.{ .{ -1, 0, 0 }, .{ 1, 0, 0 }, .{ 0, -1, 6e-5 }, .{ 0, 1, 6e-5 } }, &diag);
+    var tetra = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &.{ .{ -1, 0, 0 }, .{ 1, 0, 0 }, .{ 0, -1, 6e-5 }, .{ 0, 1, 6e-5 } }, &diag);
     defer tetra.deinit();
     var plate = try boxAt(Tolerance.fromZone(1e-4), .{ -50, 5, 0 }, .{ 50, 60, 3 });
     defer plate.deinit();
     for ([_]Op{ .@"union", .intersection, .difference }) |op| {
         diag.findings.clearRetainingCapacity();
-        try testing.expectError(error.InvalidInput, pipeline.boolean(testing.allocator, &tetra, &plate, op, .{}, &diag, null));
+        try testing.expectError(error.InvalidInput, pipeline.boolean(talloc.allocator(), &tetra, &plate, op, .{}, &diag, null));
         try testing.expectEqual(diagnostics.Code.mixed_tolerance, diag.first().?.code);
         diag.findings.clearRetainingCapacity();
-        try testing.expectError(error.InvalidInput, pipeline.boolean(testing.allocator, &plate, &tetra, op, .{}, &diag, null));
+        try testing.expectError(error.InvalidInput, pipeline.boolean(talloc.allocator(), &plate, &tetra, op, .{}, &diag, null));
         try testing.expectEqual(diagnostics.Code.mixed_tolerance, diag.first().?.code);
     }
     // At one tolerance, the same tetrahedron is valid and joined
@@ -1248,7 +1249,7 @@ test "boolean: the report keeps the result's nearest features that do not meet, 
     // it does. Two boxes 3e-5 apart, each far past the minimum feature size, joined: two
     // solids whose faces are 3e-5 apart, under twice the tolerance (4e-5); the next boolean
     // with the union refuses it as an operand (`below_feature_size`, 2026-11-15)
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var lower = try box(.{ 0, 0, 0 }, .{ 1, 1, 1 });
     defer lower.deinit();
@@ -1256,19 +1257,19 @@ test "boolean: the report keeps the result's nearest features that do not meet, 
     defer upper.deinit();
     var far = try box(.{ 5, 5, 5 }, .{ 6, 6, 6 });
     defer far.deinit();
-    var r = pipeline.Report.init(testing.allocator);
+    var r = pipeline.Report.init(talloc.allocator());
     defer r.deinit();
-    var u = try pipeline.boolean(testing.allocator, &lower, &upper, .@"union", .{}, &diag, &r);
+    var u = try pipeline.boolean(talloc.allocator(), &lower, &upper, .@"union", .{}, &diag, &r);
     defer u.deinit();
     try testing.expect(r.near != null);
     try testing.expectApproxEqAbs(@as(f64, 3e-5), r.near.?.distance, 1e-12);
     diag.findings.clearRetainingCapacity();
-    try testing.expectError(error.Degenerate, pipeline.boolean(testing.allocator, &u, &far, .@"union", .{}, &diag, null));
+    try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), &u, &far, .@"union", .{}, &diag, null));
     try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
     // Two boxes apart: nothing near
     var other = try box(.{ 0, 0, 0 }, .{ 1, 1, 1 });
     defer other.deinit();
-    var v = try pipeline.boolean(testing.allocator, &other, &far, .@"union", .{}, &diag, &r);
+    var v = try pipeline.boolean(talloc.allocator(), &other, &far, .@"union", .{}, &diag, &r);
     defer v.deinit();
     try testing.expect(r.near == null);
 }
@@ -1297,18 +1298,18 @@ test "boolean: faces of a union the tolerance apart to rounding, moved far, are 
             var u = try sound(&first, &second, .@"union");
             defer u.deinit();
             for ([_]mat.Affine{ mirror, whole, whole.compose(&mirror) }, [_]bool{ false, i == 0, i == 0 }) |move, refused| {
-                var diag = Diagnostics.init(testing.allocator);
+                var diag = Diagnostics.init(talloc.allocator());
                 defer diag.deinit();
-                var placed = try transform.transform(testing.allocator, &u, &move, .{}, &diag);
+                var placed = try transform.transform(talloc.allocator(), &u, &move, .{}, &diag);
                 defer placed.deinit();
                 if (!refused) {
-                    overlap.check(testing.allocator, &placed, .{}, &diag) catch |e| {
+                    overlap.check(talloc.allocator(), &placed, .{}, &diag) catch |e| {
                         std.debug.print("the overlap rules: {f}\n", .{diag});
                         return e;
                     };
                     continue;
                 }
-                try testing.expectError(error.Degenerate, overlap.check(testing.allocator, &placed, .{}, &diag));
+                try testing.expectError(error.Degenerate, overlap.check(talloc.allocator(), &placed, .{}, &diag));
                 try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
             }
         }
@@ -1334,11 +1335,11 @@ test "boolean: boxes whose faces in parallel planes the tolerance apart to round
         defer first.deinit();
         for ([_]?mat.Affine{ null, mirror }) |move| {
             errdefer std.debug.print("the first box nudged {e} along x, mirrored {}\n", .{ x, move != null });
-            var diag = Diagnostics.init(testing.allocator);
+            var diag = Diagnostics.init(talloc.allocator());
             defer diag.deinit();
-            var a = if (move) |m| try transform.transform(testing.allocator, &first, &m, .{}, &diag) else try first.clone(testing.allocator);
+            var a = if (move) |m| try transform.transform(talloc.allocator(), &first, &m, .{}, &diag) else try first.clone(talloc.allocator());
             defer a.deinit();
-            var b = if (move) |m| try transform.transform(testing.allocator, &second, &m, .{}, &diag) else try second.clone(testing.allocator);
+            var b = if (move) |m| try transform.transform(talloc.allocator(), &second, &m, .{}, &diag) else try second.clone(talloc.allocator());
             defer b.deinit();
             if (i == 0) {
                 var forward = try sound(&a, &b, .@"union");
@@ -1348,9 +1349,9 @@ test "boolean: boxes whose faces in parallel planes the tolerance apart to round
                 try testing.expectEqual(forward.counts(), swapped.counts());
                 continue;
             }
-            var forward = pipeline.boolean(testing.allocator, &a, &b, .@"union", .{}, &diag, null);
+            var forward = pipeline.boolean(talloc.allocator(), &a, &b, .@"union", .{}, &diag, null);
             defer if (forward) |*r| r.deinit() else |_| {};
-            var swapped = pipeline.boolean(testing.allocator, &b, &a, .@"union", .{}, &diag, null);
+            var swapped = pipeline.boolean(talloc.allocator(), &b, &a, .@"union", .{}, &diag, null);
             defer if (swapped) |*r| r.deinit() else |_| {};
             errdefer std.debug.print("forward {any}, swapped {any}: {f}\n", .{ if (forward) |r| r.counts() else |e| e, if (swapped) |r| r.counts() else |e| e, diag });
             if (forward) |r| {
@@ -1376,11 +1377,11 @@ test "boolean: a run of edges joined takes the line nearest its faces, mirrored,
     var large = try box(DW_LARGE.lo, .{ DW_LARGE.hi[0], DW_LARGE.hi[1], DW_LARGE.hi[2] + DW_STEP });
     defer large.deinit();
     for ([_]?mat.Affine{ null, mirror, turn }) |move| {
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
-        var a = if (move) |m| try transform.transform(testing.allocator, &small, &m, .{}, &diag) else try small.clone(testing.allocator);
+        var a = if (move) |m| try transform.transform(talloc.allocator(), &small, &m, .{}, &diag) else try small.clone(talloc.allocator());
         defer a.deinit();
-        var b = if (move) |m| try transform.transform(testing.allocator, &large, &m, .{}, &diag) else try large.clone(testing.allocator);
+        var b = if (move) |m| try transform.transform(talloc.allocator(), &large, &m, .{}, &diag) else try large.clone(talloc.allocator());
         defer b.deinit();
         for ([2][2]*const Body{ .{ &a, &b }, .{ &b, &a } }) |pair| {
             var u = try sound(pair[0], pair[1], .@"union");
@@ -1431,18 +1432,18 @@ test "boolean: a fin the intersection tolerance thick, moved far, is refused at 
         var d = try sound(&plate, &block, .difference);
         defer d.deinit();
         for ([_]mat.Affine{ mirror, whole, whole.compose(&mirror) }, [_]bool{ false, fin.refused, fin.refused }) |move, refused| {
-            var diag = Diagnostics.init(testing.allocator);
+            var diag = Diagnostics.init(talloc.allocator());
             defer diag.deinit();
-            var placed = try transform.transform(testing.allocator, &d, &move, .{}, &diag);
+            var placed = try transform.transform(talloc.allocator(), &d, &move, .{}, &diag);
             defer placed.deinit();
             if (!refused) {
-                overlap.check(testing.allocator, &placed, .{}, &diag) catch |e| {
+                overlap.check(talloc.allocator(), &placed, .{}, &diag) catch |e| {
                     std.debug.print("the overlap rules: {f}\n", .{diag});
                     return e;
                 };
                 continue;
             }
-            try testing.expectError(error.Degenerate, overlap.check(testing.allocator, &placed, .{}, &diag));
+            try testing.expectError(error.Degenerate, overlap.check(talloc.allocator(), &placed, .{}, &diag));
             try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
         }
     }

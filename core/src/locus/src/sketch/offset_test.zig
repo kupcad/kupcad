@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const talloc = @import("../test_alloc.zig");
 const vec = @import("../math/vec.zig");
 const mat = @import("../math/mat.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
@@ -66,25 +67,25 @@ const OFF_CIRCLE_GROWTHS = [_]f64{ 1, 5 };
 const OFF_CIRCLE_CLOSE: f64 = 1e-3;
 
 fn areaOf(body: *const Body) !f64 {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     return (try mass.mass(body, .{}, &diag)).area;
 }
 
 fn grown(sheet: *const Body, delta: f64, join: offset.Join, diag: *Diagnostics) !Body {
-    return offset.offset(testing.allocator, sheet, delta, join, 2, .{}, diag);
+    return offset.offset(talloc.allocator(), sheet, delta, join, 2, .{}, diag);
 }
 
 const RingPoint = test_bodies.RingPoint;
 
 fn bulged(rings: []const []const RingPoint, diag: *Diagnostics) !Body {
-    return test_bodies.ringSheet(testing.allocator, tol, rings, diag);
+    return test_bodies.ringSheet(talloc.allocator(), tol, rings, diag);
 }
 
 test "offset: a square by one, with each join; shrunk; shrunk to nothing" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var sq = try primitives.square(testing.allocator, tol, 4, 4, false, &diag);
+    var sq = try primitives.square(talloc.allocator(), tol, 4, 4, false, &diag);
     defer sq.deinit();
 
     var round = try grown(&sq, 1, .round, &diag);
@@ -121,14 +122,14 @@ test "offset: a round join at a vertex three faces share is one arc, not three o
     // computed by its own arithmetic, a bit apart; the overlay welds the centres, so
     // the joins' overlapping pieces are one edge each, and no two edges share their ends
     // and circle
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const a0 = [_]Vec2{ .{ 0, 3 }, .{ 1, 2 }, .{ 2, 3 } };
     const a1 = [_]Vec2{ .{ 0, 3 }, .{ 3, 6 }, .{ 0, 2 } };
     const a2 = [_]Vec2{ .{ 4, 4 }, .{ 0, 3 }, .{ 6, 2 }, .{ 3, 0 }, .{ 6, 1 } };
-    var sheet = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &a0, &a1, &a2 }, &diag);
+    var sheet = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &a0, &a1, &a2 }, &diag);
     defer sheet.deinit();
-    var rounded = try offset.offset(testing.allocator, &sheet, 1.5, .round, 3, .{}, &diag);
+    var rounded = try offset.offset(talloc.allocator(), &sheet, 1.5, .round, 3, .{}, &diag);
     defer rounded.deinit();
     for (rounded.edges.items, 0..) |e, i| {
         if (e.flags.tombstone) continue;
@@ -142,9 +143,9 @@ test "offset: a round join at a vertex three faces share is one arc, not three o
 }
 
 test "offset: a circle keeps its centre; a plate with a round hole grows as its hole shrinks; a miter past its limit is squared" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var disc = try primitives.circle(testing.allocator, tol, 2, &diag);
+    var disc = try primitives.circle(talloc.allocator(), tol, 2, &diag);
     defer disc.deinit();
     var bigger = try grown(&disc, 1, .miter, &diag);
     defer bigger.deinit();
@@ -154,11 +155,11 @@ test "offset: a circle keeps its centre; a plate with a round hole grows as its 
     defer smaller.deinit();
     try testing.expectApproxEqRel(PI, try areaOf(&smaller), 1e-12);
 
-    var plate = try primitives.square(testing.allocator, tol, 10, 10, false, &diag);
+    var plate = try primitives.square(talloc.allocator(), tol, 10, 10, false, &diag);
     defer plate.deinit();
-    var hole = try transform.transform(testing.allocator, &disc, &mat.Affine.translate(.{ 5, 5, 0 }), .{}, &diag);
+    var hole = try transform.transform(talloc.allocator(), &disc, &mat.Affine.translate(.{ 5, 5, 0 }), .{}, &diag);
     defer hole.deinit();
-    var pierced = try boolean.boolean(testing.allocator, &.{ &plate, &hole }, .difference, .{}, &diag);
+    var pierced = try boolean.boolean(talloc.allocator(), &.{ &plate, &hole }, .difference, .{}, &diag);
     defer pierced.deinit();
     var thicker = try grown(&pierced, 1, .round, &diag);
     defer thicker.deinit();
@@ -175,11 +176,11 @@ test "offset: a circle keeps its centre; a plate with a round hole grows as its 
     // squared off, so the grown triangle has less area than a miter of twice the limit
     // would give it
     const spike = [_]vec.Vec2{ .{ 0, 0 }, .{ 10, 0 }, .{ 0, 1 } };
-    var tri = try primitives.polygon(testing.allocator, tol, &spike, &diag);
+    var tri = try primitives.polygon(talloc.allocator(), tol, &spike, &diag);
     defer tri.deinit();
     var capped = try grown(&tri, 1, .miter, &diag);
     defer capped.deinit();
-    var reaching = try offset.offset(testing.allocator, &tri, 1, .miter, 30, .{}, &diag);
+    var reaching = try offset.offset(talloc.allocator(), &tri, 1, .miter, 30, .{}, &diag);
     defer reaching.deinit();
     try testing.expect(try areaOf(&capped) < try areaOf(&reaching));
     try testing.expectEqual(@as(usize, 3), reaching.counts().edges);
@@ -188,10 +189,10 @@ test "offset: a circle keeps its centre; a plate with a round hole grows as its 
 test "offset: a sliver shrunk past its width is gone; grown, it is the sliver, its perimeter's band and a disc" {
     // The fuzzer's find (2026-11-08): the raw outline of a sliver shrunk past its width
     // turns inside out with positive winding, which the classic recipe kept as a region
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const sliver = [_]Vec2{ .{ 0, 0 }, .{ 10, 0 }, .{ 5, 0.1 } };
-    var tri = try primitives.polygon(testing.allocator, tol, &sliver, &diag);
+    var tri = try primitives.polygon(talloc.allocator(), tol, &sliver, &diag);
     defer tri.deinit();
     var gone = try grown(&tri, -1, .round, &diag);
     defer gone.deinit();
@@ -203,23 +204,23 @@ test "offset: a sliver shrunk past its width is gone; grown, it is the sliver, i
     try testing.expectApproxEqRel(0.5 + perimeter + PI, try areaOf(&fat), 1e-12);
     // The fuzzer's own sliver, of area 0.0019, and the whole of its chain's first offset
     const tiny = [_]Vec2{ .{ 2.5, 2 }, .{ 2.6, 2 }, .{ 2.5926, 2.037 } };
-    var small = try primitives.polygon(testing.allocator, tol, &tiny, &diag);
+    var small = try primitives.polygon(talloc.allocator(), tol, &tiny, &diag);
     defer small.deinit();
     var nothing = try grown(&small, -1, .round, &diag);
     defer nothing.deinit();
     try testing.expect(nothing.isEmpty());
     // A disc shrunk past its radius: the arcs' sweeps pass the centre
-    var disc = try primitives.circle(testing.allocator, tol, 2, &diag);
+    var disc = try primitives.circle(talloc.allocator(), tol, 2, &diag);
     defer disc.deinit();
     var no_disc = try grown(&disc, -3, .round, &diag);
     defer no_disc.deinit();
     try testing.expect(no_disc.isEmpty());
     // A plate's hole narrower than the growth fills: the hole's arcs swept past their centre
-    var plate = try primitives.square(testing.allocator, tol, 10, 10, false, &diag);
+    var plate = try primitives.square(talloc.allocator(), tol, 10, 10, false, &diag);
     defer plate.deinit();
-    var hole = try transform.transform(testing.allocator, &disc, &mat.Affine.translate(.{ 5, 5, 0 }), .{}, &diag);
+    var hole = try transform.transform(talloc.allocator(), &disc, &mat.Affine.translate(.{ 5, 5, 0 }), .{}, &diag);
     defer hole.deinit();
-    var pierced = try boolean.boolean(testing.allocator, &.{ &plate, &hole }, .difference, .{}, &diag);
+    var pierced = try boolean.boolean(talloc.allocator(), &.{ &plate, &hole }, .difference, .{}, &diag);
     defer pierced.deinit();
     var filled = try grown(&pierced, 3, .round, &diag);
     defer filled.deinit();
@@ -232,10 +233,10 @@ test "offset: a U with a slot narrower than the offset, shrunk with each join an
     // again (legs half wide, base one high, area 8) whose inner corners the join shapes:
     // round leaves the square between the sweeps less a quarter disc at each, bevel half
     // of it, miter nothing
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const outline = [_]Vec2{ .{ 0, 0 }, .{ 6, 0 }, .{ 6, 7 }, .{ 3.5, 7 }, .{ 3.5, 3 }, .{ 2.5, 3 }, .{ 2.5, 7 }, .{ 0, 7 } };
-    var u = try primitives.polygon(testing.allocator, tol, &outline, &diag);
+    var u = try primitives.polygon(talloc.allocator(), tol, &outline, &diag);
     defer u.deinit();
     var round = try grown(&u, -1, .round, &diag);
     defer round.deinit();
@@ -259,53 +260,57 @@ test "offset: a U with a slot narrower than the offset, shrunk with each join an
 }
 
 test "offset: a grown sheet holds its sheet (the fuzzer's chain whose grown sheet was nothing)" {
+    talloc.begin();
+    defer talloc.end();
     // A union of two three-ring sheets grown by one: 1,063 input edges, 3,929 faces of
     // the overlay. A ray-crossing rule that counted a vertex differently on its line and
     // its arc nested the outer boundary in a face of no area and labelled nothing
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const a1 = [_]Vec2{ .{ 1, 3 }, .{ 3, 5 }, .{ 0, 2 }, .{ 6, 2 }, .{ 4, 0 }, .{ 1, 0 }, .{ 2, 1 }, .{ 6, 5 } };
     const a2 = [_]Vec2{ .{ 3, 1 }, .{ 1, 4 }, .{ 2, 2 }, .{ 0, 1 }, .{ 6, 1 }, .{ 2, 5 }, .{ 3, 0 } };
     const a3 = [_]Vec2{ .{ 4, 4 }, .{ 4, 6 }, .{ 4, 1 }, .{ 5, 1 }, .{ 1, 3 }, .{ 6, 5 }, .{ 2, 0 }, .{ 1, 6 } };
-    var a = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &a1, &a2, &a3 }, &diag);
+    var a = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &a1, &a2, &a3 }, &diag);
     defer a.deinit();
     const b1 = [_]Vec2{ .{ 3, 2 }, .{ 2, 1 }, .{ 0, 3 }, .{ 3, 6 }, .{ 2, 0 }, .{ 4, 2 }, .{ 0, 1 }, .{ 6, 4 } };
     const b2 = [_]Vec2{ .{ 6, 4 }, .{ 2, 3 }, .{ 3, 6 }, .{ 2, 5 }, .{ 3, 4 }, .{ 0, 3 }, .{ 0, 3 } };
     const b3 = [_]Vec2{ .{ 6, 4 }, .{ 4, 4 }, .{ 6, 6 }, .{ 6, 1 }, .{ 1, 5 }, .{ 2, 5 }, .{ 0, 2 }, .{ 1, 1 } };
-    var b = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &b1, &b2, &b3 }, &diag);
+    var b = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &b1, &b2, &b3 }, &diag);
     defer b.deinit();
-    var u = try boolean.boolean(testing.allocator, &.{ &a, &b }, .@"union", .{}, &diag);
+    var u = try boolean.boolean(talloc.allocator(), &.{ &a, &b }, .@"union", .{}, &diag);
     defer u.deinit();
-    var g = try offset.offset(testing.allocator, &u, 1, .round, 3, .{}, &diag);
+    var g = try offset.offset(talloc.allocator(), &u, 1, .round, 3, .{}, &diag);
     defer g.deinit();
-    var both = try boolean.boolean(testing.allocator, &.{ &u, &g }, .intersection, .{}, &diag);
+    var both = try boolean.boolean(talloc.allocator(), &.{ &u, &g }, .intersection, .{}, &diag);
     defer both.deinit();
     try testing.expectApproxEqRel(try areaOf(&u), try areaOf(&both), 1e-9);
     try testing.expect(try areaOf(&g) > try areaOf(&u) + 20);
 }
 
 test "offset: a shrunk sheet lies within its sheet (the fuzzer's chain of 12,899 overlay edges)" {
+    talloc.begin();
+    defer talloc.end();
     // Three edges within a degree of one another at one vertex had no order in the
     // overlay's angular sort, and two lines through one vertex a fraction of a degree
     // apart were interned as one: the shrunk sheet came out as 43 slivers outside the
     // sheet
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const a1 = [_]Vec2{ .{ 1, 3 }, .{ 3, 5 }, .{ 0, 1 }, .{ 6, 5 }, .{ 4, 0 }, .{ 1, 4 }, .{ 2, 6 }, .{ 6, 1 } };
     const a2 = [_]Vec2{ .{ 3, 1 }, .{ 1, 3 }, .{ 2, 5 }, .{ 0, 0 }, .{ 6, 6 }, .{ 2, 2 }, .{ 3, 1 } };
     const a3 = [_]Vec2{ .{ 4, 3 }, .{ 4, 6 }, .{ 4, 0 }, .{ 5, 2 }, .{ 1, 1 }, .{ 6, 4 }, .{ 2, 5 }, .{ 1, 3 } };
-    var a = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &a1, &a2, &a3 }, &diag);
+    var a = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &a1, &a2, &a3 }, &diag);
     defer a.deinit();
     const b1 = [_]Vec2{ .{ 3, 6 }, .{ 4, 2 }, .{ 0, 4 }, .{ 3, 3 }, .{ 2, 3 }, .{ 4, 4 }, .{ 0, 4 }, .{ 4, 6 } };
     const b2 = [_]Vec2{ .{ 3, 1 }, .{ 0, 5 }, .{ 2, 5 }, .{ 1, 6 }, .{ 4, 1 }, .{ 2, 1 }, .{ 1, 5 } };
     const b3 = [_]Vec2{ .{ 5, 6 }, .{ 3, 3 }, .{ 6, 6 }, .{ 1, 5 }, .{ 2, 6 }, .{ 2, 1 }, .{ 2, 6 }, .{ 2, 2 } };
-    var b = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &b1, &b2, &b3 }, &diag);
+    var b = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &b1, &b2, &b3 }, &diag);
     defer b.deinit();
-    var u = try boolean.boolean(testing.allocator, &.{ &a, &b }, .@"union", .{}, &diag);
+    var u = try boolean.boolean(talloc.allocator(), &.{ &a, &b }, .@"union", .{}, &diag);
     defer u.deinit();
-    var s = try offset.offset(testing.allocator, &u, -1, .round, 3, .{}, &diag);
+    var s = try offset.offset(talloc.allocator(), &u, -1, .round, 3, .{}, &diag);
     defer s.deinit();
-    var both = try boolean.boolean(testing.allocator, &.{ &u, &s }, .intersection, .{}, &diag);
+    var both = try boolean.boolean(talloc.allocator(), &.{ &u, &s }, .intersection, .{}, &diag);
     defer both.deinit();
     try testing.expectApproxEqRel(try areaOf(&s), try areaOf(&both), 1e-9);
     try testing.expect(try areaOf(&s) < try areaOf(&u));
@@ -318,33 +323,33 @@ test "offset: a grown sheet holds its sheet where a join arc is tangent to a nei
     // tangency's discriminant a rounding either side of zero: one was cut there and the
     // other not, and the map was not planar. Every vertex within the zone of an edge is
     // now a cut on it, whichever pair made the vertex
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const lower = [_]Vec2{ .{ 2.8, 3 }, .{ 2.6285714285714286, 3.2857142857142856 }, .{ 2.4, 3 } };
     const upper = [_]Vec2{ .{ 2.5, 3.5 }, .{ 2.647058823529412, 3.5294117647058822 }, .{ 2.3333333333333335, 4 } };
-    var two = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &lower, &upper }, &diag);
+    var two = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &lower, &upper }, &diag);
     defer two.deinit();
-    var fat = try offset.offset(testing.allocator, &two, 0.5, .round, 3, .{}, &diag);
+    var fat = try offset.offset(talloc.allocator(), &two, 0.5, .round, 3, .{}, &diag);
     defer fat.deinit();
     try testing.expectEqual(@as(usize, 1), fat.counts().faces);
-    var both = try boolean.boolean(testing.allocator, &.{ &two, &fat }, .intersection, .{}, &diag);
+    var both = try boolean.boolean(talloc.allocator(), &.{ &two, &fat }, .intersection, .{}, &diag);
     defer both.deinit();
     try testing.expectApproxEqRel(try areaOf(&two), try areaOf(&both), 1e-9);
     // The whole chain: a difference of two three-ring sheets, grown by one half
     const a1 = [_]Vec2{ .{ 1, 3 }, .{ 3, 2 }, .{ 0, 2 }, .{ 3, 2 } };
     const a2 = [_]Vec2{ .{ 4, 1 }, .{ 1, 6 }, .{ 2, 1 }, .{ 2, 5 }, .{ 0, 1 }, .{ 2, 4 }, .{ 5, 4 }, .{ 0, 3 } };
     const a3 = [_]Vec2{ .{ 2, 1 }, .{ 0, 5 }, .{ 0, 2 }, .{ 0, 4 } };
-    var a = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &a1, &a2, &a3 }, &diag);
+    var a = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &a1, &a2, &a3 }, &diag);
     defer a.deinit();
     const b1 = [_]Vec2{ .{ 0, 4 }, .{ 6, 1 }, .{ 6, 1 }, .{ 0, 2 }, .{ 6, 5 }, .{ 5, 3 }, .{ 5, 5 }, .{ 1, 4 } };
     const b2 = [_]Vec2{ .{ 0, 3 }, .{ 5, 3 }, .{ 4, 5 }, .{ 0, 0 }, .{ 3, 3 }, .{ 1, 6 } };
-    var b = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &b1, &b2 }, &diag);
+    var b = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &b1, &b2 }, &diag);
     defer b.deinit();
-    var d = try boolean.boolean(testing.allocator, &.{ &a, &b }, .difference, .{}, &diag);
+    var d = try boolean.boolean(talloc.allocator(), &.{ &a, &b }, .difference, .{}, &diag);
     defer d.deinit();
-    var g = try offset.offset(testing.allocator, &d, 0.5, .round, 3, .{}, &diag);
+    var g = try offset.offset(talloc.allocator(), &d, 0.5, .round, 3, .{}, &diag);
     defer g.deinit();
-    var held = try boolean.boolean(testing.allocator, &.{ &d, &g }, .intersection, .{}, &diag);
+    var held = try boolean.boolean(talloc.allocator(), &.{ &d, &g }, .intersection, .{}, &diag);
     defer held.deinit();
     try testing.expectApproxEqRel(try areaOf(&d), try areaOf(&held), 1e-9);
 }
@@ -356,25 +361,25 @@ test "offset: a shrunk sheet lies within its sheet where the nesting ray passes 
     // edges come down through the ray to that vertex at the same computed x; the most
     // clockwise of them was taken as nearer, as for a vertex on the ray, and the face was
     // nested in the plane, outside its sheet
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const a1 = [_]Vec2{ .{ 3, 3 }, .{ 2, 0 }, .{ 1, 1 }, .{ 0, 1 }, .{ 2, 0 }, .{ 6, 2 } };
     const a2 = [_]Vec2{ .{ 6, 2 }, .{ 6, 1 }, .{ 5, 4 }, .{ 6, 1 }, .{ 1, 6 }, .{ 6, 4 } };
     const a3 = [_]Vec2{ .{ 2, 5 }, .{ 1, 4 }, .{ 0, 6 }, .{ 4, 3 }, .{ 5, 6 } };
-    var a = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &a1, &a2, &a3 }, &diag);
+    var a = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &a1, &a2, &a3 }, &diag);
     defer a.deinit();
-    var h = try hull.hull(testing.allocator, &.{&a}, .{}, &diag);
+    var h = try hull.hull(talloc.allocator(), &.{&a}, .{}, &diag);
     defer h.deinit();
     const b1 = [_]Vec2{ .{ 3, 4 }, .{ 5, 1 }, .{ 3, 5 }, .{ 6, 5 }, .{ 3, 0 }, .{ 2, 1 } };
     const b2 = [_]Vec2{ .{ 5, 3 }, .{ 1, 4 }, .{ 0, 4 }, .{ 0, 0 }, .{ 5, 0 }, .{ 0, 6 }, .{ 6, 1 }, .{ 1, 5 } };
     const b3 = [_]Vec2{ .{ 4, 6 }, .{ 0, 0 }, .{ 3, 4 }, .{ 1, 6 }, .{ 6, 5 }, .{ 1, 0 } };
-    var b = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &b1, &b2, &b3 }, &diag);
+    var b = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &b1, &b2, &b3 }, &diag);
     defer b.deinit();
-    var d = try boolean.boolean(testing.allocator, &.{ &h, &b }, .difference, .{}, &diag);
+    var d = try boolean.boolean(talloc.allocator(), &.{ &h, &b }, .difference, .{}, &diag);
     defer d.deinit();
-    var s = try offset.offset(testing.allocator, &d, -0.5, .square, 4, .{}, &diag);
+    var s = try offset.offset(talloc.allocator(), &d, -0.5, .square, 4, .{}, &diag);
     defer s.deinit();
-    var both = try boolean.boolean(testing.allocator, &.{ &d, &s }, .intersection, .{}, &diag);
+    var both = try boolean.boolean(talloc.allocator(), &.{ &d, &s }, .intersection, .{}, &diag);
     defer both.deinit();
     try testing.expectApproxEqRel(try areaOf(&s), try areaOf(&both), 1e-9);
 }
@@ -386,34 +391,34 @@ test "offset: pieces smaller than the shrink are gone (the fuzzer's chain whose 
     // the zone of the line, and the cut there bent the line's piece across the arc with
     // no vertex at the crossing (overlay_test.zig has the geometry alone); the result was
     // eleven faces of area three, outside the sheet
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const a1 = [_]Vec2{ .{ 0, 3 }, .{ 6, 3 }, .{ 1, 5 }, .{ 0, 2 }, .{ 0, 6 } };
     const a2 = [_]Vec2{ .{ 2, 5 }, .{ 6, 1 }, .{ 5, 5 }, .{ 5, 0 }, .{ 3, 3 }, .{ 1, 3 } };
     const a3 = [_]Vec2{ .{ 1, 6 }, .{ 3, 5 }, .{ 4, 2 }, .{ 1, 5 }, .{ 1, 0 }, .{ 5, 4 }, .{ 0, 0 } };
-    var a = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &a1, &a2, &a3 }, &diag);
+    var a = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &a1, &a2, &a3 }, &diag);
     defer a.deinit();
     const b1 = [_]Vec2{ .{ 3, 2 }, .{ 0, 2 }, .{ 4, 4 }, .{ 5, 3 }, .{ 0, 1 }, .{ 6, 4 }, .{ 4, 0 }, .{ 3, 6 } };
     const b2 = [_]Vec2{ .{ 2, 6 }, .{ 0, 5 }, .{ 3, 1 }, .{ 0, 4 }, .{ 0, 1 }, .{ 0, 2 }, .{ 5, 4 }, .{ 0, 4 } };
     const b3 = [_]Vec2{ .{ 0, 2 }, .{ 0, 5 }, .{ 3, 0 }, .{ 4, 0 }, .{ 1, 0 }, .{ 4, 6 }, .{ 2, 3 }, .{ 6, 0 } };
-    var b = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &b1, &b2, &b3 }, &diag);
+    var b = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &b1, &b2, &b3 }, &diag);
     defer b.deinit();
-    var u = try boolean.boolean(testing.allocator, &.{ &a, &b }, .@"union", .{}, &diag);
+    var u = try boolean.boolean(talloc.allocator(), &.{ &a, &b }, .@"union", .{}, &diag);
     defer u.deinit();
-    var s1 = try offset.offset(testing.allocator, &u, -0.5, .round, 4, .{}, &diag);
+    var s1 = try offset.offset(talloc.allocator(), &u, -0.5, .round, 4, .{}, &diag);
     defer s1.deinit();
     try testing.expectEqual(@as(usize, 3), s1.counts().faces);
     try testing.expect(try areaOf(&s1) < 0.3);
-    var s2 = try offset.offset(testing.allocator, &s1, -1.5, .round, 4, .{}, &diag);
+    var s2 = try offset.offset(talloc.allocator(), &s1, -1.5, .round, 4, .{}, &diag);
     defer s2.deinit();
     try testing.expect(s2.isEmpty());
     // The one piece with arcs, alone, the same
-    var window = try primitives.polygon(testing.allocator, tol, &.{ .{ 4, 1.5 }, .{ 4.7, 1.5 }, .{ 4.7, 2.4 }, .{ 4, 2.4 } }, &diag);
+    var window = try primitives.polygon(talloc.allocator(), tol, &.{ .{ 4, 1.5 }, .{ 4.7, 1.5 }, .{ 4.7, 2.4 }, .{ 4, 2.4 } }, &diag);
     defer window.deinit();
-    var piece = try boolean.boolean(testing.allocator, &.{ &s1, &window }, .intersection, .{}, &diag);
+    var piece = try boolean.boolean(talloc.allocator(), &.{ &s1, &window }, .intersection, .{}, &diag);
     defer piece.deinit();
     try testing.expectEqual(@as(usize, 1), piece.counts().faces);
-    var gone = try offset.offset(testing.allocator, &piece, -1.5, .round, 4, .{}, &diag);
+    var gone = try offset.offset(talloc.allocator(), &piece, -1.5, .round, 4, .{}, &diag);
     defer gone.deinit();
     try testing.expect(gone.isEmpty());
 }
@@ -426,7 +431,7 @@ test "offset: a shrunk sheet lies within its sheet where two arcs meet a roundin
     // ray from the shrunk sheet's largest face, its leftmost vertex at y = −0.5, met the
     // two at one exact x, and the tie taken as a fan up from the ray put the face (of
     // area 16.9) in the plane, outside its sheet (overlay_test.zig has the geometry alone)
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var s1 = try bulged(&.{
         &.{ .{ .p = .{ 0, 0 } }, .{ .p = .{ 0, 4 }, .bulge = 0.5 }, .{ .p = .{ 0, 2 } } },
@@ -445,19 +450,19 @@ test "offset: a shrunk sheet lies within its sheet where two arcs meet a roundin
         &.{ .{ .p = .{ 2, 4 } }, .{ .p = .{ 2, 5 } }, .{ .p = .{ 6, 0 } }, .{ .p = .{ 2, 1 } }, .{ .p = .{ 6, 0 } }, .{ .p = .{ 3, 3 } }, .{ .p = .{ 2, 2 } }, .{ .p = .{ 1, 1 } } },
     }, &diag);
     defer s3.deinit();
-    var common = try boolean.boolean(testing.allocator, &.{ &s1, &s2 }, .intersection, .{}, &diag);
+    var common = try boolean.boolean(talloc.allocator(), &.{ &s1, &s2 }, .intersection, .{}, &diag);
     defer common.deinit();
-    var sheet = try boolean.boolean(testing.allocator, &.{ &common, &s3 }, .@"union", .{}, &diag);
+    var sheet = try boolean.boolean(talloc.allocator(), &.{ &common, &s3 }, .@"union", .{}, &diag);
     defer sheet.deinit();
-    var s = try offset.offset(testing.allocator, &sheet, -0.5, .miter, 3, .{}, &diag);
+    var s = try offset.offset(talloc.allocator(), &sheet, -0.5, .miter, 3, .{}, &diag);
     defer s.deinit();
     try testing.expect(try areaOf(&s) > 19);
     for ([_][2]*const Body{ .{ &s, &sheet }, .{ &sheet, &s } }) |pair| {
-        var both = try boolean.boolean(testing.allocator, &pair, .intersection, .{}, &diag);
+        var both = try boolean.boolean(talloc.allocator(), &pair, .intersection, .{}, &diag);
         defer both.deinit();
         try testing.expectApproxEqRel(try areaOf(&s), try areaOf(&both), 1e-9);
     }
-    var outside = try boolean.boolean(testing.allocator, &.{ &s, &sheet }, .difference, .{}, &diag);
+    var outside = try boolean.boolean(talloc.allocator(), &.{ &s, &sheet }, .difference, .{}, &diag);
     defer outside.deinit();
     try testing.expectEqual(@as(usize, 0), outside.counts().faces);
 }
@@ -471,7 +476,7 @@ test "offset: a cusp turns a half turn to its face's side, joined with each join
     // a δ by 2δ cap for square and miter (the offset lines are parallel), nothing for
     // bevel. The plate [−2, 4]² with the sheet as a hole, shrunk by one half, loses the
     // same about the hole, whose cusps turn the other way
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const spandrel = [_]RingPoint{ .{ .p = .{ 0, 0 } }, .{ .p = .{ 2, 0 } }, .{ .p = .{ 2, 2 }, .bulge = -1, .ccw = false } };
     var sheet = try bulged(&.{&spandrel}, &diag);
@@ -506,18 +511,18 @@ test "offset: a grown sheet holds the disc about its cusp, turned or not (the fu
     // cross at the cusp was exactly 0 and the half disc below it was left out (13.81); on
     // the sheet turned 0.3 about z and moved far out the cross was a rounding above 0 and
     // it was put in (16.98; a fine grid of distances to the sheet gives 16.979)
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var sheet = try bulged(&.{&.{ .{ .p = .{ 2, 2 } }, .{ .p = .{ 0, 3 }, .bulge = -1, .ccw = false }, .{ .p = .{ 2, 1 } } }}, &diag);
     defer sheet.deinit();
-    var g = try offset.offset(testing.allocator, &sheet, 1.5, .round, 3, .{}, &diag);
+    var g = try offset.offset(talloc.allocator(), &sheet, 1.5, .round, 3, .{}, &diag);
     defer g.deinit();
     try testing.expect(try query.contains(&g, .{ 2, -0.4 }, tol.zone, &diag));
     try testing.expect(try areaOf(&g) > 16.97);
     const move = mat.Affine.translate(.{ 1e5, -2e5, 0 }).compose(&mat.Affine.rotate(vec.Z3, 0.3));
-    var moved = try transform.transform(testing.allocator, &sheet, &move, .{}, &diag);
+    var moved = try transform.transform(talloc.allocator(), &sheet, &move, .{}, &diag);
     defer moved.deinit();
-    var gm = try offset.offset(testing.allocator, &moved, 1.5, .round, 3, .{}, &diag);
+    var gm = try offset.offset(talloc.allocator(), &moved, 1.5, .round, 3, .{}, &diag);
     defer gm.deinit();
     try testing.expectApproxEqRel(try areaOf(&g), try areaOf(&gm), 1e-9);
 }
@@ -529,16 +534,16 @@ test "offset: a miter reaching the limit is a miter, turned any way (the fuzzer'
     // 124.04 against 124.48. Each corner of an equilateral triangle turns a third of a
     // turn, so its miter reaches 1 / cos 60° = 2 offsets: grown by 1 with the limit 2, it
     // is the equilateral triangle of inradius 1 / √3 + 1 whichever way it is turned
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const s3: f64 = @sqrt(3.0);
     const corners = [_]Vec2{ .{ 0, 0 }, .{ 2, 0 }, .{ 1, s3 } };
-    var tri = try primitives.polygon(testing.allocator, tol, &corners, &diag);
+    var tri = try primitives.polygon(talloc.allocator(), tol, &corners, &diag);
     defer tri.deinit();
     const inradius = 1 / s3 + 1;
     for (0..64) |k| {
         const turn = mat.Affine.rotate(vec.Z3, @as(f64, @floatFromInt(k)) * 0.1);
-        var turned = try transform.transform(testing.allocator, &tri, &turn, .{}, &diag);
+        var turned = try transform.transform(talloc.allocator(), &tri, &turn, .{}, &diag);
         defer turned.deinit();
         var g = try grown(&turned, 1, .miter, &diag);
         defer g.deinit();
@@ -567,7 +572,7 @@ test "offset: a segment of a disc grown with bevels, then with each join, is the
     // perimeter times d, the arc's turn Δ as a sector, ½·d²·Δ, and at each of its two
     // corners, which turn τ = π − Δ/2, the triangle ½·d²·sin τ; its corners are then four,
     // each turning τ/2, about bevels 2·d·sin(τ/2) long, and grown again it gains the same
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const r = SEGMENT_RADIUS;
     const angle = SEGMENT_ANGLE;
@@ -599,12 +604,12 @@ test "offset: a segment of a disc grown with bevels, then with each join, is the
                 for ([_]bool{ false, true }, 0..) |past, which| {
                     errdefer std.debug.print("the arc {s} the seam by {d}, the second join {s}, as a {s}\n", .{ if (past) "ending past" else "starting short of", gap, @tagName(join), if (hole) "hole" else "sheet" });
                     const segment = segmentOutline(if (past) gap - SEGMENT_ANGLE else -gap);
-                    var sheet = try primitives.outlines(testing.allocator, tol, if (hole) &.{ &plate, &segment } else &.{&segment}, &diag);
+                    var sheet = try primitives.outlines(talloc.allocator(), tol, if (hole) &.{ &plate, &segment } else &.{&segment}, &diag);
                     defer sheet.deinit();
-                    var first = try offset.offset(testing.allocator, &sheet, sign * d1, .bevel, 2, .{}, &diag);
+                    var first = try offset.offset(talloc.allocator(), &sheet, sign * d1, .bevel, 2, .{}, &diag);
                     defer first.deinit();
                     try testing.expectApproxEqRel(if (hole) (SEAM_PLATE - 2 * d1) * (SEAM_PLATE - 2 * d1) - once else once, try areaOf(&first), SEAM_AREA_CLOSE);
-                    var second = try offset.offset(testing.allocator, &first, sign * d2, join, 2, .{}, &diag);
+                    var second = try offset.offset(talloc.allocator(), &first, sign * d2, join, 2, .{}, &diag);
                     defer second.deinit();
                     const area = try areaOf(&second);
                     if (gap_at == SEAM_GAPS.len - 1) control[which] = area;
@@ -624,7 +629,7 @@ test "offset: a cusp's miter is a cap however the sheet is turned, mirrored or m
     // cusps (the cusp test's square less a quarter disc), grown by δ: the sheet, its sides'
     // bands, the annular sector inside its arc, δ² at the square corner and 2δ² at each
     // cusp, wherever it is and whichever way round
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const spandrel = [_]RingPoint{ .{ .p = .{ 0, 0 } }, .{ .p = .{ 2, 0 } }, .{ .p = .{ 2, 2 }, .bulge = -1, .ccw = false } };
     var sheet = try bulged(&.{&spandrel}, &diag);
@@ -633,11 +638,11 @@ test "offset: a cusp's miter is a cap however the sheet is turned, mirrored or m
         const turn = mat.Affine.rotate(vec.Z3, move.angle + @as(f64, @floatFromInt(quarter)) * PI / 2);
         const mirror = if (mirrored) mat.Affine.mirror(vec.X3) else mat.Affine.translate(.{ 0, 0, 0 });
         const place = mat.Affine.translate(.{ move.shift[0], move.shift[1], 0 }).compose(&turn).compose(&mirror);
-        var moved = try transform.transform(testing.allocator, &sheet, &place, .{}, &diag);
+        var moved = try transform.transform(talloc.allocator(), &sheet, &place, .{}, &diag);
         defer moved.deinit();
         for (CUSP_OFFSETS) |delta| for (CUSP_LIMITS) |limit| {
             errdefer std.debug.print("turned {d} and {d} quarters, mirrored {}, shifted {any}; grown {d} with the limit {e}\n", .{ move.angle, quarter, mirrored, move.shift, delta, limit });
-            var g = try offset.offset(testing.allocator, &moved, delta, .miter, limit, .{}, &diag);
+            var g = try offset.offset(talloc.allocator(), &moved, delta, .miter, limit, .{}, &diag);
             defer g.deinit();
             const want = 4 - PI + 4 * delta + PI / 4.0 * (4 - (2 - delta) * (2 - delta)) + 5 * delta * delta;
             try testing.expectApproxEqRel(want, try areaOf(&g), CUSP_AREA_CLOSE);
@@ -651,7 +656,7 @@ test "offset: an arc whose end lies off its circle within the zone moves to the 
     // radius 5e-5, grown by 1, landed 0.18 inside the moved circle, and the band's region
     // was drawn with an arc that far off its end. The moved end is the moved circle's
     // point on the ray through the end
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const r = OFF_CIRCLE_RADIUS;
     for (OFF_CIRCLE_INSIDE) |inside| for (OFF_CIRCLE_GROWTHS) |delta| for ([_]bool{ false, true }) |mirrored| {
@@ -673,7 +678,7 @@ test "offset: an arc whose end lies off its circle within the zone moves to the 
             }
             edges = turned;
         }
-        var sheet = try primitives.outlines(testing.allocator, tol, &.{&edges}, &diag);
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&edges}, &diag);
         defer sheet.deinit();
         var round = try grown(&sheet, delta, .round, &diag);
         defer round.deinit();
@@ -690,7 +695,7 @@ test "offset: a 60° corner bevelled at twice the zone, its bevel's end the zone
     // for a crossing and by the foot for a cut. In place 14 of 24 were refused for an edge
     // a rounding shorter than the least, moved whole all made; one measure, refused at the
     // tolerance everywhere
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const h = 5 * @sqrt(3.0);
     const delta = 2e-5;
@@ -705,16 +710,16 @@ test "offset: a 60° corner bevelled at twice the zone, its bevel's end the zone
             p.* = vec.add2(q, shift);
         }
         if (mirrored) std.mem.reverse(Vec2, &pts);
-        var sheet = try primitives.polygon(testing.allocator, tol, &pts, &diag);
+        var sheet = try primitives.polygon(talloc.allocator(), tol, &pts, &diag);
         defer sheet.deinit();
         errdefer std.debug.print("side {d}, quarter turns {d}, mirrored {}, moved {any}: {f}\n", .{ side, quarter, mirrored, shift, &diag });
-        try testing.expectError(error.Degenerate, offset.offset(testing.allocator, &sheet, delta, .bevel, 2, .{}, &diag));
+        try testing.expectError(error.Degenerate, offset.offset(talloc.allocator(), &sheet, delta, .bevel, 2, .{}, &diag));
         try testing.expectEqual(.at_tolerance, diag.first().?.code);
         diag.deinit();
-        diag = Diagnostics.init(testing.allocator);
+        diag = Diagnostics.init(talloc.allocator());
         // Its end clear of the zone either way: made alike, the bevels' area added
         for ([_]f64{ 1.6e-5, 2.4e-5, 3e-5 }) |clear| {
-            var made = try offset.offset(testing.allocator, &sheet, clear, .bevel, 2, .{}, &diag);
+            var made = try offset.offset(talloc.allocator(), &sheet, clear, .bevel, 2, .{}, &diag);
             defer made.deinit();
             const area = side * side * @sqrt(3.0) / 4 + 3 * side * clear + 3 * clear * clear * @sin(2.0 * PI / 3.0) / 2.0;
             try testing.expectApproxEqAbs(area, (try mass.mass(&made, .{}, &diag)).area, 1e-7);

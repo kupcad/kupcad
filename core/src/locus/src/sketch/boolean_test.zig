@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const talloc = @import("../test_alloc.zig");
 const vec = @import("../math/vec.zig");
 const mat = @import("../math/mat.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
@@ -36,7 +37,7 @@ const MOST_RINGS: usize = 4;
 const MOST_DRAWN: usize = 32;
 
 fn areaOf(body: *const Body) !f64 {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     return (try mass.mass(body, .{}, &diag)).area;
 }
@@ -50,28 +51,28 @@ fn expectCounts(body: *const Body, vertices: usize, edges: usize, faces: usize, 
 }
 
 fn moved(sheet: *const Body, dx: f64, dy: f64, diag: *Diagnostics) !Body {
-    return transform.transform(testing.allocator, sheet, &mat.Affine.translate(.{ dx, dy, 0 }), .{}, diag);
+    return transform.transform(talloc.allocator(), sheet, &mat.Affine.translate(.{ dx, dy, 0 }), .{}, diag);
 }
 
 test "sketch booleans: two squares overlapping at a corner" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var a = try primitives.square(testing.allocator, tol, 2, 2, false, &diag);
+    var a = try primitives.square(talloc.allocator(), tol, 2, 2, false, &diag);
     defer a.deinit();
     var b = try moved(&a, 1, 1, &diag);
     defer b.deinit();
 
-    var u = try boolean.boolean(testing.allocator, &.{ &a, &b }, .@"union", .{}, &diag);
+    var u = try boolean.boolean(talloc.allocator(), &.{ &a, &b }, .@"union", .{}, &diag);
     defer u.deinit();
     try expectCounts(&u, 8, 8, 1, 1);
     try testing.expectApproxEqRel(@as(f64, 7), try areaOf(&u), 1e-12);
 
-    var d = try boolean.boolean(testing.allocator, &.{ &a, &b }, .difference, .{}, &diag);
+    var d = try boolean.boolean(talloc.allocator(), &.{ &a, &b }, .difference, .{}, &diag);
     defer d.deinit();
     try expectCounts(&d, 6, 6, 1, 1);
     try testing.expectApproxEqRel(@as(f64, 3), try areaOf(&d), 1e-12);
 
-    var x = try boolean.boolean(testing.allocator, &.{ &a, &b }, .intersection, .{}, &diag);
+    var x = try boolean.boolean(talloc.allocator(), &.{ &a, &b }, .intersection, .{}, &diag);
     defer x.deinit();
     try expectCounts(&x, 4, 4, 1, 1);
     try testing.expectApproxEqRel(@as(f64, 1), try areaOf(&x), 1e-12);
@@ -79,50 +80,50 @@ test "sketch booleans: two squares overlapping at a corner" {
     // Apart: a union of two faces, an empty intersection
     var far = try moved(&a, 5, 0, &diag);
     defer far.deinit();
-    var two = try boolean.boolean(testing.allocator, &.{ &a, &far }, .@"union", .{}, &diag);
+    var two = try boolean.boolean(talloc.allocator(), &.{ &a, &far }, .@"union", .{}, &diag);
     defer two.deinit();
     try expectCounts(&two, 8, 8, 2, 2);
     try testing.expectEqual(@as(usize, 2), two.counts().shells);
     // A difference that cuts a plate in two: two shells, and extruded, two solids
-    var plate = try primitives.square(testing.allocator, tol, 10, 10, false, &diag);
+    var plate = try primitives.square(talloc.allocator(), tol, 10, 10, false, &diag);
     defer plate.deinit();
-    var bar = try primitives.square(testing.allocator, tol, 2, 20, false, &diag);
+    var bar = try primitives.square(talloc.allocator(), tol, 2, 20, false, &diag);
     defer bar.deinit();
     var bar_across = try moved(&bar, 4, -5, &diag);
     defer bar_across.deinit();
-    var halves = try boolean.boolean(testing.allocator, &.{ &plate, &bar_across }, .difference, .{}, &diag);
+    var halves = try boolean.boolean(talloc.allocator(), &.{ &plate, &bar_across }, .difference, .{}, &diag);
     defer halves.deinit();
     try testing.expectEqual(@as(usize, 2), halves.counts().shells);
     const sweep = @import("../construct/sweep.zig");
-    var blocks = try sweep.extrude(testing.allocator, &halves, .{ 0, 0, 1 }, .{}, &diag);
+    var blocks = try sweep.extrude(talloc.allocator(), &halves, .{ 0, 0, 1 }, .{}, &diag);
     defer blocks.deinit();
     try testing.expectEqual(@as(usize, 2), blocks.counts().shells);
     const step_write = @import("../io/step_write.zig");
-    const text = try step_write.write(testing.allocator, &.{&blocks});
-    defer testing.allocator.free(text);
+    const text = try step_write.write(talloc.allocator(), &.{&blocks});
+    defer talloc.allocator().free(text);
     try testing.expectEqual(@as(usize, 2), std.mem.count(u8, text, "=MANIFOLD_SOLID_BREP("));
     try testing.expectApproxEqRel(@as(f64, 80), (try mass.mass(&blocks, .{}, &diag)).volume, 1e-12);
-    var none = try boolean.boolean(testing.allocator, &.{ &a, &far }, .intersection, .{}, &diag);
+    var none = try boolean.boolean(talloc.allocator(), &.{ &a, &far }, .intersection, .{}, &diag);
     defer none.deinit();
     try testing.expect(none.isEmpty());
     try testing.expectEqual(@import("../topology/body.zig").Kind.sheet, none.kind);
 }
 
 test "sketch booleans: a hole cut, filled back, and a batch of three" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var plate = try primitives.square(testing.allocator, tol, 10, 10, false, &diag);
+    var plate = try primitives.square(talloc.allocator(), tol, 10, 10, false, &diag);
     defer plate.deinit();
-    var disc = try primitives.circle(testing.allocator, tol, 2, &diag);
+    var disc = try primitives.circle(talloc.allocator(), tol, 2, &diag);
     defer disc.deinit();
     var hole = try moved(&disc, 5, 5, &diag);
     defer hole.deinit();
-    var pierced = try boolean.boolean(testing.allocator, &.{ &plate, &hole }, .difference, .{}, &diag);
+    var pierced = try boolean.boolean(talloc.allocator(), &.{ &plate, &hole }, .difference, .{}, &diag);
     defer pierced.deinit();
     try expectCounts(&pierced, 6, 6, 1, 2);
     try testing.expectApproxEqRel(100 - PI * 4, try areaOf(&pierced), 1e-12);
     // The hole's arcs run clockwise: filled back, the plate is whole again
-    var filled = try boolean.boolean(testing.allocator, &.{ &pierced, &hole }, .@"union", .{}, &diag);
+    var filled = try boolean.boolean(talloc.allocator(), &.{ &pierced, &hole }, .@"union", .{}, &diag);
     defer filled.deinit();
     try expectCounts(&filled, 4, 4, 1, 1);
     try testing.expectApproxEqRel(@as(f64, 100), try areaOf(&filled), 1e-12);
@@ -133,10 +134,10 @@ test "sketch booleans: a hole cut, filled back, and a batch of three" {
     defer middle.deinit();
     var right = try moved(&disc, 3, 0, &diag);
     defer right.deinit();
-    var chain = try boolean.boolean(testing.allocator, &.{ &left, &middle, &right }, .@"union", .{}, &diag);
+    var chain = try boolean.boolean(talloc.allocator(), &.{ &left, &middle, &right }, .@"union", .{}, &diag);
     defer chain.deinit();
     try testing.expectEqual(@as(usize, 1), chain.counts().faces);
-    var core = try boolean.boolean(testing.allocator, &.{ &left, &middle, &right }, .intersection, .{}, &diag);
+    var core = try boolean.boolean(talloc.allocator(), &.{ &left, &middle, &right }, .intersection, .{}, &diag);
     defer core.deinit();
     try testing.expectEqual(@as(usize, 1), core.counts().faces);
     // The lens of the two outer discs, two apart with radius 2: 8π/3 − 2√3
@@ -149,23 +150,23 @@ test "sketch booleans: an arc tangent to a line at a shared vertex keeps the fac
     // vertex once fell across the ±π seam of an angle, and the faces between them were
     // lost from the union and the intersection. The identities hold, and the intersection
     // is what sampling the two regions gives.
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const a0 = [_]Vec2{ .{ 1, 2 }, .{ 3, 2 }, .{ 1, 2 }, .{ 6, 2 }, .{ 4, 4 } };
-    var sheet = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{&a0}, &diag);
+    var sheet = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{&a0}, &diag);
     defer sheet.deinit();
-    var grown = try offset_mod.offset(testing.allocator, &sheet, 1, .round, 2, .{}, &diag);
+    var grown = try offset_mod.offset(talloc.allocator(), &sheet, 1, .round, 2, .{}, &diag);
     defer grown.deinit();
     const b0 = [_]Vec2{ .{ 3, 5 }, .{ 1, 2 }, .{ 1, 6 }, .{ 1, 4 } };
     const b1 = [_]Vec2{ .{ 6, 5 }, .{ 4, 1 }, .{ 4, 3 }, .{ 6, 2 } };
     const b2 = [_]Vec2{ .{ 1, 1 }, .{ 0, 1 }, .{ 4, 3 } };
-    var other = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &b0, &b1, &b2 }, &diag);
+    var other = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &b0, &b1, &b2 }, &diag);
     defer other.deinit();
-    var joined = try boolean.boolean(testing.allocator, &.{ &grown, &other }, .@"union", .{}, &diag);
+    var joined = try boolean.boolean(talloc.allocator(), &.{ &grown, &other }, .@"union", .{}, &diag);
     defer joined.deinit();
-    var common = try boolean.boolean(testing.allocator, &.{ &grown, &other }, .intersection, .{}, &diag);
+    var common = try boolean.boolean(talloc.allocator(), &.{ &grown, &other }, .intersection, .{}, &diag);
     defer common.deinit();
-    var rest = try boolean.boolean(testing.allocator, &.{ &grown, &other }, .difference, .{}, &diag);
+    var rest = try boolean.boolean(talloc.allocator(), &.{ &grown, &other }, .difference, .{}, &diag);
     defer rest.deinit();
     const ag = try areaOf(&grown);
     const ao = try areaOf(&other);
@@ -175,18 +176,18 @@ test "sketch booleans: an arc tangent to a line at a shared vertex keeps the fac
 }
 
 test "even-odd fill: nested outlines, an island in a hole, a bow tie, and two letters" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const outer = [_]Vec2{ .{ 0, 0 }, .{ 10, 0 }, .{ 10, 10 }, .{ 0, 10 } };
     const hole = [_]Vec2{ .{ 2, 2 }, .{ 8, 2 }, .{ 8, 8 }, .{ 2, 8 } };
     const island = [_]Vec2{ .{ 4, 4 }, .{ 6, 4 }, .{ 6, 6 }, .{ 4, 6 } };
-    var nested = try boolean.evenOdd(testing.allocator, tol, &.{ &outer, &hole, &island }, &diag);
+    var nested = try boolean.evenOdd(talloc.allocator(), tol, &.{ &outer, &hole, &island }, &diag);
     defer nested.deinit();
     try expectCounts(&nested, 12, 12, 2, 3);
     try testing.expectApproxEqRel(@as(f64, 100 - 36 + 4), try areaOf(&nested), 1e-12);
 
     const bow = [_]Vec2{ .{ 0, 0 }, .{ 2, 2 }, .{ 2, 0 }, .{ 0, 2 } };
-    var tie = try boolean.evenOdd(testing.allocator, tol, &.{&bow}, &diag);
+    var tie = try boolean.evenOdd(talloc.allocator(), tol, &.{&bow}, &diag);
     defer tie.deinit();
     try expectCounts(&tie, 5, 6, 2, 2);
     try testing.expectApproxEqRel(@as(f64, 2), try areaOf(&tie), 1e-12);
@@ -194,7 +195,7 @@ test "even-odd fill: nested outlines, an island in a hole, a bow tie, and two le
     // Two outlines side by side are two faces, whichever way each runs
     const left = [_]Vec2{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 2 }, .{ 0, 2 } };
     const right = [_]Vec2{ .{ 3, 0 }, .{ 3, 2 }, .{ 5, 2 }, .{ 5, 0 } };
-    var word = try boolean.evenOdd(testing.allocator, tol, &.{ &left, &right }, &diag);
+    var word = try boolean.evenOdd(talloc.allocator(), tol, &.{ &left, &right }, &diag);
     defer word.deinit();
     try expectCounts(&word, 8, 8, 2, 2);
     try testing.expectApproxEqRel(@as(f64, 8), try areaOf(&word), 1e-12);
@@ -205,20 +206,20 @@ test "sketch booleans: three edges within a degree of each other at one vertex k
     // one another. Ordered by curvature as near-tangent (both zero), the two lines were
     // neither less than the other, the sort put them anyhow, and the cycles came out
     // wrong; lines are ordered by the exact turn between their ends
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const lower = [_]Vec2{ .{ 0, 0 }, .{ 10, 0 }, .{ 10, 0.1 } };
     const upper = [_]Vec2{ .{ 0, 0 }, .{ 10, 0.1 }, .{ 10, 0.2 } };
-    var a = try primitives.polygon(testing.allocator, tol, &lower, &diag);
+    var a = try primitives.polygon(talloc.allocator(), tol, &lower, &diag);
     defer a.deinit();
-    var b = try primitives.polygon(testing.allocator, tol, &upper, &diag);
+    var b = try primitives.polygon(talloc.allocator(), tol, &upper, &diag);
     defer b.deinit();
-    var u = try boolean.boolean(testing.allocator, &.{ &a, &b }, .@"union", .{}, &diag);
+    var u = try boolean.boolean(talloc.allocator(), &.{ &a, &b }, .@"union", .{}, &diag);
     defer u.deinit();
     try testing.expectApproxEqRel(@as(f64, 1), try areaOf(&u), 1e-12);
     try testing.expectEqual(@as(usize, 1), u.counts().faces);
     try testing.expectEqual(@as(usize, 3), u.counts().edges);
-    var i = try boolean.boolean(testing.allocator, &.{ &a, &b }, .intersection, .{}, &diag);
+    var i = try boolean.boolean(talloc.allocator(), &.{ &a, &b }, .intersection, .{}, &diag);
     defer i.deinit();
     try testing.expect(i.isEmpty());
 }
@@ -232,9 +233,9 @@ test "sketch booleans: a lens beside two arcs rising either way from one lowest 
     // one: the lens was nested in the plane, a face of its own over the big face (two
     // shells overlapping, which no checker rule sees), and every boolean with the second
     // sheet missed A(P) + A(Q) = A(P ∪ Q) + A(P ∩ Q) by the lens's area
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var p = try test_bodies.ringSheet(testing.allocator, tol, &.{
+    var p = try test_bodies.ringSheet(talloc.allocator(), tol, &.{
         &.{ .{ .p = .{ 6, 2 } }, .{ .p = .{ 6, 2 }, .bulge = -1, .ccw = false }, .{ .p = .{ 5, 2 } } },
         &.{ .{ .p = .{ 2, 4 }, .bulge = 1, .ccw = false }, .{ .p = .{ 5, 3 }, .bulge = -1, .ccw = false }, .{ .p = .{ 4, 2 }, .bulge = -1, .ccw = false } },
         &.{ .{ .p = .{ 1, 2 }, .bulge = 1, .ccw = false }, .{ .p = .{ 0, 2 }, .bulge = -0.5, .ccw = false }, .{ .p = .{ 2, 0 } }, .{ .p = .{ 1, 1 } }, .{ .p = .{ 6, 6 }, .bulge = 1, .ccw = false }, .{ .p = .{ 1, 0 } }, .{ .p = .{ 0, 4 } }, .{ .p = .{ 1, 4 } } },
@@ -243,7 +244,7 @@ test "sketch booleans: a lens beside two arcs rising either way from one lowest 
     // The lens is a hole: five faces, six loops
     try testing.expectEqual(@as(usize, 5), p.counts().faces);
     try testing.expectEqual(@as(usize, 6), p.counts().loops);
-    var q = try test_bodies.ringSheet(testing.allocator, tol, &.{
+    var q = try test_bodies.ringSheet(talloc.allocator(), tol, &.{
         &.{ .{ .p = .{ 3, 6 }, .bulge = 1, .ccw = false }, .{ .p = .{ 3, 0 } }, .{ .p = .{ 3, 1 }, .bulge = -1 } },
         &.{ .{ .p = .{ 1, 2 }, .bulge = 0.5, .ccw = false }, .{ .p = .{ 6, 6 } }, .{ .p = .{ 6, 0 }, .bulge = -1 }, .{ .p = .{ 6, 2 }, .bulge = 1 }, .{ .p = .{ 2, 2 } }, .{ .p = .{ 0, 1 } }, .{ .p = .{ 5, 3 } }, .{ .p = .{ 3, 4 } } },
         &.{ .{ .p = .{ 3, 6 } }, .{ .p = .{ 0, 5 } }, .{ .p = .{ 3, 5 } }, .{ .p = .{ 0, 4 } }, .{ .p = .{ 6, 5 }, .bulge = -0.5, .ccw = false }, .{ .p = .{ 1, 4 }, .bulge = -1, .ccw = false }, .{ .p = .{ 6, 0 }, .bulge = 0.5, .ccw = false } },
@@ -252,12 +253,12 @@ test "sketch booleans: a lens beside two arcs rising either way from one lowest 
     const ap = try areaOf(&p);
     const aq = try areaOf(&q);
     // P re-overlaid alone is itself
-    var alone = try boolean.boolean(testing.allocator, &.{&p}, .@"union", .{}, &diag);
+    var alone = try boolean.boolean(talloc.allocator(), &.{&p}, .@"union", .{}, &diag);
     defer alone.deinit();
     try testing.expectApproxEqAbs(ap, try areaOf(&alone), 1e-9);
     var areas: [3]f64 = undefined;
     for ([_]boolean.Op{ .@"union", .intersection, .difference }, &areas) |op, *area| {
-        var r = try boolean.boolean(testing.allocator, &.{ &p, &q }, op, .{}, &diag);
+        var r = try boolean.boolean(talloc.allocator(), &.{ &p, &q }, op, .{}, &diag);
         defer r.deinit();
         area.* = try areaOf(&r);
     }
@@ -276,17 +277,17 @@ test "even-odd fill: a sliver far from the origin is a face of its area, and the
         .{ .at = .{ 9e6, 3e6 }, .apex = .{ 0.5, 0.1502 }, .area = 0.0001 },
     };
     for (slivers) |s| {
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
         errdefer std.debug.print("sliver at ({d}, {d}): {f}\n", .{ s.at[0], s.at[1], &diag });
         const sliver = [_]Vec2{ s.at, vec.add2(s.at, .{ 1, 0.3 }), vec.add2(s.at, s.apex) };
-        var sheet = try boolean.evenOdd(testing.allocator, tol, &.{&sliver}, &diag);
+        var sheet = try boolean.evenOdd(talloc.allocator(), tol, &.{&sliver}, &diag);
         defer sheet.deinit();
         try expectCounts(&sheet, 3, 3, 1, 1);
         // The apex where its coordinates round it, 9.3e-10 at most
         try testing.expectApproxEqAbs(s.area, try areaOf(&sheet), 1e-9);
-        var report = try @import("../topology/check.zig").run(testing.allocator, &sheet, .global);
-        defer report.deinit(testing.allocator);
+        var report = try @import("../topology/check.zig").run(talloc.allocator(), &sheet, .global);
+        defer report.deinit(talloc.allocator());
         if (report.first()) |f| std.debug.print("checker: {f}\n", .{f});
         try testing.expect(report.ok());
     }
@@ -306,9 +307,9 @@ test "even-odd fill: a side of points along a shallow curve keeps every point wi
     }
     outline[LAST_ALONG + 1] = .{ 0.4, 1 };
     outline[LAST_ALONG + 2] = .{ 0, 1 };
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var sheet = try boolean.evenOdd(testing.allocator, tol, &.{&outline}, &diag);
+    var sheet = try boolean.evenOdd(talloc.allocator(), tol, &.{&outline}, &diag);
     defer sheet.deinit();
     for (outline) |p| {
         var nearest = std.math.inf(f64);
@@ -335,12 +336,12 @@ test "sketch booleans: an offset's bevel 2e-5 across cut by a line through the c
     // the boundary passes twice, the bevel's own corner 1.4 zones off it; the face's
     // polygon was not simple and did not tessellate. Each vertex passed held within the
     // zone, the edge stops at the bevel
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     errdefer std.debug.print("{f}\n", .{&diag});
     var triangle = try drawnSheet(&.{&.{ .{ .p = .{ 3, 6 } }, .{ .p = .{ 1, 6 } }, .{ .p = .{ 1, 5 } } }}, &diag);
     defer triangle.deinit();
-    var grown = try offset_mod.offset(testing.allocator, &triangle, 2e-5, .bevel, std.math.floatMax(f64), .{}, &diag);
+    var grown = try offset_mod.offset(talloc.allocator(), &triangle, 2e-5, .bevel, std.math.floatMax(f64), .{}, &diag);
     defer grown.deinit();
     var second = try drawnSheet(&.{
         &.{ .{ .p = .{ 5, 3 }, .bulge = 1, .ccw = false }, .{ .p = .{ 5, 1 }, .bulge = -1 }, .{ .p = .{ 3, 0 } }, .{ .p = .{ 3, 1 } } },
@@ -348,20 +349,20 @@ test "sketch booleans: an offset's bevel 2e-5 across cut by a line through the c
         &.{ .{ .p = .{ 6, 2 }, .bulge = 0.5 }, .{ .p = .{ 4, 0 } }, .{ .p = .{ 1, 6 } } },
     }, &diag);
     defer second.deinit();
-    var joined = try boolean.boolean(testing.allocator, &.{ &grown, &second }, .@"union", .{}, &diag);
+    var joined = try boolean.boolean(talloc.allocator(), &.{ &grown, &second }, .@"union", .{}, &diag);
     defer joined.deinit();
     var third = try drawnSheet(&.{
         &.{ .{ .p = .{ 1, 5 }, .bulge = 0.5, .ccw = false }, .{ .p = .{ 1, 2 } }, .{ .p = .{ 4, 3 } }, .{ .p = .{ 0, 3 } }, .{ .p = .{ 1, 6 } }, .{ .p = .{ 4, 3 }, .bulge = 0.5 }, .{ .p = .{ 5, 2 } }, .{ .p = .{ 6, 4 } } },
         &.{ .{ .p = .{ 0, 6 } }, .{ .p = .{ 3, 3 } }, .{ .p = .{ 5, 3 }, .bulge = -1 }, .{ .p = .{ 2, 2 }, .bulge = -0.5 }, .{ .p = .{ 1, 4 } }, .{ .p = .{ 1, 0 } }, .{ .p = .{ 2, 1 } }, .{ .p = .{ 6, 4 }, .bulge = -1 } },
     }, &diag);
     defer third.deinit();
-    var met = try boolean.boolean(testing.allocator, &.{ &joined, &third }, .intersection, .{}, &diag);
+    var met = try boolean.boolean(talloc.allocator(), &.{ &joined, &third }, .intersection, .{}, &diag);
     defer met.deinit();
-    var report = try check.run(testing.allocator, &met, .global);
-    defer report.deinit(testing.allocator);
+    var report = try check.run(talloc.allocator(), &met, .global);
+    defer report.deinit(talloc.allocator());
     try testing.expect(report.ok());
-    var mesh = try tessellate.tessellate(testing.allocator, &met, .{}, .{}, &diag);
-    defer mesh.deinit(testing.allocator);
+    var mesh = try tessellate.tessellate(talloc.allocator(), &met, .{}, .{}, &diag);
+    defer mesh.deinit(talloc.allocator());
     for (mesh.faces) |range| try testing.expectEqual(tessellate.Status.ok, range.status);
     // The corner, and the bevel's cut 1.06e-5 from it, where the edge along the line ends
     var corner = false;
@@ -398,7 +399,7 @@ fn drawnSheet(rings: []const []const Drawn, diag: *Diagnostics) !Body {
         outlines[r] = edges[used .. used + ring.len];
         used += ring.len;
     }
-    return primitives.outlines(testing.allocator, tol, outlines[0..rings.len], diag);
+    return primitives.outlines(talloc.allocator(), tol, outlines[0..rings.len], diag);
 }
 
 test "sketch booleans: a narrow strip across the top of a wide disc keeps a short piece of its arc, not a whole turn" {
@@ -406,13 +407,13 @@ test "sketch booleans: a narrow strip across the top of a wide disc keeps a shor
     // read as a whole turn (the slack that tells a closed circle's ends apart), so a piece
     // 5e-5 long of a circle of radius 1e5 added the whole disc, 3e10, to its face's area.
     // A whole turn is two ends that are one vertex; two vertices are a piece however short
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (WIDE_DISCS) |sizes| for ([_]bool{ false, true }) |down| for ([_]bool{ false, true }) |strip_first| for (WIDE_SHIFTS) |shift| {
         const r = sizes[0];
         const w = sizes[1];
         errdefer std.debug.print("radius {e}, width {e}, down {}, the strip first {}, moved {e}\n", .{ r, w, down, strip_first, shift });
-        var disc_drawn = try primitives.circle(testing.allocator, tol, r, &diag);
+        var disc_drawn = try primitives.circle(talloc.allocator(), tol, r, &diag);
         defer disc_drawn.deinit();
         var disc = try moved(&disc_drawn, shift, 0, &diag);
         defer disc.deinit();
@@ -420,25 +421,25 @@ test "sketch booleans: a narrow strip across the top of a wide disc keeps a shor
         // Moved, the measure sums terms of the shift times the radius, 3e10 to 3e11, to an
         // area of 5e-5: its rounding is as large as the area, and far from the disc's 3e10
         const close: f64 = w * STRIP_REACH * 1e-6 + (if (shift == 0) 0 else WIDE_MOVED_CLOSE);
-        var strip = try primitives.polygon(testing.allocator, tol, &.{ .{ shift - w / 2, top - STRIP_REACH }, .{ shift + w / 2, top - STRIP_REACH }, .{ shift + w / 2, top + STRIP_REACH }, .{ shift - w / 2, top + STRIP_REACH } }, &diag);
+        var strip = try primitives.polygon(talloc.allocator(), tol, &.{ .{ shift - w / 2, top - STRIP_REACH }, .{ shift + w / 2, top - STRIP_REACH }, .{ shift + w / 2, top + STRIP_REACH }, .{ shift - w / 2, top + STRIP_REACH } }, &diag);
         defer strip.deinit();
         const operands: [2]*const Body = if (strip_first) .{ &strip, &disc } else .{ &disc, &strip };
-        var both = try boolean.boolean(testing.allocator, &operands, .intersection, .{}, &diag);
+        var both = try boolean.boolean(talloc.allocator(), &operands, .intersection, .{}, &diag);
         defer both.deinit();
         {
-            var report = try check.run(testing.allocator, &both, .global);
-            defer report.deinit(testing.allocator);
+            var report = try check.run(talloc.allocator(), &both, .global);
+            defer report.deinit(talloc.allocator());
             try testing.expect(report.ok());
         }
         // The strip up to the arc: its width times the reach, less the arc's sag (w²/8r each
         // end of nothing here)
         try testing.expectApproxEqAbs(w * STRIP_REACH, try areaOf(&both), close);
         try expectCounts(&both, 4, 4, 1, 1);
-        var rest = try boolean.boolean(testing.allocator, &.{ &strip, &disc }, .difference, .{}, &diag);
+        var rest = try boolean.boolean(talloc.allocator(), &.{ &strip, &disc }, .difference, .{}, &diag);
         defer rest.deinit();
         {
-            var report = try check.run(testing.allocator, &rest, .global);
-            defer report.deinit(testing.allocator);
+            var report = try check.run(talloc.allocator(), &rest, .global);
+            defer report.deinit(talloc.allocator());
             try testing.expect(report.ok());
         }
         try testing.expectApproxEqAbs(w * STRIP_REACH, try areaOf(&rest), close);
@@ -449,20 +450,22 @@ test "sketch booleans: a narrow strip across the top of a wide disc keeps a shor
 const SheetOutcome = struct { made: bool, faces: usize = 0, loops: usize = 0, edges: usize = 0, area: f64 = 0 };
 
 fn sheetOutcome(sheets: []const *const Body, op: boolean.Op, diag: *Diagnostics) !SheetOutcome {
-    var made = boolean.boolean(testing.allocator, sheets, op, .{}, diag) catch |e| {
+    var made = boolean.boolean(talloc.allocator(), sheets, op, .{}, diag) catch |e| {
         if (e == error.OutOfMemory) return e;
         return .{ .made = false };
     };
     defer made.deinit();
-    var report = try check.run(testing.allocator, &made, .global);
-    defer report.deinit(testing.allocator);
+    var report = try check.run(talloc.allocator(), &made, .global);
+    defer report.deinit(talloc.allocator());
     try testing.expect(report.ok());
     const c = made.counts();
     return .{ .made = true, .faces = c.faces, .loops = c.loops, .edges = c.edges, .area = try areaOf(&made) };
 }
 
 test "sketch booleans: a disc tangent to a rectangle's side from within, every radius, in place, turned and moved whole" {
-    var diag = Diagnostics.init(testing.allocator);
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for ([_]f64{ 10, 1e3, 1e4, 1e5 }) |r| for ([_]boolean.Op{ .@"union", .difference, .intersection }) |op| {
         // The disc's two vertices are at its east and west points wherever the rest is
@@ -484,10 +487,10 @@ test "sketch booleans: a disc tangent to a rectangle's side from within, every r
             for (&corners) |*p| p.* = place.at(p.*, quarter, mirrored, shift);
             if (mirrored) std.mem.reverse(Vec2, &corners);
             errdefer std.debug.print("radius {e}, {s}, quarter turns {d}, mirrored {}, moved {any}: {f}\n", .{ r, @tagName(op), quarter, mirrored, shift, &diag });
-            var rect = try primitives.polygon(testing.allocator, tol, &corners, &diag);
+            var rect = try primitives.polygon(talloc.allocator(), tol, &corners, &diag);
             defer rect.deinit();
             const centre = place.at(.{ 0, -r }, quarter, mirrored, shift);
-            var drawn = try primitives.circle(testing.allocator, tol, r, &diag);
+            var drawn = try primitives.circle(talloc.allocator(), tol, r, &diag);
             defer drawn.deinit();
             var disc = try moved(&drawn, centre[0], centre[1], &diag);
             defer disc.deinit();
@@ -509,7 +512,9 @@ test "sketch booleans: a disc tangent to a rectangle's side from within, every r
 }
 
 test "sketch booleans: a triangle's tip the zone past a square's side, to rounding, is cut there or refused, in place, turned and moved whole" {
-    var diag = Diagnostics.init(testing.allocator);
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const square = [_]Vec2{ .{ 0, 0 }, .{ 10, 0 }, .{ 10, 10 }, .{ 0, 10 } };
     var k: i32 = -40;
@@ -532,22 +537,22 @@ test "sketch booleans: a triangle's tip the zone past a square's side, to roundi
             var b_pts = [_]Vec2{ .{ 5, -past }, .{ 6, 5 }, .{ 4, 5 } };
             for (&b_pts) |*p| p.* = place.at(p.*, quarter, mirrored, shift);
             if (mirrored) std.mem.reverse(Vec2, &b_pts);
-            var a = try primitives.polygon(testing.allocator, tol, &a_pts, &diag);
+            var a = try primitives.polygon(talloc.allocator(), tol, &a_pts, &diag);
             defer a.deinit();
-            var b = try primitives.polygon(testing.allocator, tol, &b_pts, &diag);
+            var b = try primitives.polygon(talloc.allocator(), tol, &b_pts, &diag);
             defer b.deinit();
             for ([_]boolean.Op{ .@"union", .difference, .intersection }) |op| {
                 errdefer std.debug.print("past {e}, {s}, quarter turns {d}, mirrored {}, moved {any}: {any}\n", .{ past, @tagName(op), quarter, mirrored, shift, diag.first() });
-                var made = boolean.boolean(testing.allocator, &.{ &a, &b }, op, .{}, &diag) catch |e| {
+                var made = boolean.boolean(talloc.allocator(), &.{ &a, &b }, op, .{}, &diag) catch |e| {
                     try testing.expectEqual(error.Degenerate, e);
                     try testing.expectEqual(.at_tolerance, diag.first().?.code);
                     diag.deinit();
-                    diag = Diagnostics.init(testing.allocator);
+                    diag = Diagnostics.init(talloc.allocator());
                     continue;
                 };
                 defer made.deinit();
-                var report = try check.run(testing.allocator, &made, .global);
-                defer report.deinit(testing.allocator);
+                var report = try check.run(talloc.allocator(), &made, .global);
+                defer report.deinit(talloc.allocator());
                 try testing.expect(report.ok());
                 // The triangle's area in the square (all of it but its tip below the side)
                 // The triangle's area in the square: all of it but its tip below the side,
@@ -565,7 +570,7 @@ test "sketch booleans: a triangle's tip the zone past a square's side, to roundi
 }
 
 test "sketch booleans: two discs tangent inside, nearly one radius, in place, turned and moved whole, at two zones" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for ([_]f64{ 1e-5, 1e-6 }) |zone| for ([_][2]f64{ .{ 10, 10.001 }, .{ 1e3, 1e3 + 0.01 }, .{ 1e4, 1e4 + 0.1 } }) |radii| for ([_]boolean.Op{ .@"union", .difference, .intersection }) |op| {
         const t = Tolerance.fromZone(zone);
@@ -582,7 +587,7 @@ test "sketch booleans: two discs tangent inside, nearly one radius, in place, tu
             errdefer std.debug.print("radii {any}, zone {e}, {s}, quarter turns {d}, mirrored {}, moved {any}: {f}\n", .{ radii, zone, @tagName(op), quarter, mirrored, shift, &diag });
             var discs: [2]Body = undefined;
             for (radii, &discs, 0..) |r, *disc, i| {
-                var drawn = try primitives.circle(testing.allocator, t, r, &diag);
+                var drawn = try primitives.circle(talloc.allocator(), t, r, &diag);
                 defer drawn.deinit();
                 const centre = vec.addScaled2(shift, turned, r);
                 disc.* = try moved(&drawn, centre[0], centre[1], &diag);

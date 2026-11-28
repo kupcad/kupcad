@@ -30,6 +30,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const talloc = @import("../test_alloc.zig");
 const vec = @import("../math/vec.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const diagnostics = @import("../diagnostics.zig");
@@ -363,7 +364,7 @@ fn run(tally: *Tally, name: []const u8, a: anyerror!Body, b: anyerror!Body, thin
 /// The fuzzer's step on `a` and `b` (`operate`), then the step under each of `MOVES`; the
 /// results made in `results`, `made` of them, for the caller to free.
 fn step(a: *const Body, b: *const Body, thin: bool, reach: f64, results: *[3]Body, made: *usize) !Outcome {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const refused = try operate(a, b, thin, results, made, &diag);
     if (!thin) try expectMirroredAndSwapped(a, b, results[0..made.*], refused, reach, &diag);
@@ -387,9 +388,9 @@ fn operate(a: *const Body, b: *const Body, thin: bool, results: *[3]Body, made: 
     var shifts: [3]f64 = undefined;
     var gaps: [3]f64 = undefined;
     for (oracle.OPS) |op| {
-        var report = pipeline.Report.init(testing.allocator);
+        var report = pipeline.Report.init(talloc.allocator());
         defer report.deinit();
-        results[made.*] = pipeline.boolean(testing.allocator, a, b, op, .{}, diag, &report) catch |err| {
+        results[made.*] = pipeline.boolean(talloc.allocator(), a, b, op, .{}, diag, &report) catch |err| {
             try oracle.clean(err);
             // A solid below the minimum feature size is refused as an operand, never later
             if (thin and report.failed_in != null and report.failed_in.? != .operands) {
@@ -443,7 +444,7 @@ fn nextStep(tally: *Tally, name: []const u8, results: *const [3]Body) !void {
             continue;
         };
         defer other.deinit();
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
         var further: [3]Body = undefined;
         var made: usize = 0;
@@ -484,13 +485,13 @@ fn nextOperand(body: *const Body, with: NextWith) !Body {
         .touching_box => return helpers.boxAt(t, .{ hi[0], lo[1] + quarter[1], lo[2] + quarter[2] }, .{ hi[0] + past, hi[1] - quarter[1], hi[2] - quarter[2] }),
         .corner_box => return helpers.boxAt(t, mid, beyond),
         .own_hull => {
-            const points = try testing.allocator.alloc(Vec3, body.vertices.items.len + 1);
-            defer testing.allocator.free(points);
+            const points = try talloc.allocator().alloc(Vec3, body.vertices.items.len + 1);
+            defer talloc.allocator().free(points);
             for (points[0 .. points.len - 1], 0..) |*p, i| p.* = body.point(types.VertexIndex.of(i));
             points[points.len - 1] = beyond;
-            var diag = Diagnostics.init(testing.allocator);
+            var diag = Diagnostics.init(talloc.allocator());
             defer diag.deinit();
-            return hull_mod.hull(testing.allocator, t, points, &diag);
+            return hull_mod.hull(talloc.allocator(), t, points, &diag);
         },
     }
 }
@@ -509,9 +510,9 @@ fn tiltedBox(zone: f64, lo: Vec3, hi: Vec3, pivot: Vec3, axis: Vec3, angle: f64)
 }
 
 fn hullOf(zone: f64, points: []const Vec3) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    return hull_mod.hull(testing.allocator, Tolerance.fromZone(zone), points, &diag);
+    return hull_mod.hull(talloc.allocator(), Tolerance.fromZone(zone), points, &diag);
 }
 
 /// The signed ladder: each distance below and above (0 once).
@@ -528,6 +529,8 @@ fn signedLadder(buffer: []f64) []const f64 {
 }
 
 test "edge matrix: a face along a face, a hair off parallel, at the tolerance's boundaries" {
+    talloc.begin();
+    defer talloc.end();
     // A box's bottom over another's top, d intersection tolerances above (or into it),
     // turned about x through a line over the overlap: it straddles the reach where it tilts
     // (finds ab, ac, ah, m)
@@ -543,6 +546,8 @@ test "edge matrix: a face along a face, a hair off parallel, at the tolerance's 
 }
 
 test "edge matrix: an edge along an edge, above it or beside it, at a shallow angle" {
+    talloc.begin();
+    defer talloc.end();
     // A box's bottom edge along another's top edge, d tolerances above it or d into it
     // sideways, turned about z through the edge's middle: parallel edges, then crossings at
     // a shallow angle where they run within the tolerance for xsect / sin θ (finds t, u, af)
@@ -600,6 +605,8 @@ fn diagonalTop(zone: f64, h: f64, angle: f64) !Body {
 }
 
 test "edge matrix: an apex near a face, an edge, a corner and an edge's end" {
+    talloc.begin();
+    defer talloc.end();
     // A tetrahedron's apex d tolerances over (or into) a box: over its top's middle, over
     // an edge, over a corner, and over an edge 1.5 tolerances from its end, in the end's
     // strip (finds i, k, l, the strip)
@@ -617,6 +624,8 @@ test "edge matrix: an apex near a face, an edge, a corner and an edge's end" {
 }
 
 test "edge matrix: a face at a hollow box's thin wall, inside it or past it" {
+    talloc.begin();
+    defer talloc.end();
     // A box with a void, its wall toward -x w tolerances thick, and a box whose +x face
     // lies d tolerances from the void's side, turned about y: a face lying in or along a
     // thin wall with a void behind it (finds q, the cavity's side)
@@ -636,12 +645,14 @@ fn hollow(wall: f64) !Body {
     defer outer.deinit();
     var inner = try helpers.boxAt(Tolerance.fromZone(ZONE), .{ wall, 1, 1 }, .{ 3, 3, 3 });
     defer inner.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    return pipeline.boolean(testing.allocator, &outer, &inner, .difference, .{}, &diag, null);
+    return pipeline.boolean(talloc.allocator(), &outer, &inner, .difference, .{}, &diag, null);
 }
 
 test "edge matrix: a face along a solid whose vertices carry gaps" {
+    talloc.begin();
+    defer talloc.end();
     // A box at the coarser zone whose top's front corners lie a fraction of the zone under
     // its plane, each carrying that gap, its edges' lines in place (what a chain's merges
     // leave), and a finer box's bottom d tolerances over that top, turned about x, its
@@ -670,13 +681,15 @@ fn gapped(zone: f64, miss: f64) !Body {
         p[2] -= gap;
         v.gap = gap;
     }
-    var report = try check.run(testing.allocator, &body, .global);
-    defer report.deinit(testing.allocator);
+    var report = try check.run(talloc.allocator(), &body, .global);
+    defer report.deinit(talloc.allocator());
     if (report.first() != null) return error.NotBuilt;
     return body;
 }
 
 test "edge matrix: a notch's apex at the edge of a face at an angle to it" {
+    talloc.begin();
+    defer talloc.end();
     // A prism whose front is notched down to d tolerances under a plate's top edge, the
     // plate against that front at the coarser zone and turned about its edge: the plate's
     // top and the front at an angle, sharing merged vertices, the apex off the others' line
@@ -731,10 +744,10 @@ fn cornerPyramid(over: f64, off: f64, slope: f64) !Body {
         }
     };
     const points = [_]Vec3{ .{ 0, 0, z.at(over, slope, 0) + off }, .{ 2, -1, z.at(over, slope, 2) }, .{ 2, 1, z.at(over, slope, 2) }, .{ 4, 0, z.at(over, slope, 4) }, .{ 2, 0, 2 } };
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     // The bottom's far triangle first, its plane the record the near one shares
-    return primitives.polyhedron(testing.allocator, Tolerance.fromZone(ZONE), &points, &.{ .{ 1, 2, 3 }, .{ 0, 2, 1 }, .{ 4, 0, 1 }, .{ 4, 1, 3 }, .{ 4, 3, 2 }, .{ 4, 2, 0 } }, &diag);
+    return primitives.polyhedron(talloc.allocator(), Tolerance.fromZone(ZONE), &points, &.{ .{ 1, 2, 3 }, .{ 0, 2, 1 }, .{ 4, 0, 1 }, .{ 4, 1, 3 }, .{ 4, 3, 2 }, .{ 4, 2, 0 } }, &diag);
 }
 
 test "edge matrix: faces in one plane, an edge within reach of a corner in the plane, past it across" {
@@ -757,6 +770,8 @@ test "edge matrix: faces in one plane, an edge within reach of a corner in the p
 }
 
 test "edge matrix: faces in one plane, an edge from a corner along the other's edge and out past its end within the tolerance in the plane, made" {
+    talloc.begin();
+    defer talloc.end();
     // The family above's cases where the plate's back face is in one plane with the
     // notch's wall and its bottom edge runs from the notch's outer corner, merged onto it,
     // along the wall's top edge and out past the inner corner, within the tolerance of it
@@ -781,16 +796,18 @@ test "edge matrix: faces in one plane, an edge from a corner along the other's e
 
 /// The L-shaped slab of find ba: its top at z = 0, (0, 0)–(6, 4) less the notch (3, 2)–(6, 4).
 fn lSlab(zone: f64) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var outline = try primitives.polygon(testing.allocator, Tolerance.fromZone(zone), &.{ .{ 0, 0 }, .{ 6, 0 }, .{ 6, 2 }, .{ 3, 2 }, .{ 3, 4 }, .{ 0, 4 } }, &diag);
+    var outline = try primitives.polygon(talloc.allocator(), Tolerance.fromZone(zone), &.{ .{ 0, 0 }, .{ 6, 0 }, .{ 6, 2 }, .{ 3, 2 }, .{ 3, 4 }, .{ 0, 4 } }, &diag);
     defer outline.deinit();
-    var raised = try sweep.extrude(testing.allocator, &outline, .{ 0, 0, 1 }, .{}, &diag);
+    var raised = try sweep.extrude(talloc.allocator(), &outline, .{ 0, 0, 1 }, .{}, &diag);
     defer raised.deinit();
     return helpers.moved(&raised, .{ 0, 0, -1 });
 }
 
 test "edge matrix: two solids touching along a line, a face turned about that line" {
+    talloc.begin();
+    defer talloc.end();
     // Two boxes touching along x = y = 1 (one body, two solids, an edge of each there)
     // and a box whose face is turned by φ about that line and moved d tolerances off it:
     // along a box's face, into either box's wedge, across the gaps between them (find bb,
@@ -811,9 +828,9 @@ fn touchingPair(zone: f64) !Body {
     defer left.deinit();
     var right = try helpers.boxAt(Tolerance.fromZone(zone), .{ 1, 1, 0 }, .{ 2, 2, 2 });
     defer right.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    return pipeline.boolean(testing.allocator, &left, &right, .@"union", .{}, &diag, null);
+    return pipeline.boolean(talloc.allocator(), &left, &right, .@"union", .{}, &diag, null);
 }
 
 /// A box whose top-in-y face lies on y = 1 + `off` from x = -2 to 4, z -0.5..2.5 (past the
@@ -1090,6 +1107,8 @@ test "edge matrix: a keel in a face, both its faces shallow to that face" {
 }
 
 test "edge matrix: a plate joined to a thin wall, its side inside the wall, met by a hull" {
+    talloc.begin();
+    defer talloc.end();
     // The solids fuzzer's wall g tolerances thick (a box less a cavity) and a plate through
     // the cavity whose side lies p tolerances from the wall's middle plane: inside the
     // wall, in its outer face's plane, or past it. The two under the oracle, then their
@@ -1117,9 +1136,9 @@ fn thinWall(gap: f64, mirrored: bool) !Body {
     defer outer.deinit();
     var cavity = try helpers.boxAt(t, .{ WALL_AT - WALL_DEPTH, 1 + WALL_INSET, 1 + WALL_INSET }, .{ WALL_AT - gap / 2, 4 - WALL_INSET, 4 - WALL_INSET });
     defer cavity.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var wall = try pipeline.boolean(testing.allocator, &outer, &cavity, .difference, .{}, &diag, null);
+    var wall = try pipeline.boolean(talloc.allocator(), &outer, &cavity, .difference, .{}, &diag, null);
     defer wall.deinit();
     return helpers.moved(&wall, .{ 0, 0, if (mirrored) 5e-5 else -5e-5 });
 }
@@ -1136,9 +1155,9 @@ fn plateOnWall(gap: f64, side: f64, mirrored: bool) !Body {
     defer plate.deinit();
     var wall = try thinWall(gap, mirrored);
     defer wall.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    return pipeline.boolean(testing.allocator, &plate, &wall, .@"union", .{}, &diag, null);
+    return pipeline.boolean(talloc.allocator(), &plate, &wall, .@"union", .{}, &diag, null);
 }
 
 /// Find bp's hull, nudged by `along` in x and `up` in z, mirrored as the wall is.

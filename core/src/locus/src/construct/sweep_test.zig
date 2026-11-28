@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const talloc = @import("../test_alloc.zig");
 const vec = @import("../math/vec.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
@@ -82,8 +83,8 @@ const ASKEW_LOW: Vec3 = .{ 0.1, 0, 1.5e-5 };
 const LOW_HEIGHT: f64 = 1.5e-5;
 
 fn expectValid(body: *const Body) !void {
-    var report = try check.run(testing.allocator, body, .geometric);
-    defer report.deinit(testing.allocator);
+    var report = try check.run(talloc.allocator(), body, .geometric);
+    defer report.deinit(talloc.allocator());
     if (report.first()) |f| {
         var buf: [256]u8 = undefined;
         var w: std.Io.Writer = .fixed(&buf);
@@ -193,7 +194,7 @@ const Solids = struct {
 
 /// `revolve`, with the diagnostics printed when it fails.
 fn revolved(profile: *const Body, angle: f64, diag: *Diagnostics) !Body {
-    return sweep.revolve(testing.allocator, profile, vec.ZERO3, vec.Z3, angle, .{}, diag) catch |e| {
+    return sweep.revolve(talloc.allocator(), profile, vec.ZERO3, vec.Z3, angle, .{}, diag) catch |e| {
         var buf: [512]u8 = undefined;
         var w: std.Io.Writer = .fixed(&buf);
         diag.format(&w) catch {};
@@ -203,11 +204,11 @@ fn revolved(profile: *const Body, angle: f64, diag: *Diagnostics) !Body {
 }
 
 test "extrude: a square is a box, a circle a cylinder, each outward" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var sq = try primitives.square(testing.allocator, tol, 2, 3, false, &diag);
+    var sq = try primitives.square(talloc.allocator(), tol, 2, 3, false, &diag);
     defer sq.deinit();
-    var box = try sweep.extrude(testing.allocator, &sq, .{ 0, 0, 4 }, .{}, &diag);
+    var box = try sweep.extrude(talloc.allocator(), &sq, .{ 0, 0, 4 }, .{}, &diag);
     defer box.deinit();
     try expectCounts(&box, 8, 12, 6, 6);
     try expectValid(&box);
@@ -217,9 +218,9 @@ test "extrude: a square is a box, a circle a cylinder, each outward" {
     try expectOutward(&box, Solids.box);
     try testing.expectEqual(@as(usize, 6), box.geometry.planes.items.len);
 
-    var ci = try primitives.circle(testing.allocator, tol, 2, &diag);
+    var ci = try primitives.circle(talloc.allocator(), tol, 2, &diag);
     defer ci.deinit();
-    var cyl = try sweep.extrude(testing.allocator, &ci, .{ 0, 0, 5 }, .{}, &diag);
+    var cyl = try sweep.extrude(talloc.allocator(), &ci, .{ 0, 0, 5 }, .{}, &diag);
     defer cyl.deinit();
     try expectCounts(&cyl, 4, 6, 4, 4);
     try expectValid(&cyl);
@@ -235,20 +236,20 @@ test "extrude: a square is a box, a circle a cylinder, each outward" {
 }
 
 test "extrude: a plate with a hole has the hole through it; downward and askew sweeps stay outward" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const outer = [_]vec.Vec2{ .{ -10, -10 }, .{ 10, -10 }, .{ 10, 10 }, .{ -10, 10 } };
     const inner = [_]vec.Vec2{ .{ -2, -2 }, .{ -2, 2 }, .{ 2, 2 }, .{ 2, -2 } };
-    var plate = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &outer, &inner }, &diag);
+    var plate = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &outer, &inner }, &diag);
     defer plate.deinit();
-    var solid = try sweep.extrude(testing.allocator, &plate, .{ 0, 0, 3 }, .{}, &diag);
+    var solid = try sweep.extrude(talloc.allocator(), &plate, .{ 0, 0, 3 }, .{}, &diag);
     defer solid.deinit();
     try expectCounts(&solid, 16, 24, 10, 12);
     try expectValid(&solid);
     try expectOutward(&solid, Solids.plateUp);
 
     // Downward: the same solid below the plane
-    var down = try sweep.extrude(testing.allocator, &plate, .{ 0, 0, -3 }, .{}, &diag);
+    var down = try sweep.extrude(talloc.allocator(), &plate, .{ 0, 0, -3 }, .{}, &diag);
     defer down.deinit();
     try expectCounts(&down, 16, 24, 10, 12);
     try expectValid(&down);
@@ -259,9 +260,9 @@ test "extrude: a plate with a hole has the hole through it; downward and askew s
 
     // Askew: a circle's side is an extrusion surface (a polygon's, planes: the askew tests
     // below)
-    var ci = try primitives.circle(testing.allocator, tol, 2, &diag);
+    var ci = try primitives.circle(talloc.allocator(), tol, 2, &diag);
     defer ci.deinit();
-    var skew = try sweep.extrude(testing.allocator, &ci, .{ 1, 0, 4 }, .{}, &diag);
+    var skew = try sweep.extrude(talloc.allocator(), &ci, .{ 1, 0, 4 }, .{}, &diag);
     defer skew.deinit();
     try expectCounts(&skew, 4, 6, 4, 4);
     try expectValid(&skew);
@@ -269,24 +270,24 @@ test "extrude: a plate with a hole has the hole through it; downward and askew s
     try expectOutward(&skew, Solids.skew);
 
     // Refusals: no rise, a solid as a profile
-    try testing.expectError(error.InvalidInput, sweep.extrude(testing.allocator, &plate, .{ 1, 0, 0 }, .{}, &diag));
-    try testing.expectError(error.InvalidInput, sweep.extrude(testing.allocator, &solid, .{ 0, 0, 1 }, .{}, &diag));
-    try testing.expectError(error.InvalidInput, sweep.extrude(testing.allocator, &plate, .{ 0, 0, 0 }, .{}, &diag));
+    try testing.expectError(error.InvalidInput, sweep.extrude(talloc.allocator(), &plate, .{ 1, 0, 0 }, .{}, &diag));
+    try testing.expectError(error.InvalidInput, sweep.extrude(talloc.allocator(), &solid, .{ 0, 0, 1 }, .{}, &diag));
+    try testing.expectError(error.InvalidInput, sweep.extrude(talloc.allocator(), &plate, .{ 0, 0, 0 }, .{}, &diag));
 }
 
 test "revolve: a sheet with a hole revolves into a solid with a void, the cavity its hole sweeps" {
     // The hole's faces, sewn as an outer shell's, face into the cavity: a shell enclosing
     // negative volume is a void (`primitives.markVoids`, the boolean's rule), where every
     // shell was taken for an outer one and the checker found the cavity's wound inward
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const outer = [_]vec.Vec2{ .{ 1, 0 }, .{ 5, 0 }, .{ 5, 4 }, .{ 1, 4 } };
     const hole = [_]vec.Vec2{ .{ 2, 1 }, .{ 4, 1 }, .{ 4, 3 }, .{ 2, 3 } };
-    var sheet = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &outer, &hole }, &diag);
+    var sheet = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &outer, &hole }, &diag);
     defer sheet.deinit();
     var profile = try stoodUp(&sheet, &diag);
     defer profile.deinit();
-    var ring = try sweep.revolve(testing.allocator, &profile, .{ 0, 0, 0 }, .{ 0, 0, 1 }, 2.0 * std.math.pi, .{}, &diag);
+    var ring = try sweep.revolve(talloc.allocator(), &profile, .{ 0, 0, 0 }, .{ 0, 0, 1 }, 2.0 * std.math.pi, .{}, &diag);
     defer ring.deinit();
     try expectValid(&ring);
     var kinds = [2]usize{ 0, 0 };
@@ -305,31 +306,31 @@ test "extrude and revolve: a sheet whose hole touches its side at a corner sweep
     // revolved, its void touches its outer shell along the corner's circle. One solid
     // cannot hold either (ISO 10303-42; the boolean refuses them by P1), so the sweeps
     // refuse them at the source (Leo, 2026-11-14), by the overlap rules' one rule.
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const outer = [_]vec.Vec2{ .{ 1, 0 }, .{ 5, 0 }, .{ 5, 4 }, .{ 1, 4 } };
     const diamond = [_]vec.Vec2{ .{ 3, 0 }, .{ 4, 1 }, .{ 3, 2 }, .{ 2, 1 } };
-    var sheet = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &outer, &diamond }, &diag);
+    var sheet = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &outer, &diamond }, &diag);
     defer sheet.deinit();
-    try testing.expectError(error.Degenerate, sweep.extrude(testing.allocator, &sheet, .{ 0, 0, 3 }, .{}, &diag));
+    try testing.expectError(error.Degenerate, sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, 3 }, .{}, &diag));
     try testing.expectEqual(@import("../diagnostics.zig").Code.pinched, diag.first().?.code);
     var profile = try stoodUp(&sheet, &diag);
     defer profile.deinit();
-    var again = Diagnostics.init(testing.allocator);
+    var again = Diagnostics.init(talloc.allocator());
     defer again.deinit();
-    try testing.expectError(error.Degenerate, sweep.revolve(testing.allocator, &profile, .{ 0, 0, 0 }, .{ 0, 0, 1 }, 2.0 * std.math.pi, .{}, &again));
+    try testing.expectError(error.Degenerate, sweep.revolve(talloc.allocator(), &profile, .{ 0, 0, 0 }, .{ 0, 0, 1 }, 2.0 * std.math.pi, .{}, &again));
     try testing.expectEqual(@import("../diagnostics.zig").Code.pinched, again.first().?.code);
 
     // The diamond a hair inside: a solid with a hole through it, and a ring with a void
     const inside = [_]vec.Vec2{ .{ 3, 0.5 }, .{ 4, 1.5 }, .{ 3, 2.5 }, .{ 2, 1.5 } };
-    var apart = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &outer, &inside }, &diag);
+    var apart = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &outer, &inside }, &diag);
     defer apart.deinit();
-    var solid = try sweep.extrude(testing.allocator, &apart, .{ 0, 0, 3 }, .{}, &diag);
+    var solid = try sweep.extrude(talloc.allocator(), &apart, .{ 0, 0, 3 }, .{}, &diag);
     defer solid.deinit();
     try expectValid(&solid);
     var standing = try stoodUp(&apart, &diag);
     defer standing.deinit();
-    var ring = try sweep.revolve(testing.allocator, &standing, .{ 0, 0, 0 }, .{ 0, 0, 1 }, 2.0 * std.math.pi, .{}, &diag);
+    var ring = try sweep.revolve(talloc.allocator(), &standing, .{ 0, 0, 0 }, .{ 0, 0, 1 }, 2.0 * std.math.pi, .{}, &diag);
     defer ring.deinit();
     try expectValid(&ring);
 }
@@ -340,18 +341,18 @@ fn stoodUp(sketch: *const Body, diag: *Diagnostics) !Body {
     const transform = @import("transform.zig");
     const mat = @import("../math/mat.zig");
     const up = mat.Affine.rotate(vec.X3, std.math.pi / 2.0);
-    return transform.transform(testing.allocator, sketch, &up, .{}, diag);
+    return transform.transform(talloc.allocator(), sketch, &up, .{}, diag);
 }
 
 test "revolve: a square off the axis is a ring, on the axis a cylinder, a triangle a cone, a circle a torus" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     // A ring: two cylinders and two annuli, each in two halves
-    var sq = try primitives.square(testing.allocator, tol, 2, 3, false, &diag);
+    var sq = try primitives.square(talloc.allocator(), tol, 2, 3, false, &diag);
     defer sq.deinit();
     const transform = @import("transform.zig");
     const mat = @import("../math/mat.zig");
-    var shifted = try transform.transform(testing.allocator, &sq, &mat.Affine.translate(.{ 1, 0, 0 }), .{}, &diag);
+    var shifted = try transform.transform(talloc.allocator(), &sq, &mat.Affine.translate(.{ 1, 0, 0 }), .{}, &diag);
     defer shifted.deinit();
     var profile = try stoodUp(&shifted, &diag);
     defer profile.deinit();
@@ -378,7 +379,7 @@ test "revolve: a square off the axis is a ring, on the axis a cylinder, a triang
     try expectOutward(&cyl, Solids.drum);
 
     // A cone with its apex on the axis: degenerate edges there
-    var tri_sketch = try primitives.polygon(testing.allocator, tol, &.{ .{ 0, 0 }, .{ 2, 0 }, .{ 0, 3 } }, &diag);
+    var tri_sketch = try primitives.polygon(talloc.allocator(), tol, &.{ .{ 0, 0 }, .{ 2, 0 }, .{ 0, 3 } }, &diag);
     defer tri_sketch.deinit();
     var tri = try stoodUp(&tri_sketch, &diag);
     defer tri.deinit();
@@ -392,9 +393,9 @@ test "revolve: a square off the axis is a ring, on the axis a cylinder, a triang
     try testing.expectEqual(@as(usize, 2), degenerate);
 
     // A torus from a circle off the axis
-    var ci = try primitives.circle(testing.allocator, tol, 1, &diag);
+    var ci = try primitives.circle(talloc.allocator(), tol, 1, &diag);
     defer ci.deinit();
-    var ci_off = try transform.transform(testing.allocator, &ci, &mat.Affine.translate(.{ 3, 0, 0 }), .{}, &diag);
+    var ci_off = try transform.transform(talloc.allocator(), &ci, &mat.Affine.translate(.{ 3, 0, 0 }), .{}, &diag);
     defer ci_off.deinit();
     var ci_up = try stoodUp(&ci_off, &diag);
     defer ci_up.deinit();
@@ -410,13 +411,13 @@ test "revolve: a square off the axis is a ring, on the axis a cylinder, a triang
 }
 
 test "revolve: a partial turn has caps, a long one is split, a negative one turns the other way; crossings are refused" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const transform = @import("transform.zig");
     const mat = @import("../math/mat.zig");
-    var sq = try primitives.square(testing.allocator, tol, 2, 3, false, &diag);
+    var sq = try primitives.square(talloc.allocator(), tol, 2, 3, false, &diag);
     defer sq.deinit();
-    var shifted = try transform.transform(testing.allocator, &sq, &mat.Affine.translate(.{ 1, 0, 0 }), .{}, &diag);
+    var shifted = try transform.transform(talloc.allocator(), &sq, &mat.Affine.translate(.{ 1, 0, 0 }), .{}, &diag);
     defer shifted.deinit();
     var profile = try stoodUp(&shifted, &diag);
     defer profile.deinit();
@@ -448,13 +449,13 @@ test "revolve: a partial turn has caps, a long one is split, a negative one turn
     try expectOutward(&back, Solids.backQuarter);
 
     // Refusals: a profile across the axis, an axis out of the plane, a turn of nothing
-    var centred = try primitives.square(testing.allocator, tol, 2, 2, true, &diag);
+    var centred = try primitives.square(talloc.allocator(), tol, 2, 2, true, &diag);
     defer centred.deinit();
     var crossing = try stoodUp(&centred, &diag);
     defer crossing.deinit();
-    try testing.expectError(error.NotRepresentable, sweep.revolve(testing.allocator, &crossing, vec.ZERO3, vec.Z3, 1, .{}, &diag));
-    try testing.expectError(error.InvalidInput, sweep.revolve(testing.allocator, &profile, vec.ZERO3, vec.Y3, 1, .{}, &diag));
-    try testing.expectError(error.InvalidInput, sweep.revolve(testing.allocator, &profile, vec.ZERO3, vec.Z3, 0, .{}, &diag));
+    try testing.expectError(error.NotRepresentable, sweep.revolve(talloc.allocator(), &crossing, vec.ZERO3, vec.Z3, 1, .{}, &diag));
+    try testing.expectError(error.InvalidInput, sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Y3, 1, .{}, &diag));
+    try testing.expectError(error.InvalidInput, sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Z3, 0, .{}, &diag));
 }
 
 test "extrude: a sheet whose arc crosses its circle's seam sweeps two cylinder faces, not a periodic one" {
@@ -462,7 +463,7 @@ test "extrude: a sheet whose arc crosses its circle's seam sweeps two cylinder f
     // (4, 1), split at the seam into two edges, so the extrusion has two side faces
     // there, each within its cylinder's period (the fuzzer's and the case rig's closed
     // paths, 2026-11-11)
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const Arc = primitives.OutlineArc;
     const stadium = [_]primitives.OutlineEdge{
@@ -471,9 +472,9 @@ test "extrude: a sheet whose arc crosses its circle's seam sweeps two cylinder f
         .{ .a = .{ 4, 2 }, .b = .{ 0, 2 } },
         .{ .a = .{ 0, 2 }, .b = .{ 0, 0 }, .arc = Arc{ .c = .{ 0, 1 }, .r = 1, .ccw = true } },
     };
-    var sheet = try primitives.outlines(testing.allocator, tol, &.{&stadium}, &diag);
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&stadium}, &diag);
     defer sheet.deinit();
-    var solid = try sweep.extrude(testing.allocator, &sheet, .{ 0, 0, 2 }, .{}, &diag);
+    var solid = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, 2 }, .{}, &diag);
     defer solid.deinit();
     try expectValid(&solid);
     // Two caps and five sides
@@ -487,7 +488,7 @@ test "revolve: a profile arc across its torus's seam is split there and the ring
     // radius √1.25, runs from 0.4636 to π − 0.4636 and so across π/2; turned about an
     // axis along x through (0, -5, 0), the radial direction is +y and the torus's seam is
     // at the arc's top, inside it
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const r = @sqrt(1.25);
     const Arc = primitives.OutlineArc;
@@ -497,15 +498,15 @@ test "revolve: a profile arc across its torus's seam is split there and the ring
         .{ .a = .{ 1, 1 }, .b = .{ -1, 1 }, .arc = Arc{ .c = .{ 0, 0.5 }, .r = r, .ccw = true } },
         .{ .a = .{ -1, 1 }, .b = .{ -1, 0 } },
     };
-    var sheet = try primitives.outlines(testing.allocator, tol, &.{&outline}, &diag);
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
     defer sheet.deinit();
     try testing.expectEqual(@as(usize, 4), sheet.counts().edges);
     // (The radial direction is the axis crossed with the sheet's normal, +y for −x and
     // +z, so the axis runs along −x to keep the profile on the radial side)
-    var ring = try sweep.revolve(testing.allocator, &sheet, .{ 0, -5, 0 }, vec.neg(vec.X3), 2 * std.math.pi, .{}, &diag);
+    var ring = try sweep.revolve(talloc.allocator(), &sheet, .{ 0, -5, 0 }, vec.neg(vec.X3), 2 * std.math.pi, .{}, &diag);
     defer ring.deinit();
-    var report = try check.run(testing.allocator, &ring, .global);
-    defer report.deinit(testing.allocator);
+    var report = try check.run(talloc.allocator(), &ring, .global);
+    defer report.deinit(talloc.allocator());
     if (report.first()) |f| std.debug.print("checker: {f}\n", .{f});
     try testing.expect(report.ok());
     // Two torus faces per half turn: the arc was split at the seam
@@ -523,22 +524,22 @@ test "revolve: a profile arc across its torus's seam is split there and the ring
     const m = try mass.mass(&ring, .{}, &diag);
     try testing.expectApproxEqRel(2 * std.math.pi * (centroid_y + 5) * area, m.volume, 1e-9);
     // About an axis along y, the seam at the arc's ends: nothing split, the same validity
-    var about_y = try sweep.revolve(testing.allocator, &sheet, .{ -5, 0, 0 }, vec.Y3, std.math.pi, .{}, &diag);
+    var about_y = try sweep.revolve(talloc.allocator(), &sheet, .{ -5, 0, 0 }, vec.Y3, std.math.pi, .{}, &diag);
     defer about_y.deinit();
-    var r2 = try check.run(testing.allocator, &about_y, .global);
-    defer r2.deinit(testing.allocator);
+    var r2 = try check.run(talloc.allocator(), &about_y, .global);
+    defer r2.deinit(talloc.allocator());
     try testing.expect(r2.ok());
 }
 
 test "extrude and revolve: every face swept from a sheet's face keeps its attribute, and a clone keeps them" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var square = try primitives.square(testing.allocator, tol, 2, 3, false, &diag);
+    var square = try primitives.square(talloc.allocator(), tol, 2, 3, false, &diag);
     defer square.deinit();
     for (square.faces.items) |*f| f.attribute = 5;
-    var prism = try sweep.extrude(testing.allocator, &square, .{ 0, 0, 4 }, .{}, &diag);
+    var prism = try sweep.extrude(talloc.allocator(), &square, .{ 0, 0, 4 }, .{}, &diag);
     defer prism.deinit();
-    var lathe = try sweep.revolve(testing.allocator, &square, vec.ZERO3, vec.Y3, std.math.pi / 2.0, .{}, &diag);
+    var lathe = try sweep.revolve(talloc.allocator(), &square, vec.ZERO3, vec.Y3, std.math.pi / 2.0, .{}, &diag);
     defer lathe.deinit();
     for ([_]*const Body{ &prism, &lathe }) |solid| {
         try expectValid(solid);
@@ -549,7 +550,7 @@ test "extrude and revolve: every face swept from a sheet's face keeps its attrib
         }
         // A prism's six faces; the quarter turn's caps and three sides (its edge on the axis sweeps none)
         try testing.expect(live >= 5);
-        var copy = try solid.clone(testing.allocator);
+        var copy = try solid.clone(talloc.allocator());
         defer copy.deinit();
         for (copy.faces.items) |f| try testing.expectEqual(@as(u32, 5), f.attribute);
     }
@@ -562,12 +563,12 @@ test "extrude and revolve: regions touching at a corner sweep solids touching al
     // the vertex sweeps its own edge. A bow tie: two triangles touching at (1, 1), whose
     // crossing diagonals put pieces of one line on either side of it, so the sides they
     // sweep are coplanar planes (extruded) or one cone (revolved) facing opposite ways
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var bow = try primitives.polygon(testing.allocator, tol, &.{ .{ 0, 0 }, .{ 2, 2 }, .{ 2, 0 }, .{ 0, 2 } }, &diag);
+    var bow = try primitives.polygon(talloc.allocator(), tol, &.{ .{ 0, 0 }, .{ 2, 2 }, .{ 2, 0 }, .{ 0, 2 } }, &diag);
     defer bow.deinit();
     try testing.expectEqual(@as(usize, 2), bow.counts().faces);
-    var prism = try sweep.extrude(testing.allocator, &bow, .{ 0, 0, 3 }, .{}, &diag);
+    var prism = try sweep.extrude(talloc.allocator(), &bow, .{ 0, 0, 3 }, .{}, &diag);
     defer prism.deinit();
     try expectValid(&prism);
     try testing.expectEqual(@as(usize, 2), prism.counts().shells);
@@ -583,9 +584,9 @@ test "extrude and revolve: regions touching at a corner sweep solids touching al
     try testing.expectApproxEqRel(4 + 3 * 2 * (2 + 2 * @sqrt(2.0)), m.area, 1e-12);
     // Off the axis and stood up, turned about it: two rings touching along a circle, by
     // Pappus each triangle's area times its centroid's path, 2π (3 + 1/3) and 2π (3 + 5/3)
-    var moved = try @import("transform.zig").transform(testing.allocator, &bow, &@import("../math/mat.zig").Affine.translate(.{ 3, 0, 0 }), .{}, &diag);
+    var moved = try @import("transform.zig").transform(talloc.allocator(), &bow, &@import("../math/mat.zig").Affine.translate(.{ 3, 0, 0 }), .{}, &diag);
     defer moved.deinit();
-    var lathe = try sweep.revolve(testing.allocator, &moved, vec.ZERO3, vec.Y3, 2 * std.math.pi, .{}, &diag);
+    var lathe = try sweep.revolve(talloc.allocator(), &moved, vec.ZERO3, vec.Y3, 2 * std.math.pi, .{}, &diag);
     defer lathe.deinit();
     try expectValid(&lathe);
     try testing.expectEqual(@as(usize, 2), lathe.counts().shells);
@@ -598,11 +599,11 @@ test "extrude: two blocks whose sides lie in one plane facing opposite ways are 
     // sides. The interner keeps one record of a plane, so the second side took the first
     // one's normal and its loop ran the wrong way round; a planar face now takes the
     // record's sense against its own normal (`Builder.facingPlane`)
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var two = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &.{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 1 }, .{ 0, 1 } }, &.{ .{ 3, -1 }, .{ 5, -1 }, .{ 5, 0 }, .{ 3, 0 } } }, &diag);
+    var two = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &.{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 1 }, .{ 0, 1 } }, &.{ .{ 3, -1 }, .{ 5, -1 }, .{ 5, 0 }, .{ 3, 0 } } }, &diag);
     defer two.deinit();
-    var blocks = try sweep.extrude(testing.allocator, &two, .{ 0, 0, 2 }, .{}, &diag);
+    var blocks = try sweep.extrude(talloc.allocator(), &two, .{ 0, 0, 2 }, .{}, &diag);
     defer blocks.deinit();
     try expectValid(&blocks);
     const m = try mass.mass(&blocks, .{}, &diag);
@@ -628,29 +629,29 @@ test "extrude: two blocks whose sides lie in one plane facing opposite ways are 
 fn narrowSheet(kind: Narrow, width: f64, diag: *Diagnostics) !Body {
     const sketch_boolean = @import("../sketch/boolean.zig");
     const offset = @import("../sketch/offset.zig");
-    if (kind == .drawn) return primitives.polygon(testing.allocator, tol, &.{ .{ 0, 0 }, .{ width, width }, .{ width, 1 + width }, .{ 0, 1 } }, diag);
-    var block = try primitives.square(testing.allocator, tol, 1, 1, false, diag);
+    if (kind == .drawn) return primitives.polygon(talloc.allocator(), tol, &.{ .{ 0, 0 }, .{ width, width }, .{ width, 1 + width }, .{ 0, 1 } }, diag);
+    var block = try primitives.square(talloc.allocator(), tol, 1, 1, false, diag);
     defer block.deinit();
     switch (kind) {
         .drawn => unreachable,
         .frame => {
-            var grown = try offset.offset(testing.allocator, &block, width, .miter, offset.LEAST_MITER_LIMIT, .{}, diag);
+            var grown = try offset.offset(talloc.allocator(), &block, width, .miter, offset.LEAST_MITER_LIMIT, .{}, diag);
             defer grown.deinit();
-            return sketch_boolean.boolean(testing.allocator, &.{ &grown, &block }, .difference, .{}, diag);
+            return sketch_boolean.boolean(talloc.allocator(), &.{ &grown, &block }, .difference, .{}, diag);
         },
         .strip => {
-            var grown = try offset.offset(testing.allocator, &block, width, .miter, offset.LEAST_MITER_LIMIT, .{}, diag);
+            var grown = try offset.offset(talloc.allocator(), &block, width, .miter, offset.LEAST_MITER_LIMIT, .{}, diag);
             defer grown.deinit();
-            var beside = try primitives.polygon(testing.allocator, tol, &.{ .{ -1, -1 }, .{ 0, 0.25 }, .{ 0, 0.75 }, .{ -1, 2 } }, diag);
+            var beside = try primitives.polygon(talloc.allocator(), tol, &.{ .{ -1, -1 }, .{ 0, 0.25 }, .{ 0, 0.75 }, .{ -1, 2 } }, diag);
             defer beside.deinit();
-            return sketch_boolean.boolean(testing.allocator, &.{ &grown, &beside }, .intersection, .{}, diag);
+            return sketch_boolean.boolean(talloc.allocator(), &.{ &grown, &beside }, .intersection, .{}, diag);
         },
         .gap => {
-            var beside = try primitives.polygon(testing.allocator, tol, &.{ .{ 1, 0 }, .{ 2, 0 }, .{ 2, 1 }, .{ 1, 1 } }, diag);
+            var beside = try primitives.polygon(talloc.allocator(), tol, &.{ .{ 1, 0 }, .{ 2, 0 }, .{ 2, 1 }, .{ 1, 1 } }, diag);
             defer beside.deinit();
-            var shrunk = try offset.offset(testing.allocator, &beside, -width, .miter, offset.LEAST_MITER_LIMIT, .{}, diag);
+            var shrunk = try offset.offset(talloc.allocator(), &beside, -width, .miter, offset.LEAST_MITER_LIMIT, .{}, diag);
             defer shrunk.deinit();
-            return sketch_boolean.boolean(testing.allocator, &.{ &block, &shrunk }, .@"union", .{}, diag);
+            return sketch_boolean.boolean(talloc.allocator(), &.{ &block, &shrunk }, .@"union", .{}, diag);
         },
     }
 }
@@ -662,7 +663,7 @@ fn placedSheet(sheet: *const Body, turn: usize, mirrored: bool, diag: *Diagnosti
     var place = Affine.rotate(.{ 0, 0, 1 }, @as(f64, @floatFromInt(turn)) * std.math.pi / 2.0);
     if (mirrored) place = place.compose(&Affine.mirror(.{ 1, 0, 0 }));
     place = Affine.translate(NARROW_PLACE).compose(&place);
-    return @import("transform.zig").transform(testing.allocator, sheet, &place, .{}, diag);
+    return @import("transform.zig").transform(talloc.allocator(), sheet, &place, .{}, diag);
 }
 
 test "extrude: a sheet with a strip or a gap past the zone and within the intersection tolerance across is refused below a solid's feature size, however it was made, turned or mirrored; past the tolerance it is swept" {
@@ -680,29 +681,29 @@ test "extrude: a sheet with a strip or a gap past the zone and within the inters
     for (std.enums.values(Narrow)) |kind| for (0..QUARTER_TURNS) |turn| for ([_]bool{ false, true }) |mirrored| {
         for (NARROW_WIDTHS) |zones| {
             errdefer std.debug.print("{t}, {d} zones, {d} quarter turns, mirrored {}\n", .{ kind, zones, turn, mirrored });
-            var diag = Diagnostics.init(testing.allocator);
+            var diag = Diagnostics.init(talloc.allocator());
             defer diag.deinit();
             var drawn = try narrowSheet(kind, zones * tol.zone, &diag);
             defer drawn.deinit();
             var sheet = try placedSheet(&drawn, turn, mirrored, &diag);
             defer sheet.deinit();
             try expectValid(&sheet);
-            try overlap.check(testing.allocator, &sheet, .{}, &diag);
-            try testing.expectError(error.Degenerate, sweep.extrude(testing.allocator, &sheet, .{ 0, 0, 3 }, .{}, &diag));
+            try overlap.check(talloc.allocator(), &sheet, .{}, &diag);
+            try testing.expectError(error.Degenerate, sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, 3 }, .{}, &diag));
             try testing.expectEqual(Code.below_feature_size, diag.first().?.code);
         }
         for (WIDE_WIDTHS) |zones| {
             errdefer std.debug.print("{t}, {d} zones, {d} quarter turns, mirrored {}\n", .{ kind, zones, turn, mirrored });
-            var diag = Diagnostics.init(testing.allocator);
+            var diag = Diagnostics.init(talloc.allocator());
             defer diag.deinit();
             var drawn = try narrowSheet(kind, zones * tol.zone, &diag);
             defer drawn.deinit();
             var sheet = try placedSheet(&drawn, turn, mirrored, &diag);
             defer sheet.deinit();
-            var solid = try sweep.extrude(testing.allocator, &sheet, .{ 0, 0, 3 }, .{}, &diag);
+            var solid = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, 3 }, .{}, &diag);
             defer solid.deinit();
             try expectValid(&solid);
-            try overlap.check(testing.allocator, &solid, .{}, &diag);
+            try overlap.check(talloc.allocator(), &solid, .{}, &diag);
             try testing.expectEqual(@as(usize, if (kind == .gap) 2 else 1), solid.counts().shells);
         }
     };
@@ -728,16 +729,16 @@ test "extrude: a sheet swept askew to its plane has plane sides through each edg
     // (0, 3, 3) had sides y = 0 and y = 1 while their top copies lay 3 further along y,
     // refused `edge_off_surface` (0.21 at the swept edge's first sample). The plane through
     // the edge and the direction holds both, as the arc's extrusion surface already did
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for ([_][]const vec.Vec2{ &ASKEW_SQUARE, &ASKEW_L }) |profile| {
         for (ASKEW_DIRECTIONS) |d| for (0..QUARTER_TURNS) |quarter| for ([_]bool{ false, true }) |mirrored| {
             errdefer std.debug.print("{d} corners along {any}, quarter turns {d}, mirrored {}: {any}\n", .{ profile.len, d, quarter, mirrored, diag.first() });
             var moved: [ASKEW_L.len]vec.Vec2 = undefined;
-            var sheet = try primitives.polygon(testing.allocator, tol, askewMoved(profile, quarter, mirrored, &moved), &diag);
+            var sheet = try primitives.polygon(talloc.allocator(), tol, askewMoved(profile, quarter, mirrored, &moved), &diag);
             defer sheet.deinit();
             const area = (try mass.mass(&sheet, .{}, &diag)).area;
-            var solid = try sweep.extrude(testing.allocator, &sheet, d, .{}, &diag);
+            var solid = try sweep.extrude(talloc.allocator(), &sheet, d, .{}, &diag);
             defer solid.deinit();
             try expectValid(&solid);
             // Cavalieri: the volume is the area times the rise; positive, so outward
@@ -749,11 +750,11 @@ test "extrude: a sheet swept askew to its plane has plane sides through each edg
 test "extrude: a strip swept askew so that its caps lie within the tolerance is refused below the feature size" {
     // Its rise is 1.5 zones: the caps, 3 zones wide, lie on each other within the
     // intersection tolerance, which the sweep's rules refuse as the boolean's do
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var sheet = try primitives.polygon(testing.allocator, tol, &ASKEW_STRIP, &diag);
+    var sheet = try primitives.polygon(talloc.allocator(), tol, &ASKEW_STRIP, &diag);
     defer sheet.deinit();
-    try testing.expectError(error.Degenerate, sweep.extrude(testing.allocator, &sheet, ASKEW_LOW, .{}, &diag));
+    try testing.expectError(error.Degenerate, sweep.extrude(talloc.allocator(), &sheet, ASKEW_LOW, .{}, &diag));
     try testing.expectEqual(.below_feature_size, diag.first().?.code);
 }
 
@@ -768,25 +769,25 @@ test "extrude: a height between the zone and twice it is refused as the input, n
     // The guard was at the zone; the checker's shortest edge is twice it, so a height
     // between was swept into sides whose upright edges the checker refused (`NotValid`,
     // `edge_too_short`, reading as the kernel's fault)
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var sq = try primitives.square(testing.allocator, tol, 1, 1, false, &diag);
+    var sq = try primitives.square(talloc.allocator(), tol, 1, 1, false, &diag);
     defer sq.deinit();
-    try testing.expectError(error.InvalidInput, sweep.extrude(testing.allocator, &sq, .{ 0, 0, LOW_HEIGHT }, .{}, &diag));
+    try testing.expectError(error.InvalidInput, sweep.extrude(talloc.allocator(), &sq, .{ 0, 0, LOW_HEIGHT }, .{}, &diag));
     try testing.expectEqual(.not_positive, diag.first().?.code);
 }
 
 test "extrude and revolve: solids swept touching along a line or a circle warn so, as the boolean's do; a cylinder's halves do not" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var bow = try primitives.polygon(testing.allocator, tol, &.{ .{ 0, 0 }, .{ 2, 2 }, .{ 2, 0 }, .{ 0, 2 } }, &diag);
+    var bow = try primitives.polygon(talloc.allocator(), tol, &.{ .{ 0, 0 }, .{ 2, 2 }, .{ 2, 0 }, .{ 0, 2 } }, &diag);
     defer bow.deinit();
-    var prism = try sweep.extrude(testing.allocator, &bow, .{ 0, 0, 3 }, .{}, &diag);
+    var prism = try sweep.extrude(talloc.allocator(), &bow, .{ 0, 0, 3 }, .{}, &diag);
     defer prism.deinit();
     try testing.expectEqual(@as(usize, 1), warned(&diag, .solids_touch));
     var standing = try stoodUp(&bow, &diag);
     defer standing.deinit();
-    var moved = try @import("transform.zig").transform(testing.allocator, &standing, &@import("../math/mat.zig").Affine.translate(.{ 1, 0, 0 }), .{}, &diag);
+    var moved = try @import("transform.zig").transform(talloc.allocator(), &standing, &@import("../math/mat.zig").Affine.translate(.{ 1, 0, 0 }), .{}, &diag);
     defer moved.deinit();
     var ring = try revolved(&moved, 2.0 * std.math.pi, &diag);
     defer ring.deinit();
@@ -794,10 +795,10 @@ test "extrude and revolve: solids swept touching along a line or a circle warn s
     // A circle swept along its normal: its top and bottom circles each two halves between
     // the same two vertices, one solid
     diag.deinit();
-    diag = Diagnostics.init(testing.allocator);
-    var ci = try primitives.circle(testing.allocator, tol, 2, &diag);
+    diag = Diagnostics.init(talloc.allocator());
+    var ci = try primitives.circle(talloc.allocator(), tol, 2, &diag);
     defer ci.deinit();
-    var drum = try sweep.extrude(testing.allocator, &ci, .{ 0, 0, 3 }, .{}, &diag);
+    var drum = try sweep.extrude(talloc.allocator(), &ci, .{ 0, 0, 3 }, .{}, &diag);
     defer drum.deinit();
     try testing.expectEqual(@as(usize, 0), warned(&diag, .solids_touch));
 }
@@ -825,7 +826,7 @@ fn offCircleSheet(centre: vec.Vec2, off: f64, turn: usize, mirrored: bool, diag:
         .{ .a = b, .b = c },
         .{ .a = c, .b = a },
     };
-    return primitives.outlines(testing.allocator, tol, &.{&ring}, diag);
+    return primitives.outlines(talloc.allocator(), tol, &.{&ring}, diag);
 }
 
 test "sweep: a sheet whose vertex lies off its arc's circle within the zone extrudes into a valid solid in every quarter turn, mirrored or not (find cr)" {
@@ -833,13 +834,13 @@ test "sweep: a sheet whose vertex lies off its arc's circle within the zone extr
     // its pcurve on the cylinder, at the arc's end, lifted onto the circle, the vertex's
     // offset away, past the approximation tolerance with no gap: a valid sheet extruded to
     // NotValid (`pcurve_off_edge`); the gap carries it now (cover.coverEdge)
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (OFF_CIRCLE) |off| for (0..QUARTER_TURNS) |turn| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("off {e}, quarter turns {d}, mirrored {}\n", .{ off, turn, mirrored });
         var sheet = try offCircleSheet(.{ 0, 0 }, off, turn, mirrored, &diag);
         defer sheet.deinit();
-        var solid = try sweep.extrude(testing.allocator, &sheet, .{ 0, 0, 1 }, .{}, &diag);
+        var solid = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, 1 }, .{}, &diag);
         defer solid.deinit();
         try expectValid(&solid);
         try testing.expectApproxEqAbs(std.math.pi / 4.0, (try mass.mass(&solid, .{}, &diag)).volume, 1e-4);
@@ -849,13 +850,13 @@ test "sweep: a sheet whose vertex lies off its arc's circle within the zone extr
 test "sweep: a sheet whose vertex lies off its arc's circle within the zone revolves into a valid solid (find cr)" {
     // The same with the vertex swept round the axis: a circle through it whose pcurve on
     // the arc's torus, at the arc's end, lifted onto the parallel the vertex's offset away
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (OFF_CIRCLE) |off| for (OFF_CIRCLE_TURNS) |angle| {
         errdefer std.debug.print("off {e}, angle {d}\n", .{ off, angle });
         var sheet = try offCircleSheet(.{ 2, 0 }, off, 0, false, &diag);
         defer sheet.deinit();
-        var solid = try sweep.revolve(testing.allocator, &sheet, .{ 0, 0, 0 }, .{ 0, 1, 0 }, angle, .{}, &diag);
+        var solid = try sweep.revolve(talloc.allocator(), &sheet, .{ 0, 0, 0 }, .{ 0, 1, 0 }, angle, .{}, &diag);
         defer solid.deinit();
         try expectValid(&solid);
         // Pappus: the quarter disc's area times the path of its centroid
@@ -902,18 +903,18 @@ fn shortArcSheet(t: Tolerance, r: f64, length: f64, bulging: bool, out: f64, tur
         twice += cross;
         moment += (p[0] + q[0]) * cross;
     }
-    return .{ .sheet = try primitives.outlines(testing.allocator, t, &.{&edges}, diag), .area = twice / 2, .centroid_x = moment / (3 * twice) };
+    return .{ .sheet = try primitives.outlines(talloc.allocator(), t, &.{&edges}, diag), .area = twice / 2, .centroid_x = moment / (3 * twice) };
 }
 
 fn expectShortArcSwept(t: Tolerance, r: f64, length: f64) !void {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for ([_]bool{ true, false }) |bulging| {
         for (0..QUARTER_TURNS) |turn| for ([_]bool{ false, true }) |mirrored| {
             errdefer std.debug.print("radius {d}, piece {e} long, bulging {}, quarter turns {d}, mirrored {}\n", .{ r, length, bulging, turn, mirrored });
             var drawn = try shortArcSheet(t, r, length, bulging, 0, turn, mirrored, &diag);
             defer drawn.sheet.deinit();
-            var solid = try sweep.extrude(testing.allocator, &drawn.sheet, .{ 0, 0, 2 }, .{}, &diag);
+            var solid = try sweep.extrude(talloc.allocator(), &drawn.sheet, .{ 0, 0, 2 }, .{}, &diag);
             defer solid.deinit();
             try expectValid(&solid);
             try testing.expectApproxEqAbs(2 * drawn.area, (try mass.mass(&solid, .{}, &diag)).volume, 1e-6);
@@ -921,7 +922,7 @@ fn expectShortArcSwept(t: Tolerance, r: f64, length: f64) !void {
         errdefer std.debug.print("radius {d}, piece {e} long, bulging {}, revolved\n", .{ r, length, bulging });
         var drawn = try shortArcSheet(t, r, length, bulging, SHORT_ARC_OUT, 0, false, &diag);
         defer drawn.sheet.deinit();
-        var solid = try sweep.revolve(testing.allocator, &drawn.sheet, .{ 0, 0, 0 }, .{ 0, 1, 0 }, SHORT_ARC_TURN, .{}, &diag);
+        var solid = try sweep.revolve(talloc.allocator(), &drawn.sheet, .{ 0, 0, 0 }, .{ 0, 1, 0 }, SHORT_ARC_TURN, .{}, &diag);
         defer solid.deinit();
         try expectValid(&solid);
         // Pappus: the area times the path of its centroid
@@ -949,9 +950,9 @@ test "sweep: an arc piece sweeping less than a coarse zone's parametric toleranc
 fn squareAt(radius: f64, diag: *Diagnostics) !Body {
     const transform = @import("transform.zig");
     const mat = @import("../math/mat.zig");
-    var sq = try primitives.square(testing.allocator, tol, 1, 1, false, diag);
+    var sq = try primitives.square(talloc.allocator(), tol, 1, 1, false, diag);
     defer sq.deinit();
-    var shifted = try transform.transform(testing.allocator, &sq, &mat.Affine.translate(.{ radius - 1, 0, 0 }), .{}, diag);
+    var shifted = try transform.transform(talloc.allocator(), &sq, &mat.Affine.translate(.{ radius - 1, 0, 0 }), .{}, diag);
     defer shifted.deinit();
     return stoodUp(&shifted, diag);
 }
@@ -961,7 +962,7 @@ test "revolve: a turn short of a full one by an angle that opens past the featur
     // as radians) whatever the profile's radius: 2π − 8e-6 at a radius of 100 leaves a gap
     // 8e-4 wide and was closed, a ring; 8e-6 at a radius of 1000 is a wedge 8e-3 thick and
     // was refused as no angle. The opening at the profile's largest radius decides
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (TURN_RADII) |radius| {
         errdefer std.debug.print("radius {d}\n", .{radius});
@@ -987,7 +988,7 @@ test "revolve: a turn short of a full one by an angle that opens past the featur
 }
 
 test "revolve: a turn short of a full one by an opening within the zone at the profile's radius is the full turn; a wedge that thin is refused below the feature size" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var profile = try squareAt(TURN_NEAR_RADIUS, &diag);
     defer profile.deinit();
@@ -996,26 +997,28 @@ test "revolve: a turn short of a full one by an opening within the zone at the p
     try expectValid(&ring);
     // A cylinder: three sides in two spans (the side on the axis sweeps nothing), no caps
     try testing.expectEqual(@as(usize, 6), ring.counts().faces);
-    try testing.expectError(error.Degenerate, sweep.revolve(testing.allocator, &profile, vec.ZERO3, vec.Z3, TURN_SHORT, .{}, &diag));
+    try testing.expectError(error.Degenerate, sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Z3, TURN_SHORT, .{}, &diag));
     try testing.expectEqual(@import("../diagnostics.zig").Code.below_feature_size, diag.findings.items[diag.findings.items.len - 1].code);
     // No angle at all is the argument's fault
-    try testing.expectError(error.InvalidInput, sweep.revolve(testing.allocator, &profile, vec.ZERO3, vec.Z3, 0, .{}, &diag));
+    try testing.expectError(error.InvalidInput, sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Z3, 0, .{}, &diag));
 }
 
 test "extrude: a disc swept askew along any direction is a valid solid of its volume, in place, far out and mirrored (the sweep's own check found a side 3.02 off its edge along (1, 0, 1))" {
-    var diag = Diagnostics.init(testing.allocator);
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (SKEW_DISC_RADII) |r| {
-        var disc = try primitives.circle(testing.allocator, tol, r, &diag);
+        var disc = try primitives.circle(talloc.allocator(), tol, r, &diag);
         defer disc.deinit();
         for (SKEW_DISC_PLACES) |place| for ([_]bool{ false, true }) |mirrored| {
             const mat = @import("../math/mat.zig");
             const map = if (mirrored) mat.Affine.translate(place).compose(&mat.Affine.mirror(vec.X3)) else mat.Affine.translate(place);
-            var sheet = try @import("transform.zig").transform(testing.allocator, &disc, &map, .{}, &diag);
+            var sheet = try @import("transform.zig").transform(talloc.allocator(), &disc, &map, .{}, &diag);
             defer sheet.deinit();
             for (SKEW_DISC_DIRECTIONS) |direction| {
                 errdefer std.debug.print("radius {d} at {any} mirrored {} along {any}: {any}\n", .{ r, place, mirrored, direction, diag.first() });
-                var solid = try sweep.extrude(testing.allocator, &sheet, direction, .{}, &diag);
+                var solid = try sweep.extrude(talloc.allocator(), &sheet, direction, .{}, &diag);
                 defer solid.deinit();
                 try expectValid(&solid);
                 const volume = std.math.pi * r * r * @abs(direction[2]);

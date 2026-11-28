@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const talloc = @import("test_alloc.zig");
 const vec = @import("math/vec.zig");
 const mat = @import("math/mat.zig");
 const Tolerance = @import("tolerance.zig").Tolerance;
@@ -135,16 +136,16 @@ fn buildHull(allocator: std.mem.Allocator) !void {
 /// The input body, built with an allocator that never fails, so a failure inside the
 /// operation cannot be one of its own.
 fn withBody(allocator: std.mem.Allocator, op: *const fn (std.mem.Allocator, *const Body) anyerror!void) !void {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var body = try primitives.cylinder(testing.allocator, tol, 2, 5, true, &diag);
+    var body = try primitives.cylinder(talloc.allocator(), tol, 2, 5, true, &diag);
     defer body.deinit();
-    const before = try body_json.dump(testing.allocator, &body);
-    defer testing.allocator.free(before);
+    const before = try body_json.dump(talloc.allocator(), &body);
+    defer talloc.allocator().free(before);
     try op(allocator, &body);
     // The input is untouched whatever happened
-    const after = try body_json.dump(testing.allocator, &body);
-    defer testing.allocator.free(after);
+    const after = try body_json.dump(talloc.allocator(), &body);
+    defer talloc.allocator().free(after);
     try testing.expectEqualStrings(before, after);
 }
 
@@ -233,13 +234,13 @@ const Inputs = struct {
         defer apart.deinit();
         var parts = try helpers.sound(&hollow, &apart, .@"union");
         errdefer parts.deinit();
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
-        var square = try primitives.square(testing.allocator, tol, 2, 2, false, &diag);
+        var square = try primitives.square(talloc.allocator(), tol, 2, 2, false, &diag);
         errdefer square.deinit();
-        var unit = try primitives.square(testing.allocator, tol, 2, 2, false, &diag);
+        var unit = try primitives.square(talloc.allocator(), tol, 2, 2, false, &diag);
         defer unit.deinit();
-        const other_square = try transform.transform(testing.allocator, &unit, &mat.Affine.translate(.{ 1, 1, 0 }), .{}, &diag);
+        const other_square = try transform.transform(talloc.allocator(), &unit, &mat.Affine.translate(.{ 1, 1, 0 }), .{}, &diag);
         return .{ .a = a, .b = b, .inner = inner, .parts = parts, .square = square, .other_square = other_square };
     }
 
@@ -254,12 +255,12 @@ const Inputs = struct {
 
     fn dump(self: *const Inputs) !Dump {
         var out: Dump = undefined;
-        inline for (NAMES, 0..) |name, i| out[i] = try body_json.dump(testing.allocator, &@field(self, name));
+        inline for (NAMES, 0..) |name, i| out[i] = try body_json.dump(talloc.allocator(), &@field(self, name));
         return out;
     }
 
     fn free(d: Dump) void {
-        for (d) |t| testing.allocator.free(t);
+        for (d) |t| talloc.allocator().free(t);
     }
 
     /// The inputs as they were in `before`.
@@ -426,6 +427,8 @@ test "allocation failure: every primitive leaves nothing allocated whichever all
 }
 
 test "allocation failure: every operation on a body leaves nothing allocated and the input untouched" {
+    talloc.begin();
+    defer talloc.end();
     try sweep(withBody, .{opTransform});
     try sweep(withBody, .{opDumpLoad});
     try sweep(withBody, .{opStep});
@@ -437,17 +440,17 @@ test "allocation failure: every operation on a body leaves nothing allocated and
 }
 
 test "cancel: a flag set before the call is error.Canceled, with nothing allocated and the input untouched" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var body = try primitives.cylinder(testing.allocator, tol, 2, 5, true, &diag);
+    var body = try primitives.cylinder(talloc.allocator(), tol, 2, 5, true, &diag);
     defer body.deinit();
-    const before = try body_json.dump(testing.allocator, &body);
-    defer testing.allocator.free(before);
+    const before = try body_json.dump(talloc.allocator(), &body);
+    defer talloc.allocator().free(before);
     var flag = std.atomic.Value(bool).init(true);
     const affine = mat.Affine.translate(.{ 1, 0, 0 });
-    try testing.expectError(error.Canceled, transform.transform(testing.allocator, &body, &affine, .{ .cancel = &flag }, &diag));
-    const after = try body_json.dump(testing.allocator, &body);
-    defer testing.allocator.free(after);
+    try testing.expectError(error.Canceled, transform.transform(talloc.allocator(), &body, &affine, .{ .cancel = &flag }, &diag));
+    const after = try body_json.dump(talloc.allocator(), &body);
+    defer talloc.allocator().free(after);
     try testing.expectEqualStrings(before, after);
 }
 
@@ -456,6 +459,8 @@ test "cancel: a flag set before the call is error.Canceled, with nothing allocat
 // check to see).
 
 test "allocation failure: every operation since M1 leaves nothing allocated and its inputs untouched" {
+    talloc.begin();
+    defer talloc.end();
     var inputs = try Inputs.init();
     defer inputs.deinit();
     const before = try inputs.dump();
@@ -476,7 +481,7 @@ test "cancel: every operation since M1 that takes options stops on a flag set be
     for (SINCE_M1) |case| {
         if (!case.cancels) continue;
         errdefer std.debug.print("operation: {s}\n", .{case.name});
-        try testing.expectError(error.Canceled, case.op(testing.allocator, &inputs, .{ .cancel = &flag }));
+        try testing.expectError(error.Canceled, case.op(talloc.allocator(), &inputs, .{ .cancel = &flag }));
         try inputs.expectUntouched(before);
     }
 }

@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const talloc = @import("../test_alloc.zig");
 const vec = @import("../math/vec.zig");
 const trig = @import("../math/trig.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
@@ -290,12 +291,12 @@ fn circle(o: *Overlay, c: Vec2, r: f64) !void {
 /// every edge the windings differ by what the inputs contributed to it.
 pub fn expectPlanar(o: *const Overlay) !void {
     const n = o.points.items.len;
-    var used = try testing.allocator.alloc(bool, n);
-    defer testing.allocator.free(used);
+    var used = try talloc.allocator().alloc(bool, n);
+    defer talloc.allocator().free(used);
     @memset(used, false);
     // The components by union-find over the edges
-    var parent = try testing.allocator.alloc(u32, n);
-    defer testing.allocator.free(parent);
+    var parent = try talloc.allocator().alloc(u32, n);
+    defer talloc.allocator().free(parent);
     for (parent, 0..) |*p, i| p.* = @intCast(i);
     for (o.edges.items) |e| {
         used[e.a] = true;
@@ -450,13 +451,13 @@ fn turnedFaces(o: *const Overlay, faces: *std.ArrayList(TurnedFace)) !void {
         var face: TurnedFace = .{ .windings = undefined, .area = o.cycles.items[f.outer].area };
         for (&face.windings, 0..) |*w, k| w.* = o.windingOf(@intCast(fi), @intCast(k));
         for (o.holesOf(@intCast(fi))) |h| face.area += o.cycles.items[h].area;
-        try faces.append(testing.allocator, face);
+        try faces.append(talloc.allocator(), face);
     }
     std.mem.sort(TurnedFace, faces.items, {}, TurnedFace.lessThan);
 }
 
 test "overlay: two squares overlapping at a corner: four faces, the right windings and areas" {
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     _ = try o.addInput();
     try polygon(&o, &.{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 2 }, .{ 0, 2 } });
@@ -474,7 +475,7 @@ test "overlay: two squares overlapping at a corner: four faces, the right windin
 test "overlay: squares touching along an edge, sharing part of an edge, and one inside another" {
     // Touching: the shared edge carries both inputs, against each other
     {
-        var o = Overlay.init(testing.allocator, tol);
+        var o = Overlay.init(talloc.allocator(), tol);
         defer o.deinit();
         _ = try o.addInput();
         try polygon(&o, &.{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 2 }, .{ 0, 2 } });
@@ -488,7 +489,7 @@ test "overlay: squares touching along an edge, sharing part of an edge, and one 
     }
     // Part of an edge shared: the overlap is cut at the ends inside the other
     {
-        var o = Overlay.init(testing.allocator, tol);
+        var o = Overlay.init(talloc.allocator(), tol);
         defer o.deinit();
         _ = try o.addInput();
         try polygon(&o, &.{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 2 }, .{ 0, 2 } });
@@ -507,7 +508,7 @@ test "overlay: squares touching along an edge, sharing part of an edge, and one 
     }
     // Nested: the inner square is a hole of the outer's face in input 0 and a face in 1
     {
-        var o = Overlay.init(testing.allocator, tol);
+        var o = Overlay.init(talloc.allocator(), tol);
         defer o.deinit();
         _ = try o.addInput();
         try polygon(&o, &.{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 4 }, .{ 0, 4 } });
@@ -520,7 +521,7 @@ test "overlay: squares touching along an edge, sharing part of an edge, and one 
         try testing.expectApproxEqAbs(@as(f64, 12), ring.area, 1e-12);
         try testing.expectApproxEqAbs(@as(f64, 4), areaWhere(&o, 1, 1).area, 1e-12);
         // A clockwise inner outline is a hole of input 0's region: winding 0 there
-        var h = Overlay.init(testing.allocator, tol);
+        var h = Overlay.init(talloc.allocator(), tol);
         defer h.deinit();
         _ = try h.addInput();
         try polygon(&h, &.{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 4 }, .{ 0, 4 } });
@@ -534,7 +535,7 @@ test "overlay: squares touching along an edge, sharing part of an edge, and one 
 test "overlay: three edges through one point, a corner on an edge, and a bow tie by even-odd" {
     // A diamond whose corner lies on a square's edge: the corner is one vertex of degree 3
     {
-        var o = Overlay.init(testing.allocator, tol);
+        var o = Overlay.init(talloc.allocator(), tol);
         defer o.deinit();
         _ = try o.addInput();
         try polygon(&o, &.{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 4 }, .{ 0, 4 } });
@@ -546,7 +547,7 @@ test "overlay: three edges through one point, a corner on an edge, and a bow tie
         try testing.expectApproxEqAbs(@as(f64, 8), areaWhere(&o, 0, 1).area, 1e-12);
         try testing.expectEqual(@as(usize, 8), o.points.items.len);
         // Two squares crossing at a point on both outlines: three edges meet there
-        var x = Overlay.init(testing.allocator, tol);
+        var x = Overlay.init(talloc.allocator(), tol);
         defer x.deinit();
         _ = try x.addInput();
         try polygon(&x, &.{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 2 }, .{ 0, 2 } });
@@ -558,7 +559,7 @@ test "overlay: three edges through one point, a corner on an edge, and a bow tie
     // A bow tie: one outline crossing itself; even-odd and non-zero agree here (windings
     // 1 and −1), and the crossing is a vertex
     {
-        var o = Overlay.init(testing.allocator, tol);
+        var o = Overlay.init(talloc.allocator(), tol);
         defer o.deinit();
         _ = try o.addInput();
         try polygon(&o, &.{ .{ 0, 0 }, .{ 2, 2 }, .{ 2, 0 }, .{ 0, 2 } });
@@ -573,7 +574,7 @@ test "overlay: three edges through one point, a corner on an edge, and a bow tie
 test "overlay: a circle through a square, two circles overlapping, and two tangent" {
     // A circle of radius 1 about the square's corner: a quarter inside
     {
-        var o = Overlay.init(testing.allocator, tol);
+        var o = Overlay.init(talloc.allocator(), tol);
         defer o.deinit();
         _ = try o.addInput();
         try polygon(&o, &.{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 2 }, .{ 0, 2 } });
@@ -586,7 +587,7 @@ test "overlay: a circle through a square, two circles overlapping, and two tange
     }
     // Two unit circles a unit apart: the lens is 2π/3 − √3/2
     {
-        var o = Overlay.init(testing.allocator, tol);
+        var o = Overlay.init(talloc.allocator(), tol);
         defer o.deinit();
         _ = try o.addInput();
         try circle(&o, .{ 0, 0 }, 1);
@@ -600,7 +601,7 @@ test "overlay: a circle through a square, two circles overlapping, and two tange
     }
     // Tangent circles: one vertex shared, no overlap, each a face of its own
     {
-        var o = Overlay.init(testing.allocator, tol);
+        var o = Overlay.init(talloc.allocator(), tol);
         defer o.deinit();
         _ = try o.addInput();
         try circle(&o, .{ 0, 0 }, 1);
@@ -615,7 +616,7 @@ test "overlay: a circle through a square, two circles overlapping, and two tange
 }
 
 test "overlay: the boundary of a union, a difference and an intersection as cycles" {
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     _ = try o.addInput();
     try polygon(&o, &.{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 2 }, .{ 0, 2 } });
@@ -623,11 +624,11 @@ test "overlay: the boundary of a union, a difference and an intersection as cycl
     try polygon(&o, &.{ .{ 1, 1 }, .{ 3, 1 }, .{ 3, 3 }, .{ 1, 3 } });
     try o.run();
     var halves = std.ArrayList(u32).empty;
-    defer halves.deinit(testing.allocator);
+    defer halves.deinit(talloc.allocator());
     var starts = std.ArrayList(u32).empty;
-    defer starts.deinit(testing.allocator);
-    const keep = try testing.allocator.alloc(bool, o.faces.items.len);
-    defer testing.allocator.free(keep);
+    defer starts.deinit(talloc.allocator());
+    const keep = try talloc.allocator().alloc(bool, o.faces.items.len);
+    defer talloc.allocator().free(keep);
     // Union: one cycle of eight half-edges
     for (keep, 0..) |*k, i| k.* = o.windingOf(@intCast(i), 0) != 0 or o.windingOf(@intCast(i), 1) != 0;
     try o.boundary(keep, &halves, &starts);
@@ -667,7 +668,7 @@ test "overlay: a hole is nested by the ray from its leftmost vertex, through a v
     // the right: the ray from the triangle's leftmost vertex meets the diamond's bottom
     // vertex first, where the more clockwise of the two edges up bounds the region east
     // of it, the square's; the diamond's inside is a face of its own with no holes
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     _ = try o.addInput();
     try polygon(&o, &.{ .{ 0, 0 }, .{ 6, 0 }, .{ 6, 6 }, .{ 0, 6 }, .{ 0, 2 } });
@@ -690,7 +691,7 @@ test "overlay: a line just missing an arc's circle, within the zone of the arc's
     // labelled right. Here a sector of the unit circle up to 89.75°, and a quad whose
     // near side is the line at distance 1 + 1e-9 along 89.6°: the sector's end is 3.4e-6
     // from that line, the line misses the circle by 1e-9
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     const end_angle = 89.75 * PI / 180.0;
     const tangent_angle = 89.6 * PI / 180.0;
@@ -722,7 +723,7 @@ test "overlay: a line tangent to a circle meets it at one vertex, which cuts the
     // arc's ends: the touch is a vertex (the exact discriminant says tangent, never a miss
     // or two crossings a rounding apart) shared by the side and the upper arc, so the
     // square's four sides become five edges and the circle's two halves three
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     _ = try o.addInput();
     try circle(&o, .{ 0, 0 }, 1);
@@ -741,7 +742,7 @@ test "overlay: a line tangent to a circle meets it at one vertex, which cuts the
     // within the zone, a touch all the same (coincidence first, D16; the exact sign said a
     // miss); twice the zone outside, none, and the map is planar all the same
     for ([_]f64{ std.math.nextAfter(f64, 1.0, 2.0), 1 + tol.zone / 2, 1 + 2 * tol.zone }) |above| {
-        var o2 = Overlay.init(testing.allocator, tol);
+        var o2 = Overlay.init(talloc.allocator(), tol);
         defer o2.deinit();
         _ = try o2.addInput();
         try circle(&o2, .{ 0, 0 }, 1);
@@ -762,7 +763,7 @@ test "overlay: a hole whose leftmost vertex is a circle's centre, the ray throug
     // Here: a region whose boundary runs up x = −1 to the circle's west point, round the
     // circle of radius 1 about the origin, and down again, with a triangle hole whose
     // leftmost vertex is the origin
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     _ = try o.addInput();
     // The outer loop, counter-clockwise: the band below, the circle above
@@ -788,7 +789,7 @@ test "overlay: two arcs meeting a rounding above the ray, where their circles cr
     // input's leftmost vertex, at height −0.5 exactly, meets the region's arc and the
     // sliver's at one exact x; below the vertex the region's arc is the nearer, so the
     // second input lies in the region (taking every tie as a fan up put it in the plane)
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     const r = 2.1213203435596424;
     const v = Vec2{ 3.3708286933869704, -0.4999999999999998 };
@@ -821,7 +822,7 @@ test "overlay: a hole's ray through a circle's lowest point, an extreme and no v
     // the east piece is nearer and the region east of it is outside the circle. The bend
     // chose the west piece and nested the component inside the circle, offsetting all its
     // labels by the circle's winding
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     _ = try o.addInput();
     try o.addEdge(.{ .a = .{ 1, 1.5 }, .b = .{ 0, 1.5 }, .arc = .{ .c = .{ 0.5, 1.5 }, .r = 0.5, .ccw = false } });
@@ -845,7 +846,7 @@ test "overlay: a hole's ray through an arc's lowest point, the arc's west piece 
     // above it, so the direction it leaves the lowest point by, taken from the way to its
     // top, was east, the east piece's own: the tie went to the west piece and the circle
     // was nested inside the arc's region, its labels offset by that winding
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     _ = try o.addInput();
     try o.addEdge(.{ .a = .{ 2.75, 3.5 }, .b = .{ 0.25, 6 }, .arc = .{ .c = .{ 0.25, 3.5 }, .r = 2.5, .ccw = false } });
@@ -897,7 +898,7 @@ test "overlay: an island's ray through a circle's lowest point, the circle's ver
             .{ .a = .{ 0.9999999999999994, 2.25 }, .b = .{ 4, 5.25 }, .arc = .{ .c = .{ 1, 5.25 }, .r = 3, .ccw = true } },
         },
     };
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     for (drawn) |edges| {
         _ = try o.addInput();
@@ -944,14 +945,14 @@ test "overlay: an island beside a circle, its line through the circle's lowest o
 /// the faces those of the arrangement unturned.
 fn expectTurnsAlike(case: IslandLineCase, island_ends: Ends) !void {
     var first: std.ArrayList(TurnedFace) = .empty;
-    defer first.deinit(testing.allocator);
+    defer first.deinit(talloc.allocator());
     var faces: std.ArrayList(TurnedFace) = .empty;
-    defer faces.deinit(testing.allocator);
+    defer faces.deinit(talloc.allocator());
     for (0..QUARTER_TURNS) |q| {
         errdefer std.debug.print("quarter turn {d}\n", .{q});
         const angle = @as(f64, @floatFromInt(q)) * PI / 2.0;
         const turn: Vec2 = .{ @cos(angle), @sin(angle) };
-        var o = Overlay.init(testing.allocator, tol);
+        var o = Overlay.init(talloc.allocator(), tol);
         defer o.deinit();
         var discs: [QUARTER_TURNS + 1]Disc = undefined;
         _ = try o.addInput();
@@ -1053,7 +1054,7 @@ test "overlay: a cycle that runs each of its edges both ways bounds nothing, wha
         &.{ .{ 0.5, 2 }, .{ 1.2500000000000002, 2 }, .{ 4, 2 } },
         &.{ .{ 0.1, 0.3 }, .{ 2.7, 1.9 }, .{ 0.1, 0.3 } },
     }) |ring| {
-        var o = Overlay.init(testing.allocator, tol);
+        var o = Overlay.init(talloc.allocator(), tol);
         defer o.deinit();
         _ = try o.addInput();
         for (ring, 0..) |a, i| {
@@ -1065,7 +1066,7 @@ test "overlay: a cycle that runs each of its edges both ways bounds nothing, wha
         try testing.expectEqual(@as(usize, 0), o.faces.items.len);
     }
     // A tree of three edges, traced there and back (an input is closed)
-    var tree = Overlay.init(testing.allocator, tol);
+    var tree = Overlay.init(talloc.allocator(), tol);
     defer tree.deinit();
     _ = try tree.addInput();
     for ([_][2]Vec2{ .{ .{ 0, 0 }, .{ 1, 0 } }, .{ .{ 1, 0 }, .{ 2, 1 } }, .{ .{ 1, 0 }, .{ 2, -1 } } }) |e| {
@@ -1100,7 +1101,7 @@ test "overlay: a circle's west extreme a rounding from the vertex its arcs leave
     // extreme, the ray crossed that arc a rounding to the west (its radius rounded), and
     // the component's outer boundary was nested as a hole of one of its own faces: every
     // label 0. From the vertex, the edges leaving it meet the ray where it starts
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     try bisectedCircle(&o);
     try o.run();
@@ -1115,7 +1116,7 @@ test "overlay: a ray a rounding above a vertex an arc and a line leave orders th
     // at that height the arc's exact crossing (its radius rounded, its welded end a
     // rounding off its circle) fell west of the line's, the circle was nested in the wrong
     // region and labelled −1 for the polygon it lies outside of
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     _ = try o.addInput();
     try o.addEdge(.{ .a = .{ 0.5, 2 }, .b = .{ 1.5, 4 }, .arc = .{ .c = .{ 0.5, 3.25 }, .r = 1.25, .ccw = true } });
@@ -1159,7 +1160,7 @@ test "overlay: a ray a rounding above a vertex an arc and a line leave orders th
 test "overlay: two arcs between the same vertices within the zone of each other are one edge, the lens between them no region" {
     // Over a chord 0.02 long, circles of radius 2.5 and 2.2 bow 2e-5 and 2.27e-5: each
     // past the zone of the chord, the two 2.7e-6 apart
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     _ = try o.addInput();
     const a = Vec2{ 0, 0 };
@@ -1191,7 +1192,7 @@ test "overlay: an arc piece within the zone of its chord keeps its circle, cut o
         for ([_]bool{ false, true }) |at_end| {
             for ([_]bool{ true, false }) |ccw| {
                 errdefer std.debug.print("a stub of {d} rad at the arc's {s}, the circle run {s}\n", .{ stub, if (at_end) "end" else "start", if (ccw) "counter-clockwise" else "clockwise" });
-                var o = Overlay.init(testing.allocator, tol);
+                var o = Overlay.init(talloc.allocator(), tol);
                 defer o.deinit();
                 _ = try o.addInput();
                 const start: f64 = if (at_end) stub - PI else -stub;
@@ -1217,7 +1218,7 @@ test "overlay: an arc piece within the zone of its chord keeps its circle, cut o
 test "overlay: an arc within the zone of the line between its ends is one edge with it, the line's; past the zone, the lens between them is a face" {
     for (STUB_ANGLES ++ [_]f64{STUB_PAST_CHORD}) |angle| {
         errdefer std.debug.print("an arc of {d} rad\n", .{angle});
-        var o = Overlay.init(testing.allocator, tol);
+        var o = Overlay.init(talloc.allocator(), tol);
         defer o.deinit();
         _ = try o.addInput();
         const a = onStubCircle(-angle);
@@ -1246,7 +1247,7 @@ test "overlay: arcs bowing either side of the line between their ends, each with
         for ([_]bool{ true, false }) |first_line_first| {
             for ([_]bool{ true, false }) |second_line_first| {
                 errdefer std.debug.print("arcs of {d} rad, the line given first in the first lens: {}, in the second: {}\n", .{ angle, first_line_first, second_line_first });
-                var o = Overlay.init(testing.allocator, tol);
+                var o = Overlay.init(talloc.allocator(), tol);
                 defer o.deinit();
                 const a = onStubCircle(-angle);
                 const b = onStubCircle(0);
@@ -1276,7 +1277,7 @@ test "overlay: a ring doubling back along a tangent circle, a line crossing both
     // circles meet at (4.5, 4.25), the ring turning back there; the line's crossings with
     // both, 0.0165 from it, weld to one vertex, and both arcs cut there made two edges
     // between the same vertices, a lens of area 1.9e-8 the map counted as a cycle
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     _ = try o.addInput();
     try o.addEdge(.{ .a = .{ 0, 4.25 }, .b = .{ 4.5, 4.25 }, .arc = .{ .c = .{ 2.25, 5.375 }, .r = 2.5155764746872635, .ccw = true } });
@@ -1297,7 +1298,7 @@ test "overlay: circles missing each other by less than the zone touch at one ver
     // grid to the rounding of their radii (the nightly, 2026-11-16). Coincidence first
     // (D16, Leo 2026-11-16): within the zone they touch, at one vertex midway between
     // them, within the zone of both
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     _ = try o.addInput();
     try circle(&o, .{ 0, 0 }, 2);
@@ -1314,7 +1315,7 @@ test "overlay: circles missing each other by less than the zone touch at one ver
     try testing.expectEqual(@as(usize, 1), at_top);
     try expectPlanar(&o);
     // Twice the zone short: nested, no vertex at the top
-    var apart = Overlay.init(testing.allocator, tol);
+    var apart = Overlay.init(talloc.allocator(), tol);
     defer apart.deinit();
     _ = try apart.addInput();
     try circle(&apart, .{ 0, 0 }, 2);
@@ -1324,7 +1325,7 @@ test "overlay: circles missing each other by less than the zone touch at one ver
     try testing.expectEqual(@as(usize, 4), apart.points.items.len);
     try expectPlanar(&apart);
     // The zone short to rounding: refused (D27)
-    var at = Overlay.init(testing.allocator, tol);
+    var at = Overlay.init(talloc.allocator(), tol);
     defer at.deinit();
     _ = try at.addInput();
     try circle(&at, .{ 0, 0 }, 2);
@@ -1343,7 +1344,7 @@ test "overlay: a line tangent to an arc at their shared vertex, far out, meets i
     const a = Vec2{ 2000002.1381644835, -2999996.402944513 };
     const v = Vec2{ 2000001.9573746538, -2999996.972016436 };
     const b = Vec2{ 2000002.2701891724, -2999996.33661458 };
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     _ = try o.addInput();
     try o.addEdge(.{ .a = a, .b = v });
@@ -1360,7 +1361,7 @@ test "overlay: two arcs crossing at a shared vertex and again 5.8e-3 on, a lens 
     // taking a meeting the curves reach from a shared vertex within the zone for that
     // vertex's own left the second crossing uncut, and the map was not planar. Only a
     // meeting within rounding of the vertex's contact is it; the lens is merged as before
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     _ = try o.addInput();
     try o.addEdge(.{ .a = .{ 2, 2.75 }, .b = .{ 3.75, 0.75 } });
@@ -1394,7 +1395,7 @@ test "overlay: two circles on the grid touching inside, their radii square roots
     // centres √7.8125 apart, their difference: touching inside at (3.6, 6.8). The radii
     // rounded, the exact sign said nested, no vertex was made there, and a sheet's face
     // between the arcs touched itself where it had none
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     _ = try o.addInput();
     try circle(&o, .{ 3, 3.5 }, @sqrt(11.25));
@@ -1410,7 +1411,7 @@ test "overlay: two circles on the grid touching inside, their radii square roots
 test "overlay: circles touching exactly meet at one vertex, crossing at two" {
     // Internally tangent (centres 1.25 apart, radii 3 and 1.75), the touch at (2.4, 1.8)
     // where neither has an end; and a pair crossing near tangency
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     _ = try o.addInput();
     try circle(&o, .{ 0, 0 }, 3);
@@ -1430,7 +1431,7 @@ test "overlay: a sliver far from the origin is a face, its area as near the orig
     const sliver = [_]Vec2{ .{ 0, 0 }, .{ 1, 0 }, .{ 0.5, 0.01 } };
     var areas: [2]f64 = undefined;
     for ([_]Vec2{ .{ 0, 0 }, .{ 1e7, 1e7 } }, &areas) |at, *area| {
-        var o = Overlay.init(testing.allocator, tol);
+        var o = Overlay.init(talloc.allocator(), tol);
         defer o.deinit();
         _ = try o.addInput();
         var ring: [3]Vec2 = undefined;
@@ -1464,7 +1465,7 @@ test "overlay: a vertex the zone from coincident sides given either way round is
     for ([_]f64{ 0, -2e-6, 2e-6 }) |nudge| {
         errdefer std.debug.print("the point moved {e} off the line\n", .{nudge});
         const p = vec.addScaled2(at, out, nudge);
-        var o = Overlay.init(testing.allocator, tol);
+        var o = Overlay.init(talloc.allocator(), tol);
         defer o.deinit();
         _ = try o.addInput();
         try polygon(&o, &.{ a, b, .{ 3, 6 } });
@@ -1521,7 +1522,7 @@ test "overlay: an island's ray through a circle's lowest point, a line's vertex 
     // it is west of the lowest point, and the arc's west piece, which does not end at the
     // vertex, was ordered that way: the side beat the east piece, the west piece beat the
     // side, the east piece the west, and the island was placed outside the triangle
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     _ = try o.addInput();
     try circle(&o, .{ 6, 2.75 }, 0.25);
@@ -1556,7 +1557,7 @@ test "overlay: an island's ray through a circle's lowest point, a vertex of the 
     for (LOWEST_X_STEPS) |dx| for (LOWEST_Y_STEPS) |dy| for (LOWEST_FROM) |from| for (LOWEST_TO) |to| {
         errdefer std.debug.print("the vertex {d} doubles east of the lowest point and {d} up, the side from ({d}, {d}) to ({d}, {d})\n", .{ dx, dy, from[0], from[1], to[0], to[1] });
         const at: Vec2 = .{ lowest[0] + dx * LOWEST_X_STEP, lowest[1] + dy * LOWEST_Y_STEP };
-        var o = Overlay.init(testing.allocator, tol);
+        var o = Overlay.init(talloc.allocator(), tol);
         defer o.deinit();
         _ = try o.addInput();
         try circle(&o, vec.add2(lowest, LOWEST_ISLAND), LOWEST_ISLAND_RADIUS);
@@ -1609,7 +1610,7 @@ test "overlay: three curves crossing pairwise a zone apart, two crossings on the
     // piece from v, 1.3 zones long, ran to a vertex 0.9 of the zone off its own circle; the
     // order about v went by the circles' tangents there, 44° the other way round from the
     // pieces' ends, and the cycles were walked as a map of genus one (V - E + F short by 2)
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     try triplePoint(&o, 0, 0, false);
     try o.run();
@@ -1621,7 +1622,7 @@ test "overlay: three curves crossing pairwise near one point, the line moved thr
         var first: ?[3]usize = null;
         for (0..QUARTER_TURNS) |quarter| for ([_]bool{ false, true }) |mirrored| {
             errdefer std.debug.print("line shifted {e}, quarter turns {d}, mirrored {}\n", .{ shift, quarter, mirrored });
-            var o = Overlay.init(testing.allocator, tol);
+            var o = Overlay.init(talloc.allocator(), tol);
             defer o.deinit();
             try triplePoint(&o, shift, quarter, mirrored);
             try o.run();
@@ -1683,7 +1684,7 @@ test "overlay: an island beside two circles tangent at their lowest points, weld
     // and the island was nested between them, inside the larger circle. The overlay's order
     // about the welded vertex, which both arcs end at past their lowest points, has the
     // smaller inside the larger; the island lies outside both
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     var discs: [3]Disc = undefined;
     try tangentCircles(&o, 0, TANGENT_ISLAND_RISES[0], 0, false, &discs);
@@ -1700,7 +1701,7 @@ test "overlay: an island beside two tangent circles is labelled by its discs in 
     // and mirrored. Every face's windings against the discs' own count
     for (0..TANGENT_SMALL_CENTRES.len) |small| for (TANGENT_ISLAND_RISES) |rise| for (0..QUARTER_TURNS) |quarter| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("smaller circle {d}, island vertex {e} up, quarter turn {d}, mirrored {}\n", .{ small, rise, quarter, mirrored });
-        var o = Overlay.init(testing.allocator, tol);
+        var o = Overlay.init(talloc.allocator(), tol);
         defer o.deinit();
         var discs: [3]Disc = undefined;
         try tangentCircles(&o, small, rise, quarter, mirrored, &discs);
@@ -1749,7 +1750,7 @@ test "overlay: a line tangent to two circles tangent inside at a vertex, crossed
     // the tangency put it left, and the map had genus one (V - E + F short by 2). Curves
     // within the zone of each other where sampled are ordered where they part
     // (`Leaving.farther`)
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     try tangentCluster(&o, CLUSTER_RISES[0], 0, false, .{ 0, 0 });
     try o.run();
@@ -1761,7 +1762,7 @@ test "overlay: the tangent cluster crossed nearer and farther from the tangency 
         var first: ?[3]usize = null;
         for (0..QUARTER_TURNS) |quarter| for ([_]bool{ false, true }) |mirrored| {
             errdefer std.debug.print("crossed {d} up, shifted ({d}, {d}), quarter turns {d}, mirrored {}\n", .{ rise, shift[0], shift[1], quarter, mirrored });
-            var o = Overlay.init(testing.allocator, tol);
+            var o = Overlay.init(talloc.allocator(), tol);
             defer o.deinit();
             try tangentCluster(&o, rise, quarter, mirrored, shift);
             try o.run();
@@ -1773,6 +1774,8 @@ test "overlay: the tangent cluster crossed nearer and farther from the tangency 
 }
 
 test "overlay: a circle cut twice on one ray from its centre is cut once there, its piece between the cuts their chord (find dz)" {
+    talloc.begin();
+    defer talloc.end();
     // Find dz: at (2.5, 3) a line tangent to one circle crosses another, and a line of
     // that circle's input crosses there too. Turned π/4 and shifted (1e5, −2e5), the
     // rounding made the tangent line cut its circle twice, 1.46e-5 apart, both cuts the
@@ -1787,7 +1790,7 @@ test "overlay: a circle cut twice on one ray from its centre is cut once there, 
         const angle = base + @as(f64, @floatFromInt(quarter)) * PI / 2.0;
         errdefer std.debug.print("turned {d}, mirrored {}, shifted ({d}, {d})\n", .{ angle, mirrored, shift[0], shift[1] });
         const turn: Vec2 = .{ @cos(angle), @sin(angle) };
-        var o = Overlay.init(testing.allocator, tol);
+        var o = Overlay.init(talloc.allocator(), tol);
         defer o.deinit();
         var areas: [DZ_INPUTS.len]f64 = @splat(0);
         var lengths: [DZ_INPUTS.len]f64 = @splat(0);
@@ -1849,7 +1852,7 @@ test "overlay: a piece of one of two circles tangent outside, its vertex welded 
     // put the piece on the larger's left: a map of genus one (V - E + F short by 2). Two
     // pieces not parted are told by the shorter's end against the longer's stored circle,
     // the cut test's own question (`endSide`)
-    var o = Overlay.init(testing.allocator, tol);
+    var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     try ebArrangement(&o, EB_TURN, EB_SHIFT, false);
     try o.run();
@@ -1857,9 +1860,11 @@ test "overlay: a piece of one of two circles tangent outside, its vertex welded 
 }
 
 test "overlay: the tangent circles of find eb, turned by hairs and quarter turns, mirrored and moved far out, are planar" {
+    talloc.begin();
+    defer talloc.end();
     for (EB_TURNS) |angle| for (EB_SHIFTS) |shift| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("turned {d}, shifted ({d}, {d}), mirrored {}\n", .{ angle, shift[0], shift[1], mirrored });
-        var o = Overlay.init(testing.allocator, tol);
+        var o = Overlay.init(talloc.allocator(), tol);
         defer o.deinit();
         try ebArrangement(&o, angle, shift, mirrored);
         try o.run();
@@ -1882,7 +1887,7 @@ test "overlay: two pies of one radius about corners a hair apart, their arcs cro
         const ends = [2][2]Vec2{ GRAZING_FIRST, GRAZING_SECOND };
         var in_place: f64 = 0;
         for (GRAZING_MOVES, 0..) |move, m| {
-            var o = Overlay.init(testing.allocator, tol);
+            var o = Overlay.init(talloc.allocator(), tol);
             defer o.deinit();
             const turn: Vec2 = .{ @cos(move.angle), @sin(move.angle) };
             for (centres, ends) |c, e| {

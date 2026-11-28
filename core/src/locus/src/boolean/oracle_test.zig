@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const talloc = @import("../test_alloc.zig");
 const vec = @import("../math/vec.zig");
 const geometry = @import("../geometry/types.zig");
 const tolerance = @import("../tolerance.zig");
@@ -80,7 +81,7 @@ pub fn clean(err: anyerror) anyerror!void {
 /// A solid passes every rule of the checker and the overlap rules.
 pub fn expectSolid(body: *const Body, diag: *Diagnostics) !void {
     try expectChecked(body);
-    overlap.check(testing.allocator, body, .{}, diag) catch |err| return overlapFailed(err, diag);
+    overlap.check(talloc.allocator(), body, .{}, diag) catch |err| return overlapFailed(err, diag);
 }
 
 /// A made solid under a rigid move (`transform` made it): it passes every rule of the
@@ -91,15 +92,15 @@ pub fn expectSolid(body: *const Body, diag: *Diagnostics) !void {
 /// (`NotValid`) is a find.
 pub fn expectMovedSolid(body: *const Body, diag: *Diagnostics) !void {
     try expectChecked(body);
-    overlap.check(testing.allocator, body, .{}, diag) catch |err| {
+    overlap.check(talloc.allocator(), body, .{}, diag) catch |err| {
         clean(err) catch |find| return overlapFailed(find, diag);
     };
 }
 
 /// A solid passes every rule of the checker.
 fn expectChecked(body: *const Body) !void {
-    var report = try check.run(testing.allocator, body, .global);
-    defer report.deinit(testing.allocator);
+    var report = try check.run(talloc.allocator(), body, .global);
+    defer report.deinit(talloc.allocator());
     if (report.first()) |f| {
         std.debug.print("the checker: {f}\n", .{f});
         return error.ResultNotValid;
@@ -145,9 +146,9 @@ pub fn expectStep(a: *const Body, b: *const Body, results: *const [3]Body, shift
 /// other way round is a find: the paves decide pairs, not orders.
 fn expectSwapped(a: *const Body, b: *const Body, results: []const Body, shifts: []const f64, close: f64, diag: *Diagnostics) !void {
     for ([_]Op{ .@"union", .intersection }, results, shifts) |op, *forward, shift| {
-        var report = pipeline.Report.init(testing.allocator);
+        var report = pipeline.Report.init(talloc.allocator());
         defer report.deinit();
-        var swapped = try pipeline.boolean(testing.allocator, b, a, op, .{}, diag, &report);
+        var swapped = try pipeline.boolean(talloc.allocator(), b, a, op, .{}, diag, &report);
         defer swapped.deinit();
         errdefer std.debug.print("{s} the other way round: {any}, shells {any}; forward {any}, shells {any}\n", .{ @tagName(op), swapped.counts(), tests.shellKinds(&swapped), forward.counts(), tests.shellKinds(forward) });
         try testing.expectEqual(forward.counts(), swapped.counts());
@@ -186,16 +187,16 @@ fn membershipFault(a: *const Body, b: *const Body, results: *const [3]Body, gap:
     const clear = MEMBERSHIP_CLEAR * tolerance.Tolerance.merge(a.tol, b.tol).xsect + gap;
     var meshes: [2]tessellate.Mesh = undefined;
     var meshed: usize = 0;
-    defer for (meshes[0..meshed]) |*m| m.deinit(testing.allocator);
+    defer for (meshes[0..meshed]) |*m| m.deinit(talloc.allocator());
     var indexes: [5]FaceIndex = undefined;
     var indexed: usize = 0;
-    defer for (indexes[0..indexed]) |*x| x.deinit(testing.allocator);
+    defer for (indexes[0..indexed]) |*x| x.deinit(talloc.allocator());
     for ([_]*const Body{ a, b }) |operand| {
-        meshes[meshed] = try tessellate.tessellate(testing.allocator, operand, .{}, .{}, diag);
+        meshes[meshed] = try tessellate.tessellate(talloc.allocator(), operand, .{}, .{}, diag);
         meshed += 1;
     }
     for ([_]*const Body{ a, b, &results[0], &results[1], &results[2] }) |body| {
-        indexes[indexed] = try FaceIndex.build(testing.allocator, body, diag);
+        indexes[indexed] = try FaceIndex.build(talloc.allocator(), body, diag);
         indexed += 1;
     }
     const both = indexes[0].box.merge(indexes[1].box);
@@ -218,7 +219,7 @@ fn membershipFault(a: *const Body, b: *const Body, results: *const [3]Body, gap:
                 1 => b,
                 else => &results[j - 2],
             };
-            place.* = point_in_body.classify(testing.allocator, body, &indexes[j], p, .{}, diag) catch |err| {
+            place.* = point_in_body.classify(talloc.allocator(), body, &indexes[j], p, .{}, diag) catch |err| {
                 try clean(err);
                 refused = true;
                 break;
@@ -253,14 +254,14 @@ fn distanceToMesh(mesh: *const tessellate.Mesh, p: vec.Vec3) f64 {
 /// moved chain refuses is clean: a distance near the tolerance moves by a rounding, at
 /// most onto the refused side (D27); a failure is a find.
 pub fn expectMovedWhole(first: *const Body, steps: []const Step, result: *const Body, move: *const Affine, reach: f64, diag: *Diagnostics) !void {
-    var moved = transform.transform(testing.allocator, first, move, .{}, diag) catch |err| return refusedMove(err);
+    var moved = transform.transform(talloc.allocator(), first, move, .{}, diag) catch |err| return refusedMove(err);
     defer moved.deinit();
     for (steps) |step| {
-        var other = transform.transform(testing.allocator, &step.other, move, .{}, diag) catch |err| return refusedMove(err);
+        var other = transform.transform(talloc.allocator(), &step.other, move, .{}, diag) catch |err| return refusedMove(err);
         defer other.deinit();
-        var report = pipeline.Report.init(testing.allocator);
+        var report = pipeline.Report.init(talloc.allocator());
         defer report.deinit();
-        var next = pipeline.boolean(testing.allocator, &moved, &other, step.op, .{}, diag, &report) catch |err| return clean(err);
+        var next = pipeline.boolean(talloc.allocator(), &moved, &other, step.op, .{}, diag, &report) catch |err| return clean(err);
         defer next.deinit();
         try expectSolid(&next, diag);
         try tests.expectReportFits(&report, &moved, &other, &next, step.op);
@@ -301,7 +302,7 @@ pub fn expectMirroredRefused(first: *const Body, steps: []const Step, other: *co
     defer mirrored.deinit();
     var other_mirrored = (try mirroredOperand(other, diag)) orelse return;
     defer other_mirrored.deinit();
-    var made = pipeline.boolean(testing.allocator, &mirrored, &other_mirrored, op, .{}, diag, null) catch |err| return clean(err);
+    var made = pipeline.boolean(talloc.allocator(), &mirrored, &other_mirrored, op, .{}, diag, null) catch |err| return clean(err);
     made.deinit();
     std.debug.print("mirrored: the {s} the chain refused was made\n", .{@tagName(op)});
     return error.MirrorMade;
@@ -314,7 +315,7 @@ pub fn expectMirroredRefused(first: *const Body, steps: []const Step, other: *co
 /// decide pairs, not orders; the code a refusal names may differ.
 pub fn expectSwappedAlike(a: *const Body, b: *const Body, op: Op, forward: ?*const Body, diag: *Diagnostics) !void {
     std.debug.assert(op != .difference);
-    var swapped = pipeline.boolean(testing.allocator, b, a, op, .{}, diag, null) catch |err| {
+    var swapped = pipeline.boolean(talloc.allocator(), b, a, op, .{}, diag, null) catch |err| {
         try clean(err);
         if (forward == null) return;
         std.debug.print("{s} the other way round refused ({any}), made forward\n", .{ @tagName(op), diag.first() });
@@ -352,10 +353,10 @@ fn mirroredChain(first: *const Body, steps: []const Step, diag: *Diagnostics) !?
             return null;
         };
         defer other.deinit();
-        var report = pipeline.Report.init(testing.allocator);
+        var report = pipeline.Report.init(talloc.allocator());
         defer report.deinit();
         errdefer std.debug.print("mirrored: step {d}, the {s}: {any}\n", .{ i, @tagName(step.op), diag.first() });
-        var next = try pipeline.boolean(testing.allocator, &mirrored, &other, step.op, .{}, diag, &report);
+        var next = try pipeline.boolean(talloc.allocator(), &mirrored, &other, step.op, .{}, diag, &report);
         defer next.deinit();
         try expectSolid(&next, diag);
         try tests.expectReportFits(&report, &mirrored, &other, &next, step.op);
@@ -365,7 +366,7 @@ fn mirroredChain(first: *const Body, steps: []const Step, diag: *Diagnostics) !?
 }
 
 fn mirroredOperand(body: *const Body, diag: *Diagnostics) !?Body {
-    return transform.transform(testing.allocator, body, &Affine.mirror(MIRROR_NORMAL), .{}, diag) catch |err| {
+    return transform.transform(talloc.allocator(), body, &Affine.mirror(MIRROR_NORMAL), .{}, diag) catch |err| {
         try clean(err);
         return null;
     };
@@ -380,21 +381,21 @@ test "Fuzz solids: membership finds a union of the right volume misplaced, which
     // Two boxes overlapping at a corner, their three booleans; then the union moved a
     // quarter along x: every volume the same, so the identities hold, but points of the
     // operands it no longer covers are found outside it
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var a = try @import("../construct/primitives.zig").box(testing.allocator, tolerance.Tolerance.fromZone(1e-5), 2, 2, 2, false, &diag);
+    var a = try @import("../construct/primitives.zig").box(talloc.allocator(), tolerance.Tolerance.fromZone(1e-5), 2, 2, 2, false, &diag);
     defer a.deinit();
-    var b = try transform.transform(testing.allocator, &a, &Affine.translate(.{ 1, 1, 1 }), .{}, &diag);
+    var b = try transform.transform(talloc.allocator(), &a, &Affine.translate(.{ 1, 1, 1 }), .{}, &diag);
     defer b.deinit();
     var results: [3]Body = undefined;
     var made: usize = 0;
     defer for (results[0..made]) |*r| r.deinit();
     for (OPS) |op| {
-        results[made] = try pipeline.boolean(testing.allocator, &a, &b, op, .{}, &diag, null);
+        results[made] = try pipeline.boolean(talloc.allocator(), &a, &b, op, .{}, &diag, null);
         made += 1;
     }
     try expectMembership(&a, &b, &results, 0, &diag);
-    var moved = try transform.transform(testing.allocator, &results[0], &Affine.translate(.{ 0.25, 0, 0 }), .{}, &diag);
+    var moved = try transform.transform(talloc.allocator(), &results[0], &Affine.translate(.{ 0.25, 0, 0 }), .{}, &diag);
     std.mem.swap(Body, &results[0], &moved);
     moved.deinit();
     const fault = (try membershipFault(&a, &b, &results, 0, &diag)).?;
@@ -412,12 +413,12 @@ test "Fuzz solids: membership finds a union of the right volume misplaced, which
 /// named a later operation's refusal (the matrix reads the first finding).
 pub fn expectSliced(solid: *const Body) !void {
     if (solid.isEmpty()) return;
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var index = try FaceIndex.build(testing.allocator, solid, &diag);
-    defer index.deinit(testing.allocator);
+    var index = try FaceIndex.build(talloc.allocator(), solid, &diag);
+    defer index.deinit(talloc.allocator());
     const z = index.box.min[2] + SLICE_AT * index.box.size()[2];
-    var cut = section.slice(testing.allocator, solid, z, .{}, &diag) catch |err| return clean(err);
+    var cut = section.slice(talloc.allocator(), solid, z, .{}, &diag) catch |err| return clean(err);
     defer cut.deinit();
     errdefer std.debug.print("the section at {d}\n", .{z});
     try expectSliceHolds(solid, &index, &cut, z, true, &diag);
@@ -433,7 +434,7 @@ pub fn expectSliceHolds(solid: *const Body, index: *const FaceIndex, cut: *const
     for (0..SLICE_POINTS) |i| {
         const k: f64 = @floatFromInt(i);
         const p: [2]f64 = .{ box.min[0] + @mod(k * 0.618 + 0.21, 1) * span[0], box.min[1] + @mod(k * 0.382 + 0.13, 1) * span[1] };
-        const place = point_in_body.classify(testing.allocator, solid, index, .{ p[0], p[1], z }, .{}, diag) catch |err| {
+        const place = point_in_body.classify(talloc.allocator(), solid, index, .{ p[0], p[1], z }, .{}, diag) catch |err| {
             if (strict) try clean(err) else if (err == error.OutOfMemory) return err;
             continue;
         };

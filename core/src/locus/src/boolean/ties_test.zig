@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const talloc = @import("../test_alloc.zig");
 const vec = @import("../math/vec.zig");
 const mat = @import("../math/mat.zig");
 const diagnostics = @import("../diagnostics.zig");
@@ -249,24 +250,24 @@ const Outcome = struct {
     vertices: usize = 0,
 
     fn of(a: *const Body, b: *const Body, op: pipeline.Op, back: ?mat.Affine) !Outcome {
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
-        var made = pipeline.boolean(testing.allocator, a, b, op, .{}, &diag, null) catch |err| {
+        var made = pipeline.boolean(talloc.allocator(), a, b, op, .{}, &diag, null) catch |err| {
             if (err == error.OutOfMemory) return err;
             return .{ .code = diag.first().?.code };
         };
         defer made.deinit();
-        var report = try check.run(testing.allocator, &made, .global);
-        defer report.deinit(testing.allocator);
+        var report = try check.run(talloc.allocator(), &made, .global);
+        defer report.deinit(talloc.allocator());
         if (report.first()) |f| {
             std.debug.print("the checker: {f}\n", .{f});
             return error.ResultNotValid;
         }
         var points: std.ArrayList(Vec3) = .empty;
-        errdefer points.deinit(testing.allocator);
-        for (made.vertices.items, 0..) |v, i| if (!v.tombstone) try points.append(testing.allocator, made.point(.of(i)));
+        errdefer points.deinit(talloc.allocator());
+        for (made.vertices.items, 0..) |v, i| if (!v.tombstone) try points.append(talloc.allocator(), made.point(.of(i)));
         const vertices = points.items.len;
-        for (made.edges.items) |e| if (!e.flags.tombstone) try points.append(testing.allocator, made.geometry.curve(e.curve).eval((e.t0 + e.t1) / 2));
+        for (made.edges.items) |e| if (!e.flags.tombstone) try points.append(talloc.allocator(), made.geometry.curve(e.curve).eval((e.t0 + e.t1) / 2));
         for (made.faces.items, 0..) |face, i| {
             if (face.flags.tombstone or face.surface.kind != .plane) continue;
             const plane = made.geometry.planes.items[face.surface.index];
@@ -281,16 +282,16 @@ const Outcome = struct {
                 }
             }
             const centroid = vec.scale(sum, 1 / n);
-            try points.append(testing.allocator, vec.sub(centroid, vec.scale(plane.frame.z, plane.height(centroid))));
+            try points.append(talloc.allocator(), vec.sub(centroid, vec.scale(plane.frame.z, plane.height(centroid))));
         }
         if (back) |m| for (points.items) |*p| {
             p.* = m.point(p.*);
         };
-        return .{ .counts = made.counts(), .kinds = helpers.shellKinds(&made), .points = try points.toOwnedSlice(testing.allocator), .vertices = vertices };
+        return .{ .counts = made.counts(), .kinds = helpers.shellKinds(&made), .points = try points.toOwnedSlice(talloc.allocator()), .vertices = vertices };
     }
 
     fn deinit(self: Outcome) void {
-        testing.allocator.free(self.points);
+        talloc.allocator().free(self.points);
     }
 
     /// Whether `other` is this outcome: one refusal, or one solid's counts and shells, each
@@ -335,9 +336,9 @@ fn affineOf(move: @TypeOf(MOVES[0])) mat.Affine {
 
 /// `body` moved as `move` has it.
 fn moved(body: *const Body, move: @TypeOf(MOVES[0])) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    return transform.transform(testing.allocator, body, &affineOf(move), .{}, &diag);
+    return transform.transform(talloc.allocator(), body, &affineOf(move), .{}, &diag);
 }
 
 /// Each operation of `a` and `b`, and of `b` and `a`, moved whole by every one of `MOVES`,
@@ -395,6 +396,8 @@ test "ties: two merged vertices at one position along two faces' line, apart acr
 }
 
 test "ties: the family about be, the box's side and bottom edge moved by up to a zone, alike swapped and moved whole" {
+    talloc.begin();
+    defer talloc.end();
     var hull = try degeneracy.fuzzHullPlaced(&BE_HULL, vec.Z3, 0, null, vec.ZERO3, BE_HULL_NUDGE);
     defer hull.deinit();
     for (BE_SHIFTS) |dx| for (BE_SHIFTS) |dy| {
@@ -420,6 +423,8 @@ const OVER_B = [2]Vec3{ .{ 1, 0, 0 }, .{ 3, 2, 2 } };
 const MIRROR_NORMALS = [_]Vec3{ vec.X3, vec.Y3, vec.Z3 };
 
 test "ties: two boxes side by side, their tops a hair apart and moving each other alike, take one top swapped and moved whole" {
+    talloc.begin();
+    defer talloc.end();
     for (SIDE_TOP_LIFTS) |lift| {
         errdefer std.debug.print("the second top {e} over the first\n", .{lift});
         var a = try helpers.box(SIDE_A[0], SIDE_A[1]);
@@ -495,24 +500,26 @@ const CHAIN_PLATE_DROPS = [_]f64{ 5e-5, 3e-5, 1e-5, -1e-5 };
 
 /// The box united with the hull (`CHAIN_*`).
 fn chainJoined() !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const t = Tolerance.fromZone(1e-5);
     var b0 = try helpers.boxAt(t, CHAIN_BOX[0], CHAIN_BOX[1]);
     defer b0.deinit();
     var b = try helpers.moved(&b0, CHAIN_BOX_NUDGE);
     defer b.deinit();
-    var h0 = try hull_mod.hull(testing.allocator, t, &CHAIN_HULL, &diag);
+    var h0 = try hull_mod.hull(talloc.allocator(), t, &CHAIN_HULL, &diag);
     defer h0.deinit();
     var place = mat.Affine.rotateAbout(@splat(2), vec.normalized(.{ 1, 2, 3 }).?, std.math.pi);
     place = mat.Affine.scaleBy(.{ 2, 2, 1 }).compose(&place);
     place = mat.Affine.translate(CHAIN_HULL_NUDGE).compose(&place);
-    var h = try transform.transform(testing.allocator, &h0, &place, .{}, &diag);
+    var h = try transform.transform(talloc.allocator(), &h0, &place, .{}, &diag);
     defer h.deinit();
     return helpers.sound(&b, &h, .@"union");
 }
 
 test "ties: a chain of edges on two lines within the tolerance of each other is joined alike, swapped and moved whole" {
+    talloc.begin();
+    defer talloc.end();
     var joined = try chainJoined();
     defer joined.deinit();
     for (CHAIN_PLATE_DROPS) |drop| {
@@ -528,7 +535,7 @@ test "ties: a chain of edges on two lines within the tolerance of each other is 
 /// The hull and the plate of cx's tests: the plate turned `turn`, the hull lifted `lift`,
 /// both mirrored in the plane x = 0 when `mirrored`.
 fn cxSolids(turn: f64, lift: f64, mirrored: bool) ![2]Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var drawn_hull = try degeneracy.fuzzHullPlaced(&CX_HULL, vec.Z3, 0, null, CX_HULL_MOVE, vec.add(CX_HULL_NUDGE, .{ 0, 0, lift }));
     defer drawn_hull.deinit();
@@ -536,13 +543,15 @@ fn cxSolids(turn: f64, lift: f64, mirrored: bool) ![2]Body {
     defer drawn_plate.deinit();
     const mirror = if (mirrored) mat.Affine.mirror(vec.X3) else mat.Affine.translate(vec.ZERO3);
     const place = mirror.compose(&mat.Affine.translate(CX_PLATE_MOVE).compose(&mat.Affine.rotateAbout(CX_PLATE_MIDDLE, vec.normalized(CX_PLATE_AXIS).?, turn)));
-    var hull = try transform.transform(testing.allocator, &drawn_hull, &mirror, .{}, &diag);
+    var hull = try transform.transform(talloc.allocator(), &drawn_hull, &mirror, .{}, &diag);
     errdefer hull.deinit();
-    const plate = try transform.transform(testing.allocator, &drawn_plate, &place, .{}, &diag);
+    const plate = try transform.transform(talloc.allocator(), &drawn_plate, &place, .{}, &diag);
     return .{ hull, plate };
 }
 
 test "ties: a corner and a merged vertex nearly at one position along two faces' line, apart across it, alike swapped and moved far" {
+    talloc.begin();
+    defer talloc.end();
     // The ReleaseSafe session's cx (2026-11-22): sorted along the hull's face and the
     // plate's line, the hull's corner and the vertex where the hull's edge crosses the
     // plate's edge lay 7e-10 apart along it and 2.7e-5 across. Tied to rounding, the two
@@ -555,6 +564,8 @@ test "ties: a corner and a merged vertex nearly at one position along two faces'
 }
 
 test "ties: the family about cx, the plate turned, the hull lifted, mirrored, alike swapped and moved far" {
+    talloc.begin();
+    defer talloc.end();
     for (CX_PLATE_TURNS) |turn| for (CX_HULL_LIFTS) |lift| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("the plate turned {e}, the hull lifted {e}, mirrored {}\n", .{ turn, lift, mirrored });
         var solids = try cxSolids(turn, lift, mirrored);
@@ -564,24 +575,26 @@ test "ties: the family about cx, the plate turned, the hull lifted, mirrored, al
 }
 
 test "ties: a box's top along a flat tetrahedron's knife edge, the footprints only touching, is made alike swapped, mirrored and moved far" {
+    talloc.begin();
+    defer talloc.end();
     // The audit of fixed numbers (2026-11-22): the sandwich rule refused a face within
     // the tolerance of two faces facing apart over "a region of positive area", a clipped
     // polygon's area against 0. The box's top and the tetrahedron's two faces meet along
     // the knife edge alone: no area in place, and a sliver of the coordinates' rounding
     // moved to 3e5, positive in two of the far moves, where the same solids were refused
     // `below_feature_size`. A region is one wider than the zone
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (KNIFE_DROPS) |drop| for (KNIFE_OVERS) |over| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("the box's top {e} under the bottom's plane, {e} past the knife edge, mirrored {}\n", .{ drop, over.by, mirrored });
-        var drawn_tetrahedron = try hull_mod.hull(testing.allocator, Tolerance.fromZone(1e-5), &KNIFE_TETRAHEDRON, &diag);
+        var drawn_tetrahedron = try hull_mod.hull(talloc.allocator(), Tolerance.fromZone(1e-5), &KNIFE_TETRAHEDRON, &diag);
         defer drawn_tetrahedron.deinit();
         var drawn_box = try helpers.box(vec.sub(KNIFE_BOX[0], .{ 0, 0, drop }), vec.add(KNIFE_BOX[1], .{ 0, over.by, -drop }));
         defer drawn_box.deinit();
         const place = if (mirrored) mat.Affine.mirror(vec.X3) else mat.Affine.translate(vec.ZERO3);
-        var tetrahedron = try transform.transform(testing.allocator, &drawn_tetrahedron, &place, .{}, &diag);
+        var tetrahedron = try transform.transform(talloc.allocator(), &drawn_tetrahedron, &place, .{}, &diag);
         defer tetrahedron.deinit();
-        var box = try transform.transform(testing.allocator, &drawn_box, &place, .{}, &diag);
+        var box = try transform.transform(talloc.allocator(), &drawn_box, &place, .{}, &diag);
         defer box.deinit();
         const joined = try Outcome.of(&tetrahedron, &box, .@"union", null);
         defer joined.deinit();
@@ -591,24 +604,26 @@ test "ties: a box's top along a flat tetrahedron's knife edge, the footprints on
 }
 
 test "ties: a box's edge along the side edge of a flat tetrahedron's bottom, within reach of its two faces, is refused alike swapped, mirrored and moved far" {
+    talloc.begin();
+    defer talloc.end();
     // The audit of fixed numbers (2026-11-22): the knife rule asks over which stretch of
     // a block its feet lie in both faces of a knife pair, each triangle's side clipping
     // the stretch by the exact sign of the foot's side of it. The box's edge along the
     // bottom's side edge read 0 at both ends in place, kept, and the rounding of either
     // sign moved whole: the stretch emptied in half the far moves, and the solids refused
     // in place (`below_feature_size`) were made there. Along a side to rounding is in it
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (KNIFE_SIDES) |side| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("the box's edge {e} past the side edge, its top {e} under the bottom's plane, mirrored {}\n", .{ side.by, side.drop, mirrored });
-        var drawn_tetrahedron = try hull_mod.hull(testing.allocator, Tolerance.fromZone(1e-5), &KNIFE_SIDE_TETRAHEDRON, &diag);
+        var drawn_tetrahedron = try hull_mod.hull(talloc.allocator(), Tolerance.fromZone(1e-5), &KNIFE_SIDE_TETRAHEDRON, &diag);
         defer drawn_tetrahedron.deinit();
         var drawn_box = try helpers.box(vec.sub(KNIFE_SIDE_BOX[0], .{ 0, 0, side.drop }), vec.add(KNIFE_SIDE_BOX[1], .{ side.by, 0, -side.drop }));
         defer drawn_box.deinit();
         const place = if (mirrored) mat.Affine.mirror(vec.X3) else mat.Affine.translate(vec.ZERO3);
-        var tetrahedron = try transform.transform(testing.allocator, &drawn_tetrahedron, &place, .{}, &diag);
+        var tetrahedron = try transform.transform(talloc.allocator(), &drawn_tetrahedron, &place, .{}, &diag);
         defer tetrahedron.deinit();
-        var box = try transform.transform(testing.allocator, &drawn_box, &place, .{}, &diag);
+        var box = try transform.transform(talloc.allocator(), &drawn_box, &place, .{}, &diag);
         defer box.deinit();
         const joined = try Outcome.of(&tetrahedron, &box, .@"union", null);
         defer joined.deinit();
@@ -633,11 +648,11 @@ const APEX_BOX = [2]Vec3{ .{ 0, 0, 0 }, .{ 4, 4, 1 } };
 
 /// That tetrahedron lifted `lift` and spread `spread`, placed by `place`.
 fn apexTetrahedron(lift: f64, spread: f64, place: *const mat.Affine) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var points: [APEX.len]Vec3 = undefined;
     for (APEX, APEX_SPREAD, &points, 0..) |p, d, *q, i| q.* = place.point(vec.add(vec.addScaled(p, d, spread), .{ 0, 0, if (i == 0) lift else 0 }));
-    return hull_mod.hull(testing.allocator, Tolerance.fromZone(1e-5), &points, &diag);
+    return hull_mod.hull(talloc.allocator(), Tolerance.fromZone(1e-5), &points, &diag);
 }
 
 /// `quarter` quarter turns about z through the box's top's middle, then mirrored in x
@@ -649,6 +664,8 @@ fn apexPlace(quarter: usize, mirrored: bool) mat.Affine {
 }
 
 test "ties: a tetrahedron's edges crossing a box's top within the tolerance of one another merge at the steepest's crossing, alike turned, mirrored and swapped" {
+    talloc.begin();
+    defer talloc.end();
     // The audit of the ties (finding 6): edge–face took the crossings in the operands'
     // order and the edges' numbering, and the first became the merged vertex the others
     // within the tolerance shared. The apex 3e-5 over the top, its three edges crossing
@@ -739,7 +756,7 @@ test "ties: a hull's base 0.0085 rad off a box's top, hinged on its edge and cro
 /// The family about du's slab (`HINGE_*`), its bottom's slopes along the hinge and along
 /// the other edge from X as `case` has them.
 fn hingeSlab(case: @TypeOf(HINGE_CASES[0])) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const r = HINGE_SIDE / @sqrt(2.0);
     // X, then along the hinge (+x, −y), the far corner, along the other edge (−x, −y)
@@ -751,10 +768,12 @@ fn hingeSlab(case: @TypeOf(HINGE_CASES[0])) !Body {
         points[i] = .{ HINGE_CORNER[0] + c[0], HINGE_CORNER[1] + c[1], z };
         points[corners.len + i] = .{ HINGE_CORNER[0] + c[0], HINGE_CORNER[1] + c[1], z + HINGE_THICKNESS };
     }
-    return hull_mod.hull(testing.allocator, Tolerance.fromZone(1e-5), &points, &diag);
+    return hull_mod.hull(talloc.allocator(), Tolerance.fromZone(1e-5), &points, &diag);
 }
 
 test "ties: the family about du, a slab's bottom hinged on a box's top within the angular tolerance and crossing it along the hinge refused, one side of it made, alike swapped, mirrored and moved far" {
+    talloc.begin();
+    defer talloc.end();
     // The slab's corner X over the top and the hinge's crossing of the top's edge under it,
     // or the other way round: the planes cross along the hinge, refused. Both over (a
     // smaller slope along the hinge, or none), the hinge holds: the slab touches the top
@@ -793,6 +812,8 @@ fn dvBox(shift: Vec3) !Body {
 }
 
 test "ties: a box's corner and two merged vertices at one place along a hull's face's line with the box's bottom are joined alike mirrored (find dv)" {
+    talloc.begin();
+    defer talloc.end();
     // Find dv: the hull's face and the box's bottom share the box's corner and two of the
     // wall's merged vertices at one place along their line, 5.5e-5 apart across it. Ordered
     // across by the faces' normals, the corner was joined to the farther of the two in
@@ -812,6 +833,8 @@ test "ties: a box's corner and two merged vertices at one place along a hull's f
 }
 
 test "ties: the family about dv, the box's corner moved across and along the faces' line, alike swapped, mirrored and moved far" {
+    talloc.begin();
+    defer talloc.end();
     var joined = try dvJoined();
     defer joined.deinit();
     for (DV_BOX_SHIFTS) |dx| for (DV_BOX_SHIFTS) |dy| {
@@ -851,17 +874,19 @@ test "ties: a box's bottom over a hull's top within the tolerance at their edge,
 /// The box of the family about ef: turned `across` about x and `EF_ALONG` about y through
 /// `EF_PIVOT`, then lifted `lift` and moved by the find's nudge across.
 fn efBox(across: f64, lift: f64) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var unit = try helpers.boxAt(Tolerance.fromZone(1e-5), EF_BOX.lo, vec.add(EF_BOX.lo, EF_BOX.size));
     defer unit.deinit();
     const turn: Vec3 = .{ across, EF_ALONG, 0 };
     var place = mat.Affine.rotateAbout(EF_PIVOT, vec.normalized(turn).?, vec.length(turn));
     place = mat.Affine.translate(.{ EF_BOX.nudge[0], EF_BOX.nudge[1], lift }).compose(&place);
-    return transform.transform(testing.allocator, &unit, &place, .{}, &diag);
+    return transform.transform(talloc.allocator(), &unit, &place, .{}, &diag);
 }
 
 test "ties: the family about ef, the box's bottom turned along and across its edge on the hull's top and lifted, made sound alike swapped, mirrored and moved far" {
+    talloc.begin();
+    defer talloc.end();
     // Along the edge the bottom leaves the tolerance of the top at one end of the
     // overlap; across it the bottom turns by none, a hair either way (each read against
     // its corners, over the top), or a ten-thousandth (its far corners under the top
@@ -895,6 +920,8 @@ fn egJoined() !Body {
 }
 
 test "ties: a hull's face at the angular tolerance to a box's top, turned from it about their edge against where its corners lie, is ordered about the edge as they lie (find eg)" {
+    talloc.begin();
+    defer talloc.end();
     // Find eg: in the union of the hull and the first box, cut by the second, a face of
     // the hull and the box's top share an edge, parallel within the angular tolerance,
     // each face's corners all on one side of the other's plane, and their turn about the
@@ -948,9 +975,9 @@ fn probeTouchingPair(zone: f64) !Body {
     defer left.deinit();
     var right = try helpers.boxAt(Tolerance.fromZone(zone), .{ 1, 1, 0 }, .{ 2, 2, 2 });
     defer right.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    return pipeline.boolean(testing.allocator, &left, &right, .@"union", .{}, &diag, null);
+    return pipeline.boolean(talloc.allocator(), &left, &right, .@"union", .{}, &diag, null);
 }
 
 /// A box whose face lies on y = 1 + `off`, turned by `PROBE_CUTTER_TURN` about the line
@@ -962,6 +989,8 @@ fn probeCutter(zone: f64, off: f64) !Body {
 }
 
 test "ties: a shell's probe point at a face's reach to rounding says nothing, a wedge on a plate made alike mirrored and swapped" {
+    talloc.begin();
+    defer talloc.end();
     // The edge matrix run mirrored (the audit of order and frame, 2026-11-27): the union of
     // a plate and a wedge turned 1e-5 on its face was made in place and refused mirrored
     // (`at_tolerance`, "a point on a face's plane or not"): the result's overlap rules count
@@ -980,6 +1009,8 @@ test "ties: a shell's probe point at a face's reach to rounding says nothing, a 
 }
 
 test "ties: a shell's probe point at a face's boundary to rounding says nothing, two solids touching along a line cut alike swapped and mirrored" {
+    talloc.begin();
+    defer talloc.end();
     // The edge matrix run swapped (the audit of order and frame, 2026-11-27): two boxes
     // touching along a line, intersected with a box turned 3π/4 about it 1.5 tolerances
     // off, were refused one way round (`at_tolerance`, "a point on a face's boundary or

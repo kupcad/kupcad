@@ -12,6 +12,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const talloc = @import("../test_alloc.zig");
 const vec = @import("../math/vec.zig");
 const canonical = @import("../geometry/canonical.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
@@ -898,9 +899,9 @@ const EO_HULL_NUDGE: Vec3 = .{ -5e-6, -2e-5, 1e-5 };
 const EO_FAR: Vec3 = .{ 3e5, -3e5, 3e5 };
 
 fn polyhedron(points: []const Vec3, triangles: []const [3]u32) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    return primitives.polyhedron(testing.allocator, tol, points, triangles, &diag);
+    return primitives.polyhedron(talloc.allocator(), tol, points, triangles, &diag);
 }
 
 /// A tetrahedron on `apex` and three other corners, wound outward.
@@ -914,9 +915,9 @@ fn tetrahedron(apex: Vec3, p: Vec3, q: Vec3, r: Vec3) !Body {
 
 /// `op` of `a` and `b` refused as lying at the intersection tolerance to rounding.
 fn expectAtTolerance(a: *const Body, b: *const Body, op: pipeline.Op) !void {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    if (pipeline.boolean(testing.allocator, a, b, op, .{}, &diag, null)) |result| {
+    if (pipeline.boolean(talloc.allocator(), a, b, op, .{}, &diag, null)) |result| {
         var made = result;
         made.deinit();
         std.debug.print("boolean {s}: a result, where the tolerance to rounding was expected\n", .{@tagName(op)});
@@ -1068,21 +1069,21 @@ test "degeneracy: a vertex on a face, on an edge, on a vertex" {
 test "degeneracy: a cut through three vertices exactly, and along two edges" {
     var a = try box(.{ 0, 0, 0 }, .{ 2, 2, 2 });
     defer a.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     // x + y + z ≥ 2: the cube less the corner tetrahedron the plane cuts through three corners
-    var through = try trim.trimByPlane(testing.allocator, &a, .{ 1, 1, 1 }, 2.0 / @sqrt(3.0), .{}, &diag, null);
+    var through = try trim.trimByPlane(talloc.allocator(), &a, .{ 1, 1, 1 }, 2.0 / @sqrt(3.0), .{}, &diag, null);
     defer through.deinit();
     try testing.expectApproxEqAbs(@as(f64, 8 - 8.0 / 6.0), try volume(&through), 1e-9);
     try testing.expectEqual(@as(usize, 7), through.counts().faces);
     // x + y ≥ 2: along two vertical edges
-    var along = try trim.trimByPlane(testing.allocator, &a, .{ 1, 1, 0 }, @sqrt(2.0), .{}, &diag, null);
+    var along = try trim.trimByPlane(talloc.allocator(), &a, .{ 1, 1, 0 }, @sqrt(2.0), .{}, &diag, null);
     defer along.deinit();
     try testing.expectApproxEqAbs(@as(f64, 4), try volume(&along), 1e-9);
     try testing.expectEqual(@as(usize, 5), along.counts().faces);
     // The identity of a cut: its two sides make the whole
     for ([_]struct { Vec3, f64 }{ .{ .{ 1, 1, 1 }, 2.0 / @sqrt(3.0) }, .{ .{ 1, 1, 0 }, @sqrt(2.0) } }) |plane| {
-        const sides = try trim.splitByPlane(testing.allocator, &a, plane[0], plane[1], .{}, &diag);
+        const sides = try trim.splitByPlane(talloc.allocator(), &a, plane[0], plane[1], .{}, &diag);
         var front = sides[0];
         defer front.deinit();
         var back = sides[1];
@@ -1098,10 +1099,10 @@ test "degeneracy: a knife edge, four faces at one line, two solids" {
     defer q1.deinit();
     var q3 = try box(.{ 1, 1, -1 }, .{ 3, 3, 2 });
     defer q3.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     // The two other quarters of the plate are left, touching along x = y = 1
-    var knife = try pipeline.chain(testing.allocator, &.{ &plate, &q1, &q3 }, .difference, .{}, &diag, null);
+    var knife = try pipeline.chain(talloc.allocator(), &.{ &plate, &q1, &q3 }, .difference, .{}, &diag, null);
     defer knife.deinit();
     try expectShape(&knife, 2, 12, 2);
     try testing.expectEqual(@as(usize, 1), warned(&diag, .solids_touch));
@@ -1143,9 +1144,9 @@ test "degeneracy: near-tangent gaps and overlaps of 1e-3 and 1e-6" {
     // Apart by 1e-3 (fifty intersection tolerances): two solids, the faces warned of
     var gap = try box(.{ 1 + 1e-3, 0, 0 }, .{ 2, 1, 1 });
     defer gap.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var apart = try pipeline.boolean(testing.allocator, &a, &gap, .@"union", .{}, &diag, null);
+    var apart = try pipeline.boolean(talloc.allocator(), &a, &gap, .@"union", .{}, &diag, null);
     defer apart.deinit();
     try testing.expectEqual([2]usize{ 2, 0 }, shellKinds(&apart));
     try testing.expect(warned(&diag, .nearly_coplanar) >= 1);
@@ -1163,7 +1164,7 @@ test "degeneracy: near-tangent gaps and overlaps of 1e-3 and 1e-6" {
     for ([_]f64{ 1e-6, -1e-6 }) |by| {
         var near = try box(.{ 1 + by, 0, 0 }, .{ 2, 1, 1 });
         defer near.deinit();
-        var r = pipeline.Report.init(testing.allocator);
+        var r = pipeline.Report.init(talloc.allocator());
         defer r.deinit();
         var joined = try helpers.reported(&a, &near, .@"union", .{}, &r);
         defer joined.deinit();
@@ -1198,11 +1199,11 @@ test "degeneracy: a knife-edge wedge cut into a box" {
 /// A V-shaped prism along y from `lo` to `hi`: its cross-section the triangle (1, 0), (2, 2),
 /// (0, 2) in x and z, its bottom edge on z = 0.
 fn vGroove(lo: f64, hi: f64) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var triangle = try primitives.polygon(testing.allocator, tol, &.{ .{ 1, 0 }, .{ 2, 2 }, .{ 0, 2 } }, &diag);
+    var triangle = try primitives.polygon(talloc.allocator(), tol, &.{ .{ 1, 0 }, .{ 2, 2 }, .{ 0, 2 } }, &diag);
     defer triangle.deinit();
-    var along = try @import("../construct/sweep.zig").extrude(testing.allocator, &triangle, .{ 0, 0, hi - lo }, .{}, &diag);
+    var along = try @import("../construct/sweep.zig").extrude(talloc.allocator(), &triangle, .{ 0, 0, hi - lo }, .{}, &diag);
     defer along.deinit();
     // A quarter turn about x takes y to z and z to −y: the prism from y = −(hi − lo) to 0
     var stood = try turned(&along, .{ 0, 0, 0 }, vec.X3, std.math.pi / 2.0);
@@ -1226,9 +1227,9 @@ test "degeneracy: a V groove pinching the bottom to a line splits; a pocket pinc
     // bottom's line, which one shell cannot hold
     var short = try vGroove(-1, 1);
     defer short.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    try testing.expectError(error.Degenerate, pipeline.boolean(testing.allocator, &a, &short, .difference, .{}, &diag, null));
+    try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), &a, &short, .difference, .{}, &diag, null));
     try testing.expectEqual(diagnostics.Code.pinched, diag.first().?.code);
 }
 
@@ -1237,9 +1238,9 @@ test "degeneracy: walls 1e-4 apart joined stay two solids, warned of" {
     defer a.deinit();
     var b = try box(.{ 1 + 1e-4, 0, 0 }, .{ 2, 1, 1 });
     defer b.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var joined = try pipeline.boolean(testing.allocator, &a, &b, .@"union", .{}, &diag, null);
+    var joined = try pipeline.boolean(talloc.allocator(), &a, &b, .@"union", .{}, &diag, null);
     defer joined.deinit();
     try testing.expectEqual([2]usize{ 2, 0 }, shellKinds(&joined));
     try testing.expectApproxEqAbs(@as(f64, 2 - 1e-4), try volume(&joined), CLOSE);
@@ -1265,7 +1266,7 @@ test "degeneracy: a box's face 1.5e-4 off a plate's side plane and 2 across it, 
         defer a.deinit();
         var b = try turned(&block, .{ 0, 0, 0 }, .{ 0, 1, 0 }, angle);
         defer b.deinit();
-        var report = pipeline.Report.init(testing.allocator);
+        var report = pipeline.Report.init(talloc.allocator());
         defer report.deinit();
         var joined = try helpers.soundReported(&a, &b, .@"union", &report);
         defer joined.deinit();
@@ -1294,20 +1295,22 @@ test "degeneracy: operands moved to (1000, -700, 300)" {
 
 /// A regular prism of `n` sides of circumradius `r` about `(cx, cy)`, from z = 0 to `h`.
 fn prism(n: usize, r: f64, cx: f64, cy: f64, h: f64) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    const points = try testing.allocator.alloc(vec.Vec2, n);
-    defer testing.allocator.free(points);
+    const points = try talloc.allocator().alloc(vec.Vec2, n);
+    defer talloc.allocator().free(points);
     for (points, 0..) |*p, k| {
         const t = 2 * std.math.pi * @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(n));
         p.* = .{ cx + r * @cos(t), cy + r * @sin(t) };
     }
-    var sheet = try primitives.polygon(testing.allocator, tol, points, &diag);
+    var sheet = try primitives.polygon(talloc.allocator(), tol, points, &diag);
     defer sheet.deinit();
-    return @import("../construct/sweep.zig").extrude(testing.allocator, &sheet, .{ 0, 0, h }, .{}, &diag);
+    return @import("../construct/sweep.zig").extrude(talloc.allocator(), &sheet, .{ 0, 0, h }, .{}, &diag);
 }
 
 test "degeneracy: two 1000-sided prisms overlapping, and 64 pegs joined to a plate" {
+    talloc.begin();
+    defer talloc.end();
     var p = try prism(1000, 10, 0, 0, 5);
     defer p.deinit();
     var q = try prism(1000, 10, 5, 0, 5);
@@ -1331,9 +1334,9 @@ test "degeneracy: two 1000-sided prisms overlapping, and 64 pegs joined to a pla
     var operands: [65]*const Body = undefined;
     operands[0] = &plate;
     for (pegs[0..made], operands[1..]) |*g, *o| o.* = g;
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var studded = try pipeline.chain(testing.allocator, &operands, .@"union", .{}, &diag, null);
+    var studded = try pipeline.chain(talloc.allocator(), &operands, .@"union", .{}, &diag, null);
     defer studded.deinit();
     try expectShape(&studded, 256 + 64 * 2, 6 + 64 * 5, 1);
 }
@@ -1346,9 +1349,9 @@ test "degeneracy: a cut whose corner touches the face it was cut from is pinched
     defer a.deinit();
     var through = try tetrahedron(.{ 2, 1, 1 }, .{ 0.5, 0.5, -1 }, .{ 0.5, 1.5, -1 }, .{ 1.5, 1, -1 });
     defer through.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    try testing.expectError(error.Degenerate, pipeline.boolean(testing.allocator, &a, &through, .difference, .{}, &diag, null));
+    try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), &a, &through, .difference, .{}, &diag, null));
     try testing.expectEqual(diagnostics.Code.pinched, diag.first().?.code);
     var u = try sound(&a, &through, .@"union");
     defer u.deinit();
@@ -1362,7 +1365,7 @@ test "degeneracy: a cut whose corner touches the face it was cut from is pinched
     var inside = try tetrahedron(.{ 2, 1, 1 }, .{ 1, 0.5, 0.5 }, .{ 1, 1.5, 0.5 }, .{ 1, 1, 1.5 });
     defer inside.deinit();
     diag.clear();
-    try testing.expectError(error.Degenerate, pipeline.boolean(testing.allocator, &a, &inside, .difference, .{}, &diag, null));
+    try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), &a, &inside, .difference, .{}, &diag, null));
     try testing.expectEqual(diagnostics.Code.pinched, diag.first().?.code);
     var whole = try sound(&a, &inside, .@"union");
     defer whole.deinit();
@@ -1400,7 +1403,7 @@ test "degeneracy: a sliver one intersection tolerance thick, crossed by a face, 
     for ([_]f64{ 1 + 1e-6, 1 - 1e-6 }) |by| {
         var b = try box(.{ 0.5, -1, 1 }, .{ 1.5, xsect * by, 3 });
         defer b.deinit();
-        var reports: [3]pipeline.Report = .{ .init(testing.allocator), .init(testing.allocator), .init(testing.allocator) };
+        var reports: [3]pipeline.Report = .{ .init(talloc.allocator()), .init(talloc.allocator()), .init(talloc.allocator()) };
         defer for (&reports) |*r| r.deinit();
         var u = try helpers.soundReported(&a, &b, .@"union", &reports[0]);
         defer u.deinit();
@@ -1434,20 +1437,20 @@ test "degeneracy: a cut parallel to an edge just past the intersection tolerance
     const normal: Vec3 = .{ 1, 0, -1 };
     const edge = 1.0 / @sqrt(2.0);
     {
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
-        try testing.expectError(error.Degenerate, trim.trimByPlane(testing.allocator, &a, normal, edge - 1.1 * tol.xsect, .{}, &diag, null));
+        try testing.expectError(error.Degenerate, trim.trimByPlane(talloc.allocator(), &a, normal, edge - 1.1 * tol.xsect, .{}, &diag, null));
         errdefer std.debug.print("{f}\n", .{diag});
         try testing.expectEqual(diagnostics.Code.sliver_face, diag.first().?.code);
         try testing.expectEqual(diagnostics.EntityKind.face, diag.first().?.entity.kind);
     }
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const d = 1.5 * tol.xsect;
-    var kept = try trim.trimByPlane(testing.allocator, &a, normal, edge - d, .{}, &diag, null);
+    var kept = try trim.trimByPlane(talloc.allocator(), &a, normal, edge - d, .{}, &diag, null);
     defer kept.deinit();
-    var report = try check.run(testing.allocator, &kept, .global);
-    defer report.deinit(testing.allocator);
+    var report = try check.run(talloc.allocator(), &kept, .global);
+    defer report.deinit(talloc.allocator());
     try testing.expect(report.ok());
     // A right triangle d from its hypotenuse is d² in area, the prism 1 long
     try testing.expectApproxEqRel(d * d, try volume(&kept), 1e-6);
@@ -1464,10 +1467,10 @@ test "degeneracy: a hull through a cavity and its wall 1.5 tolerances thick (onc
     // the rounding of each one's height, and the shell wound 1 there: "shell 0 lies in
     // material". The booleans were right; their results are sound, the identities hold.
     const coarse = Tolerance.fromZone(1e-4);
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const corners = [_]Vec3{ .{ 1.999995, 2.5, 2e-5 }, .{ -5e-6, 1, 4.00002 }, .{ 3.999995, 1.5, 4.00002 }, .{ 1.999995, 2.5, 2.00002 } };
-    var h = try @import("../construct/hull.zig").hull(testing.allocator, coarse, &corners, &diag);
+    var h = try @import("../construct/hull.zig").hull(talloc.allocator(), coarse, &corners, &diag);
     defer h.deinit();
     const half = 1.5 * coarse.xsect / 2;
     var outer = try helpers.boxAt(coarse, .{ 0.23, 1, 1 }, .{ 1.98 + half, 4, 3 });
@@ -1491,12 +1494,12 @@ test "degeneracy: a hull through a wall 1.25 tolerances thick into its cavity (o
     // both its ends as on it, so the union's outer shell touched its own void there,
     // "pinched"; the paves had kept that end apart by its own reach, 2e-5. An edge lying
     // in a plane meets it at those of its ends within their own reach.
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const corners = [_]Vec3{ .{ 1, 4, 2 }, .{ 3, 2, 1 }, .{ 1, 3, 1 }, .{ 4, 0, 2 }, .{ 4, 4, 2 }, .{ 0, 2, 1 }, .{ 3, 4, 1 } };
     var points: [corners.len]Vec3 = undefined;
     for (corners, &points) |c, *p| p.* = vec.add(c, .{ 5e-6, 0.5, -2e-5 });
-    var h = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+    var h = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &points, &diag);
     defer h.deinit();
     const half = 1.25 * tol.xsect / 2;
     var outer = try box(.{ -1.25, 2.99998, -2e-5 }, .{ 0.5 + half, 3.99998, 1.99998 });
@@ -1519,7 +1522,7 @@ test "degeneracy: a plate 1.9 tolerances thick with a hull's edge on its bottom 
     // bottom's corners but not the hull's edge on it (2.4e-5 off, past the tolerance the
     // checker holds an edge to): the union failed the checker, the operands swapped. The
     // plane chosen holds every piece's line too: the first bottom's, either way round.
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const half = 1.9 * tol.xsect / 2;
     var lower = try box(.{ 2, 1.00002, 3 - half + 1e-5 }, .{ 4, 4.00002, 3 + half + 1e-5 });
@@ -1527,7 +1530,7 @@ test "degeneracy: a plate 1.9 tolerances thick with a hull's edge on its bottom 
     const corners = [_]Vec3{ .{ 0, 2, 3 }, .{ 1, 0, 4 }, .{ 4, 4, 3 }, .{ 4, 0, 0 }, .{ 0, 3, 2 }, .{ 1, 0, 2 }, .{ 0, 2, 2 } };
     var points: [corners.len]Vec3 = undefined;
     for (corners, &points) |c, *p| p.* = vec.add(c, .{ 1, 5e-6, 5e-6 });
-    var h = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+    var h = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &points, &diag);
     defer h.deinit();
     // Since the operand precondition (2026-11-15) a plate 1.9 tolerances thick is below
     // the boolean's minimum feature size: the chain stops at its first step
@@ -1542,11 +1545,11 @@ test "degeneracy: a strip of a face under the other's face rising at 26.6°, no 
     // lay within the zone of its boundary (`unclassified`). A fragment bordering a piece of
     // the other's boundary takes its side from the faces there (OCCT's IsInternalFace; Leo,
     // 2026-11-14): under the ridge, behind both the hull's faces, it is inside.
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var a = try box(.{ 1.998, 3, 2.999995 }, .{ 3.998, 4, 3.999995 });
     defer a.deinit();
-    var b = try @import("../construct/hull.zig").hull(testing.allocator, tol, &.{ .{ 1.99999, 3, 0.00002 }, .{ 3.99999, 0, 3.00002 }, .{ -0.00001, 0, 3.00002 }, .{ -0.00001, 4, 1.00002 }, .{ 3.99999, 3, 3.00002 }, .{ 0.99999, 3, 3.00002 } }, &diag);
+    var b = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &.{ .{ 1.99999, 3, 0.00002 }, .{ 3.99999, 0, 3.00002 }, .{ -0.00001, 0, 3.00002 }, .{ -0.00001, 4, 1.00002 }, .{ 3.99999, 3, 3.00002 }, .{ 0.99999, 3, 3.00002 } }, &diag);
     defer b.deinit();
     try expectProbe(&a, &b);
 }
@@ -1570,9 +1573,9 @@ test "degeneracy: a tetrahedron's tip through a box's top by 2.45e-5, its sectio
         const angle = std.math.pi / 2.0 + @as(f64, @floatFromInt(k)) * 2.0 * std.math.pi / 3.0;
         corners[k + 1] = .{ 0.5 + r * @cos(angle), 0.5 + r * @sin(angle), 2 - depth };
     }
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var tip = try @import("../construct/hull.zig").hull(testing.allocator, tol, &corners, &diag);
+    var tip = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &corners, &diag);
     defer tip.deinit();
     try expectProbe(&a, &tip);
 }
@@ -1634,9 +1637,9 @@ test "degeneracy: a hull's edge within the tolerance of a plate's two front edge
     const corners = [_]Vec3{ .{ 1, 1, 2 }, .{ 4, 4, 1 }, .{ 1, 4, 0 }, .{ 0, 3, 3 }, .{ 0, 0, 0 } };
     var points: [corners.len]Vec3 = undefined;
     for (corners, &points) |c, *p| p.* = vec.add(c, .{ -5e-6, 1e-5, -1 });
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var hull = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+    var hull = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &points, &diag);
     defer hull.deinit();
     // Refused at the weld (66cb4442) until the operand precondition (2026-11-15), which
     // refuses the plate, 2.5e-5 thick, before the paves
@@ -1655,9 +1658,9 @@ test "degeneracy: a flat tetrahedron's face 3.8e-5 rad off a plate 1.25 toleranc
     // face reaches both (Leo, 2026-11-15). Refused, every operation either way round. A
     // post crossing the plate steeply reaches both sides too, along its sections, which
     // lie 2.5e-5 apart where the paves put them: made and sound.
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var tet = try @import("../construct/hull.zig").hull(testing.allocator, tol, &.{ .{ 2, 3.99999, -9e-6 }, .{ 4, 3.99999, -9e-6 }, .{ 3, 2.99999, 2.9e-5 }, .{ 3, 4.99999, 2.9e-5 } }, &diag);
+    var tet = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &.{ .{ 2, 3.99999, -9e-6 }, .{ 4, 3.99999, -9e-6 }, .{ 3, 2.99999, 2.9e-5 }, .{ 3, 4.99999, 2.9e-5 } }, &diag);
     defer tet.deinit();
     var plate = try box(.{ 1, 3, -1.25e-5 }, .{ 3, 4, 1.25e-5 });
     defer plate.deinit();
@@ -1684,9 +1687,9 @@ test "degeneracy: a hull's edge ending 3.1e-5 over a slot's bottom, its line 2.4
         fn of(corners: []const Vec3, shift: Vec3) !Body {
             var points: [8]Vec3 = undefined;
             for (corners, 0..) |c, i| points[i] = vec.add(c, shift);
-            var diag = Diagnostics.init(testing.allocator);
+            var diag = Diagnostics.init(talloc.allocator());
             defer diag.deinit();
-            return @import("../construct/hull.zig").hull(testing.allocator, tol, points[0..corners.len], &diag);
+            return @import("../construct/hull.zig").hull(talloc.allocator(), tol, points[0..corners.len], &diag);
         }
     };
     var wedge = try Hull.of(&.{ .{ 2, 4, 2.5 }, .{ 2, 2, 0.5 }, .{ 4, 2, 2.5 }, .{ 2, 0, 1.5 } }, .{ -2e-5, -2e-5, 0 });
@@ -1717,9 +1720,9 @@ test "degeneracy: a hull's ridge through a flat tetrahedron 1.5 tolerances thick
         fn of(corners: []const Vec3, angle: f64, shift: Vec3) !Body {
             var points: [6]Vec3 = undefined;
             for (corners, 0..) |c, i| points[i] = vec.add(.{ @cos(angle) * c[0] - @sin(angle) * c[1], @sin(angle) * c[0] + @cos(angle) * c[1], c[2] }, shift);
-            var diag = Diagnostics.init(testing.allocator);
+            var diag = Diagnostics.init(talloc.allocator());
             defer diag.deinit();
-            return @import("../construct/hull.zig").hull(testing.allocator, tol, points[0..corners.len], &diag);
+            return @import("../construct/hull.zig").hull(talloc.allocator(), tol, points[0..corners.len], &diag);
         }
     };
     var ridge = try Hull.of(&.{ .{ 3, 4, 4 }, .{ 1, 0, 4 }, .{ 3, 4, 2 }, .{ 0, 3, 1 }, .{ 0, 3, 2 }, .{ 3, 4, 1 } }, 0.014, .{ 1, 2e-5, 2e-5 });
@@ -1760,24 +1763,24 @@ test "degeneracy: a union's top moved 7e-5 onto a box's plane, a hull's top 1.8e
     // one plane, the edge imprinted on the hull's top, which the paves had kept off it
     // (`imprint_unmatched`). No decision of the tolerance is consistent: refused, every
     // operation either way round.
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var small = try helpers.boxAt(Tolerance.fromZone(1e-5), .{ -49.50002, -48.00002, 2.00002 }, .{ 0.99998, 51.99998, 4.00002 });
     defer small.deinit();
     var plate = try helpers.boxAt(Tolerance.fromZone(1e-4), .{ -7.9998, -2.9999, 0.99995 }, .{ 2.0002, 12.0001, 3.99995 });
     defer plate.deinit();
-    var joined = try pipeline.boolean(testing.allocator, &small, &plate, .@"union", .{}, &diag, null);
+    var joined = try pipeline.boolean(talloc.allocator(), &small, &plate, .@"union", .{}, &diag, null);
     defer joined.deinit();
     const corners = [_]Vec3{ .{ 3, 0, 4 }, .{ 1, 4, 2 }, .{ 4, 2, 4 }, .{ 4, 1, 3 }, .{ 4, 0, 2 }, .{ 1, 2, 4 } };
     var points: [corners.len]Vec3 = undefined;
     for (corners, &points) |c, *q| q.* = vec.add(c, .{ 0.5, 5e-5, 2e-4 });
-    var hull = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+    var hull = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &points, &diag);
     defer hull.deinit();
     for ([2][2]*const Body{ .{ &joined, &hull }, .{ &hull, &joined } }) |operands| {
         for ([_]pipeline.Op{ .@"union", .intersection, .difference }) |op| {
-            var refusal = Diagnostics.init(testing.allocator);
+            var refusal = Diagnostics.init(talloc.allocator());
             defer refusal.deinit();
-            if (pipeline.boolean(testing.allocator, operands[0], operands[1], op, .{}, &refusal, null)) |made| {
+            if (pipeline.boolean(talloc.allocator(), operands[0], operands[1], op, .{}, &refusal, null)) |made| {
                 var result = made;
                 result.deinit();
                 return error.TestExpectedError;
@@ -1798,10 +1801,10 @@ test "degeneracy: an edge lying across two coplanar faces of the other, touching
     // slits from its boundary, which simplification once took for a bridge and removed
     var a = try box(.{ 0.5, 0, 1 }, .{ 1.5, 2, 3 });
     defer a.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const points = [_]Vec3{ .{ 1, 3.5, 1 }, .{ 4, -0.5, 4 }, .{ 0, 3.5, 2 }, .{ 1, 2.5, 2 }, .{ 1, 2.5, 4 } };
-    var b = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+    var b = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &points, &diag);
     defer b.deinit();
     var u = try sound(&a, &b, .@"union");
     defer u.deinit();
@@ -1827,10 +1830,10 @@ test "degeneracy: an edge passing a box's edge within the tolerance and crossing
     // are as they were (moved by 1.9e-5, nothing folds even without the rule)
     var a = try box(.{ 0, 1, 1 }, .{ 0.5, 2, 3 });
     defer a.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const points = [_]Vec3{ .{ 4, 3, 4 }, .{ 4, 4, 4 }, .{ 1, 4, 3 }, .{ 0, 1, 0 }, .{ 3, 3, 4 }, .{ 0, 4, 0 } };
-    var b0 = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+    var b0 = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &points, &diag);
     defer b0.deinit();
     var at = try helpers.moved(&b0, .{ 2e-5, -0.5, 0 });
     defer at.deinit();
@@ -1878,11 +1881,11 @@ test "degeneracy: vertices merged past the zone are refused, the vertex named" {
     }
     for ([_]f64{ 0.8e-5, 0.4e-5 }) |recorded| {
         a.vertices.items[corner.?].gap = recorded;
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
-        var r = pipeline.Report.init(testing.allocator);
+        var r = pipeline.Report.init(talloc.allocator());
         defer r.deinit();
-        if (pipeline.boolean(testing.allocator, &a, &b, .@"union", .{}, &diag, &r)) |result| {
+        if (pipeline.boolean(talloc.allocator(), &a, &b, .@"union", .{}, &diag, &r)) |result| {
             var kept = result;
             kept.deinit();
             try testing.expect(recorded + 0.5e-5 <= tol.zone);
@@ -1912,11 +1915,11 @@ fn hasPointLoop(body: *const Body) bool {
 /// The containment table and the general path give the same body for `a` and `b` apart.
 fn expectTableAgrees(a: *const Body, b: *const Body) !void {
     for ([_]pipeline.Op{ .@"union", .difference, .intersection }) |op| {
-        var fast = pipeline.Report.init(testing.allocator);
+        var fast = pipeline.Report.init(talloc.allocator());
         defer fast.deinit();
         var by_table = try helpers.reported(a, b, op, .{}, &fast);
         defer by_table.deinit();
-        var slow = pipeline.Report.init(testing.allocator);
+        var slow = pipeline.Report.init(talloc.allocator());
         defer slow.deinit();
         var by_path = try helpers.reported(a, b, op, .{ .fast_paths = false }, &slow);
         defer by_path.deinit();
@@ -1948,7 +1951,7 @@ test "degeneracy: a hole that was a lone slit leaves no point in the face; a poi
     var dotted = try box(.{ 0, 0, 0 }, .{ 2, 2, 2 });
     defer dotted.deinit();
     const top = helpers.facing(&dotted, .{ 0, 0, 1 });
-    const centre = try dotted.geometry.addPoint(testing.allocator, .{ 1, 1, 2 });
+    const centre = try dotted.geometry.addPoint(talloc.allocator(), .{ 1, 1, 2 });
     _ = try @import("../topology/euler.zig").mvh(&dotted, @import("../topology/types.zig").FaceIndex.of(top), centre);
     try testing.expect(hasPointLoop(&dotted));
     var away = try box(.{ 5, 0, 0 }, .{ 6, 1, 1 });
@@ -1962,10 +1965,10 @@ test "degeneracy: a corner touching a triangular face at its centroid" {
     // triangle's centroid, the only point classification sampled the face at: on the
     // box's boundary, the face was unclassified. A triangle now offers three samples
     // besides its centroid, the next tried
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const points = [_]Vec3{ .{ 0.5, 5, 4 }, .{ 0.5, 1, 4 }, .{ 3.5, 5, 3 }, .{ 0.5, 3, 2 }, .{ 0.5, 5, 2 } };
-    var a = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+    var a = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &points, &diag);
     defer a.deinit();
     var b = try box(.{ 1.5, 1, 2 }, .{ 3.5, 3, 3 });
     defer b.deinit();
@@ -1993,10 +1996,10 @@ test "degeneracy: a hull's edge across a box's floor, passing its corner within 
     // crossing is never asked again. Made and sound either way round
     var b = try box(.{ 1, 3, 2 }, .{ 3, 5, 4 });
     defer b.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const points = [_]Vec3{ .{ 1, 1, 0 }, .{ 0, 3, 0 }, .{ 2, 2, 1 }, .{ 2, 3, 0 }, .{ 4, 0, 2 }, .{ 0, 2, 0 }, .{ 1, 0, 1 }, .{ 2, 4, 2 } };
-    var c0 = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+    var c0 = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &points, &diag);
     defer c0.deinit();
     var c = try helpers.moved(&c0, .{ 1e-5, 1, 0 });
     defer c.deinit();
@@ -2011,10 +2014,10 @@ test "degeneracy: a hull's edge across a box's floor, passing its corner within 
     const top = types.FaceIndex.of(helpers.facing(&floor, .{ 0, 0, 1 }));
     const side = types.FaceIndex.of(helpers.facing(&b, .{ 1, 0, 0 }));
     var pieces: std.ArrayList(planar_faces.Piece) = .empty;
-    defer pieces.deinit(testing.allocator);
-    var rules = Diagnostics.init(testing.allocator);
+    defer pieces.deinit(talloc.allocator());
+    var rules = Diagnostics.init(talloc.allocator());
     defer rules.deinit();
-    try testing.expectError(error.Degenerate, planar_faces.meet(testing.allocator, &floor, top, &b, side, tol, &pieces, &rules));
+    try testing.expectError(error.Degenerate, planar_faces.meet(talloc.allocator(), &floor, top, &b, side, tol, &pieces, &rules));
     try testing.expectEqual(diagnostics.Code.at_tolerance, rules.first().?.code);
 }
 
@@ -2029,13 +2032,13 @@ test "degeneracy: a hull's vertex the zone from a box's edge, a hull's edge from
     // union was refused by the minimum feature size. Two straight edges meet once
     // (2026-11-16): the vertex, on the box's edge, is where the hull's edge meets it, no
     // second vertex is made, and both booleans are made and sound either way round
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const points = [_]Vec3{ .{ 2, 2, 3 }, .{ 4, 3, 4 }, .{ 2, 3, 3 }, .{ 1, 0, 3 }, .{ 1, 1, 2 }, .{ 4, 4, 0 }, .{ 3, 2, 3 }, .{ 4, 1, 4 } };
-    var h0 = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+    var h0 = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &points, &diag);
     defer h0.deinit();
     const place = mat.Affine.translate(.{ 0.5, 1e-5, 1 }).compose(&mat.Affine.scaleBy(.{ 0.5, 1, 1 }));
-    var h = try @import("../construct/transform.zig").transform(testing.allocator, &h0, &place, .{}, &diag);
+    var h = try @import("../construct/transform.zig").transform(talloc.allocator(), &h0, &place, .{}, &diag);
     defer h.deinit();
     var slab = try box(.{ 1, 3, 1 }, .{ 5, 7, 3 });
     defer slab.deinit();
@@ -2065,10 +2068,10 @@ test "degeneracy: a vertex the intersection tolerance off a face, its edge leavi
     defer a.deinit();
     var a_moved = try helpers.moved(&a, .{ -1, 0, -0.5 });
     defer a_moved.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const points = [_]Vec3{ .{ 0, 4, 1 }, .{ 3, 1, 2 }, .{ 1, 1, 0 }, .{ 1, 2, 0 }, .{ 1, 1, 4 }, .{ 2, 1, 2 }, .{ 1, 0, 3 } };
-    var b0 = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+    var b0 = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &points, &diag);
     defer b0.deinit();
     var c = try box(.{ 1, 0.5, 3 }, .{ 4, 1.5, 4 });
     defer c.deinit();
@@ -2112,10 +2115,10 @@ test "degeneracy: operands the intersection tolerance apart to rounding are refu
     defer both.deinit();
     try testing.expectEqual([2]usize{ 2, 0 }, shellKinds(&both));
     // The find as it came
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const points = [_]Vec3{ .{ 3, 3, 4 }, .{ 0, 1, 2 }, .{ 3, 1, 3 }, .{ 3, 1, 1 }, .{ 2, 2, 3 }, .{ 1, 4, 0 } };
-    var h0 = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+    var h0 = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &points, &diag);
     defer h0.deinit();
     var h = try helpers.moved(&h0, .{ 2e-5, 0, 0 });
     defer h.deinit();
@@ -2137,9 +2140,9 @@ test "degeneracy: a vertex the tolerance off an edge in its end's strip, not its
     var b = try tetrahedron(.{ -1.5e-5, 0, 1.5e-5 }, .{ -1, -1, 0.5 }, .{ -1, 0.5, -1 }, .{ 0.5, -1, -1 });
     defer b.deinit();
     for ([_]pipeline.Op{ .@"union", .difference }) |op| {
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
-        try testing.expectError(error.TooSmallEdge, pipeline.boolean(testing.allocator, &a, &b, op, .{}, &diag, null));
+        try testing.expectError(error.TooSmallEdge, pipeline.boolean(talloc.allocator(), &a, &b, op, .{}, &diag, null));
         try testing.expectEqual(diagnostics.Code.edge_too_short, diag.first().?.code);
     }
 }
@@ -2201,14 +2204,14 @@ test "degeneracy: a chain of edges on two lines 8.7e-5 apart is joined whole, ei
     // vertices against 7). The chain is decided whole, by the lines its edges have
     const coarse = Tolerance.fromZone(1e-4);
     const Affine = mat.Affine;
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var b0 = try helpers.boxAt(tol, .{ 2, 3, 2 }, .{ 4, 4, 3 });
     defer b0.deinit();
     var b = try helpers.moved(&b0, .{ 5e-6, 2e-5, -2e-5 });
     defer b.deinit();
     const points = [_]Vec3{ .{ 4, 3, 2 }, .{ 4, 1, 3 }, .{ 0, 2, 2 }, .{ 0, 0, 2 }, .{ 4, 1, 1 }, .{ 1, 2, 3 }, .{ 1, 3, 0 }, .{ 4, 4, 0 } };
-    var h0 = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+    var h0 = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &points, &diag);
     defer h0.deinit();
     // The generator's placement, composed as it composes it
     var place = Affine.translate(vec.ZERO3);
@@ -2216,7 +2219,7 @@ test "degeneracy: a chain of edges on two lines 8.7e-5 apart is joined whole, ei
     place = Affine.scaleBy(.{ 2, 2, 1 }).compose(&place);
     place = Affine.translate(vec.ZERO3).compose(&place);
     place = Affine.translate(.{ 0, 1.999999989037341e-5, -1.999999989037341e-5 }).compose(&place);
-    var h = try @import("../construct/transform.zig").transform(testing.allocator, &h0, &place, .{}, &diag);
+    var h = try @import("../construct/transform.zig").transform(talloc.allocator(), &h0, &place, .{}, &diag);
     defer h.deinit();
     var joined = try sound(&b, &h, .@"union");
     defer joined.deinit();
@@ -2248,15 +2251,15 @@ test "degeneracy: a plate's top and a box's 1.9e-4 apart, both planes holding th
     const coarse = Tolerance.fromZone(1e-4);
     const Affine = mat.Affine;
     const middle: Vec3 = @splat(2);
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const points = [_]Vec3{ .{ 3, 4, 0 }, .{ 3, 0, 3 }, .{ 3, 3, 3 }, .{ 1, 1, 4 }, .{ 2, 0, 4 }, .{ 0, 4, 3 } };
-    var h0 = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+    var h0 = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &points, &diag);
     defer h0.deinit();
     // The generator's placements, composed as it composes them
     var place = Affine.rotateAbout(middle, .{ 1, 0, 0 }, std.math.pi / 2.0).compose(&Affine.translate(vec.ZERO3));
     place = Affine.translate(.{ -2e-5, -5e-6, -2e-3 }).compose(&Affine.translate(vec.ZERO3).compose(&place));
-    var h = try @import("../construct/transform.zig").transform(testing.allocator, &h0, &place, .{}, &diag);
+    var h = try @import("../construct/transform.zig").transform(talloc.allocator(), &h0, &place, .{}, &diag);
     defer h.deinit();
     var b0 = try helpers.boxAt(tol, .{ 0, 3, 1 }, .{ 4, 4, 3 });
     defer b0.deinit();
@@ -2268,7 +2271,7 @@ test "degeneracy: a plate's top and a box's 1.9e-4 apart, both planes holding th
     defer p0.deinit();
     var turn = Affine.rotateAbout(middle, .{ 0, 0, 1 }, 1e-6).compose(&Affine.translate(vec.ZERO3));
     turn = Affine.translate(.{ 1.9999999855049212e-4, -1.9999999855049212e-4, 1.9999999855049212e-4 }).compose(&Affine.translate(vec.ZERO3).compose(&turn));
-    var plate = try @import("../construct/transform.zig").transform(testing.allocator, &p0, &turn, .{}, &diag);
+    var plate = try @import("../construct/transform.zig").transform(talloc.allocator(), &p0, &turn, .{}, &diag);
     defer plate.deinit();
     for ([_]pipeline.Op{ .@"union", .intersection }) |op| {
         var forward = try sound(&joined, &plate, op);
@@ -2288,10 +2291,10 @@ test "degeneracy: an edge on a face by its ends' reach and off it by its line is
     // a slit, 2.5e-5 off the face's surface (`edge_off_surface`). An existing edge stands
     // for a section only where its line lies on the other face as the checker holds it
     const Affine = mat.Affine;
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const points = [_]Vec3{ .{ 0, 1, 0 }, .{ 4, 2, 4 }, .{ 3, 2, 1 }, .{ 0, 0, 2 }, .{ 2, 0, 4 }, .{ 2, 1, 0 }, .{ 2, 0, 4 }, .{ 4, 1, 1 } };
-    var h0 = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+    var h0 = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &points, &diag);
     defer h0.deinit();
     var h = try helpers.moved(&h0, .{ -5e-6, 2e-5, -5e-6 });
     defer h.deinit();
@@ -2302,7 +2305,7 @@ test "degeneracy: an edge on a face by its ends' reach and off it by its line is
     place = Affine.scaleBy(.{ 0.5, 1, 0.5 }).compose(&place);
     place = Affine.translate(vec.ZERO3).compose(&place);
     place = Affine.translate(.{ -1.9999999971578292e-5, 2.000000002842171e-5, -5e-6 }).compose(&place);
-    var c = try @import("../construct/transform.zig").transform(testing.allocator, &c0, &place, .{}, &diag);
+    var c = try @import("../construct/transform.zig").transform(talloc.allocator(), &c0, &place, .{}, &diag);
     defer c.deinit();
     var cut = try sound(&h, &c, .intersection);
     defer cut.deinit();
@@ -2387,9 +2390,9 @@ test "degeneracy: a plate's front inside a notch 1.25 tolerances deep under its 
             var made = try sound(operands[0], operands[1], op);
             made.deinit();
         }
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
-        try testing.expectError(error.Degenerate, pipeline.boolean(testing.allocator, operands[0], operands[1], .@"union", .{}, &diag, null));
+        try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), operands[0], operands[1], .@"union", .{}, &diag, null));
         try testing.expectEqual(diagnostics.Code.sliver_face, diag.first().?.code);
     }
 }
@@ -2410,8 +2413,8 @@ test "degeneracy: a corner put on an edge between gapped ends, off the edge's li
         p[2] -= 1e-4;
         v.gap = 1e-4;
     }
-    var report = try check.run(testing.allocator, &block, .global);
-    defer report.deinit(testing.allocator);
+    var report = try check.run(talloc.allocator(), &block, .global);
+    defer report.deinit(talloc.allocator());
     try testing.expect(report.ok());
     var t = try tetrahedron(.{ 3 - 1e-4, 2, 3 - 1.9e-4 }, .{ 2, 4, 0 }, .{ 1, 2, 4 }, .{ 2, 0, 2 });
     defer t.deinit();
@@ -2428,10 +2431,10 @@ test "degeneracy: a hull's ridge through a thin plate, from the plate's side at 
     // side within reach, and inside the joined left face: the faces "touched", a pinch. A
     // gap's middle is no vertex and is placed with no gap, as the paves place it. The
     // plate less the hull is refused by design (the ridge leaves it pinched at a corner)
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const points = [_]Vec3{ .{ 0.499995, 1.9999799999999432, 4.00001 }, .{ 1.999995, 2.999979999999943, 1e-05 }, .{ 0.499995, 3.999979999999943, 1e-05 }, .{ 0.499995, -2.000000005684342e-05, 2.00001 }, .{ 0.999995, 2.999979999999943, 4.00001 } };
-    var ridge = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+    var ridge = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &points, &diag);
     defer ridge.deinit();
     var plate = try box(.{ 0.5, 0.5, 3.9999500000000636 }, .{ 4.5, 3.5, 4.000010000000064 });
     defer plate.deinit();
@@ -2451,19 +2454,19 @@ test "degeneracy: a ridge under a flat tetrahedron's corner, where its top and b
     // over it; the overlap rules found the result's faces on each other. A kept piece of a
     // face lying on another kept face of its operand facing apart is refused (Leo: the
     // fragment rule), either way round
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const ridge_points = [_]Vec3{ .{ 1.3381837175357336, 0.7471433042130544, -2e-05 }, .{ -0.503713391573891, 3.317632564928533, 3.99998 }, .{ 2.953336489125606, 2.2935202066613396, 0.99998 }, .{ 2.2935202066613396, 1.0426635108743938, 2.99998 }, .{ 1.7024797933386606, 2.953336489125606, 3.99998 }, .{ 2.589040413322679, 0.08732702174878793, 0.99998 } };
     const flat_points = [_]Vec3{ .{ -0.999995, 4, 3.999959000000071 }, .{ 1.000005, 4, 3.999959000000071 }, .{ 5e-06, 3, 4.000001000000071 }, .{ 5e-06, 5, 4.000001000000071 } };
     const hull = @import("../construct/hull.zig");
-    var ridge = try hull.hull(testing.allocator, tol, &ridge_points, &diag);
+    var ridge = try hull.hull(talloc.allocator(), tol, &ridge_points, &diag);
     defer ridge.deinit();
-    var flat = try hull.hull(testing.allocator, tol, &flat_points, &diag);
+    var flat = try hull.hull(talloc.allocator(), tol, &flat_points, &diag);
     defer flat.deinit();
     for ([2][2]*const Body{ .{ &ridge, &flat }, .{ &flat, &ridge } }) |operands| {
-        var refused = Diagnostics.init(testing.allocator);
+        var refused = Diagnostics.init(talloc.allocator());
         defer refused.deinit();
-        try testing.expectError(error.Degenerate, pipeline.boolean(testing.allocator, operands[0], operands[1], .@"union", .{}, &refused, null));
+        try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), operands[0], operands[1], .@"union", .{}, &refused, null));
         try testing.expectEqual(diagnostics.Code.below_feature_size, refused.first().?.code);
     }
     try expectProbe(&ridge, &flat);
@@ -2480,10 +2483,10 @@ test "degeneracy: a hull's edge across a thin plate's side at 15.5°, within the
     // fragment's plane bounds no region of it (its faces cut the plane along their own
     // lines): its wedge reads no side, and the side's pieces take their component's and a
     // ray's (Leo, 2026-11-17)
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const points = [_]Vec3{ .{ 9.999999717180685e-10, 0.4999999989999999, -1 }, .{ 1.0000000009999999, 0.4999999999999998, 3 }, .{ -1.000000001, 2.499999998, 1 }, .{ 0.9999999989999999, 2.5, 3 }, .{ 2.000000002, -0.49999999900000014, 1 }, .{ 1.999999943436137e-09, -0.5000000010000002, 1 }, .{ 0.9999999989999999, 2.5, 1 }, .{ 1.999999998, 3.500000001, -1 } };
-    var hull = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+    var hull = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &points, &diag);
     defer hull.deinit();
     var plate = try box(.{ -0.002, 1.0000049999999994, -2.1000000000270802e-05 }, .{ 0.998, 3.0000049999999994, 2.0999999999826713e-05 });
     defer plate.deinit();
@@ -2501,10 +2504,10 @@ test "degeneracy: a hull's edge across a box's side at 28°, laid in it as a sli
     // only about an edge in its face's plane: the side, holding the edge by reach alone,
     // pairs its own two uses, the hull's faces theirs, two solids touching along the slit
     // (Leo, 2026-11-17, as for a fragment's wedge)
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const points = [_]Vec3{ .{ 0.9999900004999999, 7.9999800000001136, 6.000019999999999 }, .{ 0.49998999949999995, 7.9999800000001136, 2.000020002 }, .{ 0.9999900009999999, 5.9999800000001136, 8.00002 }, .{ 0.4999900004999999, 1.9999800000001138, 6.000020001999999 }, .{ -1.0000500000082742e-05, 1.9999800000001138, 2.000020004 }, .{ 1.4999899989999999, 3.9999800000001136, 1.9997999999886874e-05 } };
-    var hull = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+    var hull = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &points, &diag);
     defer hull.deinit();
     var side = try box(.{ -1, -1.9999999957367437e-05, 1.999995 }, .{ 0, 2.9999800000000425, 2.999995 });
     defer side.deinit();
@@ -2646,9 +2649,9 @@ test "degeneracy: an edge passing another within the tolerance in its end's stri
     defer t.deinit();
     for ([2][2]*const Body{ .{ &t, &plate }, .{ &plate, &t } }) |operands| {
         for ([_]pipeline.Op{ .@"union", .intersection, .difference }) |op| {
-            var diag = Diagnostics.init(testing.allocator);
+            var diag = Diagnostics.init(talloc.allocator());
             defer diag.deinit();
-            try testing.expectError(error.TooSmallEdge, pipeline.boolean(testing.allocator, operands[0], operands[1], op, .{}, &diag, null));
+            try testing.expectError(error.TooSmallEdge, pipeline.boolean(talloc.allocator(), operands[0], operands[1], op, .{}, &diag, null));
             try testing.expectEqual(diagnostics.Code.edge_too_short, diag.first().?.code);
         }
     }
@@ -2660,9 +2663,9 @@ test "degeneracy: an edge passing another within the tolerance in its end's stri
 fn expectBelowFeatureSize(a: *const Body, b: *const Body) !void {
     for ([2][2]*const Body{ .{ a, b }, .{ b, a } }) |operands| {
         try expectRefused(operands[0], operands[1], .below_feature_size);
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
-        try testing.expectError(error.Degenerate, pipeline.boolean(testing.allocator, operands[0], operands[1], .@"union", .{}, &diag, null));
+        try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), operands[0], operands[1], .@"union", .{}, &diag, null));
         try testing.expect(std.mem.indexOf(u8, diag.first().?.label, "two features of") != null);
     }
 }
@@ -2670,9 +2673,9 @@ fn expectBelowFeatureSize(a: *const Body, b: *const Body) !void {
 /// Each operation of `a` and `b` refused with `code`.
 fn expectRefused(a: *const Body, b: *const Body, code: diagnostics.Code) !void {
     for ([_]pipeline.Op{ .@"union", .intersection, .difference }) |op| {
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
-        if (pipeline.boolean(testing.allocator, a, b, op, .{}, &diag, null)) |result| {
+        if (pipeline.boolean(talloc.allocator(), a, b, op, .{}, &diag, null)) |result| {
             var made = result;
             made.deinit();
             std.debug.print("{s} was not refused\n", .{@tagName(op)});
@@ -2751,8 +2754,8 @@ test "degeneracy: an edge between corners with gaps, crossed by an edge of a fac
         if (e.curve.kind != .line or p0[1] != 1.00005 or p1[1] != 1.00005 or p0[2] > 0 or p1[2] > 0) continue;
         a.geometry.lines.items[e.curve.index].o[2] = -5e-5;
     }
-    var report = try check.run(testing.allocator, &a, .global);
-    defer report.deinit(testing.allocator);
+    var report = try check.run(talloc.allocator(), &a, .global);
+    defer report.deinit(talloc.allocator());
     try testing.expect(report.first() == null);
     var b = try helpers.boxAt(coarse, .{ 0.2499, 0.9998, 2e-4 }, .{ 2.0002, 2.9998, 2.0002 });
     defer b.deinit();
@@ -2770,11 +2773,11 @@ test "degeneracy: a face along a flat tetrahedron's knife edges, past its thick 
     // boundary (`unclassified`). The two faces facing apart within the tolerance of one
     // point of a face parallel to them bound a feature thinner than twice it there,
     // whether they meet or not: refused, every operation either way round
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const half = 2.1e-5;
     const points = [_]Vec3{ .{ 1, 2, -half }, .{ 3, 2, -half }, .{ 2, 1, half }, .{ 2, 3, half } };
-    var knife = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+    var knife = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &points, &diag);
     defer knife.deinit();
     var b0 = try box(.{ 2.4, -2, -1 }, .{ 6, 6, 0 });
     defer b0.deinit();
@@ -2796,14 +2799,14 @@ test "degeneracy: a hull's edge through a flat tetrahedron's knife, within the t
     // apart at an angle within the angular tolerance, away from where they meet, is below
     // the minimum feature size, as a merged vertex there is: refused, every operation
     // either way round
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const flat_points = [_]Vec3{ .{ -2.000000005684342e-5, 3.000005, 0.9999990000000568 }, .{ 1.9999799999999432, 3.000005, 0.9999990000000568 }, .{ 0.9999799999999431, 2.000005, 1.0000410000000568 }, .{ 0.9999799999999431, 4.000005, 1.0000410000000568 } };
     const hull_points = [_]Vec3{ .{ 1.5, 2.999995, 4.000005 }, .{ 3.5, 2.999995, 4.000005 }, .{ 0.5, 3.999995, 1.000005 }, .{ 1.5, -0.000005, 2.000005 }, .{ 2.5, 0.999995, 1.000005 }, .{ 0.5, 1.999995, 3.000005 } };
     const hull = @import("../construct/hull.zig");
-    var flat = try hull.hull(testing.allocator, tol, &flat_points, &diag);
+    var flat = try hull.hull(talloc.allocator(), tol, &flat_points, &diag);
     defer flat.deinit();
-    var steep = try hull.hull(testing.allocator, tol, &hull_points, &diag);
+    var steep = try hull.hull(talloc.allocator(), tol, &hull_points, &diag);
     defer steep.deinit();
     try expectRefused(&flat, &steep, .below_feature_size);
     try expectRefused(&steep, &flat, .below_feature_size);
@@ -2824,9 +2827,9 @@ test "degeneracy: a flat tetrahedron 1.5 tolerances thick, its face 3e-4 rad off
     const half = 0.75 * t.xsect;
     // The upper edge 5e-5 over the top, the lower 2.5e-4 under it
     const mid = top + 5e-5 - half;
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var tetra = try @import("../construct/hull.zig").hull(testing.allocator, t, &.{ .{ -1, 2, mid - half }, .{ 1, 2, mid - half }, .{ 0, 1, mid + half }, .{ 0, 3, mid + half } }, &diag);
+    var tetra = try @import("../construct/hull.zig").hull(talloc.allocator(), t, &.{ .{ -1, 2, mid - half }, .{ 1, 2, mid - half }, .{ 0, 1, mid + half }, .{ 0, 3, mid + half } }, &diag);
     defer tetra.deinit();
     // Classified by a point clear of the plate until the operand precondition
     // (2026-11-15): the tetrahedron, 1.5 tolerances thick, is below the boolean's minimum
@@ -2845,12 +2848,12 @@ test "degeneracy: a plane between a flat tetrahedron's edges 3e-5 apart: below t
     defer flat.deinit();
     var tetra = try helpers.moved(&flat, .{ -2e-5, -2e-5, -5e-6 });
     defer tetra.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     // Split and classified at the section's incenter until the operand precondition
     // (2026-11-15): the tetrahedron, its edges 3e-5 apart, is below the minimum feature
     // size of the boolean a split is, refused
-    try testing.expectError(error.Degenerate, trim.splitByPlane(testing.allocator, &tetra, .{ 1, 0, -1 }, 0, .{}, &diag));
+    try testing.expectError(error.Degenerate, trim.splitByPlane(talloc.allocator(), &tetra, .{ 1, 0, -1 }, 0, .{}, &diag));
     try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
 }
 
@@ -2861,11 +2864,11 @@ test "degeneracy: a void touching its outer shell along a line, at a point, or a
     // loop of zero width on that face (genus 0, OpenCascade's InvalidImbricationOfWires)
     var cube = try box(.{ 0, 0, 0 }, .{ 4, 4, 4 });
     defer cube.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var outline = try primitives.polygon(testing.allocator, tol, &.{ .{ 2, 0 }, .{ 3, 1 }, .{ 2, 2 }, .{ 1, 1 } }, &diag);
+    var outline = try primitives.polygon(talloc.allocator(), tol, &.{ .{ 2, 0 }, .{ 3, 1 }, .{ 2, 2 }, .{ 1, 1 } }, &diag);
     defer outline.deinit();
-    var diamond0 = try @import("../construct/sweep.zig").extrude(testing.allocator, &outline, .{ 0, 0, 2 }, .{}, &diag);
+    var diamond0 = try @import("../construct/sweep.zig").extrude(talloc.allocator(), &outline, .{ 0, 0, 2 }, .{}, &diag);
     defer diamond0.deinit();
     var diamond = try helpers.moved(&diamond0, .{ 0, 0, 1 });
     defer diamond.deinit();
@@ -2890,25 +2893,25 @@ test "degeneracy: a void touching its outer shell along a line, at a point, or a
     defer cavity.deinit();
     var shell = try sound(&big, &cavity, .difference);
     defer shell.deinit();
-    var octa = try @import("../construct/hull.zig").hull(testing.allocator, tol, &.{ .{ 3, 3, 1 }, .{ 3, 3, 5 }, .{ 3, 1.5, 3 }, .{ 3, 4.5, 3 }, .{ 1.5, 3, 3 }, .{ 4.5, 3, 3 } }, &diag);
+    var octa = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &.{ .{ 3, 3, 1 }, .{ 3, 3, 5 }, .{ 3, 1.5, 3 }, .{ 3, 4.5, 3 }, .{ 1.5, 3, 3 }, .{ 4.5, 3, 3 } }, &diag);
     defer octa.deinit();
     var both = try sound(&shell, &octa, .@"union");
     defer both.deinit();
     try testing.expectEqual([2]usize{ 2, 1 }, shellKinds(&both));
     try testing.expectApproxEqAbs(216 - 64 + try volume(&octa), try volume(&both), CLOSE);
-    const parts = try @import("../construct/decompose.zig").decompose(testing.allocator, &both, .{}, &diag);
+    const parts = try @import("../construct/decompose.zig").decompose(talloc.allocator(), &both, .{}, &diag);
     defer {
         for (parts) |*part| part.deinit();
-        testing.allocator.free(parts);
+        talloc.allocator().free(parts);
     }
     try testing.expectEqual(@as(usize, 2), parts.len);
 }
 
 /// The difference of `a` and `b` refused by design (`pinched`).
 fn expectPinched(a: *const Body, b: *const Body) !void {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    if (pipeline.boolean(testing.allocator, a, b, .difference, .{}, &diag, null)) |result| {
+    if (pipeline.boolean(talloc.allocator(), a, b, .difference, .{}, &diag, null)) |result| {
         var made = result;
         made.deinit();
         return error.TestExpectedError;
@@ -2946,7 +2949,7 @@ test "degeneracy: a corner 2.3e-5 under one with a gap of 6.4e-6 merges with it 
 }
 
 fn areaOf(body: *const Body) !f64 {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     return (try mass.mass(body, .{}, &diag)).area;
 }
@@ -3034,7 +3037,7 @@ test "degeneracy: OCCT's N3, a box under the box, its top's corner on the box's 
     try testing.expectEqual(@as(usize, 1), twice);
     // Touching face to face, nothing inside the other: the contacts are the turned box's
     // four top corners, the one on the edge among them
-    var r = pipeline.Report.init(testing.allocator);
+    var r = pipeline.Report.init(talloc.allocator());
     defer r.deinit();
     var again = try helpers.reported(&pair[0], &pair[1], .@"union", .{}, &r);
     again.deinit();
@@ -3080,15 +3083,15 @@ test "degeneracy: OCCT's F5, G2 and G8, what a turned box inside the box leaves:
         defer for (&pair) |*body| body.deinit();
         var d = try sound(&pair[0], &pair[1], .difference);
         defer d.deinit();
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
-        var again = try pipeline.boolean(testing.allocator, &pair[0], &pair[1], .difference, .{}, &diag, null);
+        var again = try pipeline.boolean(talloc.allocator(), &pair[0], &pair[1], .difference, .{}, &diag, null);
         again.deinit();
         try testing.expectEqual(ring.touching, warned(&diag, .solids_touch));
-        const parts = try decompose.decompose(testing.allocator, &d, .{}, &diag);
+        const parts = try decompose.decompose(talloc.allocator(), &d, .{}, &diag);
         defer {
             for (parts) |*part| part.deinit();
-            testing.allocator.free(parts);
+            talloc.allocator().free(parts);
         }
         try testing.expectEqual(ring.volumes.len, parts.len);
         // Smallest first, as the rows list them
@@ -3157,7 +3160,7 @@ test "degeneracy: OCCT's bug25354_33 and _34, a turned box touching a box at one
         defer b0.deinit();
         var b1 = try turned(&b0, .{ 5, 0, 0 }, vec.Z3, std.math.degreesToRadians(-45.0));
         defer b1.deinit();
-        var b = if (skew) try turned(&b1, .{ 5, 0, 0 }, vec.X3, std.math.degreesToRadians(45.0)) else try b1.clone(testing.allocator);
+        var b = if (skew) try turned(&b1, .{ 5, 0, 0 }, vec.X3, std.math.degreesToRadians(45.0)) else try b1.clone(talloc.allocator());
         defer b.deinit();
         var u = try sound(&a, &b, .@"union");
         defer u.deinit();
@@ -3173,7 +3176,7 @@ test "degeneracy: OCCT's bug25354_33 and _34, a turned box touching a box at one
         try expectShape(&d, 1000, 6, 1);
         try testing.expectEqual(@as(usize, 8), d.counts().vertices);
         for ([_]pipeline.Op{ .@"union", .difference }) |op| {
-            var r = pipeline.Report.init(testing.allocator);
+            var r = pipeline.Report.init(talloc.allocator());
             defer r.deinit();
             var again = try helpers.reported(&a, &b, op, .{}, &r);
             again.deinit();
@@ -3188,13 +3191,13 @@ test "degeneracy: OCCT's bug25354_33 and _34, a turned box touching a box at one
 /// refused with a code of `pipeline.REFUSALS` (`refused`), never a guard's. `shift` gets
 /// the result's reported shift.
 fn madeOrRefused(a: *const Body, b: *const Body, op: pipeline.Op, refused: *?diagnostics.Code, shift: *f64) !?Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var report = pipeline.Report.init(testing.allocator);
+    var report = pipeline.Report.init(talloc.allocator());
     defer report.deinit();
     refused.* = null;
     shift.* = 0;
-    if (pipeline.boolean(testing.allocator, a, b, op, .{}, &diag, &report)) |result| {
+    if (pipeline.boolean(talloc.allocator(), a, b, op, .{}, &diag, &report)) |result| {
         var made = result;
         made.deinit();
         shift.* = report.shift;
@@ -3295,7 +3298,7 @@ test "degeneracy: OCCT's spec case, a box 1e-6 and 1e-4 taller and deeper than t
         const within = over < tol.zone;
         for ([_]bool{ false, true }) |swapped| {
             errdefer std.debug.print("{s}\n", .{if (swapped) "b ∪ a" else "a ∪ b"});
-            var r = pipeline.Report.init(testing.allocator);
+            var r = pipeline.Report.init(talloc.allocator());
             defer r.deinit();
             var u = try helpers.reported(if (swapped) &b else &a, if (swapped) &a else &b, .@"union", .{}, &r);
             defer u.deinit();
@@ -3313,16 +3316,16 @@ test "degeneracy: OCCT's bug33361, four hexahedra whose corners miss by 1e-4, jo
     // Dirty input (research/occt-tests.md, O6; OCCT checks the shape only): each
     // hexahedron as the hull of its corners, the fold of OCCT's fuses, each step by the
     // probes' oracle; a step refused ends the fold
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var solids: [4]Body = undefined;
     var built: usize = 0;
     defer for (solids[0..built]) |*s| s.deinit();
     for (&BUG33361, &solids) |*corners, *s| {
-        s.* = try @import("../construct/hull.zig").hull(testing.allocator, tol, corners, &diag);
+        s.* = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, corners, &diag);
         built += 1;
     }
-    var current = try solids[0].clone(testing.allocator);
+    var current = try solids[0].clone(talloc.allocator());
     defer current.deinit();
     for (solids[1..], 1..) |*next, k| {
         errdefer std.debug.print("step {d}\n", .{k});
@@ -3344,19 +3347,19 @@ test "degeneracy: a box's top bent 1.5e-5 off a line at its middle corner, a pla
     // The line through the two farthest apart is the vertices' own
     const d = 1.5e-5;
     const slope = 0.005;
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     // The pentagon from the bent corner, so that the box numbers it first
-    var outline = try primitives.polygon(testing.allocator, tol, &.{ .{ 5, d }, .{ 10, 0 }, .{ 10, 10 }, .{ 0, 10 }, .{ 0, 0 } }, &diag);
+    var outline = try primitives.polygon(talloc.allocator(), tol, &.{ .{ 5, d }, .{ 10, 0 }, .{ 10, 10 }, .{ 0, 10 }, .{ 0, 0 } }, &diag);
     defer outline.deinit();
-    var raised = try @import("../construct/sweep.zig").extrude(testing.allocator, &outline, .{ 0, 0, 1 }, .{}, &diag);
+    var raised = try @import("../construct/sweep.zig").extrude(talloc.allocator(), &outline, .{ 0, 0, 1 }, .{}, &diag);
     defer raised.deinit();
     var a = try helpers.moved(&raised, .{ 0, 0, -1 });
     defer a.deinit();
     // The plate's bottom rises from the box's front edge at the slope, its front leaning out
     // (upright, it would hold both of the box's front walls in its plane)
     const corners = [_]Vec3{ .{ 0, 0, 0 }, .{ 10, 0, 0 }, .{ 10, 10, 10 * slope }, .{ 0, 10, 10 * slope }, .{ 0, -1, 1 }, .{ 10, -1, 1 }, .{ 10, 10, 1 }, .{ 0, 10, 1 } };
-    var b = try @import("../construct/hull.zig").hull(testing.allocator, tol, &corners, &diag);
+    var b = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &corners, &diag);
     defer b.deinit();
     try expectAllSound(&a, &b);
 }
@@ -3366,11 +3369,11 @@ test "degeneracy: a box over the notch of an L-shaped top, its bottom the inters
     // it. Vertex–face, edge–face's paves and the feature-size rule asked the plane first
     // and refused a vertex at its reach of it to rounding, though the vertex lay over the
     // notch, outside the face, where its height decides nothing (`pave.placeOnFace`)
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var outline = try primitives.polygon(testing.allocator, tol, &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 0.5 }, .{ 0.5, 0.5 }, .{ 0.5, 1 }, .{ 0, 1 } }, &diag);
+    var outline = try primitives.polygon(talloc.allocator(), tol, &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 0.5 }, .{ 0.5, 0.5 }, .{ 0.5, 1 }, .{ 0, 1 } }, &diag);
     defer outline.deinit();
-    var raised = try @import("../construct/sweep.zig").extrude(testing.allocator, &outline, .{ 0, 0, 1 }, .{}, &diag);
+    var raised = try @import("../construct/sweep.zig").extrude(talloc.allocator(), &outline, .{ 0, 0, 1 }, .{}, &diag);
     defer raised.deinit();
     var l = try helpers.moved(&raised, .{ 0, 0, -1 });
     defer l.deinit();
@@ -3390,11 +3393,11 @@ test "degeneracy: a plate's edge within reach of a slab's corner in their shared
     // not transitive across the dropped height: refused (`below_feature_size`), as placed
     // and turned
     const zone_4 = Tolerance.fromZone(1e-4);
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var outline = try primitives.polygon(testing.allocator, zone_4, &.{ .{ 0, 0 }, .{ 6, 0 }, .{ 6, 2 }, .{ 3, 2 }, .{ 3, 4 }, .{ 0, 4 } }, &diag);
+    var outline = try primitives.polygon(talloc.allocator(), zone_4, &.{ .{ 0, 0 }, .{ 6, 0 }, .{ 6, 2 }, .{ 3, 2 }, .{ 3, 4 }, .{ 0, 4 } }, &diag);
     defer outline.deinit();
-    var raised = try @import("../construct/sweep.zig").extrude(testing.allocator, &outline, .{ 0, 0, 1 }, .{}, &diag);
+    var raised = try @import("../construct/sweep.zig").extrude(talloc.allocator(), &outline, .{ 0, 0, 1 }, .{}, &diag);
     defer raised.deinit();
     var slab = try helpers.moved(&raised, .{ 0, 0, -1 });
     defer slab.deinit();
@@ -3409,10 +3412,10 @@ test "degeneracy: a plate's edge within reach of a slab's corner in their shared
         var b = try turned(&plate, .{ 1, 2, 3 }, .{ 1, 2, 3 }, angle);
         defer b.deinit();
         for ([_]pipeline.Op{ .@"union", .difference }) |op| for ([_]bool{ false, true }) |swap| {
-            var refusal = Diagnostics.init(testing.allocator);
+            var refusal = Diagnostics.init(talloc.allocator());
             defer refusal.deinit();
             errdefer std.debug.print("turned {d}, {s}, swapped {}\n", .{ angle, @tagName(op), swap });
-            const result = if (swap) pipeline.boolean(testing.allocator, &b, &a, op, .{}, &refusal, null) else pipeline.boolean(testing.allocator, &a, &b, op, .{}, &refusal, null);
+            const result = if (swap) pipeline.boolean(talloc.allocator(), &b, &a, op, .{}, &refusal, null) else pipeline.boolean(talloc.allocator(), &a, &b, op, .{}, &refusal, null);
             if (result) |made| {
                 var body = made;
                 body.deinit();
@@ -3432,13 +3435,13 @@ test "degeneracy: a face through the line two solids of the other operand touch 
     // over the line (the warning `touching_along_line`), and the seams read the first:
     // one piece left that box's wedge, outside, while its sections had it inside the
     // other box (`unclassified`). The operand's material about the line is both boxes'
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var left = try box(.{ 0, 0, 0 }, .{ 1, 1, 2 });
     defer left.deinit();
     var right = try box(.{ 1, 1, 0 }, .{ 2, 2, 2 });
     defer right.deinit();
-    var pair = try pipeline.boolean(testing.allocator, &left, &right, .@"union", .{}, &diag, null);
+    var pair = try pipeline.boolean(talloc.allocator(), &left, &right, .@"union", .{}, &diag, null);
     defer pair.deinit();
     try testing.expectEqual(@as(usize, 2), pair.counts().shells);
     var flat_cutter = try box(.{ 0, -1.5, 0.5 }, .{ 3, 0, 1.5 });
@@ -3454,9 +3457,9 @@ test "degeneracy: a face through the line two solids of the other operand touch 
     // United, the cutter joins the boxes into one solid that still touches itself along
     // the line above and below it: refused by design (`pinched`), not unclassified
     for ([2]bool{ false, true }) |swap| {
-        var refusal = Diagnostics.init(testing.allocator);
+        var refusal = Diagnostics.init(talloc.allocator());
         defer refusal.deinit();
-        const result = if (swap) pipeline.boolean(testing.allocator, &cutter, &pair, .@"union", .{}, &refusal, null) else pipeline.boolean(testing.allocator, &pair, &cutter, .@"union", .{}, &refusal, null);
+        const result = if (swap) pipeline.boolean(talloc.allocator(), &cutter, &pair, .@"union", .{}, &refusal, null) else pipeline.boolean(talloc.allocator(), &pair, &cutter, .@"union", .{}, &refusal, null);
         if (result) |made| {
             var body = made;
             body.deinit();
@@ -3489,9 +3492,9 @@ test "degeneracy: a difference keeping a spike thinner than the tolerance at its
     defer joined.deinit();
     var cutter = try fuzzHull(&.{ .{ 2, 4, 2 }, .{ 3, 4, 3 }, .{ 1, 1, 3 }, .{ 4, 0, 1 }, .{ 3, 3, 1 }, .{ 3, 3, 1 }, .{ 2, 2, 4 }, .{ 3, 3, 4 } }, .{ 0, 0, 1 }, .{ 0, 5e-5, 0 });
     defer cutter.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    if (pipeline.boolean(testing.allocator, &joined, &cutter, .difference, .{}, &diag, null)) |made| {
+    if (pipeline.boolean(talloc.allocator(), &joined, &cutter, .difference, .{}, &diag, null)) |made| {
         var body = made;
         body.deinit();
         return error.TestUnexpectedResult;
@@ -3518,9 +3521,9 @@ test "degeneracy: a hull's tip a plate cuts off, a tetrahedron as high as the to
     defer hull.deinit();
     var plate = try helpers.fuzzPlaced(Tolerance.fromZone(1e-4), .{ 100, 150, 1 }, .{ 2, -48, 0 }, vec.Z3, 0, .{ 0, 0, 0 }, .{ -2.000000014495072e-4, -2.000000014495072e-4, 2e-2 });
     defer plate.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    if (pipeline.boolean(testing.allocator, &hull, &plate, .intersection, .{}, &diag, null)) |made| {
+    if (pipeline.boolean(talloc.allocator(), &hull, &plate, .intersection, .{}, &diag, null)) |made| {
         var body = made;
         body.deinit();
         return error.TestUnexpectedResult;
@@ -3570,16 +3573,16 @@ fn fuzzHull(points: []const Vec3, move: Vec3, nudge: Vec3) !Body {
 /// solids fuzzer's grid middle, scaled by `scale`, then moved by `move` and by `nudge`, as
 /// the fuzzer composes a placement (one rounding of each, in its order).
 pub fn fuzzHullPlaced(points: []const Vec3, axis: Vec3, turn: f64, scale: ?Vec3, move: Vec3, nudge: Vec3) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var shape = try @import("../construct/hull.zig").hull(testing.allocator, tol, points, &diag);
+    var shape = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, points, &diag);
     defer shape.deinit();
     var place = mat.Affine.translate(.{ 0, 0, 0 });
     if (turn != 0) place = mat.Affine.rotateAbout(FUZZ_GRID_MIDDLE, vec.normalized(axis).?, turn).compose(&place);
     if (scale) |by| place = mat.Affine.scaleBy(by).compose(&place);
     place = mat.Affine.translate(move).compose(&place);
     place = mat.Affine.translate(nudge).compose(&place);
-    return @import("../construct/transform.zig").transform(testing.allocator, &shape, &place, .{}, &diag);
+    return @import("../construct/transform.zig").transform(talloc.allocator(), &shape, &place, .{}, &diag);
 }
 
 test "degeneracy: a hull's side piece with one corner the tolerance over its bottom and another well clear of it intersects a plate the same either way round" {
@@ -3592,7 +3595,7 @@ test "degeneracy: a hull's side piece with one corner the tolerance over its bot
     // second corner (`at_tolerance`) when its loop began there, the hull first, and made
     // it the plate first, where the bottom's piece kept is the plate's
     const Affine = mat.Affine;
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var p0 = try helpers.boxAt(Tolerance.fromZone(1e-4), .{ -48, 2, 1 }, .{ 102, 52, 4 });
     defer p0.deinit();
@@ -3601,7 +3604,7 @@ test "degeneracy: a hull's side piece with one corner the tolerance over its bot
     place = Affine.scaleBy(.{ 0.5, 2, 1 }).compose(&place);
     place = Affine.translate(.{ -1, 0, -1 }).compose(&place);
     place = Affine.translate(.{ 0, -2.000000014779289e-4, 0 }).compose(&place);
-    var plate = try @import("../construct/transform.zig").transform(testing.allocator, &p0, &place, .{}, &diag);
+    var plate = try @import("../construct/transform.zig").transform(talloc.allocator(), &p0, &place, .{}, &diag);
     defer plate.deinit();
     var hull = try fuzzHull(&.{ .{ 3, 4, 0 }, .{ 4, 0, 2 }, .{ 1, 3, 0 }, .{ 1, 1, 0 }, .{ 2, 3, 4 }, .{ 4, 4, 0 }, .{ 1, 1, 3 } }, .{ 0, 0, 0 }, .{ 1e-4, 1.999999999431566e-4, 1e-4 });
     defer hull.deinit();
@@ -3632,9 +3635,9 @@ test "degeneracy: a hull's edge laid in a box's bottom along its edge, one end o
     defer hull.deinit();
     for ([_]pipeline.Op{ .@"union", .intersection, .difference }) |op| {
         for ([_][2]*const Body{ .{ &whole, &hull }, .{ &hull, &whole } }) |pair| {
-            var diag = Diagnostics.init(testing.allocator);
+            var diag = Diagnostics.init(talloc.allocator());
             defer diag.deinit();
-            if (pipeline.boolean(testing.allocator, pair[0], pair[1], op, .{}, &diag, null)) |made| {
+            if (pipeline.boolean(talloc.allocator(), pair[0], pair[1], op, .{}, &diag, null)) |made| {
                 var body = made;
                 body.deinit();
                 return error.TestUnexpectedResult;
@@ -3742,33 +3745,33 @@ test "degeneracy: a plate's top 0.8° off a box's top, its edge the tolerance un
     defer cutter.deinit();
     var pocketed = try sound(&plate, &cutter, .difference);
     defer pocketed.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var index = try FaceIndex.build(testing.allocator, &pocketed, &diag);
-    defer index.deinit(testing.allocator);
+    var index = try FaceIndex.build(talloc.allocator(), &pocketed, &diag);
+    defer index.deinit(talloc.allocator());
     // Under the band, in the pocket (the first the fuzzer's point) and before the plate, and over it
     for ([_]Vec3{ .{ 2.334200000000986, 1.9746873372535072, 3.8747999999999427 }, .{ 2.9, 1.98, 2.5 }, .{ 2.1, 1.975, 3.99 }, .{ 2.5, 1.978, 4.1 } }) |p| {
         errdefer std.debug.print("at ({d}, {d}, {d})\n", .{ p[0], p[1], p[2] });
-        try testing.expectEqual(point_in_body.Place.outside, try point_in_body.classify(testing.allocator, &pocketed, &index, p, .{}, &diag));
+        try testing.expectEqual(point_in_body.Place.outside, try point_in_body.classify(talloc.allocator(), &pocketed, &index, p, .{}, &diag));
     }
     // In the plate beside the pocket, and in the roof where it has grown past the tolerance
     for ([_]Vec3{ .{ 3.5, 2.2, 3 }, .{ 2.5, 2.4, 4.0035 } }) |p| {
         errdefer std.debug.print("at ({d}, {d}, {d})\n", .{ p[0], p[1], p[2] });
-        try testing.expectEqual(point_in_body.Place.inside, try point_in_body.classify(testing.allocator, &pocketed, &index, p, .{}, &diag));
+        try testing.expectEqual(point_in_body.Place.inside, try point_in_body.classify(talloc.allocator(), &pocketed, &index, p, .{}, &diag));
     }
 }
 
 /// The plate of the tests of a hull's top shallow to it, as the solids fuzzer placed it:
 /// x from 2, its top at z = 4, at a zone of 1e-4.
 pub fn shallowPlate() !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var drawn = try helpers.boxAt(Tolerance.fromZone(1e-4), .{ 2, -48, 1 }, .{ 52, 52, 3 });
     defer drawn.deinit();
     var place = mat.Affine.translate(vec.ZERO3);
     place = mat.Affine.translate(.{ 0, 0, 1 }).compose(&place);
     place = mat.Affine.translate(.{ 0, 5e-5, 0 }).compose(&place);
-    return @import("../construct/transform.zig").transform(testing.allocator, &drawn, &place, .{}, &diag);
+    return @import("../construct/transform.zig").transform(talloc.allocator(), &drawn, &place, .{}, &diag);
 }
 
 test "degeneracy: a hull's top at the angular tolerance to a plate's, two corners within the tolerance under it, takes the plate's strip beside them as under it" {
@@ -3798,6 +3801,8 @@ test "degeneracy: a hull's top at the angular tolerance to a plate's, two corner
 }
 
 test "degeneracy: a hull's top at the angular tolerance to a plate's or past it, its corners from the tolerance under the plate's top to over it, mirrored or not, is joined and cut either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The cases about the find above: the hull lifted so that its top's corners are 1.8e-4,
     // 1.4e-4, 1e-4 and 5e-5 under the plate's top and 5e-5 over it, turned at the angular
     // tolerance (the tops meeting along the corners' line) and past it (along their
@@ -3820,16 +3825,16 @@ test "degeneracy: a hull's top at the angular tolerance to a plate's or past it,
 /// `turn` about its ridge (the z axis: positive lifts the face along +x off y = 0, negative
 /// dips it under), mirrored in x or not, then lifted by `lift` in y.
 pub fn ridgePrism(profile: []const vec.Vec2, turn: f64, mirrored: bool, lift: f64) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var sheet = try primitives.polygon(testing.allocator, tol, profile, &diag);
+    var sheet = try primitives.polygon(talloc.allocator(), tol, profile, &diag);
     defer sheet.deinit();
-    var drawn = try @import("../construct/sweep.zig").extrude(testing.allocator, &sheet, .{ 0, 0, 2 }, .{}, &diag);
+    var drawn = try @import("../construct/sweep.zig").extrude(talloc.allocator(), &sheet, .{ 0, 0, 2 }, .{}, &diag);
     defer drawn.deinit();
     var place = mat.Affine.rotateAbout(vec.ZERO3, vec.Z3, turn);
     if (mirrored) place = mat.Affine.mirror(vec.X3).compose(&place);
     place = mat.Affine.translate(.{ 0, lift, 0 }).compose(&place);
-    return @import("../construct/transform.zig").transform(testing.allocator, &drawn, &place, .{}, &diag);
+    return @import("../construct/transform.zig").transform(talloc.allocator(), &drawn, &place, .{}, &diag);
 }
 
 /// Each operation of `a` and `b`, either way round, made and sound, the identities to the
@@ -3842,7 +3847,7 @@ fn expectSolidCounts(a: *const Body, b: *const Body, solids: usize, common: usiz
     var joined = try sound(a, b, .@"union");
     defer joined.deinit();
     try testing.expectEqual([2]usize{ solids, 0 }, shellKinds(&joined));
-    var report = pipeline.Report.init(testing.allocator);
+    var report = pipeline.Report.init(talloc.allocator());
     defer report.deinit();
     var by_rays = try helpers.reported(a, b, .@"union", .{ .contagion = false }, &report);
     defer by_rays.deinit();
@@ -4022,7 +4027,7 @@ test "degeneracy: a keel in a plate's face, both faces of it shallow to the plat
 /// solids fuzzer's grid middle, scaled by `scale`, then moved by `nudge`, as the fuzzer
 /// composes a placement (one rounding of each, in its order).
 fn fuzzBoxPlaced(t: Tolerance, lo: Vec3, hi: Vec3, axis: Vec3, turn: f64, scale: ?Vec3, nudge: Vec3) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var drawn = try helpers.boxAt(t, lo, hi);
     defer drawn.deinit();
@@ -4030,7 +4035,7 @@ fn fuzzBoxPlaced(t: Tolerance, lo: Vec3, hi: Vec3, axis: Vec3, turn: f64, scale:
     if (turn != 0) place = mat.Affine.rotateAbout(FUZZ_GRID_MIDDLE, vec.normalized(axis).?, turn).compose(&place);
     if (scale) |by| place = mat.Affine.scaleBy(by).compose(&place);
     place = mat.Affine.translate(nudge).compose(&place);
-    return @import("../construct/transform.zig").transform(testing.allocator, &drawn, &place, .{}, &diag);
+    return @import("../construct/transform.zig").transform(talloc.allocator(), &drawn, &place, .{}, &diag);
 }
 
 /// The slab of the tests of a top with an edge over its plane, as the solids fuzzer made
@@ -4077,6 +4082,8 @@ test "degeneracy: a plate's bottom within the tolerance of an edge of a slab's t
 }
 
 test "degeneracy: a plate over a slab's top with an edge over its plane, the top a hair off level either way or level, mirrored or not: in the top's plane joined, past it and on the edge refused, clear of the edge two solids" {
+    talloc.begin();
+    defer talloc.end();
     // The cases about the find above: the plate's bottom within the tolerance of the top's
     // plane (one plane with it: joined), past it of the plane and within it of the edge
     // (refused, whichever way the turn's noise falls: the unmirrored slab under a top
@@ -4172,7 +4179,7 @@ fn lipFrame(mirrored: bool, at_end: bool) struct { origin: Vec3, along: Vec3, in
 /// The other operand `shape` of a test against the slab whose edge lies `lip` over its
 /// top's plane (zone 1e-4), mirrored in y as the slab is.
 pub fn lipOperand(shape: LipShape, lip: f64, mirrored: bool) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const world: ?[2]Vec3 = switch (shape) {
         .on_top => |s| .{ .{ s.foot[0][0], s.foot[0][1], LIP_Z - lip + s.lift }, .{ s.foot[1][0], s.foot[1][1], 3 } },
@@ -4192,13 +4199,13 @@ pub fn lipOperand(shape: LipShape, lip: f64, mirrored: bool) !Body {
             var drawn = try helpers.boxAt(LIP_TOLERANCE, if (mirrored) .{ b[0][0], -b[1][1], b[0][2] } else b[0], if (mirrored) .{ b[1][0], -b[0][1], b[1][2] } else b[1]);
             defer drawn.deinit();
             const place = mat.Affine.translate(frame.origin).compose(&mat.Affine.rotate(vec.Z3, std.math.atan2(frame.along[1], frame.along[0])));
-            return @import("../construct/transform.zig").transform(testing.allocator, &drawn, &place, .{}, &diag);
+            return @import("../construct/transform.zig").transform(talloc.allocator(), &drawn, &place, .{}, &diag);
         },
         .wedge => |points| {
             const frame = lipFrame(mirrored, false);
             var placed: [6]Vec3 = undefined;
             for (points, &placed) |q, *p| p.* = vec.add(vec.addScaled(vec.addScaled(frame.origin, frame.along, q[0]), frame.inward, q[1]), .{ 0, 0, q[2] });
-            return @import("../construct/hull.zig").hull(testing.allocator, LIP_TOLERANCE, &placed, &diag);
+            return @import("../construct/hull.zig").hull(talloc.allocator(), LIP_TOLERANCE, &placed, &diag);
         },
         else => unreachable,
     }
@@ -4214,7 +4221,7 @@ fn expectMeeting(a: *const Body, b: *const Body, want: Meeting) !void {
         try expectRefused(a, b, .below_feature_size);
         return expectRefused(b, a, .below_feature_size);
     }
-    var reports: [3]pipeline.Report = .{ .init(testing.allocator), .init(testing.allocator), .init(testing.allocator) };
+    var reports: [3]pipeline.Report = .{ .init(talloc.allocator()), .init(talloc.allocator()), .init(talloc.allocator()) };
     defer for (&reports) |*r| r.deinit();
     var u = try helpers.soundReported(a, b, .@"union", &reports[0]);
     defer u.deinit();
@@ -4224,7 +4231,7 @@ fn expectMeeting(a: *const Body, b: *const Body, want: Meeting) !void {
     defer d.deinit();
     try testing.expectEqual([2]usize{ if (want == .two_solids) 2 else 1, 0 }, shellKinds(&u));
     try testing.expectEqual([2]usize{ if (want == .overlap) 1 else 0, 0 }, shellKinds(&i));
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const ma = try mass.mass(a, .{}, &diag);
     const mb = try mass.mass(b, .{}, &diag);
@@ -4308,16 +4315,16 @@ test "degeneracy: a slab whose edge lies off its top's plane is cut by planes at
         errdefer std.debug.print("the edge {e} over the top's plane\n", .{lip});
         var slab = try lippedSlabAt(lip, false);
         defer slab.deinit();
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
         const whole = try mass.mass(&slab, .{}, &diag);
         const close = CLOSE * @max(whole.volume, 1) + slab.tol.xsect * whole.area;
         const frame = lipFrame(false, false);
         const middle: Vec3 = .{ frame.origin[0], frame.origin[1], LIP_Z };
-        var front = try trim.trimByPlane(testing.allocator, &slab, vec.Z3, LIP_Z - lip, .{}, &diag, null);
+        var front = try trim.trimByPlane(talloc.allocator(), &slab, vec.Z3, LIP_Z - lip, .{}, &diag, null);
         defer front.deinit();
         try testing.expect(front.isEmpty());
-        var back = try trim.trimByPlane(testing.allocator, &slab, vec.neg(vec.Z3), -(LIP_Z - lip), .{}, &diag, null);
+        var back = try trim.trimByPlane(talloc.allocator(), &slab, vec.neg(vec.Z3), -(LIP_Z - lip), .{}, &diag, null);
         defer back.deinit();
         try oracle.expectSolid(&back, &diag);
         try testing.expectEqual(slab.counts(), back.counts());
@@ -4327,7 +4334,7 @@ test "degeneracy: a slab whose edge lies off its top's plane is cut by planes at
             .{ .n = frame.inward, .at = vec.dot(frame.inward, middle) + 0.5 },
             .{ .n = frame.along, .at = vec.dot(frame.along, middle) },
         }) |plane| {
-            var parts = try trim.splitByPlane(testing.allocator, &slab, plane.n, plane.at, .{}, &diag);
+            var parts = try trim.splitByPlane(talloc.allocator(), &slab, plane.n, plane.at, .{}, &diag);
             defer for (&parts) |*part| part.deinit();
             for (&parts) |*part| {
                 try oracle.expectSolid(part, &diag);
@@ -4383,26 +4390,26 @@ test "degeneracy: a slab whose edge lies off its top's plane measures, meshes an
         errdefer std.debug.print("the edge {e} over the top's plane, mirrored {}\n", .{ lip, mirrored });
         var slab = try lippedSlabAt(lip, mirrored);
         defer slab.deinit();
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
         const measured = try mass.mass(&slab, .{}, &diag);
-        var mesh = try tessellate.tessellate(testing.allocator, &slab, .{}, .{}, &diag);
-        defer mesh.deinit(testing.allocator);
-        try testing.expect((try validate.grade(testing.allocator, mesh.triangles, mesh.positions.len)).isManifoldClosed());
+        var mesh = try tessellate.tessellate(talloc.allocator(), &slab, .{}, .{}, &diag);
+        defer mesh.deinit(talloc.allocator());
+        try testing.expect((try validate.grade(talloc.allocator(), mesh.triangles, mesh.positions.len)).isManifoldClosed());
         var six: f64 = 0;
         for (mesh.triangles) |t| six += vec.dot(mesh.positions[t[0]], vec.cross(mesh.positions[t[1]], mesh.positions[t[2]]));
         try testing.expectApproxEqAbs(measured.volume, six / 6, slab.tol.xsect * measured.area);
-        var index = try FaceIndex.build(testing.allocator, &slab, &diag);
-        defer index.deinit(testing.allocator);
+        var index = try FaceIndex.build(talloc.allocator(), &slab, &diag);
+        defer index.deinit(talloc.allocator());
         const frame = lipFrame(mirrored, false);
         const top = LIP_Z - lip;
         // 0.01 inside the edge the slab is 0.009 thick under its top
         const inside = vec.add(vec.addScaled(frame.origin, frame.inward, 0.01), .{ 0, 0, top - 3e-3 });
         const over = vec.add(vec.addScaled(frame.origin, frame.inward, 0.01), .{ 0, 0, top + 1e-3 });
         const beside = vec.add(vec.addScaled(frame.origin, frame.inward, -1e-3), .{ 0, 0, LIP_Z });
-        try testing.expectEqual(.inside, try point_in_body.classify(testing.allocator, &slab, &index, inside, .{}, &diag));
-        try testing.expectEqual(.outside, try point_in_body.classify(testing.allocator, &slab, &index, over, .{}, &diag));
-        try testing.expectEqual(.outside, try point_in_body.classify(testing.allocator, &slab, &index, beside, .{}, &diag));
+        try testing.expectEqual(.inside, try point_in_body.classify(talloc.allocator(), &slab, &index, inside, .{}, &diag));
+        try testing.expectEqual(.outside, try point_in_body.classify(talloc.allocator(), &slab, &index, over, .{}, &diag));
+        try testing.expectEqual(.outside, try point_in_body.classify(talloc.allocator(), &slab, &index, beside, .{}, &diag));
     };
 }
 
@@ -4429,9 +4436,9 @@ test "degeneracy: a box across a slab's lifted edge, its bottom within the toler
 
 /// `body` turned and shifted as `turn` has it (`SLIVER_TURNS`).
 fn sliverMoved(body: *const Body, turn: @TypeOf(SLIVER_TURNS[0])) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    return @import("../construct/transform.zig").transform(testing.allocator, body, &sliverMove(turn), .{}, &diag);
+    return @import("../construct/transform.zig").transform(talloc.allocator(), body, &sliverMove(turn), .{}, &diag);
 }
 
 fn sliverMove(turn: @TypeOf(SLIVER_TURNS[0])) mat.Affine {
@@ -4439,6 +4446,8 @@ fn sliverMove(turn: @TypeOf(SLIVER_TURNS[0])) mat.Affine {
 }
 
 test "degeneracy: a box over a slab's top by its lifted edge, clear of the slab, is apart from it however the two are turned" {
+    talloc.begin();
+    defer talloc.end();
     // The edge matrix's find (2026-11-20, bq), as it drew it: the slab's edge 1.8e-4 over
     // its top's plane (a tolerance of 2e-4), the slab's side face through the edge at 42°
     // to the top, so the side runs on past the top's plane for 2.7e-4 from the edge (in
@@ -4481,7 +4490,7 @@ test "degeneracy: points clear of a slab by its lifted edge are inside or outsid
     for ([_]f64{ LIP_OVER, LIP_UNDER }) |lip| for ([_]bool{ false, true }) |mirrored| {
         var slab = try lippedSlabAt(lip, mirrored);
         defer slab.deinit();
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
         const frame = lipFrame(mirrored, false);
         const mid = vec.add(frame.origin, .{ 0, 0, LIP_Z });
@@ -4502,8 +4511,8 @@ test "degeneracy: points clear of a slab by its lifted edge are inside or outsid
             const move = sliverMove(turn);
             var moved = try sliverMoved(&slab, turn);
             defer moved.deinit();
-            var index = try FaceIndex.build(testing.allocator, &moved, &diag);
-            defer index.deinit(testing.allocator);
+            var index = try FaceIndex.build(talloc.allocator(), &moved, &diag);
+            defer index.deinit(talloc.allocator());
             var iy: i32 = -SLIVER_HALVES;
             while (iy <= SLIVER_HALVES) : (iy += 1) {
                 var iz: i32 = -SLIVER_HALVES;
@@ -4516,10 +4525,10 @@ test "degeneracy: points clear of a slab by its lifted edge are inside or outsid
                     if (@abs(over) <= x) continue;
                     errdefer std.debug.print("the edge {e} over the top's plane, mirrored {}, turn {d}: {d} tolerances in from the edge and {d} over it\n", .{ lip, mirrored, k, y / x, z / x });
                     const want: point_in_body.Place = if (over > 0) .outside else .inside;
-                    try testing.expectEqual(want, try point_in_body.classify(testing.allocator, &moved, &index, move.point(p), .{}, &diag));
+                    try testing.expectEqual(want, try point_in_body.classify(talloc.allocator(), &moved, &index, move.point(p), .{}, &diag));
                     if (want == .inside) continue;
-                    const hits = try raycast.cast(testing.allocator, &moved, &index, move.point(p), move.point(within), .{}, &diag);
-                    defer testing.allocator.free(hits);
+                    const hits = try raycast.cast(talloc.allocator(), &moved, &index, move.point(p), move.point(within), .{}, &diag);
+                    defer talloc.allocator().free(hits);
                     var depth: i32 = 0;
                     for (hits) |hit| depth += hit.crossing;
                     try testing.expectEqual(@as(i32, 1), depth);
@@ -4577,9 +4586,9 @@ fn expectThroughSide(joined: *const Body, hull: *const Body, voids: usize) !void
         defer common.deinit();
         try testing.expectEqual([2]usize{ 1, 0 }, shellKinds(&common));
     }
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    try testing.expectError(error.Degenerate, pipeline.boolean(testing.allocator, joined, hull, .difference, .{}, &diag, null));
+    try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), joined, hull, .difference, .{}, &diag, null));
     try testing.expectEqual(diagnostics.Code.pinched, diag.first().?.code);
 }
 
@@ -4603,6 +4612,8 @@ test "degeneracy: a hull's corner within the tolerance of a side's plane and off
 }
 
 test "degeneracy: a hull's corner on a box's edge, within the tolerance of the plane of the side beside it or clear of it, its foot on the side's edge, outside it or inside it, mirrored or not: cut by the side where the corner is off it, refused where its foot is inside" {
+    talloc.begin();
+    defer talloc.end();
     // The cases about the find above, the box solid: the corner 1.6e-4 to 1.9e-4 from the
     // side's plane and its foot on the footprint of the side's edge or up to 6e-5 outside
     // it (off the side: the edge from it crosses the side farther on, a vertex of its own,
@@ -4637,7 +4648,7 @@ fn expectSoundFaceByFace(a: *const Body, b: *const Body) !void {
     for ([2][2]*const Body{ .{ a, b }, .{ b, a } }) |operands| {
         for ([_]pipeline.Op{ .@"union", .intersection, .difference }) |op| {
             errdefer std.debug.print("{s}\n", .{@tagName(op)});
-            var r = pipeline.Report.init(testing.allocator);
+            var r = pipeline.Report.init(talloc.allocator());
             defer r.deinit();
             var made = try helpers.soundReported(operands[0], operands[1], op, &r);
             defer made.deinit();
@@ -4670,6 +4681,8 @@ test "degeneracy: a flat tetrahedron cut by a hull to a strip along its upper ed
 }
 
 test "degeneracy: a flat tetrahedron cut by a hull to a strip along its upper edge, its edges a few tolerances apart, its corner sharp or blunt, the strip narrow or wider, mirrored or not, keeps its faces apart" {
+    talloc.begin();
+    defer talloc.end();
     // The cases about the find above. The face simplify made of the two upper faces met
     // the lower face along two edges from the tetrahedron's corner; the overlap rules saw
     // it where the corner is sharp or a right angle from above (the edges' marks along the
@@ -4715,9 +4728,9 @@ fn alongHulls(nudge: Vec3, mirrored: bool) ![2]Body {
 
 /// `op` of `a` and `b` refused with `code`.
 fn expectRefusedOf(a: *const Body, b: *const Body, op: pipeline.Op, code: diagnostics.Code) !void {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    if (pipeline.boolean(testing.allocator, a, b, op, .{}, &diag, null)) |result| {
+    if (pipeline.boolean(talloc.allocator(), a, b, op, .{}, &diag, null)) |result| {
         var made = result;
         made.deinit();
         std.debug.print("{s} was not refused\n", .{@tagName(op)});
@@ -4777,6 +4790,8 @@ test "degeneracy: a hull's edge along another's within the tolerance, their corn
 }
 
 test "degeneracy: a hull's edge along another's within the tolerance, inside its face or outside it, level with it or to one side, the corners near or nearer, mirrored or not, meets it the same either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The cases about the find above: where the block's two lines differ, the result's
     // faces along it decide whose it keeps, and what follows from the line (a corner of a
     // face a sliver or not) is the same whichever hull comes first. By the first operand's
@@ -4811,6 +4826,8 @@ test "degeneracy: a common block between two regions of both operands takes the 
 }
 
 test "degeneracy: a common block between two regions of both operands, the hull's top under the box's by less than the zone or more, at either zone, turned and mirrored, meets alike either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The cases about the find above: whatever the line makes of the corner, a sliver or
     // not, the union and the intersection are made alike or refused alike whichever
     // solid comes first. By the first operand's line 24 of the 64 intersections were made
@@ -4842,6 +4859,8 @@ test "degeneracy: an edge lying in a face from its boundary to an apex inside it
 }
 
 test "degeneracy: an edge lying in a face from its boundary to an apex inside it, the apex near the boundary or farther, turned and mirrored, is decided alike either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The cases about the find above: the apex on the face's edge within the tolerance,
     // and inside the face from the tolerance and D27's band out to 2.5 tolerances. Each
     // union, intersection and difference is decided, never left unclassified by the
@@ -4855,9 +4874,9 @@ test "degeneracy: an edge lying in a face from its boundary to an apex inside it
         for ([_]pipeline.Op{ .@"union", .intersection, .difference }) |op| {
             errdefer std.debug.print("{s}\n", .{@tagName(op)});
             for ([2][2]*const Body{ .{ &solids[0], &solids[1] }, .{ &solids[1], &solids[0] } }) |operands| {
-                var diag = Diagnostics.init(testing.allocator);
+                var diag = Diagnostics.init(talloc.allocator());
                 defer diag.deinit();
-                var result = pipeline.boolean(testing.allocator, operands[0], operands[1], op, .{}, &diag, null) catch |err| {
+                var result = pipeline.boolean(talloc.allocator(), operands[0], operands[1], op, .{}, &diag, null) catch |err| {
                     if (err == error.OutOfMemory) return err;
                     try testing.expect(diag.first().?.code != .unclassified);
                     continue;
@@ -4872,16 +4891,16 @@ test "degeneracy: an edge lying in a face from its boundary to an apex inside it
 /// The tetrahedron and the hull of those tests, the hull's edge moved back by `inset`,
 /// both turned `quarter` quarter turns about z and mirrored as `tieMove` does.
 fn spurSolids(inset: f64, quarter: usize, mirrored: bool) ![2]Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const hull = @import("../construct/hull.zig").hull;
     var apex: [SPUR_APEX.len]Vec3 = undefined;
     for (SPUR_APEX, &apex) |p, *q| q.* = tieMove(p, quarter, mirrored);
-    var a = try hull(testing.allocator, tol, &apex, &diag);
+    var a = try hull(talloc.allocator(), tol, &apex, &diag);
     errdefer a.deinit();
     var points: [SPUR_HULL.len]Vec3 = undefined;
     for (SPUR_HULL, &points) |p, *q| q.* = tieMove(.{ p[0] - inset + SPUR_HULL_NUDGE[0], p[1] + SPUR_HULL_NUDGE[1], p[2] - inset + SPUR_HULL_NUDGE[2] }, quarter, mirrored);
-    const b = try hull(testing.allocator, tol, &points, &diag);
+    const b = try hull(talloc.allocator(), tol, &points, &diag);
     return .{ a, b };
 }
 
@@ -4889,7 +4908,7 @@ fn spurSolids(inset: f64, quarter: usize, mirrored: bool) ![2]Body {
 /// turned `quarter` quarter turns about z through the origin and then mirrored in x = 0
 /// when `mirrored` (exact: coordinates swapped and negated).
 pub fn tieSolids(zones: [2]f64, drop: f64, quarter: usize, mirrored: bool) ![2]Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const corners = [2]Vec3{ tieMove(TIE_BOX[0], quarter, mirrored), tieMove(TIE_BOX[1], quarter, mirrored) };
     var lo: Vec3 = undefined;
@@ -4902,7 +4921,7 @@ pub fn tieSolids(zones: [2]f64, drop: f64, quarter: usize, mirrored: bool) ![2]B
     errdefer a.deinit();
     var points: [TIE_HULL.len]Vec3 = undefined;
     for (TIE_HULL, &points) |p, *q| q.* = tieMove(.{ p[0], p[1], p[2] - drop }, quarter, mirrored);
-    const b = try @import("../construct/hull.zig").hull(testing.allocator, Tolerance.fromZone(zones[1]), &points, &diag);
+    const b = try @import("../construct/hull.zig").hull(talloc.allocator(), Tolerance.fromZone(zones[1]), &points, &diag);
     return .{ a, b };
 }
 
@@ -4924,9 +4943,9 @@ fn expectAlikeEitherWay(a: *const Body, b: *const Body, op: pipeline.Op) !void {
     var made: [2]?Body = .{ null, null };
     defer for (&made) |*m| if (m.*) |*body| body.deinit();
     for ([2][2]*const Body{ .{ a, b }, .{ b, a } }, 0..) |operands, k| {
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
-        if (pipeline.boolean(testing.allocator, operands[0], operands[1], op, .{}, &diag, null)) |result| {
+        if (pipeline.boolean(talloc.allocator(), operands[0], operands[1], op, .{}, &diag, null)) |result| {
             made[k] = result;
         } else |err| {
             if (err == error.OutOfMemory) return err;
@@ -4937,8 +4956,8 @@ fn expectAlikeEitherWay(a: *const Body, b: *const Body, op: pipeline.Op) !void {
     try testing.expectEqual(codes[0], codes[1]);
     if (codes[0] != null) return;
     for (&made) |m| {
-        var report = try check.run(testing.allocator, &m.?, .global);
-        defer report.deinit(testing.allocator);
+        var report = try check.run(talloc.allocator(), &m.?, .global);
+        defer report.deinit(talloc.allocator());
         if (report.first()) |f| {
             std.debug.print("the checker: {f}\n", .{f});
             return error.ResultNotValid;
@@ -4970,7 +4989,7 @@ fn pocketMove(by: Vec3, mirrored: bool) Vec3 {
 
 /// The solid with a pocket open through a cut face (`POCKET_OUTER`), mirrored in y or not.
 fn pocketSolid(mirrored: bool) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var outer = try pocketBox(POCKET_OUTER, mirrored);
     defer outer.deinit();
@@ -4980,7 +4999,7 @@ fn pocketSolid(mirrored: bool) !Body {
     defer drawn.deinit();
     // As the fuzzer composes a placement: one rounding of the move and the nudge together
     const place = mat.Affine.translate(pocketMove(POCKET_NUDGE, mirrored)).compose(&mat.Affine.translate(pocketMove(POCKET_MOVE, mirrored)));
-    var wall = try @import("../construct/transform.zig").transform(testing.allocator, &drawn, &place, .{}, &diag);
+    var wall = try @import("../construct/transform.zig").transform(talloc.allocator(), &drawn, &place, .{}, &diag);
     defer wall.deinit();
     const points = pocketPoints(POCKET_CUTTER.len, POCKET_CUTTER, mirrored);
     var cutter = try fuzzHull(&points, POCKET_CUTTER_MOVE, pocketMove(POCKET_CUTTER_NUDGE, mirrored));
@@ -5014,17 +5033,17 @@ fn expectByPocket(solid: *const Body, hull: *const Body, want: @FieldType(Pocket
                 var joined = try sound(operands[0], operands[1], .@"union");
                 defer joined.deinit();
                 try testing.expectEqual([2]usize{ 1, 0 }, shellKinds(&joined));
-                var diag = Diagnostics.init(testing.allocator);
+                var diag = Diagnostics.init(talloc.allocator());
                 defer diag.deinit();
-                try testing.expectError(error.Degenerate, pipeline.boolean(testing.allocator, operands[0], operands[1], .intersection, .{}, &diag, null));
+                try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), operands[0], operands[1], .intersection, .{}, &diag, null));
                 try testing.expectEqual(diagnostics.Code.sliver_face, diag.first().?.code);
             }
             var cut = try sound(solid, hull, .difference);
             defer cut.deinit();
             try testing.expectEqual([2]usize{ 1, 0 }, shellKinds(&cut));
-            var diag = Diagnostics.init(testing.allocator);
+            var diag = Diagnostics.init(talloc.allocator());
             defer diag.deinit();
-            try testing.expectError(error.Degenerate, pipeline.boolean(testing.allocator, hull, solid, .difference, .{}, &diag, null));
+            try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), hull, solid, .difference, .{}, &diag, null));
             try testing.expectEqual(diagnostics.Code.sliver_face, diag.first().?.code);
         },
     }
@@ -5051,6 +5070,8 @@ test "degeneracy: a hull's face 1.6 tolerances from a corner of a pocket's mouth
 }
 
 test "degeneracy: a hull's face by a corner of a pocket's mouth, from clear of the corner on its far side through it to well past it, mirrored or not, meets the pocket's solid the same either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The cases about the find above (`POCKET_CASES`): the chord between the face's
     // crossings of the mouth's two edges lies within reach of them, over the open mouth,
     // while the corner is 1.5 to 1.8 tolerances behind the face (at 1.5 and at the find's
@@ -5086,6 +5107,8 @@ test "degeneracy: a plate's edge along a hull's sloped face, its height over the
 }
 
 test "degeneracy: a plate's edge along a hull's sloped face, from within the intersection tolerance of its plane to well past it, turned about skew axes, is made within it and refused past it either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The cases about the find above (`SLOPE_LIFTS` × `SLOPE_TURNS`): the edge's height
     // over the face's plane from under the tolerance to 0.62 of the zone past it, the three
     // operands in place and turned. Within the tolerance (`SLOPE_LIFT_WITHIN`) the union is
@@ -5110,9 +5133,9 @@ fn expectSlopeTilted(lift: f64, axis: Vec3, angle: f64) !void {
     var drawn_hull = try fuzzHullPlaced(&SLOPE_HULL, SLOPE_HULL_AXIS, std.math.pi, SLOPE_HULL_SCALE, vec.ZERO3, .{ SLOPE_HULL_NUDGE[0], SLOPE_HULL_NUDGE[1], lift });
     defer drawn_hull.deinit();
     const tilt = mat.Affine.rotateAbout(SLOPE_EDGE_MIDDLE, axis, angle);
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var hull = try @import("../construct/transform.zig").transform(testing.allocator, &drawn_hull, &tilt, .{}, &diag);
+    var hull = try @import("../construct/transform.zig").transform(talloc.allocator(), &drawn_hull, &tilt, .{}, &diag);
     defer hull.deinit();
     var joined = try helpers.sound(&block, &plate, .@"union");
     defer joined.deinit();
@@ -5179,6 +5202,8 @@ test "degeneracy: a hull less a box, cut by a plate whose top crosses the hull's
 }
 
 test "degeneracy: a hull less a box, cut by a plate whose top crosses the hull's face parallel to the box's bottom edge, from 1e-5 under it to 1.5e-4, keeps the same edges moved whole and either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The cases about the find above (`CHAIN_DROPS` × `CHAIN_MOVES` × the plate second or
     // first): two lines parallel within the face at every gap within the intersection
     // tolerance, the two vertices on the box's edge tied for the farthest from the chord.
@@ -5242,6 +5267,8 @@ test "degeneracy: two faces in one plane a hair apart sharing a region take the 
 }
 
 test "degeneracy: two faces in one plane a hair apart sharing a region, the gap and the regions beside it varied, turned and mirrored, are joined and intersected on the same planes either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The cases about the find above: A's plane, a tie and B's, at three gaps within the
     // tolerance; the union keeps the shared region and both regions beside it, the
     // intersection the shared region alone (a tie, its two copies a gap apart). By the
@@ -5295,7 +5322,7 @@ fn facesAt(body: *const Body, n: Vec3, at: f64) usize {
 fn expectSamePlanes(a: *const Body, b: *const Body) !void {
     var planes: [2][]([4]f64) = undefined;
     for ([2]*const Body{ a, b }, &planes) |body, *list| {
-        list.* = try testing.allocator.alloc([4]f64, body.faces.items.len);
+        list.* = try talloc.allocator().alloc([4]f64, body.faces.items.len);
         for (list.*, 0..) |*row, i| {
             const f = types.FaceIndex.of(i);
             const plane = body.geometry.planes.items[body.face(f).surface.index];
@@ -5309,7 +5336,7 @@ fn expectSamePlanes(a: *const Body, b: *const Body) !void {
             }
         }.lessThan);
     }
-    defer for (planes) |list| testing.allocator.free(list);
+    defer for (planes) |list| talloc.allocator().free(list);
     try testing.expectEqualSlices([4]f64, planes[0], planes[1]);
 }
 
@@ -5331,6 +5358,8 @@ test "degeneracy: two solids of an intersection touching along a thin plate's co
 }
 
 test "degeneracy: a thin plate's corner where two solids touch, its edge across a face's plane, is paired however thick, lifted or turned" {
+    talloc.begin();
+    defer talloc.end();
     // Around the find above: the plate 2.1, 2.5 and 3 intersection tolerances thick (the
     // corner's edge 4.2e-5 to 6e-5 long, held by the sloped face's reach, and past it), the
     // second hull's sloped edge crossing it at four heights, the three solids in place
@@ -5370,15 +5399,15 @@ fn cornerSolids(thickness: f64, lift: f64, turn: @TypeOf(SLIVER_TURNS[0])) !stru
 /// then the overlap rules (a result the boolean made that touches itself was refused only
 /// there: find dn, 2026-11-24).
 fn expectHeld(result: *const Body) !void {
-    var report = try check.run(testing.allocator, result, .global);
-    defer report.deinit(testing.allocator);
+    var report = try check.run(talloc.allocator(), result, .global);
+    defer report.deinit(talloc.allocator());
     if (report.first()) |f| {
         std.debug.print("the checker: {f}\n", .{f});
         return error.ResultNotValid;
     }
-    var rules = Diagnostics.init(testing.allocator);
+    var rules = Diagnostics.init(talloc.allocator());
     defer rules.deinit();
-    overlap.check(testing.allocator, result, .{}, &rules) catch |err| {
+    overlap.check(talloc.allocator(), result, .{}, &rules) catch |err| {
         if (rules.first()) |f| std.debug.print("the overlap rules: {f}\n", .{f});
         return err;
     };
@@ -5391,9 +5420,9 @@ fn expectPairedEitherWay(a: *const Body, b: *const Body) !void {
     for ([_]pipeline.Op{ .@"union", .intersection, .difference }) |op| {
         errdefer std.debug.print("{t}\n", .{op});
         for ([2][2]*const Body{ .{ a, b }, .{ b, a } }) |operands| {
-            var diag = Diagnostics.init(testing.allocator);
+            var diag = Diagnostics.init(talloc.allocator());
             defer diag.deinit();
-            var result = pipeline.boolean(testing.allocator, operands[0], operands[1], op, .{}, &diag, null) catch |err| {
+            var result = pipeline.boolean(talloc.allocator(), operands[0], operands[1], op, .{}, &diag, null) catch |err| {
                 if (err == error.NotValid) std.debug.print("{f}\n", .{diag.first().?});
                 if (err == error.NotValid or err == error.OutOfMemory) return err;
                 continue;
@@ -5419,6 +5448,8 @@ test "degeneracy: an edge two faces hold across their planes, a side's two piece
 }
 
 test "degeneracy: an edge two planes hold across, each its two uses, is paired however far the hull drops or the solids turn" {
+    talloc.begin();
+    defer talloc.end();
     // Around the find above: the hull a quarter of the plate's tolerance higher and lower,
     // the solids in place and turned about skew axes (one shifted far out); every
     // operation either way round, its faces never left unpaired, what it makes sound, the
@@ -5464,14 +5495,14 @@ pub fn fuzzWallPlaced(t: Tolerance, at: Vec3, lo: Vec3, hi: Vec3, xsects: f64, m
 /// The solids fuzzer's wall (`GapShape.wall`), unplaced: a box less a cavity, the wall
 /// `xsects` intersection tolerances of `t` thick about the plane x = `at[0]`.
 fn fuzzWall(t: Tolerance, at: Vec3, lo: Vec3, hi: Vec3, xsects: f64) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const half = xsects * t.xsect / 2;
     var outer = try helpers.boxAt(t, .{ at[0] - FUZZ_WALL_DEPTH - FUZZ_WALL_INSET, lo[1], lo[2] }, .{ at[0] + half, hi[1], hi[2] });
     defer outer.deinit();
     var cavity = try helpers.boxAt(t, .{ at[0] - FUZZ_WALL_DEPTH, lo[1] + FUZZ_WALL_INSET, lo[2] + FUZZ_WALL_INSET }, .{ at[0] - half, hi[1] - FUZZ_WALL_INSET, hi[2] - FUZZ_WALL_INSET });
     defer cavity.deinit();
-    return pipeline.boolean(testing.allocator, &outer, &cavity, .difference, .{}, &diag, null);
+    return pipeline.boolean(talloc.allocator(), &outer, &cavity, .difference, .{}, &diag, null);
 }
 
 /// The solids fuzzer's plate with a gap (`GapShape.plate`), unplaced: `xsects`
@@ -5486,14 +5517,14 @@ fn fuzzGapPlate(t: Tolerance, at: Vec3, lo: Vec3, hi: Vec3, xsects: f64) !Body {
 /// through its grid middle, scaled by `scale`, moved by `move`, then nudged by `nudge`
 /// (one rounding of each, in its order).
 fn fuzzPlaced(shape: *const Body, axis: Vec3, turn: f64, scale: ?Vec3, move: Vec3, nudge: Vec3) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var place = mat.Affine.translate(vec.ZERO3);
     if (turn != 0) place = mat.Affine.rotateAbout(FUZZ_GRID_MIDDLE, vec.normalized(axis).?, turn).compose(&place);
     if (scale) |by| place = mat.Affine.scaleBy(by).compose(&place);
     place = mat.Affine.translate(move).compose(&place);
     place = mat.Affine.translate(nudge).compose(&place);
-    return @import("../construct/transform.zig").transform(testing.allocator, shape, &place, .{}, &diag);
+    return @import("../construct/transform.zig").transform(talloc.allocator(), shape, &place, .{}, &diag);
 }
 
 test "degeneracy: a plate's edge along a hull's sloped face tilted under it, its height changing along the edge, is decided alike either way round" {
@@ -5512,6 +5543,8 @@ test "degeneracy: a plate's edge along a hull's sloped face tilted under it, its
 }
 
 test "degeneracy: a hull's top at the angular tolerance to a plate's, an edge of it within the tolerance under the plate's top, takes the plate's strip beside the edge as under it, either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The bl configuration with the seam a piece of the hull's top edge, not a section of
     // the two tops: the hull turned about y, its top's edge at x = 2.028 from the
     // tolerance under the plate's top (zone 1e-4) to over it, its top rising from the edge
@@ -5544,9 +5577,9 @@ fn expectDecidedEitherWay(a: *const Body, b: *const Body) !void {
     for ([_]pipeline.Op{ .@"union", .intersection, .difference }) |op| {
         errdefer std.debug.print("{t}\n", .{op});
         for ([2][2]*const Body{ .{ a, b }, .{ b, a } }) |operands| {
-            var diag = Diagnostics.init(testing.allocator);
+            var diag = Diagnostics.init(talloc.allocator());
             defer diag.deinit();
-            var result = pipeline.boolean(testing.allocator, operands[0], operands[1], op, .{}, &diag, null) catch |err| switch (err) {
+            var result = pipeline.boolean(talloc.allocator(), operands[0], operands[1], op, .{}, &diag, null) catch |err| switch (err) {
                 error.NotValid, error.IntersectionFailed => {
                     std.debug.print("{f}\n", .{diag.first().?});
                     return err;
@@ -5571,7 +5604,7 @@ fn offsetSolids(lift: f64, turn: f64, joined: bool, move: @TypeOf(SLIVER_TURNS[0
         var a_hull = try fuzzHullPlaced(&OFFSET_HULL_A, vec.Z3, 0, OFFSET_HULL_A_SCALE, OFFSET_HULL_A_MOVE, OFFSET_HULL_A_NUDGE);
         defer a_hull.deinit();
         break :blk try helpers.sound(&a_hull, &b_hull, .@"union");
-    } else try b_hull.clone(testing.allocator);
+    } else try b_hull.clone(talloc.allocator());
     defer drawn.deinit();
     var box_drawn = try fuzzBoxPlaced(tol, OFFSET_BOX[0], OFFSET_BOX[1], vec.Z3, 0, null, OFFSET_BOX_NUDGE);
     defer box_drawn.deinit();
@@ -5616,6 +5649,8 @@ test "degeneracy: a face a hair off parallel to a box's side, the tolerance outs
 }
 
 test "degeneracy: a face a hair off parallel to a box's side about the tolerance outside it is decided, however turned or moved" {
+    talloc.begin();
+    defer talloc.end();
     // Around the find above: the face's turn either way and a hundred times larger, its
     // lift the find's, the tolerance and a hair either way of it, the hull alone or joined
     // with the first, the solids in place and turned about skew axes (one shifted far
@@ -5631,6 +5666,8 @@ test "degeneracy: a face a hair off parallel to a box's side about the tolerance
 }
 
 test "degeneracy: a face a hair off parallel to a box's side, within the tolerance of it either way, is decided, however turned or moved" {
+    talloc.begin();
+    defer talloc.end();
     // The audit of the later phases (2026-11-27), audit-8-9 A5 and C2: `cornersSide` counts
     // every corner of the fragment past the paves' rounding, the hinge's merged vertices
     // too, whose heights over the side are noise up to their reach; one on the far side of
@@ -5660,15 +5697,17 @@ test "degeneracy: a hull's fin cut a hair under its tip, its two faces one regio
     defer fin.deinit();
     defer hull.deinit();
     for ([2][2]*const Body{ .{ &fin, &hull }, .{ &hull, &fin } }) |operands| {
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
-        try testing.expectError(error.Degenerate, pipeline.boolean(testing.allocator, operands[0], operands[1], .@"union", .{}, &diag, null));
+        try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), operands[0], operands[1], .@"union", .{}, &diag, null));
         try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
     }
     try expectDecidedEitherWay(&fin, &hull);
 }
 
 test "degeneracy: a hull's fin cut about a hair under its tip is decided, however moved" {
+    talloc.begin();
+    defer talloc.end();
     // Around the find above: the cutting hull a quarter of the tolerance higher and lower
     // and the find's, the solids in place and turned about skew axes (one shifted far
     // out); every operation either way round decided, what it makes sound, the union and
@@ -5683,6 +5722,8 @@ test "degeneracy: a hull's fin cut about a hair under its tip is decided, howeve
 }
 
 test "degeneracy: a solid touching a face along a line through a pocket's mouth, the face's loop bridged to the mouth, is made, sound and meshed either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The locus target's ReleaseSafe find of 2026-11-22 (cp): a hull's edge lay in a
     // plate's side, from beyond its top through a corner of a pocket's mouth and on into
     // the side; the union's face ran its loop along the edge to the mouth's corner, round
@@ -5700,7 +5741,7 @@ test "degeneracy: a solid touching a face along a line through a pocket's mouth,
 /// mirrored (`tieMove`): their union either way round and the plate less the solid made,
 /// sound (the checker and the overlap rules), and meshed with every face meshed.
 fn expectKeyholeSound(edge: [2]Vec3, quarter: usize, mirrored: bool) !void {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var plate = try movedBox(KEYHOLE_PLATE, quarter, mirrored);
     defer plate.deinit();
@@ -5717,7 +5758,7 @@ fn expectKeyholeSound(edge: [2]Vec3, quarter: usize, mirrored: bool) !void {
     };
     var points: [4]Vec3 = undefined;
     for (corners, &points) |p, *q| q.* = tieMove(p, quarter, mirrored);
-    var touching = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+    var touching = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &points, &diag);
     defer touching.deinit();
     for ([_][2]*const Body{ .{ &pocketed, &touching }, .{ &touching, &pocketed } }) |operands| {
         var joined = try helpers.sound(operands[0], operands[1], .@"union");
@@ -5743,10 +5784,10 @@ fn movedBox(corners: [2]Vec3, quarter: usize, mirrored: bool) !Body {
 
 /// `body`'s mesh with every face meshed, none refused or pruned.
 fn expectMeshedWhole(body: *const Body) !void {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var mesh = try @import("../mesh/tessellate.zig").tessellate(testing.allocator, body, .{}, .{}, &diag);
-    defer mesh.deinit(testing.allocator);
+    var mesh = try @import("../mesh/tessellate.zig").tessellate(talloc.allocator(), body, .{}, .{}, &diag);
+    defer mesh.deinit(talloc.allocator());
     for (mesh.faces, 0..) |range, f| {
         errdefer std.debug.print("face {d}: {s}\n", .{ f, @tagName(range.status) });
         try testing.expectEqual(@import("../mesh/tessellate.zig").Status.ok, range.status);
@@ -5765,14 +5806,14 @@ fn cornerBoxes(side: f64, top: f64, quarter: usize, mirrored: bool) ![2]Body {
 /// whose edges took the same records give the same rows exactly.
 fn longLines(body: *const Body) ![][6]f64 {
     var rows: std.ArrayList([6]f64) = .empty;
-    errdefer rows.deinit(testing.allocator);
+    errdefer rows.deinit(talloc.allocator());
     for (body.edges.items) |e| {
         if (e.t1 - e.t0 <= CORNER_LONG) continue;
         const line = body.geometry.curve(e.curve).line;
         var d = line.d;
         const first = if (d[0] != 0) d[0] else if (d[1] != 0) d[1] else d[2];
         if (first < 0) d = vec.scale(d, -1);
-        try rows.append(testing.allocator, .{ line.o[0], line.o[1], line.o[2], d[0], d[1], d[2] });
+        try rows.append(talloc.allocator(), .{ line.o[0], line.o[1], line.o[2], d[0], d[1], d[2] });
     }
     std.mem.sort([6]f64, rows.items, {}, struct {
         fn lessThan(_: void, x: [6]f64, y: [6]f64) bool {
@@ -5780,7 +5821,7 @@ fn longLines(body: *const Body) ![][6]f64 {
             return false;
         }
     }.lessThan);
-    return rows.toOwnedSlice(testing.allocator);
+    return rows.toOwnedSlice(talloc.allocator());
 }
 
 /// `op` of `a` and `b` and of `b` and `a` alike (`expectAlikeEitherWay`) and, made, with the
@@ -5789,18 +5830,18 @@ fn longLines(body: *const Body) ![][6]f64 {
 /// operands' order, a corner the first operand's point, within the tolerance.)
 fn expectSameLines(a: *const Body, b: *const Body, op: pipeline.Op) !void {
     try expectAlikeEitherWay(a, b, op);
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var forward = pipeline.boolean(testing.allocator, a, b, op, .{}, &diag, null) catch |err| switch (err) {
+    var forward = pipeline.boolean(talloc.allocator(), a, b, op, .{}, &diag, null) catch |err| switch (err) {
         error.OutOfMemory => return err,
         else => return,
     };
     defer forward.deinit();
-    var swapped = try pipeline.boolean(testing.allocator, b, a, op, .{}, &diag, null);
+    var swapped = try pipeline.boolean(talloc.allocator(), b, a, op, .{}, &diag, null);
     defer swapped.deinit();
     try expectSamePlanes(&forward, &swapped);
     const lines = [2][][6]f64{ try longLines(&forward), try longLines(&swapped) };
-    defer for (lines) |list| testing.allocator.free(list);
+    defer for (lines) |list| talloc.allocator().free(list);
     try testing.expectEqualSlices([6]f64, lines[0], lines[1]);
 }
 
@@ -5817,6 +5858,8 @@ test "degeneracy: a slab's corner edge in one plane with a box's along both its 
 }
 
 test "degeneracy: a slab's corner edge tied between two operands follows its faces' planes at every offset, turned and mirrored" {
+    talloc.begin();
+    defer talloc.end();
     for (CORNER_SIDES) |side| for (CORNER_TOPS) |top| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("side {e}, top {e}, quarter turns {d}, mirrored {}\n", .{ side, top, quarter, mirrored });
         var solids = try cornerBoxes(side, top, quarter, mirrored);
@@ -5831,20 +5874,20 @@ test "degeneracy: a slab's corner edge tied between two operands follows its fac
 /// The hulls of the gap tests, the first nudged `nudge_x` in x and down `drop`, placed as
 /// the fuzzer places them (the turn, the move and the nudge one affine map).
 fn gapHulls(nudge_x: f64, drop: f64) ![2]Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const hull = @import("../construct/hull.zig").hull;
     const transform_fn = @import("../construct/transform.zig").transform;
-    var first = try hull(testing.allocator, tol, &GAP_FIRST, &diag);
+    var first = try hull(talloc.allocator(), tol, &GAP_FIRST, &diag);
     defer first.deinit();
     const half_turn = mat.Affine.rotateAbout(GAP_MIDDLE, vec.X3, std.math.pi);
     const first_place = mat.Affine.translate(.{ nudge_x, 0, -drop }).compose(&mat.Affine.translate(GAP_FIRST_MOVE).compose(&half_turn));
-    var a = try transform_fn(testing.allocator, &first, &first_place, .{}, &diag);
+    var a = try transform_fn(talloc.allocator(), &first, &first_place, .{}, &diag);
     errdefer a.deinit();
-    var second = try hull(testing.allocator, tol, &GAP_SECOND, &diag);
+    var second = try hull(talloc.allocator(), tol, &GAP_SECOND, &diag);
     defer second.deinit();
     const second_place = mat.Affine.translate(GAP_SECOND_NUDGE).compose(&mat.Affine.translate(GAP_SECOND_MOVE));
-    return .{ a, try transform_fn(testing.allocator, &second, &second_place, .{}, &diag) };
+    return .{ a, try transform_fn(talloc.allocator(), &second, &second_place, .{}, &diag) };
 }
 
 test "degeneracy: two pieces in a face's plane the intersection tolerance and a hair apart are measured alike whichever operand comes first" {
@@ -5869,9 +5912,9 @@ test "degeneracy: two pieces in a face's plane the intersection tolerance and a 
 const Outcome = union(enum) { made: Body.Counts, refused: diagnostics.Code };
 
 fn outcomeOf(a: *const Body, b: *const Body, op: pipeline.Op) !Outcome {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var result = pipeline.boolean(testing.allocator, a, b, op, .{}, &diag, null) catch |err| {
+    var result = pipeline.boolean(talloc.allocator(), a, b, op, .{}, &diag, null) catch |err| {
         if (err == error.OutOfMemory) return err;
         return .{ .refused = diag.first().?.code };
     };
@@ -5939,6 +5982,8 @@ test "degeneracy: a hull's ridge a hair over a box's bottom, its end on the box'
 }
 
 test "degeneracy: a hull's ridge a hair over a box's bottom, its end within the tolerance of the box's side, is decided alike either way round and moved whole" {
+    talloc.begin();
+    defer talloc.end();
     // The family of find cv: the hull turned `PEAK_TURNS`, its ridge `PEAK_RISES` over
     // the box's bottom and its end `PEAK_PASTS` past the box's side, in place and moved
     // whole (`SLIVER_TURNS`): every operation in either order decided (made and sound, or
@@ -5952,6 +5997,8 @@ test "degeneracy: a hull's ridge a hair over a box's bottom, its end within the 
 }
 
 test "degeneracy: a common block tied between operands of one zone, its faces' planes one exactly, takes the line those planes hold whichever operand comes first" {
+    talloc.begin();
+    defer talloc.end();
     // The edge matrix's family of find by (2026-11-22): with the box and the hull at one
     // zone, their sides y = 3 are one plane exactly and tie in the plane choice to its
     // last step, the first operand's record, while the tops take the hull's plane both
@@ -5974,7 +6021,7 @@ test "degeneracy: a common block tied between operands of one zone, its faces' p
 /// moved `shift` in y, both turned `quarter` quarter turns about z and mirrored as
 /// `tieMove` does.
 fn endSolids(thickness: f64, shift: f64, quarter: usize, mirrored: bool) ![2]Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const top = END_PLATE_LO[2] + thickness * tol.xsect;
     const corners = [2]Vec3{ tieMove(END_PLATE_LO, quarter, mirrored), tieMove(.{ END_PLATE_HI_XY[0], END_PLATE_HI_XY[1], top }, quarter, mirrored) };
@@ -5988,7 +6035,7 @@ fn endSolids(thickness: f64, shift: f64, quarter: usize, mirrored: bool) ![2]Bod
     errdefer plate.deinit();
     var points: [END_HULL.len]Vec3 = undefined;
     for (END_HULL, &points) |p, *q| q.* = tieMove(.{ p[0], p[1] + shift, p[2] }, quarter, mirrored);
-    const hull = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+    const hull = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &points, &diag);
     return .{ plate, hull };
 }
 
@@ -6006,6 +6053,8 @@ test "degeneracy: a hull's edge across a plate's end, its face leaving the end t
 }
 
 test "degeneracy: hulls' edges across plates' ends of several thicknesses, turned and mirrored, are decided either way round" {
+    talloc.begin();
+    defer talloc.end();
     for (END_THICKNESSES) |thickness| for (END_SHIFTS) |shift| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("{d} tolerances thick, the edge {e} past y = 2, {d} quarter turns, mirrored {}\n", .{ thickness, shift, quarter, mirrored });
         var solids = try endSolids(thickness, shift, quarter, mirrored);
@@ -6015,6 +6064,8 @@ test "degeneracy: hulls' edges across plates' ends of several thicknesses, turne
 }
 
 test "degeneracy: two faces taken for one plane whose boundaries pass each other beyond the tolerance are refused alike either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The ReleaseSafe session's find on ff515852 (dd), as the fuzzer drew it: a hull's face
     // in y = 2 and a wall's face beside its gap 1.8e-5 to 2.0e-5 off it, turned 1e-6, taken
     // for one plane; the wall's edge from its corner inside the hull's face, 1.97e-5 off it,
@@ -6077,6 +6128,8 @@ test "degeneracy: a section piece running across the line its faces meet along s
 }
 
 test "degeneracy: a section piece of a coarse plate running across the line its faces meet along shows no side, either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The ReleaseSafe session's find on ff515852 (de), as the fuzzer drew it: ((plate ∪
     // plate) − hull) ∩ a plate with a gap at a zone of 1e-4. A section piece 5.4e-4 long at
     // a tolerance of 2e-4 ran 87° off the line its faces meet along and read outside, where
@@ -6113,6 +6166,8 @@ test "degeneracy: a section piece of a coarse plate running across the line its 
 }
 
 test "degeneracy: a section segment's middle outside one face and the tolerance to rounding from the other's edge is no part of where they meet, whichever operand comes first" {
+    talloc.begin();
+    defer talloc.end();
     // The ReleaseSafe session's find on e83d2a0e (dl), as the fuzzer drew it: (hull ∪ a
     // plate with a gap) ∪ a wall with a gap, the wall nudged the tolerance and D27's band.
     // A section segment's middle lay outside the hull's face and the tolerance to rounding
@@ -6173,6 +6228,8 @@ test "degeneracy: two solids touching along a line through a face's centroid are
 }
 
 test "degeneracy: a chain of vertices along two traces a hair apart keeps as many edges whichever operand comes first, the passes deciding it once" {
+    talloc.begin();
+    defer talloc.end();
     // The ReleaseSafe session's find on ff515852 (dj), as the fuzzer drew it: ((hull −
     // wall) ∪ wall) ∪ box. The hull's face crosses the box's bottom and a wall's 1.5e-5
     // under it, a chain of vertices along the two traces, 2.6e-5 apart in the face. The
@@ -6262,6 +6319,8 @@ test "degeneracy: a hull's corner within the tolerance of a plate's side, its ed
 }
 
 test "degeneracy: a hull's corner near a plate's side, within the tolerance of it or past it, turned and mirrored, is decided alike either way round" {
+    talloc.begin();
+    defer talloc.end();
     for ([_][]const f64{ &SIDE_CORNER_WITHIN, &SIDE_CORNER_BESIDE }, 0..) |shifts, set| for (shifts) |shift| for ([_]pipeline.Op{ .intersection, .@"union", .difference }) |op| {
         var outcome: ?Outcome = null;
         for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
@@ -6281,7 +6340,7 @@ test "degeneracy: a hull's corner near a plate's side, within the tolerance of i
 /// moved `shift` more in x, both turned `quarter` quarter turns about z and mirrored or
 /// not (`tieMove`, exact).
 fn sideCornerSolids(shift: f64, quarter: usize, mirrored: bool) ![2]Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const half = SIDE_CORNER_XSECTS * tol.xsect / 2;
     const drawn = [2]Vec3{ .{ SIDE_CORNER_PLATE[0][0], SIDE_CORNER_PLATE[0][1], SIDE_CORNER_PLATE[0][2] - half }, .{ SIDE_CORNER_PLATE[1][0], SIDE_CORNER_PLATE[1][1], SIDE_CORNER_PLATE[1][2] + half } };
@@ -6296,7 +6355,7 @@ fn sideCornerSolids(shift: f64, quarter: usize, mirrored: bool) ![2]Body {
     errdefer plate.deinit();
     var points: [SIDE_CORNER_HULL.len]Vec3 = undefined;
     for (SIDE_CORNER_HULL, &points) |q, *moved| moved.* = tieMove(vec.add(vec.add(q, SIDE_CORNER_HULL_NUDGE), .{ shift, 0, 0 }), quarter, mirrored);
-    const hull = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+    const hull = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &points, &diag);
     return .{ plate, hull };
 }
 
@@ -6316,14 +6375,14 @@ fn ownBlockSolids(nudge: Vec3, quarter: usize) ![2]Body {
     defer notched.deinit();
     var running = try sound(&notched, &join, .@"union");
     defer running.deinit();
-    if (quarter == 0) return .{ try running.clone(testing.allocator), try last.clone(testing.allocator) };
+    if (quarter == 0) return .{ try running.clone(talloc.allocator()), try last.clone(talloc.allocator()) };
     const turn = mat.Affine.rotateAbout(vec.ZERO3, vec.Z3, std.math.pi / 2.0 * @as(f64, @floatFromInt(quarter)));
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const transform = @import("../construct/transform.zig").transform;
-    var turned_running = try transform(testing.allocator, &running, &turn, .{}, &diag);
+    var turned_running = try transform(talloc.allocator(), &running, &turn, .{}, &diag);
     errdefer turned_running.deinit();
-    return .{ turned_running, try transform(testing.allocator, &last, &turn, .{}, &diag) };
+    return .{ turned_running, try transform(talloc.allocator(), &last, &turn, .{}, &diag) };
 }
 
 test "degeneracy: a hull's base edge along a face it lies in, between ends merged onto it by their reach, cuts the face, so a pocket meeting it is refused" {
@@ -6341,6 +6400,8 @@ test "degeneracy: a hull's base edge along a face it lies in, between ends merge
 }
 
 test "degeneracy: a hull's base edge near a face it may lie in, nearer and farther and turned, is decided alike either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The cases about the find above: the last hull's base edge nearer the running solid's
     // face and edge and farther (`OWN_LAST_NUDGES`, either side of the merged ends' reach),
     // all turned the four quarter turns about z
@@ -6356,7 +6417,7 @@ test "degeneracy: a hull's base edge near a face it may lie in, nearer and farth
 /// turned `quarter` quarter turns about z through the origin, mirrored in x or not
 /// (`tieMove`, exact) and shifted `shift`; built from their placed corners and points.
 fn shortCopySolids(lift: f64, quarter: usize, mirrored: bool, shift: Vec3) ![2]Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const half = EM_XSECTS * tol.xsect / 2;
     const drawn = [2]Vec3{ .{ EM_PLATE[0][0], EM_PLATE[0][1], EM_PLATE[0][2] - half }, .{ EM_PLATE[1][0], EM_PLATE[1][1], EM_PLATE[1][2] + half } };
@@ -6375,11 +6436,13 @@ fn shortCopySolids(lift: f64, quarter: usize, mirrored: bool, shift: Vec3) ![2]B
         const placed = vec.add(vec.add(.{ q[0] * EM_HULL_SCALE[0], q[1] * EM_HULL_SCALE[1], q[2] * EM_HULL_SCALE[2] }, EM_HULL_MOVE), EM_HULL_NUDGE);
         moved.* = vec.add(tieMove(placed, quarter, mirrored), shift);
     }
-    const hull = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+    const hull = try @import("../construct/hull.zig").hull(talloc.allocator(), tol, &points, &diag);
     return .{ plate, hull };
 }
 
 test "degeneracy: a short edge two solids of a union share collapses in both or neither, decided alike turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The solids session's find em on 5e73cbcd, as the fuzzer drew it: the union of a plate
     // and a hull keeps an edge 1.89e-5 long, under the minimum feature size, that two of
     // its solids share (an edge and its copy, a fan about each end per solid). Simplify
@@ -6412,6 +6475,8 @@ test "degeneracy: a short edge two solids of a union share collapses in both or 
 }
 
 test "degeneracy: a crossing paved on a hull's edge by its corner, off the face's plane and within the zone of the corner's other edge in it, is refused below the feature size, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The locus session's find ek on 5e73cbcd, as the fuzzer drew it: two plates joined,
     // then a hull whose face's corner (24.6°) the plates' faces cross by. A merged vertex
     // paved on one edge of that corner, 3.3e-5 from it, lies 1.88e-5 off the face's plane
@@ -6442,12 +6507,12 @@ test "degeneracy: a crossing paved on a hull's edge by its corner, off the face'
         defer drawn.deinit();
         for (moves, 0..) |move, m| for ([_]pipeline.Op{ .@"union", .intersection, .difference }) |op| {
             errdefer std.debug.print("the hull nudged {any}, move {d}, {t}\n", .{ nudge, m, op });
-            var diag = Diagnostics.init(testing.allocator);
+            var diag = Diagnostics.init(talloc.allocator());
             defer diag.deinit();
             const transform = @import("../construct/transform.zig").transform;
-            var a = try transform(testing.allocator, &running, &move, .{}, &diag);
+            var a = try transform(talloc.allocator(), &running, &move, .{}, &diag);
             defer a.deinit();
-            var b = try transform(testing.allocator, &drawn, &move, .{}, &diag);
+            var b = try transform(talloc.allocator(), &drawn, &move, .{}, &diag);
             defer b.deinit();
             if (op != .difference) try expectAlikeEitherWay(&a, &b, op);
             // The find and its neighbours: refused below the feature size, or made, either
@@ -6460,6 +6525,8 @@ test "degeneracy: a crossing paved on a hull's edge by its corner, off the face'
 }
 
 test "degeneracy: a strip's probe the tolerance from a face's boundary to rounding says nothing in the fragment rule, the next decides, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The local session's find eo on 621b9ee0, as the fuzzer drew it: a box and a plate
     // 2.5 tolerances thick joined over the box's top, the plate's side within the zone of
     // the box's, then less a hull. The union keeps a strip of the plate's side 5.5e-5 tall
@@ -6493,13 +6560,13 @@ test "degeneracy: a strip's probe the tolerance from a face's boundary to roundi
             // The counts in place, of the three operations of the union with the hull
             var in_place: [3]Body.Counts = undefined;
             for (moves, 0..) |move, m| {
-                var diag = Diagnostics.init(testing.allocator);
+                var diag = Diagnostics.init(talloc.allocator());
                 defer diag.deinit();
-                var a = try transform(testing.allocator, &box_drawn, &move, .{}, &diag);
+                var a = try transform(talloc.allocator(), &box_drawn, &move, .{}, &diag);
                 defer a.deinit();
-                var b = try transform(testing.allocator, &plate_drawn, &move, .{}, &diag);
+                var b = try transform(talloc.allocator(), &plate_drawn, &move, .{}, &diag);
                 defer b.deinit();
-                var h = try transform(testing.allocator, &hull_drawn, &move, .{}, &diag);
+                var h = try transform(talloc.allocator(), &hull_drawn, &move, .{}, &diag);
                 defer h.deinit();
                 var joined = if (plate_first) try sound(&b, &a, .@"union") else try sound(&a, &b, .@"union");
                 defer joined.deinit();
@@ -6534,9 +6601,9 @@ fn carriedMoves() [5]mat.Affine {
 
 /// `body` moved by `move` (`construct/transform`).
 fn carriedMoved(body: *const Body, move: *const mat.Affine) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    return @import("../construct/transform.zig").transform(testing.allocator, body, move, .{}, &diag);
+    return @import("../construct/transform.zig").transform(talloc.allocator(), body, move, .{}, &diag);
 }
 
 /// The box (3, 0, 2)–(4, 2.5, 3) at a zone of 1e-4 whose top's corners at y = 2.5 lie
@@ -6558,13 +6625,13 @@ fn carriedBlock() !Body {
 /// `depth` under the block's top edge at x = 3 at `y`, `CARRIED_SIDE` off its side, the
 /// apex with a gap of `CARRIED_GAP` (a chain's merged vertex).
 fn carriedApex(y: f64, depth: f64) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const apex: Vec3 = .{ 3 - CARRIED_SIDE, y, 3 - depth };
     const points = [_]Vec3{ apex, .{ 2, y + 2, 0 }, .{ 1, y, 4 }, .{ 2, y - 2, 2 } };
     const n = vec.cross(vec.sub(points[2], points[1]), vec.sub(points[3], points[1]));
     const base: [3]u32 = if (vec.dot(n, vec.sub(apex, points[1])) > 0) .{ 1, 3, 2 } else .{ 1, 2, 3 };
-    var t = try primitives.polyhedron(testing.allocator, CARRIED_TOL, &points, &.{ base, .{ 0, base[1], base[0] }, .{ 0, base[2], base[1] }, .{ 0, base[0], base[2] } }, &diag);
+    var t = try primitives.polyhedron(talloc.allocator(), CARRIED_TOL, &points, &.{ base, .{ 0, base[1], base[0] }, .{ 0, base[2], base[1] }, .{ 0, base[0], base[2] } }, &diag);
     errdefer t.deinit();
     for (t.vertices.items) |*v| {
         if (std.meta.eql(t.geometry.points.items[@backingInt(v.point)], apex)) v.gap = CARRIED_GAP;
@@ -6627,10 +6694,10 @@ test "degeneracy: a corner with a gap put on an edge between gapped ends, past t
 /// through height 1 + `lift` at x = 2, its top's corners `gap` over their lines with that
 /// gap (a chain's merged vertices).
 fn tiltedGappedTop(tilt: f64, gap: f64, lift: f64) !Body {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const points = [_]Vec3{ .{ 1, 1, 0.5 }, .{ 3, 1, 0.5 }, .{ 1, 3, 0.5 }, .{ 3, 3, 0.5 }, .{ 1, 1, 1 + lift - tilt }, .{ 3, 1, 1 + lift + tilt }, .{ 1, 3, 1 + lift - tilt }, .{ 3, 3, 1 + lift + tilt } };
-    var body = try @import("../construct/hull.zig").hull(testing.allocator, CARRIED_TOL, &points, &diag);
+    var body = try @import("../construct/hull.zig").hull(talloc.allocator(), CARRIED_TOL, &points, &diag);
     errdefer body.deinit();
     for (body.vertices.items) |*v| {
         const p = &body.geometry.points.items[@backingInt(v.point)];
@@ -6638,13 +6705,15 @@ fn tiltedGappedTop(tilt: f64, gap: f64, lift: f64) !Body {
         p[2] += gap;
         v.gap = gap;
     }
-    var report = try check.run(testing.allocator, &body, .global);
-    defer report.deinit(testing.allocator);
+    var report = try check.run(talloc.allocator(), &body, .global);
+    defer report.deinit(talloc.allocator());
     try testing.expect(report.ok());
     return body;
 }
 
 test "degeneracy: a tilted top whose corners carry gaps, in another top's plane by their reach, takes a plane that holds the group by the same reach, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
     // Audit B's B22 (Leo 2026-11-28, audit step D): the paves found two faces in one plane
     // by their corners' reach (the tolerance and their gaps); the group's plane was then
     // chosen holding every point within the tolerance alone. A box's top tilted 1.2e-4 or

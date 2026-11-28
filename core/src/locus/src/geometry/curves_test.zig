@@ -1,5 +1,6 @@
 const std = @import("std");
 const testing = std.testing;
+const talloc = @import("../test_alloc.zig");
 const vec = @import("../math/vec.zig");
 const types = @import("types.zig");
 const curves = @import("curves.zig");
@@ -189,6 +190,8 @@ fn bruteEllipseDistance(e: curves.Ellipse, p: Vec3, n: usize) f64 {
 }
 
 test "curves: an ellipse's nearest point is its nearest, inside or outside, thin up to 100 to 1" {
+    talloc.begin();
+    defer talloc.end();
     // The audit of 2026-11-22 (kind 7, site 8): Newton from the point's angle through the
     // ellipse's map to a circle stopped where the tangent is square to the way to the
     // point, which the farthest point is too: an ellipse 100 to 1 and the point (5, 0)

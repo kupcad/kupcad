@@ -75,6 +75,8 @@ const TEST_HELPERS = [_][]const u8{
     "fixtures/malformed.zig",
     // The tests' boolean results written as STEP with `-Dstep-corpus` (only tests import it)
     "boolean/step_corpus.zig",
+    // The test families' allocator without stack traces (only tests import it)
+    "test_alloc.zig",
 };
 
 const MAX_SOURCE = 1 << 22;
