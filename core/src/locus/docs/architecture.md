@@ -1291,7 +1291,15 @@ importing only those before it, which the layering test holds):**
   session on 73d5d8ee, ew, 2026-11-28); with corners either side it crosses the plane, and
   the turn says which way it leaves the piece (a face 1e-9 rad off a box's side, 2e-5
   outside it, turned toward the box but met its plane 2e4 away: read by the turn inside,
-  every corner outside, `unclassified`; the ReleaseSafe session on a1444371, ci). A
+  every corner outside, `unclassified`; the ReleaseSafe session on a1444371, ci). At the
+  edge of a face of the other in the fragment's plane as the paves decided it, the
+  fragment is read in that plane: the edge's other face meets the plane along the edge, so
+  past it the turn shows the side, never the corners, which lie off the plane by as much
+  as the tolerance (OCCT's `GetFaceOff`, the angles about the edge; a box's side 1e-4
+  beyond a hull's face, in one plane with it, read inside by its corners all behind the
+  hull's face 18.4° off at its bottom edge, whose plane crossed the side's 3e-4 under the
+  edge, and outside at the slanted edge: `unclassified`, the session on 3b5e72da, fh,
+  2026-11-29). A
   section's turn is clear only where the fragment leaves the piece past the tolerance of
   the face, the point that far into it inside the fragment as well as over the face
   (`classify.departure`, OCCT's `PointNearEdge`, a point inside the face): a sliver of the

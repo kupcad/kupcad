@@ -439,6 +439,23 @@ const FG_BOX_SHIFTS = [_]f64{ 0, -0.5 };
 const FG_BOX = [2]vec.Vec3{ .{ 1, 1, 3 }, .{ 4, 2, 4 } };
 const FG_BOX_MOVE: vec.Vec3 = .{ 0, -1, 0 };
 const FG_BOX_NUDGE: vec.Vec3 = .{ 1e-5, 0, 0 };
+/// Find fh (the locus_solids session on 3b5e72da, session 1, run 226932), as the fuzzer
+/// drew it: the plate over `FH_PLATE` moved `FH_PLATE_MOVE` and nudged `FH_PLATE_NUDGE` at
+/// a zone of 1e-4, joined with the hull of `FH_HULL` nudged `FH_HULL_NUDGE` at the tests'
+/// zone, its face in the plane of the plate's end; then the box over `FH_BOX` nudged
+/// `FH_BOX_NUDGE`, each of `FH_BOX_SHIFTS` more in x and each of `FH_BOX_LIFTS` more in z,
+/// at the tests' zone: its side 1e-4 beyond the hull's face in the find (in one plane with
+/// it by the paves), then farther and nearer; its bottom 2.5e-4 under the hull's bottom
+/// edge in the find, then nearer and farther.
+const FH_PLATE = [2]vec.Vec3{ .{ 2, -98, 2 }, .{ 102, 102, 4 } };
+const FH_PLATE_MOVE: vec.Vec3 = .{ 0, -0.5, -0.5 };
+const FH_PLATE_NUDGE: vec.Vec3 = .{ 1e-4, 0, 0 };
+const FH_HULL = [_]vec.Vec3{ .{ 2, 4, 1 }, .{ 2, 2, 1 }, .{ 2, 3, 2 }, .{ 1, 4, 4 } };
+const FH_HULL_NUDGE: vec.Vec3 = .{ 1e-4, -1e-4, 2.0000000005684343e-4 };
+const FH_BOX = [2]vec.Vec3{ .{ 2, 3, 1 }, .{ 4, 4, 2 } };
+const FH_BOX_NUDGE: vec.Vec3 = .{ 2e-4, 2e-2, -5e-5 };
+const FH_BOX_SHIFTS = [_]f64{ 0, 2e-5, -2e-5 };
+const FH_BOX_LIFTS = [_]f64{ 0, -3e-5, -1e-4, 3e-5 };
 /// Find ej (the locus session on 5e73cbcd): a sketch chain's result with a corner 3.95e-10
 /// past the zone from another edge's line, decided apart in place, read at the zone to
 /// rounding moved whole (a turn of π/4, then `EJ_SHIFT`). The tests' sheet: a unit square
@@ -3148,6 +3165,62 @@ test "Fuzz solids: a section along a face's boundary is joined by its run whiche
     };
 }
 
+test "Fuzz solids: a fragment in the plane of a face of the other beside that face's edge is on the side of the edge's other face the turn shows, not its corners off the plane, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find fh on 3b5e72da (run 226932), as the fuzzer drew it:
+    // (plate ∪ hull) ∩ box, the plate at a zone of 1e-4. The hull's face lay in the plane of
+    // the plate's end, and the box's side 1e-4 beyond it, in one plane with it by the paves.
+    // A fragment of the box's side below the plate and outside the hull's face met the
+    // hull's bottom edge and its slanted edge, each between that face and a steep one. For
+    // the bottom edge `classify.wedgeSide` passed the face in the plane over and read the
+    // steep face (18.4° off) by the fragment's corners at their own places: the side 1e-4
+    // in front of the face in the plane, so the steep face's plane, which the edge lies
+    // in, met the side's plane 3e-4 under the edge, below the fragment, and every corner
+    // lay behind it: inside, where the slanted edge read it outside: `unclassified`,
+    // IntersectionFailed, every operation either way round. In the plane the paves put the
+    // fragment in, the steep face's plane meets it along the edge, so past the edge the
+    // fragment is on the side the turn shows. The box shifted by each of `FH_BOX_SHIFTS`
+    // more in x and each of `FH_BOX_LIFTS` more in z, the chain moved by each of the moves,
+    // the union and the intersection decided alike either way round, every operation
+    // through the solids oracles
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.rotate(vec.Z3, std.math.pi),
+        Affine.mirror(vec.X3),
+        Affine.translate(EI_FAR),
+        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+    };
+    const plate_tol = tolerance.Tolerance.fromZone(PLATE_ZONE);
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var plate_shape = try boxFrom(FH_PLATE[0], FH_PLATE[1], plate_tol, &diag);
+    defer plate_shape.deinit();
+    var plate = try euPlaced(&plate_shape, 0, null, FH_PLATE_MOVE, FH_PLATE_NUDGE, &diag);
+    defer plate.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FH_HULL, &diag);
+    defer hull_shape.deinit();
+    var hull_body = try euPlaced(&hull_shape, 0, null, vec.ZERO3, FH_HULL_NUDGE, &diag);
+    defer hull_body.deinit();
+    var joined = try solid_boolean.tests.sound(&plate, &hull_body, .@"union");
+    defer joined.deinit();
+    var box_shape = try boxFrom(FH_BOX[0], FH_BOX[1], tol, &diag);
+    defer box_shape.deinit();
+    for (FH_BOX_SHIFTS) |shift| for (FH_BOX_LIFTS) |lift| {
+        var box = try euPlaced(&box_shape, 0, null, vec.ZERO3, vec.add(FH_BOX_NUDGE, .{ shift, 0, lift }), &diag);
+        defer box.deinit();
+        for (moves, 0..) |move, m| {
+            var a = try transform.transform(talloc.allocator(), &joined, &move, .{}, &diag);
+            defer a.deinit();
+            var b = try transform.transform(talloc.allocator(), &box, &move, .{}, &diag);
+            defer b.deinit();
+            errdefer std.debug.print("the box shifted {e} more in x and {e} in z, move {d}\n", .{ shift, lift, m });
+            _ = try expectStepEitherWay(&a, &b, &diag);
+        }
+    };
+}
+
 /// The step of `a` and `b` either way round (`expectStepWith`), the union and the
 /// intersection decided alike both ways: refused for the same finding or made with the
 /// same counts. The outcomes of `a` with `b`, by `oracle.OPS`.
@@ -4348,6 +4421,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // it first refused, made in place, at_tolerance mirrored (pave.alongBoundary: the
         // walks one decision)
         "solids 1 7 3 0 0 4 1 1 1 3 1 0 2 1 1 4 4 1 3 3 1 3 1 3 2 7 4 9 8 3 3 3 1 3 4 0 2 3 0 4 4 2 3 3 6 12 0 6 0 2 0 1 4 1 2 3 4 3 3 5 -2 0 15 0 1 3 2 3 4 3 4 3 3 4 1 0 2 3 4 4 -2 9 0",
+        // The locus_solids session on 3b5e72da (fh, run 226932): (plate ∪ hull) ∩ box, the
+        // box's side in one plane with the hull's face beside the plate's end, its fragment
+        // outside that face read inside by the corners against the steep face at the hull's
+        // bottom edge, outside at its slanted edge, unclassified (classify.wedgeSide: past an
+        // edge in the fragment's plane, the turn of the edge's other face)
+        "solids 2 2 4 0 4 2 4 2 2 5 -1 -1 9 2 3 1 4 2 4 1 2 2 1 2 3 2 1 4 4 1 1 5 6 11 2 0 1 0 2 4 3 4 1 2 2 1 7 13 4 5 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

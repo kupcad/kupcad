@@ -612,7 +612,9 @@ fn sectionInto(paves: *const Paves, x: u32, y: u32, normal: Vec3, n_g: Vec3, int
 /// piece it leaves `across` = `into`·`n_g` toward: the side every corner of it off `g`
 /// lies on (`cornersSide`, the paves' record for the corners they put on `g`), and only
 /// where its corners lie on both sides of `g`'s plane, or none off it, the turn (behind
-/// `g`, inside), as a section's (`pieceSide`) and an edge's faces (`wedgeSide`) alike. A
+/// `g`, inside), as a section's (`pieceSide`) and an edge's faces (`wedgeSide`) alike,
+/// where the paves hold the fragment in no face's plane there (beside a face in its plane
+/// the fragment is read in that plane, by the turn: `wedgeSide`, fh). A
 /// planar fragment whose corners lie on one side of a plane lies on that side all over,
 /// so it leaves the piece toward it whatever the turn says; the turn is the direction
 /// the planes' own line gives, and the piece, between ends within their reach of both
@@ -671,7 +673,18 @@ pub fn cornersSide(paves: *const Paves, fragments: *const Fragments, i: usize, b
 /// `into` runs beyond the edge, away from it: in front of the other at a convex edge, behind
 /// it at a concave one (a plate's front inside a notch 1.25 tolerances deep under its edge,
 /// the notched front in its plane, every point of it within the tolerance of the notch's
-/// sides, which no ray decides: the edge-case matrix, 2026-11-16). The wedge bounds the
+/// sides, which no ray decides: the edge-case matrix, 2026-11-16). That is the turn, read
+/// in the plane the paves put the fragment in (D28), never the fragment's corners: the
+/// paves hold the fragment in the face's plane, the edge lies in it, and the other face's
+/// plane meets it along the edge, so past the edge the fragment lies wholly on the side
+/// the turn shows (OCCT's `GetFaceOff`, by the angles about the edge alone). Its corners
+/// lie off that plane by as much as the tolerance, and against a face steep to it their
+/// heights are that offset over the tangent of the angle: a box's side 1e-4 beyond a
+/// hull's face, in one plane with it by the paves, met the hull's bottom edge, whose
+/// other face, 18.4° off, crossed the side's plane 3e-4 under the edge and below the
+/// fragment; every corner lay behind that face, inside, where the fragment lay in front
+/// of the face in the plane and outside the hull, as its seam on the hull's slanted edge
+/// read it (`unclassified`; the locus_solids session on 3b5e72da, fh). The wedge bounds the
 /// fragment's region only along an edge in the fragment's plane (within the angular
 /// tolerance, `canonical.Comparison.lineInPlane`, as `pipeline.pairTouching` reads the
 /// result's wedges): an edge across that plane,
@@ -691,9 +704,9 @@ pub fn cornersSide(paves: *const Paves, fragments: *const Fragments, i: usize, b
 /// bl's configuration with the seam a piece of the hull's edge, the audit of decisions
 /// made twice, 2026-11-22). Null for a curved edge, an edge across the plane, `into`
 /// running onto a face in that plane (one region with it, the twins' to decide) or along
-/// a face to rounding, or both faces in that plane. Each face shows the side the
-/// fragment's corners lie on where they lie on one side of it, as a section's does
-/// (`faceSide`; ci, ew).
+/// a face to rounding, or both faces in that plane. With neither face in that plane, each
+/// shows the side the fragment's corners lie on where they lie on one side of it, as a
+/// section's does (`faceSide`; ci, ew).
 fn wedgeSide(paves: *const Paves, fragments: *const Fragments, i: usize, other: u1, e: types.EdgeIndex, normal: Vec3, into: Vec3, diag: *Diagnostics) Error!?Class {
     const face = fragments.items.items[i].face;
     const body = paves.operands[other];
@@ -720,11 +733,15 @@ fn wedgeSide(paves: *const Paves, fragments: *const Fragments, i: usize, other: 
     if (in_plane[0] and in_plane[1]) return null;
     if (in_plane[0] or in_plane[1]) {
         const face_n = if (in_plane[0]) n1 else n2;
-        const other_f = if (in_plane[0]) f2 else f1;
         const other_n = if (in_plane[0]) n2 else n1;
         const onto = vec.cross(face_n, if (in_plane[0]) along else vec.scale(along, -1));
         if (vec.dot(into, onto) > 0) return null;
-        return faceSide(paves, fragments, i, body, other_f, other_n, vec.dot(into, other_n));
+        // In the plane the paves put the fragment in, which holds the edge, the other face
+        // meets it along the edge: past the edge the fragment is on the side the turn
+        // shows, not where its corners lie off that plane (fh)
+        const turn = vec.dot(into, other_n);
+        if (@abs(turn) <= SIDE_ROUNDING) return null;
+        return if (turn < 0) .inside else .outside;
     }
     // Along a face to rounding, no side (as a section's, `pieceSide`)
     const across = [2]f64{ vec.dot(into, n1), vec.dot(into, n2) };
