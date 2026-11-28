@@ -1077,7 +1077,13 @@ importing only those before it, which the layering test holds):**
   a hull's face and the tolerance to rounding from a wall's edge was no segment the hull
   first and `at_tolerance` the wall first, find dl, 2026-11-22) a section segment of each face it is inside of
   (a gap along a face's boundary is the run of its pave blocks there, OCCT's
-  `IsExistingPaveBlock`, and that run's edges go into the result with their lines, D28:
+  `IsExistingPaveBlock`, found by walking the face's loop from one end either way round,
+  the walks one decision (`canonical.either`): a run found clean is the section whatever
+  the other walk says, a run past a vertex at the tolerance to rounding refuses only when
+  no walk is clean, `pave.alongBoundary`; the walk asked first refused at such a vertex,
+  and a mirror turns the loop round: a wall's corner the tolerance to rounding past a
+  box's front, the box's bottom along the wall's side, made in place and refused
+  mirrored, find fg, 2026-11-28; and that run's edges go into the result with their lines, D28:
   each line must lie on the other face's plane within `xsect` and the edge's gap at the
   block's ends, as the checker holds an edge, else refused `below_feature_size`; a hull's
   edge whose corners reached a box's face by their gaps, its line 2.5e-5 off it, was laid

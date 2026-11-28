@@ -1857,9 +1857,23 @@ const Filler = struct {
     /// it. The run found is the section,
     /// and its edges' lines go into the result (D28): each must lie on the other face's
     /// plane as the checker holds an edge to its surfaces (`runOnPlane`).
+    ///
+    /// The walks are the parts of one decision (`canonical.either`): a run found clean,
+    /// every vertex between clearly within reach and on `other`, is the section whatever
+    /// the others say; one that reaches `w` only past a vertex at the tolerance to rounding
+    /// of the piece refuses (`at_tolerance`, D27) when no walk is clean, after every walk is
+    /// asked. Each walk refused at the first such vertex: the face's loop goes round the
+    /// other way mirrored, so a walk asked first in place is asked second there. A wall's
+    /// side, its bottom edge along a box's bottom with the box's front and back paves next
+    /// to each other on it, and the wall's corner 2e-5 from the front to rounding: in place
+    /// the walk from the front reached the back first, made; mirrored it met the corner
+    /// first, refused (the locus_solids session on 3b5e72da, fg, 2026-11-28).
     fn alongBoundary(self: *Filler, k: usize, f: types.FaceIndex, u: u32, w: u32, other: FaceRef) Error!Run {
         const p = self.p;
-        var found: Run = .none;
+        // The walks that reached `w` and were not clean, by kind: every vertex between on
+        // `other`, or one off it; each `either` over the walks of its kind
+        var run_on: Verdict = .apart;
+        var run_off: Verdict = .apart;
         const operand = self.body(k);
         const a = p.point(u);
         const b = p.point(w);
@@ -1889,26 +1903,35 @@ const Filler = struct {
                 // From `u` either way round, while the boundary keeps within reach; both
                 // ways asked before a run through a vertex off `other` is reported
                 for ([_]usize{ 1, n - 1 }) |step| {
-                    var off_other = false;
+                    // The vertices between so far, all within reach (`both`), and whether
+                    // one is off `other`
+                    var reached: Verdict = .same;
+                    var through_off = false;
                     var i = (start + step) % n;
                     while (i != start) : (i = (i + step) % n) {
                         const x = ring.items[i];
                         if (x == w) {
-                            if (off_other) {
-                                found = .off_other;
-                                break;
+                            if (reached == .same and !through_off) {
+                                try self.runOnPlane(k, ring.items, ring_edges.items, start, i, step, other);
+                                return .along;
                             }
-                            try self.runOnPlane(k, ring.items, ring_edges.items, start, i, step, other);
-                            return .along;
+                            const kind = if (through_off) &run_off else &run_on;
+                            kind.* = canonical.either(kind.*, reached);
+                            break;
                         }
                         const off = vec.distance(p.point(x), closestOnSegment(a, b, p.point(x)));
-                        if (!try self.within(off, reach, .of(.face, @backingInt(f)))) break;
-                        if (!Incidence.in(p.incidences.items, .{ .face = other, .vertex = x })) off_other = true;
+                        reached = canonical.both(reached, p.decide.within(off, reach));
+                        if (reached == .apart) break;
+                        if (!Incidence.in(p.incidences.items, .{ .face = other, .vertex = x })) through_off = true;
                     }
                 }
             }
         }
-        return found;
+        // No walk clean: a run wholly on `other` at the tolerance refuses, else a run
+        // through a vertex off it, else none
+        const entity: diagnostics.EntityRef = .of(.face, @backingInt(f));
+        _ = try self.settle(run_on, entity);
+        return if (try self.settle(run_off, entity)) .off_other else .none;
     }
 
     /// How a face's boundary joins two merged vertices along a piece (`alongBoundary`).
