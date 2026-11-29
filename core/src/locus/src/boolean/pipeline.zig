@@ -1499,7 +1499,17 @@ const Provenance = struct {
         for (points.items) |pt| centroid = vec.add(centroid, pt.at);
         if (points.items.len > 0) centroid = vec.scale(centroid, 1 / @as(f64, @floatFromInt(points.items.len)));
         const start: u32 = @intCast(self.alike_faces.items.len);
-        const pressed = (try self.pick(group, n_a, holding.items, scale, centroid, &self.alike_faces, diag)).pressed;
+        const picked_order = try self.pick(group, n_a, holding.items, scale, centroid, &self.alike_faces, diag);
+        const pressed = picked_order.pressed;
+        // A plane pressing a face of the group only to rounding (`keepsApart`, the band
+        // taken as pressing) refuses where, kept apart, it would be chosen in place of the
+        // plane chosen, or where none was: as a plane holding the group to rounding below
+        if (picked_order.band) |band| {
+            const chosen: ?PlaneCandidate = if (self.alike_faces.items.len > start) for (holding.items) |c| {
+                if (std.meta.eql(c.face, self.alike_faces.items[start])) break c;
+            } else unreachable else null;
+            if (chosen == null or (self.keepsAny(group, n_a) and !picked_order.alike(band.candidate, chosen.?))) return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, band.face.face), .label = "a face of a group the paves found in one plane, on a plane of the group that would be chosen for it unless it presses the face,", .measured = band.comparison.measured, .threshold = band.comparison.limit });
+        }
         if (self.alike_faces.items.len > start) {
             // A plane holding the group to rounding refuses only where, holding it, it
             // would be chosen in place of the plane chosen by what it moves or the tie
@@ -1544,9 +1554,11 @@ const Provenance = struct {
     }
 
     /// The planes `candidates` (each holding a group) give the group, appended to `out`:
-    /// the first in the order below that presses no face of the group (`keepsApart`), then
-    /// the rest alike to it; the order, with the first face pressed when every one presses
-    /// one.
+    /// the first in the order below that presses no face of the group (`keepsApart`, a face
+    /// pressed to rounding pressed), then the rest alike to it; the order, with the first
+    /// face pressed when every one presses one, and the first candidate before the one
+    /// chosen that presses a face only to rounding (`PlaneOrder.band`), which, the band
+    /// taken as keeping apart, would have been chosen.
     /// The least moved first: those as little as the least to the rounding at the largest
     /// coordinate the tolerance takes (`canonical.largestBand`), by the tie rule
     /// (`planar_faces.TieFace.beforeAlong`, at the group's points' centroid `at`, along the
@@ -1564,21 +1576,33 @@ const Provenance = struct {
         const order: PlaneOrder = .{ .least = least, .scale = scale, .at = at, .way = planar_faces.TieFace.wayOf(faces, scale, self.paves.tol), .paves = self.paves };
         std.mem.sort(PlaneCandidate, candidates, order, PlaneOrder.lessThan);
         var pressed: ?Face = null;
+        var band: ?PlaneOrder.Band = null;
         for (candidates, 0..) |candidate, i| {
-            if (try self.keepsApart(group, n_a, candidate.plane, diag)) |g| {
-                pressed = pressed orelse g;
-                continue;
+            switch (try self.keepsApart(group, n_a, candidate.plane, diag)) {
+                .apart => {},
+                .pressed => |g| {
+                    pressed = pressed orelse g;
+                    continue;
+                },
+                .at_tolerance => |at_band| {
+                    pressed = pressed orelse at_band.face;
+                    band = band orelse .{ .candidate = candidate, .face = at_band.face, .comparison = at_band.comparison };
+                    continue;
+                },
             }
             try out.append(self.allocator, candidate.face);
             for (candidates[i + 1 ..]) |other| {
                 if (!order.alike(candidate, other)) continue;
-                if (try self.keepsApart(group, n_a, other.plane, diag) != null) continue;
+                if (try self.keepsApart(group, n_a, other.plane, diag) != .apart) continue;
                 try out.append(self.allocator, other.face);
             }
-            return order;
+            var chosen = order;
+            chosen.band = band;
+            return chosen;
         }
         var refused = order;
         refused.pressed = pressed;
+        refused.band = band;
         return refused;
     }
 
@@ -1597,6 +1621,12 @@ const Provenance = struct {
         paves: *const pave.Paves,
         /// After `pick` chose none: the first face pressed.
         pressed: ?Face = null,
+        /// The first candidate ahead of the one chosen (or of none) pressing a face only to
+        /// rounding: what the band taken as keeping apart would choose.
+        band: ?Band = null,
+
+        const Band = struct { candidate: PlaneCandidate, face: Face, comparison: canonical.Comparison };
+
         fn first(o: PlaneOrder, x: PlaneCandidate) bool {
             return x.moved - o.least <= canonical.largestBand(o.paves.tol);
         }
@@ -1619,10 +1649,10 @@ const Provenance = struct {
         }
     };
 
-    /// Null when `plane` keeps every face of `group` it moves (a face whose own plane is
+    /// Apart when `plane` keeps every face of `group` it moves (a face whose own plane is
     /// another) as far from the features it is apart from as the tolerance keeps them,
-    /// else such a face: the plane would take it within the tolerance and a feature's gap
-    /// of a vertex whose foot is in the face, or of an edge passing over it, that were
+    /// else such a face, pressed: the plane would take it within the tolerance and a
+    /// feature's gap of a vertex whose foot is in the face, or of an edge passing over it, that were
     /// farther from its own plane (a wall's outer side given a coplanar face's plane 7.5e-6
     /// in, 1.75e-5 from the cavity's side it was 2.5e-5 from: the void touched its outer
     /// shell, the 10K fuzz session, 2026-11-15). The features of both operands: what the
@@ -1640,9 +1670,16 @@ const Provenance = struct {
     /// nothing moves; a straight edge's height over a plane is linear, so its nearest over
     /// the face is at an end in it, where it crosses the face's boundary or where it crosses
     /// the plane, and only an edge with an end within reach of the plane, or crossing it,
-    /// can come near.
-    fn keepsApart(self: *Provenance, group: []const u32, n_a: u32, target: surfaces.Plane, diag: *Diagnostics) Error!?Face {
+    /// can come near. A face the plane takes the reach from a feature to within rounding,
+    /// and none it takes clearly within, is pressed at the tolerance (`brought`; D27), which
+    /// the choice of the group's plane refuses where it hangs on it (`representative`): a
+    /// plate's side 2e-4 from another's, in decimals, at a tolerance of 2e-4, and a hull's
+    /// side 1e-4 beyond it in one plane with it, the first plate's plane took the hull's
+    /// side the tolerance less 2.4e-16 from the second plate's side, pressed or not as the
+    /// placement rounds (find gh, 2026-11-29).
+    fn keepsApart(self: *Provenance, group: []const u32, n_a: u32, target: surfaces.Plane, diag: *Diagnostics) Error!Press {
         const p = self.paves;
+        var to_rounding: ?Press = null;
         for (group) |member| {
             const g = nodeFace(member, n_a);
             const body = p.operands[g.operand];
@@ -1653,7 +1690,7 @@ const Provenance = struct {
                 for (other.vertices.items, 0..) |v, vi| {
                     const m = p.vertex_of[k][vi];
                     if (v.tombstone or m == pave.NONE or self.onGroup(group, n_a, m)) continue;
-                    if (try self.brought(body, f, own, target, other.point(types.VertexIndex.of(vi)), incidence.reach(p.tol, v.gap), diag)) return g;
+                    if (pressOf(g, try self.brought(body, f, own, target, other.point(types.VertexIndex.of(vi)), incidence.reach(p.tol, v.gap), .measured, diag), &to_rounding)) |press| return press;
                 }
                 edges: for (other.edges.items, 0..) |e, ei| {
                     if (e.flags.tombstone or e.flags.degenerate or e.coedge == .none or e.curve.kind != .line) continue;
@@ -1663,31 +1700,78 @@ const Provenance = struct {
                     const reach = planar_faces.edgeReach(other, &e, p.tol);
                     const ha = target.height(a);
                     const hb = target.height(b);
-                    if (@abs(ha) > reach and @abs(hb) > reach and (ha > 0) == (hb > 0)) continue;
+                    if (beyond(target, a, ha, reach) and beyond(target, b, hb, reach) and (ha > 0) == (hb > 0)) continue;
                     // Where it crosses the plane, and where it crosses the face's boundary
                     if ((ha > 0) != (hb > 0)) {
-                        if (try self.brought(body, f, own, target, vec.lerp(a, b, ha / (ha - hb)), reach, diag)) return g;
+                        if (pressOf(g, try self.brought(body, f, own, target, vec.lerp(a, b, ha / (ha - hb)), reach, .measured, diag), &to_rounding)) |press| return press;
                     }
                     var crossings = traverse.Loops.init(body, f);
                     while (crossings.next() catch return corrupt(diag)) |l| {
                         var it = traverse.Coedges.init(body, l);
                         while (it.next() catch return corrupt(diag)) |c| {
                             const t = crossingAlong(own.frame, a, b, body.point(body.coedgeStart(c)), body.point(body.coedgeEnd(c))) orelse continue;
-                            if (try self.brought(body, f, own, target, vec.lerp(a, b, t), reach, diag)) return g;
+                            if (pressOf(g, try self.brought(body, f, own, target, vec.lerp(a, b, t), reach, .boundary, diag), &to_rounding)) |press| return press;
                         }
                     }
                 }
             }
         }
+        return to_rounding orelse .apart;
+    }
+
+    /// What a plane does to a face of a coplanar group (`keepsApart`): keeps it apart from
+    /// every feature, presses it within the tolerance of one, or presses it only to
+    /// rounding (D27).
+    const Press = union(enum) {
+        apart,
+        pressed: Face,
+        at_tolerance: struct { face: Face, comparison: canonical.Comparison },
+    };
+
+    /// `brought`'s verdict for face `g` as `keepsApart` folds it: a press (returned at
+    /// once), or none, a press to rounding kept in `at` (the first) while the rest is read.
+    fn pressOf(g: Face, verdict: canonical.Verdict, at: *?Press) ?Press {
+        switch (verdict) {
+            .same => return .{ .pressed = g },
+            .apart => {},
+            .at_tolerance => |c| if (at.* == null) {
+                at.* = .{ .at_tolerance = .{ .face = g, .comparison = c } };
+            },
+        }
         return null;
     }
 
+    /// Whether a point `q` at `height` over `target` lies clearly beyond `reach` of it
+    /// (`reachOf`).
+    fn beyond(target: surfaces.Plane, q: Vec3, height: f64, reach: f64) bool {
+        return reachOf(target, q, height, reach) == .apart;
+    }
+
+    /// Whether a point `q` at `height` over `target` lies within `reach` of it, beyond it,
+    /// or at it to rounding (D27's band at `q` and the plane's origin, which the height is
+    /// measured from).
+    fn reachOf(target: surfaces.Plane, q: Vec3, height: f64, reach: f64) canonical.Verdict {
+        return canonical.verdict(&.{canonical.Comparison.distance(@abs(height), reach, canonical.magnitude(&.{ q, target.frame.origin }))});
+    }
+
+    /// Where `q`'s foot lies against a face, for `brought`: measured (`in_face.classify`),
+    /// or on its boundary by construction (where an edge crosses the face's boundary in
+    /// its plane, `crossingAlong`).
+    const Foot = enum { measured, boundary };
+
     /// Whether `plane` brings point `q` within `reach` of face `f` (its foot in the face or
-    /// on its boundary) from farther than `reach` off the face's own plane `own`.
-    fn brought(self: *Provenance, body: *const Body, f: types.FaceIndex, own: surfaces.Plane, target: surfaces.Plane, q: Vec3, reach: f64, diag: *Diagnostics) Error!bool {
+    /// on its boundary) from farther than `reach` off the face's own plane `own`: the same,
+    /// apart, or at the tolerance where `q`'s height over `plane` is `reach` to rounding
+    /// (D27). A point where an edge crosses the face's boundary (`foot` `.boundary`) is on
+    /// it by construction: classified again, a corner edge of a plate crossing a hull's
+    /// edge exactly over the hull's face's boundary read outside the face in place and on
+    /// its boundary mirrored (find gh).
+    fn brought(self: *Provenance, body: *const Body, f: types.FaceIndex, own: surfaces.Plane, target: surfaces.Plane, q: Vec3, reach: f64, foot: Foot, diag: *Diagnostics) Error!canonical.Verdict {
         _ = self;
-        if (@abs(target.height(q)) > reach or @abs(own.height(q)) <= reach) return false;
-        return try in_face.classify(body, f, q, in_face.uvOf(body, f, q), 0, diag) != .outside;
+        const within = reachOf(target, q, target.height(q), reach);
+        if (within == .apart or @abs(own.height(q)) <= reach) return .apart;
+        if (foot == .measured and try in_face.classify(body, f, q, in_face.uvOf(body, f, q), 0, diag) == .outside) return .apart;
+        return within;
     }
 
     /// Whether the paves put merged vertex `m` on a face of `group` (`Paves.onFace`, its

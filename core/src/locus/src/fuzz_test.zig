@@ -765,6 +765,24 @@ const GG_HULL_NUDGE: vec.Vec3 = .{ 2.0000000005684343e-4, -2e-4, -1.999999999431
 const GG_HULL_SHIFTS = [_]f64{ 0, -3e-11, 7e-13, 3e-11, -1e-9, -1e-6, 1e-6 };
 const GG_MOVE_AXIS: vec.Vec3 = .{ 1, 2, 3 };
 const GG_MOVE_SHIFT: vec.Vec3 = .{ 1000, -2000, 500 };
+/// Find gh (the locus session on 59ce02d1, session 1, run 89448), as the fuzzer drew it: the
+/// plate over `GH_FIRST` moved `GH_FIRST_MOVE` and nudged `GH_FIRST_NUDGE`, joined with the
+/// plate over `GH_SECOND` turned a quarter turn about z through the grid's middle and nudged
+/// `GH_SECOND_NUDGE` and each of `GH_SECOND_SHIFTS` in x, both at the plates' zone; then the
+/// step with the hull of `GH_HULL` nudged `GH_HULL_NUDGE` at the tests' zone. The first
+/// plate's side at x = 1.9999 and the hull's at x = 1.9998 are one coplanar group, and the
+/// first plate's plane, moving the group least, takes the hull's side the reach of the
+/// second plate's side at x = 2.0001 (exactly the tolerance in the find, to rounding), where
+/// the second plate's corner edge crosses the hull's side's edge; then within it, either
+/// side within the band, and beyond it.
+const GH_FIRST = [2]vec.Vec3{ .{ 2, 2, 2 }, .{ 52, 102, 4 } };
+const GH_FIRST_MOVE: vec.Vec3 = .{ 0, 1, 0 };
+const GH_FIRST_NUDGE: vec.Vec3 = .{ -1e-4, 0, 5e-5 };
+const GH_SECOND = [2]vec.Vec3{ .{ -98, 2, 1 }, .{ 2, 52, 4 } };
+const GH_SECOND_NUDGE: vec.Vec3 = .{ 1e-4, -1e-4, -2e-2 };
+const GH_SECOND_SHIFTS = [_]f64{ 0, 1e-14, -1e-14, -5e-5, 5e-5 };
+const GH_HULL = [_]vec.Vec3{ .{ 3, 1, 0 }, .{ 2, 4, 1 }, .{ 3, 2, 2 }, .{ 2, 1, 4 }, .{ 2, 0, 2 }, .{ 4, 2, 4 } };
+const GH_HULL_NUDGE: vec.Vec3 = .{ -2e-4, 2e-2, -1e-4 };
 /// Find fu (the locus_solids session on 634fd16f, session 3, run 148895), as the fuzzer drew
 /// it, all at the tests' zone: the plate with a gap of `FU_PLATE_XSECTS` tolerances about
 /// `FU_FIRST_AT` across `FU_FIRST_LO` to `FU_FIRST_HI`, moved `FU_FIRST_MOVE` and nudged
@@ -4782,6 +4800,88 @@ test "Fuzz solids: a point at a face's boundary to rounding that decides nothing
     };
 }
 
+test "Fuzz solids: a coplanar group's plane that takes a face the tolerance from a feature to within rounding is refused where it would be chosen, a plate's corner edge over a hull's side, mirrored, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find gh on 59ce02d1 (run 89448): plate ∪ plate, then with a hull.
+    // The first plate's side (x = 1.9999) and the hull's (x = 1.9998) are one coplanar
+    // group; the first plate's plane moves it least (its side is the most of it), but it
+    // takes the hull's side the tolerance less 2.4e-16 from the second plate's side
+    // (x = 2.0001, exactly the tolerance in decimals) where that plate's corner edge crosses
+    // the edge of the hull's side. Whether the plane presses the hull's side there
+    // (`Provenance.keepsApart`) read the crossing's foot again (`in_face.classify`, no
+    // tolerance) on the boundary it was built on: outside in place, the plate's plane
+    // taken and the difference refused by the overlap rules (the hull's wall in the
+    // second plate at its side's plane to rounding); on the boundary mirrored, the hull's
+    // plane taken and the difference made. The crossing is on the boundary by
+    // construction, and a press to rounding is refused where it changes the plane chosen
+    // (D27, as a plane holding the group to rounding): refused alike. The second plate
+    // shifted by each of `GH_SECOND_SHIFTS` in x (within the band, then pressing clearly,
+    // the hull's plane, and clear, the first plate's), the chain moved whole by each of the
+    // moves (the first step made of the moved solids), the last step's union and
+    // intersection decided alike either way round, every operation through the solids
+    // oracles; and the chain as drawn through the mirrored replay
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.rotate(vec.Z3, std.math.pi),
+        Affine.mirror(vec.X3),
+        Affine.translate(EI_FAR),
+        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const plate_tol = tolerance.Tolerance.fromZone(PLATE_ZONE);
+    var first_shape = try boxFrom(GH_FIRST[0], GH_FIRST[1], plate_tol, &diag);
+    defer first_shape.deinit();
+    var first = try placedAbout(&first_shape, vec.Z3, 0, GH_FIRST_MOVE, GH_FIRST_NUDGE, &diag);
+    defer first.deinit();
+    var second_shape = try boxFrom(GH_SECOND[0], GH_SECOND[1], plate_tol, &diag);
+    defer second_shape.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &GH_HULL, &diag);
+    defer hull_shape.deinit();
+    var hull_body = try placedAbout(&hull_shape, vec.Z3, 0, vec.ZERO3, GH_HULL_NUDGE, &diag);
+    defer hull_body.deinit();
+    // The chain as drawn, each operation of the last step mirrored as the oracle replays it
+    {
+        var second = try placedAbout(&second_shape, vec.Z3, std.math.pi / 2.0, vec.ZERO3, GH_SECOND_NUDGE, &diag);
+        defer second.deinit();
+        var joined = try solid_boolean.tests.sound(&first, &second, .@"union");
+        defer joined.deinit();
+        const steps = [_]oracle.Step{.{ .other = second, .op = .@"union" }};
+        for (oracle.OPS) |op| {
+            errdefer std.debug.print("the chain as drawn, the {t}\n", .{op});
+            if (solid_boolean.pipeline.boolean(talloc.allocator(), &joined, &hull_body, op, .{}, &diag, null)) |made| {
+                var result = made;
+                defer result.deinit();
+                const all = steps ++ [_]oracle.Step{.{ .other = hull_body, .op = op }};
+                try oracle.expectMirrored(&first, &all, &result, SOLID_REACH, &diag);
+            } else |err| {
+                try oracle.clean(err);
+                try oracle.expectMirroredRefused(&first, &steps, &hull_body, op, &diag);
+            }
+        }
+    }
+    for (GH_SECOND_SHIFTS) |shift| {
+        var second = try placedAbout(&second_shape, vec.Z3, std.math.pi / 2.0, vec.ZERO3, vec.add(GH_SECOND_NUDGE, .{ shift, 0, 0 }), &diag);
+        defer second.deinit();
+        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (moves, 0..) |move, m| {
+            var moved_first = try transform.transform(talloc.allocator(), &first, &move, .{}, &diag);
+            defer moved_first.deinit();
+            var moved_second = try transform.transform(talloc.allocator(), &second, &move, .{}, &diag);
+            defer moved_second.deinit();
+            var joined = try solid_boolean.tests.sound(&moved_first, &moved_second, .@"union");
+            defer joined.deinit();
+            var c = try transform.transform(talloc.allocator(), &hull_body, &move, .{}, &diag);
+            defer c.deinit();
+            errdefer std.debug.print("the second plate shifted {e} in x, move {d}\n", .{ shift, m });
+            outcomes[m] = try expectStepEitherWay(&joined, &c, &diag);
+        }
+        try expectMovedAlike(&outcomes);
+    }
+}
+
 /// The outcomes of a step moved by the families' six moves (in place, a quarter and a half
 /// turn about z, mirrored, far out, far out mirrored): mirrored as not, in place and far
 /// out (a mirror rounds nothing); turned, each operation as in place or refused, a
@@ -6657,6 +6757,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // turn, 2.2e3 out), a vertex more (a line off its record's vertices is known to their
         // rounding times the lever, `simplify.Known`)
         "solids 2 0 2 0 4 0 3 2 2 10 0 9 10 3 3 2 2 3 1 3 3 4 2 1 12 0 11 13 0 2 3 0 3 2 1 4 0 1 4 1 3 4 1 3 8 14 15 0 2 1 8 0 2 2 0 3 0 4 0 1 4 4 0 0 4 2 3 4 3 4 4 2 0 2 0 3 2 11 8 10 5 0 3 0 1",
+        // The locus session on 59ce02d1 (gh, run 89448): plate ∪ plate, then with a hull. The
+        // first plate's plane, given to the hull's side in one plane with it, took that side
+        // the tolerance to rounding from the second plate's side where its corner edge
+        // crosses the side's edge; read again, that crossing was outside the side in place
+        // and on its boundary mirrored, the difference refused one way and made the other
+        // (refused alike where the press to rounding changes the plane chosen)
+        "solids 2 2 3 2 4 2 4 2 2 6 2 3 15 3 1 2 0 2 2 3 1 4 0 2 0 3 5 6 14 16 0 1 1 6 3 1 0 2 4 1 3 2 2 2 1 4 2 0 2 4 2 4 1 3 8 13 6 11 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

@@ -1414,7 +1414,12 @@ importing only those before it, which the layering test holds):**
   faces facing both ways ordered in a circle and the sort took the operands' order: finds
   gc, gd, 2026-11-29), and gives no face of the group
   a plane taking it within the tolerance of a feature of either operand the paves put on
-  none of the group's faces (`keepsApart`, find fu, 2026-11-29). Two kept fragments of one operand, of faces facing
+  none of the group's faces (`keepsApart`, find fu, 2026-11-29); a point where an edge
+  crosses a face's boundary is on it by construction, not classified again, and a plane
+  taking a face the tolerance from a feature to within rounding (D27) is refused
+  `at_tolerance` where, taken as keeping it apart, it would be chosen in place of the plane
+  chosen (find gh, 2026-11-29: the crossing read outside the face in place and on its
+  boundary mirrored, a difference refused one way and made the other). Two kept fragments of one operand, of faces facing
   apart, one lying in the other's plane (every corner within its reach) over a point
   inside the other, are refused `below_feature_size` before assembly (Leo, 2026-11-16,
   the fragment rule): the cut left a piece of a band of the operand thinner than the
