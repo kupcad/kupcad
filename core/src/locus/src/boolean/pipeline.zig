@@ -1373,7 +1373,7 @@ const Provenance = struct {
     /// shared faces), each given one face's plane (OCCT's same-domain representative): of
     /// those whose plane holds every face of the group within the intersection tolerance,
     /// the one moving the group's kept fragments least (`moved`, the report's shift), a tie
-    /// to rounding by the boolean's tie rule (`planar_faces.TieFace.before`); for one region
+    /// by the boolean's tie rule (`planar_faces.TieFace.before`); for one region
     /// that is the plane nearest its corners, as a twin's copy is chosen
     /// (`classify.represents`). Not the first operand's first: two planes 1.9e-4 apart at a
     /// tolerance of 2e-4 both held a plate's top and a box's, each order of the operands
@@ -1394,6 +1394,13 @@ const Provenance = struct {
     /// fuzz session, 2026-11-14, the operands swapped). With no plane holding the group, a
     /// face the tolerance from one to within rounding is refused (`at_tolerance`), else
     /// the group (`gap_too_large`: one plane for it would move a face past the tolerance).
+    /// Two planes moving the group alike to the rounding at the largest coordinate the
+    /// tolerance takes (`canonical.largestBand`) are a tie, not to this placement's rounding:
+    /// the plates' tops 1e-4 apart moved their fragments 6e-11 apart, told apart in place
+    /// (the second's plane) and tied moved whole 3.7e5 out (the tie rule's, the first's),
+    /// and a cutter's bottom at the angular tolerance less D27's band to that top moved
+    /// their edge 7e-3, the result's area 1.4 (find fl, 2026-11-29). Within that band the
+    /// choice changes the faces by less than any placement can round them by.
     fn samePlanes(self: *Provenance, diag: *Diagnostics) Error!void {
         const p = self.paves;
         const n_a: u32 = @intCast(p.operands[0].faces.items.len);
@@ -1467,9 +1474,12 @@ const Provenance = struct {
                 .apart => {},
             }
         }
-        // The least moved first: those as little as the least to rounding by the tie rule
+        // The least moved first: those as little as the least to rounding at the largest
+        // coordinate the tolerance takes (`canonical.largestBand`), by the tie rule
         // (`planar_faces.TieFace.before`, at the group's points' centroid), then the rest by
-        // how much they move
+        // how much they move. Not to this placement's rounding: a measure's rounding grows
+        // with the model's distance from the origin, so a pair this placement tells apart
+        // and a far one ties went by the measure in place and by the tie rule far out
         var least = std.math.inf(f64);
         for (holding.items) |candidate| least = @min(least, candidate.moved);
         var centroid = vec.ZERO3;
@@ -1481,7 +1491,7 @@ const Provenance = struct {
             at: Vec3,
             paves: *const pave.Paves,
             fn first(o: @This(), x: Candidate) bool {
-                return canonical.sameToRounding(x.moved, o.least, o.scale);
+                return x.moved - o.least <= canonical.largestBand(o.paves.tol);
             }
             fn tieFace(o: @This(), x: Candidate) planar_faces.TieFace {
                 return .of(o.paves.operands[x.face.operand], x.face.operand, x.face.face);

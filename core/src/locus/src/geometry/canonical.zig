@@ -24,6 +24,7 @@ const types = @import("types.zig");
 const curves = @import("curves.zig");
 const surfaces = @import("surfaces.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
+const SCALE_GUARD = @import("../diagnostics.zig").SCALE_GUARD;
 const Vec3 = vec.Vec3;
 
 /// How near its limit a measure may come, in ulps of the quantities it is measured from,
@@ -118,6 +119,14 @@ pub const Tally = struct {
 /// replay, 2026-11-16).
 pub fn sameToRounding(a: f64, b: f64, scale: f64) bool {
     return @abs(a - b) <= Comparison.distance(a, b, scale).band;
+}
+
+/// The rounding at the largest coordinate `tol` takes (`zone / SCALE_GUARD`, past which a
+/// model is refused, `too_large_for_tolerance`): the most a distance is rounded by wherever
+/// the model lies, so a choice that takes two measures within it as a tie takes them alike
+/// in every placement.
+pub fn largestBand(tol: Tolerance) f64 {
+    return Comparison.distance(0, tol.zone, tol.zone / SCALE_GUARD).band;
 }
 
 /// The size of the largest coordinate of `points`: what their distances are rounded at.

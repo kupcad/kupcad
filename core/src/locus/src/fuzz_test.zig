@@ -500,6 +500,37 @@ const FO_TOP = [2]vec.Vec3{ .{ 0, 0, 3 }, .{ 4, 4, 4 } };
 const FO_TOP_NUDGE: vec.Vec3 = .{ -3.9999999943156584e-5, 3.9999999943156584e-5, 0 };
 const FO_TOP_SHIFTS = [_]f64{ 0, 1e-5, -1e-5, -1e-4 };
 const FO_TOP_SLIDES = [_]f64{ 0, -4e-5 };
+/// Find fl (the locus_solids session on cf0456b6, session 1, run 27462), as the fuzzer drew
+/// it: the plate over `FL_FIRST` nudged `FL_FIRST_NUDGE`, joined with the plate over
+/// `FL_SECOND` moved `FL_SECOND_MOVE` and nudged `FL_SECOND_NUDGE` (each of
+/// `FL_SECOND_SHIFTS` more in y and `FL_SECOND_LIFTS` more in z), both at a zone of
+/// `FL_PLATE_ZONE`; then with the hull of `FL_HULL` turned `FL_HULL_TURN` about z and nudged
+/// `FL_HULL_NUDGE` at the tests' zone; then cut to the plate over `FL_CUTTER` turned each of
+/// `FL_CUTTER_TURNS` about x, moved `FL_CUTTER_MOVE` and nudged `FL_CUTTER_NUDGE`, at the
+/// plates' zone; all turns through the grid's middle. The plates' tops 1e-4 apart in the
+/// find, their kept areas the same but for the nudges: one plane for both, which moves
+/// their fragments by 5.0000032e-5 on the first's and 4.9999969e-5 on the second's. The
+/// cutter's bottom meets the union's top at the angular tolerance less D27's band (the
+/// find's turn) and at 1e-2, so the plane the top takes moves that edge by the planes'
+/// distance over the angle. `FL_MOVE_TURN` is the find's turn of the chain moved whole,
+/// about y, shifted `FL_MOVE_SHIFT`.
+const FL_FIRST = [2]vec.Vec3{ .{ 52, -98, 3 }, .{ 102, 102, 4 } };
+const FL_FIRST_NUDGE: vec.Vec3 = .{ 1e-4, 5e-5, 1e-4 };
+const FL_SECOND = [2]vec.Vec3{ .{ -98, 52, 3 }, .{ 102, 102, 4 } };
+const FL_SECOND_MOVE: vec.Vec3 = .{ -1, 0, 0 };
+const FL_SECOND_NUDGE: vec.Vec3 = .{ 0, -5e-5, 2.000000014495072e-4 };
+const FL_SECOND_SHIFTS = [_]f64{ 0, 2.5e-5, 5e-5 };
+const FL_SECOND_LIFTS = [_]f64{ 0, -5e-5, 5e-5 };
+const FL_PLATE_ZONE: f64 = 1e-4;
+const FL_HULL = [_]vec.Vec3{ .{ 4, 4, 3 }, .{ 3, 0, 1 }, .{ 0, 3, 4 }, .{ 1, 1, 4 }, .{ 1, 0, 2 }, .{ 0, 4, 4 }, .{ 0, 0, 1 }, .{ 4, 3, 2 } };
+const FL_HULL_TURN: f64 = TURN_AT_ANGLE - TURN_BAND;
+const FL_HULL_NUDGE: vec.Vec3 = .{ -2e-2, -5e-5, 2e-4 };
+const FL_CUTTER = [2]vec.Vec3{ .{ -98, 2, 3 }, .{ 2, 102, 4 } };
+const FL_CUTTER_TURNS = [_]f64{ TURN_AT_ANGLE - TURN_BAND, 1e-2 };
+const FL_CUTTER_MOVE: vec.Vec3 = .{ 1, 0, 0 };
+const FL_CUTTER_NUDGE: vec.Vec3 = .{ 0, 2e-4, 1e-4 };
+const FL_MOVE_TURN: f64 = TURN_AT_ANGLE + TURN_BAND;
+const FL_MOVE_SHIFT: vec.Vec3 = .{ 1e5, -2e5, 3e5 };
 /// Find fk (the locus_solids session on c3df3d81, session 1, run 49136), as the fuzzer
 /// drew it: the hull of `FK_HULL` nudged `FK_HULL_NUDGE` joined with the hull of
 /// `FK_OTHER_HULL` moved `FK_OTHER_MOVE` and nudged `FK_OTHER_NUDGE`, then the box over
@@ -3462,6 +3493,24 @@ test "Fuzz solids: two faces' marks at one place along their line are not ordere
     // oracles; and the chain as drawn through the mirrored replay
     const moves = [_]Affine{
         Affine.translate(vec.ZERO3),
+test "Fuzz solids: a coplanar group's plane chosen by what it moves takes two planes moving it alike to the largest coordinate's rounding as a tie, the chain moved whole, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find fl on cf0456b6 (run 27462), as the fuzzer drew it:
+    // plate ∪ plate ∪ hull ∩ plate. The plates' tops, 1e-4 apart, are one coplanar group,
+    // given the plane of the face that moves the group's kept fragments least
+    // (`Provenance.representative`): 4.9999969e-5 on the second's, 5.0000032e-5 on the
+    // first's, the nudges' share of their areas. In place that told them apart and the top
+    // took the second's plane; moved whole (turned at the angular band's edge, 3.7e5 out)
+    // the rounding there tied them and the tie rule took the first's (the inner). The
+    // cutter's bottom meets that top at the angular tolerance less D27's band, so the edge
+    // between them moved by 1e-4 over the angle, 7e-3, and the result's area by 1.4. Two
+    // planes moving the group alike to the rounding at the largest coordinate the
+    // tolerance takes are a tie wherever the model lies. The second plate shifted by each
+    // of `FL_SECOND_SHIFTS` in y and lifted by each of `FL_SECOND_LIFTS`, the cutter turned
+    // by each of `FL_CUTTER_TURNS`; the chain moved whole by each of the moves, the plates'
+    // union decided alike either way round, every operation through the solids oracles
+    const moves = [_]Affine{
         Affine.rotate(vec.Z3, std.math.pi / 2.0),
         Affine.rotate(vec.Z3, std.math.pi),
         Affine.mirror(vec.X3),
@@ -3592,6 +3641,49 @@ test "Fuzz solids: a tied common block takes the line lying nearer the planes it
             if (m == 1 or m == 2) {
                 for (outcome, unmirrored) |op, plain| try testing.expect(op == .refused or std.meta.eql(op, plain));
             } else try testing.expectEqualDeep(unmirrored, outcome);
+        Affine.translate(FL_MOVE_SHIFT).compose(&Affine.rotate(vec.Y3, FL_MOVE_TURN)),
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const plates = tolerance.Tolerance.fromZone(FL_PLATE_ZONE);
+    const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
+    var first_shape = try boxFrom(FL_FIRST[0], FL_FIRST[1], plates, &diag);
+    defer first_shape.deinit();
+    var first = try transform.transform(talloc.allocator(), &first_shape, &Affine.translate(FL_FIRST_NUDGE), .{}, &diag);
+    defer first.deinit();
+    var second_shape = try boxFrom(FL_SECOND[0], FL_SECOND[1], plates, &diag);
+    defer second_shape.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FL_HULL, &diag);
+    defer hull_shape.deinit();
+    var hull_body = try transform.transform(talloc.allocator(), &hull_shape, &Affine.translate(FL_HULL_NUDGE).compose(&Affine.rotateAbout(middle, vec.Z3, FL_HULL_TURN)), .{}, &diag);
+    defer hull_body.deinit();
+    var cutter_shape = try boxFrom(FL_CUTTER[0], FL_CUTTER[1], plates, &diag);
+    defer cutter_shape.deinit();
+    for (FL_CUTTER_TURNS) |turn| for (FL_SECOND_SHIFTS) |shift| for (FL_SECOND_LIFTS) |lift| {
+        const second_place = Affine.translate(vec.add(FL_SECOND_NUDGE, .{ 0, shift, lift })).compose(&Affine.translate(FL_SECOND_MOVE));
+        const second = try transform.transform(talloc.allocator(), &second_shape, &second_place, .{}, &diag);
+        const cutter_place = Affine.translate(FL_CUTTER_NUDGE).compose(&Affine.translate(FL_CUTTER_MOVE).compose(&Affine.rotateAbout(middle, vec.X3, turn)));
+        var steps = [_]oracle.Step{
+            .{ .other = second, .op = .@"union" },
+            .{ .other = try hull_body.clone(talloc.allocator()), .op = .@"union" },
+            .{ .other = try transform.transform(talloc.allocator(), &cutter_shape, &cutter_place, .{}, &diag), .op = .intersection },
+        };
+        defer for (&steps) |*step| step.other.deinit();
+        var result = try first.clone(talloc.allocator());
+        defer result.deinit();
+        for (steps) |step| {
+            var next = try solid_boolean.pipeline.boolean(talloc.allocator(), &result, &step.other, step.op, .{}, &diag, null);
+            std.mem.swap(Body, &result, &next);
+            next.deinit();
+        }
+        for (moves, 0..) |move, m| {
+            errdefer std.debug.print("the cutter turned {d}, the second plate shifted {e} more in y and {e} in z, move {d}\n", .{ turn, shift, lift, m });
+            var a = try transform.transform(talloc.allocator(), &first, &move, .{}, &diag);
+            defer a.deinit();
+            var b = try transform.transform(talloc.allocator(), &second, &move, .{}, &diag);
+            defer b.deinit();
+            _ = try expectStepEitherWay(&a, &b, &diag);
+            try oracle.expectMovedWhole(&first, &steps, &result, &move, vec.length(move.point(vec.ZERO3)) + SOLID_REACH, &diag);
         }
     };
 }
@@ -4924,6 +5016,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // only, refused forward and made the other way round (Provenance.tiedLines: the
         // line nearer the planes its faces may take)
         "solids 1 6 3 1 2 3 0 1 4 0 0 4 1 3 3 1 2 4 1 1 3 0 1 0 1 10 -2 11 12 3 0 -1 0 0 2 5 3 1 6 0 0 4 3 2 2 0 1 1 0 1 3 4 1 2 2 0 4 2 2 10 2 3 5 0 1 0 0 3 2 4 3 4 1 1 12 10 10 9 1",
+        // The locus_solids session on cf0456b6 (fl, run 27462): plate ∪ plate ∪ hull ∩ plate,
+        // the plates' tops 1e-4 apart one group whose two planes moved it 6e-11 apart, told
+        // apart in place and tied moved whole 3.7e5 out; the cutter's bottom at the angular
+        // band's edge to that top moved their edge 7e-3 (a tie to the largest coordinate's
+        // rounding the tolerance takes, alike wherever the model lies)
+        "solids 2 3 4 0 4 3 4 1 3 5 3 5 2 3 2 2 0 4 3 4 3 4 2 2 -2 4 11 9 0 2 1 8 4 4 3 3 0 1 0 3 4 1 1 4 1 0 2 0 4 4 0 0 1 4 3 2 0 2 5 1 14 4 7 12 0 1 2 0 2 2 4 3 4 0 0 5 3 2 7 5 12 2 1 6 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

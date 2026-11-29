@@ -86,7 +86,8 @@ pub const Interner = struct {
     /// An interner for an empty arena at `tol`: points weld within `zone`, records are
     /// looked up within `zone` of their key.
     pub fn init(tol: Tolerance) Interner {
-        const margin = largestBand(tol);
+        // How far past the zone a lookup may have to reach
+        const margin = canonical.largestBand(tol);
         return .{
             .tol = tol,
             .points = grid.PointWelder.initWithMargin(tol.zone, margin),
@@ -261,12 +262,6 @@ pub const Interner = struct {
         return ref;
     }
 };
-
-/// The rounding of the largest coordinate `tol` takes (`zone / SCALE_GUARD`): how far past
-/// the zone a lookup may have to reach.
-fn largestBand(tol: Tolerance) f64 {
-    return canonical.Comparison.distance(0, tol.zone, tol.zone / SCALE_GUARD).band;
-}
 
 /// A lookup's candidates of type `T` compared with `same(kept, item, tol)`.
 fn Records(comptime T: type, comptime same: anytype) type {
