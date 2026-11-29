@@ -628,7 +628,7 @@ fn touching(body: *const Body, f: types.FaceIndex, g: types.FaceIndex, piece: Pi
 
 /// A point of a piece, its reach beyond the tolerance, the vertex it is when an end is
 /// one, and for the middle the vertices the ends are.
-const At = struct { p: Vec3, gap: f64, vertex: planar_faces.VertexOf = .{}, ends: [2]planar_faces.VertexOf = .{ .{}, .{} } };
+const At = planar_faces.At;
 
 /// The points a piece is judged at: its ends and its middle, or its one point.
 const Points = struct { items: [3]At, count: usize };
@@ -649,10 +649,10 @@ fn pointsOf(piece: Piece) Points {
 /// edge to the box's corner in the box's left face's plane by that gap, 2.05e-4 from that
 /// face's edges at a tolerance of 2e-4). A vertex of the face is on it by record
 /// (`planar_faces.VertexOf`; eh), and so is the middle of a piece between the two ends of
-/// one of its straight edges (`VertexOf.endsAnEdgeOf`; es).
+/// one of its straight edges (`VertexOf.endsAnEdgeOf`; es), as `meet` places its gaps
+/// (`planar_faces.placeAt`, the one decision; fw).
 fn onBoundary(body: *const Body, f: types.FaceIndex, at: At, tol: Tolerance, diag: *Diagnostics) Error!bool {
-    if (try at.ends[0].endsAnEdgeOf(at.ends[1], body, f, diag)) return true;
-    return try planar_faces.placeVertex(body, f, at.p, at.gap, at.vertex, tol, diag) == .boundary;
+    return try planar_faces.placeAt(body, f, at, tol, diag) == .boundary;
 }
 
 /// Whether faces `f` and `g`, one lying in the other's plane, cover a region together: the

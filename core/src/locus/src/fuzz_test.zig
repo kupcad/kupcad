@@ -571,6 +571,30 @@ const FU_BOX = [2]vec.Vec3{ .{ 2, 1, 2 }, .{ 3, 2, 4 } };
 const FU_BOX_SCALE: vec.Vec3 = .{ 2, 2, 1 };
 const FU_BOX_NUDGE: vec.Vec3 = .{ 0, 1e-5, -1e-5 };
 const FU_BOX_SHIFTS = [_]f64{ 2.000000008526513e-5, 2.0000000113686838e-5, 2.001e-5, 2.5e-5, 3e-5 };
+/// Find fw (the locus_solids session on e40838c9, session 3, run 302556), as the fuzzer
+/// drew it, all at the tests' zone: the box over `FW_FIRST` scaled `FW_FIRST_SCALE`, moved
+/// `FW_FIRST_MOVE` and nudged `FW_FIRST_NUDGE`; joined with the hull of `FW_HULL` moved
+/// `FW_HULL_MOVE` and nudged `FW_HULL_NUDGE`, then with the box over `FW_SECOND` nudged
+/// `FW_SECOND_NUDGE`; less the box over `FW_CUT` nudged `FW_CUT_NUDGE` and each of
+/// `FW_CUT_SHIFTS` more in y. The hull's front (y = 2e-5) and the second box's (y = 1e-5)
+/// put two merged vertices at y = 1.5e-5 on the cutter's bottom edge, its line at y = -5e-6:
+/// the result's edge between them on that line, the tolerance less 2.8e-14 off the chord
+/// its ends span in the find; then a band either way, 1e-6 within and past. The find's
+/// chain was moved whole turned `FW_MOVE_TURN` about z, shifted `FW_MOVE_SHIFT`.
+const FW_FIRST = [2]vec.Vec3{ .{ 2, 3, 0 }, .{ 4, 4, 1 } };
+const FW_FIRST_SCALE: vec.Vec3 = .{ 0.5, 1, 1 };
+const FW_FIRST_MOVE: vec.Vec3 = .{ 0, 1, 0 };
+const FW_FIRST_NUDGE: vec.Vec3 = .{ 1.9999999928945728e-5, 0, -2e-5 };
+const FW_HULL = [_]vec.Vec3{ .{ 1, 0, 0 }, .{ 4, 1, 2 }, .{ 4, 0, 4 }, .{ 1, 4, 1 }, .{ 1, 0, 1 }, .{ 0, 2, 3 }, .{ 0, 3, 0 }, .{ 2, 2, 1 } };
+const FW_HULL_MOVE: vec.Vec3 = .{ -0.5, 0, 0 };
+const FW_HULL_NUDGE: vec.Vec3 = .{ 0, 1.9999999943156583e-5, -2e-3 };
+const FW_SECOND = [2]vec.Vec3{ .{ 0, 0, 1 }, .{ 3, 4, 2 } };
+const FW_SECOND_NUDGE: vec.Vec3 = .{ -2e-3, 1e-5, -2e-5 };
+const FW_CUT = [2]vec.Vec3{ .{ 0, 0, 1 }, .{ 2, 4, 2 } };
+const FW_CUT_NUDGE: vec.Vec3 = .{ 1.9999999943156583e-5, -5e-6, -2.000000005684342e-5 };
+const FW_CUT_SHIFTS = [_]f64{ 0, 2.842170943040401e-14, -2.842170943040401e-14, 1e-6, -1e-6 };
+const FW_MOVE_TURN: f64 = TURN_AT_ANGLE + TURN_BAND;
+const FW_MOVE_SHIFT: vec.Vec3 = .{ 1000, -2000, 500 };
 /// Find fq (the locus session on cf0456b6, session 1, run 38428), as the fuzzer drew it,
 /// at the tests' zone: the box over `FQ_FIRST` turned π about z and nudged
 /// `FQ_FIRST_NUDGE`, joined with the box over `FQ_SECOND` moved `FQ_SECOND_MOVE` and
@@ -4455,6 +4479,94 @@ test "Fuzz solids: a copy of a face's edge where two solids touch along it lies 
     }
 }
 
+test "Fuzz solids: a gap between the two ends of a face's own edge lies on its boundary by record, the edge on its line the tolerance off their chord, the chain moved whole, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find fw on e40838c9 (run 302556), as the fuzzer drew it:
+    // box ∪ hull ∪ box − box. The difference's edge between two merged vertices (the hull's
+    // front and the second box's, 1e-5 apart, at y = 1.5e-5) lies on the cutter's line at
+    // y = -5e-6, the tolerance less 2.8e-14 off the chord its ends span. The overlap rules
+    // cut the two faces of that edge into gaps between their marks and placed each gap's
+    // middle in both faces measured: on the boundary in place, at it to rounding moved whole
+    // (turned at the angular band's edge, 2.2e3 out: 2e-5 and 2e-13 against a band of
+    // 3e-11), refused `at_tolerance` on a result the boolean made. The middle of a segment
+    // between the two ends of a face's straight edge is that edge, on the face's boundary by
+    // record (`planar_faces.placeAt`), as the pieces' rule already took it (es). The cutter
+    // shifted by each of `FW_CUT_SHIFTS` in y, the chain moved whole by each of the moves,
+    // every operation of the last step either way round through the solids oracles; the
+    // difference made in place moved by each move; the last step's operands mirrored as
+    // not, turned as not or refused
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.rotate(vec.Z3, std.math.pi),
+        Affine.mirror(vec.X3),
+        Affine.translate(EI_FAR),
+        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+        Affine.translate(FW_MOVE_SHIFT).compose(&Affine.rotate(vec.Z3, FW_MOVE_TURN)),
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var first_shape = try boxFrom(FW_FIRST[0], FW_FIRST[1], tol, &diag);
+    defer first_shape.deinit();
+    var first = try euPlaced(&first_shape, 0, FW_FIRST_SCALE, FW_FIRST_MOVE, FW_FIRST_NUDGE, &diag);
+    defer first.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FW_HULL, &diag);
+    defer hull_shape.deinit();
+    var second_shape = try boxFrom(FW_SECOND[0], FW_SECOND[1], tol, &diag);
+    defer second_shape.deinit();
+    var cut_shape = try boxFrom(FW_CUT[0], FW_CUT[1], tol, &diag);
+    defer cut_shape.deinit();
+    for (FW_CUT_SHIFTS) |shift| {
+        var steps = [_]oracle.Step{
+            .{ .other = try euPlaced(&hull_shape, 0, null, FW_HULL_MOVE, FW_HULL_NUDGE, &diag), .op = .@"union" },
+            .{ .other = try euPlaced(&second_shape, 0, null, vec.ZERO3, FW_SECOND_NUDGE, &diag), .op = .@"union" },
+            .{ .other = try euPlaced(&cut_shape, 0, null, vec.ZERO3, vec.add(FW_CUT_NUDGE, .{ 0, shift, 0 }), &diag), .op = .difference },
+        };
+        defer for (&steps) |*step| step.other.deinit();
+        var joined = try solid_boolean.tests.sound(&first, &steps[0].other, steps[0].op);
+        defer joined.deinit();
+        var before_last = try solid_boolean.tests.sound(&joined, &steps[1].other, steps[1].op);
+        defer before_last.deinit();
+        var made: ?Body = solid_boolean.pipeline.boolean(talloc.allocator(), &before_last, &steps[2].other, steps[2].op, .{}, &diag, null) catch |err| blk: {
+            try oracle.clean(err);
+            break :blk null;
+        };
+        defer if (made) |*body| body.deinit();
+        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (moves, 0..) |move, m| {
+            errdefer std.debug.print("the cutter shifted {e} in y, move {d}\n", .{ shift, m });
+            var a = try transform.transform(talloc.allocator(), &before_last, &move, .{}, &diag);
+            defer a.deinit();
+            var b = try transform.transform(talloc.allocator(), &steps[2].other, &move, .{}, &diag);
+            defer b.deinit();
+            outcomes[m] = try expectStepEitherWay(&a, &b, &diag);
+            if (made) |*result| {
+                if (try resultMoved(result, &move, &diag)) |moved| {
+                    var body = moved;
+                    defer body.deinit();
+                    try oracle.expectMovedSolid(&body, &diag);
+                }
+                // The chain again, moved whole (a mirror is `expectMirrored`'s)
+                if (m != 0 and m != 3 and m != 5) try oracle.expectMovedWhole(&first, &steps, result, &move, vec.length(move.point(vec.ZERO3)) + SOLID_REACH, &diag);
+            }
+        }
+        if (made) |*result| try oracle.expectMirrored(&first, &steps, result, SOLID_REACH, &diag);
+        // Mirrored as not, in place and far out (a mirror rounds nothing); turned or moved,
+        // each operation made in place made alike or refused (D27: a refusal may move by
+        // the band, either way)
+        for (outcomes[1..], 1..) |outcome, m| {
+            const unmirrored = outcomes[if (m == 5) 4 else 0];
+            errdefer std.debug.print("the cutter shifted {e} in y, move {d}: {any}, unmoved or near {any}\n", .{ shift, m, outcome, unmirrored });
+            if (m == 3 or m == 5) {
+                try testing.expectEqualDeep(unmirrored, outcome);
+            } else for (outcome, unmirrored) |op, near| {
+                if (near != .refused and !std.meta.eql(op, near)) try testing.expect(op == .refused);
+            }
+        }
+    }
+}
+
 /// A boolean's outcome: the counts made, or the code refused.
 const BooleanOutcome = union(enum) { made: Body.Counts, refused: diagnostics.Code };
 
@@ -5583,6 +5695,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // cylinder a third bound by the corner, and the material from the corner to the
         // regions' far sides lost (a curved edge's root in its end's contact is the end)
         "chain 3 8 3 3 1 3 0 6 3 5 1 6 1 3 0 5 1 1 2 2 3 2 2 1 3 0 2 1 1 1 5 3 4 4 6 2 3 2 5 0 0 3 2 1 3 1 3 2 8 3 3 1 4 0 2 6 2 5 6 0 2 5 2 1 6 1 2 1 1 3 1 1 1 1 4 2 4 1 2 0 4 1 3 4",
+        // The locus_solids session on e40838c9 (fw, run 302556): box ∪ hull ∪ box − box,
+        // moved whole 2.2e3 out: the difference's edge between two merged vertices lies on
+        // the cutter's line the tolerance off their chord, and the overlap rules measured the
+        // middle of that gap against the edge's faces at the tolerance to rounding, refused
+        // at_tolerance (a gap between the ends of a face's own edge is on it by record)
+        "solids 0 2 4 3 4 0 1 1 0 0 1 1 9 2 8 9 3 3 1 8 1 0 0 4 1 2 4 0 4 1 4 1 1 0 1 0 2 3 0 3 0 2 2 1 1 3 -1 9 14 3 0 3 0 0 3 0 4 1 2 1 1 14 5 8 4 0 1 0 0 2 0 4 1 2 3 1 9 4 12 3 1 2 6 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

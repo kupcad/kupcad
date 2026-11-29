@@ -2009,7 +2009,12 @@ being its crossing there, as the boolean's vertex–face has it (a vertex of the
 on it, plane and boundary, by record, `planar_faces.VertexOf`, never measured: a result's
 vertex whose gap covered its edges' lines to D27's band, `cover.coverLine`, lay on its own
 face's boundary at its reach to rounding by construction and was refused `at_tolerance`,
-the session on 4e969adf, eh), measured at the vertex, not
+the session on 4e969adf, eh; and a segment between the two ends of one of its straight
+edges, that edge, on its boundary by record, `planar_faces.placeAt`, as the paves' own
+block: a piece's middle, find es, and the middle of a gap the pieces are cut from, a
+result's edge on its source's line the tolerance less 2.8e-14 off its ends' chord, at the
+boundary to rounding moved whole to 2.2e3 and refused `at_tolerance` on a result the
+boolean made, find fw, 2026-11-29), measured at the vertex, not
 at its curve's end (which lies off the vertex by the gap: a hull's edge ending 3.1e-5 over
 a slot's bottom, its line 2.4e-5, touched it by the gap twice, 2026-11-15), else its
 curve's crossings in its range, and an edge lying in that plane when both its ends are

@@ -88,6 +88,11 @@ pub const VertexOf = struct {
     }
 };
 
+/// A point placed in a face by record where one holds (`placeAt`): `p`, reaching `gap`
+/// beyond the tolerance; the vertex it is, when it is one; for the middle of a segment, the
+/// vertices its ends are (`VertexOf.endsAnEdgeOf`).
+pub const At = struct { p: Vec3, gap: f64, vertex: VertexOf = .{}, ends: [2]VertexOf = .{ .{}, .{} } };
+
 pub const Relation = union(enum) {
     /// The faces share no point.
     apart,
@@ -435,11 +440,15 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, fa: types.FaceIndex, b
     // another edge one of them ends (a slit's mouth 9e-5 along the line, its sides at 26.6°
     // to it, its middle 2.01e-5 from them, was on the slit's face by the ends' gaps of
     // 2.5e-6 and in the other face: the faces "touched", a pinch; the 10K session on
-    // b1053969)
+    // b1053969). A gap between the two ends of one of a face's own straight edges is that
+    // edge, on the face's boundary by record (`placeAt`), as the paves' own block of a face
+    // is (`boolean/pave.zig`'s `ownBlock`; OCCT's `BOPDS_FaceInfo::PaveBlocksOn`): measured,
+    // the edge's line the tolerance off the chord, it was at the boundary to rounding moved
+    // far (fw)
     const first = pieces.items.len;
     const in_both = try allocator.alloc(bool, points.len);
     defer allocator.free(in_both);
-    for (points, in_both) |m, *in| in.* = try inBoth(a, fa, b, fb, m.p, m.gap, m.vertex, tol, diag);
+    for (points, in_both) |m, *in| in.* = try inBoth(a, fa, b, fb, .{ .p = m.p, .gap = m.gap, .vertex = m.vertex }, tol, diag);
     const joined = try allocator.alloc(bool, points.len);
     defer allocator.free(joined);
     @memset(joined, false);
@@ -451,7 +460,7 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, fa: types.FaceIndex, b
                 if (!in_both[j]) continue;
                 const m = points[i];
                 const n = points[j];
-                if (!try inBoth(a, fa, b, fb, vec.lerp(m.p, n.p, 0.5), 0, .{}, tol, diag)) continue;
+                if (!try inBoth(a, fa, b, fb, .{ .p = vec.lerp(m.p, n.p, 0.5), .gap = 0, .ends = .{ m.vertex, n.vertex } }, tol, diag)) continue;
                 try pieces.append(allocator, .{ .a = m.p, .b = n.p, .gap_a = m.gap, .gap_b = n.gap, .vertex_a = m.vertex, .vertex_b = n.vertex });
                 joined[i] = true;
                 joined[j] = true;
@@ -545,32 +554,41 @@ pub fn edgeReach(body: *const Body, edge: *const types.Edge, tol: Tolerance) f64
     return incidence.reach(tol, incidence.edgeGap(body.vertex(edge.start).gap, body.vertex(edge.end).gap));
 }
 
-/// Whether `p`, reaching `gap` beyond the tolerance (the vertex `vertex`, when it is one),
-/// lies in both faces, their boundaries included: placed in both before either decides
-/// (as the paves' `placeInBoth`), outside either settling it, else at one's boundary to
-/// rounding refused (`place`'s refusal). Placed in the first face alone first, a gap's
+/// Whether `at` lies in both faces, their boundaries included: placed in both before either
+/// decides (as the paves' `placeInBoth`), outside either settling it, else at one's boundary
+/// to rounding refused (`place`'s refusal). Placed in the first face alone first, a gap's
 /// middle the tolerance to rounding from the first face's boundary was refused while it
 /// lay clearly outside the second, and the faces the other way round shared their pieces
 /// (the audit of order and frame, 2026-11-27: the overlap rules take two faces of a body in
 /// their index order, which the operands' order sets for a boolean's result).
-fn inBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceIndex, p: Vec3, gap: f64, vertex: VertexOf, tol: Tolerance, diag: *Diagnostics) Error!bool {
-    const in_a = try placedVertex(a, fa, p, gap, vertex, tol, diag);
-    const in_b = try placedVertex(b, fb, p, gap, vertex, tol, diag);
+fn inBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceIndex, at: At, tol: Tolerance, diag: *Diagnostics) Error!bool {
+    const in_a = try placedAt(a, fa, at, tol, diag);
+    const in_b = try placedAt(b, fb, at, tol, diag);
     if (in_a == .outside or in_b == .outside) return false;
     _ = try settled(in_a, fa, diag);
     _ = try settled(in_b, fb, diag);
     return true;
 }
 
-/// `place`, a vertex of the face (`vertex`, `VertexOf.bounds`) on its boundary by record.
-pub fn placeVertex(body: *const Body, f: types.FaceIndex, p: Vec3, gap: f64, vertex: VertexOf, tol: Tolerance, diag: *Diagnostics) Error!in_face.Place {
-    return settled(try placedVertex(body, f, p, gap, vertex, tol, diag), f, diag);
+/// `place`, by record where one holds: a vertex of the face (`VertexOf.bounds`; eh), or
+/// the middle of a segment between the two ends of one of its straight edges, which is
+/// that edge (`VertexOf.endsAnEdgeOf`; es), on its boundary. The one decision for the
+/// overlap rules' pieces (`query/overlap.zig`'s `onBoundary`) and for the gaps `meet` cuts
+/// them from: measured, the middle of a face's own edge between two merged vertices, the
+/// edge kept on its source's line (D28) the tolerance and a hair off the chord its ends
+/// span, was on the boundary in place (2e-5 less 2.8e-14) and at it to rounding once the
+/// chain was moved whole to 2.2e3 (2e-5 and 2e-13 against a band of 3e-11), refused
+/// `at_tolerance` where the boolean had made the result (the locus_solids session on
+/// e40838c9, fw: the gap's middle, which the pieces' rule took by record, had none).
+pub fn placeAt(body: *const Body, f: types.FaceIndex, at: At, tol: Tolerance, diag: *Diagnostics) Error!in_face.Place {
+    return settled(try placedAt(body, f, at, tol, diag), f, diag);
 }
 
-/// `placeVertex`'s decision, at the boundary to rounding answered, not refused (`placed`).
-fn placedVertex(body: *const Body, f: types.FaceIndex, p: Vec3, gap: f64, vertex: VertexOf, tol: Tolerance, diag: *Diagnostics) Error!in_face.Placed {
-    if (try vertex.bounds(body, f, diag)) return .boundary;
-    return placed(body, f, p, gap, tol, diag);
+/// `placeAt`'s decision, at the boundary to rounding answered, not refused (`placed`).
+fn placedAt(body: *const Body, f: types.FaceIndex, at: At, tol: Tolerance, diag: *Diagnostics) Error!in_face.Placed {
+    if (try at.vertex.bounds(body, f, diag)) return .boundary;
+    if (try at.ends[0].endsAnEdgeOf(at.ends[1], body, f, diag)) return .boundary;
+    return placed(body, f, at.p, at.gap, tol, diag);
 }
 
 /// A place in face `f` (`placed`'s), at its boundary to rounding refused (`at_tolerance`,
