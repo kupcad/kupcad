@@ -654,7 +654,15 @@ that, so both are taken twice as far along, as far as the shorter reaches, until
 the edges, `RefineAngles`): a line and two circles tangent at a vertex, crossed by a third
 circle where the two are within the zone, the smaller's piece to a vertex 8e-6 off it,
 lay 1.5e-7 left of the line 100 zones along and parted to the right, a map of genus one
-(2026-11-26, the overlay's session on 05c27278, ds). Two not parted as far as the shorter
+(2026-11-26, the overlay's session on 05c27278, ds). The half a curve is in is decided
+once, where it parts from the x axis, so two in one half leaving the opposite ways (their
+samples a quarter turn or more apart), one east of the vertex and one west, go in the
+half's order, the upper from east to west, the lower from west to east, not by the side
+between their samples, which would decide the half again (`leavesBefore`): an offset's
+arc leaving west under the axis within the zone, in the upper half where it parted from
+the axis above, was put before a round join's arc leaving east just over it, the order
+about the vertex the other way round and the band wound one short over half of it, 4.8
+of area lost moved whole (the 2D chain fuzzer's find ga, 2026-11-29). Two not parted as far as the shorter
 reaches are told by the shorter's far end against the longer as the cuts read it: an
 arc's stored circle (D26, the circle `paramOn` measures a vertex against), a line's own
 line, by the exact side where the end lies past the zone of it (`endSide`; within the

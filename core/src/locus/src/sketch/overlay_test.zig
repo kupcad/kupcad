@@ -251,6 +251,48 @@ const EB_SHIFT: Vec2 = .{ 2e6, -3e6 };
 const EB_TURNS = [_]f64{ 0, EB_TURN, -EB_TURN, 2 * EB_TURN, EB_TURN / 10, 0.3, PI / 2.0 + EB_TURN, PI + EB_TURN };
 const EB_SHIFTS = [_]Vec2{ .{ 0, 0 }, EB_SHIFT, .{ -EB_SHIFT[0], -EB_SHIFT[1] }, .{ 3e5, -3e5 } };
 
+/// The opposite-ways family (the test of curves leaving a vertex the opposite ways along
+/// the x axis, one put in a half by where it parts from the axis, find ga): drawn about
+/// the vertex with the tangent along the x axis, then turned by a tilt and moved to
+/// `AXIS_VERTEX`. An arc of radius `AXIS_ARC_RADIUS` leaving west, bending up (about a
+/// centre above the vertex), through `AXIS_ARC_SWEEP`; leaving east (`AxisEast`), a line
+/// tilted down by half the tilt (so half of it up once turned), `AXIS_LINE_LENGTH` long or
+/// `AXIS_SHORT_LENGTH`, or an arc of radius `AXIS_SHORT_RADIUS` tangent to the first
+/// outside, bending down, `AXIS_SHORT_LENGTH` long (as the find's round join was: a curve
+/// that short is sampled no farther, its sample its middle); and a line leaving south.
+/// Two regions, the first above the curve leaving east (bounded by it, `AXIS_TOP` and the
+/// west arc), the second below it (by the south line, `AXIS_SOUTH` long, and the corner
+/// `AXIS_SIDE`). The tilts (the west arc's first sample, 100 zones along, under the axis
+/// within the zone, parting from it above (1e-3, 1.5e-3, 2e-3) or below (3e-3, 1e-2),
+/// and clear of it (3e-2));
+/// the moves (a turn about the origin, then a shift, as the 2D chain fuzzer moves a sheet
+/// whole: the find's 0.3 and (1000, -2000) among them; a half turn brings the curves back
+/// along the axis the other way round).
+const AXIS_VERTEX: Vec2 = .{ 1.5, 0.5 };
+const AXIS_ARC_RADIUS: f64 = 2.5;
+const AXIS_ARC_SWEEP: f64 = 0.5;
+const AXIS_LINE_LENGTH: f64 = 2;
+const AXIS_SHORT_RADIUS: f64 = 1.5;
+const AXIS_SHORT_LENGTH: f64 = 2e-3;
+const AXIS_SOUTH: f64 = 2;
+const AXIS_TOP: Vec2 = .{ 2, 2 };
+const AXIS_SIDE: Vec2 = .{ 2, -1 };
+const AxisEast = enum { line, short_line, short_arc };
+const AXIS_TILTS = [_]f64{ 1e-3, 1.5e-3, 2e-3, 3e-3, 1e-2, 3e-2 };
+const AXIS_MOVES = [_]struct { angle: f64, shift: Vec2 }{
+    .{ .angle = 0, .shift = .{ 0, 0 } },
+    .{ .angle = 0, .shift = .{ 3.6e6, 0 } },
+    .{ .angle = 1e-6, .shift = .{ 2e6, -3e6 } },
+    .{ .angle = 0.3, .shift = .{ 1000, -2000 } },
+    .{ .angle = PI / 4.0, .shift = .{ 2e6, -3e6 } },
+    .{ .angle = -PI / 4.0, .shift = .{ -3e6, 2e6 } },
+    .{ .angle = PI / 2.0, .shift = .{ 0, 0 } },
+    .{ .angle = PI, .shift = .{ 0, 0 } },
+    .{ .angle = PI, .shift = .{ 3.6e6, 0 } },
+};
+/// How near a moved region's area comes to its area in place.
+const AXIS_AREA_CLOSE: f64 = 1e-6;
+
 /// Where a circle's four arcs end: at its extremes exactly; at its extremes as their
 /// angles' cosine and sine give them (`angled`: as the fuzzer and a caller working in
 /// angles draw an arc, an end a rounding to one side of the extreme, 3.25 − 5.5e-16 for
@@ -1983,4 +2025,104 @@ test "overlay: a small circle crossing a larger one inside it by a hair where bo
             try testing.expectEqual(@as(usize, 3), near);
         }
     };
+}
+
+/// The opposite-ways family's two regions (`AXIS_VERTEX`) with the east curve given,
+/// tilted by `tilt` about the vertex, mirrored in the y axis when asked, then
+/// turned by `angle` about the origin and shifted, each an input.
+fn axisRegions(o: *Overlay, east: AxisEast, tilt: f64, mirrored: bool, angle: f64, shift: Vec2, areas: *[2]f64) !void {
+    const t: Vec2 = .{ 0, 0 };
+    const above: Vec2 = .{ 0, AXIS_ARC_RADIUS };
+    const below: Vec2 = .{ 0, -AXIS_SHORT_RADIUS };
+    // The west arc runs clockwise from the vertex, the bottom of its circle
+    const west_angle = -PI / 2.0 - AXIS_ARC_SWEEP;
+    const west_end = vec.addScaled2(above, .{ @cos(west_angle), @sin(west_angle) }, AXIS_ARC_RADIUS);
+    const east_angle = PI / 2.0 - AXIS_SHORT_LENGTH / AXIS_SHORT_RADIUS;
+    const down: Vec2 = .{ @cos(-tilt / 2), @sin(-tilt / 2) };
+    const east_end: Vec2 = switch (east) {
+        .line => vec.scale2(down, AXIS_LINE_LENGTH),
+        .short_line => vec.scale2(down, AXIS_SHORT_LENGTH),
+        .short_arc => vec.addScaled2(below, .{ @cos(east_angle), @sin(east_angle) }, AXIS_SHORT_RADIUS),
+    };
+    const east_arc: ?overlay.Arc = if (east == .short_arc) .{ .c = below, .r = AXIS_SHORT_RADIUS, .ccw = false } else null;
+    const back_arc: ?overlay.Arc = if (east == .short_arc) .{ .c = below, .r = AXIS_SHORT_RADIUS, .ccw = true } else null;
+    const regions = [2][4]overlay.InputEdge{
+        .{
+            .{ .a = t, .b = east_end, .arc = east_arc },
+            .{ .a = east_end, .b = AXIS_TOP },
+            .{ .a = AXIS_TOP, .b = west_end },
+            .{ .a = west_end, .b = t, .arc = .{ .c = above, .r = AXIS_ARC_RADIUS, .ccw = true } },
+        },
+        .{
+            .{ .a = t, .b = .{ 0, -AXIS_SOUTH } },
+            .{ .a = .{ 0, -AXIS_SOUTH }, .b = AXIS_SIDE },
+            .{ .a = AXIS_SIDE, .b = east_end },
+            .{ .a = east_end, .b = t, .arc = back_arc },
+        },
+    };
+    const tilted: Vec2 = .{ @cos(tilt), @sin(tilt) };
+    const turn: Vec2 = .{ @cos(angle), @sin(angle) };
+    for (regions, areas) |region, *area| {
+        _ = try o.addInput();
+        area.* = 0;
+        var from: ?Vec2 = null;
+        for (region) |e| {
+            const drawn = movedEdge(e, tilted, AXIS_VERTEX);
+            const m = movedEdge(if (mirrored) mirroredEdge(drawn) else drawn, turn, shift);
+            try o.addEdge(m);
+            const f = from orelse m.a;
+            from = f;
+            area.* += greenTerm(m, f) / 2;
+        }
+    }
+}
+
+test "overlay: curves leaving a vertex the opposite ways along the x axis, one in its half by where it parts from the axis, are ordered by that half wherever they are, mirrored or not (find ga)" {
+    talloc.begin();
+    defer talloc.end();
+    // The 2D chain fuzzer's find ga on 42ba0dd6: an offset's band, moved whole (turned
+    // 0.3, 1000 out), had at one vertex the outer arc of an arc's sweep (radius 2.5)
+    // leaving west 1.3e-3 rad under the x axis, bending up, a round join's arc (radius
+    // 1.5, 1.85e-3 long) tangent to it outside leaving east 1.3e-3 rad over it, bending
+    // down, and the join's radial line leaving south. The west arc's sample 100 zones
+    // along was within the zone of the axis, under it, and the half it was put in was
+    // read where it parted from the axis farther along, above (`Leaving.upperHalf`); in
+    // that half the side between it and the east arc was read again by the first
+    // samples, under the axis, and put the west arc first: the order about the vertex was
+    // the other way round, the band's windings went wrong by one over half the band, 4.8
+    // of area lost. Each tilt, each east curve, each move, mirrored or not: planar, each
+    // region's area what its edges bound and what it is in place
+    for (AXIS_TILTS) |tilt| for (std.enums.values(AxisEast)) |east| for ([_]bool{ false, true }) |mirrored| {
+        var in_place: [2]f64 = undefined;
+        for (AXIS_MOVES, 0..) |move, m| {
+            errdefer std.debug.print("tilt {e}, the east curve {s}, mirrored {}, move {d}\n", .{ tilt, @tagName(east), mirrored, m });
+            const areas = try axisWeighed(east, tilt, mirrored, move.angle, move.shift);
+            if (m == 0) in_place = areas;
+            try testing.expectApproxEqAbs(in_place[0], areas[0], AXIS_AREA_CLOSE);
+            try testing.expectApproxEqAbs(in_place[1], areas[1], AXIS_AREA_CLOSE);
+        }
+    };
+}
+
+/// The opposite-ways family's regions as `axisRegions` draws and moves them, overlaid:
+/// planar, and each input's windings weighing the faces to the area its edges bound;
+/// those weighed areas.
+fn axisWeighed(east: AxisEast, tilt: f64, mirrored: bool, angle: f64, shift: Vec2) ![2]f64 {
+    var o = Overlay.init(talloc.allocator(), tol);
+    defer o.deinit();
+    var own: [2]f64 = undefined;
+    try axisRegions(&o, east, tilt, mirrored, angle, shift, &own);
+    try o.run();
+    try expectPlanar(&o);
+    var weighed: [2]f64 = @splat(0);
+    for (own, &weighed, 0..) |area, *w, k| {
+        for (o.faces.items, 0..) |f, fi| {
+            var face_area = o.cycles.items[f.outer].area;
+            for (o.holesOf(@intCast(fi))) |h| face_area += o.cycles.items[h].area;
+            w.* += @as(f64, @floatFromInt(o.windingOf(@intCast(fi), @intCast(k)))) * face_area;
+        }
+        errdefer std.debug.print("input {d}: its area {d}, the faces' windings weigh {d}\n", .{ k, area, w.* });
+        try testing.expectApproxEqAbs(area, w.*, AXIS_AREA_CLOSE);
+    }
+    return weighed;
 }

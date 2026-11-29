@@ -5984,6 +5984,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // the boolean made, every mark outside the side (refused only where the pieces hang
         // on the pair, `Along.places`)
         "solids 1 7 4 2 4 1 0 1 3 4 3 1 0 2 0 0 3 0 1 4 0 2 0 0 2 0 1 1 -2 0 15 2 1 3 0 3 2 0 2 2 0 2 3 2 3 0 2 4 4 12 -1 10 0 1 3 0 3 4 0 1 2 2 4 2 0 2 1 2 0 2 10 1",
+        // The locus session on 42ba0dd6 (ga, run 47872): a difference, offset 1.5 round,
+        // a difference; moved whole (turned 0.3, 1000 out) an arc of the band leaving a
+        // vertex west under the x axis within the zone, put in the upper half where it
+        // parted from the axis, was put before an arc leaving east just over it by their
+        // samples, the order about the vertex the other way round and 4.8 of area lost (two
+        // leaving the opposite ways go in their half's order, `leavesBefore`)
+        "chain 2 8 2 4 1 5 6 0 3 2 3 3 5 6 4 2 3 6 1 0 1 2 4 3 1 3 1 3 4 3 4 6 5 2 2 4 4 1 1 3 1 3 0 4 4 4 0 3 6 6 1 2 6 6 6 4 1 2 6 2 5 3 2 4 3 2 1 3 1 8 2 2 2 4 4 0 3 4 6 6 3 3 2 6 1 1 4 2 4 1 0 1 1 3 0 3 1 3 1 2 8 3 2 1 1 2 0 5 1 2 5 4 2 0 5 3 6 1 2 1 3 4 1 2 0 3 4 2 2 1 1 12 3 0 3 0 3 6 2 0 4 4 5 0 1 2 1 6 6 0 1 2 0 1 1 1 4 1 0 1 3 2 7 1 5 0 1 5 4 1 4 0 1 0 3 6 0 4 2 3 4 2 3 2 8 0 5 3 3 0 4 1 0 3 2 3 2 2 2 3 4 3 3 1 0 0 1 0 0 3 4 1 0 1 2 1 3 5 3 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

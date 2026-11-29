@@ -1274,18 +1274,28 @@ pub const Leaving = struct {
 
 /// Whether `x` leaves `o` at a smaller angle than `y`, counter-clockwise from the positive
 /// x axis (the order about a vertex, `Overlay.lessAbout`); null where nothing tells them
-/// apart. By half-plane, then as `leavingSide` puts them; two leaving the opposite ways
-/// along the x axis, into one half by their bends: the upper half runs from east to west,
-/// the lower from west to east. The offset orders the curves through a vertex its
-/// boundary passes more than once by it (offset.zig), so the two read the order alike.
+/// apart. By half-plane, then as `leavingSide` puts them, except two leaving the opposite
+/// ways (their samples a quarter turn or more apart), one east of `o` and one west: those
+/// go in their half's order, the upper half running from east to west, the lower from
+/// west to east. The half a curve is in is decided once, where it parts from the x axis
+/// (`Leaving.upperHalf`), and the side between two leaving the opposite ways would decide
+/// it again by their samples: an arc leaving west with its sample under the axis within
+/// the zone, put in the upper half where it parted from the axis above, against an arc
+/// leaving east just over it, was more than a half turn round from it, and the side put
+/// it first in the upper half; the order about the vertex was the other way round, and an
+/// offset's band, wound one short over half of it, lost 4.8 of area moved whole (turned
+/// 0.3, 1000 out; the 2D chain fuzzer's find ga on 42ba0dd6). The offset orders the curves
+/// through a vertex its boundary passes more than once by it (offset.zig), so the two read
+/// the order alike.
 pub fn leavesBefore(o: Vec2, x: Leaving, y: Leaving) ?bool {
     const ux = x.upperHalf(o);
     const uy = y.upperHalf(o);
     if (ux != uy) return ux;
+    const east_x = x.sample[0] > o[0];
+    const opposite = vec.dot2(vec.sub2(x.sample, o), vec.sub2(y.sample, o)) <= 0;
+    if (opposite and east_x != (y.sample[0] > o[0])) return east_x == ux;
     const side = leavingSide(o, x, y);
     if (side != 0) return side > 0;
-    const east_x = x.sample[0] > o[0];
-    if (east_x != (y.sample[0] > o[0])) return east_x == ux;
     return null;
 }
 
