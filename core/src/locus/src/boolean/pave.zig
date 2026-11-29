@@ -952,21 +952,37 @@ const Filler = struct {
         return places;
     }
 
-    /// Where merged vertex `v` lies on face `f` of operand `k` (`plane` its plane): null
-    /// when beyond its reach of the plane or outside the face, either settling it whatever
-    /// the other; else its place (`placeIn`). At its reach of the plane to rounding it is
-    /// refused only where the height decides, inside the face or on its boundary. One
-    /// decision for vertex–face, edge–face's paves and the feature-size rule: each asked the
-    /// plane first and refused a vertex at its reach of it over the notch of an L-shaped
-    /// face, outside it (step 1 of closing M4, order symmetry).
+    /// Where merged vertex `v` lies on face `f` of operand `k` (`plane` its plane): on its
+    /// boundary when the paves put it on one of the face's edges (`paveOfFace`, the record
+    /// `Paves.boundary` holds); else null when beyond its reach of the plane or outside the
+    /// face, either settling it whatever the other, and its place (`placeIn`) otherwise. At
+    /// its reach of the plane to rounding it is refused only where the height decides,
+    /// inside the face or on its boundary. One decision for vertex–face, edge–face's paves
+    /// and the feature-size rule: each asked the plane first and refused a vertex at its
+    /// reach of it over the notch of an L-shaped face, outside it (step 1 of closing M4,
+    /// order symmetry).
     fn placeOnFace(self: *Filler, k: usize, f: types.FaceIndex, plane: Plane, v: u32) Error!?in_face.Place {
         const at = try self.faceVerdict(k, f, plane, v);
         return if (try self.settle(at.on, .of(.face, @backingInt(f)))) at.place else null;
     }
 
     /// `placeOnFace`'s verdict, not yet taken (a decision of several vertices combines
-    /// theirs first, `canonical.either`), with the place where it is not apart.
+    /// theirs first, `canonical.either`), with the place where it is not apart. A pave of
+    /// one of the face's edges is on the face by the paves' record, never measured against
+    /// its plane again (D28; OCCT fills a face's `VerticesOn` from its edges' pave blocks):
+    /// within its reach of the edge, it can lie past its reach of the plane where the edge
+    /// itself lies off it within the operand's tolerance. A union's corner of a plate lay
+    /// 9.9e-5 off the plane of a hull's face it touched along a line, and a wall's edge
+    /// crossed the hull's edge from that corner and the plate's upright corner edge 4e-4
+    /// under it, one merged vertex a pave of both, 2.5e-4 from the hull's edge and 3.5e-4
+    /// from its face's plane: by the plane the feature-size rule found it on the plate's
+    /// end and not the hull's face, and let the two come within reach of one vertex away
+    /// from where they meet, while the face–face pairs read the record and cut the wall's
+    /// side, in one plane with the plate's end, along the hull's face's section across the
+    /// end, which the end's imprint did not (`imprint_unmatched`; the locus_solids session
+    /// on 42ba0dd6, gb). By the record, refused `below_feature_size`.
     fn faceVerdict(self: *Filler, k: usize, f: types.FaceIndex, plane: Plane, v: u32) Error!struct { on: Verdict, place: in_face.Place } {
+        if (self.paveOfFace(k, f, v)) return .{ .on = .same, .place = .boundary };
         const height = self.planeVerdict(plane, v);
         if (height == .apart) return .{ .on = .apart, .place = .outside };
         const place = try self.placeIn(k, f, self.p.point(v), v);

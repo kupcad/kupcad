@@ -557,7 +557,16 @@ find shows it deciding against the paves. Where two faces of one operand come wi
 tolerance of each other away from where they meet (a merged vertex inside one, clear of
 its boundary, within the tolerance of the other), no decision of the tolerance is
 consistent, and a boolean refuses it (`below_feature_size`, the paves; the solids fuzzer's
-draws at the tolerance, 2026-11-14). A face of the other operand probes the same way where
+draws at the tolerance, 2026-11-14). A merged vertex the paves put on an edge of a face is
+on that face by that record, never by its height over the face's plane (`pave.faceVerdict`,
+D28; OCCT fills a face's vertices on it from its edges' pave blocks): within its reach of
+the edge it can lie past its reach of the plane where the edge lies off the plane within
+its operand's tolerance. Measured, a wall's edge merged across a union's plate corner edge
+and a hull's edge from that corner 4e-4 under it, 3.5e-4 off the hull's face's plane, was
+on the plate's end and not the hull's face, and the two faces within reach of one vertex
+away from where they meet went unrefused, while the face pairs, reading the record, cut
+the wall's side, in one plane with the end, along the hull's face's section across the
+end, which the end's imprint did not (`imprint_unmatched`, find gb, 2026-11-29). A face of the other operand probes the same way where
 no vertex does (research/consistent-tolerances.md, Segal and Séquin's restrictions R1 and
 R3): two faces of one operand both in a face's plane must be in one plane or share an edge
 (a wall 1.5 tolerances thick with a face inside it), and the pieces one operand leaves on a

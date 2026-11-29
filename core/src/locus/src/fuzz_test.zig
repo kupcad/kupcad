@@ -609,6 +609,32 @@ const FZ_SECOND_AT: vec.Vec3 = .{ 4, 2, 2 };
 const FZ_SECOND_LO: vec.Vec3 = .{ 0, 2, 0 };
 const FZ_SECOND_HI: vec.Vec3 = .{ 1, 4, 2 };
 const FZ_SECOND_MOVE: vec.Vec3 = .{ 1, 0, 1 };
+/// Find gb (the locus_solids session on 42ba0dd6, session 3, run 317490), as the fuzzer drew
+/// it: the hull of `GB_HULL` nudged `GB_HULL_NUDGE` at the tests' zone, joined with the plate
+/// over `GB_PLATE` at the zone `GB_ZONE`, scaled `GB_PLATE_SCALE` and nudged
+/// `GB_PLATE_NUDGE`, the plate's top front edge on the hull's face at 45° (the two touching
+/// along that line, an edge for each); then the step with the wall with a gap of
+/// `GB_WALL_XSECTS` tolerances about `GB_WALL_AT` across `GB_WALL_LO` to `GB_WALL_HI` at that
+/// zone, turned `GB_WALL_TURN` about y through the grid's middle, moved `GB_WALL_MOVE` and
+/// nudged `GB_WALL_NUDGE` and each of `GB_WALL_LIFTS` in z. The wall's thin side lies in one
+/// plane with the plate's end, 1e-4 off, its bottom edge 4e-4 under the plate's corner in
+/// the find, across the plate's upright corner edge and the hull's edge from that corner,
+/// within reach of both; then higher, toward the corner, and lower, past reach of the hull's
+/// edge.
+const GB_HULL = [_]vec.Vec3{ .{ 4, 1, 1 }, .{ 3, 1, 1 }, .{ 0, 1, 4 }, .{ 2, 1, 4 }, .{ 4, 0, 0 }, .{ 4, 2, 1 }, .{ 3, 4, 3 }, .{ 4, 3, 1 } };
+const GB_HULL_NUDGE: vec.Vec3 = .{ 2e-5, -2.000000005684342e-5, 2.000000005684342e-5 };
+const GB_ZONE: f64 = 1e-4;
+const GB_PLATE = [2]vec.Vec3{ .{ -98, -98, 0 }, .{ 2, 2, 4 } };
+const GB_PLATE_SCALE: vec.Vec3 = .{ 1, 0.5, 0.5 };
+const GB_PLATE_NUDGE: vec.Vec3 = .{ -1e-4, -1e-4, 0 };
+const GB_WALL_XSECTS: f64 = 3;
+const GB_WALL_AT: vec.Vec3 = .{ 2, 1, 4 };
+const GB_WALL_LO: vec.Vec3 = .{ 3, 0, 1 };
+const GB_WALL_HI: vec.Vec3 = .{ 4, 3, 4 };
+const GB_WALL_TURN: f64 = std.math.pi / 2.0;
+const GB_WALL_MOVE: vec.Vec3 = .{ 1, -0.5, 0 };
+const GB_WALL_NUDGE: vec.Vec3 = .{ 0, 0, -1e-4 };
+const GB_WALL_LIFTS = [_]f64{ 0, 5e-5, -5e-5, 1e-4, -1e-4, 2e-4, -2e-4 };
 /// Find fu (the locus_solids session on 634fd16f, session 3, run 148895), as the fuzzer drew
 /// it, all at the tests' zone: the plate with a gap of `FU_PLATE_XSECTS` tolerances about
 /// `FU_FIRST_AT` across `FU_FIRST_LO` to `FU_FIRST_HI`, moved `FU_FIRST_MOVE` and nudged
@@ -4424,6 +4450,70 @@ test "Fuzz solids: a pair of marks whose place along two faces' line hangs on th
     };
 }
 
+test "Fuzz solids: a vertex the paves put on an edge of a face is on that face by record, not by its height over the face's plane, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find gb on 42ba0dd6 (run 317490): hull ∪ plate ∪ wall. The
+    // plate's top front edge lies on the hull's face at 45°, the two touching along it, and
+    // the union's corner of the plate 9.9e-5 off the hull's face's plane. The wall's thin
+    // side lies in one plane with the plate's end, its bottom edge 4e-4 under that corner,
+    // across the plate's upright corner edge and the hull's edge from the corner: one merged
+    // vertex on both, a pave of each, 2.5e-4 from the hull's edge and 3.5e-4 from its face's
+    // plane, the hull's edge 9.9e-5 off that plane at the corner. The feature-size rule
+    // measured the vertex against the hull's face's plane, found it off the face, and let
+    // two faces of the union come within reach of one vertex away from where they meet; the
+    // hull's face's section with the wall then cut the wall's face across the plate's end,
+    // which the end's imprint did not (`imprint_unmatched`). A vertex on a face's edge is
+    // on the face by the paves' record (`Filler.faceVerdict`). The wall lifted by each of
+    // `GB_WALL_LIFTS`, the step moved by each of the moves, every operation either way
+    // round through the solids oracles, turned and mirrored as in place
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.rotate(vec.Z3, std.math.pi),
+        Affine.mirror(vec.X3),
+        Affine.translate(EI_FAR),
+        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+    };
+    const zone = tolerance.Tolerance.fromZone(GB_ZONE);
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &GB_HULL, &diag);
+    defer hull_shape.deinit();
+    var hull_body = try euPlaced(&hull_shape, 0, null, vec.ZERO3, GB_HULL_NUDGE, &diag);
+    defer hull_body.deinit();
+    var plate_shape = try boxFrom(GB_PLATE[0], GB_PLATE[1], zone, &diag);
+    defer plate_shape.deinit();
+    var plate = try euPlaced(&plate_shape, 0, GB_PLATE_SCALE, vec.ZERO3, GB_PLATE_NUDGE, &diag);
+    defer plate.deinit();
+    var joined = try solid_boolean.tests.sound(&hull_body, &plate, .@"union");
+    defer joined.deinit();
+    const xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, GB_WALL_XSECTS).?;
+    const wall_gap: GapShape = .{ .kind = .wall, .at = GB_WALL_AT, .lo = GB_WALL_LO, .hi = GB_WALL_HI, .xsects = xsects };
+    var wall_shape = try wall_gap.build(zone, &diag);
+    defer wall_shape.deinit();
+    const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
+    for (GB_WALL_LIFTS) |lift| {
+        const place = Affine.translate(vec.add(GB_WALL_NUDGE, .{ 0, 0, lift })).compose(&Affine.translate(GB_WALL_MOVE).compose(&Affine.rotateAbout(middle, vec.Y3, GB_WALL_TURN)));
+        var wall = try transform.transform(talloc.allocator(), &wall_shape, &place, .{}, &diag);
+        defer wall.deinit();
+        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (moves, 0..) |move, m| {
+            var a = try transform.transform(talloc.allocator(), &joined, &move, .{}, &diag);
+            defer a.deinit();
+            var b = try transform.transform(talloc.allocator(), &wall, &move, .{}, &diag);
+            defer b.deinit();
+            errdefer std.debug.print("the wall lifted {e} more, move {d}\n", .{ lift, m });
+            outcomes[m] = try expectStepEitherWay(&a, &b, &diag);
+        }
+        // Turned and mirrored in place as in place; far out, mirrored as not
+        for (outcomes[1..], 1..) |outcome, m| {
+            errdefer std.debug.print("the wall lifted {e} more, move {d}: {any}, unmoved or near {any}\n", .{ lift, m, outcome, outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES] });
+            try testing.expectEqualDeep(outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES], outcome);
+        }
+    }
+}
+
 /// The step of `a` and `b` either way round (`expectStepWith`), the union and the
 /// intersection decided alike both ways: refused for the same finding or made with the
 /// same counts. The outcomes of `a` with `b`, by `oracle.OPS`.
@@ -5991,6 +6081,14 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // samples, the order about the vertex the other way round and 4.8 of area lost (two
         // leaving the opposite ways go in their half's order, `leavesBefore`)
         "chain 2 8 2 4 1 5 6 0 3 2 3 3 5 6 4 2 3 6 1 0 1 2 4 3 1 3 1 3 4 3 4 6 5 2 2 4 4 1 1 3 1 3 0 4 4 4 0 3 6 6 1 2 6 6 6 4 1 2 6 2 5 3 2 4 3 2 1 3 1 8 2 2 2 4 4 0 3 4 6 6 3 3 2 6 1 1 4 2 4 1 0 1 1 3 0 3 1 3 1 2 8 3 2 1 1 2 0 5 1 2 5 4 2 0 5 3 6 1 2 1 3 4 1 2 0 3 4 2 2 1 1 12 3 0 3 0 3 6 2 0 4 4 5 0 1 2 1 6 6 0 1 2 0 1 1 1 4 1 0 1 3 2 7 1 5 0 1 5 4 1 4 0 1 0 3 6 0 4 2 3 4 2 3 2 8 0 5 3 3 0 4 1 0 3 2 3 2 2 2 3 4 3 3 1 0 0 1 0 0 3 4 1 0 1 2 1 3 5 3 1",
+        // The locus_solids session on 42ba0dd6 (gb, run 317490): hull ∪ plate ∪ wall, the
+        // plate's top front edge on the hull's face at 45°, the wall's thin side in one plane
+        // with the plate's end and its bottom edge across the plate's corner edge and the
+        // hull's edge from that corner, one merged vertex on both: the feature-size rule
+        // measured it off the hull's face by its plane, though a pave of the face's edge, and
+        // the imprints of the wall's side and the plate's end disagreed (`imprint_unmatched`;
+        // on the face by record, refused below_feature_size)
+        "solids 1 8 4 1 1 3 1 1 0 1 4 2 1 4 4 0 0 4 2 1 3 4 3 4 3 1 1 3 7 12 11 10 3 2 2 0 2 0 2 0 4 3 0 1 0 0 6 6 0 11 0 3 3 1 5 2 3 4 1 0 3 4 1 4 0 1 0 2 -1 6 13 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
