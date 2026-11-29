@@ -670,7 +670,13 @@ vertex's own meeting only where they never part by more than the rounding betwee
 points at its ends, not from the welded vertices: a disc inside a circle, crossing it by
 1e-7 where both were split, their split points welded onto the larger circle, had its
 crossings 3.5e-4 either side taken for the vertex's own in place and cut turned a quarter,
-a pinch one way and two cusps the other (find fi's family, 2026-11-29). And nesting by
+a pinch one way and two cusps the other (find fi's family, 2026-11-29). A vertex of one
+curve on the other, a T-junction the cuts make a vertex of both, is their meeting alike
+(the 3D edges' rule, a pave in common), a line's stretch measured from the vertex's foot on
+it: a segment's arc ending on another sheet's side, tangent to it there, moved 3.6e6 out
+crossed the line by 5.6e-11 at its end and again 3.55e-5 on, the stretch between merged,
+and the union's touch became a cusp and a corner turning in, its miter grown 1.5 gone, 0.27
+of area (find fs, 2026-11-29). And nesting by
 the exact ray rule. An end of a segment is on another segment's line by one measure, its
 exact turn over the segment's length against the zone, at the zone to rounding refused
 (`at_tolerance`, `onLine`), whether the question is a crossing or a cut: measured by the

@@ -466,7 +466,7 @@ pub const Overlay = struct {
             n = try self.lineArc(if (gi.arc == null) gi else gj, if (gi.arc == null) gj else gi, &candidates);
         }
         for (candidates[0..n]) |p| {
-            if (self.sameMeeting(gi, gj, p)) continue;
+            if (try self.sameMeeting(gi, gj, p)) continue;
             const v = try self.vertex(p);
             try self.cutAt(i, v, cuts);
             try self.cutAt(j, v, cuts);
@@ -476,38 +476,53 @@ pub const Overlay = struct {
         for ([_]u32{ gi.a, gi.b }) |v| try self.cutAt(j, v, cuts);
     }
 
-    /// Whether `p`, where given edges `gi` and `gj` meet, is the meeting a vertex they share
-    /// already is: from that vertex to `p` the two never part by more than the rounding of
-    /// their coordinates (D27's band), so the arithmetic cannot tell `p` from the vertex's
-    /// own contact (two curves meet once per contact, as the booleans' edges do, KNOWLEDGE
-    /// "Two edges meet once, too"). At a tangent join the touch's place along the curves is
-    /// ill-conditioned, a rounding δ of the line moving it by √(2·r·δ): an offset's round
-    /// join turned and moved 2e6 out, its line and arc tangent at their vertex, 1.3e-10
-    /// apart up to a point 2.26e-5 along, which the sheet's own overlay cut (the sheet
-    /// rule's first run, 2026-11-16). Parting by more is a second meeting, cut: two arcs
+    /// Whether `p`, where given edges `gi` and `gj` meet, is the meeting at a vertex of
+    /// theirs: one both end at, or an end of one that lies on the other (a T-junction, which
+    /// `cutPair` cuts there). From that vertex to `p` the two never part by more than the
+    /// rounding of their coordinates (D27's band), so the arithmetic cannot tell `p` from
+    /// the vertex's own contact (two curves meet once per contact, as the booleans' edges
+    /// do, KNOWLEDGE "Two edges meet once, too"). At a tangent join the touch's place along
+    /// the curves is ill-conditioned, a rounding δ of the line moving it by √(2·r·δ): an
+    /// offset's round join turned and moved 2e6 out, its line and arc tangent at their
+    /// vertex, 1.3e-10 apart up to a point 2.26e-5 along, which the sheet's own overlay cut
+    /// (the sheet rule's first run, 2026-11-16). An arc ending on a line it is tangent to
+    /// there is the same contact: a segment's arc ending on another sheet's side, moved
+    /// 3.6e6 out, crossed the line by 5.6e-11 at its end's T-junction and again 3.55e-5 on,
+    /// the stretch between merged (`mergeLenses`), and the union's touch there became a
+    /// cusp and a corner turning in, the corner's miter, 0.27 of area, gone (the 2D chain
+    /// fuzzer's find fs on 634fd16f). Parting by more is a second meeting, cut: two arcs
     /// crossing at a shared vertex and again 5.8e-3 on, a lens 9.2e-6 thick between them,
     /// left uncut, crossed where the map had no vertex (the zone, tried first, merged
     /// them: the overlay target, the same day). Two lines need none: an end on the other's
     /// line is never their crossing (`lineLine`).
-    fn sameMeeting(self: *const Overlay, gi: Given, gj: Given, p: Vec2) bool {
+    fn sameMeeting(self: *const Overlay, gi: Given, gj: Given, p: Vec2) Error!bool {
         if (gi.arc == null and gj.arc == null) return false;
-        for ([2]u32{ gi.a, gi.b }) |v| {
-            if (v != gj.a and v != gj.b) continue;
-            const from = self.point(v);
-            var scale = @max(magnitude2(from), magnitude2(p));
-            const apart = if (gi.arc != null and gj.arc != null) blk: {
-                const ai = gi.arc.?;
-                const aj = gj.arc.?;
-                scale = @max(scale, magnitude2(ai.c) + ai.r, magnitude2(aj.c) + aj.r);
-                // The stretch of `gi`'s arc from the shared vertex to `p`, run as the arc runs
-                const ends: [2]Vec2 = if (v == gi.a) .{ from, p } else .{ p, from };
-                break :blk arcStretchApart(ends[0], ends[1], ai, aj);
-            } else blk: {
-                const arc = (gi.arc orelse gj.arc).?;
-                scale = @max(scale, magnitude2(arc.c) + arc.r);
-                break :blk segmentApart(from, p, arc);
-            };
-            if (apart <= canonical.Comparison.distance(apart, 0, self.sizeAt(scale)).band) return true;
+        for ([2]Given{ gi, gj }, [2]Given{ gj, gi }, [2]bool{ true, false }) |g, other, first| {
+            for ([2]u32{ g.a, g.b }) |v| {
+                // A shared vertex is measured once, along `gi`
+                const shared = v == other.a or v == other.b;
+                if (shared and !first) continue;
+                const from = self.point(v);
+                if (!shared and try self.paramOn(other, from) == null) continue;
+                var scale = @max(magnitude2(from), magnitude2(p));
+                const apart = if (gi.arc != null and gj.arc != null) blk: {
+                    const on = g.arc.?;
+                    const off = other.arc.?;
+                    scale = @max(scale, magnitude2(on.c) + on.r, magnitude2(off.c) + off.r);
+                    // The stretch of `g`'s arc from its vertex to `p`, run as the arc runs
+                    const ends: [2]Vec2 = if (v == g.a) .{ from, p } else .{ p, from };
+                    break :blk arcStretchApart(ends[0], ends[1], on, off);
+                } else blk: {
+                    const line = if (g.arc == null) g else other;
+                    const arc = (gi.arc orelse gj.arc).?;
+                    scale = @max(scale, magnitude2(arc.c) + arc.r);
+                    // The line's stretch from the vertex, or from its foot on the line when
+                    // the vertex is the arc's
+                    const start = if (v == line.a or v == line.b) from else footOn(self.point(line.a), self.point(line.b), from);
+                    break :blk segmentApart(start, p, arc);
+                };
+                if (apart <= canonical.Comparison.distance(apart, 0, self.sizeAt(scale)).band) return true;
+            }
         }
         return false;
     }
@@ -2059,6 +2074,12 @@ fn arcStretchApart(a: Vec2, b: Vec2, on: Arc, other: Arc) f64 {
         if (onArcStrictly(a, b, on, q)) apart = @max(apart, @abs(vec.distance2(q, other.c) - other.r));
     }
     return apart;
+}
+
+/// The foot of `p` on the line through `a` and `b`.
+fn footOn(a: Vec2, b: Vec2, p: Vec2) Vec2 {
+    const d = vec.sub2(b, a);
+    return vec.addScaled2(a, d, vec.dot2(vec.sub2(p, a), d) / vec.dot2(d, d));
 }
 
 /// Whether `a` and `b`, two points, lie on one ray from `c`, exactly (`orient2d`).

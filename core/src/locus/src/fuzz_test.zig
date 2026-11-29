@@ -5335,6 +5335,11 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // checker walked the slit's two coedges through points apart by the rounding and
         // read it as a hole wound backwards (both now walk the edge's own samples)
         "solids 0 1 3 2 3 2 3 0 2 5 3 12 2 14 12 2 2 0 2 3 2 4 0 2 1 1 10 1 6 7 2 3 0 0 3 2 3 0 3 3 1 6 3 7 13 0 3 5 2",
+        // The locus session on 634fd16f (fs, run 7015): a union, offset 0 bevel, then 1.5
+        // miter; a segment's arc ending on the other sheet's side, tangent there, crossed it
+        // by a rounding moved whole at the end and 3.55e-5 on, the touch's miter gone (a
+        // T-junction is the curves' meeting, `sameMeeting`)
+        "chain 3 8 3 0 3 6 5 0 4 4 0 4 4 3 6 0 2 3 2 2 4 2 3 1 1 1 2 3 4 5 3 0 3 2 4 4 1 1 1 1 1 3 0 1 0 0 1 3 0 8 3 4 5 5 2 1 1 1 4 6 5 6 4 2 6 0 1 1 0 4 1 3 0 4 3 2 3 3 4 0 3 4 1 1 4 4 4 6 3 4 4 3 3 3 3 1 1 5 1 5 1 2 4 1 3 1 5 3 6 0 2 3 5 5 0 2 0 3 3 4 2 4 0 1 12 0 2 4 1 16 3 1 4 4 2 6 5 3",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

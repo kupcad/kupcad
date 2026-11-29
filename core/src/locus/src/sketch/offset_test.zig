@@ -100,6 +100,42 @@ const TOUCH_MOVES = [_]struct { angle: f64, shift: Vec2 }{
     .{ .angle = 2.1, .shift = .{ -2.5e6, -2.5e6 } },
 };
 const TOUCH_AREA_CLOSE: f64 = 1e-4;
+/// The end-touch family (the test of a segment of a disc touching another sheet's side where
+/// an arc is tangent to it, united and grown, find fs): the circle, about
+/// `END_TOUCH_CENTRE` through `END_TOUCH_POINT`, at 45° from it, the touch; the segment's
+/// arc ending at the touch, its chord from `END_TOUCH_CHORD` (the find's), or running on
+/// through it to the point opposite that, its chord a diameter. The other sheet's side
+/// there is the circle's tangent, a square's side through the touch or a triangle's from its
+/// corner there, or the circle mirrored in the touch, a half disc's arc running through it
+/// (from `END_TOUCH_FAR` round to the point opposite) or starting there (round to the
+/// point opposite the touch): an end on the other curve, a T-junction, each way round, a line's and
+/// an arc's. The growths and joins (the find's 1.5 with miters, and each join's corner at
+/// the touch); the miter limit (the find's); the moves (a turn about z, then a shift, as
+/// the 2D chain fuzzer moves a sheet whole, the find's second), where a rounding sets the
+/// curves across each other, crossing at the touch and 3.6e-5 on; and how near a moved area
+/// comes to the one in place (the rounding of the sheet's coordinates along its perimeter
+/// at 3.6e6, 2e-8, many times).
+const END_TOUCH_CENTRE: Vec2 = .{ 3, -1 };
+const END_TOUCH_POINT: Vec2 = .{ 5, 1 };
+const END_TOUCH_CHORD: Vec2 = .{ 1, 1 };
+const END_TOUCH_SQUARE = [4]Vec2{ .{ 4, 2 }, .{ 6, 0 }, .{ 8, 2 }, .{ 6, 4 } };
+const END_TOUCH_TRIANGLE = [3]Vec2{ .{ 5, 1 }, .{ 7, -1 }, .{ 8, 3 } };
+const END_TOUCH_FAR: Vec2 = .{ 5, 5 };
+const END_TOUCH_GROWTHS = [_]f64{ 0.5, 1.5, 2.5 };
+const END_TOUCH_JOINS = [_]offset.Join{ .miter, .square, .bevel, .round };
+const END_TOUCH_LIMIT: f64 = 4;
+const END_TOUCH_MOVES = [_]struct { angle: f64, shift: Vec2 }{
+    .{ .angle = 0, .shift = .{ 0, 0 } },
+    .{ .angle = 0.014142253476507214, .shift = .{ 2e6, -3e6 } },
+    .{ .angle = PI / 2.0, .shift = .{ 0, 0 } },
+    .{ .angle = 0.3, .shift = .{ 1e5, -2e5 } },
+    .{ .angle = PI / 4.0, .shift = .{ 2e6, -3e6 } },
+    .{ .angle = 1e-6, .shift = .{ 3.6e6, 0 } },
+    .{ .angle = PI / 4.0, .shift = .{ -3e6, 2e6 } },
+    .{ .angle = 0.7, .shift = .{ 3e6, 3e6 } },
+    .{ .angle = 0.014142253476507214, .shift = .{ -2.5e6, -2.5e6 } },
+};
+const END_TOUCH_AREA_CLOSE: f64 = 1e-6;
 
 fn areaOf(body: *const Body) !f64 {
     var diag = Diagnostics.init(talloc.allocator());
@@ -876,4 +912,92 @@ fn touchShrunk(rect: bool, gap: f64, delta: f64, join: offset.Join, angle: f64, 
     try testing.expect(report.ok());
     try overlap.check(talloc.allocator(), &s, diag);
     return (try mass.mass(&s, .{}, diag)).area;
+}
+
+test "offset: a segment of a disc touching a side its arc is tangent to, united and grown, is as large wherever it is, mirrored or not (the find fs)" {
+    talloc.begin();
+    defer talloc.end();
+    // The 2D chain fuzzer's find fs on 634fd16f: a segment's arc ended on another sheet's
+    // side, tangent to it there, a T-junction. United and grown 1.5 with miters, the
+    // segment's corner at the touch took its miter in place; moved 3.6e6 out the line
+    // crossed the circle by a rounding, at the touch and 3.55e-5 on, the stretch between
+    // merged, and the union's touch was a cusp and a corner turning in, no miter, the area
+    // 0.27 less. A vertex of one curve on the other is their meeting there (`sameMeeting`).
+    // The arc ending at the touch or running on through it, the side a line or an arc
+    // there, each growth and join, each move, mirrored or not: the union and the grown
+    // sheet sound, and their areas the ones in place
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for ([_]bool{ true, false }) |arc_ends| for ([_]bool{ false, true }) |round_side| for (END_TOUCH_GROWTHS) |delta| for (END_TOUCH_JOINS) |join| for ([_]bool{ false, true }) |mirrored| {
+        var in_place: [2]f64 = undefined;
+        for (END_TOUCH_MOVES, 0..) |move, m| {
+            errdefer std.debug.print("the arc ending at the touch {}, the side an arc {}, grown {d} {s}, mirrored {}, move {d}: {f}\n", .{ arc_ends, round_side, delta, @tagName(join), mirrored, m, &diag });
+            const areas = endTouchGrown(arc_ends, round_side, delta, join, move.angle, move.shift, mirrored, &diag) catch |err| {
+                // Moved, a clean refusal is the oracle's too (`oracle.clean`)
+                if (m == 0) return err;
+                try oracle.clean(err);
+                diag.deinit();
+                diag = Diagnostics.init(talloc.allocator());
+                continue;
+            };
+            if (m == 0) in_place = areas;
+            try testing.expectApproxEqAbs(in_place[0], areas[0], END_TOUCH_AREA_CLOSE);
+            try testing.expectApproxEqAbs(in_place[1], areas[1], END_TOUCH_AREA_CLOSE);
+        }
+    };
+}
+
+/// The end-touch family's union and its growth, each shape mirrored in the y axis (when
+/// asked), turned and shifted, and the boolean run there: both sound (the checker and the
+/// overlap rule), their areas.
+fn endTouchGrown(arc_ends: bool, round_side: bool, delta: f64, join: offset.Join, angle: f64, shift: Vec2, mirrored: bool, diag: *Diagnostics) ![2]f64 {
+    const c = END_TOUCH_CENTRE;
+    const r = vec.distance2(END_TOUCH_POINT, c);
+    const turn: Vec2 = .{ @cos(angle), @sin(angle) };
+    // The segment: its chord, then its arc back counter-clockwise through the touch
+    const from: Vec2 = if (arc_ends) END_TOUCH_POINT else opposite(c, END_TOUCH_CHORD);
+    const segment = [2]primitives.OutlineEdge{
+        .{ .a = END_TOUCH_CHORD, .b = from },
+        .{ .a = from, .b = END_TOUCH_CHORD, .arc = .{ .c = c, .r = r, .ccw = true } },
+    };
+    // The other sheet: an arc of the circle mirrored in the touch, the other way round from
+    // the segment's (an end at the touch where the segment's runs through it), then its
+    // chord back; or a polygon with a side along the tangent
+    var side: [4]primitives.OutlineEdge = undefined;
+    var sides: usize = 0;
+    if (round_side) {
+        const far_c = opposite(END_TOUCH_POINT, c);
+        const ends: [2]Vec2 = if (arc_ends) .{ END_TOUCH_FAR, opposite(far_c, END_TOUCH_FAR) } else .{ END_TOUCH_POINT, opposite(far_c, END_TOUCH_POINT) };
+        side[0] = .{ .a = ends[0], .b = ends[1], .arc = .{ .c = far_c, .r = r, .ccw = true } };
+        side[1] = .{ .a = ends[1], .b = ends[0] };
+        sides = 2;
+    } else {
+        const corners: []const Vec2 = if (arc_ends) &END_TOUCH_SQUARE else &END_TOUCH_TRIANGLE;
+        for (corners, 0..) |p, k| side[k] = .{ .a = p, .b = corners[(k + 1) % corners.len] };
+        sides = corners.len;
+    }
+    var segment_sheet = try placedOutline(&segment, turn, shift, mirrored, diag);
+    defer segment_sheet.deinit();
+    var side_sheet = try placedOutline(side[0..sides], turn, shift, mirrored, diag);
+    defer side_sheet.deinit();
+    var united = try boolean.boolean(talloc.allocator(), &.{ &segment_sheet, &side_sheet }, .@"union", .{}, diag);
+    defer united.deinit();
+    try expectSoundSheet(&united, diag);
+    var grown_sheet = try offset.offset(talloc.allocator(), &united, delta, join, END_TOUCH_LIMIT, .{}, diag);
+    defer grown_sheet.deinit();
+    try expectSoundSheet(&grown_sheet, diag);
+    return .{ (try mass.mass(&united, .{}, diag)).area, (try mass.mass(&grown_sheet, .{}, diag)).area };
+}
+
+/// The point opposite `p` through `c`.
+fn opposite(c: Vec2, p: Vec2) Vec2 {
+    return vec.sub2(vec.scale2(c, 2), p);
+}
+
+/// The sheet passes the checker and the overlap rule.
+fn expectSoundSheet(s: *const Body, diag: *Diagnostics) !void {
+    var report = try check.run(talloc.allocator(), s, .global);
+    defer report.deinit(talloc.allocator());
+    try testing.expect(report.ok());
+    try overlap.check(talloc.allocator(), s, diag);
 }
