@@ -1739,11 +1739,18 @@ find eq, 2026-11-27): the loops wind about the vertices' points, which D28 lets 
 intersection tolerance off their edges' lines, so a union's bottom ended up to 1.9e-4
 short of a plate's front line, on which its top ended, at a box's corner, and a ray up
 between the two met the top alone; the ray queries read a face that far past its indexed
-box (`raycast.readBeyond`). A ray that comes within the classification's zone of an edge
-before its meeting has met that edge (`passesEdge`): a boolean's edge kept off its faces'
-surfaces (D28) leaves a crack between them as wide as its gap, which a ray meeting neither
-surface slips through (a wedge 2e-5 thick at its far side, a point past its thin edge
-between the planes classified inside, find ep, 2026-11-27). `distance.zig`: branch and bound over the two meshes'
+box (`raycast.readBeyond`). A ray that comes within the body's zone of an edge
+before its meeting has met that edge (`passesEdge`, `raycast.edgePasses`, as `cast` reads
+a pass): a boolean's edge kept off its faces' surfaces (D28) leaves a crack between them
+as wide as its gap, which a ray meeting neither surface slips through (a wedge 2e-5 thick
+at its far side, a point past its thin edge between the planes classified inside, find
+ep, 2026-11-27). The zone is the body's, never the classification's band, which says only
+where the point lies (a boolean's first rays take the intersection tolerance): from a
+point a band clear of an edge every ray toward it passes within the band, and a fragment's
+sample in a wall 2.1 tolerances thick, a band clear of its edges on both sides to rounding,
+left no direction of the table (find gf, 2026-11-29); at the zone the band never fails a
+ray at its start (the band is at least the zone) and closes only the directions within
+asin(zone/band) of the way to an edge. `distance.zig`: branch and bound over the two meshes'
 triangle BVHs (RTCD's triangle and segment distances) keeps every face pair within the
 meshes' deviation (twice `chordBow` of the longest triangle side, per mesh) of the
 nearest, and each is polished on the exact faces by alternating projection (a face's

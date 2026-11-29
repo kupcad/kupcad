@@ -9,9 +9,9 @@
 //! meeting at its place: `raycast.onePlace`): the ray leaves the solid there (the face's
 //! normal along the ray) exactly when the point is inside. A ray that meets nothing leaves
 //! from outside. A ray whose nearest meeting is an edge, an edge's sliver, a vertex or a
-//! tangency is retried, and so is one that comes within the zone of an edge before it
-//! (`passesEdge`); when every one is, the classification is refused with a finding, never
-//! guessed.
+//! tangency is retried, and so is one that comes within the body's zone of an edge before
+//! it (`passesEdge`); when every one is, the classification is refused with a finding,
+//! never guessed.
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
@@ -47,7 +47,8 @@ pub fn classify(allocator: std.mem.Allocator, body: *const Body, index: *const F
 }
 
 /// Inside, outside, or on the boundary of `body`, the boundary taken as the band `zone`
-/// wide about its faces and edges (`classify`: the body's zone).
+/// wide about its faces and edges (`classify`: the body's zone), at least the body's zone:
+/// the band is the point's, its rays read the body at its own zone (`passesEdge`).
 pub fn classifyWithin(allocator: std.mem.Allocator, body: *const Body, index: *const FaceIndex, p: Vec3, zone: f64, options: diagnostics.Options, diag: *Diagnostics) Error!Place {
     try options.checkCancel();
     if (index.box.isEmpty() or !index.box.inflated(zone).contains(p)) return .outside;
@@ -82,12 +83,12 @@ pub fn classifyWithin(allocator: std.mem.Allocator, body: *const Body, index: *c
         if (vec.distance(foot, p) <= zone) continue;
         if (try in_face.meeting(body, f, foot, uv, diag) != .inside) continue;
         const dir = vec.normalized(vec.sub(foot, p)) orelse continue;
-        if (try decide(allocator, body, index, p, dir, reach, zone, &found, diag)) |place| return place;
+        if (try decide(allocator, body, index, p, dir, reach, &found, diag)) |place| return place;
     }
     // Along the table's directions
     for (TABLE) |raw| {
         const dir = vec.normalized(raw).?;
-        if (try decide(allocator, body, index, p, dir, reach, zone, &found, diag)) |place| return place;
+        if (try decide(allocator, body, index, p, dir, reach, &found, diag)) |place| return place;
     }
     return diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "the rays of a point's classification (each met an edge, a vertex or a tangent face first)", .measured = @floatFromInt(FOOT_RAYS + TABLE.len), .threshold = @floatFromInt(FOOT_RAYS + TABLE.len) });
 }
@@ -99,11 +100,11 @@ pub fn contains(allocator: std.mem.Allocator, body: *const Body, index: *const F
 
 /// The ray from `p` along `dir`: outside when it meets nothing, inside or outside by its
 /// nearest meeting when that is clean, null (retry) when it is not, or when the ray comes
-/// within `zone` of an edge before it (`passesEdge`).
-fn decide(allocator: std.mem.Allocator, body: *const Body, index: *const FaceIndex, p: Vec3, dir: Vec3, reach: f64, zone: f64, found: *std.ArrayList(raycast.Candidate), diag: *Diagnostics) Error!?Place {
+/// within the body's zone of an edge before it (`passesEdge`).
+fn decide(allocator: std.mem.Allocator, body: *const Body, index: *const FaceIndex, p: Vec3, dir: Vec3, reach: f64, found: *std.ArrayList(raycast.Candidate), diag: *Diagnostics) Error!?Place {
     found.clearRetainingCapacity();
     try raycast.candidates(allocator, body, index, p, dir, 0, reach, found, diag);
-    if (found.items.len == 0) return if (try passesEdge(allocator, body, index, p, dir, reach, zone, diag)) null else .outside;
+    if (found.items.len == 0) return if (try passesEdge(allocator, body, index, p, dir, reach, diag)) null else .outside;
     var nearest: usize = 0;
     for (found.items, 0..) |c, i| {
         if (c.t < found.items[nearest].t) nearest = i;
@@ -115,27 +116,37 @@ fn decide(allocator: std.mem.Allocator, body: *const Body, index: *const FaceInd
         if (i != nearest and try raycast.onePlace(body, p, dir, first, c, diag)) return null;
     }
     if (first.place != .inside or @abs(first.cosine) <= raycast.CLEAN_COSINE) return null;
-    if (try passesEdge(allocator, body, index, p, dir, first.t, zone, diag)) return null;
+    if (try passesEdge(allocator, body, index, p, dir, first.t, diag)) return null;
     return if (first.cosine > 0) .inside else .outside;
 }
 
-/// Whether the ray from `p` along `dir` comes within `zone` of an edge (or a loop's
-/// vertex) before `t` (`raycast.edgePasses`, the one decision of a ray passing an edge):
-/// it meets the boundary there, as a point within the zone of an edge is on it
-/// (`classifyWithin`, `in_face.nearEdge`), and says nothing. The classification's band:
-/// `p` lies farther than it from every edge, else on the boundary, so no ray fails at its
-/// start (within the intersection tolerance, every ray from a point between the zone and
-/// the tolerance of an edge did: a notch's apex under a plate's edge in the edge matrix,
-/// `limit_exceeded`). An edge a boolean kept off its faces' surfaces (D28, its gap) leaves
-/// a crack between them as wide as its gap, which a ray meeting neither surface passes
-/// through: a wedge between a box's top and a plate's bottom 2e-5 apart, their faces
-/// meeting at the plate's side edge by the tolerance, and a ray from a point outside the
-/// wedge between the two planes ran along them through the edge to the wedge's far side,
-/// which it met from inside (the local session's find ep on 621b9ee0).
-fn passesEdge(allocator: std.mem.Allocator, body: *const Body, index: *const FaceIndex, p: Vec3, dir: Vec3, t: f64, zone: f64, diag: *Diagnostics) Error!bool {
+/// Whether the ray from `p` along `dir` comes within the body's zone of an edge (or a
+/// loop's vertex) before `t` (`raycast.edgePasses`, the one decision of a ray passing an
+/// edge): it meets the boundary there, as a point within the zone of an edge is on it
+/// (`in_face.nearEdge`), and says nothing. An edge a boolean kept off its faces' surfaces
+/// (D28, its gap) leaves a crack between them as wide as its gap, which a ray meeting
+/// neither surface passes through: a wedge between a box's top and a plate's bottom 2e-5
+/// apart, their faces meeting at the plate's side edge by the tolerance, and a ray from a
+/// point outside the wedge between the two planes ran along them through the edge to the
+/// wedge's far side, which it met from inside (the local session's find ep on 621b9ee0).
+///
+/// The body's zone, not the classification's band: the crack is the body's, within its
+/// edge's gap, and the ray's meetings are read at the zone too (`in_face.meeting`); the
+/// band says only where the point may be taken from. The callers' band is at least the
+/// zone, so no ray fails at its start (a pass band wider than the point's, the
+/// intersection tolerance against the zone, failed every ray from a notch's apex under a
+/// plate's edge in the edge matrix, `limit_exceeded`). A pass band as wide as the band
+/// failed the rays the other way: from a point a band clear of an edge, every ray toward
+/// it passes within the band, half of them, and in a wall 2.1 bands thick a fragment's
+/// sample a band clear of its edges on both sides to rounding was left no direction of
+/// the table (the band the intersection tolerance, the zone half of it; the mirrored chain
+/// of the local session's find gf on 59ce02d1). At the zone, a point a band clear of an
+/// edge loses only the directions within asin(zone / band) of the way to it, 30° at the
+/// usual band of twice the zone.
+fn passesEdge(allocator: std.mem.Allocator, body: *const Body, index: *const FaceIndex, p: Vec3, dir: Vec3, t: f64, diag: *Diagnostics) Error!bool {
     var passes: std.ArrayList(raycast.Candidate) = .empty;
     defer passes.deinit(allocator);
-    try raycast.edgePasses(allocator, body, index, p, dir, 0, t, zone, &passes, diag);
+    try raycast.edgePasses(allocator, body, index, p, dir, 0, t, &passes, diag);
     return passes.items.len > 0;
 }
 

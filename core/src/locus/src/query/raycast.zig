@@ -147,7 +147,7 @@ pub fn cast(allocator: std.mem.Allocator, body: *const Body, index: *const FaceI
     try candidates(allocator, body, index, origin, dir, -zone, length + zone, &found, diag);
     // Where it passes an edge within the zone it meets the boundary, met surface or not:
     // a place its sides decide
-    try edgePasses(allocator, body, index, origin, dir, -zone, length + zone, zone, &found, diag);
+    try edgePasses(allocator, body, index, origin, dir, -zone, length + zone, &found, diag);
     std.mem.sort(Candidate, found.items, {}, Candidate.lessThan);
 
     // The runs: candidates each one place with the one before (`onePlace`), as
@@ -309,17 +309,19 @@ pub fn candidates(allocator: std.mem.Allocator, body: *const Body, index: *const
 }
 
 /// Appends to `out` a candidate for each face's edge (or loop's vertex) that the line
-/// `origin + t·dir` (`dir` unit), `t` in `[lo, hi]`, comes within `zone` of, for each face
-/// of the edge the query reads (`readBeyond`), at the line's nearest approach to the edge:
-/// a meeting with the face's boundary, `.boundary`, whether or not the line meets a
-/// surface there (`edgePass`). A boolean's edge kept off its faces' surfaces (D28) leaves a
-/// crack between them as wide as its gap, which a line meeting neither surface passes
-/// through; it has met the boundary there all the same, as a point within the zone of an
-/// edge is on it (`point_in_body.classifyWithin`). The one decision of a ray passing an
-/// edge for the point's classification (`point_in_body.passesEdge`: such a ray says
-/// nothing) and the crossings (`cast`: such a place is decided by its sides); the crack
-/// lies within its edge's gap, at most the zone, of it.
-pub fn edgePasses(allocator: std.mem.Allocator, body: *const Body, index: *const FaceIndex, origin: Vec3, dir: Vec3, lo: f64, hi: f64, zone: f64, out: *std.ArrayList(Candidate), diag: *Diagnostics) Error!void {
+/// `origin + t·dir` (`dir` unit), `t` in `[lo, hi]`, comes within the body's zone of, for
+/// each face of the edge the query reads (`readBeyond`), at the line's nearest approach to
+/// the edge: a meeting with the face's boundary, `.boundary`, whether or not the line
+/// meets a surface there (`edgePass`). A boolean's edge kept off its faces' surfaces (D28)
+/// leaves a crack between them as wide as its gap, which a line meeting neither surface
+/// passes through; it has met the boundary there all the same, as a point within the zone
+/// of an edge is on it (`in_face.nearEdge`). The one decision of a ray passing an edge for
+/// the point's classification (`point_in_body.passesEdge`: such a ray says nothing) and
+/// the crossings (`cast`: such a place is decided by its sides), at the body's zone and
+/// never a query's band: the crack lies within its edge's gap, at most the zone, of it,
+/// and the faces' meetings are read at the zone too (`in_face.meeting`).
+pub fn edgePasses(allocator: std.mem.Allocator, body: *const Body, index: *const FaceIndex, origin: Vec3, dir: Vec3, lo: f64, hi: f64, out: *std.ArrayList(Candidate), diag: *Diagnostics) Error!void {
+    const zone = body.tol.zone;
     var items: std.ArrayList(u32) = .empty;
     defer items.deinit(allocator);
     const Collect = struct {

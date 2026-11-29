@@ -707,6 +707,39 @@ const GE_THIRD = [2]vec.Vec3{ .{ 2, 2, 2 }, .{ 4, 4, 4 } };
 const GE_THIRD_MOVE: vec.Vec3 = .{ 0, -0.5, 0 };
 const GE_THIRD_NUDGE: vec.Vec3 = .{ -1e-5, 0, 2e-5 };
 const GE_THIRD_SHIFTS = [_]f64{ 0, -5e-6 };
+/// Find gf (the locus session on 59ce02d1, session 3, run 71685), as the fuzzer drew it: the
+/// hull of `GF_HULL` turned `GF_HULL_TURN` about z through the grid's middle, scaled
+/// `GF_HULL_SCALE`, moved `GF_HULL_MOVE` and nudged `GF_HULL_NUDGE` at the tests' zone;
+/// joined with the plate over `GF_PLATE` at the zone `GF_COARSE`, turned `GF_PLATE_TURN`
+/// about z, moved `GF_PLATE_MOVE` and nudged `GF_PLATE_NUDGE`; with the wall with a gap of
+/// `GF_WALL_XSECTS` tolerances about `GF_WALL_AT` across `GF_WALL_LO` to `GF_WALL_HI` at that
+/// zone, nudged `GF_WALL_NUDGE`; less the box over `GF_BOX` moved `GF_BOX_MOVE` and nudged
+/// `GF_BOX_NUDGE` and each of `GF_BOX_SHIFTS` more in x, at the tests' zone. The box's top
+/// lies in the plane of the plate's bottom and its side inside the wall (1.6e-4 from the
+/// wall's face in the find, then nearer either face). Moved whole in the find turned
+/// `GF_MOVE_TURN` about `GF_MOVE_AXIS`, shifted `GF_MOVE_SHIFT`.
+const GF_HULL = [_]vec.Vec3{ .{ 4, 1, 2 }, .{ 1, 2, 3 }, .{ 4, 1, 0 }, .{ 3, 1, 4 }, .{ 3, 0, 0 }, .{ 3, 4, 0 }, .{ 1, 4, 2 }, .{ 3, 3, 4 } };
+const GF_HULL_TURN: f64 = 0.014142253478516982;
+const GF_HULL_SCALE: vec.Vec3 = .{ 0.5, 0.5, 0.5 };
+const GF_HULL_MOVE: vec.Vec3 = .{ 0, 0, 0.5 };
+const GF_HULL_NUDGE: vec.Vec3 = .{ 0, -1e-5, 0 };
+const GF_COARSE: f64 = 1e-4;
+const GF_PLATE = [2]vec.Vec3{ .{ -48, -98, 3 }, .{ 2, 52, 4 } };
+const GF_PLATE_TURN: f64 = 0.014142253477512098;
+const GF_PLATE_MOVE: vec.Vec3 = .{ 0.5, 0, 0 };
+const GF_PLATE_NUDGE: vec.Vec3 = .{ 0, 2.0000000140257e-4, 1.9999999859743003e-4 };
+const GF_WALL_XSECTS: f64 = 2.1;
+const GF_WALL_AT: vec.Vec3 = .{ 2, 1, 3 };
+const GF_WALL_LO: vec.Vec3 = .{ 0, 0, 1 };
+const GF_WALL_HI: vec.Vec3 = .{ 4, 4, 4 };
+const GF_WALL_NUDGE: vec.Vec3 = .{ 5e-5, -5e-5, 2.0000000005684343e-4 };
+const GF_BOX = [2]vec.Vec3{ .{ 0, 0, 1 }, .{ 2, 1, 3 } };
+const GF_BOX_MOVE: vec.Vec3 = .{ 0, 0.5, 0 };
+const GF_BOX_NUDGE: vec.Vec3 = .{ 2e-4, 0, 2.0000000004263257e-4 };
+const GF_BOX_SHIFTS = [_]f64{ 0, 1e-5, 2e-5, -4e-5, -6e-5, 9e-5, -1e-4, 4e-5 };
+const GF_MOVE_TURN: f64 = std.math.pi / 4.0;
+const GF_MOVE_AXIS: vec.Vec3 = .{ 1, 0, 0 };
+const GF_MOVE_SHIFT: vec.Vec3 = .{ 1000, -2000, 500 };
 /// Find fu (the locus_solids session on 634fd16f, session 3, run 148895), as the fuzzer drew
 /// it, all at the tests' zone: the plate with a gap of `FU_PLATE_XSECTS` tolerances about
 /// `FU_FIRST_AT` across `FU_FIRST_LO` to `FU_FIRST_HI`, moved `FU_FIRST_MOVE` and nudged
@@ -5327,6 +5360,101 @@ fn cornerOnFaceOperands(off_face: f64, quarter: usize, mirrored: bool, shift: ve
     return .{ plate, try solid_hull.hull(talloc.allocator(), tol, &points, &diag) };
 }
 
+test "Fuzz solids: a fragment's sample the tolerance clear of a thin wall's edges on both sides is classified by rays clear of them by the zone, the chain mirrored, moved whole, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find gf on 59ce02d1 (run 71685): hull ∪ plate ∪ wall − box. The
+    // box's top lies in the plane of the plate's bottom (z = 3.0002) and its side inside the
+    // wall, 4.2e-4 thick (2.1 tolerances), so a strip of the top 3.6e-4 wide lies inside
+    // the union, between the two edges where the wall's sides meet the plate's bottom. The
+    // strip's first rays take samples clear of the union by the intersection tolerance;
+    // mirrored, one sample lay the tolerance clear of one edge to rounding (2e-4 + 2e-15)
+    // and 1.1 tolerances clear of the other, and a ray passing within the classification's
+    // band of an edge said nothing: every ray toward the first edge did, and toward the
+    // second all but those within 25° of the wall's plane, so none of the table's 12
+    // directions kept clear (`limit_exceeded`); forward, one happened to. A ray passes an
+    // edge at the body's zone (`raycast.edgePasses`), the crack's bound, the band saying
+    // only where the point lies. The box shifted by each of `GF_BOX_SHIFTS` in x, the last
+    // step moved by each of the moves, every operation either way round through the solids
+    // oracles and none refused for its rays (most shifts were, in place too); the chain
+    // mirrored and moved whole as made in place; mirrored as not, turned or moved as not
+    // or refused
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.rotate(vec.Z3, std.math.pi),
+        Affine.mirror(vec.X3),
+        Affine.translate(EI_FAR),
+        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+        Affine.translate(GF_MOVE_SHIFT).compose(&Affine.rotate(vec.normalized(GF_MOVE_AXIS).?, GF_MOVE_TURN)),
+    };
+    const coarse = tolerance.Tolerance.fromZone(GF_COARSE);
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &GF_HULL, &diag);
+    defer hull_shape.deinit();
+    var first = try euPlaced(&hull_shape, GF_HULL_TURN, GF_HULL_SCALE, GF_HULL_MOVE, GF_HULL_NUDGE, &diag);
+    defer first.deinit();
+    var plate_shape = try boxFrom(GF_PLATE[0], GF_PLATE[1], coarse, &diag);
+    defer plate_shape.deinit();
+    const xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, GF_WALL_XSECTS).?;
+    const wall_gap: GapShape = .{ .kind = .wall, .at = GF_WALL_AT, .lo = GF_WALL_LO, .hi = GF_WALL_HI, .xsects = xsects };
+    var wall_shape = try wall_gap.build(coarse, &diag);
+    defer wall_shape.deinit();
+    var box_shape = try boxFrom(GF_BOX[0], GF_BOX[1], tol, &diag);
+    defer box_shape.deinit();
+    var plate = try euPlaced(&plate_shape, GF_PLATE_TURN, null, GF_PLATE_MOVE, GF_PLATE_NUDGE, &diag);
+    defer plate.deinit();
+    var wall = try euPlaced(&wall_shape, 0, null, vec.ZERO3, GF_WALL_NUDGE, &diag);
+    defer wall.deinit();
+    var joined = try solid_boolean.tests.sound(&first, &plate, .@"union");
+    defer joined.deinit();
+    var walled = try solid_boolean.tests.sound(&joined, &wall, .@"union");
+    defer walled.deinit();
+    for (GF_BOX_SHIFTS) |shift| {
+        var box = try euPlaced(&box_shape, 0, null, GF_BOX_MOVE, vec.add(GF_BOX_NUDGE, .{ shift, 0, 0 }), &diag);
+        defer box.deinit();
+        const steps = [_]oracle.Step{ .{ .other = plate, .op = .@"union" }, .{ .other = wall, .op = .@"union" }, .{ .other = box, .op = .difference } };
+        var made: ?Body = solid_boolean.pipeline.boolean(talloc.allocator(), &walled, &box, .difference, .{}, &diag, null) catch |err| blk: {
+            try oracle.clean(err);
+            break :blk null;
+        };
+        defer if (made) |*body| body.deinit();
+        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (moves, 0..) |move, m| {
+            errdefer std.debug.print("the box shifted {e} in x, move {d}\n", .{ shift, m });
+            var a = try transform.transform(talloc.allocator(), &walled, &move, .{}, &diag);
+            defer a.deinit();
+            var b = try transform.transform(talloc.allocator(), &box, &move, .{}, &diag);
+            defer b.deinit();
+            outcomes[m] = try expectStepEitherWay(&a, &b, &diag);
+            // The chain again, moved whole (a mirror is `expectMirrored`'s)
+            if (made) |*result| if (m != 0 and m != 3 and m != 5) try oracle.expectMovedWhole(&first, &steps, result, &move, vec.length(move.point(vec.ZERO3)) + SOLID_REACH, &diag);
+        }
+        errdefer std.debug.print("the box shifted {e} in x, the chain mirrored\n", .{shift});
+        if (made) |*result| {
+            try oracle.expectMirrored(&first, &steps, result, SOLID_REACH, &diag);
+        } else try oracle.expectMirroredRefused(&first, steps[0..2], &box, .difference, &diag);
+        // No operation refused for its rays in any frame (a point the band leaves off the
+        // boundary has rays clear of every edge by the zone); mirrored as not, in place and
+        // far out (a mirror rounds nothing); turned or moved, each operation made in place
+        // made alike or refused (D27: a refusal may move by the band, either way)
+        for (outcomes, 0..) |outcome, m| for (outcome) |op| {
+            errdefer std.debug.print("the box shifted {e} in x, move {d}: {any}\n", .{ shift, m, outcome });
+            try testing.expect(!std.meta.eql(op, .{ .refused = .limit_exceeded }));
+        };
+        for (outcomes[1..], 1..) |outcome, m| {
+            const unmirrored = outcomes[if (m == 5) 4 else 0];
+            errdefer std.debug.print("the box shifted {e} in x, move {d}: {any}, unmoved or near {any}\n", .{ shift, m, outcome, unmirrored });
+            if (m == 3 or m == 5) {
+                try testing.expectEqualDeep(unmirrored, outcome);
+            } else for (outcome, unmirrored) |op, near| {
+                if (near != .refused and !std.meta.eql(op, near)) try testing.expect(op == .refused);
+            }
+        }
+    }
+}
+
 test "Fuzz chains: a sheet whose corner is a rounding past the zone from an edge, moved far, is sound or refused by the overlap rule at the tolerance" {
     // Find ej: a sketch chain's result, a corner 3.95e-10 past the zone of another edge's
     // line, decided apart in place (D27's band 7.7e-14 there). Moved whole, turned π/4 and
@@ -6407,6 +6535,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // side and on the bottom's boundary, and the overlap rules refused the union one way
         // round (refused only where the point decides the pair, `planar_faces.Band`)
         "solids 0 3 4 2 4 2 4 0 0 0 1 0 6 5 8 2 2 0 3 4 3 4 2 4 3 2 7 7 6 8 0 3 0 2 4 2 4 2 4 2 1 6 -1 7 11 0",
+        // The locus session on 59ce02d1 (gf, run 71685): hull ∪ plate ∪ wall − box, the
+        // box's top in the plane of the plate's bottom, a strip of it inside the wall 2.1
+        // tolerances thick; mirrored, a sample the tolerance clear of the wall's two bottom
+        // edges to rounding, and every ray toward either passed within the tolerance of it
+        // (`limit_exceeded`; a ray passes an edge at the body's zone, `raycast.edgePasses`)
+        "solids 1 8 4 1 2 1 2 3 4 1 0 3 1 4 3 0 0 3 4 0 1 4 2 3 3 4 0 2 6 0 0 0 0 0 6 1 5 3 3 2 1 2 0 3 3 4 0 2 4 3 1 11 9 2 0 1 3 1 3 2 0 4 1 0 4 3 1 4 2 3 4 11 3 0 2 0 0 2 0 1 1 3 3 1 7 1 11 10 1 0 2 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
