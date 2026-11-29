@@ -1394,6 +1394,12 @@ const Provenance = struct {
     /// fuzz session, 2026-11-14, the operands swapped). With no plane holding the group, a
     /// face the tolerance from one to within rounding is refused (`at_tolerance`), else
     /// the group (`gap_too_large`: one plane for it would move a face past the tolerance).
+    /// A plane holding the group to rounding (D27) refuses too where, holding it, it would
+    /// be chosen or alike to the plane chosen; else the choice stands: a box's side 1e-5
+    /// beyond a wall's, a corner of the group the tolerance less 5.7e-14 from the box's
+    /// plane, held it in place (a band of 4.3e-14) and was chosen, moving the group least,
+    /// and moved whole 2.2e3 out (a band of 2.8e-11) was dropped silently and the wall's
+    /// taken, a vertex fewer (find fn, 2026-11-29).
     /// Two planes moving the group alike to the rounding at the largest coordinate the
     /// tolerance takes (`canonical.largestBand`) are a tie, not to this placement's rounding:
     /// the plates' tops 1e-4 apart moved their fragments 6e-11 apart, told apart in place
@@ -1456,10 +1462,11 @@ const Provenance = struct {
             try self.facePoints(nodeFace(member, n_a), diag);
             try points.appendSlice(self.allocator, self.points.items);
         }
-        const Candidate = struct { face: Face, plane: surfaces.Plane, moved: f64 };
-        var holding: std.ArrayList(Candidate) = .empty;
+        var holding: std.ArrayList(PlaneCandidate) = .empty;
         defer holding.deinit(self.allocator);
-        var at: ?struct { face: Face, comparison: canonical.Comparison } = null;
+        // Planes whose holding the group is the tolerance to rounding (D27)
+        var undecided: std.ArrayList(struct { candidate: PlaneCandidate, comparison: canonical.Comparison }) = .empty;
+        defer undecided.deinit(self.allocator);
         var scale: f64 = 0;
         for (points.items) |pt| scale = @max(scale, canonical.magnitude(&.{pt.at}));
         for (group) |candidate| {
@@ -1468,71 +1475,113 @@ const Provenance = struct {
             scale = @max(scale, canonical.magnitude(&.{candidate_plane.frame.origin}));
             var tally: canonical.Tally = .{};
             for (points.items) |pt| tally.add(canonical.Comparison.distance(@abs(candidate_plane.height(pt.at)), incidence.reach(p.tol, pt.gap), canonical.magnitude(&.{ pt.at, candidate_plane.frame.origin })));
+            const taken: PlaneCandidate = .{ .face = c, .plane = candidate_plane, .moved = self.moved(group, n_a, candidate_plane) };
             switch (tally.verdict()) {
-                .same => try holding.append(self.allocator, .{ .face = c, .plane = candidate_plane, .moved = self.moved(group, n_a, candidate_plane) }),
-                .at_tolerance => |comparison| at = at orelse .{ .face = c, .comparison = comparison },
+                .same => try holding.append(self.allocator, taken),
+                .at_tolerance => |comparison| try undecided.append(self.allocator, .{ .candidate = taken, .comparison = comparison }),
                 .apart => {},
             }
         }
-        // The least moved first: those as little as the least to rounding at the largest
-        // coordinate the tolerance takes (`canonical.largestBand`), by the tie rule
-        // (`planar_faces.TieFace.before`, at the group's points' centroid), then the rest by
-        // how much they move. Not to this placement's rounding: a measure's rounding grows
-        // with the model's distance from the origin, so a pair this placement tells apart
-        // and a far one ties went by the measure in place and by the tie rule far out
-        var least = std.math.inf(f64);
-        for (holding.items) |candidate| least = @min(least, candidate.moved);
         var centroid = vec.ZERO3;
         for (points.items) |pt| centroid = vec.add(centroid, pt.at);
         if (points.items.len > 0) centroid = vec.scale(centroid, 1 / @as(f64, @floatFromInt(points.items.len)));
-        const Order = struct {
-            least: f64,
-            scale: f64,
-            at: Vec3,
-            paves: *const pave.Paves,
-            fn first(o: @This(), x: Candidate) bool {
-                return x.moved - o.least <= canonical.largestBand(o.paves.tol);
-            }
-            fn tieFace(o: @This(), x: Candidate) planar_faces.TieFace {
-                return .of(o.paves.operands[x.face.operand], x.face.operand, x.face.face);
-            }
-            fn lessThan(o: @This(), x: Candidate, y: Candidate) bool {
-                const fx = o.first(x);
-                const fy = o.first(y);
-                if (fx != fy) return fx;
-                if (!fx and x.moved != y.moved) return x.moved < y.moved;
-                return o.tieFace(x).before(o.tieFace(y), o.at, o.scale, o.paves.tol);
-            }
-            /// Told apart only by the operands' order (or the faces' indices).
-            fn alike(o: @This(), x: Candidate, y: Candidate) bool {
-                const fx = o.first(x);
-                if (fx != o.first(y)) return false;
-                if (!fx and x.moved != y.moved) return false;
-                return o.tieFace(x).ahead(o.tieFace(y), o.at, o.scale, o.paves.tol) == null;
-            }
-        };
-        const order: Order = .{ .least = least, .scale = scale, .at = centroid, .paves = p };
-        std.mem.sort(Candidate, holding.items, order, Order.lessThan);
-        var pressed: ?Face = null;
-        for (holding.items, 0..) |candidate, i| {
-            if (try self.keepsApart(group, n_a, candidate.plane, diag)) |g| {
-                pressed = pressed orelse g;
-                continue;
-            }
-            const start: u32 = @intCast(self.alike_faces.items.len);
-            try self.alike_faces.append(self.allocator, candidate.face);
-            for (holding.items[i + 1 ..]) |other| {
-                if (!order.alike(candidate, other)) continue;
-                if (try self.keepsApart(group, n_a, other.plane, diag) != null) continue;
-                try self.alike_faces.append(self.allocator, other.face);
+        const start: u32 = @intCast(self.alike_faces.items.len);
+        const pressed = try self.pick(group, n_a, holding.items, scale, centroid, &self.alike_faces, diag);
+        if (self.alike_faces.items.len > start) {
+            // A plane holding the group to rounding refuses only where, holding it, it
+            // would change what is chosen: the plane, or the planes alike to it. Chosen
+            // clearly before it, or after it unaltered, the choice stands whatever the
+            // band says (as `pave.placeInBoth` settles a piece by either face)
+            const chosen = self.alike_faces.items[start..];
+            var with: std.ArrayList(PlaneCandidate) = .empty;
+            defer with.deinit(self.allocator);
+            var picked: std.ArrayList(Face) = .empty;
+            defer picked.deinit(self.allocator);
+            for (undecided.items) |u| {
+                with.clearRetainingCapacity();
+                try with.appendSlice(self.allocator, holding.items);
+                try with.append(self.allocator, u.candidate);
+                picked.clearRetainingCapacity();
+                _ = try self.pick(group, n_a, with.items, scale, centroid, &picked, diag);
+                const same = picked.items.len == chosen.len and for (picked.items, chosen) |x, y| {
+                    if (!std.meta.eql(x, y)) break false;
+                } else true;
+                if (!same) return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, u.candidate.face.face), .label = "a face's plane, which the faces the paves found in one plane with it lie in or not, to within rounding, and holding them would be chosen or alike to the plane chosen", .measured = u.comparison.measured, .threshold = u.comparison.limit });
             }
             return .{ .start = start, .len = @intCast(self.alike_faces.items.len - start) };
         }
         if (pressed) |g| return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, g.face), .label = "a face of a group the paves found in one plane, each plane of which takes it within the tolerance of a feature of its own operand it is apart from", .threshold = p.tol.xsect });
-        if (at) |a| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, a.face.face), .label = "a face's plane, which the faces the paves found in one plane with it lie in or not, to within rounding", .measured = a.comparison.measured, .threshold = a.comparison.limit });
+        if (undecided.items.len > 0) {
+            const a = undecided.items[0];
+            return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, a.candidate.face.face), .label = "a face's plane, which the faces the paves found in one plane with it lie in or not, to within rounding", .measured = a.comparison.measured, .threshold = a.comparison.limit });
+        }
         const first = nodeFace(group[0], n_a);
         return diag.fail(error.Degenerate, .{ .code = .gap_too_large, .entity = .of(.face, first.face), .label = "faces the paves found in one plane, which no plane of theirs holds within the intersection tolerance", .threshold = p.tol.xsect });
     }
+
+    /// The planes `candidates` (each holding a group) give the group, appended to `out`:
+    /// the first in the order below that presses no face of the group (`keepsApart`), then
+    /// the rest alike to it; null, or the first face pressed when every one presses one.
+    /// The least moved first: those as little as the least to the rounding at the largest
+    /// coordinate the tolerance takes (`canonical.largestBand`), by the tie rule
+    /// (`planar_faces.TieFace.before`, at the group's points' centroid `at`), then the rest
+    /// by how much they move. Not to this placement's rounding: a measure's rounding grows
+    /// with the model's distance from the origin, so a pair this placement tells apart and
+    /// a far one ties went by the measure in place and by the tie rule far out (find fl).
+    /// Sorts `candidates`.
+    fn pick(self: *Provenance, group: []const u32, n_a: u32, candidates: []PlaneCandidate, scale: f64, at: Vec3, out: *std.ArrayList(Face), diag: *Diagnostics) Error!?Face {
+        var least = std.math.inf(f64);
+        for (candidates) |candidate| least = @min(least, candidate.moved);
+        const order: PlaneOrder = .{ .least = least, .scale = scale, .at = at, .paves = self.paves };
+        std.mem.sort(PlaneCandidate, candidates, order, PlaneOrder.lessThan);
+        var pressed: ?Face = null;
+        for (candidates, 0..) |candidate, i| {
+            if (try self.keepsApart(group, n_a, candidate.plane, diag)) |g| {
+                pressed = pressed orelse g;
+                continue;
+            }
+            try out.append(self.allocator, candidate.face);
+            for (candidates[i + 1 ..]) |other| {
+                if (!order.alike(candidate, other)) continue;
+                if (try self.keepsApart(group, n_a, other.plane, diag) != null) continue;
+                try out.append(self.allocator, other.face);
+            }
+            return null;
+        }
+        return pressed;
+    }
+
+    /// A face of a coplanar group whose plane holds the group, and how far that plane moves
+    /// the group's kept fragments (`moved`).
+    const PlaneCandidate = struct { face: Face, plane: surfaces.Plane, moved: f64 };
+
+    /// `pick`'s order.
+    const PlaneOrder = struct {
+        least: f64,
+        scale: f64,
+        at: Vec3,
+        paves: *const pave.Paves,
+        fn first(o: PlaneOrder, x: PlaneCandidate) bool {
+            return x.moved - o.least <= canonical.largestBand(o.paves.tol);
+        }
+        fn tieFace(o: PlaneOrder, x: PlaneCandidate) planar_faces.TieFace {
+            return .of(o.paves.operands[x.face.operand], x.face.operand, x.face.face);
+        }
+        fn lessThan(o: PlaneOrder, x: PlaneCandidate, y: PlaneCandidate) bool {
+            const fx = o.first(x);
+            const fy = o.first(y);
+            if (fx != fy) return fx;
+            if (!fx and x.moved != y.moved) return x.moved < y.moved;
+            return o.tieFace(x).before(o.tieFace(y), o.at, o.scale, o.paves.tol);
+        }
+        /// Told apart only by the operands' order (or the faces' indices).
+        fn alike(o: PlaneOrder, x: PlaneCandidate, y: PlaneCandidate) bool {
+            const fx = o.first(x);
+            if (fx != o.first(y)) return false;
+            if (!fx and x.moved != y.moved) return false;
+            return o.tieFace(x).ahead(o.tieFace(y), o.at, o.scale, o.paves.tol) == null;
+        }
+    };
 
     /// Null when `plane` keeps every face of `group` it moves (a face whose own plane is
     /// another) as far from the features of its own operand it is apart from as the
