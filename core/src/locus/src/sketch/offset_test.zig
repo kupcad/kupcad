@@ -20,6 +20,9 @@ const boolean = @import("boolean.zig");
 const offset = @import("offset.zig");
 const hull = @import("hull.zig");
 const test_bodies = @import("../construct/test_bodies.zig");
+const check = @import("../topology/check.zig");
+const overlap = @import("overlap.zig");
+const oracle = @import("../boolean/oracle_test.zig");
 
 const tol = Tolerance.fromZone(1e-5);
 const PI = std.math.pi;
@@ -65,6 +68,38 @@ const OFF_CIRCLE_INSIDE = [_]f64{ 0, 0.5, 0.9, -0.9 };
 /// perimeter).
 const OFF_CIRCLE_GROWTHS = [_]f64{ 1, 5 };
 const OFF_CIRCLE_CLOSE: f64 = 1e-3;
+/// The touch family (the test of a hole touching itself where its side is tangent to a
+/// disc, shrunk with caps, find fi): the plate; the hole, a band across which the disc
+/// reaches, less the disc, its left side a line or a circle's arc about a centre to its
+/// right (its leftmost point the touch); the touch, the disc's radius, the band's right
+/// end, half height and left end beyond the circle's arc, and that circle's radius; how far
+/// the disc's centre is moved off the touch across the side (none: tangent; into the side
+/// by less than its crossings' welding needs, one vertex, or clear of it, two; away within
+/// the zone, a touch, D26); the shrinks and joins; the moves (a turn about z, then a
+/// shift, as the 2D chain fuzzer moves a sheet whole, the find's among them), where a
+/// rounding sets the line or arc crossing the disc 2e-5 apart or touching it; and how near
+/// a moved area comes to the one in place.
+const TOUCH_PLATE = [2]Vec2{ .{ -2, -4 }, .{ 16, 12 } };
+const TOUCH_POINT: Vec2 = .{ 4.5, 4 };
+const TOUCH_DISC_RADIUS: f64 = 0.5;
+const TOUCH_BAND_RIGHT: f64 = 7;
+const TOUCH_BAND_HALF: f64 = 0.4;
+const TOUCH_BAND_PAST: f64 = 1;
+const TOUCH_SIDE_RADIUS: f64 = 3;
+const TOUCH_GAPS = [_]f64{ 0, -2e-11, -1e-7, 1e-6 };
+const TOUCH_SHRINKS = [_]f64{ 0.7, 1, 1.5 };
+const TOUCH_JOINS = [_]offset.Join{ .square, .miter };
+const TOUCH_MOVES = [_]struct { angle: f64, shift: Vec2 }{
+    .{ .angle = 0, .shift = .{ 0, 0 } },
+    .{ .angle = PI / 2.0, .shift = .{ 0, 0 } },
+    .{ .angle = 0.3, .shift = .{ 1e5, -2e5 } },
+    .{ .angle = PI / 4.0, .shift = .{ 2e6, -3e6 } },
+    .{ .angle = 1e-6, .shift = .{ 2e6, -3e6 } },
+    .{ .angle = PI / 4.0, .shift = .{ -3e6, 2e6 } },
+    .{ .angle = 0.7, .shift = .{ 3e6, 3e6 } },
+    .{ .angle = 2.1, .shift = .{ -2.5e6, -2.5e6 } },
+};
+const TOUCH_AREA_CLOSE: f64 = 1e-4;
 
 fn areaOf(body: *const Body) !f64 {
     var diag = Diagnostics.init(talloc.allocator());
@@ -726,4 +761,119 @@ test "offset: a 60° corner bevelled at twice the zone, its bevel's end the zone
             try testing.expectEqual(@as(usize, 6), made.counts().edges);
         }
     };
+}
+
+/// The touch family's sheet: the plate less the hole, the band (cut by the side's circle,
+/// when the side is an arc) less the disc, the disc's centre `gap` off the touch across
+/// the side; each shape drawn mirrored in the y axis (when asked), turned by `angle` and
+/// shifted, and the booleans run there, so the overlay that makes the sheet meets the
+/// touch where the sheet is.
+fn touchSheet(rect: bool, gap: f64, angle: f64, shift: Vec2, mirrored: bool, diag: *Diagnostics) !Body {
+    const r = TOUCH_DISC_RADIUS;
+    const left = if (rect) TOUCH_POINT[0] else TOUCH_POINT[0] - TOUCH_BAND_PAST;
+    const plate = boxOutline(TOUCH_PLATE[0], TOUCH_PLATE[1]);
+    const band = boxOutline(.{ left, TOUCH_POINT[1] - TOUCH_BAND_HALF }, .{ TOUCH_BAND_RIGHT, TOUCH_POINT[1] + TOUCH_BAND_HALF });
+    const side = circleOutline(.{ TOUCH_POINT[0] + TOUCH_SIDE_RADIUS, TOUCH_POINT[1] }, TOUCH_SIDE_RADIUS);
+    const disc = circleOutline(.{ TOUCH_POINT[0] + r + gap, TOUCH_POINT[1] }, r);
+    const turn: Vec2 = .{ @cos(angle), @sin(angle) };
+    var plate_sheet = try placedOutline(&plate, turn, shift, mirrored, diag);
+    defer plate_sheet.deinit();
+    var band_sheet = try placedOutline(&band, turn, shift, mirrored, diag);
+    defer band_sheet.deinit();
+    var disc_sheet = try placedOutline(&disc, turn, shift, mirrored, diag);
+    defer disc_sheet.deinit();
+    var cut = if (rect) try band_sheet.clone(talloc.allocator()) else blk: {
+        var side_sheet = try placedOutline(&side, turn, shift, mirrored, diag);
+        defer side_sheet.deinit();
+        break :blk try boolean.boolean(talloc.allocator(), &.{ &band_sheet, &side_sheet }, .intersection, .{}, diag);
+    };
+    defer cut.deinit();
+    var hole = try boolean.boolean(talloc.allocator(), &.{ &cut, &disc_sheet }, .difference, .{}, diag);
+    defer hole.deinit();
+    return boolean.boolean(talloc.allocator(), &.{ &plate_sheet, &hole }, .difference, .{}, diag);
+}
+
+/// One outline as a sheet, each point mirrored in the y axis (when asked), turned and
+/// shifted.
+fn placedOutline(edges: []const primitives.OutlineEdge, turn: Vec2, shift: Vec2, mirrored: bool, diag: *Diagnostics) !Body {
+    var placed: [4]primitives.OutlineEdge = undefined;
+    for (edges, 0..) |e, k| {
+        var m = e;
+        if (mirrored) {
+            m = .{ .a = .{ -e.a[0], e.a[1] }, .b = .{ -e.b[0], e.b[1] } };
+            if (e.arc) |arc| m.arc = .{ .c = .{ -arc.c[0], arc.c[1] }, .r = arc.r, .ccw = !arc.ccw };
+        }
+        placed[k] = .{ .a = movedPoint(m.a, turn, shift), .b = movedPoint(m.b, turn, shift) };
+        if (m.arc) |arc| placed[k].arc = .{ .c = movedPoint(arc.c, turn, shift), .r = arc.r, .ccw = arc.ccw };
+    }
+    return primitives.outlines(talloc.allocator(), tol, &.{placed[0..edges.len]}, diag);
+}
+
+/// The box from `lo` to `hi` as an outline.
+fn boxOutline(lo: Vec2, hi: Vec2) [4]primitives.OutlineEdge {
+    return .{
+        .{ .a = lo, .b = .{ hi[0], lo[1] } }, .{ .a = .{ hi[0], lo[1] }, .b = hi },
+        .{ .a = hi, .b = .{ lo[0], hi[1] } }, .{ .a = .{ lo[0], hi[1] }, .b = lo },
+    };
+}
+
+/// A whole circle as two half arcs, counter-clockwise, split at its top and bottom: no
+/// vertex where the disc touches the side, as none was where the find's round join did.
+fn circleOutline(c: Vec2, r: f64) [2]primitives.OutlineEdge {
+    const top: Vec2 = .{ c[0], c[1] + r };
+    const bottom: Vec2 = .{ c[0], c[1] - r };
+    return .{
+        .{ .a = bottom, .b = top, .arc = .{ .c = c, .r = r, .ccw = true } },
+        .{ .a = top, .b = bottom, .arc = .{ .c = c, .r = r, .ccw = true } },
+    };
+}
+
+fn movedPoint(p: Vec2, turn: Vec2, shift: Vec2) Vec2 {
+    return .{ turn[0] * p[0] - turn[1] * p[1] + shift[0], turn[1] * p[0] + turn[0] * p[1] + shift[1] };
+}
+
+test "offset: a hole touching itself where its side is tangent to a disc, shrunk with caps, is as large wherever it is, mirrored or not (the find fi)" {
+    talloc.begin();
+    defer talloc.end();
+    // The 2D chain fuzzer's find fi on 3b5e72da: a hole touched itself where a line was
+    // tangent to a round join, and shrunk 1.5 square it took no cap there, the loop running
+    // on along the line and along the circle; moved 3.6e6 out the line crossed the circle by
+    // a rounding, two cusps 1.76e-5 apart (D26), each tip took its cap, and the area was
+    // 4.85e-4 less. A shrunk sheet is its complement grown: at a vertex the boundary passes
+    // twice the joins go at the complement's corners, the tips (`offset.corners`). The
+    // hole's side a line or an arc, the disc tangent to it, crossing it by a hair or clear
+    // of the zone, or missing it within the zone; each shrink and join, each move, mirrored
+    // or not: sound, and the area the one in place, or moved, refused cleanly (the 2D chain
+    // oracle's rule; 4 of 768, the overlay's cut passes, `LimitExceeded`, before this too)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for ([_]bool{ true, false }) |rect| for (TOUCH_GAPS) |gap| for (TOUCH_SHRINKS) |delta| for (TOUCH_JOINS) |join| for ([_]bool{ false, true }) |mirrored| {
+        var in_place: f64 = 0;
+        for (TOUCH_MOVES, 0..) |move, m| {
+            errdefer std.debug.print("the side {s}, the disc {e} off, shrunk {d} {s}, mirrored {}, move {d}: {f}\n", .{ if (rect) "a line" else "an arc", gap, delta, @tagName(join), mirrored, m, &diag });
+            const area = touchShrunk(rect, gap, delta, join, move.angle, move.shift, mirrored, &diag) catch |err| {
+                // Moved, a clean refusal is the oracle's too (`oracle.clean`)
+                if (m == 0) return err;
+                try oracle.clean(err);
+                diag.deinit();
+                diag = Diagnostics.init(talloc.allocator());
+                continue;
+            };
+            if (m == 0) in_place = area;
+            try testing.expectApproxEqAbs(in_place, area, TOUCH_AREA_CLOSE);
+        }
+    };
+}
+
+/// The touch family's sheet moved and shrunk: sound, its area.
+fn touchShrunk(rect: bool, gap: f64, delta: f64, join: offset.Join, angle: f64, shift: Vec2, mirrored: bool, diag: *Diagnostics) !f64 {
+    var sheet = try touchSheet(rect, gap, angle, shift, mirrored, diag);
+    defer sheet.deinit();
+    var s = try offset.offset(talloc.allocator(), &sheet, -delta, join, 2, .{}, diag);
+    defer s.deinit();
+    var report = try check.run(talloc.allocator(), &s, .global);
+    defer report.deinit(talloc.allocator());
+    try testing.expect(report.ok());
+    try overlap.check(talloc.allocator(), &s, diag);
+    return (try mass.mass(&s, .{}, diag)).area;
 }

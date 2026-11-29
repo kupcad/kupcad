@@ -4517,6 +4517,11 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // the box's bottom edge to rounding: overlaid in the frame of the face first by
         // index, made forward and refused swapped (overlay bands at the model's rounding)
         "solids 0 0 1 1 2 2 4 0 2 7 2 2 2 6 8 3 1 3 1 4 1 1 4 4 0 2 1 0 2 3 8 10 10 8 0",
+        // The locus session on 3b5e72da (fi, run 52743): offset 0.5 round, then -1.5 square,
+        // moved whole 3.6e6 out: a hole touching itself where a line was tangent to a round
+        // join took no cap there in place and two moved, where the line crossed the circle by
+        // a rounding, 4.85e-4 of area less (offset.corners: the complement's corners)
+        "chain 3 8 3 2 2 3 2 5 0 0 4 1 4 6 4 1 0 6 2 4 2 3 1 2 1 2 4 2 8 3 5 4 0 1 4 0 4 5 1 0 5 6 6 4 0 1 2 1 2 3 1 0 1 2 4 3 4 7 5 2 2 4 5 4 6 1 1 5 5 6 6 4 4 1 3 0 3 4 3 1 2 0 2 4 3 3 1 11 1 0 4 1 9 -3 3 2 3 3 7 3",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

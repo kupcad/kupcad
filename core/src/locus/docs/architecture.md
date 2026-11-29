@@ -1518,7 +1518,16 @@ square) a simple region the overlay counts as a second input (D25), a miter whos
 within the zone of the limit within it (a corner exactly at the limit was mitered or capped
 by a rounding a turn moved; the fuzzer, 2026-11-18), a corner whose tangents are opposite
 within the angular tolerance a cusp, capped (an exact one was, and the sheet moved 2e5 out
-and turned met its offset lines 4.1e6 away by the tangents' rounding; dh, 2026-11-22); hull is the convex hull of all vertices and arc extreme points as a polygon (arcs
+and turned met its offset lines 4.1e6 away by the tangents' rounding; dh, 2026-11-22), and
+the joins at the corners of the region grown, the sheet's own grown and its complement's
+shrunk: at a vertex the boundary passes more than once (a touch, D26) each curve arriving
+pairs with the next leaving it counter-clockwise, the complement's sector between, not
+clockwise as the loops run (`offset.corners`; a hole touching itself where a line was
+tangent to a round join, shrunk 1.5 square, took no cap at the touch in place and a cap at
+each tip moved 3.6e6 out, where the line crossed the circle by a rounding, two cusps
+1.76e-5 apart; fi, 2026-11-29; a touch missing by a few millionths, tilting the line's
+pieces by its weld, can leave the caps' sides and the pieces' bands a sliver apart,
+refused `edge_too_short`); hull is the convex hull of all vertices and arc extreme points as a polygon (arcs
 are left out of the hull's boundary; documented, and the driver refuses a sketch with arcs
 as `curved_hull`, D24, until the hull keeps its arcs); `query.contours` outputs closed polylines at a
 `Resolution` (the mesh engine's polygon: lofts, sweeps) and `query.outlines` the same loops with

@@ -22,6 +22,7 @@ const traverse = @import("../topology/traverse.zig");
 const overlay_mod = @import("overlay.zig");
 const boolean = @import("boolean.zig");
 const Body = body_mod.Body;
+const VertexIndex = body_mod.VertexIndex;
 const Overlay = overlay_mod.Overlay;
 const Arc = overlay_mod.Arc;
 const InputEdge = overlay_mod.InputEdge;
@@ -64,11 +65,16 @@ pub fn offset(allocator: std.mem.Allocator, sheet: *const Body, delta: f64, join
             var loops = traverse.Loops.init(sheet, f);
             while (loops.next() catch return corrupt(diag)) |l| {
                 try options.checkCancel();
-                pieces.clearRetainingCapacity();
                 try loopPieces(allocator, sheet, l, &pieces, diag);
-                try band.loop(pieces.items);
             }
         }
+    }
+    const next = try corners(allocator, pieces.items, delta, tol.zone);
+    defer allocator.free(next);
+    for (pieces.items, next) |piece, after| {
+        try options.checkCancel();
+        try band.sweep(piece);
+        try band.corner(piece, pieces.items[after]);
     }
     try options.checkCancel();
     o.run() catch |e| return boolean.mapError(diag, e);
@@ -82,11 +88,14 @@ pub fn offset(allocator: std.mem.Allocator, sheet: *const Body, delta: f64, join
     return boolean.build(allocator, tol, &o, keep, diag);
 }
 
-/// An edge of a loop as the loop runs it: from `a` to `b`, straight or an arc.
+/// An edge of a loop as the loop runs it: from `a` to `b`, straight or an arc; the
+/// sheet's vertex it ends at, and the piece after it in its loop.
 const Piece = struct {
     a: Vec2,
     b: Vec2,
     arc: ?Arc,
+    to: VertexIndex,
+    after: u32,
 
     /// The unit tangent at the start and at the end, the way the piece runs.
     fn startTangent(self: Piece) Vec2 {
@@ -105,21 +114,95 @@ fn arcTangent(p: Vec2, arc: Arc) Vec2 {
     return if (arc.ccw) vec.perp2(radial) else vec.scale2(vec.perp2(radial), -1);
 }
 
-/// The loop's edges as pieces in its order, appended to `pieces` (which `allocator` owns).
+/// The loop's edges as pieces in its order, appended to `pieces` (which `allocator` owns),
+/// each knowing the one after it (by index: a piece is a coedge, which the sheet numbers
+/// in 32 bits).
 fn loopPieces(allocator: std.mem.Allocator, sheet: *const Body, l: anytype, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!void {
+    const first: u32 = @intCast(pieces.items.len);
     var it = traverse.Coedges.init(sheet, l);
     while (it.next() catch return corrupt(diag)) |c| {
         const coedge = sheet.coedge(c);
         const e = sheet.edge(coedge.edge);
+        const to = sheet.coedgeEnd(c);
         const a = flat(sheet.point(sheet.coedgeStart(c)));
-        const b = flat(sheet.point(sheet.coedgeEnd(c)));
-        const piece: Piece = switch (sheet.geometry.curve(e.curve)) {
-            .line => .{ .a = a, .b = b, .arc = null },
-            .circle => |circle| .{ .a = a, .b = b, .arc = .{ .c = flat(circle.c), .r = circle.r, .ccw = (circle.normal()[2] > 0) == coedge.same_sense } },
+        const b = flat(sheet.point(to));
+        const arc: ?Arc = switch (sheet.geometry.curve(e.curve)) {
+            .line => null,
+            .circle => |circle| .{ .c = flat(circle.c), .r = circle.r, .ccw = (circle.normal()[2] > 0) == coedge.same_sense },
             else => return diag.fail(error.NotRepresentable, .{ .code = .not_implemented, .entity = .of(.edge, @backingInt(coedge.edge)), .label = "a sketch edge that is neither a line nor an arc" }),
         };
-        try pieces.append(allocator, piece);
+        try pieces.append(allocator, .{ .a = a, .b = b, .arc = arc, .to = to, .after = @intCast(pieces.items.len + 1) });
     }
+    if (pieces.items.len > first) pieces.items[pieces.items.len - 1].after = first;
+}
+
+/// The piece each piece's corner joins it to, by index (which `allocator` owns): where the
+/// boundary passes its end vertex once, the one after it in its loop. A shrunk sheet is
+/// its complement grown, and the joins go at the corners of the region grown: the sheet's
+/// own when growing, the complement's when shrinking. At a vertex the boundary passes once
+/// they are one corner turned either way; at one it passes more than once (a pinch: a
+/// hole touching itself, another hole or the outer loop, as D26 makes a line or circle
+/// missing a circle by no more than the zone touch it) the loops' walk pairs each piece
+/// arriving with the one leaving clockwise after it, about the sheet's sector between, and
+/// the complement's sectors pair it with the one leaving counter-clockwise after it. A
+/// hole touching itself where a line was tangent to a round join, shrunk 1.5 square, kept
+/// no cap at the touch, the loop running on along the line and along the circle; moved
+/// 3.6e6 out the line crossed the circle by 7.7e-11, two cusps 1.76e-5 apart (the
+/// overlay's crossings, D26, the lens between them merged), and each tip of the hole took
+/// its cap, the area 4.85e-4 less (the 2D chain fuzzer's find fi on 3b5e72da). By the
+/// complement's sectors the touch is the two tips the crossing makes, and the caps differ
+/// by where the tips are; where the touch ends, a line missing the circle past the zone
+/// (D27's band at the zone), the hole runs on through the gap untipped.
+fn corners(allocator: std.mem.Allocator, pieces: []const Piece, delta: f64, zone: f64) Error![]u32 {
+    const next = try allocator.alloc(u32, pieces.len);
+    errdefer allocator.free(next);
+    for (next, pieces) |*n, piece| n.* = piece.after;
+    if (delta > 0) return next;
+    // The pieces by the vertex they end at
+    const by_end = try allocator.alloc(u32, pieces.len);
+    defer allocator.free(by_end);
+    for (by_end, 0..) |*x, i| x.* = @intCast(i);
+    const ByEnd = struct {
+        fn lessThan(ps: []const Piece, x: u32, y: u32) bool {
+            const vx = @backingInt(ps[x].to);
+            const vy = @backingInt(ps[y].to);
+            if (vx != vy) return vx < vy;
+            return x < y;
+        }
+    };
+    std.mem.sort(u32, by_end, pieces, ByEnd.lessThan);
+    var leaving = std.ArrayList(u32).empty;
+    defer leaving.deinit(allocator);
+    var start: usize = 0;
+    while (start < by_end.len) {
+        var end = start + 1;
+        while (end < by_end.len and pieces[by_end[end]].to == pieces[by_end[start]].to) end += 1;
+        defer start = end;
+        if (end - start < 2) continue;
+        // The pieces leaving the vertex, each the one after a piece arriving, counter-
+        // clockwise about it; the sheet's sector runs counter-clockwise from each to the
+        // piece arriving before it, and the complement's from that piece to the next
+        // leaving one
+        leaving.clearRetainingCapacity();
+        for (by_end[start..end]) |i| try leaving.append(allocator, pieces[i].after);
+        const v = pieces[by_end[start]].b;
+        const About = struct {
+            ps: []const Piece,
+            v: Vec2,
+            zone: f64,
+            fn lessThan(self: @This(), x: u32, y: u32) bool {
+                const px = self.ps[x];
+                const py = self.ps[y];
+                return overlay_mod.leavesBefore(self.v, overlay_mod.leaving(self.v, px.b, px.arc, self.zone), overlay_mod.leaving(self.v, py.b, py.arc, self.zone)) orelse (x < y);
+            }
+        };
+        std.mem.sort(u32, leaving.items, About{ .ps = pieces, .v = v, .zone = zone }, About.lessThan);
+        for (by_end[start..end]) |i| {
+            const k = std.mem.indexOfScalar(u32, leaving.items, pieces[i].after).?;
+            next[i] = leaving.items[(k + 1) % leaving.items.len];
+        }
+    }
+    return next;
 }
 
 fn flat(p: vec.Vec3) Vec2 {
@@ -139,14 +222,6 @@ const Band = struct {
     /// opposite within it turns back on itself, a cusp (`corner`'s miter).
     angle: f64,
     diag: *Diagnostics,
-
-    /// The sweeps of a loop's pieces and the joins at its corners.
-    fn loop(self: *Band, pieces: []const Piece) Error!void {
-        for (pieces, 0..) |piece, i| {
-            try self.sweep(piece);
-            try self.corner(piece, pieces[(i + 1) % pieces.len]);
-        }
-    }
 
     /// The points within the offset of the piece on the offset side (the region's right
     /// for a positive delta, its left for a negative one): a line's rectangle; an arc's

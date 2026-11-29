@@ -894,19 +894,7 @@ pub const Overlay = struct {
     /// No angle is ever computed, so a direction along the negative x axis has no seam
     /// to fall across.
     fn lessAbout(self: *const Overlay, x: u32, y: u32) bool {
-        const o = self.point(self.origin(x));
-        const lx = self.leavingOf(x);
-        const ly = self.leavingOf(y);
-        const ux = lx.upperHalf(o);
-        const uy = ly.upperHalf(o);
-        if (ux != uy) return ux;
-        const side = leavingSide(o, lx, ly);
-        if (side != 0) return side > 0;
-        // Leaving the opposite ways along the x axis, into one half by their bends: the
-        // upper half runs from east to west, the lower from west to east
-        const east_x = lx.sample[0] > o[0];
-        if (east_x != (ly.sample[0] > o[0])) return east_x == ux;
-        return x < y;
+        return leavesBefore(self.point(self.origin(x)), self.leavingOf(x), self.leavingOf(y)) orelse (x < y);
     }
 
     /// The half-edge as the order about its origin reads it (`leaving`).
@@ -1256,6 +1244,23 @@ pub const Leaving = struct {
         }
     }
 };
+
+/// Whether `x` leaves `o` at a smaller angle than `y`, counter-clockwise from the positive
+/// x axis (the order about a vertex, `Overlay.lessAbout`); null where nothing tells them
+/// apart. By half-plane, then as `leavingSide` puts them; two leaving the opposite ways
+/// along the x axis, into one half by their bends: the upper half runs from east to west,
+/// the lower from west to east. The offset orders the curves through a vertex its
+/// boundary passes more than once by it (offset.zig), so the two read the order alike.
+pub fn leavesBefore(o: Vec2, x: Leaving, y: Leaving) ?bool {
+    const ux = x.upperHalf(o);
+    const uy = y.upperHalf(o);
+    if (ux != uy) return ux;
+    const side = leavingSide(o, x, y);
+    if (side != 0) return side > 0;
+    const east_x = x.sample[0] > o[0];
+    if (east_x != (y.sample[0] > o[0])) return east_x == ux;
+    return null;
+}
 
 /// The curve from `a` to `b` (straight, or along `arc`) as it leaves `a`. The overlay's
 /// order about a vertex goes by it, and so does the offset's turn at a cusp (offset.zig),
