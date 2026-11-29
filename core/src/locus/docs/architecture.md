@@ -905,7 +905,16 @@ plane's trace on each face's surface comes in closed form from `intersect/surfac
 its axis, a sphere and a torus along its axis in circles; a plane only touching a surface is
 `tangent`; the rest waits for M5), and each edge's crossings with the plane from
 `intersect/curve_surface.zig`, computed once per edge so both faces of an edge split their
-traces at the same points. The imprint on a face is the trace split at the face's boundary
+traces at the same points: an end on the plane by its vertex's side (`sideOf`, one decision
+per vertex) is the edge's crossing there, for a curved edge as for a straight one, and a root
+of a curved edge's height in that end's contact (the curve turning no farther than the zone
+from the plane between them, `farthestTurn`, D27's band refused) is that end, not another
+mark (an arc leaving a corner 9.8e-6 under the plane at 35° crossed it 1.7e-5 on, past the
+zone: a second mark split the arc's cylinder into a sliver whose trace piece bounded the
+section beside the bound of its ruling through the corner, lying in the plane, and where
+two regions of an extruded sheet touched at that corner the material from it to their far
+sides was lost, find fv, 2026-11-29; the boolean's planar faces take an edge from a vertex
+on a face as meeting it there only, `planar_faces.crossings`). The imprint on a face is the trace split at the face's boundary
 points, every point the cuts put on the plane a mark of the trace nearest it, not measured
 again (a vertex on the plane within the zone lies its height over the sine of the face's
 slope from the trace, past the intersection tolerance under 30°, and was dropped, the

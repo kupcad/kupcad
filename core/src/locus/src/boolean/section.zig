@@ -97,12 +97,21 @@ pub fn slice(allocator: std.mem.Allocator, body: *const Body, height: f64, optio
     return sheet;
 }
 
-/// Where an edge meets the plane: the whole edge, or its crossing points (a crossing
-/// within the zone of an end is that end's vertex, exactly).
+/// Where an edge meets the plane: the whole edge, or its crossing points (an end on the
+/// plane, `sideOf`, is its vertex, exactly, and stands for a curved edge's root in its
+/// contact, `Section.joins`; another crossing within the zone of an end is that end's
+/// vertex too).
 const Cut = struct {
     lies_in: bool = false,
     count: u8 = 0,
     points: [curve_surface.MAX_CROSSINGS]Vec3 = undefined,
+
+    /// Adds `p` unless a point the same as it (`tol`) is there already.
+    fn add(self: *Cut, tol: Tolerance, p: Vec3) void {
+        for (self.points[0..self.count]) |q| if (tol.samePoint(p, q)) return;
+        self.points[self.count] = p;
+        self.count += 1;
+    }
 };
 
 /// A point where a face's boundary meets the plane, at parameter `t` of the trace curve it
@@ -277,7 +286,8 @@ const Section = struct {
     }
 
     /// Edge `e`'s cut, computed on the first ask: a straight edge's by its ends' sides, a
-    /// curved one's by its own crossings.
+    /// curved one's by its ends' sides and its own crossings beyond their contacts
+    /// (`joins`).
     fn cutOf(self: *Section, e: types.EdgeIndex) Error!Cut {
         const i = @backingInt(e);
         if (self.cuts[i]) |cut| return cut;
@@ -304,20 +314,44 @@ const Section = struct {
             const crossings = try curve_surface.curvePlane(curve, edge.t0, edge.t1, self.plane, self.tol.zone, self.diag);
             cut.lies_in = crossings.lies_in;
             const ends = [2]Vec3{ body.point(edge.start), body.point(edge.end) };
+            const on = [2]bool{ try self.sideOf(edge.start) == .on, try self.sideOf(edge.end) == .on };
+            // An end on the plane is its edge's crossing there, and a root of the curve's
+            // height in that contact is the end's (`joins`)
+            if (!cut.lies_in) for (ends, on) |end, end_on| if (end_on) cut.add(self.tol, end);
             for (crossings.params()) |t| {
+                if (on[0] and try self.joins(curve, edge.t0, t, edge.start)) continue;
+                if (on[1] and try self.joins(curve, t, edge.t1, edge.end)) continue;
                 var p = curve.eval(t);
                 for (ends) |end| if (self.tol.samePoint(p, end)) {
                     p = end;
                 };
-                var seen = false;
-                for (cut.points[0..cut.count]) |q| seen = seen or self.tol.samePoint(p, q);
-                if (seen) continue;
-                cut.points[cut.count] = p;
-                cut.count += 1;
+                cut.add(self.tol, p);
             }
         }
         self.cuts[i] = cut;
         return cut;
+    }
+
+    /// Whether the root of `curve`'s height at one end of `[ta, tb]` is the contact of
+    /// vertex `v`, on the plane (`sideOf`), at the other: the curve turns no farther from
+    /// the plane than the zone between them (`curve_surface.farthestTurn`), D27's band
+    /// refused. A straight edge from a vertex on the plane meets it there alone, its ends'
+    /// sides deciding (`cutOf`); a curved one leaving such a vertex at a shallow angle
+    /// crosses the plane's height a little beyond the zone from it, and that crossing was
+    /// another mark of the faces of the edge: a cylinder's face split there into a sliver
+    /// whose trace piece bounded the section beside the bound its ruling through the
+    /// vertex, lying in the plane, gave, and the material between the two solids
+    /// touching along that ruling was lost (a sheet's arc and line meeting at a corner
+    /// 9.8e-6 under the slicing plane, extruded and turned: the 2D chain fuzzer's find fv,
+    /// 2026-11-29). An edge meets the plane once in each contact, as a boolean's
+    /// planar faces take an edge from a vertex on a face (`planar_faces.crossings`).
+    fn joins(self: *Section, curve: Curve, ta: f64, tb: f64, v: types.VertexIndex) Error!bool {
+        const far = try curve_surface.farthestTurn(curve, ta, tb, self.plane, self.diag);
+        return switch (canonical.verdict(&.{canonical.Comparison.distance(far, self.tol.zone, self.scale)})) {
+            .same => true,
+            .apart => false,
+            .at_tolerance => |c| self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.vertex, @backingInt(v)), .label = "a curved edge from a vertex on the slicing plane turning the zone from it to within rounding: one crossing or two, either could be computed", .measured = c.measured, .threshold = c.limit }),
+        };
     }
 
     /// The pieces of `curve` (the plane's trace on face `f`'s surface, `traces[which]` of its

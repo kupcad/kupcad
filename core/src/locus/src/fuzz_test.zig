@@ -5577,6 +5577,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // plate's end the paves found apart from it, refused A ∪ B, made B ∪ A (a group's
         // plane keeps a face apart from either operand's features, `keepsApart`)
         "solids 3 0 5 3 1 4 1 2 3 2 3 4 3 0 9 2 12 2 3 3 0 5 4 1 4 2 2 4 4 3 4 2 9 2 14 15 0 1 0 2 3 1 2 2 4 2 0 2 2 1 11 5 6 14 1",
+        // The locus session on 634fd16f (fv, run 67571): a sheet of three rings extruded 4,
+        // turned about x and sliced 9.8e-6 over a corner where two regions touch, an arc
+        // leaving it at 35°: its crossing 1.7e-5 from the corner was another mark, the arc's
+        // cylinder a third bound by the corner, and the material from the corner to the
+        // regions' far sides lost (a curved edge's root in its end's contact is the end)
+        "chain 3 8 3 3 1 3 0 6 3 5 1 6 1 3 0 5 1 1 2 2 3 2 2 1 3 0 2 1 1 1 5 3 4 4 6 2 3 2 5 0 0 3 2 1 3 1 3 2 8 3 3 1 4 0 2 6 2 5 6 0 2 5 2 1 6 1 2 1 1 3 1 1 1 1 4 2 4 1 2 0 4 1 3 4",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

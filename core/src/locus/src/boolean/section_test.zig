@@ -182,6 +182,43 @@ const FF_AREA_SLACK: f64 = FF_ZONE * 4;
 const FF_NUDGES = [_]f64{ FF_HULL_NUDGE[1], 2.6e-4, 3e-4, 1.6e-4 };
 const FF_HEIGHTS = [_]f64{ FF_HEIGHT, 0.99994, 0.99996, 0.99999, 1.00005 };
 const FF_HULL_POINT: Vec2 = .{ 2.1, 1.2 };
+/// Find fv (the 2D chain fuzzer, locus.1 on 634fd16f, run 67571), as the fuzzer drew it: a
+/// sheet of three rings crossing and touching themselves (`~` an arc, `c` clockwise),
+/// extruded 4 and turned a right angle about x, sliced where the oracle slices (0.37 up its
+/// box, z 0.4219), 9.8e-6 over a corner where two of its regions touch, an arc and a
+/// line of one, a line and an arc of the other: a point of the material beside it.
+const FV_RINGS = [_][]const test_bodies.RingPoint{
+    &.{ .{ .p = .{ 3, 3 } }, .{ .p = .{ 1, 3 } }, .{ .p = .{ 0, 6 } }, .{ .p = .{ 3, 5 } }, .{ .p = .{ 1, 6 } }, .{ .p = .{ 1, 3 }, .bulge = 1, .ccw = false }, .{ .p = .{ 0, 5 } }, .{ .p = .{ 1, 1 }, .bulge = -0.5 } },
+    &.{ .{ .p = .{ 3, 4 } }, .{ .p = .{ 4, 6 } }, .{ .p = .{ 2, 3 }, .bulge = 1 }, .{ .p = .{ 2, 5 } }, .{ .p = .{ 0, 0 } } },
+    &.{ .{ .p = .{ 3, 3 }, .bulge = 0.5 }, .{ .p = .{ 1, 4 }, .bulge = 1 }, .{ .p = .{ 0, 2 }, .bulge = -0.5 }, .{ .p = .{ 6, 2 } }, .{ .p = .{ 5, 6 } }, .{ .p = .{ 0, 2 } }, .{ .p = .{ 5, 2 }, .bulge = 0.5, .ccw = false }, .{ .p = .{ 1, 6 } } },
+};
+const FV_EXTRUSION: f64 = 4;
+const FV_POINT: Vec2 = .{ -0.30973826285407613, -3.48 };
+/// The family about fv: a sheet's corner at the origin, a region left of it bounded by an
+/// arc of radius `CORNER_RADIUS` leaving the corner `CORNER_SLOPES` degrees over the
+/// horizontal for `CORNER_SPAN`, then out to x = `CORNER_LEFT` and back by a line from
+/// `CORNER_FOOT`; alone, or with a region right of it touching it at the corner, a line up
+/// to `TOUCHING_TOP`, down to the end of an arc of radius `TOUCHING_RADIUS` coming in to the
+/// corner `TOUCHING_SLOPE` degrees under the horizontal over `TOUCHING_SPAN`. Extruded
+/// `CORNER_DEPTH`, stood up (the sheet's y up) by a turn about x or about z then y, and
+/// sliced `CORNER_HEIGHTS` from the corner (within the zone, where the arcs cross the
+/// plane past the zone from it, and past the zone), turned, mirrored and moved far as the
+/// ridge family is. The section's area is the sheet's width at that height times the
+/// depth, within `CORNER_AREA_SLACK` (the corner's slit is the zone's, the arcs' crossings
+/// at most 5.5e-5 from the corner); a point of each region by the corner.
+const CORNER_SLOPES = [_]f64{ 20, 35, 60 };
+const CORNER_RADIUS: f64 = 2;
+const CORNER_SPAN: f64 = 30;
+const CORNER_LEFT: f64 = -2;
+const CORNER_FOOT: Vec2 = .{ -2, -1 };
+const TOUCHING_TOP: Vec2 = .{ 1, 1 };
+const TOUCHING_RADIUS: f64 = 1.5;
+const TOUCHING_SLOPE: f64 = 25;
+const TOUCHING_SPAN: f64 = 50;
+const CORNER_HEIGHTS = [_]f64{ 9.8e-6, 5e-6, -5e-6, -9.8e-6, 2e-5, -2e-5 };
+const CORNER_DEPTH: f64 = 1;
+const CORNER_AREA_SLACK: f64 = 1e-4;
+const CORNER_PROBE_OFFSET: f64 = 0.01;
 
 /// The section of `body` at `height`, checked as a sheet: valid, on `z = 0`.
 fn sliced(body: *const Body, height: f64) !Body {
@@ -954,4 +991,106 @@ test "slice: the family about ff, a plate less a hull whose corner the paves put
             };
         }
     }
+}
+
+test "slice: a sheet's regions touching at a corner just under the plane, an arc leaving it, extruded and stood up, keeps the material by the corner (find fv)" {
+    // Find fv: the corner 9.8e-6 under the plane is on it, and the faces of the two solids
+    // touching along its ruling give two bounds there that cancel. The arc rising from it
+    // at 35° crosses the plane 1.7e-5 from the corner, past the zone: that crossing was
+    // another mark on the arc's cylinder and its cap, and the cylinder's sliver between
+    // the crossing and the ruling a third bound, the material from the corner to the
+    // regions' far sides lost. A curved edge's root in its on-plane end's contact is that
+    // end (`Section.joins`), as a straight edge's is
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var sheet = try test_bodies.ringSheet(talloc.allocator(), tol, &FV_RINGS, &diag);
+    defer sheet.deinit();
+    var solid = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, FV_EXTRUSION }, .{}, &diag);
+    defer solid.deinit();
+    var lying = try turned(&solid, Affine.rotate(vec.X3, PI / 2.0));
+    defer lying.deinit();
+    try oracle.expectSliced(&lying);
+    var index = try FaceIndex.build(talloc.allocator(), &lying, &diag);
+    defer index.deinit(talloc.allocator());
+    const z = index.box.min[2] + oracle.SLICE_AT * index.box.size()[2];
+    var cut = try sliced(&lying, z);
+    defer cut.deinit();
+    try testing.expect(try sketch_query.contains(&cut, FV_POINT, 0, &diag));
+}
+
+/// The family about fv's sheet: the region left of the corner, and with `touching` the
+/// one right of it, for an arc leaving the corner `slope` degrees over the horizontal.
+fn cornerSheet(slope: f64, touching: bool) !Body {
+    const lean = slope * PI / 180.0;
+    // The arc's centre under the corner, its radius square to the arc's way out of it
+    const centre: Vec2 = .{ -CORNER_RADIUS * @sin(lean), -CORNER_RADIUS * @cos(lean) };
+    const end_angle = PI / 2.0 - lean + CORNER_SPAN * PI / 180.0;
+    const top: Vec2 = .{ centre[0] + CORNER_RADIUS * @cos(end_angle), centre[1] + CORNER_RADIUS * @sin(end_angle) };
+    const left = [_]primitives.OutlineEdge{
+        .{ .a = .{ 0, 0 }, .b = top, .arc = .{ .c = centre, .r = CORNER_RADIUS, .ccw = true } },
+        .{ .a = top, .b = .{ CORNER_LEFT, top[1] } },
+        .{ .a = .{ CORNER_LEFT, top[1] }, .b = CORNER_FOOT },
+        .{ .a = CORNER_FOOT, .b = .{ 0, 0 } },
+    };
+    const fall = TOUCHING_SLOPE * PI / 180.0;
+    const touching_centre: Vec2 = .{ -TOUCHING_RADIUS * @sin(fall), -TOUCHING_RADIUS * @cos(fall) };
+    const start_angle = PI / 2.0 - fall - TOUCHING_SPAN * PI / 180.0;
+    const low: Vec2 = .{ touching_centre[0] + TOUCHING_RADIUS * @cos(start_angle), touching_centre[1] + TOUCHING_RADIUS * @sin(start_angle) };
+    const right = [_]primitives.OutlineEdge{
+        .{ .a = .{ 0, 0 }, .b = TOUCHING_TOP },
+        .{ .a = TOUCHING_TOP, .b = low },
+        .{ .a = low, .b = .{ 0, 0 }, .arc = .{ .c = touching_centre, .r = TOUCHING_RADIUS, .ccw = true } },
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const both = [_][]const primitives.OutlineEdge{ &left, &right };
+    return primitives.outlines(talloc.allocator(), tol, if (touching) &both else both[0..1], &diag);
+}
+
+/// The width of the family's sheet at height `y` by the corner: from x = `CORNER_LEFT` to
+/// the corner, or with `touching` to the right region's line down from `TOUCHING_TOP`.
+fn cornerWidth(touching: bool, y: f64) f64 {
+    if (!touching) return -CORNER_LEFT;
+    const fall = TOUCHING_SLOPE * PI / 180.0;
+    const start_angle = PI / 2.0 - fall - TOUCHING_SPAN * PI / 180.0;
+    const low: Vec2 = .{ -TOUCHING_RADIUS * @sin(fall) + TOUCHING_RADIUS * @cos(start_angle), -TOUCHING_RADIUS * @cos(fall) + TOUCHING_RADIUS * @sin(start_angle) };
+    const along = (TOUCHING_TOP[1] - y) / (TOUCHING_TOP[1] - low[1]);
+    return TOUCHING_TOP[0] + along * (low[0] - TOUCHING_TOP[0]) - CORNER_LEFT;
+}
+
+test "slice: the family about fv, a sheet's corner where an arc leaves it, alone or touching another region, stood up, sliced by the corner, turned, mirrored and moved far" {
+    talloc.begin();
+    defer talloc.end();
+    // Each section holds what its solid holds (`oracle.expectSliceHolds`), its area is
+    // the sheet's width at that height times the depth, and it holds a point of each region
+    // beside the corner. Before, a corner within the zone of the plane and an arc crossing
+    // the plane past the zone from it split the arc's faces there, a third bound by the
+    // corner: material lost by the corner, or kept outside it
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const stand = [_]Affine{ Affine.rotate(vec.X3, PI / 2.0), Affine.rotate(vec.Y3, -PI / 2.0).compose(&Affine.rotate(vec.Z3, -PI / 2.0)) };
+    for (CORNER_SLOPES) |slope| for ([_]bool{ false, true }) |touching| {
+        var sheet = try cornerSheet(slope, touching);
+        defer sheet.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, CORNER_DEPTH }, .{}, &diag);
+        defer solid.deinit();
+        for (CORNER_HEIGHTS) |height| for (stand, 0..) |up, way| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| for (RIDGE_SHIFTS) |shift| {
+            errdefer std.debug.print("arc at {d} degrees, touching {}, sliced {e} from the corner, stood up {d}, quarter turns {d}, mirrored {}, shifted {any}\n", .{ slope, touching, height, way, quarter, mirrored, shift });
+            const place = placement(quarter, mirrored, shift).compose(&up);
+            var moved = try turned(&solid, place);
+            defer moved.deinit();
+            const z = place.point(.{ 0, height, 0 })[2];
+            var cut = try sliced(&moved, z);
+            defer cut.deinit();
+            var index = try FaceIndex.build(talloc.allocator(), &moved, &diag);
+            defer index.deinit(talloc.allocator());
+            try oracle.expectSliceHolds(&moved, &index, &cut, z, true, &diag);
+            try testing.expectApproxEqAbs(cornerWidth(touching, height) * CORNER_DEPTH, try areaOf(&cut), CORNER_AREA_SLACK);
+            for ([_]f64{ -CORNER_PROBE_OFFSET, CORNER_PROBE_OFFSET }) |x| {
+                if (x > 0 and !touching) continue;
+                const p = place.point(.{ x, height, CORNER_DEPTH / 2.0 });
+                try testing.expect(try sketch_query.contains(&cut, .{ p[0], p[1] }, 0, &diag));
+            }
+        };
+    };
 }

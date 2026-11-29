@@ -1,7 +1,8 @@
 //! A curve against a plane: a line crossing, ending on, lying in and missing it; a circle
 //! standing across it (two crossings, a touch at its highest and at its lowest point, a
 //! miss, part of its turn), one lying in it
-//! and one level above it; an ellipse; and the zone at the ends.
+//! and one level above it; an ellipse; and the zone at the ends. Where a circle's height
+//! turns inside a range (`farthestTurn`).
 
 const std = @import("std");
 const testing = std.testing;
@@ -72,4 +73,22 @@ test "curvePlane: a level circle lies in its plane and misses the others; an ell
     // Semi-axes 4 along x and 1 along z about the origin: height sin t
     const ellipse: Curve = .{ .ellipse = .{ .c = .{ 0, 0, 0 }, .x = vec.X3, .y = vec.Z3, .a = 4, .b = 1 } };
     try expectParams(&.{ PI / 6.0, PI - PI / 6.0 }, try crossings(ellipse, 0, 2 * PI, 0.5));
+}
+
+test "farthestTurn: a circle's height turns inside a range or not; a line's never does" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    // In the xz-plane about (0, 0, 5): its height over z = 4 is 1 + 2 sin t, turning at
+    // π/2 (3) and 3π/2 (−1)
+    const standing: Curve = .{ .circle = .{ .c = .{ 0, 0, 5 }, .x = vec.X3, .y = vec.Z3, .r = 2 } };
+    const plane = Plane.level(4);
+    try testing.expectApproxEqAbs(@as(f64, 3), try curve_surface.farthestTurn(standing, 0, PI, plane, &diag), CLOSE);
+    try testing.expectApproxEqAbs(@as(f64, 1), try curve_surface.farthestTurn(standing, PI, 2 * PI, plane, &diag), CLOSE);
+    try testing.expectApproxEqAbs(@as(f64, 3), try curve_surface.farthestTurn(standing, PI, 3 * PI, plane, &diag), CLOSE);
+    // No turn strictly inside: from a point to a root with none between, the curve stays
+    // as near the plane as that point (a turn at an end is the end's own height)
+    try testing.expectEqual(@as(f64, 0), try curve_surface.farthestTurn(standing, 0, PI / 3.0, plane, &diag));
+    try testing.expectEqual(@as(f64, 0), try curve_surface.farthestTurn(standing, PI / 2.0, PI, plane, &diag));
+    const slope: Curve = .{ .line = .{ .o = .{ 0, 0, 0 }, .d = vec.normalized(.{ 1, 0, 1 }).? } };
+    try testing.expectEqual(@as(f64, 0), try curve_surface.farthestTurn(slope, -4, 4, plane, &diag));
 }

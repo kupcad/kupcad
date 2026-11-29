@@ -3,8 +3,9 @@
 //! where an edge's range crosses or touches the plane, in closed form for lines, circles
 //! and ellipses; an edge that lies in the plane over its whole range (within the caller's
 //! reach) is
-//! told apart, since all of it is on the section. A NURBS edge waits for M5's subdivision
-//! and Newton.
+//! told apart, since all of it is on the section; and how far a curve's height turns from
+//! the plane inside a range (`farthestTurn`), which tells a root in an end's contact with
+//! the plane from another crossing. A NURBS edge waits for M5's subdivision and Newton.
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
@@ -90,38 +91,75 @@ fn linePlane(line: curves.Line, t0: f64, t1: f64, plane: Plane, reach: f64) Cros
     return out;
 }
 
-/// A circle's or an ellipse's height, `b + A·cos t + B·sin t` (its centre's height and its
-/// axes' `x`, `y` scaled by their radii, projected on the normal): `lies_in` when no point
-/// of the range is further than `reach`, else the ends on the plane and the roots
-/// `t = φ ± acos(−b/m)` (`m = √(A² + B²)`, `φ = atan2(B, A)`) taken into the range, a root
-/// within `reach` of touching being one. `radius` turns `reach` into a parameter step.
+/// The farthest the height of `curve` above `plane` reaches at a turn strictly inside
+/// `(ta, tb)`, 0 when it turns nowhere there: a line's height is linear, a conic's turns
+/// half a turn apart (`ConicHeight`). From a point of the range to a root of its height,
+/// the curve stays as near the plane as that point unless it turns farther between them:
+/// within the reach, the root is that point's contact with the plane, not another
+/// (`boolean/section.zig`'s `cutOf`, a curved edge from a vertex on the plane). A NURBS
+/// curve is `NotImplemented` (M5).
+pub fn farthestTurn(curve: Curve, ta: f64, tb: f64, plane: Plane, diag: *Diagnostics) Error!f64 {
+    return switch (curve) {
+        .line => 0,
+        .circle => |circle| ConicHeight.of(circle.c, vec.scale(circle.x, circle.r), vec.scale(circle.y, circle.r), plane).farthestTurn(ta, tb, false),
+        .ellipse => |ellipse| ConicHeight.of(ellipse.c, vec.scale(ellipse.x, ellipse.a), vec.scale(ellipse.y, ellipse.b), plane).farthestTurn(ta, tb, false),
+        .nurbs => diagnostics.notImplemented(diag, "a plane's crossings with a free-form edge", 5),
+    };
+}
+
+/// A circle's or an ellipse's height over a plane, `b + A·cos t + B·sin t` (its centre's
+/// height and its axes' `x`, `y` scaled by their radii, projected on the normal), which
+/// turns at `φ = atan2(B, A)` and half a turn on.
+const ConicHeight = struct {
+    b: f64,
+    a_cos: f64,
+    b_sin: f64,
+    m: f64,
+    phi: f64,
+
+    fn of(c: Vec3, x: Vec3, y: Vec3, plane: Plane) ConicHeight {
+        const a_cos = vec.dot(plane.n, x);
+        const b_sin = vec.dot(plane.n, y);
+        return .{ .b = plane.height(c), .a_cos = a_cos, .b_sin = b_sin, .m = @sqrt(a_cos * a_cos + b_sin * b_sin), .phi = trig.atan2(b_sin, a_cos) };
+    }
+
+    fn at(self: ConicHeight, t: f64) f64 {
+        return self.b + self.a_cos * @cos(t) + self.b_sin * @sin(t);
+    }
+
+    /// The farthest the height reaches at a turn inside `[ta, tb]` (its ends too when
+    /// `closed`), 0 when it turns nowhere there.
+    fn farthestTurn(self: ConicHeight, ta: f64, tb: f64, closed: bool) f64 {
+        var far: f64 = 0;
+        for ([_]f64{ self.phi, self.phi + std.math.pi }) |turn| {
+            const t = into(turn, ta);
+            const inside = if (closed) t <= tb else t > ta and t < tb;
+            if (inside) far = @max(far, @abs(self.at(t)));
+        }
+        return far;
+    }
+};
+
+/// A circle's or an ellipse's height (`ConicHeight`): `lies_in` when no point of the
+/// range is further than `reach`, else the ends on the plane and the roots
+/// `t = φ ± acos(−b/m)` (`m = √(A² + B²)`) taken into the range, a root within `reach` of
+/// touching being one. `radius` turns `reach` into a parameter step.
 fn conicPlane(c: Vec3, x: Vec3, y: Vec3, radius: f64, t0: f64, t1: f64, plane: Plane, reach: f64) Crossings {
     var out: Crossings = .{};
-    const b = plane.height(c);
-    const a_cos = vec.dot(plane.n, x);
-    const b_sin = vec.dot(plane.n, y);
-    const m = @sqrt(a_cos * a_cos + b_sin * b_sin);
-    const phi = trig.atan2(b_sin, a_cos);
-    const height = struct {
-        fn at(bb: f64, ac: f64, bs: f64, t: f64) f64 {
-            return bb + ac * @cos(t) + bs * @sin(t);
-        }
-    }.at;
+    const height = ConicHeight.of(c, x, y, plane);
+    const m = height.m;
+    const phi = height.phi;
     // The range's extreme heights: its ends and the turns inside it
-    var high = @max(@abs(height(b, a_cos, b_sin, t0)), @abs(height(b, a_cos, b_sin, t1)));
-    for ([_]f64{ phi, phi + std.math.pi }) |turn| {
-        const t = into(turn, t0);
-        if (t <= t1) high = @max(high, @abs(height(b, a_cos, b_sin, t)));
-    }
+    const high = @max(@abs(height.at(t0)), @abs(height.at(t1)), height.farthestTurn(t0, t1, true));
     if (high <= reach) return .{ .lies_in = true };
     const same = reach / radius;
     // A whole turn ends where it starts: its end is its start's crossing
     const whole = t1 - t0 >= TWO_PI - same;
     const last = if (whole) t1 - same else t1;
-    if (@abs(height(b, a_cos, b_sin, t0)) <= reach) out.add(t0, same);
-    if (!whole and @abs(height(b, a_cos, b_sin, t1)) <= reach) out.add(t1, same);
+    if (@abs(height.at(t0)) <= reach) out.add(t0, same);
+    if (!whole and @abs(height.at(t1)) <= reach) out.add(t1, same);
     if (m == 0) return out;
-    const k = -b / m;
+    const k = -height.b / m;
     // Beyond the extreme by more than the reach: no root; within it: a touch
     if (@abs(k) * m > m + reach) return out;
     // cos(t − φ) = k: a touch at the turn itself when k reaches 1, half a turn from it
