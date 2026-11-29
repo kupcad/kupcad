@@ -500,6 +500,27 @@ const FO_TOP = [2]vec.Vec3{ .{ 0, 0, 3 }, .{ 4, 4, 4 } };
 const FO_TOP_NUDGE: vec.Vec3 = .{ -3.9999999943156584e-5, 3.9999999943156584e-5, 0 };
 const FO_TOP_SHIFTS = [_]f64{ 0, 1e-5, -1e-5, -1e-4 };
 const FO_TOP_SLIDES = [_]f64{ 0, -4e-5 };
+/// Find fr (the locus session on 634fd16f, session 3, run 5035), as the fuzzer drew it, all
+/// at the tests' zone: the box over `FR_FIRST` turned `FR_FIRST_TURN` about z (the angular
+/// tolerance less D27's band), moved `FR_FIRST_MOVE` and nudged `FR_FIRST_NUDGE`, cut to the
+/// box over `FR_SECOND` moved `FR_SECOND_MOVE` and nudged `FR_SECOND_NUDGE`: a slab 1.99e-3
+/// thin; joined with the box over `FR_THIRD` nudged `FR_THIRD_NUDGE` and each of
+/// `FR_THIRD_SHIFTS` more in y. The slab's corner edge lies in the box's side, 5e-6 inside it
+/// in the find (two solids touching along a line, the side holding the edge as a slit); then
+/// 5e-6 outside it, on it, and 1e-5 and 1.5e-5 inside. The chain moved
+/// whole in the find turned `FR_FIRST_TURN` about `FR_MOVE_AXIS`, shifted `FR_MOVE_SHIFT`.
+const FR_FIRST = [2]vec.Vec3{ .{ 1, 2, 2 }, .{ 3, 3, 3 } };
+const FR_FIRST_TURN: f64 = TURN_AT_ANGLE - TURN_BAND;
+const FR_FIRST_MOVE: vec.Vec3 = .{ 0, 1, 0 };
+const FR_FIRST_NUDGE: vec.Vec3 = .{ -2.0000000057042968e-5, 0, -2e-3 };
+const FR_SECOND = [2]vec.Vec3{ .{ 2, 2, 0 }, .{ 3, 4, 2 } };
+const FR_SECOND_MOVE: vec.Vec3 = .{ 0, 0.5, 0 };
+const FR_SECOND_NUDGE: vec.Vec3 = .{ -1.9999999936051155e-5, 0, -1e-5 };
+const FR_THIRD = [2]vec.Vec3{ .{ 0, 2, 0 }, .{ 3, 3, 3 } };
+const FR_THIRD_NUDGE: vec.Vec3 = .{ -1e-5, 0, 2e-5 };
+const FR_THIRD_SHIFTS = [_]f64{ 5e-6, -5e-6, 0, 1e-5, 1.5e-5 };
+const FR_MOVE_AXIS: vec.Vec3 = .{ 1, 2, 3 };
+const FR_MOVE_SHIFT: vec.Vec3 = .{ 1e5, -2e5, 3e5 };
 /// Find fq (the locus session on cf0456b6, session 1, run 38428), as the fuzzer drew it,
 /// at the tests' zone: the box over `FQ_FIRST` turned π about z and nudged
 /// `FQ_FIRST_NUDGE`, joined with the box over `FQ_SECOND` moved `FQ_SECOND_MOVE` and
@@ -3730,6 +3751,87 @@ test "Fuzz solids: two faces in one plane whose corners lie the zone apart to ro
     }
 }
 
+test "Fuzz solids: a slit where two solids of a union touch along a line bounds no area wherever the body lies, the chain moved whole, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find fr on 634fd16f (run 5035), as the fuzzer drew it: box ∩ box
+    // ∪ box. The intersection is a slab 1.99e-3 thin whose corner edge lies 5e-6 inside the
+    // third box's side, so the union is two solids touching along a line, the side holding
+    // the edge as a slit: a hole whose loop runs one edge there and back, of no area. The
+    // checker walked each coedge from its own start, the edge's range counted down for the
+    // coedge against it, so moved whole (turned at the angular band's edge, 3.7e5 out) the
+    // two walks ran through points apart by the rounding there and the slit read as a hole of
+    // 7e-15 wound backwards: the boolean failed on its own result (`NotValid`). Both coedges
+    // now walk the edge's own samples, a slit no area but its sum's rounding. The third box
+    // shifted by each of `FR_THIRD_SHIFTS` in y, the chain moved whole by each of the moves,
+    // the union decided alike either way round, every operation through the solids oracles;
+    // the union made in place moved by each move; the last step's operands mirrored as not,
+    // turned as not or refused
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.rotate(vec.Z3, std.math.pi),
+        Affine.mirror(vec.X3),
+        Affine.translate(EI_FAR),
+        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+        Affine.translate(FR_MOVE_SHIFT).compose(&Affine.rotate(vec.normalized(FR_MOVE_AXIS).?, FR_FIRST_TURN)),
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var first_shape = try boxFrom(FR_FIRST[0], FR_FIRST[1], tol, &diag);
+    defer first_shape.deinit();
+    var first = try euPlaced(&first_shape, FR_FIRST_TURN, null, FR_FIRST_MOVE, FR_FIRST_NUDGE, &diag);
+    defer first.deinit();
+    var second_shape = try boxFrom(FR_SECOND[0], FR_SECOND[1], tol, &diag);
+    defer second_shape.deinit();
+    var third_shape = try boxFrom(FR_THIRD[0], FR_THIRD[1], tol, &diag);
+    defer third_shape.deinit();
+    for (FR_THIRD_SHIFTS) |shift| {
+        var steps = [_]oracle.Step{
+            .{ .other = try euPlaced(&second_shape, 0, null, FR_SECOND_MOVE, FR_SECOND_NUDGE, &diag), .op = .intersection },
+            .{ .other = try euPlaced(&third_shape, 0, null, vec.ZERO3, vec.add(FR_THIRD_NUDGE, .{ 0, shift, 0 }), &diag), .op = .@"union" },
+        };
+        defer for (&steps) |*step| step.other.deinit();
+        var slab = try solid_boolean.tests.sound(&first, &steps[0].other, steps[0].op);
+        defer slab.deinit();
+        var made: ?Body = solid_boolean.pipeline.boolean(talloc.allocator(), &slab, &steps[1].other, steps[1].op, .{}, &diag, null) catch |err| blk: {
+            try oracle.clean(err);
+            break :blk null;
+        };
+        defer if (made) |*body| body.deinit();
+        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (moves, 0..) |move, m| {
+            errdefer std.debug.print("the third box shifted {e} in y, move {d}\n", .{ shift, m });
+            var a = try transform.transform(talloc.allocator(), &slab, &move, .{}, &diag);
+            defer a.deinit();
+            var b = try transform.transform(talloc.allocator(), &steps[1].other, &move, .{}, &diag);
+            defer b.deinit();
+            outcomes[m] = try expectStepEitherWay(&a, &b, &diag);
+            if (made) |*result| {
+                if (try resultMoved(result, &move, &diag)) |moved| {
+                    var body = moved;
+                    body.deinit();
+                }
+                // The chain again, moved whole (a mirror is `expectMirrored`'s)
+                if (m != 0 and m != 3 and m != 5) try oracle.expectMovedWhole(&first, &steps, result, &move, vec.length(move.point(vec.ZERO3)) + SOLID_REACH, &diag);
+            }
+        }
+        if (made) |*result| try oracle.expectMirrored(&first, &steps, result, SOLID_REACH, &diag);
+        // Mirrored as not, in place and far out (a mirror rounds nothing); turned or moved,
+        // each operation made in place made alike or refused (D27: a refusal may move by
+        // the band, either way)
+        for (outcomes[1..], 1..) |outcome, m| {
+            const unmirrored = outcomes[if (m == 5) 4 else 0];
+            errdefer std.debug.print("the third box shifted {e} in y, move {d}: {any}, unmoved or near {any}\n", .{ shift, m, outcome, unmirrored });
+            if (m == 3 or m == 5) {
+                try testing.expectEqualDeep(unmirrored, outcome);
+            } else for (outcome, unmirrored) |op, near| {
+                if (near != .refused and !std.meta.eql(op, near)) try testing.expect(op == .refused);
+            }
+        }
+    }
+}
+
 test "Fuzz solids: a coplanar group's plane holding it to rounding refuses where it would change the plane chosen, the chain moved whole, turned, mirrored, far and either way round" {
     talloc.begin();
     defer talloc.end();
@@ -5228,6 +5330,11 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // and corners there the zone less a band apart, welded by the overlay onto the first
         // face's, made A ∪ B and refused B ∪ A (a weld at the zone to rounding refused)
         "solids 0 1 2 2 4 3 4 0 2 1 1 9 5 0 11 2 2 0 2 3 2 4 1 3 3 2 -2 9 2 12 0",
+        // The locus session on 634fd16f (fr, run 5035): box ∩ box ∪ box, the slab's corner
+        // edge 5e-6 inside the third box's side, a slit there; moved whole 3.7e5 out the
+        // checker walked the slit's two coedges through points apart by the rounding and
+        // read it as a hole wound backwards (both now walk the edge's own samples)
+        "solids 0 1 3 2 3 2 3 0 2 5 3 12 2 14 12 2 2 0 2 3 2 4 0 2 1 1 10 1 6 7 2 3 0 0 3 2 3 0 3 3 1 6 3 7 13 0 3 5 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

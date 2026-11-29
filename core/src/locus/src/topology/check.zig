@@ -629,7 +629,7 @@ const Checker = struct {
                 },
                 else => {
                     var k: usize = 0;
-                    while (k < LOOP_SAMPLES) : (k += 1) walk.step(curve.eval(from + (to - from) * @as(f64, @floatFromInt(k)) / LOOP_SAMPLES), false);
+                    while (k < LOOP_SAMPLES) : (k += 1) walk.step(curve.eval(sampleAt(e, coedge.same_sense, k)), false);
                 },
             }
             // The curve's own end, from which the step to the next curve's start is taken
@@ -747,11 +747,9 @@ const Checker = struct {
             const coedge = b.coedge(c);
             const e = b.edge(coedge.edge);
             const curve = b.geometry.curve(e.curve);
-            const from: f64 = if (coedge.same_sense) e.t0 else e.t1;
-            const to: f64 = if (coedge.same_sense) e.t1 else e.t0;
             var k: usize = 0;
             while (k < LOOP_SAMPLES) : (k += 1) {
-                const t = from + (to - from) * @as(f64, @floatFromInt(k)) / LOOP_SAMPLES;
+                const t = sampleAt(e, coedge.same_sense, k);
                 const p = curve.eval(t);
                 try xyz.append(self.allocator, p);
                 if (!coedge.pcurve.isNone()) {
@@ -952,6 +950,22 @@ const Checker = struct {
 
 /// Points per coedge of a loop's sampled polygon.
 const LOOP_SAMPLES: usize = 4;
+
+/// The parameter of a loop's `k`-th sample along a coedge of `e`, of the `LOOP_SAMPLES`
+/// from its start: the edge's own samples, `t0` and each `LOOP_SAMPLES`-th of its range
+/// on, taken from its end down for a coedge against the edge. So an edge's two coedges
+/// walk one polygon, point for point (D28: the edge's record, as `integrals.planarFace`
+/// takes each edge's integral over its own range and the coedge's sense), and a spur or a
+/// slit, a loop running an edge there and back, bounds no area but its sum's rounding.
+/// Each coedge stepping through the range from its own start, a slit 2e-3 long where two
+/// solids of a union touch along a line, 3.7e5 out, ran through points apart by the
+/// rounding there both ways, and read as a hole of 7e-15 wound backwards: the boolean
+/// failed on its own result (find fr, 2026-11-29).
+fn sampleAt(e: *const types.Edge, same_sense: bool, k: usize) f64 {
+    const j = if (same_sense) k else LOOP_SAMPLES - k;
+    if (j == LOOP_SAMPLES) return e.t1;
+    return e.t0 + (e.t1 - e.t0) * @as(f64, @floatFromInt(j)) / LOOP_SAMPLES;
+}
 /// Samples per pcurve of the level-2 pcurve rules, the ends among them (OpenGeometry's
 /// nine, research/opengeometry.md §6): a fixed count keeps the check linear.
 const PCURVE_SAMPLES: usize = 9;

@@ -1951,7 +1951,11 @@ it by design, §7.4; a face of no area, a lamina or a spur mid-construction, nei
 nor wound either way, is one whose area is within its sum's rounding, 64 ulps of the products
 it is summed from, not under the parametric tolerance squared, which a body's scale does not
 change: scaled by 1e-3, a sliver 1e-3 long and 1.5e-8 high passed the rule, the audit of
-2026-11-22); no two vertices within `zone` of each
+2026-11-22; a curve sampled at its edge's own parameters, a coedge against the edge taking
+them from its end down, so an edge's two coedges walk one polygon and a slit, a loop running
+an edge there and back where two solids touch along a line, bounds no area but its sum's
+rounding: each coedge stepping from its own start, a slit 3.7e5 out read as a hole of 7e-15
+wound backwards, find fr, 2026-11-29); no two vertices within `zone` of each
 other; UV boxes inside the surface domain without wrap; gaps ordered vertex ≥ edge ≥ face.
 *Global* (slow, level 2): faces of a shell do not intersect except along shared edges
 (the intersector run over face pairs; for a sheet, since 2026-11-12, `sketch/overlap.zig`:
