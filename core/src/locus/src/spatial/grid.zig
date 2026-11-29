@@ -193,8 +193,14 @@ pub const PointWelder = struct {
     /// The index of the first kept point whose distance from `p` is within `margin` of
     /// `radius`, or null.
     pub fn atRadius(self: *const PointWelder, points: []const Vec3, p: Vec3) Error!?u32 {
-        var search = Edge{ .points = points, .p = p, .radius = self.radius, .margin = self.margin };
-        try self.grid.query(p, self.radius + self.margin, &search, Edge.visit);
+        return self.atRadiusBy(points, p, self.margin);
+    }
+
+    /// `atRadius` with a margin of the caller's, `margin` (at most the cells allow: a
+    /// welder's cell is `WELD_CELL_RADII` radii wide).
+    pub fn atRadiusBy(self: *const PointWelder, points: []const Vec3, p: Vec3, margin: f64) Error!?u32 {
+        var search = Edge{ .points = points, .p = p, .radius = self.radius, .margin = margin };
+        try self.grid.query(p, self.radius + margin, &search, Edge.visit);
         return if (search.best == Grid.NONE) null else search.best;
     }
 

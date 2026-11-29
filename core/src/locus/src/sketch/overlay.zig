@@ -241,6 +241,18 @@ pub const Overlay = struct {
     /// The vertex at `p`: an existing one within the zone, else a new one.
     fn vertex(self: *Overlay, p: Vec2) Error!u32 {
         const p3 = Vec3{ p[0], p[1], 0 };
+        // A kept point the zone from it to rounding is refused (D27, `AtTolerance`), as the
+        // paves' welder refuses one at its radius: welded or not as the rounding falls, and
+        // which of the two stands for both follows the order they came in. Two boxes' sides
+        // in one plane, corners the zone less 5.6e-14 apart (a band of 5.7e-14 at the
+        // model's size), welded onto the first face's corner either way round, and the
+        // other face's edge, moved by that, was at the zone of a third point to rounding
+        // one way round only: a union made A ∪ B and refused B ∪ A (find fq, 2026-11-29).
+        // The band at most the zone (the welder's cells reach no farther): past it the zone
+        // is below the coordinates' rounding, and any point within twice it of another is
+        // refused
+        const band = canonical.Comparison.distance(0, self.tol.zone, self.sizeAt(magnitude2(p))).band;
+        if (try self.welder.atRadiusBy(self.points.items, p3, @min(band, self.tol.zone)) != null) return error.AtTolerance;
         if (try self.welder.find(self.points.items, p3)) |found| return found;
         const index: u32 = @intCast(self.points.items.len);
         try self.points.append(self.allocator, p3);

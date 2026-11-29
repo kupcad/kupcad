@@ -685,7 +685,13 @@ coplanar faces and the boolean's imprint), which its coordinates in the frame, s
 the frame's origin, understate; two faces in one plane overlaid in the frame of the first
 by index, a corner the zone from the other's edge to 2.84e-14, were at the tolerance at
 one frame's band (2.84e-14) and apart at the other's (1.42e-14), a union refused one way
-round and made the other (find fj, 2026-11-29). Every decision about a circle is exact too (D26, 2026-11-11): whether a
+round and made the other (find fj, 2026-11-29). A point the zone from a kept one to
+rounding is refused (`at_tolerance`), not welded to the first kept within the zone, as
+the paves' welder refuses one at its radius: which of two points stands for both followed
+the order they came in, two boxes' sides in one plane, corners the zone less 5.6e-14
+apart, welded onto the first face's corner either way round, and the other face's edge so
+moved lay at the zone of a third point to rounding one way round only, a union made A ∪ B
+and refused B ∪ A (find fq, 2026-11-29). Every decision about a circle is exact too (D26, 2026-11-11): whether a
 line meets, touches or misses a circle and where each crossing lies along the segment
 (`lineCircleDiscriminant`, `lineCircleCrossing`), whether a point lies within an arc's turn
 about its centre (`orient2d` about the centre, never an angle: no seam, no slack, and the

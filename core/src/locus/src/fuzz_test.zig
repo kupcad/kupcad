@@ -500,6 +500,18 @@ const FO_TOP = [2]vec.Vec3{ .{ 0, 0, 3 }, .{ 4, 4, 4 } };
 const FO_TOP_NUDGE: vec.Vec3 = .{ -3.9999999943156584e-5, 3.9999999943156584e-5, 0 };
 const FO_TOP_SHIFTS = [_]f64{ 0, 1e-5, -1e-5, -1e-4 };
 const FO_TOP_SLIDES = [_]f64{ 0, -4e-5 };
+/// Find fq (the locus session on cf0456b6, session 1, run 38428), as the fuzzer drew it,
+/// at the tests' zone: the box over `FQ_FIRST` turned π about z and nudged
+/// `FQ_FIRST_NUDGE`, joined with the box over `FQ_SECOND` moved `FQ_SECOND_MOVE` and
+/// nudged `FQ_SECOND_NUDGE` and each of `FQ_SECOND_SHIFTS` in y. Their sides in one plane
+/// (the tolerance less a band apart), their corners there the zone less a band apart in
+/// the find: the welder's radius to rounding; then less four bands (welded), the zone
+/// exactly, a band past it, 1.5e-5 and 2.5e-5.
+const FQ_FIRST = [2]vec.Vec3{ .{ 1, 2, 3 }, .{ 2, 4, 4 } };
+const FQ_FIRST_NUDGE: vec.Vec3 = .{ 1.9999999943156583e-5, 1e-5, 0 };
+const FQ_SECOND = [2]vec.Vec3{ .{ 2, 2, 1 }, .{ 3, 4, 3 } };
+const FQ_SECOND_MOVE: vec.Vec3 = .{ -1, 0, 1 };
+const FQ_SECOND_SHIFTS = [_]f64{ 1.9999999943156583e-5, 1.9999999772626332e-5, 2e-5, 2.0000000056843418e-5, 1.5e-5, 2.5e-5 };
 /// Find fn (the locus_solids session on cf0456b6, session 3, run 60109), as the fuzzer drew
 /// it, all at the tests' zone: the hull of `FN_HULL` nudged `FN_HULL_NUDGE`, joined with
 /// the plate with a gap of `FN_PLATE_XSECTS` tolerances about `FN_PLATE_AT` across
@@ -3523,6 +3535,67 @@ test "Fuzz solids: two faces' marks at one place along their line are not ordere
     // oracles; and the chain as drawn through the mirrored replay
     const moves = [_]Affine{
         Affine.translate(vec.ZERO3),
+test "Fuzz solids: two faces in one plane whose corners lie the zone apart to rounding are refused alike, not welded by the order they come in, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find fq on cf0456b6 (run 38428), as the fuzzer drew it: box ∪
+    // box, apart. The union's result has features nearer than the minimum feature size, so
+    // the boolean runs the overlap rules on it; they overlay the two boxes' sides, in one
+    // plane, whose corners lie the zone less 5.6e-14 apart there (a band of 5.7e-14 at the
+    // model's size). The overlay welded each point to the first kept within the zone, with
+    // no band: the second face's corner onto the first's, which face is first following
+    // the operands' order, and the edge so moved lay at the zone of a third point to
+    // rounding one way round only: A ∪ B made, B ∪ A refused `at_tolerance`, in place,
+    // turned and mirrored (fj's band, at the model's size, the same in both). A point the
+    // zone from a kept one to rounding is refused, as the paves' welder refuses one at its
+    // radius (D27). The second box shifted by each of `FQ_SECOND_SHIFTS` in y, the pair
+    // moved by each of the moves, the union and the intersection decided alike either way
+    // round, every operation through the solids oracles, mirrored as not and turned or far
+    // as not or refused
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.rotate(vec.Z3, std.math.pi),
+        Affine.mirror(vec.X3),
+        Affine.translate(EI_FAR),
+        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+        Affine.translate(FN_MOVE_SHIFT).compose(&Affine.rotate(vec.Z3, FN_MOVE_TURN)),
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var first_shape = try boxFrom(FQ_FIRST[0], FQ_FIRST[1], tol, &diag);
+    defer first_shape.deinit();
+    var first = try euPlaced(&first_shape, std.math.pi, null, vec.ZERO3, FQ_FIRST_NUDGE, &diag);
+    defer first.deinit();
+    var second_shape = try boxFrom(FQ_SECOND[0], FQ_SECOND[1], tol, &diag);
+    defer second_shape.deinit();
+    for (FQ_SECOND_SHIFTS) |shift| {
+        var second = try euPlaced(&second_shape, 0, null, FQ_SECOND_MOVE, .{ 0, shift, 0 }, &diag);
+        defer second.deinit();
+        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (moves, 0..) |move, m| {
+            errdefer std.debug.print("the second box shifted {e} in y, move {d}\n", .{ shift, m });
+            var a = try transform.transform(talloc.allocator(), &first, &move, .{}, &diag);
+            defer a.deinit();
+            var b = try transform.transform(talloc.allocator(), &second, &move, .{}, &diag);
+            defer b.deinit();
+            outcomes[m] = try expectStepEitherWay(&a, &b, &diag);
+        }
+        // Mirrored as not, in place and far out (a mirror rounds nothing); turned or moved,
+        // each operation made in place made alike or refused (D27: a refusal may move by
+        // the band, either way)
+        for (outcomes[1..], 1..) |outcome, m| {
+            const unmirrored = outcomes[if (m == 5) 4 else 0];
+            errdefer std.debug.print("the second box shifted {e} in y, move {d}: {any}, unmoved or near {any}\n", .{ shift, m, outcome, unmirrored });
+            if (m == 3 or m == 5) {
+                try testing.expectEqualDeep(unmirrored, outcome);
+            } else for (outcome, unmirrored) |op, near| {
+                if (near != .refused and !std.meta.eql(op, near)) try testing.expect(op == .refused);
+            }
+        }
+    }
+}
+
 test "Fuzz solids: a coplanar group's plane holding it to rounding refuses where it would change the plane chosen, the chain moved whole, turned, mirrored, far and either way round" {
     talloc.begin();
     defer talloc.end();
@@ -5142,6 +5215,10 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // the box's plane: holding it in place, chosen; to rounding moved whole, dropped and
         // the wall's taken, a vertex fewer (refused at_tolerance where it would be chosen)
         "solids 1 6 2 0 1 4 2 2 1 0 2 0 2 4 4 4 4 2 2 0 2 2 10 14 8 9 3 1 3 0 3 3 3 4 0 2 4 1 2 3 0 0 1 -2 2 14 2 0 3 3 1 5 3 3 4 2 1 3 2 0 4 3 3 5 8 3 1 1 0 1 2 1 3 3 4 0 2 1 2 0 9 12 16 0 2 5 1",
+        // The locus session on cf0456b6 (fq, run 38428): box ∪ box, their sides in one plane
+        // and corners there the zone less a band apart, welded by the overlay onto the first
+        // face's, made A ∪ B and refused B ∪ A (a weld at the zone to rounding refused)
+        "solids 0 1 2 2 4 3 4 0 2 1 1 9 5 0 11 2 2 0 2 3 2 4 1 3 3 2 -2 9 2 12 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
