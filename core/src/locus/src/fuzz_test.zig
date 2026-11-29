@@ -542,6 +542,27 @@ const FT_TOP = [2]vec.Vec3{ .{ 1, 1, 3 }, .{ 4, 3, 4 } };
 const FT_TOP_NUDGE: vec.Vec3 = .{ 0, 1e-5, -1e-5 };
 const FT_TOP_SLIDES = [_]f64{ 0, 5e-6, 1e-5, -5e-6 };
 const FT_TOP_LIFTS = [_]f64{ 0, -4e-6, 4e-6 };
+/// Find fx (the locus_solids session on e40838c9, session 1, run 209925), as the fuzzer drew
+/// it at the tests' zone, less the chain's first step (a plate 50 away, which took nothing
+/// off): the plate with a gap of `FX_PLATE_XSECTS` tolerances about `FX_PLATE_AT` across
+/// `FX_PLATE_LO` to `FX_PLATE_HI`, moved `FX_PLATE_MOVE`, with the hull of `FX_HULL` moved
+/// `FX_HULL_MOVE` and nudged `FX_HULL_NUDGE`, each of `FX_HULL_SHIFTS` more in x and each of
+/// `FX_HULL_LIFTS` more in z. The hull's apex, 1e-5 under the plate's top corner at
+/// (2, 4) in the find, merged with it, and its three edges from there (one upright along
+/// the plate's corner edge, two at 19 degrees to it) each pass the plate's bottom corner
+/// within reach; shifted, the upright edge up to 1e-5 off the plate's corner edge or into
+/// the plate, and 1e-4 off or in (the solids touching, made), and lifted, the apex from
+/// 1.5e-5 under the top corner to 4e-5 over it.
+const FX_PLATE_XSECTS: f64 = 3;
+const FX_PLATE_AT: vec.Vec3 = .{ 0, 1, 3 };
+const FX_PLATE_LO: vec.Vec3 = .{ 2, 2, 1 };
+const FX_PLATE_HI: vec.Vec3 = .{ 4, 3, 3 };
+const FX_PLATE_MOVE: vec.Vec3 = .{ 0, 1, 1 };
+const FX_HULL = [_]vec.Vec3{ .{ 3, 4, 0 }, .{ 2, 3, 4 }, .{ 3, 2, 0 }, .{ 2, 3, 0 } };
+const FX_HULL_MOVE: vec.Vec3 = .{ 0, 1, 0 };
+const FX_HULL_NUDGE: vec.Vec3 = .{ 0, 0, 2e-5 };
+const FX_HULL_SHIFTS = [_]f64{ 0, 5e-6, -5e-6, 1e-5, 1e-4, -1e-4 };
+const FX_HULL_LIFTS = [_]f64{ 0, -5e-6, 5e-6, 1e-5, 5e-5 };
 /// Find fu (the locus_solids session on 634fd16f, session 3, run 148895), as the fuzzer drew
 /// it, all at the tests' zone: the plate with a gap of `FU_PLATE_XSECTS` tolerances about
 /// `FU_FIRST_AT` across `FU_FIRST_LO` to `FU_FIRST_HI`, moved `FU_FIRST_MOVE` and nudged
@@ -4236,6 +4257,64 @@ test "Fuzz solids: two crossings of one edge with two edges of a corner, as near
     };
 }
 
+test "Fuzz solids: a piece several edges of one operand share with an edge of the other is decided against each of them, mirrored, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find fx on e40838c9 (run 209925): a plate 3 tolerances
+    // thick with a hull whose apex merged with the plate's top corner, the hull's three
+    // edges from it each passing the plate's bottom corner within reach, so each has the
+    // piece between the two corners, as the plate's corner edge has. One edge of the hull
+    // runs along the plate's, two at 19 degrees to it: their crossing stretched by the
+    // tolerance (`pave.alongEachOther`). The common blocks kept one edge of the first
+    // operand per piece: the plate first, the hull's three were each asked against the
+    // plate's edge and the union refused (`edge_too_short`); the hull first, only its last
+    // edge, the upright one, and the union was made. Every edge of the first operand along
+    // the piece is asked: refused alike. The hull shifted by each of `FX_HULL_SHIFTS` in x
+    // and lifted by each of `FX_HULL_LIFTS`, both moved by each of the moves, every
+    // operation either way round through the solids oracles; mirrored as not, turned as not
+    // or refused
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.rotate(vec.Z3, std.math.pi),
+        Affine.mirror(vec.X3),
+        Affine.translate(EI_FAR),
+        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const gap: GapShape = .{ .kind = .plate, .at = FX_PLATE_AT, .lo = FX_PLATE_LO, .hi = FX_PLATE_HI, .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, FX_PLATE_XSECTS).? };
+    var plate_shape = try gap.build(tol, &diag);
+    defer plate_shape.deinit();
+    var plate = try euPlaced(&plate_shape, 0, null, FX_PLATE_MOVE, vec.ZERO3, &diag);
+    defer plate.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FX_HULL, &diag);
+    defer hull_shape.deinit();
+    for (FX_HULL_SHIFTS) |shift| for (FX_HULL_LIFTS) |lift| {
+        var hull_body = try euPlaced(&hull_shape, 0, null, FX_HULL_MOVE, vec.add(FX_HULL_NUDGE, .{ shift, 0, lift }), &diag);
+        defer hull_body.deinit();
+        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (moves, 0..) |move, m| {
+            var a = try transform.transform(talloc.allocator(), &plate, &move, .{}, &diag);
+            defer a.deinit();
+            var b = try transform.transform(talloc.allocator(), &hull_body, &move, .{}, &diag);
+            defer b.deinit();
+            errdefer std.debug.print("the hull shifted {e} in x and lifted {e}, move {d}\n", .{ shift, lift, m });
+            outcomes[m] = try expectStepEitherWay(&a, &b, &diag);
+        }
+        // Mirrored as not, in place and far out (a mirror rounds nothing); turned, each
+        // operation as in place or refused, a distance at the band's edge rounded into it
+        // (D27, as `oracle.expectMovedWhole` allows a step moved whole)
+        for (outcomes[1..], 1..) |outcome, m| {
+            const unmirrored = outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES];
+            errdefer std.debug.print("the hull shifted {e} in x and lifted {e}, move {d}: {any}, unmoved or near {any}\n", .{ shift, lift, m, outcome, unmirrored });
+            if (m == 1 or m == 2) {
+                for (outcome, unmirrored) |op, plain| try testing.expect(op == .refused or std.meta.eql(op, plain));
+            } else try testing.expectEqualDeep(unmirrored, outcome);
+        }
+    };
+}
+
 /// The step of `a` and `b` either way round (`expectStepWith`), the union and the
 /// intersection decided alike both ways: refused for the same finding or made with the
 /// same counts. The outcomes of `a` with `b`, by `oracle.OPS`.
@@ -5701,6 +5780,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // middle of that gap against the edge's faces at the tolerance to rounding, refused
         // at_tolerance (a gap between the ends of a face's own edge is on it by record)
         "solids 0 2 4 3 4 0 1 1 0 0 1 1 9 2 8 9 3 3 1 8 1 0 0 4 1 2 4 0 4 1 4 1 1 0 1 0 2 3 0 3 0 2 2 1 1 3 -1 9 14 3 0 3 0 0 3 0 4 1 2 1 1 14 5 8 4 0 1 0 0 2 0 4 1 2 3 1 9 4 12 3 1 2 6 1",
+        // The locus_solids session on e40838c9 (fx, run 209925): (plate − plate) ∩ hull, the
+        // hull's apex merged with the plate's top corner and its three edges from there
+        // passing the plate's bottom corner within reach, each sharing the piece between the
+        // corners with the plate's corner edge, two at 19°; one edge of the first operand
+        // asked per piece, refused A ∪ B, made B ∪ A (every edge of each asked, `commonBlocks`)
+        "solids 3 0 5 0 2 4 1 2 3 3 1 3 2 0 2 2 6 3 1 2 3 4 2 3 3 4 0 3 5 3 2 11 10 10 1 1 1 4 3 4 0 2 3 4 3 2 0 2 3 0 1 2 0 2 7 7 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

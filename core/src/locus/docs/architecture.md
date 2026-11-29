@@ -1225,7 +1225,16 @@ importing only those before it, which the layering test holds):**
   on the line of one of its two edges, which the assembly chooses by the result's faces
   along it, `Provenance.blockLines`, as many of each by the finer zone's, then the first
   operand's (the nightly's by, 2026-11-21: two regions of both along a block, a corner
-  triangle a sliver on one line only); the operands' contact for the result report). A
+  triangle a sliver on one line only); the operands' contact for the result report). Two
+  edges of the operands at an angle share no piece: one found is their crossing stretched
+  by the tolerance past the welding distance, and is refused (`alongEachOther`,
+  `edge_too_short`). Every edge of one operand holding a piece is asked against every edge
+  of the other holding it, all decided before any refusal (at an angle before at the
+  angular tolerance to rounding): with one edge of the first operand kept per piece, a
+  hull whose apex merged with a plate's top corner, its three edges from there passing the
+  plate's bottom corner within reach, had only its upright edge asked against the plate's
+  corner edge when it came first (made), and its two edges at 19° too when the plate came
+  first (refused; fx, 2026-11-29). A
   piece several edges of one operand hold (a vertex the paves put on two edges of it near
   where they meet) takes the line of theirs lying nearest the planes of the result's faces
   along it (`Provenance.sharedLines`, the least gap, as `simplify.hold` picks a joined

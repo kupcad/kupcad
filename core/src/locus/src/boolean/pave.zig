@@ -2021,25 +2021,53 @@ const Filler = struct {
 
     // --- common blocks ---
 
-    /// The pave blocks of `a`'s edges and `b`'s between the same two merged vertices.
+    /// The pave blocks of `a`'s edges and `b`'s between the same two merged vertices, every
+    /// edge of `a` with such a block against every edge of `b` with it (`alongEachOther`),
+    /// all decided before any refusal: the block at an angle (`edge_too_short`) before at
+    /// the angular tolerance to rounding (`at_tolerance`), so neither the operands' order
+    /// nor the pair asked first decides whether or how a pair is refused. Several edges of
+    /// one operand can hold one block where a vertex of the other lies within reach of all
+    /// of them near where they meet: a hull's three edges from its apex, merged with a
+    /// plate's top corner, each passing the plate's bottom corner 1.8e-5 away, and the
+    /// plate's corner edge between the two corners. Of `a`'s edges only the last asked
+    /// was kept for the block, so the hull first had its upright edge against the plate's
+    /// (along it, made), and the plate first had the hull's three against the plate's
+    /// edge, two at 19 degrees to it (refused; find fx, 2026-11-29). The block's record
+    /// keeps the last of `a`'s edges holding it, as before: where the boolean goes on, every
+    /// one of them runs along the edge of `b`.
     fn commonBlocks(self: *Filler) Error!void {
         const p = self.p;
-        var of_a: std.AutoHashMapUnmanaged([2]u32, u32) = .empty;
+        // Each block of `a`'s edges: its two vertices, the lesser first, then the edge
+        var of_a: std.ArrayList([3]u32) = .empty;
         defer of_a.deinit(self.allocator);
         for (self.edges[0]) |e| {
             const list = p.edge_paves[0][@backingInt(e)].items;
-            for (list[0 .. list.len - 1], list[1..]) |x, y| try of_a.put(self.allocator, .{ @min(x.vertex, y.vertex), @max(x.vertex, y.vertex) }, @backingInt(e));
+            for (list[0 .. list.len - 1], list[1..]) |x, y| try of_a.append(self.allocator, .{ @min(x.vertex, y.vertex), @max(x.vertex, y.vertex), @backingInt(e) });
         }
+        std.mem.sort([3]u32, of_a.items, {}, lessTriple);
+        var apart: ?diagnostics.Finding = null;
+        var at: ?diagnostics.Finding = null;
         for (self.edges[1]) |e| {
             const list = p.edge_paves[1][@backingInt(e)].items;
             for (list[0 .. list.len - 1], list[1..]) |x, y| {
                 const key: [2]u32 = .{ @min(x.vertex, y.vertex), @max(x.vertex, y.vertex) };
-                const ea = of_a.get(key) orelse continue;
-                try self.alongEachOther(ea, @backingInt(e), key);
-                try p.common.append(self.allocator, .{ .vertices = key, .edges = .{ ea, @backingInt(e) } });
+                const range = std.sort.equalRange([3]u32, of_a.items, key, orderBlock);
+                if (range[0] == range[1]) continue;
+                for (of_a.items[range[0]..range[1]]) |block| switch (self.alongEachOther(block[2], @backingInt(e), key)) {
+                    .along => {},
+                    .apart => |finding| apart = apart orelse finding,
+                    .at_tolerance => |finding| at = at orelse finding,
+                };
+                try p.common.append(self.allocator, .{ .vertices = key, .edges = .{ of_a.items[range[1] - 1][2], @backingInt(e) } });
             }
         }
+        if (apart) |d| return self.diag.fail(error.TooSmallEdge, d);
+        if (at) |d| return self.diag.fail(error.Degenerate, d);
     }
+
+    /// Whether edge `ea` of `a` and `eb` of `b`, sharing a piece (`commonBlocks`), run along
+    /// each other, and the finding refusing them where they do not.
+    const Shared = union(enum) { along, apart: diagnostics.Finding, at_tolerance: diagnostics.Finding };
 
     /// Edge `ea` of `a` and `eb` of `b` sharing the piece between merged vertices `key` run
     /// along each other. Two edges at an angle share no piece: one found is their crossing
@@ -2049,19 +2077,16 @@ const Filler = struct {
     /// faces about it would be ordered by noise (the nightly's find, run 43515591144, an
     /// edge 4.1e-5 long 14 degrees off both). Refused, `edge_too_short`: the piece against
     /// the most the tolerance stretches a crossing at their angle.
-    fn alongEachOther(self: *Filler, ea: u32, eb: u32, key: [2]u32) Error!void {
+    fn alongEachOther(self: *const Filler, ea: u32, eb: u32, key: [2]u32) Shared {
         const ca = self.body(0).geometry.curve(self.body(0).edge(types.EdgeIndex.of(ea)).curve);
         const cb = self.body(1).geometry.curve(self.body(1).edge(types.EdgeIndex.of(eb)).curve);
-        if (ca != .line or cb != .line) return;
+        if (ca != .line or cb != .line) return .along;
         const cos = @abs(vec.dot(ca.line.d, cb.line.d));
-        switch (canonical.verdict(&.{canonical.Comparison.angle(1.0 - cos, self.p.tol.angle)})) {
-            .same => return,
-            .at_tolerance => |c| return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, eb), .label = "an edge of the second operand along one of the first or not, the angle between them the angular tolerance to rounding", .measured = c.measured, .threshold = c.limit }),
-            .apart => {
-                const sin = @sqrt(@max(1.0 - cos * cos, 0));
-                return self.diag.fail(error.TooSmallEdge, .{ .code = .edge_too_short, .entity = .of(.edge, eb), .label = "a piece an edge of the second operand shares with one of the first at an angle: their crossing, which the tolerance stretched past the welding distance (a vertex of one within it of the other near the crossing)", .measured = vec.distance(self.p.point(key[0]), self.p.point(key[1])), .threshold = 2 * self.p.tol.xsect / sin });
-            },
-        }
+        return switch (canonical.verdict(&.{canonical.Comparison.angle(1.0 - cos, self.p.tol.angle)})) {
+            .same => .along,
+            .at_tolerance => |c| .{ .at_tolerance = .{ .code = .at_tolerance, .entity = .of(.edge, eb), .label = "an edge of the second operand along one of the first or not, the angle between them the angular tolerance to rounding", .measured = c.measured, .threshold = c.limit } },
+            .apart => .{ .apart = .{ .code = .edge_too_short, .entity = .of(.edge, eb), .label = "a piece an edge of the second operand shares with one of the first at an angle: their crossing, which the tolerance stretched past the welding distance (a vertex of one within it of the other near the crossing)", .measured = vec.distance(self.p.point(key[0]), self.p.point(key[1])), .threshold = 2 * self.p.tol.xsect / @sqrt(@max(1.0 - cos * cos, 0)) } },
+        };
     }
 
     // --- face–face ---
@@ -3041,6 +3066,16 @@ fn lessSecond(_: void, x: [2]u32, y: [2]u32) bool {
 
 fn lessPair(_: void, x: [2]u32, y: [2]u32) bool {
     return x[0] < y[0] or (x[0] == y[0] and x[1] < y[1]);
+}
+
+fn lessTriple(_: void, x: [3]u32, y: [3]u32) bool {
+    return std.mem.order(u32, &x, &y) == .lt;
+}
+
+/// A pave block's two vertices against a block of `Filler.commonBlocks`' list, by its first
+/// two entries.
+fn orderBlock(key: [2]u32, block: [3]u32) std.math.Order {
+    return std.mem.order(u32, &key, block[0..2]);
 }
 
 fn sortUnique(comptime T: type, list: *std.ArrayList(T), comptime lessThan: fn (void, T, T) bool) void {
