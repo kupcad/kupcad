@@ -1014,15 +1014,26 @@ const Filler = struct {
     }
 
     /// Where `q` lies along edge `e` of operand `k` (null for an edge of no length): its
-    /// parameter from start (0) to end (1), its distance from the edge's line, and whether
-    /// its foot is in an end's strip, outside the edge's shrunk range (OCCT's
-    /// `IntTools_ShrunkRange`): within the intersection tolerance and the end's gap of
-    /// either end, where the end's ball holds it. `short` is whether the shrunk range is
-    /// shorter than twice the tolerance: a pave there would leave a piece too short to be
-    /// an edge. Both are distances decided as every distance here is (D27): a foot at a
-    /// strip's bound to rounding was a pave or the strip's refusal by the rounding a
-    /// placement moved (the 10K session on 6007ab01, 2026-11-18: a hull's corner 1e-17
-    /// from the bound of a box edge's strip).
+    /// parameter from start (0) to end (1) and its distance from the segment between the
+    /// edge's merged ends (`incidence.Decider.onEdge`'s), and whether its foot is in an
+    /// end's strip, outside the edge's shrunk range (OCCT's `IntTools_ShrunkRange`):
+    /// within the intersection tolerance and the end's gap of either end, where the end's
+    /// ball holds it. `short` is whether the shrunk range is shorter than twice the
+    /// tolerance: a pave there would leave a piece too short to be an edge. Both are
+    /// distances decided as every distance here is (D27): a foot at a strip's bound to
+    /// rounding was a pave or the strip's refusal by the rounding a placement moved (the
+    /// 10K session on 6007ab01, 2026-11-18: a hull's corner 1e-17 from the bound of a box
+    /// edge's strip).
+    ///
+    /// The lengths along the edge are its line's, the record its pieces keep (D28; OCCT
+    /// takes the shrunk range on the edge's curve): a piece's range is its ends' feet on
+    /// the line (`pipeline.Provenance.piece`), which the checker measures
+    /// (`check.edgeLength`). Measured along the segment between the merged ends, which an
+    /// end moved by a merge tilts off the line, a box's corner put on another box's edge
+    /// by that end's gap had its foot 2e-5 + 4e-11 from the edge's other end, outside the
+    /// strip, while its piece was 2e-5 − 6e-14 on the line: the checker refused the union's
+    /// edge as too short, and simplify could not collapse it at the corner, where the
+    /// first box touched the second (find fm, 2026-11-29).
     fn along(self: *const Filler, k: usize, e: types.EdgeIndex, q: Vec3) ?Along {
         const v = self.ends(k, e);
         const p0 = self.p.point(v[0]);
@@ -1031,19 +1042,28 @@ const Filler = struct {
         const len_sq = vec.lengthSq(d);
         if (len_sq == 0) return null;
         const s = vec.dot(vec.sub(q, p0), d) / len_sq;
-        const len = @sqrt(len_sq);
+        const line = self.body(k).geometry.curve(self.body(k).edge(e).curve).line;
+        const t0 = line.project(p0);
+        const t1 = line.project(p1);
+        const way: f64 = if (t1 < t0) -1 else 1;
+        const from_start = (line.project(q) - t0) * way;
+        const span = (t1 - t0) * way;
         const xsect = self.p.tol.xsect;
         const lo = xsect + self.p.gaps.items[v[0]];
         const hi = xsect + self.p.gaps.items[v[1]];
         return .{
             .s = s,
             .distance = vec.distance(q, vec.addScaled(p0, d, s)),
-            .strip = canonical.either(self.p.decide.within(s * len, lo), self.p.decide.within((1 - s) * len, hi)),
-            .short = self.p.decide.within(len - lo - hi, 2 * xsect),
+            .from_start = from_start,
+            .span = span,
+            .strip = canonical.either(self.p.decide.within(from_start, lo), self.p.decide.within(span - from_start, hi)),
+            .short = self.p.decide.within(span - lo - hi, 2 * xsect),
         };
     }
 
-    const Along = struct { s: f64, distance: f64, strip: Verdict, short: Verdict };
+    /// `from_start` and `span`: the foot's distance from the start and the end's, along the
+    /// edge's line.
+    const Along = struct { s: f64, distance: f64, from_start: f64, span: f64, strip: Verdict, short: Verdict };
 
     /// Whether `at`, a point on edge `e` (within its reach of it), is in an end's strip;
     /// refused at a strip's bound to rounding, where a pave and the strip's refusal hang on
@@ -1070,17 +1090,10 @@ const Filler = struct {
     /// within its reach and the edge's gap of edge `e` of operand `k` with its foot in an
     /// end's strip.
     fn stripAt(self: *Filler, k: usize, e: types.EdgeIndex, q: Vec3, reach: f64) Error!void {
-        const at_ends = self.ends(k, e);
-        const p0 = self.p.point(at_ends[0]);
-        const d = vec.sub(self.p.point(at_ends[1]), p0);
-        const len_sq = vec.lengthSq(d);
-        if (len_sq == 0) return;
-        const s = vec.dot(vec.sub(q, p0), d) / len_sq;
-        if (s < 0 or s > 1) return;
-        const off = vec.distance(q, vec.addScaled(p0, d, s));
-        if (!try self.within(off, reach + self.edgeGapOf(k, e), .of(.edge, @backingInt(e)))) return;
-        const len = @sqrt(len_sq);
-        return self.diag.fail(error.TooSmallEdge, .{ .code = .edge_too_short, .entity = .of(.edge, @backingInt(e)), .label = tooSmallLabel(k, self.stage.*), .measured = @min(s, 1 - s) * len, .threshold = self.p.tol.xsect });
+        const at = self.along(k, e, q) orelse return;
+        if (at.s < 0 or at.s > 1) return;
+        if (!try self.within(at.distance, reach + self.edgeGapOf(k, e), .of(.edge, @backingInt(e)))) return;
+        return self.diag.fail(error.TooSmallEdge, .{ .code = .edge_too_short, .entity = .of(.edge, @backingInt(e)), .label = tooSmallLabel(k, self.stage.*), .measured = @min(at.from_start, at.span - at.from_start), .threshold = self.p.tol.xsect });
     }
 
     /// Merged vertex `v` as a pave of edge `e` of operand `k` at `at`; `TooSmallEdge`,

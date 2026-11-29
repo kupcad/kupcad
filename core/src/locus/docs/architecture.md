@@ -478,7 +478,10 @@ error with the entity and the measured value. OCCT's invariant `gap(vertex) ≥ 
 which enclose their faces' (`BRepLib::UpdateTolerances`). The part of an edge outside its
 two vertex balls is its *shrunk range*; an edge whose shrunk range is shorter than `2·xsect`
 cannot be split and is reported (`TooSmallEdge`) rather than cut (OCCT
-`IntTools_ShrunkRange`).
+`IntTools_ShrunkRange`). Lengths along an edge are measured on its line, the record its
+pieces keep: a piece's range is its ends' feet on the line, which the checker measures, so
+a pave outside an end's ball leaves a piece the checker takes (the segment between merged
+ends leans off the line where a merge moved an end; find fm).
 
 **Two tiers of numeric decision** (RTCD ch. 11, BKOS ch. 2 and 9):
 1. Combinatorial decisions in 2D — the order of edges around a vertex in the overlay,

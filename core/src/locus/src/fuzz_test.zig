@@ -474,6 +474,29 @@ const FK_BOX = [2]vec.Vec3{ .{ 1, 2, 1 }, .{ 2, 4, 3 } };
 const FK_BOX_NUDGE: vec.Vec3 = .{ 5e-6, -5e-6, 2e-5 };
 const FK_BOX_SHIFTS = [_]f64{ 0, 1e-5, -1e-5, 2e-5 };
 const FK_BOX_LIFTS = [_]f64{ 0, 3e-5, -1e-5, -1e-4 };
+/// Find fm (the locus session on cf0456b6, session 2, run 11010), as the fuzzer drew it,
+/// all at the tests' zone: the hull of `FM_HULL` turned π about z, moved `FM_HULL_MOVE` and
+/// nudged `FM_HULL_NUDGE`; joined with the box over `FM_BOX` scaled `FM_BOX_SCALE`, moved
+/// `FM_BOX_MOVE` and nudged `FM_BOX_NUDGE`, its bottom then `FM_BOX_DROP` lower; less the
+/// box over `FM_CUT` moved `FM_CUT_MOVE` and nudged `FM_CUT_NUDGE`. The cut's edge along
+/// z at its corner by the first box's ends at a merged vertex with the hull's corner, so
+/// the segment between its ends leans off its line; the first box's corner 2.55e-5 from
+/// that edge is on it by the merged end's gap, its foot `FM_BOX_DROP` and `FM_PIECES`
+/// (each about the intersection tolerance) under the cut's top corner along the line.
+const FM_HULL = [_]vec.Vec3{ .{ 3, 2, 0 }, .{ 0, 0, 4 }, .{ 0, 0, 2 }, .{ 3, 2, 2 }, .{ 1, 1, 4 }, .{ 3, 1, 1 }, .{ 1, 1, 2 }, .{ 2, 0, 0 } };
+const FM_HULL_MOVE: vec.Vec3 = .{ -1, 0, -1 };
+const FM_HULL_NUDGES = [_]vec.Vec3{ .{ 0, 1e-5, 0 }, .{ 0, 5e-6, 0 } };
+const FM_BOX = [2]vec.Vec3{ .{ 2, 3, 2 }, .{ 4, 4, 4 } };
+const FM_BOX_SCALE: vec.Vec3 = .{ 0.5, 0.5, 1 };
+const FM_BOX_MOVE: vec.Vec3 = .{ -1, 0, 0 };
+const FM_BOX_NUDGE: vec.Vec3 = .{ 0, -5e-6, 0 };
+const FM_CUT = [2]vec.Vec3{ .{ 0, 2, 0 }, .{ 1, 3, 3 } };
+const FM_CUT_MOVE: vec.Vec3 = .{ 0, 0, -1 };
+const FM_CUT_NUDGE: vec.Vec3 = .{ 5e-6, 2e-5, 0 };
+/// The pieces of the cut's edge from its top corner to the first box's corner's foot: the
+/// find's (the intersection tolerance less 5.7e-14), then about it by more and less than
+/// the 4e-11 the segment between the edge's ends measured it longer.
+const FM_PIECES = [_]f64{ 1.9999999943156583e-5, 2e-5, 2e-5 - 1e-11, 2e-5 - 3e-11, 2e-5 - 1e-10, 2e-5 + 1e-11, 2e-5 + 1e-10 };
 /// Find fj (the locus session on 3b5e72da, session 1, run 238596), as the fuzzer drew it,
 /// all at the tests' zone: the box over `FJ_BOX` turned `FJ_BOX_TURN` about z, moved
 /// `FJ_BOX_MOVE` and nudged `FJ_BOX_NUDGE`, each of `FJ_BOX_SHIFTS` more in x; joined with
@@ -3413,6 +3436,88 @@ fn euWall(at: vec.Vec3, lo: vec.Vec3, hi: vec.Vec3, xsects: f64, diag: *Diagnost
     return shape.build(tol, diag);
 }
 
+/// Find fm's operands (`FM_HULL` …): the union of the hull nudged `hull_nudge` and the
+/// first box, its bottom `piece` under the cut's top, then the cut, both moved by `move`.
+fn fmOperands(hull_nudge: vec.Vec3, piece: f64, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FM_HULL, diag);
+    defer hull_shape.deinit();
+    var hull_body = try euPlaced(&hull_shape, std.math.pi, null, FM_HULL_MOVE, hull_nudge, diag);
+    defer hull_body.deinit();
+    var box_shape = try boxFrom(FM_BOX[0], FM_BOX[1], tol, diag);
+    defer box_shape.deinit();
+    var box = try euPlaced(&box_shape, 0, FM_BOX_SCALE, FM_BOX_MOVE, vec.add(FM_BOX_NUDGE, .{ 0, 0, -piece }), diag);
+    defer box.deinit();
+    var joined = try solid_boolean.tests.sound(&hull_body, &box, .@"union");
+    defer joined.deinit();
+    var cut_shape = try boxFrom(FM_CUT[0], FM_CUT[1], tol, diag);
+    defer cut_shape.deinit();
+    var cut = try euPlaced(&cut_shape, 0, null, FM_CUT_MOVE, FM_CUT_NUDGE, diag);
+    defer cut.deinit();
+    var a = try transform.transform(talloc.allocator(), &joined, move, .{}, diag);
+    errdefer a.deinit();
+    const b = try transform.transform(talloc.allocator(), &cut, move, .{}, diag);
+    return .{ a, b };
+}
+
+test "Fuzz solids: a corner on an edge whose end a merge moved off its line, its foot within the tolerance of the edge's other end along the line, is refused in the paves, never left for the checker" {
+    talloc.begin();
+    defer talloc.end();
+    // Find fm as drawn: the first box's corner was put on the cut's edge by the gap of the
+    // edge's lower end (the cut's corner merged with the hull's), its foot 2e-5 − 5.7e-14
+    // under the edge's top end along the edge's line, which is what the piece's range and
+    // the checker measure, and 2e-5 + 4e-11 along the segment between the edge's merged
+    // ends, which the strip test measured: a pave, its piece too short for the checker,
+    // the union NotValid either way round (simplify does not collapse an edge at a corner
+    // of another solid touching there). By the line the corner is in the end's strip:
+    // refused `edge_too_short` (`TooSmallEdge`), as with the box's bottom a hair lower
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var operands = try fmOperands(FM_HULL_NUDGES[0], FM_PIECES[0], &Affine.translate(vec.ZERO3), &diag);
+    defer for (&operands) |*body| body.deinit();
+    for (oracle.OPS) |op| for ([_]bool{ false, true }) |swapped| {
+        errdefer std.debug.print("the {t}, swapped {}\n", .{ op, swapped });
+        const outcome = if (swapped) try booleanOutcome(&operands[1], &operands[0], op) else try booleanOutcome(&operands[0], &operands[1], op);
+        try testing.expectEqual(BooleanOutcome{ .refused = .edge_too_short }, outcome);
+    };
+}
+
+test "Fuzz solids: a corner's foot along an edge whose end a merge moved is in the end's strip by the edge's line, about the tolerance, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // Find fm's family: the hull nudged by each of `FM_HULL_NUDGES` (the cut's lower
+    // corner merged with the hull's leaning the edge more or less), the first box's corner
+    // each of `FM_PIECES` under the cut's top along the edge, the chain moved by each of
+    // the moves; every step decided alike either way round through the solids oracles,
+    // mirrored as not, turned as in place or refused (a distance rounded into D27's band)
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.rotate(vec.Z3, std.math.pi),
+        Affine.mirror(vec.X3),
+        Affine.translate(EI_FAR),
+        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (FM_HULL_NUDGES) |hull_nudge| for (FM_PIECES) |piece| {
+        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (moves, 0..) |move, m| {
+            var operands = try fmOperands(hull_nudge, piece, &move, &diag);
+            defer for (&operands) |*body| body.deinit();
+            errdefer std.debug.print("the hull nudged {any}, the piece {e}, move {d}\n", .{ hull_nudge, piece, m });
+            outcomes[m] = try expectStepEitherWay(&operands[0], &operands[1], &diag);
+        }
+        for (outcomes[1..], 1..) |outcome, m| {
+            const unmirrored = outcomes[if (m < 4) 0 else 4];
+            errdefer std.debug.print("the hull nudged {any}, the piece {e}, move {d}: {any}, unmoved or near {any}\n", .{ hull_nudge, piece, m, outcome, unmirrored });
+            if (m == 1 or m == 2) {
+                if (std.meta.eql(outcome, unmirrored)) continue;
+                for (outcome) |op| try testing.expect(op == .refused);
+            } else try testing.expectEqualDeep(unmirrored, outcome);
+        }
+    };
+}
+
 test "Fuzz solids: a box's edge crossing a union's face at the band's edge past its corner is decided alike mirrored, turned, far and either way round" {
     talloc.begin();
     defer talloc.end();
@@ -4602,6 +4707,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // faces alone, inside by its section with the bottom, unclassified (classify.departs:
         // a wedge's faces read clearly only where the fragment leaves past them over them)
         "solids 1 4 0 4 3 2 0 2 2 3 0 1 2 3 3 3 3 4 7 7 3 3 1 5 3 1 3 0 0 1 2 4 0 4 4 1 4 0 3 1 1 8 -1 9 11 0 1 0 1 2 2 4 1 3 0 0 1 1 3 4 7 1 2 4 0",
+        // The locus session on cf0456b6 (fm, run 11010): (hull ∪ box) − box, the first box's
+        // corner on the cut's edge by the gap of the edge's end merged with the hull's corner,
+        // its foot past the strip of the edge's other end along the segment between the merged
+        // ends and within it along the line: an edge too short for the checker, NotValid
+        // (pave.along: lengths along an edge are its line's)
+        "solids 1 8 3 2 0 0 0 4 0 0 2 3 2 2 1 1 4 3 1 1 1 1 2 2 0 0 0 2 1 2 -2 5 -2 5 2 3 0 2 4 3 4 2 4 2 0 0 0 1 -2 4 10 12 0 1 0 0 1 2 3 0 3 1 1 3 7 -2 16 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
