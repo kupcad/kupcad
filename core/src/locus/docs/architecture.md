@@ -1503,7 +1503,15 @@ importing only those before it, which the layering test holds):**
   by `kemr` (never an edge with a copy either); `kevJoin` along
   chains of edges through vertices of two line edges, counted over the whole body, each
   chain decided whole (the fewest runs of its edges each held by a line of theirs, found
-  exactly by dynamic programming over its vertices, the last run the longest of as few;
+  exactly by dynamic programming over its vertices; of runs as few, the ones whose lines
+  lie nearest the points they hold, the least sum of each run's points off its line, by
+  the same programme, so the same runs whichever end the chain is walked from, and two
+  ways as near to rounding refused, `at_tolerance`: the last run the longest, the chain's
+  own order, followed its edge of least index, which the operands' order and a mirror's
+  reversed loops change, and a union kept a vertex 0.11 along a hull's edge one way round
+  and another the other way and mirrored, the replays of dj and fn under the sweep of
+  ties, 2026-11-30, invisible to an oracle of area and volume, so the solids oracle's
+  mirrored replay now asks the counts and every vertex too;
   a run held only to rounding refused, `at_tolerance`, where the count hangs on it: split
   at the vertex farthest from its chord, Douglas–Peucker, which vertex was farther hung
   on a difference the rounding of the placement could not resolve, two vertices 2.9e-11

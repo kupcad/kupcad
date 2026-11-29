@@ -68,6 +68,11 @@ pub const Step = struct { other: Body, op: Op };
 /// The plane a chain is mirrored in (`expectMirrored`): x = 0, exact (a coordinate's sign
 /// flips, and nothing rounds).
 const MIRROR_NORMAL = vec.Vec3{ 1, 0, 0 };
+/// How far a vertex of a chain's result mirrored and mirrored back may lie from the
+/// result's own (`expectMirrored`), relative to its distance from the origin past 1: the
+/// mirror rounds nothing, so a vertex moved by a choice the order made (a tie, 1e-5 and up)
+/// is ten thousand times this.
+const MIRROR_SAME_POINT = 1e-9;
 
 /// A refusal by design is clean; the general path failing on valid planar operands
 /// (`NotValid`, `IntersectionFailed`) is a find, and out of memory is the harness's own.
@@ -286,13 +291,37 @@ fn expectSameMeasures(result: *const Body, moved: *const Body, reach: f64, diag:
 
 /// The chain again with its first solid and every other operand mirrored in x = 0: a
 /// mirror rounds nothing, so every step the chain made is made again (sound, its report
-/// fitting) and the result's area and volume are the chain's (`expectSameMeasures`, the
-/// slab the identities allow). Unlike a rigid move's replay (`expectMovedWhole`), a
-/// refusal is a find: no distance moved, so none crossed the tolerance (D27).
+/// fitting), with the chain's counts and shells, each vertex the mirror of one of the
+/// chain's (`expectMirroredPoints`), and the result's area and volume the chain's
+/// (`expectSameMeasures`, the slab the identities allow). Unlike a rigid move's replay
+/// (`expectMovedWhole`), a refusal is a find: no distance moved, so none crossed the
+/// tolerance (D27). By area and volume alone a tie the chain's order broke was invisible:
+/// a union kept a vertex 0.11 along an edge from where it kept it mirrored, and another
+/// kept a vertex more (the replays of dj and fn under the sweep of ties, 2026-11-30).
 pub fn expectMirrored(first: *const Body, steps: []const Step, result: *const Body, reach: f64, diag: *Diagnostics) !void {
     var mirrored = (try mirroredChain(first, steps, diag)) orelse return;
     defer mirrored.deinit();
+    errdefer std.debug.print("mirrored: {any}, shells {any}; the chain's: {any}, shells {any}\n", .{ mirrored.counts(), tests.shellKinds(&mirrored), result.counts(), tests.shellKinds(result) });
+    try testing.expectEqual(result.counts(), mirrored.counts());
+    try testing.expectEqual(tests.shellKinds(result), tests.shellKinds(&mirrored));
+    try expectMirroredPoints(result, &mirrored);
     try expectSameMeasures(result, &mirrored, reach, diag);
+}
+
+/// Each vertex of `result` the mirror of a vertex of `mirrored` (the same counts), to
+/// `MIRROR_SAME_POINT`.
+fn expectMirroredPoints(result: *const Body, mirrored: *const Body) !void {
+    const back = Affine.mirror(MIRROR_NORMAL);
+    for (result.vertices.items, 0..) |v, i| {
+        if (v.tombstone) continue;
+        const p = result.point(.of(i));
+        const nearest = for (mirrored.vertices.items, 0..) |w, j| {
+            if (!w.tombstone and vec.distance(p, back.point(mirrored.point(.of(j)))) <= MIRROR_SAME_POINT * @max(1, vec.length(p))) break true;
+        } else false;
+        if (nearest) continue;
+        std.debug.print("mirrored: no vertex at the mirror of the chain's vertex {d} at {any}\n", .{ i, p });
+        return error.MirroredVertexMoved;
+    }
 }
 
 /// The chain's step after `steps` refused (`other`, `op`), mirrored as `expectMirrored`

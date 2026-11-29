@@ -406,21 +406,34 @@ fn lessPoint(a: vec.Vec3, b: vec.Vec3) bool {
 /// The runs of `chain`: the fewest edges it can be made, each run of its edges one edge on
 /// a line of theirs that holds them (`hold`), found exactly by dynamic programming over its
 /// vertices (the least count of runs to each vertex, a run ending there from any vertex
-/// before it that a line holds it to); of runs as few, the last run the longest, so the
-/// chain's own order picks among them, never the rounding. Geometry alone decides how many
-/// edges the chain keeps, never the order the vertices are numbered in nor where the chain
-/// is placed. Douglas–Peucker's split at the vertex farthest from the chord decided it by
-/// which of two vertices was farther, a difference the rounding of the placement could
-/// not resolve: two vertices 5.135159e-6 and 5.135130e-6 from the chord, apart by 2.9e-11,
-/// in place the one farther and the other three joined, moved whole 3e5 out tied to
-/// rounding (a band of 4e-9 there) and no run joined (the solids fuzzer, cm, 2026-11-22;
-/// cd, the exact tie, before it). A run held only to rounding (`at_tolerance`) is refused
-/// when the count depends on it, counted either way; else the count without it is taken.
+/// before it that a line holds it to). Geometry alone decides how many edges the chain
+/// keeps, never the order the vertices are numbered in nor where the chain is placed.
+/// Douglas–Peucker's split at the vertex farthest from the chord decided it by which of
+/// two vertices was farther, a difference the rounding of the placement could not
+/// resolve: two vertices 5.135159e-6 and 5.135130e-6 from the chord, apart by 2.9e-11, in
+/// place the one farther and the other three joined, moved whole 3e5 out tied to rounding
+/// (a band of 4e-9 there) and no run joined (the solids fuzzer, cm, 2026-11-22; cd, the
+/// exact tie, before it). A run held only to rounding (`at_tolerance`) is refused when the
+/// count depends on it, counted either way; else the count without it is taken.
+///
+/// Of runs as few, the ones whose lines lie nearest the points they hold (the least sum of
+/// `Holds.stray`, each run's points off its line; the same dynamic programme, exactly, so
+/// the same runs whichever end the chain is walked from), so geometry decides which
+/// vertices stay as well as how many. The last run the longest, the chain's own order,
+/// picked among them before: the chain is walked from its edge of least index, which the
+/// operands' order and a mirror's reversed loops change, and a hull's edge along a wall's
+/// top joined across two pieces kept a vertex 0.11 along it one way round and another the
+/// other, mirrored too (the replay of dj under the sweep of ties, 2026-11-30); a later
+/// pass then kept a vertex more one way (fn, 79 against 78 vertices mirrored). Two ways as
+/// near to rounding (a chain symmetric end for end, or near it) leave the vertices kept
+/// to the rounding: refused (`at_tolerance`), as a count that depends on it is.
 fn decide(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, absorbed: *const Absorbed, runs: *std.ArrayList(Run), diag: *Diagnostics) Error!void {
     const n = chain.edges.items.len;
     if (n < 2) return;
     // The least count of runs to each vertex: without the runs held to rounding, and with
-    // them; the vertex each least run (without) starts at, and its line
+    // them; the vertex each least run (without) starts at, and its line; how far the
+    // chosen runs to it stray from their lines in all, and whether another way there of as
+    // many runs strays as far to rounding
     const least = try allocator.alloc(usize, 2 * (n + 1));
     defer allocator.free(least);
     const without = least[0 .. n + 1];
@@ -429,22 +442,26 @@ fn decide(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, 
     defer allocator.free(from);
     const line = try allocator.alloc(?RunLine, n + 1);
     defer allocator.free(line);
+    const stray = try allocator.alloc(Stray, n + 1);
+    defer allocator.free(stray);
+    const tied = try allocator.alloc(?Tie, n + 1);
+    defer allocator.free(tied);
+    var ways: std.ArrayList(Way) = .empty;
+    defer ways.deinit(allocator);
     without[0] = 0;
     with[0] = 0;
+    stray[0] = .{};
+    tied[0] = null;
     var rounding: ?struct { comparison: canonical.Comparison, edge: types.EdgeIndex } = null;
     for (1..n + 1) |j| {
-        without[j] = without[j - 1] + 1;
         with[j] = with[j - 1] + 1;
-        from[j] = j - 1;
-        line[j] = null;
+        // Every way to vertex `j` of the least count: the last edge alone, or a run held
+        ways.clearRetainingCapacity();
+        try ways.append(allocator, .{ .from = j - 1, .count = without[j - 1] + 1, .line = null, .stray = stray[j - 1] });
         for (0..j - 1) |i| {
             switch (try hold(allocator, body, chain, absorbed, i, j)) {
                 .held => |held| {
-                    if (without[i] + 1 < without[j]) {
-                        without[j] = without[i] + 1;
-                        from[j] = i;
-                        line[j] = held;
-                    }
+                    try ways.append(allocator, .{ .from = i, .count = without[i] + 1, .line = held.line, .stray = stray[i].plus(held.stray) });
                     with[j] = @min(with[j], with[i] + 1);
                 },
                 .apart => {},
@@ -454,24 +471,72 @@ fn decide(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, 
                 },
             }
         }
+        var best = ways.items[0];
+        for (ways.items[1..]) |w| {
+            if (w.count < best.count or (w.count == best.count and w.stray.sum < best.stray.sum)) best = w;
+        }
+        without[j] = best.count;
+        from[j] = best.from;
+        line[j] = best.line;
+        stray[j] = best.stray;
+        tied[j] = tied[best.from];
+        for (ways.items) |w| {
+            if (w.from == best.from or w.count != best.count) continue;
+            const comparison = best.stray.against(w.stray);
+            if (@abs(comparison.measured - comparison.limit) <= comparison.band) tied[j] = .{ .comparison = comparison, .edge = chain.edges.items[w.from] };
+        }
     }
     if (with[n] != without[n]) {
         const r = rounding.?;
         return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, @backingInt(r.edge)), .label = "edges meeting end to end, on one line or not, to within rounding", .measured = r.comparison.measured, .threshold = r.comparison.limit });
     }
+    if (tied[n]) |t| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, @backingInt(t.edge)), .label = "edges meeting end to end, joined as few either way on lines as near their vertices to within rounding", .measured = t.comparison.measured, .threshold = t.comparison.limit });
     var j = n;
     while (j > 0) : (j = from[j]) {
         if (line[j]) |held| try runs.append(allocator, .{ .lo = from[j], .hi = j, .line = held });
     }
 }
 
+/// How far the points a run's line holds lie off it (`lineHolds`), summed over the runs a
+/// way along a chain takes, and the rounding of that sum (each measure's D27 band added).
+const Stray = struct {
+    sum: f64 = 0,
+    band: f64 = 0,
+
+    fn plus(self: Stray, other: Stray) Stray {
+        return .{ .sum = self.sum + other.sum, .band = self.band + other.band };
+    }
+
+    fn add(self: *Stray, c: canonical.Comparison) void {
+        self.sum += c.measured;
+        self.band += c.band;
+    }
+
+    /// The two sums compared, as one at the other to rounding (`decide`'s tie).
+    fn against(self: Stray, other: Stray) canonical.Comparison {
+        return .{ .measured = other.sum, .limit = self.sum, .band = self.band + other.band };
+    }
+};
+
+/// A way to a vertex of a chain (`decide`): from vertex `from`, the run's count to it, the
+/// line its last run is joined on (null: the last edge kept alone) and how far its runs
+/// stray.
+const Way = struct { from: usize, count: usize, line: ?RunLine, stray: Stray };
+
+/// Two ways to a vertex of a chain as few and as near their points to rounding (`decide`):
+/// the comparison of their strays and an edge of the other way.
+const Tie = struct { comparison: canonical.Comparison, edge: types.EdgeIndex };
+
 /// Whether a line holds vertices `lo` to `hi` of `chain` (`hold`), not yet taken: held on
 /// the line, apart, or at the tolerance to rounding.
-const Hold = union(enum) { held: RunLine, apart, at_tolerance: canonical.Comparison };
+const Hold = union(enum) { held: Held, apart, at_tolerance: canonical.Comparison };
+
+/// A run held: the line it is joined on, and how far the points that line holds stray from it.
+const Held = struct { line: RunLine, stray: Stray = .{} };
 
 /// A record of the run's edges whose line holds it, and how far that line lies off the
 /// chain's faces (`hold`'s candidates).
-const Holding = struct { curve: CurveRef, off: Off };
+const Holding = struct { curve: CurveRef, off: Off, stray: Stray };
 
 /// The line, of the edges between vertices `lo` and `hi` of `chain`, that holds them all
 /// within the tolerance: pieces of one curve record always; else a line every edge is
@@ -514,7 +579,7 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
     const first = body.edge(edges[0]).curve;
     for (edges[1..]) |e| {
         if (!body.edge(e).curve.eql(first)) break;
-    } else return .{ .held = .{ .record = first } };
+    } else return .{ .held = .{ .line = .{ .record = first } } };
     // Every record of the run's edges whose line holds it, with how far it lies off the faces
     var holding: std.ArrayList(Holding) = .empty;
     defer holding.deinit(allocator);
@@ -526,8 +591,9 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
         } else false;
         if (seen) continue;
         const line = body.geometry.curve(curve).line;
-        switch (try lineHolds(body, line, curve, chain, absorbed, lo, hi)) {
-            .same => try holding.append(allocator, .{ .curve = curve, .off = offFaces(body, line, chain, lo, hi) }),
+        const holds = try lineHolds(body, line, curve, chain, absorbed, lo, hi);
+        switch (holds.verdict) {
+            .same => try holding.append(allocator, .{ .curve = curve, .off = offFaces(body, line, chain, lo, hi), .stray = holds.stray }),
             .apart => {},
             .at_tolerance => |c| at = at orelse c,
         }
@@ -547,16 +613,17 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
     } else null;
     const other = tie orelse {
         // Every record as near is one line with the nearest: the least, one place either way
-        var least = nearest.curve;
+        var least = nearest;
         for (holding.items) |h| {
             if (!canonical.sameToRounding(h.off.height, nearest.off.height, @max(h.off.scale, nearest.off.scale))) continue;
-            if (@as(u32, @bitCast(h.curve)) < @as(u32, @bitCast(least))) least = h.curve;
+            if (@as(u32, @bitCast(h.curve)) < @as(u32, @bitCast(least.curve))) least = h;
         }
-        return .{ .held = .{ .record = least } };
+        return .{ .held = .{ .line = .{ .record = least.curve }, .stray = least.stray } };
     };
     const ends = throughEnds(body, chain, lo, hi) orelse return .{ .at_tolerance = tieComparison(nearest, other) };
-    return switch (try lineHolds(body, ends, null, chain, absorbed, lo, hi)) {
-        .same => .{ .held = .ends },
+    const holds = try lineHolds(body, ends, null, chain, absorbed, lo, hi);
+    return switch (holds.verdict) {
+        .same => .{ .held = .{ .line = .ends, .stray = holds.stray } },
         .at_tolerance => |c| .{ .at_tolerance = c },
         .apart => .{ .at_tolerance = tieComparison(nearest, other) },
     };
@@ -627,25 +694,32 @@ fn offFaces(body: *const Body, line: Line, chain: *const Chain, lo: usize, hi: u
 /// session on 419c261b). Every other point is measured on the line where it is known
 /// only to the rounding of those vertices (`Known`). `curve` null: the line through the
 /// run's ends (`throughEnds`), the two ends on it by construction.
-fn lineHolds(body: *const Body, line: Line, curve: ?CurveRef, chain: *const Chain, absorbed: *const Absorbed, lo: usize, hi: usize) Error!canonical.Verdict {
+fn lineHolds(body: *const Body, line: Line, curve: ?CurveRef, chain: *const Chain, absorbed: *const Absorbed, lo: usize, hi: usize) Error!Holds {
     const tol = body.tol;
     const known = Known.of(body, line, curve, chain, lo, hi);
     var tally: canonical.Tally = .{};
+    var stray: Stray = .{};
     for (chain.vertices.items[lo .. hi + 1], lo..) |v, k| {
         if (onCurve(body, curve, chain, lo, hi, k)) continue;
         const p = body.point(v);
-        tally.add(canonical.Comparison.distance(canonical.lineOffset(line, p), incidence.reach(tol, body.vertex(v).gap), known.scale(p, line.o)));
+        const c = canonical.Comparison.distance(canonical.lineOffset(line, p), incidence.reach(tol, body.vertex(v).gap), known.scale(p, line.o));
+        tally.add(c);
+        stray.add(c);
     }
     for (chain.edges.items[lo..hi]) |e| {
         // The vertices the edge took the place of in an earlier pass, as the chain's own
-        for (absorbed.points(e)) |was| tally.add(canonical.Comparison.distance(canonical.lineOffset(line, was.p), incidence.reach(tol, was.gap), known.scale(was.p, line.o)));
+        for (absorbed.points(e)) |was| {
+            const c = canonical.Comparison.distance(canonical.lineOffset(line, was.p), incidence.reach(tol, was.gap), known.scale(was.p, line.o));
+            tally.add(c);
+            stray.add(c);
+        }
         const edge = body.edge(e);
         const own = body.geometry.curve(edge.curve).line;
         tally.add(canonical.Comparison.angle(1.0 - @abs(vec.dot(line.d, own.d)), tol.angle));
         for (traverse.coedgesOfEdge(body, e)) |c| {
             if (c == .none) continue;
             const face = body.face(body.loop(body.coedge(c).loop).face);
-            if (face.surface.kind != .plane) return .apart;
+            if (face.surface.kind != .plane) return .{ .verdict = .apart };
             const plane = body.geometry.planes.items[face.surface.index];
             for ([2]types.VertexIndex{ edge.start, edge.end }) |v| {
                 const end = line.eval(line.project(body.point(v)));
@@ -653,8 +727,11 @@ fn lineHolds(body: *const Body, line: Line, curve: ?CurveRef, chain: *const Chai
             }
         }
     }
-    return tally.verdict();
+    return .{ .verdict = tally.verdict(), .stray = stray };
 }
+
+/// `lineHolds`' verdict, and how far the points it measured stray from the line.
+const Holds = struct { verdict: canonical.Verdict, stray: Stray = .{} };
 
 /// Whether vertex `k` of `chain` ends an edge of the run `lo` to `hi` on `curve`: on its
 /// line by the body's record; for the line through the run's ends (`curve` null), whether

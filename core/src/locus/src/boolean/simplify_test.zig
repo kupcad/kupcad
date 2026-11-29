@@ -61,6 +61,17 @@ const TIE_TURN_AXIS: Vec3 = .{ 1, 2, 3 };
 const TIE_SHIFT: Vec3 = .{ 1e5, -2e5, 3e5 };
 const TIE_NEAR_SHIFT: Vec3 = .{ 3, -1, 2 };
 
+/// The tests of a chain joined as few either way (`simplify.decide`, the sweep of ties,
+/// 2026-11-30): the cube's front top edge split at x = 0.45, lifted `h[0]` over the top,
+/// and at x = 0.55, pushed `h[1]` in from the front. The first piece's line holds the first
+/// three vertices (the second split 1.8e-5 off it), the last piece's the last three (the
+/// first split as far), the middle piece's neither end and no line all four: two edges
+/// either way, the one split kept or the other. The pairs of `TWO_WAY_SPLITS`: the second
+/// split's way nearer (the last piece's line 1.80e-5 from the first split, the first's
+/// 1.83e-5 from the second), the first's, and the two as near (each 1.90e-5: a tie).
+const TWO_WAY_XS = [2]f64{ 0.45, 0.55 };
+const TWO_WAY_SPLITS = [_][2]f64{ .{ 1.2e-5, 1.1e-5 }, .{ 1.1e-5, 1.2e-5 }, .{ 1.2e-5, 1.2e-5 } };
+
 /// A unit cube whose top is split along x = 0.5 into two faces on one plane, of
 /// attributes `left` and `right`; the front's top edge split there too, at a vertex of
 /// the split.
@@ -114,15 +125,22 @@ fn splitTop(left: u32, right: u32) !Body {
 /// `farther`) and (0.8, `lift`, 1), mirrored in x = 0 when `mirrored`, its top face built
 /// before its front when `top_first` (the chain then walked the other way round).
 fn tiedChain(lift: f64, farther: f64, mirrored: bool, top_first: bool) !Body {
+    return chainCube(.{ .{ 0.4, 0, 1 + lift + farther }, .{ 0.8, lift, 1 } }, mirrored, top_first);
+}
+
+/// A unit cube whose front top edge, from (0, 0, 1) to (1, 0, 1), is split at `splits`,
+/// each piece on a line of its own, mirrored in x = 0 when `mirrored`, its top face built
+/// before its front when `top_first` (the chain then walked the other way round).
+fn chainCube(splits: [2]Vec3, mirrored: bool, top_first: bool) !Body {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
     var b = try primitives.Builder.init(testing.allocator, tol, .solid, &diag);
     defer b.deinit();
     errdefer b.body.deinit();
     var corners = [_]Vec3{
-        .{ 0, 0, 0 },                    .{ 1, 0, 0 },      .{ 1, 1, 0 }, .{ 0, 1, 0 },
-        .{ 0, 0, 1 },                    .{ 1, 0, 1 },      .{ 1, 1, 1 }, .{ 0, 1, 1 },
-        .{ 0.4, 0, 1 + lift + farther }, .{ 0.8, lift, 1 },
+        .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 1, 1, 0 }, .{ 0, 1, 0 },
+        .{ 0, 0, 1 }, .{ 1, 0, 1 }, .{ 1, 1, 1 }, .{ 0, 1, 1 },
+        splits[0],    splits[1],
     };
     if (mirrored) for (&corners) |*p| {
         p[0] = -p[0];
@@ -673,4 +691,60 @@ test "simplify: a chain's runs keep their count for a tie, a near tie and a clea
     for (TIE_LIFTS) |lift| for (TIE_FARTHER) |farther| for ([_]bool{ false, true }) |mirrored| for ([_]bool{ false, true }) |top_first| {
         try expectTiedChain(lift, farther, mirrored, top_first);
     };
+}
+
+test "simplify: a chain joined as few either way keeps the vertex whose way lies nearer, mirrored and walked either way" {
+    // The replay of dj under the sweep of ties (2026-11-30): of runs as few, the last run
+    // the longest took the chain's own order, which the operands' order and a mirror's
+    // reversed loops change: a union kept a vertex 0.11 along a hull's edge one way round
+    // and another the other way and mirrored. Now the way whose lines lie nearest the
+    // points they hold; two as near to rounding are refused alike
+    const Affine = @import("../math/mat.zig").Affine;
+    const transform = @import("../construct/transform.zig");
+    const moves = [_]Affine{
+        Affine.translate(.{ 0, 0, 0 }),
+        Affine.translate(TIE_NEAR_SHIFT).compose(&Affine.rotate(vec.X3, 0.3)),
+    };
+    for (TWO_WAY_SPLITS) |h| {
+        const splits = [2]Vec3{ .{ TWO_WAY_XS[0], 0, 1 + h[0] }, .{ TWO_WAY_XS[1], h[1], 1 } };
+        // The split kept, as drawn unmirrored and in place; null when refused
+        var want: ?Vec3 = undefined;
+        var first = true;
+        for ([_]bool{ false, true }) |mirrored| for ([_]bool{ false, true }) |top_first| for (moves, 0..) |move, m| {
+            errdefer std.debug.print("splits lifted {any}, mirrored {}, top first {}, move {d}\n", .{ h, mirrored, top_first, m });
+            var drawn = try chainCube(splits, mirrored, top_first);
+            defer drawn.deinit();
+            var diag = Diagnostics.init(testing.allocator);
+            defer diag.deinit();
+            var body = try transform.transform(testing.allocator, &drawn, &move, .{}, &diag);
+            defer body.deinit();
+            const got: ?Vec3 = if (simplify.run(&body, &diag, null)) kept: {
+                try expectValid(&body);
+                try testing.expectEqual(@as(usize, 13), body.counts().edges);
+                try testing.expectEqual(@as(usize, 9), body.counts().vertices);
+                const back = move.inverse().?;
+                for (body.vertices.items, 0..) |v, i| {
+                    if (v.tombstone) continue;
+                    var p = back.point(body.point(types.VertexIndex.of(i)));
+                    if (mirrored) p[0] = -p[0];
+                    if (p[0] > 0.1 and p[0] < 0.9) break :kept p;
+                }
+                unreachable;
+            } else |err| refused: {
+                try testing.expectEqual(error.Degenerate, err);
+                try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
+                break :refused null;
+            };
+            if (first) {
+                want = got;
+                first = false;
+                continue;
+            }
+            try testing.expectEqual(want == null, got == null);
+            if (got) |p| try testing.expect(vec.distance(p, want.?) < 1e-9);
+        };
+        // The way nearer kept: the first split where the last piece's line lies nearer it
+        const nearer_first = h[0] > h[1];
+        if (h[0] == h[1]) try testing.expect(want == null) else try testing.expect(vec.distance(want.?, splits[if (nearer_first) 0 else 1]) < 1e-9);
+    }
 }
