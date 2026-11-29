@@ -94,6 +94,48 @@ pub const VertexOf = struct {
 /// vertices its ends are (`VertexOf.endsAnEdgeOf`).
 pub const At = struct { p: Vec3, gap: f64, vertex: VertexOf = .{}, ends: [2]VertexOf = .{ .{}, .{} } };
 
+/// How a reading of two faces (`meet` and the overlap rules' pieces, `query/overlap.zig`)
+/// takes a point at a face's boundary to rounding (D27): in one world on the boundary, in
+/// the other on the side the face's loops put it (`in_face.byLoops`), every such point
+/// alike. The reader reads the pair in the first world and, where it met such a point
+/// (`met`), in the second, and refuses (`at_tolerance`, naming the point's face) only where
+/// the two findings differ; where they agree the point decides nothing. Refused at its
+/// first reading, a box's edge crossing a union's face the tolerance to rounding from the
+/// face's bottom edge, outside it by its loops and on the edge's own face's boundary, was
+/// refused though on both boundaries it is where the faces touch (as an edge they share
+/// is) and outside the face it is no piece: the result was refused one way round and made
+/// the other, where a join had kept the face's bottom edge on the other operand's line
+/// 1.4e-5 away (`boolean/simplify.zig`'s `hold`; the locus_solids session on 59ce02d1,
+/// ge). A reading that met no such point read the same in either world. The second world
+/// has no piece end the first lacks (a point the loops put inside the face is in it either
+/// way), so a refusal the pieces' order raises in it (`Along.places`) is raised in the
+/// first.
+pub const Band = struct {
+    world: World,
+    /// The first point read at a face's boundary to rounding: its face and comparison.
+    met: ?Met = null,
+
+    pub const World = enum { boundary, loops };
+    pub const Met = struct { face: types.FaceIndex, comparison: canonical.Comparison };
+
+    /// `p`'s place in face `f` of `body` as `placedAt` read it (`placed_at`), taken in this
+    /// world.
+    fn take(self: *Band, body: *const Body, f: types.FaceIndex, p: Vec3, placed_at: in_face.Placed, diag: *Diagnostics) Error!in_face.Place {
+        return switch (placed_at) {
+            .inside => .inside,
+            .outside => .outside,
+            .boundary => .boundary,
+            .at_tolerance => |c| {
+                if (self.met == null) self.met = .{ .face = f, .comparison = c };
+                return switch (self.world) {
+                    .boundary => .boundary,
+                    .loops => try in_face.byLoops(body, f, p, null, diag),
+                };
+            },
+        };
+    }
+};
+
 pub const Relation = union(enum) {
     /// The faces share no point.
     apart,
@@ -410,8 +452,9 @@ pub const Along = struct {
 };
 
 /// What planar faces `fa` of `a` and `fb` of `b` share, the pieces appended to `pieces`
-/// in order along the line. Both faces must be planar.
-pub fn meet(allocator: std.mem.Allocator, a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceIndex, tol: Tolerance, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!Relation {
+/// in order along the line, a point at a face's boundary to rounding taken in `band`'s
+/// world. Both faces must be planar.
+pub fn meet(allocator: std.mem.Allocator, a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceIndex, tol: Tolerance, band: *Band, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!Relation {
     const frame_a = frameOf(a, fa) orelse return notPlanar(diag, fa);
     const frame_b = frameOf(b, fb) orelse return notPlanar(diag, fb);
     var marks: std.ArrayList(Mark) = .empty;
@@ -442,7 +485,7 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, fa: types.FaceIndex, b
     }
     const points = marks.items[0..kept];
     // Each in both faces or not, which only a piece's ends need and no place changes
-    for (points) |*m| m.in_both = try inBoth(a, fa, b, fb, .{ .p = m.p, .gap = m.gap, .vertex = m.vertex }, tol, diag);
+    for (points) |*m| m.in_both = try inBoth(a, fa, b, fb, .{ .p = m.p, .gap = m.gap, .vertex = m.vertex }, tol, band, diag);
 
     // The places along the line, as the paves cut the merged vertices both faces hold
     // (`Along.places`, `boolean/pave.zig`'s face–face): two marks whose separation lies
@@ -511,7 +554,7 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, fa: types.FaceIndex, b
                 if (!points[j].in_both) continue;
                 const m = points[i];
                 const n = points[j];
-                if (!try inBoth(a, fa, b, fb, .{ .p = vec.lerp(m.p, n.p, 0.5), .gap = 0, .ends = .{ m.vertex, n.vertex } }, tol, diag)) continue;
+                if (!try inBoth(a, fa, b, fb, .{ .p = vec.lerp(m.p, n.p, 0.5), .gap = 0, .ends = .{ m.vertex, n.vertex } }, tol, band, diag)) continue;
                 try pieces.append(allocator, .{ .a = m.p, .b = n.p, .gap_a = m.gap, .gap_b = n.gap, .vertex_a = m.vertex, .vertex_b = n.vertex });
                 joined[i] = true;
                 joined[j] = true;
@@ -610,19 +653,19 @@ pub fn edgeReach(body: *const Body, edge: *const types.Edge, tol: Tolerance) f64
 }
 
 /// Whether `at` lies in both faces, their boundaries included: placed in both before either
-/// decides (as the paves' `placeInBoth`), outside either settling it, else at one's boundary
-/// to rounding refused (`place`'s refusal). Placed in the first face alone first, a gap's
-/// middle the tolerance to rounding from the first face's boundary was refused while it
-/// lay clearly outside the second, and the faces the other way round shared their pieces
-/// (the audit of order and frame, 2026-11-27: the overlap rules take two faces of a body in
-/// their index order, which the operands' order sets for a boolean's result).
-fn inBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceIndex, at: At, tol: Tolerance, diag: *Diagnostics) Error!bool {
+/// decides (as the paves' `placeInBoth`), outside either settling it, else each at its
+/// boundary to rounding taken in `band`'s world. Placed in the first face alone first, a
+/// gap's middle the tolerance to rounding from the first face's boundary was refused while
+/// it lay clearly outside the second, and the faces the other way round shared their
+/// pieces (the audit of order and frame, 2026-11-27: the overlap rules take two faces of a
+/// body in their index order, which the operands' order sets for a boolean's result).
+fn inBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceIndex, at: At, tol: Tolerance, band: *Band, diag: *Diagnostics) Error!bool {
     const in_a = try placedAt(a, fa, at, tol, diag);
     const in_b = try placedAt(b, fb, at, tol, diag);
     if (in_a == .outside or in_b == .outside) return false;
-    _ = try settled(in_a, fa, diag);
-    _ = try settled(in_b, fb, diag);
-    return true;
+    const taken_a = try band.take(a, fa, at.p, in_a, diag);
+    const taken_b = try band.take(b, fb, at.p, in_b, diag);
+    return taken_a != .outside and taken_b != .outside;
 }
 
 /// `place`, by record where one holds: a vertex of the face (`VertexOf.bounds`; eh), or
@@ -634,9 +677,10 @@ fn inBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceInd
 /// span, was on the boundary in place (2e-5 less 2.8e-14) and at it to rounding once the
 /// chain was moved whole to 2.2e3 (2e-5 and 2e-13 against a band of 3e-11), refused
 /// `at_tolerance` where the boolean had made the result (the locus_solids session on
-/// e40838c9, fw: the gap's middle, which the pieces' rule took by record, had none).
-pub fn placeAt(body: *const Body, f: types.FaceIndex, at: At, tol: Tolerance, diag: *Diagnostics) Error!in_face.Place {
-    return settled(try placedAt(body, f, at, tol, diag), f, diag);
+/// e40838c9, fw: the gap's middle, which the pieces' rule took by record, had none). At
+/// the boundary to rounding, taken in `band`'s world.
+pub fn placeAt(body: *const Body, f: types.FaceIndex, at: At, tol: Tolerance, band: *Band, diag: *Diagnostics) Error!in_face.Place {
+    return band.take(body, f, at.p, try placedAt(body, f, at, tol, diag), diag);
 }
 
 /// `placeAt`'s decision, at the boundary to rounding answered, not refused (`placed`).

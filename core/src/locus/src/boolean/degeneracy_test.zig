@@ -2006,8 +2006,13 @@ test "degeneracy: a hull's edge across a box's floor, passing its corner within 
     try expectIdentities(&b, &c);
     try expectIdentities(&c, &b);
     // The floor's piece, a triangle (with an apex below it), against the box's side x = 3:
-    // its crossing the tolerance and a rounding from the corner, which the rules reading
-    // the pair now refuse (`at_tolerance`, Option A, D27), as the boolean would
+    // the corner (3, 3, 2) the tolerance and a rounding from the floor's corner, the
+    // crossing. The rules read the pair with such a point on the boundary and off it
+    // (`planar_faces.Band`), refusing only where the two findings differ: on it, the two
+    // faces share the side's bottom edge from the corner to the crossing and on to
+    // (3, 5, 2); off it, from the crossing on. Every piece lies on both faces' boundaries
+    // either way, the faces touching along the side's edge, so the point decides nothing
+    // (refused at its first reading until find ge, 2026-11-29)
     var floor = try tetrahedron(.{ 2.6, 4.3, 1 }, .{ 2.00001, 5, 2 }, .{ 3, 5, 2 }, .{ 3, 3.0000200000000006, 2 });
     defer floor.deinit();
     const planar_faces = @import("../intersect/planar_faces.zig");
@@ -2015,10 +2020,23 @@ test "degeneracy: a hull's edge across a box's floor, passing its corner within 
     const side = types.FaceIndex.of(helpers.facing(&b, .{ 1, 0, 0 }));
     var pieces: std.ArrayList(planar_faces.Piece) = .empty;
     defer pieces.deinit(talloc.allocator());
-    var rules = Diagnostics.init(talloc.allocator());
-    defer rules.deinit();
-    try testing.expectError(error.Degenerate, planar_faces.meet(talloc.allocator(), &floor, top, &b, side, tol, &pieces, &rules));
-    try testing.expectEqual(diagnostics.Code.at_tolerance, rules.first().?.code);
+    const crossing: Vec3 = .{ 3, 3.0000200000000006, 2 };
+    const worlds = [_]struct { world: planar_faces.Band.World, starts: []const Vec3 }{
+        .{ .world = .boundary, .starts = &.{ .{ 3, 3, 2 }, crossing } },
+        .{ .world = .loops, .starts = &.{crossing} },
+    };
+    for (worlds) |w| {
+        var band: planar_faces.Band = .{ .world = w.world };
+        pieces.clearRetainingCapacity();
+        try testing.expectEqual(planar_faces.Relation.crossing, try planar_faces.meet(talloc.allocator(), &floor, top, &b, side, tol, &band, &pieces, &diag));
+        try testing.expect(band.met != null);
+        try testing.expectEqual(w.starts.len, pieces.items.len);
+        for (pieces.items, w.starts, 0..) |piece, start, k| {
+            const end = if (k + 1 < w.starts.len) w.starts[k + 1] else Vec3{ 3, 5, 2 };
+            try testing.expectEqual(start, piece.a);
+            try testing.expectEqual(end, piece.b);
+        }
+    }
 }
 
 test "degeneracy: a hull's vertex the zone from a box's edge, a hull's edge from it crossing that edge again 4.1e-5 on: they meet once, at the vertex" {

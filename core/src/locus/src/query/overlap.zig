@@ -532,45 +532,67 @@ fn facePairs(allocator: std.mem.Allocator, body: *const Body, index: *const inde
         const f = index.faces[pair[0]];
         const g = index.faces[pair[1]];
         if (planar_faces.frameOf(body, f) == null or planar_faces.frameOf(body, g) == null) continue;
-        pieces.clearRetainingCapacity();
-        const relation = try planar_faces.meet(allocator, body, f, body, g, tol, &pieces, diag);
-        const shell_f = body.face(f).shell;
-        const shell_g = body.face(g).shell;
-        switch (relation) {
-            .apart => {},
-            .crossing => {
-                const apart = shell_f != shell_g;
-                // Two shells of one solid meet nowhere; two solids may touch
-                if (apart and solids.same(shell_f, shell_g) and pieces.items.len > 0) {
-                    if (pinched == null) pinched = .{ .shell = shell_f, .face = g };
-                    continue;
-                }
-                // The pieces at one place along the faces' line are not ordered
-                // (`planar_faces.meet`), so the pair's finding is not its first piece's: a
-                // piece passing into both faces is the faces meeting away from their
-                // boundaries, whatever piece only touches; one shell touching itself (a
-                // piece on a face's boundary, inside the other) a pinch
-                var touches = false;
-                for (pieces.items) |piece| {
-                    if (try onBoundaries(body, f, g, piece, apart, tol, diag)) continue;
-                    if (!apart and try touching(body, f, g, piece, tol, diag)) {
-                        touches = true;
-                        continue;
-                    }
-                    return diag.fail(error.NotValid, .{ .code = .faces_intersect, .entity = .of(.face, @backingInt(f)), .measured = @floatFromInt(@backingInt(g)) });
-                }
-                if (touches and pinched == null) pinched = .{ .shell = shell_f, .face = g };
+        switch (try pairFinding(allocator, body, f, g, solids, near, tol, &pieces, diag)) {
+            .none => {},
+            .pinched => if (pinched == null) {
+                pinched = .{ .shell = body.face(f).shell, .face = g };
             },
-            .coplanar => |holder| if (try coplanarOverlap(allocator, body, f, g, planar_faces.frameOf(body, if (holder == .first) f else g).?, tol, diag)) {
-                if (!near and backToBack(body, f, g, solids)) {
-                    if (pinched == null) pinched = .{ .shell = shell_f, .face = g };
-                    continue;
-                }
-                return diag.fail(error.NotValid, .{ .code = .faces_intersect, .entity = .of(.face, @backingInt(f)), .measured = @floatFromInt(@backingInt(g)) });
-            },
+            .intersect => return diag.fail(error.NotValid, .{ .code = .faces_intersect, .entity = .of(.face, @backingInt(f)), .measured = @floatFromInt(@backingInt(g)) }),
         }
     }
     if (pinched) |at| return pinch(diag, at.shell, at.face);
+}
+
+/// What faces `f` and `g` of `body` show: nothing, a solid touching itself (`pinched`), or
+/// faces meeting away from their boundaries or lying on each other (`intersect`).
+const Finding = enum { none, pinched, intersect };
+
+/// The finding of faces `f` and `g` (`pairIn`), a point at a face's boundary to rounding
+/// read in both worlds (`planar_faces.Band`): refused (`at_tolerance`) only where the two
+/// findings differ, the point then deciding the pair; where they agree, that finding.
+fn pairFinding(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g: types.FaceIndex, solids: *const Solids, near: bool, tol: Tolerance, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!Finding {
+    var band: planar_faces.Band = .{ .world = .boundary };
+    const finding = try pairIn(allocator, body, f, g, solids, near, tol, &band, pieces, diag);
+    const met = band.met orelse return finding;
+    var other: planar_faces.Band = .{ .world = .loops };
+    if (try pairIn(allocator, body, f, g, solids, near, tol, &other, pieces, diag) == finding) return finding;
+    return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(met.face)), .label = "a point on a face's boundary or not", .measured = met.comparison.measured, .threshold = met.comparison.limit });
+}
+
+/// The finding of faces `f` and `g` with a point at a face's boundary to rounding taken in
+/// `band`'s world; `pieces` scratch.
+fn pairIn(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g: types.FaceIndex, solids: *const Solids, near: bool, tol: Tolerance, band: *planar_faces.Band, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!Finding {
+    pieces.clearRetainingCapacity();
+    const relation = try planar_faces.meet(allocator, body, f, body, g, tol, band, pieces, diag);
+    const shell_f = body.face(f).shell;
+    const shell_g = body.face(g).shell;
+    switch (relation) {
+        .apart => return .none,
+        .crossing => {
+            const apart = shell_f != shell_g;
+            // Two shells of one solid meet nowhere; two solids may touch
+            if (apart and solids.same(shell_f, shell_g) and pieces.items.len > 0) return .pinched;
+            // The pieces at one place along the faces' line are not ordered
+            // (`planar_faces.meet`), so the pair's finding is not its first piece's: a
+            // piece passing into both faces is the faces meeting away from their
+            // boundaries, whatever piece only touches; one shell touching itself (a piece
+            // on a face's boundary, inside the other) a pinch
+            var touches = false;
+            for (pieces.items) |piece| {
+                if (try onBoundaries(body, f, g, piece, apart, tol, band, diag)) continue;
+                if (!apart and try touching(body, f, g, piece, tol, band, diag)) {
+                    touches = true;
+                    continue;
+                }
+                return .intersect;
+            }
+            return if (touches) .pinched else .none;
+        },
+        .coplanar => |holder| {
+            if (!try coplanarOverlap(allocator, body, f, g, planar_faces.frameOf(body, if (holder == .first) f else g).?, tol, diag)) return .none;
+            return if (!near and backToBack(body, f, g, solids)) .pinched else .intersect;
+        },
+    }
 }
 
 /// Whether faces `f` and `g`, lying in one plane and covering a region together, are of one
@@ -602,11 +624,11 @@ fn backToBack(body: *const Body, f: types.FaceIndex, g: types.FaceIndex, solids:
 /// only one's boundary: solids touching at a point (a corner on a face) split no face, so no
 /// edge or vertex of the face records it (a vertex loop could, once the mesher and the STEP
 /// writer take one); within one shell it would be a pinch.
-fn onBoundaries(body: *const Body, f: types.FaceIndex, g: types.FaceIndex, piece: Piece, apart: bool, tol: Tolerance, diag: *Diagnostics) Error!bool {
-    if (piece.isPoint() and apart) return try onBoundary(body, f, pointsOf(piece).items[0], tol, diag) or try onBoundary(body, g, pointsOf(piece).items[0], tol, diag);
+fn onBoundaries(body: *const Body, f: types.FaceIndex, g: types.FaceIndex, piece: Piece, apart: bool, tol: Tolerance, band: *planar_faces.Band, diag: *Diagnostics) Error!bool {
+    if (piece.isPoint() and apart) return try onBoundary(body, f, pointsOf(piece).items[0], tol, band, diag) or try onBoundary(body, g, pointsOf(piece).items[0], tol, band, diag);
     const points = pointsOf(piece);
     for (points.items[0..points.count]) |at| {
-        if (!try onBoundary(body, f, at, tol, diag) or !try onBoundary(body, g, at, tol, diag)) return false;
+        if (!try onBoundary(body, f, at, tol, band, diag) or !try onBoundary(body, g, at, tol, band, diag)) return false;
     }
     return true;
 }
@@ -618,10 +640,10 @@ fn pinch(diag: *Diagnostics, s: types.ShellIndex, g: types.FaceIndex) Error {
 
 /// Whether every point of `piece` (its ends and middle) lies on face `f`'s boundary or on
 /// `g`'s: the two faces touch there, neither passing through the other.
-fn touching(body: *const Body, f: types.FaceIndex, g: types.FaceIndex, piece: Piece, tol: Tolerance, diag: *Diagnostics) Error!bool {
+fn touching(body: *const Body, f: types.FaceIndex, g: types.FaceIndex, piece: Piece, tol: Tolerance, band: *planar_faces.Band, diag: *Diagnostics) Error!bool {
     const points = pointsOf(piece);
     for (points.items[0..points.count]) |at| {
-        if (!try onBoundary(body, f, at, tol, diag) and !try onBoundary(body, g, at, tol, diag)) return false;
+        if (!try onBoundary(body, f, at, tol, band, diag) and !try onBoundary(body, g, at, tol, band, diag)) return false;
     }
     return true;
 }
@@ -650,9 +672,10 @@ fn pointsOf(piece: Piece) Points {
 /// face's edges at a tolerance of 2e-4). A vertex of the face is on it by record
 /// (`planar_faces.VertexOf`; eh), and so is the middle of a piece between the two ends of
 /// one of its straight edges (`VertexOf.endsAnEdgeOf`; es), as `meet` places its gaps
-/// (`planar_faces.placeAt`, the one decision; fw).
-fn onBoundary(body: *const Body, f: types.FaceIndex, at: At, tol: Tolerance, diag: *Diagnostics) Error!bool {
-    return try planar_faces.placeAt(body, f, at, tol, diag) == .boundary;
+/// (`planar_faces.placeAt`, the one decision; fw). At the boundary to rounding, taken in
+/// `band`'s world (`pairFinding`).
+fn onBoundary(body: *const Body, f: types.FaceIndex, at: At, tol: Tolerance, band: *planar_faces.Band, diag: *Diagnostics) Error!bool {
+    return try planar_faces.placeAt(body, f, at, tol, band, diag) == .boundary;
 }
 
 /// Whether faces `f` and `g`, one lying in the other's plane, cover a region together: the

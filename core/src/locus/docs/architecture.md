@@ -2083,7 +2083,13 @@ point pass, a point of two shells' faces needing only one's boundary (a corner o
 splits no face; a vertex loop could record it, once the mesher and the STEP writer take
 one), and a face passing through or lying on another does not (`faces_intersect`,
 named before any pinch the pairs find, the pairs and a place's pieces taking no order a
-mirror keeps, find fo);
+mirror keeps, find fo; a point at a face's boundary to rounding read on it and off it,
+on the side the face's loops put it, every such point of the pair alike, and refused
+`at_tolerance` only where the two readings find differently, `planar_faces.Band`: a box's
+edge crossing a union's side the tolerance to rounding from the side's bottom edge,
+outside the side by its loops and on its own face's boundary, touches there or is no
+piece, and was refused one way round and made the other, the bottom edge joined on either
+operand's line as near the faces, `simplify.hold`'s least record, find ge, 2026-11-29);
 and each shell lies where the other shells' winding numbers sum to 0 for an outer shell
 and 1 for a void, at a point inside one of its faces clear of every other shell (`overlap.onShell`: on a face of another the other winds a half, on an edge of it twice a half, a whole number that counts nothing; two solids touching along a line through a face's centroid were said to overlap, find dk, 2026-11-22) (`shell_overlaps`; each face's solid
 angle summed over its own triangulation, spurs and slits taken out (`triangulate.splitSlits`: a step the loop runs both ways bounds nothing, a bridge from the outer loop to a hole as much as a spur; a bridge was handed to the triangulator whole and refused, find cp, 2026-11-22), never a fan from one corner,

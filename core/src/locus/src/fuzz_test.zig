@@ -686,6 +686,27 @@ const GD_WALL_NUDGE: vec.Vec3 = .{ -2e-5, 2e-5, -2e-5 };
 const GD_LAST = [2]vec.Vec3{ .{ 2, 1, 1 }, .{ 4, 3, 3 } };
 const GD_LAST_NUDGE: vec.Vec3 = .{ 1.9999999943156583e-5, 0, -5e-6 };
 const GD_LAST_SHIFTS = [_]f64{ 5e-6, 1e-5, 2e-5, -5e-6 };
+/// Find ge (the locus_solids session on 59ce02d1, session 3, run 46289), as the fuzzer drew
+/// it, all at the tests' zone: the box over `GE_FIRST` turned a quarter turn about x through
+/// the grid's middle and nudged `GE_FIRST_NUDGE`, and the box over `GE_SECOND` nudged
+/// `GE_SECOND_NUDGE` and each of `GE_SECOND_LIFTS` in z, apart; that union and the box over
+/// `GE_THIRD` moved `GE_THIRD_MOVE` and nudged `GE_THIRD_NUDGE` and each of
+/// `GE_THIRD_SHIFTS` in x. The third box's side and bottom lie 1e-5 inside the first's, one
+/// plane each to the tolerance, and the union's bottom edge along them is one edge from the
+/// first box's corner to the second box's side, on the first box's line or the third's
+/// (`simplify.hold`): the two as near the faces in the find, the first's nearer with the
+/// third's side shifted. The second box's bottom and top edges cross that side's plane the
+/// tolerance from the first box's line to rounding in the find (its bottom 2e-5 under it),
+/// then either side within the band, nearer, farther and at the third box's bottom.
+const GE_FIRST = [2]vec.Vec3{ .{ 3, 2, 2 }, .{ 4, 4, 4 } };
+const GE_FIRST_NUDGE: vec.Vec3 = .{ 0, -1e-5, 1e-5 };
+const GE_SECOND = [2]vec.Vec3{ .{ 3, 3, 2 }, .{ 4, 4, 4 } };
+const GE_SECOND_NUDGE: vec.Vec3 = .{ 2e-5, 2e-5, -1e-5 };
+const GE_SECOND_LIFTS = [_]f64{ 0, 1e-14, -1e-14, 5e-6, -5e-6, 1e-5 };
+const GE_THIRD = [2]vec.Vec3{ .{ 2, 2, 2 }, .{ 4, 4, 4 } };
+const GE_THIRD_MOVE: vec.Vec3 = .{ 0, -0.5, 0 };
+const GE_THIRD_NUDGE: vec.Vec3 = .{ -1e-5, 0, 2e-5 };
+const GE_THIRD_SHIFTS = [_]f64{ 0, -5e-6 };
 /// Find fu (the locus_solids session on 634fd16f, session 3, run 148895), as the fuzzer drew
 /// it, all at the tests' zone: the plate with a gap of `FU_PLATE_XSECTS` tolerances about
 /// `FU_FIRST_AT` across `FU_FIRST_LO` to `FU_FIRST_HI`, moved `FU_FIRST_MOVE` and nudged
@@ -4643,6 +4664,66 @@ test "Fuzz solids: a coplanar group whose operand touches itself in planes one t
     }
 }
 
+test "Fuzz solids: a point at a face's boundary to rounding that decides nothing about the two faces is not refused, a box's edge the tolerance from a joined edge, mirrored, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find ge on 59ce02d1 (run 46289): box ∪ box ∪ box. The
+    // union's side at x = 4 and its bottom are each the first box's and the third's, 1e-5
+    // apart, and its bottom edge from the first box's corner to the second box's side is one
+    // edge, on the first box's line (2e-5 less 1e-5 under the bottom's plane) or the
+    // third's (1e-5 inside the side's), the two as near the faces, so the least record,
+    // the first operand's, was kept (`simplify.hold`, audit A site 32). On the first box's
+    // line the second box's bottom edge crossed the side's plane the tolerance from it to
+    // rounding, outside the side by its loops and on the bottom's boundary, and the overlap
+    // rules refused the union (`at_tolerance`); the other way round the joined edge was on
+    // the third box's line, 3.2e-5 from the crossing, and the union was made. On both
+    // faces' boundaries the crossing is where they touch, off the side it is no piece:
+    // either way the pair shows nothing, and the rules refuse such a point only where the
+    // two readings differ (`planar_faces.Band`). The second box lifted by each of
+    // `GE_SECOND_LIFTS` and the third shifted by each of `GE_THIRD_SHIFTS` (its line then
+    // nearer the faces either way round, the union refused alike), the chain moved whole by each of the moves (the first step made
+    // of the moved solids), the last step's operations either way round through the
+    // solids oracles; mirrored as not, turned as not or refused
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.rotate(vec.Z3, std.math.pi),
+        Affine.mirror(vec.X3),
+        Affine.translate(EI_FAR),
+        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var first_shape = try boxFrom(GE_FIRST[0], GE_FIRST[1], tol, &diag);
+    defer first_shape.deinit();
+    var first = try placedAbout(&first_shape, vec.X3, std.math.pi / 2.0, vec.ZERO3, GE_FIRST_NUDGE, &diag);
+    defer first.deinit();
+    var second_shape = try boxFrom(GE_SECOND[0], GE_SECOND[1], tol, &diag);
+    defer second_shape.deinit();
+    var third_shape = try boxFrom(GE_THIRD[0], GE_THIRD[1], tol, &diag);
+    defer third_shape.deinit();
+    for (GE_THIRD_SHIFTS) |shift| for (GE_SECOND_LIFTS) |lift| {
+        var third = try placedAbout(&third_shape, vec.Z3, 0, GE_THIRD_MOVE, vec.add(GE_THIRD_NUDGE, .{ shift, 0, 0 }), &diag);
+        defer third.deinit();
+        var second = try placedAbout(&second_shape, vec.Z3, 0, vec.ZERO3, vec.add(GE_SECOND_NUDGE, .{ 0, 0, lift }), &diag);
+        defer second.deinit();
+        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (moves, 0..) |move, m| {
+            var moved_first = try transform.transform(talloc.allocator(), &first, &move, .{}, &diag);
+            defer moved_first.deinit();
+            var moved_second = try transform.transform(talloc.allocator(), &second, &move, .{}, &diag);
+            defer moved_second.deinit();
+            var joined = try solid_boolean.tests.sound(&moved_first, &moved_second, .@"union");
+            defer joined.deinit();
+            var c = try transform.transform(talloc.allocator(), &third, &move, .{}, &diag);
+            defer c.deinit();
+            errdefer std.debug.print("the third box shifted {e} in x, the second lifted {e}, move {d}\n", .{ shift, lift, m });
+            outcomes[m] = try expectStepEitherWay(&joined, &c, &diag);
+        }
+        try expectMovedAlike(&outcomes);
+    };
+}
+
 /// The outcomes of a step moved by the families' six moves (in place, a quarter and a half
 /// turn about z, mirrored, far out, far out mirrored): mirrored as not, in place and far
 /// out (a mirror rounds nothing); turned, each operation as in place or refused, a
@@ -6319,6 +6400,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // box's side facing as one of them 1.5e-5 off; the same circle, 49 vertices A ∪ B,
         // 50 B ∪ A (the two records one plane to rounding carry both ways, `wayOf`)
         "solids 1 8 4 1 4 2 3 1 3 3 1 4 0 4 3 2 0 1 4 0 4 1 2 0 1 1 0 0 3 3 7 2 8 1 2 7 3 1 0 2 4 3 4 1 2 0 2 1 1 7 11 7 1 0 6 0 3 3 1 3 4 0 4 4 1 3 3 2 3 0 1 3 8 7 8 10 0 3 0 2 4 1 3 1 3 2 2 9 3 4 15 0",
+        // The locus_solids session on 59ce02d1 (ge, run 46289): box ∪ box ∪ box, the union's
+        // bottom edge joined on the first box's line (2e-5 over the second box's bottom) A ∪ B
+        // and on the third's B ∪ A (the two as near the faces); the second box's edge crossed
+        // the side's plane the tolerance from the first box's line to rounding, outside the
+        // side and on the bottom's boundary, and the overlap rules refused the union one way
+        // round (refused only where the point decides the pair, `planar_faces.Band`)
+        "solids 0 3 4 2 4 2 4 0 0 0 1 0 6 5 8 2 2 0 3 4 3 4 2 4 3 2 7 7 6 8 0 3 0 2 4 2 4 2 4 2 1 6 -1 7 11 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

@@ -532,7 +532,8 @@ test "overlap: two faces' shared pieces are found alike whichever face comes fir
         for ([2][2]*const Body{ .{ &sheets[0], &sheets[1] }, .{ &sheets[1], &sheets[0] } }, &counts) |order, *count| {
             var pieces: std.ArrayList(planar_faces.Piece) = .empty;
             defer pieces.deinit(testing.allocator);
-            const relation = try planar_faces.meet(testing.allocator, order[0], f, order[1], f, tol, &pieces, &diag);
+            var band: planar_faces.Band = .{ .world = .boundary };
+            const relation = try planar_faces.meet(testing.allocator, order[0], f, order[1], f, tol, &band, &pieces, &diag);
             try testing.expect(relation == .crossing);
             count.* = pieces.items.len;
         }
