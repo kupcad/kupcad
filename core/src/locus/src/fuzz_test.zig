@@ -3594,15 +3594,15 @@ test "Fuzz solids: a coplanar group's plane holding it to rounding refuses where
         }
         if (made) |*result| try oracle.expectMirrored(&first, &steps, result, SOLID_REACH, &diag);
         // Mirrored as not, in place and far out (a mirror rounds nothing); turned or moved,
-        // each operation as in place or refused, a distance at the band's edge rounded into
-        // it (D27)
+        // each operation made in place made alike or refused, a distance at the band's edge
+        // rounded into it (D27: a refusal may move by the band, either way)
         for (outcomes[1..], 1..) |outcome, m| {
             const unmirrored = outcomes[if (m == 5) 4 else 0];
             errdefer std.debug.print("the box shifted {e} in y, move {d}: {any}, unmoved or near {any}\n", .{ shift, m, outcome, unmirrored });
             if (m == 3 or m == 5) {
                 try testing.expectEqualDeep(unmirrored, outcome);
             } else for (outcome, unmirrored) |op, near| {
-                if (!std.meta.eql(op, near)) try testing.expect(op == .refused);
+                if (near != .refused and !std.meta.eql(op, near)) try testing.expect(op == .refused);
             }
         }
     }
