@@ -2023,9 +2023,17 @@ fn segmentApart(a: Vec2, b: Vec2, arc: Arc) f64 {
 /// How far the stretch from `a` to `b` of the arc `on` (run as it runs) strays from the
 /// circle of `other`, inside or out: a point going round a circle is nearest and farthest
 /// from another centre on the line of the two centres, so the stretch's ends and those
-/// two points of it, where it holds them, bound it.
+/// two points of it, where it holds them, bound it. The stretch runs along `on`'s own
+/// circle (D26), so its ends are that circle's points at `a` and `b`, not the vertices,
+/// which the welding leaves up to the zone off it: a disc inside a circle, crossing it by
+/// 1e-7 where both were split and their split points welded onto the larger circle, was
+/// measured from that vertex as on the larger circle, its own end 1e-7 off it unseen, and
+/// its crossings 3.5e-4 either side were taken for the vertex's own meeting in place and
+/// cut turned a quarter (a pinch one way, two cusps the other; find fi's family).
 fn arcStretchApart(a: Vec2, b: Vec2, on: Arc, other: Arc) f64 {
-    var apart = @max(@abs(vec.distance2(a, other.c) - other.r), @abs(vec.distance2(b, other.c) - other.r));
+    const a_on = vec.addScaled2(on.c, vec.sub2(a, on.c), on.r / vec.distance2(a, on.c));
+    const b_on = vec.addScaled2(on.c, vec.sub2(b, on.c), on.r / vec.distance2(b, on.c));
+    var apart = @max(@abs(vec.distance2(a_on, other.c) - other.r), @abs(vec.distance2(b_on, other.c) - other.r));
     const between = vec.sub2(other.c, on.c);
     const dist = vec.length2(between);
     if (dist == 0) return apart;

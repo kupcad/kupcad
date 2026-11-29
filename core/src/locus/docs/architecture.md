@@ -661,7 +661,13 @@ outside moved 2e6 out, their tangency welded 9.4e-6 off both, the shorter's piec
 1.5e-5 outside the longer's circle and so cut nowhere on it, had crossed the longer's
 circle through its ends before it ended, a map of genus one (Leo, 2026-11-27, the overlay's
 session on 9015ab26, eb; cutting against the circles through the ends instead never
-settles, every cut moving them). And nesting by
+settles, every cut moving them). A crossing of two curves that share a vertex is that
+vertex's own meeting only where they never part by more than the rounding between the two
+(`sameMeeting`), an arc's stretch measured along its stored circle from that circle's
+points at its ends, not from the welded vertices: a disc inside a circle, crossing it by
+1e-7 where both were split, their split points welded onto the larger circle, had its
+crossings 3.5e-4 either side taken for the vertex's own in place and cut turned a quarter,
+a pinch one way and two cusps the other (find fi's family, 2026-11-29). And nesting by
 the exact ray rule. An end of a segment is on another segment's line by one measure, its
 exact turn over the segment's length against the zone, at the zone to rounding refused
 (`at_tolerance`, `onLine`), whether the question is a crossing or a cut: measured by the

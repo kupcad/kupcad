@@ -79,6 +79,17 @@ const GRAZING_MOVES = [_]struct { angle: f64, shift: Vec2 }{
     .{ .angle = PI / 4.0, .shift = .{ 2e6, -3e6 } },
 };
 const GRAZING_AREA_CLOSE: f64 = 1e-6;
+/// The seam crossing family (the test of a small circle crossing a larger one inside it by
+/// a hair where both are split, find fi's family): the larger circle, the point the
+/// smaller touches it at from inside (both split there and opposite it, as an outline
+/// draws a circle), the smaller's radius, how far its centre is moved out across the
+/// touch (a crossing whose two points are clear of the zone apart), and how far about the
+/// touch the crossings and the split points lie (the half chord is 3.5e-4 and 1.1e-3).
+const SEAM_CROSS_CENTRE: Vec2 = .{ 7.5, 4 };
+const SEAM_CROSS_RADIUS: f64 = 3;
+const SEAM_CROSS_SMALL: f64 = 0.5;
+const SEAM_CROSS_DEPTHS = [_]f64{ 1e-7, 1e-6 };
+const SEAM_CROSS_NEAR: f64 = 2e-3;
 const STUB_REST: f64 = 1;
 
 /// The triple point family (the tests of three curves crossing pairwise within a zone or so
@@ -1921,6 +1932,55 @@ test "overlay: two pies of one radius about corners a hair apart, their arcs cro
             }
             if (m == 0) in_place = area;
             try testing.expectApproxEqAbs(in_place, area, GRAZING_AREA_CLOSE);
+        }
+    };
+}
+
+test "overlay: a small circle crossing a larger one inside it by a hair where both are split is cut at both crossings wherever it is, either order, mirrored or not" {
+    talloc.begin();
+    defer talloc.end();
+    // Find fi's family (offset_test): circles drawn as two half arcs split at their
+    // leftmost and rightmost points, a disc inside a circle crossing it by 1e-7 at the
+    // leftmost points, welded into one vertex. In place the crossings 3.5e-4 either side
+    // were taken for that vertex's own meeting (`sameMeeting`): the stretch of an arc from
+    // the vertex was measured from the vertex, which lay on the other circle, and not from
+    // its own circle's point there, 1e-7 off it, and the arcs crossed where the map had no
+    // vertex, a pinch in place and two cusps turned a quarter. Each depth, each move,
+    // either order, mirrored or not: planar, the welded vertex and both crossings
+    for (SEAM_CROSS_DEPTHS) |depth| for ([_]bool{ false, true }) |small_first| for ([_]bool{ false, true }) |mirrored| {
+        const touch: Vec2 = .{ SEAM_CROSS_CENTRE[0] - SEAM_CROSS_RADIUS, SEAM_CROSS_CENTRE[1] };
+        const small: Vec2 = .{ touch[0] + SEAM_CROSS_SMALL - depth, touch[1] };
+        const rings = [2]struct { c: Vec2, r: f64 }{ .{ .c = SEAM_CROSS_CENTRE, .r = SEAM_CROSS_RADIUS }, .{ .c = small, .r = SEAM_CROSS_SMALL } };
+        for (GRAZING_MOVES, 0..) |move, m| {
+            var o = Overlay.init(talloc.allocator(), tol);
+            defer o.deinit();
+            const turn: Vec2 = .{ @cos(move.angle), @sin(move.angle) };
+            for (0..2) |k| {
+                const ring = rings[if (small_first) 1 - k else k];
+                _ = try o.addInput();
+                const east: Vec2 = .{ ring.c[0] + ring.r, ring.c[1] };
+                const west: Vec2 = .{ ring.c[0] - ring.r, ring.c[1] };
+                for ([2][2]Vec2{ .{ east, west }, .{ west, east } }) |ends| {
+                    var e: overlay.InputEdge = .{ .a = ends[0], .b = ends[1], .arc = .{ .c = ring.c, .r = ring.r, .ccw = true } };
+                    if (mirrored) e = mirroredEdge(e);
+                    try o.addEdge(movedEdge(e, turn, move.shift));
+                }
+            }
+            try o.run();
+            errdefer std.debug.print("{e} deep, the small circle first {}, mirrored {}, move {d}\n", .{ depth, small_first, mirrored, m });
+            try expectPlanar(&o);
+            const at = movedPoint(if (mirrored) .{ -touch[0], touch[1] } else touch, turn, move.shift);
+            // The vertices about the touch an edge ends at: the welded one, the crossings
+            var used = try talloc.allocator().alloc(bool, o.points.items.len);
+            defer talloc.allocator().free(used);
+            @memset(used, false);
+            for (o.edges.items) |e| {
+                used[e.a] = true;
+                used[e.b] = true;
+            }
+            var near: usize = 0;
+            for (used, 0..) |u, v| near += @intFromBool(u and vec.distance2(o.point(@intCast(v)), at) <= SEAM_CROSS_NEAR);
+            try testing.expectEqual(@as(usize, 3), near);
         }
     };
 }
