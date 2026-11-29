@@ -783,6 +783,35 @@ const GH_SECOND_NUDGE: vec.Vec3 = .{ 1e-4, -1e-4, -2e-2 };
 const GH_SECOND_SHIFTS = [_]f64{ 0, 1e-14, -1e-14, -5e-5, 5e-5 };
 const GH_HULL = [_]vec.Vec3{ .{ 3, 1, 0 }, .{ 2, 4, 1 }, .{ 3, 2, 2 }, .{ 2, 1, 4 }, .{ 2, 0, 2 }, .{ 4, 2, 4 } };
 const GH_HULL_NUDGE: vec.Vec3 = .{ -2e-4, 2e-2, -1e-4 };
+/// Find gi (the locus_solids session on 8536a304, session 3, run 44755), as the fuzzer drew
+/// it at the tests' zone: the plate with a gap of `GI_PLATE_XSECTS` tolerances about
+/// `GI_PLATE_AT` across `GI_PLATE_LO` to `GI_PLATE_HI`, nudged `GI_PLATE_NUDGE`, with the
+/// hull of `GI_HULL` (a point drawn twice) nudged `GI_HULL_NUDGE`, each of `GI_HULL_SHIFTS`
+/// more in x and each of `GI_HULL_LIFTS` more in z. The hull's corner at (1, 4, 0) lies
+/// 1.5e-5 behind the plate's side at x = 1 in the find, and its edge toward (2, 4, 2) runs
+/// through the side's top edge exactly, its edge toward (3, 0, 2) to the top edge within
+/// reach: the piece of the side between them lies within the zone of the hull all over;
+/// then the corner nearer the side and farther behind it, and the edges through the top
+/// edge below and above it.
+const GI_PLATE_XSECTS: f64 = 3;
+const GI_PLATE_AT: vec.Vec3 = .{ 3, 0, 0 };
+const GI_PLATE_LO: vec.Vec3 = .{ 0, 0, 2 };
+const GI_PLATE_HI: vec.Vec3 = .{ 1, 4, 3 };
+const GI_PLATE_NUDGE: vec.Vec3 = .{ -5e-6, 2e-3, -5e-6 };
+const GI_HULL = [_]vec.Vec3{ .{ 2, 3, 0 }, .{ 3, 0, 2 }, .{ 2, 4, 2 }, .{ 0, 4, 3 }, .{ 1, 4, 0 }, .{ 0, 4, 3 } };
+const GI_HULL_NUDGE: vec.Vec3 = .{ -2.000000005684342e-5, -2.000000005684342e-5, -5e-6 };
+const GI_HULL_SHIFTS = [_]f64{ 0, 3e-6, -3e-6, 1e-5 };
+const GI_HULL_LIFTS = [_]f64{ 0, 3e-6, -3e-6 };
+/// The families' six moves (`expectMovedAlike`): in place, a quarter and a half turn about
+/// z, mirrored, far out, far out mirrored.
+const GI_MOVES = [_]Affine{
+    Affine.translate(vec.ZERO3),
+    Affine.rotate(vec.Z3, std.math.pi / 2.0),
+    Affine.rotate(vec.Z3, std.math.pi),
+    Affine.mirror(vec.X3),
+    Affine.translate(EI_FAR),
+    Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+};
 /// Find fu (the locus_solids session on 634fd16f, session 3, run 148895), as the fuzzer drew
 /// it, all at the tests' zone: the plate with a gap of `FU_PLATE_XSECTS` tolerances about
 /// `FU_FIRST_AT` across `FU_FIRST_LO` to `FU_FIRST_HI`, moved `FU_FIRST_MOVE` and nudged
@@ -4882,6 +4911,62 @@ test "Fuzz solids: a coplanar group's plane that takes a face the tolerance from
     }
 }
 
+test "Fuzz solids: a fragment with no reading of its own takes its side from fragments across a piece the other touches only at its ends, a sliver of a plate's side between a hull's edges, mirrored, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find gi on 8536a304 (run 44755): a plate 3 tolerances thick
+    // with a hull whose corner lies 1.5e-5 behind the plate's side (on it by the paves), two
+    // of the hull's edges from it running to the side's top edge across the side's plane
+    // (24° and 27°: on the side by reach alone, `classify.wedgeSide` reads no region). The
+    // fragment of the side between them had every sample and corner within the zone of the
+    // hull and no seam that decides; its third piece, of the side's top edge, runs inside
+    // the hull from one of the hull's edges to the other, touching the hull only at its
+    // ends. Contagion joined fragments only across a piece neither end of which lay on the
+    // other, and a fragment with no reading failed the boolean (`unclassified`,
+    // IntersectionFailed, every operation either way round). Joined across a piece whose
+    // ends share no face of the other (the paves' incidences), and a fragment with no
+    // reading takes its component's class: made or refused cleanly alike. The hull shifted
+    // by each of `GI_HULL_SHIFTS` in x and lifted by each of `GI_HULL_LIFTS`, both moved by
+    // each of the moves, every operation either way round through the solids oracles;
+    // mirrored as not, turned as not or refused
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var plate = try giPlate(&diag);
+    defer plate.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &GI_HULL, &diag);
+    defer hull_shape.deinit();
+    for (GI_HULL_SHIFTS) |shift| for (GI_HULL_LIFTS) |lift| {
+        var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (GI_MOVES, 0..) |move, m| {
+            errdefer std.debug.print("the hull shifted {e} in x and lifted {e}, move {d}\n", .{ shift, lift, m });
+            outcomes[m] = try giStep(&plate, &hull_shape, shift, lift, &move, &diag);
+        }
+        errdefer std.debug.print("the hull shifted {e} in x and lifted {e}\n", .{ shift, lift });
+        try expectMovedAlike(&outcomes);
+    };
+}
+
+/// Find gi's plate (`GI_PLATE_AT` …), placed as drawn.
+fn giPlate(diag: *Diagnostics) !Body {
+    const gap: GapShape = .{ .kind = .plate, .at = GI_PLATE_AT, .lo = GI_PLATE_LO, .hi = GI_PLATE_HI, .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, GI_PLATE_XSECTS).? };
+    var shape = try gap.build(tol, diag);
+    defer shape.deinit();
+    return euPlaced(&shape, 0, null, vec.ZERO3, GI_PLATE_NUDGE, diag);
+}
+
+/// Find gi's step: `plate` with the hull `hull_shape` nudged `GI_HULL_NUDGE`, `shift` more
+/// in x and `lift` more in z, both moved by `move`, every operation either way round through
+/// the solids oracles (`expectStepEitherWay`).
+fn giStep(plate: *const Body, hull_shape: *const Body, shift: f64, lift: f64, move: *const Affine, diag: *Diagnostics) ![oracle.OPS.len]BooleanOutcome {
+    var hull_body = try euPlaced(hull_shape, 0, null, vec.ZERO3, vec.add(GI_HULL_NUDGE, .{ shift, 0, lift }), diag);
+    defer hull_body.deinit();
+    var a = try transform.transform(talloc.allocator(), plate, move, .{}, diag);
+    defer a.deinit();
+    var b = try transform.transform(talloc.allocator(), &hull_body, move, .{}, diag);
+    defer b.deinit();
+    return expectStepEitherWay(&a, &b, diag);
+}
+
 /// The outcomes of a step moved by the families' six moves (in place, a quarter and a half
 /// turn about z, mirrored, far out, far out mirrored): mirrored as not, in place and far
 /// out (a mirror rounds nothing); turned, each operation as in place or refused, a
@@ -6764,6 +6849,14 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // and on its boundary mirrored, the difference refused one way and made the other
         // (refused alike where the press to rounding changes the plane chosen)
         "solids 2 2 3 2 4 2 4 2 2 6 2 3 15 3 1 2 0 2 2 3 1 4 0 2 0 3 5 6 14 16 0 1 1 6 3 1 0 2 4 1 3 2 2 2 1 4 2 0 2 4 2 4 1 3 8 13 6 11 0",
+        // The locus_solids session on 8536a304 (gi, run 44755): a plate 3 tolerances thick ∩ a
+        // hull whose corner lies 1.5e-5 behind the plate's side, two of its edges from there
+        // across the side's plane to its top edge; the sliver of the side between them, every
+        // sample and corner within the zone of the hull and no seam deciding, had no
+        // component: its piece of the top edge, inside the hull with both ends on it, joined
+        // nothing (`unclassified`; contagion across a piece whose ends share no face of the
+        // other, a fragment with no reading taking its component's class)
+        "solids 3 0 5 3 0 1 0 0 4 0 2 3 2 4 13 4 10 2 1 1 6 2 3 0 3 0 2 2 4 2 0 4 3 1 4 0 0 4 3 3 2 12 12 4 10 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

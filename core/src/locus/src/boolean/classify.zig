@@ -16,14 +16,16 @@
 //! sections whose middles lie in their faces beyond reach of the faces' boundaries) is on
 //! the side those pieces leave it toward (`bySeam`, the faces about each piece as the paves
 //! made it), clear pieces disagreeing a contradiction (`unclassified`); a connected
-//! component of fragments across pieces the other touches nowhere (contagion,
-//! research/truck.md §3) is one side, its seams agreeing, and only a component with no
-//! clear seam casts `query/point_in_body.zig`'s rays, one and a second that must agree. A
+//! component of fragments across pieces the other touches nowhere but at their ends
+//! (contagion, research/truck.md §3; the ends on no one face of the other) is one side, its
+//! seams agreeing, and only a component with no clear seam casts
+//! `query/point_in_body.zig`'s rays, one and a second that must agree. A
 //! fragment no sample of which is clear of the other's boundary takes its side from a ray
 //! from a corner of it the paves put on nothing of the other (`byCorner`; OCCT's
 //! `ComputeState` takes a face's state from an edge not on the other solid before a point
 //! inside it), else from all its pieces (within reach of a face's boundary, where they
-//! may disagree); one with none is a contradiction of the paves (`unclassified`), refused.
+//! may disagree); one with none takes its component's class, and in a component none of
+//! whose fragments is read is a contradiction of the paves (`unclassified`), refused.
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
@@ -94,12 +96,15 @@ pub const Stats = struct {
 /// Each fragment's class, by index; owned by `allocator`. A fragment lying in one plane
 /// with a face of the other operand is decided by their normals. The rest are classified
 /// by contagion (research/truck.md §3): fragments of one operand sharing an edge piece the
-/// other operand touches nowhere (neither end of it on the other operand, as the paves
-/// decided: every place the other's boundary meets a piece is a merged vertex on it) lie on
-/// one side of the other, so a connected component of them takes its class from one ray,
-/// cast from its first fragment; a second ray, from its second fragment, must agree (the
-/// report counts these checks), and a component of one fragment is that fragment's ray.
-/// Without `contagion` every fragment is a component of its own (each its own ray).
+/// other operand touches nowhere but at its ends (no face of the other holding both ends,
+/// as the paves decided: every place the other's boundary meets a piece is a merged vertex
+/// on it, `joinComponents`) lie on one side of the other, so a connected component of them
+/// takes its class from one ray, cast from its first fragment; a second ray, from its
+/// second fragment, must agree (the report counts these checks), and a component of one
+/// fragment is that fragment's ray. A fragment with no reading of its own (every sample
+/// and corner on the other's boundary, no seam deciding) takes its component's class,
+/// whichever fragment read it, and is refused only in a component none read. Without
+/// `contagion` every fragment is a component of its own (each its own ray).
 pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const Fragments, options: diagnostics.Options, contagion: bool, diag: *Diagnostics, stats: *Stats) Error![]Classified {
     var indexes: [2]index_mod.FaceIndex = undefined;
     indexes[0] = try index_mod.FaceIndex.build(allocator, paves.operands[0], diag);
@@ -165,13 +170,14 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const 
             return diag.fail(error.IntersectionFailed, .{ .code = .imprint_unmatched, .entity = .of(.face, fragment.face), .label = "a fragment of a face in one plane with the other operand's, inside one of them, with no fragment of it over the same pieces: the two imprints disagree" });
     }
 
-    // The others' components, across the pieces the other operand touches nowhere
+    // The others' components, across the pieces the other operand touches nowhere but at
+    // their ends
     const parent = try allocator.alloc(u32, n);
     defer allocator.free(parent);
     for (parent, 0..) |*p, i| p.* = @intCast(i);
     const on = try operandsOn(allocator, paves);
     defer allocator.free(on);
-    if (contagion) try joinComponents(allocator, fragments, on, decided, parent);
+    if (contagion) try joinComponents(allocator, paves, fragments, on, decided, parent);
 
     // Each fragment's seams first: the side its pieces on the other operand leave it
     // toward, a component's agreeing (one side of the other, as contagion takes it)
@@ -202,7 +208,12 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const 
     }
 
     // The rest: by their component's seams, else one ray a component and a second to check
-    // it, the rest by contagion
+    // it, the rest by contagion. A fragment with no reading of its own (every sample and
+    // corner on the other's boundary, its seams deciding nothing) waits for its component's
+    // class, whichever of its fragments reads it: contagion is what decides it, the order
+    // of the fragments nothing (gi, `joinComponents`)
+    var unread: std.ArrayList(u32) = .empty;
+    defer unread.deinit(allocator);
     for (fragments.items.items, 0..) |fragment, i| {
         if (decided[i]) continue;
         try options.checkCancel();
@@ -229,8 +240,10 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const 
         const class = (try byRay(allocator, paves, &indexes, fragment, samples.items, paves.tol.xsect, options, diag)) orelse
             (try byCorner(allocator, paves, &indexes, fragments, i, on, &corners, options, diag)) orelse
             (try bySeam(allocator, paves, &seams, fragments, i, false, diag)) orelse
-            (try byRay(allocator, paves, &indexes, fragment, samples.items, zone, options, diag)) orelse
-            return diag.fail(error.IntersectionFailed, .{ .code = .unclassified, .entity = .of(.face, fragment.face), .label = if (fragment.operand == 0) "a face of the first operand, classified against the second" else "a face of the second operand, classified against the first" });
+            (try byRay(allocator, paves, &indexes, fragment, samples.items, zone, options, diag)) orelse {
+            try unread.append(allocator, @intCast(i));
+            continue;
+        };
         stats.rays += 1;
         classes[i].class = class;
         if (class_of[root] == NO_CLASS) {
@@ -241,6 +254,13 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const 
         stats.checks += 1;
         checked[root] = true;
         if (@backingInt(class) != class_of[root]) return diag.fail(error.IntersectionFailed, .{ .code = .unclassified, .entity = .of(.face, fragment.face), .label = "a fragment whose ray disagrees with the first ray of its component (fragments joined across pieces the other operand does not touch)" });
+    }
+    for (unread.items) |i| {
+        const fragment = fragments.items.items[i];
+        const root = find(parent, i);
+        if (class_of[root] == NO_CLASS) return diag.fail(error.IntersectionFailed, .{ .code = .unclassified, .entity = .of(.face, fragment.face), .label = if (fragment.operand == 0) "a face of the first operand, classified against the second" else "a face of the second operand, classified against the first" });
+        classes[i].class = @fromBackingInt(@intCast(class_of[root]));
+        stats.by_contagion += 1;
     }
     return classes;
 }
@@ -788,12 +808,30 @@ fn corrupt(diag: *Diagnostics) Error {
 }
 
 /// Joins in `parent` the undecided fragments of one operand that share an edge piece
-/// (consecutive merged vertices of their loops, run opposite ways) whose ends neither lies
-/// on the other operand (`on`, `operandsOn`).
-fn joinComponents(allocator: std.mem.Allocator, fragments: *const Fragments, on: []const u2, decided: []const bool, parent: []u32) Error!void {
+/// (consecutive merged vertices of their loops, run opposite ways) the other operand
+/// touches nowhere but at its ends: no face of the other holds both ends (the paves'
+/// incidences, `VertexFaces`; a piece neither end of which lies on the other, `on`, is the
+/// plainest). The paves put every place where the other's boundary meets a piece on a
+/// merged vertex of it, and a piece lying on that boundary lies in one of its faces or
+/// along one of its edges, both ends on that face (the edge's two faces): a piece whose
+/// ends share no face of the other runs through its inside or its outside between them,
+/// and the fragments either side of it lie on one side of the other, as OCCT's builder
+/// gathers faces into connexity blocks across every edge but the other solid's own
+/// (`BOPAlgo_Builder::FillIn3DParts`, `MakeConnexityBlocks` avoiding the solid's
+/// borders). Joined only where neither end lay on the other, a sliver of a plate's side
+/// had no reading of its own and no component: its two other pieces ran along a hull's
+/// edges from the hull's corner 1.5e-5 behind the side (on it by the paves) to the side's
+/// top edge, across the side's plane at 24° and 27° (`wedgeSide`: no region), and every
+/// sample and corner of it lay within the zone of the hull; its piece of the side's top
+/// edge, inside the hull from one of those edges to the other and on no face of it, joins
+/// it to the top's fragment there, read inside by a ray (`unclassified`, every operation
+/// either way round; the locus_solids session on 8536a304, gi).
+fn joinComponents(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const Fragments, on: []const u2, decided: []const bool, parent: []u32) Error!void {
     const Key = struct { operand: u1, lo: u32, hi: u32 };
     var first_use: std.AutoHashMapUnmanaged(Key, u32) = .empty;
     defer first_use.deinit(allocator);
+    var faces = try VertexFaces.build(allocator, paves);
+    defer faces.deinit(allocator);
     for (fragments.items.items, 0..) |fragment, i| {
         if (decided[i]) continue;
         const other_bit = @as(u2, 1) << (1 - fragment.operand);
@@ -801,7 +839,8 @@ fn joinComponents(allocator: std.mem.Allocator, fragments: *const Fragments, on:
             const vertices = fragments.loopVertices(loop);
             for (vertices, 0..) |u, k| {
                 const w = vertices[(k + 1) % vertices.len];
-                if (u == w or (on[u] | on[w]) & other_bit != 0) continue;
+                if (u == w) continue;
+                if ((on[u] & on[w]) & other_bit != 0 and faces.share(u, w, 1 - fragment.operand)) continue;
                 const entry = try first_use.getOrPut(allocator, .{ .operand = fragment.operand, .lo = @min(u, w), .hi = @max(u, w) });
                 if (!entry.found_existing) {
                     entry.value_ptr.* = @intCast(i);
@@ -817,6 +856,57 @@ fn joinComponents(allocator: std.mem.Allocator, fragments: *const Fragments, on:
         }
     }
 }
+
+/// The faces the paves put each merged vertex on (`Paves.incidences`, by vertex, each
+/// vertex's in the incidences' order: by operand, then face): which faces two vertices
+/// share, without a search per face.
+const VertexFaces = struct {
+    /// Vertex `v`'s faces: `faces[start[v]..start[v + 1]]`.
+    start: []u32,
+    faces: []pave.FaceRef,
+
+    fn build(allocator: std.mem.Allocator, paves: *const Paves) Error!VertexFaces {
+        const n = paves.points.items.len;
+        const start = try allocator.alloc(u32, n + 1);
+        errdefer allocator.free(start);
+        @memset(start, 0);
+        for (paves.incidences.items) |inc| start[inc.vertex + 1] += 1;
+        for (1..n + 1) |v| start[v] += start[v - 1];
+        const faces = try allocator.alloc(pave.FaceRef, paves.incidences.items.len);
+        errdefer allocator.free(faces);
+        const next = try allocator.dupe(u32, start[0..n]);
+        defer allocator.free(next);
+        // The incidences are sorted by face, so each vertex's faces come in that order
+        for (paves.incidences.items) |inc| {
+            faces[next[inc.vertex]] = inc.face;
+            next[inc.vertex] += 1;
+        }
+        return .{ .start = start, .faces = faces };
+    }
+
+    fn deinit(self: *VertexFaces, allocator: std.mem.Allocator) void {
+        allocator.free(self.start);
+        allocator.free(self.faces);
+    }
+
+    /// Whether the paves put merged vertices `u` and `w` on one face of `operand`.
+    fn share(self: *const VertexFaces, u: u32, w: u32, operand: u1) bool {
+        const a = self.faces[self.start[u]..self.start[u + 1]];
+        const b = self.faces[self.start[w]..self.start[w + 1]];
+        var i: usize = 0;
+        var j: usize = 0;
+        while (i < a.len and j < b.len) {
+            const x = a[i];
+            const y = b[j];
+            if (x.operand == y.operand and x.face == y.face) {
+                if (x.operand == operand) return true;
+                i += 1;
+                j += 1;
+            } else if (x.operand < y.operand or (x.operand == y.operand and x.face < y.face)) i += 1 else j += 1;
+        }
+        return false;
+    }
+};
 
 fn find(parent: []u32, i: u32) u32 {
     var r = i;

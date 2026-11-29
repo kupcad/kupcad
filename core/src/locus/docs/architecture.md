@@ -1282,10 +1282,25 @@ importing only those before it, which the layering test holds):**
   next centroid in order of clearance (a sliver one `xsect` wide has its clearest within the
   zone of the face bounding it), then to the centroids of each triangle's thirds, and the
   fragment is `unclassified` only when all are. By contagion (M4's exit, research/truck.md
-  §3): fragments of one operand sharing an edge piece neither end of which lies on the
-  other operand are one component, which one ray classifies and a second, from its second
-  fragment, checks (a disagreement is refused); the report counts rays, fragments by
+  §3): fragments of one operand sharing an edge piece the other operand touches nowhere
+  but at its ends are one component, which one ray classifies and a second, from its
+  second fragment, checks (a disagreement is refused); the report counts rays, fragments by
   contagion and checks, and `Options.contagion = false` casts a ray from every fragment.
+  The paves put every place where the other's boundary meets a piece on a merged vertex of
+  it, and a piece lying on that boundary has both ends on one face of it (the face it lies
+  in, or the two faces of the edge it runs along), so a piece whose ends the paves put on
+  no one face of the other (`Paves.incidences`; neither end on the other the plainest)
+  bounds no region of the other's boundary, as OCCT's builder gathers faces into
+  connexity blocks across every edge but the other solid's (`FillIn3DParts`). A fragment
+  with no reading of its own (every sample and corner on the other's boundary, no seam
+  deciding) takes its component's class, whichever of its fragments read it, and is
+  refused only in a component none read: joined only across pieces neither end of which
+  lay on the other, a sliver of a plate's side between two of a hull's edges that ran
+  from the hull's corner 1.5e-5 behind the side to the side's top edge, across the side's
+  plane (no region, `wedgeSide`), was refused for every operation, though its piece of the
+  top edge, inside the hull and touching it only at its ends, joined it to the top's
+  fragment, read inside (`unclassified`; the locus_solids session on 8536a304, gi,
+  2026-11-29).
   A coplanar fragment's first sample on no partner's boundary decides it. Since
   2026-11-14 (the 10K fuzz session; Leo): a fragment of the other operand over the same
   pieces is a twin whatever planes the two faces lie in (OCCT's same-domain faces by their
