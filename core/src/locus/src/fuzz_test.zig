@@ -456,6 +456,26 @@ const FH_BOX = [2]vec.Vec3{ .{ 2, 3, 1 }, .{ 4, 4, 2 } };
 const FH_BOX_NUDGE: vec.Vec3 = .{ 2e-4, 2e-2, -5e-5 };
 const FH_BOX_SHIFTS = [_]f64{ 0, 2e-5, -2e-5 };
 const FH_BOX_LIFTS = [_]f64{ 0, -3e-5, -1e-4, 3e-5 };
+/// Find fj (the locus session on 3b5e72da, session 1, run 238596), as the fuzzer drew it,
+/// all at the tests' zone: the box over `FJ_BOX` turned `FJ_BOX_TURN` about z, moved
+/// `FJ_BOX_MOVE` and nudged `FJ_BOX_NUDGE`, each of `FJ_BOX_SHIFTS` more in x; joined with
+/// the wall with a gap of `FJ_WALL_XSECTS` tolerances about `FJ_WALL_AT` across `FJ_WALL_LO`
+/// to `FJ_WALL_HI`, nudged `FJ_WALL_NUDGE` and each of `FJ_WALL_LIFTS` more in z. The box's
+/// side 1.8e-5 beyond the wall's (one plane to the overlap rules), its bottom edge over the
+/// wall's top corner the zone to 2.84e-14 in the find, the corner 4e-6 inside the edge's
+/// span; then the zone to a rounding, a little within and beyond it, and well within and
+/// beyond; the box shifted so the corner is 6e-6 past the edge's end instead.
+const FJ_BOX = [2]vec.Vec3{ .{ 0, 1, 2 }, .{ 1, 2, 4 } };
+const FJ_BOX_TURN: f64 = 0.000001;
+const FJ_BOX_MOVE: vec.Vec3 = .{ 1, 1, 0 };
+const FJ_BOX_NUDGE: vec.Vec3 = .{ 0, 0, -1e-5 };
+const FJ_BOX_SHIFTS = [_]f64{ 0, 1e-5 };
+const FJ_WALL_AT: vec.Vec3 = .{ 1, 4, 1 };
+const FJ_WALL_LO: vec.Vec3 = .{ 1, 0, 0 };
+const FJ_WALL_HI: vec.Vec3 = .{ 4, 2, 2 };
+const FJ_WALL_XSECTS: f64 = 2.5;
+const FJ_WALL_NUDGE: vec.Vec3 = .{ -2e-5, -1.9999999971578292e-5, -1.9999999971578292e-5 };
+const FJ_WALL_LIFTS = [_]f64{ 0, -2.8421709e-14, 1e-12, -1e-12, 5e-6, -5e-6 };
 /// Find ej (the locus session on 5e73cbcd): a sketch chain's result with a corner 3.95e-10
 /// past the zone from another edge's line, decided apart in place, read at the zone to
 /// rounding moved whole (a turn of π/4, then `EJ_SHIFT`). The tests' sheet: a unit square
@@ -3221,6 +3241,65 @@ test "Fuzz solids: a fragment in the plane of a face of the other beside that fa
     };
 }
 
+test "Fuzz solids: two faces in one plane are overlaid at their model's rounding, a corner the zone from the other's edge to rounding decided alike in either face's frame, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find fj on 3b5e72da (run 238596), as the fuzzer drew it: box ∪
+    // wall, apart, the box's side 1.8e-5 beyond the wall's, parallel within the angular
+    // tolerance: one plane to the overlap rules, which the union runs on its result (its
+    // features nearer than the minimum feature size). They overlaid the two faces in the
+    // frame of the one first by index, the box's forward and the wall's swapped. The
+    // wall's top corner lay the zone from the box's bottom edge to 2.84e-14: at a band of
+    // the frame coordinates' size, 2.84e-14 in the wall's frame (at the tolerance,
+    // refused) and 1.42e-14 in the box's (apart, made), so B ∪ A was refused where A ∪ B
+    // was made (a raw `error.Degenerate` in the oracle's swapped union). The points carry
+    // their model coordinates' rounding, so the overlay's bands are at that size
+    // (`Overlay.source_size`), and the two frames decide alike. The wall lifted by each of
+    // `FJ_WALL_LIFTS` and the box shifted by each of `FJ_BOX_SHIFTS`, the pair moved by
+    // each of the moves, the union and the intersection decided alike either way round,
+    // every operation through the solids oracles, mirrored as not
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.rotate(vec.Z3, std.math.pi),
+        Affine.mirror(vec.X3),
+        Affine.translate(EI_FAR),
+        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var box_shape = try boxFrom(FJ_BOX[0], FJ_BOX[1], tol, &diag);
+    defer box_shape.deinit();
+    var wall_shape = try euWall(FJ_WALL_AT, FJ_WALL_LO, FJ_WALL_HI, FJ_WALL_XSECTS, &diag);
+    defer wall_shape.deinit();
+    for (FJ_BOX_SHIFTS) |shift| for (FJ_WALL_LIFTS) |lift| {
+        var box = try euPlaced(&box_shape, FJ_BOX_TURN, null, FJ_BOX_MOVE, vec.add(FJ_BOX_NUDGE, .{ shift, 0, 0 }), &diag);
+        defer box.deinit();
+        var wall = try euPlaced(&wall_shape, 0, null, vec.ZERO3, vec.add(FJ_WALL_NUDGE, .{ 0, 0, lift }), &diag);
+        defer wall.deinit();
+        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (moves, 0..) |move, m| {
+            var a = try transform.transform(talloc.allocator(), &box, &move, .{}, &diag);
+            defer a.deinit();
+            var b = try transform.transform(talloc.allocator(), &wall, &move, .{}, &diag);
+            defer b.deinit();
+            errdefer std.debug.print("the box shifted {e} more, the wall lifted {e}, move {d}\n", .{ shift, lift, m });
+            outcomes[m] = try expectStepEitherWay(&a, &b, &diag);
+        }
+        // Mirrored as not, in place and far out (a mirror rounds nothing); turned as in
+        // place or refused, a distance at the band's edge rounded into it (D27, as
+        // `oracle.expectMovedWhole` allows a step moved whole)
+        for (outcomes[1..], 1..) |outcome, m| {
+            const unmirrored = outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES];
+            errdefer std.debug.print("the box shifted {e} more, the wall lifted {e}, move {d}: {any}, unmoved or near {any}\n", .{ shift, lift, m, outcome, unmirrored });
+            if (m == 1 or m == 2) {
+                if (std.meta.eql(outcome, unmirrored)) continue;
+                for (outcome) |op| try testing.expect(op == .refused);
+            } else try testing.expectEqualDeep(unmirrored, outcome);
+        }
+    };
+}
+
 /// The step of `a` and `b` either way round (`expectStepWith`), the union and the
 /// intersection decided alike both ways: refused for the same finding or made with the
 /// same counts. The outcomes of `a` with `b`, by `oracle.OPS`.
@@ -4433,6 +4512,11 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // bottom edge, outside at its slanted edge, unclassified (classify.wedgeSide: past an
         // edge in the fragment's plane, the turn of the edge's other face)
         "solids 2 2 4 0 4 2 4 2 2 5 -1 -1 9 2 3 1 4 2 4 1 2 2 1 2 3 2 1 4 4 1 1 5 6 11 2 0 1 0 2 4 3 4 1 2 2 1 7 13 4 5 2",
+        // The locus session on 3b5e72da (fj, run 238596): box ∪ wall, apart, the box's side
+        // in one plane with the wall's to the overlap rules, the wall's corner the zone from
+        // the box's bottom edge to rounding: overlaid in the frame of the face first by
+        // index, made forward and refused swapped (overlay bands at the model's rounding)
+        "solids 0 0 1 1 2 2 4 0 2 7 2 2 2 6 8 3 1 3 1 4 1 1 4 4 0 2 1 0 2 3 8 10 10 8 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

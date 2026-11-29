@@ -669,7 +669,14 @@ turn for the one and by the foot for the other, an offset's bevel at a 60° corn
 `delta·cos 60°`, the zone, from the other leg, was neither, and the result differed in
 place and moved (the audit of 2026-11-22, kind 6). An end at the zone to rounding is
 refused only where a cut or a crossing hangs on it: inside the other segment's span, or
-where the exact turns put a crossing. Every decision about a circle is exact too (D26, 2026-11-11): whether a
+where the exact turns put a crossing. Every band the overlay takes is the rounding of the
+coordinates its points came from: a face flattened into its frame keeps its model
+coordinates' size (`Overlay.source_size`, `planar_faces.flatInto`, for the overlap rules'
+coplanar faces and the boolean's imprint), which its coordinates in the frame, small near
+the frame's origin, understate; two faces in one plane overlaid in the frame of the first
+by index, a corner the zone from the other's edge to 2.84e-14, were at the tolerance at
+one frame's band (2.84e-14) and apart at the other's (1.42e-14), a union refused one way
+round and made the other (find fj, 2026-11-29). Every decision about a circle is exact too (D26, 2026-11-11): whether a
 line meets, touches or misses a circle and where each crossing lies along the segment
 (`lineCircleDiscriminant`, `lineCircleCrossing`), whether a point lies within an arc's turn
 about its centre (`orient2d` about the centre, never an angle: no seam, no slack, and the
@@ -1945,7 +1952,9 @@ region together, by the overlay of the two in the plane that holds both, the one
 face lies in (`planar_faces.Holder`), not the first face's: a narrow face lies in a plane
 it stands at an angle to, and the other face, flattened into the narrow face's own plane,
 covered it, so the rule's verdict on a narrow face folded within the zone of its
-neighbour's edge went by which face came first, 2026-11-21, bu), so solids touching along a line or at a
+neighbour's edge went by which face came first, 2026-11-21, bu; two faces each in the
+other's plane are overlaid in the first's, at the bands of their model coordinates, so
+the frame decides nothing, find fj, §6), so solids touching along a line or at a
 point pass, a point of two shells' faces needing only one's boundary (a corner on a face
 splits no face; a vertex loop could record it, once the mesher and the STEP writer take
 one), and a face passing through or lying on another does not (`faces_intersect`);

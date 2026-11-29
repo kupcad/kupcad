@@ -149,8 +149,8 @@ fn face(allocator: std.mem.Allocator, paves: *const Paves, k: u1, f: types.FaceI
         frame: @import("../geometry/types.zig").Frame,
         diag: *Diagnostics,
         fn edge(self: *const @This(), u: u32, w: u32) Error!void {
-            const a = planar_faces.flat(self.frame, self.paves.point(u));
-            const b = planar_faces.flat(self.frame, self.paves.point(w));
+            const a = planar_faces.flatInto(self.o, self.frame, self.paves.point(u));
+            const b = planar_faces.flatInto(self.o, self.frame, self.paves.point(w));
             try self.lookup.put(self.allocator, keyOf(a), u);
             try self.lookup.put(self.allocator, keyOf(b), w);
             self.o.addEdge(.{ .a = a, .b = b }) catch |e| return planar_faces.overlayError(self.diag, e);

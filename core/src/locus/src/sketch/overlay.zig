@@ -109,6 +109,17 @@ pub const Overlay = struct {
     allocator: std.mem.Allocator,
     tol: Tolerance,
     inputs: u32 = 0,
+    /// The size of the coordinates the inputs were computed from, when they were flattened
+    /// into this plane from a model's (a face's frame, `planar_faces.flatInto`); 0 for a
+    /// sketch's own coordinates. D27's band is the rounding of the quantities a measure is
+    /// taken from, and a flattened point carries its model coordinates' rounding, which its
+    /// coordinates in the frame, small near the frame's origin, understate: two faces in one
+    /// plane, overlaid in the frame of whichever came first, measured a corner the zone
+    /// from the other's edge to 2.84e-14 at a band of 2.84e-14 in one face's frame (at the
+    /// tolerance) and of 1.42e-14 in the other's (apart), so the overlap rules refused a
+    /// union one way round and passed it the other (find fj). Every band of the overlay is
+    /// at the larger of its points' own size and this (`sizeAt`).
+    source_size: f64 = 0,
     /// The arcs' centres, welded like the vertices, and their radii, each the first seen
     /// within the zone: cocircular arcs that reach the overlay by different arithmetic (a
     /// round join at a vertex three faces share, each face's own) are one circle here, so
@@ -157,6 +168,13 @@ pub const Overlay = struct {
 
     pub fn init(allocator: std.mem.Allocator, tol: Tolerance) Overlay {
         return .{ .allocator = allocator, .tol = tol, .welder = grid.PointWelder.init(tol.zone), .center_welder = grid.PointWelder.init(tol.zone) };
+    }
+
+    /// The size a band of D27's is taken at, for points of size `local` in this plane: the
+    /// larger of it and the size of the coordinates they were flattened from
+    /// (`source_size`).
+    fn sizeAt(self: *const Overlay, local: f64) f64 {
+        return @max(local, self.source_size);
     }
 
     pub fn deinit(self: *Overlay) void {
@@ -336,7 +354,7 @@ pub const Overlay = struct {
             boxes[i] = self.boxOf(g);
             size = @max(size, magnitude2(boxes[i].min), magnitude2(boxes[i].max));
         }
-        const reach = self.tol.zone + canonical.Comparison.distance(0, self.tol.zone, size).band;
+        const reach = self.tol.zone + canonical.Comparison.distance(0, self.tol.zone, self.sizeAt(size)).band;
         std.mem.sort(u32, order_by_x, boxes, byMinX);
         for (order_by_x, 0..) |i, k| {
             for (order_by_x[k + 1 ..]) |j| {
@@ -477,7 +495,7 @@ pub const Overlay = struct {
                 scale = @max(scale, magnitude2(arc.c) + arc.r);
                 break :blk segmentApart(from, p, arc);
             };
-            if (apart <= canonical.Comparison.distance(apart, 0, scale).band) return true;
+            if (apart <= canonical.Comparison.distance(apart, 0, self.sizeAt(scale)).band) return true;
         }
         return false;
     }
@@ -525,7 +543,7 @@ pub const Overlay = struct {
     /// least in place where moved whole it was made (the audit of 2026-11-22, kind 6, item 14).
     fn onLine(self: *const Overlay, a: Vec2, b: Vec2, p: Vec2) Error!bool {
         const gap = offLine(a, b, p);
-        return switch (canonical.verdict(&.{canonical.Comparison.distance(gap, self.tol.zone, @max(magnitude2(a), magnitude2(b), magnitude2(p)))})) {
+        return switch (canonical.verdict(&.{canonical.Comparison.distance(gap, self.tol.zone, self.sizeAt(@max(magnitude2(a), magnitude2(b), magnitude2(p))))})) {
             .same => true,
             .apart => false,
             .at_tolerance => error.AtTolerance,
@@ -672,9 +690,9 @@ pub const Overlay = struct {
     }
 
     /// Whether two curves `gap` apart (signed, either way) touch: within the zone (D16), at
-    /// it to rounding of coordinates of size `scale` refused (D27, `AtTolerance`).
+    /// it to rounding of coordinates of size `scale` (`sizeAt`) refused (D27, `AtTolerance`).
     fn touch(self: *const Overlay, gap: f64, scale: f64) Error!bool {
-        return switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(gap), self.tol.zone, scale)})) {
+        return switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(gap), self.tol.zone, self.sizeAt(scale))})) {
             .same => true,
             .apart => false,
             .at_tolerance => error.AtTolerance,

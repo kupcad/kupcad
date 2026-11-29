@@ -665,11 +665,11 @@ pub fn addFace(o: *overlay_mod.Overlay, body: *const Body, f: types.FaceIndex, f
             const coedge = body.coedge(c);
             const e = body.edge(coedge.edge);
             if (e.flags.degenerate) continue;
-            const pa = flat(frame, body.point(body.coedgeStart(c)));
-            const pb = flat(frame, body.point(body.coedgeEnd(c)));
+            const pa = flatInto(o, frame, body.point(body.coedgeStart(c)));
+            const pb = flatInto(o, frame, body.point(body.coedgeEnd(c)));
             const edge: overlay_mod.InputEdge = switch (body.geometry.curve(e.curve)) {
                 .line => .{ .a = pa, .b = pb },
-                .circle => |circle| .{ .a = pa, .b = pb, .arc = .{ .c = flat(frame, circle.c), .r = circle.r, .ccw = (vec.dot(circle.normal(), frame.z) > 0) == coedge.same_sense } },
+                .circle => |circle| .{ .a = pa, .b = pb, .arc = .{ .c = flatInto(o, frame, circle.c), .r = circle.r, .ccw = (vec.dot(circle.normal(), frame.z) > 0) == coedge.same_sense } },
                 else => return diagnostics.notImplemented(diag, "a planar face's edge that is neither a line nor an arc, overlaid", 5),
             };
             o.addEdge(edge) catch |err| return overlayError(diag, err);
@@ -735,6 +735,14 @@ pub const TieFace = struct {
 pub fn flat(frame: Frame, p: Vec3) Vec2 {
     const l = frame.toLocal(p);
     return .{ l[0], l[1] };
+}
+
+/// `p` in the coordinates of `frame`'s plane, for overlay `o`, which takes the size of the
+/// coordinates it was computed from, `p`'s and the frame origin's, into its bands
+/// (`Overlay.source_size`): every point a face gives the overlay is flattened so.
+pub fn flatInto(o: *overlay_mod.Overlay, frame: Frame, p: Vec3) Vec2 {
+    o.source_size = @max(o.source_size, canonical.magnitude(&.{ p, frame.origin }));
+    return flat(frame, p);
 }
 
 pub fn overlayError(diag: *Diagnostics, err: anyerror) Error {
