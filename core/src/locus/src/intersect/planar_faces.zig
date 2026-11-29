@@ -750,9 +750,10 @@ pub const TieFace = struct {
     /// The order a choice between faces' planes that hold what it measures alike (to
     /// rounding) falls back on, the one tie rule of the boolean (D28; `Provenance`'s
     /// coplanar groups, `classify`'s twins, as `blockLines` breaks a tie between lines):
-    /// - faces facing alike (within the angular tolerance): the inner plane, the one point
-    ///   `at` (the region's or the group's, which the two hold) lies farther outside of
-    ///   along its outward normal;
+    /// - along the way the planes face (`way`): the inner plane, the one point `at` (the
+    ///   region's or the group's, which the planes hold) lies farther outside of along the
+    ///   normal facing that way; for two faces, the way they face where they face alike
+    ///   (within the angular tolerance), none where they face apart;
     /// - else, or as far to rounding (`canonical.sameToRounding` at `scale`): the face of
     ///   the operand built at the finer zone, whose plane is stated the more closely;
     /// - else the first operand's, then the lower face of one operand.
@@ -764,9 +765,7 @@ pub const TieFace = struct {
     /// tops 5e-6 apart and each kept alike, took the lower top in place and the upper
     /// turned 0.3 about x (the audit of the ties, finding 4, 2026-11-22).
     pub fn before(x: TieFace, y: TieFace, at: Vec3, scale: f64, tol: Tolerance) bool {
-        if (x.ahead(y, at, scale, tol)) |first| return first;
-        if (x.operand != y.operand) return x.operand < y.operand;
-        return x.face < y.face;
+        return x.beforeAlong(y, x.pairWay(y, tol), at, scale);
     }
 
     /// Whether `x` comes before `y` by the geometry and the zones, the rule's steps before
@@ -774,13 +773,78 @@ pub const TieFace = struct {
     /// indices) tells them apart, a choice the other order of the operands makes the other
     /// way, which says nothing of the geometry.
     pub fn ahead(x: TieFace, y: TieFace, at: Vec3, scale: f64, tol: Tolerance) ?bool {
-        if (tol.sameDirection(x.outward, y.outward)) {
-            const hx = vec.dot(vec.sub(at, x.frame.origin), x.outward);
-            const hy = vec.dot(vec.sub(at, y.frame.origin), y.outward);
+        return x.aheadAlong(y, x.pairWay(y, tol), at, scale);
+    }
+
+    /// `before` among faces chosen from together, the inner plane read along `way`, the
+    /// way all their planes face (`wayOf`), or not at all where there is none.
+    pub fn beforeAlong(x: TieFace, y: TieFace, way: ?Vec3, at: Vec3, scale: f64) bool {
+        if (x.aheadAlong(y, way, at, scale)) |first| return first;
+        if (x.operand != y.operand) return x.operand < y.operand;
+        return x.face < y.face;
+    }
+
+    /// `ahead` among faces chosen from together (`beforeAlong`).
+    pub fn aheadAlong(x: TieFace, y: TieFace, way: ?Vec3, at: Vec3, scale: f64) ?bool {
+        if (way) |w| {
+            const hx = vec.dot(vec.sub(at, x.frame.origin), x.facing(w));
+            const hy = vec.dot(vec.sub(at, y.frame.origin), y.facing(w));
             if (!canonical.sameToRounding(hx, hy, scale)) return hx > hy;
         }
         if (x.zone != y.zone) return x.zone < y.zone;
         return null;
+    }
+
+    /// The way all the planes of `faces` (faces whose planes are parallel within the
+    /// angular tolerance) face, along which the tie rule reads the inner plane: the way
+    /// some face on each plane (to rounding at `scale`, `onPlaneOf`) faces; null where
+    /// every plane has faces both ways, or no way is every plane's. Read pair by pair (the
+    /// inner plane of two faces facing alike, the zone or the operands' order of two
+    /// facing apart), the rule ordered a group with faces facing both ways in a circle,
+    /// and the sort took whichever the operands' order listed first: a plate's side and
+    /// the side of a box of its own operand facing it in one plane record (the operand's
+    /// two solids touching there), with the side of the other operand's box facing as the
+    /// plate's 1e-4 off; that box's side came before the first box's by the finer zone,
+    /// the first box's before the plate's by its index, the plate's before that box's as
+    /// the inner plane, and the intersection had a vertex more one way round than the
+    /// other (find gc, the locus_solids session on 42ba0dd6; find gd, a union, the same
+    /// circle with the operands' order in the zone's place). Along the way every plane
+    /// faces, the faces compared across planes face alike, and the group is ordered whole.
+    pub fn wayOf(faces: []const TieFace, scale: f64, tol: Tolerance) ?Vec3 {
+        var way: ?Vec3 = null;
+        for (faces) |d| {
+            if (way) |w| if (tol.sameDirection(w, d.outward)) continue;
+            const every = for (faces) |plane| {
+                const faces_it = for (faces) |other| {
+                    if (tol.sameDirection(other.outward, d.outward) and other.onPlaneOf(plane, scale)) break true;
+                } else false;
+                if (!faces_it) break false;
+            } else true;
+            if (!every) continue;
+            if (way != null) return null;
+            way = d.outward;
+        }
+        return way;
+    }
+
+    /// Two faces' way where they face alike, none where they face apart.
+    fn pairWay(x: TieFace, y: TieFace, tol: Tolerance) ?Vec3 {
+        return if (tol.sameDirection(x.outward, y.outward)) x.outward else null;
+    }
+
+    /// The face's normal facing `way` (its plane's, either way).
+    fn facing(x: TieFace, way: Vec3) Vec3 {
+        return if (vec.dot(x.outward, way) > 0) x.outward else vec.neg(x.outward);
+    }
+
+    /// Whether `x`'s plane is `plane`'s to rounding (D27's band at `scale`): parallel, and
+    /// each frame's origin on the other's plane. Two solids of an operand touching along a
+    /// plane may keep a record each, one plane but for rounding (2.9e-14 apart and 1.2e-16
+    /// rad in find gd, the two faces facing apart).
+    fn onPlaneOf(x: TieFace, plane: TieFace, scale: f64) bool {
+        if (!(1.0 - @abs(vec.dot(x.frame.z, plane.frame.z)) <= canonical.Comparison.angle(0, 0).band)) return false;
+        const apart = vec.sub(x.frame.origin, plane.frame.origin);
+        return canonical.sameToRounding(vec.dot(apart, plane.frame.z), 0, scale) and canonical.sameToRounding(vec.dot(apart, x.frame.z), 0, scale);
     }
 };
 

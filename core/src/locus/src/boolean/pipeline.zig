@@ -1549,7 +1549,8 @@ const Provenance = struct {
     /// one.
     /// The least moved first: those as little as the least to the rounding at the largest
     /// coordinate the tolerance takes (`canonical.largestBand`), by the tie rule
-    /// (`planar_faces.TieFace.before`, at the group's points' centroid `at`), then the rest
+    /// (`planar_faces.TieFace.beforeAlong`, at the group's points' centroid `at`, along the
+    /// way all the candidates' planes face, `TieFace.wayOf`), then the rest
     /// by how much they move. Not to this placement's rounding: a measure's rounding grows
     /// with the model's distance from the origin, so a pair this placement tells apart and
     /// a far one ties went by the measure in place and by the tie rule far out (find fl).
@@ -1557,7 +1558,10 @@ const Provenance = struct {
     fn pick(self: *Provenance, group: []const u32, n_a: u32, candidates: []PlaneCandidate, scale: f64, at: Vec3, out: *std.ArrayList(Face), diag: *Diagnostics) Error!PlaneOrder {
         var least = std.math.inf(f64);
         for (candidates) |candidate| least = @min(least, candidate.moved);
-        const order: PlaneOrder = .{ .least = least, .scale = scale, .at = at, .paves = self.paves };
+        const faces = try self.allocator.alloc(planar_faces.TieFace, candidates.len);
+        defer self.allocator.free(faces);
+        for (candidates, faces) |candidate, *face| face.* = .of(self.paves.operands[candidate.face.operand], candidate.face.operand, candidate.face.face);
+        const order: PlaneOrder = .{ .least = least, .scale = scale, .at = at, .way = planar_faces.TieFace.wayOf(faces, scale, self.paves.tol), .paves = self.paves };
         std.mem.sort(PlaneCandidate, candidates, order, PlaneOrder.lessThan);
         var pressed: ?Face = null;
         for (candidates, 0..) |candidate, i| {
@@ -1587,6 +1591,9 @@ const Provenance = struct {
         least: f64,
         scale: f64,
         at: Vec3,
+        /// The way every candidate's plane faces, the tie rule's inner plane read along it
+        /// (`TieFace.wayOf`): the order of the group as a whole, never pair by pair.
+        way: ?Vec3,
         paves: *const pave.Paves,
         /// After `pick` chose none: the first face pressed.
         pressed: ?Face = null,
@@ -1601,14 +1608,14 @@ const Provenance = struct {
             const fy = o.first(y);
             if (fx != fy) return fx;
             if (!fx and x.moved != y.moved) return x.moved < y.moved;
-            return o.tieFace(x).before(o.tieFace(y), o.at, o.scale, o.paves.tol);
+            return o.tieFace(x).beforeAlong(o.tieFace(y), o.way, o.at, o.scale);
         }
         /// Told apart only by the operands' order (or the faces' indices).
         fn alike(o: PlaneOrder, x: PlaneCandidate, y: PlaneCandidate) bool {
             const fx = o.first(x);
             if (fx != o.first(y)) return false;
             if (!fx and x.moved != y.moved) return false;
-            return o.tieFace(x).ahead(o.tieFace(y), o.at, o.scale, o.paves.tol) == null;
+            return o.tieFace(x).aheadAlong(o.tieFace(y), o.way, o.at, o.scale) == null;
         }
     };
 
