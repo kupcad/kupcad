@@ -456,6 +456,23 @@ const FH_BOX = [2]vec.Vec3{ .{ 2, 3, 1 }, .{ 4, 4, 2 } };
 const FH_BOX_NUDGE: vec.Vec3 = .{ 2e-4, 2e-2, -5e-5 };
 const FH_BOX_SHIFTS = [_]f64{ 0, 2e-5, -2e-5 };
 const FH_BOX_LIFTS = [_]f64{ 0, -3e-5, -1e-4, 3e-5 };
+/// Find fp (the locus session on cf0456b6, session 3, run 38767), as the fuzzer drew it,
+/// all at the tests' zone: the hull of `FP_HULL` scaled `FP_HULL_SCALE`, moved
+/// `FP_HULL_MOVE` and nudged `FP_HULL_NUDGE`, joined with the hull of `FP_OTHER_HULL` moved
+/// `FP_OTHER_MOVE` and nudged `FP_OTHER_NUDGE`; then the box over `FP_BOX` nudged
+/// `FP_BOX_NUDGE` (its side and the second hull's edge 2e-5 apart less a band, one common
+/// block), each of `FP_BOX_SLIDES` more in y and each of `FP_BOX_LIFTS` more in z.
+const FP_HULL = [_]vec.Vec3{ .{ 3, 1, 2 }, .{ 3, 0, 1 }, .{ 4, 0, 0 }, .{ 4, 1, 3 }, .{ 3, 1, 2 }, .{ 4, 1, 1 } };
+const FP_HULL_SCALE: vec.Vec3 = .{ 1, 0.5, 1 };
+const FP_HULL_MOVE: vec.Vec3 = .{ 0, -1, 0 };
+const FP_HULL_NUDGE: vec.Vec3 = .{ -1.9999999943156583e-5, 0, 2.000000005684342e-5 };
+const FP_OTHER_HULL = [_]vec.Vec3{ .{ 0, 0, 4 }, .{ 3, 2, 2 }, .{ 0, 1, 1 }, .{ 0, 1, 3 }, .{ 4, 1, 2 }, .{ 2, 0, 4 } };
+const FP_OTHER_MOVE: vec.Vec3 = .{ 0, 1, 0 };
+const FP_OTHER_NUDGE: vec.Vec3 = .{ -1.9999999943156583e-5, 0, 5e-6 };
+const FP_BOX = [2]vec.Vec3{ .{ 0, 2, 3 }, .{ 3, 4, 4 } };
+const FP_BOX_NUDGE: vec.Vec3 = .{ -2.000000005684342e-5, -1.9999999943156583e-5, -1.9999999943156583e-5 };
+const FP_BOX_SLIDES = [_]f64{ 0, 5e-6, -5e-6 };
+const FP_BOX_LIFTS = [_]f64{ 0, 1e-5 };
 /// Find fo (the locus_solids session on cf0456b6, session 2, run 54846), as the fuzzer
 /// drew it, at mixed zones: the hull of `FO_HULL` scaled `FO_HULL_SCALE` and nudged
 /// `FO_HULL_NUDGE`, less the box over `FO_BOX` moved `FO_BOX_MOVE` and nudged
@@ -3516,6 +3533,69 @@ test "Fuzz solids: two faces' marks at one place along their line are not ordere
     };
 }
 
+test "Fuzz solids: a tied common block takes the line lying nearer the planes its faces may take, a hull's edge and a box's side the tolerance apart less a band, either way round, mirrored, turned and far" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find fp on cf0456b6 (run 38767), as the fuzzer drew it: (hull ∪
+    // hull) ∩ box. The second hull's edge along x = -2e-5 and the box's edge beside it,
+    // 2e-5 apart less a band, are one common block, a face of each along it (the hull's
+    // face and the box's side), so the block is tied (`Provenance.tiedLines`); neither
+    // line lies in both faces' planes, and it took the first operand's line. The
+    // intersection is a sliver wedge whose end face, a triangle 3.2e-5 by 8.7e-5, measured
+    // 0.92 of the least area that is no sliver's on the hull's line (`sliver_face`) and
+    // more on the box's: refused forward, made the other way round (the oracle's SwapMade).
+    // At one zone the line nearer the planes its faces may take, the box's (1.9e-5 off the
+    // hull's face, against 2e-5 off the box's side), either way round. The box slid by
+    // each of `FP_BOX_SLIDES` more in y and each of `FP_BOX_LIFTS` more in z, the pair
+    // moved by each of the moves, the union and the intersection decided alike either way
+    // round, every operation through the solids oracles
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.rotate(vec.Z3, std.math.pi),
+        Affine.mirror(vec.X3),
+        Affine.translate(EI_FAR),
+        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FP_HULL, &diag);
+    defer hull_shape.deinit();
+    var hull_body = try euPlaced(&hull_shape, 0, FP_HULL_SCALE, FP_HULL_MOVE, FP_HULL_NUDGE, &diag);
+    defer hull_body.deinit();
+    var other_shape = try solid_hull.hull(talloc.allocator(), tol, &FP_OTHER_HULL, &diag);
+    defer other_shape.deinit();
+    var other_body = try euPlaced(&other_shape, 0, null, FP_OTHER_MOVE, FP_OTHER_NUDGE, &diag);
+    defer other_body.deinit();
+    var joined = try solid_boolean.tests.sound(&hull_body, &other_body, .@"union");
+    defer joined.deinit();
+    var box_shape = try boxFrom(FP_BOX[0], FP_BOX[1], tol, &diag);
+    defer box_shape.deinit();
+    for (FP_BOX_SLIDES) |slide| for (FP_BOX_LIFTS) |lift| {
+        var box = try euPlaced(&box_shape, 0, null, vec.ZERO3, vec.add(FP_BOX_NUDGE, .{ 0, slide, lift }), &diag);
+        defer box.deinit();
+        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (moves, 0..) |move, m| {
+            var a = try transform.transform(talloc.allocator(), &joined, &move, .{}, &diag);
+            defer a.deinit();
+            var b = try transform.transform(talloc.allocator(), &box, &move, .{}, &diag);
+            defer b.deinit();
+            errdefer std.debug.print("the box slid {e} more in y and {e} in z, move {d}\n", .{ slide, lift, m });
+            outcomes[m] = try expectStepEitherWay(&a, &b, &diag);
+        }
+        // Mirrored as not, in place and far out (a mirror rounds nothing); turned, each
+        // operation as in place or refused, a distance at the band's edge rounded into it
+        // (D27, as `oracle.expectMovedWhole` allows a step moved whole)
+        for (outcomes[1..], 1..) |outcome, m| {
+            const unmirrored = outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES];
+            errdefer std.debug.print("the box slid {e} more in y and {e} in z, move {d}: {any}, unmoved or near {any}\n", .{ slide, lift, m, outcome, unmirrored });
+            if (m == 1 or m == 2) {
+                for (outcome, unmirrored) |op, plain| try testing.expect(op == .refused or std.meta.eql(op, plain));
+            } else try testing.expectEqualDeep(unmirrored, outcome);
+        }
+    };
+}
+
 /// The step of `a` and `b` either way round (`expectStepWith`), the union and the
 /// intersection decided alike both ways: refused for the same finding or made with the
 /// same counts. The outcomes of `a` with `b`, by `oracle.OPS`.
@@ -4838,6 +4918,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // order across the line, made in place and refused mirrored (planar_faces.meet: the
         // marks at one place unordered, every pair asked, as the paves')
         "solids 1 8 2 1 2 1 0 0 3 1 0 0 1 0 1 0 3 3 3 0 1 0 0 0 0 1 1 0 2 2 2 5 3 14 13 3 3 0 2 4 2 4 2 4 1 1 4 4 -2 4 1 2 3 1 3 3 1 4 3 1 4 2 1 4 0 3 5 6 3 7 3 1 1 0 0 4 0 4 3 4 1 2 10 9 0 3 1 3 2 0",
+        // The locus session on cf0456b6 (fp, run 38767): (hull ∪ hull) ∩ box, a hull's edge
+        // and the box's 2e-5 apart less a band, one tied common block: it took the first
+        // operand's line, and the sliver wedge's end face was a sliver on the hull's line
+        // only, refused forward and made the other way round (Provenance.tiedLines: the
+        // line nearer the planes its faces may take)
+        "solids 1 6 3 1 2 3 0 1 4 0 0 4 1 3 3 1 2 4 1 1 3 0 1 0 1 10 -2 11 12 3 0 -1 0 0 2 5 3 1 6 0 0 4 3 2 2 0 1 1 0 1 3 4 1 2 2 0 4 2 2 10 2 3 5 0 1 0 0 3 2 4 3 4 1 1 12 10 10 9 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

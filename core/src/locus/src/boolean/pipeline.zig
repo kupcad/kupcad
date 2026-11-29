@@ -1254,8 +1254,15 @@ const Provenance = struct {
     /// by the planes its kept faces may take (`samePlanes`, `planesOf`): where every one may
     /// take a plane of one operand and not every one the other's, that operand's edge, the
     /// line its faces' planes meet in; else, with the operands at one zone, the edge of the
-    /// operand whose line lies in every one of those planes, to rounding at the block's two
-    /// ends; else the tie rule's (the finer zone's, then the first operand's). A face whose
+    /// operand whose line lies nearer those planes, the greatest height at the block's two
+    /// ends (as `sharedLines` and `simplify.hold` choose; a line in every one of them, to
+    /// rounding, is nearest); as near to rounding, the tie rule's (the finer zone's, then
+    /// the first operand's). By the first operand's where neither line lay in every plane,
+    /// a hull's edge and a box's 2e-5 apart less a band, a face of each along the block, the
+    /// end face of a sliver the box's corner cut from the hull took the hull's line one way
+    /// round, 0.92 of the least area that is no sliver's, and the box's the other, made (find
+    /// fp, the locus session on cf0456b6; the hull's line 2e-5 off the box's side, the
+    /// box's 1.9e-5 off the hull's face, the nearer either way round). A face whose
     /// group's plane the tie rule chose by the operands' order alone may take either plane
     /// (`representative`'s planes alike): by the plane taken, the hull's top and a wall's,
     /// one plane to rounding, took the first operand's, and the block along the tops' front
@@ -1291,10 +1298,11 @@ const Provenance = struct {
             const ends = [2]Vec3{ p.point(block.vertices[0]), p.point(block.vertices[1]) };
             const lines = [2]curves.Line{ self.edgeLine(0, block.edges[0]), self.edgeLine(1, block.edges[1]) };
             // The operands whose planes every kept face along the block could take, its
-            // own or one alike (bit k for k), and whether each operand's line lies in every
-            // one of those planes
+            // own or one alike (bit k for k), and how far each operand's line lies off
+            // those planes at its feet at the block's ends (a line's height over a plane
+            // is linear)
             var every: u2 = 0b11;
-            var holds = [2]bool{ true, true };
+            var off = [2]Off{ .{ .height = 0, .scale = 0 }, .{ .height = 0, .scale = 0 } };
             for (self.fragments.items.items, self.keeps, 0..) |fragment, keep, i| {
                 if (keep == .drop) continue;
                 if (!self.alongBlock(i, block.vertices)) continue;
@@ -1302,21 +1310,21 @@ const Provenance = struct {
                 for (self.planesOf(fragment.operand, fragment.face)) |face| {
                     could |= @as(u2, 1) << face.operand;
                     const taken = planeOf(p.operands[face.operand], face.face);
-                    for (lines, &holds) |line, *held| {
-                        if (!held.*) continue;
+                    for (lines, &off) |line, *o| {
                         for (ends) |end| {
                             const foot = line.eval(line.project(end));
-                            const scale = canonical.magnitude(&.{ foot, taken.frame.origin });
-                            if (!canonical.sameToRounding(taken.height(foot), 0, scale)) held.* = false;
+                            o.height = @max(o.height, @abs(taken.height(foot)));
+                            o.scale = @max(o.scale, canonical.magnitude(&.{ foot, taken.frame.origin }));
                         }
                     }
                 }
                 every &= could;
             }
+            const near = !canonical.sameToRounding(off[0].height, off[1].height, @max(off[0].scale, off[1].scale));
             const operand: u1 = switch (every) {
                 0b01 => 0,
                 0b10 => 1,
-                else => if (one_zone and holds[0] != holds[1]) (if (holds[0]) 0 else 1) else continue,
+                else => if (one_zone and near) @intFromBool(off[1].height < off[0].height) else continue,
             };
             self.line_of.putAssumeCapacity(block.vertices, .{ .edge = .{ .operand = operand, .edge = block.edges[operand] } });
         }
