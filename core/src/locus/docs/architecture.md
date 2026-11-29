@@ -1110,7 +1110,11 @@ importing only those before it, which the layering test holds):**
   rounding, a band at the coordinates' size that a move far out widens ten thousand times:
   a hull's corner and a merged vertex 7e-10 along the line and 2.7e-5 across were two
   places in place and one moved to 3e5, cx; a pair at that angle to rounding, or two at
-  one position on faces facing opposite ways, refused `at_tolerance`), a place's points
+  one position on faces facing opposite ways, refused `at_tolerance`, the pair at the
+  angle only where the pieces asked hang on it: taken at one place a pair joins places
+  next to each other, asking every pair taken apart asked and more, so it is refused
+  where those two ask different pairs of points a piece can end, and every way of taking
+  several such pairs gives the same pieces otherwise, find fz, 2026-11-29), a place's points
   not ordered across (`planar_faces.Along.places`: each pair of a place, and each of its
   points with each of the next place's, is a piece asked; ordered across by the faces'
   outward normals summed, which a mirror turns over while the line need not, a box's
@@ -2020,7 +2024,12 @@ apex beside a box's corner 8.7e-5 across the line was joined along the hull's ed
 place and straight past it mirrored, a gap inside both faces, find fo, 2026-11-29; at one
 place by the separation's whole component square to the line, not its component along
 the normals' cross alone, by which two corners apart only along the normals' sum were at
-the angle to rounding), an edge's end within `xsect` and its gap of the other's plane
+the angle to rounding; a pair at the angle to rounding refused only where a pair of
+crossings in both faces is asked one way and not the other: a plate's upright corner
+edge on a hull's face at 45°, its ends apart across that face's line with another
+plate's side by the side's turn, the angular tolerance's own angle, was refused on a
+union the boolean made, every crossing of the two faces outside the side, find fz,
+2026-11-29), an edge's end within `xsect` and its gap of the other's plane
 being its crossing there, as the boolean's vertex–face has it (a vertex of the face itself
 on it, plane and boundary, by record, `planar_faces.VertexOf`, never measured: a result's
 vertex whose gap covered its edges' lines to D27's band, `cover.coverLine`, lay on its own

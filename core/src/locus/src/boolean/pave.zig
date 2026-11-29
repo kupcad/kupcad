@@ -2173,9 +2173,10 @@ const Filler = struct {
             };
             const order = planar_faces.Along.init(line, planar_faces.outward(self.body(0), fa), planar_faces.outward(self.body(1), fb), 0, p.tol);
             // Two whose separation lies across the line within the angle are at one place
-            // along it, and a place's points are not ordered (`Along.places`)
-            try starts.resize(self.allocator, both.items.len + 1);
-            const groups = switch (order.places(u32, both.items, p.points.items, mergedPoint, p.tol.angleSine(), starts.items)) {
+            // along it, and a place's points are not ordered; a pair at the angle to
+            // rounding is refused where it changes the pieces asked (`Along.places`)
+            try starts.resize(self.allocator, 2 * both.items.len + 1);
+            const groups = switch (order.places(u32, both.items, p.points.items, mergedPoint, onBoth, p.tol.angleSine(), starts.items)) {
                 .groups => |n| n,
                 .refused => |refusal| switch (refusal) {
                     .at => |tie| return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(fb)), .label = "two merged vertices on two faces facing opposite ways, at one place along the faces' line to rounding", .measured = vec.distance(p.point(tie[0]), p.point(tie[1])), .threshold = p.tol.xsect }),
@@ -3137,4 +3138,10 @@ fn corrupt(diag: *Diagnostics) Error {
 /// Merged vertex `v`'s point among `points` (`planar_faces.Along.places`' accessor).
 fn mergedPoint(points: []const Vec3, v: u32) Vec3 {
     return points[v];
+}
+
+/// Whether merged vertex `v` of a pair's can end a piece of where the two faces meet:
+/// every one the paves have on both faces can (`Along.places`).
+fn onBoth(_: []const Vec3, _: u32) bool {
+    return true;
 }

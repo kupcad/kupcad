@@ -582,6 +582,33 @@ const FY_SECOND_NUDGE: vec.Vec3 = .{ 0, -2e-3, -1e-5 };
 const FY_THIRD = [2]vec.Vec3{ .{ 2, 1, 0 }, .{ 3, 4, 1 } };
 const FY_THIRD_NUDGE: vec.Vec3 = .{ 0, 5e-6, 0 };
 const FY_THIRD_LIFTS = [_]f64{ 2.000000005684342e-5, 1.9999999943156583e-5, 2e-5, 1.5e-5, 2.5e-5 };
+/// Find fz (the locus session on 42ba0dd6, session 2, run 25581), as the fuzzer drew it, all
+/// at the tests' zone: the hull of `FZ_HULL` turned `FZ_HULL_TURN` about z and moved
+/// `FZ_HULL_MOVE`; joined with the plate with a gap of `FZ_PLATE_XSECTS` tolerances about
+/// `FZ_FIRST_AT` across `FZ_FIRST_LO` to `FZ_FIRST_HI`, turned each of `FZ_FIRST_TURNS`
+/// about z, moved `FZ_FIRST_MOVE` and nudged `FZ_FIRST_NUDGE` and each of
+/// `FZ_FIRST_SHIFTS` in y; then the step with the plate with such a gap about `FZ_SECOND_AT`
+/// across `FZ_SECOND_LO` to `FZ_SECOND_HI`, moved `FZ_SECOND_MOVE`. The second plate's
+/// corner edge, upright at (2, 2), lies on the hull's face at 45° and within reach of the
+/// first plate's side, the side's plane 2e-5 less 7.3e-9 from it in the find: its ends
+/// stand from square to the line of the two faces by the first plate's turn. The turns: the
+/// find's (the angular tolerance's own angle), D27's band either way, and turns clear of it
+/// either way; the shifts: the find's, the side 1e-5 nearer, and past reach.
+const FZ_HULL = [_]vec.Vec3{ .{ 4, 2, 4 }, .{ 1, 0, 1 }, .{ 3, 4, 3 }, .{ 1, 0, 2 }, .{ 0, 0, 3 }, .{ 0, 1, 4 }, .{ 0, 2, 0 } };
+const FZ_HULL_TURN: f64 = std.math.pi / 2.0;
+const FZ_HULL_MOVE: vec.Vec3 = .{ 0.5, -1, 0 };
+const FZ_PLATE_XSECTS: f64 = 2.1;
+const FZ_FIRST_AT: vec.Vec3 = .{ 2, 2, 3 };
+const FZ_FIRST_LO: vec.Vec3 = .{ 0, 0, 2 };
+const FZ_FIRST_HI: vec.Vec3 = .{ 2, 2, 3 };
+const FZ_FIRST_TURNS = [_]f64{ TURN_AT_ANGLE, TURN_AT_ANGLE - TURN_BAND, TURN_AT_ANGLE + TURN_BAND, 1e-2, 2e-2 };
+const FZ_FIRST_MOVE: vec.Vec3 = .{ 0, 0, -0.5 };
+const FZ_FIRST_NUDGE: vec.Vec3 = .{ -5e-6, 0, 0 };
+const FZ_FIRST_SHIFTS = [_]f64{ -2.0000000035527437e-5, -1e-5, -3e-5 };
+const FZ_SECOND_AT: vec.Vec3 = .{ 4, 2, 2 };
+const FZ_SECOND_LO: vec.Vec3 = .{ 0, 2, 0 };
+const FZ_SECOND_HI: vec.Vec3 = .{ 1, 4, 2 };
+const FZ_SECOND_MOVE: vec.Vec3 = .{ 1, 0, 1 };
 /// Find fu (the locus_solids session on 634fd16f, session 3, run 148895), as the fuzzer drew
 /// it, all at the tests' zone: the plate with a gap of `FU_PLATE_XSECTS` tolerances about
 /// `FU_FIRST_AT` across `FU_FIRST_LO` to `FU_FIRST_HI`, moved `FU_FIRST_MOVE` and nudged
@@ -4334,6 +4361,69 @@ test "Fuzz solids: a piece several edges of one operand share with an edge of th
     };
 }
 
+test "Fuzz solids: a pair of marks whose place along two faces' line hangs on the angular tolerance is refused only where the pieces hang on it, mirrored, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find fz on 42ba0dd6 (run 25581): hull ∪ plate ∪ plate. The second
+    // plate's upright corner edge, 4.2e-5 long, lies on the hull's face at 45° and within
+    // reach of the first plate's side, turned by the angular tolerance's own angle: in
+    // the union, the overlap rules found its two ends on the side's plane, apart across the
+    // two faces' line by the side's turn from square to it, at one place to rounding, and
+    // refused the union the boolean made, in every frame and either way round, though every
+    // mark of the two faces lay outside the side and no piece hung on it. Refused only where
+    // the pieces asked hang on the pair (`planar_faces.Along.places`). The first plate turned
+    // by each of `FZ_FIRST_TURNS` and shifted by each of `FZ_FIRST_SHIFTS` in y, the step
+    // moved by each of the moves, every operation either way round through the solids
+    // oracles; mirrored as not, turned as not or refused
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.rotate(vec.Z3, std.math.pi),
+        Affine.mirror(vec.X3),
+        Affine.translate(EI_FAR),
+        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FZ_HULL, &diag);
+    defer hull_shape.deinit();
+    var hull_body = try euPlaced(&hull_shape, FZ_HULL_TURN, null, FZ_HULL_MOVE, vec.ZERO3, &diag);
+    defer hull_body.deinit();
+    const xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, FZ_PLATE_XSECTS).?;
+    const first_gap: GapShape = .{ .kind = .plate, .at = FZ_FIRST_AT, .lo = FZ_FIRST_LO, .hi = FZ_FIRST_HI, .xsects = xsects };
+    var first_shape = try first_gap.build(tol, &diag);
+    defer first_shape.deinit();
+    const second_gap: GapShape = .{ .kind = .plate, .at = FZ_SECOND_AT, .lo = FZ_SECOND_LO, .hi = FZ_SECOND_HI, .xsects = xsects };
+    var second_shape = try second_gap.build(tol, &diag);
+    defer second_shape.deinit();
+    var second = try euPlaced(&second_shape, 0, null, FZ_SECOND_MOVE, vec.ZERO3, &diag);
+    defer second.deinit();
+    for (FZ_FIRST_TURNS) |turn| for (FZ_FIRST_SHIFTS) |shift| {
+        var first = try euPlaced(&first_shape, turn, null, FZ_FIRST_MOVE, vec.add(FZ_FIRST_NUDGE, .{ 0, shift, 0 }), &diag);
+        defer first.deinit();
+        var joined = try solid_boolean.tests.sound(&hull_body, &first, .@"union");
+        defer joined.deinit();
+        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (moves, 0..) |move, m| {
+            var a = try transform.transform(talloc.allocator(), &joined, &move, .{}, &diag);
+            defer a.deinit();
+            var b = try transform.transform(talloc.allocator(), &second, &move, .{}, &diag);
+            defer b.deinit();
+            errdefer std.debug.print("the first plate turned {e} and shifted {e} in y, move {d}\n", .{ turn, shift, m });
+            outcomes[m] = try expectStepEitherWay(&a, &b, &diag);
+        }
+        // Mirrored as not, in place and far out (a mirror rounds nothing); turned, each
+        // operation as in place or refused (D27: a refusal may move by the band)
+        for (outcomes[1..], 1..) |outcome, m| {
+            const unmirrored = outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES];
+            errdefer std.debug.print("the first plate turned {e} and shifted {e} in y, move {d}: {any}, unmoved or near {any}\n", .{ turn, shift, m, outcome, unmirrored });
+            if (m == 1 or m == 2) {
+                for (outcome, unmirrored) |op, plain| try testing.expect(op == .refused or std.meta.eql(op, plain));
+            } else try testing.expectEqualDeep(unmirrored, outcome);
+        }
+    };
+}
+
 /// The step of `a` and `b` either way round (`expectStepWith`), the union and the
 /// intersection decided alike both ways: refused for the same finding or made with the
 /// same counts. The outcomes of `a` with `b`, by `oracle.OPS`.
@@ -5887,6 +5977,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // bottom though its sample lay on the bottom's boundary; refused A ∩ B, made B ∩ A
         // (the corners refuse at their band only where the sample is over the face)
         "solids 0 0 3 2 4 0 4 1 1 5 -1 2 15 3 2 0 2 4 2 3 2 3 0 1 1 2 2 14 6 6 2 1 0 2 3 1 4 0 1 3 1 0 3 11 11 2",
+        // The locus session on 42ba0dd6 (fz, run 25581): hull ∪ plate ∪ plate, the second
+        // plate's upright corner edge on the hull's face at 45° and within reach of the first
+        // plate's side, turned by the angular tolerance's own angle: its ends stood at one
+        // place along the two faces' line to rounding, and the overlap rules refused the union
+        // the boolean made, every mark outside the side (refused only where the pieces hang
+        // on the pair, `Along.places`)
+        "solids 1 7 4 2 4 1 0 1 3 4 3 1 0 2 0 0 3 0 1 4 0 2 0 0 2 0 1 1 -2 0 15 2 1 3 0 3 2 0 2 2 0 2 3 2 3 0 2 4 4 12 -1 10 0 1 3 0 3 4 0 1 2 2 4 2 0 2 1 2 0 2 10 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
