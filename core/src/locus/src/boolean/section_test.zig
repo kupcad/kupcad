@@ -143,6 +143,11 @@ const EZ_AREA: f64 = 4.99989988;
 const STEP_SLOPES = [_]f64{ 5e-3, 1e-3, -5e-3, -1e-3, 0.05, -0.05 };
 const STEP_HEIGHTS = [_]f64{ -7.8e-6, -3e-6, 3e-6 };
 const STEP_DEPTH: f64 = 1;
+/// The step's bottom at the angular tolerance to rounding (`1 − cos` of its angle to the
+/// plane, the tolerance and a hair either way within D27's band), and the heights it is
+/// sliced at about its edge (through it, and within the zone either way).
+const BAND_ANGLES = [_]f64{ tol.angle, tol.angle * (1 + 1e-11), tol.angle * (1 - 1e-11) };
+const BAND_STEP_HEIGHTS = [_]f64{ 0, -7.8e-6, -3e-6, 3e-6 };
 /// The family about ez, the find's notch: its box turned by `NOTCH_TURNS` (the find's, within
 /// the angular tolerance, and one past it) and nudged along y by `NOTCH_NUDGES` (the find's
 /// among them), sliced `STEP_HEIGHTS` about its top's edge on the plate's side at z = 2,
@@ -1091,6 +1096,31 @@ test "slice: the family about fv, a sheet's corner where an arc leaves it, alone
                 const p = place.point(.{ x, height, CORNER_DEPTH / 2.0 });
                 try testing.expect(try sketch_query.contains(&cut, .{ p[0], p[1] }, 0, &diag));
             }
+        };
+    };
+}
+
+test "slice: the family about a step whose bottom leaves its edge on the plane at the angular tolerance to rounding, read both ways, turned, mirrored and moved far" {
+    // The bottom at the angular tolerance's own angle to the plane (1 − cos of it the
+    // tolerance, and a hair either way within D27's band) bounds alike by its slope and by
+    // its vertices: rising, the left half; falling, nothing beside the wall's bound. Before,
+    // the slice was refused at_tolerance in every frame, whatever the bottom gave
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (BAND_ANGLES) |angle| for ([_]f64{ 1, -1 }) |way| {
+        const c = 1 - angle;
+        const slope = way * @sqrt(1 - c * c) / c;
+        var profile = try primitives.polygon(talloc.allocator(), tol, &.{ .{ -1, -1 }, .{ 0, -1 }, .{ 0, 0 }, .{ 1, slope }, .{ 1, 1 }, .{ -1, 1 } }, &diag);
+        defer profile.deinit();
+        var prism = try sweep.extrude(talloc.allocator(), &profile, .{ 0, 0, STEP_DEPTH }, .{}, &diag);
+        defer prism.deinit();
+        // The profile's y up
+        var step = try turned(&prism, Affine.rotate(vec.X3, PI / 2.0));
+        defer step.deinit();
+        const want: f64 = if (slope > 0) 1 else 2;
+        for (BAND_STEP_HEIGHTS) |height| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| for (RIDGE_SHIFTS) |shift| {
+            errdefer std.debug.print("1 - cos {e}, slope {e}, sliced {e} about the edge, quarter turns {d}, mirrored {}, shifted {any}\n", .{ angle, slope, height, quarter, mirrored, shift });
+            try testing.expectApproxEqAbs(want, try placedArea(&step, placement(quarter, mirrored, shift), height), PARALLEL_AREA_SLACK);
         };
     };
 }

@@ -518,6 +518,12 @@ const Section = struct {
     /// nothing against the plate's side rising from it too, and the section closed the box's
     /// notch out of the plate across that edge; a bottom falling from such an edge gave a
     /// second bound where its wall gave one (the solids oracle's slice on 73d5d8ee, ez).
+    /// Parallel to rounding, the face is read both ways, by its slope (`steepBound`) and by
+    /// its vertices (`flatBound`), and refused only where the two give different pieces, as
+    /// the paves settle a decision of two parts: a step's bottom leaving its edge at the
+    /// angular tolerance's own angle, sliced through the edge, gave the left half rising
+    /// and nothing falling either way, and was refused in every frame (the structural
+    /// sweep's class C, 2026-11-30).
     fn edgeInPlane(self: *Section, f: types.FaceIndex, c: types.CoedgeIndex) Error!void {
         const body = self.body;
         const coedge = body.coedge(c);
@@ -535,24 +541,44 @@ const Section = struct {
         // Into the face, across the edge: the face lies left of its coedge seen from outside
         const inward = vec.cross(n, along);
         const parallel: canonical.Verdict = if (body.face(f).surface.kind == .plane) planar_faces.parallelPlanes(n, self.plane.n, self.tol) else .apart;
-        const lean = switch (parallel) {
-            .apart => lean: {
-                if (vec.dot(inward, self.plane.n) <= 0) return;
-                break :lean n;
-            },
-            .same => lean: {
-                if (!try self.rises(f)) return;
-                break :lean if (vec.dot(n, self.plane.n) > 0) vec.neg(inward) else inward;
-            },
-            .at_tolerance => |cmp| return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(f)), .label = "a face on the slicing plane along an edge, parallel to it or not, the angle between them the angular tolerance to rounding", .measured = cmp.measured, .threshold = cmp.limit }),
-        };
-        const dir = vec.cross(self.plane.n, lean);
         const start: Mark = .{ .t = edge.t0, .p = body.point(edge.start) };
         const end: Mark = .{ .t = edge.t1, .p = body.point(edge.end) };
+        const dir = switch (parallel) {
+            .apart => steepBound(n, inward, self.plane.n) orelse return,
+            .same => (try self.flatBound(f, n, inward)) orelse return,
+            // Parallel to rounding, read both ways: the bound is decided where the two
+            // readings give the same pieces, none or alike
+            .at_tolerance => |cmp| dir: {
+                const steep = steepBound(n, inward, self.plane.n);
+                const level = try self.flatBound(f, n, inward);
+                if (steep == null and level == null) return;
+                if (steep != null and level != null) if (forwards(curve, start, end, steep.?)) |ways| {
+                    if (forwards(curve, start, end, level.?) == ways) break :dir steep.?;
+                };
+                return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(f)), .label = "a face on the slicing plane along an edge, parallel to it or not, the angle between them the angular tolerance to rounding, bounding the section one way and not the other", .measured = cmp.measured, .threshold = cmp.limit });
+            },
+        };
         switch (curve) {
             .line, .circle => try self.add(curve, start, end, dir),
             else => return self.diag.fail(error.NotImplemented, .{ .code = .not_implemented, .entity = .of(.edge, @backingInt(coedge.edge)), .label = "a section along an edge that is neither a line nor an arc", .threshold = NO_MILESTONE }),
         }
+    }
+
+    /// `edgeInPlane`'s bound of a face across the plane (its normal `n`, `inward` into it
+    /// across the edge): the direction the section runs along the edge where the face rises
+    /// from it, by its slope (the material on the left of `plane_n × n`); null where it
+    /// falls.
+    fn steepBound(n: Vec3, inward: Vec3, plane_n: Vec3) ?Vec3 {
+        if (vec.dot(inward, plane_n) <= 0) return null;
+        return vec.cross(plane_n, n);
+    }
+
+    /// `edgeInPlane`'s bound of face `f` parallel to the plane within the angular tolerance:
+    /// where it rises from the plane by its vertices (`rises`), leaning as a face rising from
+    /// the edge does facing the way it faces; null where it does not rise.
+    fn flatBound(self: *Section, f: types.FaceIndex, n: Vec3, inward: Vec3) Error!?Vec3 {
+        if (!try self.rises(f)) return null;
+        return vec.cross(self.plane.n, if (vec.dot(n, self.plane.n) > 0) vec.neg(inward) else inward);
     }
 
     /// The piece of `curve` from `a` to `b` (increasing parameter) as an overlay edge on
@@ -580,6 +606,22 @@ const Section = struct {
             },
             else => unreachable,
         }
+    }
+
+    /// The ways `add` runs the pieces of `curve` from `a` to `b` along `dir`, a bit for each
+    /// piece (forward set): two bounds with the same are the same pieces. Null for a curve
+    /// `add` takes none of.
+    fn forwards(curve: Curve, a: Mark, b: Mark, dir: Vec3) ?u2 {
+        return switch (curve) {
+            .line => @intFromBool(vec.dot(dir, vec.sub(b.p, a.p)) >= 0),
+            .circle => |circle| if (b.t - a.t > std.math.pi) ways: {
+                const mid = (a.t + b.t) / 2;
+                const first = vec.dot(dir, circle.sample((a.t + mid) / 2).d1) >= 0;
+                const second = vec.dot(dir, circle.sample((mid + b.t) / 2).d1) >= 0;
+                break :ways @as(u2, @intFromBool(first)) | @as(u2, @intFromBool(second)) << 1;
+            } else @intFromBool(vec.dot(dir, circle.sample((a.t + b.t) / 2).d1) >= 0),
+            else => null,
+        };
     }
 
     fn emit(self: *Section, e: InputEdge) Error!void {

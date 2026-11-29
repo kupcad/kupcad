@@ -967,7 +967,12 @@ under it, took no part by its tilt and the upper's walls cut the lower plate out
 section, find ee, 2026-11-27; a box's top turned within the angular tolerance from its
 edge on a plate's side, a bottom rising from it, gave nothing against the side's bound,
 which closed the notch out of the plate, and a bottom falling from such an edge gave a
-second bound beside its wall's, find ez, 2026-11-28). A trace that is an ellipse has no sketch edge and is refused naming the face.
+second bound beside its wall's, find ez, 2026-11-28). A face parallel to the plane to
+rounding (at the angular tolerance's band) is read both ways, by its slope and by its
+vertices, and refused `at_tolerance` only where the two give different bounds: a step's
+bottom leaving its edge at the angular tolerance's own angle, sliced through the edge,
+bounds alike either way (rising, the left half; falling, nothing), and was refused in
+every frame (the structural sweep's class C, 2026-11-30). A trace that is an ellipse has no sketch edge and is refused naming the face.
 
 ### 7.4 Booleans
 
