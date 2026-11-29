@@ -456,6 +456,24 @@ const FH_BOX = [2]vec.Vec3{ .{ 2, 3, 1 }, .{ 4, 4, 2 } };
 const FH_BOX_NUDGE: vec.Vec3 = .{ 2e-4, 2e-2, -5e-5 };
 const FH_BOX_SHIFTS = [_]f64{ 0, 2e-5, -2e-5 };
 const FH_BOX_LIFTS = [_]f64{ 0, -3e-5, -1e-4, 3e-5 };
+/// Find fk (the locus_solids session on c3df3d81, session 1, run 49136), as the fuzzer
+/// drew it: the hull of `FK_HULL` nudged `FK_HULL_NUDGE` joined with the hull of
+/// `FK_OTHER_HULL` moved `FK_OTHER_MOVE` and nudged `FK_OTHER_NUDGE`, then the box over
+/// `FK_BOX` turned π about x through the grid's middle and nudged `FK_BOX_NUDGE`, each of
+/// `FK_BOX_SHIFTS` more in x and each of `FK_BOX_LIFTS` more in z, all at the tests'
+/// zone: its side in the plane of the first hull's edge in the find, then beyond it and
+/// short of it; its bottom 6e-5 under the point where that edge pierces the second hull's
+/// bottom in the find, then nearer, farther, and far enough for the sliver between them to
+/// be past the tolerance.
+const FK_HULL = [_]vec.Vec3{ .{ 0, 4, 3 }, .{ 2, 0, 2 }, .{ 2, 3, 0 }, .{ 1, 2, 3 } };
+const FK_HULL_NUDGE: vec.Vec3 = .{ 5e-6, -5e-6, 2e-5 };
+const FK_OTHER_HULL = [_]vec.Vec3{ .{ 3, 1, 3 }, .{ 0, 0, 1 }, .{ 2, 4, 0 }, .{ 4, 4, 1 }, .{ 4, 0, 3 } };
+const FK_OTHER_MOVE: vec.Vec3 = .{ 0, -0.5, 0 };
+const FK_OTHER_NUDGE: vec.Vec3 = .{ -2e-5, 0, 1.9999999943156583e-5 };
+const FK_BOX = [2]vec.Vec3{ .{ 1, 2, 1 }, .{ 2, 4, 3 } };
+const FK_BOX_NUDGE: vec.Vec3 = .{ 5e-6, -5e-6, 2e-5 };
+const FK_BOX_SHIFTS = [_]f64{ 0, 1e-5, -1e-5, 2e-5 };
+const FK_BOX_LIFTS = [_]f64{ 0, 3e-5, -1e-5, -1e-4 };
 /// Find fj (the locus session on 3b5e72da, session 1, run 238596), as the fuzzer drew it,
 /// all at the tests' zone: the box over `FJ_BOX` turned `FJ_BOX_TURN` about z, moved
 /// `FJ_BOX_MOVE` and nudged `FJ_BOX_NUDGE`, each of `FJ_BOX_SHIFTS` more in x; joined with
@@ -3300,6 +3318,62 @@ test "Fuzz solids: two faces in one plane are overlaid at their model's rounding
     };
 }
 
+test "Fuzz solids: a seam along an edge of the other shows its side clearly only where the fragment leaves it past the tolerance of each face of the edge while over that face, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find fk on c3df3d81 (run 49136), as the fuzzer drew it:
+    // (hull ∪ hull) ∪ box. The first hull's edge lay in the plane of the box's side and
+    // pierced the second hull's bottom there, 6e-5 over the box's bottom edge; the union's
+    // edges along that bottom from the piercing ran within reach of the edge's first
+    // 1.1e-4, across the side's plane. A fragment of the side, behind that bottom past the
+    // tolerance (inside, as its section with the bottom read it), met the edge along that
+    // 1.1e-4, and `classify.wedgeSide` read the wedge of the edge's two faces alone,
+    // 6° apart: outside, the piece clear as every edge's was: `unclassified`,
+    // IntersectionFailed, every operation either way round. The edge's faces are cut by
+    // the bottom within reach of the piece: where the fragment leaves it past the tolerance
+    // of each, the point put back on that face lies behind the bottom, off the face, so the
+    // wedge shows nothing clearly there, as a section's face does not (`classify.departs`).
+    // The box shifted by each of `FK_BOX_SHIFTS` more in x and each of `FK_BOX_LIFTS` more
+    // in z, the chain moved by each of the moves, the union and the intersection decided
+    // alike either way round, every operation through the solids oracles
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.rotate(vec.Z3, std.math.pi),
+        Affine.mirror(vec.X3),
+        Affine.translate(EI_FAR),
+        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FK_HULL, &diag);
+    defer hull_shape.deinit();
+    var hull_body = try euPlaced(&hull_shape, 0, null, vec.ZERO3, FK_HULL_NUDGE, &diag);
+    defer hull_body.deinit();
+    var other_shape = try solid_hull.hull(talloc.allocator(), tol, &FK_OTHER_HULL, &diag);
+    defer other_shape.deinit();
+    var other_body = try euPlaced(&other_shape, 0, null, FK_OTHER_MOVE, FK_OTHER_NUDGE, &diag);
+    defer other_body.deinit();
+    var joined = try solid_boolean.tests.sound(&hull_body, &other_body, .@"union");
+    defer joined.deinit();
+    var box_shape = try boxFrom(FK_BOX[0], FK_BOX[1], tol, &diag);
+    defer box_shape.deinit();
+    const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
+    for (FK_BOX_SHIFTS) |shift| for (FK_BOX_LIFTS) |lift| {
+        const place = Affine.translate(vec.add(FK_BOX_NUDGE, .{ shift, 0, lift })).compose(&Affine.rotateAbout(middle, vec.X3, std.math.pi));
+        var box = try transform.transform(talloc.allocator(), &box_shape, &place, .{}, &diag);
+        defer box.deinit();
+        for (moves, 0..) |move, m| {
+            var a = try transform.transform(talloc.allocator(), &joined, &move, .{}, &diag);
+            defer a.deinit();
+            var b = try transform.transform(talloc.allocator(), &box, &move, .{}, &diag);
+            defer b.deinit();
+            errdefer std.debug.print("the box shifted {e} more in x and {e} in z, move {d}\n", .{ shift, lift, m });
+            _ = try expectStepEitherWay(&a, &b, &diag);
+        }
+    };
+}
+
 /// The step of `a` and `b` either way round (`expectStepWith`), the union and the
 /// intersection decided alike both ways: refused for the same finding or made with the
 /// same counts. The outcomes of `a` with `b`, by `oracle.OPS`.
@@ -4522,6 +4596,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // join took no cap there in place and two moved, where the line crossed the circle by
         // a rounding, 4.85e-4 of area less (offset.corners: the complement's corners)
         "chain 3 8 3 2 2 3 2 5 0 0 4 1 4 6 4 1 0 6 2 4 2 3 1 2 1 2 4 2 8 3 5 4 0 1 4 0 4 5 1 0 5 6 6 4 0 1 2 1 2 3 1 0 1 2 4 3 4 7 5 2 2 4 5 4 6 1 1 5 5 6 6 4 4 1 3 0 3 4 3 1 2 0 2 4 3 3 1 11 1 0 4 1 9 -3 3 2 3 3 7 3",
+        // The locus_solids session on c3df3d81 (fk, run 49136): (hull ∪ hull) ∪ box, the box's
+        // side in the plane of the first hull's edge where it pierced the second's bottom, a
+        // fragment behind that bottom read outside along the edge by the wedge of its two
+        // faces alone, inside by its section with the bottom, unclassified (classify.departs:
+        // a wedge's faces read clearly only where the fragment leaves past them over them)
+        "solids 1 4 0 4 3 2 0 2 2 3 0 1 2 3 3 3 3 4 7 7 3 3 1 5 3 1 3 0 0 1 2 4 0 4 4 1 4 0 3 1 1 8 -1 9 11 0 1 0 1 2 2 4 1 3 0 0 1 1 3 4 7 1 2 4 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

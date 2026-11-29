@@ -1321,7 +1321,16 @@ importing only those before it, which the layering test holds):**
   a wedge of it 3.7e-5 under the plate's top beside their hinge, read inside where the
   rest lay above and in front of the plate's side; a wall's face beside a plate's end in a
   strip 3.6e-4 wide within 1.5e-4 of it, read outside where the rest lay behind a hull's
-  faces: `unclassified`, the sessions on 419c261b, fa and fd, 2026-11-28). The
+  faces: `unclassified`, the sessions on 419c261b, fa and fd, 2026-11-28). Each face of an
+  edge's wedge is read alike, one test for every face a seam reads (`classify.departs`): the
+  wedge is clear only where the fragment leaves the edge past the tolerance of each of its
+  faces while over it, as OCCT reads a face at its point near the edge whatever edge it is
+  (a box's side in the plane of a hull's edge, 6° between the edge's faces, where the edge
+  pierced another hull's bottom; the union's edges along that bottom ran within reach of
+  the edge's first 1.1e-4 across the side's plane, and the fragment behind the bottom, inside
+  as its section read, was read outside by the wedge of the two faces alone, the feet of its
+  departures behind the bottom and off both: `unclassified`, the session on c3df3d81, fk,
+  2026-11-29). The
   result's faces about an edge where solids touch are ordered by the same reading
   (`pipeline.pairByWedges`): two neighbours about it parallel within the angular
   tolerance and on one side of it, each on the side of the other its corners lie on, the

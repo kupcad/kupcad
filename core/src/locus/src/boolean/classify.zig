@@ -456,9 +456,11 @@ fn bySeam(allocator: std.mem.Allocator, paves: *const Paves, seams: *Seams, frag
     return found;
 }
 
-/// A piece's side of the other operand, and whether the piece shows it clearly: along an
-/// edge of the other, or a section whose middle lies in its face beyond reach of the face's
-/// boundary. Within reach of that boundary the face's neighbour bounds the material too: a
+/// A piece's side of the other operand, and whether the piece shows it clearly: where the
+/// fragment leaves it past the tolerance of every face it is read by while over that face
+/// (`departs`), along an edge of the other or along a section whose middle lies in its face
+/// beyond reach of the face's boundary. Within reach of that boundary the face's neighbour
+/// bounds the material too: a
 /// piece 6e-5 long at a corner of a prism's bottom, read by the bottom alone, was inside
 /// where the fragment's pieces along the prism's edges had it outside (OCCT's H7 thinned to
 /// 3 tolerances), while the pieces of a section triangle 3e-5 a side, all within reach of
@@ -467,10 +469,11 @@ const Side = struct { class: Class, clear: bool };
 
 /// The side of operand `other` that direction `into` leaves `piece` (from merged vertex
 /// `x` to `y`) towards, in a face of normal `normal`: by the material between the two faces
-/// of `other`'s edges the piece is a piece of (`wedgeSide`, clear; inside any solid's
-/// wedge where solids touch along it), else behind the face `g`
-/// of `other` it is a section with (clear when its middle lies in `g` beyond reach of
-/// `g`'s boundary, `in_face.placeWithin`, the paves' decision). Null for a face there in
+/// of `other`'s edges the piece is a piece of (`wedgeSide`; inside any solid's wedge where
+/// solids touch along it, clearly where one shows it clearly, outside clearly only where
+/// every one does), else behind the face `g` of `other` it is a section with (clear when
+/// its middle lies in `g` beyond reach of `g`'s boundary, `in_face.placeWithin`, the paves'
+/// decision, and the fragment leaves it past the tolerance of `g` over `g`, `departs`). Null for a face there in
 /// one plane with the fragment's face `face`, as the paves decided it (`Paves.inOnePlane`:
 /// one region with it, the twins' to decide), or when `into` runs along `g` to rounding.
 /// The side is the fragment's corners' where they lie on one side of `g` (`faceSide`),
@@ -505,13 +508,20 @@ fn pieceSide(allocator: std.mem.Allocator, paves: *const Paves, seams: *Seams, f
             // overlap): a box's back face holding the line a hull's edge touched it along
             // read the fragment in front of it, outside, though inside the hull's wedge (the
             // nightly, 2026-11-18)
-            var class: ?Class = null;
+            // Inside clearly by any; outside clearly only by every one, each clear
+            var read = false;
+            var inside = false;
+            var clear = true;
+            const at: Reading = .{ .middle = vec.lerp(paves.point(x), paves.point(y), 0.5), .gap = @max(paves.gaps.items[x], paves.gaps.items[y]), .into = into };
             for (seams.edgesOfPiece(range)) |e| {
-                const side = (try wedgeSide(paves, fragments, i, other, e, normal, into, diag)) orelse continue;
-                if (side == .inside) return .{ .class = .inside, .clear = true };
-                class = side;
+                const side = (try wedgeSide(allocator, paves, seams, fragments, i, other, e, normal, at, diag)) orelse continue;
+                if (side.class == .inside and side.clear) return side;
+                read = true;
+                if (side.class == .inside) inside = true;
+                clear = clear and side.clear;
             }
-            return .{ .class = class orelse return null, .clear = true };
+            if (!read) return null;
+            return .{ .class = if (inside) .inside else .outside, .clear = clear and !inside };
         },
         .section => |g| {
             if (paves.inOnePlane(1 - other, face, @backingInt(g))) return null;
@@ -519,28 +529,31 @@ fn pieceSide(allocator: std.mem.Allocator, paves: *const Paves, seams: *Seams, f
             const leave = sectionInto(paves, x, y, normal, n_g, into) orelse return null;
             const across = vec.dot(leave.into, n_g);
             if (@abs(across) <= SIDE_ROUNDING) return null;
-            const middle = vec.lerp(paves.point(x), paves.point(y), 0.5);
-            const gap = @max(paves.gaps.items[x], paves.gaps.items[y]);
+            const at: Reading = .{ .middle = vec.lerp(paves.point(x), paves.point(y), 0.5), .gap = @max(paves.gaps.items[x], paves.gaps.items[y]), .into = leave.into };
             const edges = try seams.edgesOf(allocator, paves, other, g, diag);
-            const away = departure(body, g, n_g, middle, leave.into, across, paves.tol.xsect + gap);
-            const clear = leave.clear and try in_face.placeWithin(paves.decide, body, g, middle, gap, edges, diag) == .inside and
-                try in_face.placeWithin(paves.decide, body, g, away.foot, gap, edges, diag) == .inside and
-                fragmentHolds(paves, fragments, i, away.point);
+            const clear = leave.clear and try in_face.placeWithin(paves.decide, body, g, at.middle, at.gap, edges, diag) == .inside and
+                try departs(allocator, paves, seams, fragments, i, other, g, n_g, at, across, diag);
             return .{ .class = faceSide(paves, fragments, i, body, g, n_g, across), .clear = clear };
         },
     }
 }
 
-/// Where fragment `i`, leaving a piece of its section with face `g` (outward normal
-/// `n_g`) at `middle` along `into` (`across` = `into`·`n_g`), has gone `reach` behind or
-/// in front of `g`'s plane (`point`), and that point put back on the plane (`foot`): where
-/// the fragment's side is read. The turn is the side only where the fragment leaves the
-/// piece that far, the point in the fragment (`fragmentHolds`), while over `g`, its foot in
-/// `g`; a face the fragment runs off before it is past the tolerance of `g`, or a
-/// fragment that ends before it is, bounds nothing there beyond the tolerance, and the
-/// fragment's side is another's to show. OCCT's `IsInternalFace` reads a split face's
-/// state at a point of the face offset from the section edge past the tolerance
-/// (`BOPTools_AlgoTools3D::PointNearEdge`, a point inside the face).
+/// Where a seam is read: the piece's `middle`, the larger `gap` of its ends, and the way
+/// `into` the fragment leaves it.
+const Reading = struct { middle: Vec3, gap: f64, into: Vec3 };
+
+/// Whether fragment `i`, leaving a piece at `at.middle` along `at.into` (`across` =
+/// `into`·`n_g`), shows its side of face `g` of operand `other` (outward normal `n_g`)
+/// clearly: the point where it has gone the reach behind or in front of `g`'s plane lies
+/// in the fragment (`fragmentHolds`), and that point put back on the plane lies in `g`
+/// beyond reach of its boundary (`in_face.placeWithin`). The one test of every face a seam
+/// reads: a section's face (`pieceSide`) and each face of an edge's wedge (`wedgeSide`). A
+/// face the fragment runs off before it is past the tolerance of it, or a fragment that
+/// ends before it is, bounds nothing there beyond the tolerance, and the fragment's side is
+/// another's to show. OCCT's `IsInternalFace` reads a split face's state at a point of the
+/// face offset from the section edge past the tolerance
+/// (`BOPTools_AlgoTools3D::PointNearEdge`, a point inside the face), at a section edge and
+/// at an edge of the other solid alike.
 /// A hull's edge across a plate's end, the plate 3 tolerances thick, lay on the end over
 /// the plate's thickness, and the hull's face along it left the end 17.5° off it toward the
 /// plate's inside: 1.8e-5 behind the end at most before it ran out under the plate's bottom,
@@ -555,13 +568,20 @@ fn pieceSide(allocator: std.mem.Allocator, paves: *const Paves, seams: *Seams, f
 /// plate's side, read inside where its section with the side read it outside; a wall's
 /// face along a plate's end, a strip of it 3.6e-4 wide beside its section with the end
 /// and within 1.5e-4 of it, read outside where the fragment's sections with a hull's
-/// faces read it inside (`unclassified`; the sessions on 419c261b, fa and fd).
-const Departure = struct { point: Vec3, foot: Vec3 };
-
-fn departure(body: *const Body, g: types.FaceIndex, n_g: Vec3, middle: Vec3, into: Vec3, across: f64, reach: f64) Departure {
-    const q = vec.addScaled(middle, into, reach / @abs(across));
+/// faces read it inside (`unclassified`; the sessions on 419c261b, fa and fd). A fragment
+/// of a box's side in the plane of a hull's edge, the edge's two faces 6° apart and a third
+/// face of the other operand (another hull's bottom, which the edge pierced) meeting both
+/// along edges that ran within reach of the piece: past the tolerance the fragment lay
+/// behind that bottom, inside, as its section with it read, but the piece along the edge
+/// read the wedge of the two faces alone, outside, the feet of its departures behind the
+/// bottom and off both faces (`unclassified`; the locus_solids session on c3df3d81, fk).
+fn departs(allocator: std.mem.Allocator, paves: *const Paves, seams: *Seams, fragments: *const Fragments, i: usize, other: u1, g: types.FaceIndex, n_g: Vec3, at: Reading, across: f64, diag: *Diagnostics) Error!bool {
+    const body = paves.operands[other];
+    const q = vec.addScaled(at.middle, at.into, incidence.reach(paves.tol, at.gap) / @abs(across));
     const origin = planar_faces.frameOf(body, g).?.origin;
-    return .{ .point = q, .foot = vec.addScaled(q, n_g, -vec.dot(vec.sub(q, origin), n_g)) };
+    const foot = vec.addScaled(q, n_g, -vec.dot(vec.sub(q, origin), n_g));
+    const edges = try seams.edgesOf(allocator, paves, other, g, diag);
+    return try in_face.placeWithin(paves.decide, body, g, foot, at.gap, edges, diag) == .inside and fragmentHolds(paves, fragments, i, q);
 }
 
 /// Whether point `q`, on the plane of fragment `i`'s face, lies in the fragment: inside
@@ -666,8 +686,9 @@ pub fn cornersSide(paves: *const Paves, fragments: *const Fragments, i: usize, b
     return if (front) .outside else .inside;
 }
 
-/// The side of operand `other` that direction `into` leaves its edge `e` towards, in a face of
-/// normal `normal`: in the material between the edge's two faces, behind both at a convex
+/// The side of operand `other` that the fragment leaves its edge `e` towards (at `at`, in a
+/// face of normal `normal`), and whether it shows it clearly: in the material between the
+/// edge's two faces, behind both at a convex
 /// edge and behind either at a concave one. A face of the two in one plane with the
 /// fragment's bounds the material along that plane, so the other face decides alone where
 /// `into` runs beyond the edge, away from it: in front of the other at a convex edge, behind
@@ -706,8 +727,13 @@ pub fn cornersSide(paves: *const Paves, fragments: *const Fragments, i: usize, b
 /// running onto a face in that plane (one region with it, the twins' to decide) or along
 /// a face to rounding, or both faces in that plane. With neither face in that plane, each
 /// shows the side the fragment's corners lie on where they lie on one side of it, as a
-/// section's does (`faceSide`; ci, ew).
-fn wedgeSide(paves: *const Paves, fragments: *const Fragments, i: usize, other: u1, e: types.EdgeIndex, normal: Vec3, into: Vec3, diag: *Diagnostics) Error!?Class {
+/// section's does (`faceSide`; ci, ew). Clear only where the fragment leaves the edge past
+/// the tolerance of each face it reads while over that face (`departs`, as a section's
+/// face): near the edge's end a third face of the operand may bound the material within
+/// reach of the piece, its edges with the two faces running there across the fragment's
+/// plane, and the wedge alone then reads a sliver of the fragment (fk).
+fn wedgeSide(allocator: std.mem.Allocator, paves: *const Paves, seams: *Seams, fragments: *const Fragments, i: usize, other: u1, e: types.EdgeIndex, normal: Vec3, at: Reading, diag: *Diagnostics) Error!?Side {
+    const into = at.into;
     const face = fragments.items.items[i].face;
     const body = paves.operands[other];
     const edge = body.edge(e);
@@ -741,7 +767,8 @@ fn wedgeSide(paves: *const Paves, fragments: *const Fragments, i: usize, other: 
         // shows, not where its corners lie off that plane (fh)
         const turn = vec.dot(into, other_n);
         if (@abs(turn) <= SIDE_ROUNDING) return null;
-        return if (turn < 0) .inside else .outside;
+        const clear = try departs(allocator, paves, seams, fragments, i, other, if (in_plane[0]) f2 else f1, other_n, at, turn, diag);
+        return .{ .class = if (turn < 0) .inside else .outside, .clear = clear };
     }
     // Along a face to rounding, no side (as a section's, `pieceSide`)
     const across = [2]f64{ vec.dot(into, n1), vec.dot(into, n2) };
@@ -751,7 +778,9 @@ fn wedgeSide(paves: *const Paves, fragments: *const Fragments, i: usize, other: 
     const behind_first = faceSide(paves, fragments, i, body, f1, n1, across[0]) == .inside;
     const behind_second = faceSide(paves, fragments, i, body, f2, n2, across[1]) == .inside;
     const inside = if (convex) behind_first and behind_second else behind_first or behind_second;
-    return if (inside) .inside else .outside;
+    const clear = try departs(allocator, paves, seams, fragments, i, other, f1, n1, at, across[0], diag) and
+        try departs(allocator, paves, seams, fragments, i, other, f2, n2, at, across[1], diag);
+    return .{ .class = if (inside) .inside else .outside, .clear = clear };
 }
 
 fn corrupt(diag: *Diagnostics) Error {
