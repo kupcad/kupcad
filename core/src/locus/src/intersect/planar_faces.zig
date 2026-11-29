@@ -199,8 +199,8 @@ pub fn pointBefore(p: Vec3, q: Vec3) bool {
 
 /// Whether point `p` comes before `q` along a line of direction `line` (`lineDirection`'s):
 /// by their positions along it, two at one position by the points themselves
-/// (`pointBefore`). The first, exact pass of `Along.sort`, which takes positions the same to
-/// rounding as one and orders those across the line.
+/// (`pointBefore`). The exact pass of `Along.places`, which then cuts the points into
+/// places along the line, unordered within each.
 pub fn alongBefore(line: Vec3, p: Vec3, q: Vec3) bool {
     const sp = vec.dot(p, line);
     const sq = vec.dot(q, line);
@@ -208,43 +208,28 @@ pub fn alongBefore(line: Vec3, p: Vec3, q: Vec3) bool {
     return pointBefore(p, q);
 }
 
-/// The order of points two planar faces share along their line (D28's ties): by their
-/// positions along it; positions the same to rounding (`canonical.sameToRounding`) by their
-/// positions across it, along `line × (n_a + n_b)`, the faces' outward normals summed.
-/// Points on two faces lie within the tolerance of the faces' line, not on it, so two can
-/// be at one position and apart across it, and their order decides which gaps are pieces.
-/// The order does not change when the faces are swapped (the line's direction is the line's
-/// own, `lineDirection`, and the sum is symmetric) nor when they are moved whole: a move
-/// that turns the line's direction over reverses the positions along it and across it
-/// together, so the whole order reverses and the same consecutive pairs are gaps. By their
-/// numbering, which follows the operands', a hull's bottom edge on a box's bottom face and
-/// the box's edge on the hull's side, their ends at the box's side 3.2e-5 apart, were
-/// joined one way round and not the other (the sessions on 3681979b, be); by their
-/// coordinates, which a turn changes, the same two were joined in place and not turned an
-/// eighth about (1, 2, 3), where the two positions are one to rounding only and the line's
-/// direction turned over (audit of the ties, 2026-11-22). Faces facing opposite ways have
-/// no across direction either way round would agree on (their normals summed are noise),
-/// and two at one position along their line are refused (`at_tolerance`); so are two at
-/// one position across it too. Points within `one` of each other are one point, in any
-/// order (the overlap rules' marks, each face's corner on the other's plane once from each
-/// face, before they are merged), and tie with nothing.
-///
-/// The paves' merged vertices are not ordered across at all (`places`): no sign of the
-/// line and the normals is the same with the faces swapped and turned over by a mirror.
+/// Points two planar faces share, along their line (D28's ties): points on two faces lie
+/// within the tolerance of the faces' line, not on it, so two can be at one place along it
+/// and apart across it, and which gaps between them are pieces then hangs on no order
+/// (`places`). The line's direction is the line's own (`lineDirection`), so a pair of faces
+/// taken in either order sorts its points alike. Faces facing opposite ways have no across
+/// either way round would agree on, and two of their points at one position along the line
+/// to rounding are refused (`at_tolerance`). Points within `one` of each other are one
+/// point, in any order, and tie with nothing.
 pub const Along = struct {
     line: Vec3,
-    across: ?Vec3,
+    /// Whether the faces face opposite ways, parallel within the angular tolerance.
+    opposite: bool,
     /// How near two points are one point.
     one: f64,
 
     pub fn init(line: Vec3, out_a: Vec3, out_b: Vec3, one: f64, tol: Tolerance) Along {
-        const opposite = vec.dot(out_a, out_b) < 0 and tol.parallel(out_a, out_b);
-        return .{ .line = line, .across = if (opposite) null else vec.normalized(vec.cross(line, vec.add(out_a, out_b))), .one = one };
+        return .{ .line = line, .opposite = vec.dot(out_a, out_b) < 0 and tol.parallel(out_a, out_b), .one = one };
     }
 
-    /// What `sort` and `places` refuse: two points at one place along the line and across
-    /// it, or along it with no across (`at`); or, in `places`, two whose place hangs on the
-    /// angle between them to rounding (`steep`, with its comparison).
+    /// What `places` refuses: two points at one place along the line with no across
+    /// (`at`); or two whose place hangs on the angle between them to rounding (`steep`,
+    /// with its comparison).
     pub fn Refusal(comptime T: type) type {
         return union(enum) { at: [2]T, steep: struct { pair: [2]T, comparison: canonical.Comparison } };
     }
@@ -256,11 +241,17 @@ pub const Along = struct {
     }
 
     /// Whether `p` and `q` are at one place along the line by the angle whose sine is
-    /// `ratio`: along it at most `ratio` times across it; at that to rounding, the
-    /// comparison.
-    fn steepPair(self: Along, ratio: f64, across: Vec3, p: Vec3, q: Vec3, scale: f64) union(enum) { yes, no, at: canonical.Comparison } {
-        const along = @abs(vec.dot(vec.sub(q, p), self.line));
-        const limit = ratio * @abs(vec.dot(vec.sub(q, p), across));
+    /// `ratio`: along it at most `ratio` times across it, across being the whole of their
+    /// separation square to the line; at that to rounding, the comparison. Across measured
+    /// along `line × (n_a + n_b)` alone, two corners of a gap between two walls,
+    /// apart along the normals' sum only, were 0 along and 0 across to rounding, refused
+    /// as at the angle, where they are at one position along the line exactly (the
+    /// overlap rules' marks, which take their places since fo).
+    fn steepPair(self: Along, ratio: f64, p: Vec3, q: Vec3, scale: f64) union(enum) { yes, no, at: canonical.Comparison } {
+        const d = vec.sub(q, p);
+        const s = vec.dot(d, self.line);
+        const along = @abs(s);
+        const limit = ratio * vec.length(vec.addScaled(d, self.line, -s));
         const c = canonical.Comparison.distance(along, limit, scale);
         if (@abs(along - limit) <= c.band) return .{ .at = c };
         return if (along < limit) .yes else .no;
@@ -287,51 +278,8 @@ pub const Along = struct {
         return scale;
     }
 
-    /// Sorts `items`, each a point by `pointOf(context, item)`, in this order; what it
-    /// refuses first (`Refusal`), or null. Two tied along and across keep the exact order
-    /// (`alongBefore`) among themselves.
-    pub fn sort(self: Along, comptime T: type, items: []T, context: anytype, comptime pointOf: fn (@TypeOf(context), T) Vec3) ?Refusal(T) {
-        const scale = self.exact(T, items, context, pointOf);
-        var tie: ?Refusal(T) = null;
-        var i: usize = 0;
-        while (i < items.len) {
-            var j = i + 1;
-            while (j < items.len) : (j += 1) {
-                const px = pointOf(context, items[j - 1]);
-                const py = pointOf(context, items[j]);
-                if (!canonical.sameToRounding(vec.dot(px, self.line), vec.dot(py, self.line), scale)) break;
-            }
-            defer i = j;
-            if (j - i < 2) continue;
-            const run = items[i..j];
-            const across = self.across orelse {
-                for (run, 0..) |x, k| for (run[k + 1 ..]) |y| {
-                    if (tie == null and self.two(pointOf(context, x), pointOf(context, y))) tie = .{ .at = .{ x, y } };
-                };
-                continue;
-            };
-            // Across, as far to rounding in the exact order (a stable sort of a short run)
-            const Across = struct {
-                ctx: @TypeOf(context),
-                across: Vec3,
-                scale: f64,
-                fn lessThan(o: @This(), x: T, y: T) bool {
-                    const kx = vec.dot(pointOf(o.ctx, x), o.across);
-                    const ky = vec.dot(pointOf(o.ctx, y), o.across);
-                    return kx < ky and !canonical.sameToRounding(kx, ky, o.scale);
-                }
-            };
-            std.sort.insertion(T, run, Across{ .ctx = context, .across = across, .scale = scale }, Across.lessThan);
-            for (run[0 .. run.len - 1], run[1..]) |x, y| {
-                const px = pointOf(context, x);
-                const py = pointOf(context, y);
-                if (tie == null and self.two(px, py) and canonical.sameToRounding(vec.dot(px, across), vec.dot(py, across), scale)) tie = .{ .at = .{ x, y } };
-            }
-        }
-        return tie;
-    }
-
-    /// The places along the line of `items` (the paves' merged vertices on two faces),
+    /// The places along the line of `items` (the paves' merged vertices on two faces, the
+    /// overlap rules' marks),
     /// each a point by `pointOf(context, item)`: `items` sorted in the exact order along
     /// it, and cut into groups, `starts` given at least one more slot than there are
     /// items. Two points whose separation lies across the line within the angle whose sine
@@ -339,8 +287,8 @@ pub const Along = struct {
     /// whatever their positions round to; a group is every point from one such pair's first
     /// to its last, along the line, and groups of them that overlap along it are one (a
     /// lone point a group of its own). A pair at that angle to rounding is refused
-    /// (`steep`, D27); with no across direction (faces facing opposite ways), points at
-    /// one position to rounding are one place, and two of them refused (`at`).
+    /// (`steep`, D27); with no across (faces facing opposite ways), points at one position
+    /// to rounding are one place, and two of them refused (`at`).
     ///
     /// A group is not ordered: each of its pairs, and each of its points with each of the
     /// groups' either side, is a piece the faces may share (`boolean/pave.zig`'s face–face),
@@ -377,11 +325,11 @@ pub const Along = struct {
             const px = pointOf(context, x);
             for (items[i + 1 ..], i + 1..) |y, j| {
                 const py = pointOf(context, y);
-                const one_place = if (self.across) |across| switch (self.steepPair(ratio, across, px, py, scale)) {
+                const one_place = if (self.opposite) canonical.sameToRounding(vec.dot(px, self.line), vec.dot(py, self.line), scale) else switch (self.steepPair(ratio, px, py, scale)) {
                     .yes => true,
                     .no => false,
                     .at => |c| return .{ .refused = .{ .steep = .{ .pair = .{ x, y }, .comparison = c } } },
-                } else canonical.sameToRounding(vec.dot(px, self.line), vec.dot(py, self.line), scale);
+                };
                 if (one_place) starts[i] = j;
             }
         }
@@ -396,7 +344,7 @@ pub const Along = struct {
             i = j;
         }
         starts[groups] = items.len;
-        if (self.across == null) for (starts[0..groups], starts[1 .. groups + 1]) |from, to| {
+        if (self.opposite) for (starts[0..groups], starts[1 .. groups + 1]) |from, to| {
             const group = items[from..to];
             for (group, 0..) |x, k| for (group[k + 1 ..]) |y| {
                 if (self.two(pointOf(context, x), pointOf(context, y))) return .{ .refused = .{ .at = .{ x, y } } };
@@ -420,25 +368,14 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, fa: types.FaceIndex, b
     if (marks.items.len == 0) return .apart;
     const along = lineDirection(vec.normalized(vec.cross(frame_a.z, frame_b.z)) orelse return .apart);
 
-    // Along the line, a mark within the zone of the one before it being that one. Planes
-    // parallel within the angular tolerance have no line of their own (their normals'
-    // cross product is noise), and what the rules find of such faces is their distance
-    // (`nearest`), so their marks keep the exact order, whatever ties it has
-    const order = Along.init(along, outward(a, fa), outward(b, fb), tol.zone, tol);
-    if (tol.parallel(frame_a.z, frame_b.z)) {
-        const Exact = struct {
-            fn lessThan(line: Vec3, p: Mark, q: Mark) bool {
-                return alongBefore(line, p.p, q.p);
-            }
-        };
-        std.mem.sort(Mark, marks.items, along, Exact.lessThan);
-    } else {
-        // A body made: two marks at one place along and across the line to rounding (apart
-        // along the normals' sum) keep the exact order, their gaps either way round within
-        // the tolerance of each other; the boolean refuses them when it makes the body
-        // (`boolean/pave.zig`'s face–face)
-        _ = order.sort(Mark, marks.items, {}, markPoint);
-    }
+    // In the exact order along the line, a mark within the zone of the one before it being
+    // that one: each face's corner on the other's plane comes once from each face
+    const Exact = struct {
+        fn lessThan(line: Vec3, p: Mark, q: Mark) bool {
+            return alongBefore(line, p.p, q.p);
+        }
+    };
+    std.mem.sort(Mark, marks.items, along, Exact.lessThan);
     var kept: usize = 0;
     for (marks.items) |m| {
         if (kept > 0 and tol.samePoint(m.p, marks.items[kept - 1].p)) {
@@ -450,36 +387,79 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, fa: types.FaceIndex, b
     }
     const points = marks.items[0..kept];
 
+    // The places along the line, as the paves cut the merged vertices both faces hold
+    // (`Along.places`, `boolean/pave.zig`'s face–face): two marks whose separation lies
+    // across the line within the angular tolerance are at one place, and a place is not
+    // ordered, so no order across the line decides which gaps are pieces. Ordered across by
+    // `line × (n_a + n_b)`, which a mirror turns over while the line, its largest component
+    // positive, need not turn, a hull's corner 2e-5 off a box's side by its edge and the
+    // side's corner beside it, 8.7e-5 apart across the line of the hull's face with the side,
+    // were joined in place along the hull's edge and mirrored straight to the side's far
+    // corner, a gap whose middle lay inside both faces 4.3e-5 from their boundaries: a
+    // difference made in place and refused mirrored (the solids oracle's mirrored replay on
+    // cf0456b6, fo). Planes parallel within the angular tolerance have no line of their own
+    // (their normals' cross product is noise), and what the rules find of such faces is
+    // their distance (`nearest`), so their marks keep the exact order, each a place of its
+    // own, whatever ties it has
+    var starts: std.ArrayList(usize) = .empty;
+    defer starts.deinit(allocator);
+    try starts.resize(allocator, points.len + 1);
+    var places: usize = points.len;
+    if (tol.parallel(frame_a.z, frame_b.z)) {
+        for (starts.items, 0..) |*start, i| start.* = i;
+    } else {
+        const order = Along.init(along, outward(a, fa), outward(b, fb), tol.zone, tol);
+        places = switch (order.places(Mark, points, {}, markPoint, tol.angleSine(), starts.items)) {
+            .groups => |n| n,
+            .refused => |refusal| return switch (refusal) {
+                .at => |tie| diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(fb)), .label = "two points of two faces facing opposite ways, at one place along the faces' line to rounding", .measured = vec.distance(tie[0].p, tie[1].p), .threshold = tol.xsect }),
+                .steep => |at| diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(fb)), .label = "two points of two faces whose place along the faces' line hangs on the angular tolerance to rounding", .measured = at.comparison.measured, .threshold = at.comparison.limit }),
+            },
+        };
+    }
+
     // A piece is a gap between crossings, each end in both faces and the gap in both by its
     // middle, as the paves cut a section (`boolean/pave.zig`'s face–face): a gap's middle
     // can be within the zone of a face whose end of it is twice that outside, and a piece
     // reaching that end put a point of one face's boundary on the other face (the overlap
     // rules' find in the solids fuzzer, 2026-11-13: a box's corner the intersection
     // tolerance and a rounding from a triangle's corner); a crossing in both with no such
-    // gap either side is a piece of its own, a point. A run of gaps was one piece, judged by
-    // its ends and its middle as one straight segment, while a crossing in the band where
-    // planes at a shallow angle stay within the tolerance of each other lies off their line:
-    // a notch's apex 6e-5 under a plate's edge, the plate turned 0.3 rad, in both faces, the
-    // run's middle over the notch in neither (the edge-case matrix, 2026-11-16). A gap's
-    // middle is a point that is no vertex, placed with no gap, as the paves place it: the
-    // ends' gaps reach the curve both lie on, not another edge one of them ends (a slit's
-    // mouth 9e-5 along the line, its sides at 26.6° to it, its middle 2.01e-5 from them,
-    // was on the slit's face by the ends' gaps of 2.5e-6 and in the other face: the faces
-    // "touched", a pinch; the 10K session on b1053969)
+    // gap is a piece of its own, a point. The gaps are each pair of a place's marks and each
+    // of its marks with each of the next place's, as the paves ask them. A run of gaps was
+    // one piece, judged by its ends and its middle as one straight segment, while a
+    // crossing in the band where planes at a shallow angle stay within the tolerance of
+    // each other lies off their line: a notch's apex 6e-5 under a plate's edge, the plate
+    // turned 0.3 rad, in both faces, the run's middle over the notch in neither (the
+    // edge-case matrix, 2026-11-16). A gap's middle is a point that is no vertex, placed
+    // with no gap, as the paves place it: the ends' gaps reach the curve both lie on, not
+    // another edge one of them ends (a slit's mouth 9e-5 along the line, its sides at 26.6°
+    // to it, its middle 2.01e-5 from them, was on the slit's face by the ends' gaps of
+    // 2.5e-6 and in the other face: the faces "touched", a pinch; the 10K session on
+    // b1053969)
     const first = pieces.items.len;
-    var joined = false;
-    for (points, 0..) |m, i| {
-        if (!try inBoth(a, fa, b, fb, m.p, m.gap, m.vertex, tol, diag)) {
-            joined = false;
-            continue;
+    const in_both = try allocator.alloc(bool, points.len);
+    defer allocator.free(in_both);
+    for (points, in_both) |m, *in| in.* = try inBoth(a, fa, b, fb, m.p, m.gap, m.vertex, tol, diag);
+    const joined = try allocator.alloc(bool, points.len);
+    defer allocator.free(joined);
+    @memset(joined, false);
+    for (0..places) |k| {
+        const next_end = if (k + 1 < places) starts.items[k + 2] else starts.items[k + 1];
+        for (starts.items[k]..starts.items[k + 1]) |i| {
+            if (!in_both[i]) continue;
+            for (i + 1..next_end) |j| {
+                if (!in_both[j]) continue;
+                const m = points[i];
+                const n = points[j];
+                if (!try inBoth(a, fa, b, fb, vec.lerp(m.p, n.p, 0.5), 0, .{}, tol, diag)) continue;
+                try pieces.append(allocator, .{ .a = m.p, .b = n.p, .gap_a = m.gap, .gap_b = n.gap, .vertex_a = m.vertex, .vertex_b = n.vertex });
+                joined[i] = true;
+                joined[j] = true;
+            }
         }
-        const next_joined = i + 1 < points.len and try inBoth(a, fa, b, fb, points[i + 1].p, points[i + 1].gap, points[i + 1].vertex, tol, diag) and try inBoth(a, fa, b, fb, vec.lerp(m.p, points[i + 1].p, 0.5), 0, .{}, tol, diag);
-        if (next_joined) {
-            try pieces.append(allocator, .{ .a = m.p, .b = points[i + 1].p, .gap_a = m.gap, .gap_b = points[i + 1].gap, .vertex_a = m.vertex, .vertex_b = points[i + 1].vertex });
-        } else if (!joined) {
-            try pieces.append(allocator, .{ .a = m.p, .b = m.p, .gap_a = m.gap, .gap_b = m.gap, .vertex_a = m.vertex, .vertex_b = m.vertex });
-        }
-        joined = next_joined;
+    }
+    for (points, in_both, joined) |m, in, piece| {
+        if (in and !piece) try pieces.append(allocator, .{ .a = m.p, .b = m.p, .gap_a = m.gap, .gap_b = m.gap, .vertex_a = m.vertex, .vertex_b = m.vertex });
     }
     return if (pieces.items.len > first) .crossing else .apart;
 }

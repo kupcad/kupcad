@@ -3080,7 +3080,7 @@ fn corrupt(diag: *Diagnostics) Error {
     return diag.fail(error.NotValid, .{ .code = .loop_not_closed, .label = "an operand" });
 }
 
-/// Merged vertex `v`'s point among `points` (`planar_faces.Along.sort`'s accessor).
+/// Merged vertex `v`'s point among `points` (`planar_faces.Along.places`' accessor).
 fn mergedPoint(points: []const Vec3, v: u32) Vec3 {
     return points[v];
 }

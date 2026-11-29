@@ -456,6 +456,33 @@ const FH_BOX = [2]vec.Vec3{ .{ 2, 3, 1 }, .{ 4, 4, 2 } };
 const FH_BOX_NUDGE: vec.Vec3 = .{ 2e-4, 2e-2, -5e-5 };
 const FH_BOX_SHIFTS = [_]f64{ 0, 2e-5, -2e-5 };
 const FH_BOX_LIFTS = [_]f64{ 0, -3e-5, -1e-4, 3e-5 };
+/// Find fo (the locus_solids session on cf0456b6, session 2, run 54846), as the fuzzer
+/// drew it, at mixed zones: the hull of `FO_HULL` scaled `FO_HULL_SCALE` and nudged
+/// `FO_HULL_NUDGE`, less the box over `FO_BOX` moved `FO_BOX_MOVE` and nudged
+/// `FO_BOX_NUDGE`, less the wall about `FO_WALL_AT` across `FO_WALL_LO` to `FO_WALL_HI`
+/// (`FO_WALL_XSECTS` thick at a zone of `FO_WALL_ZONE`) turned `FO_WALL_TURN` about
+/// `FO_WALL_AXIS` through the grid's middle and nudged `FO_WALL_NUDGE`, less the top box
+/// over `FO_TOP` nudged `FO_TOP_NUDGE`, then each of `FO_TOP_SHIFTS` more in x and each of
+/// `FO_TOP_SLIDES` more in y: its side the find's 1.5 tolerances inside the hull's apex
+/// over the first box's side, then nearer, past the apex and clear of it.
+const FO_HULL = [_]vec.Vec3{ .{ 2, 1, 2 }, .{ 1, 0, 0 }, .{ 3, 1, 0 }, .{ 0, 1, 0 }, .{ 1, 0, 3 }, .{ 3, 3, 0 }, .{ 1, 0, 0 }, .{ 0, 0, 1 } };
+const FO_HULL_SCALE: vec.Vec3 = .{ 2, 2, 2 };
+const FO_HULL_NUDGE: vec.Vec3 = .{ 1e-5, 5e-6, -2e-3 };
+const FO_BOX = [2]vec.Vec3{ .{ 2, 2, 2 }, .{ 4, 4, 4 } };
+const FO_BOX_MOVE: vec.Vec3 = .{ 0, 0, -1 };
+const FO_BOX_NUDGE: vec.Vec3 = .{ -1e-5, -1e-5, 0 };
+const FO_WALL_AT: vec.Vec3 = .{ 3, 3, 2 };
+const FO_WALL_LO: vec.Vec3 = .{ 1, 1, 1 };
+const FO_WALL_HI: vec.Vec3 = .{ 4, 4, 4 };
+const FO_WALL_XSECTS: f64 = 2.1;
+const FO_WALL_ZONE: f64 = 2e-5;
+const FO_WALL_TURN: f64 = 0.014142253476507214;
+const FO_WALL_AXIS: vec.Vec3 = .{ 1, 2, 3 };
+const FO_WALL_NUDGE: vec.Vec3 = .{ -2e-5, 1e-5, 4e-5 };
+const FO_TOP = [2]vec.Vec3{ .{ 0, 0, 3 }, .{ 4, 4, 4 } };
+const FO_TOP_NUDGE: vec.Vec3 = .{ -3.9999999943156584e-5, 3.9999999943156584e-5, 0 };
+const FO_TOP_SHIFTS = [_]f64{ 0, 1e-5, -1e-5, -1e-4 };
+const FO_TOP_SLIDES = [_]f64{ 0, -4e-5 };
 /// Find fk (the locus_solids session on c3df3d81, session 1, run 49136), as the fuzzer
 /// drew it: the hull of `FK_HULL` nudged `FK_HULL_NUDGE` joined with the hull of
 /// `FK_OTHER_HULL` moved `FK_OTHER_MOVE` and nudged `FK_OTHER_NUDGE`, then the box over
@@ -3397,6 +3424,98 @@ test "Fuzz solids: a seam along an edge of the other shows its side clearly only
     };
 }
 
+test "Fuzz solids: two faces' marks at one place along their line are not ordered across it, a hull's apex beside a box's corner refused alike mirrored, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find fo on cf0456b6 (run 54846), as the fuzzer drew it:
+    // ((hull − box) − wall) − top box. The last difference leaves a sliver of the hull over
+    // the first box's side, the hull's apex 2e-5 off that side's plane, beside the side's
+    // corner where the top box's side cuts the hull's face: the two 8.7e-5 apart, at one
+    // place along the line of the hull's face with the side. The result's features are
+    // nearer than its minimum feature size, so the overlap rules decide it, and they joined
+    // the marks along that line in their order across it, by `line × (n_a + n_b)`: in place
+    // along the hull's edge (each gap on both faces' boundaries), mirrored straight from
+    // the side's far corner to the apex, a gap inside both faces 4.3e-5 from their
+    // boundaries (`below_feature_size`): made in place, refused mirrored (the oracle's
+    // mirrored replay). A mirror turns that order over while the line need not turn; the
+    // marks at one place are not ordered, every pair asked, as the paves ask them (dv):
+    // refused alike. The top box shifted by each of `FO_TOP_SHIFTS` more in x and each of
+    // `FO_TOP_SLIDES` more in y, the pair moved by each of the moves, the union and the
+    // intersection decided alike either way round, every operation through the solids
+    // oracles; and the chain as drawn through the mirrored replay
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.rotate(vec.Z3, std.math.pi),
+        Affine.mirror(vec.X3),
+        Affine.translate(EI_FAR),
+        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FO_HULL, &diag);
+    defer hull_shape.deinit();
+    var hull_body = try euPlaced(&hull_shape, 0, FO_HULL_SCALE, vec.ZERO3, FO_HULL_NUDGE, &diag);
+    defer hull_body.deinit();
+    var box_shape = try boxFrom(FO_BOX[0], FO_BOX[1], tol, &diag);
+    defer box_shape.deinit();
+    var box = try euPlaced(&box_shape, 0, null, FO_BOX_MOVE, FO_BOX_NUDGE, &diag);
+    defer box.deinit();
+    const wall_index = std.mem.indexOfScalar(f64, &GAP_XSECTS, FO_WALL_XSECTS).?;
+    const wall_gap: GapShape = .{ .kind = .wall, .at = FO_WALL_AT, .lo = FO_WALL_LO, .hi = FO_WALL_HI, .xsects = wall_index };
+    var wall_shape = try wall_gap.build(tolerance.Tolerance.fromZone(FO_WALL_ZONE), &diag);
+    defer wall_shape.deinit();
+    const wall_place = Affine.translate(FO_WALL_NUDGE).compose(&Affine.rotateAbout(middle, vec.normalized(FO_WALL_AXIS).?, FO_WALL_TURN));
+    var wall = try transform.transform(talloc.allocator(), &wall_shape, &wall_place, .{}, &diag);
+    defer wall.deinit();
+    var top_shape = try boxFrom(FO_TOP[0], FO_TOP[1], tol, &diag);
+    defer top_shape.deinit();
+    var cut = try solid_boolean.tests.sound(&hull_body, &box, .difference);
+    defer cut.deinit();
+    var walled = try solid_boolean.tests.sound(&cut, &wall, .difference);
+    defer walled.deinit();
+    // The chain as drawn, mirrored as the oracle replays it
+    {
+        var top = try euPlaced(&top_shape, 0, null, vec.ZERO3, FO_TOP_NUDGE, &diag);
+        defer top.deinit();
+        const steps = [_]oracle.Step{ .{ .other = box, .op = .difference }, .{ .other = wall, .op = .difference } };
+        if (solid_boolean.pipeline.boolean(talloc.allocator(), &walled, &top, .difference, .{}, &diag, null)) |made| {
+            var result = made;
+            defer result.deinit();
+            const all = steps ++ [_]oracle.Step{.{ .other = top, .op = .difference }};
+            try oracle.expectMirrored(&hull_body, &all, &result, SOLID_REACH, &diag);
+        } else |err| {
+            try oracle.clean(err);
+            try oracle.expectMirroredRefused(&hull_body, &steps, &top, .difference, &diag);
+        }
+    }
+    for (FO_TOP_SHIFTS) |shift| for (FO_TOP_SLIDES) |slide| {
+        var top = try euPlaced(&top_shape, 0, null, vec.ZERO3, vec.add(FO_TOP_NUDGE, .{ shift, slide, 0 }), &diag);
+        defer top.deinit();
+        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (moves, 0..) |move, m| {
+            var a = try transform.transform(talloc.allocator(), &walled, &move, .{}, &diag);
+            defer a.deinit();
+            var b = try transform.transform(talloc.allocator(), &top, &move, .{}, &diag);
+            defer b.deinit();
+            errdefer std.debug.print("the top box shifted {e} more in x and {e} in y, move {d}\n", .{ shift, slide, m });
+            outcomes[m] = try expectStepEitherWay(&a, &b, &diag);
+        }
+        // Mirrored as not, in place and far out (a mirror rounds nothing); turned, each
+        // operation as in place or refused, a distance at the band's edge rounded into it
+        // (D27, as `oracle.expectMovedWhole` allows a step moved whole: the union is
+        // refused `pinched` turned a quarter or a half, before as since)
+        for (outcomes[1..], 1..) |outcome, m| {
+            const unmirrored = outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES];
+            errdefer std.debug.print("the top box shifted {e} more in x and {e} in y, move {d}: {any}, unmoved or near {any}\n", .{ shift, slide, m, outcome, unmirrored });
+            if (m == 1 or m == 2) {
+                for (outcome, unmirrored) |op, plain| try testing.expect(op == .refused or std.meta.eql(op, plain));
+            } else try testing.expectEqualDeep(unmirrored, outcome);
+        }
+    };
+}
+
 /// The step of `a` and `b` either way round (`expectStepWith`), the union and the
 /// intersection decided alike both ways: refused for the same finding or made with the
 /// same counts. The outcomes of `a` with `b`, by `oracle.OPS`.
@@ -4713,6 +4832,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // ends and within it along the line: an edge too short for the checker, NotValid
         // (pave.along: lengths along an edge are its line's)
         "solids 1 8 3 2 0 0 0 4 0 0 2 3 2 2 1 1 4 3 1 1 1 1 2 2 0 0 0 2 1 2 -2 5 -2 5 2 3 0 2 4 3 4 2 4 2 0 0 0 1 -2 4 10 12 0 1 0 0 1 2 3 0 3 1 1 3 7 -2 16 1",
+        // The locus_solids session on cf0456b6 (fo, run 54846): ((hull − box) − wall) − box,
+        // a sliver of the hull over the first box's side, its apex beside the side's corner
+        // at one place along their faces' line: the overlap rules joined the two in their
+        // order across the line, made in place and refused mirrored (planar_faces.meet: the
+        // marks at one place unordered, every pair asked, as the paves')
+        "solids 1 8 2 1 2 1 0 0 3 1 0 0 1 0 1 0 3 3 3 0 1 0 0 0 0 1 1 0 2 2 2 5 3 14 13 3 3 0 2 4 2 4 2 4 1 1 4 4 -2 4 1 2 3 1 3 3 1 4 3 1 4 2 1 4 0 3 5 6 3 7 3 1 1 0 0 4 0 4 3 4 1 2 10 9 0 3 1 3 2 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

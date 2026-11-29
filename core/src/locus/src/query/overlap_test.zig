@@ -397,7 +397,7 @@ fn placedOutline(outline: [4]vec.Vec2, narrow_first: bool, quarter: usize, mirro
     return points;
 }
 
-test "overlap: a narrow side face folded within the zone of its neighbour's edge covers no region of it, whichever face comes first, turned or mirrored" {
+test "overlap: a narrow side face folded within the zone of its neighbour's edge covers no region of it, and the face past the fold touching the neighbour along the fold's far edge is a pinch, whichever face comes first, turned or mirrored" {
     // The nightly's find (2026-11-21, bu): a sheet's corner where a side 2.1e-5 long
     // leaves a long one at 64.7°, its far end 1.9e-5 over the long side's line and 9e-6
     // back along it. Extruded, the narrow side face lies in the long one's plane (both its
@@ -405,7 +405,18 @@ test "overlap: a narrow side face folded within the zone of its neighbour's edge
     // the overlay of the two was taken in the first face's plane, so with the narrow face
     // first the long face, flattened 64.7° into its plane, covered it (`faces_intersect`),
     // and with the long face first the narrow one was a strip within the zone of their
-    // shared edge, no region. The plane that holds both decides (`planar_faces.Holder`)
+    // shared edge, no region. The plane that holds both decides (`planar_faces.Holder`).
+    // The face after the fold has its edge at the fold's far end 1.9e-5 from the long
+    // face's plane, over it, and 2.1e-5 from its boundary, past the intersection
+    // tolerance: the solid touches itself along that edge, a pinch (in OCCT's terms a
+    // vertex within the tolerance of a face it does not bound). That edge and the long
+    // face's at the corner are at one place along the two faces' line at both ends, and
+    // the rules asked only the gaps the marks' order across the line left, two diagonals
+    // between the edges, each on both boundaries by its middle, so the prism was called
+    // sound; every pair of a place asked (`planar_faces.meet`, as the paves ask them since
+    // dv; fo), the far edge is asked too. Refused `pinched` in every order, turned and
+    // mirrored; covering a region together, the narrow and the long face would be
+    // `below_feature_size` (`faces_intersect`, which the rules name before a pinch)
     for (FOLDS) |outline| for ([_]bool{ false, true }) |narrow_first| for (0..QUARTER_TURNS) |quarter| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("narrow side first {}, {d} quarter turns, mirrored {}\n", .{ narrow_first, quarter, mirrored });
         var diag = Diagnostics.init(testing.allocator);
@@ -413,9 +424,8 @@ test "overlap: a narrow side face folded within the zone of its neighbour's edge
         const points = placedOutline(outline, narrow_first, quarter, mirrored);
         var sheet = try primitives.polygon(testing.allocator, tol, &points, &diag);
         defer sheet.deinit();
-        var prism = try sweep.extrude(testing.allocator, &sheet, .{ 0, 0, FOLD_HEIGHT }, .{}, &diag);
-        defer prism.deinit();
-        try expectSound(&prism);
+        try testing.expectError(error.Degenerate, sweep.extrude(testing.allocator, &sheet, .{ 0, 0, FOLD_HEIGHT }, .{}, &diag));
+        try testing.expectEqual(diagnostics.Code.pinched, diag.first().?.code);
     };
 }
 

@@ -1960,8 +1960,16 @@ kernel's own sheets are made by the overlay and are not run through it again (Le
 2026-11-16; no host path loads a sheet's structure today, the JSON reader's fuzz target
 grades every sheet it loads); for solids with planar faces, since 2026-11-12,
 `query/overlap.zig`: two faces meet only on both their boundaries (what they share, by
-`intersect/planar_faces.zig`, within `xsect` of an edge of each, a piece a run of
-crossings in both faces, an edge's end within `xsect` and its gap of the other's plane
+`intersect/planar_faces.zig`, within `xsect` of an edge of each, a piece a gap between
+crossings in both faces, the crossings at one place along the faces' line not ordered
+across it, every pair of a place and each of its crossings with each of the next place's
+asked, as the paves ask their merged vertices (`planar_faces.Along.places`: ordered across
+by the outward normals summed, which a mirror turns over while the line need not, a hull's
+apex beside a box's corner 8.7e-5 across the line was joined along the hull's edge in
+place and straight past it mirrored, a gap inside both faces, find fo, 2026-11-29; at one
+place by the separation's whole component square to the line, not its component along
+the normals' cross alone, by which two corners apart only along the normals' sum were at
+the angle to rounding), an edge's end within `xsect` and its gap of the other's plane
 being its crossing there, as the boolean's vertex–face has it (a vertex of the face itself
 on it, plane and boundary, by record, `planar_faces.VertexOf`, never measured: a result's
 vertex whose gap covered its edges' lines to D27's band, `cover.coverLine`, lay on its own
@@ -1979,12 +1987,17 @@ region together, by the overlay of the two in the plane that holds both, the one
 face lies in (`planar_faces.Holder`), not the first face's: a narrow face lies in a plane
 it stands at an angle to, and the other face, flattened into the narrow face's own plane,
 covered it, so the rule's verdict on a narrow face folded within the zone of its
-neighbour's edge went by which face came first, 2026-11-21, bu; two faces each in the
+neighbour's edge went by which face came first, 2026-11-21, bu; the face past such a fold,
+its edge at the fold's far end over the neighbour and past the tolerance from its
+boundary, touches the neighbour there, a pinch, which the crossings' order across the line
+hid, asking two diagonals between the edges instead, find fo; two faces each in the
 other's plane are overlaid in the first's, at the bands of their model coordinates, so
 the frame decides nothing, find fj, §6), so solids touching along a line or at a
 point pass, a point of two shells' faces needing only one's boundary (a corner on a face
 splits no face; a vertex loop could record it, once the mesher and the STEP writer take
-one), and a face passing through or lying on another does not (`faces_intersect`);
+one), and a face passing through or lying on another does not (`faces_intersect`,
+named before any pinch the pairs find, the pairs and a place's pieces taking no order a
+mirror keeps, find fo);
 and each shell lies where the other shells' winding numbers sum to 0 for an outer shell
 and 1 for a void, at a point inside one of its faces clear of every other shell (`overlap.onShell`: on a face of another the other winds a half, on an edge of it twice a half, a whole number that counts nothing; two solids touching along a line through a face's centroid were said to overlap, find dk, 2026-11-22) (`shell_overlaps`; each face's solid
 angle summed over its own triangulation, spurs and slits taken out (`triangulate.splitSlits`: a step the loop runs both ways bounds nothing, a bridge from the outer loop to a hole as much as a spur; a bridge was handed to the triangulator whole and refused, find cp, 2026-11-22), never a fan from one corner,

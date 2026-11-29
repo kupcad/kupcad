@@ -518,6 +518,13 @@ fn facePairs(allocator: std.mem.Allocator, body: *const Body, index: *const inde
     // Each pair once, so an unstable sort gives the items' order too
     std.sort.pdq([2]u32, collect.out.items, {}, Collect.lessThan);
 
+    // Faces meeting away from their boundaries anywhere are the body's finding, a pinch
+    // only where none do: the pairs come in the faces' order, which a mirror or the
+    // operands' order renumbers, and a pinch found first named a body whose faces also
+    // lay on each other (a narrow side folded back over its neighbour, extruded: the
+    // neighbour and the face after the fold touching along the fold's far edge, and the
+    // narrow face over the neighbour, pinched mirrored and `below_feature_size` in place)
+    var pinched: ?struct { shell: types.ShellIndex, face: types.FaceIndex } = null;
     var pieces: std.ArrayList(Piece) = .empty;
     defer pieces.deinit(allocator);
     for (collect.out.items) |pair| {
@@ -534,20 +541,36 @@ fn facePairs(allocator: std.mem.Allocator, body: *const Body, index: *const inde
             .crossing => {
                 const apart = shell_f != shell_g;
                 // Two shells of one solid meet nowhere; two solids may touch
-                if (apart and solids.same(shell_f, shell_g) and pieces.items.len > 0) return pinch(diag, shell_f, g);
+                if (apart and solids.same(shell_f, shell_g) and pieces.items.len > 0) {
+                    if (pinched == null) pinched = .{ .shell = shell_f, .face = g };
+                    continue;
+                }
+                // The pieces at one place along the faces' line are not ordered
+                // (`planar_faces.meet`), so the pair's finding is not its first piece's: a
+                // piece passing into both faces is the faces meeting away from their
+                // boundaries, whatever piece only touches; one shell touching itself (a
+                // piece on a face's boundary, inside the other) a pinch
+                var touches = false;
                 for (pieces.items) |piece| {
                     if (try onBoundaries(body, f, g, piece, apart, tol, diag)) continue;
-                    // One shell touching itself (on a face's boundary, inside the other)
-                    if (!apart and try touching(body, f, g, piece, tol, diag)) return pinch(diag, shell_f, g);
+                    if (!apart and try touching(body, f, g, piece, tol, diag)) {
+                        touches = true;
+                        continue;
+                    }
                     return diag.fail(error.NotValid, .{ .code = .faces_intersect, .entity = .of(.face, @backingInt(f)), .measured = @floatFromInt(@backingInt(g)) });
                 }
+                if (touches and pinched == null) pinched = .{ .shell = shell_f, .face = g };
             },
             .coplanar => |holder| if (try coplanarOverlap(allocator, body, f, g, planar_faces.frameOf(body, if (holder == .first) f else g).?, tol, diag)) {
-                if (!near and backToBack(body, f, g, solids)) return pinch(diag, shell_f, g);
+                if (!near and backToBack(body, f, g, solids)) {
+                    if (pinched == null) pinched = .{ .shell = shell_f, .face = g };
+                    continue;
+                }
                 return diag.fail(error.NotValid, .{ .code = .faces_intersect, .entity = .of(.face, @backingInt(f)), .measured = @floatFromInt(@backingInt(g)) });
             },
         }
     }
+    if (pinched) |at| return pinch(diag, at.shell, at.face);
 }
 
 /// Whether faces `f` and `g`, lying in one plane and covering a region together, are of one
