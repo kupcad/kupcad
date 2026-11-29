@@ -909,7 +909,15 @@ fn lessPair(_: void, x: [2]u32, y: [2]u32) bool {
 /// boundary: `i`'s sample farthest from its edges. The corners are one decision, as a
 /// face's are in the paves (`Filler.liesIn`): a corner clearly off the plane decides it,
 /// whatever the others, and only with none off is a corner at its reach to rounding
-/// refused (D27). Refusing at the first such corner hung on which corner a loop starts
+/// refused (D27), and only where the sample is over `j`: the corners and the sample are
+/// one conjunction, either clearly false deciding it whatever the other (as
+/// `planar_faces.onPlaneOf` refuses a height at its band only where the point is not
+/// outside the face). Refused on the corners first, a strip of a box's side along its
+/// edge with the box's bottom, the tolerance to rounding tall, was refused against the
+/// bottom, though its sample lay on the bottom's boundary: in the intersection taking the
+/// side's copy of a coplanar region, not in the one taking the other operand's copy, whose
+/// faces were square to the strip's to the last bit, not facing apart to rounding (fy,
+/// the locus_solids session on 42ba0dd6). Refusing at the first such corner hung on which corner a loop starts
 /// at, which the operands' order changes: a hull's side piece, one corner the tolerance
 /// to rounding over the hull's bottom and another eight tolerances over it, was refused
 /// in a hull's intersection with a plate and made in the plate's with the hull (the
@@ -930,19 +938,20 @@ fn lyingOn(allocator: std.mem.Allocator, paves: *const pave.Paves, fragments: *c
         corners = canonical.both(corners, paves.onPlane(plane, m));
         if (corners == .apart) return false;
     };
-    switch (corners) {
-        .same => {},
-        .apart => return false,
-        .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, fj.face), .label = "a piece of a face lying on another face of its operand or not, a corner at the reach of its plane to rounding", .measured = c.measured, .threshold = c.limit }),
-    }
+    if (corners == .apart) return false;
     samples.clearRetainingCapacity();
     try classify.sample(allocator, paves, fragments, i, samples);
-    for (samples.items) |p| switch (try planar_faces.placed(body, g, p, 0, paves.tol, diag)) {
-        .inside => return aroundPoint(paves, fragments, j, frame, planar_faces.flat(frame, p), std.math.maxInt(u32)),
-        .outside, .boundary => return false,
+    const over = for (samples.items) |p| switch (try planar_faces.placed(body, g, p, 0, paves.tol, diag)) {
+        .inside => break aroundPoint(paves, fragments, j, frame, planar_faces.flat(frame, p), std.math.maxInt(u32)),
+        .outside, .boundary => break false,
         .at_tolerance => continue,
+    } else false;
+    if (!over) return false;
+    return switch (corners) {
+        .same => true,
+        .apart => unreachable,
+        .at_tolerance => |c| diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, fj.face), .label = "a piece of a face lying on another face of its operand or not, a corner at the reach of its plane to rounding", .measured = c.measured, .threshold = c.limit }),
     };
-    return false;
 }
 
 /// Whether fragment `i` holds the point `at` (merged vertex `m`) strictly inside, by the

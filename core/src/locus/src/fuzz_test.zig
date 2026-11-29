@@ -563,6 +563,25 @@ const FX_HULL_MOVE: vec.Vec3 = .{ 0, 1, 0 };
 const FX_HULL_NUDGE: vec.Vec3 = .{ 0, 0, 2e-5 };
 const FX_HULL_SHIFTS = [_]f64{ 0, 5e-6, -5e-6, 1e-5, 1e-4, -1e-4 };
 const FX_HULL_LIFTS = [_]f64{ 0, -5e-6, 5e-6, 1e-5, 5e-5 };
+/// Find fy (the locus_solids session on 42ba0dd6, session 2, run 17595), as the fuzzer drew
+/// it at the tests' zone: the box over `FY_FIRST` moved `FY_FIRST_MOVE` and nudged
+/// `FY_FIRST_NUDGE`, meeting the box over `FY_SECOND` turned a half turn about y through the
+/// grid's middle, moved `FY_SECOND_MOVE` and nudged `FY_SECOND_NUDGE`; that and the box over
+/// `FY_THIRD` nudged `FY_THIRD_NUDGE` and each of `FY_THIRD_LIFTS` in z. The intersection of
+/// the first two is a box whose side at x = 3 (the turned box's, its normal 1.2e-16 off
+/// square to the bottom's) the third box's side shares; the third's top lies over the
+/// bottom by the tolerance and 5.7e-14 in the find (the band at the model's size), its
+/// bottom's corners 1e-5 under its plane; lifted, the tolerance less the band, the
+/// tolerance, and clear either side of it.
+const FY_FIRST = [2]vec.Vec3{ .{ 0, 2, 0 }, .{ 3, 4, 4 } };
+const FY_FIRST_MOVE: vec.Vec3 = .{ 0, -0.5, 1 };
+const FY_FIRST_NUDGE: vec.Vec3 = .{ 1e-5, 0, 0 };
+const FY_SECOND = [2]vec.Vec3{ .{ 2, 2, 2 }, .{ 4, 3, 3 } };
+const FY_SECOND_MOVE: vec.Vec3 = .{ 1, 0, 0 };
+const FY_SECOND_NUDGE: vec.Vec3 = .{ 0, -2e-3, -1e-5 };
+const FY_THIRD = [2]vec.Vec3{ .{ 2, 1, 0 }, .{ 3, 4, 1 } };
+const FY_THIRD_NUDGE: vec.Vec3 = .{ 0, 5e-6, 0 };
+const FY_THIRD_LIFTS = [_]f64{ 2.000000005684342e-5, 1.9999999943156583e-5, 2e-5, 1.5e-5, 2.5e-5 };
 /// Find fu (the locus_solids session on 634fd16f, session 3, run 148895), as the fuzzer drew
 /// it, all at the tests' zone: the plate with a gap of `FU_PLATE_XSECTS` tolerances about
 /// `FU_FIRST_AT` across `FU_FIRST_LO` to `FU_FIRST_HI`, moved `FU_FIRST_MOVE` and nudged
@@ -4377,6 +4396,82 @@ fn fmOperands(hull_nudge: vec.Vec3, piece: f64, move: *const Affine, diag: *Diag
     return .{ a, b };
 }
 
+test "Fuzz solids: a strip of a face along its edge with a face of its own operand, the tolerance to rounding tall, is not refused as lying on that face, mirrored, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find fy on 42ba0dd6 (run 17595), as the fuzzer drew it:
+    // box ∩ box ∩ box. The last step keeps a strip of the first two's side at x = 3, from
+    // its bottom edge up to the third box's top, the tolerance and 5.7e-14 over the
+    // bottom's plane (the band at the model's size). The side's normal is 1.2e-16 off
+    // square to the bottom's (the half turn), so the two faces face apart to rounding, and
+    // the strip was asked whether it lies on the bottom (`pipeline.lyingOn`): its top
+    // corners at the reach of the plane to rounding refused it (`at_tolerance`), though
+    // its sample lay on the bottom's boundary, so it lay over no inside point of it either
+    // way. The other way round the third box's side is the region's copy kept, square to
+    // its faces to the last bit, and the intersection was made. The corners refuse at
+    // their band only where the sample is over the face: made alike. The third box lifted
+    // by each of `FY_THIRD_LIFTS`, the chain moved whole by each of the moves (the first
+    // step made of the moved solids), the last step's union and intersection decided
+    // alike either way round, every operation through the solids oracles
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.rotate(vec.Z3, std.math.pi),
+        Affine.mirror(vec.X3),
+        Affine.translate(EI_FAR),
+        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
+    var first_shape = try boxFrom(FY_FIRST[0], FY_FIRST[1], tol, &diag);
+    defer first_shape.deinit();
+    var first = try euPlaced(&first_shape, 0, null, FY_FIRST_MOVE, FY_FIRST_NUDGE, &diag);
+    defer first.deinit();
+    var second_shape = try boxFrom(FY_SECOND[0], FY_SECOND[1], tol, &diag);
+    defer second_shape.deinit();
+    var second_place = Affine.rotateAbout(middle, vec.Y3, std.math.pi);
+    second_place = Affine.translate(FY_SECOND_MOVE).compose(&second_place);
+    second_place = Affine.translate(FY_SECOND_NUDGE).compose(&second_place);
+    var second = try transform.transform(talloc.allocator(), &second_shape, &second_place, .{}, &diag);
+    defer second.deinit();
+    // The first step moved whole (made of the moved solids, numbered as the move has them)
+    var meets: [moves.len]Body = undefined;
+    var built: usize = 0;
+    defer for (meets[0..built]) |*body| body.deinit();
+    for (moves) |move| {
+        var a = try transform.transform(talloc.allocator(), &first, &move, .{}, &diag);
+        defer a.deinit();
+        var b = try transform.transform(talloc.allocator(), &second, &move, .{}, &diag);
+        defer b.deinit();
+        meets[built] = try solid_boolean.tests.sound(&a, &b, .intersection);
+        built += 1;
+    }
+    var third_shape = try boxFrom(FY_THIRD[0], FY_THIRD[1], tol, &diag);
+    defer third_shape.deinit();
+    for (FY_THIRD_LIFTS) |lift| {
+        var third = try euPlaced(&third_shape, 0, null, vec.ZERO3, vec.add(FY_THIRD_NUDGE, .{ 0, 0, lift }), &diag);
+        defer third.deinit();
+        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (moves, 0..) |move, m| {
+            var c = try transform.transform(talloc.allocator(), &third, &move, .{}, &diag);
+            defer c.deinit();
+            errdefer std.debug.print("the third box lifted {e}, move {d}\n", .{ lift, m });
+            outcomes[m] = try expectStepEitherWay(&meets[m], &c, &diag);
+        }
+        // Mirrored as not, in place and far out (a mirror rounds nothing); turned, each
+        // operation as in place or refused, a distance at the band's edge rounded into it
+        // (D27, as `oracle.expectMovedWhole` allows a step moved whole)
+        for (outcomes[1..], 1..) |outcome, m| {
+            const unmirrored = outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES];
+            errdefer std.debug.print("the third box lifted {e}, move {d}: {any}, unmoved or near {any}\n", .{ lift, m, outcome, unmirrored });
+            if (m == 1 or m == 2) {
+                for (outcome, unmirrored) |op, plain| try testing.expect(op == .refused or std.meta.eql(op, plain));
+            } else try testing.expectEqualDeep(unmirrored, outcome);
+        }
+    }
+}
+
 test "Fuzz solids: a corner on an edge whose end a merge moved off its line, its foot within the tolerance of the edge's other end along the line, is refused in the paves, never left for the checker" {
     talloc.begin();
     defer talloc.end();
@@ -5786,6 +5881,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // corners with the plate's corner edge, two at 19°; one edge of the first operand
         // asked per piece, refused A ∪ B, made B ∪ A (every edge of each asked, `commonBlocks`)
         "solids 3 0 5 0 2 4 1 2 3 3 1 3 2 0 2 2 6 3 1 2 3 4 2 3 3 4 0 3 5 3 2 11 10 10 1 1 1 4 3 4 0 2 3 4 3 2 0 2 3 0 1 2 0 2 7 7 2",
+        // The locus_solids session on 42ba0dd6 (fy, run 17595): box ∩ box ∩ box, a strip of
+        // the turned box's side along its edge with the bottom, the tolerance to rounding
+        // tall, facing the bottom apart to rounding: its corners refused it as lying on the
+        // bottom though its sample lay on the bottom's boundary; refused A ∩ B, made B ∩ A
+        // (the corners refuse at their band only where the sample is over the face)
+        "solids 0 0 3 2 4 0 4 1 1 5 -1 2 15 3 2 0 2 4 2 3 2 3 0 1 1 2 2 14 6 6 2 1 0 2 3 1 4 0 1 3 1 0 3 11 11 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

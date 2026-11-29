@@ -1399,7 +1399,14 @@ importing only those before it, which the layering test holds):**
   `Paves.onPlane`): one clearly off the plane decides it, and only with none off is a
   corner at its reach to rounding refused (D27; refused at the first such corner, a
   hull's side piece with another corner eight tolerances off was refused or made by
-  where its loop began, which the operands' order changes: the sessions on ab354a0a, bh).
+  where its loop began, which the operands' order changes: the sessions on ab354a0a, bh),
+  and only where the sample is over the other face: corners and sample are one
+  conjunction, either clearly false deciding it, as `planar_faces.onPlaneOf` refuses a
+  height at its band only where the point is not outside the face (a strip of a turned
+  box's side along its edge with the bottom, the tolerance to rounding tall, its normal
+  facing the bottom's apart by 1.2e-16, was refused though its sample lay on the bottom's
+  boundary; the other way round the other operand's copy of the side was kept, square to
+  its faces exactly, and made: find fy, 2026-11-29).
   Two kept fragments of one operand over the same pieces between merged vertices are one
   region of it, as twins of the two operands are, and are refused alike with no point of
   either needed clear of the other's boundary (a hull's fin cut 8.2e-5 under its tip, its
