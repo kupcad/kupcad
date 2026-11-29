@@ -531,17 +531,22 @@ pub fn run(allocator: std.mem.Allocator, a: *const Body, b: *const Body, tol: To
 }
 
 /// A pair of edges of the two operands and their lines' nearest points (`edgeEdge`): the
-/// parameters along each, the distance between them and the point halfway.
+/// parameters along each, the distance between them and the point halfway, and the sine
+/// of the angle between the lines.
 const Crossing = struct {
     ea: types.EdgeIndex,
     eb: types.EdgeIndex,
     closest: [2]f64,
     gap: f64,
     mid: Vec3,
+    sine: f64,
 
-    /// Nearer first; the sort (a block sort, stable) keeps pairs as near in their order.
+    /// Nearer first, as near the steeper first (placed better along both lines: two lines
+    /// stay within a reach of each other over the reach's excess over their gap divided by
+    /// the sine); the sort (a block sort, stable) keeps pairs as near and as steep in their
+    /// order.
     fn nearer(_: void, x: Crossing, y: Crossing) bool {
-        return x.gap < y.gap;
+        return x.gap < y.gap or (x.gap == y.gap and x.sine > y.sine);
     }
 };
 
@@ -1178,15 +1183,28 @@ const Filler = struct {
     /// edge–face's crossings came first (the locus fuzzer, the same day: a hull's corner
     /// 2.2e-4 from a plate's edge, its edge passing the plate's 9.8e-5 away 2e-4 from the
     /// corner, made one way round and refused the other). The pairs are taken nearest
-    /// first (by the distance between their lines; pairs as near in their order): which
-    /// crossing becomes the merged vertex, and which others then share it, is the nearest
-    /// meeting's, the least uncertain, never the edges' numbering. In the numbering's
-    /// order a near miss came first and stood for the meeting: a tetrahedron's apex
-    /// 2.5e-5 from a hull's edge, one of its edges crossing that edge exactly and two
-    /// others passing it 6.9e-6 and 1.6e-5 away; the exact crossing first, the others
-    /// shared its vertex and the union was made, the two near misses first (the solids
-    /// mirrored, the hull's edges numbered otherwise), two vertices 2.24e-5 apart and the
-    /// union refused `below_feature_size` (cg's family, cj, 2026-11-22). OCCT merges the
+    /// first (by the distance between their lines; pairs as near the steeper first, by
+    /// the sine of the angle between the lines; pairs as near and as steep in their
+    /// order): which crossing becomes the merged vertex, and which others then share it,
+    /// is the nearest meeting's, the least uncertain, never the edges' numbering. In the
+    /// numbering's order a near miss came first and stood for the meeting: a
+    /// tetrahedron's apex 2.5e-5 from a hull's edge, one of its edges crossing that edge
+    /// exactly and two others passing it 6.9e-6 and 1.6e-5 away; the exact crossing
+    /// first, the others shared its vertex and the union was made, the two near misses
+    /// first (the solids mirrored, the hull's edges numbered otherwise), two vertices
+    /// 2.24e-5 apart and the union refused `below_feature_size` (cg's family, cj,
+    /// 2026-11-22). Pairs as near are common: an edge parallel to a face, the tolerance
+    /// less a hair over it, is as near every edge of the face it passes. Of two crossings
+    /// of one edge with two others, the steeper's point is the nearer to the other's
+    /// line (their distance times the shallower's sine, against times the steeper's), so
+    /// the steeper's vertex can stand for both where either can, then on both edges and
+    /// the shallower pair sharing it. In the numbering's order a box's edge 1e-5 inside a
+    /// solid's bottom, passing a corner of it 3.6e-5 away, crossed the corner's two edges
+    /// of the bottom 4.4e-5 apart, at 76° and 34°: the steep crossing first, its vertex
+    /// 2.43e-5 from the other edge, on it, and the union made; the shallow one first
+    /// (the solids mirrored), its vertex 4.27e-5 from the steep edge, within reach of
+    /// both faces of that edge, and the union refused `below_feature_size` (find ft,
+    /// 2026-11-29). OCCT merges the
     /// new vertices whose tolerances meet into one at their box's centre
     /// (`BOPAlgo_PaveFiller::TreatNewVertices`), growing its tolerance; with the
     /// tolerance fixed that vertex's gap passed the zone, and both refused.
@@ -1209,7 +1227,8 @@ const Filler = struct {
             const closest = closestOnLines(p0, d0, q0, d1) orelse continue;
             const c0 = vec.addScaled(p0, d0, closest[0]);
             const c1 = vec.addScaled(q0, d1, closest[1]);
-            candidates.appendAssumeCapacity(.{ .ea = ea, .eb = eb, .closest = closest, .gap = vec.distance(c0, c1), .mid = vec.lerp(c0, c1, 0.5) });
+            const sine = vec.length(vec.cross(d0, d1)) / (vec.length(d0) * vec.length(d1));
+            candidates.appendAssumeCapacity(.{ .ea = ea, .eb = eb, .closest = closest, .gap = vec.distance(c0, c1), .mid = vec.lerp(c0, c1, 0.5), .sine = sine });
         }
         std.mem.sort(Crossing, candidates.items, {}, Crossing.nearer);
         for (candidates.items) |candidate| {

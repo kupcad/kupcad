@@ -1061,7 +1061,14 @@ importing only those before it, which the layering test holds):**
   ball past it is; the pairs taken nearest first, so which crossing a merged vertex stands
   for, and which others share it, is the nearest meeting's, not the numbering's: a
   tetrahedron's apex 2.5e-5 from a hull's edge, its edges crossing that edge exactly and
-  6.9e-6 and 1.6e-5 off, made the union one way and refused it mirrored, cj, 2026-11-22)
+  6.9e-6 and 1.6e-5 off, made the union one way and refused it mirrored, cj, 2026-11-22;
+  pairs as near taken the steeper first, by the sine of the angle between the lines: an
+  edge parallel to a face is as near every edge of it it passes, and of two crossings of
+  one edge the steeper's point is the nearer to the other's line, so its vertex stands for
+  both where either can; a box's edge 1e-5 inside a solid's bottom crossed two edges at a
+  corner of it 4.4e-5 apart, at 76° and 34°, the shallow crossing first in the numbering's
+  order, its vertex 4.27e-5 from the steep edge within reach of both faces of it, refused
+  `below_feature_size`, and made mirrored, ft, 2026-11-29)
   (parallel lines skipped: their overlaps
   are made of vertex–edge's paves; two edges with a pave in common skipped, two straight
   edges meeting once, there, however far the computed point is: at a shallow angle they

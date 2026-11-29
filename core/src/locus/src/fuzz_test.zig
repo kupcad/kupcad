@@ -521,6 +521,27 @@ const FR_THIRD_NUDGE: vec.Vec3 = .{ -1e-5, 0, 2e-5 };
 const FR_THIRD_SHIFTS = [_]f64{ 5e-6, -5e-6, 0, 1e-5, 1.5e-5 };
 const FR_MOVE_AXIS: vec.Vec3 = .{ 1, 2, 3 };
 const FR_MOVE_SHIFT: vec.Vec3 = .{ 1e5, -2e5, 3e5 };
+/// Find ft (the locus_solids session on 634fd16f, session 1, run 51290), as the fuzzer drew
+/// it, at the tests' zone: the hull of `FT_HULL` turned `FT_HULL_TURN` about `FT_HULL_AXIS`
+/// through the grid's middle and nudged `FT_HULL_NUDGE`, joined with the box over `FT_BOX`
+/// nudged `FT_BOX_NUDGE`, less the hull of `FT_CUT` nudged `FT_CUT_NUDGE`; then with the box
+/// over `FT_TOP` nudged `FT_TOP_NUDGE` (each of `FT_TOP_SLIDES` more in y and of
+/// `FT_TOP_LIFTS` more in z). The top box's bottom edge along x lies 1e-5 inside the first
+/// box's bottom and passes a corner of it 3.6e-5 away in the find, crossing the corner's two
+/// edges of the bottom, at 76° and 34° to it, 4.4e-5 apart; slid, from 4e-5 to 2.5e-5 away,
+/// and lifted, 6e-6 to 1.4e-5 inside.
+const FT_HULL = [_]vec.Vec3{ .{ 1, 4, 2 }, .{ 2, 3, 1 }, .{ 4, 4, 2 }, .{ 4, 1, 4 }, .{ 2, 0, 4 }, .{ 1, 2, 2 }, .{ 0, 2, 1 }, .{ 0, 2, 4 } };
+const FT_HULL_AXIS: vec.Vec3 = .{ 1, 2, 3 };
+const FT_HULL_TURN: f64 = std.math.pi / 4.0;
+const FT_HULL_NUDGE: vec.Vec3 = .{ 2e-5, 2e-3, 1e-5 };
+const FT_BOX = [2]vec.Vec3{ .{ 0, 2, 3 }, .{ 4, 4, 4 } };
+const FT_BOX_NUDGE: vec.Vec3 = .{ 0, 2e-5, -1.9999999943156583e-5 };
+const FT_CUT = [_]vec.Vec3{ .{ 4, 2, 4 }, .{ 1, 4, 1 }, .{ 3, 1, 3 }, .{ 4, 2, 3 }, .{ 4, 2, 4 }, .{ 1, 4, 2 }, .{ 1, 2, 0 } };
+const FT_CUT_NUDGE: vec.Vec3 = .{ -1e-5, 5e-6, 1.9999999943156583e-5 };
+const FT_TOP = [2]vec.Vec3{ .{ 1, 1, 3 }, .{ 4, 3, 4 } };
+const FT_TOP_NUDGE: vec.Vec3 = .{ 0, 1e-5, -1e-5 };
+const FT_TOP_SLIDES = [_]f64{ 0, 5e-6, 1e-5, -5e-6 };
+const FT_TOP_LIFTS = [_]f64{ 0, -4e-6, 4e-6 };
 /// Find fq (the locus session on cf0456b6, session 1, run 38428), as the fuzzer drew it,
 /// at the tests' zone: the box over `FQ_FIRST` turned π about z and nudged
 /// `FQ_FIRST_NUDGE`, joined with the box over `FQ_SECOND` moved `FQ_SECOND_MOVE` and
@@ -3987,6 +4008,112 @@ test "Fuzz solids: a coplanar group's plane chosen by what it moves takes two pl
     };
 }
 
+test "Fuzz solids: two crossings of one edge with two edges of a corner, as near, are taken the steeper first, its vertex standing for both, mirrored, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find ft on 634fd16f (run 51290), as the fuzzer drew it:
+    // (hull ∪ box) − hull, then with a top box. The top box's bottom edge, 1e-5 inside the
+    // first box's bottom, crosses two edges of the bottom at one of its corners, 4.4e-5
+    // apart, both 1e-5 away (as near: an edge parallel to a face is as near every edge of
+    // it). The paves took such pairs in the edges' numbering, which a mirror changes: the
+    // steep crossing (76°) first, its vertex 2.43e-5 from the shallow edge (34°), on it,
+    // and the shallow pair took it; the shallow crossing first, its vertex 4.27e-5 from
+    // the steep edge and within reach of both faces of that edge (`featureSize`,
+    // `below_feature_size`): every operation refused forward, the union made mirrored (the
+    // oracle's mirrored replay). Pairs as near are taken the steeper first, whose point
+    // is the nearer to the other's line: made alike. The top box slid by each of
+    // `FT_TOP_SLIDES` more in y and lifted by each of `FT_TOP_LIFTS` more in z, the chain
+    // moved whole by each of the moves (a move of the first two steps' result keeps its
+    // numbering; the steps made again of the moved solids number it as the move has it),
+    // the last step's union and intersection decided alike either way round, every
+    // operation through the solids oracles; and the chain as drawn through the mirrored
+    // replay
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.rotate(vec.Z3, std.math.pi),
+        Affine.mirror(vec.X3),
+        Affine.translate(EI_FAR),
+        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FT_HULL, &diag);
+    defer hull_shape.deinit();
+    const hull_place = Affine.translate(FT_HULL_NUDGE).compose(&Affine.rotateAbout(middle, vec.normalized(FT_HULL_AXIS).?, FT_HULL_TURN));
+    var hull_body = try transform.transform(talloc.allocator(), &hull_shape, &hull_place, .{}, &diag);
+    defer hull_body.deinit();
+    var box_shape = try boxFrom(FT_BOX[0], FT_BOX[1], tol, &diag);
+    defer box_shape.deinit();
+    var box = try euPlaced(&box_shape, 0, null, vec.ZERO3, FT_BOX_NUDGE, &diag);
+    defer box.deinit();
+    var cut_shape = try solid_hull.hull(talloc.allocator(), tol, &FT_CUT, &diag);
+    defer cut_shape.deinit();
+    var cut = try euPlaced(&cut_shape, 0, null, vec.ZERO3, FT_CUT_NUDGE, &diag);
+    defer cut.deinit();
+    // The first two steps moved whole (made by booleans of the moved solids, which number
+    // the result's edges as the move leaves them, unlike a move of the result)
+    var cutaways: [moves.len]Body = undefined;
+    var built: usize = 0;
+    defer for (cutaways[0..built]) |*body| body.deinit();
+    for (moves) |move| {
+        var operands: [3]Body = undefined;
+        var placed: usize = 0;
+        defer for (operands[0..placed]) |*body| body.deinit();
+        for ([_]*const Body{ &hull_body, &box, &cut }) |solid| {
+            operands[placed] = try transform.transform(talloc.allocator(), solid, &move, .{}, &diag);
+            placed += 1;
+        }
+        var joined = try solid_boolean.tests.sound(&operands[0], &operands[1], .@"union");
+        defer joined.deinit();
+        cutaways[built] = try solid_boolean.tests.sound(&joined, &operands[2], .difference);
+        built += 1;
+    }
+    const cutaway = &cutaways[0];
+    var top_shape = try boxFrom(FT_TOP[0], FT_TOP[1], tol, &diag);
+    defer top_shape.deinit();
+    // The chain as drawn, each operation of the last step mirrored as the oracle replays it
+    {
+        var top = try euPlaced(&top_shape, 0, null, vec.ZERO3, FT_TOP_NUDGE, &diag);
+        defer top.deinit();
+        const steps = [_]oracle.Step{ .{ .other = box, .op = .@"union" }, .{ .other = cut, .op = .difference } };
+        for (oracle.OPS) |op| {
+            errdefer std.debug.print("the chain as drawn, the {t}\n", .{op});
+            if (solid_boolean.pipeline.boolean(talloc.allocator(), cutaway, &top, op, .{}, &diag, null)) |made| {
+                var result = made;
+                defer result.deinit();
+                const all = steps ++ [_]oracle.Step{.{ .other = top, .op = op }};
+                try oracle.expectMirrored(&hull_body, &all, &result, SOLID_REACH, &diag);
+            } else |err| {
+                try oracle.clean(err);
+                try oracle.expectMirroredRefused(&hull_body, &steps, &top, op, &diag);
+            }
+        }
+    }
+    for (FT_TOP_SLIDES) |slide| for (FT_TOP_LIFTS) |lift| {
+        var top = try euPlaced(&top_shape, 0, null, vec.ZERO3, vec.add(FT_TOP_NUDGE, .{ 0, slide, lift }), &diag);
+        defer top.deinit();
+        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (moves, 0..) |move, m| {
+            var b = try transform.transform(talloc.allocator(), &top, &move, .{}, &diag);
+            defer b.deinit();
+            errdefer std.debug.print("the top box slid {e} more in y and lifted {e}, move {d}\n", .{ slide, lift, m });
+            outcomes[m] = try expectStepEitherWay(&cutaways[m], &b, &diag);
+        }
+        // Mirrored as not, in place and far out (a mirror rounds nothing); turned, each
+        // operation as in place or refused, a distance at the band's edge rounded into it
+        // (D27, as `oracle.expectMovedWhole` allows a step moved whole)
+        for (outcomes[1..], 1..) |outcome, m| {
+            const unmirrored = outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES];
+            errdefer std.debug.print("the top box slid {e} more in y and lifted {e}, move {d}: {any}, unmoved or near {any}\n", .{ slide, lift, m, outcome, unmirrored });
+            if (m == 1 or m == 2) {
+                for (outcome, unmirrored) |op, plain| try testing.expect(op == .refused or std.meta.eql(op, plain));
+            } else try testing.expectEqualDeep(unmirrored, outcome);
+        }
+    };
+}
+
 /// The step of `a` and `b` either way round (`expectStepWith`), the union and the
 /// intersection decided alike both ways: refused for the same finding or made with the
 /// same counts. The outcomes of `a` with `b`, by `oracle.OPS`.
@@ -5340,6 +5467,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // by a rounding moved whole at the end and 3.55e-5 on, the touch's miter gone (a
         // T-junction is the curves' meeting, `sameMeeting`)
         "chain 3 8 3 0 3 6 5 0 4 4 0 4 4 3 6 0 2 3 2 2 4 2 3 1 1 1 2 3 4 5 3 0 3 2 4 4 1 1 1 1 1 3 0 1 0 0 1 3 0 8 3 4 5 5 2 1 1 1 4 6 5 6 4 2 6 0 1 1 0 4 1 3 0 4 3 2 3 3 4 0 3 4 1 1 4 4 4 6 3 4 4 3 3 3 3 1 1 5 1 5 1 2 4 1 3 1 5 3 6 0 2 3 5 5 0 2 0 3 3 4 2 4 0 1 12 0 2 4 1 16 3 1 4 4 2 6 5 3",
+        // The locus_solids session on 634fd16f (ft, run 51290): (hull ∪ box) − hull, then a
+        // box whose bottom edge, 1e-5 inside the first box's bottom, crosses two edges at a
+        // corner of it as near: taken in the edges' numbering, the shallow crossing first
+        // left a vertex within reach of two faces away from their edge, refused forward and
+        // made mirrored (pave.edgeEdge: pairs as near taken the steeper first)
+        "solids 1 8 1 4 2 2 3 1 4 4 2 4 1 4 2 0 4 1 2 2 0 2 1 0 2 4 0 3 2 3 7 13 5 10 3 2 0 0 4 2 4 3 4 3 1 0 7 10 5 0 3 1 7 4 2 4 1 4 1 3 1 3 4 2 3 4 2 4 1 4 2 1 2 0 3 1 6 3 9 3 1 1 0 1 4 1 3 3 4 3 2 2 5 6 1 0 4 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
