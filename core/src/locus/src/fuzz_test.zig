@@ -3535,6 +3535,140 @@ test "Fuzz solids: two faces' marks at one place along their line are not ordere
     // oracles; and the chain as drawn through the mirrored replay
     const moves = [_]Affine{
         Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.rotate(vec.Z3, std.math.pi),
+        Affine.mirror(vec.X3),
+        Affine.translate(EI_FAR),
+        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FO_HULL, &diag);
+    defer hull_shape.deinit();
+    var hull_body = try euPlaced(&hull_shape, 0, FO_HULL_SCALE, vec.ZERO3, FO_HULL_NUDGE, &diag);
+    defer hull_body.deinit();
+    var box_shape = try boxFrom(FO_BOX[0], FO_BOX[1], tol, &diag);
+    defer box_shape.deinit();
+    var box = try euPlaced(&box_shape, 0, null, FO_BOX_MOVE, FO_BOX_NUDGE, &diag);
+    defer box.deinit();
+    const wall_index = std.mem.indexOfScalar(f64, &GAP_XSECTS, FO_WALL_XSECTS).?;
+    const wall_gap: GapShape = .{ .kind = .wall, .at = FO_WALL_AT, .lo = FO_WALL_LO, .hi = FO_WALL_HI, .xsects = wall_index };
+    var wall_shape = try wall_gap.build(tolerance.Tolerance.fromZone(FO_WALL_ZONE), &diag);
+    defer wall_shape.deinit();
+    const wall_place = Affine.translate(FO_WALL_NUDGE).compose(&Affine.rotateAbout(middle, vec.normalized(FO_WALL_AXIS).?, FO_WALL_TURN));
+    var wall = try transform.transform(talloc.allocator(), &wall_shape, &wall_place, .{}, &diag);
+    defer wall.deinit();
+    var top_shape = try boxFrom(FO_TOP[0], FO_TOP[1], tol, &diag);
+    defer top_shape.deinit();
+    var cut = try solid_boolean.tests.sound(&hull_body, &box, .difference);
+    defer cut.deinit();
+    var walled = try solid_boolean.tests.sound(&cut, &wall, .difference);
+    defer walled.deinit();
+    // The chain as drawn, mirrored as the oracle replays it
+    {
+        var top = try euPlaced(&top_shape, 0, null, vec.ZERO3, FO_TOP_NUDGE, &diag);
+        defer top.deinit();
+        const steps = [_]oracle.Step{ .{ .other = box, .op = .difference }, .{ .other = wall, .op = .difference } };
+        if (solid_boolean.pipeline.boolean(talloc.allocator(), &walled, &top, .difference, .{}, &diag, null)) |made| {
+            var result = made;
+            defer result.deinit();
+            const all = steps ++ [_]oracle.Step{.{ .other = top, .op = .difference }};
+            try oracle.expectMirrored(&hull_body, &all, &result, SOLID_REACH, &diag);
+        } else |err| {
+            try oracle.clean(err);
+            try oracle.expectMirroredRefused(&hull_body, &steps, &top, .difference, &diag);
+        }
+    }
+    for (FO_TOP_SHIFTS) |shift| for (FO_TOP_SLIDES) |slide| {
+        var top = try euPlaced(&top_shape, 0, null, vec.ZERO3, vec.add(FO_TOP_NUDGE, .{ shift, slide, 0 }), &diag);
+        defer top.deinit();
+        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (moves, 0..) |move, m| {
+            var a = try transform.transform(talloc.allocator(), &walled, &move, .{}, &diag);
+            defer a.deinit();
+            var b = try transform.transform(talloc.allocator(), &top, &move, .{}, &diag);
+            defer b.deinit();
+            errdefer std.debug.print("the top box shifted {e} more in x and {e} in y, move {d}\n", .{ shift, slide, m });
+            outcomes[m] = try expectStepEitherWay(&a, &b, &diag);
+        }
+        // Mirrored as not, in place and far out (a mirror rounds nothing); turned, each
+        // operation as in place or refused, a distance at the band's edge rounded into it
+        // (D27, as `oracle.expectMovedWhole` allows a step moved whole: the union is
+        // refused `pinched` turned a quarter or a half, before as since)
+        for (outcomes[1..], 1..) |outcome, m| {
+            const unmirrored = outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES];
+            errdefer std.debug.print("the top box shifted {e} more in x and {e} in y, move {d}: {any}, unmoved or near {any}\n", .{ shift, slide, m, outcome, unmirrored });
+            if (m == 1 or m == 2) {
+                for (outcome, unmirrored) |op, plain| try testing.expect(op == .refused or std.meta.eql(op, plain));
+            } else try testing.expectEqualDeep(unmirrored, outcome);
+        }
+    };
+}
+
+test "Fuzz solids: a tied common block takes the line lying nearer the planes its faces may take, a hull's edge and a box's side the tolerance apart less a band, either way round, mirrored, turned and far" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find fp on cf0456b6 (run 38767), as the fuzzer drew it: (hull ∪
+    // hull) ∩ box. The second hull's edge along x = -2e-5 and the box's edge beside it,
+    // 2e-5 apart less a band, are one common block, a face of each along it (the hull's
+    // face and the box's side), so the block is tied (`Provenance.tiedLines`); neither
+    // line lies in both faces' planes, and it took the first operand's line. The
+    // intersection is a sliver wedge whose end face, a triangle 3.2e-5 by 8.7e-5, measured
+    // 0.92 of the least area that is no sliver's on the hull's line (`sliver_face`) and
+    // more on the box's: refused forward, made the other way round (the oracle's SwapMade).
+    // At one zone the line nearer the planes its faces may take, the box's (1.9e-5 off the
+    // hull's face, against 2e-5 off the box's side), either way round. The box slid by
+    // each of `FP_BOX_SLIDES` more in y and each of `FP_BOX_LIFTS` more in z, the pair
+    // moved by each of the moves, the union and the intersection decided alike either way
+    // round, every operation through the solids oracles
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.rotate(vec.Z3, std.math.pi),
+        Affine.mirror(vec.X3),
+        Affine.translate(EI_FAR),
+        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FP_HULL, &diag);
+    defer hull_shape.deinit();
+    var hull_body = try euPlaced(&hull_shape, 0, FP_HULL_SCALE, FP_HULL_MOVE, FP_HULL_NUDGE, &diag);
+    defer hull_body.deinit();
+    var other_shape = try solid_hull.hull(talloc.allocator(), tol, &FP_OTHER_HULL, &diag);
+    defer other_shape.deinit();
+    var other_body = try euPlaced(&other_shape, 0, null, FP_OTHER_MOVE, FP_OTHER_NUDGE, &diag);
+    defer other_body.deinit();
+    var joined = try solid_boolean.tests.sound(&hull_body, &other_body, .@"union");
+    defer joined.deinit();
+    var box_shape = try boxFrom(FP_BOX[0], FP_BOX[1], tol, &diag);
+    defer box_shape.deinit();
+    for (FP_BOX_SLIDES) |slide| for (FP_BOX_LIFTS) |lift| {
+        var box = try euPlaced(&box_shape, 0, null, vec.ZERO3, vec.add(FP_BOX_NUDGE, .{ 0, slide, lift }), &diag);
+        defer box.deinit();
+        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (moves, 0..) |move, m| {
+            var a = try transform.transform(talloc.allocator(), &joined, &move, .{}, &diag);
+            defer a.deinit();
+            var b = try transform.transform(talloc.allocator(), &box, &move, .{}, &diag);
+            defer b.deinit();
+            errdefer std.debug.print("the box slid {e} more in y and {e} in z, move {d}\n", .{ slide, lift, m });
+            outcomes[m] = try expectStepEitherWay(&a, &b, &diag);
+        }
+        // Mirrored as not, in place and far out (a mirror rounds nothing); turned, each
+        // operation as in place or refused, a distance at the band's edge rounded into it
+        // (D27, as `oracle.expectMovedWhole` allows a step moved whole)
+        for (outcomes[1..], 1..) |outcome, m| {
+            const unmirrored = outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES];
+            errdefer std.debug.print("the box slid {e} more in y and {e} in z, move {d}: {any}, unmoved or near {any}\n", .{ slide, lift, m, outcome, unmirrored });
+            if (m == 1 or m == 2) {
+                for (outcome, unmirrored) |op, plain| try testing.expect(op == .refused or std.meta.eql(op, plain));
+            } else try testing.expectEqualDeep(unmirrored, outcome);
+        }
+    };
+}
+
 test "Fuzz solids: two faces in one plane whose corners lie the zone apart to rounding are refused alike, not welded by the order they come in, turned, mirrored, far and either way round" {
     talloc.begin();
     defer talloc.end();
@@ -3704,131 +3838,6 @@ test "Fuzz solids: a coplanar group's plane chosen by what it moves takes two pl
         Affine.mirror(vec.X3),
         Affine.translate(EI_FAR),
         Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
-    var diag = Diagnostics.init(talloc.allocator());
-    defer diag.deinit();
-    const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
-    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FO_HULL, &diag);
-    defer hull_shape.deinit();
-    var hull_body = try euPlaced(&hull_shape, 0, FO_HULL_SCALE, vec.ZERO3, FO_HULL_NUDGE, &diag);
-    defer hull_body.deinit();
-    var box_shape = try boxFrom(FO_BOX[0], FO_BOX[1], tol, &diag);
-    defer box_shape.deinit();
-    var box = try euPlaced(&box_shape, 0, null, FO_BOX_MOVE, FO_BOX_NUDGE, &diag);
-    defer box.deinit();
-    const wall_index = std.mem.indexOfScalar(f64, &GAP_XSECTS, FO_WALL_XSECTS).?;
-    const wall_gap: GapShape = .{ .kind = .wall, .at = FO_WALL_AT, .lo = FO_WALL_LO, .hi = FO_WALL_HI, .xsects = wall_index };
-    var wall_shape = try wall_gap.build(tolerance.Tolerance.fromZone(FO_WALL_ZONE), &diag);
-    defer wall_shape.deinit();
-    const wall_place = Affine.translate(FO_WALL_NUDGE).compose(&Affine.rotateAbout(middle, vec.normalized(FO_WALL_AXIS).?, FO_WALL_TURN));
-    var wall = try transform.transform(talloc.allocator(), &wall_shape, &wall_place, .{}, &diag);
-    defer wall.deinit();
-    var top_shape = try boxFrom(FO_TOP[0], FO_TOP[1], tol, &diag);
-    defer top_shape.deinit();
-    var cut = try solid_boolean.tests.sound(&hull_body, &box, .difference);
-    defer cut.deinit();
-    var walled = try solid_boolean.tests.sound(&cut, &wall, .difference);
-    defer walled.deinit();
-    // The chain as drawn, mirrored as the oracle replays it
-    {
-        var top = try euPlaced(&top_shape, 0, null, vec.ZERO3, FO_TOP_NUDGE, &diag);
-        defer top.deinit();
-        const steps = [_]oracle.Step{ .{ .other = box, .op = .difference }, .{ .other = wall, .op = .difference } };
-        if (solid_boolean.pipeline.boolean(talloc.allocator(), &walled, &top, .difference, .{}, &diag, null)) |made| {
-            var result = made;
-            defer result.deinit();
-            const all = steps ++ [_]oracle.Step{.{ .other = top, .op = .difference }};
-            try oracle.expectMirrored(&hull_body, &all, &result, SOLID_REACH, &diag);
-        } else |err| {
-            try oracle.clean(err);
-            try oracle.expectMirroredRefused(&hull_body, &steps, &top, .difference, &diag);
-        }
-    }
-    for (FO_TOP_SHIFTS) |shift| for (FO_TOP_SLIDES) |slide| {
-        var top = try euPlaced(&top_shape, 0, null, vec.ZERO3, vec.add(FO_TOP_NUDGE, .{ shift, slide, 0 }), &diag);
-        defer top.deinit();
-        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
-        for (moves, 0..) |move, m| {
-            var a = try transform.transform(talloc.allocator(), &walled, &move, .{}, &diag);
-            defer a.deinit();
-            var b = try transform.transform(talloc.allocator(), &top, &move, .{}, &diag);
-            defer b.deinit();
-            errdefer std.debug.print("the top box shifted {e} more in x and {e} in y, move {d}\n", .{ shift, slide, m });
-            outcomes[m] = try expectStepEitherWay(&a, &b, &diag);
-        }
-        // Mirrored as not, in place and far out (a mirror rounds nothing); turned, each
-        // operation as in place or refused, a distance at the band's edge rounded into it
-        // (D27, as `oracle.expectMovedWhole` allows a step moved whole: the union is
-        // refused `pinched` turned a quarter or a half, before as since)
-        for (outcomes[1..], 1..) |outcome, m| {
-            const unmirrored = outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES];
-            errdefer std.debug.print("the top box shifted {e} more in x and {e} in y, move {d}: {any}, unmoved or near {any}\n", .{ shift, slide, m, outcome, unmirrored });
-            if (m == 1 or m == 2) {
-                for (outcome, unmirrored) |op, plain| try testing.expect(op == .refused or std.meta.eql(op, plain));
-            } else try testing.expectEqualDeep(unmirrored, outcome);
-        }
-    };
-}
-
-test "Fuzz solids: a tied common block takes the line lying nearer the planes its faces may take, a hull's edge and a box's side the tolerance apart less a band, either way round, mirrored, turned and far" {
-    talloc.begin();
-    defer talloc.end();
-    // The locus session's find fp on cf0456b6 (run 38767), as the fuzzer drew it: (hull ∪
-    // hull) ∩ box. The second hull's edge along x = -2e-5 and the box's edge beside it,
-    // 2e-5 apart less a band, are one common block, a face of each along it (the hull's
-    // face and the box's side), so the block is tied (`Provenance.tiedLines`); neither
-    // line lies in both faces' planes, and it took the first operand's line. The
-    // intersection is a sliver wedge whose end face, a triangle 3.2e-5 by 8.7e-5, measured
-    // 0.92 of the least area that is no sliver's on the hull's line (`sliver_face`) and
-    // more on the box's: refused forward, made the other way round (the oracle's SwapMade).
-    // At one zone the line nearer the planes its faces may take, the box's (1.9e-5 off the
-    // hull's face, against 2e-5 off the box's side), either way round. The box slid by
-    // each of `FP_BOX_SLIDES` more in y and each of `FP_BOX_LIFTS` more in z, the pair
-    // moved by each of the moves, the union and the intersection decided alike either way
-    // round, every operation through the solids oracles
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
-    var diag = Diagnostics.init(talloc.allocator());
-    defer diag.deinit();
-    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FP_HULL, &diag);
-    defer hull_shape.deinit();
-    var hull_body = try euPlaced(&hull_shape, 0, FP_HULL_SCALE, FP_HULL_MOVE, FP_HULL_NUDGE, &diag);
-    defer hull_body.deinit();
-    var other_shape = try solid_hull.hull(talloc.allocator(), tol, &FP_OTHER_HULL, &diag);
-    defer other_shape.deinit();
-    var other_body = try euPlaced(&other_shape, 0, null, FP_OTHER_MOVE, FP_OTHER_NUDGE, &diag);
-    defer other_body.deinit();
-    var joined = try solid_boolean.tests.sound(&hull_body, &other_body, .@"union");
-    defer joined.deinit();
-    var box_shape = try boxFrom(FP_BOX[0], FP_BOX[1], tol, &diag);
-    defer box_shape.deinit();
-    for (FP_BOX_SLIDES) |slide| for (FP_BOX_LIFTS) |lift| {
-        var box = try euPlaced(&box_shape, 0, null, vec.ZERO3, vec.add(FP_BOX_NUDGE, .{ 0, slide, lift }), &diag);
-        defer box.deinit();
-        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
-        for (moves, 0..) |move, m| {
-            var a = try transform.transform(talloc.allocator(), &joined, &move, .{}, &diag);
-            defer a.deinit();
-            var b = try transform.transform(talloc.allocator(), &box, &move, .{}, &diag);
-            defer b.deinit();
-            errdefer std.debug.print("the box slid {e} more in y and {e} in z, move {d}\n", .{ slide, lift, m });
-            outcomes[m] = try expectStepEitherWay(&a, &b, &diag);
-        }
-        // Mirrored as not, in place and far out (a mirror rounds nothing); turned, each
-        // operation as in place or refused, a distance at the band's edge rounded into it
-        // (D27, as `oracle.expectMovedWhole` allows a step moved whole)
-        for (outcomes[1..], 1..) |outcome, m| {
-            const unmirrored = outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES];
-            errdefer std.debug.print("the box slid {e} more in y and {e} in z, move {d}: {any}, unmoved or near {any}\n", .{ slide, lift, m, outcome, unmirrored });
-            if (m == 1 or m == 2) {
-                for (outcome, unmirrored) |op, plain| try testing.expect(op == .refused or std.meta.eql(op, plain));
-            } else try testing.expectEqualDeep(unmirrored, outcome);
         Affine.translate(FL_MOVE_SHIFT).compose(&Affine.rotate(vec.Y3, FL_MOVE_TURN)),
     };
     var diag = Diagnostics.init(talloc.allocator());
