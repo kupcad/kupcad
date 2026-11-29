@@ -802,6 +802,22 @@ const GI_HULL = [_]vec.Vec3{ .{ 2, 3, 0 }, .{ 3, 0, 2 }, .{ 2, 4, 2 }, .{ 0, 4, 
 const GI_HULL_NUDGE: vec.Vec3 = .{ -2.000000005684342e-5, -2.000000005684342e-5, -5e-6 };
 const GI_HULL_SHIFTS = [_]f64{ 0, 3e-6, -3e-6, 1e-5 };
 const GI_HULL_LIFTS = [_]f64{ 0, 3e-6, -3e-6 };
+/// Find gj (the locus_solids session on 8536a304, session 1, run 105065), as the fuzzer
+/// drew it at the tests' zone: the box over `GJ_BOX` turned `GJ_BOX_TURN` about x through
+/// the grid's middle and nudged `GJ_BOX_NUDGE`, with the hull of `GJ_HULL` nudged
+/// `GJ_HULL_NUDGE`, each of `GJ_HULL_SHIFTS` more in x, each of `GJ_HULL_SLIDES` more in y
+/// and each of `GJ_HULL_LIFTS` more in z. The hull's face at 45° to the box's side at x = 4
+/// passes 1.06e-5 from the box's vertical edge there, and the hull's vertical edge lies
+/// 1e-5 off the box's side, 2.5e-5 beside the box's edge, each edge in the other's face in
+/// the find; then the hull nearer and farther in x, slid either way along y and lifted.
+const GJ_BOX = [2]vec.Vec3{ .{ 2, 1, 2 }, .{ 4, 3, 4 } };
+const GJ_BOX_TURN: f64 = 1e-6;
+const GJ_BOX_NUDGE: vec.Vec3 = .{ -2.0000000056843434e-5, -2e-5, -1e-5 };
+const GJ_HULL = [_]vec.Vec3{ .{ 1, 4, 1 }, .{ 2, 4, 1 }, .{ 3, 0, 1 }, .{ 1, 1, 1 }, .{ 4, 1, 4 }, .{ 0, 1, 3 }, .{ 4, 1, 1 } };
+const GJ_HULL_NUDGE: vec.Vec3 = .{ -1e-5, 5e-6, -5e-6 };
+const GJ_HULL_SHIFTS = [_]f64{ 0, 1e-6, -1e-6, 3e-6 };
+const GJ_HULL_SLIDES = [_]f64{ 0, 1e-6, -3e-6 };
+const GJ_HULL_LIFTS = [_]f64{ 0, 5e-6 };
 /// The families' six moves (`expectMovedAlike`): in place, a quarter and a half turn about
 /// z, mirrored, far out, far out mirrored.
 const GI_MOVES = [_]Affine{
@@ -4967,6 +4983,56 @@ fn giStep(plate: *const Body, hull_shape: *const Body, shift: f64, lift: f64, mo
     return expectStepEitherWay(&a, &b, diag);
 }
 
+test "Fuzz solids: a section that is a run of several of one face's blocks is imprinted on the other face by those blocks, a box's edge along a hull's face beside the hull's edge along the box's side, mirrored, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find gj on 8536a304 (run 105065): a box (turned 1e-6 about
+    // x) ∩ a hull whose face, at 45° to the box's side, passes 1.06e-5 from the box's
+    // vertical edge, and whose vertical edge lies 1e-5 off the side, 2.5e-5 beside the box's
+    // edge: each edge lies in the other's face. The chord across the box's side from the
+    // bottom of the hull's edge to the top of the box's was a run of the side's boundary
+    // (its bottom and vertical edges, within reach of the chord), so the side kept the
+    // strip between the two edges whole; the hull's face was cut along the run's blocks and
+    // along the chord as well, so the strip had no twin over the same pieces, no seam that
+    // decides and no sample clear of the hull (`unclassified`, IntersectionFailed, every
+    // operation either way round). A run of several blocks is imprinted on the other face
+    // by its blocks alone: made or refused cleanly alike. The hull shifted by each of
+    // `GJ_HULL_SHIFTS` in x, slid by each of `GJ_HULL_SLIDES` in y and lifted by each of
+    // `GJ_HULL_LIFTS`, both moved by each of the moves, every operation either way round
+    // through the solids oracles; mirrored as not, turned as not or refused
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var box_shape = try boxFrom(GJ_BOX[0], GJ_BOX[1], tol, &diag);
+    defer box_shape.deinit();
+    var box = try placedAbout(&box_shape, vec.X3, GJ_BOX_TURN, vec.ZERO3, GJ_BOX_NUDGE, &diag);
+    defer box.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &GJ_HULL, &diag);
+    defer hull_shape.deinit();
+    for (GJ_HULL_SHIFTS) |shift| for (GJ_HULL_SLIDES) |slide| for (GJ_HULL_LIFTS) |lift| {
+        const by: vec.Vec3 = .{ shift, slide, lift };
+        var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (GI_MOVES, 0..) |move, m| {
+            errdefer std.debug.print("the hull moved {any} more, move {d}\n", .{ by, m });
+            outcomes[m] = try gjStep(&box, &hull_shape, by, &move, &diag);
+        }
+        errdefer std.debug.print("the hull moved {any} more\n", .{by});
+        try expectMovedAlike(&outcomes);
+    };
+}
+
+/// Find gj's step: `box` with the hull `hull_shape` nudged `GJ_HULL_NUDGE` and `by` more,
+/// both moved by `move`, every operation either way round through the solids oracles
+/// (`expectStepEitherWay`).
+fn gjStep(box: *const Body, hull_shape: *const Body, by: vec.Vec3, move: *const Affine, diag: *Diagnostics) ![oracle.OPS.len]BooleanOutcome {
+    var hull_body = try placedAbout(hull_shape, vec.Z3, 0, vec.ZERO3, vec.add(GJ_HULL_NUDGE, by), diag);
+    defer hull_body.deinit();
+    var a = try transform.transform(talloc.allocator(), box, move, .{}, diag);
+    defer a.deinit();
+    var b = try transform.transform(talloc.allocator(), &hull_body, move, .{}, diag);
+    defer b.deinit();
+    return expectStepEitherWay(&a, &b, diag);
+}
+
 /// The outcomes of a step moved by the families' six moves (in place, a quarter and a half
 /// turn about z, mirrored, far out, far out mirrored): mirrored as not, in place and far
 /// out (a mirror rounds nothing); turned, each operation as in place or refused, a
@@ -6857,6 +6923,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // nothing (`unclassified`; contagion across a piece whose ends share no face of the
         // other, a fragment with no reading taking its component's class)
         "solids 3 0 5 3 0 1 0 0 4 0 2 3 2 4 13 4 10 2 1 1 6 2 3 0 3 0 2 2 4 2 0 4 3 1 4 0 0 4 3 3 2 12 12 4 10 2",
+        // The locus_solids session on 8536a304 (gj, run 105065): a box turned 1e-6 ∩ a hull
+        // whose face at 45° to the box's side passes 1.06e-5 from the box's vertical edge,
+        // the hull's vertical edge 1e-5 off the side and 2.5e-5 beside it; the chord across
+        // the side's corner was a run of its edges, and the hull's face was cut along the
+        // chord as well as the run, the side's strip left with no twin and no reading
+        // (`unclassified`; a run of several blocks imprinted by its blocks alone)
+        "solids 0 2 4 1 3 2 4 0 0 7 1 12 8 6 12 3 2 1 7 1 4 1 2 4 1 3 0 1 1 1 1 4 1 4 0 1 3 4 1 1 3 3 6 3 4 7 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

@@ -1152,7 +1152,12 @@ importing only those before it, which the layering test holds):**
   each line must lie on the other face's plane within `xsect` and the edge's gap at the
   block's ends, as the checker holds an edge, else refused `below_feature_size`; a hull's
   edge whose corners reached a box's face by their gaps, its line 2.5e-5 off it, was laid
-  in the face as a slit, 2026-11-16). Each face's own pave block between two merged
+  in the face as a slit, 2026-11-16; a run of several blocks is imprinted on the other
+  face by its blocks, each asked on its own, never by the chord between its ends: a
+  box's vertical edge 1.06e-5 from a hull's face at 45° and the hull's vertical edge 1e-5
+  off the box's side, 2.5e-5 apart, the chord across the side's corner a run of its
+  bottom and vertical edges, cut the hull's face along the chord and the run both, the
+  side's strip between the edges left with no twin and no reading, find gj, 2026-11-29). Each face's own pave block between two merged
   vertices on both faces is a piece of where they meet too, decided as a gap is, whatever
   their order along the line (`pave.blocksOnBoth`; OCCT's edge–face common block, a pave
   block on a face, `BOPDS_FaceInfo::PaveBlocksIn`). A piece that is one face's own pave

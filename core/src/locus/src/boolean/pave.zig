@@ -2227,7 +2227,19 @@ const Filler = struct {
     /// The piece between merged vertices `u` and `w`, both on face `fa` of `a` and `fb` of
     /// `b`, as a section of each face it lies in (`lies`): its middle outside either face,
     /// or beside either (a chord across a notch of its boundary), no part of where the two
-    /// meet; a run of one face's own boundary, that face's already.
+    /// meet; a run of one face's own boundary, that face's already, and the other face's by
+    /// the run's own blocks. A run of one block is the piece; a run of several is not the
+    /// chord between its ends, and each of its blocks, both ends on both faces (every
+    /// vertex between on the other face, `alongBoundary`), is asked on its own
+    /// (`blocksOnBoth`) and imprinted on the other face where it lies in it. The chord
+    /// imprinted there too cut the other face along a line the first face holds to be
+    /// the run: a box's vertical edge 1.06e-5 from a hull's face at 45°, the hull's
+    /// vertical edge 1e-5 off the box's side and 2.5e-5 beside the box's edge, each edge
+    /// in the other's face; the box's side kept the strip between the two edges whole,
+    /// the chord across its corner a run of its bottom and vertical edges, and the hull's
+    /// face was cut along that chord as well as along the run, so the strip had no twin
+    /// over the same pieces and no reading of its own (`unclassified`; the locus_solids
+    /// session on 8536a304, gj).
     fn sectionOf(self: *Filler, fa: types.FaceIndex, fb: types.FaceIndex, u: u32, w: u32) Error!void {
         const p = self.p;
         const mid = vec.lerp(p.point(u), p.point(w), 0.5);
@@ -2241,8 +2253,9 @@ const Filler = struct {
         const lies_a = try self.lies(0, fa, u, w, mid, in_a, .{ .operand = 1, .face = @backingInt(fb) });
         const lies_b = try self.lies(1, fb, u, w, mid, in_b, .{ .operand = 0, .face = @backingInt(fa) });
         if (lies_a == .beside or lies_b == .beside) return;
-        const imprint_a = lies_a == .in;
-        const imprint_b = lies_b == .in;
+        // A run of several of one face's blocks is imprinted on the other by its blocks
+        const imprint_a = lies_a == .in and (lies_b != .along or own[1]);
+        const imprint_b = lies_b == .in and (lies_a != .along or own[0]);
         if (imprint_a) try p.sections[0][@backingInt(fa)].append(self.allocator, segment);
         if (imprint_b) try p.sections[1][@backingInt(fb)].append(self.allocator, segment);
         if (imprint_a or imprint_b) {
