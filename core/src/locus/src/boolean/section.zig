@@ -79,6 +79,14 @@ pub fn slice(allocator: std.mem.Allocator, body: *const Body, height: f64, optio
     @memset(section.sides, null);
     const box = bbox.bodyBounds(body) catch return corrupt(diag);
     section.scale = if (box.isEmpty()) 0 else canonical.magnitude(&.{ box.min, box.max, .{ 0, 0, height } });
+    // The pieces' points are the solid's, computed among its coordinates, the height
+    // included, and flattened by dropping z: their rounding is that size, which their
+    // (x, y) understate for a solid far up the z axis, so the overlay's bands are taken at
+    // it (`Overlay.source_size`, as a face flattened into its frame, find fj). At (x, y)
+    // alone a keel's two crossings the zone and 1e-12 apart, 3.6e6 up, were welded (the
+    // section empty) where in place they were kept (`edge_too_short`), and 1e-12 under
+    // the zone apart, 3e5 up, kept where in place they were welded
+    o.source_size = section.scale;
     var shells = traverse.Shells.init(body);
     while (shells.next() catch return corrupt(diag)) |s| {
         var faces = traverse.Faces.init(body, s);

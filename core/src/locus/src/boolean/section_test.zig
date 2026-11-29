@@ -1094,3 +1094,58 @@ test "slice: the family about fv, a sheet's corner where an arc leaves it, alone
         };
     };
 }
+
+/// A keel: a prism whose bottom is an edge along x, its sides rising `KEEL_SLOPES` across
+/// y a unit of height, sliced over the edge where its section is a strip the zone wide
+/// past `KEEL_WIDTHS` (the strip's two corners at each end the zone apart, past it or
+/// less), and moved up z by `KEEL_RISES`: the section's points are computed among the
+/// solid's coordinates, the height's too, which their (x, y) understate up the z axis.
+const KEEL_SLOPES = [_]f64{ 0.05, 0.2 };
+const KEEL_WIDTHS = [_]f64{ -1e-11, -3e-12, -1e-12, 1e-12, 3e-12, 1e-11 };
+const KEEL_RISES = [_]f64{ 3e5, 1e6, 3.6e6 };
+
+/// A slice's outcome: its counts, or the refusal's finding.
+const SliceOutcome = union(enum) { made: [2]usize, refused: diagnostics.Code };
+
+fn sliceOutcome(body: *const Body, height: f64) !SliceOutcome {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var sheet = section.slice(talloc.allocator(), body, height, .{}, &diag) catch |err| switch (err) {
+        error.Degenerate, error.InvalidInput => return .{ .refused = diag.first().?.code },
+        else => return err,
+    };
+    defer sheet.deinit();
+    return .{ .made = .{ sheet.counts().faces, sheet.counts().edges } };
+}
+
+test "slice: a keel's strip the zone wide to past rounding is decided at the solid's coordinates' size, moved up z, turned and mirrored as in place or refused" {
+    talloc.begin();
+    defer talloc.end();
+    // The class-A sweep (2026-11-29): the overlay took the section's bands at its points'
+    // (x, y) alone, though every point is computed among the solid's coordinates, z among
+    // them (an edge's crossing by its ends' heights). Up the z axis the crossings move by
+    // that rounding while the band stayed at (x, y)'s: a strip the zone and 1e-12 wide,
+    // 3.6e6 up, was welded across (an empty section) where in place its corners were kept
+    // (`edge_too_short`), and one 1e-12 under the zone wide, 3e5 up, kept where in place
+    // it was welded. Moved up or turned, as in place or refused at the tolerance
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KEEL_SLOPES) |slope| for (KEEL_WIDTHS) |width| {
+        // The height over the bottom edge where the strip is the zone and `width` wide
+        const over = (tol.zone + width) / (2 * slope);
+        const points = [_]Vec3{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, -slope, 1 }, .{ 0, slope, 1 }, .{ 1, -slope, 1 }, .{ 1, slope, 1 } };
+        var keel = try hull.hull(talloc.allocator(), tol, &points, &diag);
+        defer keel.deinit();
+        const plain = try sliceOutcome(&keel, over);
+        for (KEEL_RISES) |rise| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
+            errdefer std.debug.print("slope {e}, width {e} past the zone, risen {e}, quarter turns {d}, mirrored {}: in place {any}\n", .{ slope, width, rise, quarter, mirrored, plain });
+            var place = Affine.translate(.{ 0, 0, rise }).compose(&Affine.rotate(vec.Z3, @as(f64, @floatFromInt(quarter)) * PI / 2.0));
+            if (mirrored) place = place.compose(&Affine.mirror(vec.X3));
+            var moved = try turned(&keel, place);
+            defer moved.deinit();
+            const outcome = try sliceOutcome(&moved, rise + over);
+            if (outcome == .refused and outcome.refused == .at_tolerance) continue;
+            try testing.expectEqualDeep(plain, outcome);
+        };
+    };
+}
