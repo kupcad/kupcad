@@ -740,6 +740,31 @@ const GF_BOX_SHIFTS = [_]f64{ 0, 1e-5, 2e-5, -4e-5, -6e-5, 9e-5, -1e-4, 4e-5 };
 const GF_MOVE_TURN: f64 = std.math.pi / 4.0;
 const GF_MOVE_AXIS: vec.Vec3 = .{ 1, 0, 0 };
 const GF_MOVE_SHIFT: vec.Vec3 = .{ 1000, -2000, 500 };
+/// Find gg (the locus session on 59ce02d1, session 2, run 125756), as the solids fuzzer drew
+/// it: the plate over `GG_FIRST` nudged `GG_FIRST_NUDGE` at the zone its size gives
+/// (`GG_ZONE`), joined with the plate `GG_GAP_XSECTS` of that zone's intersection tolerances
+/// thick about `GG_GAP_AT` across `GG_GAP_LO` to `GG_GAP_HI`, nudged `GG_GAP_NUDGE`; that
+/// union and the hull of `GG_HULL` at the tests' zone, nudged `GG_HULL_NUDGE` and each of
+/// `GG_HULL_SHIFTS` in y. The hull's face crosses the first plate's end (x = 2 less the
+/// nudge) along y = 1 less 7e-13, the tolerance less that from the thin plate's side
+/// (y = 0.9998), so the end's boundary there runs from the hull's vertex down its section
+/// to the thin plate's top corner, along the plate's upright edge 4.2e-4 long, and back up
+/// the section: then nearer within a band, at the tolerance, past it by a band, and well
+/// within and beyond. The find's chain was moved whole turned a quarter about
+/// `GG_MOVE_AXIS`, shifted `GG_MOVE_SHIFT`.
+const GG_ZONE: f64 = 1e-4;
+const GG_FIRST = [2]vec.Vec3{ .{ -98, -98, 0 }, .{ 2, 102, 3 } };
+const GG_FIRST_NUDGE: vec.Vec3 = .{ -1.9999999855049283e-4, 0, 1.9999999855049283e-4 };
+const GG_GAP_XSECTS: f64 = 2.1;
+const GG_GAP_AT: vec.Vec3 = .{ 2, 0, 1 };
+const GG_GAP_LO: vec.Vec3 = .{ 1, 1, 3 };
+const GG_GAP_HI: vec.Vec3 = .{ 4, 4, 4 };
+const GG_GAP_NUDGE: vec.Vec3 = .{ 5e-5, -2e-4, -2e-2 };
+const GG_HULL = [_]vec.Vec3{ .{ 0, 2, 2 }, .{ 0, 3, 0 }, .{ 4, 0, 1 }, .{ 4, 4, 0 }, .{ 0, 4, 2 }, .{ 3, 4, 3 }, .{ 4, 4, 2 }, .{ 0, 2, 0 } };
+const GG_HULL_NUDGE: vec.Vec3 = .{ 2.0000000005684343e-4, -2e-4, -1.999999999431566e-4 };
+const GG_HULL_SHIFTS = [_]f64{ 0, -3e-11, 7e-13, 3e-11, -1e-9, -1e-6, 1e-6 };
+const GG_MOVE_AXIS: vec.Vec3 = .{ 1, 2, 3 };
+const GG_MOVE_SHIFT: vec.Vec3 = .{ 1000, -2000, 500 };
 /// Find fu (the locus_solids session on 634fd16f, session 3, run 148895), as the fuzzer drew
 /// it, all at the tests' zone: the plate with a gap of `FU_PLATE_XSECTS` tolerances about
 /// `FU_FIRST_AT` across `FU_FIRST_LO` to `FU_FIRST_HI`, moved `FU_FIRST_MOVE` and nudged
@@ -5254,6 +5279,90 @@ test "Fuzz solids: a gap between the two ends of a face's own edge lies on its b
     }
 }
 
+test "Fuzz solids: a short edge's line taken for a run holds the run's other vertices only past its ends' rounding times the lever, the chain moved whole, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find gg on 59ce02d1 (run 125756), as the fuzzer drew it: plate ∪
+    // plate ∪ plate with a gap ∪ hull (the second plate, on the first's top far from the
+    // rest, left out). The union's face at the first plate's end holds a chain of three
+    // edges: the hull's section from its vertex down to the thin plate's top corner, the
+    // plate's upright edge 4.2e-4 long, the section from its bottom corner on down. The
+    // hull's sections lie the tolerance less 7e-13 beside the plate's edge, and each edge is
+    // on its own line, a section's the line through its merged ends. Simplify joined the
+    // chain into one edge on the plate's edge's line (`hold`, D28), which held the hull's
+    // vertices 0.5 away within the tolerance in place; moved whole (a quarter turn, 2.2e3
+    // out) that line, through two ends 4.2e-4 apart, turned 3.7e-10 rad and held one of
+    // them 8e-11 beyond the tolerance against a band of 2.8e-11: two edges, a vertex more.
+    // A line is known where its record puts vertices on it, and off them to their rounding
+    // times the lever (`simplify.Known`): refused alike (`at_tolerance`) where the count
+    // hangs on it. The hull shifted by each of `GG_HULL_SHIFTS` in y, the chain moved whole
+    // by each of the moves (the first step made of the moved solids), the last step's
+    // operations either way round through the solids oracles; mirrored as not, turned as
+    // not or refused
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.rotate(vec.Z3, std.math.pi),
+        Affine.mirror(vec.X3),
+        Affine.translate(EI_FAR),
+        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+        Affine.translate(GG_MOVE_SHIFT).compose(&Affine.rotate(vec.normalized(GG_MOVE_AXIS).?, std.math.pi / 2.0)),
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const wide = tolerance.Tolerance.fromZone(GG_ZONE);
+    var first_shape = try boxFrom(GG_FIRST[0], GG_FIRST[1], wide, &diag);
+    defer first_shape.deinit();
+    var first = try placedAbout(&first_shape, vec.Z3, 0, vec.ZERO3, GG_FIRST_NUDGE, &diag);
+    defer first.deinit();
+    const gap: GapShape = .{ .kind = .plate, .at = GG_GAP_AT, .lo = GG_GAP_LO, .hi = GG_GAP_HI, .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, GG_GAP_XSECTS).? };
+    var gap_shape = try gap.build(wide, &diag);
+    defer gap_shape.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &GG_HULL, &diag);
+    defer hull_shape.deinit();
+    for (GG_HULL_SHIFTS) |shift| {
+        var steps = [_]oracle.Step{
+            .{ .other = try placedAbout(&gap_shape, vec.Z3, 0, vec.ZERO3, GG_GAP_NUDGE, &diag), .op = .@"union" },
+            .{ .other = try placedAbout(&hull_shape, vec.Z3, 0, vec.ZERO3, vec.add(GG_HULL_NUDGE, .{ 0, shift, 0 }), &diag), .op = .@"union" },
+        };
+        defer for (&steps) |*step| step.other.deinit();
+        var joined = try solid_boolean.tests.sound(&first, &steps[0].other, steps[0].op);
+        defer joined.deinit();
+        var made: ?Body = solid_boolean.pipeline.boolean(talloc.allocator(), &joined, &steps[1].other, steps[1].op, .{}, &diag, null) catch |err| blk: {
+            try oracle.clean(err);
+            break :blk null;
+        };
+        defer if (made) |*body| body.deinit();
+        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (moves, 0..) |move, m| {
+            errdefer std.debug.print("the hull shifted {e} in y, move {d}\n", .{ shift, m });
+            var moved_first = try transform.transform(talloc.allocator(), &first, &move, .{}, &diag);
+            defer moved_first.deinit();
+            var moved_gap = try transform.transform(talloc.allocator(), &steps[0].other, &move, .{}, &diag);
+            defer moved_gap.deinit();
+            var a = try solid_boolean.tests.sound(&moved_first, &moved_gap, .@"union");
+            defer a.deinit();
+            var b = try transform.transform(talloc.allocator(), &steps[1].other, &move, .{}, &diag);
+            defer b.deinit();
+            outcomes[m] = try expectStepEitherWay(&a, &b, &diag);
+            if (made) |*result| {
+                if (try resultMoved(result, &move, &diag)) |moved| {
+                    var body = moved;
+                    defer body.deinit();
+                    try oracle.expectMovedSolid(&body, &diag);
+                }
+                // The chain again, moved whole (a mirror is `expectMirrored`'s)
+                if (m != 0 and m != 3 and m != 5) try oracle.expectMovedWhole(&first, &steps, result, &move, vec.length(move.point(vec.ZERO3)) + SOLID_REACH, &diag);
+            }
+        }
+        if (made) |*result| try oracle.expectMirrored(&first, &steps, result, SOLID_REACH, &diag);
+        errdefer std.debug.print("the hull shifted {e} in y\n", .{shift});
+        try expectMovedAlike(outcomes[0..6]);
+        // The find's move, each operation made in place made alike or refused
+        for (outcomes[6], outcomes[0]) |op, plain| try testing.expect(op == .refused or std.meta.eql(op, plain));
+    }
+}
+
 /// A boolean's outcome: the counts made, or the code refused.
 const BooleanOutcome = union(enum) { made: Body.Counts, refused: diagnostics.Code };
 
@@ -6541,6 +6650,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // edges to rounding, and every ray toward either passed within the tolerance of it
         // (`limit_exceeded`; a ray passes an edge at the body's zone, `raycast.edgePasses`)
         "solids 1 8 4 1 2 1 2 3 4 1 0 3 1 4 3 0 0 3 4 0 1 4 2 3 3 4 0 2 6 0 0 0 0 0 6 1 5 3 3 2 1 2 0 3 3 4 0 2 4 3 1 11 9 2 0 1 3 1 3 2 0 4 1 0 4 3 1 4 2 3 4 11 3 0 2 0 0 2 0 1 1 3 3 1 7 1 11 10 1 0 2 1",
+        // The locus session on 59ce02d1 (gg, run 125756): plate ∪ plate ∪ plate with a gap ∪
+        // hull, the union's chain down the first plate's end joined on the thin plate's
+        // upright edge's line (4.2e-4 long), which held the hull's vertices 0.5 away the
+        // tolerance less 7e-13 in place and one of them 8e-11 past it moved whole (a quarter
+        // turn, 2.2e3 out), a vertex more (a line off its record's vertices is known to their
+        // rounding times the lever, `simplify.Known`)
+        "solids 2 0 2 0 4 0 3 2 2 10 0 9 10 3 3 2 2 3 1 3 3 4 2 1 12 0 11 13 0 2 3 0 3 2 1 4 0 1 4 1 3 4 1 3 8 14 15 0 2 1 8 0 2 2 0 3 0 4 0 1 4 4 0 0 4 2 3 4 3 4 4 2 0 2 0 3 2 11 8 10 5 0 3 0 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

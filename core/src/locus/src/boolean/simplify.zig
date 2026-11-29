@@ -49,6 +49,7 @@ const cover = @import("../topology/cover.zig");
 const Body = body_mod.Body;
 const Diagnostics = diagnostics.Diagnostics;
 const CurveRef = @import("../geometry/types.zig").CurveRef;
+const Line = @import("../geometry/curves.zig").Line;
 const Error = diagnostics.Error;
 
 /// Passes at most: each pass that changes something removes an edge, so the edges bound
@@ -517,7 +518,7 @@ const Off = struct { height: f64, scale: f64 };
 /// The greatest height over the planes of the faces of `chain`'s edges `lo` to `hi` of
 /// `line`'s feet at the chain's ends, `lo` and `hi` (on planes a line's height is linear:
 /// its ends bound it); what `hold` chooses a line by.
-fn offFaces(body: *const Body, line: @import("../geometry/curves.zig").Line, chain: *const Chain, lo: usize, hi: usize) Off {
+fn offFaces(body: *const Body, line: Line, chain: *const Chain, lo: usize, hi: usize) Off {
     var off: Off = .{ .height = 0, .scale = 0 };
     for (chain.edges.items[lo..hi]) |e| {
         for (traverse.coedgesOfEdge(body, e)) |c| {
@@ -543,19 +544,20 @@ fn offFaces(body: *const Body, line: @import("../geometry/curves.zig").Line, cha
 /// and the union of the two, its edge along the line the hull's on one side of the
 /// corner and the box's on the other, was refused `at_tolerance` one way round and made
 /// the other, where the edges on both sides were the hull's (find fb, the locus_solids
-/// session on 419c261b).
-fn lineHolds(body: *const Body, line: @import("../geometry/curves.zig").Line, curve: CurveRef, chain: *const Chain, absorbed: *const Absorbed, lo: usize, hi: usize) Error!canonical.Verdict {
+/// session on 419c261b). Every other point is measured on the line where it is known
+/// only to the rounding of those vertices (`Known`).
+fn lineHolds(body: *const Body, line: Line, curve: CurveRef, chain: *const Chain, absorbed: *const Absorbed, lo: usize, hi: usize) Error!canonical.Verdict {
     const tol = body.tol;
+    const known = Known.of(body, line, curve, chain, lo, hi);
     var tally: canonical.Tally = .{};
     for (chain.vertices.items[lo .. hi + 1], lo..) |v, k| {
-        if (k > lo and body.edge(chain.edges.items[k - 1]).curve.eql(curve)) continue;
-        if (k < hi and body.edge(chain.edges.items[k]).curve.eql(curve)) continue;
+        if (onCurve(body, curve, chain, lo, hi, k)) continue;
         const p = body.point(v);
-        tally.add(canonical.Comparison.distance(canonical.lineOffset(line, p), incidence.reach(tol, body.vertex(v).gap), canonical.magnitude(&.{ p, line.o })));
+        tally.add(canonical.Comparison.distance(canonical.lineOffset(line, p), incidence.reach(tol, body.vertex(v).gap), known.scale(p, line.o)));
     }
     for (chain.edges.items[lo..hi]) |e| {
         // The vertices the edge took the place of in an earlier pass, as the chain's own
-        for (absorbed.points(e)) |was| tally.add(canonical.Comparison.distance(canonical.lineOffset(line, was.p), incidence.reach(tol, was.gap), canonical.magnitude(&.{ was.p, line.o })));
+        for (absorbed.points(e)) |was| tally.add(canonical.Comparison.distance(canonical.lineOffset(line, was.p), incidence.reach(tol, was.gap), known.scale(was.p, line.o)));
         const edge = body.edge(e);
         const own = body.geometry.curve(edge.curve).line;
         tally.add(canonical.Comparison.angle(1.0 - @abs(vec.dot(line.d, own.d)), tol.angle));
@@ -566,12 +568,60 @@ fn lineHolds(body: *const Body, line: @import("../geometry/curves.zig").Line, cu
             const plane = body.geometry.planes.items[face.surface.index];
             for ([2]types.VertexIndex{ edge.start, edge.end }) |v| {
                 const end = line.eval(line.project(body.point(v)));
-                tally.add(canonical.Comparison.distance(@abs(plane.height(end)), tol.xsect + edge.gap, canonical.magnitude(&.{ end, plane.frame.origin })));
+                tally.add(canonical.Comparison.distance(@abs(plane.height(end)), tol.xsect + edge.gap, known.scale(end, plane.frame.origin)));
             }
         }
     }
     return tally.verdict();
 }
+
+/// Whether vertex `k` of `chain` ends an edge of the run `lo` to `hi` on `curve`: on its
+/// line by the body's record.
+fn onCurve(body: *const Body, curve: CurveRef, chain: *const Chain, lo: usize, hi: usize, k: usize) bool {
+    if (k > lo and body.edge(chain.edges.items[k - 1]).curve.eql(curve)) return true;
+    return k < hi and body.edge(chain.edges.items[k]).curve.eql(curve);
+}
+
+/// Where a run's line is known: along it from `t0` to `t1`, between the farthest of the
+/// run's vertices on it by the body's record (`onCurve`), each where the rounding of its
+/// size leaves it. Off that span a point of the line is that rounding times the lever,
+/// (|t − t0| + |t − t1|) / (t1 − t0), the bound of a line through two points each known
+/// to it: within the span the lever is 1, and past it a short edge's line carries its
+/// ends' rounding as far as it reaches. A run's line is its edges' (D28), and a section's
+/// is the line through its two merged vertices, so a line `hold` takes for a run may be a
+/// short edge's, its direction known to its ends' rounding over its length: a plate's
+/// upright edge 4.2e-4 long between a hull's two edges on another line 2e-4 less 7e-13
+/// beside it, its line held the hull's far vertices 0.5 away within the tolerance at the
+/// origin (by the band there, 2.8e-14, clear) and moved whole 2.2e3 out, where its
+/// direction was 3.7e-10 rad off and the band 2.8e-11, held one of them 8e-11 beyond
+/// it: the chain was one edge in place and two moved, a vertex more (find gg, the locus
+/// session on 59ce02d1). Measured at the lever, a point of the line within that much of
+/// the tolerance is at it (D27), alike wherever the run lies.
+const Known = struct {
+    line: Line,
+    t0: f64,
+    t1: f64,
+
+    fn of(body: *const Body, line: Line, curve: CurveRef, chain: *const Chain, lo: usize, hi: usize) Known {
+        var known: Known = .{ .line = line, .t0 = std.math.inf(f64), .t1 = -std.math.inf(f64) };
+        for (chain.vertices.items[lo .. hi + 1], lo..) |v, k| {
+            if (!onCurve(body, curve, chain, lo, hi, k)) continue;
+            const t = line.project(body.point(v));
+            known.t0 = @min(known.t0, t);
+            known.t1 = @max(known.t1, t);
+        }
+        return known;
+    }
+
+    /// The size a measure between the line's point nearest `p` and `from` (a point of the
+    /// other quantity measured, at its own rounding) is rounded at.
+    fn scale(self: Known, p: vec.Vec3, from: vec.Vec3) f64 {
+        const t = self.line.project(p);
+        const span = self.t1 - self.t0;
+        const lever = if (span > 0) (@abs(t - self.t0) + @abs(t - self.t1)) / span else 1;
+        return @max(canonical.magnitude(&.{ p, from }), canonical.magnitude(&.{ p, self.line.o }) * lever);
+    }
+};
 
 /// Run `r` of `chain` made one edge: each edge put on the run's line, then each vertex
 /// inside the run joined away (`kevJoin`), the edge left with the largest of their gaps and
