@@ -590,7 +590,7 @@ const FY_THIRD_LIFTS = [_]f64{ 2.000000005684342e-5, 1.9999999943156583e-5, 2e-5
 /// `FZ_FIRST_SHIFTS` in y; then the step with the plate with such a gap about `FZ_SECOND_AT`
 /// across `FZ_SECOND_LO` to `FZ_SECOND_HI`, moved `FZ_SECOND_MOVE`. The second plate's
 /// corner edge, upright at (2, 2), lies on the hull's face at 45° and within reach of the
-/// first plate's side, the side's plane 2e-5 less 7.3e-9 from it in the find: its ends
+/// first plate's side, the side's plane 2e-5 less 7.3e-8 from it in the find: its ends
 /// stand from square to the line of the two faces by the first plate's turn. The turns: the
 /// find's (the angular tolerance's own angle), D27's band either way, and turns clear of it
 /// either way; the shifts: the find's, the side 1e-5 nearer, and past reach.
