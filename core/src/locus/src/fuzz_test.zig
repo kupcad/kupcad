@@ -818,6 +818,33 @@ const GJ_HULL_NUDGE: vec.Vec3 = .{ -1e-5, 5e-6, -5e-6 };
 const GJ_HULL_SHIFTS = [_]f64{ 0, 1e-6, -1e-6, 3e-6 };
 const GJ_HULL_SLIDES = [_]f64{ 0, 1e-6, -3e-6 };
 const GJ_HULL_LIFTS = [_]f64{ 0, 5e-6 };
+/// Find gk (the locus_solids session on 18a39230, session 2, run 109675), as the fuzzer drew
+/// it at the tests' zone: the hull of `GK_FIRST` moved `GK_FIRST_MOVE` and nudged
+/// `GK_FIRST_NUDGE`; the wall with a gap of `GK_WALL_XSECTS` tolerances about `GK_WALL_AT`
+/// across `GK_WALL_LO` to `GK_WALL_HI`, nudged `GK_WALL_NUDGE`; the box over `GK_BOX` moved
+/// `GK_BOX_MOVE` and nudged `GK_BOX_NUDGE`, each of `GK_BOX_SHIFTS` more in y; the hull of
+/// `GK_HULL` turned `GK_HULL_TURN` about `GK_HULL_AXIS` through the grid's middle and nudged
+/// `GK_HULL_NUDGE`. The box's front lies the wall's front's distance less a hair past it and
+/// its bottom as far past the first hull's top, so the box's bottom front edge and the
+/// union's edge where the wall's front meets the hull's top lie on lines symmetric about
+/// the two faces' planes, each 1e-5 off the other's face, a tie to rounding in the find;
+/// then the box's front nearer and farther by rounding and by 1e-6.
+const GK_FIRST = [_]vec.Vec3{ .{ 2, 1, 0 }, .{ 4, 3, 2 }, .{ 3, 1, 2 }, .{ 0, 3, 2 }, .{ 2, 1, 1 } };
+const GK_FIRST_MOVE: vec.Vec3 = .{ 0, -1, 0 };
+const GK_FIRST_NUDGE: vec.Vec3 = .{ 0, 0, 1e-5 };
+const GK_WALL_XSECTS: f64 = 3;
+const GK_WALL_AT: vec.Vec3 = .{ 3, 2, 0 };
+const GK_WALL_LO: vec.Vec3 = .{ 3, 1, 1 };
+const GK_WALL_HI: vec.Vec3 = .{ 4, 4, 4 };
+const GK_WALL_NUDGE: vec.Vec3 = .{ -2e-3, 1e-5, 5e-6 };
+const GK_BOX = [2]vec.Vec3{ .{ 0, 1, 2 }, .{ 3, 4, 3 } };
+const GK_BOX_MOVE: vec.Vec3 = .{ 0.5, 0, 0 };
+const GK_BOX_NUDGE: vec.Vec3 = .{ 0, 1.9999999943156583e-5, 1.9999999943156583e-5 };
+const GK_BOX_SHIFTS = [_]f64{ 0, 1e-14, -1e-14, 1e-6, -1e-6 };
+const GK_HULL = [_]vec.Vec3{ .{ 2, 1, 0 }, .{ 4, 0, 1 }, .{ 1, 3, 4 }, .{ 4, 2, 0 }, .{ 4, 0, 2 }, .{ 2, 0, 3 }, .{ 3, 0, 4 }, .{ 3, 0, 0 } };
+const GK_HULL_AXIS: vec.Vec3 = .{ 1, 2, 3 };
+const GK_HULL_TURN: f64 = 1e-6;
+const GK_HULL_NUDGE: vec.Vec3 = .{ -2.0000000056843444e-5, 1e-5, -1e-5 };
 /// The families' six moves (`expectMovedAlike`): in place, a quarter and a half turn about
 /// z, mirrored, far out, far out mirrored.
 const GI_MOVES = [_]Affine{
@@ -5033,6 +5060,88 @@ fn gjStep(box: *const Body, hull_shape: *const Body, by: vec.Vec3, move: *const 
     return expectStepEitherWay(&a, &b, diag);
 }
 
+test "Fuzz solids: a run two source lines hold as near the faces to rounding is joined on the line through its ends, a box's edge along a union's edge symmetric about their faces, the chain mirrored, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find gk on 18a39230 (run 109675): hull ∪ wall ∪ box ∪ hull.
+    // The box's bottom front edge runs along the edge where the wall's front meets the
+    // first hull's top, 1.4e-5 from it: the box's line on its bottom and 1e-5 off the
+    // front, the union's on the front and 1e-5 off the bottom, as near the two faces to
+    // rounding. Simplify joined the run on the least record, the union's line in place and
+    // the box's mirrored (a mirror reverses the loops the records are numbered along); the
+    // last hull's crossing 2e-5 beside the edge lay within reach of the front's boundary
+    // by the union's line and not by the box's, and the last union was refused
+    // `below_feature_size` in place and made mirrored. The tie joins the run on the line
+    // through its ends (`simplify.hold`). The box shifted by each of `GK_BOX_SHIFTS` in y,
+    // its union with the first two either way round, the whole chain moved by each of the
+    // moves, the last step either way round through the solids oracles; the chain in
+    // place mirrored as made or refused; mirrored as not, turned as not or refused
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var first_shape = try solid_hull.hull(talloc.allocator(), tol, &GK_FIRST, &diag);
+    defer first_shape.deinit();
+    var first = try placedAbout(&first_shape, vec.Z3, 0, GK_FIRST_MOVE, GK_FIRST_NUDGE, &diag);
+    defer first.deinit();
+    const xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, GK_WALL_XSECTS).?;
+    const wall_gap: GapShape = .{ .kind = .wall, .at = GK_WALL_AT, .lo = GK_WALL_LO, .hi = GK_WALL_HI, .xsects = xsects };
+    var wall_shape = try wall_gap.build(tol, &diag);
+    defer wall_shape.deinit();
+    var wall = try placedAbout(&wall_shape, vec.Z3, 0, vec.ZERO3, GK_WALL_NUDGE, &diag);
+    defer wall.deinit();
+    var box_shape = try boxFrom(GK_BOX[0], GK_BOX[1], tol, &diag);
+    defer box_shape.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &GK_HULL, &diag);
+    defer hull_shape.deinit();
+    var last = try placedAbout(&hull_shape, vec.normalized(GK_HULL_AXIS).?, GK_HULL_TURN, vec.ZERO3, GK_HULL_NUDGE, &diag);
+    defer last.deinit();
+    for (GK_BOX_SHIFTS) |shift| {
+        var box = try placedAbout(&box_shape, vec.Z3, 0, GK_BOX_MOVE, vec.add(GK_BOX_NUDGE, .{ 0, shift, 0 }), &diag);
+        defer box.deinit();
+        for ([_]bool{ false, true }) |swapped| {
+            var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+            for (GI_MOVES, 0..) |move, m| {
+                errdefer std.debug.print("the box shifted {e} in y, its union swapped {}, move {d}\n", .{ shift, swapped, m });
+                outcomes[m] = try gkStep(&first, &wall, &box, &last, swapped, &move, &diag);
+            }
+            errdefer std.debug.print("the box shifted {e} in y, its union swapped {}\n", .{ shift, swapped });
+            try expectMovedAlike(&outcomes);
+        }
+        // The chain as drawn, mirrored as made or refused
+        errdefer std.debug.print("the box shifted {e} in y, the chain mirrored\n", .{shift});
+        const steps = [_]oracle.Step{ .{ .other = wall, .op = .@"union" }, .{ .other = box, .op = .@"union" }, .{ .other = last, .op = .@"union" } };
+        var joined = try solid_boolean.tests.sound(&first, &wall, .@"union");
+        defer joined.deinit();
+        var walled = try solid_boolean.tests.sound(&joined, &box, .@"union");
+        defer walled.deinit();
+        var made: ?Body = solid_boolean.pipeline.boolean(talloc.allocator(), &walled, &last, .@"union", .{}, &diag, null) catch |err| blk: {
+            try oracle.clean(err);
+            break :blk null;
+        };
+        defer if (made) |*body| body.deinit();
+        if (made) |*result| {
+            try oracle.expectMirrored(&first, &steps, result, SOLID_REACH, &diag);
+        } else try oracle.expectMirroredRefused(&first, steps[0..2], &last, .@"union", &diag);
+    }
+}
+
+/// Find gk's last step: the first hull ∪ the wall ∪ the box (`swapped`: the box ∪ that
+/// union), every solid moved by `move` first, with the last hull, either way round through
+/// the solids oracles (`expectStepEitherWay`).
+fn gkStep(first: *const Body, wall: *const Body, box: *const Body, last: *const Body, swapped: bool, move: *const Affine, diag: *Diagnostics) ![oracle.OPS.len]BooleanOutcome {
+    var moved: [4]Body = undefined;
+    var count: usize = 0;
+    defer for (moved[0..count]) |*body| body.deinit();
+    for ([_]*const Body{ first, wall, box, last }) |body| {
+        moved[count] = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+        count += 1;
+    }
+    var joined = try solid_boolean.tests.sound(&moved[0], &moved[1], .@"union");
+    defer joined.deinit();
+    var walled = if (swapped) try solid_boolean.tests.sound(&moved[2], &joined, .@"union") else try solid_boolean.tests.sound(&joined, &moved[2], .@"union");
+    defer walled.deinit();
+    return expectStepEitherWay(&walled, &moved[3], diag);
+}
+
 /// The outcomes of a step moved by the families' six moves (in place, a quarter and a half
 /// turn about z, mirrored, far out, far out mirrored): mirrored as not, in place and far
 /// out (a mirror rounds nothing); turned, each operation as in place or refused, a
@@ -6930,6 +7039,14 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // chord as well as the run, the side's strip left with no twin and no reading
         // (`unclassified`; a run of several blocks imprinted by its blocks alone)
         "solids 0 2 4 1 3 2 4 0 0 7 1 12 8 6 12 3 2 1 7 1 4 1 2 4 1 3 0 1 1 1 1 4 1 4 0 1 3 4 1 1 3 3 6 3 4 7 2",
+        // The locus_solids session on 18a39230 (gk, run 109675): hull ∪ wall ∪ box ∪ hull; the
+        // box's bottom front edge along the union's edge 1.4e-5 from it, the two lines
+        // symmetric about the front and the bottom, joined on the least record (the union's in
+        // place, the box's mirrored); the last hull's crossing beside it was within reach of
+        // the front's boundary one way and not the other, the last union refused
+        // `below_feature_size` in place and made mirrored (a tie joined on the line through
+        // the run's ends)
+        "solids 1 5 2 1 0 4 3 2 3 1 2 0 3 2 2 1 1 1 1 0 -2 5 15 3 3 3 1 5 3 3 4 2 1 4 0 1 4 1 14 5 3 10 0 1 0 0 3 1 4 2 3 2 3 1 9 9 5 0 1 1 8 2 1 0 4 0 1 1 3 4 4 2 0 4 0 2 2 0 3 3 0 4 3 0 0 0 3 7 1 12 5 6 2 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

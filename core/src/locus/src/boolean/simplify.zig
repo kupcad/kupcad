@@ -21,7 +21,8 @@
 //!   farthest from the chord between its ends (Douglas–Peucker), each side decided alike:
 //!   geometry decides, never the vertices' numbering. The boolean gives each edge its
 //!   source's line (D28), so pieces of two operands' edges meet so, and the joined edge
-//!   keeps one of them.
+//!   keeps one of them; where two hold the run as near its faces to rounding, the line
+//!   through the run's ends (`hold`, D28's one exception).
 //! - An edge no longer than the minimum feature size (`check.shortest`, measured as the
 //!   checker measures it, `check.edgeLength`, D27's band beyond) collapses into its start
 //!   (`kevMergeCopies`), the edges at its end moved
@@ -385,7 +386,12 @@ const Chain = struct {
 };
 
 /// Vertices `lo` to `hi` of a chain become one edge on `line`.
-const Run = struct { lo: usize, hi: usize, line: CurveRef };
+const Run = struct { lo: usize, hi: usize, line: RunLine };
+
+/// The line a run is joined on: a record of one of its edges' (D28), or the line through
+/// the run's two ends (`throughEnds`), where two records hold it as near the faces to
+/// rounding (`hold`).
+const RunLine = union(enum) { record: CurveRef, ends };
 
 fn otherEnd(body: *const Body, e: types.EdgeIndex, v: types.VertexIndex) types.VertexIndex {
     const edge = body.edge(e);
@@ -421,7 +427,7 @@ fn decide(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, 
     const with = least[n + 1 ..];
     const from = try allocator.alloc(usize, n + 1);
     defer allocator.free(from);
-    const line = try allocator.alloc(?CurveRef, n + 1);
+    const line = try allocator.alloc(?RunLine, n + 1);
     defer allocator.free(line);
     without[0] = 0;
     with[0] = 0;
@@ -432,12 +438,12 @@ fn decide(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, 
         from[j] = j - 1;
         line[j] = null;
         for (0..j - 1) |i| {
-            switch (try hold(body, chain, absorbed, i, j)) {
-                .held => |curve| {
+            switch (try hold(allocator, body, chain, absorbed, i, j)) {
+                .held => |held| {
                     if (without[i] + 1 < without[j]) {
                         without[j] = without[i] + 1;
                         from[j] = i;
-                        line[j] = curve;
+                        line[j] = held;
                     }
                     with[j] = @min(with[j], with[i] + 1);
                 },
@@ -455,13 +461,17 @@ fn decide(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, 
     }
     var j = n;
     while (j > 0) : (j = from[j]) {
-        if (line[j]) |curve| try runs.append(allocator, .{ .lo = from[j], .hi = j, .line = curve });
+        if (line[j]) |held| try runs.append(allocator, .{ .lo = from[j], .hi = j, .line = held });
     }
 }
 
 /// Whether a line holds vertices `lo` to `hi` of `chain` (`hold`), not yet taken: held on
 /// the line, apart, or at the tolerance to rounding.
-const Hold = union(enum) { held: CurveRef, apart, at_tolerance: canonical.Comparison };
+const Hold = union(enum) { held: RunLine, apart, at_tolerance: canonical.Comparison };
+
+/// A record of the run's edges whose line holds it, and how far that line lies off the
+/// chain's faces (`hold`'s candidates).
+const Holding = struct { curve: CurveRef, off: Off };
 
 /// The line, of the edges between vertices `lo` and `hi` of `chain`, that holds them all
 /// within the tolerance: pieces of one curve record always; else a line every edge is
@@ -470,45 +480,92 @@ const Hold = union(enum) { held: CurveRef, apart, at_tolerance: canonical.Compar
 /// edge's gap, as the checker holds an edge to its surfaces (on planes a line's height is
 /// linear: its ends decide). Of several, the one lying nearest the chain's faces' planes
 /// (`offFaces`: the least gap the joined edge then needs, as OCCT keeps a merged edge's
-/// tolerance least), as far to rounding by the least record (the boolean's lines are its
-/// sources', D28: which one changes where the edge lies within the tolerance, never which
-/// vertices go). By the least record alone the choice hung on the records' order, which a
-/// mirror changes: a needle's corner edge took a line 1.5e-5 off one of its faces mirrored
-/// and one 1e-5 off it in place, and the solid's area differed by 4% (the solids oracle's
-/// mirrored replay on 9015ab26, dw). Apart when none holds them; at the tolerance when none does and one is
-/// within rounding of it (`decide` refuses it where the chain's count depends on it). The
-/// faces' check: a section's line, through a vertex 1.8e-4 under the plane it lies in at a
-/// tolerance of 2e-4, joined a notch's edge on that line and took the joined edge 3.6e-4
-/// under the plane at its far end, the tolerance spent twice (the 10K session, 2026-11-15: a plate's top and a notch's ceiling 1.8e-4
-/// under it, the plate first, `edge_off_surface`).
-fn hold(body: *const Body, chain: *const Chain, absorbed: *const Absorbed, lo: usize, hi: usize) Error!Hold {
+/// tolerance least): the boolean's lines are its sources' (D28), and which one changes
+/// where the edge lies within the tolerance, never which vertices go. By the least record
+/// alone the choice hung on the records' order, which a mirror changes: a needle's corner
+/// edge took a line 1.5e-5 off one of its faces mirrored and one 1e-5 off it in place, and
+/// the solid's area differed by 4% (the solids oracle's mirrored replay on 9015ab26, dw).
+/// Apart when none holds them; at the tolerance when none does and one is within rounding
+/// of it (`decide` refuses it where the chain's count depends on it). The faces' check: a
+/// section's line, through a vertex 1.8e-4 under the plane it lies in at a tolerance of
+/// 2e-4, joined a notch's edge on that line and took the joined edge 3.6e-4 under the
+/// plane at its far end, the tolerance spent twice (the 10K session, 2026-11-15: a plate's
+/// top and a notch's ceiling 1.8e-4 under it, the plate first, `edge_off_surface`).
+///
+/// Two records as near the faces to rounding are a tie no measure of theirs breaks: two
+/// lines symmetric about the faces' planes, each the other's distance off the other's
+/// face. The least record broke it, and the records are numbered in the order the
+/// fragments' pieces are built, which a mirror changes (it reverses every loop): a box's
+/// bottom front edge along a union's edge where a wall's front meets a hull's top, 1.4e-5
+/// apart, each line on one of the faces and 1e-5 off the other, the joined edge took the
+/// union's line in place and the box's mirrored, and a hull's crossing 2e-5 beside that
+/// edge the next step lay within reach of the front's boundary by one line and not by the
+/// other: the union refused `below_feature_size` in place and made mirrored (the
+/// locus_solids session on 18a39230, gk). There the joined edge takes the line through
+/// the run's two ends (`throughEnds`; OCCT's `ShapeUpgrade_UnifySameDomain` joins a chain
+/// of line edges on the line between its first and last vertices, `MergeSubSeq`), the one
+/// line the tie names whatever the order or the frame: the exception to D28, at that tie
+/// alone (Leo, 2026-11-29). It holds the run as a source's line must (`lineHolds`); where
+/// it does not, the run's line hangs on the rounding that made the tie, and the run is at
+/// the tolerance.
+fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, absorbed: *const Absorbed, lo: usize, hi: usize) Error!Hold {
     const edges = chain.edges.items[lo..hi];
     const first = body.edge(edges[0]).curve;
     for (edges[1..]) |e| {
         if (!body.edge(e).curve.eql(first)) break;
-    } else return .{ .held = first };
-    var best: ?struct { curve: CurveRef, off: Off } = null;
+    } else return .{ .held = .{ .record = first } };
+    // Every record of the run's edges whose line holds it, with how far it lies off the faces
+    var holding: std.ArrayList(Holding) = .empty;
+    defer holding.deinit(allocator);
     var at: ?canonical.Comparison = null;
-    for (edges) |candidate| {
+    for (edges, 0..) |candidate, i| {
         const curve = body.edge(candidate).curve;
-        if (best) |b| if (curve.eql(b.curve)) continue;
+        const seen = for (edges[0..i]) |earlier| {
+            if (body.edge(earlier).curve.eql(curve)) break true;
+        } else false;
+        if (seen) continue;
         const line = body.geometry.curve(curve).line;
         switch (try lineHolds(body, line, curve, chain, absorbed, lo, hi)) {
-            .same => {
-                const off = offFaces(body, line, chain, lo, hi);
-                if (best) |b| {
-                    const nearer = if (canonical.sameToRounding(off.height, b.off.height, @max(off.scale, b.off.scale))) @as(u32, @bitCast(curve)) < @as(u32, @bitCast(b.curve)) else off.height < b.off.height;
-                    if (!nearer) continue;
-                }
-                best = .{ .curve = curve, .off = off };
-            },
+            .same => try holding.append(allocator, .{ .curve = curve, .off = offFaces(body, line, chain, lo, hi) }),
             .apart => {},
             .at_tolerance => |c| at = at orelse c,
         }
     }
-    if (best) |b| return .{ .held = b.curve };
-    if (at) |c| return .{ .at_tolerance = c };
-    return .apart;
+    if (holding.items.len == 0) {
+        if (at) |c| return .{ .at_tolerance = c };
+        return .apart;
+    }
+    // The nearest, and any other as near to rounding: a tie
+    var nearest = holding.items[0];
+    for (holding.items[1..]) |h| if (h.off.height < nearest.off.height) {
+        nearest = h;
+    };
+    const tie: ?Holding = for (holding.items) |h| {
+        if (h.curve.eql(nearest.curve)) continue;
+        if (canonical.sameToRounding(h.off.height, nearest.off.height, @max(h.off.scale, nearest.off.scale))) break h;
+    } else null;
+    const other = tie orelse return .{ .held = .{ .record = nearest.curve } };
+    const ends = throughEnds(body, chain, lo, hi) orelse return .{ .at_tolerance = tieComparison(nearest, other) };
+    return switch (try lineHolds(body, ends, null, chain, absorbed, lo, hi)) {
+        .same => .{ .held = .ends },
+        .at_tolerance => |c| .{ .at_tolerance = c },
+        .apart => .{ .at_tolerance = tieComparison(nearest, other) },
+    };
+}
+
+/// The line through vertices `lo` and `hi` of `chain`, the run's ends: through their
+/// middle, so the same line whichever end the chain starts at (null when they coincide).
+fn throughEnds(body: *const Body, chain: *const Chain, lo: usize, hi: usize) ?Line {
+    const a = body.point(chain.vertices.items[lo]);
+    const b = body.point(chain.vertices.items[hi]);
+    const d = vec.normalized(vec.sub(b, a)) orelse return null;
+    return .{ .o = vec.scale(vec.add(a, b), 0.5), .d = d };
+}
+
+/// Two records' heights over the faces tied to rounding, as the comparison a refusal of
+/// the tie names.
+fn tieComparison(nearest: Holding, other: Holding) canonical.Comparison {
+    return canonical.Comparison.distance(other.off.height, nearest.off.height, @max(other.off.scale, nearest.off.scale));
 }
 
 /// How far a line lies off a chain's faces (`offFaces`), and the size of the coordinates
@@ -545,8 +602,9 @@ fn offFaces(body: *const Body, line: Line, chain: *const Chain, lo: usize, hi: u
 /// corner and the box's on the other, was refused `at_tolerance` one way round and made
 /// the other, where the edges on both sides were the hull's (find fb, the locus_solids
 /// session on 419c261b). Every other point is measured on the line where it is known
-/// only to the rounding of those vertices (`Known`).
-fn lineHolds(body: *const Body, line: Line, curve: CurveRef, chain: *const Chain, absorbed: *const Absorbed, lo: usize, hi: usize) Error!canonical.Verdict {
+/// only to the rounding of those vertices (`Known`). `curve` null: the line through the
+/// run's ends (`throughEnds`), the two ends on it by construction.
+fn lineHolds(body: *const Body, line: Line, curve: ?CurveRef, chain: *const Chain, absorbed: *const Absorbed, lo: usize, hi: usize) Error!canonical.Verdict {
     const tol = body.tol;
     const known = Known.of(body, line, curve, chain, lo, hi);
     var tally: canonical.Tally = .{};
@@ -576,8 +634,10 @@ fn lineHolds(body: *const Body, line: Line, curve: CurveRef, chain: *const Chain
 }
 
 /// Whether vertex `k` of `chain` ends an edge of the run `lo` to `hi` on `curve`: on its
-/// line by the body's record.
-fn onCurve(body: *const Body, curve: CurveRef, chain: *const Chain, lo: usize, hi: usize, k: usize) bool {
+/// line by the body's record; for the line through the run's ends (`curve` null), whether
+/// it is one of them, on that line by construction.
+fn onCurve(body: *const Body, maybe: ?CurveRef, chain: *const Chain, lo: usize, hi: usize, k: usize) bool {
+    const curve = maybe orelse return k == lo or k == hi;
     if (k > lo and body.edge(chain.edges.items[k - 1]).curve.eql(curve)) return true;
     return k < hi and body.edge(chain.edges.items[k]).curve.eql(curve);
 }
@@ -602,7 +662,7 @@ const Known = struct {
     t0: f64,
     t1: f64,
 
-    fn of(body: *const Body, line: Line, curve: CurveRef, chain: *const Chain, lo: usize, hi: usize) Known {
+    fn of(body: *const Body, line: Line, curve: ?CurveRef, chain: *const Chain, lo: usize, hi: usize) Known {
         var known: Known = .{ .line = line, .t0 = std.math.inf(f64), .t1 = -std.math.inf(f64) };
         for (chain.vertices.items[lo .. hi + 1], lo..) |v, k| {
             if (!onCurve(body, curve, chain, lo, hi, k)) continue;
@@ -631,6 +691,13 @@ const Known = struct {
 /// smaller, and the result failed the checker's `gap_order`, the audit of 2026-11-22).
 fn joinRun(body: *Body, chain: *const Chain, r: Run, absorbed: *Absorbed, diag: *Diagnostics) Error!bool {
     const edges = chain.edges.items[r.lo..r.hi];
+    const curve = switch (r.line) {
+        .record => |record| record,
+        .ends => body.geometry.addLine(body.allocator, throughEnds(body, chain, r.lo, r.hi).?) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.TooMany => diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "entities" }),
+        },
+    };
     var gap: f64 = 0;
     // Every edge's range on the run's line taken by projection, its own line's too: the
     // joins need the pieces' ranges to meet exactly, and an edge kept on its line with the
@@ -638,7 +705,7 @@ fn joinRun(body: *Body, chain: *const Chain, r: Run, absorbed: *Absorbed, diag: 
     // (the test of the chain's runs, 2026-11-22)
     for (edges) |e| {
         gap = @max(gap, body.edge(e).gap);
-        rebase(body, e, r.line);
+        rebase(body, e, curve);
     }
     // The vertices the run's edge takes the place of: those inside the run, and those its
     // edges took in an earlier pass (`Absorbed`)
