@@ -1525,7 +1525,7 @@ const Provenance = struct {
             }
             return .{ .start = start, .len = @intCast(self.alike_faces.items.len - start) };
         }
-        if (pressed) |g| return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, g.face), .label = "a face of a group the paves found in one plane, each plane of which takes it within the tolerance of a feature of its own operand it is apart from", .threshold = p.tol.xsect });
+        if (pressed) |g| return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, g.face), .label = "a face of a group the paves found in one plane, each plane of which takes it within the tolerance of a feature it is apart from", .threshold = p.tol.xsect });
         if (undecided.items.len > 0) {
             const a = undecided.items[0];
             return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, a.candidate.face.face), .label = "a face's plane, which the faces the paves found in one plane with it lie in or not, to within rounding", .measured = a.comparison.measured, .threshold = a.comparison.limit });
@@ -1604,16 +1604,27 @@ const Provenance = struct {
     };
 
     /// Null when `plane` keeps every face of `group` it moves (a face whose own plane is
-    /// another) as far from the features of its own operand it is apart from as the
-    /// tolerance keeps them, else such a face: the plane would take it within the tolerance
-    /// and a feature's gap of a vertex whose foot is in the face, or of an edge passing over
-    /// it, that were farther from its own plane (a wall's outer side given a coplanar
-    /// face's plane 7.5e-6 in, 1.75e-5 from the cavity's side it was 2.5e-5 from: the
-    /// void touched its outer shell, the 10K fuzz session, 2026-11-15). Its edges keep their
-    /// lines (D28), so edge to edge nothing moves; a straight edge's height over a plane is
-    /// linear, so its nearest over the face is at an end in it, where it crosses the face's
-    /// boundary or where it crosses the plane, and only an edge with an end within reach of
-    /// the plane, or crossing it, can come near.
+    /// another) as far from the features it is apart from as the tolerance keeps them,
+    /// else such a face: the plane would take it within the tolerance and a feature's gap
+    /// of a vertex whose foot is in the face, or of an edge passing over it, that were
+    /// farther from its own plane (a wall's outer side given a coplanar face's plane 7.5e-6
+    /// in, 1.75e-5 from the cavity's side it was 2.5e-5 from: the void touched its outer
+    /// shell, the 10K fuzz session, 2026-11-15). The features of both operands: what the
+    /// face may come near is what the paves put on a face of its group (`onGroup`: its own
+    /// corners, and what lies on a face it is one plane with, which every plane of the
+    /// group holds within reach; an edge by a pave of it there); every other feature, of
+    /// its own operand or the other's, the paves found apart from the group, and the result
+    /// keeps it so (D28). By its own operand's alone, a box's side and a plate's end one
+    /// plane to 1.6e-13, facing apart, the two planes tied by the operands' order alone,
+    /// took the side (given the end's plane, the first operand's) 7.1e-14 within the
+    /// tolerance of another plate's end facing it, which the paves had found 8.5e-14 beyond
+    /// the tolerance (a band of 5.7e-14), and the union, refused at the result's feature
+    /// size, was made the other way round, the side's own plane kept (find fu, the
+    /// locus_solids session on 634fd16f). Its edges keep their lines (D28), so edge to edge
+    /// nothing moves; a straight edge's height over a plane is linear, so its nearest over
+    /// the face is at an end in it, where it crosses the face's boundary or where it crosses
+    /// the plane, and only an edge with an end within reach of the plane, or crossing it,
+    /// can come near.
     fn keepsApart(self: *Provenance, group: []const u32, n_a: u32, target: surfaces.Plane, diag: *Diagnostics) Error!?Face {
         const p = self.paves;
         for (group) |member| {
@@ -1622,37 +1633,32 @@ const Provenance = struct {
             const own = planeOf(body, g.face);
             if (std.meta.eql(own.frame.origin, target.frame.origin) and std.meta.eql(own.frame.z, target.frame.z)) continue;
             const f = types.FaceIndex.of(g.face);
-            // The face's own vertices, which it meets
-            self.merged.clearRetainingCapacity();
-            var loops = traverse.Loops.init(body, f);
-            while (loops.next() catch return corrupt(diag)) |l| {
-                var it = traverse.Coedges.init(body, l);
-                while (it.next() catch return corrupt(diag)) |c| try self.merged.append(self.allocator, @backingInt(body.coedgeStart(c)));
-            }
-            const meets = self.merged.items;
-            for (body.vertices.items, 0..) |v, vi| {
-                if (v.tombstone or std.mem.indexOfScalar(u32, meets, @intCast(vi)) != null) continue;
-                if (try self.brought(body, f, own, target, body.point(types.VertexIndex.of(vi)), incidence.reach(p.tol, v.gap), diag)) return g;
-            }
-            for (body.edges.items) |e| {
-                if (e.flags.tombstone or e.flags.degenerate or e.coedge == .none or e.curve.kind != .line) continue;
-                if (std.mem.indexOfScalar(u32, meets, @backingInt(e.start)) != null or std.mem.indexOfScalar(u32, meets, @backingInt(e.end)) != null) continue;
-                const a = body.point(e.start);
-                const b = body.point(e.end);
-                const reach = planar_faces.edgeReach(body, &e, p.tol);
-                const ha = target.height(a);
-                const hb = target.height(b);
-                if (@abs(ha) > reach and @abs(hb) > reach and (ha > 0) == (hb > 0)) continue;
-                // Where it crosses the plane, and where it crosses the face's boundary
-                if ((ha > 0) != (hb > 0)) {
-                    if (try self.brought(body, f, own, target, vec.lerp(a, b, ha / (ha - hb)), reach, diag)) return g;
+            for (p.operands, 0..) |other, k| {
+                for (other.vertices.items, 0..) |v, vi| {
+                    const m = p.vertex_of[k][vi];
+                    if (v.tombstone or m == pave.NONE or self.onGroup(group, n_a, m)) continue;
+                    if (try self.brought(body, f, own, target, other.point(types.VertexIndex.of(vi)), incidence.reach(p.tol, v.gap), diag)) return g;
                 }
-                var crossings = traverse.Loops.init(body, f);
-                while (crossings.next() catch return corrupt(diag)) |l| {
-                    var it = traverse.Coedges.init(body, l);
-                    while (it.next() catch return corrupt(diag)) |c| {
-                        const t = crossingAlong(own.frame, a, b, body.point(body.coedgeStart(c)), body.point(body.coedgeEnd(c))) orelse continue;
-                        if (try self.brought(body, f, own, target, vec.lerp(a, b, t), reach, diag)) return g;
+                edges: for (other.edges.items, 0..) |e, ei| {
+                    if (e.flags.tombstone or e.flags.degenerate or e.coedge == .none or e.curve.kind != .line) continue;
+                    for (p.edge_paves[k][ei].items) |at| if (self.onGroup(group, n_a, at.vertex)) continue :edges;
+                    const a = other.point(e.start);
+                    const b = other.point(e.end);
+                    const reach = planar_faces.edgeReach(other, &e, p.tol);
+                    const ha = target.height(a);
+                    const hb = target.height(b);
+                    if (@abs(ha) > reach and @abs(hb) > reach and (ha > 0) == (hb > 0)) continue;
+                    // Where it crosses the plane, and where it crosses the face's boundary
+                    if ((ha > 0) != (hb > 0)) {
+                        if (try self.brought(body, f, own, target, vec.lerp(a, b, ha / (ha - hb)), reach, diag)) return g;
+                    }
+                    var crossings = traverse.Loops.init(body, f);
+                    while (crossings.next() catch return corrupt(diag)) |l| {
+                        var it = traverse.Coedges.init(body, l);
+                        while (it.next() catch return corrupt(diag)) |c| {
+                            const t = crossingAlong(own.frame, a, b, body.point(body.coedgeStart(c)), body.point(body.coedgeEnd(c))) orelse continue;
+                            if (try self.brought(body, f, own, target, vec.lerp(a, b, t), reach, diag)) return g;
+                        }
                     }
                 }
             }
@@ -1666,6 +1672,16 @@ const Provenance = struct {
         _ = self;
         if (@abs(target.height(q)) > reach or @abs(own.height(q)) <= reach) return false;
         return try in_face.classify(body, f, q, in_face.uvOf(body, f, q), 0, diag) != .outside;
+    }
+
+    /// Whether the paves put merged vertex `m` on a face of `group` (`Paves.onFace`, its
+    /// boundary included): what a face of the group may come near (`keepsApart`).
+    fn onGroup(self: *const Provenance, group: []const u32, n_a: u32, m: u32) bool {
+        for (group) |member| {
+            const g = nodeFace(member, n_a);
+            if (self.paves.onFace(g.operand, g.face, m)) return true;
+        }
+        return false;
     }
 
     /// Face `g`'s corners and the merged vertices on it, each its merged vertex with its gap

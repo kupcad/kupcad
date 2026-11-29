@@ -542,6 +542,35 @@ const FT_TOP = [2]vec.Vec3{ .{ 1, 1, 3 }, .{ 4, 3, 4 } };
 const FT_TOP_NUDGE: vec.Vec3 = .{ 0, 1e-5, -1e-5 };
 const FT_TOP_SLIDES = [_]f64{ 0, 5e-6, 1e-5, -5e-6 };
 const FT_TOP_LIFTS = [_]f64{ 0, -4e-6, 4e-6 };
+/// Find fu (the locus_solids session on 634fd16f, session 3, run 148895), as the fuzzer drew
+/// it, all at the tests' zone: the plate with a gap of `FU_PLATE_XSECTS` tolerances about
+/// `FU_FIRST_AT` across `FU_FIRST_LO` to `FU_FIRST_HI`, moved `FU_FIRST_MOVE` and nudged
+/// `FU_FIRST_NUDGE`, joined with the plate with such a gap about `FU_SECOND_AT` across
+/// `FU_SECOND_LO` to `FU_SECOND_HI`, moved `FU_SECOND_MOVE` and nudged `FU_SECOND_NUDGE` and
+/// each of `FU_SECOND_SHIFTS` in x; that union and the box over `FU_BOX` scaled
+/// `FU_BOX_SCALE` and nudged `FU_BOX_NUDGE` and each of `FU_BOX_SHIFTS` in x. The second
+/// plate's end and the box's side at x = 4 and the tolerance, one plane to 1.6e-13 in the
+/// find, facing apart; the first plate's end at x = 4 faces the box's side, the tolerance and
+/// 8.5e-14 from it and the tolerance less 7.1e-14 from the second plate's end's plane (a band
+/// of 5.7e-14 at the model's size); then the second's end nearer and the box's side
+/// farther: 1e-8 past the tolerance, the two planes still tied (`canonical.largestBand`),
+/// and past the planes' tie.
+const FU_PLATE_XSECTS: f64 = 3;
+const FU_FIRST_AT: vec.Vec3 = .{ 3, 1, 2 };
+const FU_FIRST_LO: vec.Vec3 = .{ 1, 2, 3 };
+const FU_FIRST_HI: vec.Vec3 = .{ 4, 3, 4 };
+const FU_FIRST_MOVE: vec.Vec3 = .{ 0, 0, 1 };
+const FU_FIRST_NUDGE: vec.Vec3 = .{ 0, 1.9999999943156583e-5, 0 };
+const FU_SECOND_AT: vec.Vec3 = .{ 4, 2, 4 };
+const FU_SECOND_LO: vec.Vec3 = .{ 1, 2, 3 };
+const FU_SECOND_HI: vec.Vec3 = .{ 4, 4, 4 };
+const FU_SECOND_MOVE: vec.Vec3 = .{ 0, 1, 0 };
+const FU_SECOND_NUDGE: vec.Vec3 = .{ 0, 0, -2e-3 };
+const FU_SECOND_SHIFTS = [_]f64{ 1.9999999928945728e-5, 1.9999999886313166e-5, 1.9e-5 };
+const FU_BOX = [2]vec.Vec3{ .{ 2, 1, 2 }, .{ 3, 2, 4 } };
+const FU_BOX_SCALE: vec.Vec3 = .{ 2, 2, 1 };
+const FU_BOX_NUDGE: vec.Vec3 = .{ 0, 1e-5, -1e-5 };
+const FU_BOX_SHIFTS = [_]f64{ 2.000000008526513e-5, 2.0000000113686838e-5, 2.001e-5, 2.5e-5, 3e-5 };
 /// Find fq (the locus session on cf0456b6, session 1, run 38428), as the fuzzer drew it,
 /// at the tests' zone: the box over `FQ_FIRST` turned π about z and nudged
 /// `FQ_FIRST_NUDGE`, joined with the box over `FQ_SECOND` moved `FQ_SECOND_MOVE` and
@@ -3772,6 +3801,75 @@ test "Fuzz solids: two faces in one plane whose corners lie the zone apart to ro
     }
 }
 
+test "Fuzz solids: a coplanar group's plane keeps a face apart from the other operand's features the paves found apart, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find fu on 634fd16f (run 148895), as the fuzzer drew it:
+    // (plate ∪ plate) ∪ box. The second plate's end and the box's side are one plane to
+    // 1.6e-13, facing apart, a coplanar group whose planes the tie rule tells apart by the
+    // operands' order alone. The first plate's end faces the box's side the tolerance and
+    // 8.5e-14 away, apart by the paves (a band of 5.7e-14); given the second plate's end's
+    // plane (the first operand's), the side kept came the tolerance less 7.1e-14 from it,
+    // and the union was refused at the result's feature size (faces within the tolerance
+    // away from where they meet) A ∪ B and made B ∪ A, the side's own plane kept. A plane
+    // that would take a face of the group within the tolerance of a feature the paves
+    // found apart from it presses it, of either operand (`Provenance.keepsApart`). The
+    // second plate's end shifted by each of `FU_SECOND_SHIFTS` and the box's side by each
+    // of `FU_BOX_SHIFTS` in x, the pair moved by each of the moves, every operation decided
+    // alike either way round through the solids oracles, mirrored as not and turned or far
+    // as not or refused
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.rotate(vec.Z3, std.math.pi),
+        Affine.mirror(vec.X3),
+        Affine.translate(EI_FAR),
+        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, FU_PLATE_XSECTS).?;
+    const first_gap: GapShape = .{ .kind = .plate, .at = FU_FIRST_AT, .lo = FU_FIRST_LO, .hi = FU_FIRST_HI, .xsects = xsects };
+    var first_shape = try first_gap.build(tol, &diag);
+    defer first_shape.deinit();
+    var first = try euPlaced(&first_shape, 0, null, FU_FIRST_MOVE, FU_FIRST_NUDGE, &diag);
+    defer first.deinit();
+    const second_gap: GapShape = .{ .kind = .plate, .at = FU_SECOND_AT, .lo = FU_SECOND_LO, .hi = FU_SECOND_HI, .xsects = xsects };
+    var second_shape = try second_gap.build(tol, &diag);
+    defer second_shape.deinit();
+    var box_shape = try boxFrom(FU_BOX[0], FU_BOX[1], tol, &diag);
+    defer box_shape.deinit();
+    for (FU_SECOND_SHIFTS) |second_shift| for (FU_BOX_SHIFTS) |box_shift| {
+        var second = try euPlaced(&second_shape, 0, null, FU_SECOND_MOVE, vec.add(FU_SECOND_NUDGE, .{ second_shift, 0, 0 }), &diag);
+        defer second.deinit();
+        var plates = try solid_boolean.pipeline.boolean(talloc.allocator(), &first, &second, .@"union", .{}, &diag, null);
+        defer plates.deinit();
+        var box = try euPlaced(&box_shape, 0, FU_BOX_SCALE, vec.ZERO3, vec.add(FU_BOX_NUDGE, .{ box_shift, 0, 0 }), &diag);
+        defer box.deinit();
+        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (moves, 0..) |move, m| {
+            errdefer std.debug.print("the second plate shifted {e}, the box {e} in x, move {d}\n", .{ second_shift, box_shift, m });
+            var a = try transform.transform(talloc.allocator(), &plates, &move, .{}, &diag);
+            defer a.deinit();
+            var b = try transform.transform(talloc.allocator(), &box, &move, .{}, &diag);
+            defer b.deinit();
+            outcomes[m] = try expectStepEitherWay(&a, &b, &diag);
+        }
+        // Mirrored as not, in place and far out (a mirror rounds nothing); turned or moved,
+        // each operation made in place made alike or refused (D27: a refusal may move by
+        // the band, either way)
+        for (outcomes[1..], 1..) |outcome, m| {
+            const unmirrored = outcomes[if (m == 5) 4 else 0];
+            errdefer std.debug.print("the second plate shifted {e}, the box {e} in x, move {d}: {any}, unmoved or near {any}\n", .{ second_shift, box_shift, m, outcome, unmirrored });
+            if (m == 3 or m == 5) {
+                try testing.expectEqualDeep(unmirrored, outcome);
+            } else for (outcome, unmirrored) |op, near| {
+                if (near != .refused and !std.meta.eql(op, near)) try testing.expect(op == .refused);
+            }
+        }
+    };
+}
+
 test "Fuzz solids: a slit where two solids of a union touch along a line bounds no area wherever the body lies, the chain moved whole, turned, mirrored, far and either way round" {
     talloc.begin();
     defer talloc.end();
@@ -5473,6 +5571,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // left a vertex within reach of two faces away from their edge, refused forward and
         // made mirrored (pave.edgeEdge: pairs as near taken the steeper first)
         "solids 1 8 1 4 2 2 3 1 4 4 2 4 1 4 2 0 4 1 2 2 0 2 1 0 2 4 0 3 2 3 7 13 5 10 3 2 0 0 4 2 4 3 4 3 1 0 7 10 5 0 3 1 7 4 2 4 1 4 1 3 1 3 4 2 3 4 2 4 1 4 2 1 2 0 3 1 6 3 9 3 1 1 0 1 4 1 3 3 4 3 2 2 5 6 1 0 4 2",
+        // The locus_solids session on 634fd16f (fu, run 148895): (plate ∪ plate) ∪ box, the
+        // second plate's end and the box's side one plane to 1.6e-13, tied by the operands'
+        // order; the side given the end's plane came within the tolerance of the first
+        // plate's end the paves found apart from it, refused A ∪ B, made B ∪ A (a group's
+        // plane keeps a face apart from either operand's features, `keepsApart`)
+        "solids 3 0 5 3 1 4 1 2 3 2 3 4 3 0 9 2 12 2 3 3 0 5 4 1 4 2 2 4 4 3 4 2 9 2 14 15 0 1 0 2 3 1 2 2 4 2 0 2 2 1 11 5 6 14 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
