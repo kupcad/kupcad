@@ -912,6 +912,12 @@ pub const Parser = struct {
             const path_idx = if (self.tag(0) == .raw_string) self.tok_idx else try self.expect(.string);
             if (path_idx == self.tok_idx) self.advance(); // the raw string, which expect didn't take
             path_node = try self.b.intern(self.tokens.lexeme(self.source, path_idx));
+            // An empty path names no file, and interns to `.none`: the id of a statement
+            // with no `from` at all, which is how the tree's readers would take it.
+            if (path_node == .none) {
+                self.reportError(self.getLoc(path_idx), .@"import-without-from", "{s} path is empty: name the file, as in `from \"./part.kup\"`", .{if (is_export) "An export's" else "An import's"});
+                return ParseError.UnexpectedToken;
+            }
             // `with { ... }` may follow on the next line; otherwise the line break ends the import.
             if (self.skipIgnoredBefore(&.{.keyword_with})) {
                 self.advance();

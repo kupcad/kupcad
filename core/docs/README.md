@@ -296,7 +296,7 @@ Mistakes found before a script runs (a syntax error, `break` outside a loop, ass
 | `invalid-assignment` | An assignment that can't be made: to a call (`f() = 1`, `part.size() += 1`, a value's own call `(f)() = 1`), which gives a value but holds none (assign to a variable, an attribute, `part.size = 2`, or an element, `list[0] = 2`), or to several names with an operator other than `=` (`a, b += 1`; give each its own). |
 | `nesting-too-deep` | Code, or interpolation in a string, nested deeper than the limit. |
 | `misplaced-import` | An `import` or `export` inside a method, class or block; they belong at the top level. |
-| `import-without-from` | An `import` without its `from` path. |
+| `import-without-from` | An `import` without its `from` path, or an `import` or `export` from an empty one (`import part from ""`). |
 | `import-attribute` | An import's `with { }` with a key other than `type`, or a type that names nothing an import reads (`with { type: "yaml" }`). |
 | `file-import-names` | An import or re-export of a mesh (STL, OBJ, 3MF, STEP) or a font in braces (`import { teeth } from "./gear.stl"`): it has no names in it, so its one value is named bare (`import gear from "./gear.stl"`); or of any file naming more than one variable without braces. |
 | `misplaced-do` | A `do` after a `while`, `until` or `for` header, which ends at the line break. |

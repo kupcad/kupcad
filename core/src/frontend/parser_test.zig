@@ -4608,6 +4608,30 @@ test "KupCAD Parser: an import's path may be single-quoted" {
     try testing.expectEqual(@as(usize, 0), pt.parser.diagnostics.list.items.len);
 }
 
+test "Parser: an import or export from an empty path is import-without-from" {
+    // An empty path interned to the id of no path at all: the import failed a null check in
+    // the compiler (the nightly fuzzer: `import {} from ""`), and `export { a } from ""`
+    // exported this file's own `a`, its `from` dropped by the formatter.
+    const cases = [_][2][]const u8{
+        .{ "import {} from \"\"", "An import's" },
+        .{ "import x from \"\"", "An import's" },
+        .{ "import { a as b } from ''", "An import's" },
+        .{ "import \"\"", "An import's" },
+        .{ "import x from \"\" with { type: \"json\" }", "An import's" },
+        .{ "a = 1\nexport { a } from \"\"", "An export's" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("source: {s}\n", .{case[0]});
+        var doc = try Document.parse(testing.allocator, case[0]);
+        defer doc.deinit();
+        try testing.expectEqual(@as(usize, 1), doc.diagnostics.len);
+        try testing.expectEqual(.@"import-without-from", doc.diagnostics[0].code);
+        const message = try std.fmt.allocPrint(testing.allocator, "{s} path is empty: name the file, as in `from \"./part.kup\"`", .{case[1]});
+        defer testing.allocator.free(message);
+        try testing.expectEqualStrings(message, doc.diagnostics[0].message);
+    }
+}
+
 test "Parser: an assignment to a call is invalid-assignment; an attribute or an element is assigned" {
     // `f()`, a call with no receiver, was taken for an attribute of nothing and failed an
     // assertion in the compiler (found by the nightly fuzzer: `G()+=G`); `p.size() += 1`, with

@@ -79,7 +79,7 @@ pub const Code = enum {
             .@"invalid-assignment" => "An assignment that can't be made: to a call, or to several names with an operator other than `=`.",
             .@"nesting-too-deep" => "Code, or interpolation in a string, nested deeper than the limit.",
             .@"misplaced-import" => "An import or export inside a method, class or block; they belong at the top level.",
-            .@"import-without-from" => "An import without its 'from' path.",
+            .@"import-without-from" => "An import without its 'from' path, or an import or export from an empty one.",
             .@"import-attribute" => "An import's `with { }` with a key other than `type`, or a type that names nothing an import reads.",
             .@"file-import-names" => "An import or re-export of a file (STL, STEP or JSON) that names its value in braces, or names more than one variable: it gives one value, named bare.",
             .@"misplaced-do" => "A 'do' after a while, until or for header, which ends at the line break.",

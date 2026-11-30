@@ -269,6 +269,7 @@ pub const AliasPair = struct {
 
 pub const ImportStmt = struct {
     symbols: Span, // Span of AliasPair
+    /// Never `.none`: the parser refuses an import with no path or an empty one.
     path: StringId,
     attributes: NodeIndex = .none,
     /// The names are in braces (`import { a } from`), not bare (`import a from`): for a
@@ -278,6 +279,8 @@ pub const ImportStmt = struct {
 
 pub const ExportStmt = struct {
     symbols: Span, // Span of AliasPair
+    /// `.none` for an export of this file's own names (no `from`); the parser refuses an
+    /// empty path, which would intern to the same id.
     path: StringId,
     attributes: NodeIndex = .none,
     /// As ImportStmt's.

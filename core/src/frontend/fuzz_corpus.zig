@@ -91,6 +91,10 @@ pub const CORPUS = [_][]const u8{
     // Recursions through built-ins, which stop at the VM's nested-run limit (they crashed it)
     "def f(n) = n == 0 ? 0 : [1].map { |x| f(n - 1) + x }[0]\nf(5000)",
     "class Loop < RuntimeError\n  def initialize\n    raise Loop\n  end\nend\nraise Loop",
+    // The nightly fuzzer's find of 2026-11-30: an import from an empty path, which the tree
+    // kept as an import of no path and the compiler unwrapped
+    "import {} from \"\"\nexport { part }\n# @param width The  thing as other } from \"./lib.kup\"\nexport { part }",
+    "a = 1\nexport { a } from \"\"\nimport b from ''",
     @embedFile("../tools/lint/snapshots/brep_unsupported.kup"),
     @embedFile("../tools/lint/snapshots/clean_model.kup"),
     @embedFile("../tools/lint/snapshots/compile_error.kup"),
