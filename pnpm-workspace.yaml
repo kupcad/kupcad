@@ -21,7 +21,7 @@ overrides:
 catalog:
   '@sveltejs/vite-plugin-svelte': ^7.3.1
   '@testing-library/svelte': ^5.4.2
-  '@types/node': ^26.6.6
+  '@types/node': ^26.6.11
   jsdom: ^31.0.1
   svelte: ^5.59.0
   svelte-check: ^4.7.8
