@@ -38,7 +38,7 @@
     "@codemirror/lsp-client": "^6.3.1",
     "@codemirror/search": "^6.7.2",
     "@codemirror/state": "^6.7.6",
-    "@codemirror/view": "^6.43.15",
+    "@codemirror/view": "^6.44.2",
     "@kupcad/protocol": "workspace:*",
     "@lezer/highlight": "^1.2.5"
   },
