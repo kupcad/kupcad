@@ -6,12 +6,15 @@
 
 const std = @import("std");
 const ast = @import("../core/ast.zig");
+const identifier = @import("../core/identifier.zig");
 const chunk = @import("../vm/chunk.zig");
 const value = @import("../core/value.zig");
 const Compiler = @import("compiler.zig").Compiler;
 
 /// What a test block looks like, for the error that one doesn't.
 pub const TEST_FORM_HELP = "a test takes its name as a string literal and a block without parameters: test(\"name\") do ... end";
+/// The error of a test block named nothing (`test("") do`), which its report can't tell apart.
+pub const TEST_NAME_HELP = "a test's name says what it checks, and this one is empty: test(\"the lid fits\") do ... end";
 
 /// Whether `node` is a call of `test` with a block and no receiver: a test block, or an
 /// attempt at one (`testName` tells which).
@@ -32,6 +35,11 @@ pub fn testName(tree: *const ast.Tree, node: *const ast.Node) ?[]const u8 {
     const block = tree.block(tree.getNode(mc.block).?);
     if (block.params.start != block.params.end) return null;
     return tree.getString(tree.stringId(arg));
+}
+
+/// Whether a test's name (testName) is none: empty, or blank.
+pub fn isBlankTestName(name: []const u8) bool {
+    return std.mem.trim(u8, name, &std.ascii.whitespace).len == 0;
 }
 
 /// The block node of the test block `node` (isTestForm).
@@ -59,6 +67,7 @@ pub fn testBlocks(allocator: std.mem.Allocator, tree: *const ast.Tree) ![]TestBl
         const stmt = tree.getNode(stmt_idx) orelse continue;
         if (!isTestForm(tree, stmt)) continue;
         const name = testName(tree, stmt) orelse continue;
+        if (isBlankTestName(name)) continue;
         try found.append(allocator, .{ .name = name, .token = stmt.main_token });
     }
     return found.toOwnedSlice(allocator);
@@ -79,10 +88,27 @@ pub const Accessor = enum {
     writer,
 };
 
-/// Defines the `accessor` of the instance variable `prop_name` (`:width`, `"width"` or
-/// `"@width"`) on the class being compiled, or on its singleton.
+/// The attribute `prop_name` names (`:width`, `"width"` or `"@width"`): its instance variable
+/// without the `@`, which is its reader's name.
+fn attributeName(prop_name: []const u8) []const u8 {
+    return std.mem.trimStart(u8, prop_name, ":@");
+}
+
+/// Whether `prop_name` names an attribute: a name as a variable's is, of letters, digits
+/// and `_`. Any other (`""`, `"a b"`, `:ok?`) made methods nothing calls, of an instance
+/// variable nothing sets.
+pub fn isAttributeName(prop_name: []const u8) bool {
+    const name = attributeName(prop_name);
+    if (!identifier.startsAt(name, 0) or identifier.end(name, 0) != name.len) return false;
+    // A name's other characters (`?`, `!`, `$`, an `@` inside it) are no instance variable's
+    for (name) |c| if (c < 0x80 and !std.ascii.isAlphanumeric(c) and c != '_') return false;
+    return true;
+}
+
+/// Defines the `accessor` of the instance variable `prop_name` (isAttributeName) on the
+/// class being compiled, or on its singleton.
 pub fn emitAccessor(comp: *Compiler, prop_name: []const u8, accessor: Accessor, is_singleton: bool) !void {
-    const clean_name = std.mem.trimStart(u8, prop_name, ":@");
+    const clean_name = attributeName(prop_name);
     // A setter's name was printed into a 256-byte buffer: a longer one failed as "out of
     // memory while compiling"
     const method_name = switch (accessor) {

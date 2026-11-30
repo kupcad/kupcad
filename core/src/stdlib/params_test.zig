@@ -105,6 +105,16 @@ test "param: a value the parameter can't take is an error naming it, what it exp
     });
 }
 
+test "param: a parameter has a name; an empty or a blank one is refused" {
+    // `param(:"", default: 1)` declared a parameter `-p =5` refuses to name ("has no name")
+    try support.expectScripts(&.{
+        .{ .src = comptime support.rescued("param(:\"\", default: 1)"), .expected = .{ .str = "ValueError: param expects a name, got \"\"" } },
+        .{ .src = comptime support.rescued("param(\"\", default: 1)"), .expected = .{ .str = "ValueError: param expects a name, got \"\"" } },
+        .{ .src = comptime support.rescued("param(\" \", default: 1)"), .expected = .{ .str = "ValueError: param expects a name, got \" \"" } },
+        .{ .src = comptime support.rescued("param(:\"\")"), .expected = .{ .str = "ValueError: param expects a name, got \"\"" } },
+    });
+}
+
 test "param: step, unit, group, title and description are a host's hints, checked but not applied to the value" {
     try support.expectScripts(&.{
         .{ .src = "r = param(:w, default: 10, step: 0.5, unit: \"mm\", group: \"Size\")", .expected = .{ .num = 10 } },

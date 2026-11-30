@@ -2221,6 +2221,15 @@ test "Compiler: an attr_reader, attr_writer or attr_accessor given anything but 
         errdefer std.debug.print("script:\n{s}\n", .{case.src});
         try expectCompileError(case.src, error.InvalidAttribute, case.line, case.col, case.message);
     }
+    // A symbol or a string that is no name made methods nothing calls, of an instance
+    // variable nothing sets: `:""` (a method named nothing), `:ok?` (which read `@ok?`)
+    const not_names = [_][]const u8{ "", " ", "a b", "1a", "a-b", "ok?", "x=", "$g", "@", "a@b" };
+    inline for (not_names) |name| {
+        const src = "class P\n  attr_accessor :a, :\"" ++ name ++ "\"\nend";
+        errdefer std.debug.print("script:\n{s}\n", .{src});
+        try expectCompileError(src, error.InvalidAttribute, 2, 3, "attr_accessor takes a name of letters, digits and `_`, such as attr_accessor(:size), not \"" ++ name ++ "\"");
+    }
+    try expectRunsTo("class P\n  attr_accessor \"@a\", :_b1, :θ, :end\nend\np = P.new\np.a = 1\np._b1 = 2\np.θ = 3\np.end = 4\np.a + p._b1 + p.θ + p.end", 10);
     // Names as symbols and strings, in parentheses or not, still define the accessors
     try expectRunsTo("class P\n  attr_accessor :a, \"b\"\n  attr_reader(:c)\n  def initialize\n    @c = 3\n  end\nend\np = P.new\np.a = 1\np.b = 2\np.a + p.b + p.c", 6);
 }
@@ -2379,6 +2388,11 @@ test "Compiler: a test block anywhere but the top level, or of another shape, is
     try expectCompileError("test(name: \"a\") do\nend", error.InvalidTest, 1, 1, shape);
     try expectCompileError("test(\"a\") do |x|\n  x\nend", error.InvalidTest, 1, 1, shape);
     try expectCompileError("x = 1\ntest(\"a\")", error.InvalidTest, 2, 1, shape);
+    // A name of nothing ran, and its line of the report said `ok` or `FAIL` of nothing
+    const unnamed = "a test's name says what it checks, and this one is empty: test(\"the lid fits\") do ... end";
+    try expectCompileError("test(\"\") do\nend", error.InvalidTest, 1, 1, unnamed);
+    try expectCompileError("x = 1\ntest \" \\t\" do\nend", error.InvalidTest, 2, 1, unnamed);
+    try expectCompileError("test('') do\nend", error.InvalidTest, 1, 1, unnamed);
     // `test` is a built-in name, so a script can't mean its own by it
     try expectCompileError("def test(name)\n  name\nend", error.ProtectedSymbol, 1, 1, "'test' is a built-in and can't be redefined");
     try expectCompileError("test = 1", error.ProtectedSymbol, 1, 1, "'test' is a built-in and can't be assigned");

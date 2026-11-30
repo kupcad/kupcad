@@ -2491,6 +2491,7 @@ pub const Compiler = struct {
                 const named = arg.name == .none and arg.modifier == null and (arg_node.tag == .symbol or arg_node.tag == .string);
                 if (!named) return self.fail(error.InvalidAttribute, "{s} takes names as symbols or strings, such as {s}(:size)", .{ func_name, func_name });
                 const name_str = self.tree.getString(self.tree.stringId(arg_node));
+                if (!macros.isAttributeName(name_str)) return self.fail(error.InvalidAttribute, "{s} takes a name of letters, digits and `_`, such as {s}(:size), not \"{s}\"", .{ func_name, func_name, name_str });
                 if (std.mem.eql(u8, func_name, "attr_reader") or std.mem.eql(u8, func_name, "attr_accessor")) {
                     try macros.emitAccessor(self, name_str, .reader, is_singleton);
                 }
@@ -2669,6 +2670,7 @@ pub const Compiler = struct {
         if (!macros.isTestForm(self.tree, node)) return false;
         if (node.main_token < self.token_starts.len) self.current_source_offset = self.token_starts[node.main_token];
         const name = macros.testName(self.tree, node) orelse return self.fail(error.InvalidTest, macros.TEST_FORM_HELP, .{});
+        if (macros.isBlankTestName(name)) return self.fail(error.InvalidTest, macros.TEST_NAME_HELP, .{});
         if (!self.compile_tests) return true;
 
         const support = try self.testSupport();

@@ -39,7 +39,8 @@ pub fn nativeParam(vm: *VM, args: []const value.Value) anyerror!value.Value {
         return vm.fail(.ArgumentError, "param expects a parameter name (and keywords), got {d} positional arguments", .{parsed.positional.len});
     }
 
-    const name = try arguments.requireName(vm, parsed.positional[0], "param", "the parameter name");
+    // An empty name is one no host can give a value for (`-p =5` is refused as having none)
+    const name = try arguments.requireNonBlankName(vm, try arguments.requireName(vm, parsed.positional[0], "param", "the parameter name"), "param");
     const sym_key = try vm.allocateSymbol(name);
     vm.push(sym_key);
     defer _ = vm.pop();

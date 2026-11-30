@@ -31,6 +31,28 @@ const RestParams = struct {
     block: bool = false,
 };
 
+/// A token as an error names it (`Parser.tokenName`).
+const TokenName = struct {
+    tag: Tag,
+    text: []const u8,
+    /// Its kind without the article, for after "Unexpected": `string`, not `a string`.
+    no_article: bool = false,
+
+    fn bare(self: TokenName) TokenName {
+        return .{ .tag = self.tag, .text = self.text, .no_article = true };
+    }
+
+    pub fn format(self: TokenName, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        const kind: []const u8 = switch (self.tag) {
+            // The pieces of a string or a symbol: the token is the text inside the quotes
+            .string, .raw_string, .string_start, .string_mid, .string_end => "string",
+            .symbol, .quoted_symbol, .raw_symbol, .symbol_start => "symbol",
+            else => return writer.print("'{s}'", .{self.text}),
+        };
+        try writer.print("{s}{s}", .{ if (self.no_article) "" else "a ", kind });
+    }
+};
+
 pub const ParseError = common_errors.ParseError;
 
 pub const Precedence = enum(u8) {
@@ -199,6 +221,14 @@ pub const Parser = struct {
     inline fn lexeme(self: *const Parser, lookahead: u24) []const u8 {
         const idx = self.tok_idx + lookahead;
         return self.tokens.lexeme(self.source, idx);
+    }
+
+    /// The token at `idx` as an error names it (`{f}`): as written, in quotes (`'cube'`,
+    /// `')'`), or by its kind where its text is what lies inside a literal's delimiters
+    /// (`a string`, `a symbol`): that text reads as a name it isn't (`x.:a` found 'a'), and
+    /// may be nothing at all (`x.""` found '').
+    fn tokenName(self: *const Parser, idx: usize) TokenName {
+        return .{ .tag = if (idx < self.tokens.tags.len) self.tokens.tags[idx] else .eof, .text = self.tokens.lexeme(self.source, idx) };
     }
 
     fn getLoc(self: *const Parser, idx: u24) ast.Location {
@@ -420,7 +450,7 @@ pub const Parser = struct {
         if (found.text() != null or found == .eof or found == .newline) {
             self.reportError(loc, .@"unexpected-token", "Expected {s}, but found {s}", .{ what, found.describe() });
         } else {
-            self.reportError(loc, .@"unexpected-token", "Expected {s}, but found '{s}'", .{ what, self.lexeme(0) });
+            self.reportError(loc, .@"unexpected-token", "Expected {s}, but found {f}", .{ what, self.tokenName(self.tok_idx) });
         }
     }
 
@@ -554,7 +584,7 @@ pub const Parser = struct {
                 try self.scratch_nodes.append(self.allocator, parsed_stmt);
                 // `puts 1 2` used to run as `puts 1` and then `2`; Ruby rejects it too.
                 if (!self.atStatementEnd(end_tags)) {
-                    self.reportError(self.getLoc(self.tok_idx), .@"unexpected-token", "Expected a line break or ';' before '{s}'", .{self.lexeme(0)});
+                    self.reportError(self.getLoc(self.tok_idx), .@"unexpected-token", "Expected a line break or ';' before {f}", .{self.tokenName(self.tok_idx)});
                     self.synchronize(stmt_start);
                 }
             } else |err| {
@@ -574,11 +604,11 @@ pub const Parser = struct {
     /// before it, or the token.
     fn reportUnexpected(self: *Parser) void {
         const at = self.getLoc(self.tok_idx);
-        const before = if (self.tok_idx > 0) self.tokens.lexeme(self.source, self.tok_idx - 1) else "";
+        const before: TokenName = if (self.tok_idx > 0) self.tokenName(self.tok_idx - 1) else .{ .tag = .eof, .text = "" };
         switch (self.tag(0)) {
-            .newline, .semicolon, .comment => self.reportError(at, .@"unexpected-token", "The statement ends too soon: something should follow '{s}'", .{before}),
-            .eof => self.reportError(at, .@"unexpected-token", "The file ends too soon: something should follow '{s}'", .{before}),
-            else => self.reportError(at, .@"unexpected-token", "Unexpected '{s}'", .{self.lexeme(0)}),
+            .newline, .semicolon, .comment => self.reportError(at, .@"unexpected-token", "The statement ends too soon: something should follow {f}", .{before}),
+            .eof => self.reportError(at, .@"unexpected-token", "The file ends too soon: something should follow {f}", .{before}),
+            else => self.reportError(at, .@"unexpected-token", "Unexpected {f}", .{self.tokenName(self.tok_idx).bare()}),
         }
     }
 
@@ -1083,7 +1113,7 @@ pub const Parser = struct {
             self.advance();
         }
         if (self.tag(0) != .ident or !std.mem.eql(u8, self.lexeme(0), "in")) {
-            self.reportError(self.getLoc(self.tok_idx), .@"unexpected-token", "Expected 'in' after the loop variables, found '{s}'", .{self.lexeme(0)});
+            self.reportError(self.getLoc(self.tok_idx), .@"unexpected-token", "Expected 'in' after the loop variables, found {f}", .{self.tokenName(self.tok_idx)});
             return ParseError.UnexpectedToken;
         }
         self.advance();
@@ -1934,7 +1964,7 @@ pub const Parser = struct {
                     if (self.tag(0) == .constant) {
                         self.reportError(self.getLoc(self.tok_idx), .@"unexpected-token", "'{s}' is a constant; bind the error to a variable, e.g. `rescue => e`", .{self.lexeme(0)});
                     } else {
-                        self.reportError(self.getLoc(self.tok_idx), .@"unexpected-token", "Expected a variable name after '=>' in rescue, found '{s}'", .{self.lexeme(0)});
+                        self.reportError(self.getLoc(self.tok_idx), .@"unexpected-token", "Expected a variable name after '=>' in rescue, found {f}", .{self.tokenName(self.tok_idx)});
                     }
                     if (self.tag(0) != .newline and self.tag(0) != .eof) self.advance();
                 }

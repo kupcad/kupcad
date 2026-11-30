@@ -1139,6 +1139,20 @@ test "KupCAD Parser: a missing token is named as written, and so is the end of t
         .{ .source = "def f\n  1\n", .message = "Expected 'end', but found the end of the file" },
         .{ .source = "x = [1, 2", .message = "Expected ']', but found the end of the file" },
         .{ .source = "a.(1)", .message = "Expected a name, but found '('" },
+        // A string or a symbol was named by the text inside it: `x.:a` found 'a', a name,
+        // and an empty one found ''
+        .{ .source = "x.\"\" = 2", .message = "Expected a name, but found a string" },
+        .{ .source = "x.:a", .message = "Expected a name, but found a symbol" },
+        .{ .source = "x.:\"\"", .message = "Expected a name, but found a symbol" },
+        .{ .source = "x.\"a#{1}b\"", .message = "Expected a name, but found a string" },
+        .{ .source = "x.%w[a b]", .message = "Expected a name, but found '%w[a b]'" },
+        .{ .source = "import { \"\" as b } from \"./x.kup\"", .message = "Unexpected string" },
+        .{ .source = "import { :a } from \"./x.kup\"", .message = "Unexpected symbol" },
+        .{ .source = "import { 5 } from \"./x.kup\"", .message = "Unexpected '5'" },
+        .{ .source = "\"\" ''", .message = "Expected a line break or ';' before a string" },
+        .{ .source = "x = 1 y", .message = "Expected a line break or ';' before 'y'" },
+        .{ .source = "for i \"\"\nend", .message = "Expected 'in' after the loop variables, found a string" },
+        .{ .source = "begin\nrescue => \"\"\nend", .message = "Expected a variable name after '=>' in rescue, found a string" },
     };
     for (cases) |case| {
         errdefer std.debug.print("source: {s}\n", .{case.source});
