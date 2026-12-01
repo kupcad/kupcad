@@ -43,7 +43,7 @@
   "dependencies": {
     "@kupcad/protocol": "workspace:*",
     "three": "^0.187.0",
-    "three-mesh-bvh": "^0.9.18"
+    "three-mesh-bvh": "^0.10.0"
   },
   "devDependencies": {
     "@kupcad/wasm": "workspace:*",
