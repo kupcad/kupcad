@@ -1,5 +1,5 @@
 //! Renders source diagnostics for the CLI: `file:line:col: E: message`, then the source
-//! line and a caret underline. Shared by `kupcad check`, `build` and `watch`, so a syntax
+//! line and a caret underline. Shared by `kupcad check`, `build` and `run`, so a syntax
 //! error reads the same whichever command finds it.
 
 const std = @import("std");

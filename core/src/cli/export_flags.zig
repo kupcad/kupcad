@@ -3,7 +3,7 @@
 //! for once the script has run: `ExportFlags.take` reads one, `settle` checks they fit
 //! together and picks each output's format, `prepare` sets the VM to the engine a format
 //! needs the script built on, and `write` writes the model to each output (or a file per
-//! part, PartFileNames naming them) and the parts list. `kupcad watch` takes them too.
+//! part, PartFileNames naming them) and the parts list. Under `--watch`, each build writes them.
 
 const std = @import("std");
 const owned_keys = @import("../core/owned_keys.zig");

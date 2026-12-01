@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const build_cmd = @import("build_cmd.zig");
+const watch = @import("watch.zig");
 const param_flags = @import("param_flags.zig");
 const memory_flag = @import("memory_flag.zig");
 const time_flag = @import("time_flag.zig");
@@ -22,11 +23,12 @@ const progress = @import("progress.zig");
 pub const USAGE =
     \\Usage: kupcad run <file.kup> [options]
     \\
-    \\Runs a script, printing what it prints, and writes no model (use kupcad build).
+    \\Runs a script, printing what it prints, and writes no model (use kupcad build);
+    \\with --watch, again on every change.
     \\
     \\Options:
     \\
-++ param_flags.USAGE ++ memory_flag.USAGE ++ time_flag.USAGE ++ script_options.ERRORS_USAGE ++
+++ param_flags.USAGE ++ memory_flag.USAGE ++ time_flag.USAGE ++ script_options.ERRORS_USAGE ++ script_options.WATCH_USAGE ++
     \\  -h, --help                Show this help
     \\
 ;
@@ -42,6 +44,7 @@ pub fn run(allocator: std.mem.Allocator, args: anytype, environ: *const std.proc
     defer options.deinit(allocator);
     var reporter = given;
     reporter.errors = options.errors;
+    if (options.watch) return watch.run(allocator, &options, null, reporter);
     const input_path = options.input_path;
     // The script reads and writes the disk, as under kupcad build
     var root = try ScriptRoot.open(reporter.io, allocator, input_path, reporter) orelse return .failure;

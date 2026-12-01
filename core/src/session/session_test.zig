@@ -135,7 +135,7 @@ test "ScriptSession: stores its own copy of the module output" {
 }
 
 test "ScriptSession: each evaluation gets the whole time limit, however long the session waited" {
-    // `kupcad watch --timeout` sets it once and builds on every edit: the time it waits for
+    // `--watch --timeout` sets it once and builds on every edit: the time it waits for
     // one isn't a build's
     var session = try ScriptSession.init(testing.allocator, testing.io, .none);
     defer session.deinit();

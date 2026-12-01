@@ -1797,7 +1797,7 @@ pub const VM = struct {
     }
 
     /// Starts the time limit set (setTimeLimit) again from now, for a session that runs its
-    /// script again (`kupcad watch`'s every build); nothing without one.
+    /// script again (`--watch`'s every run); nothing without one.
     pub fn restartTimeLimit(self: *VM) void {
         if (self.hooks.deadline != null) self.setTimeLimit(self.hooks.time_limit_ms);
     }

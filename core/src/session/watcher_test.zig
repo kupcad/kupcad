@@ -42,7 +42,7 @@ const Recorder = struct {
 const Fixture = struct {
     tmp: testing.TmpDir,
     dir: []u8,
-    /// The disk, as `kupcad watch` gives it; on the heap, since the session points at it.
+    /// The disk, as `--watch` gives it; on the heap, since the session points at it.
     disk: *NativeVfs,
     session: ScriptSession,
 
@@ -50,7 +50,7 @@ const Fixture = struct {
         var tmp = testing.tmpDir(.{});
         errdefer tmp.cleanup();
         // Relative to the test's cwd: the VM's file system refuses absolute paths, as it
-        // does for a script given to `kupcad watch`.
+        // does for a script run with `--watch`.
         // A module's path, `/` between its folders, as the watch command gives it (ScriptRoot)
         const dir = try std.mem.join(testing.allocator, "/", &.{ ".zig-cache", "tmp", &tmp.sub_path });
         errdefer testing.allocator.free(dir);

@@ -1,8 +1,8 @@
 //! `ScriptSession`: evaluates a workspace of modules incrementally. It keeps each module's
 //! output, the files its last run read as data and the reverse import graph, marks an
 //! edited file (a module or a data file) and its importers stale, and evaluates only those
-//! again, stopping early where an output's hash is unchanged. Used by the LSP, `kupcad
-//! watch` and `kupcad build`. A `RunObserver` is told of each run while the VM still holds
+//! again, stopping early where an output's hash is unchanged. Used by the LSP,
+//! `kupcad build` and `run`, and their `--watch`. A `RunObserver` is told of each run while the VM still holds
 //! what it left: the language server's preview makes its frame there.
 
 const std = @import("std");
@@ -171,7 +171,7 @@ pub const ScriptSession = struct {
     unread_imports: std.StringHashMapUnmanaged(void) = .empty,
 
     /// A session whose scripts read and write files through `files`: the disk for `kupcad
-    /// build` and `watch`, the LSP's read-only sandbox, `.none` for no files at all.
+    /// build` and `run`, the LSP's read-only sandbox, `.none` for no files at all.
     pub fn init(allocator: std.mem.Allocator, io: std.Io, files: Vfs) !ScriptSession {
         var vm = try VM.init(allocator, io);
         vm.runs_many_scripts = true;
@@ -391,7 +391,7 @@ pub const ScriptSession = struct {
     /// Step 3: Lazy Re-evaluation & Early Cutoff (Pull Phase)
     pub fn evaluateWorkspace(self: *ScriptSession) !void {
         // A `cancel` from before this evaluation doesn't stop it, and its time limit, if any,
-        // is its own (`kupcad watch` gives each build the whole of it).
+        // is its own (`--watch` gives each run the whole of it).
         self.vm.cancel_token.store(false, .release);
         self.vm.restartTimeLimit();
         return self.evaluateModules(null);

@@ -2,7 +2,7 @@
 //! (VM.setTimeLimit), for a host that runs scripts someone else wrote, or a CI job a script
 //! that never ends would hold until the runner's own limit. A run past it fails as a script
 //! error, "Time limit: ...". The flag wins over the variable; without either a run has no time
-//! limit. `kupcad watch` gives each build the whole of it (ScriptSession.evaluateWorkspace).
+//! limit. `--watch` gives each run the whole of it (ScriptSession.evaluateWorkspace).
 
 const limit_flag = @import("limit_flag.zig");
 const LimitFlag = limit_flag.LimitFlag;

@@ -187,8 +187,8 @@ fn runs(file: File, options: *const Options) bool {
 
 /// What `--watch` looks at between runs: the `.kup` files under the paths, the modules they
 /// import (the ones their imports couldn't read too), the files their runs read as data,
-/// and the folders the test files are in, where a new one is a change. Polled, as `kupcad
-/// watch` polls its script's.
+/// and the folders the test files are in, where a new one is a change. Polled, as
+/// `--watch` of `build` and `run` polls its script's.
 pub const Watched = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -232,7 +232,7 @@ pub const Watched = struct {
 
     /// Watches what the run of the script at `root` in `session` depended on. The run took
     /// its imports from the VM, so they are read into the session's workspace here, as
-    /// `kupcad watch` reads its script's: the session's last use.
+    /// `--watch` of `build` and `run` reads its script's: the session's last use.
     fn noteRun(self: *Watched, session: *ScriptSession, root: *const ScriptRoot) !void {
         try session.loadImports();
         for (session.workspace.modules.items) |module| try self.noteUnder(root, module.path);

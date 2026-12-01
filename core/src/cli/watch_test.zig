@@ -1,23 +1,64 @@
-//! `kupcad watch`'s options: the file, `-p`/`-P` and the export options as `kupcad build`
-//! takes them (watching a script with parameters, or writing what it builds, used to be
-//! impossible), and what each watcher event prints and writes.
+//! `--watch` of `kupcad build` and `kupcad run`: the flag among the options each takes
+//! (the file, `-p`/`-P`, the limits, build's export options), and what each watcher event
+//! prints and writes.
 
 const std = @import("std");
 const testing = std.testing;
 const watch = @import("watch.zig");
 const ScriptRoot = @import("script_root.zig").ScriptRoot;
-const ScriptOptions = @import("script_options.zig").ScriptOptions;
+const script_options = @import("script_options.zig");
+const ScriptOptions = script_options.ScriptOptions;
+const build_cmd = @import("build_cmd.zig");
+const run_cmd = @import("run_cmd.zig");
 const Args = @import("args.zig").Args;
 
-/// The options `args` give `kupcad watch`, or null; `output` receives what was reported.
+/// The options `args` give `kupcad build`, or null; `output` receives what was reported.
 fn parse(args: []const []const u8, output: *std.Io.Writer.Allocating) !?ScriptOptions {
     var it: Args = .{ .items = args };
     var environ: std.process.Environ.Map = .init(testing.allocator);
     defer environ.deinit();
-    return ScriptOptions.parse(testing.allocator, &it, &environ, .{ .io = testing.io, .capture = &output.writer }, .when_given, watch.USAGE);
+    return ScriptOptions.parse(testing.allocator, &it, &environ, .{ .io = testing.io, .capture = &output.writer }, .always, build_cmd.USAGE);
 }
 
-test "kupcad watch: takes the file and parameter values, as build does, the later one winning" {
+/// The same for `kupcad run`, which takes no export options.
+fn parseRun(args: []const []const u8, output: *std.Io.Writer.Allocating) !?ScriptOptions {
+    var it: Args = .{ .items = args };
+    var environ: std.process.Environ.Map = .init(testing.allocator);
+    defer environ.deinit();
+    return ScriptOptions.parse(testing.allocator, &it, &environ, .{ .io = testing.io, .capture = &output.writer }, .none, run_cmd.USAGE);
+}
+
+test "--watch: build and run take it anywhere among their options, and say so in their help" {
+    var output: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer output.deinit();
+    for ([_][]const []const u8{ &.{ "model.kup", "--watch" }, &.{ "--watch", "model.kup", "-o", "m.stl" }, &.{ "model.kup", "-p", "w=1", "--watch", "--timeout", "2s" } }) |args| {
+        var options = (try parse(args, &output)) orelse return error.TestRefused;
+        defer options.deinit(testing.allocator);
+        try testing.expect(options.watch);
+        try testing.expectEqualStrings("model.kup", options.input_path);
+    }
+    var ran = (try parseRun(&.{ "--watch", "model.kup", "-p", "w=1" }, &output)) orelse return error.TestRefused;
+    defer ran.deinit(testing.allocator);
+    try testing.expect(ran.watch);
+    // Without it, a single run, as ever
+    var once = (try parse(&.{"model.kup"}, &output)) orelse return error.TestRefused;
+    defer once.deinit(testing.allocator);
+    try testing.expect(!once.watch);
+    var ran_once = (try parseRun(&.{"model.kup"}, &output)) orelse return error.TestRefused;
+    defer ran_once.deinit(testing.allocator);
+    try testing.expect(!ran_once.watch);
+    // It takes no value, and run still takes no export option with it
+    try testing.expect(try parse(&.{ "model.kup", "--watch", "now" }, &output) == null);
+    try testing.expect(std.mem.find(u8, output.written(), "Error: Expected one input file, got 'model.kup' and 'now'") != null);
+    output.clearRetainingCapacity();
+    try testing.expect(try parseRun(&.{ "model.kup", "--watch", "-o", "m.stl" }, &output) == null);
+    try testing.expect(std.mem.startsWith(u8, output.written(), "Error: Unknown option '-o'"));
+    for ([_][]const u8{ build_cmd.USAGE, run_cmd.USAGE }) |usage| {
+        try testing.expect(std.mem.find(u8, usage, script_options.WATCH_USAGE) != null);
+    }
+}
+
+test "--watch: takes the file and parameter values, as a single build does, the later one winning" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "bracket.json", .data = "{\"width\": 40, \"label\": \"A\"}" });
@@ -26,7 +67,7 @@ test "kupcad watch: takes the file and parameter values, as build does, the late
 
     var output: std.Io.Writer.Allocating = .init(testing.allocator);
     defer output.deinit();
-    var options = (try parse(&.{ "-P", params_path, "model.kup", "-p", "width=50" }, &output)) orelse return error.TestRefused;
+    var options = (try parse(&.{ "-P", params_path, "model.kup", "--watch", "-p", "width=50" }, &output)) orelse return error.TestRefused;
     defer options.deinit(testing.allocator);
     try testing.expectEqualStrings("model.kup", options.input_path);
     try testing.expectEqualStrings("50", options.params.map.get("width").?.string);
@@ -34,20 +75,20 @@ test "kupcad watch: takes the file and parameter values, as build does, the late
     try testing.expectEqualStrings("A", options.params.map.get("label").?.string);
 }
 
-test "kupcad watch: takes the limits build does" {
+test "--watch: takes the limits a single build does" {
     var output: std.Io.Writer.Allocating = .init(testing.allocator);
     defer output.deinit();
-    var options = (try parse(&.{ "model.kup", "--timeout", "2s", "--memory-limit", "1GB" }, &output)) orelse return error.TestRefused;
+    var options = (try parse(&.{ "model.kup", "--watch", "--timeout", "2s", "--memory-limit", "1GB" }, &output)) orelse return error.TestRefused;
     defer options.deinit(testing.allocator);
     try testing.expectEqual(@as(?u64, 2000), options.timeout_ms);
     try testing.expectEqual(@as(?usize, 1024 * 1024 * 1024), options.memory_limit);
 }
 
-test "kupcad watch: options it can't take are refused, saying why" {
+test "--watch: options build can't take are refused with it, saying why" {
     const cases = [_]struct { args: []const []const u8, says: []const u8 }{
-        .{ .args = &.{}, .says = "Error: Missing input file path." },
-        .{ .args = &.{ "model.kup", "--bogus" }, .says = "Error: Unknown option '--bogus'" },
-        .{ .args = &.{ "model.kup", "-o", "x.wrl" }, .says = "Error: Cannot infer the format from output path 'x.wrl'" },
+        .{ .args = &.{"--watch"}, .says = "Error: Missing input file path." },
+        .{ .args = &.{ "model.kup", "--watch", "--bogus" }, .says = "Error: Unknown option '--bogus'" },
+        .{ .args = &.{ "model.kup", "--watch", "-o", "x.wrl" }, .says = "Error: Cannot infer the format from output path 'x.wrl'" },
         .{ .args = &.{ "model.kup", "--split", "parts", "-o", "x.stl" }, .says = "Error: --split writes a file per part into its directory; leave out -o" },
         .{ .args = &.{ "a.kup", "b.kup" }, .says = "Error: Expected one input file, got 'a.kup' and 'b.kup'" },
         .{ .args = &.{ "model.kup", "-p", "width" }, .says = "Error: Invalid param format. Use --param key=value." },
@@ -64,7 +105,7 @@ test "kupcad watch: options it can't take are refused, saying why" {
     }
 }
 
-test "kupcad watch: each watcher event is reported as build reports it" {
+test "--watch: each watcher event is reported as a single build or run reports it" {
     const ScriptSession = @import("../session/session.zig").ScriptSession;
     const MemoryVfs = @import("../vfs/memory.zig").MemoryVfs;
     var mem = MemoryVfs.init(testing.allocator);
@@ -84,11 +125,12 @@ test "kupcad watch: each watcher event is reported as build reports it" {
     defer output.deinit();
     var root = try ScriptRoot.of(testing.io, testing.allocator, "model.kup");
     defer root.deinit(testing.io, testing.allocator);
+    // Under `run --watch` nothing is written, and the run is told as one
     var printer = watch.EventPrinter{ .allocator = testing.allocator, .session = &session, .root = &root, .reporter = .{ .io = testing.io, .capture = &output.writer } };
     const listener = printer.listener();
     const cases = [_]struct { event: @import("../session/watcher.zig").Event, says: []const u8 }{
         .{ .event = .{ .changed = "lib.kup" }, .says = "Changed: lib.kup\n" },
-        .{ .event = .built, .says = "Built model.kup\n" },
+        .{ .event = .built, .says = "Ran model.kup\n" },
         .{ .event = .{ .failed = error.RuntimeError }, .says = "Build failed: error.RuntimeError\n" },
         .{ .event = .{ .reload_failed = .{ .path = "lib.kup", .err = error.FileNotFound } }, .says = "Could not reload 'lib.kup': FileNotFound\n" },
         .{ .event = .{ .failed = error.ParseError }, .says = "Build failed: 1 error in model.kup\n" },
@@ -104,7 +146,7 @@ test "kupcad watch: each watcher event is reported as build reports it" {
     try testing.expect(std.mem.find(u8, output.written(), "Cannot use 'break' outside of a loop") != null);
 }
 
-test "kupcad watch: with --errors json, a failed build ends with the line build ends with" {
+test "--watch: with --errors json, a failed build ends with the line a single build ends with" {
     // A compile error was told as a syntax one, and a run's failure not at all
     const ScriptSession = @import("../session/session.zig").ScriptSession;
     const cases = [_]struct { source: []const u8, err: anyerror, kind: []const u8, message: []const u8 }{
@@ -139,7 +181,7 @@ test "kupcad watch: with --errors json, a failed build ends with the line build 
     }
 }
 
-test "kupcad watch: with export options, each build that succeeds writes them; without, nothing" {
+test "--watch: under build each run that succeeds writes the model; under run, nothing" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
@@ -151,12 +193,9 @@ test "kupcad watch: with export options, each build that succeeds writes them; w
 
     var reported: std.Io.Writer.Allocating = .init(testing.allocator);
     defer reported.deinit();
-    var options = (try parse(&.{ "model.kup", "-o", stl, "-o", glb }, &reported)) orelse return error.TestRefused;
+    var options = (try parse(&.{ "model.kup", "--watch", "-o", stl, "-o", glb }, &reported)) orelse return error.TestRefused;
     defer options.deinit(testing.allocator);
-    try testing.expect(options.writes);
-    var plain = (try parse(&.{"model.kup"}, &reported)) orelse return error.TestRefused;
-    defer plain.deinit(testing.allocator);
-    try testing.expect(!plain.writes);
+    try testing.expect(options.watch and options.writes);
 
     const ScriptSession = @import("../session/session.zig").ScriptSession;
     const MemoryVfs = @import("../vfs/memory.zig").MemoryVfs;
@@ -180,4 +219,11 @@ test "kupcad watch: with export options, each build that succeeds writes them; w
     try testing.expect(std.mem.startsWith(u8, output.written(), "Built model.kup\nSuccessfully built "));
     try testing.expectEqual(@as(usize, 2), std.mem.count(u8, output.written(), "Successfully built "));
     for ([_][]const u8{ "model.stl", "model.glb" }) |name| try tmp.dir.access(testing.io, name, .{});
+
+    // Under `run --watch` the same event writes nothing
+    output.clearRetainingCapacity();
+    var silent = watch.EventPrinter{ .allocator = testing.allocator, .session = &session, .root = &root, .reporter = .{ .io = testing.io, .capture = &output.writer } };
+    const quiet = silent.listener();
+    quiet.onEvent(quiet.ptr, .built);
+    try testing.expectEqualStrings("Ran model.kup\n", output.written());
 }

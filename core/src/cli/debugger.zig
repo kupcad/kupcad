@@ -454,7 +454,7 @@ fn isCommand(input: []const u8, short: []const u8, long: []const u8) bool {
     return std.mem.eql(u8, input, short) or std.mem.eql(u8, input, long);
 }
 
-/// The debugger for a host run from a terminal (`kupcad build`, `kupcad watch`), or null
+/// The debugger for a host run from a terminal (`kupcad build`, `kupcad run`, with `--watch` or not), or null
 /// when stdin is not one: then no one could answer its prompt.
 pub fn terminalDebugger(io: std.Io) ?*const fn (vm: *VM) void {
     const interactive = std.Io.File.stdin().isTty(io) catch false;

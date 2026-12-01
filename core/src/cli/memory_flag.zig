@@ -5,7 +5,7 @@
 //! project's file, as `-p` does over a parameter's default: with one the project's
 //! `vm_memory_limit` doesn't apply, so a cloned project can't lift the host's limit and a
 //! setting raised always takes. Without any a command keeps its own default: none for `build`
-//! and `run`, the interactive one for `watch` and `lsp`.
+//! and `run`, the interactive one for `--watch` and `lsp`.
 
 const limit_flag = @import("limit_flag.zig");
 const LimitFlag = limit_flag.LimitFlag;

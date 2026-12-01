@@ -3,9 +3,19 @@ const testing = std.testing;
 const main = @import("main.zig");
 
 test "main: usage lists every command and the global options" {
-    for ([_][]const u8{ "build", "watch", "check", "fmt", "doc", "pkg", "lsp", "dev", "version", "--help", "--version" }) |needle| {
+    for ([_][]const u8{ "build", "run", "test", "check", "fmt", "doc", "pkg", "lsp", "dev", "version", "--help", "--version" }) |needle| {
         errdefer std.debug.print("missing '{s}' in usage:\n{s}\n", .{ needle, main.USAGE });
         try testing.expect(std.mem.find(u8, main.USAGE, needle) != null);
+    }
+}
+
+test "main: watch is a flag of build and run, not a command" {
+    for (main.COMMANDS) |c| try testing.expect(!std.mem.eql(u8, c.name, "watch"));
+    try testing.expect(std.mem.find(u8, main.USAGE, "  watch") == null);
+    for (main.COMMANDS) |c| {
+        const takes = std.mem.eql(u8, c.name, "build") or std.mem.eql(u8, c.name, "run") or std.mem.eql(u8, c.name, "test");
+        errdefer std.debug.print("{s}:\n{s}\n", .{ c.name, c.usage });
+        try testing.expectEqual(takes, std.mem.find(u8, c.usage, "--watch") != null);
     }
 }
 

@@ -23,17 +23,18 @@ const script_options = @import("script_options.zig");
 const ScriptOptions = script_options.ScriptOptions;
 const LineIndex = @import("../core/line_index.zig").LineIndex;
 const progress = @import("progress.zig");
+const watch = @import("watch.zig");
 pub const Outcome = @import("outcome.zig").Outcome;
 pub const Reporter = @import("reporter.zig").Reporter;
 
 pub const USAGE =
     \\Usage: kupcad build <file.kup> [options]
     \\
-    \\Runs a script and exports its final geometry.
+    \\Runs a script and exports its final geometry; with --watch, again on every change.
     \\
     \\Options:
     \\
-++ export_usage ++ param_flags.USAGE ++ memory_flag.USAGE ++ time_flag.USAGE ++ script_options.ERRORS_USAGE ++
+++ export_usage ++ param_flags.USAGE ++ memory_flag.USAGE ++ time_flag.USAGE ++ script_options.ERRORS_USAGE ++ script_options.WATCH_USAGE ++
     \\  -h, --help                Show this help
     \\
 ;
@@ -69,6 +70,7 @@ pub fn run(allocator: std.mem.Allocator, args_iter: anytype, environ: *const std
     defer options.deinit(allocator);
     var reporter = given;
     reporter.errors = options.errors;
+    if (options.watch) return watch.run(allocator, &options, &options.exports, reporter);
 
     // The script reads and writes the disk from where its imports are
     var root = try ScriptRoot.open(reporter.io, allocator, options.input_path, reporter) orelse return .failure;
@@ -98,7 +100,7 @@ pub fn runScript(allocator: std.mem.Allocator, session: *ScriptSession, root: *c
 /// limit (`--memory-limit` or `KUPCAD_MEMORY_LIMIT`, else the project's `vm_memory_limit` in
 /// .kupcad.json, else `default_memory_limit`), the time limit (`--timeout` or
 /// `KUPCAD_TIMEOUT`; none without either) and the engine `exports` need (STEP's exact
-/// B-Rep). The script's source (owned), or null, the failure reported. `kupcad watch` set
+/// B-Rep). The script's source (owned), or null, the failure reported. `--watch` set
 /// itself up with a copy of this, which told a host none of its failures.
 pub fn setUp(allocator: std.mem.Allocator, session: *ScriptSession, root: *const ScriptRoot, options: *ScriptOptions, exports: ?*const ExportFlags, default_memory_limit: ?usize, reporter: Reporter) !?[]u8 {
     const io = reporter.io;
@@ -142,7 +144,7 @@ fn evaluate(allocator: std.mem.Allocator, session: *ScriptSession, root: *const 
     return true;
 }
 
-/// Reports why an evaluation of `session` failed with `err`, as `build`, `run` and `watch`
+/// Reports why an evaluation of `session` failed with `err`, as `build`, `run` and `--watch`
 /// report it: a module that doesn't parse or compile with its errors (reportErrors), a run
 /// that failed (which the VM reported as it happened) in a line, and a host is told it.
 pub fn reportEvaluationFailure(allocator: std.mem.Allocator, session: *const ScriptSession, err: anyerror, root: *const ScriptRoot, reporter: Reporter) !void {

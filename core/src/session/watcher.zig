@@ -1,4 +1,4 @@
-//! `kupcad watch`: polls the files of a session's workspace (the script and every module it
+//! `--watch` of `kupcad build` and `run`: polls the files of a session's workspace (the script and every module it
 //! imports), the modules its imports couldn't read and the data files their runs read
 //! (`import_json`, `import_stl`), and rebuilds when one changes, telling its host what
 //! happened through a Listener.
@@ -56,7 +56,7 @@ pub const Watcher = struct {
     /// modules read were watched.
     unread_mtimes: std.StringHashMapUnmanaged(i128) = .empty,
     /// The module whose run the VM must hold after every build: it runs again though nothing
-    /// it reads changed, for a host that reads what the run left (`kupcad watch -o` exports
+    /// it reads changed, for a host that reads what the run left (`kupcad build --watch` exports
     /// the root's model). An edit of an import that left its output the same ran only the
     /// import, whose model was then exported.
     run_again: ?[]const u8 = null,

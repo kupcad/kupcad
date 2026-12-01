@@ -90,7 +90,7 @@ pub const Workspace = struct {
     }
 
     /// Adds the module if it is unknown, otherwise replaces its source. Used by the LSP and
-    /// `kupcad watch` so edits are actually re-evaluated instead of hitting stale code.
+    /// `--watch` so edits are actually re-evaluated instead of hitting stale code.
     pub fn upsertModule(self: *Workspace, path: []const u8, source: []const u8) !ModuleId {
         if (self.path_to_id.get(path)) |id| {
             try self.updateModuleSource(id, source);

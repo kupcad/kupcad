@@ -1,4 +1,4 @@
-//! The parameter options `kupcad build` and `kupcad watch` share: `-p name=text` and `-P
+//! The parameter options `kupcad build` and `kupcad run` share: `-p name=text` and `-P
 //! file.json`, gathered into one ParamValues in the order given, so the later of two values
 //! for one parameter wins.
 

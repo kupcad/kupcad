@@ -165,7 +165,7 @@ test "kupcad: help, version and unknown commands" {
         .{ .args = &.{}, .code = 1, .contains = "Usage: kupcad <command>" },
         .{ .args = &.{"--help"}, .code = 0, .contains = "Commands:" },
         .{ .args = &.{"-h"}, .code = 0, .contains = "  pkg" },
-        .{ .args = &.{"help"}, .code = 0, .contains = "  watch" },
+        .{ .args = &.{"help"}, .code = 0, .contains = "  test", .absent = "  watch" },
         .{ .args = &.{"--version"}, .code = 0, .contains = "kupcad " ++ options.version ++ "\n" },
         .{ .args = &.{"-V"}, .code = 0, .contains = options.version },
         .{ .args = &.{"frobnicate"}, .code = 1, .contains = "Unknown command 'frobnicate'" },
@@ -175,7 +175,10 @@ test "kupcad: help, version and unknown commands" {
         .{ .args = &.{ "build", "--help" }, .code = 0, .contains = "-p, --param <name=value>" },
         .{ .args = &.{ "fmt", "--help" }, .code = 0, .contains = "Usage: kupcad fmt" },
         .{ .args = &.{ "doc", "-h" }, .code = 0, .contains = "Usage: kupcad doc" },
-        .{ .args = &.{ "watch", "--help" }, .code = 0, .contains = "Usage: kupcad watch" },
+        .{ .args = &.{ "build", "--help" }, .code = 0, .contains = "  --watch " },
+        .{ .args = &.{ "run", "--help" }, .code = 0, .contains = "  --watch " },
+        // `watch` was a command: it is a flag of build and run
+        .{ .args = &.{ "watch", "valid.kup" }, .code = 1, .contains = "Unknown command 'watch'" },
         .{ .args = &.{ "pkg", "--help" }, .code = 0, .contains = "add <alias>=<url>" },
         .{ .args = &.{ "pkg", "add", "--help" }, .code = 0, .contains = "Usage: kupcad pkg" },
         .{ .args = &.{ "lsp", "--help" }, .code = 0, .contains = "Usage: kupcad lsp" },
@@ -198,7 +201,9 @@ test "kupcad: every command exits non-zero when it fails" {
         .{ .args = &.{"pkg"}, .code = 1, .contains = "Usage: kupcad pkg <init|add|install|prune|doctor>" },
         .{ .args = &.{ "pkg", "frobnicate" }, .code = 1, .contains = "Unknown pkg command 'frobnicate'", .absent = "ManifestNotFound" },
         .{ .args = &.{ "pkg", "prune", "--forse" }, .code = 1, .contains = "Unexpected argument '--forse' for kupcad pkg prune" },
-        .{ .args = &.{"watch"}, .code = 1, .contains = "Missing input file path" },
+        .{ .args = &.{ "build", "--watch" }, .code = 1, .contains = "Missing input file path" },
+        .{ .args = &.{ "run", "--watch" }, .code = 1, .contains = "Missing input file path" },
+        .{ .args = &.{ "run", "missing.kup", "--watch" }, .code = 1, .contains = "Could not read 'missing.kup'" },
         .{ .args = &.{"dev"}, .code = 1 },
         .{ .args = &.{ "dev", "frobnicate" }, .code = 1, .contains = "Unknown dev subcommand" },
         .{ .args = &.{ "build", "valid.kup", "--bogus" }, .code = 1, .contains = "Unknown option '--bogus'" },
@@ -919,8 +924,8 @@ const Watchdog = struct {
     }
 };
 
-/// `kupcad watch` running in the background, what it says read line by line: its builds'
-/// writes on stdout, the rest on stderr.
+/// `kupcad build --watch` or `run --watch` running in the background, what it says read line
+/// by line: its builds' writes on stdout, the rest on stderr.
 const Watching = struct {
     child: std.process.Child,
     out: Stream = .{},
@@ -957,7 +962,7 @@ const Watching = struct {
 
     /// Reads what it says on `stream` until a line holds `needle`; fails past READ_DEADLINE.
     fn waitFor(self: *Watching, stream: *Stream, needle: []const u8) !void {
-        errdefer std.debug.print("waited for '{s}'; kupcad watch said:\n{s}{s}\n", .{ needle, self.out.said.items, self.err.said.items });
+        errdefer std.debug.print("waited for '{s}'; kupcad --watch said:\n{s}{s}\n", .{ needle, self.out.said.items, self.err.said.items });
         var dog: Watchdog = undefined;
         try dog.arm(&self.child, READ_DEADLINE);
         const found = readUntil(stream, needle);
@@ -974,13 +979,13 @@ const Watching = struct {
     }
 };
 
-test "kupcad: watch rebuilds on each change and writes each build, an import's edit and creation included" {
+test "kupcad: build --watch rebuilds on each change and writes each build, an import's edit and creation included" {
     var sb = try Sandbox.init();
     defer sb.deinit();
     try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "lib.kup", .data = "w = 5\nexport { w }\nsphere(2)\n" });
     try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "main.kup", .data = "import { w } from \"./lib.kup\"\ncube(w)\n" });
     var watching: Watching = undefined;
-    try watching.start(sb.path, &.{ "watch", "main.kup", "-o", "out.stl", "--errors", "json" });
+    try watching.start(sb.path, &.{ "build", "main.kup", "-o", "out.stl", "--errors", "json", "--watch" });
     defer watching.stop();
     try watching.waitFor(&watching.out, "Successfully built out.stl");
     const first = try sb.tmp.dir.readFileAlloc(testing.io, "out.stl", testing.allocator, .limited(1 << 20));
@@ -1006,6 +1011,36 @@ test "kupcad: watch rebuilds on each change and writes each build, an import's e
     try watching.waitFor(&watching.err, "{\"error\":{\"kind\":\"runtime\"");
     try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "more.kup", .data = "h = 2\nexport { h }\n" });
     try watching.waitFor(&watching.out, "Successfully built out.stl");
+}
+
+test "kupcad: run --watch runs the script again on each change, an import's included, and writes no model" {
+    var sb = try Sandbox.init();
+    defer sb.deinit();
+    try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "lib.kup", .data = "w = 5\nexport { w }\n" });
+    try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "main.kup", .data = "import { w } from \"./lib.kup\"\nputs \"width #{w}\"\ncube(w)\n" });
+    var watching: Watching = undefined;
+    try watching.start(sb.path, &.{ "run", "--watch", "main.kup" });
+    defer watching.stop();
+    try watching.waitFor(&watching.err, "width 5");
+    try watching.waitFor(&watching.err, "Ran main.kup");
+
+    // An edit of the import that changes what the script prints
+    try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "lib.kup", .data = "w = 7\nexport { w }\n" });
+    try watching.waitFor(&watching.err, "Changed: lib.kup");
+    try watching.waitFor(&watching.err, "width 7");
+    try watching.waitFor(&watching.err, "Ran main.kup");
+    // One that leaves its output the same: the script runs again all the same
+    try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "lib.kup", .data = "# the width\nw = 7\nexport { w }\n" });
+    try watching.waitFor(&watching.err, "width 7");
+    try watching.waitFor(&watching.err, "Ran main.kup");
+    // A failure is told, and the next edit runs again
+    try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "main.kup", .data = "puts undefined_name\n" });
+    try watching.waitFor(&watching.err, "NameError");
+    try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "main.kup", .data = "puts \"fixed\"\ncube(1)\n" });
+    try watching.waitFor(&watching.err, "fixed");
+    try watching.waitFor(&watching.err, "Ran main.kup");
+    // No model: the folder holds the two scripts alone
+    try testing.expectError(error.FileNotFound, sb.tmp.dir.access(testing.io, "main.stl", .{}));
 }
 
 const Conversation = struct {

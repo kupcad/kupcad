@@ -1,7 +1,8 @@
-//! What `kupcad build`, `run` and `watch` read from their arguments: the script, the
-//! parameters' values (`-p`, `-P`), the memory limit (`--memory-limit`, else
-//! `KUPCAD_MEMORY_LIMIT` in `environ`), the time limit (`--timeout`, else `KUPCAD_TIMEOUT`),
-//! how a failure is told (`--errors`) and, for a command that writes the model, its exports.
+//! What `kupcad build` and `run` read from their arguments: the script, the parameters'
+//! values (`-p`, `-P`), the memory limit (`--memory-limit`, else `KUPCAD_MEMORY_LIMIT` in
+//! `environ`), the time limit (`--timeout`, else `KUPCAD_TIMEOUT`), how a failure is told
+//! (`--errors`), whether it runs again on every change (`--watch`) and, for a command that
+//! writes the model, its exports.
 //! Read here once: each command had its own copy of the loop and its messages.
 
 const std = @import("std");
@@ -14,6 +15,13 @@ const reporter_mod = @import("reporter.zig");
 const Reporter = reporter_mod.Reporter;
 
 pub const ERRORS_FLAG = "--errors";
+pub const WATCH_FLAG = "--watch";
+
+pub const WATCH_USAGE =
+    \\  --watch                   Run again whenever the script, a module it imports or
+    \\                            a file it reads as data changes; Ctrl+C stops
+    \\
+;
 
 pub const ERRORS_USAGE =
     \\  --errors <text|json>      How a failure is told: in words (text, the default), or
@@ -22,10 +30,9 @@ pub const ERRORS_USAGE =
     \\
 ;
 
-/// What a command takes of the export options: none (`run`), settled whatever is given
-/// (`build`, which writes the model always), or settled when one is given (`watch`, which
-/// writes then only).
-pub const Exports = enum { none, always, when_given };
+/// What a command takes of the export options: none (`run`), or all of them, settled
+/// whatever is given (`build`, which writes the model always).
+pub const Exports = enum { none, always };
 
 pub const ScriptOptions = struct {
     input_path: []const u8,
@@ -43,6 +50,8 @@ pub const ScriptOptions = struct {
     timeout_ms: ?u64 = null,
     /// `--errors`: how a failure is told (Reporter.fail).
     errors: reporter_mod.ErrorsFormat = .text,
+    /// `--watch`: the command runs again on every change (watch.zig).
+    watch: bool = false,
 
     pub fn deinit(self: *ScriptOptions, allocator: std.mem.Allocator) void {
         self.exports.deinit(allocator);
@@ -79,6 +88,10 @@ pub const ScriptOptions = struct {
                 };
                 continue;
             }
+            if (std.mem.eql(u8, arg, WATCH_FLAG)) {
+                options.watch = true;
+                continue;
+            }
             if (exports != .none) switch (try options.exports.take(allocator, arg, args, reporter)) {
                 .taken => {
                     options.writes = true;
@@ -102,12 +115,7 @@ pub const ScriptOptions = struct {
             reporter.err("Error: Missing input file path.\n\n" ++ usage, .{});
             return options.refuse(allocator);
         }
-        const settles = switch (exports) {
-            .none => false,
-            .always => true,
-            .when_given => options.writes,
-        };
-        if (settles and !try options.exports.settle(allocator, reporter)) return options.refuse(allocator);
+        if (exports == .always and !try options.exports.settle(allocator, reporter)) return options.refuse(allocator);
         options.memory_limit = memory_flag.given(options.memory_limit, environ, reporter) catch return options.refuse(allocator);
         options.timeout_ms = time_flag.given(options.timeout_ms, environ, reporter) catch return options.refuse(allocator);
         return options;

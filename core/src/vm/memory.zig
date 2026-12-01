@@ -249,7 +249,7 @@ pub const GC = struct {
 
             self.gray_stack.ensureTotalCapacity(self.allocator, worst_case_size) catch {
                 vm.reportError("Fatal: Out of memory during garbage collection. Aborting script execution.", .{});
-                // Halt the script now, so a long-lived host (the LSP, `kupcad watch`) stays alive
+                // Halt the script now, so a long-lived host (the LSP, `--watch`) stays alive
                 vm.cancel_token.store(true, .release);
                 return;
             };
