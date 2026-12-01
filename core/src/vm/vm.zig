@@ -260,6 +260,9 @@ pub const VM = struct {
     /// Under `kupcad test --filter`, the text a test block's name must contain to run; every
     /// test runs without one (stdlib/diagnostics.zig).
     test_filter: ?[]const u8 = null,
+    /// Under `kupcad test --fail-fast`: once a test has failed, the ones after it don't run,
+    /// reported as skipped (stdlib/diagnostics.zig).
+    test_fail_fast: bool = false,
     /// Where the evaluator tells it is evaluating geometry, for a host that shows the run's
     /// progress (the CLI's progress line); no one by default. Kept apart from `host`, which
     /// each module's run sets again.

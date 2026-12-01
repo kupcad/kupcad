@@ -191,3 +191,107 @@ test "kupcad test: a file that doesn't run, a run stopped inside a test, no test
         try expectSays(output.written(), case.says);
     }
 }
+
+test "kupcad test: --fail-fast stops at the first failure, the tests after it skipped and the files after it not run" {
+    var tree = try Tree.init();
+    defer tree.deinit();
+    try tree.tmp.dir.writeFile(testing.io, .{ .sub_path = "a_test.kup", .data = "test(\"first\") do\n  assert(true)\nend\ntest(\"second\") do\n  assert_equal(1, 2)\nend\ntest(\"third\") do\n  raise \"a test after the failure ran\"\nend\n" });
+    try tree.tmp.dir.writeFile(testing.io, .{ .sub_path = "b_test.kup", .data = "test(\"later\") do\n  assert(true)\nend\n" });
+    try tree.tmp.dir.writeFile(testing.io, .{ .sub_path = "broken_test.kup", .data = "test(\"a\") do\n  x = )\nend\n" });
+    const a = try tree.path("a_test.kup");
+    defer testing.allocator.free(a);
+    const b = try tree.path("b_test.kup");
+    defer testing.allocator.free(b);
+    const broken = try tree.path("broken_test.kup");
+    defer testing.allocator.free(broken);
+    var output: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer output.deinit();
+
+    // Without it, every test and file runs
+    try testing.expectEqual(test_cmd.Outcome.failure, try runWith(&.{ a, b }, &output));
+    try expectSays(output.written(), "  FAIL third\n");
+    try expectSays(output.written(), "2 passed, 2 failed in 2 files\n");
+    try expectSilentOn(output.written(), "Stopped");
+
+    output.clearRetainingCapacity();
+    try testing.expectEqual(test_cmd.Outcome.failure, try runWith(&.{ a, b, b, "--fail-fast" }, &output));
+    try expectSays(output.written(), "  ok   first\n  FAIL second\n");
+    try expectSilentOn(output.written(), "third");
+    try expectSilentOn(output.written(), "later");
+    try expectSays(output.written(), "1 passed, 1 failed, 1 skipped in 1 file\nStopped at the first failure (--fail-fast): 2 files not run\n");
+
+    // A file that doesn't run is a failure too; the last file's leaves none to say
+    output.clearRetainingCapacity();
+    try testing.expectEqual(test_cmd.Outcome.failure, try runWith(&.{ "--fail-fast", b, broken, a }, &output));
+    try expectSays(output.written(), "  ok   later\n");
+    try expectSilentOn(output.written(), "a_test.kup");
+    try expectSays(output.written(), "1 passed, 0 failed in 2 files, 1 file didn't run\nStopped at the first failure (--fail-fast): 1 file not run\n");
+    output.clearRetainingCapacity();
+    try testing.expectEqual(test_cmd.Outcome.failure, try runWith(&.{ "--fail-fast", b, a }, &output));
+    try expectSays(output.written(), "2 passed, 1 failed, 1 skipped in 2 files\nStopped at the first failure (--fail-fast)\n");
+
+    // Nothing failed: nothing stopped
+    output.clearRetainingCapacity();
+    try testing.expectEqual(test_cmd.Outcome.success, try runWith(&.{ b, "--fail-fast" }, &output));
+    try expectSays(output.written(), "1 passed, 0 failed in 1 file\n");
+    try expectSilentOn(output.written(), "Stopped");
+}
+
+/// The path `watched` holds that ends in `suffix`.
+fn watchedPath(watched: *const test_cmd.Watched, suffix: []const u8) ![]const u8 {
+    for (watched.mtimes.keys()) |path| if (std.mem.endsWith(u8, path, suffix)) return path;
+    return error.NotWatched;
+}
+
+/// Moves the modification time of the file at `path` a second on from the one `watched`
+/// saw, so a change never depends on the clock's grain.
+fn touch(watched: *const test_cmd.Watched, path: []const u8) !void {
+    var file = try std.Io.Dir.cwd().openFile(testing.io, path, .{ .mode = .read_write });
+    defer file.close(testing.io);
+    const seen = watched.mtimes.get(path).?;
+    try file.setTimestamps(testing.io, .{ .modify_timestamp = .{ .new = std.Io.Timestamp.fromNanoseconds(@intCast(seen + std.time.ns_per_s)) } });
+}
+
+test "kupcad test: --watch watches the test files, what they import and read, and their folders" {
+    var tree = try Tree.init();
+    defer tree.deinit();
+    try tree.tmp.dir.writeFile(testing.io, .{ .sub_path = "tests/lib.kup", .data = "def f\n  1\nend\nexport { f }\n" });
+    try tree.tmp.dir.writeFile(testing.io, .{ .sub_path = "tests/sizes.json", .data = "{\"w\": 4}" });
+    try tree.tmp.dir.writeFile(testing.io, .{ .sub_path = "tests/uses_test.kup", .data = "import { f } from \"./lib.kup\"\nimport sizes from \"./sizes.json\"\ntest(\"f\") do\n  assert_equal(f + sizes[\"w\"], 5)\nend\n" });
+    // Outside the folder named: found by the imports alone, one through another
+    try tree.tmp.dir.createDirPath(testing.io, "parts");
+    try tree.tmp.dir.writeFile(testing.io, .{ .sub_path = "parts/inner.kup", .data = "def h\n  3\nend\nexport { h }\n" });
+    try tree.tmp.dir.writeFile(testing.io, .{ .sub_path = "parts/outer.kup", .data = "import { h } from \"./inner.kup\"\nexport { h }\n" });
+    try tree.tmp.dir.writeFile(testing.io, .{ .sub_path = "tests/far_test.kup", .data = "import { h } from \"../parts/outer.kup\"\nimport { g } from \"./not_yet.kup\"\ntest(\"h\") do\n  assert_equal(h, 3)\nend\n" });
+    const tests_dir = try tree.path("tests");
+    defer testing.allocator.free(tests_dir);
+    var output: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer output.deinit();
+    var watched: test_cmd.Watched = .{ .allocator = testing.allocator, .io = testing.io };
+    defer watched.deinit();
+    var it: Args = .{ .items = &.{ tests_dir, "--watch" } };
+    var environ: std.process.Environ.Map = .init(testing.allocator);
+    defer environ.deinit();
+    _ = try test_cmd.runNoting(testing.allocator, &it, &environ, .{ .io = testing.io, .capture = &output.writer }, &watched);
+    try expectSays(output.written(), "uses_test.kup\n  ok   f\n");
+
+    // Nothing changed since the run
+    try testing.expectEqual(@as(?[]const u8, null), watched.changed());
+    // A test file, a file without tests (it may gain one), the modules imported, a data file
+    for ([_][]const u8{ "bolt_test.kup", "tests/lib.kup", "parts/outer.kup", "parts/inner.kup", "sizes.json" }) |name| {
+        errdefer std.debug.print("file: {s}\n", .{name});
+        const path = try watchedPath(&watched, name);
+        try touch(&watched, path);
+        try testing.expectEqualStrings(path, watched.changed().?);
+        try testing.expectEqual(@as(?[]const u8, null), watched.changed());
+    }
+    // A module an import couldn't read, made at last
+    const missing = try watchedPath(&watched, "not_yet.kup");
+    try testing.expectEqual(@as(i128, 0), watched.mtimes.get(missing).?);
+    try tree.tmp.dir.writeFile(testing.io, .{ .sub_path = "tests/not_yet.kup", .data = "def g\n  2\nend\nexport { g }\n" });
+    try testing.expectEqualStrings(missing, watched.changed().?);
+    // The folder named, where a new test file is a change; nothing beside it but the imports
+    try testing.expectEqualStrings(tests_dir, try watchedPath(&watched, tests_dir));
+    try testing.expectError(error.NotWatched, watchedPath(&watched, "plain.kup"));
+    try testing.expectError(error.NotWatched, watchedPath(&watched, "dep_test.kup"));
+}

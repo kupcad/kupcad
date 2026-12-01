@@ -34,7 +34,7 @@ pub const Source = struct {
 };
 
 /// How a `test("name") do ... end` block went: running while its body runs; skipped when
-/// `kupcad test --filter` left it out.
+/// `kupcad test --filter` left it out, or `--fail-fast` after a test before it failed.
 pub const TestResult = struct {
     name: []u8,
     status: enum { running, passed, failed, skipped } = .running,
@@ -97,7 +97,14 @@ pub const RunReport = struct {
         try self.addTest(allocator, name, .running);
     }
 
-    /// Notes the test `name` (copied) as skipped: the filter left it out.
+    /// Whether a test has failed so far.
+    pub fn anyTestFailed(self: *const RunReport) bool {
+        for (self.tests.items) |t| if (t.status == .failed) return true;
+        return false;
+    }
+
+    /// Notes the test `name` (copied) as skipped: the filter left it out, or a test before
+    /// it failed under `--fail-fast`.
     pub fn skipTest(self: *RunReport, allocator: std.mem.Allocator, name: []const u8) !void {
         try self.addTest(allocator, name, .skipped);
     }

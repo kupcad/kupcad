@@ -170,14 +170,14 @@ fn startComparison(vm: *VM, message: ?value.Value, comptime method: []const u8) 
 // --- Test blocks (`test("name") do ... end`, compiled by compiler/compiler.zig) ---
 
 /// Starts the test `name`: whether it runs, which it doesn't when `VM.test_filter` names
-/// text its name lacks (`kupcad test --filter`), reported as skipped; one that runs is in
-/// the report from here.
+/// text its name lacks (`kupcad test --filter`), or when a test before it failed under
+/// `VM.test_fail_fast` (`--fail-fast`), reported as skipped; one that runs is in the report
+/// from here.
 pub fn nativeTestBegin(vm: *VM, name: *value.ObjString) anyerror!value.Value {
-    if (vm.test_filter) |filter| {
-        if (std.mem.find(u8, name.chars, filter) == null) {
-            try vm.report.skipTest(vm.allocator, name.chars);
-            return value.Value.initBool(false);
-        }
+    const filtered_out = if (vm.test_filter) |filter| std.mem.find(u8, name.chars, filter) == null else false;
+    if (filtered_out or (vm.test_fail_fast and vm.report.anyTestFailed())) {
+        try vm.report.skipTest(vm.allocator, name.chars);
+        return value.Value.initBool(false);
     }
     try vm.report.beginTest(vm.allocator, name.chars);
     return value.Value.initBool(true);

@@ -2,7 +2,8 @@
 //! compiler/compiler.zig's compileTestBlock) of the files named and of every file under
 //! the directories named that holds one, each as `kupcad run` runs a script, and reports
 //! how each test went from the run's report (vm/run_report.zig), as text or as one JSON
-//! document.
+//! document. With `--watch` it runs them again whenever a file they depend on changes
+//! (`Watched`).
 
 const std = @import("std");
 const api = @import("../api.zig");
@@ -20,10 +21,11 @@ pub const Outcome = @import("outcome.zig").Outcome;
 const Reporter = @import("reporter.zig").Reporter;
 const plural = @import("reporter.zig").plural;
 const progress = @import("progress.zig");
+const POLL_INTERVAL_MS = @import("../session/watcher.zig").POLL_INTERVAL_MS;
 
 pub const USAGE =
-    \\Usage: kupcad test [<file|dir>...] [--filter <text>] [--format text|json]
-    \\                   [--memory-limit <size>] [--timeout <time>]
+    \\Usage: kupcad test [<file|dir>...] [--filter <text>] [--fail-fast] [--watch]
+    \\                   [--format text|json] [--memory-limit <size>] [--timeout <time>]
     \\
     \\Runs the test blocks (test("name") do ... end) of the files named, and of every .kup
     \\file under the directories named (the current one without any) that holds one, except
@@ -33,6 +35,10 @@ pub const USAGE =
     \\
     \\Options:
     \\  --filter <text>  Run only the tests whose name contains <text>; the rest are skipped
+    \\  --fail-fast      Stop at the first test that fails or file that doesn't run: the
+    \\                   tests after it in its file are skipped, the files after it not run
+    \\  --watch          Run again whenever a file under the paths, a module one imports
+    \\                   or a file one reads as data changes; Ctrl+C stops
     \\  --format <kind>  text (the default), or json: one document on stdout with each file's
     \\                   tests, their status, and a failure's message, line and column
     \\
@@ -43,6 +49,8 @@ pub const USAGE =
 
 const FILTER_FLAG = "--filter";
 const FORMAT_FLAG = "--format";
+const FAIL_FAST_FLAG = "--fail-fast";
+const WATCH_FLAG = "--watch";
 
 pub fn execute(init: std.process.Init, allocator: std.mem.Allocator, args_iter: *Args) !Outcome {
     return run(allocator, args_iter, init.environ_map, .forProcess(init));
@@ -56,6 +64,8 @@ const Options = struct {
     paths: std.ArrayList([]const u8) = .empty,
     filter: ?[]const u8 = null,
     format: Format = .text,
+    fail_fast: bool = false,
+    watch: bool = false,
     memory_limit: ?usize = null,
     timeout_ms: ?u64 = null,
 
@@ -86,6 +96,10 @@ const Options = struct {
                     reporter.err("Error: {s} is text or json, not '{s}'\n", .{ FORMAT_FLAG, name });
                     return options.refuse(allocator);
                 };
+            } else if (std.mem.eql(u8, arg, FAIL_FAST_FLAG)) {
+                options.fail_fast = true;
+            } else if (std.mem.eql(u8, arg, WATCH_FLAG)) {
+                options.watch = true;
             } else if (std.mem.startsWith(u8, arg, "-")) {
                 reporter.err("Error: Unknown option '{s}'\n\n" ++ USAGE, .{arg});
                 return options.refuse(allocator);
@@ -111,24 +125,136 @@ const Options = struct {
 };
 
 /// Runs `kupcad test` with the remaining CLI arguments (`next() ?[]const u8`) in `environ`.
+/// With `--watch` it runs until it is stopped: again after every change.
 pub fn run(allocator: std.mem.Allocator, args: anytype, environ: *const std.process.Environ.Map, reporter: Reporter) !Outcome {
     var options = try Options.parse(allocator, args, environ, reporter) orelse return .failure;
     defer options.deinit(allocator);
+    if (!options.watch) return runOnce(allocator, &options, reporter, null);
+    while (true) {
+        // Anew each time: a run's files, imports and data may be others than the last's
+        var watched: Watched = .{ .allocator = allocator, .io = reporter.io };
+        defer watched.deinit();
+        _ = try runOnce(allocator, &options, reporter, &watched);
+        reporter.err("Watching the tests' files; Ctrl+C stops.\n", .{});
+        const path = watched.waitForChange();
+        reporter.err("\nChanged: {s}\n", .{path});
+    }
+}
 
+/// One run of `kupcad test` with the arguments `args` (`--watch` among them or not), what
+/// it depends on noted in `watched`: what each turn of `--watch` does.
+pub fn runNoting(allocator: std.mem.Allocator, args: anytype, environ: *const std.process.Environ.Map, reporter: Reporter, watched: *Watched) !Outcome {
+    var options = try Options.parse(allocator, args, environ, reporter) orelse return .failure;
+    defer options.deinit(allocator);
+    return runOnce(allocator, &options, reporter, watched);
+}
+
+fn runOnce(allocator: std.mem.Allocator, options: *const Options, reporter: Reporter, watched: ?*Watched) !Outcome {
     var found: Found = .{ .allocator = allocator };
     defer found.deinit();
     const unreadable = try walker.walkPaths(reporter, allocator, options.paths.items, &found, collectFile);
+    // Seen as they are before they run: one edited while the tests run is a change
+    if (watched) |w| for (found.files.items) |file| try w.note(file.path);
 
     var totals: Totals = .{ .files_failed = unreadable, .format = options.format, .reporter = reporter };
     defer totals.deinit();
-    for (found.files.items) |file| {
-        // A file named outright runs whether or not it holds a test, as its author asked
-        if (!file.has_tests and !isAmong(file.path, options.paths.items)) continue;
-        try runFile(allocator, file.path, &options, &totals);
+    for (found.files.items, 0..) |file, at| {
+        if (!runs(file, options)) continue;
+        const failures = totals.files_failed + totals.tests_failed;
+        try runFile(allocator, file.path, options, &totals, watched);
+        if (options.fail_fast and totals.files_failed + totals.tests_failed > failures) {
+            var left: usize = 0;
+            for (found.files.items[at + 1 ..]) |later| left += @intFromBool(runs(later, options));
+            totals.stopped = .{ .files_left = left };
+            break;
+        }
+    }
+    // The folders last, as the run left them: a file it wrote into one isn't a change, a
+    // test file made in one later is. A path named that isn't there is watched for too.
+    if (watched) |w| {
+        for (options.paths.items) |path| try w.note(path);
+        for (found.files.items) |file| try w.note(std.fs.path.dirname(file.path) orelse ".");
     }
     try totals.report();
     return if (totals.failed()) .failure else .success;
 }
+
+/// Whether the walk's `file` runs: one that holds a test, or one named outright, which runs
+/// whether or not it holds one, as its author asked.
+fn runs(file: File, options: *const Options) bool {
+    return file.has_tests or isAmong(file.path, options.paths.items);
+}
+
+/// What `--watch` looks at between runs: the `.kup` files under the paths, the modules they
+/// import (the ones their imports couldn't read too), the files their runs read as data,
+/// and the folders the test files are in, where a new one is a change. Polled, as `kupcad
+/// watch` polls its script's.
+pub const Watched = struct {
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    /// The modification time last seen of each path, from the current directory (owned),
+    /// in the order noted; 0 for one that isn't there, so making it is a change.
+    mtimes: std.StringArrayHashMapUnmanaged(i128) = .empty,
+
+    pub fn deinit(self: *Watched) void {
+        for (self.mtimes.keys()) |path| self.allocator.free(path);
+        self.mtimes.deinit(self.allocator);
+    }
+
+    /// Watches `path` from here on, as it is now; one already watched stays as it was seen.
+    fn note(self: *Watched, path: []const u8) !void {
+        if (self.mtimes.contains(path)) return;
+        const owned = try self.allocator.dupe(u8, path);
+        errdefer self.allocator.free(owned);
+        try self.mtimes.put(self.allocator, owned, self.mtimeOf(path));
+    }
+
+    /// Watches what the run of the script at `root` in `session` depended on. The run took
+    /// its imports from the VM, so they are read into the session's workspace here, as
+    /// `kupcad watch` reads its script's: the session's last use.
+    fn noteRun(self: *Watched, session: *ScriptSession, root: *const ScriptRoot) !void {
+        try session.loadImports();
+        for (session.workspace.modules.items) |module| try self.noteUnder(root, module.path);
+        var unread = session.unread_imports.keyIterator();
+        while (unread.next()) |path| try self.noteUnder(root, path.*);
+        for (session.nodes.items) |node| {
+            for (node.files_read.items) |path| try self.noteUnder(root, path);
+        }
+    }
+
+    /// `note`, for a path from the folder `root` runs its script in.
+    fn noteUnder(self: *Watched, root: *const ScriptRoot, path: []const u8) !void {
+        const shown = try root.shown(self.allocator, path);
+        defer self.allocator.free(shown);
+        try self.note(shown);
+    }
+
+    /// The first path noted that isn't as it was last seen (edited, made, removed, or put
+    /// back older), every one seen as it is now; null when none changed.
+    pub fn changed(self: *Watched) ?[]const u8 {
+        var first: ?[]const u8 = null;
+        for (self.mtimes.keys(), self.mtimes.values()) |path, *seen| {
+            const now = self.mtimeOf(path);
+            if (now == seen.*) continue;
+            seen.* = now;
+            if (first == null) first = path;
+        }
+        return first;
+    }
+
+    /// Waits until a path changes, and returns it.
+    fn waitForChange(self: *Watched) []const u8 {
+        while (true) {
+            self.io.sleep(std.Io.Duration.fromMilliseconds(POLL_INTERVAL_MS), .awake) catch {};
+            if (self.changed()) |path| return path;
+        }
+    }
+
+    fn mtimeOf(self: *const Watched, path: []const u8) i128 {
+        const stat = std.Io.Dir.cwd().statFile(self.io, path, .{}) catch return 0;
+        return stat.mtime.nanoseconds;
+    }
+};
 
 /// A .kup file the walk found, and whether its top level holds a test block.
 const File = struct { path: []u8, has_tests: bool };
@@ -190,6 +316,8 @@ const Totals = struct {
     passed: usize = 0,
     tests_failed: usize = 0,
     skipped: usize = 0,
+    /// Under `--fail-fast`, set at the first failure: how many files were left to run.
+    stopped: ?struct { files_left: usize } = null,
     /// For the json format: each file's results, copied (the session's go with the file).
     results: std.ArrayList(FileJson) = .empty,
     arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator),
@@ -266,11 +394,17 @@ const Totals = struct {
         reporter.out(" in {d} {s}", .{ self.files, plural(self.files, "file", "files") });
         if (self.files_failed > 0) reporter.out(", {d} {s} didn't run", .{ self.files_failed, plural(self.files_failed, "file", "files") });
         reporter.out("\n", .{});
+        if (self.stopped) |stopped| {
+            reporter.out("Stopped at the first failure (" ++ FAIL_FAST_FLAG ++ ")", .{});
+            if (stopped.files_left > 0) reporter.out(": {d} {s} not run", .{ stopped.files_left, plural(stopped.files_left, "file", "files") });
+            reporter.out("\n", .{});
+        }
     }
 };
 
-/// Runs the tests of the file at `path` and reports each, counting in `totals`.
-fn runFile(allocator: std.mem.Allocator, path: []const u8, options: *const Options, totals: *Totals) !void {
+/// Runs the tests of the file at `path` and reports each, counting in `totals`; what its
+/// run depended on is noted in `watched`.
+fn runFile(allocator: std.mem.Allocator, path: []const u8, options: *const Options, totals: *Totals, watched: ?*Watched) !void {
     const reporter = totals.reporter;
     var root = try ScriptRoot.open(reporter.io, allocator, path, reporter) orelse {
         return totals.add(path, false, &.{});
@@ -281,6 +415,7 @@ fn runFile(allocator: std.mem.Allocator, path: []const u8, options: *const Optio
     defer session.deinit();
     session.tests_in = root.path;
     session.vm.test_filter = options.filter;
+    session.vm.test_fail_fast = options.fail_fast;
     var script_options: ScriptOptions = .{ .input_path = path, .memory_limit = options.memory_limit, .timeout_ms = options.timeout_ms };
     defer script_options.deinit(allocator);
 
@@ -289,5 +424,6 @@ fn runFile(allocator: std.mem.Allocator, path: []const u8, options: *const Optio
     session.vm.progress = progress.core();
     const ran = try build_cmd.runScript(allocator, &session, &root, &script_options, null, reporter);
     progress.stop();
+    if (watched) |w| try w.noteRun(&session, &root);
     try totals.add(path, ran, session.vm.report.tests.items);
 }
