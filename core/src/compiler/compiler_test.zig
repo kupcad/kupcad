@@ -2191,6 +2191,9 @@ test "Compiler: a failed compile reports where and why" {
     // Inside a def (a child compiler), the error still reaches the caller's compiler.
     try expectCompileError("def f\n  x = 1\n  sphere = 2\nend", error.ProtectedSymbol, 3, 3, "'sphere' is a built-in and can't be assigned");
     try expectCompileError("class Math\nend", error.ProtectedSymbol, 1, 1, "'Math' is a built-in and can't be redefined");
+    // Proc and Method have their own methods (stdlib/classes/proc.zig) and stay sealed
+    try expectCompileError("class Proc\n  def twice(x) = call(call(x))\nend", error.ProtectedSymbol, 1, 1, "'Proc' is a built-in and can't be redefined");
+    try expectCompileError("class Method\nend", error.ProtectedSymbol, 1, 1, "'Method' is a built-in and can't be redefined");
     // A module too: `module Math` replaced the built-in, `Math.sqrt` gone with it
     try expectCompileError("module Math\nend", error.ProtectedSymbol, 1, 1, "'Math' is a built-in and can't be redefined");
     try expectCompileError("module Parts\n  module CAD\n  end\nend", error.ProtectedSymbol, 2, 3, "'CAD' is a built-in and can't be redefined");

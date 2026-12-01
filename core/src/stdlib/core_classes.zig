@@ -1,5 +1,5 @@
 //! `registerCoreClasses`: binds the native methods of the built-in classes (Array, Map,
-//! JsonObject, String, Number, Range, Symbol, Boolean, BoundingBox, Font) and of the `GC`,
+//! JsonObject, String, Number, Range, Symbol, Boolean, BoundingBox, Font, Proc, Method) and of the `GC`,
 //! `Math` and `CAD` objects, from the method tables under `classes/`.
 
 const value = @import("../core/value.zig");
@@ -16,6 +16,7 @@ const boolean_class = @import("classes/boolean.zig");
 const bbox_class = @import("classes/bbox.zig");
 const font_class = @import("classes/font.zig");
 const random_class = @import("classes/random.zig");
+const proc_class = @import("classes/proc.zig");
 const gc_class = @import("classes/gc.zig");
 const math_class = @import("classes/math.zig");
 const cad_class = @import("classes/cad.zig");
@@ -44,6 +45,8 @@ pub fn registerCoreClasses(vm: *VM) !void {
     if (vm.classes.get(.bbox)) |cls| try bindMethods(vm, cls, "BoundingBox#", &bbox_class.methods);
     if (vm.classes.get(.font)) |cls| try bindMethods(vm, cls, "Font#", &font_class.methods);
     if (vm.classes.get(.random)) |cls| try bindMethods(vm, cls, "Random#", &random_class.methods);
+    if (vm.classes.get(.proc)) |cls| try bindMethods(vm, cls, "Proc#", &proc_class.proc_methods);
+    if (vm.classes.get(.method)) |cls| try bindMethods(vm, cls, "Method#", &proc_class.method_methods);
     if (vm.globals.get("GC")) |v| try bindMethods(vm, v.asInstance().class, "GC.", &gc_class.methods);
     if (vm.globals.get("Math")) |v| try bindMethods(vm, v.asInstance().class, "Math.", &math_class.methods);
     if (vm.globals.get("CAD")) |v| try bindMethods(vm, v.asInstance().class, "CAD.", &cad_class.methods);

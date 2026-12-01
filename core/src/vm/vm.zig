@@ -2893,6 +2893,14 @@ pub const VM = struct {
         const arg_count = call.count;
         const receiver = self.stack[base_slot];
 
+        // `.call` on a callable value (a lambda, a block, a bound method) is run here, as a
+        // call of a name is, before its class is asked: Proc#call and Method#call
+        // (stdlib/classes/proc.zig) are in their tables for `respond_to?`, and a native
+        // can't hand on a call's keywords, its block or a `break`.
+        if ((receiver.isClosure() or receiver.isBoundMethod()) and std.mem.eql(u8, method_name_str, "call")) {
+            return self.callValue(receiver, arg_count, base_slot, call.has_block, call.has_kwargs);
+        }
+
         // Resolve Class of Receiver seamlessly
         const class_obj: ?*value.ObjClass = self.getClass(receiver);
 
@@ -2968,11 +2976,6 @@ pub const VM = struct {
                 }
                 return .ok;
             }
-        }
-
-        // --- `.call()` on a callable value (lambda, block, bound method) ---
-        if (std.mem.eql(u8, method_name_str, "call") and (receiver.isClosure() or receiver.isBoundMethod())) {
-            return self.callValue(receiver, arg_count, base_slot, call.has_block, call.has_kwargs);
         }
 
         // Nothing answers it. The host's invoke handler only ever said this, and without one

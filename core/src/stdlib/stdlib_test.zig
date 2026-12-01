@@ -770,7 +770,7 @@ test "Stdlib: named functions are called by name, callable values with .call" {
         // Like any method call, `.call` needs no parentheses; a bare name is the lambda itself.
         .{ .src = "f = -> { 2 }\nr = f.call", .expected = .{ .num = 2 } },
         .{ .src = "f = -> { 2 }\ng = f\nr = g.call + 1", .expected = .{ .num = 3 } },
-        .{ .src = "f = -> { 2 }\nr = \"#{f}\"", .expected = .{ .str = "<Function>" } },
+        .{ .src = "f = -> { 2 }\nr = \"#{f}\"", .expected = .{ .str = "#<Proc>" } },
         // Calling a lambda like a function used to work, so `f` and `f()` meant different things.
         .{ .src = comptime rescued("f = ->(x) { x }\n  f(3)"), .expected = .{ .str = not_by_name } },
         .{ .src = comptime rescued("f = ->(x) { x }\n  f 3"), .expected = .{ .str = not_by_name } },
@@ -858,7 +858,7 @@ test "Stdlib: every value answers class and inspect" {
         // Values without a class of their own still get Object's methods.
         .{ .src = "r = nil.inspect", .expected = .{ .str = "nil" } },
         .{ .src = "r = nil.class == NilClass", .expected = .{ .boolean = true } },
-        .{ .src = "f = -> { 1 }\nr = f.inspect", .expected = .{ .str = "<Function>" } },
+        .{ .src = "f = -> { 1 }\nr = f.inspect", .expected = .{ .str = "#<Proc>" } },
         // Any keyword names a method after a dot.
         .{ .src = "class R\n  def end\n    7\n  end\nend\nr = R.new.end", .expected = .{ .num = 7 } },
     });
@@ -2333,6 +2333,33 @@ test "Stdlib: yield works anywhere an expression does" {
         // Ruby's spacing rule: `yield -1` passes -1, `yield - 1` subtracts 1 from the result.
         .{ .src = "def f\n  [(yield -1), (yield - 1)]\nend\nr = f { |v = 10| v }", .expected = .{ .nums = &.{ -1, 9 } } },
         .{ .src = "def g\n  yield *[1, 2]\nend\nr = g { |p, q| p + q }", .expected = .{ .num = 3 } },
+    });
+}
+
+test "Stdlib: Proc and Method are classes with call and to_s, sealed as the built-ins are" {
+    // `call` was the VM's alone and in no class: `f.respond_to?(:call)` was false, `f.to_s`
+    // a NoMethodError, and both printed as <Function> and <Bound Method>, no class's name.
+    const defs = "f = ->(a, k: 1, &b) { [a, k, b ? b.call(a) : nil] }\nclass P\n  def area(k: 1) = 6 * k\nend\nm = [3, 1].method(:size)\npm = P.new.method(:area)\n";
+    try expectScripts(&.{
+        // Each answers for its `call` and `to_s`, and for nothing a Proc doesn't have
+        .{ .src = defs ++ "r = [f, m, pm].map { |c| c.respond_to?(:call) && c.respond_to?(:to_s) }.inspect", .expected = .{ .str = "[true, true, true]" } },
+        .{ .src = defs ++ "r = [f.respond_to?(:arity), f.respond_to?(:curry), 5.respond_to?(:call), nil.respond_to?(:call)].inspect", .expected = .{ .str = "[false, false, false, false]" } },
+        .{ .src = defs ++ "r = [f.class == Proc, f.is_a?(Proc), m.class == Method, m.is_a?(Method), f.is_a?(Method)].inspect", .expected = .{ .str = "[true, true, true, true, false]" } },
+        // The call is the VM's, as it was: keywords, a block, a break through it
+        .{ .src = defs ++ "r = [f.call(1), f.call(1, k: 2), f.call(3, k: 4) { |v| v * 2 }].inspect", .expected = .{ .str = "[[1, 1, nil], [1, 2, nil], [3, 4, 6]]" } },
+        .{ .src = defs ++ "r = [m.call, pm.call, pm.call(k: 2)].inspect", .expected = .{ .str = "[2, 6, 12]" } },
+        .{ .src = defs ++ "g = ->(x) { x }\nr = [1, 2, 3].each { |v| break v * 10 if g.call(v) == 2 }", .expected = .{ .num = 20 } },
+        .{ .src = defs ++ "n = nil\nr = [f&.call(4)[0], n&.call(4)].inspect", .expected = .{ .str = "[4, nil]" } },
+        // A callable's own `call` is the callable
+        .{ .src = defs ++ "g = f.method(:call)\nr = [g == f, g.call(1, k: 5)[1], m.method(:call) == m, m.method(:call).call].inspect", .expected = .{ .str = "[true, 5, true, 2]" } },
+        // Shown by class, a Method with what it is bound to, wherever it is printed
+        .{ .src = defs ++ "r = [f.to_s, f.inspect, \"#{f}\", [f].inspect, { k: f }.inspect].inspect", .expected = .{ .str = "[\"#<Proc>\", \"#<Proc>\", \"#<Proc>\", \"[#<Proc>]\", \"{k: #<Proc>}\"]" } },
+        .{ .src = defs ++ "r = [m.to_s, m.inspect, \"#{pm}\", [m, pm].inspect].inspect", .expected = .{ .str = "[\"#<Method Array#size>\", \"#<Method Array#size>\", \"#<Method P#area>\", \"[#<Method Array#size>, #<Method P#area>]\"]" } },
+        .{ .src = "def keep(&blk) = blk\nr = keep { 1 }.to_s", .expected = .{ .str = "#<Proc>" } },
+        .{ .src = defs ++ "r = f.method(:to_s).call", .expected = .{ .str = "#<Proc>" } },
+        // What neither has is still a NoMethodError, naming the class
+        .{ .src = comptime rescued(defs ++ "f.arity"), .expected = .{ .str = "NoMethodError: undefined method 'arity' for Proc" } },
+        .{ .src = comptime rescued(defs ++ "m.owner"), .expected = .{ .str = "NoMethodError: undefined method 'owner' for Method" } },
     });
 }
 

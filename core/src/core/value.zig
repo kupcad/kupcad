@@ -955,9 +955,23 @@ pub const Value = packed struct {
                     const inst = obj.as(ObjInstance);
                     try writer.print("#<{s}>", .{inst.class.name.chars});
                 },
-                .closure, .function => try writer.writeAll("<Function>"),
+                // By their classes, as an instance is (`#<Gear>`): they were <Function>
+                // and <Bound Method>, which named no class a script knows
+                .closure, .function => try writer.writeAll("#<Proc>"),
                 .native => try writer.writeAll("<Native Function>"),
-                .bound_method => try writer.writeAll("<Bound Method>"),
+                .bound_method => {
+                    // The method it is bound to, as an error names it: `Array#size`, `Gear#teeth`
+                    const method = obj.as(ObjBoundMethod).method;
+                    if (method.isNative()) {
+                        try writer.print("#<Method {s}>", .{method.asNative().name});
+                    } else if (method.isClosure() and method.asClosure().function.name != null) {
+                        const closure = method.asClosure();
+                        const name = closure.function.name.?.chars;
+                        if (closure.home_class) |class| try writer.print("#<Method {s}#{s}>", .{ class.name.chars, name }) else try writer.print("#<Method {s}>", .{name});
+                    } else {
+                        try writer.writeAll("#<Method>");
+                    }
+                },
                 .range => {
                     const r = obj.as(ObjRange);
                     const op_str = if (r.is_exclusive) "..." else "..";

@@ -8,6 +8,7 @@ const VM = @import("../../vm/vm.zig").VM;
 const Text = @import("../../vm/text.zig").Text;
 const kernel = @import("../../kernel/kernel.zig");
 const common = @import("common.zig");
+const proc_class = @import("proc.zig");
 const arguments = @import("../arguments.zig");
 
 /// Object#is_a?(Class) -> true if the receiver is an instance of the class or a subclass
@@ -81,9 +82,12 @@ fn objectInto(vm: *VM, receiver: value.Value, block: ?*value.ObjClosure) !value.
     return vm.callClosureSync(b, &.{receiver});
 }
 
-/// Object#method(:name) -> the method bound to the receiver, called with `.call`
+/// Object#method(:name) -> the method bound to the receiver, called with `.call`. A
+/// callable's own `call` is the callable: `f.method(:call)` is `f`, so there is one way a
+/// Proc or a Method is called, the VM's.
 fn objectMethod(vm: *VM, receiver: value.Value, name_val: value.Value) !value.Value {
     const method_name = try arguments.requireName(vm, name_val, "method", "the method name");
+    if (proc_class.isCallable(receiver) and std.mem.eql(u8, method_name, proc_class.CALL)) return receiver;
     const query_val = try vm.allocateString(method_name);
     const class = classOrObject(vm, receiver);
     const method_val = (if (class) |c| vm.findMethod(c, query_val) else null) orelse {
