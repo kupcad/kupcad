@@ -1,11 +1,14 @@
 //! A body under an affine map (docs/architecture.md §5.1, the transforms item of M0): a new
 //! body with the same topology and the geometry mapped by geometry/transform.zig. A rigid
-//! move, a uniform scale or a mirror maps every kind exactly; a mirror leaves the surface
-//! frames left-handed, so every parameter and pcurve stays as it was, and flips each
+//! move, a uniform scale or a mirror maps every kind exactly; a mirror turns the surface
+//! frames' handedness, so every parameter and pcurve stays as it was, and flips each
 //! face's `same_sense` and reverses each loop, so the outward normals and the "face to the
 //! left" rule hold on the mirror image. Edge ranges and pcurves scale where a line's or an
-//! extrusion's length parameter does. Under a general map (a non-uniform scale) a body
-//! whose faces are all planes maps exactly; a curved face is `error.NotRepresentable`.
+//! extrusion's length parameter does. Under a general map (a non-uniform scale, a shear) a
+//! body whose faces are all planes maps exactly, a mirrored one too: a plane's rebuilt
+//! frame turns with the map as a similarity's does (`geo_transform.surface`), so the one
+//! flip for a negative determinant (`Shape.mirrors`) holds; a curved face is
+//! `error.NotRepresentable`.
 //!
 //! A map is a similarity as given when its matrix is one to rounding, and is taken for the
 //! similarity nearest it when that moves no point of the body by more than the zone (a
@@ -198,8 +201,9 @@ pub fn transform(allocator: std.mem.Allocator, body: *const Body, input: *const 
     }
 
     // A mirror: outward normals flip with the handedness, so the senses do, and the loops
-    // run the other way to keep the face on the left
-    if (affine.determinant() < 0) try mirrorTopology(&out);
+    // run the other way to keep the face on the left; every frame turned with the map
+    // (`geo_transform.surface`), whatever its shape
+    if (shape.mirrors()) try mirrorTopology(&out);
     // Every gap re-measured where the map left the edges and vertices, with D27's band at
     // the size they are at now: set at the old size, a band does not cover the rounding
     // far out (`cover.coverBody`)

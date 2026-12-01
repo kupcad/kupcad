@@ -35,6 +35,7 @@ const rigid = Affine.translate(.{ 1, -2, 3 }).compose(&Affine.rotate(vec.normali
 const scaled = Affine.scaleBy(.{ 2, 2, 2 }).compose(&rigid);
 const mirrored = Affine.mirror(vec.Y3).compose(&rigid);
 const stretched = Affine.scaleBy(.{ 2, 1, 1 }).compose(&rigid);
+const stretched_mirrored = Affine.mirror(vec.Y3).compose(&stretched);
 
 test "classify: rigid, scaled and mirrored maps are similarities; a stretch is general; a flat map singular" {
     const r = transform.classify(&rigid).similarity;
@@ -44,7 +45,10 @@ test "classify: rigid, scaled and mirrored maps are similarities; a stretch is g
     try testing.expectApproxEqAbs(@as(f64, 2), s.scale, 1e-12);
     const m = transform.classify(&mirrored).similarity;
     try testing.expect(m.mirror);
-    try testing.expectEqual(transform.Shape.general, transform.classify(&stretched));
+    try testing.expectEqual(transform.Shape{ .general = .{ .mirror = false } }, transform.classify(&stretched));
+    try testing.expectEqual(transform.Shape{ .general = .{ .mirror = true } }, transform.classify(&stretched_mirrored));
+    try testing.expect(transform.classify(&stretched_mirrored).mirrors());
+    try testing.expect(!transform.classify(&stretched).mirrors());
     try testing.expectEqual(transform.Shape.singular, transform.classify(&Affine.scaleBy(.{ 1, 0, 1 })));
 }
 
@@ -175,7 +179,26 @@ test "surface: every kind under a similarity keeps its kind; a mirror turns the 
 test "surface: under a stretch a plane stays a plane and a swept NURBS survives, the curved kinds are not representable" {
     const box = Box2{ .min = .{ 0.2, -0.5 }, .max = .{ 2.0, 1.1 } };
     const shape = transform.classify(&stretched);
-    try expectSurfaceMapped(.{ .plane = .{ .frame = Frame.init(.{ 1, 1, 1 }, vec.normalized(.{ 1, 1, 0 }).?, vec.normalized(.{ -1, 1, 1 }).?) } }, box, &stretched);
+    const tilted = Frame.init(.{ 1, 1, 1 }, vec.normalized(.{ 1, 1, 0 }).?, vec.normalized(.{ -1, 1, 1 }).?);
+    try expectSurfaceMapped(.{ .plane = .{ .frame = tilted } }, box, &stretched);
+    // The rebuilt frame turns with the map and with the frame it had, as a similarity's
+    // does: a stretch mirrored as one matrix, and a left-handed (mirrored) plane stretched,
+    // each a left-handed frame with the image normal turned (the frame was built
+    // right-handed, its normal the image's, whatever the map's or the frame's handedness)
+    var left = tilted;
+    left.y = vec.neg(left.y);
+    for ([_]struct { frame: Frame, map: *const Affine, sign: f64 }{
+        .{ .frame = tilted, .map = &stretched, .sign = 1 },
+        .{ .frame = tilted, .map = &stretched_mirrored, .sign = -1 },
+        .{ .frame = left, .map = &stretched, .sign = -1 },
+        .{ .frame = left, .map = &stretched_mirrored, .sign = 1 },
+    }) |case| {
+        const plane = surfaces.Surface{ .plane = .{ .frame = case.frame } };
+        try expectSurfaceMapped(plane, box, case.map);
+        var out = try transform.surface(testing.allocator, plane, box, case.map, transform.classify(case.map));
+        defer out.deinit(testing.allocator);
+        try testing.expectEqual(case.sign, out.surface.plane.frame.sign());
+    }
     for ([_]surfaces.Surface{
         .{ .cylinder = .{ .frame = Frame.world, .r = 2 } },
         .{ .cone = .{ .frame = Frame.world, .r = 2, .half_angle = 0.4 } },
@@ -194,6 +217,8 @@ test "surface: under a stretch a plane stays a plane and a swept NURBS survives,
     defer out.deinit(testing.allocator);
     try testing.expectEqual(@as(f64, 2), out.v_scale);
     try expectSurfaceMapped(along_x, .{ .min = .{ 0.2, 0.5 }, .max = .{ 2.0, 4.0 } }, &Affine.scaleBy(.{ 2, 1, 1 }));
+    // Mirrored as well, a kind that keeps its parameters turns its normal with the map
+    try expectSurfaceMapped(along_x, .{ .min = .{ 0.2, 0.5 }, .max = .{ 2.0, 4.0 } }, &stretched_mirrored);
 }
 
 test "classify: a similarity is one to rounding, whatever the tolerance; a matrix near one is snapped while it moves a body's points within the zone" {
@@ -203,8 +228,8 @@ test "classify: a similarity is one to rounding, whatever the tolerance; a matri
     const stretch = Affine.scaleBy(.{ 1, 1, 1 + 8e-6 }).compose(&rigid);
     var sheared = rigid;
     sheared.linear[1] += 8e-5;
-    try testing.expectEqual(transform.Shape.general, transform.classify(&stretch));
-    try testing.expectEqual(transform.Shape.general, transform.classify(&sheared));
+    try testing.expectEqual(transform.Shape{ .general = .{ .mirror = false } }, transform.classify(&stretch));
+    try testing.expectEqual(transform.Shape{ .general = .{ .mirror = false } }, transform.classify(&sheared));
     // Fifty turns composed stay one
     var turned = Affine.identity;
     for (0..50) |k| turned = Affine.rotate(vec.normalized(.{ 1, @floatFromInt(k), 2 }).?, 0.37).compose(&turned);

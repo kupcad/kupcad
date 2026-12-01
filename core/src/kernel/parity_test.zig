@@ -98,6 +98,9 @@ const SHAPES = [_][]const u8{
     "cube(2).mirror([1, 1, 0])",
     "cube(2).transform([0, 1, 0, -1, 0, 0, 0, 0, 1, 1, 2, 3])",
     "cube(2).translate(1, 0, 0).rotate(z: 90).scale(2).mirror(0, 1, 0)",
+    // A stretch or shear mirrored, as one matrix and with the mirror first
+    "cube(1, 2, 3).transform([-2, 0, 0, 0.5, 1, 0, 0, 0, 1, 1, 2, 3])",
+    "cube(2).mirror(1, 0, 0).rotate(z: 30).scale(2, 1, 1)",
     "cylinder(r: 1, h: 3, segments: 64).translate(1, 2, 3)",
     "cylinder(r: 1, h: 3, segments: 64).rotate(x: 90)",
     "cylinder(r: 1, h: 3, segments: 64).scale(2)",

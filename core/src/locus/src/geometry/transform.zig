@@ -3,10 +3,11 @@
 //! parameterization kept: frames move with the map and may turn left-handed under a mirror
 //! (STEP and OCCT allow such placements; the normals follow `Frame.sign`), radii scale,
 //! and a line's or an extrusion's length parameter scales by the map's factor. Under any
-//! other affine map (a non-uniform scale, a shear) a plane stays a plane and NURBS stay
-//! NURBS with their parameters, a line's parameter scales, the extrusion of a line or a
-//! NURBS curve survives, and every other kind is `error.NotRepresentable`: its NURBS form
-//! has another parameterization, which the pcurves on it would no longer fit.
+//! other affine map (a non-uniform scale, a shear) a plane stays a plane, its axes rebuilt
+//! square with the handedness the map gives them, NURBS stay NURBS with their parameters,
+//! a line's parameter scales, the extrusion of a line or a NURBS curve survives, and every
+//! other kind is `error.NotRepresentable`: its NURBS form has another parameterization,
+//! which the pcurves on it would no longer fit.
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
@@ -27,10 +28,20 @@ pub const Error = error{ OutOfMemory, NotRepresentable };
 pub const Shape = union(enum) {
     /// Orthogonal up to one factor: every length times `scale`, mirrored when `mirror`.
     similarity: struct { scale: f64, mirror: bool },
-    /// Anything else: lengths depend on direction.
-    general,
+    /// Anything else: lengths depend on direction; mirrored when `mirror`.
+    general: struct { mirror: bool },
     /// Not invertible: every body collapses.
     singular,
+
+    /// Whether the map turns handedness (its determinant is negative): every frame it maps
+    /// turns with it, and a body's senses and loops flip once for it.
+    pub fn mirrors(self: Shape) bool {
+        return switch (self) {
+            .similarity => |s| s.mirror,
+            .general => |g| g.mirror,
+            .singular => false,
+        };
+    }
 };
 
 /// How many times the rounding of 1 a matrix's columns may differ in length, or fail to be
@@ -69,8 +80,9 @@ fn departure(a: *const Affine) ?Departure {
 /// `MᵀM/s² − I` to 1e-12. A matrix a little further off is `nearSimilarity`'s.
 pub fn classify(a: *const Affine) Shape {
     const d = departure(a) orelse return .singular;
-    if (d.share > SIMILAR_ULPS * std.math.floatEps(f64)) return .general;
-    return .{ .similarity = .{ .scale = d.scale, .mirror = a.determinant() < 0.0 } };
+    const mirror = a.determinant() < 0.0;
+    if (d.share > SIMILAR_ULPS * std.math.floatEps(f64)) return .{ .general = .{ .mirror = mirror } };
+    return .{ .similarity = .{ .scale = d.scale, .mirror = mirror } };
 }
 
 /// The similarity nearest `a`, when taking it for `a` moves no point within `reach` of the
@@ -209,13 +221,22 @@ pub fn surface(allocator: std.mem.Allocator, s: surfaces.Surface, box: types.Box
         .plane => |p| {
             // Its parameters are lengths along the axes: they scale with the map
             if (similarity) |k| return .{ .surface = .{ .plane = .{ .frame = frame(p.frame, a, k) } }, .u_scale = k, .v_scale = k };
-            // A plane stays a plane: the normal by the inverse transpose, the axes rebuilt
-            // (pcurves on planes are computed, never stored, so the parameterization is free)
+            // A plane stays a plane: z by the inverse transpose, x the image of x made square
+            // to it, y across them (pcurves on planes are computed, never stored, so the
+            // parameterization is free). Its handedness is the frame's turned by the map's,
+            // as `frame` maps a similarity's, so a mirror's flip of the senses and loops (the
+            // body's transform, by `Shape.mirrors`) holds on a plane as on every kind: built
+            // right-handed whatever the map, a stretch mirrored as one matrix had its loops
+            // run the wrong way round in UV, and a left-handed (mirrored) plane stretched
+            // after it had its normal turned inward
             const nm = a.normalMatrix() orelse return error.NotRepresentable;
             const n = vec.normalized(mat.apply3(&nm, p.frame.z)) orelse return error.NotRepresentable;
             const x_image = a.vector(p.frame.x);
             const x = vec.normalized(vec.sub(x_image, vec.scale(n, vec.dot(x_image, n)))) orelse return error.NotRepresentable;
-            return .{ .surface = .{ .plane = .{ .frame = Frame.init(a.point(p.frame.origin), x, n) } }, .reparameterized = true };
+            var f = Frame.init(a.point(p.frame.origin), x, n);
+            const handedness = p.frame.sign() * @as(f64, if (shape.mirrors()) -1 else 1);
+            f.y = vec.scale(f.y, handedness);
+            return .{ .surface = .{ .plane = .{ .frame = f } }, .reparameterized = true };
         },
         .cylinder => |c| {
             const k = similarity orelse return error.NotRepresentable;

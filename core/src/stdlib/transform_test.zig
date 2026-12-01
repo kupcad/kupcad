@@ -114,19 +114,22 @@ fn sameShape(comptime steps: []const u8) []const u8 {
 
 test "Transform: a shape moved by one lands where the same steps chained on it put it, on both kernels" {
     const same = "[true, true, true, true, false, true]";
-    // The B-Rep kernel's steps: a turn, a move and a stretch that skews it, and apart from
-    // them a mirror. (Skewed and mirrored at once, its `transform` refuses the matrix,
-    // whatever makes it: the chained calls build that shape, and so does the mesh kernel.)
+    // The steps skewed, mirrored, and both at once (`STEPS`), on each kernel
     const skewed = ".rotate(10, 20, 30).translate(1, 2, 3).scale(2, 3, 4).rotate(40, axis: [1, 2, 3], about: [5, 6, 7])";
     const mirrored = ".rotate(10, 20, 30).translate(1, 2, 3).scale(2).mirror(1, 1, 0).rotate(40, axis: [1, 2, 3], about: [5, 6, 7])";
+    // A mirror before a stretch, chained, as well as after it
+    const mirrored_first = ".mirror(x: 1).rotate(z: 30).scale(2, 1, 1)";
     try support.expectScripts(&.{
         says(comptime sameShape(STEPS), same),
         says(comptime sameShape(skewed), same),
         says(comptime sameShape(mirrored), same),
+        says("CAD.config(engine: :brep)\n" ++ comptime sameShape(STEPS), same),
         says("CAD.config(engine: :brep)\n" ++ comptime sameShape(skewed), same),
         says("CAD.config(engine: :brep)\n" ++ comptime sameShape(mirrored), same),
+        says("CAD.config(engine: :brep)\n" ++ comptime sameShape(mirrored_first), same),
         // The two kernels put it in the same place
         says("t = Transform.new" ++ skewed ++ "\nm = cube(2, 4, 6).transform(t).bbox\nCAD.config(engine: :brep)\nb = cube(2, 4, 6).transform(t).bbox\nr = [Vector.new(m.min).close?(b.min, 1e-9), Vector.new(m.max).close?(b.max, 1e-9)].inspect", "[true, true]"),
+        says("t = Transform.new" ++ STEPS ++ "\nm = cube(2, 4, 6).transform(t).bbox\nCAD.config(engine: :brep)\nb = cube(2, 4, 6).transform(t).bbox\nr = [Vector.new(m.min).close?(b.min, 1e-9), Vector.new(m.max).close?(b.max, 1e-9)].inspect", "[true, true]"),
     });
 }
 

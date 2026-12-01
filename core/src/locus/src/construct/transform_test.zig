@@ -12,6 +12,7 @@ const bbox = @import("../topology/bbox.zig");
 const body_json = @import("../io/body_json.zig");
 const pipeline = @import("../boolean/pipeline.zig");
 const overlap = @import("../query/overlap.zig");
+const mass = @import("../measure/mass.zig");
 const Affine = mat.Affine;
 const Vec3 = vec.Vec3;
 
@@ -51,6 +52,45 @@ const NEAR_PAST = [_]f64{ 8e-6, 8e-5 };
 const NEAR_WITHIN = [_]f64{ 5e-8, 2e-8 };
 /// How a matrix is off a similarity: stretched along z, or sheared, y into x.
 const Near = enum { stretch, shear };
+
+/// The steps of the tests of a general map given as one matrix against the same steps
+/// chained, each applied first to last: a non-uniform scale after a turn and a shear, each
+/// without a mirror and with one (the find: `rotate(z: 30).scale(2, 1, 1).mirror(x: 1)` as
+/// one matrix had its planes' loops run the wrong way round in UV), a stretch mirrored in
+/// x, y and z, a mirrored shear moved far out, and a mirror before a stretch or a shear
+/// (chained, a mirrored plane's frame was rebuilt right-handed and its normal turned in).
+const STEP_TURN = Affine.rotate(vec.Z3, std.math.pi / 6.0);
+const STEP_STRETCH = Affine.scaleBy(.{ 2, 1, 1 });
+const STEP_SQUASH = Affine.scaleBy(.{ 2, 1, 0.5 });
+const STEP_SHEAR: Affine = .{ .linear = .{ 1, 0.5, 0, 0, 1, 0, 0.25, 0, 1 } };
+const STEP_FAR = Affine.translate(.{ 1e5, -2e5, 3e5 });
+const GENERAL_STEPS = [_][]const Affine{
+    &.{ STEP_TURN, STEP_STRETCH },
+    &.{ STEP_TURN, STEP_STRETCH, Affine.mirror(vec.X3) },
+    &.{STEP_SHEAR},
+    &.{ STEP_SHEAR, Affine.mirror(vec.Y3) },
+    &.{ STEP_SQUASH, Affine.mirror(vec.X3) },
+    &.{ STEP_SQUASH, Affine.mirror(vec.Y3) },
+    &.{ STEP_SQUASH, Affine.mirror(vec.Z3) },
+    &.{ STEP_TURN, STEP_SHEAR, Affine.mirror(vec.Z3), STEP_FAR },
+    &.{ Affine.mirror(vec.X3), STEP_TURN, STEP_STRETCH },
+    &.{ Affine.mirror(vec.Y3), STEP_SHEAR, Affine.mirror(vec.Z3) },
+};
+/// The hull's points, none of its faces on an axis plane.
+const GENERAL_HULL = [_]Vec3{ .{ 0, 0, 0 }, .{ 3, 0.5, 0.2 }, .{ 0.4, 2, 0.1 }, .{ 0.5, 0.6, 2.5 }, .{ 2.2, 2.1, 1.9 } };
+/// The plate's outline and its hole, and its thickness.
+const GENERAL_PLATE = [_][]const vec.Vec2{
+    &.{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 3 }, .{ 0, 3 } },
+    &.{ .{ 1, 1 }, .{ 2, 1 }, .{ 2, 2 }, .{ 1, 2 } },
+};
+const GENERAL_THICKNESS: f64 = 1;
+/// How many times the rounding of its distance from the origin a vertex of the map as one
+/// matrix may lie from the steps' (each step rounds once, the matrix once), the share the
+/// volumes and areas may differ by, and how far apart a planar face's unit outward normals
+/// may be.
+const GENERAL_VERTEX_ULPS: f64 = 64;
+const GENERAL_MASS_SHARE: f64 = 1e-12;
+const GENERAL_NORMAL_OFF: f64 = 1e-12;
 
 fn expectVec(expected: Vec3, actual: Vec3, t: f64) !void {
     for (0..3) |k| try testing.expectApproxEqAbs(expected[k], actual[k], t);
@@ -400,6 +440,74 @@ test "transform: a solid swept askew, mirrored, has the exact mirror image of it
             if (f.surface.kind != .extrusion) continue;
             try testing.expectEqual(f.uv_box.min, mapped.uv_box.min);
             try testing.expectEqual(f.uv_box.max, mapped.uv_box.max);
+        }
+    }
+}
+
+/// `body` under `steps` one by one, each a `transform` of its own.
+fn chained(body: *const Body, steps: []const Affine, diag: *Diagnostics) !Body {
+    var out = try body.clone(testing.allocator);
+    errdefer out.deinit();
+    for (steps) |step| {
+        const next = try transform.transform(testing.allocator, &out, &step, .{}, diag);
+        out.deinit();
+        out = next;
+    }
+    return out;
+}
+
+/// `body` under `steps` as one matrix and chained: both through the checker, of the same
+/// counts, volume and area, every vertex where the steps put it to rounding, and every
+/// planar face facing the same way.
+fn expectAsChained(body: *const Body, steps: []const Affine, diag: *Diagnostics) !void {
+    var one = Affine.identity;
+    for (steps) |step| one = step.compose(&one);
+    var steps_body = try chained(body, steps, diag);
+    defer steps_body.deinit();
+    var one_body = try transform.transform(testing.allocator, body, &one, .{}, diag);
+    defer one_body.deinit();
+    try expectValid(&steps_body);
+    try expectValid(&one_body);
+    try testing.expectEqual(steps_body.counts(), one_body.counts());
+    const a = try mass.mass(&steps_body, .{}, diag);
+    const b = try mass.mass(&one_body, .{}, diag);
+    try testing.expectApproxEqRel(a.volume, b.volume, GENERAL_MASS_SHARE);
+    try testing.expectApproxEqRel(a.area, b.area, GENERAL_MASS_SHARE);
+    for (steps_body.vertices.items, one_body.vertices.items) |from, to| {
+        const p = steps_body.geometry.point(from.point);
+        const rounding = GENERAL_VERTEX_ULPS * std.math.floatEps(f64) * @max(1.0, vec.length(p));
+        try testing.expect(vec.distance(p, one_body.geometry.point(to.point)) <= rounding);
+    }
+    for (steps_body.faces.items, one_body.faces.items) |f, g| {
+        if (f.flags.tombstone or f.surface.kind != .plane) continue;
+        const outward = vec.scale(steps_body.geometry.planes.items[f.surface.index].normal(0, 0), if (f.same_sense) 1 else -1);
+        const other = vec.scale(one_body.geometry.planes.items[g.surface.index].normal(0, 0), if (g.same_sense) 1 else -1);
+        try expectVec(outward, other, GENERAL_NORMAL_OFF);
+    }
+}
+
+test "transform: a general map as one matrix, mirrored or not, gives what its steps chained give, for a box, a hull, a plate with a hole and a sheet" {
+    // The find: under a stretch or shear a plane's frame was rebuilt right-handed whatever
+    // the map's handedness and the frame's, then flipped as a mirror's left-handed frame
+    // is, so a box under `rotate(z: 30).scale(2, 1, 1).mirror(x: 1)` as one matrix had its
+    // loops run the wrong way round in UV, though those steps chained were fine; and a
+    // box mirrored, then stretched, lost its mirrored planes' handedness, loops alike
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var box = try primitives.box(testing.allocator, tol, 2, 3, 4, false, &diag);
+    defer box.deinit();
+    var hull = try @import("hull.zig").hull(testing.allocator, tol, &GENERAL_HULL, &diag);
+    defer hull.deinit();
+    var sheet = try primitives.polygonsEvenOdd(testing.allocator, tol, &GENERAL_PLATE, &diag);
+    defer sheet.deinit();
+    var plate = try @import("sweep.zig").extrude(testing.allocator, &sheet, .{ 0, 0, GENERAL_THICKNESS }, .{}, &diag);
+    defer plate.deinit();
+    const bodies = [_]*const Body{ &box, &hull, &plate, &sheet };
+    const names = [_][]const u8{ "box", "hull", "plate", "sheet" };
+    for (bodies, names) |body, name| {
+        for (GENERAL_STEPS, 0..) |steps, i| {
+            errdefer std.debug.print("{s} under steps {d}: {any}\n", .{ name, i, diag.first() });
+            try expectAsChained(body, steps, &diag);
         }
     }
 }
