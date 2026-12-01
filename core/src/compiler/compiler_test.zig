@@ -2382,12 +2382,18 @@ test "Compiler: a test block anywhere but the top level, or of another shape, is
     try expectCompileError("class C\n  test(\"a\") do\n  end\nend", error.InvalidTest, 2, 3, nested);
     try expectCompileError("[1].each do\n  test(\"a\") do\n  end\nend", error.InvalidTest, 2, 3, nested);
     try expectCompileError("x = test(\"a\") do\nend", error.InvalidTest, 1, 5, nested);
-    const shape = "a test takes its name as a string literal and a block without parameters: test(\"name\") do ... end";
+    const shape = "a test takes its name as a string literal, `skip:` at most after it, and a block without parameters: test(\"name\") do ... end";
     try expectCompileError("x = 1\ntest(:a) do\nend", error.InvalidTest, 2, 1, shape);
     try expectCompileError("test(\"a\", \"b\") do\nend", error.InvalidTest, 1, 1, shape);
     try expectCompileError("test(name: \"a\") do\nend", error.InvalidTest, 1, 1, shape);
     try expectCompileError("test(\"a\") do |x|\n  x\nend", error.InvalidTest, 1, 1, shape);
     try expectCompileError("x = 1\ntest(\"a\")", error.InvalidTest, 2, 1, shape);
+    // `skip:` is the one keyword it takes, after the name
+    try expectCompileError("test(\"a\", focus: true) do\nend", error.InvalidTest, 1, 1, shape);
+    try expectCompileError("test(\"a\", true) do\nend", error.InvalidTest, 1, 1, shape);
+    try expectCompileError("test(\"a\", **opts) do\nend", error.InvalidTest, 1, 1, shape);
+    try expectCompileError("test(skip: true) do\nend", error.InvalidTest, 1, 1, shape);
+    try expectCompileError("test(\"a\", skip: true, skip: false) do\nend", error.InvalidTest, 1, 1, shape);
     // A name of nothing ran, and its line of the report said `ok` or `FAIL` of nothing
     const unnamed = "a test's name says what it checks, and this one is empty: test(\"the lid fits\") do ... end";
     try expectCompileError("test(\"\") do\nend", error.InvalidTest, 1, 1, unnamed);

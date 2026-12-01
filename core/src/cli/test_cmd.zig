@@ -294,6 +294,8 @@ const TestJson = struct {
     name: []const u8,
     status: []const u8,
     failure: ?[]const u8 = null,
+    /// The reason a test's own `skip:` gave.
+    skip_reason: ?[]const u8 = null,
     line: ?u32 = null,
     column: ?u32 = null,
 };
@@ -347,6 +349,7 @@ const Totals = struct {
             .name = try arena.dupe(u8, t.name),
             .status = if (t.status == .running) "stopped" else @tagName(t.status),
             .failure = if (t.failure) |f| try arena.dupe(u8, f) else null,
+            .skip_reason = if (t.marked) |mark| (if (mark.reason) |r| try arena.dupe(u8, r) else null) else null,
             .line = if (t.position) |p| p.line else null,
             .column = if (t.position) |p| p.column else null,
         };
@@ -358,7 +361,10 @@ const Totals = struct {
         reporter.out("{s}\n", .{path});
         for (tests) |t| switch (t.status) {
             .passed => reporter.out("  ok   {s}\n", .{t.name}),
-            .skipped => {},
+            // Its own `skip:` is told, so it isn't forgotten; one a flag left out isn't
+            .skipped => if (t.marked) |mark| {
+                if (mark.reason) |reason| reporter.out("  skip {s}: {s}\n", .{ t.name, reason }) else reporter.out("  skip {s}\n", .{t.name});
+            },
             .failed => {
                 reporter.out("  FAIL {s}\n", .{t.name});
                 var lines = std.mem.splitScalar(u8, t.failure.?, '\n');

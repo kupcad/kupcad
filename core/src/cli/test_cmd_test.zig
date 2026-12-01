@@ -98,7 +98,7 @@ test "kupcad test: --format json tells each file's tests, with a failure's place
         results: []const struct {
             path: []const u8,
             ran: bool,
-            tests: []const struct { name: []const u8, status: []const u8, failure: ?[]const u8, line: ?u32, column: ?u32 },
+            tests: []const struct { name: []const u8, status: []const u8, failure: ?[]const u8, skip_reason: ?[]const u8, line: ?u32, column: ?u32 },
         },
     };
     const parsed = try std.json.parseFromSlice(Report, testing.allocator, output.written(), .{});
@@ -294,4 +294,53 @@ test "kupcad test: --watch watches the test files, what they import and read, an
     try testing.expectEqualStrings(tests_dir, try watchedPath(&watched, tests_dir));
     try testing.expectError(error.NotWatched, watchedPath(&watched, "plain.kup"));
     try testing.expectError(error.NotWatched, watchedPath(&watched, "dep_test.kup"));
+}
+
+test "kupcad test: a test's own skip: skips it, told in the report with its reason" {
+    var tree = try Tree.init();
+    defer tree.deinit();
+    try tree.tmp.dir.writeFile(testing.io, .{ .sub_path = "skip_test.kup", .data = 
+        \\wip = true
+        \\test "runs" do
+        \\  assert(true)
+        \\end
+        \\test "marked", skip: true do
+        \\  raise "a skipped test ran"
+        \\end
+        \\test("why", skip: "waiting on the hinge") do
+        \\  raise "a skipped test ran"
+        \\end
+        \\test "computed", skip: wip && :later do
+        \\  raise "a skipped test ran"
+        \\end
+        \\test "blank reason", skip: " " do
+        \\  raise "a skipped test ran"
+        \\end
+        \\test("not skipped", skip: !wip) do
+        \\  assert(true)
+        \\end
+        \\test "nor this", skip: nil do
+        \\  assert_equal(1, 2)
+        \\end
+        \\
+    });
+    const path = try tree.path("skip_test.kup");
+    defer testing.allocator.free(path);
+    var output: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer output.deinit();
+    try testing.expectEqual(test_cmd.Outcome.failure, try runWith(&.{path}, &output));
+    try expectSays(output.written(), "  ok   runs\n  skip marked\n  skip why: waiting on the hinge\n  skip computed\n  skip blank reason\n  ok   not skipped\n  FAIL nor this\n");
+    try expectSays(output.written(), "2 passed, 1 failed, 4 skipped in 1 file\n");
+    try expectSilentOn(output.written(), "a skipped test ran");
+
+    // One the filter leaves out isn't told, marked or not
+    output.clearRetainingCapacity();
+    try testing.expectEqual(test_cmd.Outcome.success, try runWith(&.{ path, "--filter", "why" }, &output));
+    try expectSays(output.written(), "skip_test.kup\n  skip why: waiting on the hinge\n0 passed, 0 failed, 7 skipped in 1 file\n");
+
+    // The reason is in the JSON document
+    output.clearRetainingCapacity();
+    try testing.expectEqual(test_cmd.Outcome.failure, try runWith(&.{ path, "--format", "json" }, &output));
+    try expectSays(output.written(), "\"name\": \"why\",\n          \"status\": \"skipped\",\n          \"failure\": null,\n          \"skip_reason\": \"waiting on the hinge\"");
+    try expectSays(output.written(), "\"name\": \"marked\",\n          \"status\": \"skipped\",\n          \"failure\": null,\n          \"skip_reason\": null");
 }

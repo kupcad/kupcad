@@ -34,10 +34,14 @@ pub const Source = struct {
 };
 
 /// How a `test("name") do ... end` block went: running while its body runs; skipped when
-/// `kupcad test --filter` left it out, or `--fail-fast` after a test before it failed.
+/// its own `skip:` says so, when `kupcad test --filter` left it out, or `--fail-fast` after
+/// a test before it failed.
 pub const TestResult = struct {
     name: []u8,
     status: enum { running, passed, failed, skipped } = .running,
+    /// Set when its own `skip:` skipped it, which a report shows (one the command's flags
+    /// left out isn't shown).
+    marked: ?Mark = null,
     /// What failed it, as an uncaught error is told (`AssertionError: expected 3, got 4`,
     /// then the backtrace's lines); owned, null unless failed.
     failure: ?[]u8 = null,
@@ -45,6 +49,10 @@ pub const TestResult = struct {
     /// wasn't running.
     position: ?LinePosition = null,
 };
+
+/// A test's own `skip:`: the reason it gave (`skip: "waiting on the hinge"`), owned; null
+/// for one that gave none (`skip: true`).
+pub const Mark = struct { reason: ?[]u8 };
 
 pub const RunReport = struct {
     warnings: std.ArrayList(Warning) = .empty,
@@ -79,6 +87,7 @@ pub const RunReport = struct {
         for (self.tests.items) |t| {
             allocator.free(t.name);
             if (t.failure) |f| allocator.free(f);
+            if (t.marked) |mark| if (mark.reason) |r| allocator.free(r);
         }
         self.tests.clearRetainingCapacity();
         var sources = self.part_sources.iterator();
@@ -107,6 +116,15 @@ pub const RunReport = struct {
     /// it failed under `--fail-fast`.
     pub fn skipTest(self: *RunReport, allocator: std.mem.Allocator, name: []const u8) !void {
         try self.addTest(allocator, name, .skipped);
+    }
+
+    /// Notes the test `name` (copied) as skipped by its own `skip:`, for `reason` (copied)
+    /// when it gave one.
+    pub fn skipMarkedTest(self: *RunReport, allocator: std.mem.Allocator, name: []const u8, reason: ?[]const u8) !void {
+        const owned: ?[]u8 = if (reason) |r| try allocator.dupe(u8, r) else null;
+        errdefer if (owned) |r| allocator.free(r);
+        try self.addTest(allocator, name, .skipped);
+        self.tests.items[self.tests.items.len - 1].marked = .{ .reason = owned };
     }
 
     fn addTest(self: *RunReport, allocator: std.mem.Allocator, name: []const u8, status: @FieldType(TestResult, "status")) !void {

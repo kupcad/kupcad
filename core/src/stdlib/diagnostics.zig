@@ -170,13 +170,20 @@ fn startComparison(vm: *VM, message: ?value.Value, comptime method: []const u8) 
 // --- Test blocks (`test("name") do ... end`, compiled by compiler/compiler.zig) ---
 
 /// Starts the test `name`: whether it runs, which it doesn't when `VM.test_filter` names
-/// text its name lacks (`kupcad test --filter`), or when a test before it failed under
-/// `VM.test_fail_fast` (`--fail-fast`), reported as skipped; one that runs is in the report
-/// from here.
-pub fn nativeTestBegin(vm: *VM, name: *value.ObjString) anyerror!value.Value {
+/// text its name lacks (`kupcad test --filter`), when a test before it failed under
+/// `VM.test_fail_fast` (`--fail-fast`), or when `skip`, its own `skip:` (nil without one),
+/// is anything but false or nil: a String is the reason, unless blank. Reported as skipped;
+/// one that runs is in the report from here.
+pub fn nativeTestBegin(vm: *VM, name: *value.ObjString, skip: value.Value) anyerror!value.Value {
     const filtered_out = if (vm.test_filter) |filter| std.mem.find(u8, name.chars, filter) == null else false;
     if (filtered_out or (vm.test_fail_fast and vm.report.anyTestFailed())) {
         try vm.report.skipTest(vm.allocator, name.chars);
+        return value.Value.initBool(false);
+    }
+    if (!skip.isFalsey()) {
+        const said: ?[]const u8 = if (skip.isString()) skip.asString().chars else null;
+        const reason = if (said) |s| (if (std.mem.trim(u8, s, &std.ascii.whitespace).len > 0) s else null) else null;
+        try vm.report.skipMarkedTest(vm.allocator, name.chars, reason);
         return value.Value.initBool(false);
     }
     try vm.report.beginTest(vm.allocator, name.chars);

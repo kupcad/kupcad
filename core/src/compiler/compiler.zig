@@ -2652,7 +2652,7 @@ pub const Compiler = struct {
     /// `compile_tests`, else to the calls that run its body under `kupcad test`, as if
     /// written
     ///
-    ///     if __begin("name")          # false when --filter leaves it out
+    ///     if __begin("name", skip)    # false when its `skip:` or --filter leaves it out
     ///       begin
     ///         <body>
     ///         __pass()
@@ -2679,8 +2679,11 @@ pub const Compiler = struct {
 
         try self.emitOpWithOperand(.op_constant, .op_constant_wide, support.begin);
         try self.emitOpWithOperand(.op_constant, .op_constant_wide, try self.makeStringConstant(name));
-        try self.emitCall(.op_call, .{ .count = 1 });
-        self.simulatePop(2);
+        // Its `skip:`, the file's own code as its body is, or nil
+        const skip = macros.testSkip(self.tree, node);
+        if (skip != .none) try self.compileNode(skip) else try self.emitOp(.op_nil);
+        try self.emitCall(.op_call, .{ .count = 2 });
+        self.simulatePop(3);
         self.simulatePush(1); // whether it runs
         const skip_jump = try self.emitJump(.op_jump_if_false);
         try self.emitOp(.op_pop);

@@ -12,7 +12,7 @@ const value = @import("../core/value.zig");
 const Compiler = @import("compiler.zig").Compiler;
 
 /// What a test block looks like, for the error that one doesn't.
-pub const TEST_FORM_HELP = "a test takes its name as a string literal and a block without parameters: test(\"name\") do ... end";
+pub const TEST_FORM_HELP = "a test takes its name as a string literal, `skip:` at most after it, and a block without parameters: test(\"name\") do ... end";
 /// The error of a test block named nothing (`test("") do`), which its report can't tell apart.
 pub const TEST_NAME_HELP = "a test's name says what it checks, and this one is empty: test(\"the lid fits\") do ... end";
 
@@ -24,12 +24,17 @@ pub fn isTestForm(tree: *const ast.Tree, node: *const ast.Node) bool {
     return mc.receiver == .none and mc.block != .none and std.mem.eql(u8, tree.getString(mc.method_name), "test");
 }
 
-/// The name of the test block `node` (isTestForm): its one argument, a plain string
-/// literal, with a block that takes no parameters; null for any other shape.
+/// The keyword a test block may take after its name: whether it is skipped, and why.
+const SKIP_KEYWORD = "skip";
+
+/// The name of the test block `node` (isTestForm): its first argument, a plain string
+/// literal, with `skip:` at most after it and a block that takes no parameters; null for
+/// any other shape.
 pub fn testName(tree: *const ast.Tree, node: *const ast.Node) ?[]const u8 {
     const mc = tree.methodCall(node);
     const args = tree.getNamedArgs(mc.args);
-    if (args.len != 1 or args[0].name != .none or args[0].modifier != null) return null;
+    if (args.len == 0 or args.len > 2 or args[0].name != .none or args[0].modifier != null) return null;
+    if (args.len == 2 and (args[1].modifier != null or !std.mem.eql(u8, tree.getString(args[1].name), SKIP_KEYWORD))) return null;
     const arg = tree.getNode(args[0].value) orelse return null;
     if (arg.tag != .string) return null;
     const block = tree.block(tree.getNode(mc.block).?);
@@ -40,6 +45,12 @@ pub fn testName(tree: *const ast.Tree, node: *const ast.Node) ?[]const u8 {
 /// Whether a test's name (testName) is none: empty, or blank.
 pub fn isBlankTestName(name: []const u8) bool {
     return std.mem.trim(u8, name, &std.ascii.whitespace).len == 0;
+}
+
+/// The value of the `skip:` of the test block `node` (one testName names), `.none` without.
+pub fn testSkip(tree: *const ast.Tree, node: *const ast.Node) ast.NodeIndex {
+    const args = tree.getNamedArgs(tree.methodCall(node).args);
+    return if (args.len == 2) args[1].value else .none;
 }
 
 /// The block node of the test block `node` (isTestForm).
