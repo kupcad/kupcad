@@ -7,6 +7,7 @@ for fast mesh CSG and previews, and the native B-Rep kernel (Locus, in progress)
 * Language reference and standard library: [core/docs/README.md](core/docs/README.md)
 * Runtime, memory model, limits and sandboxing: [core/docs/architecture.md](core/docs/architecture.md)
 * Examples: [examples/](examples/)
+* Contributing: [CONTRIBUTING.md](CONTRIBUTING.md), the map of the repository and where a change goes
 * VS Code extension: [packages/kupcad-vscode](packages/kupcad-vscode/README.md)
 * Ruby and Python: the [`kupcad` gem](bindings/ruby/README.md) and the
   [`kupcad` package](bindings/python/README.md), over libkupcad, the core as a C library
@@ -147,4 +148,4 @@ read KupCAD's output) and the [examples](./examples).
 
 > **Note on Model Output:** 3D files (STL, 3MF, STEP) exported by KupCAD belong 100% to you and are **not** subject to AGPL copyleft terms.
 
-For common questions regarding commercial usage, derivative works, and contribution guidelines, read our [License FAQ](./LICENSE-FAQ.md) and [Contributor License Agreement (CLA)](./.github/CLA.md).
+For common questions regarding commercial usage and derivative works, read our [License FAQ](./LICENSE-FAQ.md) and [Contributor License Agreement (CLA)](./.github/CLA.md); to contribute, [CONTRIBUTING.md](./CONTRIBUTING.md).

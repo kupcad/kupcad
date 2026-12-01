@@ -244,6 +244,28 @@ Allowed import direction, enforced by a layering test as KupCAD's `layering_test
 measure, query, mesh, io` ← `boolean, local` ← `root`. Nothing imports upward; `io` and
 `check` import no operation (an operation may import `io` for its trace, §12).
 
+```mermaid
+flowchart TD
+    root["root.zig<br/>the public API"]
+    top["boolean/ · local/"]
+    ops["sketch/ · construct/ · intersect/ · measure/ · query/ · mesh/<br/>the operations, one layer: each may use the others"]
+    io["io/<br/>STEP, the body as JSON, traces"]
+    model["topology/ · spatial/<br/>the body, Euler operators, the checker · boxes, grid, BVH"]
+    geometry["geometry/<br/>curves, surfaces, pcurves, NURBS, the interned records"]
+    base["math/ · tolerance.zig · diagnostics.zig · parallel.zig<br/>the leaves: nothing of Locus imported"]
+    root --> top
+    top --> ops
+    top --> io
+    ops --> io
+    ops --> model
+    io --> model
+    model --> geometry
+    geometry --> base
+```
+
+An arrow points at what a layer may import, with everything below that. The table itself is
+`RULES` in `src/source_test.zig`, which fails on any import outside it.
+
 ### 4.1 The shape of every public function
 
 Zig errors carry no payload, so every operation takes a `*Diagnostics` and returns an
@@ -400,6 +422,38 @@ Face    { surface: SurfaceRef, same_sense: bool, first_loop: LoopIndex, shell: S
 Shell   { first_face: FaceIndex, next_in_body: ShellIndex, kind: {outer, void, sheet} }
 Body    { tol: Tolerance, shells: first ShellIndex, arenas…, bbox cache }
 ```
+
+```mermaid
+flowchart LR
+    subgraph topology ["Topology"]
+        direction LR
+        Body -- "shells" --> Shell
+        Shell -- "first_face" --> Face
+        Face -- "first_loop" --> Loop
+        Loop -- "first" --> Coedge
+        Coedge -- "next, prev, partner" --> Coedge
+        Coedge -- "edge" --> Edge
+        Edge -- "start, end" --> Vertex
+    end
+    subgraph geometry ["Geometry (§5.1)"]
+        direction LR
+        Surface[("Surface")]
+        PCurve[("PCurve")]
+        Curve[("Curve")]
+        Point[("Point")]
+    end
+    Face -. "surface, same_sense" .-> Surface
+    Coedge -. "pcurve" .-> PCurve
+    Edge -. "curve, t0, t1" .-> Curve
+    Vertex -. "point" .-> Point
+```
+
+The topology is records in the body's arenas, linked by typed indices. A solid arrow is
+the way down from the body to a vertex; each record also holds the index back up (`Coedge.loop`, `Loop.face`, `Face.shell`) and across to its siblings
+(`next_in_body`, `next_in_shell`, `next_in_face`), and an edge and a vertex each name one
+coedge that uses them. A dotted arrow is the geometry an entity lies on. A face is bounded
+by loops of coedges; each coedge is one face's use of an edge, and its `partner` is the
+neighbouring face's use of the same edge, running the other way.
 
 Orientation conventions (fixed once): a face's outward normal is the surface normal when
 `same_sense`; the outer loop runs counter-clockwise seen from outside (face to the left of
@@ -1063,6 +1117,30 @@ Hoffmann's once-only incidence rule and OCCT's "paves" vocabulary:
    edge took its largest piece's gap and left its other end its own, smaller, the audit
    of 2026-11-22); `compact()`.
 8. **Check** (§9): the result must pass every rule or the operation fails with the finding.
+
+The stages as `boolean/pipeline.zig` runs them, each a module with tables in and out:
+
+```mermaid
+flowchart TD
+    in(["a, b, op"]) --> operands["Operands<br/>solids, valid at the merged tolerance, within the scale guard"]
+    operands -- "one is empty" --> empty["the answer without geometry"]
+    operands --> pave["0–2 · pave.zig<br/>boxes rejected; interferences in dimension order<br/>(VV, VE, EE, VF, EF); face–face sections"]
+    pave -- "they meet" --> imprint["3 · imprint.zig<br/>each face split in the overlay into fragments"]
+    pave -- "they meet nowhere" --> whole["the containment table<br/>faces whole, each shell classified once"]
+    imprint --> classify["4 · classify.zig<br/>each fragment in, out, on-same or on-opposite"]
+    classify --> select["5 · select.zig<br/>Mäntylä's table: the fragments kept"]
+    whole --> select
+    select --> assemble["6 · pipeline.zig<br/>the kept fragments sewn into shells, outer or void"]
+    assemble --> simplify["7 · simplify.zig<br/>faces merged and edges joined, by Euler operators"]
+    simplify --> check{"8 · the checker"}
+    check -- "passes" --> body(["a valid Body and its Report"])
+    check -- "a finding" --> err(["an error naming the entity"])
+    empty --> body
+```
+
+Any stage may refuse with a typed finding; `Report.failed_in` names the stage. The assembly
+is checked structurally before the simplification, whose Euler operators need a
+structurally valid body, and the result geometrically after it.
 
 Batch unions and differences (KupCAD's chains) run as a sequence; a disjoint union is a
 multi-shell body, an empty intersection an empty body (not an error). Materials and tags
