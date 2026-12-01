@@ -2,5 +2,5 @@
 
 module Kupcad
   # The KupCAD release the gem comes from, and the libkupcad it carries
-  VERSION = '0.1.15'
+  VERSION = '0.1.16'
 end
