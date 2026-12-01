@@ -20,6 +20,49 @@ fn expectFormat(source: []const u8, expected: []const u8) !void {
     try testing.expectEqualStrings(expected, formatted);
 }
 
+test "Formatter: a do block after a paren-less call's arguments is that call's, braces the nearest call's" {
+    // As in Ruby. The `do` went to the last argument: to a variable, which nothing can call
+    // (`test "a", skip: wip do`: invalid-test), or to a call, which took the block the
+    // outer one was written for (`run id 4 do`: "No block given to yield").
+    const cases = [_][2][]const u8{
+        // A variable, a method without arguments, a constant
+        .{ "run wip do |v|\n  v\nend", "run(wip) do |v|\n  v\nend\n" },
+        .{ "test \"a\", skip: wip do\n  1\nend", "test(\"a\", skip: wip) do\n  1\nend\n" },
+        .{ "test \"a\", skip: !wip do\n  1\nend", "test(\"a\", skip: !wip) do\n  1\nend\n" },
+        .{ "assert_raises ArgumentError do\n  1\nend", "assert_raises(ArgumentError) do\n  1\nend\n" },
+        // A call: in parentheses, after a dot, paren-less itself, a keyword's value
+        .{ "run f(1) do |v|\n  v\nend", "run(f(1)) do |v|\n  v\nend\n" },
+        .{ "run list.sum do |v|\n  v\nend", "run(list.sum) do |v|\n  v\nend\n" },
+        .{ "run list.first(2) do |v|\n  v\nend", "run(list.first(2)) do |v|\n  v\nend\n" },
+        .{ "run id 4 do |v|\n  v\nend", "run(id(4)) do |v|\n  v\nend\n" },
+        .{ "run a id 4, 5 do |v|\n  v\nend", "run(a(id(4, 5))) do |v|\n  v\nend\n" },
+        .{ "run a: f(1), b: g do |v|\n  v\nend", "run(a: f(1), b: g) do |v|\n  v\nend\n" },
+        .{ "puts list.map do |v|\n  v\nend", "puts(list.map) do |v|\n  v\nend\n" },
+        // The outer call may have a receiver, and several arguments
+        .{ "a.go b do |v|\n  v\nend", "a.go(b) do |v|\n  v\nend\n" },
+        .{ "a&.go b.c, d do |v|\n  v\nend", "a&.go(b.c, d) do |v|\n  v\nend\n" },
+        // Braces are the nearest call's, and each call may have its own block
+        .{ "run list.map { |v| v }", "run(list.map { |v| v })\n" },
+        .{ "run list.map { |v| v } do |w|\n  w\nend", "run(list.map { |v| v }) do |w|\n  w\nend\n" },
+        // Brackets start over: a do inside them is the call's there
+        .{ "run(list.map do |v|\n  v\nend)", "run(\n  list.map do |v|\n    v\n  end,\n)\n" },
+        .{ "run [list.map do |v|\n  v\nend] do |w|\n  w\nend", "run([\n  list.map do |v|\n    v\n  end,\n]) do |w|\n  w\nend\n" },
+        // A lambda's do is its body, the call's comes after it
+        .{ "run ->(x) do x end do |f|\n  f\nend", "run(->(x) do\n  x\nend) do |f|\n  f\nend\n" },
+        // Outside a paren-less call's arguments nothing changed
+        .{ "x = list.map do |v|\n  v\nend", "x = list.map do |v|\n  v\nend\n" },
+        .{ "list.each_slice 2 do |v|\n  v\nend", "list.each_slice(2) do |v|\n  v\nend\n" },
+        .{ "x = run wip do |v|\n  v\nend", "x = run(wip) do |v|\n  v\nend\n" },
+        .{ "list.map do |q| run q do |v| v end end", "list.map do |q|\n  run(q) do |v|\n    v\n  end\nend\n" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("source:\n{s}\n", .{case[0]});
+        try expectFormat(case[0], case[1]);
+        // And the output reads back as itself
+        try expectFormat(case[1], case[1]);
+    }
+}
+
 test "Formatter: Spacing around binary operators and assignments" {
     const source = "x=1+  2*3   -4";
     const expected = "x = 1 + 2 * 3 - 4\n";

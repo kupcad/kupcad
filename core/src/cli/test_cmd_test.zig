@@ -310,13 +310,13 @@ test "kupcad test: a test's own skip: skips it, told in the report with its reas
         \\test("why", skip: "waiting on the hinge") do
         \\  raise "a skipped test ran"
         \\end
-        \\test "computed", skip: wip && :later do
+        \\test "computed", skip: wip do
         \\  raise "a skipped test ran"
         \\end
         \\test "blank reason", skip: " " do
         \\  raise "a skipped test ran"
         \\end
-        \\test("not skipped", skip: !wip) do
+        \\test "not skipped", skip: !wip do
         \\  assert(true)
         \\end
         \\test "nor this", skip: nil do

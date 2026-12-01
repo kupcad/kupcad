@@ -123,7 +123,10 @@ pub const Parser = struct {
     in_loop_header: bool = false,
     /// Set while parsing a paren-less call's arguments, where `rescue` is no operator: as in
     /// Ruby, `r.push x rescue y` rescues the whole statement. It read as r.push(x rescue y).
-    /// Brackets inside the arguments clear it again.
+    /// And where `do` opens no block: as in Ruby, the block of `run job do ... end` is
+    /// `run`'s, the outermost such call's. It went to the last argument: to a variable, which
+    /// can't be called (`test "a", skip: wip do`), or to a call that then got it in the
+    /// outer one's place (`run id 4 do`). Brackets inside the arguments clear it again.
     in_command_args: bool = false,
     /// Set while parsing one item of a comma-separated list (an argument, an array element,
     /// a map value), where an assignment takes one value: `f(b = 5, 6)` passes two
@@ -375,9 +378,10 @@ pub const Parser = struct {
         return self.tag(0) == .l_paren and !self.spaceBefore(self.tok_idx);
     }
 
-    /// A `do` or `{` block follows (never `do` in a loop header).
+    /// A `do` or `{` block follows (never `do` in a loop header, or in a paren-less call's
+    /// arguments, whose `do` is that call's: `{` binds to the nearest call, as in Ruby).
     fn atBlock(self: *const Parser) bool {
-        return self.tag(0) == .l_brace or (self.tag(0) == .keyword_do and !self.in_loop_header);
+        return self.tag(0) == .l_brace or (self.tag(0) == .keyword_do and !self.in_loop_header and !self.in_command_args);
     }
 
     /// The flags a bracket ends, as they were outside it.
@@ -2036,7 +2040,7 @@ pub const Parser = struct {
             // Clause keywords end an expression, so `when Integer then x` is not a call `Integer(then x)`.
             // `=>` starts no argument either: `{ k => 1 }` is a key, not a call `k(=> 1)`.
             .newline, .semicolon, .eof, .comment, .r_paren, .r_brace, .r_bracket, .comma, .colon, .arrow, .string_mid, .string_end, .keyword_rescue, .keyword_else, .keyword_elsif, .keyword_when, .keyword_then, .keyword_ensure, .keyword_end, .keyword_if, .keyword_unless, .keyword_while, .keyword_until => return false,
-            .keyword_do => return !self.in_loop_header,
+            .keyword_do => return !self.in_loop_header and !self.in_command_args,
             .l_brace => return true,
             else => {
                 if (isAssignmentOp(t)) return false;
@@ -2065,6 +2069,9 @@ pub const Parser = struct {
         }
         const args_span = try self.b.addNamedArgs(self.scratch_named_args.items[s_len..]);
         var block_node: ?ast.NodeIndex = null;
+        // The arguments are over: a `do` here is this call's, unless it is itself an argument
+        // of a paren-less call, whose `do` it then is
+        self.in_command_args = outer_args;
         if (self.atBlock()) {
             block_node = try self.parseBlockClosure();
         }

@@ -2234,6 +2234,38 @@ test "Compiler: an attr_reader, attr_writer or attr_accessor given anything but 
     try expectRunsTo("class P\n  attr_accessor :a, \"b\"\n  attr_reader(:c)\n  def initialize\n    @c = 3\n  end\nend\np = P.new\np.a = 1\np.b = 2\np.a + p.b + p.c", 6);
 }
 
+test "Compiler: a do block after a paren-less call's arguments runs as that call's" {
+    const defs = "def run(a)\n  yield(a)\nend\ndef id(v) = v\ndef one = 1\n";
+    const cases = [_]struct { src: []const u8, expected: f64 }{
+        // A variable (it was "a Number can't be called"), a method, a call, an expression
+        .{ .src = "b = 3\nrun b do |v|\n  v + 1\nend", .expected = 4 },
+        .{ .src = "run one do |v|\n  v + 1\nend", .expected = 2 },
+        .{ .src = "run id 4 do |v|\n  v + 1\nend", .expected = 5 },
+        .{ .src = "run id(4) do |v|\n  v + 1\nend", .expected = 5 },
+        .{ .src = "run [1, 2].sum do |v|\n  v + 1\nend", .expected = 4 },
+        .{ .src = "run (1..2).to_a do |v|\n  v.size\nend", .expected = 2 },
+        .{ .src = "run 1 + 2 do |v|\n  v * 2\nend", .expected = 6 },
+        // Braces are the nearest call's; brackets hold their own do
+        .{ .src = "run [1, 2].map { |v| v * 3 } do |v|\n  v.sum\nend", .expected = 9 },
+        .{ .src = "run [[1, 2].map do |v| v * 2 end] do |v|\n  v[0].sum\nend", .expected = 6 },
+        .{ .src = "run([1, 2].map do |v|\n  v * 2\nend) { |v| v.sum }", .expected = 6 },
+        // Nested, and the value of the whole
+        .{ .src = "r = [3].map do |q| run q do |v| v + 1 end end\nr[0]", .expected = 4 },
+        .{ .src = "x = run 2 do |v|\n  v * 2\nend\nx + 1", .expected = 5 },
+        // A lambda's own do
+        .{ .src = "run ->(x) do x + 1 end do |f|\n  f.call(7)\nend", .expected = 8 },
+        // Unchanged: an assignment's value, a receiver's call
+        .{ .src = "x = [1, 2].map do |v|\n  v * 2\nend\nx.sum", .expected = 6 },
+        .{ .src = "t = 0\n[1, 2, 3, 4].each_slice 2 do |a|\n  t += a.sum\nend\nt", .expected = 10 },
+    };
+    inline for (cases) |case| {
+        errdefer std.debug.print("script:\n{s}\n", .{case.src});
+        try expectRunsTo(defs ++ case.src, case.expected);
+    }
+    // `assert_raises` without parentheses, whose class took the block
+    try expectRunsTo("e = assert_raises ArgumentError do\n  raise ArgumentError, \"x\"\nend\ne.message.size", 1);
+}
+
 /// Compiles the single expression `build` makes and returns the compile error's message.
 /// The diagnostic of compiling the tree `build` makes, which must fail with `expected`
 /// (its message is the caller's to free).

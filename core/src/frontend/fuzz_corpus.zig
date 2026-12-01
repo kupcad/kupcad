@@ -95,6 +95,8 @@ pub const CORPUS = [_][]const u8{
     // kept as an import of no path and the compiler unwrapped
     "import {} from \"\"\nexport { part }\n# @param width The  thing as other } from \"./lib.kup\"\nexport { part }",
     "a = 1\nexport { a } from \"\"\nimport b from ''",
+    // A do block after a paren-less call's arguments: the outer call's, braces the nearest's
+    "def run(a)\n  yield(a)\nend\nwip = 2\nrun wip do |v|\n  v\nend\nrun [1].map { |v| v } do |w|\n  w\nend\ntest \"a\", skip: !wip do\n  run id 4 do |v| v end\nend",
     @embedFile("../tools/lint/snapshots/brep_unsupported.kup"),
     @embedFile("../tools/lint/snapshots/clean_model.kup"),
     @embedFile("../tools/lint/snapshots/compile_error.kup"),
