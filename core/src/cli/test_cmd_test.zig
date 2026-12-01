@@ -237,10 +237,20 @@ test "kupcad test: --fail-fast stops at the first failure, the tests after it sk
     try expectSilentOn(output.written(), "Stopped");
 }
 
-/// The path `watched` holds that ends in `suffix`.
+/// The path `watched` holds that ends in `suffix` (written with `/`), which no other may:
+/// a file is watched by one name.
 fn watchedPath(watched: *const test_cmd.Watched, suffix: []const u8) ![]const u8 {
-    for (watched.mtimes.keys()) |path| if (std.mem.endsWith(u8, path, suffix)) return path;
-    return error.NotWatched;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const native = buf[0..suffix.len];
+    @memcpy(native, suffix);
+    std.mem.replaceScalar(u8, native, '/', std.fs.path.sep);
+    var found: ?[]const u8 = null;
+    for (watched.mtimes.keys()) |path| {
+        if (!std.mem.endsWith(u8, path, native)) continue;
+        if (found != null) return error.WatchedTwice;
+        found = path;
+    }
+    return found orelse error.NotWatched;
 }
 
 /// Moves the modification time of the file at `path` a second on from the one `watched`
@@ -267,7 +277,7 @@ test "kupcad test: --watch watches the test files, what they import and read, an
     defer testing.allocator.free(tests_dir);
     var output: std.Io.Writer.Allocating = .init(testing.allocator);
     defer output.deinit();
-    var watched: test_cmd.Watched = .{ .allocator = testing.allocator, .io = testing.io };
+    var watched: test_cmd.Watched = try .init(testing.allocator, testing.io);
     defer watched.deinit();
     var it: Args = .{ .items = &.{ tests_dir, "--watch" } };
     var environ: std.process.Environ.Map = .init(testing.allocator);
@@ -291,7 +301,10 @@ test "kupcad test: --watch watches the test files, what they import and read, an
     try tree.tmp.dir.writeFile(testing.io, .{ .sub_path = "tests/not_yet.kup", .data = "def g\n  2\nend\nexport { g }\n" });
     try testing.expectEqualStrings(missing, watched.changed().?);
     // The folder named, where a new test file is a change; nothing beside it but the imports
-    try testing.expectEqualStrings(tests_dir, try watchedPath(&watched, tests_dir));
+    _ = try watchedPath(&watched, "/tests");
+    // Each by a name from the current directory, never as it was spelled (the folder was
+    // named by its absolute path)
+    for (watched.mtimes.keys()) |path| try testing.expect(!std.fs.path.isAbsolute(path));
     try testing.expectError(error.NotWatched, watchedPath(&watched, "plain.kup"));
     try testing.expectError(error.NotWatched, watchedPath(&watched, "dep_test.kup"));
 }

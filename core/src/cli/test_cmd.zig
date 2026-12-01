@@ -132,7 +132,7 @@ pub fn run(allocator: std.mem.Allocator, args: anytype, environ: *const std.proc
     if (!options.watch) return runOnce(allocator, &options, reporter, null);
     while (true) {
         // Anew each time: a run's files, imports and data may be others than the last's
-        var watched: Watched = .{ .allocator = allocator, .io = reporter.io };
+        var watched: Watched = try .init(allocator, reporter.io);
         defer watched.deinit();
         _ = try runOnce(allocator, &options, reporter, &watched);
         reporter.err("Watching the tests' files; Ctrl+C stops.\n", .{});
@@ -192,21 +192,42 @@ fn runs(file: File, options: *const Options) bool {
 pub const Watched = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    /// The modification time last seen of each path, from the current directory (owned),
-    /// in the order noted; 0 for one that isn't there, so making it is a change.
+    /// The current directory, which the paths are named from. Owned.
+    cwd: [:0]u8,
+    /// The modification time last seen of each path, by its one name (`nameOf`, owned), in
+    /// the order noted; 0 for one that isn't there, so making it is a change.
     mtimes: std.StringArrayHashMapUnmanaged(i128) = .empty,
+
+    pub fn init(allocator: std.mem.Allocator, io: std.Io) !Watched {
+        return .{ .allocator = allocator, .io = io, .cwd = try std.process.currentPathAlloc(io, allocator) };
+    }
 
     pub fn deinit(self: *Watched) void {
         for (self.mtimes.keys()) |path| self.allocator.free(path);
         self.mtimes.deinit(self.allocator);
+        self.allocator.free(self.cwd);
     }
 
     /// Watches `path` from here on, as it is now; one already watched stays as it was seen.
     fn note(self: *Watched, path: []const u8) !void {
-        if (self.mtimes.contains(path)) return;
-        const owned = try self.allocator.dupe(u8, path);
-        errdefer self.allocator.free(owned);
-        try self.mtimes.put(self.allocator, owned, self.mtimeOf(path));
+        const name = try self.nameOf(path);
+        errdefer self.allocator.free(name);
+        if (self.mtimes.contains(name)) return self.allocator.free(name);
+        try self.mtimes.put(self.allocator, name, self.mtimeOf(name));
+    }
+
+    /// The one name the file at `path` is watched by, however it was spelled: from the
+    /// current directory, with the platform's separators (`.` for the directory itself).
+    /// The walk names a file as its folder was named (`./tests/a.kup`, an absolute path,
+    /// `tests\a.kup` on Windows) and an import by its module path (`tests/a.kup`): one file
+    /// was watched twice, and told as changed by whichever spelling came first. Owned.
+    fn nameOf(self: *const Watched, path: []const u8) ![]u8 {
+        const absolute = try std.fs.path.resolve(self.allocator, &.{ self.cwd, path });
+        defer self.allocator.free(absolute);
+        const name = try std.fs.path.relativeAlloc(self.allocator, self.cwd, null, self.cwd, absolute);
+        if (name.len > 0) return name;
+        self.allocator.free(name);
+        return self.allocator.dupe(u8, ".");
     }
 
     /// Watches what the run of the script at `root` in `session` depended on. The run took
