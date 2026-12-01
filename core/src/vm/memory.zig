@@ -64,6 +64,8 @@ pub const GC = struct {
     bound_methods: std.ArrayList(*value.ObjBoundMethod) = .empty,
     ranges: std.ArrayList(*value.ObjRange) = .empty,
     bboxes: std.ArrayList(*value.ObjBBox) = .empty,
+    vectors: std.ArrayList(*value.ObjVector) = .empty,
+    transforms: std.ArrayList(*value.ObjTransform) = .empty,
 
     geometries: std.ArrayList(*value.ObjGeometry) = .empty,
     cross_sections: std.ArrayList(*value.ObjCrossSection) = .empty,
@@ -129,6 +131,8 @@ pub const GC = struct {
         self.bound_methods.deinit(self.allocator);
         self.ranges.deinit(self.allocator);
         self.bboxes.deinit(self.allocator);
+        self.vectors.deinit(self.allocator);
+        self.transforms.deinit(self.allocator);
         self.geometries.deinit(self.allocator);
         self.cross_sections.deinit(self.allocator);
         self.paths.deinit(self.allocator);
@@ -243,7 +247,7 @@ pub const GC = struct {
                 self.classes.items.len + self.modules.items.len + self.instances.items.len +
                 self.closures.items.len + self.upvalues.items.len + self.bound_methods.items.len +
                 self.ranges.items.len +
-                self.bboxes.items.len + self.geometries.items.len + self.cross_sections.items.len +
+                self.bboxes.items.len + self.vectors.items.len + self.transforms.items.len + self.geometries.items.len + self.cross_sections.items.len +
                 self.assemblies.items.len + self.workplanes.items.len + self.fonts.items.len +
                 self.randoms.items.len + self.paths.items.len;
 
@@ -318,6 +322,20 @@ pub const GC = struct {
         const ptr = try self.allocateObject(vm, value.ObjBBox, &self.bboxes, .bbox);
         ptr.min = .{ min_x, min_y, min_z };
         ptr.max = .{ max_x, max_y, max_z };
+        return ptr;
+    }
+
+    /// A Vector of `size` (2 or 3) numbers; a 2D one's third is 0.
+    pub fn allocateVector(self: *GC, vm: *VM, c: [3]f64, size: u8) !*value.ObjVector {
+        const ptr = try self.allocateObject(vm, value.ObjVector, &self.vectors, .vector);
+        ptr.c = if (size == 2) .{ c[0], c[1], 0 } else c;
+        ptr.size = size;
+        return ptr;
+    }
+
+    pub fn allocateTransform(self: *GC, vm: *VM, m: [12]f64) !*value.ObjTransform {
+        const ptr = try self.allocateObject(vm, value.ObjTransform, &self.transforms, .transform);
+        ptr.m = m;
         return ptr;
     }
 
@@ -859,6 +877,8 @@ pub const GC = struct {
         self.sweepList(vm, value.ObjUpvalue, &self.upvalues);
         self.sweepList(vm, value.ObjRange, &self.ranges);
         self.sweepList(vm, value.ObjBBox, &self.bboxes);
+        self.sweepList(vm, value.ObjVector, &self.vectors);
+        self.sweepList(vm, value.ObjTransform, &self.transforms);
         self.sweepList(vm, value.ObjString, &self.strings);
         self.sweepList(vm, value.ObjSymbol, &self.symbols);
 
@@ -1031,6 +1051,8 @@ pub const GC = struct {
             .bound_method => self.destroyObject(value.ObjBoundMethod, obj.as(value.ObjBoundMethod)),
             .range => self.destroyObject(value.ObjRange, obj.as(value.ObjRange)),
             .bbox => self.destroyObject(value.ObjBBox, obj.as(value.ObjBBox)),
+            .vector => self.destroyObject(value.ObjVector, obj.as(value.ObjVector)),
+            .transform => self.destroyObject(value.ObjTransform, obj.as(value.ObjTransform)),
         }
     }
 };

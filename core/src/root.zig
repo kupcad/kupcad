@@ -52,6 +52,7 @@ test {
     _ = @import("vm/run_report_test.zig");
     _ = @import("core/mesh_repair_test.zig");
     _ = @import("core/affine2_test.zig");
+    _ = @import("core/affine3_test.zig");
     _ = @import("core/material_test.zig");
     _ = @import("exporters/names_test.zig");
     _ = @import("vm/sequence_test.zig");
@@ -83,6 +84,8 @@ test {
     _ = @import("stdlib/collections_test.zig");
     _ = @import("stdlib/format_test.zig");
     _ = @import("stdlib/random_test.zig");
+    _ = @import("stdlib/vector_test.zig");
+    _ = @import("stdlib/transform_test.zig");
     _ = @import("stdlib/json_test.zig");
     _ = @import("stdlib/json_fuzz_test.zig");
     _ = @import("stdlib/bom_test.zig");

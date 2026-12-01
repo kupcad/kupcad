@@ -505,6 +505,14 @@ test "LSP preview: a host's memory limit stands in for the interactive one, for 
     const refused = (try frameOf(arena.allocator(), &preview, "part.kup")).header.@"error" orelse return error.TestExpectedError;
     try testing.expect(std.mem.find(u8, refused.message, "memory") != null);
     try testing.expectEqual(@as(usize, 64 * 1024), preview.memoryLimitOf("part.kup")); // a hover's run's too
+
+    // One below what the standard library itself takes: the run is still told to be out of
+    // memory, compiling the script (binding the library failed under such a limit, and the
+    // run was told as nothing, once the library grew past 64 KiB less what this script holds)
+    preview.limitMemory(16 * 1024);
+    try preview.update("part.kup", heavy ++ "\n\n");
+    const under = (try frameOf(arena.allocator(), &preview, "part.kup")).header.@"error" orelse return error.TestExpectedError;
+    try testing.expect(std.mem.find(u8, under.message, "memory") != null);
 }
 
 test "LSP preview: a project's vm_memory_limit holds without the host's, which wins over it, as in an export" {

@@ -14,7 +14,7 @@ const MAX_DEPTH = 64;
 
 /// What each hashed value starts with, so a String and a Symbol of one name, or an empty
 /// Array and an empty Map, hash apart. `seen`: a container met before, by when it was.
-const Kind = enum(u8) { nil, false, true, number, string, symbol, shape, sketch, array, map, json_object, bounding_box, range, font, path, assembly, seen };
+const Kind = enum(u8) { nil, false, true, number, string, symbol, shape, sketch, array, map, json_object, bounding_box, range, font, path, assembly, seen, vector, transform };
 
 /// Hashes `v` into `hasher`; false when it, or a value inside it, isn't hashed by content
 /// (what is hashed so far stays in), or there was no room to hash it. `node_hashes`: the
@@ -60,6 +60,18 @@ const Hashing = struct {
                 _ = self.tag(.bounding_box);
                 self.hasher.update(std.mem.asBytes(&box.min));
                 self.hasher.update(std.mem.asBytes(&box.max));
+                return true;
+            },
+            .vector => {
+                const vector = v.asVector();
+                _ = self.tag(.vector);
+                self.hasher.update(&.{vector.size});
+                self.hasher.update(std.mem.asBytes(&vector.c));
+                return true;
+            },
+            .transform => {
+                _ = self.tag(.transform);
+                self.hasher.update(std.mem.asBytes(&v.asTransform().m));
                 return true;
             },
             .range => {

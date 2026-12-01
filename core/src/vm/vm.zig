@@ -97,6 +97,8 @@ pub const BuiltinClass = enum {
     font,
     random,
     workplane,
+    vector,
+    transform,
 
     /// The kind of `val`; null for an instance of a script's class, or a value no script
     /// holds (an upvalue).
@@ -123,6 +125,8 @@ pub const BuiltinClass = enum {
             .workplane => .workplane,
             .font => .font,
             .random => .random,
+            .vector => .vector,
+            .transform => .transform,
             .instance, .upvalue => null,
         };
     }
@@ -154,6 +158,8 @@ pub const BuiltinClass = enum {
             .font => "Font",
             .random => "Random",
             .workplane => "Workplane",
+            .vector => "Vector",
+            .transform => "Transform",
         };
     }
 };
@@ -1062,9 +1068,20 @@ pub const VM = struct {
         return if (res == .ok) null else res;
     }
 
-    /// `-x`, `+x` and `~x` on the number on top of the stack.
+    /// `-x`, `+x` and `~x` on the number on top of the stack; `-v` and `+v` on a Vector.
     fn executeUnary(self: *VM, op: chunk.OpCode) InterpretResult {
         const a = self.pop();
+        if (a.isVector() and op != .op_bitwise_not) {
+            if (op == .op_positive) {
+                self.push(a);
+                return .ok;
+            }
+            // 0 − x, so no component is -0
+            const v = a.asVector();
+            const negated = self.gc.allocateVector(self, .{ 0.0 - v.c[0], 0.0 - v.c[1], 0.0 - v.c[2] }, v.size) catch |err| return self.allocationFailed(err);
+            self.push(value.Value.initObj(&negated.obj));
+            return .ok;
+        }
         if (!a.isNumber()) {
             const symbol = switch (op) {
                 .op_negate => "-",
@@ -3166,6 +3183,17 @@ pub const VM = struct {
                 self.jsonObjectGet(target.asJsonObject(), index) catch return self.raiseError(.TypeError, error_kind.JSON_KEY_FMT, .{self.typeName(index)});
             self.stack_top -= 2;
             self.push(held orelse value.Value.initNil());
+            return .ok;
+        }
+        // A Vector's number at 0, 1 or 2 (from its end for a negative one), nil past them
+        if (target.isVector()) {
+            if (!index.isNumber()) return self.raiseError(.TypeError, "a Vector is indexed by a number, got {s}", .{self.typeName(index)});
+            const numbers = target.asVector().components();
+            const size: f64 = @floatFromInt(numbers.len);
+            const at = if (index.asNumber() < 0) index.asNumber() + size else index.asNumber();
+            const held = if (at >= 0 and at < size and at == @trunc(at)) value.Value.initNumber(numbers[@intFromFloat(at)]) else value.Value.initNil();
+            self.stack_top -= 2;
+            self.push(held);
             return .ok;
         }
         if (!target.isArray() and !target.isString()) {

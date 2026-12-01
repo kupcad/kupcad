@@ -28,6 +28,8 @@ const path_mod = @import("../core/path.zig");
 const diagnostics_mod = @import("diagnostics.zig");
 const params_mod = @import("params.zig");
 const format = @import("format.zig");
+const vector_class = @import("classes/vector.zig");
+const transform_class = @import("classes/transform.zig");
 
 pub const Category = enum {
     primitive_3d,
@@ -130,7 +132,7 @@ pub const core_namespaces = [_][]const u8{
     "Object",   "Array",  "String", "Map",         "Number", "Range",    "Symbol",     "Boolean",
     "Shape",    "Solid",  "Sketch", "BoundingBox", "Math",   "GC",       "Kernel",     "CAD",
     "NilClass", "Proc",   "Method", "Class",       "Module", "Assembly", "JsonObject", "Font",
-    "Path",     "Random",
+    "Path",     "Random", "Vector", "Transform",
     // "Workplane": hidden with on_face (see the method table)
 };
 
@@ -451,6 +453,9 @@ pub fn cadBinaryHandler(vm: *VM, op: chunk.OpCode, a: value.Value, b: value.Valu
     // Two paths join where one ends and the next starts
     if (op == .op_add and a.isPath() and b.isPath()) return paths.join(vm, a, b);
     if (op == .op_modulo and a.isString()) return format.format(vm, a, b);
+    // A Transform joined to another, or moving a point; then a Vector's arithmetic
+    if (a.isTransform()) return transform_class.binary(vm, op, a, b);
+    if (a.isVector() or b.isVector()) return vector_class.binary(vm, op, a, b);
     const is_3d = a.isGeometry() and b.isGeometry();
     const is_2d = a.isCrossSection() and b.isCrossSection();
 

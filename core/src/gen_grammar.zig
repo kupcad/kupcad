@@ -22,6 +22,8 @@ const font_class = @import("stdlib/classes/font.zig");
 const json_object_class = @import("stdlib/classes/json_object.zig");
 const range_class = @import("stdlib/classes/range.zig");
 const random_class = @import("stdlib/classes/random.zig");
+const vector_class = @import("stdlib/classes/vector.zig");
+const transform_class = @import("stdlib/classes/transform.zig");
 const log_helpers = @import("log.zig");
 
 /// `for`, the loop variables (up to a comment), then the first standalone `in`.
@@ -79,8 +81,11 @@ pub const Vocabulary = struct {
             }
         }
         for (manifest.path_methods ++ manifest.assembly_methods) |mm| try words.mesh_methods.append(allocator, mm.name);
-        inline for (.{ object_class, array_class, map_class, string_class, number_class, symbol_class, boolean_class, math_class, gc_class, cad_class, bbox_class, font_class, json_object_class, range_class, random_class }) |class| {
-            for (class.methods) |m| try words.core_methods.append(allocator, m.name);
+        inline for (.{ object_class, array_class, map_class, string_class, number_class, symbol_class, boolean_class, math_class, gc_class, cad_class, bbox_class, font_class, json_object_class, range_class, random_class, vector_class, transform_class }) |class| {
+            // A Vector's `x`, `y` and `z` are a script's own variables far more often than
+            // the methods: coloured as those, every `x = 5` would be
+            const skips_letters = class == vector_class;
+            for (class.methods) |m| if (!skips_letters or m.name.len > 1) try words.core_methods.append(allocator, m.name);
         }
         return words;
     }

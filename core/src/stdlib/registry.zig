@@ -17,6 +17,8 @@ const array_class_mod = @import("classes/array.zig");
 const string_class_mod = @import("classes/string.zig");
 const map_class_mod = @import("classes/map.zig");
 const random_class_mod = @import("classes/random.zig");
+const vector_class_mod = @import("classes/vector.zig");
+const transform_class_mod = @import("classes/transform.zig");
 const kernel = @import("../kernel/kernel.zig");
 const module_compiler = @import("../compiler/module_compiler.zig");
 const log = @import("../log.zig");
@@ -96,7 +98,7 @@ pub fn registerStandardLibrary(vm: *VM) !void {
     try std_exceptions.registerExceptions(vm);
 
     // Bootstrap Primitive Classes for Monkey-Patching
-    for ([_]BuiltinClass{ .array, .string, .map, .json_object, .font, .random, .range, .symbol, .boolean, .bbox, .nil, .proc, .method, .class, .module, .assembly }) |kind| {
+    for ([_]BuiltinClass{ .array, .string, .map, .json_object, .font, .random, .range, .symbol, .boolean, .bbox, .vector, .transform, .nil, .proc, .method, .class, .module, .assembly }) |kind| {
         _ = try defineKindClass(vm, kind, object);
     }
     const number = try defineKindClass(vm, .number, object);
@@ -117,6 +119,19 @@ pub fn registerStandardLibrary(vm: *VM) !void {
     try bindNew(vm, vm.classes.get(.string).?, "String.new", common.wrapMethod(string_class_mod.stringNew));
     try bindNew(vm, vm.classes.get(.map).?, "Map.new", common.wrapMethod(map_class_mod.mapNew));
     try bindNew(vm, vm.classes.get(.random).?, "Random.new", common.wrapMethod(random_class_mod.randomNew));
+    // Vector.new and Transform.new, and a Transform of one step: Transform.rotate(z: 30)
+    const vector = vm.classes.get(.vector).?;
+    try bindNew(vm, vector, "Vector.new", common.wrapMethod(vector_class_mod.vectorNew));
+    // Vector::X, ::Y, ::Z and ::ZERO: the class holds each from the moment it is made
+    for (vector_class_mod.CONSTANTS) |constant| {
+        const made = try vm.gc.allocateVector(vm, constant.c, 3);
+        vm.push(value.Value.initObj(&made.obj));
+        defer _ = vm.pop();
+        try vector.class_fields.put(vm.gc.trackingAllocator(), try vm.staticString(constant.name), value.Value.initObj(&made.obj));
+    }
+    const transform = vm.classes.get(.transform).?;
+    try bindNew(vm, transform, "Transform.new", common.wrapMethod(transform_class_mod.transformNew));
+    for (transform_class_mod.class_methods) |def| try bindNativeClassMethod(vm, transform, def.name, def.func);
 
     const kernel_class = try defineBuiltinClass(vm, "Kernel", object);
 

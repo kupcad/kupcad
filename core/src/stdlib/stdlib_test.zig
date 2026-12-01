@@ -2116,7 +2116,7 @@ test "Stdlib: a method's or primitive's argument error says what it needs" {
         .{ .src = comptime rescued("cube(1).align(cube(2), 5, \"min\")"), .expected = .{ .str = "TypeError: align expects a String or Symbol for axes, got Number" } },
         .{ .src = comptime rescued("cube(1).align(cube(2), \"x\", \"middle\")"), .expected = .{ .str = "ArgumentError: invalid alignment 'middle' (use 'min', 'max', or 'center')" } },
         .{ .src = comptime rescued("cube(1).align(cube(2), \"x\", \"min\", \"middle\")"), .expected = .{ .str = "ArgumentError: invalid alignment 'middle' (use 'min', 'max', or 'center')" } },
-        .{ .src = comptime rescued("cube(1).transform"), .expected = .{ .str = "ArgumentError: transform expects a flat matrix Array" } },
+        .{ .src = comptime rescued("cube(1).transform"), .expected = .{ .str = "ArgumentError: transform expects a Transform or a flat matrix Array" } },
         .{ .src = comptime rescued("cube(1).transform([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0])"), .expected = .{ .str = "ValueError: transform matrix is singular (determinant 0), which flattens the shape" } },
         .{ .src = comptime rescued("cube(1).resize"), .expected = .{ .str = "ArgumentError: resize() requires an array of target dimensions [x, y, z]" } },
         .{ .src = comptime rescued("cube(1).resize(5)"), .expected = .{ .str = "TypeError: resize expects an Array for the target size, got Number" } },

@@ -169,18 +169,25 @@ fn elementError(vm: *VM, arg: NumberArray, i: usize, item: value.Value) error{Ru
 }
 
 /// Reads an Array of `min_len..N` finite numbers. Missing trailing entries are
-/// `fill`, so callers that need an exact length pass `min_len == N`.
+/// `fill`, so callers that need an exact length pass `min_len == N`. A Vector is read as
+/// the Array of its numbers: wherever a point or a direction is `[x, y, z]`, it may be one.
 pub fn parseNumberArray(comptime N: usize, vm: *VM, val: value.Value, arg: NumberArray, min_len: usize, fill: f64) ![N]f64 {
     std.debug.assert(min_len <= N);
     var name_buf: [MAX_DESCRIPTION_LEN]u8 = undefined;
-    if (!val.isArray()) return typeError(vm, arg.method, "an Array", arrayName(&name_buf, arg), val);
-    const items = val.asArray().items.items;
-    if (items.len < min_len or items.len > N) {
+    if (!val.isArray() and !val.isVector()) return typeError(vm, arg.method, "an Array", arrayName(&name_buf, arg), val);
+    const len = if (val.isVector()) val.asVector().size else val.asArray().items.items.len;
+    if (len < min_len or len > N) {
         const name = arrayName(&name_buf, arg);
-        if (min_len == N) return vm.fail(.ValueError, "{s} expects {s} to have {d} numbers, got {d}", .{ arg.method, name, N, items.len });
-        return vm.fail(.ValueError, "{s} expects {s} to have {d} to {d} numbers, got {d}", .{ arg.method, name, min_len, N, items.len });
+        if (min_len == N) return vm.fail(.ValueError, "{s} expects {s} to have {d} numbers, got {d}", .{ arg.method, name, N, len });
+        return vm.fail(.ValueError, "{s} expects {s} to have {d} to {d} numbers, got {d}", .{ arg.method, name, min_len, N, len });
     }
     var out: [N]f64 = @splat(fill);
+    if (val.isVector()) {
+        // Finite already: a Vector holds no other number
+        @memcpy(out[0..len], val.asVector().components());
+        return out;
+    }
+    const items = val.asArray().items.items;
     for (items, 0..) |item, i| {
         if (item.isNumber()) {
             const n = item.asNumber();
@@ -198,6 +205,19 @@ pub fn parseNumberArray(comptime N: usize, vm: *VM, val: value.Value, arg: Numbe
 /// as the script indexes the list).
 pub fn parsePoint(comptime N: usize, vm: *VM, val: value.Value, method: []const u8, index: usize) ![N]f64 {
     return parseNumberArray(N, vm, val, .{ .method = method, .name = "point", .row = index }, N, 0.0);
+}
+
+/// A point or a direction as a script gives one: its numbers (the third 0 for one of two)
+/// and how many it gave.
+pub const Point = struct { c: [3]f64, size: u8 };
+
+/// Reads a Vector, or an Array of two or three finite numbers, `what` in `method`'s errors.
+pub fn requirePoint(vm: *VM, val: value.Value, method: []const u8, what: []const u8) !Point {
+    if (val.isVector()) return .{ .c = val.asVector().c, .size = val.asVector().size };
+    if (!val.isArray()) return typeError(vm, method, "a Vector or an Array of numbers", what, val);
+    const size = val.asArray().items.items.len;
+    const c = try parseNumberArray(3, vm, val, .{ .method = method, .name = what }, 2, 0);
+    return .{ .c = c, .size = @intCast(size) };
 }
 
 /// Rejects a plane normal or direction with no usable orientation. The squared
@@ -275,6 +295,16 @@ pub const Vec3Keywords = struct { x: ?value.Value = null, y: ?value.Value = null
 /// The [x, y, z] that `positional` numbers (or one Array of them) and the keywords in
 /// `keywords` (any struct with Vec3Keywords' fields) give, an axis neither sets `default_val`.
 pub fn vec3From(vm: *VM, positional_args: []const value.Value, keywords: anytype, default_val: f64, method: []const u8) ![VEC3_LEN]f64 {
+    // A Vector, as the Array of its numbers
+    if (positional_args.len == 1 and positional_args[0].isVector()) {
+        var vec: [VEC3_LEN]f64 = @splat(default_val);
+        const given = positional_args[0].asVector().components();
+        @memcpy(vec[0..given.len], given);
+        inline for (VEC3_NAMES, 0..) |axis, i| {
+            if (@field(keywords, axis)) |v| vec[i] = try requireNumber(vm, v, method, axis);
+        }
+        return vec;
+    }
     const positional = if (positional_args.len == 1 and positional_args[0].isArray()) positional_args[0].asArray().items.items else positional_args;
     if (positional.len > VEC3_LEN) {
         return vm.fail(.ArgumentError, "{s} expects at most {d} numbers (x, y, z), got {d}", .{ method, VEC3_LEN, positional.len });

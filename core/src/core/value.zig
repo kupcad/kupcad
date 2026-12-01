@@ -84,6 +84,10 @@ pub const ObjType = enum(u8) {
     font,
     /// A seeded random number generator (class Random).
     random,
+    /// A point or a direction of two or three numbers (class Vector).
+    vector,
+    /// A 3D affine transform (class Transform).
+    transform,
 };
 
 /// The Base Header for ALL heap-allocated objects.
@@ -123,6 +127,8 @@ pub const Obj = struct {
             ObjWorkplane => .workplane,
             ObjFont => .font,
             ObjRandom => .random,
+            ObjVector => .vector,
+            ObjTransform => .transform,
             else => @compileError(@typeName(T) ++ " is no object type"),
         };
     }
@@ -161,10 +167,10 @@ pub const ValueContext = struct {
     }
 };
 
-/// Whether `==` compares `v` by content (an Array, a Map, a JsonObject, a Range); any other
-/// value equals only itself.
+/// Whether `==` compares `v` by content (an Array, a Map, a JsonObject, a Range, a Vector,
+/// a Transform); any other value equals only itself.
 pub fn comparesByContent(v: Value) bool {
-    return v.isArray() or v.isMap() or v.isJsonObject() or v.isRange();
+    return v.isArray() or v.isMap() or v.isJsonObject() or v.isRange() or v.isVector() or v.isTransform();
 }
 
 /// Whether `a` and `b` are equal as `==` has it: the same value, or containers holding equal
@@ -204,6 +210,14 @@ const Equality = struct {
             const y = b.asRange();
             return x.start == y.start and x.end == y.end and x.step == y.step and x.is_exclusive == y.is_exclusive;
         }
+        // Number for number, as numbers compare (0 equals -0): a Vector of two numbers is
+        // none of three, though its third is 0
+        if (a.isVector() and b.isVector()) {
+            const x = a.asVector();
+            const y = b.asVector();
+            return x.size == y.size and numbersEqual(&x.c, &y.c);
+        }
+        if (a.isTransform() and b.isTransform()) return numbersEqual(&a.asTransform().m, &b.asTransform().m);
         const arrays = a.isArray() and b.isArray();
         if (!arrays and !(a.isMap() and b.isMap()) and !(a.isJsonObject() and b.isJsonObject())) return false;
 
@@ -256,11 +270,25 @@ fn contentHash(v: Value, depth: usize) u64 {
         const r = v.asRange();
         return mixed(@as(u64, @bitCast(r.start)) ^ mixed(@as(u64, @bitCast(r.end)) ^ mixed(@as(u64, @bitCast(r.step)) +% @intFromBool(r.is_exclusive))));
     }
+    if (v.isVector()) return numbersHash(v.asVector().size, &v.asVector().c);
+    if (v.isTransform()) return numbersHash(0, &v.asTransform().m);
     var entries: Entries = .of(v);
     var h = mixed(entries.count);
     if (entries.count > MAX_HASHED_ITEMS) return h;
     // A sum of the entries' hashes, which their order doesn't change
     while (entries.next()) |entry| h +%= mixed(contentHash(entry.key, depth - 1) ^ (contentHash(entry.value, depth - 1) *% 31));
+    return h;
+}
+
+fn numbersEqual(xs: []const f64, ys: []const f64) bool {
+    for (xs, ys) |x, y| if (x != y) return false;
+    return true;
+}
+
+/// The hash of `numbers` after `seed`; equal numbers hash alike, 0 as -0.
+fn numbersHash(seed: u64, numbers: []const f64) u64 {
+    var h = mixed(seed);
+    for (numbers) |n| h = mixed(h ^ @as(u64, @bitCast(n + 0.0)));
     return h;
 }
 
@@ -656,6 +684,27 @@ pub const ObjBBox = struct {
     max: [3]f64,
 };
 
+/// A Vector: a point or a direction, never changed once made. A 2D one (`size` 2) lies in
+/// the XY plane: its `c[2]` is 0.
+pub const ObjVector = struct {
+    obj: Obj,
+    c: [3]f64,
+    /// 2 or 3: how many numbers it was made of.
+    size: u8,
+
+    /// Its numbers: two or three.
+    pub fn components(self: *const ObjVector) []const f64 {
+        return self.c[0..self.size];
+    }
+};
+
+/// A Transform: a 3D affine transform, never changed once made (core/affine3.zig's
+/// Matrix: 3×4, flat and column-major).
+pub const ObjTransform = struct {
+    obj: Obj,
+    m: [12]f64,
+};
+
 /// A completely unboxed, 8-byte value payload.
 pub const Value = packed struct {
     val: u64,
@@ -767,6 +816,12 @@ pub const Value = packed struct {
     pub inline fn isBBox(self: Value) bool {
         return self.isObject() and self.asObj().obj_type == .bbox;
     }
+    pub inline fn isVector(self: Value) bool {
+        return self.isObject() and self.asObj().obj_type == .vector;
+    }
+    pub inline fn isTransform(self: Value) bool {
+        return self.isObject() and self.asObj().obj_type == .transform;
+    }
     pub inline fn isAssembly(self: Value) bool {
         return self.isObject() and self.asObj().obj_type == .assembly;
     }
@@ -856,6 +911,14 @@ pub const Value = packed struct {
 
     pub inline fn asBBox(self: Value) *ObjBBox {
         return self.asObj().as(ObjBBox);
+    }
+
+    pub inline fn asVector(self: Value) *ObjVector {
+        return self.asObj().as(ObjVector);
+    }
+
+    pub inline fn asTransform(self: Value) *ObjTransform {
+        return self.asObj().as(ObjTransform);
     }
 
     pub inline fn asAssembly(self: Value) *ObjAssembly {
@@ -1002,6 +1065,17 @@ pub const Value = packed struct {
                     const bx = obj.as(ObjBBox);
                     const f = fmtNumber;
                     try writer.print("BoundingBox(min: [{f}, {f}, {f}], max: [{f}, {f}, {f}])", .{ f(bx.min[0]), f(bx.min[1]), f(bx.min[2]), f(bx.max[0]), f(bx.max[1]), f(bx.max[2]) });
+                },
+                .vector => {
+                    const v = obj.as(ObjVector);
+                    try writer.writeAll("Vector(");
+                    for (v.components(), 0..) |n, i| try writer.print("{s}{f}", .{ if (i == 0) "" else ", ", fmtNumber(n) });
+                    try writer.writeAll(")");
+                },
+                .transform => {
+                    try writer.writeAll("Transform(");
+                    for (obj.as(ObjTransform).m, 0..) |n, i| try writer.print("{s}{f}", .{ if (i == 0) "" else ", ", fmtNumber(n) });
+                    try writer.writeAll(")");
                 },
                 else => try writer.writeAll("<Object>"),
             }

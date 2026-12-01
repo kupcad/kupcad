@@ -11,6 +11,7 @@ const arguments = @import("../arguments.zig");
 const sig = @import("../method_signatures.zig");
 const limits = @import("../../core/limits.zig");
 const affine2 = @import("../../core/affine2.zig");
+const affine3 = @import("../../core/affine3.zig");
 const placement = @import("../../core/placement.zig");
 
 // A Sketch lies in the XY plane, so its transforms stay in that plane. A component that
@@ -228,23 +229,28 @@ pub fn planarRotation(turn: Rotation) affine2.Matrix {
     return affine2.compose(affine2.translation(p[0], p[1]), affine2.compose(spin, affine2.translation(-p[0], -p[1])));
 }
 
-/// `scale(x, y, z)`, `scale([x, y, z])`, `scale(x: 2)`, or `scale(s)`: the same factor on
-/// every axis, as every CAD tool reads it (one number used to stretch x alone).
-pub fn meshScale(vm: *VM, receiver: value.Value, args: []const value.Value) !value.Value {
+/// The factors `scale`'s arguments ask for, the first `checked_axes` of which must not
+/// flatten what is scaled: a zero factor puts a shape onto a plane, never a valid solid or
+/// sketch, and a subnormal one collapses it just the same.
+pub fn parseScale(vm: *VM, args: []const value.Value, checked_axes: usize) ![3]f64 {
     var vec = try arguments.parseVec3(vm, args, 1.0, "scale");
     if (arguments.singleNumber(args)) {
         const factor = vec[0];
         vec = @splat(factor);
     }
-    // A zero factor flattens the shape onto a plane: never a valid solid or sketch.
-    // Subnormal factors are rejected too, since they collapse just the same. A
-    // CrossSection ignores z, so only x and y are checked for it.
-    const checked_axes: usize = if (receiver.isCrossSection()) 2 else 3;
     for (vec[0..checked_axes]) |f| {
         if (!(@abs(f) >= std.math.floatMin(f64))) {
             return vm.fail(.ValueError, "scale factors must be non-zero, got [{f}, {f}, {f}]", .{ value.fmtNumber(vec[0]), value.fmtNumber(vec[1]), value.fmtNumber(vec[2]) });
         }
     }
+    return vec;
+}
+
+/// `scale(x, y, z)`, `scale([x, y, z])`, `scale(x: 2)`, or `scale(s)`: the same factor on
+/// every axis, as every CAD tool reads it (one number used to stretch x alone).
+pub fn meshScale(vm: *VM, receiver: value.Value, args: []const value.Value) !value.Value {
+    // A CrossSection ignores z, so only x and y are checked for it.
+    const vec = try parseScale(vm, args, if (receiver.isCrossSection()) 2 else 3);
     if (receiver.isGeometry()) {
         const new_idx = try vm.dag_builder.addScale(receiver.asGeometry().dag_idx, vec[0], vec[1], vec[2]);
         return try vm.allocateGeometry(.{ .symbolic = new_idx });
@@ -407,19 +413,20 @@ pub fn meshMirror(vm: *VM, receiver: value.Value, args: []const value.Value) !va
 
 pub fn meshTransform(vm: *VM, receiver: value.Value, args: []const value.Value) !value.Value {
     if (args.len < 1) {
-        return vm.fail(.ArgumentError, "transform expects a flat matrix Array", .{});
+        return vm.fail(.ArgumentError, "transform expects a Transform or a flat matrix Array", .{});
     }
+    // A Transform holds a Solid's matrix; a Sketch takes its part in the XY plane
+    const given: ?affine3.Matrix = if (args[0].isTransform()) args[0].asTransform().m else null;
     if (receiver.isGeometry()) {
-        const mat = try parseMatrix(MATRIX_3D_LEN, vm, args[0]);
-        // Column-major: columns are mat[0..3], mat[3..6], mat[6..9]; det = c0 . (c1 x c2).
-        const det = mat[0] * (mat[4] * mat[8] - mat[5] * mat[7]) -
-            mat[3] * (mat[1] * mat[8] - mat[2] * mat[7]) +
-            mat[6] * (mat[1] * mat[5] - mat[2] * mat[4]);
-        try requireInvertible(vm, det);
+        const mat = given orelse try parseMatrix(MATRIX_3D_LEN, vm, args[0]);
+        try requireInvertible(vm, affine3.determinant(mat));
         const new_idx = try vm.dag_builder.addTransformMatrix(receiver.asGeometry().dag_idx, mat);
         return try vm.allocateGeometry(.{ .symbolic = new_idx });
     } else if (receiver.isCrossSection()) {
-        const mat = try parseMatrix(MATRIX_2D_LEN, vm, args[0]);
+        if (given) |m| {
+            if (!affine3.isPlanar(m)) return vm.fail(.ValueError, "a Sketch lies in the XY plane, and this Transform moves it out of it (it tilts it, or moves it along z); extrude it first", .{});
+        }
+        const mat = if (given) |m| affine3.planarPart(m) else try parseMatrix(MATRIX_2D_LEN, vm, args[0]);
         try requireInvertible(vm, mat[0] * mat[3] - mat[1] * mat[2]);
         const new_idx = try vm.dag_builder.addCrossSectionTransform(receiver.asCrossSection().dag_idx, mat);
         return try vm.allocateCrossSection(new_idx);

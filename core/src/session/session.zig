@@ -498,7 +498,16 @@ pub const ScriptSession = struct {
         // The module runs as on a VM of its own: the names another module's run defined,
         // or its own last run's, aren't its
         self.vm.forgetScriptGlobals();
-        try registry.registerStandardLibrary(&self.vm);
+        {
+            // The standard library is the VM's own, not the script's: its limit doesn't
+            // refuse binding it. Under one near the library's size (64 KiB, a few built-ins
+            // more), binding failed where the script would have, and the run was told as
+            // nothing at all; the script now starts, and is told it exceeded its limit.
+            const limit = self.vm.gc.max_memory_limit;
+            self.vm.setMemoryLimit(null);
+            defer self.vm.setMemoryLimit(limit);
+            try registry.registerStandardLibrary(&self.vm);
+        }
         try api.injectParams(&self.vm, &self.params);
 
         var comp = Compiler.forDocument(self.allocator, &doc, &out_chunk, &self.vm);
