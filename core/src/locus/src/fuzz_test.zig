@@ -7397,6 +7397,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // rounding moved whole 3e5 out, where the section's line was taken, the area 9.1e-6
         // different (a model's edge is known along its whole line, `Line.known`)
         "solids 3 1 3 2 1 3 3 0 4 1 0 2 2 -2 -2 14 12 3 1 3 1 5 1 2 3 1 1 3 2 1 2 1 4 -2 5 12 0 1 1 7 2 3 0 4 4 1 2 3 1 0 1 2 3 4 1 2 2 4 4 2 4 2 1 7 12 1 4 2 0 -1 0 1 3 1 1 2 2",
+        // The locus session on 6e619eb1 (go, run 23477): box ∩ box (the step's union
+        // failed), touching along a line, their sides there one plane and 1e-5 apart facing
+        // apart, overlapping 4e-5 along it, the common block's ends a corner of each; its
+        // two edges' lines tied and it took the line through its ends, 0.24 rad out of the
+        // middle plane, an edge of four coedges (`NotValid`; the line between the block's
+        // two lines, `betweenLine`)
+        "solids 0 0 2 2 4 0 2 2 1 5 6 7 7 1 3 0 2 4 1 3 2 4 2 3 5 -2 8 13 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

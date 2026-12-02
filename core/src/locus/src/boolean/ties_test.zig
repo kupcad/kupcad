@@ -251,6 +251,14 @@ const FACING_A = [2]Vec3{ .{ 0, 0, 0 }, .{ 1, 1, 2 } };
 const FACING_B = [2]Vec3{ .{ 1, 1, 0 }, .{ 2, 2, 2 } };
 const FACING_GAPS = [_]f64{ 5e-6, 1e-5, 1.5e-5 };
 const FACING_RAISES = [_]f64{ 0, 1 };
+/// The boxes of the tests of a tied common block whose ends are a corner of each
+/// (find go): `FACING_A`, and `FACING_B` moved `STAGGER_GAPS` along x or y (its sides
+/// there and `FACING_A`'s one group facing apart, apart or into each other) and lifted so
+/// they overlap by `STAGGER_OVERLAPS` along the line they touch along: the block from the
+/// second's bottom corner, on the first's edge, to the first's top corner, on the
+/// second's. 4e-5 and the gap 1e-5 are the find's.
+const STAGGER_GAPS = [_]f64{ -1e-5, -5e-6, 5e-6, 1e-5, 1.5e-5 };
+const STAGGER_OVERLAPS = [_]f64{ 4e-5, 1e-4, 1 };
 
 const Outcome = struct {
     code: ?diagnostics.Code = null,
@@ -264,7 +272,12 @@ const Outcome = struct {
         var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
         var made = pipeline.boolean(talloc.allocator(), a, b, op, .{}, &diag, null) catch |err| {
-            if (err == error.OutOfMemory) return err;
+            // A refusal by design is an outcome; the general path failing (`NotValid`,
+            // `IntersectionFailed`) is a find
+            if (err == error.OutOfMemory or err == error.NotValid or err == error.IntersectionFailed) {
+                if (err != error.OutOfMemory) std.debug.print("{s}: {f}\n", .{ @errorName(err), diag.first().? });
+                return err;
+            }
             return .{ .code = diag.first().?.code };
         };
         defer made.deinit();
@@ -1069,13 +1082,13 @@ test "ties: two paves of one edge across it at one place along it come only from
     };
 }
 
-test "ties: two boxes touching along a line, their sides there facing apart and tied but by the operands' order, take the middle plane and the line through the block's ends, alike swapped, mirrored and moved far" {
+test "ties: two boxes touching along a line, their sides there facing apart and tied but by the operands' order, take the middle plane and the line between the block's two lines, alike swapped, mirrored and moved far" {
     // Two boxes touching along x = 1, y = 1, the sides x = 1 and x = 1 + gap one coplanar
     // group facing apart, as near every point of the group and moving it alike: the tie
     // rule's last step took the first operand's plane, and the common block along the
     // touching line, as near both, the first operand's line. A ∪ B and B ∪ A had the same
     // counts and their sides and edge copies the gap apart. The group takes the plane
-    // between the two (`Provenance.middleOf`) and the block the line through its ends
+    // between the two (`Provenance.middleOf`) and the block the line between its two lines
     // (`tiedLines`; Leo, 2026-12-02). The union and the intersection of each pair, either
     // way round, mirrored in each axis plane and moved whole by `FAR_MOVES`, point for point
     // as A ∪ B in place
@@ -1108,6 +1121,60 @@ test "ties: two boxes touching along a line, their sides there facing apart and 
                 std.debug.print("gap {e}, raised {d}, {s}, placement {d}, swapped {}: want {f}, got {f}\n", .{ gap, raise, @tagName(op), k, swapped, want, got });
                 printUnmatched("in place only:", want, got);
                 printUnmatched("moved only:", got, want);
+                differing += 1;
+            };
+        }
+    };
+    errdefer std.debug.print("{d} of {d} cases differ\n", .{ differing, cases });
+    try testing.expectEqual(0, differing);
+}
+
+test "ties: two boxes touching along part of a line, their sides there facing apart, the block's ends a corner of each, take the line between the block's two lines, sound or refused alike swapped, mirrored and moved far" {
+    // Find go (the locus session on 6e619eb1, run 23477): two boxes touching along a line,
+    // their sides there one group facing apart 1e-5 apart, staggered along it so they
+    // overlap by 4e-5, the common block's ends the second's bottom corner on the first's
+    // edge and the first's top corner on the second's. The two edges' lines tie, and the
+    // block took the line through its ends, 0.24 rad out of the middle plane: its four
+    // faces read two across it and two in it, and the union's edge had four coedges
+    // (`NotValid`). The block takes the line between its two lines
+    // (`Provenance.betweenLine`), in the middle plane. Each pair of `STAGGER_GAPS` along x
+    // or y and `STAGGER_OVERLAPS`, every operation either way round, in place, mirrored in
+    // each axis plane and moved whole by `FAR_MOVES`: sound or refused by design, and point
+    // for point as in place; the union and the intersection alike in kind either way round
+    talloc.begin();
+    defer talloc.end();
+    var differing: usize = 0;
+    var cases: usize = 0;
+    for (STAGGER_GAPS) |gap| for (STAGGER_OVERLAPS) |overlap| for ([_]Vec3{ vec.X3, vec.Y3 }) |across| {
+        var a = try helpers.box(FACING_A[0], FACING_A[1]);
+        defer a.deinit();
+        const shift = vec.add(vec.scale(across, gap), .{ 0, 0, FACING_A[1][2] - overlap });
+        var b = try helpers.box(vec.add(FACING_B[0], shift), vec.add(FACING_B[1], shift));
+        defer b.deinit();
+        for (OPS) |op| {
+            const want = [2]Outcome{ try Outcome.of(&a, &b, op, null), try Outcome.of(&b, &a, op, null) };
+            defer for (want) |w| w.deinit();
+            if (op != .difference and !want[0].alikeInKind(want[1])) {
+                std.debug.print("gap {e} along {any}, overlap {e}, {s} in place: {f} one way round, {f} the other\n", .{ gap, across, overlap, @tagName(op), want[0], want[1] });
+                differing += 1;
+            }
+            for (0..MIRROR_NORMALS.len + FAR_MOVES.len - 1) |k| for ([_]bool{ false, true }) |swapped| {
+                const place = if (k < MIRROR_NORMALS.len) mat.Affine.mirror(MIRROR_NORMALS[k]) else affineOf(FAR_MOVES[k - MIRROR_NORMALS.len + 1]);
+                var diag = Diagnostics.init(talloc.allocator());
+                defer diag.deinit();
+                var ma = try transform.transform(talloc.allocator(), &a, &place, .{}, &diag);
+                defer ma.deinit();
+                var mb = try transform.transform(talloc.allocator(), &b, &place, .{}, &diag);
+                defer mb.deinit();
+                const back = place.inverse().?;
+                const got = if (swapped) try Outcome.of(&mb, &ma, op, back) else try Outcome.of(&ma, &mb, op, back);
+                defer got.deinit();
+                cases += 1;
+                const w = want[@intFromBool(swapped)];
+                if (w.alike(got)) continue;
+                std.debug.print("gap {e} along {any}, overlap {e}, {s}, placement {d}, swapped {}: want {f}, got {f}\n", .{ gap, across, overlap, @tagName(op), k, swapped, w, got });
+                printUnmatched("in place only:", w, got);
+                printUnmatched("moved only:", got, w);
                 differing += 1;
             };
         }
