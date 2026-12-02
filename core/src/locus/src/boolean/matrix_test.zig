@@ -340,6 +340,88 @@ const STRIP_READ_ALONG = [_][2]f64{ .{ 1.5, 0 }, .{ 2, 0 } };
 const STRIP_READ_MEETS = LINE_READ_MEETS;
 const STRIP_READ_ATS = [_]OffEndAt{ OFF_END_ATS[5], LINE_READ_ATS[2], OFF_END_ATS[6] };
 
+/// The chains whose first step leaves a face on a plane off its own corners (D28), the
+/// off-end family's mechanism a dimension up (`offPlaneFirst`): the face's edge at its
+/// corner off the plane is `OFF_PLANE_EDGE` long and on its own line, as far off the
+/// plane, and a later boolean may read "on the face" by the plane in one place and by the
+/// outline (the corners, the loop's edges) in another. Three ways D28 leaves it:
+/// - `beside`: a box (0, 0, 0)–(2, 4, 1) joined to a larger one beside it,
+///   (2, 0, 0)–(6, 4, 1 − h): the tops one plane by their reach, the larger's taken (it
+///   moves the kept fragments least), the smaller's corners at x = 0 h over it;
+/// - `tilt`: a box (0, 0, 0)–(6, 4, 1) joined to a prism over x 5..8 whose top rises from
+///   1 at x = 5 to 1 + h at x = 8 (h/3 rad, within the angular tolerance): the box's top
+///   taken, the prism's far corners h over it;
+/// - `middle`: a box (0, 0, 0)–(4, 4, 4) joined to (4 + h, 4, 0)–(8, 8, 4), touching along
+///   a line: their sides facing apart one group the tie rule tells apart only by the
+///   operands' order, on the plane between them (7ff53f11), the first box's side's free
+///   corners h/2 inside it (outside it when h is negative, the boxes overlapping).
+const OffPlaneWay = enum { beside, tilt, middle };
+const OffPlaneStep = struct { name: []const u8, way: OffPlaneWay };
+const OFF_PLANE_STEPS = [_]OffPlaneStep{
+    .{ .name = "a box beside a larger one, its top h over the larger's", .way = .beside },
+    .{ .name = "a prism's top tilted h over a box's at its far end", .way = .tilt },
+    .{ .name = "two boxes touching along a line, their sides h apart", .way = .middle },
+};
+/// The length of the face's edge off the plane, and the face's length across it from the
+/// edge (`beside`, `tilt`: the outline, from the edge to the far corners on the plane,
+/// lies off it by a share of the corners' offset).
+const OFF_PLANE_EDGE = 4;
+const OFF_PLANE_BESIDE_LENGTH = 6;
+const OFF_PLANE_TILT_LENGTH = 8;
+/// The second operand's size: how far its body reaches from the face, and how wide a
+/// corner's or a ridge's opens.
+const OFF_PLANE_DEPTH = 1;
+const OFF_PLANE_SPREAD = 0.5;
+/// The first step's h in intersection tolerances and `OFF_PLANE_BAND`s: none, below the
+/// rounding band, the zone's half, near the tolerance, and the tolerance less and more
+/// than the band, either way (for `middle`, the sides' gap: the plane half of it off).
+const OFF_PLANE_HEIGHTS = [_][2]f64{ .{ 0, 0 }, .{ 0, 0.01 }, .{ 0.25, 0 }, .{ 0.9, 0 }, .{ 1, -1 }, .{ 1, 1 }, .{ -0.25, 0 }, .{ -0.9, 0 }, .{ -1, 1 }, .{ -1, -1 } };
+const FAST_OFF_PLANE_HEIGHTS = [_][2]f64{.{ 0.9, 0 }};
+/// Ten times the rounding band (D27) at the solids' size.
+const OFF_PLANE_BAND = 1e-12;
+/// What meets the face, and where: a tetrahedron's corner from outside the face, a
+/// wedge's ridge across the edge off the plane or along it, or a box's face parallel to
+/// the face or turned `OFF_PLANE_TILT` about the edge's direction; at `along` the edge
+/// from the corner off the plane, `inward` from the edge into the face (in tolerances and
+/// lengths: on the edge, in its strip, clear of it), a face's `foot` about that point
+/// (along the edge and inward).
+const OffPlaneShape = enum { corner, ridge_across, ridge_along, face };
+const OffPlaneMeet = struct { name: []const u8, shape: OffPlaneShape, along: f64, inward: [2]f64 = .{ 0, 0 }, foot: [2][2]f64 = .{ .{ -1, 1 }, .{ -1, 1 } }, tilt: f64 = 0 };
+const OFF_PLANE_TILT = 4e-5;
+const OFF_PLANE_MEETS = [_]OffPlaneMeet{
+    .{ .name = "a corner at the face's corner", .shape = .corner, .along = 0 },
+    .{ .name = "a corner at the edge's middle", .shape = .corner, .along = OFF_PLANE_EDGE / 2 },
+    .{ .name = "a corner in the edge's strip", .shape = .corner, .along = OFF_PLANE_EDGE / 2, .inward = .{ 1.5, 0 } },
+    .{ .name = "a corner inside the face", .shape = .corner, .along = OFF_PLANE_EDGE / 2, .inward = .{ 0, 0.5 } },
+    .{ .name = "a ridge across the edge", .shape = .ridge_across, .along = OFF_PLANE_EDGE / 2 },
+    .{ .name = "a ridge along the edge", .shape = .ridge_along, .along = OFF_PLANE_EDGE / 2 },
+    .{ .name = "a ridge along the edge's strip", .shape = .ridge_along, .along = OFF_PLANE_EDGE / 2, .inward = .{ 1.5, 0 } },
+    .{ .name = "a face over the face's corner", .shape = .face, .along = 0 },
+    .{ .name = "a face across the edge", .shape = .face, .along = OFF_PLANE_EDGE / 2 },
+    .{ .name = "a face inside the face from the edge's strip", .shape = .face, .along = OFF_PLANE_EDGE / 2, .inward = .{ 1.5, 0 }, .foot = .{ .{ -1, 1 }, .{ 0, 1 } } },
+    .{ .name = "a face across the edge, turned", .shape = .face, .along = OFF_PLANE_EDGE / 2, .tilt = OFF_PLANE_TILT },
+};
+const FAST_OFF_PLANE_MEETS = [_]OffPlaneMeet{ OFF_PLANE_MEETS[1], OFF_PLANE_MEETS[8] };
+/// Where the meeting point lies over the face, from the plane toward the outline there, in
+/// intersection tolerances and the outline's height over the plane: past the plane's
+/// reach, at it and within it on the far side from the outline, on the plane, on the
+/// outline, within the outline's reach, at it and past it beyond the outline.
+const OffPlaneAt = struct { name: []const u8, xsects: f64, height: f64 };
+const OFF_PLANE_ATS = [_]OffPlaneAt{
+    .{ .name = "past the plane", .xsects = -1.5, .height = 0 },
+    .{ .name = "at the plane's reach", .xsects = -1, .height = 0 },
+    .{ .name = "within the plane's reach", .xsects = -0.5, .height = 0 },
+    .{ .name = "on the plane", .xsects = 0, .height = 0 },
+    .{ .name = "on the outline", .xsects = 0, .height = 1 },
+    .{ .name = "within the outline's reach", .xsects = 0.5, .height = 1 },
+    .{ .name = "at the outline's reach", .xsects = 1, .height = 1 },
+    .{ .name = "past the outline", .xsects = 1.5, .height = 1 },
+};
+const FAST_OFF_PLANE_ATS = [_]OffPlaneAt{ OFF_PLANE_ATS[2], OFF_PLANE_ATS[5] };
+/// Cases left out until their fix: none.
+const OffPlaneCase = struct { step: []const u8, height: [2]f64, meet: []const u8, at: []const u8 };
+const OFF_PLANE_LEFT_OUT = [_]OffPlaneCase{};
+
 fn pick(full: []const f64, fast: []const f64) []const f64 {
     return if (FULL) full else fast;
 }
@@ -1542,4 +1624,211 @@ fn offEndMeeting(meet: OffEndMeet, point: Vec3, inward: Vec3) !Body {
         points[k + 1] = vec.add(base, vec.add(vec.scale(inward, OFF_END_SPREAD * @cos(turn)), vec.scale(side, OFF_END_SPREAD * @sin(turn))));
     }
     return hullOf(ZONE, &points);
+}
+
+test "edge matrix: a chain's face on a plane off its corners, met by a corner, a ridge or a face by the plane or the outline" {
+    // A first step (its operands a case of their own) leaves a face on a plane h off the
+    // corners at one of its edges, that edge on its own line as far off (`offPlaneFirst`:
+    // a coplanar group's plane taken from the other operand, a tilted top's corners off
+    // the box's plane it took, or the plane between two sides facing apart; past the
+    // tolerance the tops stay apart, the corner on its own top), and a tetrahedron's
+    // corner, a wedge's ridge or a box's face meets the face at its corner, on the edge,
+    // in the edge's strip or inside, from the plane toward the outline: off both, within
+    // reach of one and not the other, at either's reach (the off-end family's mechanism,
+    // a6e9ba4f, for a face: "on the face" read by the plane or by the loop). The cases
+    // that fail are left out until their fix (`OFF_PLANE_LEFT_OUT`)
+    talloc.begin();
+    defer talloc.end();
+    var tally: Tally = .{ .family = "face on a plane off its corners" };
+    for (OFF_PLANE_STEPS) |config| for (if (FULL) &OFF_PLANE_HEIGHTS else &FAST_OFF_PLANE_HEIGHTS) |height| {
+        try offPlaneRun(&tally, config, height, if (FULL) &OFF_PLANE_MEETS else &FAST_OFF_PLANE_MEETS, if (FULL) &OFF_PLANE_ATS else &FAST_OFF_PLANE_ATS);
+    };
+    try tally.finish();
+}
+
+test "edge matrix: a chain's first step leaves a face on a plane off its corners at one edge" {
+    // What the family above stands on (`offPlaneFirst`): one face at the corner, facing
+    // as expected, on a plane the corner lies off by the offset expected, either way (the
+    // sides facing apart, or overlapping: the plane between them either way), and
+    // (`beside`, `tilt`) through the corners at the far side
+    talloc.begin();
+    defer talloc.end();
+    const x = xsectOf(1);
+    for (OFF_PLANE_STEPS) |config| for ([_]f64{ 0.9 * x, -0.9 * x }) |h| {
+        errdefer std.debug.print("{s}, h {e}\n", .{ config.name, h });
+        var first = try offPlaneFirst(config.way, h);
+        defer first.deinit();
+        const face = OffPlaneFace.of(config.way, h);
+        var found: ?types.FaceIndex = null;
+        for (first.coedges.items, 0..) |c, k| {
+            if (c.tombstone) continue;
+            if (vec.distance(first.point(first.coedgeStart(types.CoedgeIndex.of(k))), face.corner) > OFF_PLANE_BAND) continue;
+            const f = first.loop(c.loop).face;
+            const plane = first.geometry.planes.items[first.face(f).surface.index];
+            const facing = vec.dot(plane.frame.z, face.out);
+            if (@abs(facing) < 0.99) continue;
+            if (found) |had| try testing.expectEqual(had, f) else found = f;
+            try testing.expectApproxEqAbs(face.off, std.math.sign(facing) * plane.height(face.corner), OFF_PLANE_BAND);
+            if (face.on) |p| try testing.expectApproxEqAbs(0, plane.height(p), OFF_PLANE_BAND);
+        }
+        try testing.expect(found != null);
+    };
+}
+
+/// The first step of the chain (`OffPlaneWay`), the corners off the face's plane by `h`
+/// (for `middle`, the sides `h` apart): the union of `offPlaneOperands`; refused when it
+/// is.
+fn offPlaneFirst(way: OffPlaneWay, h: f64) !Body {
+    var a, var b = try offPlaneOperands(way, h);
+    defer a.deinit();
+    defer b.deinit();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    return pipeline.boolean(talloc.allocator(), &a, &b, .@"union", .{}, &diag, null);
+}
+
+/// The two solids the first step joins (`OffPlaneWay`).
+fn offPlaneOperands(way: OffPlaneWay, h: f64) ![2]Body {
+    const t = Tolerance.fromZone(ZONE);
+    switch (way) {
+        .beside => {
+            var a = try helpers.boxAt(t, vec.ZERO3, .{ 2, OFF_PLANE_EDGE, 1 });
+            errdefer a.deinit();
+            return .{ a, try helpers.boxAt(t, .{ 2, 0, 0 }, .{ OFF_PLANE_BESIDE_LENGTH, OFF_PLANE_EDGE, 1 - h }) };
+        },
+        .tilt => {
+            var a = try helpers.boxAt(t, vec.ZERO3, .{ 6, OFF_PLANE_EDGE, 1 });
+            errdefer a.deinit();
+            const points = [_]Vec3{ .{ 5, 0, 0 }, .{ 5, OFF_PLANE_EDGE, 0 }, .{ OFF_PLANE_TILT_LENGTH, 0, 0 }, .{ OFF_PLANE_TILT_LENGTH, OFF_PLANE_EDGE, 0 }, .{ 5, 0, 1 }, .{ 5, OFF_PLANE_EDGE, 1 }, .{ OFF_PLANE_TILT_LENGTH, 0, 1 + h }, .{ OFF_PLANE_TILT_LENGTH, OFF_PLANE_EDGE, 1 + h } };
+            return .{ a, try hullOf(ZONE, &points) };
+        },
+        .middle => {
+            var a = try helpers.boxAt(t, vec.ZERO3, .{ 4, 4, 4 });
+            errdefer a.deinit();
+            return .{ a, try helpers.boxAt(t, .{ 4 + h, 4, 0 }, .{ 8, 8, 4 }) };
+        },
+    }
+}
+
+/// The face a first step leaves (`offPlaneFirst`) at its corner off the plane: the corner,
+/// the way along its edge off the plane and inward across the face, the face's outward
+/// normal, the corner's height over the plane along it, the face's length across from the
+/// edge (null: the outline is off the plane alike all over), and a corner on the plane.
+const OffPlaneFace = struct {
+    corner: Vec3,
+    along: Vec3,
+    inward: Vec3,
+    out: Vec3,
+    off: f64,
+    length: ?f64,
+    on: ?Vec3,
+
+    fn of(way: OffPlaneWay, h: f64) OffPlaneFace {
+        return switch (way) {
+            .beside => .{ .corner = .{ 0, 0, 1 }, .along = vec.Y3, .inward = vec.X3, .out = vec.Z3, .off = h, .length = OFF_PLANE_BESIDE_LENGTH, .on = .{ OFF_PLANE_BESIDE_LENGTH, 0, 1 - h } },
+            .tilt => .{ .corner = .{ OFF_PLANE_TILT_LENGTH, 0, 1 + h }, .along = vec.Y3, .inward = .{ -1, 0, 0 }, .out = vec.Z3, .off = h, .length = OFF_PLANE_TILT_LENGTH, .on = .{ 0, 0, 1 } },
+            .middle => .{ .corner = .{ 4, 0, 4 }, .along = .{ 0, 0, -1 }, .inward = vec.Y3, .out = vec.X3, .off = -h / 2, .length = null, .on = null },
+        };
+    }
+
+    /// The outline's height over the plane `in` from the edge: the corners' offset, less
+    /// the share of the way to the far corners on the plane.
+    fn offAt(self: OffPlaneFace, in: f64) f64 {
+        return if (self.length) |l| self.off * (1 - in / l) else self.off;
+    }
+
+    /// The point of the plane `along` the edge from the corner and `in` from the edge.
+    fn under(self: OffPlaneFace, along: f64, in: f64) Vec3 {
+        const foot = vec.addScaled(self.corner, self.out, -self.off);
+        return vec.addScaled(vec.addScaled(foot, self.along, along), self.inward, in);
+    }
+};
+
+/// The cases of one first step (`offPlaneFirst`, `height` in intersection tolerances and
+/// `OFF_PLANE_BAND`s): its operands, then each of `meets` at each of `ats` over the face,
+/// under the matrix's oracles (`run`); every case counted not built when the first step is
+/// refused, and the cases of `OFF_PLANE_LEFT_OUT` left out.
+fn offPlaneRun(tally: *Tally, config: OffPlaneStep, height: [2]f64, meets: []const OffPlaneMeet, ats: []const OffPlaneAt) !void {
+    const x = xsectOf(1);
+    const h = height[0] * x + height[1] * OFF_PLANE_BAND;
+    // The first step's operands, a case of their own
+    var name: [240]u8 = undefined;
+    const operands = offPlaneOperands(config.way, h);
+    try run(tally, try std.fmt.bufPrint(&name, "{s}, h {e}: the first step", .{ config.name, h }), if (operands) |o| o[0] else |err| err, if (operands) |o| o[1] else |err| err, false);
+    var first = offPlaneFirst(config.way, h) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        const count = meets.len * ats.len;
+        tally.cases += count;
+        tally.unbuilt += count;
+        return;
+    };
+    defer first.deinit();
+    const face = OffPlaneFace.of(config.way, h);
+    for (meets) |meet| {
+        const in = meet.inward[0] * x + meet.inward[1];
+        // The outline's height there, and the way from the plane toward it
+        const off = face.offAt(in);
+        const sign: f64 = if (off < 0) -1 else 1;
+        const base = face.under(meet.along, in);
+        var last: ?f64 = null;
+        for (ats) |at| {
+            const s = at.xsects * x + at.height * @abs(off);
+            // Points one to rounding (no offset) are one case
+            if (last) |l| if (@abs(s - l) < OFF_PLANE_BAND) continue;
+            last = s;
+            if (offPlaneLeftOut(config, height, meet, at)) continue;
+            const label = try std.fmt.bufPrint(&name, "{s}, h {e}; {s}, {s}: {d:.3} tolerances from the plane, {d:.3} from the outline", .{ config.name, h, meet.name, at.name, @abs(s) / x, @abs(s - @abs(off)) / x });
+            try run(tally, label, helpers.moved(&first, vec.ZERO3), offPlaneMeeting(meet, face, vec.addScaled(base, face.out, sign * s)), false);
+        }
+    }
+}
+
+/// Whether a case is one of `OFF_PLANE_LEFT_OUT`.
+fn offPlaneLeftOut(config: OffPlaneStep, height: [2]f64, meet: OffPlaneMeet, at: OffPlaneAt) bool {
+    for (OFF_PLANE_LEFT_OUT) |out| {
+        if (std.mem.eql(u8, out.step, config.name) and std.meta.eql(out.height, height) and std.mem.eql(u8, out.meet, meet.name) and std.mem.eql(u8, out.at, at.name)) return true;
+    }
+    return false;
+}
+
+/// The second operand meeting `face` at `point`, its body outside the face: a
+/// tetrahedron, its corner there; a wedge, its ridge through there across the face's edge
+/// or along it; or a box, its bottom through there over `meet.foot`, turned `meet.tilt`
+/// about the edge's direction.
+fn offPlaneMeeting(meet: OffPlaneMeet, face: OffPlaneFace, point: Vec3) !Body {
+    switch (meet.shape) {
+        .corner => {
+            const base = vec.addScaled(point, face.out, OFF_PLANE_DEPTH);
+            var points: [4]Vec3 = .{ point, undefined, undefined, undefined };
+            for (0..3) |k| {
+                const turn = 2 * std.math.pi * @as(f64, @floatFromInt(k)) / 3;
+                points[k + 1] = vec.add(base, vec.add(vec.scale(face.inward, OFF_PLANE_SPREAD * @cos(turn)), vec.scale(face.along, OFF_PLANE_SPREAD * @sin(turn))));
+            }
+            return hullOf(ZONE, &points);
+        },
+        .ridge_across, .ridge_along => {
+            const ridge = if (meet.shape == .ridge_across) face.inward else face.along;
+            const open = if (meet.shape == .ridge_across) face.along else face.inward;
+            var points: [6]Vec3 = undefined;
+            for ([_]f64{ -1, 1 }, 0..) |end, i| {
+                const on = vec.addScaled(point, ridge, end * OFF_PLANE_DEPTH);
+                const far = vec.addScaled(on, face.out, OFF_PLANE_DEPTH);
+                points[3 * i] = on;
+                points[3 * i + 1] = vec.addScaled(far, open, OFF_PLANE_SPREAD);
+                points[3 * i + 2] = vec.addScaled(far, open, -OFF_PLANE_SPREAD);
+            }
+            return hullOf(ZONE, &points);
+        },
+        .face => {
+            const across = vec.add(vec.scale(face.inward, @cos(meet.tilt)), vec.scale(face.out, @sin(meet.tilt)));
+            const up = vec.sub(vec.scale(face.out, @cos(meet.tilt)), vec.scale(face.inward, @sin(meet.tilt)));
+            var points: [8]Vec3 = undefined;
+            var n: usize = 0;
+            for (meet.foot[0]) |a| for (meet.foot[1]) |b| for ([_]f64{ 0, OFF_PLANE_DEPTH }) |z| {
+                points[n] = vec.addScaled(vec.addScaled(vec.addScaled(point, face.along, a), across, b), up, z);
+                n += 1;
+            };
+            return hullOf(ZONE, &points);
+        },
+    }
 }
