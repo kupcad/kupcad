@@ -310,15 +310,9 @@ const FAST_OFF_END_MEETS = [_]OffEndMeet{ OFF_END_MEETS[0], OFF_END_MEETS[2] };
 /// wide it opens.
 const OFF_END_DEPTH = 1;
 const OFF_END_SPREAD = 0.5;
-/// Cases left out until their fix: a ridge 0.3 rad to the edge, past the segment's reach
-/// and at the line's, in the end's strip, the slab's bottom over the low top. NotValid in
-/// place, mirrored and moved (the intersection's loop wound backwards by 2.6e-10 and
-/// 4e-10, `loop_winding`).
+/// Cases left out until their fix: none.
 const OffEndCase = struct { step: []const u8, height: [2]f64, along: [2]f64, meet: []const u8, at: []const u8 };
-const OFF_END_LEFT_OUT = [_]OffEndCase{
-    .{ .step = OFF_END_STEPS[2].name, .height = .{ -0.9, 0 }, .along = OFF_END_ALONG[0], .meet = OFF_END_MEETS[3].name, .at = OFF_END_ATS[6].name },
-    .{ .step = OFF_END_STEPS[2].name, .height = .{ -1, 1 }, .along = OFF_END_ALONG[0], .meet = OFF_END_MEETS[3].name, .at = OFF_END_ATS[6].name },
-};
+const OFF_END_LEFT_OUT = [_]OffEndCase{};
 
 /// A family about edge–edge's line reading (`pave.Filler.crossingOf`), run with the suite:
 /// a wedge's ridge at a shallow angle to the off-end family's edge, half along it, past
@@ -334,6 +328,17 @@ const LINE_READ_ATS = [_]OffEndAt{
     OFF_END_ATS[5],
     .{ .name = "three quarters of the line's reach past it", .xsects = 0.75, .height = 1 },
 };
+
+/// A family about an end's strip read by the line (`pave.Filler.stripAt`), run with the
+/// suite: a wedge's ridge at a shallow angle to the off-end family's edge, 1.5 and 2
+/// tolerances from its far end, within the line's reach, three quarters of it and at it,
+/// past the segment's; the far end over the line or under it by about the tolerance. A
+/// model's line in the top's plane and one off it.
+const STRIP_READ_STEPS = [_]OffEndStep{ OFF_END_STEPS[0], OFF_END_STEPS[2] };
+const STRIP_READ_HEIGHTS = [_][2]f64{ .{ -1, 1 }, .{ -0.9, 0 }, .{ 1, -1 } };
+const STRIP_READ_ALONG = [_][2]f64{ .{ 1.5, 0 }, .{ 2, 0 } };
+const STRIP_READ_MEETS = LINE_READ_MEETS;
+const STRIP_READ_ATS = [_]OffEndAt{ OFF_END_ATS[5], LINE_READ_ATS[2], OFF_END_ATS[6] };
 
 fn pick(full: []const f64, fast: []const f64) []const f64 {
     return if (FULL) full else fast;
@@ -1336,6 +1341,23 @@ test "Off-end edges: a ridge at a shallow angle within reach of a chain's edge's
     var tally: Tally = .{ .family = "a ridge by an edge's line" };
     for (LINE_READ_STEPS) |config| for (LINE_READ_HEIGHTS) |height| {
         try offEndRun(&tally, config, height, &LINE_READ_ALONG, &LINE_READ_MEETS, &LINE_READ_ATS);
+    };
+    try tally.finish();
+}
+
+test "Off-end strips: a ridge at a shallow angle within reach of a chain's edge's line by its far end, past the segment's reach, made or refused alike mirrored, swapped and moved" {
+    // The off-end family's cases 1 and 2 (a6e9ba4f): a wedge's ridge at 0.3 rad to the
+    // edge, 1.5 tolerances from its far end, at the line's reach, crossed the end's
+    // upright edge 3.2e-5 under the corner and 1.5e-5 from the end of the edge's line,
+    // its foot past the segment's end. Read as off the edge, the front kept a sliver
+    // between the corner, that crossing and the edge's piece, whose line crossed the
+    // sliver's third side: the intersection's loop wound backwards (`loop_winding`). Each
+    // case under the matrix's oracles (`run`)
+    talloc.begin();
+    defer talloc.end();
+    var tally: Tally = .{ .family = "a ridge by an edge's line at its end" };
+    for (STRIP_READ_STEPS) |config| for (STRIP_READ_HEIGHTS) |height| {
+        try offEndRun(&tally, config, height, &STRIP_READ_ALONG, &STRIP_READ_MEETS, &STRIP_READ_ATS);
     };
     try tally.finish();
 }

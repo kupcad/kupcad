@@ -1232,13 +1232,22 @@ const Filler = struct {
     }
 
     /// `endStrip` for a point `q` reaching `reach`, not yet a merged vertex: refused when
-    /// within its reach and the edge's gap of edge `e` of operand `k` with its foot in an
-    /// end's strip.
+    /// on edge `e` of operand `k` (`onEdgeVerdict`) with its foot in an end's strip. Past
+    /// the segment's end the segment reads nothing: its end is the end vertex, which
+    /// vertex–vertex merged with the point or not. The line reads to its ends' feet
+    /// (`lineDistance`), which no vertex holds where the line lies off its ends: a point
+    /// past the segment's end within reach of the line's end is on the edge at its end,
+    /// not its end vertex. A wedge's ridge crossed a block's upright edge 3.2e-5 under its
+    /// corner, 1.5e-5 from the end of the front's top edge's line, which a union had left
+    /// 1.8e-5 under the corner (a run joined on one of its edges' lines); read past the
+    /// segment's end as off the edge, the front kept a sliver between the corner, the
+    /// crossing and the top edge's piece, whose line crossed the sliver's third side: a
+    /// loop wound backwards (the edge matrix's off-end family, 2026-12-02).
     fn stripAt(self: *Filler, k: usize, e: types.EdgeIndex, q: Vec3, reach: f64) Error!void {
         const at = self.along(k, e, q) orelse return;
-        if (at.s < 0 or at.s > 1) return;
-        if (!try self.settle(self.onEdgeVerdict(k, e, at.distance, at.off_line, reach), .of(.edge, @backingInt(e)))) return;
-        return self.diag.fail(error.TooSmallEdge, .{ .code = .edge_too_short, .entity = .of(.edge, @backingInt(e)), .label = tooSmallLabel(k, self.stage.*), .measured = @min(at.from_start, at.span - at.from_start), .threshold = self.p.tol.xsect });
+        const chord = if (at.s < 0 or at.s > 1) std.math.inf(f64) else at.distance;
+        if (!try self.settle(self.onEdgeVerdict(k, e, chord, self.lineDistance(k, e, q), reach), .of(.edge, @backingInt(e)))) return;
+        return self.diag.fail(error.TooSmallEdge, .{ .code = .edge_too_short, .entity = .of(.edge, @backingInt(e)), .label = tooSmallLabel(k, self.stage.*), .measured = @max(0, @min(at.from_start, at.span - at.from_start)), .threshold = self.p.tol.xsect });
     }
 
     /// Merged vertex `v` as a pave of edge `e` of operand `k` at `at`; `TooSmallEdge`,

@@ -550,7 +550,14 @@ crossing is the segments' where they meet, else the nearest pairing's. Read by t
 segments alone, a wedge's ridge at 0.3 rad to such an edge, 2.24e-5 from its segment and
 1e-5 from its line, passed it while vertex–edge put the ridge's crossing of the edge's face
 on it: three paves where the ridge met the edge once, an edge with four coedges (the edge
-matrix's off-end family, 2026-12-02).
+matrix's off-end family, 2026-12-02). An end's strip is read the same way
+(`pave.Filler.stripAt`): past the segment's end the segment reads nothing (its end is the
+end vertex, which vertex–vertex decided), but the line reads to its ends' feet, which no
+vertex holds; a point there within reach of the line is on the edge at its end, not its
+end vertex, and is refused (`edge_too_short`). Read as off the edge, a ridge's crossing of
+a block's upright edge 3.2e-5 under the corner and 1.5e-5 from the end of the top edge's
+line (1.8e-5 under the corner) left a sliver of the front that the top edge's piece, on
+its line, crossed: a loop wound backwards (the same family).
 
 **Two tiers of numeric decision** (RTCD ch. 11, BKOS ch. 2 and 9):
 1. Combinatorial decisions in 2D — the order of edges around a vertex in the overlay,
