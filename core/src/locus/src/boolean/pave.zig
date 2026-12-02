@@ -2382,8 +2382,9 @@ const Filler = struct {
         if (imprint_a or imprint_b) {
             const entry = try p.section_line_of.getOrPut(self.allocator, segment);
             if (!entry.found_existing) {
-                // Merged vertices more than the welding distance apart: a line
-                try p.section_lines.append(self.allocator, curves.Line.through(p.point(segment[0]), p.point(segment[1])).?);
+                // Merged vertices more than the welding distance apart: a line, known
+                // between them (`Line.between`)
+                try p.section_lines.append(self.allocator, curves.Line.between(p.point(segment[0]), p.point(segment[1])).?);
                 entry.value_ptr.* = @intCast(p.section_lines.items.len - 1);
             }
         }

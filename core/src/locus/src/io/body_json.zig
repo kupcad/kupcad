@@ -58,9 +58,30 @@ pub const Schema = struct {
     pub const Face = struct { surface: Ref, same_sense: bool, first_loop: ?u32, shell: u32, next_in_shell: ?u32, uv_box: ?[4]f64, approx: bool, tag: u32, attribute: u32 = 0 };
     pub const Shell = struct { first_face: ?u32, next_in_body: ?u32, kind: []const u8 };
     pub const Frame = struct { origin: Vec3, x: Vec3, y: Vec3, z: Vec3 };
+    /// `known` is new since 2026-12-02 (`Line.known`, the span a line drawn through two
+    /// points is known along), written only for such a line: a file without it reads as a
+    /// line known everywhere, and a body of none writes as before.
+    pub const Line = struct {
+        o: Vec3,
+        d: Vec3,
+        known: ?[2]f64 = null,
+
+        pub fn jsonStringify(self: Line, jws: anytype) !void {
+            try jws.beginObject();
+            try jws.objectField("o");
+            try jws.write(self.o);
+            try jws.objectField("d");
+            try jws.write(self.d);
+            if (self.known) |k| {
+                try jws.objectField("known");
+                try jws.write(k);
+            }
+            try jws.endObject();
+        }
+    };
     pub const Geometry = struct {
         points: []const Vec3,
-        lines: []const struct { o: Vec3, d: Vec3 },
+        lines: []const Line,
         circles: []const struct { c: Vec3, x: Vec3, y: Vec3, r: f64 },
         ellipses: []const struct { c: Vec3, x: Vec3, y: Vec3, a: f64, b: f64 },
         nurbs_curves: []const struct { degree: u8, knots: []const f64, points: []const Vec4 },
@@ -205,7 +226,7 @@ fn toSchema(allocator: std.mem.Allocator, body: *const Body) Error!Schema {
     const g = &body.geometry;
     const G = Schema.Geometry;
     var lines = try allocator.alloc(std.meta.Child(@FieldType(G, "lines")), g.lines.items.len);
-    for (g.lines.items, 0..) |l, i| lines[i] = .{ .o = l.o, .d = l.d };
+    for (g.lines.items, 0..) |l, i| lines[i] = .{ .o = l.o, .d = l.d, .known = l.known };
     var circles = try allocator.alloc(std.meta.Child(@FieldType(G, "circles")), g.circles.items.len);
     for (g.circles.items, 0..) |c, i| circles[i] = .{ .c = c.c, .x = c.x, .y = c.y, .r = c.r };
     var ellipses = try allocator.alloc(std.meta.Child(@FieldType(G, "ellipses")), g.ellipses.items.len);
@@ -294,7 +315,11 @@ pub fn load(allocator: std.mem.Allocator, text: []const u8) Error!Body {
     }
     for (s.geometry.lines) |l| {
         try finite(.{ l.o, l.d });
-        _ = try g.addLine(allocator, .{ .o = l.o, .d = l.d });
+        if (l.known) |k| {
+            try finite(.{k});
+            if (!(k[1] > k[0])) return error.Malformed;
+        }
+        _ = try g.addLine(allocator, .{ .o = l.o, .d = l.d, .known = l.known });
     }
     for (s.geometry.circles) |c| {
         try finite(.{ c.c, c.x, c.y, c.r });

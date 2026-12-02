@@ -874,6 +874,35 @@ const GM_HULL_MOVE: vec.Vec3 = .{ 0, 1, 0 };
 const GM_HULL_NUDGE: vec.Vec3 = .{ -2.000000005684342e-5, 0, 2e-5 };
 const GM_HULL_SHIFTS = [_]f64{ 0, -4e-6, -6.3e-5 };
 const GM_HULL_LIFTS = [_]f64{ 0, -3e-6, 4e-6, 1.3e-5 };
+/// Find gl (the locus session on 18a39230, session 1, run 64865), as the fuzzer drew it at
+/// the tests' zone: the wall with a gap of `GL_FIRST_XSECTS` tolerances about `GL_FIRST_AT`
+/// across `GL_FIRST_LO` to `GL_FIRST_HI`, moved `GL_FIRST_MOVE` and nudged `GL_FIRST_NUDGE`;
+/// the wall with a gap of `GL_SECOND_XSECTS` about `GL_SECOND_AT` across `GL_SECOND_LO` to
+/// `GL_SECOND_HI`, moved `GL_SECOND_MOVE` and nudged `GL_SECOND_NUDGE`; the hull of `GL_HULL`
+/// moved `GL_HULL_MOVE` and nudged `GL_HULL_NUDGE`, each of `GL_HULL_SLIDES` more in y; the
+/// chain moved whole as the find was (`GL_TURN` about y, then shifted `GL_SHIFT`). The
+/// second wall's corner edge runs 2e-3 down from the union's top, then a section 0.5 long
+/// below it, to the hull's corner 1.94e-5 off the corner edge's line at a tolerance of
+/// 2e-5 in the find; then the hull nearer, and farther by less and by more than the band
+/// the wall's line carried 3e5 out when it was taken as known along the 2e-3 alone.
+const GL_FIRST_XSECTS: f64 = 2.1;
+const GL_FIRST_AT: vec.Vec3 = .{ 2, 3, 1 };
+const GL_FIRST_LO: vec.Vec3 = .{ 1, 0, 0 };
+const GL_FIRST_HI: vec.Vec3 = .{ 3, 4, 2 };
+const GL_FIRST_MOVE: vec.Vec3 = .{ -1, -1, 0 };
+const GL_FIRST_NUDGE: vec.Vec3 = .{ 0, 0, -2e-3 };
+const GL_SECOND_XSECTS: f64 = 3;
+const GL_SECOND_AT: vec.Vec3 = .{ 1, 1, 2 };
+const GL_SECOND_LO: vec.Vec3 = .{ 2, 1, 1 };
+const GL_SECOND_HI: vec.Vec3 = .{ 3, 3, 2 };
+const GL_SECOND_MOVE: vec.Vec3 = .{ 0, -1, 0 };
+const GL_SECOND_NUDGE: vec.Vec3 = .{ -5e-6, 0, 1e-5 };
+const GL_HULL = [_]vec.Vec3{ .{ 2, 3, 0 }, .{ 4, 4, 1 }, .{ 2, 3, 1 }, .{ 0, 1, 2 }, .{ 3, 4, 1 }, .{ 2, 2, 4 }, .{ 4, 2, 4 } };
+const GL_HULL_MOVE: vec.Vec3 = .{ 0, 0, 0.5 };
+const GL_HULL_NUDGE: vec.Vec3 = .{ 2e-5, -2.0000000063948848e-5, 0 };
+const GL_HULL_SLIDES = [_]f64{ 0, 3e-6, -1e-6, -3e-6 };
+const GL_TURN: f64 = std.math.pi / 4.0;
+const GL_SHIFT: vec.Vec3 = .{ 1e5, -2e5, 3e5 };
 /// The families' six moves (`expectMovedAlike`): in place, a quarter and a half turn about
 /// z, mirrored, far out, far out mirrored.
 const GI_MOVES = [_]Affine{
@@ -5153,6 +5182,111 @@ test "Fuzz solids: a run two source lines hold as near the faces to rounding is 
     }
 }
 
+test "Fuzz solids: a model's edge cut short is known along its whole line, not the piece's span, a wall's corner edge joined with a section below it, made alike turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find gl on 18a39230 (run 64865): wall ∪ wall ∩ hull, a
+    // tetrahedron. Its edge down the second wall's corner is two pieces: the corner edge
+    // 2e-3 long, then a section 0.5 long to the hull's corner. The wall's line lies nearer
+    // the faces (1.06e-5 against the section's 1.21e-5) and holds the hull's corner 1.94e-5
+    // off it at a tolerance of 2e-5. Taken as known along the 2e-3 of the run alone
+    // (`simplify.Known`, a lever of 500), it held it clearly in place, where the run took
+    // it, and only to rounding moved whole 3e5 out (a band of 2.1e-6), where the run took
+    // the section's line and the area differed by 9.1e-6. The wall's line is a box's edge,
+    // given, known everywhere (`Line.known`); a section's is drawn through two points and
+    // known between them. The hull slid by each of `GL_HULL_SLIDES` in y; the step moved by
+    // each of the moves, either way round through the solids oracles; the chain made, moved
+    // whole by each move and the find's, either way round, made with its result's measures
+    // as in place; the chain mirrored
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var first = try glWall(GL_FIRST_XSECTS, GL_FIRST_AT, GL_FIRST_LO, GL_FIRST_HI, GL_FIRST_MOVE, GL_FIRST_NUDGE, &diag);
+    defer first.deinit();
+    var second = try glWall(GL_SECOND_XSECTS, GL_SECOND_AT, GL_SECOND_LO, GL_SECOND_HI, GL_SECOND_MOVE, GL_SECOND_NUDGE, &diag);
+    defer second.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &GL_HULL, &diag);
+    defer hull_shape.deinit();
+    var joined = try solid_boolean.tests.sound(&first, &second, .@"union");
+    defer joined.deinit();
+    const find_move = Affine.translate(GL_SHIFT).compose(&Affine.rotate(vec.Y3, GL_TURN));
+    for (GL_HULL_SLIDES) |slide| {
+        var cutter = try placedAbout(&hull_shape, vec.Z3, 0, GL_HULL_MOVE, vec.add(GL_HULL_NUDGE, .{ 0, slide, 0 }), &diag);
+        defer cutter.deinit();
+        var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (GI_MOVES, 0..) |move, m| {
+            errdefer std.debug.print("the hull slid {e} in y, move {d}\n", .{ slide, m });
+            outcomes[m] = try glStep(&first, &second, &cutter, &move, &diag);
+        }
+        errdefer std.debug.print("the hull slid {e} in y\n", .{slide});
+        try expectMovedAlike(&outcomes);
+        // The chain moved whole, the walls' union first and the hull first
+        const steps = [_]oracle.Step{ .{ .other = second, .op = .@"union" }, .{ .other = cutter, .op = .intersection } };
+        const swapped = [_]oracle.Step{.{ .other = joined, .op = .intersection }};
+        var made: ?Body = solid_boolean.pipeline.boolean(talloc.allocator(), &joined, &cutter, .intersection, .{}, &diag, null) catch |err| blk: {
+            try oracle.clean(err);
+            break :blk null;
+        };
+        defer if (made) |*body| body.deinit();
+        var made_swapped: ?Body = solid_boolean.pipeline.boolean(talloc.allocator(), &cutter, &joined, .intersection, .{}, &diag, null) catch |err| blk: {
+            try oracle.clean(err);
+            break :blk null;
+        };
+        defer if (made_swapped) |*body| body.deinit();
+        try testing.expect(made != null and made_swapped != null);
+        for (GI_MOVES[1..] ++ [_]Affine{find_move}, 1..) |move, m| {
+            errdefer std.debug.print("the chain moved whole, move {d}\n", .{m});
+            const reach = vec.length(move.point(vec.ZERO3)) + SOLID_REACH;
+            try expectGlMade(&first, &second, &cutter, &move, &diag);
+            if (made) |*result| try oracle.expectMovedWhole(&first, &steps, result, &move, reach, &diag);
+            if (made_swapped) |*result| try oracle.expectMovedWhole(&cutter, &swapped, result, &move, reach, &diag);
+        }
+        if (made) |*result| {
+            try oracle.expectMirrored(&first, &steps, result, SOLID_REACH, &diag);
+        } else try oracle.expectMirroredRefused(&first, steps[0..1], &cutter, .intersection, &diag);
+    }
+}
+
+/// Find gl's wall (`GapShape.wall`) with a gap of `xsects` tolerances about `at` across
+/// `lo` to `hi`, placed as the fuzzer places it: moved `move`, then nudged `nudge`.
+fn glWall(xsects: f64, at: vec.Vec3, lo: vec.Vec3, hi: vec.Vec3, move: vec.Vec3, nudge: vec.Vec3, diag: *Diagnostics) !Body {
+    var shape = try euWall(at, lo, hi, xsects, diag);
+    defer shape.deinit();
+    return placedAbout(&shape, vec.Z3, 0, move, nudge, diag);
+}
+
+/// Find gl's chain, every solid moved by `move` first, made: the walls' union, then its
+/// intersection with the hull (`cutter`) either way round (a refusal is the find's).
+fn expectGlMade(first: *const Body, second: *const Body, cutter: *const Body, move: *const Affine, diag: *Diagnostics) !void {
+    var moved: [3]Body = undefined;
+    var count: usize = 0;
+    defer for (moved[0..count]) |*body| body.deinit();
+    for ([_]*const Body{ first, second, cutter }) |body| {
+        moved[count] = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+        count += 1;
+    }
+    var joined = try solid_boolean.pipeline.boolean(talloc.allocator(), &moved[0], &moved[1], .@"union", .{}, diag, null);
+    defer joined.deinit();
+    var forward = try solid_boolean.pipeline.boolean(talloc.allocator(), &joined, &moved[2], .intersection, .{}, diag, null);
+    forward.deinit();
+    var swapped = try solid_boolean.pipeline.boolean(talloc.allocator(), &moved[2], &joined, .intersection, .{}, diag, null);
+    swapped.deinit();
+}
+
+/// Find gl's step: the walls' union, every solid moved by `move` first, with the hull,
+/// either way round through the solids oracles (`expectStepEitherWay`).
+fn glStep(first: *const Body, second: *const Body, cutter: *const Body, move: *const Affine, diag: *Diagnostics) ![oracle.OPS.len]BooleanOutcome {
+    var moved: [3]Body = undefined;
+    var count: usize = 0;
+    defer for (moved[0..count]) |*body| body.deinit();
+    for ([_]*const Body{ first, second, cutter }) |body| {
+        moved[count] = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+        count += 1;
+    }
+    var joined = try solid_boolean.tests.sound(&moved[0], &moved[1], .@"union");
+    defer joined.deinit();
+    return expectStepEitherWay(&joined, &moved[2], diag);
+}
+
 /// Find gk's (and gm's) last step: the first hull ∪ the wall ∪ the box (`swapped`: the box ∪
 /// that union), every solid moved by `move` first, with the last hull, either way round
 /// through the solids oracles (`expectStepEitherWay`).
@@ -7148,6 +7282,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // of the hull's side 2.5e-5 tall that the edge's line crossed, a loop wound backwards
         // (`NotValid`; a vertex within reach of an edge's line is on the edge)
         "solids 1 8 3 4 1 1 0 1 1 3 4 2 0 2 4 1 4 1 1 1 1 1 1 1 1 3 0 2 6 1 6 6 5 12 3 1 3 1 5 4 1 2 1 3 4 4 0 2 1 9 4 6 11 0 3 0 1 4 0 4 1 2 1 3 6 0 4 3 0 1 1 8 2 0 0 2 3 0 0 1 1 2 0 1 1 1 4 0 3 0 2 0 1 0 4 3 0 2 0 1 12 2 7 6 0",
+        // The locus session on 18a39230 (gl, run 64865): wall ∪ wall ∩ hull, a
+        // tetrahedron's edge joined from the second wall's corner edge (2e-3 long) and a
+        // section below it; the wall's line, nearer the faces, held the hull's corner 1.94e-5
+        // off it (a tolerance of 2e-5, known along the 2e-3 alone) clearly in place and to
+        // rounding moved whole 3e5 out, where the section's line was taken, the area 9.1e-6
+        // different (a model's edge is known along its whole line, `Line.known`)
+        "solids 3 1 3 2 1 3 3 0 4 1 0 2 2 -2 -2 14 12 3 1 3 1 5 1 2 3 1 1 3 2 1 2 1 4 -2 5 12 0 1 1 7 2 3 0 4 4 1 2 3 1 0 1 2 3 4 1 2 2 4 4 2 4 2 1 7 12 1 4 2 0 -1 0 1 3 1 1 2 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

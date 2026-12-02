@@ -650,7 +650,8 @@ fn throughEnds(body: *const Body, chain: *const Chain, lo: usize, hi: usize) ?Li
     const a = body.point(chain.vertices.items[lo]);
     const b = body.point(chain.vertices.items[hi]);
     const d = vec.normalized(vec.sub(b, a)) orelse return null;
-    return .{ .o = vec.scale(vec.add(a, b), 0.5), .d = d };
+    const half = vec.distance(a, b) / 2;
+    return .{ .o = vec.scale(vec.add(a, b), 0.5), .d = d, .known = .{ -half, half } };
 }
 
 /// Two records' heights over the faces tied to rounding, as the comparison a refusal of
@@ -697,7 +698,7 @@ fn offFaces(body: *const Body, line: Line, chain: *const Chain, lo: usize, hi: u
 /// run's ends (`throughEnds`), the two ends on it by construction.
 fn lineHolds(body: *const Body, line: Line, curve: ?CurveRef, chain: *const Chain, absorbed: *const Absorbed, lo: usize, hi: usize) Error!Holds {
     const tol = body.tol;
-    const known = Known.of(body, line, curve, chain, lo, hi);
+    const known = Known.of(line);
     var tally: canonical.Tally = .{};
     var stray: Stray = .{};
     for (chain.vertices.items[lo .. hi + 1], lo..) |v, k| {
@@ -743,43 +744,43 @@ fn onCurve(body: *const Body, maybe: ?CurveRef, chain: *const Chain, lo: usize, 
     return k < hi and body.edge(chain.edges.items[k]).curve.eql(curve);
 }
 
-/// Where a run's line is known: along it from `t0` to `t1`, between the farthest of the
-/// run's vertices on it by the body's record (`onCurve`), each where the rounding of its
-/// size leaves it. Off that span a point of the line is that rounding times the lever,
+/// Where a run's line is known: along the span its record carries (`Line.known`), between
+/// the two points it was drawn through, each where the rounding of its size leaves it, or
+/// everywhere for a line given (a model's edge, copied or moved: its direction one rounding
+/// off). Off that span a point of the line is that rounding times the lever,
 /// (|t − t0| + |t − t1|) / (t1 − t0), the bound of a line through two points each known
-/// to it: within the span the lever is 1, and past it a short edge's line carries its
-/// ends' rounding as far as it reaches. A run's line is its edges' (D28), and a section's
-/// is the line through its two merged vertices, so a line `hold` takes for a run may be a
-/// short edge's, its direction known to its ends' rounding over its length: a plate's
-/// upright edge 4.2e-4 long between a hull's two edges on another line 2e-4 less 7e-13
-/// beside it, its line held the hull's far vertices 0.5 away within the tolerance at the
-/// origin (by the band there, 2.8e-14, clear) and moved whole 2.2e3 out, where its
-/// direction was 3.7e-10 rad off and the band 2.8e-11, held one of them 8e-11 beyond
-/// it: the chain was one edge in place and two moved, a vertex more (find gg, the locus
-/// session on 59ce02d1). Measured at the lever, a point of the line within that much of
-/// the tolerance is at it (D27), alike wherever the run lies.
+/// to it: within the span the lever is 1, and past it a short span carries its ends'
+/// rounding as far as the line reaches. A run's line is its edges' (D28), and a section's
+/// is the line through its two merged vertices (`Line.between`), so a line `hold` takes
+/// for a run may be drawn over a short span, its direction known to its ends' rounding
+/// over that length: a section 4.2e-4 long down a plate's upright edge between a hull's
+/// two edges on another line 2e-4 less 7e-13 beside it, its line held the hull's far
+/// vertices 0.5 away within the tolerance at the origin (by the band there, 2.8e-14,
+/// clear) and moved whole 2.2e3 out, where its direction was 3.7e-10 rad off and the band
+/// 2.8e-11, held one of them 8e-11 beyond it: the chain was one edge in place and two
+/// moved, a vertex more (find gg, the locus session on 59ce02d1). Measured at the lever,
+/// a point of the line within that much of the tolerance is at it (D27), alike wherever
+/// the run lies. The span is the record's, not the run's vertices on it: a wall's corner
+/// edge, a box's, given, cut to a piece 2e-3 long by the run, was taken as known along
+/// those 2e-3 alone and held a hull's corner 0.5 below the tolerance less 5.8e-7 off it
+/// clearly in place and only to rounding moved whole 3e5 out (a lever of 500, a band of
+/// 2.1e-6), where the run took a section's line and the area moved 9.1e-6 (find gl, the
+/// locus session on 18a39230); and a box's edge cut to 3.5e-5 by a plate's nudged corner
+/// took a band of 9e-6 at 100 units in place.
 const Known = struct {
     line: Line,
-    t0: f64,
-    t1: f64,
 
-    fn of(body: *const Body, line: Line, curve: ?CurveRef, chain: *const Chain, lo: usize, hi: usize) Known {
-        var known: Known = .{ .line = line, .t0 = std.math.inf(f64), .t1 = -std.math.inf(f64) };
-        for (chain.vertices.items[lo .. hi + 1], lo..) |v, k| {
-            if (!onCurve(body, curve, chain, lo, hi, k)) continue;
-            const t = line.project(body.point(v));
-            known.t0 = @min(known.t0, t);
-            known.t1 = @max(known.t1, t);
-        }
-        return known;
+    fn of(line: Line) Known {
+        return .{ .line = line };
     }
 
     /// The size a measure between the line's point nearest `p` and `from` (a point of the
     /// other quantity measured, at its own rounding) is rounded at.
     fn scale(self: Known, p: vec.Vec3, from: vec.Vec3) f64 {
-        const t = self.line.project(p);
-        const span = self.t1 - self.t0;
-        const lever = if (span > 0) (@abs(t - self.t0) + @abs(t - self.t1)) / span else 1;
+        const lever = if (self.line.known) |k| blk: {
+            const t = self.line.project(p);
+            break :blk if (k[1] > k[0]) (@abs(t - k[0]) + @abs(t - k[1])) / (k[1] - k[0]) else 1;
+        } else 1;
         return @max(canonical.magnitude(&.{ p, from }), canonical.magnitude(&.{ p, self.line.o }) * lever);
     }
 };

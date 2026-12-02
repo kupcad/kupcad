@@ -24,11 +24,27 @@ pub const Sample = nurbs.Sample;
 pub const Line = struct {
     o: Vec3,
     d: Vec3,
+    /// Where along it the line is known (D28's lines by provenance; `simplify.Known`): the
+    /// parameters of the two points it was drawn through (`between`), its direction their
+    /// difference, known to their rounding over that span alone and to it times the lever
+    /// off it; null, everywhere, for a line given, a model's edge or a copy or a move of
+    /// one, its direction one rounding off. Carried with the record wherever it is copied
+    /// or moved.
+    known: ?[2]f64 = null,
 
     /// Through `a` and `b`, `t = 0` at `a` and `t = |b − a|` at `b`; null when they coincide.
+    /// A model's edge between its given corners: known everywhere.
     pub fn through(a: Vec3, b: Vec3) ?Line {
         const d = vec.normalized(vec.sub(b, a)) orelse return null;
         return .{ .o = a, .d = d };
+    }
+
+    /// `through` for two points found, not given (merged vertices, a run's ends): known
+    /// between them alone, `[0, |b − a|]`.
+    pub fn between(a: Vec3, b: Vec3) ?Line {
+        var line = through(a, b) orelse return null;
+        line.known = .{ 0, line.project(b) };
+        return line;
     }
 
     pub fn domain(_: Line) Domain {

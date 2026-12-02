@@ -150,6 +150,12 @@ pub const Curve = struct {
     }
 };
 
+/// A line's known span (`Line.known`) under a map that scales its parameter by `by`.
+fn scaled(known: ?[2]f64, by: f64) ?[2]f64 {
+    const k = known orelse return null;
+    return .{ k[0] * by, k[1] * by };
+}
+
 /// `c` under `a`, exact (see the module doc). `t0`, `t1`: the parameter range in use, which
 /// a general map needs for the NURBS form of an arc. The result's `t_scale` applies to
 /// them: a line's range becomes `[t0 · s, t1 · s]`.
@@ -163,10 +169,14 @@ pub fn curve(allocator: std.mem.Allocator, c: curves.Curve, t0: f64, t1: f64, a:
             // it, its end 1 ulp off the mirror image of the line's, and a distance at the
             // edge of D27's band was refused in place and made mirrored (the locus
             // session's find er on 621b9ee0)
-            if (shape == .similarity) return .{ .curve = .{ .line = .{ .o = a.point(l.o), .d = vec.scale(d, 1.0 / shape.similarity.scale) } }, .t_scale = shape.similarity.scale };
+            // The span it is known along (`Line.known`) by the parameter's factor too
+            if (shape == .similarity) {
+                const s = shape.similarity.scale;
+                return .{ .curve = .{ .line = .{ .o = a.point(l.o), .d = vec.scale(d, 1.0 / s), .known = scaled(l.known, s) } }, .t_scale = s };
+            }
             const len = vec.length(d);
             if (!(len > 0.0)) return error.NotRepresentable;
-            return .{ .curve = .{ .line = .{ .o = a.point(l.o), .d = vec.scale(d, 1.0 / len) } }, .t_scale = len };
+            return .{ .curve = .{ .line = .{ .o = a.point(l.o), .d = vec.scale(d, 1.0 / len), .known = scaled(l.known, len) } }, .t_scale = len };
         },
         .circle => |ci| switch (shape) {
             .similarity => |s| return .{ .curve = .{ .circle = .{ .c = a.point(ci.c), .x = vec.scale(a.vector(ci.x), 1.0 / s.scale), .y = vec.scale(a.vector(ci.y), 1.0 / s.scale), .r = ci.r * s.scale } } },
