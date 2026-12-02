@@ -78,7 +78,14 @@ test "Array: flat_map, sort_by, min_by, max_by and group_by call the block once 
         .{ .src = "n = 0\n[3, 1, 2].sort_by { |x| n += 1\nx }\nr = n", .expected = .{ .num = 3 } },
         .{ .src = "r = [[\"x\", 2], [\"y\", 1], [\"z\", 1]].min_by { |(n, k)| k }[0]", .expected = .{ .str = "y" } },
         .{ .src = "r = [\"a\", \"ccc\", \"bb\"].max_by { |s| s.size }", .expected = .{ .str = "ccc" } },
+        // The first of the items with the greatest key, as min_by gives the first of the least
+        .{ .src = "r = [[\"x\", 2], [\"y\", 3], [\"z\", 3]].max_by { |(n, k)| k }[0]", .expected = .{ .str = "y" } },
+        .{ .src = "r = [\"b\", \"c\", \"a\"].max_by { |s| s }", .expected = .{ .str = "c" } },
+        .{ .src = "r = [3, -7, 5].max_by { |x| x.abs }", .expected = .{ .num = -7 } },
+        .{ .src = "n = 0\n[3, 1, 2].max_by { |x| n += 1\nx }\nr = n", .expected = .{ .num = 3 } },
         .{ .src = "r = [].min_by { |x| x }", .expected = .nil },
+        .{ .src = "r = [].max_by { |x| x }", .expected = .nil },
+        .{ .src = "r = [1, 2].max_by { |x| break 9 }", .expected = .{ .num = 9 } },
         .{ .src = "r = [1, 2, 3, 4].group_by { |x| x.odd? ? :odd : :even }.inspect", .expected = .{ .str = "{odd: [1, 3], even: [2, 4]}" }, .gc_stress = true },
         .{ .src = "g = [\"ab\", \"ac\", \"b\"].group_by { |s| s[0] }\nr = g[\"a\"].size", .expected = .{ .num = 2 }, .gc_stress = true },
         .{ .src = "r = [1, 2].group_by { |x| break 7 }", .expected = .{ .num = 7 } },
@@ -86,6 +93,8 @@ test "Array: flat_map, sort_by, min_by, max_by and group_by call the block once 
         .{ .src = comptime rescued("[1, \"a\"].sort_by { |x| x }"), .expected = .{ .str = "TypeError: sort_by: the block gave Number and String, which can't be compared" } },
         .{ .src = comptime rescued("[1, 2].max_by { |x| nil }"), .expected = .{ .str = "TypeError: max_by: the block gives Numbers or Strings to compare, got nil for the item at index 0" } },
         .{ .src = comptime rescued("[1, 2].min_by { |x| x == 2 ? Number::NAN : x }"), .expected = .{ .str = "MathError: min_by: the block gave NaN for the item at index 1" } },
+        .{ .src = comptime rescued("[1, 2].max_by { |x| x == 2 ? Number::NAN : x }"), .expected = .{ .str = "MathError: max_by: the block gave NaN for the item at index 1" } },
+        .{ .src = comptime rescued("[1, \"a\"].max_by { |x| x }"), .expected = .{ .str = "TypeError: max_by: the block gave Number and String, which can't be compared" } },
     });
 }
 
