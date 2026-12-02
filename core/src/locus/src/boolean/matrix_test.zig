@@ -281,7 +281,7 @@ const FAST_OFF_END_ALONG = OFF_END_ALONG[0..1];
 /// intersection tolerances and the line's height over the segment there: past the
 /// segment's reach, at it and within it on the far side from the line, on the segment, on
 /// the line, within the line's reach, at it and past it beyond the line.
-const OffEndAt = struct { name: []const u8, xsects: f64, height: f64 };
+const OffEndAt = struct { name: []const u8, xsects: f64, height: f64, bands: f64 = 0 };
 const OFF_END_ATS = [_]OffEndAt{
     .{ .name = "past the segment", .xsects = -1.5, .height = 0 },
     .{ .name = "at the segment's reach", .xsects = -1, .height = 0 },
@@ -310,6 +310,10 @@ const FAST_OFF_END_MEETS = [_]OffEndMeet{ OFF_END_MEETS[0], OFF_END_MEETS[2] };
 /// wide it opens.
 const OFF_END_DEPTH = 1;
 const OFF_END_SPREAD = 0.5;
+/// Which foot of the meeting point the distance along the edge measures (`offEndRun`):
+/// its foot on the edge's line (the point moved across the edge square to the line), or
+/// on the segment between the edge's ends (moved square to the segment).
+const OffEndFeet = enum { line, segment };
 /// Cases left out until their fix: none.
 const OffEndCase = struct { step: []const u8, height: [2]f64, along: [2]f64, meet: []const u8, at: []const u8 };
 const OFF_END_LEFT_OUT = [_]OffEndCase{};
@@ -421,6 +425,43 @@ const FAST_OFF_PLANE_ATS = [_]OffPlaneAt{ OFF_PLANE_ATS[2], OFF_PLANE_ATS[5] };
 /// Cases left out until their fix: none.
 const OffPlaneCase = struct { step: []const u8, height: [2]f64, meet: []const u8, at: []const u8 };
 const OFF_PLANE_LEFT_OUT = [_]OffPlaneCase{};
+
+/// The off-end family about the end of the edge's line (the line's foot of its far end,
+/// which no vertex holds where the line lies off its ends): what meets the edge nearest
+/// the line before that foot, at it and past it (`LINE_END_ALONG`, a negative distance
+/// past it), by none, the band, the zone's half, and the tolerance less, at and more than
+/// the band; on the line, within its reach, at it to the band either way and past it. A
+/// ridge nearest the line past the foot is no meeting to edge–edge (off either reading,
+/// `pave.Filler.crossingOf`) though it passes the line's end within reach, the nearer the
+/// shallower, where a point is on the edge in its end's strip by the line
+/// (`pave.Filler.stripAt`). Steep, 0.3 rad and shallow ridges and the corners; a model's
+/// line, one off the top's plane and a section's, the far end under or over the line.
+const LINE_END_STEPS = [_]OffEndStep{ OFF_END_STEPS[0], OFF_END_STEPS[2], OFF_END_STEPS[3] };
+const LINE_END_HEIGHTS = [_][2]f64{ .{ 0.9, 0 }, .{ 1, -1 }, .{ -0.9, 0 }, .{ -1, 1 } };
+const FAST_LINE_END_HEIGHTS = [_][2]f64{.{ -0.9, 0 }};
+const LINE_END_ALONG = [_][2]f64{
+    .{ 1, OFF_END_BAND },   .{ 1, 0 },             .{ 1, -OFF_END_BAND }, .{ 0.25, 0 },          .{ 0, OFF_END_BAND },
+    .{ 0, 0 },              .{ 0, -OFF_END_BAND }, .{ -0.25, 0 },         .{ -1, OFF_END_BAND }, .{ -1, 0 },
+    .{ -1, -OFF_END_BAND },
+};
+const FAST_LINE_END_ALONG = [_][2]f64{ .{ 0, 0 }, .{ -0.25, 0 } };
+const LINE_END_MEETS = [_]OffEndMeet{ OFF_END_MEETS[0], OFF_END_MEETS[1], OFF_END_MEETS[2], OFF_END_MEETS[3], .{ .name = "a ridge 0.05 rad to it", .across = 0.05 } };
+const FAST_LINE_END_MEETS = [_]OffEndMeet{ OFF_END_MEETS[2], OFF_END_MEETS[3] };
+const LINE_END_ATS = [_]OffEndAt{
+    OFF_END_ATS[4],
+    OFF_END_ATS[5],
+    .{ .name = "the band within the line's reach", .xsects = 1, .height = 1, .bands = -1 },
+    OFF_END_ATS[6],
+    .{ .name = "the band past the line's reach", .xsects = 1, .height = 1, .bands = 1 },
+    OFF_END_ATS[7],
+};
+const FAST_LINE_END_ATS = [_]OffEndAt{ OFF_END_ATS[5], OFF_END_ATS[7] };
+/// The same at the segment's end (`OffEndFeet.segment`): the meeting point's foot on the
+/// segment at the end to the band either way, its nearest on the line 1e-10 past the
+/// line's foot of the end. The segments' crossing there has its foot past the segment's
+/// end or not by rounding, which edge–edge's strip reads by the line alone past it
+/// (`pave.Filler.stripAt`); within reach of the segment the end vertex holds it.
+const SEGMENT_END_ALONG = [_][2]f64{ .{ 0, OFF_END_BAND }, .{ 0, 0 }, .{ 0, -OFF_END_BAND } };
 
 fn pick(full: []const f64, fast: []const f64) []const f64 {
     return if (FULL) full else fast;
@@ -1405,7 +1446,22 @@ test "edge matrix: a chain's edge joined on a line off its end, met by a corner 
     // out until their fix (`OFF_END_LEFT_OUT`)
     var tally: Tally = .{ .family = "edge joined on a line off its end" };
     for (OFF_END_STEPS) |config| for (if (FULL) &OFF_END_HEIGHTS else &FAST_OFF_END_HEIGHTS) |height| {
-        try offEndRun(&tally, config, height, if (FULL) &OFF_END_ALONG else FAST_OFF_END_ALONG, if (FULL) &OFF_END_MEETS else &FAST_OFF_END_MEETS, if (FULL) &OFF_END_ATS else &FAST_OFF_END_ATS);
+        try offEndRun(&tally, config, height, .line, if (FULL) &OFF_END_ALONG else FAST_OFF_END_ALONG, if (FULL) &OFF_END_MEETS else &FAST_OFF_END_MEETS, if (FULL) &OFF_END_ATS else &FAST_OFF_END_ATS);
+    };
+    try tally.finish();
+}
+
+test "edge matrix: a ridge or a corner by the end of a chain's edge's line, nearest it before, at or past the end's foot" {
+    // The off-end family about the line's end (`LINE_END_ALONG`, `SEGMENT_END_ALONG`), the
+    // two readings 65cb6c63 left with no case: edge–edge leaves apart a ridge nearest the
+    // line past its end and within reach of the line's end, where vertex–edge and the
+    // strip put a point on the edge; and the strip reads a crossing whose foot falls past
+    // the segment's end by rounding by the line alone
+    var tally: Tally = .{ .family = "a ridge or a corner by an edge's line's end" };
+    for (LINE_END_STEPS) |config| for (if (FULL) &LINE_END_HEIGHTS else &FAST_LINE_END_HEIGHTS) |height| {
+        if (!FULL and config.cut) continue;
+        try offEndRun(&tally, config, height, .line, if (FULL) &LINE_END_ALONG else &FAST_LINE_END_ALONG, if (FULL) &LINE_END_MEETS else &FAST_LINE_END_MEETS, if (FULL) &LINE_END_ATS else &FAST_LINE_END_ATS);
+        try offEndRun(&tally, config, height, .segment, if (FULL) &SEGMENT_END_ALONG else SEGMENT_END_ALONG[1..2], if (FULL) &LINE_END_MEETS else &FAST_LINE_END_MEETS, if (FULL) &LINE_END_ATS else &FAST_LINE_END_ATS);
     };
     try tally.finish();
 }
@@ -1422,7 +1478,7 @@ test "Off-end edges: a ridge at a shallow angle within reach of a chain's edge's
     defer talloc.end();
     var tally: Tally = .{ .family = "a ridge by an edge's line" };
     for (LINE_READ_STEPS) |config| for (LINE_READ_HEIGHTS) |height| {
-        try offEndRun(&tally, config, height, &LINE_READ_ALONG, &LINE_READ_MEETS, &LINE_READ_ATS);
+        try offEndRun(&tally, config, height, .line, &LINE_READ_ALONG, &LINE_READ_MEETS, &LINE_READ_ATS);
     };
     try tally.finish();
 }
@@ -1439,7 +1495,7 @@ test "Off-end strips: a ridge at a shallow angle within reach of a chain's edge'
     defer talloc.end();
     var tally: Tally = .{ .family = "a ridge by an edge's line at its end" };
     for (STRIP_READ_STEPS) |config| for (STRIP_READ_HEIGHTS) |height| {
-        try offEndRun(&tally, config, height, &STRIP_READ_ALONG, &STRIP_READ_MEETS, &STRIP_READ_ATS);
+        try offEndRun(&tally, config, height, .line, &STRIP_READ_ALONG, &STRIP_READ_MEETS, &STRIP_READ_ATS);
     };
     try tally.finish();
 }
@@ -1546,10 +1602,11 @@ fn offEndPrism(config: OffEndStep, low: bool, exact: bool, z0: f64, z1: f64) !Bo
 
 /// The cases of one first step (`offEndFirst`, the slab's bottom `height` under the low
 /// top, in intersection tolerances and `OFF_END_BAND`s): each of `meets` meeting the edge
-/// at each of `alongs` from its far end, at each of `ats` across it, under the matrix's
-/// oracles (`run`); every case counted not built when the first step is refused, and the
-/// cases of `OFF_END_LEFT_OUT` left out.
-fn offEndRun(tally: *Tally, config: OffEndStep, height: [2]f64, alongs: []const [2]f64, meets: []const OffEndMeet, ats: []const OffEndAt) !void {
+/// at each of `alongs` from its far end (its foot on the line or the segment there,
+/// `feet`), at each of `ats` across it, under the matrix's oracles (`run`); every case
+/// counted not built when the first step is refused, and the cases of `OFF_END_LEFT_OUT`
+/// left out.
+fn offEndRun(tally: *Tally, config: OffEndStep, height: [2]f64, feet: OffEndFeet, alongs: []const [2]f64, meets: []const OffEndMeet, ats: []const OffEndAt) !void {
     const x = xsectOf(1);
     const h = height[0] * x + height[1] * OFF_END_BAND;
     var first = offEndFirst(config, h) catch |err| {
@@ -1575,14 +1632,19 @@ fn offEndRun(tally: *Tally, config: OffEndStep, height: [2]f64, alongs: []const 
         const sign: f64 = if (toward < 0) -1 else 1;
         var last: ?f64 = null;
         for (ats) |at| {
-            const s = at.xsects * x + at.height * @abs(toward);
+            const s = at.xsects * x + at.bands * OFF_END_BAND + at.height * @abs(toward);
             // Points one to rounding (no height) are one case
-            if (last) |l| if (@abs(s - l) < OFF_END_BAND) continue;
+            if (last) |l| if (@abs(s - l) < 0.5 * OFF_END_BAND) continue;
             last = s;
             if (offEndLeftOut(config, height, along, meet, at)) continue;
-            var name: [240]u8 = undefined;
-            const label = try std.fmt.bufPrint(&name, "{s}, {e} off its end; {s} {d} along, {s}: {d:.3} tolerances from the segment, {d:.3} from the line", .{ config.name, h, meet.name, a, at.name, @abs(s) / x, @abs(s - @abs(toward)) / x });
-            try run(tally, label, helpers.moved(&first, vec.ZERO3), offEndMeeting(meet, vec.addScaled(foot, way, sign * s), inward), false);
+            // Moved square to the segment, the point keeps its foot on it
+            const across = switch (feet) {
+                .line => vec.scale(way, sign * s),
+                .segment => vec.addScaled(vec.scale(way, sign * s), inward, -sign * s * vec.dot(way, inward)),
+            };
+            var name: [260]u8 = undefined;
+            const label = try std.fmt.bufPrint(&name, "{s}, {e} off its end; {s} {d} along (the {t}'s foot), {s}: {d:.3} tolerances from the segment, {d:.3} from the line", .{ config.name, h, meet.name, a, feet, at.name, @abs(s) / x, @abs(s - @abs(toward)) / x });
+            try run(tally, label, helpers.moved(&first, vec.ZERO3), offEndMeeting(meet, vec.add(foot, across), inward), false);
         }
     };
 }
