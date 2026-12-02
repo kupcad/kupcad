@@ -1,3 +1,7 @@
+building_brick
+  part 1 manifold volume=2160.3425002816257 area=3798.302646707122 min=0.1,0.1,0 max=31.900000000000002,15.9,11.3 genus=0 vertices=1458 triangles=2912
+  group 1 name=brick copies=1 material=#c0392bff
+  exports glb
 cable_clip
   part 1 manifold volume=2108.980493164472 area=1155.7314901354057 min=-4,-21,3.25 max=4,21,11.25 genus=0 vertices=160 triangles=316
   part 2 manifold volume=1989.240763322644 area=1690.9923991044398 min=-17.75,-6,0 max=17.75,6,13.374152500511958 genus=2 vertices=1092 triangles=2188
