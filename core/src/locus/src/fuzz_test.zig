@@ -7777,8 +7777,10 @@ fn generatedBody(source: anytype, log: *Log, with: ?tolerance.Tolerance, diag: *
     if (source.valueRangeAtMost(u8, 1, EXTREME_ONE_IN) == 1) move[source.index(3)] = EXTREMES[source.index(EXTREMES.len)];
     try log.add(", moved ({d}, {d}, {d})", .{ move[0], move[1], move[2] });
     place = Affine.translate(move).compose(&place);
+    // An extreme placement (a move of nan or infinity) refused here leaves the chain without
+    // the solid: the log says so, as for a shape refused (find gp's chain read as four steps)
     var placed = transform.transform(talloc.allocator(), &shape, &place, .{}, diag) catch |err| {
-        try log.add("\n", .{});
+        try log.add(": refused\n", .{});
         return refusedSolid(err);
     };
     // Its own tolerance by its size (a move changes no extent), and the moves at the
