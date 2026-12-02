@@ -535,7 +535,14 @@ cannot be split and is reported (`TooSmallEdge`) rather than cut (OCCT
 `IntTools_ShrunkRange`). Lengths along an edge are measured on its line, the record its
 pieces keep: a piece's range is its ends' feet on the line, which the checker measures, so
 a pave outside an end's ball leaves a piece the checker takes (the segment between merged
-ends leans off the line where a merge moved an end; find fm).
+ends leans off the line where a merge moved an end; find fm). A vertex is on an edge
+within its reach and the edge's gap of that segment, or within its reach of the line
+(`pave.Filler.onEdgeVerdict`, as a face's boundary is read by its edges' curves): a
+boolean's result can hold an edge's line the intersection tolerance off its ends (a run
+joined on one of its edges' lines), and a hull's corner 2.55e-5 from such an edge's
+segment and 1.1e-5 from its line, off the edge, left a sliver of the hull's side 2.5e-5
+tall that the edge's piece, on that line, crossed: a loop wound backwards (find gm,
+2026-12-02).
 
 **Two tiers of numeric decision** (RTCD ch. 11, BKOS ch. 2 and 9):
 1. Combinatorial decisions in 2D — the order of edges around a vertex in the overlay,

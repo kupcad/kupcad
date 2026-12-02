@@ -861,8 +861,9 @@ const Filler = struct {
         const point = self.p.point(v);
         switch (feature) {
             .edge => |e| {
-                const distance = self.edgeDistance(e.k, e.e, point);
-                return if (try self.within(distance, reach + self.edgeGapOf(e.k, e.e), feature.entity())) null else distance;
+                const chord = self.edgeDistance(e.k, e.e, point);
+                const line = self.lineDistance(e.k, e.e, point);
+                return if (try self.settle(self.onEdgeVerdict(e.k, e.e, chord, line, reach), feature.entity())) null else @min(chord, line);
             },
             .face => |f| {
                 const operand = self.body(f.k);
@@ -889,6 +890,16 @@ const Filler = struct {
         return vec.distance(q, vec.addScaled(p0, d, s));
     }
 
+    /// How far `q` lies from edge `e` of operand `k`'s line between its merged ends' feet on
+    /// it (`edgeDistance`'s range on the record its pieces keep).
+    fn lineDistance(self: *const Filler, k: usize, e: types.EdgeIndex, q: Vec3) f64 {
+        const v = self.ends(k, e);
+        const line = self.body(k).geometry.curve(self.body(k).edge(e).curve).line;
+        const t0 = line.project(self.p.point(v[0]));
+        const t1 = line.project(self.p.point(v[1]));
+        return vec.distance(q, line.eval(std.math.clamp(line.project(q), @min(t0, t1), @max(t0, t1))));
+    }
+
     // --- the trees and each edge's ends ---
 
     fn buildTrees(self: *Filler) Error!void {
@@ -909,6 +920,11 @@ const Filler = struct {
                 try edges.append(self.allocator, types.EdgeIndex.of(i));
                 var box = Box3.ofPoint(p.point(s));
                 box.grow(p.point(t));
+                // And its line between their feet, which vertex–edge reads too
+                // (`onEdgeVerdict`)
+                const line = body_k.geometry.curve(e.curve).line;
+                box.grow(line.eval(line.project(p.point(s))));
+                box.grow(line.eval(line.project(p.point(t))));
                 try boxes.append(self.allocator, box.inflated(xsect + @max(p.gaps.items[s], p.gaps.items[t])));
             }
             self.edges[k] = try edges.toOwnedSlice(self.allocator);
@@ -1159,6 +1175,7 @@ const Filler = struct {
         return .{
             .s = s,
             .distance = vec.distance(q, vec.addScaled(p0, d, s)),
+            .off_line = vec.distance(q, line.eval(line.project(q))),
             .from_start = from_start,
             .span = span,
             .strip = canonical.either(self.p.decide.within(from_start, lo), self.p.decide.within(span - from_start, hi)),
@@ -1166,9 +1183,29 @@ const Filler = struct {
         };
     }
 
-    /// `from_start` and `span`: the foot's distance from the start and the end's, along the
-    /// edge's line.
-    const Along = struct { s: f64, distance: f64, from_start: f64, span: f64, strip: Verdict, short: Verdict };
+    /// `distance` from the segment between the merged ends, `off_line` from the edge's
+    /// line; `from_start` and `span`: the foot's distance from the start and the end's,
+    /// along the edge's line.
+    const Along = struct { s: f64, distance: f64, off_line: f64, from_start: f64, span: f64, strip: Verdict, short: Verdict };
+
+    /// Whether a point reaching `reach` (the tolerance and a vertex's gap), `chord` from the
+    /// segment between edge `e`'s merged ends and `line` from the edge's line, lies on the
+    /// edge: within that reach and the edge's gap of the segment, or within the reach of
+    /// the line (`incidence.Decider.onCurve`, as `in_face.placeWithin` reads a face's
+    /// boundary by its edges' curves). The segment is the edge as the paves cut it; the
+    /// line is the record its pieces keep (D28), which a boolean's result may hold the
+    /// intersection tolerance off its ends (a run joined on one of its edges' lines,
+    /// `simplify.hold`), so a point within reach of the line and beyond it of the segment
+    /// would lie that near a piece it is no vertex of: a hull's corner 2.5e-5 up a union's
+    /// vertical edge from its bottom corner, 2.55e-5 from the bottom edge's segment and
+    /// 1.1e-5 from its line, 1.5e-5 above the edge's ends; taken as off the edge, the
+    /// intersection kept a sliver of the hull's side 2.5e-5 tall between the corner, the
+    /// hull's edge crossing the bottom edge and that edge's piece, whose line crossed the
+    /// hull's edge inside the sliver: a loop wound backwards (find gm). Either reading
+    /// holding settles it (`canonical.either`), so neither is asked first.
+    fn onEdgeVerdict(self: *const Filler, k: usize, e: types.EdgeIndex, chord: f64, line: f64, reach: f64) Verdict {
+        return canonical.either(self.p.decide.within(chord, reach + self.edgeGapOf(k, e)), self.p.decide.within(line, reach));
+    }
 
     /// Whether `at`, a point on edge `e` (within its reach of it), is in an end's strip;
     /// refused at a strip's bound to rounding, where a pave and the strip's refusal hang on
@@ -1197,7 +1234,7 @@ const Filler = struct {
     fn stripAt(self: *Filler, k: usize, e: types.EdgeIndex, q: Vec3, reach: f64) Error!void {
         const at = self.along(k, e, q) orelse return;
         if (at.s < 0 or at.s > 1) return;
-        if (!try self.within(at.distance, reach + self.edgeGapOf(k, e), .of(.edge, @backingInt(e)))) return;
+        if (!try self.settle(self.onEdgeVerdict(k, e, at.distance, at.off_line, reach), .of(.edge, @backingInt(e)))) return;
         return self.diag.fail(error.TooSmallEdge, .{ .code = .edge_too_short, .entity = .of(.edge, @backingInt(e)), .label = tooSmallLabel(k, self.stage.*), .measured = @min(at.from_start, at.span - at.from_start), .threshold = self.p.tol.xsect });
     }
 
@@ -1256,7 +1293,7 @@ const Filler = struct {
             // In an end's strip `endStrip` asks whether the vertex is on the edge; elsewhere
             // it is asked first, so that only a vertex on the edge is refused at a strip's
             // bound
-            if (at.strip != .same and !try self.within(at.distance, self.reachOf(v) + self.edgeGapOf(k, e), .of(.edge, @backingInt(e)))) continue;
+            if (at.strip != .same and !try self.settle(self.onEdgeVerdict(k, e, at.distance, at.off_line, self.reachOf(v)), .of(.edge, @backingInt(e)))) continue;
             if (try self.inStrip(at, e)) try self.endStrip(k, e, v) else try self.addPave(k, e, v, at);
         }
     }

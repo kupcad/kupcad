@@ -38,8 +38,9 @@ pub fn reach(tol: Tolerance, gap: f64) f64 {
 }
 
 /// How far an edge reaches beyond the tolerance: the larger of its end vertices' gaps
-/// (`gap_start`, `gap_end`), within which its curve lies of the segment between their
-/// points all along.
+/// (`gap_start`, `gap_end`), within which the edge lies of the segment between their
+/// points all along. A boolean's result can hold its line, the record its pieces keep,
+/// the tolerance off that segment, so the paves read both (`pave.Filler.onEdgeVerdict`).
 pub fn edgeGap(gap_start: f64, gap_end: f64) f64 {
     return @max(gap_start, gap_end);
 }

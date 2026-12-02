@@ -845,6 +845,35 @@ const GK_HULL = [_]vec.Vec3{ .{ 2, 1, 0 }, .{ 4, 0, 1 }, .{ 1, 3, 4 }, .{ 4, 2, 
 const GK_HULL_AXIS: vec.Vec3 = .{ 1, 2, 3 };
 const GK_HULL_TURN: f64 = 1e-6;
 const GK_HULL_NUDGE: vec.Vec3 = .{ -2.0000000056843444e-5, 1e-5, -1e-5 };
+/// Find gm (the locus_solids session on 18a39230, session 3, run 152697), as the fuzzer drew
+/// it at the tests' zone: the hull of `GM_FIRST` turned `GM_FIRST_TURN` about z through the
+/// grid's middle and nudged `GM_FIRST_NUDGE`; the wall with a gap of `GM_WALL_XSECTS`
+/// tolerances about `GM_WALL_AT` across `GM_WALL_LO` to `GM_WALL_HI`, nudged
+/// `GM_WALL_NUDGE`; the box over `GM_BOX` nudged `GM_BOX_NUDGE`; the hull of `GM_HULL`
+/// turned `GM_HULL_TURN` about z through the grid's middle, moved `GM_HULL_MOVE` and nudged
+/// `GM_HULL_NUDGE`, each of `GM_HULL_SHIFTS` more in x and each of `GM_HULL_LIFTS` more in
+/// z. The first hull's bottom lies 1.5e-5 over the box's, one plane, and the union's edge
+/// along the wall's side at the bottom is joined on the first hull's line, 1.5e-5 over its
+/// ends; the last hull's corner lies 2.5e-5 over the box's bottom, 2.5e-5 up the union's
+/// upright edge from its bottom corner, 2.55e-5 from the bottom edge's ends' segment and
+/// 1.1e-5 from its line in the find; then the corner along the edge to past its end's
+/// strip, and lower and higher, to past the line's reach.
+const GM_FIRST = [_]vec.Vec3{ .{ 3, 4, 1 }, .{ 1, 0, 1 }, .{ 1, 3, 4 }, .{ 2, 0, 2 }, .{ 4, 1, 4 }, .{ 1, 1, 1 }, .{ 1, 1, 1 }, .{ 1, 1, 3 } };
+const GM_FIRST_TURN: f64 = 0.014142253478516982;
+const GM_FIRST_NUDGE: vec.Vec3 = .{ -1e-5, -1e-5, 1e-5 };
+const GM_WALL_XSECTS: f64 = 3;
+const GM_WALL_AT: vec.Vec3 = .{ 4, 1, 4 };
+const GM_WALL_LO: vec.Vec3 = .{ 1, 3, 0 };
+const GM_WALL_HI: vec.Vec3 = .{ 2, 4, 2 };
+const GM_WALL_NUDGE: vec.Vec3 = .{ 1.9999999943156156e-5, -5e-6, -1e-5 };
+const GM_BOX = [2]vec.Vec3{ .{ 1, 0, 1 }, .{ 4, 4, 2 } };
+const GM_BOX_NUDGE: vec.Vec3 = .{ -1e-5, 0, -5e-6 };
+const GM_HULL = [_]vec.Vec3{ .{ 2, 0, 0 }, .{ 2, 3, 0 }, .{ 0, 1, 1 }, .{ 2, 0, 1 }, .{ 1, 1, 4 }, .{ 0, 3, 0 }, .{ 2, 0, 1 }, .{ 0, 4, 3 } };
+const GM_HULL_TURN: f64 = std.math.pi / 2.0;
+const GM_HULL_MOVE: vec.Vec3 = .{ 0, 1, 0 };
+const GM_HULL_NUDGE: vec.Vec3 = .{ -2.000000005684342e-5, 0, 2e-5 };
+const GM_HULL_SHIFTS = [_]f64{ 0, -4e-6, -6.3e-5 };
+const GM_HULL_LIFTS = [_]f64{ 0, -3e-6, 4e-6, 1.3e-5 };
 /// The families' six moves (`expectMovedAlike`): in place, a quarter and a half turn about
 /// z, mirrored, far out, far out mirrored.
 const GI_MOVES = [_]Affine{
@@ -5124,9 +5153,9 @@ test "Fuzz solids: a run two source lines hold as near the faces to rounding is 
     }
 }
 
-/// Find gk's last step: the first hull ∪ the wall ∪ the box (`swapped`: the box ∪ that
-/// union), every solid moved by `move` first, with the last hull, either way round through
-/// the solids oracles (`expectStepEitherWay`).
+/// Find gk's (and gm's) last step: the first hull ∪ the wall ∪ the box (`swapped`: the box ∪
+/// that union), every solid moved by `move` first, with the last hull, either way round
+/// through the solids oracles (`expectStepEitherWay`).
 fn gkStep(first: *const Body, wall: *const Body, box: *const Body, last: *const Body, swapped: bool, move: *const Affine, diag: *Diagnostics) ![oracle.OPS.len]BooleanOutcome {
     var moved: [4]Body = undefined;
     var count: usize = 0;
@@ -5140,6 +5169,71 @@ fn gkStep(first: *const Body, wall: *const Body, box: *const Body, last: *const 
     var walled = if (swapped) try solid_boolean.tests.sound(&moved[2], &joined, .@"union") else try solid_boolean.tests.sound(&joined, &moved[2], .@"union");
     defer walled.deinit();
     return expectStepEitherWay(&walled, &moved[3], diag);
+}
+
+test "Fuzz solids: a vertex within reach of an edge's line and beyond it of the segment between the edge's ends is on the edge, a hull's corner over a union's edge joined on a line off its ends, the chain mirrored, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find gm on 18a39230 (run 152697): hull ∪ wall ∪ box ∪ hull.
+    // The first hull's bottom and the box's are one plane 1.5e-5 apart, the box's taken;
+    // the union's edge along the wall's side there is joined on the first hull's line,
+    // 1.5e-5 over the edge's ends. The last hull's corner lies 2.5e-5 up the union's upright
+    // edge from its bottom corner: 2.55e-5 from the bottom edge's segment, off it, and
+    // 1.1e-5 from its line. The intersection kept a sliver of the last hull's side 2.5e-5
+    // tall between the corner, its edge crossing the bottom edge and that edge's piece,
+    // whose line, the record it keeps, crossed the hull's edge inside the sliver: a loop
+    // wound backwards (`NotValid`). The corner within reach of the line is on the edge
+    // (`Filler.onEdgeVerdict`), here in its end's strip, refused `edge_too_short`. The last
+    // hull shifted by each of `GM_HULL_SHIFTS` in x and lifted by each of `GM_HULL_LIFTS`,
+    // the first union with the box either way round, the whole chain moved by each of the
+    // moves, the last step either way round through the solids oracles; the chain in place
+    // mirrored as made or refused; mirrored as not, turned as not or refused
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var first_shape = try solid_hull.hull(talloc.allocator(), tol, &GM_FIRST, &diag);
+    defer first_shape.deinit();
+    var first = try placedAbout(&first_shape, vec.Z3, GM_FIRST_TURN, vec.ZERO3, GM_FIRST_NUDGE, &diag);
+    defer first.deinit();
+    const xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, GM_WALL_XSECTS).?;
+    const wall_gap: GapShape = .{ .kind = .wall, .at = GM_WALL_AT, .lo = GM_WALL_LO, .hi = GM_WALL_HI, .xsects = xsects };
+    var wall_shape = try wall_gap.build(tol, &diag);
+    defer wall_shape.deinit();
+    var wall = try placedAbout(&wall_shape, vec.Z3, 0, vec.ZERO3, GM_WALL_NUDGE, &diag);
+    defer wall.deinit();
+    var box_shape = try boxFrom(GM_BOX[0], GM_BOX[1], tol, &diag);
+    defer box_shape.deinit();
+    var box = try placedAbout(&box_shape, vec.Z3, 0, vec.ZERO3, GM_BOX_NUDGE, &diag);
+    defer box.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &GM_HULL, &diag);
+    defer hull_shape.deinit();
+    for (GM_HULL_SHIFTS) |shift| for (GM_HULL_LIFTS) |lift| {
+        var last = try placedAbout(&hull_shape, vec.Z3, GM_HULL_TURN, GM_HULL_MOVE, vec.add(GM_HULL_NUDGE, .{ shift, 0, lift }), &diag);
+        defer last.deinit();
+        for ([_]bool{ false, true }) |swapped| {
+            var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+            for (GI_MOVES, 0..) |move, m| {
+                errdefer std.debug.print("the last hull shifted {e} in x and lifted {e}, the box's union swapped {}, move {d}\n", .{ shift, lift, swapped, m });
+                outcomes[m] = try gkStep(&first, &wall, &box, &last, swapped, &move, &diag);
+            }
+            errdefer std.debug.print("the last hull shifted {e} in x and lifted {e}, the box's union swapped {}\n", .{ shift, lift, swapped });
+            try expectMovedAlike(&outcomes);
+        }
+        // The chain as drawn, mirrored as made or refused
+        errdefer std.debug.print("the last hull shifted {e} in x and lifted {e}, the chain mirrored\n", .{ shift, lift });
+        const steps = [_]oracle.Step{ .{ .other = wall, .op = .@"union" }, .{ .other = box, .op = .@"union" }, .{ .other = last, .op = .intersection } };
+        var joined = try solid_boolean.tests.sound(&first, &wall, .@"union");
+        defer joined.deinit();
+        var walled = try solid_boolean.tests.sound(&joined, &box, .@"union");
+        defer walled.deinit();
+        var made: ?Body = solid_boolean.pipeline.boolean(talloc.allocator(), &walled, &last, .intersection, .{}, &diag, null) catch |err| blk: {
+            try oracle.clean(err);
+            break :blk null;
+        };
+        defer if (made) |*body| body.deinit();
+        if (made) |*result| {
+            try oracle.expectMirrored(&first, &steps, result, SOLID_REACH, &diag);
+        } else try oracle.expectMirroredRefused(&first, steps[0..2], &last, .intersection, &diag);
+    };
 }
 
 /// The outcomes of a step moved by the families' six moves (in place, a quarter and a half
@@ -7047,6 +7141,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // `below_feature_size` in place and made mirrored (a tie joined on the line through
         // the run's ends)
         "solids 1 5 2 1 0 4 3 2 3 1 2 0 3 2 2 1 1 1 1 0 -2 5 15 3 3 3 1 5 3 3 4 2 1 4 0 1 4 1 14 5 3 10 0 1 0 0 3 1 4 2 3 2 3 1 9 9 5 0 1 1 8 2 1 0 4 0 1 1 3 4 4 2 0 4 0 2 2 0 3 3 0 4 3 0 0 0 3 7 1 12 5 6 2 0",
+        // The locus_solids session on 18a39230 (gm, run 152697): hull ∪ wall ∪ box ∪ hull; the
+        // union's bottom edge along the wall's side joined on the first hull's line, 1.5e-5
+        // over its ends, and the last hull's corner 2.55e-5 from the edge's ends' segment and
+        // 1.1e-5 from its line, off the edge by the segment: the intersection kept a sliver
+        // of the hull's side 2.5e-5 tall that the edge's line crossed, a loop wound backwards
+        // (`NotValid`; a vertex within reach of an edge's line is on the edge)
+        "solids 1 8 3 4 1 1 0 1 1 3 4 2 0 2 4 1 4 1 1 1 1 1 1 1 1 3 0 2 6 1 6 6 5 12 3 1 3 1 5 4 1 2 1 3 4 4 0 2 1 9 4 6 11 0 3 0 1 4 0 4 1 2 1 3 6 0 4 3 0 1 1 8 2 0 0 2 3 0 0 1 1 2 0 1 1 1 4 0 3 0 2 0 1 0 4 3 0 2 0 1 12 2 7 6 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
