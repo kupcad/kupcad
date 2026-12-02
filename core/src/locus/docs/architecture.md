@@ -542,7 +542,15 @@ boolean's result can hold an edge's line the intersection tolerance off its ends
 joined on one of its edges' lines), and a hull's corner 2.55e-5 from such an edge's
 segment and 1.1e-5 from its line, off the edge, left a sliver of the hull's side 2.5e-5
 tall that the edge's piece, on that line, crossed: a loop wound backwards (find gm,
-2026-12-02).
+2026-12-02). Two edges meet by the same two readings of each (`pave.Filler.crossingOf`):
+the segments within the tolerance and both edges' gaps, a line and the other's segment
+within the tolerance and that edge's gap, or the lines within the tolerance, any pairing
+settling it (`canonical.either`; OCCT's `IntTools_EdgeEdge` meets the edges' curves); the
+crossing is the segments' where they meet, else the nearest pairing's. Read by the
+segments alone, a wedge's ridge at 0.3 rad to such an edge, 2.24e-5 from its segment and
+1e-5 from its line, passed it while vertex–edge put the ridge's crossing of the edge's face
+on it: three paves where the ridge met the edge once, an edge with four coedges (the edge
+matrix's off-end family, 2026-12-02).
 
 **Two tiers of numeric decision** (RTCD ch. 11, BKOS ch. 2 and 9):
 1. Combinatorial decisions in 2D — the order of edges around a vertex in the overlay,

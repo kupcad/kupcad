@@ -311,17 +311,28 @@ const FAST_OFF_END_MEETS = [_]OffEndMeet{ OFF_END_MEETS[0], OFF_END_MEETS[2] };
 const OFF_END_DEPTH = 1;
 const OFF_END_SPREAD = 0.5;
 /// Cases left out until their fix: a ridge 0.3 rad to the edge, past the segment's reach
-/// and within the line's or at it, the slab's bottom over the low top. NotValid in place,
-/// mirrored and moved (the intersection's loop wound backwards by 2.6e-10 and 4e-10,
-/// `loop_winding`; the union's edge with four coedges, `edge_coedge_count`, refused
-/// `below_feature_size` far out): the paves meet two edges by the segments between their
-/// ends (`Filler.edgeEdge`), where a vertex meets an edge by its line too (7f7e766e).
+/// and at the line's, in the end's strip, the slab's bottom over the low top. NotValid in
+/// place, mirrored and moved (the intersection's loop wound backwards by 2.6e-10 and
+/// 4e-10, `loop_winding`).
 const OffEndCase = struct { step: []const u8, height: [2]f64, along: [2]f64, meet: []const u8, at: []const u8 };
 const OFF_END_LEFT_OUT = [_]OffEndCase{
     .{ .step = OFF_END_STEPS[2].name, .height = .{ -0.9, 0 }, .along = OFF_END_ALONG[0], .meet = OFF_END_MEETS[3].name, .at = OFF_END_ATS[6].name },
     .{ .step = OFF_END_STEPS[2].name, .height = .{ -1, 1 }, .along = OFF_END_ALONG[0], .meet = OFF_END_MEETS[3].name, .at = OFF_END_ATS[6].name },
-    .{ .step = OFF_END_STEPS[2].name, .height = .{ -1, 1 }, .along = OFF_END_ALONG[1], .meet = OFF_END_MEETS[3].name, .at = OFF_END_ATS[5].name },
-    .{ .step = OFF_END_STEPS[3].name, .height = .{ -1, 1 }, .along = OFF_END_ALONG[1], .meet = OFF_END_MEETS[3].name, .at = OFF_END_ATS[5].name },
+};
+
+/// A family about edge–edge's line reading (`pave.Filler.crossingOf`), run with the suite:
+/// a wedge's ridge at a shallow angle to the off-end family's edge, half along it, past
+/// the segment's reach or within it and within the line's, the line off the segment
+/// either way by about the tolerance. A model's line, one off the top's plane and a
+/// section's.
+const LINE_READ_STEPS = [_]OffEndStep{ OFF_END_STEPS[0], OFF_END_STEPS[2], OFF_END_STEPS[3] };
+const LINE_READ_HEIGHTS = [_][2]f64{ .{ -1, 1 }, .{ -0.9, 0 }, .{ 1, -1 } };
+const LINE_READ_ALONG = [_][2]f64{.{ 0, 0.5 }};
+const LINE_READ_MEETS = [_]OffEndMeet{ .{ .name = "a ridge 0.15 rad to it", .across = 0.15 }, OFF_END_MEETS[3] };
+const LINE_READ_ATS = [_]OffEndAt{
+    .{ .name = "a quarter of the line's reach past it", .xsects = 0.25, .height = 1 },
+    OFF_END_ATS[5],
+    .{ .name = "three quarters of the line's reach past it", .xsects = 0.75, .height = 1 },
 };
 
 fn pick(full: []const f64, fast: []const f64) []const f64 {
@@ -1306,42 +1317,25 @@ test "edge matrix: a chain's edge joined on a line off its end, met by a corner 
     // taken as known along its short piece alone (32edc33d). The cases that fail are left
     // out until their fix (`OFF_END_LEFT_OUT`)
     var tally: Tally = .{ .family = "edge joined on a line off its end" };
-    const x = xsectOf(1);
     for (OFF_END_STEPS) |config| for (if (FULL) &OFF_END_HEIGHTS else &FAST_OFF_END_HEIGHTS) |height| {
-        const h = height[0] * x + height[1] * OFF_END_BAND;
-        var first = offEndFirst(config, h) catch |err| {
-            if (err == error.OutOfMemory) return err;
-            const count = offEndCases();
-            tally.cases += count;
-            tally.unbuilt += count;
-            continue;
-        };
-        defer first.deinit();
-        // The run's far end, under the low top's line by h, and the way back along it
-        const end: Vec3 = .{ OFF_END_PLAN[0], 0, OFF_END_LOW - h };
-        const inward = vec.normalized(vec.sub(.{ 0, 0, OFF_END_LOW }, end)).?;
-        for (if (FULL) &OFF_END_ALONG else FAST_OFF_END_ALONG) |along| for (if (FULL) &OFF_END_MEETS else &FAST_OFF_END_MEETS) |meet| {
-            const a = along[0] * x + along[1];
-            const foot = vec.addScaled(end, inward, a);
-            // The line's offset from the segment there, and the way across the edge the
-            // meeting point moves: in their plane for a corner, along the bisector of the
-            // front and the top for a ridge
-            const offset: Vec3 = .{ 0, 0, OFF_END_LOW - foot[2] };
-            const way: Vec3 = if (meet.across == null) vec.Z3 else .{ 0, -std.math.sqrt1_2, std.math.sqrt1_2 };
-            const toward = vec.dot(offset, way);
-            const sign: f64 = if (toward < 0) -1 else 1;
-            var last: ?f64 = null;
-            for (if (FULL) &OFF_END_ATS else &FAST_OFF_END_ATS) |at| {
-                const s = at.xsects * x + at.height * @abs(toward);
-                // Points one to rounding (no height) are one case
-                if (last) |l| if (@abs(s - l) < OFF_END_BAND) continue;
-                last = s;
-                if (offEndLeftOut(config, height, along, meet, at)) continue;
-                var name: [240]u8 = undefined;
-                const label = try std.fmt.bufPrint(&name, "{s}, {e} off its end; {s} {d} along, {s}: {d:.3} tolerances from the segment, {d:.3} from the line", .{ config.name, h, meet.name, a, at.name, @abs(s) / x, @abs(s - @abs(toward)) / x });
-                try run(&tally, label, helpers.moved(&first, vec.ZERO3), offEndMeeting(meet, vec.addScaled(foot, way, sign * s), inward), false);
-            }
-        };
+        try offEndRun(&tally, config, height, if (FULL) &OFF_END_ALONG else FAST_OFF_END_ALONG, if (FULL) &OFF_END_MEETS else &FAST_OFF_END_MEETS, if (FULL) &OFF_END_ATS else &FAST_OFF_END_ATS);
+    };
+    try tally.finish();
+}
+
+test "Off-end edges: a ridge at a shallow angle within reach of a chain's edge's line and beyond or within the segment's, half along it, made or refused alike mirrored, swapped and moved" {
+    // The off-end family's cases 3 and 4 (a6e9ba4f): a wedge's ridge at 0.3 rad to the
+    // edge, 2.24e-5 from the segment between its ends and 1e-5 from its line, met it by
+    // the line alone. Edge–edge read the segments alone and passed it, vertex–edge put the
+    // ridge's crossing of the front on the edge by its line, and edge–face crossed the
+    // edge with the wedge's two faces beside it: the union's edge with four coedges
+    // (`edge_coedge_count`). Each case under the matrix's oracles (`run`): the three
+    // operations made and sound or refused, mirrored, swapped and moved
+    talloc.begin();
+    defer talloc.end();
+    var tally: Tally = .{ .family = "a ridge by an edge's line" };
+    for (LINE_READ_STEPS) |config| for (LINE_READ_HEIGHTS) |height| {
+        try offEndRun(&tally, config, height, &LINE_READ_ALONG, &LINE_READ_MEETS, &LINE_READ_ATS);
     };
     try tally.finish();
 }
@@ -1446,12 +1440,47 @@ fn offEndPrism(config: OffEndStep, low: bool, exact: bool, z0: f64, z1: f64) !Bo
     return hullOf(ZONE, points[0 .. 2 * n]);
 }
 
-/// How many cases a first step draws at most (counted not built when it is refused).
-fn offEndCases() usize {
-    const along = if (FULL) OFF_END_ALONG.len else FAST_OFF_END_ALONG.len;
-    const meets = if (FULL) OFF_END_MEETS.len else FAST_OFF_END_MEETS.len;
-    const ats = if (FULL) OFF_END_ATS.len else FAST_OFF_END_ATS.len;
-    return along * meets * ats;
+/// The cases of one first step (`offEndFirst`, the slab's bottom `height` under the low
+/// top, in intersection tolerances and `OFF_END_BAND`s): each of `meets` meeting the edge
+/// at each of `alongs` from its far end, at each of `ats` across it, under the matrix's
+/// oracles (`run`); every case counted not built when the first step is refused, and the
+/// cases of `OFF_END_LEFT_OUT` left out.
+fn offEndRun(tally: *Tally, config: OffEndStep, height: [2]f64, alongs: []const [2]f64, meets: []const OffEndMeet, ats: []const OffEndAt) !void {
+    const x = xsectOf(1);
+    const h = height[0] * x + height[1] * OFF_END_BAND;
+    var first = offEndFirst(config, h) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        const count = alongs.len * meets.len * ats.len;
+        tally.cases += count;
+        tally.unbuilt += count;
+        return;
+    };
+    defer first.deinit();
+    // The run's far end, under the low top's line by h, and the way back along it
+    const end: Vec3 = .{ OFF_END_PLAN[0], 0, OFF_END_LOW - h };
+    const inward = vec.normalized(vec.sub(.{ 0, 0, OFF_END_LOW }, end)).?;
+    for (alongs) |along| for (meets) |meet| {
+        const a = along[0] * x + along[1];
+        const foot = vec.addScaled(end, inward, a);
+        // The line's offset from the segment there, and the way across the edge the
+        // meeting point moves: in their plane for a corner, along the bisector of the
+        // front and the top for a ridge
+        const offset: Vec3 = .{ 0, 0, OFF_END_LOW - foot[2] };
+        const way: Vec3 = if (meet.across == null) vec.Z3 else .{ 0, -std.math.sqrt1_2, std.math.sqrt1_2 };
+        const toward = vec.dot(offset, way);
+        const sign: f64 = if (toward < 0) -1 else 1;
+        var last: ?f64 = null;
+        for (ats) |at| {
+            const s = at.xsects * x + at.height * @abs(toward);
+            // Points one to rounding (no height) are one case
+            if (last) |l| if (@abs(s - l) < OFF_END_BAND) continue;
+            last = s;
+            if (offEndLeftOut(config, height, along, meet, at)) continue;
+            var name: [240]u8 = undefined;
+            const label = try std.fmt.bufPrint(&name, "{s}, {e} off its end; {s} {d} along, {s}: {d:.3} tolerances from the segment, {d:.3} from the line", .{ config.name, h, meet.name, a, at.name, @abs(s) / x, @abs(s - @abs(toward)) / x });
+            try run(tally, label, helpers.moved(&first, vec.ZERO3), offEndMeeting(meet, vec.addScaled(foot, way, sign * s), inward), false);
+        }
+    };
 }
 
 /// Whether a case is one of `OFF_END_LEFT_OUT`.

@@ -554,16 +554,19 @@ pub fn run(allocator: std.mem.Allocator, a: *const Body, b: *const Body, tol: To
     return p;
 }
 
-/// A pair of edges of the two operands and their lines' nearest points (`edgeEdge`): the
-/// parameters along each, the distance between them and the point halfway, and the sine
-/// of the angle between the lines.
+/// A pair of edges of the two operands and where they meet (`Filler.crossingOf`): the
+/// distance between the nearest points of the readings taken, the point halfway and where
+/// it lies along each edge, the sine of the angle between the readings, and whether the
+/// edges meet by any of their readings.
 const Crossing = struct {
     ea: types.EdgeIndex,
     eb: types.EdgeIndex,
-    closest: [2]f64,
     gap: f64,
     mid: Vec3,
     sine: f64,
+    at_a: Filler.Along,
+    at_b: Filler.Along,
+    verdict: Verdict,
 
     /// Nearer first, as near the steeper first (placed better along both lines: two lines
     /// stay within a reach of each other over the reach's excess over their gap divided by
@@ -1305,9 +1308,9 @@ const Filler = struct {
     /// corners with gaps of 3.5e-5, its face in another's plane by those gaps, was apart
     /// from an edge of that face crossing it 2.15e-4 off at a tolerance of 2e-4, and the
     /// crossing was put on the face beside it, not on the edge: the 10K session,
-    /// 2026-11-16), away from their ends, gives a merged vertex on both, tried against
-    /// every other edge too. Two
-    /// straight edges meet once: a pave both already have (an end on the other edge,
+    /// 2026-11-16), or by an edge's line (`crossingOf`), away from their ends, gives a
+    /// merged vertex on both, tried against every other edge too. Two straight edges meet
+    /// once: a pave both already have (an end on the other edge,
     /// vertex–edge's; ends merged, vertex–vertex's; an earlier crossing) is where they
     /// meet, however far the computed crossing is from it, as edge–face takes a pave the
     /// edge has on the face. At a shallow angle two edges stay within the tolerance of
@@ -1348,46 +1351,27 @@ const Filler = struct {
     fn edgeEdge(self: *Filler) Error!void {
         var pairs = try self.overlapping(&self.edge_tree[0], &self.edge_tree[1]);
         defer pairs.deinit(self.allocator);
-        // Each pair's lines' nearest points, then the pairs taken nearest first
+        // Each pair's meeting by its readings, then the pairs taken nearest first
         var candidates: std.ArrayList(Crossing) = .empty;
         defer candidates.deinit(self.allocator);
         try candidates.ensureTotalCapacity(self.allocator, pairs.items.len);
         for (pairs.items) |pair| {
             const ea = self.edges[0][pair[0]];
             const eb = self.edges[1][pair[1]];
-            const va = self.ends(0, ea);
-            const vb = self.ends(1, eb);
-            const p0 = self.p.point(va[0]);
-            const d0 = vec.sub(self.p.point(va[1]), p0);
-            const q0 = self.p.point(vb[0]);
-            const d1 = vec.sub(self.p.point(vb[1]), q0);
-            const closest = closestOnLines(p0, d0, q0, d1) orelse continue;
-            const c0 = vec.addScaled(p0, d0, closest[0]);
-            const c1 = vec.addScaled(q0, d1, closest[1]);
-            const sine = vec.length(vec.cross(d0, d1)) / (vec.length(d0) * vec.length(d1));
-            candidates.appendAssumeCapacity(.{ .ea = ea, .eb = eb, .closest = closest, .gap = vec.distance(c0, c1), .mid = vec.lerp(c0, c1, 0.5), .sine = sine });
+            candidates.appendAssumeCapacity(self.crossingOf(ea, eb) orelse continue);
         }
         std.mem.sort(Crossing, candidates.items, {}, Crossing.nearer);
         for (candidates.items) |candidate| {
             const ea = candidate.ea;
             const eb = candidate.eb;
             if (self.sharePave(ea, eb)) continue;
-            const closest = candidate.closest;
+            if (!try self.settle(candidate.verdict, .of(.edge, @backingInt(ea)))) continue;
             const gap = candidate.gap;
             const mid = candidate.mid;
-            const at_a = self.along(0, ea, mid) orelse continue;
-            const at_b = self.along(1, eb, mid) orelse continue;
-            const off = closest[0] < 0 or closest[0] > 1 or closest[1] < 0 or closest[1] > 1;
-            // Off either segment the lines' crossing is no meeting whatever its gap (where
-            // an end is near the other edge, vertex–edge decided it), so its gap is not
-            // asked: at the tolerance to rounding 99 units past a box's edge, it refused a
-            // union the box's edge lay inside (the 10K session on 0fce3ff4, at)
-            if (canonical.either(at_a.strip, at_b.strip) != .apart and off) continue;
-            if (!try self.within(gap, self.p.tol.xsect + self.edgeGapOf(0, ea) + self.edgeGapOf(1, eb), .of(.edge, @backingInt(ea)))) continue;
-            // On both segments: in an end's strip refused
+            // On both edges: in an end's strip refused
             const reach = incidence.reach(self.p.tol, gap / 2);
             var in_strip = false;
-            for ([2]usize{ 0, 1 }, [2]types.EdgeIndex{ ea, eb }, [2]Along{ at_a, at_b }) |k, e, at| {
+            for ([2]usize{ 0, 1 }, [2]types.EdgeIndex{ ea, eb }, [2]Along{ candidate.at_a, candidate.at_b }) |k, e, at| {
                 if (!try self.inStrip(at, e)) continue;
                 try self.stripAt(k, e, mid, reach);
                 in_strip = true;
@@ -1404,6 +1388,75 @@ const Filler = struct {
             try self.onEdges(1, v, eb);
         }
     }
+
+    /// Where edges `ea` of the first operand and `eb` of the second meet, decided once over
+    /// each edge's two readings (`onEdgeVerdict`'s): the segment between its merged ends,
+    /// within the edge's gap of which the edge lies, and its line between their feet, the
+    /// record its pieces keep (D28), exact. Two readings meet within the tolerance and the
+    /// gaps of those that are segments (`incidence.Decider.edgesMeet`); either pairing
+    /// meeting settles it (`canonical.either`), so none is asked first. A boolean's result
+    /// can hold an edge's line the tolerance off its ends (a run joined on one of its
+    /// edges' lines, `simplify.hold`): a wedge's ridge at 0.3 rad to such an edge, 2.24e-5
+    /// from its segment and 1e-5 from its line, met it by the line alone; read by the
+    /// segments alone, the ridge passed the edge, while its crossing of the edge's face,
+    /// 1.4e-5 from the line, was on the edge by vertex–edge's line reading, and the edge
+    /// crossed the wedge's two faces beside it: three paves where the ridge met the edge
+    /// once, the union's edge with four coedges (the edge matrix's off-end family,
+    /// 2026-12-02). The crossing is the segments' where they meet, as before; else the
+    /// nearest pairing's that meets (OCCT's `IntTools_EdgeEdge` meets the edges' curves
+    /// within their tolerances). Null for an edge of no length.
+    fn crossingOf(self: *const Filler, ea: types.EdgeIndex, eb: types.EdgeIndex) ?Crossing {
+        const ra = self.readings(0, ea);
+        const rb = self.readings(1, eb);
+        var verdict: Verdict = .apart;
+        var chosen: ?Crossing = null;
+        var segments = false;
+        for (ra, 0..) |x, i| for (rb, 0..) |y, j| {
+            const closest = closestOnLines(x.o, x.d, y.o, y.d) orelse continue;
+            const c0 = vec.addScaled(x.o, x.d, closest[0]);
+            const c1 = vec.addScaled(y.o, y.d, closest[1]);
+            const mid = vec.lerp(c0, c1, 0.5);
+            const at_a = self.along(0, ea, mid) orelse return null;
+            const at_b = self.along(1, eb, mid) orelse return null;
+            const gap = vec.distance(c0, c1);
+            const off = closest[0] < 0 or closest[0] > 1 or closest[1] < 0 or closest[1] > 1;
+            // Off either reading the lines' crossing is no meeting whatever its gap (where
+            // an end is near the other edge, vertex–edge decided it), so its gap is not
+            // asked: at the tolerance to rounding 99 units past a box's edge, it refused a
+            // union the box's edge lay inside (the 10K session on 0fce3ff4, at)
+            const meets: Verdict = if (canonical.either(at_a.strip, at_b.strip) != .apart and off) .apart else self.p.decide.within(gap, self.p.tol.xsect + x.gap + y.gap);
+            verdict = canonical.either(verdict, meets);
+            const sine = vec.length(vec.cross(x.d, y.d)) / (vec.length(x.d) * vec.length(y.d));
+            const crossing: Crossing = .{ .ea = ea, .eb = eb, .gap = gap, .mid = mid, .sine = sine, .at_a = at_a, .at_b = at_b, .verdict = meets };
+            // The segments' (the first pairing) where they meet or no pairing does; else
+            // the nearest that meets
+            if (chosen) |c| {
+                if (meets != .same) continue;
+                if (c.verdict == .same and (segments or gap >= c.gap)) continue;
+            }
+            chosen = crossing;
+            segments = i + j == 0;
+        };
+        var crossing = chosen orelse return null;
+        crossing.verdict = verdict;
+        return crossing;
+    }
+
+    /// Edge `e` of operand `k` read as the segment between its merged ends, reaching by
+    /// the edge's gap, and as its line between their feet, exact (`onEdgeVerdict`).
+    fn readings(self: *const Filler, k: usize, e: types.EdgeIndex) [2]Reading {
+        const v = self.ends(k, e);
+        const p0 = self.p.point(v[0]);
+        const p1 = self.p.point(v[1]);
+        const line = self.body(k).geometry.curve(self.body(k).edge(e).curve).line;
+        const f0 = line.eval(line.project(p0));
+        const f1 = line.eval(line.project(p1));
+        return .{ .{ .o = p0, .d = vec.sub(p1, p0), .gap = self.edgeGapOf(k, e) }, .{ .o = f0, .d = vec.sub(f1, f0), .gap = 0 } };
+    }
+
+    /// A reading of an edge (`readings`): from `o` along `d` to its other end, reaching
+    /// `gap` beyond the tolerance.
+    const Reading = struct { o: Vec3, d: Vec3, gap: f64 };
 
     /// The pairs of items of two trees whose boxes overlap, sorted.
     fn overlapping(self: *Filler, x: *const Bvh, y: *const Bvh) Error!std.ArrayList([2]u32) {
