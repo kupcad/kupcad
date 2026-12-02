@@ -83,6 +83,10 @@ pub const Stage = pave.Stage;
 const CURVED_MILESTONE = 5;
 /// The classes a fragment takes (`classify.Class`).
 const CLASSES = std.enums.values(classify.Class).len;
+/// The source of a record the boolean makes at a tie, not copied from an operand or a
+/// section (D28's exceptions, `Provenance.Copy`): a coplanar group's middle plane, a tied
+/// block's line through its ends.
+const MADE_AT_TIE: u2 = 3;
 
 /// Why a boolean (or a cut by a plane) refuses its input: each finding code an input of
 /// valid operands and arguments can provoke, a closed list (research/opengeometry.md §4)
@@ -1102,6 +1106,11 @@ const Provenance = struct {
     /// plane is its only one.
     alike_of: [2][]Run = .{ &.{}, &.{} },
     alike_faces: std.ArrayList(Face) = .empty,
+    /// Each operand's face's middle plane (`representative`), an index into `middles`:
+    /// where its group's planes alike are not one plane, the plane between them it takes
+    /// in place of the first; null for every other face.
+    middle_of: [2][]?u32 = .{ &.{}, &.{} },
+    middles: std.ArrayList(surfaces.Plane) = .empty,
     /// Each piece between two merged vertices (the smaller first): its source.
     line_of: std.AutoHashMapUnmanaged([2]u32, Source) = .empty,
     /// The common blocks whose faces along them were as many of each operand's
@@ -1120,10 +1129,15 @@ const Provenance = struct {
     /// A point of a face and its gap: a plane holds it within the tolerance and that gap,
     /// as the paves found it in the plane (`incidence.reach`).
     const Reaching = struct { at: Vec3, gap: f64 };
-    const Source = union(enum) { edge: struct { operand: u1, edge: u32 }, section: u32 };
-    /// A record by where it comes from: an operand's (0, 1) or a section line (2), and its
-    /// index there.
+    /// A piece's line: an operand edge's, a section segment's, or the line through a tied
+    /// common block's ends (`tiedLines`), by the block's index in the paves' list.
+    const Source = union(enum) { edge: struct { operand: u1, edge: u32 }, section: u32, ends: u32 };
+    /// A record by where it comes from: an operand's (0, 1), a section line (2) or one made
+    /// at a tie (`MADE_AT_TIE`), and its index there.
     const Copy = struct { from: u2, index: u32 };
+    /// The group's planes `representative` gives it: its planes alike, and the middle
+    /// plane it takes where they are not one plane (an index into `middles`).
+    const Taken = struct { alike: Run, middle: ?u32 = null };
 
     fn init(allocator: std.mem.Allocator, paves: *const pave.Paves, fragments: *const imprint.Fragments, classes: []const classify.Classified, keeps: []const select.Keep, diag: *Diagnostics) Error!Provenance {
         var self: Provenance = .{ .allocator = allocator, .paves = paves, .fragments = fragments, .classes = classes, .keeps = keeps };
@@ -1133,6 +1147,8 @@ const Provenance = struct {
             for (self.plane_of[k], 0..) |*face, i| face.* = .{ .operand = @intCast(k), .face = @intCast(i) };
             self.alike_of[k] = try allocator.alloc(Run, paves.operands[k].faces.items.len);
             @memset(self.alike_of[k], .{});
+            self.middle_of[k] = try allocator.alloc(?u32, paves.operands[k].faces.items.len);
+            @memset(self.middle_of[k], null);
         }
         // Pieces of operand edges (a common block one edge of one of the two, `blockLines`;
         // a piece several edges of one operand hold, the one its faces along it tell,
@@ -1160,7 +1176,7 @@ const Provenance = struct {
         // Then the planes, which must hold the pieces on their lines, and the tied blocks'
         // lines by the planes their faces took
         try self.samePlanes(diag);
-        try self.tiedLines();
+        try self.tiedLines(diag);
         return self;
     }
 
@@ -1299,7 +1315,17 @@ const Provenance = struct {
     /// stated the more closely, keeps the tie (find by, Leo 2026-11-21). OCCT's edge of a
     /// common block takes the first argument's and grows its tolerance to cover its faces;
     /// Locus keeps the tolerance fixed, so its line is the one its faces' planes hold.
-    fn tiedLines(self: *Provenance) Error!void {
+    /// A group's middle plane (`middleOf`) stands for its planes alike, either operand's.
+    /// Two lines of two records (not one line to rounding, `oneLine`) as near those planes
+    /// to rounding at one zone are a tie no measure of theirs breaks, and by the first
+    /// operand's two boxes touching along a line, their sides there one group facing apart
+    /// and given its middle plane, had their edge copies on the first box's line A ∪ B and
+    /// the second's B ∪ A, the gap between the sides apart: the block takes the line
+    /// through its two ends (`endsLine`), as `simplify.hold` joins a run two lines tie for
+    /// (D28's exceptions, Leo, 2026-12-02), refused `at_tolerance` where that line does not
+    /// hold the block (`endsHold`). Two records of one line keep the first operand's, the
+    /// same line either way.
+    fn tiedLines(self: *Provenance, diag: *Diagnostics) Error!void {
         const p = self.paves;
         const one_zone = p.operands[0].tol.zone == p.operands[1].tol.zone;
         for (self.tied.items) |index| {
@@ -1315,17 +1341,15 @@ const Provenance = struct {
             for (self.fragments.items.items, self.keeps, 0..) |fragment, keep, i| {
                 if (keep == .drop) continue;
                 if (!self.alongBlock(i, block.vertices)) continue;
+                // A group's middle plane stands for its planes alike, either operand's
+                if (self.middle_of[fragment.operand][fragment.face]) |middle| {
+                    measureOff(self.middles.items[middle], lines, ends, &off);
+                    continue;
+                }
                 var could: u2 = 0;
                 for (self.planesOf(fragment.operand, fragment.face)) |face| {
                     could |= @as(u2, 1) << face.operand;
-                    const taken = planeOf(p.operands[face.operand], face.face);
-                    for (lines, &off) |line, *o| {
-                        for (ends) |end| {
-                            const foot = line.eval(line.project(end));
-                            o.height = @max(o.height, @abs(taken.height(foot)));
-                            o.scale = @max(o.scale, canonical.magnitude(&.{ foot, taken.frame.origin }));
-                        }
-                    }
+                    measureOff(planeOf(p.operands[face.operand], face.face), lines, ends, &off);
                 }
                 every &= could;
             }
@@ -1333,10 +1357,77 @@ const Provenance = struct {
             const operand: u1 = switch (every) {
                 0b01 => 0,
                 0b10 => 1,
-                else => if (one_zone and near) @intFromBool(off[1].height < off[0].height) else continue,
+                else => if (one_zone and near) @intFromBool(off[1].height < off[0].height) else if (one_zone and !oneLine(lines, ends)) {
+                    try self.endsHold(index, diag);
+                    self.line_of.putAssumeCapacity(block.vertices, .{ .ends = index });
+                    continue;
+                } else continue,
             };
             self.line_of.putAssumeCapacity(block.vertices, .{ .edge = .{ .operand = operand, .edge = block.edges[operand] } });
         }
+    }
+
+    /// The heights of `lines` over `plane` at their feet at the block's `ends` (a line's
+    /// height over a plane is linear), each the greatest so far in `off`.
+    fn measureOff(on: surfaces.Plane, lines: [2]curves.Line, ends: [2]Vec3, off: *[2]Off) void {
+        for (lines, off) |line, *o| {
+            for (ends) |end| {
+                const foot = line.eval(line.project(end));
+                o.height = @max(o.height, @abs(on.height(foot)));
+                o.scale = @max(o.scale, canonical.magnitude(&.{ foot, on.frame.origin }));
+            }
+        }
+    }
+
+    /// Whether a block's two `lines` are one line over it to rounding: the second through
+    /// the first's points at the block's `ends` (as `simplify.sameLine`). Two records of
+    /// one line put the edge in one place whichever it takes, and are no tie of two lines.
+    fn oneLine(lines: [2]curves.Line, ends: [2]Vec3) bool {
+        for (ends) |end| {
+            const on = lines[0].eval(lines[0].project(end));
+            if (!canonical.sameToRounding(canonical.lineOffset(lines[1], on), 0, canonical.magnitude(&.{ on, lines[1].o }))) return false;
+        }
+        return true;
+    }
+
+    /// The line through tied common block `index`'s two ends (its merged vertices, apart,
+    /// as the paves keep them): through their middle, so the same line whichever end comes
+    /// first, its direction theirs.
+    fn endsLine(self: *const Provenance, index: u32) curves.Line {
+        const block = self.paves.common.items[index];
+        const a = self.paves.point(block.vertices[0]);
+        const b = self.paves.point(block.vertices[1]);
+        return .{ .o = vec.scale(vec.add(a, b), 0.5), .d = vec.normalized(vec.sub(b, a)).? };
+    }
+
+    /// The line through tied common block `index`'s ends (`endsLine`) holds the block as
+    /// its source's line must: over each plane the kept faces along it take (its middle
+    /// plane, or its planes alike), within the intersection tolerance and the larger of the
+    /// ends' gaps (an edge's reach, `incidence.edgeGap`) at the ends, which lie on it by
+    /// construction (a line's height over a plane is linear). Else which line the block
+    /// takes hangs on the rounding that made the tie: refused (`at_tolerance`).
+    fn endsHold(self: *const Provenance, index: u32, diag: *Diagnostics) Error!void {
+        const p = self.paves;
+        const block = p.common.items[index];
+        const ends = [2]Vec3{ p.point(block.vertices[0]), p.point(block.vertices[1]) };
+        const reach = incidence.reach(p.tol, incidence.edgeGap(p.gaps.items[block.vertices[0]], p.gaps.items[block.vertices[1]]));
+        var tally: canonical.Tally = .{};
+        var worst: ?canonical.Comparison = null;
+        for (self.fragments.items.items, self.keeps, 0..) |fragment, keep, i| {
+            if (keep == .drop or !self.alongBlock(i, block.vertices)) continue;
+            const middle = self.middle_of[fragment.operand][fragment.face];
+            const planes = self.planesOf(fragment.operand, fragment.face);
+            for (0..if (middle != null) 1 else planes.len) |k| {
+                const on = if (middle) |m| self.middles.items[m] else planeOf(p.operands[planes[k].operand], planes[k].face);
+                for (ends) |end| {
+                    const held = canonical.Comparison.distance(@abs(on.height(end)), reach, canonical.magnitude(&.{ end, on.frame.origin }));
+                    tally.add(held);
+                    if (worst == null or held.measured > worst.?.measured) worst = held;
+                }
+            }
+        }
+        if (tally.verdict() == .same) return;
+        return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.vertex, block.vertices[0]), .label = "a common block whose two edges' lines lie as near the planes its faces take, to within rounding, the line through its ends off one of those planes by", .measured = worst.?.measured, .threshold = worst.?.limit });
     }
 
     /// The planes face `face` of `operand` may take: its group's alike (`representative`),
@@ -1369,7 +1460,9 @@ const Provenance = struct {
     fn deinit(self: *Provenance) void {
         for (self.plane_of) |list| self.allocator.free(list);
         for (self.alike_of) |list| self.allocator.free(list);
+        for (self.middle_of) |list| self.allocator.free(list);
         self.alike_faces.deinit(self.allocator);
+        self.middles.deinit(self.allocator);
         self.line_of.deinit(self.allocator);
         self.tied.deinit(self.allocator);
         self.planes.deinit(self.allocator);
@@ -1403,6 +1496,16 @@ const Provenance = struct {
     /// fuzz session, 2026-11-14, the operands swapped). With no plane holding the group, a
     /// face the tolerance from one to within rounding is refused (`at_tolerance`), else
     /// the group (`gap_too_large`: one plane for it would move a face past the tolerance).
+    /// Planes told apart only by the operands' order (or the faces' indices, `pick`'s planes
+    /// alike) that are not one plane to rounding are a tie no measure of theirs breaks: two
+    /// boxes touching along a line, their sides there one group facing apart 5e-6 to 1.5e-5
+    /// apart, each side as large, took the first box's plane A ∪ B and the second's B ∪ A,
+    /// the result's sides the gap apart either way round. There the group takes the plane
+    /// between them (`middleOf`), the one plane the tie names whatever the order or the
+    /// frame, where OCCT's same-domain faces take the first argument's: a new plane, D28's
+    /// exception (Leo, 2026-12-02), which must hold the group as its planes do
+    /// (`middleHolds`), else refused `at_tolerance`; and a plane holding the group, or
+    /// keeping it apart, only to rounding refuses where it would move that middle too.
     /// A plane holding the group to rounding (D27) refuses too where, holding it, it would
     /// be chosen in place of the plane chosen by what it moves or the tie rule's geometry,
     /// and the result keeps some of the group; else the choice stands (one before it by
@@ -1452,11 +1555,12 @@ const Provenance = struct {
             defer start = end;
             const group = order[start..end];
             if (group.len < 2) continue;
-            const alike = try self.representative(group, n_a, diag);
+            const taken = try self.representative(group, n_a, diag);
             for (group) |node| {
                 const face = nodeFace(node, n_a);
-                self.plane_of[face.operand][face.face] = self.alike_faces.items[alike.start];
-                self.alike_of[face.operand][face.face] = alike;
+                self.plane_of[face.operand][face.face] = self.alike_faces.items[taken.alike.start];
+                self.alike_of[face.operand][face.face] = taken.alike;
+                self.middle_of[face.operand][face.face] = taken.middle;
             }
         }
     }
@@ -1466,7 +1570,7 @@ const Provenance = struct {
     /// rule tells apart from it only by the operands' order (`TieFace.ahead`), each of which
     /// the other order of the operands could take: the planes a line along the group may be
     /// read against (`tiedLines`).
-    fn representative(self: *Provenance, group: []const u32, n_a: u32, diag: *Diagnostics) Error!Run {
+    fn representative(self: *Provenance, group: []const u32, n_a: u32, diag: *Diagnostics) Error!Taken {
         const p = self.paves;
         // Every face's points, measured against each candidate's plane
         var points: std.ArrayList(Reaching) = .empty;
@@ -1501,15 +1605,37 @@ const Provenance = struct {
         const start: u32 = @intCast(self.alike_faces.items.len);
         const picked_order = try self.pick(group, n_a, holding.items, scale, centroid, &self.alike_faces, diag);
         const pressed = picked_order.pressed;
+        const keeps = self.keepsAny(group, n_a);
+        // The planes alike, and their middle where they are not one plane (a group nothing
+        // of which is kept gives no face its plane, and takes none)
+        const middle: ?surfaces.Plane = if (keeps and self.alike_faces.items.len > start) self.middleOf(self.alike_faces.items[start..], centroid, scale) else null;
         // A plane pressing a face of the group only to rounding (`keepsApart`, the band
         // taken as pressing) refuses where, kept apart, it would be chosen in place of the
         // plane chosen, or where none was: as a plane holding the group to rounding below
+        const chosen: ?PlaneCandidate = if (self.alike_faces.items.len > start) for (holding.items) |c| {
+            if (std.meta.eql(c.face, self.alike_faces.items[start])) break c;
+        } else unreachable else null;
         if (picked_order.band) |band| {
-            const chosen: ?PlaneCandidate = if (self.alike_faces.items.len > start) for (holding.items) |c| {
-                if (std.meta.eql(c.face, self.alike_faces.items[start])) break c;
-            } else unreachable else null;
-            if (chosen == null or (self.keepsAny(group, n_a) and !picked_order.alike(band.candidate, chosen.?))) return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, band.face.face), .label = "a face of a group the paves found in one plane, on a plane of the group that would be chosen for it unless it presses the face,", .measured = band.comparison.measured, .threshold = band.comparison.limit });
+            if (chosen == null or (keeps and !picked_order.alike(band.candidate, chosen.?))) return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, band.face.face), .label = "a face of a group the paves found in one plane, on a plane of the group that would be chosen for it unless it presses the face,", .measured = band.comparison.measured, .threshold = band.comparison.limit });
         }
+        // Alike to the plane chosen, it would join the planes alike, ahead of the plane
+        // chosen or after it: it refuses where it would move their middle
+        if (keeps) if (chosen) |taken| for (holding.items) |c| {
+            if (!picked_order.alike(c, taken)) continue;
+            const in_run = for (self.alike_faces.items[start..]) |f| {
+                if (std.meta.eql(f, c.face)) break true;
+            } else false;
+            if (in_run) continue;
+            const band = switch (try self.keepsApart(group, n_a, c.plane, diag)) {
+                .at_tolerance => |b| b,
+                .apart, .pressed => continue,
+            };
+            var with: std.ArrayList(Face) = .empty;
+            defer with.deinit(self.allocator);
+            try with.appendSlice(self.allocator, self.alike_faces.items[start..]);
+            try with.append(self.allocator, c.face);
+            if (!samePlane(self.middleOf(with.items, centroid, scale), middle, scale)) return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, band.face.face), .label = "a face of a group the paves found in one plane, on a plane of the group that would move the middle of its planes alike unless it presses the face,", .measured = band.comparison.measured, .threshold = band.comparison.limit });
+        };
         if (self.alike_faces.items.len > start) {
             // A plane holding the group to rounding refuses only where, holding it, it
             // would be chosen in place of the plane chosen by what it moves or the tie
@@ -1518,9 +1644,10 @@ const Provenance = struct {
             // order takes the other way, a choice of no geometry), the choice stands
             // whatever the band says, as `pave.placeInBoth` settles a piece by either face.
             // A group the result keeps nothing of gives no face its plane, and decides
-            // nothing (a box's top in a plate's bottom, intersected)
-            if (self.keepsAny(group, n_a)) {
-                const chosen = self.alike_faces.items[start];
+            // nothing (a box's top in a plate's bottom, intersected). Alike, it would
+            // still refuse where it moves the middle of the planes alike
+            if (keeps) {
+                const first = self.alike_faces.items[start];
                 var with: std.ArrayList(PlaneCandidate) = .empty;
                 defer with.deinit(self.allocator);
                 var picked: std.ArrayList(Face) = .empty;
@@ -1531,18 +1658,24 @@ const Provenance = struct {
                     try with.append(self.allocator, u.candidate);
                     picked.clearRetainingCapacity();
                     const order = try self.pick(group, n_a, with.items, scale, centroid, &picked, diag);
-                    if (picked.items.len == 0 or std.meta.eql(picked.items[0], chosen)) continue;
+                    if (picked.items.len == 0) continue;
+                    const same_middle = samePlane(self.middleOf(picked.items, centroid, scale), middle, scale);
+                    if (std.meta.eql(picked.items[0], first) and same_middle) continue;
                     var taken: ?PlaneCandidate = null;
                     var kept: ?PlaneCandidate = null;
                     for (with.items) |c| {
                         if (std.meta.eql(c.face, picked.items[0])) taken = c;
-                        if (std.meta.eql(c.face, chosen)) kept = c;
+                        if (std.meta.eql(c.face, first)) kept = c;
                     }
-                    if (order.alike(taken.?, kept.?)) continue;
+                    if (order.alike(taken.?, kept.?) and same_middle) continue;
                     return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, u.candidate.face.face), .label = "a face's plane, which the faces the paves found in one plane with it lie in or not, to within rounding, and holding them would be chosen for them", .measured = u.comparison.measured, .threshold = u.comparison.limit });
                 }
             }
-            return .{ .start = start, .len = @intCast(self.alike_faces.items.len - start) };
+            const alike: Run = .{ .start = start, .len = @intCast(self.alike_faces.items.len - start) };
+            const between = middle orelse return .{ .alike = alike };
+            try self.middleHolds(group, n_a, between, points.items, diag);
+            try self.middles.append(self.allocator, between);
+            return .{ .alike = alike, .middle = @intCast(self.middles.items.len - 1) };
         }
         if (pressed) |g| return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, g.face), .label = "a face of a group the paves found in one plane, each plane of which takes it within the tolerance of a feature it is apart from", .threshold = p.tol.xsect });
         if (undecided.items.len > 0) {
@@ -1604,6 +1737,75 @@ const Provenance = struct {
         refused.pressed = pressed;
         refused.band = band;
         return refused;
+    }
+
+    /// The middle plane of the planes of `faces` (a group's planes alike, `pick`: told
+    /// apart only by the operands' order or the faces' indices): null where they are one
+    /// plane to rounding at `scale` (`planar_faces.onePlane`), else the plane halfway
+    /// between the two lying farthest apart at `at` (the group's points' centroid, where
+    /// the tie rule reads them), its normal between theirs. The same plane whichever order
+    /// the faces come in, and under a mirror: the two planes' normals turned one way and
+    /// summed, the result's first non-zero component made positive, and its point the
+    /// middle of `at`'s feet on them.
+    fn middleOf(self: *const Provenance, faces: []const Face, at: Vec3, scale: f64) ?surfaces.Plane {
+        const p = self.paves;
+        const way = planeOf(p.operands[faces[0].operand], faces[0].face).frame.z;
+        const Along = struct { normal: Vec3, height: f64 };
+        var lo: ?Along = null;
+        var hi: ?Along = null;
+        var lo_frame: geometry.Frame = undefined;
+        var hi_frame: geometry.Frame = undefined;
+        for (faces) |f| {
+            const frame = planeOf(p.operands[f.operand], f.face).frame;
+            const normal = if (vec.dot(frame.z, way) < 0) vec.neg(frame.z) else frame.z;
+            const along: Along = .{ .normal = normal, .height = vec.dot(vec.sub(at, frame.origin), normal) };
+            if (lo == null or along.height < lo.?.height) {
+                lo = along;
+                lo_frame = frame;
+            }
+            if (hi == null or along.height > hi.?.height) {
+                hi = along;
+                hi_frame = frame;
+            }
+        }
+        if (planar_faces.onePlane(lo_frame, hi_frame, scale)) return null;
+        var normal = vec.normalized(vec.add(lo.?.normal, hi.?.normal)) orelse return null;
+        for (normal) |c| {
+            if (c == 0) continue;
+            if (c < 0) normal = vec.neg(normal);
+            break;
+        }
+        const feet = vec.add(vec.addScaled(at, lo.?.normal, -lo.?.height), vec.addScaled(at, hi.?.normal, -hi.?.height));
+        return .{ .frame = .fromAxis(vec.scale(feet, 0.5), normal) };
+    }
+
+    /// Whether two middle planes (`middleOf`) are one: both none, or one plane to rounding.
+    fn samePlane(a: ?surfaces.Plane, b: ?surfaces.Plane, scale: f64) bool {
+        if (a == null or b == null) return a == null and b == null;
+        return planar_faces.onePlane(a.?.frame, b.?.frame, scale);
+    }
+
+    /// The middle plane `middle` of a group's planes alike (`middleOf`) holds it as a
+    /// group's plane must: every one of its `points` within its reach, as `representative`
+    /// measures each candidate, and every face it moves kept apart from the features the
+    /// paves found apart from it (`keepsApart`). Else which plane the group takes hangs on
+    /// the rounding that made the tie: refused (`at_tolerance`).
+    fn middleHolds(self: *Provenance, group: []const u32, n_a: u32, middle: surfaces.Plane, points: []const Reaching, diag: *Diagnostics) Error!void {
+        const p = self.paves;
+        const first = nodeFace(group[0], n_a);
+        var worst: ?canonical.Comparison = null;
+        var tally: canonical.Tally = .{};
+        for (points) |pt| {
+            const held = canonical.Comparison.distance(@abs(middle.height(pt.at)), incidence.reach(p.tol, pt.gap), canonical.magnitude(&.{ pt.at, middle.frame.origin }));
+            tally.add(held);
+            if (worst == null or held.measured - held.limit > worst.?.measured - worst.?.limit) worst = held;
+        }
+        if (tally.verdict() != .same) return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, first.face), .label = "faces the paves found in one plane, whose planes tie but by the operands' order, the middle plane between them off a point of theirs by", .measured = worst.?.measured, .threshold = worst.?.limit });
+        switch (try self.keepsApart(group, n_a, middle, diag)) {
+            .apart => {},
+            .pressed => |g| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, g.face), .label = "a face of a group the paves found in one plane, whose planes tie but by the operands' order, the middle plane between them taking it within the tolerance of a feature it is apart from", .threshold = p.tol.xsect }),
+            .at_tolerance => |band| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, band.face.face), .label = "a face of a group the paves found in one plane, whose planes tie but by the operands' order, the middle plane between them taking it the tolerance from a feature it is apart from, to within rounding,", .measured = band.comparison.measured, .threshold = band.comparison.limit }),
+        }
     }
 
     /// A face of a coplanar group whose plane holds the group, and how far that plane moves
@@ -1825,16 +2027,19 @@ const Provenance = struct {
         return switch (source) {
             .edge => |e| self.edgeLine(e.operand, e.edge),
             .section => |index| self.paves.section_lines.items[index],
+            .ends => |index| self.endsLine(index),
         };
     }
 
-    /// The plane face `face` of `operand` takes, facing `outward`.
+    /// The plane face `face` of `operand` takes, facing `outward`: its group's middle plane
+    /// where it has one, else the record of the face chosen.
     fn plane(self: *Provenance, b: *primitives.Builder, operand: u1, face: u32, outward: Vec3) Error!primitives.Builder.Facing {
         const chosen = self.plane_of[operand][face];
-        const source = self.paves.operands[chosen.operand].face(types.FaceIndex.of(chosen.face)).surface;
-        const entry = try self.planes.getOrPut(self.allocator, .{ .from = chosen.operand, .index = source.index });
+        const middle = self.middle_of[operand][face];
+        const key: Copy = if (middle) |index| .{ .from = MADE_AT_TIE, .index = index } else .{ .from = chosen.operand, .index = self.paves.operands[chosen.operand].face(types.FaceIndex.of(chosen.face)).surface.index };
+        const entry = try self.planes.getOrPut(self.allocator, key);
         if (!entry.found_existing) {
-            const record = self.paves.operands[chosen.operand].geometry.planes.items[source.index];
+            const record = if (middle) |index| self.middles.items[index] else self.paves.operands[chosen.operand].geometry.planes.items[key.index];
             entry.value_ptr.* = b.body.geometry.addPlane(b.allocator, record) catch |e| return b.fail(e);
         }
         const record = b.body.geometry.planes.items[entry.value_ptr.index];
@@ -1923,6 +2128,7 @@ const Provenance = struct {
                 break :blk .{ .{ .from = e.operand, .index = ref.index }, body.geometry.curve(ref).line };
             },
             .section => |index| .{ .{ .from = 2, .index = index }, self.paves.section_lines.items[index] },
+            .ends => |index| .{ .{ .from = MADE_AT_TIE, .index = index }, self.endsLine(index) },
         };
         const entry = try self.lines.getOrPut(self.allocator, key);
         if (!entry.found_existing) entry.value_ptr.* = b.body.geometry.addLine(b.allocator, line) catch |e| return b.fail(e);

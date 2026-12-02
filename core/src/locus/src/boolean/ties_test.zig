@@ -241,6 +241,17 @@ const ACROSS_OFFSETS = [_]f64{ 1.6e-5, 1.9e-5 };
 const ACROSS_SHIFTS = [_]f64{ -5e-6, 0, 5e-6 };
 const ACROSS_FAR = [_][2]Vec3{ .{ .{ 5, 1, 2 }, .{ 5, 3, 2 } }, .{ .{ 3, 1, 0.5 }, .{ 3, 3, 0.5 } } };
 
+/// The boxes of the tests of a coplanar group whose planes face apart (Leo, 2026-12-02):
+/// `FACING_A`, and `FACING_B` moved `FACING_GAPS` along x, the two touching along the line
+/// x = 1, y = 1, their sides x = 1 and x = 1 + gap one group facing apart, their sides
+/// y = 1 one plane. `FACING_RAISES` lifts the second's top: 0, the two sides the same
+/// area and moved alike by either plane, a tie the operands' order broke; 1, the second's
+/// side the larger, its plane moving the group least.
+const FACING_A = [2]Vec3{ .{ 0, 0, 0 }, .{ 1, 1, 2 } };
+const FACING_B = [2]Vec3{ .{ 1, 1, 0 }, .{ 2, 2, 2 } };
+const FACING_GAPS = [_]f64{ 5e-6, 1e-5, 1.5e-5 };
+const FACING_RAISES = [_]f64{ 0, 1 };
+
 const Outcome = struct {
     code: ?diagnostics.Code = null,
     counts: ?@TypeOf(@as(Body, undefined).counts()) = null,
@@ -1056,4 +1067,51 @@ test "ties: two paves of one edge across it at one place along it come only from
         try expectAlikeSwappedAndMoved(&plate, &hull);
         try expectEveryOpAlikeMirrored(&plate, &hull);
     };
+}
+
+test "ties: two boxes touching along a line, their sides there facing apart and tied but by the operands' order, take the middle plane and the line through the block's ends, alike swapped, mirrored and moved far" {
+    // Two boxes touching along x = 1, y = 1, the sides x = 1 and x = 1 + gap one coplanar
+    // group facing apart, as near every point of the group and moving it alike: the tie
+    // rule's last step took the first operand's plane, and the common block along the
+    // touching line, as near both, the first operand's line. A ∪ B and B ∪ A had the same
+    // counts and their sides and edge copies the gap apart. The group takes the plane
+    // between the two (`Provenance.middleOf`) and the block the line through its ends
+    // (`tiedLines`; Leo, 2026-12-02). The union and the intersection of each pair, either
+    // way round, mirrored in each axis plane and moved whole by `FAR_MOVES`, point for point
+    // as A ∪ B in place
+    talloc.begin();
+    defer talloc.end();
+    var differing: usize = 0;
+    var cases: usize = 0;
+    for (FACING_GAPS) |gap| for (FACING_RAISES) |raise| {
+        var a = try helpers.box(FACING_A[0], FACING_A[1]);
+        defer a.deinit();
+        var b = try helpers.box(vec.add(FACING_B[0], .{ gap, 0, 0 }), vec.add(FACING_B[1], .{ gap, 0, raise }));
+        defer b.deinit();
+        for ([_]pipeline.Op{ .@"union", .intersection }) |op| {
+            const want = try Outcome.of(&a, &b, op, null);
+            defer want.deinit();
+            for (0..MIRROR_NORMALS.len + FAR_MOVES.len) |k| for ([_]bool{ false, true }) |swapped| {
+                if (k == MIRROR_NORMALS.len and !swapped) continue;
+                const place = if (k < MIRROR_NORMALS.len) mat.Affine.mirror(MIRROR_NORMALS[k]) else affineOf(FAR_MOVES[k - MIRROR_NORMALS.len]);
+                var diag = Diagnostics.init(talloc.allocator());
+                defer diag.deinit();
+                var ma = try transform.transform(talloc.allocator(), &a, &place, .{}, &diag);
+                defer ma.deinit();
+                var mb = try transform.transform(talloc.allocator(), &b, &place, .{}, &diag);
+                defer mb.deinit();
+                const back = place.inverse().?;
+                const got = if (swapped) try Outcome.of(&mb, &ma, op, back) else try Outcome.of(&ma, &mb, op, back);
+                defer got.deinit();
+                cases += 1;
+                if (want.alike(got)) continue;
+                std.debug.print("gap {e}, raised {d}, {s}, placement {d}, swapped {}: want {f}, got {f}\n", .{ gap, raise, @tagName(op), k, swapped, want, got });
+                printUnmatched("in place only:", want, got);
+                printUnmatched("moved only:", got, want);
+                differing += 1;
+            };
+        }
+    };
+    errdefer std.debug.print("{d} of {d} cases differ\n", .{ differing, cases });
+    try testing.expectEqual(0, differing);
 }

@@ -803,7 +803,9 @@ pub const TieFace = struct {
     /// - else the first operand's, then the lower face of one operand.
     /// None of it changes when the solids are moved whole; only the operands' order, for
     /// two faces of the two at one zone tied exactly, which OCCT's same-domain faces take
-    /// the first argument's too. By the planes' normals made canonical (their first
+    /// the first argument's too. A coplanar group whose planes it tells apart only so, and
+    /// which are not one plane, takes the plane between them (`pipeline.Provenance`'s
+    /// middle plane, D28's exception, Leo 2026-12-02). By the planes' normals made canonical (their first
     /// non-zero component positive) and their offsets, it was the operands' order that
     /// changed nothing and a turn that changed the choice: two boxes side by side, their
     /// tops 5e-6 apart and each kept alike, took the lower top in place and the upper
@@ -886,11 +888,19 @@ pub const TieFace = struct {
     /// plane may keep a record each, one plane but for rounding (2.9e-14 apart and 1.2e-16
     /// rad in find gd, the two faces facing apart).
     fn onPlaneOf(x: TieFace, plane: TieFace, scale: f64) bool {
-        if (!(1.0 - @abs(vec.dot(x.frame.z, plane.frame.z)) <= canonical.Comparison.angle(0, 0).band)) return false;
-        const apart = vec.sub(x.frame.origin, plane.frame.origin);
-        return canonical.sameToRounding(vec.dot(apart, plane.frame.z), 0, scale) and canonical.sameToRounding(vec.dot(apart, x.frame.z), 0, scale);
+        return onePlane(x.frame, plane.frame, scale);
     }
 };
+
+/// Whether the planes of frames `a` and `b` are one plane to rounding (D27's band at
+/// `scale`): parallel, and each frame's origin on the other's plane. What the tie rule
+/// gathers a group's faces by (`TieFace.wayOf`), and what tells a group's planes alike
+/// apart from one plane (`pipeline.Provenance`'s middle plane).
+pub fn onePlane(a: Frame, b: Frame, scale: f64) bool {
+    if (!(1.0 - @abs(vec.dot(a.z, b.z)) <= canonical.Comparison.angle(0, 0).band)) return false;
+    const apart = vec.sub(a.origin, b.origin);
+    return canonical.sameToRounding(vec.dot(apart, b.z), 0, scale) and canonical.sameToRounding(vec.dot(apart, a.z), 0, scale);
+}
 
 /// `p` in the coordinates of `frame`'s plane.
 pub fn flat(frame: Frame, p: Vec3) Vec2 {
