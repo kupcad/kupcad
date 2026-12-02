@@ -874,6 +874,30 @@ const GM_HULL_MOVE: vec.Vec3 = .{ 0, 1, 0 };
 const GM_HULL_NUDGE: vec.Vec3 = .{ -2.000000005684342e-5, 0, 2e-5 };
 const GM_HULL_SHIFTS = [_]f64{ 0, -4e-6, -6.3e-5 };
 const GM_HULL_LIFTS = [_]f64{ 0, -3e-6, 4e-6, 1.3e-5 };
+/// gm's sibling, edge–edge (`pave.Filler.edgeEdge` meets two edges by the segments between
+/// their ends): gm's chain to the box (`gmOperands`), whose union's bottom edge along the
+/// wall's side keeps the first hull's line 1.5e-5 over its ends, and a wedge, the prism
+/// whose ridge runs along each of `EE_RIDGES` through `EE_RIDGE_AT` `EE_RIDGE_HALF` either
+/// way, its other long edges `EE_WEDGE_DEPTH` off the ridge, toward the edge or away from it,
+/// and `EE_WEDGE_HALF_WIDTH` either side. Nudged `EE_NUDGE`, the ridge crosses the plane of
+/// the wall's side on the edge's line; lifted by each of the ridge's lifts more, it passes
+/// the edge's line at the lift times the cosine of the ridge's slope across the edge (0.71,
+/// 0.45, 0.24) and the segment at that of 1.5e-5 more: within reach of both (the first
+/// lift), at the segment's band (the second), within reach of the line alone (2.2e-5 to
+/// 2.8e-5 from the segment, 1.1e-5 to 1.8e-5 from the line), at the line's band, and beyond
+/// both. The first ridge's first line-alone lift crosses the side within reach of the line
+/// (edge–face's crossing); the others cross both faces of the edge beyond reach of either,
+/// edge–edge's alone.
+const EE_RIDGES = [_]struct { dir: vec.Vec3, lifts: []const f64 }{
+    .{ .dir = .{ 0, 1, 1 }, .lifts = &.{ 8e-6, 1.3284271247461905e-5, 1.6e-5, 2.4e-5, 2.8284271247461906e-5, 3.4e-5 } },
+    .{ .dir = .{ 1, 1, 2 }, .lifts = &.{ 2.5e-5, 2.9721359549995804e-5, 3.7e-5, 4.47213595499958e-5, 5.5e-5 } },
+    .{ .dir = .{ 0, 1, 4 }, .lifts = &.{ 5e-5, 6.746211251235322e-5, 7.5e-5, 8.246211251235322e-5, 9.5e-5 } },
+};
+const EE_RIDGE_AT: vec.Vec3 = .{ 3.1, 3, 1 };
+const EE_RIDGE_HALF: f64 = 0.1;
+const EE_WEDGE_DEPTH: f64 = 0.1;
+const EE_WEDGE_HALF_WIDTH: f64 = 0.1;
+const EE_NUDGE: vec.Vec3 = .{ 0, -5e-6, 1e-5 };
 /// Find gl (the locus session on 18a39230, session 1, run 64865), as the fuzzer drew it at
 /// the tests' zone: the wall with a gap of `GL_FIRST_XSECTS` tolerances about `GL_FIRST_AT`
 /// across `GL_FIRST_LO` to `GL_FIRST_HI`, moved `GL_FIRST_MOVE` and nudged `GL_FIRST_NUDGE`;
@@ -5324,20 +5348,9 @@ test "Fuzz solids: a vertex within reach of an edge's line and beyond it of the 
     // mirrored as made or refused; mirrored as not, turned as not or refused
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var first_shape = try solid_hull.hull(talloc.allocator(), tol, &GM_FIRST, &diag);
-    defer first_shape.deinit();
-    var first = try placedAbout(&first_shape, vec.Z3, GM_FIRST_TURN, vec.ZERO3, GM_FIRST_NUDGE, &diag);
-    defer first.deinit();
-    const xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, GM_WALL_XSECTS).?;
-    const wall_gap: GapShape = .{ .kind = .wall, .at = GM_WALL_AT, .lo = GM_WALL_LO, .hi = GM_WALL_HI, .xsects = xsects };
-    var wall_shape = try wall_gap.build(tol, &diag);
-    defer wall_shape.deinit();
-    var wall = try placedAbout(&wall_shape, vec.Z3, 0, vec.ZERO3, GM_WALL_NUDGE, &diag);
-    defer wall.deinit();
-    var box_shape = try boxFrom(GM_BOX[0], GM_BOX[1], tol, &diag);
-    defer box_shape.deinit();
-    var box = try placedAbout(&box_shape, vec.Z3, 0, vec.ZERO3, GM_BOX_NUDGE, &diag);
-    defer box.deinit();
+    var operands = try gmOperands(&diag);
+    defer for (&operands) |*body| body.deinit();
+    const first, const wall, const box = operands;
     var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &GM_HULL, &diag);
     defer hull_shape.deinit();
     for (GM_HULL_SHIFTS) |shift| for (GM_HULL_LIFTS) |lift| {
@@ -5367,6 +5380,101 @@ test "Fuzz solids: a vertex within reach of an edge's line and beyond it of the 
         if (made) |*result| {
             try oracle.expectMirrored(&first, &steps, result, SOLID_REACH, &diag);
         } else try oracle.expectMirroredRefused(&first, steps[0..2], &last, .intersection, &diag);
+    };
+}
+
+/// Find gm's first three solids (`GM_FIRST` …), placed as the fuzzer drew them: the first
+/// hull, the wall and the box.
+fn gmOperands(diag: *Diagnostics) ![3]Body {
+    var first_shape = try solid_hull.hull(talloc.allocator(), tol, &GM_FIRST, diag);
+    defer first_shape.deinit();
+    var first = try placedAbout(&first_shape, vec.Z3, GM_FIRST_TURN, vec.ZERO3, GM_FIRST_NUDGE, diag);
+    errdefer first.deinit();
+    const xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, GM_WALL_XSECTS).?;
+    const wall_gap: GapShape = .{ .kind = .wall, .at = GM_WALL_AT, .lo = GM_WALL_LO, .hi = GM_WALL_HI, .xsects = xsects };
+    var wall_shape = try wall_gap.build(tol, diag);
+    defer wall_shape.deinit();
+    var wall = try placedAbout(&wall_shape, vec.Z3, 0, vec.ZERO3, GM_WALL_NUDGE, diag);
+    errdefer wall.deinit();
+    var box_shape = try boxFrom(GM_BOX[0], GM_BOX[1], tol, diag);
+    defer box_shape.deinit();
+    const box = try placedAbout(&box_shape, vec.Z3, 0, vec.ZERO3, GM_BOX_NUDGE, diag);
+    return .{ first, wall, box };
+}
+
+/// The corners of `EE_RIDGES`' wedge along `dir`: its ridge through `EE_RIDGE_AT`, its other
+/// long edges toward the edge under it (`side` 1: the edge runs through the wedge) or away
+/// from it (`side` -1: the ridge passes the edge).
+fn eeWedge(dir: vec.Vec3, side: f64) [6]vec.Vec3 {
+    const along = vec.normalized(dir).?;
+    const down = vec.normalized(vec.addScaled(vec.neg(vec.Z3), along, along[2])).?;
+    const across = vec.normalized(vec.cross(along, down)).?;
+    var corners: [6]vec.Vec3 = undefined;
+    for ([_]f64{ -EE_RIDGE_HALF, EE_RIDGE_HALF }, 0..) |half, i| {
+        const ridge = vec.addScaled(EE_RIDGE_AT, along, half);
+        const back = vec.addScaled(ridge, down, side * EE_WEDGE_DEPTH);
+        corners[3 * i] = ridge;
+        corners[3 * i + 1] = vec.addScaled(back, across, EE_WEDGE_HALF_WIDTH);
+        corners[3 * i + 2] = vec.addScaled(back, across, -EE_WEDGE_HALF_WIDTH);
+    }
+    return corners;
+}
+
+test "Fuzz solids: an edge passing another within reach of its line and beyond it of the segment between its ends, a wedge's ridge by a union's edge joined on a line off its ends, the chain mirrored, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // gm's sibling: edge–edge meets two edges by the segments between their ends, while a
+    // face's boundary is read by its edges' curves (`in_face.placeWithin`) and vertex–edge
+    // reads both (`Filler.onEdgeVerdict`). gm's chain to the box leaves the union's bottom
+    // edge along the wall's side on the first hull's line, 1.5e-5 over its ends; a wedge's
+    // ridge passes it within reach of both, of the line alone, of neither and at either's
+    // band (`EE_RIDGES`), the wedge toward the edge and away from it. Within reach of the
+    // line alone, the ridge crossing the side within reach of the line is refused
+    // `below_feature_size`; crossing both faces beyond reach, it does not meet the edge, as
+    // the segment has it, and is made (or the wedge toward the edge, along the steepest
+    // ridge, its intersection refused `sliver_face`). Each made or refused alike: the first
+    // union with the box either way round, the whole chain moved
+    // by each of the moves, the last step either way round through the solids oracles;
+    // every operation of the chain in place mirrored as made or refused
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var operands = try gmOperands(&diag);
+    defer for (&operands) |*body| body.deinit();
+    const first, const wall, const box = operands;
+    var joined = try solid_boolean.tests.sound(&first, &wall, .@"union");
+    defer joined.deinit();
+    var walled = try solid_boolean.tests.sound(&joined, &box, .@"union");
+    defer walled.deinit();
+    for (EE_RIDGES) |ridge| for ([_]f64{ 1, -1 }) |side| {
+        const corners = eeWedge(ridge.dir, side);
+        var wedge_shape = try solid_hull.hull(talloc.allocator(), tol, &corners, &diag);
+        defer wedge_shape.deinit();
+        for (ridge.lifts) |lift| {
+            var wedge = try placedAbout(&wedge_shape, vec.Z3, 0, vec.ZERO3, vec.add(EE_NUDGE, .{ 0, 0, lift }), &diag);
+            defer wedge.deinit();
+            for ([_]bool{ false, true }) |swapped| {
+                var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+                for (GI_MOVES, 0..) |move, m| {
+                    errdefer std.debug.print("the ridge along {any}, the wedge's side {d}, lifted {e}, the box's union swapped {}, move {d}\n", .{ ridge.dir, side, lift, swapped, m });
+                    outcomes[m] = try gkStep(&first, &wall, &box, &wedge, swapped, &move, &diag);
+                }
+                errdefer std.debug.print("the ridge along {any}, the wedge's side {d}, lifted {e}, the box's union swapped {}\n", .{ ridge.dir, side, lift, swapped });
+                try expectMovedAlike(&outcomes);
+            }
+            // The chain as drawn, mirrored as made or refused
+            for (oracle.OPS) |op| {
+                errdefer std.debug.print("the ridge along {any}, the wedge's side {d}, lifted {e}, the {t} mirrored\n", .{ ridge.dir, side, lift, op });
+                const steps = [_]oracle.Step{ .{ .other = wall, .op = .@"union" }, .{ .other = box, .op = .@"union" }, .{ .other = wedge, .op = op } };
+                var made: ?Body = solid_boolean.pipeline.boolean(talloc.allocator(), &walled, &wedge, op, .{}, &diag, null) catch |err| blk: {
+                    try oracle.clean(err);
+                    break :blk null;
+                };
+                defer if (made) |*body| body.deinit();
+                if (made) |*result| {
+                    try oracle.expectMirrored(&first, &steps, result, SOLID_REACH, &diag);
+                } else try oracle.expectMirroredRefused(&first, steps[0..2], &wedge, op, &diag);
+            }
+        }
     };
 }
 
