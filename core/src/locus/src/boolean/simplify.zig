@@ -647,11 +647,7 @@ fn sameLine(body: *const Body, a: CurveRef, b: CurveRef, chain: *const Chain, lo
 /// The line through vertices `lo` and `hi` of `chain`, the run's ends: through their
 /// middle, so the same line whichever end the chain starts at (null when they coincide).
 fn throughEnds(body: *const Body, chain: *const Chain, lo: usize, hi: usize) ?Line {
-    const a = body.point(chain.vertices.items[lo]);
-    const b = body.point(chain.vertices.items[hi]);
-    const d = vec.normalized(vec.sub(b, a)) orelse return null;
-    const half = vec.distance(a, b) / 2;
-    return .{ .o = vec.scale(vec.add(a, b), 0.5), .d = d, .known = .{ -half, half } };
+    return Line.centred(body.point(chain.vertices.items[lo]), body.point(chain.vertices.items[hi]));
 }
 
 /// Two records' heights over the faces tied to rounding, as the comparison a refusal of

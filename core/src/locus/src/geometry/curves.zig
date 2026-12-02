@@ -47,6 +47,15 @@ pub const Line = struct {
         return line;
     }
 
+    /// `between` through the two points' middle, `t = 0` there: the same line whichever
+    /// comes first (a run's ends, a common block's), known over `[−h, h]`, `h` half their
+    /// distance.
+    pub fn centred(a: Vec3, b: Vec3) ?Line {
+        const d = vec.normalized(vec.sub(b, a)) orelse return null;
+        const half = vec.distance(a, b) / 2;
+        return .{ .o = vec.scale(vec.add(a, b), 0.5), .d = d, .known = .{ -half, half } };
+    }
+
     pub fn domain(_: Line) Domain {
         return Domain.unbounded;
     }

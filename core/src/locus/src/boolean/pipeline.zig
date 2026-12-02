@@ -1392,12 +1392,11 @@ const Provenance = struct {
 
     /// The line through tied common block `index`'s two ends (its merged vertices, apart,
     /// as the paves keep them): through their middle, so the same line whichever end comes
-    /// first, its direction theirs.
+    /// first, its direction theirs, and drawn through points found, known between them
+    /// alone (`curves.Line.centred`, as `simplify`'s line through a run's ends).
     fn endsLine(self: *const Provenance, index: u32) curves.Line {
         const block = self.paves.common.items[index];
-        const a = self.paves.point(block.vertices[0]);
-        const b = self.paves.point(block.vertices[1]);
-        return .{ .o = vec.scale(vec.add(a, b), 0.5), .d = vec.normalized(vec.sub(b, a)).? };
+        return curves.Line.centred(self.paves.point(block.vertices[0]), self.paves.point(block.vertices[1])).?;
     }
 
     /// The line through tied common block `index`'s ends (`endsLine`) holds the block as

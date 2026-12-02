@@ -42,6 +42,21 @@ test "Line: through two points, parameterized by length, projected by dot produc
     try expectVec(.{ 1, 2, 5 }, box.max, 0);
 }
 
+test "Line: drawn through two points found, known between them alone; centred alike either way" {
+    const a: Vec3 = .{ 1, 2, 3 };
+    const b: Vec3 = .{ 1, 2, 8 };
+    try testing.expectEqual(@as(?[2]f64, null), curves.Line.through(a, b).?.known);
+    try testing.expectEqual(@as(?[2]f64, .{ 0, 5 }), curves.Line.between(a, b).?.known);
+    const ab = curves.Line.centred(a, b).?;
+    const ba = curves.Line.centred(b, a).?;
+    try testing.expectEqual(@as(?[2]f64, .{ -2.5, 2.5 }), ab.known);
+    try testing.expectEqual(ab.known, ba.known);
+    try testing.expectEqual(ab.o, ba.o);
+    try expectVec(b, ab.eval(2.5), 0);
+    try expectVec(b, ba.eval(-2.5), 0);
+    try testing.expectEqual(@as(?curves.Line, null), curves.Line.centred(a, a));
+}
+
 test "Circle: points at radius, derivatives, projection with the angle wrapped, extremes in the box" {
     const circle = curves.Circle.inPlane(.{ 1, 1, 0 }, vec.Z3, 2);
     try expectVec(.{ 3, 1, 0 }, circle.eval(0), 1e-15);
