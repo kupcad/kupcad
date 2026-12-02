@@ -7404,6 +7404,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // middle plane, an edge of four coedges (`NotValid`; the line between the block's
         // two lines, `betweenLine`)
         "solids 0 0 2 2 4 0 2 2 1 5 6 7 7 1 3 0 2 4 1 3 2 4 2 3 5 -2 8 13 2",
+        // The locus_solids sessions on 6e619eb1 (gp, run 107446; gr, run 186726): a tied
+        // common block whose tie (tiedLines' `near`, `oneLine`) read the placement's band
+        // and went the other way moved whole; the chord through its ends could not join
+        // the chain where the kept line did (moved whole 39 vs 37 vertices; 65 vs 66). The
+        // line between the block's two lines (`betweenLine`) joins either way
+        "solids 0 0 4 0 1 1 4 3 2 5 7 0 16 3 1 1 7 4 0 4 0 3 0 0 2 3 4 0 1 4 1 1 1 0 4 2 4 1 1 0 2 2 1 2 14 5 15 0 3 0 3 4 1 3 0 4 1 1 11 4 6 15 0 2 2 2 4 0 4 3 4 0 3 7 2 -2 9 4 1 1 2 0 2 0",
+        "solids 1 5 2 1 3 0 2 2 0 4 0 2 4 0 2 0 2 3 2 3 5 9 15 3 3 1 8 3 0 1 2 1 2 2 2 2 2 2 1 3 2 2 1 4 1 1 2 2 1 0 1 2 3 -2 2 8 4 0 3 1 7 0 3 2 1 4 4 2 4 3 3 2 3 1 3 0 0 0 3 2 4 0 2 1 -1 -2 14 6 1 2 0 0 2 3 4 1 2 2 0 2 1 1 0 6 10 1 0 4 0 3 2 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
