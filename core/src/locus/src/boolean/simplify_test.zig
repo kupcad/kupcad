@@ -21,6 +21,7 @@ const traverse = @import("../topology/traverse.zig");
 const curves = @import("../geometry/curves.zig");
 const canonical = @import("../geometry/canonical.zig");
 const select = @import("select.zig");
+const Affine = @import("../math/mat.zig").Affine;
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
 
@@ -40,6 +41,17 @@ const SHORT_PIECE: f64 = 1e-5;
 const SHORT_FAR: Vec3 = .{ 1.9e-5, 0.5e-5, 0 };
 const SHORT_FOOT: Vec3 = .{ 2.8e-5, 2.8e-5, 0 };
 const SHORT_LINE_GAP: f64 = 1e-5;
+/// The tests of a short edge whose two ends lie as far from the lines moved to them
+/// (`simplify.cheaperEnd`'s tie, audit A's site 33): the corner split off by an edge to
+/// `SHORT_FAR`, the edge up moved there on the upright line through (x, 0, 0), x each of
+/// `TIED_UP_XS`. Kept, the corner lies x from that line and the new vertex 1.9e-5 from the
+/// corner's edge along y: x = 1.9e-5 a tie, the middle (`TIED_MIDDLE`) kept; less, the
+/// corner; more, the new vertex.
+const TIED_UP_XS = [_]f64{ 1.9e-5, 1.85e-5, 1.95e-5 };
+const TIED_MIDDLE: Vec3 = .{ 0.95e-5, 0.25e-5, 0 };
+/// How near the kept vertex, moved back, lies to where it is wanted: the rounding of a
+/// move out to 3e5 and back (the ends 1.9e-5 apart, a tie broken by an end is 1e-5 off).
+const TIED_SAME_POINT: f64 = 1e-9;
 
 /// The tests of a chain's runs (`simplify.decide`): a unit cube's front top edge split at
 /// a vertex lifted `TIE_LIFT` and more over the top at x = 0.4 and one `TIE_LIFT` in from
@@ -211,7 +223,6 @@ fn ownLine(b: *primitives.Builder, own: *std.AutoHashMapUnmanaged([2]u32, geomet
 /// The chain's cube simplified in place and moved whole: the same counts, its edges two
 /// fewer than its chain's three pieces and the cube's nine others.
 fn expectTiedChain(lift: f64, farther: f64, mirrored: bool, top_first: bool) !void {
-    const Affine = @import("../math/mat.zig").Affine;
     const transform = @import("../construct/transform.zig");
     const moves = [_]Affine{
         Affine.translate(.{ 0, 0, 0 }),
@@ -679,6 +690,82 @@ test "simplify: a short edge collapses into the same end whichever way it runs" 
     try testing.expectEqual(results[0].kept, results[1].kept);
 }
 
+test "simplify: a short edge whose ends lie as far from the lines moved to them collapses into their middle, whichever way it runs, mirrored in each axis plane and moved far" {
+    // Audit A's site 33 (the sweep of ties, 2026-11-30): the two ends as far to rounding
+    // kept the short edge's start, which goes by the way the edge runs, and a mirror or the
+    // operands' order turns it: kept 0 from the corner one way and 1.96e-5 the other. Now
+    // their middle, which holds every line moved to it (Leo, 2026-12-02); either side of
+    // the tie the nearer end, as before. The case run each way, mirrored in each axis plane
+    // and turned and moved 3e5 out, the vertex kept the same moved back
+    const moves = [_]Affine{
+        Affine.translate(.{ 0, 0, 0 }),
+        Affine.mirror(vec.X3),
+        Affine.mirror(vec.Y3),
+        Affine.mirror(vec.Z3),
+        Affine.translate(TIE_SHIFT).compose(&Affine.rotate(vec.normalized(TIE_TURN_AXIS).?, std.math.pi / 4.0)),
+    };
+    for (TIED_UP_XS, [_]Vec3{ TIED_MIDDLE, .{ 0, 0, 0 }, SHORT_FAR }) |up_x, want| for ([_]bool{ false, true }) |reversed| for (moves, 0..) |move, m| {
+        errdefer std.debug.print("the edge up at x = {e}, the short edge reversed {}, move {d}\n", .{ up_x, reversed, m });
+        var body = try tiedShortBox(up_x, reversed, &move);
+        defer body.deinit();
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        try simplify.run(&body, &diag, null);
+        try expectValid(&body);
+        try testing.expectEqual(@as(usize, 8), body.counts().vertices);
+        const back = move.inverse().?;
+        const kept: Vec3 = for (body.vertices.items, 0..) |v, k| {
+            const p = back.point(body.point(types.VertexIndex.of(k)));
+            if (!v.tombstone and vec.length(p) < 1e-3) break p;
+        } else unreachable;
+        errdefer std.debug.print("kept {any}, wanted {any}\n", .{ kept, want });
+        try testing.expect(vec.distance(kept, want) <= TIED_SAME_POINT);
+    };
+}
+
+/// The unit box whose corner at the origin a short edge to `SHORT_FAR` splits off, the
+/// edge up moved to it on the upright line through (`up_x`, 0, 0) (`TIED_UP_XS`), the
+/// short edge run from the corner, or the other way (`reversed`); all of it under `move`
+/// (the box moved, then split where the move takes the points: a body with a short edge
+/// is refused a map, which checks what it makes).
+fn tiedShortBox(up_x: f64, reversed: bool, move: *const Affine) !Body {
+    const transform = @import("../construct/transform.zig");
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var drawn = try primitives.box(testing.allocator, tol, 1, 1, 1, false, &diag);
+    defer drawn.deinit();
+    var body = try transform.transform(testing.allocator, &drawn, move, .{}, &diag);
+    errdefer body.deinit();
+    const origin = move.point(.{ 0, 0, 0 });
+    const top = move.point(.{ 0, 0, 1 });
+    const far = move.point(SHORT_FAR);
+    const corner = vertexAt(&body, origin);
+    var up: types.CoedgeIndex = .none;
+    var around = traverse.Umbrella.init(&body, corner);
+    while (try around.next()) |c| {
+        if (vec.distance(body.point(body.coedgeEnd(c)), top) == 0) up = c;
+    }
+    var from_up = traverse.Umbrella.initFrom(&body, up);
+    _ = try from_up.next();
+    const next_around = (try from_up.next()).?;
+    const point = try body.geometry.addPoint(testing.allocator, far);
+    const short = try body.geometry.addLine(testing.allocator, curves.Line.through(origin, far).?);
+    const made = try euler.mevSplitVertex(&body, up, next_around, point, .{ .curve = short, .t0 = 0, .t1 = vec.distance(origin, far) });
+    const up_edge = body.coedge(up).edge;
+    const from_far = body.edge(up_edge).start == made.vertex;
+    const foot = move.point(.{ up_x, 0, 0 });
+    const head = move.point(.{ up_x, 0, 1 });
+    const line = if (from_far) curves.Line.through(foot, head).? else curves.Line.through(head, foot).?;
+    body.edge(up_edge).curve = try body.geometry.addLine(testing.allocator, line);
+    body.edge(up_edge).t0 = line.project(if (from_far) far else top);
+    body.edge(up_edge).t1 = line.project(if (from_far) top else far);
+    if (reversed) try reverseEdge(&body, made.edge);
+    var before = try check.run(testing.allocator, &body, .geometric);
+    defer before.deinit(testing.allocator);
+    try testing.expectEqual(diagnostics.Code.edge_too_short, before.first().?.code);
+    return body;
+}
+
 test "simplify: a chain's runs are the fewest its lines hold, wherever the chain is placed" {
     // The solids fuzzer's find (2026-11-22, cm): a chain of four vertices along a line
     // and off it by 5.135159e-6 and 5.135130e-6 from its chord, 2.9e-11 apart; split at the
@@ -699,7 +786,6 @@ test "simplify: a chain joined as few either way keeps the vertex whose way lies
     // reversed loops change: a union kept a vertex 0.11 along a hull's edge one way round
     // and another the other way and mirrored. Now the way whose lines lie nearest the
     // points they hold; two as near to rounding are refused alike
-    const Affine = @import("../math/mat.zig").Affine;
     const transform = @import("../construct/transform.zig");
     const moves = [_]Affine{
         Affine.translate(.{ 0, 0, 0 }),

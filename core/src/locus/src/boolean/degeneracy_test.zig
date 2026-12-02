@@ -6468,16 +6468,21 @@ test "degeneracy: a short edge two solids of a union share collapses in both or 
     // gone; the other solid's edges still named the vertex gone, and its copy of the edge
     // ran from a vertex to itself: the structural check stopped the process. The edge
     // collapses with its copies, every fan at the vertex gone moved
-    // (`euler.kevMergeCopies`), and the result is whatever the collapse leaves (here the
-    // lines moved to the vertex kept need a gap past the zone: refused, `gap_too_large`,
-    // as a short edge of one solid is), never a body with a vertex gone
+    // (`euler.kevMergeCopies`), and the result is whatever the collapse leaves, never a
+    // body with a vertex gone. Here the edge's two ends lie as far from the lines moved to
+    // them to rounding (3.3861482564e-5 and 3.3861482521e-5, a band of 5.7e-14): kept, either
+    // end needs a gap past the zone, and the union was refused `gap_too_large`; the edge
+    // now collapses into the middle of the two (`simplify.cheaperEnd`, audit A's site 33,
+    // Leo 2026-12-02), which holds every line moved to it, and the union is made, sound
+    // either way round. The plate lifted a hair breaks the tie: the nearer end kept, refused
+    // as before
     const half = EM_XSECTS * tol.xsect / 2;
     var plate = try fuzzBoxPlaced(tol, .{ EM_PLATE[0][0], EM_PLATE[0][1], EM_PLATE[0][2] - half }, .{ EM_PLATE[1][0], EM_PLATE[1][1], EM_PLATE[1][2] + half }, vec.Z3, 0, null, EM_PLATE_NUDGE);
     defer plate.deinit();
     var hull = try fuzzHullPlaced(&EM_HULL, vec.Z3, 0, EM_HULL_SCALE, EM_HULL_MOVE, EM_HULL_NUDGE);
     defer hull.deinit();
     try expectAlikeEitherWay(&plate, &hull, .@"union");
-    try testing.expectEqual(Outcome{ .refused = .gap_too_large }, try outcomeOf(&plate, &hull, .@"union"));
+    try testing.expect(try outcomeOf(&plate, &hull, .@"union") == .made);
     for (EM_PLATE_LIFTS) |lift| {
         var outcome: ?Outcome = null;
         for (EM_SHIFTS) |shift| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {

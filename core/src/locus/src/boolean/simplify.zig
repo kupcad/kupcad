@@ -22,10 +22,11 @@
 //!   geometry decides, never the vertices' numbering. The boolean gives each edge its
 //!   source's line (D28), so pieces of two operands' edges meet so, and the joined edge
 //!   keeps one of them; where two hold the run as near its faces to rounding, the line
-//!   through the run's ends (`hold`, D28's one exception).
+//!   through the run's ends (`hold`, an exception to D28 at that tie alone).
 //! - An edge no longer than the minimum feature size (`check.shortest`, measured as the
-//!   checker measures it, `check.edgeLength`, D27's band beyond) collapses into its start
-//!   (`kevMergeCopies`), the edges at its end moved
+//!   checker measures it, `check.edgeLength`, D27's band beyond) collapses into the end
+//!   nearer the lines moved to it, two as near into their middle (`cheaperEnd`, an
+//!   exception to D28 at that tie alone; `kevMergeCopies`), the edges at the other end moved
 //!   there, their ranges taken to it and its gap grown to hold their lines (`coverLine`), when neither of its faces is left with fewer than
 //!   three edges; a sliver that would be is left for the checker to refuse. Where solids
 //!   touch along it, its copies collapse with it, each solid's edges moved (OCCT's small
@@ -570,7 +571,7 @@ const Holding = struct { curve: CurveRef, off: Off, stray: Stray };
 /// locus_solids session on 18a39230, gk). There the joined edge takes the line through
 /// the run's two ends (`throughEnds`; OCCT's `ShapeUpgrade_UnifySameDomain` joins a chain
 /// of line edges on the line between its first and last vertices, `MergeSubSeq`), the one
-/// line the tie names whatever the order or the frame: the exception to D28, at that tie
+/// line the tie names whatever the order or the frame: an exception to D28, at that tie
 /// alone (Leo, 2026-11-29). It holds the run as a source's line must (`lineHolds`); where
 /// it does not, the run's line hangs on the rounding that made the tie, and the run is at
 /// the tolerance.
@@ -895,8 +896,10 @@ fn collapseShortEdges(body: *Body, diag: *Diagnostics) Error!bool {
         var copies: [MAX_COPIES]types.EdgeIndex = undefined;
         const n = copiesOf(body, types.EdgeIndex.of(i), &copies) orelse continue;
         if (!(try collapsible(body, copies[0..n], diag))) continue;
-        const out = try cheaperEnd(body, e.coedge, scale);
-        const keep = body.coedgeStart(out);
+        const into = try cheaperEnd(body, e.coedge, scale, diag);
+        const keep = body.coedgeStart(into.out);
+        const gone = body.coedgeEnd(into.out);
+        const gaps = @max(body.vertex(keep).gap, body.vertex(gone).gap);
         var outs: [MAX_COPIES]types.CoedgeIndex = undefined;
         for (copies[0..n], outs[0..n]) |copy, *o| {
             const first = body.edge(copy).coedge;
@@ -906,6 +909,15 @@ fn collapseShortEdges(body: *Body, diag: *Diagnostics) Error!bool {
             error.Invalid => continue,
             else => return eulerError(diag, err),
         };
+        // Into the middle of the two: a point of its own, carrying both ends' gaps (each
+        // the reach the paves accepted its end by, carried, not measured again)
+        if (into.middle) |middle| {
+            body.vertex(keep).point = body.geometry.addPoint(body.allocator, middle) catch |err| return switch (err) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.TooMany => diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "entities" }),
+            };
+            body.vertex(keep).gap = gaps;
+        }
         // The lines at the vertex kept: their ranges reach its point, its gap their lines
         // (an edge moved over ended at the vertex gone, up to the short edge off it), and
         // each edge covered again where it now ends (`coverEdge`: its height over its faces
@@ -957,6 +969,10 @@ fn collapsible(body: *const Body, copies: []const types.EdgeIndex, diag: *Diagno
     return true;
 }
 
+/// Where a short edge collapses (`cheaperEnd`): into the start of coedge `out`, which
+/// `kevMerge` keeps, moved to `middle` when there is one.
+const Collapse = struct { out: types.CoedgeIndex, middle: ?vec.Vec3 = null };
+
 /// Of short edge `c`'s two ends, the coedge leaving the one to keep (`kevMerge` keeps the
 /// start of the coedge it is given): the end nearer the lines that move to it, the largest
 /// distance from it to a line of the other end's edges, so the gap it takes to hold them
@@ -964,16 +980,45 @@ fn collapsible(body: *const Body, copies: []const types.EdgeIndex, diag: *Diagno
 /// which way the edge runs or which of its coedges it records, which follow the operands'
 /// order (the audit of 2026-11-22: kept at its start, a corner needed a gap past the zone
 /// for a line moved to it, where the other end needed one within it). Each end stays its
-/// own point, as the paves merged it (D28; OCCT's `MakeVertex` would move it to the middle
-/// of the two). The two as far to rounding keep the start.
-fn cheaperEnd(body: *const Body, c: types.CoedgeIndex, scale: f64) Error!types.CoedgeIndex {
+/// own point, as the paves merged it (D28).
+///
+/// The two as far to rounding are a tie no measure of theirs breaks, and the end kept went
+/// by the edge's direction, which a mirror or the other order of the operands turns: a
+/// box's corner split off by an edge to a vertex 1.96e-5 from it, the edge up moved to
+/// that vertex on a line 1.9e-5 from the corner, the vertex 1.9e-5 from the corner's
+/// other edge's line, kept the corner, and with the edge run the other way the vertex
+/// (audit A's site 33, the sweep of ties, 2026-11-30). There the edge collapses into the
+/// middle of its two ends, the one point the tie names whatever the order or the frame,
+/// as OCCT's `BOPTools_AlgoTools::MakeVertex` makes one vertex of several at their centre:
+/// a new point, D28's exception beside `hold`'s line through a run's ends (Leo,
+/// 2026-12-02). It must hold every line moved to it as `coverLine` holds a line (within
+/// the tolerance and the zone, D27's band): where it does not, which point the edge
+/// collapses into hangs on the rounding that made the tie, refused (`at_tolerance`).
+fn cheaperEnd(body: *const Body, c: types.CoedgeIndex, scale: f64, diag: *Diagnostics) Error!Collapse {
     const partner = body.coedge(c).partner;
     const start = body.coedgeStart(c);
     const end = body.coedgeEnd(c);
     const reach_start = farthestLine(body, start, end);
     const reach_end = farthestLine(body, end, start);
-    if (canonical.sameToRounding(reach_start, reach_end, scale)) return c;
-    return if (reach_end < reach_start) partner else c;
+    if (!canonical.sameToRounding(reach_start, reach_end, scale)) return .{ .out = if (reach_end < reach_start) partner else c };
+    const middle = vec.scale(vec.add(body.point(start), body.point(end)), 0.5);
+    // Every line at either end, other than the edges between them, which go
+    var tally: canonical.Tally = .{};
+    var farthest: ?canonical.Comparison = null;
+    for ([2][2]types.VertexIndex{ .{ start, end }, .{ end, start } }) |ends| {
+        for (body.edges.items) |other| {
+            if (other.flags.tombstone or (other.start != ends[0] and other.end != ends[0]) or other.start == ends[1] or other.end == ends[1]) continue;
+            const line = switch (body.geometry.curve(other.curve)) {
+                .line => |l| l,
+                else => continue,
+            };
+            const held = canonical.Comparison.distance(canonical.lineOffset(line, middle), body.tol.xsect + body.tol.zone, canonical.magnitude(&.{ middle, line.o }));
+            tally.add(held);
+            if (farthest == null or held.measured > farthest.?.measured) farthest = held;
+        }
+    }
+    if (tally.verdict() == .same) return .{ .out = c, .middle = middle };
+    return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, @backingInt(body.coedge(c).edge)), .label = "a short edge whose ends lie as far from the lines moved to them to within rounding, collapsed into their middle, off a line moved there past the tolerance and the zone by", .measured = farthest.?.measured, .threshold = farthest.?.limit });
 }
 
 /// The largest distance from vertex `keep` to the line of an edge at vertex `gone`, other
