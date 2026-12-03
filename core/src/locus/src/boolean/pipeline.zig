@@ -564,24 +564,30 @@ pub const Use = struct {
 };
 
 /// Where the result's faces came from, for the side one lies on of another parallel to it
-/// within the angular tolerance (`pairByWedges`): each face's fragment (`face_fragment`)
-/// and whether it was kept flipped (`keeps`).
+/// within the angular tolerance (`pairByWedges`): each face's fragment (`face_fragment`),
+/// its class (`classes`) and whether it was kept flipped (`keeps`).
 pub const Sides = struct {
     paves: *const pave.Paves,
     fragments: *const imprint.Fragments,
+    classes: []const classify.Classified,
     keeps: []const select.Keep,
     face_fragment: []const u32,
 
     /// Whether the result's face `y` lies in front of its face `x` (on the side of `x`'s
-    /// normal in the result), by `y`'s corners as the classification reads a fragment
-    /// against a face parallel to it (`classify.cornersSide`); null where they tell no
-    /// side.
+    /// normal in the result), as the classification decided `y`'s fragment against `x`'s
+    /// operand: outside it in front of `x`, inside it behind, `x`'s operand's material
+    /// lying behind `x` along the edge; null where it decided no such side. Of one
+    /// operand, or a fragment on a face of the other (a twin's class), by `y`'s corners
+    /// against `x`'s face (`classify.cornersSide`); null where they tell no side.
     fn inFront(self: Sides, x: u32, y: u32) ?bool {
         const i = self.face_fragment[x];
+        const j = self.face_fragment[y];
         const fragment = self.fragments.items.items[i];
-        const body = self.paves.operands[fragment.operand];
-        const g = types.FaceIndex.of(fragment.face);
-        const side = classify.cornersSide(self.paves, self.fragments, self.face_fragment[y], body, g, in_face.outwardNormal(body, g, .{ 0, 0 })) orelse return null;
+        const side: classify.Class = if (self.fragments.items.items[j].operand != fragment.operand and self.classes[j].class != .on_same and self.classes[j].class != .on_opposite) self.classes[j].class else side: {
+            const body = self.paves.operands[fragment.operand];
+            const g = types.FaceIndex.of(fragment.face);
+            break :side classify.cornersSide(self.paves, self.fragments, j, body, g, in_face.outwardNormal(body, g, .{ 0, 0 })) orelse return null;
+        };
         return (side == .outside) != (self.keeps[i] == .flip);
     }
 };
@@ -697,7 +703,7 @@ fn assemble(allocator: std.mem.Allocator, paves: *const pave.Paves, fragments: *
     for (vertex_of, paves.reach.items) |v, reach| {
         if (v != .none) made.reach = @max(made.reach, reach);
     }
-    try pairTouching(allocator, &b.body, edge_specs.items, uses.items, normals.items, .{ .paves = paves, .fragments = fragments, .keeps = keeps, .face_fragment = face_fragment.items }, diag);
+    try pairTouching(allocator, &b.body, edge_specs.items, uses.items, normals.items, .{ .paves = paves, .fragments = fragments, .classes = classes, .keeps = keeps, .face_fragment = face_fragment.items }, diag);
 
     // The loops, now that the edges no longer move; each face's box in its plane record's frame
     const loop_specs = try allocator.alloc(sew.LoopSpec, loop_ranges.items.len);
@@ -2294,16 +2300,25 @@ pub fn pairTouching(allocator: std.mem.Allocator, body: *const Body, specs: []se
 ///
 /// Two neighbours about the axis whose faces are parallel within the angular tolerance and
 /// leave the edge on one side of it are in the order the classification read them in
-/// (`sides`, null for the coverage test's bare uses): the one on the side of the other its
-/// corners lie on (`classify.cornersSide`), as `classify.faceSide` reads a fragment
-/// against a face parallel to it, the turn between them only where neither one's corners
-/// tell a side. Their turn alone is noise: a box's bottom 2e-5 over a hull's top, tilted
-/// 1e-6 rad along the edge they touch along (the box's bottom edge, a chord of the top),
-/// turned about it by 1.8e-17, both read outside the other by their corners and ordered
-/// by that turn with the bottom under the top, so the box's wedge took in the hull's
-/// face: four coedges, the union NotValid (the locus_solids session on 4e969adf, ef). OCCT
+/// (`sides`, null for the coverage test's bare uses): each on the side of the other's
+/// operand its class says, outside in front of the other's face and inside behind it
+/// (`Sides.inFront`), two faces of one operand by their corners (`classify.cornersSide`),
+/// the turn between them only where neither tells a side. Their turn alone is noise: a
+/// box's bottom 2e-5 over a hull's top, tilted 1e-6 rad along the edge they touch along
+/// (the box's bottom edge, a chord of the top), turned about it by 1.8e-17, both read
+/// outside the other by their corners and ordered by that turn with the bottom under the
+/// top, so the box's wedge took in the hull's face: four coedges, the union NotValid (the
+/// locus_solids session on 4e969adf, ef). Read by their corners, a fragment whose corners
+/// lie either side of the other's plane was left to the turn where the classification
+/// had read it by a ray: a hull's face 0.0136 rad off a plate's end, hinged on it along
+/// the hull's edge and crossing the end's plane at the edge's corner, its corners past the
+/// tolerance either side beyond the end, turned 0.0067 rad into the plate about the edge,
+/// which the classification read outside the plate, the hull's component by a ray: the
+/// face inside the plate's wedge, four coedges (the locus session on 35e1aa5e, ha). OCCT
 /// orders the faces about an edge by a point of each face off the edge
-/// (`BOPTools_AlgoTools::GetFaceOff`, its `FindPointInFace`), not by their tangents alone.
+/// (`BOPTools_AlgoTools::GetFaceOff`, its `FindPointInFace`), not by their tangents alone,
+/// and classifies a face on such an edge by the same reading (`IsInternalFace`): one
+/// reading for both.
 fn pairByWedges(allocator: std.mem.Allocator, tol: Tolerance, specs: []sew.EdgeSpec, uses: []const Use, normals: []const Vec3, sides: ?Sides, lo: u32, axis: Vec3, list: []u32, angle_of: []f64, copy: *u32, total: usize, diag: *Diagnostics) Error!void {
     const r0 = vec.perpendicular(axis);
     const r1 = vec.cross(axis, r0);

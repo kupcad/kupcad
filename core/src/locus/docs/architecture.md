@@ -1551,13 +1551,17 @@ importing only those before it, which the layering test holds):**
   as its section read, was read outside by the wedge of the two faces alone, the feet of its
   departures behind the bottom and off both: `unclassified`, the session on c3df3d81, fk,
   2026-11-29). The
-  result's faces about an edge where solids touch are ordered by the same reading
+  result's faces about an edge where solids touch are ordered by what it decided
   (`pipeline.pairByWedges`): two neighbours about it parallel within the angular
-  tolerance and on one side of it, each on the side of the other its corners lie on, the
-  turn only where neither's corners tell (ordered by the turn alone, a box's bottom 2e-5
-  over a hull's top, turned 1.8e-17 about their edge, came under it, and a hull's face at
-  the angular tolerance to a box's top, turned 3.7e-3 against its corners, the other way:
-  four coedges; the sessions on 4e969adf, ef, eg). The
+  tolerance and on one side of it, each on the side of the other's operand its class
+  says (`pipeline.Sides`), two faces of one operand each on the side of the other its
+  corners lie on, the turn only where neither tells (ordered by the turn alone, a box's
+  bottom 2e-5 over a hull's top, turned 1.8e-17 about their edge, came under it, and a
+  hull's face at the angular tolerance to a box's top, turned 3.7e-3 against its corners,
+  the other way: four coedges; the sessions on 4e969adf, ef, eg; read by corners alone, a
+  hull's face hinged on a plate's end, its corners either side of the end's plane beyond
+  the end, was left to its turn 0.0067 rad into the plate where a ray had read it
+  outside: four coedges, the session on 35e1aa5e, ha, as OCCT reads both by `GetFaceOff`). The
   report counts fragments by seam (`by_seam`); rays fell,
   and a union of two 1000-sided prisms took 18% less time.
 - `select.zig`: Mäntylä's table, a coincident face kept once: from `a` where the two faces

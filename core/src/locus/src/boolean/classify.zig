@@ -686,8 +686,8 @@ fn faceSide(paves: *const Paves, fragments: *const Fragments, i: usize, body: *c
 /// find eu: the apex the paves put on a wall's top, 1e-5 over it, read in front of it
 /// against the corner 3e-5 under it). The one reading of which side of a face a fragment
 /// lies on, the turn's only where it is null (ew): the
-/// classification's (`faceSide`) and the order of the result's faces about an edge where
-/// solids touch (`pipeline.pairByWedges`).
+/// classification's (`faceSide`), whose class orders the result's faces about an edge
+/// where solids touch (`pipeline.Sides`), and that order for two faces of one operand.
 pub fn cornersSide(paves: *const Paves, fragments: *const Fragments, i: usize, body: *const Body, g: types.FaceIndex, n_g: Vec3) ?Class {
     const origin = planar_faces.frameOf(body, g).?.origin;
     var front = false;

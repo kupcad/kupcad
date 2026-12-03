@@ -981,6 +981,38 @@ const GU_AXIS: vec.Vec3 = .{ 1, 2, 3 };
 const GU_SECOND_MOVE: vec.Vec3 = .{ 0, -0.5, 0 };
 const GU_SECOND_NUDGE: vec.Vec3 = .{ -1e-5, 0, 1.999999995026201e-5 };
 const GU_SECOND_LIFTS = [_]f64{ 0, -3e-6, 3e-6, 6e-6 };
+/// Find ha (the locus session on 35e1aa5e, run 44077), as the fuzzer drew it: the plate
+/// over `HA_FIRST_LO` to `HA_FIRST_HI` at the zone `HA_COARSE`, nudged `HA_FIRST_NUDGE`; less
+/// the plate over `HA_SECOND_LO` to `HA_SECOND_HI` turned `HA_TURN` about `HA_AXIS` through
+/// the grid's middle and nudged `HA_SECOND_NUDGE` (its corner over the first's end, a notch
+/// 0.02 deep there); then with the hull of `HA_HULL` turned alike and nudged
+/// `HA_HULL_NUDGE`, both at the tests' zone. The hull's face over x = 2 lies 0.0136 rad off
+/// the plate's end (within the angular tolerance), hinged on it along the hull's edge from
+/// the face's corner on the end to where the edge leaves the plate's front, and crosses
+/// the end's plane at that corner: by their turn about the edge the face lies inside the
+/// plate (1.06e-5 behind the end at most, its corners either side of it farther than the
+/// tolerance, beyond the end), where the classification read it outside. Then the plate
+/// alone with the hull turned by each of `HA_TURNS`, nudged by each of `HA_HULL_NUDGES`,
+/// the plate at each of `HA_ZONES`.
+const HA_COARSE: f64 = 1e-4;
+const HA_FIRST_LO: vec.Vec3 = .{ 2, 2, 1 };
+const HA_FIRST_HI: vec.Vec3 = .{ 52, 102, 3 };
+const HA_FIRST_NUDGE: vec.Vec3 = .{ -1.9999999855049283e-4, -1.9999999855049283e-4, 2.000000014495072e-4 };
+const HA_SECOND_LO: vec.Vec3 = .{ -48, 2, 3 };
+const HA_SECOND_HI: vec.Vec3 = .{ 2, 52, 4 };
+const HA_SECOND_NUDGE: vec.Vec3 = .{ 2.000000007388606e-4, 1.9999999926113943e-4, -2e-2 };
+const HA_HULL = [_]vec.Vec3{ .{ 1, 0, 0 }, .{ 0, 1, 2 }, .{ 2, 2, 2 }, .{ 2, 2, 1 }, .{ 2, 1, 4 }, .{ 1, 4, 0 }, .{ 0, 4, 3 } };
+const HA_HULL_NUDGE: vec.Vec3 = .{ -1.999999999432119e-4, 2e-4, -2e-4 };
+const HA_AXIS: vec.Vec3 = .{ 1, 2, 3 };
+const HA_TURN: f64 = TURN_AT_ANGLE;
+/// The turns of the family: the find's, it less D27's band, well within the angular
+/// tolerance, and the find's the other way (the face in front of the end along the edge).
+const HA_TURNS = [_]f64{ TURN_AT_ANGLE, TURN_AT_ANGLE - TURN_BAND, 1e-2, -TURN_AT_ANGLE };
+/// The hull's nudges of the family: the find's, its corner 5e-5 behind and in front of
+/// the plate's end, on the plate's front edge, and lower.
+const HA_HULL_NUDGES = [_]vec.Vec3{ HA_HULL_NUDGE, .{ -1.5e-4, 2e-4, -2e-4 }, .{ -2.5e-4, 2e-4, -2e-4 }, .{ -2e-4, -2e-4, -2e-4 }, .{ -2e-4, 2e-4, 2e-4 } };
+/// The plate's zones of the family: its own by its size, and the hull's.
+const HA_ZONES = [_]f64{ HA_COARSE, 1e-5 };
 /// The families' six moves (`expectMovedAlike`): in place, a quarter and a half turn about
 /// z, mirrored, far out, far out mirrored.
 const GI_MOVES = [_]Affine{
@@ -5735,6 +5767,78 @@ test "Fuzz solids: an edge–face crossing within reach of its edge's corner's o
     }
 }
 
+test "Fuzz solids: a face parallel to a face of the other within the angular tolerance, hinged on an edge where the solids touch, is ordered about it on the side its class reads, not by the turn, mirrored, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find ha on 35e1aa5e (run 44077): plate − plate, then ∪ hull. The
+    // hull's face 0.0136 rad off the plate's end, hinged on it along the hull's edge, turns
+    // 0.0067 rad into the plate about that edge and crosses the end's plane at the edge's
+    // corner, 1.06e-5 behind it at most; its corners lie either side of the end's plane
+    // past the tolerance, beyond the end. The classification read the hull outside the
+    // plate (a ray, its component), and the union kept the end either side of the edge, the
+    // face and the hull's other face there; ordered by the turn, which the classification
+    // never read, the face lay inside the plate's wedge: four coedges, NotValid. Two faces
+    // parallel within the angular tolerance about such an edge are ordered as the
+    // classification decided each against the other's operand (`pipeline.Sides`). The
+    // chain as drawn, either way round and mirrored; then the plate alone with the hull by
+    // each turn, nudge and zone, moved by each of the families' moves
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const axis = vec.normalized(HA_AXIS).?;
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &HA_HULL, &diag);
+    defer hull_shape.deinit();
+    {
+        var first = try haPlate(HA_COARSE, &diag);
+        defer first.deinit();
+        var second_shape = try boxFrom(HA_SECOND_LO, HA_SECOND_HI, tol, &diag);
+        defer second_shape.deinit();
+        var second = try placedAbout(&second_shape, axis, HA_TURN, vec.ZERO3, HA_SECOND_NUDGE, &diag);
+        defer second.deinit();
+        var hull_body = try placedAbout(&hull_shape, axis, HA_TURN, vec.ZERO3, HA_HULL_NUDGE, &diag);
+        defer hull_body.deinit();
+        var notched = try solid_boolean.tests.sound(&first, &second, .difference);
+        defer notched.deinit();
+        var joined = try solid_boolean.tests.sound(&notched, &hull_body, .@"union");
+        defer joined.deinit();
+        try testing.expectEqual(2, joined.counts().shells);
+        _ = try expectStepEitherWay(&notched, &hull_body, &diag);
+        const steps = [_]oracle.Step{ .{ .other = second, .op = .difference }, .{ .other = hull_body, .op = .@"union" } };
+        try oracle.expectMirrored(&first, &steps, &joined, SOLID_REACH, &diag);
+    }
+    for (HA_ZONES) |zone| {
+        var plate = try haPlate(zone, &diag);
+        defer plate.deinit();
+        for (HA_TURNS) |turn| for (HA_HULL_NUDGES) |nudge| {
+            var hull_body = try placedAbout(&hull_shape, axis, turn, vec.ZERO3, nudge, &diag);
+            defer hull_body.deinit();
+            var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+            for (GI_MOVES, 0..) |move, m| {
+                errdefer std.debug.print("the plate at zone {e}, the hull turned {d}, nudged {any}, move {d}\n", .{ zone, turn, nudge, m });
+                outcomes[m] = try haStep(&plate, &hull_body, &move, &diag);
+            }
+            errdefer std.debug.print("the plate at zone {e}, the hull turned {d}, nudged {any}: {any}\n", .{ zone, turn, nudge, outcomes[0] });
+            try expectMovedAlike(&outcomes);
+        };
+    }
+}
+
+/// Find ha's first plate at the zone `zone`, nudged as drawn.
+fn haPlate(zone: f64, diag: *Diagnostics) !Body {
+    var shape = try boxFrom(HA_FIRST_LO, HA_FIRST_HI, tolerance.Tolerance.fromZone(zone), diag);
+    defer shape.deinit();
+    return placedAbout(&shape, vec.X3, 0, vec.ZERO3, HA_FIRST_NUDGE, diag);
+}
+
+/// Find ha's family step: the plate with the hull, both moved by `move` first, either way
+/// round through the solids oracles (`expectStepEitherWay`).
+fn haStep(plate: *const Body, hull_body: *const Body, move: *const Affine, diag: *Diagnostics) ![oracle.OPS.len]BooleanOutcome {
+    var moved_plate = try transform.transform(talloc.allocator(), plate, move, .{}, diag);
+    defer moved_plate.deinit();
+    var moved_hull = try transform.transform(talloc.allocator(), hull_body, move, .{}, diag);
+    defer moved_hull.deinit();
+    return expectStepEitherWay(&moved_plate, &moved_hull, diag);
+}
+
 /// The outcomes of a step moved by the families' six moves (in place, a quarter and a half
 /// turn about z, mirrored, far out, far out mirrored): mirrored as not, in place and far
 /// out (a mirror rounds nothing); turned, each operation as in place or refused, a
@@ -7705,6 +7809,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // pruned from the caps and the sides left open (the cusps matched tightest first,
         // each tighter arc read in parameter order)
         "chain 1 6 2 2 3 2 5 2 6 2 2 2 5 2 4 1 1 0 1 3 1 1 2 1 4 1 2 1 1 3 5",
+        // The locus session on 35e1aa5e (ha, run 44077): plate − plate at zones 1e-4 and
+        // 1e-5, then with a hull whose face, 0.0136 rad off the plate's end, hinges on it
+        // along the hull's edge and turns 0.0067 rad into the plate about it, its corners
+        // either side of the end's plane beyond the end; the union ordered it by the turn
+        // inside the plate's wedge where the classification read it outside (four coedges;
+        // ordered by the class)
+        "solids 2 2 3 2 4 1 3 3 2 10 10 11 14 2 2 2 1 2 2 3 3 4 0 3 6 3 11 9 14 12 1 1 1 7 1 0 0 0 1 2 2 2 2 2 2 1 2 1 4 1 4 0 0 4 3 0 3 6 2 10 7 8 12 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
