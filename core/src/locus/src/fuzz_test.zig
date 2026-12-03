@@ -7690,6 +7690,14 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // corner's other edge (a gap of 5e-6, its far end's), the foot 9.6e-6 from the
         // corner (made without the canary, now refused `edge_too_short`)
         "solids 0 0 1 0 3 0 2 3 2 -2 -1 13 12 3 3 1 8 1 3 4 4 4 3 1 3 2 1 0 4 2 1 4 0 1 3 4 3 2 4 2 3 0 2 2 2 11 5 8 5 0 2 0 0 4 1 4 2 4 1 2 3 2 1 8 0 0 0 1 -1 13 0",
+        // The locus session on f3807c3a (gw, run 155696): one ring along y = 2 through (2, 2)
+        // and (5, 2) twice, extruded 5; two regions touching at (5, 2), an arc there the
+        // flatter at a cusp of the two and the tighter at (2, 2), a cusp of one region. The
+        // cusp matcher read that arc's points as taken at (5, 2), out of order, and matched
+        // nothing at (2, 2); the two first chords lay on one line at every doubling, a spike
+        // pruned from the caps and the sides left open (the cusps matched tightest first,
+        // each tighter arc read in parameter order)
+        "chain 1 6 2 2 3 2 5 2 6 2 2 2 5 2 4 1 1 0 1 3 1 1 2 1 4 1 2 1 1 3 5",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

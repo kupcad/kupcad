@@ -66,6 +66,21 @@ const CRESCENT_ARCS = [_]struct { c: Vec2, r: f64, ccw: bool }{
     .{ .c = .{ -1, 5 }, .r = 2.23606797749979, .ccw = false },
     .{ .c = .{ 2, 4 }, .r = 2.23606797749979, .ccw = false },
 };
+/// The 2D chain fuzzer's sheet of 2026-12-03 (gw): one ring along y = 2 through (2, 2) and
+/// (5, 2) twice. The even-odd sheet is two regions touching at (5, 2): one under the arc
+/// about (4, 1) and over the arc about (3.5, 1.25) and the lens below (5, 2)–(6, 2), its
+/// two arcs tangent at (2, 2) (a cusp); the other under the arc about (4, 1.5), which is
+/// tangent at (5, 2) to the arc about (3.5, 1.25), a cusp of the two regions. The arc
+/// about (3.5, 1.25) is the flatter at one cusp and the tighter at the other.
+const CHAIN_RINGS = [_][]const WedgePoint{
+    &.{ .{ .p = .{ 2, 2 } }, .{ .p = .{ 3, 2 }, .bulge = -0.5 }, .{ .p = .{ 5, 2 }, .bulge = 1, .ccw = true }, .{ .p = .{ 6, 2 }, .bulge = 0.5, .ccw = true }, .{ .p = .{ 2, 2 } }, .{ .p = .{ 5, 2 }, .bulge = 0.5, .ccw = true } },
+};
+/// The find's ring along the x axis (`chainRing`): the places of its points `q`, `a`,
+/// `p` and `e` (the find's 2, 3, 5 and 6 less 2, then each repeated point moved), and the
+/// bulge the three tangent arcs share (arcs of one bulge on chords along one line from one
+/// point are tangent there): from 152° arcs to 53° ones, under a quarter turn.
+const CHAIN_PLACES = [_][4]f64{ .{ 0, 1, 3, 4 }, .{ 0, 2, 3, 4 }, .{ 0, 1, 2, 4 }, .{ 0, 1, 3, 5 } };
+const CHAIN_BULGES = [_]f64{ 0.25, 0.5, 1, 2 };
 /// The most rings, and points a ring, of the sheets drawn from `WedgePoint`s.
 const MAX_WEDGE_RINGS = 3;
 const MAX_WEDGE_POINTS = 8;
@@ -1001,6 +1016,67 @@ test "tessellate: a crescent whose outer arc's chord passes through the inner ar
         }
         var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&ring}, &diag);
         defer sheet.deinit();
+        try expectSheetAndSolidMeshed(&sheet);
+    };
+}
+
+/// The ring of the find gw along the x axis at `places` (`q`, `a`, `p`, `e`) with the
+/// tangent arcs' bulge `bulge` (`CHAIN_PLACES`), into `out`, run backwards when `reversed`
+/// (each arc then leaves the point it arrived at, its bulge and sense turned over).
+fn chainRing(places: [4]f64, bulge: f64, reversed: bool, out: *[6]WedgePoint) []const WedgePoint {
+    const q: Vec2 = .{ places[0], 0 };
+    const a: Vec2 = .{ places[1], 0 };
+    const p: Vec2 = .{ places[2], 0 };
+    const e: Vec2 = .{ places[3], 0 };
+    const ring = [6]WedgePoint{
+        .{ .p = q },
+        .{ .p = a, .bulge = -bulge },
+        .{ .p = p, .bulge = 1, .ccw = true },
+        .{ .p = e, .bulge = bulge, .ccw = true },
+        .{ .p = q },
+        .{ .p = p, .bulge = bulge, .ccw = true },
+    };
+    if (!reversed) {
+        out.* = ring;
+        return out;
+    }
+    for (0..6) |k| {
+        // Point k of the reversed ring is point 5 − k, leaving by the arc that arrived at it
+        const arrived = ring[(6 + 5 - k - 1) % 6];
+        out[k] = .{ .p = ring[5 - k].p, .bulge = if (arrived.bulge) |b| -b else null, .ccw = !arrived.ccw };
+    }
+    return out;
+}
+
+test "tessellate: an arc the flatter at one cusp and the tighter at its other end is matched at both, the extrusion's mesh closed, in every quarter turn, mirrored or not (fuzz find gw)" {
+    talloc.begin();
+    defer talloc.end();
+    // The 2D chain fuzzer's find (2026-12-03, gw), extruded 5: the arc about (3.5, 1.25)
+    // took the tighter arc's points at (5, 2), appended after its own, and at (2, 2) the
+    // cusp matcher read them from there as its first, found them going the wrong way and
+    // matched nothing. Both circles there get one grid and (2, 2) lies at one angle on
+    // each, so their first chords lay on one line at every doubling: a spike pruned from
+    // the caps (the limit warned) and their sides left open
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
+        errdefer std.debug.print("quarter turns {d}, mirrored {}\n", .{ quarter, mirrored });
+        var sheet = try wedgeSheet(&CHAIN_RINGS, quarter, mirrored, &diag);
+        defer sheet.deinit();
+        try expectSheetAndSolidMeshed(&sheet);
+    };
+}
+
+test "tessellate: three arcs of one bulge on chords along one line, tangent in a chain at two cusps, in either ring order, are meshed and their extrusions closed in every quarter turn, mirrored or not" {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (CHAIN_PLACES) |places| for (CHAIN_BULGES) |bulge| for ([_]bool{ false, true }) |reversed| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
+        errdefer std.debug.print("places {any}, bulge {d}, reversed {}, quarter turns {d}, mirrored {}\n", .{ places, bulge, reversed, quarter, mirrored });
+        var storage: [6]WedgePoint = undefined;
+        const ring = chainRing(places, bulge, reversed, &storage);
+        var sheet = try wedgeSheet(&.{ring}, quarter, mirrored, &diag);
+        defer sheet.deinit();
+        try testing.expectEqual(@as(usize, 2), sheet.counts().faces);
         try expectSheetAndSolidMeshed(&sheet);
     };
 }

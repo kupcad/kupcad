@@ -1977,7 +1977,13 @@ flatter arc also takes a point at each tangent coordinate the tighter arc's poin
 its far vertex too (`edges.matchCusps`, 2026-11-11; the far vertex 2026-11-22: a tighter
 arc of one chord, 7e-4 rad of a radius 100 against a flatter radius 1000, had no
 interior point to give and the face failed past every doubling, the mesher audit), so
-both polylines interpolate ordered depths and cannot cross. A sketch arc across its circle's seam is two edges from the start (§7.5, D7).
+both polylines interpolate ordered depths and cannot cross. An arc may be the flatter at
+one cusp and the tighter at another; it is matched against as its polyline finally is,
+so the cusps are matched tightest first (an arc takes points only from arcs of smaller
+radius) and each tighter arc read in parameter order (find gw, 2026-12-03: an arc's
+points taken at one end, read from its other, matched nothing there; two circles on one
+grid through the cusp at one angle gave first chords on one line at every doubling, a
+spike pruned and the extrusion's sides left open). A sketch arc across its circle's seam is two edges from the start (§7.5, D7).
 
 Per face: the loops' pcurves, evaluated at the edge points' parameters, become a
 UV polygon with holes (a plane's by projection; a degenerate edge, a pole or an apex, its
