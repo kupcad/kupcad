@@ -7685,6 +7685,11 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // neither split nor refused (`crossingOnEdges`: refused `edge_too_short`)
         "solids 2 3 4 2 4 3 4 2 0 2 0 2 5 -1 0 2 3 1 1 8 3 2 4 4 1 2 1 3 0 2 2 4 3 2 4 2 0 2 0 2 4 2 1 2 2 3 1 6 8 13 0 3 1 8 0 1 2 3 2 3 4 4 1 1 2 4 0 1 1 1 0 2 1 3 4 3 1 1 3 2 9 -1 3 3 1 3 0 3 4 1 3 1 3 3 1 4 -1 10 5 1",
         "solids 1 8 0 2 2 2 0 3 1 0 1 0 1 3 0 2 1 3 0 0 1 2 2 0 4 0 2 0 1 1 1 6 3 -2 1 1 9 3 0 1 -1 1 6 6 2 3 1 3 2 1 4 4 0 2 2 1 4 3 2 3 0 5 0 3 3 1 3 2 1 2 4 1 4 2 1 3 0 3 8 6 -1 9 16 1",
+        // The same round's third (gv, locus_solids run 86383): box ∪ hull ∪ box, trimmed by a
+        // plane; the trim's crossing of an edge 2.35e-5 from its corner, 2.15e-5 from the
+        // corner's other edge (a gap of 5e-6, its far end's), the foot 9.6e-6 from the
+        // corner (made without the canary, now refused `edge_too_short`)
+        "solids 0 0 1 0 3 0 2 3 2 -2 -1 13 12 3 3 1 8 1 3 4 4 4 3 1 3 2 1 0 4 2 1 4 0 1 3 4 3 2 4 2 3 0 2 2 2 11 5 8 5 0 2 0 0 4 1 4 2 4 1 2 3 2 1 8 0 0 0 1 -1 13 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

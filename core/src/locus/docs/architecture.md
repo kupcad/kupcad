@@ -2354,7 +2354,7 @@ off-end strips family, a point past the segment's end within reach of the line's
 (the off-end edges family's cause, edge–edge reading segments only, leaves no unpaved
 vertex and is not its). Its first trips in the fuzz sessions were misreads of a pair never
 asked: edge–face's crossing of a corner's edge, within reach of the corner's other edge by
-that edge's gap, never tried against its own operand's edges (finds gt and gu, 2026-12-03;
+that edge's gap, never tried against its own operand's edges (finds gt, gu and gv, 2026-12-03;
 without the canary a sliver and a pinch refused later, or a result made). `pave_test.zig`
 holds a hand-built misread and near misses.
 
