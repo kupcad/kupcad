@@ -339,8 +339,9 @@ const Feature = union(enum) {
 
 /// A merged vertex on an edge of an operand by the one "on" that the paves left without a
 /// pave there (`Paves.misread`): its readings, the segment's and the line's, against its
-/// reach and the edge's gap.
-pub const Misread = struct { vertex: u32, operand: u1, edge: types.EdgeIndex, segment: f64, line: f64, reach: f64, edge_gap: f64 };
+/// reach and the edge's gap, and whether they put it there at the reach to rounding (a pair
+/// the paves refuse when they ask it, D27).
+pub const Misread = struct { vertex: u32, operand: u1, edge: types.EdgeIndex, segment: f64, line: f64, reach: f64, edge_gap: f64, at_tolerance: bool };
 
 pub const Paves = struct {
     allocator: std.mem.Allocator,
@@ -465,8 +466,12 @@ pub const Paves = struct {
     /// reading is caught too. Judged on the paves' own state, never on a made body, whose
     /// features may lie nearer than the reach where the paves read them apart (§6; a joined
     /// run's line, find fo's chain). A verdict at the reach to rounding is the paves' to
-    /// refuse and no misread (D27); a vertex of an operand against that operand's own edges
-    /// is the operand precondition's (`pipeline.featureSize`), not asked.
+    /// refuse (D27): asked, the paves stop there, so one standing at their end was never
+    /// asked, a misread too (a tree's box that reached the reach and not the band past it
+    /// left a corner 2e-14 past a gapped edge's reach, square to the box's side, unasked
+    /// and the boolean made, the edge matrix's gapped-edge family, 2026-12-03). A vertex of
+    /// an operand against that operand's own edges is the operand precondition's
+    /// (`pipeline.featureSize`), not asked.
     pub fn misread(self: *const Paves) ?Misread {
         for (0..2) |k| {
             const operand = self.operands[k];
@@ -482,11 +487,12 @@ pub const Paves = struct {
                     const chord = incidence.segmentReading(p0, p1, q);
                     const off_line = incidence.lineDistance(line, p0, p1, q);
                     const reach = incidence.reach(self.tol, self.gaps.items[w]);
-                    if (self.onEdgeVerdict(k, e, chord, off_line, reach) != .same) continue;
+                    const verdict = self.onEdgeVerdict(k, e, chord, off_line, reach);
+                    if (verdict == .apart) continue;
                     const paved = for (self.edge_paves[k][i].items) |pave| {
                         if (pave.vertex == w) break true;
                     } else false;
-                    if (!paved) return .{ .vertex = @intCast(w), .operand = @intCast(k), .edge = e, .segment = chord, .line = off_line, .reach = reach, .edge_gap = self.edgeGapOf(k, e) };
+                    if (!paved) return .{ .vertex = @intCast(w), .operand = @intCast(k), .edge = e, .segment = chord, .line = off_line, .reach = reach, .edge_gap = self.edgeGapOf(k, e), .at_tolerance = verdict == .at_tolerance };
                 }
             }
         }
@@ -626,7 +632,7 @@ pub fn run(allocator: std.mem.Allocator, a: *const Body, b: *const Body, tol: To
     // ReleaseSafe), a pave misread stops the process, which the fuzz harness keeps as a
     // find with its run's replay line (core/scripts/fuzz_run.zig)
     if (std.debug.runtime_safety) {
-        if (p.misread()) |m| std.debug.panic("pave misread: merged vertex {d} at {any} is on edge {d} of operand {d} ({e} from its segment, {e} from its line, a reach of {e} and an edge gap of {e}) but no pave of it", .{ m.vertex, p.point(m.vertex), @backingInt(m.edge), m.operand, m.segment, m.line, m.reach, m.edge_gap });
+        if (p.misread()) |m| std.debug.panic("pave misread: merged vertex {d} at {any} is on edge {d} of operand {d}{s} ({e} from its segment, {e} from its line, a reach of {e} and an edge gap of {e}) but no pave of it", .{ m.vertex, p.point(m.vertex), @backingInt(m.edge), m.operand, if (m.at_tolerance) " at its reach to rounding, never asked," else "", m.segment, m.line, m.reach, m.edge_gap });
     }
     return p;
 }

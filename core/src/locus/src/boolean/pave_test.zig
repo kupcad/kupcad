@@ -423,7 +423,7 @@ test "paves' canary: a corner on an edge by its line and off it by its segment, 
     try testing.expect(m.segment > m.reach and m.line < m.reach);
 }
 
-test "paves' canary: a corner beyond reach of an edge's line and its segment, or at the line's reach to rounding, is no misread" {
+test "paves' canary: a corner beyond reach of an edge's line and its segment is no misread, at the line's reach to rounding and unpaved a misread never asked" {
     var a = try offLineBox();
     defer a.body.deinit();
     var diag = Diagnostics.init(testing.allocator);
@@ -438,10 +438,13 @@ test "paves' canary: a corner beyond reach of an edge's line and its segment, or
     for (p.edge_paves[0][@backingInt(a.edge)].items) |x| try testing.expect(x.vertex != v);
     try testing.expectEqual(@as(?pave.Misread, null), p.misread());
     // At the line's reach exactly (2e-5 off, 2.5e-5 from the segment), unpaved: the paves
-    // refuse that (D27), and the canary says nothing
+    // refuse that when they ask it (D27), so left standing it was never asked
     p.points.items[v] = CANARY_AT_REACH;
     try testing.expect(p.decide.onEdgeOrLine(2.5e-5, 2e-5, tol.xsect, 0) == .at_tolerance);
-    try testing.expectEqual(@as(?pave.Misread, null), p.misread());
+    const m = p.misread().?;
+    try testing.expectEqual(v, m.vertex);
+    try testing.expectEqual(a.edge, m.edge);
+    try testing.expect(m.at_tolerance);
 }
 
 test "paves: an edge–face crossing on a corner's edge within reach of the corner's other edge by its gap is that edge's to decide, refused in its end strip, either way round and mirrored (finds gt, gu)" {

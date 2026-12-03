@@ -2353,9 +2353,12 @@ not through the paves' trees, and a pair it reads on (`same`) whose edge has no 
 the vertex stops the process (`std.debug.panic`, naming the vertex, the edge and both
 readings). The fuzz harness keeps a crash as a find with its run's replay line
 (core/scripts/fuzz_run.zig). It judges the decision, not the result: a pair read apart is
-no misread whatever the result does with it later, a pair at the reach to rounding is the
-paves' to refuse (D27), and a vertex against its own operand's edges is the operand
-precondition's. On 18b2a28c's paves it trips on gm's replay (the corner 2.55e-5 and
+no misread whatever the result does with it later, and a vertex against its own operand's
+edges is the operand precondition's. A pair at the reach to rounding is the paves' to
+refuse (D27), so one left standing at their end was never asked, and trips it too: an
+edge's box in the trees that reached the reach and not the band past it left a corner
+2e-14 past a gapped edge's reach, square to the box's side, unasked and the boolean made
+(the edge matrix's gapped-edge family, 2026-12-03). On 18b2a28c's paves it trips on gm's replay (the corner 2.55e-5 and
 1.12e-5 off); on the paves before 65cb6c63 on every failing case of the edge matrix's
 off-end strips family, a point past the segment's end within reach of the line's end
 (the off-end edges family's cause, edge–edge reading segments only, leaves no unpaved
