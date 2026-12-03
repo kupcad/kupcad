@@ -27,8 +27,11 @@
 //! plain comparison (`holds`).
 
 const std = @import("std");
+const vec = @import("../math/vec.zig");
 const canonical = @import("canonical.zig");
+const curves = @import("curves.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
+const Vec3 = vec.Vec3;
 
 pub const Verdict = canonical.Verdict;
 
@@ -43,6 +46,38 @@ pub fn reach(tol: Tolerance, gap: f64) f64 {
 /// the tolerance off that segment, so the paves read both (`pave.Filler.onEdgeVerdict`).
 pub fn edgeGap(gap_start: f64, gap_end: f64) f64 {
     return @max(gap_start, gap_end);
+}
+
+/// How far `q` lies from the segment between `p0` and `p1`, an edge's end vertices' points
+/// (the edge as the paves cut it).
+pub fn segmentDistance(p0: Vec3, p1: Vec3, q: Vec3) f64 {
+    const d = vec.sub(p1, p0);
+    const len_sq = vec.lengthSq(d);
+    const s = if (len_sq == 0) 0 else std.math.clamp(vec.dot(vec.sub(q, p0), d) / len_sq, 0, 1);
+    return vec.distance(q, vec.addScaled(p0, d, s));
+}
+
+/// How far `q` lies from the segment between `p0` and `p1` where its foot falls on it;
+/// past an end, or with no segment, unbounded: the end is the end vertex, which a point
+/// is one with or not by the vertices' own decision (`Decider.merged`), not the edge's.
+/// The segment's reading of a vertex on an edge (`Decider.onEdgeOrLine`), as the paves
+/// take it at an edge's ends (`pave.Filler.stripAt`).
+pub fn segmentReading(p0: Vec3, p1: Vec3, q: Vec3) f64 {
+    const d = vec.sub(p1, p0);
+    const len_sq = vec.lengthSq(d);
+    if (len_sq == 0) return std.math.inf(f64);
+    const s = vec.dot(vec.sub(q, p0), d) / len_sq;
+    if (s < 0 or s > 1) return std.math.inf(f64);
+    return vec.distance(q, vec.addScaled(p0, d, s));
+}
+
+/// How far `q` lies from `line`, an edge's, between the feet on it of `p0` and `p1`, the
+/// edge's end vertices' points (`segmentDistance`'s range on the record its pieces keep,
+/// D28).
+pub fn lineDistance(line: curves.Line, p0: Vec3, p1: Vec3, q: Vec3) f64 {
+    const t0 = line.project(p0);
+    const t1 = line.project(p1);
+    return vec.distance(q, line.eval(std.math.clamp(line.project(q), @min(t0, t1), @max(t0, t1))));
 }
 
 /// The decisions at a tolerance, for coordinates of size `scale` at most (what their
@@ -79,6 +114,17 @@ pub const Decider = struct {
     /// it.
     pub fn onEdge(self: Decider, distance: f64, gap: f64, edge_gap: f64) Verdict {
         return self.within(distance, self.tol.xsect + gap + edge_gap);
+    }
+
+    /// A point reaching `vertex_reach` (`reach`: the tolerance and a vertex's gap), `chord` from
+    /// the segment between a straight edge's end vertices' points (`segmentDistance`) and
+    /// `line` from the edge's line between their feet (`lineDistance`), on the edge: within
+    /// that reach and the edge's gap `edge_gap` (`edgeGap`) of the segment, or within the
+    /// reach of the line, either reading holding settling it (`canonical.either`, so
+    /// neither is asked first). The one "on" of a vertex and a straight edge that the paves
+    /// decide a pave by (`pave.Filler.onEdgeVerdict`, which says why both readings).
+    pub fn onEdgeOrLine(self: Decider, chord: f64, line: f64, vertex_reach: f64, edge_gap: f64) Verdict {
+        return canonical.either(self.within(chord, vertex_reach + edge_gap), self.within(line, vertex_reach));
     }
 
     /// Two edges with gaps `gap_a` and `gap_b` (`edgeGap`), their nearest points

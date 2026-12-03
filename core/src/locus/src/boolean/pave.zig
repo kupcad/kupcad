@@ -886,21 +886,14 @@ const Filler = struct {
     /// How far `q` lies from edge `e` of operand `k`, the segment between its merged ends.
     fn edgeDistance(self: *const Filler, k: usize, e: types.EdgeIndex, q: Vec3) f64 {
         const v = self.ends(k, e);
-        const p0 = self.p.point(v[0]);
-        const d = vec.sub(self.p.point(v[1]), p0);
-        const len_sq = vec.lengthSq(d);
-        const s = if (len_sq == 0) 0 else std.math.clamp(vec.dot(vec.sub(q, p0), d) / len_sq, 0, 1);
-        return vec.distance(q, vec.addScaled(p0, d, s));
+        return incidence.segmentDistance(self.p.point(v[0]), self.p.point(v[1]), q);
     }
 
     /// How far `q` lies from edge `e` of operand `k`'s line between its merged ends' feet on
     /// it (`edgeDistance`'s range on the record its pieces keep).
     fn lineDistance(self: *const Filler, k: usize, e: types.EdgeIndex, q: Vec3) f64 {
         const v = self.ends(k, e);
-        const line = self.body(k).geometry.curve(self.body(k).edge(e).curve).line;
-        const t0 = line.project(self.p.point(v[0]));
-        const t1 = line.project(self.p.point(v[1]));
-        return vec.distance(q, line.eval(std.math.clamp(line.project(q), @min(t0, t1), @max(t0, t1))));
+        return incidence.lineDistance(self.body(k).geometry.curve(self.body(k).edge(e).curve).line, self.p.point(v[0]), self.p.point(v[1]), q);
     }
 
     // --- the trees and each edge's ends ---
@@ -1205,9 +1198,10 @@ const Filler = struct {
     /// intersection kept a sliver of the hull's side 2.5e-5 tall between the corner, the
     /// hull's edge crossing the bottom edge and that edge's piece, whose line crossed the
     /// hull's edge inside the sliver: a loop wound backwards (find gm). Either reading
-    /// holding settles it (`canonical.either`), so neither is asked first.
+    /// holding settles it (`canonical.either`), so neither is asked first: the one
+    /// predicate, `incidence.Decider.onEdgeOrLine`.
     fn onEdgeVerdict(self: *const Filler, k: usize, e: types.EdgeIndex, chord: f64, line: f64, reach: f64) Verdict {
-        return canonical.either(self.p.decide.within(chord, reach + self.edgeGapOf(k, e)), self.p.decide.within(line, reach));
+        return self.p.decide.onEdgeOrLine(chord, line, reach, self.edgeGapOf(k, e));
     }
 
     /// Whether `at`, a point on edge `e` (within its reach of it), is in an end's strip;
@@ -1245,7 +1239,8 @@ const Filler = struct {
     /// loop wound backwards (the edge matrix's off-end family, 2026-12-02).
     fn stripAt(self: *Filler, k: usize, e: types.EdgeIndex, q: Vec3, reach: f64) Error!void {
         const at = self.along(k, e, q) orelse return;
-        const chord = if (at.s < 0 or at.s > 1) std.math.inf(f64) else at.distance;
+        const v = self.ends(k, e);
+        const chord = incidence.segmentReading(self.p.point(v[0]), self.p.point(v[1]), q);
         if (!try self.settle(self.onEdgeVerdict(k, e, chord, self.lineDistance(k, e, q), reach), .of(.edge, @backingInt(e)))) return;
         return self.diag.fail(error.TooSmallEdge, .{ .code = .edge_too_short, .entity = .of(.edge, @backingInt(e)), .label = tooSmallLabel(k, self.stage.*), .measured = @max(0, @min(at.from_start, at.span - at.from_start)), .threshold = self.p.tol.xsect });
     }
