@@ -166,6 +166,12 @@ const LoopMeasure = struct {
     fn none(self: LoopMeasure) bool {
         return @abs(self.area) <= NO_AREA_ULPS * std.math.floatEps(f64) * self.size;
     }
+
+    /// The sliver rule's limit for this perimeter: the zone times half of it, the area of a
+    /// strip the zone wide (a strip `w` wide has about `w/2` times its perimeter).
+    fn sliverLimit(self: LoopMeasure, zone: f64) f64 {
+        return zone * self.perimeter / 2;
+    }
 };
 
 /// The polygon of a loop's points taken one by one, its area from its first point and its
@@ -589,10 +595,8 @@ const Checker = struct {
                 face_measure.size += m.size;
             }
             if (face_measure.none()) continue;
-            const area = face_measure.area;
-            const perimeter = face_measure.perimeter;
-            const least = b.tol.zone * perimeter / 2;
-            if (!(area > least)) try self.add(.sliver_face, .of(.face, i), area, least);
+            const least = face_measure.sliverLimit(b.tol.zone);
+            if (!(face_measure.area > least)) try self.add(.sliver_face, .of(.face, i), face_measure.area, least);
         }
     }
 
@@ -668,10 +672,22 @@ const Checker = struct {
                     if (b.loop(l).first == .none) continue;
                     // A planar loop by its area about the outward normal, an arc's share
                     // exact (`loopMeasure`, the sliver rule's measure): positive for the
-                    // outer loop, negative for a hole
+                    // outer loop, negative for a hole. An outer loop whose area is within
+                    // the sliver rule's limit of nothing, either way, is a strip narrower
+                    // than the zone, and its sign no sense: its edges keep their sources'
+                    // lines (D28), each within the tolerance of its vertices, and across a
+                    // strip that narrow two of them can cross, the area going either way
+                    // (the solids session on 6e619eb1, gs: a triangle 2.2e-5 across at its
+                    // wide end, a side's line 1.3e-5 off the corner it leaves, crossing
+                    // the next side 2.3e-5 on; -5.1e-11 against a limit of 1.1e-9). Its
+                    // face is a sliver whichever way it runs, which `slivers` names: the
+                    // face's area is at most its outer loop's, its holes taking theirs
+                    // away (a hole wound backwards named here), and its perimeter at
+                    // least the loop's
                     if (face.surface.kind == .plane) {
                         const n = b.geometry.surface(face.surface).normal(0, 0);
                         const m = self.loopMeasure(l, if (face.same_sense) n else vec.neg(n));
+                        if (outer and @abs(m.area) <= m.sliverLimit(b.tol.zone)) continue;
                         if (!m.none() and (m.area > 0) != outer) try self.add(.loop_winding, .of(.loop, @backingInt(l)), m.area, 0);
                         continue;
                     }

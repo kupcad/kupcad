@@ -1655,7 +1655,12 @@ importing only those before it, which the layering test holds):**
   builder refuses one; 2026-11-14, the 10K fuzz session): the paves keep features past
   the intersection tolerance distinct, and a cut a distance d from an edge of dihedral
   angle θ leaves end faces of inradius d·sin(θ/2)/(1 + sin(θ/2)), under the zone at a
-  right angle until d is 1.2 tolerances; a warning (`solids_touch`) names each edge
+  right angle until d is 1.2 tolerances. Such a face's sides keep their sources' lines
+  (D28), each within the tolerance of its corners, and across it two can cross: its outer
+  loop measured by its curves can go either way, and one within the sliver's limit of no
+  area has no sense, its face the sliver rule's, not wound backwards (`check.windings`;
+  a triangle 2.2e-5 across at its wide end, a side's line 1.3e-5 off the corner it left,
+  measured -5.1e-11, `NotValid` before: find gs, 2026-12-03); a warning (`solids_touch`) names each edge
   where two of the result's solids touch along a line.
 - The containment table (§7.4 step 0, as built): when the paves find the operands met
   nowhere (no vertex merged or lying on the other, no crossing, no coplanar or cut face

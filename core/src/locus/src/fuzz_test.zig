@@ -927,6 +927,32 @@ const GL_HULL_NUDGE: vec.Vec3 = .{ 2e-5, -2.0000000063948848e-5, 0 };
 const GL_HULL_SLIDES = [_]f64{ 0, 3e-6, -1e-6, -3e-6 };
 const GL_TURN: f64 = std.math.pi / 4.0;
 const GL_SHIFT: vec.Vec3 = .{ 1e5, -2e5, 3e5 };
+/// Find gs (the locus_solids session on 6e619eb1, run 178698), as the fuzzer drew it at
+/// the tests' zone: the wall with a gap of `GS_WALL_XSECTS` tolerances about `GS_WALL_AT`
+/// across `GS_FIRST_LO` to `GS_FIRST_HI`, nudged `GS_FIRST_NUDGE`, less the wall about it
+/// across `GS_SECOND_LO` to `GS_SECOND_HI`, turned `GS_TURN` about y through the grid's
+/// middle and nudged `GS_SECOND_NUDGE`; then the hull of `GS_HULL`, turned as that wall,
+/// scaled by `GS_HULL_SCALE`, moved `GS_HULL_MOVE` and nudged `GS_HULL_NUDGE`, each of
+/// `GS_HULL_SHIFTS` more in x and each of `GS_HULL_LIFTS` more in z. The hull's corner
+/// lies 1.28e-5 from the second wall's front top edge, which the difference keeps on its
+/// own line, and the hull's face from that corner passes 2.02e-5 from the difference's
+/// corner at the edge's end; then the corner nearer the edge and farther, and the face
+/// nearer the corner and farther.
+const GS_WALL_XSECTS: f64 = 3;
+const GS_WALL_AT: vec.Vec3 = .{ 2, 3, 3 };
+const GS_FIRST_LO: vec.Vec3 = .{ 0, 3, 1 };
+const GS_FIRST_HI: vec.Vec3 = .{ 3, 4, 4 };
+const GS_FIRST_NUDGE: vec.Vec3 = .{ 0, -1e-5, -2e-5 };
+const GS_SECOND_LO: vec.Vec3 = .{ 1, 3, 1 };
+const GS_SECOND_HI: vec.Vec3 = .{ 4, 4, 2 };
+const GS_TURN: f64 = 0.3;
+const GS_SECOND_NUDGE: vec.Vec3 = .{ 1.9999999943156583e-5, -5e-6, 1e-5 };
+const GS_HULL = [_]vec.Vec3{ .{ 2, 2, 2 }, .{ 0, 2, 2 }, .{ 0, 3, 3 }, .{ 3, 3, 4 }, .{ 4, 3, 2 }, .{ 0, 0, 3 } };
+const GS_HULL_SCALE: vec.Vec3 = .{ 1, 2, 1 };
+const GS_HULL_MOVE: vec.Vec3 = .{ 0, -1, 0 };
+const GS_HULL_NUDGE: vec.Vec3 = .{ -2e-5, 0, 1e-5 };
+const GS_HULL_SHIFTS = [_]f64{ 0, -3e-6, 3e-6, 8e-6 };
+const GS_HULL_LIFTS = [_]f64{ 0, -3e-6, 3e-6 };
 /// The families' six moves (`expectMovedAlike`): in place, a quarter and a half turn about
 /// z, mirrored, far out, far out mirrored.
 const GI_MOVES = [_]Affine{
@@ -5478,6 +5504,110 @@ test "Fuzz solids: an edge passing another within reach of its line and beyond i
     };
 }
 
+/// Find gs's operands (`GS_WALL_XSECTS` …): the first wall, the second, and the hull's
+/// shape before its placement.
+fn gsOperands(diag: *Diagnostics) ![3]Body {
+    const xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, GS_WALL_XSECTS).?;
+    const first_gap: GapShape = .{ .kind = .wall, .at = GS_WALL_AT, .lo = GS_FIRST_LO, .hi = GS_FIRST_HI, .xsects = xsects };
+    var first_shape = try first_gap.build(tol, diag);
+    defer first_shape.deinit();
+    var first = try gsPlaced(&first_shape, 0, null, vec.ZERO3, GS_FIRST_NUDGE, diag);
+    errdefer first.deinit();
+    const second_gap: GapShape = .{ .kind = .wall, .at = GS_WALL_AT, .lo = GS_SECOND_LO, .hi = GS_SECOND_HI, .xsects = xsects };
+    var second_shape = try second_gap.build(tol, diag);
+    defer second_shape.deinit();
+    var second = try gsPlaced(&second_shape, GS_TURN, null, vec.ZERO3, GS_SECOND_NUDGE, diag);
+    errdefer second.deinit();
+    const hull_shape = try solid_hull.hull(talloc.allocator(), tol, &GS_HULL, diag);
+    return .{ first, second, hull_shape };
+}
+
+/// `shape` placed as the solids fuzzer places a solid (`generatedBody`): turned `turn`
+/// about y through the grid's middle, scaled by `scale`, moved by `move`, then nudged by
+/// `nudge`, one map composed in that order.
+fn gsPlaced(shape: *const Body, turn: f64, scale: ?vec.Vec3, move: vec.Vec3, nudge: vec.Vec3, diag: *Diagnostics) !Body {
+    const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
+    var place = Affine.translate(vec.ZERO3);
+    if (turn != 0) place = Affine.rotateAbout(middle, vec.Y3, turn).compose(&place);
+    if (scale) |by| place = Affine.scaleBy(by).compose(&place);
+    place = Affine.translate(move).compose(&place);
+    place = Affine.translate(nudge).compose(&place);
+    return transform.transform(talloc.allocator(), shape, &place, .{}, diag);
+}
+
+/// Find gs's last step: the first wall less the second, with the hull, every solid moved
+/// by `move` first, either way round through the solids oracles (`expectStepEitherWay`).
+fn gsStep(first: *const Body, second: *const Body, last: *const Body, move: *const Affine, diag: *Diagnostics) ![oracle.OPS.len]BooleanOutcome {
+    var moved: [3]Body = undefined;
+    var count: usize = 0;
+    defer for (moved[0..count]) |*body| body.deinit();
+    for ([_]*const Body{ first, second, last }) |body| {
+        moved[count] = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+        count += 1;
+    }
+    var cut = try solid_boolean.tests.sound(&moved[0], &moved[1], .difference);
+    defer cut.deinit();
+    return expectStepEitherWay(&cut, &moved[2], diag);
+}
+
+test "Fuzz solids: a face narrower than the zone whose sides' lines cross inside it, each within the tolerance of its corners, is a sliver whichever way its loop measures, a hull's corner by a difference's edge kept on its own line, the chain mirrored, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find gs on 6e619eb1 (run 178698): wall − wall, then with
+    // a hull. The hull's corner lies 1.28e-5 from the second wall's front top edge, which
+    // the difference keeps on its own line (D28), and is on it: the edge ends there, and
+    // the hull's face from the corner crosses the edge's line 2.26e-5 on, a pave the edge
+    // has on that face (an edge meets a plane once). The union and the difference kept a
+    // triangle of the first wall's front between that corner, the edge's end and the
+    // hull's section of the front, 2.2e-5 across at its wide end, each corner apart from
+    // the sides it does not end (2.15e-5 to 2.2e-5): narrower than the zone (a sliver,
+    // refused by design), and the edge's line, leaving the corner 1.28e-5 to one side,
+    // crossed the section 2.3e-5 on. Measured by its curves the loop's area was -5.1e-11
+    // against the sliver's limit of 1.1e-9, read as wound backwards (`NotValid`). An outer
+    // loop within that limit of no area has no sense; its face is the sliver rule's
+    // (`sliver_face`, `Degenerate`). The hull shifted by each of `GS_HULL_SHIFTS` in x and
+    // lifted by each of `GS_HULL_LIFTS`, the whole chain moved by each of the moves, the
+    // last step either way round through the solids oracles; every operation of the chain
+    // in place mirrored as made or refused
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var operands = try gsOperands(&diag);
+    defer for (&operands) |*body| body.deinit();
+    const first, const second, const hull_shape = operands;
+    var cut = try solid_boolean.tests.sound(&first, &second, .difference);
+    defer cut.deinit();
+    for (GS_HULL_SHIFTS) |shift| for (GS_HULL_LIFTS) |lift| {
+        var last = try gsPlaced(&hull_shape, GS_TURN, GS_HULL_SCALE, GS_HULL_MOVE, vec.add(GS_HULL_NUDGE, .{ shift, 0, lift }), &diag);
+        defer last.deinit();
+        var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (GI_MOVES, 0..) |move, m| {
+            errdefer std.debug.print("the hull shifted {e} in x and lifted {e}, move {d}\n", .{ shift, lift, m });
+            outcomes[m] = try gsStep(&first, &second, &last, &move, &diag);
+        }
+        errdefer std.debug.print("the hull shifted {e} in x and lifted {e}: {any}\n", .{ shift, lift, outcomes[0] });
+        try expectMovedAlike(&outcomes);
+        // The find: the union and the difference a sliver
+        if (shift == 0 and lift == 0) {
+            try testing.expectEqual(BooleanOutcome{ .refused = .sliver_face }, outcomes[0][0]);
+            try testing.expectEqual(BooleanOutcome{ .refused = .sliver_face }, outcomes[0][2]);
+        }
+        // The chain as drawn, mirrored as made or refused
+        for (oracle.OPS) |op| {
+            errdefer std.debug.print("the hull shifted {e} in x and lifted {e}, the {t} mirrored\n", .{ shift, lift, op });
+            const steps = [_]oracle.Step{ .{ .other = second, .op = .difference }, .{ .other = last, .op = op } };
+            var made: ?Body = solid_boolean.pipeline.boolean(talloc.allocator(), &cut, &last, op, .{}, &diag, null) catch |err| blk: {
+                try oracle.clean(err);
+                break :blk null;
+            };
+            defer if (made) |*body| body.deinit();
+            if (made) |*result| {
+                try oracle.expectMirrored(&first, &steps, result, SOLID_REACH, &diag);
+            } else try oracle.expectMirroredRefused(&first, steps[0..1], &last, op, &diag);
+            diag.clear();
+        }
+    };
+}
+
 /// The outcomes of a step moved by the families' six moves (in place, a quarter and a half
 /// turn about z, mirrored, far out, far out mirrored): mirrored as not, in place and far
 /// out (a mirror rounds nothing); turned, each operation as in place or refused, a
@@ -7411,6 +7541,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // line between the block's two lines (`betweenLine`) joins either way
         "solids 0 0 4 0 1 1 4 3 2 5 7 0 16 3 1 1 7 4 0 4 0 3 0 0 2 3 4 0 1 4 1 1 1 0 4 2 4 1 1 0 2 2 1 2 14 5 15 0 3 0 3 4 1 3 0 4 1 1 11 4 6 15 0 2 2 2 4 0 4 3 4 0 3 7 2 -2 9 4 1 1 2 0 2 0",
         "solids 1 5 2 1 3 0 2 2 0 4 0 2 4 0 2 0 2 3 2 3 5 9 15 3 3 1 8 3 0 1 2 1 2 2 2 2 2 2 1 3 2 2 1 4 1 1 2 2 1 0 1 2 3 -2 2 8 4 0 3 1 7 0 3 2 1 4 4 2 4 3 3 2 3 1 3 0 0 0 3 2 4 0 2 1 -1 -2 14 6 1 2 0 0 2 3 4 1 2 2 0 2 1 1 0 6 10 1 0 4 0 3 2 2",
+        // The locus_solids session on 6e619eb1 (gs, run 178698): wall − wall, then with a
+        // hull whose corner lies 1.28e-5 from the difference's edge kept on its own line;
+        // the union and the difference kept a triangle 2.2e-5 across at its wide end, the
+        // edge's line, off the corner it leaves, crossing the hull's section inside it:
+        // -5.1e-11 by its curves, read as wound backwards (`NotValid`; an outer loop within
+        // the sliver's limit of no area is the sliver rule's, `sliver_face`)
+        "solids 3 1 5 2 0 3 3 3 4 3 1 4 1 0 6 8 16 3 2 3 1 5 2 1 4 3 3 4 3 1 2 0 1 3 9 4 5 2 1 0 0 0 0 11 5 3 1 6 2 2 2 0 2 2 0 3 3 3 3 4 4 3 2 0 0 3 0 1 3 0 1 2 1 8 -2 5 15 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

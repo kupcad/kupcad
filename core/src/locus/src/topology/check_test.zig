@@ -16,9 +16,33 @@ const check = @import("check.zig");
 const traverse_mod = @import("traverse.zig");
 const body_json = @import("../io/body_json.zig");
 const malformed = @import("../fixtures/malformed.zig");
+const Affine = @import("../math/mat.zig").Affine;
 const Vec3 = vec.Vec3;
 
 const tol = Tolerance.fromZone(1e-5);
+/// Find gs's sliver (the locus_solids session on 6e619eb1), in its face's plane, its
+/// corners from (2, 2): `GS_A`, where the hull's corner met the edge kept on its own line,
+/// `GS_B`, the edge's end, and `GS_C`; the side from `GS_A` to `GS_B` on a line through
+/// `GS_B` along `GS_AB`, 1.18e-5 off `GS_A` in the plane, moved by each of
+/// `GS_AB_SHIFTS` across itself (8.8e-6 to 1.8e-5 off `GS_A`), the side from `GS_B` to
+/// `GS_C` on the line `GS_BC_U` across, 1.87e-5 off both, and the third side through its
+/// corners. A strip 9.5e-6 wide by its corners; by its curves, the first side crossing
+/// the third, it measures 1.3e-10 to -4.1e-10 (the find's -5.1e-11) against a limit of
+/// 8.1e-10.
+const GS_A = Vec3{ -2e-5, 1e-5, 0 };
+const GS_B = Vec3{ 4.86600946172e-5, 1.1343938002e-6, 0 };
+const GS_C = Vec3{ 4.86598849747e-5, 2.36037873025e-5, 0 };
+const GS_AB = Vec3{ 0.955336489125606, -0.29552020666133955, 0 };
+const GS_BC_U: f64 = 3e-5;
+const GS_AB_SHIFTS = [_]f64{ 0, -3e-6, 3e-6, 6e-6 };
+/// The tetrahedron under the sliver: its apex this far below the sliver's corners'
+/// middle, so its sides are long and no slivers (`gsSliver`).
+const GS_APEX_DEPTH: f64 = 1;
+/// The zone the tetrahedron is built at, the sliver a face there, before it is checked
+/// at the tests' (`gsSliver`).
+const GS_BUILD_ZONE: f64 = 1e-6;
+/// Where the sliver is moved far out (`gsSliver`).
+const GS_FAR = Vec3{ 3e5, -3e5, 3e5 };
 
 /// A tetrahedron: the smallest closed solid, by Euler operators.
 pub fn tetrahedron(allocator: std.mem.Allocator) !Body {
@@ -608,4 +632,78 @@ test "check: a sliver of a body scaled small is a sliver, as it is at full size"
         diag.deinit();
         diag = Diagnostics.init(testing.allocator);
     }
+}
+
+/// Find gs's sliver (`GS_A` …) as the base of a tetrahedron moved by `move`, its first
+/// side's line moved `shift` across itself: built at `GS_BUILD_ZONE`, where it is a face,
+/// then its first two sides put on their lines and the body taken at the tests' zone.
+fn gsSliver(move: *const Affine, shift: f64) !Body {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const middle = vec.scale(vec.add(vec.add(GS_A, GS_B), GS_C), 1.0 / 3.0);
+    const points = [_]Vec3{ move.point(GS_A), move.point(GS_B), move.point(GS_C), move.point(vec.add(middle, .{ 0, 0, -GS_APEX_DEPTH })) };
+    // The base outward up, the sides out; a mirror turns each the other way round
+    const kept = [_][3]u32{ .{ 0, 1, 2 }, .{ 1, 0, 3 }, .{ 2, 1, 3 }, .{ 0, 2, 3 } };
+    var triangles = kept;
+    if (move.determinant() < 0) for (&triangles) |*t| std.mem.swap(u32, &t[1], &t[2]);
+    var b = try @import("../construct/primitives.zig").polyhedron(testing.allocator, Tolerance.fromZone(GS_BUILD_ZONE), &points, &triangles, &diag);
+    errdefer b.deinit();
+    const across = Vec3{ -GS_AB[1], GS_AB[0], 0 };
+    try putOnLine(&b, points[0], points[1], move.point(vec.addScaled(GS_B, across, shift)), move.vector(GS_AB));
+    try putOnLine(&b, points[1], points[2], move.point(.{ GS_BC_U, 0, 0 }), move.vector(vec.Y3));
+    b.tol = tol;
+    return b;
+}
+
+/// The edge of `b` between the vertices at `p` and `q` put on the line through `o` along
+/// `d`, its parameters its ends' feet.
+fn putOnLine(b: *Body, p: Vec3, q: Vec3, o: Vec3, d: Vec3) !void {
+    for (b.edges.items) |*e| {
+        if (e.flags.tombstone) continue;
+        const start = b.point(e.start);
+        const end = b.point(e.end);
+        if (!((std.meta.eql(start, p) and std.meta.eql(end, q)) or (std.meta.eql(start, q) and std.meta.eql(end, p)))) continue;
+        const along = vec.normalized(if (vec.dot(d, vec.sub(end, start)) < 0) vec.neg(d) else d).?;
+        const line: curves.Line = .{ .o = o, .d = along };
+        e.curve = try b.geometry.addLine(b.allocator, line);
+        e.t0 = line.project(start);
+        e.t1 = line.project(end);
+        return;
+    }
+    return error.TestEdgeNotFound;
+}
+
+test "check: an outer loop narrower than the zone whose sides' lines cross inside it is a sliver, not wound backwards, turned, mirrored and far" {
+    // Find gs (the locus_solids session on 6e619eb1): a boolean's triangle 2.2e-5 across
+    // at its wide end, each side on its source's line within the tolerance of its corners
+    // (D28), the first side's line 1.18e-5 off the corner it leaves, crossing the third
+    // side 2.3e-5 on. Its loop measured by its curves -5.1e-11, read as wound backwards
+    // (`loop_winding`, a fault) though the face is a sliver, narrower than the zone
+    // (`sliver_face`, refused by design) whichever way its loop measures. Each of the
+    // first side's lines (`GS_AB_SHIFTS`, the second's measures forward): a sliver and no
+    // winding, in place, turned by quarter turns about the face's normal, mirrored and far
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.rotate(vec.Z3, std.math.pi),
+        Affine.rotate(vec.Z3, 3 * std.math.pi / 2.0),
+        Affine.mirror(vec.X3),
+        Affine.translate(GS_FAR),
+        Affine.translate(GS_FAR).compose(&Affine.mirror(vec.X3)),
+    };
+    for (GS_AB_SHIFTS) |shift| for (moves, 0..) |move, m| {
+        errdefer std.debug.print("the first side's line moved {e}, move {d}\n", .{ shift, m });
+        var b = try gsSliver(&move, shift);
+        defer b.deinit();
+        var report = try check.run(testing.allocator, &b, .geometric);
+        defer report.deinit(testing.allocator);
+        var slivers: usize = 0;
+        for (report.findings.items) |f| {
+            if (f.severity != .failure) continue;
+            errdefer std.debug.print("{t} {any}: {e} against {e}\n", .{ f.code, f.entity, f.measured, f.threshold });
+            try testing.expectEqual(check.Rule.sliver_face, f.code);
+            slivers += 1;
+        }
+        try testing.expectEqual(1, slivers);
+    };
 }
