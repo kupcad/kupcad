@@ -463,6 +463,61 @@ const FAST_LINE_END_ATS = [_]OffEndAt{ OFF_END_ATS[5], OFF_END_ATS[7] };
 /// (`pave.Filler.stripAt`); within reach of the segment the end vertex holds it.
 const SEGMENT_END_ALONG = [_][2]f64{ .{ 0, OFF_END_BAND }, .{ 0, 0 }, .{ 0, -OFF_END_BAND } };
 
+/// The tied-run family (simplify's site 32; Leo, 2026-12-03): a run simplify joins whose two
+/// holding lines, one each operand's, lie as near its faces to rounding, each on one face
+/// and as far off the other (`simplify.hold`'s tie, find gk's), joined on the line through
+/// the run's ends (`simplify.throughEnds`), one end each operand's: that chord is turned off
+/// both lines by their distance apart across over the run's length, as find go's chord
+/// through a common block's ends was (bfa89190). The run's lengths: long, its chord turned
+/// to the angle about where the lines lie a zone apart, and a few tolerances (each piece
+/// over twice the tolerance, the shortest two operands' edges make; or a piece under it,
+/// an operand below the minimum feature size).
+const TiedRunLength = struct { name: []const u8, length: f64 = 0, xsects: f64 = 0 };
+const TIED_RUN_LENGTHS = [_]TiedRunLength{
+    .{ .name = "long", .length = 2 },
+    .{ .name = "its chord near the angle", .length = 1e-3 },
+    .{ .name = "4.2 tolerances", .xsects = 4.2 },
+    .{ .name = "2.1 tolerances", .xsects = 2.1 },
+};
+const FAST_TIED_RUN_LENGTHS = [_]TiedRunLength{ TIED_RUN_LENGTHS[0], TIED_RUN_LENGTHS[2] };
+/// How far apart across the run the two lines lie, in intersection tolerances and
+/// `TIED_RUN_BAND`s: none (one line), the zone's half, the zone, the tolerance less the
+/// band, and the tolerance (the band about it: the middle vertex merged or not).
+const TiedRunApart = struct { name: []const u8, xsects: f64, bands: f64 = 0 };
+const TIED_RUN_APART = [_]TiedRunApart{
+    .{ .name = "one line", .xsects = 0 },
+    .{ .name = "the zone's half apart", .xsects = 0.25 },
+    .{ .name = "a zone apart", .xsects = 0.5 },
+    .{ .name = "the tolerance less the band apart", .xsects = 1, .bands = -1 },
+    .{ .name = "the tolerance apart", .xsects = 1 },
+};
+const FAST_TIED_RUN_APART = TIED_RUN_APART[2..3];
+/// The ways the second operand's line lies from the first's, in y (the front's normal) and
+/// z (the top's), as far in each: the tie exact.
+const TIED_RUN_WAYS = [_][2]f64{ .{ 1, 1 }, .{ -1, -1 }, .{ 1, -1 }, .{ -1, 1 } };
+const FAST_TIED_RUN_WAYS = TIED_RUN_WAYS[0..1];
+/// The second operand's line nudged in z by this many `TIED_RUN_BAND`s more: the tie exact,
+/// or not by a band (the nearer line taken).
+const TIED_RUN_NUDGES = [_]f64{ 0, 1 };
+const TIED_RUN_BAND = 1e-12;
+/// The two prisms end to end (`TiedRunShape`): the top's height, how far the deep one
+/// reaches under it and the narrow one back from its front, how far the wide one reaches
+/// back, and how far each one's far side slants out along the run from its corner.
+const TIED_RUN_TOP = 1;
+const TIED_RUN_DEEP = 5;
+const TIED_RUN_NARROW = 1;
+const TIED_RUN_WIDE = 6;
+const TIED_RUN_SLANT = 1;
+/// The step (`TiedRunShape.step`): the floor's front before the wall's, the wall's depth
+/// back and its height, the box's depth back (past the floor's back, its bottom the larger
+/// part of the floor's plane) and its height.
+const TIED_STEP_FLOOR_FRONT = 0.5;
+const TIED_STEP_FLOOR_BACK = 1;
+const TIED_STEP_WALL_BACK = 3;
+const TIED_STEP_WALL_HIGH = 5;
+const TIED_STEP_BOX_BACK = 6;
+const TIED_STEP_BOX_HIGH = 2;
+
 fn pick(full: []const f64, fast: []const f64) []const f64 {
     return if (FULL) full else fast;
 }
@@ -1891,6 +1946,87 @@ fn offPlaneMeeting(meet: OffPlaneMeet, face: OffPlaneFace, point: Vec3) !Body {
                 n += 1;
             };
             return hullOf(ZONE, &points);
+        },
+    }
+}
+
+test "edge matrix: a run whose two holding lines tie, its ends from different operands" {
+    // Simplify's site 32 (find gk; `simplify.hold`): a run of two operands' edges, each
+    // operand's line on one of the run's faces and as far off the other, joined on the line
+    // through its ends, one a corner of each operand, the chord turned off both lines by
+    // their distance across over the run's length (find go's construction, in the paves'
+    // common block, bfa89190). Two prisms end to end, the run their front-top edges, the
+    // front's plane the first's and the top's the second's or the other way; and a box in
+    // a step's corner, the run the step's concave edge (gk's chain). The run long, its
+    // chord near the angle, and a few tolerances long; the lines one, a zone's half, a
+    // zone, the tolerance less the band and the tolerance apart, each of four ways across;
+    // the tie exact or not by a band; either operand first
+    var tally: Tally = .{ .family = "run on two tied lines, its ends from different operands" };
+    const x = xsectOf(1);
+    for (std.enums.values(TiedRunShape)) |shape| for (if (FULL) &TIED_RUN_LENGTHS else &FAST_TIED_RUN_LENGTHS) |length| {
+        if (!FULL and shape == .front_second) continue;
+        for (if (FULL) &TIED_RUN_APART else FAST_TIED_RUN_APART) |apart| for (if (FULL) &TIED_RUN_WAYS else FAST_TIED_RUN_WAYS, 0..) |way, w| for (TIED_RUN_NUDGES) |nudge| for (both()) |swapped| {
+            // One line: one way across
+            if (apart.xsects == 0 and w > 0) continue;
+            const l = length.length + length.xsects * x;
+            const d = (apart.xsects * x + apart.bands * TIED_RUN_BAND) / std.math.sqrt2;
+            const offset: [2]f64 = .{ way[0] * d, way[1] * d + nudge * TIED_RUN_BAND };
+            // A piece under twice the tolerance: an operand below the minimum feature size
+            const thin = l / 2 < 2 * x;
+            var name: [200]u8 = undefined;
+            const label = try std.fmt.bufPrint(&name, "{t}, the run {s} ({e}), the lines {s} ({e}, {e}), {s}{s}", .{ shape, length.name, l, apart.name, offset[0], offset[1], if (nudge == 0) "tied" else "a band off the tie", if (swapped) ", the second first" else "" });
+            const first = tiedRunOperand(shape, true, l, offset);
+            const second = tiedRunOperand(shape, false, l, offset);
+            try if (swapped) run(&tally, label, second, first, thin) else run(&tally, label, first, second, thin);
+        };
+    };
+    try tally.finish();
+}
+
+/// The tied-run family's constructions. Two prisms end to end along x, meeting at x = 0,
+/// the run their front-top edges (the front y = 0, the top z = `TIED_RUN_TOP`), the second
+/// prism's offset across: one deep under the top and narrow back from the front, the
+/// other shallow and wide, so the front takes the deep one's plane and the top the wide
+/// one's (each face the plane of the operand whose part of it is larger,
+/// `Provenance.moved`): the first deep (`front_first`) or the second. A step (`step`): a
+/// floor and a wall on its back half joined first, the first operand, and a box offset
+/// across in the corner along the floor's front half and on into the wall, past the
+/// floor's back, so the front takes the wall's plane and the floor the box's bottom's; the
+/// run the concave edge, from the box's corner on the floor's edge to the step's corner
+/// (find gk's chain).
+const TiedRunShape = enum { front_first, front_second, step };
+
+/// Operand `first` or the second of the tied-run family's `shape` (`TiedRunShape`), the run
+/// `l` long, the second's front and top (or bottom) `offset` across from the first's.
+fn tiedRunOperand(shape: TiedRunShape, first: bool, l: f64, offset: [2]f64) !Body {
+    switch (shape) {
+        .front_first, .front_second => {
+            const h = l / 2;
+            const deep = first == (shape == .front_first);
+            const back: f64 = if (deep) TIED_RUN_NARROW else TIED_RUN_WIDE;
+            const plan: [4][2]f64 = if (first)
+                .{ .{ 0, 0 }, .{ h, 0 }, .{ h + TIED_RUN_SLANT, back }, .{ 0, back } }
+            else
+                .{ .{ -h - TIED_RUN_SLANT, back }, .{ -h, offset[0] }, .{ 0, offset[0] }, .{ 0, back } };
+            const top: f64 = if (first) TIED_RUN_TOP else TIED_RUN_TOP + offset[1];
+            const bottom: f64 = if (deep) TIED_RUN_TOP - TIED_RUN_DEEP else 0;
+            var points: [8]Vec3 = undefined;
+            for (plan, 0..) |q, i| {
+                points[2 * i] = .{ q[0], q[1], bottom };
+                points[2 * i + 1] = .{ q[0], q[1], top };
+            }
+            return hullOf(ZONE, &points);
+        },
+        .step => {
+            const t = Tolerance.fromZone(ZONE);
+            if (!first) return helpers.boxAt(t, .{ 0, offset[0], TIED_RUN_TOP + offset[1] }, .{ 0.75 * l, TIED_STEP_BOX_BACK, TIED_STEP_BOX_HIGH });
+            var floor = try helpers.boxAt(t, .{ 0, -TIED_STEP_FLOOR_FRONT, 0 }, .{ l, TIED_STEP_FLOOR_BACK, TIED_RUN_TOP });
+            defer floor.deinit();
+            var wall = try helpers.boxAt(t, .{ l / 2, 0, 0 }, .{ l, TIED_STEP_WALL_BACK, TIED_STEP_WALL_HIGH });
+            defer wall.deinit();
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            return pipeline.boolean(talloc.allocator(), &floor, &wall, .@"union", .{}, &diag, null);
         },
     }
 }
