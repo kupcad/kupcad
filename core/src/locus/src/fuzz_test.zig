@@ -1041,6 +1041,32 @@ const GZ_HULL_NUDGE: vec.Vec3 = .{ -2e-3, -1.999999994275749e-5, -1.999999994275
 const GZ_BOX = [2]vec.Vec3{ .{ 0, 1, 0 }, .{ 3, 4, 4 } };
 const GZ_BOX_NUDGE: vec.Vec3 = .{ 5e-6, -2e-5, 2e-3 };
 const GZ_BOX_SHIFTS = [_]f64{ 0, -2.5e-6, 2.5e-6, -2.5e-5 };
+/// Find hb (the locus session on 35e1aa5e, run 213795), its three boxes as the fuzzer drew
+/// them, all at the tests' zone (the chain's hull, joined first, lies clear of them): the
+/// box over `HB_FIRST` turned by each of `HB_TURNS` about x, moved `HB_FIRST_MOVE` and
+/// nudged `HB_FIRST_NUDGE` and each of `HB_FIRST_SHIFTS` more in y, joined with the box over
+/// `HB_SECOND` moved `HB_SECOND_MOVE` and nudged `HB_SECOND_NUDGE`; then the box over
+/// `HB_THIRD` moved `HB_THIRD_MOVE` and nudged `HB_THIRD_NUDGE`, its top in the first two's
+/// bottoms' plane. The first box's front edge runs over the third's front 4e-5 and the
+/// shift behind it, and the union's bottom face has two corners across a mouth that wide,
+/// the third box's and where the first's front edge meets the second's side; turned, the
+/// first box's corners there take gaps of 5e-10 (`hbOperands`).
+const HB_FIRST = [2]vec.Vec3{ .{ 0, 1, 1 }, .{ 4, 2, 4 } };
+const HB_FIRST_MOVE: vec.Vec3 = .{ 0, 0, -0.5 };
+const HB_FIRST_NUDGE: vec.Vec3 = .{ 2.000000005684342e-5, 2e-5, 0 };
+const HB_SECOND = [2]vec.Vec3{ .{ 2, 1, 1 }, .{ 4, 4, 4 } };
+const HB_SECOND_MOVE: vec.Vec3 = .{ -1, 0, -0.5 };
+const HB_SECOND_NUDGE: vec.Vec3 = .{ 0, -2e-3, 0 };
+const HB_THIRD = [2]vec.Vec3{ .{ 2, 1, 0 }, .{ 3, 2, 1 } };
+const HB_THIRD_MOVE: vec.Vec3 = .{ 0, 0, -0.5 };
+const HB_THIRD_NUDGE: vec.Vec3 = .{ 5e-6, -2.0000000042632566e-5, 0 };
+/// The first box's turns: the find's, and none (no gaps).
+const HB_TURNS = [_]f64{ 1e-9, 0 };
+/// The first box's shifts in y: the find's; the mouth, unturned, past twice the tolerance
+/// by a rounding, by D27's band in place to rounding (its middle the band from the
+/// tolerance), by more than two bands, by the find's 1e-9, and by ten times that, past two
+/// bands moved far.
+const HB_FIRST_SHIFTS = [_]f64{ 0, 2e-14, 8e-14, 2e-13, 1e-9, 1e-8 };
 /// The families' six moves (`expectMovedAlike`): in place, a quarter and a half turn about
 /// z, mirrored, far out, far out mirrored.
 const GI_MOVES = [_]Affine{
@@ -6062,6 +6088,75 @@ fn hcOperands(lift: f64, diag: *Diagnostics) ![2]Body {
     return .{ hull_body, try euPlaced(&box_shape, 0, HC_BOX_SCALE, vec.ZERO3, HC_BOX_NUDGE, diag) };
 }
 
+/// Find hb's operands (`HB_FIRST` …), every box moved by `move` first, the first turned
+/// `turn` and shifted `shift` in y: the union of the first two, made and sound, and the
+/// third box.
+fn hbOperands(turn: f64, shift: f64, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    var first_shape = try boxFrom(HB_FIRST[0], HB_FIRST[1], tol, diag);
+    defer first_shape.deinit();
+    var second_shape = try boxFrom(HB_SECOND[0], HB_SECOND[1], tol, diag);
+    defer second_shape.deinit();
+    var third_shape = try boxFrom(HB_THIRD[0], HB_THIRD[1], tol, diag);
+    defer third_shape.deinit();
+    var placed: [3]Body = undefined;
+    var count: usize = 0;
+    defer for (placed[0..count]) |*body| body.deinit();
+    placed[0] = try placedAbout(&first_shape, vec.X3, turn, HB_FIRST_MOVE, vec.add(HB_FIRST_NUDGE, .{ 0, shift, 0 }), diag);
+    count += 1;
+    placed[1] = try placedAbout(&second_shape, vec.X3, 0, HB_SECOND_MOVE, HB_SECOND_NUDGE, diag);
+    count += 1;
+    placed[2] = try placedAbout(&third_shape, vec.X3, 0, HB_THIRD_MOVE, HB_THIRD_NUDGE, diag);
+    count += 1;
+    var moved: [3]Body = undefined;
+    var made: usize = 0;
+    defer for (moved[0..made]) |*body| body.deinit();
+    for (&placed, &moved) |*body, *out| {
+        out.* = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+        made += 1;
+    }
+    var joined = try solid_boolean.tests.sound(&moved[0], &moved[1], .@"union");
+    errdefer joined.deinit();
+    return .{ joined, try moved[2].clone(talloc.allocator()) };
+}
+
+test "Fuzz solids: a mouth between two corners of a face twice the tolerance apart to rounding has the overlap rules run on the result, a box's corner by two boxes' corner, made sound or refused, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find hb on 35e1aa5e (run 213795): (box ∪ hull ∪ box) ∪ box, the
+    // chain moved whole far (3e5). The union's bottom face has two corners across a mouth
+    // 4.0001e-5 wide, the third box's and where the first's front edge meets the second's
+    // side (gap 5e-10), and the face of the boxes' sides runs through it; the mouth's
+    // middle lies 2.00005e-5 from both, the tolerance to within rounding moved far (a band
+    // of 4.3e-9), and the overlap rules on the union refused it (`at_tolerance`: on the
+    // face's boundary, the side touches it, `pinched`; off it, nothing). The pair is past
+    // the minimum feature size (4.00005e-5) by 5e-10, and the boolean ran the rules only on
+    // a pair under it, so it made the union; in place, unturned, the mouth 4e-5 and a
+    // rounding wide, too. The boolean runs the rules on a pair past the minimum by no more
+    // than their rounding at the two reaches (`overlap.refuseNear`). The first box turned by
+    // each of `HB_TURNS` and shifted by each of `HB_FIRST_SHIFTS`, the boxes moved by each of
+    // the moves, either way round through the solids oracles
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (HB_TURNS) |turn| for (HB_FIRST_SHIFTS) |shift| {
+        var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (GI_MOVES, 0..) |move, m| {
+            errdefer std.debug.print("the first box turned {e}, shifted {e}, move {d}\n", .{ turn, shift, m });
+            var operands = try hbOperands(turn, shift, &move, &diag);
+            defer for (&operands) |*body| body.deinit();
+            outcomes[m] = try expectStepEitherWay(&operands[0], &operands[1], &diag);
+        }
+        errdefer std.debug.print("the first box turned {e}, shifted {e}: {any}\n", .{ turn, shift, outcomes });
+        try expectMovedAlike(&outcomes);
+        // The find: made in place, refused far at the band; unturned, the mouth a rounding
+        // past twice the tolerance refused in place
+        if (turn != 0 and shift == 0) {
+            try testing.expect(outcomes[0][0] == .made);
+            try testing.expect(outcomes[4][0] == .refused and outcomes[4][0].refused == .at_tolerance);
+        }
+        if (turn == 0 and shift == HB_FIRST_SHIFTS[1]) try testing.expect(outcomes[0][0] == .refused and outcomes[0][0].refused == .at_tolerance);
+    };
+}
+
 test "Fuzz solids: a vertex the paves put on an edge of a face is on that face by record, not by its height over the face's plane, turned, mirrored, far and either way round" {
     talloc.begin();
     defer talloc.end();
@@ -8026,6 +8121,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // with an end at the reach to rounding that one straight edge holds at it is settled,
         // `planar_faces.keepsWithin`)
         "solids 1 6 4 3 1 2 3 2 4 2 1 4 3 4 2 3 2 0 2 2 1 3 6 11 11 4 1 2 0 3 4 3 4 0 4 2 0 1 0 1 8 0 10 15 0 3 8 1",
+        // The locus session on 35e1aa5e (hb, run 213795): (box ∪ hull ∪ box) ∪ box moved whole
+        // far; the union's bottom face has two corners across a mouth past twice the
+        // tolerance by 5e-10, its middle the tolerance from both to rounding there: the
+        // overlap rules refused the union the boolean made (`at_tolerance`; the rules run on
+        // a pair past the minimum feature size by their rounding, `overlap.refuseNear`)
+        "solids 0 0 4 1 2 1 4 0 0 8 2 11 7 -1 14 3 1 1 7 1 0 3 2 4 2 4 2 4 0 4 1 4 2 1 2 3 4 3 4 1 0 0 4 2 11 13 3 15 0 3 0 2 4 1 4 1 4 3 2 -2 14 -1 13 0 1 0 2 3 1 2 0 1 3 1 3 12 -1 3 0 2 2 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

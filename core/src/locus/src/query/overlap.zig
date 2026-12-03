@@ -44,6 +44,7 @@ const point_in_body = @import("point_in_body.zig");
 const bvh_mod = @import("../spatial/bvh.zig");
 const planar_faces = @import("../intersect/planar_faces.zig");
 const incidence = @import("../geometry/incidence.zig");
+const canonical = @import("../geometry/canonical.zig");
 const overlay_mod = @import("../sketch/overlay.zig");
 const sketch_overlap = @import("../sketch/overlap.zig");
 const triangulate = @import("../mesh/triangulate.zig");
@@ -59,6 +60,12 @@ const Error = diagnostics.Error;
 /// point still count as off the shell: on it the number is a half, near it anything.
 const WHOLE: f64 = 0.25;
 const FOUR_PI: f64 = 4.0 * std.math.pi;
+/// How many of D27's bands past its minimum feature size a pair of features of a body an
+/// operation made still has the overlap rules run on it (`refuseNear`): the rules read a
+/// point within the intersection tolerance of a feature to rounding (D27), so a point they
+/// read within reach of two features that do not meet, as a gap's middle between them,
+/// lies between features as far apart as the two reaches and a band each.
+const NEAR_RULES_BANDS: f64 = 2;
 
 /// No solid: a shell taken away, or a void inside no outer shell.
 pub const NO_SOLID: u32 = std.math.maxInt(u32);
@@ -166,10 +173,17 @@ pub fn warnTouching(allocator: std.mem.Allocator, body: *const Body, diag: *Diag
 }
 
 /// The rules on `body`, whose faces `index` holds, when its nearest features come closer
-/// than its minimum feature size (`nearest`, `nearRules`): the pair, or null when none
-/// does.
+/// than its minimum feature size, or past it by no more than the rules' rounding at the
+/// two reaches it adds (`NEAR_RULES_BANDS` of D27's band at the body's largest coordinate;
+/// `nearest`, `nearRules`): the pair, or null when none does. Skipped for a pair past the
+/// limit by any distance, a union's bottom face with two corners across a mouth 4.0001e-5
+/// wide against a limit of 4.00005e-5, its middle the tolerance from both to within
+/// rounding once moved to 3e5 (2.00005e-5 against 2e-5, a band of 4.3e-9), was made where
+/// the rules on it refused it (`at_tolerance`), and in place too, the corners of no gap
+/// and the mouth 4e-5 and a rounding wide (the locus session on 35e1aa5e, hb).
 pub fn refuseNear(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, label: []const u8, options: diagnostics.Options, diag: *Diagnostics) Error!?Near {
-    const near = try nearest(allocator, body, index, options.tolerance orelse body.tol, 0, diag) orelse return null;
+    const decide: incidence.Decider = .{ .tol = options.tolerance orelse body.tol, .scale = if (index.box.isEmpty()) 0 else canonical.magnitude(&.{ index.box.min, index.box.max }) };
+    const near = try nearest(allocator, body, index, decide.tol, NEAR_RULES_BANDS * decide.band(), diag) orelse return null;
     try nearRules(allocator, body, index, near, label, options, diag);
     return near;
 }
@@ -184,8 +198,9 @@ pub const Near = struct { distance: f64, limit: f64, a: diagnostics.EntityRef, b
 /// research/consistent-tolerances.md, T3): a vertex and a face or an edge it is not on, or
 /// two edges sharing no vertex (two planar faces apart are nearest at one of those). Null
 /// when none is. `band`: how far past its limit a pair still counts (D27's, for a caller
-/// that refuses a pair at its limit to rounding; 0 for a plain report). Planar faces and
-/// straight edges (curved ones M5's).
+/// that refuses a pair at its limit to rounding; the rules' rounding at both reaches for
+/// one that runs them, `refuseNear`; 0 for a plain report). Planar faces and straight
+/// edges (curved ones M5's).
 pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, tol: Tolerance, band: f64, diag: *Diagnostics) Error!?Near {
     if (body.kind != .solid) return null;
     const reach = 2 * tol.xsect;

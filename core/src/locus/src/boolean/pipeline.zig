@@ -197,8 +197,10 @@ pub const Report = struct {
     by_contagion: u32 = 0,
     checks: u32 = 0,
     /// The nearest two features of the result that do not meet, when nearer than twice the
-    /// intersection tolerance (`overlap.nearest`): where the next boolean of a chain reaching
-    /// both will refuse (the minimum feature size, research/consistent-tolerances.md T3).
+    /// intersection tolerance and their gaps, or past it only by the overlap rules' rounding
+    /// (`overlap.refuseNear`, which ran the rules on the result for them): where the next
+    /// boolean of a chain reaching both will refuse, or may at that rounding (the minimum
+    /// feature size, research/consistent-tolerances.md T3).
     near: ?overlap.Near = null,
     /// How much volume the result's faces may have moved from where their pieces lie,
     /// at most: each kept fragment's area times its corners' largest distance from the

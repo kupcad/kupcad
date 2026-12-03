@@ -599,7 +599,13 @@ cannot see: the boolean runs the overlap rules on a result whose nearest pair is
 the minimum, refusing what they find (a difference kept a spike whose root was a
 triangle 2·xsect a side, a wall thinner than the tolerance; the 10K session on d5d78c4b,
 2026-11-19; Leo: gated on the nearest pair, so a result keeping the minimum costs
-nothing more). What they find there is refused as below the feature size, not called
+nothing more), or past it by no more than the rules' rounding at the two reaches it
+adds (`overlap.refuseNear`, two of D27's bands at the body's largest coordinate: a point
+the rules read within reach of two features to rounding lies between them; gated on the
+plain comparison, a union's bottom face with two corners across a mouth 5e-10 past the
+minimum, its middle the tolerance from both to rounding moved to 3e5, was made where
+the rules on it refused it `at_tolerance`, and in place with the mouth a rounding past;
+find hb, 2026-12-04). What they find there is refused as below the feature size, not called
 invalid: a feature under the minimum may lie within the tolerance of every plane about
 it, as a hull's tip a plate cut off, a tetrahedron as high as the tolerance, whose faces
 all read coplanar, which no decision of the tolerance keeps apart (`overlap.nearRules`,
