@@ -2325,6 +2325,29 @@ of three points of one line and one triangle of no area, find cf, 2026-11-22. Be
 condition (`edge_coedge_count`: irregular; `partner_same_sense`: regular, not oriented;
 `open_edge_in_closed_shell`: oriented, not closed).
 
+**The paves' canary** (Leo, 2026-12-03). A pave misread, a merged vertex the paves read
+off an edge it lies on, is no rule of a made body: a result may hold a vertex within reach
+of an edge of its own face that no decision misread (§6, find fo's chain), and the checker
+leaves a sliver's sense to the sliver rule (find gs), so gm's misread (a hull's corner
+2.55e-5 from a union's edge's segment and 1.1e-5 from its line, read by the segment alone)
+would now show as a sliver refusal alone. It is caught where it is made: at the end of
+`pave.run`, in every build with runtime safety (Debug and ReleaseSafe, which the tests and
+the fuzz sessions run; nothing in ReleaseFast), `Paves.misread` asks every merged vertex
+against every straight edge of an operand none of whose vertices it holds (vertex–edge's
+pairs) by the one predicate the paves decide by (`incidence.Decider.onEdgeOrLine` over the
+segment between the edge's merged ends and its line between their feet), by brute force,
+not through the paves' trees, and a pair it reads on (`same`) whose edge has no pave at
+the vertex stops the process (`std.debug.panic`, naming the vertex, the edge and both
+readings). The fuzz harness keeps a crash as a find with its run's replay line
+(core/scripts/fuzz_run.zig). It judges the decision, not the result: a pair read apart is
+no misread whatever the result does with it later, a pair at the reach to rounding is the
+paves' to refuse (D27), and a vertex against its own operand's edges is the operand
+precondition's. On 18b2a28c's paves it trips on gm's replay (the corner 2.55e-5 and
+1.12e-5 off); on the paves before 65cb6c63 on every failing case of the edge matrix's
+off-end strips family, a point past the segment's end within reach of the line's end
+(the off-end edges family's cause, edge–edge reading segments only, leaves no unpaved
+vertex and is not its). `pave_test.zig` holds a hand-built misread and near misses.
+
 One negative fixture per rule: `topology/check_test.zig`'s `MALFORMED` table builds each
 defect in code and names its rule, and the same defects are a JSON corpus of malformed
 bodies with their verdicts (`src/fixtures/malformed/`, M4; research/opengeometry.md §6):

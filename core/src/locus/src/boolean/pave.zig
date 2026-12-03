@@ -337,6 +337,11 @@ const Feature = union(enum) {
     }
 };
 
+/// A merged vertex on an edge of an operand by the one "on" that the paves left without a
+/// pave there (`Paves.misread`): its readings, the segment's and the line's, against its
+/// reach and the edge's gap.
+pub const Misread = struct { vertex: u32, operand: u1, edge: types.EdgeIndex, segment: f64, line: f64, reach: f64, edge_gap: f64 };
+
 pub const Paves = struct {
     allocator: std.mem.Allocator,
     tol: Tolerance,
@@ -420,6 +425,72 @@ pub const Paves = struct {
 
     pub fn point(self: *const Paves, v: u32) Vec3 {
         return self.points.items[v];
+    }
+
+    /// Edge `e` of operand `k` as its merged ends.
+    fn ends(self: *const Paves, k: usize, e: types.EdgeIndex) [2]u32 {
+        const edge = self.operands[k].edge(e);
+        return .{ self.vertex_of[k][@backingInt(edge.start)], self.vertex_of[k][@backingInt(edge.end)] };
+    }
+
+    /// Edge `e` of operand `k`'s gap: its merged ends' larger (`incidence.edgeGap`), within
+    /// which the edge lies of the segment between their points.
+    fn edgeGapOf(self: *const Paves, k: usize, e: types.EdgeIndex) f64 {
+        const v = self.ends(k, e);
+        return incidence.edgeGap(self.gaps.items[v[0]], self.gaps.items[v[1]]);
+    }
+
+    /// A point reaching `reach`, `chord` from the segment between edge `e` of operand
+    /// `k`'s merged ends and `line` from the edge's line, on the edge
+    /// (`incidence.Decider.onEdgeOrLine` with the edge's gap; `Filler.onEdgeVerdict` says
+    /// why both readings): the verdict, not yet taken.
+    fn onEdgeVerdict(self: *const Paves, k: usize, e: types.EdgeIndex, chord: f64, line: f64, reach: f64) Verdict {
+        return self.decide.onEdgeOrLine(chord, line, reach, self.edgeGapOf(k, e));
+    }
+
+    /// The paves' canary (docs/architecture.md §9.1): the first merged vertex that the one
+    /// "on" of a vertex and an edge (`onEdgeVerdict`) puts on an edge of an operand none
+    /// of whose vertices it holds, which the paves left without a pave there; null when
+    /// none is. Vertex–edge asks that of every such pair the trees bring together, and
+    /// on an edge it splits the edge there or refuses it (in an end's strip,
+    /// `edge_too_short`); edge–edge and edge–face ask it of the points they make. A pair
+    /// on and unpaved was read apart, or never asked: a pave misread, which the result
+    /// shows only as what the edge's piece does to the faces about it (gm, 2026-12-02: a
+    /// hull's corner 2.55e-5 from a union's edge's segment and 1.1e-5 from its line, read
+    /// by the segment alone and missed by the tree's box, left a sliver whose loop wound
+    /// backwards; since the checker leaves a sliver's sense to the sliver rule, find gs,
+    /// a sliver refusal alone). Every pair asked again here, by brute force, of the
+    /// readings the paves take (`incidence.segmentReading`, `incidence.lineDistance`, the
+    /// edge's line between its merged ends' feet), not of the trees, so a box that misses a
+    /// reading is caught too. Judged on the paves' own state, never on a made body, whose
+    /// features may lie nearer than the reach where the paves read them apart (§6; a joined
+    /// run's line, find fo's chain). A verdict at the reach to rounding is the paves' to
+    /// refuse and no misread (D27); a vertex of an operand against that operand's own edges
+    /// is the operand precondition's (`pipeline.featureSize`), not asked.
+    pub fn misread(self: *const Paves) ?Misread {
+        for (0..2) |k| {
+            const operand = self.operands[k];
+            for (operand.edges.items, 0..) |edge, i| {
+                if (edge.flags.tombstone or edge.coedge == .none or edge.curve.kind != .line) continue;
+                const e = types.EdgeIndex.of(i);
+                const v = self.ends(k, e);
+                const p0 = self.point(v[0]);
+                const p1 = self.point(v[1]);
+                const line = operand.geometry.curve(edge.curve).line;
+                for (self.points.items, self.owners.items, 0..) |q, owners, w| {
+                    if (owners & (@as(u2, 1) << @intCast(k)) != 0 or w == v[0] or w == v[1]) continue;
+                    const chord = incidence.segmentReading(p0, p1, q);
+                    const off_line = incidence.lineDistance(line, p0, p1, q);
+                    const reach = incidence.reach(self.tol, self.gaps.items[w]);
+                    if (self.onEdgeVerdict(k, e, chord, off_line, reach) != .same) continue;
+                    const paved = for (self.edge_paves[k][i].items) |pave| {
+                        if (pave.vertex == w) break true;
+                    } else false;
+                    if (!paved) return .{ .vertex = @intCast(w), .operand = @intCast(k), .edge = e, .segment = chord, .line = off_line, .reach = reach, .edge_gap = self.edgeGapOf(k, e) };
+                }
+            }
+        }
+        return null;
     }
 
     /// Whether merged vertex `v` is on `plane`, within its reach of it (the tolerance and
@@ -551,6 +622,12 @@ pub fn run(allocator: std.mem.Allocator, a: *const Body, b: *const Body, tol: To
     try filler.coplanarTogether();
     try filler.sectionsApart();
     try filler.sandwiched();
+    // The paves' canary: in a build with runtime safety (the tests and the fuzz sessions,
+    // ReleaseSafe), a pave misread stops the process, which the fuzz harness keeps as a
+    // find with its run's replay line (core/scripts/fuzz_run.zig)
+    if (std.debug.runtime_safety) {
+        if (p.misread()) |m| std.debug.panic("pave misread: merged vertex {d} at {any} is on edge {d} of operand {d} ({e} from its segment, {e} from its line, a reach of {e} and an edge gap of {e}) but no pave of it", .{ m.vertex, p.point(m.vertex), @backingInt(m.edge), m.operand, m.segment, m.line, m.reach, m.edge_gap });
+    }
     return p;
 }
 
@@ -805,8 +882,7 @@ const Filler = struct {
     /// Edge `e` of operand `k`'s gap: its merged ends' larger (`incidence.edgeGap`), within
     /// which the edge lies of the segment between their points.
     fn edgeGapOf(self: *const Filler, k: usize, e: types.EdgeIndex) f64 {
-        const v = self.ends(k, e);
-        return incidence.edgeGap(self.p.gaps.items[v[0]], self.p.gaps.items[v[1]]);
+        return self.p.edgeGapOf(k, e);
     }
 
     fn atTolerance(self: *Filler, d: f64, limit: f64, entity: diagnostics.EntityRef) Error {
@@ -949,8 +1025,7 @@ const Filler = struct {
 
     /// Edge `e` of operand `k` as its merged ends.
     fn ends(self: *const Filler, k: usize, e: types.EdgeIndex) [2]u32 {
-        const edge = self.body(k).edge(e);
-        return .{ self.p.vertex_of[k][@backingInt(edge.start)], self.p.vertex_of[k][@backingInt(edge.end)] };
+        return self.p.ends(k, e);
     }
 
     /// Where `q` lies against face `f` of operand `k`, decided as the paves decide: a merged
@@ -1199,9 +1274,10 @@ const Filler = struct {
     /// hull's edge crossing the bottom edge and that edge's piece, whose line crossed the
     /// hull's edge inside the sliver: a loop wound backwards (find gm). Either reading
     /// holding settles it (`canonical.either`), so neither is asked first: the one
-    /// predicate, `incidence.Decider.onEdgeOrLine`.
+    /// predicate, `incidence.Decider.onEdgeOrLine` (`Paves.onEdgeVerdict`, which the
+    /// paves' canary asks too, `Paves.misread`).
     fn onEdgeVerdict(self: *const Filler, k: usize, e: types.EdgeIndex, chord: f64, line: f64, reach: f64) Verdict {
-        return self.p.decide.onEdgeOrLine(chord, line, reach, self.edgeGapOf(k, e));
+        return self.p.onEdgeVerdict(k, e, chord, line, reach);
     }
 
     /// Whether `at`, a point on edge `e` (within its reach of it), is in an end's strip;

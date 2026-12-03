@@ -40,6 +40,18 @@ const PROBE_MOVES = [_]struct { axis: Vec3, angle: f64, shift: Vec3 }{
     .{ .axis = .{ 1, 2, 3 }, .angle = 0.3, .shift = .{ 0.5, -1, 2 } },
     .{ .axis = .{ 1, 2, 3 }, .angle = 0.014142253476507214, .shift = .{ 1e5, -2e5, 3e5 } },
 };
+/// The paves' canary's misread, by find gm's distances at the tests' zone: the box's front
+/// bottom edge along x put on a line `CANARY_LINE_OFF` (y, z) off its ends (a run joined on
+/// one of its edges' lines, D28), and a hull's corner at `CANARY_CORNER`, beyond the
+/// edge's reach of its segment (2.5e-5) and within it of its line (1.4e-5); the hull runs
+/// from the corner to `CANARY_HULL`, away from the box, its faces at the corner steep to
+/// the edge. `CANARY_APART`: the corner beyond reach of both (3.1e-5 and 2.3e-5); then
+/// `CANARY_AT_REACH`, the line's reach from it exactly (D27).
+const CANARY_LINE_OFF = [2]f64{ -1.5e-5, 0 };
+const CANARY_CORNER: Vec3 = .{ 1, -2.2e-5, -1.2e-5 };
+const CANARY_APART: Vec3 = .{ 1, -2.2e-5, -2.2e-5 };
+const CANARY_AT_REACH: Vec3 = .{ 1, -1.5e-5, -2e-5 };
+const CANARY_HULL = [_]Vec3{ .{ 1.15, -0.5, 0.26 }, .{ 0.7, -0.5, 0 }, .{ 1.15, -0.5, -0.26 } };
 /// Where each run of the paves is; the refusal test reads it.
 var stage: pave.Stage = .vertex_vertex;
 
@@ -297,4 +309,91 @@ test "paves: a fragment's sample the tolerance from a partner's boundary to roun
         const found = try classify.sameDomain(&p, &a, top_a, 1, samples[0..n], &.{top_b}, &diag);
         try testing.expectEqual(case.inside, found != null);
     };
+}
+
+/// The box from 0 to 2 with its front bottom edge (along x at y = z = 0) on a line
+/// `CANARY_LINE_OFF` off its ends, its range the ends' feet; and that edge.
+fn offLineBox() !struct { body: Body, edge: types.EdgeIndex } {
+    var a = try box(.{ 0, 0, 0 }, .{ 2, 2, 2 });
+    errdefer a.deinit();
+    for (a.edges.items, 0..) |*edge, i| {
+        if (edge.flags.tombstone) continue;
+        const p0 = a.point(edge.start);
+        const p1 = a.point(edge.end);
+        if (p0[1] != 0 or p0[2] != 0 or p1[1] != 0 or p1[2] != 0) continue;
+        // Run from the edge's start to its end, its range their feet
+        const way: f64 = if (p1[0] < p0[0]) -1 else 1;
+        const line: @import("../geometry/curves.zig").Line = .{ .o = .{ 0, CANARY_LINE_OFF[0], CANARY_LINE_OFF[1] }, .d = .{ way, 0, 0 } };
+        edge.curve = try a.geometry.addLine(testing.allocator, line);
+        edge.t0 = line.project(p0);
+        edge.t1 = line.project(p1);
+        return .{ .body = a, .edge = types.EdgeIndex.of(i) };
+    }
+    unreachable;
+}
+
+/// The hull from `corner` to `CANARY_HULL`.
+fn cornerHull(corner: Vec3, diag: *Diagnostics) !Body {
+    return @import("../construct/hull.zig").hull(testing.allocator, tol, &.{ corner, CANARY_HULL[0], CANARY_HULL[1], CANARY_HULL[2] }, diag);
+}
+
+/// Merged vertex of the hull's corner at `corner`.
+fn cornerVertex(p: *const pave.Paves, b: *const Body, corner: Vec3) u32 {
+    for (b.vertices.items, 0..) |v, i| {
+        if (!v.tombstone and vec.distance(b.geometry.point(v.point), corner) == 0) return p.vertex_of[1][i];
+    }
+    unreachable;
+}
+
+test "paves' canary: a corner on an edge by its line and off it by its segment, read by the segment alone as gm's paves read it, is a misread it names" {
+    var a = try offLineBox();
+    defer a.body.deinit();
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var b = try cornerHull(CANARY_CORNER, &diag);
+    defer b.deinit();
+    var phase: pave.Stage = .operands;
+    var p = try pave.run(testing.allocator, &a.body, &b, tol, .{}, &diag, &phase);
+    defer p.deinit();
+    const v = cornerVertex(&p, &b, CANARY_CORNER);
+    // The paves put the corner on the edge, by its line: no misread
+    const paves = &p.edge_paves[0][@backingInt(a.edge)];
+    const at = for (paves.items, 0..) |x, i| {
+        if (x.vertex == v) break i;
+    } else return error.TestUnexpectedResult;
+    try testing.expectEqual(@as(?pave.Misread, null), p.misread());
+    // The segment alone (the paves before 7f7e766e) reads it off: the pave it leaves out is
+    // the misread, named with both readings
+    const reach = tol.xsect + p.gaps.items[v];
+    const segment = vec.distance(p.point(v), .{ 1, 0, 0 });
+    try testing.expectEqual(@import("../geometry/canonical.zig").Verdict.apart, p.decide.within(segment, reach));
+    _ = paves.orderedRemove(at);
+    const m = p.misread().?;
+    try testing.expectEqual(v, m.vertex);
+    try testing.expectEqual(@as(u1, 0), m.operand);
+    try testing.expectEqual(a.edge, m.edge);
+    try testing.expectApproxEqAbs(segment, m.segment, 1e-12);
+    try testing.expectApproxEqAbs(@sqrt(0.7e-5 * 0.7e-5 + 1.2e-5 * 1.2e-5), m.line, 1e-12);
+    try testing.expect(m.segment > m.reach and m.line < m.reach);
+}
+
+test "paves' canary: a corner beyond reach of an edge's line and its segment, or at the line's reach to rounding, is no misread" {
+    var a = try offLineBox();
+    defer a.body.deinit();
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var b = try cornerHull(CANARY_APART, &diag);
+    defer b.deinit();
+    var phase: pave.Stage = .operands;
+    var p = try pave.run(testing.allocator, &a.body, &b, tol, .{}, &diag, &phase);
+    defer p.deinit();
+    const v = cornerVertex(&p, &b, CANARY_APART);
+    // Off the edge, no pave of it, as the paves read it apart
+    for (p.edge_paves[0][@backingInt(a.edge)].items) |x| try testing.expect(x.vertex != v);
+    try testing.expectEqual(@as(?pave.Misread, null), p.misread());
+    // At the line's reach exactly (2e-5 off, 2.5e-5 from the segment), unpaved: the paves
+    // refuse that (D27), and the canary says nothing
+    p.points.items[v] = CANARY_AT_REACH;
+    try testing.expect(p.decide.onEdgeOrLine(2.5e-5, 2e-5, tol.xsect, 0) == .at_tolerance);
+    try testing.expectEqual(@as(?pave.Misread, null), p.misread());
 }
