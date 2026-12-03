@@ -7690,6 +7690,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // corner's other edge (a gap of 5e-6, its far end's), the foot 9.6e-6 from the
         // corner (made without the canary, now refused `edge_too_short`)
         "solids 0 0 1 0 3 0 2 3 2 -2 -1 13 12 3 3 1 8 1 3 4 4 4 3 1 3 2 1 0 4 2 1 4 0 1 3 4 3 2 4 2 3 0 2 2 2 11 5 8 5 0 2 0 0 4 1 4 2 4 1 2 3 2 1 8 0 0 0 1 -1 13 0",
+        // The same round's locus sessions (gx, locus.1 run 1047244; gy, locus.2 run 979668):
+        // the canary again, a merged vertex on an operand's edge by the segment and its gap
+        // (2.44e-4 against a reach of 2e-4 and a gap of 9.0e-5; 2.73e-5 against 2e-5 and
+        // 8.9e-6), never asked; both clean since the crossings are asked against every edge
+        // of both operands (99d9aea5)
+        "solids 2 0 4 2 4 2 4 1 0 2 1 0 9 7 9 5 3 2 3 0 5 3 0 2 0 1 3 4 1 4 0 3 6 3 13 4 5 0 2 3 1 5 2 1 2 4 1 4 0 2 4 0 1 0 7 14 4 13 0 2 1 8 1 2 1 3 1 1 0 1 1 3 4 2 4 1 2 0 0 1 1 0 1 1 1 1 0 1 8 0 1 2 1 3 9 5 2 1",
+        "solids 3 1 3 1 1 4 1 3 4 0 1 4 2 13 9 5 16 3 2 1 7 4 3 0 0 4 4 2 1 0 1 4 4 3 4 1 4 1 4 1 2 0 2 3 8 1 5 10 0 2 1 6 2 2 4 3 1 1 1 0 2 2 0 4 2 4 3 0 1 3 3 3 6 5 9 8 0 3 3 1 3 2 2 4 0 1 4 1 2 3 0 3 7 12 2 5 3 2",
         // The locus session on f3807c3a (gw, run 155696): one ring along y = 2 through (2, 2)
         // and (5, 2) twice, extruded 5; two regions touching at (5, 2), an arc there the
         // flatter at a cusp of the two and the tighter at (2, 2), a cusp of one region. The
