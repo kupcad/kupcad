@@ -676,7 +676,7 @@ const Filler = struct {
     diag: *Diagnostics,
     stage: *Stage,
     /// Per operand: its live edges and faces, and a tree over each's box grown by the
-    /// intersection tolerance.
+    /// intersection tolerance (an edge's by its gap and D27's band too, `buildTrees`).
     edges: [2][]types.EdgeIndex = .{ &.{}, &.{} },
     faces: [2][]types.FaceIndex = .{ &.{}, &.{} },
     edge_tree: [2]Bvh = .{ .{}, .{} },
@@ -997,7 +997,18 @@ const Filler = struct {
                 const line = body_k.geometry.curve(e.curve).line;
                 box.grow(line.eval(line.project(p.point(s))));
                 box.grow(line.eval(line.project(p.point(t))));
-                try boxes.append(self.allocator, box.inflated(xsect + @max(p.gaps.items[s], p.gaps.items[t])));
+                // Grown by the farthest a point is on the edge from it, the tolerance and
+                // the edge's gap (a vertex's own gap grows its query, `onEdges`), and by
+                // D27's band past that, where the point is at the edge's reach to rounding
+                // and refused, never read apart (`incidence.Decider.band`: a search reaches
+                // the band beyond the limit it decides). Grown by the reach alone, a corner
+                // the reach and 2e-14 out from a gapped edge square to the box's side, and
+                // a crossing on the corner's other edge the reach from the edge whose point
+                // rounded one ulp past the box's side, were never asked, read apart and
+                // made, where the same pair along the bisector, inside the box, or turned
+                // off its sides, was refused (the edge matrix's gapped-edge family,
+                // 2026-12-03)
+                try boxes.append(self.allocator, box.inflated(xsect + @max(p.gaps.items[s], p.gaps.items[t]) + p.rounding));
             }
             self.edges[k] = try edges.toOwnedSlice(self.allocator);
             self.edge_tree[k] = try Bvh.build(self.allocator, boxes.items);
@@ -1385,7 +1396,8 @@ const Filler = struct {
         var collect: Collect = .{};
         // Asked of a crossing after the class that made it, which a refusal names
         const split: SplitAt = if (self.stage.* == .vertex_edge) .own else .crossing;
-        // The trees' boxes are grown by the tolerance; the vertex reaches by its gap too
+        // The trees' boxes are grown by the tolerance, the edge's gap and D27's band; the
+        // vertex reaches by its gap too
         self.edge_tree[k].query(Box3.ofPoint(q).inflated(self.p.gaps.items[v]), &collect, Collect.visit);
         if (collect.count == collect.out.len) return self.diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "edges near one vertex", .measured = @floatFromInt(collect.count) });
         std.mem.sort(u32, collect.out[0..collect.count], {}, std.sort.asc(u32));

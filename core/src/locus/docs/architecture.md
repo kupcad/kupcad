@@ -1318,7 +1318,14 @@ importing only those before it, which the layering test holds):**
   (OCCT takes tangent faces for same-domain ones only by their common parts). Their boxes
   overlapping is the trees' filter, which a rigid move changes, not a meeting: a box's face
   1.5e-4 off a plate's side plane and 2 across it was recorded in one plane with it once
-  the operands were turned 0.3 rad, and given its plane (2026-11-16).
+  the operands were turned 0.3 rad, and given its plane (2026-11-16). So the trees' boxes
+  reach past every limit they filter for by D27's band (`incidence.Decider.band`), and a
+  pair at its limit to rounding is asked, and refused, wherever the boxes' sides lie: an
+  edge's box grown by the tolerance and its gap alone left a corner at a gapped edge's
+  reach and 2e-14 out, square to the box's side, and a crossing on the corner's other
+  edge rounded an ulp out, never asked and made, where turned off the box's sides they
+  were refused (`pave.Filler.buildTrees`; the edge matrix's gapped-edge family,
+  2026-12-03).
   Two faces whose vertices all lie on the other's plane are coplanar, and so are two
   parallel within the angular tolerance whose merged vertices on both are off one line
   (parallel planes have no line of their own: three points of both off one put the faces

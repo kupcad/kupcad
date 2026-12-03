@@ -518,15 +518,16 @@ const TIED_STEP_WALL_HIGH = 5;
 const TIED_STEP_BOX_BACK = 6;
 const TIED_STEP_BOX_HIGH = 2;
 
-/// The gapped-edge family (Leo, 2026-12-03: a parity gap the gt fix left with no case). A
-/// box `GAP_BOX` from the origin whose front's top edge (y = 0, z = `GAP_BOX[2]`, along x)
-/// has end vertices carrying gaps in place (`GapEnds`: their points on the edge's line,
-/// the edge reaching its larger gap beyond the tolerance, `incidence.edgeGap`), met by a
-/// second solid by that edge, `GAP_ALONG` along it. The face's boundary as
+/// The gapped-edge families (Leo, 2026-12-03: the two parity gaps the gt fix left with no
+/// case). A box `GAP_BOX` from the origin whose front's top edge (y = 0, z = `GAP_BOX[2]`,
+/// along x) has end vertices carrying gaps in place (`GapEnds`: their points on the edge's
+/// line, the edge reaching its larger gap beyond the tolerance, `incidence.edgeGap`), met
+/// by a second solid by that edge, `GAP_ALONG` along it. The face's boundary as
 /// `in_face.placeWithin` reads it (the edges' curves, within the tolerance and the point's
 /// gap) and the edge as the paves read it (`incidence.Decider.onEdgeOrLine`: the segment
 /// within the tolerance, the point's gap and the edge's) part between the reach and the
-/// reach and the edge's gap.
+/// reach and the edge's gap; and the paves' edge trees reach a pair at its limit and D27's
+/// band past it (`pave.Filler.buildTrees`).
 const GAP_BOX: Vec3 = .{ 4, 4, 2 };
 const GAP_ALONG = 2;
 /// The edge's ends' gaps in zones, its start's (x = 0) and its end's: none, a quarter and
@@ -541,8 +542,9 @@ const GAP_ENDS = [_]GapEnds{
     .{ .name = "half a zone at the far end", .gaps = .{ 0, 0.5 } },
 };
 const FAST_GAP_ENDS = GAP_ENDS[4..5];
-/// Ten times the rounding band (D27) at the solids' size (4: 5.7e-14).
+/// Ten times the rounding band (D27) at the solids' size (4: 5.7e-14), and a third of it.
 const GAP_BAND = 1e-12;
+const GAP_IN_BAND = 2e-14;
 /// Where the meeting point lies across the edge in the top's plane, inside the top when
 /// positive, in intersection tolerances, the edge's gap and `GAP_BAND`s: the reach and the
 /// edge's reach (the reach and its gap) each at it and a band either side, half the reach,
@@ -563,9 +565,40 @@ const FAST_GAP_ACROSS = [_]GapAcross{ .{ .xsects = 1, .gaps = 1, .bands = -1 }, 
 /// it along the edge.
 const GapMeet = enum { corner_above, corner_bisector, ridge_across, ridge_turned, side };
 const FAST_GAP_MEETS = [_]GapMeet{ .corner_above, .side };
-/// The size of the box that meets the gapped box: how far from the meeting point its body
-/// reaches.
+/// The ways across the edge a corner lies at the edge's reach (the second family), from the
+/// edge's line, and the way its tetrahedron's body goes from it, away from the edge and
+/// out of the box, every edge of it leaving the edge (an edge of it passing nearer would be
+/// edge–edge's): out in the top's plane and in it, up the front's plane and down it (each
+/// square to one of the trees' box's sides), and along the bisector of the front and the
+/// top (into a corner of the box, the same distance well inside it).
+const GapWay = struct { name: []const u8, way: Vec3, toward: Vec3 };
+const GAP_WAYS = [_]GapWay{
+    .{ .name = "out in the top's plane", .way = .{ 0, -1, 0 }, .toward = .{ 0, -1, 1 } },
+    .{ .name = "in the top", .way = vec.Y3, .toward = .{ 0, 1, 1 } },
+    .{ .name = "up the front's plane", .way = vec.Z3, .toward = .{ 0, -1, 1 } },
+    .{ .name = "down the front", .way = .{ 0, 0, -1 }, .toward = .{ 0, -1, -1 } },
+    .{ .name = "along the bisector", .way = .{ 0, -std.math.sqrt1_2, std.math.sqrt1_2 }, .toward = .{ 0, -1, 1 } },
+};
+const FAST_GAP_WAYS = [_]GapWay{ GAP_WAYS[0], GAP_WAYS[4] };
+/// Where a point lies from the edge's reach: a band within and without (decided), within
+/// rounding either way and at it (`at_tolerance`, D27).
+const GAP_LIMIT_OFF = [_]f64{ -GAP_BAND, -GAP_IN_BAND, 0, GAP_IN_BAND, GAP_BAND };
+const FAST_GAP_LIMIT_OFF = [_]f64{GAP_IN_BAND};
+/// The edges of the box at the edge's start a face crosses at the edge's reach from it, in
+/// the edge's end's strip (the second family's crossings, gu's): the front's upright edge
+/// (down it) and the top's side edge (in along it); and the slope of that face, through the
+/// crossing, off square to the crossed edge. Asked where the start carries no gap and the
+/// far end does: the corner then lies beyond its reach of the face (the crossing's
+/// distance, the edge's reach, over the normal's length), not on it.
+const GapCrossed = struct { name: []const u8, way: Vec3, normal: Vec3 };
+const GAP_CROSSED = [_]GapCrossed{
+    .{ .name = "the front's upright edge", .way = .{ 0, 0, -1 }, .normal = .{ 0.3, 0.3, 1 } },
+    .{ .name = "the top's side edge", .way = vec.Y3, .normal = .{ -0.3, 1, 0.3 } },
+};
+/// The size of the solid that meets the box: how far from the meeting point its body
+/// reaches, and how wide a tetrahedron's face opens about the crossing.
 const GAP_DEPTH = 1;
+const GAP_SPREAD = 0.5;
 
 fn pick(full: []const f64, fast: []const f64) []const f64 {
     return if (FULL) full else fast;
@@ -617,6 +650,10 @@ const Tally = struct {
     codes: std.EnumArray(diagnostics.Code, usize) = .initFill(0),
     /// The next steps of the cases made (`NEXT_STEPS`), counted alike
     next: Counts = .{},
+    /// Set for a case D27 requires refused `at_tolerance` (a distance the paves compare at
+    /// its limit to rounding, the first decision of the case's that is): made, or refused
+    /// otherwise, it fails
+    at_tolerance: bool = false,
 
     const Counts = struct {
         cases: usize = 0,
@@ -679,11 +716,19 @@ fn run(tally: *Tally, name: []const u8, a: anyerror!Body, b: anyerror!Body, thin
     switch (outcome) {
         .made => {
             tally.made += 1;
+            if (tally.at_tolerance) {
+                tally.failed += 1;
+                std.debug.print("edge matrix FAILED, {s}: {s}: made where D27 requires at_tolerance\n", .{ tally.family, name });
+            }
             if (FULL or (tally.made - 1) % NEXT_EVERY_FAST == 0) try nextStep(tally, name, &results);
         },
         .refused => |code| {
             tally.refused += 1;
             tally.codes.getPtr(code).* += 1;
+            if (tally.at_tolerance and code != .at_tolerance) {
+                tally.failed += 1;
+                std.debug.print("edge matrix FAILED, {s}: {s}: refused {t} where D27 requires at_tolerance\n", .{ tally.family, name, code });
+            }
         },
     }
 }
@@ -2125,7 +2170,50 @@ test "edge matrix: a corner, a ridge or a side by a face's boundary edge whose e
     try tally.finish();
 }
 
-/// The gapped-edge family's box (`GAP_BOX`), its front's top edge's ends carrying
+test "edge matrix: a corner or a crossing at a gapped edge's reach to rounding, outside the edge's box or inside it" {
+    // The paves' edge trees (`pave.Filler.buildTrees`): an edge's box grown by the tolerance
+    // and its gap, a vertex's by its gap, reach a pair at its limit exactly, and a pair
+    // within rounding past it (D27's band, `incidence.Decider.band`) only where the way
+    // across lies off the box's sides. A gapped box's front top edge and a tetrahedron's
+    // corner at its reach (the tolerance and the edge's gap) to rounding either way and a
+    // band either side: square to a side of the box (in the top's plane or the front's,
+    // out or in) and along the bisector, well inside the box; and a face crossing the
+    // box's upright edge or its top's side edge at the edge's start, that far from the
+    // edge, in its end's strip (gu's). Within rounding of the reach the pair is refused
+    // `at_tolerance` (D27), never made; either operand first
+    var tally: Tally = .{ .family = "a corner or a crossing at a gapped edge's reach to rounding" };
+    const x = xsectOf(1);
+    for (if (FULL) &GAP_ENDS else FAST_GAP_ENDS) |ends| {
+        var box = gapEdgeBox(ends) catch |err| {
+            if (err == error.OutOfMemory) return err;
+            return error.GappedBoxNotBuilt;
+        };
+        defer box.deinit();
+        const reach = x + @max(ends.gaps[0], ends.gaps[1]) * ZONE;
+        for (if (FULL) &GAP_LIMIT_OFF else &FAST_GAP_LIMIT_OFF) |off| {
+            tally.at_tolerance = @abs(off) < GAP_BAND;
+            for (if (FULL) &GAP_WAYS else &FAST_GAP_WAYS) |way| for (both()) |swapped| {
+                var name: [200]u8 = undefined;
+                const label = try std.fmt.bufPrint(&name, "{s}, a corner {s}, {e} past the edge's reach{s}", .{ ends.name, way.name, off, if (swapped) ", the corner first" else "" });
+                const point = vec.addScaled(.{ GAP_ALONG, 0, GAP_BOX[2] }, way.way, reach + off);
+                const first = helpers.moved(&box, vec.ZERO3);
+                const second = offEndMeeting(.{ .name = way.name, .toward = way.toward }, point, vec.X3);
+                try if (swapped) run(&tally, label, second, first, false) else run(&tally, label, first, second, false);
+            };
+            if (ends.gaps[0] == 0 and ends.gaps[1] > 0) for (GAP_CROSSED) |crossed| for (both()) |swapped| {
+                var name: [200]u8 = undefined;
+                const label = try std.fmt.bufPrint(&name, "{s}, a face crossing {s}, {e} past the edge's reach{s}", .{ ends.name, crossed.name, off, if (swapped) ", the face first" else "" });
+                const first = helpers.moved(&box, vec.ZERO3);
+                const second = gapCrossing(crossed, vec.scale(crossed.way, reach + off));
+                try if (swapped) run(&tally, label, second, first, false) else run(&tally, label, first, second, false);
+            };
+        }
+    }
+    tally.at_tolerance = false;
+    try tally.finish();
+}
+
+/// The gapped-edge families' box (`GAP_BOX`), its front's top edge's ends carrying
 /// `ends`' gaps in place; refused when the checker does not pass it.
 fn gapEdgeBox(ends: GapEnds) !Body {
     var body = try helpers.boxAt(Tolerance.fromZone(ZONE), vec.ZERO3, GAP_BOX);
@@ -2150,4 +2238,21 @@ fn gapMeeting(meet: GapMeet, point: Vec3) !Body {
         .ridge_turned => offEndMeeting(.{ .name = "", .across = 0.3 }, point, vec.X3),
         .side => helpers.boxAt(Tolerance.fromZone(ZONE), .{ point[0] - GAP_DEPTH, point[1], point[2] - GAP_DEPTH }, .{ point[0] + GAP_DEPTH, point[1] + 2 * GAP_DEPTH, point[2] + GAP_DEPTH }),
     };
+}
+
+/// A tetrahedron one of whose faces crosses `crossed`'s edge `from` the gapped edge's start
+/// (the box's corner at the origin's top), that point its face's middle, its body on the
+/// side away from the corner.
+fn gapCrossing(crossed: GapCrossed, from: Vec3) !Body {
+    const q = vec.add(.{ 0, 0, GAP_BOX[2] }, from);
+    const n = vec.normalized(crossed.normal).?;
+    const t1 = vec.normalized(vec.cross(n, vec.X3)).?;
+    const t2 = vec.cross(n, t1);
+    const away: f64 = if (vec.dot(crossed.normal, crossed.way) < 0) -1 else 1;
+    var points: [4]Vec3 = .{ vec.addScaled(q, n, away * GAP_DEPTH), undefined, undefined, undefined };
+    for (0..3) |k| {
+        const turn = 2 * std.math.pi * @as(f64, @floatFromInt(k)) / 3;
+        points[k + 1] = vec.add(q, vec.add(vec.scale(t1, GAP_SPREAD * @cos(turn)), vec.scale(t2, GAP_SPREAD * @sin(turn))));
+    }
+    return hullOf(ZONE, &points);
 }

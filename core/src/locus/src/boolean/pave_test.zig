@@ -73,6 +73,31 @@ const CROSSING_CASES = [_]struct { across: f64, along: Vec3, outcome: enum { str
     // 2.68e-5 from the edge
     .{ .across = 1.7e-5, .along = .{ 0.7, -0.7, -0.2 }, .outcome = .apart },
 };
+/// A pair at an edge's reach to rounding square to a side of the edge's box in the paves'
+/// trees (the edge matrix's gapped-edge family): the box `BAND_BOX` from the origin, the
+/// far corner of its front's top edge (along x) carrying `BAND_EDGE_GAP`, so the edge
+/// reaches the tolerance and that gap; a hull's corner that reach from the edge's middle
+/// (`BAND_ALONG`) along `way`, and `BAND_PAST` more (within D27's band at the solids' size,
+/// 4: 5.7e-14), its body going on along `toward`; or a hull's face crossing the box's
+/// upright front edge, or its top's side edge, at the corner without a gap, that reach from
+/// the edge (the crossing rounded an ulp past the box's side), the face sloped off square
+/// to the edge by `normal`, the hull on the side away from the corner.
+const BAND_BOX: Vec3 = .{ 4, 4, 2 };
+const BAND_ALONG = 2;
+const BAND_EDGE_GAP: f64 = 5e-6;
+const BAND_PAST: f64 = 2e-14;
+const BAND_CORNERS = [_]struct { way: Vec3, toward: Vec3 }{
+    .{ .way = .{ 0, -1, 0 }, .toward = .{ 0, -1, 1 } },
+    .{ .way = .{ 0, 1, 0 }, .toward = .{ 0, 1, 1 } },
+    .{ .way = .{ 0, 0, 1 }, .toward = .{ 0, -1, 1 } },
+    .{ .way = .{ 0, 0, -1 }, .toward = .{ 0, -1, -1 } },
+    // Along the bisector, well inside the box: refused before the trees reached the band
+    .{ .way = .{ 0, -std.math.sqrt1_2, std.math.sqrt1_2 }, .toward = .{ 0, -1, 1 } },
+};
+const BAND_CROSSINGS = [_]struct { way: Vec3, normal: Vec3 }{
+    .{ .way = .{ 0, 0, -1 }, .normal = .{ 0.3, 0.3, 1 } },
+    .{ .way = .{ 0, 1, 0 }, .normal = .{ -0.3, 1, 0.3 } },
+};
 /// Where each run of the paves is; the refusal test reads it.
 var stage: pave.Stage = .vertex_vertex;
 
@@ -464,4 +489,57 @@ test "paves: an edge–face crossing on a corner's edge within reach of the corn
             },
         }
     };
+}
+
+test "paves: a corner or a crossing at a gapped edge's reach to rounding, past the edge's box square to its side, is refused at the tolerance, either way round and mirrored" {
+    // The edge's box in the paves' trees was grown by the tolerance and its gap alone, so a
+    // pair past the reach by less than D27's band square to the box's side was never asked
+    // and made, where along the bisector, inside the box, it was refused (the edge
+    // matrix's gapped-edge family, 2026-12-03). Each a hull's corner at the edge's reach
+    // and past it within the band, or a crossing at the reach, the hull either operand
+    const reach = tol.xsect + BAND_EDGE_GAP;
+    for ([_]f64{ 1, -1 }) |mirror| {
+        var edged = try box(if (mirror > 0) vec.ZERO3 else .{ -BAND_BOX[0], 0, 0 }, if (mirror > 0) BAND_BOX else .{ 0, BAND_BOX[1], BAND_BOX[2] });
+        defer edged.deinit();
+        for (edged.vertices.items) |*v| {
+            const q = edged.geometry.point(v.point);
+            if (q[1] == 0 and q[2] == BAND_BOX[2] and q[0] != 0) v.gap = BAND_EDGE_GAP;
+        }
+        for (0..BAND_CORNERS.len + BAND_CROSSINGS.len) |c| for ([_]f64{ 0, BAND_PAST }) |past| for ([_]bool{ false, true }) |hull_first| {
+            errdefer std.debug.print("case {d}, {e} past the reach, mirrored {d}, the hull first {}\n", .{ c, past, mirror, hull_first });
+            var diag = Diagnostics.init(testing.allocator);
+            defer diag.deinit();
+            var points: [4]Vec3 = undefined;
+            const crossing = c >= BAND_CORNERS.len;
+            if (!crossing) {
+                const corner = BAND_CORNERS[c];
+                const toward = vec.normalized(corner.toward).?;
+                const side = vec.cross(toward, vec.X3);
+                points[0] = vec.addScaled(.{ BAND_ALONG, 0, BAND_BOX[2] }, corner.way, reach + past);
+                for (0..3) |k| {
+                    const turn = 2 * std.math.pi * @as(f64, @floatFromInt(k)) / 3;
+                    points[k + 1] = vec.add(vec.add(points[0], toward), vec.add(vec.scale(vec.X3, 0.5 * @cos(turn)), vec.scale(side, 0.5 * @sin(turn))));
+                }
+            } else {
+                const cross = BAND_CROSSINGS[c - BAND_CORNERS.len];
+                const q = vec.addScaled(.{ 0, 0, BAND_BOX[2] }, cross.way, reach + past);
+                const n = vec.normalized(cross.normal).?;
+                const t1 = vec.normalized(vec.cross(n, vec.X3)).?;
+                const t2 = vec.cross(n, t1);
+                points[0] = vec.addScaled(q, n, if (vec.dot(cross.normal, cross.way) < 0) -1 else 1);
+                for (0..3) |k| {
+                    const turn = 2 * std.math.pi * @as(f64, @floatFromInt(k)) / 3;
+                    points[k + 1] = vec.add(q, vec.add(vec.scale(t1, 0.5 * @cos(turn)), vec.scale(t2, 0.5 * @sin(turn))));
+                }
+            }
+            for (&points) |*q| q[0] *= mirror;
+            var hull = try @import("../construct/hull.zig").hull(testing.allocator, tol, &points, &diag);
+            defer hull.deinit();
+            const operands: [2]*const Body = if (hull_first) .{ &hull, &edged } else .{ &edged, &hull };
+            var phase: pave.Stage = .operands;
+            try testing.expectError(error.Degenerate, pave.run(testing.allocator, operands[0], operands[1], tol, .{}, &diag, &phase));
+            try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
+            try testing.expectEqual(if (crossing) pave.Stage.edge_face else pave.Stage.vertex_edge, phase);
+        };
+    }
 }
