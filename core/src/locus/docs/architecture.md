@@ -1233,8 +1233,14 @@ importing only those before it, which the layering test holds):**
   made it come within twice the tolerance of the one it misses: refused,
   `below_feature_size`, 2026-11-15: a hull's edge by both front edges of a plate 2.5e-5
   thick, whose top edge ended 2.56e-5 off its line); vertex–face; edge–face where an edge's ends lie
-  on either side of a face's plane, neither on the face, and the crossing is in the face (one on
-  its boundary tried against the other's edges, which edge–edge should have split), or a
+  on either side of a face's plane, neither on the face, and the crossing is in the face (the
+  point, as edge–edge's, tried against every other edge of both operands, its own's too,
+  `crossingOnEdges`: tried against the other's edges alone, and only on the face's boundary,
+  a wall's bottom crossing a union's edge 2.24e-5 from its corner, beyond the corner's reach,
+  lay 2.08e-5 from the corner's other edge, on it by that edge's gap of 5e-6, its foot in the
+  edge's end strip, and the edge was neither split nor refused there: the paves' canary,
+  finds gu and gt, 2026-12-03; refused `edge_too_short`, as vertex–edge refuses a vertex
+  there), or a
   pave the edge already has on the face, an edge meeting a plane once (at a shallow angle
   the computed point can be several `xsect` from where edge–edge met the face's edge;
   the crossings of both operands taken steepest first, the sine of the angle the edge
@@ -2346,7 +2352,11 @@ precondition's. On 18b2a28c's paves it trips on gm's replay (the corner 2.55e-5 
 1.12e-5 off); on the paves before 65cb6c63 on every failing case of the edge matrix's
 off-end strips family, a point past the segment's end within reach of the line's end
 (the off-end edges family's cause, edge–edge reading segments only, leaves no unpaved
-vertex and is not its). `pave_test.zig` holds a hand-built misread and near misses.
+vertex and is not its). Its first trips in the fuzz sessions were misreads of a pair never
+asked: edge–face's crossing of a corner's edge, within reach of the corner's other edge by
+that edge's gap, never tried against its own operand's edges (finds gt and gu, 2026-12-03;
+without the canary a sliver and a pinch refused later, or a result made). `pave_test.zig`
+holds a hand-built misread and near misses.
 
 One negative fixture per rule: `topology/check_test.zig`'s `MALFORMED` table builds each
 defect in code and names its rule, and the same defects are a JSON corpus of malformed

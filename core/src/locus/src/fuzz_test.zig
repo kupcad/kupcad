@@ -953,6 +953,34 @@ const GS_HULL_MOVE: vec.Vec3 = .{ 0, -1, 0 };
 const GS_HULL_NUDGE: vec.Vec3 = .{ -2e-5, 0, 1e-5 };
 const GS_HULL_SHIFTS = [_]f64{ 0, -3e-6, 3e-6, 8e-6 };
 const GS_HULL_LIFTS = [_]f64{ 0, -3e-6, 3e-6 };
+/// Find gu (the locus_solids session on f3807c3a, run 89532), as the fuzzer drew it at the
+/// tests' zone: the hull of `GU_HULL` moved `GU_HULL_MOVE` and nudged `GU_HULL_NUDGE`, with
+/// the wall with a gap of `GU_WALL_XSECTS` tolerances about `GU_WALL_AT` across `GU_FIRST_LO`
+/// to `GU_FIRST_HI`, moved `GU_FIRST_MOVE` and nudged `GU_FIRST_NUDGE`; then the wall about
+/// it across `GU_SECOND_LO` to `GU_SECOND_HI`, turned `GU_TURN` about `GU_AXIS` through the
+/// grid's middle, moved `GU_SECOND_MOVE` and nudged `GU_SECOND_NUDGE`, each of
+/// `GU_SECOND_LIFTS` more in z (the chain's trim, which keeps neither half, left out). The
+/// second wall's bottom crosses an edge of the union 2.24e-5 from its corner, beyond the
+/// corner's reach, and 2.08e-5 from the corner's other edge, whose far end's gap is 5e-6,
+/// its foot in that edge's end strip; then the bottom lower (the corner on it), higher
+/// (the crossing farther from the edge, within reach and the gap) and higher again
+/// (beyond both).
+const GU_HULL = [_]vec.Vec3{ .{ 0, 2, 2 }, .{ 2, 0, 3 }, .{ 1, 0, 1 }, .{ 0, 1, 3 }, .{ 0, 2, 1 }, .{ 3, 0, 0 }, .{ 1, 2, 2 }, .{ 0, 4, 0 } };
+const GU_HULL_MOVE: vec.Vec3 = .{ 0, 1e-5, -1 };
+const GU_HULL_NUDGE: vec.Vec3 = .{ -1e-5, 5e-6, 0 };
+const GU_WALL_XSECTS: f64 = 2.1;
+const GU_WALL_AT: vec.Vec3 = .{ 2, 4, 2 };
+const GU_FIRST_LO: vec.Vec3 = .{ 1, 0, 1 };
+const GU_FIRST_HI: vec.Vec3 = .{ 4, 2, 4 };
+const GU_FIRST_MOVE: vec.Vec3 = .{ 1, 0, 0 };
+const GU_FIRST_NUDGE: vec.Vec3 = .{ 0, 5e-6, 0 };
+const GU_SECOND_LO: vec.Vec3 = .{ 1, 1, 1 };
+const GU_SECOND_HI: vec.Vec3 = .{ 2, 4, 3 };
+const GU_TURN: f64 = 1e-9;
+const GU_AXIS: vec.Vec3 = .{ 1, 2, 3 };
+const GU_SECOND_MOVE: vec.Vec3 = .{ 0, -0.5, 0 };
+const GU_SECOND_NUDGE: vec.Vec3 = .{ -1e-5, 0, 1.999999995026201e-5 };
+const GU_SECOND_LIFTS = [_]f64{ 0, -3e-6, 3e-6, 6e-6 };
 /// The families' six moves (`expectMovedAlike`): in place, a quarter and a half turn about
 /// z, mirrored, far out, far out mirrored.
 const GI_MOVES = [_]Affine{
@@ -5626,6 +5654,87 @@ test "Fuzz solids: a face narrower than the zone whose sides' lines cross inside
     };
 }
 
+/// Find gu's operands: the hull and the first wall placed, and the second wall's shape.
+fn guOperands(diag: *Diagnostics) ![3]Body {
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &GU_HULL, diag);
+    defer hull_shape.deinit();
+    var placed = try euPlaced(&hull_shape, 0, null, GU_HULL_MOVE, GU_HULL_NUDGE, diag);
+    errdefer placed.deinit();
+    var first_shape = try euWall(GU_WALL_AT, GU_FIRST_LO, GU_FIRST_HI, GU_WALL_XSECTS, diag);
+    defer first_shape.deinit();
+    var first = try euPlaced(&first_shape, 0, null, GU_FIRST_MOVE, GU_FIRST_NUDGE, diag);
+    errdefer first.deinit();
+    const second_shape = try euWall(GU_WALL_AT, GU_SECOND_LO, GU_SECOND_HI, GU_WALL_XSECTS, diag);
+    return .{ placed, first, second_shape };
+}
+
+/// Find gu's last step: the hull `solid` with the first wall, with the second, every solid moved by
+/// `move` first, either way round through the solids oracles (`expectStepEitherWay`).
+fn guStep(solid: *const Body, first: *const Body, second: *const Body, move: *const Affine, diag: *Diagnostics) ![oracle.OPS.len]BooleanOutcome {
+    var moved: [3]Body = undefined;
+    var count: usize = 0;
+    defer for (moved[0..count]) |*body| body.deinit();
+    for ([_]*const Body{ solid, first, second }) |body| {
+        moved[count] = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+        count += 1;
+    }
+    var joined = try solid_boolean.tests.sound(&moved[0], &moved[1], .@"union");
+    defer joined.deinit();
+    return expectStepEitherWay(&joined, &moved[2], diag);
+}
+
+test "Fuzz solids: an edge–face crossing within reach of its edge's corner's other edge by that edge's gap is refused in the edge's end strip, not left off it, the chain mirrored, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find gu on f3807c3a (run 89532): hull ∪ wall, then with a
+    // wall whose bottom crosses an edge of the union 2.24e-5 from its corner (beyond the
+    // corner's reach of 2e-5) and 2.08e-5 from the corner's other edge, on it by that
+    // edge's gap of 5e-6 (its far end's), the foot 8.3e-6 from the corner, in the edge's
+    // end strip. Edge–face tried a crossing against the other operand's edges alone, and
+    // only on the face's boundary: nothing asked it of the corner's other edge, which was
+    // neither split nor refused there; the paves' canary stopped every operation (without
+    // it the difference was refused `pinched`). A crossing is tried against every edge of
+    // both operands, as edge–edge's (`pave.Filler.crossingOnEdges`), and refused there
+    // (`edge_too_short`), as vertex–edge refuses a vertex in an end's strip. The second
+    // wall lifted by each of `GU_SECOND_LIFTS`, the whole chain moved by each of the
+    // moves, the last step either way round through the solids oracles; every operation of
+    // the chain in place mirrored as made or refused
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var operands = try guOperands(&diag);
+    defer for (&operands) |*body| body.deinit();
+    const hull_body, const first, const second_shape = operands;
+    var joined = try solid_boolean.tests.sound(&hull_body, &first, .@"union");
+    defer joined.deinit();
+    for (GU_SECOND_LIFTS) |lift| {
+        var second = try placedAbout(&second_shape, vec.normalized(GU_AXIS).?, GU_TURN, GU_SECOND_MOVE, vec.add(GU_SECOND_NUDGE, .{ 0, 0, lift }), &diag);
+        defer second.deinit();
+        var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (GI_MOVES, 0..) |move, m| {
+            errdefer std.debug.print("the second wall lifted {e}, move {d}\n", .{ lift, m });
+            outcomes[m] = try guStep(&hull_body, &first, &second, &move, &diag);
+        }
+        errdefer std.debug.print("the second wall lifted {e}: {any}\n", .{ lift, outcomes[0] });
+        try expectMovedAlike(&outcomes);
+        // The find: every operation refused at the edge's end strip
+        if (lift == 0) for (outcomes[0]) |outcome| try testing.expectEqual(BooleanOutcome{ .refused = .edge_too_short }, outcome);
+        // The chain as drawn, mirrored as made or refused
+        for (oracle.OPS) |op| {
+            errdefer std.debug.print("the second wall lifted {e}, the {t} mirrored\n", .{ lift, op });
+            const steps = [_]oracle.Step{ .{ .other = first, .op = .@"union" }, .{ .other = second, .op = op } };
+            var made: ?Body = solid_boolean.pipeline.boolean(talloc.allocator(), &joined, &second, op, .{}, &diag, null) catch |err| blk: {
+                try oracle.clean(err);
+                break :blk null;
+            };
+            defer if (made) |*body| body.deinit();
+            if (made) |*result| {
+                try oracle.expectMirrored(&hull_body, &steps, result, SOLID_REACH, &diag);
+            } else try oracle.expectMirroredRefused(&hull_body, steps[0..1], &second, op, &diag);
+            diag.clear();
+        }
+    }
+}
+
 /// The outcomes of a step moved by the families' six moves (in place, a quarter and a half
 /// turn about z, mirrored, far out, far out mirrored): mirrored as not, in place and far
 /// out (a mirror rounds nothing); turned, each operation as in place or refused, a
@@ -7566,6 +7675,16 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // -5.1e-11 by its curves, read as wound backwards (`NotValid`; an outer loop within
         // the sliver's limit of no area is the sliver rule's, `sliver_face`)
         "solids 3 1 5 2 0 3 3 3 4 3 1 4 1 0 6 8 16 3 2 3 1 5 2 1 4 3 3 4 3 1 2 0 1 3 9 4 5 2 1 0 0 0 0 11 5 3 1 6 2 2 2 0 2 2 0 3 3 3 3 4 4 3 2 0 0 3 0 1 3 0 1 2 1 8 -2 5 15 2",
+        // The locus_solids sessions on f3807c3a, the paves' canary's first trips (gt, run
+        // 7220; gu, run 89532): plate ∪ hull − hull, then with a box, at a zone of 1e-4; and
+        // hull ∪ wall, then with a wall. A face crossed an edge of the first operand beyond
+        // its corner's reach (2.8e-4, 2.24e-5) and within reach of the corner's other edge
+        // by that edge's gap, its far end's (2.24e-4 from it, a reach of 2e-4 and a gap of
+        // 8.8e-5; 2.08e-5, 2e-5 and 5e-6), its foot in that edge's end strip; edge–face
+        // never tried its crossing against its own operand's edges, and the edge was
+        // neither split nor refused (`crossingOnEdges`: refused `edge_too_short`)
+        "solids 2 3 4 2 4 3 4 2 0 2 0 2 5 -1 0 2 3 1 1 8 3 2 4 4 1 2 1 3 0 2 2 4 3 2 4 2 0 2 0 2 4 2 1 2 2 3 1 6 8 13 0 3 1 8 0 1 2 3 2 3 4 4 1 1 2 4 0 1 1 1 0 2 1 3 4 3 1 1 3 2 9 -1 3 3 1 3 0 3 4 1 3 1 3 3 1 4 -1 10 5 1",
+        "solids 1 8 0 2 2 2 0 3 1 0 1 0 1 3 0 2 1 3 0 0 1 2 2 0 4 0 2 0 1 1 1 6 3 -2 1 1 9 3 0 1 -1 1 6 6 2 3 1 3 2 1 4 4 0 2 2 1 4 3 2 3 0 5 0 3 3 1 3 2 1 2 4 1 4 2 1 3 0 3 8 6 -1 9 16 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

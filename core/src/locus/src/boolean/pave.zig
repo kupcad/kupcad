@@ -1295,10 +1295,10 @@ const Filler = struct {
     /// would meet it where the edge has no vertex (a tetrahedron's apex 1.5e-5 up a box's
     /// edge from its end and 1.5e-5 off it, at a tolerance of 2e-5: a fragment's loop split
     /// where the interferences found no point).
-    fn endStrip(self: *Filler, k: usize, e: types.EdgeIndex, v: u32) Error!void {
+    fn endStrip(self: *Filler, k: usize, e: types.EdgeIndex, v: u32, split: SplitAt) Error!void {
         const at_ends = self.ends(k, e);
         if (v == at_ends[0] or v == at_ends[1]) return;
-        return self.stripAt(k, e, self.p.point(v), self.reachOf(v));
+        return self.stripAt(k, e, self.p.point(v), self.reachOf(v), split);
     }
 
     /// `endStrip` for a point `q` reaching `reach`, not yet a merged vertex: refused when
@@ -1313,18 +1313,18 @@ const Filler = struct {
     /// segment's end as off the edge, the front kept a sliver between the corner, the
     /// crossing and the top edge's piece, whose line crossed the sliver's third side: a
     /// loop wound backwards (the edge matrix's off-end family, 2026-12-02).
-    fn stripAt(self: *Filler, k: usize, e: types.EdgeIndex, q: Vec3, reach: f64) Error!void {
+    fn stripAt(self: *Filler, k: usize, e: types.EdgeIndex, q: Vec3, reach: f64, split: SplitAt) Error!void {
         const at = self.along(k, e, q) orelse return;
         const v = self.ends(k, e);
         const chord = incidence.segmentReading(self.p.point(v[0]), self.p.point(v[1]), q);
         if (!try self.settle(self.onEdgeVerdict(k, e, chord, self.lineDistance(k, e, q), reach), .of(.edge, @backingInt(e)))) return;
-        return self.diag.fail(error.TooSmallEdge, .{ .code = .edge_too_short, .entity = .of(.edge, @backingInt(e)), .label = tooSmallLabel(k, self.stage.*), .measured = @max(0, @min(at.from_start, at.span - at.from_start)), .threshold = self.p.tol.xsect });
+        return self.diag.fail(error.TooSmallEdge, .{ .code = .edge_too_short, .entity = .of(.edge, @backingInt(e)), .label = tooSmallLabel(k, self.stage.*, split), .measured = @max(0, @min(at.from_start, at.span - at.from_start)), .threshold = self.p.tol.xsect });
     }
 
     /// Merged vertex `v` as a pave of edge `e` of operand `k` at `at`; `TooSmallEdge`,
     /// naming the edge, when the edge cannot be split.
-    fn addPave(self: *Filler, k: usize, e: types.EdgeIndex, v: u32, at: Along) Error!void {
-        if (try self.settle(at.short, .of(.edge, @backingInt(e)))) return self.diag.fail(error.TooSmallEdge, .{ .code = .edge_too_short, .entity = .of(.edge, @backingInt(e)), .label = tooSmallLabel(k, self.stage.*), .measured = vec.distance(self.p.point(self.ends(k, e)[0]), self.p.point(self.ends(k, e)[1])), .threshold = 4 * self.p.tol.xsect });
+    fn addPave(self: *Filler, k: usize, e: types.EdgeIndex, v: u32, at: Along, split: SplitAt) Error!void {
+        if (try self.settle(at.short, .of(.edge, @backingInt(e)))) return self.diag.fail(error.TooSmallEdge, .{ .code = .edge_too_short, .entity = .of(.edge, @backingInt(e)), .label = tooSmallLabel(k, self.stage.*, split), .measured = vec.distance(self.p.point(self.ends(k, e)[0]), self.p.point(self.ends(k, e)[1])), .threshold = 4 * self.p.tol.xsect });
         try self.appendPave(k, e, .{ .vertex = v, .s = at.s });
         self.p.reach.items[v] = @max(self.p.reach.items[v], at.distance);
         self.tally();
@@ -1349,6 +1349,25 @@ const Filler = struct {
         }
     }
 
+    /// Merged vertex `v`, where edge–edge or edge–face met (`weld`), against every edge of
+    /// both operands but `made_on`, the edges it was found on (each operand's, or none of
+    /// a face's): vertex–edge again (`onEdges`), the one decision of a vertex on an edge,
+    /// for a crossing as for an operand's vertex, and against the edges of the operand
+    /// whose edge it is on as well: it may lie within reach of another edge meeting that
+    /// edge at a corner (features that meet, which the operand precondition lets come as
+    /// near as they do), off the corner itself. Edge–face asked only the other operand's
+    /// edges, and only of a crossing on the face's boundary: a wall's face crossed an edge
+    /// of a union 2.24e-5 from the edge's corner, beyond the corner's reach (2e-5), and
+    /// 2.08e-5 from the corner's other edge, on it by that edge's gap (5e-6, its far end's)
+    /// with its foot 8.3e-6 from the corner, in the edge's end strip; the edge was neither
+    /// split nor refused there. The paves' canary stopped it; without it the difference
+    /// was refused `pinched`, and at ten times the zone a union `sliver_face` (finds gu
+    /// and gt, 2026-12-03). Now refused `edge_too_short`, as vertex–edge refuses a vertex
+    /// there.
+    fn crossingOnEdges(self: *Filler, v: u32, made_on: [2]?types.EdgeIndex) Error!void {
+        for (made_on, 0..) |e, k| try self.onEdges(k, v, e);
+    }
+
     /// Merged vertex `v` as a pave of every edge of operand `k` it lies on (within the
     /// tolerance, its gap and the edge's: `incidence.Decider.onEdge`), but `skip`.
     fn onEdges(self: *Filler, k: usize, v: u32, skip: ?types.EdgeIndex) Error!void {
@@ -1364,6 +1383,8 @@ const Filler = struct {
             }
         };
         var collect: Collect = .{};
+        // Asked of a crossing after the class that made it, which a refusal names
+        const split: SplitAt = if (self.stage.* == .vertex_edge) .own else .crossing;
         // The trees' boxes are grown by the tolerance; the vertex reaches by its gap too
         self.edge_tree[k].query(Box3.ofPoint(q).inflated(self.p.gaps.items[v]), &collect, Collect.visit);
         if (collect.count == collect.out.len) return self.diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "edges near one vertex", .measured = @floatFromInt(collect.count) });
@@ -1377,7 +1398,7 @@ const Filler = struct {
             // it is asked first, so that only a vertex on the edge is refused at a strip's
             // bound
             if (at.strip != .same and !try self.settle(self.onEdgeVerdict(k, e, at.distance, at.off_line, self.reachOf(v)), .of(.edge, @backingInt(e)))) continue;
-            if (try self.inStrip(at, e)) try self.endStrip(k, e, v) else try self.addPave(k, e, v, at);
+            if (try self.inStrip(at, e)) try self.endStrip(k, e, v, split) else try self.addPave(k, e, v, at, split);
         }
     }
 
@@ -1453,7 +1474,7 @@ const Filler = struct {
             var in_strip = false;
             for ([2]usize{ 0, 1 }, [2]types.EdgeIndex{ ea, eb }, [2]Along{ candidate.at_a, candidate.at_b }) |k, e, at| {
                 if (!try self.inStrip(at, e)) continue;
-                try self.stripAt(k, e, mid, reach);
+                try self.stripAt(k, e, mid, reach, .own);
                 in_strip = true;
             }
             if (in_strip) continue;
@@ -1462,10 +1483,9 @@ const Filler = struct {
                 if (self.hasPave(k, e, v)) continue;
                 const at = self.along(k, e, self.p.point(v)) orelse continue;
                 if (try self.inStrip(at, e)) continue;
-                try self.addPave(k, e, v, at);
+                try self.addPave(k, e, v, at, .own);
             }
-            try self.onEdges(0, v, ea);
-            try self.onEdges(1, v, eb);
+            try self.crossingOnEdges(v, .{ ea, eb });
         }
     }
 
@@ -1908,8 +1928,8 @@ const Filler = struct {
     /// Every edge of one operand crossing a face of the other, its ends on either side of
     /// the face's plane and neither on the face (an end on the face is vertex–face's, and
     /// the crossing is that end): the crossing, inside the face or on its boundary, a
-    /// merged vertex on the edge and the face (one on the face's boundary tried against the
-    /// other operand's edges, where edge–edge should have found it). A straight edge meets
+    /// merged vertex on the edge and the face, tried against every other edge of both
+    /// operands as edge–edge's is (`crossingOnEdges`). A straight edge meets
     /// a plane once: a pave the edge already has on the face (edge–edge's, where it passes
     /// an edge of the face) is the crossing, however far the computed point is from it. At
     /// a shallow angle the edge stays within the tolerance of the plane along a stretch
@@ -1987,15 +2007,18 @@ const Filler = struct {
             }
             const place = try self.placeIn(other, f, q, null);
             if (place == .outside) continue;
-            const before = self.p.points.items.len;
             const w = try self.weld(q, 0, .{ .{ .edge = .{ .k = k, .e = e } }, .{ .face = .{ .k = other, .f = f } } });
             if (!self.hasPave(k, e, w)) {
                 if (self.along(k, e, self.p.point(w))) |at| {
-                    if (try self.inStrip(at, e)) try self.endStrip(k, e, w) else try self.addPave(k, e, w, at);
+                    if (try self.inStrip(at, e)) try self.endStrip(k, e, w, .own) else try self.addPave(k, e, w, at, .own);
                 }
             }
-            try self.foundOn(other, f, w, place);
-            if (place == .boundary and self.p.points.items.len > before) try self.onEdges(other, w, null);
+            var made_on: [2]?types.EdgeIndex = .{ null, null };
+            made_on[k] = e;
+            try self.crossingOnEdges(w, made_on);
+            // A pave of one of the face's edges is on its boundary by that record
+            // (`faceVerdict`)
+            try self.foundOn(other, f, w, if (try self.paveOfFace(other, f, w)) .boundary else place);
         }
     }
 
@@ -3404,7 +3427,17 @@ fn scaleOf(a: *const Body, b: *const Body, diag: *Diagnostics) Error!f64 {
     return scale;
 }
 
-fn tooSmallLabel(k: usize, stage: Stage) []const u8 {
+/// What a pave would split an edge at, for a refusal's label (`tooSmallLabel`): what the
+/// class under way meets the edge with (a vertex of the other operand, an edge of it
+/// crossing, a face it crosses), or a crossing that class made elsewhere, tried against
+/// the edge (`Filler.crossingOnEdges`).
+const SplitAt = enum { own, crossing };
+
+fn tooSmallLabel(k: usize, stage: Stage, split: SplitAt) []const u8 {
+    if (split == .crossing) return switch (stage) {
+        .edge_edge => if (k == 0) "an edge of the first operand, too short to split at a crossing of two edges on it (edge–edge)" else "an edge of the second operand, too short to split at a crossing of two edges on it (edge–edge)",
+        else => if (k == 0) "an edge of the first operand, too short to split at a crossing of an edge and a face on it (edge–face)" else "an edge of the second operand, too short to split at a crossing of an edge and a face on it (edge–face)",
+    };
     return switch (stage) {
         .vertex_edge => if (k == 0) "an edge of the first operand, too short to split at a vertex of the second on it (vertex–edge)" else "an edge of the second operand, too short to split at a vertex of the first on it (vertex–edge)",
         .edge_edge => if (k == 0) "an edge of the first operand, too short to split where an edge of the second crosses it (edge–edge)" else "an edge of the second operand, too short to split where an edge of the first crosses it (edge–edge)",

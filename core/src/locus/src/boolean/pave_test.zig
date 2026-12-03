@@ -52,6 +52,27 @@ const CANARY_CORNER: Vec3 = .{ 1, -2.2e-5, -1.2e-5 };
 const CANARY_APART: Vec3 = .{ 1, -2.2e-5, -2.2e-5 };
 const CANARY_AT_REACH: Vec3 = .{ 1, -1.5e-5, -2e-5 };
 const CANARY_HULL = [_]Vec3{ .{ 1.15, -0.5, 0.26 }, .{ 0.7, -0.5, 0 }, .{ 1.15, -0.5, -0.26 } };
+/// A crossing edge–face makes on a corner's edge, within reach of the corner's other edge
+/// by that edge's gap alone (finds gt and gu): a hull's corner at the
+/// origin `CROSSING_DEPTH` under a box's bottom, its edge up to the box crossing the bottom
+/// at (0, −`across`, the depth), its edge to `along` (whose corner there carries a gap of
+/// `CROSSING_GAP`) beyond reach of the crossing by its line and within reach and the gap
+/// of its segment, and its third corner `CROSSING_THIRD`, its edge and its face with the
+/// edge to `along` beyond reach of the crossing. The crossing's foot on the edge to `along`
+/// in that edge's end strip (refused, `edge_too_short`), past it (a pave of the edge;
+/// then within reach of two faces of the hull, by their edges, that meet nowhere near it,
+/// `below_feature_size`), or the crossing beyond reach and the gap (neither: made).
+const CROSSING_DEPTH: f64 = 2.2e-5;
+const CROSSING_GAP: f64 = 5e-6;
+const CROSSING_THIRD: Vec3 = .{ -1, 0.3, -0.6 };
+const CROSSING_CASES = [_]struct { across: f64, along: Vec3, outcome: enum { strip, paved, apart } }{
+    // 2.32e-5 from the edge, its foot 1.07e-5 along it
+    .{ .across = 1.3e-5, .along = .{ 0.42, -0.9, -0.05 }, .outcome = .strip },
+    // 2.30e-5 from the edge, its foot 2.51e-5 along it
+    .{ .across = 2.6e-5, .along = .{ 0.26, -0.97, 0 }, .outcome = .paved },
+    // 2.68e-5 from the edge
+    .{ .across = 1.7e-5, .along = .{ 0.7, -0.7, -0.2 }, .outcome = .apart },
+};
 /// Where each run of the paves is; the refusal test reads it.
 var stage: pave.Stage = .vertex_vertex;
 
@@ -396,4 +417,51 @@ test "paves' canary: a corner beyond reach of an edge's line and its segment, or
     p.points.items[v] = CANARY_AT_REACH;
     try testing.expect(p.decide.onEdgeOrLine(2.5e-5, 2e-5, tol.xsect, 0) == .at_tolerance);
     try testing.expectEqual(@as(?pave.Misread, null), p.misread());
+}
+
+test "paves: an edge–face crossing on a corner's edge within reach of the corner's other edge by its gap is that edge's to decide, refused in its end strip, either way round and mirrored (finds gt, gu)" {
+    // Edge–face tried its crossing against the other operand's edges alone, and only on
+    // the face's boundary: the crossing was never asked against the corner's other edge,
+    // and the paves' canary stopped the strip and the paved cases. Each case with the hull
+    // either operand, and mirrored
+    var bottom = try box(.{ -2, -2, CROSSING_DEPTH }, .{ 2, 2, 2 });
+    defer bottom.deinit();
+    for (CROSSING_CASES) |case| for ([_]f64{ 1, -1 }) |mirror| for ([_]bool{ false, true }) |hull_first| {
+        errdefer std.debug.print("the crossing {e} across, the edge along {any}, mirrored {d}, the hull first {}\n", .{ case.across, case.along, mirror, hull_first });
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        const along: Vec3 = .{ mirror * case.along[0], case.along[1], case.along[2] };
+        var hull = try @import("../construct/hull.zig").hull(testing.allocator, tol, &.{ .{ 0, 0, 0 }, .{ 0, -case.across / CROSSING_DEPTH, 1 }, along, .{ mirror * CROSSING_THIRD[0], CROSSING_THIRD[1], CROSSING_THIRD[2] } }, &diag);
+        defer hull.deinit();
+        for (hull.vertices.items) |*v| {
+            if (!v.tombstone and std.meta.eql(hull.geometry.point(v.point), along)) v.gap = CROSSING_GAP;
+        }
+        const operands: [2]*const Body = if (hull_first) .{ &hull, &bottom } else .{ &bottom, &hull };
+        var phase: pave.Stage = .operands;
+        const run = pave.run(testing.allocator, operands[0], operands[1], tol, .{}, &diag, &phase);
+        switch (case.outcome) {
+            .strip => {
+                try testing.expectError(error.TooSmallEdge, run);
+                const f = diag.first().?;
+                try testing.expectEqual(diagnostics.Code.edge_too_short, f.code);
+                try testing.expectEqual(pave.Stage.edge_face, phase);
+                try testing.expect(std.mem.indexOf(u8, f.label, "at a crossing of an edge and a face on it (edge–face)") != null);
+                // The corner's edge to `along`
+                const edge = hull.edge(types.EdgeIndex.of(f.entity.index));
+                const ends = [2]Vec3{ hull.point(edge.start), hull.point(edge.end) };
+                try testing.expect(std.meta.eql(ends[0], along) or std.meta.eql(ends[1], along));
+                try testing.expect(std.meta.eql(ends[0], vec.ZERO3) or std.meta.eql(ends[1], vec.ZERO3));
+            },
+            .paved => {
+                try testing.expectError(error.Degenerate, run);
+                try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
+                try testing.expectEqual(pave.Stage.face_face, phase);
+            },
+            .apart => {
+                var p = try run;
+                defer p.deinit();
+                try testing.expectEqual(@as(?pave.Misread, null), p.misread());
+            },
+        }
+    };
 }
