@@ -213,14 +213,16 @@ const End = struct {
 /// pieces of one circle, an S-joint (curving apart), a line against an arc (a line is its
 /// own chord, which no chord of the arc can cross), and circles in different planes are
 /// not cusps. An arc may be the flatter at one cusp and the tighter at another (at its two
-/// ends, or at one vertex of three tangent arcs): it is matched against as its polyline
-/// finally is, the points it took from tighter arcs among them, so the cusps are matched
-/// tightest first (an arc takes points only from arcs of smaller radius, so its own are
-/// all in by then), each tighter arc read in parameter order (the 2D chain fuzzer's find
-/// gw, 2026-12-03: an arc took a tighter arc's points at one end, appended after its own,
-/// and at its other end, read from there, it began at its far end and matched nothing;
-/// the cusp's two first chords lay on one line at every doubling, a spike pruned, and the
-/// extrusion's mesh had a hole).
+/// ends, or at one vertex of three tangent arcs): the cusps are matched in vertex order,
+/// each tighter arc's list put in parameter order before it is read, the points it took
+/// as the flatter elsewhere among them or not yet (the 2D chain fuzzer's find gw,
+/// 2026-12-03: an arc took a tighter arc's points at one end, appended after its own, and
+/// at its other end, read from there, it began at its far end and matched nothing; the
+/// cusp's two first chords lay on one line at every doubling, a spike pruned, and the
+/// extrusion's mesh had a hole). Which comes first does not change a mesh: the read walks
+/// the tighter arc from the cusp, and the points it takes as the flatter lie towards its
+/// other end (2,880 chain rings in every point order, 2,520 reads before and 6,840 after,
+/// meshed alike either way, 2026-12-03).
 fn matchCusps(allocator: std.mem.Allocator, body: *const Body, interior: []std.ArrayList(Interior)) Error!void {
     const tol = body.tol;
     var ends: std.ArrayList(End) = .empty;
@@ -232,8 +234,6 @@ fn matchCusps(allocator: std.mem.Allocator, body: *const Body, interior: []std.A
         try ends.append(allocator, .{ .vertex = @backingInt(e.end), .edge = @intCast(i), .at_start = false });
     }
     std.mem.sort(End, ends.items, {}, End.lessThan);
-    var cusps: std.ArrayList(Cusp) = .empty;
-    defer cusps.deinit(allocator);
     var group_start: usize = 0;
     while (group_start < ends.items.len) {
         var group_end = group_start;
@@ -242,29 +242,16 @@ fn matchCusps(allocator: std.mem.Allocator, body: *const Body, interior: []std.A
         for (group, 0..) |first, k| {
             for (group[k + 1 ..]) |second| {
                 if (first.edge == second.edge) continue;
-                if (cuspOf(body, first, second, tol)) |cusp| try cusps.append(allocator, cusp);
+                if (cuspOf(body, first, second, tol)) |cusp| try matchCusp(allocator, body, interior, cusp, tol);
             }
         }
         group_start = group_end;
     }
-    std.mem.sort(Cusp, cusps.items, {}, Cusp.tightestFirst);
-    for (cusps.items) |cusp| try matchCusp(allocator, body, interior, cusp, tol);
 }
 
 /// Two circle edges tangent at a vertex, curving the same way: the tighter's end there
-/// and the flatter's, and the tighter's radius.
-const Cusp = struct {
-    tight: End,
-    flat: End,
-    r: f64,
-
-    /// By the tighter arc's radius, then by the edges (a deterministic order).
-    fn tightestFirst(_: void, a: Cusp, b: Cusp) bool {
-        if (a.r != b.r) return a.r < b.r;
-        if (a.tight.edge != b.tight.edge) return a.tight.edge < b.tight.edge;
-        return a.flat.edge < b.flat.edge;
-    }
-};
+/// and the flatter's.
+const Cusp = struct { tight: End, flat: End };
 
 /// A circle edge as it leaves one of its ends: the unit tangent there pointing along the
 /// edge away from that end's vertex, the unit direction from the vertex to the centre,
@@ -296,7 +283,7 @@ fn cuspOf(body: *const Body, first: End, second: End, tol: Tolerance) ?Cusp {
     if (vec.dot(a.inward, b.inward) <= 0) return null;
     if (!tol.parallel(a.circle.normal(), b.circle.normal())) return null;
     const inner_first = a.circle.r < b.circle.r;
-    return .{ .tight = if (inner_first) first else second, .flat = if (inner_first) second else first, .r = @min(a.circle.r, b.circle.r) };
+    return .{ .tight = if (inner_first) first else second, .flat = if (inner_first) second else first };
 }
 
 /// The flatter arc of `cusp` sampled at the tighter one's points' tangent coordinates.

@@ -81,6 +81,11 @@ const CHAIN_RINGS = [_][]const WedgePoint{
 /// point are tangent there): from 152° arcs to 53° ones, under a quarter turn.
 const CHAIN_PLACES = [_][4]f64{ .{ 0, 1, 3, 4 }, .{ 0, 2, 3, 4 }, .{ 0, 1, 2, 4 }, .{ 0, 1, 3, 5 } };
 const CHAIN_BULGES = [_]f64{ 0.25, 0.5, 1, 2 };
+/// The chain ring's points `q`, `a`, `p` and `e` in other orders along the line, where an
+/// arc is read as the tighter at one cusp before its other cusp, where it is the flatter,
+/// adds points to it (`CHAIN_PLACES` reach only the other order: the sheet numbers the
+/// vertex where the regions touch first); every bulge leaves two regions or more.
+const CHAIN_ORDERS = [_][4]f64{ .{ 4, 5, 0, 1 }, .{ 4, 5, 2, 3 }, .{ 3, 5, 1, 2 }, .{ 3, 4, 0, 2 } };
 /// The most rings, and points a ring, of the sheets drawn from `WedgePoint`s.
 const MAX_WEDGE_RINGS = 3;
 const MAX_WEDGE_POINTS = 8;
@@ -1077,6 +1082,23 @@ test "tessellate: three arcs of one bulge on chords along one line, tangent in a
         var sheet = try wedgeSheet(&.{ring}, quarter, mirrored, &diag);
         defer sheet.deinit();
         try testing.expectEqual(@as(usize, 2), sheet.counts().faces);
+        try expectSheetAndSolidMeshed(&sheet);
+    };
+}
+
+test "tessellate: three tangent arcs on chords along one line, their points in other orders, an arc read as the tighter at one cusp before its other cusp adds points to it, are meshed and their extrusions closed in every quarter turn, mirrored or not" {
+    // The other order of find gw's: the cusp matcher reads a tighter arc in parameter order
+    // whichever cusp comes first, the points it takes as the flatter at its other end in
+    // its list already or not
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (CHAIN_ORDERS) |places| for (CHAIN_BULGES) |bulge| for ([_]bool{ false, true }) |reversed| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
+        errdefer std.debug.print("places {any}, bulge {d}, reversed {}, quarter turns {d}, mirrored {}\n", .{ places, bulge, reversed, quarter, mirrored });
+        var storage: [6]WedgePoint = undefined;
+        const ring = chainRing(places, bulge, reversed, &storage);
+        var sheet = try wedgeSheet(&.{ring}, quarter, mirrored, &diag);
+        defer sheet.deinit();
+        try testing.expect(sheet.counts().faces >= 2);
         try expectSheetAndSolidMeshed(&sheet);
     };
 }
