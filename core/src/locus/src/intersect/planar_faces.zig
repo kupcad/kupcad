@@ -720,8 +720,19 @@ fn gapIn(body: *const Body, f: types.FaceIndex, m: Mark, n: Mark, mid: At, place
 /// distance to a segment or a point is convex along a line, so it holds all between), or
 /// where the distances' change along the part (at most the point's, a Lipschitz bound,
 /// what a curved edge leaves) keeps the part's farthest within reach; beyond it where one
-/// point is, which settles the segment; at the reach to rounding (D27) where a part the
-/// band long is neither.
+/// point is, which settles the segment; at the reach to rounding (D27) where the part's
+/// farthest is held between two bounds both at it: an end at the reach to rounding and
+/// one such part holding both ends there, or the Lipschitz bound of a part the band long.
+/// A part nearer one end, loop vertex or straight edge than anything else all along is
+/// settled at once (its farthest is at one of its ends, the distance to that one convex), so
+/// only the parts holding a point where the nearest changes are halved, each down to the
+/// band at most, a bounded number of halvings for each such point: a gap at a straight
+/// edge's reach to rounding all along is halved only where it leaves that edge for an end.
+/// Held by the Lipschitz bound alone there, every part of it was halved down to the band:
+/// a gap 1.03 long, 2e-5 from a triangle's edge to 1.8e-13 against a band of 2.8e-11 at
+/// 2e3 from the origin, 1e10 parts, a hang (the locus session on e2f02498, hc). The
+/// verdict is the one that search would have reached: no point of such a part lies beyond
+/// the band, and its end lies in it.
 fn keepsWithin(body: *const Body, f: types.FaceIndex, m: Mark, n: Mark, tol: Tolerance, diag: *Diagnostics) Error!canonical.Verdict {
     const span: Span = .{
         .body = body,
@@ -767,14 +778,23 @@ const Span = struct {
     /// Whether a point between `t0` and `t1` (their distances `d0`, `d1`) lies beyond reach;
     /// `at_reach` the comparison of a part whose farthest is at the reach to rounding.
     fn beyond(self: Span, t0: f64, d0: f64, t1: f64, d1: f64, at_reach: *?canonical.Comparison) Error!bool {
+        var end_at_reach = false;
         for ([_]f64{ d0, d1 }) |d| switch (self.decide.within(d, self.reach)) {
             .same => {},
             .apart => return true,
-            .at_tolerance => |c| if (at_reach.* == null) {
-                at_reach.* = c;
+            .at_tolerance => |c| {
+                end_at_reach = true;
+                if (at_reach.* == null) at_reach.* = c;
             },
         };
-        if (try self.heldByOne(t0, t1)) return false;
+        // The part's farthest lies at least as far as its ends and at most as far as one
+        // convex part holds them: held within reach, every point is; held at the reach to
+        // rounding with an end there, the farthest is at it too, noted with that end
+        switch (try self.heldByOne(t0, t1)) {
+            .same => return false,
+            .at_tolerance => if (end_at_reach) return false,
+            .apart => {},
+        }
         const along = self.length * (t1 - t0);
         // The farthest a point between can lie: each distance grows at most as the point
         // moves
@@ -789,31 +809,37 @@ const Span = struct {
         return try self.beyond(t0, d0, t, d, at_reach) or try self.beyond(t, d, t1, d1, at_reach);
     }
 
-    /// Whether one convex part of what reaches the segment (an end, a loop's vertex, a
-    /// straight edge) holds the points at `t0` and `t1` within reach, and so every point
-    /// between.
-    fn heldByOne(self: Span, t0: f64, t1: f64) Error!bool {
+    /// How one convex part of what reaches the segment (an end, a loop's vertex, a
+    /// straight edge) holds the points at `t0` and `t1`, and so every point between, at
+    /// best: within reach (`same`), at the reach to rounding, or none holds them (`apart`).
+    fn heldByOne(self: Span, t0: f64, t1: f64) Error!canonical.Verdict {
         const p0 = self.at(t0);
         const p1 = self.at(t1);
+        var held: canonical.Verdict = .apart;
         for ([_]Mark{ self.m, self.n }) |end| {
-            if (self.holds(@max(vec.distance(p0, end.p), vec.distance(p1, end.p)) - end.gap)) return true;
+            held = canonical.either(held, self.holds(@max(vec.distance(p0, end.p), vec.distance(p1, end.p)) - end.gap));
+            if (held == .same) return held;
         }
         var loops = traverse.Loops.init(self.body, self.f);
         while (loops.next() catch return corrupt(self.diag)) |l| {
             const v = self.body.loop(l).vertex;
-            if (v != .none and self.holds(@max(vec.distance(p0, self.body.point(v)), vec.distance(p1, self.body.point(v))))) return true;
+            if (v != .none) {
+                held = canonical.either(held, self.holds(@max(vec.distance(p0, self.body.point(v)), vec.distance(p1, self.body.point(v)))));
+                if (held == .same) return held;
+            }
             var it = traverse.Coedges.init(self.body, l);
             while (it.next() catch return corrupt(self.diag)) |c| {
                 const e = self.body.coedge(c).edge;
                 if (self.body.edge(e).curve.kind != .line) continue;
-                if (self.holds(@max(in_face.edgeDistance(self.body, e, p0), in_face.edgeDistance(self.body, e, p1)))) return true;
+                held = canonical.either(held, self.holds(@max(in_face.edgeDistance(self.body, e, p0), in_face.edgeDistance(self.body, e, p1))));
+                if (held == .same) return held;
             }
         }
-        return false;
+        return held;
     }
 
-    fn holds(self: Span, d: f64) bool {
-        return self.decide.within(d, self.reach) == .same;
+    fn holds(self: Span, d: f64) canonical.Verdict {
+        return self.decide.within(d, self.reach);
     }
 };
 

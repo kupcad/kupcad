@@ -1051,6 +1051,24 @@ const GI_MOVES = [_]Affine{
     Affine.translate(EI_FAR),
     Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
 };
+/// Find hc (the locus session on e2f02498, run 763093), as the fuzzer drew it, all at the
+/// tests' zone: the hull of `HC_HULL` nudged `HC_HULL_NUDGE`, its y each of
+/// `HC_HULL_LIFTS`, joined with the box over `HC_BOX` scaled `HC_BOX_SCALE` and nudged
+/// `HC_BOX_NUDGE`, the step moved whole `HC_FAR_TURN` about `HC_FAR_AXIS` and shifted
+/// `HC_FAR`. The hull's face rising in y from its edge over the box's top (y = 2) meets the
+/// top's plane along a line the hull's lift off that edge, the tolerance and 5.7e-14 in the
+/// find: at the edge's reach to rounding all along the gap between the face's marks, 1.03
+/// long (`hcOperands`). Then the hull lifted the tolerance exactly, 5.7e-14 less, and 1e-12
+/// more, inside the band where the find's move takes it.
+const HC_HULL = [_]vec.Vec3{ .{ 4, 3, 1 }, .{ 2, 3, 2 }, .{ 4, 2, 1 }, .{ 4, 3, 4 }, .{ 2, 3, 2 }, .{ 0, 2, 2 } };
+const HC_HULL_NUDGE: vec.Vec3 = .{ -1e-5, 0, 2.000000005684342e-5 };
+const HC_HULL_LIFTS = [_]f64{ 2.000000005684342e-5, 2e-5, 1.999999994315658e-5, 2.000000100000000e-5 };
+const HC_BOX = [2]vec.Vec3{ .{ 3, 3, 0 }, .{ 4, 4, 4 } };
+const HC_BOX_SCALE: vec.Vec3 = .{ 1, 0.5, 1 };
+const HC_BOX_NUDGE: vec.Vec3 = .{ -2e-5, 0, -1.9999999943156583e-5 };
+const HC_FAR_TURN: f64 = 1e-9;
+const HC_FAR_AXIS: vec.Vec3 = .{ 1, 2, 3 };
+const HC_FAR: vec.Vec3 = .{ 1000, -2000, 500 };
 /// Find fu (the locus_solids session on 634fd16f, session 3, run 148895), as the fuzzer drew
 /// it, all at the tests' zone: the plate with a gap of `FU_PLATE_XSECTS` tolerances about
 /// `FU_FIRST_AT` across `FU_FIRST_LO` to `FU_FIRST_HI`, moved `FU_FIRST_MOVE` and nudged
@@ -5980,6 +5998,70 @@ test "Fuzz solids: a gap between two marks of faces' line within reach of a face
     }
 }
 
+test "Fuzz solids: a gap between two marks of faces' line at a straight edge's reach to rounding all along is at the tolerance by its ends and that edge, not halved down to the band, a hull's face over a box's top, moved whole far, turned, mirrored and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find hc on e2f02498 (run 763093): hull ∪ box, the step moved
+    // whole 1e3 out. The hull's face rising in y from its edge over the box's top meets the
+    // top's plane along a line 2e-5 from that edge to 1.8e-13 against a band of 2.8e-11
+    // there, all along the gap between the face's marks, 1.03 long; `keepsWithin` held each
+    // part of it by its Lipschitz bound alone, every part at the reach to rounding, and
+    // halved it down to the band: 1e10 parts, past the fuzzer's wall-clock bound. A part
+    // with an end at the reach to rounding that one straight edge holds at it is settled
+    // at the tolerance. The hull lifted by each of `HC_HULL_LIFTS`, the step moved by each of
+    // the moves (in place, a quarter and a half turn about z, mirrored, the find's move,
+    // the find's move mirrored), every operation either way round through the solids
+    // oracles, and the union made in place moved alone by each: before, the find's lift and
+    // 1e-12 more hung at the find's move and mirrored (4 of 24)
+    const axis = vec.normalized(HC_FAR_AXIS).?;
+    const far = Affine.translate(HC_FAR).compose(&Affine.rotate(axis, HC_FAR_TURN));
+    const moves = [_]Affine{ GI_MOVES[0], GI_MOVES[1], GI_MOVES[2], GI_MOVES[3], far, far.compose(&Affine.mirror(vec.X3)) };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (HC_HULL_LIFTS) |lift| {
+        var operands = try hcOperands(lift, &diag);
+        defer for (&operands) |*body| body.deinit();
+        // The union in place, made or refused by design (the lift the tolerance to rounding)
+        var joined: ?Body = solid_boolean.pipeline.boolean(talloc.allocator(), &operands[0], &operands[1], .@"union", .{}, &diag, null) catch |err| blk: {
+            try oracle.clean(err);
+            break :blk null;
+        };
+        defer if (joined) |*body| body.deinit();
+        diag.clear();
+        // The find: the union made
+        if (lift == HC_HULL_LIFTS[0]) try testing.expect(joined != null);
+        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (moves, 0..) |move, m| {
+            errdefer std.debug.print("the hull lifted {e}, move {d}\n", .{ lift, m });
+            var a = try transform.transform(talloc.allocator(), &operands[0], &move, .{}, &diag);
+            defer a.deinit();
+            var b = try transform.transform(talloc.allocator(), &operands[1], &move, .{}, &diag);
+            defer b.deinit();
+            outcomes[m] = try expectStepEitherWay(&a, &b, &diag);
+            if (joined) |*made| if (try resultMoved(made, &move, &diag)) |moved| {
+                var held = moved;
+                defer held.deinit();
+                try oracle.expectMovedSolid(&held, &diag);
+            };
+            diag.clear();
+        }
+        errdefer std.debug.print("the hull lifted {e}\n", .{lift});
+        try expectMovedAlike(&outcomes);
+    }
+}
+
+/// Find hc's operands (`HC_HULL` …), the hull lifted `lift` in y: the hull and the box.
+/// The caller frees both.
+fn hcOperands(lift: f64, diag: *Diagnostics) ![2]Body {
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &HC_HULL, diag);
+    defer hull_shape.deinit();
+    var box_shape = try boxFrom(HC_BOX[0], HC_BOX[1], tol, diag);
+    defer box_shape.deinit();
+    var hull_body = try euPlaced(&hull_shape, 0, null, vec.ZERO3, vec.add(HC_HULL_NUDGE, .{ 0, lift, 0 }), diag);
+    errdefer hull_body.deinit();
+    return .{ hull_body, try euPlaced(&box_shape, 0, HC_BOX_SCALE, vec.ZERO3, HC_BOX_NUDGE, diag) };
+}
+
 test "Fuzz solids: a vertex the paves put on an edge of a face is on that face by record, not by its height over the face's plane, turned, mirrored, far and either way round" {
     talloc.begin();
     defer talloc.end();
@@ -7938,6 +8020,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // (`pinched` on a made union; a gap off a face by its loops is on its boundary only
         // within reach all along, `planar_faces.keepsWithin`)
         "solids 0 2 3 1 4 3 4 0 3 7 1 13 10 -2 2 3 3 3 1 5 3 3 4 1 1 2 2 0 3 0 0 3 11 -1 8 13 0 2 1 8 4 2 1 2 4 4 3 4 3 4 1 2 0 1 3 0 3 1 1 4 1 0 3 0 0 0 5 1 14 10 10 15 1 3 0 0 3 1 4 0 4 2 3 3 8 13 5 0",
+        // The locus session on e2f02498 (hc, run 763093): hull ∪ box moved whole 1e3 out; the
+        // hull's face over the box's top meets the top's plane at its edge's reach to rounding
+        // all along a gap 1.03 long, halved down to the band part by part, a hang (a part
+        // with an end at the reach to rounding that one straight edge holds at it is settled,
+        // `planar_faces.keepsWithin`)
+        "solids 1 6 4 3 1 2 3 2 4 2 1 4 3 4 2 3 2 0 2 2 1 3 6 11 11 4 1 2 0 3 4 3 4 0 4 2 0 1 0 1 8 0 10 15 0 3 8 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

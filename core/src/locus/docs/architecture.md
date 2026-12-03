@@ -2255,7 +2255,10 @@ vertices it shares with a union's front, the gap's middle 1.5e-5 from an edge wh
 merge had left off its end vertex and 5e-6 of the gap beyond reach of every edge, read
 touching the front along the gap, `pinched` on a union the boolean made with no section
 there, find gz, 2026-12-03; a notch the tolerance wide, its mouth within reach of its sides
-all along, stays a pinch), the crossings at one place along the faces' line not ordered
+all along, stays a pinch; a part of the gap nearer one end, vertex or straight edge than
+anything else settled at once, not halved down to the band: a gap 1.03 long at a
+triangle's edge's reach to rounding all along, 1e3 out, was 1e10 parts, a hang, find hc,
+2026-12-04), the crossings at one place along the faces' line not ordered
 across it, every pair of a place and each of its crossings with each of the next place's
 asked, as the paves ask their merged vertices (`planar_faces.Along.places`: ordered across
 by the outward normals summed, which a mirror turns over while the line need not, a hull's
