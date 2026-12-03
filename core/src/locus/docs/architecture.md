@@ -557,7 +557,18 @@ vertex holds; a point there within reach of the line is on the edge at its end, 
 end vertex, and is refused (`edge_too_short`). Read as off the edge, a ridge's crossing of
 a block's upright edge 3.2e-5 under the corner and 1.5e-5 from the end of the top edge's
 line (1.8e-5 under the corner) left a sliver of the front that the top edge's piece, on
-its line, crossed: a loop wound backwards (the same family).
+its line, crossed: a loop wound backwards (the same family). A result can hold such a
+pair within one face that no decision misread: `simplify` joins a run on one of its edges'
+lines that holds the run's own vertices (D28), and that line can pass a corner of the face
+within reach that the paves read apart from every piece of the run. In find fo's chain a
+difference joined a hull's face's edge on the line of a box's side (holding the run's end
+on a top's side 3e-5 away, a reach of 4e-5) from a section piece the paves had drawn 5e-5
+from the hull's apex, apart; the line passes the apex 2e-5 off, 5e-5 from the joined
+edge's segment (2026-12-03). The paves never ask a vertex against its own operand's edges:
+that is the operand precondition's, which reads an edge's curve (`overlap.nearest`), and
+the result, nearer than its minimum feature size before the join as after (5e-5 and 2e-5
+against 8e-5), is refused by the next boolean (`below_feature_size`). So a vertex "on" an
+edge is judged where the paves decide it (§9.1's canary), never on a made body.
 
 **Two tiers of numeric decision** (RTCD ch. 11, BKOS ch. 2 and 9):
 1. Combinatorial decisions in 2D — the order of edges around a vertex in the overlay,

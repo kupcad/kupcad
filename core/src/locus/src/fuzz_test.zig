@@ -4091,6 +4091,24 @@ test "Fuzz solids: two faces' marks at one place along their line are not ordere
             defer result.deinit();
             const all = steps ++ [_]oracle.Step{.{ .other = top, .op = .difference }};
             try oracle.expectMirrored(&hull_body, &all, &result, SOLID_REACH, &diag);
+            // The hull's face through the first box's side keeps one edge from the top's
+            // side down past z = 3, joined (`simplify.hold`) from the section piece the
+            // paves drew between the two sides and the first difference's edge on the
+            // box's side, on that edge's line (D28), which holds the run's end at the
+            // top's side 3e-5 off (a reach of 4e-5). That line passes the hull's apex, a
+            // corner of the face, 2e-5 off, 5e-5 from the joined edge's segment, where the
+            // paves read the apex 5e-5 from the section piece, apart: a vertex "on" an
+            // edge of its face it does not end (`incidence.Decider.onEdgeOrLine`) that no
+            // pave misread. The result's features are nearer than its minimum feature
+            // size, as before the join (5e-5 against 8e-5), which an operation's result
+            // may be (§6): the overlap rules decided it, and the next boolean refuses it
+            // (`pipeline.featureSize`, the apex 2e-5 from the edge's line)
+            var far = try boxFrom(.{ 20, 20, 20 }, .{ 21, 21, 21 }, tol, &diag);
+            defer far.deinit();
+            var next = Diagnostics.init(talloc.allocator());
+            defer next.deinit();
+            try testing.expectError(error.Degenerate, solid_boolean.pipeline.boolean(talloc.allocator(), &result, &far, .@"union", .{}, &next, null));
+            try testing.expectEqual(diagnostics.Code.below_feature_size, next.first().?.code);
         } else |err| {
             try oracle.clean(err);
             try oracle.expectMirroredRefused(&hull_body, &steps, &top, .difference, &diag);
