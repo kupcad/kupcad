@@ -518,6 +518,55 @@ const TIED_STEP_WALL_HIGH = 5;
 const TIED_STEP_BOX_BACK = 6;
 const TIED_STEP_BOX_HIGH = 2;
 
+/// The gapped-edge family (Leo, 2026-12-03: a parity gap the gt fix left with no case). A
+/// box `GAP_BOX` from the origin whose front's top edge (y = 0, z = `GAP_BOX[2]`, along x)
+/// has end vertices carrying gaps in place (`GapEnds`: their points on the edge's line,
+/// the edge reaching its larger gap beyond the tolerance, `incidence.edgeGap`), met by a
+/// second solid by that edge, `GAP_ALONG` along it. The face's boundary as
+/// `in_face.placeWithin` reads it (the edges' curves, within the tolerance and the point's
+/// gap) and the edge as the paves read it (`incidence.Decider.onEdgeOrLine`: the segment
+/// within the tolerance, the point's gap and the edge's) part between the reach and the
+/// reach and the edge's gap.
+const GAP_BOX: Vec3 = .{ 4, 4, 2 };
+const GAP_ALONG = 2;
+/// The edge's ends' gaps in zones, its start's (x = 0) and its end's: none, a quarter and
+/// half at both, a quarter and half at the far end alone (the corner at the start, where
+/// the box's upright and side edges meet it, ungapped).
+const GapEnds = struct { name: []const u8, gaps: [2]f64 };
+const GAP_ENDS = [_]GapEnds{
+    .{ .name = "no gaps", .gaps = .{ 0, 0 } },
+    .{ .name = "a quarter zone at both ends", .gaps = .{ 0.25, 0.25 } },
+    .{ .name = "half a zone at both ends", .gaps = .{ 0.5, 0.5 } },
+    .{ .name = "a quarter zone at the far end", .gaps = .{ 0, 0.25 } },
+    .{ .name = "half a zone at the far end", .gaps = .{ 0, 0.5 } },
+};
+const FAST_GAP_ENDS = GAP_ENDS[4..5];
+/// Ten times the rounding band (D27) at the solids' size (4: 5.7e-14).
+const GAP_BAND = 1e-12;
+/// Where the meeting point lies across the edge in the top's plane, inside the top when
+/// positive, in intersection tolerances, the edge's gap and `GAP_BAND`s: the reach and the
+/// edge's reach (the reach and its gap) each at it and a band either side, half the reach,
+/// on the edge, and past the edge's reach, inside and outside.
+const GapAcross = struct { xsects: f64, gaps: f64 = 0, bands: f64 = 0 };
+const GAP_ACROSS = [_]GapAcross{
+    .{ .xsects = 1.5, .gaps = 1 },   .{ .xsects = 1, .gaps = 1, .bands = 1 },   .{ .xsects = 1, .gaps = 1 },   .{ .xsects = 1, .gaps = 1, .bands = -1 },
+    .{ .xsects = 1, .bands = 1 },    .{ .xsects = 1 },                          .{ .xsects = 1, .bands = -1 }, .{ .xsects = 0.5 },
+    .{ .xsects = 0 },                .{ .xsects = -0.5 },                       .{ .xsects = -1, .bands = 1 }, .{ .xsects = -1 },
+    .{ .xsects = -1, .bands = -1 },  .{ .xsects = -1, .gaps = -1, .bands = 1 }, .{ .xsects = -1, .gaps = -1 }, .{ .xsects = -1, .gaps = -1, .bands = -1 },
+    .{ .xsects = -1.5, .gaps = -1 },
+};
+const FAST_GAP_ACROSS = [_]GapAcross{ .{ .xsects = 1, .gaps = 1, .bands = -1 }, .{ .xsects = -1, .gaps = -1, .bands = 1 } };
+/// What meets the edge at the point (`gapMeeting`): a tetrahedron's corner, its body above
+/// or along the bisector of the front and the top; a wedge's ridge across the edge or at
+/// 0.3 rad to it, its body along that bisector (`offEndMeeting`); or a box's front, its
+/// upright edges through the top's plane at the point's distance across, 1 either side of
+/// it along the edge.
+const GapMeet = enum { corner_above, corner_bisector, ridge_across, ridge_turned, side };
+const FAST_GAP_MEETS = [_]GapMeet{ .corner_above, .side };
+/// The size of the box that meets the gapped box: how far from the meeting point its body
+/// reaches.
+const GAP_DEPTH = 1;
+
 fn pick(full: []const f64, fast: []const f64) []const f64 {
     return if (FULL) full else fast;
 }
@@ -2029,4 +2078,76 @@ fn tiedRunOperand(shape: TiedRunShape, first: bool, l: f64, offset: [2]f64) !Bod
             return pipeline.boolean(talloc.allocator(), &floor, &wall, .@"union", .{}, &diag, null);
         },
     }
+}
+
+test "edge matrix: a corner, a ridge or a side by a face's boundary edge whose ends carry gaps, across it from inside to outside" {
+    // The face's reading of its boundary (`in_face.placeWithin`: the edges' curves, within
+    // the tolerance and the point's gap) beside the paves' reading of the edge
+    // (`incidence.Decider.onEdgeOrLine`: its segment within those and the edge's gap too):
+    // between the reach and the reach and the edge's gap a point is on the edge and, read
+    // by the face alone, inside or outside it. A gapped box's front top edge met in the
+    // top's plane by a corner from above or from the bisector, a ridge across or at 0.3
+    // rad, or a box's front along the edge (its upright edges crossing the top's plane),
+    // at the reach and the edge's reach to the band either side, inside the top and out;
+    // either operand first. Probed when written (2026-12-03), the two readings differed
+    // only where a seam's departure is read (`classify.departs`: a foot clear inside the
+    // face by the face's reading, within the edge's reach and gap by the edge's), and
+    // every case came out alike with the edge's reading there
+    var tally: Tally = .{ .family = "a corner, a ridge or a side by a gapped edge, across it" };
+    const x = xsectOf(1);
+    for (if (FULL) &GAP_ENDS else FAST_GAP_ENDS) |ends| {
+        var box = gapEdgeBox(ends) catch |err| {
+            if (err == error.OutOfMemory) return err;
+            return error.GappedBoxNotBuilt;
+        };
+        defer box.deinit();
+        const g = @max(ends.gaps[0], ends.gaps[1]) * ZONE;
+        for (if (FULL) std.enums.values(GapMeet) else &FAST_GAP_MEETS) |meet| {
+            var seen: [GAP_ACROSS.len]f64 = undefined;
+            var count: usize = 0;
+            for (if (FULL) &GAP_ACROSS else &FAST_GAP_ACROSS) |across| {
+                const s = across.xsects * x + across.gaps * g + across.bands * GAP_BAND;
+                // Rungs one without the edge's gap are one case
+                if (std.mem.indexOfScalar(f64, seen[0..count], s) != null) continue;
+                seen[count] = s;
+                count += 1;
+                const point: Vec3 = .{ GAP_ALONG, s, GAP_BOX[2] };
+                for (both()) |swapped| {
+                    var name: [200]u8 = undefined;
+                    const label = try std.fmt.bufPrint(&name, "{s}, {t} {e} across the edge ({d} tolerances, {d} gaps, {d} bands){s}", .{ ends.name, meet, s, across.xsects, across.gaps, across.bands, if (swapped) ", the meeting solid first" else "" });
+                    const first = helpers.moved(&box, vec.ZERO3);
+                    const second = gapMeeting(meet, point);
+                    try if (swapped) run(&tally, label, second, first, false) else run(&tally, label, first, second, false);
+                }
+            }
+        }
+    }
+    try tally.finish();
+}
+
+/// The gapped-edge family's box (`GAP_BOX`), its front's top edge's ends carrying
+/// `ends`' gaps in place; refused when the checker does not pass it.
+fn gapEdgeBox(ends: GapEnds) !Body {
+    var body = try helpers.boxAt(Tolerance.fromZone(ZONE), vec.ZERO3, GAP_BOX);
+    errdefer body.deinit();
+    for (body.vertices.items) |*v| {
+        const p = body.geometry.points.items[@backingInt(v.point)];
+        if (p[1] != 0 or p[2] != GAP_BOX[2]) continue;
+        v.gap = ends.gaps[if (p[0] == 0) 0 else 1] * ZONE;
+    }
+    var report = try check.run(talloc.allocator(), &body, .global);
+    defer report.deinit(talloc.allocator());
+    if (report.first() != null) return error.NotBuilt;
+    return body;
+}
+
+/// What meets the gapped edge at `point` (`GapMeet`).
+fn gapMeeting(meet: GapMeet, point: Vec3) !Body {
+    return switch (meet) {
+        .corner_above => offEndMeeting(.{ .name = "", .toward = vec.Z3 }, point, vec.X3),
+        .corner_bisector => offEndMeeting(.{ .name = "", .toward = .{ 0, -std.math.sqrt1_2, std.math.sqrt1_2 } }, point, vec.X3),
+        .ridge_across => offEndMeeting(.{ .name = "", .across = std.math.pi / 2.0 }, point, vec.X3),
+        .ridge_turned => offEndMeeting(.{ .name = "", .across = 0.3 }, point, vec.X3),
+        .side => helpers.boxAt(Tolerance.fromZone(ZONE), .{ point[0] - GAP_DEPTH, point[1], point[2] - GAP_DEPTH }, .{ point[0] + GAP_DEPTH, point[1] + 2 * GAP_DEPTH, point[2] + GAP_DEPTH }),
+    };
 }
