@@ -1013,6 +1013,34 @@ const HA_TURNS = [_]f64{ TURN_AT_ANGLE, TURN_AT_ANGLE - TURN_BAND, 1e-2, -TURN_A
 const HA_HULL_NUDGES = [_]vec.Vec3{ HA_HULL_NUDGE, .{ -1.5e-4, 2e-4, -2e-4 }, .{ -2.5e-4, 2e-4, -2e-4 }, .{ -2e-4, -2e-4, -2e-4 }, .{ -2e-4, 2e-4, 2e-4 } };
 /// The plate's zones of the family: its own by its size, and the hull's.
 const HA_ZONES = [_]f64{ HA_COARSE, 1e-5 };
+/// Find gz (the locus_solids session on 35e1aa5e, run 94749), as the fuzzer drew it, all at
+/// the tests' zone: the box over `GZ_FIRST` turned `GZ_FIRST_TURN` about `GZ_FIRST_AXIS`
+/// through the grid's middle, moved `GZ_FIRST_MOVE` and nudged `GZ_FIRST_NUDGE`; with the
+/// wall with a gap of `GZ_WALL_XSECTS` tolerances about `GZ_WALL_AT` across `GZ_WALL_LO` to
+/// `GZ_WALL_HI` turned `GZ_WALL_TURN` about x, moved `GZ_WALL_MOVE` and nudged
+/// `GZ_WALL_NUDGE`; less the hull of `GZ_HULL` turned `GZ_HULL_TURN` about x and nudged
+/// `GZ_HULL_NUDGE`; then the box over `GZ_BOX` nudged `GZ_BOX_NUDGE` and each of
+/// `GZ_BOX_SHIFTS` more in x. The box's side lies 1.5e-5 inside the wall's thin side
+/// (6e-5 thick), one plane to the boolean, its front edge kept on its own line; then the
+/// side 1.25e-5 and 1.75e-5 inside, and 1e-5 outside the wall's side (`gzChain`).
+const GZ_FIRST = [2]vec.Vec3{ .{ 2, 1, 3 }, .{ 3, 4, 4 } };
+const GZ_FIRST_TURN: f64 = 1e-6;
+const GZ_FIRST_AXIS: vec.Vec3 = .{ 1, 2, 3 };
+const GZ_FIRST_MOVE: vec.Vec3 = .{ 0, 0, -1 };
+const GZ_FIRST_NUDGE: vec.Vec3 = .{ 2e-3, -1.9999999943156576e-5, 0 };
+const GZ_WALL_XSECTS: f64 = 3;
+const GZ_WALL_AT: vec.Vec3 = .{ 3, 1, 2 };
+const GZ_WALL_LO: vec.Vec3 = .{ 3, 1, 0 };
+const GZ_WALL_HI: vec.Vec3 = .{ 4, 2, 3 };
+const GZ_WALL_TURN: f64 = 0.3;
+const GZ_WALL_MOVE: vec.Vec3 = .{ 0, -0.5, 0 };
+const GZ_WALL_NUDGE: vec.Vec3 = .{ 2.0000000042632993e-5, 0, -2e-5 };
+const GZ_HULL = [_]vec.Vec3{ .{ 4, 2, 1 }, .{ 2, 4, 4 }, .{ 3, 4, 3 }, .{ 4, 1, 2 }, .{ 0, 1, 3 }, .{ 0, 3, 1 }, .{ 1, 4, 1 }, .{ 0, 3, 0 } };
+const GZ_HULL_TURN: f64 = 0.014142253476507214;
+const GZ_HULL_NUDGE: vec.Vec3 = .{ -2e-3, -1.999999994275749e-5, -1.999999994275749e-5 };
+const GZ_BOX = [2]vec.Vec3{ .{ 0, 1, 0 }, .{ 3, 4, 4 } };
+const GZ_BOX_NUDGE: vec.Vec3 = .{ 5e-6, -2e-5, 2e-3 };
+const GZ_BOX_SHIFTS = [_]f64{ 0, -2.5e-6, 2.5e-6, -2.5e-5 };
 /// The families' six moves (`expectMovedAlike`): in place, a quarter and a half turn about
 /// z, mirrored, far out, far out mirrored.
 const GI_MOVES = [_]Affine{
@@ -5865,6 +5893,93 @@ fn placedAbout(shape: *const Body, axis: vec.Vec3, turn: f64, move: vec.Vec3, nu
     return transform.transform(talloc.allocator(), shape, &place, .{}, diag);
 }
 
+/// Find gz's chain (`GZ_FIRST` …), every solid moved by `move` first, its box shifted
+/// `shift` in x: the first box ∪ the wall − the hull, made and sound, and the second box;
+/// the first box and the chain's other solids (the wall, the hull) given for the chain
+/// mirrored. The caller frees all five.
+fn gzChain(shift: f64, move: *const Affine, diag: *Diagnostics) ![5]Body {
+    var first_shape = try boxFrom(GZ_FIRST[0], GZ_FIRST[1], tol, diag);
+    defer first_shape.deinit();
+    var wall_shape = try euWall(GZ_WALL_AT, GZ_WALL_LO, GZ_WALL_HI, GZ_WALL_XSECTS, diag);
+    defer wall_shape.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &GZ_HULL, diag);
+    defer hull_shape.deinit();
+    var box_shape = try boxFrom(GZ_BOX[0], GZ_BOX[1], tol, diag);
+    defer box_shape.deinit();
+    var placed: [4]Body = undefined;
+    var count: usize = 0;
+    defer for (placed[0..count]) |*body| body.deinit();
+    placed[0] = try placedAbout(&first_shape, vec.normalized(GZ_FIRST_AXIS).?, GZ_FIRST_TURN, GZ_FIRST_MOVE, GZ_FIRST_NUDGE, diag);
+    count += 1;
+    placed[1] = try placedAbout(&wall_shape, vec.X3, GZ_WALL_TURN, GZ_WALL_MOVE, GZ_WALL_NUDGE, diag);
+    count += 1;
+    placed[2] = try placedAbout(&hull_shape, vec.X3, GZ_HULL_TURN, vec.ZERO3, GZ_HULL_NUDGE, diag);
+    count += 1;
+    placed[3] = try placedAbout(&box_shape, vec.X3, 0, vec.ZERO3, vec.add(GZ_BOX_NUDGE, .{ shift, 0, 0 }), diag);
+    count += 1;
+    var moved: [4]Body = undefined;
+    var made: usize = 0;
+    errdefer for (moved[0..made]) |*body| body.deinit();
+    for (&placed, &moved) |*body, *out| {
+        out.* = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+        made += 1;
+    }
+    var joined = try solid_boolean.tests.sound(&moved[0], &moved[1], .@"union");
+    defer joined.deinit();
+    const cut = try solid_boolean.tests.sound(&joined, &moved[2], .difference);
+    return .{ cut, moved[3], moved[0], moved[1], moved[2] };
+}
+
+test "Fuzz solids: a gap between two marks of faces' line within reach of a face's boundary at its middle only is beside that face, a box's side inside a thin wall, its edge's line off its merged end, the chain mirrored, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find gz on 35e1aa5e (run 94749): box ∪ wall − hull, then
+    // with a box whose side lies 1.5e-5 inside the wall's thin side (6e-5 thick), one plane
+    // to the boolean, its front edge kept on its own line (D28), 1.5e-5 off the vertex the
+    // side's corner merged into. The union's front face and the hull's face that passes
+    // through its plane at the mouth between the wall's slot and the pocket the hull cut
+    // share two vertices 6e-5 apart, and between them the front face is open: the gap's
+    // middle lay 1.5e-5 from that edge's line and the rest of the gap's middle stretch
+    // beyond reach of every edge. The overlap rules took the gap by its middle, on the
+    // front face's boundary, and read the faces of one shell touching along it (`pinched`)
+    // on a union the boolean made with no section there. A gap outside a face by its loops
+    // is on its boundary only where it keeps within reach of it all along
+    // (`planar_faces.keepsWithin`). The box shifted by each of `GZ_BOX_SHIFTS` in x, the
+    // chain moved whole by each of the moves, the last step either way round through the
+    // solids oracles; every operation of the chain in place mirrored as made or refused
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (GZ_BOX_SHIFTS) |shift| {
+        var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (GI_MOVES, 0..) |move, m| {
+            errdefer std.debug.print("the box shifted {e} in x, move {d}\n", .{ shift, m });
+            var chain = try gzChain(shift, &move, &diag);
+            defer for (&chain) |*body| body.deinit();
+            outcomes[m] = try expectStepEitherWay(&chain[0], &chain[1], &diag);
+        }
+        errdefer std.debug.print("the box shifted {e}: {any}\n", .{ shift, outcomes[0] });
+        try expectMovedAlike(&outcomes);
+        // The find: the union made
+        if (shift == 0) try testing.expect(outcomes[0][0] == .made);
+        // The chain as drawn, mirrored as made or refused
+        var chain = try gzChain(shift, &GI_MOVES[0], &diag);
+        defer for (&chain) |*body| body.deinit();
+        for (oracle.OPS) |op| {
+            errdefer std.debug.print("the box shifted {e}, the {t} mirrored\n", .{ shift, op });
+            const steps = [_]oracle.Step{ .{ .other = chain[3], .op = .@"union" }, .{ .other = chain[4], .op = .difference }, .{ .other = chain[1], .op = op } };
+            var made: ?Body = solid_boolean.pipeline.boolean(talloc.allocator(), &chain[0], &chain[1], op, .{}, &diag, null) catch |err| blk: {
+                try oracle.clean(err);
+                break :blk null;
+            };
+            defer if (made) |*body| body.deinit();
+            if (made) |*result| {
+                try oracle.expectMirrored(&chain[2], &steps, result, SOLID_REACH, &diag);
+            } else try oracle.expectMirroredRefused(&chain[2], steps[0..2], &chain[1], op, &diag);
+            diag.clear();
+        }
+    }
+}
+
 test "Fuzz solids: a vertex the paves put on an edge of a face is on that face by record, not by its height over the face's plane, turned, mirrored, far and either way round" {
     talloc.begin();
     defer talloc.end();
@@ -7816,6 +7931,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // inside the plate's wedge where the classification read it outside (four coedges;
         // ordered by the class)
         "solids 2 2 3 2 4 1 3 3 2 10 10 11 14 2 2 2 1 2 2 3 3 4 0 3 6 3 11 9 14 12 1 1 1 7 1 0 0 0 1 2 2 2 2 2 2 1 2 1 4 1 4 0 0 4 3 0 3 6 2 10 7 8 12 0",
+        // The locus_solids session on 35e1aa5e (gz, run 94749): box ∪ wall − hull, then ∪ a
+        // box whose side lies 1.5e-5 inside the wall's thin side; the hull's face passing the
+        // front face's open mouth between two shared vertices 6e-5 apart, the gap's middle
+        // 1.5e-5 from an edge's line kept off its merged end, was read touching along it
+        // (`pinched` on a made union; a gap off a face by its loops is on its boundary only
+        // within reach all along, `planar_faces.keepsWithin`)
+        "solids 0 2 3 1 4 3 4 0 3 7 1 13 10 -2 2 3 3 3 1 5 3 3 4 1 1 2 2 0 3 0 0 3 11 -1 8 13 0 2 1 8 4 2 1 2 4 4 3 4 3 4 1 2 0 1 3 0 3 1 1 4 1 0 3 0 0 0 5 1 14 10 10 15 1 3 0 0 3 1 4 0 4 2 3 3 8 13 5 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

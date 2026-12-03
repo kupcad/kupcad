@@ -2248,7 +2248,14 @@ kernel's own sheets are made by the overlay and are not run through it again (Le
 grades every sheet it loads); for solids with planar faces, since 2026-11-12,
 `query/overlap.zig`: two faces meet only on both their boundaries (what they share, by
 `intersect/planar_faces.zig`, within `xsect` of an edge of each, a piece a gap between
-crossings in both faces, the crossings at one place along the faces' line not ordered
+crossings in both faces, a gap outside a face by its loops in it only where it keeps within
+`xsect` of the face's boundary all along, not where its middle does (`planar_faces.keepsWithin`:
+a hull's face across the mouth between a thin wall's slot and a pocket, 6e-5 between two
+vertices it shares with a union's front, the gap's middle 1.5e-5 from an edge whose line a
+merge had left off its end vertex and 5e-6 of the gap beyond reach of every edge, read
+touching the front along the gap, `pinched` on a union the boolean made with no section
+there, find gz, 2026-12-03; a notch the tolerance wide, its mouth within reach of its sides
+all along, stays a pinch), the crossings at one place along the faces' line not ordered
 across it, every pair of a place and each of its crossings with each of the next place's
 asked, as the paves ask their merged vertices (`planar_faces.Along.places`: ordered across
 by the outward normals summed, which a mirror turns over while the line need not, a hull's

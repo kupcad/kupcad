@@ -521,7 +521,8 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, fa: types.FaceIndex, b
     }
 
     // A piece is a gap between crossings, each end in both faces and the gap in both by its
-    // middle, as the paves cut a section (`boolean/pave.zig`'s face–face): a gap's middle
+    // middle, or along a face's boundary where it keeps within reach of it all along (`gapIn`),
+    // as the paves cut a section (`boolean/pave.zig`'s face–face): a gap's middle
     // can be within the zone of a face whose end of it is twice that outside, and a piece
     // reaching that end put a point of one face's boundary on the other face (the overlap
     // rules' find in the solids fuzzer, 2026-11-13: a box's corner the intersection
@@ -554,7 +555,7 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, fa: types.FaceIndex, b
                 if (!points[j].in_both) continue;
                 const m = points[i];
                 const n = points[j];
-                if (!try inBoth(a, fa, b, fb, .{ .p = vec.lerp(m.p, n.p, 0.5), .gap = 0, .ends = .{ m.vertex, n.vertex } }, tol, band, diag)) continue;
+                if (!try gapInBoth(a, fa, b, fb, m, n, tol, band, diag)) continue;
                 try pieces.append(allocator, .{ .a = m.p, .b = n.p, .gap_a = m.gap, .gap_b = n.gap, .vertex_a = m.vertex, .vertex_b = n.vertex });
                 joined[i] = true;
                 joined[j] = true;
@@ -667,6 +668,154 @@ fn inBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceInd
     const taken_b = try band.take(b, fb, at.p, in_b, diag);
     return taken_a != .outside and taken_b != .outside;
 }
+
+/// Whether the gap between marks `m` and `n` lies in both faces, their boundaries
+/// included: its middle placed in both before either decides, outside either settling it
+/// (as `inBoth`), and taken in each (`gapIn`).
+fn gapInBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceIndex, m: Mark, n: Mark, tol: Tolerance, band: *Band, diag: *Diagnostics) Error!bool {
+    const mid: At = .{ .p = vec.lerp(m.p, n.p, 0.5), .gap = 0, .ends = .{ m.vertex, n.vertex } };
+    const in_a = try placedAt(a, fa, mid, tol, diag);
+    const in_b = try placedAt(b, fb, mid, tol, diag);
+    if (in_a == .outside or in_b == .outside) return false;
+    const taken_a = try gapIn(a, fa, m, n, mid, in_a, tol, band, diag);
+    const taken_b = try gapIn(b, fb, m, n, mid, in_b, tol, band, diag);
+    return taken_a and taken_b;
+}
+
+/// Whether the gap between marks `m` and `n`, its middle `mid` at `placed_at` against face
+/// `f` of `body` (`placedAt`, not outside), lies in the face, its boundary included. Inside
+/// by its middle, or on the boundary by record (a face's own edge), it does; within reach
+/// of the boundary by its middle and inside by the face's loops, it does too, the gap
+/// crossing no boundary between its ends (the marks are every crossing). Within reach by its
+/// middle and outside by the loops, it lies on the boundary only where it keeps within reach
+/// of it all along (`keepsWithin`): one point of it in reach is no run of it, as one point
+/// of a segment out of reach is not (the slit's mouth in `meet`). Judged by its middle alone, a
+/// hull's face passing the mouth between a thin wall's slot and a pocket, 6e-5 across
+/// between two of the face's vertices, lay within reach of the face's boundary at its middle
+/// only, by an edge whose line a merge had left 1.5e-5 off its end vertex toward the mouth
+/// (D28), and beyond reach of every edge for 5e-6 of the gap: the overlap rules read the two
+/// faces of one shell touching across the mouth (`pinched`) where they meet at the two
+/// vertices alone, and the boolean that made the union had cut no section there (the
+/// locus_solids session on 35e1aa5e, gz). Within reach all along, the gap is a pinch's: a
+/// notch as wide as the tolerance, its sides at 26.6° to the faces' line, kept within reach
+/// of the other face across its whole mouth (`boolean/degeneracy_test.zig`'s spike thinner
+/// than the tolerance at its root). At the reach to rounding (D27), the whole gap's measure
+/// is taken in `band`'s world; the middle's own decides nothing more.
+fn gapIn(body: *const Body, f: types.FaceIndex, m: Mark, n: Mark, mid: At, placed_at: in_face.Placed, tol: Tolerance, band: *Band, diag: *Diagnostics) Error!bool {
+    if (placed_at == .inside or try mid.ends[0].endsAnEdgeOf(mid.ends[1], body, f, diag)) return true;
+    if (try in_face.byLoops(body, f, mid.p, null, diag) != .outside) return true;
+    return switch (try keepsWithin(body, f, m, n, tol, diag)) {
+        .same => true,
+        .apart => false,
+        .at_tolerance => |c| try band.take(body, f, mid.p, .{ .at_tolerance = c }, diag) == .boundary,
+    };
+}
+
+/// Whether the segment between marks `m` and `n` keeps within reach of face `f`'s boundary
+/// all along: every point of it within the intersection tolerance of the boundary
+/// (`in_face.boundaryDistance`, as `placed` puts a point with no gap on it) or within its
+/// reach of an end (each end on the boundary by its own decision, its gap its own). Its
+/// farthest point is found by halving the segment until each part is settled: within reach
+/// where one straight edge, loop vertex or end holds both its ends within reach (the
+/// distance to a segment or a point is convex along a line, so it holds all between), or
+/// where the distances' change along the part (at most the point's, a Lipschitz bound,
+/// what a curved edge leaves) keeps the part's farthest within reach; beyond it where one
+/// point is, which settles the segment; at the reach to rounding (D27) where a part the
+/// band long is neither.
+fn keepsWithin(body: *const Body, f: types.FaceIndex, m: Mark, n: Mark, tol: Tolerance, diag: *Diagnostics) Error!canonical.Verdict {
+    const span: Span = .{
+        .body = body,
+        .f = f,
+        .m = m,
+        .n = n,
+        .length = vec.distance(m.p, n.p),
+        .decide = .{ .tol = tol, .scale = canonical.magnitude(&.{ m.p, n.p }) },
+        .reach = incidence.reach(tol, 0),
+        .diag = diag,
+    };
+    var at: ?canonical.Comparison = null;
+    if (try span.beyond(0, try span.farthest(0), 1, try span.farthest(1), &at)) return .apart;
+    return if (at) |c| .{ .at_tolerance = c } else .same;
+}
+
+/// The segment `keepsWithin` measures, from mark `m` (at 0) to mark `n` (at 1).
+const Span = struct {
+    body: *const Body,
+    f: types.FaceIndex,
+    m: Mark,
+    n: Mark,
+    length: f64,
+    decide: incidence.Decider,
+    reach: f64,
+    diag: *Diagnostics,
+
+    fn at(self: Span, t: f64) Vec3 {
+        return vec.lerp(self.m.p, self.n.p, t);
+    }
+
+    /// How far the point at `t` lies beyond what reaches it: the face's boundary, or an
+    /// end less that end's gap.
+    fn farthest(self: Span, t: f64) Error!f64 {
+        const p = self.at(t);
+        return @min(self.toEnds(p), try in_face.boundaryDistance(self.body, self.f, p, self.diag));
+    }
+
+    fn toEnds(self: Span, p: Vec3) f64 {
+        return @min(vec.distance(p, self.m.p) - self.m.gap, vec.distance(p, self.n.p) - self.n.gap);
+    }
+
+    /// Whether a point between `t0` and `t1` (their distances `d0`, `d1`) lies beyond reach;
+    /// `at_reach` the comparison of a part whose farthest is at the reach to rounding.
+    fn beyond(self: Span, t0: f64, d0: f64, t1: f64, d1: f64, at_reach: *?canonical.Comparison) Error!bool {
+        for ([_]f64{ d0, d1 }) |d| switch (self.decide.within(d, self.reach)) {
+            .same => {},
+            .apart => return true,
+            .at_tolerance => |c| if (at_reach.* == null) {
+                at_reach.* = c;
+            },
+        };
+        if (try self.heldByOne(t0, t1)) return false;
+        const along = self.length * (t1 - t0);
+        // The farthest a point between can lie: each distance grows at most as the point
+        // moves
+        const bound = canonical.Comparison.distance((d0 + d1 + along) / 2, self.reach, self.decide.scale);
+        if (canonical.verdict(&.{bound}) == .same) return false;
+        if (along <= 2 * bound.band) {
+            if (at_reach.* == null) at_reach.* = bound;
+            return false;
+        }
+        const t = (t0 + t1) / 2;
+        const d = try self.farthest(t);
+        return try self.beyond(t0, d0, t, d, at_reach) or try self.beyond(t, d, t1, d1, at_reach);
+    }
+
+    /// Whether one convex part of what reaches the segment (an end, a loop's vertex, a
+    /// straight edge) holds the points at `t0` and `t1` within reach, and so every point
+    /// between.
+    fn heldByOne(self: Span, t0: f64, t1: f64) Error!bool {
+        const p0 = self.at(t0);
+        const p1 = self.at(t1);
+        for ([_]Mark{ self.m, self.n }) |end| {
+            if (self.holds(@max(vec.distance(p0, end.p), vec.distance(p1, end.p)) - end.gap)) return true;
+        }
+        var loops = traverse.Loops.init(self.body, self.f);
+        while (loops.next() catch return corrupt(self.diag)) |l| {
+            const v = self.body.loop(l).vertex;
+            if (v != .none and self.holds(@max(vec.distance(p0, self.body.point(v)), vec.distance(p1, self.body.point(v))))) return true;
+            var it = traverse.Coedges.init(self.body, l);
+            while (it.next() catch return corrupt(self.diag)) |c| {
+                const e = self.body.coedge(c).edge;
+                if (self.body.edge(e).curve.kind != .line) continue;
+                if (self.holds(@max(in_face.edgeDistance(self.body, e, p0), in_face.edgeDistance(self.body, e, p1)))) return true;
+            }
+        }
+        return false;
+    }
+
+    fn holds(self: Span, d: f64) bool {
+        return self.decide.within(d, self.reach) == .same;
+    }
+};
 
 /// `place`, by record where one holds: a vertex of the face (`VertexOf.bounds`; eh), or
 /// the middle of a segment between the two ends of one of its straight edges, which is
