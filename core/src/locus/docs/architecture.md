@@ -1451,7 +1451,13 @@ importing only those before it, which the layering test holds):**
   top edge, inside the hull and touching it only at its ends, joined it to the top's
   fragment, read inside (`unclassified`; the locus_solids session on 8536a304, gi,
   2026-11-29).
-  A coplanar fragment's first sample on no partner's boundary decides it. Since
+  A coplanar fragment's first sample on no partner's boundary decides it, read at its
+  foot in the partner's plane, the point of the partner's surface the in-face decision
+  reads (as `departs` and the overlap rules' `onShell` place a probe): read where it lay,
+  in its own face's plane 1.5e-5 off the partner's, a sample of a plate's side past a
+  box's edge kept on its line 1.5e-5 from its chord was past the tolerance from the line
+  and inside by the chord, and a strip outside the box's side in both imprints was refused
+  (`imprint_unmatched`; the locus_solids session on 86fb10ff, hg, 2026-12-04). Since
   2026-11-14 (the 10K fuzz session; Leo): a fragment of the other operand over the same
   pieces is a twin whatever planes the two faces lie in (OCCT's same-domain faces by their
   edges: a strip of a face in the band where another face rising at 26.6° stays within the

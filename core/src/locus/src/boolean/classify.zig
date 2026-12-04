@@ -1094,13 +1094,23 @@ pub fn piecesOf(allocator: std.mem.Allocator, fragments: *const Fragments, i: us
 /// sample on a partner's boundary, or there to rounding, says nothing and the next decides
 /// (`planar_faces.placed`): the samples are the fragment's triangulation's, not the
 /// solids', and one at the tolerance to rounding refused in place what was made mirrored
-/// (ec).
+/// (ec). Each is placed at its foot in the partner's plane, the point of the partner's
+/// surface `placed` reads (as `departs` and the overlap rules' `onShell` place a probe):
+/// taken where it lies, in its own face's plane, the planes' distance counted against its
+/// reach of the partner's boundary. A plate's side 1.5e-5 beside a box's side, the box's
+/// edge on its source's line 1.5e-5 from the chord of its vertices (a hull's corner at one
+/// end, D28): a sample of the plate's strip past that edge lay 1.33e-5 from the line in the
+/// box's plane, on its boundary, but 2.007e-5 from it where it was, past the tolerance, and
+/// inside by the loops' chord, so the strip, rightly outside the box's side in both
+/// imprints, was refused (`imprint_unmatched`; the locus_solids session on 86fb10ff, hg).
 pub fn sameDomain(paves: *const Paves, body: *const Body, f: types.FaceIndex, other: usize, samples: []const Vec3, partners: []const u32, diag: *Diagnostics) Error!?Classified {
     for (samples) |p| {
         var on_a_boundary = false;
         for (partners) |g| {
             const face_g = types.FaceIndex.of(g);
-            switch (try planar_faces.placed(paves.operands[other], face_g, p, 0, paves.tol, diag)) {
+            const frame = planar_faces.frameOf(paves.operands[other], face_g).?;
+            const foot = vec.addScaled(p, frame.z, -vec.dot(vec.sub(p, frame.origin), frame.z));
+            switch (try planar_faces.placed(paves.operands[other], face_g, foot, 0, paves.tol, diag)) {
                 .outside => continue,
                 .boundary, .at_tolerance => {
                     on_a_boundary = true;

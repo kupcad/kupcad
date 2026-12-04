@@ -1144,6 +1144,38 @@ const HE_WALL_HI: vec.Vec3 = .{ 4, 4, 4 };
 const HE_WALL_TURN: f64 = std.math.pi;
 const HE_WALL_NUDGE: vec.Vec3 = .{ -1e-4, 5e-5, 1e-4 };
 const HE_WALL_SHIFTS = [_]vec.Vec3{ .{ 0, 0, 0 }, .{ 0, 2e-6, 0 }, .{ 0, -2e-6, 0 }, .{ 2e-5, 0, 0 }, .{ -2e-5, 0, 0 }, .{ 0, 0, 2e-5 } };
+/// Find hg (the locus_solids session on 86fb10ff, run 116194), as the fuzzer drew it, all at
+/// the tests' zone: the box over `HG_BOX` nudged `HG_BOX_NUDGE`; joined with the wall with a
+/// gap of `HG_GAP_XSECTS` tolerances about `HG_WALL_AT` across `HG_WALL_LO` to `HG_WALL_HI`,
+/// turned `HG_WALL_TURN` about y through the grid's middle, moved `HG_WALL_MOVE` and nudged
+/// `HG_WALL_NUDGE`; less the hull of `HG_HULL` nudged `HG_HULL_NUDGE` and each of
+/// `HG_HULL_SHIFTS` more; then the plate with a gap of `HG_GAP_XSECTS` tolerances about
+/// `HG_PLATE_AT` across `HG_PLATE_LO` to `HG_PLATE_HI`, turned a half turn about z, moved
+/// `HG_PLATE_MOVE` (the generator's extreme, the least subnormal: the nudge rounds it away)
+/// and nudged `HG_PLATE_NUDGE` and each of `HG_PLATE_SHIFTS` more. The plate's side lies
+/// 1.5e-5 beside the box's side (x = 1.00001), across the box's front edge, which keeps its
+/// source's line (y = 2e-5) while the hull's corner at its lower end lies 1.5e-5 off it
+/// (y = 5e-6): the side's boundary there is the line or the chord of its vertices
+/// (`hgChain`). The plate's shifts put its side 1.5e-5 (the find's), 1e-5, 5e-6 and 1.8e-5
+/// beside the box's and 1e-5 past it; the hull's put the corner 1.5e-5 and 1e-5 off the line.
+const HG_BOX = [2]vec.Vec3{ .{ 1, 0, 2 }, .{ 2, 3, 4 } };
+const HG_BOX_NUDGE: vec.Vec3 = .{ 1e-5, 2e-5, -1.9999999943156583e-5 };
+const HG_GAP_XSECTS: f64 = 2.1;
+const HG_WALL_AT: vec.Vec3 = .{ 1, 1, 1 };
+const HG_WALL_LO: vec.Vec3 = .{ 3, 0, 0 };
+const HG_WALL_HI: vec.Vec3 = .{ 4, 4, 2 };
+const HG_WALL_TURN: f64 = 1e-6;
+const HG_WALL_MOVE: vec.Vec3 = .{ 1, 0, 0 };
+const HG_WALL_NUDGE: vec.Vec3 = .{ 0, 2.000000005684342e-5, -2.000000005684342e-5 };
+const HG_HULL = [_]vec.Vec3{ .{ 0, 0, 2 }, .{ 3, 1, 1 }, .{ 2, 0, 0 }, .{ 1, 0, 3 }, .{ 4, 4, 4 }, .{ 0, 4, 0 }, .{ 4, 3, 4 }, .{ 2, 3, 1 } };
+const HG_HULL_NUDGE: vec.Vec3 = .{ 2e-5, 5e-6, -2e-3 };
+const HG_HULL_SHIFTS = [_]vec.Vec3{ .{ 0, 0, 0 }, .{ 0, 5e-6, 0 } };
+const HG_PLATE_AT: vec.Vec3 = .{ 1, 4, 3 };
+const HG_PLATE_LO: vec.Vec3 = .{ 1, 2, 0 };
+const HG_PLATE_HI: vec.Vec3 = .{ 3, 4, 4 };
+const HG_PLATE_MOVE: vec.Vec3 = .{ 0, 0, std.math.floatTrueMin(f64) };
+const HG_PLATE_NUDGE: vec.Vec3 = .{ -5e-6, -1.999999995736714e-5, 2.0000000042632864e-5 };
+const HG_PLATE_SHIFTS = [_]vec.Vec3{ .{ 0, 0, 0 }, .{ 5e-6, 0, 0 }, .{ 1e-5, 0, 0 }, .{ -3e-6, 0, 0 }, .{ 2.5e-5, 0, 0 } };
 /// Find fu (the locus_solids session on 634fd16f, session 3, run 148895), as the fuzzer drew
 /// it, all at the tests' zone: the plate with a gap of `FU_PLATE_XSECTS` tolerances about
 /// `FU_FIRST_AT` across `FU_FIRST_LO` to `FU_FIRST_HI`, moved `FU_FIRST_MOVE` and nudged
@@ -6355,6 +6387,96 @@ fn heChain(zone: f64, shift: vec.Vec3, move: *const Affine, diag: *Diagnostics) 
     return .{ cut, moved[3], moved[0], moved[1], moved[2] };
 }
 
+test "Fuzz solids: a fragment with no twin is checked against a face in one plane with it at its samples' feet in that face's plane, a side whose edge keeps its line off its chord, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find hg on 86fb10ff (run 116194): box ∪ wall − hull, then
+    // ∪ plate. The plate's side lies 1.5e-5 beside the box's side, one plane to the
+    // boolean, across the box's front edge, which keeps its source's line while the hull's
+    // corner at its lower end lies 1.5e-5 off that line. Both imprints end the box's side at
+    // the edge's merged vertices on the line, and the plate's side past them is a fragment
+    // with no twin, outside the box's side. The check of such a fragment
+    // (`classify.sameDomain`) placed its samples where they lay, in the plate's plane: one
+    // 1.33e-5 from the line in the box's plane was 2.007e-5 from it there, past the
+    // tolerance, and inside the side by the chord of its vertices, and every operation was
+    // refused either way round (`imprint_unmatched`). A sample is placed at its foot in the
+    // partner's plane. The hull shifted by each of `HG_HULL_SHIFTS`, the plate by each of
+    // `HG_PLATE_SHIFTS`, the chain moved whole by each of the moves, the last step either
+    // way round through the solids oracles; every operation of the chain in place mirrored
+    // as made or refused
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (HG_HULL_SHIFTS) |hull_shift| for (HG_PLATE_SHIFTS, 0..) |plate_shift, k| {
+        var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (GI_MOVES, 0..) |move, m| {
+            errdefer std.debug.print("the hull shifted ({e}, {e}, {e}), the plate shifted ({e}, {e}, {e}), move {d}\n", .{ hull_shift[0], hull_shift[1], hull_shift[2], plate_shift[0], plate_shift[1], plate_shift[2], m });
+            var chain = try hgChain(hull_shift, plate_shift, &move, &diag);
+            defer for (&chain) |*body| body.deinit();
+            outcomes[m] = try expectStepEitherWay(&chain[0], &chain[1], &diag);
+        }
+        errdefer std.debug.print("the hull shifted ({e}, {e}, {e}), the plate shifted ({e}, {e}, {e}): {any}\n", .{ hull_shift[0], hull_shift[1], hull_shift[2], plate_shift[0], plate_shift[1], plate_shift[2], outcomes });
+        try expectMovedAlike(&outcomes);
+        // The find: every operation made
+        if (hull_shift[1] == 0 and k == 0) for (outcomes[0]) |outcome| try testing.expect(outcome == .made);
+        // The chain as drawn, mirrored as made or refused
+        var chain = try hgChain(hull_shift, plate_shift, &GI_MOVES[0], &diag);
+        defer for (&chain) |*body| body.deinit();
+        for (oracle.OPS) |op| {
+            errdefer std.debug.print("the hull shifted ({e}, {e}, {e}), the plate shifted ({e}, {e}, {e}), the {t} mirrored\n", .{ hull_shift[0], hull_shift[1], hull_shift[2], plate_shift[0], plate_shift[1], plate_shift[2], op });
+            const steps = [_]oracle.Step{ .{ .other = chain[3], .op = .@"union" }, .{ .other = chain[4], .op = .difference }, .{ .other = chain[1], .op = op } };
+            var made: ?Body = solid_boolean.pipeline.boolean(talloc.allocator(), &chain[0], &chain[1], op, .{}, &diag, null) catch |err| blk: {
+                try oracle.clean(err);
+                break :blk null;
+            };
+            defer if (made) |*body| body.deinit();
+            if (made) |*result| {
+                try oracle.expectMirrored(&chain[2], &steps, result, SOLID_REACH, &diag);
+            } else try oracle.expectMirroredRefused(&chain[2], steps[0..2], &chain[1], op, &diag);
+            diag.clear();
+        }
+    };
+}
+
+/// Find hg's chain (`HG_BOX` …), the hull shifted `hull_shift` more and the plate
+/// `plate_shift` more, every solid moved by `move` first: the box ∪ the wall − the hull,
+/// made and sound, and the plate; the box and the chain's other solids (the wall, the hull)
+/// given for the chain mirrored. The caller frees all five.
+fn hgChain(hull_shift: vec.Vec3, plate_shift: vec.Vec3, move: *const Affine, diag: *Diagnostics) ![5]Body {
+    const xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, HG_GAP_XSECTS).?;
+    var box_shape = try boxFrom(HG_BOX[0], HG_BOX[1], tol, diag);
+    defer box_shape.deinit();
+    const wall_gap: GapShape = .{ .kind = .wall, .at = HG_WALL_AT, .lo = HG_WALL_LO, .hi = HG_WALL_HI, .xsects = xsects };
+    var wall_shape = try wall_gap.build(tol, diag);
+    defer wall_shape.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &HG_HULL, diag);
+    defer hull_shape.deinit();
+    const plate_gap: GapShape = .{ .kind = .plate, .at = HG_PLATE_AT, .lo = HG_PLATE_LO, .hi = HG_PLATE_HI, .xsects = xsects };
+    var plate_shape = try plate_gap.build(tol, diag);
+    defer plate_shape.deinit();
+    var placed: [4]Body = undefined;
+    var count: usize = 0;
+    defer for (placed[0..count]) |*body| body.deinit();
+    placed[0] = try placedAbout(&box_shape, vec.X3, 0, vec.ZERO3, HG_BOX_NUDGE, diag);
+    count += 1;
+    placed[1] = try placedAbout(&wall_shape, vec.Y3, HG_WALL_TURN, HG_WALL_MOVE, HG_WALL_NUDGE, diag);
+    count += 1;
+    placed[2] = try placedAbout(&hull_shape, vec.X3, 0, vec.ZERO3, vec.add(HG_HULL_NUDGE, hull_shift), diag);
+    count += 1;
+    placed[3] = try placedAbout(&plate_shape, vec.Z3, std.math.pi, HG_PLATE_MOVE, vec.add(HG_PLATE_NUDGE, plate_shift), diag);
+    count += 1;
+    var moved: [4]Body = undefined;
+    var made: usize = 0;
+    errdefer for (moved[0..made]) |*body| body.deinit();
+    for (&placed, &moved) |*body, *out| {
+        out.* = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+        made += 1;
+    }
+    var joined = try solid_boolean.tests.sound(&moved[0], &moved[1], .@"union");
+    defer joined.deinit();
+    const cut = try solid_boolean.tests.sound(&joined, &moved[2], .difference);
+    return .{ cut, moved[3], moved[0], moved[1], moved[2] };
+}
+
 test "Fuzz solids: a vertex the paves put on an edge of a face is on that face by record, not by its height over the face's plane, turned, mirrored, far and either way round" {
     talloc.begin();
     defer talloc.end();
@@ -8345,6 +8467,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // decided, refused in place (`at_tolerance`) and made mirrored, taken for a frame
         // difference at the band until he (every run is held to the plane)
         "solids 0 2 3 0 3 0 1 3 2 4 8 9 13 3 3 1 4 1 2 1 0 3 3 0 0 2 4 2 0 3 0 0 0 0 9 9 2 16 1",
+        // The locus_solids session on 86fb10ff (hg, run 116194): box ∪ wall − hull, then ∪
+        // plate; the plate's side 1.5e-5 beside the box's, across the box's edge kept on its
+        // line 1.5e-5 from its chord: the side's strip past the edge, with no twin and
+        // outside it in both imprints, was checked at a sample in its own plane, past the
+        // tolerance from the line there and inside by the chord (`imprint_unmatched`); a
+        // sample is placed at its foot in the partner's plane (`classify.sameDomain`)
+        "solids 0 1 2 0 3 2 4 1 3 5 7 10 5 3 3 3 1 3 1 3 4 1 0 4 1 0 2 0 1 7 2 11 12 12 0 3 1 8 0 0 2 3 1 1 2 0 0 1 0 3 4 4 4 0 4 0 4 3 4 2 3 1 1 1 7 3 14 12 1 3 3 0 3 1 1 3 4 2 4 3 0 4 0 2 1 4 10 11 1 2 4 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
