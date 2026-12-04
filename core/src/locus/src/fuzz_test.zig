@@ -8474,6 +8474,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // tolerance from the line there and inside by the chord (`imprint_unmatched`); a
         // sample is placed at its foot in the partner's plane (`classify.sameDomain`)
         "solids 0 1 2 0 3 2 4 1 3 5 7 10 5 3 3 3 1 3 1 3 4 1 0 4 1 0 2 0 1 7 2 11 12 12 0 3 1 8 0 0 2 3 1 1 2 0 0 1 0 3 4 4 4 0 4 0 4 3 4 2 3 1 1 1 7 3 14 12 1 3 3 0 3 1 1 3 4 2 4 3 0 4 0 2 1 4 10 11 1 2 4 0",
+        // The locus session on 86fb10ff (hh, run 252828): plate ∪ box ∩ box ∪ hull; a
+        // face's plane 1.6e-5 off its corners and 1.5e-5 from a coplanar face of another
+        // solid that its corners kept 3.1e-5 from: never paired in place (the face
+        // index's boxes by the zone from the edges), paired and read `faces_intersect`
+        // moved to 3e5 (the boxes hold the face's surface's reach, `index.readBox`)
+        "solids 3 0 3 4 1 4 0 1 4 2 1 3 2 8 11 6 14 3 1 0 2 4 1 2 0 3 0 1 7 0 1 0 2 -1 2 1 11 0 2 0 0 4 1 4 2 4 1 3 8 13 4 16 2 1 1 8 2 4 4 0 0 0 4 0 0 4 1 4 3 4 0 4 0 1 0 3 4 0 2 0 2 0 0 0 0 2 13 8 3 0 1 6 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

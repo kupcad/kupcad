@@ -11,10 +11,41 @@ const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
 const bbox = @import("../topology/bbox.zig");
 const bvh_mod = @import("../spatial/bvh.zig");
+const canonical = @import("../geometry/canonical.zig");
 const Body = body_mod.Body;
 const Box3 = geometry.Box3;
 const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
+
+/// The box a face is read within by the rules that pair faces through the index: its
+/// edges' bounds and its vertices' points, each grown by its gap; then by twice the zone
+/// and the largest edge gap, as far as the checker lets the face's surface lie off its
+/// edges (`edge_off_surface`), the rules reading a face by its surface; then by the zone
+/// and D27's band at the face's size, half the reach of two faces read within twice the
+/// zone of each other. Grown by the zone alone from the edges, a face whose plane lay 1.6e-5
+/// off its corners, 1.5e-5 from a coplanar face of another solid that its corners kept 3.1e-5
+/// from, was never paired with it in place, the boxes along the axes, and paired and read
+/// `faces_intersect` once the body was turned 0.014 rad and moved to 3e5 (the locus session
+/// on 86fb10ff, hh; audit 2026-12-04, A2 and A5).
+fn readBox(body: *const Body, f: types.FaceIndex, face_box: Box3, diag: *Diagnostics) Error!Box3 {
+    var held = face_box;
+    var reach: f64 = 0;
+    var loops = traverse.Loops.init(body, f);
+    while (loops.next() catch return corrupt(diag)) |l| {
+        var coedges = traverse.Coedges.init(body, l);
+        while (coedges.next() catch return corrupt(diag)) |c| {
+            const e = body.edge(body.coedge(c).edge);
+            reach = @max(reach, e.gap);
+            for ([_]types.VertexIndex{ e.start, e.end }) |v| {
+                var at = Box3.empty;
+                at.grow(body.point(v));
+                held = Box3.merge(held, at.inflated(body.vertex(v).gap));
+            }
+        }
+    }
+    const band = canonical.Comparison.distance(0, body.tol.zone, canonical.magnitude(&.{ held.min, held.max })).band;
+    return held.inflated(body.tol.xsect + reach + body.tol.zone + band);
+}
 
 pub const FaceIndex = struct {
     /// The live faces, in the order the shells list them: item `i` of the BVH is
@@ -50,7 +81,7 @@ pub const FaceIndex = struct {
                 const face_box = bbox.faceBounds(body, f) catch return corrupt(diag);
                 box = Box3.merge(box, face_box);
                 try faces.append(allocator, f);
-                try boxes.append(allocator, face_box.inflated(body.tol.zone));
+                try boxes.append(allocator, try readBox(body, f, face_box, diag));
             }
         }
         var tree = try bvh_mod.Bvh.build(allocator, boxes.items);
