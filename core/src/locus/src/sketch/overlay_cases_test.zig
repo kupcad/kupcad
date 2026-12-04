@@ -15,12 +15,16 @@ const primitives = @import("../construct/primitives.zig");
 const transform = @import("../construct/transform.zig");
 const mass = @import("../measure/mass.zig");
 const boolean = @import("boolean.zig");
+const offset = @import("offset.zig");
 const overlap = @import("overlap.zig");
 const check = @import("../topology/check.zig");
 const Vec2 = vec.Vec2;
 
 const tol = Tolerance.fromZone(1e-5);
 const PI = std.math.pi;
+/// The memory an overlay of a few hundred edges may take at most: its work grows with its
+/// edges and their cuts, not with how many copies of one edge it holds (find hk).
+const COPIES_MEMORY_LIMIT: usize = 256 << 20;
 
 const Outcome = struct { made: bool, code: ?diagnostics.Code = null, faces: usize = 0, loops: usize = 0, edges: usize = 0, vertices: usize = 0, area: f64 = 0, checker_ok: bool = false, sheet_rule: ?diagnostics.Code = null };
 
@@ -253,6 +257,104 @@ test "sketch booleans: a triangle's tip outside a square's side, between the zon
             const got = try booleanOutcome(&.{ &a, &b }, op);
             try testing.expectEqual(!case.refused, got.made);
             if (case.refused) try testing.expectEqual(diagnostics.Code.below_feature_size, got.code.?) else try testing.expect(got.checker_ok);
+        }
+    };
+}
+
+/// A ring's edge from `a` to `b` as the sketch fuzzer draws it: a line, or the arc through
+/// both whose centre is `bulge` of the half-chord off the chord's middle, to the left for
+/// a positive bulge.
+fn drawn(a: Vec2, b: Vec2, bulge: ?f64, ccw: bool) primitives.OutlineEdge {
+    const k = bulge orelse return .{ .a = a, .b = b };
+    const half = vec.scale2(vec.sub2(b, a), 0.5);
+    const c = vec.add2(vec.add2(a, half), vec.scale2(vec.perp2(half), k));
+    return .{ .a = a, .b = b, .arc = .{ .c = c, .r = vec.distance2(a, c), .ccw = ccw } };
+}
+
+test "offset: a sheet whose offset's vertices lie closer than the zone, cut round among themselves pass after pass, takes the work of its edges, not of their copies (find hk)" {
+    // The sketch fuzzer's find hk (2026-12-05): two rings with arcs, offset 2e-5 with a
+    // bevel; the offset's vertices near (1, 2) lie closer than the zone, and each pass of
+    // the cuts cut the pieces between them at one another. The copies of one edge were cut
+    // copy by copy, every pair of copies asked again: an edge 6177 copies deep, 78
+    // million cuts and 2 GB at the eighth pass, past the fuzzer's two minutes on a loaded
+    // runner. Cut once per edge, its copies taking its pieces, the work is the edges'
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const first = [_]primitives.OutlineEdge{
+        drawn(.{ 3, 5 }, .{ 1, 2 }, -0.5, true),
+        drawn(.{ 1, 2 }, .{ 1, 2 }, null, true),
+        drawn(.{ 1, 2 }, .{ 4, 4 }, 1, true),
+        drawn(.{ 4, 4 }, .{ 3, 5 }, -1, false),
+    };
+    const second = [_]primitives.OutlineEdge{
+        drawn(.{ 5, 5 }, .{ 3, 3 }, -1, false),
+        drawn(.{ 3, 3 }, .{ 0, 2 }, null, true),
+        drawn(.{ 0, 2 }, .{ 4, 5 }, null, true),
+        drawn(.{ 4, 5 }, .{ 2, 1 }, null, true),
+        drawn(.{ 2, 1 }, .{ 1, 3 }, -0.5, true),
+        drawn(.{ 1, 3 }, .{ 2, 2 }, null, true),
+        drawn(.{ 2, 2 }, .{ 2, 0 }, -0.5, true),
+        drawn(.{ 2, 0 }, .{ 5, 5 }, -1, false),
+    };
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{ &first, &second }, &diag);
+    defer sheet.deinit();
+    var limited: std.heap.DebugAllocator(.{ .enable_memory_limit = true }) = .init;
+    defer _ = limited.deinit();
+    limited.requested_memory_limit = COPIES_MEMORY_LIMIT;
+    // Refused as it was, the passes never settling (`MAX_CUT_PASSES`), within the limit
+    try testing.expectError(error.LimitExceeded, offset.offset(limited.allocator(), &sheet, 2 * tol.zone, .bevel, -1e15, .{}, &diag));
+    try testing.expectEqual(diagnostics.Code.limit_exceeded, diag.first().?.code);
+}
+
+test "overlay: copies of one edge, given either way, lines and arcs, cut by a bar across them take the pieces of one edge: a union, an intersection and a difference alike with the copies and without, at every turn, mirrored or not (find hk)" {
+    // A and B squares side by side; D the half disc right of their shared side, its chord
+    // on that side; E the region between D's arc, given the other way, and a frame to its
+    // right; C a bar across the shared side and the arc, cutting both. The shared side is
+    // A's going up and B's and D's going down, the arc D's one way and E's the other: each
+    // copy given the other way takes its first copy's cuts from the far end. Given again
+    // (A or B, E and C), every outcome is the one without
+    talloc.begin();
+    defer talloc.end();
+    const arc_c: Vec2 = .{ 2, 1 };
+    for ([_]f64{ 0, PI / 2.0, PI / 4.0, 0.3 }) |angle| for ([_]bool{ false, true }) |mirrored| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const a_edges = [_]primitives.OutlineEdge{ .{ .a = .{ 0, 0 }, .b = .{ 2, 0 } }, .{ .a = .{ 2, 0 }, .b = .{ 2, 2 } }, .{ .a = .{ 2, 2 }, .b = .{ 0, 2 } }, .{ .a = .{ 0, 2 }, .b = .{ 0, 0 } } };
+        const b_edges = [_]primitives.OutlineEdge{ .{ .a = .{ 2, 0 }, .b = .{ 4, 0 } }, .{ .a = .{ 4, 0 }, .b = .{ 4, 2 } }, .{ .a = .{ 4, 2 }, .b = .{ 2, 2 } }, .{ .a = .{ 2, 2 }, .b = .{ 2, 0 } } };
+        const d_edges = [_]primitives.OutlineEdge{ .{ .a = .{ 2, 0 }, .b = .{ 2, 2 }, .arc = .{ .c = arc_c, .r = 1, .ccw = true } }, .{ .a = .{ 2, 2 }, .b = .{ 2, 0 } } };
+        const e_edges = [_]primitives.OutlineEdge{ .{ .a = .{ 2, 0 }, .b = .{ 3.5, -0.5 } }, .{ .a = .{ 3.5, -0.5 }, .b = .{ 3.5, 2.5 } }, .{ .a = .{ 3.5, 2.5 }, .b = .{ 2, 2 } }, .{ .a = .{ 2, 2 }, .b = .{ 2, 0 }, .arc = .{ .c = arc_c, .r = 1, .ccw = false } } };
+        const c_edges = [_]primitives.OutlineEdge{ .{ .a = .{ 1, 0.6 }, .b = .{ 3.2, 0.6 } }, .{ .a = .{ 3.2, 0.6 }, .b = .{ 3.2, 1.4 } }, .{ .a = .{ 3.2, 1.4 }, .b = .{ 1, 1.4 } }, .{ .a = .{ 1, 1.4 }, .b = .{ 1, 0.6 } } };
+        var shapes: [5]Body = undefined;
+        var made: usize = 0;
+        defer for (shapes[0..made]) |*b| b.deinit();
+        for ([_][]const primitives.OutlineEdge{ &a_edges, &b_edges, &d_edges, &e_edges, &c_edges }) |edges| {
+            var plain = try primitives.outlines(talloc.allocator(), tol, &.{edges}, &diag);
+            defer plain.deinit();
+            var placed = if (mirrored) try transform.transform(talloc.allocator(), &plain, &mat.Affine.mirror(vec.X3), .{}, &diag) else try plain.clone(talloc.allocator());
+            defer placed.deinit();
+            shapes[made] = try turned(&placed, angle, &diag);
+            made += 1;
+        }
+        const a = &shapes[0];
+        const b = &shapes[1];
+        const d = &shapes[2];
+        const e = &shapes[3];
+        const c = &shapes[4];
+        for ([_]boolean.Op{ .@"union", .intersection, .difference }) |op| {
+            errdefer std.debug.print("turned {d}, mirrored {}, {t}\n", .{ angle, mirrored, op });
+            const once = try booleanOutcome(&.{ a, b, d, e, c }, op);
+            // A difference takes the first from the rest: its copies are of the rest
+            const twice = if (op == .difference) try booleanOutcome(&.{ a, b, b, d, e, e, c, c }, op) else try booleanOutcome(&.{ a, a, b, d, e, e, c, c }, op);
+            try testing.expect(once.made);
+            if (op == .@"union") try testing.expect(once.checker_ok);
+            try testing.expectEqual(once.made, twice.made);
+            try testing.expectEqual(once.faces, twice.faces);
+            try testing.expectEqual(once.loops, twice.loops);
+            try testing.expectEqual(once.edges, twice.edges);
+            try testing.expectEqual(once.vertices, twice.vertices);
+            try testing.expectApproxEqAbs(once.area, twice.area, 1e-12);
         }
     };
 }

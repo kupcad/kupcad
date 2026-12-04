@@ -879,8 +879,9 @@ removes the roots and Shewchuk expansions evaluate the polynomial
 (`backups/locus-plan/research/li-chen-egc.md` §2). What exactness cannot do is put an
 arc's welded ends on its circle; those reconciliations (edges between the same two
 vertices within the zone of each other are one edge, every vertex within the zone of an
-edge cuts it, the pieces cut again until a pass cuts nothing) are the welding's, not the
-predicates'. A piece keeps its given edge's curve, however short (D28's rule in the plane):
+edge cuts it, the pieces cut again until a pass cuts nothing, each edge cut once however
+many inputs or contributions give it, its copies taking its pieces) are the welding's, not
+the predicates'. A piece keeps its given edge's curve, however short (D28's rule in the plane):
 an arc piece within the zone of its chord is one edge with a line between its ends only
 where there is such a line, and is the line's then; alone it is an arc of its circle still.
 Taken for its chord, as every such piece once was, it left its circle's tangent by half

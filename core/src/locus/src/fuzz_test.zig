@@ -8488,6 +8488,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // a touch from outside, the count at two (a clean crossing ending a place says the
         // side past it, `raycast.cleanSide`)
         "chain 2 4 2 6 4 0 6 2 0 1 1 3 0 3 4 3 6 5 4 5 0 4 4 6 0 2 3 1 1 1 3 0 3 2 1 1 1 1 1 0 1 3 1 2 3 6",
+        // The locus session on 871cf560 (hk, run past two minutes): a sheet of two rings,
+        // arcs in each, offset 2e-5 with a bevel; the offset's vertices near (1, 2) closer
+        // than the zone, cut round among themselves pass after pass, and the copies of each
+        // edge cut copy by copy: 6177 copies of one edge, 78 million cuts at the eighth
+        // pass, 13 s and 2 GB alone, past the bound on a loaded runner (cut once per edge,
+        // its copies taking its pieces; refused `limit_exceeded` as before, in 0.2 s)
+        "chain 2 4 3 5 1 2 1 2 4 4 1 1 1 1 1 3 1 1 0 0 8 5 5 3 3 0 2 4 5 2 1 1 3 2 2 2 0 1 0 0 3 4 2 1 1 1 3 1 1 1 1 0 0 1 1 1 10 2 5",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

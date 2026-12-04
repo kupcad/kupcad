@@ -172,6 +172,9 @@ pub const Overlay = struct {
 
     const Box = struct { min: Vec2, max: Vec2 };
     const EdgeKey = struct { a: u32, b: u32, arc: u64 };
+    /// A given edge's geometry, whichever way it is given: its ends from the lesser, and
+    /// its arc's circle and sense that way round (`kind` 0 for a line).
+    const GivenKey = struct { a: u32, b: u32, cx: u64, cy: u64, r: u64, kind: u8 };
 
     pub fn init(allocator: std.mem.Allocator, tol: Tolerance) Overlay {
         return .{ .allocator = allocator, .tol = tol, .welder = grid.PointWelder.init(tol.zone), .center_welder = grid.PointWelder.init(tol.zone) };
@@ -446,13 +449,37 @@ pub const Overlay = struct {
         // edges a zone apart (`onLine`, `AtTolerance`) taken one way round and passed them
         // the other (the solids fuzzer on 9015ab26, dx)
         const n = self.given.items.len;
-        const order_by_x = try allocator.alloc(u32, n);
+        // Copies of one edge (an edge's contributions, as `piecesAsGiven` lists them, or
+        // inputs sharing a side) are cut once, at their first copy, and each takes that
+        // copy's pieces: no decision here asks which input an edge is of, and cut copy by
+        // copy, every pair of copies was asked again and every cut made once per copy, the
+        // work growing as the square of the copies (the locus fuzzer's find hk, 2026-12-05:
+        // an offset's vertices closer than the zone, cut round among themselves pass after
+        // pass, an edge 6177 copies deep and 78 million cuts at the eighth pass)
+        const first_copy = try allocator.alloc(u32, n);
+        defer allocator.free(first_copy);
+        var copies = std.AutoHashMapUnmanaged(GivenKey, u32).empty;
+        defer copies.deinit(allocator);
+        try copies.ensureTotalCapacity(allocator, @intCast(n));
+        var firsts: usize = 0;
+        for (self.given.items, first_copy, 0..) |g, *first, i| {
+            const entry = copies.getOrPutAssumeCapacity(givenKey(g));
+            if (!entry.found_existing) {
+                entry.value_ptr.* = @intCast(i);
+                firsts += 1;
+            }
+            first.* = entry.value_ptr.*;
+        }
+        const order_by_x = try allocator.alloc(u32, firsts);
         defer allocator.free(order_by_x);
         const boxes = try allocator.alloc(Box, n);
         defer allocator.free(boxes);
         var size: f64 = 0;
-        for (self.given.items, 0..) |g, i| {
-            order_by_x[i] = @intCast(i);
+        var k_first: usize = 0;
+        for (self.given.items, first_copy, 0..) |g, first, i| {
+            if (first != i) continue;
+            order_by_x[k_first] = @intCast(i);
+            k_first += 1;
             boxes[i] = self.boxOf(g);
             size = @max(size, magnitude2(boxes[i].min), magnitude2(boxes[i].max));
         }
@@ -474,7 +501,8 @@ pub const Overlay = struct {
         defer allocator.free(by_x);
         for (by_x, 0..) |*v, i| v.* = @intCast(i);
         std.mem.sort(u32, by_x, self.points.items, byPointX);
-        for (boxes, 0..) |box, i| {
+        for (order_by_x) |i| {
+            const box = boxes[i];
             var lo: usize = 0;
             var hi: usize = by_x.len;
             while (lo < hi) {
@@ -507,13 +535,26 @@ pub const Overlay = struct {
             const band = canonical.Comparison.distance(0, self.tol.zone, self.sizeAt(magnitude2(at))).band;
             if (@abs(y.t - x.t) * scale <= band) return error.AtTolerance;
         };
+        // Each first copy's cuts, `[start, end)` into `cuts`
+        const cut_range = try allocator.alloc([2]u32, n);
+        defer allocator.free(cut_range);
+        @memset(cut_range, .{ 0, 0 });
+        var at: usize = 0;
+        while (at < cuts.items.len) {
+            const gi = cuts.items[at].given;
+            const start = at;
+            while (at < cuts.items.len and cuts.items[at].given == gi) at += 1;
+            cut_range[gi] = .{ @intCast(start), @intCast(at) };
+        }
         var merged = std.AutoHashMapUnmanaged(EdgeKey, u32).empty;
         defer merged.deinit(allocator);
-        var at: usize = 0;
-        for (self.given.items, 0..) |g, gi| {
+        for (self.given.items, first_copy) |g, first| {
+            // A copy given the other way walks its first copy's cuts from the far end
+            const along = g.a == self.given.items[first].a;
+            const its = cuts.items[cut_range[first][0]..cut_range[first][1]];
             var from = g.a;
-            while (at < cuts.items.len and cuts.items[at].given == gi) : (at += 1) {
-                const v = cuts.items[at].vertex;
+            for (0..its.len) |c| {
+                const v = its[if (along) c else its.len - 1 - c].vertex;
                 if (v == from) continue;
                 try self.piece(&merged, g, from, v);
                 from = v;
@@ -1020,6 +1061,15 @@ pub const Overlay = struct {
     /// cocircular within the zone have the same bits) and which way round it runs in the
     /// edge's own direction (the two halves of a circle share their ends and their
     /// circle, and are two arcs).
+    fn givenKey(g: Given) GivenKey {
+        const forward = g.a < g.b;
+        const a = if (forward) g.a else g.b;
+        const b = if (forward) g.b else g.a;
+        const arc = g.arc orelse return .{ .a = a, .b = b, .cx = 0, .cy = 0, .r = 0, .kind = 0 };
+        const ccw = if (forward) arc.ccw else !arc.ccw;
+        return .{ .a = a, .b = b, .cx = @bitCast(arc.c[0]), .cy = @bitCast(arc.c[1]), .r = @bitCast(arc.r), .kind = if (ccw) 1 else 2 };
+    }
+
     fn arcKey(arc: Arc) u64 {
         var h = std.hash.Wyhash.init(0);
         h.update(std.mem.asBytes(&arc.c));
