@@ -1885,7 +1885,7 @@ const Provenance = struct {
     /// farther from its own plane (a wall's outer side given a coplanar face's plane 7.5e-6
     /// in, 1.75e-5 from the cavity's side it was 2.5e-5 from: the void touched its outer
     /// shell, the 10K fuzz session, 2026-11-15). The features of both operands: what the
-    /// face may come near is what the paves put on a face of its group (`onGroup`: its own
+    /// face may come near is what the paves put on a face of its group (`on_group`, found once: its own
     /// corners, and what lies on a face it is one plane with, which every plane of the
     /// group holds within reach; an edge by a pave of it there); every other feature, of
     /// its own operand or the other's, the paves found apart from the group, and the result
@@ -1909,6 +1909,20 @@ const Provenance = struct {
     fn keepsApart(self: *Provenance, group: []const u32, n_a: u32, target: surfaces.Plane, diag: *Diagnostics) Error!Press {
         const p = self.paves;
         var to_rounding: ?Press = null;
+        // The merged vertices on the group's faces, found once: asked of every vertex and
+        // edge of both operands per member, a box flush with 400 comb teeth took 32.6 s
+        // (audit 2026-12-04, C2)
+        var on_group = try std.DynamicBitSetUnmanaged.initEmpty(p.allocator, p.points.items.len);
+        defer on_group.deinit(p.allocator);
+        {
+            var on: std.ArrayList(u32) = .empty;
+            defer on.deinit(p.allocator);
+            for (group) |member| {
+                const g = nodeFace(member, n_a);
+                try p.verticesOn(g.operand, g.face, &on);
+                for (on.items) |m| on_group.set(m);
+            }
+        }
         for (group) |member| {
             const g = nodeFace(member, n_a);
             const body = p.operands[g.operand];
@@ -1918,12 +1932,12 @@ const Provenance = struct {
             for (p.operands, 0..) |other, k| {
                 for (other.vertices.items, 0..) |v, vi| {
                     const m = p.vertex_of[k][vi];
-                    if (v.tombstone or m == pave.NONE or self.onGroup(group, n_a, m)) continue;
+                    if (v.tombstone or m == pave.NONE or on_group.isSet(m)) continue;
                     if (pressOf(g, try self.brought(body, f, own, target, other.point(types.VertexIndex.of(vi)), incidence.reach(p.tol, v.gap), .measured, diag), &to_rounding)) |press| return press;
                 }
                 edges: for (other.edges.items, 0..) |e, ei| {
                     if (e.flags.tombstone or e.flags.degenerate or e.coedge == .none or e.curve.kind != .line) continue;
-                    for (p.edge_paves[k][ei].items) |at| if (self.onGroup(group, n_a, at.vertex)) continue :edges;
+                    for (p.edge_paves[k][ei].items) |at| if (on_group.isSet(at.vertex)) continue :edges;
                     const a = other.point(e.start);
                     const b = other.point(e.end);
                     const reach = planar_faces.edgeReach(other, &e, p.tol);
@@ -2001,16 +2015,6 @@ const Provenance = struct {
         if (within == .apart or @abs(own.height(q)) <= reach) return .apart;
         if (foot == .measured and try in_face.classify(body, f, q, in_face.uvOf(body, f, q), 0, diag) == .outside) return .apart;
         return within;
-    }
-
-    /// Whether the paves put merged vertex `m` on a face of `group` (`Paves.onFace`, its
-    /// boundary included): what a face of the group may come near (`keepsApart`).
-    fn onGroup(self: *const Provenance, group: []const u32, n_a: u32, m: u32) bool {
-        for (group) |member| {
-            const g = nodeFace(member, n_a);
-            if (self.paves.onFace(g.operand, g.face, m)) return true;
-        }
-        return false;
     }
 
     /// Face `g`'s corners and the merged vertices on it, each its merged vertex with its gap
