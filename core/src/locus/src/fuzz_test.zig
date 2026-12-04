@@ -1095,6 +1095,28 @@ const HC_BOX_NUDGE: vec.Vec3 = .{ -2e-5, 0, -1.9999999943156583e-5 };
 const HC_FAR_TURN: f64 = 1e-9;
 const HC_FAR_AXIS: vec.Vec3 = .{ 1, 2, 3 };
 const HC_FAR: vec.Vec3 = .{ 1000, -2000, 500 };
+/// Find hd (the locus_solids session on e2f02498, run 266899), as the fuzzer drew it, all
+/// at the tests' zone: the plate with a gap of `HD_PLATE_XSECTS` tolerances about
+/// `HD_PLATE_AT` across `HD_PLATE_LO` to `HD_PLATE_HI`, nudged `HD_PLATE_NUDGE`, joined
+/// with the flat tetrahedron with a gap of each of `HD_TETRA_XSECTS` tolerances about
+/// `HD_TETRA_AT`, turned `HD_TURN` about `HD_AXIS` through the grid's middle, moved
+/// `HD_TETRA_MOVE` and nudged by each of `HD_TETRA_NUDGES` (the find's first). The union's
+/// section at `oracle.SLICE_AT` of its height crosses the tetrahedron alone: a strip
+/// 1.02e-5 to 1.04e-5 across and 1.4 long whose ends are cut 1.3e-4 rad off its sides
+/// (`hdOperands`).
+const HD_PLATE_AT: vec.Vec3 = .{ 3, 4, 1 };
+const HD_PLATE_LO: vec.Vec3 = .{ 0, 2, 1 };
+const HD_PLATE_HI: vec.Vec3 = .{ 3, 3, 3 };
+const HD_PLATE_XSECTS: f64 = 3;
+const HD_PLATE_NUDGE: vec.Vec3 = .{ 2e-5, 2e-5, 2e-5 };
+const HD_TETRA_AT: vec.Vec3 = .{ 0, 2, 2 };
+const HD_TETRA_LO: vec.Vec3 = .{ 1, 2, 2 };
+const HD_TETRA_HI: vec.Vec3 = .{ 3, 4, 3 };
+const HD_TETRA_XSECTS = [_]f64{ 2.1, 2.5, 3 };
+const HD_TURN: f64 = 0.7853981633974483;
+const HD_AXIS: vec.Vec3 = .{ 1, 2, 3 };
+const HD_TETRA_MOVE: vec.Vec3 = .{ 0, 0, -1 };
+const HD_TETRA_NUDGES = [_]vec.Vec3{ .{ -1.999999997235156e-5, 2e-5, 0 }, .{ -2e-5, 2e-5, 0 }, .{ 0, 2e-5, 0 }, .{ -2e-5, 0, 0 }, .{ 2e-5, -2e-5, 0 } };
 /// Find fu (the locus_solids session on 634fd16f, session 3, run 148895), as the fuzzer drew
 /// it, all at the tests' zone: the plate with a gap of `FU_PLATE_XSECTS` tolerances about
 /// `FU_FIRST_AT` across `FU_FIRST_LO` to `FU_FIRST_HI`, moved `FU_FIRST_MOVE` and nudged
@@ -6157,6 +6179,66 @@ test "Fuzz solids: a mouth between two corners of a face twice the tolerance apa
     };
 }
 
+test "Fuzz solids: a section a strip about the zone across, its ends cut a hair off its sides, is refused a sliver, not merged into a hole outside every face, a flat tetrahedron joined with a plate, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find hd on e2f02498 (run 266899): plate ∪ tetrahedron,
+    // the union's section. The plane crosses the flat tetrahedron alone, a strip 1.02e-5 to
+    // 1.04e-5 across, 1.4 long, its ends cut 1.3e-4 rad off its sides; the sketch's build
+    // merged each side with an end into one line from tip to tip, its corners 9.6e-6 and
+    // 9.8e-6 off it, two edges between the same two vertices: a cycle of no area, a hole in
+    // no face (`NotValid`). The merge now keeps the sense the cycle has over its
+    // half-edges (`sketch/boolean.zig` `cyclePieces`), and the strip is a face narrower than
+    // the zone, refused by design. The tetrahedron with each of `HD_TETRA_XSECTS` and
+    // `HD_TETRA_NUDGES`, both solids moved by each of the moves, joined either way round,
+    // made or refused cleanly, and each union made sliced through the solids oracle's
+    // section (`expectSliced`): before, 60 of the 180 sections failed (`NotValid`)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (HD_TETRA_XSECTS) |xsects| for (HD_TETRA_NUDGES, 0..) |nudge, k| for (GI_MOVES, 0..) |move, m| {
+        errdefer std.debug.print("the tetrahedron {d} tolerances thin, nudged ({e}, {e}, {e}), move {d}\n", .{ xsects, nudge[0], nudge[1], nudge[2], m });
+        var operands = try hdOperands(xsects, nudge, &move, &diag);
+        defer for (&operands) |*body| body.deinit();
+        for ([_][2]*const Body{ .{ &operands[0], &operands[1] }, .{ &operands[1], &operands[0] } }, 0..) |pair, order| {
+            errdefer std.debug.print("the operands' order {d}\n", .{order});
+            var joined = solid_boolean.pipeline.boolean(talloc.allocator(), pair[0], pair[1], .@"union", .{}, &diag, null) catch |err| {
+                try oracle.clean(err);
+                diag.clear();
+                continue;
+            };
+            defer joined.deinit();
+            try expectSliced(&joined, true, &diag);
+            // The find: its section refused, a sliver
+            if (xsects == HD_TETRA_XSECTS[0] and k == 0 and m == 0) {
+                var index = try solid_query.FaceIndex.build(talloc.allocator(), &joined, &diag);
+                defer index.deinit(talloc.allocator());
+                const z = index.box.min[2] + oracle.SLICE_AT * index.box.size()[2];
+                try testing.expectError(error.Degenerate, section.slice(talloc.allocator(), &joined, z, .{}, &diag));
+                try testing.expectEqual(diagnostics.Code.sliver_face, diag.first().?.code);
+            }
+            diag.clear();
+        }
+    };
+}
+
+/// Find hd's operands (`HD_PLATE_AT` …), the tetrahedron `xsects` tolerances thin and
+/// nudged `nudge`, both moved by `move`: the plate and the tetrahedron.
+fn hdOperands(xsects: f64, nudge: vec.Vec3, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    const plate_gap: GapShape = .{ .kind = .plate, .at = HD_PLATE_AT, .lo = HD_PLATE_LO, .hi = HD_PLATE_HI, .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, HD_PLATE_XSECTS).? };
+    const tetra_gap: GapShape = .{ .kind = .tetrahedron, .at = HD_TETRA_AT, .lo = HD_TETRA_LO, .hi = HD_TETRA_HI, .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, xsects).? };
+    var plate_shape = try plate_gap.build(tol, diag);
+    defer plate_shape.deinit();
+    var tetra_shape = try tetra_gap.build(tol, diag);
+    defer tetra_shape.deinit();
+    var plate = try placedAbout(&plate_shape, vec.X3, 0, vec.ZERO3, HD_PLATE_NUDGE, diag);
+    defer plate.deinit();
+    var tetra = try placedAbout(&tetra_shape, vec.normalized(HD_AXIS).?, HD_TURN, HD_TETRA_MOVE, nudge, diag);
+    defer tetra.deinit();
+    var moved_plate = try transform.transform(talloc.allocator(), &plate, move, .{}, diag);
+    errdefer moved_plate.deinit();
+    return .{ moved_plate, try transform.transform(talloc.allocator(), &tetra, move, .{}, diag) };
+}
+
 test "Fuzz solids: a vertex the paves put on an edge of a face is on that face by record, not by its height over the face's plane, turned, mirrored, far and either way round" {
     talloc.begin();
     defer talloc.end();
@@ -8127,6 +8209,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // overlap rules refused the union the boolean made (`at_tolerance`; the rules run on
         // a pair past the minimum feature size by their rounding, `overlap.refuseNear`)
         "solids 0 0 4 1 2 1 4 0 0 8 2 11 7 -1 14 3 1 1 7 1 0 3 2 4 2 4 2 4 0 4 1 4 2 1 2 3 4 3 4 1 0 0 4 2 11 13 3 15 0 3 0 2 4 1 4 1 4 3 2 -2 14 -1 13 0 1 0 2 3 1 2 0 1 3 1 3 12 -1 3 0 2 2 2",
+        // The locus_solids session on e2f02498 (hd, run 266899): plate ∪ flat tetrahedron
+        // turned 45°; the union's section a strip about the zone across whose ends lie
+        // 1.3e-4 rad off its sides, merged by the sketch's build into two edges between one
+        // pair of vertices, a cycle of no area read as a hole in no face (`NotValid`; the
+        // merge keeps the cycle's sense, `sketch/boolean.zig` `cyclePieces`, and the strip is
+        // refused a sliver)
+        "solids 3 0 5 3 0 3 4 2 3 1 1 3 2 7 7 7 3 1 3 3 2 3 0 1 3 2 2 4 2 2 3 0 3 2 10 7 -2 8 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

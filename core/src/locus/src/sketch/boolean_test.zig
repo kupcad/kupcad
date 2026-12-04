@@ -7,7 +7,8 @@ const talloc = @import("../test_alloc.zig");
 const vec = @import("../math/vec.zig");
 const mat = @import("../math/mat.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
-const Diagnostics = @import("../diagnostics.zig").Diagnostics;
+const diagnostics = @import("../diagnostics.zig");
+const Diagnostics = diagnostics.Diagnostics;
 const Body = @import("../topology/body.zig").Body;
 const primitives = @import("../construct/primitives.zig");
 const transform = @import("../construct/transform.zig");
@@ -35,6 +36,21 @@ const STRIP_REACH: f64 = 1;
 /// The most rings and points `drawnSheet` takes.
 const MOST_RINGS: usize = 4;
 const MOST_DRAWN: usize = 32;
+/// Find hd's section (the solids session on e2f02498, run 266899) as the overlay made it,
+/// round it: a strip 1.02e-5 to 1.04e-5 across and 1.4 long between its tips (the second
+/// point and the fourth), its ends cut 1.3e-4 rad off its sides, its two other corners
+/// 9.8e-6 and 9.6e-6 off the line between the tips.
+const HD_STRIP = [_]Vec2{ .{ 1.1918471596522497, 1.3242552770600788 }, .{ 1.0014797253043322, 0.00146300468908151 }, .{ 1.0123614854036047, 0.0770048191864642 }, .{ 1.202938902479053, 1.401254728084897 } };
+/// Factors on how far the strip's points lie across the line between its tips: the find's;
+/// its corners a percent nearer and farther (within the zone of the line still), 3%
+/// farther (past it), 3% nearer (the overlay cuts a side at the other's corner), and twice
+/// as far.
+const HD_ACROSS = [_]f64{ 1, 0.99, 1.01, 1.03, 0.97, 2 };
+/// The strip's turns about the origin, and where it is moved.
+const HD_TURNS = [_]f64{ 0, PI / 2.0, PI, 0.3 };
+const HD_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -2e5 } };
+/// A square about the strip, the strip a hole in it.
+const HD_SQUARE = [_]Vec2{ .{ 0, -1 }, .{ 3, -1 }, .{ 3, 3 }, .{ 0, 3 } };
 
 fn areaOf(body: *const Body) !f64 {
     var diag = Diagnostics.init(talloc.allocator());
@@ -610,5 +626,60 @@ test "sketch booleans: two discs tangent inside, nearly one radius, in place, tu
                 try testing.expectEqual(b.loops, got.loops);
             } else base = got;
         };
+    };
+}
+
+test "even-odd fill: a strip about the zone across, its ends cut a hair off its sides, is a sliver refused or a face of its area, never merged into a cycle of no area, turned, mirrored and far, alone and as a hole" {
+    // The solids session's find hd (2026-12-04): a flat tetrahedron's section, the strip
+    // `HD_STRIP`. The build merged each side with an end into one line from tip to tip,
+    // the corners within the zone of it: two edges between the same two vertices, a cycle
+    // of no area, told a hole and nested in no face (`NotValid`). The merge keeps the
+    // cycle's sense over its half-edges (`cyclePieces`): the strip is a face narrower than
+    // the zone, refused (`sliver_face`), or, its corners past the zone of the line, a face
+    // of its area. As a hole the merge keeps it a hole, a slit of no area or the strip.
+    // The strip's points moved across the line between its tips by each of `HD_ACROSS`,
+    // turned by each of `HD_TURNS`, mirrored or not, moved by each of `HD_SHIFTS`: before,
+    // the strip alone failed in 48 of the 96 (`NotValid`)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const tip = HD_STRIP[1];
+    const along = vec.normalized2(vec.sub2(HD_STRIP[3], tip)).?;
+    const across = vec.perp2(along);
+    for (HD_ACROSS) |factor| for (HD_TURNS) |turn| for ([_]bool{ false, true }) |mirrored| for (HD_SHIFTS) |shift| {
+        const place = struct {
+            fn at(p: Vec2, angle: f64, mirror: bool, by: Vec2) Vec2 {
+                const q: Vec2 = if (mirror) .{ -p[0], p[1] } else p;
+                return vec.add2(.{ @cos(angle) * q[0] - @sin(angle) * q[1], @sin(angle) * q[0] + @cos(angle) * q[1] }, by);
+            }
+        };
+        var strip: [HD_STRIP.len]Vec2 = undefined;
+        for (HD_STRIP, &strip) |p, *q| {
+            const d = vec.sub2(p, tip);
+            const widened = vec.add2(tip, vec.add2(vec.scale2(along, vec.dot2(d, along)), vec.scale2(across, factor * vec.dot2(d, across))));
+            q.* = place.at(widened, turn, mirrored, shift);
+        }
+        var square: [HD_SQUARE.len]Vec2 = undefined;
+        for (HD_SQUARE, &square) |p, *q| q.* = place.at(p, turn, mirrored, shift);
+        const own = @abs(primitives.signedArea(&strip)) / 2;
+        var perimeter: f64 = 0;
+        for (strip, 0..) |p, k| perimeter += vec.distance2(p, strip[(k + 1) % strip.len]);
+        errdefer std.debug.print("across {d}, turned {d}, mirrored {}, moved ({d}, {d}): {any}\n", .{ factor, turn, mirrored, shift[0], shift[1], diag.first() });
+        // Alone: a face of its area, or refused a sliver
+        if (boolean.evenOdd(talloc.allocator(), tol, &.{&strip}, &diag)) |made| {
+            var sheet = made;
+            defer sheet.deinit();
+            try testing.expect(factor != 1);
+            try testing.expectApproxEqAbs(own, try areaOf(&sheet), tol.zone * perimeter);
+        } else |err| {
+            try testing.expectEqual(error.Degenerate, err);
+            try testing.expectEqual(diagnostics.Code.sliver_face, diag.first().?.code);
+        }
+        diag.clear();
+        // A hole of the square: the square less the strip, the strip a slit at most
+        var holed = try boolean.evenOdd(talloc.allocator(), tol, &.{ &square, &strip }, &diag);
+        defer holed.deinit();
+        try testing.expectApproxEqAbs(12 - own, try areaOf(&holed), tol.zone * perimeter);
     };
 }

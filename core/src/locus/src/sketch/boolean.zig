@@ -170,7 +170,7 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
     var n_pieces: u32 = 0;
     for (0..n_cycles) |ci| {
         piece_starts[ci] = n_pieces;
-        n_pieces += mergePieces(o, halves.items[starts.items[ci]..starts.items[ci + 1]], pieces[n_pieces..], uses, tol);
+        n_pieces += cyclePieces(o, halves.items[starts.items[ci]..starts.items[ci + 1]], pieces[n_pieces..], uses, tol);
     }
     piece_starts[n_cycles] = n_pieces;
     const vertex_of = try allocator.alloc(types.VertexIndex, o.points.items.len);
@@ -188,8 +188,6 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
     var si: u32 = 0;
     for (0..n_cycles) |ci| {
         spec_starts[ci] = si;
-        var area: f64 = 0;
-        const from = o.point(pieces[piece_starts[ci]].a);
         for (pieces[piece_starts[ci]..piece_starts[ci + 1]]) |piece| {
             if (vertex_of[piece.a] == .none) vertex_of[piece.a] = try b.vertex(o.points.items[piece.a]);
             if (vertex_of[piece.b] == .none) vertex_of[piece.b] = try b.vertex(o.points.items[piece.b]);
@@ -199,9 +197,8 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
                 specs[si] = spec;
                 si += 1;
             }
-            area += areaTerm(o, piece, from);
         }
-        areas[ci] = area / 2.0;
+        areas[ci] = cycleArea(o, pieces[piece_starts[ci]..piece_starts[ci + 1]]);
     }
     spec_starts[n_cycles] = si;
     // Each hole's face: the outer cycle it lies in (`nestCycles`); the region is on
@@ -264,6 +261,42 @@ const Piece = struct { a: u32, b: u32, arc: ?overlay_mod.Arc, first: u32, last: 
 /// end.
 const Passed = struct { off: f64 = 0, far: f64 = 0 };
 
+/// The cycle's half-edges as pieces (`mergePieces`), or each half-edge a piece of its own
+/// where merging them would change the cycle's sense, outer or hole (its area's sign, as
+/// `build` tells them apart): the sense is the cycle's area over its half-edges, as the
+/// overlay reads its own cycles (`walkCycles`), and merging moves each side up to the
+/// zone, so a region narrower than the two zones its sides move by can come out bounding
+/// nothing. A strip 1.02e-5 to 1.04e-5 across, its ends
+/// cut 1.3e-4 rad off its sides (a flat tetrahedron sliced across, 1.4 long), had each side
+/// merged with an end into one line from tip to tip, its corners 9.6e-6 and 9.8e-6 off it:
+/// two edges between the same two vertices, a cycle of no area, read as a hole outside every
+/// outer loop (`NotValid`; the solids session on e2f02498, find hd). Kept as the overlay
+/// made it, the strip is a face narrower than the zone, refused by design (`sliver_face`,
+/// `Degenerate`). One reading for every cycle: a hole merged to no area, a slit, is a hole
+/// still.
+fn cyclePieces(o: *const Overlay, halves: []const u32, out: []Piece, uses: []const u32, tol: Tolerance) u32 {
+    for (halves, 0..) |h, i| out[i] = halfPiece(o, h, i);
+    const outer = cycleArea(o, out[0..halves.len]) > 0;
+    const n = mergePieces(o, halves, out, uses, tol);
+    if ((cycleArea(o, out[0..n]) > 0) == outer) return n;
+    for (halves, 0..) |h, i| out[i] = halfPiece(o, h, i);
+    return @intCast(halves.len);
+}
+
+/// The half-edge `h`, the `i`-th of its cycle, as a piece of its own.
+fn halfPiece(o: *const Overlay, h: u32, i: usize) Piece {
+    return .{ .a = o.origin(h), .b = o.target(h), .arc = o.arcOf(h), .first = h, .last = h, .at = @intCast(i) };
+}
+
+/// A cycle's signed area, by its pieces about its first point (Green's theorem, an arc's
+/// segment exact): positive for an outer cycle.
+fn cycleArea(o: *const Overlay, pieces: []const Piece) f64 {
+    var twice: f64 = 0;
+    const from = o.point(pieces[0].a);
+    for (pieces) |piece| twice += areaTerm(o, piece, from);
+    return twice / 2.0;
+}
+
 /// The cycle's half-edges as pieces, consecutive ones on one line (collinear, the same
 /// way) or on one circle (the same centre, radius and sense) merged where the boundary
 /// passes their shared vertex once (`uses`), the merge wrapping
@@ -271,7 +304,7 @@ const Passed = struct { off: f64 = 0, far: f64 = 0 };
 fn mergePieces(o: *const Overlay, halves: []const u32, out: []Piece, uses: []const u32, tol: Tolerance) u32 {
     var n: u32 = 0;
     for (halves, 0..) |h, i| {
-        const piece = Piece{ .a = o.origin(h), .b = o.target(h), .arc = o.arcOf(h), .first = h, .last = h, .at = @intCast(i) };
+        const piece = halfPiece(o, h, i);
         const passed = if (n > 0 and uses[piece.a] == 1) continues(o, halves, out[n - 1], piece, tol) else null;
         if (passed) |merged| {
             out[n - 1].b = piece.b;
