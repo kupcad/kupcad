@@ -8339,6 +8339,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // 2e-4, `below_feature_size`) and made mirrored (every run is held to the plane,
         // `pave.Filler.alongBoundary`)
         "solids 2 1 3 1 2 3 4 3 3 5 12 6 1 2 10 3 3 0 3 4 1 3 3 4 1 1 10 1 2 6 0 3 1 7 3 4 0 4 3 2 0 1 2 3 3 4 3 0 0 0 1 0 1 2 1 3 1 10 3 2 11 1 3 3 1 5 0 1 4 0 3 4 0 0 4 0 0 1 6 3 5 10 0",
+        // The locus_solids session on 6e619eb1 (gn, run 45542): box − hull, the hull's face
+        // holding two runs from one merged vertex to another, their lines 2e-5 off the box's
+        // face to rounding, one read at the tolerance and one within it; the first found
+        // decided, refused in place (`at_tolerance`) and made mirrored, taken for a frame
+        // difference at the band until he (every run is held to the plane)
+        "solids 0 2 3 0 3 0 1 3 2 4 8 9 13 3 3 1 4 1 2 1 0 3 3 0 0 2 4 2 0 3 0 0 0 0 9 9 2 16 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
