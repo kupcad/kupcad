@@ -30,7 +30,8 @@
 //! is decided by what is on either side: the points halfway to the neighbouring places
 //! (the segment's ends neighbouring the first and the last, since along a tangent the
 //! segment stays within the zone of a curved face for √(2·r·zone), past any fixed step)
-//! are classified (`point_in_body.zig`), and the difference is the crossing; no
+//! are classified (`point_in_body.zig`), but past a candidate crossing cleanly at either
+//! end of the place its normal says the side; the difference is the crossing; no
 //! difference is a touch, reported as an entry and an exit at the same distance, which
 //! cancel (as the mesh engine reports a grazed corner).
 
@@ -189,9 +190,18 @@ pub fn cast(allocator: std.mem.Allocator, body: *const Body, index: *const FaceI
         // alone: along a tangent the segment stays within the zone of a curved face for
         // √(2·r·zone), and a side sampled there is on the boundary (the locus fuzzer's
         // find, the nightly of 2026-11-16: a touch 16 zones from its side was an exit)
-        const before_place = if (first > 0) try sides.between(first - 1) else try sides.at(@min(place[0].t / 2, place[0].t - SIDE_STEP_ZONES * zone));
+        // A run at the place's end crossing cleanly is where the segment leaves the
+        // boundary, as two clean crossings each are: its normal says the side beyond it,
+        // which a sample past it may read on the boundary of the place next (find hj: a
+        // ray past the line two extruded regions touch along left one cleanly and entered
+        // the other 5.7e-5 on, the two within the zone of each other between)
+        const before_place = if (last > first and sides.clean(first))
+            cleanSide(place[0], .before)
+        else if (first > 0) try sides.between(first - 1) else try sides.at(@min(place[0].t / 2, place[0].t - SIDE_STEP_ZONES * zone));
         const end_t = found.items[runs.items[last][0]].t;
-        const after_place = if (last + 1 < runs.items.len) try sides.between(last) else try sides.at(@max((end_t + length) / 2, end_t + SIDE_STEP_ZONES * zone));
+        const after_place = if (last > first and sides.clean(last))
+            cleanSide(found.items[runs.items[last][0]], .after)
+        else if (last + 1 < runs.items.len) try sides.between(last) else try sides.at(@max((end_t + length) / 2, end_t + SIDE_STEP_ZONES * zone));
         // In the solid or on its boundary, within the zone, is 1
         const before: i32 = @intFromBool(before_place != .outside);
         const after: i32 = @intFromBool(after_place != .outside);
@@ -220,6 +230,13 @@ pub fn cast(allocator: std.mem.Allocator, body: *const Body, index: *const FaceI
         }
     }
     return hits.toOwnedSlice(allocator);
+}
+
+/// The side of a clean crossing `c` the segment is on just before or just after it: inside
+/// before an exit and after an entry (the normal against the segment), outside otherwise.
+fn cleanSide(c: Candidate, side: enum { before, after }) in_face.Place {
+    const entry = c.cosine < 0;
+    return if (entry == (side == .after)) .inside else .outside;
 }
 
 /// What the segment is at its points between runs of candidates (`cast`'s), each classified

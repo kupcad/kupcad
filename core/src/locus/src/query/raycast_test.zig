@@ -216,6 +216,50 @@ test "ray cast: past the line two solids touch along, within the zone, at a shal
     };
 }
 
+test "ray cast: past the line two solids touch along, within the zone, nearly along a face: a clean exit beside the line is out, not a touch" {
+    // A bow tie whose lobes reach φ = 60° to 75° either side of y = 0, touching along
+    // x = 1, y = 0 (mirrored across y = 0), and a ray at β = 4° to 12° to one of its
+    // faces' lines, a few millionths off the line, either way along: it passes the line
+    // within the zone and, on, leaves the first lobe through the steeper face (d·cot of
+    // its angle along, more than the zone: one place with the line) and enters the second
+    // through the shallow one (d·cot β along), the two lobes within the zone of each other
+    // between. The side after the first place, sampled there, read on the boundary, so
+    // in, and the place was taken for a touch from outside: the count went to two (the
+    // locus fuzzer's find hj, 2026-12-04: a sketch chain's two rings extruded, a ray
+    // 8.7e-6 off where they touched, at 8.7° and 40° to their faces). A clean crossing
+    // ending the place says the side past it
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for ([_]f64{ 60, 70, 75 }) |phi| for ([_]f64{ 1, -1 }) |mirror| {
+        const s = @tan(phi * PI / 180);
+        var bow = try primitives.polygon(testing.allocator, tol, &.{ .{ 0, -s * mirror }, .{ 2, s * mirror }, .{ 2, -s * mirror }, .{ 0, s * mirror } }, &diag);
+        defer bow.deinit();
+        var prisms = try Indexed.of(try sweep.extrude(testing.allocator, &bow, .{ 0, 0, 3 }, .{}, &diag));
+        defer prisms.deinit();
+        for ([_]f64{ 4, 8, 12 }) |beta| for ([_]f64{ 1, -1 }) |side| for ([_]f64{ -9e-6, -7e-6, -4e-6, -2e-6, 2e-6, 4e-6, 7e-6, 9e-6 }) |offset| for ([_]f64{ 1, -1 }) |way| {
+            const a = side * (phi - beta) * PI / 180;
+            const u: Vec3 = .{ way * @cos(a), way * @sin(a), 0 };
+            const p: Vec3 = .{ 1 - offset * @sin(a), offset * @cos(a), 1.5 };
+            const o = vec.addScaled(p, u, -4);
+            const e = vec.addScaled(p, u, 4);
+            const hits = try prisms.cast(o, e);
+            defer testing.allocator.free(hits);
+            errdefer {
+                std.debug.print("φ {d}°, mirror {d}, β {d}°, side {d}, {d} off the line, way {d}:", .{ phi, mirror, beta, side, offset, way });
+                for (hits) |h| std.debug.print(" ({d}, {d})", .{ h.t, h.crossing });
+                std.debug.print("\n", .{});
+            }
+            var count: i32 = 0;
+            for (hits) |h| {
+                count += h.crossing;
+                try testing.expect(count == 0 or count == 1);
+            }
+            try testing.expectEqual(@as(i32, 0), count);
+            try prisms.expectConsistent(o, e);
+        };
+    };
+}
+
 test "ray cast and containment: a cylinder across, along its axis, tangent; a cone; a sphere; a torus through its hole" {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();

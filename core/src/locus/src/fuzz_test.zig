@@ -8480,6 +8480,14 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // index's boxes by the zone from the edges), paired and read `faces_intersect`
         // moved to 3e5 (the boxes hold the face's surface's reach, `index.readBox`)
         "solids 3 0 3 4 1 4 0 1 4 2 1 3 2 8 11 6 14 3 1 0 2 4 1 2 0 3 0 1 7 0 1 0 2 -1 2 1 11 0 2 0 0 4 1 4 2 4 1 3 8 13 4 16 2 1 1 8 2 4 4 0 0 0 4 0 0 4 1 4 3 4 0 4 0 1 0 3 4 0 2 0 2 0 0 0 0 2 13 8 3 0 1 6 2",
+        // The locus session on 871cf560 (hj, run 32877): a sheet of two rings, arcs in each,
+        // extruded 6; two regions touching along a line, a ray 8.7e-6 off it at 8.7° and 40°
+        // to their faces there. It passed the line, left the first region 1e-5 on (one
+        // place with the line) and entered the second 5.7e-5 on, the two within the zone of
+        // each other between: the side after the first place read on the boundary, so in,
+        // a touch from outside, the count at two (a clean crossing ending a place says the
+        // side past it, `raycast.cleanSide`)
+        "chain 2 4 2 6 4 0 6 2 0 1 1 3 0 3 4 3 6 5 4 5 0 4 4 6 0 2 3 1 1 1 3 0 3 2 1 1 1 1 1 0 1 3 1 2 3 6",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
