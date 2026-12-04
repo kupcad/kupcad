@@ -102,8 +102,9 @@ test "overlay: an arc whose circle lies 0.9 zones off another input's in centre 
         outcomes[k] = try booleanOutcome(&.{ &ta, &tb, &tc }, .@"union");
         without_a[k] = try booleanOutcome(&.{ &tb, &tc }, .@"union");
     }
-    try testing.expectEqual(outcomes[0].edges, outcomes[1].edges);
-    try testing.expectEqual(outcomes[0].vertices, outcomes[1].vertices);
+    // B's end 1.4 zones from C's side: refused alike in place and turned, below the
+    // minimum feature size (Leo 2026-12-04)
+    for (outcomes) |o| try testing.expectEqual(diagnostics.Code.below_feature_size, o.code.?);
     try testing.expectEqual(without_a[0].edges, without_a[1].edges);
 }
 
@@ -219,4 +220,39 @@ test "overlay: two corners at one foot to rounding along two overlapping colline
     try testing.expectEqual(@as(usize, steps), refused[0]);
     for (refused[1..]) |r| try testing.expectEqual(@as(usize, 0), r);
     for (unsound) |u| try testing.expectEqual(@as(usize, 0), u);
+}
+
+test "sketch booleans: a triangle's tip outside a square's side, between the zone and twice it refused below the minimum feature size, past twice it made; at every turn, mirrored or not (Leo 2026-12-04)" {
+    talloc.begin();
+    defer talloc.end();
+    const z = tol.zone;
+    const Case = struct { off: f64, refused: bool };
+    const cases = [_]Case{ .{ .off = 1.2 * z, .refused = true }, .{ .off = 1.9 * z, .refused = true }, .{ .off = 2.1 * z, .refused = false }, .{ .off = 3 * z, .refused = false } };
+    for (cases) |case| for ([_]f64{ 0, PI / 2.0, PI / 4.0, 0.3 }) |angle| for ([_]bool{ false, true }) |mirrored| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const sign: f64 = if (mirrored) -1 else 1;
+        var square_pts = [_]Vec2{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 4 }, .{ 0, 4 } };
+        var tip_pts = [_]Vec2{ .{ 2, -case.off }, .{ 1, -2 }, .{ 3, -2 } };
+        for (&square_pts) |*p| p.* = .{ sign * p[0], p[1] };
+        for (&tip_pts) |*p| p.* = .{ sign * p[0], p[1] };
+        if (mirrored) {
+            std.mem.reverse(Vec2, &square_pts);
+            std.mem.reverse(Vec2, &tip_pts);
+        }
+        var square = try primitives.polygon(talloc.allocator(), tol, &square_pts, &diag);
+        defer square.deinit();
+        var tip = try primitives.polygon(talloc.allocator(), tol, &tip_pts, &diag);
+        defer tip.deinit();
+        var a = try turned(&square, angle, &diag);
+        defer a.deinit();
+        var b = try turned(&tip, angle, &diag);
+        defer b.deinit();
+        for ([_]boolean.Op{ .@"union", .difference, .intersection }) |op| {
+            errdefer std.debug.print("off {e}, turned {d}, mirrored {}, {t}\n", .{ case.off, angle, mirrored, op });
+            const got = try booleanOutcome(&.{ &a, &b }, op);
+            try testing.expectEqual(!case.refused, got.made);
+            if (case.refused) try testing.expectEqual(diagnostics.Code.below_feature_size, got.code.?) else try testing.expect(got.checker_ok);
+        }
+    };
 }

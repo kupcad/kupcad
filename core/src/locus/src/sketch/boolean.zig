@@ -49,6 +49,9 @@ pub fn boolean(allocator: std.mem.Allocator, sheets: []const *const Body, op: Op
     }
     try options.checkCancel();
     o.run() catch |e| return mapError(diag, e);
+    // Features of two sheets nearer than the minimum feature size, refused once the
+    // result is otherwise made: a refusal of the build (at the zone to rounding) stands
+    const near = if (o.inputs > 1) o.nearAcrossInputs() else @as(overlay_mod.Error!?overlay_mod.Near, null);
     const keep = try allocator.alloc(bool, o.faces.items.len);
     defer allocator.free(keep);
     for (keep, 0..) |*k, f| {
@@ -66,7 +69,16 @@ pub fn boolean(allocator: std.mem.Allocator, sheets: []const *const Body, op: Op
             .intersection => all,
         };
     }
-    return build(allocator, tol, &o, keep, diag);
+    var made = try build(allocator, tol, &o, keep, diag);
+    const found = near catch |e| {
+        made.deinit();
+        return mapError(diag, e);
+    };
+    if (found) |n| {
+        made.deinit();
+        return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .label = "a vertex of one sheet and an edge of another, nearer than the minimum feature size and not meeting,", .measured = n.distance, .threshold = n.limit });
+    }
+    return made;
 }
 
 /// The region the outlines fill by the even-odd rule, whichever way each runs, as a

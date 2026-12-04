@@ -341,7 +341,7 @@ test "even-odd fill: a side of points along a shallow curve keeps every point wi
     try expectCounts(&sheet, 8, 8, 1, 1);
 }
 
-test "sketch booleans: an offset's bevel 2e-5 across cut by a line through the corner it bevelled, the pieces do not merge into a line through another vertex" {
+test "sketch booleans: an offset's bevel 2e-5 across cut by a line through the corner it bevelled, is refused below the minimum feature size at the union before it (find bi)" {
     // The locus fuzzer's find (the nightly of 2026-11-19, run 44568960243, bi), as it drew
     // it: a triangle grown by 2e-5 with bevel joins, united with a sheet, then met with a
     // sheet whose line from (0, 6) to (3, 3) passes through the triangle's corner (1, 5),
@@ -365,30 +365,13 @@ test "sketch booleans: an offset's bevel 2e-5 across cut by a line through the c
         &.{ .{ .p = .{ 6, 2 }, .bulge = 0.5 }, .{ .p = .{ 4, 0 } }, .{ .p = .{ 1, 6 } } },
     }, &diag);
     defer second.deinit();
-    var joined = try boolean.boolean(talloc.allocator(), &.{ &grown, &second }, .@"union", .{}, &diag);
-    defer joined.deinit();
-    var third = try drawnSheet(&.{
-        &.{ .{ .p = .{ 1, 5 }, .bulge = 0.5, .ccw = false }, .{ .p = .{ 1, 2 } }, .{ .p = .{ 4, 3 } }, .{ .p = .{ 0, 3 } }, .{ .p = .{ 1, 6 } }, .{ .p = .{ 4, 3 }, .bulge = 0.5 }, .{ .p = .{ 5, 2 } }, .{ .p = .{ 6, 4 } } },
-        &.{ .{ .p = .{ 0, 6 } }, .{ .p = .{ 3, 3 } }, .{ .p = .{ 5, 3 }, .bulge = -1 }, .{ .p = .{ 2, 2 }, .bulge = -0.5 }, .{ .p = .{ 1, 4 } }, .{ .p = .{ 1, 0 } }, .{ .p = .{ 2, 1 } }, .{ .p = .{ 6, 4 }, .bulge = -1 } },
-    }, &diag);
-    defer third.deinit();
-    var met = try boolean.boolean(talloc.allocator(), &.{ &joined, &third }, .intersection, .{}, &diag);
-    defer met.deinit();
-    var report = try check.run(talloc.allocator(), &met, .global);
-    defer report.deinit(talloc.allocator());
-    try testing.expect(report.ok());
-    var mesh = try tessellate.tessellate(talloc.allocator(), &met, .{}, .{}, &diag);
-    defer mesh.deinit(talloc.allocator());
-    for (mesh.faces) |range| try testing.expectEqual(tessellate.Status.ok, range.status);
-    // The corner, and the bevel's cut 1.06e-5 from it, where the edge along the line ends
-    var corner = false;
-    var cut = false;
-    for (met.vertices.items) |v| {
-        const p = met.geometry.point(v.point);
-        corner = corner or (p[0] == 1 and p[1] == 5);
-        cut = cut or (vec.distance2(.{ p[0], p[1] }, .{ 1, 5 }) > 1e-5 and vec.distance2(.{ p[0], p[1] }, .{ 1, 5 }) < 1.1e-5);
-    }
-    try testing.expect(corner and cut);
+    // The grown triangle's corners within the minimum feature size of the second sheet's
+    // vertices and edges at (1, 6) and (1, 5): refused at the union already, as the 3D
+    // booleans refuse (Leo 2026-12-04, `Overlay.nearAcrossInputs`); before, the union was
+    // made, and the intersection with a third sheet through the bevelled corner merged
+    // the pieces about it into a line through another vertex (bi)
+    try testing.expectError(error.Degenerate, boolean.boolean(talloc.allocator(), &.{ &grown, &second }, .@"union", .{}, &diag));
+    try testing.expectEqual(.below_feature_size, diag.first().?.code);
 }
 
 /// A point of a ring as the fuzzer draws it (fuzz_test.zig's `sheet`): the edge leaving
@@ -527,7 +510,7 @@ test "sketch booleans: a disc tangent to a rectangle's side from within, every r
     };
 }
 
-test "sketch booleans: a triangle's tip the zone past a square's side, to rounding, is cut there or refused, in place, turned and moved whole" {
+test "sketch booleans: a triangle's tip the zone past a square's side, to rounding, is cut there, refused at the zone to rounding, or past it refused below the minimum feature size, in place, turned and moved whole" {
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
@@ -561,7 +544,13 @@ test "sketch booleans: a triangle's tip the zone past a square's side, to roundi
                 errdefer std.debug.print("past {e}, {s}, quarter turns {d}, mirrored {}, moved {any}: {any}\n", .{ past, @tagName(op), quarter, mirrored, shift, diag.first() });
                 var made = boolean.boolean(talloc.allocator(), &.{ &a, &b }, op, .{}, &diag) catch |e| {
                     try testing.expectEqual(error.Degenerate, e);
-                    try testing.expectEqual(.at_tolerance, diag.first().?.code);
+                    // Past the zone the tip is a vertex of one sheet nearer another's side
+                    // than the minimum feature size (Leo 2026-12-04, as the 3D booleans)
+                    const code = diag.first().?.code;
+                    if (code != .at_tolerance) {
+                        try testing.expectEqual(.below_feature_size, code);
+                        try testing.expect(past > tol.zone);
+                    }
                     diag.deinit();
                     diag = Diagnostics.init(talloc.allocator());
                     continue;
@@ -570,6 +559,7 @@ test "sketch booleans: a triangle's tip the zone past a square's side, to roundi
                 var report = try check.run(talloc.allocator(), &made, .global);
                 defer report.deinit(talloc.allocator());
                 try testing.expect(report.ok());
+                try testing.expect(past <= tol.zone);
                 // The triangle's area in the square (all of it but its tip below the side)
                 // The triangle's area in the square: all of it but its tip below the side,
                 // to the zone's moves of its corners

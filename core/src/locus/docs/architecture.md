@@ -1079,6 +1079,12 @@ within the zone not being transitive, the merge is refused `below_feature_size`.
 cut onto one line at one foot to rounding have no order along it and are refused
 `at_tolerance` (D27); on an arc they are the chord between them (find dz).
 
+A sketch boolean refuses, as the 3D booleans do, features of two of its sheets nearer than
+the minimum feature size, twice the zone, that do not meet: a vertex of one sheet and an
+edge of another it was not cut onto (`Overlay.nearAcrossInputs`), `below_feature_size`, or
+`at_tolerance` where no pair is clearly near and one is at twice the zone to rounding. It is
+asked once the result is otherwise made, so a refusal of the build stands (Leo, 2026-12-04).
+
 ### 7.4 Booleans
 
 Inputs `a`, `b`, op ∈ {union, difference, intersection}. Stroud's stepwise algorithm with

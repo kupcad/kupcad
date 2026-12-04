@@ -683,8 +683,16 @@ test "extrude: a sheet with a strip or a gap past the zone and within the inters
             errdefer std.debug.print("{t}, {d} zones, {d} quarter turns, mirrored {}\n", .{ kind, zones, turn, mirrored });
             var diag = Diagnostics.init(talloc.allocator());
             defer diag.deinit();
-            var drawn = try narrowSheet(kind, zones * tol.zone, &diag);
+            // Made by a sketch boolean, a strip or gap within twice the zone is refused there
+            // already (Leo 2026-12-04: as the 3D booleans, `Overlay.nearAcrossInputs`)
+            var drawn = narrowSheet(kind, zones * tol.zone, &diag) catch |e| {
+                try testing.expect(kind != .drawn);
+                try testing.expectEqual(error.Degenerate, e);
+                try testing.expectEqual(Code.below_feature_size, diag.first().?.code);
+                continue;
+            };
             defer drawn.deinit();
+            try testing.expectEqual(Narrow.drawn, kind);
             var sheet = try placedSheet(&drawn, turn, mirrored, &diag);
             defer sheet.deinit();
             try expectValid(&sheet);

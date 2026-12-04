@@ -68,6 +68,10 @@ pub const InputEdge = struct {
 
 /// An edge of the arrangement: between two vertices, straight or an arc, with what the
 /// inputs contributed to it (`contributions[first_contribution..][0..contributions]`).
+/// Two features of different inputs nearer than the minimum feature size
+/// (`nearAcrossInputs`): their distance, and the limit.
+pub const Near = struct { distance: f64, limit: f64 };
+
 pub const Edge = struct {
     a: u32,
     b: u32,
@@ -344,6 +348,74 @@ pub const Overlay = struct {
             if (pass == MAX_CUT_PASSES) return error.TooMany;
             try self.piecesAsGiven();
         }
+    }
+
+    /// Two features of different inputs that do not meet, nearer than twice the zone: a
+    /// vertex of one input and an edge of another it is not an end of, their distance and
+    /// the limit (`below_feature_size`), the nearest such; null when none is. Where no pair
+    /// is clearly near and one is at twice the zone to rounding, refused (D27,
+    /// `AtTolerance`). A boolean reaches both
+    /// features, and twice the zone is the minimum feature size it needs, as the 3D
+    /// booleans refuse (`pipeline.featureSize`): an arc's end 1.4 zones from another
+    /// sheet's side was made, and the sheet rule then read the two as meeting after a
+    /// weld it allows (audit 2026-12-04, probe 1; Leo 2026-12-04).
+    pub fn nearAcrossInputs(self: *const Overlay) Error!?Near {
+        const allocator = self.allocator;
+        const limit = self.tol.xsect;
+        // The inputs at each vertex: those with an edge ending there
+        var at = std.AutoHashMapUnmanaged(u64, void).empty;
+        defer at.deinit(allocator);
+        for (self.edges.items) |e| {
+            for (self.contributions.items[e.first_contribution..][0..e.contributions]) |c| {
+                try at.put(allocator, (@as(u64, e.a) << 32) | c.input, {});
+                try at.put(allocator, (@as(u64, e.b) << 32) | c.input, {});
+            }
+        }
+        const by_x = try allocator.alloc(u32, self.points.items.len);
+        defer allocator.free(by_x);
+        for (by_x, 0..) |*v, i| v.* = @intCast(i);
+        std.mem.sort(u32, by_x, self.points.items, byPointX);
+        var nearest: ?Near = null;
+        var at_band = false;
+        for (self.edges.items) |e| {
+            const pa = self.point(e.a);
+            const pb = self.point(e.b);
+            const box = self.boxOf(.{ .a = e.a, .b = e.b, .arc = e.arc, .input = 0 });
+            var lo: usize = 0;
+            var hi: usize = by_x.len;
+            while (lo < hi) {
+                const mid = (lo + hi) / 2;
+                if (self.points.items[by_x[mid]][0] < box.min[0] - limit) lo = mid + 1 else hi = mid;
+            }
+            vertices: while (lo < by_x.len and self.points.items[by_x[lo]][0] <= box.max[0] + limit) : (lo += 1) {
+                const v = by_x[lo];
+                if (v == e.a or v == e.b) continue;
+                const p = self.point(v);
+                if (p[1] < box.min[1] - limit or p[1] > box.max[1] + limit) continue;
+                // A vertex of an input the edge carries is that input's own (`at`)
+                var shared = false;
+                for (self.contributions.items[e.first_contribution..][0..e.contributions]) |c| {
+                    if (at.contains((@as(u64, v) << 32) | c.input)) shared = true;
+                }
+                if (shared) continue :vertices;
+                const d = if (e.arc) |arc|
+                    (if (onArcStrictly(pa, pb, arc, p)) offCircle(arc, p) else @min(vec.distance2(p, pa), vec.distance2(p, pb)))
+                else
+                    segmentDistance2(pa, pb, p);
+                // On the edge or not the cutting decided (`cutAt`); past it, near or not
+                switch (canonical.verdict(&.{canonical.Comparison.distance(d, limit, self.sizeAt(magnitude2(p)))})) {
+                    .apart => {},
+                    .at_tolerance => at_band = true,
+                    .same => if (nearest == null or d < nearest.?.distance) {
+                        nearest = .{ .distance = d, .limit = limit };
+                    },
+                }
+            }
+        }
+        // A pair clearly near refuses whatever a pair at the band reads (D27: the outcome
+        // hangs on no rounding); at the band alone, refused at the tolerance
+        if (nearest == null and at_band) return error.AtTolerance;
+        return nearest;
     }
 
     /// The arrangement's edges as the given edges again, one per contribution, for a
@@ -2177,6 +2249,14 @@ fn oneRay(a: Vec2, b: Vec2, c: Vec2) bool {
 }
 
 /// The size of a point's larger coordinate: what its distances are rounded at.
+/// How far `p` lies from the segment from `a` to `b`.
+fn segmentDistance2(a: Vec2, b: Vec2, p: Vec2) f64 {
+    const d = vec.sub2(b, a);
+    const len2 = vec.dot2(d, d);
+    const t = if (len2 > 0) std.math.clamp(vec.dot2(vec.sub2(p, a), d) / len2, 0, 1) else 0;
+    return vec.distance2(p, vec.addScaled2(a, d, t));
+}
+
 fn magnitude2(p: Vec2) f64 {
     return @max(@abs(p[0]), @abs(p[1]));
 }
