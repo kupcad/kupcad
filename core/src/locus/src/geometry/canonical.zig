@@ -167,15 +167,18 @@ pub fn lineOffset(line: curves.Line, p: Vec3) f64 {
     return vec.length(vec.addScaled(d, line.d, -vec.dot(d, line.d)));
 }
 
-/// The same circle: the same centre and radius, and its plane tilted so little that its
-/// rim moves within the zone, the radius times the tilt's sine (a circle's extent is its
-/// radius; by the angular tolerance alone, 0.014 rad, two circles of radius 2 tilted 0.005
-/// rad were one, their rims 0.01 apart). Either way round is the same circle.
-pub fn sameCircle(a: curves.Circle, b: curves.Circle, tol: Tolerance) [3]Comparison {
+/// The same circle: its rim within the zone of the other's all round, and its plane tilted
+/// so little that its rim moves within the zone, the radius times the tilt's sine (a
+/// circle's extent is its radius; by the angular tolerance alone, 0.014 rad, two circles of
+/// radius 2 tilted 0.005 rad were one, their rims 0.01 apart). In one plane the rims lie at
+/// most the centres' distance plus the radii's difference apart, and that far where the
+/// centres' offset points: centre and radius within the zone apiece let a rim move twice
+/// it, and an arc welded so had its ends 1.8 zones off the circle it was read on (audit
+/// 2026-12-04, B2). Either way round is the same circle.
+pub fn sameCircle(a: curves.Circle, b: curves.Circle, tol: Tolerance) [2]Comparison {
     const scale = @max(magnitude(&.{ a.c, b.c }), @max(a.r, b.r));
     return .{
-        Comparison.distance(vec.distance(a.c, b.c), tol.zone, scale),
-        Comparison.distance(@abs(a.r - b.r), tol.zone, scale),
+        Comparison.distance(vec.distance(a.c, b.c) + @abs(a.r - b.r), tol.zone, scale),
         Comparison.distance(@max(a.r, b.r) * vec.length(vec.cross(a.normal(), b.normal())), tol.zone, scale),
     };
 }

@@ -1068,6 +1068,17 @@ bottom leaving its edge at the angular tolerance's own angle, sliced through the
 bounds alike either way (rising, the left half; falling, nothing), and was refused in
 every frame (the structural sweep's class C, 2026-11-30). A trace that is an ellipse has no sketch edge and is refused naming the face.
 
+Three of the overlay's decisions are made once, by geometry, not by the order its inputs
+came in (audit 2026-12-04). Two circles are the same when their rims lie within the zone of
+each other all round, the centres' distance plus the radii's difference (`canonical.sameCircle`,
+which the body's interner reads too); an arc takes a kept circle only so, and its box, which
+finds the pairs to cut, is grown by how far its ends lie off its circle, so it holds every
+point the arc is read at. Edges between the same two vertices within the zone of each other
+become the one of them within the zone of all the others (the line first); where none is,
+within the zone not being transitive, the merge is refused `below_feature_size`. Two vertices
+cut onto one line at one foot to rounding have no order along it and are refused
+`at_tolerance` (D27); on an arc they are the chord between them (find dz).
+
 ### 7.4 Booleans
 
 Inputs `a`, `b`, op ∈ {union, difference, intersection}. Stroud's stepwise algorithm with

@@ -468,6 +468,7 @@ pub fn mapError(diag: *Diagnostics, err: anyerror) Error {
         error.TooMany => diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "the sketch's edges" }),
         error.OutOfRange => diag.fail(error.InvalidInput, .{ .code = .too_large_for_tolerance, .label = "a coordinate" }),
         error.AtTolerance => diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "two curves of a sketch the zone apart to within rounding, touching or not," }),
+        error.NotTransitive => diag.fail(error.Degenerate, .{ .code = .below_feature_size, .label = "edges between the same two vertices, each within the zone of the next and not of each other: no one edge holds them all (move them apart by the zone)," }),
         else => unreachable,
     };
 }

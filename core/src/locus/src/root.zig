@@ -159,6 +159,7 @@ test {
     _ = @import("measure/mass_test.zig");
     _ = @import("sketch/overlay_test.zig");
     _ = @import("sketch/boolean_test.zig");
+    _ = @import("sketch/overlay_cases_test.zig");
     _ = @import("sketch/offset_test.zig");
     _ = @import("sketch/parameters_test.zig");
     _ = @import("sketch/query_test.zig");

@@ -20,6 +20,7 @@ const vec = @import("../math/vec.zig");
 const trig = @import("../math/trig.zig");
 const predicates = @import("../math/predicates.zig");
 const canonical = @import("../geometry/canonical.zig");
+const curves = @import("../geometry/curves.zig");
 const grid = @import("../spatial/grid.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const Vec2 = vec.Vec2;
@@ -27,7 +28,9 @@ const Vec3 = vec.Vec3;
 
 /// `OutOfRange`: a coordinate too far from the origin for the welder's grid.
 /// `AtTolerance`: two curves the zone apart to within rounding (D27), touching or not.
-pub const Error = error{ OutOfMemory, TooMany, OutOfRange, AtTolerance };
+/// `NotTransitive`: edges between the same two vertices, each within the zone of the next
+/// and some not of each other: no one edge holds them all (`mergeLenses`).
+pub const Error = error{ OutOfMemory, TooMany, OutOfRange, AtTolerance, NotTransitive };
 
 /// The most inputs an overlay labels (a batch boolean's operands).
 pub const MAX_INPUTS: usize = 1 << 16;
@@ -217,7 +220,13 @@ pub const Overlay = struct {
         try self.given.append(self.allocator, .{ .a = a, .b = b, .arc = arc, .input = self.inputs - 1 });
     }
 
-    /// The arc about the centre and with the radius first seen within the zone of its own.
+    /// The arc on the circle first seen the same as its own (`canonical.sameCircle`: the
+    /// rims within the zone all round), its centre found by the welder and its radius among
+    /// those kept; else on its own. A circle the zone from its own to rounding is refused
+    /// (D27, `AtTolerance`), as a vertex is. The centre and the radius welded apart, each
+    /// within the zone, let a rim move twice the zone: an arc of the unit circle took a
+    /// circle 0.9 zones off in centre and radius, its ends 1.8 zones off it, and crossed a
+    /// side it kept 1.4 zones clear of with no cut there (audit 2026-12-04, B2).
     fn weldArc(self: *Overlay, arc: Arc) Error!Arc {
         const p3 = Vec3{ arc.c[0], arc.c[1], 0 };
         var c = arc.c;
@@ -228,14 +237,23 @@ pub const Overlay = struct {
             try self.centers.append(self.allocator, p3);
             try self.center_welder.add(self.allocator, self.centers.items, index);
         }
-        var r = arc.r;
+        const own = flatCircle(arc.c, arc.r);
+        var kept_radius = false;
         for (self.radii.items) |known| {
-            if (@abs(known - arc.r) <= self.tol.zone) {
-                r = known;
-                break;
+            if (known == arc.r) kept_radius = true;
+            if (@abs(known - arc.r) > self.tol.zone) continue;
+            switch (canonical.verdict(&canonical.sameCircle(own, flatCircle(c, known), self.tol))) {
+                .same => return .{ .c = c, .r = known, .ccw = arc.ccw },
+                .at_tolerance => return error.AtTolerance,
+                .apart => {},
             }
-        } else try self.radii.append(self.allocator, arc.r);
-        return .{ .c = c, .r = r, .ccw = arc.ccw };
+        }
+        if (!kept_radius) try self.radii.append(self.allocator, arc.r);
+        return switch (canonical.verdict(&canonical.sameCircle(own, flatCircle(c, arc.r), self.tol))) {
+            .same => .{ .c = c, .r = arc.r, .ccw = arc.ccw },
+            .at_tolerance => error.AtTolerance,
+            .apart => arc,
+        };
     }
 
     /// The vertex at `p`: an existing one within the zone, else a new one.
@@ -400,6 +418,23 @@ pub const Overlay = struct {
         }
         // Each given edge's cuts in order along it, the pieces as edges
         std.mem.sort(Cut, cuts.items, {}, Cut.lessThan);
+        // Two vertices cut onto one edge at one foot to rounding have no order along it
+        // (D27): the sort set them as their cuts came, which differed from pass to pass
+        // and between two coincident edges, so the pieces either side zigged differently
+        // and a sliver between them stood in some frames and not in others (two tips 0.9
+        // zones either side of two collinear sides at one foot: the union refused
+        // `edge_too_short` at 345 of 720 turns and made at the rest, audit 2026-12-04, B3)
+        if (cuts.items.len > 1) for (cuts.items[0 .. cuts.items.len - 1], cuts.items[1..]) |x, y| {
+            if (x.given != y.given or x.vertex == y.vertex) continue;
+            // An arc cut twice on one ray from its centre has its piece between the cuts as
+            // their chord (`piece`, find dz)
+            const g = self.given.items[x.given];
+            if (g.arc != null) continue;
+            const scale = vec.distance2(self.point(g.a), self.point(g.b));
+            const at = self.point(x.vertex);
+            const band = canonical.Comparison.distance(0, self.tol.zone, self.sizeAt(magnitude2(at))).band;
+            if (@abs(y.t - x.t) * scale <= band) return error.AtTolerance;
+        };
         var merged = std.AutoHashMapUnmanaged(EdgeKey, u32).empty;
         defer merged.deinit(allocator);
         var at: usize = 0;
@@ -433,12 +468,20 @@ pub const Overlay = struct {
         return points[i][0] < points[j][0];
     }
 
-    /// The box of a given edge: its ends, and its arc's extreme points.
+    /// The box of a given edge: its ends, and its arc's extreme points. An arc is read on
+    /// its circle, and its ends lie within the zone of it, not on it: its box is grown by
+    /// how far they lie off, so it holds the circle's points at the ends' angles. Built from
+    /// the ends alone, it kept a corner 0.5 zones outside the circle past an end 0.9 zones
+    /// inside it clear in one frame and not in another, cut once turned and not in place
+    /// (audit 2026-12-04, A3)
     fn boxOf(self: *const Overlay, g: Given) Box {
         const a = self.point(g.a);
         const b = self.point(g.b);
         var box = Box{ .min = .{ @min(a[0], b[0]), @min(a[1], b[1]) }, .max = .{ @max(a[0], b[0]), @max(a[1], b[1]) } };
         if (g.arc) |arc| {
+            const off = @max(offCircle(arc, a), offCircle(arc, b));
+            box.min = .{ box.min[0] - off, box.min[1] - off };
+            box.max = .{ box.max[0] + off, box.max[1] + off };
             const span = arcSpan(a, b, arc);
             for ([_]Vec2{ .{ 1, 0 }, .{ 0, 1 }, .{ -1, 0 }, .{ 0, -1 } }) |d| {
                 if (span.holds(trig.atan2(d[1], d[0]))) {
@@ -809,22 +852,46 @@ pub const Overlay = struct {
             const first = self.edges.items[by_ends[start]];
             while (end < m and self.edges.items[by_ends[end]].a == first.a and self.edges.items[by_ends[end]].b == first.b) end += 1;
             defer start = end;
-            if (merged.get(.{ .a = first.a, .b = first.b, .arc = 0 })) |line| {
-                for (by_ends[start..end]) |x| {
-                    if (self.withinZone(self.edges.items[line], self.edges.items[x])) {
-                        into[x] = line;
-                        merges += 1;
-                    }
+            if (end - start == 1 and merged.get(.{ .a = first.a, .b = first.b, .arc = 0 }) == null) continue;
+            // The group's edges, the line first where there is one, joined by within the
+            // zone of each other into components; each component one edge, the first of it
+            // (the line, else its first arc) within the zone of every other. Within the zone
+            // is not transitive: the first arc absorbing those within the zone of it left
+            // what was not, so which absorbed which followed their order (three arcs over
+            // one chord, each 0.95 zones from the next: a lens and the region over the
+            // middle arc intersected to a face lens first and to nothing the other way
+            // round, audit 2026-12-04, B4); a component no member of which holds all has no
+            // one edge for them, and is refused, as the paves refuse such a merge
+            var group: std.ArrayList(u32) = .empty;
+            defer group.deinit(allocator);
+            if (merged.get(.{ .a = first.a, .b = first.b, .arc = 0 })) |line| try group.append(allocator, line);
+            try group.appendSlice(allocator, by_ends[start..end]);
+            const root = try allocator.alloc(u32, group.items.len);
+            defer allocator.free(root);
+            for (root, 0..) |*r, k| r.* = @intCast(k);
+            for (group.items, 0..) |x, k| {
+                for (group.items[k + 1 ..], k + 1..) |y, l| {
+                    if (!self.withinZone(self.edges.items[x], self.edges.items[y])) continue;
+                    const rk = componentOf(root, @intCast(k));
+                    const rl = componentOf(root, @intCast(l));
+                    if (rk != rl) root[@max(rk, rl)] = @min(rk, rl);
                 }
             }
-            for (by_ends[start..end], 0..) |x, k| {
-                if (into[x] != x) continue;
-                for (by_ends[start..end][k + 1 ..]) |y| {
-                    if (into[y] != y) continue;
-                    if (self.withinZone(self.edges.items[x], self.edges.items[y])) {
-                        into[y] = x;
-                        merges += 1;
-                    }
+            for (group.items, 0..) |_, k| {
+                if (componentOf(root, @intCast(k)) != k) continue;
+                // The component's first member within the zone of every other
+                const keeper = for (group.items, 0..) |x, l| {
+                    if (componentOf(root, @intCast(l)) != k) continue;
+                    const holds = for (group.items, 0..) |y, o| {
+                        if (o == l or componentOf(root, @intCast(o)) != k) continue;
+                        if (!self.withinZone(self.edges.items[x], self.edges.items[y])) break false;
+                    } else true;
+                    if (holds) break x;
+                } else return error.NotTransitive;
+                for (group.items, 0..) |y, o| {
+                    if (y == keeper or componentOf(root, @intCast(o)) != k) continue;
+                    into[y] = keeper;
+                    merges += 1;
                 }
             }
         }
@@ -841,6 +908,13 @@ pub const Overlay = struct {
         }
         for (self.contributions.items) |*c| c.edge = index[into[c.edge]];
         self.edges.shrinkRetainingCapacity(kept);
+    }
+
+    /// The first member of `k`'s component: roots point at a smaller member.
+    fn componentOf(root: []u32, k: u32) u32 {
+        var r = k;
+        while (root[r] != r) r = root[r];
+        return r;
     }
 
     /// Whether two edges between the same vertices lie within the zone of each other: each
@@ -1421,6 +1495,11 @@ fn sideOf(v: Vec2, c: Leaving, p: Vec2) f64 {
         break :blk predicates.orient2d(v, c.end, p);
     };
     return if (left > 0) 1 else -1;
+}
+
+/// The circle about `c` of radius `r` in the sketch's plane.
+fn flatCircle(c: Vec2, r: f64) curves.Circle {
+    return .{ .c = .{ c[0], c[1], 0 }, .x = vec.X3, .y = vec.Y3, .r = r };
 }
 
 /// How far `p` lies from `arc`'s circle: the measure a cut (`paramOn`) and the order
