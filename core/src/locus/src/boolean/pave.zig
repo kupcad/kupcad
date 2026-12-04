@@ -2211,12 +2211,27 @@ const Filler = struct {
     /// to each other on it, and the wall's corner 2e-5 from the front to rounding: in place
     /// the walk from the front reached the back first, made; mirrored it met the corner
     /// first, refused (the locus_solids session on 3b5e72da, fg, 2026-11-28).
+    ///
+    /// Every clean walk is the section, so each has its lines held to `other`'s plane
+    /// (`runOnPlane`), all of them before any refusal (`canonical.both`), not the first
+    /// found alone. A face can hold two runs between the same two merged vertices: a
+    /// corner whose two edges each carry a pave of one merged vertex near it, the face's
+    /// tip between them closed to a lens of two blocks from the corner to that vertex.
+    /// The pieces are asked once per pair of merged vertices (`ask`, `blocksOnBoth`), so
+    /// the other block was asked nowhere else: the first walk found decided, and the loop
+    /// goes round the other way mirrored. A difference's corner on a wall's side, a crossing
+    /// merged onto two of its edges 3.2e-4 and 3.0e-4 along them: in place the block whose
+    /// line passes 2.07e-4 from the wall's plane at the crossing's foot was asked first,
+    /// refused against 2e-4; mirrored the other block, 1.47e-4 off, was, and the union
+    /// was made (the locus session on 422ead98, he, 2026-12-04).
     fn alongBoundary(self: *Filler, k: usize, f: types.FaceIndex, u: u32, w: u32, other: FaceRef) Error!Run {
         const p = self.p;
         // The walks that reached `w` and were not clean, by kind: every vertex between on
         // `other`, or one off it; each `either` over the walks of its kind
         var run_on: Verdict = .apart;
         var run_off: Verdict = .apart;
+        // The clean walks' runs held to `other`'s plane, `both` over them; null for none
+        var clean: ?OnPlane = null;
         const operand = self.body(k);
         const a = p.point(u);
         const b = p.point(w);
@@ -2255,8 +2270,9 @@ const Filler = struct {
                         const x = ring.items[i];
                         if (x == w) {
                             if (reached == .same and !through_off) {
-                                try self.runOnPlane(k, ring.items, ring_edges.items, start, i, step, other);
-                                return .along;
+                                const held = self.runOnPlane(k, ring.items, ring_edges.items, start, i, step, other);
+                                clean = if (clean) |c| c.both(held) else held;
+                                break;
                             }
                             const kind = if (through_off) &run_off else &run_on;
                             kind.* = canonical.either(kind.*, reached);
@@ -2269,6 +2285,11 @@ const Filler = struct {
                     }
                 }
             }
+        }
+        // A clean walk: the section, its runs on `other`'s plane or refused
+        if (clean) |c| {
+            try self.settleOnPlane(k, c);
+            return .along;
         }
         // No walk clean: a run wholly on `other` at the tolerance refuses, else a run
         // through a vertex off it, else none
@@ -2289,6 +2310,26 @@ const Filler = struct {
         off_other,
     };
 
+    /// Whether a run of face boundary blocks lies on a plane (`runOnPlane`): the verdict over
+    /// every block's line where each of its ends projects on it, and the part deciding it,
+    /// the block's edge with that height and its limit.
+    const OnPlane = struct {
+        verdict: Verdict = .same,
+        edge: types.EdgeIndex = .none,
+        height: f64 = 0,
+        limit: f64 = 0,
+
+        /// Both as one decision (`canonical.both`): apart, the part farther past its
+        /// limit naming it, before at the tolerance, the first such, before the same.
+        fn both(a: OnPlane, b: OnPlane) OnPlane {
+            if (a.verdict == .apart and b.verdict == .apart) return if (b.height - b.limit > a.height - a.limit) b else a;
+            if (a.verdict == .apart) return a;
+            if (b.verdict == .apart) return b;
+            if (a.verdict == .at_tolerance) return a;
+            return b;
+        }
+    };
+
     /// The run of face boundary blocks from ring position `from` to `to` (stepping by
     /// `step` round a ring of `ring.len`), which `alongBoundary` takes for a section with
     /// face `other`, on that face's plane: each block's line, where its ends project on
@@ -2298,14 +2339,16 @@ const Filler = struct {
     /// the edge on the face with the tolerance spent twice (the 10K session on 7a1bfb5e,
     /// 2026-11-16: a hull's edge between corners 2.1e-5 from a box's face, their gaps
     /// 5.3e-6, its line 2.5e-5 from it, laid in the face as a slit, `edge_off_surface`).
-    /// Refused, the edge within twice the tolerance of a face it does not lie in
-    /// (`below_feature_size`; a pair the paves refuse, Leo 2026-11-15), as `weld` refuses
-    /// a merged vertex beyond a feature's reach.
-    fn runOnPlane(self: *Filler, k: usize, ring: []const u32, edges: []const types.EdgeIndex, from: usize, to: usize, step: usize, other: FaceRef) Error!void {
+    /// Refused (`settleOnPlane`), the edge within twice the tolerance of a face it does
+    /// not lie in (`below_feature_size`; a pair the paves refuse, Leo 2026-11-15), as
+    /// `weld` refuses a merged vertex beyond a feature's reach. Every block's ends are
+    /// asked before the verdict is taken: mirrored, the run is walked the other way.
+    fn runOnPlane(self: *Filler, k: usize, ring: []const u32, edges: []const types.EdgeIndex, from: usize, to: usize, step: usize, other: FaceRef) OnPlane {
         const p = self.p;
         const operand = self.body(k);
         const plane = planar_faces.planeOf(planar_faces.frameOf(self.body(other.operand), types.FaceIndex.of(other.face)).?);
         const n = ring.len;
+        var held: OnPlane = .{};
         var i = from;
         while (i != to) {
             const next = (i + step) % n;
@@ -2317,16 +2360,27 @@ const Filler = struct {
                 const limit = p.tol.xsect + edge.gap;
                 for ([2]u32{ ring[i], ring[next] }) |v| {
                     const height = @abs(plane.height(line.eval(line.project(p.point(v)))));
-                    if (!try self.within(height, limit, .of(.edge, @backingInt(e)))) return self.diag.fail(error.Degenerate, .{
-                        .code = .below_feature_size,
-                        .entity = .of(.edge, @backingInt(e)),
-                        .label = if (k == 0) "an edge of the first operand, on a face of the second by its ends' reach and off it by its line," else "an edge of the second operand, on a face of the first by its ends' reach and off it by its line,",
-                        .measured = height,
-                        .threshold = limit,
-                    });
+                    held = held.both(.{ .verdict = p.decide.within(height, limit), .edge = e, .height = height, .limit = limit });
                 }
             }
             i = next;
+        }
+        return held;
+    }
+
+    /// A run's verdict on a plane taken (`runOnPlane`): the same holds; apart refuses,
+    /// `below_feature_size` naming the block's edge; at the tolerance refuses (D27).
+    fn settleOnPlane(self: *Filler, k: usize, held: OnPlane) Error!void {
+        switch (held.verdict) {
+            .same => {},
+            .apart => return self.diag.fail(error.Degenerate, .{
+                .code = .below_feature_size,
+                .entity = .of(.edge, @backingInt(held.edge)),
+                .label = if (k == 0) "an edge of the first operand, on a face of the second by its ends' reach and off it by its line," else "an edge of the second operand, on a face of the first by its ends' reach and off it by its line,",
+                .measured = held.height,
+                .threshold = held.limit,
+            }),
+            .at_tolerance => |c| return self.atTolerance(c.measured, c.limit, .of(.edge, @backingInt(held.edge))),
         }
     }
 

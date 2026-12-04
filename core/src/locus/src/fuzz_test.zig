@@ -1117,6 +1117,33 @@ const HD_TURN: f64 = 0.7853981633974483;
 const HD_AXIS: vec.Vec3 = .{ 1, 2, 3 };
 const HD_TETRA_MOVE: vec.Vec3 = .{ 0, 0, -1 };
 const HD_TETRA_NUDGES = [_]vec.Vec3{ .{ -1.999999997235156e-5, 2e-5, 0 }, .{ -2e-5, 2e-5, 0 }, .{ 0, 2e-5, 0 }, .{ -2e-5, 0, 0 }, .{ 2e-5, -2e-5, 0 } };
+/// Find he (the locus session on 422ead98, run 140181), as the fuzzer drew it: the plate over
+/// `HE_PLATE` at zone `HE_PLATE_ZONE`, moved `HE_PLATE_MOVE` and nudged `HE_PLATE_NUDGE`;
+/// joined with the box over `HE_BOX`, moved `HE_BOX_MOVE` and nudged `HE_BOX_NUDGE`; less
+/// the hull of `HE_HULL`, moved `HE_HULL_MOVE` and nudged `HE_HULL_NUDGE` (both at each of
+/// `HE_ZONES`, the find's first); then the wall with a gap of `HE_WALL_XSECTS` tolerances
+/// about the origin across `HE_WALL_LO` to `HE_WALL_HI` at the plate's zone, turned
+/// `HE_WALL_TURN` about x through the grid's middle and nudged `HE_WALL_NUDGE` and each of
+/// `HE_WALL_SHIFTS` more. The hull's corner at (-2e-4, 1.00005, 3) lies on the wall's side
+/// (y = 1.00005), and where the side crosses the corner's edges near it one merged vertex
+/// stands for the crossings 3.2e-4 and 3.0e-4 along two of them (`heChain`).
+const HE_PLATE = [2]vec.Vec3{ .{ -48, -48, 3 }, .{ 52, 2, 4 } };
+const HE_PLATE_ZONE: f64 = 1e-4;
+const HE_PLATE_MOVE: vec.Vec3 = .{ 0, 0, 2e-5 };
+const HE_PLATE_NUDGE: vec.Vec3 = .{ 1e-4, -2.0000000073896445e-4, -1e-4 };
+const HE_BOX = [2]vec.Vec3{ .{ 3, 1, 3 }, .{ 4, 3, 4 } };
+const HE_BOX_MOVE: vec.Vec3 = .{ 0, 0.5, 1 };
+const HE_BOX_NUDGE: vec.Vec3 = .{ -1.9999999992894574e-4, 0, 0 };
+const HE_HULL = [_]vec.Vec3{ .{ 3, 4, 0 }, .{ 4, 3, 2 }, .{ 0, 1, 2 }, .{ 3, 3, 4 }, .{ 3, 0, 0 }, .{ 0, 1, 0 }, .{ 1, 2, 1 } };
+const HE_HULL_MOVE: vec.Vec3 = .{ 0, 0, 1 };
+const HE_HULL_NUDGE: vec.Vec3 = .{ -1.9999999992894574e-4, 5e-5, 0 };
+const HE_ZONES = [_]f64{ 1e-5, 1e-4 };
+const HE_WALL_XSECTS: f64 = 3;
+const HE_WALL_LO: vec.Vec3 = .{ 1, 3, 0 };
+const HE_WALL_HI: vec.Vec3 = .{ 4, 4, 4 };
+const HE_WALL_TURN: f64 = std.math.pi;
+const HE_WALL_NUDGE: vec.Vec3 = .{ -1e-4, 5e-5, 1e-4 };
+const HE_WALL_SHIFTS = [_]vec.Vec3{ .{ 0, 0, 0 }, .{ 0, 2e-6, 0 }, .{ 0, -2e-6, 0 }, .{ 2e-5, 0, 0 }, .{ -2e-5, 0, 0 }, .{ 0, 0, 2e-5 } };
 /// Find fu (the locus_solids session on 634fd16f, session 3, run 148895), as the fuzzer drew
 /// it, all at the tests' zone: the plate with a gap of `FU_PLATE_XSECTS` tolerances about
 /// `FU_FIRST_AT` across `FU_FIRST_LO` to `FU_FIRST_HI`, moved `FU_FIRST_MOVE` and nudged
@@ -6239,6 +6266,95 @@ fn hdOperands(xsects: f64, nudge: vec.Vec3, move: *const Affine, diag: *Diagnost
     return .{ moved_plate, try transform.transform(talloc.allocator(), &tetra, move, .{}, diag) };
 }
 
+test "Fuzz solids: a face holding two runs of its boundary between the same two merged vertices has each held to the other face's plane, a corner's two edges with one crossing merged onto both, the chain mirrored, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find he on 422ead98 (run 140181): plate ∪ box − hull, then ∪ wall.
+    // The hull's corner lies on the wall's side, and one merged vertex stands for the
+    // side's crossings of two of the corner's edges, so the face between those edges holds
+    // two blocks from the corner to that vertex, the face's tip closed to a lens. The piece
+    // between them, a section of that face and the side, is a run of the face's boundary
+    // (`pave.Filler.alongBoundary`) both ways round, and each run's line is held to the
+    // side's plane (`runOnPlane`): one passes 2.07e-4 from it at the vertex's foot, refused
+    // against 2e-4 (`below_feature_size`), the other 1.47e-4. The first run found decided,
+    // and the face's loop goes round the other way mirrored: refused in place, made
+    // mirrored (`MirrorMade`). Every run is held to the plane before any refusal. The box
+    // and the hull at each of `HE_ZONES`, the wall shifted by each of `HE_WALL_SHIFTS`, the
+    // chain moved whole by each of the moves, the last step either way round through the
+    // solids oracles; every operation of the chain in place mirrored as made or refused
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (HE_ZONES) |zone| for (HE_WALL_SHIFTS, 0..) |shift, k| {
+        var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (GI_MOVES, 0..) |move, m| {
+            errdefer std.debug.print("the box and hull at zone {e}, the wall shifted ({e}, {e}, {e}), move {d}\n", .{ zone, shift[0], shift[1], shift[2], m });
+            var chain = try heChain(zone, shift, &move, &diag);
+            defer for (&chain) |*body| body.deinit();
+            outcomes[m] = try expectStepEitherWay(&chain[0], &chain[1], &diag);
+        }
+        errdefer std.debug.print("the box and hull at zone {e}, the wall shifted ({e}, {e}, {e}): {any}\n", .{ zone, shift[0], shift[1], shift[2], outcomes });
+        try expectMovedAlike(&outcomes);
+        // The find: the union refused, the run off the side's plane
+        if (zone == HE_ZONES[0] and k == 0) try testing.expect(outcomes[0][0] == .refused and outcomes[0][0].refused == .below_feature_size);
+        // The chain as drawn, mirrored as made or refused
+        var chain = try heChain(zone, shift, &GI_MOVES[0], &diag);
+        defer for (&chain) |*body| body.deinit();
+        for (oracle.OPS) |op| {
+            errdefer std.debug.print("the box and hull at zone {e}, the wall shifted ({e}, {e}, {e}), the {t} mirrored\n", .{ zone, shift[0], shift[1], shift[2], op });
+            const steps = [_]oracle.Step{ .{ .other = chain[3], .op = .@"union" }, .{ .other = chain[4], .op = .difference }, .{ .other = chain[1], .op = op } };
+            var made: ?Body = solid_boolean.pipeline.boolean(talloc.allocator(), &chain[0], &chain[1], op, .{}, &diag, null) catch |err| blk: {
+                try oracle.clean(err);
+                break :blk null;
+            };
+            defer if (made) |*body| body.deinit();
+            if (made) |*result| {
+                try oracle.expectMirrored(&chain[2], &steps, result, SOLID_REACH, &diag);
+            } else try oracle.expectMirroredRefused(&chain[2], steps[0..2], &chain[1], op, &diag);
+            diag.clear();
+        }
+    };
+}
+
+/// Find he's chain (`HE_PLATE` …), the box and the hull at zone `zone`, the wall shifted
+/// `shift` more, every solid moved by `move` first: the plate ∪ the box − the hull, made and
+/// sound, and the wall; the plate and the chain's other solids (the box, the hull) given for
+/// the chain mirrored. The caller frees all five.
+fn heChain(zone: f64, shift: vec.Vec3, move: *const Affine, diag: *Diagnostics) ![5]Body {
+    const plate_tol = tolerance.Tolerance.fromZone(HE_PLATE_ZONE);
+    const own = tolerance.Tolerance.fromZone(zone);
+    var plate_shape = try boxFrom(HE_PLATE[0], HE_PLATE[1], plate_tol, diag);
+    defer plate_shape.deinit();
+    var box_shape = try boxFrom(HE_BOX[0], HE_BOX[1], own, diag);
+    defer box_shape.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), own, &HE_HULL, diag);
+    defer hull_shape.deinit();
+    const wall_gap: GapShape = .{ .kind = .wall, .at = vec.ZERO3, .lo = HE_WALL_LO, .hi = HE_WALL_HI, .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, HE_WALL_XSECTS).? };
+    var wall_shape = try wall_gap.build(plate_tol, diag);
+    defer wall_shape.deinit();
+    var placed: [4]Body = undefined;
+    var count: usize = 0;
+    defer for (placed[0..count]) |*body| body.deinit();
+    placed[0] = try placedAbout(&plate_shape, vec.X3, 0, HE_PLATE_MOVE, HE_PLATE_NUDGE, diag);
+    count += 1;
+    placed[1] = try placedAbout(&box_shape, vec.X3, 0, HE_BOX_MOVE, HE_BOX_NUDGE, diag);
+    count += 1;
+    placed[2] = try placedAbout(&hull_shape, vec.X3, 0, HE_HULL_MOVE, HE_HULL_NUDGE, diag);
+    count += 1;
+    placed[3] = try placedAbout(&wall_shape, vec.X3, HE_WALL_TURN, vec.ZERO3, vec.add(HE_WALL_NUDGE, shift), diag);
+    count += 1;
+    var moved: [4]Body = undefined;
+    var made: usize = 0;
+    errdefer for (moved[0..made]) |*body| body.deinit();
+    for (&placed, &moved) |*body, *out| {
+        out.* = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+        made += 1;
+    }
+    var joined = try solid_boolean.tests.sound(&moved[0], &moved[1], .@"union");
+    defer joined.deinit();
+    const cut = try solid_boolean.tests.sound(&joined, &moved[2], .difference);
+    return .{ cut, moved[3], moved[0], moved[1], moved[2] };
+}
+
 test "Fuzz solids: a vertex the paves put on an edge of a face is on that face by record, not by its height over the face's plane, turned, mirrored, far and either way round" {
     talloc.begin();
     defer talloc.end();
@@ -8216,6 +8332,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // merge keeps the cycle's sense, `sketch/boolean.zig` `cyclePieces`, and the strip is
         // refused a sliver)
         "solids 3 0 5 3 0 3 4 2 3 1 1 3 2 7 7 7 3 1 3 3 2 3 0 1 3 2 2 4 2 2 3 0 3 2 10 7 -2 8 0",
+        // The locus session on 422ead98 (he, run 140181): plate ∪ box − hull, then ∪ wall at
+        // zones 1e-4 and 1e-5; the hull's corner on the wall's side, one merged vertex on two
+        // of its edges near it, the face between them holding two runs from the corner to
+        // it: the first found decided, refused in place (a line 2.07e-4 off the side against
+        // 2e-4, `below_feature_size`) and made mirrored (every run is held to the plane,
+        // `pave.Filler.alongBoundary`)
+        "solids 2 1 3 1 2 3 4 3 3 5 12 6 1 2 10 3 3 0 3 4 1 3 3 4 1 1 10 1 2 6 0 3 1 7 3 4 0 4 3 2 0 1 2 3 3 4 3 0 0 0 1 0 1 2 1 3 1 10 3 2 11 1 3 3 1 5 0 1 4 0 3 4 0 0 4 0 0 1 6 3 5 10 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
