@@ -1094,6 +1094,11 @@ const HR_NUDGES = [_]f64{ -1.9999999853628197e-4, -2e-4, -1.99999999e-4, -2.0000
 /// Find ht (the locus session on 6b2acd45, run 48754): the plate's nudges in x past the
 /// fuzzer's.
 const HT_NUDGES = [_]f64{ 0, 5e-6, -5e-6, 1e-5, -1e-5 };
+/// Find hu (the locus session on 6b2acd45, run 69219), as the fuzzer drew it: the hull's
+/// points, and the plate's turns about z: the fuzzer's (1 − cos at the angular tolerance), a
+/// hair either way, and clearly either way.
+const HU_HULL = [_]vec.Vec3{ .{ 2, 0, 4 }, .{ 2, 4, 0 }, .{ 2, 4, 0 }, .{ 4, 2, 2 }, .{ 4, 0, 3 }, .{ 4, 2, 1 } };
+const HU_TURNS = [_]f64{ 0.014142253476507214, 0.014142253476507214 * (1 - 1e-9), 0.014142253476507214 * (1 + 1e-9), 0.0141, 0.0142 };
 /// The families' six moves (`expectMovedAlike`): in place, a quarter and a half turn about
 /// z, mirrored, far out, far out mirrored.
 const GI_MOVES = [_]Affine{
@@ -5745,6 +5750,51 @@ test "Fuzz solids: two crossings within the tolerance and both their gaps are on
     };
 }
 
+test "Fuzz solids: faces across an edge where solids touch pair the most parallel first, a plate turned the angular tolerance off two faces of one plane, turned about it, mirrored, either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find hu on 6b2acd45 (run 69219): plate ∩ hull ∪ box, the plate
+    // turned 0.0141422534765 rad about z, its side 1 − cos at the angular tolerance (to
+    // 1.4e-14) off two faces of one plane. At an edge of the union all four uses held it
+    // across their planes; taken in the order they came, the plate's face found both faces
+    // of the plane parallel within the angle, two partners, and the union was refused
+    // `NotValid`. Paired the most parallel first (`pipeline`, `Couple`). The plate turned by
+    // each of `HU_TURNS`, mirrored or not: the union made sound or refused by design, alike
+    // either way round
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const plate_gap: GapShape = .{ .kind = .plate, .at = .{ 3, 4, 3 }, .lo = .{ 0, 2, 3 }, .hi = .{ 3, 4, 4 }, .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, 3).? };
+    var plate_shape = try plate_gap.build(tol, &diag);
+    defer plate_shape.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &HU_HULL, &diag);
+    defer hull_shape.deinit();
+    var hu_hull = try placedAbout(&hull_shape, vec.Z3, 0, vec.ZERO3, .{ 1e-5, 1.9999999943156583e-5, 5e-6 }, &diag);
+    defer hu_hull.deinit();
+    var box_shape = try boxFrom(.{ 2, 1, 2 }, .{ 3, 2, 4 }, tol, &diag);
+    defer box_shape.deinit();
+    var box = try placedAbout(&box_shape, vec.Z3, 0, vec.ZERO3, .{ 1.9999999943156583e-5, -1e-5, -1.9999999943156583e-5 }, &diag);
+    defer box.deinit();
+    for (HU_TURNS) |turn| for ([_]bool{ false, true }) |mirrored| {
+        var plate_placed = try placedAbout(&plate_shape, vec.Z3, turn, .{ 0, 0, -1 }, .{ 2e-3, 5e-6, 0 }, &diag);
+        defer plate_placed.deinit();
+        const mirror = Affine.mirror(vec.X3);
+        var plate = if (mirrored) try transform.transform(talloc.allocator(), &plate_placed, &mirror, .{}, &diag) else try plate_placed.clone(talloc.allocator());
+        defer plate.deinit();
+        var h = if (mirrored) try transform.transform(talloc.allocator(), &hu_hull, &mirror, .{}, &diag) else try hu_hull.clone(talloc.allocator());
+        defer h.deinit();
+        var b = if (mirrored) try transform.transform(talloc.allocator(), &box, &mirror, .{}, &diag) else try box.clone(talloc.allocator());
+        defer b.deinit();
+        errdefer std.debug.print("the plate turned {d}, mirrored {}\n", .{ turn, mirrored });
+        var common = (try madeOrNull(&plate, &h, .intersection, &diag)) orelse continue;
+        defer common.deinit();
+        var forward = try madeOrNull(&common, &b, .@"union", &diag);
+        defer if (forward) |*body| body.deinit();
+        var backward = try madeOrNull(&b, &common, .@"union", &diag);
+        defer if (backward) |*body| body.deinit();
+        try testing.expectEqual(forward == null, backward == null);
+    };
+}
+
 test "Fuzz solids: a model's edge cut short is known along its whole line, not the piece's span, a wall's corner edge joined with a section below it, made alike turned, mirrored, far and either way round" {
     talloc.begin();
     defer talloc.end();
@@ -8830,6 +8880,11 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // edge of 1.96e-5 left on a triangle, NotValid (joined by the tolerance and both
         // gaps, `pave.joinedVertex`)
         "solids 0 0 2 3 4 2 3 0 1 1 1 6 7 11 2 2 1 3 0 3 0 1 2 2 0 4 3 0 3 0 3 1 10 11 11 9 1",
+        // The locus session on 6b2acd45 (hu, run 69219): plate ∩ hull ∪ box, the plate turned
+        // the angular tolerance; at an edge of the union held across by four faces, the
+        // plate's face found two partners in arrival order, NotValid (paired the most
+        // parallel first, `pipeline`'s `Couple`)
+        "solids 3 0 5 3 0 3 4 2 4 3 3 4 0 2 5 13 3 -2 16 2 1 1 6 2 0 4 2 4 0 2 4 0 4 2 2 4 0 3 4 2 1 3 1 5 9 3 9 2 1 0 2 3 1 2 2 4 3 1 9 6 10 11 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

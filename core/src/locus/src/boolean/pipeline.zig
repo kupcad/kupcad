@@ -565,6 +565,19 @@ pub const Use = struct {
     face: u32,
 };
 
+/// Two uses of an edge across their faces' planes, parallel within the angle, by how far
+/// from parallel (`1 − |cos|`).
+const Couple = struct {
+    u: u32,
+    v: u32,
+    measure: f64,
+
+    fn lessThan(_: void, x: Couple, y: Couple) bool {
+        if (x.measure != y.measure) return x.measure < y.measure;
+        return if (x.u != y.u) x.u < y.u else x.v < y.v;
+    }
+};
+
 /// Where the result's faces came from, for the side one lies on of another parallel to it
 /// within the angular tolerance (`pairByWedges`): each face's fragment (`face_fragment`),
 /// its class (`classes`) and whether it was kept flipped (`keeps`).
@@ -2312,22 +2325,41 @@ pub fn pairTouching(allocator: std.mem.Allocator, body: *const Body, specs: []se
         var copy: u32 = 0;
         // The faces holding the edge across their planes, by plane: a plane's two uses one
         // edge (a slit's two sides, or its pieces either side), a plane's lone use a face
-        // bounded by the edge, read by its bi-normal with the rest
-        while (across.pop()) |u| {
-            var partner: ?usize = null;
-            for (across.items, 0..) |v, k| {
-                if (!body.tol.parallel(normals[uses[u].face], normals[uses[v].face])) continue;
-                if (partner != null) return diag.fail(error.NotValid, .{ .code = .edge_coedge_count, .label = "an edge of a boolean's result (its faces do not pair)", .measured = @floatFromInt(list.items.len) });
-                partner = k;
+        // bounded by the edge, read by its bi-normal with the rest. Paired the most
+        // parallel first (`1 − |cos|`, parallel within the angle by D27's band): taken in
+        // the order the uses came, a face 0.0141422534765 rad off two faces of one plane,
+        // parallel to both within the angle, found two partners and the union was refused
+        // `NotValid`, where the two of one plane were the pair (the locus session's find hu
+        // on 6b2acd45). Two couples sharing a use, as parallel to rounding, hang on it
+        var couples: std.ArrayList(Couple) = .empty;
+        defer couples.deinit(allocator);
+        for (across.items, 0..) |u, i| for (across.items[i + 1 ..]) |v| {
+            const measure = 1.0 - @abs(vec.dot(normals[uses[u].face], normals[uses[v].face]));
+            switch (canonical.verdict(&.{canonical.Comparison.angle(measure, body.tol.angle)})) {
+                .same => try couples.append(allocator, .{ .u = u, .v = v, .measure = measure }),
+                .apart => {},
+                .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "an edge of a boolean's result where solids touch, two faces across it parallel or not, the angle between them the angular tolerance to rounding", .measured = c.measured, .threshold = c.limit }),
             }
-            const k = partner orelse {
-                try in_plane.append(allocator, u);
-                continue;
-            };
-            specs[uses[u].spec].copy = copy;
-            specs[uses[across.swapRemove(k)].spec].copy = copy;
+        };
+        std.mem.sort(Couple, couples.items, {}, Couple.lessThan);
+        var paired_uses: std.AutoHashMapUnmanaged(u32, void) = .empty;
+        defer paired_uses.deinit(allocator);
+        for (couples.items, 0..) |couple, i| {
+            if (paired_uses.contains(couple.u) or paired_uses.contains(couple.v)) continue;
+            // Another couple of either use as parallel to rounding, both of it still free
+            for (couples.items[i + 1 ..]) |other| {
+                if (!canonical.sameToRounding(other.measure, couple.measure, 1)) break;
+                if (paired_uses.contains(other.u) or paired_uses.contains(other.v)) continue;
+                const shares = other.u == couple.u or other.u == couple.v or other.v == couple.u or other.v == couple.v;
+                if (shares) return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "an edge of a boolean's result where solids touch, a face across it as parallel to two others to within rounding", .measured = couple.measure, .threshold = body.tol.angle });
+            }
+            try paired_uses.put(allocator, couple.u, {});
+            try paired_uses.put(allocator, couple.v, {});
+            specs[uses[couple.u].spec].copy = copy;
+            specs[uses[couple.v].spec].copy = copy;
             copy += 1;
         }
+        for (across.items) |u| if (!paired_uses.contains(u)) try in_plane.append(allocator, u);
         try pairByWedges(allocator, body.tol, specs, uses, normals, sides, key.lo, axis, in_plane.items, angle_of, &copy, list.items.len, diag);
     }
 }
