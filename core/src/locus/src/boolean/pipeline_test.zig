@@ -1186,8 +1186,12 @@ test "boolean: a box and a plate the tolerance apart, a merged crossing in an ed
         defer ma.deinit();
         var mp = try transform.transform(talloc.allocator(), &plate, &move, .{}, &diag);
         defer mp.deinit();
-        try testing.expectError(error.TooSmallEdge, pipeline.boolean(talloc.allocator(), &ma, &mp, .@"union", .{}, &diag, null));
-        try testing.expectEqual(diagnostics.Code.edge_too_short, diag.first().?.code);
+        // Since find ht (2026-12-05) the crossing joins the vertex within the tolerance and
+        // both gaps (`pave.joinedVertex`, the one merge decision), which lies beyond the
+        // reach of the box's edge: refused below the minimum feature size, as placed and
+        // moved whole alike
+        try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), &ma, &mp, .@"union", .{}, &diag, null));
+        try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
     }
 }
 

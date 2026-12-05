@@ -1091,6 +1091,9 @@ const HN_SLIDES = [_]f64{ 0, -3e-5, -6.6e-5, -1e-4, 3e-5, 1e-4 };
 /// Find hr (the locus_solids session on 019b9ad3, run 173177): the first plate's nudges in
 /// y about the tolerance at its zone, 2e-4: as drawn, a band each way, and clear.
 const HR_NUDGES = [_]f64{ -1.9999999853628197e-4, -2e-4, -1.99999999e-4, -2.00000001e-4, -1.9e-4, -2.1e-4 };
+/// Find ht (the locus session on 6b2acd45, run 48754): the plate's nudges in x past the
+/// fuzzer's.
+const HT_NUDGES = [_]f64{ 0, 5e-6, -5e-6, 1e-5, -1e-5 };
 /// The families' six moves (`expectMovedAlike`): in place, a quarter and a half turn about
 /// z, mirrored, far out, far out mirrored.
 const GI_MOVES = [_]Affine{
@@ -5706,6 +5709,42 @@ test "Fuzz solids: two faces in one plane cover a region together alike whicheve
     };
 }
 
+test "Fuzz solids: two crossings within the tolerance and both their gaps are one vertex, a box less a gapped plate turned a half, nudged, mirrored, every operation" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find ht on 6b2acd45 (run 48754): box − plate, the plate 2.1
+    // tolerances thick turned a half about (1, 2, 3). Two edge–face crossings 2.71e-5 apart,
+    // each with a gap of 9.4e-6, at a tolerance of 2e-5: the paves joined a crossing to a
+    // merged vertex by the tolerance alone (`find`), so they stayed two, and the difference
+    // kept an edge of 1.96e-5 between them on a triangle no collapse could take, a result
+    // the checker refused (`NotValid`). They are one by the tolerance and both gaps
+    // (`decide.merged`), as an operand's vertex joins (`pave.joinedVertex`; the audit's A1).
+    // The plate nudged by each of `HT_NUDGES` in x, mirrored or not: union, intersection
+    // and difference each made sound or refused by design, never invalid
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var box_shape = try boxFrom(.{ 0, 3, 2 }, .{ 2, 4, 3 }, tol, &diag);
+    defer box_shape.deinit();
+    var box = try placedAbout(&box_shape, vec.normalized(.{ 0, 1, 0 }).?, std.math.pi, vec.ZERO3, .{ -1e-5, 2e-5, 2.000000005684342e-5 }, &diag);
+    defer box.deinit();
+    const plate_gap: GapShape = .{ .kind = .plate, .at = .{ 0, 2, 3 }, .lo = .{ 1, 0, 0 }, .hi = .{ 2, 4, 3 }, .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, 2.1).? };
+    var plate_shape = try plate_gap.build(tol, &diag);
+    defer plate_shape.deinit();
+    for (HT_NUDGES) |dx| for ([_]bool{ false, true }) |mirrored| {
+        var plate = try placedAbout(&plate_shape, vec.normalized(.{ 1, 2, 3 }).?, std.math.pi, vec.ZERO3, .{ -1.9999999943156498e-5 + dx, 2.0000000056843505e-5, 2.0000000056843505e-5 }, &diag);
+        defer plate.deinit();
+        var a = if (mirrored) try transform.transform(talloc.allocator(), &box, &Affine.mirror(vec.X3), .{}, &diag) else try box.clone(talloc.allocator());
+        defer a.deinit();
+        var b = if (mirrored) try transform.transform(talloc.allocator(), &plate, &Affine.mirror(vec.X3), .{}, &diag) else try plate.clone(talloc.allocator());
+        defer b.deinit();
+        for ([_]solid_boolean.pipeline.Op{ .@"union", .intersection, .difference }) |op| {
+            errdefer std.debug.print("the plate nudged {e} in x, mirrored {}, {t}\n", .{ dx, mirrored, op });
+            var made = try madeOrNull(&a, &b, op, &diag);
+            if (made) |*body| body.deinit();
+        }
+    };
+}
+
 test "Fuzz solids: a model's edge cut short is known along its whole line, not the piece's span, a wall's corner edge joined with a section below it, made alike turned, mirrored, far and either way round" {
     talloc.begin();
     defer talloc.end();
@@ -8786,6 +8825,11 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // The locus session on 019b9ad3 (hs, run 152836): plate ∪ plate at zone 1e-4, refused
         // forward and made the other way round, hr's overlay
         "solids 2 2 4 3 4 1 4 3 1 9 11 0 5 3 1 2 1 2 1 3 1 3 1 2 0 5 9 3 0",
+        // The locus session on 6b2acd45 (ht, run 48754): box − plate turned a half; two
+        // crossings 2.71e-5 apart with gaps of 9.4e-6 kept apart by the tolerance alone, an
+        // edge of 1.96e-5 left on a triangle, NotValid (joined by the tolerance and both
+        // gaps, `pave.joinedVertex`)
+        "solids 0 0 2 3 4 2 3 0 1 1 1 6 7 11 2 2 1 3 0 3 0 1 2 2 0 4 3 0 3 0 3 1 10 11 11 9 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

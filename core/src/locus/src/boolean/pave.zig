@@ -839,6 +839,38 @@ const Filler = struct {
         return index;
     }
 
+    /// The first merged vertex that point `q`, with gap `gap` (an intersection's, `weld`),
+    /// is one with: within the tolerance and both gaps (`decide.merged`), as an operand's
+    /// vertex joins the merged vertices (`mergedWith`); at that reach to rounding refused
+    /// (D27). One decision for every vertex the paves merge: by the tolerance alone (the
+    /// welder's radius, `find`), two edge–face crossings 2.71e-5 apart, each with a gap of
+    /// 9.4e-6, at a tolerance of 2e-5, stayed two vertices, and the difference kept an
+    /// edge of 1.96e-5 between them on a triangle, which no collapse could take, a result
+    /// the checker refused (the locus session's find ht on 6b2acd45; the audit's A1).
+    fn joinedVertex(self: *Filler, q: Vec3, gap: f64) Error!?u32 {
+        const p = self.p;
+        const Search = struct {
+            p: *const Paves,
+            q: Vec3,
+            gap: f64,
+            best: u32 = NONE,
+            at: u32 = NONE,
+            fn visit(s: *@This(), i: u32) bool {
+                switch (s.p.decide.merged(vec.distance(s.p.points.items[i], s.q), s.p.gaps.items[i], s.gap)) {
+                    .same => s.best = @min(s.best, i),
+                    .at_tolerance => s.at = @min(s.at, i),
+                    .apart => {},
+                }
+                return true;
+            }
+        };
+        var search: Search = .{ .p = p, .q = q, .gap = gap };
+        // Every merged vertex's gap is within the zone (`weld`, `mergedWith`)
+        p.welder.grid.query(q, p.tol.xsect + gap + p.tol.zone + p.rounding, &search, Search.visit) catch |e| return welderError(self.diag, e);
+        if (search.at != NONE) return self.atTolerance(vec.distance(p.points.items[search.at], q), p.tol.xsect + p.gaps.items[search.at] + gap, .of(.vertex, search.at));
+        return if (search.best == NONE) null else search.best;
+    }
+
     /// The first merged vertex within the tolerance of `q`.
     fn find(self: *Filler, q: Vec3) Error!?u32 {
         const points = self.p.points.items;
@@ -917,7 +949,7 @@ const Filler = struct {
     /// top, its edge 2.3e-4 under another box's at a tolerance of 2e-4, welded a vertex
     /// 1.15e-4 from each, the union past the zone).
     fn weld(self: *Filler, q: Vec3, gap: f64, made_on: [2]Feature) Error!u32 {
-        const found = try self.find(q) orelse {
+        const found = try self.joinedVertex(q, gap) orelse {
             if (gap > self.p.tol.zone) return self.diag.fail(error.Degenerate, .{ .code = .gap_too_large, .entity = made_on[0].entity(), .label = stageLabel(self.stage.*), .measured = gap, .threshold = self.p.tol.zone });
             return self.addPoint(q, gap, 0);
         };

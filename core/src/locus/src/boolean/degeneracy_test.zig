@@ -380,6 +380,9 @@ const Along = enum { made, sliver_in_common, sliver_in_common_and_rest, edge_too
 /// apart, to one side or level) have a corner of the intersection at 0.9 of the sliver
 /// limit, refused since the sliver measure walks each curve to its own end: walked from
 /// each curve's start only, it overstated that corner both ways round (2026-11-22).
+/// (The case nudged (0, −1e-5, −2e-5) is refused `below_feature_size` since find ht,
+/// 2026-12-05, `edge_too_short` before: its crossings join one vertex within the
+/// tolerance and both gaps, `pave.joinedVertex`.)
 const ALONG_CASES = [_]struct { nudge: Vec3, meet: Along }{
     .{ .nudge = .{ -5e-6, 1e-5, -2.000000005684342e-5 }, .meet = .made },
     .{ .nudge = .{ -5e-6, 1e-5, -1e-5 }, .meet = .made },
@@ -395,7 +398,7 @@ const ALONG_CASES = [_]struct { nudge: Vec3, meet: Along }{
     .{ .nudge = .{ 0, 5e-6, -1e-5 }, .meet = .sliver_in_common_and_rest },
     .{ .nudge = .{ 0, -5e-6, -2.000000005684342e-5 }, .meet = .sliver_in_common },
     .{ .nudge = .{ 0, -5e-6, -1e-5 }, .meet = .sliver_in_common_and_rest },
-    .{ .nudge = .{ 0, -1e-5, -2.000000005684342e-5 }, .meet = .edge_too_short },
+    .{ .nudge = .{ 0, -1e-5, -2.000000005684342e-5 }, .meet = .below_feature_size },
     .{ .nudge = .{ 0, -1e-5, -1e-5 }, .meet = .below_feature_size },
 };
 /// The operands of the tests of an edge along a sloped face (the solids fuzzer's find bx,
@@ -2786,8 +2789,11 @@ test "degeneracy: an edge between corners with gaps, crossed by an edge of a fac
     try testing.expect(report.first() == null);
     var b = try helpers.boxAt(coarse, .{ 0.2499, 0.9998, 2e-4 }, .{ 2.0002, 2.9998, 2.0002 });
     defer b.deinit();
-    try expectRefused(&a, &b, .gap_too_large);
-    try expectRefused(&b, &a, .gap_too_large);
+    // Since find ht (2026-12-05) the crossing joins a corner within the tolerance and both
+    // gaps (`pave.joinedVertex`), beyond the reach of the other edge: refused below the
+    // minimum feature size, before a vertex past the zone is made
+    try expectRefused(&a, &b, .below_feature_size);
+    try expectRefused(&b, &a, .below_feature_size);
 }
 
 test "degeneracy: a face along a flat tetrahedron's knife edges, past its thick middle, is refused: within the tolerance of two of its faces at once" {
@@ -6482,16 +6488,20 @@ test "degeneracy: a short edge two solids of a union share collapses in both or 
     // them to rounding (3.3861482564e-5 and 3.3861482521e-5, a band of 5.7e-14): kept, either
     // end needs a gap past the zone, and the union was refused `gap_too_large`; the edge
     // now collapses into the middle of the two (`simplify.cheaperEnd`, audit A's site 33,
-    // Leo 2026-12-02), which holds every line moved to it, and the union is made, sound
-    // either way round. The plate lifted a hair breaks the tie: the nearer end kept, refused
-    // as before
+    // Leo 2026-12-02), which holds every line moved to it, and the union was made, sound
+    // either way round. Since find ht (2026-12-05) the edge's two ends, crossings 1.89e-5
+    // apart with gaps, are one vertex by the tolerance and both gaps (`pave.joinedVertex`),
+    // which lies beyond a feature's reach: the union is refused below the minimum feature
+    // size, alike either way round. The plate lifted a hair breaks the tie: the nearer end
+    // kept, refused as before
     const half = EM_XSECTS * tol.xsect / 2;
     var plate = try fuzzBoxPlaced(tol, .{ EM_PLATE[0][0], EM_PLATE[0][1], EM_PLATE[0][2] - half }, .{ EM_PLATE[1][0], EM_PLATE[1][1], EM_PLATE[1][2] + half }, vec.Z3, 0, null, EM_PLATE_NUDGE);
     defer plate.deinit();
     var hull = try fuzzHullPlaced(&EM_HULL, vec.Z3, 0, EM_HULL_SCALE, EM_HULL_MOVE, EM_HULL_NUDGE);
     defer hull.deinit();
     try expectAlikeEitherWay(&plate, &hull, .@"union");
-    try testing.expect(try outcomeOf(&plate, &hull, .@"union") == .made);
+    const em = try outcomeOf(&plate, &hull, .@"union");
+    try testing.expect(em == .refused and em.refused == .below_feature_size);
     for (EM_PLATE_LIFTS) |lift| {
         var outcome: ?Outcome = null;
         for (EM_SHIFTS) |shift| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {

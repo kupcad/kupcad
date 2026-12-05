@@ -632,7 +632,11 @@ face becoming two). OCCT unites the vertices of a pave block too small to split 
 same-domain vertex whose tolerance grows to hold both (`BOPAlgo_PaveFiller`'s SD
 vertices; `BOPAlgo_AlertTooSmallEdge` reports such an edge); with a tolerance that may
 grow, that is always possible. The code is not moved (audit step D, 2026-11-28): no
-failing case was found. Tried: (1) a block's two ends are merged vertices the paves kept
+failing case was found. An intersection's point joins a merged vertex by the same
+decision, the tolerance and both gaps (`pave.joinedVertex`, as an operand's vertex joins,
+`mergedWith`): by the tolerance alone two edge–face crossings 2.71e-5 apart, each with a
+gap of 9.4e-6, stayed two and left an edge of 1.96e-5 on a triangle no collapse could
+take (find ht, 2026-12-05, the audit's A1). Tried: (1) a block's two ends are merged vertices the paves kept
 apart, more than the tolerance and both gaps (`incidence.Decider.merged`), and a ball
 holding both about their centre has a radius past half of that, past the zone, so the
 first guard refuses every such merge: a merge in the paves is always the new refusal the
