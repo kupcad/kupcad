@@ -46,6 +46,12 @@ const EXACT = 1e-9;
 const TAB_LINES = [_][2]f64{ .{ 4.99998, 5 }, .{ 0.99998, 1 }, .{ 6.99998, 7 }, .{ 4.99997, 4.99999 }, .{ 4.99996, 4.99998 }, .{ 4.99998, 5.00001 }, .{ 4.9999799999, 5 }, .{ 0.9999799999, 1 } };
 /// How far the tabbed square is extruded, and the heights it is sliced at.
 const TAB_EXTRUSION: f64 = 3;
+/// How deep under a round surface's crown the crown family slices: 0.3, 0.6 and 0.9 zones
+/// (touches), then 1.5 and 3 zones.
+const CROWN_DEPTHS = [_]f64{ 3e-6, 6e-6, 9e-6, 1.5e-5, 3e-5 };
+/// The crown family's moves, each keeping the plane's height: in place, turned about z,
+/// mirrored in x and far out in x and y.
+const CROWN_MOVES = [_]Affine{ Affine.identity, Affine.rotate(vec.Z3, 0.3), Affine.mirror(vec.X3), Affine.translate(.{ 1e4, -2e4, 0 }) };
 const TAB_HEIGHTS = [_]f64{ 0, 0.5, 1.11, 1.5, 2.9 };
 /// The slopes (degrees) of a wedge's face to the slicing plane under 30°, where a vertex
 /// on the plane within the zone lies farther than the intersection tolerance from the
@@ -348,6 +354,51 @@ test "slice: a cylinder lying down is cut in a band between two lines, and touch
     try expectSection(&lying, -1.5, 20 * @sqrt(1.75), 1);
     try expectSection(&lying, 2, 0, 0);
     try expectSection(&lying, -2, 0, 0);
+}
+
+test "slice: within the zone of a round face's crown the plane touches it, the face's edges too: nothing, past the zone the exact band, disc or ring; a lying cylinder, a sphere and a torus, turned, mirrored and far" {
+    // A plane within the zone of a round surface's crown touches it (a sliver thinner than
+    // the zone, of no area just above the plane), and a vertex within the zone of it lies
+    // on it; the face's curved edges crossed it at their two roots, `√(2·r·zone)` apart: a
+    // lying cylinder of radius 2 sliced 5.65e-6 inside its lowest generator had its end
+    // arcs cross the plane 9.5e-3 apart while the cylinder between them was touched, and
+    // the section was left open (the locus session's find ho on 44d304b3). A turn within
+    // the zone is one touch (`curve_surface.conicPlane`). At depths `CROWN_DEPTHS` under
+    // each crown, the solid moved by each of `CROWN_MOVES`: nothing within the zone, the
+    // exact band, disc or ring past it
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var cyl = try primitives.cylinder(talloc.allocator(), tol, 2, 10, false, &diag);
+    defer cyl.deinit();
+    var lying = try turned(&cyl, Affine.rotate(vec.X3, PI / 2.0));
+    defer lying.deinit();
+    var ball = try primitives.sphere(talloc.allocator(), tol, 5, &diag);
+    defer ball.deinit();
+    var ring = try primitives.torus(talloc.allocator(), tol, 5, 1, &diag);
+    defer ring.deinit();
+    for (CROWN_MOVES, 0..) |move, m| {
+        var moved_lying = try turned(&lying, move);
+        defer moved_lying.deinit();
+        var moved_ball = try turned(&ball, move);
+        defer moved_ball.deinit();
+        var moved_ring = try turned(&ring, move);
+        defer moved_ring.deinit();
+        for (CROWN_DEPTHS) |depth| {
+            errdefer std.debug.print("move {d}, {e} under the crown\n", .{ m, depth });
+            const touch = depth <= tol.zone;
+            // The band between the lying cylinder's two lines, 10 long, at its top and bottom
+            const band = 10 * 2 * @sqrt(2 * 2 * depth - depth * depth);
+            try expectSection(&moved_lying, 2 - depth, if (touch) 0 else band, if (touch) 0 else 1);
+            try expectSection(&moved_lying, -(2 - depth), if (touch) 0 else band, if (touch) 0 else 1);
+            // The sphere's disc at its poles
+            const disc = PI * (2 * 5 * depth - depth * depth);
+            try expectSection(&moved_ball, 5 - depth, if (touch) 0 else disc, if (touch) 0 else 1);
+            try expectSection(&moved_ball, -(5 - depth), if (touch) 0 else disc, if (touch) 0 else 1);
+            // The torus's ring between circles 5 ± s at its crown
+            const ring_area = 20 * PI * @sqrt(2 * depth - depth * depth);
+            try expectSection(&moved_ring, 1 - depth, if (touch) 0 else ring_area, if (touch) 0 else 1);
+        }
+    }
 }
 
 test "slice: a plate with a hole is a face with a hole; a stepped solid at its step is its upper part" {

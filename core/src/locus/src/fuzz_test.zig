@@ -8722,6 +8722,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // rounding, refused in place and made mirrored (segments on one line meet where
         // they overlap, `pipeline.crossingAlong`)
         "solids 0 2 3 2 4 0 3 3 1 4 4 4 14 3 2 1 8 0 3 3 4 4 4 2 3 1 0 4 3 4 2 0 3 0 0 4 4 0 1 0 2 2 0 2 1 1 4 5 14 7 0 1 0 2 4 1 4 0 3 0 2 2 0 1 2 1 -1 -2 7 2 2 3 3 1 5 2 1 3 0 2 3 4 2 4 0 2 8 2 -2 2 2 0",
+        // The locus session on 44d304b3 (ho, run 280712): a sheet of two rings less one,
+        // arcs in each, extruded 1 and turned about x; sliced 5.65e-6 inside a lying
+        // cylinder's lowest generator: the cylinder touched, its end arcs crossing 9.5e-3
+        // apart, the section open (a turn within the zone touches once,
+        // `curve_surface.conicPlane`)
+        "chain 2 4 4 0 2 4 4 0 3 2 1 3 1 1 0 0 2 3 8 2 6 3 6 6 5 1 6 3 4 5 3 1 3 1 1 3 3 4 3 1 0 1 2 2 3 2 0 1 4 1 3 2 2 1 2 4 5 3 3 1 2 0 1 1 0 1 3 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

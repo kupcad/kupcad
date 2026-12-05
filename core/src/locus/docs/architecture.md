@@ -1030,7 +1030,7 @@ zone: a second mark split the arc's cylinder into a sliver whose trace piece bou
 section beside the bound of its ruling through the corner, lying in the plane, and where
 two regions of an extruded sheet touched at that corner the material from it to their far
 sides was lost, find fv, 2026-11-29; the boolean's planar faces take an edge from a vertex
-on a face as meeting it there only, `planar_faces.crossings`). The imprint on a face is the trace split at the face's boundary
+on a face as meeting it there only, `planar_faces.crossings`); a curved edge whose turn comes within the zone of the plane touches it once, at the turn, as the surface is touched there and a vertex there lies on the plane (its two roots, 9.5e-3 apart on a lying cylinder's end arcs 5.65e-6 inside its lowest generator, left the section open beside the cylinder touched, find ho, 2026-12-05). The imprint on a face is the trace split at the face's boundary
 points, every point the cuts put on the plane a mark of the trace nearest it, not measured
 again (a vertex on the plane within the zone lies its height over the sine of the face's
 slope from the trace, past the intersection tolerance under 30°, and was dropped, the

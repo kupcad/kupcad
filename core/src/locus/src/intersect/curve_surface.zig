@@ -162,6 +162,18 @@ fn conicPlane(c: Vec3, x: Vec3, y: Vec3, radius: f64, t0: f64, t1: f64, plane: P
     const k = -height.b / m;
     // Beyond the extreme by more than the reach: no root; within it: a touch
     if (@abs(k) * m > m + reach) return out;
+    // The turn within the reach of the plane, on either side of it: a touch, one crossing
+    // at the turn, as a surface the plane comes within the zone of is touched
+    // (`surface_surface`, a lying cylinder's generator, a sphere's pole) and a vertex
+    // within it lies on the plane (`section.sideOf`). Taken as its two roots, `√(2·r·reach)`
+    // apart along the curve, a lying cylinder's end arcs crossed the plane 9.5e-3 apart
+    // 5.65e-6 inside its lowest generator while the cylinder between them was touched, and
+    // the section was left open (the locus session's find ho on 44d304b3)
+    if (@abs(m - @abs(height.b)) <= reach) {
+        const t = into(if (k > 0) phi else phi + std.math.pi, t0 - same);
+        if (t <= last + same) out.add(std.math.clamp(t, t0, last), same);
+        return out;
+    }
     // cos(t − φ) = k: a touch at the turn itself when k reaches 1, half a turn from it
     // when k reaches −1
     const spread = if (k >= 1) 0 else if (k <= -1) std.math.pi else std.math.acos(k);
