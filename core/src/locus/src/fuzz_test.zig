@@ -1099,6 +1099,12 @@ const HT_NUDGES = [_]f64{ 0, 5e-6, -5e-6, 1e-5, -1e-5 };
 /// hair either way, and clearly either way.
 const HU_HULL = [_]vec.Vec3{ .{ 2, 0, 4 }, .{ 2, 4, 0 }, .{ 2, 4, 0 }, .{ 4, 2, 2 }, .{ 4, 0, 3 }, .{ 4, 2, 1 } };
 const HU_TURNS = [_]f64{ 0.014142253476507214, 0.014142253476507214 * (1 - 1e-9), 0.014142253476507214 * (1 + 1e-9), 0.0141, 0.0142 };
+/// Find hv (the locus_solids session on 6b2acd45, run 232164), as the fuzzer drew it: the
+/// hull's points; the difference's moves (in place, turned about z, mirrored, far), and how
+/// far under the plane the side's corners lie, in zones.
+const HV_HULL = [_]vec.Vec3{ .{ 3, 4, 0 }, .{ 4, 3, 0 }, .{ 3, 2, 1 }, .{ 3, 4, 2 }, .{ 2, 4, 0 }, .{ 0, 3, 4 }, .{ 0, 4, 1 } };
+const HV_MOVES = [_]Affine{ Affine.translate(vec.ZERO3), Affine.rotate(vec.Z3, 0.3), Affine.mirror(vec.X3), Affine.translate(.{ 3e5, -2e5, 0 }) };
+const HV_UNDER = [_]f64{ 0.3, 0.6, 0.9 };
 /// The families' six moves (`expectMovedAlike`): in place, a quarter and a half turn about
 /// z, mirrored, far out, far out mirrored.
 const GI_MOVES = [_]Affine{
@@ -5795,6 +5801,53 @@ test "Fuzz solids: faces across an edge where solids touch pair the most paralle
     };
 }
 
+test "Fuzz solids: a section's piece across a side whose bottom edge dips between corners on the plane is in the face by its marks' middle or the trace's, a thin plate less a hull, turned, mirrored and far" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find hv on 6b2acd45 (run 232164): a plate 2.1 tolerances
+    // thick less a hull. The difference's right side, 4.2e-5 tall, has a bottom edge that
+    // dips 1e-5 between its corners; sliced 8.9e-6 over the corners, they lie on the plane
+    // within the zone and are the piece's marks, and the middle between them lay within the
+    // zone of the dipping edge, on the boundary: the piece was dropped and the outline left
+    // open by 4. In the face by either middle, the marks' or the trace's (`section.piece`).
+    // Sliced at the oracle's height and with the corners `HV_UNDER` zones under the plane,
+    // the difference moved by each of `HV_MOVES`: made and holding what the solid holds, or
+    // refused clean
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const plate_gap: GapShape = .{ .kind = .plate, .at = .{ 1, 2, 0 }, .lo = .{ 0, 0, 0 }, .hi = .{ 4, 4, 3 }, .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, 2.1).? };
+    var plate_shape = try plate_gap.build(tol, &diag);
+    defer plate_shape.deinit();
+    var plate = try placedAbout(&plate_shape, vec.Z3, 0, vec.ZERO3, .{ -2e-5, -2e-5, 2e-5 }, &diag);
+    defer plate.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &HV_HULL, &diag);
+    defer hull_shape.deinit();
+    var hv_hull = try placedAbout(&hull_shape, vec.Z3, 0, vec.ZERO3, .{ -2e-5, -5e-6, -1e-5 }, &diag);
+    defer hv_hull.deinit();
+    var less = try solid_boolean.tests.sound(&plate, &hv_hull, .difference);
+    defer less.deinit();
+    // The side's corners lie 1e-6 under z = 0
+    const corners: f64 = -1e-6;
+    for (HV_MOVES, 0..) |move, m| {
+        var moved = try transform.transform(talloc.allocator(), &less, &move, .{}, &diag);
+        defer moved.deinit();
+        var index = try solid_query.FaceIndex.build(talloc.allocator(), &moved, &diag);
+        defer index.deinit(talloc.allocator());
+        var heights: [HV_UNDER.len + 1]f64 = undefined;
+        heights[0] = index.box.min[2] + oracle.SLICE_AT * index.box.size()[2];
+        for (HV_UNDER, heights[1..]) |under, *z| z.* = move.point(.{ 0, 0, corners + under * tol.zone })[2];
+        for (heights) |z| {
+            errdefer std.debug.print("move {d}, sliced at {d}\n", .{ m, z });
+            var cut = section.slice(talloc.allocator(), &moved, z, .{}, &diag) catch |err| {
+                try oracle.clean(err);
+                continue;
+            };
+            defer cut.deinit();
+            try oracle.expectSliceHolds(&moved, &index, &cut, z, &diag);
+        }
+    }
+}
+
 test "Fuzz solids: a model's edge cut short is known along its whole line, not the piece's span, a wall's corner edge joined with a section below it, made alike turned, mirrored, far and either way round" {
     talloc.begin();
     defer talloc.end();
@@ -8885,6 +8938,11 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // plate's face found two partners in arrival order, NotValid (paired the most
         // parallel first, `pipeline`'s `Couple`)
         "solids 3 0 5 3 0 3 4 2 4 3 3 4 0 2 5 13 3 -2 16 2 1 1 6 2 0 4 2 4 0 2 4 0 4 2 2 4 0 3 4 2 1 3 1 5 9 3 9 2 1 0 2 3 1 2 2 4 3 1 9 6 10 11 0",
+        // The locus_solids session on 6b2acd45 (hv, run 232164): a thin plate less a hull,
+        // sliced 8.9e-6 over a side's corners whose bottom edge dips between them: the
+        // marks' middle on the boundary, the piece dropped, the outline open by 4 (in the
+        // face by either middle, `section.piece`)
+        "solids 3 0 3 1 0 4 2 0 4 0 0 3 3 8 8 7 3 3 0 1 0 -1 14 2 2 1 7 3 4 0 4 3 0 3 2 1 3 4 2 2 4 0 0 3 4 0 4 1 2 1 8 4 6 7 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

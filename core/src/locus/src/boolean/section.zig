@@ -454,8 +454,20 @@ const Section = struct {
     fn piece(self: *Section, f: types.FaceIndex, curve: Curve, a: Mark, b: Mark) Error!void {
         if (self.tol.samePoint(a.p, b.p) and b.t - a.t < std.math.pi) return;
         if (try self.ownEdgeInPlane(f, a.p, b.p)) return;
+        // Inside by the middle between the marks (`middle`) or by the trace's own middle,
+        // either: a face's marks are its vertices on the plane within the zone, and by the
+        // marks alone a side 4.2e-5 tall whose bottom edge dipped 1e-5 between its corners,
+        // the corners 9.9e-6 under the plane, put the marks' middle within the zone of that
+        // edge, on the boundary, and the piece was dropped, where the trace, 8.9e-6 over the
+        // corners, ran inside the face (the outline open by 4: the locus_solids session's
+        // find hv on 6b2acd45); by the trace alone a face sloping off the trace kept none
+        // (ff)
         const mid = middle(curve, a, b);
-        if (try in_face.byLoops(self.body, f, mid, null, self.diag) != .inside) return;
+        const inside = try in_face.byLoops(self.body, f, mid, null, self.diag) == .inside or switch (curve) {
+            .line => try in_face.byLoops(self.body, f, curve.eval((a.t + b.t) / 2), null, self.diag) == .inside,
+            else => false,
+        };
+        if (!inside) return;
         const uv = in_face.uvOf(self.body, f, mid);
         const dir = vec.cross(self.plane.n, in_face.outwardNormal(self.body, f, uv));
         try self.add(curve, a, b, dir);
