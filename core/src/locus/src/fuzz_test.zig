@@ -1075,6 +1075,14 @@ const HL_HULL_TURN: f64 = 0.014142253477512098;
 const HL_TURN: f64 = 1e-9;
 const HL_SHIFT: vec.Vec3 = .{ 1e5, -2e5, 3e5 };
 const HL_SHIFT_SCALES = [_]f64{ 0.3, 1, 3 };
+/// Find hm (the locus session on 871cf560, run 234802), as the fuzzer drew it: the hull's
+/// points, turned `HM_HULL_TURN` about z; the section's height, and the notch's tip it lies
+/// under, and how far under the tip the family's sections lie.
+const HM_HULL = [_]vec.Vec3{ .{ 3, 1, 0 }, .{ 4, 4, 1 }, .{ 1, 0, 0 }, .{ 3, 0, 3 }, .{ 1, 1, 4 }, .{ 3, 3, 3 }, .{ 3, 3, 3 } };
+const HM_HULL_TURN: f64 = 0.014142253478516982;
+const HM_HEIGHT: f64 = 1.48000035;
+const HM_TIP: f64 = 1.4803572962467078;
+const HM_BELOW_TIP = [_]f64{ HM_TIP - HM_HEIGHT, 1e-5, 1e-4, 2e-4, 5e-4, 1e-3, 3e-3 };
 /// The families' six moves (`expectMovedAlike`): in place, a quarter and a half turn about
 /// z, mirrored, far out, far out mirrored.
 const GI_MOVES = [_]Affine{
@@ -5525,6 +5533,59 @@ test "Fuzz solids: a run whose nearest source line holds it only to rounding tak
     try oracle.expectMirrored(&first, &steps, &result, SOLID_REACH, &diag);
 }
 
+test "Fuzz solids: a section under the tip of a notch narrower than the minimum feature size is refused, not left open and empty, at heights through the notch, turned, mirrored and far" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find hm on 871cf560 (run 234802): box ∪ tetrahedron ∪ hull. The
+    // box's front has a notch whose two sides meet 3.6e-4 above the section's height,
+    // filled by two of the hull's faces meeting along an edge up to the notch's tip; the
+    // plane crossed the sides and that edge at three points, the edge's within the zone of
+    // each side's and the sides' 1.6e-5 apart. Each face's pieces drop marks within the
+    // zone of each other: the hull's two faces kept none, the front kept both sides', the
+    // overlay welded neither, and the section came out empty with the solid inside. An
+    // outline left open is refused (`section.closedOutline`): `below_feature_size` there.
+    // At heights stepping through the notch under its tip, the solid moved by each of the
+    // families' moves: each section made and holding what the solid holds, or refused clean
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var box_shape = try boxFrom(.{ 2, 0, 0 }, .{ 3, 2, 2 }, tol, &diag);
+    defer box_shape.deinit();
+    var box = try placedAbout(&box_shape, vec.Z3, 0, vec.ZERO3, .{ 5e-6, 1e-5, -5e-6 }, &diag);
+    defer box.deinit();
+    const tetra_gap: GapShape = .{ .kind = .tetrahedron, .at = .{ 4, 1, 4 }, .lo = .{ 2, 2, 1 }, .hi = .{ 4, 3, 4 }, .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, 2.5).? };
+    var tetra_shape = try tetra_gap.build(tol, &diag);
+    defer tetra_shape.deinit();
+    var tetra = try placedAbout(&tetra_shape, vec.Z3, 0, vec.ZERO3, .{ -2.0000000071054275e-5, 2e-5, 1e-5 }, &diag);
+    defer tetra.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &HM_HULL, &diag);
+    defer hull_shape.deinit();
+    var hm_hull = try placedAbout(&hull_shape, vec.Z3, HM_HULL_TURN, vec.ZERO3, .{ -1e-5, -5e-6, -2e-5 }, &diag);
+    defer hm_hull.deinit();
+    var joined = try solid_boolean.tests.sound(&box, &tetra, .@"union");
+    defer joined.deinit();
+    var result = try solid_boolean.tests.sound(&joined, &hm_hull, .@"union");
+    defer result.deinit();
+    // In place at hm's height: refused, the notch's features below the minimum size
+    try testing.expectError(error.Degenerate, section.slice(talloc.allocator(), &result, HM_HEIGHT, .{}, &diag));
+    try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
+    for (GI_MOVES, 0..) |move, m| {
+        var moved = try transform.transform(talloc.allocator(), &result, &move, .{}, &diag);
+        defer moved.deinit();
+        var index = try solid_query.FaceIndex.build(talloc.allocator(), &moved, &diag);
+        defer index.deinit(talloc.allocator());
+        for (HM_BELOW_TIP) |below| {
+            const z = HM_TIP - below + move.translation[2];
+            errdefer std.debug.print("the families' move {d}, {e} under the notch's tip\n", .{ m, below });
+            var cut = section.slice(talloc.allocator(), &moved, z, .{}, &diag) catch |err| {
+                try oracle.clean(err);
+                continue;
+            };
+            defer cut.deinit();
+            try oracle.expectSliceHolds(&moved, &index, &cut, z, true, &diag);
+        }
+    }
+}
+
 test "Fuzz solids: a model's edge cut short is known along its whole line, not the piece's span, a wall's corner edge joined with a section below it, made alike turned, mirrored, far and either way round" {
     talloc.begin();
     defer talloc.end();
@@ -8565,6 +8626,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // tolerance as near the faces as the nearest leaves the run at the tolerance,
         // `simplify.hold`)
         "solids 0 3 4 2 4 2 3 3 3 10 6 0 4 3 3 1 8 2 4 1 2 4 2 4 2 3 3 2 0 4 2 0 2 1 4 0 3 4 1 1 2 0 3 4 3 14 2 3 7 0 2 3 1 4 3 0 2 1 2 4 2 0 4 1 0 12 13 12 1 1 0 0 2 0 4 0 4 0 2 7 2 0 3 4 7 0 2 8 2",
+        // The locus session on 871cf560 (hm, run 234802): box ∪ tetrahedron ∪ hull, sliced
+        // 3.6e-4 under the tip of a notch in the box's front that the hull's two faces fill:
+        // their edge's crossing within the zone of each side's and the sides' 1.6e-5 apart,
+        // the faces' marks dropped, the outline open and the section empty with the solid
+        // inside (an open outline refused, `section.closedOutline`: below_feature_size)
+        "solids 0 2 3 0 4 0 4 1 0 1 0 0 3 5 4 3 3 3 3 2 4 4 2 4 1 2 3 4 1 4 2 12 7 5 12 0 1 1 7 3 1 0 4 4 1 1 0 0 3 0 3 1 1 4 3 3 3 3 3 3 0 2 6 2 6 4 8 10 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

@@ -96,6 +96,7 @@ pub fn slice(allocator: std.mem.Allocator, body: *const Body, height: f64, optio
         }
     }
     o.run() catch |e| return sketch_boolean.mapError(diag, e);
+    try closedOutline(allocator, &o, tol, section.scale, diag);
     const keep = try allocator.alloc(bool, o.faces.items.len);
     defer allocator.free(keep);
     for (keep, 0..) |*k, f| k.* = o.windingOf(@intCast(f), 0) > 0;
@@ -628,6 +629,49 @@ const Section = struct {
         self.o.addEdge(e) catch |err| return sketch_boolean.mapError(self.diag, err);
     }
 };
+
+/// The section's outline closed: at every vertex of the arrangement as much of the pieces
+/// arrives as leaves (each edge's contributions summed, along less against). Where it does
+/// not, the faces' pieces left an end open and the outline bounds nothing there: built,
+/// the section came out empty or short where the solid holds material, with nothing said.
+/// The ends left open within the minimum feature size of one another are features of the
+/// section below it, refused as the booleans refuse them (`below_feature_size`; at it to
+/// rounding, `at_tolerance`): the plane under the tip of a notch 1.6e-5 wide crossed the
+/// notch's two sides and the hull's edge between the faces filling it at three points,
+/// the middle within the zone of each side's and the sides' 1.6e-5 apart; each face's
+/// pieces drop marks within the zone of each other, so the faces filling the notch kept
+/// none, the notch's own face kept both ends, and the overlay welded neither (the locus
+/// session's find hm on 871cf560; ff, cc and ea before it, each open at one site). Farther
+/// apart the section failed (`loop_not_closed`).
+fn closedOutline(allocator: std.mem.Allocator, o: *const Overlay, tol: Tolerance, scale: f64, diag: *Diagnostics) Error!void {
+    const balance = try allocator.alloc(i32, o.points.items.len);
+    defer allocator.free(balance);
+    @memset(balance, 0);
+    for (o.edges.items) |e| {
+        var net: i32 = 0;
+        for (o.contributions.items[e.first_contribution..][0..e.contributions]) |c| net += if (c.along) 1 else -1;
+        balance[e.a] -= net;
+        balance[e.b] += net;
+    }
+    var nearest: ?canonical.Comparison = null;
+    for (balance, 0..) |b, i| {
+        if (b == 0) continue;
+        // The nearest other open end, how far
+        var d = std.math.inf(f64);
+        for (balance, 0..) |other, j| {
+            if (other == 0 or j == i) continue;
+            d = @min(d, vec.distance(o.points.items[i], o.points.items[j]));
+        }
+        const c = canonical.Comparison.distance(d, tol.xsect, scale);
+        if (nearest == null or c.measured > nearest.?.measured) nearest = c;
+    }
+    const c = nearest orelse return;
+    return switch (canonical.verdict(&.{c})) {
+        .same => diag.fail(error.Degenerate, .{ .code = .below_feature_size, .label = "the section's outline, left open by its features nearer than the minimum feature size,", .measured = c.measured, .threshold = c.limit }),
+        .at_tolerance => diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "the section's outline, left open by its features at the minimum feature size to within rounding,", .measured = c.measured, .threshold = c.limit }),
+        .apart => diag.fail(error.IntersectionFailed, .{ .code = .loop_not_closed, .label = "the section's outline, left open,", .measured = c.measured, .threshold = c.limit }),
+    };
+}
 
 fn flat(p: Vec3) Vec2 {
     return .{ p[0], p[1] };

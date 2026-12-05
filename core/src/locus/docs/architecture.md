@@ -1045,7 +1045,13 @@ taken for the ridge and the other a bound, the material beyond it lost, find ed,
 2026-11-27); the face itself is not split,
 since a section needs only the pieces (M4's `trim_by_plane` splits it with the same pieces).
 Each kept piece runs along `n_plane × n_face`, the material on its left, and the pieces are
-one input of the overlay, whose faces wound once are the section, a sheet on `z = 0`. On the
+one input of the overlay, whose faces wound once are the section, a sheet on `z = 0`. Its
+outline must close: at every vertex the pieces' contributions balance (`closedOutline`), and
+ends left open within the minimum feature size of one another are the section's features
+below it, refused `below_feature_size`, farther apart a failure, never a section built open,
+empty or short where the solid holds material (ff, cc and ea were each open at one site; the
+tip of a notch 1.6e-5 wide, the hull's edge filling it within the zone of both sides and the
+sides past it of each other, find hm, 2026-12-05). On the
 plane the section is the solid just above it, as Manifold slices (a triangle counts when its
 lowest corner is at or below the height and its highest above): a face lying in the plane
 gives nothing and an edge lying in it is taken from each face that rises from it, so two
