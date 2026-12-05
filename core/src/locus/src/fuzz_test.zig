@@ -8783,6 +8783,9 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // and 1e-5, refused forward and made the other way round, the same overlay (read in
         // every holding plane and either order, `overlap.coplanarOverlap`)
         "solids 2 1 4 1 2 1 2 1 1 2 10 9 4 1 2 2 3 4 2 3 0 1 3 2 6 0 5 7 0",
+        // The locus session on 019b9ad3 (hs, run 152836): plate ∪ plate at zone 1e-4, refused
+        // forward and made the other way round, hr's overlay
+        "solids 2 2 4 3 4 1 4 3 1 9 11 0 5 3 1 2 1 2 1 3 1 3 1 2 0 5 9 3 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
