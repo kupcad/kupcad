@@ -16,6 +16,8 @@ const transform = @import("../construct/transform.zig");
 const mass = @import("../measure/mass.zig");
 const boolean = @import("boolean.zig");
 const offset = @import("offset.zig");
+const sweep = @import("../construct/sweep.zig");
+const section = @import("../boolean/section.zig");
 const overlap = @import("overlap.zig");
 const check = @import("../topology/check.zig");
 const Vec2 = vec.Vec2;
@@ -25,6 +27,12 @@ const PI = std.math.pi;
 /// The memory an overlay of a few hundred edges may take at most: its work grows with its
 /// edges and their cuts, not with how many copies of one edge it holds (find hk).
 const COPIES_MEMORY_LIMIT: usize = 256 << 20;
+/// Find hq's family: the offsets of its sheet, and the heights of the extruded sheet's
+/// sections as shares of its height (the bottom, and the fuzzer's `SLICE_AT`).
+const HQ_OFFSETS = [_]f64{ 1.5e-5, 2e-5, 2.5e-5 };
+const HQ_SLICES = [_]f64{ 0, 0.37 };
+/// The extruded sheet's height.
+const HQ_HEIGHT: f64 = 2;
 
 const Outcome = struct { made: bool, code: ?diagnostics.Code = null, faces: usize = 0, loops: usize = 0, edges: usize = 0, vertices: usize = 0, area: f64 = 0, checker_ok: bool = false, sheet_rule: ?diagnostics.Code = null };
 
@@ -355,6 +363,56 @@ test "overlay: copies of one edge, given either way, lines and arcs, cut by a ba
             try testing.expectEqual(once.edges, twice.edges);
             try testing.expectEqual(once.vertices, twice.vertices);
             try testing.expectApproxEqAbs(once.area, twice.area, 1e-12);
+        }
+    };
+}
+
+test "sketch build: a hole nested by the boundary's own half-edges, not by merged pieces' chords: an offset sheet extruded is sliced as itself, turned and mirrored (find hq)" {
+    // The sketch fuzzer's find hq (2026-12-05): two rings offset 2e-5 with square joins,
+    // extruded 2. The offset left a cut 2.9e-5 long beside an edge, 7e-6 off its line, and
+    // the section's build merged the two into one piece; nested by the piece's chord, its
+    // end's place in the overlay's order (the cut's, at −3°) disagreed with the chord's
+    // angle there (11°), a hole's ray took another edge as nearer, and the section, the
+    // sheet itself, was refused `hole_outside_outer`. Nested by the half-edges, each in its
+    // place (`boolean.build`). The sheet at each of `HQ_OFFSETS`, turned and mirrored, its
+    // extrusion sliced at `HQ_SLICES`: each section made with the sheet's area to the
+    // welding's slack, or refused by design, never invalid
+    talloc.begin();
+    defer talloc.end();
+    const first = [_]primitives.OutlineEdge{ drawn(.{ 5, 3 }, .{ 1, 6 }, null, true), drawn(.{ 1, 6 }, .{ 3, 4 }, null, true), drawn(.{ 3, 4 }, .{ 3, 4 }, null, true), drawn(.{ 3, 4 }, .{ 5, 1 }, null, true), drawn(.{ 5, 1 }, .{ 5, 3 }, null, true) };
+    const second = [_]primitives.OutlineEdge{ drawn(.{ 1, 5 }, .{ 6, 1 }, null, true), drawn(.{ 6, 1 }, .{ 3, 3 }, null, true), drawn(.{ 3, 3 }, .{ 5, 5 }, null, true), drawn(.{ 5, 5 }, .{ 6, 5 }, null, true), drawn(.{ 6, 5 }, .{ 1, 4 }, null, true), drawn(.{ 1, 4 }, .{ 1, 5 }, null, true) };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{ &first, &second }, &diag);
+    defer sheet.deinit();
+    for ([_]f64{ 0, PI / 2.0, PI, 3.0 * PI / 2.0 }) |angle| for ([_]bool{ false, true }) |mirrored| {
+        var placed = if (mirrored) try transform.transform(talloc.allocator(), &sheet, &mat.Affine.mirror(vec.X3), .{}, &diag) else try sheet.clone(talloc.allocator());
+        defer placed.deinit();
+        var turned_sheet = try turned(&placed, angle, &diag);
+        defer turned_sheet.deinit();
+        for (HQ_OFFSETS) |delta| {
+            var grown = offset.offset(talloc.allocator(), &turned_sheet, delta, .square, 1e15, .{}, &diag) catch |e| {
+                if (e == error.OutOfMemory or e == error.NotValid) return e;
+                continue;
+            };
+            defer grown.deinit();
+            const area = try areaOf(&grown);
+            // The welding's slack: the zone along the sheet's perimeter
+            var perimeter: f64 = 0;
+            for (grown.edges.items) |e| {
+                if (!e.flags.tombstone) perimeter += vec.distance(grown.point(e.start), grown.point(e.end));
+            }
+            var solid = try sweep.extrude(talloc.allocator(), &grown, .{ 0, 0, HQ_HEIGHT }, .{}, &diag);
+            defer solid.deinit();
+            for (HQ_SLICES) |share| {
+                errdefer std.debug.print("turned {d}, mirrored {}, offset {e}, sliced at {d}\n", .{ angle, mirrored, delta, share * HQ_HEIGHT });
+                var cut = section.slice(talloc.allocator(), &solid, share * HQ_HEIGHT, .{}, &diag) catch |e| {
+                    if (e == error.OutOfMemory or e == error.NotValid or e == error.IntersectionFailed) return e;
+                    continue;
+                };
+                defer cut.deinit();
+                try testing.expectApproxEqAbs(area, try areaOf(&cut), tol.zone * perimeter);
+            }
         }
     };
 }

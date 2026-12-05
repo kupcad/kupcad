@@ -213,18 +213,30 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
         areas[ci] = cycleArea(o, pieces[piece_starts[ci]..piece_starts[ci + 1]]);
     }
     spec_starts[n_cycles] = si;
-    // Each hole's face: the outer cycle it lies in (`nestCycles`); the region is on
-    // every piece's left and nothing is known beyond it
-    const segments = try allocator.alloc(overlay_mod.Segment, n_pieces);
+    // Each hole's face: the outer cycle it lies in (`nestCycles`), by the boundary's own
+    // half-edges, each with its place in the overlay's order about its ends; the region is
+    // on every half-edge's left and nothing is known beyond it. Not by the merged pieces: a
+    // piece runs as its chord from its first end to its last, past the vertices it merged
+    // within the zone of its line, while its ends' places are its first and last
+    // half-edges', so where the run bends the chord leaves a vertex at another angle than
+    // its place there says. An offset's edge merged with a cut 2.9e-5 long beside it (7e-6
+    // off its line) left the vertex at 11° by the chord and at −3° by its place, a hole's
+    // ray took the other edge there as nearer, and a section that was the sheet itself was
+    // refused `hole_outside_outer` (the locus session's find hq on c642f546)
+    const segments = try allocator.alloc(overlay_mod.Segment, halves.items.len);
     defer allocator.free(segments);
+    const half_starts = try allocator.alloc(u32, n_cycles + 1);
+    defer allocator.free(half_starts);
     for (0..n_cycles) |ci| {
-        for (pieces[piece_starts[ci]..piece_starts[ci + 1]], piece_starts[ci]..) |piece, k| {
-            segments[k] = .{ .a = o.point(piece.a), .b = o.point(piece.b), .arc = piece.arc, .cycle = @intCast(ci), .slot_a = o.slot.items[piece.first], .slot_b = o.slot.items[piece.last ^ 1] };
+        half_starts[ci] = starts.items[ci];
+        for (halves.items[starts.items[ci]..starts.items[ci + 1]], starts.items[ci]..) |h, k| {
+            segments[k] = .{ .a = o.point(o.origin(h)), .b = o.point(o.target(h)), .arc = o.arcOf(h), .cycle = @intCast(ci), .slot_a = o.slot.items[h], .slot_b = o.slot.items[h ^ 1] };
         }
     }
+    half_starts[n_cycles] = starts.items[n_cycles];
     const owner = try allocator.alloc(u32, n_cycles);
     defer allocator.free(owner);
-    try overlay_mod.nestCycles(allocator, segments, piece_starts, areas, tol.zone, owner);
+    try overlay_mod.nestCycles(allocator, segments, half_starts, areas, tol.zone, owner);
     var n_faces: usize = 0;
     for (0..n_cycles) |ci| {
         if (areas[ci] > 0) {

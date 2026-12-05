@@ -8729,6 +8729,11 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // between the run's ends cancelled a side's, the outline open (the piece between
         // a run's ends is the run, `section.ownEdgeInPlane`)
         "solids 2 1 4 2 3 0 3 0 3 5 3 11 13 9 1 0 4 3 3 1 8 3 4 4 4 3 0 4 0 1 2 1 3 1 2 3 3 1 0 0 4 0 3 0 1 0 1 5 0 1 0 1 0 5 5 11 0 2 2 3 4 2 3 0 3 3 3 0 7 4 11 0 3 2 1 4 2 4 1 3 0 1 7 2 5 4 5 11 0",
+        // The locus session on c642f546 (hq, run 69993): two rings offset 2e-5 with square
+        // joins, extruded 2; the section's build merged an edge with a cut 2.9e-5 beside it
+        // and nested a hole by the piece's chord against its end's place in the overlay's
+        // order: refused hole_outside_outer (nested by the half-edges, `boolean.build`)
+        "chain 2 5 5 3 1 6 3 4 3 4 5 1 4 2 2 2 3 6 1 5 6 1 3 3 5 5 6 5 1 4 2 4 4 4 4 3 3 1 1 10 3 8 3 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
