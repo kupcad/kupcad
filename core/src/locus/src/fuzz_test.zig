@@ -1105,6 +1105,10 @@ const HU_TURNS = [_]f64{ 0.014142253476507214, 0.014142253476507214 * (1 - 1e-9)
 const HV_HULL = [_]vec.Vec3{ .{ 3, 4, 0 }, .{ 4, 3, 0 }, .{ 3, 2, 1 }, .{ 3, 4, 2 }, .{ 2, 4, 0 }, .{ 0, 3, 4 }, .{ 0, 4, 1 } };
 const HV_MOVES = [_]Affine{ Affine.translate(vec.ZERO3), Affine.rotate(vec.Z3, 0.3), Affine.mirror(vec.X3), Affine.translate(.{ 3e5, -2e5, 0 }) };
 const HV_UNDER = [_]f64{ 0.3, 0.6, 0.9 };
+/// Find hw (the locus session on 6b2acd45, run 106847), as the fuzzer drew it: the two
+/// hulls' points.
+const HW_FIRST = [_]vec.Vec3{ .{ 3, 0, 0 }, .{ 1, 2, 3 }, .{ 2, 0, 0 }, .{ 4, 0, 1 }, .{ 4, 3, 2 }, .{ 1, 0, 3 }, .{ 0, 1, 3 } };
+const HW_SECOND = [_]vec.Vec3{ .{ 1, 3, 1 }, .{ 3, 2, 4 }, .{ 3, 4, 1 }, .{ 4, 2, 2 }, .{ 4, 3, 1 }, .{ 2, 0, 1 }, .{ 1, 1, 2 }, .{ 2, 0, 4 } };
 /// The families' six moves (`expectMovedAlike`): in place, a quarter and a half turn about
 /// z, mirrored, far out, far out mirrored.
 const GI_MOVES = [_]Affine{
@@ -5848,6 +5852,50 @@ test "Fuzz solids: a section's piece across a side whose bottom edge dips betwee
     }
 }
 
+test "Fuzz solids: crossings as near to rounding are taken the steeper first, three edges from a corner crossing a box's edge, the chain moved whole, mirrored" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find hw on 6b2acd45 (run 106847): hull ∪ hull ∪ box ∩ box. Three edges from one
+    // corner of the union cross the last box's edge near it, their crossings 1.25e-5 apart
+    // along it, the gaps between the edges roundings of zero (0, 5.6e-17, 4.4e-16): taken by
+    // their gaps exactly, the first one's crossing was the merged vertex, a move changed
+    // which, and the result moved whole had a vertex fewer. As near to rounding the steeper
+    // first (`pave.Crossing.steeperAsNear`). The chain moved whole by hw's move and the
+    // families' moves, and mirrored: made alike
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var first_shape = try solid_hull.hull(talloc.allocator(), tol, &HW_FIRST, &diag);
+    defer first_shape.deinit();
+    var first = try placedScaled(&first_shape, vec.Y3, 1e-9, .{ 1, 2, 0.5 }, .{ 0, -0.5, -0.5 }, .{ -2e-3, 0, 0 }, &diag);
+    defer first.deinit();
+    var second_shape = try solid_hull.hull(talloc.allocator(), tol, &HW_SECOND, &diag);
+    defer second_shape.deinit();
+    var second = try placedAbout(&second_shape, vec.Z3, 0, vec.ZERO3, .{ -5e-6, 0, 0 }, &diag);
+    defer second.deinit();
+    var box_shape = try boxFrom(.{ 0, 2, 0 }, .{ 4, 3, 4 }, tol, &diag);
+    defer box_shape.deinit();
+    var box = try placedAbout(&box_shape, vec.Z3, 0, vec.ZERO3, .{ -5e-6, 5e-6, -1e-5 }, &diag);
+    defer box.deinit();
+    var last_shape = try boxFrom(.{ 0, 2, 2 }, .{ 1, 4, 4 }, tol, &diag);
+    defer last_shape.deinit();
+    var last = try placedAbout(&last_shape, vec.Z3, 0, .{ 0, 0, -1 }, .{ 2e-5, 0, 0 }, &diag);
+    defer last.deinit();
+    const steps = [_]oracle.Step{ .{ .other = second, .op = .@"union" }, .{ .other = box, .op = .@"union" }, .{ .other = last, .op = .intersection } };
+    var joined = try solid_boolean.tests.sound(&first, &second, .@"union");
+    defer joined.deinit();
+    var boxed = try solid_boolean.tests.sound(&joined, &box, .@"union");
+    defer boxed.deinit();
+    var result = try solid_boolean.tests.sound(&boxed, &last, .intersection);
+    defer result.deinit();
+    const hw_move = Affine.translate(.{ 0.5, -1, 2 }).compose(&Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, std.math.pi / 4.0));
+    try oracle.expectMovedWhole(&first, &steps, &result, &hw_move, 3 + SOLID_REACH, &diag);
+    for (GI_MOVES, 0..) |move, m| {
+        errdefer std.debug.print("moved whole by the families' move {d}\n", .{m});
+        try oracle.expectMovedWhole(&first, &steps, &result, &move, vec.length(move.translation) + SOLID_REACH, &diag);
+    }
+    try oracle.expectMirrored(&first, &steps, &result, SOLID_REACH, &diag);
+}
+
 test "Fuzz solids: a model's edge cut short is known along its whole line, not the piece's span, a wall's corner edge joined with a section below it, made alike turned, mirrored, far and either way round" {
     talloc.begin();
     defer talloc.end();
@@ -8943,6 +8991,10 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // marks' middle on the boundary, the piece dropped, the outline open by 4 (in the
         // face by either middle, `section.piece`)
         "solids 3 0 3 1 0 4 2 0 4 0 0 3 3 8 8 7 3 3 0 1 0 -1 14 2 2 1 7 3 4 0 4 3 0 3 2 1 3 4 2 2 4 0 0 3 4 0 4 1 2 1 8 4 6 7 1",
+        // The locus session on 6b2acd45 (hw, run 106847): hull ∪ hull ∪ box ∩ box moved whole a vertex
+        // fewer: crossings as near to rounding taken by their gaps exactly (the steeper
+        // first, `pave.Crossing.steeperAsNear`)
+        "solids 1 7 3 0 0 1 2 3 2 0 0 4 0 1 4 3 2 1 0 3 0 1 3 0 1 8 0 1 2 0 14 -1 -1 2 3 2 1 8 1 3 1 3 2 4 3 4 1 4 2 2 4 3 1 2 0 1 1 1 2 2 0 4 2 2 4 0 0 16 0 3 0 0 4 2 3 0 4 1 1 4 3 6 8 0 1 0 0 1 2 4 2 4 3 2 7 0 -2 2 2 3 2 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

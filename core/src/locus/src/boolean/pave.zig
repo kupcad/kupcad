@@ -658,6 +658,23 @@ const Crossing = struct {
     fn nearer(_: void, x: Crossing, y: Crossing) bool {
         return x.gap < y.gap or (x.gap == y.gap and x.sine > y.sine);
     }
+
+    /// The runs of `sorted` (by `nearer`) as near as their first to rounding (D27's band at
+    /// the crossing's size), each the steeper first (a stable sort, as steep in their order).
+    fn steeperAsNear(sorted: []Crossing) void {
+        var i: usize = 0;
+        while (i < sorted.len) {
+            var j = i + 1;
+            const scale = canonical.magnitude(&.{sorted[i].mid});
+            while (j < sorted.len and canonical.sameToRounding(sorted[j].gap, sorted[i].gap, @max(scale, canonical.magnitude(&.{sorted[j].mid})))) j += 1;
+            std.sort.insertion(Crossing, sorted[i..j], {}, steeper);
+            i = j;
+        }
+    }
+
+    fn steeper(_: void, x: Crossing, y: Crossing) bool {
+        return x.sine > y.sine;
+    }
 };
 
 /// An edge of operand `k` whose ends lie either side of the plane of face `f` of the
@@ -1512,6 +1529,12 @@ const Filler = struct {
             candidates.appendAssumeCapacity(self.crossingOf(ea, eb) orelse continue);
         }
         std.mem.sort(Crossing, candidates.items, {}, Crossing.nearer);
+        // As near to rounding, the steeper first: the gaps of edges that meet are roundings
+        // of zero, and ordered by them exactly three edges from one corner crossing another
+        // edge near it, their crossings 1.25e-5 apart along it, were taken in an order a
+        // move changed, the merged vertex the first one's (gaps 0, 5.6e-17 and 4.4e-16): one
+        // vertex fewer in the result moved whole (the locus session's find hw on 6b2acd45)
+        Crossing.steeperAsNear(candidates.items);
         for (candidates.items) |candidate| {
             const ea = candidate.ea;
             const eb = candidate.eb;
