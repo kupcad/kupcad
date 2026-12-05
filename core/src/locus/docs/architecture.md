@@ -1616,7 +1616,10 @@ importing only those before it, which the layering test holds):**
   exception, Leo 2026-12-02), and gives no face of the group
   a plane taking it within the tolerance of a feature of either operand the paves put on
   none of the group's faces (`keepsApart`, find fu, 2026-11-29); a point where an edge
-  crosses a face's boundary is on it by construction, not classified again, and a plane
+  crosses a face's boundary is on it by construction, not classified again, an edge on
+  the line of a side to rounding meeting it only where they overlap (`crossingAlong`,
+  coincidence first: an edge 6.6e-5 past a side's end on its line crossed it by the turns
+  in place and not mirrored, find hn, 2026-12-05), and a plane
   taking a face the tolerance from a feature to within rounding (D27) is refused
   `at_tolerance` where, taken as keeping it apart, it would be chosen in place of the plane
   chosen (find gh, 2026-11-29: the crossing read outside the face in place and on its

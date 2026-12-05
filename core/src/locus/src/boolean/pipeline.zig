@@ -1952,8 +1952,10 @@ const Provenance = struct {
                     while (crossings.next() catch return corrupt(diag)) |l| {
                         var it = traverse.Coedges.init(body, l);
                         while (it.next() catch return corrupt(diag)) |c| {
-                            const t = crossingAlong(own.frame, a, b, body.point(body.coedgeStart(c)), body.point(body.coedgeEnd(c))) orelse continue;
-                            if (pressOf(g, try self.brought(body, f, own, target, vec.lerp(a, b, t), reach, .boundary, diag), &to_rounding)) |press| return press;
+                            const meets = crossingAlong(own.frame, a, b, body.point(body.coedgeStart(c)), body.point(body.coedgeEnd(c)));
+                            for (meets.at[0..meets.count]) |t| {
+                                if (pressOf(g, try self.brought(body, f, own, target, vec.lerp(a, b, t), reach, .boundary, diag), &to_rounding)) |press| return press;
+                            }
                         }
                     }
                 }
@@ -2178,23 +2180,53 @@ const Provenance = struct {
     }
 };
 
-/// Where the segment from `a` to `b` crosses the one from `c` to `d`, both seen in
-/// `frame`'s plane: the parameter along the first, null when they do not cross.
-fn crossingAlong(frame: Frame, a: Vec3, b: Vec3, c: Vec3, d: Vec3) ?f64 {
+/// Where the segment from `a` to `b` meets the one from `c` to `d`, both seen in `frame`'s
+/// plane, as parameters along the first. Coincidence first (D16, as the overlay's
+/// `lineLine`): two on one line to rounding meet along their overlap, at its ends; two
+/// parallel to rounding and not on one line do not meet; else where they cross. Their
+/// crossing taken by the turns alone divides by a turn that is a rounding of zero for two
+/// segments on one line, and lands anywhere: an edge on the line of a face's side, starting
+/// 6.6e-5 past the side's end, crossed the side exactly at its end in place (t 0, u 1) and
+/// missed it mirrored (t −1.5e-5), so a face of a coplanar group was pressed to rounding at
+/// a point whose foot lay outside it, and a union refused in place was made mirrored (the
+/// locus session's find hn on a6c2690d).
+fn crossingAlong(frame: Frame, a: Vec3, b: Vec3, c: Vec3, d: Vec3) Meets {
+    const none: Meets = .{};
     const pa = frame.toLocal(a);
     const pb = frame.toLocal(b);
     const pc = frame.toLocal(c);
     const pd = frame.toLocal(d);
     const r: [2]f64 = .{ pb[0] - pa[0], pb[1] - pa[1] };
     const s: [2]f64 = .{ pd[0] - pc[0], pd[1] - pc[1] };
-    const denom = r[0] * s[1] - r[1] * s[0];
-    if (denom == 0) return null;
+    const lr = @sqrt(r[0] * r[0] + r[1] * r[1]);
+    const ls = @sqrt(s[0] * s[0] + s[1] * s[1]);
+    if (lr == 0 or ls == 0) return none;
+    const scale = canonical.magnitude(&.{ a, b, c, d });
     const qp: [2]f64 = .{ pc[0] - pa[0], pc[1] - pa[1] };
+    const qd: [2]f64 = .{ pd[0] - pa[0], pd[1] - pa[1] };
+    // On one line to rounding: the overlap's ends along the first
+    const off_c = @abs(qp[0] * r[1] - qp[1] * r[0]) / lr;
+    const off_d = @abs(qd[0] * r[1] - qd[1] * r[0]) / lr;
+    if (canonical.sameToRounding(off_c, 0, scale) and canonical.sameToRounding(off_d, 0, scale)) {
+        const tc = (qp[0] * r[0] + qp[1] * r[1]) / (lr * lr);
+        const td = (qd[0] * r[0] + qd[1] * r[1]) / (lr * lr);
+        const lo = @max(0, @min(tc, td));
+        const hi = @min(1, @max(tc, td));
+        if (lo > hi) return none;
+        if (lo == hi) return .{ .at = .{ lo, 0 }, .count = 1 };
+        return .{ .at = .{ lo, hi }, .count = 2 };
+    }
+    // Parallel to rounding: the direction's turn moves neither segment's far end by more
+    const denom = r[0] * s[1] - r[1] * s[0];
+    if (canonical.sameToRounding(@abs(denom) / (lr * ls) * @max(lr, ls), 0, scale)) return none;
     const t = (qp[0] * s[1] - qp[1] * s[0]) / denom;
     const u = (qp[0] * r[1] - qp[1] * r[0]) / denom;
-    if (t < 0 or t > 1 or u < 0 or u > 1) return null;
-    return t;
+    if (t < 0 or t > 1 or u < 0 or u > 1) return none;
+    return .{ .at = .{ t, 0 }, .count = 1 };
 }
+
+/// Where two segments meet (`crossingAlong`): up to two parameters along the first.
+const Meets = struct { at: [2]f64 = .{ 0, 0 }, count: u8 = 0 };
 
 fn findRoot(parent: []u32, i: u32) u32 {
     var r = i;

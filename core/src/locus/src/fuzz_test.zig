@@ -1083,6 +1083,11 @@ const HM_HULL_TURN: f64 = 0.014142253478516982;
 const HM_HEIGHT: f64 = 1.48000035;
 const HM_TIP: f64 = 1.4803572962467078;
 const HM_BELOW_TIP = [_]f64{ HM_TIP - HM_HEIGHT, 1e-5, 1e-4, 2e-4, 5e-4, 1e-3, 3e-3 };
+/// Find hn (the locus session on a6c2690d, run 159730), as the fuzzer drew it: the hull's
+/// points (scaled 2 in x), and how far the second box slides along its edge on the line of
+/// the first box's side: past the side's end as drawn, nearer, at it, and along it.
+const HN_HULL = [_]vec.Vec3{ .{ 0, 3, 3 }, .{ 4, 4, 4 }, .{ 2, 3, 1 }, .{ 0, 4, 3 }, .{ 4, 2, 0 }, .{ 3, 0, 0 }, .{ 4, 4, 0 }, .{ 1, 0, 2 } };
+const HN_SLIDES = [_]f64{ 0, -3e-5, -6.6e-5, -1e-4, 3e-5, 1e-4 };
 /// The families' six moves (`expectMovedAlike`): in place, a quarter and a half turn about
 /// z, mirrored, far out, far out mirrored.
 const GI_MOVES = [_]Affine{
@@ -5586,6 +5591,85 @@ test "Fuzz solids: a section under the tip of a notch narrower than the minimum 
     }
 }
 
+test "Fuzz solids: an edge on the line of a face's side, past its end or along it, meets the side where they overlap, not where their turns put a crossing, made or refused alike mirrored and moved" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find hn on a6c2690d (run 159730): box ∪ hull ∩ box ∪ wall. A top
+    // edge of the intersection lies on the line of a side of the first box's top, both of
+    // slope 2 in plan (the second box turned 45° and stretched 2 in y), starting 6.6e-5
+    // past the side's end. Choosing the plane of the tops' coplanar group asks where the
+    // edge crosses each face's boundary; the turns of two segments on one line divide a
+    // rounding by a rounding: in place the edge crossed the side exactly at its end (t 0,
+    // u 1), a point on the face by construction whose foot lay outside it, which the
+    // plane pressed to rounding, and the union was refused; mirrored it missed the side,
+    // and the union was made. Segments on one line meet where they overlap
+    // (`pipeline.crossingAlong`). The second box slid along its edge by each of
+    // `HN_SLIDES`, past the side's end, at it and along it: the chain made or refused, the
+    // same mirrored, and moved by the families' moves made alike or refused clean
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var first_shape = try boxFrom(.{ 2, 2, 0 }, .{ 3, 4, 3 }, tol, &diag);
+    defer first_shape.deinit();
+    var first = try placedAbout(&first_shape, vec.Z3, 0, vec.ZERO3, .{ -5e-6, -5e-6, -5e-6 }, &diag);
+    defer first.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &HN_HULL, &diag);
+    defer hull_shape.deinit();
+    var hn_hull = try placedScaled(&hull_shape, vec.Z3, 0, .{ 2, 1, 1 }, vec.ZERO3, .{ -5e-6, 1e-5, -2e-3 }, &diag);
+    defer hn_hull.deinit();
+    var box_shape = try boxFrom(.{ 2, 1, 0 }, .{ 4, 4, 3 }, tol, &diag);
+    defer box_shape.deinit();
+    const wall_gap: GapShape = .{ .kind = .wall, .at = .{ 2, 0, 4 }, .lo = .{ 1, 2, 2 }, .hi = .{ 3, 3, 4 }, .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, 3).? };
+    var wall_shape = try wall_gap.build(tol, &diag);
+    defer wall_shape.deinit();
+    var wall = try placedAbout(&wall_shape, vec.Z3, 1e-9, .{ 1, -1, 1 }, vec.ZERO3, &diag);
+    defer wall.deinit();
+    const along = vec.normalized(.{ 1, 2, 0 }).?;
+    for (HN_SLIDES) |slide| {
+        var box = try placedScaled(&box_shape, vec.Z3, std.math.pi / 4.0, .{ 1, 2, 1 }, .{ -0.5, -1, 0 }, vec.add(.{ 0, 0, 2e-5 }, vec.scale(along, slide)), &diag);
+        defer box.deinit();
+        errdefer std.debug.print("the second box slid {e} along its edge\n", .{slide});
+        const steps = [_]oracle.Step{ .{ .other = hn_hull, .op = .@"union" }, .{ .other = box, .op = .intersection }, .{ .other = wall, .op = .@"union" } };
+        var joined = (try madeOrNull(&first, &hn_hull, .@"union", &diag)) orelse continue;
+        defer joined.deinit();
+        var common = (try madeOrNull(&joined, &box, .intersection, &diag)) orelse continue;
+        defer common.deinit();
+        var made = (try madeOrNull(&common, &wall, .@"union", &diag)) orelse {
+            try oracle.expectMirroredRefused(&first, steps[0..2], &wall, .@"union", &diag);
+            continue;
+        };
+        defer made.deinit();
+        try oracle.expectMirrored(&first, &steps, &made, SOLID_REACH, &diag);
+        for (GI_MOVES, 0..) |move, m| {
+            errdefer std.debug.print("moved whole by the families' move {d}\n", .{m});
+            try oracle.expectMovedWhole(&first, &steps, &made, &move, vec.length(move.translation) + SOLID_REACH, &diag);
+        }
+    }
+}
+
+/// `a` `op` `b` through the pipeline, sound, or null where it is refused clean.
+fn madeOrNull(a: *const Body, b: *const Body, op: solid_boolean.pipeline.Op, diag: *Diagnostics) !?Body {
+    var made = solid_boolean.pipeline.boolean(talloc.allocator(), a, b, op, .{}, diag, null) catch |err| {
+        try oracle.clean(err);
+        return null;
+    };
+    errdefer made.deinit();
+    try oracle.expectSolid(&made, diag);
+    return made;
+}
+
+/// `shape` placed as the solids fuzzer places a solid with a scale (`generatedBody`):
+/// turned `turn` about `axis` through the grid's middle, scaled by `by` about the origin,
+/// moved by `move`, then nudged by `nudge`.
+fn placedScaled(shape: *const Body, axis: vec.Vec3, turn: f64, by: vec.Vec3, move: vec.Vec3, nudge: vec.Vec3, diag: *Diagnostics) !Body {
+    const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
+    var place = Affine.translate(vec.ZERO3);
+    if (turn != 0) place = Affine.rotateAbout(middle, axis, turn).compose(&place);
+    place = Affine.scaleBy(by).compose(&place);
+    place = Affine.translate(move).compose(&place);
+    place = Affine.translate(nudge).compose(&place);
+    return transform.transform(talloc.allocator(), shape, &place, .{}, diag);
+}
+
 test "Fuzz solids: a model's edge cut short is known along its whole line, not the piece's span, a wall's corner edge joined with a section below it, made alike turned, mirrored, far and either way round" {
     talloc.begin();
     defer talloc.end();
@@ -8632,6 +8716,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // the faces' marks dropped, the outline open and the section empty with the solid
         // inside (an open outline refused, `section.closedOutline`: below_feature_size)
         "solids 0 2 3 0 4 0 4 1 0 1 0 0 3 5 4 3 3 3 3 2 4 4 2 4 1 2 3 4 1 4 2 12 7 5 12 0 1 1 7 3 1 0 4 4 1 1 0 0 3 0 3 1 1 4 3 3 3 3 3 3 0 2 6 2 6 4 8 10 0",
+        // The locus session on a6c2690d (hn, run 159730): box ∪ hull ∩ box ∪ wall; a top edge
+        // on the line of a side of the first box's top, 6.6e-5 past its end, crossed it at
+        // its end by the turns in place and missed it mirrored: the tops' group pressed to
+        // rounding, refused in place and made mirrored (segments on one line meet where
+        // they overlap, `pipeline.crossingAlong`)
+        "solids 0 2 3 2 4 0 3 3 1 4 4 4 14 3 2 1 8 0 3 3 4 4 4 2 3 1 0 4 3 4 2 0 3 0 0 4 4 0 1 0 2 2 0 2 1 1 4 5 14 7 0 1 0 2 4 1 4 0 3 0 2 2 0 1 2 1 -1 -2 7 2 2 3 3 1 5 2 1 3 0 2 3 4 2 4 0 2 8 2 -2 2 2 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
