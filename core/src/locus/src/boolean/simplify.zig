@@ -585,6 +585,9 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
     var holding: std.ArrayList(Holding) = .empty;
     defer holding.deinit(allocator);
     var at: ?canonical.Comparison = null;
+    // Of the records whose holding is at the tolerance to rounding, the one that may lie
+    // nearest the faces (its height less its comparison's band), and its comparison
+    var undecided: ?struct { curve: CurveRef, off: Off, at: canonical.Comparison } = null;
     for (edges, 0..) |candidate, i| {
         const curve = body.edge(candidate).curve;
         const seen = for (edges[0..i]) |earlier| {
@@ -596,7 +599,11 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
         switch (holds.verdict) {
             .same => try holding.append(allocator, .{ .curve = curve, .off = offFaces(body, line, chain, lo, hi), .stray = holds.stray }),
             .apart => {},
-            .at_tolerance => |c| at = at orelse c,
+            .at_tolerance => |c| {
+                at = at orelse c;
+                const off = offFaces(body, line, chain, lo, hi);
+                if (undecided == null or off.height - c.band < undecided.?.off.height - undecided.?.at.band) undecided = .{ .curve = curve, .off = off, .at = c };
+            },
         }
     }
     if (holding.items.len == 0) {
@@ -608,6 +615,20 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
     for (holding.items[1..]) |h| if (h.off.height < nearest.off.height) {
         nearest = h;
     };
+    // A record whose holding is at the tolerance to rounding may be the nearest where its
+    // height off the faces, known no better than that comparison's band, can be the
+    // nearest's or less: which line the run takes hangs on that rounding (D27), and taking
+    // the nearest of the rest decided it one way in one frame and the other way in
+    // another. A source's line known over a short span, at the far end of a run 2 long,
+    // held it in place and was at the tolerance moved whole 1.1e5 and 3.7e5 out (its band
+    // there 9e-5 and 3e-4, its height read 1.75e-9 over the other's at the nearer), and
+    // the run took that line in place and another moved whole; the next step's box edge
+    // then met the run's edge 1.5e-5 from one line and passed 2.07e-5 from the other, one
+    // vertex in place and two far out (the locus session's find hl on 7221c762)
+    if (undecided) |u| {
+        const as_near = u.off.height - u.at.band <= nearest.off.height or canonical.sameToRounding(u.off.height, nearest.off.height, @max(u.off.scale, nearest.off.scale));
+        if (as_near and !u.curve.eql(nearest.curve) and !sameLine(body, u.curve, nearest.curve, chain, lo, hi)) return .{ .at_tolerance = u.at };
+    }
     const tie: ?Holding = for (holding.items) |h| {
         if (h.curve.eql(nearest.curve) or sameLine(body, h.curve, nearest.curve, chain, lo, hi)) continue;
         if (canonical.sameToRounding(h.off.height, nearest.off.height, @max(h.off.scale, nearest.off.scale))) break h;

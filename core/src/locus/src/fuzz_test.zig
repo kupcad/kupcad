@@ -1067,6 +1067,14 @@ const HB_TURNS = [_]f64{ 1e-9, 0 };
 /// tolerance), by more than two bands, by the find's 1e-9, and by ten times that, past two
 /// bands moved far.
 const HB_FIRST_SHIFTS = [_]f64{ 0, 2e-14, 8e-14, 2e-13, 1e-9, 1e-8 };
+/// Find hl (the locus session on 7221c762, run 201093), as the fuzzer drew it: the hull's
+/// points, turned `HL_HULL_TURN` about (1, 2, 3); the chain moved whole by `HL_TURN` about z
+/// and `HL_SHIFT`, the shift also scaled by each of `HL_SHIFT_SCALES`.
+const HL_HULL = [_]vec.Vec3{ .{ 2, 4, 1 }, .{ 2, 4, 2 }, .{ 4, 2, 3 }, .{ 3, 2, 0 }, .{ 4, 2, 0 }, .{ 2, 1, 4 }, .{ 0, 3, 4 }, .{ 1, 1, 2 } };
+const HL_HULL_TURN: f64 = 0.014142253477512098;
+const HL_TURN: f64 = 1e-9;
+const HL_SHIFT: vec.Vec3 = .{ 1e5, -2e5, 3e5 };
+const HL_SHIFT_SCALES = [_]f64{ 0.3, 1, 3 };
 /// The families' six moves (`expectMovedAlike`): in place, a quarter and a half turn about
 /// z, mirrored, far out, far out mirrored.
 const GI_MOVES = [_]Affine{
@@ -5463,6 +5471,60 @@ test "Fuzz solids: a run two source lines hold as near the faces to rounding is 
     }
 }
 
+test "Fuzz solids: a run whose nearest source line holds it only to rounding takes no other line in its place, a box's edge past a hull's edge cut by a wall, the chain moved whole far and turned, mirrored" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find hl on 7221c762 (run 201093): box ∪ hull − wall ∪ box. After
+    // the difference a run of the result's edges along y = 3.99999 is held by two source
+    // lines, one flat at y = 3.99999, its far end 1e-5 off the faces, and one sloping 1e-5
+    // in y over the run. The flat one, known over a short span, held the run in place and
+    // was at the tolerance to rounding moved whole 3.7e5 out (its band there 3e-4), so the
+    // run took the flat line in place and the sloping one far out; the last box's corner
+    // edge met the run's edge 1.5e-5 from the flat line and passed 2.07e-5 from the sloping
+    // one, one vertex in place and two far out. A record at the tolerance as near the
+    // faces as the nearest that holds leaves the run at the tolerance (`simplify.hold`).
+    // The chain moved whole by hl's move, its shift scaled and its turn left out, and by
+    // the families' moves: each made with the chain's counts or refused clean; mirrored as
+    // made
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var first_shape = try boxFrom(.{ 3, 2, 2 }, .{ 4, 4, 3 }, tol, &diag);
+    defer first_shape.deinit();
+    var first = try placedAbout(&first_shape, vec.Z3, 0, vec.ZERO3, .{ -1.9999999943156583e-5, -1e-5, 0 }, &diag);
+    defer first.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &HL_HULL, &diag);
+    defer hull_shape.deinit();
+    var hl_hull = try placedAbout(&hull_shape, vec.normalized(.{ 1, 2, 3 }).?, HL_HULL_TURN, .{ 0, 1, 0 }, .{ -2e-3, 0, 5e-6 }, &diag);
+    defer hl_hull.deinit();
+    const wall_gap: GapShape = .{ .kind = .wall, .at = .{ 3, 1, 2 }, .lo = .{ 0, 2, 0 }, .hi = .{ 2, 4, 4 }, .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, 2.5).? };
+    var wall_shape = try wall_gap.build(tol, &diag);
+    defer wall_shape.deinit();
+    var wall = try placedAbout(&wall_shape, vec.Z3, 0, vec.ZERO3, .{ 0, -2.000000005684342e-5, 2e-3 }, &diag);
+    defer wall.deinit();
+    var last_shape = try boxFrom(.{ 0, 0, 0 }, .{ 2, 4, 4 }, tol, &diag);
+    defer last_shape.deinit();
+    var last = try placedAbout(&last_shape, vec.Z3, 1e-6, vec.ZERO3, .{ 0, 5e-6, -5e-6 }, &diag);
+    defer last.deinit();
+    const steps = [_]oracle.Step{ .{ .other = hl_hull, .op = .@"union" }, .{ .other = wall, .op = .difference }, .{ .other = last, .op = .@"union" } };
+    var joined = try solid_boolean.tests.sound(&first, &hl_hull, .@"union");
+    defer joined.deinit();
+    var cut = try solid_boolean.tests.sound(&joined, &wall, .difference);
+    defer cut.deinit();
+    var result = try solid_boolean.tests.sound(&cut, &last, .@"union");
+    defer result.deinit();
+    for (HL_SHIFT_SCALES) |scale| for ([_]f64{ 0, HL_TURN }) |turn| {
+        const shift = vec.scale(HL_SHIFT, scale);
+        const move = Affine.translate(shift).compose(&Affine.rotate(vec.Z3, turn));
+        errdefer std.debug.print("moved whole: shift {any}, turned {e}\n", .{ shift, turn });
+        try oracle.expectMovedWhole(&first, &steps, &result, &move, vec.length(shift) + SOLID_REACH, &diag);
+    };
+    for (GI_MOVES, 0..) |move, m| {
+        errdefer std.debug.print("moved whole by the families' move {d}\n", .{m});
+        try oracle.expectMovedWhole(&first, &steps, &result, &move, vec.length(move.translation) + SOLID_REACH, &diag);
+    }
+    try oracle.expectMirrored(&first, &steps, &result, SOLID_REACH, &diag);
+}
+
 test "Fuzz solids: a model's edge cut short is known along its whole line, not the piece's span, a wall's corner edge joined with a section below it, made alike turned, mirrored, far and either way round" {
     talloc.begin();
     defer talloc.end();
@@ -8495,6 +8557,14 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // pass, 13 s and 2 GB alone, past the bound on a loaded runner (cut once per edge,
         // its copies taking its pieces; refused `limit_exceeded` as before, in 0.2 s)
         "chain 2 4 3 5 1 2 1 2 4 4 1 1 1 1 1 3 1 1 0 0 8 5 5 3 3 0 2 4 5 2 1 1 3 2 2 2 0 1 0 0 3 4 2 1 1 1 3 1 1 1 1 0 0 1 1 1 10 2 5",
+        // The locus session on 7221c762 (hl, run 201093): box ∪ hull − wall ∪ box, moved whole
+        // 3.7e5 out; after the difference a run along y = 3.99999 held by a flat source line,
+        // known over a short span (at the tolerance far out, its band 3e-4), and a sloping
+        // one: the flat line taken in place and the sloping one far out, and the last box's
+        // edge met the run's edge from one and passed it from the other (a record at the
+        // tolerance as near the faces as the nearest leaves the run at the tolerance,
+        // `simplify.hold`)
+        "solids 0 3 4 2 4 2 3 3 3 10 6 0 4 3 3 1 8 2 4 1 2 4 2 4 2 3 3 2 0 4 2 0 2 1 4 0 3 4 1 1 2 0 3 4 3 14 2 3 7 0 2 3 1 4 3 0 2 1 2 4 2 0 4 1 0 12 13 12 1 1 0 0 2 0 4 0 4 0 2 7 2 0 3 4 7 0 2 8 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
