@@ -1038,8 +1038,8 @@ outline left open at it; the audit of decisions made twice, 2026-11-22), and eac
 zone about its boundary (a piece between two boundary points is in the face or out of it
 whole, and a face narrower than two zones has no point past the zone: a strip 2e-5 wide
 extruded, the trace across its end face was dropped and the section left open, find cc,
-2026-11-22), a piece between the two ends of the face's own edge lying in the plane being
-that edge by the face's record, not by its middle's distance from the edge (two walls
+2026-11-22), a piece between the two ends of the face's own edge lying in the plane, or of a run of its edges lying in it one after another along a loop, being
+that edge or run by the face's record (a plate's bottom 1e-6 rad off the plane, a run of three edges in it at its low end, kept a piece 50 long between the run's ends that cancelled a side's, find hp, 2026-12-05), not by its middle's distance from the edge (two walls
 falling from a ridge 7.8e-6 over the plane traced pieces 1.0e-5 and 1.05e-5 from it, one
 taken for the ridge and the other a bound, the material beyond it lost, find ed,
 2026-11-27); the face itself is not split,

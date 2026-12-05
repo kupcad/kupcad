@@ -123,6 +123,11 @@ const PARALLEL_DEPTHS = [_]f64{ 7e-6, 9e-6 };
 /// at 3e5 over the outline).
 const PARALLEL_PROBES = [_]Vec2{ .{ 3.3, 0.5 }, .{ 1.5, 0.999 }, .{ 0.5, 1.5 }, .{ 1.5, 1.5 } };
 const PARALLEL_AREA_SLACK: f64 = 1e-6;
+/// Find hp's family: the plate's tilts about its low end (within the angular tolerance) and
+/// the slicing plane's heights over that end, in zones (its corners there within the zone
+/// under it).
+const HP_TILTS = [_]f64{ 1e-6, 1e-5 };
+const HP_OVER = [_]f64{ 0.3, 0.6, 0.9 };
 /// Find ez (the solids oracle's slice on 73d5d8ee, locus.2), as the fuzzer drew it: a plate
 /// 3 intersection tolerances thick, drawn 3 by 2 about z = 1, turned a quarter about z
 /// through the grid's middle and moved to 2 by 3 about z = 2, less a box turned about y
@@ -693,6 +698,32 @@ test "slice: a face crossing the plane parallel to it within the angular toleran
         // over the slope, along the prism's width)
         try testing.expectApproxEqAbs(clippedArea(&SHALLOW_BOTTOM, at / tilt.slope), try areaOf(&cut), tol.zone / tilt.slope * 1.2);
     };
+}
+
+test "slice: a plate's bottom parallel to the plane within the angle, a notched end's corners within the zone under it, rises from its edges in the plane, not a trace between their run's ends (find hp)" {
+    // Find hp: a plate's bottom 1e-6 rad off the slicing plane, four corners at its low end
+    // within the zone of the plane (2.8e-5 under it at a zone of 1e-4) along three edges in
+    // the plane and its far end beyond the zone over it. The bottom rises from its edges in
+    // the plane (`edgeInPlane`, find ez's rule), but its trace's piece between the run's two
+    // ends, not one edge, was kept: 50 long, it cancelled the side's piece and left the
+    // outline open. The piece between a run's ends is the run (`ownEdgeInPlane`). Here a
+    // plate 100 long with a notch in its low end (a run of five edges in the plane), its
+    // bottom tilted `HP_TILTS` about that end, sliced `HP_OVER` zones over it: made, the
+    // section holding what the solid holds, turned, mirrored and moved far
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var outline = try primitives.polygon(talloc.allocator(), tol, &.{ .{ 0, 0 }, .{ 100, 0 }, .{ 100, 50 }, .{ 99.5, 50 }, .{ 99.5, 51 }, .{ 100, 51 }, .{ 100, 100 }, .{ 0, 100 } }, &diag);
+    defer outline.deinit();
+    var plate = try sweep.extrude(talloc.allocator(), &outline, .{ 0, 0, 2 }, .{}, &diag);
+    defer plate.deinit();
+    for (HP_TILTS) |tilt| {
+        var tilted = try turned(&plate, Affine.rotateAbout(.{ 100, 0, 0 }, vec.Y3, tilt));
+        defer tilted.deinit();
+        for (HP_OVER) |over| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| for (RIDGE_SHIFTS) |shift| {
+            errdefer std.debug.print("tilt {e}, {d} zones over the low end, quarter turns {d}, mirrored {}, shifted {any}\n", .{ tilt, over, quarter, mirrored, shift });
+            _ = try placedArea(&tilted, placement(quarter, mirrored, shift), over * tol.zone);
+        };
+    }
 }
 
 /// The area of the convex polygon `ring` where y is below `y_max` (one clip, shoelace).

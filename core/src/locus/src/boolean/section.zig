@@ -153,12 +153,15 @@ const Section = struct {
     /// The current face's boundary points on the plane, and those of one trace curve.
     points: std.ArrayList(Vec3) = .empty,
     marks: std.ArrayList(Mark) = .empty,
+    /// A loop's coedges, as `ownEdgeInPlane` walks them.
+    run: std.ArrayList(Step) = .empty,
 
     fn deinit(self: *Section) void {
         self.allocator.free(self.cuts);
         self.allocator.free(self.sides);
         self.points.deinit(self.allocator);
         self.marks.deinit(self.allocator);
+        self.run.deinit(self.allocator);
     }
 
     /// Face `f`'s share of the section: its trace's pieces inside it, and its edges lying
@@ -481,22 +484,44 @@ const Section = struct {
     /// 42feb869, ed). OCCT's section likewise takes an edge lying on the plane as the
     /// common block it is (`BOPAlgo_PaveFiller`'s edge–face common part of type edge),
     /// never by a point of a curve near it.
+    ///
+    /// Or the two ends of a run of the face's edges lying in the plane, one after another
+    /// along a loop: the piece between them is that run, which `edgeInPlane` gives edge by
+    /// edge. For a face crossing the plane its edges in the plane lie along its trace, the
+    /// run and the piece one; for a face parallel to the plane within the angle the trace
+    /// says nothing, and its edges in the plane are its bound. A plate's bottom 1e-6 rad off
+    /// the plane, four of its corners within the zone of it (a zone of 1e-4) along three
+    /// edges in the plane, gave a trace piece 50 long between the run's two ends that
+    /// cancelled a side's piece, the outline open (the locus session's find hp on fa3db463).
     fn ownEdgeInPlane(self: *Section, f: types.FaceIndex, p: Vec3, q: Vec3) Error!bool {
         const body = self.body;
         var loops = traverse.Loops.init(body, f);
         while (loops.next() catch return corrupt(self.diag)) |l| {
+            // The loop's coedges in order, each its ends and whether its edge lies in the plane
+            self.run.clearRetainingCapacity();
             var it = traverse.Coedges.init(body, l);
             while (it.next() catch return corrupt(self.diag)) |c| {
                 const e = body.coedge(c).edge;
-                if (!(try self.cutOf(e)).lies_in) continue;
-                const start = body.point(body.edge(e).start);
-                const end = body.point(body.edge(e).end);
-                const same = self.tol.samePoint(p, start) and self.tol.samePoint(q, end);
-                if (same or (self.tol.samePoint(p, end) and self.tol.samePoint(q, start))) return true;
+                try self.run.append(self.allocator, .{ .start = body.point(body.coedgeStart(c)), .end = body.point(body.coedgeEnd(c)), .lies_in = (try self.cutOf(e)).lies_in });
+            }
+            const n = self.run.items.len;
+            // From each coedge in the plane, along the run it starts, either way
+            for (0..n) |i| {
+                if (!self.run.items[i].lies_in) continue;
+                const from = self.run.items[i].start;
+                for (0..n) |k| {
+                    const step = self.run.items[(i + k) % n];
+                    if (!step.lies_in) break;
+                    const to = step.end;
+                    if ((self.tol.samePoint(p, from) and self.tol.samePoint(q, to)) or (self.tol.samePoint(p, to) and self.tol.samePoint(q, from))) return true;
+                }
             }
         }
         return false;
     }
+
+    /// A coedge of a loop as `ownEdgeInPlane` walks it.
+    const Step = struct { start: Vec3, end: Vec3, lies_in: bool };
 
     /// Edge `e` of face `f` (by coedge `c`), lying in the plane: a bound of the section
     /// when the face rises from it, running along `n_plane × n_face`: the material on its

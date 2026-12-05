@@ -8723,6 +8723,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // apart, the section open (a turn within the zone touches once,
         // `curve_surface.conicPlane`)
         "chain 2 4 4 0 2 4 4 0 3 2 1 3 1 1 0 0 2 3 8 2 6 3 6 6 5 1 6 3 4 5 3 1 3 1 1 3 3 4 3 1 0 1 2 2 3 2 0 1 4 1 3 2 2 1 2 4 5 3 3 1 2 0 1 1 0 1 3 1",
+        // The locus session on fa3db463 (hp, run 133417): plate ∪ hull ∪ plate ∪ plate at
+        // zones 1e-5 and 1e-4; sliced over the last plate's bottom, 1e-6 rad off the plane,
+        // four corners within the zone along three edges in the plane: a piece 50 long
+        // between the run's ends cancelled a side's, the outline open (the piece between
+        // a run's ends is the run, `section.ownEdgeInPlane`)
+        "solids 2 1 4 2 3 0 3 0 3 5 3 11 13 9 1 0 4 3 3 1 8 3 4 4 4 3 0 4 0 1 2 1 3 1 2 3 3 1 0 0 4 0 3 0 1 0 1 5 0 1 0 1 0 5 5 11 0 2 2 3 4 2 3 0 3 3 3 0 7 4 11 0 3 2 1 4 2 4 1 3 0 1 7 2 5 4 5 11 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
