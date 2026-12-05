@@ -13,6 +13,7 @@ const trig = @import("../math/trig.zig");
 const curves = @import("../geometry/curves.zig");
 const geometry = @import("../geometry/types.zig");
 const diagnostics = @import("../diagnostics.zig");
+const canonical = @import("../geometry/canonical.zig");
 const Vec3 = vec.Vec3;
 const Curve = curves.Curve;
 const Diagnostics = diagnostics.Diagnostics;
@@ -61,6 +62,30 @@ pub const Crossings = struct {
     }
 };
 
+/// How a plane meets a round curve's or surface's crown (a circle's turn, a lying
+/// cylinder's generator, a sphere's pole, a torus's tube), from `gap`, the plane's signed
+/// distance past the crown (`|k| − m`: negative inside the reach `m`): within `reach` a
+/// touch, beyond it outside a miss, inside a crossing; at `reach` to rounding (D27) refused
+/// `at_tolerance`. One decision for the surface's trace (`surface_surface`) and its
+/// boundary's crossings (`conicPlane`): decided apart, each without the band, a lying
+/// cylinder 1e-5 less three roundings under its top was touched by its surface and crossed
+/// by its end arcs 0.0126 apart, and the section was left open (the section-path audit of
+/// 2026-12-05). A `reach` of 0 (exact crossings, `planar_faces`) compares exactly.
+pub fn crown(gap: f64, reach: f64, scale: f64, diag: *Diagnostics) Error!Crown {
+    const verdict: canonical.Verdict = if (reach == 0)
+        (if (gap == 0) .same else .apart)
+    else
+        canonical.verdict(&.{canonical.Comparison.distance(@abs(gap), reach, scale)});
+    return switch (verdict) {
+        .same => .touch,
+        .apart => if (gap > 0) .miss else .cross,
+        .at_tolerance => |c| diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "a plane the zone from a round face's crown to within rounding: a touch or a crossing, either could be computed", .measured = c.measured, .threshold = c.limit }),
+    };
+}
+
+/// What `crown` decides.
+pub const Crown = enum { miss, touch, cross };
+
 /// Where `curve` over `[t0, t1]` meets `plane`: each end within `reach` of it, and each
 /// root of the curve's height above it inside the range (a root where the curve only
 /// touches the plane is one crossing); or `lies_in` when every point of the range is within
@@ -71,8 +96,8 @@ pub const Crossings = struct {
 pub fn curvePlane(curve: Curve, t0: f64, t1: f64, plane: Plane, reach: f64, diag: *Diagnostics) Error!Crossings {
     return switch (curve) {
         .line => |line| linePlane(line, t0, t1, plane, reach),
-        .circle => |circle| conicPlane(circle.c, vec.scale(circle.x, circle.r), vec.scale(circle.y, circle.r), circle.r, t0, t1, plane, reach),
-        .ellipse => |ellipse| conicPlane(ellipse.c, vec.scale(ellipse.x, ellipse.a), vec.scale(ellipse.y, ellipse.b), @max(ellipse.a, ellipse.b), t0, t1, plane, reach),
+        .circle => |circle| try conicPlane(circle.c, vec.scale(circle.x, circle.r), vec.scale(circle.y, circle.r), circle.r, t0, t1, plane, reach, diag),
+        .ellipse => |ellipse| try conicPlane(ellipse.c, vec.scale(ellipse.x, ellipse.a), vec.scale(ellipse.y, ellipse.b), @max(ellipse.a, ellipse.b), t0, t1, plane, reach, diag),
         .nurbs => diagnostics.notImplemented(diag, "a plane's crossings with a free-form edge", 5),
     };
 }
@@ -144,7 +169,7 @@ const ConicHeight = struct {
 /// range is further than `reach`, else the ends on the plane and the roots
 /// `t = φ ± acos(−b/m)` (`m = √(A² + B²)`) taken into the range, a root within `reach` of
 /// touching being one. `radius` turns `reach` into a parameter step.
-fn conicPlane(c: Vec3, x: Vec3, y: Vec3, radius: f64, t0: f64, t1: f64, plane: Plane, reach: f64) Crossings {
+fn conicPlane(c: Vec3, x: Vec3, y: Vec3, radius: f64, t0: f64, t1: f64, plane: Plane, reach: f64, diag: *Diagnostics) Error!Crossings {
     var out: Crossings = .{};
     const height = ConicHeight.of(c, x, y, plane);
     const m = height.m;
@@ -160,19 +185,22 @@ fn conicPlane(c: Vec3, x: Vec3, y: Vec3, radius: f64, t0: f64, t1: f64, plane: P
     if (!whole and @abs(height.at(t1)) <= reach) out.add(t1, same);
     if (m == 0) return out;
     const k = -height.b / m;
-    // Beyond the extreme by more than the reach: no root; within it: a touch
-    if (@abs(k) * m > m + reach) return out;
     // The turn within the reach of the plane, on either side of it: a touch, one crossing
     // at the turn, as a surface the plane comes within the zone of is touched
     // (`surface_surface`, a lying cylinder's generator, a sphere's pole) and a vertex
-    // within it lies on the plane (`section.sideOf`). Taken as its two roots, `√(2·r·reach)`
-    // apart along the curve, a lying cylinder's end arcs crossed the plane 9.5e-3 apart
-    // 5.65e-6 inside its lowest generator while the cylinder between them was touched, and
-    // the section was left open (the locus session's find ho on 44d304b3)
-    if (@abs(m - @abs(height.b)) <= reach) {
-        const t = into(if (k > 0) phi else phi + std.math.pi, t0 - same);
-        if (t <= last + same) out.add(std.math.clamp(t, t0, last), same);
-        return out;
+    // within it lies on the plane (`section.sideOf`), by one decision (`crown`). Taken as
+    // its two roots, `√(2·r·reach)` apart along the curve, a lying cylinder's end arcs
+    // crossed the plane 9.5e-3 apart 5.65e-6 inside its lowest generator while the cylinder
+    // between them was touched, and the section was left open (the locus session's find
+    // ho on 44d304b3). Beyond the extreme by more than the reach: no root
+    switch (try crown(@abs(height.b) - m, reach, canonical.magnitude(&.{ c, vec.scale(plane.n, plane.d) }), diag)) {
+        .miss => return out,
+        .touch => {
+            const t = into(if (k > 0) phi else phi + std.math.pi, t0 - same);
+            if (t <= last + same) out.add(std.math.clamp(t, t0, last), same);
+            return out;
+        },
+        .cross => {},
     }
     // cos(t − φ) = k: a touch at the turn itself when k reaches 1, half a turn from it
     // when k reaches −1

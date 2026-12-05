@@ -19,6 +19,7 @@ const surfaces = @import("../geometry/surfaces.zig");
 const diagnostics = @import("../diagnostics.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const curve_surface = @import("curve_surface.zig");
+const canonical = @import("../geometry/canonical.zig");
 const Vec3 = vec.Vec3;
 const Curve = curves.Curve;
 const Surface = surfaces.Surface;
@@ -65,10 +66,10 @@ pub const Trace = struct {
 pub fn planeSurface(plane: Plane, surface: Surface, near: Vec3, extent: f64, tol: Tolerance, diag: *Diagnostics) Error!Trace {
     return switch (surface) {
         .plane => |p| planePlane(plane, p.frame.origin, p.frame.z, near, extent, tol),
-        .cylinder => |c| planeCylinder(plane, c, near, extent, tol),
+        .cylinder => |c| try planeCylinder(plane, c, near, extent, tol, canonical.magnitude(&.{ near, c.frame.origin }), diag),
         .cone => |c| try planeCone(plane, c, extent, tol, diag),
-        .sphere => |s| planeSphere(plane, s, tol),
-        .torus => |t| try planeTorus(plane, t, extent, tol, diag),
+        .sphere => |s| try planeSphere(plane, s, tol, canonical.magnitude(&.{ near, s.frame.origin }), diag),
+        .torus => |t| try planeTorus(plane, t, extent, tol, canonical.magnitude(&.{ near, t.frame.origin }), diag),
         .extrusion, .revolution, .nurbs => diagnostics.notImplemented(diag, "a plane's section of a swept or free-form surface", SURFACE_INTERSECTIONS),
     };
 }
@@ -112,7 +113,7 @@ fn circleIn(plane: Plane, c: Vec3, r: f64) Curve {
     return .{ .circle = curves.Circle.inPlane(c, plane.n, r) };
 }
 
-fn planeCylinder(plane: Plane, cyl: surfaces.Cylinder, near: Vec3, extent: f64, tol: Tolerance) Trace {
+fn planeCylinder(plane: Plane, cyl: surfaces.Cylinder, near: Vec3, extent: f64, tol: Tolerance, scale: f64, diag: *Diagnostics) Error!Trace {
     const f = cyl.frame;
     if (alongNormal(plane, f.z, extent, tol)) {
         return Trace.of(&.{circleIn(plane, vec.addScaled(f.origin, f.z, axisCrossing(plane, f.origin, f.z)), cyl.r)});
@@ -123,8 +124,13 @@ fn planeCylinder(plane: Plane, cyl: surfaces.Cylinder, near: Vec3, extent: f64, 
         const ny = vec.dot(plane.n, f.y);
         const m = cyl.r * @sqrt(nx * nx + ny * ny);
         const k = -plane.height(f.origin);
-        if (@abs(k) > m + tol.zone) return .{ .kind = .none };
-        if (@abs(k) >= m - tol.zone) return .{ .kind = .tangent };
+        // Within the zone of a generator a touch, decided as its end arcs' crossings are
+        // (`curve_surface.crown`)
+        switch (try curve_surface.crown(@abs(k) - m, tol.zone, scale, diag)) {
+            .miss => return .{ .kind = .none },
+            .touch => return .{ .kind = .tangent },
+            .cross => {},
+        }
         const phi = trig.atan2(ny, nx);
         const spread = std.math.acos(k / m);
         var lines: [2]Curve = undefined;
@@ -153,20 +159,26 @@ fn planeCone(plane: Plane, cone: surfaces.Cone, extent: f64, tol: Tolerance, dia
     return Trace.of(&.{circleIn(plane, vec.addScaled(f.origin, f.z, t), r)});
 }
 
-fn planeSphere(plane: Plane, sphere: surfaces.Sphere, tol: Tolerance) Trace {
+fn planeSphere(plane: Plane, sphere: surfaces.Sphere, tol: Tolerance, scale: f64, diag: *Diagnostics) Error!Trace {
     const h = plane.height(sphere.frame.origin);
-    if (@abs(h) > sphere.r + tol.zone) return .{ .kind = .none };
-    if (@abs(h) >= sphere.r - tol.zone) return .{ .kind = .tangent };
+    switch (try curve_surface.crown(@abs(h) - sphere.r, tol.zone, scale, diag)) {
+        .miss => return .{ .kind = .none },
+        .touch => return .{ .kind = .tangent },
+        .cross => {},
+    }
     return Trace.of(&.{circleIn(plane, vec.addScaled(sphere.frame.origin, plane.n, -h), @sqrt(sphere.r * sphere.r - h * h))});
 }
 
-fn planeTorus(plane: Plane, torus: surfaces.Torus, extent: f64, tol: Tolerance, diag: *Diagnostics) Error!Trace {
+fn planeTorus(plane: Plane, torus: surfaces.Torus, extent: f64, tol: Tolerance, scale: f64, diag: *Diagnostics) Error!Trace {
     const f = torus.frame;
     if (!alongNormal(plane, f.z, extent, tol)) return diagnostics.notImplemented(diag, "a plane's section of a torus across its axis", SURFACE_INTERSECTIONS);
     // The tube's points at height `minor·sin v` along the axis lie at `major ± minor·cos v`
     const t = axisCrossing(plane, f.origin, f.z);
-    if (@abs(t) > torus.minor + tol.zone) return .{ .kind = .none };
-    if (@abs(t) >= torus.minor - tol.zone) return .{ .kind = .tangent };
+    switch (try curve_surface.crown(@abs(t) - torus.minor, tol.zone, scale, diag)) {
+        .miss => return .{ .kind = .none },
+        .touch => return .{ .kind = .tangent },
+        .cross => {},
+    }
     const s = @sqrt(torus.minor * torus.minor - t * t);
     const centre = vec.addScaled(f.origin, f.z, t);
     if (@abs(torus.major - s) <= tol.zone) return Trace.of(&.{circleIn(plane, centre, torus.major + s)});

@@ -49,6 +49,9 @@ const TAB_EXTRUSION: f64 = 3;
 /// How deep under a round surface's crown the crown family slices: 0.3, 0.6 and 0.9 zones
 /// (touches), then 1.5 and 3 zones.
 const CROWN_DEPTHS = [_]f64{ 3e-6, 6e-6, 9e-6, 1.5e-5, 3e-5 };
+/// The zone to rounding, as roundings of it (1e-11 of the zone each, about a band at the
+/// family's sizes): where the probe of the section-path audit left sections open.
+const CROWN_ROUNDINGS = [_]f64{ -7, -5, -3, 0, 3, 5, 7 };
 /// The crown family's moves, each keeping the plane's height: in place, turned about z,
 /// mirrored in x and far out in x and y.
 const CROWN_MOVES = [_]Affine{ Affine.identity, Affine.rotate(vec.Z3, 0.3), Affine.mirror(vec.X3), Affine.translate(.{ 1e4, -2e4, 0 }) };
@@ -402,6 +405,60 @@ test "slice: within the zone of a round face's crown the plane touches it, the f
             // The torus's ring between circles 5 ± s at its crown
             const ring_area = 20 * PI * @sqrt(2 * depth - depth * depth);
             try expectSection(&moved_ring, 1 - depth, if (touch) 0 else ring_area, if (touch) 0 else 1);
+        }
+    }
+}
+
+test "slice: a plane the zone from a round face's crown is a touch or a crossing by one decision for the face and its edges: refused to rounding, decided past it; turned, mirrored and far (section-path audit)" {
+    // The section-path audit of 2026-12-05: the surface's trace (`planeSurface`) and its
+    // edges' crossings (`conicPlane`) each decided a touch at the zone, without D27's band
+    // and from different origins: a lying cylinder 1e-5 less three to seven roundings under
+    // its top was touched by its surface and crossed by its end arcs 0.0126 apart, and the
+    // section was left open (`loop_not_closed`). One decision (`curve_surface.crown`). At
+    // the zone to rounding (`CROWN_ROUNDINGS` of it) refused `at_tolerance`; a ten-thousandth
+    // of it either way decided: under it nothing, over it a section
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var cyl = try primitives.cylinder(talloc.allocator(), tol, 2, 10, false, &diag);
+    defer cyl.deinit();
+    var lying = try turned(&cyl, Affine.rotate(vec.X3, PI / 2.0));
+    defer lying.deinit();
+    var ball = try primitives.sphere(talloc.allocator(), tol, 5, &diag);
+    defer ball.deinit();
+    var ring = try primitives.torus(talloc.allocator(), tol, 5, 1, &diag);
+    defer ring.deinit();
+    for (CROWN_MOVES, 0..) |move, m| {
+        var moved_lying = try turned(&lying, move);
+        defer moved_lying.deinit();
+        var moved_ball = try turned(&ball, move);
+        defer moved_ball.deinit();
+        var moved_ring = try turned(&ring, move);
+        defer moved_ring.deinit();
+        const bodies = [_]*const Body{ &moved_lying, &moved_lying, &moved_ball, &moved_ball, &moved_ring };
+        const crowns = [_]f64{ 2, -2, 5, -5, 1 };
+        for (bodies, crowns, 0..) |body, crown_at, k| {
+            for (CROWN_ROUNDINGS) |roundings| {
+                const depth = tol.zone * (1 + roundings * 1e-11);
+                const z = if (crown_at > 0) crown_at - depth else crown_at + depth;
+                errdefer std.debug.print("move {d}, crown {d}, {d} roundings of the zone deep\n", .{ m, k, roundings });
+                var d2 = Diagnostics.init(talloc.allocator());
+                defer d2.deinit();
+                var cut = section.slice(talloc.allocator(), body, z, .{}, &d2) catch |e| {
+                    try testing.expectEqual(error.Degenerate, e);
+                    try testing.expectEqual(diagnostics.Code.at_tolerance, d2.first().?.code);
+                    continue;
+                };
+                cut.deinit();
+            }
+            // A ten-thousandth of the zone either way, past the band at every move: decided
+            for ([_]f64{ 1 - 1e-4, 1 + 1e-4 }) |share| {
+                const depth = tol.zone * share;
+                const z = if (crown_at > 0) crown_at - depth else crown_at + depth;
+                errdefer std.debug.print("move {d}, crown {d}, {d} of the zone deep\n", .{ m, k, share });
+                var cut = try sliced(body, z);
+                defer cut.deinit();
+                try testing.expectEqual(@as(usize, if (share < 1) 0 else 1), cut.counts().faces);
+            }
         }
     }
 }
