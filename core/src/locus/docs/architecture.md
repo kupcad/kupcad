@@ -2339,7 +2339,11 @@ region together, by the overlay of the two in the plane that holds both, the one
 face lies in (`planar_faces.Holder`), not the first face's: a narrow face lies in a plane
 it stands at an angle to, and the other face, flattened into the narrow face's own plane,
 covered it, so the rule's verdict on a narrow face folded within the zone of its
-neighbour's edge went by which face came first, 2026-11-21, bu; the face past such a fold,
+neighbour's edge went by which face came first, 2026-11-21, bu; read in every plane that
+holds both and with either face first, the readings alike or the pair refused
+`at_tolerance` (two faces of one plane took the first's plane and order by the faces'
+numbers, which the operands' order changes, and curves the zone apart to rounding were
+read so one way round and not the other, finds hi and hr, 2026-12-05); the face past such a fold,
 its edge at the fold's far end over the neighbour and past the tolerance from its
 boundary, touches the neighbour there, a pinch, which the crossings' order across the line
 hid, asking two diagonals between the edges instead, find fo; two faces each in the

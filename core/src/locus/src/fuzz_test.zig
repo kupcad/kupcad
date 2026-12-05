@@ -1088,6 +1088,9 @@ const HM_BELOW_TIP = [_]f64{ HM_TIP - HM_HEIGHT, 1e-5, 1e-4, 2e-4, 5e-4, 1e-3, 3
 /// the first box's side: past the side's end as drawn, nearer, at it, and along it.
 const HN_HULL = [_]vec.Vec3{ .{ 0, 3, 3 }, .{ 4, 4, 4 }, .{ 2, 3, 1 }, .{ 0, 4, 3 }, .{ 4, 2, 0 }, .{ 3, 0, 0 }, .{ 4, 4, 0 }, .{ 1, 0, 2 } };
 const HN_SLIDES = [_]f64{ 0, -3e-5, -6.6e-5, -1e-4, 3e-5, 1e-4 };
+/// Find hr (the locus_solids session on 019b9ad3, run 173177): the first plate's nudges in
+/// y about the tolerance at its zone, 2e-4: as drawn, a band each way, and clear.
+const HR_NUDGES = [_]f64{ -1.9999999853628197e-4, -2e-4, -1.99999999e-4, -2.00000001e-4, -1.9e-4, -2.1e-4 };
 /// The families' six moves (`expectMovedAlike`): in place, a quarter and a half turn about
 /// z, mirrored, far out, far out mirrored.
 const GI_MOVES = [_]Affine{
@@ -5665,6 +5668,44 @@ fn placedScaled(shape: *const Body, axis: vec.Vec3, turn: f64, by: vec.Vec3, mov
     return transform.transform(talloc.allocator(), shape, &place, .{}, diag);
 }
 
+test "Fuzz solids: two faces in one plane cover a region together alike whichever face's plane and order the overlay reads them in, two plates at two zones the tolerance apart to rounding, either way round and mirrored" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find hr on 019b9ad3 (run 173177): plate ∪ plate at zones
+    // 1e-4 and 1e-5, the first's bottom 1e-4 over the second's top, one plane within the
+    // tolerance, their sides the tolerance apart to rounding. The overlap rules read the
+    // two faces in the first face's plane, the first first, and two of their curves the
+    // zone apart to rounding refused the union forward and passed it the other way round
+    // (and find hi). Read in every plane that holds both and in either order, every reading
+    // the same (`overlap.coplanarOverlap`). The first plate's y nudged by each of
+    // `HR_NUDGES` about the tolerance: the union made or refused alike either way round
+    // and mirrored
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const coarse = tolerance.Tolerance.fromZone(1e-4);
+    var first_shape = try boxFrom(.{ -48, -48, 1 }, .{ 102, 2, 2 }, coarse, &diag);
+    defer first_shape.deinit();
+    var second_shape = try boxFrom(.{ 52, 2, 0 }, .{ 102, 52, 1 }, tol, &diag);
+    defer second_shape.deinit();
+    var second = try placedAbout(&second_shape, vec.Z3, 0, vec.ZERO3, .{ -1e-4, 0, 1e-4 }, &diag);
+    defer second.deinit();
+    for (HR_NUDGES) |nudge| for ([_]bool{ false, true }) |mirrored| {
+        var first = try placedAbout(&first_shape, vec.Z3, 0, .{ 1, 0, 0 }, .{ 0, nudge, 1.9999999853628197e-4 }, &diag);
+        defer first.deinit();
+        var a = if (mirrored) try transform.transform(talloc.allocator(), &first, &Affine.mirror(vec.X3), .{}, &diag) else try first.clone(talloc.allocator());
+        defer a.deinit();
+        var b = if (mirrored) try transform.transform(talloc.allocator(), &second, &Affine.mirror(vec.X3), .{}, &diag) else try second.clone(talloc.allocator());
+        defer b.deinit();
+        errdefer std.debug.print("the first plate nudged {e} in y, mirrored {}\n", .{ nudge, mirrored });
+        var forward = try madeOrNull(&a, &b, .@"union", &diag);
+        defer if (forward) |*body| body.deinit();
+        var backward = try madeOrNull(&b, &a, .@"union", &diag);
+        defer if (backward) |*body| body.deinit();
+        try testing.expectEqual(forward == null, backward == null);
+        if (forward) |*made| try testing.expectEqual(made.counts(), backward.?.counts());
+    };
+}
+
 test "Fuzz solids: a model's edge cut short is known along its whole line, not the piece's span, a wall's corner edge joined with a section below it, made alike turned, mirrored, far and either way round" {
     talloc.begin();
     defer talloc.end();
@@ -8734,6 +8775,14 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // and nested a hole by the piece's chord against its end's place in the overlay's
         // order: refused hole_outside_outer (nested by the half-edges, `boolean.build`)
         "chain 2 5 5 3 1 6 3 4 3 4 5 1 4 2 2 2 3 6 1 5 6 1 3 3 5 5 6 5 1 4 2 4 4 4 4 3 3 1 1 10 3 8 3 2",
+        // The locus session on 422ead98 (hi, run 142253): hull ∪ plate ∪ plate ∪ wall at zones
+        // 1e-5 and 1e-4, made forward and refused the other way round: the overlap rules'
+        // coplanar overlay took its plane and order from the faces' numbers
+        "solids 1 7 3 4 3 4 0 2 3 1 0 1 4 2 3 4 0 3 1 3 0 0 0 3 0 0 2 1 11 13 13 15 3 1 2 1 3 2 3 1 3 1 2 9 9 7 3 0 1 2 2 4 1 2 3 4 3 3 1 5 11 12 0 1 3 1 3 2 1 3 0 2 3 4 0 1 1 14 4 5 2 0",
+        // The locus_solids session on 019b9ad3 (hr, run 173177): plate ∪ plate at zones 1e-4
+        // and 1e-5, refused forward and made the other way round, the same overlay (read in
+        // every holding plane and either order, `overlap.coplanarOverlap`)
+        "solids 2 1 4 1 2 1 2 1 1 2 10 9 4 1 2 2 3 4 2 3 0 1 3 2 6 0 5 7 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

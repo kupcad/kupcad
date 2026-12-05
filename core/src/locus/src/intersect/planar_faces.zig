@@ -147,8 +147,8 @@ pub const Relation = union(enum) {
 };
 
 /// Which of two faces' planes holds both, one face lying in the other's (its every edge
-/// within the tolerance of it, `crossings`): the first's when the second lies in it (each
-/// in the other's too, two faces of one plane), else the second's. A face narrower than
+/// within the tolerance of it, `crossings`): the first's when the second lies in it, the
+/// second's when the first lies in it, both for two faces of one plane. A face narrower than
 /// the tolerance over the sine of its angle to a plane lies in that plane at any angle,
 /// and the plane holds it; its own plane does not hold the other face. What the two share
 /// is a region of the holding plane only: flattened into the narrow face's own plane, a
@@ -156,7 +156,12 @@ pub const Relation = union(enum) {
 /// strip 9e-6 wide along their shared edge, within the zone of it (the overlap rules on
 /// the nightly's extruded sheet, 2026-11-21, bu: the narrow face first, the faces
 /// overlapped; the other way round, they did not).
-pub const Holder = enum { first, second };
+pub const Holder = struct {
+    /// The first face's plane holds the second face.
+    first: bool,
+    /// The second face's plane holds the first face.
+    second: bool,
+};
 
 /// A piece of what two faces share: the segment from `a` to `b` along their planes'
 /// line, or the point `a` when `b` is `a`; each end with the gap of the vertex it is (0
@@ -462,7 +467,7 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, fa: types.FaceIndex, b
     // Each face's boundary on the other's plane
     const in_b = try crossings(allocator, a, fa, b, fb, planeOf(frame_b), tol, &marks, diag);
     const in_a = try crossings(allocator, b, fb, a, fa, planeOf(frame_a), tol, &marks, diag);
-    if (in_b or in_a) return .{ .coplanar = if (in_a) .first else .second };
+    if (in_b or in_a) return .{ .coplanar = .{ .first = in_a, .second = in_b } };
     if (marks.items.len == 0) return .apart;
     const along = lineDirection(vec.normalized(vec.cross(frame_a.z, frame_b.z)) orelse return .apart);
 

@@ -603,8 +603,8 @@ fn pairIn(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g
             }
             return if (touches) .pinched else .none;
         },
-        .coplanar => |holder| {
-            if (!try coplanarOverlap(allocator, body, f, g, planar_faces.frameOf(body, if (holder == .first) f else g).?, tol, diag)) return .none;
+        .coplanar => |holds| {
+            if (!try coplanarOverlap(allocator, body, f, g, holds, tol, diag)) return .none;
             return if (!near and backToBack(body, f, g, solids)) .pinched else .intersect;
         },
     }
@@ -694,12 +694,35 @@ fn onBoundary(body: *const Body, f: types.FaceIndex, at: At, tol: Tolerance, ban
 }
 
 /// Whether faces `f` and `g`, one lying in the other's plane, cover a region together: the
-/// overlay of the two in the plane that holds both (`frame`, `planar_faces.Holder`) has a
-/// face both wind about.
-fn coplanarOverlap(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g: types.FaceIndex, frame: geometry.Frame, tol: Tolerance, diag: *Diagnostics) Error!bool {
+/// overlay of the two in a plane that holds both (`planar_faces.Holder`) has a face both
+/// wind about. Read in every such plane and with either face first, every reading the
+/// same: the faces' numbers, which the operands' order and a mirror change, chose the
+/// plane (the first's of two faces of one plane) and the order the overlay took them in,
+/// and two curves the zone apart to rounding were read so one way and not the other: a
+/// union refused forward and made the other way round (finds hi and hr, 2026-12-04/05). A
+/// reading refused refuses the pair; readings that differ hang on rounding (D27).
+fn coplanarOverlap(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g: types.FaceIndex, holds: planar_faces.Holder, tol: Tolerance, diag: *Diagnostics) Error!bool {
+    var reading: ?bool = null;
+    for ([2]bool{ holds.first, holds.second }, [2]types.FaceIndex{ f, g }) |holding, holder| {
+        if (!holding) continue;
+        const frame = planar_faces.frameOf(body, holder).?;
+        for ([2][2]types.FaceIndex{ .{ f, g }, .{ g, f } }) |order| {
+            const overlap = try overlapIn(allocator, body, order, frame, tol, diag);
+            if (reading) |earlier| {
+                if (earlier != overlap) return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(f)), .label = "two faces in one plane covering a region together in one plane or order and not in another, their curves the zone apart to within rounding" });
+            }
+            reading = overlap;
+        }
+    }
+    return reading.?;
+}
+
+/// Whether the overlay of `faces`, in that order, in `frame`'s plane has a face both wind
+/// about.
+fn overlapIn(allocator: std.mem.Allocator, body: *const Body, faces: [2]types.FaceIndex, frame: geometry.Frame, tol: Tolerance, diag: *Diagnostics) Error!bool {
     var o = overlay_mod.Overlay.init(allocator, tol);
     defer o.deinit();
-    for ([2]types.FaceIndex{ f, g }) |face| {
+    for (faces) |face| {
         _ = o.addInput() catch |e| return planar_faces.overlayError(diag, e);
         try planar_faces.addFace(&o, body, face, frame, diag);
     }
