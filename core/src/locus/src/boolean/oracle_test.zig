@@ -450,21 +450,21 @@ pub fn expectSliced(solid: *const Body) !void {
     var cut = section.slice(talloc.allocator(), solid, z, .{}, &diag) catch |err| return clean(err);
     defer cut.deinit();
     errdefer std.debug.print("the section at {d}\n", .{z});
-    try expectSliceHolds(solid, &index, &cut, z, true, &diag);
+    try expectSliceHolds(solid, &index, &cut, z, &diag);
 }
 
 /// Section `cut` of `solid` (its faces in `index`) at height `z` holds each of `SLICE_POINTS` points over the
 /// solid's box exactly when the solid holds it, unless on the solid's boundary or where it
-/// knows a face only so far (`knownNear`). A classification refused: when `strict` (a
-/// boolean's result, valid and planar) as the boolean (`clean`), else any refusal.
-pub fn expectSliceHolds(solid: *const Body, index: *const FaceIndex, cut: *const Body, z: f64, strict: bool, diag: *Diagnostics) !void {
+/// knows a face only so far (`knownNear`). A classification refused by design is clean, its
+/// general path failing a find (`clean`), whatever faces the solid has.
+pub fn expectSliceHolds(solid: *const Body, index: *const FaceIndex, cut: *const Body, z: f64, diag: *Diagnostics) !void {
     const box = index.box;
     const span = box.size();
     for (0..SLICE_POINTS) |i| {
         const k: f64 = @floatFromInt(i);
         const p: [2]f64 = .{ box.min[0] + @mod(k * 0.618 + 0.21, 1) * span[0], box.min[1] + @mod(k * 0.382 + 0.13, 1) * span[1] };
         const place = point_in_body.classify(talloc.allocator(), solid, index, .{ p[0], p[1], z }, .{}, diag) catch |err| {
-            if (strict) try clean(err) else if (err == error.OutOfMemory) return err;
+            try clean(err);
             continue;
         };
         if (place == .boundary) continue;

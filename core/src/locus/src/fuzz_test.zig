@@ -2873,7 +2873,7 @@ fn expectSlices(solid: *const Body, sheet_body: *const Body, height: f64, diag: 
     const a_sheet = (try mass.mass(sheet_body, .{}, diag)).area;
     for ([_]f64{ 0, height * oracle.SLICE_AT, height }) |z| {
         var cut = section.slice(talloc.allocator(), solid, z, .{}, diag) catch |err| {
-            _ = try clean(err);
+            try oracle.clean(err);
             continue;
         };
         defer cut.deinit();
@@ -2894,32 +2894,27 @@ fn expectSlices(solid: *const Body, sheet_body: *const Body, height: f64, diag: 
     };
     defer lying.deinit();
     errdefer std.debug.print("the solid turned about x\n", .{});
-    try expectSliced(&lying, false, diag);
+    try expectSliced(&lying, diag);
 }
 
 /// The solid's plane section at a height off the grid (`SLICE_AT` of its box): a sound
 /// sheet that holds a point exactly when the solid holds the point at that height (off
 /// the boundary, or where the solid knows a face only so far, `oracle.knownNear`). A
-/// refusal of the section or a
-/// classification is clean; when `strict` (a boolean's result, valid and planar), the
-/// general path failing (`NotValid`, `IntersectionFailed`) is a find, as the boolean's own
-/// is (`oracle.clean`). Nothing for the empty solid.
-fn expectSliced(solid: *const Body, strict: bool, diag: *Diagnostics) !void {
+/// refusal of the section or a classification by design is clean (`oracle.clean`, a case
+/// left for M5 `NotImplemented` among them); the general path failing (`NotValid`,
+/// `IntersectionFailed`) is a find, for a solid with curved faces too: taken as clean
+/// there, a section left open, refused `loop_not_closed`, passed (the locus session's find
+/// ho, an extruded sheet turned about x). Nothing for the empty solid.
+fn expectSliced(solid: *const Body, diag: *Diagnostics) !void {
     if (solid.isEmpty()) return;
     var index = try solid_query.FaceIndex.build(talloc.allocator(), solid, diag);
     defer index.deinit(talloc.allocator());
     const z = index.box.min[2] + oracle.SLICE_AT * index.box.size()[2];
-    var cut = section.slice(talloc.allocator(), solid, z, .{}, diag) catch |err| return sliceRefused(err, strict);
+    var cut = section.slice(talloc.allocator(), solid, z, .{}, diag) catch |err| return oracle.clean(err);
     defer cut.deinit();
     errdefer std.debug.print("the section at {d}\n", .{z});
     try expectSound(&cut, diag);
-    try oracle.expectSliceHolds(solid, &index, &cut, z, strict, diag);
-}
-/// A section's refusal: clean (`clean`), and when `strict` a find where the general path
-/// failed (`oracle.clean`).
-fn sliceRefused(err: anyerror, strict: bool) anyerror!void {
-    if (strict) return oracle.clean(err);
-    _ = try clean(err);
+    try oracle.expectSliceHolds(solid, &index, &cut, z, diag);
 }
 
 /// Rays across the solid (vertical ones over a skewed grid, horizontal ones at mid
@@ -5586,7 +5581,7 @@ test "Fuzz solids: a section under the tip of a notch narrower than the minimum 
                 continue;
             };
             defer cut.deinit();
-            try oracle.expectSliceHolds(&moved, &index, &cut, z, true, &diag);
+            try oracle.expectSliceHolds(&moved, &index, &cut, z, &diag);
         }
     }
 }
@@ -6473,7 +6468,7 @@ test "Fuzz solids: a section a strip about the zone across, its ends cut a hair 
                 continue;
             };
             defer joined.deinit();
-            try expectSliced(&joined, true, &diag);
+            try expectSliced(&joined, &diag);
             // The find: its section refused, a sliver
             if (xsects == HD_TETRA_XSECTS[0] and k == 0 and m == 0) {
                 var index = try solid_query.FaceIndex.build(talloc.allocator(), &joined, &diag);
@@ -7281,9 +7276,9 @@ fn expectStepWith(a: *const Body, b: *const Body, diag: *Diagnostics) !void {
 fn expectProbeSliced(solid: *const Body, probe: vec.Vec3, diag: *Diagnostics) !void {
     var index = try solid_query.FaceIndex.build(talloc.allocator(), solid, diag);
     defer index.deinit(talloc.allocator());
-    const place = solid_query.point_in_body.classify(talloc.allocator(), solid, &index, probe, .{}, diag) catch |err| return sliceRefused(err, true);
+    const place = solid_query.point_in_body.classify(talloc.allocator(), solid, &index, probe, .{}, diag) catch |err| return oracle.clean(err);
     if (place == .boundary) return;
-    var cut = section.slice(talloc.allocator(), solid, probe[2], .{}, diag) catch |err| return sliceRefused(err, true);
+    var cut = section.slice(talloc.allocator(), solid, probe[2], .{}, diag) catch |err| return oracle.clean(err);
     defer cut.deinit();
     if ((place == .inside) == try query.contains(&cut, .{ probe[0], probe[1] }, 0, diag)) return;
     errdefer std.debug.print("the probe {any}: the solid says {t}, the section the other\n", .{ probe, place });
@@ -7308,7 +7303,7 @@ fn expectSlicedEitherWay(operands: *const [2]Body, op: solid_boolean.pipeline.Op
         var result = try solid_boolean.tests.sound(pair[0], pair[1], op);
         defer result.deinit();
         try testing.expect(oracle.knownTo(&result) >= off - EI_OFFSET_CLOSE);
-        try expectSliced(&result, true, &diag);
+        try expectSliced(&result, &diag);
     }
     try testing.expectEqual(refused[0], refused[1]);
 }
@@ -8862,7 +8857,7 @@ fn runSolids(source: anytype, tally: ?*RefusalTally) !Outcome {
         results[keep] = results[made - 1];
         made -= 1;
         // Its section (the kept result only: the run's time)
-        try expectSliced(&current, true, &diag);
+        try expectSliced(&current, &diag);
     }
     // Every result the chain made moved alone by the move it was moved whole by: made
     // (`transform` checks what it makes, its geometry where the move left it) or refused

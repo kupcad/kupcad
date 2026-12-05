@@ -898,7 +898,7 @@ fn placedArea(solid: *const Body, place: Affine, height: f64) !f64 {
     defer diag.deinit();
     var index = try FaceIndex.build(talloc.allocator(), &moved, &diag);
     defer index.deinit(talloc.allocator());
-    try oracle.expectSliceHolds(&moved, &index, &sheet, z, true, &diag);
+    try oracle.expectSliceHolds(&moved, &index, &sheet, z, &diag);
     return areaOf(&sheet);
 }
 
@@ -1140,7 +1140,7 @@ test "slice: the family about fv, a sheet's corner where an arc leaves it, alone
             defer cut.deinit();
             var index = try FaceIndex.build(talloc.allocator(), &moved, &diag);
             defer index.deinit(talloc.allocator());
-            try oracle.expectSliceHolds(&moved, &index, &cut, z, true, &diag);
+            try oracle.expectSliceHolds(&moved, &index, &cut, z, &diag);
             try testing.expectApproxEqAbs(cornerWidth(touching, height) * CORNER_DEPTH, try areaOf(&cut), CORNER_AREA_SLACK);
             for ([_]f64{ -CORNER_PROBE_OFFSET, CORNER_PROBE_OFFSET }) |x| {
                 if (x > 0 and !touching) continue;
