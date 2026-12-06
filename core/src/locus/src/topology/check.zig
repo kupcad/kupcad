@@ -411,8 +411,11 @@ const Checker = struct {
             edge_ends.items[@backingInt(e.start)] = 1;
             edge_ends.items[@backingInt(e.end)] = 1;
         }
+        // The live vertices no edge uses, counted, for `unreached`
+        var vertices_in_no_edge: usize = 0;
         for (b.vertices.items, 0..) |v, i| {
             if (!live(types.Vertex, v)) continue;
+            if (edge_ends.items[i] == 0) vertices_in_no_edge += 1;
             if (v.coedge == .none) {
                 if (edge_ends.items[i] != 0) try self.add(.vertex_coedge_missing, .of(.vertex, i), 0, 0);
                 continue;
@@ -455,7 +458,7 @@ const Checker = struct {
             if (!live(types.Face, f)) continue;
             if (face_seen[i] != 1) try self.add(.face_shell_count, .of(.face, i), @floatFromInt(face_seen[i]), 1);
         }
-        try self.unreached(&reached, coedges_in_loops == live_coedges);
+        try self.unreached(&reached, coedges_in_loops == live_coedges, edge_ends.items, vertices_in_no_edge);
         if (!self.report.ok()) return;
         // Euler–Poincaré per shell: V − E + F − (L − F) = 2(S − G), G a whole number ≥ 0
         try self.eulerPoincare();
@@ -466,8 +469,10 @@ const Checker = struct {
     /// `face_shell_count`), loops, coedges and edges. Every other rule walks the same
     /// way, so what no walk reaches no rule reads: live coedges in a cycle of their own,
     /// naming a loop that does not reach them, with their own edges, passed every rule
-    /// (the audit of 2026-12-06, E4). A vertex is not held to it: a lone vertex in no
-    /// edge or loop is what the malformed corpus's `vertices_too_close` adds.
+    /// (the audit of 2026-12-06, E4). Vertices too: each reached as a reached loop's lone
+    /// vertex or an end of a reached edge (a vertex in no edge or loop, which the
+    /// malformed corpus's `vertices_too_close` once added for its second vertex, passed;
+    /// the audit of 2026-12-06, item 10).
     ///
     /// The coedges and edges at no cost of their own: every live loop's walk is counted
     /// (`coedges_in_loops`), and a coedge two loops run through names only one of them
@@ -475,8 +480,11 @@ const Checker = struct {
     /// live coedges' (`all_coedges_in_loops`), every live coedge is reached, and with it
     /// every live edge (each has a coedge naming it, `edge_coedge_count`). Only otherwise
     /// are the coedges marked from the reached loops, to name the ones left over: a mark
-    /// per entity on every check cost the primitives' bench a seventh (2026-12-06).
-    fn unreached(self: *Checker, reached: *const Reached, all_coedges_in_loops: bool) Error!void {
+    /// per entity on every check cost the primitives' bench a seventh (2026-12-06). The
+    /// vertices so too: with every live edge reached, each vertex an edge uses
+    /// (`edge_ends`) is, so only the ones no edge uses (`vertices_in_no_edge`, counted
+    /// by the vertex rules) are left to a reached lone vertex loop; none, no mark.
+    fn unreached(self: *Checker, reached: *const Reached, all_coedges_in_loops: bool, edge_ends: []const u8, vertices_in_no_edge: usize) Error!void {
         const b = self.body;
         var loops_reached = true;
         for (b.shells.items, reached.shells, 0..) |s, seen, i| {
@@ -488,7 +496,10 @@ const Checker = struct {
                 try self.add(.unreached, .of(.loop, i), 0, 0);
             }
         }
-        if (loops_reached and all_coedges_in_loops) return;
+        if (loops_reached and all_coedges_in_loops) {
+            if (vertices_in_no_edge > 0) try self.unreachedVertices(reached, edge_ends, null);
+            return;
+        }
         const coedge_seen = try self.allocator.alloc(bool, b.coedges.items.len);
         defer self.allocator.free(coedge_seen);
         @memset(coedge_seen, false);
@@ -509,6 +520,32 @@ const Checker = struct {
         }
         for (b.edges.items, edge_seen, 0..) |e, seen, i| {
             if (live(types.Edge, e) and !seen) try self.add(.unreached, .of(.edge, i), 0, 0);
+        }
+        try self.unreachedVertices(reached, edge_ends, edge_seen);
+    }
+
+    /// The live vertices neither a reached loop's lone vertex nor an end of a reached edge,
+    /// named `unreached`: the reached edges are `edge_seen`'s, or every live one when null
+    /// (their ends `edge_ends`).
+    fn unreachedVertices(self: *Checker, reached: *const Reached, edge_ends: []const u8, edge_seen: ?[]const bool) Error!void {
+        const b = self.body;
+        const vertex_seen = try self.allocator.alloc(bool, b.vertices.items.len);
+        defer self.allocator.free(vertex_seen);
+        if (edge_seen) |marks| {
+            @memset(vertex_seen, false);
+            for (b.edges.items, marks) |e, seen| {
+                if (!live(types.Edge, e) or !seen) continue;
+                vertex_seen[@backingInt(e.start)] = true;
+                vertex_seen[@backingInt(e.end)] = true;
+            }
+        } else for (vertex_seen, edge_ends) |*seen, used| {
+            seen.* = used != 0;
+        }
+        for (b.loops.items, reached.loops) |l, seen| {
+            if (live(types.Loop, l) and seen != 0 and l.vertex != .none) vertex_seen[@backingInt(l.vertex)] = true;
+        }
+        for (b.vertices.items, vertex_seen, 0..) |v, seen, i| {
+            if (live(types.Vertex, v) and !seen) try self.add(.unreached, .of(.vertex, i), 0, 0);
         }
     }
 

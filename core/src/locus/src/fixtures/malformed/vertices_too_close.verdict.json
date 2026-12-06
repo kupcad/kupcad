@@ -1,5 +1,5 @@
 {
-  "what": "a second vertex 1e-6 from the first",
+  "what": "a second vertex 1e-6 from the first, a lone vertex loop in the face beside it",
   "level": "geometric",
   "first": "vertices_too_close"
 }

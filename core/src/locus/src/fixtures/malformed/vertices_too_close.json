@@ -260,7 +260,7 @@
       "face": 0,
       "first": 0,
       "vertex": null,
-      "next_in_face": null
+      "next_in_face": 4
     },
     {
       "face": 1,
@@ -278,6 +278,12 @@
       "face": 3,
       "first": 3,
       "vertex": null,
+      "next_in_face": null
+    },
+    {
+      "face": 0,
+      "first": null,
+      "vertex": 4,
       "next_in_face": null
     }
   ],
@@ -369,8 +375,8 @@
         1
       ],
       [
-        0.000001,
-        0,
+        0.0000007071067811865475,
+        0.0000007071067811865475,
         0
       ]
     ],

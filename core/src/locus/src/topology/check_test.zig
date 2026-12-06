@@ -38,6 +38,9 @@ const GS_AB_SHIFTS = [_]f64{ 0, -3e-6, 3e-6, 6e-6 };
 /// How far off unit an axis is made in the orthonormal rule's test: past the 64 ulps of
 /// `geometry.orthonormal` a hundredfold.
 const ORTHONORMAL_OFF: f64 = 1e-12;
+/// How far along x and along y the malformed corpus's `vertices_too_close` puts its second
+/// vertex from the corner at the origin: 1e-6 from it.
+const TOO_CLOSE_STEP: f64 = 1e-6 / std.math.sqrt2;
 /// The radius a pole's point circle is given in the malformed corpus's
 /// `degenerate_edge_not_point`: its edges' ends within `xsect` (2e-5) of the pole, twice it
 /// apart.
@@ -94,7 +97,7 @@ pub const MALFORMED = [_]Malformed{
     .{ .name = "pcurve_off_edge", .what = "a cylinder's bottom circle's pcurve moved a tenth up its side", .base = .cylinder, .breaks = pcurveOffEdge, .level = .geometric, .rule = .pcurve_off_edge },
     .{ .name = "loop_winding", .what = "a face flipped alone: its loop runs the wrong way for its sense", .breaks = loopWinding, .level = .geometric, .rule = .loop_winding },
     .{ .name = "shell_inside_out", .what = "the whole shell turned inside out: every local rule holds, its volume is negative", .breaks = shellInsideOut, .level = .geometric, .rule = .shell_inside_out },
-    .{ .name = "vertices_too_close", .what = "a second vertex 1e-6 from the first", .breaks = verticesTooClose, .level = .geometric, .rule = .vertices_too_close },
+    .{ .name = "vertices_too_close", .what = "a second vertex 1e-6 from the first, a lone vertex loop in the face beside it", .breaks = verticesTooClose, .level = .geometric, .rule = .vertices_too_close },
     // Global
     .{ .name = "hole_outside_outer", .what = "a plate's hole moved out of its outer loop, its points and lines together", .base = .plate, .breaks = holeOutsideOuter, .level = .global, .rule = .hole_outside_outer },
 };
@@ -462,8 +465,14 @@ fn shellInsideOut(b: *Body) !void {
 }
 
 fn verticesTooClose(b: *Body) !void {
-    const p = try b.geometry.addPoint(b.allocator, .{ 1e-6, 0, 0 });
-    _ = try b.addVertex(.{ .point = p });
+    // A lone vertex loop of the first face, 1e-6 in from its corner at the origin: reached
+    // from the shells, so the vertex is held to every rule (`unreached`)
+    const p = try b.geometry.addPoint(b.allocator, .{ TOO_CLOSE_STEP, TOO_CLOSE_STEP, 0 });
+    const v = try b.addVertex(.{ .point = p });
+    const f = types.FaceIndex.of(0);
+    const outer = b.face(f).first_loop;
+    const lone = try b.addLoop(.{ .face = f, .vertex = v, .next_in_face = b.loop(outer).next_in_face });
+    b.loop(outer).next_in_face = lone;
 }
 
 fn holeOutsideOuter(b: *Body) !void {
@@ -555,6 +564,11 @@ test "checker: live entities no walk from the shells reaches are named, on a sol
             b.loop(first).next_in_face = b.loop(hole).next_in_face;
             b.loop(hole).next_in_face = .none;
         }
+        /// A live vertex in no edge and no loop
+        fn vertexAlone(b: *Body) !void {
+            const p = try b.geometry.addPoint(b.allocator, .{ 0.25, 0.25, 0.25 });
+            _ = try b.addVertex(.{ .point = p });
+        }
         /// A live shell in no list, of no faces
         fn shellUnlinked(b: *Body) !void {
             _ = try b.addShell(.{ .kind = b.shell(b.first_shell).kind });
@@ -568,6 +582,8 @@ test "checker: live entities no walk from the shells reaches are named, on a sol
         .{ .base = .plate, .breaks = Break.cycleOnLast },
         .{ .base = .plate, .breaks = Break.holeUnlinked },
         .{ .base = .plate, .breaks = Break.shellUnlinked },
+        .{ .base = .tetrahedron, .breaks = Break.vertexAlone },
+        .{ .base = .plate, .breaks = Break.vertexAlone },
     };
     for (cases, 0..) |case, k| {
         errdefer std.debug.print("case {d}\n", .{k});
