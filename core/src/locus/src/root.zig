@@ -199,4 +199,5 @@ test {
     _ = @import("determinism_test.zig");
     _ = @import("alloc_failure_test.zig");
     _ = @import("fuzz_test.zig");
+    _ = @import("fuzz_finds_test.zig");
 }
