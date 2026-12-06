@@ -1244,3 +1244,31 @@ test "ties: du's slab with its corner X a hair over or under the box's top hinge
         try expectAlikeMirrored(&slab, &box);
     }
 }
+
+/// Two boxes touching along the line x = y = 1 (`FACING_A`, and a box from (1 + gap,
+/// 1 + gap + extra) whose x side is the larger and y side the smaller), so the common
+/// block along the line has a face of each operand either side, its x group takes the
+/// second's plane and its y group the first's (each by what it moves), and the two edges'
+/// lines lie gap and gap + extra off those planes: extras a hair from a tie, past D27's
+/// band at the coordinates in place and within it 3e5 out.
+const TIED_HAIR_GAP: f64 = 1e-5;
+const TIED_HAIR_EXTRAS = [_]f64{ 1e-10, 0, -1e-10, 1e-12, -1e-11, 1e-9 };
+
+test "ties: a tied common block whose two lines lie a hair apart in height over its faces' planes takes one line wherever the model lies, alike swapped, mirrored and moved far" {
+    talloc.begin();
+    defer talloc.end();
+    // The audit of 2026-12-06, B1: a tied block takes the nearer operand's line, or as
+    // near to rounding the line between the two (`pipeline.Provenance.tiedLines`), a
+    // choice that refuses nothing, taken to this placement's rounding: lines 1e-10 apart
+    // in height took the first box's line in place and the line between, 7e-6 off it,
+    // 3e5 out. To the largest band, alike wherever the model lies
+    for (TIED_HAIR_EXTRAS) |extra| {
+        errdefer std.debug.print("extra {e}\n", .{extra});
+        var a = try helpers.box(FACING_A[0], FACING_A[1]);
+        defer a.deinit();
+        var b = try helpers.box(.{ 1 + TIED_HAIR_GAP, 1 + TIED_HAIR_GAP + extra, 0 }, .{ 1.5, 3, 2 });
+        defer b.deinit();
+        try expectAlikeSwappedAndMovedBy(&a, &b, &FAR_MOVES);
+        try expectAlikeMirrored(&a, &b);
+    }
+}

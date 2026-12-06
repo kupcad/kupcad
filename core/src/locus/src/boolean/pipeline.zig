@@ -1248,7 +1248,8 @@ const Provenance = struct {
     /// locus session on 419c261b).
     ///
     /// Two lines of two records (not one line to rounding, `oneLine`) as near those planes
-    /// to rounding are a tie no measure of theirs breaks, and the first edge's, which kept
+    /// to rounding (`canonical.tieToRounding`, alike wherever the model lies, as
+    /// `tiedLines`) are a tie no measure of theirs breaks, and the first edge's, which kept
     /// it, is the operand's numbering, which a mirror changes: three edges of a union from
     /// one corner, 0.014 rad apart, a cutter's corner 7e-5 out put on all three, their
     /// heights over the faces along the piece greatest at that corner and so alike, the
@@ -1279,8 +1280,8 @@ const Provenance = struct {
             const other = if (i == 0) first else further[i - 1].source;
             if (other.edge == nearest.edge) continue;
             const off = self.offFaces(other.operand, other.edge, vertices);
-            if (!canonical.sameToRounding(off.height, near.height, @max(off.scale, near.scale))) continue;
-            if (!oneLine(.{ nearest_line, self.edgeLine(other.operand, other.edge) }, ends)) break true;
+            if (!canonical.tieToRounding(self.paves.tol, off.height, near.height)) continue;
+            if (!oneLine(self.paves.tol, .{ nearest_line, self.edgeLine(other.operand, other.edge) }, ends)) break true;
         } else false;
         if (!tie) {
             taken.* = .{ .edge = nearest };
@@ -1292,22 +1293,21 @@ const Provenance = struct {
         try self.made_lines.append(self.allocator, through);
     }
 
-    /// How far a line lies off planes, and the size of the coordinates that was measured at.
-    const Off = struct { height: f64, scale: f64 };
+    /// How far a line lies off planes.
+    const Off = struct { height: f64 };
 
     /// The greatest height of the line of edge `e` of `operand` over the planes of the kept
     /// fragments' faces along the piece between merged vertices `ends` (the smaller first),
     /// at the line's feet at the two ends (a line's height over a plane is linear).
     fn offFaces(self: *const Provenance, operand: u1, e: u32, ends: [2]u32) Off {
         const line = self.edgeLine(operand, e);
-        var off: Off = .{ .height = 0, .scale = 0 };
+        var off: Off = .{ .height = 0 };
         for (self.fragments.items.items, self.keeps, 0..) |fragment, keep, i| {
             if (keep == .drop or !self.alongBlock(i, ends)) continue;
             const face_plane = planeOf(self.paves.operands[fragment.operand], fragment.face);
             for (ends) |v| {
                 const foot = line.eval(line.project(self.paves.point(v)));
                 off.height = @max(off.height, @abs(face_plane.height(foot)));
-                off.scale = @max(off.scale, canonical.magnitude(&.{ foot, face_plane.frame.origin }));
             }
         }
         return off;
@@ -1406,7 +1406,9 @@ const Provenance = struct {
     /// Locus keeps the tolerance fixed, so its line is the one its faces' planes hold.
     /// A group's middle plane (`middleOf`) stands for its planes alike, either operand's.
     /// Two lines of two records (not one line to rounding, `oneLine`) as near those planes
-    /// to rounding at one zone are a tie no measure of theirs breaks, and by the first
+    /// to rounding at one zone (`canonical.tieToRounding`, as `simplify.hold`'s: to this
+    /// placement's rounding, lines 1e-10 apart in height took one operand's line in place
+    /// and the line between the two 3e5 out, the audit of 2026-12-06, B1) are a tie no measure of theirs breaks, and by the first
     /// operand's two boxes touching along a line, their sides there one group facing apart
     /// and given its middle plane, had their edge copies on the first box's line A ∪ B and
     /// the second's B ∪ A, the gap between the sides apart: the block takes the line
@@ -1426,7 +1428,7 @@ const Provenance = struct {
             // those planes at its feet at the block's ends (a line's height over a plane
             // is linear)
             var every: u2 = 0b11;
-            var off = [2]Off{ .{ .height = 0, .scale = 0 }, .{ .height = 0, .scale = 0 } };
+            var off = [2]Off{ .{ .height = 0 }, .{ .height = 0 } };
             for (self.fragments.items.items, self.keeps, 0..) |fragment, keep, i| {
                 if (keep == .drop) continue;
                 if (!self.alongBlock(i, block.vertices)) continue;
@@ -1442,11 +1444,11 @@ const Provenance = struct {
                 }
                 every &= could;
             }
-            const near = !canonical.sameToRounding(off[0].height, off[1].height, @max(off[0].scale, off[1].scale));
+            const near = !canonical.tieToRounding(p.tol, off[0].height, off[1].height);
             const operand: u1 = switch (every) {
                 0b01 => 0,
                 0b10 => 1,
-                else => if (one_zone and near) @intFromBool(off[1].height < off[0].height) else if (one_zone and !oneLine(lines, ends)) {
+                else => if (one_zone and near) @intFromBool(off[1].height < off[0].height) else if (one_zone and !oneLine(p.tol, lines, ends)) {
                     const between = try self.betweenLine(index, lines, diag);
                     try self.madeHolds(block.vertices, between, diag);
                     self.line_of.putAssumeCapacity(block.vertices, .{ .made = @intCast(self.made_lines.items.len) });
@@ -1465,7 +1467,6 @@ const Provenance = struct {
             for (ends) |end| {
                 const foot = line.eval(line.project(end));
                 o.height = @max(o.height, @abs(on.height(foot)));
-                o.scale = @max(o.scale, canonical.magnitude(&.{ foot, on.frame.origin }));
             }
         }
     }
@@ -1473,10 +1474,10 @@ const Provenance = struct {
     /// Whether a block's two `lines` are one line over it to rounding: the second through
     /// the first's points at the block's `ends` (as `simplify.sameLine`). Two records of
     /// one line put the edge in one place whichever it takes, and are no tie of two lines.
-    fn oneLine(lines: [2]curves.Line, ends: [2]Vec3) bool {
+    fn oneLine(tol: Tolerance, lines: [2]curves.Line, ends: [2]Vec3) bool {
         for (ends) |end| {
             const on = lines[0].eval(lines[0].project(end));
-            if (!canonical.sameToRounding(canonical.lineOffset(lines[1], on), 0, canonical.magnitude(&.{ on, lines[1].o }))) return false;
+            if (!canonical.tieToRounding(tol, canonical.lineOffset(lines[1], on), 0)) return false;
         }
         return true;
     }
