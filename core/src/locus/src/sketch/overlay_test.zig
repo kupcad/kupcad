@@ -346,6 +346,48 @@ const ISLAND_LINE_CASES = [_]IslandLineCase{
     .{ .name = "the circle between its arcs' ends, the island inside", .ends = .lattice, .island = .{ 1, 0.5 } },
 };
 
+/// The west family (the audit of 2026-12-06, D1, found by an arranged-pieces search): a
+/// vertex, a line leaving it west along the x axis, and an arc leaving it west whose
+/// stored circle (radius 29.9, centre above, the vertex welded 5.1e-6 over it) runs
+/// 5.1e-6 under the axis all along the piece, rising 1.5e-10 from the circle's point
+/// under the vertex; the piece's far end 1.04e-5 under the axis, past the zone of the
+/// line, so nothing is cut or merged.
+const WEST_VERTEX: Vec2 = .{ 1.757865777227559, 1.8177430038445552 };
+const WEST_LINE_END: Vec2 = .{ 1.7545726801856587, 1.8177430038445552 };
+const WEST_ARC: overlay.InputEdge = .{ .a = WEST_VERTEX, .b = .{ 1.7576742518663346, 1.8177326074429425 }, .arc = .{ .c = .{ 1.7578666849919695, 31.759377194371545 }, .r = 29.94163933487607, .ccw = false } };
+const WEST_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
+
+const ARRANGED = [_]struct { v: Vec2, curves: [5]ArrangedCurve }{
+    .{ .v = .{ 3.9010188172676057, 8.187130150446563 }, .curves = .{
+        .{ .b = .{ 3.9008038178025624, 8.187119985465955 }, .arc = .{ .c = .{ 3.9010168677756987, 8.541776083984322 }, .r = 0.3546514167650756, .ccw = false } },
+        .{ .b = .{ 3.9012802764300525, 8.18713015044574 } },
+        .{ .b = .{ 3.9015820021682472, 8.18713014777079 } },
+        .{ .b = .{ 3.8979953822365885, 8.187130150446563 } },
+        .{ .b = .{ 3.8528723735973562, 8.186627722557407 }, .arc = .{ .c = .{ 3.9010258938550315, 5.866289621114108 }, .r = 2.3208382641901366, .ccw = true } },
+    } },
+    .{ .v = .{ 1.757865777227559, 1.8177430038445552 }, .curves = .{
+        .{ .b = .{ 1.7634200914083473, 1.8177430042484257 } },
+        .{ .b = .{ 1.7545726801856587, 1.8177430038445552 } },
+        .{ .b = .{ 1.7576742518663346, 1.8177326074429425 }, .arc = .{ .c = .{ 1.7578666849919695, 31.759377194371545 }, .r = 29.94163933487607, .ccw = false } },
+        .{ .b = .{ 1.7582201628262886, 1.8177430038445552 } },
+        .{ .b = .{ 1.7579078639421253, 1.8177424843252898 }, .arc = .{ .c = .{ 1.72567793917846, 18.89563065094357 }, .r = 17.07791847726222, .ccw = true } },
+    } },
+    .{ .v = .{ 29339.919505799327, 260855.92547671453 }, .curves = .{
+        .{ .b = .{ 29339.918923152207, 260855.92547459377 }, .arc = .{ .c = .{ 29339.919506044294, 260856.22130276324 }, .r = 0.29582903389286797, .ccw = false } },
+        .{ .b = .{ 29339.919546311845, 260855.92548782539 }, .arc = .{ .c = .{ 29339.919505622845, 260853.43822859955 }, .r = 2.487254024042928, .ccw = false } },
+        .{ .b = .{ 29339.921151423856, 260855.92547671453 } },
+        .{ .b = .{ 29339.918233691533, 260855.9254760388 } },
+        .{ .b = .{ 29339.91901338439, 260855.9254756733 }, .arc = .{ .c = .{ 29339.919505799327, 260855.80904043542 }, .r = 0.11643627911621511, .ccw = true } },
+    } },
+};
+
+/// Find hy's stored circle, the audit's D2: radius 1e4 through the vertex at the
+/// origin, its lowest point at x = 0.15, counter-clockwise, under the x axis from the
+/// vertex to x = 0.3, 1.1e-6 under it at most; the arc's far end 0.4 along, raised by
+/// `rise` within the zone.
+const HY_STORED: overlay.Arc = .{ .c = .{ 0.15, 9999.999998875 }, .r = 1e4, .ccw = true };
+const HY_STORED_END: f64 = 0.4;
+
 /// A closed polygon as one input's edges, in the order given (counter-clockwise for a
 /// region, clockwise for a hole).
 fn polygon(o: *Overlay, points: []const Vec2) !void {
@@ -2202,17 +2244,6 @@ fn axisWeighed(east: AxisEast, tilt: f64, mirrored: bool, angle: f64, shift: Vec
     return weighed;
 }
 
-/// The west family (the audit of 2026-12-06, D1, found by an arranged-pieces search): a
-/// vertex, a line leaving it west along the x axis, and an arc leaving it west whose
-/// stored circle (radius 29.9, centre above, the vertex welded 5.1e-6 over it) runs
-/// 5.1e-6 under the axis all along the piece, rising 1.5e-10 from the circle's point
-/// under the vertex; the piece's far end 1.04e-5 under the axis, past the zone of the
-/// line, so nothing is cut or merged.
-const WEST_VERTEX: Vec2 = .{ 1.757865777227559, 1.8177430038445552 };
-const WEST_LINE_END: Vec2 = .{ 1.7545726801856587, 1.8177430038445552 };
-const WEST_ARC: overlay.InputEdge = .{ .a = WEST_VERTEX, .b = .{ 1.7576742518663346, 1.8177326074429425 }, .arc = .{ .c = .{ 1.7578666849919695, 31.759377194371545 }, .r = 29.94163933487607, .ccw = false } };
-const WEST_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
-
 /// The places in the order of `leavesBefore` about `v` of the curves `ls`, each before
 /// or after every other (none unordered).
 fn ranksAbout(v: Vec2, ls: []const overlay.Leaving, ranks: []usize) !void {
@@ -2293,29 +2324,6 @@ test "overlay: regions either side of the west family's line and arc are planar,
 /// 4243, the configurations it found ordered other than mirrored; the west family is
 /// the second): lines, and arcs whose centres and far ends lie up to 0.6 zones off.
 const ArrangedCurve = struct { b: Vec2, arc: ?overlay.Arc = null };
-const ARRANGED = [_]struct { v: Vec2, curves: [5]ArrangedCurve }{
-    .{ .v = .{ 3.9010188172676057, 8.187130150446563 }, .curves = .{
-        .{ .b = .{ 3.9008038178025624, 8.187119985465955 }, .arc = .{ .c = .{ 3.9010168677756987, 8.541776083984322 }, .r = 0.3546514167650756, .ccw = false } },
-        .{ .b = .{ 3.9012802764300525, 8.18713015044574 } },
-        .{ .b = .{ 3.9015820021682472, 8.18713014777079 } },
-        .{ .b = .{ 3.8979953822365885, 8.187130150446563 } },
-        .{ .b = .{ 3.8528723735973562, 8.186627722557407 }, .arc = .{ .c = .{ 3.9010258938550315, 5.866289621114108 }, .r = 2.3208382641901366, .ccw = true } },
-    } },
-    .{ .v = .{ 1.757865777227559, 1.8177430038445552 }, .curves = .{
-        .{ .b = .{ 1.7634200914083473, 1.8177430042484257 } },
-        .{ .b = .{ 1.7545726801856587, 1.8177430038445552 } },
-        .{ .b = .{ 1.7576742518663346, 1.8177326074429425 }, .arc = .{ .c = .{ 1.7578666849919695, 31.759377194371545 }, .r = 29.94163933487607, .ccw = false } },
-        .{ .b = .{ 1.7582201628262886, 1.8177430038445552 } },
-        .{ .b = .{ 1.7579078639421253, 1.8177424843252898 }, .arc = .{ .c = .{ 1.72567793917846, 18.89563065094357 }, .r = 17.07791847726222, .ccw = true } },
-    } },
-    .{ .v = .{ 29339.919505799327, 260855.92547671453 }, .curves = .{
-        .{ .b = .{ 29339.918923152207, 260855.92547459377 }, .arc = .{ .c = .{ 29339.919506044294, 260856.22130276324 }, .r = 0.29582903389286797, .ccw = false } },
-        .{ .b = .{ 29339.919546311845, 260855.92548782539 }, .arc = .{ .c = .{ 29339.919505622845, 260853.43822859955 }, .r = 2.487254024042928, .ccw = false } },
-        .{ .b = .{ 29339.921151423856, 260855.92547671453 } },
-        .{ .b = .{ 29339.918233691533, 260855.9254760388 } },
-        .{ .b = .{ 29339.91901338439, 260855.9254756733 }, .arc = .{ .c = .{ 29339.919505799327, 260855.80904043542 }, .r = 0.11643627911621511, .ccw = true } },
-    } },
-};
 
 /// The inputs of each half-edge leaving vertex 0 of `o`, in the overlay's order about
 /// it: a bit for each of the `n` inputs, input `i` as `n − 1 − i` when `reversed`.
@@ -2372,13 +2380,6 @@ test "overlay: curves leaving a vertex nearly along the x axis either way are or
         };
     }
 }
-
-/// Find hy's stored circle, the audit's D2: radius 1e4 through the vertex at the
-/// origin, its lowest point at x = 0.15, counter-clockwise, under the x axis from the
-/// vertex to x = 0.3, 1.1e-6 under it at most; the arc's far end 0.4 along, raised by
-/// `rise` within the zone.
-const HY_STORED: overlay.Arc = .{ .c = .{ 0.15, 9999.999998875 }, .r = 1e4, .ccw = true };
-const HY_STORED_END: f64 = 0.4;
 
 fn hyStoredEnd(rise: f64) Vec2 {
     const dx = HY_STORED_END - HY_STORED.c[0];

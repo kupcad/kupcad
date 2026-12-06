@@ -42,6 +42,31 @@ const CLASSES = std.enums.values(classify.Class);
 /// paves keep apart near one point.
 const CROWD_SIDES = 200;
 
+const CASES = [_]struct { name: []const u8, run: *const fn (*Coverage) anyerror!void }{
+    .{ .name = "an operand that is no solid", .run = notASolid },
+    .{ .name = "a chain of no operands", .run = chainOfNone },
+    .{ .name = "a tolerance that isn't one", .run = badTolerance },
+    .{ .name = "a cut's offset not finite", .run = cutNotFinite },
+    .{ .name = "a cut's normal of no length", .run = cutNormalOfNoLength },
+    .{ .name = "a curved operand", .run = curvedOperand },
+    .{ .name = "coordinates past the tolerance", .run = pastTheTolerance },
+    .{ .name = "edges crowding one vertex", .run = edgesCrowdingOneVertex },
+    .{ .name = "faces the tolerance apart to rounding", .run = atTheTolerance },
+    .{ .name = "features closer than twice the tolerance", .run = belowFeatureSize },
+    .{ .name = "an operand not valid at the larger tolerance", .run = mixedTolerance },
+    .{ .name = "vertices merged past the zone", .run = gapPastTheZone },
+    .{ .name = "an edge too short to split", .run = edgeTooShort },
+    .{ .name = "a pinch at a point", .run = pinched },
+    .{ .name = "a result face narrower than the zone", .run = sliverResult },
+    .{ .name = "walls a hair apart", .run = nearlyCoplanar },
+    .{ .name = "an operand's loop that does not close", .run = corruptLoop },
+    .{ .name = "an operand's face covering its plane twice", .run = overlappingFace },
+    .{ .name = "a crossing the paves missed", .run = crossingMissed },
+    .{ .name = "a pave the paves dropped", .run = paveDropped },
+    .{ .name = "a coplanar pair the paves forgot", .run = coplanarForgotten },
+    .{ .name = "an edge three fragments use", .run = edgeUsedThrice },
+};
+
 /// What the corpus exercised.
 const Coverage = struct {
     interferences: [pave.INTERFERENCES.len]bool = @splat(false),
@@ -475,31 +500,6 @@ fn edgeUsedThrice(cov: *Coverage) !void {
     try testing.expectEqual(Code.edge_coedge_count, diag.first().?.code);
     cov.findings(&diag);
 }
-
-const CASES = [_]struct { name: []const u8, run: *const fn (*Coverage) anyerror!void }{
-    .{ .name = "an operand that is no solid", .run = notASolid },
-    .{ .name = "a chain of no operands", .run = chainOfNone },
-    .{ .name = "a tolerance that isn't one", .run = badTolerance },
-    .{ .name = "a cut's offset not finite", .run = cutNotFinite },
-    .{ .name = "a cut's normal of no length", .run = cutNormalOfNoLength },
-    .{ .name = "a curved operand", .run = curvedOperand },
-    .{ .name = "coordinates past the tolerance", .run = pastTheTolerance },
-    .{ .name = "edges crowding one vertex", .run = edgesCrowdingOneVertex },
-    .{ .name = "faces the tolerance apart to rounding", .run = atTheTolerance },
-    .{ .name = "features closer than twice the tolerance", .run = belowFeatureSize },
-    .{ .name = "an operand not valid at the larger tolerance", .run = mixedTolerance },
-    .{ .name = "vertices merged past the zone", .run = gapPastTheZone },
-    .{ .name = "an edge too short to split", .run = edgeTooShort },
-    .{ .name = "a pinch at a point", .run = pinched },
-    .{ .name = "a result face narrower than the zone", .run = sliverResult },
-    .{ .name = "walls a hair apart", .run = nearlyCoplanar },
-    .{ .name = "an operand's loop that does not close", .run = corruptLoop },
-    .{ .name = "an operand's face covering its plane twice", .run = overlappingFace },
-    .{ .name = "a crossing the paves missed", .run = crossingMissed },
-    .{ .name = "a pave the paves dropped", .run = paveDropped },
-    .{ .name = "a coplanar pair the paves forgot", .run = coplanarForgotten },
-    .{ .name = "an edge three fragments use", .run = edgeUsedThrice },
-};
 
 test "coverage: every interference class, selection rule, refusal reason, warning and guard is exercised by the corpus" {
     var cov: Coverage = .{};

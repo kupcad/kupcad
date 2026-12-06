@@ -43,6 +43,27 @@ const tol = Tolerance.fromZone(1e-5);
 /// bytes); raise this to see where a leaked block was allocated.
 const SWEEP_TRACE_FRAMES = 0;
 
+/// The operations since M1, by name; `cancels` when they take `Options` (all but the
+/// face query, which visits each face once and allocates its answer).
+const SINCE_M1 = [_]struct { name: []const u8, op: Op, cancels: bool = true }{
+    .{ .name = "union", .op = opBoolean(.@"union") },
+    .{ .name = "difference", .op = opBoolean(.difference) },
+    .{ .name = "intersection", .op = opBoolean(.intersection) },
+    .{ .name = "a boolean by the containment table", .op = opContainment },
+    .{ .name = "a chain", .op = opChain },
+    .{ .name = "trim_by_plane", .op = opTrim },
+    .{ .name = "split_by_plane", .op = opSplit },
+    .{ .name = "decompose", .op = opDecompose },
+    .{ .name = "slice", .op = opSlice },
+    .{ .name = "contains", .op = opContains },
+    .{ .name = "ray cast", .op = opRayCast },
+    .{ .name = "min gap", .op = opMinGap },
+    .{ .name = "faces by direction", .op = opFaces, .cancels = false },
+    .{ .name = "a sketch boolean", .op = opSketchBoolean },
+    .{ .name = "a sketch offset", .op = opSketchOffset },
+    .{ .name = "a sketch hull", .op = opSketchHull },
+};
+
 /// The heap a sweep runs on: double frees caught, no stack traces (`SWEEP_TRACE_FRAMES`),
 /// and every in-place resize refused, so a growing list always allocates afresh: the sweep
 /// counts allocations, and whether a resize succeeds in place depends on the heap's page
@@ -395,27 +416,6 @@ fn opSketchHull(allocator: std.mem.Allocator, in: *const Inputs, options: diagno
     var r = try sketch_hull.hull(allocator, &.{ &in.square, &in.other_square }, options, &diag);
     r.deinit();
 }
-
-/// The operations since M1, by name; `cancels` when they take `Options` (all but the
-/// face query, which visits each face once and allocates its answer).
-const SINCE_M1 = [_]struct { name: []const u8, op: Op, cancels: bool = true }{
-    .{ .name = "union", .op = opBoolean(.@"union") },
-    .{ .name = "difference", .op = opBoolean(.difference) },
-    .{ .name = "intersection", .op = opBoolean(.intersection) },
-    .{ .name = "a boolean by the containment table", .op = opContainment },
-    .{ .name = "a chain", .op = opChain },
-    .{ .name = "trim_by_plane", .op = opTrim },
-    .{ .name = "split_by_plane", .op = opSplit },
-    .{ .name = "decompose", .op = opDecompose },
-    .{ .name = "slice", .op = opSlice },
-    .{ .name = "contains", .op = opContains },
-    .{ .name = "ray cast", .op = opRayCast },
-    .{ .name = "min gap", .op = opMinGap },
-    .{ .name = "faces by direction", .op = opFaces, .cancels = false },
-    .{ .name = "a sketch boolean", .op = opSketchBoolean },
-    .{ .name = "a sketch offset", .op = opSketchOffset },
-    .{ .name = "a sketch hull", .op = opSketchHull },
-};
 
 test "allocation failure: every primitive leaves nothing allocated whichever allocation fails" {
     try sweep(buildBox, .{});

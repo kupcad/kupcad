@@ -51,6 +51,54 @@ const GS_BUILD_ZONE: f64 = 1e-6;
 /// Where the sliver is moved far out (`gsSliver`).
 const GS_FAR = Vec3{ 3e5, -3e5, 3e5 };
 
+const MALFORMED = [_]Malformed{
+    // What the reader refuses
+    .{ .name = "point_index_past_table", .what = "a vertex naming point 99 of a table of four", .breaks = pointPastTable, .rule = .index_out_of_range, .refused = true },
+    .{ .name = "version_unknown", .what = "a body in a format version the reader does not know", .edit = .{ "\"version\": 1", "\"version\": 99" }, .refused = true },
+    .{ .name = "curve_kind_unknown", .what = "an edge on a curve of a kind no table holds", .edit = .{ "\"kind\": \"line\"", "\"kind\": \"helix\"" }, .refused = true },
+    .{ .name = "tag_parent_itself", .what = "a tag row split from itself: every walk up the table round for ever", .edit = .{ "\"tags\": []", "\"tags\": [{ \"op\": 1, \"source\": \"split\", \"a\": 1, \"b\": 0 }]" }, .refused = true },
+    .{ .name = "tag_parent_past_table", .what = "a tag row merged from row 7 of a table of one", .edit = .{ "\"tags\": []", "\"tags\": [{ \"op\": 1, \"source\": \"merged\", \"a\": 7, \"b\": 1 }]" }, .refused = true },
+    .{ .name = "point_not_finite", .what = "a vertex's point not a number", .breaks = pointNotFinite, .level = .geometric, .rule = .not_finite, .refused = true },
+    .{ .name = "not_orthonormal", .what = "a face's plane with no normal: every point on it, the body of no volume", .breaks = planeNoNormal, .level = .geometric, .rule = .not_orthonormal, .refused = true },
+    // Structural
+    .{ .name = "next_prev_not_reciprocal", .what = "a coedge whose next's prev is another", .breaks = nextPrevNotReciprocal, .rule = .next_prev_not_reciprocal },
+    .{ .name = "partner_not_reciprocal", .what = "a coedge whose partner is not its own", .breaks = partnerNotReciprocal, .rule = .partner_not_reciprocal },
+    .{ .name = "partner_same_sense", .what = "partners running their edge the same way", .breaks = partnerSameSense, .rule = .partner_same_sense },
+    .{ .name = "loop_not_connected", .what = "an edge's vertices swapped: its loops do not connect", .breaks = loopNotConnected, .rule = .loop_not_connected },
+    .{ .name = "loop_not_closed", .what = "a loop whose second coedge is its own next and prev", .breaks = loopNotClosed, .rule = .loop_not_closed },
+    .{ .name = "loop_empty", .what = "a loop with neither coedges nor a vertex", .breaks = loopEmpty, .rule = .loop_empty },
+    .{ .name = "coedge_loop_disagrees", .what = "a coedge naming another loop than the one it runs in", .breaks = coedgeLoopDisagrees, .rule = .coedge_loop_disagrees },
+    .{ .name = "edge_three_coedges", .what = "an edge a third coedge names (its partner then on another edge)", .breaks = edgeThreeCoedges, .rule = .partner_not_reciprocal },
+    .{ .name = "degenerate_edge_vertices", .what = "an edge flagged degenerate between two vertices", .breaks = degenerateEdgeVertices, .rule = .degenerate_edge_vertices },
+    .{ .name = "edge_range_reversed", .what = "an edge's range the wrong way round", .breaks = edgeRangeReversed, .rule = .edge_range_reversed },
+    .{ .name = "vertex_coedge_not_leaving", .what = "a vertex naming a coedge that arrives at it", .breaks = vertexCoedgeNotLeaving, .rule = .vertex_coedge_not_leaving },
+    .{ .name = "vertex_coedge_missing", .what = "a vertex its edges use naming no coedge", .breaks = vertexCoedgeMissing, .rule = .vertex_coedge_missing },
+    .{ .name = "shell_list_not_closed", .what = "the body's one shell next after itself: its list of shells never ends", .breaks = shellListNotClosed, .rule = .shell_list_not_closed },
+    .{ .name = "shell_kind_disagrees", .what = "a solid's shell, one face taken away, marked a sheet's: the body bounds no volume", .breaks = openShellAsSheet, .rule = .shell_kind_disagrees },
+    .{ .name = "face_shell_disagrees", .what = "a face naming a shell whose list it is not in", .breaks = faceShellDisagrees, .rule = .face_shell_disagrees },
+    .{ .name = "loop_face_disagrees", .what = "a loop naming another face than the one it bounds", .breaks = loopFaceDisagrees, .rule = .loop_face_disagrees },
+    .{ .name = "face_without_loop", .what = "a face with no loop", .breaks = faceWithoutLoop, .rule = .face_without_loop },
+    .{ .name = "face_shell_count", .what = "a face in no shell's list", .breaks = faceShellCount, .rule = .face_shell_count },
+    .{ .name = "unreached", .what = "two edges on an edge's line, their coedges a cycle of their own naming its loop, which never reaches them", .breaks = danglingCycle, .rule = .unreached },
+    .{ .name = "euler_poincare", .what = "an extra face of one vertex loop: V − E + F − (L − F) − 2(S − G) off", .breaks = eulerPoincare, .rule = .euler_poincare },
+    // Orientation and geometric
+    .{ .name = "open_edge_in_closed_shell", .what = "an edge with one coedge in a closed shell", .breaks = openEdgeInClosedShell, .level = .geometric, .rule = .open_edge_in_closed_shell },
+    .{ .name = "vertex_off_curve", .what = "a vertex moved a tenth off its edges' lines", .breaks = vertexOffCurve, .level = .geometric, .rule = .vertex_off_curve },
+    .{ .name = "degenerate_edge_not_point", .what = "a sphere's south pole a circle of radius 1.5e-5: its edges' ends within reach of the pole, 3e-5 apart", .base = .sphere, .breaks = degenerateEdgeNotPoint, .level = .geometric, .rule = .degenerate_edge_not_point },
+    .{ .name = "edge_too_short", .what = "a unit tetrahedron under a zone of 0.6: its edges shorter than twice it", .breaks = edgeTooShort, .level = .geometric, .rule = .edge_too_short },
+    .{ .name = "too_large_for_zone", .what = "a unit tetrahedron under a zone of 1e-13, below its coordinates' spacing", .breaks = tooLargeForZone, .level = .geometric, .rule = .too_large_for_tolerance },
+    .{ .name = "too_large_far_out", .what = "the tetrahedron moved a thousand kilometres out at a zone of 1e-5", .breaks = tooLargeFarOut, .level = .geometric, .rule = .too_large_for_tolerance },
+    .{ .name = "gap_too_large", .what = "a vertex's gap a hundred times the zone", .breaks = gapTooLarge, .level = .geometric, .rule = .gap_too_large },
+    .{ .name = "gap_order", .what = "an edge's gap half the zone, its start vertex's as large and its end vertex's none", .breaks = gapOrder, .level = .geometric, .rule = .gap_order },
+    .{ .name = "edge_off_surface", .what = "a face's plane moved a hundredth off its edges", .breaks = edgeOffSurface, .level = .geometric, .rule = .edge_off_surface },
+    .{ .name = "pcurve_off_edge", .what = "a cylinder's bottom circle's pcurve moved a tenth up its side", .base = .cylinder, .breaks = pcurveOffEdge, .level = .geometric, .rule = .pcurve_off_edge },
+    .{ .name = "loop_winding", .what = "a face flipped alone: its loop runs the wrong way for its sense", .breaks = loopWinding, .level = .geometric, .rule = .loop_winding },
+    .{ .name = "shell_inside_out", .what = "the whole shell turned inside out: every local rule holds, its volume is negative", .breaks = shellInsideOut, .level = .geometric, .rule = .shell_inside_out },
+    .{ .name = "vertices_too_close", .what = "a second vertex 1e-6 from the first", .breaks = verticesTooClose, .level = .geometric, .rule = .vertices_too_close },
+    // Global
+    .{ .name = "hole_outside_outer", .what = "a plate's hole moved out of its outer loop, its points and lines together", .base = .plate, .breaks = holeOutsideOuter, .level = .global, .rule = .hole_outside_outer },
+};
+
 /// A tetrahedron: the smallest closed solid, by Euler operators.
 pub fn tetrahedron(allocator: std.mem.Allocator) !Body {
     var b = Body.init(allocator, tol);
@@ -182,54 +230,6 @@ fn plate() !Body {
     const inner = [_]vec.Vec2{ .{ 2, 2 }, .{ 2, 4 }, .{ 4, 4 }, .{ 4, 2 } };
     return @import("../construct/primitives.zig").polygonsEvenOdd(testing.allocator, tol, &.{ &outer, &inner }, &diag);
 }
-
-const MALFORMED = [_]Malformed{
-    // What the reader refuses
-    .{ .name = "point_index_past_table", .what = "a vertex naming point 99 of a table of four", .breaks = pointPastTable, .rule = .index_out_of_range, .refused = true },
-    .{ .name = "version_unknown", .what = "a body in a format version the reader does not know", .edit = .{ "\"version\": 1", "\"version\": 99" }, .refused = true },
-    .{ .name = "curve_kind_unknown", .what = "an edge on a curve of a kind no table holds", .edit = .{ "\"kind\": \"line\"", "\"kind\": \"helix\"" }, .refused = true },
-    .{ .name = "tag_parent_itself", .what = "a tag row split from itself: every walk up the table round for ever", .edit = .{ "\"tags\": []", "\"tags\": [{ \"op\": 1, \"source\": \"split\", \"a\": 1, \"b\": 0 }]" }, .refused = true },
-    .{ .name = "tag_parent_past_table", .what = "a tag row merged from row 7 of a table of one", .edit = .{ "\"tags\": []", "\"tags\": [{ \"op\": 1, \"source\": \"merged\", \"a\": 7, \"b\": 1 }]" }, .refused = true },
-    .{ .name = "point_not_finite", .what = "a vertex's point not a number", .breaks = pointNotFinite, .level = .geometric, .rule = .not_finite, .refused = true },
-    .{ .name = "not_orthonormal", .what = "a face's plane with no normal: every point on it, the body of no volume", .breaks = planeNoNormal, .level = .geometric, .rule = .not_orthonormal, .refused = true },
-    // Structural
-    .{ .name = "next_prev_not_reciprocal", .what = "a coedge whose next's prev is another", .breaks = nextPrevNotReciprocal, .rule = .next_prev_not_reciprocal },
-    .{ .name = "partner_not_reciprocal", .what = "a coedge whose partner is not its own", .breaks = partnerNotReciprocal, .rule = .partner_not_reciprocal },
-    .{ .name = "partner_same_sense", .what = "partners running their edge the same way", .breaks = partnerSameSense, .rule = .partner_same_sense },
-    .{ .name = "loop_not_connected", .what = "an edge's vertices swapped: its loops do not connect", .breaks = loopNotConnected, .rule = .loop_not_connected },
-    .{ .name = "loop_not_closed", .what = "a loop whose second coedge is its own next and prev", .breaks = loopNotClosed, .rule = .loop_not_closed },
-    .{ .name = "loop_empty", .what = "a loop with neither coedges nor a vertex", .breaks = loopEmpty, .rule = .loop_empty },
-    .{ .name = "coedge_loop_disagrees", .what = "a coedge naming another loop than the one it runs in", .breaks = coedgeLoopDisagrees, .rule = .coedge_loop_disagrees },
-    .{ .name = "edge_three_coedges", .what = "an edge a third coedge names (its partner then on another edge)", .breaks = edgeThreeCoedges, .rule = .partner_not_reciprocal },
-    .{ .name = "degenerate_edge_vertices", .what = "an edge flagged degenerate between two vertices", .breaks = degenerateEdgeVertices, .rule = .degenerate_edge_vertices },
-    .{ .name = "edge_range_reversed", .what = "an edge's range the wrong way round", .breaks = edgeRangeReversed, .rule = .edge_range_reversed },
-    .{ .name = "vertex_coedge_not_leaving", .what = "a vertex naming a coedge that arrives at it", .breaks = vertexCoedgeNotLeaving, .rule = .vertex_coedge_not_leaving },
-    .{ .name = "vertex_coedge_missing", .what = "a vertex its edges use naming no coedge", .breaks = vertexCoedgeMissing, .rule = .vertex_coedge_missing },
-    .{ .name = "shell_list_not_closed", .what = "the body's one shell next after itself: its list of shells never ends", .breaks = shellListNotClosed, .rule = .shell_list_not_closed },
-    .{ .name = "shell_kind_disagrees", .what = "a solid's shell, one face taken away, marked a sheet's: the body bounds no volume", .breaks = openShellAsSheet, .rule = .shell_kind_disagrees },
-    .{ .name = "face_shell_disagrees", .what = "a face naming a shell whose list it is not in", .breaks = faceShellDisagrees, .rule = .face_shell_disagrees },
-    .{ .name = "loop_face_disagrees", .what = "a loop naming another face than the one it bounds", .breaks = loopFaceDisagrees, .rule = .loop_face_disagrees },
-    .{ .name = "face_without_loop", .what = "a face with no loop", .breaks = faceWithoutLoop, .rule = .face_without_loop },
-    .{ .name = "face_shell_count", .what = "a face in no shell's list", .breaks = faceShellCount, .rule = .face_shell_count },
-    .{ .name = "unreached", .what = "two edges on an edge's line, their coedges a cycle of their own naming its loop, which never reaches them", .breaks = danglingCycle, .rule = .unreached },
-    .{ .name = "euler_poincare", .what = "an extra face of one vertex loop: V − E + F − (L − F) − 2(S − G) off", .breaks = eulerPoincare, .rule = .euler_poincare },
-    // Orientation and geometric
-    .{ .name = "open_edge_in_closed_shell", .what = "an edge with one coedge in a closed shell", .breaks = openEdgeInClosedShell, .level = .geometric, .rule = .open_edge_in_closed_shell },
-    .{ .name = "vertex_off_curve", .what = "a vertex moved a tenth off its edges' lines", .breaks = vertexOffCurve, .level = .geometric, .rule = .vertex_off_curve },
-    .{ .name = "degenerate_edge_not_point", .what = "a sphere's south pole a circle of radius 1.5e-5: its edges' ends within reach of the pole, 3e-5 apart", .base = .sphere, .breaks = degenerateEdgeNotPoint, .level = .geometric, .rule = .degenerate_edge_not_point },
-    .{ .name = "edge_too_short", .what = "a unit tetrahedron under a zone of 0.6: its edges shorter than twice it", .breaks = edgeTooShort, .level = .geometric, .rule = .edge_too_short },
-    .{ .name = "too_large_for_zone", .what = "a unit tetrahedron under a zone of 1e-13, below its coordinates' spacing", .breaks = tooLargeForZone, .level = .geometric, .rule = .too_large_for_tolerance },
-    .{ .name = "too_large_far_out", .what = "the tetrahedron moved a thousand kilometres out at a zone of 1e-5", .breaks = tooLargeFarOut, .level = .geometric, .rule = .too_large_for_tolerance },
-    .{ .name = "gap_too_large", .what = "a vertex's gap a hundred times the zone", .breaks = gapTooLarge, .level = .geometric, .rule = .gap_too_large },
-    .{ .name = "gap_order", .what = "an edge's gap half the zone, its start vertex's as large and its end vertex's none", .breaks = gapOrder, .level = .geometric, .rule = .gap_order },
-    .{ .name = "edge_off_surface", .what = "a face's plane moved a hundredth off its edges", .breaks = edgeOffSurface, .level = .geometric, .rule = .edge_off_surface },
-    .{ .name = "pcurve_off_edge", .what = "a cylinder's bottom circle's pcurve moved a tenth up its side", .base = .cylinder, .breaks = pcurveOffEdge, .level = .geometric, .rule = .pcurve_off_edge },
-    .{ .name = "loop_winding", .what = "a face flipped alone: its loop runs the wrong way for its sense", .breaks = loopWinding, .level = .geometric, .rule = .loop_winding },
-    .{ .name = "shell_inside_out", .what = "the whole shell turned inside out: every local rule holds, its volume is negative", .breaks = shellInsideOut, .level = .geometric, .rule = .shell_inside_out },
-    .{ .name = "vertices_too_close", .what = "a second vertex 1e-6 from the first", .breaks = verticesTooClose, .level = .geometric, .rule = .vertices_too_close },
-    // Global
-    .{ .name = "hole_outside_outer", .what = "a plate's hole moved out of its outer loop, its points and lines together", .base = .plate, .breaks = holeOutsideOuter, .level = .global, .rule = .hole_outside_outer },
-};
 
 fn pointPastTable(b: *Body) !void {
     b.vertex(types.VertexIndex.of(0)).point = geometry.PointIndex.of(99);

@@ -110,6 +110,9 @@ pub const Face = struct {
 
 pub const UNBOUNDED: u32 = std.math.maxInt(u32);
 
+/// A segment end with no place in the overlay's order (`Segment.slot_a`).
+pub const NO_SLOT: u32 = std.math.maxInt(u32);
+
 /// The arrangement. Add every input's edges, then `run`; read the faces and their
 /// windings; `boundary` selects a region's cycles.
 pub const Overlay = struct {
@@ -1968,9 +1971,6 @@ pub const Segment = struct {
     slot_a: u32 = NO_SLOT,
     slot_b: u32 = NO_SLOT,
 };
-
-/// A segment end with no place in the overlay's order (`Segment.slot_a`).
-pub const NO_SLOT: u32 = std.math.maxInt(u32);
 
 /// The cycle each clockwise cycle lies in, into `owner`: the index of a counter-clockwise
 /// cycle, or `UNBOUNDED` for a hole of the plane (and for the counter-clockwise cycles

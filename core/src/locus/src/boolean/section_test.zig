@@ -239,6 +239,76 @@ const CORNER_DEPTH: f64 = 1;
 const CORNER_AREA_SLACK: f64 = 1e-4;
 const CORNER_PROBE_OFFSET: f64 = 0.01;
 
+/// A keel: a prism whose bottom is an edge along x, its sides rising `KEEL_SLOPES` across
+/// y a unit of height, sliced over the edge where its section is a strip the zone wide
+/// past `KEEL_WIDTHS` (the strip's two corners at each end the zone apart, past it or
+/// less), and moved up z by `KEEL_RISES`: the section's points are computed among the
+/// solid's coordinates, the height's too, which their (x, y) understate up the z axis.
+const KEEL_SLOPES = [_]f64{ 0.05, 0.2 };
+const KEEL_WIDTHS = [_]f64{ -1e-11, -3e-12, -1e-12, 1e-12, 3e-12, 1e-11 };
+const KEEL_RISES = [_]f64{ 3e5, 1e6, 3.6e6 };
+
+/// The whole-circle family (the audit of 2026-12-06's C1): a sphere of radius
+/// `WHOLE_RADIUS` turned `WHOLE_TURNS` about x (its seam meridian then reaches `5·cos a`,
+/// under 4.9 for each turn but π/2), sliced at `WHOLE_HEIGHTS`, over the seam (its face's
+/// trace without marks) and across it (one mark, the seam's crossing), in each of
+/// `WHOLE_MOVES`, every one keeping the plane's heights as a set: in place, turned about z,
+/// mirrored in x, y and z, and moved far out in x and y.
+const WHOLE_RADIUS: f64 = 5;
+const WHOLE_TURNS = [_]f64{ 0.4, 0.5, 1, PI / 2.0, 2, -1 };
+const WHOLE_HEIGHTS = [_]f64{ 4.9, -4.9, 4.5, -4.5, 1, -1 };
+const WHOLE_MOVES = [_]Affine{ Affine.identity, Affine.rotate(vec.Z3, 0.7), Affine.mirror(vec.X3), Affine.mirror(vec.Y3), Affine.mirror(vec.Z3), Affine.translate(.{ 3e5, -2e5, 0 }) };
+
+/// The tilted lying cylinder family (the audit of 2026-12-06's C2): a cylinder of radius
+/// `TILT_RADIUS` and length `TILT_LENGTH` laid along −y, its axis tilted `TILT_TILTS` up
+/// (within `inPlane` over its box: the crown rises at most 8e-6 along it), sliced at
+/// `TILT_DEPTHS` under its top and over its bottom at its near end, in each of
+/// `TILT_MOVES` (in place, turned about z, mirrored in x, y and z, moved far out in x and
+/// y).
+const TILT_RADIUS: f64 = 2;
+const TILT_LENGTH: f64 = 10;
+const TILT_TILTS = [_]f64{ 8e-7, -8e-7, 4e-7, -4e-7, 1e-7, -1e-7, 0 };
+const TILT_DEPTHS = [_]f64{ 4e-6, 5e-6, 8e-6, 1.5e-5, 3e-5 };
+/// The quadrilateral's area against the slice's, relative: the depths above leave out the
+/// tilt's square.
+const TILT_AREA_SLACK: f64 = 1e-6;
+const TILT_MOVES = [_]struct { move: Affine, flips: bool }{
+    .{ .move = Affine.identity, .flips = false },
+    .{ .move = Affine.rotate(vec.Z3, 0.3), .flips = false },
+    .{ .move = Affine.mirror(vec.X3), .flips = false },
+    .{ .move = Affine.mirror(vec.Y3), .flips = false },
+    .{ .move = Affine.mirror(vec.Z3), .flips = true },
+    .{ .move = Affine.translate(.{ 3e5, -2e5, 0 }), .flips = false },
+};
+
+/// The apex family (the audit of 2026-12-06's C4): a flat cone of radius `APEX_RADIUS`
+/// under an apex `APEX_HEIGHT` up, sliced `APEX_DEPTHS` under the apex (within the zone,
+/// then past it, its trace's radius ten times that), in each of `APEX_MOVES`: turned about
+/// z (which way the face's seams lie), mirrored in x, y and z (upside down, sliced as far
+/// over the apex), moved far out in x and y.
+const APEX_RADIUS: f64 = 10;
+const APEX_HEIGHT: f64 = 1;
+const APEX_DEPTHS = [_]f64{ 3e-6, 5e-6, 8e-6, 9.9e-6, 1.01e-5, 1.5e-5, 3e-5 };
+const APEX_MOVES = [_]struct { move: Affine, flips: bool }{
+    .{ .move = Affine.identity, .flips = false },
+    .{ .move = Affine.rotate(vec.Z3, 0.3), .flips = false },
+    .{ .move = Affine.rotate(vec.Z3, 1), .flips = false },
+    .{ .move = Affine.mirror(vec.X3), .flips = false },
+    .{ .move = Affine.mirror(vec.Y3), .flips = false },
+    .{ .move = Affine.mirror(vec.Z3), .flips = true },
+    .{ .move = Affine.translate(.{ 3e5, -2e5, 0 }), .flips = false },
+};
+/// The disc's area against the slice's, relative: its circle is cut in arcs exactly, at
+/// the coordinates of the cone moved far out.
+const APEX_AREA_SLACK: f64 = 1e-6;
+
+/// The narrow ring family (the audit of 2026-12-06's C10): tori of minor radius 1 whose
+/// hole is `NARROW_GAPS` across its middle each side of the axis, under the zone, sliced at
+/// `NARROW_HEIGHTS` either side of the middle, where the inner circle's radius is under the
+/// zone or about it, in each of `CROWN_MOVES`.
+const NARROW_GAPS = [_]f64{ 7e-6, 9e-6, 1e-5 };
+const NARROW_HEIGHTS = [_]f64{ 1e-4, 5e-4, 1e-3, 1.5e-3, 0.5 };
+
 /// The section of `body` at `height`, checked as a sheet: valid, on `z = 0`.
 fn sliced(body: *const Body, height: f64) !Body {
     var diag = Diagnostics.init(talloc.allocator());
@@ -1270,15 +1340,6 @@ test "slice: the family about a step whose bottom leaves its edge on the plane a
     };
 }
 
-/// A keel: a prism whose bottom is an edge along x, its sides rising `KEEL_SLOPES` across
-/// y a unit of height, sliced over the edge where its section is a strip the zone wide
-/// past `KEEL_WIDTHS` (the strip's two corners at each end the zone apart, past it or
-/// less), and moved up z by `KEEL_RISES`: the section's points are computed among the
-/// solid's coordinates, the height's too, which their (x, y) understate up the z axis.
-const KEEL_SLOPES = [_]f64{ 0.05, 0.2 };
-const KEEL_WIDTHS = [_]f64{ -1e-11, -3e-12, -1e-12, 1e-12, 3e-12, 1e-11 };
-const KEEL_RISES = [_]f64{ 3e5, 1e6, 3.6e6 };
-
 /// A slice's outcome: its counts, or the refusal's finding.
 const SliceOutcome = union(enum) { made: [2]usize, refused: diagnostics.Code };
 
@@ -1325,17 +1386,6 @@ test "slice: a keel's strip the zone wide to past rounding is decided at the sol
     };
 }
 
-/// The whole-circle family (the audit of 2026-12-06's C1): a sphere of radius
-/// `WHOLE_RADIUS` turned `WHOLE_TURNS` about x (its seam meridian then reaches `5·cos a`,
-/// under 4.9 for each turn but π/2), sliced at `WHOLE_HEIGHTS`, over the seam (its face's
-/// trace without marks) and across it (one mark, the seam's crossing), in each of
-/// `WHOLE_MOVES`, every one keeping the plane's heights as a set: in place, turned about z,
-/// mirrored in x, y and z, and moved far out in x and y.
-const WHOLE_RADIUS: f64 = 5;
-const WHOLE_TURNS = [_]f64{ 0.4, 0.5, 1, PI / 2.0, 2, -1 };
-const WHOLE_HEIGHTS = [_]f64{ 4.9, -4.9, 4.5, -4.5, 1, -1 };
-const WHOLE_MOVES = [_]Affine{ Affine.identity, Affine.rotate(vec.Z3, 0.7), Affine.mirror(vec.X3), Affine.mirror(vec.Y3), Affine.mirror(vec.Z3), Affine.translate(.{ 3e5, -2e5, 0 }) };
-
 test "slice: a face whose trace is a whole circle, with no mark or one, is cut in its disc: a sphere turned about x over its seam and across it, turned, mirrored and moved far (audit C1)" {
     // A face whose trace circle meets none of its edges, or only its seam, is run as one
     // piece from its mark round to it (or from 0 to 2π), in two halves: each half's way was
@@ -1360,28 +1410,6 @@ test "slice: a face whose trace is a whole circle, with no mark or one, is cut i
         }
     }
 }
-
-/// The tilted lying cylinder family (the audit of 2026-12-06's C2): a cylinder of radius
-/// `TILT_RADIUS` and length `TILT_LENGTH` laid along −y, its axis tilted `TILT_TILTS` up
-/// (within `inPlane` over its box: the crown rises at most 8e-6 along it), sliced at
-/// `TILT_DEPTHS` under its top and over its bottom at its near end, in each of
-/// `TILT_MOVES` (in place, turned about z, mirrored in x, y and z, moved far out in x and
-/// y).
-const TILT_RADIUS: f64 = 2;
-const TILT_LENGTH: f64 = 10;
-const TILT_TILTS = [_]f64{ 8e-7, -8e-7, 4e-7, -4e-7, 1e-7, -1e-7, 0 };
-const TILT_DEPTHS = [_]f64{ 4e-6, 5e-6, 8e-6, 1.5e-5, 3e-5 };
-/// The quadrilateral's area against the slice's, relative: the depths above leave out the
-/// tilt's square.
-const TILT_AREA_SLACK: f64 = 1e-6;
-const TILT_MOVES = [_]struct { move: Affine, flips: bool }{
-    .{ .move = Affine.identity, .flips = false },
-    .{ .move = Affine.rotate(vec.Z3, 0.3), .flips = false },
-    .{ .move = Affine.mirror(vec.X3), .flips = false },
-    .{ .move = Affine.mirror(vec.Y3), .flips = false },
-    .{ .move = Affine.mirror(vec.Z3), .flips = true },
-    .{ .move = Affine.translate(.{ 3e5, -2e5, 0 }), .flips = false },
-};
 
 test "slice: a lying cylinder tilted within the zone over its length is cut where both its ends cross, nothing where neither does, refused where one does; turned, mirrored and moved far (audit C2)" {
     // `planeCylinder` took a cylinder tilted so that no point moves past the zone as lying
@@ -1437,27 +1465,6 @@ test "slice: a lying cylinder tilted within the zone over its length is cut wher
     }
 }
 
-/// The apex family (the audit of 2026-12-06's C4): a flat cone of radius `APEX_RADIUS`
-/// under an apex `APEX_HEIGHT` up, sliced `APEX_DEPTHS` under the apex (within the zone,
-/// then past it, its trace's radius ten times that), in each of `APEX_MOVES`: turned about
-/// z (which way the face's seams lie), mirrored in x, y and z (upside down, sliced as far
-/// over the apex), moved far out in x and y.
-const APEX_RADIUS: f64 = 10;
-const APEX_HEIGHT: f64 = 1;
-const APEX_DEPTHS = [_]f64{ 3e-6, 5e-6, 8e-6, 9.9e-6, 1.01e-5, 1.5e-5, 3e-5 };
-const APEX_MOVES = [_]struct { move: Affine, flips: bool }{
-    .{ .move = Affine.identity, .flips = false },
-    .{ .move = Affine.rotate(vec.Z3, 0.3), .flips = false },
-    .{ .move = Affine.rotate(vec.Z3, 1), .flips = false },
-    .{ .move = Affine.mirror(vec.X3), .flips = false },
-    .{ .move = Affine.mirror(vec.Y3), .flips = false },
-    .{ .move = Affine.mirror(vec.Z3), .flips = true },
-    .{ .move = Affine.translate(.{ 3e5, -2e5, 0 }), .flips = false },
-};
-/// The disc's area against the slice's, relative: its circle is cut in arcs exactly, at
-/// the coordinates of the cone moved far out.
-const APEX_AREA_SLACK: f64 = 1e-6;
-
 test "slice: a cone sliced near its apex touches it within the zone of the apex's height and is cut in its disc past it, whichever way it is turned, mirrored or moved (audit C4)" {
     // `planeCone` took the apex as touched where the trace's radius was within the zone,
     // while the apex vertex lay on the plane by its height (`sideOf`, D27's band): for a
@@ -1505,13 +1512,6 @@ test "slice: a cone sliced near its apex touches it within the zone of the apex'
         }
     }
 }
-
-/// The narrow ring family (the audit of 2026-12-06's C10): tori of minor radius 1 whose
-/// hole is `NARROW_GAPS` across its middle each side of the axis, under the zone, sliced at
-/// `NARROW_HEIGHTS` either side of the middle, where the inner circle's radius is under the
-/// zone or about it, in each of `CROWN_MOVES`.
-const NARROW_GAPS = [_]f64{ 7e-6, 9e-6, 1e-5 };
-const NARROW_HEIGHTS = [_]f64{ 1e-4, 5e-4, 1e-3, 1.5e-3, 0.5 };
 
 test "slice: a torus whose inner circle's radius is under the zone is cut in its ring, or refused for its short edges, never left open; turned, mirrored and moved far (audit C10)" {
     // `planeTorus` dropped an inner circle of radius within the zone, while the tube's edges

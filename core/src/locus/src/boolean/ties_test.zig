@@ -267,6 +267,77 @@ const FACING_RAISES = [_]f64{ 0, 1 };
 const STAGGER_GAPS = [_]f64{ -1e-5, -5e-6, 5e-6, 1e-5, 1.5e-5 };
 const STAGGER_OVERLAPS = [_]f64{ 4e-5, 1e-4, 1 };
 
+/// The boxes of the tests of two faces' planes tied by how far each moves the other's face
+/// (the audit of the ties, finding 4): side by side, their tops one group, the second's
+/// `SIDE_TOP_LIFT` over the first's, each keeping an area of 1, so each plane moves the
+/// other's top as much.
+const SIDE_A = [2]Vec3{ .{ 0, 0, 0 }, .{ 1, 1, 1 } };
+const SIDE_B = [2]Vec3{ .{ 1, 0, 0 }, .{ 2, 1, 1 } };
+const SIDE_TOP_LIFTS = [_]f64{ 5e-6, 1e-5, 1.5e-5 };
+/// The boxes of the tests of a group's plane mirrored: overlapping, their tops one group,
+/// the second's `SIDE_TOP_LIFTS` over the first's, so the inner plane (the one the group's
+/// points lie farther outside of) decides; and the planes they are mirrored in.
+const OVER_A = [2]Vec3{ .{ 0, 0, 0 }, .{ 2, 2, 2 } };
+const OVER_B = [2]Vec3{ .{ 1, 0, 0 }, .{ 3, 2, 2 } };
+const MIRROR_NORMALS = [_]Vec3{ vec.X3, vec.Y3, vec.Z3 };
+
+/// The solids of the tests of a chain of edges on two lines within the tolerance of each
+/// other (the nightly of 2026-11-16, run 43773180777): a box united with a turned hull,
+/// the hull's face crossing the box's top, and a plate (zone 1e-4) whose bottom lies
+/// `CHAIN_PLATE_DROPS` under that top, so the hull's face crosses the two planes along two
+/// lines that far apart and the result's edge along it is a chain on both.
+const CHAIN_BOX = [2]Vec3{ .{ 2, 3, 2 }, .{ 4, 4, 3 } };
+const CHAIN_BOX_NUDGE: Vec3 = .{ 5e-6, 2e-5, -2e-5 };
+const CHAIN_HULL = [_]Vec3{ .{ 4, 3, 2 }, .{ 4, 1, 3 }, .{ 0, 2, 2 }, .{ 0, 0, 2 }, .{ 4, 1, 1 }, .{ 1, 2, 3 }, .{ 1, 3, 0 }, .{ 4, 4, 0 } };
+const CHAIN_HULL_NUDGE: Vec3 = .{ 0, 1.999999989037341e-5, -1.999999989037341e-5 };
+const CHAIN_PLATE = [2]Vec3{ .{ -48, -48, 3 }, .{ 52, 102, 4 } };
+const CHAIN_PLATE_NUDGE: Vec3 = .{ 2e-2, 2e-4, 0 };
+const CHAIN_PLATE_DROPS = [_]f64{ 5e-5, 3e-5, 1e-5, -1e-5 };
+
+/// The solids of the tests of edges crossing a face within the tolerance of one another
+/// (the audit of the ties, finding 6): a tetrahedron whose apex lies `APEX_LIFTS` over a
+/// box's top, its three edges from the apex crossing the top steeply at slightly
+/// different angles, `APEX_SPREADS` across at its base, so their crossings lie within
+/// the tolerance of one another; drawn turned `quarter` quarter turns about z through the
+/// top's middle and mirrored in x there when `mirrored` (the hull numbered anew).
+const APEX = [_]Vec3{ .{ 2.1, 2.05, 1 }, .{ 2.1, 2.05, -1 }, .{ 2.1, 2.05, -1 }, .{ 2.1, 2.05, -1 } };
+/// The base corners' directions from under the apex, of different lengths: the edges
+/// cross the top at different angles.
+const APEX_SPREAD = [_]Vec3{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ -0.5, 0.8, 0 }, .{ -0.45, -0.9, 0 } };
+const APEX_LIFTS = [_]f64{ 3e-5, 2.5e-5, 5e-5 };
+const APEX_SPREADS = [_]f64{ 0.3, 0.5 };
+const APEX_BOX = [2]Vec3{ .{ 0, 0, 0 }, .{ 4, 4, 1 } };
+
+/// How far the box's edge of the knife's side family lies past the side edge, each a
+/// hair: past D27's band at the operands' size in place (5.7e-14 at 4) and within it 3e5
+/// out (4e-9), or within the largest band (1.4e-7 at a zone of 1e-5) everywhere.
+const KNIFE_SIDE_HAIRS = [_]f64{ -1e-12, 1e-12, -1e-11, -1e-10, 1e-10, -1e-8 };
+
+/// X's heights over the box's top in the du family's hinge cases a hair from zero: past
+/// D27's band at the operands' size in place and within it 3e5 out, or within the largest
+/// band everywhere.
+const HINGE_HAIRS = [_]f64{ 1e-12, -1e-12, 1e-11, -1e-10, 1e-8 };
+
+/// Two boxes touching along the line x = y = 1 (`FACING_A`, and a box from (1 + gap,
+/// 1 + gap + extra) whose x side is the larger and y side the smaller), so the common
+/// block along the line has a face of each operand either side, its x group takes the
+/// second's plane and its y group the first's (each by what it moves), and the two edges'
+/// lines lie gap and gap + extra off those planes: extras a hair from a tie, past D27's
+/// band at the coordinates in place and within it 3e5 out.
+const TIED_HAIR_GAP: f64 = 1e-5;
+const TIED_HAIR_EXTRAS = [_]f64{ 1e-10, 0, -1e-10, 1e-12, -1e-11, 1e-9 };
+
+/// A box's front across the front top edge of a box (0..4 by 0..4 by 0..2), its upright
+/// edges through the top's plane `SLIVER_SIDE_ACROSS` from the edge, outside: the union's
+/// top keeps a sliver face that wide between the edge and the front, its two short edges
+/// each 2·zone and a hair (in the largest band past the minimum, or past it).
+const SLIVER_SIDE_BOX = [2]Vec3{ .{ 0, 0, 0 }, .{ 4, 4, 2 } };
+const SLIVER_SIDE_ACROSS = [_]f64{ 2e-5 + 1e-12, 2e-5 + 1e-10, 2e-5 + 1e-8, 2e-5 + 3e-7 };
+
+/// The second top's lifts over the first's, a hair: past D27's band at the coordinates in
+/// place and within it 3e5 out, either side of `SAME_POINT`.
+const SIDE_TOP_HAIRS = [_]f64{ 1e-12, 1e-10, 3e-9, 5e-9, -3e-9 };
+
 const Outcome = struct {
     code: ?diagnostics.Code = null,
     counts: ?@TypeOf(@as(Body, undefined).counts()) = null,
@@ -439,20 +510,6 @@ test "ties: the family about be, the box's side and bottom edge moved by up to a
     };
 }
 
-/// The boxes of the tests of two faces' planes tied by how far each moves the other's face
-/// (the audit of the ties, finding 4): side by side, their tops one group, the second's
-/// `SIDE_TOP_LIFT` over the first's, each keeping an area of 1, so each plane moves the
-/// other's top as much.
-const SIDE_A = [2]Vec3{ .{ 0, 0, 0 }, .{ 1, 1, 1 } };
-const SIDE_B = [2]Vec3{ .{ 1, 0, 0 }, .{ 2, 1, 1 } };
-const SIDE_TOP_LIFTS = [_]f64{ 5e-6, 1e-5, 1.5e-5 };
-/// The boxes of the tests of a group's plane mirrored: overlapping, their tops one group,
-/// the second's `SIDE_TOP_LIFTS` over the first's, so the inner plane (the one the group's
-/// points lie farther outside of) decides; and the planes they are mirrored in.
-const OVER_A = [2]Vec3{ .{ 0, 0, 0 }, .{ 2, 2, 2 } };
-const OVER_B = [2]Vec3{ .{ 1, 0, 0 }, .{ 3, 2, 2 } };
-const MIRROR_NORMALS = [_]Vec3{ vec.X3, vec.Y3, vec.Z3 };
-
 test "ties: two boxes side by side, their tops a hair apart and moving each other alike, take one top swapped and moved whole" {
     talloc.begin();
     defer talloc.end();
@@ -515,19 +572,6 @@ fn expectAlikeMirrored(a: *const Body, b: *const Body) !void {
     }
     try testing.expectEqual(0, differing);
 }
-
-/// The solids of the tests of a chain of edges on two lines within the tolerance of each
-/// other (the nightly of 2026-11-16, run 43773180777): a box united with a turned hull,
-/// the hull's face crossing the box's top, and a plate (zone 1e-4) whose bottom lies
-/// `CHAIN_PLATE_DROPS` under that top, so the hull's face crosses the two planes along two
-/// lines that far apart and the result's edge along it is a chain on both.
-const CHAIN_BOX = [2]Vec3{ .{ 2, 3, 2 }, .{ 4, 4, 3 } };
-const CHAIN_BOX_NUDGE: Vec3 = .{ 5e-6, 2e-5, -2e-5 };
-const CHAIN_HULL = [_]Vec3{ .{ 4, 3, 2 }, .{ 4, 1, 3 }, .{ 0, 2, 2 }, .{ 0, 0, 2 }, .{ 4, 1, 1 }, .{ 1, 2, 3 }, .{ 1, 3, 0 }, .{ 4, 4, 0 } };
-const CHAIN_HULL_NUDGE: Vec3 = .{ 0, 1.999999989037341e-5, -1.999999989037341e-5 };
-const CHAIN_PLATE = [2]Vec3{ .{ -48, -48, 3 }, .{ 52, 102, 4 } };
-const CHAIN_PLATE_NUDGE: Vec3 = .{ 2e-2, 2e-4, 0 };
-const CHAIN_PLATE_DROPS = [_]f64{ 5e-5, 3e-5, 1e-5, -1e-5 };
 
 /// The box united with the hull (`CHAIN_*`).
 fn chainJoined() !Body {
@@ -662,20 +706,6 @@ test "ties: a box's edge along the side edge of a flat tetrahedron's bottom, wit
         try expectAlikeSwappedAndMovedBy(&tetrahedron, &box, &FAR_MOVES);
     };
 }
-
-/// The solids of the tests of edges crossing a face within the tolerance of one another
-/// (the audit of the ties, finding 6): a tetrahedron whose apex lies `APEX_LIFTS` over a
-/// box's top, its three edges from the apex crossing the top steeply at slightly
-/// different angles, `APEX_SPREADS` across at its base, so their crossings lie within
-/// the tolerance of one another; drawn turned `quarter` quarter turns about z through the
-/// top's middle and mirrored in x there when `mirrored` (the hull numbered anew).
-const APEX = [_]Vec3{ .{ 2.1, 2.05, 1 }, .{ 2.1, 2.05, -1 }, .{ 2.1, 2.05, -1 }, .{ 2.1, 2.05, -1 } };
-/// The base corners' directions from under the apex, of different lengths: the edges
-/// cross the top at different angles.
-const APEX_SPREAD = [_]Vec3{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ -0.5, 0.8, 0 }, .{ -0.45, -0.9, 0 } };
-const APEX_LIFTS = [_]f64{ 3e-5, 2.5e-5, 5e-5 };
-const APEX_SPREADS = [_]f64{ 0.3, 0.5 };
-const APEX_BOX = [2]Vec3{ .{ 0, 0, 0 }, .{ 4, 4, 1 } };
 
 /// That tetrahedron lifted `lift` and spread `spread`, placed by `place`.
 fn apexTetrahedron(lift: f64, spread: f64, place: *const mat.Affine) !Body {
@@ -1252,11 +1282,6 @@ test "ties: two boxes touching along part of a line, their sides there facing ap
     try testing.expectEqual(0, differing);
 }
 
-/// How far the box's edge of the knife's side family lies past the side edge, each a
-/// hair: past D27's band at the operands' size in place (5.7e-14 at 4) and within it 3e5
-/// out (4e-9), or within the largest band (1.4e-7 at a zone of 1e-5) everywhere.
-const KNIFE_SIDE_HAIRS = [_]f64{ -1e-12, 1e-12, -1e-11, -1e-10, 1e-10, -1e-8 };
-
 test "ties: a box's edge a hair off the side edge of a flat tetrahedron's bottom is on the side wherever it lies, refused alike swapped, mirrored and moved far" {
     talloc.begin();
     defer talloc.end();
@@ -1279,11 +1304,6 @@ test "ties: a box's edge a hair off the side edge of a flat tetrahedron's bottom
         try expectAlikeMirrored(&tetrahedron, &box);
     }
 }
-
-/// X's heights over the box's top in the du family's hinge cases a hair from zero: past
-/// D27's band at the operands' size in place and within it 3e5 out, or within the largest
-/// band everywhere.
-const HINGE_HAIRS = [_]f64{ 1e-12, -1e-12, 1e-11, -1e-10, 1e-8 };
 
 test "ties: du's slab with its corner X a hair over or under the box's top hinges wherever it lies, made alike swapped, mirrored and moved far" {
     talloc.begin();
@@ -1314,15 +1334,6 @@ test "ties: du's slab with its corner X a hair over or under the box's top hinge
     }
 }
 
-/// Two boxes touching along the line x = y = 1 (`FACING_A`, and a box from (1 + gap,
-/// 1 + gap + extra) whose x side is the larger and y side the smaller), so the common
-/// block along the line has a face of each operand either side, its x group takes the
-/// second's plane and its y group the first's (each by what it moves), and the two edges'
-/// lines lie gap and gap + extra off those planes: extras a hair from a tie, past D27's
-/// band at the coordinates in place and within it 3e5 out.
-const TIED_HAIR_GAP: f64 = 1e-5;
-const TIED_HAIR_EXTRAS = [_]f64{ 1e-10, 0, -1e-10, 1e-12, -1e-11, 1e-9 };
-
 test "ties: a tied common block whose two lines lie a hair apart in height over its faces' planes takes one line wherever the model lies, alike swapped, mirrored and moved far" {
     talloc.begin();
     defer talloc.end();
@@ -1341,13 +1352,6 @@ test "ties: a tied common block whose two lines lie a hair apart in height over 
         try expectAlikeMirrored(&a, &b);
     }
 }
-
-/// A box's front across the front top edge of a box (0..4 by 0..4 by 0..2), its upright
-/// edges through the top's plane `SLIVER_SIDE_ACROSS` from the edge, outside: the union's
-/// top keeps a sliver face that wide between the edge and the front, its two short edges
-/// each 2·zone and a hair (in the largest band past the minimum, or past it).
-const SLIVER_SIDE_BOX = [2]Vec3{ .{ 0, 0, 0 }, .{ 4, 4, 2 } };
-const SLIVER_SIDE_ACROSS = [_]f64{ 2e-5 + 1e-12, 2e-5 + 1e-10, 2e-5 + 1e-8, 2e-5 + 3e-7 };
 
 test "ties: a sliver face whose two short edges are each a hair past the minimum keeps or loses both alike, swapped and mirrored, and moved far clear of the band" {
     talloc.begin();
@@ -1371,10 +1375,6 @@ test "ties: a sliver face whose two short edges are each a hair past the minimum
         if (across - 2e-5 > 4e-9) try expectAlikeSwappedAndMovedBy(&a, &b, &FAR_MOVES);
     }
 }
-
-/// The second top's lifts over the first's, a hair: past D27's band at the coordinates in
-/// place and within it 3e5 out, either side of `SAME_POINT`.
-const SIDE_TOP_HAIRS = [_]f64{ 1e-12, 1e-10, 3e-9, 5e-9, -3e-9 };
 
 test "ties: two boxes side by side, their tops a hair apart, take one top wherever they lie, alike swapped, mirrored and moved far" {
     talloc.begin();

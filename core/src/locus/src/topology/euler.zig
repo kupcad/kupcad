@@ -24,6 +24,9 @@ const LoopIndex = types.LoopIndex;
 const FaceIndex = types.FaceIndex;
 const ShellIndex = types.ShellIndex;
 
+/// The most coedges a vertex's fan may hold in `mevSplitVertex`.
+const FAN_MAX = 256;
+
 pub const Error = error{
     OutOfMemory,
     TooMany,
@@ -300,9 +303,6 @@ pub fn mevSplitVertex(body: *Body, a: CoedgeIndex, b: CoedgeIndex, point: geomet
     debugCheck(body);
     return .{ .vertex = vertex, .edge = edge, .out = c1, .back = c2 };
 }
-
-/// The most coedges a vertex's fan may hold in `mevSplitVertex`.
-const FAN_MAX = 256;
 
 fn isInFan(c: CoedgeIndex, fan: []const CoedgeIndex) bool {
     for (fan) |f| if (f == c) return true;

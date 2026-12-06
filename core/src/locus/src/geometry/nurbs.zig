@@ -32,6 +32,9 @@ const PROJECT_SAMPLES_PER_SPAN: usize = 4;
 /// The largest arc one rational quadratic piece covers (A7.1: pieces of at most 90°).
 const MAX_ARC_PER_PIECE: f64 = std.math.pi / 2.0;
 
+/// Binomial coefficients to order `MAX_DERIV`.
+const BINOMIAL: [MAX_DERIV + 1][MAX_DERIV + 1]f64 = .{ .{ 1, 0, 0 }, .{ 1, 1, 0 }, .{ 1, 2, 1 } };
+
 pub const Error = error{OutOfMemory};
 
 // ---------------------------------------------------------------------------------------
@@ -149,9 +152,6 @@ pub fn dersBasisFuns(i: usize, u: f64, p: usize, n_ders: usize, knots: []const f
 
 // ---------------------------------------------------------------------------------------
 // Rational derivatives (A4.2, A4.4)
-
-/// Binomial coefficients to order `MAX_DERIV`.
-const BINOMIAL: [MAX_DERIV + 1][MAX_DERIV + 1]f64 = .{ .{ 1, 0, 0 }, .{ 1, 1, 0 }, .{ 1, 2, 1 } };
 
 /// A4.2: the derivatives of the rational curve to order `MAX_DERIV` from those of its
 /// homogeneous form: `C^(k) = (A^(k) − Σ_{i=1..k} C(k,i) w^(i) C^(k−i)) / w`.

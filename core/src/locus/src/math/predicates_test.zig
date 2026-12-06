@@ -21,6 +21,11 @@ pub const SEED = 0x5eed_10c5;
 /// Coordinates of the fuzz near a degenerate configuration are a few ulps apart
 const MAX_ULPS = 4;
 
+/// Coordinates out of the range the expansions are exact in, beside ordinary ones: the
+/// least double and a few of it, powers of two whose products of four underflow or
+/// overflow, and values of a model.
+const OUT_OF_RANGE = [_]f64{ 0, 0x1p-1074, -0x1p-1074, 0x1p-1073, -0x1.8p-1073, 0x1p-1000, -0x1p-1000, 0x1p-900, 0x1p-300, 0.25, -0.625, 1, 1.25, -5, 0x1p300, -0x1p400 };
+
 const Managed = std.math.big.int.Managed;
 
 /// A double as an integer times 2^`exponent`, exactly.
@@ -874,11 +879,6 @@ test "circlePair: how two circles lie, exactly, where the square-rooted distance
     try testing.expect(@sqrt(@as(f64, 2)) == r + r);
     try testing.expectEqual(predicates.CirclePair.crossing, circlePair(.{ 0, 0 }, r, .{ 1, 1 }, r));
 }
-
-/// Coordinates out of the range the expansions are exact in, beside ordinary ones: the
-/// least double and a few of it, powers of two whose products of four underflow or
-/// overflow, and values of a model.
-const OUT_OF_RANGE = [_]f64{ 0, 0x1p-1074, -0x1p-1074, 0x1p-1073, -0x1.8p-1073, 0x1p-1000, -0x1p-1000, 0x1p-900, 0x1p-300, 0.25, -0.625, 1, 1.25, -5, 0x1p300, -0x1p400 };
 
 fn outOfRange(random: std.Random) f64 {
     return OUT_OF_RANGE[random.uintLessThan(usize, OUT_OF_RANGE.len)];

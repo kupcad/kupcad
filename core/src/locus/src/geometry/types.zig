@@ -21,6 +21,8 @@ pub const PROJECT_STEPS: u32 = 50;
 /// rounding, in ulps of their unit length (D27's 64; `orthonormal`).
 pub const ORTHONORMAL_ULPS: f64 = 64;
 
+pub const TWO_PI: f64 = 2.0 * std.math.pi;
+
 /// A curve of the arena: its kind, and its index in that kind's array.
 pub const CurveRef = packed struct(u32) {
     index: u24,
@@ -310,5 +312,3 @@ pub fn angleOf(x: f64, y: f64) f64 {
     const a = trig.atan2(y, x);
     return if (a < 0.0) a + TWO_PI else a;
 }
-
-pub const TWO_PI: f64 = 2.0 * std.math.pi;

@@ -82,6 +82,11 @@ const ASKEW_LOW: Vec3 = .{ 0.1, 0, 1.5e-5 };
 /// short for the checker.
 const LOW_HEIGHT: f64 = 1.5e-5;
 
+/// How far into a face from its first edge the probe point sits, and how far off the face
+/// the two probes are placed (the first small against any curvature).
+const INTO_FACE = 5e-3;
+const OFF_FACE = 1e-3;
+
 fn expectValid(body: *const Body) !void {
     var report = try check.run(talloc.allocator(), body, .geometric);
     defer report.deinit(talloc.allocator());
@@ -105,11 +110,6 @@ fn expectCounts(body: *const Body, vertices: usize, edges: usize, faces: usize, 
 fn expectVec(expected: Vec3, actual: Vec3, t: f64) !void {
     for (0..3) |k| try testing.expectApproxEqAbs(expected[k], actual[k], t);
 }
-
-/// How far into a face from its first edge the probe point sits, and how far off the face
-/// the two probes are placed (the first small against any curvature).
-const INTO_FACE = 5e-3;
-const OFF_FACE = 1e-3;
 
 /// Every face has the material on its left and its outward normal leaving it: from the
 /// middle of its first edge, a step into the face (to the coedge's left) lands on the face,

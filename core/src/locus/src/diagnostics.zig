@@ -211,6 +211,10 @@ const FORMAT_WORDS = 64;
 /// de", research/manifold-parity.md).
 pub const MAX_FINDING_BYTES = MAX_LABEL_BYTES + longestDescription() + 2 * NUMBER_BYTES + FORMAT_WORDS;
 
+/// The least `zone / magnitude` a body may have (the magnitude its largest coordinate):
+/// about 64 ulp of the coordinate, with a digit of margin over `f64`'s spacing.
+pub const SCALE_GUARD: f64 = 1e-12;
+
 fn longestDescription() usize {
     @setEvalBranchQuota(10_000);
     var longest: usize = 0;
@@ -400,10 +404,6 @@ pub const input = struct {
         if (!(tol.zone >= magnitude * SCALE_GUARD)) return diag.fail(error.InvalidInput, .{ .code = .too_large_for_tolerance, .entity = .{ .kind = .body }, .label = "the model", .measured = magnitude, .threshold = tol.zone / SCALE_GUARD });
     }
 };
-
-/// The least `zone / magnitude` a body may have (the magnitude its largest coordinate):
-/// about 64 ulp of the coordinate, with a digit of margin over `f64`'s spacing.
-pub const SCALE_GUARD: f64 = 1e-12;
 
 /// `error.LimitExceeded` with a finding, for a loop that reached its bound.
 pub fn limitExceeded(diag: *Diagnostics, label: []const u8, reached: usize, limit: usize) Error {

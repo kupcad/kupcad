@@ -37,6 +37,9 @@ const Frame = geometry.Frame;
 const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
 
+/// Edges per side face at most (three on a plane whose inner arc is a point).
+const SIDE_EDGES = 4;
+
 /// The sheet swept along `direction` (its length the height): a solid whose bottom cap is
 /// the sheet and whose top cap is the sheet moved by `direction`. The sheet must be flat
 /// (every face on a plane) and `direction` must leave its plane. The input is untouched.
@@ -355,9 +358,6 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
     // made solid (`Builder.finishWithVoids`)
     return b.finishWithVoids(specs[0..fi]);
 }
-
-/// Edges per side face at most (three on a plane whose inner arc is a point).
-const SIDE_EDGES = 4;
 
 /// The angular spans of a turn: a full turn is [0, π] and [π, 2π]; a partial one from 0
 /// to the angle, or the other way from 2π + angle to 2π (the same places, inside the

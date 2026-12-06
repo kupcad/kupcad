@@ -1514,6 +1514,69 @@ const REFUSAL_SHARE_AT_MOST = 0.15;
 /// The overlay's refusals are errors with no finding, tallied by name: this many kinds.
 const TALLIED_ERRORS = 8;
 
+/// Evaluations per span when a chord's certificate is checked against the curve.
+const DENSE_CHECK = 32;
+/// Rounding slack on the bow budget, relative to the chord.
+const BOW_SLACK = 1e-9;
+
+/// The coarse grid solids are placed on: integers in [0, SOLID_GRID], so faces coincide,
+/// edges overlap and corners touch often (research/solidcraft.md §1).
+const SOLID_GRID: i32 = 4;
+/// Steps of a solid chain at most; a step is a boolean (all three, for the identities) or
+/// a cut by a plane.
+const MAX_SOLID_OPS = 3;
+/// A hull's points, at least and at most.
+const MIN_HULL_POINTS = 4;
+const MAX_HULL_POINTS = 8;
+/// A chain stops once its solid has this many faces: the work of every step is bounded.
+const SOLID_FACES_AT_MOST = 300;
+/// The turns a placement takes (radians): the grid's own, half of one, and one off it;
+/// then at the tolerance (the research review's item 16): the turn whose `1 − cos` is the
+/// angular tolerance, and that turn less and more D27's band (64 ulps of `1 − cos`, the
+/// angle's rounding there), and turns of 1e-6 and 1e-9, far within it.
+const TURNS = [_]f64{ std.math.pi / 2.0, std.math.pi, std.math.pi / 4.0, 0.3, TURN_AT_ANGLE, TURN_AT_ANGLE - TURN_BAND, TURN_AT_ANGLE + TURN_BAND, 1e-6, 1e-9 };
+const TURN_AT_ANGLE: f64 = std.math.acos(1.0 - tol.angle);
+const TURN_BAND: f64 = canonical.AT_TOLERANCE_ULPS * std.math.floatEps(f64) / @sin(TURN_AT_ANGLE);
+/// The moves at the tolerance a placement draws past its half-steps, either way, in the
+/// merged tolerance of the solid and the chain's (the research review's item 16): a
+/// quarter and a half of the intersection tolerance (within the zone), the intersection
+/// tolerance itself, it less and more D27's band, and a hundred times it.
+const NEAR_MOVES = [_]NearMove{ .{ .xsect = 0.25 }, .{ .xsect = 0.5 }, .{ .xsect = 1 }, .{ .xsect = 1, .bands = -1 }, .{ .xsect = 1, .bands = 1 }, .{ .xsect = 100 } };
+/// The half-steps a placement moves by, either way.
+const HALF_STEPS = 2;
+const TURN_AXES = [_]vec.Vec3{ vec.X3, vec.Y3, vec.Z3, .{ 1, 2, 3 } };
+/// A scale per axis.
+const SCALES = [_]f64{ 0.5, 1, 2 };
+/// Chains of a plain test run, and how many must reach their checks.
+const PLAIN_RUN_SOLIDS = 40;
+/// The shifts a chain is moved whole by, after a turn from `TURNS` about one of
+/// `TURN_AXES`: near, and far out (coordinates of 1e5, where one's ulp is 1.5e-11).
+const MOVE_SHIFTS = [_]vec.Vec3{ .{ 0.5, -1, 2 }, .{ 1e3, -2e3, 500 }, .{ 1e5, -2e5, 3e5 } };
+/// How much a plate is stretched across (x and y, about the grid's middle): 4 to 200 wide,
+/// at KupCAD's zone by size 1e-4 where the other solids' is 1e-5 or 1e-6.
+const PLATE_STRETCH: f64 = 50;
+/// The gap a solid with a gap of its own keeps between two of its features, in its own
+/// intersection tolerances (research/consistent-tolerances.md, T2): past the tolerance, so
+/// the solid is valid. The first three are within twice it, a probe at the gap's middle
+/// within the boolean's reach of both sides: below the boolean's minimum feature size,
+/// refused as operands since 2026-11-15 (Leo: one precondition before the paves), so they
+/// exercise that refusal either way round. The rest are just past twice it, where another
+/// operand's face can reach one side and not both. Appended, so a replay line's index
+/// keeps its gap.
+const GAP_XSECTS = [_]f64{ 1.25, 1.5, 1.9, 2.1, 2.5, 3 };
+/// The boolean's minimum feature size in intersection tolerances (`pipeline.featureSize`):
+/// a gap under it is a solid every boolean with a non-empty other refuses as an operand.
+const MIN_FEATURE_XSECTS: f64 = 2;
+/// How far a thin wall's cavity reaches back from the wall, and how far it keeps in from
+/// the solid's other faces.
+const WALL_DEPTH: f64 = 1.5;
+const WALL_INSET: f64 = 0.25;
+/// How far a chain's solids reach from the origin before the move, at most: a plate
+/// scaled by the largest scale, corner to corner (a placement past the tolerance's reach
+/// is refused before the chain starts).
+const SOLID_REACH: f64 = 2 * @as(f64, SOLID_GRID) * PLATE_STRETCH * @sqrt(3.0);
+const MOVE_ROUNDING_ULPS = oracle.MOVE_ROUNDING_ULPS;
+
 // The name is `-Dfuzz-target`'s filter in build.zig: renaming it means changing that.
 test "fuzz: the body JSON reader takes any input" {
     const buf = try talloc.allocator().create([MAX_JSON_BYTES]u8);
@@ -1585,11 +1648,6 @@ fn readJson(buf: *[MAX_JSON_BYTES]u8, smith: *Smith) anyerror!void {
 test "fuzz: a free-form edge's chords are certified or refused" {
     try testing.fuzz({}, freeFormChords, .{});
 }
-
-/// Evaluations per span when a chord's certificate is checked against the curve.
-const DENSE_CHECK = 32;
-/// Rounding slack on the bow budget, relative to the chord.
-const BOW_SLACK = 1e-9;
 
 /// An ellipse or a NURBS curve the Smith shapes (sizes across the decades, a range,
 /// degree and control points with weights, a resolution), cut by `chords.sampleParams`:
@@ -3126,64 +3184,6 @@ test "Fuzz chords: generated free-form curves on a plain test run are certified 
 }
 
 // --- booleans of solids (M4) ---
-
-/// The coarse grid solids are placed on: integers in [0, SOLID_GRID], so faces coincide,
-/// edges overlap and corners touch often (research/solidcraft.md §1).
-const SOLID_GRID: i32 = 4;
-/// Steps of a solid chain at most; a step is a boolean (all three, for the identities) or
-/// a cut by a plane.
-const MAX_SOLID_OPS = 3;
-/// A hull's points, at least and at most.
-const MIN_HULL_POINTS = 4;
-const MAX_HULL_POINTS = 8;
-/// A chain stops once its solid has this many faces: the work of every step is bounded.
-const SOLID_FACES_AT_MOST = 300;
-/// The turns a placement takes (radians): the grid's own, half of one, and one off it;
-/// then at the tolerance (the research review's item 16): the turn whose `1 − cos` is the
-/// angular tolerance, and that turn less and more D27's band (64 ulps of `1 − cos`, the
-/// angle's rounding there), and turns of 1e-6 and 1e-9, far within it.
-const TURNS = [_]f64{ std.math.pi / 2.0, std.math.pi, std.math.pi / 4.0, 0.3, TURN_AT_ANGLE, TURN_AT_ANGLE - TURN_BAND, TURN_AT_ANGLE + TURN_BAND, 1e-6, 1e-9 };
-const TURN_AT_ANGLE: f64 = std.math.acos(1.0 - tol.angle);
-const TURN_BAND: f64 = canonical.AT_TOLERANCE_ULPS * std.math.floatEps(f64) / @sin(TURN_AT_ANGLE);
-/// The moves at the tolerance a placement draws past its half-steps, either way, in the
-/// merged tolerance of the solid and the chain's (the research review's item 16): a
-/// quarter and a half of the intersection tolerance (within the zone), the intersection
-/// tolerance itself, it less and more D27's band, and a hundred times it.
-const NEAR_MOVES = [_]NearMove{ .{ .xsect = 0.25 }, .{ .xsect = 0.5 }, .{ .xsect = 1 }, .{ .xsect = 1, .bands = -1 }, .{ .xsect = 1, .bands = 1 }, .{ .xsect = 100 } };
-/// The half-steps a placement moves by, either way.
-const HALF_STEPS = 2;
-const TURN_AXES = [_]vec.Vec3{ vec.X3, vec.Y3, vec.Z3, .{ 1, 2, 3 } };
-/// A scale per axis.
-const SCALES = [_]f64{ 0.5, 1, 2 };
-/// Chains of a plain test run, and how many must reach their checks.
-const PLAIN_RUN_SOLIDS = 40;
-/// The shifts a chain is moved whole by, after a turn from `TURNS` about one of
-/// `TURN_AXES`: near, and far out (coordinates of 1e5, where one's ulp is 1.5e-11).
-const MOVE_SHIFTS = [_]vec.Vec3{ .{ 0.5, -1, 2 }, .{ 1e3, -2e3, 500 }, .{ 1e5, -2e5, 3e5 } };
-/// How much a plate is stretched across (x and y, about the grid's middle): 4 to 200 wide,
-/// at KupCAD's zone by size 1e-4 where the other solids' is 1e-5 or 1e-6.
-const PLATE_STRETCH: f64 = 50;
-/// The gap a solid with a gap of its own keeps between two of its features, in its own
-/// intersection tolerances (research/consistent-tolerances.md, T2): past the tolerance, so
-/// the solid is valid. The first three are within twice it, a probe at the gap's middle
-/// within the boolean's reach of both sides: below the boolean's minimum feature size,
-/// refused as operands since 2026-11-15 (Leo: one precondition before the paves), so they
-/// exercise that refusal either way round. The rest are just past twice it, where another
-/// operand's face can reach one side and not both. Appended, so a replay line's index
-/// keeps its gap.
-const GAP_XSECTS = [_]f64{ 1.25, 1.5, 1.9, 2.1, 2.5, 3 };
-/// The boolean's minimum feature size in intersection tolerances (`pipeline.featureSize`):
-/// a gap under it is a solid every boolean with a non-empty other refuses as an operand.
-const MIN_FEATURE_XSECTS: f64 = 2;
-/// How far a thin wall's cavity reaches back from the wall, and how far it keeps in from
-/// the solid's other faces.
-const WALL_DEPTH: f64 = 1.5;
-const WALL_INSET: f64 = 0.25;
-/// How far a chain's solids reach from the origin before the move, at most: a plate
-/// scaled by the largest scale, corner to corner (a placement past the tolerance's reach
-/// is refused before the chain starts).
-const SOLID_REACH: f64 = 2 * @as(f64, SOLID_GRID) * PLATE_STRETCH * @sqrt(3.0);
-const MOVE_ROUNDING_ULPS = oracle.MOVE_ROUNDING_ULPS;
 
 const solid_boolean = struct {
     const pipeline = @import("boolean/pipeline.zig");

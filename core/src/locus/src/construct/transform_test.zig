@@ -97,6 +97,9 @@ const GENERAL_VERTEX_ULPS: f64 = 64;
 const GENERAL_MASS_SHARE: f64 = 1e-12;
 const GENERAL_NORMAL_OFF: f64 = 1e-12;
 
+/// The low tetrahedron's points, its triangles wound outward.
+const LOW_TRIANGLES = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 1, 2, 3 }, .{ 2, 0, 3 } };
+
 fn expectVec(expected: Vec3, actual: Vec3, t: f64) !void {
     for (0..3) |k| try testing.expectApproxEqAbs(expected[k], actual[k], t);
 }
@@ -313,9 +316,6 @@ test "transform: a union with a box resting just under the intersection toleranc
         };
     }
 }
-
-/// The low tetrahedron's points, its triangles wound outward.
-const LOW_TRIANGLES = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 1, 2, 3 }, .{ 2, 0, 3 } };
 
 test "transform: a stretch that brings a solid's faces within the tolerance of each other is refused below the feature size" {
     // A non-uniform scale keeps the body's tolerance and changes distances unevenly: a

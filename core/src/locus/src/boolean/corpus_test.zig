@@ -97,20 +97,6 @@ pub const Expect = struct {
 
 const EMPTY: Expect = .{ .vertices = 0, .edges = 0, .faces = 0, .solids = 0, .area = 0, .volume = 0 };
 
-/// A box's counts, area and volume.
-fn boxOf(dx: f64, dy: f64, dz: f64) Expect {
-    return .{ .vertices = 8, .edges = 12, .faces = 6, .solids = 1, .area = 2 * (dx * dy + dy * dz + dz * dx), .volume = dx * dy * dz };
-}
-
-pub const Case = struct {
-    name: []const u8,
-    a: [2]Vec3,
-    b: [2]Vec3,
-    @"union": Expect,
-    intersection: Expect,
-    difference: Expect,
-};
-
 pub const CASES = [_]Case{
     .{
         // Identical: the union and the intersection are the box, the difference empty
@@ -237,28 +223,6 @@ pub const CASES = [_]Case{
         .intersection = withGap(EMPTY, 1e-6),
         .difference = withGap(boxOf(1, 1, 1), 1e-6),
     },
-};
-
-/// A pair of OCCT's `bop*_simple` grids: `a` a box by its corners (the unit box unless
-/// stated), `b` a box by OCCT's origin and size turned `turn` radians about `axis` through
-/// `pivot`; what each of OCCT's four operations gives, its `tuc` (b − a) among them. A
-/// prism on an n-gon has 2n vertices, 3n edges and n + 2 faces, its area twice the
-/// polygon's plus the perimeter times the height; the polygons named in plan are the
-/// results' sections, each worked out by hand and checked at 60 digits against a
-/// clipping of the two sections, OCCT's areas the check of the reading.
-pub const Turned = struct {
-    name: []const u8,
-    a: [2]Vec3 = .{ .{ 0, 0, 0 }, .{ 1, 1, 1 } },
-    origin: Vec3,
-    size: Vec3,
-    pivot: Vec3 = .{ 0, 0, 0 },
-    axis: Vec3 = vec.Z3,
-    turn: f64 = 0,
-    intersection: Expect,
-    difference: Expect,
-    @"union": Expect,
-    /// `b − a`.
-    swapped: Expect,
 };
 
 pub const TURNED = [_]Turned{
@@ -579,17 +543,6 @@ pub const TURNED = [_]Turned{
     },
 };
 
-/// One of OCCT's chains: boxes by OCCT's origin and size folded from the left by `op`
-/// (`pipeline.chain`), and what it gives. The answers are worked out on the grid of the
-/// boxes' coordinates (a face is the boundary cells' faces in one plane and facing one
-/// way, joined across their edges), by hand and by a script that counts them so.
-pub const Chain = struct {
-    name: []const u8,
-    boxes: []const [2]Vec3,
-    op: pipeline.Op = .difference,
-    want: Expect,
-};
-
 pub const CHAINS = [_]Chain{
     .{
         // After OCCT `tests/boolean/bcut_simple/H4` (its profiles and prisms as boxes): its
@@ -750,6 +703,79 @@ pub const CHAINS = [_]Chain{
     },
 };
 
+/// Pairs of hulls of grid points, each pair meeting where boxes cannot: slanted faces
+/// touching, corners on faces, edges crossing slanted faces.
+const HULLS = [_]struct { name: []const u8, a: []const Vec3, b: []const Vec3, pinched: ?pipeline.Op = null }{
+    .{
+        // Two tetrahedra sharing a slanted face whole
+        .name = "tetrahedra face to face",
+        .a = &.{ .{ 0, 0, 0 }, .{ 2, 0, 0 }, .{ 0, 2, 0 }, .{ 0, 0, 2 } },
+        .b = &.{ .{ 2, 0, 0 }, .{ 0, 2, 0 }, .{ 0, 0, 2 }, .{ 2, 2, 2 } },
+    },
+    .{
+        // An octahedron in a cube, each corner on a face of the cube: the difference is a
+        // void touching its outer shell at six points, refused by design (Leo, 2026-11-14;
+        // STEP's brep_with_voids cannot hold it, OpenCascade read two solids)
+        .name = "an octahedron's corners on a cube's faces",
+        .a = &.{ .{ 0, 0, 0 }, .{ 4, 0, 0 }, .{ 0, 4, 0 }, .{ 4, 4, 0 }, .{ 0, 0, 4 }, .{ 4, 0, 4 }, .{ 0, 4, 4 }, .{ 4, 4, 4 } },
+        .b = &.{ .{ 2, 2, 0 }, .{ 2, 2, 4 }, .{ 2, 0, 2 }, .{ 2, 4, 2 }, .{ 0, 2, 2 }, .{ 4, 2, 2 } },
+        .pinched = .difference,
+    },
+    .{
+        // A pyramid through a wedge: edges crossing slanted faces
+        .name = "a pyramid through a wedge",
+        .a = &.{ .{ 0, 0, 0 }, .{ 4, 0, 0 }, .{ 4, 4, 0 }, .{ 0, 4, 0 }, .{ 2, 2, 4 } },
+        .b = &.{ .{ 1, -1, 1 }, .{ 3, -1, 1 }, .{ 1, 5, 1 }, .{ 3, 5, 1 }, .{ 2, -1, 3 }, .{ 2, 5, 3 } },
+    },
+};
+
+/// A box's counts, area and volume.
+fn boxOf(dx: f64, dy: f64, dz: f64) Expect {
+    return .{ .vertices = 8, .edges = 12, .faces = 6, .solids = 1, .area = 2 * (dx * dy + dy * dz + dz * dx), .volume = dx * dy * dz };
+}
+
+pub const Case = struct {
+    name: []const u8,
+    a: [2]Vec3,
+    b: [2]Vec3,
+    @"union": Expect,
+    intersection: Expect,
+    difference: Expect,
+};
+
+/// A pair of OCCT's `bop*_simple` grids: `a` a box by its corners (the unit box unless
+/// stated), `b` a box by OCCT's origin and size turned `turn` radians about `axis` through
+/// `pivot`; what each of OCCT's four operations gives, its `tuc` (b − a) among them. A
+/// prism on an n-gon has 2n vertices, 3n edges and n + 2 faces, its area twice the
+/// polygon's plus the perimeter times the height; the polygons named in plan are the
+/// results' sections, each worked out by hand and checked at 60 digits against a
+/// clipping of the two sections, OCCT's areas the check of the reading.
+pub const Turned = struct {
+    name: []const u8,
+    a: [2]Vec3 = .{ .{ 0, 0, 0 }, .{ 1, 1, 1 } },
+    origin: Vec3,
+    size: Vec3,
+    pivot: Vec3 = .{ 0, 0, 0 },
+    axis: Vec3 = vec.Z3,
+    turn: f64 = 0,
+    intersection: Expect,
+    difference: Expect,
+    @"union": Expect,
+    /// `b − a`.
+    swapped: Expect,
+};
+
+/// One of OCCT's chains: boxes by OCCT's origin and size folded from the left by `op`
+/// (`pipeline.chain`), and what it gives. The answers are worked out on the grid of the
+/// boxes' coordinates (a face is the boundary cells' faces in one plane and facing one
+/// way, joined across their edges), by hand and by a script that counts them so.
+pub const Chain = struct {
+    name: []const u8,
+    boxes: []const [2]Vec3,
+    op: pipeline.Op = .difference,
+    want: Expect,
+};
+
 /// bug27878_6's unit cubes at (i, j, 0), i and j from 0 to 3, as origin and size: the
 /// eight with i + j even first, then the others, `count` of them.
 fn checkerboard(comptime count: usize) [count][2]Vec3 {
@@ -881,32 +907,6 @@ fn expectCommutesUnder(a: *const Body, b: *const Body, op: pipeline.Op, slack: f
         try testing.expectApproxEqAbs(m.volume, mm.volume, close);
     }
 }
-
-/// Pairs of hulls of grid points, each pair meeting where boxes cannot: slanted faces
-/// touching, corners on faces, edges crossing slanted faces.
-const HULLS = [_]struct { name: []const u8, a: []const Vec3, b: []const Vec3, pinched: ?pipeline.Op = null }{
-    .{
-        // Two tetrahedra sharing a slanted face whole
-        .name = "tetrahedra face to face",
-        .a = &.{ .{ 0, 0, 0 }, .{ 2, 0, 0 }, .{ 0, 2, 0 }, .{ 0, 0, 2 } },
-        .b = &.{ .{ 2, 0, 0 }, .{ 0, 2, 0 }, .{ 0, 0, 2 }, .{ 2, 2, 2 } },
-    },
-    .{
-        // An octahedron in a cube, each corner on a face of the cube: the difference is a
-        // void touching its outer shell at six points, refused by design (Leo, 2026-11-14;
-        // STEP's brep_with_voids cannot hold it, OpenCascade read two solids)
-        .name = "an octahedron's corners on a cube's faces",
-        .a = &.{ .{ 0, 0, 0 }, .{ 4, 0, 0 }, .{ 0, 4, 0 }, .{ 4, 4, 0 }, .{ 0, 0, 4 }, .{ 4, 0, 4 }, .{ 0, 4, 4 }, .{ 4, 4, 4 } },
-        .b = &.{ .{ 2, 2, 0 }, .{ 2, 2, 4 }, .{ 2, 0, 2 }, .{ 2, 4, 2 }, .{ 0, 2, 2 }, .{ 4, 2, 2 } },
-        .pinched = .difference,
-    },
-    .{
-        // A pyramid through a wedge: edges crossing slanted faces
-        .name = "a pyramid through a wedge",
-        .a = &.{ .{ 0, 0, 0 }, .{ 4, 0, 0 }, .{ 4, 4, 0 }, .{ 0, 4, 0 }, .{ 2, 2, 4 } },
-        .b = &.{ .{ 1, -1, 1 }, .{ 3, -1, 1 }, .{ 1, 5, 1 }, .{ 3, 5, 1 }, .{ 2, -1, 3 }, .{ 2, 5, 3 } },
-    },
-};
 
 test "corpus: rigid moves commute with the boolean on every case, every operation" {
     talloc.begin();

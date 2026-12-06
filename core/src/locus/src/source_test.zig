@@ -44,11 +44,6 @@ const RULES = [_]Rule{
 /// each may import only those before it, so the tables flow one way.
 const BOOLEAN_PHASES = [_][]const u8{ "boolean/pave.zig", "boolean/imprint.zig", "boolean/classify.zig", "boolean/select.zig", "boolean/simplify.zig", "boolean/pipeline.zig" };
 
-fn phaseOf(path: []const u8) ?usize {
-    for (BOOLEAN_PHASES, 0..) |phase, i| if (std.mem.eql(u8, path, phase)) return i;
-    return null;
-}
-
 /// The directories where topology is decided: no `@mulAdd` there, so every platform rounds
 /// each product and sum the same way (§6, determinism).
 const NO_FMA = [_][]const u8{ "intersect/", "boolean/", "sketch/", "mesh/" };
@@ -80,6 +75,17 @@ const TEST_HELPERS = [_][]const u8{
 };
 
 const MAX_SOURCE = 1 << 22;
+
+/// This file names what the rules forbid.
+const SELF = "source_test.zig";
+
+/// Where the long string literals a finding is told by are: the codes' descriptions.
+const DESCRIPTIONS = "diagnostics.zig";
+
+fn phaseOf(path: []const u8) ?usize {
+    for (BOOLEAN_PHASES, 0..) |phase, i| if (std.mem.eql(u8, path, phase)) return i;
+    return null;
+}
 
 fn ruleFor(path: []const u8) ?Rule {
     var found: ?Rule = null;
@@ -191,9 +197,6 @@ test "Layers: every file under src/ imports only what the layout lets its layer"
     try testing.expectEqual(@as(usize, 0), violations);
 }
 
-/// This file names what the rules forbid.
-const SELF = "source_test.zig";
-
 fn checkFloat(path: []const u8, source: []const u8) !void {
     if (std.mem.eql(u8, path, SELF)) return;
     // Strict is Zig's default and the only mode Locus runs in: nothing loosens it
@@ -233,9 +236,6 @@ test "Trigonometry: no file but math/trig.zig calls the standard library's atan 
     try walkSources(checkTrig);
     try testing.expectEqual(@as(usize, 0), violations);
 }
-
-/// Where the long string literals a finding is told by are: the codes' descriptions.
-const DESCRIPTIONS = "diagnostics.zig";
 
 /// Every string literal of a file but diagnostics.zig (whose descriptions
 /// `MAX_FINDING_BYTES` takes the longest of) at most `MAX_LABEL_BYTES`: a finding's label is

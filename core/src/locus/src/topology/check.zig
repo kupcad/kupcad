@@ -37,6 +37,16 @@ const ShellIndex = types.ShellIndex;
 /// summed from (D27's 64): a lamina's or a spur's rounding, whatever the body's size.
 const NO_AREA_ULPS: f64 = 64;
 
+/// Samples along an edge for the geometric rules (OCCT uses 23).
+const EDGE_SAMPLES = 7;
+
+/// Points per coedge of a loop's sampled polygon.
+const LOOP_SAMPLES: usize = 4;
+
+/// Samples per pcurve of the level-2 pcurve rules, the ends among them (OpenGeometry's
+/// nine, research/opengeometry.md §6): a fixed count keeps the check linear.
+const PCURVE_SAMPLES: usize = 9;
+
 pub const Error = error{OutOfMemory};
 
 /// The rules, as diagnostics codes.
@@ -117,9 +127,6 @@ pub fn assertStructural(body: *const Body) void {
         @panic(w.buffered());
     }
 }
-
-/// Samples along an edge for the geometric rules (OCCT uses 23).
-const EDGE_SAMPLES = 7;
 
 /// How far coedge `c`'s pcurve lifts from its edge's curve, the most over the samples the
 /// checker holds it to `approx` plus the edge's gap at (`pcurve_off_edge`: the edge's
@@ -1082,9 +1089,6 @@ const Checker = struct {
     }
 };
 
-/// Points per coedge of a loop's sampled polygon.
-const LOOP_SAMPLES: usize = 4;
-
 /// The parameter of a loop's `k`-th sample along a coedge of `e`, of the `LOOP_SAMPLES`
 /// from its start: the edge's own samples, `t0` and each `LOOP_SAMPLES`-th of its range
 /// on, taken from its end down for a coedge against the edge. So an edge's two coedges
@@ -1100,9 +1104,6 @@ fn sampleAt(e: *const types.Edge, same_sense: bool, k: usize) f64 {
     if (j == LOOP_SAMPLES) return e.t1;
     return e.t0 + (e.t1 - e.t0) * @as(f64, @floatFromInt(j)) / LOOP_SAMPLES;
 }
-/// Samples per pcurve of the level-2 pcurve rules, the ends among them (OpenGeometry's
-/// nine, research/opengeometry.md §6): a fixed count keeps the check linear.
-const PCURVE_SAMPLES: usize = 9;
 
 /// The parameter a move of `distance` is worth in each direction of `surface` at `uv`:
 /// the distance over the surface's metric there (the derivative's length); unbounded

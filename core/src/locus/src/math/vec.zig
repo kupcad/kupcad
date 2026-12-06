@@ -13,6 +13,8 @@ pub const X3: Vec3 = .{ 1, 0, 0 };
 pub const Y3: Vec3 = .{ 0, 1, 0 };
 pub const Z3: Vec3 = .{ 0, 0, 1 };
 
+pub const ZERO2: Vec2 = .{ 0, 0 };
+
 pub inline fn add(a: Vec3, b: Vec3) Vec3 {
     return .{ a[0] + b[0], a[1] + b[1], a[2] + b[2] };
 }
@@ -109,8 +111,6 @@ pub fn isFinite(a: Vec3) bool {
 }
 
 // --- 2D ---
-
-pub const ZERO2: Vec2 = .{ 0, 0 };
 
 pub inline fn add2(a: Vec2, b: Vec2) Vec2 {
     return .{ a[0] + b[0], a[1] + b[1] };
