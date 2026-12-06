@@ -1098,7 +1098,12 @@ falling from a ridge 7.8e-6 over the plane traced pieces 1.0e-5 and 1.05e-5 from
 taken for the ridge and the other a bound, the material beyond it lost, find ed,
 2026-11-27); the face itself is not split,
 since a section needs only the pieces (M4's `trim_by_plane` splits it with the same pieces).
-Each kept piece runs along `n_plane × n_face`, the material on its left, and the pieces are
+Each kept piece runs along `n_plane × n_face`, the material on its left, its way decided
+once, at the piece's middle where that direction is taken, and an arc of more than half a
+turn run in two halves both that way (`Section.forward`; each half's way decided at its own
+middle, a quarter turn from there, was a rounding, and a sphere turned 0.4 rad about x,
+sliced over its seam, ran its whole-circle trace's halves against each other, the outline
+open: the audit of 2026-12-06, C1), and the pieces are
 one input of the overlay, whose faces wound once are the section, a sheet on `z = 0`. Its
 outline must close: at every vertex the pieces' contributions balance (`closedOutline`), and
 ends left open within the minimum feature size of one another are the section's features

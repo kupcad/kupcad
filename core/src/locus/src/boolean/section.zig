@@ -590,8 +590,8 @@ const Section = struct {
                 const steep = steepBound(n, inward, self.plane.n);
                 const level = try self.flatBound(f, n, inward);
                 if (steep == null and level == null) return;
-                if (steep != null and level != null) if (forwards(curve, start, end, steep.?)) |ways| {
-                    if (forwards(curve, start, end, level.?) == ways) break :dir steep.?;
+                if (steep != null and level != null) if (forward(curve, start, end, steep.?)) |ways| {
+                    if (forward(curve, start, end, level.?) == ways) break :dir steep.?;
                 };
                 return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(f)), .label = "a face on the slicing plane along an edge, parallel to it or not, the angle between them the angular tolerance to rounding, bounding the section one way and not the other", .measured = cmp.measured, .threshold = cmp.limit });
             },
@@ -623,40 +623,43 @@ const Section = struct {
     /// `z = 0` running along `dir` (any length): a line's ends swapped when it runs against
     /// it, an arc run clockwise from `b` when the circle's turn is against it, and an arc
     /// of more than half a turn in two halves (an arc from a point to itself has no
-    /// direction).
+    /// direction), both run the piece's way (`forward`).
     fn add(self: *Section, curve: Curve, a: Mark, b: Mark, dir: Vec3) Error!void {
+        const ahead = forward(curve, a, b, dir) orelse unreachable;
         switch (curve) {
-            .line => {
-                const forward = vec.dot(dir, vec.sub(b.p, a.p)) >= 0;
-                try self.emit(if (forward) .{ .a = flat(a.p), .b = flat(b.p) } else .{ .a = flat(b.p), .b = flat(a.p) });
-            },
+            .line => try self.emit(if (ahead) .{ .a = flat(a.p), .b = flat(b.p) } else .{ .a = flat(b.p), .b = flat(a.p) }),
             .circle => |circle| {
-                if (b.t - a.t > std.math.pi) {
-                    const mid: Mark = .{ .t = (a.t + b.t) / 2, .p = circle.eval((a.t + b.t) / 2) };
-                    try self.add(curve, a, mid, dir);
-                    return self.add(curve, mid, b, dir);
-                }
-                // The circle's turn seen from above, the way the piece runs
-                const forward = vec.dot(dir, circle.sample((a.t + b.t) / 2).d1) >= 0;
-                const arc: overlay_mod.Arc = .{ .c = flat(circle.c), .r = circle.r, .ccw = circle.ccwAbout(self.plane.n, forward) };
-                try self.emit(if (forward) .{ .a = flat(a.p), .b = flat(b.p), .arc = arc } else .{ .a = flat(b.p), .b = flat(a.p), .arc = arc });
+                if (b.t - a.t <= std.math.pi) return self.arc(circle, a, b, ahead);
+                const mid: Mark = .{ .t = (a.t + b.t) / 2, .p = circle.eval((a.t + b.t) / 2) };
+                try self.arc(circle, a, mid, ahead);
+                try self.arc(circle, mid, b, ahead);
             },
             else => unreachable,
         }
     }
 
-    /// The ways `add` runs the pieces of `curve` from `a` to `b` along `dir`, a bit for each
-    /// piece (forward set): two bounds with the same are the same pieces. Null for a curve
-    /// `add` takes none of.
-    fn forwards(curve: Curve, a: Mark, b: Mark, dir: Vec3) ?u2 {
+    /// The arc of `circle` from `a` to `b`, at most half a turn, run forward (increasing
+    /// parameter) or against it, as an overlay edge on `z = 0`.
+    fn arc(self: *Section, circle: curves.Circle, a: Mark, b: Mark, ahead: bool) Error!void {
+        const shape: overlay_mod.Arc = .{ .c = flat(circle.c), .r = circle.r, .ccw = circle.ccwAbout(self.plane.n, ahead) };
+        try self.emit(if (ahead) .{ .a = flat(a.p), .b = flat(b.p), .arc = shape } else .{ .a = flat(b.p), .b = flat(a.p), .arc = shape });
+    }
+
+    /// Whether the piece of `curve` from `a` to `b` runs forward (increasing parameter)
+    /// along `dir`, decided once for the whole piece at its middle, where `dir` is taken
+    /// (`piece`, `edgeInPlane`): a line by `dir · (b − a)`, an arc by `dir` against its
+    /// tangent there. Not at each half's own middle when `add` splits an arc: a quarter
+    /// turn from where `dir` was taken, the tangent there is square to it and the dot
+    /// product a rounding, and a whole circle's halves ran against each other (a sphere
+    /// turned 0.4 rad about x, sliced at 4.9 over its seam's highest point: its face's trace
+    /// had no marks, the outline was left open, the audit of 2026-12-06's C1); both
+    /// negative, the circle would have run clockwise, a hole. Null for a curve `add` takes
+    /// none of. Also how two bounds along one edge are compared (`edgeInPlane`): the same
+    /// way, the same pieces.
+    fn forward(curve: Curve, a: Mark, b: Mark, dir: Vec3) ?bool {
         return switch (curve) {
-            .line => @intFromBool(vec.dot(dir, vec.sub(b.p, a.p)) >= 0),
-            .circle => |circle| if (b.t - a.t > std.math.pi) ways: {
-                const mid = (a.t + b.t) / 2;
-                const first = vec.dot(dir, circle.sample((a.t + mid) / 2).d1) >= 0;
-                const second = vec.dot(dir, circle.sample((mid + b.t) / 2).d1) >= 0;
-                break :ways @as(u2, @intFromBool(first)) | @as(u2, @intFromBool(second)) << 1;
-            } else @intFromBool(vec.dot(dir, circle.sample((a.t + b.t) / 2).d1) >= 0),
+            .line => vec.dot(dir, vec.sub(b.p, a.p)) >= 0,
+            .circle => |circle| vec.dot(dir, circle.sample((a.t + b.t) / 2).d1) >= 0,
             else => null,
         };
     }

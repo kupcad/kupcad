@@ -550,6 +550,12 @@ test "slice: the areas of a turned box's and a turned sphere's slices integrate 
     var moved = try turned(&ball, Affine.translate(.{ 1, 2, 3 }).compose(&Affine.rotateXyzDegrees(20, 70, 0)));
     defer moved.deinit();
     try testing.expectApproxEqRel(4.0 / 3.0 * PI * 27.0, try integrated(&moved, 0, 6, 12), EXACT);
+    // Each of those heights meets the sphere's seam, so each face's trace has a mark there;
+    // turned 1 rad about x the seam reaches 3·cos 1 ≈ 1.62 alone, and the slices beyond it
+    // are whole circles without marks (the audit of 2026-12-06's C1: refused, open)
+    var lying = try turned(&ball, Affine.translate(.{ 1, 2, 3 }).compose(&Affine.rotate(vec.X3, 1)));
+    defer lying.deinit();
+    try testing.expectApproxEqRel(4.0 / 3.0 * PI * 27.0, try integrated(&lying, 0, 6, 12), EXACT);
 }
 
 test "slice: two parts are two faces" {
@@ -1317,4 +1323,40 @@ test "slice: a keel's strip the zone wide to past rounding is decided at the sol
             try testing.expectEqualDeep(plain, outcome);
         };
     };
+}
+
+/// The whole-circle family (the audit of 2026-12-06's C1): a sphere of radius
+/// `WHOLE_RADIUS` turned `WHOLE_TURNS` about x (its seam meridian then reaches `5·cos a`,
+/// under 4.9 for each turn but π/2), sliced at `WHOLE_HEIGHTS`, over the seam (its face's
+/// trace without marks) and across it (one mark, the seam's crossing), in each of
+/// `WHOLE_MOVES`, every one keeping the plane's heights as a set: in place, turned about z,
+/// mirrored in x, y and z, and moved far out in x and y.
+const WHOLE_RADIUS: f64 = 5;
+const WHOLE_TURNS = [_]f64{ 0.4, 0.5, 1, PI / 2.0, 2, -1 };
+const WHOLE_HEIGHTS = [_]f64{ 4.9, -4.9, 4.5, -4.5, 1, -1 };
+const WHOLE_MOVES = [_]Affine{ Affine.identity, Affine.rotate(vec.Z3, 0.7), Affine.mirror(vec.X3), Affine.mirror(vec.Y3), Affine.mirror(vec.Z3), Affine.translate(.{ 3e5, -2e5, 0 }) };
+
+test "slice: a face whose trace is a whole circle, with no mark or one, is cut in its disc: a sphere turned about x over its seam and across it, turned, mirrored and moved far (audit C1)" {
+    // A face whose trace circle meets none of its edges, or only its seam, is run as one
+    // piece from its mark round to it (or from 0 to 2π), in two halves: each half's way was
+    // decided at its own middle, a quarter turn from where the face's direction was taken,
+    // the dot product a rounding, and the halves ran against each other: a sphere turned
+    // 0.4, 0.5, 1 or 2 rad about x, sliced at ±4.9, was refused `loop_not_closed`. One way
+    // for the whole piece (`Section.forward`)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var ball = try primitives.sphere(talloc.allocator(), tol, WHOLE_RADIUS, &diag);
+    defer ball.deinit();
+    for (WHOLE_TURNS) |a| {
+        var lying = try turned(&ball, Affine.rotate(vec.X3, a));
+        defer lying.deinit();
+        for (WHOLE_MOVES, 0..) |move, m| {
+            var moved = try turned(&lying, move);
+            defer moved.deinit();
+            for (WHOLE_HEIGHTS) |h| {
+                errdefer std.debug.print("turned {d} about x, move {d}, at {d}\n", .{ a, m, h });
+                try expectSection(&moved, h, PI * (WHOLE_RADIUS * WHOLE_RADIUS - h * h), 1);
+            }
+        }
+    }
 }
