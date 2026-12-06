@@ -15,6 +15,11 @@ const CoedgeIndex = types.CoedgeIndex;
 const VertexIndex = types.VertexIndex;
 
 const tol = Tolerance.fromZone(1e-5);
+/// The holed square of the tests of `mekr` joining loops of a face: its outline and two
+/// holes, and where it is moved (in place and 3e5 out).
+const HOLED_OUTER = [_]vec.Vec2{ .{ 0, 0 }, .{ 10, 0 }, .{ 10, 10 }, .{ 0, 10 } };
+const HOLED_HOLES = [2][4]vec.Vec2{ .{ .{ 2, 2 }, .{ 4, 2 }, .{ 4, 4 }, .{ 2, 4 } }, .{ .{ 6, 6 }, .{ 8, 6 }, .{ 8, 8 }, .{ 6, 8 } } };
+const HOLED_SHIFTS = [_]vec.Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
 
 /// The unit cube's points, lines and planes in a body's geometry, for the Euler sequences.
 const Kit = struct {
@@ -622,6 +627,46 @@ test "kemr and mekr: a bridge edge goes leaving a ring, and comes back joining i
     var after_sig = try Signature.of(testing.allocator, b);
     defer after_sig.deinit(testing.allocator);
     try testing.expect(before.eql(&after_sig));
+}
+
+test "mekr: joining a hole to the outer loop keeps the joined loop first, whichever loop goes" {
+    // The audit of 2026-12-06, E7: with `b`'s loop the face's outer one and another hole
+    // before `a`'s, unlinking `b`'s loop left that hole first and the joined loop, now the
+    // outer boundary, later (`loop runs the wrong way round`). A square sheet with two
+    // holes, holes listed either order, in place, mirrored in x and 3e5 out: each hole
+    // joined to the outer loop, from the hole and from the outer loop.
+    const primitives = @import("../construct/primitives.zig");
+    const Diagnostics = @import("../diagnostics.zig").Diagnostics;
+    for (HOLED_SHIFTS) |shift| for ([_]f64{ 1, -1 }) |sx| for ([_]bool{ false, true }) |swapped| for (0..2) |hole| for ([_]bool{ false, true }) |from_hole| {
+        errdefer std.debug.print("shift {any}, mirrored {}, swapped {}, hole {d}, from the hole {}\n", .{ shift, sx < 0, swapped, hole, from_hole });
+        var rings: [3][4]vec.Vec2 = .{ HOLED_OUTER, HOLED_HOLES[0], HOLED_HOLES[1] };
+        if (swapped) std.mem.swap([4]vec.Vec2, &rings[1], &rings[2]);
+        for (&rings) |*ring| for (ring) |*p| {
+            p.* = .{ shift[0] + sx * p[0], shift[1] + p[1] };
+        };
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var b = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &rings[0], &rings[1], &rings[2] }, &diag);
+        defer b.deinit();
+        var face: ?types.FaceIndex = null;
+        for (b.faces.items, 0..) |f, i| if (!f.flags.tombstone) {
+            face = types.FaceIndex.of(i);
+        };
+        const outer = b.face(face.?).first_loop;
+        const holes = [2]types.LoopIndex{ b.loop(outer).next_in_face, b.loop(b.loop(outer).next_in_face).next_in_face };
+        const pair = if (from_hole) [2]types.LoopIndex{ holes[hole], outer } else [2]types.LoopIndex{ outer, holes[hole] };
+        const a = b.loop(pair[0]).first;
+        const c = b.loop(pair[1]).first;
+        const pa = b.point(b.coedgeStart(a));
+        const pc = b.point(b.coedgeStart(c));
+        const line = try b.geometry.addLine(testing.allocator, curves.Line.through(pa, pc).?);
+        _ = try euler.mekr(&b, a, c, .{ .curve = line, .t0 = 0, .t1 = vec.distance(pa, pc) });
+        try testing.expectEqual(pair[0], b.face(face.?).first_loop);
+        var report = try check.run(testing.allocator, &b, .geometric);
+        defer report.deinit(testing.allocator);
+        if (report.first()) |found| std.debug.print("found: {f}\n", .{found});
+        try testing.expect(report.ok());
+    };
 }
 
 test "kfmrh and mfkrh: a face becomes a ring of another and back; mvh and kvh" {

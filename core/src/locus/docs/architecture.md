@@ -519,7 +519,10 @@ forms), `mef`, `kef`, `kev`, `kemr` and its inverse `mekr`, `kfmrh/mfkrh` (a fac
 hole loop of another, raising genus or merging shells), `mvh/kvh` (isolated vertex loop),
 `slice_edge` (a two-edge face, for sections), `merge_vertices`, and the null operators
 that only relink. After each, in Debug and tests, the structural checker runs; each
-operator has an `op ∘ inverse = identity` property test.
+operator has an `op ∘ inverse = identity` property test. An operator that removes a loop
+keeps a face's first loop its outer one: `mekr` joining the outer loop to a hole puts the
+joined loop first (it left the next hole first when the outer loop went: the audit of
+2026-12-06, E7).
 
 The split-edge form splits the edge, not a use of it (as OCCT's `ShapeUpgrade_SplitCurve`
 does): given either of its coedges, it gives each coedge the edge has a new half, after

@@ -512,7 +512,8 @@ pub fn kemr(body: *Body, coedge: CoedgeIndex) Error!LoopIndex {
 }
 
 /// Make edge, kill ring: the inverse of `kemr`. `a` and `b` are coedges of two loops of one
-/// face; a new edge from `a`'s start to `b`'s start joins the loops, `b`'s loop going.
+/// face; a new edge from `a`'s start to `b`'s start joins the loops, `b`'s loop going, and
+/// `a`'s first in the face where `b`'s was.
 pub fn mekr(body: *Body, a: CoedgeIndex, b: CoedgeIndex, geom: EdgeGeometry) Error!EdgeIndex {
     const la = body.coedge(a).loop;
     const lb = body.coedge(b).loop;
@@ -541,7 +542,16 @@ pub fn mekr(body: *Body, a: CoedgeIndex, b: CoedgeIndex, geom: EdgeGeometry) Err
         steps += 1;
         body.coedge(walk).loop = la;
     }
+    // The joined loop takes `b`'s place where that was the face's outer loop: a face's
+    // first loop is its outer one, and unlinking `b` alone left the next hole first (the
+    // audit of 2026-12-06, E7)
+    const outer = body.face(face).first_loop == lb;
     body.removeLoop(face, lb);
+    if (outer) {
+        body.removeLoop(face, la);
+        body.loop(la).next_in_face = body.face(face).first_loop;
+        body.face(face).first_loop = la;
+    }
     body.loop(lb).tombstone = true;
     debugCheck(body);
     return edge;
