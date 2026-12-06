@@ -1,6 +1,7 @@
 //! A plane against each surface kind: a plane across, along and beside another; a cylinder
 //! along the normal (a circle), lying in the plane (two lines, a touch, a miss) and tilted
-//! (an ellipse); a cone along its axis and across it (refused); a sphere cut, touched and
+//! (an ellipse), and lying tilted within the zone over the region (decided at the region's
+//! two ends); a cone along its axis and across it (refused); a sphere cut, touched and
 //! missed; a torus cut through its tube, touched at its crown and across its axis
 //! (refused); an axis a rounding off the normal cut as the normal.
 
@@ -25,6 +26,8 @@ const PI = std.math.pi;
 const CLOSE = 1e-9;
 /// The size of the region every case is cut over.
 const EXTENT = 20;
+/// A lying cylinder's tilt out of the plane: within the zone over `EXTENT`.
+const TILT: f64 = 4e-7;
 
 fn traceAt(surface: Surface, height: f64) !Trace {
     var diag = Diagnostics.init(testing.allocator);
@@ -99,6 +102,22 @@ test "planeSurface: a cylinder is a circle along the normal, two lines lying in 
         const axis: Vec3 = .{ 0, @sin(PI / 3.0), @cos(PI / 3.0) };
         try testing.expectApproxEqAbs(@as(f64, 1), vec.length(vec.sub(p, vec.scale(axis, vec.dot(p, axis)))), CLOSE);
         try testing.expectApproxEqAbs(@as(f64, 0), p[2], CLOSE);
+    }
+}
+
+test "planeSurface: a cylinder lying in the plane within the zone over the region is decided at the region's two ends: crossed at both two lines, at neither a touch or a miss, at one refused (audit C2)" {
+    // Its axis along x through height 2, tilted `TILT` up: over the region (20 about the
+    // origin) the crown rises from 3 − 4e-6 to 3 + 4e-6
+    const lying: Surface = .{ .cylinder = .{ .frame = Frame.fromAxis(.{ 0, 0, 2 }, .{ @cos(TILT), 0, @sin(TILT) }), .r = 1 } };
+    try testing.expectEqual(@as(u8, 2), (try traceAt(lying, 3 - 3e-5)).count);
+    try testing.expectEqual(.tangent, (try traceAt(lying, 3 - 1e-6)).kind);
+    try testing.expectEqual(.none, (try traceAt(lying, 3 + 2e-5)).kind);
+    // 1.2e-5 under the crown at the origin: 8e-6 at one end, a touch, 1.6e-5 at the other
+    for ([_]f64{ 3 - 1.2e-5, 1 + 1.2e-5 }) |height| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        try testing.expectError(error.Degenerate, surface_surface.planeSurface(Plane.level(height), lying, .{ 0, 0, height }, EXTENT, tol, &diag));
+        try testing.expectEqual(.below_feature_size, diag.first().?.code);
     }
 }
 

@@ -1360,3 +1360,79 @@ test "slice: a face whose trace is a whole circle, with no mark or one, is cut i
         }
     }
 }
+
+/// The tilted lying cylinder family (the audit of 2026-12-06's C2): a cylinder of radius
+/// `TILT_RADIUS` and length `TILT_LENGTH` laid along −y, its axis tilted `TILT_TILTS` up
+/// (within `inPlane` over its box: the crown rises at most 8e-6 along it), sliced at
+/// `TILT_DEPTHS` under its top and over its bottom at its near end, in each of
+/// `TILT_MOVES` (in place, turned about z, mirrored in x, y and z, moved far out in x and
+/// y).
+const TILT_RADIUS: f64 = 2;
+const TILT_LENGTH: f64 = 10;
+const TILT_TILTS = [_]f64{ 8e-7, -8e-7, 4e-7, -4e-7, 1e-7, -1e-7, 0 };
+const TILT_DEPTHS = [_]f64{ 4e-6, 5e-6, 8e-6, 1.5e-5, 3e-5 };
+/// The quadrilateral's area against the slice's, relative: the depths above leave out the
+/// tilt's square.
+const TILT_AREA_SLACK: f64 = 1e-6;
+const TILT_MOVES = [_]struct { move: Affine, flips: bool }{
+    .{ .move = Affine.identity, .flips = false },
+    .{ .move = Affine.rotate(vec.Z3, 0.3), .flips = false },
+    .{ .move = Affine.mirror(vec.X3), .flips = false },
+    .{ .move = Affine.mirror(vec.Y3), .flips = false },
+    .{ .move = Affine.mirror(vec.Z3), .flips = true },
+    .{ .move = Affine.translate(.{ 3e5, -2e5, 0 }), .flips = false },
+};
+
+test "slice: a lying cylinder tilted within the zone over its length is cut where both its ends cross, nothing where neither does, refused where one does; turned, mirrored and moved far (audit C2)" {
+    // `planeCylinder` took a cylinder tilted so that no point moves past the zone as lying
+    // in the plane and decided touch or cross once, at its frame's origin, while each end
+    // arc decided at its own height: one end touched, the other crossed, and the outline
+    // was left open (`loop_not_closed`), tilt 8e-7 and the plane 4e-6 under the top at the
+    // near end. Decided at the face's region's two ends along the axis: both crossing, the
+    // quadrilateral between the end arcs' crossings; neither, nothing; one, refused
+    // `below_feature_size` (the plane crosses the face along part of it)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var cyl = try primitives.cylinder(talloc.allocator(), tol, TILT_RADIUS, TILT_LENGTH, false, &diag);
+    defer cyl.deinit();
+    for (TILT_TILTS) |tilt| {
+        var lying = try turned(&cyl, Affine.rotate(vec.X3, PI / 2.0 - tilt));
+        defer lying.deinit();
+        for (TILT_MOVES, 0..) |placed, m| {
+            var moved = try turned(&lying, placed.move);
+            defer moved.deinit();
+            for (TILT_DEPTHS) |depth| for ([_]f64{ 1, -1 }) |side| {
+                errdefer std.debug.print("tilt {e}, move {d}, {e} inside the crown on side {d}\n", .{ tilt, m, depth, side });
+                // The crown's depth under the plane at the near end and the far one
+                const ends = [2]f64{ depth, depth + side * TILT_LENGTH * tilt };
+                const crosses = [2]bool{ ends[0] > tol.zone, ends[1] > tol.zone };
+                const z = side * (TILT_RADIUS - depth) * @as(f64, if (placed.flips) -1 else 1);
+                var d2 = Diagnostics.init(talloc.allocator());
+                defer d2.deinit();
+                var sheet = section.slice(talloc.allocator(), &moved, z, .{}, &d2) catch |e| {
+                    // Turned about z, the face's box is wider and the steepest tilt past
+                    // `inPlane` over it: an ellipse, which a sketch has no edge for yet
+                    if (e == error.NotImplemented and @abs(tilt) == TILT_TILTS[0]) continue;
+                    try testing.expectEqual(error.Degenerate, e);
+                    // Refused where one end crosses and the other does not
+                    try testing.expectEqual(diagnostics.Code.below_feature_size, d2.first().?.code);
+                    try testing.expect(crosses[0] != crosses[1]);
+                    continue;
+                };
+                sheet.deinit();
+                try testing.expect(crosses[0] == crosses[1]);
+                if (!crosses[0]) {
+                    try expectSection(&moved, z, 0, 0);
+                } else {
+                    // The end arcs' chords, `TILT_LENGTH` apart along the axis
+                    var w: [2]f64 = undefined;
+                    for (ends, &w) |d, *width| width.* = 2 * @sqrt(2 * TILT_RADIUS * d - d * d);
+                    var cut = try sliced(&moved, z);
+                    defer cut.deinit();
+                    try testing.expectEqual(@as(usize, 1), cut.counts().faces);
+                    try testing.expectApproxEqRel(TILT_LENGTH * @cos(tilt) * (w[0] + w[1]) / 2, try areaOf(&cut), TILT_AREA_SLACK);
+                }
+            };
+        }
+    }
+}
