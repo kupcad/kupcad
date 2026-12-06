@@ -141,7 +141,7 @@ const EQ_PROBE_YS = [_]f64{ 1.9999211999985527, 1.99975, 1.99979, 1.99983, 1.999
 /// moved `ER_PLATE_MOVE`, united with the hull of `ER_HULL`; then the box over `ER_BOX`
 /// moved `ER_BOX_MOVE` and nudged in y the intersection tolerance and `ER_BANDS` of D27's
 /// band at its size (`ER_BAND`, 64 ulps of 5; the find's one band first), its edge's crossing
-/// that far past the hull's corner. Moved by `ER_MOVES` before the mirror in x.
+/// that far past the hull's corner. Moved by `ER_MOVES` before each mirror.
 const ER_PLATE = [2]vec.Vec3{ .{ 1, 2, 3 }, .{ 4, 3, 3 } };
 const ER_PLATE_XSECTS: f64 = 3;
 const ER_PLATE_MOVE: vec.Vec3 = .{ 1, 0.5, 0 };
@@ -162,7 +162,7 @@ const ER_MOVES = [_]struct { axis: vec.Vec3, angle: f64, shift: vec.Vec3 }{
 /// `ES_GAP_NUDGE` and in y `ES_BANDS` of D27's band at its size (`ES_BAND`, 64 ulps of 4; the
 /// find's one first); with the box over `ES_LAST` turned `ES_LAST_TURN` about x through the
 /// grid's middle, moved `ES_LAST_MOVE` and nudged `ES_LAST_NUDGE`. The chain moved whole by
-/// `ES_MOVES` (the find's second), mirrored in x or not.
+/// `ES_MOVES` (the find's second), mirrored in x, y and z or not.
 const ES_BOX = [2]vec.Vec3{ .{ 2, 2, 1 }, .{ 4, 3, 4 } };
 const ES_BOX_NUDGE: vec.Vec3 = .{ 2e-3, 1e-5, 5e-6 };
 const ES_COARSE: f64 = 1e-4;
@@ -1404,7 +1404,8 @@ const FJ_WALL_LIFTS = [_]f64{ 0, -2.8421709e-14, 1e-12, -1e-12, 5e-6, -5e-6 };
 /// past the zone from another edge's line, decided apart in place, read at the zone to
 /// rounding moved whole (a turn of π/4, then a shift far out). The tests' sheet: a unit square
 /// and a half-height one beside it, `EJ_PAST_ZONE` past the zone from it (the find's, and
-/// farther), moved by `EJ_TURNS` about z, mirrored in x, then by each of `EJ_SHIFTS`.
+/// farther), moved by `EJ_TURNS` about z, mirrored in x and y or not, then by each of
+/// `EJ_SHIFTS`.
 const EJ_PAST_ZONE = [_]f64{ 3.95e-10, 1e-9, 1e-8 };
 const EJ_TURNS = [_]f64{ 0, std.math.pi / 2.0, std.math.pi, std.math.pi / 4.0 };
 const EJ_SHIFTS = [_]vec.Vec3{ vec.ZERO3, .{ 3e5, -3e5, 0 }, .{ 2e6, -3e6, 0 } };
@@ -3810,8 +3811,8 @@ test "Fuzz solids: two faces in one plane cover a region together alike whicheve
     // zone apart to rounding refused the union forward and passed it the other way round
     // (and find hi). Read in every plane that holds both and in either order, every reading
     // the same (`overlap.coplanarOverlap`). The first plate's y nudged by each of
-    // `HR_NUDGES` about the tolerance: the union made or refused alike either way round
-    // and mirrored
+    // `HR_NUDGES` about the tolerance: the union made or refused alike either way round,
+    // in place and mirrored in x, y and z (`test_moves.MIRRORS`)
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const coarse = tolerance.Tolerance.fromZone(1e-4);
@@ -3821,14 +3822,15 @@ test "Fuzz solids: two faces in one plane cover a region together alike whicheve
     defer second_shape.deinit();
     var second = try placedAbout(&second_shape, vec.Z3, 0, vec.ZERO3, .{ -1e-4, 0, 1e-4 }, &diag);
     defer second.deinit();
-    for (HR_NUDGES) |nudge| for ([_]bool{ false, true }) |mirrored| {
+    for (HR_NUDGES) |nudge| for (test_moves.MIRRORS, 0..) |mirror, mi| {
+        const mirrored = mi != 0;
         var first = try placedAbout(&first_shape, vec.Z3, 0, .{ 1, 0, 0 }, .{ 0, nudge, 1.9999999853628197e-4 }, &diag);
         defer first.deinit();
-        var a = if (mirrored) try transform.transform(talloc.allocator(), &first, &Affine.mirror(vec.X3), .{}, &diag) else try first.clone(talloc.allocator());
+        var a = if (mirrored) try transform.transform(talloc.allocator(), &first, &mirror, .{}, &diag) else try first.clone(talloc.allocator());
         defer a.deinit();
-        var b = if (mirrored) try transform.transform(talloc.allocator(), &second, &Affine.mirror(vec.X3), .{}, &diag) else try second.clone(talloc.allocator());
+        var b = if (mirrored) try transform.transform(talloc.allocator(), &second, &mirror, .{}, &diag) else try second.clone(talloc.allocator());
         defer b.deinit();
-        errdefer std.debug.print("the first plate nudged {e} in y, mirrored {}\n", .{ nudge, mirrored });
+        errdefer std.debug.print("the first plate nudged {e} in y, mirror {d}\n", .{ nudge, mi });
         var forward = try madeOrNull(&a, &b, .@"union", &diag);
         defer if (forward) |*body| body.deinit();
         var backward = try madeOrNull(&b, &a, .@"union", &diag);
@@ -3888,8 +3890,8 @@ test "Fuzz solids: faces across an edge where solids touch pair the most paralle
     // across their planes; taken in the order they came, the plate's face found both faces
     // of the plane parallel within the angle, two partners, and the union was refused
     // `NotValid`. Paired the most parallel first (`pipeline`, `Couple`). The plate turned by
-    // each of `HU_TURNS`, mirrored or not: the union made sound or refused by design, alike
-    // either way round
+    // each of `HU_TURNS`, in place and mirrored in x, y and z (`test_moves.MIRRORS`): the
+    // union made sound or refused by design, alike either way round
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const plate_gap: GapShape = .{ .kind = .plate, .at = .{ 3, 4, 3 }, .lo = .{ 0, 2, 3 }, .hi = .{ 3, 4, 4 }, .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, 3).? };
@@ -3903,17 +3905,17 @@ test "Fuzz solids: faces across an edge where solids touch pair the most paralle
     defer box_shape.deinit();
     var box = try placedAbout(&box_shape, vec.Z3, 0, vec.ZERO3, .{ 1.9999999943156583e-5, -1e-5, -1.9999999943156583e-5 }, &diag);
     defer box.deinit();
-    for (HU_TURNS) |turn| for ([_]bool{ false, true }) |mirrored| {
+    for (HU_TURNS) |turn| for (test_moves.MIRRORS, 0..) |mirror, mi| {
+        const mirrored = mi != 0;
         var plate_placed = try placedAbout(&plate_shape, vec.Z3, turn, .{ 0, 0, -1 }, .{ 2e-3, 5e-6, 0 }, &diag);
         defer plate_placed.deinit();
-        const mirror = Affine.mirror(vec.X3);
         var plate = if (mirrored) try transform.transform(talloc.allocator(), &plate_placed, &mirror, .{}, &diag) else try plate_placed.clone(talloc.allocator());
         defer plate.deinit();
         var h = if (mirrored) try transform.transform(talloc.allocator(), &hu_hull, &mirror, .{}, &diag) else try hu_hull.clone(talloc.allocator());
         defer h.deinit();
         var b = if (mirrored) try transform.transform(talloc.allocator(), &box, &mirror, .{}, &diag) else try box.clone(talloc.allocator());
         defer b.deinit();
-        errdefer std.debug.print("the plate turned {d}, mirrored {}\n", .{ turn, mirrored });
+        errdefer std.debug.print("the plate turned {d}, mirror {d}\n", .{ turn, mi });
         var common = (try madeOrNull(&plate, &h, .intersection, &diag)) orelse continue;
         defer common.deinit();
         var forward = try madeOrNull(&common, &b, .@"union", &diag);
@@ -5558,8 +5560,8 @@ test "Fuzz solids: a box's edge crossing a union's face at the band's edge past 
     // its line, and the mirror's line, renormalized by `transform`, had its end 1 ulp
     // nearer the mirror image of the corner. Under a similarity a line maps by the factor
     // (`geometry/transform.zig`). The box nudged by `ER_BANDS` about the find's, moved by
-    // each of `ER_MOVES`, mirrored in x or not, all three operations either way round: the
-    // mirror's outcome the original's
+    // each of `ER_MOVES`, mirrored in x, y and z or not (`test_moves.MIRRORS`), all three
+    // operations either way round: each mirror's outcome the original's
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const half = ER_PLATE_XSECTS * tol.xsect / 2;
@@ -5577,9 +5579,10 @@ test "Fuzz solids: a box's edge crossing a union's face at the band's edge past 
         defer box.deinit();
         for (ER_MOVES, 0..) |m, mi| {
             const move = Affine.translate(m.shift).compose(&Affine.rotate(vec.normalized(m.axis).?, m.angle));
-            var outcomes: [2][3][2]BooleanOutcome = undefined;
-            for ([_]bool{ false, true }, 0..) |mirrored, side| {
-                const place = if (mirrored) Affine.mirror(vec.X3).compose(&move) else move;
+            var outcomes: [test_moves.MIRRORS.len][3][2]BooleanOutcome = undefined;
+            for (test_moves.MIRRORS, 0..) |mirror, side| {
+                const mirrored = side != 0;
+                const place = if (mirrored) mirror.compose(&move) else move;
                 var operands: [3]Body = undefined;
                 var built: usize = 0;
                 defer for (operands[0..built]) |*body| body.deinit();
@@ -5594,8 +5597,10 @@ test "Fuzz solids: a box's edge crossing a union's face at the band's edge past 
                     outcomes[side][o] = .{ try booleanOutcome(&joined, &operands[2], op), try booleanOutcome(&operands[2], &joined, op) };
                 }
             }
-            errdefer std.debug.print("the box nudged {d} bands past the tolerance, move {d}: {any} mirrored {any}\n", .{ bands, mi, outcomes[0], outcomes[1] });
-            for (outcomes[0], outcomes[1]) |plain, mirror| for (plain, mirror) |x, y| try testing.expect(std.meta.eql(x, y));
+            for (outcomes[1..], 1..) |mirrored, side| {
+                errdefer std.debug.print("the box nudged {d} bands past the tolerance, move {d}: {any} mirror {d} {any}\n", .{ bands, mi, outcomes[0], side, mirrored });
+                for (outcomes[0], mirrored) |plain, mirror| for (plain, mirror) |x, y| try testing.expect(std.meta.eql(x, y));
+            }
         }
     }
 }
@@ -5612,7 +5617,8 @@ test "Fuzz solids: a copy of a face's edge where two solids touch along it lies 
     // 2.147091056564305e-4 (2e-4 and the ends' gap), the tolerance to rounding, refused
     // `at_tolerance`. A piece between the two ends of one of a face's straight edges is on
     // its boundary by record (`VertexOf.endsAnEdgeOf`), as a vertex of the face is (eh).
-    // The gap plate nudged by `ES_BANDS`, the chain moved by `ES_MOVES`, mirrored or not,
+    // The gap plate nudged by `ES_BANDS`, the chain moved by `ES_MOVES`, mirrored in x, y
+    // and z or not (`test_moves.MIRRORS`),
     // each union either way round: every step made sound (the overlap rules too) or
     // refused by design
     var diag = Diagnostics.init(talloc.allocator());
@@ -5641,10 +5647,11 @@ test "Fuzz solids: a copy of a face's edge where two solids touch along it lies 
             drawn[built] = try transform.transform(talloc.allocator(), shape, &place, .{}, &diag);
             built += 1;
         }
-        for (ES_MOVES, 0..) |m, mi| for ([_]bool{ false, true }) |mirrored| for ([_]bool{ false, true }) |swapped| {
-            errdefer std.debug.print("the gap plate nudged {d} bands, move {d}, mirrored {}, swapped {}\n", .{ bands, mi, mirrored, swapped });
+        for (ES_MOVES, 0..) |m, mi| for (test_moves.MIRRORS, 0..) |mirror, side| for ([_]bool{ false, true }) |swapped| {
+            const mirrored = side != 0;
+            errdefer std.debug.print("the gap plate nudged {d} bands, move {d}, mirror {d}, swapped {}\n", .{ bands, mi, side, swapped });
             const turn = Affine.translate(m.shift).compose(&Affine.rotate(vec.normalized(m.axis).?, m.angle));
-            const move = if (mirrored) Affine.mirror(vec.X3).compose(&turn) else turn;
+            const move = if (mirrored) mirror.compose(&turn) else turn;
             var operands: [4]Body = undefined;
             var moved: usize = 0;
             defer for (operands[0..moved]) |*body| body.deinit();
@@ -6050,10 +6057,10 @@ test "Fuzz chains: a sheet whose corner is a rounding past the zone from an edge
         var sheet_body = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &left, &right }, &diag);
         defer sheet_body.deinit();
         try expectSound(&sheet_body, &diag);
-        for (EJ_TURNS) |angle| for ([_]bool{ false, true }) |mirrored| for (EJ_SHIFTS) |shift| {
-            errdefer std.debug.print("{e} past the zone, turned {d}, mirrored {}, shifted {any}\n", .{ past, angle, mirrored, shift });
+        for (EJ_TURNS) |angle| for (test_moves.PLANE_MIRRORS, 0..) |mirror, side| for (EJ_SHIFTS) |shift| {
+            errdefer std.debug.print("{e} past the zone, turned {d}, mirror {d}, shifted {any}\n", .{ past, angle, side, shift });
             var move = Affine.translate(shift).compose(&Affine.rotate(vec.Z3, angle));
-            if (mirrored) move = move.compose(&Affine.mirror(vec.X3));
+            if (side != 0) move = move.compose(&mirror);
             var moved = (try resultMoved(&sheet_body, &move, &diag)) orelse continue;
             defer moved.deinit();
             try expectMovedSheet(&moved, &diag);

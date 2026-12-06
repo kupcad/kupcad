@@ -70,3 +70,11 @@ pub fn of(m: usize) Move {
     if (m < MOVES.len) return MOVES[m];
     return .{ .name = "the family's own placement", .affine = Affine.identity, .base = 0, .turned = true };
 }
+
+/// In place and mirrored in x, y and z, about the origin: for a family with moves of its
+/// own (a find's turn and shift) that runs each mirrored too and compares the outcome with
+/// its unmirrored one exactly, a mirror rounding nothing.
+pub const MIRRORS = [4]Affine{ Affine.identity, Affine.mirror(vec.X3), Affine.mirror(vec.Y3), Affine.mirror(vec.Z3) };
+/// In place and mirrored in x and y: `MIRRORS` for a sheet in the xy plane, which a mirror
+/// in z would turn over.
+pub const PLANE_MIRRORS = MIRRORS[0..3].*;
