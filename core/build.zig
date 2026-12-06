@@ -780,7 +780,7 @@ pub fn build(b: *std.Build) void {
             fuzz_step.dependOn(&b.addRunArtifact(locus_fuzz_tests).step);
         }
 
-        // `zig build fuzz-run [-Dfuzz-target=T] [-Dfuzz-runs=N] [-Doptimize=M]`: a `zig build
+        // `zig build fuzz-run [-Dfuzz-target=T] [-Dfuzz-runs=N] [-Dfuzz-minutes=D] [-Doptimize=M]`: a `zig build
         // fuzz --fuzz=N` session in this build's optimize mode, whose exit status is what it
         // found (scripts/fuzz_run.zig): Zig 0.17's build runner reports a failing input and
         // saves it as f/crash in the cache, but exits 0, counting only the steps it made
@@ -788,6 +788,7 @@ pub fn build(b: *std.Build) void {
         // checks as Debug (assertions, safety checks, the structural checker, leaks, strict
         // floats) at 20 to 60 times the runs; a find replays bit for bit in Debug.
         const fuzz_runs = b.option([]const u8, "fuzz-runs", "How many runs `zig build fuzz-run` fuzzes for (--fuzz's count: 10K, 1M)") orelse "10K";
+        const fuzz_minutes = b.option(u32, "fuzz-minutes", "A deadline for `zig build fuzz-run`, in minutes: stopped there, it passes unless it found a failure (0, the default, for none)") orelse 0;
         const fuzz_run_exe = b.addExecutable(.{
             .name = "fuzz_run",
             .root_module = b.createModule(.{
@@ -811,6 +812,7 @@ pub fn build(b: *std.Build) void {
         fuzz_run.addDirectoryArg(std.Build.LazyPath.cache_root);
         fuzz_run.addArg(fuzz_runs);
         fuzz_run.addArg(@tagName(optimize));
+        fuzz_run.addArg(b.fmt("{d}", .{fuzz_minutes}));
         if (fuzz_target) |t| fuzz_run.addArg(@tagName(t));
         fuzz_run.setCwd(b.path("."));
         fuzz_run.has_side_effects = true;

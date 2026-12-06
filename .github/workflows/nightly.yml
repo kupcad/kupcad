@@ -106,8 +106,12 @@ jobs:
         # failure: Zig 0.17's `zig build fuzz --fuzz=N` reports it but exits 0, counting only
         # the steps before fuzzing. It clears a crash the cache brought back, and keeps the
         # session's output (with a Locus target's `replay:` line) beside the crash it saves.
-        # A target with no `optimize` fuzzes Debug.
-        run: zig build fuzz-run -Doptimize=${{ matrix.optimize || 'debug' }} -Dfuzz-target=${{ matrix.target }} -Dfuzz-runs=${{ matrix.runs }}
+        # A target with no `optimize` fuzzes Debug. The deadline stops a session that is
+        # still going at 100 minutes, inside the job's 2-hour limit with the setup and the
+        # corpus's save: it passes unless it found a failure, and its corpus is kept, where
+        # the limit's cancel reported nothing and kept nothing (locus_solids, 3 nights of 16
+        # by 2026-12-05). The run counts stay the measure of a usual night.
+        run: zig build fuzz-run -Doptimize=${{ matrix.optimize || 'debug' }} -Dfuzz-target=${{ matrix.target }} -Dfuzz-runs=${{ matrix.runs }} -Dfuzz-minutes=100
 
       # The crash bytes and the session's output: a Locus find's `replay:` line, copied into
       # a file, replays with `zig build test -Dfuzz-replay=FILE` in core/src/locus
