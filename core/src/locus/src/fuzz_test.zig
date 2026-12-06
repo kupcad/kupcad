@@ -5619,8 +5619,9 @@ test "Fuzz solids: two crossings within the tolerance and both their gaps are on
     // kept an edge of 1.96e-5 between them on a triangle no collapse could take, a result
     // the checker refused (`NotValid`). They are one by the tolerance and both gaps
     // (`decide.merged`), as an operand's vertex joins (`pave.joinedVertex`; the audit's A1).
-    // The plate nudged by each of `HT_NUDGES` in x, mirrored or not: union, intersection
-    // and difference each made sound or refused by design, never invalid
+    // The plate nudged by each of `HT_NUDGES` in x, the two mirrored in x, y and z or not:
+    // union, intersection and difference each made sound or refused by design, never
+    // invalid, and mirrored as not (a mirror rounds nothing; the audit of 2026-12-06, H8)
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var box_shape = try boxFrom(.{ 0, 3, 2 }, .{ 2, 4, 3 }, tol, &diag);
@@ -5630,19 +5631,23 @@ test "Fuzz solids: two crossings within the tolerance and both their gaps are on
     const plate_gap: GapShape = .{ .kind = .plate, .at = .{ 0, 2, 3 }, .lo = .{ 1, 0, 0 }, .hi = .{ 2, 4, 3 }, .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, 2.1).? };
     var plate_shape = try plate_gap.build(tol, &diag);
     defer plate_shape.deinit();
-    for (HT_NUDGES) |dx| for ([_]bool{ false, true }) |mirrored| {
+    const ops = [_]solid_boolean.pipeline.Op{ .@"union", .intersection, .difference };
+    for (HT_NUDGES) |dx| {
         var plate = try placedAbout(&plate_shape, vec.normalized(.{ 1, 2, 3 }).?, std.math.pi, vec.ZERO3, .{ -1.9999999943156498e-5 + dx, 2.0000000056843505e-5, 2.0000000056843505e-5 }, &diag);
         defer plate.deinit();
-        var a = if (mirrored) try transform.transform(talloc.allocator(), &box, &Affine.mirror(vec.X3), .{}, &diag) else try box.clone(talloc.allocator());
-        defer a.deinit();
-        var b = if (mirrored) try transform.transform(talloc.allocator(), &plate, &Affine.mirror(vec.X3), .{}, &diag) else try plate.clone(talloc.allocator());
-        defer b.deinit();
-        for ([_]solid_boolean.pipeline.Op{ .@"union", .intersection, .difference }) |op| {
-            errdefer std.debug.print("the plate nudged {e} in x, mirrored {}, {t}\n", .{ dx, mirrored, op });
-            var made = try madeOrNull(&a, &b, op, &diag);
-            if (made) |*body| body.deinit();
+        var unmirrored: [ops.len]BooleanOutcome = undefined;
+        for ([_]?vec.Vec3{ null, vec.X3, vec.Y3, vec.Z3 }) |mirror| {
+            var a = if (mirror) |n| try transform.transform(talloc.allocator(), &box, &Affine.mirror(n), .{}, &diag) else try box.clone(talloc.allocator());
+            defer a.deinit();
+            var b = if (mirror) |n| try transform.transform(talloc.allocator(), &plate, &Affine.mirror(n), .{}, &diag) else try plate.clone(talloc.allocator());
+            defer b.deinit();
+            for (ops, &unmirrored) |op, *plain| {
+                errdefer std.debug.print("the plate nudged {e} in x, mirrored {any}, {t}: unmirrored {any}\n", .{ dx, mirror, op, plain.* });
+                const got = try soundOutcome(&a, &b, op);
+                if (mirror == null) plain.* = got else try testing.expectEqualDeep(plain.*, got);
+            }
         }
-    };
+    }
 }
 
 test "Fuzz solids: faces across an edge where solids touch pair the most parallel first, a plate turned the angular tolerance off two faces of one plane, turned about it, mirrored, either way round" {
@@ -6034,17 +6039,28 @@ test "Fuzz solids: a moved solid whose gaps the move grew, the cutter's corner n
     // 1e-12; the chain made from the solids moved by each of `MOVES`, and its result
     // moved by the find's turn and the chains' shifts: sound, or refused cleanly by the
     // move or the overlap rules (short of the middle by 6e-14 and 1e-13 the moved results
-    // failed as the find's without the fix; past it the chain is refused)
+    // failed as the find's without the fix; past it the chain is refused). The chain
+    // mirrored made or refused as unmirrored, in place and far, with the same counts (a
+    // mirror rounds nothing; the audit of 2026-12-06, H8)
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    for (IA_CUTTER_NUDGES) |nudge| for (MOVES, 0..) |move, m| {
-        errdefer std.debug.print("the cutter nudged {e} in x, move {d}\n", .{ nudge, m });
-        var solids = try iaSolids(nudge, &move, &diag);
-        defer for (&solids) |*body| body.deinit();
-        var result = (try iaChain(&solids)) orelse continue;
-        defer result.deinit();
-        try expectIaMoved(&result, &diag);
-    };
+    for (IA_CUTTER_NUDGES) |nudge| {
+        var counts: [MOVES.len]?Body.Counts = undefined;
+        for (MOVES, &counts, 0..) |move, *c, m| {
+            errdefer std.debug.print("the cutter nudged {e} in x, move {d}\n", .{ nudge, m });
+            var solids = try iaSolids(nudge, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            c.* = null;
+            var result = (try iaChain(&solids)) orelse continue;
+            defer result.deinit();
+            c.* = result.counts();
+            try expectIaMoved(&result, &diag);
+        }
+        for (test_moves.MOVES, counts, 0..) |move, c, m| if (move.exact()) {
+            errdefer std.debug.print("the cutter nudged {e} in x, move {d} ({s}): {any}, unmirrored {any}\n", .{ nudge, m, move.name, c, counts[move.base] });
+            try testing.expectEqual(counts[move.base], c);
+        };
+    }
 }
 
 test "Fuzz solids: a model's edge cut short is known along its whole line, not the piece's span, a wall's corner edge joined with a section below it, made alike turned, mirrored, far and either way round" {
@@ -7582,6 +7598,20 @@ test "Fuzz solids: a short edge's line taken for a run holds the run's other ver
 
 /// A boolean's outcome: the counts made, or the code refused.
 const BooleanOutcome = union(enum) { made: Body.Counts, refused: diagnostics.Code };
+
+/// The outcome of `a` op `b` as `booleanOutcome` gives it, a made result sound
+/// (`oracle.expectSolid`).
+fn soundOutcome(a: *const Body, b: *const Body, op: solid_boolean.pipeline.Op) !BooleanOutcome {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var result = solid_boolean.pipeline.boolean(talloc.allocator(), a, b, op, .{}, &diag, null) catch |err| {
+        try oracle.clean(err);
+        return .{ .refused = diag.first().?.code };
+    };
+    defer result.deinit();
+    try oracle.expectSolid(&result, &diag);
+    return .{ .made = result.counts() };
+}
 
 fn booleanOutcome(a: *const Body, b: *const Body, op: solid_boolean.pipeline.Op) !BooleanOutcome {
     var diag = Diagnostics.init(talloc.allocator());
