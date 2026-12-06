@@ -218,39 +218,30 @@ fn kindHolds(body: body_mod.Kind, shell: types.ShellKind) bool {
     };
 }
 
-/// What the structural walk from the body's shell list reaches: a mark per entity, a
-/// face's the number of shell lists it is in.
+/// What the structural walk from the body's shell list reaches, in one allocation: a
+/// face's count of the shell lists it is in, a mark per loop and per shell. The coedges a
+/// reached loop runs through are counted, not marked (`Checker.unreached`).
 const Reached = struct {
-    shells: []bool,
-    faces: []u8,
-    loops: []bool,
-    coedges: []bool,
-    edges: []bool,
+    marks: std.ArrayList(u8) = .empty,
+    faces: []u8 = &.{},
+    loops: []u8 = &.{},
+    shells: []u8 = &.{},
 
     fn init(allocator: std.mem.Allocator, b: *const Body) Error!Reached {
-        const shells = try allocator.alloc(bool, b.shells.items.len);
-        errdefer allocator.free(shells);
-        const faces = try allocator.alloc(u8, b.faces.items.len);
-        errdefer allocator.free(faces);
-        const loops = try allocator.alloc(bool, b.loops.items.len);
-        errdefer allocator.free(loops);
-        const coedges = try allocator.alloc(bool, b.coedges.items.len);
-        errdefer allocator.free(coedges);
-        const edges = try allocator.alloc(bool, b.edges.items.len);
-        @memset(shells, false);
-        @memset(faces, 0);
-        @memset(loops, false);
-        @memset(coedges, false);
-        @memset(edges, false);
-        return .{ .shells = shells, .faces = faces, .loops = loops, .coedges = coedges, .edges = edges };
+        const nf = b.faces.items.len;
+        const nl = b.loops.items.len;
+        var self: Reached = .{};
+        // Grown as a list, as the face counts were before the marks joined them: a single
+        // `alloc` and `memset` of the same bytes cost the cylinder bench 7% (2026-12-06)
+        try self.marks.appendNTimes(allocator, 0, nf + nl + b.shells.items.len);
+        self.faces = self.marks.items[0..nf];
+        self.loops = self.marks.items[nf .. nf + nl];
+        self.shells = self.marks.items[nf + nl ..];
+        return self;
     }
 
     fn deinit(self: *Reached, allocator: std.mem.Allocator) void {
-        allocator.free(self.shells);
-        allocator.free(self.faces);
-        allocator.free(self.loops);
-        allocator.free(self.coedges);
-        allocator.free(self.edges);
+        self.marks.deinit(allocator);
     }
 };
 
@@ -305,7 +296,9 @@ const Checker = struct {
         }
         if (!self.report.ok()) return;
 
-        // Every loop closes within the coedge count and its coedges name it
+        // Every loop closes within the coedge count and its coedges name it; the coedges
+        // the loops run through counted, for `unreached`
+        var coedges_in_loops: usize = 0;
         for (b.loops.items, 0..) |l, i| {
             if (!live(types.Loop, l)) continue;
             if (l.first == .none) {
@@ -317,12 +310,15 @@ const Checker = struct {
                 try self.add(.loop_not_closed, .of(.loop, i), 0, 0);
                 break;
             }) |c| {
+                coedges_in_loops += 1;
                 if (b.coedge(c).loop != LoopIndex.of(i)) try self.add(.coedge_loop_disagrees, .of(.coedge, @backingInt(c)), 0, 0);
             }
         }
         // next/prev reciprocal; coedge.loop agrees with the loop it is reached from
+        var live_coedges: usize = 0;
         for (b.coedges.items, 0..) |c, i| {
             if (!live(types.Coedge, c)) continue;
+            live_coedges += 1;
             if (b.coedge(c.next).prev != CoedgeIndex.of(i)) try self.add(.next_prev_not_reciprocal, .of(.coedge, i), 0, 0);
             // partner reciprocal and opposite
             if (c.partner != .none) {
@@ -380,7 +376,7 @@ const Checker = struct {
             try self.add(.shell_list_not_closed, .of(.body, 0), 0, 0);
             return;
         }) |s| {
-            reached.shells[@backingInt(s)] = true;
+            reached.shells[@backingInt(s)] = 1;
             if (!kindHolds(b.kind, b.shell(s).kind)) try self.add(.shell_kind_disagrees, .of(.shell, @backingInt(s)), 0, 0);
             var faces = traverse.Faces.init(b, s);
             while (faces.next() catch {
@@ -397,13 +393,7 @@ const Checker = struct {
                 }) |l| {
                     n += 1;
                     if (b.loop(l).face != f) try self.add(.loop_face_disagrees, .of(.loop, @backingInt(l)), 0, 0);
-                    reached.loops[@backingInt(l)] = true;
-                    // A loop that does not close is named above
-                    var it = traverse.Coedges.init(b, l);
-                    while (it.next() catch null) |c| {
-                        reached.coedges[@backingInt(c)] = true;
-                        reached.edges[@backingInt(b.coedge(c).edge)] = true;
-                    }
+                    reached.loops[@backingInt(l)] = 1;
                 }
                 if (n == 0) try self.add(.face_without_loop, .of(.face, @backingInt(f)), 0, 0);
             }
@@ -412,7 +402,7 @@ const Checker = struct {
             if (!live(types.Face, f)) continue;
             if (face_seen[i] != 1) try self.add(.face_shell_count, .of(.face, i), @floatFromInt(face_seen[i]), 1);
         }
-        try self.unreached(&reached);
+        try self.unreached(&reached, coedges_in_loops == live_coedges);
         if (!self.report.ok()) return;
         // Euler–Poincaré per shell: V − E + F − (L − F) = 2(S − G), G a whole number ≥ 0
         try self.eulerPoincare();
@@ -425,18 +415,46 @@ const Checker = struct {
     /// naming a loop that does not reach them, with their own edges, passed every rule
     /// (the audit of 2026-12-06, E4). A vertex is not held to it: a lone vertex in no
     /// edge or loop is what the malformed corpus's `vertices_too_close` adds.
-    fn unreached(self: *Checker, reached: *const Reached) Error!void {
+    ///
+    /// The coedges and edges at no cost of their own: every live loop's walk is counted
+    /// (`coedges_in_loops`), and a coedge two loops run through names only one of them
+    /// (`coedge_loop_disagrees`), so when every live loop is reached and the count is the
+    /// live coedges' (`all_coedges_in_loops`), every live coedge is reached, and with it
+    /// every live edge (each has a coedge naming it, `edge_coedge_count`). Only otherwise
+    /// are the coedges marked from the reached loops, to name the ones left over: a mark
+    /// per entity on every check cost the primitives' bench a seventh (2026-12-06).
+    fn unreached(self: *Checker, reached: *const Reached, all_coedges_in_loops: bool) Error!void {
         const b = self.body;
+        var loops_reached = true;
         for (b.shells.items, reached.shells, 0..) |s, seen, i| {
-            if (live(types.Shell, s) and !seen) try self.add(.unreached, .of(.shell, i), 0, 0);
+            if (live(types.Shell, s) and seen == 0) try self.add(.unreached, .of(.shell, i), 0, 0);
         }
         for (b.loops.items, reached.loops, 0..) |l, seen, i| {
-            if (live(types.Loop, l) and !seen) try self.add(.unreached, .of(.loop, i), 0, 0);
+            if (live(types.Loop, l) and seen == 0) {
+                loops_reached = false;
+                try self.add(.unreached, .of(.loop, i), 0, 0);
+            }
         }
-        for (b.coedges.items, reached.coedges, 0..) |c, seen, i| {
+        if (loops_reached and all_coedges_in_loops) return;
+        const coedge_seen = try self.allocator.alloc(bool, b.coedges.items.len);
+        defer self.allocator.free(coedge_seen);
+        @memset(coedge_seen, false);
+        const edge_seen = try self.allocator.alloc(bool, b.edges.items.len);
+        defer self.allocator.free(edge_seen);
+        @memset(edge_seen, false);
+        for (b.loops.items, reached.loops, 0..) |l, seen, i| {
+            if (!live(types.Loop, l) or seen == 0 or l.first == .none) continue;
+            // A loop that does not close is named above
+            var it = traverse.Coedges.init(b, LoopIndex.of(i));
+            while (it.next() catch null) |c| {
+                coedge_seen[@backingInt(c)] = true;
+                edge_seen[@backingInt(b.coedge(c).edge)] = true;
+            }
+        }
+        for (b.coedges.items, coedge_seen, 0..) |c, seen, i| {
             if (live(types.Coedge, c) and !seen) try self.add(.unreached, .of(.coedge, i), 0, 0);
         }
-        for (b.edges.items, reached.edges, 0..) |e, seen, i| {
+        for (b.edges.items, edge_seen, 0..) |e, seen, i| {
             if (live(types.Edge, e) and !seen) try self.add(.unreached, .of(.edge, i), 0, 0);
         }
     }
