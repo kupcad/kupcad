@@ -28,6 +28,26 @@ pub const Row = struct {
         /// faces).
         pair: [2]Tag,
     };
+
+    /// Whether the row's parents are tags made before `own`, its own tag: rows are added in
+    /// order, so a parent always comes first, which keeps every walk up the table
+    /// (`descendsFrom`, `nameOf`) finite and in range. A split's and a merge's parents are
+    /// tagged, as `split` and `merged` make them; a pair's may be untagged, as `pair` takes
+    /// them. The one rule for every row, made here (`Table.add`) or read from a file
+    /// (`body_json.load`, audit G2, 2026-12-06).
+    pub fn parentsBefore(self: Row, own: Tag) bool {
+        const before = struct {
+            fn tagged(parent: Tag, tag: Tag) bool {
+                return parent != .untagged and @backingInt(parent) < @backingInt(tag);
+            }
+        };
+        return switch (self.source) {
+            .named => true,
+            .split => |parent| before.tagged(parent, own),
+            .merged => |parents| before.tagged(parents[0], own) and before.tagged(parents[1], own),
+            .pair => |parents| @backingInt(parents[0]) < @backingInt(own) and @backingInt(parents[1]) < @backingInt(own),
+        };
+    }
 };
 
 pub const Table = struct {
@@ -47,9 +67,11 @@ pub const Table = struct {
         return out;
     }
 
-    /// A new tag with `row`. Tag 0 is reserved for "untagged".
+    /// A new tag with `row`, whose parents come before it (`Row.parentsBefore`). Tag 0 is
+    /// reserved for "untagged".
     pub fn add(self: *Table, allocator: std.mem.Allocator, entry: Row) Error!Tag {
         if (self.rows.items.len + 1 >= std.math.maxInt(u32)) return error.TooMany;
+        std.debug.assert(entry.parentsBefore(Tag.of(self.rows.items.len + 1)));
         try self.rows.append(allocator, entry);
         return Tag.of(self.rows.items.len);
     }

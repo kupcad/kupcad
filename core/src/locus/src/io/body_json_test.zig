@@ -75,6 +75,63 @@ test "load refuses a hostile text: wrong version, an index past its table, an un
     // Nothing leaks on any refusal (the testing allocator checks)
 }
 
+/// A tetrahedron's dump with its `"tags": []` replaced by `rows`, the caller's to free.
+fn withTagRows(rows: []const u8) ![]u8 {
+    var b = try check_test.tetrahedron(testing.allocator);
+    defer b.deinit();
+    const text = try body_json.dump(testing.allocator, &b);
+    defer testing.allocator.free(text);
+    try testing.expect(std.mem.indexOf(u8, text, "\"tags\": []") != null);
+    const tagged = try std.mem.concat(testing.allocator, u8, &.{ "\"tags\": [", rows, "]" });
+    defer testing.allocator.free(tagged);
+    return std.mem.replaceOwned(u8, testing.allocator, text, "\"tags\": []", tagged);
+}
+
+test "load refuses a tag row whose parent is itself, past it or past the table, or untagged where its source makes none (audit G2)" {
+    // Each walk up the table (`descendsFrom`, `nameOf`) recursed for ever on a row naming
+    // itself, and indexed past the rows on a parent past the table. A named first row
+    // gives every case an earlier tag to name.
+    const named = "{ \"op\": 1, \"source\": \"named\", \"a\": 7, \"b\": 0 }, ";
+    const refused = [_][]const u8{
+        named ++ "{ \"op\": 2, \"source\": \"split\", \"a\": 2, \"b\": 0 }",
+        named ++ "{ \"op\": 2, \"source\": \"split\", \"a\": 3, \"b\": 0 }",
+        named ++ "{ \"op\": 2, \"source\": \"split\", \"a\": 0, \"b\": 0 }",
+        named ++ "{ \"op\": 2, \"source\": \"merged\", \"a\": 1, \"b\": 2 }",
+        named ++ "{ \"op\": 2, \"source\": \"merged\", \"a\": 7, \"b\": 1 }",
+        named ++ "{ \"op\": 2, \"source\": \"merged\", \"a\": 0, \"b\": 1 }",
+        named ++ "{ \"op\": 2, \"source\": \"pair\", \"a\": 2, \"b\": 1 }",
+        named ++ "{ \"op\": 2, \"source\": \"pair\", \"a\": 1, \"b\": 4294967295 }",
+        // Two rows naming each other: the second is past the first
+        named ++ "{ \"op\": 2, \"source\": \"split\", \"a\": 3, \"b\": 0 }, { \"op\": 2, \"source\": \"split\", \"a\": 2, \"b\": 0 }",
+    };
+    for (refused) |rows| {
+        errdefer std.debug.print("rows: {s}\n", .{rows});
+        const text = try withTagRows(rows);
+        defer testing.allocator.free(text);
+        try testing.expectError(error.Malformed, body_json.load(testing.allocator, text));
+    }
+    // Parents before their rows load, each walk ending at the named root; a pair's parent
+    // may be untagged, as `Table.pair` takes it
+    const text = try withTagRows(named ++
+        "{ \"op\": 2, \"source\": \"split\", \"a\": 1, \"b\": 0 }, " ++
+        "{ \"op\": 3, \"source\": \"merged\", \"a\": 2, \"b\": 1 }, " ++
+        "{ \"op\": 4, \"source\": \"pair\", \"a\": 0, \"b\": 3 }");
+    defer testing.allocator.free(text);
+    var loaded = try body_json.load(testing.allocator, text);
+    defer loaded.deinit();
+    const t = &loaded.tags;
+    try testing.expectEqual(@as(?u32, 7), t.nameOf(types.Tag.of(2)));
+    try testing.expect(t.descendsFrom(types.Tag.of(4), types.Tag.of(1)));
+    try testing.expect(!t.descendsFrom(types.Tag.of(1), types.Tag.of(4)));
+    // And dumped, they load again as they were
+    try testing.expectEqual(@as(usize, 4), t.rows.items.len);
+    const again = try body_json.dump(testing.allocator, &loaded);
+    defer testing.allocator.free(again);
+    var reloaded = try body_json.load(testing.allocator, again);
+    defer reloaded.deinit();
+    try testing.expectEqualSlices(@import("../topology/tags.zig").Row, t.rows.items, reloaded.tags.rows.items);
+}
+
 test "every geometry kind survives the round trip" {
     var b = Body.init(testing.allocator, @import("../tolerance.zig").Tolerance.fromZone(1e-5));
     defer b.deinit();

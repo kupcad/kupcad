@@ -1012,6 +1012,8 @@ fn adoptTags(allocator: std.mem.Allocator, body: *Body, operands: [2]*const Body
                 t.* = made.tagIn(1, t.*);
             },
         }
+        // Moved by the same offset as its own tag, a parent still comes before it
+        std.debug.assert(moved.parentsBefore(types.Tag.of(table.rows.items.len + 1)));
         table.rows.append(allocator, moved) catch return error.OutOfMemory;
     }
 }

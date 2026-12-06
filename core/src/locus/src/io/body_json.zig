@@ -391,7 +391,11 @@ pub fn load(allocator: std.mem.Allocator, text: []const u8) Error!Body {
             .{ .pair = .{ @fromBackingInt(@intCast(t.a)), @fromBackingInt(@intCast(t.b)) } }
         else
             return error.Malformed;
-        _ = try body.tags.add(allocator, .{ .op = t.op, .source = source });
+        // A parent past the row (itself, or past the table) would send every walk up the
+        // table round for ever or out of it
+        const row: tags.Row = .{ .op = t.op, .source = source };
+        if (body.tags.rows.items.len + 1 >= std.math.maxInt(u32) or !row.parentsBefore(topo.Tag.of(body.tags.rows.items.len + 1))) return error.Malformed;
+        _ = try body.tags.add(allocator, row);
     }
     const tag_count = body.tags.rows.items.len;
 

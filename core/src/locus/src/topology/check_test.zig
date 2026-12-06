@@ -176,6 +176,8 @@ const MALFORMED = [_]Malformed{
     .{ .name = "point_index_past_table", .what = "a vertex naming point 99 of a table of four", .breaks = pointPastTable, .rule = .index_out_of_range, .refused = true },
     .{ .name = "version_unknown", .what = "a body in a format version the reader does not know", .edit = .{ "\"version\": 1", "\"version\": 99" }, .refused = true },
     .{ .name = "curve_kind_unknown", .what = "an edge on a curve of a kind no table holds", .edit = .{ "\"kind\": \"line\"", "\"kind\": \"helix\"" }, .refused = true },
+    .{ .name = "tag_parent_itself", .what = "a tag row split from itself: every walk up the table round for ever", .edit = .{ "\"tags\": []", "\"tags\": [{ \"op\": 1, \"source\": \"split\", \"a\": 1, \"b\": 0 }]" }, .refused = true },
+    .{ .name = "tag_parent_past_table", .what = "a tag row merged from row 7 of a table of one", .edit = .{ "\"tags\": []", "\"tags\": [{ \"op\": 1, \"source\": \"merged\", \"a\": 7, \"b\": 1 }]" }, .refused = true },
     .{ .name = "point_not_finite", .what = "a vertex's point not a number", .breaks = pointNotFinite, .level = .geometric, .rule = .not_finite, .refused = true },
     // Structural
     .{ .name = "next_prev_not_reciprocal", .what = "a coedge whose next's prev is another", .breaks = nextPrevNotReciprocal, .rule = .next_prev_not_reciprocal },

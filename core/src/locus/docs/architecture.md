@@ -2258,6 +2258,14 @@ the "bulletin board" (S p.262). Locus guarantees stability of tags, not of indic
 `compact()` renumbers freely. Materials are KupCAD's business; Locus stores a `u32`
 attribute per face through the same mechanism.
 
+Rows are added in order, so a row's parents are tags made before it: one rule
+(`tags.Row.parentsBefore`), asserted where a row is added (`Table.add`, a boolean's
+adopted rows) and checked where one is read (`body_json.load` refuses a row naming itself
+or a parent past it as malformed). It keeps every walk up the table (`descendsFrom`,
+`nameOf`) finite and in range; before it a file could send one round for ever or past the
+rows (audit G2, 2026-12-06). A split's and a merge's parents are tagged, as the table makes
+them; a pair's may be untagged.
+
 As built (2026-11-12): `Face.attribute`, 0 for none, passive data Locus never reads (Stroud's
 rule for it: copy on split, keep both on merge). It goes with the face wherever the face goes:
 a clone or a move (the body copied index for index), a face's split (`mef`, and `mfkrh` making

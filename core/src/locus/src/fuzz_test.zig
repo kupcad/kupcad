@@ -1551,6 +1551,9 @@ fn readJson(buf: *[MAX_JSON_BYTES]u8, smith: *Smith) anyerror!void {
         else => return, // a clean refusal of what isn't a body
     };
     defer body.deinit();
+    // Every tag's walk up its table ends, in range (audit G2: a row naming itself or past
+    // the table recursed for ever or indexed past the rows)
+    for (1..body.tags.rows.items.len + 1) |i| _ = body.tags.nameOf(types.Tag.of(i));
     // What loads is a body the checker can grade, never one that trips it
     var report = try check.run(talloc.allocator(), &body, .global);
     defer report.deinit(talloc.allocator());
