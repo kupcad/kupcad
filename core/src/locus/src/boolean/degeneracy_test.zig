@@ -28,6 +28,8 @@ const point_in_body = @import("../query/point_in_body.zig");
 const FaceIndex = @import("../query/index.zig").FaceIndex;
 const trim = @import("trim.zig");
 const helpers = @import("pipeline_test.zig");
+const polyhedron = helpers.polyhedron;
+const tetrahedron = helpers.tetrahedron;
 const test_moves = @import("../test_moves.zig");
 const box = helpers.box;
 const sound = helpers.sound;
@@ -39,6 +41,9 @@ const turned = helpers.turned;
 const Vec3 = vec.Vec3;
 const types = @import("../topology/types.zig");
 const overlap = @import("../query/overlap.zig");
+const test_helpers = @import("../test_helpers.zig");
+const areaOf = test_helpers.areaOf;
+const warned = test_helpers.warned;
 const VertexIndex = types.VertexIndex;
 const Diagnostics = diagnostics.Diagnostics;
 
@@ -904,21 +909,6 @@ const EO_HULL = [_]Vec3{ .{ 2, 1, 4 }, .{ 4, 3, 1 }, .{ 2, 4, 2 }, .{ 2, 2, 4 },
 const EO_HULL_SCALE: Vec3 = .{ 0.5, 1, 0.5 };
 const EO_HULL_NUDGE: Vec3 = .{ -5e-6, -2e-5, 1e-5 };
 
-fn polyhedron(points: []const Vec3, triangles: []const [3]u32) !Body {
-    var diag = Diagnostics.init(talloc.allocator());
-    defer diag.deinit();
-    return primitives.polyhedron(talloc.allocator(), tol, points, triangles, &diag);
-}
-
-/// A tetrahedron on `apex` and three other corners, wound outward.
-fn tetrahedron(apex: Vec3, p: Vec3, q: Vec3, r: Vec3) !Body {
-    // Outward: the base seen from the apex runs clockwise
-    const n = vec.cross(vec.sub(q, p), vec.sub(r, p));
-    const flip = vec.dot(n, vec.sub(apex, p)) > 0;
-    const base: [3]u32 = if (flip) .{ 1, 3, 2 } else .{ 1, 2, 3 };
-    return polyhedron(&.{ apex, p, q, r }, &.{ base, .{ 0, base[1], base[0] }, .{ 0, base[2], base[1] }, .{ 0, base[0], base[2] } });
-}
-
 /// `op` of `a` and `b` refused as lying at the intersection tolerance to rounding.
 fn expectAtTolerance(a: *const Body, b: *const Body, op: pipeline.Op) !void {
     var diag = Diagnostics.init(talloc.allocator());
@@ -932,12 +922,6 @@ fn expectAtTolerance(a: *const Body, b: *const Body, op: pipeline.Op) !void {
         try testing.expectEqual(error.Degenerate, err);
         try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
     }
-}
-
-fn warned(diag: *const Diagnostics, code: diagnostics.Code) usize {
-    var n: usize = 0;
-    for (diag.findings.items) |f| n += @intFromBool(f.severity == .warning and f.code == code);
-    return n;
 }
 
 test "degeneracy: identical boxes" {
@@ -2982,12 +2966,6 @@ test "degeneracy: a corner 2.3e-5 under one with a gap of 6.4e-6 merges with it 
     var r = try box(.{ g[0] - 3, g[1] - 3, -3 }, .{ g[0], g[1], -2.3e-5 });
     defer r.deinit();
     try expectRefused(&u, &r, .gap_too_large);
-}
-
-fn areaOf(body: *const Body) !f64 {
-    var diag = Diagnostics.init(talloc.allocator());
-    defer diag.deinit();
-    return (try mass.mass(body, .{}, &diag)).area;
 }
 
 /// The unit box and a box `lo`–`hi` turned `angle` about the z axis through `pivot`.

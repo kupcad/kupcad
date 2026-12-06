@@ -14,6 +14,9 @@ const body_json = @import("../io/body_json.zig");
 const pipeline = @import("../boolean/pipeline.zig");
 const overlap = @import("../query/overlap.zig");
 const mass = @import("../measure/mass.zig");
+const test_helpers = @import("../test_helpers.zig");
+const expectValid = test_helpers.expectValid;
+const expectVec = test_helpers.expectVec;
 const Affine = mat.Affine;
 const Vec3 = vec.Vec3;
 
@@ -99,22 +102,6 @@ const GENERAL_NORMAL_OFF: f64 = 1e-12;
 
 /// The low tetrahedron's points, its triangles wound outward.
 const LOW_TRIANGLES = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 1, 2, 3 }, .{ 2, 0, 3 } };
-
-fn expectVec(expected: Vec3, actual: Vec3, t: f64) !void {
-    for (0..3) |k| try testing.expectApproxEqAbs(expected[k], actual[k], t);
-}
-
-fn expectValid(body: *const Body) !void {
-    var report = try check.run(testing.allocator, body, .geometric);
-    defer report.deinit(testing.allocator);
-    if (report.first()) |f| {
-        var buf: [256]u8 = undefined;
-        var w: std.Io.Writer = .fixed(&buf);
-        try f.format(&w);
-        std.debug.print("checker: {s}\n", .{w.buffered()});
-    }
-    try testing.expect(report.ok());
-}
 
 test "transform: a box moved, turned and scaled keeps its topology and moves its bounds" {
     var diag = Diagnostics.init(testing.allocator);

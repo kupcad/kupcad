@@ -15,6 +15,11 @@ const bbox = @import("../topology/bbox.zig");
 const body_json = @import("../io/body_json.zig");
 const mass = @import("../measure/mass.zig");
 const trig = @import("../math/trig.zig");
+const test_helpers = @import("../test_helpers.zig");
+const areaOf = test_helpers.areaOf;
+const expectValid = test_helpers.expectValid;
+const expectVec = test_helpers.expectVec;
+const expectCounts = test_helpers.expectCounts;
 const Vec3 = vec.Vec3;
 const Vec2 = vec.Vec2;
 const PI = std.math.pi;
@@ -66,30 +71,6 @@ const C_TOOTH = [2]f64{ 1, 0.3 };
 /// the same coordinates, and within the zone (audit 2026-12-06 E2).
 const REPEAT_NUDGES = [_]f64{ 0, 1e-7, 5e-6 };
 const MAX_C_TEETH: usize = 4;
-
-fn expectVec(expected: Vec3, actual: Vec3, t: f64) !void {
-    for (0..3) |k| try testing.expectApproxEqAbs(expected[k], actual[k], t);
-}
-
-fn expectValid(body: *const Body) !void {
-    var report = try check.run(testing.allocator, body, .geometric);
-    defer report.deinit(testing.allocator);
-    if (report.first()) |f| {
-        var buf: [256]u8 = undefined;
-        var w: std.Io.Writer = .fixed(&buf);
-        try f.format(&w);
-        std.debug.print("checker: {s}\n", .{w.buffered()});
-    }
-    try testing.expect(report.ok());
-}
-
-fn expectCounts(body: *const Body, v: usize, e: usize, f: usize, l: usize) !void {
-    const c = body.counts();
-    try testing.expectEqual(v, c.vertices);
-    try testing.expectEqual(e, c.edges);
-    try testing.expectEqual(f, c.faces);
-    try testing.expectEqual(l, c.loops);
-}
 
 /// Twice the signed area of a loop's chords in its face's UV: positive when counter-
 /// clockwise. Through the pcurves where they exist (a face past the seam wraps), by
@@ -440,12 +421,6 @@ test "hull: faces by the interner's plane records, points by its point records: 
     try testing.expectApproxEqAbs(@as(f64, 1000), (try mass.mass(&cube, .{}, &diag)).volume, 1e-4);
     // All within the zone of one plane: no solid
     try testing.expectError(error.Degenerate, hull.hull(testing.allocator, tol, &.{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 1, 1, 5e-6 } }, &diag));
-}
-
-fn areaOf(body: *const Body) !f64 {
-    var diag = Diagnostics.init(testing.allocator);
-    defer diag.deinit();
-    return (try mass.mass(body, .{}, &diag)).area;
 }
 
 test "outlines: a rounded rectangle, a stadium, a circle as two arcs and a major arc, exact; refusals" {

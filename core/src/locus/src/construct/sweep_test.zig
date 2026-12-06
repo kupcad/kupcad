@@ -14,6 +14,11 @@ const mass = @import("../measure/mass.zig");
 const primitives = @import("primitives.zig");
 const sweep = @import("sweep.zig");
 const bbox = @import("../topology/bbox.zig");
+const test_helpers = @import("../test_helpers.zig");
+const expectValid = test_helpers.expectValid;
+const expectVec = test_helpers.expectVec;
+const expectCounts = test_helpers.expectCounts;
+const warned = test_helpers.warned;
 const Vec3 = vec.Vec3;
 
 const tol = Tolerance.fromZone(1e-5);
@@ -86,30 +91,6 @@ const LOW_HEIGHT: f64 = 1.5e-5;
 /// the two probes are placed (the first small against any curvature).
 const INTO_FACE = 5e-3;
 const OFF_FACE = 1e-3;
-
-fn expectValid(body: *const Body) !void {
-    var report = try check.run(talloc.allocator(), body, .geometric);
-    defer report.deinit(talloc.allocator());
-    if (report.first()) |f| {
-        var buf: [256]u8 = undefined;
-        var w: std.Io.Writer = .fixed(&buf);
-        try f.format(&w);
-        std.debug.print("checker: {s}\n", .{w.buffered()});
-    }
-    try testing.expect(report.ok());
-}
-
-fn expectCounts(body: *const Body, vertices: usize, edges: usize, faces: usize, loops: usize) !void {
-    const c = body.counts();
-    try testing.expectEqual(vertices, c.vertices);
-    try testing.expectEqual(edges, c.edges);
-    try testing.expectEqual(faces, c.faces);
-    try testing.expectEqual(loops, c.loops);
-}
-
-fn expectVec(expected: Vec3, actual: Vec3, t: f64) !void {
-    for (0..3) |k| try testing.expectApproxEqAbs(expected[k], actual[k], t);
-}
 
 /// Every face has the material on its left and its outward normal leaving it: from the
 /// middle of its first edge, a step into the face (to the coedge's left) lands on the face,
@@ -848,13 +829,6 @@ test "extrude: a strip swept askew so that its caps lie within the tolerance is 
     defer sheet.deinit();
     try testing.expectError(error.Degenerate, sweep.extrude(talloc.allocator(), &sheet, ASKEW_LOW, .{}, &diag));
     try testing.expectEqual(.below_feature_size, diag.first().?.code);
-}
-
-/// Diagnostics' warnings of `code`.
-fn warned(diag: *const Diagnostics, code: @import("../diagnostics.zig").Code) usize {
-    var n: usize = 0;
-    for (diag.findings.items) |f| n += @intFromBool(f.severity == .warning and f.code == code);
-    return n;
 }
 
 test "extrude: a height between the zone and twice it is refused as the input, not a solid with edges too short" {

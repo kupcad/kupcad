@@ -9,16 +9,14 @@ const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const primitives = @import("../construct/primitives.zig");
 const sweep = @import("../construct/sweep.zig");
 const faces = @import("faces.zig");
+const test_helpers = @import("../test_helpers.zig");
+const expectVec = test_helpers.expectVec;
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 
 const tol = tolerance.Tolerance.fromZone(1e-5);
 const PI = std.math.pi;
 const CLOSE = 1e-9;
-
-fn expectVec(want: Vec3, got: Vec3) !void {
-    for (0..3) |k| try testing.expectApproxEqAbs(want[k], got[k], CLOSE);
-}
 
 test "faces: a box's faces each way, their centroids and areas; nothing diagonal" {
     var diag = Diagnostics.init(testing.allocator);
@@ -37,9 +35,9 @@ test "faces: a box's faces each way, their centroids and areas; nothing diagonal
         const found = try faces.byDirection(testing.allocator, &box, case.dir, &diag);
         defer testing.allocator.free(found);
         try testing.expectEqual(@as(usize, 1), found.len);
-        try expectVec(case.centroid, found[0].centroid);
+        try expectVec(case.centroid, found[0].centroid, CLOSE);
         try testing.expectApproxEqAbs(case.area, found[0].area, CLOSE);
-        try expectVec(vec.normalized(case.dir).?, found[0].normal);
+        try expectVec(vec.normalized(case.dir).?, found[0].normal, CLOSE);
     }
     const none = try faces.byDirection(testing.allocator, &box, .{ 1, 1, 0 }, &diag);
     defer testing.allocator.free(none);
@@ -66,7 +64,7 @@ test "faces: a stadium slab's top is its exact area and centroid; a plate's top 
     defer testing.allocator.free(top);
     try testing.expectEqual(@as(usize, 1), top.len);
     try testing.expectApproxEqAbs(8 + PI, top[0].area, CLOSE);
-    try expectVec(.{ 1, 0, 2 }, top[0].centroid);
+    try expectVec(.{ 1, 0, 2 }, top[0].centroid, CLOSE);
 
     const outer = [_]Vec2{ .{ 0, 0 }, .{ 10, 0 }, .{ 10, 10 }, .{ 0, 10 } };
     const inner = [_]Vec2{ .{ 6, 6 }, .{ 6, 8 }, .{ 8, 8 }, .{ 8, 6 } };
@@ -79,7 +77,7 @@ test "faces: a stadium slab's top is its exact area and centroid; a plate's top 
     try testing.expectApproxEqAbs(@as(f64, 96), plate_top[0].area, CLOSE);
     // (100 · 5 − 4 · 7) / 96 in each of x and y
     const c = (100.0 * 5 - 4.0 * 7) / 96.0;
-    try expectVec(.{ c, c, 1 }, plate_top[0].centroid);
+    try expectVec(.{ c, c, 1 }, plate_top[0].centroid, CLOSE);
 
     var cyl = try primitives.cylinder(testing.allocator, tol, 2, 3, false, &diag);
     defer cyl.deinit();
@@ -87,7 +85,7 @@ test "faces: a stadium slab's top is its exact area and centroid; a plate's top 
     defer testing.allocator.free(cap);
     try testing.expectEqual(@as(usize, 1), cap.len);
     try testing.expectApproxEqAbs(4 * PI, cap[0].area, CLOSE);
-    try expectVec(.{ 0, 0, 3 }, cap[0].centroid);
+    try expectVec(.{ 0, 0, 3 }, cap[0].centroid, CLOSE);
     const side = try faces.byDirection(testing.allocator, &cyl, .{ 1, 0, 0 }, &diag);
     defer testing.allocator.free(side);
     try testing.expectEqual(@as(usize, 0), side.len);

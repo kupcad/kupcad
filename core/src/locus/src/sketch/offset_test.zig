@@ -23,6 +23,9 @@ const test_bodies = @import("../construct/test_bodies.zig");
 const check = @import("../topology/check.zig");
 const overlap = @import("overlap.zig");
 const oracle = @import("../boolean/oracle_test.zig");
+const test_helpers = @import("../test_helpers.zig");
+const areaOf = test_helpers.areaOf;
+const movedPoint = test_helpers.movedPoint;
 
 const tol = Tolerance.fromZone(1e-5);
 const PI = std.math.pi;
@@ -149,12 +152,6 @@ const END_TOUCH_MOVES = [_]struct { angle: f64, shift: Vec2 }{
     .{ .angle = 0.014142253476507214, .shift = .{ -2.5e6, -2.5e6 } },
 };
 const END_TOUCH_AREA_CLOSE: f64 = 1e-6;
-
-fn areaOf(body: *const Body) !f64 {
-    var diag = Diagnostics.init(talloc.allocator());
-    defer diag.deinit();
-    return (try mass.mass(body, .{}, &diag)).area;
-}
 
 fn grown(sheet: *const Body, delta: f64, join: offset.Join, diag: *Diagnostics) !Body {
     return offset.offset(talloc.allocator(), sheet, delta, join, 2, .{}, diag);
@@ -875,10 +872,6 @@ fn circleOutline(c: Vec2, r: f64) [2]primitives.OutlineEdge {
         .{ .a = bottom, .b = top, .arc = .{ .c = c, .r = r, .ccw = true } },
         .{ .a = top, .b = bottom, .arc = .{ .c = c, .r = r, .ccw = true } },
     };
-}
-
-fn movedPoint(p: Vec2, turn: Vec2, shift: Vec2) Vec2 {
-    return .{ turn[0] * p[0] - turn[1] * p[1] + shift[0], turn[1] * p[0] + turn[0] * p[1] + shift[1] };
 }
 
 test "offset: a hole touching itself where its side is tangent to a disc, shrunk with caps, is as large wherever it is, mirrored or not (the find fi)" {

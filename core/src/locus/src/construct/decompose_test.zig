@@ -3,30 +3,19 @@
 
 const std = @import("std");
 const testing = std.testing;
-const vec = @import("../math/vec.zig");
-const mat = @import("../math/mat.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const diagnostics = @import("../diagnostics.zig");
 const Body = @import("../topology/body.zig").Body;
 const check = @import("../topology/check.zig");
-const primitives = @import("primitives.zig");
-const transform = @import("transform.zig");
 const mass = @import("../measure/mass.zig");
 const pipeline = @import("../boolean/pipeline.zig");
 const decompose = @import("decompose.zig");
+const helpers = @import("../boolean/pipeline_test.zig");
+const box = helpers.box;
 const Diagnostics = diagnostics.Diagnostics;
-const Vec3 = vec.Vec3;
 
 const tol = Tolerance.fromZone(1e-5);
 const CLOSE = 1e-9;
-
-fn box(lo: Vec3, hi: Vec3) !Body {
-    var diag = Diagnostics.init(testing.allocator);
-    defer diag.deinit();
-    var unit = try primitives.box(testing.allocator, tol, hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], false, &diag);
-    defer unit.deinit();
-    return transform.transform(testing.allocator, &unit, &mat.Affine.translate(lo), .{}, &diag);
-}
 
 fn combine(a: *const Body, b: *const Body, op: pipeline.Op) !Body {
     var diag = Diagnostics.init(testing.allocator);

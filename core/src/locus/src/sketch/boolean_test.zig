@@ -19,6 +19,9 @@ const test_bodies = @import("../construct/test_bodies.zig");
 const check = @import("../topology/check.zig");
 const overlay = @import("overlay.zig");
 const tessellate = @import("../mesh/tessellate.zig");
+const test_helpers = @import("../test_helpers.zig");
+const areaOf = test_helpers.areaOf;
+const expectCounts = test_helpers.expectCounts;
 const Vec2 = vec.Vec2;
 
 const tol = Tolerance.fromZone(1e-5);
@@ -57,20 +60,6 @@ const HD_SQUARE = [_]Vec2{ .{ 0, -1 }, .{ 3, -1 }, .{ 3, 3 }, .{ 0, 3 } };
 /// two circles to the overlay (`canonical.sameCircle`); 0.3 zones apart, one.
 const ARC_APART = [2]f64{ 0.9, 0.5 };
 const ARC_WELDED = [2]f64{ 0.2, 0.1 };
-
-fn areaOf(body: *const Body) !f64 {
-    var diag = Diagnostics.init(talloc.allocator());
-    defer diag.deinit();
-    return (try mass.mass(body, .{}, &diag)).area;
-}
-
-fn expectCounts(body: *const Body, vertices: usize, edges: usize, faces: usize, loops: usize) !void {
-    const c = body.counts();
-    try testing.expectEqual(vertices, c.vertices);
-    try testing.expectEqual(edges, c.edges);
-    try testing.expectEqual(faces, c.faces);
-    try testing.expectEqual(loops, c.loops);
-}
 
 fn moved(sheet: *const Body, dx: f64, dy: f64, diag: *Diagnostics) !Body {
     return transform.transform(talloc.allocator(), sheet, &mat.Affine.translate(.{ dx, dy, 0 }), .{}, diag);

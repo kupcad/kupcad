@@ -22,7 +22,6 @@ const primitives = @import("../construct/primitives.zig");
 const sweep = @import("../construct/sweep.zig");
 const transform = @import("../construct/transform.zig");
 const test_bodies = @import("../construct/test_bodies.zig");
-const mass = @import("../measure/mass.zig");
 const hull = @import("../construct/hull.zig");
 const section = @import("section.zig");
 const helpers = @import("pipeline_test.zig");
@@ -31,6 +30,8 @@ const oracle = @import("oracle_test.zig");
 const sketch_query = @import("../sketch/query.zig");
 const point_in_body = @import("../query/point_in_body.zig");
 const FaceIndex = @import("../query/index.zig").FaceIndex;
+const test_helpers = @import("../test_helpers.zig");
+const areaOf = test_helpers.areaOf;
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 
@@ -351,12 +352,6 @@ fn sliced(body: *const Body, height: f64) !Body {
     try testing.expect(report.ok());
     for (sheet.geometry.points.items) |p| try testing.expectEqual(@as(f64, 0), p[2]);
     return sheet;
-}
-
-fn areaOf(sheet: *const Body) !f64 {
-    var diag = Diagnostics.init(talloc.allocator());
-    defer diag.deinit();
-    return (try mass.mass(sheet, .{}, &diag)).area;
 }
 
 /// The section's area at `height`, against `want` (relative), and its face count.

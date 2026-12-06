@@ -33,6 +33,9 @@ const pipeline = @import("pipeline.zig");
 const trim = @import("trim.zig");
 const section = @import("section.zig");
 const helpers = @import("pipeline_test.zig");
+const box = helpers.box;
+const polyhedron = helpers.polyhedron;
+const tetrahedron = helpers.tetrahedron;
 const corpus = @import("corpus_test.zig");
 const check_test = @import("../topology/check_test.zig");
 const Vec3 = vec.Vec3;
@@ -152,25 +155,6 @@ const Coverage = struct {
         self.findings(diag);
     }
 };
-
-fn box(lo: Vec3, hi: Vec3) !Body {
-    return helpers.box(lo, hi);
-}
-
-fn polyhedron(points: []const Vec3, triangles: []const [3]u32) !Body {
-    var diag = Diagnostics.init(testing.allocator);
-    defer diag.deinit();
-    return primitives.polyhedron(testing.allocator, tol, points, triangles, &diag);
-}
-
-/// A tetrahedron on `apex` and three other corners, wound outward (as degeneracy_test.zig's).
-fn tetrahedron(apex: Vec3, p: Vec3, q: Vec3, r: Vec3) !Body {
-    // Outward: the base seen from the apex runs clockwise
-    const n = vec.cross(vec.sub(q, p), vec.sub(r, p));
-    const flip = vec.dot(n, vec.sub(apex, p)) > 0;
-    const base: [3]u32 = if (flip) .{ 1, 3, 2 } else .{ 1, 2, 3 };
-    return polyhedron(&.{ apex, p, q, r }, &.{ base, .{ 0, base[1], base[0] }, .{ 0, base[2], base[1] }, .{ 0, base[0], base[2] } });
-}
 
 // --- the cases of the refusal reasons ---
 

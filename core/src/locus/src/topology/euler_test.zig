@@ -10,6 +10,8 @@ const Body = @import("body.zig").Body;
 const traverse = @import("traverse.zig");
 const euler = @import("euler.zig");
 const check = @import("check.zig");
+const test_helpers = @import("../test_helpers.zig");
+const expectValid = test_helpers.expectValidAt;
 const Vec3 = vec.Vec3;
 const CoedgeIndex = types.CoedgeIndex;
 const VertexIndex = types.VertexIndex;
@@ -152,18 +154,6 @@ const Signature = struct {
         return true;
     }
 };
-
-fn expectValid(body: *const Body, level: check.Level) !void {
-    var report = try check.run(testing.allocator, body, level);
-    defer report.deinit(testing.allocator);
-    if (report.first()) |f| {
-        var buf: [256]u8 = undefined;
-        var w: std.Io.Writer = .fixed(&buf);
-        try f.format(&w);
-        std.debug.print("checker: {s}\n", .{w.buffered()});
-    }
-    try testing.expect(report.ok());
-}
 
 /// The geometric rules on a copy turned outward: these sequences lay their loops clockwise
 /// seen from outside (check_test.turnOutward), which the structural rules allow and the

@@ -16,6 +16,8 @@ const curves = @import("../geometry/curves.zig");
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const curve_surface = @import("curve_surface.zig");
 const surface_surface = @import("surface_surface.zig");
+const test_helpers = @import("../test_helpers.zig");
+const expectVec = test_helpers.expectVec;
 const Plane = curve_surface.Plane;
 const Frame = geometry.Frame;
 const Surface = surfaces.Surface;
@@ -46,16 +48,12 @@ fn expectRefused(surface: Surface, height: f64) !void {
     try testing.expectEqual(.not_implemented, diag.first().?.code);
 }
 
-fn expectVec(want: Vec3, got: Vec3) !void {
-    for (0..3) |k| try testing.expectApproxEqAbs(want[k], got[k], CLOSE);
-}
-
 /// A circle turning counter-clockwise seen from above, about `c` of radius `r`.
 fn expectCircle(c: Vec3, r: f64, curve: curves.Curve) !void {
     const circle = curve.circle;
-    try expectVec(c, circle.c);
+    try expectVec(c, circle.c, CLOSE);
     try testing.expectApproxEqAbs(r, circle.r, CLOSE);
-    try expectVec(vec.Z3, circle.normal());
+    try expectVec(vec.Z3, circle.normal(), CLOSE);
 }
 
 test "planeSurface: a plane across another is a line in both; parallel ones coincide or miss" {
@@ -85,7 +83,7 @@ test "planeSurface: a cylinder is a circle along the normal, two lines lying in 
     var ys: [2]f64 = undefined;
     for (two.slice(), &ys) |curve, *y| {
         try testing.expectApproxEqAbs(@as(f64, 2.5), curve.line.o[2], CLOSE);
-        try expectVec(vec.X3, .{ @abs(curve.line.d[0]), curve.line.d[1], curve.line.d[2] });
+        try expectVec(vec.X3, .{ @abs(curve.line.d[0]), curve.line.d[1], curve.line.d[2] }, CLOSE);
         y.* = curve.line.o[1];
     }
     std.mem.sort(f64, &ys, {}, std.sort.asc(f64));
@@ -99,7 +97,7 @@ test "planeSurface: a cylinder is a circle along the normal, two lines lying in 
     const ellipse = (try traceAt(tilted, 0)).curves[0].ellipse;
     try testing.expectApproxEqAbs(@as(f64, 2), ellipse.a, CLOSE);
     try testing.expectApproxEqAbs(@as(f64, 1), ellipse.b, CLOSE);
-    try expectVec(vec.Z3, ellipse.normal());
+    try expectVec(vec.Z3, ellipse.normal(), CLOSE);
     // Every point of it on the cylinder: its distance from the axis is the radius
     for (0..8) |k| {
         const p = curves.Curve.eval(.{ .ellipse = ellipse }, @as(f64, @floatFromInt(k)) * PI / 4.0);

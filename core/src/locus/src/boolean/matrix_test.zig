@@ -43,6 +43,7 @@ const check = @import("../topology/check.zig");
 const types = @import("../topology/types.zig");
 const pipeline = @import("pipeline.zig");
 const helpers = @import("pipeline_test.zig");
+const touchingPair = helpers.touchingPair;
 const oracle = @import("oracle_test.zig");
 const drawn = @import("degeneracy_test.zig");
 const Vec3 = vec.Vec3;
@@ -1192,17 +1193,6 @@ test "edge matrix: two solids touching along a line, a face turned about that li
         try run(&tally, try std.fmt.bufPrint(&name, "zone ×{d}, turned {d}, {d} tolerances off the line", .{ ratio, phi, d }), touchingPair(ZONE), turnedCutter(ZONE * ratio, phi, d * x), false);
     };
     try tally.finish();
-}
-
-/// Two boxes touching along the line x = y = 1, z 0..2, united: one body of two solids.
-fn touchingPair(zone: f64) !Body {
-    var left = try helpers.boxAt(Tolerance.fromZone(zone), .{ 0, 0, 0 }, .{ 1, 1, 2 });
-    defer left.deinit();
-    var right = try helpers.boxAt(Tolerance.fromZone(zone), .{ 1, 1, 0 }, .{ 2, 2, 2 });
-    defer right.deinit();
-    var diag = Diagnostics.init(talloc.allocator());
-    defer diag.deinit();
-    return pipeline.boolean(talloc.allocator(), &left, &right, .@"union", .{}, &diag, null);
 }
 
 /// A box whose top-in-y face lies on y = 1 + `off` from x = -2 to 4, z -0.5..2.5 (past the

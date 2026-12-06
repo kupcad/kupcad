@@ -74,6 +74,8 @@ const TEST_HELPERS = [_][]const u8{
     "test_alloc.zig",
     // The test families' moves (only tests import it)
     "test_moves.zig",
+    // The checks and measures the test files share (only tests import it)
+    "test_helpers.zig",
 };
 
 const MAX_SOURCE = 1 << 22;

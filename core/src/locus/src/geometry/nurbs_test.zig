@@ -3,16 +3,13 @@ const testing = std.testing;
 const vec = @import("../math/vec.zig");
 const types = @import("types.zig");
 const nurbs = @import("nurbs.zig");
-const Vec3 = vec.Vec3;
+const test_helpers = @import("../test_helpers.zig");
+const expectVec = test_helpers.expectVec;
 const Vec4 = vec.Vec4;
 
 const H: f64 = 1e-6;
 /// The step for second differences: rounding error grows as 1/H², truncation as H².
 const H2: f64 = 1e-4;
-
-fn expectVec(expected: Vec3, actual: Vec3, tol: f64) !void {
-    for (0..3) |k| try testing.expectApproxEqAbs(expected[k], actual[k], tol);
-}
 
 test "findSpan and basisFuns: the book's example (Ex 2.3), and the end of the domain" {
     // U = {0,0,0,1,2,3,4,4,5,5,5}, p = 2, n = 7: at u = 5/2 the span is 4 and the basis

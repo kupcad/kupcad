@@ -5,6 +5,8 @@ const types = @import("types.zig");
 const curves = @import("curves.zig");
 const surfaces = @import("surfaces.zig");
 const nurbs = @import("nurbs.zig");
+const test_helpers = @import("../test_helpers.zig");
+const expectVec = test_helpers.expectVec;
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 const Frame = types.Frame;
@@ -22,10 +24,6 @@ const THIN_TRIANGLES: usize = 2000;
 const THIN_HEIGHTS = [_]f64{ 1e-3, 1e-5, 1e-7 };
 const THIN_FAR: f64 = 3e5;
 const SKEW_DIRECTIONS = [_]Vec3{ .{ 1, 0, 1 }, .{ -1, 0, 1 }, .{ 0, 1, 1 }, .{ 0, -1, 1 }, .{ 1, 1, 1 }, .{ 2, 0, 1 }, .{ 1, 0, 0.5 }, .{ 1, 0, -1 }, .{ 1, 0, 3 }, .{ -3, 2, 0.4 } };
-
-fn expectVec(expected: Vec3, actual: Vec3, tol: f64) !void {
-    for (0..3) |k| try testing.expectApproxEqAbs(expected[k], actual[k], tol);
-}
 
 /// Derivatives against central differences, the normal unit and along `du × dv`.
 fn expectContract(s: Surface, u: f64, v: f64) !void {

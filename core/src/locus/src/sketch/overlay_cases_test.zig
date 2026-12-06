@@ -13,13 +13,14 @@ const Diagnostics = diagnostics.Diagnostics;
 const Body = @import("../topology/body.zig").Body;
 const primitives = @import("../construct/primitives.zig");
 const transform = @import("../construct/transform.zig");
-const mass = @import("../measure/mass.zig");
 const boolean = @import("boolean.zig");
 const offset = @import("offset.zig");
 const sweep = @import("../construct/sweep.zig");
 const section = @import("../boolean/section.zig");
 const overlap = @import("overlap.zig");
 const check = @import("../topology/check.zig");
+const test_helpers = @import("../test_helpers.zig");
+const areaOf = test_helpers.areaOf;
 const Vec2 = vec.Vec2;
 
 const tol = Tolerance.fromZone(1e-5);
@@ -35,12 +36,6 @@ const HQ_SLICES = [_]f64{ 0, 0.37 };
 const HQ_HEIGHT: f64 = 2;
 
 const Outcome = struct { made: bool, code: ?diagnostics.Code = null, faces: usize = 0, loops: usize = 0, edges: usize = 0, vertices: usize = 0, area: f64 = 0, checker_ok: bool = false, sheet_rule: ?diagnostics.Code = null };
-
-fn areaOf(body: *const Body) !f64 {
-    var diag = Diagnostics.init(talloc.allocator());
-    defer diag.deinit();
-    return (try mass.mass(body, .{}, &diag)).area;
-}
 
 fn sheetRule(sheet: *const Body) !?diagnostics.Code {
     var diag = Diagnostics.init(talloc.allocator());

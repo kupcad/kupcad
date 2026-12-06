@@ -69,6 +69,8 @@ const geometry = @import("geometry/types.zig");
 const types = @import("topology/types.zig");
 const chords = @import("mesh/chords.zig");
 const curves = @import("geometry/curves.zig");
+const test_helpers = @import("test_helpers.zig");
+const movedPoint = test_helpers.movedPoint;
 const Vec2 = vec.Vec2;
 const Diagnostics = diagnostics.Diagnostics;
 
@@ -984,11 +986,6 @@ fn mirroredPoint(p: Vec2, axis: usize) Vec2 {
     var q = p;
     q[axis] = -q[axis];
     return q;
-}
-
-/// `p` turned about the origin by the angle whose cosine and sine are `turn`, then shifted.
-fn movedPoint(p: Vec2, turn: Vec2, shift: Vec2) Vec2 {
-    return .{ turn[0] * p[0] - turn[1] * p[1] + shift[0], turn[1] * p[0] + turn[0] * p[1] + shift[1] };
 }
 
 /// The overlay's labels against a count of their own: at a point inside each face (just

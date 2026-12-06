@@ -8,6 +8,8 @@ const surfaces = @import("surfaces.zig");
 const nurbs = @import("nurbs.zig");
 const transform = @import("transform.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
+const test_helpers = @import("../test_helpers.zig");
+const expectVec = test_helpers.expectVec;
 const Vec3 = vec.Vec3;
 const Affine = mat.Affine;
 const Frame = types.Frame;
@@ -25,10 +27,6 @@ const ER_MIRROR_NORMALS = [_]Vec3{ vec.X3, vec.Y3, vec.Z3 };
 /// under a map, the direction and its v rounded otherwise (the audit of order and frame,
 /// 2026-11-27; er's rule for lines).
 const SKEW_EXTRUSION: Vec3 = .{ 1, 0, 1 };
-
-fn expectVec(expected: Vec3, actual: Vec3, t: f64) !void {
-    for (0..3) |k| try testing.expectApproxEqAbs(expected[k], actual[k], t);
-}
 
 /// A rigid move with a rotation, a uniform scale, a mirror, and a stretch.
 const rigid = Affine.translate(.{ 1, -2, 3 }).compose(&Affine.rotate(vec.normalized(.{ 1, 1, 0 }).?, 0.7));

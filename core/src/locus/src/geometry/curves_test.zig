@@ -4,6 +4,8 @@ const talloc = @import("../test_alloc.zig");
 const vec = @import("../math/vec.zig");
 const types = @import("types.zig");
 const curves = @import("curves.zig");
+const test_helpers = @import("../test_helpers.zig");
+const expectVec = test_helpers.expectVec;
 const Vec3 = vec.Vec3;
 const Curve = curves.Curve;
 
@@ -12,10 +14,6 @@ const Curve = curves.Curve;
 const H: f64 = 1e-6;
 const H2: f64 = 1e-4;
 const DERIV_TOL: f64 = 1e-6;
-
-fn expectVec(expected: Vec3, actual: Vec3, tol: f64) !void {
-    for (0..3) |k| try testing.expectApproxEqAbs(expected[k], actual[k], tol);
-}
 
 /// Checks a curve's derivatives against central differences at `t`.
 fn expectDerivatives(curve: Curve, t: f64) !void {

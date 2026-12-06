@@ -16,6 +16,7 @@ const traverse = @import("../topology/traverse.zig");
 const types = @import("../topology/types.zig");
 const pipeline = @import("pipeline.zig");
 const helpers = @import("pipeline_test.zig");
+const touchingPair = helpers.touchingPair;
 const degeneracy = @import("degeneracy_test.zig");
 const hull_mod = @import("../construct/hull.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
@@ -1097,18 +1098,6 @@ fn expectEveryOpAlikeMirrored(a: *const Body, b: *const Body) !void {
     try testing.expectEqual(0, differing);
 }
 
-/// Two boxes touching along the line x = y = 1, z 0..2, at `zone`, united: one body of two
-/// solids (the edge matrix's `touchingPair`).
-fn probeTouchingPair(zone: f64) !Body {
-    var left = try helpers.boxAt(Tolerance.fromZone(zone), .{ 0, 0, 0 }, .{ 1, 1, 2 });
-    defer left.deinit();
-    var right = try helpers.boxAt(Tolerance.fromZone(zone), .{ 1, 1, 0 }, .{ 2, 2, 2 });
-    defer right.deinit();
-    var diag = Diagnostics.init(talloc.allocator());
-    defer diag.deinit();
-    return pipeline.boolean(talloc.allocator(), &left, &right, .@"union", .{}, &diag, null);
-}
-
 /// A box whose face lies on y = 1 + `off`, turned by `PROBE_CUTTER_TURN` about the line
 /// x = y = 1 (the edge matrix's `turnedCutter`).
 fn probeCutter(zone: f64, off: f64) !Body {
@@ -1147,7 +1136,7 @@ test "ties: a shell's probe point at a face's boundary to rounding says nothing,
     // the operands' order
     for (PROBE_CUTTER_ZONES) |zone| for (PROBE_CUTTER_OFFS) |off| {
         errdefer std.debug.print("zone {e}, the cutter {d} tolerances off\n", .{ zone, off });
-        var pair = try probeTouchingPair(PROBE_ZONE);
+        var pair = try touchingPair(PROBE_ZONE);
         defer pair.deinit();
         var cutter = try probeCutter(zone, off * Tolerance.merge(Tolerance.fromZone(PROBE_ZONE), Tolerance.fromZone(zone)).xsect);
         defer cutter.deinit();

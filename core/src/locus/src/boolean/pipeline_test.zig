@@ -129,6 +129,35 @@ pub fn boxAt(t: Tolerance, lo: Vec3, hi: Vec3) !Body {
     return transform.transform(talloc.allocator(), &unit, &mat.Affine.translate(lo), .{}, &diag);
 }
 
+/// A solid from triangles over `points`, each counter-clockwise seen from outside
+/// (`primitives.polyhedron`).
+pub fn polyhedron(points: []const Vec3, triangles: []const [3]u32) !Body {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    return primitives.polyhedron(talloc.allocator(), tol, points, triangles, &diag);
+}
+
+/// A tetrahedron on `apex` and three other corners, wound outward.
+pub fn tetrahedron(apex: Vec3, p: Vec3, q: Vec3, r: Vec3) !Body {
+    // Outward: the base seen from the apex runs clockwise
+    const n = vec.cross(vec.sub(q, p), vec.sub(r, p));
+    const flip = vec.dot(n, vec.sub(apex, p)) > 0;
+    const base: [3]u32 = if (flip) .{ 1, 3, 2 } else .{ 1, 2, 3 };
+    return polyhedron(&.{ apex, p, q, r }, &.{ base, .{ 0, base[1], base[0] }, .{ 0, base[2], base[1] }, .{ 0, base[0], base[2] } });
+}
+
+/// Two boxes touching along the line x = y = 1, z 0..2, at `zone`, united: one body of two
+/// solids.
+pub fn touchingPair(zone: f64) !Body {
+    var left = try boxAt(Tolerance.fromZone(zone), .{ 0, 0, 0 }, .{ 1, 1, 2 });
+    defer left.deinit();
+    var right = try boxAt(Tolerance.fromZone(zone), .{ 1, 1, 0 }, .{ 2, 2, 2 });
+    defer right.deinit();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    return pipeline.boolean(talloc.allocator(), &left, &right, .@"union", .{}, &diag, null);
+}
+
 /// `a op b`, checked: every rule of the checker and the overlap rules pass it, and its
 /// report fits it.
 pub fn sound(a: *const Body, b: *const Body, op: Op) !Body {

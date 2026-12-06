@@ -9,6 +9,8 @@ const vec = @import("../math/vec.zig");
 const trig = @import("../math/trig.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const overlay = @import("overlay.zig");
+const test_helpers = @import("../test_helpers.zig");
+const movedPoint = test_helpers.movedPoint;
 const Overlay = overlay.Overlay;
 const Vec2 = vec.Vec2;
 
@@ -476,13 +478,6 @@ fn fourArcs(c: Vec2, r: f64, ends: Ends) [QUARTER_TURNS]overlay.InputEdge {
     var arcs: [QUARTER_TURNS]overlay.InputEdge = undefined;
     for (&arcs, 0..) |*arc, k| arc.* = .{ .a = vec.add2(c, endOf(ends, k, r)), .b = vec.add2(c, endOf(ends, (k + 1) % QUARTER_TURNS, r)), .arc = .{ .c = c, .r = r, .ccw = true } };
     return arcs;
-}
-
-/// `p` turned about the origin by the angle whose cosine and sine are `turn`, then
-/// shifted: as the fuzzer moves a whole arrangement, the turn's rounding with it (the
-/// cosine of a quarter turn is 6.1e-17, not 0).
-fn movedPoint(p: Vec2, turn: Vec2, shift: Vec2) Vec2 {
-    return .{ turn[0] * p[0] - turn[1] * p[1] + shift[0], turn[1] * p[0] + turn[0] * p[1] + shift[1] };
 }
 
 /// Edge `e` moved as `movedPoint` moves its ends and its arc's centre.

@@ -11,7 +11,6 @@ const Tolerance = @import("../tolerance.zig").Tolerance;
 const diagnostics = @import("../diagnostics.zig");
 const types = @import("../topology/types.zig");
 const Body = @import("../topology/body.zig").Body;
-const primitives = @import("../construct/primitives.zig");
 const transform = @import("../construct/transform.zig");
 const mat = @import("../math/mat.zig");
 const in_face = @import("../query/in_face.zig");
@@ -20,6 +19,8 @@ const incidence = @import("../geometry/incidence.zig");
 const imprint = @import("imprint.zig");
 const classify = @import("classify.zig");
 const planar_faces = @import("../intersect/planar_faces.zig");
+const helpers = @import("pipeline_test.zig");
+const box = helpers.box;
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
 
@@ -109,14 +110,6 @@ const BAND_CROSSINGS = [_]struct { way: Vec3, normal: Vec3 }{
 };
 /// Where each run of the paves is; the refusal test reads it.
 var stage: pave.Stage = .vertex_vertex;
-
-fn box(lo: Vec3, hi: Vec3) !Body {
-    var diag = Diagnostics.init(testing.allocator);
-    defer diag.deinit();
-    var unit = try primitives.box(testing.allocator, tol, hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], false, &diag);
-    defer unit.deinit();
-    return transform.transform(testing.allocator, &unit, &mat.Affine.translate(lo), .{}, &diag);
-}
 
 /// The face of `body` facing along `normal`.
 fn facing(body: *const Body, normal: Vec3) u32 {
@@ -301,7 +294,6 @@ test "paves: two solids of an operand touching along a line meet there by their 
     // across the line's middle, was refused (`below_feature_size`): the faces of the two
     // solids on either side of the vertex there meet at it only through the edges' copies
     const pipeline = @import("pipeline.zig");
-    const helpers = @import("pipeline_test.zig");
     var p = try box(.{ 0, 0, 0 }, .{ 1, 1, 1 });
     defer p.deinit();
     var q = try box(.{ 1, 1, 0 }, .{ 2, 2, 1 });

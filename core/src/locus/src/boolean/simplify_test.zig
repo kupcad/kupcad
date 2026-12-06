@@ -22,6 +22,8 @@ const curves = @import("../geometry/curves.zig");
 const canonical = @import("../geometry/canonical.zig");
 const select = @import("select.zig");
 const Affine = @import("../math/mat.zig").Affine;
+const test_helpers = @import("../test_helpers.zig");
+const expectValidAt = test_helpers.expectValidAt;
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
 
@@ -248,7 +250,7 @@ fn expectTiedChain(lift: f64, farther: f64, mirrored: bool, top_first: bool) !vo
         var log: simplify.Log = .{};
         defer log.deinit(testing.allocator);
         try simplify.run(&body, &diag, &log);
-        try expectValid(&body);
+        try expectValidAt(&body, .global);
         try testing.expectEqual(@as(usize, 13), body.counts().edges);
         try testing.expectEqual(@as(usize, 9), body.counts().vertices);
     }
@@ -273,13 +275,6 @@ fn vertexAt(body: *const Body, p: Vec3) types.VertexIndex {
     unreachable;
 }
 
-fn expectValid(body: *const Body) !void {
-    var report = try check.run(testing.allocator, body, .global);
-    defer report.deinit(testing.allocator);
-    if (report.first()) |f| std.debug.print("checker: {f}\n", .{f});
-    try testing.expect(report.ok());
-}
-
 test "simplify: two faces on one plane become one, and the vertices left on straight edges go" {
     var body = try splitTop(0, 0);
     defer body.deinit();
@@ -296,7 +291,7 @@ test "simplify: two faces on one plane become one, and the vertices left on stra
     try testing.expect((merge[0] == 1 and merge[1] == 2) or (merge[0] == 2 and merge[1] == 1));
     try testing.expectEqual(@as(usize, 7), log.faces.len);
     try testing.expectEqual(@import("../topology/body.zig").Body.Remap.NONE, log.faces[merge[0]]);
-    try expectValid(&body);
+    try expectValidAt(&body, .global);
     // A cube: the split's edge and its two vertices gone
     const counts = body.counts();
     try testing.expectEqual(@as(usize, 6), counts.faces);
@@ -310,7 +305,7 @@ test "simplify: two faces on one plane of different attributes stay two" {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
     try simplify.run(&body, &diag, null);
-    try expectValid(&body);
+    try expectValidAt(&body, .global);
     const counts = body.counts();
     try testing.expectEqual(@as(usize, 7), counts.faces);
     try testing.expectEqual(@as(usize, 10), counts.vertices);
@@ -366,7 +361,7 @@ test "simplify: an edge shorter than the minimum feature size collapses into its
     defer before.deinit(testing.allocator);
     try testing.expectEqual(diagnostics.Code.edge_too_short, before.first().?.code);
     try simplify.run(&body, &diag, null);
-    try expectValid(&body);
+    try expectValidAt(&body, .global);
     const counts = body.counts();
     try testing.expectEqual(@as(usize, 6), counts.faces);
     try testing.expectEqual(@as(usize, 12), counts.edges);
@@ -411,7 +406,7 @@ test "simplify: an edge the checker finds too short by its chord collapses, thou
     try testing.expectEqual(diagnostics.Code.edge_too_short, before.first().?.code);
     try testing.expect(ends_apart > 2 * tol.zone and along < 2 * tol.zone);
     try simplify.run(&body, &diag, null);
-    try expectValid(&body);
+    try expectValidAt(&body, .global);
     try testing.expectEqual(@as(usize, 8), body.counts().vertices);
 }
 
@@ -460,7 +455,7 @@ test "simplify: a short edge collapses into the end nearer the line moved to it,
     defer before.deinit(testing.allocator);
     try testing.expectEqual(diagnostics.Code.edge_too_short, before.first().?.code);
     try simplify.run(&body, &diag, null);
-    try expectValid(&body);
+    try expectValidAt(&body, .global);
     try testing.expectEqual(@as(usize, 8), body.counts().vertices);
     // The new vertex kept, the corner gone (by their points: simplify renumbers)
     var at_q = false;
@@ -501,7 +496,7 @@ test "simplify: two faces on planes the same within the tolerance, of two record
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
     try simplify.run(&body, &diag, null);
-    try expectValid(&body);
+    try expectValidAt(&body, .global);
     const counts = body.counts();
     try testing.expectEqual(@as(usize, 7), counts.faces);
     try testing.expectEqual(@as(usize, 10), counts.vertices);
@@ -554,9 +549,9 @@ test "simplify: a run joined into one edge gives the run's ends the joined edge'
     body.edge(far_piece).gap = COVERED_GAP;
     body.vertex(split.vertex).gap = COVERED_GAP;
     body.vertex(vertexAt(&body, far)).gap = COVERED_GAP;
-    try expectValid(&body);
+    try expectValidAt(&body, .global);
     try simplify.run(&body, &diag, null);
-    try expectValid(&body);
+    try expectValidAt(&body, .global);
     try testing.expectEqual(@as(usize, 8), body.counts().vertices);
     try testing.expect(body.vertex(vertexAt(&body, near)).gap >= COVERED_GAP);
 }
@@ -606,7 +601,7 @@ test "simplify: a short edge collapsed gives the vertex kept the gaps of the edg
         defer before.deinit(testing.allocator);
         try testing.expectEqual(diagnostics.Code.edge_too_short, before.first().?.code);
         try simplify.run(&body, &diag, null);
-        try expectValid(&body);
+        try expectValidAt(&body, .global);
         try testing.expectEqual(@as(usize, 8), body.counts().vertices);
         // The corner kept (the end nearer the line moved to it, which runs through it),
         // with the gap of the edge moved to it
@@ -685,7 +680,7 @@ test "simplify: a short edge collapses into the same end whichever way it runs" 
             results[i] = .{ .refused = true, .vertices = 0, .kept = null };
             continue;
         };
-        try expectValid(&body);
+        try expectValidAt(&body, .global);
         const kept: ?Vec3 = for (body.vertices.items, 0..) |v, k| {
             const p = body.point(types.VertexIndex.of(k));
             if (!v.tombstone and p[2] == 0 and vec.length(p) < 1e-3) break p;
@@ -719,7 +714,7 @@ test "simplify: a short edge whose ends lie as far from the lines moved to them 
         var diag = Diagnostics.init(testing.allocator);
         defer diag.deinit();
         try simplify.run(&body, &diag, null);
-        try expectValid(&body);
+        try expectValidAt(&body, .global);
         try testing.expectEqual(@as(usize, 8), body.counts().vertices);
         const back = move.inverse().?;
         const kept: Vec3 = for (body.vertices.items, 0..) |v, k| {
@@ -813,7 +808,7 @@ test "simplify: a chain joined as few either way keeps the vertex whose way lies
             var body = try transform.transform(testing.allocator, &drawn, &move, .{}, &diag);
             defer body.deinit();
             const got: ?Vec3 = if (simplify.run(&body, &diag, null)) kept: {
-                try expectValid(&body);
+                try expectValidAt(&body, .global);
                 try testing.expectEqual(@as(usize, 13), body.counts().edges);
                 try testing.expectEqual(@as(usize, 9), body.counts().vertices);
                 const back = move.inverse().?;
@@ -863,7 +858,7 @@ test "simplify: a short edge whose ends lie a hair from as far from the lines mo
         var diag = Diagnostics.init(testing.allocator);
         defer diag.deinit();
         try simplify.run(&body, &diag, null);
-        try expectValid(&body);
+        try expectValidAt(&body, .global);
         try testing.expectEqual(@as(usize, 8), body.counts().vertices);
         const back = move.inverse().?;
         const kept: Vec3 = for (body.vertices.items, 0..) |v, k| {
@@ -937,7 +932,7 @@ test "simplify: an edge a hair past the minimum feature size is kept or collapse
         var diag = Diagnostics.init(testing.allocator);
         defer diag.deinit();
         try simplify.run(&body, &diag, null);
-        try expectValid(&body);
+        try expectValidAt(&body, .global);
         const within = past <= canonical.largestBand(tol);
         try testing.expectEqual(@as(usize, if (within) 8 else 9), body.counts().vertices);
     };
