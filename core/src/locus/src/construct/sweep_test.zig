@@ -531,6 +531,90 @@ test "revolve: a profile arc across its torus's seam is split there and the ring
     try testing.expect(r2.ok());
 }
 
+/// A profile whose arc runs against its circle across the seam of the torus it sweeps
+/// (audit E1, 2026-12-06), with the axis that puts the seam inside the arc and the volume
+/// Pappus gives the full turn.
+const AgainstSeam = struct { sheet: Body, origin: Vec3, axis: Vec3, volume: f64 };
+
+/// `hole`: a 4 by 3 rectangle with a round hole of radius 0.5 about (0, 1.5), drawn as two
+/// arcs, turned about an axis along −x through (0, −5, 0): the radial direction is +y and
+/// the seam is the hole's top, inside its upper arc, whose one coedge (the hole's, on a
+/// sheet's boundary) runs against it. Otherwise a concave notch of radius 0.5 about
+/// (0, 3) in the rectangle's top, turned about +x through (0, 8, 0): the radial direction
+/// is −y and the seam is the notch's bottom, inside an arc the outer loop runs clockwise.
+fn againstSeam(hole: bool, diag: *Diagnostics) !AgainstSeam {
+    const Arc = primitives.OutlineArc;
+    const rect: f64 = 12;
+    const disc: f64 = std.math.pi * 0.25;
+    if (hole) {
+        const outer = [_]primitives.OutlineEdge{
+            .{ .a = .{ -2, 0 }, .b = .{ 2, 0 } },
+            .{ .a = .{ 2, 0 }, .b = .{ 2, 3 } },
+            .{ .a = .{ 2, 3 }, .b = .{ -2, 3 } },
+            .{ .a = .{ -2, 3 }, .b = .{ -2, 0 } },
+        };
+        const inner = [_]primitives.OutlineEdge{
+            .{ .a = .{ 0.5, 1.5 }, .b = .{ -0.5, 1.5 }, .arc = Arc{ .c = .{ 0, 1.5 }, .r = 0.5, .ccw = true } },
+            .{ .a = .{ -0.5, 1.5 }, .b = .{ 0.5, 1.5 }, .arc = Arc{ .c = .{ 0, 1.5 }, .r = 0.5, .ccw = true } },
+        };
+        const sheet = try primitives.outlines(talloc.allocator(), tol, &.{ &outer, &inner }, diag);
+        // Both centroids 6.5 from the axis
+        return .{ .sheet = sheet, .origin = .{ 0, -5, 0 }, .axis = vec.neg(vec.X3), .volume = 2 * std.math.pi * 6.5 * (rect - disc) };
+    }
+    const outline = [_]primitives.OutlineEdge{
+        .{ .a = .{ -2, 0 }, .b = .{ 2, 0 } },
+        .{ .a = .{ 2, 0 }, .b = .{ 2, 3 } },
+        .{ .a = .{ 2, 3 }, .b = .{ 0.5, 3 } },
+        .{ .a = .{ 0.5, 3 }, .b = .{ -0.5, 3 }, .arc = Arc{ .c = .{ 0, 3 }, .r = 0.5, .ccw = false } },
+        .{ .a = .{ -0.5, 3 }, .b = .{ -2, 3 } },
+        .{ .a = .{ -2, 3 }, .b = .{ -2, 0 } },
+    };
+    const sheet = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, diag);
+    // The rectangle's centroid 6.5 from the axis, the half disc's 5 + 4r/3π
+    const notch = 5 + 4 * 0.5 / (3 * std.math.pi);
+    return .{ .sheet = sheet, .origin = .{ 0, 8, 0 }, .axis = vec.X3, .volume = 2 * std.math.pi * (6.5 * rect - disc / 2 * notch) };
+}
+
+test "revolve: a profile arc running against its circle across the torus's seam (a hole's, a concave notch's) is split there, in place, turned, mirrored in x, y and z and far out (audit E1)" {
+    const transform = @import("transform.zig");
+    const mat = @import("../math/mat.zig");
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const far = mat.Affine.translate(.{ 3e5, -2e5, 1e5 });
+    const turn = mat.Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, 0.7);
+    const moves = [_]mat.Affine{
+        mat.Affine.translate(vec.ZERO3),
+        turn,
+        mat.Affine.mirror(vec.X3),
+        mat.Affine.mirror(vec.Y3),
+        mat.Affine.mirror(vec.Z3),
+        far,
+        far.compose(&turn),
+    };
+    for ([_]bool{ true, false }) |hole| {
+        var made = try againstSeam(hole, &diag);
+        defer made.sheet.deinit();
+        for (moves) |m| {
+            var sheet = try transform.transform(talloc.allocator(), &made.sheet, &m, .{}, &diag);
+            defer sheet.deinit();
+            // A mirror turns the sheet's normal against the axis: the axis turns too, to
+            // keep the profile on the radial side
+            const along = m.vector(made.axis);
+            const axis = if (m.determinant() < 0) vec.neg(along) else along;
+            var ring = try sweep.revolve(talloc.allocator(), &sheet, m.point(made.origin), axis, 2 * std.math.pi, .{}, &diag);
+            defer ring.deinit();
+            try expectValid(&ring);
+            const v = (try mass.mass(&ring, .{}, &diag)).volume;
+            try testing.expectApproxEqRel(made.volume, v, 1e-9);
+            // A partial turn crossing the seam's split the same way has caps
+            var part = try sweep.revolve(talloc.allocator(), &sheet, m.point(made.origin), axis, 4, .{}, &diag);
+            defer part.deinit();
+            try expectValid(&part);
+            try testing.expectApproxEqRel(made.volume * 4 / (2 * std.math.pi), (try mass.mass(&part, .{}, &diag)).volume, 1e-9);
+        }
+    }
+}
+
 test "extrude and revolve: every face swept from a sheet's face keeps its attribute, and a clone keeps them" {
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();

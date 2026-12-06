@@ -509,6 +509,16 @@ hole loop of another, raising genus or merging shells), `mvh/kvh` (isolated vert
 that only relink. After each, in Debug and tests, the structural checker runs; each
 operator has an `op ∘ inverse = identity` property test.
 
+The split-edge form splits the edge, not a use of it (as OCCT's `ShapeUpgrade_SplitCurve`
+does): given either of its coedges, it gives each coedge the edge has a new half, after
+the one along the edge and before the one against it, each when present; a sheet's
+boundary edge has one coedge, which may run against it (every hole arc of a sheet, every
+concave arc of its outer loop: the seam split of `revolve` crashed on one, audit E1,
+2026-12-06). The new edge carries the old one's gap and the new vertex at least that, so
+a gapped edge splits with its gaps still ordered (audit E6). Its inverse `kevJoin` takes
+the coedge along the edge, so an edge with none (a lone coedge against it) is split but
+not joined back.
+
 ### 5.4 Faces without periodicity (decision D7)
 
 Periodic surfaces are covered by faces whose UV boxes do not wrap: a cylinder is two

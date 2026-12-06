@@ -432,6 +432,87 @@ test "mevSplitEdge and kevJoin: an edge splits at a parameter and joins again" {
     try testing.expect(before.eql(&after));
 }
 
+test "mevSplitEdge: an edge splits from either coedge, a sheet's lone coedge running against it too (audit E1)" {
+    // A 4 by 3 sheet with a round hole: every hole edge's one coedge runs against it and
+    // has no partner (a sheet's boundary), the outer loop's run along theirs; each edge of
+    // either loop split at its middle from its first coedge, and a unit box's edges each
+    // split from the coedge running against them, keep the body valid
+    const primitives = @import("../construct/primitives.zig");
+    const Diagnostics = @import("../diagnostics.zig").Diagnostics;
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const Arc = primitives.OutlineArc;
+    const outer = [_]primitives.OutlineEdge{
+        .{ .a = .{ -2, 0 }, .b = .{ 2, 0 } },
+        .{ .a = .{ 2, 0 }, .b = .{ 2, 3 } },
+        .{ .a = .{ 2, 3 }, .b = .{ -2, 3 } },
+        .{ .a = .{ -2, 3 }, .b = .{ -2, 0 } },
+    };
+    const hole = [_]primitives.OutlineEdge{
+        .{ .a = .{ 0.5, 1.5 }, .b = .{ -0.5, 1.5 }, .arc = Arc{ .c = .{ 0, 1.5 }, .r = 0.5, .ccw = true } },
+        .{ .a = .{ -0.5, 1.5 }, .b = .{ 0.5, 1.5 }, .arc = Arc{ .c = .{ 0, 1.5 }, .r = 0.5, .ccw = true } },
+    };
+    var sheet = try primitives.outlines(testing.allocator, tol, &.{ &outer, &hole }, &diag);
+    defer sheet.deinit();
+    var box = try primitives.box(testing.allocator, tol, 1, 1, 1, false, &diag);
+    defer box.deinit();
+    var against: usize = 0;
+    for ([_]*Body{ &sheet, &box }) |b| {
+        const n = b.edges.items.len;
+        for (0..n) |i| {
+            const e = b.edge(types.EdgeIndex.of(i)).*;
+            if (e.flags.tombstone) continue;
+            const first = b.coedge(e.coedge);
+            const c = if (first.same_sense and first.partner != .none) first.partner else e.coedge;
+            against += @intFromBool(!b.coedge(c).same_sense);
+            const t = (e.t0 + e.t1) / 2;
+            const p = try b.geometry.addPoint(testing.allocator, b.geometry.curve(e.curve).eval(t));
+            const r = try euler.mevSplitEdge(b, c, t, p);
+            try testing.expectEqual(t, b.edge(types.EdgeIndex.of(i)).t1);
+            try testing.expectEqual(t, b.edge(r.edge).t0);
+            try testing.expectEqual(e.t1, b.edge(r.edge).t1);
+            try testing.expectEqual(r.vertex, b.edge(r.edge).start);
+            try testing.expectEqual(e.end, b.edge(r.edge).end);
+        }
+        try expectValid(b, .global);
+    }
+    // The hole's two arcs and the box's twelve edges were split from a coedge against them
+    try testing.expectEqual(@as(usize, 14), against);
+    try expectCounts(&sheet, 12, 12, 1, 2, 1);
+    // Outside its edge's range, from either coedge, is refused
+    const c = sheet.edge(types.EdgeIndex.of(0)).coedge;
+    try testing.expectError(error.Invalid, euler.mevSplitEdge(&sheet, c, sheet.edge(types.EdgeIndex.of(0)).t1, sheet.vertex(sheet.edge(types.EdgeIndex.of(0)).start).point));
+}
+
+test "mevSplitEdge: an edge with a gap splits into two halves with it, at a vertex with at least it (audit E6)" {
+    // A unit box whose edges each carry a gap of 1e-7, as do its vertices (a vertex's gap
+    // at least its edges'), each edge split at its middle from one coedge or the other
+    const primitives = @import("../construct/primitives.zig");
+    const Diagnostics = @import("../diagnostics.zig").Diagnostics;
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const gap = 1e-7;
+    for ([_]bool{ true, false }) |along| {
+        var b = try primitives.box(testing.allocator, tol, 1, 1, 1, false, &diag);
+        defer b.deinit();
+        for (b.edges.items) |*e| e.gap = gap;
+        for (b.vertices.items) |*v| v.gap = gap;
+        try expectValid(&b, .global);
+        const n = b.edges.items.len;
+        for (0..n) |i| {
+            const e = b.edge(types.EdgeIndex.of(i)).*;
+            const first = b.coedge(e.coedge);
+            const c = if (first.same_sense == along) e.coedge else first.partner;
+            const t = (e.t0 + e.t1) / 2;
+            const p = try b.geometry.addPoint(testing.allocator, b.geometry.curve(e.curve).eval(t));
+            const r = try euler.mevSplitEdge(&b, c, t, p);
+            try testing.expectEqual(gap, b.edge(r.edge).gap);
+            try testing.expect(b.vertex(r.vertex).gap >= gap);
+        }
+        try expectValid(&b, .global);
+    }
+}
+
 test "kevJoin: a coedge running its edge backward is refused, whatever vertex lies beyond" {
     // The solids fuzzer's find (2026-11-13): given the reverse coedge of the middle of a
     // collinear chain A, B, C, arriving at the A–B vertex, kevJoin took B's forward

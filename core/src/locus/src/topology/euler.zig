@@ -161,26 +161,36 @@ pub fn kevSpur(body: *Body, out: CoedgeIndex) Error!void {
 
 pub const Split = struct { vertex: VertexIndex, edge: EdgeIndex, forward: CoedgeIndex, backward: CoedgeIndex };
 
-/// Make edge, vertex, split form: splits the edge of `coedge` at parameter `t` (strictly
-/// inside its range) with a new vertex at `point`. The edge keeps `[t0, t]`; a new edge
-/// takes `[t, t1]` with its own two coedges, each following its half in its loop.
+/// Make edge, vertex, split form: splits the edge of `coedge` (either of its coedges) at
+/// parameter `t` (strictly inside its range) with a new vertex at `point`. The edge keeps
+/// `[t0, t]`; a new edge takes `[t, t1]` with a coedge for each of the edge's, the one
+/// along the edge following its half in its loop, the one against it coming before its
+/// half. An edge on a sheet's boundary has one coedge, which may run against it: the split
+/// is of the edge, not of a use of it. The new edge carries the old one's gap and the new
+/// vertex at least that (a vertex's gap at least its edges', check.zig `gap_order`).
 pub fn mevSplitEdge(body: *Body, coedge: CoedgeIndex, t: f64, point: geometry.PointIndex) Error!Split {
-    const forward = forwardCoedge(body, coedge);
-    if (!(body.edge(body.coedge(forward).edge).t0 < t and t < body.edge(body.coedge(forward).edge).t1)) return error.Invalid;
+    const c = body.coedge(coedge);
+    const forward = if (c.same_sense) coedge else c.partner;
+    const reverse = if (c.same_sense) c.partner else coedge;
+    if (forward != .none and !body.coedge(forward).same_sense) return error.Invalid;
+    if (reverse != .none and body.coedge(reverse).same_sense) return error.Invalid;
+    const edge = c.edge;
+    if (!(body.edge(edge).t0 < t and t < body.edge(edge).t1)) return error.Invalid;
     try body.reserve(1);
-    const e = body.edge(body.coedge(forward).edge);
-    const vertex = body.addVertex(.{ .point = point }) catch unreachable;
+    const e = body.edge(edge);
+    const vertex = body.addVertex(.{ .point = point, .gap = e.gap }) catch unreachable;
     const far = e.end;
-    const edge2 = body.addEdge(.{ .curve = e.curve, .t0 = t, .t1 = e.t1, .start = vertex, .end = e.end, .flags = e.flags, .regularity = e.regularity, .tag = e.tag }) catch unreachable;
+    const edge2 = body.addEdge(.{ .curve = e.curve, .t0 = t, .t1 = e.t1, .start = vertex, .end = e.end, .gap = e.gap, .flags = e.flags, .regularity = e.regularity, .tag = e.tag }) catch unreachable;
     e.t1 = t;
     e.end = vertex;
-    const f2 = body.addCoedge(.{ .edge = edge2, .same_sense = true, .loop = body.coedge(forward).loop, .pcurve = body.coedge(forward).pcurve }) catch unreachable;
-    body.edge(edge2).coedge = f2;
-    const after_forward = body.coedge(forward).next;
-    link(body, forward, f2);
-    link(body, f2, after_forward);
-    body.vertex(vertex).coedge = f2;
-    const reverse = body.coedge(forward).partner;
+    var f2: CoedgeIndex = .none;
+    if (forward != .none) {
+        // The forward traverses start → end: its new half (vertex → end) comes after it
+        f2 = body.addCoedge(.{ .edge = edge2, .same_sense = true, .loop = body.coedge(forward).loop, .pcurve = body.coedge(forward).pcurve }) catch unreachable;
+        const after_forward = body.coedge(forward).next;
+        link(body, forward, f2);
+        link(body, f2, after_forward);
+    }
     var b2: CoedgeIndex = .none;
     if (reverse != .none) {
         // The reverse traverses end → start: its new half (end → vertex) comes before it
@@ -188,11 +198,17 @@ pub fn mevSplitEdge(body: *Body, coedge: CoedgeIndex, t: f64, point: geometry.Po
         const before_reverse = body.coedge(reverse).prev;
         link(body, before_reverse, b2);
         link(body, b2, reverse);
-        body.coedge(f2).partner = b2;
-        body.coedge(b2).partner = f2;
         // The reverse left the far vertex; now its new half does
         if (body.vertex(far).coedge == reverse) body.vertex(far).coedge = b2;
     }
+    if (f2 != .none and b2 != .none) {
+        body.coedge(f2).partner = b2;
+        body.coedge(b2).partner = f2;
+    }
+    // The forward's new half, when there is one, is the new edge's first coedge and leaves
+    // the new vertex; otherwise the reverse's new half is, and the reverse itself leaves it
+    body.edge(edge2).coedge = if (f2 != .none) f2 else b2;
+    body.vertex(vertex).coedge = if (forward != .none) f2 else reverse;
     debugCheck(body);
     return .{ .vertex = vertex, .edge = edge2, .forward = f2, .backward = b2 };
 }
