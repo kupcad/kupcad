@@ -98,6 +98,14 @@ pub const Circle = struct {
         return vec.cross(self.x, self.y);
     }
 
+    /// Whether the circle, run its own way (`forward`, its parameter increasing) or
+    /// against it, turns counter-clockwise seen from the side `up` points to: how an arc of
+    /// it runs in the coordinates of a plane whose axes turn about `up` (`Frame.turn`, the
+    /// plane's handedness; `Z3` for a sketch's).
+    pub fn ccwAbout(self: Circle, up: Vec3, forward: bool) bool {
+        return (vec.dot(self.normal(), up) > 0) == forward;
+    }
+
     pub fn domain(_: Circle) Domain {
         return .{ .t0 = 0, .t1 = TWO_PI, .periodic = true };
     }

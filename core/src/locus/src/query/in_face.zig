@@ -354,7 +354,7 @@ fn windsPlanar(body: *const Body, f: types.FaceIndex, uv: Vec2, diag: *Diagnosti
     const face = body.face(f);
     if (face.surface.kind != .plane) return null;
     const frame = body.geometry.planes.items[face.surface.index].frame;
-    const up = vec.cross(frame.x, frame.y);
+    const up = frame.turn();
     var inside = false;
     var loops = traverse.Loops.init(body, f);
     while (loops.next() catch return corrupt(diag)) |l| {
@@ -371,7 +371,7 @@ fn windsPlanar(body: *const Body, f: types.FaceIndex, uv: Vec2, diag: *Diagnosti
                     const centre = frame.toLocal(circle.c);
                     // Counter-clockwise in UV when the circle turns the plane's way and
                     // the coedge runs the circle's way, or neither
-                    const ccw = (vec.dot(circle.normal(), up) > 0) == coedge.same_sense;
+                    const ccw = circle.ccwAbout(up, coedge.same_sense);
                     break :arc ray_crossing.arc(a, b, .{ centre[0], centre[1] }, circle.r, ccw, uv);
                 },
                 else => return null,

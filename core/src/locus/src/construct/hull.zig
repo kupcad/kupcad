@@ -445,7 +445,7 @@ pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, 
         }
         // The outer cycle first: the one of the largest area about the face's outward normal
         const plane = b.body.geometry.planes.items[key.plane];
-        const outward = if (key.same_sense) plane.frame.z else vec.neg(plane.frame.z);
+        const outward = plane.outward(key.same_sense);
         var outer: usize = 0;
         var largest = -std.math.inf(f64);
         for (cycles.items, 0..) |range, ci| {

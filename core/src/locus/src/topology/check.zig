@@ -625,7 +625,7 @@ const Checker = struct {
             switch (curve) {
                 .circle => |circle| {
                     const sweep = @abs(to - from);
-                    const turn: f64 = if ((vec.dot(circle.normal(), outward) > 0) == (to > from)) 1 else -1;
+                    const turn: f64 = if (circle.ccwAbout(outward, to > from)) 1 else -1;
                     walk.area += turn * circle.r * circle.r / 2 * (sweep - @sin(sweep));
                     walk.size += circle.r * circle.r / 2 * (sweep + @abs(@sin(sweep)));
                     walk.perimeter += circle.r * sweep;
@@ -726,7 +726,7 @@ const Checker = struct {
         const face = b.face(b.loop(l).face);
         if (face.surface.kind != .plane) return null;
         const plane = b.geometry.planes.items[face.surface.index];
-        const up = vec.cross(plane.frame.x, plane.frame.y);
+        const up = plane.frame.turn();
         var inside = false;
         var it = traverse.Coedges.init(b, l);
         while (it.next() catch return null) |c| {
@@ -737,7 +737,7 @@ const Checker = struct {
                 .line => ray_crossing.line(from, to, p),
                 // Counter-clockwise in UV when its circle turns the plane's way and the
                 // coedge runs the circle's way, or neither
-                .circle => |circle| ray_crossing.arc(from, to, plane.project(circle.c), circle.r, (vec.dot(circle.normal(), up) > 0) == coedge.same_sense, p),
+                .circle => |circle| ray_crossing.arc(from, to, plane.project(circle.c), circle.r, circle.ccwAbout(up, coedge.same_sense), p),
                 else => return null,
             };
             if (crosses) inside = !inside;

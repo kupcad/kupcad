@@ -316,6 +316,11 @@ All geometry is parametric, in millimetres and radians, with STEP Part 42's
 parameterizations so that export is a transliteration and import a lookup (usd-brep's
 schema keeps the same convention). Right-handed, column vectors, counter-clockwise
 positive; normals transform by the inverse transpose; a mirror flips `same_sense`.
+A mirror leaves frames left-handed (`Frame.sign`), and the handedness enters a turn in a
+plane in one place, `Frame.turn` (`x × y`): an arc runs counter-clockwise in a plane's
+coordinates when its circle turns about it (`Circle.ccwAbout`), and a planar face's outward
+normal is it by the face's sense (`Plane.outward`); a site that read an arc against `z`
+overlaid a mirrored face as the wrong region (the audit of 2026-12-06, H1).
 A map is a similarity as given when its matrix is one to rounding (64 ulps: `geometry/transform.classify`), and is
 taken for the similarity nearest it when that moves no point of the body by more than the
 zone (`nearSimilarity`: its departure times the body's reach from the origin; the orthogonal

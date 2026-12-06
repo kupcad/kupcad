@@ -2153,8 +2153,7 @@ const Provenance = struct {
             entry.value_ptr.* = b.body.geometry.addPlane(b.allocator, record) catch |e| return b.fail(e);
         }
         const record = b.body.geometry.planes.items[entry.value_ptr.index];
-        const normal = vec.scale(record.frame.z, record.frame.sign());
-        return .{ .surface = entry.value_ptr.*, .same_sense = vec.dot(normal, outward) > 0 };
+        return .{ .surface = entry.value_ptr.*, .same_sense = vec.dot(record.outward(true), outward) > 0 };
     }
 
     /// How far `target` moves the kept fragments of `group`'s faces over their area: the

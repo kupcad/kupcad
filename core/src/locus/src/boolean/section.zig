@@ -636,10 +636,9 @@ const Section = struct {
                     try self.add(curve, a, mid, dir);
                     return self.add(curve, mid, b, dir);
                 }
-                // The circle's turn seen from above: counter-clockwise when its normal is up
-                const up = vec.dot(circle.normal(), self.plane.n) > 0;
+                // The circle's turn seen from above, the way the piece runs
                 const forward = vec.dot(dir, circle.sample((a.t + b.t) / 2).d1) >= 0;
-                const arc: overlay_mod.Arc = .{ .c = flat(circle.c), .r = circle.r, .ccw = up == forward };
+                const arc: overlay_mod.Arc = .{ .c = flat(circle.c), .r = circle.r, .ccw = circle.ccwAbout(self.plane.n, forward) };
                 try self.emit(if (forward) .{ .a = flat(a.p), .b = flat(b.p), .arc = arc } else .{ .a = flat(b.p), .b = flat(a.p), .arc = arc });
             },
             else => unreachable,

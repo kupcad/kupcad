@@ -107,7 +107,7 @@ pub fn extrude(allocator: std.mem.Allocator, sheet: *const Body, direction: Vec3
             const face = sheet.face(f);
             const plane = sheet.geometry.planes.items[face.surface.index];
             // The sheet's outward normal: its loops run counter-clockwise about it
-            const n_sheet = vec.scale(plane.frame.z, plane.frame.sign() * (if (face.same_sense) @as(f64, 1) else -1));
+            const n_sheet = plane.outward(face.same_sense);
             const along = vec.dot(d_hat, n_sheet);
             if (@abs(along) <= tol.angle) return diag.fail(error.InvalidInput, .{ .code = .not_positive, .entity = .{ .kind = .argument }, .label = "the direction's rise from the profile's plane", .measured = along });
             // The cap facing the sheet's way keeps its loops' direction; the other one
@@ -527,7 +527,7 @@ fn profileReach(sheet: *const Body, frame: ProfileFrame) f64 {
 fn outwardNormal(sheet: *const Body, f: types.FaceIndex) Vec3 {
     const face = sheet.face(f);
     const plane = sheet.geometry.planes.items[face.surface.index];
-    return vec.scale(plane.frame.z, plane.frame.sign() * (if (face.same_sense) @as(f64, 1) else -1));
+    return plane.outward(face.same_sense);
 }
 
 /// The two caps of a partial turn with their UV boxes, grown as the loops are laid.

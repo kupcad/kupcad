@@ -541,3 +541,78 @@ test "overlap: two faces' shared pieces are found alike whichever face comes fir
         try testing.expectEqual(@as(usize, 2), counts[0]);
     };
 }
+
+/// The total area of the outer cycles of the overlay of face `f` alone, in its own plane's
+/// frame (`planar_faces.addFace`, as `coplanarOverlap` reads a face).
+fn overlaidArea(body: *const Body, f: types.FaceIndex, diag: *Diagnostics) !f64 {
+    const planar_faces = @import("../intersect/planar_faces.zig");
+    const overlay_mod = @import("../sketch/overlay.zig");
+    var o = overlay_mod.Overlay.init(testing.allocator, body.tol);
+    defer o.deinit();
+    _ = try o.addInput();
+    try planar_faces.addFace(&o, body, f, planar_faces.frameOf(body, f).?, diag);
+    try o.run();
+    var area: f64 = 0;
+    for (o.cycles.items) |c| if (c.area > 0) {
+        area += c.area;
+    };
+    return area;
+}
+
+test "overlap: a planar face with an arc is overlaid as itself mirrored in x, y or z, turned and moved far out" {
+    // The audit of 2026-12-06, H1: `planar_faces.addFace` took an arc's sense against its
+    // plane's `frame.z`, not against `x × y` (`Frame.turn`), which the overlay's
+    // coordinates `(p·x, p·y)` turn about: a mirror leaves the frame left-handed, and the
+    // mirrored cap of a major segment of the unit disc (240° of arc over the chord
+    // y = 0.5), extruded, was overlaid as the whole disc, its arc run the other way round
+    // between its ends. Every planar face, its area as made, whatever the move.
+    const s: f64 = @sqrt(3.0) / 2.0;
+    const outline = [_]@import("../sketch/overlay.zig").InputEdge{
+        .{ .a = .{ s, 0.5 }, .b = .{ -s, 0.5 } },
+        .{ .a = .{ -s, 0.5 }, .b = .{ s, 0.5 }, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true } },
+    };
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var sheet = try @import("../sketch/boolean.zig").evenOddEdges(testing.allocator, tol, &.{&outline}, &diag);
+    defer sheet.deinit();
+    var solid = try sweep.extrude(testing.allocator, &sheet, .{ 0, 0, 1 }, .{}, &diag);
+    defer solid.deinit();
+    // The 240° sector and the triangle to the chord; the chord's side face, √3 by 1
+    const segment: f64 = std.math.pi * 2.0 / 3.0 + s * 0.5;
+    var made: std.ArrayList(f64) = .empty;
+    defer made.deinit(testing.allocator);
+    var caps: usize = 0;
+    for (solid.faces.items, 0..) |face, i| {
+        if (face.flags.tombstone or face.surface.kind != .plane) continue;
+        const area = try overlaidArea(&solid, types.FaceIndex.of(i), &diag);
+        const cap = @abs(solid.geometry.planes.items[face.surface.index].frame.z[2]) > 0.5;
+        try testing.expectApproxEqAbs(if (cap) segment else 2 * s, area, 1e-9);
+        if (cap) caps += 1;
+        try made.append(testing.allocator, area);
+    }
+    try testing.expectEqual(@as(usize, 2), caps);
+    const far = mat.Affine.translate(.{ 3e5, -2e5, 1e5 });
+    const turned = mat.Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, 0.7);
+    const moves = [_]mat.Affine{
+        mat.Affine.mirror(vec.X3),
+        mat.Affine.mirror(vec.Y3),
+        mat.Affine.mirror(vec.Z3),
+        turned,
+        turned.compose(&mat.Affine.mirror(vec.X3)),
+        far.compose(&mat.Affine.mirror(vec.Y3)),
+    };
+    for (moves, 0..) |move, m| {
+        var moved = try transform.transform(testing.allocator, &solid, &move, .{}, &diag);
+        defer moved.deinit();
+        var k: usize = 0;
+        for (moved.faces.items, 0..) |face, i| {
+            if (face.flags.tombstone or face.surface.kind != .plane) continue;
+            const area = try overlaidArea(&moved, types.FaceIndex.of(i), &diag);
+            errdefer std.debug.print("move {d}, face {d}: overlaid area {d}, as made {d}\n", .{ m, i, area, made.items[k] });
+            // Far out the coordinates' rounding is 3e5 times larger
+            try testing.expectApproxEqAbs(made.items[k], area, 1e-6);
+            k += 1;
+        }
+        try testing.expectEqual(made.items.len, k);
+    }
+}

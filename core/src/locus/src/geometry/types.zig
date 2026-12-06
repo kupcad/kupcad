@@ -233,6 +233,18 @@ pub const Frame = struct {
         return if (vec.dot(vec.cross(self.x, self.y), self.z) < 0.0) -1.0 else 1.0;
     }
 
+    /// The direction the frame's `x` turns towards `y` counter-clockwise about, `x × y`:
+    /// `z` for a right-handed frame, `−z` for a left-handed one. The way round of anything
+    /// in the frame's plane coordinates `(p·x, p·y)` is read against it: an arc of a circle
+    /// runs counter-clockwise there when it turns about it (`Circle.ccwAbout`), and a
+    /// planar face's loops run counter-clockwise about its outward normal
+    /// (`surfaces.Plane.outward`). The one place a frame's handedness enters a turn in its
+    /// plane: a mirrored plane's arcs read about `z` ran the other way round between their
+    /// ends (the audit of 2026-12-06, H1).
+    pub fn turn(self: Frame) Vec3 {
+        return vec.scale(self.z, self.sign());
+    }
+
     /// `p` in the frame's coordinates.
     pub fn toLocal(self: Frame, p: Vec3) Vec3 {
         const d = vec.sub(p, self.origin);

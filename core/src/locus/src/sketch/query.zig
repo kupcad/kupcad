@@ -121,7 +121,7 @@ fn walk(allocator: std.mem.Allocator, sheet: *const Body, resolution: tolerance.
                     const coedge = sheet.coedge(c);
                     const e = sheet.edge(coedge.edge);
                     const arc: ?OutlineArc = if (keep_arcs) switch (sheet.geometry.curve(e.curve)) {
-                        .circle => |circle| .{ .c = flat(circle.c), .r = circle.r, .ccw = (circle.normal()[2] > 0) == coedge.same_sense, .angle = e.t1 - e.t0 },
+                        .circle => |circle| .{ .c = flat(circle.c), .r = circle.r, .ccw = circle.ccwAbout(vec.Z3, coedge.same_sense), .angle = e.t1 - e.t0 },
                         else => null,
                     } else null;
                     if (arc != null) {
@@ -207,7 +207,7 @@ fn edgeOf(sheet: *const Body, c: anytype, diag: *Diagnostics) Error!Edge {
     const b = flat(sheet.point(sheet.coedgeEnd(c)));
     return switch (sheet.geometry.curve(e.curve)) {
         .line => .{ .a = a, .b = b, .arc = null },
-        .circle => |circle| .{ .a = a, .b = b, .arc = .{ .c = flat(circle.c), .r = circle.r, .ccw = (circle.normal()[2] > 0) == coedge.same_sense } },
+        .circle => |circle| .{ .a = a, .b = b, .arc = .{ .c = flat(circle.c), .r = circle.r, .ccw = circle.ccwAbout(vec.Z3, coedge.same_sense) } },
         else => diag.fail(error.NotRepresentable, .{ .code = .not_implemented, .entity = .of(.edge, @backingInt(coedge.edge)), .label = "a sketch edge that is neither a line nor an arc" }),
     };
 }

@@ -129,7 +129,7 @@ fn loopPieces(allocator: std.mem.Allocator, sheet: *const Body, l: anytype, piec
         const b = flat(sheet.point(to));
         const arc: ?Arc = switch (sheet.geometry.curve(e.curve)) {
             .line => null,
-            .circle => |circle| .{ .c = flat(circle.c), .r = circle.r, .ccw = (circle.normal()[2] > 0) == coedge.same_sense },
+            .circle => |circle| .{ .c = flat(circle.c), .r = circle.r, .ccw = circle.ccwAbout(vec.Z3, coedge.same_sense) },
             else => return diag.fail(error.NotRepresentable, .{ .code = .not_implemented, .entity = .of(.edge, @backingInt(coedge.edge)), .label = "a sketch edge that is neither a line nor an arc" }),
         };
         try pieces.append(allocator, .{ .a = a, .b = b, .arc = arc, .to = to, .after = @intCast(pieces.items.len + 1) });

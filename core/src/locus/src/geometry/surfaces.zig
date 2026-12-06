@@ -51,7 +51,15 @@ pub const Plane = struct {
     }
 
     pub fn normal(self: Plane, _: f64, _: f64) Vec3 {
-        return vec.scale(self.frame.z, self.frame.sign());
+        return self.frame.turn();
+    }
+
+    /// The outward normal of a face on the plane taken with sense `same_sense`: the
+    /// plane's normal (`Frame.turn`, its handedness applied) or its reverse; the face's
+    /// loops run counter-clockwise about it.
+    pub fn outward(self: Plane, same_sense: bool) Vec3 {
+        const n = self.frame.turn();
+        return if (same_sense) n else vec.neg(n);
     }
 
     pub fn project(self: Plane, p: Vec3) Vec2 {

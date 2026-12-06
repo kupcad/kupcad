@@ -168,8 +168,9 @@ pub fn placeOf(body: *const Body) Place {
 /// (any face built, not merged), the ribbons are nothing and the face is its region.
 fn planarFace(body: *const Body, f: types.FaceIndex, total: *Totals, diag: *Diagnostics) Error!void {
     const face = body.face(f);
-    const frame = body.geometry.planes.items[face.surface.index].frame;
-    const outward = vec.scale(frame.z, frame.sign() * sense(face.same_sense));
+    const plane = body.geometry.planes.items[face.surface.index];
+    const frame = plane.frame;
+    const outward = plane.outward(face.same_sense);
     var twice_area = vec.ZERO3;
     var ribbons: f64 = 0;
     var loops = traverse.Loops.init(body, f);

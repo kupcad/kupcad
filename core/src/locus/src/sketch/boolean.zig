@@ -134,7 +134,7 @@ pub fn addSheet(o: *Overlay, sheet: *const Body, diag: *Diagnostics) Error!void 
                     const b = flat(sheet.point(sheet.coedgeEnd(c)));
                     const edge: overlay_mod.InputEdge = switch (sheet.geometry.curve(e.curve)) {
                         .line => .{ .a = a, .b = b },
-                        .circle => |circle| .{ .a = a, .b = b, .arc = .{ .c = flat(circle.c), .r = circle.r, .ccw = (circle.normal()[2] > 0) == coedge.same_sense } },
+                        .circle => |circle| .{ .a = a, .b = b, .arc = .{ .c = flat(circle.c), .r = circle.r, .ccw = circle.ccwAbout(vec.Z3, coedge.same_sense) } },
                         else => return diag.fail(error.NotRepresentable, .{ .code = .not_implemented, .entity = .of(.edge, @backingInt(coedge.edge)), .label = "a sketch edge that is neither a line nor an arc" }),
                     };
                     o.addEdge(edge) catch |err| return mapError(diag, err);
