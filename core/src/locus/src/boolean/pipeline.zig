@@ -1692,12 +1692,9 @@ const Provenance = struct {
         // Planes whose holding the group is the tolerance to rounding (D27)
         var undecided: std.ArrayList(struct { candidate: PlaneCandidate, comparison: canonical.Comparison }) = .empty;
         defer undecided.deinit(self.allocator);
-        var scale: f64 = 0;
-        for (points.items) |pt| scale = @max(scale, canonical.magnitude(&.{pt.at}));
         for (group) |candidate| {
             const c = nodeFace(candidate, n_a);
             const candidate_plane = planeOf(p.operands[c.operand], c.face);
-            scale = @max(scale, canonical.magnitude(&.{candidate_plane.frame.origin}));
             var tally: canonical.Tally = .{};
             for (points.items) |pt| tally.add(canonical.Comparison.distance(@abs(candidate_plane.height(pt.at)), incidence.reach(p.tol, pt.gap), canonical.magnitude(&.{ pt.at, candidate_plane.frame.origin })));
             const taken: PlaneCandidate = .{ .face = c, .plane = candidate_plane, .moved = self.moved(group, n_a, candidate_plane) };
@@ -1711,12 +1708,12 @@ const Provenance = struct {
         for (points.items) |pt| centroid = vec.add(centroid, pt.at);
         if (points.items.len > 0) centroid = vec.scale(centroid, 1 / @as(f64, @floatFromInt(points.items.len)));
         const start: u32 = @intCast(self.alike_faces.items.len);
-        const picked_order = try self.pick(group, n_a, holding.items, scale, centroid, &self.alike_faces, diag);
+        const picked_order = try self.pick(group, n_a, holding.items, centroid, &self.alike_faces, diag);
         const pressed = picked_order.pressed;
         const keeps = self.keepsAny(group, n_a);
         // The planes alike, and their middle where they are not one plane (a group nothing
         // of which is kept gives no face its plane, and takes none)
-        const middle: ?surfaces.Plane = if (keeps and self.alike_faces.items.len > start) self.middleOf(self.alike_faces.items[start..], centroid, scale) else null;
+        const middle: ?surfaces.Plane = if (keeps and self.alike_faces.items.len > start) self.middleOf(self.alike_faces.items[start..], centroid) else null;
         // A plane pressing a face of the group only to rounding (`keepsApart`, the band
         // taken as pressing) refuses where, kept apart, it would be chosen in place of the
         // plane chosen, or where none was: as a plane holding the group to rounding below
@@ -1742,7 +1739,7 @@ const Provenance = struct {
             defer with.deinit(self.allocator);
             try with.appendSlice(self.allocator, self.alike_faces.items[start..]);
             try with.append(self.allocator, c.face);
-            if (!samePlane(self.middleOf(with.items, centroid, scale), middle, scale)) return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, band.face.face), .label = "a face of a group the paves found in one plane, on a plane of the group that would move the middle of its planes alike unless it presses the face,", .measured = band.comparison.measured, .threshold = band.comparison.limit });
+            if (!samePlane(self.middleOf(with.items, centroid), middle, self.paves.tol)) return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, band.face.face), .label = "a face of a group the paves found in one plane, on a plane of the group that would move the middle of its planes alike unless it presses the face,", .measured = band.comparison.measured, .threshold = band.comparison.limit });
         };
         if (self.alike_faces.items.len > start) {
             // A plane holding the group to rounding refuses only where, holding it, it
@@ -1765,9 +1762,9 @@ const Provenance = struct {
                     try with.appendSlice(self.allocator, holding.items);
                     try with.append(self.allocator, u.candidate);
                     picked.clearRetainingCapacity();
-                    const order = try self.pick(group, n_a, with.items, scale, centroid, &picked, diag);
+                    const order = try self.pick(group, n_a, with.items, centroid, &picked, diag);
                     if (picked.items.len == 0) continue;
-                    const same_middle = samePlane(self.middleOf(picked.items, centroid, scale), middle, scale);
+                    const same_middle = samePlane(self.middleOf(picked.items, centroid), middle, self.paves.tol);
                     if (std.meta.eql(picked.items[0], first) and same_middle) continue;
                     var taken: ?PlaneCandidate = null;
                     var kept: ?PlaneCandidate = null;
@@ -1808,13 +1805,13 @@ const Provenance = struct {
     /// with the model's distance from the origin, so a pair this placement tells apart and
     /// a far one ties went by the measure in place and by the tie rule far out (find fl).
     /// Sorts `candidates`.
-    fn pick(self: *Provenance, group: []const u32, n_a: u32, candidates: []PlaneCandidate, scale: f64, at: Vec3, out: *std.ArrayList(Face), diag: *Diagnostics) Error!PlaneOrder {
+    fn pick(self: *Provenance, group: []const u32, n_a: u32, candidates: []PlaneCandidate, at: Vec3, out: *std.ArrayList(Face), diag: *Diagnostics) Error!PlaneOrder {
         var least = std.math.inf(f64);
         for (candidates) |candidate| least = @min(least, candidate.moved);
         const faces = try self.allocator.alloc(planar_faces.TieFace, candidates.len);
         defer self.allocator.free(faces);
         for (candidates, faces) |candidate, *face| face.* = .of(self.paves.operands[candidate.face.operand], candidate.face.operand, candidate.face.face);
-        const order: PlaneOrder = .{ .least = least, .scale = scale, .at = at, .way = planar_faces.TieFace.wayOf(faces, scale, self.paves.tol), .paves = self.paves };
+        const order: PlaneOrder = .{ .least = least, .at = at, .way = planar_faces.TieFace.wayOf(faces, self.paves.tol), .paves = self.paves };
         std.mem.sort(PlaneCandidate, candidates, order, PlaneOrder.lessThan);
         var pressed: ?Face = null;
         var band: ?PlaneOrder.Band = null;
@@ -1849,13 +1846,13 @@ const Provenance = struct {
 
     /// The middle plane of the planes of `faces` (a group's planes alike, `pick`: told
     /// apart only by the operands' order or the faces' indices): null where they are one
-    /// plane to rounding at `scale` (`planar_faces.onePlane`), else the plane halfway
+    /// plane to rounding (`planar_faces.onePlane`), else the plane halfway
     /// between the two lying farthest apart at `at` (the group's points' centroid, where
     /// the tie rule reads them), its normal between theirs. The same plane whichever order
     /// the faces come in, and under a mirror: the two planes' normals turned one way and
     /// summed, the result's first non-zero component made positive, and its point the
     /// middle of `at`'s feet on them.
-    fn middleOf(self: *const Provenance, faces: []const Face, at: Vec3, scale: f64) ?surfaces.Plane {
+    fn middleOf(self: *const Provenance, faces: []const Face, at: Vec3) ?surfaces.Plane {
         const p = self.paves;
         const way = planeOf(p.operands[faces[0].operand], faces[0].face).frame.z;
         const Along = struct { normal: Vec3, height: f64 };
@@ -1876,7 +1873,7 @@ const Provenance = struct {
                 hi_frame = frame;
             }
         }
-        if (planar_faces.onePlane(lo_frame, hi_frame, scale)) return null;
+        if (planar_faces.onePlane(lo_frame, hi_frame, p.tol)) return null;
         var normal = vec.normalized(vec.add(lo.?.normal, hi.?.normal)) orelse return null;
         for (normal) |c| {
             if (c == 0) continue;
@@ -1888,9 +1885,9 @@ const Provenance = struct {
     }
 
     /// Whether two middle planes (`middleOf`) are one: both none, or one plane to rounding.
-    fn samePlane(a: ?surfaces.Plane, b: ?surfaces.Plane, scale: f64) bool {
+    fn samePlane(a: ?surfaces.Plane, b: ?surfaces.Plane, tol: Tolerance) bool {
         if (a == null or b == null) return a == null and b == null;
-        return planar_faces.onePlane(a.?.frame, b.?.frame, scale);
+        return planar_faces.onePlane(a.?.frame, b.?.frame, tol);
     }
 
     /// The middle plane `middle` of a group's planes alike (`middleOf`) holds it as a
@@ -1923,7 +1920,6 @@ const Provenance = struct {
     /// `pick`'s order.
     const PlaneOrder = struct {
         least: f64,
-        scale: f64,
         at: Vec3,
         /// The way every candidate's plane faces, the tie rule's inner plane read along it
         /// (`TieFace.wayOf`): the order of the group as a whole, never pair by pair.
@@ -1948,14 +1944,14 @@ const Provenance = struct {
             const fy = o.first(y);
             if (fx != fy) return fx;
             if (!fx and x.moved != y.moved) return x.moved < y.moved;
-            return o.tieFace(x).beforeAlong(o.tieFace(y), o.way, o.at, o.scale);
+            return o.tieFace(x).beforeAlong(o.tieFace(y), o.way, o.at, o.paves.tol);
         }
         /// Told apart only by the operands' order (or the faces' indices).
         fn alike(o: PlaneOrder, x: PlaneCandidate, y: PlaneCandidate) bool {
             const fx = o.first(x);
             if (fx != o.first(y)) return false;
             if (!fx and x.moved != y.moved) return false;
-            return o.tieFace(x).aheadAlong(o.tieFace(y), o.way, o.at, o.scale) == null;
+            return o.tieFace(x).aheadAlong(o.tieFace(y), o.way, o.at, o.paves.tol) == null;
         }
     };
 

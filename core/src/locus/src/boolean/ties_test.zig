@@ -1302,3 +1302,26 @@ test "ties: a sliver face whose two short edges are each a hair past the minimum
         if (across - 2e-5 > 4e-9) try expectAlikeSwappedAndMovedBy(&a, &b, &FAR_MOVES);
     }
 }
+
+/// The second top's lifts over the first's, a hair: past D27's band at the coordinates in
+/// place and within it 3e5 out, either side of `SAME_POINT`.
+const SIDE_TOP_HAIRS = [_]f64{ 1e-12, 1e-10, 3e-9, 5e-9, -3e-9 };
+
+test "ties: two boxes side by side, their tops a hair apart, take one top wherever they lie, alike swapped, mirrored and moved far" {
+    talloc.begin();
+    defer talloc.end();
+    // The audit of 2026-12-06, C5: the tie rule's inner plane, and whether a group's
+    // planes are one plane (else the middle between them), choices that refuse nothing,
+    // were judged to this placement's rounding: tops 3e-9 apart took the inner top in
+    // place and the operands' order's 3e5 out, then, the inner step moved, the middle
+    // plane in place and the first operand's 3e5 out. To the largest band, alike
+    for (SIDE_TOP_HAIRS) |lift| {
+        errdefer std.debug.print("the second top {e} over the first\n", .{lift});
+        var a = try helpers.box(SIDE_A[0], SIDE_A[1]);
+        defer a.deinit();
+        var b = try helpers.box(SIDE_B[0], vec.add(SIDE_B[1], .{ 0, 0, lift }));
+        defer b.deinit();
+        try expectAlikeSwappedAndMovedBy(&a, &b, &FAR_MOVES);
+        try expectAlikeMirrored(&a, &b);
+    }
+}

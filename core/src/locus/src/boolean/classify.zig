@@ -973,7 +973,7 @@ fn represents(paves: *const Paves, fragments: *const Fragments, i: usize, j: usi
     const other = farthest(paves, fragments, j, i);
     const scale = regionScale(paves, fragments, i, j);
     if (!canonical.sameToRounding(own, other, scale)) return own < other;
-    return tieFace(paves, fragments, i).before(tieFace(paves, fragments, j), regionCentroid(paves, fragments, i), scale, paves.tol);
+    return tieFace(paves, fragments, i).before(tieFace(paves, fragments, j), regionCentroid(paves, fragments, i), paves.tol);
 }
 
 /// Fragment `i`'s face as the tie rule sees it.
