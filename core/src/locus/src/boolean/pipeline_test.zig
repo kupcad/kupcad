@@ -29,6 +29,14 @@ const Op = pipeline.Op;
 
 const tol = Tolerance.fromZone(1e-5);
 const CLOSE = 1e-9;
+/// Audit C6's frames (`c6Half`): sides of a few millimetres, where the cross products of
+/// coordinates 3e5 out round to more than the top's area; in place, 3e5 out and a fuzzer's
+/// shift; unmirrored and mirrored in each axis plane; unturned and turned about z.
+const C6_SIDES = [_]f64{ 3e-3, 1e-3 };
+const C6_WALLS: f64 = 8;
+const C6_PLACES = [_]Vec3{ .{ 0, 0, 0 }, .{ 3e5, 3e5, 0 }, .{ 1e5, -2e5, 3e5 } };
+const C6_MIRRORS = [_]Vec3{ .{ 0, 0, 0 }, vec.X3, vec.Y3, vec.Z3 };
+const C6_TURNS = [_]f64{ 0, 0.3 };
 /// Probe G1b of the audit of 2026-12-06: a plate this large, and where on its top a 1 mm box
 /// is cut from it (the top face's plane has its frame's origin at the plate's corner).
 const G1B_PLATE: f64 = 1e6;
@@ -1549,4 +1557,46 @@ test "pipeline: the top of a small box cut from a large plate has a point inside
         }
         try testing.expectEqual(@as(usize, 6), faces);
     };
+}
+
+test "pipeline: a small frame merged from two U-shaped halves keeps its outer loop first wherever it lies, mirrored, turned and either operand first" {
+    // Audit C6: the merged top's bridge removed, its outer loop and its hole told apart by
+    // the checker's loop area, never by cross products of world coordinates
+    for (C6_SIDES) |side| for (C6_PLACES) |at| for (C6_MIRRORS) |normal| for (C6_TURNS) |turn| for ([_]bool{ false, true }) |swap| {
+        errdefer std.debug.print("side {e}, at {any}, mirror {any}, turn {d}, swapped {}\n", .{ side, at, normal, turn, swap });
+        var halves: [2]Body = undefined;
+        for (&halves, 0..) |*half, k| half.* = try c6Half(side, k == 1, turn, at, normal);
+        defer for (&halves) |*half| half.deinit();
+        var u = try sound(&halves[@intFromBool(swap)], &halves[@intFromBool(!swap)], .@"union");
+        defer u.deinit();
+        try testing.expectEqual(@as(usize, 10), u.counts().faces);
+        const wall = side / C6_WALLS;
+        const want = side * (side * side - (side - 2 * wall) * (side - 2 * wall));
+        try testing.expectApproxEqRel(want, try volume(&u), 1e-6);
+    };
+}
+
+/// Half of audit C6's frame, `side` across and as high, its walls `side / C6_WALLS` thick:
+/// the U of x below `side / 2` (the right one when `right`), a box with its hole's half cut
+/// out, then turned `turn` about z through its corner, moved to `at` and mirrored across the
+/// plane through `at` normal to `normal` (none when zero).
+fn c6Half(side: f64, right: bool, turn: f64, at: Vec3, normal: Vec3) !Body {
+    const wall = side / C6_WALLS;
+    const middle = side / 2;
+    const lo: Vec3 = if (right) .{ middle, 0, 0 } else .{ 0, 0, 0 };
+    const hi: Vec3 = if (right) .{ side, side, side } else .{ middle, side, side };
+    var outer = try box(lo, hi);
+    defer outer.deinit();
+    var hole = try box(.{ if (right) -side else wall, wall, -side }, .{ if (right) side - wall else 2 * side, side - wall, 2 * side });
+    defer hole.deinit();
+    var u = try sound(&outer, &hole, .difference);
+    defer u.deinit();
+    var t = try turned(&u, .{ 0, 0, 0 }, vec.Z3, turn);
+    defer t.deinit();
+    var m = try moved(&t, at);
+    if (vec.length(normal) == 0) return m;
+    defer m.deinit();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    return transform.transform(talloc.allocator(), &m, &mat.Affine.translate(at).compose(&mat.Affine.mirror(normal).compose(&mat.Affine.translate(vec.neg(at)))), .{}, &diag);
 }

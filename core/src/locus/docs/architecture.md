@@ -2135,6 +2135,11 @@ checker's curved loops' windings, the overlap rules' interior points (`interiorP
 builders' tests take it; the interior points' copy summed about the frame's origin, which a
 plane's frame puts at a plate's corner, and a 1e-3 square 1.2e5 out summed to -3.8e-6 for
 +2e-6, was mirrored and had no interior point (the audit of 2026-12-06, G1, G5).
+A face's loop's area about its outward normal, a planar loop's arcs exact, is the checker's
+(`check.loopArea`), and simplify takes the loop of the largest such area as a face's outer one
+when a bridge left by a merge is turned into a hole (`outerFirst`): summed as cross products
+of world coordinates, a frame 3e-3 across 3e5 out had an outer loop of no area, kept its hole
+first and the boolean refused its own result as wound backwards (C6).
 
 ### 7.7 Tessellation
 

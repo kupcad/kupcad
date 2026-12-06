@@ -210,6 +210,54 @@ const LoopWalk = struct {
     }
 };
 
+/// Loop `l`'s area about `outward`, the checker's measure of it (`measureLoop`): what an
+/// outer loop's winding and a face's sliver are judged by, and which loop of a face is its
+/// outer one (simplify's `outerFirst`).
+pub fn loopArea(b: *const Body, l: LoopIndex, outward: Vec3) f64 {
+    return measureLoop(b, l, outward).area;
+}
+
+/// Loop `l`'s area about `outward` and its length, the polygon `integrals.planarFace`
+/// measures a face's area on: each curve from its own start to its own end, then a
+/// straight step across to the next curve's start where the two miss their vertex by a
+/// gap (D28: the boolean's edges keep their source's lines). An arc is its chord adding
+/// its circular segment, `r²/2·(φ − sin φ)`, on the side it turns about `outward`, and
+/// its length `r·φ`, exact and the same however the arc is cut; any other curve, a line
+/// among them, its samples and its own end. The same polygon whichever way the loop
+/// runs, so for a face and its mirror image, and wherever the body is moved. The walk
+/// took each curve's own start and never its own end, so a gapped corner was cut one
+/// way round and kept the other: a corner triangle whose top edge, a hull's, ended 1e-4
+/// under the vertex it met a box's edge at measured 0.9956 of the limit, refused, and
+/// its exact mirror image 1.047 of it, made (the equal-zone family of by, 2026-11-22).
+fn measureLoop(b: *const Body, l: LoopIndex, outward: Vec3) LoopMeasure {
+    var walk: LoopWalk = .{ .outward = outward };
+    var it = traverse.Coedges.init(b, l);
+    while (it.next() catch return .{ .area = 0, .perimeter = 0 }) |c| {
+        const coedge = b.coedge(c);
+        const e = b.edge(coedge.edge);
+        const curve = b.geometry.curve(e.curve);
+        const from: f64 = if (coedge.same_sense) e.t0 else e.t1;
+        const to: f64 = if (coedge.same_sense) e.t1 else e.t0;
+        switch (curve) {
+            .circle => |circle| {
+                const sweep = @abs(to - from);
+                const turn: f64 = if (circle.ccwAbout(outward, to > from)) 1 else -1;
+                walk.area += turn * circle.r * circle.r / 2 * (sweep - @sin(sweep));
+                walk.size += circle.r * circle.r / 2 * (sweep + @abs(@sin(sweep)));
+                walk.perimeter += circle.r * sweep;
+                walk.step(curve.eval(from), true);
+            },
+            else => {
+                var k: usize = 0;
+                while (k < LOOP_SAMPLES) : (k += 1) walk.step(curve.eval(sampleAt(e, coedge.same_sense, k)), false);
+            },
+        }
+        // The curve's own end, from which the step to the next curve's start is taken
+        walk.step(curve.eval(to), false);
+    }
+    return walk.close();
+}
+
 /// Whether a body of `body` kind holds a shell of `shell` kind (§5.2: a solid is outer and
 /// void shells, a sheet open sheets). The rules that need a closed shell (open edges, the
 /// Euler–Poincaré formula, the volume's sign) skip a shell by its own kind, and every
@@ -704,46 +752,9 @@ const Checker = struct {
         }
     }
 
-    /// Loop `l`'s area about `outward` and its length, the polygon `integrals.planarFace`
-    /// measures a face's area on: each curve from its own start to its own end, then a
-    /// straight step across to the next curve's start where the two miss their vertex by a
-    /// gap (D28: the boolean's edges keep their source's lines). An arc is its chord adding
-    /// its circular segment, `r²/2·(φ − sin φ)`, on the side it turns about `outward`, and
-    /// its length `r·φ`, exact and the same however the arc is cut; any other curve, a line
-    /// among them, its samples and its own end. The same polygon whichever way the loop
-    /// runs, so for a face and its mirror image, and wherever the body is moved. The walk
-    /// took each curve's own start and never its own end, so a gapped corner was cut one
-    /// way round and kept the other: a corner triangle whose top edge, a hull's, ended 1e-4
-    /// under the vertex it met a box's edge at measured 0.9956 of the limit, refused, and
-    /// its exact mirror image 1.047 of it, made (the equal-zone family of by, 2026-11-22).
+    /// Loop `l`'s area about `outward` and its length (`measureLoop`).
     fn loopMeasure(self: *Checker, l: LoopIndex, outward: Vec3) LoopMeasure {
-        const b = self.body;
-        var walk: LoopWalk = .{ .outward = outward };
-        var it = traverse.Coedges.init(b, l);
-        while (it.next() catch return .{ .area = 0, .perimeter = 0 }) |c| {
-            const coedge = b.coedge(c);
-            const e = b.edge(coedge.edge);
-            const curve = b.geometry.curve(e.curve);
-            const from: f64 = if (coedge.same_sense) e.t0 else e.t1;
-            const to: f64 = if (coedge.same_sense) e.t1 else e.t0;
-            switch (curve) {
-                .circle => |circle| {
-                    const sweep = @abs(to - from);
-                    const turn: f64 = if (circle.ccwAbout(outward, to > from)) 1 else -1;
-                    walk.area += turn * circle.r * circle.r / 2 * (sweep - @sin(sweep));
-                    walk.size += circle.r * circle.r / 2 * (sweep + @abs(@sin(sweep)));
-                    walk.perimeter += circle.r * sweep;
-                    walk.step(curve.eval(from), true);
-                },
-                else => {
-                    var k: usize = 0;
-                    while (k < LOOP_SAMPLES) : (k += 1) walk.step(curve.eval(sampleAt(e, coedge.same_sense, k)), false);
-                },
-            }
-            // The curve's own end, from which the step to the next curve's start is taken
-            walk.step(curve.eval(to), false);
-        }
-        return walk.close();
+        return measureLoop(self.body, l, outward);
     }
 
     /// Every loop runs counter-clockwise in UV about its face's outward normal when it is

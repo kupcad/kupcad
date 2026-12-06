@@ -228,17 +228,19 @@ fn removeInnerEdges(body: *Body, diag: *Diagnostics) Error!bool {
     return changed;
 }
 
-/// Face `f`'s loop of the largest area about its outward normal made its first.
+/// Face `f`'s loop of the largest area about its outward normal made its first, each loop's
+/// area the checker's (`check.loopArea`: from the loop's own first point, an arc's share
+/// exact), which then judges the loops' winding. Summed as the cross products of the
+/// vertices' world coordinates, a frame 3e-3 across 3e5 out, its top merged from two
+/// U-shaped halves, measured its outer loop at no area to rounding, kept the hole first,
+/// and the boolean refused its own result as wound backwards (the audit of 2026-12-06, C6).
 fn outerFirst(body: *Body, f: types.FaceIndex, diag: *Diagnostics) Error!void {
     const normal = in_face.outwardNormal(body, f, .{ 0, 0 });
     var best: types.LoopIndex = .none;
     var best_area = -std.math.inf(f64);
     var loops = traverse.Loops.init(body, f);
     while (loops.next() catch return corrupt(diag)) |l| {
-        var area = vec.ZERO3;
-        var it = traverse.Coedges.init(body, l);
-        while (it.next() catch return corrupt(diag)) |c| area = vec.add(area, vec.cross(body.point(body.coedgeStart(c)), body.point(body.coedgeEnd(c))));
-        const along = vec.dot(area, normal);
+        const along = check.loopArea(body, l, normal);
         if (along > best_area) {
             best_area = along;
             best = l;
