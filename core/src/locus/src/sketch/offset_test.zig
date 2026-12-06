@@ -58,6 +58,19 @@ const CUSP_MOVES = [_]struct { angle: f64, shift: Vec2 }{
     .{ .angle = 0.3, .shift = .{ 1e5, -2e5 } },
 };
 const CUSP_AREA_CLOSE: f64 = 1e-9;
+/// The miter-limit family (a triangle whose apex miter, grown by 1 with the limit 2, reaches
+/// the limit, the zone and `MITER_STEPS` steps of `MITER_STEP` more): from far inside the
+/// band at 3e5 (4e-9) to past the band in place (2.8e-14); the places it is drawn at (a
+/// turn, then a mirror in x when set, then a shift).
+const MITER_STEP: f64 = 5e-12;
+const MITER_STEPS: i32 = 40;
+const MITER_PLACES = [_]struct { angle: f64, mirrored: bool, shift: Vec2 }{
+    .{ .angle = 0, .mirrored = false, .shift = .{ 0, 0 } },
+    .{ .angle = 0, .mirrored = false, .shift = .{ 3e5, -2e5 } },
+    .{ .angle = 0, .mirrored = true, .shift = .{ 0, 0 } },
+    .{ .angle = 0.3, .mirrored = false, .shift = .{ 0, 0 } },
+    .{ .angle = 0.3, .mirrored = true, .shift = .{ 3e5, -2e5 } },
+};
 /// The radius of the rounded corner of the square whose arc's end is given off its
 /// circle, and how far inside the circle the end is given, in zones (the overlay welds an
 /// end within the zone; an outline is taken with one).
@@ -1000,4 +1013,47 @@ fn expectSoundSheet(s: *const Body, diag: *Diagnostics) !void {
     defer report.deinit(talloc.allocator());
     try testing.expect(report.ok());
     try overlap.check(talloc.allocator(), s, diag);
+}
+
+test "offset: a miter reaching the limit and the zone to rounding is refused, else mitered or capped alike, turned, mirrored and moved whole" {
+    // The audit of 2026-12-06, D3: the miter's reach was measured to the offset lines'
+    // meeting point, rounded at the sheet's coordinates, and compared with the limit and
+    // the zone with no band: an apex reaching them less 3e-11 was mitered in place and
+    // capped moved to (3e5, -2e5), 78.4972 against 77.9199. The reach is the tangents',
+    // refused `at_tolerance` within D27's band at the corner's coordinates (as the cusp
+    // and the no-join tests are): made alike wherever made
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var k: i32 = -MITER_STEPS;
+    while (k <= MITER_STEPS) : (k += 1) {
+        const eps = @as(f64, @floatFromInt(k)) * MITER_STEP;
+        const reach = 2 + tol.zone + eps;
+        const half = std.math.asin(1 / reach);
+        const drawn = [_]Vec2{ .{ 0, 0 }, .{ 10 * @cos(half), -10 * @sin(half) }, .{ 10 * @cos(half), 10 * @sin(half) } };
+        var made: ?f64 = null;
+        for (MITER_PLACES, 0..) |place, m| {
+            var ring: [drawn.len]Vec2 = undefined;
+            for (drawn, &ring) |p, *q| {
+                const c = @cos(place.angle);
+                const sn = @sin(place.angle);
+                const turned: Vec2 = .{ c * p[0] - sn * p[1], sn * p[0] + c * p[1] };
+                q.* = vec.add2(if (place.mirrored) .{ -turned[0], turned[1] } else turned, place.shift);
+            }
+            if (place.mirrored) std.mem.reverse(Vec2, &ring);
+            var sheet = try primitives.polygon(talloc.allocator(), tol, &ring, &diag);
+            defer sheet.deinit();
+            errdefer std.debug.print("the reach the limit and the zone and {e}, place {d}: {f}\n", .{ eps, m, &diag });
+            if (offset.offset(talloc.allocator(), &sheet, 1, .miter, 2, .{}, &diag)) |g| {
+                var g_ = g;
+                defer g_.deinit();
+                const area = try areaOf(&g_);
+                if (made) |want| try testing.expectApproxEqRel(want, area, 1e-9) else made = area;
+            } else |err| {
+                try testing.expectEqual(error.Degenerate, err);
+                try testing.expectEqual(.at_tolerance, diag.first().?.code);
+                diag.deinit();
+                diag = Diagnostics.init(talloc.allocator());
+            }
+        }
+    }
 }

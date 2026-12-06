@@ -21,6 +21,7 @@ const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
 const overlay_mod = @import("overlay.zig");
 const boolean = @import("boolean.zig");
+const canonical = @import("../geometry/canonical.zig");
 const Body = body_mod.Body;
 const VertexIndex = body_mod.VertexIndex;
 const Overlay = overlay_mod.Overlay;
@@ -289,7 +290,11 @@ const Band = struct {
         const v = piece.b;
         const end1 = vec.addScaled2(v, vec.scale2(vec.perp2(t1), -1), delta);
         const start2 = vec.addScaled2(v, vec.scale2(vec.perp2(t2), -1), delta);
-        if (vec.distance2(end1, start2) <= self.zone) return;
+        // Each decision below at its limit to rounding (D27's band at the corner's
+        // coordinates, which the tangents are rounded at) is refused, `at_tolerance`: no
+        // join or one, a cusp or not, a miter or a cap, each changes the sheet past the zone
+        const scale = @max(@abs(v[0]), @abs(v[1]));
+        if (try self.decide(.distance(vec.distance2(end1, start2), self.zone, scale), piece, "a corner whose offsets' ends lie the zone apart") == .same) return;
         // Each loop below runs from the corner out to the end of the first sweep, across
         // to the start of the next and back: counter-clockwise when the gap is on the
         // region's right, else turned around
@@ -313,9 +318,17 @@ const Band = struct {
                 // went by the rounding of the tangents: an exact reversal capped in place, and
                 // the sheet turned 0.014 and moved 2e5 out mitered 4.1e6 long (its tangents'
                 // cross 1e-11, past `PARALLEL`), the 2D chain fuzzer's find dh, 2026-11-22
-                const cusp = 1 + vec.dot2(t1, t2) <= self.angle;
+                //
+                // The reach is the tangents' (the offset lines meet `|delta| / cos(θ/2)` from
+                // the corner, θ the turn), not the distance to the meeting point, which is
+                // rounded at the sheet's coordinates: a triangle's apex reaching the limit
+                // and the zone less 3e-11 was mitered in place and capped moved to
+                // (3e5, -2e5), 0.58 of area apart (the audit of 2026-12-06, D3)
+                const across = 1 + vec.dot2(t1, t2);
+                const cusp = try self.decide(.angle(across, self.angle), piece, "a corner whose tangents are opposite within the angular tolerance") == .same;
                 if (if (cusp) null else linesMeet(end1, t1, start2, t2)) |meet| {
-                    if (vec.distance2(meet, v) <= self.miter_limit * @abs(delta) + self.zone) {
+                    const reach = @abs(delta) / @sqrt(across / 2);
+                    if (try self.decide(.distance(reach, self.miter_limit * @abs(delta) + self.zone, scale), piece, "a miter whose reach is the limit and the zone") == .same) {
                         try self.region(&.{ .{ .a = v, .b = end1 }, .{ .a = end1, .b = meet }, .{ .a = meet, .b = start2 }, .{ .a = start2, .b = v } }, forward);
                         return;
                     }
@@ -324,6 +337,14 @@ const Band = struct {
             },
             .square => try self.squareCap(v, end1, t1, start2, t2, turn > 0, forward),
         }
+    }
+
+    /// `c`'s verdict, the same or apart; at the tolerance refused, naming the corner at the
+    /// end of `piece`.
+    fn decide(self: *Band, c: canonical.Comparison, piece: Piece, label: []const u8) Error!canonical.Verdict {
+        const verdict = canonical.verdict(&.{c});
+        if (verdict == .at_tolerance) return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.vertex, @backingInt(piece.to)), .label = label, .measured = c.measured, .threshold = c.limit });
+        return verdict;
     }
 
     /// Which way the boundary turns where `piece` meets `next` (only the sign counts): the

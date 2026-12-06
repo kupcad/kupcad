@@ -1899,7 +1899,11 @@ square) a simple region the overlay counts as a second input (D25), a miter whos
 within the zone of the limit within it (a corner exactly at the limit was mitered or capped
 by a rounding a turn moved; the fuzzer, 2026-11-18), a corner whose tangents are opposite
 within the angular tolerance a cusp, capped (an exact one was, and the sheet moved 2e5 out
-and turned met its offset lines 4.1e6 away by the tangents' rounding; dh, 2026-11-22), and
+and turned met its offset lines 4.1e6 away by the tangents' rounding; dh, 2026-11-22), the
+reach the tangents' (`|δ| / cos(θ/2)`), and the reach, the cusp and the offsets' ends the
+zone apart (no join) each refused `at_tolerance` within D27's band at the corner's
+coordinates (measured to the meeting point with no band, an apex at the limit and the zone
+less 3e-11 was mitered in place and capped 3e5 out, the audit of 2026-12-06, D3), and
 the joins at the corners of the region grown, the sheet's own grown and its complement's
 shrunk: at a vertex the boundary passes more than once (a touch, D26) each curve arriving
 pairs with the next leaving it counter-clockwise, the complement's sector between, not
