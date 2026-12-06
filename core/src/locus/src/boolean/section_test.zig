@@ -280,6 +280,27 @@ const TILT_MOVES = [_]struct { move: Affine, flips: bool }{
     .{ .move = Affine.mirror(vec.Z3), .flips = true },
     .{ .move = Affine.translate(.{ 3e5, -2e5, 0 }), .flips = false },
 };
+/// The small circles of batch 4's open item (the audit of 2026-12-06): a 45° cone of
+/// radius 1 under an apex 1 up sliced `CIRCLE_DEPTHS` under its apex (a circle a few zones
+/// across, and one through the middle), tori whose hole is `CIRCLE_HOLES` across its middle
+/// each side of the axis sliced `CIRCLE_TORUS_HEIGHT` off it, each in `CIRCLE_MOVES`: turned
+/// about z (a hair, a seam's crossing a zone and a half from the sheet's seam, and wide),
+/// mirrored, moved far.
+const CIRCLE_DEPTHS = [_]f64{ 1.1e-5, 1.5e-5, 2e-5, 3e-5, 5e-5, 0.5 };
+const CIRCLE_HOLES = [_]f64{ 1.15e-5, 2e-5, 3.45e-5 };
+const CIRCLE_TORUS_HEIGHT: f64 = 1e-4;
+const CIRCLE_MOVES = [_]Affine{
+    Affine.identity,
+    Affine.rotate(vec.Z3, 1e-6),
+    Affine.rotate(vec.Z3, 3e-5),
+    Affine.rotate(vec.Z3, 0.3),
+    Affine.rotate(vec.Z3, 1),
+    Affine.rotate(vec.Z3, PI / 2.0 + 1e-5),
+    Affine.rotate(vec.Z3, 3),
+    Affine.mirror(vec.X3),
+    Affine.rotate(vec.Z3, 0.7).compose(&Affine.mirror(vec.Y3)),
+    Affine.translate(.{ 3e5, -2e5, 0 }),
+};
 
 /// The apex family (the audit of 2026-12-06's C4): a flat cone of radius `APEX_RADIUS`
 /// under an apex `APEX_HEIGHT` up, sliced `APEX_DEPTHS` under the apex (within the zone,
@@ -1545,6 +1566,48 @@ test "slice: a torus whose inner circle's radius is under the zone is cut in its
                 cut.deinit();
                 try expectSection(&moved, z, PI * (outer * outer - inner * inner), 1);
             };
+        }
+    }
+}
+
+test "slice: a circle cut whole from a cone or a torus is two halves at the sheet's seam, made alike however the solid is turned, mirrored or moved (the audit of 2026-12-06, batch 4's open item)" {
+    // The sheet kept the vertices a whole circle came with, the solid's seams' crossings and
+    // the overlay's cuts, and merged arcs down to whichever two its walk ended at: a quarter
+    // turn apart or one a hair from the seam, its short arc refused `edge_too_short` at one
+    // turn and made at another. A whole circle is now its two halves at the seam
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var cone = try primitives.cone(talloc.allocator(), tol, 1, 0, 1, false, &diag);
+    defer cone.deinit();
+    for (CIRCLE_MOVES, 0..) |move, m| {
+        var moved = try turned(&cone, move);
+        defer moved.deinit();
+        for (CIRCLE_DEPTHS) |depth| {
+            errdefer std.debug.print("cone, move {d}, {e} under the apex\n", .{ m, depth });
+            var cut = try sliced(&moved, 1 - depth);
+            defer cut.deinit();
+            try testing.expectEqual(@as(usize, 1), cut.counts().faces);
+            try testing.expectEqual(@as(usize, 2), cut.counts().edges);
+            try testing.expectApproxEqRel(PI * depth * depth, try areaOf(&cut), APEX_AREA_SLACK);
+        }
+    }
+    for (CIRCLE_HOLES) |hole| {
+        var ring = try primitives.torus(talloc.allocator(), tol, 1 + hole, 1, &diag);
+        defer ring.deinit();
+        const s = @sqrt(1 - CIRCLE_TORUS_HEIGHT * CIRCLE_TORUS_HEIGHT);
+        const outer = 1 + hole + s;
+        const inner = 1 + hole - s;
+        for (CIRCLE_MOVES, 0..) |move, m| {
+            var moved = try turned(&ring, move);
+            defer moved.deinit();
+            for ([_]f64{ CIRCLE_TORUS_HEIGHT, -CIRCLE_TORUS_HEIGHT }) |z| {
+                errdefer std.debug.print("torus, hole {e}, move {d}, at {d}\n", .{ hole, m, z });
+                var cut = try sliced(&moved, z);
+                defer cut.deinit();
+                try testing.expectEqual(@as(usize, 1), cut.counts().faces);
+                try testing.expectEqual(@as(usize, 4), cut.counts().edges);
+                try testing.expectApproxEqRel(PI * (outer * outer - inner * inner), try areaOf(&cut), APEX_AREA_SLACK);
+            }
         }
     }
 }

@@ -1164,6 +1164,13 @@ only on one welded circle (the same centre and radius), and each welded circle i
 record of the sheet, not interned again; centres and radii each within the zone merged, and
 the interner joined, circles the overlay kept apart, a vertex left 1.4 zones off its edge's
 circle (`boolean.continues`, `edgeSpecs`; the audit of 2026-12-06, D4).
+A whole circle the boundary passes no vertex of again is its two halves from its seam (the
+point to +x of its centre) to the point opposite and back (`boolean.wholeCircle`), whatever
+vertices the overlay cut it at: kept at the two its merge walk ended at, a section's circle
+from a cone's seams' crossings and the overlay's cuts had them a quarter turn apart or one a
+hair from the seam, its short arc refused `edge_too_short` at one turn about z and made at
+another (a 45° cone sliced 1.1e-5 under its apex; one of radius 1 turned 3e-5 rad and
+sliced through its middle; the audit of 2026-12-06, batch 4's open item).
 
 A sketch boolean refuses, as the 3D booleans do, features of two of its sheets nearer than
 the minimum feature size, twice the zone, that do not meet: a vertex of one sheet and an

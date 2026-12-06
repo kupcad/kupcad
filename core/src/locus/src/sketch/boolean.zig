@@ -210,10 +210,12 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
     for (0..n_cycles) |ci| {
         spec_starts[ci] = si;
         for (pieces[piece_starts[ci]..piece_starts[ci + 1]]) |piece| {
-            if (vertex_of[piece.a] == .none) vertex_of[piece.a] = try b.vertex(o.points.items[piece.a]);
-            if (vertex_of[piece.b] == .none) vertex_of[piece.b] = try b.vertex(o.points.items[piece.b]);
             var two: [2]sew.EdgeSpec = undefined;
-            const made = try edgeSpecs(&b, o, piece, vertex_of[piece.a], vertex_of[piece.b], &circles, &seams, &two);
+            const made = if (piece.arc != null and piece.a == piece.b and uses[piece.a] == 1) try wholeCircle(&b, piece.arc.?, &circles, &seams, &two) else made: {
+                if (vertex_of[piece.a] == .none) vertex_of[piece.a] = try b.vertex(o.points.items[piece.a]);
+                if (vertex_of[piece.b] == .none) vertex_of[piece.b] = try b.vertex(o.points.items[piece.b]);
+                break :made try edgeSpecs(&b, o, piece, vertex_of[piece.a], vertex_of[piece.b], &circles, &seams, &two);
+            };
             for (two[0..made]) |spec| {
                 specs[si] = spec;
                 si += 1;
@@ -362,9 +364,9 @@ fn mergePieces(o: *const Overlay, halves: []const u32, out: []Piece, uses: []con
 }
 
 /// Whether `next` carries on `prev`'s curve, the two pieces of their cycle's `halves`:
-/// the same line the same way, or the same circle the same way round, short of closing
-/// it (a full circle stays two arcs, D7). Null when it does not, else the merged piece's
-/// `passed`.
+/// the same line the same way, or the same circle the same way round, closing it too (a
+/// whole circle is one piece, made two halves by `edgeSpecs`, D7). Null when it does not,
+/// else the merged piece's `passed`.
 ///
 /// On a circle, the same circle as the overlay welded it (`weldArc`, `canonical.sameCircle`:
 /// arcs it took for one circle carry its centre and radius, the same bits): not a centre
@@ -386,7 +388,6 @@ fn mergePieces(o: *const Overlay, halves: []const u32, out: []Piece, uses: []con
 fn continues(o: *const Overlay, halves: []const u32, prev: Piece, next: Piece, tol: Tolerance) ?Passed {
     if (prev.arc) |pa| {
         const na = next.arc orelse return null;
-        if (prev.a == next.b) return null;
         return if (std.meta.eql(pa, na)) .{} else null;
     }
     if (next.arc != null) return null;
@@ -441,10 +442,7 @@ fn edgeSpecs(b: *Builder, o: *const Overlay, piece: Piece, start: types.VertexIn
         out[0] = try b.straight(start, end);
         return 1;
     };
-    const circle = curves.Circle{ .c = .{ arc.c[0], arc.c[1], 0 }, .x = vec.X3, .y = vec.Y3, .r = arc.r };
-    const kept = try circles.getOrPut(b.allocator, .{ @bitCast(arc.c[0]), @bitCast(arc.c[1]), @bitCast(arc.r) });
-    if (!kept.found_existing) kept.value_ptr.* = b.body.geometry.addCircle(b.allocator, circle) catch |e| return b.fail(e);
-    const ref = kept.value_ptr.*;
+    const ref = try circleRecord(b, arc, circles);
     const range = rangeOf(o, piece);
     var from = range[0];
     var to = range[1];
@@ -453,19 +451,65 @@ fn edgeSpecs(b: *Builder, o: *const Overlay, piece: Piece, start: types.VertexIn
         from = 0;
         to -= geometry.TWO_PI;
     }
+    // A whole circle from a vertex another passage of the boundary also uses, on the seam:
+    // two halves, as `wholeCircle` makes them
+    if (piece.a == piece.b and from <= slack) return twoHalves(arc, ref, start, try b.vertex(.{ arc.c[0] - arc.r, arc.c[1], 0 }), out);
     if (to <= geometry.TWO_PI + slack) {
         out[0] = .{ .start = start, .end = end, .curve = ref, .t0 = from, .t1 = @min(to, geometry.TWO_PI), .forward = arc.ccw };
         return 1;
     }
-    const gop = try seams.getOrPut(b.allocator, @as(u32, ref.index));
-    if (!gop.found_existing) gop.value_ptr.* = try b.vertex(.{ arc.c[0] + arc.r, arc.c[1], 0 });
-    const seam = gop.value_ptr.*;
+    const seam = try seamOf(b, arc, ref, seams);
     if (arc.ccw) {
         out[0] = .{ .start = start, .end = seam, .curve = ref, .t0 = from, .t1 = geometry.TWO_PI, .forward = true };
         out[1] = .{ .start = seam, .end = end, .curve = ref, .t0 = 0, .t1 = to - geometry.TWO_PI, .forward = true };
     } else {
         out[0] = .{ .start = start, .end = seam, .curve = ref, .t0 = 0, .t1 = to - geometry.TWO_PI, .forward = false };
         out[1] = .{ .start = seam, .end = end, .curve = ref, .t0 = from, .t1 = geometry.TWO_PI, .forward = false };
+    }
+    return 2;
+}
+
+/// The sheet's record of the overlay's welded circle `arc`, one per circle (`edgeSpecs`).
+fn circleRecord(b: *Builder, arc: overlay_mod.Arc, circles: *Circles) Error!geometry.CurveRef {
+    const kept = try circles.getOrPut(b.allocator, .{ @bitCast(arc.c[0]), @bitCast(arc.c[1]), @bitCast(arc.r) });
+    if (!kept.found_existing) {
+        const circle = curves.Circle{ .c = .{ arc.c[0], arc.c[1], 0 }, .x = vec.X3, .y = vec.Y3, .r = arc.r };
+        kept.value_ptr.* = b.body.geometry.addCircle(b.allocator, circle) catch |e| return b.fail(e);
+    }
+    return kept.value_ptr.*;
+}
+
+/// The vertex at the seam of circle record `ref` (the point to +x of the centre), one per
+/// circle.
+fn seamOf(b: *Builder, arc: overlay_mod.Arc, ref: geometry.CurveRef, seams: *std.AutoHashMapUnmanaged(u32, types.VertexIndex)) Error!types.VertexIndex {
+    const gop = try seams.getOrPut(b.allocator, @as(u32, ref.index));
+    if (!gop.found_existing) gop.value_ptr.* = try b.vertex(.{ arc.c[0] + arc.r, arc.c[1], 0 });
+    return gop.value_ptr.*;
+}
+
+/// A whole circle, the boundary passing none of its vertices again: its two halves from
+/// the seam to the point opposite and back, the way `arc` runs, whatever vertices the
+/// overlay cut it at (D7: a closed edge would sweep a periodic face). Kept at the vertices
+/// it came with, which way the source was turned decided its edges: a cone sliced under
+/// its apex left its seams' crossings on the circle, the overlay its own cuts at the axes'
+/// directions, and the merge kept whichever two its walk ended at, a quarter turn apart or
+/// one a hair from the seam, its short arc refused `edge_too_short` at one turn about z and
+/// made at another (a 45° cone sliced 1.1e-5 under its apex; one of radius 1 turned 3e-5
+/// rad and sliced through its middle; the audit of 2026-12-06, batch 4's open item).
+fn wholeCircle(b: *Builder, arc: overlay_mod.Arc, circles: *Circles, seams: *std.AutoHashMapUnmanaged(u32, types.VertexIndex), out: *[2]sew.EdgeSpec) Error!usize {
+    const ref = try circleRecord(b, arc, circles);
+    return twoHalves(arc, ref, try seamOf(b, arc, ref, seams), try b.vertex(.{ arc.c[0] - arc.r, arc.c[1], 0 }), out);
+}
+
+/// The two halves of circle record `ref` from `seam`, its vertex at parameter 0, to
+/// `opposite`, at π, and back, the way `arc` runs.
+fn twoHalves(arc: overlay_mod.Arc, ref: geometry.CurveRef, seam: types.VertexIndex, opposite: types.VertexIndex, out: *[2]sew.EdgeSpec) usize {
+    if (arc.ccw) {
+        out[0] = .{ .start = seam, .end = opposite, .curve = ref, .t0 = 0, .t1 = std.math.pi, .forward = true };
+        out[1] = .{ .start = opposite, .end = seam, .curve = ref, .t0 = std.math.pi, .t1 = geometry.TWO_PI, .forward = true };
+    } else {
+        out[0] = .{ .start = seam, .end = opposite, .curve = ref, .t0 = std.math.pi, .t1 = geometry.TWO_PI, .forward = false };
+        out[1] = .{ .start = opposite, .end = seam, .curve = ref, .t0 = 0, .t1 = std.math.pi, .forward = false };
     }
     return 2;
 }
