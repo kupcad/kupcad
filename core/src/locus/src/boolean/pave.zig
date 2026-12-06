@@ -856,25 +856,7 @@ const Filler = struct {
     /// rounding is refused (D27).
     fn mergedWith(self: *Filler, near: *const grid.Grid, q: Vec3, gap: f64) Error!?u32 {
         const p = self.p;
-        const Search = struct {
-            p: *const Paves,
-            q: Vec3,
-            gap: f64,
-            best: u32 = NONE,
-            at: u32 = NONE,
-            fn visit(s: *@This(), i: u32) bool {
-                switch (s.p.decide.merged(vec.distance(s.p.points.items[i], s.q), s.p.gaps.items[i], s.gap)) {
-                    .same => s.best = @min(s.best, i),
-                    .at_tolerance => s.at = @min(s.at, i),
-                    .apart => {},
-                }
-                return true;
-            }
-        };
-        var search: Search = .{ .p = p, .q = q, .gap = gap };
-        near.query(q, p.tol.xsect + p.tol.zone + p.rounding, &search, Search.visit) catch |e| return welderError(self.diag, e);
-        if (search.at != NONE) return self.atTolerance(vec.distance(p.points.items[search.at], q), p.tol.xsect + p.gaps.items[search.at] + gap, .of(.vertex, search.at));
-        return if (search.best == NONE) null else search.best;
+        return self.firstMerged(near, q, gap, p.tol.xsect + p.tol.zone + p.rounding);
     }
 
     fn addPoint(self: *Filler, q: Vec3, gap: f64, owners: u2) Error!u32 {
@@ -898,6 +880,17 @@ const Filler = struct {
     /// the checker refused (the locus session's find ht on 6b2acd45; the audit's A1).
     fn joinedVertex(self: *Filler, q: Vec3, gap: f64) Error!?u32 {
         const p = self.p;
+        // Every merged vertex's gap is within the zone (`weld`, `mergedWith`)
+        return self.firstMerged(&p.welder.grid, q, gap, p.tol.xsect + gap + p.tol.zone + p.rounding);
+    }
+
+    /// The first merged vertex in `near` (by index, whatever order the grid visits) that
+    /// point `q` with gap `gap` is one with (`decide.merged`: within the tolerance and both
+    /// gaps), searched within `radius`; one at that reach to rounding is refused (D27),
+    /// naming it. The one search of vertex–vertex (`mergedWith`) and the intersections'
+    /// welds (`joinedVertex`).
+    fn firstMerged(self: *Filler, near: *const grid.Grid, q: Vec3, gap: f64, radius: f64) Error!?u32 {
+        const p = self.p;
         const Search = struct {
             p: *const Paves,
             q: Vec3,
@@ -914,8 +907,7 @@ const Filler = struct {
             }
         };
         var search: Search = .{ .p = p, .q = q, .gap = gap };
-        // Every merged vertex's gap is within the zone (`weld`, `mergedWith`)
-        p.welder.grid.query(q, p.tol.xsect + gap + p.tol.zone + p.rounding, &search, Search.visit) catch |e| return welderError(self.diag, e);
+        near.query(q, radius, &search, Search.visit) catch |e| return welderError(self.diag, e);
         if (search.at != NONE) return self.atTolerance(vec.distance(p.points.items[search.at], q), p.tol.xsect + p.gaps.items[search.at] + gap, .of(.vertex, search.at));
         return if (search.best == NONE) null else search.best;
     }
