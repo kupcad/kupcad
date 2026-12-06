@@ -2419,3 +2419,36 @@ test "overlay: an arc that never parts from the x axis is put in one half by its
         try testing.expectEqual(@as(?bool, !mirrored), overlay.leavesBefore(v, line, a));
     };
 }
+
+test "overlay: more inputs than it numbers is refused TooMany" {
+    // `MAX_INPUTS` inputs, each numbered; the next refused before anything is drawn (the
+    // sketch boolean's `limit_exceeded`)
+    var o = Overlay.init(talloc.allocator(), tol);
+    defer o.deinit();
+    for (0..overlay.MAX_INPUTS) |_| _ = try o.addInput();
+    try testing.expectError(error.TooMany, o.addInput());
+}
+
+test "overlay: the turn at a corner is the tangents' cross within a quarter turn, and at a cusp the side the curves bend to, mirrored the opposite" {
+    // Arriving along +x at the origin from (−1, 0)
+    const v: Vec2 = .{ 0, 0 };
+    const a: Vec2 = .{ -1, 0 };
+    const t1: Vec2 = .{ 1, 0 };
+    const half = @sqrt(0.5);
+    for ([_]f64{ 1, -1 }) |s| {
+        errdefer std.debug.print("mirrored in y: {}\n", .{s < 0});
+        // Lines: a turn left, right, and straight on, the cross of the tangents
+        try testing.expectApproxEqAbs(s * half, overlay.turnAt(v, a, null, t1, .{ 1, s }, null, .{ half, s * half }, tol.zone), 1e-15);
+        try testing.expectApproxEqAbs(-s * half, overlay.turnAt(v, a, null, t1, .{ 1, -s }, null, .{ half, -s * half }, tol.zone), 1e-15);
+        try testing.expectEqual(@as(f64, 0), overlay.turnAt(v, a, null, t1, .{ 1, 0 }, null, .{ 1, 0 }, tol.zone));
+        // A cusp: an arc leaving back along −x, bending up (or down mirrored) to a quarter
+        // of its circle: a half turn to the side it bends to, which the tangents (their
+        // cross 0) cannot tell
+        const cusp: overlay.Arc = .{ .c = .{ 0, s * 0.5 }, .r = 0.5, .ccw = s < 0 };
+        try testing.expectEqual(s, overlay.turnAt(v, a, null, t1, .{ -0.5, s * 0.5 }, cusp, .{ -1, 0 }, tol.zone));
+        // Arriving along that arc's reverse, tangent to +x at the origin, and on along +x:
+        // straight on, however the arc bends
+        const back: overlay.Arc = .{ .c = cusp.c, .r = cusp.r, .ccw = !cusp.ccw };
+        try testing.expectEqual(@as(f64, 0), overlay.turnAt(v, .{ -0.5, s * 0.5 }, back, .{ 1, 0 }, .{ 1, 0 }, null, .{ 1, 0 }, tol.zone));
+    }
+}

@@ -745,3 +745,83 @@ test "sketch booleans: consecutive arcs merge only onto the circle the overlay w
         try testing.expectEqual(w == 0, other_circle);
     };
 }
+
+test "even-odd fill of edges: a rounded square, a square hole wound its way and a disc of two arcs in the hole, by parity, in place and mirrored in x and y" {
+    talloc.begin();
+    defer talloc.end();
+    // `evenOddEdges` directly: the outlines' parity, whichever way each runs. A 4 by 4
+    // square, its corners rounded to a half, less a 2 by 2 square wound as the outer one,
+    // and a disc of radius a half inside the hole, its two halves arcs
+    const r = 0.5;
+    const Arc = overlay.Arc;
+    const rounded = [_]overlay.InputEdge{
+        .{ .a = .{ r, 0 }, .b = .{ 4 - r, 0 } },
+        .{ .a = .{ 4 - r, 0 }, .b = .{ 4, r }, .arc = Arc{ .c = .{ 4 - r, r }, .r = r, .ccw = true } },
+        .{ .a = .{ 4, r }, .b = .{ 4, 4 - r } },
+        .{ .a = .{ 4, 4 - r }, .b = .{ 4 - r, 4 }, .arc = Arc{ .c = .{ 4 - r, 4 - r }, .r = r, .ccw = true } },
+        .{ .a = .{ 4 - r, 4 }, .b = .{ r, 4 } },
+        .{ .a = .{ r, 4 }, .b = .{ 0, 4 - r }, .arc = Arc{ .c = .{ r, 4 - r }, .r = r, .ccw = true } },
+        .{ .a = .{ 0, 4 - r }, .b = .{ 0, r } },
+        .{ .a = .{ 0, r }, .b = .{ r, 0 }, .arc = Arc{ .c = .{ r, r }, .r = r, .ccw = true } },
+    };
+    const hole = [_]overlay.InputEdge{
+        .{ .a = .{ 1, 1 }, .b = .{ 3, 1 } }, .{ .a = .{ 3, 1 }, .b = .{ 3, 3 } },
+        .{ .a = .{ 3, 3 }, .b = .{ 1, 3 } }, .{ .a = .{ 1, 3 }, .b = .{ 1, 1 } },
+    };
+    const disc = [_]overlay.InputEdge{
+        .{ .a = .{ 1.5, 2 }, .b = .{ 2.5, 2 }, .arc = Arc{ .c = .{ 2, 2 }, .r = r, .ccw = false } },
+        .{ .a = .{ 2.5, 2 }, .b = .{ 1.5, 2 }, .arc = Arc{ .c = .{ 2, 2 }, .r = r, .ccw = false } },
+    };
+    const want = 16 - (4 - PI) * r * r - 4 + PI * r * r;
+    for ([_]?usize{ null, 0, 1 }) |axis| {
+        errdefer std.debug.print("mirrored in {any}\n", .{axis});
+        var outlines: [3][8]overlay.InputEdge = undefined;
+        const given = [3][]const overlay.InputEdge{ &rounded, &hole, &disc };
+        var slices: [3][]const overlay.InputEdge = undefined;
+        for (given, &outlines, &slices) |outline, *out, *slice| {
+            for (outline, out[0..outline.len]) |e, *m| {
+                m.* = e;
+                if (axis) |k| {
+                    m.a[k] = -m.a[k];
+                    m.b[k] = -m.b[k];
+                    if (m.arc) |*arc| {
+                        arc.c[k] = -arc.c[k];
+                        arc.ccw = !arc.ccw;
+                    }
+                }
+            }
+            slice.* = out[0..outline.len];
+        }
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var sheet = try boolean.evenOddEdges(talloc.allocator(), tol, &slices, &diag);
+        defer sheet.deinit();
+        try testing.expectApproxEqAbs(want, try areaOf(&sheet), 1e-9);
+        // Two faces: the rounded square less the hole, and the disc
+        try testing.expectEqual(@as(usize, 2), sheet.counts().faces);
+    }
+}
+
+test "sketch booleans: a coordinate past the welder's grid is refused too_large_for_tolerance, and more sheets than the overlay numbers limit_exceeded" {
+    talloc.begin();
+    defer talloc.end();
+    // The overlay's `OutOfRange`, through the sketch's errors (`mapError`): a square 1e20 out
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const far = [_]overlay.InputEdge{
+        .{ .a = .{ 1e20, 0 }, .b = .{ 1e20 + 1e5, 0 } },     .{ .a = .{ 1e20 + 1e5, 0 }, .b = .{ 1e20 + 1e5, 1e5 } },
+        .{ .a = .{ 1e20 + 1e5, 1e5 }, .b = .{ 1e20, 1e5 } }, .{ .a = .{ 1e20, 1e5 }, .b = .{ 1e20, 0 } },
+    };
+    try testing.expectError(error.InvalidInput, boolean.evenOddEdges(talloc.allocator(), tol, &.{&far}, &diag));
+    try testing.expectEqual(diagnostics.Code.too_large_for_tolerance, diag.first().?.code);
+    // `MAX_INPUTS` sheets and one more (one empty sheet each time): `TooMany`
+    diag.clear();
+    var empty = Body.empty(talloc.allocator(), tol);
+    defer empty.deinit();
+    empty.kind = .sheet;
+    const sheets = try talloc.allocator().alloc(*const Body, overlay.MAX_INPUTS + 1);
+    defer talloc.allocator().free(sheets);
+    @memset(sheets, &empty);
+    try testing.expectError(error.LimitExceeded, boolean.boolean(talloc.allocator(), sheets, .@"union", .{}, &diag));
+    try testing.expectEqual(diagnostics.Code.limit_exceeded, diag.first().?.code);
+}
