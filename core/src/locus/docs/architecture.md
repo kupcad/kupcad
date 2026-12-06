@@ -716,7 +716,9 @@ D27's band needs at its edge: measured from the ends in the order the operands g
 them, a hull's block and another's section 2e-5 and a hair apart measured either side of
 it, made one way round and refused the other, find co, 2026-11-22; in space too, a ring
 vertex's distance from a piece in `alongBoundary` and a piece's middle in `sectionOf` and
-`blocksInside`, `pave.pieceGap` and `pave.middle`, the audit of 2026-12-06, A5): the paves decide a vertex against an edge's line in space, and the imprint's
+`blocksInside`, the audit of 2026-12-06, A5; and every segment reading of a vertex on an
+edge, `incidence.segmentDistance` and `segmentReading` from `incidence.lesserFirst`, so an
+edge built the other way round reads alike, H3): the paves decide a vertex against an edge's line in space, and the imprint's
 overlay cuts the edge between its merged vertices' points in the plane, up to their reach
 off that line. A hull's edge laid in a box's bottom along the bottom's edge at 1e-6 rad,
 its first corner 1.965e-5 from that edge, on it, its second 2.06e-5 from the edge's line,

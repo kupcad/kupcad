@@ -5,6 +5,18 @@ const Tolerance = @import("../tolerance.zig").Tolerance;
 const Decider = incidence.Decider;
 const Verdict = incidence.Verdict;
 const holds = incidence.holds;
+const vec = @import("../math/vec.zig");
+const mat = @import("../math/mat.zig");
+const Vec3 = vec.Vec3;
+
+/// Points 2e-5 from a segment (a random search's, the first two in place, the third 1e3
+/// out) whose distance from it, read from either end, falls either side of the edge of
+/// D27's band about the tolerance at `scale` (the audit of 2026-12-06, H3).
+const H3_CASES = [_]struct { p0: Vec3, p1: Vec3, q: Vec3, scale: f64 }{
+    .{ .p0 = .{ 0.1231447070802455, -0.09874403107245144, 0.2135520876087652 }, .p1 = .{ -0.14720710162981987, -1.6338434478734867, -1.3012351945103027 }, .q = .{ -0.025102058927496024, -0.9406157636318027, -0.6171893079712444 }, .scale = 1.5 },
+    .{ .p0 = .{ 0.05347759213370329, 0.24511948938160766, -0.024518692957365584 }, .p1 = .{ -1.2200704657257173, -1.1990479280011326, -1.7385376953856284 }, .q = .{ 0.04283654847348337, 0.2330664608667914, -0.038854881458434645 }, .scale = 1.5 },
+    .{ .p0 = .{ 479.7970361572942, 312.83147293157134, 100.14515979674188 }, .p1 = .{ 481.6967671878756, 312.5903095715555, 101.89994285612468 }, .q = .{ 479.92201452034743, 312.81560493783195, 100.26062961685277 }, .scale = 1500 },
+};
 
 test "incidence: within, beyond and at the reach" {
     const tol = Tolerance.fromZone(1e-5);
@@ -33,4 +45,39 @@ test "incidence: two parts decided together, at the tolerance only where the out
         if (x == .same or y == .same) try std.testing.expect(or_ == .same) else if (x == .apart and y == .apart) try std.testing.expect(or_ == .apart) else try std.testing.expect(or_ == .at_tolerance);
         if (x == .apart or y == .apart) try std.testing.expect(and_ == .apart) else if (x == .same and y == .same) try std.testing.expect(and_ == .same) else try std.testing.expect(and_ == .at_tolerance);
     };
+}
+
+test "incidence: a point's distance from an edge's segment, and its verdict, are the same whichever end the edge starts at, moved, mirrored and turned (the audit of 2026-12-06, H3)" {
+    // Points 2e-5 from a segment where the reading from the given end straddles the edge
+    // of D27's band about the tolerance: `at_tolerance` one way round, apart the other
+    const tol = Tolerance.fromZone(1e-5);
+    const d0: Decider = .{ .tol = tol, .scale = H3_CASES[0].scale };
+    const from_start = [2]f64{ fromStart(H3_CASES[0].p0, H3_CASES[0].p1, H3_CASES[0].q), fromStart(H3_CASES[0].p1, H3_CASES[0].p0, H3_CASES[0].q) };
+    try std.testing.expect(std.meta.activeTag(d0.within(from_start[0], tol.xsect)) != std.meta.activeTag(d0.within(from_start[1], tol.xsect)));
+    const places = [_]mat.Affine{
+        mat.Affine.identity,
+        mat.Affine.translate(.{ 1e5, -2e5, 3e5 }),
+        mat.Affine.mirror(vec.X3),
+        mat.Affine.mirror(vec.Y3),
+        mat.Affine.mirror(vec.Z3),
+        mat.Affine.rotateAbout(.{ 2, 2, 0 }, vec.Z3, std.math.pi / 2.0),
+    };
+    for (H3_CASES) |c| for (places) |place| {
+        const p0 = place.point(c.p0);
+        const p1 = place.point(c.p1);
+        const q = place.point(c.q);
+        const d: Decider = .{ .tol = tol, .scale = c.scale + vec.length(place.point(.{ 0, 0, 0 })) };
+        try std.testing.expectEqual(incidence.segmentDistance(p0, p1, q), incidence.segmentDistance(p1, p0, q));
+        try std.testing.expectEqual(incidence.segmentReading(p0, p1, q), incidence.segmentReading(p1, p0, q));
+        const verdicts = [2]Verdict{ d.within(incidence.segmentReading(p0, p1, q), tol.xsect), d.within(incidence.segmentReading(p1, p0, q), tol.xsect) };
+        try std.testing.expectEqual(std.meta.activeTag(verdicts[0]), std.meta.activeTag(verdicts[1]));
+    };
+}
+
+/// How far `q` lies from the segment from `p0` to `p1`, measured from `p0`: the reading
+/// from the given end, which rounds by the order.
+fn fromStart(p0: Vec3, p1: Vec3, q: Vec3) f64 {
+    const d = vec.sub(p1, p0);
+    const s = std.math.clamp(vec.dot(vec.sub(q, p0), d) / vec.lengthSq(d), 0, 1);
+    return vec.distance(q, vec.addScaled(p0, d, s));
 }

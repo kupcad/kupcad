@@ -49,26 +49,41 @@ pub fn edgeGap(gap_start: f64, gap_end: f64) f64 {
 }
 
 /// How far `q` lies from the segment between `p0` and `p1`, an edge's end vertices' points
-/// (the edge as the paves cut it).
+/// (the edge as the paves cut it), measured from the lesser end (`lesserFirst`) whichever
+/// is given first.
 pub fn segmentDistance(p0: Vec3, p1: Vec3, q: Vec3) f64 {
-    const d = vec.sub(p1, p0);
+    const ends = lesserFirst(p0, p1);
+    const d = vec.sub(ends[1], ends[0]);
     const len_sq = vec.lengthSq(d);
-    const s = if (len_sq == 0) 0 else std.math.clamp(vec.dot(vec.sub(q, p0), d) / len_sq, 0, 1);
-    return vec.distance(q, vec.addScaled(p0, d, s));
+    const s = if (len_sq == 0) 0 else std.math.clamp(vec.dot(vec.sub(q, ends[0]), d) / len_sq, 0, 1);
+    return vec.distance(q, vec.addScaled(ends[0], d, s));
 }
 
 /// How far `q` lies from the segment between `p0` and `p1` where its foot falls on it;
 /// past an end, or with no segment, unbounded: the end is the end vertex, which a point
 /// is one with or not by the vertices' own decision (`Decider.merged`), not the edge's.
 /// The segment's reading of a vertex on an edge (`Decider.onEdgeOrLine`), as the paves
-/// take it at an edge's ends (`pave.Filler.stripAt`).
+/// take it at an edge's ends (`pave.Filler.stripAt`). From the lesser end, as
+/// `segmentDistance`.
 pub fn segmentReading(p0: Vec3, p1: Vec3, q: Vec3) f64 {
-    const d = vec.sub(p1, p0);
+    const ends = lesserFirst(p0, p1);
+    const d = vec.sub(ends[1], ends[0]);
     const len_sq = vec.lengthSq(d);
     if (len_sq == 0) return std.math.inf(f64);
-    const s = vec.dot(vec.sub(q, p0), d) / len_sq;
+    const s = vec.dot(vec.sub(q, ends[0]), d) / len_sq;
     if (s < 0 or s > 1) return std.math.inf(f64);
-    return vec.distance(q, vec.addScaled(p0, d, s));
+    return vec.distance(q, vec.addScaled(ends[0], d, s));
+}
+
+/// `a` and `b`, the lesser first by x, then y, then z (`planar_faces.pointBefore`'s
+/// order): the end a segment's measures start from, so that they do not round by which
+/// end an edge starts at. From its start, a point 2e-5 from an edge in place read
+/// `at_tolerance` against the reach one way round and apart the other, the edge's
+/// direction deciding (the audit of 2026-12-06, H3; find co's class, which `pave.pointGap`
+/// fixed in a plane).
+pub fn lesserFirst(a: Vec3, b: Vec3) [2]Vec3 {
+    for (0..3) |i| if (a[i] != b[i]) return if (b[i] < a[i]) .{ b, a } else .{ a, b };
+    return .{ a, b };
 }
 
 /// How far `q` lies from `line`, an edge's, between the feet on it of `p0` and `p1`, the

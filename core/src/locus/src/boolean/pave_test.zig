@@ -564,7 +564,7 @@ test "paves: a piece's distance from a point and its middle are the same to the 
     // `pointGap` fixed in a plane). Points where it does, then each moved far, mirrored in
     // x, y and z and turned a quarter
     // The plain measure and middle from the given end do differ there
-    try testing.expect(incidence.segmentDistance(PIECE_ENDS_CASES[0].a, PIECE_ENDS_CASES[0].b, PIECE_ENDS_CASES[0].q) != incidence.segmentDistance(PIECE_ENDS_CASES[0].b, PIECE_ENDS_CASES[0].a, PIECE_ENDS_CASES[0].q));
+    try testing.expect(fromStart(PIECE_ENDS_CASES[0].a, PIECE_ENDS_CASES[0].b, PIECE_ENDS_CASES[0].q) != fromStart(PIECE_ENDS_CASES[0].b, PIECE_ENDS_CASES[0].a, PIECE_ENDS_CASES[0].q));
     try testing.expect(!std.meta.eql(vec.lerp(PIECE_ENDS_CASES[2].a, PIECE_ENDS_CASES[2].b, 0.5), vec.lerp(PIECE_ENDS_CASES[2].b, PIECE_ENDS_CASES[2].a, 0.5)));
     const places = [_]mat.Affine{
         mat.Affine.identity,
@@ -578,8 +578,16 @@ test "paves: a piece's distance from a point and its middle are the same to the 
         const a = place.point(c.a);
         const b = place.point(c.b);
         const q = place.point(c.q);
-        try testing.expectEqual(pave.pieceGap(q, a, b), pave.pieceGap(q, b, a));
+        try testing.expectEqual(incidence.segmentDistance(a, b, q), incidence.segmentDistance(b, a, q));
         try testing.expectEqual(pave.middle(a, b), pave.middle(b, a));
-        try testing.expectApproxEqAbs(incidence.segmentDistance(a, b, q), pave.pieceGap(q, a, b), 1e-9);
+        try testing.expectApproxEqAbs(fromStart(a, b, q), incidence.segmentDistance(a, b, q), 1e-9);
     };
+}
+
+/// How far `q` lies from the segment from `p0` to `p1`, measured from `p0` whichever end
+/// is lesser: the measure from the given end, which rounds by the order.
+fn fromStart(p0: Vec3, p1: Vec3, q: Vec3) f64 {
+    const d = vec.sub(p1, p0);
+    const s = std.math.clamp(vec.dot(vec.sub(q, p0), d) / vec.lengthSq(d), 0, 1);
+    return vec.distance(q, vec.addScaled(p0, d, s));
 }

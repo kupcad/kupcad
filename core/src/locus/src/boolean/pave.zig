@@ -2493,7 +2493,7 @@ const Filler = struct {
                             kind.* = canonical.either(kind.*, reached);
                             break;
                         }
-                        const off = pieceGap(p.point(x), a, b);
+                        const off = incidence.segmentDistance(a, b, p.point(x));
                         reached = canonical.both(reached, p.decide.within(off, reach));
                         if (reached == .apart) break;
                         if (!Incidence.in(p.incidences.items, .{ .face = other, .vertex = x })) through_off = true;
@@ -3682,26 +3682,15 @@ fn pointGap(q: Vec2, a_given: Vec2, b_given: Vec2) f64 {
     return vec.distance2(q, vec.addScaled2(a, d, s));
 }
 
-/// The distance from `q` to the segment between `a_given` and `b_given`, measured from
-/// the lesser end (`pointBefore`) whichever is given first, as `pointGap` measures in a
-/// plane: a piece's ends come in the order of the merged vertices' numbering and of the
-/// faces' line, which swapping the operands changes, and from the given end the rounding
-/// went with the order, so a vertex at D27's band could be within reach one way round
-/// and beyond it the other (the audit of 2026-12-06, A5: find co's class).
-pub fn pieceGap(q: Vec3, a_given: Vec3, b_given: Vec3) f64 {
-    const ends = lesserFirst(a_given, b_given);
-    return incidence.segmentDistance(ends[0], ends[1], q);
-}
-
 /// The point halfway between `a_given` and `b_given`, from the lesser end whichever is
-/// given first (`pieceGap`): from the given end its last bits went with the order.
+/// given first (`incidence.lesserFirst`, as `incidence.segmentDistance` measures a piece's
+/// distance from a point): a piece's ends come in the order of the merged vertices'
+/// numbering and of the faces' line, which swapping the operands changes, and from the
+/// given end its last bits went with the order (the audit of 2026-12-06, A5: find co's
+/// class).
 pub fn middle(a_given: Vec3, b_given: Vec3) Vec3 {
-    const ends = lesserFirst(a_given, b_given);
+    const ends = incidence.lesserFirst(a_given, b_given);
     return vec.lerp(ends[0], ends[1], 0.5);
-}
-
-fn lesserFirst(a: Vec3, b: Vec3) [2]Vec3 {
-    return if (pointBefore(b, a)) .{ b, a } else .{ a, b };
 }
 
 /// The parameters along two lines `p + s·d` and `q + u·e` of their closest points; null
