@@ -101,6 +101,11 @@ const DX_NUDGES = [_]f64{ -1.9999999943156583e-5, -2e-5, -1.99999e-5, -2.00001e-
 const DW_SMALL = .{ .lo = Vec3{ 0, 0, 0 }, .hi = Vec3{ 1, 1, 1 } };
 const DW_LARGE = .{ .lo = Vec3{ 1, 0, 0 }, .hi = Vec3{ 5, 1, 1 } };
 const DW_STEP: f64 = 1e-5;
+/// The larger zone of the tests of an empty operand at another tolerance, and how thick a
+/// plate is that is valid at the file's zone and too thin for it (its shortest edge under
+/// twice that zone).
+const EMPTY_COARSE = Tolerance.fromZone(1e-4);
+const EMPTY_THIN: f64 = 1.5e-4;
 
 /// A box from `lo` to `hi`.
 pub fn box(lo: Vec3, hi: Vec3) !Body {
@@ -361,6 +366,66 @@ test "boolean: an empty operand answers at once; a curved one is refused naming 
     defer cylinder.deinit();
     try testing.expectError(error.NotImplemented, pipeline.boolean(talloc.allocator(), &a, &cylinder, .@"union", .{}, &diag, null));
     try testing.expectEqual(diagnostics.EntityKind.face, diag.first().?.entity.kind);
+}
+
+test "boolean: an empty operand's answer, and a one-operand chain, take the boolean's tolerance and are valid there" {
+    // The audit of 2026-12-06, B2: the copy of the other operand kept its own tolerance,
+    // so `a ∪ ∅` came back at a's zone and `a ∩ ∅` at the larger, and a tolerance the
+    // options gave was ignored. Every answer at the boolean's tolerance, the copy valid
+    // there (`mixed_tolerance` otherwise, as the general path takes its operands). In
+    // place, mirrored in x, y and z, turned and 3e5 out; either operand empty.
+    var plain = try box(.{ 0, 0, 0 }, .{ 1, 1, 1 });
+    defer plain.deinit();
+    const placings = [_]mat.Affine{
+        mat.Affine.identity,
+        mat.Affine.mirror(vec.X3),
+        mat.Affine.mirror(vec.Y3),
+        mat.Affine.mirror(vec.Z3),
+        mat.Affine.translate(.{ 3e5, -3e5, 3e5 }).compose(&mat.Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, 0.4)),
+    };
+    var empty = Body.empty(talloc.allocator(), EMPTY_COARSE);
+    empty.kind = .solid;
+    defer empty.deinit();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (placings, 0..) |place, m| {
+        errdefer std.debug.print("placing {d}\n", .{m});
+        var a = try transform.transform(talloc.allocator(), &plain, &place, .{}, &diag);
+        defer a.deinit();
+        for ([_]Op{ .@"union", .intersection, .difference }) |op| {
+            for ([2][2]*const Body{ .{ &a, &empty }, .{ &empty, &a } }) |operands| {
+                var made = try pipeline.boolean(talloc.allocator(), operands[0], operands[1], op, .{}, &diag, null);
+                defer made.deinit();
+                try testing.expectEqual(EMPTY_COARSE, made.tol);
+            }
+        }
+        // The options' tolerance, with an empty operand at the file's zone, and a chain
+        // of one
+        var fine_empty = Body.empty(talloc.allocator(), tol);
+        fine_empty.kind = .solid;
+        defer fine_empty.deinit();
+        const given: pipeline.Options = .{ .common = .{ .tolerance = EMPTY_COARSE } };
+        var joined = try pipeline.boolean(talloc.allocator(), &a, &fine_empty, .@"union", given, &diag, null);
+        defer joined.deinit();
+        try testing.expectEqual(EMPTY_COARSE, joined.tol);
+        var one = try pipeline.chain(talloc.allocator(), &.{&a}, .@"union", given, &diag, null);
+        defer one.deinit();
+        try testing.expectEqual(EMPTY_COARSE, one.tol);
+        var own = try pipeline.chain(talloc.allocator(), &.{&a}, .@"union", .{}, &diag, null);
+        defer own.deinit();
+        try testing.expectEqual(tol, own.tol);
+    }
+    // A plate valid at the file's zone and too thin at the larger: refused, as a boolean
+    // of it with any other solid at that zone is
+    var thin = try box(.{ 0, 0, 0 }, .{ 1, 1, EMPTY_THIN });
+    defer thin.deinit();
+    for ([2][2]*const Body{ .{ &thin, &empty }, .{ &empty, &thin } }) |operands| {
+        try testing.expectError(error.InvalidInput, pipeline.boolean(talloc.allocator(), operands[0], operands[1], .@"union", .{}, &diag, null));
+        try testing.expectEqual(diagnostics.Code.mixed_tolerance, diag.first().?.code);
+        diag.clear();
+    }
+    try testing.expectError(error.InvalidInput, pipeline.chain(talloc.allocator(), &.{&thin}, .@"union", .{ .common = .{ .tolerance = EMPTY_COARSE } }, &diag, null));
+    try testing.expectEqual(diagnostics.Code.mixed_tolerance, diag.first().?.code);
 }
 
 /// `body` moved by `by`.

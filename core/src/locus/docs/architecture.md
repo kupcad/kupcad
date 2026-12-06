@@ -1832,7 +1832,11 @@ importing only those before it, which the layering test holds):**
   steps, each operand's faces followed to the final result's (`FaceMap.operand` its
   index, roles composed, the stronger standing), and a refusal's step (`failed_step`) and
   stage. An empty step goes on (an empty operand answers at once); one operand gives its
-  copy.
+  copy. An empty operand's answer, the other operand's copy, and a chain of one are at the
+  boolean's tolerance as every answer is (the larger of the operands', or the options'),
+  the copy valid there or refused `mixed_tolerance` as the general path takes its
+  operands (`pipeline.heldAt`; a copy keeping its own zone answered `a ∪ ∅` and `a ∩ ∅` at
+  different zones and ignored the options' tolerance: the audit of 2026-12-06, B2).
 - Cuts by a plane (`boolean/trim.zig`): the part on the side the normal points to is the
   solid's intersection with a half-space box, from the plane past the solid's box on every
   other side, as the mesh engine's `TrimByPlane` takes it; a split is the two trims, the

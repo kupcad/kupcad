@@ -264,7 +264,7 @@ pub fn boolean(allocator: std.mem.Allocator, a: *const Body, b: *const Body, op:
     // any of them is compared
     try diagnostics.input.scale(diag, @max(try magnitudeOf(a, diag), try magnitudeOf(b, diag)), tol);
     if (a.isEmpty() or b.isEmpty()) {
-        const result = try emptyOperand(allocator, a, b, op, tol, diag, r);
+        const result = try emptyOperand(allocator, a, b, op, tol, common, diag, r);
         try trace.data(allocator, &common, "boolean", "report", r.view());
         return result;
     }
@@ -345,7 +345,7 @@ pub fn boolean(allocator: std.mem.Allocator, a: *const Body, b: *const Body, op:
 /// run as a sequence until General Fuse, D17). The report composes the steps': each
 /// operand's faces followed to the final result's (`FaceMap.operand` the operand's index),
 /// the largest gap, any coincidence, every step's contacts; a refusal's stage and step.
-/// One operand gives its copy.
+/// One operand gives its copy, at the tolerance the options give if they give one.
 pub fn chain(allocator: std.mem.Allocator, operands: []const *const Body, op: Op, options: Options, diag: *Diagnostics, report: ?*Report) Error!Body {
     if (operands.len == 0) return diag.fail(error.InvalidInput, .{ .code = .empty_input, .label = "a chain's operands" });
     var own = Report.init(allocator);
@@ -390,7 +390,10 @@ pub fn chain(allocator: std.mem.Allocator, operands: []const *const Body, op: Op
     try r.faces.appendSlice(allocator, map.items);
     try trace.data(allocator, &options.common, "chain", "report", r.view());
     if (held) |h| return h;
-    return operands[0].clone(allocator) catch |e| return tooMany(diag, e);
+    // One operand: its copy, at the options' tolerance where they give one
+    const tol = options.common.tolerance orelse operands[0].tol;
+    try diagnostics.input.tolerance(diag, tol);
+    return heldAt(allocator, operands[0], tol, 0, options.common, diag);
 }
 
 /// The running face map through one more step of a chain: each entry's face of the running
@@ -536,8 +539,8 @@ fn planarOnly(body: *const Body, diag: *Diagnostics) Error!void {
 }
 
 /// An empty operand's answer: the other operand's copy, each of its faces preserved, or the
-/// empty solid.
-fn emptyOperand(allocator: std.mem.Allocator, a: *const Body, b: *const Body, op: Op, tol: Tolerance, diag: *Diagnostics, r: *Report) Error!Body {
+/// empty solid, at the boolean's tolerance `tol` as every answer is (`heldAt`).
+fn emptyOperand(allocator: std.mem.Allocator, a: *const Body, b: *const Body, op: Op, tol: Tolerance, common: diagnostics.Options, diag: *Diagnostics, r: *Report) Error!Body {
     const keep: ?*const Body = switch (op) {
         .@"union" => if (a.isEmpty()) b else a,
         .difference => a,
@@ -549,11 +552,22 @@ fn emptyOperand(allocator: std.mem.Allocator, a: *const Body, b: *const Body, op
             if (f.flags.tombstone) continue;
             try r.faces.append(allocator, .{ .operand = operand, .input = @intCast(i), .result = @intCast(i), .role = .preserved, .reversed = false });
         }
-        return body.clone(allocator) catch |e| return tooMany(diag, e);
+        return heldAt(allocator, body, tol, operand, common, diag);
     };
     var empty = Body.empty(allocator, tol);
     empty.kind = .solid;
     return empty;
+}
+
+/// A copy of operand `k` as the answer at the boolean's tolerance `tol`: valid there
+/// (`validAt`, `mixed_tolerance`), as the general path takes its operands, and holding
+/// it. A copy keeping its own tolerance answered `a ∪ ∅` and `a ∩ ∅` at different
+/// zones, and ignored a tolerance the options gave (the audit of 2026-12-06, B2).
+fn heldAt(allocator: std.mem.Allocator, body: *const Body, tol: Tolerance, k: usize, common: diagnostics.Options, diag: *Diagnostics) Error!Body {
+    try validAt(allocator, body, tol, k, common, diag);
+    var copy = body.clone(allocator) catch |e| return tooMany(diag, e);
+    copy.tol = tol;
+    return copy;
 }
 
 /// One use of an edge by a kept fragment, for pairing the uses of an edge more than two
