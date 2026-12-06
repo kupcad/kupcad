@@ -52,6 +52,10 @@ const TIED_MIDDLE: Vec3 = .{ 0.95e-5, 0.25e-5, 0 };
 /// How near the kept vertex, moved back, lies to where it is wanted: the rounding of a
 /// move out to 3e5 and back (the ends 1.9e-5 apart, a tie broken by an end is 1e-5 off).
 const TIED_SAME_POINT: f64 = 1e-9;
+/// How much farther the edge up lies from the corner than the new vertex from the corner's
+/// edge, each a hair from the tie: past D27's band at the edge's coordinates in place
+/// (2.7e-19 at 1.9e-5) and within it 3e5 out (4e-9).
+const TIED_HAIRS = [_]f64{ 1e-12, -1e-12, 1e-11, 1e-10, -1e-10 };
 
 /// The tests of a chain's runs (`simplify.decide`): a unit cube's front top edge split at
 /// a vertex lifted `TIE_LIFT` and more over the top at x = 0.4 and one `TIE_LIFT` in from
@@ -833,4 +837,36 @@ test "simplify: a chain joined as few either way keeps the vertex whose way lies
         const nearer_first = h[0] > h[1];
         if (h[0] == h[1]) try testing.expect(want == null) else try testing.expect(vec.distance(want.?, splits[if (nearer_first) 0 else 1]) < 1e-9);
     }
+}
+
+test "simplify: a short edge whose ends lie a hair from as far from the lines moved to them collapses into their middle wherever it lies, whichever way it runs and mirrored" {
+    // The audit of 2026-12-06, C3: the tie of `cheaperEnd` was judged at the rounding of
+    // the edge's own coordinates, so reaches 1e-12 apart were told apart in place, the
+    // new vertex kept, and tied 3e5 out, the middle kept, 1e-5 away. To the largest band,
+    // a tie wherever the box lies: the middle
+    const moves = [_]Affine{
+        Affine.translate(.{ 0, 0, 0 }),
+        Affine.mirror(vec.X3),
+        Affine.mirror(vec.Y3),
+        Affine.mirror(vec.Z3),
+        Affine.translate(TIE_SHIFT).compose(&Affine.rotate(vec.normalized(TIE_TURN_AXIS).?, std.math.pi / 4.0)),
+        Affine.translate(TIE_SHIFT).compose(&Affine.mirror(vec.X3)),
+    };
+    for (TIED_HAIRS) |hair| for ([_]bool{ false, true }) |reversed| for (moves, 0..) |move, m| {
+        errdefer std.debug.print("the edge up at x = 1.9e-5 + {e}, the short edge reversed {}, move {d}\n", .{ hair, reversed, m });
+        var body = try tiedShortBox(1.9e-5 + hair, reversed, &move);
+        defer body.deinit();
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        try simplify.run(&body, &diag, null);
+        try expectValid(&body);
+        try testing.expectEqual(@as(usize, 8), body.counts().vertices);
+        const back = move.inverse().?;
+        const kept: Vec3 = for (body.vertices.items, 0..) |v, k| {
+            const p = back.point(body.point(types.VertexIndex.of(k)));
+            if (!v.tombstone and vec.length(p) < 1e-3) break p;
+        } else unreachable;
+        errdefer std.debug.print("kept {any}, wanted {any}\n", .{ kept, TIED_MIDDLE });
+        try testing.expect(vec.distance(kept, TIED_MIDDLE) <= TIED_SAME_POINT);
+    };
 }

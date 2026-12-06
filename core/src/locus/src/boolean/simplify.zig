@@ -914,7 +914,7 @@ fn collapseShortEdges(body: *Body, diag: *Diagnostics) Error!bool {
         var copies: [MAX_COPIES]types.EdgeIndex = undefined;
         const n = copiesOf(body, types.EdgeIndex.of(i), &copies) orelse continue;
         if (!(try collapsible(body, copies[0..n], diag))) continue;
-        const into = try cheaperEnd(body, e.coedge, scale, diag);
+        const into = try cheaperEnd(body, e.coedge, diag);
         const keep = body.coedgeStart(into.out);
         const gone = body.coedgeEnd(into.out);
         const gaps = @max(body.vertex(keep).gap, body.vertex(gone).gap);
@@ -1000,7 +1000,10 @@ const Collapse = struct { out: types.CoedgeIndex, middle: ?vec.Vec3 = null };
 /// for a line moved to it, where the other end needed one within it). Each end stays its
 /// own point, as the paves merged it (D28).
 ///
-/// The two as far to rounding are a tie no measure of theirs breaks, and the end kept went
+/// The two as far to rounding (`canonical.tieToRounding`, alike wherever the model lies: to
+/// this placement's rounding, reaches 1e-12 apart were told apart in place and tied 3e5 out,
+/// the edge collapsing into an end in place and into the middle moved, the audit of
+/// 2026-12-06, C3) are a tie no measure of theirs breaks, and the end kept went
 /// by the edge's direction, which a mirror or the other order of the operands turns: a
 /// box's corner split off by an edge to a vertex 1.96e-5 from it, the edge up moved to
 /// that vertex on a line 1.9e-5 from the corner, the vertex 1.9e-5 from the corner's
@@ -1012,13 +1015,13 @@ const Collapse = struct { out: types.CoedgeIndex, middle: ?vec.Vec3 = null };
 /// 2026-12-02). It must hold every line moved to it as `coverLine` holds a line (within
 /// the tolerance and the zone, D27's band): where it does not, which point the edge
 /// collapses into hangs on the rounding that made the tie, refused (`at_tolerance`).
-fn cheaperEnd(body: *const Body, c: types.CoedgeIndex, scale: f64, diag: *Diagnostics) Error!Collapse {
+fn cheaperEnd(body: *const Body, c: types.CoedgeIndex, diag: *Diagnostics) Error!Collapse {
     const partner = body.coedge(c).partner;
     const start = body.coedgeStart(c);
     const end = body.coedgeEnd(c);
     const reach_start = farthestLine(body, start, end);
     const reach_end = farthestLine(body, end, start);
-    if (!canonical.sameToRounding(reach_start, reach_end, scale)) return .{ .out = if (reach_end < reach_start) partner else c };
+    if (!canonical.tieToRounding(body.tol, reach_start, reach_end)) return .{ .out = if (reach_end < reach_start) partner else c };
     const middle = vec.scale(vec.add(body.point(start), body.point(end)), 0.5);
     // Every line at either end, other than the edges between them, which go
     var tally: canonical.Tally = .{};
