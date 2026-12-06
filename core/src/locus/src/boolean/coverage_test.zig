@@ -191,7 +191,7 @@ fn curvedOperand(cov: *Coverage) !void {
 
 fn pastTheTolerance(cov: *Coverage) !void {
     // A million from the origin at a zone of 1e-12: a coordinate's last bit is coarser than
-    // the welder's cell
+    // the paves' grid cell
     var a = try box(.{ 1e6, 0, 0 }, .{ 1e6 + 2, 2, 2 });
     defer a.deinit();
     var b = try box(.{ 1e6 + 1, 1, 1 }, .{ 1e6 + 3, 3, 3 });

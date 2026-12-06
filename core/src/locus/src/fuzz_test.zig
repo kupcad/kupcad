@@ -1305,7 +1305,7 @@ const FW_MOVE_SHIFT: vec.Vec3 = .{ 1000, -2000, 500 };
 /// Find fq (the locus session on cf0456b6, session 1, run 38428), as the fuzzer drew it,
 /// at the tests' zone: the box over `FQ_FIRST` turned π about z and nudged
 /// `FQ_FIRST_NUDGE`, joined with the box over `FQ_SECOND` moved `FQ_SECOND_MOVE` and
-/// nudged `FQ_SECOND_NUDGE` and each of `FQ_SECOND_SHIFTS` in y. Their sides in one plane
+/// nudged each of `FQ_SECOND_SHIFTS` in y. Their sides in one plane
 /// (the tolerance less a band apart), their corners there the zone less a band apart in
 /// the find: the welder's radius to rounding; then less four bands (welded), the zone
 /// exactly, a band past it, 1.5e-5 and 2.5e-5.
@@ -1395,13 +1395,14 @@ const FK_BOX_SHIFTS = [_]f64{ 0, 1e-5, -1e-5, 2e-5 };
 const FK_BOX_LIFTS = [_]f64{ 0, 3e-5, -1e-5, -1e-4 };
 /// Find fm (the locus session on cf0456b6, session 2, run 11010), as the fuzzer drew it,
 /// all at the tests' zone: the hull of `FM_HULL` turned π about z, moved `FM_HULL_MOVE` and
-/// nudged `FM_HULL_NUDGE`; joined with the box over `FM_BOX` scaled `FM_BOX_SCALE`, moved
-/// `FM_BOX_MOVE` and nudged `FM_BOX_NUDGE`, its bottom then `FM_BOX_DROP` lower; less the
-/// box over `FM_CUT` moved `FM_CUT_MOVE` and nudged `FM_CUT_NUDGE`. The cut's edge along
-/// z at its corner by the first box's ends at a merged vertex with the hull's corner, so
-/// the segment between its ends leans off its line; the first box's corner 2.55e-5 from
-/// that edge is on it by the merged end's gap, its foot `FM_BOX_DROP` and `FM_PIECES`
-/// (each about the intersection tolerance) under the cut's top corner along the line.
+/// nudged by one of `FM_HULL_NUDGES`; joined with the box over `FM_BOX` scaled
+/// `FM_BOX_SCALE`, moved `FM_BOX_MOVE` and nudged `FM_BOX_NUDGE`, its bottom then one of
+/// `FM_PIECES` lower; less the box over `FM_CUT` moved `FM_CUT_MOVE` and nudged
+/// `FM_CUT_NUDGE`. The cut's edge along z at its corner by the first box's ends at a merged
+/// vertex with the hull's corner, so the segment between its ends leans off its line; the
+/// first box's corner 2.55e-5 from that edge is on it by the merged end's gap, its foot one
+/// of `FM_PIECES` (each about the intersection tolerance) under the cut's top corner along
+/// the line.
 const FM_HULL = [_]vec.Vec3{ .{ 3, 2, 0 }, .{ 0, 0, 4 }, .{ 0, 0, 2 }, .{ 3, 2, 2 }, .{ 1, 1, 4 }, .{ 3, 1, 1 }, .{ 1, 1, 2 }, .{ 2, 0, 0 } };
 const FM_HULL_MOVE: vec.Vec3 = .{ -1, 0, -1 };
 const FM_HULL_NUDGES = [_]vec.Vec3{ .{ 0, 1e-5, 0 }, .{ 0, 5e-6, 0 } };
@@ -1438,7 +1439,7 @@ const FJ_WALL_NUDGE: vec.Vec3 = .{ -2e-5, -1.9999999971578292e-5, -1.99999999715
 const FJ_WALL_LIFTS = [_]f64{ 0, -2.8421709e-14, 1e-12, -1e-12, 5e-6, -5e-6 };
 /// Find ej (the locus session on 5e73cbcd): a sketch chain's result with a corner 3.95e-10
 /// past the zone from another edge's line, decided apart in place, read at the zone to
-/// rounding moved whole (a turn of π/4, then `EJ_SHIFT`). The tests' sheet: a unit square
+/// rounding moved whole (a turn of π/4, then a shift far out). The tests' sheet: a unit square
 /// and a half-height one beside it, `EJ_PAST_ZONE` past the zone from it (the find's, and
 /// farther), moved by `EJ_TURNS` about z, mirrored in x, then by each of `EJ_SHIFTS`.
 const EJ_PAST_ZONE = [_]f64{ 3.95e-10, 1e-9, 1e-8 };

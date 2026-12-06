@@ -274,12 +274,11 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
     return b.finish(face_specs, .sheet);
 }
 
-/// A piece of a cycle's boundary: from vertex `a` to `b` of the overlay, straight or an
-/// arc the way the cycle runs it; what consecutive half-edges on one curve merge into.
-/// A run of boundary half-edges on one curve from vertex `a` to `b`: the first leaves `a`,
-/// the last arrives at `b`. The run is `count` of its cycle's half-edges from the one at
-/// `at`, round the cycle's end to its start; `passed` bounds where the vertices a straight
-/// run passes between its ends lie.
+/// A piece of a cycle's boundary, what consecutive half-edges on one curve merge into: a
+/// run of them from vertex `a` to `b` of the overlay, straight or an arc the way the cycle
+/// runs it; the first leaves `a`, the last arrives at `b`. The run is `count` of its
+/// cycle's half-edges from the one at `at`, round the cycle's end to its start; `passed`
+/// bounds where the vertices a straight run passes between its ends lie.
 const Piece = struct { a: u32, b: u32, arc: ?overlay_mod.Arc, first: u32, last: u32, at: u32, count: u32 = 1, passed: Passed = .{} };
 
 /// Where the vertices a straight run passes between its ends lie, each a bound: none

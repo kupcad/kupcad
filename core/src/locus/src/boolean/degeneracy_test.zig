@@ -404,7 +404,7 @@ const ALONG_CASES = [_]struct { nudge: Vec3, meet: Along }{
 /// The operands of the tests of an edge along a sloped face (the solids fuzzer's find bx,
 /// as it drew them): a box, a plate (zone 1e-4, an intersection tolerance of 2e-4) whose
 /// edge at x = 2.0002, z = 4 runs along y, and a hull whose face in the plane z = x +
-/// 2.0001 (45°, `SLOPE_FACE_NORMAL` its outward normal) has that edge 2.1213e-4 below it.
+/// 2.0001 (45°) has that edge 2.1213e-4 below it.
 const SLOPE_BOX = [2]Vec3{ .{ 2, 3, 2 }, .{ 3, 4, 4 } };
 const SLOPE_BOX_MOVE: Vec3 = .{ -1, 1, 0 };
 const SLOPE_PLATE = [2]Vec3{ .{ -98, -48, 2 }, .{ 2, 102, 3 } };
@@ -3465,7 +3465,7 @@ test "degeneracy: a face through the line two solids of the other operand touch 
     // The nightly's find (2026-11-18, run 44393151795), reduced: two boxes touching along
     // x = y = 1, one body, and a turned box whose face lies in the plane x = y through that
     // line, cut by it into a piece in each box. The other operand has an edge of each box
-    // over the line (the warning `touching_along_line`), and the seams read the first:
+    // over the line, and the seams read the first:
     // one piece left that box's wedge, outside, while its sections had it inside the
     // other box (`unclassified`). The operand's material about the line is both boxes'
     var diag = Diagnostics.init(talloc.allocator());

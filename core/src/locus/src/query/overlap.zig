@@ -635,7 +635,7 @@ fn backToBack(body: *const Body, f: types.FaceIndex, g: types.FaceIndex, solids:
 }
 
 /// Whether every point of `piece` (its ends and middle) lies on both faces' boundaries
-/// (`nearBoundary`, an end that is a vertex reaching by its own gap too): the faces touch
+/// (`onBoundary`, an end that is a vertex reaching by its own gap too): the faces touch
 /// there, neither passing into the other. A point where faces of two shells touch needs
 /// only one's boundary: solids touching at a point (a corner on a face) split no face, so no
 /// edge or vertex of the face records it (a vertex loop could, once the mesher and the STEP

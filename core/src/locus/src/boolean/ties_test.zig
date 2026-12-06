@@ -219,9 +219,9 @@ const EF_HULL = [_]Vec3{ .{ 0, 3, 3 }, .{ 3, 3, 1 }, .{ 4, 4, 3 }, .{ 3, 4, 3 } 
 const EF_HULL_MOVE: Vec3 = .{ 0.5, 0.5, 0 };
 const EF_BOX = struct { size: Vec3 = .{ 2, 1, 1 }, lo: Vec3 = .{ 1, 3, 3 }, turn: f64 = 1e-6, nudge: Vec3 = .{ -1.999999994315657e-5, 5e-6, 2e-5 } }{};
 /// The family about ef: the box turned about its bottom edge's middle on the top
-/// (`EF_PIVOT`, before the nudge) by `EF_TURNS` (radians about x, across the edge: none, a
-/// hair and a ten-thousandth either way; about y, along it: the slope that takes the
-/// bottom past the tolerance of the top at one end of the overlap) and lifted
+/// (`EF_PIVOT`, before the nudge) by `EF_ACROSS` (radians about x, across the edge: none, a
+/// hair and a ten-thousandth either way) and `EF_ALONG` (about y, along it: the slope that
+/// takes the bottom past the tolerance of the top at one end of the overlap) and lifted
 /// `EF_LIFTS` over it, the edge within the tolerance of the top where it crosses it.
 const EF_PIVOT: Vec3 = .{ 2, 4, 3 };
 const EF_ALONG: f64 = 1e-5;
@@ -269,7 +269,7 @@ const STAGGER_OVERLAPS = [_]f64{ 4e-5, 1e-4, 1 };
 
 /// The boxes of the tests of two faces' planes tied by how far each moves the other's face
 /// (the audit of the ties, finding 4): side by side, their tops one group, the second's
-/// `SIDE_TOP_LIFT` over the first's, each keeping an area of 1, so each plane moves the
+/// `SIDE_TOP_LIFTS` over the first's, each keeping an area of 1, so each plane moves the
 /// other's top as much.
 const SIDE_A = [2]Vec3{ .{ 0, 0, 0 }, .{ 1, 1, 1 } };
 const SIDE_B = [2]Vec3{ .{ 1, 0, 0 }, .{ 2, 1, 1 } };

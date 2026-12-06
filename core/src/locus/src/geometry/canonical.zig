@@ -1,6 +1,7 @@
 //! When two records are the same geometry (docs/architecture.md §5.1, KNOWLEDGE §5): a
-//! `keyPoint` per kind that two equal records share (the foot of a plane, a line or an axis
-//! from a point `at`, a sphere's centre), so a welding grid narrows the candidates, and
+//! key point per kind that two equal records share (the foot of a plane, a line or an axis
+//! from a point `at`: `planeKey`, `lineKey`, `axisKey`; a cone's apex, `coneKey`; a
+//! sphere's centre), so a welding grid narrows the candidates, and
 //! `same` per kind, which compares the records within the tolerance (lengths within `zone`,
 //! directions within `angle`). A rotation of a surface about its own axis is a
 //! reparameterization, not a different surface, so a cylinder's `x` is not compared.
@@ -217,12 +218,12 @@ pub fn samePlane(a: surfaces.Plane, b: surfaces.Plane, at: Vec3, tol: Tolerance)
     };
 }
 
-/// The point of the axis nearest `at`, from `at`.
 /// Whether kept plane `a` holds `p`, the corner of a face asking for a plane like it.
 pub fn planeHolds(a: surfaces.Plane, p: Vec3, tol: Tolerance) Comparison {
     return Comparison.distance(@abs(a.height(p)), tol.zone, magnitude(&.{ a.frame.origin, p }));
 }
 
+/// The point of the axis nearest `at`, from `at`.
 pub fn axisKey(frame: types.Frame, at: Vec3) Vec3 {
     const o = vec.sub(frame.origin, at);
     return vec.addScaled(o, frame.z, -vec.dot(o, frame.z));

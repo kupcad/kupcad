@@ -66,12 +66,12 @@ pub const InputEdge = struct {
     arc: ?Arc = null,
 };
 
-/// An edge of the arrangement: between two vertices, straight or an arc, with what the
-/// inputs contributed to it (`contributions[first_contribution..][0..contributions]`).
 /// Two features of different inputs nearer than the minimum feature size
 /// (`nearAcrossInputs`): their distance, and the limit.
 pub const Near = struct { distance: f64, limit: f64 };
 
+/// An edge of the arrangement: between two vertices, straight or an arc, with what the
+/// inputs contributed to it (`contributions[first_contribution..][0..contributions]`).
 pub const Edge = struct {
     a: u32,
     b: u32,
@@ -2279,7 +2279,6 @@ fn slotAt(s: Segment, at: Vec2) u32 {
     return NO_SLOT;
 }
 
-/// Whether `p` is left of `q`: by x, then by y.
 /// How far the segment `a`–`b` strays from the circle of `arc`, inside or out: the
 /// distance from the centre is convex along a line, least at the foot of the
 /// perpendicular (or an end), greatest at an end.
@@ -2327,7 +2326,6 @@ fn oneRay(a: Vec2, b: Vec2, c: Vec2) bool {
     return predicates.orient2d(c, a, b) == 0 and vec.dot2(vec.sub2(a, c), vec.sub2(b, c)) > 0;
 }
 
-/// The size of a point's larger coordinate: what its distances are rounded at.
 /// How far `p` lies from the segment from `a` to `b`.
 fn segmentDistance2(a: Vec2, b: Vec2, p: Vec2) f64 {
     const d = vec.sub2(b, a);
@@ -2336,10 +2334,12 @@ fn segmentDistance2(a: Vec2, b: Vec2, p: Vec2) f64 {
     return vec.distance2(p, vec.addScaled2(a, d, t));
 }
 
+/// The size of a point's larger coordinate: what its distances are rounded at.
 fn magnitude2(p: Vec2) f64 {
     return @max(@abs(p[0]), @abs(p[1]));
 }
 
+/// Whether `p` is left of `q`: by x, then by y.
 fn lefter(p: Vec2, q: Vec2) bool {
     return p[0] < q[0] or (p[0] == q[0] and p[1] < q[1]);
 }

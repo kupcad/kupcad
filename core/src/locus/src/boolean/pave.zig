@@ -1387,6 +1387,8 @@ const Filler = struct {
             .off_line = vec.distance(q, line.eval(line.project(q))),
             .from_start = from_start,
             .span = span,
+            .lo = lo,
+            .hi = hi,
             .strip = canonical.either(self.p.decide.within(from_start, lo), self.p.decide.within(span - from_start, hi)),
             .short = self.p.decide.within(span - lo - hi, 2 * xsect),
         };
@@ -1394,8 +1396,9 @@ const Filler = struct {
 
     /// `distance` from the segment between the merged ends, `off_line` from the edge's
     /// line; `from_start` and `span`: the foot's distance from the start and the end's,
-    /// along the edge's line.
-    const Along = struct { s: f64, distance: f64, off_line: f64, from_start: f64, span: f64, strip: Verdict, short: Verdict };
+    /// along the edge's line; `lo` and `hi`: the start's and the end's strips (the
+    /// tolerance and the end's gap), which `strip` and `short` decide by.
+    const Along = struct { s: f64, distance: f64, off_line: f64, from_start: f64, span: f64, lo: f64, hi: f64, strip: Verdict, short: Verdict };
 
     /// Whether a point reaching `reach` (the tolerance and a vertex's gap), `chord` from the
     /// segment between edge `e`'s merged ends and `line` from the edge's line, lies on the
@@ -1456,13 +1459,18 @@ const Filler = struct {
         const v = self.ends(k, e);
         const chord = incidence.segmentReading(self.p.point(v[0]), self.p.point(v[1]), q);
         if (!try self.settle(self.onEdgeVerdict(k, e, chord, self.lineDistance(k, e, q), reach), .of(.edge, @backingInt(e)))) return;
-        return self.diag.fail(error.TooSmallEdge, .{ .code = .edge_too_short, .entity = .of(.edge, @backingInt(e)), .label = tooSmallLabel(k, self.stage.*, split), .measured = @max(0, @min(at.from_start, at.span - at.from_start)), .threshold = self.p.tol.xsect });
+        // Reported at the end whose strip it is nearer inside of: its distance and its strip
+        const at_start = at.from_start - at.lo <= at.span - at.from_start - at.hi;
+        const measured = if (at_start) at.from_start else at.span - at.from_start;
+        return self.diag.fail(error.TooSmallEdge, .{ .code = .edge_too_short, .entity = .of(.edge, @backingInt(e)), .label = tooSmallLabel(k, self.stage.*, split), .measured = @max(0, measured), .threshold = if (at_start) at.lo else at.hi });
     }
 
     /// Merged vertex `v` as a pave of edge `e` of operand `k` at `at`; `TooSmallEdge`,
     /// naming the edge, when the edge cannot be split.
     fn addPave(self: *Filler, k: usize, e: types.EdgeIndex, v: u32, at: Along, split: SplitAt) Error!void {
-        if (try self.settle(at.short, .of(.edge, @backingInt(e)))) return self.diag.fail(error.TooSmallEdge, .{ .code = .edge_too_short, .entity = .of(.edge, @backingInt(e)), .label = tooSmallLabel(k, self.stage.*, split), .measured = vec.distance(self.p.point(self.ends(k, e)[0]), self.p.point(self.ends(k, e)[1])), .threshold = 4 * self.p.tol.xsect });
+        // The span along the line against what `short` decides: both ends' strips and twice
+        // the tolerance between them
+        if (try self.settle(at.short, .of(.edge, @backingInt(e)))) return self.diag.fail(error.TooSmallEdge, .{ .code = .edge_too_short, .entity = .of(.edge, @backingInt(e)), .label = tooSmallLabel(k, self.stage.*, split), .measured = at.span, .threshold = at.lo + at.hi + 2 * self.p.tol.xsect });
         try self.appendPave(k, e, .{ .vertex = v, .s = at.s });
         self.p.reach.items[v] = @max(self.p.reach.items[v], at.distance);
         self.tally();
@@ -3690,8 +3698,6 @@ fn sortUnique(comptime T: type, list: *std.ArrayList(T), comptime lessThan: fn (
     list.shrinkRetainingCapacity(kept);
 }
 
-/// What a refusal of an edge too short to split says, naming the operand and the
-/// interference class that would have split it.
 /// What a refusal at the tolerance was deciding, by its stage.
 fn stageLabel(stage: Stage) []const u8 {
     return switch (stage) {
@@ -3722,6 +3728,8 @@ fn scaleOf(a: *const Body, b: *const Body, diag: *Diagnostics) Error!f64 {
 /// the edge (`Filler.crossingOnEdges`).
 const SplitAt = enum { own, crossing };
 
+/// What a refusal of an edge too short to split says, naming the operand and the
+/// interference class that would have split it.
 fn tooSmallLabel(k: usize, stage: Stage, split: SplitAt) []const u8 {
     if (split == .crossing) return switch (stage) {
         .edge_edge => if (k == 0) "an edge of the first operand, too short to split at a crossing of two edges on it (edge–edge)" else "an edge of the second operand, too short to split at a crossing of two edges on it (edge–edge)",

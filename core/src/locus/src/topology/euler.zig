@@ -633,7 +633,7 @@ pub fn kvh(body: *Body, loop: LoopIndex) Error!void {
 }
 
 // ---------------------------------------------------------------------------------------
-// slice_edge / merge_vertices
+// sliceEdge / mergeVertices
 
 pub const Slice = struct { face: FaceIndex, edge: EdgeIndex };
 

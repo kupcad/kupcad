@@ -20,10 +20,10 @@ const Vec2 = vec.Vec2;
 const PI = std.math.pi;
 
 const tol = Tolerance.fromZone(1e-5);
-/// A tetrahedron on the unit right triangle with its apex `LOW_RISES` zones over (0.3,
-/// 0.3): under twice the zone (the intersection tolerance) its sides lie in its base's
-/// plane, faces on each other; past it, near the base but apart. Not the zone or twice it
-/// themselves, where rounding has it either way.
+/// A tetrahedron on the unit right triangle with its apex `LOW_THIN` or `LOW_APART` zones
+/// over (0.3, 0.3): under twice the zone (the intersection tolerance) its sides lie in its
+/// base's plane, faces on each other; past it, near the base but apart. Not the zone or
+/// twice it themselves, where rounding has it either way.
 const LOW_BASE = [_]Vec3{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 } };
 const LOW_APEX: [2]f64 = .{ 0.3, 0.3 };
 const LOW_TRIANGLES = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 1, 2, 3 }, .{ 2, 0, 3 } };

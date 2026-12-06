@@ -102,7 +102,7 @@ pub const Report = struct {
     }
 };
 
-/// Checks `body` up to `level`. `samples`: points per edge for the geometric rules.
+/// Checks `body` up to `level`.
 pub fn run(allocator: std.mem.Allocator, body: *const Body, level: Level) Error!Report {
     var report: Report = .{};
     errdefer report.deinit(allocator);
@@ -951,8 +951,6 @@ const Checker = struct {
         }
     }
 
-    /// No two vertices within the zone of each other: sorted along x, each against the
-    /// ones that follow within the zone.
     /// Every number a live entity uses finite (`not_finite`): its point and gap, its range
     /// and curve, its surface. The rules after it compare with limits, and a NaN fails no
     /// comparison: a body of them would pass every rule (the research review, 2026-11-14).
@@ -991,6 +989,8 @@ const Checker = struct {
         }
     }
 
+    /// No two vertices within the zone of each other: sorted along x, each against the
+    /// ones that follow within the zone.
     fn verticesApart(self: *Checker) Error!void {
         const b = self.body;
         var order = std.ArrayList(u32).empty;
@@ -1162,8 +1162,6 @@ fn insidePolygon(polygon: []const Vec2, p: Vec2) bool {
     return inside;
 }
 
-/// The length of the polyline through `EDGE_SAMPLES + 1` points of the curve over the
-/// range: a lower bound on the edge's length, enough to tell a short edge.
 /// The minimum feature size: an edge no longer than it is too short (`edge_too_short`).
 /// Simplify collapses by the same measure (`edgeLength`), so what the checker would find
 /// too short is gone first.
@@ -1177,6 +1175,8 @@ pub fn edgeLength(body: *const Body, e: types.Edge) f64 {
     return chordLength(body.geometry.curve(e.curve), e.t0, e.t1);
 }
 
+/// The length of the polyline through `EDGE_SAMPLES + 1` points of the curve over the
+/// range: a lower bound on the edge's length, enough to tell a short edge.
 fn chordLength(curve: anytype, t0: f64, t1: f64) f64 {
     var len: f64 = 0;
     var prev = curve.eval(t0);

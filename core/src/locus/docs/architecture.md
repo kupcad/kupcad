@@ -517,7 +517,7 @@ coedge indices, with geometry assigned by the caller (S p.92, 722; "layered set"
 `mvfs/kvfs` (the only legal first operation), `mev` (spur, split-edge and split-vertex
 forms), `mef`, `kef`, `kev`, `kemr` and its inverse `mekr`, `kfmrh/mfkrh` (a face becomes a
 hole loop of another, raising genus or merging shells), `mvh/kvh` (isolated vertex loop),
-`slice_edge` (a two-edge face, for sections), `merge_vertices`, and the null operators
+`sliceEdge` (a two-edge face, for sections), `mergeVertices`, and the null operators
 that only relink. After each, in Debug and tests, the structural checker runs; each
 operator has an `op ∘ inverse = identity` property test. An operator that removes a loop
 keeps a face's first loop its outer one: `mekr` joining the outer loop to a hole puts the
@@ -871,7 +871,7 @@ the zone and 1e-12 apart, 3.6e6 up the z axis, were welded at their (x, y)'s ban
 section empty, where in place they were kept, `edge_too_short`; the class-A sweep of D27's
 bands, 2026-11-29). A point the zone from a kept one to
 rounding is refused (`at_tolerance`), not welded to the first kept within the zone, as
-the paves' welder refuses one at its radius: which of two points stands for both followed
+the paves refuse a merged vertex at its reach (`firstMerged`): which of two points stands for both followed
 the order they came in, two boxes' sides in one plane, corners the zone less 5.6e-14
 apart, welded onto the first face's corner either way round, and the other face's edge so
 moved lay at the zone of a third point to rounding one way round only, a union made A ∪ B
@@ -966,8 +966,7 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
 - Primitives build faces explicitly with analytic surfaces and exact edges: box (6 planes),
   cylinder and cone (two half-faces, two planar caps, or a degenerate apex edge), sphere
   (two hemispheres, two pole edges), torus (four faces), from `sew` of a closed set of
-  faces whose shared edges are matched by vertex pair and curve (today's `twin_map`
-  generalised).
+  faces whose shared edges are matched by vertex pair and curve (`construct/sew.zig`).
 - Extrude and revolve share one *generator × director* table (OCCT `BRepSweep`): a
   generator vertex swept along a director edge makes an edge, a generator edge a face, a
   generator face a solid; a generator face at a director vertex makes a cap. The surface
