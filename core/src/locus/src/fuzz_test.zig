@@ -2819,7 +2819,7 @@ fn expectSheet(body: *const Body, moved: bool, diag: *Diagnostics) !void {
     var perimeter: f64 = 0;
     for (0..outline.count()) |i| {
         const contour = outline.contour(i);
-        polygon_area += primitives.signedArea(contour) / 2;
+        polygon_area += @import("math/area.zig").ofRing(contour).value;
         for (contour, 0..) |p, k| perimeter += vec.distance2(p, contour[(k + 1) % contour.len]);
     }
     // The mesh may have refined an arc's chords where they would cross a neighbour, so it

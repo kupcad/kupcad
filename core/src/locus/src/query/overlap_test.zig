@@ -43,6 +43,16 @@ const FOLDS = [_][4]vec.Vec2{
     .{ .{ 0, 0 }, .{ 0.5, 0 }, .{ 0.5 - FOLD_RISE / @tan(FOLD_TURN), FOLD_RISE }, .{ 0.15, 0.12 } },
 };
 const FOLD_RISE: f64 = 1.9e-5;
+/// The interior-point tests' squares (the audit of 2026-12-06, G1): their sides, how far
+/// out in their frame their corners lie, and the directions they are moved out along. About
+/// the frame's origin a 1e-3 square 1.2e5 out summed to -3.8e-6 for +2e-6 and had no
+/// interior point.
+const INTERIOR_SIDES = [_]f64{ 1e-2, 1e-3, 1e-4 };
+const INTERIOR_FAR = [_]f64{ 0, 1e3, 12345.678, 9e4, 123456.789, 3e5 };
+const INTERIOR_TOWARD = [_]vec.Vec2{ .{ 1, 1 }, .{ 1, -0.7 }, .{ -0.3, 1 }, .{ -1, -0.9 } };
+/// How far a face's plane's origin is moved along the plane, away from the face, in the
+/// face-point tests.
+const PLANE_ORIGIN_SHIFTS = [_]f64{ 0, 1e3, 1.2e5, 3e5 };
 const FOLD_TURN: f64 = 65.0 * std.math.pi / 180.0;
 /// Folds past the zone: a narrow side 1.9e-5 or 1.5e-5 over the long side's line at 10°,
 /// 45° and 55° to it, back along it by 1.3e-5 to 1.1e-4, lying on the long face over a
@@ -615,4 +625,119 @@ test "overlap: a planar face with an arc is overlaid as itself mirrored in x, y 
         }
         try testing.expectEqual(made.items.len, k);
     }
+}
+
+/// The frames the interior-point tests take their rings in: the world's, a mirrored one
+/// (left-handed: `y` reversed) and one turned and far.
+fn interiorFrames() [3]geometry.Frame {
+    const turned = vec.normalized(.{ 1, 2, 3 }).?;
+    return .{
+        geometry.Frame.world,
+        .{ .origin = vec.ZERO3, .x = vec.X3, .y = vec.neg(vec.Y3), .z = vec.Z3 },
+        geometry.Frame.fromAxis(.{ 3e5, -2e5, 1e5 }, turned),
+    };
+}
+
+/// Whether `p`, in `frame`'s plane, lies strictly inside the square `side` wide whose corner
+/// is at `at` in the frame's coordinates, and outside the box `hole` (min, max) when given.
+fn insideSquare(frame: geometry.Frame, p: Vec3, at: vec.Vec2, side: f64, hole: ?[2]vec.Vec2) bool {
+    const l = frame.toLocal(p);
+    const in_square = l[0] > at[0] and l[0] < at[0] + side and l[1] > at[1] and l[1] < at[1] + side;
+    const h = hole orelse return in_square;
+    const in_hole = l[0] >= h[0][0] and l[0] <= h[1][0] and l[1] >= h[0][1] and l[1] <= h[1][1];
+    return in_square and !in_hole;
+}
+
+test "overlap: a small square far from its frame's origin has interior points inside it, as near it, either way round, in a mirrored and a far frame" {
+    for (interiorFrames(), 0..) |frame, fi| for (INTERIOR_SIDES) |side| for (INTERIOR_FAR) |far| for (INTERIOR_TOWARD) |toward| {
+        errdefer std.debug.print("frame {d}: side {d} at {d} along ({d}, {d})\n", .{ fi, side, far, toward[0], toward[1] });
+        const at: vec.Vec2 = .{ far * toward[0], far * toward[1] };
+        const ccw = [_]vec.Vec2{ at, .{ at[0] + side, at[1] }, .{ at[0] + side, at[1] + side }, .{ at[0], at[1] + side } };
+        const starts = [_]u32{ 0, 4 };
+        for (0..2) |way| {
+            var points = ccw;
+            if (way == 1) std.mem.reverse(vec.Vec2, &points);
+            const p = (try overlap.interiorPoint(testing.allocator, frame, &points, &starts, &.{})) orelse return error.TestNoInteriorPoint;
+            try testing.expect(insideSquare(frame, p, at, side, null));
+            // The rings are given back as they came
+            for (points, 0..) |q, k| try testing.expectEqual(if (way == 1) ccw[3 - k] else ccw[k], q);
+            var all: std.ArrayList(Vec3) = .empty;
+            defer all.deinit(testing.allocator);
+            try overlap.interiorPoints(testing.allocator, frame, &points, &starts, &.{}, &all);
+            try testing.expect(all.items.len > 0);
+            for (all.items) |q| try testing.expect(insideSquare(frame, q, at, side, null));
+        }
+    };
+}
+
+test "overlap: a square with a hole far out has its interior points in the region, not the hole, the hole listed first or last" {
+    for (interiorFrames(), 0..) |frame, fi| for (INTERIOR_FAR) |far| {
+        errdefer std.debug.print("frame {d}: {d} out\n", .{ fi, far });
+        const side = 1e-2;
+        const at: vec.Vec2 = .{ far, -far };
+        const outer = [_]vec.Vec2{ at, .{ at[0] + side, at[1] }, .{ at[0] + side, at[1] + side }, .{ at[0], at[1] + side } };
+        // A hole over the middle, clockwise
+        const lo: vec.Vec2 = .{ at[0] + 0.2 * side, at[1] + 0.2 * side };
+        const hi: vec.Vec2 = .{ at[0] + 0.8 * side, at[1] + 0.8 * side };
+        const hole = [_]vec.Vec2{ lo, .{ lo[0], hi[1] }, hi, .{ hi[0], lo[1] } };
+        const starts = [_]u32{ 0, 4, 8 };
+        for ([_][8]vec.Vec2{ outer ++ hole, hole ++ outer }) |given| {
+            var points = given;
+            var all: std.ArrayList(Vec3) = .empty;
+            defer all.deinit(testing.allocator);
+            try overlap.interiorPoints(testing.allocator, frame, &points, &starts, &.{}, &all);
+            try testing.expect(all.items.len > 0);
+            for (all.items) |q| try testing.expect(insideSquare(frame, q, at, side, .{ lo, hi }));
+        }
+    };
+}
+
+test "overlap: a ring of no area, a slit out and back, has no interior point, near or far" {
+    for (INTERIOR_FAR) |far| {
+        var points = [_]vec.Vec2{ .{ far, far }, .{ far + 1, far }, .{ far + 2, far }, .{ far + 1, far } };
+        const starts = [_]u32{ 0, 4 };
+        try testing.expectEqual(@as(?Vec3, null), try overlap.interiorPoint(testing.allocator, geometry.Frame.world, &points, &starts, &.{}));
+    }
+}
+
+test "overlap: a small box's faces have a point inside each, their planes' origins moved far along them, the box turned, mirrored and far" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var made = try primitives.box(testing.allocator, tol, 1e-3, 2e-3, 1.5e-3, false, &diag);
+    defer made.deinit();
+    const turn = mat.Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, 0.7);
+    const moves = [_]mat.Affine{
+        mat.Affine.translate(vec.ZERO3),
+        turn,
+        mat.Affine.mirror(vec.X3),
+        mat.Affine.mirror(vec.Y3),
+        mat.Affine.mirror(vec.Z3),
+        mat.Affine.translate(.{ 3e5, -3e5, 3e5 }),
+        mat.Affine.translate(.{ 3e5, -3e5, 3e5 }).compose(&turn.compose(&mat.Affine.mirror(vec.Y3))),
+    };
+    for (moves, 0..) |move, m| for (PLANE_ORIGIN_SHIFTS) |shift| {
+        errdefer std.debug.print("move {d}, planes' origins moved {d}\n", .{ m, shift });
+        var box = try transform.transform(testing.allocator, &made, &move, .{}, &diag);
+        defer box.deinit();
+        // Each plane's origin moved along the plane, away from its face: the same plane
+        for (box.geometry.planes.items) |*plane| {
+            const f = plane.frame;
+            plane.frame.origin = vec.add(f.origin, vec.add(vec.scale(f.x, shift), vec.scale(f.y, -0.6 * shift)));
+        }
+        var report = try check.run(testing.allocator, &box, .global);
+        defer report.deinit(testing.allocator);
+        try testing.expect(report.ok());
+        const centre = move.point(.{ 0.5e-3, 1e-3, 0.75e-3 });
+        for (box.faces.items, 0..) |face, i| {
+            if (face.flags.tombstone) continue;
+            const f = types.FaceIndex.of(i);
+            for ([_]?Vec3{ try overlap.facePoint(testing.allocator, &box, f, &diag), try overlap.pointInside(testing.allocator, &box, f, &diag) }) |found| {
+                const p = found orelse return error.TestNoFacePoint;
+                // On the face's plane, within the box's half-diagonal of its centre
+                const frame = box.geometry.planes.items[face.surface.index].frame;
+                try testing.expect(@abs(vec.dot(vec.sub(p, frame.origin), frame.z)) <= tol.zone);
+                try testing.expect(vec.distance(p, centre) < vec.length(.{ 0.5e-3, 1e-3, 0.75e-3 }));
+            }
+        }
+    };
 }

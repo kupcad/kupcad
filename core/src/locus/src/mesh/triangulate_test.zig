@@ -47,21 +47,9 @@ const SLIVER_BASES = [_]f64{ 1e-6, 8.86e-4, 1e-2 };
 const SLIVER_APEX_OFFSETS = [_]f64{ -0.586, 0, 3 };
 const SLIVER_MOVES = [_]Vec2{ .{ 0, 0 }, .{ 1e3, -1e3 }, .{ -8.77, 0 } };
 
-/// About the ring's first point: about the origin, a ring far from it sums terms far
-/// larger than its area.
-fn signedArea(ring: []const Vec2) f64 {
-    var twice: f64 = 0;
-    for (ring, 0..) |p, i| {
-        const q = ring[(i + 1) % ring.len];
-        twice += vec.cross2(vec.sub2(p, ring[0]), vec.sub2(q, ring[0]));
-    }
-    return twice / 2;
-}
-
+/// The rings' signed area (`math/area.zig`, each ring about its first point).
 fn polygonArea(polygon: Polygon) f64 {
-    var area: f64 = 0;
-    for (0..polygon.rings()) |r| area += signedArea(polygon.ring(r));
-    return area;
+    return @import("../math/area.zig").ofRings(polygon.points, polygon.starts).value;
 }
 
 /// The winding of the rings about `p`: non-zero inside the region.

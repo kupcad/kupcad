@@ -29,6 +29,11 @@ const Op = pipeline.Op;
 
 const tol = Tolerance.fromZone(1e-5);
 const CLOSE = 1e-9;
+/// Probe G1b of the audit of 2026-12-06: a plate this large, and where on its top a 1 mm box
+/// is cut from it (the top face's plane has its frame's origin at the plate's corner).
+const G1B_PLATE: f64 = 1e6;
+const G1B_SIDE: f64 = 1e-3;
+const G1B_AT = [_]Vec3{ .{ 610000.123, 830000.456, 1 }, .{ 123456.789, 987654.321, 1 }, .{ 300000, 300000, 1 } };
 /// Find dr's solids (the solids oracle's moved results on 05c27278), as the fuzzer placed
 /// them at a zone of 1e-5 (`fuzzPlaced`: size, lower corner, turn about z, nudge): a plate,
 /// and a block turned 1e-6 whose side leaves a fin of the plate; the block's nudges along x
@@ -1451,4 +1456,32 @@ test "boolean: a fin the intersection tolerance thick, moved far, is refused at 
             try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
         }
     }
+}
+
+test "pipeline: the top of a small box cut from a large plate has a point inside it wherever on the plate it lies, turned or not (audit G1)" {
+    // Probe G1b: the result's top face lies in the plate's plane, its frame's origin at the
+    // plate's corner, 1e6 away: summed about that origin, its shoelace came out backwards
+    // and the face had no interior point
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var plate = try primitives.box(talloc.allocator(), tol, G1B_PLATE, G1B_PLATE, 1, false, &diag);
+    defer plate.deinit();
+    var drawn = try primitives.box(talloc.allocator(), tol, G1B_SIDE, G1B_SIDE, G1B_SIDE, true, &diag);
+    defer drawn.deinit();
+    for (G1B_AT) |at| for ([_]f64{ 0, 0.3 }) |turn| {
+        errdefer std.debug.print("at {any}, turned {d}\n", .{ at, turn });
+        const move = mat.Affine.translate(at).compose(&mat.Affine.rotate(vec.Z3, turn));
+        var small = try transform.transform(talloc.allocator(), &drawn, &move, .{}, &diag);
+        defer small.deinit();
+        var part = try pipeline.boolean(talloc.allocator(), &plate, &small, .intersection, .{}, &diag, null);
+        defer part.deinit();
+        var faces: usize = 0;
+        for (part.faces.items, 0..) |face, i| {
+            if (face.flags.tombstone) continue;
+            faces += 1;
+            const p = (try overlap.facePoint(talloc.allocator(), &part, types.FaceIndex.of(i), &diag)) orelse return error.TestNoFacePoint;
+            try testing.expect(vec.distance(p, vec.add(at, .{ 0, 0, -G1B_SIDE / 4 })) < G1B_SIDE);
+        }
+        try testing.expectEqual(@as(usize, 6), faces);
+    };
 }

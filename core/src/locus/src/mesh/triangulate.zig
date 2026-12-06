@@ -19,6 +19,7 @@
 const std = @import("std");
 const vec = @import("../math/vec.zig");
 const predicates = @import("../math/predicates.zig");
+const signed_area = @import("../math/area.zig");
 const canonical = @import("../geometry/canonical.zig");
 const diagnostics = @import("../diagnostics.zig");
 const Vec2 = vec.Vec2;
@@ -181,7 +182,11 @@ pub fn triangulate(allocator: std.mem.Allocator, polygon: Polygon, diag: *Diagno
         if (triangles.items.len + skipped != expected) return notSimpleCount(diag, triangles.items.len + skipped, expected);
     }
     const covered = trianglesArea(rings.points, triangles.items);
-    const area = polygonArea(polygon);
+    // The rings' area, each ring summed about its first point, its rounding the products':
+    // a strip 1e5 long and 0.01 wide, turned 0.3, summed products of 1e9 to an area of
+    // 1000, rounded by 1.5e-6, which a slack of 1e-9 of the area refused as not simple (the
+    // audit of 2026-11-22, kind 6, item 8)
+    const area = signed_area.ofRings(polygon.points, polygon.starts);
     const rounding = AREA_ROUNDING_ULPS * std.math.floatEps(f64) * (covered.size + area.size);
     if (@abs(covered.value - area.value) > rounding) return notSimple(diag, covered.value, area.value);
     try expectRingSides(allocator, rings, triangles.items, diag);
@@ -316,31 +321,8 @@ fn reweave(allocator: std.mem.Allocator, polygon: Polygon, diag: *Diagnostics) E
 }
 
 /// An area summed from terms, and the size of the products the terms were made of: what
-/// the sum's rounding is in proportion to.
-const Area = struct { value: f64, size: f64 };
-
-/// The signed area of the rings: positive for the region on their left. Each ring summed
-/// about its first point, so that the terms are as small as the ring (about the origin, a
-/// sliver 1e7 out summed to an area of 0). Its rounding is the products', not the area's:
-/// a strip 1e5 long and 0.01 wide, turned 0.3, summed products of 1e9 to an area of 1000,
-/// rounded by 1.5e-6, which a slack of 1e-9 of the area refused as not simple (the audit
-/// of 2026-11-22, kind 6, item 8).
-fn polygonArea(polygon: Polygon) Area {
-    var twice: f64 = 0;
-    var size: f64 = 0;
-    for (0..polygon.rings()) |r| {
-        const ring = polygon.ring(r);
-        const from = ring[0];
-        for (ring, 0..) |p, i| {
-            const q = ring[(i + 1) % ring.len];
-            const u = vec.sub2(p, from);
-            const v = vec.sub2(q, from);
-            twice += u[0] * v[1] - u[1] * v[0];
-            size += @abs(u[0] * v[1]) + @abs(u[1] * v[0]);
-        }
-    }
-    return .{ .value = twice / 2, .size = size / 2 };
-}
+/// the sum's rounding is in proportion to (`math/area.zig`).
+const Area = signed_area.Area;
 
 /// Every ring edge a side of one triangle, run the ring's way (the region on its left),
 /// and of none run the other way: the triangles' boundary is the rings, the check the

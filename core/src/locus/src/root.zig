@@ -11,6 +11,7 @@ pub const math = struct {
     pub const solve = @import("math/solve.zig");
     pub const poly = @import("math/poly.zig");
     pub const trig = @import("math/trig.zig");
+    pub const area = @import("math/area.zig");
 };
 pub const tolerance = @import("tolerance.zig");
 pub const Tolerance = tolerance.Tolerance;
@@ -136,6 +137,7 @@ test {
     _ = @import("math/interval_test.zig");
     _ = @import("math/solve_test.zig");
     _ = @import("math/trig_test.zig");
+    _ = @import("math/area_test.zig");
     _ = @import("tolerance_test.zig");
     _ = @import("diagnostics_test.zig");
     _ = @import("geometry/curves_test.zig");

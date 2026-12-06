@@ -217,7 +217,7 @@ locus/
   build.zig  build.zig.zon
   src/
     root.zig          public API: Body, Tolerance, Resolution, ops, results, check, io
-    math/             vec.zig mat.zig predicates.zig (exact orient/incircle) ray_crossing.zig (point in a loop of lines and arcs) solve.zig (Newton, LM, Jacobi)
+    math/             vec.zig mat.zig predicates.zig (exact orient/incircle) ray_crossing.zig (point in a loop of lines and arcs) area.zig (a ring's signed area, about its first point, with its rounding) solve.zig (Newton, LM, Jacobi)
     tolerance.zig     Tolerance, Resolution
     geometry/         types.zig curves.zig pcurves.zig surfaces.zig nurbs.zig arena.zig
     topology/         types.zig body.zig euler.zig traverse.zig check.zig tags.zig bbox.zig integrals.zig
@@ -2086,6 +2086,16 @@ driver merges the faces at the farthest plane into one handle, as the mesh engin
 The fuzz chains cast vertical and horizontal rays at every extruded solid: the running
 count of crossings stays 0 or 1 and ends 0, and at the ray's midpoint it is the
 midpoint's containment.
+
+A polygon's signed area, and so its way round, has one measure, `math/area.zig`: the
+shoelace summed about each ring's own first point, with the size of its products (`|u|·|v|`
+for each pair of points from the first, turned alike), a sign within 64 ulps of which is
+none and refused by a caller that decides by it (D27). The triangulator's area check, the
+checker's curved loops' windings, the overlap rules' interior points (`interiorPoints`,
+`facePoint`, `pointInside`, the boolean's fragment samples and void owners) and the outline
+builders' tests take it; the interior points' copy summed about the frame's origin, which a
+plane's frame puts at a plate's corner, and a 1e-3 square 1.2e5 out summed to -3.8e-6 for
++2e-6, was mirrored and had no interior point (the audit of 2026-12-06, G1, G5).
 
 ### 7.7 Tessellation
 

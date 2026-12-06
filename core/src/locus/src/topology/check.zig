@@ -19,6 +19,7 @@ const body_mod = @import("body.zig");
 const traverse = @import("traverse.zig");
 const condition = @import("condition.zig");
 const integrals = @import("integrals.zig");
+const signed_area = @import("../math/area.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const Body = body_mod.Body;
 const Finding = diagnostics.Finding;
@@ -1121,20 +1122,12 @@ fn uvGap(a: Vec2, b: Vec2, slack: Vec2, periods: [2]?f64) f64 {
     return worst;
 }
 
-/// Twice the signed area of a polygon in UV: positive counter-clockwise. Summed about its
-/// first point, so that the terms are as small as the polygon (a plane's frame may be far
-/// from the face: about UV's origin, a sliver 1e7 out summed to an area of 0).
+/// The signed area of a polygon in UV, positive counter-clockwise, and its products' size
+/// (`math/area.zig`: summed about its first point, as a plane's frame may be far from the
+/// face; about UV's origin, a sliver 1e7 out summed to an area of 0).
 fn shoelace(points: []const Vec2) LoopMeasure {
-    var area: f64 = 0;
-    var size: f64 = 0;
-    const from = points[0];
-    for (points, 0..) |p, i| {
-        const u = vec.sub2(p, from);
-        const v = vec.sub2(points[(i + 1) % points.len], from);
-        area += vec.cross2(u, v);
-        size += vec.length2(u) * vec.length2(v);
-    }
-    return .{ .area = area, .perimeter = 0, .size = size };
+    const area = signed_area.ofRing(points);
+    return .{ .area = area.value, .perimeter = 0, .size = area.size };
 }
 
 /// Whether `p` is inside the polygon by the even-odd rule.

@@ -30,6 +30,7 @@
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
+const signed_area = @import("../math/area.zig");
 const trig = @import("../math/trig.zig");
 const geometry = @import("../geometry/types.zig");
 const diagnostics = @import("../diagnostics.zig");
@@ -930,9 +931,11 @@ pub const FaceTriangles = struct {
             try self.starts.append(allocator, @intCast(self.points.items.len));
             // The triangulator takes the outer ring counter-clockwise: mirrored when the
             // region runs the other way (by all its rings: a split loop's hole may come
-            // first), so the triangles run in the loops' sense either way
+            // first, each summed about its own first point, `math/area.zig`), so the
+            // triangles run in the loops' sense either way. A region of no area to
+            // rounding is left as it is, for the triangulator to refuse
             const points = self.points.items;
-            if (regionArea(points, self.starts.items) < 0) for (points) |*q| {
+            if (signed_area.ofRings(points, self.starts.items).sign() == false) for (points) |*q| {
                 q[1] = -q[1];
             };
             var scratch = Diagnostics.init(allocator);
@@ -1038,8 +1041,11 @@ pub fn interiorPoint(allocator: std.mem.Allocator, frame: geometry.Frame, points
 pub fn interiorPoints(allocator: std.mem.Allocator, frame: geometry.Frame, points: []Vec2, starts: []const u32, avoid: []const [2]Vec2, out: *std.ArrayList(Vec3)) Error!void {
     if (starts.len < 2) return;
     // Counter-clockwise outer ring: mirrored when the region runs the other way (by all
-    // its rings, the outer one not always first)
-    const mirror = regionArea(points, starts) < 0;
+    // its rings, the outer one not always first), each ring summed about its own first
+    // point (`math/area.zig`): about the frame's origin, a 1e-3 square 1.2e5 out in it
+    // summed to -3.8e-6 for +2e-6, was mirrored, and the triangulator refused it (the
+    // audit of 2026-12-06, G1). A region of no area to rounding runs neither way: none
+    const mirror = !(signed_area.ofRings(points, starts).sign() orelse return);
     if (mirror) for (points) |*q| {
         q[1] = -q[1];
     };
@@ -1125,20 +1131,6 @@ fn segmentDistance(p: Vec2, a: Vec2, b: Vec2) f64 {
     const len_sq = vec.lengthSq2(d);
     const s = if (len_sq == 0) 0 else std.math.clamp(vec.dot2(vec.sub2(p, a), d) / len_sq, 0, 1);
     return vec.distance2(p, vec.addScaled2(a, d, s));
-}
-
-/// Twice the signed area of the region of the rings (`starts` as `triangulate.Polygon`'s):
-/// positive when its outer rings run counter-clockwise, its holes the other way.
-fn regionArea(points: []const Vec2, starts: []const u32) f64 {
-    var area: f64 = 0;
-    for (0..starts.len - 1) |r| area += ringArea(points[starts[r]..starts[r + 1]]);
-    return area;
-}
-
-fn ringArea(ring: []const Vec2) f64 {
-    var area: f64 = 0;
-    for (ring, 0..) |p, i| area += vec.cross2(p, ring[(i + 1) % ring.len]);
-    return area;
 }
 
 fn corrupt(diag: *Diagnostics) Error {

@@ -652,7 +652,7 @@ test "even-odd fill: a strip about the zone across, its ends cut a hair off its 
         }
         var square: [HD_SQUARE.len]Vec2 = undefined;
         for (HD_SQUARE, &square) |p, *q| q.* = place.at(p, turn, mirrored, shift);
-        const own = @abs(primitives.signedArea(&strip)) / 2;
+        const own = @abs(@import("../math/area.zig").ofRing(&strip).value);
         var perimeter: f64 = 0;
         for (strip, 0..) |p, k| perimeter += vec.distance2(p, strip[(k + 1) % strip.len]);
         errdefer std.debug.print("across {d}, turned {d}, mirrored {}, moved ({d}, {d}): {any}\n", .{ factor, turn, mirrored, shift[0], shift[1], diag.first() });
