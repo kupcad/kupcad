@@ -207,9 +207,12 @@ const Section = struct {
             }
         }
         const near = vec.scale(vec.add(box.min, box.max), 0.5);
-        const extent = vec.distance(box.min, box.max);
         const surface = body.geometry.surface(body.face(f).surface);
-        const traced = surface_surface.planeSurface(self.plane, surface, near, extent, self.tol, self.diag) catch |e| return self.refused(e, f);
+        // The face's size in its surface's own frame, the same however the body is turned
+        // (`surface_surface.ownExtent`), else its box's in the world's axes
+        const uv = body.face(f).uv_box;
+        const extent = surface_surface.ownExtent(surface, uv) orelse vec.distance(box.min, box.max);
+        const traced = surface_surface.planeFace(self.plane, surface, near, extent, uv, self.tol, self.diag) catch |e| return self.refused(e, f);
         if (traced.kind != .curves) return;
         const traces = traced.slice();
         for (traces, 0..) |curve, k| try self.tracePieces(f, curve, traces, k);

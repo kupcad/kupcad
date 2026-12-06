@@ -20,7 +20,9 @@ const diagnostics = @import("../diagnostics.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const curve_surface = @import("curve_surface.zig");
 const canonical = @import("../geometry/canonical.zig");
+const geometry = @import("../geometry/types.zig");
 const Vec3 = vec.Vec3;
+const Box2 = geometry.Box2;
 const Curve = curves.Curve;
 const Surface = surfaces.Surface;
 const Plane = curve_surface.Plane;
@@ -64,14 +66,39 @@ pub const Trace = struct {
 /// (a face's box: its diagonal and centre), which decides what is parallel and where a
 /// line's origin is put.
 pub fn planeSurface(plane: Plane, surface: Surface, near: Vec3, extent: f64, tol: Tolerance, diag: *Diagnostics) Error!Trace {
+    return planeFace(plane, surface, near, extent, Box2.empty, tol, diag);
+}
+
+/// `planeSurface` on a face whose UV box is `uv` (empty when it has none): a lying
+/// cylinder's region along its axis is the box's, not `extent` about `near`.
+pub fn planeFace(plane: Plane, surface: Surface, near: Vec3, extent: f64, uv: Box2, tol: Tolerance, diag: *Diagnostics) Error!Trace {
     return switch (surface) {
         .plane => |p| planePlane(plane, p.frame.origin, p.frame.z, near, extent, tol),
-        .cylinder => |c| try planeCylinder(plane, c, near, extent, tol, canonical.magnitude(&.{ near, c.frame.origin }), diag),
+        .cylinder => |c| try planeCylinder(plane, c, near, extent, uv, tol, canonical.magnitude(&.{ near, c.frame.origin }), diag),
         .cone => |c| try planeCone(plane, c, extent, tol, canonical.magnitude(&.{ near, c.frame.origin }), diag),
         .sphere => |s| try planeSphere(plane, s, tol, canonical.magnitude(&.{ near, s.frame.origin }), diag),
         .torus => |t| try planeTorus(plane, t, extent, tol, canonical.magnitude(&.{ near, t.frame.origin }), diag),
         .extrusion, .revolution, .nurbs => diagnostics.notImplemented(diag, "a plane's section of a swept or free-form surface", SURFACE_INTERSECTIONS),
     };
+}
+
+/// The size of a face of `surface` whose UV box is `uv`, the diagonal of its box in the
+/// surface's own frame: the region the judgements of what is parallel take (`alongNormal`,
+/// `inPlane`), the same however the body is turned. The face's box in the world's axes
+/// grows as the body is turned about them: a lying cylinder tilted 8e-7 over its length
+/// of 10 lay in the plane in place and, turned 0.3 about z, was refused as an ellipse
+/// (the audit of 2026-12-06, batch 4's open item). Null for a face with no UV box, a
+/// plane (whose UV box is a rectangle about a face of any outline, `topology/bbox.zig`)
+/// or a surface with no frame.
+pub fn ownExtent(surface: Surface, uv: Box2) ?f64 {
+    if (uv.isEmpty()) return null;
+    var own = surface;
+    switch (own) {
+        inline .cylinder, .cone, .sphere, .torus => |*s| s.frame = geometry.Frame.world,
+        .plane, .extrusion, .revolution, .nurbs => return null,
+    }
+    const box = own.bounds(uv);
+    return vec.distance(box.min, box.max);
 }
 
 /// Whether tilting `axis` onto the plane's normal moves no point of a region of size
@@ -113,7 +140,7 @@ fn circleIn(plane: Plane, c: Vec3, r: f64) Curve {
     return .{ .circle = curves.Circle.inPlane(c, plane.n, r) };
 }
 
-fn planeCylinder(plane: Plane, cyl: surfaces.Cylinder, near: Vec3, extent: f64, tol: Tolerance, scale: f64, diag: *Diagnostics) Error!Trace {
+fn planeCylinder(plane: Plane, cyl: surfaces.Cylinder, near: Vec3, extent: f64, uv: Box2, tol: Tolerance, scale: f64, diag: *Diagnostics) Error!Trace {
     const f = cyl.frame;
     if (alongNormal(plane, f.z, extent, tol)) {
         return Trace.of(&.{circleIn(plane, vec.addScaled(f.origin, f.z, axisCrossing(plane, f.origin, f.z)), cyl.r)});
@@ -124,7 +151,9 @@ fn planeCylinder(plane: Plane, cyl: surfaces.Cylinder, near: Vec3, extent: f64, 
         const nx = vec.dot(plane.n, f.x);
         const ny = vec.dot(plane.n, f.y);
         const m = cyl.r * @sqrt(nx * nx + ny * ny);
-        const mid = vec.dot(f.z, vec.sub(near, f.origin));
+        // The region along the axis: the face's UV box's, else `extent` about `near`
+        const mid = if (uv.isEmpty()) vec.dot(f.z, vec.sub(near, f.origin)) else (uv.min[1] + uv.max[1]) / 2;
+        const length = if (uv.isEmpty()) extent else uv.max[1] - uv.min[1];
         // Within the zone of a generator a touch, decided as its end arcs' crossings are
         // (`curve_surface.crown`), at the region's two ends along the axis: tilted within
         // the zone over the region, the crown's gap changes along it by up to the zone,
@@ -137,10 +166,10 @@ fn planeCylinder(plane: Plane, cyl: surfaces.Cylinder, near: Vec3, extent: f64, 
         // as a planar face crossing the plane parallel to it within the angle is
         var crowns: [2]curve_surface.Crown = undefined;
         for ([_]f64{ -0.5, 0.5 }, &crowns) |end, *c| {
-            const k = -plane.height(vec.addScaled(f.origin, f.z, mid + end * extent));
+            const k = -plane.height(vec.addScaled(f.origin, f.z, mid + end * length));
             c.* = try curve_surface.crown(@abs(k) - m, tol.zone, scale, diag);
         }
-        if ((crowns[0] == .cross) != (crowns[1] == .cross)) return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .label = "a cylinder lying in the plane within the zone, crossing it past the zone of its crown along part of its length and not along the rest,", .measured = @abs(vec.dot(plane.n, f.z)) * extent, .threshold = tol.zone });
+        if ((crowns[0] == .cross) != (crowns[1] == .cross)) return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .label = "a cylinder lying in the plane within the zone, crossing it past the zone of its crown along part of its length and not along the rest,", .measured = @abs(vec.dot(plane.n, f.z)) * length, .threshold = tol.zone });
         if (crowns[0] == .miss and crowns[1] == .miss) return .{ .kind = .none };
         if (crowns[0] != .cross) return .{ .kind = .tangent };
         const k = -plane.height(vec.addScaled(f.origin, f.z, mid));

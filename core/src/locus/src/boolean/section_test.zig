@@ -301,6 +301,9 @@ const CIRCLE_MOVES = [_]Affine{
     Affine.rotate(vec.Z3, 0.7).compose(&Affine.mirror(vec.Y3)),
     Affine.translate(.{ 3e5, -2e5, 0 }),
 };
+/// The turns about z the lying cylinder's outcome is the same under (`ownExtent`): its box
+/// in the world's axes wider each time, its box in its own frame the same.
+const TILT_TURNS = [_]f64{ 0.3, 1, 2.5, -0.7 };
 
 /// The apex family (the audit of 2026-12-06's C4): a flat cone of radius `APEX_RADIUS`
 /// under an apex `APEX_HEIGHT` up, sliced `APEX_DEPTHS` under the apex (within the zone,
@@ -1568,6 +1571,43 @@ test "slice: a torus whose inner circle's radius is under the zone is cut in its
             };
         }
     }
+}
+
+test "slice: a lying cylinder tilted within the zone over its length has the same section however it is turned about z (the audit of 2026-12-06, batch 4's open item)" {
+    // The judgement of a cylinder lying in the plane took the face's box in the world's
+    // axes, which grows as the body is turned: tilted 8e-7, the cylinder was cut in two
+    // lines in place and refused as an ellipse turned 0.3 about z. Its box in its own frame
+    // is the same in every turn (`surface_surface.ownExtent`), and so is the outcome
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var cyl = try primitives.cylinder(talloc.allocator(), tol, TILT_RADIUS, TILT_LENGTH, false, &diag);
+    defer cyl.deinit();
+    for (TILT_TILTS) |tilt| {
+        var lying = try turned(&cyl, Affine.rotate(vec.X3, PI / 2.0 - tilt));
+        defer lying.deinit();
+        for (TILT_DEPTHS) |depth| for ([_]f64{ 1, -1 }) |side| {
+            const z = side * (TILT_RADIUS - depth);
+            const want = try tiltOutcome(&lying, z);
+            for (TILT_TURNS) |turn| for ([_]bool{ false, true }) |mirror| {
+                errdefer std.debug.print("tilt {e}, {e} inside the crown on side {d}, turned {d}, mirrored {}\n", .{ tilt, depth, side, turn, mirror });
+                const move = if (mirror) Affine.rotate(vec.Z3, turn).compose(&Affine.mirror(vec.Y3)) else Affine.rotate(vec.Z3, turn);
+                var moved = try turned(&lying, move);
+                defer moved.deinit();
+                const got = try tiltOutcome(&moved, z);
+                try testing.expectEqual(want.code, got.code);
+                try testing.expectApproxEqRel(want.area, got.area, TILT_AREA_SLACK);
+            };
+        };
+    }
+}
+
+/// A slice's outcome: the section's area, or the code it was refused with.
+fn tiltOutcome(body: *const Body, z: f64) !struct { area: f64 = 0, code: ?diagnostics.Code = null } {
+    var d2 = Diagnostics.init(talloc.allocator());
+    defer d2.deinit();
+    var sheet = section.slice(talloc.allocator(), body, z, .{}, &d2) catch return .{ .code = d2.first().?.code };
+    defer sheet.deinit();
+    return .{ .area = if (sheet.isEmpty()) 0 else try areaOf(&sheet) };
 }
 
 test "slice: a circle cut whole from a cone or a torus is two halves at the sheet's seam, made alike however the solid is turned, mirrored or moved (the audit of 2026-12-06, batch 4's open item)" {
