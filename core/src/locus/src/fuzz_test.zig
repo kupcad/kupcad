@@ -1559,6 +1559,13 @@ fn readJson(buf: *[MAX_JSON_BYTES]u8, smith: *Smith) anyerror!void {
     // Every tag's walk up its table ends, in range (audit G2: a row naming itself or past
     // the table recursed for ever or indexed past the rows)
     for (1..body.tags.rows.items.len + 1) |i| _ = body.tags.nameOf(types.Tag.of(i));
+    // And `descendsFrom`, which visits each row between the two once, however the merges
+    // reuse earlier rows (following both parents again for each path was exponential in
+    // the rows): the last row from the first, the middle and itself
+    const rows = body.tags.rows.items.len;
+    if (rows > 0) for ([_]usize{ 1, (rows + 1) / 2, rows }) |i| {
+        _ = try body.tags.descendsFrom(talloc.allocator(), types.Tag.of(rows), types.Tag.of(i));
+    };
     // What loads is a body the checker can grade, never one that trips it
     var report = try check.run(talloc.allocator(), &body, .global);
     defer report.deinit(talloc.allocator());

@@ -131,8 +131,8 @@ test "load refuses a tag row whose parent is itself, past it or past the table, 
     defer loaded.deinit();
     const t = &loaded.tags;
     try testing.expectEqual(@as(?u32, 7), t.nameOf(types.Tag.of(2)));
-    try testing.expect(t.descendsFrom(types.Tag.of(4), types.Tag.of(1)));
-    try testing.expect(!t.descendsFrom(types.Tag.of(1), types.Tag.of(4)));
+    try testing.expect(try t.descendsFrom(testing.allocator, types.Tag.of(4), types.Tag.of(1)));
+    try testing.expect(!try t.descendsFrom(testing.allocator, types.Tag.of(1), types.Tag.of(4)));
     // And dumped, they load again as they were
     try testing.expectEqual(@as(usize, 4), t.rows.items.len);
     const again = try body_json.dump(testing.allocator, &loaded);
@@ -140,6 +140,24 @@ test "load refuses a tag row whose parent is itself, past it or past the table, 
     var reloaded = try body_json.load(testing.allocator, again);
     defer reloaded.deinit();
     try testing.expectEqualSlices(@import("../topology/tags.zig").Row, t.rows.items, reloaded.tags.rows.items);
+}
+
+test "load and walk: a file whose merges reuse earlier rows is walked in time linear in its rows" {
+    // A valid file of named rows and 300 merges, each of the two rows before it: walked
+    // path by path (`descendsFrom`) it took time exponential in the rows, a host reading
+    // a 64 KB file could hang; each row is visited once.
+    var rows: std.ArrayList(u8) = .empty;
+    defer rows.deinit(testing.allocator);
+    try rows.appendSlice(testing.allocator, "{ \"op\": 1, \"source\": \"named\", \"a\": 7, \"b\": 0 }, { \"op\": 1, \"source\": \"named\", \"a\": 8, \"b\": 0 }, { \"op\": 1, \"source\": \"named\", \"a\": 9, \"b\": 0 }");
+    const merges = 300;
+    for (0..merges) |k| try rows.print(testing.allocator, ", {{ \"op\": 2, \"source\": \"merged\", \"a\": {d}, \"b\": {d} }}", .{ k + 3, k + 2 });
+    const text = try withTagRows(rows.items);
+    defer testing.allocator.free(text);
+    var loaded = try body_json.load(testing.allocator, text);
+    defer loaded.deinit();
+    const last = types.Tag.of(merges + 3);
+    try testing.expect(!try loaded.tags.descendsFrom(testing.allocator, last, types.Tag.of(1)));
+    try testing.expect(try loaded.tags.descendsFrom(testing.allocator, last, types.Tag.of(2)));
 }
 
 test "every geometry kind survives the round trip" {

@@ -9,6 +9,9 @@ const traverse = @import("traverse.zig");
 const tags = @import("tags.zig");
 
 const tol = Tolerance.fromZone(1e-5);
+/// How many merges reuse the two rows before them in the test of a deep tag table: walked
+/// path by path, about 1.6^REUSE_DEPTH visits.
+const REUSE_DEPTH = 200;
 
 /// A sheet of one triangular face on the plane z = 0, its three edges with one coedge
 /// each: the smallest body with every table in use.
@@ -155,18 +158,18 @@ test "Tags: splits copy, merges unite, names are found at the root, and the log 
     const b = try table.named(testing.allocator, 1, 200);
     const a1 = try table.split(testing.allocator, 2, a);
     const a2 = try table.split(testing.allocator, 2, a1);
-    try testing.expect(table.descendsFrom(a2, a));
-    try testing.expect(!table.descendsFrom(a2, b));
+    try testing.expect(try table.descendsFrom(testing.allocator, a2, a));
+    try testing.expect(!try table.descendsFrom(testing.allocator, a2, b));
     try testing.expectEqual(@as(?u32, 100), table.nameOf(a2));
     const ab = try table.merged(testing.allocator, 3, a2, b);
-    try testing.expect(table.descendsFrom(ab, a) and table.descendsFrom(ab, b));
+    try testing.expect(try table.descendsFrom(testing.allocator, ab, a) and try table.descendsFrom(testing.allocator, ab, b));
     try testing.expectEqual(@as(?u32, null), table.nameOf(ab));
     // An untagged parent gives nothing; merging with untagged keeps the tagged one
     try testing.expectEqual(types.Tag.untagged, try table.split(testing.allocator, 2, .untagged));
     try testing.expectEqual(a, try table.merged(testing.allocator, 3, a, .untagged));
     try testing.expectEqual(a, try table.merged(testing.allocator, 3, a, a));
     const p = try table.pair(testing.allocator, 4, a, b);
-    try testing.expect(table.descendsFrom(p, b));
+    try testing.expect(try table.descendsFrom(testing.allocator, p, b));
     try testing.expectEqual(@as(?tags.Row, null), table.row(.untagged));
 
     var log: tags.ChangeLog = .empty;
@@ -177,4 +180,30 @@ test "Tags: splits copy, merges unite, names are found at the root, and the log 
     var copy = try table.clone(testing.allocator);
     defer copy.deinit(testing.allocator);
     try testing.expectEqual(table.rows.items.len, copy.rows.items.len);
+}
+
+test "Tags: a table whose merges reuse earlier rows is walked once a row, in time linear in the rows" {
+    // Found fixing the audit of 2026-12-06's G2: `descendsFrom` followed both parents of
+    // every merge and pair again for each path, so a valid table whose merges reuse the
+    // rows before them (each row the merge of the two before it) took time exponential in
+    // its rows, and a file holding one could hang a host. Each row is visited once now.
+    var table: tags.Table = .empty;
+    defer table.deinit(testing.allocator);
+    const apart = try table.named(testing.allocator, 1, 100);
+    const first = try table.named(testing.allocator, 1, 200);
+    var older = first;
+    var newer = try table.split(testing.allocator, 2, first);
+    for (0..REUSE_DEPTH) |k| {
+        const next = if (k % 3 == 2) try table.pair(testing.allocator, 3, newer, older) else try table.merged(testing.allocator, 3, newer, older);
+        older = newer;
+        newer = next;
+    }
+    // Every row but the one apart is reached, the one apart not; nor the deep row from the
+    // shallow one
+    try testing.expect(!try table.descendsFrom(testing.allocator, newer, apart));
+    try testing.expect(try table.descendsFrom(testing.allocator, newer, first));
+    try testing.expect(try table.descendsFrom(testing.allocator, newer, older));
+    try testing.expect(!try table.descendsFrom(testing.allocator, first, newer));
+    try testing.expect(!try table.descendsFrom(testing.allocator, newer, .untagged));
+    try testing.expect(try table.descendsFrom(testing.allocator, newer, newer));
 }

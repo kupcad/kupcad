@@ -107,16 +107,37 @@ pub const Table = struct {
         return self.rows.items[@backingInt(tag) - 1];
     }
 
-    /// Whether `tag` descends from `ancestor` (or is it): follows splits and merges.
-    pub fn descendsFrom(self: *const Table, tag: Tag, ancestor: Tag) bool {
+    /// Whether `tag` descends from `ancestor` (or is it): follows splits and merges. Each row
+    /// between the two is visited once, from `tag` down: a row's parents come before it
+    /// (`Row.parentsBefore`), so nothing before `ancestor` reaches it, and a row is marked
+    /// when a row marked after it names it. Following both parents of every merge and pair
+    /// again for each path took time exponential in the table: a valid table whose merges
+    /// reuse earlier rows, which a 64 KB file can hold, could hang a host (found fixing the
+    /// audit of 2026-12-06's G2).
+    pub fn descendsFrom(self: *const Table, allocator: std.mem.Allocator, tag: Tag, ancestor: Tag) error{OutOfMemory}!bool {
         if (tag == .untagged or ancestor == .untagged) return false;
         if (tag == ancestor) return true;
-        const r = self.row(tag) orelse return false;
-        return switch (r.source) {
-            .named => false,
-            .split => |parent| self.descendsFrom(parent, ancestor),
-            .merged, .pair => |parents| self.descendsFrom(parents[0], ancestor) or self.descendsFrom(parents[1], ancestor),
-        };
+        const top = @backingInt(tag);
+        const root = @backingInt(ancestor);
+        if (root > top) return false;
+        var marked = try std.DynamicBitSetUnmanaged.initEmpty(allocator, top - root + 1);
+        defer marked.deinit(allocator);
+        marked.set(top - root);
+        var i = top;
+        while (i > root) : (i -= 1) {
+            if (!marked.isSet(i - root)) continue;
+            const parents: [2]Tag = switch (self.rows.items[i - 1].source) {
+                .named => continue,
+                .split => |parent| .{ parent, .untagged },
+                .merged, .pair => |both| both,
+            };
+            for (parents) |p| {
+                if (p == .untagged or @backingInt(p) < root) continue;
+                if (p == ancestor) return true;
+                marked.set(@backingInt(p) - root);
+            }
+        }
+        return false;
     }
 
     /// The host's name at the root of `tag`, if it has one.

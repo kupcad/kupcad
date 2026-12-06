@@ -2340,7 +2340,11 @@ adopted rows) and checked where one is read (`body_json.load` refuses a row nami
 or a parent past it as malformed). It keeps every walk up the table (`descendsFrom`,
 `nameOf`) finite and in range; before it a file could send one round for ever or past the
 rows (audit G2, 2026-12-06). A split's and a merge's parents are tagged, as the table makes
-them; a pair's may be untagged.
+them; a pair's may be untagged. `descendsFrom` visits each row between the two tags once,
+marking from the descendant down (nothing before the ancestor reaches it), linear in the
+rows: following both parents of every merge and pair again for each path was exponential
+in a valid table whose merges reuse earlier rows, and a file holding one could hang a host
+(found fixing G2; the JSON reader's fuzz target walks it now).
 
 As built (2026-11-12): `Face.attribute`, 0 for none, passive data Locus never reads (Stroud's
 rule for it: copy on split, keep both on merge). It goes with the face wherever the face goes:
