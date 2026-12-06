@@ -1937,7 +1937,7 @@ const Provenance = struct {
         const Band = struct { candidate: PlaneCandidate, face: Face, comparison: canonical.Comparison };
 
         fn first(o: PlaneOrder, x: PlaneCandidate) bool {
-            return x.moved - o.least <= canonical.largestBand(o.paves.tol);
+            return canonical.tieToRounding(o.paves.tol, x.moved, o.least);
         }
         fn tieFace(o: PlaneOrder, x: PlaneCandidate) planar_faces.TieFace {
             return .of(o.paves.operands[x.face.operand], x.face.operand, x.face.face);

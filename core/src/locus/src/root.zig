@@ -141,6 +141,7 @@ test {
     _ = @import("geometry/curves_test.zig");
     _ = @import("geometry/nurbs_test.zig");
     _ = @import("geometry/surfaces_test.zig");
+    _ = @import("geometry/canonical_test.zig");
     _ = @import("geometry/incidence_test.zig");
     _ = @import("spatial/intern_test.zig");
     _ = @import("geometry/transform_test.zig");

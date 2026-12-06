@@ -112,11 +112,12 @@ pub const Tally = struct {
     }
 };
 
-/// Whether two distances of size at most `scale` are one to rounding (D27's band): a
-/// choice between the things they measure takes them as equal, so that it does not hang on
-/// where the configuration is placed (two planes each 1.9e-4 from the farthest point of a
-/// group they hold chose one placed at the origin and the other moved whole, the 10K fuzz
-/// replay, 2026-11-16).
+/// Whether two distances of size at most `scale` are one to this placement's rounding
+/// (D27's band at `scale`). For a decision that refuses within the band, or reads a
+/// verdict from it (as `Comparison` does): what this placement cannot decide. Never for a
+/// choice that refuses nothing (a tie, a sign, a skip): this band grows with the model's
+/// distance from the origin, so such a choice made with it moves with the model (finds fl,
+/// hx, the audit of 2026-12-06's census); that is `tieToRounding`.
 pub fn sameToRounding(a: f64, b: f64, scale: f64) bool {
     return @abs(a - b) <= Comparison.distance(a, b, scale).band;
 }
@@ -127,6 +128,18 @@ pub fn sameToRounding(a: f64, b: f64, scale: f64) bool {
 /// in every placement.
 pub fn largestBand(tol: Tolerance) f64 {
     return Comparison.distance(0, tol.zone, tol.zone / SCALE_GUARD).band;
+}
+
+/// Whether two measures are a tie for a choice that refuses nothing (which of two lines,
+/// planes, ends or copies; a sign; whether a measure is zero, `b` = 0): within
+/// `largestBand(tol)`, the rounding at the largest coordinate the tolerance takes, so the
+/// choice is the same wherever the model lies (architecture §9.2). To this placement's
+/// rounding (`sameToRounding`) two measures 1e-12 apart were told apart in place and tied
+/// 3e5 out, and the same model moved whole was made otherwise (finds fl and hx; the audit
+/// of 2026-12-06 found ten more such choices). Within the band the choice changes the
+/// result by less than some placement rounds it by.
+pub fn tieToRounding(tol: Tolerance, a: f64, b: f64) bool {
+    return @abs(a - b) <= largestBand(tol);
 }
 
 /// The size of the largest coordinate of `points`: what their distances are rounded at.

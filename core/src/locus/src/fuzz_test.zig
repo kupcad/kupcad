@@ -5933,7 +5933,7 @@ test "Fuzz solids: two records of a run tie or are one line alike wherever the m
     // records as near its faces: two lines to this placement's rounding in place (a tie, the
     // run on the line through its ends) and one line 3.7e5 out (no tie, the run on one
     // record), a vertex fewer moved whole. Tied and one line to the rounding at the largest
-    // coordinate the tolerance takes (`simplify.oneToRounding`, as find fl's planes). The
+    // coordinate the tolerance takes (`canonical.tieToRounding`, as find fl's planes). The
     // chain moved whole by hx's move, its shift scaled, and the families' moves, and
     // mirrored: made alike
     var diag = Diagnostics.init(talloc.allocator());
@@ -9293,7 +9293,7 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         "solids 1 7 3 0 0 1 2 3 2 0 0 4 0 1 4 3 2 1 0 3 0 1 3 0 1 8 0 1 2 0 14 -1 -1 2 3 2 1 8 1 3 1 3 2 4 3 4 1 4 2 2 4 3 1 2 0 1 1 1 2 2 0 4 2 2 4 0 0 16 0 3 0 0 4 2 3 0 4 1 1 4 3 6 8 0 1 0 0 1 2 4 2 4 3 2 7 0 -2 2 2 3 2 0",
         // The locus_solids session on 2726b34e (hx, run 49451): box ∪ hull ∪ plate ∪ wall moved
         // whole a vertex fewer: a run's two records two lines in place and one far out (tied
-        // to the largest coordinate's rounding, `simplify.oneToRounding`)
+        // to the largest coordinate's rounding, `canonical.tieToRounding`)
         "solids 0 3 4 1 3 1 4 0 2 2 3 7 -1 9 12 3 1 1 8 4 0 4 4 2 1 1 3 0 4 2 2 2 0 3 2 0 3 3 0 2 2 1 2 2 2 13 12 7 14 0 1 2 2 4 0 4 1 4 1 1 2 -2 5 2 0 1 3 1 5 4 2 4 4 1 4 2 1 4 2 6 6 0 16 0 3 0 2",
         // The locus session on 2726b34e (hy, run 82664): a sheet of three rings shrunk 1
         // with round joins: a join's arc tangent to a side at a vertex, cut 0.006 on 9.1e-6
