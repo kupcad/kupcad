@@ -874,7 +874,7 @@ const Filler = struct {
     /// is one with: within the tolerance and both gaps (`decide.merged`), as an operand's
     /// vertex joins the merged vertices (`mergedWith`); at that reach to rounding refused
     /// (D27). One decision for every vertex the paves merge: by the tolerance alone (the
-    /// welder's radius, `find`), two edge–face crossings 2.71e-5 apart, each with a gap of
+    /// welder's radius, the deleted `find`), two edge–face crossings 2.71e-5 apart, each with a gap of
     /// 9.4e-6, at a tolerance of 2e-5, stayed two vertices, and the difference kept an
     /// edge of 1.96e-5 between them on a triangle, which no collapse could take, a result
     /// the checker refused (the locus session's find ht on 6b2acd45; the audit's A1).
@@ -966,15 +966,6 @@ const Filler = struct {
             }
             for (out, set) |*o, s| o.* = out[s];
         }
-    }
-
-    /// The first merged vertex within the tolerance of `q`.
-    fn find(self: *Filler, q: Vec3) Error!?u32 {
-        const points = self.p.points.items;
-        if (self.p.welder.atRadius(points, q) catch |e| return welderError(self.diag, e)) |at| {
-            return self.atTolerance(vec.distance(points[at], q), self.p.tol.xsect, .of(.vertex, at));
-        }
-        return self.p.welder.find(points, q) catch |e| return welderError(self.diag, e);
     }
 
     /// `d ≤ limit`: a decision of the tolerance, `limit` the intersection tolerance (and a
