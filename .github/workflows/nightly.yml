@@ -71,9 +71,11 @@ jobs:
             optimize: safe
           # Locus's booleans of solids alone: chains of boxes and hulls on a coarse grid,
           # each step all three booleans checked by the checker, the overlap rules and the
-          # volume identities.
+          # volume identities. 30K: the checks added since (the result mirrored and moved
+          # whole, the strict oracle) made a run about 2.3 times dearer, and 50K took 39 to
+          # 87 minutes and ran into the 2-hour limit on 3 nights of 16 (2026-11-27 to 12-05).
           - target: locus_solids
-            runs: 50K
+            runs: 30K
             optimize: safe
     steps:
       - name: Checkout
