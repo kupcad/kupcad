@@ -1,9 +1,10 @@
 //! A plane against each surface kind: a plane across, along and beside another; a cylinder
 //! along the normal (a circle), lying in the plane (two lines, a touch, a miss) and tilted
 //! (an ellipse), and lying tilted within the zone over the region (decided at the region's
-//! two ends); a cone along its axis and across it (refused); a sphere cut, touched and
-//! missed; a torus cut through its tube, touched at its crown and across its axis
-//! (refused); an axis a rounding off the normal cut as the normal.
+//! two ends); a cone along its axis and across it (refused), and near its apex (touched by
+//! the apex's height); a sphere cut, touched and missed; a torus cut through its tube (its
+//! inner circle however small), touched at its crown and across its axis (refused); an
+//! axis a rounding off the normal cut as the normal.
 
 const std = @import("std");
 const testing = std.testing;
@@ -28,6 +29,9 @@ const CLOSE = 1e-9;
 const EXTENT = 20;
 /// A lying cylinder's tilt out of the plane: within the zone over `EXTENT`.
 const TILT: f64 = 4e-7;
+/// A flat cone's half-angle (its tangent 10) and a steep one's (its tangent a thousandth).
+const FLAT_HALF_ANGLE: f64 = 1.4711276743037347;
+const STEEP_HALF_ANGLE: f64 = 1e-3;
 
 fn traceAt(surface: Surface, height: f64) !Trace {
     var diag = Diagnostics.init(testing.allocator);
@@ -138,6 +142,35 @@ test "planeSurface: a cone along its axis is a circle, its apex a touch; across 
     try testing.expectEqual(.tangent, (try traceAt(cone, 1.0 - 2.0 / @tan(PI / 6.0))).kind);
     const tilted: Surface = .{ .cone = .{ .frame = Frame.fromAxis(.{ 0, 0, 1 }, vec.X3), .r = 2, .half_angle = PI / 6.0 } };
     try expectRefused(tilted, 1);
+}
+
+test "planeSurface: a cone's apex is touched within the zone of its height, whatever the trace's radius; past it the circle, however small (audit C4)" {
+    // Radius 2 at height 1, a flat cone (half-angle `FLAT_HALF_ANGLE`, the trace widening
+    // tenfold its height over the apex) and a steep one (`STEEP_HALF_ANGLE`, a
+    // thousandth)
+    for ([_]f64{ FLAT_HALF_ANGLE, STEEP_HALF_ANGLE }) |half_angle| {
+        const cone: Surface = .{ .cone = .{ .frame = Frame.fromAxis(.{ 0, 0, 1 }, vec.Z3), .r = 2, .half_angle = half_angle } };
+        const apex = 1 - 2 / @tan(half_angle);
+        for ([_]f64{ 3e-6, 9e-6 }) |over| try testing.expectEqual(.tangent, (try traceAt(cone, apex + over)).kind);
+        for ([_]f64{ 1.1e-5, 2e-5 }) |over| try expectCircle(.{ 0, 0, apex + over }, over * @tan(half_angle), (try traceAt(cone, apex + over)).curves[0]);
+        // The apex the zone from the plane to rounding
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        const height = apex + tol.zone;
+        if (surface_surface.planeSurface(Plane.level(height), cone, .{ 0, 0, height }, EXTENT, tol, &diag)) |_| {} else |e| {
+            try testing.expectEqual(error.Degenerate, e);
+            try testing.expectEqual(.at_tolerance, diag.first().?.code);
+        }
+    }
+}
+
+test "planeSurface: a torus's inner circle is cut however small its radius (audit C10)" {
+    // Major radius 1 + 9e-6, minor 1: at 1e-3 off its middle plane the inner circle's
+    // radius is 9.5e-6, under the zone
+    const ring: Surface = .{ .torus = .{ .frame = Frame.fromAxis(.{ 0, 0, 0 }, vec.Z3), .major = 1 + 9e-6, .minor = 1 } };
+    const cut = try traceAt(ring, 1e-3);
+    try testing.expectEqual(@as(u8, 2), cut.count);
+    try expectCircle(.{ 0, 0, 1e-3 }, 1 + 9e-6 - @sqrt(1 - 1e-6), cut.curves[1]);
 }
 
 test "planeSurface: a sphere is cut in a circle, touched at its poles, missed beyond" {

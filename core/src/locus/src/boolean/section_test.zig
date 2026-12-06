@@ -1436,3 +1436,115 @@ test "slice: a lying cylinder tilted within the zone over its length is cut wher
         }
     }
 }
+
+/// The apex family (the audit of 2026-12-06's C4): a flat cone of radius `APEX_RADIUS`
+/// under an apex `APEX_HEIGHT` up, sliced `APEX_DEPTHS` under the apex (within the zone,
+/// then past it, its trace's radius ten times that), in each of `APEX_MOVES`: turned about
+/// z (which way the face's seams lie), mirrored in x, y and z (upside down, sliced as far
+/// over the apex), moved far out in x and y.
+const APEX_RADIUS: f64 = 10;
+const APEX_HEIGHT: f64 = 1;
+const APEX_DEPTHS = [_]f64{ 3e-6, 5e-6, 8e-6, 9.9e-6, 1.01e-5, 1.5e-5, 3e-5 };
+const APEX_MOVES = [_]struct { move: Affine, flips: bool }{
+    .{ .move = Affine.identity, .flips = false },
+    .{ .move = Affine.rotate(vec.Z3, 0.3), .flips = false },
+    .{ .move = Affine.rotate(vec.Z3, 1), .flips = false },
+    .{ .move = Affine.mirror(vec.X3), .flips = false },
+    .{ .move = Affine.mirror(vec.Y3), .flips = false },
+    .{ .move = Affine.mirror(vec.Z3), .flips = true },
+    .{ .move = Affine.translate(.{ 3e5, -2e5, 0 }), .flips = false },
+};
+/// The disc's area against the slice's, relative: its circle is cut in arcs exactly, at
+/// the coordinates of the cone moved far out.
+const APEX_AREA_SLACK: f64 = 1e-6;
+
+test "slice: a cone sliced near its apex touches it within the zone of the apex's height and is cut in its disc past it, whichever way it is turned, mirrored or moved (audit C4)" {
+    // `planeCone` took the apex as touched where the trace's radius was within the zone,
+    // while the apex vertex lay on the plane by its height (`sideOf`, D27's band): for a
+    // flat cone the two differ tenfold, the apex on the plane and the trace a circle past
+    // the zone, the face's only marks the apex, and the section was empty, open or its arcs
+    // off their circle by the cone's turn about its axis. One decision, by the apex's height
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var cone = try primitives.cone(talloc.allocator(), tol, APEX_RADIUS, 0, APEX_HEIGHT, false, &diag);
+    defer cone.deinit();
+    for (APEX_MOVES, 0..) |placed, m| {
+        var moved = try turned(&cone, placed.move);
+        defer moved.deinit();
+        for (APEX_DEPTHS) |depth| {
+            errdefer std.debug.print("move {d}, {e} under the apex\n", .{ m, depth });
+            const z = (APEX_HEIGHT - depth) * @as(f64, if (placed.flips) -1 else 1);
+            if (depth <= tol.zone) {
+                try expectSection(&moved, z, 0, 0);
+                continue;
+            }
+            const r = APEX_RADIUS / APEX_HEIGHT * depth;
+            var cut = try sliced(&moved, z);
+            defer cut.deinit();
+            try testing.expectEqual(@as(usize, 1), cut.counts().faces);
+            try testing.expectApproxEqRel(PI * r * r, try areaOf(&cut), APEX_AREA_SLACK);
+        }
+        // The apex the zone from the plane to rounding: refused or decided; a thousandth
+        // of the zone either way, past the band 3e5 out, decided
+        for (CROWN_ROUNDINGS) |roundings| {
+            const z = (APEX_HEIGHT - tol.zone * (1 + roundings * 1e-11)) * @as(f64, if (placed.flips) -1 else 1);
+            var d2 = Diagnostics.init(talloc.allocator());
+            defer d2.deinit();
+            var cut = section.slice(talloc.allocator(), &moved, z, .{}, &d2) catch |e| {
+                try testing.expectEqual(error.Degenerate, e);
+                try testing.expectEqual(diagnostics.Code.at_tolerance, d2.first().?.code);
+                continue;
+            };
+            cut.deinit();
+        }
+        for ([_]f64{ 1 - 1e-3, 1 + 1e-3 }) |share| {
+            errdefer std.debug.print("move {d}, {d} of the zone under the apex\n", .{ m, share });
+            var cut = try sliced(&moved, (APEX_HEIGHT - tol.zone * share) * @as(f64, if (placed.flips) -1 else 1));
+            defer cut.deinit();
+            try testing.expectEqual(@as(usize, if (share < 1) 0 else 1), cut.counts().faces);
+        }
+    }
+}
+
+/// The narrow ring family (the audit of 2026-12-06's C10): tori of minor radius 1 whose
+/// hole is `NARROW_GAPS` across its middle each side of the axis, under the zone, sliced at
+/// `NARROW_HEIGHTS` either side of the middle, where the inner circle's radius is under the
+/// zone or about it, in each of `CROWN_MOVES`.
+const NARROW_GAPS = [_]f64{ 7e-6, 9e-6, 1e-5 };
+const NARROW_HEIGHTS = [_]f64{ 1e-4, 5e-4, 1e-3, 1.5e-3, 0.5 };
+
+test "slice: a torus whose inner circle's radius is under the zone is cut in its ring, or refused for its short edges, never left open; turned, mirrored and moved far (audit C10)" {
+    // `planeTorus` dropped an inner circle of radius within the zone, while the tube's edges
+    // crossed the plane there, marks the outer circle took: a torus of radius 1 + 9e-6 and
+    // tube 1 sliced at 1e-3 (inner circle 9.5e-6) was refused `loop_not_closed`. The inner
+    // circle is the trace wherever the tube is crossed (`crown`), however small. In place
+    // the exact ring; moved, the ring or the sheet's refusal of an edge under the minimum
+    // feature size (the hole's circle, under it across, is cut in more arcs turned about
+    // z: a separate rule, the sheet's, not this decision)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (NARROW_GAPS) |gap| {
+        var ring = try primitives.torus(talloc.allocator(), tol, 1 + gap, 1, &diag);
+        defer ring.deinit();
+        for (CROWN_MOVES, 0..) |move, m| {
+            var moved = try turned(&ring, move);
+            defer moved.deinit();
+            for (NARROW_HEIGHTS) |h| for ([_]f64{ h, -h }) |z| {
+                errdefer std.debug.print("gap {e}, move {d}, at {d}\n", .{ gap, m, z });
+                const s = @sqrt(1 - h * h);
+                const outer = 1 + gap + s;
+                const inner = 1 + gap - s;
+                var d2 = Diagnostics.init(talloc.allocator());
+                defer d2.deinit();
+                var cut = section.slice(talloc.allocator(), &moved, z, .{}, &d2) catch |e| {
+                    try testing.expect(m != 0);
+                    try testing.expectEqual(error.Degenerate, e);
+                    try testing.expectEqual(diagnostics.Code.edge_too_short, d2.first().?.code);
+                    continue;
+                };
+                cut.deinit();
+                try expectSection(&moved, z, PI * (outer * outer - inner * inner), 1);
+            };
+        }
+    }
+}

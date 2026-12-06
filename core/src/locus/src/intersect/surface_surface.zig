@@ -67,7 +67,7 @@ pub fn planeSurface(plane: Plane, surface: Surface, near: Vec3, extent: f64, tol
     return switch (surface) {
         .plane => |p| planePlane(plane, p.frame.origin, p.frame.z, near, extent, tol),
         .cylinder => |c| try planeCylinder(plane, c, near, extent, tol, canonical.magnitude(&.{ near, c.frame.origin }), diag),
-        .cone => |c| try planeCone(plane, c, extent, tol, diag),
+        .cone => |c| try planeCone(plane, c, extent, tol, canonical.magnitude(&.{ near, c.frame.origin }), diag),
         .sphere => |s| try planeSphere(plane, s, tol, canonical.magnitude(&.{ near, s.frame.origin }), diag),
         .torus => |t| try planeTorus(plane, t, extent, tol, canonical.magnitude(&.{ near, t.frame.origin }), diag),
         .extrusion, .revolution, .nurbs => diagnostics.notImplemented(diag, "a plane's section of a swept or free-form surface", SURFACE_INTERSECTIONS),
@@ -162,14 +162,25 @@ fn planeCylinder(plane: Plane, cyl: surfaces.Cylinder, near: Vec3, extent: f64, 
     return Trace.of(&.{.{ .ellipse = .{ .c = centre, .x = major, .y = vec.neg(across), .a = cyl.r / @abs(ca), .b = cyl.r } }});
 }
 
-fn planeCone(plane: Plane, cone: surfaces.Cone, extent: f64, tol: Tolerance, diag: *Diagnostics) Error!Trace {
+fn planeCone(plane: Plane, cone: surfaces.Cone, extent: f64, tol: Tolerance, scale: f64, diag: *Diagnostics) Error!Trace {
     const f = cone.frame;
     if (!alongNormal(plane, f.z, extent, tol)) return diagnostics.notImplemented(diag, "a plane's section of a cone across its axis (a conic)", SURFACE_INTERSECTIONS);
+    // The apex on the plane a touch, decided by its height as a vertex there is
+    // (`boolean/section.zig`'s `sideOf`, D27's band), not by the trace's radius: the two
+    // differ by the half-angle's tangent, and a flat cone (radius 10 under an apex 1 up)
+    // sliced 5e-6 under its apex had its apex vertex on the plane and its trace a circle
+    // of radius 5e-5, the face's only marks the apex, and the section came out empty,
+    // open or with arcs off their circle by the cone's turn about its axis (the audit of
+    // 2026-12-06, C4). Off the plane, the circle, however small
+    const apex = cone.eval(0, cone.apexV());
+    switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(plane.height(apex)), tol.zone, scale)})) {
+        .same => return .{ .kind = .tangent },
+        .apart => {},
+        .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "a cone's apex the zone from the plane to within rounding: a touch or a crossing, either could be computed", .measured = c.measured, .threshold = c.limit }),
+    }
     // The height along the axis is `v·cos α` at the generators' parameter `v`
     const t = axisCrossing(plane, f.origin, f.z);
-    const r = @abs(cone.radiusAt(t / @cos(cone.half_angle)));
-    if (r <= tol.zone) return .{ .kind = .tangent };
-    return Trace.of(&.{circleIn(plane, vec.addScaled(f.origin, f.z, t), r)});
+    return Trace.of(&.{circleIn(plane, vec.addScaled(f.origin, f.z, t), @abs(cone.radiusAt(t / @cos(cone.half_angle))))});
 }
 
 fn planeSphere(plane: Plane, sphere: surfaces.Sphere, tol: Tolerance, scale: f64, diag: *Diagnostics) Error!Trace {
@@ -192,8 +203,11 @@ fn planeTorus(plane: Plane, torus: surfaces.Torus, extent: f64, tol: Tolerance, 
         .touch => return .{ .kind = .tangent },
         .cross => {},
     }
+    // Crossed, the tube's two circles, the inner however small: the tube's edges cross the
+    // plane on it, and dropped within the zone (by its radius, without D27's band), a torus
+    // of radius 1 + 9e-6 and tube 1 sliced 1e-3 off its middle gave its inner marks to the
+    // outer circle and was left open (the audit of 2026-12-06, C10)
     const s = @sqrt(torus.minor * torus.minor - t * t);
     const centre = vec.addScaled(f.origin, f.z, t);
-    if (@abs(torus.major - s) <= tol.zone) return Trace.of(&.{circleIn(plane, centre, torus.major + s)});
     return Trace.of(&.{ circleIn(plane, centre, torus.major + s), circleIn(plane, centre, @abs(torus.major - s)) });
 }
