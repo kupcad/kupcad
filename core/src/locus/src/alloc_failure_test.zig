@@ -14,6 +14,7 @@ const Diagnostics = @import("diagnostics.zig").Diagnostics;
 const Body = @import("topology/body.zig").Body;
 const primitives = @import("construct/primitives.zig");
 const hull = @import("construct/hull.zig");
+const sweep_mod = @import("construct/sweep.zig");
 const transform = @import("construct/transform.zig");
 const body_json = @import("io/body_json.zig");
 const step_write = @import("io/step_write.zig");
@@ -36,6 +37,15 @@ const sketch_hull = @import("sketch/hull.zig");
 const helpers = @import("boolean/pipeline_test.zig");
 
 const tol = Tolerance.fromZone(1e-5);
+
+/// A profile of lines and an arc, the arc across its torus's seam when it is revolved
+/// by `opRevolve` (so the revolve splits it there).
+const PROFILE = [_]primitives.OutlineEdge{
+    .{ .a = .{ -1, 0 }, .b = .{ 1, 0 } },
+    .{ .a = .{ 1, 0 }, .b = .{ 1, 1 } },
+    .{ .a = .{ 1, 1 }, .b = .{ -1, 1 }, .arc = .{ .c = .{ 0, 0.5 }, .r = @sqrt(1.25), .ccw = true } },
+    .{ .a = .{ -1, 1 }, .b = .{ -1, 0 } },
+};
 
 /// Stack frames kept per allocation in a sweep: none. A sweep makes about the square of an
 /// operation's allocations (a boolean's 1,250 make 780,000), and a trace for each made the
@@ -62,6 +72,8 @@ const SINCE_M1 = [_]struct { name: []const u8, op: Op, cancels: bool = true }{
     .{ .name = "a sketch boolean", .op = opSketchBoolean },
     .{ .name = "a sketch offset", .op = opSketchOffset },
     .{ .name = "a sketch hull", .op = opSketchHull },
+    .{ .name = "extrude", .op = opExtrude },
+    .{ .name = "revolve", .op = opRevolve },
 };
 
 /// The heap a sweep runs on: double frees caught, no stack traces (`SWEEP_TRACE_FRAMES`),
@@ -134,6 +146,36 @@ fn buildEvenOdd(allocator: std.mem.Allocator) !void {
     const outer = [_][2]f64{ .{ -10, -10 }, .{ 10, -10 }, .{ 10, 10 }, .{ -10, 10 } };
     const inner = [_][2]f64{ .{ -5, -5 }, .{ -5, 5 }, .{ 5, 5 }, .{ 5, -5 } };
     var b = try primitives.polygonsEvenOdd(allocator, tol, &.{ &outer, &inner }, &diag);
+    b.deinit();
+}
+
+fn buildSphere(allocator: std.mem.Allocator) !void {
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var b = try primitives.sphere(allocator, tol, 1, &diag);
+    b.deinit();
+}
+
+fn buildCone(allocator: std.mem.Allocator) !void {
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var b = try primitives.cone(allocator, tol, 1, 0, 2, false, &diag);
+    b.deinit();
+    var frustum = try primitives.cone(allocator, tol, 2, 1, 3, true, &diag);
+    frustum.deinit();
+}
+
+fn buildTorus(allocator: std.mem.Allocator) !void {
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var b = try primitives.torus(allocator, tol, 3, 1, &diag);
+    b.deinit();
+}
+
+fn buildOutlines(allocator: std.mem.Allocator) !void {
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var b = try primitives.outlines(allocator, tol, &.{&PROFILE}, &diag);
     b.deinit();
 }
 
@@ -229,7 +271,8 @@ fn opBvh(allocator: std.mem.Allocator, body: *const Body) !void {
 
 /// The inputs of the operations since M1: two boxes overlapping at a corner, a small box
 /// inside the void of a body of parts (two solids apart, the first holding the void), two
-/// squares overlapping. Built with an allocator that never fails.
+/// squares overlapping, and the sheet of `PROFILE` for the sweeps. Built with an allocator
+/// that never fails.
 const Inputs = struct {
     a: Body,
     b: Body,
@@ -237,6 +280,7 @@ const Inputs = struct {
     parts: Body,
     square: Body,
     other_square: Body,
+    profile: Body,
 
     fn init() !Inputs {
         var a = try helpers.box(.{ 0, 0, 0 }, .{ 2, 2, 2 });
@@ -261,11 +305,13 @@ const Inputs = struct {
         errdefer square.deinit();
         var unit = try primitives.square(talloc.allocator(), tol, 2, 2, false, &diag);
         defer unit.deinit();
-        const other_square = try transform.transform(talloc.allocator(), &unit, &mat.Affine.translate(.{ 1, 1, 0 }), .{}, &diag);
-        return .{ .a = a, .b = b, .inner = inner, .parts = parts, .square = square, .other_square = other_square };
+        var other_square = try transform.transform(talloc.allocator(), &unit, &mat.Affine.translate(.{ 1, 1, 0 }), .{}, &diag);
+        errdefer other_square.deinit();
+        const profile = try primitives.outlines(talloc.allocator(), tol, &.{&PROFILE}, &diag);
+        return .{ .a = a, .b = b, .inner = inner, .parts = parts, .square = square, .other_square = other_square, .profile = profile };
     }
 
-    const NAMES = .{ "a", "b", "inner", "parts", "square", "other_square" };
+    const NAMES = .{ "a", "b", "inner", "parts", "square", "other_square", "profile" };
 
     fn deinit(self: *Inputs) void {
         inline for (NAMES) |name| @field(self, name).deinit();
@@ -417,11 +463,31 @@ fn opSketchHull(allocator: std.mem.Allocator, in: *const Inputs, options: diagno
     r.deinit();
 }
 
+fn opExtrude(allocator: std.mem.Allocator, in: *const Inputs, options: diagnostics.Options) !void {
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var r = try sweep_mod.extrude(allocator, &in.profile, .{ 0.5, 0, 2 }, options, &diag);
+    r.deinit();
+}
+
+fn opRevolve(allocator: std.mem.Allocator, in: *const Inputs, options: diagnostics.Options) !void {
+    // A whole turn (the seam split's clone and Euler edit) and a part turn (end caps)
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var whole = try sweep_mod.revolve(allocator, &in.profile, .{ 0, -5, 0 }, vec.neg(vec.X3), 2 * std.math.pi, options, &diag);
+    whole.deinit();
+    var part = try sweep_mod.revolve(allocator, &in.profile, .{ 0, -5, 0 }, vec.neg(vec.X3), 4, options, &diag);
+    part.deinit();
+}
 test "allocation failure: every primitive leaves nothing allocated whichever allocation fails" {
     try sweep(buildBox, .{});
     try sweep(buildCylinder, .{});
     try sweep(buildCircle, .{});
     try sweep(buildEvenOdd, .{});
+    try sweep(buildSphere, .{});
+    try sweep(buildCone, .{});
+    try sweep(buildTorus, .{});
+    try sweep(buildOutlines, .{});
     try sweep(buildPolyhedron, .{});
     try sweep(buildHull, .{});
 }
