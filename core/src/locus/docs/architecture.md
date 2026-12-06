@@ -1010,7 +1010,11 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   third more) and by `transform` under a general map (its `refuseNear` under a similarity
   whose gaps it grew, ia); the boolean runs `refuseNear` after
   its own pinch test (audit of 2026-11-22: the hull and polyhedron made a tetrahedron
-  whose sides lay in its base's plane, a transform squashed one so). Triangles of a
+  whose sides lay in its base's plane, a transform squashed one so). The hull and
+  polyhedron make one vertex per point record the interner keeps, so points it welds (a
+  corner listed twice, as an indexed mesh with duplicated vertices has it) are one vertex,
+  and a triangle two of whose corners weld collapses, `edge_too_short` (a vertex per input
+  index left the copies' triangles unsewn, `NotValid`: the audit of 2026-12-06, E2). Triangles of a
   polyhedron crossing far from any near feature (a box whose top's fan dips through its
   bottom) pass: the ungated rules cost 18 times the build of a 2,000-triangle sphere, and
   OCCT's makers too leave self-interference to the caller's argument check

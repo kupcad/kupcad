@@ -62,6 +62,9 @@ const C_SHARES = [_]f64{ 0.85, 0.9, 0.93, 0.97 };
 const C_CUTS = [_]usize{ 1, 2, 3, 5 };
 /// How far back from the inner arc a tooth's base is, and half its width.
 const C_TOOTH = [2]f64{ 1, 0.3 };
+/// How far a polyhedron's repeated corner lies from its first copy in the welding tests:
+/// the same coordinates, and within the zone (audit 2026-12-06 E2).
+const REPEAT_NUDGES = [_]f64{ 0, 1e-7, 5e-6 };
 const MAX_C_TEETH: usize = 4;
 
 fn expectVec(expected: Vec3, actual: Vec3, t: f64) !void {
@@ -336,6 +339,44 @@ test "polyhedron: a pyramid, the checker, and refusals of bad indices and open s
     try testing.expectError(error.InvalidInput, primitives.polyhedron(testing.allocator, tol, &pts, &bad, &diag));
     try testing.expectError(error.NotValid, primitives.polyhedron(testing.allocator, tol, &pts, tris[0..3], &diag));
     try testing.expect(diag.failures() >= 2);
+}
+
+test "polyhedron: a corner listed twice, at one place or within the zone, is one vertex wherever the solid lies" {
+    // Audit 2026-12-06 E2: a vertex per input index left the triangles using either copy
+    // of the apex unsewn ("an edge has not one or two coedges"). The interner decides the
+    // copies are one point; one vertex per point record carries that. Turned, mirrored in
+    // x, y and z (triangles reversed), moved 3e5 out.
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const tris = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 1, 2, 4 }, .{ 2, 0, 4 } };
+    const c = @cos(0.7);
+    const s = @sin(0.7);
+    const moves = [_]struct { m: [3]Vec3, at: Vec3 }{
+        .{ .m = .{ .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 } }, .at = .{ 0, 0, 0 } },
+        .{ .m = .{ .{ c, -s, 0 }, .{ s, c, 0 }, .{ 0, 0, 1 } }, .at = .{ 0, 0, 0 } },
+        .{ .m = .{ .{ -1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 } }, .at = .{ 0, 0, 0 } },
+        .{ .m = .{ .{ 1, 0, 0 }, .{ 0, -1, 0 }, .{ 0, 0, 1 } }, .at = .{ 0, 0, 0 } },
+        .{ .m = .{ .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, 0, -1 } }, .at = .{ 0, 0, 0 } },
+        .{ .m = .{ .{ c, 0, s }, .{ 0, 1, 0 }, .{ -s, 0, c } }, .at = .{ 3e5, -3e5, 3e5 } },
+    };
+    for (REPEAT_NUDGES) |nudge| for (moves) |mv| {
+        const raw = [_]Vec3{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 }, .{ nudge, 0, 1 } };
+        var pts: [raw.len]Vec3 = undefined;
+        for (raw, &pts) |r, *p| p.* = vec.add(mv.at, .{ vec.dot(mv.m[0], r), vec.dot(mv.m[1], r), vec.dot(mv.m[2], r) });
+        const det = vec.dot(mv.m[0], vec.cross(mv.m[1], mv.m[2]));
+        var turned = tris;
+        if (det < 0) for (&turned) |*t| std.mem.swap(u32, &t[1], &t[2]);
+        var b = try primitives.polyhedron(testing.allocator, tol, &pts, &turned, &diag);
+        defer b.deinit();
+        try expectCounts(&b, 4, 6, 4, 4);
+        try expectValid(&b);
+        try testing.expectApproxEqAbs(@as(f64, 1.0 / 6.0), (try mass.mass(&b, .{}, &diag)).volume, 1e-6);
+    };
+    // A triangle two of whose corners are the welded copies collapses: refused, named
+    const pts = [_]Vec3{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 }, .{ 1e-7, 0, 1 } };
+    const collapsed = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 1, 2, 3 }, .{ 2, 0, 3 }, .{ 0, 3, 4 } };
+    try testing.expectError(error.Degenerate, primitives.polyhedron(testing.allocator, tol, &pts, &collapsed, &diag));
+    try testing.expectEqual(diagnostics_mod.Code.edge_too_short, diag.first().?.code);
 }
 
 test "hull: a cube's corners with interior points give the cube; two cubes give their hull" {

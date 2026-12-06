@@ -622,10 +622,19 @@ pub fn polyhedron(allocator: std.mem.Allocator, tol: Tolerance, points: []const 
     defer b.deinit();
     errdefer b.body.deinit();
     b.made = "the triangles' faces, within their features nearer than the minimum feature size,";
-    // Every point becomes a vertex (welded); the hull's unused points are the caller's to drop
+    // Every point record becomes one vertex: points the interner welds (a corner listed
+    // twice, as an indexed mesh with duplicated vertices has it) are one vertex, as the
+    // hull maps them; the hull's unused points are the caller's to drop
     const vertices = try allocator.alloc(types.VertexIndex, points.len);
     defer allocator.free(vertices);
-    for (points, 0..) |p, i| vertices[i] = try b.vertex(p);
+    var of_record: std.AutoHashMapUnmanaged(u32, types.VertexIndex) = .empty;
+    defer of_record.deinit(allocator);
+    for (points, 0..) |p, i| {
+        const r = try b.point(p);
+        const slot = try of_record.getOrPut(allocator, @backingInt(r));
+        if (!slot.found_existing) slot.value_ptr.* = try b.vertexAt(r);
+        vertices[i] = slot.value_ptr.*;
+    }
     const edges = try allocator.alloc([3]sew.EdgeSpec, triangles.len);
     defer allocator.free(edges);
     const loops = try allocator.alloc([1]sew.LoopSpec, triangles.len);
@@ -633,19 +642,23 @@ pub fn polyhedron(allocator: std.mem.Allocator, tol: Tolerance, points: []const 
     const specs = try allocator.alloc(sew.FaceSpec, triangles.len);
     defer allocator.free(specs);
     for (triangles, 0..) |t, f| {
-        const p0 = points[t[0]];
-        const p1 = points[t[1]];
-        const p2 = points[t[2]];
+        // The welded corners, as the edges and the face's plane hold them
+        const p0 = b.body.point(vertices[t[0]]);
+        const p1 = b.body.point(vertices[t[1]]);
+        const p2 = b.body.point(vertices[t[2]]);
+        // A triangle two of whose corners are welded into one collapses to its edge
+        for (0..3) |k| {
+            if (vertices[t[k]] == vertices[t[(k + 1) % 3]]) return diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "a triangle's edge", .measured = @floatFromInt(f) });
+        }
         const n = vec.normalized(vec.cross(vec.sub(p1, p0), vec.sub(p2, p0))) orelse return diag.fail(error.Degenerate, .{ .code = .face_without_loop, .label = "a flat triangle", .measured = @floatFromInt(f) });
         const x = vec.normalized(vec.sub(p1, p0)) orelse return diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "a triangle's edge", .measured = @floatFromInt(f) });
         const frame = Frame.init(p0, x, n);
         var uv = geometry.Box2.empty;
         for (t) |k| {
-            const l = frame.toLocal(points[k]);
+            const l = frame.toLocal(b.body.point(vertices[k]));
             uv.grow(.{ l[0], l[1] });
         }
         for (0..3) |k| {
-            if (vertices[t[k]] == vertices[t[(k + 1) % 3]]) return diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "a triangle's edge", .measured = @floatFromInt(f) });
             edges[f][k] = try b.straight(vertices[t[k]], vertices[t[(k + 1) % 3]]);
         }
         loops[f] = .{.{ .edges = &edges[f] }};
