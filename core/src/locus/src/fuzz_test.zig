@@ -1112,6 +1112,16 @@ const HW_SECOND = [_]vec.Vec3{ .{ 1, 3, 1 }, .{ 3, 2, 4 }, .{ 3, 4, 1 }, .{ 4, 2
 /// Find hx (the locus_solids session on 2726b34e, run 49451), as the fuzzer drew it: the
 /// hull's points.
 const HX_HULL = [_]vec.Vec3{ .{ 4, 0, 4 }, .{ 4, 2, 1 }, .{ 1, 3, 0 }, .{ 4, 2, 2 }, .{ 2, 0, 3 }, .{ 2, 0, 3 }, .{ 3, 0, 2 }, .{ 2, 1, 2 } };
+/// Find hz (the locus_solids session on 4756264c, run 181423), as the fuzzer drew it, all
+/// at the tests' zone: the hull's points and its turn about y; the move the chain was moved
+/// whole by, `HZ_FAR_TURN` about z and shifted `HZ_FAR`; the cutter's shifts in x for the
+/// family, its corner 7e-5 from the union's corner unshifted, the union's three edges from
+/// there 0.014 rad apart, 4e-5 to 1.2e-3 nearer and farther.
+const HZ_HULL = [_]vec.Vec3{ .{ 0, 3, 1 }, .{ 4, 1, 3 }, .{ 1, 4, 3 }, .{ 3, 3, 2 }, .{ 1, 4, 4 }, .{ 3, 0, 4 }, .{ 1, 0, 4 }, .{ 2, 3, 1 } };
+const HZ_HULL_TURN = 0.014142253476507214;
+const HZ_FAR_TURN = 0.014142253478516982;
+const HZ_FAR: vec.Vec3 = .{ 0.5, -1, 2 };
+const HZ_CUTTER_SHIFTS = [_]f64{ 4e-5, 0, -1e-4, -5e-4, -1.2e-3 };
 /// The families' six moves (`expectMovedAlike`): in place, a quarter and a half turn about
 /// z, mirrored, far out, far out mirrored.
 const GI_MOVES = [_]Affine{
@@ -5950,6 +5960,102 @@ test "Fuzz solids: two records of a run tie or are one line alike wherever the m
     try oracle.expectMirrored(&first, &steps, &result, SOLID_REACH, &diag);
 }
 
+/// Find hz's solids (`HZ_HULL` …), each moved by `move`: the first box, the hull, the wall
+/// and the cutter, the cutter shifted `shift` more in x. The caller frees all four.
+fn hzSolids(shift: f64, move: *const Affine, diag: *Diagnostics) ![4]Body {
+    var box_shape = try boxFrom(.{ 1, 3, 0 }, .{ 4, 4, 4 }, tol, diag);
+    defer box_shape.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &HZ_HULL, diag);
+    defer hull_shape.deinit();
+    var wall_shape = try euWall(.{ 2, 2, 2 }, .{ 2, 2, 1 }, .{ 4, 4, 4 }, 3, diag);
+    defer wall_shape.deinit();
+    var cutter_shape = try boxFrom(.{ 0, 2, 2 }, .{ 3, 4, 4 }, tol, diag);
+    defer cutter_shape.deinit();
+    var placed: [4]Body = undefined;
+    var count: usize = 0;
+    defer for (placed[0..count]) |*body| body.deinit();
+    placed[0] = try placedAbout(&box_shape, vec.Z3, 0, .{ 0, 0.5, 0 }, .{ -1.9999999936051155e-5, 0, -1e-5 }, diag);
+    count += 1;
+    placed[1] = try placedAbout(&hull_shape, vec.Y3, HZ_HULL_TURN, .{ 2e-5, -0.5, 0 }, .{ -1.9999999942958174e-5, 0, -1e-5 }, diag);
+    count += 1;
+    placed[2] = try placedAbout(&wall_shape, vec.Z3, 0, .{ 0, -0.5, 1 }, .{ 2.0000000071054275e-5, 0, 0 }, diag);
+    count += 1;
+    placed[3] = try placedScaled(&cutter_shape, vec.Z3, std.math.pi, .{ 2, 1, 1 }, .{ 0, 0.5, 0 }, .{ -2.000000011368684e-5 + shift, 0, 0 }, diag);
+    count += 1;
+    var moved: [4]Body = undefined;
+    var made: usize = 0;
+    errdefer for (moved[0..made]) |*body| body.deinit();
+    for (&placed, &moved) |*body, *out| {
+        out.* = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+        made += 1;
+    }
+    return moved;
+}
+
+test "Fuzz solids: a piece several edges of one solid hold as near its faces takes the line through its ends, box ∪ hull ∪ wall − box moved whole, mirrored" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find hz on 4756264c (run 181423): box ∪ hull ∪ wall −
+    // box, all at zone 1e-5. Three edges of the union leave one corner 0.014 rad apart (a
+    // hull's edge rising out of the cutter's bottom plane, two lying in it), and the
+    // paves put the cutter's corner, 7e-5 out, on all three: the piece from the corner to
+    // it was held by all three, their heights over the faces along it greatest at the
+    // shared corner and so alike, and the first edge's line was taken, the union's
+    // numbering, which the mirror changes. In place the rising line, mirrored a lying one,
+    // and the next edge along the cutter's bottom, its line 1.4e-10 rad off that one,
+    // joined it mirrored only: the difference a vertex fewer mirrored. Tied, the piece
+    // takes the line through its ends (`pipeline.Provenance.sharedLine`). The chain moved
+    // whole by hz's move and the families' moves, and mirrored: made alike
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var solids = try hzSolids(0, &GI_MOVES[0], &diag);
+    defer for (&solids) |*body| body.deinit();
+    const steps = [_]oracle.Step{ .{ .other = solids[1], .op = .@"union" }, .{ .other = solids[2], .op = .@"union" }, .{ .other = solids[3], .op = .difference } };
+    var a = try solid_boolean.tests.sound(&solids[0], &solids[1], .@"union");
+    defer a.deinit();
+    var b = try solid_boolean.tests.sound(&a, &solids[2], .@"union");
+    defer b.deinit();
+    var result = try solid_boolean.tests.sound(&b, &solids[3], .difference);
+    defer result.deinit();
+    const far = Affine.translate(HZ_FAR).compose(&Affine.rotate(vec.Z3, HZ_FAR_TURN));
+    try oracle.expectMovedWhole(&solids[0], &steps, &result, &far, vec.length(HZ_FAR) + SOLID_REACH, &diag);
+    for (GI_MOVES, 0..) |move, m| {
+        errdefer std.debug.print("moved whole by the families' move {d}\n", .{m});
+        try oracle.expectMovedWhole(&solids[0], &steps, &result, &move, vec.length(move.translation) + SOLID_REACH, &diag);
+    }
+    try oracle.expectMirrored(&solids[0], &steps, &result, SOLID_REACH, &diag);
+}
+
+test "Fuzz solids: a piece several edges of one solid hold as near its faces, the cutter's corner nearer and farther along them, decided alike turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // Find hz's family: the cutter shifted by each of `HZ_CUTTER_SHIFTS` in x, its corner
+    // nearer the union's corner or farther along its three edges, put on all three or on
+    // fewer, the union (box ∪ hull ∪ wall) made from the solids moved by each of the moves
+    // (its edges numbered as the moved solids give them, as the mirrored replay takes it),
+    // the last step either way round through the solids oracles: turned and mirrored in
+    // place as in place, far out mirrored as far out
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (HZ_CUTTER_SHIFTS) |shift| {
+        var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (GI_MOVES, 0..) |move, m| {
+            var solids = try hzSolids(shift, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            var joined = try solid_boolean.tests.sound(&solids[0], &solids[1], .@"union");
+            defer joined.deinit();
+            var a = try solid_boolean.tests.sound(&joined, &solids[2], .@"union");
+            defer a.deinit();
+            errdefer std.debug.print("the cutter shifted {e} more, move {d}\n", .{ shift, m });
+            outcomes[m] = try expectStepEitherWay(&a, &solids[3], &diag);
+        }
+        for (outcomes[1..], 1..) |outcome, m| {
+            errdefer std.debug.print("the cutter shifted {e} more, move {d}: {any}, unmoved or near {any}\n", .{ shift, m, outcome, outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES] });
+            try testing.expectEqualDeep(outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES], outcome);
+        }
+    }
+}
+
 test "Fuzz solids: a model's edge cut short is known along its whole line, not the piece's span, a wall's corner edge joined with a section below it, made alike turned, mirrored, far and either way round" {
     talloc.begin();
     defer talloc.end();
@@ -9059,6 +9165,11 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // twisted; the shrunk sheet held area outside the sheet (put in its half by its
         // stored circle, `overlay.Leaving.upperHalf`)
         "chain 3 8 2 1 6 1 2 2 2 3 6 0 4 2 3 3 4 3 2 3 3 1 3 1 4 1 0 1 1 0 0 2 5 0 3 1 6 3 2 6 2 4 4 3 1 1 0 3 2 4 8 3 4 6 4 5 1 0 3 4 2 1 6 5 0 1 3 4 1 3 1 4 1 1 0 4 2 1 2 1 1 1 1 4 3 6 4 6 4 1 3 -2 0 2",
+        // The locus_solids session on 4756264c (hz, run 181423): box ∪ hull ∪ wall − box a
+        // vertex fewer mirrored: a piece three edges of the union held as near its faces
+        // took the first edge's line, a mirror's numbering, and the next edge joined it
+        // mirrored only (tied, the line through the piece's ends, `pipeline.Provenance.sharedLine`)
+        "solids 0 1 4 3 4 0 4 3 3 10 1 6 8 3 1 1 8 0 3 1 4 1 3 1 4 3 3 3 2 1 4 4 3 0 4 1 0 4 2 3 1 0 1 5 3 10 -1 6 1 0 10 0 2 3 1 5 2 2 4 2 2 4 2 1 4 3 11 -1 2 6 0 3 0 0 3 2 4 2 4 0 2 1 0 2 1 1 12 1 0 16 1 2 6 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

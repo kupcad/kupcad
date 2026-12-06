@@ -85,7 +85,7 @@ const CURVED_MILESTONE = 5;
 const CLASSES = std.enums.values(classify.Class).len;
 /// The source of a record the boolean makes at a tie, not copied from an operand or a
 /// section (D28's exceptions, `Provenance.Copy`): a coplanar group's middle plane, a tied
-/// block's line between its two edges' lines.
+/// block's line between its two edges' lines, a tied shared piece's line through its ends.
 const MADE_AT_TIE: u2 = 3;
 
 /// Why a boolean (or a cut by a plane) refuses its input: each finding code an input of
@@ -1138,8 +1138,9 @@ const Provenance = struct {
     /// (`blockLines`), each by its index in the paves' list: their lines follow the planes
     /// their faces take (`tiedLines`).
     tied: std.ArrayList(u32) = .empty,
-    /// The lines between a tied block's two edges' lines (`betweenLine`), made at the tie.
-    betweens: std.ArrayList(curves.Line) = .empty,
+    /// The lines made at a tie: between a tied block's two edges' lines (`betweenLine`), or
+    /// through the ends of a piece several edges of one operand hold as near (`sharedLines`).
+    made_lines: std.ArrayList(curves.Line) = .empty,
     /// The records copied into the result, by source.
     planes: std.AutoHashMapUnmanaged(Copy, geometry.SurfaceRef) = .empty,
     lines: std.AutoHashMapUnmanaged(Copy, geometry.CurveRef) = .empty,
@@ -1152,9 +1153,11 @@ const Provenance = struct {
     /// A point of a face and its gap: a plane holds it within the tolerance and that gap,
     /// as the paves found it in the plane (`incidence.reach`).
     const Reaching = struct { at: Vec3, gap: f64 };
-    /// A piece's line: an operand edge's, a section segment's, or the line between a tied
-    /// common block's two edges' lines (`tiedLines`), by its index in `betweens`.
-    const Source = union(enum) { edge: struct { operand: u1, edge: u32 }, section: u32, between: u32 };
+    /// A piece's line: an operand edge's, a section segment's, or one made at a tie (between
+    /// a tied common block's two edges' lines, `tiedLines`, or through a tied shared piece's
+    /// ends, `sharedLines`), by its index in `made_lines`.
+    const Source = union(enum) { edge: EdgeSource, section: u32, made: u32 };
+    const EdgeSource = struct { operand: u1, edge: u32 };
     /// A record by where it comes from: an operand's (0, 1), a section line (2) or one made
     /// at a tie (`MADE_AT_TIE`), and its index there.
     const Copy = struct { from: u2, index: u32 };
@@ -1186,10 +1189,10 @@ const Provenance = struct {
                 const source: Source = .{ .edge = .{ .operand = @intCast(k), .edge = @intCast(e) } };
                 if (!entry.found_existing) {
                     entry.value_ptr.* = source;
-                } else if (entry.value_ptr.* == .edge and entry.value_ptr.edge.operand == k) try shared.append(allocator, .{ .piece = key, .source = source });
+                } else if (entry.value_ptr.* == .edge and entry.value_ptr.edge.operand == k) try shared.append(allocator, .{ .piece = key, .source = source.edge });
             }
         };
-        self.sharedLines(shared.items);
+        try self.sharedLines(shared.items, diag);
         var sections = paves.section_line_of.iterator();
         while (sections.next()) |section| {
             const entry = try self.line_of.getOrPut(allocator, section.key_ptr.*);
@@ -1204,26 +1207,87 @@ const Provenance = struct {
     }
 
     /// Another edge of one operand over a piece an edge of it holds already (`line_of`).
-    const Shared = struct { piece: [2]u32, source: Source };
+    const Shared = struct {
+        piece: [2]u32,
+        source: EdgeSource,
+
+        /// By piece, then by edge: each piece's further edges together.
+        fn less(_: void, x: Shared, y: Shared) bool {
+            if (x.piece[0] != y.piece[0]) return x.piece[0] < y.piece[0];
+            if (x.piece[1] != y.piece[1]) return x.piece[1] < y.piece[1];
+            return x.source.edge < y.source.edge;
+        }
+    };
 
     /// The line of each piece several edges of one operand hold (`shared`, each further
-    /// edge's): of their lines, the one lying nearest the planes of the result's faces
-    /// along the piece (`offFaces`: the least gap the edge then needs, as `simplify.hold`
-    /// chooses a joined edge's line and OCCT keeps a merged edge's tolerance least); as near
-    /// to rounding, the first edge's. A vertex the paves put on two edges of a solid 20°
-    /// apart, where they were the tolerance apart, made the piece from their shared corner
-    /// to it a block of both, and the result's edge there lay between a face of each edge,
-    /// the face between the two gone: by the edges' order alone it took the line 3e-4 off
-    /// the other's face, refused `gap_too_large`, where mirrored, the edges numbered the
-    /// other way, it took the line within the tolerance of both faces and was made (find
-    /// fc, the locus session on 419c261b).
-    fn sharedLines(self: *Provenance, shared: []const Shared) void {
-        for (shared) |s| {
-            const taken = self.line_of.getPtr(s.piece).?;
-            const near = self.offFaces(s.source.edge.operand, s.source.edge.edge, s.piece);
-            const far = self.offFaces(taken.edge.operand, taken.edge.edge, s.piece);
-            if (!canonical.sameToRounding(near.height, far.height, @max(near.scale, far.scale)) and near.height < far.height) taken.* = s.source;
+    /// edge's; `sharedLine`), all of a piece's edges decided at once.
+    fn sharedLines(self: *Provenance, shared: []Shared, diag: *Diagnostics) Error!void {
+        std.mem.sort(Shared, shared, {}, Shared.less);
+        var start: usize = 0;
+        while (start < shared.len) {
+            const vertices = shared[start].piece;
+            var end = start + 1;
+            while (end < shared.len and std.mem.eql(u32, &shared[end].piece, &vertices)) end += 1;
+            try self.sharedLine(vertices, shared[start..end], diag);
+            start = end;
         }
+    }
+
+    /// The line of the piece between merged vertices `vertices`, held by the edge `line_of`
+    /// has for it and the `further` edges of its operand: of their lines, the one lying
+    /// nearest the planes of the result's faces along the piece (`offFaces`: the least gap
+    /// the edge then needs, as `simplify.hold` chooses a joined edge's line and OCCT keeps a
+    /// merged edge's tolerance least). A vertex the paves put on two edges of a solid 20° apart, where
+    /// they were the tolerance apart, made the piece from their shared corner to it a block
+    /// of both, and the result's edge there lay between a face of each edge, the face
+    /// between the two gone: by the edges' order alone it took the line 3e-4 off the
+    /// other's face, refused `gap_too_large`, where mirrored, the edges numbered the other
+    /// way, it took the line within the tolerance of both faces and was made (find fc, the
+    /// locus session on 419c261b).
+    ///
+    /// Two lines of two records (not one line to rounding, `oneLine`) as near those planes
+    /// to rounding are a tie no measure of theirs breaks, and the first edge's, which kept
+    /// it, is the operand's numbering, which a mirror changes: three edges of a union from
+    /// one corner, 0.014 rad apart, a cutter's corner 7e-5 out put on all three, their
+    /// heights over the faces along the piece greatest at that corner and so alike, the
+    /// piece took the line rising out of the cutter's bottom in place and one lying in it
+    /// mirrored, and the next edge along that bottom, its line 1.4e-10 rad off the second,
+    /// joined it mirrored only: the difference a vertex fewer mirrored (the locus_solids
+    /// session's find hz on 4756264c). There the piece takes the line through its two ends
+    /// (`curves.Line.centred`, as `simplify.hold`'s tie and OCCT's `MergeSubSeq`): the one
+    /// line the tie names whatever the order or the frame, made at the tie as a tied
+    /// block's line between its edges' lines is (D28's exceptions), refused `at_tolerance`
+    /// where it does not hold the piece (`madeHolds`). Two records of one line keep the
+    /// nearest, the same line either way.
+    fn sharedLine(self: *Provenance, vertices: [2]u32, further: []const Shared, diag: *Diagnostics) Error!void {
+        const taken = self.line_of.getPtr(vertices).?;
+        const first = taken.edge;
+        const ends = [2]Vec3{ self.paves.point(vertices[0]), self.paves.point(vertices[1]) };
+        var nearest = first;
+        var near = self.offFaces(first.operand, first.edge, vertices);
+        for (further) |s| {
+            const off = self.offFaces(s.source.operand, s.source.edge, vertices);
+            if (off.height < near.height) {
+                nearest = s.source;
+                near = off;
+            }
+        }
+        const nearest_line = self.edgeLine(nearest.operand, nearest.edge);
+        const tie = for (0..further.len + 1) |i| {
+            const other = if (i == 0) first else further[i - 1].source;
+            if (other.edge == nearest.edge) continue;
+            const off = self.offFaces(other.operand, other.edge, vertices);
+            if (!canonical.sameToRounding(off.height, near.height, @max(off.scale, near.scale))) continue;
+            if (!oneLine(.{ nearest_line, self.edgeLine(other.operand, other.edge) }, ends)) break true;
+        } else false;
+        if (!tie) {
+            taken.* = .{ .edge = nearest };
+            return;
+        }
+        const through = curves.Line.centred(ends[0], ends[1]) orelse return diag.fail(error.Degenerate, .{ .code = .edge_too_short, .entity = .of(.vertex, vertices[0]), .label = "a piece several edges of one operand hold as near the planes its faces take, of no length" });
+        try self.madeHolds(vertices, through, diag);
+        taken.* = .{ .made = @intCast(self.made_lines.items.len) };
+        try self.made_lines.append(self.allocator, through);
     }
 
     /// How far a line lies off planes, and the size of the coordinates that was measured at.
@@ -1346,7 +1410,7 @@ const Provenance = struct {
     /// the second's B ∪ A, the gap between the sides apart: the block takes the line
     /// between the two (`betweenLine`), as the group the plane between its planes (D28's
     /// exceptions, Leo, 2026-12-02; through the block's ends, find go), refused
-    /// `at_tolerance` where that line does not hold the block (`betweenHolds`). Two records
+    /// `at_tolerance` where that line does not hold the block (`madeHolds`). Two records
     /// of one line keep the first operand's, the same line either way.
     fn tiedLines(self: *Provenance, diag: *Diagnostics) Error!void {
         const p = self.paves;
@@ -1382,9 +1446,9 @@ const Provenance = struct {
                 0b10 => 1,
                 else => if (one_zone and near) @intFromBool(off[1].height < off[0].height) else if (one_zone and !oneLine(lines, ends)) {
                     const between = try self.betweenLine(index, lines, diag);
-                    try self.betweenHolds(index, between, diag);
-                    self.line_of.putAssumeCapacity(block.vertices, .{ .between = @intCast(self.betweens.items.len) });
-                    try self.betweens.append(self.allocator, between);
+                    try self.madeHolds(block.vertices, between, diag);
+                    self.line_of.putAssumeCapacity(block.vertices, .{ .made = @intCast(self.made_lines.items.len) });
+                    try self.made_lines.append(self.allocator, between);
                     continue;
                 } else continue,
             };
@@ -1439,26 +1503,27 @@ const Provenance = struct {
         return curves.Line.centred(middles[0], middles[1]) orelse diag.fail(error.Degenerate, .{ .code = .edge_too_short, .entity = .of(.vertex, block.vertices[0]), .label = "a common block whose two edges' lines lie as near the planes its faces take, of no length along them" });
     }
 
-    /// The line `between` a tied common block's two edges' lines (`betweenLine`) holds
-    /// block `index` as its source's line must: over each plane the kept faces along it
-    /// take (its middle plane, or its planes alike), within the intersection tolerance and
-    /// the larger of the ends' gaps (an edge's reach, `incidence.edgeGap`), at its feet at
-    /// the block's ends (a line's height over a plane is linear). Else which line the block
-    /// takes hangs on the rounding that made the tie: refused (`at_tolerance`).
-    fn betweenHolds(self: *const Provenance, index: u32, between: curves.Line, diag: *Diagnostics) Error!void {
+    /// The line `made` at a tie (`made_lines`: between a tied common block's two edges'
+    /// lines, `betweenLine`, or through a tied shared piece's ends, `sharedLine`) holds the
+    /// piece between merged vertices `vertices` as its source's line must: over each plane the
+    /// kept faces along it take (its middle plane, or its planes alike; a face's own before
+    /// the planes are chosen), within the intersection tolerance and the larger of the
+    /// ends' gaps (an edge's reach, `incidence.edgeGap`), at its feet at the piece's ends (a
+    /// line's height over a plane is linear). Else which line the piece takes hangs on the
+    /// rounding that made the tie: refused (`at_tolerance`).
+    fn madeHolds(self: *const Provenance, vertices: [2]u32, made: curves.Line, diag: *Diagnostics) Error!void {
         const p = self.paves;
-        const block = p.common.items[index];
-        const reach = incidence.reach(p.tol, incidence.edgeGap(p.gaps.items[block.vertices[0]], p.gaps.items[block.vertices[1]]));
+        const reach = incidence.reach(p.tol, incidence.edgeGap(p.gaps.items[vertices[0]], p.gaps.items[vertices[1]]));
         var tally: canonical.Tally = .{};
         var worst: ?canonical.Comparison = null;
         for (self.fragments.items.items, self.keeps, 0..) |fragment, keep, i| {
-            if (keep == .drop or !self.alongBlock(i, block.vertices)) continue;
+            if (keep == .drop or !self.alongBlock(i, vertices)) continue;
             const middle = self.middle_of[fragment.operand][fragment.face];
             const planes = self.planesOf(fragment.operand, fragment.face);
             for (0..if (middle != null) 1 else planes.len) |k| {
                 const on = if (middle) |m| self.middles.items[m] else planeOf(p.operands[planes[k].operand], planes[k].face);
-                for (block.vertices) |v| {
-                    const foot = between.eval(between.project(p.point(v)));
+                for (vertices) |v| {
+                    const foot = made.eval(made.project(p.point(v)));
                     const held = canonical.Comparison.distance(@abs(on.height(foot)), reach, canonical.magnitude(&.{ foot, on.frame.origin }));
                     tally.add(held);
                     if (worst == null or held.measured > worst.?.measured) worst = held;
@@ -1466,7 +1531,7 @@ const Provenance = struct {
             }
         }
         if (tally.verdict() == .same) return;
-        return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.vertex, block.vertices[0]), .label = "a common block whose two edges' lines lie as near the planes its faces take, to within rounding, the line between them off one of those planes by", .measured = worst.?.measured, .threshold = worst.?.limit });
+        return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.vertex, vertices[0]), .label = "a piece whose edges' lines lie as near the planes its faces take, to within rounding, the line made at that tie off one of those planes by", .measured = worst.?.measured, .threshold = worst.?.limit });
     }
 
     /// The planes face `face` of `operand` may take: its group's alike (`representative`),
@@ -1504,7 +1569,7 @@ const Provenance = struct {
         self.middles.deinit(self.allocator);
         self.line_of.deinit(self.allocator);
         self.tied.deinit(self.allocator);
-        self.betweens.deinit(self.allocator);
+        self.made_lines.deinit(self.allocator);
         self.planes.deinit(self.allocator);
         self.lines.deinit(self.allocator);
         self.points.deinit(self.allocator);
@@ -2073,7 +2138,7 @@ const Provenance = struct {
         return switch (source) {
             .edge => |e| self.edgeLine(e.operand, e.edge),
             .section => |index| self.paves.section_lines.items[index],
-            .between => |index| self.betweens.items[index],
+            .made => |index| self.made_lines.items[index],
         };
     }
 
@@ -2174,7 +2239,7 @@ const Provenance = struct {
                 break :blk .{ .{ .from = e.operand, .index = ref.index }, body.geometry.curve(ref).line };
             },
             .section => |index| .{ .{ .from = 2, .index = index }, self.paves.section_lines.items[index] },
-            .between => |index| .{ .{ .from = MADE_AT_TIE, .index = index }, self.betweens.items[index] },
+            .made => |index| .{ .{ .from = MADE_AT_TIE, .index = index }, self.made_lines.items[index] },
         };
         const entry = try self.lines.getOrPut(self.allocator, key);
         if (!entry.found_existing) entry.value_ptr.* = b.body.geometry.addLine(b.allocator, line) catch |e| return b.fail(e);
