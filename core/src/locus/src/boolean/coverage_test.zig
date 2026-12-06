@@ -6,7 +6,9 @@
 //! case of the corpus; and every guard (`pipeline.GUARDS`), which no valid input reaches,
 //! is made to fire by a case that breaks what it guards. The test fails naming whatever
 //! is uncovered. A source test holds the lists closed: every finding code the boolean's
-//! files raise is in one of them.
+//! files raise is in one of them. The checker's failures, which the boolean passes on
+//! from its result (`pipeline.refuseInvalid`), are guards too (`RESULT_CHECKS`), each made
+//! to fire by a body the checker's tests break in its one way.
 //!
 //! The corpus is the box configurations of corpus_test.zig, every operation, and the
 //! cases below: one per refusal reason, each asserting it is refused with that reason, and
@@ -31,6 +33,7 @@ const pipeline = @import("pipeline.zig");
 const trim = @import("trim.zig");
 const helpers = @import("pipeline_test.zig");
 const corpus = @import("corpus_test.zig");
+const check_test = @import("../topology/check_test.zig");
 const Vec3 = vec.Vec3;
 const Code = diagnostics.Code;
 const Diagnostics = diagnostics.Diagnostics;
@@ -65,6 +68,36 @@ const CASES = [_]struct { name: []const u8, run: *const fn (*Coverage) anyerror!
     .{ .name = "a pave the paves dropped", .run = paveDropped },
     .{ .name = "a coplanar pair the paves forgot", .run = coplanarForgotten },
     .{ .name = "an edge three fragments use", .run = edgeUsedThrice },
+};
+
+/// The checker's failures (topology/check.zig's rules that fail a body), which the boolean
+/// passes on from a result it assembled or simplified (`pipeline.refuseInvalid`: `NotValid`
+/// with the finding, a sliver alone `Degenerate`). No valid input reaches one but through a
+/// fault (the fuzzer counts one as a find), so each is a guard of the result's validity,
+/// made to fire by a body broken in its one way: by the checker's malformed cases
+/// (`check_test.MALFORMED`), by a case of the boolean's own here (the codes it raises
+/// itself too), or by the checker's test named in `RESULT_CHECKS_ELSEWHERE`. A source test
+/// holds the list to check.zig's rules (the audit of 2026-12-06, B5).
+const RESULT_CHECKS = [_]Code{
+    .index_out_of_range,        .not_finite,                .next_prev_not_reciprocal,  .partner_not_reciprocal,
+    .partner_same_sense,        .loop_not_connected,        .loop_not_closed,           .loop_empty,
+    .coedge_loop_disagrees,     .edge_coedge_count,         .degenerate_edge_vertices,  .edge_range_reversed,
+    .vertex_coedge_not_leaving, .vertex_coedge_missing,     .shell_list_not_closed,     .shell_kind_disagrees,
+    .face_shell_disagrees,      .loop_face_disagrees,       .face_without_loop,         .face_shell_count,
+    .unreached,                 .euler_poincare,            .open_edge_in_closed_shell, .not_orthonormal,
+    .vertex_off_curve,          .degenerate_edge_not_point, .edge_too_short,            .too_large_for_tolerance,
+    .gap_order,                 .gap_too_large,             .edge_off_surface,          .pcurve_off_edge,
+    .pcurve_outside_box,        .pcurves_disjoint,          .uv_box_outside_domain,     .uv_box_wraps,
+    .loop_winding,              .shell_inside_out,          .vertices_too_close,        .sliver_face,
+    .hole_outside_outer,
+};
+/// The checker's failures its malformed cases do not break, and the checker's test that
+/// does (topology/check_test.zig).
+const RESULT_CHECKS_ELSEWHERE = [_]struct { code: Code, by: []const u8 }{
+    .{ .code = .uv_box_outside_domain, .by = "checker: UV boxes outside a cylinder's domain, and one that wraps" },
+    .{ .code = .uv_box_wraps, .by = "checker: UV boxes outside a cylinder's domain, and one that wraps" },
+    .{ .code = .pcurve_outside_box, .by = "global rules: the pcurves of every curved primitive …: a box too small … named" },
+    .{ .code = .pcurves_disjoint, .by = "global rules: the pcurves of every curved primitive …: a pcurve astray … named" },
 };
 
 /// What the corpus exercised.
@@ -532,14 +565,49 @@ test "coverage: every interference class, selection rule, refusal reason, warnin
             uncovered += 1;
         };
     }
+    // The result's checks: each broken by the checker's malformed cases, a case here, or
+    // the checker's test named
+    for (RESULT_CHECKS) |code| {
+        const by_malformed = for (check_test.MALFORMED) |case| {
+            if (case.rule == code) break true;
+        } else false;
+        const elsewhere = for (RESULT_CHECKS_ELSEWHERE) |e| {
+            if (e.code == code) break true;
+        } else false;
+        if (by_malformed or elsewhere or cov.codes.contains(code)) continue;
+        std.debug.print("uncovered: the result's check {s}\n", .{@tagName(code)});
+        uncovered += 1;
+    }
     try testing.expectEqual(@as(usize, 0), uncovered);
+}
+
+test "coverage: the result's checks are the checker's failures, every one" {
+    // Each rule check.zig fails a body by (`Checker.add`; `warn` is a warning, passed by)
+    const text = @embedFile("../topology/check.zig");
+    const marker = ".add(.";
+    var raised: std.EnumSet(Code) = .empty;
+    var at: usize = 0;
+    while (std.mem.indexOfPos(u8, text, at, marker)) |i| {
+        const start = i + marker.len;
+        var end = start;
+        while (end < text.len and (std.ascii.isAlphanumeric(text[end]) or text[end] == '_')) end += 1;
+        at = end;
+        raised.insert(std.meta.stringToEnum(Code, text[start..end]) orelse continue);
+    }
+    var listed: std.EnumSet(Code) = .empty;
+    for (RESULT_CHECKS) |code| listed.insert(code);
+    var it = raised.iterator();
+    while (it.next()) |code| if (!listed.contains(code)) std.debug.print("unlisted: {s}, a failure of the checker's but not in RESULT_CHECKS\n", .{@tagName(code)});
+    it = listed.iterator();
+    while (it.next()) |code| if (!raised.contains(code)) std.debug.print("stale: {s}, in RESULT_CHECKS but no failure of the checker's\n", .{@tagName(code)});
+    try testing.expect(raised.eql(listed));
 }
 
 test "coverage: every finding code the boolean's files raise is a refusal reason, a warning or a guard" {
     const sources = [_][]const u8{
         @embedFile("pave.zig"),   @embedFile("imprint.zig"),  @embedFile("classify.zig"),
         @embedFile("select.zig"), @embedFile("simplify.zig"), @embedFile("pipeline.zig"),
-        @embedFile("trim.zig"),
+        @embedFile("trim.zig"),   @embedFile("section.zig"),
     };
     const marker = ".code = .";
     var unlisted: usize = 0;

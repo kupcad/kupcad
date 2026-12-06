@@ -51,7 +51,7 @@ const GS_BUILD_ZONE: f64 = 1e-6;
 /// Where the sliver is moved far out (`gsSliver`).
 const GS_FAR = Vec3{ 3e5, -3e5, 3e5 };
 
-const MALFORMED = [_]Malformed{
+pub const MALFORMED = [_]Malformed{
     // What the reader refuses
     .{ .name = "point_index_past_table", .what = "a vertex naming point 99 of a table of four", .breaks = pointPastTable, .rule = .index_out_of_range, .refused = true },
     .{ .name = "version_unknown", .what = "a body in a format version the reader does not know", .edit = .{ "\"version\": 1", "\"version\": 99" }, .refused = true },
@@ -191,7 +191,7 @@ test "a tetrahedron passes every rule" {
 /// A body broken in one way, the rule that must name it, and its place in the malformed
 /// corpus (fixtures/malformed.zig): the defects this file builds in code, each also a file
 /// a reader takes in (M4's exit; research/opengeometry.md §6, OpenGeometry's verdicts).
-const Malformed = struct {
+pub const Malformed = struct {
     name: []const u8,
     /// The defect in words, the verdict file's `what`.
     what: []const u8,
