@@ -195,6 +195,8 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
     defer allocator.free(spec_starts);
     var seams: std.AutoHashMapUnmanaged(u32, types.VertexIndex) = .empty;
     defer seams.deinit(allocator);
+    var circles: Circles = .empty;
+    defer circles.deinit(allocator);
     const areas = try allocator.alloc(f64, n_cycles);
     defer allocator.free(areas);
     var si: u32 = 0;
@@ -204,7 +206,7 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
             if (vertex_of[piece.a] == .none) vertex_of[piece.a] = try b.vertex(o.points.items[piece.a]);
             if (vertex_of[piece.b] == .none) vertex_of[piece.b] = try b.vertex(o.points.items[piece.b]);
             var two: [2]sew.EdgeSpec = undefined;
-            const made = try edgeSpecs(&b, o, piece, vertex_of[piece.a], vertex_of[piece.b], &seams, &two);
+            const made = try edgeSpecs(&b, o, piece, vertex_of[piece.a], vertex_of[piece.b], &circles, &seams, &two);
             for (two[0..made]) |spec| {
                 specs[si] = spec;
                 si += 1;
@@ -358,6 +360,12 @@ fn mergePieces(o: *const Overlay, halves: []const u32, out: []Piece, uses: []con
 /// it (a full circle stays two arcs, D7). Null when it does not, else the merged piece's
 /// `passed`.
 ///
+/// On a circle, the same circle as the overlay welded it (`weldArc`, `canonical.sameCircle`:
+/// arcs it took for one circle carry its centre and radius, the same bits): not a centre
+/// and radius each within the zone, which merged arcs of circles the overlay kept apart,
+/// their rims up to two zones apart, and left a vertex 1.4 zones off its edge's circle
+/// (the audit of 2026-12-06, D4).
+///
 /// On a line, the same way at the shared vertex, and every vertex the merged piece
 /// passes, the shared one and those the two runs passed already, within the zone of the
 /// line from the first end to the last (the turn is twice the triangle's area, that
@@ -373,7 +381,7 @@ fn continues(o: *const Overlay, halves: []const u32, prev: Piece, next: Piece, t
     if (prev.arc) |pa| {
         const na = next.arc orelse return null;
         if (prev.a == next.b) return null;
-        return if (pa.ccw == na.ccw and @abs(pa.r - na.r) <= tol.zone and vec.distance2(pa.c, na.c) <= tol.zone) .{} else null;
+        return if (std.meta.eql(pa, na)) .{} else null;
     }
     if (next.arc != null) return null;
     const a = o.point(prev.a);
@@ -408,19 +416,29 @@ fn continues(o: *const Overlay, halves: []const u32, prev: Piece, next: Piece, t
     return passed;
 }
 
+/// The sheet's circle record of each circle the overlay welded, by its centre's and
+/// radius's bits (`edgeSpecs`).
+const Circles = std.AutoHashMapUnmanaged([3]u64, geometry.CurveRef);
+
 /// A piece as edge specifications of the new sheet, into `out`: a line through its ends,
-/// or its circle interned with the angles of its ends as the range, run the way the piece
-/// does. An arc across its circle's seam (the parameter's start, the point to +x of the
+/// or its circle with the angles of its ends as the range, run the way the piece does.
+/// The circle is the overlay's (`weldArc`, which gave arcs it took for one circle the same
+/// centre and radius): one record per welded circle, carried, not interned again, which
+/// took two circles the overlay kept apart for one (a radius half a zone larger about the
+/// same centre, welded so from a circle 0.9 zones off it) and left a vertex 1.4 zones off
+/// its edge's circle (D28; the audit of 2026-12-06, D4). An arc across its circle's seam (the parameter's start, the point to +x of the
 /// centre) is two edges meeting at a vertex there (one per circle, `seams`), so that no
 /// edge's range leaves its circle's period and no face swept from it is periodic (D7); an
 /// end within the zone of the seam is taken as on it. Returns how many were written.
-fn edgeSpecs(b: *Builder, o: *const Overlay, piece: Piece, start: types.VertexIndex, end: types.VertexIndex, seams: *std.AutoHashMapUnmanaged(u32, types.VertexIndex), out: *[2]sew.EdgeSpec) Error!usize {
+fn edgeSpecs(b: *Builder, o: *const Overlay, piece: Piece, start: types.VertexIndex, end: types.VertexIndex, circles: *Circles, seams: *std.AutoHashMapUnmanaged(u32, types.VertexIndex), out: *[2]sew.EdgeSpec) Error!usize {
     const arc = piece.arc orelse {
         out[0] = try b.straight(start, end);
         return 1;
     };
     const circle = curves.Circle{ .c = .{ arc.c[0], arc.c[1], 0 }, .x = vec.X3, .y = vec.Y3, .r = arc.r };
-    const ref = b.interner.circle(b.allocator, &b.body.geometry, circle) catch |e| return b.fail(e);
+    const kept = try circles.getOrPut(b.allocator, .{ @bitCast(arc.c[0]), @bitCast(arc.c[1]), @bitCast(arc.r) });
+    if (!kept.found_existing) kept.value_ptr.* = b.body.geometry.addCircle(b.allocator, circle) catch |e| return b.fail(e);
+    const ref = kept.value_ptr.*;
     const range = rangeOf(o, piece);
     var from = range[0];
     var to = range[1];

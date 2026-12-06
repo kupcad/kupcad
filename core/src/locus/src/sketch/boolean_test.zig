@@ -17,6 +17,7 @@ const boolean = @import("boolean.zig");
 const offset_mod = @import("offset.zig");
 const test_bodies = @import("../construct/test_bodies.zig");
 const check = @import("../topology/check.zig");
+const overlay = @import("overlay.zig");
 const tessellate = @import("../mesh/tessellate.zig");
 const Vec2 = vec.Vec2;
 
@@ -51,6 +52,11 @@ const HD_TURNS = [_]f64{ 0, PI / 2.0, PI, 0.3 };
 const HD_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -2e5 } };
 /// A square about the strip, the strip a hole in it.
 const HD_SQUARE = [_]Vec2{ .{ 0, -1 }, .{ 3, -1 }, .{ 3, 3 }, .{ 0, 3 } };
+/// The second of two arcs head to tail at (1, 0), the first on the unit circle: its centre's
+/// rise and its radius's growth, in zones. Rims 1.4 zones apart at the top (0.9 + 0.5) are
+/// two circles to the overlay (`canonical.sameCircle`); 0.3 zones apart, one.
+const ARC_APART = [2]f64{ 0.9, 0.5 };
+const ARC_WELDED = [2]f64{ 0.2, 0.1 };
 
 fn areaOf(body: *const Body) !f64 {
     var diag = Diagnostics.init(talloc.allocator());
@@ -671,5 +677,71 @@ test "even-odd fill: a strip about the zone across, its ends cut a hair off its 
         var holed = try boolean.evenOdd(talloc.allocator(), tol, &.{ &square, &strip }, &diag);
         defer holed.deinit();
         try testing.expectApproxEqAbs(12 - own, try areaOf(&holed), tol.zone * perimeter);
+    };
+}
+
+test "sketch booleans: consecutive arcs merge only onto the circle the overlay welded them to, wherever they lie" {
+    // The audit of 2026-12-06, D4: `continues` merged consecutive arcs whose centres and
+    // radii were each within the zone, a looser rule than the overlay's weld, so arcs of
+    // circles the overlay kept apart were merged onto one and the second's end was left
+    // 1.4 zones off it. One circle only when the welded centre and radius are the same.
+    // Two arcs head to tail at (1, 0) and the line from the second's end back to the
+    // first's start; in place, mirrored in x and y, turned and moved 3e5 out.
+    const zone = tol.zone;
+    const Place = struct { turn: f64, mirror: ?usize, at: Vec2 };
+    const places = [_]Place{
+        .{ .turn = 0, .mirror = null, .at = .{ 0, 0 } },
+        .{ .turn = 0, .mirror = 0, .at = .{ 0, 0 } },
+        .{ .turn = 0, .mirror = 1, .at = .{ 0, 0 } },
+        .{ .turn = 0.7, .mirror = null, .at = .{ 0, 0 } },
+        .{ .turn = 2.1, .mirror = 0, .at = .{ 3e5, -3e5 } },
+    };
+    for ([_][2]f64{ ARC_APART, ARC_WELDED }, 0..) |second, w| for (places, 0..) |place, m| {
+        errdefer std.debug.print("second arc {d}, placing {d}\n", .{ w, m });
+        const c = @cos(place.turn);
+        const sn = @sin(place.turn);
+        const flip = place.mirror != null;
+        const at = struct {
+            fn map(pl: Place, co: f64, si: f64, q: Vec2) Vec2 {
+                var v = q;
+                if (pl.mirror) |k| v[k] = -v[k];
+                return .{ pl.at[0] + co * v[0] - si * v[1], pl.at[1] + si * v[0] + co * v[1] };
+            }
+        };
+        const c2: Vec2 = .{ 0, second[0] * zone };
+        const r2 = 1 + second[1] * zone;
+        const p = at.map(place, c, sn, .{ 0, -1 });
+        const q = at.map(place, c, sn, .{ 1, 0 });
+        const r = at.map(place, c, sn, .{ 0, c2[1] + r2 });
+        const edges = [_]overlay.InputEdge{
+            .{ .a = p, .b = q, .arc = .{ .c = at.map(place, c, sn, .{ 0, 0 }), .r = 1, .ccw = !flip } },
+            .{ .a = q, .b = r, .arc = .{ .c = at.map(place, c, sn, c2), .r = r2, .ccw = !flip } },
+            .{ .a = r, .b = p },
+        };
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var sheet = try boolean.evenOddEdges(talloc.allocator(), tol, &.{&edges}, &diag);
+        defer sheet.deinit();
+        var report = try check.run(talloc.allocator(), &sheet, .global);
+        defer report.deinit(talloc.allocator());
+        try testing.expect(report.ok());
+        // Every edge's ends within the zone of its curve, as the overlay keeps an arc's
+        // ends; two circles stay two records, one circle is one (an arc across its seam
+        // two edges on it)
+        var worst: f64 = 0;
+        var first_circle: ?u32 = null;
+        var other_circle = false;
+        for (sheet.edges.items) |e| {
+            if (e.flags.tombstone) continue;
+            const curve = sheet.geometry.curve(e.curve);
+            worst = @max(worst, vec.distance(curve.eval(e.t0), sheet.point(e.start)), vec.distance(curve.eval(e.t1), sheet.point(e.end)));
+            if (e.curve.kind != .circle) continue;
+            if (first_circle) |f| {
+                if (f != e.curve.index) other_circle = true;
+            } else first_circle = e.curve.index;
+        }
+        errdefer std.debug.print("worst {e}, two circles {}\n", .{ worst, other_circle });
+        try testing.expect(worst <= zone);
+        try testing.expectEqual(w == 0, other_circle);
     };
 }

@@ -1152,7 +1152,12 @@ point the arc is read at. Edges between the same two vertices within the zone of
 become the one of them within the zone of all the others (the line first); where none is,
 within the zone not being transitive, the merge is refused `below_feature_size`. Two vertices
 cut onto one line at one foot to rounding have no order along it and are refused
-`at_tolerance` (D27); on an arc they are the chord between them (find dz).
+`at_tolerance` (D27); on an arc they are the chord between them (find dz). The sheet the
+boolean builds carries the overlay's circles (D28): consecutive arcs merge into one edge
+only on one welded circle (the same centre and radius), and each welded circle is one
+record of the sheet, not interned again; centres and radii each within the zone merged, and
+the interner joined, circles the overlay kept apart, a vertex left 1.4 zones off its edge's
+circle (`boolean.continues`, `edgeSpecs`; the audit of 2026-12-06, D4).
 
 A sketch boolean refuses, as the 3D booleans do, features of two of its sheets nearer than
 the minimum feature size, twice the zone, that do not meet: a vertex of one sheet and an
