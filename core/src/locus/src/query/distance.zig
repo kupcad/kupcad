@@ -376,5 +376,5 @@ fn segmentTriangle(p: Vec3, q: Vec3, t: [3]Vec3) ?Vec3 {
 }
 
 fn corrupt(diag: *Diagnostics) Error {
-    return diag.fail(error.NotValid, .{ .code = .loop_not_closed, .label = "the body" });
+    return diagnostics.corrupt(diag, "the body");
 }

@@ -22,6 +22,7 @@ const predicates = @import("../math/predicates.zig");
 const canonical = @import("../geometry/canonical.zig");
 const curves = @import("../geometry/curves.zig");
 const grid = @import("../spatial/grid.zig");
+const diagnostics = @import("../diagnostics.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
@@ -31,6 +32,22 @@ const Vec3 = vec.Vec3;
 /// `NotTransitive`: edges between the same two vertices, each within the zone of the next
 /// and some not of each other: no one edge holds them all (`mergeLenses`).
 pub const Error = error{ OutOfMemory, TooMany, OutOfRange, AtTolerance, NotTransitive };
+
+/// What a caller's refusal of an overlay error names: the edges past the overlay's bound
+/// (`TooMany`), and two curves at the zone to rounding (`AtTolerance`).
+pub const Subject = struct { edges: []const u8, at_tolerance: []const u8 };
+
+/// An overlay error as the caller's refusal, its finding naming `subject`: the one map of
+/// every overlay's caller (sketch booleans and offsets, faces, sections).
+pub fn refusal(diag: *diagnostics.Diagnostics, err: Error, subject: Subject) diagnostics.Error {
+    return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.TooMany => diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = subject.edges }),
+        error.OutOfRange => diag.fail(error.InvalidInput, .{ .code = .too_large_for_tolerance, .label = "a coordinate" }),
+        error.AtTolerance => diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = subject.at_tolerance }),
+        error.NotTransitive => diag.fail(error.Degenerate, .{ .code = .below_feature_size, .label = "edges between the same two vertices, each within the zone of the next and not of each other: no one edge holds them all (move them apart by the zone)," }),
+    };
+}
 
 /// The most inputs an overlay labels (a batch boolean's operands).
 pub const MAX_INPUTS: usize = 1 << 16;
@@ -64,7 +81,26 @@ pub const InputEdge = struct {
     a: Vec2,
     b: Vec2,
     arc: ?Arc = null,
+
+    /// The unit tangent at the start, the way the edge runs (`.{ 1, 0 }` where it has no
+    /// direction: an edge of no length, an arc's end at its centre).
+    pub fn startTangent(self: InputEdge) Vec2 {
+        if (self.arc) |arc| return arcTangent(self.a, arc);
+        return vec.normalized2(vec.sub2(self.b, self.a)) orelse .{ 1, 0 };
+    }
+
+    /// The unit tangent at the end, the way the edge runs.
+    pub fn endTangent(self: InputEdge) Vec2 {
+        if (self.arc) |arc| return arcTangent(self.b, arc);
+        return vec.normalized2(vec.sub2(self.b, self.a)) orelse .{ 1, 0 };
+    }
 };
+
+/// The unit tangent of `arc` at `p`, the way it runs.
+fn arcTangent(p: Vec2, arc: Arc) Vec2 {
+    const radial = vec.normalized2(vec.sub2(p, arc.c)) orelse return .{ 1, 0 };
+    return if (arc.ccw) vec.perp2(radial) else vec.scale2(vec.perp2(radial), -1);
+}
 
 /// Two features of different inputs nearer than the minimum feature size
 /// (`nearAcrossInputs`): their distance, and the limit.

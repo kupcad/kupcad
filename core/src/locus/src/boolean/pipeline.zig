@@ -697,7 +697,7 @@ fn assemble(allocator: std.mem.Allocator, paves: *const pave.Paves, fragments: *
         var normal = in_face.outwardNormal(body, f, .{ 0, 0 });
         if (flip) normal = vec.neg(normal);
         const facing = try from.plane(&b, fragment.operand, fragment.face, normal);
-        made.shift += fragmentArea(paves, fragments, i) * from.farthest(fragments, i, b.body.geometry.planes.items[facing.surface.index]);
+        made.shift += fragmentArea(paves, fragments, i) * fragments.farthest(paves, i, b.body.geometry.planes.items[facing.surface.index]);
         const face_index: u32 = @intCast(faces.items.len);
         const first_loop: u32 = @intCast(loop_ranges.items.len);
         for (fragments.loopsOf(i)) |loop| {
@@ -1300,22 +1300,16 @@ const Provenance = struct {
         try self.made_lines.append(self.allocator, through);
     }
 
-    /// How far a line lies off planes.
-    const Off = struct { height: f64 };
-
-    /// The greatest height of the line of edge `e` of `operand` over the planes of the kept
+    /// How far the line of edge `e` of `operand` lies off the planes of the kept
     /// fragments' faces along the piece between merged vertices `ends` (the smaller first),
-    /// at the line's feet at the two ends (a line's height over a plane is linear).
-    fn offFaces(self: *const Provenance, operand: u1, e: u32, ends: [2]u32) Off {
+    /// at the line's feet at the two ends (`canonical.LineOff`).
+    fn offFaces(self: *const Provenance, operand: u1, e: u32, ends: [2]u32) canonical.LineOff {
         const line = self.edgeLine(operand, e);
-        var off: Off = .{ .height = 0 };
+        const at = [2]Vec3{ self.paves.point(ends[0]), self.paves.point(ends[1]) };
+        var off: canonical.LineOff = .{};
         for (self.fragments.items.items, self.keeps, 0..) |fragment, keep, i| {
             if (keep == .drop or !self.alongBlock(i, ends)) continue;
-            const face_plane = planeOf(self.paves.operands[fragment.operand], fragment.face);
-            for (ends) |v| {
-                const foot = line.eval(line.project(self.paves.point(v)));
-                off.height = @max(off.height, @abs(face_plane.height(foot)));
-            }
+            off.over(line, planeOf(self.paves.operands[fragment.operand], fragment.face), at);
         }
         return off;
     }
@@ -1435,7 +1429,7 @@ const Provenance = struct {
             // those planes at its feet at the block's ends (a line's height over a plane
             // is linear)
             var every: u2 = 0b11;
-            var off = [2]Off{ .{ .height = 0 }, .{ .height = 0 } };
+            var off = [2]canonical.LineOff{ .{}, .{} };
             for (self.fragments.items.items, self.keeps, 0..) |fragment, keep, i| {
                 if (keep == .drop) continue;
                 if (!self.alongBlock(i, block.vertices)) continue;
@@ -1467,15 +1461,10 @@ const Provenance = struct {
         }
     }
 
-    /// The heights of `lines` over `plane` at their feet at the block's `ends` (a line's
-    /// height over a plane is linear), each the greatest so far in `off`.
-    fn measureOff(on: surfaces.Plane, lines: [2]curves.Line, ends: [2]Vec3, off: *[2]Off) void {
-        for (lines, off) |line, *o| {
-            for (ends) |end| {
-                const foot = line.eval(line.project(end));
-                o.height = @max(o.height, @abs(on.height(foot)));
-            }
-        }
+    /// The heights of `lines` over `plane` at their feet at the block's `ends`, each the
+    /// greatest so far in `off` (`canonical.LineOff`).
+    fn measureOff(on: surfaces.Plane, lines: [2]curves.Line, ends: [2]Vec3, off: *[2]canonical.LineOff) void {
+        for (lines, off) |line, *o| o.over(line, on, ends);
     }
 
     /// Whether a block's two `lines` are one line over it to rounding: the second through
@@ -2214,15 +2203,6 @@ const Provenance = struct {
         return false;
     }
 
-    /// The largest distance of fragment `i`'s corners from `plane`.
-    fn farthest(self: *const Provenance, fragments: *const imprint.Fragments, i: usize, on: surfaces.Plane) f64 {
-        var worst: f64 = 0;
-        for (fragments.loopsOf(i)) |loop| for (fragments.loopVertices(loop)) |m| {
-            worst = @max(worst, @abs(on.height(self.paves.point(m))));
-        };
-        return worst;
-    }
-
     /// The edge from merged vertex `x` to `y` (result vertices `u`, `w`) on its source line,
     /// each end's gap grown to cover its distance from that line beyond the intersection
     /// tolerance, as OCCT grows a vertex's tolerance to the edge it is put on, and past the
@@ -2526,7 +2506,7 @@ fn parallelAfter(tol: Tolerance, sides: Sides, specs: []const sew.EdgeSpec, uses
 }
 
 fn corrupt(diag: *Diagnostics) Error {
-    return diag.fail(error.NotValid, .{ .code = .loop_not_closed, .label = "a boolean's operand or result" });
+    return diagnostics.corrupt(diag, "a boolean's operand or result");
 }
 
 /// A body's tables' errors as the operation's.

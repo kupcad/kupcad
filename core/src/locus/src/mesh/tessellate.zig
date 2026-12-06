@@ -821,5 +821,5 @@ fn foldsBack(before: Vec2, tip: Vec2, after: Vec2, scale: f64) bool {
 }
 
 fn corrupt(diag: *Diagnostics) Error {
-    return diag.fail(error.NotValid, .{ .code = .loop_not_closed, .label = "the body" });
+    return diagnostics.corrupt(diag, "the body");
 }

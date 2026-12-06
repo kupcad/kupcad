@@ -70,7 +70,7 @@ pub fn slice(allocator: std.mem.Allocator, body: *const Body, height: f64, optio
     const tol = options.tolerance orelse body.tol;
     var o = Overlay.init(allocator, tol);
     defer o.deinit();
-    _ = o.addInput() catch |e| return sketch_boolean.mapError(diag, e);
+    _ = o.addInput() catch |e| return overlayError(diag, e);
     var section: Section = .{ .allocator = allocator, .body = body, .tol = tol, .plane = Plane.level(height), .o = &o, .diag = diag };
     defer section.deinit();
     section.cuts = try allocator.alloc(?Cut, body.edges.items.len);
@@ -95,7 +95,7 @@ pub fn slice(allocator: std.mem.Allocator, body: *const Body, height: f64, optio
             try section.face(f);
         }
     }
-    o.run() catch |e| return sketch_boolean.mapError(diag, e);
+    o.run() catch |e| return overlayError(diag, e);
     try closedOutline(allocator, &o, tol, section.scale, diag);
     const keep = try allocator.alloc(bool, o.faces.items.len);
     defer allocator.free(keep);
@@ -665,7 +665,7 @@ const Section = struct {
     }
 
     fn emit(self: *Section, e: InputEdge) Error!void {
-        self.o.addEdge(e) catch |err| return sketch_boolean.mapError(self.diag, err);
+        self.o.addEdge(e) catch |err| return overlayError(self.diag, err);
     }
 };
 
@@ -716,6 +716,10 @@ fn flat(p: Vec3) Vec2 {
     return .{ p[0], p[1] };
 }
 
+fn overlayError(diag: *Diagnostics, err: overlay_mod.Error) Error {
+    return overlay_mod.refusal(diag, err, .{ .edges = "a section's edges", .at_tolerance = "two curves of a section the zone apart to within rounding, touching or not," });
+}
+
 fn corrupt(diag: *Diagnostics) Error {
-    return diag.fail(error.NotValid, .{ .code = .loop_not_closed, .label = "the body" });
+    return diagnostics.corrupt(diag, "the body");
 }

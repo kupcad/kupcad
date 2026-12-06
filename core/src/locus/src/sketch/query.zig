@@ -14,6 +14,8 @@ const diagnostics = @import("../diagnostics.zig");
 const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
 const overlay = @import("overlay.zig");
+const boolean = @import("boolean.zig");
+const flat = boolean.flat;
 const edges = @import("../mesh/edges.zig");
 const Body = body_mod.Body;
 const Vec2 = vec.Vec2;
@@ -166,7 +168,7 @@ pub fn contains(sheet: *const Body, p: Vec2, within: f64, diag: *Diagnostics) Er
             while (loops.next() catch return corrupt(diag)) |l| {
                 var it = traverse.Coedges.init(sheet, l);
                 while (it.next() catch return corrupt(diag)) |c| {
-                    const edge = try edgeOf(sheet, c, diag);
+                    const edge = try boolean.inputEdge(sheet, c, diag);
                     if (distanceTo(edge, p) <= within) return true;
                     const crosses = if (edge.arc) |arc| ray_crossing.arc(edge.a, edge.b, arc.c, arc.r, arc.ccw, p) else ray_crossing.line(edge.a, edge.b, p);
                     if (crosses) inside = !inside;
@@ -188,7 +190,7 @@ pub fn isConvex(sheet: *const Body, diag: *Diagnostics) Error!bool {
     var previous: ?Edge = null;
     var it = traverse.Coedges.init(sheet, face.first_loop);
     while (it.next() catch return corrupt(diag)) |c| {
-        const edge = try edgeOf(sheet, c, diag);
+        const edge = try boolean.inputEdge(sheet, c, diag);
         if (edge.arc) |arc| if (!arc.ccw) return false;
         if (previous) |prev| if (!turnsLeft(prev, edge, sheet.tol)) return false;
         if (first == null) first = edge;
@@ -198,23 +200,7 @@ pub fn isConvex(sheet: *const Body, diag: *Diagnostics) Error!bool {
 }
 
 /// An edge of a sketch as its coedge runs it: from `a` to `b`, straight or an arc.
-const Edge = struct { a: Vec2, b: Vec2, arc: ?overlay.Arc };
-
-fn edgeOf(sheet: *const Body, c: anytype, diag: *Diagnostics) Error!Edge {
-    const coedge = sheet.coedge(c);
-    const e = sheet.edge(coedge.edge);
-    const a = flat(sheet.point(sheet.coedgeStart(c)));
-    const b = flat(sheet.point(sheet.coedgeEnd(c)));
-    return switch (sheet.geometry.curve(e.curve)) {
-        .line => .{ .a = a, .b = b, .arc = null },
-        .circle => |circle| .{ .a = a, .b = b, .arc = .{ .c = flat(circle.c), .r = circle.r, .ccw = circle.ccwAbout(vec.Z3, coedge.same_sense) } },
-        else => diag.fail(error.NotRepresentable, .{ .code = .not_implemented, .entity = .of(.edge, @backingInt(coedge.edge)), .label = "a sketch edge that is neither a line nor an arc" }),
-    };
-}
-
-fn flat(p: vec.Vec3) Vec2 {
-    return .{ p[0], p[1] };
-}
+const Edge = overlay.InputEdge;
 
 /// An arc edge's angle, the way it turns.
 fn sweepOf(edge: Edge) f64 {
@@ -243,24 +229,9 @@ fn distanceTo(edge: Edge, p: Vec2) f64 {
 /// alone a reflex cusp (an arc ending tangent to a line, the tangents opposite) was a turn
 /// of 0, left enough, and its sketch convex (2026-11-14).
 fn turnsLeft(prev: Edge, next: Edge, tol: tolerance.Tolerance) bool {
-    return overlay.turnAt(prev.b, prev.a, prev.arc, endTangent(prev), next.b, next.arc, startTangent(next), tol.zone) >= -tol.angle;
-}
-
-fn startTangent(edge: Edge) Vec2 {
-    if (edge.arc) |arc| return arcTangent(edge.a, arc);
-    return vec.normalized2(vec.sub2(edge.b, edge.a)) orelse .{ 1, 0 };
-}
-
-fn endTangent(edge: Edge) Vec2 {
-    if (edge.arc) |arc| return arcTangent(edge.b, arc);
-    return vec.normalized2(vec.sub2(edge.b, edge.a)) orelse .{ 1, 0 };
-}
-
-fn arcTangent(p: Vec2, arc: overlay.Arc) Vec2 {
-    const radial = vec.normalized2(vec.sub2(p, arc.c)) orelse return .{ 1, 0 };
-    return if (arc.ccw) vec.perp2(radial) else vec.scale2(vec.perp2(radial), -1);
+    return overlay.turnAt(prev.b, prev.a, prev.arc, prev.endTangent(), next.b, next.arc, next.startTangent(), tol.zone) >= -tol.angle;
 }
 
 fn corrupt(diag: *Diagnostics) Error {
-    return diag.fail(error.NotValid, .{ .code = .loop_not_closed, .label = "the sketch" });
+    return diagnostics.corrupt(diag, "the sketch");
 }

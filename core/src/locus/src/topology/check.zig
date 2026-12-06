@@ -33,10 +33,6 @@ const LoopIndex = types.LoopIndex;
 const FaceIndex = types.FaceIndex;
 const ShellIndex = types.ShellIndex;
 
-/// How near nothing a loop's area may be and be no area, in ulps of the products it is
-/// summed from (D27's 64): a lamina's or a spur's rounding, whatever the body's size.
-const NO_AREA_ULPS: f64 = 64;
-
 /// Samples along an edge for the geometric rules (OCCT uses 23).
 const EDGE_SAMPLES = 7;
 
@@ -172,7 +168,9 @@ const LoopMeasure = struct {
     /// 1e-3 long and 1.5e-8 high was a face of no area, and the sliver rule passed it
     /// (the audit of 2026-11-22, kind 6, item 12).
     fn none(self: LoopMeasure) bool {
-        return @abs(self.area) <= NO_AREA_ULPS * std.math.floatEps(f64) * self.size;
+        // Its sum's rounding (`math/area.zig`, D27's 64 ulps of the products): a lamina's or
+        // a spur's, whatever the body's size
+        return @abs(self.area) <= (signed_area.Area{ .value = self.area, .size = self.size }).rounding();
     }
 
     /// The sliver rule's limit for this perimeter: the zone times half of it, the area of a

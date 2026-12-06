@@ -411,7 +411,7 @@ pub fn edgePass(body: *const Body, e: types.EdgeIndex, a: Vec3, b: Vec3, zone: f
         .line => unreachable,
         .nurbs => return freeFormPass(body, e, a, b, zone, chord.p),
     };
-    return bowedPass(curve, bend, edge.t0, edge.t1, a, b, zone, canonical.AT_TOLERANCE_ULPS * std.math.floatEps(f64) * canonical.magnitude(&.{ a, b, start }));
+    return bowedPass(curve, bend, edge.t0, edge.t1, a, b, zone, canonical.roundingAt(canonical.magnitude(&.{ a, b, start })));
 }
 
 /// `edgePass` of a circle's or an ellipse's piece from `t0` to `t1`, `bend` the largest
@@ -458,7 +458,7 @@ fn freeFormPass(body: *const Body, e: types.EdgeIndex, a: Vec3, b: Vec3, zone: f
 }
 
 fn corrupt(diag: *Diagnostics) Error {
-    return diag.fail(error.NotValid, .{ .code = .loop_not_closed, .label = "the body" });
+    return diagnostics.corrupt(diag, "the body");
 }
 
 /// How far beyond a face's indexed box (its edges' lines and curves, grown by the zone) a

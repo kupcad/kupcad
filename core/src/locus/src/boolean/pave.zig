@@ -3767,7 +3767,7 @@ fn gridError(diag: *Diagnostics, err: grid.Error) Error {
 }
 
 fn corrupt(diag: *Diagnostics) Error {
-    return diag.fail(error.NotValid, .{ .code = .loop_not_closed, .label = "an operand" });
+    return diagnostics.corrupt(diag, "an operand");
 }
 
 /// Merged vertex `v`'s point among `points` (`planar_faces.Along.places`' accessor).

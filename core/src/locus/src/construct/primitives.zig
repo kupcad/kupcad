@@ -653,28 +653,20 @@ pub fn polyhedron(allocator: std.mem.Allocator, tol: Tolerance, points: []const 
         const n = vec.normalized(vec.cross(vec.sub(p1, p0), vec.sub(p2, p0))) orelse return diag.fail(error.Degenerate, .{ .code = .face_without_loop, .label = "a flat triangle", .measured = @floatFromInt(f) });
         const x = vec.normalized(vec.sub(p1, p0)) orelse return diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "a triangle's edge", .measured = @floatFromInt(f) });
         const frame = Frame.init(p0, x, n);
-        var uv = geometry.Box2.empty;
-        for (t) |k| {
-            const l = frame.toLocal(b.body.point(vertices[k]));
-            uv.grow(.{ l[0], l[1] });
-        }
         for (0..3) |k| {
             edges[f][k] = try b.straight(vertices[t[k]], vertices[t[(k + 1) % 3]]);
         }
         loops[f] = .{.{ .edges = &edges[f] }};
         // The plane record is shared whichever way a coplanar triangle faces
         const facing = try b.facingPlane(frame, &.{ p0, p1, p2 });
-        specs[f] = .{ .surface = facing.surface, .same_sense = facing.same_sense, .loops = &loops[f], .uv_box = uv };
-    }
-    // The plane a face was given has its own x; the UV box must be in that plane's frame
-    for (specs) |*spec| {
-        const frame = b.body.geometry.planes.items[spec.surface.index].frame;
+        // The plane a face was given has its own x; the UV box is in that plane's frame
+        const given = b.body.geometry.planes.items[facing.surface.index].frame;
         var uv = geometry.Box2.empty;
-        for (spec.loops[0].edges) |e| {
-            const l = frame.toLocal(b.body.point(e.start));
+        for (t) |k| {
+            const l = given.toLocal(b.body.point(vertices[k]));
             uv.grow(.{ l[0], l[1] });
         }
-        spec.uv_box = uv;
+        specs[f] = .{ .surface = facing.surface, .same_sense = facing.same_sense, .loops = &loops[f], .uv_box = uv };
     }
     // Its triangles may still pass through each other far from any feature, which no rule
     // gated on near features sees: the caller's to check, as OCCT's makers leave it to the

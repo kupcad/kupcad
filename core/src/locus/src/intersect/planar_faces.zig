@@ -1101,15 +1101,8 @@ pub fn flatInto(o: *overlay_mod.Overlay, frame: Frame, p: Vec3) Vec2 {
     return flat(frame, p);
 }
 
-pub fn overlayError(diag: *Diagnostics, err: anyerror) Error {
-    return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.TooMany => diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "a face's edges in the overlay" }),
-        error.OutOfRange => diag.fail(error.InvalidInput, .{ .code = .too_large_for_tolerance, .label = "a coordinate" }),
-        error.AtTolerance => diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "two curves of a face the zone apart to within rounding, touching or not," }),
-        error.NotTransitive => diag.fail(error.Degenerate, .{ .code = .below_feature_size, .label = "edges between the same two vertices, each within the zone of the next and not of each other: no one edge holds them all (move them apart by the zone)," }),
-        else => unreachable,
-    };
+pub fn overlayError(diag: *Diagnostics, err: overlay_mod.Error) Error {
+    return overlay_mod.refusal(diag, err, .{ .edges = "a face's edges in the overlay", .at_tolerance = "two curves of a face the zone apart to within rounding, touching or not," });
 }
 
 fn notPlanar(diag: *Diagnostics, f: types.FaceIndex) Error {
@@ -1117,5 +1110,5 @@ fn notPlanar(diag: *Diagnostics, f: types.FaceIndex) Error {
 }
 
 fn corrupt(diag: *Diagnostics) Error {
-    return diag.fail(error.NotValid, .{ .code = .loop_not_closed, .label = "a face" });
+    return diagnostics.corrupt(diag, "a face");
 }

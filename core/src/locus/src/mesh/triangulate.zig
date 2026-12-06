@@ -32,9 +32,6 @@ const NONE: u32 = std.math.maxInt(u32);
 const MAX_POINTS: usize = 1 << 29;
 /// A triangle's side `i` runs from its vertex `i` to its vertex `i + 1`.
 const SIDES = 3;
-/// How far the triangles' area may differ from the polygon's, in ulps of the products the
-/// two sums are made of: their rounding (D27's 64 ulps), not a share of the area.
-const AREA_ROUNDING_ULPS: f64 = canonical.AT_TOLERANCE_ULPS;
 /// The most cells along each side of the grid the rings' edges are bucketed in to find a
 /// crossing (`expectNoCrossing`): about the square root of the edge count, this at most.
 const MAX_CROSSING_GRID: usize = 1024;
@@ -182,12 +179,13 @@ pub fn triangulate(allocator: std.mem.Allocator, polygon: Polygon, diag: *Diagno
         if (triangles.items.len + skipped != expected) return notSimpleCount(diag, triangles.items.len + skipped, expected);
     }
     const covered = trianglesArea(rings.points, triangles.items);
-    // The rings' area, each ring summed about its first point, its rounding the products':
+    // The rings' area, each ring summed about its first point; the triangles' may differ
+    // from it by the two sums' rounding (D27's at the products' size), not a share of it:
     // a strip 1e5 long and 0.01 wide, turned 0.3, summed products of 1e9 to an area of
     // 1000, rounded by 1.5e-6, which a slack of 1e-9 of the area refused as not simple (the
     // audit of 2026-11-22, kind 6, item 8)
     const area = signed_area.ofRings(polygon.points, polygon.starts);
-    const rounding = AREA_ROUNDING_ULPS * std.math.floatEps(f64) * (covered.size + area.size);
+    const rounding = canonical.roundingAt(covered.size + area.size);
     if (@abs(covered.value - area.value) > rounding) return notSimple(diag, covered.value, area.value);
     try expectRingSides(allocator, rings, triangles.items, diag);
     try delaunay(allocator, rings, triangles.items);

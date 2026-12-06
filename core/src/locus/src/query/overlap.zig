@@ -1134,5 +1134,5 @@ fn segmentDistance(p: Vec2, a: Vec2, b: Vec2) f64 {
 }
 
 fn corrupt(diag: *Diagnostics) Error {
-    return diag.fail(error.NotValid, .{ .code = .loop_not_closed, .label = "the body" });
+    return diagnostics.corrupt(diag, "the body");
 }

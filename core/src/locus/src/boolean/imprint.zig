@@ -26,6 +26,7 @@ const traverse = @import("../topology/traverse.zig");
 const planar_faces = @import("../intersect/planar_faces.zig");
 const overlay_mod = @import("../sketch/overlay.zig");
 const pave = @import("pave.zig");
+const surfaces = @import("../geometry/surfaces.zig");
 const Body = body_mod.Body;
 const Overlay = overlay_mod.Overlay;
 const Paves = pave.Paves;
@@ -63,6 +64,16 @@ pub const Fragments = struct {
 
     pub fn loopVertices(self: *const Fragments, loop: [2]u32) []const u32 {
         return self.vertices.items[loop[0]..][0..loop[1]];
+    }
+
+    /// The largest distance of fragment `i`'s corners (merged vertices of `paves`) from
+    /// `plane`.
+    pub fn farthest(self: *const Fragments, paves: *const Paves, i: usize, plane: surfaces.Plane) f64 {
+        var worst: f64 = 0;
+        for (self.loopsOf(i)) |loop| for (self.loopVertices(loop)) |m| {
+            worst = @max(worst, @abs(plane.height(paves.point(m))));
+        };
+        return worst;
     }
 
     /// Whether fragment `i`'s loops step from merged vertex `from` to `to`.
@@ -228,5 +239,5 @@ fn pieceKey(u: u32, w: u32) [2]u32 {
 }
 
 fn corrupt(diag: *Diagnostics) Error {
-    return diag.fail(error.NotValid, .{ .code = .loop_not_closed, .label = "an operand" });
+    return diagnostics.corrupt(diag, "an operand");
 }

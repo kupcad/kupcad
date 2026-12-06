@@ -89,5 +89,5 @@ fn shellCharacteristic(body: *const Body, s: types.ShellIndex) !i64 {
 }
 
 fn corrupt(diag: *Diagnostics) Error {
-    return diag.fail(error.NotValid, .{ .code = .loop_not_closed, .label = "the body" });
+    return diagnostics.corrupt(diag, "the body");
 }

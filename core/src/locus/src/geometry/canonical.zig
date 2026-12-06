@@ -32,6 +32,13 @@ const Vec3 = vec.Vec3;
 /// and still be decided: D27's 64, as the boolean's paves take it.
 pub const AT_TOLERANCE_ULPS: f64 = 64;
 
+/// D27's rounding of a quantity of size `scale`: `AT_TOLERANCE_ULPS` of its spacing. The
+/// one formula of "the rounding at this size"; a site with a measure of its own size takes
+/// it from here.
+pub fn roundingAt(scale: f64) f64 {
+    return AT_TOLERANCE_ULPS * std.math.floatEps(f64) * scale;
+}
+
 /// One comparison a sameness rests on: `measured ≤ limit`, unless `measured` is within
 /// `band` of `limit`, the limit to rounding.
 pub const Comparison = struct {
@@ -41,12 +48,12 @@ pub const Comparison = struct {
 
     /// A distance between points, or a difference of lengths, of size at most `scale`.
     pub fn distance(measured: f64, limit: f64, scale: f64) Comparison {
-        return .{ .measured = measured, .limit = limit, .band = AT_TOLERANCE_ULPS * std.math.floatEps(f64) * @max(scale, limit) };
+        return .{ .measured = measured, .limit = limit, .band = roundingAt(@max(scale, limit)) };
     }
 
     /// `1 − cos` of two unit directions, or a difference of angles, against `limit`.
     pub fn angle(measured: f64, limit: f64) Comparison {
-        return .{ .measured = measured, .limit = limit, .band = AT_TOLERANCE_ULPS * std.math.floatEps(f64) };
+        return .{ .measured = measured, .limit = limit, .band = roundingAt(1) };
     }
 
     /// A line of unit direction `d` against a plane of unit normal `n`: `1 − cos` of the
@@ -151,6 +158,25 @@ pub fn magnitude(points: []const Vec3) f64 {
     };
     return m;
 }
+
+/// How far a line lies off planes: its greatest height over them at its feet at two ends
+/// (on a plane a line's height is linear, so its ends bound it over the stretch between),
+/// and the size of the coordinates that was measured at. What a choice of the line a
+/// piece or a run takes measures (`pipeline.Provenance`'s shared and tied lines,
+/// `simplify.hold`), over the planes each visits.
+pub const LineOff = struct {
+    height: f64 = 0,
+    scale: f64 = 0,
+
+    /// `line`'s heights over `plane` at its feet at `ends`, each the greatest so far.
+    pub fn over(self: *LineOff, line: curves.Line, plane: surfaces.Plane, ends: [2]Vec3) void {
+        for (ends) |end| {
+            const foot = line.eval(line.project(end));
+            self.height = @max(self.height, @abs(plane.height(foot)));
+            self.scale = @max(self.scale, magnitude(&.{ foot, plane.frame.origin }));
+        }
+    }
+};
 
 fn oneMinusAbsCos(a: Vec3, b: Vec3) f64 {
     return 1.0 - @abs(vec.dot(a, b));

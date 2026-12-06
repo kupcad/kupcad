@@ -128,23 +128,30 @@ pub fn addSheet(o: *Overlay, sheet: *const Body, diag: *Diagnostics) Error!void 
             while (loops.next() catch return corrupt(diag)) |l| {
                 var it = traverse.Coedges.init(sheet, l);
                 while (it.next() catch return corrupt(diag)) |c| {
-                    const coedge = sheet.coedge(c);
-                    const e = sheet.edge(coedge.edge);
-                    const a = flat(sheet.point(sheet.coedgeStart(c)));
-                    const b = flat(sheet.point(sheet.coedgeEnd(c)));
-                    const edge: overlay_mod.InputEdge = switch (sheet.geometry.curve(e.curve)) {
-                        .line => .{ .a = a, .b = b },
-                        .circle => |circle| .{ .a = a, .b = b, .arc = .{ .c = flat(circle.c), .r = circle.r, .ccw = circle.ccwAbout(vec.Z3, coedge.same_sense) } },
-                        else => return diag.fail(error.NotRepresentable, .{ .code = .not_implemented, .entity = .of(.edge, @backingInt(coedge.edge)), .label = "a sketch edge that is neither a line nor an arc" }),
-                    };
-                    o.addEdge(edge) catch |err| return mapError(diag, err);
+                    o.addEdge(try inputEdge(sheet, c, diag)) catch |err| return mapError(diag, err);
                 }
             }
         }
     }
 }
 
-fn flat(p: Vec3) Vec2 {
+/// Coedge `c` of `sheet` as the overlay takes an edge: from its start to its end, a
+/// circle's as an arc running the way the coedge does; any other curve refused. The one
+/// reading of a sheet's coedge, the boolean's, the offset's and the queries'.
+pub fn inputEdge(sheet: *const Body, c: types.CoedgeIndex, diag: *Diagnostics) Error!overlay_mod.InputEdge {
+    const coedge = sheet.coedge(c);
+    const e = sheet.edge(coedge.edge);
+    const a = flat(sheet.point(sheet.coedgeStart(c)));
+    const b = flat(sheet.point(sheet.coedgeEnd(c)));
+    return switch (sheet.geometry.curve(e.curve)) {
+        .line => .{ .a = a, .b = b },
+        .circle => |circle| .{ .a = a, .b = b, .arc = .{ .c = flat(circle.c), .r = circle.r, .ccw = circle.ccwAbout(vec.Z3, coedge.same_sense) } },
+        else => diag.fail(error.NotRepresentable, .{ .code = .not_implemented, .entity = .of(.edge, @backingInt(coedge.edge)), .label = "a sketch edge that is neither a line nor an arc" }),
+    };
+}
+
+/// A sheet's point in the sketch's plane (z = 0).
+pub fn flat(p: Vec3) Vec2 {
     return .{ p[0], p[1] };
 }
 
@@ -503,17 +510,10 @@ fn growBox(box: *geometry.Box2, o: *const Overlay, pieces: []const Piece) void {
     }
 }
 
-pub fn mapError(diag: *Diagnostics, err: anyerror) Error {
-    return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.TooMany => diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "the sketch's edges" }),
-        error.OutOfRange => diag.fail(error.InvalidInput, .{ .code = .too_large_for_tolerance, .label = "a coordinate" }),
-        error.AtTolerance => diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "two curves of a sketch the zone apart to within rounding, touching or not," }),
-        error.NotTransitive => diag.fail(error.Degenerate, .{ .code = .below_feature_size, .label = "edges between the same two vertices, each within the zone of the next and not of each other: no one edge holds them all (move them apart by the zone)," }),
-        else => unreachable,
-    };
+pub fn mapError(diag: *Diagnostics, err: overlay_mod.Error) Error {
+    return overlay_mod.refusal(diag, err, .{ .edges = "the sketch's edges", .at_tolerance = "two curves of a sketch the zone apart to within rounding, touching or not," });
 }
 
 fn corrupt(diag: *Diagnostics) Error {
-    return diag.fail(error.NotValid, .{ .code = .loop_not_closed, .label = "an operand" });
+    return diagnostics.corrupt(diag, "an operand");
 }

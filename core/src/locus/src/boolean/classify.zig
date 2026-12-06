@@ -80,7 +80,7 @@ pub const NONE: u32 = std.math.maxInt(u32);
 
 /// How near nothing the part of a direction across a face is and shows no side of it: a
 /// dot product of two unit vectors, to rounding (D27's ulps).
-const SIDE_ROUNDING: f64 = canonical.AT_TOLERANCE_ULPS * std.math.floatEps(f64);
+const SIDE_ROUNDING: f64 = canonical.roundingAt(1);
 
 /// What classification did, for the result report: the rays it cast, the fragments a
 /// component's ray decided without one of their own, and the components whose second ray
@@ -804,7 +804,7 @@ fn wedgeSide(allocator: std.mem.Allocator, paves: *const Paves, seams: *Seams, f
 }
 
 fn corrupt(diag: *Diagnostics) Error {
-    return diag.fail(error.NotValid, .{ .code = .loop_not_closed, .label = "the other operand" });
+    return diagnostics.corrupt(diag, "the other operand");
 }
 
 /// Joins in `parent` the undecided fragments of one operand that share an edge piece
@@ -969,8 +969,8 @@ pub fn byShell(allocator: std.mem.Allocator, paves: *const Paves, fragments: *co
 /// tetrahedron's face over it (the 10K fuzz session, 2026-11-15). Both orders measure
 /// alike and choose alike.
 fn represents(paves: *const Paves, fragments: *const Fragments, i: usize, j: usize) bool {
-    const own = farthest(paves, fragments, i, i);
-    const other = farthest(paves, fragments, j, i);
+    const own = fragments.farthest(paves, i, .{ .frame = planeOfFragment(paves, fragments, i) });
+    const other = fragments.farthest(paves, i, .{ .frame = planeOfFragment(paves, fragments, j) });
     const scale = regionScale(paves, fragments, i, j);
     if (!canonical.sameToRounding(own, other, scale)) return own < other;
     return tieFace(paves, fragments, i).before(tieFace(paves, fragments, j), regionCentroid(paves, fragments, i), paves.tol);
@@ -1007,16 +1007,6 @@ fn regionScale(paves: *const Paves, fragments: *const Fragments, region: usize, 
 fn planeOfFragment(paves: *const Paves, fragments: *const Fragments, i: usize) @import("../geometry/types.zig").Frame {
     const fragment = fragments.items.items[i];
     return planar_faces.frameOf(paves.operands[fragment.operand], types.FaceIndex.of(fragment.face)).?;
-}
-
-/// The farthest of fragment `region`'s merged vertices from the plane of fragment `of`'s face.
-fn farthest(paves: *const Paves, fragments: *const Fragments, of: usize, region: usize) f64 {
-    const frame = planeOfFragment(paves, fragments, of);
-    var worst: f64 = 0;
-    for (fragments.loopsOf(region)) |loop| for (fragments.loopVertices(loop)) |v| {
-        worst = @max(worst, @abs(vec.dot(vec.sub(paves.point(v), frame.origin), frame.z)));
-    };
-    return worst;
 }
 
 /// Each fragment's twin (`NONE` for none): the one fragment of the other operand over the

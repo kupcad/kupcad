@@ -405,6 +405,14 @@ pub const input = struct {
     }
 };
 
+/// `error.NotValid` with a finding, for a body whose lists a walk could not follow
+/// (`traverse.Error.Corrupt`: a cycle longer than its list, a link into another one),
+/// naming what was walked. Reported as a loop that does not close (`loop_not_closed`), the
+/// rule a walk that never comes back round breaks; every operation's one report of it.
+pub fn corrupt(diag: *Diagnostics, label: []const u8) Error {
+    return diag.fail(error.NotValid, .{ .code = .loop_not_closed, .label = label });
+}
+
 /// `error.LimitExceeded` with a finding, for a loop that reached its bound.
 pub fn limitExceeded(diag: *Diagnostics, label: []const u8, reached: usize, limit: usize) Error {
     return diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = label, .measured = @floatFromInt(reached), .threshold = @floatFromInt(limit) });

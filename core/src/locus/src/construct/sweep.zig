@@ -912,5 +912,5 @@ fn reverseLoop(edges: []sew.EdgeSpec) void {
 }
 
 fn corrupt(diag: *Diagnostics) Error {
-    return diag.fail(error.NotValid, .{ .code = .loop_not_closed, .label = "the profile" });
+    return diagnostics.corrupt(diag, "the profile");
 }

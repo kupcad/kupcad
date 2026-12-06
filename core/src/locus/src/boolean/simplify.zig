@@ -52,6 +52,7 @@ const Body = body_mod.Body;
 const Diagnostics = diagnostics.Diagnostics;
 const CurveRef = @import("../geometry/types.zig").CurveRef;
 const Line = @import("../geometry/curves.zig").Line;
+const Off = canonical.LineOff;
 const Error = diagnostics.Error;
 
 /// Passes at most: each pass that changes something removes an edge, so the edges bound
@@ -677,26 +678,18 @@ fn tieComparison(nearest: Holding, other: Holding) canonical.Comparison {
     return canonical.Comparison.distance(other.off.height, nearest.off.height, @max(other.off.scale, nearest.off.scale));
 }
 
-/// How far a line lies off a chain's faces (`offFaces`), and the size of the coordinates
-/// that was measured at.
-const Off = struct { height: f64, scale: f64 };
-
-/// The greatest height over the planes of the faces of `chain`'s edges `lo` to `hi` of
-/// `line`'s feet at the chain's ends, `lo` and `hi` (on planes a line's height is linear:
-/// its ends bound it); what `hold` chooses a line by.
+/// How far `line` lies off the planes of the faces of `chain`'s edges `lo` to `hi`, at its
+/// feet at the chain's ends, `lo` and `hi` (`canonical.LineOff`); what `hold` chooses a
+/// line by.
 fn offFaces(body: *const Body, line: Line, chain: *const Chain, lo: usize, hi: usize) Off {
-    var off: Off = .{ .height = 0, .scale = 0 };
+    const ends = [2]vec.Vec3{ body.point(chain.vertices.items[lo]), body.point(chain.vertices.items[hi]) };
+    var off: Off = .{};
     for (chain.edges.items[lo..hi]) |e| {
         for (traverse.coedgesOfEdge(body, e)) |c| {
             if (c == .none) continue;
             const face = body.face(body.loop(body.coedge(c).loop).face);
             if (face.surface.kind != .plane) continue;
-            const plane = body.geometry.planes.items[face.surface.index];
-            for ([2]types.VertexIndex{ chain.vertices.items[lo], chain.vertices.items[hi] }) |v| {
-                const end = line.eval(line.project(body.point(v)));
-                off.height = @max(off.height, @abs(plane.height(end)));
-                off.scale = @max(off.scale, canonical.magnitude(&.{ end, plane.frame.origin }));
-            }
+            off.over(line, body.geometry.planes.items[face.surface.index], ends);
         }
     }
     return off;
@@ -1146,5 +1139,5 @@ fn eulerError(diag: *Diagnostics, err: euler.Error) Error {
 }
 
 fn corrupt(diag: *Diagnostics) Error {
-    return diag.fail(error.NotValid, .{ .code = .loop_not_closed, .label = "a boolean's result" });
+    return diagnostics.corrupt(diag, "a boolean's result");
 }

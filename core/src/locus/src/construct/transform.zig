@@ -358,11 +358,10 @@ fn notRepresentable(diag: *Diagnostics, kind: diagnostics.EntityKind, index: usi
     return diag.fail(error.NotRepresentable, .{ .code = .not_implemented, .entity = .of(kind, index), .label = "a curved kind under a non-uniform scale", .threshold = 0 });
 }
 
-fn mapError(diag: *Diagnostics, err: anyerror) Error {
+fn mapError(diag: *Diagnostics, err: (body_mod.Error || geo_transform.Error)) Error {
     return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.TooMany => diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "entities" }),
         error.NotRepresentable => diag.fail(error.NotRepresentable, .{ .code = .not_implemented, .label = "a curved kind under a non-uniform scale" }),
-        else => unreachable,
     };
 }

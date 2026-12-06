@@ -98,22 +98,19 @@ const Piece = struct {
     to: VertexIndex,
     after: u32,
 
+    fn edge(self: Piece) overlay_mod.InputEdge {
+        return .{ .a = self.a, .b = self.b, .arc = self.arc };
+    }
+
     /// The unit tangent at the start and at the end, the way the piece runs.
     fn startTangent(self: Piece) Vec2 {
-        if (self.arc) |arc| return arcTangent(self.a, arc);
-        return vec.normalized2(vec.sub2(self.b, self.a)) orelse .{ 1, 0 };
+        return self.edge().startTangent();
     }
 
     fn endTangent(self: Piece) Vec2 {
-        if (self.arc) |arc| return arcTangent(self.b, arc);
-        return vec.normalized2(vec.sub2(self.b, self.a)) orelse .{ 1, 0 };
+        return self.edge().endTangent();
     }
 };
-
-fn arcTangent(p: Vec2, arc: Arc) Vec2 {
-    const radial = vec.normalized2(vec.sub2(p, arc.c)) orelse return .{ 1, 0 };
-    return if (arc.ccw) vec.perp2(radial) else vec.scale2(vec.perp2(radial), -1);
-}
 
 /// The loop's edges as pieces in its order, appended to `pieces` (which `allocator` owns),
 /// each knowing the one after it (by index: a piece is a coedge, which the sheet numbers
@@ -122,17 +119,8 @@ fn loopPieces(allocator: std.mem.Allocator, sheet: *const Body, l: anytype, piec
     const first: u32 = @intCast(pieces.items.len);
     var it = traverse.Coedges.init(sheet, l);
     while (it.next() catch return corrupt(diag)) |c| {
-        const coedge = sheet.coedge(c);
-        const e = sheet.edge(coedge.edge);
-        const to = sheet.coedgeEnd(c);
-        const a = flat(sheet.point(sheet.coedgeStart(c)));
-        const b = flat(sheet.point(to));
-        const arc: ?Arc = switch (sheet.geometry.curve(e.curve)) {
-            .line => null,
-            .circle => |circle| .{ .c = flat(circle.c), .r = circle.r, .ccw = circle.ccwAbout(vec.Z3, coedge.same_sense) },
-            else => return diag.fail(error.NotRepresentable, .{ .code = .not_implemented, .entity = .of(.edge, @backingInt(coedge.edge)), .label = "a sketch edge that is neither a line nor an arc" }),
-        };
-        try pieces.append(allocator, .{ .a = a, .b = b, .arc = arc, .to = to, .after = @intCast(pieces.items.len + 1) });
+        const edge = try boolean.inputEdge(sheet, c, diag);
+        try pieces.append(allocator, .{ .a = edge.a, .b = edge.b, .arc = edge.arc, .to = sheet.coedgeEnd(c), .after = @intCast(pieces.items.len + 1) });
     }
     if (pieces.items.len > first) pieces.items[pieces.items.len - 1].after = first;
 }
@@ -204,10 +192,6 @@ fn corners(allocator: std.mem.Allocator, pieces: []const Piece, delta: f64, zone
         }
     }
     return next;
-}
-
-fn flat(p: vec.Vec3) Vec2 {
-    return .{ p[0], p[1] };
 }
 
 /// The band a boundary sweeps, as regions of the overlay's current input: every region a
@@ -405,5 +389,5 @@ fn linesMeet(p: Vec2, u: Vec2, q: Vec2, v: Vec2) ?Vec2 {
 }
 
 fn corrupt(diag: *Diagnostics) Error {
-    return diag.fail(error.NotValid, .{ .code = .loop_not_closed, .label = "the sketch" });
+    return diagnostics.corrupt(diag, "the sketch");
 }
