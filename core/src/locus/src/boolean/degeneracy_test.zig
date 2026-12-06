@@ -28,6 +28,7 @@ const point_in_body = @import("../query/point_in_body.zig");
 const FaceIndex = @import("../query/index.zig").FaceIndex;
 const trim = @import("trim.zig");
 const helpers = @import("pipeline_test.zig");
+const test_moves = @import("../test_moves.zig");
 const box = helpers.box;
 const sound = helpers.sound;
 const volume = helpers.volume;
@@ -70,6 +71,11 @@ const RIDGE_LIFTS = [_]f64{ 1e-5, -1e-5 };
 /// turned about the ridge: a wedge over y = 0, a wedge under it, a wedge whose shallow face
 /// is a strip `RIDGE_STRIP` wide, and a block notched down to the ridge, its edge there
 /// concave.
+/// The mirrors of a ridge prism, through the middle of its ridge (`RIDGE_MIDDLE`): none, in
+/// x (across the ridge) and in z (along it), each taking the plate the ridge lies on onto
+/// itself. Not in y: that puts the prism into the plate.
+const RIDGE_MIRRORS = [_]?Vec3{ null, vec.X3, vec.Z3 };
+const RIDGE_MIDDLE: Vec3 = .{ 0, 0, 1 };
 pub const RIDGE_WEDGE = [_]vec.Vec2{ .{ 0, 0 }, .{ 3, 0 }, .{ -1, 1 } };
 pub const RIDGE_WEDGE_UNDER = [_]vec.Vec2{ .{ 0, 0 }, .{ -1, -1 }, .{ 3, 0 } };
 const RIDGE_STRIP: f64 = 1e-3;
@@ -80,11 +86,10 @@ pub const RIDGE_NOTCHED = [_]vec.Vec2{ .{ -4, -3 }, .{ 3, -3 }, .{ 3, 0 }, .{ 0,
 /// paves hold it) and past it (2.1e-5).
 const RIDGE_STRIP_TURN_ON: f64 = 0.018;
 const RIDGE_STRIP_TURN_OFF: f64 = 0.021;
-/// The tolerance and the gap of the tests of gaps carried over (audit step D), how far
-/// out they move (`carriedMoves`), and the apex's distance off the block's side.
+/// The tolerance and the gap of the tests of gaps carried over (audit step D), and the
+/// apex's distance off the block's side.
 const CARRIED_TOL = Tolerance.fromZone(1e-4);
 const CARRIED_GAP: f64 = 1e-4;
-const CARRIED_FAR: Vec3 = .{ 3e5, -3e5, 3e5 };
 const CARRIED_SIDE: f64 = 1e-4;
 /// How far under the block's gapped top edge the apex lies: past the tolerance and the
 /// zone from the edge's line, within the two gaps; and past them.
@@ -869,7 +874,7 @@ const EM_SHIFTS = [_]Vec3{ vec.ZERO3, .{ 3e5, -3e5, 3e5 } };
 /// `EK_FIRST_NUDGE`, joined with one over `EK_SECOND` nudged `EK_SECOND_NUDGE`; then the hull
 /// of `EK_HULL` scaled `EK_HULL_SCALE`, nudged by each of `EK_HULL_NUDGES`: the find's, and
 /// 5e-6 less in x or more in y (refused before the find's rule), then 5e-6 more in x or
-/// less in y (made); the first `EK_REFUSED` refused. Moved 3e5 out by `EK_FAR`.
+/// less in y (made); the first `EK_REFUSED` refused. Moved by `test_moves`.
 const EK_FIRST = [2]Vec3{ .{ 1, 3, 0 }, .{ 4, 4, 0 } };
 const EK_XSECTS: f64 = 2.1;
 const EK_FIRST_AXIS: Vec3 = .{ 1, 2, 3 };
@@ -881,14 +886,13 @@ const EK_HULL = [_]Vec3{ .{ 3, 0, 2 }, .{ 3, 4, 0 }, .{ 1, 1, 3 }, .{ 4, 4, 3 },
 const EK_HULL_SCALE: Vec3 = .{ 1, 0.5, 1 };
 const EK_HULL_NUDGES = [_]Vec3{ .{ 5e-6, 5e-6, 2e-3 }, .{ 0, 5e-6, 2e-3 }, .{ 5e-6, 1e-5, 2e-3 }, .{ 1e-5, 5e-6, 2e-3 }, .{ 5e-6, 0, 2e-3 } };
 const EK_REFUSED: usize = 3;
-const EK_FAR: Vec3 = .{ 3e5, -3e5, 3e5 };
 /// The solids of the tests of a strip's probe at a face's boundary to rounding (the local
 /// session's find eo on 621b9ee0, as the fuzzer drew it): the box over `EO_BOX` nudged
 /// `EO_BOX_NUDGE`, the plate `EO_XSECTS` intersection tolerances thick about z = 4 over
 /// `EO_PLATE`, nudged `EO_PLATE_NUDGE` (in z the tolerance and one band of D27's at the
 /// plate's size) and, in z, `EO_LIFT_BANDS` of that band (`EO_BAND`, 64 ulps of 4) more: the
 /// find's, the tolerance to the band, bands about it and halves; the hull of `EO_HULL` scaled `EO_HULL_SCALE` and nudged
-/// `EO_HULL_NUDGE`. Moved 3e5 out by `EO_FAR`.
+/// `EO_HULL_NUDGE`. Moved by `test_moves`.
 const EO_BOX = [2]Vec3{ .{ 1, 3, 0 }, .{ 2, 4, 4 } };
 const EO_BOX_NUDGE: Vec3 = .{ -2e-5, 1e-5, -1e-5 };
 const EO_PLATE = [2]Vec3{ .{ 2, 3, 4 }, .{ 4, 4, 4 } };
@@ -899,7 +903,6 @@ const EO_LIFT_BANDS = [_]f64{ 0, -1, 1, -2, 2, -3, 3, -0.5, 0.5 };
 const EO_HULL = [_]Vec3{ .{ 2, 1, 4 }, .{ 4, 3, 1 }, .{ 2, 4, 2 }, .{ 2, 2, 4 }, .{ 1, 3, 4 }, .{ 4, 1, 0 } };
 const EO_HULL_SCALE: Vec3 = .{ 0.5, 1, 0.5 };
 const EO_HULL_NUDGE: Vec3 = .{ -5e-6, -2e-5, 1e-5 };
-const EO_FAR: Vec3 = .{ 3e5, -3e5, 3e5 };
 
 fn polyhedron(points: []const Vec3, triangles: []const [3]u32) !Body {
     var diag = Diagnostics.init(talloc.allocator());
@@ -3856,8 +3859,9 @@ test "degeneracy: a hull's top at the angular tolerance to a plate's or past it,
 
 /// The prism of cross-section `profile` (x and y, `RIDGE_*`) along z from 0 to 2, turned by
 /// `turn` about its ridge (the z axis: positive lifts the face along +x off y = 0, negative
-/// dips it under), mirrored in x or not, then lifted by `lift` in y.
-pub fn ridgePrism(profile: []const vec.Vec2, turn: f64, mirrored: bool, lift: f64) !Body {
+/// dips it under), mirrored through its ridge's middle by `mirror` (`RIDGE_MIRRORS`) or
+/// not, then lifted by `lift` in y.
+pub fn ridgePrism(profile: []const vec.Vec2, turn: f64, mirror: ?Vec3, lift: f64) !Body {
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var sheet = try primitives.polygon(talloc.allocator(), tol, profile, &diag);
@@ -3865,7 +3869,7 @@ pub fn ridgePrism(profile: []const vec.Vec2, turn: f64, mirrored: bool, lift: f6
     var drawn = try @import("../construct/sweep.zig").extrude(talloc.allocator(), &sheet, .{ 0, 0, 2 }, .{}, &diag);
     defer drawn.deinit();
     var place = mat.Affine.rotateAbout(vec.ZERO3, vec.Z3, turn);
-    if (mirrored) place = mat.Affine.mirror(vec.X3).compose(&place);
+    if (mirror) |n| place = mat.Affine.translate(vec.scale(n, 2 * vec.dot(n, RIDGE_MIDDLE))).compose(&mat.Affine.mirror(n)).compose(&place);
     place = mat.Affine.translate(.{ 0, lift, 0 }).compose(&place);
     return @import("../construct/transform.zig").transform(talloc.allocator(), &drawn, &place, .{}, &diag);
 }
@@ -3906,18 +3910,18 @@ test "degeneracy: a wedge resting on its ridge in a plate's face, its face besid
     // dips under it, a ridge within the tolerance of the face on it
     var plate = try box(.{ -5, -2, -1 }, .{ 5, 0, 3 });
     defer plate.deinit();
-    for (RIDGE_TURNS) |turn| for ([_]f64{ 1, -1 }) |sign| for ([_]bool{ false, true }) |mirrored| {
+    for (RIDGE_TURNS) |turn| for ([_]f64{ 1, -1 }) |sign| for (RIDGE_MIRRORS) |mirror| {
         // Mirrored at the angular tolerance only: the other turns' mirrors add no branch
-        if (mirrored and turn != TURN_AT_ANGLE) continue;
-        errdefer std.debug.print("turned {d}, mirrored {}\n", .{ sign * turn, mirrored });
-        var wedge = try ridgePrism(&RIDGE_WEDGE, sign * turn, mirrored, 0);
+        if (mirror != null and turn != TURN_AT_ANGLE) continue;
+        errdefer std.debug.print("turned {d}, mirrored {any}\n", .{ sign * turn, mirror });
+        var wedge = try ridgePrism(&RIDGE_WEDGE, sign * turn, mirror, 0);
         defer wedge.deinit();
         try expectSolidCounts(&plate, &wedge, if (sign > 0) 2 else 1, @intFromBool(sign < 0));
     };
     // Lifted: the rising face's ridge under the plate's face, the dipping one's over it
     for ([_]f64{ 1, -1 }, [_]f64{ RIDGE_LIFTS[1], RIDGE_LIFTS[0] }) |sign, lift| {
         errdefer std.debug.print("turned {d}, lifted {e}\n", .{ sign * TURN_AT_ANGLE, lift });
-        var wedge = try ridgePrism(&RIDGE_WEDGE, sign * TURN_AT_ANGLE, false, lift);
+        var wedge = try ridgePrism(&RIDGE_WEDGE, sign * TURN_AT_ANGLE, null, lift);
         defer wedge.deinit();
         try expectSolidCounts(&plate, &wedge, if (sign > 0) 2 else 1, @intFromBool(sign < 0));
     }
@@ -3934,13 +3938,13 @@ test "degeneracy: a box's edge along a wedge's ridge, the wedge's face over the 
     defer under.deinit();
     for (RIDGE_TURNS) |turn| for ([_]f64{ 1, -1 }) |sign| {
         errdefer std.debug.print("under the shallow face, turned {d}\n", .{sign * turn});
-        var wedge = try ridgePrism(&RIDGE_WEDGE, sign * turn, false, 0);
+        var wedge = try ridgePrism(&RIDGE_WEDGE, sign * turn, null, 0);
         defer wedge.deinit();
         try expectSolidCounts(&under, &wedge, if (sign > 0) 2 else 1, @intFromBool(sign < 0));
     };
     var beside = try box(.{ -5, -2, -1 }, .{ 0, 0, 3 });
     defer beside.deinit();
-    var wedge = try ridgePrism(&RIDGE_WEDGE, TURN_AT_ANGLE, false, 0);
+    var wedge = try ridgePrism(&RIDGE_WEDGE, TURN_AT_ANGLE, null, 0);
     defer wedge.deinit();
     try expectSolidCounts(&beside, &wedge, 2, 0);
 }
@@ -3963,9 +3967,9 @@ test "degeneracy: two wedges ridge to ridge, their facing faces shallow to each 
     };
     for (cases) |case| {
         errdefer std.debug.print("the lower turned {d}, the upper {d}\n", .{ case.under, case.over });
-        var lower = try ridgePrism(&RIDGE_WEDGE_UNDER, case.under, false, 0);
+        var lower = try ridgePrism(&RIDGE_WEDGE_UNDER, case.under, null, 0);
         defer lower.deinit();
-        var upper = try ridgePrism(&RIDGE_WEDGE, case.over, false, 0);
+        var upper = try ridgePrism(&RIDGE_WEDGE, case.over, null, 0);
         defer upper.deinit();
         try expectSolidCounts(&lower, &upper, case.solids, case.common);
     }
@@ -3987,11 +3991,11 @@ test "degeneracy: a wedge's strip past the angular tolerance to a plate's face, 
     defer under.deinit();
     for ([_]f64{ 1, -1 }) |sign| {
         errdefer std.debug.print("turned {d} or {d}\n", .{ sign * RIDGE_STRIP_TURN_ON, sign * RIDGE_STRIP_TURN_OFF });
-        var on = try ridgePrism(&RIDGE_STRIPPED, sign * RIDGE_STRIP_TURN_ON, false, 0);
+        var on = try ridgePrism(&RIDGE_STRIPPED, sign * RIDGE_STRIP_TURN_ON, null, 0);
         defer on.deinit();
         try expectSolidCounts(&plate, &on, 1, 0);
         try expectSolidCounts(&under, &on, 1, 0);
-        var off = try ridgePrism(&RIDGE_STRIPPED, sign * RIDGE_STRIP_TURN_OFF, false, 0);
+        var off = try ridgePrism(&RIDGE_STRIPPED, sign * RIDGE_STRIP_TURN_OFF, null, 0);
         defer off.deinit();
         try expectSolidCounts(&plate, &off, if (sign > 0) 2 else 1, @intFromBool(sign < 0));
     }
@@ -4009,7 +4013,7 @@ test "degeneracy: a block notched down to an edge in a plate's face, the notch's
     defer plate.deinit();
     for (RIDGE_TURNS) |turn| for ([_]f64{ 1, -1 }) |sign| {
         errdefer std.debug.print("turned {d}\n", .{sign * turn});
-        var notched = try ridgePrism(&RIDGE_NOTCHED, sign * turn, false, 0);
+        var notched = try ridgePrism(&RIDGE_NOTCHED, sign * turn, null, 0);
         defer notched.deinit();
         try expectSolidCounts(&plate, &notched, 1, 1);
         var rest = try sound(&notched, &plate, .difference);
@@ -4042,7 +4046,7 @@ test "degeneracy: a keel in a plate's face, both faces of it shallow to the plat
     for (cases) |case| {
         errdefer std.debug.print("left {d}, right {d}, lifted {e}\n", .{ case.left, case.right, case.lift });
         const profile = [_]vec.Vec2{ .{ 0, 0 }, .{ 3, 3 * @tan(case.right) }, .{ 3, 1 }, .{ -3, 1 }, .{ -3, 3 * @tan(case.left) } };
-        var keel = try ridgePrism(&profile, 0, false, case.lift);
+        var keel = try ridgePrism(&profile, 0, null, case.lift);
         defer keel.deinit();
         try expectSolidCounts(&plate, &keel, case.solids, case.common);
     }
@@ -4050,7 +4054,7 @@ test "degeneracy: a keel in a plate's face, both faces of it shallow to the plat
     // each other and of the plate's face, which is within the tolerance of both by the
     // ridge (`pave.sandwiched`, the same angle deciding "parallel" there)
     const blade = [_]vec.Vec2{ .{ 0, 0 }, .{ 3, 3 * @tan(0.004) }, .{ 3, 3 * @tan(0.012) } };
-    var knife = try ridgePrism(&blade, 0, false, 0);
+    var knife = try ridgePrism(&blade, 0, null, 0);
     defer knife.deinit();
     try expectRefused(&plate, &knife, .below_feature_size);
     try expectRefused(&knife, &plate, .below_feature_size);
@@ -6536,14 +6540,7 @@ test "degeneracy: a crossing paved on a hull's edge by its corner, off the face'
     defer second.deinit();
     var running = try sound(&first, &second, .@"union");
     defer running.deinit();
-    const moves = [_]mat.Affine{
-        mat.Affine.translate(vec.ZERO3),
-        mat.Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        mat.Affine.rotate(vec.Z3, std.math.pi),
-        mat.Affine.mirror(vec.X3),
-        mat.Affine.translate(EK_FAR),
-        mat.Affine.translate(EK_FAR).compose(&mat.Affine.mirror(vec.X3)),
-    };
+    const moves = test_moves.AFFINES;
     for (EK_HULL_NUDGES, 0..) |nudge, n| {
         var drawn = try fuzzHullPlaced(&EK_HULL, vec.Z3, 0, EK_HULL_SCALE, vec.ZERO3, nudge);
         defer drawn.deinit();
@@ -6582,14 +6579,7 @@ test "degeneracy: a strip's probe the tolerance from a face's boundary to roundi
     // find's, each move, either order of the union, all three operations either way round:
     // made, sound, and alike to the in-place counts
     const half = EO_XSECTS * tol.xsect / 2;
-    const moves = [_]mat.Affine{
-        mat.Affine.translate(vec.ZERO3),
-        mat.Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        mat.Affine.rotate(vec.Z3, std.math.pi),
-        mat.Affine.mirror(vec.X3),
-        mat.Affine.translate(EO_FAR),
-        mat.Affine.translate(EO_FAR).compose(&mat.Affine.mirror(vec.X3)),
-    };
+    const moves = test_moves.AFFINES;
     const transform = @import("../construct/transform.zig").transform;
     var hull_drawn = try fuzzHullPlaced(&EO_HULL, vec.Z3, 0, EO_HULL_SCALE, vec.ZERO3, EO_HULL_NUDGE);
     defer hull_drawn.deinit();
@@ -6629,16 +6619,9 @@ test "degeneracy: a strip's probe the tolerance from a face's boundary to roundi
     }
 }
 
-/// The moves of the tests of gaps carried over (audit step D): in place, a quarter turn
-/// about z, mirrored in x, 3e5 out and 3e5 out mirrored.
-fn carriedMoves() [5]mat.Affine {
-    return .{
-        mat.Affine.translate(vec.ZERO3),
-        mat.Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        mat.Affine.mirror(vec.X3),
-        mat.Affine.translate(CARRIED_FAR),
-        mat.Affine.translate(CARRIED_FAR).compose(&mat.Affine.mirror(vec.X3)),
-    };
+/// The moves of the tests of gaps carried over (audit step D): `test_moves`.
+fn carriedMoves() [test_moves.MOVES.len]mat.Affine {
+    return test_moves.AFFINES;
 }
 
 /// `body` moved by `move` (`construct/transform`).

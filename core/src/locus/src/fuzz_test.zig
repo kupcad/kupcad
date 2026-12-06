@@ -56,6 +56,7 @@ const sweep = @import("construct/sweep.zig");
 const transform = @import("construct/transform.zig");
 const section = @import("boolean/section.zig");
 const Affine = @import("math/mat.zig").Affine;
+const test_moves = @import("test_moves.zig");
 const solid_query = struct {
     const FaceIndex = @import("query/index.zig").FaceIndex;
     const raycast = @import("query/raycast.zig");
@@ -330,8 +331,6 @@ const FE_TURN: f64 = 1e-9;
 const FE_SECOND_MOVE: vec.Vec3 = .{ -1, 0, 0 };
 const FE_SECOND_NUDGE: vec.Vec3 = .{ 0, -2e-4, 2.0000000143529634e-4 };
 const FE_LIFTS = [_]f64{ 0, -1e-8, 5e-9, -2e-8, 1e-8, -1e-7, 1e-7 };
-/// The first of the test's moves out to 3e5, where D27's band is wider.
-const FE_FAR_MOVES = 4;
 /// Find fa (the locus session on 419c261b, run 67819), as the fuzzer drew it: the plate
 /// over `FA_PLATE` scaled by a half, moved `FA_PLATE_MOVE` and nudged `FA_PLATE_NUDGE` at
 /// a zone of 1e-4, joined with the box over `FA_BOX` turned 1e-6 about y through the
@@ -1105,10 +1104,8 @@ const HT_NUDGES = [_]f64{ 0, 5e-6, -5e-6, 1e-5, -1e-5 };
 const HU_HULL = [_]vec.Vec3{ .{ 2, 0, 4 }, .{ 2, 4, 0 }, .{ 2, 4, 0 }, .{ 4, 2, 2 }, .{ 4, 0, 3 }, .{ 4, 2, 1 } };
 const HU_TURNS = [_]f64{ 0.014142253476507214, 0.014142253476507214 * (1 - 1e-9), 0.014142253476507214 * (1 + 1e-9), 0.0141, 0.0142 };
 /// Find hv (the locus_solids session on 6b2acd45, run 232164), as the fuzzer drew it: the
-/// hull's points; the difference's moves (in place, turned about z, mirrored, far), and how
-/// far under the plane the side's corners lie, in zones.
+/// hull's points, and how far under the plane the side's corners lie, in zones.
 const HV_HULL = [_]vec.Vec3{ .{ 3, 4, 0 }, .{ 4, 3, 0 }, .{ 3, 2, 1 }, .{ 3, 4, 2 }, .{ 2, 4, 0 }, .{ 0, 3, 4 }, .{ 0, 4, 1 } };
-const HV_MOVES = [_]Affine{ Affine.translate(vec.ZERO3), Affine.rotate(vec.Z3, 0.3), Affine.mirror(vec.X3), Affine.translate(.{ 3e5, -2e5, 0 }) };
 const HV_UNDER = [_]f64{ 0.3, 0.6, 0.9 };
 /// Find hw (the locus session on 6b2acd45, run 106847), as the fuzzer drew it: the two
 /// hulls' points.
@@ -1140,16 +1137,10 @@ const IA_FAR_TURN = 1e-9;
 const IA_FAR: vec.Vec3 = .{ 1e5, -2e5, 3e5 };
 const IA_CUTTER_NUDGE = 1.9999999943156583e-5;
 const IA_CUTTER_NUDGES = [_]f64{ IA_CUTTER_NUDGE, IA_CUTTER_NUDGE - 6e-14, IA_CUTTER_NUDGE + 6e-14, IA_CUTTER_NUDGE - 1e-13, IA_CUTTER_NUDGE + 1e-13, IA_CUTTER_NUDGE - 1e-12, IA_CUTTER_NUDGE + 1e-12, IA_CUTTER_NUDGE - 1e-9 };
-/// The families' six moves (`expectMovedAlike`): in place, a quarter and a half turn about
-/// z, mirrored, far out, far out mirrored.
-const GI_MOVES = [_]Affine{
-    Affine.translate(vec.ZERO3),
-    Affine.rotate(vec.Z3, std.math.pi / 2.0),
-    Affine.rotate(vec.Z3, std.math.pi),
-    Affine.mirror(vec.X3),
-    Affine.translate(EI_FAR),
-    Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-};
+/// The families' moves (`test_moves`, `expectMovedAlike`): in place, a quarter and a half
+/// turn about z, mirrored in x, y and z, far out, far out mirrored, far out turned and
+/// mirrored.
+const MOVES = test_moves.AFFINES;
 /// Find hc (the locus session on e2f02498, run 763093), as the fuzzer drew it, all at the
 /// tests' zone: the hull of `HC_HULL` nudged `HC_HULL_NUDGE`, its y each of
 /// `HC_HULL_LIFTS`, joined with the box over `HC_BOX` scaled `HC_BOX_SCALE` and nudged
@@ -3326,14 +3317,7 @@ test "Fuzz solids: a point past a wedge's thin edge, between its faces' planes, 
     // side, met from inside; the section held it outside. A ray within the zone of an edge
     // has met the edge and says nothing (`point_in_body.passesEdge`). The box turned
     // `EP_TURNS`, the plate lifted `EP_LIFTS`, moved by each of the moves, either way round
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
@@ -3415,14 +3399,7 @@ test "Fuzz solids: a point under a plate, beside a box whose corner its bottom's
     // boundary (`in_face.betweenLineAndChord`). The plate's front nudged by each of
     // `EQ_PLATE_Y_NUDGES`, moved by each of the moves, the union either way round: the
     // probes outside, and the step with the hull through the solids oracles
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var box_shape = try boxFrom(EQ_BOX[0], EQ_BOX[1], tol, &diag);
@@ -3478,14 +3455,7 @@ test "Fuzz solids: a face across a union's corner edge just past the tolerance f
     // end the paves put off the face is in it only where the face's loops hold its middle
     // (`pave.lies`). The side at `ET_OFF_FACE`, moved by each of the moves, every operation
     // either way round through the solids oracles
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var points: [ET_HULL.len]vec.Vec3 = undefined;
@@ -3531,14 +3501,7 @@ test "Fuzz solids: a hull's apex at a thin wall's top corner, a sliver of its fa
     // third corner, under the top, puts the triangle inside. The apex at `EU_HULL_LIFTS`,
     // moved by each of the moves, every operation either way round through the solids
     // oracles
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var first_shape = try euWall(.{ 2, 1, 0 }, .{ 3, 2, 0 }, .{ 4, 4, 4 }, EU_WALL_XSECTS[0], &diag);
@@ -3597,14 +3560,7 @@ test "Fuzz solids: a common block whose faces' planes tie with the other operand
     // out), the chain moved by each of the moves, the union and the intersection made or
     // refused alike either way round, every operation through the solids oracles
     const coarse = tolerance.Tolerance.fromZone(EV_COARSE);
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var plate_shape = try boxFrom(EV_PLATE[0], EV_PLATE[1], coarse, &diag);
@@ -3666,14 +3622,7 @@ test "Fuzz solids: a fragment whose corners lie on one side of a face it crosses
     // face), the turn only where they cross it. The wall lifted by each of
     // `EW_WALL_LIFTS`, the chain moved by each of the moves, every operation either way
     // round decided alike and through the solids oracles
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
@@ -3734,14 +3683,7 @@ test "Fuzz solids: a section beside a face by its loops, the face's boundary wit
     // (`below_feature_size`; `pave.Filler.lies`). The plate lifted by each of
     // `EX_PLATE_LIFTS`, the chain moved by each of the moves, every operation either way
     // round decided alike and through the solids oracles
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const tetra: GapShape = .{ .kind = .tetrahedron, .at = EX_TETRA_AT, .lo = vec.ZERO3, .hi = vec.ZERO3, .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, 3).? };
@@ -3802,14 +3744,7 @@ test "Fuzz solids: plates in one plane at three corners of their overlap and pas
     // all four corners merge or none, and refused where the gaps run past what the paves
     // hold), the plates moved by each of the moves, every operation either way round
     // decided alike and through the solids oracles, turned and mirrored as in place
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     const zone = tolerance.Tolerance.fromZone(FE_ZONE);
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
@@ -3835,8 +3770,8 @@ test "Fuzz solids: plates in one plane at three corners of their overlap and pas
         }
         // Turned and mirrored in place as in place; far out, mirrored as not
         for (outcomes[1..], 1..) |outcome, m| {
-            errdefer std.debug.print("the second plate lifted {e} more, move {d}: {any}, unmoved or near {any}\n", .{ lift, m, outcome, outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES] });
-            try testing.expectEqualDeep(outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES], outcome);
+            errdefer std.debug.print("the second plate lifted {e} more, move {d}: {any}, unmoved or near {any}\n", .{ lift, m, outcome, outcomes[test_moves.of(m).base] });
+            try testing.expectEqualDeep(outcomes[test_moves.of(m).base], outcome);
         }
     }
 }
@@ -3857,14 +3792,7 @@ test "Fuzz solids: a sliver of a fragment beside its section with a face a hair 
     // each of `FA_CUTTER_LIFTS`, the chain moved by each of the moves, the union and the
     // intersection decided alike either way round, every operation through the solids
     // oracles
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     const plate_tol = tolerance.Tolerance.fromZone(PLATE_ZONE);
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
@@ -3916,14 +3844,7 @@ test "Fuzz solids: a strip of a wall's face beside its section with a plate's en
     // wall shifted by each of `FD_WALL_SHIFTS`, the chain moved by each of the moves, the
     // union and the intersection decided alike either way round, every operation through
     // the solids oracles
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     const plate_tol = tolerance.Tolerance.fromZone(PLATE_ZONE);
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
@@ -3980,14 +3901,7 @@ test "Fuzz solids: a box's corner put on a hull's edge past the tolerance, its g
     // body's record (`simplify.lineHolds`). The box shifted by each of `FB_BOX_SHIFTS`, the
     // chain moved by each of the moves, the union and the intersection decided alike either
     // way round, every operation through the solids oracles
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
@@ -4034,14 +3948,7 @@ test "Fuzz solids: a piece two edges of one solid hold takes the line its faces 
     // second plate nudged by each of `FC_SECOND_SHIFTS` more in x, the chain moved by each
     // of the moves, the union and the intersection decided alike either way round, every
     // operation through the solids oracles, turned and mirrored as in place
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     const plate_tol = tolerance.Tolerance.fromZone(PLATE_ZONE);
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
@@ -4075,8 +3982,8 @@ test "Fuzz solids: a piece two edges of one solid hold takes the line its faces 
         }
         // Turned and mirrored in place as in place; far out, mirrored as not
         for (outcomes[1..], 1..) |outcome, m| {
-            errdefer std.debug.print("the second plate shifted {e} more, move {d}: {any}, unmoved or near {any}\n", .{ shift, m, outcome, outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES] });
-            try testing.expectEqualDeep(outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES], outcome);
+            errdefer std.debug.print("the second plate shifted {e} more, move {d}: {any}, unmoved or near {any}\n", .{ shift, m, outcome, outcomes[test_moves.of(m).base] });
+            try testing.expectEqualDeep(outcomes[test_moves.of(m).base], outcome);
         }
     }
 }
@@ -4099,14 +4006,7 @@ test "Fuzz solids: a section along a face's boundary is joined by its run whiche
     // `FG_WALL_SHIFTS` more in y, the chain moved by each of the moves from its first
     // solids, the union and the intersection decided alike either way round, every
     // operation through the solids oracles, mirrored as not
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FG_HULL, &diag);
@@ -4141,9 +4041,9 @@ test "Fuzz solids: a section along a face's boundary is joined by its run whiche
         // place or refused, the corner at the band's edge rounded into it (D27, as
         // `oracle.expectMovedWhole` allows a step moved whole)
         for (outcomes[1..], 1..) |outcome, m| {
-            const unmirrored = outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES];
+            const unmirrored = outcomes[test_moves.of(m).base];
             errdefer std.debug.print("the box shifted {d} more, the wall {e}, move {d}: {any}, unmoved or near {any}\n", .{ box_shift, shift, m, outcome, unmirrored });
-            if (m == 1 or m == 2) {
+            if (test_moves.of(m).turned) {
                 if (std.meta.eql(outcome, unmirrored)) continue;
                 for (outcome) |op| try testing.expect(op == .refused);
             } else try testing.expectEqualDeep(unmirrored, outcome);
@@ -4170,14 +4070,7 @@ test "Fuzz solids: a fragment in the plane of a face of the other beside that fa
     // more in x and each of `FH_BOX_LIFTS` more in z, the chain moved by each of the moves,
     // the union and the intersection decided alike either way round, every operation
     // through the solids oracles
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     const plate_tol = tolerance.Tolerance.fromZone(PLATE_ZONE);
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
@@ -4224,14 +4117,7 @@ test "Fuzz solids: two faces in one plane are overlaid at their model's rounding
     // `FJ_WALL_LIFTS` and the box shifted by each of `FJ_BOX_SHIFTS`, the pair moved by
     // each of the moves, the union and the intersection decided alike either way round,
     // every operation through the solids oracles, mirrored as not
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var box_shape = try boxFrom(FJ_BOX[0], FJ_BOX[1], tol, &diag);
@@ -4256,9 +4142,9 @@ test "Fuzz solids: two faces in one plane are overlaid at their model's rounding
         // place or refused, a distance at the band's edge rounded into it (D27, as
         // `oracle.expectMovedWhole` allows a step moved whole)
         for (outcomes[1..], 1..) |outcome, m| {
-            const unmirrored = outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES];
+            const unmirrored = outcomes[test_moves.of(m).base];
             errdefer std.debug.print("the box shifted {e} more, the wall lifted {e}, move {d}: {any}, unmoved or near {any}\n", .{ shift, lift, m, outcome, unmirrored });
-            if (m == 1 or m == 2) {
+            if (test_moves.of(m).turned) {
                 if (std.meta.eql(outcome, unmirrored)) continue;
                 for (outcome) |op| try testing.expect(op == .refused);
             } else try testing.expectEqualDeep(unmirrored, outcome);
@@ -4284,14 +4170,7 @@ test "Fuzz solids: a seam along an edge of the other shows its side clearly only
     // The box shifted by each of `FK_BOX_SHIFTS` more in x and each of `FK_BOX_LIFTS` more
     // in z, the chain moved by each of the moves, the union and the intersection decided
     // alike either way round, every operation through the solids oracles
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FK_HULL, &diag);
@@ -4341,14 +4220,7 @@ test "Fuzz solids: two faces' marks at one place along their line are not ordere
     // `FO_TOP_SLIDES` more in y, the pair moved by each of the moves, the union and the
     // intersection decided alike either way round, every operation through the solids
     // oracles; and the chain as drawn through the mirrored replay
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
@@ -4423,9 +4295,9 @@ test "Fuzz solids: two faces' marks at one place along their line are not ordere
         // (D27, as `oracle.expectMovedWhole` allows a step moved whole: the union is
         // refused `pinched` turned a quarter or a half, before as since)
         for (outcomes[1..], 1..) |outcome, m| {
-            const unmirrored = outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES];
+            const unmirrored = outcomes[test_moves.of(m).base];
             errdefer std.debug.print("the top box shifted {e} more in x and {e} in y, move {d}: {any}, unmoved or near {any}\n", .{ shift, slide, m, outcome, unmirrored });
-            if (m == 1 or m == 2) {
+            if (test_moves.of(m).turned) {
                 for (outcome, unmirrored) |op, plain| try testing.expect(op == .refused or std.meta.eql(op, plain));
             } else try testing.expectEqualDeep(unmirrored, outcome);
         }
@@ -4448,14 +4320,7 @@ test "Fuzz solids: a tied common block takes the line lying nearer the planes it
     // each of `FP_BOX_SLIDES` more in y and each of `FP_BOX_LIFTS` more in z, the pair
     // moved by each of the moves, the union and the intersection decided alike either way
     // round, every operation through the solids oracles
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FP_HULL, &diag);
@@ -4486,9 +4351,9 @@ test "Fuzz solids: a tied common block takes the line lying nearer the planes it
         // operation as in place or refused, a distance at the band's edge rounded into it
         // (D27, as `oracle.expectMovedWhole` allows a step moved whole)
         for (outcomes[1..], 1..) |outcome, m| {
-            const unmirrored = outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES];
+            const unmirrored = outcomes[test_moves.of(m).base];
             errdefer std.debug.print("the box slid {e} more in y and {e} in z, move {d}: {any}, unmoved or near {any}\n", .{ slide, lift, m, outcome, unmirrored });
-            if (m == 1 or m == 2) {
+            if (test_moves.of(m).turned) {
                 for (outcome, unmirrored) |op, plain| try testing.expect(op == .refused or std.meta.eql(op, plain));
             } else try testing.expectEqualDeep(unmirrored, outcome);
         }
@@ -4512,15 +4377,7 @@ test "Fuzz solids: two faces in one plane whose corners lie the zone apart to ro
     // moved by each of the moves, the union and the intersection decided alike either way
     // round, every operation through the solids oracles, mirrored as not and turned or far
     // as not or refused
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-        Affine.translate(FN_MOVE_SHIFT).compose(&Affine.rotate(vec.Z3, FN_MOVE_TURN)),
-    };
+    const moves = MOVES ++ [_]Affine{Affine.translate(FN_MOVE_SHIFT).compose(&Affine.rotate(vec.Z3, FN_MOVE_TURN))};
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var first_shape = try boxFrom(FQ_FIRST[0], FQ_FIRST[1], tol, &diag);
@@ -4545,9 +4402,9 @@ test "Fuzz solids: two faces in one plane whose corners lie the zone apart to ro
         // each operation made in place made alike or refused (D27: a refusal may move by
         // the band, either way)
         for (outcomes[1..], 1..) |outcome, m| {
-            const unmirrored = outcomes[if (m == 5) 4 else 0];
+            const unmirrored = outcomes[if (test_moves.of(m).exact()) test_moves.of(m).base else 0];
             errdefer std.debug.print("the second box shifted {e} in y, move {d}: {any}, unmoved or near {any}\n", .{ shift, m, outcome, unmirrored });
-            if (m == 3 or m == 5) {
+            if (test_moves.of(m).exact()) {
                 try testing.expectEqualDeep(unmirrored, outcome);
             } else for (outcome, unmirrored) |op, near| {
                 if (near != .refused and !std.meta.eql(op, near)) try testing.expect(op == .refused);
@@ -4573,14 +4430,7 @@ test "Fuzz solids: a coplanar group's plane keeps a face apart from the other op
     // of `FU_BOX_SHIFTS` in x, the pair moved by each of the moves, every operation decided
     // alike either way round through the solids oracles, mirrored as not and turned or far
     // as not or refused
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, FU_PLATE_XSECTS).?;
@@ -4614,9 +4464,9 @@ test "Fuzz solids: a coplanar group's plane keeps a face apart from the other op
         // each operation made in place made alike or refused (D27: a refusal may move by
         // the band, either way)
         for (outcomes[1..], 1..) |outcome, m| {
-            const unmirrored = outcomes[if (m == 5) 4 else 0];
+            const unmirrored = outcomes[if (test_moves.of(m).exact()) test_moves.of(m).base else 0];
             errdefer std.debug.print("the second plate shifted {e}, the box {e} in x, move {d}: {any}, unmoved or near {any}\n", .{ second_shift, box_shift, m, outcome, unmirrored });
-            if (m == 3 or m == 5) {
+            if (test_moves.of(m).exact()) {
                 try testing.expectEqualDeep(unmirrored, outcome);
             } else for (outcome, unmirrored) |op, near| {
                 if (near != .refused and !std.meta.eql(op, near)) try testing.expect(op == .refused);
@@ -4641,15 +4491,7 @@ test "Fuzz solids: a slit where two solids of a union touch along a line bounds 
     // the union decided alike either way round, every operation through the solids oracles;
     // the union made in place moved by each move; the last step's operands mirrored as not,
     // turned as not or refused
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-        Affine.translate(FR_MOVE_SHIFT).compose(&Affine.rotate(vec.normalized(FR_MOVE_AXIS).?, FR_FIRST_TURN)),
-    };
+    const moves = MOVES ++ [_]Affine{Affine.translate(FR_MOVE_SHIFT).compose(&Affine.rotate(vec.normalized(FR_MOVE_AXIS).?, FR_FIRST_TURN))};
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var first_shape = try boxFrom(FR_FIRST[0], FR_FIRST[1], tol, &diag);
@@ -4687,7 +4529,7 @@ test "Fuzz solids: a slit where two solids of a union touch along a line bounds 
                     body.deinit();
                 }
                 // The chain again, moved whole (a mirror is `expectMirrored`'s)
-                if (m != 0 and m != 3 and m != 5) try oracle.expectMovedWhole(&first, &steps, result, &move, vec.length(move.point(vec.ZERO3)) + SOLID_REACH, &diag);
+                if (m != 0 and !test_moves.of(m).mirrored) try oracle.expectMovedWhole(&first, &steps, result, &move, vec.length(move.point(vec.ZERO3)) + SOLID_REACH, &diag);
             }
         }
         if (made) |*result| try oracle.expectMirrored(&first, &steps, result, SOLID_REACH, &diag);
@@ -4695,9 +4537,9 @@ test "Fuzz solids: a slit where two solids of a union touch along a line bounds 
         // each operation made in place made alike or refused (D27: a refusal may move by
         // the band, either way)
         for (outcomes[1..], 1..) |outcome, m| {
-            const unmirrored = outcomes[if (m == 5) 4 else 0];
+            const unmirrored = outcomes[if (test_moves.of(m).exact()) test_moves.of(m).base else 0];
             errdefer std.debug.print("the third box shifted {e} in y, move {d}: {any}, unmoved or near {any}\n", .{ shift, m, outcome, unmirrored });
-            if (m == 3 or m == 5) {
+            if (test_moves.of(m).exact()) {
                 try testing.expectEqualDeep(unmirrored, outcome);
             } else for (outcome, unmirrored) |op, near| {
                 if (near != .refused and !std.meta.eql(op, near)) try testing.expect(op == .refused);
@@ -4721,15 +4563,7 @@ test "Fuzz solids: a coplanar group's plane holding it to rounding refuses where
     // shifted by each of `FN_BOX_SHIFTS` in y, the chain moved whole by each of the moves,
     // the last union decided alike either way round, every operation through the solids
     // oracles; the last step's operands mirrored as not, turned as not or refused
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-        Affine.translate(FN_MOVE_SHIFT).compose(&Affine.rotate(vec.Z3, FN_MOVE_TURN)),
-    };
+    const moves = MOVES ++ [_]Affine{Affine.translate(FN_MOVE_SHIFT).compose(&Affine.rotate(vec.Z3, FN_MOVE_TURN))};
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
@@ -4773,16 +4607,16 @@ test "Fuzz solids: a coplanar group's plane holding it to rounding refuses where
             outcomes[m] = try expectStepEitherWay(&a, &b, &diag);
             // The chain again, moved whole (a mirror is `expectMirrored`'s: a chain
             // mirrored may pick another of a run's equal joins, `simplify.decide`)
-            if (made) |*result| if (m != 0 and m != 3 and m != 5) try oracle.expectMovedWhole(&first, &steps, result, &move, vec.length(move.point(vec.ZERO3)) + SOLID_REACH, &diag);
+            if (made) |*result| if (m != 0 and !test_moves.of(m).mirrored) try oracle.expectMovedWhole(&first, &steps, result, &move, vec.length(move.point(vec.ZERO3)) + SOLID_REACH, &diag);
         }
         if (made) |*result| try oracle.expectMirrored(&first, &steps, result, SOLID_REACH, &diag);
         // Mirrored as not, in place and far out (a mirror rounds nothing); turned or moved,
         // each operation made in place made alike or refused, a distance at the band's edge
         // rounded into it (D27: a refusal may move by the band, either way)
         for (outcomes[1..], 1..) |outcome, m| {
-            const unmirrored = outcomes[if (m == 5) 4 else 0];
+            const unmirrored = outcomes[if (test_moves.of(m).exact()) test_moves.of(m).base else 0];
             errdefer std.debug.print("the box shifted {e} in y, move {d}: {any}, unmoved or near {any}\n", .{ shift, m, outcome, unmirrored });
-            if (m == 3 or m == 5) {
+            if (test_moves.of(m).exact()) {
                 try testing.expectEqualDeep(unmirrored, outcome);
             } else for (outcome, unmirrored) |op, near| {
                 if (near != .refused and !std.meta.eql(op, near)) try testing.expect(op == .refused);
@@ -4808,14 +4642,7 @@ test "Fuzz solids: a coplanar group's plane chosen by what it moves takes two pl
     // of `FL_SECOND_SHIFTS` in y and lifted by each of `FL_SECOND_LIFTS`, the cutter turned
     // by each of `FL_CUTTER_TURNS`; the chain moved whole by each of the moves, the plates'
     // union decided alike either way round, every operation through the solids oracles
-    const moves = [_]Affine{
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-        Affine.translate(FL_MOVE_SHIFT).compose(&Affine.rotate(vec.Y3, FL_MOVE_TURN)),
-    };
+    const moves = MOVES[1..].* ++ [_]Affine{Affine.translate(FL_MOVE_SHIFT).compose(&Affine.rotate(vec.Y3, FL_MOVE_TURN))};
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const plates = tolerance.Tolerance.fromZone(FL_PLATE_ZONE);
@@ -4881,14 +4708,7 @@ test "Fuzz solids: two crossings of one edge with two edges of a corner, as near
     // the last step's union and intersection decided alike either way round, every
     // operation through the solids oracles; and the chain as drawn through the mirrored
     // replay
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
@@ -4958,9 +4778,9 @@ test "Fuzz solids: two crossings of one edge with two edges of a corner, as near
         // operation as in place or refused, a distance at the band's edge rounded into it
         // (D27, as `oracle.expectMovedWhole` allows a step moved whole)
         for (outcomes[1..], 1..) |outcome, m| {
-            const unmirrored = outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES];
+            const unmirrored = outcomes[test_moves.of(m).base];
             errdefer std.debug.print("the top box slid {e} more in y and lifted {e}, move {d}: {any}, unmoved or near {any}\n", .{ slide, lift, m, outcome, unmirrored });
-            if (m == 1 or m == 2) {
+            if (test_moves.of(m).turned) {
                 for (outcome, unmirrored) |op, plain| try testing.expect(op == .refused or std.meta.eql(op, plain));
             } else try testing.expectEqualDeep(unmirrored, outcome);
         }
@@ -4976,15 +4796,7 @@ test "Fuzz solids: find ft's top box tilted a hair, its two crossings' gaps a ha
     // place, every operation refused below the feature size, and steeper first moved 3e5
     // out, made. To the largest band, steeper first wherever the chain lies. The chain
     // moved whole by each move, each operation's outcome as in place
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.mirror(vec.X3),
-        Affine.mirror(vec.Y3),
-        Affine.mirror(vec.Z3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
@@ -5056,14 +4868,7 @@ test "Fuzz solids: a piece several edges of one operand share with an edge of th
     // and lifted by each of `FX_HULL_LIFTS`, both moved by each of the moves, every
     // operation either way round through the solids oracles; mirrored as not, turned as not
     // or refused
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const gap: GapShape = .{ .kind = .plate, .at = FX_PLATE_AT, .lo = FX_PLATE_LO, .hi = FX_PLATE_HI, .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, FX_PLATE_XSECTS).? };
@@ -5089,9 +4894,9 @@ test "Fuzz solids: a piece several edges of one operand share with an edge of th
         // operation as in place or refused, a distance at the band's edge rounded into it
         // (D27, as `oracle.expectMovedWhole` allows a step moved whole)
         for (outcomes[1..], 1..) |outcome, m| {
-            const unmirrored = outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES];
+            const unmirrored = outcomes[test_moves.of(m).base];
             errdefer std.debug.print("the hull shifted {e} in x and lifted {e}, move {d}: {any}, unmoved or near {any}\n", .{ shift, lift, m, outcome, unmirrored });
-            if (m == 1 or m == 2) {
+            if (test_moves.of(m).turned) {
                 for (outcome, unmirrored) |op, plain| try testing.expect(op == .refused or std.meta.eql(op, plain));
             } else try testing.expectEqualDeep(unmirrored, outcome);
         }
@@ -5112,14 +4917,7 @@ test "Fuzz solids: a pair of marks whose place along two faces' line hangs on th
     // by each of `FZ_FIRST_TURNS` and shifted by each of `FZ_FIRST_SHIFTS` in y, the step
     // moved by each of the moves, every operation either way round through the solids
     // oracles; mirrored as not, turned as not or refused
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FZ_HULL, &diag);
@@ -5152,9 +4950,9 @@ test "Fuzz solids: a pair of marks whose place along two faces' line hangs on th
         // Mirrored as not, in place and far out (a mirror rounds nothing); turned, each
         // operation as in place or refused (D27: a refusal may move by the band)
         for (outcomes[1..], 1..) |outcome, m| {
-            const unmirrored = outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES];
+            const unmirrored = outcomes[test_moves.of(m).base];
             errdefer std.debug.print("the first plate turned {e} and shifted {e} in y, move {d}: {any}, unmoved or near {any}\n", .{ turn, shift, m, outcome, unmirrored });
-            if (m == 1 or m == 2) {
+            if (test_moves.of(m).turned) {
                 for (outcome, unmirrored) |op, plain| try testing.expect(op == .refused or std.meta.eql(op, plain));
             } else try testing.expectEqualDeep(unmirrored, outcome);
         }
@@ -5176,14 +4974,7 @@ test "Fuzz solids: a coplanar group with faces facing both ways is ordered whole
     // each of `GC_BOX_SHIFTS` and the cut by each of `GC_CUT_SHIFTS` in x, the chain moved
     // whole by each of the moves, every operation either way round through the solids
     // oracles; mirrored as not, turned as not or refused
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const plate_tol = tolerance.Tolerance.fromZone(GC_PLATE_ZONE);
@@ -5248,14 +5039,7 @@ test "Fuzz solids: a coplanar group whose operand touches itself in planes one t
     // rounding), the union's plane both ways round. The last box shifted by each of
     // `GD_LAST_SHIFTS` in y, the chain moved whole by each of the moves, every operation
     // either way round through the solids oracles; mirrored as not, turned as not or refused
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &GD_HULL, &diag);
@@ -5323,14 +5107,7 @@ test "Fuzz solids: a point at a face's boundary to rounding that decides nothing
     // nearer the faces either way round, the union refused alike), the chain moved whole by each of the moves (the first step made
     // of the moved solids), the last step's operations either way round through the
     // solids oracles; mirrored as not, turned as not or refused
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var first_shape = try boxFrom(GE_FIRST[0], GE_FIRST[1], tol, &diag);
@@ -5384,14 +5161,7 @@ test "Fuzz solids: a coplanar group's plane that takes a face the tolerance from
     // moves (the first step made of the moved solids), the last step's union and
     // intersection decided alike either way round, every operation through the solids
     // oracles; and the chain as drawn through the mirrored replay
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const plate_tol = tolerance.Tolerance.fromZone(PLATE_ZONE);
@@ -5470,8 +5240,8 @@ test "Fuzz solids: a fragment with no reading of its own takes its side from fra
     var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &GI_HULL, &diag);
     defer hull_shape.deinit();
     for (GI_HULL_SHIFTS) |shift| for (GI_HULL_LIFTS) |lift| {
-        var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
-        for (GI_MOVES, 0..) |move, m| {
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
             errdefer std.debug.print("the hull shifted {e} in x and lifted {e}, move {d}\n", .{ shift, lift, m });
             outcomes[m] = try giStep(&plate, &hull_shape, shift, lift, &move, &diag);
         }
@@ -5528,8 +5298,8 @@ test "Fuzz solids: a section that is a run of several of one face's blocks is im
     defer hull_shape.deinit();
     for (GJ_HULL_SHIFTS) |shift| for (GJ_HULL_SLIDES) |slide| for (GJ_HULL_LIFTS) |lift| {
         const by: vec.Vec3 = .{ shift, slide, lift };
-        var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
-        for (GI_MOVES, 0..) |move, m| {
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
             errdefer std.debug.print("the hull moved {any} more, move {d}\n", .{ by, m });
             outcomes[m] = try gjStep(&box, &hull_shape, by, &move, &diag);
         }
@@ -5589,8 +5359,8 @@ test "Fuzz solids: a run two source lines hold as near the faces to rounding is 
         var box = try placedAbout(&box_shape, vec.Z3, 0, GK_BOX_MOVE, vec.add(GK_BOX_NUDGE, .{ 0, shift, 0 }), &diag);
         defer box.deinit();
         for ([_]bool{ false, true }) |swapped| {
-            var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
-            for (GI_MOVES, 0..) |move, m| {
+            var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+            for (MOVES, 0..) |move, m| {
                 errdefer std.debug.print("the box shifted {e} in y, its union swapped {}, move {d}\n", .{ shift, swapped, m });
                 outcomes[m] = try gkStep(&first, &wall, &box, &last, swapped, &move, &diag);
             }
@@ -5662,7 +5432,7 @@ test "Fuzz solids: a run whose nearest source line holds it only to rounding tak
         errdefer std.debug.print("moved whole: shift {any}, turned {e}\n", .{ shift, turn });
         try oracle.expectMovedWhole(&first, &steps, &result, &move, vec.length(shift) + SOLID_REACH, &diag);
     };
-    for (GI_MOVES, 0..) |move, m| {
+    for (MOVES, 0..) |move, m| {
         errdefer std.debug.print("moved whole by the families' move {d}\n", .{m});
         try oracle.expectMovedWhole(&first, &steps, &result, &move, vec.length(move.translation) + SOLID_REACH, &diag);
     }
@@ -5704,7 +5474,7 @@ test "Fuzz solids: a section under the tip of a notch narrower than the minimum 
     // In place at hm's height: refused, the notch's features below the minimum size
     try testing.expectError(error.Degenerate, section.slice(talloc.allocator(), &result, HM_HEIGHT, .{}, &diag));
     try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
-    for (GI_MOVES, 0..) |move, m| {
+    for (MOVES, 0..) |move, m| {
         var moved = try transform.transform(talloc.allocator(), &result, &move, .{}, &diag);
         defer moved.deinit();
         var index = try solid_query.FaceIndex.build(talloc.allocator(), &moved, &diag);
@@ -5770,7 +5540,7 @@ test "Fuzz solids: an edge on the line of a face's side, past its end or along i
         };
         defer made.deinit();
         try oracle.expectMirrored(&first, &steps, &made, SOLID_REACH, &diag);
-        for (GI_MOVES, 0..) |move, m| {
+        for (MOVES, 0..) |move, m| {
             errdefer std.debug.print("moved whole by the families' move {d}\n", .{m});
             try oracle.expectMovedWhole(&first, &steps, &made, &move, vec.length(move.translation) + SOLID_REACH, &diag);
         }
@@ -5930,7 +5700,7 @@ test "Fuzz solids: a section's piece across a side whose bottom edge dips betwee
     // zone of the dipping edge, on the boundary: the piece was dropped and the outline left
     // open by 4. In the face by either middle, the marks' or the trace's (`section.piece`).
     // Sliced at the oracle's height and with the corners `HV_UNDER` zones under the plane,
-    // the difference moved by each of `HV_MOVES`: made and holding what the solid holds, or
+    // the difference moved by each of `MOVES`: made and holding what the solid holds, or
     // refused clean
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
@@ -5947,7 +5717,7 @@ test "Fuzz solids: a section's piece across a side whose bottom edge dips betwee
     defer less.deinit();
     // The side's corners lie 1e-6 under z = 0
     const corners: f64 = -1e-6;
-    for (HV_MOVES, 0..) |move, m| {
+    for (MOVES, 0..) |move, m| {
         var moved = try transform.transform(talloc.allocator(), &less, &move, .{}, &diag);
         defer moved.deinit();
         var index = try solid_query.FaceIndex.build(talloc.allocator(), &moved, &diag);
@@ -6004,7 +5774,7 @@ test "Fuzz solids: crossings as near to rounding are taken the steeper first, th
     defer result.deinit();
     const hw_move = Affine.translate(.{ 0.5, -1, 2 }).compose(&Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, std.math.pi / 4.0));
     try oracle.expectMovedWhole(&first, &steps, &result, &hw_move, 3 + SOLID_REACH, &diag);
-    for (GI_MOVES, 0..) |move, m| {
+    for (MOVES, 0..) |move, m| {
         errdefer std.debug.print("moved whole by the families' move {d}\n", .{m});
         try oracle.expectMovedWhole(&first, &steps, &result, &move, vec.length(move.translation) + SOLID_REACH, &diag);
     }
@@ -6055,7 +5825,7 @@ test "Fuzz solids: two records of a run tie or are one line alike wherever the m
         errdefer std.debug.print("moved whole: hx's turn, shift {any}\n", .{shift});
         try oracle.expectMovedWhole(&first, &steps, &result, &move, vec.length(shift) + SOLID_REACH, &diag);
     }
-    for (GI_MOVES, 0..) |move, m| {
+    for (MOVES, 0..) |move, m| {
         errdefer std.debug.print("moved whole by the families' move {d}\n", .{m});
         try oracle.expectMovedWhole(&first, &steps, &result, &move, vec.length(move.translation) + SOLID_REACH, &diag);
     }
@@ -6110,7 +5880,7 @@ test "Fuzz solids: a piece several edges of one solid hold as near its faces tak
     // whole by hz's move and the families' moves, and mirrored: made alike
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var solids = try hzSolids(0, &GI_MOVES[0], &diag);
+    var solids = try hzSolids(0, &MOVES[0], &diag);
     defer for (&solids) |*body| body.deinit();
     const steps = [_]oracle.Step{ .{ .other = solids[1], .op = .@"union" }, .{ .other = solids[2], .op = .@"union" }, .{ .other = solids[3], .op = .difference } };
     var a = try solid_boolean.tests.sound(&solids[0], &solids[1], .@"union");
@@ -6121,7 +5891,7 @@ test "Fuzz solids: a piece several edges of one solid hold as near its faces tak
     defer result.deinit();
     const far = Affine.translate(HZ_FAR).compose(&Affine.rotate(vec.Z3, HZ_FAR_TURN));
     try oracle.expectMovedWhole(&solids[0], &steps, &result, &far, vec.length(HZ_FAR) + SOLID_REACH, &diag);
-    for (GI_MOVES, 0..) |move, m| {
+    for (MOVES, 0..) |move, m| {
         errdefer std.debug.print("moved whole by the families' move {d}\n", .{m});
         try oracle.expectMovedWhole(&solids[0], &steps, &result, &move, vec.length(move.translation) + SOLID_REACH, &diag);
     }
@@ -6140,8 +5910,8 @@ test "Fuzz solids: a piece several edges of one solid hold as near its faces, th
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (HZ_CUTTER_SHIFTS) |shift| {
-        var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
-        for (GI_MOVES, 0..) |move, m| {
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
             var solids = try hzSolids(shift, &move, &diag);
             defer for (&solids) |*body| body.deinit();
             var joined = try solid_boolean.tests.sound(&solids[0], &solids[1], .@"union");
@@ -6152,8 +5922,8 @@ test "Fuzz solids: a piece several edges of one solid hold as near its faces, th
             outcomes[m] = try expectStepEitherWay(&a, &solids[3], &diag);
         }
         for (outcomes[1..], 1..) |outcome, m| {
-            errdefer std.debug.print("the cutter shifted {e} more, move {d}: {any}, unmoved or near {any}\n", .{ shift, m, outcome, outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES] });
-            try testing.expectEqualDeep(outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES], outcome);
+            errdefer std.debug.print("the cutter shifted {e} more, move {d}: {any}, unmoved or near {any}\n", .{ shift, m, outcome, outcomes[test_moves.of(m).base] });
+            try testing.expectEqualDeep(outcomes[test_moves.of(m).base], outcome);
         }
     }
 }
@@ -6240,7 +6010,7 @@ test "Fuzz solids: a moved solid whose gaps the move grew takes the rules of a m
     // mirrored
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var solids = try iaSolids(IA_CUTTER_NUDGE, &GI_MOVES[0], &diag);
+    var solids = try iaSolids(IA_CUTTER_NUDGE, &MOVES[0], &diag);
     defer for (&solids) |*body| body.deinit();
     var result = (try iaChain(&solids)).?;
     defer result.deinit();
@@ -6261,14 +6031,13 @@ test "Fuzz solids: a moved solid whose gaps the move grew, the cutter's corner n
     defer talloc.end();
     // Find ia's family: the cutter nudged by each of `IA_CUTTER_NUDGES` in x, its corner
     // short of the wall's middle plane by a rounding to 1e-9, or past it by a rounding to
-    // 1e-12; the chain made from the solids moved by each of the moves (in place, turned a
-    // quarter and a half about z, mirrored, far out and far out mirrored), and its result
+    // 1e-12; the chain made from the solids moved by each of `MOVES`, and its result
     // moved by the find's turn and the chains' shifts: sound, or refused cleanly by the
     // move or the overlap rules (short of the middle by 6e-14 and 1e-13 the moved results
     // failed as the find's without the fix; past it the chain is refused)
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    for (IA_CUTTER_NUDGES) |nudge| for (GI_MOVES, 0..) |move, m| {
+    for (IA_CUTTER_NUDGES) |nudge| for (MOVES, 0..) |move, m| {
         errdefer std.debug.print("the cutter nudged {e} in x, move {d}\n", .{ nudge, m });
         var solids = try iaSolids(nudge, &move, &diag);
         defer for (&solids) |*body| body.deinit();
@@ -6308,8 +6077,8 @@ test "Fuzz solids: a model's edge cut short is known along its whole line, not t
     for (GL_HULL_SLIDES) |slide| {
         var cutter = try placedAbout(&hull_shape, vec.Z3, 0, GL_HULL_MOVE, vec.add(GL_HULL_NUDGE, .{ 0, slide, 0 }), &diag);
         defer cutter.deinit();
-        var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
-        for (GI_MOVES, 0..) |move, m| {
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
             errdefer std.debug.print("the hull slid {e} in y, move {d}\n", .{ slide, m });
             outcomes[m] = try glStep(&first, &second, &cutter, &move, &diag);
         }
@@ -6329,7 +6098,7 @@ test "Fuzz solids: a model's edge cut short is known along its whole line, not t
         };
         defer if (made_swapped) |*body| body.deinit();
         try testing.expect(made != null and made_swapped != null);
-        for (GI_MOVES[1..] ++ [_]Affine{find_move}, 1..) |move, m| {
+        for (MOVES[1..] ++ [_]Affine{find_move}, 1..) |move, m| {
             errdefer std.debug.print("the chain moved whole, move {d}\n", .{m});
             const reach = vec.length(move.point(vec.ZERO3)) + SOLID_REACH;
             try expectGlMade(&first, &second, &cutter, &move, &diag);
@@ -6429,8 +6198,8 @@ test "Fuzz solids: a vertex within reach of an edge's line and beyond it of the 
         var last = try placedAbout(&hull_shape, vec.Z3, GM_HULL_TURN, GM_HULL_MOVE, vec.add(GM_HULL_NUDGE, .{ shift, 0, lift }), &diag);
         defer last.deinit();
         for ([_]bool{ false, true }) |swapped| {
-            var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
-            for (GI_MOVES, 0..) |move, m| {
+            var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+            for (MOVES, 0..) |move, m| {
                 errdefer std.debug.print("the last hull shifted {e} in x and lifted {e}, the box's union swapped {}, move {d}\n", .{ shift, lift, swapped, m });
                 outcomes[m] = try gkStep(&first, &wall, &box, &last, swapped, &move, &diag);
             }
@@ -6525,8 +6294,8 @@ test "Fuzz solids: an edge passing another within reach of its line and beyond i
             var wedge = try placedAbout(&wedge_shape, vec.Z3, 0, vec.ZERO3, vec.add(EE_NUDGE, .{ 0, 0, lift }), &diag);
             defer wedge.deinit();
             for ([_]bool{ false, true }) |swapped| {
-                var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
-                for (GI_MOVES, 0..) |move, m| {
+                var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+                for (MOVES, 0..) |move, m| {
                     errdefer std.debug.print("the ridge along {any}, the wedge's side {d}, lifted {e}, the box's union swapped {}, move {d}\n", .{ ridge.dir, side, lift, swapped, m });
                     outcomes[m] = try gkStep(&first, &wall, &box, &wedge, swapped, &move, &diag);
                 }
@@ -6625,8 +6394,8 @@ test "Fuzz solids: a face narrower than the zone whose sides' lines cross inside
     for (GS_HULL_SHIFTS) |shift| for (GS_HULL_LIFTS) |lift| {
         var last = try gsPlaced(&hull_shape, GS_TURN, GS_HULL_SCALE, GS_HULL_MOVE, vec.add(GS_HULL_NUDGE, .{ shift, 0, lift }), &diag);
         defer last.deinit();
-        var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
-        for (GI_MOVES, 0..) |move, m| {
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
             errdefer std.debug.print("the hull shifted {e} in x and lifted {e}, move {d}\n", .{ shift, lift, m });
             outcomes[m] = try gsStep(&first, &second, &last, &move, &diag);
         }
@@ -6709,8 +6478,8 @@ test "Fuzz solids: an edge–face crossing within reach of its edge's corner's o
     for (GU_SECOND_LIFTS) |lift| {
         var second = try placedAbout(&second_shape, vec.normalized(GU_AXIS).?, GU_TURN, GU_SECOND_MOVE, vec.add(GU_SECOND_NUDGE, .{ 0, 0, lift }), &diag);
         defer second.deinit();
-        var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
-        for (GI_MOVES, 0..) |move, m| {
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
             errdefer std.debug.print("the second wall lifted {e}, move {d}\n", .{ lift, m });
             outcomes[m] = try guStep(&hull_body, &first, &second, &move, &diag);
         }
@@ -6779,8 +6548,8 @@ test "Fuzz solids: a face parallel to a face of the other within the angular tol
         for (HA_TURNS) |turn| for (HA_HULL_NUDGES) |nudge| {
             var hull_body = try placedAbout(&hull_shape, axis, turn, vec.ZERO3, nudge, &diag);
             defer hull_body.deinit();
-            var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
-            for (GI_MOVES, 0..) |move, m| {
+            var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+            for (MOVES, 0..) |move, m| {
                 errdefer std.debug.print("the plate at zone {e}, the hull turned {d}, nudged {any}, move {d}\n", .{ zone, turn, nudge, m });
                 outcomes[m] = try haStep(&plate, &hull_body, &move, &diag);
             }
@@ -6807,16 +6576,15 @@ fn haStep(plate: *const Body, hull_body: *const Body, move: *const Affine, diag:
     return expectStepEitherWay(&moved_plate, &moved_hull, diag);
 }
 
-/// The outcomes of a step moved by the families' six moves (in place, a quarter and a half
-/// turn about z, mirrored, far out, far out mirrored): mirrored as not, in place and far
-/// out (a mirror rounds nothing); turned, each operation as in place or refused, a
-/// distance at the band's edge rounded into it (D27, as `oracle.expectMovedWhole` allows a
-/// step moved whole).
-fn expectMovedAlike(outcomes: *const [6][oracle.OPS.len]BooleanOutcome) !void {
+/// The outcomes of a step moved by the families' moves (`MOVES`): mirrored as not, in place
+/// and far out (a mirror rounds nothing); turned, each operation as in place or far out, or
+/// refused, a distance at the band's edge rounded into it (D27, as
+/// `oracle.expectMovedWhole` allows a step moved whole).
+fn expectMovedAlike(outcomes: *const [MOVES.len][oracle.OPS.len]BooleanOutcome) !void {
     for (outcomes[1..], 1..) |outcome, m| {
-        const unmirrored = outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES];
-        errdefer std.debug.print("move {d}: {any}, unmoved or near {any}\n", .{ m, outcome, unmirrored });
-        if (m == 1 or m == 2) {
+        const unmirrored = outcomes[test_moves.MOVES[m].base];
+        errdefer std.debug.print("move {d} ({s}): {any}, unmoved or near {any}\n", .{ m, test_moves.MOVES[m].name, outcome, unmirrored });
+        if (test_moves.MOVES[m].turned) {
             for (outcome, unmirrored) |op, plain| try testing.expect(op == .refused or std.meta.eql(op, plain));
         } else try testing.expectEqualDeep(unmirrored, outcome);
     }
@@ -6890,8 +6658,8 @@ test "Fuzz solids: a gap between two marks of faces' line within reach of a face
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (GZ_BOX_SHIFTS) |shift| {
-        var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
-        for (GI_MOVES, 0..) |move, m| {
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
             errdefer std.debug.print("the box shifted {e} in x, move {d}\n", .{ shift, m });
             var chain = try gzChain(shift, &move, &diag);
             defer for (&chain) |*body| body.deinit();
@@ -6902,7 +6670,7 @@ test "Fuzz solids: a gap between two marks of faces' line within reach of a face
         // The find: the union made
         if (shift == 0) try testing.expect(outcomes[0][0] == .made);
         // The chain as drawn, mirrored as made or refused
-        var chain = try gzChain(shift, &GI_MOVES[0], &diag);
+        var chain = try gzChain(shift, &MOVES[0], &diag);
         defer for (&chain) |*body| body.deinit();
         for (oracle.OPS) |op| {
             errdefer std.debug.print("the box shifted {e}, the {t} mirrored\n", .{ shift, op });
@@ -6931,13 +6699,13 @@ test "Fuzz solids: a gap between two marks of faces' line at a straight edge's r
     // halved it down to the band: 1e10 parts, past the fuzzer's wall-clock bound. A part
     // with an end at the reach to rounding that one straight edge holds at it is settled
     // at the tolerance. The hull lifted by each of `HC_HULL_LIFTS`, the step moved by each of
-    // the moves (in place, a quarter and a half turn about z, mirrored, the find's move,
-    // the find's move mirrored), every operation either way round through the solids
+    // the moves (`MOVES`, then the find's move and the find's move mirrored in x), every
+    // operation either way round through the solids
     // oracles, and the union made in place moved alone by each: before, the find's lift and
     // 1e-12 more hung at the find's move and mirrored (4 of 24)
     const axis = vec.normalized(HC_FAR_AXIS).?;
     const far = Affine.translate(HC_FAR).compose(&Affine.rotate(axis, HC_FAR_TURN));
-    const moves = [_]Affine{ GI_MOVES[0], GI_MOVES[1], GI_MOVES[2], GI_MOVES[3], far, far.compose(&Affine.mirror(vec.X3)) };
+    const moves = MOVES ++ [_]Affine{ far, far.compose(&Affine.mirror(vec.X3)) };
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (HC_HULL_LIFTS) |lift| {
@@ -6968,7 +6736,9 @@ test "Fuzz solids: a gap between two marks of faces' line at a straight edge's r
             diag.clear();
         }
         errdefer std.debug.print("the hull lifted {e}\n", .{lift});
-        try expectMovedAlike(&outcomes);
+        try expectMovedAlike(outcomes[0..MOVES.len]);
+        // The find's move mirrored as not
+        try testing.expectEqualDeep(outcomes[MOVES.len], outcomes[MOVES.len + 1]);
     }
 }
 
@@ -7034,8 +6804,8 @@ test "Fuzz solids: a mouth between two corners of a face twice the tolerance apa
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (HB_TURNS) |turn| for (HB_FIRST_SHIFTS) |shift| {
-        var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
-        for (GI_MOVES, 0..) |move, m| {
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
             errdefer std.debug.print("the first box turned {e}, shifted {e}, move {d}\n", .{ turn, shift, m });
             var operands = try hbOperands(turn, shift, &move, &diag);
             defer for (&operands) |*body| body.deinit();
@@ -7047,7 +6817,7 @@ test "Fuzz solids: a mouth between two corners of a face twice the tolerance apa
         // past twice the tolerance refused in place
         if (turn != 0 and shift == 0) {
             try testing.expect(outcomes[0][0] == .made);
-            try testing.expect(outcomes[4][0] == .refused and outcomes[4][0].refused == .at_tolerance);
+            try testing.expect(outcomes[test_moves.FAR_BASE][0] == .refused and outcomes[test_moves.FAR_BASE][0].refused == .at_tolerance);
         }
         if (turn == 0 and shift == HB_FIRST_SHIFTS[1]) try testing.expect(outcomes[0][0] == .refused and outcomes[0][0].refused == .at_tolerance);
     };
@@ -7069,7 +6839,7 @@ test "Fuzz solids: a section a strip about the zone across, its ends cut a hair 
     // section (`expectSliced`): before, 60 of the 180 sections failed (`NotValid`)
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    for (HD_TETRA_XSECTS) |xsects| for (HD_TETRA_NUDGES, 0..) |nudge, k| for (GI_MOVES, 0..) |move, m| {
+    for (HD_TETRA_XSECTS) |xsects| for (HD_TETRA_NUDGES, 0..) |nudge, k| for (MOVES, 0..) |move, m| {
         errdefer std.debug.print("the tetrahedron {d} tolerances thin, nudged ({e}, {e}, {e}), move {d}\n", .{ xsects, nudge[0], nudge[1], nudge[2], m });
         var operands = try hdOperands(xsects, nudge, &move, &diag);
         defer for (&operands) |*body| body.deinit();
@@ -7132,8 +6902,8 @@ test "Fuzz solids: a face holding two runs of its boundary between the same two 
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (HE_ZONES) |zone| for (HE_WALL_SHIFTS, 0..) |shift, k| {
-        var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
-        for (GI_MOVES, 0..) |move, m| {
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
             errdefer std.debug.print("the box and hull at zone {e}, the wall shifted ({e}, {e}, {e}), move {d}\n", .{ zone, shift[0], shift[1], shift[2], m });
             var chain = try heChain(zone, shift, &move, &diag);
             defer for (&chain) |*body| body.deinit();
@@ -7144,7 +6914,7 @@ test "Fuzz solids: a face holding two runs of its boundary between the same two 
         // The find: the union refused, the run off the side's plane
         if (zone == HE_ZONES[0] and k == 0) try testing.expect(outcomes[0][0] == .refused and outcomes[0][0].refused == .below_feature_size);
         // The chain as drawn, mirrored as made or refused
-        var chain = try heChain(zone, shift, &GI_MOVES[0], &diag);
+        var chain = try heChain(zone, shift, &MOVES[0], &diag);
         defer for (&chain) |*body| body.deinit();
         for (oracle.OPS) |op| {
             errdefer std.debug.print("the box and hull at zone {e}, the wall shifted ({e}, {e}, {e}), the {t} mirrored\n", .{ zone, shift[0], shift[1], shift[2], op });
@@ -7222,8 +6992,8 @@ test "Fuzz solids: a fragment with no twin is checked against a face in one plan
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (HG_HULL_SHIFTS) |hull_shift| for (HG_PLATE_SHIFTS, 0..) |plate_shift, k| {
-        var outcomes: [GI_MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
-        for (GI_MOVES, 0..) |move, m| {
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
             errdefer std.debug.print("the hull shifted ({e}, {e}, {e}), the plate shifted ({e}, {e}, {e}), move {d}\n", .{ hull_shift[0], hull_shift[1], hull_shift[2], plate_shift[0], plate_shift[1], plate_shift[2], m });
             var chain = try hgChain(hull_shift, plate_shift, &move, &diag);
             defer for (&chain) |*body| body.deinit();
@@ -7234,7 +7004,7 @@ test "Fuzz solids: a fragment with no twin is checked against a face in one plan
         // The find: every operation made
         if (hull_shift[1] == 0 and k == 0) for (outcomes[0]) |outcome| try testing.expect(outcome == .made);
         // The chain as drawn, mirrored as made or refused
-        var chain = try hgChain(hull_shift, plate_shift, &GI_MOVES[0], &diag);
+        var chain = try hgChain(hull_shift, plate_shift, &MOVES[0], &diag);
         defer for (&chain) |*body| body.deinit();
         for (oracle.OPS) |op| {
             errdefer std.debug.print("the hull shifted ({e}, {e}, {e}), the plate shifted ({e}, {e}, {e}), the {t} mirrored\n", .{ hull_shift[0], hull_shift[1], hull_shift[2], plate_shift[0], plate_shift[1], plate_shift[2], op });
@@ -7309,14 +7079,7 @@ test "Fuzz solids: a vertex the paves put on an edge of a face is on that face b
     // on the face by the paves' record (`Filler.faceVerdict`). The wall lifted by each of
     // `GB_WALL_LIFTS`, the step moved by each of the moves, every operation either way
     // round through the solids oracles, turned and mirrored as in place
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     const zone = tolerance.Tolerance.fromZone(GB_ZONE);
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
@@ -7350,8 +7113,8 @@ test "Fuzz solids: a vertex the paves put on an edge of a face is on that face b
         }
         // Turned and mirrored in place as in place; far out, mirrored as not
         for (outcomes[1..], 1..) |outcome, m| {
-            errdefer std.debug.print("the wall lifted {e} more, move {d}: {any}, unmoved or near {any}\n", .{ lift, m, outcome, outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES] });
-            try testing.expectEqualDeep(outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES], outcome);
+            errdefer std.debug.print("the wall lifted {e} more, move {d}: {any}, unmoved or near {any}\n", .{ lift, m, outcome, outcomes[test_moves.of(m).base] });
+            try testing.expectEqualDeep(outcomes[test_moves.of(m).base], outcome);
         }
     }
 }
@@ -7435,14 +7198,7 @@ test "Fuzz solids: a strip of a face along its edge with a face of its own opera
     // by each of `FY_THIRD_LIFTS`, the chain moved whole by each of the moves (the first
     // step made of the moved solids), the last step's union and intersection decided
     // alike either way round, every operation through the solids oracles
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
@@ -7485,9 +7241,9 @@ test "Fuzz solids: a strip of a face along its edge with a face of its own opera
         // operation as in place or refused, a distance at the band's edge rounded into it
         // (D27, as `oracle.expectMovedWhole` allows a step moved whole)
         for (outcomes[1..], 1..) |outcome, m| {
-            const unmirrored = outcomes[if (m < FE_FAR_MOVES) 0 else FE_FAR_MOVES];
+            const unmirrored = outcomes[test_moves.of(m).base];
             errdefer std.debug.print("the third box lifted {e}, move {d}: {any}, unmoved or near {any}\n", .{ lift, m, outcome, unmirrored });
-            if (m == 1 or m == 2) {
+            if (test_moves.of(m).turned) {
                 for (outcome, unmirrored) |op, plain| try testing.expect(op == .refused or std.meta.eql(op, plain));
             } else try testing.expectEqualDeep(unmirrored, outcome);
         }
@@ -7524,14 +7280,7 @@ test "Fuzz solids: a corner's foot along an edge whose end a merge moved is in t
     // each of `FM_PIECES` under the cut's top along the edge, the chain moved by each of
     // the moves; every step decided alike either way round through the solids oracles,
     // mirrored as not, turned as in place or refused (a distance rounded into D27's band)
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-    };
+    const moves = MOVES;
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (FM_HULL_NUDGES) |hull_nudge| for (FM_PIECES) |piece| {
@@ -7543,9 +7292,9 @@ test "Fuzz solids: a corner's foot along an edge whose end a merge moved is in t
             outcomes[m] = try expectStepEitherWay(&operands[0], &operands[1], &diag);
         }
         for (outcomes[1..], 1..) |outcome, m| {
-            const unmirrored = outcomes[if (m < 4) 0 else 4];
+            const unmirrored = outcomes[test_moves.of(m).base];
             errdefer std.debug.print("the hull nudged {any}, the piece {e}, move {d}: {any}, unmoved or near {any}\n", .{ hull_nudge, piece, m, outcome, unmirrored });
-            if (m == 1 or m == 2) {
+            if (test_moves.of(m).turned) {
                 if (std.meta.eql(outcome, unmirrored)) continue;
                 for (outcome) |op| try testing.expect(op == .refused);
             } else try testing.expectEqualDeep(unmirrored, outcome);
@@ -7692,15 +7441,7 @@ test "Fuzz solids: a gap between the two ends of a face's own edge lies on its b
     // every operation of the last step either way round through the solids oracles; the
     // difference made in place moved by each move; the last step's operands mirrored as
     // not, turned as not or refused
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-        Affine.translate(FW_MOVE_SHIFT).compose(&Affine.rotate(vec.Z3, FW_MOVE_TURN)),
-    };
+    const moves = MOVES ++ [_]Affine{Affine.translate(FW_MOVE_SHIFT).compose(&Affine.rotate(vec.Z3, FW_MOVE_TURN))};
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var first_shape = try boxFrom(FW_FIRST[0], FW_FIRST[1], tol, &diag);
@@ -7744,7 +7485,7 @@ test "Fuzz solids: a gap between the two ends of a face's own edge lies on its b
                     try oracle.expectMovedSolid(&body, &diag);
                 }
                 // The chain again, moved whole (a mirror is `expectMirrored`'s)
-                if (m != 0 and m != 3 and m != 5) try oracle.expectMovedWhole(&first, &steps, result, &move, vec.length(move.point(vec.ZERO3)) + SOLID_REACH, &diag);
+                if (m != 0 and !test_moves.of(m).mirrored) try oracle.expectMovedWhole(&first, &steps, result, &move, vec.length(move.point(vec.ZERO3)) + SOLID_REACH, &diag);
             }
         }
         if (made) |*result| try oracle.expectMirrored(&first, &steps, result, SOLID_REACH, &diag);
@@ -7752,9 +7493,9 @@ test "Fuzz solids: a gap between the two ends of a face's own edge lies on its b
         // each operation made in place made alike or refused (D27: a refusal may move by
         // the band, either way)
         for (outcomes[1..], 1..) |outcome, m| {
-            const unmirrored = outcomes[if (m == 5) 4 else 0];
+            const unmirrored = outcomes[if (test_moves.of(m).exact()) test_moves.of(m).base else 0];
             errdefer std.debug.print("the cutter shifted {e} in y, move {d}: {any}, unmoved or near {any}\n", .{ shift, m, outcome, unmirrored });
-            if (m == 3 or m == 5) {
+            if (test_moves.of(m).exact()) {
                 try testing.expectEqualDeep(unmirrored, outcome);
             } else for (outcome, unmirrored) |op, near| {
                 if (near != .refused and !std.meta.eql(op, near)) try testing.expect(op == .refused);
@@ -7783,15 +7524,7 @@ test "Fuzz solids: a short edge's line taken for a run holds the run's other ver
     // by each of the moves (the first step made of the moved solids), the last step's
     // operations either way round through the solids oracles; mirrored as not, turned as
     // not or refused
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-        Affine.translate(GG_MOVE_SHIFT).compose(&Affine.rotate(vec.normalized(GG_MOVE_AXIS).?, std.math.pi / 2.0)),
-    };
+    const moves = MOVES ++ [_]Affine{Affine.translate(GG_MOVE_SHIFT).compose(&Affine.rotate(vec.normalized(GG_MOVE_AXIS).?, std.math.pi / 2.0))};
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const wide = tolerance.Tolerance.fromZone(GG_ZONE);
@@ -7836,14 +7569,14 @@ test "Fuzz solids: a short edge's line taken for a run holds the run's other ver
                     try oracle.expectMovedSolid(&body, &diag);
                 }
                 // The chain again, moved whole (a mirror is `expectMirrored`'s)
-                if (m != 0 and m != 3 and m != 5) try oracle.expectMovedWhole(&first, &steps, result, &move, vec.length(move.point(vec.ZERO3)) + SOLID_REACH, &diag);
+                if (m != 0 and !test_moves.of(m).mirrored) try oracle.expectMovedWhole(&first, &steps, result, &move, vec.length(move.point(vec.ZERO3)) + SOLID_REACH, &diag);
             }
         }
         if (made) |*result| try oracle.expectMirrored(&first, &steps, result, SOLID_REACH, &diag);
         errdefer std.debug.print("the hull shifted {e} in y\n", .{shift});
-        try expectMovedAlike(outcomes[0..6]);
+        try expectMovedAlike(outcomes[0..MOVES.len]);
         // The find's move, each operation made in place made alike or refused
-        for (outcomes[6], outcomes[0]) |op, plain| try testing.expect(op == .refused or std.meta.eql(op, plain));
+        for (outcomes[MOVES.len], outcomes[0]) |op, plain| try testing.expect(op == .refused or std.meta.eql(op, plain));
     }
 }
 
@@ -7972,15 +7705,7 @@ test "Fuzz solids: a fragment's sample the tolerance clear of a thin wall's edge
     // oracles and none refused for its rays (most shifts were, in place too); the chain
     // mirrored and moved whole as made in place; mirrored as not, turned or moved as not
     // or refused
-    const moves = [_]Affine{
-        Affine.translate(vec.ZERO3),
-        Affine.rotate(vec.Z3, std.math.pi / 2.0),
-        Affine.rotate(vec.Z3, std.math.pi),
-        Affine.mirror(vec.X3),
-        Affine.translate(EI_FAR),
-        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
-        Affine.translate(GF_MOVE_SHIFT).compose(&Affine.rotate(vec.normalized(GF_MOVE_AXIS).?, GF_MOVE_TURN)),
-    };
+    const moves = MOVES ++ [_]Affine{Affine.translate(GF_MOVE_SHIFT).compose(&Affine.rotate(vec.normalized(GF_MOVE_AXIS).?, GF_MOVE_TURN))};
     const coarse = tolerance.Tolerance.fromZone(GF_COARSE);
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
@@ -8022,7 +7747,7 @@ test "Fuzz solids: a fragment's sample the tolerance clear of a thin wall's edge
             defer b.deinit();
             outcomes[m] = try expectStepEitherWay(&a, &b, &diag);
             // The chain again, moved whole (a mirror is `expectMirrored`'s)
-            if (made) |*result| if (m != 0 and m != 3 and m != 5) try oracle.expectMovedWhole(&first, &steps, result, &move, vec.length(move.point(vec.ZERO3)) + SOLID_REACH, &diag);
+            if (made) |*result| if (m != 0 and !test_moves.of(m).mirrored) try oracle.expectMovedWhole(&first, &steps, result, &move, vec.length(move.point(vec.ZERO3)) + SOLID_REACH, &diag);
         }
         errdefer std.debug.print("the box shifted {e} in x, the chain mirrored\n", .{shift});
         if (made) |*result| {
@@ -8037,9 +7762,9 @@ test "Fuzz solids: a fragment's sample the tolerance clear of a thin wall's edge
             try testing.expect(!std.meta.eql(op, .{ .refused = .limit_exceeded }));
         };
         for (outcomes[1..], 1..) |outcome, m| {
-            const unmirrored = outcomes[if (m == 5) 4 else 0];
+            const unmirrored = outcomes[if (test_moves.of(m).exact()) test_moves.of(m).base else 0];
             errdefer std.debug.print("the box shifted {e} in x, move {d}: {any}, unmoved or near {any}\n", .{ shift, m, outcome, unmirrored });
-            if (m == 3 or m == 5) {
+            if (test_moves.of(m).exact()) {
                 try testing.expectEqualDeep(unmirrored, outcome);
             } else for (outcome, unmirrored) |op, near| {
                 if (near != .refused and !std.meta.eql(op, near)) try testing.expect(op == .refused);

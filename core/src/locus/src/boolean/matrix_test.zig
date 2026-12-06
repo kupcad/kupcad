@@ -1442,7 +1442,7 @@ test "edge matrix: a prism's ridge in a face, its face beside shallow to that fa
     for (zones()) |ratio| for (if (FULL) &others else others[0..1]) |other| for (if (FULL) &prisms else prisms[0..1]) |prism| for (prism.turns) |turn| for ([_]f64{ 1, -1 }) |sign| for (pick(&RIDGE_LIFTS, &FAST_RIDGE_LIFTS)) |l| for (both()) |mirrored| {
         const x = xsectOf(ratio);
         var name: [240]u8 = undefined;
-        try run(&tally, try std.fmt.bufPrint(&name, "zone ×{d}, {s}, a {s} turned {e}, its ridge {d} tolerances off{s}", .{ ratio, other.name, prism.name, sign * turn, l, if (mirrored) ", mirrored" else "" }), helpers.boxAt(Tolerance.fromZone(ZONE * ratio), other.lo, other.hi), drawn.ridgePrism(prism.profile, sign * turn, mirrored, l * x), false);
+        try run(&tally, try std.fmt.bufPrint(&name, "zone ×{d}, {s}, a {s} turned {e}, its ridge {d} tolerances off{s}", .{ ratio, other.name, prism.name, sign * turn, l, if (mirrored) ", mirrored" else "" }), helpers.boxAt(Tolerance.fromZone(ZONE * ratio), other.lo, other.hi), drawn.ridgePrism(prism.profile, sign * turn, if (mirrored) vec.X3 else null, l * x), false);
     };
     try tally.finish();
 }
@@ -1456,7 +1456,7 @@ test "edge matrix: two wedges ridge to ridge, their facing faces shallow to each
     const x = xsectOf(1);
     for (pick(&RIDGE_PAIR_TURNS, &FAST_RIDGE_PAIR_TURNS)) |under| for (pick(&RIDGE_PAIR_TURNS, &FAST_RIDGE_PAIR_TURNS)) |over| for (pick(&RIDGE_LIFTS, &FAST_RIDGE_LIFTS)) |l| {
         var name: [200]u8 = undefined;
-        try run(&tally, try std.fmt.bufPrint(&name, "the lower turned {e}, the upper {e}, {d} tolerances over", .{ under, over, l }), drawn.ridgePrism(&drawn.RIDGE_WEDGE_UNDER, under, false, 0), drawn.ridgePrism(&drawn.RIDGE_WEDGE, over, false, l * x), false);
+        try run(&tally, try std.fmt.bufPrint(&name, "the lower turned {e}, the upper {e}, {d} tolerances over", .{ under, over, l }), drawn.ridgePrism(&drawn.RIDGE_WEDGE_UNDER, under, null, 0), drawn.ridgePrism(&drawn.RIDGE_WEDGE, over, null, l * x), false);
     };
     try tally.finish();
 }
@@ -1473,7 +1473,7 @@ test "edge matrix: a keel in a face, both its faces shallow to that face" {
         const x = xsectOf(ratio);
         var name: [200]u8 = undefined;
         const profile = [_]vec.Vec2{ .{ 0, 0 }, .{ 3, 3 * @tan(right) }, .{ 3, 1 }, .{ -3, 1 }, .{ -3, 3 * @tan(left) } };
-        try run(&tally, try std.fmt.bufPrint(&name, "zone ×{d}, left {e}, right {e}, {d} tolerances over", .{ ratio, left, right, l }), helpers.boxAt(Tolerance.fromZone(ZONE * ratio), .{ -5, -2, -1 }, .{ 5, 0, 3 }), drawn.ridgePrism(&profile, 0, false, l * x), false);
+        try run(&tally, try std.fmt.bufPrint(&name, "zone ×{d}, left {e}, right {e}, {d} tolerances over", .{ ratio, left, right, l }), helpers.boxAt(Tolerance.fromZone(ZONE * ratio), .{ -5, -2, -1 }, .{ 5, 0, 3 }), drawn.ridgePrism(&profile, 0, null, l * x), false);
     };
     try tally.finish();
 }

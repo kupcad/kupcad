@@ -72,6 +72,8 @@ const TEST_HELPERS = [_][]const u8{
     "boolean/step_corpus.zig",
     // The test families' allocator without stack traces (only tests import it)
     "test_alloc.zig",
+    // The test families' moves (only tests import it)
+    "test_moves.zig",
 };
 
 const MAX_SOURCE = 1 << 22;

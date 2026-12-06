@@ -53,8 +53,8 @@ const CROWN_DEPTHS = [_]f64{ 3e-6, 6e-6, 9e-6, 1.5e-5, 3e-5 };
 /// family's sizes): where the probe of the section-path audit left sections open.
 const CROWN_ROUNDINGS = [_]f64{ -7, -5, -3, 0, 3, 5, 7 };
 /// The crown family's moves, each keeping the plane's height: in place, turned about z,
-/// mirrored in x and far out in x and y.
-const CROWN_MOVES = [_]Affine{ Affine.identity, Affine.rotate(vec.Z3, 0.3), Affine.mirror(vec.X3), Affine.translate(.{ 1e4, -2e4, 0 }) };
+/// mirrored in x and in y, and far out in x and y.
+const CROWN_MOVES = [_]Affine{ Affine.identity, Affine.rotate(vec.Z3, 0.3), Affine.mirror(vec.X3), Affine.mirror(vec.Y3), Affine.translate(.{ 1e4, -2e4, 0 }) };
 const TAB_HEIGHTS = [_]f64{ 0, 0.5, 1.11, 1.5, 2.9 };
 /// The slopes (degrees) of a wedge's face to the slicing plane under 30°, where a vertex
 /// on the plane within the zone lies farther than the intersection tolerance from the

@@ -299,7 +299,8 @@ const CHAIN_PLATE_DROPS = [_]f64{ 5e-5, 3e-5, 1e-5, -1e-5 };
 /// box's top, its three edges from the apex crossing the top steeply at slightly
 /// different angles, `APEX_SPREADS` across at its base, so their crossings lie within
 /// the tolerance of one another; drawn turned `quarter` quarter turns about z through the
-/// top's middle and mirrored in x there when `mirrored` (the hull numbered anew).
+/// top's middle and mirrored through the box's middle (`apexPlace`, the hull numbered
+/// anew).
 const APEX = [_]Vec3{ .{ 2.1, 2.05, 1 }, .{ 2.1, 2.05, -1 }, .{ 2.1, 2.05, -1 }, .{ 2.1, 2.05, -1 } };
 /// The base corners' directions from under the apex, of different lengths: the edges
 /// cross the top at different angles.
@@ -307,6 +308,11 @@ const APEX_SPREAD = [_]Vec3{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ -0.5, 0.8, 0 }, .{ -
 const APEX_LIFTS = [_]f64{ 3e-5, 2.5e-5, 5e-5 };
 const APEX_SPREADS = [_]f64{ 0.3, 0.5 };
 const APEX_BOX = [2]Vec3{ .{ 0, 0, 0 }, .{ 4, 4, 1 } };
+/// The box's middle, and the mirrors through it the tetrahedron is drawn under: none, in x
+/// and in z (top for bottom). A mirror in y is one in x after a half turn, among the
+/// quarter turns already.
+const APEX_MIDDLE: Vec3 = .{ 2, 2, 0.5 };
+const APEX_MIRRORS = [_]?Vec3{ null, vec.X3, vec.Z3 };
 
 /// How far the box's edge of the knife's side family lies past the side edge, each a
 /// hair: past D27's band at the operands' size in place (5.7e-14 at 4) and within it 3e5
@@ -716,12 +722,12 @@ fn apexTetrahedron(lift: f64, spread: f64, place: *const mat.Affine) !Body {
     return hull_mod.hull(talloc.allocator(), Tolerance.fromZone(1e-5), &points, &diag);
 }
 
-/// `quarter` quarter turns about z through the box's top's middle, then mirrored in x
-/// there when `mirrored`: the box onto itself.
-fn apexPlace(quarter: usize, mirrored: bool) mat.Affine {
+/// `quarter` quarter turns about z through the box's top's middle, then mirrored by
+/// `mirror` (`APEX_MIRRORS`) through the box's middle, or not: the box onto itself.
+fn apexPlace(quarter: usize, mirror: ?Vec3) mat.Affine {
     const turn = mat.Affine.rotateAbout(.{ 2, 2, 0 }, vec.Z3, @as(f64, @floatFromInt(quarter)) * std.math.pi / 2.0);
-    if (!mirrored) return turn;
-    return mat.Affine.translate(.{ 4, 0, 0 }).compose(&mat.Affine.mirror(vec.X3).compose(&turn));
+    const n = mirror orelse return turn;
+    return mat.Affine.translate(vec.scale(n, 2 * vec.dot(n, APEX_MIDDLE))).compose(&mat.Affine.mirror(n).compose(&turn));
 }
 
 test "ties: a tetrahedron's edges crossing a box's top within the tolerance of one another merge at the steepest's crossing, alike turned, mirrored and swapped" {
@@ -738,9 +744,9 @@ test "ties: a tetrahedron's edges crossing a box's top within the tolerance of o
     for (APEX_LIFTS) |lift| for (APEX_SPREADS) |spread| for (OPS) |op| for ([2]bool{ false, true }) |swapped| {
         var want: ?Outcome = null;
         defer if (want) |w| w.deinit();
-        for (0..4) |quarter| for ([2]bool{ false, true }) |mirrored| {
-            errdefer std.debug.print("lifted {e}, spread {d}, {t}, swapped {}, {d} quarter turns, mirrored {}\n", .{ lift, spread, op, swapped, quarter, mirrored });
-            const place = apexPlace(quarter, mirrored);
+        for (0..4) |quarter| for (APEX_MIRRORS) |mirror| {
+            errdefer std.debug.print("lifted {e}, spread {d}, {t}, swapped {}, {d} quarter turns, mirrored {any}\n", .{ lift, spread, op, swapped, quarter, mirror });
+            const place = apexPlace(quarter, mirror);
             var tetrahedron = try apexTetrahedron(lift, spread, &place);
             defer tetrahedron.deinit();
             const got = if (swapped) try Outcome.of(&box, &tetrahedron, op, place.inverse().?) else try Outcome.of(&tetrahedron, &box, op, place.inverse().?);
@@ -760,9 +766,9 @@ test "ties: a tetrahedron's edges crossing a box's top within the tolerance of o
 test "ties: the tetrahedron whose edges cross a box's top within the tolerance of one another, alike swapped and moved far" {
     var box = try helpers.box(APEX_BOX[0], APEX_BOX[1]);
     defer box.deinit();
-    for ([2]bool{ false, true }) |mirrored| {
-        errdefer std.debug.print("mirrored {}\n", .{mirrored});
-        var tetrahedron = try apexTetrahedron(APEX_LIFTS[0], APEX_SPREADS[0], &apexPlace(0, mirrored));
+    for (APEX_MIRRORS) |mirror| {
+        errdefer std.debug.print("mirrored {any}\n", .{mirror});
+        var tetrahedron = try apexTetrahedron(APEX_LIFTS[0], APEX_SPREADS[0], &apexPlace(0, mirror));
         defer tetrahedron.deinit();
         try expectAlikeSwappedAndMovedBy(&tetrahedron, &box, &FAR_MOVES);
     }
@@ -799,15 +805,15 @@ test "ties: a regular tetrahedron's three edges crossing a box's top as steep bu
     for (REGULAR_APEX_LIFTS) |lift| for (REGULAR_APEX_SPREADS) |spread| for (OPS) |op| for ([2]bool{ false, true }) |swapped| {
         var want: ?Outcome = null;
         defer if (want) |w| w.deinit();
-        for (0..4) |quarter| for ([2]bool{ false, true }) |mirrored| {
-            const place = apexPlace(quarter, mirrored);
+        for (0..4) |quarter| for (APEX_MIRRORS) |mirror| {
+            const place = apexPlace(quarter, mirror);
             var tetrahedron = try regularApexTetrahedron(lift, spread, &place);
             defer tetrahedron.deinit();
             const got = if (swapped) try Outcome.of(&box, &tetrahedron, op, place.inverse().?) else try Outcome.of(&tetrahedron, &box, op, place.inverse().?);
             if (want) |w| {
                 defer got.deinit();
                 if (!w.alike(got)) {
-                    std.debug.print("lifted {e}, spread {d}, {t}, swapped {}, {d} quarter turns, mirrored {}: want {f}, got {f}\n", .{ lift, spread, op, swapped, quarter, mirrored, w, got });
+                    std.debug.print("lifted {e}, spread {d}, {t}, swapped {}, {d} quarter turns, mirrored {any}: want {f}, got {f}\n", .{ lift, spread, op, swapped, quarter, mirror, w, got });
                     printUnmatched("unturned only:", w, got);
                     printUnmatched("turned only:", got, w);
                     differing += 1;
@@ -1124,7 +1130,7 @@ test "ties: a shell's probe point at a face's reach to rounding says nothing, a 
     defer plate.deinit();
     for (PROBE_RIDGE_TURNS) |turn| for (PROBE_RIDGE_LIFTS) |lift| for ([_]bool{ false, true }) |drawn_mirrored| {
         errdefer std.debug.print("the wedge turned {e}, lifted {d} tolerances, drawn mirrored {}\n", .{ turn, lift, drawn_mirrored });
-        var wedge = try degeneracy.ridgePrism(&degeneracy.RIDGE_WEDGE, turn, drawn_mirrored, lift * x);
+        var wedge = try degeneracy.ridgePrism(&degeneracy.RIDGE_WEDGE, turn, if (drawn_mirrored) vec.X3 else null, lift * x);
         defer wedge.deinit();
         try expectEveryOpAlikeMirrored(&plate, &wedge);
         try expectAlikeSwappedAndMovedBy(&plate, &wedge, &FAR_MOVES);
