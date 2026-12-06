@@ -27,6 +27,11 @@ const ROUNDED = [_][3]f64{ .{ 4, 3, 0.5 }, .{ 4, 3, 0.1 }, .{ 4, 3, 0.3 }, .{ 4,
 const BESIDE = [_]f64{ 0.25, 1, 3, 10 };
 /// A point this near the outline is left out: its closed form is rounding's.
 const OUTLINE_CLEAR: f64 = 1e-9;
+/// The convexity family's pentagons: the top corner at (2, 3 − dent) turns right by about
+/// `dent` as a sine, within the angular tolerance's 1 − cos (9.7e-5), past it and within
+/// its sine (0.014), and past that; each in place and 3e5 out.
+const DENTS = [_]struct { dent: f64, convex: bool }{ .{ .dent = 5e-5, .convex = true }, .{ .dent = 1e-3, .convex = true }, .{ .dent = 1e-2, .convex = true }, .{ .dent = 5e-2, .convex = false } };
+const DENT_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
 
 test "contours: a square is its corners, a circle its segments at the resolution, a hole runs clockwise" {
     var diag = Diagnostics.init(testing.allocator);
@@ -205,6 +210,25 @@ test "hull: of two squares apart, of a disc (its extreme points), and of points 
     const ring = try hull.hullOf(testing.allocator, &.{ .{ 0, 0 }, .{ 1, 1 }, .{ 2, 2 }, .{ 3, 3 } });
     defer testing.allocator.free(ring);
     try testing.expectEqual(@as(usize, 2), ring.len);
+}
+
+test "convex: a corner turning right within the angular tolerance, by its sine, goes straight on, turned, mirrored and far out" {
+    // The audit of 2026-12-06 (area D, health H1): the corner test compared the tangents'
+    // cross, a sine, with the angular tolerance's 1 − cos, so a corner turning right by a
+    // sine of 1e-3, well within the tolerance's 0.8°, made the sketch not convex
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for (DENTS) |case| for (DENT_SHIFTS) |shift| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
+        const corners = [5]Vec2{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 3 }, .{ 2, 3 - case.dent }, .{ 0, 3 } };
+        var points: [5]Vec2 = undefined;
+        for (corners, &points) |c, *q| q.* = vec.add2(placed(c, quarter, mirrored), shift);
+        var pentagon = try primitives.polygon(testing.allocator, tol, &points, &diag);
+        defer pentagon.deinit();
+        testing.expectEqual(case.convex, try query.isConvex(&pentagon, &diag)) catch |err| {
+            std.debug.print("dent {e}, shift {any}, quarter {d}, mirrored {}\n", .{ case.dent, shift, quarter, mirrored });
+            return err;
+        };
+    };
 }
 
 test "query: a sketch with a reflex cusp is not convex: an arc ending tangent to a line, turning back" {

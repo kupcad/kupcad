@@ -227,9 +227,12 @@ fn distanceTo(edge: Edge, p: Vec2) f64 {
 /// Whether the corner from `prev` to `next` turns left (or goes straight on, within the
 /// angular tolerance), as the overlay decides a corner (`overlay.turnAt`): by the tangents
 /// alone a reflex cusp (an arc ending tangent to a line, the tangents opposite) was a turn
-/// of 0, left enough, and its sketch convex (2026-11-14).
+/// of 0, left enough, and its sketch convex (2026-11-14). The turn near straight on is a
+/// sine (the tangents' cross), so the tolerance is the angle's sine
+/// (`Tolerance.angleSine`), not its 1 − cos, which held a corner to 0.0056° (the audit of
+/// 2026-12-06, area D).
 fn turnsLeft(prev: Edge, next: Edge, tol: tolerance.Tolerance) bool {
-    return overlay.turnAt(prev.b, prev.a, prev.arc, prev.endTangent(), next.b, next.arc, next.startTangent(), tol.zone) >= -tol.angle;
+    return overlay.turnAt(prev.b, prev.a, prev.arc, prev.endTangent(), next.b, next.arc, next.startTangent(), tol.zone) >= -tol.angleSine();
 }
 
 fn corrupt(diag: *Diagnostics) Error {
