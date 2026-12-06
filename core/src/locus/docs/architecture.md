@@ -333,7 +333,19 @@ similarity scales the body's length tolerances with it (`Tolerance.scaled`: `zon
 `xsect`, `approx`; `angle` and the relative `param` kept), as OCCT's
 `BRepTools_TrsfModification` scales a shape's tolerances, so every relation the body held
 holds at the scale (a union holding a box's bottom 1.5e-5 off another's top, no gap,
-scaled by 2, had it 3e-5 off against an unscaled 2e-5; audit of 2026-11-22). A general
+scaled by 2, had it 3e-5 off against an unscaled 2e-5; audit of 2026-11-22). The map
+rewrites the coordinates, so it re-measures every gap where it left them, with D27's band
+at the size there (`cover.coverBody`; OCCT moves by a location and grows nothing), and a
+gap so grown reaches farther than when the body's relations were decided, where D27's band
+is the rounding only because every reach is fixed before the decisions that use it: a
+solid whose gaps the map grew takes the rules of a made solid where its features are near
+(`overlap.refuseNear`, `transform`'s `refuseMovedNear`), as OCCT leaves interferences its
+grown tolerances make to its self-interference check (`BOPAlgo_CheckerSI`); faces they find
+on each other are refused below the feature size, a relation they read at the tolerance to
+rounding left to the reader, which refuses it `at_tolerance` (D27, finds dt, dy). A difference's
+narrow face, its far corner's reach ending 1.7e-13 short of a wall's side in place, lay on
+that side moved 3e5 out, its gap grown by the band there, 4.3e-9: `faces_intersect`, now
+refused below the feature size (the locus session on 2726b34e, ia). A general
 map keeps the tolerance and changes distances unevenly: its result is refused where it
 brought features under the minimum (`below_feature_size` for a solid's faces, a sheet's
 edges within the zone; size findings of the checker as `Degenerate`).
@@ -965,7 +977,8 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   `refuseNear`: `nearest` and `nearRules`), run by `Builder.finish` on every solid an
   operation made of its input (`Builder.made`: the sweeps, the hull, polyhedron; not the
   primitives, whose features keep the minimum by construction, where the rules cost a
-  third more) and by `transform` under a general map; the boolean runs `refuseNear` after
+  third more) and by `transform` under a general map (its `refuseNear` under a similarity
+  whose gaps it grew, ia); the boolean runs `refuseNear` after
   its own pinch test (audit of 2026-11-22: the hull and polyhedron made a tetrahedron
   whose sides lay in its base's plane, a transform squashed one so). Triangles of a
   polyhedron crossing far from any near feature (a box whose top's fan dips through its

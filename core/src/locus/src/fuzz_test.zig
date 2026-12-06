@@ -1122,6 +1122,19 @@ const HZ_HULL_TURN = 0.014142253476507214;
 const HZ_FAR_TURN = 0.014142253478516982;
 const HZ_FAR: vec.Vec3 = .{ 0.5, -1, 2 };
 const HZ_CUTTER_SHIFTS = [_]f64{ 4e-5, 0, -1e-4, -5e-4, -1.2e-3 };
+/// Find ia (the locus session on 2726b34e, run 125693), as the fuzzer drew it, all at the
+/// tests' zone: the first hull's points and the cutter's (a hull turned a quarter about
+/// y); the move the chain's result was moved by, `IA_FAR_TURN` about x and shifted
+/// `IA_FAR`; the cutter's nudge in x, its corner from the point (0, 2, 3) 1.1e-13 short of
+/// the wall's middle plane, 2.5e-5 from both its sides, and for the family nudged a band
+/// of the find's coordinates (6e-14) to 1e-12 either way and 1e-9 back: made with the
+/// corner short of the middle, refused past it.
+const IA_HULL = [_]vec.Vec3{ .{ 1, 2, 1 }, .{ 4, 2, 1 }, .{ 4, 2, 1 }, .{ 1, 0, 2 }, .{ 3, 3, 1 }, .{ 2, 4, 3 }, .{ 1, 3, 0 }, .{ 1, 4, 4 } };
+const IA_CUTTER = [_]vec.Vec3{ .{ 3, 4, 2 }, .{ 0, 2, 3 }, .{ 4, 4, 3 }, .{ 1, 0, 4 }, .{ 1, 0, 4 }, .{ 2, 0, 1 }, .{ 4, 0, 1 }, .{ 2, 2, 0 } };
+const IA_FAR_TURN = 1e-9;
+const IA_FAR: vec.Vec3 = .{ 1e5, -2e5, 3e5 };
+const IA_CUTTER_NUDGE = 1.9999999943156583e-5;
+const IA_CUTTER_NUDGES = [_]f64{ IA_CUTTER_NUDGE, IA_CUTTER_NUDGE - 6e-14, IA_CUTTER_NUDGE + 6e-14, IA_CUTTER_NUDGE - 1e-13, IA_CUTTER_NUDGE + 1e-13, IA_CUTTER_NUDGE - 1e-12, IA_CUTTER_NUDGE + 1e-12, IA_CUTTER_NUDGE - 1e-9 };
 /// The families' six moves (`expectMovedAlike`): in place, a quarter and a half turn about
 /// z, mirrored, far out, far out mirrored.
 const GI_MOVES = [_]Affine{
@@ -6056,6 +6069,126 @@ test "Fuzz solids: a piece several edges of one solid hold as near its faces, th
     }
 }
 
+/// Find ia's solids (`IA_HULL` …), each moved by `move`: the wall, the hull, the box and
+/// the cutter, the cutter nudged `nudge` in x. The caller frees all four.
+fn iaSolids(nudge: f64, move: *const Affine, diag: *Diagnostics) ![4]Body {
+    var wall_shape = try euWall(.{ 3, 4, 2 }, .{ 1, 0, 2 }, .{ 4, 3, 4 }, 2.5, diag);
+    defer wall_shape.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &IA_HULL, diag);
+    defer hull_shape.deinit();
+    var box_shape = try boxFrom(.{ 3, 0, 3 }, .{ 4, 4, 4 }, tol, diag);
+    defer box_shape.deinit();
+    var cutter_shape = try solid_hull.hull(talloc.allocator(), tol, &IA_CUTTER, diag);
+    defer cutter_shape.deinit();
+    var placed: [4]Body = undefined;
+    var count: usize = 0;
+    defer for (placed[0..count]) |*body| body.deinit();
+    placed[0] = try placedAbout(&wall_shape, vec.Z3, 0, vec.ZERO3, .{ 2.000000005684342e-5, 2e-5, 0 }, diag);
+    count += 1;
+    placed[1] = try placedAbout(&hull_shape, vec.Z3, 0, .{ -0.5, 0, 0 }, .{ 0, 1e-5, -1e-5 }, diag);
+    count += 1;
+    placed[2] = try placedAbout(&box_shape, vec.Z3, 0, .{ -1, 0, 0 }, .{ 0, 1e-5, -1e-5 }, diag);
+    count += 1;
+    placed[3] = try placedAbout(&cutter_shape, vec.Y3, std.math.pi / 2.0, vec.ZERO3, .{ nudge, -1.9999999943156583e-5, -5e-6 }, diag);
+    count += 1;
+    var moved: [4]Body = undefined;
+    var made: usize = 0;
+    errdefer for (moved[0..made]) |*body| body.deinit();
+    for (&placed, &moved) |*body, *out| {
+        out.* = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+        made += 1;
+    }
+    return moved;
+}
+
+/// Find ia's chain of `solids` (`iaSolids`): wall ∪ hull − box − cutter, each step sound
+/// (`solid_boolean.tests.sound`), or null where a step is refused cleanly.
+fn iaChain(solids: *const [4]Body) !?Body {
+    var current = try solids[0].clone(talloc.allocator());
+    errdefer current.deinit();
+    for (solids[1..], [_]solid_boolean.pipeline.Op{ .@"union", .difference, .difference }) |*other, op| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var next = solid_boolean.pipeline.boolean(talloc.allocator(), &current, other, op, .{}, &diag, null) catch |err| {
+            try oracle.clean(err);
+            current.deinit();
+            return null;
+        };
+        next.deinit();
+        const kept = try solid_boolean.tests.sound(&current, other, op);
+        current.deinit();
+        current = kept;
+    }
+    return current;
+}
+
+/// `result` moved by `IA_FAR_TURN` about x and each of `MOVE_SHIFTS`, and by each shift
+/// alone: made and sound to the overlap rules (`oracle.expectMovedSolid`), or refused
+/// cleanly by the move or the rules.
+fn expectIaMoved(result: *const Body, diag: *Diagnostics) !void {
+    for (MOVE_SHIFTS) |shift| for ([_]f64{ 0, IA_FAR_TURN }) |angle| {
+        errdefer std.debug.print("moved: turned {e} about x, shifted ({d}, {d}, {d})\n", .{ angle, shift[0], shift[1], shift[2] });
+        var moved = (try resultMoved(result, &Affine.translate(shift).compose(&Affine.rotate(vec.X3, angle)), diag)) orelse continue;
+        defer moved.deinit();
+        try oracle.expectMovedSolid(&moved, diag);
+    };
+}
+
+test "Fuzz solids: a moved solid whose gaps the move grew takes the rules of a made solid, wall ∪ hull − box − hull moved 3e5 out" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find ia on 2726b34e (run 125693): wall ∪ hull − box − hull, all
+    // at zone 1e-5. The result has a narrow face along the wall's far side, its far corner
+    // the cutter's, at the wall's middle to 1.1e-13, 2.5e-5 from both sides, with a gap of
+    // 5e-6 covering its edges' heights over faces in the near side's plane: its reach ended
+    // 1.7e-13 short of the far side's plane in place. Moved 3e5 out, the map re-measured the
+    // gap with D27's band there (`cover.coverBody`), 4.3e-9 more, and the corner reached the
+    // far side's plane by a hair past the band: the narrow face lay on the wall's side,
+    // `faces_intersect`. A solid whose gaps a similarity grew takes the
+    // rules of a made solid where its features are near (`transform`'s `refuseMovedNear`),
+    // refused below the feature size there. The result moved by the find's move and the
+    // chains' shifts, turned so and not; the chain moved whole by the find's move, and
+    // mirrored
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var solids = try iaSolids(IA_CUTTER_NUDGE, &GI_MOVES[0], &diag);
+    defer for (&solids) |*body| body.deinit();
+    var result = (try iaChain(&solids)).?;
+    defer result.deinit();
+    const far = Affine.translate(IA_FAR).compose(&Affine.rotate(vec.X3, IA_FAR_TURN));
+    if (try resultMoved(&result, &far, &diag)) |moved| {
+        var held = moved;
+        defer held.deinit();
+        try oracle.expectMovedSolid(&held, &diag);
+    }
+    try expectIaMoved(&result, &diag);
+    const steps = [_]oracle.Step{ .{ .other = solids[1], .op = .@"union" }, .{ .other = solids[2], .op = .difference }, .{ .other = solids[3], .op = .difference } };
+    try oracle.expectMovedWhole(&solids[0], &steps, &result, &far, vec.length(IA_FAR) + SOLID_REACH, &diag);
+    try oracle.expectMirrored(&solids[0], &steps, &result, SOLID_REACH, &diag);
+}
+
+test "Fuzz solids: a moved solid whose gaps the move grew, the cutter's corner nearer and farther from the wall's side, sound or refused turned, mirrored and far" {
+    talloc.begin();
+    defer talloc.end();
+    // Find ia's family: the cutter nudged by each of `IA_CUTTER_NUDGES` in x, its corner
+    // short of the wall's middle plane by a rounding to 1e-9, or past it by a rounding to
+    // 1e-12; the chain made from the solids moved by each of the moves (in place, turned a
+    // quarter and a half about z, mirrored, far out and far out mirrored), and its result
+    // moved by the find's turn and the chains' shifts: sound, or refused cleanly by the
+    // move or the overlap rules (short of the middle by 6e-14 and 1e-13 the moved results
+    // failed as the find's without the fix; past it the chain is refused)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (IA_CUTTER_NUDGES) |nudge| for (GI_MOVES, 0..) |move, m| {
+        errdefer std.debug.print("the cutter nudged {e} in x, move {d}\n", .{ nudge, m });
+        var solids = try iaSolids(nudge, &move, &diag);
+        defer for (&solids) |*body| body.deinit();
+        var result = (try iaChain(&solids)) orelse continue;
+        defer result.deinit();
+        try expectIaMoved(&result, &diag);
+    };
+}
+
 test "Fuzz solids: a model's edge cut short is known along its whole line, not the piece's span, a wall's corner edge joined with a section below it, made alike turned, mirrored, far and either way round" {
     talloc.begin();
     defer talloc.end();
@@ -9170,6 +9303,11 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // took the first edge's line, a mirror's numbering, and the next edge joined it
         // mirrored only (tied, the line through the piece's ends, `pipeline.Provenance.sharedLine`)
         "solids 0 1 4 3 4 0 4 3 3 10 1 6 8 3 1 1 8 0 3 1 4 1 3 1 4 3 3 3 2 1 4 4 3 0 4 1 0 4 2 3 1 0 1 5 3 10 -1 6 1 0 10 0 2 3 1 5 2 2 4 2 2 4 2 1 4 3 11 -1 2 6 0 3 0 0 3 2 4 2 4 0 2 1 0 2 1 1 12 1 0 16 1 2 6 0",
+        // The locus session on 2726b34e (ia, run 125693): wall ∪ hull − box − hull, the
+        // result moved 3e5 out lying on itself: a narrow face's corner 1.7e-13 past its reach
+        // of the wall's side in place, its gap grown by the move's band (a solid whose gaps
+        // a move grew takes the rules of a made solid, `transform.refuseMovedNear`)
+        "solids 3 1 4 3 1 4 4 0 3 2 2 4 1 11 7 0 14 3 3 1 8 1 2 1 4 2 1 4 2 1 1 0 2 3 3 1 2 4 3 1 3 0 1 4 4 2 2 -1 5 6 8 0 1 0 3 4 0 4 3 4 2 1 -2 5 6 12 1 2 1 8 3 4 2 0 2 3 4 4 3 1 0 4 1 0 4 2 0 1 4 0 1 2 2 0 0 1 0 2 9 10 4 13 1 0 8 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

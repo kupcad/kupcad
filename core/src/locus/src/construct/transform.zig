@@ -25,6 +25,21 @@
 //! (`overlap.refuseMade`: faces brought within the tolerance of each other, refused below
 //! the feature size), or a sheet the overlay could not have made (edges within the zone
 //! of each other, refused alike; `sketch/overlap.check`).
+//!
+//! A similarity keeps every relation the body held, but the map rewrites its coordinates
+//! and re-measures every gap where it left them, with D27's band at the size there
+//! (`cover.coverBody`): a gap so grown reaches farther than it did when the body's
+//! relations were decided, and D27's band is the rounding only because every reach is
+//! fixed before the decisions that use it. Where a gap grew, the moved solid takes the
+//! rules of a made solid wherever its features come nearer than its minimum feature size
+//! (`overlap.refuseNear`): faces the grown reach brings onto each other are refused below
+//! the feature size, as the boolean refuses them on its result; a relation the rules read
+//! at the tolerance to rounding is left to whatever reads the body, which refuses it
+//! `at_tolerance` (D27's reading of a body). A difference's narrow face, its far corner
+//! 1.7e-13 past its reach of a wall's side in place, lay on that side moved 3e5 out, its
+//! gap grown by the band there, 4.3e-9 (the locus session on 2726b34e, ia). OCCT moves a
+//! shape by a location and grows no tolerance for it; where its tolerances grow, the
+//! interferences they make are its self-interference check's (`BOPAlgo_CheckerSI`).
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
@@ -40,6 +55,7 @@ const overlap = @import("../query/overlap.zig");
 const sketch_overlap = @import("../sketch/overlap.zig");
 const trace = @import("../io/trace.zig");
 const cover = @import("../topology/cover.zig");
+const FaceIndex = @import("../query/index.zig").FaceIndex;
 const Body = body_mod.Body;
 const Affine = mat.Affine;
 const Diagnostics = diagnostics.Diagnostics;
@@ -213,7 +229,11 @@ pub fn transform(allocator: std.mem.Allocator, body: *const Body, input: *const 
     var report = check.run(allocator, &out, if (out.kind == .sheet) .global else .geometric) catch return error.OutOfMemory;
     defer report.deinit(allocator);
     if (report.first()) |f| return diag.fail(if (report.onlySizes()) error.Degenerate else error.NotValid, f);
-    if (shape == .general) try refuseStretched(allocator, &out, options, diag);
+    if (shape == .general) {
+        try refuseStretched(allocator, &out, options, diag);
+    } else if (out.kind == .solid and reachGrew(body, &out, factor)) {
+        try refuseMovedNear(allocator, &out, options, diag);
+    }
     try trace.phase(allocator, &options, &out, "transform", "checked");
     return out;
 }
@@ -249,6 +269,40 @@ fn refuseStretched(allocator: std.mem.Allocator, out: *const Body, options: diag
             for (scratch.findings.items) |f| try diag.add(f);
             return e;
         },
+    };
+}
+
+/// Whether a gap of `out`, `body` under a similarity by `factor`, grew past the input's
+/// scaled when the map re-measured it (`cover.coverBody`): a vertex's, or an edge's.
+fn reachGrew(body: *const Body, out: *const Body, factor: f64) bool {
+    for (body.vertices.items, out.vertices.items) |v, w| {
+        if (!v.tombstone and w.gap > v.gap * factor) return true;
+    }
+    for (body.edges.items, out.edges.items) |e, w| {
+        if (!e.flags.tombstone and w.gap > e.gap * factor) return true;
+    }
+    return false;
+}
+
+/// A solid under a similarity whose gaps grew where the map left it (`reachGrew`): the
+/// rules of a made solid where its features come nearer than its minimum feature size
+/// (`overlap.refuseNear`), what they find refused below the feature size. A relation they
+/// read at the tolerance to rounding is the reader's to refuse, `at_tolerance`, as it is
+/// of a body moved without a gap grown (D27's reading of a body: a union's faces the
+/// tolerance apart to rounding moved 3e5 out, made and refused by the rules, finds dt, dy,
+/// dr). Its pinches and touching solids are the input's: the map keeps the topology and
+/// every curve's kind.
+fn refuseMovedNear(allocator: std.mem.Allocator, out: *const Body, options: diagnostics.Options, diag: *Diagnostics) Error!void {
+    var held = options;
+    held.tolerance = out.tol;
+    var index = try FaceIndex.build(allocator, out, diag);
+    defer index.deinit(allocator);
+    var scratch = Diagnostics.init(allocator);
+    defer scratch.deinit();
+    _ = overlap.refuseNear(allocator, out, &index, "faces of the moved solid, within its features nearer than the minimum feature size,", held, &scratch) catch |e| {
+        if (scratch.first()) |found| if (found.code == .at_tolerance) return;
+        for (scratch.findings.items) |f| try diag.add(f);
+        return e;
     };
 }
 
