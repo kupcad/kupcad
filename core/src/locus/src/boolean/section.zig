@@ -58,6 +58,12 @@ const NO_MILESTONE = 0;
 /// How far beyond the zone a face's box may reach and the face still be passed by
 /// without a look, in zones: a pruning, which decides nothing near the zone itself.
 const PRUNE_ZONES = 2;
+/// The most points an edge's cut holds (`Cut`): its two ends, each on the plane, and the
+/// crossings its curve's height has (`curve_surface.Crossings`, bounded). A conic meets a
+/// plane at most twice, so its two ends and two crossings fill four; the slots hold every
+/// count the producers can give, whether or not the side of an end and its curve's root
+/// agree about it (the audit of 2026-12-06, C8).
+const CUT_POINTS = 2 + curve_surface.MAX_CROSSINGS;
 
 /// The section of `body` (a solid) by the plane `z = height`, as a sheet on `z = 0`: the
 /// solid just above the plane (see the file's comment). A plane that misses the solid gives
@@ -113,7 +119,7 @@ pub fn slice(allocator: std.mem.Allocator, body: *const Body, height: f64, optio
 const Cut = struct {
     lies_in: bool = false,
     count: u8 = 0,
-    points: [curve_surface.MAX_CROSSINGS]Vec3 = undefined,
+    points: [CUT_POINTS]Vec3 = undefined,
 
     /// Adds `p` unless a point the same as it (`tol`) is there already.
     fn add(self: *Cut, tol: Tolerance, p: Vec3) void {
