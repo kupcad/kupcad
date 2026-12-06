@@ -19,6 +19,7 @@ const Body = body_mod.Body;
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
+const Tolerance = @import("../tolerance.zig").Tolerance;
 
 /// The part of `body` (a solid) on the side of the plane `n·p = offset` that `normal`
 /// points to (`normal` of any length; `offset` along its unit), a new solid; the empty
@@ -42,8 +43,7 @@ pub fn trimByPlane(allocator: std.mem.Allocator, body: *const Body, normal: Vec3
     };
     // Nothing of the solid beyond the plane: nothing kept
     if (hi[2] <= tol.zone) return emptySolid(allocator, tol);
-    // Past the solid's box by its own size on every side but the plane
-    const margin = box.extent() + 1;
+    const margin = cutterMargin(frame, lo, hi, box.extent(), tol);
     var half = try primitives.box(allocator, tol, hi[0] - lo[0] + 2 * margin, hi[1] - lo[1] + 2 * margin, hi[2] + margin, false, diag);
     defer half.deinit();
     const corner = frame.toWorld(.{ lo[0] - margin, lo[1] - margin, 0 });
@@ -51,6 +51,39 @@ pub fn trimByPlane(allocator: std.mem.Allocator, body: *const Body, normal: Vec3
     var space = try transform.transform(allocator, &half, &place, options.common, diag);
     defer space.deinit();
     return pipeline.boolean(allocator, body, &space, .intersection, options, diag, report);
+}
+
+/// How far the half-space's box reaches past the solid's (`lo`, `hi` its corners' bounds in
+/// the plane's `frame`) on every side but the plane: its own extent and one more, as far
+/// as the scale guard leaves room. The cutter's coordinates must stay within the guard as the model's
+/// do (`diagnostics.input.scale`, `zone / SCALE_GUARD`), or the boolean refuses a model
+/// it can decide for the box `trimByPlane` chose (`too_large_for_tolerance`: a 6e6 cube
+/// at a zone of 1e-5 cut through its middle, the box out to 1.2e7; the audit of
+/// 2026-12-06, B3). Where its size does not fit, half the room the guard leaves at the
+/// first coordinate to reach it (each of the box's corners, and the box built at the
+/// origin before it is placed, linear in the margin), so the room's rounding never puts a
+/// coordinate past. A slanted plane whose box about the solid in its frame is past the
+/// guard leaves no room, and the cutter is refused there: a box cutter's limit. The margin only keeps the box's other faces off the solid; at
+/// any margin the intersection is the part beyond the plane, as the boolean decides
+/// faces that lie on each other.
+fn cutterMargin(frame: geometry.Frame, lo: Vec3, hi: Vec3, extent: f64, tol: Tolerance) f64 {
+    const limit = tol.zone / diagnostics.SCALE_GUARD;
+    var room = std.math.inf(f64);
+    // The box at the origin: its sides, `hi − lo` and twice the margin across, its
+    // height `hi[2]` and the margin
+    for ([_]f64{ (limit - (hi[0] - lo[0])) / 2, (limit - (hi[1] - lo[1])) / 2, limit - hi[2] }) |r| room = @min(room, r);
+    // Each corner placed, its coordinates `at + margin·toward`
+    for ([_]f64{ -1, 1 }) |sx| for ([_]f64{ -1, 1 }) |sy| for ([_]f64{ 0, 1 }) |sz| {
+        const local: Vec3 = .{ if (sx < 0) lo[0] else hi[0], if (sy < 0) lo[1] else hi[1], sz * hi[2] };
+        const at = frame.toWorld(local);
+        const toward = vec.add(vec.add(vec.scale(frame.x, sx), vec.scale(frame.y, sy)), vec.scale(frame.z, sz));
+        for (0..3) |k| {
+            if (toward[k] == 0) continue;
+            const s: f64 = if (toward[k] > 0) 1 else -1;
+            room = @min(room, (limit - s * at[k]) / @abs(toward[k]));
+        }
+    };
+    return @min(extent + 1, @max(0, room / 2));
 }
 
 /// `body` cut in two by the plane `n·p = offset`: the part the normal points to, then the
@@ -62,7 +95,7 @@ pub fn splitByPlane(allocator: std.mem.Allocator, body: *const Body, normal: Vec
     return .{ front, back };
 }
 
-fn emptySolid(allocator: std.mem.Allocator, tol: @import("../tolerance.zig").Tolerance) Body {
+fn emptySolid(allocator: std.mem.Allocator, tol: Tolerance) Body {
     var empty = Body.empty(allocator, tol);
     empty.kind = .solid;
     return empty;

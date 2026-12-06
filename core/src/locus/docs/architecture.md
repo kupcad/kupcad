@@ -1840,7 +1840,11 @@ importing only those before it, which the layering test holds):**
 - Cuts by a plane (`boolean/trim.zig`): the part on the side the normal points to is the
   solid's intersection with a half-space box, from the plane past the solid's box on every
   other side, as the mesh engine's `TrimByPlane` takes it; a split is the two trims, the
-  second by the plane turned round.
+  second by the plane turned round. The box reaches past the solid by its extent and one,
+  clamped to half the room the scale guard leaves (`trim.cutterMargin`), so a model inside
+  the guard is not refused for the cutter's coordinates (a 6e6 cube at a zone of 1e-5 was,
+  its cutter out to 1.2e7: the audit of 2026-12-06, B3); a slant whose box about the solid
+  in the plane's frame passes the guard is still refused, a box cutter's limit.
 - Parts (`construct/decompose.zig`): each outer shell with the voids it holds, a void given
   to the innermost outer shell around one of its vertices (`point_in_body` against a face
   index of that shell alone, `FaceIndex.buildShell`); each part the body with the other
