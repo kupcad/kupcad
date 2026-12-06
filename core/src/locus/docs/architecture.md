@@ -1198,12 +1198,21 @@ Hoffmann's once-only incidence rule and OCCT's "paves" vocabulary:
    later edge given the earlier's line: OCCT's `UnifySameDomain` joining edges, D28; two
    lines holding the run as near its faces to rounding, the line through the run's ends,
    an exception to D28, find gk);
-   collapse edges below `δ` into the end nearer the lines that move to it (`cheaperEnd`:
+   collapse edges below `δ` (and within `canonical.largestBand` past it, the margin for the
+   checker's measure the same wherever the model lies: by the edge's own coordinates' band an
+   edge 1e-9 past `δ` was kept in place and collapsed 3e5 out, the audit of 2026-12-06, F1;
+   whether one may go decided against every short edge of the pass, a loop keeping three
+   edges once all its short ones go, not against those the edges' order took first: a
+   sliver face's two short edges kept one corner in place and the other mirrored)
+   into the end nearer the lines that move to it (`cheaperEnd`:
    the end whose largest distance from the other end's edges' lines is the smaller, each
    end its own point as the paves merged it; kept at its start, which goes by the way the
    edge runs and so by the operands' order, a corner needed a gap past the zone where the
    other end needed one within it, the audit of 2026-11-22; the two as far to rounding,
-   into their middle, carrying both ends' gaps, refused `at_tolerance` where the middle
+   into their middle, carrying both ends' gaps, either end's record kept, the first the
+   merge takes (by the edge's start, a vertex where two solids touch was refused as the end
+   merged away one way round and the edge went mirrored, find fm's family, 2026-12-06),
+   refused `at_tolerance` where the middle
    does not hold every line moved to it within the tolerance and the zone, an exception
    to D28, audit A's site 33, Leo 2026-12-02), the vertex kept given the gap
    that holds the lines moved to it

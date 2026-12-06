@@ -56,6 +56,10 @@ const TIED_SAME_POINT: f64 = 1e-9;
 /// edge, each a hair from the tie: past D27's band at the edge's coordinates in place
 /// (2.7e-19 at 1.9e-5) and within it 3e5 out (4e-9).
 const TIED_HAIRS = [_]f64{ 1e-12, -1e-12, 1e-11, 1e-10, -1e-10 };
+/// How far past the minimum feature size (2 zones) the edge splitting a box's corner runs:
+/// past D27's band at its coordinates in place (3e-21) and within it 3e5 out (4.3e-9), and
+/// either side of the largest band (1.4e-7 at the tests' zone).
+const PAST_SHORTEST = [_]f64{ 1e-12, 1e-10, 1e-9, 5e-8, 3e-7, 1e-6 };
 
 /// The tests of a chain's runs (`simplify.decide`): a unit cube's front top edge split at
 /// a vertex lifted `TIE_LIFT` and more over the top at x = 0.4 and one `TIE_LIFT` in from
@@ -868,5 +872,73 @@ test "simplify: a short edge whose ends lie a hair from as far from the lines mo
         } else unreachable;
         errdefer std.debug.print("kept {any}, wanted {any}\n", .{ kept, TIED_MIDDLE });
         try testing.expect(vec.distance(kept, TIED_MIDDLE) <= TIED_SAME_POINT);
+    };
+}
+
+/// The unit box with its corner at the origin split by an edge along (1, 1, 0), `length`
+/// long, its far end on the box's bottom 1.41e-5 off the two side planes, the edge up moved
+/// onto the new vertex and covered; all of it under `move` (the box moved, then split where
+/// the move takes the points: a body with an edge that rounds to the minimum is refused a
+/// map, which checks what it makes).
+fn shortCornerBox(length: f64, move: *const Affine) !Body {
+    const transform = @import("../construct/transform.zig");
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var drawn = try primitives.box(testing.allocator, tol, 1, 1, 1, false, &diag);
+    defer drawn.deinit();
+    var body = try transform.transform(testing.allocator, &drawn, move, .{}, &diag);
+    errdefer body.deinit();
+    const origin = move.point(.{ 0, 0, 0 });
+    const top = move.point(.{ 0, 0, 1 });
+    const s = length / @sqrt(2.0);
+    const p = move.point(.{ s, s, 0 });
+    const corner = vertexAt(&body, origin);
+    var up: types.CoedgeIndex = .none;
+    var around = traverse.Umbrella.init(&body, corner);
+    while (try around.next()) |c| {
+        if (vec.distance(body.point(body.coedgeEnd(c)), top) == 0) up = c;
+    }
+    var from_up = traverse.Umbrella.initFrom(&body, up);
+    _ = try from_up.next();
+    const next_around = (try from_up.next()).?;
+    const point = try body.geometry.addPoint(testing.allocator, p);
+    const line = try body.geometry.addLine(testing.allocator, curves.Line.through(origin, p).?);
+    _ = try euler.mevSplitVertex(&body, up, next_around, point, .{ .curve = line, .t0 = 0, .t1 = vec.distance(origin, p) });
+    // The edge up, moved onto the new vertex: its line on the new vertex too, the vertex
+    // given the gap that holds the old line
+    const up_edge = &body.edges.items[@backingInt(body.coedge(up).edge)];
+    const up_line = body.geometry.curve(up_edge.curve).line;
+    const new_vertex = body.coedgeStart(up);
+    if (up_edge.start == new_vertex) up_edge.t0 = up_line.project(p) else up_edge.t1 = up_line.project(p);
+    try cover.coverLine(&body, new_vertex, up_line, .of(.vertex, @backingInt(new_vertex)), "the test's", &diag);
+    try cover.coverEdge(&body, body.coedge(up).edge, &diag);
+    return body;
+}
+
+test "simplify: an edge a hair past the minimum feature size is kept or collapsed alike wherever the box lies, turned and mirrored" {
+    // The audit of 2026-12-06, F1: the margin past the minimum (2 zones) was D27's band
+    // at the edge's own coordinates, a choice that refuses nothing: an edge 1e-9 past it
+    // was kept at the origin (band 3e-21) and collapsed 3e5 out (band 4.3e-9), a vertex
+    // fewer. To the largest band, alike wherever the box lies: collapsed within it, kept
+    // past it
+    const moves = [_]Affine{
+        Affine.translate(.{ 0, 0, 0 }),
+        Affine.translate(.{ 3e5, 0, 0 }),
+        Affine.mirror(vec.X3),
+        Affine.mirror(vec.Y3),
+        Affine.mirror(vec.Z3),
+        Affine.translate(TIE_SHIFT).compose(&Affine.rotate(vec.normalized(TIE_TURN_AXIS).?, std.math.pi / 4.0)),
+        Affine.translate(TIE_SHIFT).compose(&Affine.mirror(vec.X3)),
+    };
+    for (PAST_SHORTEST) |past| for (moves, 0..) |move, m| {
+        errdefer std.debug.print("the edge {e} past the minimum, move {d}\n", .{ past, m });
+        var body = try shortCornerBox(2 * tol.zone + past, &move);
+        defer body.deinit();
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        try simplify.run(&body, &diag, null);
+        try expectValid(&body);
+        const within = past <= canonical.largestBand(tol);
+        try testing.expectEqual(@as(usize, if (within) 8 else 9), body.counts().vertices);
     };
 }

@@ -1272,3 +1272,33 @@ test "ties: a tied common block whose two lines lie a hair apart in height over 
         try expectAlikeMirrored(&a, &b);
     }
 }
+
+/// A box's front across the front top edge of a box (0..4 by 0..4 by 0..2), its upright
+/// edges through the top's plane `SLIVER_SIDE_ACROSS` from the edge, outside: the union's
+/// top keeps a sliver face that wide between the edge and the front, its two short edges
+/// each 2·zone and a hair (in the largest band past the minimum, or past it).
+const SLIVER_SIDE_BOX = [2]Vec3{ .{ 0, 0, 0 }, .{ 4, 4, 2 } };
+const SLIVER_SIDE_ACROSS = [_]f64{ 2e-5 + 1e-12, 2e-5 + 1e-10, 2e-5 + 1e-8, 2e-5 + 3e-7 };
+
+test "ties: a sliver face whose two short edges are each a hair past the minimum keeps or loses both alike, swapped and mirrored, and moved far clear of the band" {
+    talloc.begin();
+    defer talloc.end();
+    // The edge matrix's gapped-edge family after F1 of the audit of 2026-12-06: both short
+    // edges within the largest band past the minimum, the first one the edges' order took
+    // collapsed and left the second's loop at three edges, so the corner kept was at one
+    // end in place and at the other mirrored. Whether one may go is decided against every
+    // short edge of the pass (`simplify.collapsible`)
+    var a = try helpers.box(SLIVER_SIDE_BOX[0], SLIVER_SIDE_BOX[1]);
+    defer a.deinit();
+    for (SLIVER_SIDE_ACROSS) |across| {
+        errdefer std.debug.print("the front {e} outside the edge\n", .{across});
+        var b = try helpers.box(.{ 1, -across, 1 }, .{ 3, 2 - across, 3 });
+        defer b.deinit();
+        try expectAlikeMirrored(&a, &b);
+        try expectEveryOpAlikeMirrored(&a, &b);
+        try expectEveryOpAlikeMirrored(&b, &a);
+        // Moved whole where the front's distance from the edge is clear of D27's band there
+        // (the paves refuse it `at_tolerance` within it, 3e5 out and turned)
+        if (across - 2e-5 > 4e-9) try expectAlikeSwappedAndMovedBy(&a, &b, &FAR_MOVES);
+    }
+}

@@ -899,34 +899,54 @@ fn rebase(body: *Body, e: types.EdgeIndex, curve: CurveRef) void {
 /// Each edge the checker would find too short collapsed (see the file's comment). Measured
 /// as the checker measures it, the chord of its curve over its range: by the distance
 /// between its vertices, an edge 2.06e-5 between ends 1.05e-5 off its line, its chord
-/// 1.77e-5, was left, and the checker found it too short in the boolean's own result. D27's
-/// band beyond the minimum is a margin: what rounds to it either way goes.
+/// 1.77e-5, was left, and the checker found it too short in the boolean's own result. A
+/// margin beyond the minimum, what rounds to it either way going: the rounding at the
+/// largest coordinate the tolerance takes (`canonical.largestBand`), at least what any
+/// placement rounds the checker's measure by, and the same wherever the model lies. A
+/// choice that refuses nothing: by D27's band at the edge's own coordinates, an edge
+/// 1e-9 past the minimum was kept at the origin and collapsed 3e5 out (the audit of
+/// 2026-12-06, F1).
 fn collapseShortEdges(body: *Body, diag: *Diagnostics) Error!bool {
     var changed = false;
-    const shortest = check.shortest(body.tol);
+    const too_short = check.shortest(body.tol) + canonical.largestBand(body.tol);
+    // The short edges, found before any goes: whether one may go is decided against all of
+    // them (`collapsible`), not against those the edges' order has taken already
+    const short = try body.allocator.alloc(bool, body.edges.items.len);
+    defer body.allocator.free(short);
+    for (body.edges.items, short) |e, *s| {
+        s.* = !(e.flags.tombstone or e.flags.seam or e.flags.degenerate or e.coedge == .none) and check.edgeLength(body, e) <= too_short;
+    }
     for (0..body.edges.items.len) |i| {
         const e = body.edges.items[i];
-        if (e.flags.tombstone or e.flags.seam or e.flags.degenerate or e.coedge == .none) continue;
-        const scale = canonical.magnitude(&.{ body.point(e.start), body.point(e.end) });
-        if (!(check.edgeLength(body, e) <= shortest + canonical.Comparison.distance(0, shortest, scale).band)) continue;
+        if (!short[i] or e.flags.tombstone) continue;
         // The edge and its copies, where solids touch along it, go together: the vertex
         // gone is each solid's (`euler.kevMergeCopies`)
         var copies: [MAX_COPIES]types.EdgeIndex = undefined;
         const n = copiesOf(body, types.EdgeIndex.of(i), &copies) orelse continue;
-        if (!(try collapsible(body, copies[0..n], diag))) continue;
+        if (!(try collapsible(body, copies[0..n], short, diag))) continue;
         const into = try cheaperEnd(body, e.coedge, diag);
-        const keep = body.coedgeStart(into.out);
-        const gone = body.coedgeEnd(into.out);
-        const gaps = @max(body.vertex(keep).gap, body.vertex(gone).gap);
-        var outs: [MAX_COPIES]types.CoedgeIndex = undefined;
-        for (copies[0..n], outs[0..n]) |copy, *o| {
-            const first = body.edge(copy).coedge;
-            o.* = if (body.coedgeStart(first) == keep) first else body.coedge(first).partner;
-        }
-        euler.kevMergeCopies(body, outs[0..n]) catch |err| switch (err) {
-            error.Invalid => continue,
-            else => return eulerError(diag, err),
-        };
+        const gaps = @max(body.vertex(body.coedgeStart(into.out)).gap, body.vertex(body.coedgeEnd(into.out)).gap);
+        // Into an end, that end's record; into the middle, a point of its own, either end's
+        // record kept: the first that `kevMergeCopies` can merge the other into. Its start
+        // alone went by the way the edge runs, which a mirror turns: a vertex where two
+        // solids touch, merged into the other end, is refused (its edges are not one fan
+        // about it), and an edge 1e-11 past the minimum between such a vertex and a plain
+        // corner collapsed mirrored and stayed in place (find fm's family, as F1 of the
+        // audit of 2026-12-06 let the edge be taken in place)
+        const ways = [2]types.CoedgeIndex{ into.out, body.coedge(into.out).partner };
+        const keep = for (ways[0..if (into.middle != null) 2 else 1]) |way| {
+            const keep = body.coedgeStart(way);
+            var outs: [MAX_COPIES]types.CoedgeIndex = undefined;
+            for (copies[0..n], outs[0..n]) |copy, *o| {
+                const first = body.edge(copy).coedge;
+                o.* = if (body.coedgeStart(first) == keep) first else body.coedge(first).partner;
+            }
+            euler.kevMergeCopies(body, outs[0..n]) catch |err| switch (err) {
+                error.Invalid => continue,
+                else => return eulerError(diag, err),
+            };
+            break keep;
+        } else continue;
         // Into the middle of the two: a point of its own, carrying both ends' gaps (each
         // the reach the paves accepted its end by, carried, not measured again)
         if (into.middle) |middle| {
@@ -974,17 +994,33 @@ fn copiesOf(body: *const Body, e: types.EdgeIndex, out: *[MAX_COPIES]types.EdgeI
 }
 
 /// Whether short edges `copies` (an edge and its copies) may collapse: each between two
-/// faces, two loops, and neither loop left with fewer than three edges.
-fn collapsible(body: *const Body, copies: []const types.EdgeIndex, diag: *Diagnostics) Error!bool {
+/// faces, two loops, and neither loop left with fewer than three edges once every short
+/// edge in it (`short`, the pass's) is gone. Against the edges gone so far, it went by the
+/// edges' order, which a mirror reverses: a sliver face between a box's top and a side
+/// 2·zone + 1e-12 across, its two short edges each in the margin, kept the corner at one
+/// end in place and at the other mirrored, the first edge taken going and the second left
+/// to a loop of three (the edge matrix's gapped-edge family, after F1 of the audit of
+/// 2026-12-06 took such edges in place). Both or neither go, whatever the order.
+fn collapsible(body: *const Body, copies: []const types.EdgeIndex, short: []const bool, diag: *Diagnostics) Error!bool {
     for (copies) |copy| {
         const c = body.edge(copy).coedge;
         if (c == .none) return false;
         const p = body.coedge(c).partner;
         if (p == .none or body.coedge(c).loop == body.coedge(p).loop) return false;
-        if ((traverse.loopLength(body, body.coedge(c).loop) catch return corrupt(diag)) <= 3) return false;
-        if ((traverse.loopLength(body, body.coedge(p).loop) catch return corrupt(diag)) <= 3) return false;
+        if ((try keptOf(body, body.coedge(c).loop, short, diag)) < 3) return false;
+        if ((try keptOf(body, body.coedge(p).loop, short, diag)) < 3) return false;
     }
     return true;
+}
+
+/// How many edges of loop `l` are not `short`: what it keeps once they go.
+fn keptOf(body: *const Body, l: types.LoopIndex, short: []const bool, diag: *Diagnostics) Error!usize {
+    var it = traverse.Coedges.init(body, l);
+    var n: usize = 0;
+    while (it.next() catch return corrupt(diag)) |c| {
+        if (!short[@backingInt(body.coedge(c).edge)]) n += 1;
+    }
+    return n;
 }
 
 /// Where a short edge collapses (`cheaperEnd`): into the start of coedge `out`, which
