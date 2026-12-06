@@ -35,6 +35,10 @@ const GS_C = Vec3{ 4.86598849747e-5, 2.36037873025e-5, 0 };
 const GS_AB = Vec3{ 0.955336489125606, -0.29552020666133955, 0 };
 const GS_BC_U: f64 = 3e-5;
 const GS_AB_SHIFTS = [_]f64{ 0, -3e-6, 3e-6, 6e-6 };
+/// The radius a pole's point circle is given in the malformed corpus's
+/// `degenerate_edge_not_point`: its edges' ends within `xsect` (2e-5) of the pole, twice it
+/// apart.
+const DEGENERATE_SPREAD: f64 = 1.5e-5;
 /// The tetrahedron under the sliver: its apex this far below the sliver's corners'
 /// middle, so its sides are long and no slivers (`gsSliver`).
 const GS_APEX_DEPTH: f64 = 1;
@@ -153,12 +157,17 @@ const Malformed = struct {
     refused: bool = false,
 };
 
-const Base = enum { tetrahedron, plate };
+const Base = enum { tetrahedron, plate, sphere, cylinder };
 
 fn baseBody(base: Base) !Body {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const primitives = @import("../construct/primitives.zig");
     return switch (base) {
         .tetrahedron => tetrahedron(testing.allocator),
         .plate => plate(),
+        .sphere => primitives.sphere(testing.allocator, tol, 1, &diag),
+        .cylinder => primitives.cylinder(testing.allocator, tol, 1, 2, false, &diag),
     };
 }
 
@@ -192,6 +201,7 @@ const MALFORMED = [_]Malformed{
     .{ .name = "edge_range_reversed", .what = "an edge's range the wrong way round", .breaks = edgeRangeReversed, .rule = .edge_range_reversed },
     .{ .name = "vertex_coedge_not_leaving", .what = "a vertex naming a coedge that arrives at it", .breaks = vertexCoedgeNotLeaving, .rule = .vertex_coedge_not_leaving },
     .{ .name = "vertex_coedge_missing", .what = "a vertex its edges use naming no coedge", .breaks = vertexCoedgeMissing, .rule = .vertex_coedge_missing },
+    .{ .name = "shell_list_not_closed", .what = "the body's one shell next after itself: its list of shells never ends", .breaks = shellListNotClosed, .rule = .shell_list_not_closed },
     .{ .name = "shell_kind_disagrees", .what = "a solid's shell, one face taken away, marked a sheet's: the body bounds no volume", .breaks = openShellAsSheet, .rule = .shell_kind_disagrees },
     .{ .name = "face_shell_disagrees", .what = "a face naming a shell whose list it is not in", .breaks = faceShellDisagrees, .rule = .face_shell_disagrees },
     .{ .name = "loop_face_disagrees", .what = "a loop naming another face than the one it bounds", .breaks = loopFaceDisagrees, .rule = .loop_face_disagrees },
@@ -202,12 +212,14 @@ const MALFORMED = [_]Malformed{
     // Orientation and geometric
     .{ .name = "open_edge_in_closed_shell", .what = "an edge with one coedge in a closed shell", .breaks = openEdgeInClosedShell, .level = .geometric, .rule = .open_edge_in_closed_shell },
     .{ .name = "vertex_off_curve", .what = "a vertex moved a tenth off its edges' lines", .breaks = vertexOffCurve, .level = .geometric, .rule = .vertex_off_curve },
+    .{ .name = "degenerate_edge_not_point", .what = "a sphere's south pole a circle of radius 1.5e-5: its edges' ends within reach of the pole, 3e-5 apart", .base = .sphere, .breaks = degenerateEdgeNotPoint, .level = .geometric, .rule = .degenerate_edge_not_point },
     .{ .name = "edge_too_short", .what = "a unit tetrahedron under a zone of 0.6: its edges shorter than twice it", .breaks = edgeTooShort, .level = .geometric, .rule = .edge_too_short },
     .{ .name = "too_large_for_zone", .what = "a unit tetrahedron under a zone of 1e-13, below its coordinates' spacing", .breaks = tooLargeForZone, .level = .geometric, .rule = .too_large_for_tolerance },
     .{ .name = "too_large_far_out", .what = "the tetrahedron moved a thousand kilometres out at a zone of 1e-5", .breaks = tooLargeFarOut, .level = .geometric, .rule = .too_large_for_tolerance },
     .{ .name = "gap_too_large", .what = "a vertex's gap a hundred times the zone", .breaks = gapTooLarge, .level = .geometric, .rule = .gap_too_large },
     .{ .name = "gap_order", .what = "an edge's gap half the zone, its start vertex's as large and its end vertex's none", .breaks = gapOrder, .level = .geometric, .rule = .gap_order },
     .{ .name = "edge_off_surface", .what = "a face's plane moved a hundredth off its edges", .breaks = edgeOffSurface, .level = .geometric, .rule = .edge_off_surface },
+    .{ .name = "pcurve_off_edge", .what = "a cylinder's bottom circle's pcurve moved a tenth up its side", .base = .cylinder, .breaks = pcurveOffEdge, .level = .geometric, .rule = .pcurve_off_edge },
     .{ .name = "loop_winding", .what = "a face flipped alone: its loop runs the wrong way for its sense", .breaks = loopWinding, .level = .geometric, .rule = .loop_winding },
     .{ .name = "shell_inside_out", .what = "the whole shell turned inside out: every local rule holds, its volume is negative", .breaks = shellInsideOut, .level = .geometric, .rule = .shell_inside_out },
     .{ .name = "vertices_too_close", .what = "a second vertex 1e-6 from the first", .breaks = verticesTooClose, .level = .geometric, .rule = .vertices_too_close },
@@ -313,6 +325,26 @@ fn takeFace(b: *Body, f: types.FaceIndex) !void {
     }
     b.removeFace(s, f);
     b.face(f).flags.tombstone = true;
+}
+
+fn shellListNotClosed(b: *Body) !void {
+    b.shell(b.first_shell).next_in_body = b.first_shell;
+}
+
+fn degenerateEdgeNotPoint(b: *Body) !void {
+    // Each end of a pole's edge is 1.5e-5 from the pole, within `xsect` (2e-5), so no
+    // vertex is off its curve; the ends are 3e-5 apart, no point
+    for (b.edges.items) |e| {
+        if (e.flags.tombstone or !e.flags.degenerate) continue;
+        b.geometry.circles.items[e.curve.index].r = DEGENERATE_SPREAD;
+        return;
+    }
+    return error.TestNoDegenerateEdge;
+}
+
+fn pcurveOffEdge(b: *Body) !void {
+    // The pcurve of a level-1 rule lifts within `approx`; this one a tenth off
+    b.geometry.lines2.items[0].o[1] += 0.1;
 }
 
 fn faceShellDisagrees(b: *Body) !void {

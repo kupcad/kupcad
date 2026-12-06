@@ -1,0 +1,5 @@
+{
+  "what": "the body's one shell next after itself: its list of shells never ends",
+  "level": "structural",
+  "first": "shell_list_not_closed"
+}

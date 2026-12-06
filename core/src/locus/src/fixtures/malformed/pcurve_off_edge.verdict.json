@@ -1,0 +1,5 @@
+{
+  "what": "a cylinder's bottom circle's pcurve moved a tenth up its side",
+  "level": "geometric",
+  "first": "pcurve_off_edge"
+}

@@ -1,0 +1,5 @@
+{
+  "what": "a sphere's south pole a circle of radius 1.5e-5: its edges' ends within reach of the pole, 3e-5 apart",
+  "level": "geometric",
+  "first": "degenerate_edge_not_point"
+}
