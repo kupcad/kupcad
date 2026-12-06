@@ -9,6 +9,16 @@ const check = @import("../topology/check.zig");
 const euler = @import("../topology/euler.zig");
 const body_json = @import("body_json.zig");
 const check_test = @import("../topology/check_test.zig");
+const Tolerance = @import("../tolerance.zig").Tolerance;
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
+const primitives = @import("../construct/primitives.zig");
+const Affine = @import("../math/mat.zig").Affine;
+
+/// How far off unit a corrupted axis is in the frame tests: past the 64 ulps of
+/// `geometry.orthonormal` by a hundredfold, yet a hair to the eye.
+const AXIS_OFF: f64 = 1e-12;
+/// Where the frame tests move their records far out.
+const FAR = vec.Vec3{ 3e5, -3e5, 3e5 };
 
 test "dump and load: a tetrahedron round-trips to the same bytes, the same hash, and a valid body" {
     var b = try check_test.tetrahedron(testing.allocator);
@@ -201,4 +211,137 @@ test "dump and load: a face's attribute round-trips, and a file written before i
     var older = try body_json.load(a, old.items);
     defer older.deinit();
     for (older.faces.items) |f| try testing.expectEqual(@as(u32, 0), f.attribute);
+}
+
+/// A body holding one record of each kind with a frame, axes or a direction, moved by
+/// `move`'s linear part (turned, mirrored) and its offset, its axes as `transform` maps a
+/// similarity's: mapped and renormalized.
+fn framedRecords(move: *const Affine) !Body {
+    var b = Body.init(testing.allocator, Tolerance.fromZone(1e-5));
+    errdefer b.deinit();
+    const g = &b.geometry;
+    const a = testing.allocator;
+    const dir = struct {
+        fn of(m: *const Affine, d: vec.Vec3) vec.Vec3 {
+            return vec.normalized(m.vector(d)).?;
+        }
+    }.of;
+    var frame = geometry.Frame.world;
+    frame = .{ .origin = move.point(frame.origin), .x = dir(move, frame.x), .y = dir(move, frame.y), .z = dir(move, frame.z) };
+    const line = try g.addLine(a, .{ .o = move.point(.{ 1, 0, 0 }), .d = dir(move, vec.Z3) });
+    const circle = try g.addCircle(a, .{ .c = move.point(vec.ZERO3), .x = frame.x, .y = frame.y, .r = 2 });
+    _ = try g.addEllipse(a, .{ .c = move.point(vec.ZERO3), .x = frame.x, .y = frame.y, .a = 2, .b = 1 });
+    _ = try g.addPlane(a, .{ .frame = frame });
+    _ = try g.addCylinder(a, .{ .frame = frame, .r = 2 });
+    _ = try g.addCone(a, .{ .frame = frame, .r = 2, .half_angle = 0.3 });
+    _ = try g.addSphere(a, .{ .frame = frame, .r = 2 });
+    _ = try g.addTorus(a, .{ .frame = frame, .major = 5, .minor = 1 });
+    _ = try g.addExtrusion(a, circle, frame.z);
+    const rev = try g.addRevolution(a, line, frame.origin, frame.z);
+    g.revolutions.items[rev.index].frame = frame;
+    return b;
+}
+
+/// The moves the frame tests take their records through: in place, turned about a slant
+/// axis, mirrored in x, y and z, far out, and far out turned and mirrored.
+fn frameMoves() [7]Affine {
+    const turn = Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, 0.7);
+    return .{
+        Affine.translate(vec.ZERO3),
+        turn,
+        Affine.mirror(vec.X3),
+        Affine.mirror(vec.Y3),
+        Affine.mirror(vec.Z3),
+        Affine.translate(FAR),
+        Affine.translate(FAR).compose(&turn.compose(&Affine.mirror(vec.Y3))),
+    };
+}
+
+test "load refuses a frame, axes or a direction not orthonormal, and takes them turned, mirrored and far (audit G3)" {
+    // Probe G3: a unit box whose planes have no normal loaded, the checker passed it and
+    // its mass was 0
+    {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var box = try primitives.box(testing.allocator, Tolerance.fromZone(1e-5), 1, 1, 1, false, &diag);
+        defer box.deinit();
+        for (box.geometry.planes.items) |*plane| plane.frame.z = vec.ZERO3;
+        const text = try body_json.dump(testing.allocator, &box);
+        defer testing.allocator.free(text);
+        try testing.expectError(error.Malformed, body_json.load(testing.allocator, text));
+    }
+    const Corrupt = struct {
+        fn planeNoNormal(g: *@import("../geometry/arena.zig").Geometry) void {
+            g.planes.items[0].frame.z = vec.ZERO3;
+        }
+        fn planeLongX(g: *@import("../geometry/arena.zig").Geometry) void {
+            g.planes.items[0].frame.x = vec.scale(g.planes.items[0].frame.x, 1 + AXIS_OFF);
+        }
+        fn planeLeaningY(g: *@import("../geometry/arena.zig").Geometry) void {
+            const f = &g.planes.items[0].frame;
+            f.y = vec.normalized(vec.addScaled(f.y, f.x, AXIS_OFF)).?;
+        }
+        fn cylinderShortZ(g: *@import("../geometry/arena.zig").Geometry) void {
+            g.cylinders.items[0].frame.z = vec.scale(g.cylinders.items[0].frame.z, 1 - AXIS_OFF);
+        }
+        fn coneLeaningX(g: *@import("../geometry/arena.zig").Geometry) void {
+            const f = &g.cones.items[0].frame;
+            f.x = vec.normalized(vec.addScaled(f.x, f.z, AXIS_OFF)).?;
+        }
+        fn sphereScaled(g: *@import("../geometry/arena.zig").Geometry) void {
+            const f = &g.spheres.items[0].frame;
+            f.x = vec.scale(f.x, 2);
+            f.y = vec.scale(f.y, 2);
+            f.z = vec.scale(f.z, 2);
+        }
+        fn torusNoX(g: *@import("../geometry/arena.zig").Geometry) void {
+            g.tori.items[0].frame.x = vec.ZERO3;
+        }
+        fn revolutionLongY(g: *@import("../geometry/arena.zig").Geometry) void {
+            g.revolutions.items[0].frame.y = vec.scale(g.revolutions.items[0].frame.y, 1 + AXIS_OFF);
+        }
+        fn extrusionLong(g: *@import("../geometry/arena.zig").Geometry) void {
+            g.extrusions.items[0].d = vec.scale(g.extrusions.items[0].d, 1 + AXIS_OFF);
+        }
+        fn lineNoDirection(g: *@import("../geometry/arena.zig").Geometry) void {
+            g.lines.items[0].d = vec.ZERO3;
+        }
+        fn lineLong(g: *@import("../geometry/arena.zig").Geometry) void {
+            g.lines.items[0].d = vec.scale(g.lines.items[0].d, 2);
+        }
+        fn circleLeaning(g: *@import("../geometry/arena.zig").Geometry) void {
+            const c = &g.circles.items[0];
+            c.y = vec.normalized(vec.addScaled(c.y, c.x, AXIS_OFF)).?;
+        }
+        fn ellipseShortX(g: *@import("../geometry/arena.zig").Geometry) void {
+            g.ellipses.items[0].x = vec.scale(g.ellipses.items[0].x, 1 - AXIS_OFF);
+        }
+    };
+    const corruptions = [_]*const fn (*@import("../geometry/arena.zig").Geometry) void{
+        Corrupt.planeNoNormal, Corrupt.planeLongX,      Corrupt.planeLeaningY, Corrupt.cylinderShortZ,
+        Corrupt.coneLeaningX,  Corrupt.sphereScaled,    Corrupt.torusNoX,      Corrupt.revolutionLongY,
+        Corrupt.extrusionLong, Corrupt.lineNoDirection, Corrupt.lineLong,      Corrupt.circleLeaning,
+        Corrupt.ellipseShortX,
+    };
+    for (frameMoves(), 0..) |move, m| {
+        errdefer std.debug.print("move {d}\n", .{m});
+        // As made: every record loads
+        {
+            var b = try framedRecords(&move);
+            defer b.deinit();
+            const text = try body_json.dump(testing.allocator, &b);
+            defer testing.allocator.free(text);
+            var loaded = try body_json.load(testing.allocator, text);
+            loaded.deinit();
+        }
+        for (corruptions, 0..) |corrupt, k| {
+            errdefer std.debug.print("corruption {d}\n", .{k});
+            var b = try framedRecords(&move);
+            defer b.deinit();
+            corrupt(&b.geometry);
+            const text = try body_json.dump(testing.allocator, &b);
+            defer testing.allocator.free(text);
+            try testing.expectError(error.Malformed, body_json.load(testing.allocator, text));
+        }
+    }
 }

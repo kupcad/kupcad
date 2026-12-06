@@ -509,6 +509,22 @@ pub const Surface = union(types.SurfaceKind) {
         };
     }
 
+    /// How far the surface's frame is from orthonormal (`types.orthonormal`), an
+    /// extrusion's direction and a swept surface's generator with it; 0 for a free-form
+    /// surface, which has none.
+    pub fn skew(self: Surface) f64 {
+        return switch (self) {
+            .plane => |s| s.frame.skew(),
+            .cylinder => |s| s.frame.skew(),
+            .cone => |s| s.frame.skew(),
+            .sphere => |s| s.frame.skew(),
+            .torus => |s| s.frame.skew(),
+            .extrusion => |s| @max(types.directionSkew(s.d), s.curve.skew()),
+            .revolution => |s| @max(s.frame.skew(), s.curve.skew()),
+            .nurbs => 0,
+        };
+    }
+
     pub fn domainV(self: Surface) Domain {
         return switch (self) {
             inline else => |s| s.domainV(),

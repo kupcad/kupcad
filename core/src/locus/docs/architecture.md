@@ -2357,7 +2357,14 @@ built cost the benchmark 1.6×) is positive for an outer shell and negative for 
 from a point of each face's UV box swept, over an L-shaped face across a whole plate,
 its corners within the zone of its plane but 1e-4 apart in height, area whose heights did
 not cancel, and a sound wall measured inside out (the 10K session on c3a83ee8).
-*Geometric*: vertex points on their edges' curves within `xsect`; edge curves on both
+*Geometric*: every live record's frame, a circle's or an ellipse's axes, a line's or an
+extrusion's direction unit and orthogonal to 64 ulps (`not_orthonormal`,
+`geometry.orthonormal`, the one rule the JSON reader holds every record to as well: a box
+whose planes had no normal put every vertex on them, loaded, passed and measured a volume of
+0, the audit of 2026-12-06, G3; `Frame.init` takes a reference direction square to the
+axis itself, as OCCT's `gp_Ax2` does, its part along the axis removed, so every producer's
+frame keeps the rule: a hull's thin triangle's edge against the normal crossed from it was
+375 ulps off); vertex points on their edges' curves within `xsect`; edge curves on both
 adjacent surfaces within `xsect`; pcurves lift onto their edges within `approx`, tested at
 a fixed number of samples along the edge (OCCT uses 23); `t0 < t1` inside the curve's
 domain; edge length > `δ`; a planar face's area more than `zone` times half its

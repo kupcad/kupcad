@@ -558,6 +558,7 @@ const Checker = struct {
         const b = self.body;
         const tol = b.tol;
         try self.finite();
+        try self.orthonormal();
         // The scale guard (architecture §12): the zone must stay above the spacing of the
         // coordinates, measured by the largest one of the vertices (the surfaces pass
         // through them)
@@ -942,6 +943,25 @@ const Checker = struct {
         for (b.faces.items, 0..) |f, i| {
             if (f.flags.tombstone) continue;
             if (!allFinite(b.geometry.surface(f.surface))) try self.add(.not_finite, .of(.face, i), 0, 0);
+        }
+    }
+
+    /// Every live edge's curve and face's surface on axes orthonormal to rounding
+    /// (`not_orthonormal`, `geometry.orthonormal`, the rule the reader holds a record to):
+    /// a plane whose normal is zero puts every point on it, and a box of six passed every
+    /// rule and measured a volume of 0 (the audit of 2026-12-06, G3).
+    fn orthonormal(self: *Checker) Error!void {
+        const b = self.body;
+        const limit = geometry.ORTHONORMAL_ULPS * std.math.floatEps(f64);
+        for (b.edges.items, 0..) |e, i| {
+            if (e.flags.tombstone) continue;
+            const skew = b.geometry.curve(e.curve).skew();
+            if (!geometry.orthonormal(skew)) try self.add(.not_orthonormal, .of(.edge, i), skew, limit);
+        }
+        for (b.faces.items, 0..) |f, i| {
+            if (f.flags.tombstone) continue;
+            const skew = b.geometry.surface(f.surface).skew();
+            if (!geometry.orthonormal(skew)) try self.add(.not_orthonormal, .of(.face, i), skew, limit);
         }
     }
 

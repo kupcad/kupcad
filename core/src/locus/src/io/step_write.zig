@@ -229,25 +229,15 @@ fn exchangeErrorBound(body: *const Body) f64 {
     }
     var skew: f64 = 0;
     const g = &body.geometry;
-    for (g.planes.items) |s| skew = @max(skew, frameSkew(s.frame));
-    for (g.cylinders.items) |s| skew = @max(skew, frameSkew(s.frame));
-    for (g.cones.items) |s| skew = @max(skew, frameSkew(s.frame));
-    for (g.spheres.items) |s| skew = @max(skew, frameSkew(s.frame));
-    for (g.tori.items) |s| skew = @max(skew, frameSkew(s.frame));
-    for (g.revolutions.items) |s| skew = @max(skew, frameSkew(s.frame));
-    for (g.circles.items) |c| skew = @max(skew, axesSkew(c.x, c.y));
-    for (g.ellipses.items) |e| skew = @max(skew, axesSkew(e.x, e.y));
+    for (g.planes.items) |s| skew = @max(skew, s.frame.skew());
+    for (g.cylinders.items) |s| skew = @max(skew, s.frame.skew());
+    for (g.cones.items) |s| skew = @max(skew, s.frame.skew());
+    for (g.spheres.items) |s| skew = @max(skew, s.frame.skew());
+    for (g.tori.items) |s| skew = @max(skew, s.frame.skew());
+    for (g.revolutions.items) |s| skew = @max(skew, s.frame.skew());
+    for (g.circles.items) |c| skew = @max(skew, geometry.axesSkew(c.x, c.y));
+    for (g.ellipses.items) |e| skew = @max(skew, geometry.axesSkew(e.x, e.y));
     return gap + skew + READER_ULPS * magnitude;
-}
-
-/// How far a frame is from orthonormal: the worst of its axes' lengths off 1 and their
-/// dot products off 0.
-fn frameSkew(frame: geometry.Frame) f64 {
-    return @max(axesSkew(frame.x, frame.z), @max(axesSkew(frame.x, frame.y), axesSkew(frame.y, frame.z)));
-}
-
-fn axesSkew(a: Vec3, b: Vec3) f64 {
-    return @max(@abs(vec.dot(a, b)), @max(@abs(vec.length(a) - 1.0), @abs(vec.length(b) - 1.0)));
 }
 
 /// The outer shells of a body, each written as a solid.

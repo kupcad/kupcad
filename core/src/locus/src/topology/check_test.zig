@@ -35,6 +35,9 @@ const GS_C = Vec3{ 4.86598849747e-5, 2.36037873025e-5, 0 };
 const GS_AB = Vec3{ 0.955336489125606, -0.29552020666133955, 0 };
 const GS_BC_U: f64 = 3e-5;
 const GS_AB_SHIFTS = [_]f64{ 0, -3e-6, 3e-6, 6e-6 };
+/// How far off unit an axis is made in the orthonormal rule's test: past the 64 ulps of
+/// `geometry.orthonormal` a hundredfold.
+const ORTHONORMAL_OFF: f64 = 1e-12;
 /// The radius a pole's point circle is given in the malformed corpus's
 /// `degenerate_edge_not_point`: its edges' ends within `xsect` (2e-5) of the pole, twice it
 /// apart.
@@ -188,6 +191,7 @@ const MALFORMED = [_]Malformed{
     .{ .name = "tag_parent_itself", .what = "a tag row split from itself: every walk up the table round for ever", .edit = .{ "\"tags\": []", "\"tags\": [{ \"op\": 1, \"source\": \"split\", \"a\": 1, \"b\": 0 }]" }, .refused = true },
     .{ .name = "tag_parent_past_table", .what = "a tag row merged from row 7 of a table of one", .edit = .{ "\"tags\": []", "\"tags\": [{ \"op\": 1, \"source\": \"merged\", \"a\": 7, \"b\": 1 }]" }, .refused = true },
     .{ .name = "point_not_finite", .what = "a vertex's point not a number", .breaks = pointNotFinite, .level = .geometric, .rule = .not_finite, .refused = true },
+    .{ .name = "not_orthonormal", .what = "a face's plane with no normal: every point on it, the body of no volume", .breaks = planeNoNormal, .level = .geometric, .rule = .not_orthonormal, .refused = true },
     // Structural
     .{ .name = "next_prev_not_reciprocal", .what = "a coedge whose next's prev is another", .breaks = nextPrevNotReciprocal, .rule = .next_prev_not_reciprocal },
     .{ .name = "partner_not_reciprocal", .what = "a coedge whose partner is not its own", .breaks = partnerNotReciprocal, .rule = .partner_not_reciprocal },
@@ -235,6 +239,12 @@ fn pointNotFinite(b: *Body) !void {
     // A NaN passed every rule written `measured > limit` and the reader took it (the
     // research review, 2026-11-14): the reader refuses it, the checker names it
     b.geometry.points.items[@backingInt(b.vertex(types.VertexIndex.of(0)).point)][0] = std.math.nan(f64);
+}
+
+fn planeNoNormal(b: *Body) !void {
+    // Every vertex at distance 0 from it: no rule that measures by the frame sees it (the
+    // audit of 2026-12-06, G3)
+    b.geometry.planes.items[0].frame.z = vec.ZERO3;
 }
 
 fn nextPrevNotReciprocal(b: *Body) !void {
@@ -624,6 +634,54 @@ test "checker: a shell's kind the body's kind does not hold is named, open or cl
     var report = try check.run(testing.allocator, &open, .structural);
     defer report.deinit(testing.allocator);
     try testing.expect(report.ok());
+}
+
+test "checker: a surface or curve on axes not orthonormal is named; every primitive turned, mirrored and far is not" {
+    // The audit of 2026-12-06, G3: a unit box whose planes have no normal passed the
+    // checker and measured a volume of 0
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const primitives = @import("../construct/primitives.zig");
+    const transform = @import("../construct/transform.zig");
+    {
+        var box = try primitives.box(testing.allocator, tol, 1, 1, 1, false, &diag);
+        defer box.deinit();
+        for (box.geometry.planes.items) |*plane| plane.frame.z = vec.ZERO3;
+        for ([_]check.Level{ .geometric, .global }) |level| try expectRule(&box, level, .not_orthonormal);
+    }
+    const turn = Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, 0.7);
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        turn,
+        Affine.mirror(vec.X3),
+        Affine.mirror(vec.Y3),
+        Affine.mirror(vec.Z3),
+        Affine.translate(GS_FAR),
+        Affine.translate(GS_FAR).compose(&turn.compose(&Affine.mirror(vec.Y3))),
+    };
+    var made = [_]Body{
+        try primitives.box(testing.allocator, tol, 1, 2, 3, false, &diag),
+        try primitives.cylinder(testing.allocator, tol, 1, 2, false, &diag),
+        try primitives.cone(testing.allocator, tol, 1, 0, 2, false, &diag),
+        try primitives.sphere(testing.allocator, tol, 1, &diag),
+        try primitives.torus(testing.allocator, tol, 3, 1, &diag),
+    };
+    defer for (&made) |*b| b.deinit();
+    for (&made, 0..) |*b, k| for (moves, 0..) |move, m| {
+        errdefer std.debug.print("body {d}, move {d}\n", .{ k, m });
+        var moved = try transform.transform(testing.allocator, b, &move, .{}, &diag);
+        defer moved.deinit();
+        var report = try check.run(testing.allocator, &moved, .global);
+        defer report.deinit(testing.allocator);
+        try testing.expect(report.ok());
+        // Each record of it a hair off unit: named
+        for (moved.geometry.planes.items) |*plane| plane.frame.x = vec.scale(plane.frame.x, 1 + ORTHONORMAL_OFF);
+        for (moved.geometry.cylinders.items) |*c| c.frame.z = vec.scale(c.frame.z, 1 + ORTHONORMAL_OFF);
+        for (moved.geometry.cones.items) |*c| c.frame.y = vec.scale(c.frame.y, 1 - ORTHONORMAL_OFF);
+        for (moved.geometry.spheres.items) |*c| c.frame.z = vec.scale(c.frame.z, 1 - ORTHONORMAL_OFF);
+        for (moved.geometry.tori.items) |*c| c.frame.x = vec.scale(c.frame.x, 1 + ORTHONORMAL_OFF);
+        try expectRule(&moved, .geometric, .not_orthonormal);
+    };
 }
 
 test "checker: UV boxes outside a cylinder's domain, and one that wraps" {

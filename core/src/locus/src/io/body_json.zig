@@ -293,7 +293,8 @@ fn toSchema(allocator: std.mem.Allocator, body: *const Body) Error!Schema {
 // load
 
 /// The body the text describes, in `allocator`'s memory. Every index and reference is
-/// checked against its table; the structural rules are the caller's to run.
+/// checked against its table, and every record's frame, axes or direction is orthonormal
+/// to rounding (`geometry.orthonormal`); the structural rules are the caller's to run.
 pub fn load(allocator: std.mem.Allocator, text: []const u8) Error!Body {
     var parsed = std.json.parseFromSlice(Schema, allocator, text, .{ .ignore_unknown_fields = false }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -319,46 +320,47 @@ pub fn load(allocator: std.mem.Allocator, text: []const u8) Error!Body {
             try finite(.{k});
             if (!(k[1] > k[0])) return error.Malformed;
         }
-        _ = try g.addLine(allocator, .{ .o = l.o, .d = l.d, .known = l.known });
+        try axes(g.curve(try g.addLine(allocator, .{ .o = l.o, .d = l.d, .known = l.known })));
     }
     for (s.geometry.circles) |c| {
         try finite(.{ c.c, c.x, c.y, c.r });
-        _ = try g.addCircle(allocator, .{ .c = c.c, .x = c.x, .y = c.y, .r = c.r });
+        try axes(g.curve(try g.addCircle(allocator, .{ .c = c.c, .x = c.x, .y = c.y, .r = c.r })));
     }
     for (s.geometry.ellipses) |e| {
         try finite(.{ e.c, e.x, e.y, e.a, e.b });
-        _ = try g.addEllipse(allocator, .{ .c = e.c, .x = e.x, .y = e.y, .a = e.a, .b = e.b });
+        try axes(g.curve(try g.addEllipse(allocator, .{ .c = e.c, .x = e.x, .y = e.y, .a = e.a, .b = e.b })));
     }
     for (s.geometry.nurbs_curves) |n| {
         const view = @import("../geometry/nurbs.zig").Curve{ .degree = n.degree, .knots = n.knots, .points = n.points };
         if (!view.isValid()) return error.Malformed;
         _ = try g.addNurbsCurve(allocator, view);
     }
-    for (s.geometry.planes) |p| _ = try g.addPlane(allocator, .{ .frame = try frameFrom(p.frame) });
+    for (s.geometry.planes) |p| try axes(g.surface(try g.addPlane(allocator, .{ .frame = try frameFrom(p.frame) })));
     for (s.geometry.cylinders) |c| {
         try finite(.{c.r});
-        _ = try g.addCylinder(allocator, .{ .frame = try frameFrom(c.frame), .r = c.r });
+        try axes(g.surface(try g.addCylinder(allocator, .{ .frame = try frameFrom(c.frame), .r = c.r })));
     }
     for (s.geometry.cones) |c| {
         try finite(.{ c.r, c.half_angle });
-        _ = try g.addCone(allocator, .{ .frame = try frameFrom(c.frame), .r = c.r, .half_angle = c.half_angle });
+        try axes(g.surface(try g.addCone(allocator, .{ .frame = try frameFrom(c.frame), .r = c.r, .half_angle = c.half_angle })));
     }
     for (s.geometry.spheres) |sp| {
         try finite(.{sp.r});
-        _ = try g.addSphere(allocator, .{ .frame = try frameFrom(sp.frame), .r = sp.r });
+        try axes(g.surface(try g.addSphere(allocator, .{ .frame = try frameFrom(sp.frame), .r = sp.r })));
     }
     for (s.geometry.tori) |t| {
         try finite(.{ t.major, t.minor });
-        _ = try g.addTorus(allocator, .{ .frame = try frameFrom(t.frame), .major = t.major, .minor = t.minor });
+        try axes(g.surface(try g.addTorus(allocator, .{ .frame = try frameFrom(t.frame), .major = t.major, .minor = t.minor })));
     }
     for (s.geometry.extrusions) |e| {
         try finite(.{e.d});
-        _ = try g.addExtrusion(allocator, try curveRef(g, e.curve), e.d);
+        try axes(g.surface(try g.addExtrusion(allocator, try curveRef(g, e.curve), e.d)));
     }
     for (s.geometry.revolutions) |r| {
         const f = try frameFrom(r.frame);
         const ref = try g.addRevolution(allocator, try curveRef(g, r.curve), f.origin, f.z);
         g.revolutions.items[ref.index].frame = f;
+        try axes(g.surface(ref));
     }
     for (s.geometry.nurbs_surfaces) |n| {
         const view = @import("../geometry/nurbs.zig").Surface{ .degree_u = n.degree_u, .degree_v = n.degree_v, .knots_u = n.knots_u, .knots_v = n.knots_v, .count_u = n.count_u, .count_v = n.count_v, .points = n.points };
@@ -483,6 +485,13 @@ fn finite(values: anytype) Error!void {
             else => @compileError("a number or an array of numbers"),
         }
     }
+}
+
+/// A record's frame, axes or direction orthonormal to rounding (`geometry.orthonormal`,
+/// the rule the checker holds a body to): a plane of zero normal loaded, and the checker
+/// and the measures took a box of six for one of volume 0 (the audit of 2026-12-06, G3).
+fn axes(record: anytype) Error!void {
+    if (!geometry.orthonormal(record.skew())) return error.Malformed;
 }
 
 fn frameFrom(f: Schema.Frame) Error!geometry.Frame {

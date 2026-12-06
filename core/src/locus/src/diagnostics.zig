@@ -89,6 +89,7 @@ pub const Code = enum(u16) {
     // Orientation
     open_edge_in_closed_shell,
     // Geometric
+    not_orthonormal,
     vertex_off_curve,
     degenerate_edge_not_point,
     edge_too_short,
@@ -158,6 +159,7 @@ pub const Code = enum(u16) {
             .unreached => "is live, yet the walk from the body's shells through their faces and loops never reaches it",
             .euler_poincare => "fails Euler–Poincaré: V − E + F − (L − F) is not 2(1 − G) for a whole G ≥ 0",
             .open_edge_in_closed_shell => "has one coedge in a closed shell (the shell is oriented, not closed)",
+            .not_orthonormal => "has a frame, axes or a direction not unit and orthogonal to rounding (the measured value is how far off)",
             .vertex_off_curve => "has a vertex off its curve's end",
             .degenerate_edge_not_point => "is degenerate but not a point",
             .edge_too_short => "is shorter than the minimum feature size",

@@ -310,6 +310,17 @@ pub const Curve = union(types.CurveKind) {
         return self.sample(t).d1;
     }
 
+    /// How far the curve's axes are from orthonormal (`types.orthonormal`): a line's
+    /// direction, a circle's or an ellipse's axes; 0 for a free-form curve, which has none.
+    pub fn skew(self: Curve) f64 {
+        return switch (self) {
+            .line => |c| types.directionSkew(c.d),
+            .circle => |c| types.axesSkew(c.x, c.y),
+            .ellipse => |c| types.axesSkew(c.x, c.y),
+            .nurbs => 0,
+        };
+    }
+
     pub fn d2(self: Curve, t: f64) Vec3 {
         return self.sample(t).d2;
     }

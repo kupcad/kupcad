@@ -16,6 +16,11 @@ const H2: f64 = 1e-4;
 const PI = std.math.pi;
 /// Directions a planar curve in z = const is swept along askew, leaning every way, steep
 /// and shallow.
+/// The thin triangles of the frame test: random ones this many, their third corner this far
+/// off the line of the first two (as a share of that side), placed up to `THIN_FAR` out.
+const THIN_TRIANGLES: usize = 2000;
+const THIN_HEIGHTS = [_]f64{ 1e-3, 1e-5, 1e-7 };
+const THIN_FAR: f64 = 3e5;
 const SKEW_DIRECTIONS = [_]Vec3{ .{ 1, 0, 1 }, .{ -1, 0, 1 }, .{ 0, 1, 1 }, .{ 0, -1, 1 }, .{ 1, 1, 1 }, .{ 2, 0, 1 }, .{ 1, 0, 0.5 }, .{ 1, 0, -1 }, .{ 1, 0, 3 }, .{ -3, 2, 0.4 } };
 
 fn expectVec(expected: Vec3, actual: Vec3, tol: f64) !void {
@@ -277,4 +282,46 @@ test "NURBS surface: the contract through the union" {
     try expectProjection(s, 1.0, 2.0, vec.scale(s.normal(1.0, 2.0), 3));
     try expectBounds(s, .{ .min = .{ 0, 0 }, .max = .{ 3, 5 } });
     try testing.expect(!s.isPeriodicU());
+}
+
+test "Frame.init: a reference direction nearly square to the axis is made square, one exactly square kept bit for bit" {
+    // The audit of 2026-12-06, G3: a hull's thin triangle's frame, its edge's direction
+    // against the normal crossed from it, was 375 ulps from orthonormal and refused
+    var prng = std.Random.DefaultPrng.init(0x6d3);
+    const random = prng.random();
+    var raw_off: usize = 0;
+    for (THIN_HEIGHTS) |height| for (0..THIN_TRIANGLES) |_| {
+        var p: [3]Vec3 = undefined;
+        const at: Vec3 = .{ (random.float(f64) * 2 - 1) * THIN_FAR, (random.float(f64) * 2 - 1) * THIN_FAR, (random.float(f64) * 2 - 1) * THIN_FAR };
+        const side: Vec3 = vec.normalized(.{ random.float(f64) * 2 - 1, random.float(f64) * 2 - 1, random.float(f64) * 2 - 1 }) orelse continue;
+        const off = vec.normalized(vec.cross(side, .{ random.float(f64), random.float(f64), random.float(f64) })) orelse continue;
+        p[0] = at;
+        p[1] = vec.addScaled(at, side, 1 + random.float(f64));
+        p[2] = vec.addScaled(vec.addScaled(at, side, random.float(f64)), off, height);
+        // As the hull and polyhedron build a face's frame
+        const n = vec.normalized(vec.cross(vec.sub(p[1], p[0]), vec.sub(p[2], p[0]))) orelse continue;
+        const x = vec.normalized(vec.sub(p[1], p[0])).?;
+        const raw: Frame = .{ .origin = p[0], .x = x, .y = vec.cross(n, x), .z = n };
+        raw_off += @intFromBool(!types.orthonormal(raw.skew()));
+        const f = Frame.init(p[0], x, n);
+        errdefer std.debug.print("skew {e}\n", .{f.skew()});
+        try testing.expect(types.orthonormal(f.skew()));
+        try testing.expect(vec.dot(f.x, x) > 0.999);
+    };
+    // The case the test is for: some of them were off as built
+    try testing.expect(raw_off > 0);
+    // Exactly square: kept as given, bit for bit
+    const exact = [_][2]Vec3{
+        .{ vec.X3, vec.Z3 },
+        .{ vec.neg(vec.Y3), vec.neg(vec.X3) },
+        .{ vec.normalized(.{ 1, -1, 0 }).?, vec.normalized(.{ 1, 1, 1 }).? },
+        .{ vec.perpendicular(vec.normalized(.{ 0.3, -2, 5 }).?), vec.normalized(.{ 0.3, -2, 5 }).? },
+    };
+    for (exact) |pair| {
+        if (vec.dot(pair[0], pair[1]) != 0) continue;
+        const f = Frame.init(vec.ZERO3, pair[0], pair[1]);
+        try testing.expectEqual(pair[0], f.x);
+        try testing.expectEqual(vec.cross(pair[1], pair[0]), f.y);
+    }
+    try testing.expectEqual(vec.X3, Frame.init(vec.ZERO3, vec.X3, vec.Z3).x);
 }

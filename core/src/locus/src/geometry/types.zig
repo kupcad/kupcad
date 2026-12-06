@@ -17,6 +17,9 @@ pub const MAX_PER_KIND: u32 = 1 << 24;
 /// The Newton bound of the free-form kinds' projections (`project(p, eps, PROJECT_STEPS)`),
 /// one for the checker, the queries, the measures, the sweeps and the tessellator.
 pub const PROJECT_STEPS: u32 = 50;
+/// How far a frame's or a curve's axes may be from orthonormal and be orthonormal to
+/// rounding, in ulps of their unit length (D27's 64; `orthonormal`).
+pub const ORTHONORMAL_ULPS: f64 = 64;
 
 /// A curve of the arena: its kind, and its index in that kind's array.
 pub const CurveRef = packed struct(u32) {
@@ -215,9 +218,16 @@ pub const Frame = struct {
     y: Vec3,
     z: Vec3,
 
-    /// The frame with axis `z` and reference direction `x`, both unit and orthogonal.
+    /// The frame with axis `z` (unit) and reference direction `x` (unit), `x` taken square
+    /// to `z` here, as OCCT's `gp_Ax2` takes its X direction: its part along `z` removed and
+    /// renormalized, an `x` exactly square to `z` kept bit for bit. A caller's `x` is square
+    /// only to its own rounding: a hull's thin triangle's edge against the normal crossed
+    /// from it was 375 ulps off, and the face's frame was refused as not orthonormal
+    /// (`orthonormal`; the audit of 2026-12-06, G3).
     pub fn init(origin: Vec3, x: Vec3, z: Vec3) Frame {
-        return .{ .origin = origin, .x = x, .y = vec.cross(z, x), .z = z };
+        const along = vec.dot(x, z);
+        const square = if (along == 0) x else vec.normalized(vec.sub(x, vec.scale(z, along))) orelse x;
+        return .{ .origin = origin, .x = square, .y = vec.cross(z, square), .z = z };
     }
 
     /// The frame with axis `z` (unit) and a reference direction chosen deterministically.
@@ -264,7 +274,34 @@ pub const Frame = struct {
     pub fn toWorldDir(self: Frame, l: Vec3) Vec3 {
         return vec.add(vec.add(vec.scale(self.x, l[0]), vec.scale(self.y, l[1])), vec.scale(self.z, l[2]));
     }
+
+    /// How far the frame is from orthonormal: the worst of its axes' lengths off 1 and
+    /// their dot products off 0 (`orthonormal`).
+    pub fn skew(self: Frame) f64 {
+        return @max(axesSkew(self.x, self.z), @max(axesSkew(self.x, self.y), axesSkew(self.y, self.z)));
+    }
 };
+
+/// How far two axes are from orthonormal: the worse of their lengths off 1 and their dot
+/// product off 0.
+pub fn axesSkew(a: Vec3, b: Vec3) f64 {
+    return @max(@abs(vec.dot(a, b)), @max(directionSkew(a), directionSkew(b)));
+}
+
+/// How far a direction's length is off 1.
+pub fn directionSkew(d: Vec3) f64 {
+    return @abs(vec.length(d) - 1.0);
+}
+
+/// Whether axes `skew` from orthonormal (`Frame.skew`, `axesSkew`, `directionSkew`) are
+/// orthonormal to rounding: every record's frame, a circle's or an ellipse's axes, a line's
+/// or an extrusion's direction, measures distances and turns in its own coordinates, and
+/// one that is not (a plane whose normal is zero, every vertex on it at distance 0) passes
+/// every rule that measures by it. The one rule, which the reader holds a record to and the
+/// checker a body (the audit of 2026-12-06, G3); a NaN is not.
+pub fn orthonormal(skew: f64) bool {
+    return skew <= ORTHONORMAL_ULPS * std.math.floatEps(f64);
+}
 
 /// The angle of the local direction `(x, y)` in `[0, 2π)`, the way every periodic parameter
 /// is wrapped; 0 on the axis.
