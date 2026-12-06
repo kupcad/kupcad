@@ -659,14 +659,18 @@ const Crossing = struct {
         return x.gap < y.gap or (x.gap == y.gap and x.sine > y.sine);
     }
 
-    /// The runs of `sorted` (by `nearer`) as near as their first to rounding (D27's band at
-    /// the crossing's size), each the steeper first (a stable sort, as steep in their order).
-    fn steeperAsNear(sorted: []Crossing) void {
+    /// The runs of `sorted` (by `nearer`) as near as their first to rounding, each the
+    /// steeper first (a stable sort, as steep in their order). A choice of order that
+    /// refuses nothing, so its tie is `canonical.tieToRounding`'s, alike wherever the model
+    /// lies: to D27's band at the crossings' coordinates, two gaps 1e-12 apart were nearer
+    /// first in place and steeper first 3e5 out, merged at different vertices, and find
+    /// ft's chain with its top box tilted a hair was refused in place and made moved whole
+    /// (the audit of 2026-12-06, A1).
+    fn steeperAsNear(sorted: []Crossing, tol: Tolerance) void {
         var i: usize = 0;
         while (i < sorted.len) {
             var j = i + 1;
-            const scale = canonical.magnitude(&.{sorted[i].mid});
-            while (j < sorted.len and canonical.sameToRounding(sorted[j].gap, sorted[i].gap, @max(scale, canonical.magnitude(&.{sorted[j].mid})))) j += 1;
+            while (j < sorted.len and canonical.tieToRounding(tol, sorted[j].gap, sorted[i].gap)) j += 1;
             std.sort.insertion(Crossing, sorted[i..j], {}, steeper);
             i = j;
         }
@@ -1534,7 +1538,7 @@ const Filler = struct {
         // edge near it, their crossings 1.25e-5 apart along it, were taken in an order a
         // move changed, the merged vertex the first one's (gaps 0, 5.6e-17 and 4.4e-16): one
         // vertex fewer in the result moved whole (the locus session's find hw on 6b2acd45)
-        Crossing.steeperAsNear(candidates.items);
+        Crossing.steeperAsNear(candidates.items, self.p.tol);
         for (candidates.items) |candidate| {
             const ea = candidate.ea;
             const eb = candidate.eb;
@@ -1870,11 +1874,13 @@ const Filler = struct {
 
     /// The parameters in `band` of the segment from `a` to `b` whose feet on face `g`'s
     /// plane lie in one of its triangles, as merged sorted spans, into `out`. A segment along
-    /// a triangle's side to rounding (D27's band at the operands' size) is in it: a box's
-    /// edge along the side edge of a flat tetrahedron's bottom, within reach of its bottom
-    /// and top over a third of its length, was refused in place and made in half the far
-    /// moves, where the rounding put the edge outside the side (the audit of fixed
-    /// numbers, 2026-11-22).
+    /// a triangle's side to rounding is in it: a box's edge along the side edge of a flat
+    /// tetrahedron's bottom, within reach of its bottom and top over a third of its length,
+    /// was refused in place and made in half the far moves, where the rounding put the edge
+    /// outside the side (the audit of fixed numbers, 2026-11-22). A choice that refuses
+    /// nothing, so to `canonical.largestBand`, alike wherever the model lies: to D27's band
+    /// at the operands' size, the edge 1e-12 outside the side was outside in place, made,
+    /// and on it moved 1e3 out, refused (the audit of 2026-12-06, A2).
     fn feetIn(self: *Filler, k: usize, g: types.FaceIndex, a: Vec3, b: Vec3, band: [2]f64, out: *std.ArrayList([2]f64)) Error!void {
         const p = self.p;
         out.clearRetainingCapacity();
@@ -1899,7 +1905,7 @@ const Filler = struct {
                 // included): such a segment reads 0 at both ends where it is drawn and the
                 // coordinates' rounding of either sign moved whole, its span kept, cut or
                 // emptied by it. A segment leaving the side is cut where it leaves, exactly
-                const on = p.rounding * vec.length(side);
+                const on = canonical.largestBand(p.tol) * vec.length(side);
                 if (@abs(at_a) <= on and @abs(at_b) <= on) continue;
                 span = clip(span, at_a, at_b - at_a);
             }
@@ -2791,7 +2797,10 @@ const Filler = struct {
     /// 8a0a4a2c, bn). Refused (`below_feature_size`), naming `entity`.
     ///
     /// Nor do they hinge where the difference of heights changes sign between two of the
-    /// vertices, each past rounding: the planes' own line crosses the vertices' line there,
+    /// vertices, each past rounding (`canonical.largestBand`, a sign that refuses nothing,
+    /// so alike wherever the model lies: past D27's band at the operands' size a corner
+    /// 1e-12 over the top crossed in place, refused, and hinged 3e5 out, made, the audit of
+    /// 2026-12-06, A3): the planes' own line crosses the vertices' line there,
     /// the faces cross each other along where they meet, and their order about that line,
     /// one above the other at one end and under it at the other, is no order: a hull's
     /// base 0.0085 rad off a box's top, tilted along the base's edge from a corner 5.6e-5
@@ -2825,7 +2834,7 @@ const Filler = struct {
             const gap = @abs(difference);
             apart = @max(apart, gap);
             verdict = canonical.both(verdict, p.decide.within(gap, p.tol.xsect));
-            if (gap > p.rounding) {
+            if (!canonical.tieToRounding(p.tol, difference, 0)) {
                 if (difference > 0) over = true else under = true;
             }
         }

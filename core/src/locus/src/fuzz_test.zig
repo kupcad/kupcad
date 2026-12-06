@@ -542,6 +542,11 @@ const FT_TOP = [2]vec.Vec3{ .{ 1, 1, 3 }, .{ 4, 3, 4 } };
 const FT_TOP_NUDGE: vec.Vec3 = .{ 0, 1e-5, -1e-5 };
 const FT_TOP_SLIDES = [_]f64{ 0, 5e-6, 1e-5, -5e-6 };
 const FT_TOP_LIFTS = [_]f64{ 0, -4e-6, 4e-6 };
+/// Find ft's top box tilted about y through (2.5, 2, 3) by these angles, so its bottom
+/// edge's gaps to the corner's two edges (1e-5 each, untilted) differ by the tilt times
+/// their crossings' 4.4e-5 along x: 1e-13, 1e-12 and 1e-11, past D27's band at the
+/// crossings' coordinates in place (64 ulps of 4, 5.7e-14) and within it 3e5 out (7e-9).
+const FT_TOP_TILTS = [_]f64{ 0, 2.3e-9, -2.3e-9, 2.3e-8, -2.3e-8, 2.3e-7, -2.3e-7 };
 /// Find fx (the locus_solids session on e40838c9, session 1, run 209925), as the fuzzer drew
 /// it at the tests' zone, less the chain's first step (a plate 50 away, which took nothing
 /// off): the plate with a gap of `FX_PLATE_XSECTS` tolerances about `FX_PLATE_AT` across
@@ -4952,6 +4957,79 @@ test "Fuzz solids: two crossings of one edge with two edges of a corner, as near
             } else try testing.expectEqualDeep(unmirrored, outcome);
         }
     };
+}
+
+test "Fuzz solids: find ft's top box tilted a hair, its two crossings' gaps a hair apart, is decided alike in place, turned, mirrored and far" {
+    talloc.begin();
+    defer talloc.end();
+    // The audit of 2026-12-06, A1: edge–edge's crossings as near as each other to rounding
+    // are taken the steeper first, a choice of order that refuses nothing, grouped to D27's
+    // band at the crossings' coordinates: gaps 1e-13 to 1e-11 apart were nearer first in
+    // place, every operation refused below the feature size, and steeper first moved 3e5
+    // out, made. To the largest band, steeper first wherever the chain lies. The chain
+    // moved whole by each move, each operation's outcome as in place
+    const moves = [_]Affine{
+        Affine.translate(vec.ZERO3),
+        Affine.rotate(vec.Z3, std.math.pi / 2.0),
+        Affine.mirror(vec.X3),
+        Affine.mirror(vec.Y3),
+        Affine.mirror(vec.Z3),
+        Affine.translate(EI_FAR),
+        Affine.translate(EI_FAR).compose(&Affine.mirror(vec.X3)),
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &FT_HULL, &diag);
+    defer hull_shape.deinit();
+    const hull_place = Affine.translate(FT_HULL_NUDGE).compose(&Affine.rotateAbout(middle, vec.normalized(FT_HULL_AXIS).?, FT_HULL_TURN));
+    var hull_body = try transform.transform(talloc.allocator(), &hull_shape, &hull_place, .{}, &diag);
+    defer hull_body.deinit();
+    var box_shape = try boxFrom(FT_BOX[0], FT_BOX[1], tol, &diag);
+    defer box_shape.deinit();
+    var box = try euPlaced(&box_shape, 0, null, vec.ZERO3, FT_BOX_NUDGE, &diag);
+    defer box.deinit();
+    var cut_shape = try solid_hull.hull(talloc.allocator(), tol, &FT_CUT, &diag);
+    defer cut_shape.deinit();
+    var cut = try euPlaced(&cut_shape, 0, null, vec.ZERO3, FT_CUT_NUDGE, &diag);
+    defer cut.deinit();
+    var cutaways: [moves.len]Body = undefined;
+    var built: usize = 0;
+    defer for (cutaways[0..built]) |*body| body.deinit();
+    for (moves) |move| {
+        var operands: [3]Body = undefined;
+        var placed: usize = 0;
+        defer for (operands[0..placed]) |*body| body.deinit();
+        for ([_]*const Body{ &hull_body, &box, &cut }) |solid| {
+            operands[placed] = try transform.transform(talloc.allocator(), solid, &move, .{}, &diag);
+            placed += 1;
+        }
+        var joined = try solid_boolean.tests.sound(&operands[0], &operands[1], .@"union");
+        defer joined.deinit();
+        cutaways[built] = try solid_boolean.tests.sound(&joined, &operands[2], .difference);
+        built += 1;
+    }
+    var top_shape = try boxFrom(FT_TOP[0], FT_TOP[1], tol, &diag);
+    defer top_shape.deinit();
+    var top_drawn = try euPlaced(&top_shape, 0, null, vec.ZERO3, FT_TOP_NUDGE, &diag);
+    defer top_drawn.deinit();
+    var differing: usize = 0;
+    for (FT_TOP_TILTS) |tilt| {
+        var top = try transform.transform(talloc.allocator(), &top_drawn, &Affine.rotateAbout(.{ 2.5, 2, 3 }, vec.Y3, tilt), .{}, &diag);
+        defer top.deinit();
+        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (moves, 0..) |move, m| {
+            var b = try transform.transform(talloc.allocator(), &top, &move, .{}, &diag);
+            defer b.deinit();
+            for (oracle.OPS, 0..) |op, o| outcomes[m][o] = try booleanOutcome(&cutaways[m], &b, op);
+        }
+        for (outcomes[1..], 1..) |outcome, m| {
+            if (std.meta.eql(outcomes[0], outcome)) continue;
+            std.debug.print("tilt {e}, move {d}: {any}, in place {any}\n", .{ tilt, m, outcome, outcomes[0] });
+            differing += 1;
+        }
+    }
+    try testing.expectEqual(0, differing);
 }
 
 test "Fuzz solids: a piece several edges of one operand share with an edge of the other is decided against each of them, mirrored, turned, far and either way round" {

@@ -731,7 +731,9 @@ merged vertex there, the union pinched; find av). Two faces of the two operands 
 within the angular tolerance and not in one plane meet along the line of the merged
 vertices both hold (their planes have no line of their own), which they do only within the
 tolerance of each other there (`pave.hingedWithin`, the difference of each vertex's heights
-over the two planes against the intersection tolerance alone, as the faces' corners are
+over the two planes against the intersection tolerance alone, its sign, which decides whether
+the planes cross along the line, past `canonical.largestBand` wherever the model lies (the
+audit of 2026-12-06, A3), as the faces' corners are
 held to it; the vertex's own gap is no part of a gap between planes, and with it a box's
 bottom 2.1e-4 over a slab's top, a tolerance of 2e-4, hinged on the top's lifted edge at two
 crossings of gap 1.5e-5): a merged vertex is on a face within its reach of
@@ -1284,7 +1286,10 @@ importing only those before it, which the layering test holds):**
   both where either can; a box's edge 1e-5 inside a solid's bottom crossed two edges at a
   corner of it 4.4e-5 apart, at 76° and 34°, the shallow crossing first in the numbering's
   order, its vertex 4.27e-5 from the steep edge within reach of both faces of it, refused
-  `below_feature_size`, and made mirrored, ft, 2026-11-29)
+  `below_feature_size`, and made mirrored, ft, 2026-11-29; as near to the rounding at the
+  largest coordinate the tolerance takes, `canonical.tieToRounding`: to the crossings' own,
+  gaps 1e-12 apart were nearer first in place and steeper first 3e5 out, the audit of
+  2026-12-06, A1)
   (parallel lines skipped: their overlaps
   are made of vertex–edge's paves; two edges with a pave in common skipped, two straight
   edges meeting once, there, however far the computed point is: at a shallow angle they

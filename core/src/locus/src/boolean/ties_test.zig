@@ -1182,3 +1182,65 @@ test "ties: two boxes touching along part of a line, their sides there facing ap
     errdefer std.debug.print("{d} of {d} cases differ\n", .{ differing, cases });
     try testing.expectEqual(0, differing);
 }
+
+/// How far the box's edge of the knife's side family lies past the side edge, each a
+/// hair: past D27's band at the operands' size in place (5.7e-14 at 4) and within it 3e5
+/// out (4e-9), or within the largest band (1.4e-7 at a zone of 1e-5) everywhere.
+const KNIFE_SIDE_HAIRS = [_]f64{ -1e-12, 1e-12, -1e-11, -1e-10, 1e-10, -1e-8 };
+
+test "ties: a box's edge a hair off the side edge of a flat tetrahedron's bottom is on the side wherever it lies, refused alike swapped, mirrored and moved far" {
+    talloc.begin();
+    defer talloc.end();
+    // The audit of 2026-12-06, A2: along a triangle's side to rounding is in it, a choice
+    // that refuses nothing, taken to D27's band at the operands' size: the edge 1e-12
+    // outside the side was outside in place (made) and on it moved 1e3 out (refused). To
+    // the largest band, on it everywhere, as the edge exactly along the side
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KNIFE_SIDE_HAIRS) |by| {
+        errdefer std.debug.print("the box's edge {e} past the side edge\n", .{by});
+        var tetrahedron = try hull_mod.hull(talloc.allocator(), Tolerance.fromZone(1e-5), &KNIFE_SIDE_TETRAHEDRON, &diag);
+        defer tetrahedron.deinit();
+        var box = try helpers.box(KNIFE_SIDE_BOX[0], vec.add(KNIFE_SIDE_BOX[1], .{ by, 0, 0 }));
+        defer box.deinit();
+        const joined = try Outcome.of(&tetrahedron, &box, .@"union", null);
+        defer joined.deinit();
+        try testing.expectEqual(@as(?diagnostics.Code, .below_feature_size), joined.code);
+        try expectAlikeSwappedAndMovedBy(&tetrahedron, &box, &FAR_MOVES);
+        try expectAlikeMirrored(&tetrahedron, &box);
+    }
+}
+
+/// X's heights over the box's top in the du family's hinge cases a hair from zero: past
+/// D27's band at the operands' size in place and within it 3e5 out, or within the largest
+/// band everywhere.
+const HINGE_HAIRS = [_]f64{ 1e-12, -1e-12, 1e-11, -1e-10, 1e-8 };
+
+test "ties: du's slab with its corner X a hair over or under the box's top hinges wherever it lies, made alike swapped, mirrored and moved far" {
+    talloc.begin();
+    defer talloc.end();
+    // The audit of 2026-12-06, A3: the planes cross along the hinge where their heights'
+    // difference changes sign past rounding at two vertices, a sign that refuses nothing,
+    // taken past D27's band at the operands' size: X 1e-12 over the top with the hinge's
+    // crossing under it crossed in place (refused) and hinged 3e5 out (made). Past the
+    // largest band, X's height is no sign anywhere and the slab hinges at X, the union made
+    var box = try helpers.boxAt(Tolerance.fromZone(1e-5), HINGE_BOX[0], HINGE_BOX[1]);
+    defer box.deinit();
+    for (HINGE_HAIRS) |lift| {
+        const case: @TypeOf(HINGE_CASES[0]) = .{ .lift = lift, .along = if (lift > 0) -1.5e-3 else 1.5e-3, .other = if (lift > 0) 3.1e-3 else -3.1e-3, .refused = false };
+        errdefer std.debug.print("X lifted {e}, slopes {e} along the hinge and {e} along the other edge\n", .{ case.lift, case.along, case.other });
+        var slab = try hingeSlab(case);
+        defer slab.deinit();
+        for (OPS) |op| {
+            errdefer std.debug.print("{t}\n", .{op});
+            const got = try Outcome.of(&slab, &box, op, null);
+            defer got.deinit();
+            // Hinged, not crossing: the union made; under the top, the hair the slab dips
+            // into the box a sliver of the intersection and the difference
+            if (op == .@"union") try testing.expectEqual(@as(?diagnostics.Code, null), got.code);
+            try testing.expect(got.code != .below_feature_size);
+        }
+        try expectAlikeSwappedAndMovedBy(&slab, &box, &FAR_MOVES);
+        try expectAlikeMirrored(&slab, &box);
+    }
+}
