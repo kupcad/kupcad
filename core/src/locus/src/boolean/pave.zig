@@ -696,6 +696,27 @@ const Piercing = struct {
     }
 };
 
+/// The merged vertex of a set of points that are one (vertex–vertex's, edge–face's
+/// crossings as steep to rounding): at their centroid, its gap reaching the furthest
+/// point's own. OCCT's `BOPAlgo_PaveFiller::TreatNewVertices` takes the centre of their
+/// box, which is the centroid for two points and moves with the axes for more: three
+/// crossings 4.5e-6 from their box's centre made a vertex a turn about a skew axis moved
+/// by 2e-6 (the audit of 2026-12-06, A4's family). The centroid moves with the points,
+/// whatever their order but for the last bits.
+const Ball = struct {
+    centre: Vec3,
+    gap: f64,
+
+    fn of(points: []const Vec3, gaps: []const f64) Ball {
+        var sum = vec.ZERO3;
+        for (points) |q| sum = vec.add(sum, q);
+        const centre = vec.scale(sum, 1.0 / @as(f64, @floatFromInt(points.len)));
+        var gap: f64 = 0;
+        for (points, gaps) |q, g| gap = @max(gap, vec.distance(centre, q) + g);
+        return .{ .centre = centre, .gap = gap };
+    }
+};
+
 const Filler = struct {
     p: *Paves,
     allocator: std.mem.Allocator,
@@ -757,7 +778,7 @@ const Filler = struct {
     /// class reaches by, and the overlap rules: research/consistent-tolerances.md's gapped
     /// corner, 2.3e-5 under another with a gap of 6.4e-6 at a tolerance of 2e-5, was left
     /// unmerged and then found on that corner's edges at its end), else one of its own.
-    /// Merged vertices take the centre of their points' box, their gap reaching the
+    /// Merged vertices take their points' `Ball`: the centroid, their gap reaching the
     /// furthest.
     fn vertexVertex(self: *Filler) Error!void {
         const p = self.p;
@@ -791,23 +812,30 @@ const Filler = struct {
             }
             p.vertex_of[1][i] = try self.addPoint(q, v.gap, 2);
         }
-        // Each merged vertex at the centre of its points' box
+        // Each merged vertex at its points' ball
         std.mem.sort([2]u32, taken.items, {}, lessPair);
+        var points: std.ArrayList(Vec3) = .empty;
+        defer points.deinit(self.allocator);
+        var gaps: std.ArrayList(f64) = .empty;
+        defer gaps.deinit(self.allocator);
         var start: usize = 0;
         while (start < taken.items.len) {
             const m = taken.items[start][0];
             var end = start;
             while (end < taken.items.len and taken.items[end][0] == m) end += 1;
             const own_index = a_vertex.items[m];
-            const own = a.vertex(own_index);
-            var box = Box3.ofPoint(a.point(own_index));
-            for (taken.items[start..end]) |t| box.grow(b.point(types.VertexIndex.of(t[1])));
-            const centre = box.center();
-            var gap = vec.distance(centre, a.point(own_index)) + own.gap;
+            points.clearRetainingCapacity();
+            gaps.clearRetainingCapacity();
+            try points.append(self.allocator, a.point(own_index));
+            try gaps.append(self.allocator, a.vertex(own_index).gap);
             for (taken.items[start..end]) |t| {
                 const q = types.VertexIndex.of(t[1]);
-                gap = @max(gap, vec.distance(centre, b.point(q)) + b.vertex(q).gap);
+                try points.append(self.allocator, b.point(q));
+                try gaps.append(self.allocator, b.vertex(q).gap);
             }
+            const ball = Ball.of(points.items, gaps.items);
+            const centre = ball.centre;
+            const gap = ball.gap;
             // The ball is the result's vertex's gap, which the zone bounds (§6): vertices
             // merged from gaps a chain recorded, or two exactly the tolerance apart (half of
             // it is the zone, and the centre's rounding is past it), are refused here, the
@@ -890,6 +918,62 @@ const Filler = struct {
         p.welder.grid.query(q, p.tol.xsect + gap + p.tol.zone + p.rounding, &search, Search.visit) catch |e| return welderError(self.diag, e);
         if (search.at != NONE) return self.atTolerance(vec.distance(p.points.items[search.at], q), p.tol.xsect + p.gaps.items[search.at] + gap, .of(.vertex, search.at));
         return if (search.best == NONE) null else search.best;
+    }
+
+    /// Of `points` (with `gaps`), each one's ball (`out[i]` for `points[i]`): the points
+    /// that are one (`decide.merged`, as `joinedVertex` joins a point to a merged vertex)
+    /// joined into sets through any member, then every two sets whose balls are one
+    /// joined, until no two are (each round's sets are the components of what is one, so
+    /// no order picks a set or the point a set stands at); a point one with no other its
+    /// own ball. Two at that reach to rounding are refused (D27), naming `entity`.
+    fn ballsOf(self: *Filler, points: []const Vec3, gaps: []const f64, out: []Ball, entity: diagnostics.EntityRef) Error!void {
+        const n = points.len;
+        // Each point's set, and each set's ball, by the set's first point
+        const set = try self.allocator.alloc(u32, n);
+        defer self.allocator.free(set);
+        const root = try self.allocator.alloc(u32, n);
+        defer self.allocator.free(root);
+        var set_points: std.ArrayList(Vec3) = .empty;
+        defer set_points.deinit(self.allocator);
+        var set_gaps: std.ArrayList(f64) = .empty;
+        defer set_gaps.deinit(self.allocator);
+        for (set, 0..) |*s, i| s.* = @intCast(i);
+        for (out, points, gaps) |*o, q, g| o.* = .{ .centre = q, .gap = g };
+        while (true) {
+            // The sets' balls (each held by its first point) joined where one
+            for (root, 0..) |*r, i| r.* = @intCast(i);
+            var joined = false;
+            for (0..n) |i| {
+                if (set[i] != i) continue;
+                for (i + 1..n) |j| {
+                    if (set[j] != j) continue;
+                    switch (self.p.decide.merged(vec.distance(out[i].centre, out[j].centre), out[i].gap, out[j].gap)) {
+                        .same => {
+                            const ri = findRoot(root, @intCast(i));
+                            const rj = findRoot(root, @intCast(j));
+                            if (ri != rj) root[@max(ri, rj)] = @min(ri, rj);
+                            joined = true;
+                        },
+                        .at_tolerance => return self.atTolerance(vec.distance(out[i].centre, out[j].centre), self.p.tol.xsect + out[i].gap + out[j].gap, entity),
+                        .apart => {},
+                    }
+                }
+            }
+            if (!joined) return;
+            // Each point in its set's component, each component's ball over its points
+            for (set) |*s| s.* = findRoot(root, s.*);
+            for (0..n) |i| {
+                if (set[i] != i) continue;
+                set_points.clearRetainingCapacity();
+                set_gaps.clearRetainingCapacity();
+                for (set, points, gaps) |s, q, g| if (s == i) {
+                    try set_points.append(self.allocator, q);
+                    try set_gaps.append(self.allocator, g);
+                };
+                out[i] = Ball.of(set_points.items, set_gaps.items);
+            }
+            for (out, set) |*o, s| o.* = out[s];
+        }
     }
 
     /// The first merged vertex within the tolerance of `q`.
@@ -2022,7 +2106,7 @@ const Filler = struct {
     /// edges crossing the top within the tolerance of one another, put the intersection's
     /// apex at whichever crossing came first, 5.8e-6 apart as the hull, drawn turned a
     /// quarter or mirrored, numbered its edges (the audit of the ties, finding 6,
-    /// 2026-11-25).
+    /// 2026-11-25). Crossings as steep to rounding are decided as a set (`tiedBalls`).
     fn edgeFace(self: *Filler) Error!void {
         // Every edge crossing a face's plane, of both operands, then taken steepest first
         var candidates: std.ArrayList(Piercing) = .empty;
@@ -2045,60 +2129,131 @@ const Filler = struct {
             }
         }
         std.mem.sort(Piercing, candidates.items, {}, Piercing.steeper);
-        for (candidates.items) |candidate| {
-            const k = candidate.k;
-            const other = 1 - k;
-            const e = candidate.e;
-            const f = candidate.f;
-            const v = self.ends(k, e);
-            const p0 = self.p.point(v[0]);
-            const p1 = self.p.point(v[1]);
-            const plane = planar_faces.planeOf(planar_faces.frameOf(self.body(other), f).?);
-            const h0 = plane.height(p0);
-            const h1 = plane.height(p1);
-            // An end on the face is vertex–face's, as vertex–face decided it
-            // (`faceVerdict`: within its reach of the plane, the tolerance and its gap,
-            // and inside the face or on its boundary; the M0–M4 review, 2026-11-15: one
-            // predicate, one measure), and the crossing is that end. An end within
-            // reach of the plane and outside the face is on nothing of the face: the
-            // edge crosses the plane elsewhere, and that crossing is placed as any
-            // other. Taken as vertex–face's by the plane alone, the crossing of an edge
-            // from such an end was nobody's (OCCT's `PerformEF` takes an intersection
-            // at an end for the end only where the end is on the face,
-            // `CheckFacePaves`, or can be put on it, `ForceInterfVF`, and makes a
-            // vertex otherwise): a hull's corner 1.5e-4 from the plane of a box's side,
-            // its foot on the footprint of the side's edge and the corner 2.5e-4 from
-            // the edge itself, which a union had left 1e-4 off the side's plane (D28),
-            // its edge crossing the side 3.7e-4 on, 3e-4 inside it; the hull's section
-            // of the side ended there on one face of the two about that edge, and the
-            // side's fragment had the chain as a spur, inside and outside by it
-            // (`unclassified`; the nightly of 2026-11-20, bp). Both ends asked, then
-            // decided: one on the face settles it whatever the other (a plate's edge
-            // from a box's corner to an end at the tolerance to rounding was refused
-            // when it ran from that end; the 10K session on 0fce3ff4)
-            const on0 = try self.faceVerdict(other, f, plane, v[0]);
-            const on1 = try self.faceVerdict(other, f, plane, v[1]);
-            if (try self.settle(canonical.either(on0.on, on1.on), .of(.edge, @backingInt(e)))) continue;
-            const q = vec.lerp(p0, p1, h0 / (h0 - h1));
-            if (try self.paveOnFace(k, e, other, f, plane, q)) |at| {
-                try self.foundOn(other, f, at.vertex, at.place);
-                continue;
-            }
-            const place = try self.placeIn(other, f, q, null);
-            if (place == .outside) continue;
-            const w = try self.weld(q, 0, .{ .{ .edge = .{ .k = k, .e = e } }, .{ .face = .{ .k = other, .f = f } } });
-            if (!self.hasPave(k, e, w)) {
-                if (self.along(k, e, self.p.point(w))) |at| {
-                    if (try self.inStrip(at, e)) try self.endStrip(k, e, w, .own) else try self.addPave(k, e, w, at, .own);
-                }
-            }
-            var made_on: [2]?types.EdgeIndex = .{ null, null };
-            made_on[k] = e;
-            try self.crossingOnEdges(w, made_on);
-            // A pave of one of the face's edges is on its boundary by that record
-            // (`faceVerdict`)
-            try self.foundOn(other, f, w, if (try self.paveOfFace(other, f, w)) .boundary else place);
+        // Crossings as steep to rounding decided as a set (`tiedBalls`), never by numbering
+        var balls: std.ArrayList(?Ball) = .empty;
+        defer balls.deinit(self.allocator);
+        var i: usize = 0;
+        while (i < candidates.items.len) {
+            var j = i + 1;
+            while (j < candidates.items.len and canonical.tieToRounding(self.p.tol, candidates.items[j].steep, candidates.items[i].steep)) j += 1;
+            const tied = candidates.items[i..j];
+            balls.clearRetainingCapacity();
+            try balls.appendNTimes(self.allocator, null, tied.len);
+            if (tied.len > 1) try self.tiedBalls(tied, balls.items);
+            for (tied, balls.items) |candidate, ball| try self.pierce(candidate, ball);
+            i = j;
         }
+    }
+
+    /// What edge–face makes of crossing `c` as the paves stand: nothing (an end on the
+    /// face, or the crossing outside it), a pave the edge already has on the face, or the
+    /// edge's crossing of the face's plane, inside the face or on its boundary.
+    const Pierced = union(enum) {
+        none,
+        pave: struct { vertex: u32, place: in_face.Place },
+        crossing: struct { q: Vec3, place: in_face.Place },
+    };
+
+    fn pierced(self: *Filler, c: Piercing) Error!Pierced {
+        const k = c.k;
+        const other = 1 - k;
+        const e = c.e;
+        const f = c.f;
+        const v = self.ends(k, e);
+        const p0 = self.p.point(v[0]);
+        const p1 = self.p.point(v[1]);
+        const plane = planar_faces.planeOf(planar_faces.frameOf(self.body(other), f).?);
+        const h0 = plane.height(p0);
+        const h1 = plane.height(p1);
+        // An end on the face is vertex–face's, as vertex–face decided it
+        // (`faceVerdict`: within its reach of the plane, the tolerance and its gap,
+        // and inside the face or on its boundary; the M0–M4 review, 2026-11-15: one
+        // predicate, one measure), and the crossing is that end. An end within
+        // reach of the plane and outside the face is on nothing of the face: the
+        // edge crosses the plane elsewhere, and that crossing is placed as any
+        // other. Taken as vertex–face's by the plane alone, the crossing of an edge
+        // from such an end was nobody's (OCCT's `PerformEF` takes an intersection
+        // at an end for the end only where the end is on the face,
+        // `CheckFacePaves`, or can be put on it, `ForceInterfVF`, and makes a
+        // vertex otherwise): a hull's corner 1.5e-4 from the plane of a box's side,
+        // its foot on the footprint of the side's edge and the corner 2.5e-4 from
+        // the edge itself, which a union had left 1e-4 off the side's plane (D28),
+        // its edge crossing the side 3.7e-4 on, 3e-4 inside it; the hull's section
+        // of the side ended there on one face of the two about that edge, and the
+        // side's fragment had the chain as a spur, inside and outside by it
+        // (`unclassified`; the nightly of 2026-11-20, bp). Both ends asked, then
+        // decided: one on the face settles it whatever the other (a plate's edge
+        // from a box's corner to an end at the tolerance to rounding was refused
+        // when it ran from that end; the 10K session on 0fce3ff4)
+        const on0 = try self.faceVerdict(other, f, plane, v[0]);
+        const on1 = try self.faceVerdict(other, f, plane, v[1]);
+        if (try self.settle(canonical.either(on0.on, on1.on), .of(.edge, @backingInt(e)))) return .none;
+        const q = vec.lerp(p0, p1, h0 / (h0 - h1));
+        if (try self.paveOnFace(k, e, other, f, plane, q)) |at| return .{ .pave = .{ .vertex = at.vertex, .place = at.place } };
+        const place = try self.placeIn(other, f, q, null);
+        if (place == .outside) return .none;
+        return .{ .crossing = .{ .q = q, .place = place } };
+    }
+
+    /// Edge–face's crossing `c` made: its merged vertex welded at `ball` (its set's, as
+    /// steep to rounding), or at its own point for none, a pave of the edge and tried
+    /// against every other edge of both operands.
+    fn pierce(self: *Filler, c: Piercing, ball: ?Ball) Error!void {
+        const k = c.k;
+        const other = 1 - k;
+        const e = c.e;
+        const f = c.f;
+        const crossing = switch (try self.pierced(c)) {
+            .none => return,
+            .pave => |at| return self.foundOn(other, f, at.vertex, at.place),
+            .crossing => |x| x,
+        };
+        const at_ball = ball orelse Ball{ .centre = crossing.q, .gap = 0 };
+        const w = try self.weld(at_ball.centre, at_ball.gap, .{ .{ .edge = .{ .k = k, .e = e } }, .{ .face = .{ .k = other, .f = f } } });
+        if (!self.hasPave(k, e, w)) {
+            if (self.along(k, e, self.p.point(w))) |at| {
+                if (try self.inStrip(at, e)) try self.endStrip(k, e, w, .own) else try self.addPave(k, e, w, at, .own);
+            }
+        }
+        var made_on: [2]?types.EdgeIndex = .{ null, null };
+        made_on[k] = e;
+        try self.crossingOnEdges(w, made_on);
+        // A pave of one of the face's edges is on its boundary by that record
+        // (`faceVerdict`)
+        try self.foundOn(other, f, w, if (try self.paveOfFace(other, f, w)) .boundary else crossing.place);
+    }
+
+    /// The balls of edge–face's crossings in `tied`, as steep as its first to rounding
+    /// (`out[i]` for `tied[i]`; null for one that makes no crossing as the paves stand
+    /// before the run): `ballsOf` their points. The steepest crossing's point is the least
+    /// uncertain, so it stands for the crossings within the tolerance of it; crossings as
+    /// steep in exact arithmetic were ordered by the last bits of their rounding, then by
+    /// the operands' order and the edges' numbering, so the merged vertex was whichever
+    /// came first: a regular tetrahedron's apex 3e-5 over a box's top, its three edges
+    /// crossing the top 4.5e-6 from their box's centre, put the intersection's apex
+    /// 1.08e-5 apart mirrored alone and in 48 cases of its quarter turns (the audit of
+    /// 2026-12-06, A4). As a set, by what no move changes, as vertex–vertex places a
+    /// merged vertex (OCCT's `BOPAlgo_PaveFiller::TreatNewVertices`).
+    fn tiedBalls(self: *Filler, tied: []const Piercing, out: []?Ball) Error!void {
+        var points: std.ArrayList(Vec3) = .empty;
+        defer points.deinit(self.allocator);
+        var members: std.ArrayList(usize) = .empty;
+        defer members.deinit(self.allocator);
+        for (tied, 0..) |c, i| switch (try self.pierced(c)) {
+            .crossing => |x| {
+                try points.append(self.allocator, x.q);
+                try members.append(self.allocator, i);
+            },
+            else => {},
+        };
+        if (points.items.len < 2) return;
+        const gaps = try self.allocator.alloc(f64, points.items.len);
+        defer self.allocator.free(gaps);
+        @memset(gaps, 0);
+        const balls = try self.allocator.alloc(Ball, points.items.len);
+        defer self.allocator.free(balls);
+        try self.ballsOf(points.items, gaps, balls, .of(.edge, @backingInt(tied[members.items[0]].e)));
+        for (members.items, balls) |i, ball| out[i] = ball;
     }
 
     /// Of edge `e`'s paves so far, the one nearest `q` lying on face `f` of operand
@@ -3579,6 +3734,17 @@ fn tooSmallLabel(k: usize, stage: Stage, split: SplitAt) []const u8 {
         .edge_edge => if (k == 0) "an edge of the first operand, too short to split where an edge of the second crosses it (edge–edge)" else "an edge of the second operand, too short to split where an edge of the first crosses it (edge–edge)",
         else => if (k == 0) "an edge of the first operand, too short to split where it crosses a face of the second (edge–face)" else "an edge of the second operand, too short to split where it crosses a face of the first (edge–face)",
     };
+}
+
+/// The root of `i` in the union–find `root` (each entry its parent, a root its own),
+/// halving the path.
+fn findRoot(root: []u32, i: u32) u32 {
+    var x = i;
+    while (root[x] != x) {
+        root[x] = root[root[x]];
+        x = root[x];
+    }
+    return x;
 }
 
 fn welderError(diag: *Diagnostics, err: grid.Error) Error {

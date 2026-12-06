@@ -163,6 +163,13 @@ const DU_HULL_NUDGE: Vec3 = .{ -5e-5, 2.0000000005705623e-4, 0 };
 /// X to its crossing of the top's edge, both on the top within the reach) and along the
 /// other edge from X, which leaves the top's tolerance before the top's edge, so the two
 /// faces share X and the hinge's crossing alone.
+/// The regular tetrahedron of the tests of crossings as steep to rounding (the audit of
+/// 2026-12-06, A4): its apex `REGULAR_APEX_LIFTS` over the apex box's top, its base corners
+/// `REGULAR_APEX_SPREADS` from under the apex at 0°, 120° and 240°, two below: three edges
+/// alike in exact arithmetic, crossing the top as steep but for rounding.
+const REGULAR_APEX_LIFTS = [_]f64{ 3e-5, 2.5e-5 };
+const REGULAR_APEX_SPREADS = [_]f64{ 0.3, 0.5 };
+const REGULAR_APEX_DEPTH: f64 = 2;
 const HINGE_BOX = [2]Vec3{ .{ 0, 0, 0 }, .{ 4, 3, 1 } };
 const HINGE_CORNER: Vec3 = .{ 2, 0.005, 1 };
 const HINGE_SIDE: f64 = 1;
@@ -729,6 +736,68 @@ test "ties: the tetrahedron whose edges cross a box's top within the tolerance o
         defer tetrahedron.deinit();
         try expectAlikeSwappedAndMovedBy(&tetrahedron, &box, &FAR_MOVES);
     }
+}
+
+/// The regular tetrahedron lifted `lift` and spread `spread`, placed by `place`.
+fn regularApexTetrahedron(lift: f64, spread: f64, place: *const mat.Affine) !Body {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const apex = APEX[0];
+    const h = spread * @sqrt(3.0) / 2.0;
+    const drawn = [_]Vec3{
+        vec.add(apex, .{ 0, 0, lift }),
+        vec.add(apex, .{ spread, 0, -REGULAR_APEX_DEPTH }),
+        vec.add(apex, .{ -spread / 2.0, h, -REGULAR_APEX_DEPTH }),
+        vec.add(apex, .{ -spread / 2.0, -h, -REGULAR_APEX_DEPTH }),
+    };
+    var points: [drawn.len]Vec3 = undefined;
+    for (drawn, &points) |p, *q| q.* = place.point(p);
+    return hull_mod.hull(talloc.allocator(), Tolerance.fromZone(1e-5), &points, &diag);
+}
+
+test "ties: a regular tetrahedron's three edges crossing a box's top as steep but for rounding, within the tolerance of one another, merge alike turned, mirrored and swapped (the audit of 2026-12-06, A4)" {
+    talloc.begin();
+    defer talloc.end();
+    // Steepest first, crossings as steep in exact arithmetic were ordered by the last bits
+    // of their rounding, then by the operands' order and the edges' numbering, and the
+    // first one's point was the merged vertex: the intersection's apex 1.08e-5 apart
+    // mirrored alone, and in 48 cases of the turns. As steep to rounding they merge as a
+    // set, at the centre of their box
+    var box = try helpers.box(APEX_BOX[0], APEX_BOX[1]);
+    defer box.deinit();
+    var differing: usize = 0;
+    for (REGULAR_APEX_LIFTS) |lift| for (REGULAR_APEX_SPREADS) |spread| for (OPS) |op| for ([2]bool{ false, true }) |swapped| {
+        var want: ?Outcome = null;
+        defer if (want) |w| w.deinit();
+        for (0..4) |quarter| for ([2]bool{ false, true }) |mirrored| {
+            const place = apexPlace(quarter, mirrored);
+            var tetrahedron = try regularApexTetrahedron(lift, spread, &place);
+            defer tetrahedron.deinit();
+            const got = if (swapped) try Outcome.of(&box, &tetrahedron, op, place.inverse().?) else try Outcome.of(&tetrahedron, &box, op, place.inverse().?);
+            if (want) |w| {
+                defer got.deinit();
+                if (!w.alike(got)) {
+                    std.debug.print("lifted {e}, spread {d}, {t}, swapped {}, {d} quarter turns, mirrored {}: want {f}, got {f}\n", .{ lift, spread, op, swapped, quarter, mirrored, w, got });
+                    printUnmatched("unturned only:", w, got);
+                    printUnmatched("turned only:", got, w);
+                    differing += 1;
+                }
+            } else want = got;
+        };
+    };
+    try testing.expectEqual(0, differing);
+}
+
+test "ties: the regular tetrahedron whose edges cross a box's top as steep but for rounding, alike swapped, moved far and mirrored in x, y and z" {
+    var box = try helpers.box(APEX_BOX[0], APEX_BOX[1]);
+    defer box.deinit();
+    for (REGULAR_APEX_LIFTS) |lift| for (REGULAR_APEX_SPREADS) |spread| {
+        errdefer std.debug.print("lifted {e}, spread {d}\n", .{ lift, spread });
+        var tetrahedron = try regularApexTetrahedron(lift, spread, &mat.Affine.identity);
+        defer tetrahedron.deinit();
+        try expectAlikeSwappedAndMovedBy(&tetrahedron, &box, &FAR_MOVES);
+        try expectAlikeMirrored(&tetrahedron, &box);
+    };
 }
 
 test "ties: a pocket's wall over a vertex a zone under the face it is cut from is placed alike mirrored (find dp)" {

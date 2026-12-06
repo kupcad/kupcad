@@ -1310,7 +1310,8 @@ own analysis, naming the entity, never from a missing handler.
 importing only those before it, which the layering test holds):**
 - `pave.zig`: `a`'s vertices each a merged vertex, `b`'s merged with the first of `a`'s
   within `xsect` (every comparison with the tolerance refusing a distance within rounding
-  of it, `at_tolerance`, D27; the centre of their points' box, the gap reaching the furthest; a ball
+  of it, `at_tolerance`, D27; the centroid of their points, the gap reaching the furthest, `Ball`
+  (OCCT's box centre for two points; for more a box's centre moves with the axes); a ball
   past the zone, gaps a chain recorded or the centre's rounding at exactly `xsect`, refused
   there as `Degenerate`, `gap_too_large`);
   vertex–edge for every merged vertex against the edges of the operand it holds no vertex
@@ -1367,7 +1368,13 @@ importing only those before it, which the layering test holds):**
   meeting, not the operands' order or the numbering's: a tetrahedron's apex 3e-5 over a
   box's top, its three edges crossing the top within `xsect` of one another, put the
   intersection's apex 5.8e-6 apart as the hull, drawn turned a quarter or mirrored,
-  numbered its edges, the audit of the ties, finding 6, 2026-11-25);
+  numbered its edges, the audit of the ties, finding 6, 2026-11-25; crossings as steep to
+  `canonical.tieToRounding` decided as a set, never by numbering: each one's point, those
+  within `xsect` of one another (`decide.merged`) joined, and sets whose balls merge joined
+  until none do, each set welded at its `Ball` as vertex–vertex places one, OCCT's
+  `TreatNewVertices`, a ball past the zone refused `gap_too_large` as there: a regular
+  tetrahedron's three edges crossing a box's top as steep but for rounding put the
+  intersection's apex 1.08e-5 apart mirrored alone, the audit of 2026-12-06, A4);
   then each face's merged vertices (its edges' paves and what the face stages found), and
   face–face from those alone: the vertices both faces lie on, by their places along their
   planes' line (pointed by the line alone, its largest component positive, so neither the
