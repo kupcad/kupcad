@@ -64,6 +64,8 @@ pub const Code = enum(u16) {
     too_large_for_tolerance,
     limit_exceeded,
     not_implemented,
+    // A walk of the body's lists (`corrupt`)
+    list_corrupt,
     // The checker's structural rules (topology/check.zig, §9.1)
     index_out_of_range,
     next_prev_not_reciprocal,
@@ -137,6 +139,7 @@ pub const Code = enum(u16) {
             .too_large_for_tolerance => "is too large for the tolerance: zone must be at least the extent times 1e-12",
             .limit_exceeded => "went past a limit",
             .not_implemented => "is not implemented yet",
+            .list_corrupt => "has a list a walk cannot follow: a cycle longer than its list, or a link into another one",
             .index_out_of_range => "refers to an entity that is not there",
             .next_prev_not_reciprocal => "has a next whose prev is another",
             .partner_not_reciprocal => "has a partner that is not its own, or on another edge",
@@ -407,10 +410,10 @@ pub const input = struct {
 
 /// `error.NotValid` with a finding, for a body whose lists a walk could not follow
 /// (`traverse.Error.Corrupt`: a cycle longer than its list, a link into another one),
-/// naming what was walked. Reported as a loop that does not close (`loop_not_closed`), the
-/// rule a walk that never comes back round breaks; every operation's one report of it.
+/// naming what was walked (`list_corrupt`: the checker's own rules, such as
+/// `loop_not_closed`, name the fault exactly); every operation's one report of it.
 pub fn corrupt(diag: *Diagnostics, label: []const u8) Error {
-    return diag.fail(error.NotValid, .{ .code = .loop_not_closed, .label = label });
+    return diag.fail(error.NotValid, .{ .code = .list_corrupt, .label = label });
 }
 
 /// `error.LimitExceeded` with a finding, for a loop that reached its bound.

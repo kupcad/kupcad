@@ -31,6 +31,7 @@ const in_face = @import("../query/in_face.zig");
 const select = @import("select.zig");
 const pipeline = @import("pipeline.zig");
 const trim = @import("trim.zig");
+const section = @import("section.zig");
 const helpers = @import("pipeline_test.zig");
 const corpus = @import("corpus_test.zig");
 const check_test = @import("../topology/check_test.zig");
@@ -63,6 +64,7 @@ const CASES = [_]struct { name: []const u8, run: *const fn (*Coverage) anyerror!
     .{ .name = "a result face narrower than the zone", .run = sliverResult },
     .{ .name = "walls a hair apart", .run = nearlyCoplanar },
     .{ .name = "an operand's loop that does not close", .run = corruptLoop },
+    .{ .name = "a section left open", .run = sectionLeftOpen },
     .{ .name = "an operand's face covering its plane twice", .run = overlappingFace },
     .{ .name = "a crossing the paves missed", .run = crossingMissed },
     .{ .name = "a pave the paves dropped", .run = paveDropped },
@@ -350,7 +352,19 @@ fn corruptLoop(cov: *Coverage) !void {
         a.coedge(first).next = types.CoedgeIndex.of(i);
         break;
     };
-    try cov.boolean(&a, &b, .@"union", .{}, .loop_not_closed);
+    try cov.boolean(&a, &b, .@"union", .{}, .list_corrupt);
+}
+
+fn sectionLeftOpen(cov: *Coverage) !void {
+    // A box whose face x = 2 is taken out of its shell: sliced halfway up, its outline is a
+    // U whose two ends are 2 apart, far past the minimum feature size
+    var a = try box(.{ 0, 0, 0 }, .{ 2, 2, 2 });
+    defer a.deinit();
+    const side = types.FaceIndex.of(helpers.facing(&a, .{ 1, 0, 0 }));
+    a.removeFace(a.face(side).shell, side);
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    try cov.refused(section.slice(testing.allocator, &a, 1, .{}, &diag), &diag, .loop_not_closed);
 }
 
 fn overlappingFace(cov: *Coverage) !void {

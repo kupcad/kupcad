@@ -118,7 +118,8 @@ pub const WARNINGS = [_]diagnostics.Code{
 /// but through a fault (the fuzzer counts one as a find), so each is made to fire by a test
 /// that breaks what it guards (boolean/coverage_test.zig).
 pub const GUARDS = [_]diagnostics.Code{
-    .loop_not_closed, // a loop of an operand or of the result that does not close
+    .list_corrupt, // a list of an operand or of the result a walk cannot follow
+    .loop_not_closed, // a loop of the result that does not close, a section left open
     .faces_overlap, // a face of an operand covering part of its plane twice
     .imprint_unmatched, // a crossing the paves missed, made by the overlay
     .unclassified, // a fragment whose every sample lies on the other operand's boundary

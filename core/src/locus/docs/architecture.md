@@ -1931,7 +1931,11 @@ importing only those before it, which the layering test holds):**
   fails naming any interference class, selection rule, reason, warning or guard none
   exercised; in KupCAD, every `Feature` the B-Rep engine refuses is refused, by name, for
   some script of the parity test's `BREP_REFUSES`. An operand face covering its plane
-  twice is named so (`faces_overlap`) before any region of it is read back.
+  twice is named so (`faces_overlap`) before any region of it is read back. A list of an
+  operand or of the result that a walk cannot follow (a cycle longer than its list, a link
+  into another one) is `list_corrupt`, every operation's one report of it
+  (`diagnostics.corrupt`): the walk knows only that it broke, so it does not name the
+  checker's rule (`loop_not_closed` is the checker's, and a section left open's).
 - The degeneracy corpus, planar part (`boolean/degeneracy_test.zig`, and its classes with
   closed forms in KupCAD's case rig, compared with the mesh engine; its box configurations
   again in `boolean/corpus_test.zig` as OCCT states its cases, per operation the counts,

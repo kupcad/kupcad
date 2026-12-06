@@ -1136,6 +1136,7 @@ fn edgeCounts(body: *const Body) error{OutOfMemory}![]u32 {
 fn eulerError(diag: *Diagnostics, err: euler.Error) Error {
     return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
+        error.Corrupt => corrupt(diag),
         else => diag.fail(error.NotValid, .{ .code = .loop_not_closed, .label = "a boolean's result while it was simplified" }),
     };
 }

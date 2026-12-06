@@ -221,7 +221,7 @@ pub const Builder = struct {
 /// voids, the boolean's assembly and a revolved sheet with a hole.
 pub fn markVoids(body: *Body, diag: *Diagnostics) Error!void {
     var shells = traverse.Shells.init(body);
-    while (shells.next() catch return diag.fail(error.NotValid, .{ .code = .loop_not_closed, .label = "the body" })) |s| {
+    while (shells.next() catch return diagnostics.corrupt(diag, "the body")) |s| {
         if (body.shell(s).kind != .outer) continue;
         if (try integrals.shellSense(body, s, .{}, diag) < 0) body.shell(s).kind = .void;
     }

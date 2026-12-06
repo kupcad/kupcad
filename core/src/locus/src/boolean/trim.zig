@@ -30,7 +30,7 @@ pub fn trimByPlane(allocator: std.mem.Allocator, body: *const Body, normal: Vec3
     const n = vec.normalized(normal) orelse return diag.fail(error.InvalidInput, .{ .code = .not_positive, .entity = .{ .kind = .argument }, .label = "the plane's normal" });
     if (body.kind != .solid) return diag.fail(error.InvalidInput, .{ .code = .empty_input, .label = "the body: a solid" });
     const tol = options.common.tolerance orelse body.tol;
-    const box = bbox.bodyBounds(body) catch return diag.fail(error.NotValid, .{ .code = .loop_not_closed, .label = "the body" });
+    const box = bbox.bodyBounds(body) catch return diagnostics.corrupt(diag, "the body");
     if (body.isEmpty() or box.isEmpty()) return emptySolid(allocator, tol);
     // The plane's frame, its origin the plane's point nearest the origin
     const frame = geometry.Frame.fromAxis(vec.scale(n, offset), n);
