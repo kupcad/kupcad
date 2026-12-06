@@ -1109,6 +1109,9 @@ const HV_UNDER = [_]f64{ 0.3, 0.6, 0.9 };
 /// hulls' points.
 const HW_FIRST = [_]vec.Vec3{ .{ 3, 0, 0 }, .{ 1, 2, 3 }, .{ 2, 0, 0 }, .{ 4, 0, 1 }, .{ 4, 3, 2 }, .{ 1, 0, 3 }, .{ 0, 1, 3 } };
 const HW_SECOND = [_]vec.Vec3{ .{ 1, 3, 1 }, .{ 3, 2, 4 }, .{ 3, 4, 1 }, .{ 4, 2, 2 }, .{ 4, 3, 1 }, .{ 2, 0, 1 }, .{ 1, 1, 2 }, .{ 2, 0, 4 } };
+/// Find hx (the locus_solids session on 2726b34e, run 49451), as the fuzzer drew it: the
+/// hull's points.
+const HX_HULL = [_]vec.Vec3{ .{ 4, 0, 4 }, .{ 4, 2, 1 }, .{ 1, 3, 0 }, .{ 4, 2, 2 }, .{ 2, 0, 3 }, .{ 2, 0, 3 }, .{ 3, 0, 2 }, .{ 2, 1, 2 } };
 /// The families' six moves (`expectMovedAlike`): in place, a quarter and a half turn about
 /// z, mirrored, far out, far out mirrored.
 const GI_MOVES = [_]Affine{
@@ -5896,6 +5899,57 @@ test "Fuzz solids: crossings as near to rounding are taken the steeper first, th
     try oracle.expectMirrored(&first, &steps, &result, SOLID_REACH, &diag);
 }
 
+test "Fuzz solids: two records of a run tie or are one line alike wherever the model lies, box ∪ hull ∪ plate ∪ wall moved whole, mirrored" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find hx on 2726b34e (run 49451): box ∪ hull ∪ plate ∪ wall
+    // at zones 1e-5 and 1e-4. After the wall, a run of the result's edges held by two
+    // records as near its faces: two lines to this placement's rounding in place (a tie, the
+    // run on the line through its ends) and one line 3.7e5 out (no tie, the run on one
+    // record), a vertex fewer moved whole. Tied and one line to the rounding at the largest
+    // coordinate the tolerance takes (`simplify.oneToRounding`, as find fl's planes). The
+    // chain moved whole by hx's move, its shift scaled, and the families' moves, and
+    // mirrored: made alike
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var box_shape = try boxFrom(.{ 3, 1, 1 }, .{ 4, 3, 4 }, tol, &diag);
+    defer box_shape.deinit();
+    var first = try placedAbout(&box_shape, vec.Z3, std.math.pi / 4.0, .{ 0, -0.5, 0 }, .{ 2e-5, 0, 1.999999994143252e-5 }, &diag);
+    defer first.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &HX_HULL, &diag);
+    defer hull_shape.deinit();
+    var hx_hull = try placedAbout(&hull_shape, vec.Z3, 0, vec.ZERO3, .{ 2e-3, -2.000000005684342e-5, 2e-5 }, &diag);
+    defer hx_hull.deinit();
+    const coarse = tolerance.Tolerance.fromZone(1e-4);
+    var plate_shape = try boxFrom(.{ 2, -98, 1 }, .{ 102, 102, 4 }, coarse, &diag);
+    defer plate_shape.deinit();
+    var plate = try placedAbout(&plate_shape, vec.Z3, 0, .{ 1, -1, 0 }, .{ 0, 0, 1e-4 }, &diag);
+    defer plate.deinit();
+    const wall_gap: GapShape = .{ .kind = .wall, .at = .{ 4, 4, 2 }, .lo = .{ 2, 1, 1 }, .hi = .{ 4, 4, 4 }, .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, 3).? };
+    var wall_shape = try wall_gap.build(coarse, &diag);
+    defer wall_shape.deinit();
+    var wall = try placedAbout(&wall_shape, vec.Z3, 0, vec.ZERO3, .{ -1e-4, -1e-4, 0 }, &diag);
+    defer wall.deinit();
+    const steps = [_]oracle.Step{ .{ .other = hx_hull, .op = .@"union" }, .{ .other = plate, .op = .@"union" }, .{ .other = wall, .op = .@"union" } };
+    var a = try solid_boolean.tests.sound(&first, &hx_hull, .@"union");
+    defer a.deinit();
+    var b = try solid_boolean.tests.sound(&a, &plate, .@"union");
+    defer b.deinit();
+    var result = try solid_boolean.tests.sound(&b, &wall, .@"union");
+    defer result.deinit();
+    for ([_]f64{ 0.3, 1, 3 }) |scale| {
+        const shift = vec.scale(.{ 1e5, -2e5, 3e5 }, scale);
+        const move = Affine.translate(shift).compose(&Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, std.math.pi / 2.0));
+        errdefer std.debug.print("moved whole: hx's turn, shift {any}\n", .{shift});
+        try oracle.expectMovedWhole(&first, &steps, &result, &move, vec.length(shift) + SOLID_REACH, &diag);
+    }
+    for (GI_MOVES, 0..) |move, m| {
+        errdefer std.debug.print("moved whole by the families' move {d}\n", .{m});
+        try oracle.expectMovedWhole(&first, &steps, &result, &move, vec.length(move.translation) + SOLID_REACH, &diag);
+    }
+    try oracle.expectMirrored(&first, &steps, &result, SOLID_REACH, &diag);
+}
+
 test "Fuzz solids: a model's edge cut short is known along its whole line, not the piece's span, a wall's corner edge joined with a section below it, made alike turned, mirrored, far and either way round" {
     talloc.begin();
     defer talloc.end();
@@ -8995,6 +9049,10 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // fewer: crossings as near to rounding taken by their gaps exactly (the steeper
         // first, `pave.Crossing.steeperAsNear`)
         "solids 1 7 3 0 0 1 2 3 2 0 0 4 0 1 4 3 2 1 0 3 0 1 3 0 1 8 0 1 2 0 14 -1 -1 2 3 2 1 8 1 3 1 3 2 4 3 4 1 4 2 2 4 3 1 2 0 1 1 1 2 2 0 4 2 2 4 0 0 16 0 3 0 0 4 2 3 0 4 1 1 4 3 6 8 0 1 0 0 1 2 4 2 4 3 2 7 0 -2 2 2 3 2 0",
+        // The locus_solids session on 2726b34e (hx, run 49451): box ∪ hull ∪ plate ∪ wall moved
+        // whole a vertex fewer: a run's two records two lines in place and one far out (tied
+        // to the largest coordinate's rounding, `simplify.oneToRounding`)
+        "solids 0 3 4 1 3 1 4 0 2 2 3 7 -1 9 12 3 1 1 8 4 0 4 4 2 1 1 3 0 4 2 2 2 0 3 2 0 3 3 0 2 2 1 2 2 2 13 12 7 14 0 1 2 2 4 0 4 1 4 1 1 2 -2 5 2 0 1 3 1 5 4 2 4 4 1 4 2 1 4 2 6 6 0 16 0 3 0 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

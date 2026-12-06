@@ -626,18 +626,18 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
     // then met the run's edge 1.5e-5 from one line and passed 2.07e-5 from the other, one
     // vertex in place and two far out (the locus session's find hl on 7221c762)
     if (undecided) |u| {
-        const as_near = u.off.height - u.at.band <= nearest.off.height or canonical.sameToRounding(u.off.height, nearest.off.height, @max(u.off.scale, nearest.off.scale));
+        const as_near = u.off.height - u.at.band <= nearest.off.height or oneToRounding(body, u.off.height, nearest.off.height);
         if (as_near and !u.curve.eql(nearest.curve) and !sameLine(body, u.curve, nearest.curve, chain, lo, hi)) return .{ .at_tolerance = u.at };
     }
     const tie: ?Holding = for (holding.items) |h| {
         if (h.curve.eql(nearest.curve) or sameLine(body, h.curve, nearest.curve, chain, lo, hi)) continue;
-        if (canonical.sameToRounding(h.off.height, nearest.off.height, @max(h.off.scale, nearest.off.scale))) break h;
+        if (oneToRounding(body, h.off.height, nearest.off.height)) break h;
     } else null;
     const other = tie orelse {
         // Every record as near is one line with the nearest: the least, one place either way
         var least = nearest;
         for (holding.items) |h| {
-            if (!canonical.sameToRounding(h.off.height, nearest.off.height, @max(h.off.scale, nearest.off.scale))) continue;
+            if (!oneToRounding(body, h.off.height, nearest.off.height)) continue;
             if (@as(u32, @bitCast(h.curve)) < @as(u32, @bitCast(least.curve))) least = h;
         }
         return .{ .held = .{ .line = .{ .record = least.curve }, .stray = least.stray } };
@@ -651,6 +651,17 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
     };
 }
 
+/// Whether two of `hold`'s measures are one to rounding: within the rounding at the largest
+/// coordinate the tolerance takes (`canonical.largestBand`), not this placement's, so a
+/// pair ties, or is one line, alike wherever the model lies, as the coplanar groups' planes
+/// tie (`pipeline`'s `PlaneOrder`, find fl). To this placement's rounding two records of a
+/// run were two lines in place, tied, the run on the line through its ends, and one line
+/// 3.7e5 out, the run on one record: a vertex fewer moved whole (the locus_solids session's
+/// find hx on 2726b34e).
+fn oneToRounding(body: *const Body, a: f64, b: f64) bool {
+    return @abs(a - b) <= canonical.largestBand(body.tol);
+}
+
 /// Whether records `a` and `b` are one line over the run `lo` to `hi` of `chain`, to
 /// rounding: `b`'s line through `a`'s points at the run's two ends. Two records of one line
 /// (two boxes' edges along each other exactly) put the joined edge in one place whichever
@@ -660,7 +671,7 @@ fn sameLine(body: *const Body, a: CurveRef, b: CurveRef, chain: *const Chain, lo
     const lb = body.geometry.curve(b).line;
     for ([2]types.VertexIndex{ chain.vertices.items[lo], chain.vertices.items[hi] }) |v| {
         const on = la.eval(la.project(body.point(v)));
-        if (!canonical.sameToRounding(canonical.lineOffset(lb, on), 0, canonical.magnitude(&.{ on, lb.o }))) return false;
+        if (!oneToRounding(body, canonical.lineOffset(lb, on), 0)) return false;
     }
     return true;
 }
