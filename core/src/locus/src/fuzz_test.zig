@@ -9053,6 +9053,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // whole a vertex fewer: a run's two records two lines in place and one far out (tied
         // to the largest coordinate's rounding, `simplify.oneToRounding`)
         "solids 0 3 4 1 3 1 4 0 2 2 3 7 -1 9 12 3 1 1 8 4 0 4 4 2 1 1 3 0 4 2 2 2 0 3 2 0 3 3 0 2 2 1 2 2 2 13 12 7 14 0 1 2 2 4 0 4 1 4 1 1 2 -2 5 2 0 1 3 1 5 4 2 4 4 1 4 2 1 4 2 6 6 0 16 0 3 0 2",
+        // The locus session on 2726b34e (hy, run 82664): a sheet of three rings shrunk 1
+        // with round joins: a join's arc tangent to a side at a vertex, cut 0.006 on 9.1e-6
+        // off its circle, put under the side there and over it at its end, the lens walked
+        // twisted; the shrunk sheet held area outside the sheet (put in its half by its
+        // stored circle, `overlay.Leaving.upperHalf`)
+        "chain 3 8 2 1 6 1 2 2 2 3 6 0 4 2 3 3 4 3 2 3 3 1 3 1 4 1 0 1 1 0 0 2 5 0 3 1 6 3 2 6 2 4 4 3 1 1 0 3 2 4 8 3 4 6 4 5 1 0 3 4 2 1 6 5 0 1 3 4 1 3 1 4 1 1 0 4 2 1 2 1 1 1 1 4 3 6 4 6 4 1 3 -2 0 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

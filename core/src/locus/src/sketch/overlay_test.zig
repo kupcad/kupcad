@@ -251,6 +251,27 @@ const EB_SHIFT: Vec2 = .{ 2e6, -3e6 };
 const EB_TURNS = [_]f64{ 0, EB_TURN, -EB_TURN, 2 * EB_TURN, EB_TURN / 10, 0.3, PI / 2.0 + EB_TURN, PI + EB_TURN };
 const EB_SHIFTS = [_]Vec2{ .{ 0, 0 }, EB_SHIFT, .{ -EB_SHIFT[0], -EB_SHIFT[1] }, .{ 3e5, -3e5 } };
 
+/// Find hy's tangent lens (`tangentLens`): a side along the x axis through the vertex
+/// `LENS_VERTEX`, and an arc leaving the vertex along it, about a centre `LENS_RADIUS`
+/// above, to an end `LENS_ALONG` east, moved `LENS_IN` zones off its circle towards the
+/// side (the find's 0.006 and 0.9: its end within the zone of the side, the piece through
+/// its ends dipping under the side and back over it); the region over the arc closed by
+/// `LENS_TOP` and `LENS_WEST`; a third region's corner on the side `LENS_BEFORE` short of
+/// the arc's end (the find's 3.2e-5: the side runs to it along the axis and then up to
+/// the arc's end, so the arc is no one edge with a line between its ends), its other
+/// corners `LENS_BELOW` under it and `LENS_SPREAD` either side; the shifts (none, and
+/// far out).
+const LENS_VERTEX: Vec2 = .{ 4, 1 };
+const LENS_RADIUS: f64 = 1;
+const LENS_ALONG = [_]f64{ 0.003, 0.0045, 0.006, 0.008 };
+const LENS_IN = [_]f64{ 0, 0.5, 0.7, 0.9, 0.95, 0.99 };
+const LENS_BEFORE = [_]f64{ 3.2e-5, 2e-4 };
+const LENS_TOP: f64 = 0.5;
+const LENS_WEST: f64 = 0.5;
+const LENS_BELOW: f64 = 0.3;
+const LENS_SPREAD: f64 = 0.1;
+const LENS_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
+
 /// The opposite-ways family (the test of curves leaving a vertex the opposite ways along
 /// the x axis, one put in a half by where it parts from the axis, find ga): drawn about
 /// the vertex with the tangent along the x axis, then turned by a tilt and moved to
@@ -1818,6 +1839,60 @@ test "overlay: the tangent cluster crossed nearer and farther from the tangency 
             var o = Overlay.init(talloc.allocator(), tol);
             defer o.deinit();
             try tangentCluster(&o, rise, quarter, mirrored, shift);
+            try o.run();
+            try expectPlanar(&o);
+            const counts = [3]usize{ o.points.items.len, o.edges.items.len, o.faces.items.len };
+            if (first) |f| try testing.expectEqual(f, counts) else first = counts;
+        };
+    };
+}
+
+/// Find hy's lens, the side's region input 0, the arc's input 1 and the corner's input 2
+/// (`LENS_VERTEX`).
+fn tangentLens(o: *Overlay, along: f64, in: f64, before: f64, quarter: usize, mirrored: bool, shift: Vec2) !void {
+    const v = LENS_VERTEX;
+    const r = LENS_RADIUS;
+    const end: Vec2 = .{ v[0] + along, v[1] + r - @sqrt(r * r - along * along) - in * tol.zone };
+    const side = [_]Vec2{ .{ v[0] - 1, v[1] - 1 }, .{ v[0] + 1, v[1] - 1 }, .{ v[0] + 1, v[1] }, v, .{ v[0] - 1, v[1] } };
+    const over = [_]overlay.InputEdge{
+        .{ .a = v, .b = end, .arc = .{ .c = .{ v[0], v[1] + r }, .r = r, .ccw = true } },
+        .{ .a = end, .b = .{ end[0], v[1] + LENS_TOP } },
+        .{ .a = .{ end[0], v[1] + LENS_TOP }, .b = .{ v[0] - LENS_WEST, v[1] + LENS_TOP } },
+        .{ .a = .{ v[0] - LENS_WEST, v[1] + LENS_TOP }, .b = v },
+    };
+    _ = try o.addInput();
+    for (side, 0..) |p, i| {
+        const e: overlay.InputEdge = .{ .a = p, .b = side[(i + 1) % side.len] };
+        try o.addEdge(movedEdge(if (mirrored) mirroredEdge(e) else e, EXTREME_ENDS[quarter], shift));
+    }
+    _ = try o.addInput();
+    for (over) |e| try o.addEdge(movedEdge(if (mirrored) mirroredEdge(e) else e, EXTREME_ENDS[quarter], shift));
+    const corner: Vec2 = .{ end[0] - before, v[1] };
+    const under = [_]Vec2{ corner, .{ corner[0] - LENS_SPREAD, v[1] - LENS_BELOW }, .{ corner[0] + LENS_SPREAD, v[1] - LENS_BELOW } };
+    _ = try o.addInput();
+    for (under, 0..) |p, i| {
+        const e: overlay.InputEdge = .{ .a = p, .b = under[(i + 1) % under.len] };
+        try o.addEdge(movedEdge(if (mirrored) mirroredEdge(e) else e, EXTREME_ENDS[quarter], shift));
+    }
+}
+
+test "overlay: an arc leaving a vertex along a side, tangent to it, its end welded within the zone of the side, is put in its half by its circle: planar alike in each quarter turn and mirrored, and far out (find hy)" {
+    // The 2D chain fuzzer's find hy on 4756264c: an offset's band arc of radius 1 tangent
+    // to the sheet's side at a vertex, cut 0.006 on at a vertex welded 9.1e-6 off its
+    // circle towards the side. The piece through its ends left the vertex under the side
+    // and crossed back over it by its middle, within the zone of the axis all the way, so
+    // its half was its middle sample's rounding: put under the side at the vertex and over
+    // it at its end, the lens between them was walked twisted and the offset's windings
+    // went wrong across 399 edges; the shrunk sheet held area outside the sheet. A curve
+    // that never parts from the axis by the zone is put in its half by its stored circle
+    // (`Leaving.upperHalf`), as `endSide` reads it against the curves it leaves with
+    for (LENS_ALONG) |along| for (LENS_IN) |in| for (LENS_BEFORE) |before| for (LENS_SHIFTS) |shift| {
+        var first: ?[3]usize = null;
+        for (0..QUARTER_TURNS) |quarter| for ([_]bool{ false, true }) |mirrored| {
+            errdefer std.debug.print("arc's end {d} along, {d} zones in, the corner {d} short of it, shifted ({d}, {d}), quarter turns {d}, mirrored {}\n", .{ along, in, before, shift[0], shift[1], quarter, mirrored });
+            var o = Overlay.init(talloc.allocator(), tol);
+            defer o.deinit();
+            try tangentLens(&o, along, in, before, quarter, mirrored, shift);
             try o.run();
             try expectPlanar(&o);
             const counts = [3]usize{ o.points.items.len, o.edges.items.len, o.faces.items.len };

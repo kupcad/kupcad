@@ -779,7 +779,14 @@ outside moved 2e6 out, their tangency welded 9.4e-6 off both, the shorter's piec
 1.5e-5 outside the longer's circle and so cut nowhere on it, had crossed the longer's
 circle through its ends before it ended, a map of genus one (Leo, 2026-11-27, the overlay's
 session on 9015ab26, eb; cutting against the circles through the ends instead never
-settles, every cut moving them). A crossing of two curves that share a vertex is that
+settles, every cut moving them). An arc that does not part from the x axis by its middle
+is put in its half by its stored circle alike, by the way that circle rises or falls from
+the vertex over the reach the samples got to (not by its tangent alone, which at a circle's
+top is a rounding while the circle falls by the reach's bend): an offset's join arc tangent to a side at a vertex, cut 0.006 on 9.1e-6 off its
+circle towards the side, ran under the side and back over it by its middle, within the
+zone all the way; its middle's rounding put it under the side, its end over it, and the
+lens between was walked twisted (the 2D chain fuzzer's find hy, 2026-12-06). A crossing
+of two curves that share a vertex is that
 vertex's own meeting only where they never part by more than the rounding between the two
 (`sameMeeting`), an arc's stretch measured along its stored circle from that circle's
 points at its ends, not from the welded vertices: a disc inside a circle, crossing it by

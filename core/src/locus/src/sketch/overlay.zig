@@ -1453,16 +1453,39 @@ pub const Leaving = struct {
     /// (two discs tangent inside at their tops, moved 1e6 out: the smaller one's sample
     /// eastward rounded onto the axis, put it first round the vertex instead of last).
     /// An arc's sample within the zone of the axis is taken farther along until it parts
-    /// from it (`farther`), as two curves' samples are.
+    /// from it (`farther`), as two curves' samples are. An arc that does not part from the
+    /// axis by its middle is put in its half by its stored circle (D26), as `endSide`
+    /// reads it against the curves it leaves with: by the way that circle rises or falls
+    /// from `v` over the reach the samples got to. Not by its tangent at `v` alone: at a
+    /// circle's top, the tangent's slope a rounding, the circle falls 9e-6 over the reach
+    /// (find dz's family turned 3π/4). The piece
+    /// through its welded ends (`throughEnds`) says nothing there: an arc tangent to a side
+    /// at a vertex, cut 0.006 on at a vertex welded 9.1e-6 off its circle towards the side,
+    /// left the vertex under the side and crossed back over it by its middle, within the
+    /// zone all the way; its middle sample's rounding put it under the side, `endSide` over
+    /// it at its other end, and the lens between them was walked twisted (the 2D chain
+    /// fuzzer's find hy on 4756264c: an offset's windings wrong across 399 edges).
     fn upperHalf(self: Leaving, v: Vec2) bool {
         var x = self;
         while (true) {
             const d = vec.sub2(x.sample, v);
             if (x.radius != null and @abs(d[1]) <= x.rounding) return (d[0] > 0) == (bendSign(x) > 0);
-            if (@abs(d[1]) <= x.zone) if (x.farther(x.limit)) |f| {
-                x = f;
-                continue;
-            };
+            if (@abs(d[1]) <= x.zone) {
+                if (x.farther(x.limit)) |f| {
+                    x = f;
+                    continue;
+                }
+                // The stored circle's rise from the angle of `v` about its centre over the
+                // reach the samples got to: `r·(sin(θ + φ) − sin θ)`, as a product, which
+                // has no cancellation; within the sample's rounding, by the bend
+                if (x.stored) |arc| {
+                    const at = trig.atan2(v[1] - arc.c[1], v[0] - arc.c[0]);
+                    const turn = (if (arc.ccw) x.reach else -x.reach) / arc.r;
+                    const rise = 2 * arc.r * @cos(at + turn / 2) * @sin(turn / 2);
+                    if (@abs(rise) <= x.rounding) return (d[0] > 0) == (bendSign(x) > 0);
+                    return rise > 0;
+                }
+            }
             return d[1] > 0 or (d[1] == 0 and d[0] > 0);
         }
     }
