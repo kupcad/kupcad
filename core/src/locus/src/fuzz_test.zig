@@ -2227,6 +2227,7 @@ fn arrangement(source: anytype, refused: *?anyerror) !Outcome {
     for (given[0..n_inputs], inputs[0..n_inputs]) |g, *i| i.* = g.items;
     try expectLabels(&o, inputs[0..n_inputs]);
     try expectArrangementMovedWhole(source, inputs[0..n_inputs]);
+    try expectArrangementMirrored(&o, inputs[0..n_inputs]);
     return .checked;
 }
 
@@ -2263,6 +2264,75 @@ fn expectArrangementMovedWhole(source: anytype, inputs: []const []const overlay_
     var moved_inputs: [MAX_INPUTS][]const overlay_mod.InputEdge = undefined;
     for (given[0..inputs.len], moved_inputs[0..inputs.len]) |g, *i| i.* = g.items;
     try expectLabels(&moved, moved_inputs[0..inputs.len]);
+}
+
+/// The arrangement `o` made of `inputs`, again mirrored in x and in y (each arc's sense
+/// reversed): planar, labelled and weighed as the arrangement is, with as many vertices,
+/// edges and faces (a mirror rounds nothing; the audit of 2026-12-06, D: D1 and D5 were
+/// found by mirroring alone). Find hk's class, a cluster of vertices nearer than twice
+/// the zone (M5: refused, not merged; D5), is documented, not a failure: the mirror may
+/// refuse it `TooMany` from the cut passes (a vertex decided onto an edge lies within the
+/// zone of a sibling piece's line, the passes cut back and forth to their limit one way
+/// and settle the other), and its counts are not compared where either map has two
+/// vertices that near (three crossings within 1.2 zones of one another were two vertices
+/// in place and one mirrored). Any other refusal of the mirror fails.
+fn expectArrangementMirrored(o: *const overlay_mod.Overlay, inputs: []const []const overlay_mod.InputEdge) !void {
+    for (0..2) |axis| {
+        errdefer std.debug.print("mirrored in {c}\n", .{@as(u8, if (axis == 0) 'x' else 'y')});
+        var mirrored = overlay_mod.Overlay.init(talloc.allocator(), tol);
+        defer mirrored.deinit();
+        var own_area: [MAX_INPUTS]f64 = @splat(0);
+        var perimeter: [MAX_INPUTS]f64 = @splat(0);
+        var given: [MAX_INPUTS]std.ArrayList(overlay_mod.InputEdge) = @splat(.empty);
+        defer for (&given) |*g| g.deinit(talloc.allocator());
+        for (inputs, 0..) |edges_k, k| {
+            _ = try mirrored.addInput();
+            for (edges_k) |e| {
+                var m: overlay_mod.InputEdge = .{ .a = mirroredPoint(e.a, axis), .b = mirroredPoint(e.b, axis) };
+                if (e.arc) |arc| m.arc = .{ .c = mirroredPoint(arc.c, axis), .r = arc.r, .ccw = !arc.ccw };
+                try mirrored.addEdge(m);
+                try given[k].append(talloc.allocator(), m);
+                own_area[k] += greenTerm(m, given[k].items[0].a) / 2;
+                perimeter[k] += edgeLength(m);
+            }
+        }
+        mirrored.run() catch |err| {
+            if (err == error.TooMany) continue;
+            return err;
+        };
+        try expectWeighed(&mirrored, own_area[0..inputs.len], perimeter[0..inputs.len]);
+        var mirrored_inputs: [MAX_INPUTS][]const overlay_mod.InputEdge = undefined;
+        for (given[0..inputs.len], mirrored_inputs[0..inputs.len]) |g, *i| i.* = g.items;
+        try expectLabels(&mirrored, mirrored_inputs[0..inputs.len]);
+        if (try clustered(o) or try clustered(&mirrored)) continue;
+        const counts = [3]usize{ o.points.items.len, o.edges.items.len, o.faces.items.len };
+        try testing.expectEqual(counts, [3]usize{ mirrored.points.items.len, mirrored.edges.items.len, mirrored.faces.items.len });
+    }
+}
+
+/// Whether two of `o`'s vertices lie nearer than twice the zone (find hk's cluster class,
+/// `expectArrangementMirrored`).
+fn clustered(o: *const overlay_mod.Overlay) !bool {
+    const by_x = try talloc.allocator().alloc(Vec2, o.points.items.len);
+    defer talloc.allocator().free(by_x);
+    for (o.points.items, by_x) |p, *q| q.* = .{ p[0], p[1] };
+    std.mem.sort(Vec2, by_x, {}, struct {
+        fn less(_: void, a: Vec2, b: Vec2) bool {
+            return a[0] < b[0];
+        }
+    }.less);
+    for (by_x, 0..) |p, i| for (by_x[i + 1 ..]) |q| {
+        if (q[0] - p[0] >= tol.xsect) break;
+        if (std.math.hypot(q[0] - p[0], q[1] - p[1]) < tol.xsect) return true;
+    };
+    return false;
+}
+
+/// `p` mirrored in the axis `axis` (0: x, 1: y), its coordinate along it negated.
+fn mirroredPoint(p: Vec2, axis: usize) Vec2 {
+    var q = p;
+    q[axis] = -q[axis];
+    return q;
 }
 
 /// `p` turned about the origin by the angle whose cosine and sine are `turn`, then shifted.
