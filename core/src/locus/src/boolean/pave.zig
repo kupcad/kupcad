@@ -2494,7 +2494,7 @@ const Filler = struct {
                             kind.* = canonical.either(kind.*, reached);
                             break;
                         }
-                        const off = vec.distance(p.point(x), closestOnSegment(a, b, p.point(x)));
+                        const off = pieceGap(p.point(x), a, b);
                         reached = canonical.both(reached, p.decide.within(off, reach));
                         if (reached == .apart) break;
                         if (!Incidence.in(p.incidences.items, .{ .face = other, .vertex = x })) through_off = true;
@@ -2807,7 +2807,7 @@ const Filler = struct {
     /// session on 8536a304, gj).
     fn sectionOf(self: *Filler, fa: types.FaceIndex, fb: types.FaceIndex, u: u32, w: u32) Error!void {
         const p = self.p;
-        const mid = vec.lerp(p.point(u), p.point(w), 0.5);
+        const mid = middle(p.point(u), p.point(w));
         // A pave block of either face's own edges is on that face's boundary by the paves'
         // record (`ownBlock`), and `lies` holds its line to the other face (`runOnPlane`)
         const own = [2]bool{ try self.ownBlock(0, fa, u, w), try self.ownBlock(1, fb, u, w) };
@@ -3407,7 +3407,7 @@ const Filler = struct {
                 const e = body_k.coedge(c).edge;
                 const list = p.edge_paves[k][@backingInt(e)].items;
                 for (list[0 .. list.len - 1], list[1..]) |x, y| {
-                    const mid = vec.lerp(p.point(x.vertex), p.point(y.vertex), 0.5);
+                    const mid = middle(p.point(x.vertex), p.point(y.vertex));
                     const place = try self.placeIn(other, g, mid, null);
                     if (try self.lies(other, g, x.vertex, y.vertex, mid, place, .{ .operand = @intCast(k), .face = @backingInt(f) }) != .in) {
                         switch (try self.passesOut(other, g, x.vertex, y.vertex)) {
@@ -3577,14 +3577,6 @@ fn pairBefore(p: *const Paves, x: [2]u32, y: [2]u32) bool {
     return pointBefore(p.point(x[1]), p.point(y[1]));
 }
 
-/// The point of the segment from `a` to `b` nearest `q`.
-fn closestOnSegment(a: Vec3, b: Vec3, q: Vec3) Vec3 {
-    const d = vec.sub(b, a);
-    const len2 = vec.dot(d, d);
-    if (len2 == 0) return a;
-    return vec.addScaled(a, d, std.math.clamp(vec.dot(vec.sub(q, a), d) / len2, 0, 1));
-}
-
 /// What `Filler.sectionsApart` says of two pieces on a face of operand `k` too near each
 /// other: two the other operand leaves on it, one and a piece of the face's own boundary
 /// (`with_own`), or two of the face's own pieces, one ending at a vertex the other operand
@@ -3642,6 +3634,28 @@ fn pointGap(q: Vec2, a_given: Vec2, b_given: Vec2) f64 {
     const len_sq = vec.lengthSq2(d);
     const s = if (len_sq == 0) 0 else std.math.clamp(vec.dot2(vec.sub2(q, a), d) / len_sq, 0, 1);
     return vec.distance2(q, vec.addScaled2(a, d, s));
+}
+
+/// The distance from `q` to the segment between `a_given` and `b_given`, measured from
+/// the lesser end (`pointBefore`) whichever is given first, as `pointGap` measures in a
+/// plane: a piece's ends come in the order of the merged vertices' numbering and of the
+/// faces' line, which swapping the operands changes, and from the given end the rounding
+/// went with the order, so a vertex at D27's band could be within reach one way round
+/// and beyond it the other (the audit of 2026-12-06, A5: find co's class).
+pub fn pieceGap(q: Vec3, a_given: Vec3, b_given: Vec3) f64 {
+    const ends = lesserFirst(a_given, b_given);
+    return incidence.segmentDistance(ends[0], ends[1], q);
+}
+
+/// The point halfway between `a_given` and `b_given`, from the lesser end whichever is
+/// given first (`pieceGap`): from the given end its last bits went with the order.
+pub fn middle(a_given: Vec3, b_given: Vec3) Vec3 {
+    const ends = lesserFirst(a_given, b_given);
+    return vec.lerp(ends[0], ends[1], 0.5);
+}
+
+fn lesserFirst(a: Vec3, b: Vec3) [2]Vec3 {
+    return if (pointBefore(b, a)) .{ b, a } else .{ a, b };
 }
 
 /// The parameters along two lines `p + s·d` and `q + u·e` of their closest points; null

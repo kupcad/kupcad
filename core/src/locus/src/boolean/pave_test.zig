@@ -16,6 +16,7 @@ const transform = @import("../construct/transform.zig");
 const mat = @import("../math/mat.zig");
 const in_face = @import("../query/in_face.zig");
 const pave = @import("pave.zig");
+const incidence = @import("../geometry/incidence.zig");
 const imprint = @import("imprint.zig");
 const classify = @import("classify.zig");
 const planar_faces = @import("../intersect/planar_faces.zig");
@@ -23,6 +24,14 @@ const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
 
 const tol = Tolerance.fromZone(1e-5);
+/// The pieces and points of the test of a distance and a middle taken whichever end comes
+/// first (the audit of 2026-12-06, A5): points where the plain measure from either end, or
+/// the middle, differs in the last bits.
+const PIECE_ENDS_CASES = [_]struct { a: Vec3, b: Vec3, q: Vec3 }{
+    .{ .a = .{ 1.2655215935191253, 3.829305112804116, 2.5040981967326554 }, .b = .{ 3.9491466728434585, 2.1260897182916056, 2.715627159940058 }, .q = .{ 0.23027582495053697, 1.8392729533825625, 0.6859830526577319 } },
+    .{ .a = .{ 2.556744201392837, 3.2989788739498866, 1.9494218324417274 }, .b = .{ 1.7288062108300661, 0.31112951261263516, 3.865598052302835 }, .q = .{ 2.7100884170343846, 2.8290367108248806, 1.8079238851008952 } },
+    .{ .a = .{ 0.29260202660614604, 0.4830273923837783, 0.690752076754009 }, .b = .{ 3.4838985060564522, 0.29982696884730803, 1.0256211824090717 }, .q = .{ 3.5958854777967355, 0.004366262620369376, 2.8057070627536094 } },
+};
 /// The probes of the test of a sample at the tolerance from a partner face's boundary to
 /// rounding (find ec): the first the intersection tolerance outside the partner's side
 /// x = 1, then one inside the partner, one outside it, or none; and whether the samples put
@@ -545,4 +554,32 @@ test "paves: a corner or a crossing at a gapped edge's reach to rounding, past t
             try testing.expectEqual(if (crossing) pave.Stage.edge_face else pave.Stage.vertex_edge, phase);
         };
     }
+}
+
+test "paves: a piece's distance from a point and its middle are the same to the last bit whichever end comes first, as the operands' order gives them (the audit of 2026-12-06, A5)" {
+    // `alongBoundary` measured a ring vertex from the piece's end `u`, and `sectionOf` and
+    // `blocksInside` took the middle from it: which end is `u` follows the merged
+    // vertices' numbering and the faces' line, which swapping the operands changes, and
+    // the measure from either end differs in the last bits (find co's class, which
+    // `pointGap` fixed in a plane). Points where it does, then each moved far, mirrored in
+    // x, y and z and turned a quarter
+    // The plain measure and middle from the given end do differ there
+    try testing.expect(incidence.segmentDistance(PIECE_ENDS_CASES[0].a, PIECE_ENDS_CASES[0].b, PIECE_ENDS_CASES[0].q) != incidence.segmentDistance(PIECE_ENDS_CASES[0].b, PIECE_ENDS_CASES[0].a, PIECE_ENDS_CASES[0].q));
+    try testing.expect(!std.meta.eql(vec.lerp(PIECE_ENDS_CASES[2].a, PIECE_ENDS_CASES[2].b, 0.5), vec.lerp(PIECE_ENDS_CASES[2].b, PIECE_ENDS_CASES[2].a, 0.5)));
+    const places = [_]mat.Affine{
+        mat.Affine.identity,
+        mat.Affine.translate(.{ 1e5, -2e5, 3e5 }),
+        mat.Affine.mirror(vec.X3),
+        mat.Affine.mirror(vec.Y3),
+        mat.Affine.mirror(vec.Z3),
+        mat.Affine.rotateAbout(.{ 2, 2, 0 }, vec.Z3, std.math.pi / 2.0),
+    };
+    for (PIECE_ENDS_CASES) |c| for (places) |place| {
+        const a = place.point(c.a);
+        const b = place.point(c.b);
+        const q = place.point(c.q);
+        try testing.expectEqual(pave.pieceGap(q, a, b), pave.pieceGap(q, b, a));
+        try testing.expectEqual(pave.middle(a, b), pave.middle(b, a));
+        try testing.expectApproxEqAbs(incidence.segmentDistance(a, b, q), pave.pieceGap(q, a, b), 1e-9);
+    };
 }
