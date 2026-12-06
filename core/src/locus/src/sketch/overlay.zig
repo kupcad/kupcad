@@ -1447,46 +1447,52 @@ pub const Leaving = struct {
     }
 
     /// Whether the curve leaves `v` into the upper half-plane, the positive x axis
-    /// included: by its sample's side of `v`, or, where its sample is within its rounding
-    /// of the x axis through `v`, by the way the curve bends off the axis, so that two
-    /// curves leaving along the axis are put in their halves as `leavingSide` orders them
-    /// (two discs tangent inside at their tops, moved 1e6 out: the smaller one's sample
-    /// eastward rounded onto the axis, put it first round the vertex instead of last).
-    /// An arc's sample within the zone of the axis is taken farther along until it parts
-    /// from it (`farther`), as two curves' samples are. An arc that does not part from the
-    /// axis by its middle is put in its half by its stored circle (D26), as `endSide`
-    /// reads it against the curves it leaves with: by the way that circle rises or falls
-    /// from `v` over the reach the samples got to. Not by its tangent at `v` alone: at a
-    /// circle's top, the tangent's slope a rounding, the circle falls 9e-6 over the reach
-    /// (find dz's family turned 3π/4). The piece
-    /// through its welded ends (`throughEnds`) says nothing there: an arc tangent to a side
-    /// at a vertex, cut 0.006 on at a vertex welded 9.1e-6 off its circle towards the side,
-    /// left the vertex under the side and crossed back over it by its middle, within the
-    /// zone all the way; its middle sample's rounding put it under the side, `endSide` over
-    /// it at its other end, and the lens between them was walked twisted (the 2D chain
-    /// fuzzer's find hy on 4756264c: an offset's windings wrong across 399 edges).
+    /// included: by its sample's side of `v` once it is past the zone of the x axis
+    /// through `v`, an arc's sample taken farther along until it parts from the axis
+    /// (`farther`), as two curves' samples are; a line within the zone by its far end's
+    /// side, exact. An arc that does not part from the axis by its middle is read as the
+    /// cuts read it (D26), as `endSide` reads it against a line along the axis: by its far
+    /// end's side where that is past the zone, else by its stored circle's height over
+    /// `v` at the reach the samples got to (within its rounding, by the way the curve
+    /// bends). One rule for every arc within the zone, the first sample's included: a
+    /// sample within its rounding of the axis was put in its half by the bend at once,
+    /// and the same stored circle with its sample a rounding off the axis by the circle,
+    /// the opposite half (the audit of 2026-12-06, D2). Not by the samples, on the circle
+    /// through the welded ends (`throughEnds`), which says nothing there: an arc tangent
+    /// to a side at a vertex, cut 0.006 on at a vertex welded 9.1e-6 off its circle
+    /// towards the side, left the vertex under the side and crossed back over it by its
+    /// middle, within the zone all the way; its middle sample's rounding put it under the
+    /// side, `endSide` over it at its other end, and the lens between them was walked
+    /// twisted (the 2D chain fuzzer's find hy on 4756264c: an offset's windings wrong
+    /// across 399 edges). Nor by the circle's rise from its point under `v`: with `v`
+    /// welded 5.1e-6 over a circle of radius 29.9, that rose 1.5e-10 while the circle lay
+    /// under the axis all along the piece, its end 1.04e-5 under it; the arc leaving west
+    /// went into the upper half, a line on the axis west into the lower, and the side
+    /// between them put the line first: a map of genus one, planar mirrored (D1). Nor by
+    /// its tangent at `v` alone: at a circle's top, the tangent's slope a rounding, the
+    /// circle falls 9e-6 over the reach (find dz's family turned 3π/4).
     fn upperHalf(self: Leaving, v: Vec2) bool {
         var x = self;
         while (true) {
             const d = vec.sub2(x.sample, v);
-            if (x.radius != null and @abs(d[1]) <= x.rounding) return (d[0] > 0) == (bendSign(x) > 0);
-            if (@abs(d[1]) <= x.zone) {
-                if (x.farther(x.limit)) |f| {
-                    x = f;
-                    continue;
-                }
-                // The stored circle's rise from the angle of `v` about its centre over the
-                // reach the samples got to: `r·(sin(θ + φ) − sin θ)`, as a product, which
-                // has no cancellation; within the sample's rounding, by the bend
-                if (x.stored) |arc| {
-                    const at = trig.atan2(v[1] - arc.c[1], v[0] - arc.c[0]);
-                    const turn = (if (arc.ccw) x.reach else -x.reach) / arc.r;
-                    const rise = 2 * arc.r * @cos(at + turn / 2) * @sin(turn / 2);
-                    if (@abs(rise) <= x.rounding) return (d[0] > 0) == (bendSign(x) > 0);
-                    return rise > 0;
-                }
+            if (@abs(d[1]) > x.zone) return d[1] > 0;
+            if (x.farther(x.limit)) |f| {
+                x = f;
+                continue;
             }
-            return d[1] > 0 or (d[1] == 0 and d[0] > 0);
+            const arc = x.stored orelse return d[1] > 0 or (d[1] == 0 and d[0] > 0);
+            const end = x.end[1] - v[1];
+            if (@abs(end) > x.zone) return end > 0;
+            // The stored circle's height over `v` at the reach: its rise from the angle of
+            // `v` about its centre, `r·(sin(θ + φ) − sin θ)` as a product, which has no
+            // cancellation, and the height of that point of the circle over `v`,
+            // `(r − |v − c|)·sin θ`
+            const at = trig.atan2(v[1] - arc.c[1], v[0] - arc.c[0]);
+            const turn = (if (arc.ccw) x.reach else -x.reach) / arc.r;
+            const rise = 2 * arc.r * @cos(at + turn / 2) * @sin(turn / 2);
+            const height = rise + (arc.r - vec.distance2(v, arc.c)) * @sin(at);
+            if (@abs(height) <= x.rounding) return (d[0] > 0) == (bendSign(x) > 0);
+            return height > 0;
         }
     }
 };

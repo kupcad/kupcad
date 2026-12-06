@@ -2201,3 +2201,220 @@ fn axisWeighed(east: AxisEast, tilt: f64, mirrored: bool, angle: f64, shift: Vec
     }
     return weighed;
 }
+
+/// The west family (the audit of 2026-12-06, D1, found by an arranged-pieces search): a
+/// vertex, a line leaving it west along the x axis, and an arc leaving it west whose
+/// stored circle (radius 29.9, centre above, the vertex welded 5.1e-6 over it) runs
+/// 5.1e-6 under the axis all along the piece, rising 1.5e-10 from the circle's point
+/// under the vertex; the piece's far end 1.04e-5 under the axis, past the zone of the
+/// line, so nothing is cut or merged.
+const WEST_VERTEX: Vec2 = .{ 1.757865777227559, 1.8177430038445552 };
+const WEST_LINE_END: Vec2 = .{ 1.7545726801856587, 1.8177430038445552 };
+const WEST_ARC: overlay.InputEdge = .{ .a = WEST_VERTEX, .b = .{ 1.7576742518663346, 1.8177326074429425 }, .arc = .{ .c = .{ 1.7578666849919695, 31.759377194371545 }, .r = 29.94163933487607, .ccw = false } };
+const WEST_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
+
+/// The places in the order of `leavesBefore` about `v` of the curves `ls`, each before
+/// or after every other (none unordered).
+fn ranksAbout(v: Vec2, ls: []const overlay.Leaving, ranks: []usize) !void {
+    for (ls, ranks) |x, *rank| {
+        rank.* = 0;
+        for (ls) |y| {
+            if (std.meta.eql(x.end, y.end)) continue;
+            const before = overlay.leavesBefore(v, y, x) orelse return error.TestUnexpectedResult;
+            if (before) rank.* += 1;
+        }
+    }
+}
+
+/// Whether the curves ranked `ranks` run counter-clockwise in the order of their indices
+/// (one of its rotations), or clockwise when `reversed`.
+fn cyclicIn(ranks: []const usize, reversed: bool) bool {
+    const n = ranks.len;
+    for (0..n) |k| {
+        const step = (ranks[(k + 1) % n] + n - ranks[k]) % n;
+        if (step != (if (reversed) n - 1 else 1)) return false;
+    }
+    return true;
+}
+
+test "overlay: an arc leaving west under a line along the x axis, its stored circle under it, is ordered after the line, in each quarter turn, mirrored and far out (the audit of 2026-12-06, D1)" {
+    // `Leaving.upperHalf` put an arc that does not part from the axis by its middle in its
+    // half by its stored circle's rise from the circle's point under the vertex: the
+    // vertex welded off the circle, that rose 1.5e-10 while the circle lay 5.1e-6 under
+    // the axis all along, and the arc went into the upper half, the line on the axis
+    // west into the lower; the side between the two, by the arc's end past the zone under
+    // the line (`endSide`), put the line first. Counter-clockwise the line, the arc, a
+    // line south: the order in each quarter turn, its reverse mirrored
+    for (WEST_SHIFTS) |shift| for (0..QUARTER_TURNS) |quarter| for ([_]bool{ false, true }) |mirrored| {
+        errdefer std.debug.print("shifted ({d}, {d}), quarter turns {d}, mirrored {}\n", .{ shift[0], shift[1], quarter, mirrored });
+        const turn = EXTREME_ENDS[quarter];
+        const line_edge: overlay.InputEdge = .{ .a = WEST_VERTEX, .b = WEST_LINE_END };
+        const south_edge: overlay.InputEdge = .{ .a = WEST_VERTEX, .b = .{ WEST_VERTEX[0], WEST_VERTEX[1] - 1 } };
+        var ls: [3]overlay.Leaving = undefined;
+        var v: Vec2 = undefined;
+        for ([_]overlay.InputEdge{ line_edge, WEST_ARC, south_edge }, &ls) |e, *l| {
+            const m = movedEdge(if (mirrored) mirroredEdge(e) else e, turn, shift);
+            v = m.a;
+            l.* = overlay.leaving(m.a, m.b, m.arc, tol.zone);
+        }
+        var ranks: [3]usize = undefined;
+        try ranksAbout(v, &ls, &ranks);
+        try testing.expect(cyclicIn(&ranks, mirrored));
+    };
+}
+
+test "overlay: regions either side of the west family's line and arc are planar, in each quarter turn, mirrored and far out" {
+    talloc.begin();
+    defer talloc.end();
+    const v = WEST_VERTEX;
+    const top: Vec2 = .{ v[0] - 1.6e-3, v[1] + 3e-3 };
+    const b_down: Vec2 = .{ WEST_ARC.b[0], WEST_ARC.b[1] - 3e-3 };
+    const east_down: Vec2 = .{ v[0] + 2e-3, v[1] - 3e-3 };
+    // A triangle on the line over it, and a quad on the arc under it, each counter-clockwise
+    const over = [_]overlay.InputEdge{ .{ .a = WEST_LINE_END, .b = v }, .{ .a = v, .b = top }, .{ .a = top, .b = WEST_LINE_END } };
+    const under = [_]overlay.InputEdge{ WEST_ARC, .{ .a = WEST_ARC.b, .b = b_down }, .{ .a = b_down, .b = east_down }, .{ .a = east_down, .b = v } };
+    for (WEST_SHIFTS) |shift| for (0..QUARTER_TURNS) |quarter| for ([_]bool{ false, true }) |mirrored| for ([_]bool{ false, true }) |swapped| {
+        errdefer std.debug.print("shifted ({d}, {d}), quarter turns {d}, mirrored {}, inputs swapped {}\n", .{ shift[0], shift[1], quarter, mirrored, swapped });
+        var o = Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        const inputs = if (swapped) [2][]const overlay.InputEdge{ &under, &over } else [2][]const overlay.InputEdge{ &over, &under };
+        for (inputs) |edges| {
+            _ = try o.addInput();
+            for (edges) |e| try o.addEdge(movedEdge(if (mirrored) mirroredEdge(e) else e, EXTREME_ENDS[quarter], shift));
+        }
+        try o.run();
+        try expectPlanar(&o);
+        try testing.expectEqual(@as(usize, 2), o.faces.items.len);
+    };
+}
+
+/// Five curves leaving one vertex nearly along the x axis, either way, each a dangling
+/// edge of its own input (the audit of 2026-12-06, D1: the arranged-pieces search, seed
+/// 4243, the configurations it found ordered other than mirrored; the west family is
+/// the second): lines, and arcs whose centres and far ends lie up to 0.6 zones off.
+const ArrangedCurve = struct { b: Vec2, arc: ?overlay.Arc = null };
+const ARRANGED = [_]struct { v: Vec2, curves: [5]ArrangedCurve }{
+    .{ .v = .{ 3.9010188172676057, 8.187130150446563 }, .curves = .{
+        .{ .b = .{ 3.9008038178025624, 8.187119985465955 }, .arc = .{ .c = .{ 3.9010168677756987, 8.541776083984322 }, .r = 0.3546514167650756, .ccw = false } },
+        .{ .b = .{ 3.9012802764300525, 8.18713015044574 } },
+        .{ .b = .{ 3.9015820021682472, 8.18713014777079 } },
+        .{ .b = .{ 3.8979953822365885, 8.187130150446563 } },
+        .{ .b = .{ 3.8528723735973562, 8.186627722557407 }, .arc = .{ .c = .{ 3.9010258938550315, 5.866289621114108 }, .r = 2.3208382641901366, .ccw = true } },
+    } },
+    .{ .v = .{ 1.757865777227559, 1.8177430038445552 }, .curves = .{
+        .{ .b = .{ 1.7634200914083473, 1.8177430042484257 } },
+        .{ .b = .{ 1.7545726801856587, 1.8177430038445552 } },
+        .{ .b = .{ 1.7576742518663346, 1.8177326074429425 }, .arc = .{ .c = .{ 1.7578666849919695, 31.759377194371545 }, .r = 29.94163933487607, .ccw = false } },
+        .{ .b = .{ 1.7582201628262886, 1.8177430038445552 } },
+        .{ .b = .{ 1.7579078639421253, 1.8177424843252898 }, .arc = .{ .c = .{ 1.72567793917846, 18.89563065094357 }, .r = 17.07791847726222, .ccw = true } },
+    } },
+    .{ .v = .{ 29339.919505799327, 260855.92547671453 }, .curves = .{
+        .{ .b = .{ 29339.918923152207, 260855.92547459377 }, .arc = .{ .c = .{ 29339.919506044294, 260856.22130276324 }, .r = 0.29582903389286797, .ccw = false } },
+        .{ .b = .{ 29339.919546311845, 260855.92548782539 }, .arc = .{ .c = .{ 29339.919505622845, 260853.43822859955 }, .r = 2.487254024042928, .ccw = false } },
+        .{ .b = .{ 29339.921151423856, 260855.92547671453 } },
+        .{ .b = .{ 29339.918233691533, 260855.9254760388 } },
+        .{ .b = .{ 29339.91901338439, 260855.9254756733 }, .arc = .{ .c = .{ 29339.919505799327, 260855.80904043542 }, .r = 0.11643627911621511, .ccw = true } },
+    } },
+};
+
+/// The inputs of each half-edge leaving vertex 0 of `o`, in the overlay's order about
+/// it: a bit for each of the `n` inputs, input `i` as `n − 1 − i` when `reversed`.
+fn inputsAboutFirst(o: *const Overlay, n: usize, reversed: bool, out: []u32) usize {
+    const halves = o.out.items[o.out_start.items[0]..o.out_start.items[1]];
+    for (halves, 0..) |h, k| {
+        const e = o.edges.items[h / 2];
+        out[k] = 0;
+        for (o.contributions.items[e.first_contribution..][0..e.contributions]) |c| {
+            const i: usize = if (reversed) n - 1 - c.input else c.input;
+            out[k] |= @as(u32, 1) << @intCast(i);
+        }
+    }
+    return halves.len;
+}
+
+test "overlay: curves leaving a vertex nearly along the x axis either way are ordered as their mirror image reversed, in each quarter turn and their inputs reversed (the audit of 2026-12-06, D1)" {
+    talloc.begin();
+    defer talloc.end();
+    for (ARRANGED, 0..) |case, c| {
+        var in_place: [8]u32 = undefined;
+        var n: usize = 0;
+        for (0..QUARTER_TURNS) |quarter| for ([_]bool{ false, true }) |mirrored| for ([_]bool{ false, true }) |reversed| {
+            errdefer std.debug.print("case {d}, quarter turns {d}, mirrored {}, inputs reversed {}\n", .{ c, quarter, mirrored, reversed });
+            var o = Overlay.init(talloc.allocator(), tol);
+            defer o.deinit();
+            for (0..case.curves.len) |k| {
+                _ = try o.addInput();
+                const curve = case.curves[if (reversed) case.curves.len - 1 - k else k];
+                const e: overlay.InputEdge = .{ .a = case.v, .b = curve.b, .arc = curve.arc };
+                try o.addEdge(movedEdge(if (mirrored) mirroredEdge(e) else e, EXTREME_ENDS[quarter], .{ 0, 0 }));
+            }
+            try o.run();
+            // Each curve by its own index, whichever input it went in as
+            var order: [8]u32 = undefined;
+            const m = inputsAboutFirst(&o, case.curves.len, reversed, &order);
+            if (quarter == 0 and !mirrored and !reversed) {
+                n = m;
+                in_place = order;
+                continue;
+            }
+            try testing.expectEqual(n, m);
+            // A rotation of the order in place, reversed where mirrored
+            var any = false;
+            for (0..n) |shift| {
+                var same = true;
+                for (0..n) |k| {
+                    const at = if (mirrored) n - 1 - k else k;
+                    if (in_place[(k + shift) % n] != order[at]) same = false;
+                }
+                if (same) any = true;
+            }
+            try testing.expect(any);
+        };
+    }
+}
+
+/// Find hy's stored circle, the audit's D2: radius 1e4 through the vertex at the
+/// origin, its lowest point at x = 0.15, counter-clockwise, under the x axis from the
+/// vertex to x = 0.3, 1.1e-6 under it at most; the arc's far end 0.4 along, raised by
+/// `rise` within the zone.
+const HY_STORED: overlay.Arc = .{ .c = .{ 0.15, 9999.999998875 }, .r = 1e4, .ccw = true };
+const HY_STORED_END: f64 = 0.4;
+
+fn hyStoredEnd(rise: f64) Vec2 {
+    const dx = HY_STORED_END - HY_STORED.c[0];
+    return .{ HY_STORED_END, HY_STORED.c[1] - @sqrt(HY_STORED.r * HY_STORED.r - dx * dx) + rise };
+}
+
+test "overlay: an arc that never parts from the x axis is put in one half by its stored circle, its first sample on the axis to rounding or a rounding off it (the audit of 2026-12-06, D2)" {
+    // `Leaving.upperHalf` put an arc whose first sample (on the circle through its welded
+    // ends) lay within its rounding of the axis in its half by its bend, and one whose
+    // sample lay a rounding off it, by the same stored circle: the opposite halves. The
+    // far end raised so that the circle through the ends crosses the axis at the first
+    // sample, stepped by doubles until the sample is within its rounding of it, and 4e-7
+    // more: the stored circle under the axis past the arc's middle, both arcs leave in
+    // the lower half, after a line leaving 1° under east; mirrored in y, both in the upper
+    // half, before a line 1° over east
+    const v: Vec2 = .{ 0, 0 };
+    const first = 100 * tol.zone;
+    var rise = HY_STORED_END * (HY_STORED_END - first) / (2 * HY_STORED.r) - hyStoredEnd(0)[1];
+    var on_axis = false;
+    for (0..4000) |_| {
+        const l = overlay.leaving(v, hyStoredEnd(rise), HY_STORED, tol.zone);
+        if (@abs(l.sample[1]) <= l.rounding) {
+            on_axis = true;
+            break;
+        }
+        rise = if (l.sample[1] > 0) rise - 1e-15 else rise + 1e-15;
+    }
+    try testing.expect(on_axis);
+    try testing.expect(@abs(rise) < 0.9 * tol.zone);
+    for ([_]f64{ rise, rise + 4e-7 }) |r| for ([_]bool{ false, true }) |mirrored| {
+        errdefer std.debug.print("rise {e}, mirrored in y {}\n", .{ r, mirrored });
+        const end = hyStoredEnd(r);
+        const flip: f64 = if (mirrored) -1 else 1;
+        const arc: overlay.Arc = .{ .c = .{ HY_STORED.c[0], flip * HY_STORED.c[1] }, .r = HY_STORED.r, .ccw = !mirrored };
+        const a = overlay.leaving(v, .{ end[0], flip * end[1] }, arc, tol.zone);
+        const line = overlay.leaving(v, .{ @cos(0.0175), -flip * @sin(0.0175) }, null, tol.zone);
+        try testing.expectEqual(@as(?bool, !mirrored), overlay.leavesBefore(v, line, a));
+    };
+}

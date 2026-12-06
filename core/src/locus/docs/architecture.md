@@ -780,8 +780,8 @@ one radius about different centres by their tangents, the exact turn of the cent
 the vertex, `tangentOrder`: round joins of radius 1.5 about corners 7.1e-5 apart crossed
 at 4.7e-5 rad, and moved 3.6e6 out read as one curve, the faces between walked into the
 outer boundary, an offset 1.5 short, the 2D chain fuzzer's find ey, 2026-11-28), and a sample
-within its rounding of the x axis is put in the half its bend takes it to (`leavingSide`,
-`Leaving.upperHalf`; the bend a reach along, `s²/2r`, is under the rounding of a sample at
+within its rounding of the x axis is put in the half its bend takes it to (`leavingSide`;
+`Leaving.upperHalf` where the stored circle's height is within it, below; the bend a reach along, `s²/2r`, is under the rounding of a sample at
 the arc's coordinates for large radii or far out: a disc of radius 1e5 tangent inside a
 rectangle's side, and two discs of radii 10 and 10.001 tangent inside moved 3e5 out, had
 their unions empty; the audit of 2026-11-22, kind 6). Two samples within the zone of each
@@ -811,12 +811,23 @@ outside moved 2e6 out, their tangency welded 9.4e-6 off both, the shorter's piec
 circle through its ends before it ended, a map of genus one (Leo, 2026-11-27, the overlay's
 session on 9015ab26, eb; cutting against the circles through the ends instead never
 settles, every cut moving them). An arc that does not part from the x axis by its middle
-is put in its half by its stored circle alike, by the way that circle rises or falls from
-the vertex over the reach the samples got to (not by its tangent alone, which at a circle's
-top is a rounding while the circle falls by the reach's bend): an offset's join arc tangent to a side at a vertex, cut 0.006 on 9.1e-6 off its
+is put in its half as the cuts read it alike, as `endSide` reads it against a line along
+the axis: by its far end's side where that is past the zone, else by its stored circle's
+height over the vertex at the reach the samples got to, by the bend within its rounding
+(not by its tangent alone, which at a circle's top is a rounding while the circle falls by
+the reach's bend): an offset's join arc tangent to a side at a vertex, cut 0.006 on 9.1e-6 off its
 circle towards the side, ran under the side and back over it by its middle, within the
 zone all the way; its middle's rounding put it under the side, its end over it, and the
-lens between was walked twisted (the 2D chain fuzzer's find hy, 2026-12-06). A crossing
+lens between was walked twisted (the 2D chain fuzzer's find hy, 2026-12-06). One rule for
+every arc within the zone of the axis, its first sample's too, and measured from the vertex:
+the rise from the circle's point under a vertex welded 5.1e-6 over a circle of radius 29.9
+was 1.5e-10 while the circle lay under the axis, its end past the zone under it, and an arc
+leaving west went into the upper half and a line along the axis into the lower, the side
+between them the other way, planar only mirrored (the audit of 2026-12-06, D1; a first
+sample within its rounding of the axis went by the bend at once and the same circle a
+rounding off it by the circle, D2). An arranged-pieces search (five curves leaving one
+vertex nearly along the axis either way, 720K configurations) finds no intransitive
+triple and no configuration ordered other than its mirror image reversed. A crossing
 of two curves that share a vertex is that
 vertex's own meeting only where they never part by more than the rounding between the two
 (`sameMeeting`), an arc's stretch measured along its stored circle from that circle's
