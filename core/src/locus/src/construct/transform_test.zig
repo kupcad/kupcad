@@ -5,6 +5,7 @@ const mat = @import("../math/mat.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const Body = @import("../topology/body.zig").Body;
+const types = @import("../topology/types.zig");
 const check = @import("../topology/check.zig");
 const primitives = @import("primitives.zig");
 const transform = @import("transform.zig");
@@ -43,6 +44,10 @@ const LOW_SQUASH_APART = [_]f64{0.5};
 const C_SLIT: f64 = 3e-5;
 const C_SQUASH_SHUT = [_]f64{0.25};
 const C_SQUASH_OPEN = [_]f64{0.8};
+/// How far a unit box's corner is moved off each of its three edges' lines in the tests of a
+/// gap carried onto an edge (`cover.carryLine`): past the zone of its own gap and the
+/// intersection tolerance (3e-5), within both gaps (4e-5).
+const CARRIED_OFF = [_]f64{ 3.2e-5, 3.5e-5, 3.9e-5 };
 
 /// The cylinder of the tests of a matrix near a similarity (radius, height), reaching 100
 /// from the origin; the stretches along z and the shears of y into x that move its points
@@ -508,6 +513,61 @@ test "transform: a general map as one matrix, mirrored or not, gives what its st
         for (GENERAL_STEPS, 0..) |steps, i| {
             errdefer std.debug.print("{s} under steps {d}: {any}\n", .{ name, i, diag.first() });
             try expectAsChained(body, steps, &diag);
+        }
+    }
+}
+
+test "transform: a corner off its edges' lines past its own gap, within its edges', moves as it is" {
+    // The audit of 2026-12-06, E3: the state the boolean's builder leaves (`cover.carryLine`,
+    // audit B's B23), made by hand on a unit box: the corner at the origin moved off each of
+    // its three edges' lines past the tolerance and its own gap, their ranges ending at its
+    // feet, every gap there the zone. The checker passes it (`vertex_off_curve` allows the
+    // tolerance and both gaps); a map re-measured each end by the vertex's gap alone and
+    // refused it `gap_too_large`, the identity too. Moved, turned, mirrored in x, y and z
+    // and far.
+    const moves = [_]Affine{
+        Affine.identity,
+        Affine.translate(.{ 1, 2, 3 }),
+        Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, 0.7),
+        Affine.mirror(vec.X3),
+        Affine.mirror(vec.Y3),
+        Affine.mirror(vec.Z3),
+        Affine.translate(.{ 3e5, -3e5, 3e5 }).compose(&Affine.rotate(vec.Z3, 0.3)),
+    };
+    for (CARRIED_OFF) |by| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var b = try primitives.box(testing.allocator, tol, 1, 1, 1, false, &diag);
+        defer b.deinit();
+        var corner: ?types.VertexIndex = null;
+        for (b.vertices.items, 0..) |v, i| {
+            if (vec.length(b.geometry.point(v.point)) == 0) corner = types.VertexIndex.of(i);
+        }
+        const v = corner.?;
+        // Along the diagonal, off each edge's line by `by`
+        const off = by / @sqrt(2.0);
+        const moved_to: Vec3 = .{ -off, -off, -off };
+        b.geometry.points.items[@backingInt(b.vertex(v).point)] = moved_to;
+        for (b.edges.items) |*e| {
+            if (e.start != v and e.end != v) continue;
+            const t = b.geometry.curve(e.curve).line.project(moved_to);
+            if (e.start == v) e.t0 = t else e.t1 = t;
+            e.gap = tol.zone;
+            b.vertex(e.start).gap = tol.zone;
+            b.vertex(e.end).gap = tol.zone;
+        }
+        {
+            var report = try check.run(testing.allocator, &b, .global);
+            defer report.deinit(testing.allocator);
+            try testing.expect(report.ok());
+        }
+        for (moves, 0..) |m, k| {
+            errdefer std.debug.print("off {e}, move {d}: {?f}\n", .{ by, k, diag.first() });
+            var moved = try transform.transform(testing.allocator, &b, &m, .{}, &diag);
+            defer moved.deinit();
+            var report = try check.run(testing.allocator, &moved, .global);
+            defer report.deinit(testing.allocator);
+            try testing.expect(report.ok());
         }
     }
 }

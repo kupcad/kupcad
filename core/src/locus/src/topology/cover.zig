@@ -20,57 +20,63 @@ const Error = diagnostics.Error;
 
 /// Vertex `v`'s gap grown to cover its distance from `line` beyond the intersection
 /// tolerance, as the checker holds an edge's ends to its curve (`vertex_off_curve`) and OCCT
-/// grows a vertex's tolerance to the edges it ends (`UpdateVertex`): the one rule for
-/// whatever puts a vertex at the end of an edge off its line, the boolean's builder (a
-/// pave on an edge by the segment between its merged ends, `Provenance.piece`, through
-/// `carryLine`, whose edge carries what passes the zone) and the
-/// short-edge collapse (an edge moved from the vertex gone to the one kept; the 10K session
-/// on 6007ab01: a hull's edge moved to a box's corner 2.0138e-5 off its line, at a
-/// tolerance of 2e-5, with no gap). The gap covers the distance's rounding too (D27's
-/// band): the checker measures from the line at the vertex's projection, a rounding from
-/// `lineOffset` at the coordinates' size, and the offset's excess alone fell 9e-17 short
-/// of it in the same find. Past the zone, refused (`gap_too_large`), naming `entity` with
-/// `label`.
+/// grows a vertex's tolerance to the edges it ends (`UpdateVertex`), on the vertex's own
+/// gap: the short-edge collapse (an edge moved from the vertex gone to the one kept; the
+/// 10K session on 6007ab01: a hull's edge moved to a box's corner 2.0138e-5 off its line,
+/// at a tolerance of 2e-5, with no gap). A vertex the paves put on an edge, and every line
+/// edge's ends under a map, take `carryLine`, whose edge carries what passes the zone. The
+/// gap covers the distance's rounding (D27's band, `beyondTolerance`): the offset's excess
+/// alone fell 9e-17 short of it in the same find. Past the zone, refused
+/// (`gap_too_large`), naming `entity` with `label`.
 pub fn coverLine(body: *Body, v: types.VertexIndex, line: curves.Line, entity: diagnostics.EntityRef, label: []const u8, diag: *Diagnostics) Error!void {
-    const p = body.point(v);
-    const offset = canonical.lineOffset(line, p);
-    const gap = offset - body.tol.xsect + canonical.Comparison.distance(offset, body.tol.xsect, canonical.magnitude(&.{ p, line.o })).band;
+    const gap = beyondTolerance(body, v, line);
     if (gap <= body.vertex(v).gap) return;
     if (gap > body.tol.zone) return diag.fail(error.Degenerate, .{ .code = .gap_too_large, .entity = entity, .label = label, .measured = gap, .threshold = body.tol.zone });
     body.vertex(v).gap = gap;
 }
 
-/// The gaps of a new edge on `line` from vertex `ends[0]` to `ends[1]`, each of which the
-/// paves put on an edge of that line within the tolerance, its gap and the edge's
-/// (`incidence.Decider.onEdge`, from the segment between the edge's merged ends): each
-/// vertex's gap grown to cover its distance from the line beyond the intersection
-/// tolerance up to the zone, as `coverLine` grows it, and the rest carried by the edge;
-/// returns the edge's gap. The checker holds an edge's end within the tolerance and both
-/// gaps (`vertex_off_curve`), and the paves accepted the vertex on the edge by both: a
-/// vertex with a gap on an edge with one may lie past the tolerance and the zone from the
-/// line, and held by its own gap alone it was refused (audit B's B23; Leo 2026-11-28: a
-/// gap the paves accepted is carried, not measured again; `coverLine`'s other callers,
-/// the short-edge collapse and a map, put no vertex on an edge the paves accepted and keep
-/// the vertex's gap alone). Taken over both ends at once, so neither end's order decides
-/// the other's gap; `coverEdge` then raises the ends to the edge's gap (`gap_order`). Each
-/// needed gap covers the distance's rounding (D27's band, as `coverLine`). Past what the
-/// two gaps hold, the tolerance and twice the zone, refused (`gap_too_large`), naming the
-/// farther end's entry of `entities` with `label`: the paves measure from the segment
-/// between the edge's merged ends, the result keeps the line (D28), and an end gapped off
-/// the line moves the segment off it by up to its own reach.
-pub fn carryLine(body: *Body, ends: [2]types.VertexIndex, line: curves.Line, entities: [2]diagnostics.EntityRef, label: []const u8, diag: *Diagnostics) Error!f64 {
+/// How far vertex `v` lies from `line` beyond the intersection tolerance, with the
+/// distance's rounding (D27's band): the checker measures from the line at the vertex's
+/// projection, a rounding from `lineOffset` at the coordinates' size. Negative within the
+/// tolerance.
+fn beyondTolerance(body: *const Body, v: types.VertexIndex, line: curves.Line) f64 {
+    const p = body.point(v);
+    const offset = canonical.lineOffset(line, p);
+    return offset - body.tol.xsect + canonical.Comparison.distance(offset, body.tol.xsect, canonical.magnitude(&.{ p, line.o })).band;
+}
+
+/// The gaps of an edge on `line` from vertex `ends[0]` to `ends[1]`, whose gap is
+/// `edge_gap` so far, each end of which the paves put on an edge of that line within the
+/// tolerance, its gap and the edge's (`incidence.Decider.onEdge`, from the segment between
+/// the edge's merged ends): each vertex's gap grown to cover its distance from the line
+/// beyond the intersection tolerance, less what the edge already carries, up to the zone,
+/// and the rest carried by the edge; returns the edge's gap. The one rule for how far a
+/// vertex may lie off its edge's line, as the checker holds an edge's end within the
+/// tolerance and both gaps (`vertex_off_curve`): the boolean's builder (a new edge, gap
+/// 0), and a map re-measuring every line edge (`coverBody`, the edge's own gap). The paves
+/// accepted the vertex on the edge by both gaps: a vertex with a gap on an edge with one
+/// may lie past the tolerance and the zone from the line, and held by its own gap alone it
+/// was refused, by the builder (audit B's B23; Leo 2026-11-28: a gap the paves accepted is
+/// carried, not measured again) and by any move of the result, the identity included
+/// (`coverLine` in `coverBody`, the audit of 2026-12-06, E3; OCCT's
+/// `ShapeFix_Edge::FixVertexTolerance` grows the edge's or the vertex's tolerance and
+/// never refuses a shape that was valid). Taken over both ends at once, so neither end's
+/// order decides the other's gap; `coverEdge` then raises the ends to the edge's gap
+/// (`gap_order`). Past what the two gaps hold, the tolerance and twice the zone, refused
+/// (`gap_too_large`), naming the farther end's entry of `entities` with `label`: the paves
+/// measure from the segment between the edge's merged ends, the result keeps the line
+/// (D28), and an end gapped off the line moves the segment off it by up to its own reach.
+pub fn carryLine(body: *Body, ends: [2]types.VertexIndex, line: curves.Line, edge_gap: f64, entities: [2]diagnostics.EntityRef, label: []const u8, diag: *Diagnostics) Error!f64 {
     const zone = body.tol.zone;
     var needed: [2]f64 = undefined;
-    var gap: f64 = 0;
+    var gap: f64 = edge_gap;
     for (ends, &needed) |v, *n| {
-        const p = body.point(v);
-        const offset = canonical.lineOffset(line, p);
-        n.* = offset - body.tol.xsect + canonical.Comparison.distance(offset, body.tol.xsect, canonical.magnitude(&.{ p, line.o })).band;
+        n.* = beyondTolerance(body, v, line);
         gap = @max(gap, n.* - zone);
     }
     const farther: usize = if (needed[1] > needed[0]) 1 else 0;
     if (gap > zone) return diag.fail(error.Degenerate, .{ .code = .gap_too_large, .entity = entities[farther], .label = label, .measured = needed[farther], .threshold = 2 * zone });
-    for (ends, needed) |v, n| body.vertex(v).gap = @max(body.vertex(v).gap, @min(n, zone));
+    for (ends, needed) |v, n| body.vertex(v).gap = @max(body.vertex(v).gap, @min(n - edge_gap, zone));
     return gap;
 }
 
@@ -128,8 +134,9 @@ pub fn coverEdge(body: *Body, e: types.EdgeIndex, diag: *Diagnostics) Error!void
     for ([_]types.VertexIndex{ edge.start, edge.end }) |v| body.vertex(v).gap = @max(body.vertex(v).gap, gap);
 }
 
-/// Every live edge of `body` and its ends re-measured where they now lie: each end of an
-/// edge on a line by `coverLine`, each edge by `coverEdge`. The rule for a body whose
+/// Every live edge of `body` and its ends re-measured where they now lie: the ends of an
+/// edge on a line by `carryLine` with the edge's own gap (a vertex up to the zone off it,
+/// the rest on the edge, as the boolean's builder put it), each edge by `coverEdge`. The rule for a body whose
 /// coordinates all changed at once (`construct/transform`): a rigid move far out rounds
 /// every point, line and plane at the new size, and the gaps set with D27's band at the
 /// old size do not cover it (audit 2's item 4: a union whose edge lay within the
@@ -144,7 +151,8 @@ pub fn coverBody(body: *Body, diag: *Diagnostics) Error!void {
         const e = types.EdgeIndex.of(i);
         if (edge.curve.kind == .line) {
             const line = body.geometry.lines.items[edge.curve.index];
-            for ([_]types.VertexIndex{ edge.start, edge.end }) |v| try coverLine(body, v, line, .of(.vertex, @backingInt(v)), "a vertex the map left off its edge's line past the intersection tolerance by", diag);
+            const ends = [2]types.VertexIndex{ edge.start, edge.end };
+            body.edge(e).gap = try carryLine(body, ends, line, edge.gap, .{ .of(.vertex, @backingInt(ends[0])), .of(.vertex, @backingInt(ends[1])) }, "a vertex the map left off its edge's line past the intersection tolerance and both gaps by", diag);
         }
         try coverEdge(body, e, diag);
     }

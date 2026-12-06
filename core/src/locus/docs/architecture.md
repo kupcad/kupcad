@@ -414,7 +414,12 @@ beyond `xsect`, as OCCT grows a vertex's tolerance (2026-11-16), up to the zone,
 new edge's gap the rest (`cover.carryLine`): the paves accepted the vertex by its gap and
 the edge's, and the checker holds an edge's end by both (Leo, 2026-11-28, audit B's B23:
 a gap the paves accepted is carried as provenance, not measured again); refused
-(`gap_too_large`) only past what two gaps hold. Likewise the plane a group of faces the
+(`gap_too_large`) only past what two gaps hold. It is the one rule for how far a vertex
+may lie off its edge's line: a map re-measuring every gap (`cover.coverBody`) takes it
+too, with the edge's own gap counted, where it held each end by the vertex's gap alone and
+refused such a result under any move, the identity included (the audit of 2026-12-06,
+E3; OCCT's `ShapeFix_Edge::FixVertexTolerance` grows a tolerance, never refusing a valid
+shape). Likewise the plane a group of faces the
 paves found in one plane takes holds each of their points within the reach the paves
 found them by, a vertex's tolerance and gap, a piece's line by its ends' larger gap
 (`Provenance.representative`, B22). The bound on a gap is applied where the gap is

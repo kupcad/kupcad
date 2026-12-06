@@ -2241,7 +2241,7 @@ const Provenance = struct {
         };
         const entry = try self.lines.getOrPut(self.allocator, key);
         if (!entry.found_existing) entry.value_ptr.* = b.body.geometry.addLine(b.allocator, line) catch |e| return b.fail(e);
-        const gap = try cover.carryLine(&b.body, .{ u, w }, line, .{ .of(.vertex, x), .of(.vertex, y) }, "a vertex the paves put on an edge, off the edge's line past the intersection tolerance by", b.diag);
+        const gap = try cover.carryLine(&b.body, .{ u, w }, line, 0, .{ .of(.vertex, x), .of(.vertex, y) }, "a vertex the paves put on an edge, off the edge's line past the intersection tolerance by", b.diag);
         const ta = line.project(b.body.point(u));
         const tb = line.project(b.body.point(w));
         return .{ .start = u, .end = w, .curve = entry.value_ptr.*, .t0 = @min(ta, tb), .t1 = @max(ta, tb), .forward = ta < tb, .gap = gap };

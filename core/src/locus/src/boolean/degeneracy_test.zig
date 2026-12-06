@@ -6732,6 +6732,39 @@ test "degeneracy: a corner with a gap put on an edge between gapped ends, past t
     try testing.expectEqual(Outcome{ .refused = .gap_too_large }, past[0][1].?);
 }
 
+test "degeneracy: a union whose corner the paves carried past the tolerance and the zone off an edge's line moves as it is, every move of it, in place and every way" {
+    // The audit of 2026-12-06, E3: the builder puts the apex on the box's edge by the
+    // apex's gap up to the zone and the rest on the edge's (`cover.carryLine`), and the
+    // checker passes the union; a map re-measured every line edge's ends by the vertex's
+    // gap alone (`cover.coverLine`) and refused the union `gap_too_large` under any move,
+    // the identity too. One rule for both, `carryLine` with the edge's own gap. The union
+    // made in place and moved every way of `carriedMoves`, made moved and moved again.
+    var block = try carriedBlock();
+    defer block.deinit();
+    for (carriedMoves(), 0..) |move, m| {
+        var moved_block = try carriedMoved(&block, &move);
+        defer moved_block.deinit();
+        for (CARRIED_DEPTHS) |depth| {
+            var apex = try carriedApex(2, depth);
+            defer apex.deinit();
+            var moved_apex = try carriedMoved(&apex, &move);
+            defer moved_apex.deinit();
+            for ([2][2]*const Body{ .{ &moved_block, &moved_apex }, .{ &moved_apex, &moved_block } }, 0..) |operands, k| {
+                var joined = try sound(operands[0], operands[1], .@"union");
+                defer joined.deinit();
+                for (carriedMoves(), 0..) |again, a| {
+                    errdefer std.debug.print("made {d}, the apex {e} under the edge, order {d}, moved {d}\n", .{ m, depth, k, a });
+                    var moved = try carriedMoved(&joined, &again);
+                    defer moved.deinit();
+                    var report = try check.run(talloc.allocator(), &moved, .global);
+                    defer report.deinit(talloc.allocator());
+                    try testing.expect(report.ok());
+                }
+            }
+        }
+    }
+}
+
 /// A box (1, 1, 0.5)–(3, 3, ~1) at `CARRIED_TOL` whose top is tilted `tilt` about y
 /// through height 1 + `lift` at x = 2, its top's corners `gap` over their lines with that
 /// gap (a chain's merged vertices).
