@@ -53,16 +53,24 @@ pub const Quickhull = struct {
     /// a point 1e-10 over its top, 2e-5 from an edge, was a sliver face refused in place
     /// and the box moved (the audit of 2026-11-22, kind 8, C4).
     epsilon: f64,
-    /// The points whose height over a face they were tested against was the band to
-    /// rounding (`passedAtBand` asks only these again).
-    at_band: std.DynamicBitSetUnmanaged = .{},
+    /// The points found over a face they were tested against by no more than the zone and
+    /// its band: outside the hull of the moment or on it to rounding, so that a face made
+    /// later may hold them at the band (`passedAtBand` asks only these again). A point
+    /// under every face it was tested against is inside the hull, and stays inside as the
+    /// hull grows.
+    near: std.DynamicBitSetUnmanaged = .{},
+    /// The first comparison at the band that shaped the hull: the eye's height over a face
+    /// whose visibility from it was decided (the face it was found outside of, a
+    /// neighbour joined or left at the horizon). Whether the point is a corner, or which
+    /// faces it replaces, hangs on the rounding there (D27).
+    shaped_at_band: ?canonical.Comparison = null,
 
     pub fn init(allocator: std.mem.Allocator, points: []const Vec3, on_face: f64) Quickhull {
         return .{ .allocator = allocator, .points = points, .epsilon = on_face };
     }
 
     pub fn deinit(self: *Quickhull) void {
-        self.at_band.deinit(self.allocator);
+        self.near.deinit(self.allocator);
         for (self.faces.items) |*f| f.outside.deinit(self.allocator);
         self.half_edges.deinit(self.allocator);
         self.faces.deinit(self.allocator);
@@ -109,16 +117,32 @@ pub const Quickhull = struct {
         }
     }
 
-    /// Point `point`'s height over face `face`, the point marked when it is the band to
-    /// rounding.
-    fn heightOver(self: *Quickhull, face: u32, point: u32) f64 {
+    /// Point `p`'s height over face `face` against the zone, at the size of the point and
+    /// the face's first corner (the rounding of both).
+    fn heightCmp(self: *const Quickhull, face: u32, p: Vec3) canonical.Comparison {
         const f = self.faces.items[face];
-        const p = self.points[point];
-        const d = height(f.normal, f.distance, p);
         const corner = self.points[self.half_edges.items[f.first].end];
-        const cmp = canonical.Comparison.distance(d, self.epsilon, canonical.magnitude(&.{ corner, p }));
-        if (@abs(cmp.measured - cmp.limit) <= cmp.band) self.at_band.set(point);
-        return d;
+        return canonical.Comparison.distance(height(f.normal, f.distance, p), self.epsilon, canonical.magnitude(&.{ corner, p }));
+    }
+
+    fn atBand(cmp: canonical.Comparison) bool {
+        return @abs(cmp.measured - cmp.limit) <= cmp.band;
+    }
+
+    /// Point `point`'s height over face `face`, the point marked `near` when it is over the
+    /// face by no more than the zone and its band.
+    fn heightOver(self: *Quickhull, face: u32, point: u32) f64 {
+        const cmp = self.heightCmp(face, self.points[point]);
+        if (cmp.measured > 0 and cmp.measured <= cmp.limit + cmp.band) self.near.set(point);
+        return cmp.measured;
+    }
+
+    /// The eye's height over a face whose visibility from it is decided, remembered when
+    /// it is the band to rounding (`shaped_at_band`).
+    fn visibleFrom(self: *Quickhull, face: u32, eye: Vec3) bool {
+        const cmp = self.heightCmp(face, eye);
+        if (self.shaped_at_band == null and atBand(cmp)) self.shaped_at_band = cmp;
+        return cmp.measured > self.epsilon;
     }
 
     fn assignOutside(self: *Quickhull, face: u32, point: u32) error{OutOfMemory}!void {
@@ -137,7 +161,7 @@ pub const Quickhull = struct {
     fn initialTetrahedron(self: *Quickhull) error{ OutOfMemory, Degenerate }!void {
         const pts = self.points;
         if (pts.len < 4) return error.Degenerate;
-        self.at_band = try std.DynamicBitSetUnmanaged.initEmpty(self.allocator, pts.len);
+        self.near = try std.DynamicBitSetUnmanaged.initEmpty(self.allocator, pts.len);
         var v0: u32 = 0;
         var v1: u32 = 0;
         for (pts, 0..) |p, i| {
@@ -215,6 +239,7 @@ pub const Quickhull = struct {
             const start = target orelse return;
             const eye = self.faces.items[start].farthest_point;
             const eye_pt = self.points[eye];
+            _ = self.visibleFrom(start, eye_pt);
             visible.clearRetainingCapacity();
             horizon.clearRetainingCapacity();
             unassigned.clearRetainingCapacity();
@@ -231,7 +256,7 @@ pub const Quickhull = struct {
                         const other = self.half_edges.items[edge.opposite].face;
                         const of = &self.faces.items[other];
                         if (!of.disabled and !of.visible) {
-                            if (height(of.normal, of.distance, eye_pt) > self.epsilon) {
+                            if (self.visibleFrom(other, eye_pt)) {
                                 of.visible = true;
                                 try visible.append(self.allocator, other);
                                 try queue.append(self.allocator, other);
@@ -264,26 +289,29 @@ pub const Quickhull = struct {
     /// A point the hull passed by whose height over one of its faces is the band to
     /// rounding (D27): on the face by one computation and outside it by another, so that
     /// whether it is a corner of the hull would hang on where the points are placed. Only
-    /// the points found at the band of a face they were tested against are asked again,
-    /// of the hull's faces: the rest were decided clear of it (a pass over every point and
-    /// face doubled the hull of 10,000 points).
+    /// the points found `near` a face they were tested against are asked again, of the
+    /// hull's faces: the rest were inside the hull when they were passed by, and the hull
+    /// only grows (a pass over every point and face doubled the hull of 10,000 points). A
+    /// point within the zone of a face of the hull of the moment, but over the edge
+    /// between two, is the zone from a face made later: a box's corners and a point over
+    /// the middle of its top, its first tetrahedron's corners every other corner, was
+    /// measured against the tetrahedron's face along the top's diagonal alone, passed by
+    /// and the box made, where in place it was refused (the audit of 2026-12-06, batch 8a).
     fn passedAtBand(self: *const Quickhull, allocator: std.mem.Allocator) error{OutOfMemory}!?canonical.Comparison {
-        if (self.at_band.count() == 0) return null;
+        if (self.near.count() == 0) return null;
         const used = try allocator.alloc(bool, self.points.len);
         defer allocator.free(used);
         @memset(used, false);
         for (self.half_edges.items) |he| {
             if (!self.faces.items[he.face].disabled) used[he.end] = true;
         }
-        var it = self.at_band.iterator(.{});
+        var it = self.near.iterator(.{});
         while (it.next()) |i| {
             if (used[i]) continue;
             const p = self.points[i];
             var tally: canonical.Tally = .{};
-            for (self.faces.items) |f| {
-                if (f.disabled) continue;
-                const corner = self.points[self.half_edges.items[f.first].end];
-                tally.add(canonical.Comparison.distance(height(f.normal, f.distance, p), self.epsilon, canonical.magnitude(&.{ corner, p })));
+            for (self.faces.items, 0..) |f, fi| {
+                if (!f.disabled) tally.add(self.heightCmp(@intCast(fi), p));
             }
             switch (tally.verdict()) {
                 .at_tolerance => |cmp| return cmp,
@@ -348,7 +376,9 @@ pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, 
         error.OutOfMemory => return error.OutOfMemory,
         error.Degenerate => return flat(diag, points.len),
     };
-    if (try qh.passedAtBand(allocator)) |cmp| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "a point within the zone of a face of the hull or outside it, the zone to rounding", .measured = cmp.measured, .threshold = cmp.limit });
+    // A corner the hull took, or a face it replaced, by a height the zone to rounding; or
+    // a point it passed by the zone from one of its faces to rounding
+    if (qh.shaped_at_band orelse try qh.passedAtBand(allocator)) |cmp| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "a point within the zone of a face of the hull or outside it, the zone to rounding", .measured = cmp.measured, .threshold = cmp.limit });
     const tris = try qh.triangles(allocator);
     defer allocator.free(tris);
 

@@ -21,6 +21,7 @@ const check = @import("../topology/check.zig");
 const mass = @import("../measure/mass.zig");
 const hull = @import("hull.zig");
 const talloc = @import("../test_alloc.zig");
+const moves = @import("../test_moves.zig");
 const Vec3 = vec.Vec3;
 
 const tol = Tolerance.fromZone(1e-5);
@@ -41,19 +42,16 @@ const EDGE_MOVES = [_]Affine{
     Affine.translate(FAR),
     Affine.translate(FAR).compose(&Affine.rotate(vec.X3, 0.3).compose(&Affine.mirror(vec.Y3))),
 };
-/// The moves of the point-over-a-face test: in place, turned 0.7 about (1, 2, 3), mirrored
-/// in x, y and z, far out. Not turned a quarter about z, nor far out turned and mirrored:
-/// there the hull never measures the point against the top at the band (only points found
-/// at the band of a face they were tested against are asked again, `passedAtBand`), and
-/// passes it by, made (the audit of 2026-12-06, batch 8a: a finding, left for a decision).
-const FACE_MOVES = [_]Affine{
-    Affine.identity,
-    Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, 0.7),
-    Affine.mirror(vec.X3),
-    Affine.mirror(vec.Y3),
-    Affine.mirror(vec.Z3),
-    Affine.translate(FAR),
-};
+/// The moves of the point-over-a-face test: the shared list (`test_moves.AFFINES`) and a
+/// turn of 0.7 about (1, 2, 3). Turned a quarter about z, and far out turned and mirrored,
+/// the first tetrahedron's corners are every other corner of the box, and the point was
+/// measured against its face along the top's diagonal alone, within the zone: passed by,
+/// the box made, where elsewhere it was refused (the audit of 2026-12-06, batch 8a).
+const FACE_MOVES = moves.AFFINES ++ [_]Affine{Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, 0.7)};
+/// Where the point over the top's middle is, in bands under the zone: half a band under
+/// and half over (the zone to rounding either side, refused), three under (clear, passed
+/// by). Half a band over, quickhull took it for a corner, a ninth vertex, made (batch 8a).
+const FACE_BANDS = [_]f64{ 0.5, -0.5, 3 };
 /// How far a point off the middle of the box's bottom edge along x, out along the bisector
 /// of its two faces, lies from the edge's line, in zones: within the zone (dropped), and
 /// the zone (to rounding, refused).
@@ -132,15 +130,14 @@ test "hull: a corner of the hull the tolerance from its neighbours' line to roun
     }
 }
 
-test "hull: a point the hull passes by at the zone over a face to rounding is refused at_tolerance, and clear of the band under it passed by, turned, mirrored and far" {
+test "hull: a point at the zone over a face to rounding, under it or over it, is refused at_tolerance, and clear of the band under it passed by, turned, mirrored and far" {
     talloc.begin();
     defer talloc.end();
     for (FACE_MOVES, 0..) |move, m| {
-        // The band where the point is: half of it under the zone is on it to rounding,
-        // three times it under is clear
+        // The band where the point is
         const top = move.point(.{ BOX / 2, BOX / 2, BOX });
         const band = canonical.Comparison.distance(0, tol.zone, canonical.magnitude(&.{top})).band;
-        for ([_]f64{ 0.5, 3 }) |bands| {
+        for (FACE_BANDS) |bands| {
             errdefer std.debug.print("move {d}, {d} bands under the zone\n", .{ m, bands });
             const pts = boxAnd(.{ BOX / 2, BOX / 2, BOX + tol.zone - bands * band }, &move);
             if (bands < 1) try expectAtTolerance(&pts, OVER_FACE_LABEL) else try expectBox(&pts);
