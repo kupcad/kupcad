@@ -75,6 +75,12 @@ pub const Grid = struct {
         return .{ .cell = cell };
     }
 
+    /// A grid for queries within `reach`, its cells a welder's, `WELD_CELL_RADII` reaches
+    /// wide.
+    pub fn forReach(reach: f64) Grid {
+        return init(WELD_CELL_RADII * reach);
+    }
+
     pub fn deinit(self: *Grid, allocator: std.mem.Allocator) void {
         self.first.deinit(allocator);
         self.next.deinit(allocator);
@@ -145,12 +151,12 @@ pub const PointWelder = struct {
     margin: f64 = 0,
 
     pub fn init(radius: f64) PointWelder {
-        return .{ .grid = Grid.init(WELD_CELL_RADII * radius), .radius = radius };
+        return .{ .grid = Grid.forReach(radius), .radius = radius };
     }
 
     /// A welder whose `atRadius` looks `margin` past `radius`: its cells that much wider.
     pub fn initWithMargin(radius: f64, margin: f64) PointWelder {
-        return .{ .grid = Grid.init(WELD_CELL_RADII * (radius + margin)), .radius = radius, .margin = margin };
+        return .{ .grid = Grid.forReach(radius + margin), .radius = radius, .margin = margin };
     }
 
     pub fn deinit(self: *PointWelder, allocator: std.mem.Allocator) void {

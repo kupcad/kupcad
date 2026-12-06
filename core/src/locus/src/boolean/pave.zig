@@ -114,7 +114,7 @@ pub const Stage = enum {
 pub const INTERFERENCES = [_]Stage{ .vertex_vertex, .vertex_edge, .edge_edge, .vertex_face, .edge_face, .face_face };
 
 /// The index of interference class `stage` in `INTERFERENCES`.
-pub fn interferenceIndex(stage: Stage) usize {
+fn interferenceIndex(stage: Stage) usize {
     return for (INTERFERENCES, 0..) |s, i| {
         if (s == stage) break i;
     } else unreachable;
@@ -357,7 +357,8 @@ pub const Paves = struct {
     /// balls' gaps).
     reach: std.ArrayList(f64) = .empty,
     owners: std.ArrayList(u2) = .empty,
-    welder: grid.PointWelder,
+    /// The merged vertices in a grid, for `joinedVertex`'s search (`cellsFor`).
+    cells: grid.Grid,
     /// The decisions of "on" at the tolerance, for coordinates the operands' size
     /// (`geometry/incidence.zig`): a distance within rounding of its limit is the limit to
     /// rounding, which one computation finds within it and another beyond (the solids
@@ -406,7 +407,7 @@ pub const Paves = struct {
         self.gaps.deinit(a);
         self.reach.deinit(a);
         self.owners.deinit(a);
-        self.welder.deinit(a);
+        self.cells.deinit(a);
         for (0..2) |k| {
             a.free(self.vertex_of[k]);
             for (self.edge_paves[k]) |*list| list.deinit(a);
@@ -583,7 +584,7 @@ pub const Paves = struct {
 pub fn run(allocator: std.mem.Allocator, a: *const Body, b: *const Body, tol: Tolerance, options: diagnostics.Options, diag: *Diagnostics, stage: *Stage) Error!Paves {
     const decide: incidence.Decider = .{ .tol = tol, .scale = try scaleOf(a, b, diag) };
     const rounding = decide.band();
-    var p: Paves = .{ .allocator = allocator, .tol = tol, .operands = .{ a, b }, .decide = decide, .rounding = rounding, .welder = grid.PointWelder.initWithMargin(tol.xsect, rounding) };
+    var p: Paves = .{ .allocator = allocator, .tol = tol, .operands = .{ a, b }, .decide = decide, .rounding = rounding, .cells = cellsFor(tol, rounding) };
     errdefer p.deinit();
     for (0..2) |k| {
         const body = p.operands[k];
@@ -795,7 +796,7 @@ const Filler = struct {
         // zone (a ball past it is refused below)
         var near = grid.Grid.init(2 * (p.tol.xsect + p.tol.zone + p.rounding));
         defer near.deinit(self.allocator);
-        for (p.points.items, 0..) |q, i| near.insert(self.allocator, @intCast(i), q) catch |e| return welderError(self.diag, e);
+        for (p.points.items, 0..) |q, i| near.insert(self.allocator, @intCast(i), q) catch |e| return gridError(self.diag, e);
         const b = self.body(1);
         // The points each merged vertex of `a` took from `b`, to place it once all are in
         var taken: std.ArrayList([2]u32) = .empty;
@@ -845,9 +846,9 @@ const Filler = struct {
             p.gaps.items[m] = gap;
             start = end;
         }
-        // The welder holds the moved points
-        p.welder.deinit(self.allocator);
-        p.welder = grid.PointWelder.initWithMargin(p.tol.xsect, p.rounding);
+        // The grid holds the moved points
+        p.cells.deinit(self.allocator);
+        p.cells = cellsFor(p.tol, p.rounding);
         for (0..p.points.items.len) |i| try self.register(@intCast(i));
     }
 
@@ -874,14 +875,14 @@ const Filler = struct {
     /// is one with: within the tolerance and both gaps (`decide.merged`), as an operand's
     /// vertex joins the merged vertices (`mergedWith`); at that reach to rounding refused
     /// (D27). One decision for every vertex the paves merge: by the tolerance alone (the
-    /// welder's radius, the deleted `find`), two edge–face crossings 2.71e-5 apart, each with a gap of
-    /// 9.4e-6, at a tolerance of 2e-5, stayed two vertices, and the difference kept an
-    /// edge of 1.96e-5 between them on a triangle, which no collapse could take, a result
-    /// the checker refused (the locus session's find ht on 6b2acd45; the audit's A1).
+    /// deleted `find`), two edge–face crossings 2.71e-5 apart, each with a gap of 9.4e-6,
+    /// at a tolerance of 2e-5, stayed two vertices, and the difference kept an edge of
+    /// 1.96e-5 between them on a triangle, which no collapse could take, a result the
+    /// checker refused (the locus session's find ht on 6b2acd45; the audit's A1).
     fn joinedVertex(self: *Filler, q: Vec3, gap: f64) Error!?u32 {
         const p = self.p;
         // Every merged vertex's gap is within the zone (`weld`, `mergedWith`)
-        return self.firstMerged(&p.welder.grid, q, gap, p.tol.xsect + gap + p.tol.zone + p.rounding);
+        return self.firstMerged(&p.cells, q, gap, p.tol.xsect + gap + p.tol.zone + p.rounding);
     }
 
     /// The first merged vertex in `near` (by index, whatever order the grid visits) that
@@ -907,7 +908,7 @@ const Filler = struct {
             }
         };
         var search: Search = .{ .p = p, .q = q, .gap = gap };
-        near.query(q, radius, &search, Search.visit) catch |e| return welderError(self.diag, e);
+        near.query(q, radius, &search, Search.visit) catch |e| return gridError(self.diag, e);
         if (search.at != NONE) return self.atTolerance(vec.distance(p.points.items[search.at], q), p.tol.xsect + p.gaps.items[search.at] + gap, .of(.vertex, search.at));
         return if (search.best == NONE) null else search.best;
     }
@@ -1016,7 +1017,7 @@ const Filler = struct {
     }
 
     fn register(self: *Filler, i: u32) Error!void {
-        self.p.welder.add(self.allocator, self.p.points.items, i) catch |e| return welderError(self.diag, e);
+        self.p.cells.insert(self.allocator, i, self.p.points.items[i]) catch |e| return gridError(self.diag, e);
     }
 
     /// The merged vertex at `q`, a point an intersection of the two features `made_on` made
@@ -3744,7 +3745,13 @@ fn findRoot(root: []u32, i: u32) u32 {
     return x;
 }
 
-fn welderError(diag: *Diagnostics, err: grid.Error) Error {
+/// The grid of the merged vertices, its cells sized for `joinedVertex`'s search: the
+/// tolerance, two gaps each within the zone, and the rounding.
+fn cellsFor(tol: Tolerance, rounding: f64) grid.Grid {
+    return grid.Grid.forReach(tol.xsect + 2 * tol.zone + rounding);
+}
+
+fn gridError(diag: *Diagnostics, err: grid.Error) Error {
     return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.OutOfRange => diag.fail(error.InvalidInput, .{ .code = .too_large_for_tolerance, .label = "a vertex" }),

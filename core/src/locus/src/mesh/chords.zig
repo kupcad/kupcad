@@ -153,7 +153,7 @@ fn passes(ctx: anytype, a: f64, b: f64, resolution: tolerance.Resolution, roundi
 /// curve's largest homogeneous coordinate over its least weight, times its order, since a
 /// point is a ratio of weighted sums); none for a line or a circle, which are not cut
 /// here.
-pub fn evalRounding(curve: curves.Curve) f64 {
+fn evalRounding(curve: curves.Curve) f64 {
     const eps = std.math.floatEps(f64);
     return switch (curve) {
         .line, .circle => 0,

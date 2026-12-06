@@ -466,7 +466,7 @@ fn corrupt(diag: *Diagnostics) Error {
 /// intersection tolerance and two gaps off its edges' curves (the checker's
 /// `vertex_off_curve`), and a meeting between the two is on its boundary
 /// (`in_face.betweenLineAndChord`): the reach of a gap, the zone, beyond the box's own.
-pub fn readBeyond(body: *const Body) f64 {
+fn readBeyond(body: *const Body) f64 {
     return incidence.reach(body.tol, body.tol.zone);
 }
 

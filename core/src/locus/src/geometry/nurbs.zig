@@ -209,7 +209,7 @@ pub const Curve = struct {
         return vec.project4(self.evalHomogeneous(t));
     }
 
-    pub fn evalHomogeneous(self: Curve, t: f64) Vec4 {
+    fn evalHomogeneous(self: Curve, t: f64) Vec4 {
         const p = self.degree;
         const u = std.math.clamp(t, self.knots[p], self.knots[self.points.len]);
         const span = findSpan(self.n(), p, u, self.knots);
@@ -297,7 +297,7 @@ pub const Curve = struct {
 pub const Sample = struct { p: Vec3, d1: Vec3, d2: Vec3 };
 
 /// Newton (§6.1) from `seed` on any curve, through math/solve.zig.
-pub fn refineProjection(curve: curves.Curve, target: Vec3, seed: f64, eps: f64, max_steps: u32) f64 {
+fn refineProjection(curve: curves.Curve, target: Vec3, seed: f64, eps: f64, max_steps: u32) f64 {
     const Ctx = struct {
         curve: curves.Curve,
         fn sample(self: @This(), t: f64) solve.CurveSample {
@@ -587,7 +587,7 @@ pub const CurveData = struct {
 };
 
 /// A5.6 on a view (`CurveData.decompose`).
-pub fn decomposeCurve(self: Curve, allocator: std.mem.Allocator) Error![][]Vec4 {
+fn decomposeCurve(self: Curve, allocator: std.mem.Allocator) Error![][]Vec4 {
     {
         const p = self.degree;
         const n = self.points.len - 1;

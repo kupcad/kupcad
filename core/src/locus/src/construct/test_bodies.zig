@@ -191,7 +191,7 @@ pub fn ringSheet(allocator: std.mem.Allocator, tol: Tolerance, rings: []const []
 
 /// The edges of one ring, into `out` (as long as the ring): a line, or an arc where the
 /// point has a bulge.
-pub fn ringEdges(ring: []const RingPoint, out: []primitives.OutlineEdge) []primitives.OutlineEdge {
+fn ringEdges(ring: []const RingPoint, out: []primitives.OutlineEdge) []primitives.OutlineEdge {
     for (ring, 0..) |pt, k| {
         const a = pt.p;
         const b = ring[(k + 1) % ring.len].p;

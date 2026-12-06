@@ -415,7 +415,7 @@ pub const Pinch = union(enum) {
 /// one solid cannot hold (ISO 10303-42: STEP's brep_with_voids holds a void apart from its
 /// outer shell and every other), whatever made it; solids touching each other so are not
 /// a pinch. One rule for the boolean, the sweeps and the fuzzers' oracle.
-pub fn pinchOf(allocator: std.mem.Allocator, body: *const Body, solids: *const Solids, diag: *Diagnostics) Error!?Pinch {
+fn pinchOf(allocator: std.mem.Allocator, body: *const Body, solids: *const Solids, diag: *Diagnostics) Error!?Pinch {
     var fans: std.ArrayList(condition.Fan) = .empty;
     defer fans.deinit(allocator);
     condition.fans(allocator, body, &fans) catch |e| switch (e) {

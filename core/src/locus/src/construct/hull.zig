@@ -267,7 +267,7 @@ pub const Quickhull = struct {
     /// the points found at the band of a face they were tested against are asked again,
     /// of the hull's faces: the rest were decided clear of it (a pass over every point and
     /// face doubled the hull of 10,000 points).
-    pub fn passedAtBand(self: *const Quickhull, allocator: std.mem.Allocator) error{OutOfMemory}!?canonical.Comparison {
+    fn passedAtBand(self: *const Quickhull, allocator: std.mem.Allocator) error{OutOfMemory}!?canonical.Comparison {
         if (self.at_band.count() == 0) return null;
         const used = try allocator.alloc(bool, self.points.len);
         defer allocator.free(used);

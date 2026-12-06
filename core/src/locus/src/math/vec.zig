@@ -184,10 +184,6 @@ pub inline fn add4(a: Vec4, b: Vec4) Vec4 {
     return .{ a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3] };
 }
 
-pub inline fn sub4(a: Vec4, b: Vec4) Vec4 {
-    return .{ a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3] };
-}
-
 pub inline fn scale4(a: Vec4, s: f64) Vec4 {
     return .{ a[0] * s, a[1] * s, a[2] * s, a[3] * s };
 }

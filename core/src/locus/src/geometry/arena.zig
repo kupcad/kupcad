@@ -128,12 +128,6 @@ pub const Geometry = struct {
         return .{ .degree = rec.degree, .knots = self.knot_pool.items[rec.knots.start .. rec.knots.start + rec.knots.len], .points = self.point4_pool.items[rec.points.start .. rec.points.start + rec.points.len] };
     }
 
-    /// A curve of the arena as owned data (a NURBS copied out, an analytic kind converted
-    /// over `[t0, t1]`).
-    pub fn curveToNurbs(self: *const Geometry, allocator: std.mem.Allocator, ref: CurveRef, t0: f64, t1: f64) nurbs.Error!nurbs.CurveData {
-        return self.curve(ref).toNurbs(allocator, t0, t1);
-    }
-
     // --- surfaces ---
 
     pub fn addPlane(self: *Geometry, allocator: std.mem.Allocator, plane: surfaces.Plane) Error!SurfaceRef {

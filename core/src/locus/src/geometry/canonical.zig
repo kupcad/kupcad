@@ -196,17 +196,6 @@ pub fn sameCircle(a: curves.Circle, b: curves.Circle, tol: Tolerance) [2]Compari
     };
 }
 
-pub fn sameEllipse(a: curves.Ellipse, b: curves.Ellipse, tol: Tolerance) [5]Comparison {
-    const scale = @max(magnitude(&.{ a.c, b.c }), @max(a.a, b.a));
-    return .{
-        Comparison.distance(vec.distance(a.c, b.c), tol.zone, scale),
-        Comparison.distance(@abs(a.a - b.a), tol.zone, scale),
-        Comparison.distance(@abs(a.b - b.b), tol.zone, scale),
-        Comparison.angle(oneMinusAbsCos(a.normal(), b.normal()), tol.angle),
-        Comparison.angle(oneMinusAbsCos(a.x, b.x), tol.angle),
-    };
-}
-
 /// The foot of the perpendicular from `at`, from `at`: the same for the same plane
 /// whichever way its normal points.
 pub fn planeKey(plane: surfaces.Plane, at: Vec3) Vec3 {

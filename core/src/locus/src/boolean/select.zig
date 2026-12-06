@@ -55,7 +55,7 @@ pub fn run(allocator: std.mem.Allocator, op: Op, fragments: *const imprint.Fragm
 /// `keep`, a coincident pair kept by its representative: the representative takes the
 /// first operand's row (the second operand's turned to face as the first's would), the
 /// other is dropped.
-pub fn keepClassified(op: Op, operand: u1, c: classify.Classified) Keep {
+fn keepClassified(op: Op, operand: u1, c: classify.Classified) Keep {
     if (c.class != .on_same and c.class != .on_opposite) return keep(op, operand, c.class);
     if (!c.represents) return .drop;
     const kept = keep(op, 0, c.class);

@@ -224,12 +224,6 @@ pub const Report = struct {
         return if (self.max_gap == 0) .exact else .{ .approximate = self.max_gap };
     }
 
-    /// The result faces made from face `input` of `operand`, in order.
-    pub fn resultsOf(self: *const Report, operand: u32, input: u32, out: *std.ArrayList(u32)) error{OutOfMemory}!void {
-        out.clearRetainingCapacity();
-        for (self.faces.items) |m| if (m.operand == operand and m.input == input) try out.append(self.allocator, m.result);
-    }
-
     /// The report as the trace takes it (plain data for std.json).
     fn view(self: *const Report) View {
         return .{ .op = self.op, .quality = if (self.max_gap == 0) "exact" else "approximate", .max_gap = self.max_gap, .coincident = self.coincident, .contacts = self.contacts.items, .faces = self.faces.items, .failed_in = self.failed_in, .failed_step = self.failed_step, .by_containment = self.by_containment, .interferences = &self.interferences, .fragments = self.fragments, .rays = self.rays, .by_seam = self.by_seam, .by_contagion = self.by_contagion, .checks = self.checks, .shift = self.shift, .near = if (self.near) |n| n.distance else null };
@@ -977,7 +971,6 @@ fn lyingOn(allocator: std.mem.Allocator, paves: *const pave.Paves, fragments: *c
         corners = canonical.both(corners, paves.onPlane(plane, m));
         if (corners == .apart) return false;
     };
-    if (corners == .apart) return false;
     samples.clearRetainingCapacity();
     try classify.sample(allocator, paves, fragments, i, samples);
     const over = for (samples.items) |p| switch (try planar_faces.placed(body, g, p, 0, paves.tol, diag)) {
