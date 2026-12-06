@@ -352,3 +352,97 @@ test "step: the uncertainty is what the checker allows a vertex off its curve, t
     try testing.expectApproxEqRel(tol.xsect + written.report.error_bound, try uncertaintyOf(written.text), 1e-12);
     try testing.expectApproxEqRel(@as(f64, 2.5e-5), try uncertaintyOf(written.text), 1e-6);
 }
+
+/// The senses (`true` for `.T.`) STEP text gives the ADVANCED_FACEs on a
+/// SURFACE_OF_REVOLUTION, in the order written.
+fn revolutionSenses(text: []const u8, out: *std.ArrayList(bool)) !void {
+    var ids: std.ArrayList([]const u8) = .empty;
+    defer ids.deinit(testing.allocator);
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.indexOf(u8, line, "=SURFACE_OF_REVOLUTION(")) |eq| try ids.append(testing.allocator, line[0..eq]);
+    }
+    lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.indexOf(u8, line, "=ADVANCED_FACE(") == null) continue;
+        for (ids.items) |id| {
+            var tail_buf: [32]u8 = undefined;
+            const tail = try std.fmt.bufPrint(&tail_buf, "),{s},.", .{id});
+            if (std.mem.indexOf(u8, line, tail)) |at| try out.append(testing.allocator, line[at + tail.len] == 'T');
+        }
+    }
+}
+
+/// How many faces on a surface of revolution, written with `senses` in the body's face
+/// order, face into the body: STEP's surface of revolution turns its generator
+/// right-handed about its axis (ISO 10303-42, `surface_of_revolution`), its normal
+/// `σu × σv` with `u` the angle, against Locus's outward normal at the face's middle.
+fn revolutionFacesIn(body: *const Body, senses: []const bool) !usize {
+    const traverse = @import("../topology/traverse.zig");
+    var wrong: usize = 0;
+    var k: usize = 0;
+    var shells = traverse.Shells.init(body);
+    while (try shells.next()) |s| {
+        var faces = traverse.Faces.init(body, s);
+        while (try faces.next()) |f| {
+            const face = body.face(f);
+            const r = switch (body.geometry.surface(face.surface)) {
+                .revolution => |r| r,
+                else => continue,
+            };
+            const u = (face.uv_box.min[0] + face.uv_box.max[0]) / 2;
+            const v = (face.uv_box.min[1] + face.uv_box.max[1]) / 2;
+            const sample = r.sample(u, v);
+            const outward = vec.scale(r.normal(u, v), if (face.same_sense) 1 else -1);
+            const z = vec.normalized(r.frame.z).?;
+            const step_n = vec.cross(vec.cross(z, vec.sub(sample.p, r.frame.origin)), sample.dv);
+            const written = vec.scale(step_n, if (senses[k]) 1 else -1);
+            if (vec.dot(written, outward) <= 0) wrong += 1;
+            k += 1;
+        }
+    }
+    try testing.expectEqual(senses.len, k);
+    return wrong;
+}
+
+test "step: a mirrored body's surfaces of revolution are written facing out, mirrored in x, y or z" {
+    // The audit of 2026-12-06, G4: the writer gave a surface of revolution `flipped =
+    // false` whatever its frame. Locus turns the generator through the frame's `x` and `y`
+    // (`Revolution.turn`), so its normal follows the frame's handedness, while STEP's
+    // turns right-handed about the axis written: a mirrored ring's revolved faces were
+    // written facing in. Now flipped by the frame's sign, as the elementary surfaces.
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const sweep = @import("../construct/sweep.zig");
+    const transform = @import("../construct/transform.zig");
+    const mat = @import("../math/mat.zig");
+    var sheet = try test_bodies.splineSheet(testing.allocator, tol, &diag);
+    defer sheet.deinit();
+    var shifted = try transform.transform(testing.allocator, &sheet, &mat.Affine.translate(.{ 1, 0, 0 }), .{}, &diag);
+    defer shifted.deinit();
+    var profile = try transform.transform(testing.allocator, &shifted, &mat.Affine.rotate(vec.X3, std.math.pi / 2.0), .{}, &diag);
+    defer profile.deinit();
+    var ring = try sweep.revolve(testing.allocator, &profile, vec.ZERO3, vec.Z3, 2 * std.math.pi, .{}, &diag);
+    defer ring.deinit();
+    const turned = mat.Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, 0.7);
+    const moves = [_]mat.Affine{
+        mat.Affine.translate(vec.ZERO3),
+        mat.Affine.mirror(vec.X3),
+        mat.Affine.mirror(vec.Y3),
+        mat.Affine.mirror(vec.Z3),
+        turned.compose(&mat.Affine.mirror(vec.X3)),
+        mat.Affine.translate(.{ 3e5, -2e5, 1e5 }).compose(&mat.Affine.mirror(vec.Z3)),
+    };
+    for (moves, 0..) |move, m| {
+        var moved = try transform.transform(testing.allocator, &ring, &move, .{}, &diag);
+        defer moved.deinit();
+        const text = try step_write.write(testing.allocator, &.{&moved});
+        defer testing.allocator.free(text);
+        var senses: std.ArrayList(bool) = .empty;
+        defer senses.deinit(testing.allocator);
+        try revolutionSenses(text, &senses);
+        try testing.expectEqual(@as(usize, 2), senses.items.len);
+        errdefer std.debug.print("move {d}\n", .{m});
+        try testing.expectEqual(@as(usize, 0), try revolutionFacesIn(&moved, senses.items));
+    }
+}

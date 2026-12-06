@@ -593,7 +593,10 @@ fn writeSurface(w: *Writer, s: surfaces.Surface) Error!WrittenSurface {
             const o = try w.point(r.frame.origin);
             const z = try w.direction(r.frame.z);
             const axis = try w.emit("AXIS1_PLACEMENT('',#{d},#{d})", .{ o, z });
-            return .{ .id = try w.emit("SURFACE_OF_REVOLUTION('',#{d},#{d})", .{ curve_id, axis }), .flipped = false };
+            // STEP turns the generator right-handed about the axis written; Locus turns it
+            // through the frame's `x` and `y` (`Revolution.turn`), so its normal follows the
+            // frame's handedness, and a mirrored frame's is STEP's reversed
+            return .{ .id = try w.emit("SURFACE_OF_REVOLUTION('',#{d},#{d})", .{ curve_id, axis }), .flipped = r.frame.sign() < 0 };
         },
         .nurbs => |n| {
             w.report.bspline_surfaces += 1;

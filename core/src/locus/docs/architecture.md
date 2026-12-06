@@ -320,7 +320,9 @@ A mirror leaves frames left-handed (`Frame.sign`), and the handedness enters a t
 plane in one place, `Frame.turn` (`x × y`): an arc runs counter-clockwise in a plane's
 coordinates when its circle turns about it (`Circle.ccwAbout`), and a planar face's outward
 normal is it by the face's sense (`Plane.outward`); a site that read an arc against `z`
-overlaid a mirrored face as the wrong region (the audit of 2026-12-06, H1).
+overlaid a mirrored face as the wrong region (the audit of 2026-12-06, H1). STEP's surfaces
+are right-handed about the axis written, so every frame's surface, a revolution's too, is
+written `flipped` by the frame's sign (G4).
 A map is a similarity as given when its matrix is one to rounding (64 ulps: `geometry/transform.classify`), and is
 taken for the similarity nearest it when that moves no point of the body by more than the
 zone (`nearSimilarity`: its departure times the body's reach from the origin; the orthogonal
