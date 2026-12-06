@@ -2332,7 +2332,12 @@ p.459–470):
 coedge count; coedge.loop agrees; `partner` reciprocal and opposite; an edge has one or two
 coedges (two in a closed shell); a vertex's `coedge` leaves it, and
 a vertex an edge uses names one; first loop of a face is the
-outer one; each face in exactly one shell; shells connected; `V − E + F − (L − F) = 2(S −
+outer one; each face in exactly one shell; every live shell, loop, coedge and edge reached
+by the walk from the body's shell list through faces and loops (`unreached`, as OCCT's
+`BRepCheck` walks a shape from its top down: every other rule walks that way, and live
+coedges in a cycle of their own, naming a loop that never reached them, with their own
+edges, passed every rule, the audit of 2026-12-06, E4; a lone vertex in no edge or loop is
+not held to it); shells connected; `V − E + F − (L − F) = 2(S −
 G)` with `G` a whole number ≥ 0 per shell; flagged degenerate edges have `start == end`,
 no other edge does.
 *Orientation*: adjacent faces agree (the two coedges of each edge are opposite);

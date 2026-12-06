@@ -196,6 +196,7 @@ const MALFORMED = [_]Malformed{
     .{ .name = "loop_face_disagrees", .what = "a loop naming another face than the one it bounds", .breaks = loopFaceDisagrees, .rule = .loop_face_disagrees },
     .{ .name = "face_without_loop", .what = "a face with no loop", .breaks = faceWithoutLoop, .rule = .face_without_loop },
     .{ .name = "face_shell_count", .what = "a face in no shell's list", .breaks = faceShellCount, .rule = .face_shell_count },
+    .{ .name = "unreached", .what = "two edges on an edge's line, their coedges a cycle of their own naming its loop, which never reaches them", .breaks = danglingCycle, .rule = .unreached },
     .{ .name = "euler_poincare", .what = "an extra face of one vertex loop: V − E + F − (L − F) − 2(S − G) off", .breaks = eulerPoincare, .rule = .euler_poincare },
     // Orientation and geometric
     .{ .name = "open_edge_in_closed_shell", .what = "an edge with one coedge in a closed shell", .breaks = openEdgeInClosedShell, .level = .geometric, .rule = .open_edge_in_closed_shell },
@@ -296,6 +297,28 @@ fn faceWithoutLoop(b: *Body) !void {
 fn faceShellCount(b: *Body) !void {
     const f = types.FaceIndex.of(0);
     b.removeFace(b.face(f).shell, f);
+}
+
+fn danglingCycle(b: *Body) !void {
+    // Every index live and in range, the cycle closes and connects, each edge has one
+    // coedge: what only a walk from the shells sees (the audit of 2026-12-06, E4)
+    const e0 = b.edge(types.EdgeIndex.of(0)).*;
+    try addDanglingCycle(b, e0, b.coedge(e0.coedge).loop);
+}
+
+/// Two edges on `e`'s curve and range, between its vertices, their coedges a cycle of
+/// their own naming `loop`: dangling edges in no face.
+fn addDanglingCycle(b: *Body, e: types.Edge, loop: types.LoopIndex) !void {
+    const ea = try b.addEdge(.{ .curve = e.curve, .t0 = e.t0, .t1 = e.t1, .start = e.start, .end = e.end });
+    const eb = try b.addEdge(.{ .curve = e.curve, .t0 = e.t0, .t1 = e.t1, .start = e.start, .end = e.end });
+    const ca = try b.addCoedge(.{ .edge = ea, .same_sense = true, .loop = loop });
+    const cb = try b.addCoedge(.{ .edge = eb, .same_sense = false, .loop = loop });
+    b.coedge(ca).next = cb;
+    b.coedge(ca).prev = cb;
+    b.coedge(cb).next = ca;
+    b.coedge(cb).prev = ca;
+    b.edge(ea).coedge = ca;
+    b.edge(eb).coedge = cb;
 }
 
 fn eulerPoincare(b: *Body) !void {
@@ -425,6 +448,60 @@ test "checker: each malformed case, broken in code, is named first by its rule" 
         var b = try brokenBody(case);
         defer b.deinit();
         try expectRule(&b, case.level, rule);
+    }
+}
+
+test "checker: live entities no walk from the shells reaches are named, on a solid and on a sheet" {
+    // The audit of 2026-12-06, E4: the rules walk shells, faces, loops and coedges, so
+    // what none of them reaches passed every rule. Each break below leaves every index
+    // live and in range and every reached loop closed
+    const Break = struct {
+        fn cycleOnEdge(b: *Body, which: u32) !void {
+            const e = b.edge(types.EdgeIndex.of(which)).*;
+            try addDanglingCycle(b, e, b.coedge(e.coedge).loop);
+        }
+        fn cycleOnFirst(b: *Body) !void {
+            try cycleOnEdge(b, 0);
+        }
+        fn cycleOnLast(b: *Body) !void {
+            var last: u32 = 0;
+            for (b.edges.items, 0..) |e, i| if (!e.flags.tombstone) {
+                last = @intCast(i);
+            };
+            try cycleOnEdge(b, last);
+        }
+        /// A hole's loop taken out of its face's list, still naming the face
+        fn holeUnlinked(b: *Body) !void {
+            const f = types.FaceIndex.of(0);
+            const first = b.face(f).first_loop;
+            const hole = b.loop(first).next_in_face;
+            if (hole == .none) return error.TestNoHole;
+            b.loop(first).next_in_face = b.loop(hole).next_in_face;
+            b.loop(hole).next_in_face = .none;
+        }
+        /// A live shell in no list, of no faces
+        fn shellUnlinked(b: *Body) !void {
+            _ = try b.addShell(.{ .kind = b.shell(b.first_shell).kind });
+        }
+    };
+    const cases = [_]struct { base: Base, breaks: *const fn (*Body) anyerror!void }{
+        .{ .base = .tetrahedron, .breaks = Break.cycleOnFirst },
+        .{ .base = .tetrahedron, .breaks = Break.cycleOnLast },
+        .{ .base = .tetrahedron, .breaks = Break.shellUnlinked },
+        .{ .base = .plate, .breaks = Break.cycleOnFirst },
+        .{ .base = .plate, .breaks = Break.cycleOnLast },
+        .{ .base = .plate, .breaks = Break.holeUnlinked },
+        .{ .base = .plate, .breaks = Break.shellUnlinked },
+    };
+    for (cases, 0..) |case, k| {
+        errdefer std.debug.print("case {d}\n", .{k});
+        var b = try baseBody(case.base);
+        defer b.deinit();
+        var whole = try check.run(testing.allocator, &b, .global);
+        defer whole.deinit(testing.allocator);
+        try testing.expect(whole.ok());
+        try case.breaks(&b);
+        for ([_]check.Level{ .structural, .geometric, .global }) |level| try expectRule(&b, level, .unreached);
     }
 }
 

@@ -1,0 +1,5 @@
+{
+  "what": "two edges on an edge's line, their coedges a cycle of their own naming its loop, which never reaches them",
+  "level": "structural",
+  "first": "unreached"
+}

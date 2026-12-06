@@ -32,6 +32,7 @@ pub const NAMES = [_][]const u8{
     "loop_face_disagrees",
     "face_without_loop",
     "face_shell_count",
+    "unreached",
     "euler_poincare",
     "open_edge_in_closed_shell",
     "vertex_off_curve",

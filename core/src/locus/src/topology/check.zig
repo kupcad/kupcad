@@ -204,6 +204,42 @@ const LoopWalk = struct {
     }
 };
 
+/// What the structural walk from the body's shell list reaches: a mark per entity, a
+/// face's the number of shell lists it is in.
+const Reached = struct {
+    shells: []bool,
+    faces: []u8,
+    loops: []bool,
+    coedges: []bool,
+    edges: []bool,
+
+    fn init(allocator: std.mem.Allocator, b: *const Body) Error!Reached {
+        const shells = try allocator.alloc(bool, b.shells.items.len);
+        errdefer allocator.free(shells);
+        const faces = try allocator.alloc(u8, b.faces.items.len);
+        errdefer allocator.free(faces);
+        const loops = try allocator.alloc(bool, b.loops.items.len);
+        errdefer allocator.free(loops);
+        const coedges = try allocator.alloc(bool, b.coedges.items.len);
+        errdefer allocator.free(coedges);
+        const edges = try allocator.alloc(bool, b.edges.items.len);
+        @memset(shells, false);
+        @memset(faces, 0);
+        @memset(loops, false);
+        @memset(coedges, false);
+        @memset(edges, false);
+        return .{ .shells = shells, .faces = faces, .loops = loops, .coedges = coedges, .edges = edges };
+    }
+
+    fn deinit(self: *Reached, allocator: std.mem.Allocator) void {
+        allocator.free(self.shells);
+        allocator.free(self.faces);
+        allocator.free(self.loops);
+        allocator.free(self.coedges);
+        allocator.free(self.edges);
+    }
+};
+
 const Checker = struct {
     allocator: std.mem.Allocator,
     body: *const Body,
@@ -256,7 +292,6 @@ const Checker = struct {
         if (!self.report.ok()) return;
 
         // Every loop closes within the coedge count and its coedges name it
-        var coedges_in_loops: usize = 0;
         for (b.loops.items, 0..) |l, i| {
             if (!live(types.Loop, l)) continue;
             if (l.first == .none) {
@@ -264,15 +299,12 @@ const Checker = struct {
                 continue;
             }
             var it = traverse.Coedges.init(b, LoopIndex.of(i));
-            var n: usize = 0;
             while (it.next() catch {
                 try self.add(.loop_not_closed, .of(.loop, i), 0, 0);
                 break;
             }) |c| {
-                n += 1;
                 if (b.coedge(c).loop != LoopIndex.of(i)) try self.add(.coedge_loop_disagrees, .of(.coedge, @backingInt(c)), 0, 0);
             }
-            coedges_in_loops += n;
         }
         // next/prev reciprocal; coedge.loop agrees with the loop it is reached from
         for (b.coedges.items, 0..) |c, i| {
@@ -324,21 +356,23 @@ const Checker = struct {
             }
             if (b.coedgeStart(v.coedge) != VertexIndex.of(i)) try self.add(.vertex_coedge_not_leaving, .of(.vertex, i), 0, 0);
         }
-        // Each face's loops name it and the face is in exactly one shell's list
-        var face_seen = std.ArrayList(u8).empty;
-        defer face_seen.deinit(self.allocator);
-        try face_seen.appendNTimes(self.allocator, 0, b.faces.items.len);
+        // Each face's loops name it and the face is in exactly one shell's list; and what
+        // the walk from the body's shells through their faces and loops reaches, marked
+        var reached = try Reached.init(self.allocator, b);
+        defer reached.deinit(self.allocator);
+        const face_seen = reached.faces;
         var shells = traverse.Shells.init(b);
         while (shells.next() catch {
             try self.add(.shell_list_not_closed, .of(.body, 0), 0, 0);
             return;
         }) |s| {
+            reached.shells[@backingInt(s)] = true;
             var faces = traverse.Faces.init(b, s);
             while (faces.next() catch {
                 try self.add(.shell_list_not_closed, .of(.shell, @backingInt(s)), 0, 0);
                 return;
             }) |f| {
-                face_seen.items[@backingInt(f)] +|= 1;
+                face_seen[@backingInt(f)] +|= 1;
                 if (b.face(f).shell != s) try self.add(.face_shell_disagrees, .of(.face, @backingInt(f)), 0, 0);
                 var loops = traverse.Loops.init(b, f);
                 var n: usize = 0;
@@ -348,17 +382,48 @@ const Checker = struct {
                 }) |l| {
                     n += 1;
                     if (b.loop(l).face != f) try self.add(.loop_face_disagrees, .of(.loop, @backingInt(l)), 0, 0);
+                    reached.loops[@backingInt(l)] = true;
+                    // A loop that does not close is named above
+                    var it = traverse.Coedges.init(b, l);
+                    while (it.next() catch null) |c| {
+                        reached.coedges[@backingInt(c)] = true;
+                        reached.edges[@backingInt(b.coedge(c).edge)] = true;
+                    }
                 }
                 if (n == 0) try self.add(.face_without_loop, .of(.face, @backingInt(f)), 0, 0);
             }
         }
         for (b.faces.items, 0..) |f, i| {
             if (!live(types.Face, f)) continue;
-            if (face_seen.items[i] != 1) try self.add(.face_shell_count, .of(.face, i), @floatFromInt(face_seen.items[i]), 1);
+            if (face_seen[i] != 1) try self.add(.face_shell_count, .of(.face, i), @floatFromInt(face_seen[i]), 1);
         }
+        try self.unreached(&reached);
         if (!self.report.ok()) return;
         // Euler–Poincaré per shell: V − E + F − (L − F) = 2(S − G), G a whole number ≥ 0
         try self.eulerPoincare();
+    }
+
+    /// Every live entity reached from the body's shell list (`unreached`), as OCCT's
+    /// `BRepCheck` walks a shape from its top down: shells, then their faces (named by
+    /// `face_shell_count`), loops, coedges and edges. Every other rule walks the same
+    /// way, so what no walk reaches no rule reads: live coedges in a cycle of their own,
+    /// naming a loop that does not reach them, with their own edges, passed every rule
+    /// (the audit of 2026-12-06, E4). A vertex is not held to it: a lone vertex in no
+    /// edge or loop is what the malformed corpus's `vertices_too_close` adds.
+    fn unreached(self: *Checker, reached: *const Reached) Error!void {
+        const b = self.body;
+        for (b.shells.items, reached.shells, 0..) |s, seen, i| {
+            if (live(types.Shell, s) and !seen) try self.add(.unreached, .of(.shell, i), 0, 0);
+        }
+        for (b.loops.items, reached.loops, 0..) |l, seen, i| {
+            if (live(types.Loop, l) and !seen) try self.add(.unreached, .of(.loop, i), 0, 0);
+        }
+        for (b.coedges.items, reached.coedges, 0..) |c, seen, i| {
+            if (live(types.Coedge, c) and !seen) try self.add(.unreached, .of(.coedge, i), 0, 0);
+        }
+        for (b.edges.items, reached.edges, 0..) |e, seen, i| {
+            if (live(types.Edge, e) and !seen) try self.add(.unreached, .of(.edge, i), 0, 0);
+        }
     }
 
     fn eulerPoincare(self: *Checker) Error!void {

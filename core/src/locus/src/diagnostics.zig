@@ -83,6 +83,7 @@ pub const Code = enum(u16) {
     loop_face_disagrees,
     face_without_loop,
     face_shell_count,
+    unreached,
     euler_poincare,
     // Orientation
     open_edge_in_closed_shell,
@@ -152,6 +153,7 @@ pub const Code = enum(u16) {
             .loop_face_disagrees => "names a face it is not in",
             .face_without_loop => "has no loop",
             .face_shell_count => "is in another number of shells than one",
+            .unreached => "is live, yet the walk from the body's shells through their faces and loops never reaches it",
             .euler_poincare => "fails Euler–Poincaré: V − E + F − (L − F) is not 2(1 − G) for a whole G ≥ 0",
             .open_edge_in_closed_shell => "has one coedge in a closed shell (the shell is oriented, not closed)",
             .vertex_off_curve => "has a vertex off its curve's end",
