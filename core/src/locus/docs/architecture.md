@@ -2337,7 +2337,10 @@ by the walk from the body's shell list through faces and loops (`unreached`, as 
 `BRepCheck` walks a shape from its top down: every other rule walks that way, and live
 coedges in a cycle of their own, naming a loop that never reached them, with their own
 edges, passed every rule, the audit of 2026-12-06, E4; a lone vertex in no edge or loop is
-not held to it); shells connected; `V − E + F − (L − F) = 2(S −
+not held to it); every shell's kind one its body's holds (`shell_kind_disagrees`: a solid's
+outer or void, a sheet's a sheet, §5.2; the closed-shell rules skip a shell by its own kind
+while the consumers read the body's, and a box without its top, its shell marked a sheet's,
+passed as a solid, the audit of 2026-12-06, E5); shells connected; `V − E + F − (L − F) = 2(S −
 G)` with `G` a whole number ≥ 0 per shell; flagged degenerate edges have `start == end`,
 no other edge does.
 *Orientation*: adjacent faces agree (the two coedges of each edge are opposite);

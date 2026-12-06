@@ -204,6 +204,19 @@ const LoopWalk = struct {
     }
 };
 
+/// Whether a body of `body` kind holds a shell of `shell` kind (§5.2: a solid is outer and
+/// void shells, a sheet open sheets). The rules that need a closed shell (open edges, the
+/// Euler–Poincaré formula, the volume's sign) skip a shell by its own kind, and every
+/// consumer that reads `Body.kind` (the boolean, point-in-body, mass) takes the body's:
+/// a box without its top, its shell marked a sheet's, passed every rule as a solid (the
+/// audit of 2026-12-06, E5).
+fn kindHolds(body: body_mod.Kind, shell: types.ShellKind) bool {
+    return switch (body) {
+        .solid => shell != .sheet,
+        .sheet => shell == .sheet,
+    };
+}
+
 /// What the structural walk from the body's shell list reaches: a mark per entity, a
 /// face's the number of shell lists it is in.
 const Reached = struct {
@@ -367,6 +380,7 @@ const Checker = struct {
             return;
         }) |s| {
             reached.shells[@backingInt(s)] = true;
+            if (!kindHolds(b.kind, b.shell(s).kind)) try self.add(.shell_kind_disagrees, .of(.shell, @backingInt(s)), 0, 0);
             var faces = traverse.Faces.init(b, s);
             while (faces.next() catch {
                 try self.add(.shell_list_not_closed, .of(.shell, @backingInt(s)), 0, 0);

@@ -192,6 +192,7 @@ const MALFORMED = [_]Malformed{
     .{ .name = "edge_range_reversed", .what = "an edge's range the wrong way round", .breaks = edgeRangeReversed, .rule = .edge_range_reversed },
     .{ .name = "vertex_coedge_not_leaving", .what = "a vertex naming a coedge that arrives at it", .breaks = vertexCoedgeNotLeaving, .rule = .vertex_coedge_not_leaving },
     .{ .name = "vertex_coedge_missing", .what = "a vertex its edges use naming no coedge", .breaks = vertexCoedgeMissing, .rule = .vertex_coedge_missing },
+    .{ .name = "shell_kind_disagrees", .what = "a solid's shell, one face taken away, marked a sheet's: the body bounds no volume", .breaks = openShellAsSheet, .rule = .shell_kind_disagrees },
     .{ .name = "face_shell_disagrees", .what = "a face naming a shell whose list it is not in", .breaks = faceShellDisagrees, .rule = .face_shell_disagrees },
     .{ .name = "loop_face_disagrees", .what = "a loop naming another face than the one it bounds", .breaks = loopFaceDisagrees, .rule = .loop_face_disagrees },
     .{ .name = "face_without_loop", .what = "a face with no loop", .breaks = faceWithoutLoop, .rule = .face_without_loop },
@@ -279,6 +280,39 @@ fn vertexCoedgeNotLeaving(b: *Body) !void {
 
 fn vertexCoedgeMissing(b: *Body) !void {
     b.vertex(types.VertexIndex.of(0)).coedge = .none;
+}
+
+fn openShellAsSheet(b: *Body) !void {
+    // Every closed-shell rule skips a shell by its own kind (the audit of 2026-12-06, E5)
+    try takeFace(b, types.FaceIndex.of(0));
+    b.shell(b.first_shell).kind = .sheet;
+}
+
+/// Face `f` taken out of its shell, its coedges and loops with it, its edges left on the
+/// faces beyond: the shell open there.
+fn takeFace(b: *Body, f: types.FaceIndex) !void {
+    const s = b.face(f).shell;
+    var loops = traverse_mod.Loops.init(b, f);
+    while (try loops.next()) |l| {
+        var gone: std.ArrayList(types.CoedgeIndex) = .empty;
+        defer gone.deinit(testing.allocator);
+        var it = traverse_mod.Coedges.init(b, l);
+        while (try it.next()) |c| try gone.append(testing.allocator, c);
+        for (gone.items) |c| {
+            const p = b.coedge(c).partner;
+            b.coedge(p).partner = .none;
+            b.edge(b.coedge(c).edge).coedge = p;
+            b.coedge(c).tombstone = true;
+        }
+        b.loop(l).tombstone = true;
+    }
+    for (b.coedges.items, 0..) |c, i| {
+        if (c.tombstone) continue;
+        const v = b.coedgeStart(types.CoedgeIndex.of(i));
+        if (b.coedge(b.vertex(v).coedge).tombstone) b.vertex(v).coedge = types.CoedgeIndex.of(i);
+    }
+    b.removeFace(s, f);
+    b.face(f).flags.tombstone = true;
 }
 
 fn faceShellDisagrees(b: *Body) !void {
@@ -503,6 +537,61 @@ test "checker: live entities no walk from the shells reaches are named, on a sol
         try case.breaks(&b);
         for ([_]check.Level{ .structural, .geometric, .global }) |level| try expectRule(&b, level, .unreached);
     }
+}
+
+test "checker: a shell's kind the body's kind does not hold is named, open or closed, solid or sheet" {
+    // The audit of 2026-12-06, E5: a solid is outer and void shells, a sheet open sheets
+    // (§5.2); the closed-shell rules skip a shell by its own kind, the consumers read the
+    // body's
+    const Break = struct {
+        fn openAsSheet(b: *Body) !void {
+            try openShellAsSheet(b);
+        }
+        /// Each face of the tetrahedron in turn: the open shell wherever it is open
+        fn openAtLast(b: *Body) !void {
+            try takeFace(b, types.FaceIndex.of(3));
+            b.shell(b.first_shell).kind = .sheet;
+        }
+        fn closedAsSheet(b: *Body) !void {
+            b.shell(b.first_shell).kind = .sheet;
+        }
+        fn solidCalledSheet(b: *Body) !void {
+            b.kind = .sheet;
+        }
+        fn sheetCalledSolid(b: *Body) !void {
+            b.kind = .solid;
+        }
+        fn sheetShellOuter(b: *Body) !void {
+            b.shell(b.first_shell).kind = .outer;
+        }
+        fn sheetShellVoid(b: *Body) !void {
+            b.shell(b.first_shell).kind = .void;
+        }
+    };
+    const cases = [_]struct { base: Base, breaks: *const fn (*Body) anyerror!void }{
+        .{ .base = .tetrahedron, .breaks = Break.openAsSheet },
+        .{ .base = .tetrahedron, .breaks = Break.openAtLast },
+        .{ .base = .tetrahedron, .breaks = Break.closedAsSheet },
+        .{ .base = .tetrahedron, .breaks = Break.solidCalledSheet },
+        .{ .base = .plate, .breaks = Break.sheetCalledSolid },
+        .{ .base = .plate, .breaks = Break.sheetShellOuter },
+        .{ .base = .plate, .breaks = Break.sheetShellVoid },
+    };
+    for (cases, 0..) |case, k| {
+        errdefer std.debug.print("case {d}\n", .{k});
+        var b = try baseBody(case.base);
+        defer b.deinit();
+        try case.breaks(&b);
+        for ([_]check.Level{ .structural, .geometric, .global }) |level| try expectRule(&b, level, .shell_kind_disagrees);
+    }
+    // The open tetrahedron as what it is, a sheet's shell in a sheet: no kind rule
+    var open = try tetrahedron(testing.allocator);
+    defer open.deinit();
+    try openShellAsSheet(&open);
+    open.kind = .sheet;
+    var report = try check.run(testing.allocator, &open, .structural);
+    defer report.deinit(testing.allocator);
+    try testing.expect(report.ok());
 }
 
 test "checker: UV boxes outside a cylinder's domain, and one that wraps" {

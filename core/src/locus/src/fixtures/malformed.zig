@@ -28,6 +28,7 @@ pub const NAMES = [_][]const u8{
     "edge_range_reversed",
     "vertex_coedge_not_leaving",
     "vertex_coedge_missing",
+    "shell_kind_disagrees",
     "face_shell_disagrees",
     "loop_face_disagrees",
     "face_without_loop",
