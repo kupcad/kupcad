@@ -1013,7 +1013,14 @@ const Filler = struct {
     }
 
     fn atTolerance(self: *Filler, d: f64, limit: f64, entity: diagnostics.EntityRef) Error {
-        return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = entity, .label = stageLabel(self.stage.*), .measured = d, .threshold = limit });
+        return self.diag.fail(error.Degenerate, self.atFinding(d, limit, entity));
+    }
+
+    /// `atTolerance`'s finding, for a check that refuses at the tolerance only once no
+    /// part of it is decided past it: a part clearly decided refuses whatever the parts
+    /// before it, so the code does not hang on which part is asked first (`knifeBlocks`).
+    fn atFinding(self: *const Filler, d: f64, limit: f64, entity: diagnostics.EntityRef) diagnostics.Finding {
+        return .{ .code = .at_tolerance, .entity = entity, .label = stageLabel(self.stage.*), .measured = d, .threshold = limit };
     }
 
     fn register(self: *Filler, i: u32) Error!void {
@@ -3096,9 +3103,11 @@ const Filler = struct {
     /// two faces of one operand in one face's plane but not in one plane are two planes that
     /// face is decided against (a wall 1.5 intersection tolerances thick probed by a face
     /// inside it: the wall's two faces both in its plane, the imprints apart). Refused
-    /// (`below_feature_size`), naming the second of the two.
+    /// (`below_feature_size`), naming the second of the two; at the tolerance to rounding
+    /// (`at_tolerance`) only where no pair is clearly apart, whichever pair comes first.
     fn coplanarTogether(self: *Filler) Error!void {
         const p = self.p;
+        var at: ?diagnostics.Finding = null;
         var pairs: std.ArrayList([2]u32) = .empty;
         defer pairs.deinit(self.allocator);
         for (0..2) |k| {
@@ -3116,12 +3125,20 @@ const Filler = struct {
                     const f = types.FaceIndex.of(x[1]);
                     const g = types.FaceIndex.of(y[1]);
                     if (try self.adjacent(other, f, g)) continue;
-                    if (try self.settle(try self.liesIn(other, f, planar_faces.frameOf(self.body(other), g).?), .of(.face, @backingInt(f))) and try self.settle(try self.liesIn(other, g, planar_faces.frameOf(self.body(other), f).?), .of(.face, @backingInt(g)))) continue;
-                    return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, y[1]), .label = if (other == 0) "two faces of the first operand in the plane of one face of the second, not in one plane," else "two faces of the second operand in the plane of one face of the first, not in one plane,", .threshold = p.tol.xsect });
+                    const f_in_g = try self.liesIn(other, f, planar_faces.frameOf(self.body(other), g).?);
+                    const g_in_f = try self.liesIn(other, g, planar_faces.frameOf(self.body(other), f).?);
+                    switch (canonical.both(f_in_g, g_in_f)) {
+                        .same => {},
+                        .apart => return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, y[1]), .label = if (other == 0) "two faces of the first operand in the plane of one face of the second, not in one plane," else "two faces of the second operand in the plane of one face of the first, not in one plane,", .threshold = p.tol.xsect }),
+                        .at_tolerance => |c| if (at == null) {
+                            at = self.atFinding(c.measured, c.limit, .of(.face, if (f_in_g == .at_tolerance) x[1] else y[1]));
+                        },
+                    }
                 };
                 start = end;
             }
         }
+        if (at) |d| return self.diag.fail(error.Degenerate, d);
     }
 
     /// Whether faces `f` and `g` of operand `k` share an edge.
@@ -3161,7 +3178,9 @@ const Filler = struct {
     /// box's, and the overlay welded it on (`imprint_unmatched`, every operation either way
     /// round; the sessions on ab354a0a, bf). Two sharing one vertex, where the paves joined
     /// them, are measured by their other ends (`hingedGap`), and a segment along a block,
-    /// sharing both, is that block. Refused (`below_feature_size`), naming the face.
+    /// sharing both, is that block. Refused (`below_feature_size`), naming the face; at the
+    /// tolerance to rounding (`at_tolerance`) only where no two are clearly nearer, whatever
+    /// order the frame and the numbering put the pairs in.
     ///
     /// Two of the face's own blocks are its operand's, held apart by its rules, while both
     /// end at its own vertices; a block ending at a pave the boolean made (`paved`: a merged
@@ -3173,6 +3192,7 @@ const Filler = struct {
     /// operation either way round; the locus session on 5e73cbcd, ek).
     fn sectionsApart(self: *Filler) Error!void {
         const p = self.p;
+        var at: ?diagnostics.Finding = null;
         // A section segment, or one of the face's own pave blocks (`own`), and whether a
         // block ends at a pave the boolean made (`paved`)
         const Flat = struct { ends: [2]u32, at: [2]Vec2, lo: f64, hi: f64, own: bool, paved: bool = false };
@@ -3231,11 +3251,17 @@ const Filler = struct {
                     // is that block
                     if (hinged and (!with_own or (x_shared[0] and x_shared[1]))) continue;
                     const gap = if (hinged) hingedGap(x.at, @intFromBool(x_shared[0]), y.at, @intFromBool(y.ends[0] == x.ends[0] or y.ends[0] == x.ends[1])) else segmentGap(x.at[0], x.at[1], y.at[0], y.at[1]);
-                    if (!try self.within(gap, p.tol.xsect, .of(.face, @backingInt(f)))) continue;
-                    return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = apartLabel(k, with_own, x.own and y.own), .measured = gap, .threshold = p.tol.xsect });
+                    switch (p.decide.within(gap, p.tol.xsect)) {
+                        .apart => {},
+                        .same => return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = apartLabel(k, with_own, x.own and y.own), .measured = gap, .threshold = p.tol.xsect }),
+                        .at_tolerance => |c| if (at == null) {
+                            at = self.atFinding(c.measured, c.limit, .of(.face, @backingInt(f)));
+                        },
+                    }
                 };
             }
         }
+        if (at) |d| return self.diag.fail(error.Degenerate, d);
     }
 
     /// Each face of one operand within the intersection tolerance of two faces of the
@@ -3255,11 +3281,13 @@ const Filler = struct {
     /// lie in those faces, within the tolerance of both planes (`reachesBoth`). A face
     /// crossing a thin feature steeply is not this: its sections with the two sides lie
     /// apart where the paves put them, and `sectionsApart` refuses them nearer than the
-    /// tolerance. Refused (`below_feature_size`), naming the second of the two. The nightly
+    /// tolerance. Refused (`below_feature_size`), naming the second of the two; at the
+    /// tolerance to rounding (`at_tolerance`) only where no pair is clearly reached. The nightly
     /// solids fuzzer (2026-11-14): a flat tetrahedron's face 3.8e-5 rad off the top of a
     /// plate 2.5e-5 thick, within the tolerance of its top and its bottom over x 2.04–2.43.
     fn sandwiched(self: *Filler) Error!void {
         const p = self.p;
+        var at: ?diagnostics.Finding = null;
         var pairs = try self.overlapping(&self.face_tree[0], &self.face_tree[1]);
         defer pairs.deinit(self.allocator);
         var scratch: Sandwich = .{};
@@ -3286,11 +3314,17 @@ const Filler = struct {
                 for (near.items, 0..) |g1, i| for (near.items[i + 1 ..]) |g2| {
                     // Facing apart: material between them, not one side's surface in two faces
                     if (vec.dot(in_face.outwardNormal(self.body(other), g1, .{ 0, 0 }), in_face.outwardNormal(self.body(other), g2, .{ 0, 0 })) >= 0) continue;
-                    if (!try self.reachesBoth(k, f, frame, other, g1, g2, &scratch)) continue;
-                    return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(g2)), .label = if (other == 0) "two faces of the first operand facing apart, both within reach of one face of the second parallel to them," else "two faces of the second operand facing apart, both within reach of one face of the first parallel to them,", .threshold = p.tol.xsect });
+                    switch (try self.reachesBoth(k, f, frame, other, g1, g2, &scratch)) {
+                        .apart => {},
+                        .same => return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(g2)), .label = if (other == 0) "two faces of the first operand facing apart, both within reach of one face of the second parallel to them," else "two faces of the second operand facing apart, both within reach of one face of the first parallel to them,", .threshold = p.tol.xsect }),
+                        .at_tolerance => |c| if (at == null) {
+                            at = self.atFinding(c.measured, c.limit, .of(.face, @backingInt(g2)));
+                        },
+                    }
                 };
             }
         }
+        if (at) |d| return self.diag.fail(error.Degenerate, d);
     }
 
     /// Whether a point of face `f` of operand `k` (in the plane of `frame`) lies within the
@@ -3303,13 +3337,15 @@ const Filler = struct {
     /// an edge meet in none where they are drawn, and in a sliver of the coordinates'
     /// rounding once the solids are moved whole, positive half the time (a box's top along
     /// a flat tetrahedron's knife edge, the two beside each other: made in place, refused
-    /// `below_feature_size` moved to 3e5; the audit of fixed numbers, 2026-11-22).
-    fn reachesBoth(self: *Filler, k: usize, f: types.FaceIndex, frame: Frame, other: usize, g1: types.FaceIndex, g2: types.FaceIndex, scratch: *Sandwich) Error!bool {
+    /// `below_feature_size` moved to 3e5; the audit of fixed numbers, 2026-11-22). The
+    /// same when any region is wider than the zone, whatever the others; at the tolerance
+    /// when none is and one is the zone wide to rounding; apart otherwise.
+    fn reachesBoth(self: *Filler, k: usize, f: types.FaceIndex, frame: Frame, other: usize, g1: types.FaceIndex, g2: types.FaceIndex, scratch: *Sandwich) Error!Verdict {
         const p = self.p;
         const xsect = p.tol.xsect;
         // The band of both planes over the face's box in its plane, first: mostly empty
         try self.flatTriangles(k, f, frame, null, &scratch.f);
-        if (scratch.f.items.len == 0) return false;
+        if (scratch.f.items.len == 0) return .apart;
         var lo: Vec2 = .{ std.math.inf(f64), std.math.inf(f64) };
         var hi: Vec2 = .{ -std.math.inf(f64), -std.math.inf(f64) };
         for (scratch.f.items) |t| for (t) |q| {
@@ -3326,9 +3362,10 @@ const Filler = struct {
             const slope: Vec2 = .{ vec.dot(plane.n, frame.x), vec.dot(plane.n, frame.y) };
             box = box.clip(slope, xsect - at).clip(.{ -slope[0], -slope[1] }, xsect + at);
         }
-        if (!(box.area() > 0)) return false;
+        if (!(box.area() > 0)) return .apart;
         try self.flatTriangles(other, g1, frame, planar_faces.frameOf(self.body(other), g1).?.z, &scratch.g1);
         try self.flatTriangles(other, g2, frame, planar_faces.frameOf(self.body(other), g2).?.z, &scratch.g2);
+        var at: ?canonical.Comparison = null;
         for (scratch.f.items) |tf| {
             const in_f = box.clipTriangle(tf);
             if (!(in_f.area() > 0)) continue;
@@ -3339,11 +3376,17 @@ const Filler = struct {
                     // A region wider than the zone: a strip narrower is no region, as a
                     // face that narrow is none (`check`'s sliver measure)
                     const width = in_g1.clipTriangle(t2).width();
-                    if (!try self.settle(p.decide.within(width, p.tol.zone), .of(.face, @backingInt(g2)))) return true;
+                    switch (p.decide.within(width, p.tol.zone)) {
+                        .same => {},
+                        .apart => return .same,
+                        .at_tolerance => |c| if (at == null) {
+                            at = c;
+                        },
+                    }
                 }
             }
         }
-        return false;
+        return if (at) |c| .{ .at_tolerance = c } else .apart;
     }
 
     /// Face `g` of operand `k`'s triangles in the plane of `frame`, counter-clockwise
@@ -3480,7 +3523,8 @@ const Filler = struct {
     /// vertex with it, clearly: each block's ends on either side of the other's line,
     /// each past the tolerance and both edges' gaps from it (`edgesMeet`), so the block
     /// runs through `g` from one side of that piece to the other; at the tolerance to
-    /// rounding, refused (`at_tolerance`, naming face `f`). A block from `g`'s boundary
+    /// rounding, with no piece crossed clearly, refused (`at_tolerance`, naming face `f`),
+    /// whichever piece comes first. A block from `g`'s boundary
     /// out of it that passes within the tolerance of `g`'s boundary, or crosses it within
     /// that, runs through nothing of `g` past the tolerance: a plate's back face in one
     /// plane with a notch's wall 1e-5 off, its bottom edge from the notch's outer corner
@@ -3491,6 +3535,7 @@ const Filler = struct {
         const a = planar_faces.flat(frame, p.point(block[0]));
         const b = planar_faces.flat(frame, p.point(block[1]));
         const body_g = self.body(other);
+        var at: ?canonical.Comparison = null;
         var loops = traverse.Loops.init(body_g, g);
         while (loops.next() catch return corrupt(self.diag)) |l| {
             var it = traverse.Coedges.init(body_g, l);
@@ -3512,11 +3557,14 @@ const Filler = struct {
                     switch (verdict) {
                         .apart => return true,
                         .same => {},
-                        .at_tolerance => |cmp| return self.atTolerance(cmp.measured, cmp.limit, .of(.face, @backingInt(f))),
+                        .at_tolerance => |cmp| if (at == null) {
+                            at = cmp;
+                        },
                     }
                 }
             }
         }
+        if (at) |cmp| return self.atTolerance(cmp.measured, cmp.limit, .of(.face, @backingInt(f)));
         return false;
     }
 
@@ -3531,12 +3579,15 @@ const Filler = struct {
     /// welded it onto the block (`imprint_unmatched`; the nightly, 2026-11-18: a hull's
     /// bottom 1.8e-4 under a plate's, a corner of a plate under the hull 1.5e-5 below it).
     /// Leo, 2026-11-18: refused, not decided again in the plane. A pair of blocks sharing
-    /// one vertex is measured by their other ends (a crossing is the paves' to find).
+    /// one vertex is measured by their other ends (a crossing is the paves' to find). At
+    /// the reach to rounding (`at_tolerance`) only where no piece is clearly within it,
+    /// whichever piece comes first.
     fn apartInPlane(self: *Filler, k: usize, e: types.EdgeIndex, block: [2]u32, other: usize, g: types.FaceIndex, frame: Frame, f: types.FaceIndex) Error!void {
         const p = self.p;
         const a = planar_faces.flat(frame, p.point(block[0]));
         const b = planar_faces.flat(frame, p.point(block[1]));
         const body_g = self.body(other);
+        var at: ?canonical.Comparison = null;
         var loops = traverse.Loops.init(body_g, g);
         while (loops.next() catch return corrupt(self.diag)) |l| {
             var it = traverse.Coedges.init(body_g, l);
@@ -3554,12 +3605,15 @@ const Filler = struct {
                     const gap = if (shared_0 or shared_1) hingedGap(.{ u, w }, @intFromBool(shared_0), .{ a, b }, @intFromBool(block[0] == piece[0] or block[0] == piece[1])) else segmentGap(a, b, u, w);
                     switch (p.decide.edgesMeet(gap, self.edgeGapOf(k, e), self.edgeGapOf(other, eg))) {
                         .apart => {},
-                        .at_tolerance => |cmp| return self.atTolerance(cmp.measured, cmp.limit, .of(.face, @backingInt(f))),
+                        .at_tolerance => |cmp| if (at == null) {
+                            at = cmp;
+                        },
                         .same => return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = if (k == 0) "a face of the first operand in one plane with a face of the second, its boundary within reach of that face's boundary in the plane, not where the paves met them, by" else "a face of the second operand in one plane with a face of the first, its boundary within reach of that face's boundary in the plane, not where the paves met them, by", .measured = gap, .threshold = p.tol.xsect + self.edgeGapOf(k, e) + self.edgeGapOf(other, eg) }),
                     }
                 }
             }
         }
+        if (at) |cmp| return self.atTolerance(cmp.measured, cmp.limit, .of(.face, @backingInt(f)));
     }
 };
 

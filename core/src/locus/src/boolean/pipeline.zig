@@ -912,6 +912,8 @@ fn refuseLyingOnOwn(allocator: std.mem.Allocator, paves: *const pave.Paves, frag
     std.sort.pdq([2]u32, pairs.out.items, {}, lessPair);
     var samples: std.ArrayList(Vec3) = .empty;
     defer samples.deinit(allocator);
+    // A pair at the tolerance to rounding, refused once no pair lies clearly
+    var at: ?diagnostics.Finding = null;
     for (pairs.out.items) |pair| {
         const i = kept.items[pair[0]];
         const j = kept.items[pair[1]];
@@ -925,42 +927,55 @@ fn refuseLyingOnOwn(allocator: std.mem.Allocator, paves: *const pave.Paves, frag
         const n_i = in_face.outwardNormal(body, types.FaceIndex.of(fi.face), .{ 0, 0 });
         const n_j = in_face.outwardNormal(body, types.FaceIndex.of(fj.face), .{ 0, 0 });
         if (vec.dot(n_i, n_j) >= 0) continue;
-        for ([2][2]u32{ .{ i, j }, .{ j, i } }) |order| {
-            if (!try lyingOn(allocator, paves, fragments, order[0], order[1], &samples, diag)) continue;
+        // Either lying on the other decides it, whichever is asked first (`canonical.either`)
+        const orders = [2][2]u32{ .{ i, j }, .{ j, i } };
+        var lies: [2]canonical.Verdict = undefined;
+        for (orders, &lies) |order, *v| v.* = try lyingOn(allocator, paves, fragments, order[0], order[1], &samples, diag);
+        for (orders, lies) |order, v| {
+            if (v != .same) continue;
             const fragment = fragments.items.items[order[0]];
             return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, fragment.face), .label = if (fragment.operand == 0) "a piece of a face of the first operand lying on another face of it facing apart, a band of it thinner than the tolerance which the cut left on its own," else "a piece of a face of the second operand lying on another face of it facing apart, a band of it thinner than the tolerance which the cut left on its own,", .threshold = paves.tol.xsect });
         }
+        if (at == null) for (orders, lies) |order, v| switch (v) {
+            .at_tolerance => |c| {
+                at = .{ .code = .at_tolerance, .entity = .of(.face, fragments.items.items[order[1]].face), .label = "a piece of a face lying on another face of its operand or not, a corner at the reach of its plane to rounding", .measured = c.measured, .threshold = c.limit };
+                break;
+            },
+            else => {},
+        };
     }
+    if (at) |d| return diag.fail(error.Degenerate, d);
 }
 
 fn lessPair(_: void, x: [2]u32, y: [2]u32) bool {
     return x[0] < y[0] or (x[0] == y[0] and x[1] < y[1]);
 }
 
-/// Whether fragment `i` lies in the plane of fragment `j`'s face, every corner within its
-/// reach of it, over a point strictly inside `j` and beyond the reach of its face's
-/// boundary: `i`'s sample farthest from its edges. The corners are one decision, as a
-/// face's are in the paves (`Filler.liesIn`): a corner clearly off the plane decides it,
-/// whatever the others, and only with none off is a corner at its reach to rounding
-/// refused (D27), and only where the sample is over `j`: the corners and the sample are
-/// one conjunction, either clearly false deciding it whatever the other (as
-/// `planar_faces.onPlaneOf` refuses a height at its band only where the point is not
-/// outside the face). Refused on the corners first, a strip of a box's side along its
-/// edge with the box's bottom, the tolerance to rounding tall, was refused against the
-/// bottom, though its sample lay on the bottom's boundary: in the intersection taking the
-/// side's copy of a coplanar region, not in the one taking the other operand's copy, whose
-/// faces were square to the strip's to the last bit, not facing apart to rounding (fy,
-/// the locus_solids session on 42ba0dd6). Refusing at the first such corner hung on which corner a loop starts
-/// at, which the operands' order changes: a hull's side piece, one corner the tolerance
-/// to rounding over the hull's bottom and another eight tolerances over it, was refused
-/// in a hull's intersection with a plate and made in the plate's with the hull (the
-/// sessions on ab354a0a, bh). The sample is a probe, no feature of the solids: one at `j`'s
-/// boundary to rounding says nothing and the next decides (`planar_faces.placed`, as
-/// `classify.sameDomain`'s samples, ec). The samples are the centroids of `i`'s
-/// triangulation, which a mirror changes: a strip's two samples farthest from its edges
-/// tied, and mirrored the first was the one the tolerance from `j`'s boundary to rounding,
-/// refusing the difference made in place, where the first lay clearly outside (eo).
-fn lyingOn(allocator: std.mem.Allocator, paves: *const pave.Paves, fragments: *const imprint.Fragments, i: u32, j: u32, samples: *std.ArrayList(Vec3), diag: *Diagnostics) Error!bool {
+/// Whether fragment `i` lies in the plane of fragment `j`'s face (a verdict, at the
+/// tolerance for the caller to refuse), every corner within its reach of it, over a point
+/// strictly inside `j` and beyond the reach of its face's boundary: `i`'s sample farthest
+/// from its edges. The corners are one decision, as a face's are in the paves
+/// (`Filler.liesIn`): a corner clearly off the plane decides it, whatever the others, and
+/// only with none off is a corner at its reach to rounding refused (D27), and only where
+/// the sample is over `j`: the corners and the sample are one conjunction, either clearly
+/// false deciding it whatever the other (as `planar_faces.onPlaneOf` refuses a height at
+/// its band only where the point is not outside the face). Refused on the corners first, a
+/// strip of a box's side along its edge with the box's bottom, the tolerance to rounding
+/// tall, was refused against the bottom, though its sample lay on the bottom's boundary: in
+/// the intersection taking the side's copy of a coplanar region, not in the one taking the
+/// other operand's copy, whose faces were square to the strip's to the last bit, not facing
+/// apart to rounding (fy, the locus_solids session on 42ba0dd6). Refusing at the first such
+/// corner hung on which corner a loop starts at, which the operands' order changes: a
+/// hull's side piece, one corner the tolerance to rounding over the hull's bottom and
+/// another eight tolerances over it, was refused in a hull's intersection with a plate and
+/// made in the plate's with the hull (the sessions on ab354a0a, bh). The sample is a probe,
+/// no feature of the solids: one at `j`'s boundary to rounding says nothing and the next
+/// decides (`planar_faces.placed`, as `classify.sameDomain`'s samples, ec). The samples are
+/// the centroids of `i`'s triangulation, which a mirror changes: a strip's two samples
+/// farthest from its edges tied, and mirrored the first was the one the tolerance from
+/// `j`'s boundary to rounding, refusing the difference made in place, where the first lay
+/// clearly outside (eo).
+fn lyingOn(allocator: std.mem.Allocator, paves: *const pave.Paves, fragments: *const imprint.Fragments, i: u32, j: u32, samples: *std.ArrayList(Vec3), diag: *Diagnostics) Error!canonical.Verdict {
     const fj = fragments.items.items[j];
     const body = paves.operands[fj.operand];
     const g = types.FaceIndex.of(fj.face);
@@ -969,7 +984,7 @@ fn lyingOn(allocator: std.mem.Allocator, paves: *const pave.Paves, fragments: *c
     var corners: canonical.Verdict = .same;
     for (fragments.loopsOf(i)) |loop| for (fragments.loopVertices(loop)) |m| {
         corners = canonical.both(corners, paves.onPlane(plane, m));
-        if (corners == .apart) return false;
+        if (corners == .apart) return .apart;
     };
     samples.clearRetainingCapacity();
     try classify.sample(allocator, paves, fragments, i, samples);
@@ -978,12 +993,8 @@ fn lyingOn(allocator: std.mem.Allocator, paves: *const pave.Paves, fragments: *c
         .outside, .boundary => break false,
         .at_tolerance => continue,
     } else false;
-    if (!over) return false;
-    return switch (corners) {
-        .same => true,
-        .apart => unreachable,
-        .at_tolerance => |c| diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, fj.face), .label = "a piece of a face lying on another face of its operand or not, a corner at the reach of its plane to rounding", .measured = c.measured, .threshold = c.limit }),
-    };
+    if (!over) return .apart;
+    return corners;
 }
 
 /// Whether fragment `i` holds the point `at` (merged vertex `m`) strictly inside, by the

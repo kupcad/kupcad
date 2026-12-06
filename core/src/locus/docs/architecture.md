@@ -1743,7 +1743,13 @@ importing only those before it, which the layering test holds):**
   box's side along its edge with the bottom, the tolerance to rounding tall, its normal
   facing the bottom's apart by 1.2e-16, was refused though its sample lay on the bottom's
   boundary; the other way round the other operand's copy of the side was kept, square to
-  its faces exactly, and made: find fy, 2026-11-29).
+  its faces exactly, and made: find fy, 2026-11-29). Either fragment lying on the other
+  decides it (`canonical.either` over the two ways), and a pair at the tolerance is
+  refused only once no pair lies clearly, as every check over many pairs refuses
+  (`pave`'s `coplanarTogether`, `sectionsApart`, `sandwiched`, `crossesInPlane`,
+  `apartInPlane`, like `knifeBlocks` and `commonBlocks`): a pair clearly decided refuses
+  `below_feature_size` whatever came before it, so the code does not hang on the order the
+  numbering, a face's frame or a mirror gives the pairs (the audit of 2026-12-06, A9, B7).
   Two kept fragments of one operand over the same pieces between merged vertices are one
   region of it, as twins of the two operands are, and are refused alike with no point of
   either needed clear of the other's boundary (a hull's fin cut 8.2e-5 under its tip, its
