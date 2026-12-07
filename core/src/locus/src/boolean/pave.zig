@@ -930,7 +930,13 @@ const Filler = struct {
     /// joined into sets through any member, then every two sets whose balls are one
     /// joined, until no two are (each round's sets are the components of what is one, so
     /// no order picks a set or the point a set stands at); a point one with no other its
-    /// own ball. Two at that reach to rounding are refused (D27), naming `entity`.
+    /// own ball. Two at that reach to rounding are refused (D27), naming `entity`. Each
+    /// set is asked only of the sets a grid puts within the farthest two balls can be one
+    /// (the tolerance, the two largest gaps and the rounding there), in the order a pass
+    /// over every pair takes, so the decisions and the first refusal are that pass's:
+    /// every pair asked, the work grew as the square of the crossings, which a plate's
+    /// pegs, their edges all as steep, put in one set (`tiedBalls`; the complexity
+    /// guards, 2026-12-07).
     fn ballsOf(self: *Filler, points: []const Vec3, gaps: []const f64, out: []Ball, entity: diagnostics.EntityRef) Error!void {
         const n = points.len;
         // Each point's set, and each set's ball, by the set's first point
@@ -942,16 +948,38 @@ const Filler = struct {
         defer set_points.deinit(self.allocator);
         var set_gaps: std.ArrayList(f64) = .empty;
         defer set_gaps.deinit(self.allocator);
+        var near: std.ArrayList(u32) = .empty;
+        defer near.deinit(self.allocator);
+        // The sets' first points, in the order the grid holds their balls
+        var firsts: std.ArrayList(u32) = .empty;
+        defer firsts.deinit(self.allocator);
+        // The points by set, each set's in index order
+        const by_set = try self.allocator.alloc(u32, n);
+        defer self.allocator.free(by_set);
         for (set, 0..) |*s, i| s.* = @intCast(i);
         for (out, points, gaps) |*o, q, g| o.* = .{ .centre = q, .gap = g };
         while (true) {
             // The sets' balls (each held by its first point) joined where one
             for (root, 0..) |*r, i| r.* = @intCast(i);
+            var largest: f64 = 0;
+            for (out, set, 0..) |o, s, i| if (s == i) {
+                largest = @max(largest, o.gap);
+            };
+            const limit = self.p.tol.xsect + 2 * largest;
+            const radius = limit + canonical.Comparison.distance(0, limit, self.p.decide.scale).band;
+            var cells = grid.Grid.init(2 * radius);
+            defer cells.deinit(self.allocator);
+            firsts.clearRetainingCapacity();
+            for (out, set, 0..) |o, s, i| if (s == i) {
+                cells.insert(self.allocator, @intCast(firsts.items.len), o.centre) catch |e| return gridError(self.diag, e);
+                try firsts.append(self.allocator, @intCast(i));
+            };
             var joined = false;
             for (0..n) |i| {
                 if (set[i] != i) continue;
-                for (i + 1..n) |j| {
-                    if (set[j] != j) continue;
+                try self.ballsNear(&cells, out[i].centre, radius, firsts.items, &near);
+                for (near.items) |j| {
+                    if (j <= i) continue;
                     work.add(.pave_merges, 1);
                     switch (self.p.decide.merged(vec.distance(out[i].centre, out[j].centre), out[i].gap, out[j].gap)) {
                         .same => {
@@ -968,18 +996,51 @@ const Filler = struct {
             if (!joined) return;
             // Each point in its set's component, each component's ball over its points
             for (set) |*s| s.* = findRoot(root, s.*);
-            for (0..n) |i| {
-                if (set[i] != i) continue;
+            for (by_set, 0..) |*b, i| b.* = @intCast(i);
+            std.mem.sort(u32, by_set, set, bySet);
+            var start: usize = 0;
+            while (start < n) {
+                const i = set[by_set[start]];
+                var end = start;
                 set_points.clearRetainingCapacity();
                 set_gaps.clearRetainingCapacity();
-                for (set, points, gaps) |s, q, g| if (s == i) {
-                    try set_points.append(self.allocator, q);
-                    try set_gaps.append(self.allocator, g);
-                };
+                while (end < n and set[by_set[end]] == i) : (end += 1) {
+                    try set_points.append(self.allocator, points[by_set[end]]);
+                    try set_gaps.append(self.allocator, gaps[by_set[end]]);
+                }
                 out[i] = Ball.of(set_points.items, set_gaps.items);
+                start = end;
             }
             for (out, set) |*o, s| o.* = out[s];
         }
+    }
+
+    fn bySet(set: []const u32, x: u32, y: u32) bool {
+        if (set[x] != set[y]) return set[x] < set[y];
+        return x < y;
+    }
+
+    /// The points `firsts[k]` of the items `k` of `cells` within `radius` of `q` (their
+    /// cells'), into `out` in ascending order.
+    fn ballsNear(self: *Filler, cells: *const grid.Grid, q: Vec3, radius: f64, firsts: []const u32, out: *std.ArrayList(u32)) Error!void {
+        out.clearRetainingCapacity();
+        const Collect = struct {
+            allocator: std.mem.Allocator,
+            firsts: []const u32,
+            out: *std.ArrayList(u32),
+            failed: bool = false,
+            fn visit(c: *@This(), k: u32) bool {
+                c.out.append(c.allocator, c.firsts[k]) catch {
+                    c.failed = true;
+                    return false;
+                };
+                return true;
+            }
+        };
+        var collect: Collect = .{ .allocator = self.allocator, .firsts = firsts, .out = out };
+        cells.query(q, radius, &collect, Collect.visit) catch |e| return gridError(self.diag, e);
+        if (collect.failed) return error.OutOfMemory;
+        std.mem.sort(u32, out.items, {}, std.sort.asc(u32));
     }
 
     /// `d ≤ limit`: a decision of the tolerance, `limit` the intersection tolerance (and a

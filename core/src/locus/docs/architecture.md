@@ -3044,7 +3044,12 @@ tree's queries) and holds each counter's ratio under 8 where the work is linear 
 a query, the overlay's nesting, the checker's holes against each other, sweeps along x
 alone, the hull's bookkeeping, Lawson's flips near a circle, the triangulator's crossing
 check and array status) are held under 20, or the star under a cap of its work, so none
-grows worse; each is listed in the test with its measured ratio, a finding to fix.
+grows worse; each is listed in the test with its measured ratio, a finding to fix. Fixed
+when the guards were written: the shells' sense measured the body's whole box once a
+shell (`integrals.shellSense` takes the body's place from its caller), the paves' balls
+of tied crossings asked every pair (`ballsOf` asks a grid's neighbours, in the same
+order), and the overlay's label seeds and face holes were looked for from the start for
+each component and face.
 
 **CI.** Locus's own `zig build test` runs in Debug and ReleaseSafe on Linux, macOS and
 Windows, and under wasmtime for `wasm32-wasi`, in KupCAD's workflow; allocation-failure
