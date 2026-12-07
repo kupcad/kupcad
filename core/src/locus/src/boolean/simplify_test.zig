@@ -937,3 +937,121 @@ test "simplify: an edge a hair past the minimum feature size is kept or collapse
         try testing.expectEqual(@as(usize, if (within) 8 else 9), body.counts().vertices);
     };
 }
+
+/// The test of a closed chain (audit W, W4's family in 3D): an inset face of another
+/// attribute on a cube's top, every vertex of its loop inside a chain. Its left side runs
+/// down from y = `INSET_TOP` to `-INSET_TOP` in six pieces, its points off x =
+/// `-INSET_TOP` by these many zones (audit W's W1 side: their least point in x is a vertex
+/// a run may pass); its other three sides are straight.
+const INSET_OFF = [_]f64{ 0, 0.3, -0.9, -0.3, -0.9, 0 };
+const INSET_TOP: f64 = 0.3;
+
+/// The inset's loop counter-clockwise about +z, from its point `start`, turned a quarter
+/// `quarter` times about the z axis (exactly), mirrored in x when `mirrored`.
+fn insetLoop(start: usize, quarter: usize, mirrored: bool) [INSET_OFF.len + 3]Vec3 {
+    var base: [INSET_OFF.len + 3]Vec3 = undefined;
+    base[0] = .{ -INSET_TOP, -INSET_TOP, 1 };
+    base[1] = .{ INSET_TOP, -INSET_TOP, 1 };
+    base[2] = .{ INSET_TOP, INSET_TOP, 1 };
+    // Down the left side, from its top
+    for (INSET_OFF, 0..) |off, k| {
+        const y = INSET_TOP - 2 * INSET_TOP * @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(INSET_OFF.len));
+        base[3 + k] = .{ -INSET_TOP + off * tol.xsect, y, 1 };
+    }
+    var out: [INSET_OFF.len + 3]Vec3 = undefined;
+    for (&out, 0..) |*p, i| {
+        // Mirrored, the loop runs the other way to stay counter-clockwise
+        const k = if (mirrored) (start + base.len - i) % base.len else (start + i) % base.len;
+        var q = base[k];
+        if (mirrored) q[0] = -q[0];
+        for (0..quarter) |_| {
+            const was = q;
+            q = .{ -was[1], was[0], was[2] };
+        }
+        p.* = q;
+    }
+    return out;
+}
+
+/// The cube from (-0.5, -0.5, 0) to (0.5, 0.5, 1) with the inset `inner` on its top, of
+/// attribute 1; every edge on a line of its own.
+fn insetCube(inner: []const Vec3) !Body {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var b = try primitives.Builder.init(testing.allocator, tol, .solid, &diag);
+    defer b.deinit();
+    errdefer b.body.deinit();
+    const corners = [_]Vec3{
+        .{ -0.5, -0.5, 0 }, .{ 0.5, -0.5, 0 }, .{ 0.5, 0.5, 0 }, .{ -0.5, 0.5, 0 },
+        .{ -0.5, -0.5, 1 }, .{ 0.5, -0.5, 1 }, .{ 0.5, 0.5, 1 }, .{ -0.5, 0.5, 1 },
+    };
+    var v: [8 + INSET_OFF.len + 3]types.VertexIndex = undefined;
+    for (corners, 0..) |p, i| v[i] = try b.vertex(p);
+    for (inner, 0..) |p, i| v[8 + i] = try b.vertex(p);
+    var own: std.AutoHashMapUnmanaged([2]u32, geometry.CurveRef) = .empty;
+    defer own.deinit(testing.allocator);
+    // The five faces about the top, counter-clockwise about their outward normals
+    const cycles = [_][4]u8{ .{ 0, 3, 2, 1 }, .{ 0, 1, 5, 4 }, .{ 1, 2, 6, 5 }, .{ 2, 3, 7, 6 }, .{ 3, 0, 4, 7 } };
+    const normals = [_]Vec3{ vec.neg(vec.Z3), vec.neg(vec.Y3), vec.X3, vec.Y3, vec.neg(vec.X3) };
+    var side_edges: [5][4]sew.EdgeSpec = undefined;
+    var top_outer: [4]sew.EdgeSpec = undefined;
+    var top_hole: [INSET_OFF.len + 3]sew.EdgeSpec = undefined;
+    var inset_edges: [INSET_OFF.len + 3]sew.EdgeSpec = undefined;
+    var side_loops: [5][1]sew.LoopSpec = undefined;
+    var faces: [7]sew.FaceSpec = undefined;
+    for (cycles, normals, 0..) |cycle, n, f| {
+        for (cycle, 0..) |c, k| side_edges[f][k] = try ownLine(&b, &own, v[c], v[cycle[(k + 1) % 4]]);
+        side_loops[f] = .{.{ .edges = &side_edges[f] }};
+        faces[f] = try planeFace(&b, corners[cycle[0]], corners[cycle[1]], n, &side_loops[f]);
+    }
+    const m = inner.len;
+    for ([4]u8{ 4, 5, 6, 7 }, 0..) |c, k| top_outer[k] = try ownLine(&b, &own, v[c], v[4 + (k + 1) % 4]);
+    for (0..m) |k| {
+        inset_edges[k] = try ownLine(&b, &own, v[8 + k], v[8 + (k + 1) % m]);
+        top_hole[k] = try ownLine(&b, &own, v[8 + (m - k) % m], v[8 + (2 * m - k - 1) % m]);
+    }
+    const top_loops = [_]sew.LoopSpec{ .{ .edges = &top_outer }, .{ .edges = top_hole[0..m] } };
+    const inset_loops = [_]sew.LoopSpec{.{ .edges = inset_edges[0..m] }};
+    faces[5] = try planeFace(&b, corners[4], corners[5], vec.Z3, &top_loops);
+    faces[6] = try planeFace(&b, corners[4], corners[5], vec.Z3, &inset_loops);
+    faces[6].attribute = 1;
+    return b.finish(&faces, .outer);
+}
+
+/// A face on the plane through `o` with x toward `x_to` and normal `n`, its loops `loops`,
+/// its UV box their points'.
+fn planeFace(b: *primitives.Builder, o: Vec3, x_to: Vec3, n: Vec3, loops: []const sew.LoopSpec) !sew.FaceSpec {
+    var holds: std.ArrayList(Vec3) = .empty;
+    defer holds.deinit(testing.allocator);
+    for (loops) |l| for (l.edges) |e| try holds.append(testing.allocator, b.body.point(e.start));
+    const plane = try b.facingPlane(geometry.Frame.init(o, vec.normalized(vec.sub(x_to, o)).?, n), holds.items);
+    const frame = b.body.geometry.planes.items[plane.surface.index].frame;
+    var uv = geometry.Box2.empty;
+    for (holds.items) |p| {
+        const l = frame.toLocal(p);
+        uv.grow(.{ l[0], l[1] });
+    }
+    return .{ .surface = plane.surface, .same_sense = plane.same_sense, .loops = loops, .uv_box = uv };
+}
+
+test "simplify: a closed chain's runs are decided over every start, not from its least vertex: the same count started anywhere, turned a quarter and mirrored (audit W, W4)" {
+    // The inset's loop is a closed chain (every vertex has its two edges): walked from its
+    // least vertex in coordinates, the start was a vertex of the wavy side a run passes
+    // in one frame and a corner in another, and the count followed (audit W's W1 side)
+    var want: ?usize = null;
+    for (0..INSET_OFF.len + 3) |start| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
+        errdefer std.debug.print("start {d}, quarter {d}, mirrored {}\n", .{ start, quarter, mirrored });
+        const inner = insetLoop(start, quarter, mirrored);
+        var body = try insetCube(&inner);
+        defer body.deinit();
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        try simplify.run(&body, &diag, null);
+        try expectValidAt(&body, .global);
+        const edges = body.counts().edges;
+        if (want) |w| try testing.expectEqual(w, edges) else want = edges;
+    };
+    // The cube's 12 edges and the inset's four: its left side one edge, every point
+    // within the tolerance of the line between its ends
+    try testing.expectEqual(@as(usize, 12 + 4), want.?);
+}

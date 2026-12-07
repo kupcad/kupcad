@@ -219,7 +219,7 @@ locus/
     root.zig          public API: Body, Tolerance, Resolution, ops, results, check, io
     math/             vec.zig mat.zig predicates.zig (exact orient/incircle) ray_crossing.zig (point in a loop of lines and arcs) area.zig (a ring's signed area, about its first point, with its rounding) solve.zig (Newton, LM, Jacobi)
     tolerance.zig     Tolerance, Resolution
-    geometry/         types.zig curves.zig pcurves.zig surfaces.zig nurbs.zig arena.zig
+    geometry/         types.zig curves.zig pcurves.zig surfaces.zig nurbs.zig arena.zig runs.zig (the fewest runs of a chain)
     topology/         types.zig body.zig euler.zig traverse.zig check.zig tags.zig bbox.zig integrals.zig
     spatial/          aabb.zig grid.zig (hashed welding grid) bvh.zig (preorder flat)
     sketch/           region.zig overlay.zig offset.zig hull.zig contours.zig
@@ -1823,7 +1823,10 @@ importing only those before it, which the layering test holds):**
   by `kemr` (never an edge with a copy either); `kevJoin` along
   chains of edges through vertices of two line edges, counted over the whole body, each
   chain decided whole (the fewest runs of its edges each held by a line of theirs, found
-  exactly by dynamic programming over its vertices; of runs as few, the ones whose lines
+  exactly by dynamic programming over its vertices, `geometry/runs.zig`, the one
+  programme the sketch's cycles take too, §7.5; a closed chain over every start a run
+  through its vertex 0 can have, not from its vertex least in coordinates, which a turn
+  of the frame moves, audit W's W4 family, 2026-12-07; of runs as few, the ones whose lines
   lie nearest the points they hold, the least sum of each run's points off its line, by
   the same programme, so the same runs whichever end the chain is walked from, and two
   ways as near to rounding refused, `at_tolerance`: the last run the longest, the chain's

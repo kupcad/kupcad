@@ -49,6 +49,8 @@ const canonical = @import("../geometry/canonical.zig");
 const incidence = @import("../geometry/incidence.zig");
 const check = @import("../topology/check.zig");
 const cover = @import("../topology/cover.zig");
+const chain_runs = @import("../geometry/runs.zig");
+const Stray = chain_runs.Stray;
 const Body = body_mod.Body;
 const Diagnostics = diagnostics.Diagnostics;
 const CurveRef = @import("../geometry/types.zig").CurveRef;
@@ -327,11 +329,12 @@ fn chainPair(body: *const Body, v: types.VertexIndex, uses: u32, diag: *Diagnost
 }
 
 /// Edges end to end through vertices inside a chain: `vertices` one more than `edges`,
-/// edge `i` between vertices `i` and `i + 1`. A closed chain starts and ends at its
-/// vertex least in coordinates (a corner of its hull, whatever the numbering).
+/// edge `i` between vertices `i` and `i + 1`. A closed chain is walked round twice
+/// (`round`), wherever it starts.
 const Chain = struct {
     vertices: std.ArrayList(types.VertexIndex) = .empty,
     edges: std.ArrayList(types.EdgeIndex) = .empty,
+    closed: bool = false,
 
     fn deinit(self: *Chain, allocator: std.mem.Allocator) void {
         self.vertices.deinit(allocator);
@@ -364,34 +367,24 @@ const Chain = struct {
             const pair = pairs[@backingInt(at)] orelse break;
             edge = if (pair[0] == edge) pair[1] else pair[0];
         }
-        if (chain.vertices.items[0] == chain.vertices.items[chain.vertices.items.len - 1]) try chain.rotateToLeast(allocator, body);
+        if (chain.vertices.items[0] == chain.vertices.items[chain.vertices.items.len - 1]) try chain.round(allocator);
         return chain;
     }
 
-    /// A closed chain restarted at its vertex least in coordinates.
-    fn rotateToLeast(self: *Chain, allocator: std.mem.Allocator, body: *const Body) error{OutOfMemory}!void {
+    /// A closed chain walked round twice, so that a run may pass its first vertex
+    /// (`chain_runs.decideClosed`): vertex `k + n` is vertex `k`, edge `k + n` edge `k`.
+    fn round(self: *Chain, allocator: std.mem.Allocator) error{OutOfMemory}!void {
         const n = self.edges.items.len;
-        var least: usize = 0;
-        for (1..n) |i| if (lessPoint(body.point(self.vertices.items[i]), body.point(self.vertices.items[least]))) {
-            least = i;
-        };
-        if (least == 0) return;
-        const vertices = try allocator.alloc(types.VertexIndex, n + 1);
-        defer allocator.free(vertices);
-        const edges = try allocator.alloc(types.EdgeIndex, n);
-        defer allocator.free(edges);
-        for (0..n) |i| {
-            vertices[i] = self.vertices.items[(least + i) % n];
-            edges[i] = self.edges.items[(least + i) % n];
-        }
-        vertices[n] = vertices[0];
-        @memcpy(self.vertices.items, vertices);
-        @memcpy(self.edges.items, edges);
+        try self.edges.ensureTotalCapacity(allocator, 2 * n);
+        try self.vertices.ensureTotalCapacity(allocator, 2 * n + 1);
+        self.edges.appendSliceAssumeCapacity(self.edges.items[0..n]);
+        self.vertices.appendSliceAssumeCapacity(self.vertices.items[1 .. n + 1]);
+        self.closed = true;
     }
 };
 
 /// Vertices `lo` to `hi` of a chain become one edge on `line`.
-const Run = struct { lo: usize, hi: usize, line: RunLine };
+const Run = chain_runs.Run(RunLine);
 
 /// The line a run is joined on: a record of one of its edges' (D28), or the line through
 /// the run's two ends (`throughEnds`), where two records hold it as near the faces to
@@ -403,141 +396,60 @@ fn otherEnd(body: *const Body, e: types.EdgeIndex, v: types.VertexIndex) types.V
     return if (edge.start == v) edge.end else edge.start;
 }
 
-fn lessPoint(a: vec.Vec3, b: vec.Vec3) bool {
-    for (0..3) |i| if (a[i] != b[i]) return a[i] < b[i];
-    return false;
-}
-
 /// The runs of `chain`: the fewest edges it can be made, each run of its edges one edge on
-/// a line of theirs that holds them (`hold`), found exactly by dynamic programming over its
-/// vertices (the least count of runs to each vertex, a run ending there from any vertex
-/// before it that a line holds it to). Geometry alone decides how many edges the chain
-/// keeps, never the order the vertices are numbered in nor where the chain is placed.
-/// Douglas–Peucker's split at the vertex farthest from the chord decided it by which of
-/// two vertices was farther, a difference the rounding of the placement could not
-/// resolve: two vertices 5.135159e-6 and 5.135130e-6 from the chord, apart by 2.9e-11, in
-/// place the one farther and the other three joined, moved whole 3e5 out tied to rounding
-/// (a band of 4e-9 there) and no run joined (the solids fuzzer, cm, 2026-11-22; cd, the
-/// exact tie, before it). A run held only to rounding (`at_tolerance`) is refused when the
-/// count depends on it, counted either way; else the count without it is taken.
+/// a line of theirs that holds them (`hold`), decided by the one programme for chains
+/// of pieces (`chain_runs.decide`, shared with the sketch's cycles): geometry alone
+/// decides how many edges the chain keeps and which vertices stay, never the order the
+/// vertices are numbered in nor where the chain is placed. Douglas–Peucker's split at the vertex
+/// farthest from the chord decided it by which of two vertices was farther, a difference
+/// the rounding of the placement could not resolve: two vertices 5.135159e-6 and
+/// 5.135130e-6 from the chord, apart by 2.9e-11, in place the one farther and the other
+/// three joined, moved whole 3e5 out tied to rounding (a band of 4e-9 there) and no run
+/// joined (the solids fuzzer, cm, 2026-11-22; cd, the exact tie, before it). A run held
+/// only to rounding is refused when the count depends on it (`at_tolerance`).
 ///
 /// Of runs as few, the ones whose lines lie nearest the points they hold (the least sum of
-/// `Holds.stray`, each run's points off its line; the same dynamic programme, exactly, so
-/// the same runs whichever end the chain is walked from), so geometry decides which
-/// vertices stay as well as how many. The last run the longest, the chain's own order,
-/// picked among them before: the chain is walked from its edge of least index, which the
-/// operands' order and a mirror's reversed loops change, and a hull's edge along a wall's
-/// top joined across two pieces kept a vertex 0.11 along it one way round and another the
-/// other, mirrored too (the replay of dj under the sweep of ties, 2026-11-30); a later
-/// pass then kept a vertex more one way (fn, 79 against 78 vertices mirrored). Two ways as
-/// near to rounding (a chain symmetric end for end, or near it) leave the vertices kept
-/// to the rounding: refused (`at_tolerance`), as a count that depends on it is.
-fn decide(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, absorbed: *const Absorbed, runs: *std.ArrayList(Run), diag: *Diagnostics) Error!void {
+/// `Holds.stray`), so geometry decides which vertices stay as well as how many. The last
+/// run the longest, the chain's own order, picked among them before: the chain is walked
+/// from its edge of least index, which the operands' order and a mirror's reversed loops
+/// change, and a hull's edge along a wall's top joined across two pieces kept a vertex
+/// 0.11 along it one way round and another the other, mirrored too (the replay of dj under
+/// the sweep of ties, 2026-11-30); a later pass then kept a vertex more one way (fn, 79
+/// against 78 vertices mirrored). Two ways as near to rounding (a chain symmetric end for
+/// end, or near it) are refused (`at_tolerance`), as a count that depends on it is.
+///
+/// A closed chain (every vertex inside it) is decided over every start
+/// (`chain_runs.decideClosed`), on the chain walked round twice: not from its vertex
+/// least in coordinates, which a turn of the frame moves (audit W, W4's family: an inset
+/// face's loop, its least vertex one a run passes in one frame and a corner in another,
+/// kept eight edges one way and four the other).
+fn decide(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, absorbed: *const Absorbed, out: *std.ArrayList(Run), diag: *Diagnostics) Error!void {
+    const ctx: ChainHold = .{ .allocator = allocator, .body = body, .chain = chain, .absorbed = absorbed };
     const n = chain.edges.items.len;
-    if (n < 2) return;
-    // The least count of runs to each vertex: without the runs held to rounding, and with
-    // them; the vertex each least run (without) starts at, and its line; how far the
-    // chosen runs to it stray from their lines in all, and whether another way there of as
-    // many runs strays as far to rounding
-    const least = try allocator.alloc(usize, 2 * (n + 1));
-    defer allocator.free(least);
-    const without = least[0 .. n + 1];
-    const with = least[n + 1 ..];
-    const from = try allocator.alloc(usize, n + 1);
-    defer allocator.free(from);
-    const line = try allocator.alloc(?RunLine, n + 1);
-    defer allocator.free(line);
-    const stray = try allocator.alloc(Stray, n + 1);
-    defer allocator.free(stray);
-    const tied = try allocator.alloc(?Tie, n + 1);
-    defer allocator.free(tied);
-    var ways: std.ArrayList(Way) = .empty;
-    defer ways.deinit(allocator);
-    without[0] = 0;
-    with[0] = 0;
-    stray[0] = .{};
-    tied[0] = null;
-    var rounding: ?struct { comparison: canonical.Comparison, edge: types.EdgeIndex } = null;
-    for (1..n + 1) |j| {
-        with[j] = with[j - 1] + 1;
-        // Every way to vertex `j` of the least count: the last edge alone, or a run held
-        ways.clearRetainingCapacity();
-        try ways.append(allocator, .{ .from = j - 1, .count = without[j - 1] + 1, .line = null, .stray = stray[j - 1] });
-        for (0..j - 1) |i| {
-            switch (try hold(allocator, body, chain, absorbed, i, j)) {
-                .held => |held| {
-                    try ways.append(allocator, .{ .from = i, .count = without[i] + 1, .line = held.line, .stray = stray[i].plus(held.stray) });
-                    with[j] = @min(with[j], with[i] + 1);
-                },
-                .apart => {},
-                .at_tolerance => |c| {
-                    with[j] = @min(with[j], with[i] + 1);
-                    if (rounding == null) rounding = .{ .comparison = c, .edge = chain.edges.items[i] };
-                },
-            }
-        }
-        var best = ways.items[0];
-        for (ways.items[1..]) |w| {
-            if (w.count < best.count or (w.count == best.count and w.stray.sum < best.stray.sum)) best = w;
-        }
-        without[j] = best.count;
-        from[j] = best.from;
-        line[j] = best.line;
-        stray[j] = best.stray;
-        tied[j] = tied[best.from];
-        for (ways.items) |w| {
-            if (w.from == best.from or w.count != best.count) continue;
-            const comparison = best.stray.against(w.stray);
-            if (@abs(comparison.measured - comparison.limit) <= comparison.band) tied[j] = .{ .comparison = comparison, .edge = chain.edges.items[w.from] };
-        }
-    }
-    if (with[n] != without[n]) {
-        const r = rounding.?;
-        return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, @backingInt(r.edge)), .label = "edges meeting end to end, on one line or not, to within rounding", .measured = r.comparison.measured, .threshold = r.comparison.limit });
-    }
-    if (tied[n]) |t| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, @backingInt(t.edge)), .label = "edges meeting end to end, joined as few either way on lines as near their vertices to within rounding", .measured = t.comparison.measured, .threshold = t.comparison.limit });
-    var j = n;
-    while (j > 0) : (j = from[j]) {
-        if (line[j]) |held| try runs.append(allocator, .{ .lo = from[j], .hi = j, .line = held });
-    }
+    const refused = if (chain.closed) try chain_runs.decideClosed(RunLine, allocator, n / 2, ctx, out) else try chain_runs.decide(RunLine, allocator, n, ctx, out);
+    const r = refused orelse return;
+    const edge = chain.edges.items[r.piece];
+    return switch (r.reason) {
+        .count_at_rounding => diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, @backingInt(edge)), .label = "edges meeting end to end, on one line or not, to within rounding", .measured = r.comparison.measured, .threshold = r.comparison.limit }),
+        .tied => diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, @backingInt(edge)), .label = "edges meeting end to end, joined as few either way on lines as near their vertices to within rounding", .measured = r.comparison.measured, .threshold = r.comparison.limit }),
+    };
 }
 
-/// How far the points a run's line holds lie off it (`lineHolds`), summed over the runs a
-/// way along a chain takes, and the rounding of that sum (each measure's D27 band added).
-const Stray = struct {
-    sum: f64 = 0,
-    band: f64 = 0,
+/// `hold` as `chain_runs` asks it.
+const ChainHold = struct {
+    allocator: std.mem.Allocator,
+    body: *const Body,
+    chain: *const Chain,
+    absorbed: *const Absorbed,
 
-    fn plus(self: Stray, other: Stray) Stray {
-        return .{ .sum = self.sum + other.sum, .band = self.band + other.band };
-    }
-
-    fn add(self: *Stray, c: canonical.Comparison) void {
-        self.sum += c.measured;
-        self.band += c.band;
-    }
-
-    /// The two sums compared, as one at the other to rounding (`decide`'s tie).
-    fn against(self: Stray, other: Stray) canonical.Comparison {
-        return .{ .measured = other.sum, .limit = self.sum, .band = self.band + other.band };
+    pub fn holdRun(self: ChainHold, lo: usize, hi: usize) Error!Hold {
+        return hold(self.allocator, self.body, self.chain, self.absorbed, lo, hi);
     }
 };
 
-/// A way to a vertex of a chain (`decide`): from vertex `from`, the run's count to it, the
-/// line its last run is joined on (null: the last edge kept alone) and how far its runs
-/// stray.
-const Way = struct { from: usize, count: usize, line: ?RunLine, stray: Stray };
-
-/// Two ways to a vertex of a chain as few and as near their points to rounding (`decide`):
-/// the comparison of their strays and an edge of the other way.
-const Tie = struct { comparison: canonical.Comparison, edge: types.EdgeIndex };
-
 /// Whether a line holds vertices `lo` to `hi` of `chain` (`hold`), not yet taken: held on
 /// the line, apart, or at the tolerance to rounding.
-const Hold = union(enum) { held: Held, apart, at_tolerance: canonical.Comparison };
-
-/// A run held: the line it is joined on, and how far the points that line holds stray from it.
-const Held = struct { line: RunLine, stray: Stray = .{} };
+const Hold = chain_runs.Hold(RunLine);
 
 /// A record of the run's edges whose line holds it, and how far that line lies off the
 /// chain's faces (`hold`'s candidates).
