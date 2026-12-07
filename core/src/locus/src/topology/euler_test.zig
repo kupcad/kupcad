@@ -565,6 +565,58 @@ test "mevSplitVertex and kevMerge: a vertex's fan moves to a new vertex and merg
     try testing.expect(before.eql(&after));
 }
 
+test "kevMergeCopies: a copy that is a spur in another shell's face leaves its loop, the spur's root kept or its tip" {
+    // A solid touching another's face along a short edge: the edge's copy a spur in the
+    // face's loop, which the collapse takes with the edge (the locus_solids session on
+    // b2ca647d, ib: a spur copy was refused, and the boolean's result kept an edge too short)
+    for ([_]bool{ true, false }) |keep_root| {
+        var kit = try sweptCube(testing.allocator, .{ 0, 1, 2, 3 }, .{ 4, 5, 6, 7 }, .{ 0, 1, 2, 3 }, .{ 0, 1, 2, 3 }, Kit.BOTTOM, Kit.TOP, .{ Kit.FRONT, Kit.RIGHT, Kit.BACK, Kit.LEFT });
+        defer kit.deinit();
+        const b = &kit.body;
+        // The cube's corner 0 split, its edge up on a new vertex (`kevMerge`'s test)
+        const a = kit.coedgeFromTo(0, 4);
+        var it = traverse.Umbrella.initFrom(b, a);
+        _ = try it.next();
+        const r = try euler.mevSplitVertex(b, a, (try it.next()).?, kit.points[0], try kit.line(0, 4));
+        const keep = b.coedgeStart(r.out);
+        const gone = b.coedgeEnd(r.out);
+        // A second shell, a square lamina, with a spur into its first face from a corner
+        const corners = [4]Vec3{ .{ 2, 0, 0 }, .{ 3, 0, 0 }, .{ 3, 1, 0 }, .{ 2, 1, 0 } };
+        var points: [4]geometry.PointIndex = undefined;
+        for (corners, &points) |p, *q| q.* = try b.geometry.addPoint(testing.allocator, p);
+        const start = try euler.mvfs(b, points[0], kit.planes[Kit.BOTTOM], true, .outer);
+        var after: CoedgeIndex = .none;
+        var from = start.vertex;
+        var ring: [4]CoedgeIndex = undefined;
+        for (1..4) |i| {
+            const s = try euler.mevSpur(b, start.loop, after, from, points[i], try kit.line(0, 1));
+            ring[i - 1] = s.out;
+            ring[i] = s.back;
+            after = s.out;
+            from = s.vertex;
+        }
+        _ = try euler.mef(b, ring[0], b.coedge(ring[2]).partner, try kit.line(0, 1), kit.planes[Kit.TOP], true);
+        const loop = b.coedge(ring[0]).loop;
+        const tip_point = try b.geometry.addPoint(testing.allocator, .{ 2.5, 0.5, 0 });
+        const spur = try euler.mevSpur(b, loop, b.coedge(ring[0]).prev, start.vertex, tip_point, try kit.line(0, 1));
+        const length = try traverse.loopLength(b, loop);
+        // The spur's root on the edge's vertex kept and its tip on the vertex gone, or the
+        // other way round
+        try euler.mergeVertices(b, if (keep_root) keep else gone, start.vertex);
+        try euler.mergeVertices(b, if (keep_root) gone else keep, spur.vertex);
+        try expectValid(b, .structural);
+        const before = b.counts();
+        try euler.kevMergeCopies(b, &.{ r.out, if (keep_root) spur.out else spur.back });
+        try expectValid(b, .structural);
+        const counts = b.counts();
+        try testing.expectEqual(before.vertices - 1, counts.vertices);
+        try testing.expectEqual(before.edges - 2, counts.edges);
+        try testing.expectEqual(length - 2, try traverse.loopLength(b, loop));
+        try testing.expect(b.vertex(gone).tombstone and !b.vertex(keep).tombstone);
+        try testing.expectEqual(keep, b.coedgeStart(b.vertex(keep).coedge));
+    }
+}
+
 test "kemr and mekr: a bridge edge goes leaving a ring, and comes back joining it" {
     var kit = try Kit.init(testing.allocator);
     defer kit.deinit();

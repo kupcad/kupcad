@@ -30,7 +30,8 @@
 //!   there, their ranges taken to it and its gap grown to hold their lines (`coverLine`), when neither of its faces is left with fewer than
 //!   three edges; a sliver that would be is left for the checker to refuse. Where solids
 //!   touch along it, its copies collapse with it, each solid's edges moved (OCCT's small
-//!   edge removal replaces the vertex in every edge that shares it). (The paves keep
+//!   edge removal replaces the vertex in every edge that shares it), a copy that is a spur
+//!   in a face's loop (a solid touching the face along the edge) leaving that loop. (The paves keep
 //!   merged vertices further apart than the intersection tolerance, so this is for what a
 //!   vertex merge moved: two vertices of one operand each moved toward the other.)
 //!
@@ -989,8 +990,14 @@ fn copiesOf(body: *const Body, e: types.EdgeIndex, out: *[MAX_COPIES]types.EdgeI
 }
 
 /// Whether short edges `copies` (an edge and its copies) may collapse: each between two
-/// faces, two loops, and neither loop left with fewer than three edges once every short
-/// edge in it (`short`, the pass's) is gone. Against the edges gone so far, it went by the
+/// faces, two loops, or a spur in one loop (a solid touching the face along the edge: its
+/// two coedges one after the other, which leave the loop as the edge goes), and no loop
+/// left with fewer than three edges once every short edge in it (`short`, the pass's) is
+/// gone. A copy that was a spur taken for none, a hull's corner 2e-5 inside a thin
+/// plate's side and 2.5e-5 under its top, its section by the top merged into an edge of
+/// 1.39e-5 along which the hull touched the top, was left, and the union's own result had
+/// an edge too short (`NotValid`), where the difference collapsed the hull's edge into
+/// its corner (the locus_solids session on b2ca647d, ib). Against the edges gone so far, it went by the
 /// edges' order, which a mirror reverses: a sliver face between a box's top and a side
 /// 2·zone + 1e-12 across, its two short edges each in the margin, kept the corner at one
 /// end in place and at the other mirrored, the first edge taken going and the second left
@@ -1001,7 +1008,8 @@ fn collapsible(body: *const Body, copies: []const types.EdgeIndex, short: []cons
         const c = body.edge(copy).coedge;
         if (c == .none) return false;
         const p = body.coedge(c).partner;
-        if (p == .none or body.coedge(c).loop == body.coedge(p).loop) return false;
+        if (p == .none) return false;
+        if (body.coedge(c).loop == body.coedge(p).loop and body.coedge(c).next != p and body.coedge(p).next != c) return false;
         if ((try keptOf(body, body.coedge(c).loop, short, diag)) < 3) return false;
         if ((try keptOf(body, body.coedge(p).loop, short, diag)) < 3) return false;
     }

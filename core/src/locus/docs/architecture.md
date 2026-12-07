@@ -1263,7 +1263,12 @@ Hoffmann's once-only incidence rule and OCCT's "paves" vocabulary:
    edge 1e-9 past `δ` was kept in place and collapsed 3e5 out, the audit of 2026-12-06, F1;
    whether one may go decided against every short edge of the pass, a loop keeping three
    edges once all its short ones go, not against those the edges' order took first: a
-   sliver face's two short edges kept one corner in place and the other mirrored)
+   sliver face's two short edges kept one corner in place and the other mirrored; with
+   every copy, one a spur in a face's loop where a solid touches the face along the edge
+   leaving that loop, as OCCT's small edge removal takes the edge out of every wire that
+   uses it: none that was a spur taken, a hull's corner a tolerance inside a thin plate
+   left the union an edge of 1.39e-5, `NotValid`, where the difference collapsed it, find
+   ib, 2026-12-07)
    into the end nearer the lines that move to it (`cheaperEnd`:
    the end whose largest distance from the other end's edges' lines is the smaller, each
    end its own point as the paves merged it; kept at its start, which goes by the way the

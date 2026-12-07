@@ -1113,6 +1113,22 @@ const IA_FAR_TURN = 1e-9;
 const IA_FAR: vec.Vec3 = .{ 1e5, -2e5, 3e5 };
 const IA_CUTTER_NUDGE = 1.9999999943156583e-5;
 const IA_CUTTER_NUDGES = [_]f64{ IA_CUTTER_NUDGE, IA_CUTTER_NUDGE - 6e-14, IA_CUTTER_NUDGE + 6e-14, IA_CUTTER_NUDGE - 1e-13, IA_CUTTER_NUDGE + 1e-13, IA_CUTTER_NUDGE - 1e-12, IA_CUTTER_NUDGE + 1e-12, IA_CUTTER_NUDGE - 1e-9 };
+/// Find ib (the locus_solids session on b2ca647d, run 10266), as the fuzzer drew it, all at
+/// the tests' zone: the hull of `IB_HULL` nudged `IB_HULL_NUDGE`, its lowest corner in the
+/// middle plane of the plate with a gap of `IB_PLATE_XSECTS` tolerances about `IB_PLATE_AT`
+/// across `IB_PLATE_LO` to `IB_PLATE_HI`, nudged `IB_PLATE_NUDGE`, 2e-5 inside the plate's
+/// side at y = 3 and 2.5e-5 under its top; for the family the hull shifted each of
+/// `IB_HULL_SHIFTS` more in y (the corner from the tolerance to 3e-5 inside the side) and
+/// the plate each of `IB_PLATE_LIFTS` more in z (the corner 2e-5 to 3e-5 under the top).
+const IB_HULL = [_]vec.Vec3{ .{ 2, 2, 3 }, .{ 1, 4, 3 }, .{ 3, 3, 1 }, .{ 2, 4, 4 } };
+const IB_HULL_NUDGE: vec.Vec3 = .{ 5e-6, 2.000000005684342e-5, 2e-3 };
+const IB_PLATE_XSECTS: f64 = 2.5;
+const IB_PLATE_AT: vec.Vec3 = .{ 4, 3, 1 };
+const IB_PLATE_LO: vec.Vec3 = .{ 1, 3, 1 };
+const IB_PLATE_HI: vec.Vec3 = .{ 4, 4, 4 };
+const IB_PLATE_NUDGE: vec.Vec3 = .{ -1.9999999943156583e-5, 0, 2e-3 };
+const IB_HULL_SHIFTS = [_]f64{ 0, -1e-5, -5e-6, 5e-6, 1e-5 };
+const IB_PLATE_LIFTS = [_]f64{ 0, -5e-6, 5e-6 };
 /// Find hc (the locus session on e2f02498, run 763093), as the fuzzer drew it, all at the
 /// tests' zone: the hull of `HC_HULL` nudged `HC_HULL_NUDGE`, its y each of
 /// `HC_HULL_LIFTS`, joined with the box over `HC_BOX` scaled `HC_BOX_SCALE` and nudged
@@ -6075,4 +6091,82 @@ test "Fuzz chains: a sheet whose corner is a rounding past the zone from an edge
     }
     // Some of the far moves of the find's corner, and none in place
     try testing.expect(refused > 0);
+}
+
+/// Find ib's operands (`IB_HULL` …), the hull shifted `shift` more in y and the plate
+/// `lift` more in z, both moved by `move`.
+fn ibOperands(shift: f64, lift: f64, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &IB_HULL, diag);
+    defer hull_shape.deinit();
+    var hull_body = try euPlaced(&hull_shape, 0, null, vec.ZERO3, vec.add(IB_HULL_NUDGE, .{ 0, shift, 0 }), diag);
+    defer hull_body.deinit();
+    const gap: GapShape = .{ .kind = .plate, .at = IB_PLATE_AT, .lo = IB_PLATE_LO, .hi = IB_PLATE_HI, .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, IB_PLATE_XSECTS).? };
+    var plate_shape = try gap.build(tol, diag);
+    defer plate_shape.deinit();
+    var plate = try euPlaced(&plate_shape, 0, null, vec.ZERO3, vec.add(IB_PLATE_NUDGE, .{ 0, 0, lift }), diag);
+    defer plate.deinit();
+    var a = try transform.transform(talloc.allocator(), &hull_body, move, .{}, diag);
+    errdefer a.deinit();
+    return .{ a, try transform.transform(talloc.allocator(), &plate, move, .{}, diag) };
+}
+
+test "Fuzz solids: a short edge where a solid touches a face along it collapses with the face's spur, a hull's corner a rounding inside a thin plate, joined as cut, the step moved whole, mirrored and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find ib on b2ca647d (run 10266): hull ∪ plate, the hull's
+    // lowest corner in the plate's middle plane, 2e-5 inside its side and 2.5e-5 under its
+    // top. The paves merged the corners of the hull's section by the top, a triangle a
+    // tolerance across, into two vertices 1.39e-5 apart: the hull above touched the top
+    // along the edge between them, its copy a spur in the top's loop. Simplification
+    // collapses an edge under the minimum feature size with its copies, but took none
+    // that was a spur, and left this one: the union's own result had an edge too short,
+    // `NotValid`, where the difference collapsed the hull's edge into its corner and the
+    // intersection was empty. A spur copy leaves its loop as the edge collapses
+    // (`simplify.collapsible`, `euler.kevMergeCopies`), OCCT's small edge removal taking
+    // the edge out of every wire that uses it. The step either way round through the solids
+    // oracles; the chain moved whole by the families' moves, and mirrored
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var operands = try ibOperands(0, 0, &MOVES[0], &diag);
+    defer for (&operands) |*body| body.deinit();
+    var result = try solid_boolean.tests.sound(&operands[0], &operands[1], .@"union");
+    defer result.deinit();
+    try testing.expectEqual(@as(u32, 2), result.counts().shells);
+    _ = try expectStepEitherWay(&operands[0], &operands[1], &diag);
+    const steps = [_]oracle.Step{.{ .other = operands[1], .op = .@"union" }};
+    for (MOVES[1..], 1..) |move, m| if (!test_moves.of(m).mirrored) {
+        errdefer std.debug.print("moved whole by the families' move {d}\n", .{m});
+        try oracle.expectMovedWhole(&operands[0], &steps, &result, &move, vec.length(move.translation) + SOLID_REACH, &diag);
+    };
+    try oracle.expectMirrored(&operands[0], &steps, &result, SOLID_REACH, &diag);
+}
+
+test "Fuzz solids: a short edge where a solid touches a face along it, the hull's corner nearer and farther from the plate's side and top, decided alike turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // Find ib's family: the hull shifted by each of `IB_HULL_SHIFTS` in y and the plate by
+    // each of `IB_PLATE_LIFTS` in z, the step moved by each of the moves, every operation
+    // either way round through the solids oracles; mirrored as not, in place and far out (a
+    // mirror rounds nothing); turned or moved, each operation made in place made alike or
+    // refused (D27)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (IB_HULL_SHIFTS) |shift| for (IB_PLATE_LIFTS) |lift| {
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("the hull shifted {e} in y, the plate {e} in z, move {d}\n", .{ shift, lift, m });
+            var operands = try ibOperands(shift, lift, &move, &diag);
+            defer for (&operands) |*body| body.deinit();
+            outcomes[m] = try expectStepEitherWay(&operands[0], &operands[1], &diag);
+        }
+        for (outcomes[1..], 1..) |outcome, m| {
+            const unmirrored = outcomes[if (test_moves.of(m).exact()) test_moves.of(m).base else 0];
+            errdefer std.debug.print("the hull shifted {e} in y, the plate {e} in z, move {d}: {any}, unmoved or near {any}\n", .{ shift, lift, m, outcome, unmirrored });
+            if (test_moves.of(m).exact()) {
+                try testing.expectEqualDeep(unmirrored, outcome);
+            } else for (outcome, unmirrored) |op, near| {
+                if (near != .refused and !std.meta.eql(op, near)) try testing.expect(op == .refused);
+            }
+        }
+    };
 }

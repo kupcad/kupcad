@@ -323,7 +323,10 @@ pub fn kevMerge(body: *Body, out: CoedgeIndex) Error!void {
 /// fan about it that closes (`Umbrella`, every coedge with a partner, as `mevSplitVertex`
 /// makes one), no two edges share a fan, and the fans hold every edge at the vertex gone:
 /// an edge outside them would be left at a vertex gone (a second solid touching there
-/// without a copy, a sheet's boundary). Merged one copy at a time, the other solids' edges
+/// without a copy, a sheet's boundary). A copy that is a spur in one loop (its two coedges
+/// one after the other, a solid touching the face along the line) leaves the loop, either
+/// end kept; one that is the whole loop is `kevSpur`'s and `kvh`'s.
+/// Merged one copy at a time, the other solids' edges
 /// pointed at the vertex gone and the copy became an edge from a vertex to itself (the
 /// solids session on 5e73cbcd, em). Anything else is `Invalid`, nothing changed.
 pub fn kevMergeCopies(body: *Body, outs: []const CoedgeIndex) Error!void {
@@ -335,8 +338,9 @@ pub fn kevMergeCopies(body: *Body, outs: []const CoedgeIndex) Error!void {
     for (outs, 0..) |out, i| {
         const back = body.coedge(out).partner;
         if (back == .none or body.coedgeStart(out) != keep or body.coedgeEnd(out) != gone) return error.Invalid;
-        // A spur in one loop: kevSpur's
-        if (body.coedge(out).next == back) return error.Invalid;
+        // A spur in one loop (a solid touching the face along the edge) leaves the loop
+        // with the vertex gone; a loop that was the spur alone is kevSpur's and kvh's
+        if (body.coedge(out).next == back and body.coedge(back).next == out) return error.Invalid;
         var c = back;
         while (true) {
             for (outs, 0..) |other, j| if (j != i and c == body.coedge(other).partner) return error.Invalid;
@@ -358,10 +362,26 @@ pub fn kevMergeCopies(body: *Body, outs: []const CoedgeIndex) Error!void {
             if (body.coedge(c).same_sense) e.start = keep else e.end = keep;
         }
     }
-    // Unlink each edge's two coedges from their loops
+    // Unlink each edge's two coedges from their loops: a spur's together, the coedge
+    // before the pair joined to the one after it
     for (outs) |out| {
         const o = body.coedge(out);
         const back = o.partner;
+        if (o.next == back or body.coedge(back).next == out) {
+            const first = if (o.next == back) out else back;
+            const second = body.coedge(first).next;
+            const after = body.coedge(second).next;
+            link(body, body.coedge(first).prev, after);
+            fixLoopFirst(body, o.loop, first, after);
+            fixLoopFirst(body, o.loop, second, after);
+            // The coedge after the pair leaves the vertex gone or the one kept: either is
+            // the kept one's now
+            if (body.vertex(keep).coedge == out) body.vertex(keep).coedge = after;
+            body.edge(o.edge).flags.tombstone = true;
+            o.tombstone = true;
+            body.coedge(back).tombstone = true;
+            continue;
+        }
         const o_next = o.next;
         const b_next = body.coedge(back).next;
         link(body, o.prev, o_next);
