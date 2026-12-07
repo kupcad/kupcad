@@ -24,6 +24,7 @@ const check = @import("../topology/check.zig");
 const overlap = @import("overlap.zig");
 const oracle = @import("../boolean/oracle_test.zig");
 const test_helpers = @import("../test_helpers.zig");
+const test_moves = @import("../test_moves.zig");
 const areaOf = test_helpers.areaOf;
 const movedPoint = test_helpers.movedPoint;
 
@@ -152,6 +153,19 @@ const END_TOUCH_MOVES = [_]struct { angle: f64, shift: Vec2 }{
     .{ .angle = 0.014142253476507214, .shift = .{ -2.5e6, -2.5e6 } },
 };
 const END_TOUCH_AREA_CLOSE: f64 = 1e-6;
+/// The cap family (find if): the 2D chain fuzzer's quadrilateral, whose corner at (1, 6)
+/// turns 101°, grown square by `CAP_GROWTHS` (each cap's end `δ·tan(θ/4)` past its
+/// offset's: the find's 2e-5 puts it 9.5e-6 past, within the zone; 3e-5 puts it 1.4e-5
+/// past, a control), then bevelled `CAP_BEVEL` out, which turns the short edge the cap
+/// leaves into 0.5 of reach; the loop started at each vertex, turned (the find's turn
+/// among them), mirrored in x and y and moved near and far (the find's shift among them);
+/// the areas alike to the rounding far out.
+const CAP_SHEET = [4]Vec2{ .{ 1, 5 }, .{ 2, 0 }, .{ 6, 5 }, .{ 1, 6 } };
+const CAP_GROWTHS = [_]f64{ 2e-5, 3e-5 };
+const CAP_BEVEL: f64 = 1.5;
+const CAP_TURNS = [_]f64{ 0, 1e-9, PI / 2.0, 0.3 };
+const CAP_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 }, .{ 2e6, -3e6 } };
+const CAP_AREA_CLOSE: f64 = 1e-5;
 
 fn grown(sheet: *const Body, delta: f64, join: offset.Join, diag: *Diagnostics) !Body {
     return offset.offset(talloc.allocator(), sheet, delta, join, 2, .{}, diag);
@@ -1048,5 +1062,40 @@ test "offset: a miter reaching the limit and the zone to rounding is refused, el
                 diag = Diagnostics.init(talloc.allocator());
             }
         }
+    }
+}
+
+test "offset: a square cap whose ends lie within the zone past its offsets' ends ends at them, wherever the loop starts, turned, mirrored and moved whole (the find if)" {
+    // The 2D chain fuzzer's find if (2026-12-07): grown 2e-5 square, the cap at the 101°
+    // corner ran 9.5e-6 past each offset's end, and the welding kept whichever point came
+    // first: the cap's end where the next sweep came after the corner, the sweep's where it
+    // came before, as the loop's first vertex fell. The edge between, 3 zones long, turned
+    // 16° by that, and grown 1.5 with bevels the sheet was 47.023 in place and 47.093 turned
+    // 1e-9 and moved to (2e6, -3e6). A cap's end within the zone of its offset's end is that
+    // end, decided in the join (`Band.capEnd`), as two ends the zone apart are no join
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (CAP_GROWTHS) |growth| {
+        var want: ?f64 = null;
+        for (0..CAP_SHEET.len) |first| for (CAP_TURNS) |angle| for (test_moves.PLANE_MIRRORS, 0..) |mirror, side| for (CAP_SHIFTS) |shift| {
+            errdefer std.debug.print("grown {e}, first vertex {d}, turned {d}, mirror {d}, shifted {any}\n", .{ growth, first, angle, side, shift });
+            const turn: Vec2 = .{ @cos(angle), @sin(angle) };
+            var ring: [CAP_SHEET.len]Vec2 = undefined;
+            for (&ring, 0..) |*q, k| {
+                const p = mirror.point(.{ CAP_SHEET[(first + k) % CAP_SHEET.len][0], CAP_SHEET[(first + k) % CAP_SHEET.len][1], 0 });
+                q.* = movedPoint(.{ p[0], p[1] }, turn, shift);
+            }
+            if (side != 0) std.mem.reverse(Vec2, &ring);
+            var sheet = try primitives.polygon(talloc.allocator(), tol, &ring, &diag);
+            defer sheet.deinit();
+            var capped = try offset.offset(talloc.allocator(), &sheet, growth, .square, 2, .{}, &diag);
+            defer capped.deinit();
+            try expectSoundSheet(&capped, &diag);
+            var bevelled = try offset.offset(talloc.allocator(), &capped, CAP_BEVEL, .bevel, 2, .{}, &diag);
+            defer bevelled.deinit();
+            try expectSoundSheet(&bevelled, &diag);
+            const area = try areaOf(&bevelled);
+            if (want) |w| try testing.expectApproxEqAbs(w, area, CAP_AREA_CLOSE) else want = area;
+        };
     }
 }

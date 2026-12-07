@@ -3227,6 +3227,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // broken by the operands' order (a tie to the rounding at the largest coordinate,
         // broken by the inner plane at the region's centroid, `classify.represents`)
         "solids 1 8 2 1 3 0 0 0 2 2 2 2 0 0 2 0 0 1 2 2 1 0 4 2 1 3 0 2 5 0 2 0 1 -2 3 14 6 3 1 0 2 3 1 3 1 3 0 0 0 2 4 5 8 5 0 2 3 1 5 4 1 3 4 1 3 1 1 3 0 3 3 5 2 10 8 0 2 0 1 3 1 3 0 3 0 2 0 1 0 10 10 2 0 1 6 2",
+        // The locus session on f31afaa3 (if, run 58290): a sheet's hull grown 2e-5 square,
+        // hulled and grown 1.5 bevelled, 0.07 larger turned 1e-9 and moved to (2e6, -3e6): a
+        // cap's end 9.5e-6 past its offset's end, kept or welded onto it as the loop's first
+        // vertex fell, turned a short edge 16° (a cap's end within the zone of its offset's
+        // end is that end, `offset.Band.capEnd`)
+        "chain 1 7 1 6 4 4 1 5 2 0 5 5 6 5 5 4 2 3 3 3 2 3 3 4 2 1 1 10 3 9 2 1 7 3 2 4 8 3",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

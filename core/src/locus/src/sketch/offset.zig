@@ -317,9 +317,9 @@ const Band = struct {
                         return;
                     }
                 }
-                try self.squareCap(v, end1, t1, start2, t2, turn > 0, forward);
+                try self.squareCap(piece, end1, t1, start2, t2, turn > 0, forward);
             },
-            .square => try self.squareCap(v, end1, t1, start2, t2, turn > 0, forward),
+            .square => try self.squareCap(piece, end1, t1, start2, t2, turn > 0, forward),
         }
     }
 
@@ -345,16 +345,32 @@ const Band = struct {
     /// The bisector is square to the chord from the first offset's end to the second's,
     /// on the side the boundary turns away from (`left` when it turns left), not the two
     /// offsets' sum: at a cusp they are opposite, and their sum is nothing or a rounding
-    /// pointing anywhere.
-    fn squareCap(self: *Band, v: Vec2, end1: Vec2, t1: Vec2, start2: Vec2, t2: Vec2, left: bool, forward: bool) Error!void {
+    /// pointing anywhere. A cap's end within the zone of its offset's end is that end, as
+    /// two ends the zone apart are no join (`corner`), decided here and not by the welding,
+    /// which keeps whichever point came first: a square cap 2e-5 out at a corner of 101°,
+    /// each end 9.5e-6 past its offset's, kept the cap's end on one side where the next
+    /// sweep came after it and the offset's where it came before, as the loop's first
+    /// vertex fell; the edge between, 3 zones long, turned 16° by that, and a bevel 1.5
+    /// out took 0.07 of area apart moved (the 2D chain fuzzer's find if, 2026-12-07).
+    fn squareCap(self: *Band, piece: Piece, end1: Vec2, t1: Vec2, start2: Vec2, t2: Vec2, left: bool, forward: bool) Error!void {
+        const v = piece.b;
         const across = vec.perp2(vec.sub2(start2, end1));
         // `corner` keeps the two ends more than the zone apart
         const bisector = vec.normalized2(if (left) vec.scale2(across, -1) else across) orelse return;
         const on_cap = vec.addScaled2(v, bisector, @abs(self.delta));
         const along_cap = vec.perp2(bisector);
-        const c1 = linesMeet(end1, t1, on_cap, along_cap) orelse end1;
-        const c2 = linesMeet(start2, t2, on_cap, along_cap) orelse start2;
+        const c1 = try self.capEnd(piece, end1, linesMeet(end1, t1, on_cap, along_cap));
+        const c2 = try self.capEnd(piece, start2, linesMeet(start2, t2, on_cap, along_cap));
         try self.region(&.{ .{ .a = v, .b = end1 }, .{ .a = end1, .b = c1 }, .{ .a = c1, .b = c2 }, .{ .a = c2, .b = start2 }, .{ .a = start2, .b = v } }, forward);
+    }
+
+    /// Where a cap meets the offset line through `end` (`meet`): `end` itself when parallel
+    /// or within the zone of it, refused `at_tolerance` at the zone to rounding (D27).
+    fn capEnd(self: *Band, piece: Piece, end: Vec2, meet: ?Vec2) Error!Vec2 {
+        const at = meet orelse return end;
+        const scale = @max(@abs(piece.b[0]), @abs(piece.b[1]));
+        if (try self.decide(.distance(vec.distance2(end, at), self.zone, scale), piece, "a square cap whose end lies the zone past its offset's") == .same) return end;
+        return at;
     }
 
     /// A region as the closed loop `edges`: as given when `forward`, else each edge
