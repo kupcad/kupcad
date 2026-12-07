@@ -620,8 +620,10 @@ edge is judged where the paves decide it (§9.1's canary), never on a made body.
 
 A tolerance is written as a number only in tolerance.zig, diagnostics.zig, canonical's
 bands and math/; elsewhere an epsilon is a named constant at the top of its file with a
-doc comment, and where topology is decided (the boolean, the intersectors, the checker) a
-named one too is listed with why it decides no distance (source_test.zig, "Tolerances").
+doc comment, and where topology is decided (the boolean, the intersectors, the checker,
+the 2D kernel in sketch/) a named one too is listed with why it decides no distance
+(source_test.zig, "Tolerances": the offset's `PARALLEL`, a denominator's guard; the
+overlay's `SPAN_SLACK`, a broad-phase box's widening).
 A denominator is guarded by its own rounding, D27's band at its terms' size, never by a
 number under it: pave's `PARALLEL` (1e-20 on `|d|²|e|² − (d·e)²`) lay below that
 difference's rounding, so edges 1e-10 to 1.2e-7 rad apart had crossing parameters of

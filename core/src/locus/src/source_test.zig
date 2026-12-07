@@ -65,13 +65,17 @@ const HOST_SERVICES = [_][]const u8{ "std.fs.", "std.Thread", "std.process", "st
 const EPSILON_FREE_EXEMPT = [_][]const u8{ "math/", "tolerance.zig", "diagnostics.zig", "geometry/canonical.zig" };
 
 /// Where topology is decided against the tolerance: the boolean, the intersectors, the
-/// checker. A named epsilon there is a tolerance, which belongs to tolerance.zig or
-/// canonical's bands, unless it decides no distance against the tolerance: those are listed
-/// in `NAMED_EPSILONS`, each with why.
-const DECIDING = [_][]const u8{ "boolean/", "intersect/", "topology/check.zig" };
+/// checker, the 2D kernel (the overlay's cuts, welds and order, the offset's corners). A
+/// named epsilon there is a tolerance, which belongs to tolerance.zig or canonical's bands,
+/// unless it decides no distance against the tolerance: those are listed in
+/// `NAMED_EPSILONS`, each with why.
+const DECIDING = [_][]const u8{ "boolean/", "intersect/", "topology/check.zig", "sketch/" };
 
 /// The named epsilons of `DECIDING`'s files and why each is no tolerance.
-const NAMED_EPSILONS = [_]struct { path: []const u8, name: []const u8, reason: []const u8 }{};
+const NAMED_EPSILONS = [_]struct { path: []const u8, name: []const u8, reason: []const u8 }{
+    .{ .path = "sketch/offset.zig", .name = "PARALLEL", .reason = "a guard of `linesMeet`'s denominator (the cross of two unit directions), under which two lines have no meeting point to construct; whether a corner is a cusp is decided by the angular tolerance, whether a miter reaches its limit by the tangents against the limit and the zone, and whether a cap's end moves by its distance against the zone (`Band.decide`)" },
+    .{ .path = "sketch/overlay.zig", .name = "SPAN_SLACK", .reason = "how far past an arc's end, in angle, an extreme of its circle still widens the broad phase's box (`boxOf`): a box only adds candidate pairs, each then decided exactly (`cutPair`), and the slack covers the rounding of the span's angles, so an extreme at an end is never left out" },
+};
 
 /// The standard library's inverse trigonometry goes through math/trig.zig, whose barrier
 /// keeps the wasm32 backend from a constant it cannot select (the file says how).
