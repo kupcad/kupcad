@@ -42,10 +42,8 @@ const NEAR_LINEAR: f64 = 8;
 /// The most a count may grow by where a loop is known to do more than `n log n` work (16
 /// for quadratic, and a quarter for the sizes' lower terms), so it grows no worse. The
 /// loops, measured on 2026-12-07 (ratios at these sizes), are findings left open for a fix
-/// of their own: the hull's scan of every face for the next point, its stitch of every
-/// half-edge each round and its points tested against every new face (`Quickhull.build`:
-/// 17.2); the Lawson flips on a polygon's points near one circle (7.8, the textbook worst
-/// case).
+/// of their own: the Lawson flips on a polygon's points near one circle (7.8, the
+/// textbook worst case).
 const QUADRATIC: f64 = 20;
 /// The sizes of the cases: sides of a prism, pegs and holes along a side of a square
 /// grid, rings along a side, points of a hull and of a polygon, boxes of a tree.
@@ -342,7 +340,7 @@ test "Complexity: a point's rays at a plate of many holes" {
 test "Complexity: the hull of points on a sphere" {
     talloc.begin();
     defer talloc.end();
-    try expectGrowth(hullOf, HULL_POINTS, 4 * HULL_POINTS, &.{ .bvh_visits, .walk_steps, .check_pairs }, &.{.hull_steps});
+    try expectGrowth(hullOf, HULL_POINTS, 4 * HULL_POINTS, &.{ .bvh_visits, .walk_steps, .check_pairs, .hull_steps }, &.{});
 }
 
 test "Complexity: a star polygon's triangulation grows near linearly in its points" {

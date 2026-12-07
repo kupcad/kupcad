@@ -60,6 +60,21 @@ pub const Quickhull = struct {
     /// under every face it was tested against is inside the hull, and stays inside as the
     /// hull grows.
     near: std.DynamicBitSetUnmanaged = .{},
+    /// The live faces with outside points, by their farthest outside point's height, the
+    /// farthest first and of faces as far the first made (a face's points are all given it
+    /// as it is made; a face removed since is passed over when it comes up).
+    pending: std.PriorityQueue(u32, *const Quickhull, fartherFirst) = undefined,
+    /// The points that are corners of the hull (the first tetrahedron's and each eye), and
+    /// whether every live half-edge has had its own reverse for its opposite, each pair of
+    /// points joined one way by one half-edge alone: a round then stitches only its new
+    /// faces (`stitchNew`). A round whose horizon passes a point twice, or whose eye is a
+    /// corner already, which only rounding at the zone makes, stitches every half-edge
+    /// (`stitch`), and so does every round after it.
+    corner: std.DynamicBitSetUnmanaged = .{},
+    simple: bool = true,
+    /// Each point's last round in a round's points to place again (`build`'s `unassigned`),
+    /// so a point outside several of the removed faces is placed once.
+    placed_in: []u32 = &.{},
     /// The first comparison at the band that shaped the hull: the eye's height over a face
     /// whose visibility from it was decided (the face it was found outside of, a
     /// neighbour joined or left at the horizon). Whether the point is a corner, or which
@@ -72,6 +87,8 @@ pub const Quickhull = struct {
 
     pub fn deinit(self: *Quickhull) void {
         self.near.deinit(self.allocator);
+        self.corner.deinit(self.allocator);
+        self.allocator.free(self.placed_in);
         for (self.faces.items) |*f| f.outside.deinit(self.allocator);
         self.half_edges.deinit(self.allocator);
         self.faces.deinit(self.allocator);
@@ -117,6 +134,48 @@ pub const Quickhull = struct {
                 try map.put(self.allocator, (@as(u64, a) << 32) | b, @intCast(i));
             }
         }
+    }
+
+    /// The new faces' half-edges paired, the faces `first_face` on, one for each half-edge
+    /// of `horizon` in order (`build`): each face's edge along the horizon with the reverse
+    /// the removed face's half-edge there had, and its two edges to the eye with its
+    /// neighbours'. When the hull's half-edges were all paired with their reverses, one
+    /// half-edge to a pair of points, and the horizon passes each point once and the eye is
+    /// new, `stitch` pairs them so too, the rest as they were. Else false, nothing changed.
+    fn stitchNew(self: *Quickhull, horizon: []const u32, first_face: u32, eye: u32) error{OutOfMemory}!bool {
+        if (!self.simple or self.corner.isSet(eye)) return false;
+        // Each new face's edge from the eye, by the point it runs to
+        var from_eye = std.AutoHashMapUnmanaged(u32, u32).empty;
+        defer from_eye.deinit(self.allocator);
+        for (0..horizon.len) |i| {
+            const he = self.faces.items[first_face + i].first;
+            const to = self.half_edges.items[he + 2].end;
+            const entry = try from_eye.getOrPut(self.allocator, to);
+            if (entry.found_existing) return false;
+            entry.value_ptr.* = he + 2;
+        }
+        for (0..horizon.len) |i| {
+            const he = self.faces.items[first_face + i].first;
+            if (!from_eye.contains(self.half_edges.items[he].end)) return false;
+        }
+        work.add(.hull_steps, 3 * horizon.len);
+        for (horizon, 0..) |old, i| {
+            const he: u32 = self.faces.items[first_face + i].first;
+            const across = self.half_edges.items[old].opposite;
+            self.half_edges.items[he].opposite = across;
+            self.half_edges.items[across].opposite = he;
+            const back = from_eye.get(self.half_edges.items[he].end).?;
+            self.half_edges.items[he + 1].opposite = back;
+            self.half_edges.items[back].opposite = he + 1;
+        }
+        return true;
+    }
+
+    fn fartherFirst(self: *const Quickhull, x: u32, y: u32) std.math.Order {
+        const fx = self.faces.items[x].farthest_dist;
+        const fy = self.faces.items[y].farthest_dist;
+        if (fx != fy) return std.math.order(fy, fx);
+        return std.math.order(x, y);
     }
 
     /// Point `p`'s height over face `face` against the zone, at the size of the point and
@@ -196,6 +255,8 @@ pub const Quickhull = struct {
         }
         if (best <= self.epsilon) return error.Degenerate; // all coplanar
         if (height(normal, distance, pts[v3]) < 0) std.mem.swap(u32, &v1, &v2);
+        self.corner = try std.DynamicBitSetUnmanaged.initEmpty(self.allocator, pts.len);
+        for ([_]u32{ v0, v1, v2, v3 }) |v| self.corner.set(v);
         _ = try self.addFace(v0, v2, v1);
         _ = try self.addFace(v0, v3, v2);
         _ = try self.addFace(v0, v1, v3);
@@ -219,6 +280,11 @@ pub const Quickhull = struct {
 
     pub fn build(self: *Quickhull) error{ OutOfMemory, Degenerate }!void {
         try self.initialTetrahedron();
+        self.pending = .initContext(self);
+        defer self.pending.deinit(self.allocator);
+        for (self.faces.items, 0..) |f, i| if (f.outside.items.len > 0) try self.pending.push(self.allocator, @intCast(i));
+        self.placed_in = try self.allocator.alloc(u32, self.points.len);
+        @memset(self.placed_in, NONE);
         var visible = std.ArrayList(u32).empty;
         defer visible.deinit(self.allocator);
         var horizon = std.ArrayList(u32).empty;
@@ -231,16 +297,10 @@ pub const Quickhull = struct {
         var rounds: usize = 0;
         while (rounds <= self.points.len) : (rounds += 1) {
             // The face with the farthest outside point, by index for determinism
-            var target: ?u32 = null;
-            var far: f64 = -1;
-            work.add(.hull_steps, self.faces.items.len);
-            for (self.faces.items, 0..) |f, i| {
-                if (!f.disabled and f.outside.items.len > 0 and f.farthest_dist > far) {
-                    far = f.farthest_dist;
-                    target = @intCast(i);
-                }
-            }
-            const start = target orelse return;
+            const start = while (self.pending.pop()) |f| {
+                work.add(.hull_steps, 1);
+                if (!self.faces.items[f].disabled) break f;
+            } else return;
             const eye = self.faces.items[start].farthest_point;
             const eye_pt = self.points[eye];
             _ = self.visibleFrom(start, eye_pt);
@@ -272,13 +332,21 @@ pub const Quickhull = struct {
                     he = edge.next;
                 }
             }
+            // The removed faces' points, each once in the order first met: placed again
+            // as often, a point gives each new face what it gave it once
+            const round: u32 = @intCast(rounds);
             for (visible.items) |fi| {
                 const f = &self.faces.items[fi];
                 f.disabled = true;
                 f.visible = false;
-                for (f.outside.items) |p| if (p != eye) try unassigned.append(self.allocator, p);
+                for (f.outside.items) |p| {
+                    if (p == eye or self.placed_in[p] == round) continue;
+                    self.placed_in[p] = round;
+                    try unassigned.append(self.allocator, p);
+                }
                 f.outside.clearRetainingCapacity();
             }
+            const first_face: u32 = @intCast(self.faces.items.len);
             for (horizon.items) |he| {
                 const edge = self.half_edges.items[he];
                 const next = self.half_edges.items[edge.next];
@@ -286,7 +354,12 @@ pub const Quickhull = struct {
                 const new_face = try self.addFace(prev.end, edge.end, eye);
                 for (unassigned.items) |p| try self.assignOutside(new_face, p);
             }
-            try self.stitch();
+            if (!try self.stitchNew(horizon.items, first_face, eye)) {
+                self.simple = false;
+                try self.stitch();
+            }
+            self.corner.set(eye);
+            for (first_face..self.faces.items.len) |i| if (self.faces.items[i].outside.items.len > 0) try self.pending.push(self.allocator, @intCast(i));
         }
     }
 
