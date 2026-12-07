@@ -45,8 +45,7 @@ const NEAR_LINEAR: f64 = 8;
 /// of their own: a face's loop walked once a query in the boolean (`overlap.onFace` from
 /// `nearest`, the paves' `featureSize`, `meetAt`, `ownBlock`, `apartInPlane`,
 /// `blocksOnBoth`, `in_face.boundaryDistance`: walks 9.7 for the prisms' caps); the
-/// overlay's nesting ray tested against every segment for each hole cycle (`nestCycles`:
-/// 16.0 for islands); the checker's holes of a face each against the others (`global`:
+/// checker's holes of a face each against the others (`global`:
 /// 9.3 to 11.8); sweeps along x alone, which a grid of rings, `k` to a column, makes ask
 /// `k²` pairs a column, `n^1.5` (8 when the grid's side doubles: the overlay's broad phase,
 /// 7.6 to 8.0, and the checker's vertices apart, 7.7 to 7.8); the hull's scan of every
@@ -320,19 +319,19 @@ test "Complexity: the union of two prisms" {
 test "Complexity: a plate joined to a sheet of pegs" {
     talloc.begin();
     defer talloc.end();
-    try expectGrowth(platePegs, GRID_SIDE, 2 * GRID_SIDE, &.{ .pave_pairs, .pave_merges, .overlay_passes, .overlay_faces, .weld_near, .bvh_visits, .walk_steps }, &.{ .overlay_pairs, .overlay_nest, .check_pairs });
+    try expectGrowth(platePegs, GRID_SIDE, 2 * GRID_SIDE, &.{ .pave_pairs, .pave_merges, .overlay_passes, .overlay_faces, .overlay_nest, .weld_near, .bvh_visits, .walk_steps }, &.{ .overlay_pairs, .check_pairs });
 }
 
 test "Complexity: a sketch of many islands" {
     talloc.begin();
     defer talloc.end();
-    try expectGrowth(ringsSketch, RINGS_SIDE, 2 * RINGS_SIDE, &.{ .overlay_faces, .weld_near, .runs_holds, .walk_steps }, &.{ .overlay_pairs, .overlay_nest, .check_pairs });
+    try expectGrowth(ringsSketch, RINGS_SIDE, 2 * RINGS_SIDE, &.{ .overlay_faces, .overlay_nest, .weld_near, .runs_holds, .walk_steps }, &.{ .overlay_pairs, .check_pairs });
 }
 
 test "Complexity: a sketch of many holes" {
     talloc.begin();
     defer talloc.end();
-    try expectGrowth(holedSketch, RINGS_SIDE, 2 * RINGS_SIDE, &.{ .overlay_faces, .weld_near, .runs_holds }, &.{ .overlay_pairs, .overlay_nest, .walk_steps, .check_pairs });
+    try expectGrowth(holedSketch, RINGS_SIDE, 2 * RINGS_SIDE, &.{ .overlay_faces, .overlay_nest, .weld_near, .runs_holds }, &.{ .overlay_pairs, .walk_steps, .check_pairs });
 }
 
 test "Complexity: the checker on a plate of many holes" {

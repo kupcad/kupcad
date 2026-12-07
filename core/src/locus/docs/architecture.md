@@ -3049,7 +3049,7 @@ sketches of many islands and of many holes, the checker, the mesh and a point's 
 plate of many holes, the hull of points on a sphere, a star polygon's triangulation, a
 tree's queries) and holds each counter's ratio under 8 where the work is linear or
 `n log n`, above zero at both sizes. The loops known to do more (a face's loop walked once
-a query, the overlay's nesting, the checker's holes against each other, sweeps along x
+a query, the checker's holes against each other, sweeps along x
 alone, the hull's bookkeeping, Lawson's flips near a circle, the triangulator's crossing
 check and array status) are held under 20, or the star under a cap of its work, so none
 grows worse; each is listed in the test with its measured ratio, a finding to fix. Fixed
@@ -3057,7 +3057,12 @@ when the guards were written: the shells' sense measured the body's whole box on
 shell (`integrals.shellSense` takes the body's place from its caller), the paves' balls
 of tied crossings asked every pair (`ballsOf` asks a grid's neighbours, in the same
 order), and the overlay's label seeds and face holes were looked for from the start for
-each component and face.
+each component and face. Fixed after: the overlay's nesting tested each hole's ray against
+every segment (`nestCycles` searches a tree of the segments' boxes nearest the vertex
+first and stops once the next box lies west of every hit kept and of their ends; the hits
+kept are folded by `consider` in the segments' order, so the hit is the scan's to the bit,
+whether or not `consider` is a total order: a pruned segment crosses west of every kept
+hit and shares no vertex with one).
 
 **CI.** Locus's own `zig build test` runs in Debug and ReleaseSafe on Linux, macOS and
 Windows, and under wasmtime for `wasm32-wasi`, in KupCAD's workflow; allocation-failure

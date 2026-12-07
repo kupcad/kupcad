@@ -27,6 +27,12 @@ const FAMILY_SHIFT: Vec2 = .{ 0.5, -1 };
 /// The quarter turns of a whole turn, and the inputs of the family (the islands, the circle).
 const QUARTER_TURNS: usize = 4;
 const FAMILY_INPUTS: usize = 2;
+/// The comparison of the nesting search with the scan of every segment (the audit of
+/// 2026-12-07): rounds of random segments, lines and arcs on a coarse grid (so they share
+/// ends, tie at crossings and touch the ray at vertices) or anywhere, and rays per round.
+const NEST_ROUNDS: usize = 400;
+const NEST_SEGMENTS_MOST: usize = 40;
+const NEST_RAYS: usize = 12;
 /// How far inside a face its probe point is taken (`probeOf`), and the share of that
 /// every circle must keep from it for the point to be in the face.
 const PROBE_INSET: f64 = 1e-3;
@@ -2550,4 +2556,59 @@ test "overlay: two pairs' crossings within the zone of each other weld at their 
             if (first) |f| try testing.expectEqualSlices(usize, &f, &counts) else first = counts;
         };
     }
+}
+
+test "overlay: the nesting search keeps the hit the scan of every segment keeps, the same in every bit, on random lines and arcs sharing ends and slots, from vertices and arcs' extremes (the audit of 2026-12-07)" {
+    // `nestCycles` takes a hole's ray's nearest crossing from a search of the segments
+    // nearest the vertex first; `consider`'s order is not assumed a total order, so the
+    // search must keep what the scan in segment order keeps: random segments, crossing or
+    // not, many sharing ends and slots, rays from their ends and from arcs' west extremes
+    var prng = std.Random.DefaultPrng.init(20261207);
+    const random = prng.random();
+    var segments: [NEST_SEGMENTS_MOST]overlay.Segment = undefined;
+    var found: usize = 0;
+    for (0..NEST_ROUNDS) |round| {
+        const n = 1 + random.uintLessThan(usize, NEST_SEGMENTS_MOST);
+        const coarse = round % 2 == 0;
+        for (segments[0..n]) |*s| {
+            const a = randomPoint(random, coarse);
+            var b = randomPoint(random, coarse);
+            if (a[0] == b[0] and a[1] == b[1]) b[0] += 1;
+            var arc: ?overlay.Arc = null;
+            if (random.boolean()) {
+                // A circle through both ends, its centre off their middle
+                const mid = vec.lerp2(a, b, 0.5);
+                const across: Vec2 = .{ a[1] - b[1], b[0] - a[0] };
+                const c = vec.addScaled2(mid, across, (random.float(f64) - 0.5) * 2);
+                arc = .{ .c = c, .r = vec.distance2(c, a), .ccw = random.boolean() };
+            }
+            s.* = .{ .a = a, .b = b, .arc = arc, .cycle = random.uintLessThan(u32, 6), .beyond = random.uintLessThan(u32, 6), .slot_a = randomSlot(random), .slot_b = randomSlot(random) };
+        }
+        for (0..NEST_RAYS) |k| {
+            const s = segments[random.uintLessThan(usize, n)];
+            var v = if (k % 2 == 0) s.a else s.b;
+            var v_at: overlay.Crossing = .{ .point = v[0] };
+            if (k % 3 == 0) if (s.arc) |arc| {
+                v = .{ arc.c[0] - arc.r, arc.c[1] };
+                v_at = .{ .arc = .{ .c = arc.c, .r = arc.r, .side = .west } };
+            };
+            const scan = try overlay.nearestByScan(testing.allocator, segments[0..n], v, v_at, tol.zone);
+            const search = try overlay.nearestBySearch(testing.allocator, segments[0..n], v, v_at, tol.zone);
+            try testing.expectEqual(scan == null, search == null);
+            if (scan) |hit| {
+                found += 1;
+                try testing.expect(std.meta.eql(hit, search.?));
+            }
+        }
+    }
+    try testing.expect(found > NEST_ROUNDS);
+}
+
+fn randomPoint(random: std.Random, coarse: bool) Vec2 {
+    if (coarse) return .{ @floatFromInt(random.uintLessThan(u32, 8)), @floatFromInt(random.uintLessThan(u32, 8)) };
+    return .{ random.float(f64) * 8, random.float(f64) * 8 };
+}
+
+fn randomSlot(random: std.Random) u32 {
+    return if (random.uintLessThan(u32, 4) == 0) overlay.NO_SLOT else random.uintLessThan(u32, 4);
 }

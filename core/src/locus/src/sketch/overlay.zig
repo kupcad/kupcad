@@ -22,11 +22,13 @@ const predicates = @import("../math/predicates.zig");
 const canonical = @import("../geometry/canonical.zig");
 const curves = @import("../geometry/curves.zig");
 const weld_set = @import("../spatial/weld_set.zig");
+const bvh_mod = @import("../spatial/bvh.zig");
 const work = @import("../work.zig");
 const diagnostics = @import("../diagnostics.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
+const Box3 = @import("../geometry/types.zig").Box3;
 
 /// The most inputs an overlay labels (a batch boolean's operands).
 pub const MAX_INPUTS: usize = 1 << 16;
@@ -2258,6 +2260,8 @@ pub fn nestCycles(allocator: std.mem.Allocator, segments: []const Segment, start
     const n = areas.len;
     const parent = try allocator.alloc(u32, n);
     defer allocator.free(parent);
+    var search = try NestSearch.init(allocator, segments);
+    defer search.deinit(allocator);
     for (0..n) |i| {
         owner[i] = UNBOUNDED;
         parent[i] = UNBOUNDED;
@@ -2289,53 +2293,7 @@ pub fn nestCycles(allocator: std.mem.Allocator, segments: []const Segment, start
                 }
             }
         }
-        var best: ?Hit = null;
-        work.add(.overlay_nest, segments.len);
-        for (segments) |s| {
-            if (s.arc) |arc| {
-                var pieces = ArcPieces.init(s.a, s.b, arc);
-                while (pieces.next()) |piece| {
-                    // The piece's ends: the arc's own ends, or extremes of its circle (no
-                    // vertex there), an extreme within the zone of the arc's end taken for
-                    // that end, as the welding has it (`weldedEnd`)
-                    const descending = piece.y0 > piece.y1;
-                    const cut_top: Vec2 = if (descending) .{ piece.x0, piece.y0 } else .{ piece.x1, piece.y1 };
-                    const cut_bottom: Vec2 = if (descending) .{ piece.x1, piece.y1 } else .{ piece.x0, piece.y0 };
-                    const top = weldedEnd(s, cut_top, zone);
-                    const bottom = weldedEnd(s, cut_bottom, zone);
-                    if ((top[1] > v[1]) == (bottom[1] > v[1])) continue;
-                    const where: Crossing = if (v[1] == bottom[1]) .{ .point = bottom[0] } else .{ .arc = .{ .c = arc.c, .r = arc.r, .side = piece.side } };
-                    if (compareCrossings(where, v_at, v[1]) >= 0) continue;
-                    // The tangent up from the crossing, and which way the arc bends
-                    // going up: a counter-clockwise arc turns left (west)
-                    const at: Vec2 = .{ crossingX(where, v[1]), v[1] };
-                    const slot_top = slotAt(s, top);
-                    const slot_bottom = slotAt(s, bottom);
-                    // Up from an extreme of its circle on the ray (its lowest point): the
-                    // arc goes on past it, to where its other piece there ends
-                    const past: ?Vec2 = if (bottom[1] == v[1]) pieces.pastLowerEnd(descending) else null;
-                    const radial = vec.sub2(at, arc.c);
-                    var up = Vec2{ -radial[1], radial[0] };
-                    // Level at the circle's lowest point: the piece on the east half leaves
-                    // it east, the west one west (its top can be straight above the lowest
-                    // point, a half-turn round: the overlay fuzz target, 2026-11-13)
-                    if (up[1] < 0 or (up[1] == 0 and (up[0] > 0) != (piece.side == .east))) up = vec.scale2(up, -1);
-                    const up_ccw = if (descending) !arc.ccw else arc.ccw;
-                    const bend = if (up_ccw) -1 / arc.r else 1 / arc.r;
-                    consider(&best, .{ .at = where, .up = up, .bend = bend, .top = top, .bottom = bottom, .slot_top = slot_top, .slot_bottom = slot_bottom, .past = past orelse bottom, .slot_past = if (past) |end| slotAt(s, end) else NO_SLOT, .cycle = if (descending) s.cycle else s.beyond }, v[1]);
-                }
-                continue;
-            }
-            if ((s.a[1] > v[1]) == (s.b[1] > v[1])) continue;
-            const where: Crossing = if (v[1] == s.a[1]) .{ .point = s.a[0] } else if (v[1] == s.b[1]) .{ .point = s.b[0] } else .{ .line = .{ .a = s.a, .b = s.b } };
-            if (compareCrossings(where, v_at, v[1]) >= 0) continue;
-            const descending = s.a[1] > s.b[1];
-            const up = if (descending) vec.sub2(s.a, s.b) else vec.sub2(s.b, s.a);
-            const top = if (descending) s.a else s.b;
-            const bottom = if (descending) s.b else s.a;
-            consider(&best, .{ .at = where, .up = up, .bend = 0, .top = top, .bottom = bottom, .slot_top = if (descending) s.slot_a else s.slot_b, .slot_bottom = if (descending) s.slot_b else s.slot_a, .cycle = if (descending) s.cycle else s.beyond }, v[1]);
-        }
-        if (best) |hit| parent[i] = hit.cycle;
+        if (try search.nearest(allocator, v, v_at, zone)) |hit| parent[i] = hit.cycle;
     }
     for (0..n) |i| {
         if (areas[i] > 0) continue;
@@ -2354,10 +2312,198 @@ pub fn nestCycles(allocator: std.mem.Allocator, segments: []const Segment, start
     }
 }
 
+/// The nearest crossing of a hole's ray (`nestCycles`), found among the segments nearest
+/// its vertex first and in time near the logarithm of their count: the segments in a tree
+/// of their boxes (`bvh`), searched from the greatest x down, west of the vertex and
+/// across its height alone. The hit kept is the one `consider`, run over every segment
+/// the ray crosses in their order, keeps: the search keeps every crossing hit until the
+/// segment next in line (or a node) lies, box and all, west of the westmost crossing
+/// kept and of every end of a hit kept that the overlay's order knows (a slot). Each
+/// segment left then crosses west of every hit kept and shares no vertex with one, so
+/// `consider` takes every kept hit over it whichever comes first (`orderAtSharedVertex`
+/// is null for them and the exact crossings decide), and the hit `consider` keeps over
+/// all the segments is the one it keeps over the kept hits alone, folded in the
+/// segments' order. A segment's box holds every crossing it can make: an arc's is its
+/// circle's, rounded outward, with its ends.
+const NestSearch = struct {
+    segments: []const Segment,
+    tree: bvh_mod.Bvh,
+    queue: std.PriorityQueue(Entry, void, Entry.order) = .empty,
+    hits: std.ArrayList(Kept) = .empty,
+
+    /// A node of the tree, or a segment (`item`), by its box's greatest x.
+    const Entry = struct {
+        x: f64,
+        index: u32,
+        item: bool,
+
+        fn order(_: void, a: Entry, b: Entry) std.math.Order {
+            if (a.x != b.x) return if (a.x > b.x) .lt else .gt;
+            if (a.item != b.item) return if (a.item) .lt else .gt;
+            return std.math.order(a.index, b.index);
+        }
+    };
+
+    /// A hit of segment `segment`, in the order its pieces come.
+    const Kept = struct { segment: u32, hit: Hit };
+
+    fn init(allocator: std.mem.Allocator, segments: []const Segment) error{OutOfMemory}!NestSearch {
+        const boxes = try allocator.alloc(Box3, segments.len);
+        defer allocator.free(boxes);
+        for (segments, boxes) |s, *box| box.* = boxOfSegment(s);
+        return .{ .segments = segments, .tree = try bvh_mod.Bvh.build(allocator, boxes) };
+    }
+
+    fn deinit(self: *NestSearch, allocator: std.mem.Allocator) void {
+        self.tree.deinit(allocator);
+        self.queue.deinit(allocator);
+        self.hits.deinit(allocator);
+    }
+
+    /// The hit `consider` keeps for the ray from `v` (`v_at` as the crossings compare it)
+    /// to −x, or null when it crosses nothing.
+    fn nearest(self: *NestSearch, allocator: std.mem.Allocator, v: Vec2, v_at: Crossing, zone: f64) error{OutOfMemory}!?Hit {
+        self.queue.clearRetainingCapacity();
+        self.hits.clearRetainingCapacity();
+        // The search, and each node and segment it takes from the queue
+        work.add(.overlay_nest, 1);
+        if (self.tree.nodes.len == 0) return null;
+        const y = v[1];
+        if (meetsRay(self.tree.nodes[0].box, v, v_at)) try self.queue.push(allocator, .{ .x = self.tree.nodes[0].box.max[0], .index = 0, .item = false });
+        // The westmost crossing kept, and the westmost end of a hit kept with a slot
+        var westmost: ?Crossing = null;
+        var west_end = std.math.inf(f64);
+        while (self.queue.pop()) |entry| {
+            work.add(.overlay_nest, 1);
+            if (westmost) |w| if (entry.x < west_end and compareCrossings(.{ .point = entry.x }, w, y) < 0) break;
+            if (entry.item) {
+                const from = self.hits.items.len;
+                try hitsOf(allocator, self.segments[entry.index], entry.index, v, v_at, zone, &self.hits);
+                for (self.hits.items[from..]) |kept| {
+                    const hit = kept.hit;
+                    if (westmost == null or compareCrossings(hit.at, westmost.?, y) < 0) westmost = hit.at;
+                    for ([_]Hit.End{ hit.ends(true, y)[0], hit.ends(false, y)[0], .{ .at = hit.past, .slot = hit.slot_past } }) |end| {
+                        if (end.slot != NO_SLOT) west_end = @min(west_end, end.at[0]);
+                    }
+                }
+                continue;
+            }
+            const node = self.tree.nodes[entry.index];
+            if (node.isLeaf()) {
+                for (self.tree.items[node.right..][0..node.count]) |item| {
+                    const box = self.tree.boxes[item];
+                    if (meetsRay(box, v, v_at)) try self.queue.push(allocator, .{ .x = box.max[0], .index = item, .item = true });
+                }
+                continue;
+            }
+            for ([_]u32{ entry.index + 1, node.right }) |child| {
+                const box = self.tree.nodes[child].box;
+                if (meetsRay(box, v, v_at)) try self.queue.push(allocator, .{ .x = box.max[0], .index = child, .item = false });
+            }
+        }
+        // In the segments' order, each one's pieces in theirs, as the scan met them
+        std.mem.sort(Kept, self.hits.items, {}, struct {
+            fn lessThan(_: void, a: Kept, b: Kept) bool {
+                return a.segment < b.segment;
+            }
+        }.lessThan);
+        var best: ?Hit = null;
+        for (self.hits.items) |kept| consider(&best, kept.hit, y);
+        return best;
+    }
+
+    /// Whether a box may hold a crossing of the ray from `v` to −x: across its height (one
+    /// end above it, the other at or below), and not wholly at or east of the vertex.
+    fn meetsRay(box: Box3, v: Vec2, v_at: Crossing) bool {
+        if (!(box.max[1] > v[1] and box.min[1] <= v[1])) return false;
+        return compareCrossings(.{ .point = box.min[0] }, v_at, v[1]) < 0;
+    }
+
+    /// A segment's box: its ends, and an arc's circle, rounded outward, so it holds every
+    /// crossing of the circle the exact predicates take and every extreme its pieces are
+    /// cut at.
+    fn boxOfSegment(s: Segment) Box3 {
+        var box = Box3.ofPoint(.{ s.a[0], s.a[1], 0 });
+        box.grow(.{ s.b[0], s.b[1], 0 });
+        if (s.arc) |arc| {
+            const inf = std.math.inf(f64);
+            box.grow(.{ std.math.nextAfter(f64, arc.c[0] - arc.r, -inf), std.math.nextAfter(f64, arc.c[1] - arc.r, -inf), 0 });
+            box.grow(.{ std.math.nextAfter(f64, arc.c[0] + arc.r, inf), std.math.nextAfter(f64, arc.c[1] + arc.r, inf), 0 });
+        }
+        return box;
+    }
+};
+
+/// The hit `consider` keeps over every segment the ray from `v` crosses, in their order:
+/// what `NestSearch.nearest` finds without the scan, for the tests that hold the two alike.
+pub fn nearestByScan(allocator: std.mem.Allocator, segments: []const Segment, v: Vec2, v_at: Crossing, zone: f64) error{OutOfMemory}!?Hit {
+    var hits: std.ArrayList(NestSearch.Kept) = .empty;
+    defer hits.deinit(allocator);
+    for (segments, 0..) |s, index| try hitsOf(allocator, s, @intCast(index), v, v_at, zone, &hits);
+    var best: ?Hit = null;
+    for (hits.items) |kept| consider(&best, kept.hit, v[1]);
+    return best;
+}
+
+/// The hit the search finds for the ray from `v` (`v_at`) over `segments`, as
+/// `nestCycles` asks it.
+pub fn nearestBySearch(allocator: std.mem.Allocator, segments: []const Segment, v: Vec2, v_at: Crossing, zone: f64) error{OutOfMemory}!?Hit {
+    var search = try NestSearch.init(allocator, segments);
+    defer search.deinit(allocator);
+    return search.nearest(allocator, v, v_at, zone);
+}
+
+/// The crossings of the ray from `v` (`v_at`) to −x that segment `s`, the `index`th,
+/// makes, one per piece it crosses there in their order, onto `out`.
+fn hitsOf(allocator: std.mem.Allocator, s: Segment, index: u32, v: Vec2, v_at: Crossing, zone: f64, out: *std.ArrayList(NestSearch.Kept)) error{OutOfMemory}!void {
+    if (s.arc) |arc| {
+        var pieces = ArcPieces.init(s.a, s.b, arc);
+        while (pieces.next()) |piece| {
+            // The piece's ends: the arc's own ends, or extremes of its circle (no
+            // vertex there), an extreme within the zone of the arc's end taken for
+            // that end, as the welding has it (`weldedEnd`)
+            const descending = piece.y0 > piece.y1;
+            const cut_top: Vec2 = if (descending) .{ piece.x0, piece.y0 } else .{ piece.x1, piece.y1 };
+            const cut_bottom: Vec2 = if (descending) .{ piece.x1, piece.y1 } else .{ piece.x0, piece.y0 };
+            const top = weldedEnd(s, cut_top, zone);
+            const bottom = weldedEnd(s, cut_bottom, zone);
+            if ((top[1] > v[1]) == (bottom[1] > v[1])) continue;
+            const where: Crossing = if (v[1] == bottom[1]) .{ .point = bottom[0] } else .{ .arc = .{ .c = arc.c, .r = arc.r, .side = piece.side } };
+            if (compareCrossings(where, v_at, v[1]) >= 0) continue;
+            // The tangent up from the crossing, and which way the arc bends
+            // going up: a counter-clockwise arc turns left (west)
+            const at: Vec2 = .{ crossingX(where, v[1]), v[1] };
+            const slot_top = slotAt(s, top);
+            const slot_bottom = slotAt(s, bottom);
+            // Up from an extreme of its circle on the ray (its lowest point): the
+            // arc goes on past it, to where its other piece there ends
+            const past: ?Vec2 = if (bottom[1] == v[1]) pieces.pastLowerEnd(descending) else null;
+            const radial = vec.sub2(at, arc.c);
+            var up = Vec2{ -radial[1], radial[0] };
+            // Level at the circle's lowest point: the piece on the east half leaves
+            // it east, the west one west (its top can be straight above the lowest
+            // point, a half-turn round: the overlay fuzz target, 2026-11-13)
+            if (up[1] < 0 or (up[1] == 0 and (up[0] > 0) != (piece.side == .east))) up = vec.scale2(up, -1);
+            const up_ccw = if (descending) !arc.ccw else arc.ccw;
+            const bend = if (up_ccw) -1 / arc.r else 1 / arc.r;
+            try out.append(allocator, .{ .segment = index, .hit = .{ .at = where, .up = up, .bend = bend, .top = top, .bottom = bottom, .slot_top = slot_top, .slot_bottom = slot_bottom, .past = past orelse bottom, .slot_past = if (past) |end| slotAt(s, end) else NO_SLOT, .cycle = if (descending) s.cycle else s.beyond } });
+        }
+        return;
+    }
+    if ((s.a[1] > v[1]) == (s.b[1] > v[1])) return;
+    const where: Crossing = if (v[1] == s.a[1]) .{ .point = s.a[0] } else if (v[1] == s.b[1]) .{ .point = s.b[0] } else .{ .line = .{ .a = s.a, .b = s.b } };
+    if (compareCrossings(where, v_at, v[1]) >= 0) return;
+    const descending = s.a[1] > s.b[1];
+    const up = if (descending) vec.sub2(s.a, s.b) else vec.sub2(s.b, s.a);
+    const top = if (descending) s.a else s.b;
+    const bottom = if (descending) s.b else s.a;
+    try out.append(allocator, .{ .segment = index, .hit = .{ .at = where, .up = up, .bend = 0, .top = top, .bottom = bottom, .slot_top = if (descending) s.slot_a else s.slot_b, .slot_bottom = if (descending) s.slot_b else s.slot_a, .cycle = if (descending) s.cycle else s.beyond } });
+}
+
 /// Where a segment crosses the ray's height, as the exact predicates compare it
 /// (`compareCrossings`): a vertex or an extreme on the ray by its own x, else the line
 /// through two points or the `side` crossing of a circle, never a computed x.
-const Crossing = union(enum) {
+pub const Crossing = union(enum) {
     point: f64,
     line: struct { a: Vec2, b: Vec2 },
     arc: struct { c: Vec2, r: f64, side: predicates.Side },
@@ -2399,7 +2545,7 @@ fn crossingX(c: Crossing, y: f64) f64 {
 }
 
 /// A crossing of the ray from a hole's leftmost vertex to −x.
-const Hit = struct {
+pub const Hit = struct {
     at: Crossing,
     /// The tangent up from the crossing along the segment (any length), and how the
     /// segment bends going up: the signed curvature, positive bending east (right).
