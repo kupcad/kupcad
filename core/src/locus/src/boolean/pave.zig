@@ -190,19 +190,45 @@ pub const OnFace = struct {
     }
 };
 
-/// A face's boundary as `Filler.paveOfFace` reads it, found once a face: the edges its loops
-/// run along, sorted, and the vertices of its loops without edges.
+/// A face's boundary as the paves read it, found once a face (`Filler.rimOf`): the
+/// questions a boolean asks of one face for many vertices and pieces (is an edge, a corner
+/// the face's; where in the walk of its loops an edge comes) each answered by a search,
+/// not a walk of the face's loops, which a face of many edges asked about each of its
+/// vertices made quadratic (the complexity guards, 2026-12-07: the union of two prisms'
+/// walks 9.7 times for four times the sides).
 const Rim = struct {
+    /// The edges its loops run along, sorted (an edge twice when both its coedges are the
+    /// face's), and the place of each's coedge in the walk of the face's loops, the
+    /// face's first coedge 0 (an edge twice, its earlier place first).
     edges: []u32 = &.{},
+    places: []u32 = &.{},
+    /// Its corners: the starts of its coedges and the vertices of its loops without edges,
+    /// sorted.
+    corners: []u32 = &.{},
+    /// The vertices of its loops without edges.
     lone: []types.VertexIndex = &.{},
 
     fn deinit(self: *Rim, allocator: std.mem.Allocator) void {
         allocator.free(self.edges);
+        allocator.free(self.places);
+        allocator.free(self.corners);
         allocator.free(self.lone);
     }
 
     fn has(self: Rim, e: u32) bool {
         return std.sort.binarySearch(u32, self.edges, e, orderU32) != null;
+    }
+
+    /// Edge `e`'s first place in the walk of the face's loops, null for an edge not the
+    /// face's.
+    fn place(self: Rim, e: u32) ?u32 {
+        const i = std.sort.lowerBound(u32, self.edges, e, orderU32);
+        return if (i < self.edges.len and self.edges[i] == e) self.places[i] else null;
+    }
+
+    /// Whether vertex `v` is a corner of the face (its loops' starts and lone vertices).
+    fn hasCorner(self: Rim, v: types.VertexIndex) bool {
+        return std.sort.binarySearch(u32, self.corners, @backingInt(v), orderU32) != null;
     }
 };
 
@@ -212,6 +238,91 @@ const Paved = struct {
     operand: u1,
     edge: u32,
     next: u32,
+};
+
+/// Each merged vertex's vertices of one operand (the inverse of `Paves.vertex_of`), for
+/// `Filler.featureSize`: `vertices[first[m]..first[m + 1]]` merged into `m`, in index order.
+const Members = struct {
+    first: []u32 = &.{},
+    vertices: []types.VertexIndex = &.{},
+
+    fn init(allocator: std.mem.Allocator, vertex_of: []const u32, merged: usize) Error!Members {
+        const first = try allocator.alloc(u32, merged + 1);
+        errdefer allocator.free(first);
+        @memset(first, 0);
+        for (vertex_of) |m| if (m != NONE) {
+            first[m + 1] += 1;
+        };
+        for (1..first.len) |i| first[i] += first[i - 1];
+        const vertices = try allocator.alloc(types.VertexIndex, first[merged]);
+        errdefer allocator.free(vertices);
+        const next = try allocator.dupe(u32, first[0..merged]);
+        defer allocator.free(next);
+        for (vertex_of, 0..) |m, v| if (m != NONE) {
+            vertices[next[m]] = types.VertexIndex.of(v);
+            next[m] += 1;
+        };
+        return .{ .first = first, .vertices = vertices };
+    }
+
+    fn deinit(self: *Members, allocator: std.mem.Allocator) void {
+        allocator.free(self.first);
+        allocator.free(self.vertices);
+    }
+
+    fn of(self: *const Members, m: u32) []const types.VertexIndex {
+        if (m + 1 >= self.first.len) return &.{};
+        return self.vertices[self.first[m]..self.first[m + 1]];
+    }
+};
+
+/// A face's pave blocks in its plane, for the questions of a block of the other operand
+/// against them (`Filler.crossesInPlane`, `Filler.apartInPlane`), built once a face
+/// (`Filler.inPlaneOf`) once the paves are all found: each block's ends and their points in
+/// the face's frame, in the order of the walk of the face's loops (an edge the face has
+/// twice at its first place: its blocks the second time are asked the same and decide
+/// nothing new), and a tree over their boxes grown by the farthest two blocks meet (the
+/// tolerance and the block's edge's gap) and D27's band past it, the band a search reaches
+/// beyond a limit (`incidence.Decider.band`). The blocks a query box finds, in that order,
+/// are the ones a walk of every block finds near; the rest are apart.
+const InPlane = struct {
+    frame: Frame,
+    blocks: []Block,
+    tree: Bvh,
+    /// The paves there were when it was built (`Filler.paves_added`), which no later
+    /// question may see grown.
+    paves: usize,
+
+    const Block = struct { edge: types.EdgeIndex, ends: [2]u32, at: [2]Vec2 };
+
+    fn deinit(self: *InPlane, allocator: std.mem.Allocator) void {
+        allocator.free(self.blocks);
+        self.tree.deinit(allocator);
+    }
+
+    /// The blocks whose boxes the box of the points `a` and `b` grown by `grow` meets, in
+    /// order, in `out`.
+    fn near(self: *const InPlane, allocator: std.mem.Allocator, a: Vec2, b: Vec2, grow: f64, out: *std.ArrayList(u32)) Error!void {
+        const Collect = struct {
+            allocator: std.mem.Allocator,
+            out: *std.ArrayList(u32),
+            failed: bool = false,
+            fn visit(c: *@This(), item: u32) bool {
+                c.out.append(c.allocator, item) catch {
+                    c.failed = true;
+                    return false;
+                };
+                return true;
+            }
+        };
+        out.clearRetainingCapacity();
+        var box = Box3.ofPoint(.{ a[0], a[1], 0 });
+        box.grow(.{ b[0], b[1], 0 });
+        var collect: Collect = .{ .allocator = allocator, .out = out };
+        self.tree.query(box.inflated(grow), &collect, Collect.visit);
+        if (collect.failed) return error.OutOfMemory;
+        std.mem.sort(u32, out.items, {}, std.sort.asc(u32));
+    }
 };
 
 /// The scratch of `Filler.sandwiched`: a face's triangles and two others', in its plane.
@@ -742,6 +853,13 @@ const Filler = struct {
     /// vertex. `appendPave` adds to both with each pave, so the two say the same.
     paved_first: std.ArrayList(u32) = .empty,
     paved: std.ArrayList(Paved) = .empty,
+    /// How many paves `appendPave` has added.
+    paves_added: usize = 0,
+    /// Each face's pave blocks in its plane, by face, built the first time a block of the
+    /// other operand in one plane with it is asked of them (`inPlaneOf`).
+    in_plane: [2]std.AutoHashMapUnmanaged(u32, InPlane) = .{ .empty, .empty },
+    /// The blocks `InPlane.near` found, the scratch of the questions asking it.
+    near_blocks: std.ArrayList(u32) = .empty,
 
     fn deinit(self: *Filler) void {
         for (&self.rims) |rims| {
@@ -750,6 +868,12 @@ const Filler = struct {
         }
         self.paved_first.deinit(self.allocator);
         self.paved.deinit(self.allocator);
+        for (&self.in_plane) |*map| {
+            var it = map.valueIterator();
+            while (it.next()) |entry| entry.deinit(self.allocator);
+            map.deinit(self.allocator);
+        }
+        self.near_blocks.deinit(self.allocator);
         for (&self.indexed) |*map| {
             var it = map.valueIterator();
             while (it.next()) |entry| if (entry.*) |*index| index.deinit(self.allocator);
@@ -1364,7 +1488,7 @@ const Filler = struct {
     }
 
     /// Face `f` of operand `k`'s `Rim`, built on first asking: its loops and their coedges
-    /// in order, a traversal that fails ending that loop's coedges or the face's loops.
+    /// in order.
     fn rimOf(self: *Filler, k: usize, f: types.FaceIndex) Error!Rim {
         const operand = self.body(k);
         if (self.rims[k].len == 0) {
@@ -1373,20 +1497,36 @@ const Filler = struct {
         }
         const slot = &self.rims[k][@backingInt(f)];
         if (slot.*) |rim| return rim;
-        var edges: std.ArrayList(u32) = .empty;
-        defer edges.deinit(self.allocator);
+        // Each edge with its place, and the corners
+        var placed: std.ArrayList([2]u32) = .empty;
+        defer placed.deinit(self.allocator);
+        var corners: std.ArrayList(u32) = .empty;
+        defer corners.deinit(self.allocator);
         var lone: std.ArrayList(types.VertexIndex) = .empty;
         defer lone.deinit(self.allocator);
         var loops = traverse.Loops.init(operand, f);
-        while (loops.next() catch null) |l| {
-            if (operand.loop(l).vertex != .none) try lone.append(self.allocator, operand.loop(l).vertex);
+        while (loops.next() catch return corrupt(self.diag)) |l| {
+            if (operand.loop(l).vertex != .none) {
+                try lone.append(self.allocator, operand.loop(l).vertex);
+                try corners.append(self.allocator, @backingInt(operand.loop(l).vertex));
+            }
             var it = traverse.Coedges.init(operand, l);
-            while (it.next() catch null) |c| try edges.append(self.allocator, @backingInt(operand.coedge(c).edge));
+            while (it.next() catch return corrupt(self.diag)) |c| {
+                try placed.append(self.allocator, .{ @backingInt(operand.coedge(c).edge), @intCast(placed.items.len) });
+                try corners.append(self.allocator, @backingInt(operand.coedgeStart(c)));
+            }
         }
-        std.mem.sort(u32, edges.items, {}, std.sort.asc(u32));
+        std.mem.sort([2]u32, placed.items, {}, lessPair);
+        std.mem.sort(u32, corners.items, {}, std.sort.asc(u32));
         var rim: Rim = .{};
-        rim.edges = try edges.toOwnedSlice(self.allocator);
         errdefer rim.deinit(self.allocator);
+        rim.edges = try self.allocator.alloc(u32, placed.items.len);
+        rim.places = try self.allocator.alloc(u32, placed.items.len);
+        for (placed.items, rim.edges, rim.places) |pair, *e, *at| {
+            e.* = pair[0];
+            at.* = pair[1];
+        }
+        rim.corners = try corners.toOwnedSlice(self.allocator);
         rim.lone = try lone.toOwnedSlice(self.allocator);
         slot.* = rim;
         return rim;
@@ -1395,6 +1535,7 @@ const Filler = struct {
     /// Adds `pave` to edge `e` of operand `k`, and the edge to the pave's vertex's `paved`.
     fn appendPave(self: *Filler, k: usize, e: types.EdgeIndex, pave: Pave) Error!void {
         try self.p.edge_paves[k][@backingInt(e)].append(self.allocator, pave);
+        self.paves_added += 1;
         const v = pave.vertex;
         // No question asks of no merged vertex
         if (v == NONE) return;
@@ -1878,6 +2019,9 @@ const Filler = struct {
     /// there, and its edge imprinted on the side then welded onto that edge).
     fn featureSize(self: *Filler) Error!void {
         const p = self.p;
+        var members: [2]Members = .{ .{}, .{} };
+        defer for (&members) |*m| m.deinit(self.allocator);
+        for (0..2) |k| members[k] = try Members.init(self.allocator, p.vertex_of[k], p.points.items.len);
         for (0..p.points.items.len) |i| {
             const v: u32 = @intCast(i);
             const q = p.point(v);
@@ -1890,14 +2034,16 @@ const Filler = struct {
                     const f = self.faces[k][item];
                     const place = try self.placeOnFace(k, f, planar_faces.planeOf(planar_faces.frameOf(self.body(k), f).?), v) orelse continue;
                     if (place == .inside) {
-                        const from_foot = try planar_faces.footDistance(self.body(k), f, q, self.diag);
+                        // Infinite past the trees' reach, which is past this one's and its
+                        // band, so decided alike
+                        const from_foot = try planar_faces.footDistance(self.body(k), f, q, try self.edgesOf(k, f), self.diag);
                         if (try self.within(from_foot, reach, .of(.face, @backingInt(f)))) return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = if (k == 0) "a vertex inside a face of the first operand, and the face's boundary by the vertex's foot on its plane," else "a vertex inside a face of the second operand, and the face's boundary by the vertex's foot on its plane,", .measured = from_foot, .threshold = reach });
                     }
                     on[count] = f;
                     count += 1;
                 }
                 for (on[0..count], 0..) |a, x| for (on[x + 1 .. count]) |b| {
-                    if (try self.meetAt(k, a, b, v)) continue;
+                    if (try self.meetAt(k, a, b, v, &members[k])) continue;
                     return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(b)), .label = if (k == 0) "two faces of the first operand within reach of one vertex," else "two faces of the second operand within reach of one vertex,", .threshold = reach });
                 };
             }
@@ -2100,57 +2246,52 @@ const Filler = struct {
     /// two faces 0 apart that do not meet, and a boolean refused its own result as the next
     /// operand; OCCT's buc60801 as a chain, 2026-11-14), or the merged vertex of a vertex both
     /// use. Measured again (`m` within reach of the edge or the vertex), a second decision of
-    /// the same could disagree with the first (D28).
-    fn meetAt(self: *Filler, k: usize, a: types.FaceIndex, b: types.FaceIndex, m: u32) Error!bool {
+    /// the same could disagree with the first (D28). Asked of the edges whose paves hold `m`
+    /// (`paved`) and the operand's vertices merged into it (`members`), each looked up in
+    /// the faces' `Rim`s.
+    fn meetAt(self: *Filler, k: usize, a: types.FaceIndex, b: types.FaceIndex, m: u32, members: *const Members) Error!bool {
         const body_k = self.body(k);
-        var loops = traverse.Loops.init(body_k, a);
-        while (loops.next() catch return corrupt(self.diag)) |l| {
-            if (body_k.loop(l).vertex != .none and self.p.vertex_of[k][@backingInt(body_k.loop(l).vertex)] == m and try self.faceHasVertex(k, b, body_k.loop(l).vertex)) return true;
-            var it = traverse.Coedges.init(body_k, l);
-            while (it.next() catch return corrupt(self.diag)) |c| {
-                const coedge = body_k.coedge(c);
-                // An edge of both: its other coedge in `b`; or an edge of `b` its copy
-                if (self.hasPave(k, coedge.edge, m)) {
-                    if (coedge.partner != .none and body_k.loop(body_k.coedge(coedge.partner).loop).face == b) return true;
-                    if (try self.copyIn(k, b, coedge.edge, m)) return true;
-                }
-                // A vertex of both
-                const corner = body_k.coedgeStart(c);
-                if (self.p.vertex_of[k][@backingInt(corner)] == m and try self.faceHasVertex(k, b, corner)) return true;
+        const rim_a = try self.rimOf(k, a);
+        const rim_b = try self.rimOf(k, b);
+        // A vertex of both
+        for (members.of(m)) |v| if (rim_a.hasCorner(v) and rim_b.hasCorner(v)) return true;
+        if (m >= self.paved_first.items.len) return false;
+        var i = self.paved_first.items[m];
+        while (i != NONE) : (i = self.paved.items[i].next) {
+            const entry = self.paved.items[i];
+            if (entry.operand != k or !rim_a.has(entry.edge)) continue;
+            const e = types.EdgeIndex.of(entry.edge);
+            // An edge of both: its coedge in `a`, the other in `b`
+            for (traverse.coedgesOfEdge(body_k, e)) |c| {
+                if (c == .none or body_k.loop(body_k.coedge(c).loop).face != a) continue;
+                const partner = body_k.coedge(c).partner;
+                if (partner != .none and body_k.loop(body_k.coedge(partner).loop).face == b) return true;
             }
+            // Or an edge of `b` its copy
+            if (self.copyIn(k, rim_b, e, m)) return true;
         }
         return false;
     }
 
-    /// Whether face `f` of operand `k` has an edge, not `e`, between the same two vertices as
-    /// `e` (its copy: another solid of the operand touching along it) with `m` a pave of it.
-    fn copyIn(self: *Filler, k: usize, f: types.FaceIndex, e: types.EdgeIndex, m: u32) Error!bool {
+    /// Whether the face whose `Rim` is `rim_f` (of operand `k`) has an edge, not `e`,
+    /// between the same two vertices as `e` (its copy: another solid of the operand
+    /// touching along it) with `m` a pave of it: among the edges whose paves hold `m`.
+    fn copyIn(self: *const Filler, k: usize, rim_f: Rim, e: types.EdgeIndex, m: u32) bool {
         const body_k = self.body(k);
         const edge = body_k.edge(e);
-        var loops = traverse.Loops.init(body_k, f);
-        while (loops.next() catch return corrupt(self.diag)) |l| {
-            var it = traverse.Coedges.init(body_k, l);
-            while (it.next() catch return corrupt(self.diag)) |c| {
-                const other = body_k.coedge(c).edge;
-                if (other == e) continue;
-                const o = body_k.edge(other);
-                const same_ends = (o.start == edge.start and o.end == edge.end) or (o.start == edge.end and o.end == edge.start);
-                if (same_ends and self.hasPave(k, other, m)) return true;
-            }
+        var i = self.paved_first.items[m];
+        while (i != NONE) : (i = self.paved.items[i].next) {
+            const entry = self.paved.items[i];
+            if (entry.operand != k or entry.edge == @backingInt(e) or !rim_f.has(entry.edge)) continue;
+            const o = body_k.edge(types.EdgeIndex.of(entry.edge));
+            if ((o.start == edge.start and o.end == edge.end) or (o.start == edge.end and o.end == edge.start)) return true;
         }
         return false;
     }
 
     /// Whether vertex `v` of operand `k` is a corner of face `f`.
     fn faceHasVertex(self: *Filler, k: usize, f: types.FaceIndex, v: types.VertexIndex) Error!bool {
-        const body_k = self.body(k);
-        var loops = traverse.Loops.init(body_k, f);
-        while (loops.next() catch return corrupt(self.diag)) |l| {
-            if (body_k.loop(l).vertex == v) return true;
-            var it = traverse.Coedges.init(body_k, l);
-            while (it.next() catch return corrupt(self.diag)) |c| if (body_k.coedgeStart(c) == v) return true;
-        }
-        return false;
+        return (try self.rimOf(k, f)).hasCorner(v);
     }
 
     // --- edge–face ---
@@ -2924,23 +3065,36 @@ const Filler = struct {
     /// find dm on 9c931fef, a regression of e83d2a0e's order, which before walked that
     /// edge by chance). Cut along each such block, the side's pieces are the hull's faces'
     /// twins over the same pieces (`classify`, OCCT's same-domain faces).
+    /// The face's edges asked are those whose paves hold one of `both` (`paved`), in the
+    /// order of the walk of the face's loops (`Rim.place`), each at its first place: an edge
+    /// the face has twice asks nothing new the second time, its pieces `asked` the first.
     fn blocksOnBoth(self: *Filler, k: usize, f: types.FaceIndex, g: types.FaceIndex, both: []const u32, asked: *std.ArrayList([2]u32)) Error!void {
         const p = self.p;
-        const body_k = self.body(k);
-        var loops = traverse.Loops.init(body_k, f);
-        while (loops.next() catch return corrupt(self.diag)) |l| {
-            var it = traverse.Coedges.init(body_k, l);
-            while (it.next() catch return corrupt(self.diag)) |c| {
-                const list = p.edge_paves[k][@backingInt(body_k.coedge(c).edge)].items;
-                for (list[0 .. list.len - 1], list[1..]) |x, y| {
-                    if (std.mem.indexOfScalar(u32, both, x.vertex) == null or std.mem.indexOfScalar(u32, both, y.vertex) == null) continue;
-                    const segment: [2]u32 = .{ @min(x.vertex, y.vertex), @max(x.vertex, y.vertex) };
-                    if (for (asked.items) |piece| {
-                        if (piece[0] == segment[0] and piece[1] == segment[1]) break true;
-                    } else false) continue;
-                    try asked.append(self.allocator, segment);
-                    if (k == 0) try self.sectionOf(f, g, x.vertex, y.vertex) else try self.sectionOf(g, f, x.vertex, y.vertex);
-                }
+        const rim = try self.rimOf(k, f);
+        // The face's edges with a pave among `both`, by their places
+        var edges: std.ArrayList([2]u32) = .empty;
+        defer edges.deinit(self.allocator);
+        for (both) |v| {
+            if (v >= self.paved_first.items.len) continue;
+            var i = self.paved_first.items[v];
+            while (i != NONE) : (i = self.paved.items[i].next) {
+                const entry = self.paved.items[i];
+                if (entry.operand != k) continue;
+                const at = rim.place(entry.edge) orelse continue;
+                try edges.append(self.allocator, .{ at, entry.edge });
+            }
+        }
+        sortUnique([2]u32, &edges, lessPair);
+        for (edges.items) |placed| {
+            const list = p.edge_paves[k][placed[1]].items;
+            for (list[0 .. list.len - 1], list[1..]) |x, y| {
+                if (std.mem.indexOfScalar(u32, both, x.vertex) == null or std.mem.indexOfScalar(u32, both, y.vertex) == null) continue;
+                const segment: [2]u32 = .{ @min(x.vertex, y.vertex), @max(x.vertex, y.vertex) };
+                if (for (asked.items) |piece| {
+                    if (piece[0] == segment[0] and piece[1] == segment[1]) break true;
+                } else false) continue;
+                try asked.append(self.allocator, segment);
+                if (k == 0) try self.sectionOf(f, g, x.vertex, y.vertex) else try self.sectionOf(g, f, x.vertex, y.vertex);
             }
         }
     }
@@ -2961,16 +3115,17 @@ const Filler = struct {
     /// face, had left the plate's own face and the union was made; on its boundary, its line
     /// off the hull's face is refused `below_feature_size` as any such run is (bx; Leo,
     /// 2026-11-24: the same configuration refused on every path).
+    /// Asked of the edges whose paves hold `u` (`paved`), looked up among the face's.
     fn ownBlock(self: *Filler, k: usize, f: types.FaceIndex, u: u32, w: u32) Error!bool {
-        const operand = self.body(k);
-        var loops = traverse.Loops.init(operand, f);
-        while (loops.next() catch return corrupt(self.diag)) |l| {
-            var it = traverse.Coedges.init(operand, l);
-            while (it.next() catch return corrupt(self.diag)) |c| {
-                const list = self.p.edge_paves[k][@backingInt(operand.coedge(c).edge)].items;
-                for (list[0 .. list.len - 1], list[1..]) |x, y| {
-                    if ((x.vertex == u and y.vertex == w) or (x.vertex == w and y.vertex == u)) return true;
-                }
+        const rim = try self.rimOf(k, f);
+        if (u >= self.paved_first.items.len) return false;
+        var i = self.paved_first.items[u];
+        while (i != NONE) : (i = self.paved.items[i].next) {
+            const entry = self.paved.items[i];
+            if (entry.operand != k or !rim.has(entry.edge)) continue;
+            const list = self.p.edge_paves[k][entry.edge].items;
+            for (list[0 .. list.len - 1], list[1..]) |x, y| {
+                if ((x.vertex == u and y.vertex == w) or (x.vertex == w and y.vertex == u)) return true;
             }
         }
         return false;
@@ -3602,34 +3757,31 @@ const Filler = struct {
         const p = self.p;
         const a = planar_faces.flat(frame, p.point(block[0]));
         const b = planar_faces.flat(frame, p.point(block[1]));
-        const body_g = self.body(other);
+        const in_plane = try self.inPlaneOf(other, g, frame);
         var at: ?canonical.Comparison = null;
-        var loops = traverse.Loops.init(body_g, g);
-        while (loops.next() catch return corrupt(self.diag)) |l| {
-            var it = traverse.Coedges.init(body_g, l);
-            while (it.next() catch return corrupt(self.diag)) |c| {
-                const eg = body_g.coedge(c).edge;
-                const list = p.edge_paves[other][@backingInt(eg)].items;
-                for (list[0 .. list.len - 1], list[1..]) |x, y| {
-                    if (x.vertex == block[0] or x.vertex == block[1] or y.vertex == block[0] or y.vertex == block[1]) continue;
-                    const u = planar_faces.flat(frame, p.point(x.vertex));
-                    const w = planar_faces.flat(frame, p.point(y.vertex));
-                    const o = [4]f64{ predicates.orient2d(a, b, u), predicates.orient2d(a, b, w), predicates.orient2d(u, w, a), predicates.orient2d(u, w, b) };
-                    if (!((o[0] > 0) != (o[1] > 0) and o[0] != 0 and o[1] != 0 and (o[2] > 0) != (o[3] > 0) and o[2] != 0 and o[3] != 0)) continue;
-                    const block_length = vec.distance2(a, b);
-                    const piece_length = vec.distance2(u, w);
-                    var verdict: Verdict = .apart;
-                    for ([4]f64{ @abs(o[0]) / block_length, @abs(o[1]) / block_length, @abs(o[2]) / piece_length, @abs(o[3]) / piece_length }) |d| {
-                        verdict = canonical.either(verdict, p.decide.edgesMeet(d, self.edgeGapOf(k, e), self.edgeGapOf(other, eg)));
-                    }
-                    switch (verdict) {
-                        .apart => return true,
-                        .same => {},
-                        .at_tolerance => |cmp| if (at == null) {
-                            at = cmp;
-                        },
-                    }
-                }
+        // A piece crossing the block lies in its box
+        try in_plane.near(self.allocator, a, b, self.edgeGapOf(k, e) + p.rounding, &self.near_blocks);
+        for (self.near_blocks.items) |item| {
+            const piece = in_plane.blocks[item];
+            const x = piece.ends[0];
+            const y = piece.ends[1];
+            if (x == block[0] or x == block[1] or y == block[0] or y == block[1]) continue;
+            const u = piece.at[0];
+            const w = piece.at[1];
+            const o = [4]f64{ predicates.orient2d(a, b, u), predicates.orient2d(a, b, w), predicates.orient2d(u, w, a), predicates.orient2d(u, w, b) };
+            if (!((o[0] > 0) != (o[1] > 0) and o[0] != 0 and o[1] != 0 and (o[2] > 0) != (o[3] > 0) and o[2] != 0 and o[3] != 0)) continue;
+            const block_length = vec.distance2(a, b);
+            const piece_length = vec.distance2(u, w);
+            var verdict: Verdict = .apart;
+            for ([4]f64{ @abs(o[0]) / block_length, @abs(o[1]) / block_length, @abs(o[2]) / piece_length, @abs(o[3]) / piece_length }) |d| {
+                verdict = canonical.either(verdict, p.decide.edgesMeet(d, self.edgeGapOf(k, e), self.edgeGapOf(other, piece.edge)));
+            }
+            switch (verdict) {
+                .apart => return true,
+                .same => {},
+                .at_tolerance => |cmp| if (at == null) {
+                    at = cmp;
+                },
             }
         }
         if (at) |cmp| return self.atTolerance(cmp.measured, cmp.limit, .of(.face, @backingInt(f)));
@@ -3654,34 +3806,70 @@ const Filler = struct {
         const p = self.p;
         const a = planar_faces.flat(frame, p.point(block[0]));
         const b = planar_faces.flat(frame, p.point(block[1]));
-        const body_g = self.body(other);
+        const in_plane = try self.inPlaneOf(other, g, frame);
         var at: ?canonical.Comparison = null;
-        var loops = traverse.Loops.init(body_g, g);
-        while (loops.next() catch return corrupt(self.diag)) |l| {
-            var it = traverse.Coedges.init(body_g, l);
-            while (it.next() catch return corrupt(self.diag)) |c| {
-                const eg = body_g.coedge(c).edge;
-                const list = p.edge_paves[other][@backingInt(eg)].items;
-                for (list[0 .. list.len - 1], list[1..]) |x, y| {
-                    const piece = [2]u32{ x.vertex, y.vertex };
-                    const shared_0 = piece[0] == block[0] or piece[0] == block[1];
-                    const shared_1 = piece[1] == block[0] or piece[1] == block[1];
-                    if (shared_0 and shared_1) continue;
-                    const u = planar_faces.flat(frame, p.point(piece[0]));
-                    const w = planar_faces.flat(frame, p.point(piece[1]));
-                    // Sharing one: the ends the two do not share, each against the other
-                    const gap = if (shared_0 or shared_1) hingedGap(.{ u, w }, @intFromBool(shared_0), .{ a, b }, @intFromBool(block[0] == piece[0] or block[0] == piece[1])) else segmentGap(a, b, u, w);
-                    switch (p.decide.edgesMeet(gap, self.edgeGapOf(k, e), self.edgeGapOf(other, eg))) {
-                        .apart => {},
-                        .at_tolerance => |cmp| if (at == null) {
-                            at = cmp;
-                        },
-                        .same => return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = if (k == 0) "a face of the first operand in one plane with a face of the second, its boundary within reach of that face's boundary in the plane, not where the paves met them, by" else "a face of the second operand in one plane with a face of the first, its boundary within reach of that face's boundary in the plane, not where the paves met them, by", .measured = gap, .threshold = p.tol.xsect + self.edgeGapOf(k, e) + self.edgeGapOf(other, eg) }),
-                    }
-                }
+        try in_plane.near(self.allocator, a, b, self.edgeGapOf(k, e) + p.rounding, &self.near_blocks);
+        for (self.near_blocks.items) |item| {
+            const near = in_plane.blocks[item];
+            const piece = near.ends;
+            const shared_0 = piece[0] == block[0] or piece[0] == block[1];
+            const shared_1 = piece[1] == block[0] or piece[1] == block[1];
+            if (shared_0 and shared_1) continue;
+            const u = near.at[0];
+            const w = near.at[1];
+            // Sharing one: the ends the two do not share, each against the other
+            const gap = if (shared_0 or shared_1) hingedGap(.{ u, w }, @intFromBool(shared_0), .{ a, b }, @intFromBool(block[0] == piece[0] or block[0] == piece[1])) else segmentGap(a, b, u, w);
+            switch (p.decide.edgesMeet(gap, self.edgeGapOf(k, e), self.edgeGapOf(other, near.edge))) {
+                .apart => {},
+                .at_tolerance => |cmp| if (at == null) {
+                    at = cmp;
+                },
+                .same => return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = if (k == 0) "a face of the first operand in one plane with a face of the second, its boundary within reach of that face's boundary in the plane, not where the paves met them, by" else "a face of the second operand in one plane with a face of the first, its boundary within reach of that face's boundary in the plane, not where the paves met them, by", .measured = gap, .threshold = p.tol.xsect + self.edgeGapOf(k, e) + self.edgeGapOf(other, near.edge) }),
             }
         }
         if (at) |cmp| return self.atTolerance(cmp.measured, cmp.limit, .of(.face, @backingInt(f)));
+    }
+
+    /// Face `g` of operand `other`'s `InPlane` in `frame` (its own: every question of it
+    /// asks in that one), built on first asking.
+    fn inPlaneOf(self: *Filler, other: usize, g: types.FaceIndex, frame: Frame) Error!*const InPlane {
+        const p = self.p;
+        const entry = try self.in_plane[other].getOrPut(self.allocator, @backingInt(g));
+        if (entry.found_existing) {
+            std.debug.assert(entry.value_ptr.paves == self.paves_added and std.meta.eql(entry.value_ptr.frame, frame));
+            return entry.value_ptr;
+        }
+        errdefer _ = self.in_plane[other].remove(@backingInt(g));
+        const body_g = self.body(other);
+        const rim = try self.rimOf(other, g);
+        var blocks: std.ArrayList(InPlane.Block) = .empty;
+        defer blocks.deinit(self.allocator);
+        var boxes: std.ArrayList(Box3) = .empty;
+        defer boxes.deinit(self.allocator);
+        var place: u32 = 0;
+        var loops = traverse.Loops.init(body_g, g);
+        while (loops.next() catch return corrupt(self.diag)) |l| {
+            var it = traverse.Coedges.init(body_g, l);
+            while (it.next() catch return corrupt(self.diag)) |c| : (place += 1) {
+                const eg = body_g.coedge(c).edge;
+                // An edge the face has twice, at its first place
+                if (rim.place(@backingInt(eg)).? != place) continue;
+                const grow = p.tol.xsect + self.edgeGapOf(other, eg) + p.rounding;
+                const list = p.edge_paves[other][@backingInt(eg)].items;
+                for (list[0 .. list.len - 1], list[1..]) |x, y| {
+                    const u = planar_faces.flat(frame, p.point(x.vertex));
+                    const w = planar_faces.flat(frame, p.point(y.vertex));
+                    try blocks.append(self.allocator, .{ .edge = eg, .ends = .{ x.vertex, y.vertex }, .at = .{ u, w } });
+                    var box = Box3.ofPoint(.{ u[0], u[1], 0 });
+                    box.grow(.{ w[0], w[1], 0 });
+                    try boxes.append(self.allocator, box.inflated(grow));
+                }
+            }
+        }
+        var tree = try Bvh.build(self.allocator, boxes.items);
+        errdefer tree.deinit(self.allocator);
+        entry.value_ptr.* = .{ .frame = frame, .blocks = try blocks.toOwnedSlice(self.allocator), .tree = tree, .paves = self.paves_added };
+        return entry.value_ptr;
     }
 };
 

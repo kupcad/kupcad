@@ -40,6 +40,7 @@ const traverse = @import("../topology/traverse.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const index_mod = @import("index.zig");
 const in_face = @import("in_face.zig");
+const face_edges = @import("face_edges.zig");
 const distance = @import("distance.zig");
 const point_in_body = @import("point_in_body.zig");
 const bvh_mod = @import("../spatial/bvh.zig");
@@ -239,6 +240,13 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
     };
     var near: Collect = .{ .allocator = allocator };
     defer near.out.deinit(allocator);
+    // The faces a vertex is asked against, each's corners and edges found once
+    var largest_gap: f64 = 0;
+    for (body.vertices.items) |v| {
+        if (!v.tombstone) largest_gap = @max(largest_gap, v.gap);
+    }
+    var faces: FacesAsked = .{ .allocator = allocator, .body = body, .reach = reach + largest_gap + band };
+    defer faces.deinit();
     for (body.vertices.items, 0..) |v, vi| {
         if (v.tombstone) continue;
         const vertex = types.VertexIndex.of(vi);
@@ -266,9 +274,13 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
             // A point is no nearer a planar face than its plane: past the limit by its
             // height, the face is no candidate, and needs no placing in it
             if (!(@abs(h) < within + band)) continue;
-            if (try onFace(body, f, vertex, diag)) continue;
+            const asked = try faces.of(f, diag);
+            if (asked.hasCorner(vertex)) continue;
             const foot = vec.addScaled(p, plane.n, -h);
-            const d = if (try in_face.classify(body, f, foot, in_face.uvOf(body, f, foot), 0, diag) == .inside) @abs(h) else try in_face.boundaryDistance(body, f, p, diag);
+            const uv = in_face.uvOf(body, f, foot);
+            const place = if (asked.edges) |*i| try i.classify(body, foot, uv, diag) else try in_face.classify(body, f, foot, uv, 0, diag);
+            // From the trees infinite past `within` and the band, which no pair is then
+            const d = if (place == .inside) @abs(h) else if (asked.edges) |*i| i.boundaryDistance(body, p, within + band) else try in_face.boundaryDistance(body, f, p, diag);
             try closer(&best, d, within, band, .of(.vertex, vi), .of(.face, @backingInt(f)));
         }
     }
@@ -314,15 +326,63 @@ fn closer(best: *?Near, d: f64, within: f64, band: f64, a: diagnostics.EntityRef
     if (best.* == null or d < best.*.?.distance) best.* = .{ .distance = d, .limit = within, .a = a, .b = b };
 }
 
-/// Whether vertex `v` is a corner of face `f`.
-fn onFace(body: *const Body, f: types.FaceIndex, v: types.VertexIndex, diag: *Diagnostics) Error!bool {
-    var loops = traverse.Loops.init(body, f);
-    while (loops.next() catch return corrupt(diag)) |l| {
-        if (body.loop(l).vertex == v) return true;
-        var it = traverse.Coedges.init(body, l);
-        while (it.next() catch return corrupt(diag)) |c| if (body.coedgeStart(c) == v) return true;
+/// The faces `nearest` asks vertices against, each found once on first asking: its
+/// corners, sorted, and its edges in trees when it has many (`face_edges.INDEXED_AT_LEAST`),
+/// reaching `reach`. A face of many edges was walked once for each vertex near it, every
+/// corner of a prism's cap (the complexity guards, 2026-12-07).
+const FacesAsked = struct {
+    allocator: std.mem.Allocator,
+    body: *const Body,
+    reach: f64,
+    slots: []?Asked = &.{},
+
+    const Asked = struct {
+        /// Its loops' starts and lone vertices.
+        corners: []u32,
+        edges: ?face_edges.FaceEdges,
+
+        fn hasCorner(self: *const Asked, v: types.VertexIndex) bool {
+            return std.sort.binarySearch(u32, self.corners, @backingInt(v), orderU32) != null;
+        }
+    };
+
+    fn deinit(self: *FacesAsked) void {
+        for (self.slots) |*slot| if (slot.*) |*asked| {
+            self.allocator.free(asked.corners);
+            if (asked.edges) |*i| i.deinit(self.allocator);
+        };
+        self.allocator.free(self.slots);
     }
-    return false;
+
+    fn of(self: *FacesAsked, f: types.FaceIndex, diag: *Diagnostics) Error!*const Asked {
+        if (self.slots.len == 0) {
+            self.slots = try self.allocator.alloc(?Asked, self.body.faces.items.len);
+            @memset(self.slots, null);
+        }
+        const slot = &self.slots[@backingInt(f)];
+        if (slot.*) |*asked| return asked;
+        var corners: std.ArrayList(u32) = .empty;
+        defer corners.deinit(self.allocator);
+        var count: usize = 0;
+        var loops = traverse.Loops.init(self.body, f);
+        while (loops.next() catch return corrupt(diag)) |l| {
+            if (self.body.loop(l).vertex != .none) try corners.append(self.allocator, @backingInt(self.body.loop(l).vertex));
+            var it = traverse.Coedges.init(self.body, l);
+            while (it.next() catch return corrupt(diag)) |c| {
+                try corners.append(self.allocator, @backingInt(self.body.coedgeStart(c)));
+                count += 1;
+            }
+        }
+        std.mem.sort(u32, corners.items, {}, std.sort.asc(u32));
+        var edges: ?face_edges.FaceEdges = if (count >= face_edges.INDEXED_AT_LEAST) try face_edges.FaceEdges.build(self.allocator, self.body, f, self.reach, diag) else null;
+        errdefer if (edges) |*i| i.deinit(self.allocator);
+        slot.* = .{ .corners = try corners.toOwnedSlice(self.allocator), .edges = edges };
+        return &slot.*.?;
+    }
+};
+
+fn orderU32(key: u32, item: u32) std.math.Order {
+    return std.math.order(key, item);
 }
 
 fn lessPair(_: void, x: [2]u32, y: [2]u32) bool {

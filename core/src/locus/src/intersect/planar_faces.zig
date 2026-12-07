@@ -23,6 +23,7 @@ const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const in_face = @import("../query/in_face.zig");
+const face_edges = @import("../query/face_edges.zig");
 const curve_surface = @import("curve_surface.zig");
 const incidence = @import("../geometry/incidence.zig");
 const canonical = @import("../geometry/canonical.zig");
@@ -693,7 +694,7 @@ fn inBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceInd
 /// face is none of the face's.
 fn refuseFootAtBoundary(body: *const Body, f: types.FaceIndex, at: At, tol: Tolerance, diag: *Diagnostics) Error!void {
     if (at.vertex.body != body or at.vertex.v == .none) return;
-    const from_foot = try footDistance(body, f, at.p, diag);
+    const from_foot = try footDistance(body, f, at.p, null, diag);
     const reach = incidence.reach(tol, at.gap);
     const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{at.p}) };
     switch (decide.within(from_foot, reach)) {
@@ -706,10 +707,12 @@ fn refuseFootAtBoundary(body: *const Body, f: types.FaceIndex, at: At, tol: Tole
 /// How far the foot of `p` on planar face `f`'s plane lies from the face's boundary: where
 /// the face's imprint in its plane puts a point within reach of the plane. The one measure
 /// of a vertex inside a face against the face's boundary by its foot (the paves'
-/// `featureSize`, the overlap rules' `refuseFootAtBoundary`).
-pub fn footDistance(body: *const Body, f: types.FaceIndex, p: Vec3, diag: *Diagnostics) Error!f64 {
+/// `featureSize`, the overlap rules' `refuseFootAtBoundary`). `index`: the face's edges in
+/// trees, when the caller keeps them, the distance then infinite past their reach.
+pub fn footDistance(body: *const Body, f: types.FaceIndex, p: Vec3, index: ?*const face_edges.FaceEdges, diag: *Diagnostics) Error!f64 {
     const plane = planeOf(frameOf(body, f) orelse return notPlanar(diag, f));
-    return in_face.boundaryDistance(body, f, vec.addScaled(p, plane.n, -plane.height(p)), diag);
+    const foot = vec.addScaled(p, plane.n, -plane.height(p));
+    return if (index) |i| i.boundaryDistance(body, foot, i.reach) else in_face.boundaryDistance(body, f, foot, diag);
 }
 
 /// Whether the gap between marks `m` and `n` lies in both faces, their boundaries

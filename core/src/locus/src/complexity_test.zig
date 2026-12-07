@@ -42,16 +42,12 @@ const NEAR_LINEAR: f64 = 8;
 /// The most a count may grow by where a loop is known to do more than `n log n` work (16
 /// for quadratic, and a quarter for the sizes' lower terms), so it grows no worse. The
 /// loops, measured on 2026-12-07 (ratios at these sizes), are findings left open for a fix
-/// of their own: a face's loop walked once a query in the boolean (`overlap.onFace` from
-/// `nearest`, the paves' `featureSize`, `meetAt`, `ownBlock`, `apartInPlane`,
-/// `blocksOnBoth`, `in_face.boundaryDistance`: walks 9.7 for the prisms' caps); the
-/// checker's holes of a face each against the others (`global`:
-/// 9.3 to 11.8); sweeps along x alone, which a grid of rings, `k` to a column, makes ask
-/// `k²` pairs a column, `n^1.5` (8 when the grid's side doubles: the checker's vertices
-/// apart, 7.7 to 7.8); the hull's scan of every
-/// face for the next point, its stitch of every half-edge each round and its points tested
-/// against every new face (`Quickhull.build`: 17.2); the Lawson flips on a polygon's points
-/// near one circle (7.8, the textbook worst case).
+/// of their own: the checker's holes of a face each against the others (`global`: 9.3 to
+/// 11.8); its vertices apart swept along x alone, which a grid of rings, `k` to a column,
+/// makes ask `k²` pairs a column, `n^1.5` (8 when the grid's side doubles: 7.7 to 7.8);
+/// the hull's scan of every face for the next point, its stitch of every half-edge each
+/// round and its points tested against every new face (`Quickhull.build`: 17.2); the
+/// Lawson flips on a polygon's points near one circle (7.8, the textbook worst case).
 const QUADRATIC: f64 = 20;
 /// The sizes of the cases: sides of a prism, pegs and holes along a side of a square
 /// grid, rings along a side, points of a hull and of a polygon, boxes of a tree.
@@ -306,7 +302,7 @@ fn treeQueries(n: usize) !void {
 test "Complexity: the union of two prisms" {
     talloc.begin();
     defer talloc.end();
-    try expectGrowth(prismUnion, PRISM_SIDES, 4 * PRISM_SIDES, &.{ .pave_pairs, .pave_merges, .overlay_passes, .overlay_pairs, .overlay_faces, .overlay_nest, .weld_near, .bvh_visits, .check_pairs }, &.{ .walk_steps, .mesh_steps });
+    try expectGrowth(prismUnion, PRISM_SIDES, 4 * PRISM_SIDES, &.{ .pave_pairs, .pave_merges, .overlay_passes, .overlay_pairs, .overlay_faces, .overlay_nest, .weld_near, .bvh_visits, .walk_steps, .check_pairs }, &.{.mesh_steps});
 }
 
 test "Complexity: a plate joined to a sheet of pegs" {

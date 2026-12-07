@@ -3054,9 +3054,9 @@ four times its elements (the union of two prisms, a plate joined to a sheet of p
 sketches of many islands and of many holes, the checker, the mesh and a point's rays on a
 plate of many holes, the hull of points on a sphere, a star polygon's triangulation, a
 tree's queries) and holds each counter's ratio under 8 where the work is linear or
-`n log n`, above zero at both sizes. The loops known to do more (a face's loop walked once
-a query, the checker's holes against each other, sweeps along x
-alone, the hull's bookkeeping, Lawson's flips near a circle) are held under 20, so none
+`n log n`, above zero at both sizes. The loops known to do more (the checker's holes
+against each other, its vertices apart swept along x alone, the hull's bookkeeping,
+Lawson's flips near a circle) are held under 20, so none
 grows worse; each is listed in the test with its measured ratio, a finding to fix. Fixed
 when the guards were written: the shells' sense measured the body's whole box once a
 shell (`integrals.shellSense` takes the body's place from its caller), the paves' balls
@@ -3077,7 +3077,15 @@ same pairs in the same order as before, each bound compared as it was rounded). 
 and triangulate.zig): under it the scan, which asks the same pairs in the same order
 (the tests compare the two), costs less than building them, and most overlays and faces
 are a few edges (the bench's pegs make 12,854 overlay passes of 5 edges on average; built
-every time, the indexes made that case 20% slower).
+every time, the indexes made that case 20% slower). And a face's loop walked once for each vertex or piece
+asked of it in the boolean (the union of two prisms' walks 9.7 times for four times the
+sides), each question now a search of what the face keeps found once: the paves' `Rim`
+(its edges sorted with their places in the walk, its corners) with the edges whose paves
+hold a merged vertex (`meetAt`, `ownBlock`, `blocksOnBoth` in the walk's order), a face's
+pave blocks in its plane in a tree (`InPlane`, for `crossesInPlane` and `apartInPlane`,
+the blocks near a block in the walk's order), the face's edges in trees for the foot of a
+vertex inside it (`featureSize`) and for `overlap.nearest`, with each face's corners
+sorted: the same decisions, refusals and their order as the walks.
 
 **CI.** Locus's own `zig build test` runs in Debug and ReleaseSafe on Linux, macOS and
 Windows, and under wasmtime for `wasm32-wasi`, in KupCAD's workflow; allocation-failure
