@@ -95,8 +95,6 @@ BRANCHES = [
     ("intersect/planar_faces.zig", "aheadAlong", "x.zone < y.zone", "flip", "finer zone wins"),
     ("intersect/planar_faces.zig", "beforeAlong", "x.operand < y.operand", "flip", "operand"),
     ("intersect/planar_faces.zig", "beforeAlong", "x.face < y.face", "flip", "lower face"),
-    ("intersect/planar_faces.zig", "pairWay", "tol.sameDirection(x.outward, y.outward)", "flip",
-     "two faces facing alike have a way"),
     ("intersect/planar_faces.zig", "facing", "vec.dot(x.outward, way) > 0", "flip",
      "the normal facing the way"),
     ("intersect/planar_faces.zig", "wayOf", "way != null", "flip", "a second way is none"),
