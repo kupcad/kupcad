@@ -1,7 +1,9 @@
-//! The hull's own refusals and its one repair (construct/hull.zig): a point the hull passed
+//! The hull's own refusals and its repairs (construct/hull.zig): a point the hull passed
 //! by at the zone of a face to rounding (`Quickhull.passedAtBand`), a point of the hull on
-//! the line of its neighbours to rounding (`straightThrough`), and a point on a straight
-//! run of the boundary dropped from both its faces. The two other refusals, "a face of the
+//! the line of its neighbours to rounding (`straightThrough`), a point on a straight run
+//! of the boundary dropped from both its faces, and a corner just out of two faces along
+//! their edge, which neither folds a face along the edge nor leaves a corner of the hull
+//! over a face's plane (`Quickhull.seenFrom`, `Quickhull.merge`). The two other refusals, "a face of the
 //! hull touching itself" (`singular_vertex`) and a cycle that does not close or keeps fewer
 //! than three points (`loop_not_closed`), are guards no input was found to reach: a face's
 //! triangles meet a point in one fan on a convex hull, and a point dropped from a face is
@@ -22,6 +24,7 @@ const mass = @import("../measure/mass.zig");
 const hull = @import("hull.zig");
 const talloc = @import("../test_alloc.zig");
 const moves = @import("../test_moves.zig");
+const Body = @import("../topology/body.zig").Body;
 const Vec3 = vec.Vec3;
 
 const tol = Tolerance.fromZone(1e-5);
@@ -56,6 +59,29 @@ const FACE_BANDS = [_]f64{ 0.5, -0.5, 3 };
 /// of its two faces, lies from the edge's line, in zones: within the zone (dropped), and
 /// the zone (to rounding, refused).
 const EDGE_WITHIN = 0.5;
+/// How far the point by the box's bottom edge lies out from the face it is clearly out of,
+/// in zones: a corner of the hull whatever the other face.
+const RUN_OUT = 3.5;
+/// How far it lies out from the edge's other face, in zones: within the zone, a corner of
+/// that face as the hull has it (8 faces), and past it, the face's own corner, the face in
+/// three (10 faces). Within the zone, quickhull took the face for not seen from the point,
+/// and the triangle of the edge and the point, its own face, leant up to 9° off it and was
+/// folded out along the edge, the face's far corners 1.6 over its plane (2026-12-07).
+const RUN_WITHIN = [_]f64{ 0.25, 0.6, 0.9, 0.99 };
+const RUN_PAST = [_]f64{ 1.01, 1.1, 1.5, 3 };
+/// The points of a run along the box's bottom edge, out into the quadrant of its two faces
+/// by a few zones, that made such a fold, moved far out turned and mirrored: the random
+/// runs' case 89 of seed 9 (2026-12-07).
+const RUN_FOLDED = [_]Vec3{
+    .{ -3.2384367333296444e-5, 5.277912524060978e0, -1.0191360884429117e-5 },
+    .{ -3.079987719404524e-5, 4.517732698549895e0, -9.719641046573119e-6 },
+    .{ -2.9619833305690183e-5, 4.104785391271232e0, -1.3945482666241693e-5 },
+    .{ -1.0645683007596189e-5, 8.909325796057985e0, -9.657671435690593e-6 },
+    .{ -9.735475952210966e-6, 7.193587859405047e-1, -7.853946958373099e-6 },
+    .{ -6.381939162726766e-6, 9.025414992613099e0, -1.0918545643154475e-5 },
+    .{ -3.4584385366974334e-5, 5.623094172366913e0, -5.676579232652054e-6 },
+    .{ -4.4089477338860325e-6, 9.63422401952377e0, -7.676293786688638e-6 },
+};
 /// The labels of the hull's two `at_tolerance` refusals (hull.zig).
 const ON_LINE_LABEL = "a point of the hull on the line of its neighbours or not, the tolerance to rounding";
 const OVER_FACE_LABEL = "a point within the zone of a face of the hull or outside it, the zone to rounding";
@@ -79,7 +105,39 @@ fn offEdge(zones: f64) Vec3 {
     return .{ -out, BOX / 2, -out };
 }
 
-/// The hull of `pts` made: valid, the box's eight corners, twelve edges and six faces, its
+/// Every vertex of `made` under the plane of each of its faces, or over it by no more than
+/// the zone: the hull convex, a face's plane under the hull's corners.
+fn expectConvex(made: *const Body) !void {
+    for (made.faces.items, 0..) |f, fi| {
+        const plane = made.geometry.planes.items[f.surface.index];
+        const outward = plane.outward(f.same_sense);
+        for (0..made.vertices.items.len) |v| {
+            const over = vec.dot(vec.sub(made.point(@fromBackingInt(@intCast(v))), plane.frame.origin), outward);
+            if (over > tol.zone) {
+                std.debug.print("vertex {d} {d} over face {d}'s plane\n", .{ v, over, fi });
+                return error.TestUnexpectedResult;
+            }
+        }
+    }
+}
+
+/// The hull of `pts` made: valid, convex, with `vertices`, `edges` and `faces`.
+fn expectHull(pts: []const Vec3, vertices: usize, edges: usize, faces: usize) !void {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var made = try hull.hull(talloc.allocator(), tol, pts, &diag);
+    defer made.deinit();
+    var report = try check.run(talloc.allocator(), &made, .geometric);
+    defer report.deinit(talloc.allocator());
+    try testing.expect(report.ok());
+    try expectConvex(&made);
+    const c = made.counts();
+    try testing.expectEqual(vertices, c.vertices);
+    try testing.expectEqual(edges, c.edges);
+    try testing.expectEqual(faces, c.faces);
+}
+
+/// The hull of `pts` made: valid, convex, the box's eight corners, twelve edges and six faces, its
 /// volume to the zone over its area (a face's plane may be the record of a triangle through
 /// a point the hull passed by or dropped, within the zone of the box's).
 fn expectBox(pts: []const Vec3) !void {
@@ -90,6 +148,7 @@ fn expectBox(pts: []const Vec3) !void {
     var report = try check.run(talloc.allocator(), &made, .geometric);
     defer report.deinit(talloc.allocator());
     try testing.expect(report.ok());
+    try expectConvex(&made);
     const c = made.counts();
     try testing.expectEqual(@as(usize, 8), c.vertices);
     try testing.expectEqual(@as(usize, 12), c.edges);
@@ -143,4 +202,42 @@ test "hull: a point at the zone over a face to rounding, under it or over it, is
             if (bands < 1) try expectAtTolerance(&pts, OVER_FACE_LABEL) else try expectBox(&pts);
         }
     }
+}
+
+test "hull: a point by a box's bottom edge clearly out of one face and within the zone of the other is a corner of that other, not a face folded along the edge, turned, mirrored and far" {
+    talloc.begin();
+    defer talloc.end();
+    for ([_]bool{ false, true }) |bottom_out| for (RUN_WITHIN ++ RUN_PAST) |zones| for (moves.AFFINES, 0..) |move, m| {
+        errdefer std.debug.print("out of the {s}, {d} zones out of the other, move {d}\n", .{ if (bottom_out) "bottom" else "side", zones, m });
+        const out = RUN_OUT * tol.zone;
+        const other = zones * tol.zone;
+        const p: Vec3 = if (bottom_out) .{ -other, BOX / 2, -out } else .{ -out, BOX / 2, -other };
+        // The face out of which it is within the zone one face with it, its corner;
+        // past the zone, three
+        if (zones < 1) try expectHull(&boxAnd(p, &move), 9, 15, 8) else try expectHull(&boxAnd(p, &move), 9, 17, 10);
+    };
+}
+
+test "hull: a run of points along a box's bottom edge a few zones out, which folded a face of the hull along the edge, is made convex, far out turned and mirrored" {
+    talloc.begin();
+    defer talloc.end();
+    var pts: [8 + RUN_FOLDED.len]Vec3 = undefined;
+    const move = moves.AFFINES[moves.AFFINES.len - 1];
+    var n: usize = 0;
+    for ([_]f64{ 0, BOX }) |x| for ([_]f64{ 0, BOX }) |y| for ([_]f64{ 0, BOX }) |z| {
+        pts[n] = move.point(.{ x, y, z });
+        n += 1;
+    };
+    for (RUN_FOLDED) |p| {
+        pts[n] = move.point(p);
+        n += 1;
+    }
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var made = try hull.hull(talloc.allocator(), tol, &pts, &diag);
+    defer made.deinit();
+    var report = try check.run(talloc.allocator(), &made, .geometric);
+    defer report.deinit(talloc.allocator());
+    try testing.expect(report.ok());
+    try expectConvex(&made);
 }

@@ -1105,7 +1105,15 @@ taken, or a face replaced, by an eye's height over a face the zone to rounding, 
 point passed by over the hull of the moment within the zone asked again of the final
 faces: a point over a box's top's middle was refused in place, passed by turned a quarter
 (measured against the first tetrahedron's face along the diagonal alone) and, half a band
-over, a ninth corner, the audit of 2026-12-06, batch 8a; a hull of two
+over, a ninth corner, the audit of 2026-12-06, batch 8a; the faces an eye replaces are
+those it lies over at all (exact, `orient3d`), not by the zone, so the hull of the
+corners is convex, every corner under every face's plane, and a face whose corners lie
+within the zone of a neighbouring face's plane is merged into it, in that plane (Qhull's
+merge of coplanar facets; the interner still makes the faces, the merge chooses only the
+plane a triangle asks it for): by the zone, a face an eye lay over within the zone stayed
+and the triangle of the horizon's edge and the eye, a face of its own, leant up to 9° off
+it, folding the hull along the edge, a corner 1.6 over its plane, in one hull in six of a
+run of points a few zones out along a box's edge, 2026-12-07; a hull of two
   cubes 1e-5 apart along each axis, corners 1.73 zones apart past the zone it welds at,
   an edge too short: `NotValid` before), any other fault `NotValid`; an extrusion's height
   is checked against the shortest edge (`check.shortest`, twice the zone), not the zone. A
