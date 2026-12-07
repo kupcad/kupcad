@@ -23,6 +23,8 @@ pub const Limits = diagnostics.Limits;
 pub const Options = diagnostics.Options;
 pub const parallel = @import("parallel.zig");
 pub const Parallel = parallel.Parallel;
+/// The work counters the complexity guards read (counting in test builds alone).
+pub const work = @import("work.zig");
 /// The geometry: kinds and references, curves, pcurves, surfaces, NURBS.
 pub const geometry = struct {
     pub const types = @import("geometry/types.zig");
@@ -204,4 +206,5 @@ test {
     _ = @import("alloc_failure_test.zig");
     _ = @import("fuzz_test.zig");
     _ = @import("fuzz_finds_test.zig");
+    _ = @import("complexity_test.zig");
 }

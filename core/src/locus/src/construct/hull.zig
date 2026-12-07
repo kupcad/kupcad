@@ -16,6 +16,7 @@ const geometry = @import("../geometry/types.zig");
 const curves = @import("../geometry/curves.zig");
 const canonical = @import("../geometry/canonical.zig");
 const types = @import("../topology/types.zig");
+const work = @import("../work.zig");
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
@@ -100,6 +101,7 @@ pub const Quickhull = struct {
     fn stitch(self: *Quickhull) error{OutOfMemory}!void {
         var map = std.AutoHashMapUnmanaged(u64, u32).empty;
         defer map.deinit(self.allocator);
+        work.add(.hull_steps, self.half_edges.items.len);
         for (self.half_edges.items, 0..) |*he, i| {
             he.opposite = NONE;
             if (self.faces.items[he.face].disabled) continue;
@@ -120,6 +122,7 @@ pub const Quickhull = struct {
     /// Point `p`'s height over face `face` against the zone, at the size of the point and
     /// the face's first corner (the rounding of both).
     fn heightCmp(self: *const Quickhull, face: u32, p: Vec3) canonical.Comparison {
+        work.add(.hull_steps, 1);
         const f = self.faces.items[face];
         const corner = self.points[self.half_edges.items[f.first].end];
         return canonical.Comparison.distance(height(f.normal, f.distance, p), self.epsilon, canonical.magnitude(&.{ corner, p }));
@@ -230,6 +233,7 @@ pub const Quickhull = struct {
             // The face with the farthest outside point, by index for determinism
             var target: ?u32 = null;
             var far: f64 = -1;
+            work.add(.hull_steps, self.faces.items.len);
             for (self.faces.items, 0..) |f, i| {
                 if (!f.disabled and f.outside.items.len > 0 and f.farthest_dist > far) {
                     far = f.farthest_dist;

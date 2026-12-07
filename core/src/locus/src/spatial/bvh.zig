@@ -11,6 +11,7 @@ const std = @import("std");
 const vec = @import("../math/vec.zig");
 const geometry = @import("../geometry/types.zig");
 const scan = @import("scan.zig");
+const work = @import("../work.zig");
 const Vec3 = vec.Vec3;
 const Box3 = geometry.Box3;
 
@@ -112,6 +113,7 @@ pub const Bvh = struct {
             top -= 1;
             const index = stack[top];
             const node = self.nodes[index];
+            work.add(.bvh_visits, 1 + node.count);
             if (!node.box.overlaps(box)) continue;
             if (node.isLeaf()) {
                 var i = node.right;
@@ -143,6 +145,7 @@ pub const Bvh = struct {
             top -= 1;
             const index = stack[top];
             const node = self.nodes[index];
+            work.add(.bvh_visits, 1 + node.count);
             if (!segmentMeetsBox(node.box.inflated(grow), origin, dir, lo, hi)) continue;
             if (node.isLeaf()) {
                 var i = node.right;
@@ -178,6 +181,7 @@ pub const Bvh = struct {
             const ib = stack[top + 1];
             const a = self.nodes[ia];
             const b = other.nodes[ib];
+            work.add(.bvh_visits, 1 + a.count * b.count);
             if (!a.box.overlaps(b.box)) continue;
             if (a.isLeaf() and b.isLeaf()) {
                 var i = a.right;
@@ -230,7 +234,9 @@ pub const Bvh = struct {
             const ia = stack[top];
             const ib = stack[top + 1];
             const a = self.nodes[ia];
+            work.add(.bvh_visits, 1);
             if (ia == ib) {
+                work.add(.bvh_visits, a.count * a.count / 2);
                 if (a.isLeaf()) {
                     var i = a.right;
                     while (i < a.right + a.count) : (i += 1) {
@@ -250,6 +256,7 @@ pub const Bvh = struct {
                 continue;
             }
             const b = self.nodes[ib];
+            work.add(.bvh_visits, a.count * b.count);
             if (!a.box.overlaps(b.box)) continue;
             if (a.isLeaf() and b.isLeaf()) {
                 var i = a.right;

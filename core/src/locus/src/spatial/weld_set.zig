@@ -15,6 +15,7 @@ const std = @import("std");
 const vec = @import("../math/vec.zig");
 const canonical = @import("../geometry/canonical.zig");
 const grid = @import("grid.zig");
+const work = @import("../work.zig");
 const Vec3 = vec.Vec3;
 
 pub const Error = error{
@@ -315,12 +316,13 @@ fn within(allocator: std.mem.Allocator, cells: *const grid.Grid, p: Vec3, reach:
     var v: Visit = .{ .out = out, .allocator = allocator };
     try cells.query(p, reach, &v, Visit.visit);
     if (v.failed) return error.OutOfMemory;
+    work.add(.weld_near, out.items.len);
     std.mem.sort(u32, out.items, {}, std.sort.asc(u32));
 }
 
 fn componentOf(root: []u32, k: u32) u32 {
     var r = k;
-    while (root[r] != r) r = root[r];
+    while (root[r] != r) : (work.add(.weld_near, 1)) r = root[r];
     return r;
 }
 

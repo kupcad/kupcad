@@ -17,6 +17,7 @@ const diagnostics = @import("../diagnostics.zig");
 const types = @import("types.zig");
 const body_mod = @import("body.zig");
 const traverse = @import("traverse.zig");
+const work = @import("../work.zig");
 const condition = @import("condition.zig");
 const integrals = @import("integrals.zig");
 const signed_area = @import("../math/area.zig");
@@ -1052,6 +1053,7 @@ const Checker = struct {
         for (order.items, 0..) |i, k| {
             const p = b.point(VertexIndex.of(i));
             for (order.items[k + 1 ..]) |j| {
+                work.add(.check_pairs, 1);
                 const q = b.point(VertexIndex.of(j));
                 if (q[0] - p[0] > b.tol.zone) break;
                 const d = vec.distance(p, q);
@@ -1113,6 +1115,7 @@ const Checker = struct {
                 const in_outer = self.planarLoopHolds(face.first_loop, uv.items[0]) orelse insidePolygon(outer_uv.items, uv.items[0]);
                 if (!in_outer) try self.add(.hole_outside_outer, .of(.loop, @backingInt(l)), 0, 0);
                 for (hole_polygons.items, hole_points.items, hole_loops.items) |poly, point, other| {
+                    work.add(.check_pairs, 1);
                     const in_other = self.planarLoopHolds(other, uv.items[0]) orelse insidePolygon(poly, uv.items[0]);
                     const holds_other = self.planarLoopHolds(l, point) orelse insidePolygon(uv.items, point);
                     if (in_other or holds_other) try self.add(.hole_outside_outer, .of(.loop, @backingInt(l)), 0, 0);

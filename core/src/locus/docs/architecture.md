@@ -232,6 +232,7 @@ locus/
     mesh/             edges.zig triangulate.zig tessellate.zig
     io/               step_write.zig step_read.zig body_json.zig debug_obj.zig
     parallel.zig
+    work.zig          the work counters the complexity guards read (test builds only)
   test/               corpus/ (named degenerate cases) fixtures/ bench/
   docs/               architecture.md README.md
 ```
@@ -252,7 +253,7 @@ flowchart TD
     io["io/<br/>STEP, the body as JSON, traces"]
     model["topology/ · spatial/<br/>the body, Euler operators, the checker · boxes, grid, BVH"]
     geometry["geometry/<br/>curves, surfaces, pcurves, NURBS, the interned records"]
-    base["math/ · tolerance.zig · diagnostics.zig · parallel.zig<br/>the leaves: nothing of Locus imported"]
+    base["math/ · tolerance.zig · diagnostics.zig · parallel.zig · work.zig<br/>the leaves: nothing of Locus imported"]
     root --> top
     top --> ops
     top --> io
@@ -3025,6 +3026,25 @@ times, and fails a case whose median is more than 20% over its median before
 870 ms unseen). Algorithmic choices in this plan (BVH culling,
 grid welding, edges-first meshing) are the ones that remove quadratic behaviour; constant
 factors wait for the profiler.
+
+**Complexity guards** (2026-12-07, research brepkit-foundations idea 9). The hot loops
+count their steps in `work.zig`: the paves' candidate pairs and merge searches, the
+overlay's cut passes, pair tests, face gathering and nesting, the weld set's neighbours,
+the chain programme's runs asked, the rays and the faces they meet, the triangulator's
+steps, the BVH's visits, the walks over a body's lists, the checker's pairs, the hull's
+steps. Counting is on in test builds only (`builtin.is_test`): elsewhere `work.add` is an
+empty inline function, so no host build carries it and the bench is unchanged; the Euler
+operators' structural check after each step, which runs in tests and Debug alone, leaves
+the counts as it found them. `complexity_test.zig` runs each operation at a size and at
+four times its elements (the union of two prisms, a plate joined to a sheet of pegs,
+sketches of many islands and of many holes, the checker, the mesh and a point's rays on a
+plate of many holes, the hull of points on a sphere, a star polygon's triangulation, a
+tree's queries) and holds each counter's ratio under 8 where the work is linear or
+`n log n`, above zero at both sizes. The loops known to do more (a face's loop walked once
+a query, the overlay's nesting, the checker's holes against each other, sweeps along x
+alone, the hull's bookkeeping, Lawson's flips near a circle, the triangulator's crossing
+check and array status) are held under 20, or the star under a cap of its work, so none
+grows worse; each is listed in the test with its measured ratio, a finding to fix.
 
 **CI.** Locus's own `zig build test` runs in Debug and ReleaseSafe on Linux, macOS and
 Windows, and under wasmtime for `wasm32-wasi`, in KupCAD's workflow; allocation-failure

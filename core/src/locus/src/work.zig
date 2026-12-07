@@ -1,0 +1,88 @@
+//! Work counters for the complexity guards (docs/architecture.md §12, research
+//! brepkit-foundations idea 9): the hot loops count their steps here, and a test runs an
+//! operation at a size and at four times it and bounds the ratio of the counts, so an
+//! algorithm that turns quadratic fails a Debug run, deterministically, where a timing
+//! gate cannot see it on a fast case. Counting is on in test builds alone: anywhere else
+//! `add` is empty and inlined away, and the counts are never referenced, so a host's build
+//! (the CLI, the wasm engine, the bench) carries none of it. Each thread counts its own
+//! work (a `Parallel` worker's steps stay on its thread); the guards run serially.
+
+const std = @import("std");
+const builtin = @import("builtin");
+
+/// Whether the loops count: in a test build only.
+pub const enabled = builtin.is_test;
+
+/// What is counted, one count each.
+pub const Counter = enum {
+    /// The paves (boolean/pave.zig): candidate pairs a grid or a tree handed out (vertex
+    /// with vertex, vertex with edge or face, edge with edge or face, face with face).
+    pave_pairs,
+    /// The paves: merge searches, a point against the merged vertices near it.
+    pave_merges,
+    /// The overlay (sketch/overlay.zig): passes of cutting.
+    overlay_passes,
+    /// The overlay's broad phase: pairs of given edges, and vertex–edge pairs, asked.
+    overlay_pairs,
+    /// The overlay's faces: edges a label's seed is looked for among, cycles a face's
+    /// holes are gathered from.
+    overlay_faces,
+    /// The overlay's nesting: segments a hole cycle's ray is tested against.
+    overlay_nest,
+    /// The weld set (spatial/weld_set.zig): neighbours a point's grid query handed out.
+    weld_near,
+    /// The chain programme (geometry/runs.zig): runs asked whether a line holds them.
+    runs_holds,
+    /// Rays cast by point classification (query/point_in_body.zig).
+    rays,
+    /// Faces a ray's segment query handed out (query/raycast.zig).
+    ray_faces,
+    /// The triangulator (mesh/triangulate.zig): sweep events, status probes and moves,
+    /// stack steps, crossing tests and flips.
+    mesh_steps,
+    /// The BVH (spatial/bvh.zig): nodes and leaf items a query visited.
+    bvh_visits,
+    /// The walks over a body's lists (topology/traverse.zig): every step of every walk.
+    walk_steps,
+    /// The checker (topology/check.zig): the pairs it compares (vertices near in x, a
+    /// face's holes against each other).
+    check_pairs,
+    /// The 3D hull (construct/hull.zig): faces scanned for the next point, half-edges
+    /// stitched, points tested against faces.
+    hull_steps,
+};
+
+const COUNTERS = std.enums.values(Counter).len;
+
+threadlocal var counts: [COUNTERS]u64 = @splat(0);
+
+/// Adds `n` steps to `counter` (nothing outside a test build).
+pub inline fn add(comptime counter: Counter, n: usize) void {
+    if (comptime !enabled) return;
+    counts[@backingInt(counter)] +%= n;
+}
+
+/// Every count back to zero.
+pub fn reset() void {
+    if (comptime !enabled) return;
+    counts = @splat(0);
+}
+
+/// The counts as they stand, for `restore`: a check that runs only in tests and Debug
+/// (the Euler operators' structural check after each step) is not the operation's work,
+/// and leaves the counts as it found them.
+pub fn save() [COUNTERS]u64 {
+    if (comptime !enabled) return undefined;
+    return counts;
+}
+
+pub fn restore(saved: [COUNTERS]u64) void {
+    if (comptime !enabled) return;
+    counts = saved;
+}
+
+/// The count of `counter` since the last `reset`.
+pub fn read(counter: Counter) u64 {
+    if (comptime !enabled) return 0;
+    return counts[@backingInt(counter)];
+}

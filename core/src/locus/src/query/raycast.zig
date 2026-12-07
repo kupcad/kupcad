@@ -53,6 +53,7 @@ const distance = @import("distance.zig");
 const traverse = @import("../topology/traverse.zig");
 const canonical = @import("../geometry/canonical.zig");
 const curves = @import("../geometry/curves.zig");
+const work = @import("../work.zig");
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 const Body = body_mod.Body;
@@ -308,6 +309,7 @@ pub fn candidates(allocator: std.mem.Allocator, body: *const Body, index: *const
     var collect: Collect = .{ .allocator = allocator, .items = &items };
     index.bvh.querySegment(origin, dir, lo, hi, readBeyond(body), &collect, Collect.visit);
     if (collect.failed) return error.OutOfMemory;
+    work.add(.ray_faces, items.items.len);
     std.mem.sort(u32, items.items, {}, std.sort.asc(u32));
 
     var ts: std.ArrayList(f64) = .empty;

@@ -21,6 +21,7 @@ const body_mod = @import("../topology/body.zig");
 const index_mod = @import("index.zig");
 const in_face = @import("in_face.zig");
 const raycast = @import("raycast.zig");
+const work = @import("../work.zig");
 const Vec3 = vec.Vec3;
 const Body = body_mod.Body;
 const Box3 = geometry.Box3;
@@ -103,6 +104,7 @@ pub fn contains(allocator: std.mem.Allocator, body: *const Body, index: *const F
 /// within the body's zone of an edge before it (`passesEdge`).
 fn decide(allocator: std.mem.Allocator, body: *const Body, index: *const FaceIndex, p: Vec3, dir: Vec3, reach: f64, found: *std.ArrayList(raycast.Candidate), diag: *Diagnostics) Error!?Place {
     found.clearRetainingCapacity();
+    work.add(.rays, 1);
     try raycast.candidates(allocator, body, index, p, dir, 0, reach, found, diag);
     if (found.items.len == 0) return if (try passesEdge(allocator, body, index, p, dir, reach, diag)) null else .outside;
     var nearest: usize = 0;

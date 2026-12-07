@@ -22,6 +22,7 @@ const predicates = @import("../math/predicates.zig");
 const canonical = @import("../geometry/canonical.zig");
 const curves = @import("../geometry/curves.zig");
 const weld_set = @import("../spatial/weld_set.zig");
+const work = @import("../work.zig");
 const diagnostics = @import("../diagnostics.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const Vec2 = vec.Vec2;
@@ -638,6 +639,7 @@ pub const Overlay = struct {
     /// One pass of `cutAll` over the given edges; how many cuts it made.
     fn cutPass(self: *Overlay) Error!usize {
         const allocator = self.allocator;
+        work.add(.overlay_passes, 1);
         var cuts = std.ArrayList(Cut).empty;
         defer cuts.deinit(allocator);
         var crossings = std.ArrayList(Meeting).empty;
@@ -689,6 +691,7 @@ pub const Overlay = struct {
         std.mem.sort(u32, order_by_x, boxes, byMinX);
         for (order_by_x, 0..) |i, k| {
             for (order_by_x[k + 1 ..]) |j| {
+                work.add(.overlay_pairs, 1);
                 if (boxes[j].min[0] > boxes[i].max[0] + reach) break;
                 if (boxes[j].min[1] > boxes[i].max[1] + reach or boxes[j].max[1] < boxes[i].min[1] - reach) continue;
                 try self.cutPair(i, j, &cuts, &crossings);
@@ -713,6 +716,7 @@ pub const Overlay = struct {
                 if (self.points.items[by_x[mid]][0] < box.min[0] - reach) lo = mid + 1 else hi = mid;
             }
             while (lo < by_x.len and self.points.items[by_x[lo]][0] <= box.max[0] + reach) : (lo += 1) {
+                work.add(.overlay_pairs, 1);
                 const v = by_x[lo];
                 const y = self.points.items[v][1];
                 if (y < box.min[1] - reach or y > box.max[1] + reach) continue;
@@ -1468,6 +1472,7 @@ pub const Overlay = struct {
             c.face = if (within == UNBOUNDED) UNBOUNDED else self.cycles.items[within].face;
         }
         for (self.faces.items, 0..) |*f, fi| {
+            work.add(.overlay_faces, self.cycles.items.len);
             f.first_hole = @intCast(self.face_holes.items.len);
             for (self.cycles.items, 0..) |c, ci| if (c.area <= 0 and c.face == fi) try self.face_holes.append(allocator, @intCast(ci));
             f.hole_count = @intCast(self.face_holes.items.len - f.first_hole);
@@ -1494,6 +1499,7 @@ pub const Overlay = struct {
             // from the known side
             var seed: ?u32 = null;
             for (0..self.edges.items.len) |e| {
+                work.add(.overlay_faces, 1);
                 for ([_]u32{ @intCast(2 * e), @intCast(2 * e + 1) }) |h| {
                     const left = self.leftOf(h);
                     const right = self.leftOf(h ^ 1);
@@ -2259,6 +2265,7 @@ pub fn nestCycles(allocator: std.mem.Allocator, segments: []const Segment, start
             }
         }
         var best: ?Hit = null;
+        work.add(.overlay_nest, segments.len);
         for (segments) |s| {
             if (s.arc) |arc| {
                 var pieces = ArcPieces.init(s.a, s.b, arc);

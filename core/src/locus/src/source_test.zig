@@ -16,7 +16,7 @@ const producers_test = @import("producers_test.zig");
 const Rule = struct { path: []const u8, may_import: []const []const u8 };
 
 /// What every layer may import: the leaves nothing depends on.
-const BASE = [_][]const u8{ "math/", "tolerance.zig", "diagnostics.zig", "parallel.zig" };
+const BASE = [_][]const u8{ "math/", "tolerance.zig", "diagnostics.zig", "parallel.zig", "work.zig" };
 /// The operations, one layer: each may use the others.
 const OPERATIONS = [_][]const u8{ "sketch/", "construct/", "intersect/", "measure/", "query/", "mesh/" };
 const MODEL = [_][]const u8{ "topology/", "spatial/", "geometry/" };
@@ -26,6 +26,7 @@ const RULES = [_]Rule{
     .{ .path = "tolerance.zig", .may_import = &.{} },
     .{ .path = "diagnostics.zig", .may_import = &.{} },
     .{ .path = "parallel.zig", .may_import = &.{} },
+    .{ .path = "work.zig", .may_import = &.{} },
     .{ .path = "geometry/", .may_import = &.{"geometry/"} },
     .{ .path = "topology/", .may_import = &.{ "topology/", "geometry/" } },
     .{ .path = "spatial/", .may_import = &.{ "spatial/", "geometry/" } },

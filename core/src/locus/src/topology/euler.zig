@@ -16,6 +16,7 @@ const types = @import("types.zig");
 const body_mod = @import("body.zig");
 const traverse = @import("traverse.zig");
 const check = @import("check.zig");
+const work = @import("../work.zig");
 const Body = body_mod.Body;
 const VertexIndex = types.VertexIndex;
 const EdgeIndex = types.EdgeIndex;
@@ -48,6 +49,9 @@ pub const EdgeGeometry = struct {
 /// In Debug and tests, the structural rules after every operator.
 fn debugCheck(body: *const Body) void {
     if (!(builtin.is_test or builtin.mode == .debug)) return;
+    // The check's walks are not the operator's work (the complexity guards)
+    const saved = work.save();
+    defer work.restore(saved);
     check.assertStructural(body);
 }
 

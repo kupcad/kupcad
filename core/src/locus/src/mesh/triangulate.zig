@@ -22,6 +22,7 @@ const predicates = @import("../math/predicates.zig");
 const signed_area = @import("../math/area.zig");
 const canonical = @import("../geometry/canonical.zig");
 const diagnostics = @import("../diagnostics.zig");
+const work = @import("../work.zig");
 const Vec2 = vec.Vec2;
 const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
@@ -74,19 +75,19 @@ pub const Polygon = struct {
 /// was refused as not simple by the triangulator, which a bridge's two passages along one
 /// segment leave no wedge to reweave (find cp, 2026-11-22).
 pub fn splitSlits(allocator: std.mem.Allocator, ids: []const u32, steps: ?[]const u32, order: *std.ArrayList(u32), starts: *std.ArrayList(u32)) Error!void {
-    var work: std.ArrayList(std.ArrayList(u32)) = .empty;
+    var rings: std.ArrayList(std.ArrayList(u32)) = .empty;
     defer {
-        for (work.items) |*ring| ring.deinit(allocator);
-        work.deinit(allocator);
+        for (rings.items) |*ring| ring.deinit(allocator);
+        rings.deinit(allocator);
     }
-    try work.append(allocator, .empty);
-    try work.items[0].ensureTotalCapacity(allocator, ids.len);
-    for (0..ids.len) |i| work.items[0].appendAssumeCapacity(@intCast(i));
+    try rings.append(allocator, .empty);
+    try rings.items[0].ensureTotalCapacity(allocator, ids.len);
+    for (0..ids.len) |i| rings.items[0].appendAssumeCapacity(@intCast(i));
     var seen: std.AutoHashMapUnmanaged(Step, u32) = .empty;
     defer seen.deinit(allocator);
     var w: usize = 0;
-    while (w < work.items.len) {
-        const ring = work.items[w].items;
+    while (w < rings.items.len) {
+        const ring = rings.items[w].items;
         const n = ring.len;
         if (try slitIn(allocator, ids, steps, ring, &seen)) |pair| {
             // Without the steps `k` (from `a` to `b`) and `j` (back): from `a` round to `a`,
@@ -95,9 +96,9 @@ pub fn splitSlits(allocator: std.mem.Allocator, ids: []const u32, steps: ?[]cons
             errdefer through.deinit(allocator);
             var beyond = try cyclicRun(allocator, ring, (pair[0] + 1) % n, pair[1]);
             errdefer beyond.deinit(allocator);
-            try work.insert(allocator, w + 1, beyond);
-            work.items[w].deinit(allocator);
-            work.items[w] = through;
+            try rings.insert(allocator, w + 1, beyond);
+            rings.items[w].deinit(allocator);
+            rings.items[w] = through;
             continue;
         }
         if (n > 0) {
@@ -465,6 +466,7 @@ fn expectNoCrossing(allocator: std.mem.Allocator, polygon: Polygon, diag: *Diagn
     for (0..side * side) |k| {
         const in_cell = members[starts[k]..starts[k + 1]];
         for (in_cell, 0..) |i, at| for (in_cell[at + 1 ..]) |j| {
+            work.add(.mesh_steps, 1);
             const a = points[i];
             const b = points[next[i]];
             const c = points[j];
@@ -632,6 +634,7 @@ const Partition = struct {
             var j = i + 1;
             while (j < self.order.len and samePlace(self.points[self.order[j]], self.points[self.order[i]])) j += 1;
             const group = self.order[i..j];
+            work.add(.mesh_steps, group.len);
             for (group) |v| {
                 const u = self.prev[v];
                 switch (self.kind[v]) {
@@ -716,6 +719,7 @@ const Partition = struct {
         var hi: usize = self.status.items.len;
         while (lo < hi) {
             const mid = lo + (hi - lo) / 2;
+            work.add(.mesh_steps, 1);
             if (self.rightOf(self.status.items[mid], v, down)) lo = mid + 1 else hi = mid;
         }
         return lo;
@@ -724,18 +728,23 @@ const Partition = struct {
     /// Edge `e` leaves its upper vertex `e` downward: it joins the status at that vertex.
     fn insert(self: *Partition, e: u32) Error!void {
         self.helper[e] = e;
-        try self.status.insert(self.allocator, self.position(e, vec.sub2(self.points[self.next[e]], self.points[e])), e);
+        const at = self.position(e, vec.sub2(self.points[self.next[e]], self.points[e]));
+        // The status edges east of it move up one
+        work.add(.mesh_steps, self.status.items.len - at);
+        try self.status.insert(self.allocator, at, e);
     }
 
     /// Edge `e` ends at its lower vertex: it leaves the status there.
     fn remove(self: *Partition, e: u32, diag: *Diagnostics) Error!void {
         const at = self.position(self.next[e], .{ 0, -1 });
         if (at < self.status.items.len and self.status.items[at] == e) {
+            work.add(.mesh_steps, self.status.items.len - at);
             _ = self.status.orderedRemove(at);
             return;
         }
         // Another edge through the vertex (rings that touch): find it the slow way
         for (self.status.items, 0..) |s, i| {
+            work.add(.mesh_steps, 1);
             if (s == e) {
                 _ = self.status.orderedRemove(i);
                 return;
@@ -920,6 +929,8 @@ const Graph = struct {
     fn triangulateMonotone(self: *const Graph, allocator: std.mem.Allocator, ring: []const u32, merged: *std.ArrayList(Chained), stack: *std.ArrayList(Chained), triangles: *std.ArrayList([3]u32), diag: *Diagnostics) Error!usize {
         const m = ring.len;
         if (m < 3) return notSimpleCount(diag, ring[0], 0);
+        // The scan for the ends and the chains' merge
+        work.add(.mesh_steps, 2 * m);
         var top: usize = 0;
         var bottom: usize = 0;
         for (1..m) |i| {
@@ -985,6 +996,7 @@ const Graph = struct {
     /// The triangle `a b c` counter-clockwise; one of no area (the perturbation's hairs)
     /// is left out and counted.
     fn emit(self: *const Graph, allocator: std.mem.Allocator, triangles: *std.ArrayList([3]u32), a: u32, b: u32, c: u32) Error!usize {
+        work.add(.mesh_steps, 1);
         const turn = predicates.orient2d(self.points[a], self.points[b], self.points[c]);
         if (turn == 0) return 1;
         try triangles.append(allocator, if (turn > 0) .{ a, b, c } else .{ a, c, b });
@@ -1104,6 +1116,7 @@ const Triangulation = struct {
         var t = from;
         var steps: usize = 0;
         while (steps <= self.triangles.items.len) : (steps += 1) {
+            work.add(.mesh_steps, 1);
             switch (self.classify(t, q)) {
                 .beyond => |side| {
                     const across = self.adjacent.items[t][side];
@@ -1114,6 +1127,7 @@ const Triangulation = struct {
             }
         }
         for (0..self.triangles.items.len) |ti| {
+            work.add(.mesh_steps, 1);
             switch (self.classify(@intCast(ti), q)) {
                 .beyond => {},
                 else => |place| return self.found(@intCast(ti), place),
@@ -1225,6 +1239,7 @@ const Triangulation = struct {
         const triangles = self.triangles.items;
         const adjacent = self.adjacent.items;
         while (self.pending.pop()) |here| {
+            work.add(.mesh_steps, 1);
             const t = unpackTriangle(here);
             const i = unpackSide(here);
             const across = adjacent[t][i];

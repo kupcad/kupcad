@@ -65,6 +65,7 @@ const overlap = @import("../query/overlap.zig");
 const incidence = @import("../geometry/incidence.zig");
 const curve_surface = @import("../intersect/curve_surface.zig");
 const predicates = @import("../math/predicates.zig");
+const work = @import("../work.zig");
 const Body = body_mod.Body;
 const Box3 = geometry.Box3;
 const Bvh = bvh_mod.Bvh;
@@ -908,6 +909,7 @@ const Filler = struct {
             best: u32 = NONE,
             at: u32 = NONE,
             fn visit(s: *@This(), i: u32) bool {
+                work.add(.pave_pairs, 1);
                 switch (s.p.decide.merged(vec.distance(s.p.points.items[i], s.q), s.p.gaps.items[i], s.gap)) {
                     .same => s.best = @min(s.best, i),
                     .at_tolerance => s.at = @min(s.at, i),
@@ -917,6 +919,7 @@ const Filler = struct {
             }
         };
         var search: Search = .{ .p = p, .q = q, .gap = gap };
+        work.add(.pave_merges, 1);
         near.query(q, radius, &search, Search.visit) catch |e| return gridError(self.diag, e);
         if (search.at != NONE) return self.atTolerance(vec.distance(p.points.items[search.at], q), p.tol.xsect + p.gaps.items[search.at] + gap, .of(.vertex, search.at));
         return if (search.best == NONE) null else search.best;
@@ -949,6 +952,7 @@ const Filler = struct {
                 if (set[i] != i) continue;
                 for (i + 1..n) |j| {
                     if (set[j] != j) continue;
+                    work.add(.pave_merges, 1);
                     switch (self.p.decide.merged(vec.distance(out[i].centre, out[j].centre), out[i].gap, out[j].gap)) {
                         .same => {
                             const ri = findRoot(root, @intCast(i));
@@ -1551,6 +1555,7 @@ const Filler = struct {
         // vertex reaches by its gap too
         self.edge_tree[k].query(Box3.ofPoint(q).inflated(self.p.gaps.items[v]), &collect, Collect.visit);
         if (collect.count == collect.out.len) return self.diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "edges near one vertex", .measured = @floatFromInt(collect.count) });
+        work.add(.pave_pairs, collect.count);
         std.mem.sort(u32, collect.out[0..collect.count], {}, std.sort.asc(u32));
         for (collect.out[0..collect.count]) |item| {
             const e = self.edges[k][item];
@@ -1745,6 +1750,7 @@ const Filler = struct {
         errdefer collect.out.deinit(self.allocator);
         x.queryPairs(y, &collect, Collect.visit);
         if (collect.failed) return error.OutOfMemory;
+        work.add(.pave_pairs, collect.out.items.len);
         std.mem.sort([2]u32, collect.out.items, {}, lessPair);
         return collect.out;
     }
@@ -1795,6 +1801,7 @@ const Filler = struct {
         var near: NearFaces = .{};
         self.face_tree[k].query(Box3.ofPoint(q).inflated(gap), &near, NearFaces.visit);
         if (near.count == near.items.len) return self.diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "faces near one vertex", .measured = @floatFromInt(near.count) });
+        work.add(.pave_pairs, near.count);
         return near;
     }
 
@@ -1895,6 +1902,7 @@ const Filler = struct {
                     var near: NearFaces = .{};
                     self.face_tree[other].query(box.inflated(gap), &near, NearFaces.visit);
                     if (near.count == near.items.len) return self.diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "faces near one pave block", .measured = @floatFromInt(near.count) });
+                    work.add(.pave_pairs, near.count);
                     const entity: diagnostics.EntityRef = .of(.edge, @as(u32, @intCast(ei)));
                     for (near.items[0..near.count], 0..) |item1, n| for (near.items[n + 1 .. near.count]) |item2| {
                         const g1 = self.faces[other][item1];

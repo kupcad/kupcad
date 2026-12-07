@@ -5,6 +5,7 @@
 const std = @import("std");
 const Body = @import("body.zig").Body;
 const types = @import("types.zig");
+const work = @import("../work.zig");
 const CoedgeIndex = types.CoedgeIndex;
 const LoopIndex = types.LoopIndex;
 const FaceIndex = types.FaceIndex;
@@ -30,6 +31,7 @@ pub const Coedges = struct {
         if (self.steps >= self.body.coedges.items.len) return error.Corrupt;
         const out = self.current;
         self.steps += 1;
+        work.add(.walk_steps, 1);
         const following = self.body.coedge(out).next;
         self.current = if (following == self.first) .none else following;
         return out;
@@ -51,6 +53,7 @@ pub const Loops = struct {
         if (self.steps >= self.body.loops.items.len) return error.Corrupt;
         const out = self.current;
         self.steps += 1;
+        work.add(.walk_steps, 1);
         self.current = self.body.loop(out).next_in_face;
         return out;
     }
@@ -71,6 +74,7 @@ pub const Faces = struct {
         if (self.steps >= self.body.faces.items.len) return error.Corrupt;
         const out = self.current;
         self.steps += 1;
+        work.add(.walk_steps, 1);
         self.current = self.body.face(out).next_in_shell;
         return out;
     }
@@ -91,6 +95,7 @@ pub const Shells = struct {
         if (self.steps >= self.body.shells.items.len) return error.Corrupt;
         const out = self.current;
         self.steps += 1;
+        work.add(.walk_steps, 1);
         self.current = self.body.shell(out).next_in_body;
         return out;
     }
@@ -119,6 +124,7 @@ pub const Umbrella = struct {
         if (self.steps >= self.body.coedges.items.len) return error.Corrupt;
         const out = self.current;
         self.steps += 1;
+        work.add(.walk_steps, 1);
         const prev = self.body.coedge(out).prev;
         const around = if (prev == .none) .none else self.body.coedge(prev).partner;
         self.current = if (around == self.first) .none else around;

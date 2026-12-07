@@ -29,6 +29,7 @@
 const std = @import("std");
 const canonical = @import("canonical.zig");
 const Comparison = canonical.Comparison;
+const work = @import("../work.zig");
 
 /// How far the points a run's line holds lie off it, summed over the runs a way along a
 /// chain takes, and the rounding of that sum (each measure's D27 band added).
@@ -144,6 +145,7 @@ fn closedStarts(allocator: std.mem.Allocator, n: usize, ctx: anytype, starts: *s
         var lo = n;
         while (lo > hi + 1 - n) {
             lo -= 1;
+            work.add(.runs_holds, 1);
             switch (try ctx.holdRun(lo, hi)) {
                 .held, .at_tolerance => {
                     try starts.append(allocator, lo);
@@ -367,6 +369,7 @@ fn programme(comptime Line: type, allocator: std.mem.Allocator, ctx: anytype, ba
         while (first > 0) {
             const i = first - 1;
             if (!whole and i == 0 and j == n) break;
+            work.add(.runs_holds, 1);
             holds[i] = try ctx.holdRun(base + i, base + j);
             if (holds[i] == .apart_beyond) break;
             first = i;
