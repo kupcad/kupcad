@@ -359,6 +359,20 @@ const WEST_LINE_END: Vec2 = .{ 1.7545726801856587, 1.8177430038445552 };
 const WEST_ARC: overlay.InputEdge = .{ .a = WEST_VERTEX, .b = .{ 1.7576742518663346, 1.8177326074429425 }, .arc = .{ .c = .{ 1.7578666849919695, 31.759377194371545 }, .r = 29.94163933487607, .ccw = false } };
 const WEST_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
 
+/// The double tangency family (find ic): a point where a line, or a circle of its own
+/// radius beyond it, touches a circle whose radius is a rounded square root, √11.25
+/// (the line a rounding inside it, its roots 8.4e-8 apart; the circles crossing by
+/// the rounding), and a second line through it touches a second circle of radius 1.25; how
+/// near the point the arrangement has its one vertex there, and the shifts it is moved by.
+const IC_TOUCH: Vec2 = .{ 4.5, 3.75 };
+const IC_ROUNDED_CENTRE: Vec2 = .{ 3, 6.75 };
+const IC_BEYOND_CENTRE: Vec2 = .{ 6, 0.75 };
+const IC_ROUNDED_RADIUS: f64 = 3.3541019662496847;
+const IC_EXACT_CENTRE: Vec2 = .{ 5.75, 3.75 };
+const IC_EXACT_RADIUS: f64 = 1.25;
+const IC_NEAR: f64 = 1e-3;
+const IC_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
+
 const ARRANGED = [_]struct { v: Vec2, curves: [5]ArrangedCurve }{
     .{ .v = .{ 3.9010188172676057, 8.187130150446563 }, .curves = .{
         .{ .b = .{ 3.9008038178025624, 8.187119985465955 }, .arc = .{ .c = .{ 3.9010168677756987, 8.541776083984322 }, .r = 0.3546514167650756, .ccw = false } },
@@ -2445,5 +2459,54 @@ test "overlay: the turn at a corner is the tangents' cross within a quarter turn
         // straight on, however the arc bends
         const back: overlay.Arc = .{ .c = cusp.c, .r = cusp.r, .ccw = !cusp.ccw };
         try testing.expectEqual(@as(f64, 0), overlay.turnAt(v, .{ -0.5, s * 0.5 }, back, .{ 1, 0 }, .{ 1, 0 }, null, .{ 1, 0 }, tol.zone));
+    }
+}
+
+/// A counter-clockwise circle as two arcs, from its highest point and its lowest.
+fn twoArcs(c: Vec2, r: f64) [2]overlay.InputEdge {
+    const top: Vec2 = .{ c[0], c[1] + r };
+    const bottom: Vec2 = .{ c[0], c[1] - r };
+    return .{ .{ .a = top, .b = bottom, .arc = .{ .c = c, .r = r, .ccw = true } }, .{ .a = bottom, .b = top, .arc = .{ .c = c, .r = r, .ccw = true } } };
+}
+
+test "overlay: two lines through one point, each touching a circle there, one radius a rounded square root, or the first line a circle touching it, meet at one vertex, the touch: alike in each quarter turn, mirrored, far out, the inputs either order (find ic)" {
+    // The overlay's ReleaseSafe session on b2ca647d (ic): a line touching a circle of
+    // radius √11.25 rounded, a rounding inside it, crossed it twice 8.4e-8 apart, and the
+    // first root alone was kept, 4.2e-8 off the touch. Welded there before any other
+    // pair's vertex, it cut the second line, which touches a circle of radius 1.25 at the
+    // same point, 3.8e-8 off its own line: the piece through it crossed that circle 3e-4
+    // either side, two vertices more than mirrored, where the circles' crossing was
+    // welded first. Two roots within the zone are one touch at their middle
+    // (`meetingInto`). Two circles crossing by the rounding of their radii are the same
+    // touch, their two crossings either side of it
+    const touch_tangent = [_]Vec2{ .{ 3, 3 }, .{ 5, 2 }, .{ 5, 4 } };
+    const along_side = [_]Vec2{ .{ 2, 2.5 }, .{ IC_TOUCH[0], 2.5 }, .{ IC_TOUCH[0], 5.5 }, .{ 2, 5.5 } };
+    var triangle: [touch_tangent.len]overlay.InputEdge = undefined;
+    for (&triangle, 0..) |*e, i| e.* = .{ .a = touch_tangent[i], .b = touch_tangent[(i + 1) % touch_tangent.len] };
+    var square: [along_side.len]overlay.InputEdge = undefined;
+    for (&square, 0..) |*e, i| e.* = .{ .a = along_side[i], .b = along_side[(i + 1) % along_side.len] };
+    const rounded = twoArcs(IC_ROUNDED_CENTRE, IC_ROUNDED_RADIUS);
+    const exact = twoArcs(IC_EXACT_CENTRE, IC_EXACT_RADIUS);
+    const beyond = twoArcs(IC_BEYOND_CENTRE, IC_ROUNDED_RADIUS);
+    for ([_][]const overlay.InputEdge{ &triangle, &beyond }, [_][]const u8{ "a line", "a circle" }) |toucher, name| {
+        const rings = [_][]const overlay.InputEdge{ &rounded, toucher, &square, &exact };
+        var first: ?[3]usize = null;
+        for (IC_SHIFTS) |shift| for (0..QUARTER_TURNS) |quarter| for ([_]bool{ false, true }) |mirrored| for ([_]bool{ false, true }) |reversed| {
+            errdefer std.debug.print("touched by {s}, shifted ({d}, {d}), quarter turns {d}, mirrored {}, inputs reversed {}\n", .{ name, shift[0], shift[1], quarter, mirrored, reversed });
+            var o = Overlay.init(talloc.allocator(), tol);
+            defer o.deinit();
+            for (0..rings.len) |k| {
+                _ = try o.addInput();
+                for (rings[if (reversed) rings.len - 1 - k else k]) |e| try o.addEdge(movedEdge(if (mirrored) mirroredEdge(e) else e, EXTREME_ENDS[quarter], shift));
+            }
+            try o.run();
+            try expectPlanar(&o);
+            const touch = movedPoint(if (mirrored) Vec2{ -IC_TOUCH[0], IC_TOUCH[1] } else IC_TOUCH, EXTREME_ENDS[quarter], shift);
+            var near: usize = 0;
+            for (o.points.items) |p| near += @intFromBool(vec.distance2(.{ p[0], p[1] }, touch) < IC_NEAR);
+            try testing.expectEqual(@as(usize, 1), near);
+            const counts = [3]usize{ o.points.items.len, o.edges.items.len, o.faces.items.len };
+            if (first) |f| try testing.expectEqual(f, counts) else first = counts;
+        };
     }
 }

@@ -879,7 +879,12 @@ apart, welded onto the first face's corner either way round, and the other face'
 moved lay at the zone of a third point to rounding one way round only, a union made A ∪ B
 and refused B ∪ A (find fq, 2026-11-29). Every decision about a circle is exact too (D26, 2026-11-11): whether a
 line meets, touches or misses a circle and where each crossing lies along the segment
-(`lineCircleDiscriminant`, `lineCircleCrossing`), whether a point lies within an arc's turn
+(`lineCircleDiscriminant`, `lineCircleCrossing`; two crossings within the zone of each
+other, a line or a circle touching a circle to the rounding of its radius, are one touch
+at their middle, never whichever root came first, which lies `√(2·r·δ)` off it:
+`meetingInto`, find ic, 2026-12-07, a root 4.2e-8 off a touch welded first moved a second
+line tangent there off its circle, and the map had two vertices more than mirrored),
+whether a point lies within an arc's turn
 about its centre (`orient2d` about the centre, never an angle: no seam, no slack, and the
 same answer for a vertex a little off the circle whichever piece of the arc asks; an arc
 piece's sweep alike, less than a half turn or more by the side of its far end from the

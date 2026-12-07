@@ -844,9 +844,7 @@ pub const Overlay = struct {
             if (place != .inside) continue;
             const p = vec.addScaled2(a, d, (-qb + signed) / (2 * qa));
             if (!onArcStrictly(arc_a, arc_b, arc, p)) continue;
-            if (n > 0 and vec.distance2(out[0], p) <= self.tol.zone) continue;
-            out[n] = p;
-            n += 1;
+            n = meetingInto(out, n, p, self.tol.zone);
         }
         return n;
     }
@@ -904,11 +902,28 @@ pub const Overlay = struct {
         for ([_]f64{ h, -h }) |side| {
             const p = vec.addScaled2(foot, across, side);
             if (!onArcStrictly(a_i, b_i, ai, p) or !onArcStrictly(a_j, b_j, aj, p)) continue;
-            if (n > 0 and vec.distance2(out[0], p) <= self.tol.zone) continue;
-            out[n] = p;
-            n += 1;
+            n = meetingInto(out, n, p, self.tol.zone);
         }
         return n;
+    }
+
+    /// `out[0..n]` with the meeting `p` of two curves added, their second crossing: within
+    /// the zone of the first, the two are one touch at their middle, the foot the roots lie
+    /// either side of (D16, as a pair missing by no more than the zone touches midway).
+    /// Either root alone is off the touch by half their distance, `√(2·r·δ)` for a rounding
+    /// δ of the radius: a line tangent to a circle of rounded radius √11.25 kept its first
+    /// root, 4.2e-8 along from the touch; welded before any other pair's vertex there, it
+    /// cut a second line, tangent at the touch to another circle, 3.8e-8 off that line,
+    /// and the piece through it crossed the circle twice, 3e-4 either side; mirrored,
+    /// another pair's vertex was welded there first, and the map had two vertices fewer
+    /// (the overlay fuzzer's find ic on b2ca647d).
+    fn meetingInto(out: *[4]Vec2, n: usize, p: Vec2, zone: f64) usize {
+        if (n > 0 and vec.distance2(out[0], p) <= zone) {
+            out[0] = vec.lerp2(out[0], p, 0.5);
+            return n;
+        }
+        out[n] = p;
+        return n + 1;
     }
 
     /// Whether two curves `gap` apart (signed, either way) touch: within the zone (D16), at
