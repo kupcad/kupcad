@@ -1307,7 +1307,8 @@ const SheetStep = union(enum) {
 /// stand-in, refused by KupCAD as `curved_hull`; the fuzzer, 2026-11-14: 16.52 turned,
 /// 17.19 not). A step the moved chain refuses is clean (D27: a distance near the tolerance
 /// moves by a rounding, at most onto the refused side), and the chain's result moved alone
-/// may be refused by the overlap rule so (`expectMovedSheet`); a failure is a find.
+/// may be refused by the overlap rule so (`expectMovedSheet`), as a sheet a step of the
+/// moved chain made may be at the tolerance alone (`expectMovedStep`); a failure is a find.
 fn expectSheetMovedWhole(source: anytype, log: *Log, first: *const Body, steps: []const SheetStep, result: *const Body, diag: *Diagnostics) !void {
     const angle = TURNS[source.index(TURNS.len)];
     const shift = MOVE_SHIFTS_2D[source.index(MOVE_SHIFTS_2D.len)];
@@ -1339,7 +1340,7 @@ fn expectSheetMovedWhole(source: anytype, log: *Log, first: *const Body, steps: 
             return;
         };
         defer next.deinit();
-        try expectSound(&next, diag);
+        try expectMovedStep(&next, diag);
         std.mem.swap(Body, &moved, &next);
     }
     const a = (try mass.mass(result, .{}, diag)).area;
@@ -1497,7 +1498,7 @@ fn sheet(smith: anytype, log: *Log, diag: *Diagnostics) !?Body {
 /// The sheet passes every rule of the checker and the overlap rule (sketch/overlap.zig),
 /// and has an area unless it is the empty sheet (a boolean's empty result).
 pub fn expectSound(body: *const Body, diag: *Diagnostics) !void {
-    return expectSheet(body, false, diag);
+    return expectSheet(body, .none, diag);
 }
 
 /// A made sheet under a rigid move (`transform` made it): `expectSound`, or the overlap
@@ -1508,10 +1509,29 @@ pub fn expectSound(body: *const Body, diag: *Diagnostics) !void {
 /// a moved solid by its rules (`oracle.expectMovedSolid`, find do); the rule failing
 /// (`NotValid`) is a find.
 pub fn expectMovedSheet(body: *const Body, diag: *Diagnostics) !void {
-    return expectSheet(body, true, diag);
+    return expectSheet(body, .clean, diag);
 }
 
-fn expectSheet(body: *const Body, moved: bool, diag: *Diagnostics) !void {
+/// A sheet a step of a chain moved whole made: `expectSound`, or the overlap rule's refusal
+/// at the tolerance alone (D27, `at_tolerance`); any other refusal of the rule, and the rule
+/// failing, is a find. An operation decides every feature its overlay sees, but a sheet's
+/// arc is split at its circle's seam (D7) as the sheet is built, after the overlay, and
+/// where the seam falls goes by the turn. A round join's arc of radius 0.5 crossing a line
+/// 4e-5 inside its circle, turned at the angular tolerance (`1 − cos θ` = 1e-4), had its
+/// seam on it 5e-5 in, the zone from the line exactly (measured 1e-5 less 6.3e-16, D27's
+/// band 7.1e-14); in place the seam was the arc's end and no vertex of it. The region was
+/// the same to 1e-12, and the rule decided the seam on and off the line either side of the
+/// band: refused at the band in one frame alone (find ig; at-band frame differences are
+/// M5's, Leo 2026-12-02).
+pub fn expectMovedStep(body: *const Body, diag: *Diagnostics) !void {
+    return expectSheet(body, .at_tolerance, diag);
+}
+
+/// The overlap rule's refusals a sheet check takes as clean: none (`expectSound`), any by
+/// design (`expectMovedSheet`), or one at the tolerance (`expectMovedStep`).
+const SheetRefusal = enum { none, clean, at_tolerance };
+
+fn expectSheet(body: *const Body, refusal: SheetRefusal, diag: *Diagnostics) !void {
     var report = try check.run(talloc.allocator(), body, .global);
     defer report.deinit(talloc.allocator());
     if (!report.ok()) {
@@ -1520,8 +1540,10 @@ fn expectSheet(body: *const Body, moved: bool, diag: *Diagnostics) !void {
     }
     // No two faces over one region (the rule the checker cannot run: it needs the overlay)
     overlap.check(talloc.allocator(), body, diag) catch |err| {
-        if (moved) {
-            if (oracle.clean(err)) |_| return else |_| {}
+        switch (refusal) {
+            .none => {},
+            .clean => if (oracle.clean(err)) |_| return else |_| {},
+            .at_tolerance => if (err == error.Degenerate and diag.findings.items[diag.findings.items.len - 1].code == .at_tolerance) return,
         }
         std.debug.print("the overlap rule: {f}\n", .{diag});
         return err;
@@ -3233,6 +3255,11 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // vertex fell, turned a short edge 16° (a cap's end within the zone of its offset's
         // end is that end, `offset.Band.capEnd`)
         "chain 1 7 1 6 4 4 1 5 2 0 5 5 6 5 5 4 2 3 3 3 2 3 3 4 2 1 1 10 3 9 2 1 7 3 2 4 8 3",
+        // The locus session on b2ca647d (ig, run 223991): three rings grown 2e-5 bevelled and
+        // 0.5 round, turned at the angular tolerance: a round join's seam the zone to rounding
+        // from a line, refused by the overlap rule in that frame alone, the region the same
+        // (a step of the chain moved whole at the tolerance alone, `expectMovedStep`)
+        "chain 3 5 2 3 3 0 6 3 2 5 5 3 1 3 0 1 0 0 1 2 0 2 2 6 2 3 0 4 4 2 4 5 4 1 3 1 2 2 2 1 2 1 2 3 7 0 1 5 0 5 5 5 2 5 5 4 0 3 4 2 3 4 2 1 1 0 3 1 1 1 4 1 1 10 2 4 3 6 1 6 1 0 2 3 6 4 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

@@ -2490,7 +2490,13 @@ fuzzer's chains and the sketch tests, and the gate of a sheet taken from outside
 kernel (`body_json.load`, an importer) before any operation or the mesher reads it; the
 kernel's own sheets are made by the overlay and are not run through it again (Leo,
 2026-11-16; no host path loads a sheet's structure today, the JSON reader's fuzz target
-grades every sheet it loads); for solids with planar faces, since 2026-11-12,
+grades every sheet it loads; an arc is split at its circle's seam as the sheet is built,
+after the overlay (D7), so a seam vertex is the one feature of a made sheet no operation
+decided, and the rule refuses one the zone from a line to rounding, `at_tolerance`, which
+the chain fuzzer takes on a step of a chain moved whole alone, `expectMovedStep`: a round
+join's arc turned at the angular tolerance had its seam on it the zone from a line less
+6.3e-16, the region the same and in place no seam there, an at-band frame difference,
+M5's, find ig, 2026-12-07); for solids with planar faces, since 2026-11-12,
 `query/overlap.zig`: two faces meet only on both their boundaries (what they share, by
 `intersect/planar_faces.zig`, within `xsect` of an edge of each, a piece a gap between
 crossings in both faces, a gap outside a face by its loops in it only where it keeps within

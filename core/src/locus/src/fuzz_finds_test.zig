@@ -15,6 +15,7 @@ const primitives = @import("construct/primitives.zig");
 const query = @import("sketch/query.zig");
 const overlay_mod = @import("sketch/overlay.zig");
 const overlap = @import("sketch/overlap.zig");
+const offset = @import("sketch/offset.zig");
 const transform = @import("construct/transform.zig");
 const section = @import("boolean/section.zig");
 const Affine = @import("math/mat.zig").Affine;
@@ -60,6 +61,8 @@ const edgeLength = fuzz.edgeLength;
 const clean = fuzz.clean;
 const expectSound = fuzz.expectSound;
 const expectMovedSheet = fuzz.expectMovedSheet;
+const expectMovedStep = fuzz.expectMovedStep;
+const areaOf = @import("test_helpers.zig").areaOf;
 const expectSliced = fuzz.expectSliced;
 const resultMoved = fuzz.resultMoved;
 const boxFrom = fuzz.boxFrom;
@@ -1446,6 +1449,30 @@ const FJ_WALL_LIFTS = [_]f64{ 0, -2.8421709e-14, 1e-12, -1e-12, 5e-6, -5e-6 };
 const EJ_PAST_ZONE = [_]f64{ 3.95e-10, 1e-9, 1e-8 };
 const EJ_TURNS = [_]f64{ 0, std.math.pi / 2.0, std.math.pi, std.math.pi / 4.0 };
 const EJ_SHIFTS = [_]vec.Vec3{ vec.ZERO3, .{ 3e5, -3e5, 0 }, .{ 2e6, -3e6, 0 } };
+/// Find ig (the locus session on b2ca647d, run 223991): three rings (`IG_RINGS`, each point
+/// with the bulge of the arc to the next, none for a line, and whether it runs counter-
+/// clockwise, as the chain fuzzer draws them) grown `IG_BEVEL` with bevels (the miter limit a
+/// denormal) and `IG_ROUND` round, which leaves a round join's arc of radius 0.5 about
+/// (4.00002, 2) crossing a line 4e-5 inside its circle at (4.49998, 1.99368). Turned by
+/// `TURN_AT_ANGLE` (`1 − cos θ` the angular tolerance, 1e-4) the circle's seam lies on the
+/// arc 5e-5 in, the zone from the line exactly. The family: turns about it (none, the seam
+/// within the zone, at it less and more D27's band, past it, and far off), mirrored in x and
+/// y or not, then shifted by `IG_SHIFTS` (none, the find's, and 1e3 out, where the bevel's
+/// ends at the zone are refused at its band); areas within `IG_AREA_CLOSE` of the mirror's
+/// in place.
+const IgPoint = struct { p: Vec2, bulge: ?f64 = null, ccw: bool = false };
+const IG_RINGS = [_][]const IgPoint{
+    &.{ .{ .p = .{ 2, 3 }, .bulge = 1 }, .{ .p = .{ 3, 0 }, .bulge = -1 }, .{ .p = .{ 6, 3 }, .bulge = 0.5 }, .{ .p = .{ 2, 5 } }, .{ .p = .{ 5, 3 } } },
+    &.{ .{ .p = .{ 2, 3 } }, .{ .p = .{ 0, 4 } }, .{ .p = .{ 4, 2 } }, .{ .p = .{ 4, 5 }, .bulge = 0.5, .ccw = true }, .{ .p = .{ 4, 1 } }, .{ .p = .{ 3, 1 } } },
+    &.{ .{ .p = .{ 0, 1 } }, .{ .p = .{ 5, 0 } }, .{ .p = .{ 5, 5 } }, .{ .p = .{ 5, 2 } }, .{ .p = .{ 5, 5 }, .bulge = -0.5 }, .{ .p = .{ 4, 0 } }, .{ .p = .{ 3, 4 }, .bulge = -0.5, .ccw = true } },
+};
+const IG_MOST_POINTS = 7;
+const IG_BEVEL: f64 = 2e-5;
+const IG_ROUND: f64 = 0.5;
+const IG_ROUND_LIMIT: f64 = 2;
+const IG_TURNS = [_]f64{ 0, 0.0135, TURN_AT_ANGLE - TURN_BAND, TURN_AT_ANGLE, TURN_AT_ANGLE + TURN_BAND, 0.0142, 0.3 };
+const IG_SHIFTS = [_]vec.Vec3{ vec.ZERO3, .{ 0.5, -1, 0 }, .{ 1e3, -2e3, 0 } };
+const IG_AREA_CLOSE: f64 = 1e-9;
 
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
     // overlay_test.zig's case: a region whose dents meet at a vertex a rounding above
@@ -6272,4 +6299,100 @@ test "Fuzz solids: a region two faces not in one plane hold, the hull's corner n
             }
         }
     };
+}
+
+/// Find ig's sheet (`IG_RINGS`), its arcs drawn as the chain fuzzer draws them: the circle
+/// through both ends whose centre is the bulge's share of the half-chord off the chord's
+/// middle.
+fn igSheet(diag: *Diagnostics) !Body {
+    var edges: [IG_RINGS.len][IG_MOST_POINTS]primitives.OutlineEdge = undefined;
+    var rings: [IG_RINGS.len][]const primitives.OutlineEdge = undefined;
+    for (IG_RINGS, &edges, &rings) |ring, *ring_edges, *out| {
+        for (ring, 0..) |q, k| {
+            const b = ring[(k + 1) % ring.len].p;
+            ring_edges[k] = .{ .a = q.p, .b = b };
+            if (q.bulge) |bulge| {
+                const half = vec.scale2(vec.sub2(b, q.p), 0.5);
+                const c = vec.add2(vec.add2(q.p, half), vec.scale2(vec.perp2(half), bulge));
+                ring_edges[k].arc = .{ .c = c, .r = vec.distance2(q.p, c), .ccw = q.ccw };
+            }
+        }
+        out.* = ring_edges[0..ring.len];
+    }
+    return primitives.outlines(talloc.allocator(), tol, &rings, diag);
+}
+
+/// Find ig's chain on `sheet_body`: grown `IG_BEVEL` with bevels and `IG_ROUND` round, each
+/// sheet sound, or when `moved` at the tolerance alone (`expectMovedStep`); null when a step
+/// refuses (a clean refusal).
+fn igGrown(sheet_body: *const Body, moved: bool, diag: *Diagnostics) !?Body {
+    var bevelled = offset.offset(talloc.allocator(), sheet_body, IG_BEVEL, .bevel, std.math.floatTrueMin(f64), .{}, diag) catch |err| {
+        _ = try clean(err);
+        return null;
+    };
+    defer bevelled.deinit();
+    if (moved) try expectMovedStep(&bevelled, diag) else try expectSound(&bevelled, diag);
+    var rounded = offset.offset(talloc.allocator(), &bevelled, IG_ROUND, .round, IG_ROUND_LIMIT, .{}, diag) catch |err| {
+        _ = try clean(err);
+        return null;
+    };
+    errdefer rounded.deinit();
+    if (moved) try expectMovedStep(&rounded, diag) else try expectSound(&rounded, diag);
+    return rounded;
+}
+
+test "Fuzz chains: a round join's seam the zone to rounding from a line, turned at the angular tolerance, is refused by the overlap rule in that frame alone, the region alike turned, mirrored and far" {
+    // Find ig: three rings grown 2e-5 bevelled and 0.5 round, turned by the angle whose
+    // `1 − cos` is the angular tolerance and shifted (0.5, -1). The round join's arc about
+    // (4.00002, 2) crosses a line 4e-5 inside its circle; turned so, the circle's seam (D7,
+    // to +x of the centre, split as the sheet is built, after the overlay) lies on the arc
+    // 5e-5 in, the zone from the line exactly (1e-5 less 6.3e-16, D27's band 7.1e-14), and
+    // the overlap rule refused the sheet `at_tolerance`, where the chain fuzzer asked it
+    // sound. In place the seam is the arc's end. Turned less (the seam within the zone, cut
+    // and merged) or more (clear of it) the rule passes, and the region is the same every
+    // way: a refusal at the band in one frame (M5's), taken by `expectMovedStep`. Each
+    // mirror is held to its own in place: the bevel at the rings' crossing welds the ends of
+    // the two quadrants' offsets as they come, which a mirror reverses (2.3e-7 of area, within
+    // the welding's slack the chain fuzzer allows)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var first = try igSheet(&diag);
+    defer first.deinit();
+    var want: [test_moves.PLANE_MIRRORS.len]f64 = undefined;
+    for (test_moves.PLANE_MIRRORS, &want) |mirror, *w| {
+        var mirrored = try transform.transform(talloc.allocator(), &first, &mirror, .{}, &diag);
+        defer mirrored.deinit();
+        var in_place = (try igGrown(&mirrored, false, &diag)).?;
+        defer in_place.deinit();
+        w.* = try areaOf(&in_place);
+    }
+    var refused: usize = 0;
+    var find_refused = false;
+    for (IG_TURNS) |angle| for (test_moves.PLANE_MIRRORS, want, 0..) |mirror, mirror_area, side| for (IG_SHIFTS) |shift| {
+        errdefer std.debug.print("turned {d}, mirror {d}, shifted {any}\n", .{ angle, side, shift });
+        var move = Affine.translate(shift).compose(&Affine.rotate(vec.Z3, angle));
+        if (side != 0) move = move.compose(&mirror);
+        var moved = try transform.transform(talloc.allocator(), &first, &move, .{}, &diag);
+        defer moved.deinit();
+        try expectSound(&moved, &diag);
+        var grown = (try igGrown(&moved, true, &diag)) orelse {
+            // Refused cleanly: only far out, at the bevel's band
+            try testing.expect(shift[0] == IG_SHIFTS[2][0]);
+            diag.clear();
+            continue;
+        };
+        defer grown.deinit();
+        try testing.expectApproxEqAbs(mirror_area, try areaOf(&grown), IG_AREA_CLOSE);
+        overlap.check(talloc.allocator(), &grown, &diag) catch |err| {
+            try testing.expectEqual(error.Degenerate, err);
+            try testing.expectEqual(diagnostics.Code.at_tolerance, diag.findings.items[diag.findings.items.len - 1].code);
+            refused += 1;
+            if (angle == TURN_AT_ANGLE and side == 0 and shift[0] == IG_SHIFTS[1][0]) find_refused = true;
+        };
+        diag.clear();
+    };
+    // The find's frame refused, and few others
+    errdefer std.debug.print("refused {d} of {d}\n", .{ refused, IG_TURNS.len * test_moves.PLANE_MIRRORS.len * IG_SHIFTS.len });
+    try testing.expect(find_refused);
+    try testing.expect(refused < IG_TURNS.len);
 }
