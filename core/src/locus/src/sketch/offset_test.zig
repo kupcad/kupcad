@@ -54,6 +54,14 @@ const SEAM_AREA_CLOSE: f64 = 1e-9;
 /// about z, then a shift), the find's first; and how near each area is to the closed form.
 const CUSP_OFFSETS = [_]f64{ 1e-3, 0.5 };
 const CUSP_LIMITS = [_]f64{ 2, 1e3, std.math.floatMax(f64) };
+/// The miter tip's family (`offset.miterPoint`, the audit of 2026-12-07): turns from a hair
+/// to just short of a cusp (the angular tolerance, `1 − cos` 1e-4, is 0.014 short of a half
+/// turn), offsets grown and shrunk, small and large, and the corners' places: near the
+/// origin and far, each mirrored in the plane and turned.
+const MITER_TURNS = [_]f64{ 1e-8, 1e-6, 1e-4, 1e-2, 0.5, 1, 2, 3, PI - 0.02 };
+const MITER_DELTAS = [_]f64{ 0.5, -0.5, 50, -50 };
+const MITER_CORNERS = [_]Vec2{ .{ 1.25, -0.75 }, .{ 3e5, -2e5 } };
+const MITER_HEADINGS = [_]f64{ 0, 0.3, 2 };
 const CUSP_MOVES = [_]struct { angle: f64, shift: Vec2 }{
     .{ .angle = 0.014142253477512098, .shift = .{ 1e5, -2e5 } },
     .{ .angle = 0, .shift = .{ 0, 0 } },
@@ -1098,4 +1106,58 @@ test "offset: a square cap whose ends lie within the zone past its offsets' ends
             if (want) |w| try testing.expectApproxEqAbs(w, area, CAP_AREA_CLOSE) else want = area;
         };
     }
+}
+
+test "offset: a miter's tip is the offset lines' crossing to the rounding of the corner and the reach, from a hair's turn to just short of a cusp, grown and shrunk, mirrored, turned and far (the audit of 2026-12-07)" {
+    // From the corner along the normals' sum, the tip is rounded at the corner's
+    // coordinates and the reach (and, near a half turn, the reach over `1 + cos`, the tip's
+    // own sensitivity to the tangents' rounding); the lines' crossing in f64 was off by
+    // the coordinates' rounding over the turn's sine, 1e-3 for a turn of 1e-8 at 3e5. The
+    // reference: the two offset lines crossed in f128 from the same f64 tangents, made unit
+    var crossing_off = false;
+    for (MITER_CORNERS) |corner| for (test_moves.PLANE_MIRRORS) |mirror| for (MITER_HEADINGS) |heading| for (MITER_TURNS) |turn| for (MITER_DELTAS) |delta| {
+        const at = mirror.point(.{ corner[0], corner[1], 0 });
+        const v: Vec2 = .{ at[0], at[1] };
+        const flip: f64 = if (mirror.point(.{ 1, 1, 0 })[0] * mirror.point(.{ 1, 1, 0 })[1] < 0) -1 else 1;
+        const t1: Vec2 = .{ @cos(heading), flip * @sin(heading) };
+        const t2: Vec2 = .{ @cos(heading + turn), flip * @sin(heading + turn) };
+        const across = 1 + vec.dot2(t1, t2);
+        const tip = offset.miterPoint(v, t1, t2, delta, across);
+        const exact = crossingWide(v, t1, t2, delta);
+        const size = @max(@abs(v[0]), @abs(v[1]));
+        const reach = @abs(delta) / @sqrt(across / 2);
+        const eps = std.math.floatEps(f64);
+        const bound = 16 * eps * (size + reach + reach / across);
+        try testing.expect(@abs(tip[0] - exact[0]) <= bound and @abs(tip[1] - exact[1]) <= bound);
+        // The lines' crossing in f64, as the miter took it before (`linesMeet`)
+        const end1 = vec.addScaled2(v, .{ t1[1], -t1[0] }, delta);
+        const start2 = vec.addScaled2(v, .{ t2[1], -t2[0] }, delta);
+        const s = vec.cross2(vec.sub2(start2, end1), t2) / vec.cross2(t1, t2);
+        const old = vec.addScaled2(end1, t1, s);
+        if (@abs(old[0] - exact[0]) > bound or @abs(old[1] - exact[1]) > bound) crossing_off = true;
+    };
+    try testing.expect(crossing_off);
+}
+
+/// The crossing of the offsets by `delta` of the lines through `v` along `t1` and `t2`
+/// (by their right unit normals), in f128 from the same numbers.
+fn crossingWide(v: Vec2, t1: Vec2, t2: Vec2, delta: f64) Vec2 {
+    const W = f128;
+    const vx: W = v[0];
+    const vy: W = v[1];
+    const d: W = delta;
+    // The tangents' directions, to unit length: a length 1 + ε offsets by `delta·ε`
+    // more, which over a hair's turn moves the crossing by that over the sine
+    const l1 = @sqrt(@as(W, t1[0]) * t1[0] + @as(W, t1[1]) * t1[1]);
+    const l2 = @sqrt(@as(W, t2[0]) * t2[0] + @as(W, t2[1]) * t2[1]);
+    const a1: W = t1[0] / l1;
+    const b1: W = t1[1] / l1;
+    const a2: W = t2[0] / l2;
+    const b2: W = t2[1] / l2;
+    const e1x = vx + d * b1;
+    const e1y = vy - d * a1;
+    const s2x = vx + d * b2;
+    const s2y = vy - d * a2;
+    const s = ((s2x - e1x) * b2 - (s2y - e1y) * a2) / (a1 * b2 - b1 * a2);
+    return .{ @floatCast(e1x + s * a1), @floatCast(e1y + s * b1) };
 }

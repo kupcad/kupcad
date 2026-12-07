@@ -73,7 +73,7 @@ const DECIDING = [_][]const u8{ "boolean/", "intersect/", "topology/check.zig", 
 
 /// The named epsilons of `DECIDING`'s files and why each is no tolerance.
 const NAMED_EPSILONS = [_]struct { path: []const u8, name: []const u8, reason: []const u8 }{
-    .{ .path = "sketch/offset.zig", .name = "PARALLEL", .reason = "a guard of `linesMeet`'s denominator (the cross of two unit directions), under which two lines have no meeting point to construct; whether a corner is a cusp is decided by the angular tolerance, whether a miter reaches its limit by the tangents against the limit and the zone, and whether a cap's end moves by its distance against the zone (`Band.decide`)" },
+    .{ .path = "sketch/offset.zig", .name = "PARALLEL", .reason = "a guard of `linesMeet`'s denominator (the cross of two unit directions), under which a square cap's side has no meeting point with its offset line and the cap ends at the offset's end; whether a cap's end moves is decided by its distance against the zone (`Band.decide`), and a miter's tip is `miterPoint`'s, no crossing" },
     .{ .path = "sketch/overlay.zig", .name = "SPAN_SLACK", .reason = "how far past an arc's end, in angle, an extreme of its circle still widens the broad phase's box (`boxOf`): a box only adds candidate pairs, each then decided exactly (`cutPair`), and the slack covers the rounding of the span's angles, so an extreme at an end is never left out" },
 };
 

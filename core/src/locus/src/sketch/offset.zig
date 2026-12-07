@@ -310,9 +310,20 @@ const Band = struct {
                 // (3e5, -2e5), 0.58 of area apart (the audit of 2026-12-06, D3)
                 const across = 1 + vec.dot2(t1, t2);
                 const cusp = try self.decide(.angle(across, self.angle), piece, "a corner whose tangents are opposite within the angular tolerance") == .same;
-                if (if (cusp) null else linesMeet(end1, t1, start2, t2)) |meet| {
+                //
+                // The meeting point is `miterPoint`'s, from the corner along the normals'
+                // sum, never the two lines' crossing, whose rounding grew as the sheet's
+                // coordinates over the turn's sine (1e-4 for a turn of 1e-6 at 3e5, past
+                // the zone: audit 6, item 11). It is asked only past both decisions: a cusp
+                // (`across`, which is also `|n1 + n2|² / 2`, within the angular tolerance of
+                // 0, or at it to rounding, refused) is capped, and a reach past the limit
+                // (`across` under about 2 / limit²) is capped, so its denominator is never
+                // near 0 and the point never far; a corner straight on (`across` 2) never
+                // comes here, its offsets' ends within the zone
+                if (!cusp) {
                     const reach = @abs(delta) / @sqrt(across / 2);
                     if (try self.decide(.distance(reach, self.miter_limit * @abs(delta) + self.zone, scale), piece, "a miter whose reach is the limit and the zone") == .same) {
+                        const meet = miterPoint(v, t1, t2, delta, across);
                         try self.region(&.{ .{ .a = v, .b = end1 }, .{ .a = end1, .b = meet }, .{ .a = meet, .b = start2 }, .{ .a = start2, .b = v } }, forward);
                         return;
                     }
@@ -395,8 +406,21 @@ const Band = struct {
     }
 };
 
+/// Where the offsets by `delta` of two lines through `v` along unit tangents `t1` and `t2`
+/// meet, a miter's tip: `v + delta·(n1 + n2) / (1 + n1·n2)`, `n` each tangent's right
+/// normal and `across` = `1 + t1·t2` = `1 + n1·n2`. The tip lies on the normals' bisector
+/// at `delta / cos(θ/2)` from the corner (θ the turn), and every term is the tangents'
+/// and `delta`'s, so it is rounded at the corner's coordinates and the reach, whatever
+/// the turn; the two lines' crossing (`linesMeet`) divides by the turn's sine. `across`
+/// must be clear of 0 (`Band.corner` asks it past the cusp and the limit).
+pub fn miterPoint(v: Vec2, t1: Vec2, t2: Vec2, delta: f64, across: f64) Vec2 {
+    const n1: Vec2 = .{ t1[1], -t1[0] };
+    const n2: Vec2 = .{ t2[1], -t2[0] };
+    return vec.addScaled2(v, vec.add2(n1, n2), delta / across);
+}
+
 /// Where the line through `p` along `u` meets the one through `q` along `v`; null when
-/// parallel.
+/// parallel (a square cap's ends, `Band.squareCap`).
 fn linesMeet(p: Vec2, u: Vec2, q: Vec2, v: Vec2) ?Vec2 {
     const denominator = vec.cross2(u, v);
     if (@abs(denominator) <= PARALLEL) return null;

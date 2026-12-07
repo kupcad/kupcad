@@ -623,7 +623,10 @@ bands and math/; elsewhere an epsilon is a named constant at the top of its file
 doc comment, and where topology is decided (the boolean, the intersectors, the checker,
 the 2D kernel in sketch/) a named one too is listed with why it decides no distance
 (source_test.zig, "Tolerances": the offset's `PARALLEL`, a denominator's guard; the
-overlay's `SPAN_SLACK`, a broad-phase box's widening).
+overlay's `SPAN_SLACK`, a broad-phase box's widening). A miter's tip is `v + δ(n1 + n2)/(1 + n1·n2)` (`offset.miterPoint`), rounded at the
+corner's coordinates and the reach whatever the turn, asked only past the cusp and the
+limit, which keep `1 + n1·n2` clear of 0; the two offset lines' crossing it replaced was off
+by the coordinates' rounding over the turn's sine (the audit of 2026-12-07).
 A denominator is guarded by its own rounding, D27's band at its terms' size, never by a
 number under it: pave's `PARALLEL` (1e-20 on `|d|²|e|² − (d·e)²`) lay below that
 difference's rounding, so edges 1e-10 to 1.2e-7 rad apart had crossing parameters of
