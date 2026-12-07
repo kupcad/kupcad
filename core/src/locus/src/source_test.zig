@@ -55,10 +55,24 @@ const NO_FMA = [_][]const u8{ "intersect/", "boolean/", "sketch/", "mesh/" };
 const HOST_SERVICES = [_][]const u8{ "std.fs.", "std.Thread", "std.process", "std.posix", "std.Io.Dir", "std.Io.File", "std.debug.print", "std.log" };
 
 /// Where a tolerance may be written as a number: tolerance.zig and diagnostics.zig define
-/// them, math/ holds numerical constants of its own. Everywhere else a comparison goes
-/// through a body's `Tolerance` (README rule 3), and a named constant (`const X = 1e-6;`)
-/// is the only other literal allowed.
-const EPSILON_FREE_EXEMPT = [_][]const u8{ "math/", "tolerance.zig", "diagnostics.zig" };
+/// them, geometry/canonical.zig the bands decisions are taken at, math/ holds numerical
+/// constants of its own. Everywhere else a comparison goes through a body's `Tolerance`
+/// (README rule 3) or canonical's bands, and an epsilon written as a number (`1e-9`,
+/// `2.5E-7`, `0.001`) stands only as a named constant at the top of its file, before its
+/// first function, with a doc comment saying what it is (research/brepkit-booleans.md,
+/// idea 10: brepkit's 3,000 literals show how fast they spread once marchers arrive).
+const EPSILON_FREE_EXEMPT = [_][]const u8{ "math/", "tolerance.zig", "diagnostics.zig", "geometry/canonical.zig" };
+
+/// Where topology is decided against the tolerance: the boolean, the intersectors, the
+/// checker. A named epsilon there is a tolerance, which belongs to tolerance.zig or
+/// canonical's bands, unless it decides no distance against the tolerance: those are listed
+/// in `NAMED_EPSILONS`, each with why.
+const DECIDING = [_][]const u8{ "boolean/", "intersect/", "topology/check.zig" };
+
+/// The named epsilons of `DECIDING`'s files and why each is no tolerance.
+const NAMED_EPSILONS = [_]struct { path: []const u8, name: []const u8, reason: []const u8 }{
+    .{ .path = "boolean/pave.zig", .name = "PARALLEL", .reason = "a guard of a closed form's denominator (sin² of two edges' angle), under which the lines' nearest points have no answer; whether edges meet is decided by the gap against the tolerance (`Decider.within`), and edges along each other by vertex–edge" },
+};
 
 /// The standard library's inverse trigonometry goes through math/trig.zig, whose barrier
 /// keeps the wasm32 backend from a constant it cannot select (the file says how).
@@ -289,41 +303,129 @@ fn checkHostServices(path: []const u8, source: []const u8) !void {
     }
 }
 
+/// What a file's named epsilons met so far are (`NAMED_EPSILONS` seen), for the stale
+/// entries' check.
+var named_seen: [NAMED_EPSILONS.len]bool = undefined;
+
 fn checkEpsilons(path: []const u8, source: []const u8) !void {
     if (isTest(path) or std.mem.eql(u8, path, SELF)) return;
     for (EPSILON_FREE_EXEMPT) |prefix| if (std.mem.startsWith(u8, path, prefix)) return;
-    var lines = std.mem.splitScalar(u8, source, '\n');
+    const deciding = for (DECIDING) |prefix| {
+        if (std.mem.startsWith(u8, path, prefix)) break true;
+    } else false;
+    // Comments' and strings' contents blanked, so a number in prose or a label is no literal
+    const code = try blanked(testing.allocator, source);
+    defer testing.allocator.free(code);
+    var lines = std.mem.splitScalar(u8, code, '\n');
+    var originals = std.mem.splitScalar(u8, source, '\n');
     var number: usize = 1;
+    var past_functions = false;
+    // The top-level constant a line belongs to (its declaration may run over lines), with
+    // whether it may hold an epsilon: before the first function, with a doc comment
+    var constant: ?struct { name: []const u8, documented: bool, early: bool } = null;
+    var depth: isize = 0;
+    var doc_above = false;
     while (lines.next()) |line| : (number += 1) {
+        const original = originals.next().?;
         const trimmed = std.mem.trimStart(u8, line, " ");
-        if (std.mem.startsWith(u8, trimmed, "const ") or std.mem.startsWith(u8, trimmed, "pub const ") or std.mem.startsWith(u8, trimmed, "//")) continue;
-        if (hasNegativeExponent(line)) {
-            std.debug.print("src/{s}:{d} writes a tolerance as a number: {s}\n", .{ path, number, trimmed });
-            violations += 1;
+        const was_doc = doc_above;
+        doc_above = std.mem.startsWith(u8, std.mem.trimStart(u8, original, " "), "///");
+        if (std.mem.startsWith(u8, trimmed, "fn ") or std.mem.startsWith(u8, trimmed, "pub fn ") or std.mem.startsWith(u8, trimmed, "inline fn ") or std.mem.startsWith(u8, trimmed, "pub inline fn ") or std.mem.startsWith(u8, trimmed, "export fn ")) past_functions = true;
+        if (depth == 0 and constant == null) {
+            const decl: ?[]const u8 = if (std.mem.startsWith(u8, line, "const ")) line["const ".len..] else if (std.mem.startsWith(u8, line, "pub const ")) line["pub const ".len..] else null;
+            if (decl) |rest| {
+                var name_end: usize = 0;
+                while (name_end < rest.len and isIdent(rest[name_end])) name_end += 1;
+                const value = std.mem.trim(u8, rest[(std.mem.findScalar(u8, rest, '=') orelse rest.len - 1) + 1 ..], " ");
+                const container = for ([_][]const u8{ "struct", "enum", "union", "opaque", "error{", "packed ", "extern ", "@import(" }) |kind| {
+                    if (std.mem.startsWith(u8, value, kind)) break true;
+                } else false;
+                if (!container) constant = .{ .name = rest[0..name_end], .documented = was_doc, .early = !past_functions };
+            }
         }
+        for (line) |c| switch (c) {
+            '{', '(', '[' => depth += 1,
+            '}', ')', ']' => depth -= 1,
+            else => {},
+        };
+        if (epsilonLiteral(line)) |literal| {
+            if (constant) |named| {
+                if (!named.early) {
+                    std.debug.print("src/{s}:{d} names an epsilon ({s}) below the file's first function: named constants stand at the top\n", .{ path, number, literal });
+                    violations += 1;
+                } else if (!named.documented) {
+                    std.debug.print("src/{s}:{d} names an epsilon ({s}) with no doc comment saying what it is\n", .{ path, number, literal });
+                    violations += 1;
+                } else if (deciding) {
+                    const listed = for (NAMED_EPSILONS, 0..) |entry, k| {
+                        if (std.mem.eql(u8, entry.path, path) and std.mem.eql(u8, entry.name, named.name)) {
+                            named_seen[k] = true;
+                            break true;
+                        }
+                    } else false;
+                    if (!listed) {
+                        std.debug.print("src/{s}:{d} names an epsilon ({s} = {s}) where topology is decided: a tolerance belongs to tolerance.zig or canonical's bands; a constant that decides no distance goes in NAMED_EPSILONS with why\n", .{ path, number, named.name, literal });
+                        violations += 1;
+                    }
+                }
+            } else {
+                std.debug.print("src/{s}:{d} writes an epsilon as a number ({s}): {s}\n", .{ path, number, literal, std.mem.trim(u8, original, " ") });
+                violations += 1;
+            }
+        }
+        if (constant != null and depth == 0 and std.mem.endsWith(u8, std.mem.trimEnd(u8, line, " "), ";")) constant = null;
     }
 }
 
-/// Whether `line` holds a literal like `1e-5` or `2.5e-7`.
-fn hasNegativeExponent(line: []const u8) bool {
+/// The first number of `line` that reads as an epsilon: one with a negative exponent
+/// (`1e-5`, `2.5E-7`), or a fraction under a hundredth written out (`0.001`); null when
+/// none does.
+fn epsilonLiteral(line: []const u8) ?[]const u8 {
     var i: usize = 0;
-    while (std.mem.findScalarPos(u8, line, i, 'e')) |at| : (i = at + 1) {
-        if (at == 0 or at + 2 >= line.len) continue;
-        if (!std.ascii.isDigit(line[at - 1]) or line[at + 1] != '-' or !std.ascii.isDigit(line[at + 2])) continue;
-        return true;
+    while (i < line.len) : (i += 1) {
+        if (!std.ascii.isDigit(line[i]) or (i > 0 and (isIdent(line[i - 1]) or line[i - 1] == '.'))) continue;
+        const start = i;
+        while (i < line.len and (std.ascii.isDigit(line[i]) or line[i] == '_')) i += 1;
+        const whole = line[start..i];
+        var fraction: []const u8 = "";
+        if (i + 1 < line.len and line[i] == '.' and std.ascii.isDigit(line[i + 1])) {
+            const f = i + 1;
+            i = f;
+            while (i < line.len and (std.ascii.isDigit(line[i]) or line[i] == '_')) i += 1;
+            fraction = line[f..i];
+        }
+        var negative_exponent = false;
+        if (i + 2 < line.len and (line[i] == 'e' or line[i] == 'E') and line[i + 1] == '-' and std.ascii.isDigit(line[i + 2])) {
+            negative_exponent = true;
+            i += 2;
+            while (i < line.len and std.ascii.isDigit(line[i])) i += 1;
+        }
+        const small_fraction = std.mem.eql(u8, whole, "0") and std.mem.startsWith(u8, fraction, "00") and std.mem.trim(u8, fraction, "0_").len > 0;
+        if (negative_exponent or small_fraction) return line[start..i];
+        if (i > start) i -= 1;
     }
-    return false;
+    return null;
 }
 
-test "Tolerances: no file but tolerance.zig, diagnostics.zig and math/ writes an epsilon as a number" {
+test "Tolerances: no file but tolerance.zig, diagnostics.zig, geometry/canonical.zig and math/ writes an epsilon as a number, but as a named constant at its top" {
     if (builtin.cpu.arch == .wasm32) return error.SkipZigTest;
     violations = 0;
+    @memset(&named_seen, false);
     try walkSources(checkEpsilons);
+    for (NAMED_EPSILONS, named_seen) |entry, seen| if (!seen) {
+        std.debug.print("NAMED_EPSILONS lists {s} in src/{s}, which names no epsilon there\n", .{ entry.name, entry.path });
+        violations += 1;
+    };
     try testing.expectEqual(@as(usize, 0), violations);
-    try testing.expect(hasNegativeExponent("    if (d < 1e-5) return;"));
-    try testing.expect(hasNegativeExponent("x = 2.5e-7 * y"));
-    try testing.expect(!hasNegativeExponent("const e = base - x;"));
-    try testing.expect(!hasNegativeExponent("value * 1e5"));
+    try testing.expectEqualStrings("1e-5", epsilonLiteral("    if (d < 1e-5) return;").?);
+    try testing.expectEqualStrings("2.5e-7", epsilonLiteral("x = 2.5e-7 * y").?);
+    try testing.expectEqualStrings("1.0E-12", epsilonLiteral("if (a <= 1.0E-12 * b) {").?);
+    try testing.expectEqualStrings("0.001", epsilonLiteral("const slack = width * 0.001;").?);
+    try testing.expect(epsilonLiteral("const e = base - x;") == null);
+    try testing.expect(epsilonLiteral("value * 1e5") == null);
+    try testing.expect(epsilonLiteral("lerp(a, b, 0.5); x = 0.25 * 2.0;") == null);
+    try testing.expect(epsilonLiteral("const z = v.e1 - 0.0;") == null);
+    try testing.expect(epsilonLiteral("item_2e_3 = 1;") == null);
 }
 
 test "Hosts: no file touches the file system, threads, the process or the console" {

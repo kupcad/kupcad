@@ -42,6 +42,8 @@ const CONIC_PIECE: f64 = std.math.pi / 2.0;
 /// halves subtend below this (radians) and the halves' angles sum to the chord's within
 /// `AGREE` (`sweptAngle`): sampled, not certified (M5).
 const PIECE_ANGLE: f64 = 0.25;
+/// How near, in radians, a free-form piece's halves' swept angles must sum to its chord's
+/// for the chord's to stand (`PIECE_ANGLE`, `sweptAngle`): an angle's rounding.
 const AGREE: f64 = 1e-9;
 /// The Newton bound of the free-form kinds' projections in the queries.
 pub const NEWTON_STEPS: u32 = geometry.PROJECT_STEPS;

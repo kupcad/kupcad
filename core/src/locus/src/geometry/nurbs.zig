@@ -31,6 +31,10 @@ pub const MAX_DERIV: usize = 2;
 const PROJECT_SAMPLES_PER_SPAN: usize = 4;
 /// The largest arc one rational quadratic piece covers (A7.1: pieces of at most 90°).
 const MAX_ARC_PER_PIECE: f64 = std.math.pi / 2.0;
+/// How far, in pieces, a sweep may run past a whole number of `MAX_ARC_PER_PIECE` pieces and
+/// still take that many: a quarter turn computed a rounding over π/2 is one piece, never a
+/// second one of no angle. A count's rounding, not a distance.
+const PIECE_SLACK: f64 = 1e-9;
 
 /// Binomial coefficients to order `MAX_DERIV`.
 const BINOMIAL: [MAX_DERIV + 1][MAX_DERIV + 1]f64 = .{ .{ 1, 0, 0 }, .{ 1, 1, 0 }, .{ 1, 2, 1 } };
@@ -667,7 +671,7 @@ pub fn lineSegment(allocator: std.mem.Allocator, a: Vec3, b: Vec3, t0: f64, t1: 
 /// parameterization its own.
 pub fn circleArc(allocator: std.mem.Allocator, c: Vec3, x: Vec3, y: Vec3, r: f64, start: f64, end: f64) Error!CurveData {
     const sweep = end - start;
-    const pieces: usize = @intFromFloat(@ceil(sweep / MAX_ARC_PER_PIECE - 1e-9));
+    const pieces: usize = @intFromFloat(@ceil(sweep / MAX_ARC_PER_PIECE - PIECE_SLACK));
     const narcs = @max(pieces, 1);
     const dtheta = sweep / @as(f64, @floatFromInt(narcs));
     const n = 2 * narcs; // last control point index
@@ -1101,7 +1105,7 @@ pub fn ruled(allocator: std.mem.Allocator, a: Curve, b: Curve, v0: f64, v1: f64)
 /// `w_ij = w_i^circle · w_j^generator`.
 pub fn revolution(allocator: std.mem.Allocator, generator: Curve, origin: Vec3, axis: Vec3, start: f64, end: f64) Error!SurfaceData {
     const sweep = end - start;
-    const pieces: usize = @intFromFloat(@ceil(sweep / MAX_ARC_PER_PIECE - 1e-9));
+    const pieces: usize = @intFromFloat(@ceil(sweep / MAX_ARC_PER_PIECE - PIECE_SLACK));
     const narcs = @max(pieces, 1);
     const dtheta = sweep / @as(f64, @floatFromInt(narcs));
     const count_u = 2 * narcs + 1;

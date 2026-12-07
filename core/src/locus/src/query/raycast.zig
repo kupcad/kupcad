@@ -73,6 +73,10 @@ const CELL_BULGE: f64 = 0.5;
 const SIDE_STEP_ZONES: f64 = 16;
 /// Newton steps polishing a free-form root to the last bits after Levenberg–Marquardt.
 const POLISH_STEPS: usize = 4;
+/// How far past the face's UV box a free-form root's parameters may lie and still be its,
+/// as a share of the box's side: the solver's rounding at the box's edge, a parameter's
+/// and not a distance (whether the point is on the face is the face's own test).
+const PARAMETER_SLACK: f64 = 1e-9;
 /// Alternating projections between a segment and a free-form edge, at most (`edgePass`).
 const EDGE_ROUNDS: usize = 16;
 /// Halvings of a curved edge's parameter range, at most, bounding its distance from a
@@ -612,8 +616,8 @@ fn freeFormRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfa
             const result = solve.levenbergMarquardt(3, 3, ctx, Ctx.residuals, &x, tol.approx / 4, 0, in_face.NEWTON_STEPS);
             if (!(result.max_residual <= tol.approx)) continue;
             polish(surface, origin, dir, &x);
-            const slack_u = (box.max[0] - box.min[0]) * 1e-9;
-            const slack_v = (box.max[1] - box.min[1]) * 1e-9;
+            const slack_u = (box.max[0] - box.min[0]) * PARAMETER_SLACK;
+            const slack_v = (box.max[1] - box.min[1]) * PARAMETER_SLACK;
             if (x[0] < box.min[0] - slack_u or x[0] > box.max[0] + slack_u or x[1] < box.min[1] - slack_v or x[1] > box.max[1] + slack_v) continue;
             if (x[2] < lo or x[2] > hi) continue;
             var known = false;

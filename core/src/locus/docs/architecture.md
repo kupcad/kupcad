@@ -617,6 +617,14 @@ edge is judged where the paves decide it (§9.1's canary), never on a made body.
    never relative epsilons as a general equality. Constructed points are welded at once
    so every later decision sees one coordinate per point (RTCD p. 474).
 
+A tolerance is written as a number only in tolerance.zig, diagnostics.zig, canonical's
+bands and math/; elsewhere an epsilon is a named constant at the top of its file with a
+doc comment, and where topology is decided (the boolean, the intersectors, the checker) a
+named one too is listed with why it decides no distance (source_test.zig, "Tolerances":
+pave's `PARALLEL`, a denominator's guard). The source test reads the code with comments
+and strings blanked, so an epsilon in a function's body, a local constant's included,
+fails it (research/brepkit-booleans.md, idea 10).
+
 **Incidence is decided once** (H p.81–82, 117): every face pair of a boolean is analysed
 one time and the result posted to both bodies; the "mark A on B, then B on A" symmetric
 design is not used because the two passes can disagree. Decisions test against surfaces

@@ -84,7 +84,11 @@ const MAX_CLIPPED = 64;
 const NEARLY_COPLANAR: f64 = 100;
 
 /// The squared sine of the angle under which two edges count as parallel for edge–edge:
-/// their crossing, if any, lies along an overlap that vertex–edge already split.
+/// their crossing, if any, lies along an overlap that vertex–edge already split. A guard
+/// of `closestOnLines`' denominator, deciding no distance (whether two edges meet is their
+/// gap against the tolerance, `Decider.within`), so not a tolerance (source_test.zig's
+/// `NAMED_EPSILONS`). It lies under the denominator's own rounding (a few ε of `a·c`):
+/// between the two the lines' nearest points carry that rounding.
 const PARALLEL: f64 = 1e-20;
 
 /// No merged vertex.

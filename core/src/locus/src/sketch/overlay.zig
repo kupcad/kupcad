@@ -27,6 +27,24 @@ const Tolerance = @import("../tolerance.zig").Tolerance;
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 
+/// The most inputs an overlay labels (a batch boolean's operands).
+pub const MAX_INPUTS: usize = 1 << 16;
+/// Edges meeting at one vertex at most.
+const MAX_DEGREE: usize = 1 << 16;
+/// Passes of cutting at most (`cutAll`): two in practice, the second finding what the
+/// first pass's cuts moved.
+const MAX_CUT_PASSES: usize = 8;
+/// How far past an arc's end an angle may be and still count as on it, in radians.
+const SPAN_SLACK: f64 = 1e-9;
+/// How far along its curve a half-edge is sampled for the order about its origin, in
+/// zones: past any crossing within the zone of the vertex (snapped to it: the order past
+/// the vertex is the order past the crossing, and the tangents at the vertex told the
+/// order before it, a rotation system of genus one), and far enough that most arcs' bend
+/// outweighs the arithmetic of their sample (a radius of 1000 bends 5e-10 in 1e-3; where
+/// it does not, the bends are compared, `leavingSide`); two curves not yet apart by the
+/// zone there are compared farther along (`Leaving.farther`).
+const ORDER_REACH: f64 = 100;
+
 /// `OutOfRange`: a coordinate too far from the origin for the welder's grid.
 /// `AtTolerance`: two curves the zone apart to within rounding (D27), touching or not.
 /// `NotTransitive`: edges between the same two vertices, each within the zone of the next
@@ -51,24 +69,6 @@ pub fn refusal(diag: *diagnostics.Diagnostics, err: Error, subject: Subject) dia
         error.NotOnePoint => diag.fail(error.Degenerate, .{ .code = .below_feature_size, .label = "points within the zone of each other, not all within the zone of one: no one vertex holds them all (move them apart by the zone)," }),
     };
 }
-
-/// The most inputs an overlay labels (a batch boolean's operands).
-pub const MAX_INPUTS: usize = 1 << 16;
-/// Edges meeting at one vertex at most.
-const MAX_DEGREE: usize = 1 << 16;
-/// Passes of cutting at most (`cutAll`): two in practice, the second finding what the
-/// first pass's cuts moved.
-const MAX_CUT_PASSES: usize = 8;
-/// How far past an arc's end an angle may be and still count as on it, in radians.
-const SPAN_SLACK: f64 = 1e-9;
-/// How far along its curve a half-edge is sampled for the order about its origin, in
-/// zones: past any crossing within the zone of the vertex (snapped to it: the order past
-/// the vertex is the order past the crossing, and the tangents at the vertex told the
-/// order before it, a rotation system of genus one), and far enough that most arcs' bend
-/// outweighs the arithmetic of their sample (a radius of 1000 bends 5e-10 in 1e-3; where
-/// it does not, the bends are compared, `leavingSide`); two curves not yet apart by the
-/// zone there are compared farther along (`Leaving.farther`).
-const ORDER_REACH: f64 = 100;
 
 /// A circular arc's circle: the arc runs from the edge's `a` to its `b` about `c`,
 /// counter-clockwise when `ccw`.
