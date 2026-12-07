@@ -92,6 +92,10 @@ const RUN_TURN: f64 = 1e-6;
 /// of its zone and carrying that gap), the finer box at the first.
 const RUN_ZONES = [_]f64{ 1e-5, 1e-4 };
 const RUN_MISSES = [_]f64{ 0.5, 0.9 };
+/// The finer box turned farther, for the test of two faces hinged on merged vertices
+/// (`pave.Filler.hingedWithin`): at the finer zone the planes lie the tolerance apart at a
+/// gapped corner to rounding, while the front edge's line keeps clear of the run's limit.
+const HINGE_TURN: f64 = 5e-5;
 
 /// The operand of the test of two features of one operand twice the tolerance apart
 /// (`pipeline.featureSize`): the union of two boxes side by side, `PAIR_GAP_TOLERANCES`
@@ -425,5 +429,25 @@ test "band: a box's corners the zone from a slicing plane to rounding are refuse
     for (NUDGES) |nudge| {
         errdefer std.debug.print("the plane nudged {e}\n", .{nudge});
         try expectSliceAtToleranceEverywhere(&box, SLICE_BOX[1][2] - tol.zone - nudge);
+    }
+}
+
+test "band: two faces hinged on gapped merged vertices, their planes the tolerance apart at one to rounding, are refused wherever they lie and either way round" {
+    // `pave.Filler.hingedWithin`: two faces of the operands a hair from parallel sharing
+    // merged vertices hinge on them only where their planes lie within the tolerance of each
+    // other at every one; farther apart at one, the vertices are on both by their gaps and
+    // the faces are not (`below_feature_size`). The runOnPlane case's box turned
+    // `HINGE_TURN`, at the finer zone: the planes the tolerance apart at a gapped corner
+    talloc.begin();
+    defer talloc.end();
+    const zone = RUN_ZONES[0];
+    for (RUN_MISSES) |miss| {
+        errdefer std.debug.print("the gapped box's corners {d} of the zone down\n", .{miss});
+        const under = RUN_TOP - Tolerance.fromZone(zone).xsect;
+        var gapped = try matrix.gapped(zone, miss);
+        defer gapped.deinit();
+        var box = try matrix.tiltedBox(zone, vec.add(RUN_BOX[0], .{ 0, 0, under }), vec.add(RUN_BOX[1], .{ 0, 0, under }), vec.add(RUN_PIVOT, .{ 0, 0, under }), vec.X3, HINGE_TURN);
+        defer box.deinit();
+        try expectAtToleranceEverywhere(&gapped, &box, &OPS);
     }
 }
