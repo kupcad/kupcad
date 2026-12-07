@@ -18,20 +18,22 @@ const Diagnostics = diagnostics.Diagnostics;
 
 const tol = Tolerance.fromZone(1e-5);
 const CLOSE = 1e-9;
-const AXIS_NORMALS = 6;
 /// Cubes inside the scale guard at the file's zone (1e7) whose trim's half-space, past
 /// them by their own size, would reach past it: a 6e6 cube from the origin, about it,
 /// moved out to 9e6 (two ways), and one reaching the guard itself (its cutter's sides on
-/// its own). Slanted cuts only where the box about the cube in the plane's frame, which
-/// the half-space must hold, is inside the guard (it is not for the others: a box cutter's
-/// limit, refused as such).
-const GUARD_CUBES = [_]struct { side: f64, lo: vec.Vec3, slants: bool }{
-    .{ .side = 6e6, .lo = .{ 0, 0, 0 }, .slants = true },
-    .{ .side = 6e6, .lo = .{ -3e6, -3e6, -3e6 }, .slants = true },
-    .{ .side = 6e6, .lo = .{ 3e6, 3e6, 3e6 }, .slants = false },
-    .{ .side = 6e6, .lo = .{ -9e6, 3e6, -9e6 }, .slants = false },
-    .{ .side = 1e7, .lo = .{ 0, 0, 0 }, .slants = false },
+/// its own). On a slant the box about the last three in the plane's frame is past the
+/// guard, and the cutter is their own box in the world cut by the plane
+/// (`trim.clippedCutter`).
+const GUARD_CUBES = [_]struct { side: f64, lo: vec.Vec3 }{
+    .{ .side = 6e6, .lo = .{ 0, 0, 0 } },
+    .{ .side = 6e6, .lo = .{ -3e6, -3e6, -3e6 } },
+    .{ .side = 6e6, .lo = .{ 3e6, 3e6, 3e6 } },
+    .{ .side = 6e6, .lo = .{ -9e6, 3e6, -9e6 } },
+    .{ .side = 1e7, .lo = .{ 0, 0, 0 } },
 };
+/// The cuts of the guard's cubes, through their centres: the six axis directions, then
+/// slants, each mirrored in x, y and z among them.
+const GUARD_NORMALS = [_]vec.Vec3{ vec.X3, vec.neg(vec.X3), vec.Y3, vec.neg(vec.Y3), vec.Z3, vec.neg(vec.Z3), .{ 1, 1, 0 }, .{ 0, -1, 1 }, .{ 1, 1, 1 }, .{ -1, 1, 1 }, .{ 1, -1, 1 }, .{ 1, 1, -1 }, .{ 1, -2, 3 }, .{ -3, 2, -1 } };
 
 fn cube() !Body {
     var diag = Diagnostics.init(testing.allocator);
@@ -110,10 +112,11 @@ test "trim: a cube inside the scale guard cut through its middle is not refused 
     // The audit of 2026-12-06, B3: the half-space's box reached past the solid by its own
     // size (`extent + 1`), out to 1.2e7 for a 6e6 cube at a zone of 1e-5, and the boolean
     // refused the box `trimByPlane` chose (`too_large_for_tolerance`), not the model. Its
-    // margin is clamped to half the room the guard leaves. Each cube cut through its
-    // centre along each axis either way and two slants: half its volume
-    // The six axis directions first, then the slants
-    const normals = [_]vec.Vec3{ vec.X3, vec.neg(vec.X3), vec.Y3, vec.neg(vec.Y3), vec.Z3, vec.neg(vec.Z3), .{ 1, 1, 0 }, .{ 0, -1, 1 } };
+    // margin is clamped to half the room the guard leaves. On a slant the box about the
+    // cube in the plane's frame was past the guard for the last three cubes, and the cut
+    // refused: the cutter is their own box in the world cut by the plane there (B3's
+    // recommendation). Each cube cut through its centre along each axis either way and on
+    // slants, mirrored in x, y and z: half its volume
     for (GUARD_CUBES, 0..) |spec, c| {
         var diag = Diagnostics.init(testing.allocator);
         defer diag.deinit();
@@ -122,10 +125,9 @@ test "trim: a cube inside the scale guard cut through its middle is not refused 
         var big = try @import("../construct/transform.zig").transform(testing.allocator, &unit, &mat.Affine.translate(spec.lo), .{}, &diag);
         defer big.deinit();
         const centre = vec.add(spec.lo, vec.scale(.{ 1, 1, 1 }, spec.side / 2));
-        for (normals, 0..) |normal, k| {
+        for (GUARD_NORMALS, 0..) |normal, k| {
             errdefer std.debug.print("cube {d}, normal {d}: {?f}\n", .{ c, k, diag.first() });
             const n = vec.normalized(normal).?;
-            if (k >= AXIS_NORMALS and !spec.slants) continue;
             var half = try trimmed(&big, n, vec.dot(n, centre));
             defer half.body.deinit();
             try testing.expectApproxEqRel(spec.side * spec.side * spec.side / 2, half.volume, 1e-9);

@@ -1900,8 +1900,12 @@ importing only those before it, which the layering test holds):**
   second by the plane turned round. The box reaches past the solid by its extent and one,
   clamped to half the room the scale guard leaves (`trim.cutterMargin`), so a model inside
   the guard is not refused for the cutter's coordinates (a 6e6 cube at a zone of 1e-5 was,
-  its cutter out to 1.2e7: the audit of 2026-12-06, B3); a slant whose box about the solid
-  in the plane's frame passes the guard is still refused, a box cutter's limit.
+  its cutter out to 1.2e7: the audit of 2026-12-06, B3). A slant whose box about the solid
+  in the plane's frame passes the guard (its corners up to √3 of the solid's size beyond
+  the solid's) is cut by the solid's own box in the world, grown as far as the guard
+  leaves room, cut by the plane: the hull of its corners beyond the plane and its edges'
+  crossings with it (`trim.clippedCutter`), whose coordinates are the grown box's. Only
+  there, so every cut the box in the plane's frame makes is made as before.
 - Parts (`construct/decompose.zig`): each outer shell with the voids it holds, a void given
   to the innermost outer shell around one of its vertices (`point_in_body` against a face
   index of that shell alone, `FaceIndex.buildShell`); each part the body with the other
