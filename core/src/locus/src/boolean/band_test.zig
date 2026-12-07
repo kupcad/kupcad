@@ -22,6 +22,7 @@ const test_moves = @import("../test_moves.zig");
 const hull_mod = @import("../construct/hull.zig");
 const test_helpers = @import("../test_helpers.zig");
 const matrix = @import("matrix_test.zig");
+const section = @import("section.zig");
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
 
@@ -101,6 +102,10 @@ const PAIR_SECOND_SIZE: Vec3 = .{ 1, 1, 1 };
 const PAIR_GAP_TOLERANCES: f64 = 2;
 const PAIR_OTHER = [2]Vec3{ .{ 0, 2, 0 }, .{ 1, 3, 1 } };
 
+/// The box of the test of a vertex the zone from a slicing plane (`section.Section.sideOf`),
+/// sliced the zone under its top.
+const SLICE_BOX = [2]Vec3{ .{ 0, 0, 0 }, .{ 2, 2, 1 } };
+
 /// The box and the regular tetrahedron of the test of crossings as steep merged as a set
 /// (`pave.Filler.ballsOf`): the apex `BALLS_LIFT` over the box's top, its base `BALLS_DEPTH`
 /// under the apex and spread so the three edges cross the top the tolerance from one
@@ -167,6 +172,32 @@ fn expectAtToleranceEverywhere(a: *const Body, b: *const Body, ops: []const pipe
     for (ops, 0..) |op, i| for (test_moves.MOVES, 0..) |move, m| for (0..2) |s| {
         std.debug.print("{s}, {s}{s}: {f}\n", .{ @tagName(op), move.name, if (s == 1) ", swapped" else "", outcomes[i][m][s] });
     };
+    return error.TestExpectedAtTolerance;
+}
+
+/// `body` sliced at `height` under every move of `test_moves.MOVES` (each keeps the planes
+/// of constant z, so the plane moves with the body): refused `at_tolerance` in every frame.
+/// Every frame's outcome is printed before the test fails.
+fn expectSliceAtToleranceEverywhere(body: *const Body, height: f64) !void {
+    var outcomes: [test_moves.MOVES.len]Outcome = undefined;
+    var differing: usize = 0;
+    for (test_moves.MOVES, &outcomes, 0..) |move, *got, m| {
+        var moved = try placed(body, m);
+        defer moved.deinit();
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        got.* = if (section.slice(talloc.allocator(), &moved, move.affine.point(.{ 0, 0, height })[2], .{}, &diag)) |made| blk: {
+            var sheet = made;
+            sheet.deinit();
+            break :blk .{ .code = null };
+        } else |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => .{ .code = diag.first().?.code, .measured = diag.first().?.measured, .threshold = diag.first().?.threshold },
+        };
+        if (got.code != .at_tolerance) differing += 1;
+    }
+    if (differing == 0) return;
+    for (test_moves.MOVES, outcomes) |move, got| std.debug.print("{s}: {f}\n", .{ move.name, got });
     return error.TestExpectedAtTolerance;
 }
 
@@ -380,5 +411,19 @@ test "band: an operand's two solids twice the tolerance apart to rounding are re
         defer pair.deinit();
         try testing.expectEqual([2]usize{ 2, 0 }, helpers.shellKinds(&pair));
         try expectAtToleranceEverywhere(&pair, &other, &OPS);
+    }
+}
+
+test "band: a box's corners the zone from a slicing plane to rounding are refused wherever it lies" {
+    // `section.Section.sideOf`: a vertex within the zone of the slicing plane is on it, past
+    // it on its side. Read exactly, the top's corners are on the plane or over it by the
+    // nudge in place and by the coordinates' rounding far out
+    talloc.begin();
+    defer talloc.end();
+    var box = try helpers.box(SLICE_BOX[0], SLICE_BOX[1]);
+    defer box.deinit();
+    for (NUDGES) |nudge| {
+        errdefer std.debug.print("the plane nudged {e}\n", .{nudge});
+        try expectSliceAtToleranceEverywhere(&box, SLICE_BOX[1][2] - tol.zone - nudge);
     }
 }
