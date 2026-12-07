@@ -23,6 +23,7 @@ const signed_area = @import("../math/area.zig");
 const canonical = @import("../geometry/canonical.zig");
 const diagnostics = @import("../diagnostics.zig");
 const work = @import("../work.zig");
+const treap = @import("../spatial/treap.zig");
 const Vec2 = vec.Vec2;
 const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
@@ -33,9 +34,10 @@ const NONE: u32 = std.math.maxInt(u32);
 const MAX_POINTS: usize = 1 << 29;
 /// A triangle's side `i` runs from its vertex `i` to its vertex `i + 1`.
 const SIDES = 3;
-/// The most cells along each side of the grid the rings' edges are bucketed in to find a
-/// crossing (`expectNoCrossing`): about the square root of the edge count, this at most.
-const MAX_CROSSING_GRID: usize = 1024;
+/// How far from a point, in D27's bands at the rings' coordinates, the crossing check looks
+/// for an edge it may touch (`expectNoCrossing`): a point within one band of an edge's
+/// inside lies within √2 bands of it along either axis, or of an end of it.
+const TOUCH_REACH: f64 = 2;
 /// A step `splitSlits` never takes for a slit: a seam's, which a face runs both ways at
 /// its two sides, apart in the face's parameters.
 pub const NOT_A_SLIT: u32 = std.math.maxInt(u32);
@@ -391,97 +393,239 @@ fn trianglesArea(points: []const Vec2, triangles: []const [3]u32) Area {
 /// thick, the outer arc's one chord passing through the inner arc's top to 2.5e-17; the
 /// 2D chain fuzzer's find cw, 2026-11-22); refused, the arcs are refined and the chords
 /// part. Two edges of one point (a ring's turn, `tessellate.foldsBack`'s when it folds
-/// back) are not compared so. The edges are bucketed in a
-/// grid over the rings' bounding box by their own boxes, and only edges sharing a cell are
-/// compared: a cell is found by rounding monotone in the coordinate, so two boxes that
-/// meet share a cell.
-fn expectNoCrossing(allocator: std.mem.Allocator, polygon: Polygon, diag: *Diagnostics) Error!void {
+/// back) are not compared so. Every pair of edges is asked so, as one scan over all the
+/// pairs would, in time `n log n` (a star's or a gear's long edges, which a grid of their
+/// boxes bucketed in every cell they covered, made the work past quadratic): crossings by
+/// Shamos and Hoey's sweep (BKOS §2.1; the topmost crossing's two edges are neighbours in
+/// the status just above it, or a point between them touches one), with the exact turns;
+/// and touches, a point within the band of an edge, by the edges near each point: in the
+/// sweep's status at the point's height those within the reach of it across (an edge
+/// steeper than a diagonal lies there), in a second sweep a quarter turned those flatter,
+/// and the edges ending near it, by the points sorted (`Rings`).
+pub fn expectNoCrossing(allocator: std.mem.Allocator, polygon: Polygon, diag: *Diagnostics) Error!void {
     const points = polygon.points;
     const n = points.len;
-    var lo: Vec2 = points[0];
-    var hi: Vec2 = points[0];
-    for (points) |p| {
-        lo = .{ @min(lo[0], p[0]), @min(lo[1], p[1]) };
-        hi = .{ @max(hi[0], p[0]), @max(hi[1], p[1]) };
-    }
-    // The rounding a point inside an edge is taken to touch it within, and the edges' boxes
-    // grown by it, so that a point that near an edge shares a cell with it
-    const band = canonical.Comparison.distance(0, 0, @max(@max(@abs(lo[0]), @abs(lo[1])), @max(@abs(hi[0]), @abs(hi[1])))).band;
-    lo = .{ lo[0] - band, lo[1] - band };
-    hi = .{ hi[0] + band, hi[1] + band };
-    const side: usize = @max(1, @min(MAX_CROSSING_GRID, std.math.sqrt(n)));
+    var size: f64 = 0;
+    for (points) |p| size = @max(size, @abs(p[0]), @abs(p[1]));
+    // The rounding a point inside an edge is taken to touch it within
+    const band = canonical.Comparison.distance(0, 0, size).band;
     const next = try allocator.alloc(u32, n);
     defer allocator.free(next);
+    const prev = try allocator.alloc(u32, n);
+    defer allocator.free(prev);
     for (0..polygon.rings()) |r| {
         const first = polygon.starts[r];
         const last = polygon.starts[r + 1] - 1;
-        for (first..last + 1) |i| next[i] = if (i == last) first else @intCast(i + 1);
-    }
-    const Grid = struct {
-        lo: Vec2,
-        hi: Vec2,
-        side: usize,
-        grow: f64,
-
-        fn cell(self: @This(), x: f64, axis: usize) usize {
-            const extent = self.hi[axis] - self.lo[axis];
-            if (!(extent > 0)) return 0;
-            const at = @floor((x - self.lo[axis]) / extent * @as(f64, @floatFromInt(self.side)));
-            return @min(self.side - 1, @as(usize, @intFromFloat(@max(at, 0))));
+        for (first..last + 1) |i| {
+            next[i] = if (i == last) first else @intCast(i + 1);
+            prev[i] = if (i == first) last else @intCast(i - 1);
         }
+    }
+    const rings: Rings = .{ .points = points, .next = next, .prev = prev, .band = band, .reach = TOUCH_REACH * band };
+    if (try rings.sweep(allocator, points, true)) |pair| return notSimpleCount(diag, pair[0], pair[1]);
+    // The second sweep a quarter turned, (x, y) to (−y, x): exact, and the turns' signs kept
+    const turned = try allocator.alloc(Vec2, n);
+    defer allocator.free(turned);
+    for (points, turned) |p, *t| t.* = .{ -p[1], p[0] };
+    if (try rings.sweep(allocator, turned, false)) |pair| return notSimpleCount(diag, pair[0], pair[1]);
+    if (try rings.nearEnds(allocator)) |pair| return notSimpleCount(diag, pair[0], pair[1]);
+}
 
-        /// The cells edge `a b`'s box, grown by `grow`, covers, as ranges along each axis.
-        fn cells(self: @This(), a: Vec2, b: Vec2) [2][2]usize {
-            return .{
-                .{ self.cell(@min(a[0], b[0]) - self.grow, 0), self.cell(@max(a[0], b[0]) + self.grow, 0) },
-                .{ self.cell(@min(a[1], b[1]) - self.grow, 1), self.cell(@max(a[1], b[1]) + self.grow, 1) },
+/// The rings as `expectNoCrossing` asks them: edge `i` runs from point `i` to `next[i]`.
+const Rings = struct {
+    points: []const Vec2,
+    next: []const u32,
+    prev: []const u32,
+    band: f64,
+    /// How far from a point an edge it may touch is looked for (`TOUCH_REACH` bands).
+    reach: f64,
+
+    /// Whether edges `i` and `j` cross, or an end of one is inside the other to the band
+    /// (unless they are a turn of a ring): what one scan over every pair asked of each.
+    fn meet(self: Rings, i: u32, j: u32) bool {
+        const a = self.points[i];
+        const b = self.points[self.next[i]];
+        const c = self.points[j];
+        const d = self.points[self.next[j]];
+        if (cross(a, b, c, d)) return true;
+        // Two edges of one point, a turn of the ring, are not a touch
+        if (self.next[i] == j or self.next[j] == i) return false;
+        return insideTo(c, a, b, self.band) or insideTo(d, a, b, self.band) or insideTo(a, c, d, self.band) or insideTo(b, c, d, self.band);
+    }
+
+    /// The pair of edges, the lesser first, by which point `v` touches edge `s`: an edge of
+    /// `v` that `meet` asks against `s` and `v` inside `s` to the band; null when none.
+    fn touch(self: Rings, v: u32, s: u32) ?[2]u32 {
+        if (!insideTo(self.points[v], self.points[s], self.points[self.next[s]], self.band)) return null;
+        for ([2]u32{ self.prev[v], v }) |e| {
+            if (e == s or self.next[e] == s or self.next[s] == e) continue;
+            return .{ @min(e, s), @max(e, s) };
+        }
+        return null;
+    }
+
+    /// The sweep down `view` (the points, or the points turned), the edges it crosses in a
+    /// status west to east: with `crossings`, each edge against its neighbours as it joins
+    /// the status and the two it parts as it leaves (Shamos–Hoey); and each point against
+    /// the status edges within the reach of it across. The first pair found that `meet`
+    /// holds for, the lesser first, or null.
+    fn sweep(self: Rings, allocator: std.mem.Allocator, view: []const Vec2, crossings: bool) Error!?[2]u32 {
+        const n = view.len;
+        const order = try allocator.alloc(u32, n);
+        defer allocator.free(order);
+        for (order, 0..) |*o, i| o.* = @intCast(i);
+        std.mem.sort(u32, order, view, lessAbove);
+        var status = try treap.Treap(treap.Plain).init(allocator, n, .{});
+        defer status.deinit(allocator);
+        const s: Status = .{ .rings = self, .view = view, .status = &status };
+        var i: usize = 0;
+        while (i < n) {
+            var j = i + 1;
+            while (j < n and samePlace(view[order[j]], view[order[i]])) j += 1;
+            const group = order[i..j];
+            work.add(.mesh_steps, group.len);
+            // The edges ending here leave, their neighbours meeting
+            for (group) |v| for ([2]u32{ self.prev[v], v }) |e| {
+                if (s.lower(e) != v or !status.inside[e]) continue;
+                const west = status.prev(e);
+                const east = status.next(e);
+                status.remove(e);
+                if (crossings and west != treap.NONE and east != treap.NONE and self.meet(west, east)) return .{ @min(west, east), @max(west, east) };
             };
+            // Each point against the edges passing within the reach of it across
+            for (group) |v| if (try s.window(v)) |pair| return pair;
+            // The edges starting here join, each against its neighbours
+            for (group) |v| for ([2]u32{ self.prev[v], v }) |e| {
+                if (s.upper(e) != v or status.inside[e]) continue;
+                s.insert(e);
+                if (!crossings) continue;
+                for ([2]u32{ status.prev(e), status.next(e) }) |other| {
+                    if (other != treap.NONE and self.meet(e, other)) return .{ @min(e, other), @max(e, other) };
+                }
+            };
+            i = j;
+        }
+        return null;
+    }
+
+    /// Each point against the two edges ending at each point within the reach of it along
+    /// both axes, the points sorted by x then y and each run of one x searched by y: a
+    /// point that touches an edge but lies, in both sweeps, past the height of the edge's
+    /// end lies within √2 bands of that end.
+    fn nearEnds(self: Rings, allocator: std.mem.Allocator) Error!?[2]u32 {
+        const n = self.points.len;
+        const by_x = try allocator.alloc(u32, n);
+        defer allocator.free(by_x);
+        for (by_x, 0..) |*o, i| o.* = @intCast(i);
+        std.mem.sort(u32, by_x, self.points, lessXY);
+        for (0..n) |q_index| {
+            const q = self.points[q_index];
+            var at = self.lowerBound(by_x, 0, n, .{ q[0] - self.reach, -std.math.inf(f64) });
+            while (at < n and self.points[by_x[at]][0] <= q[0] + self.reach) {
+                // The run of this x, from the first at or above the reach below `q`
+                const x = self.points[by_x[at]][0];
+                var end = at;
+                while (end < n and self.points[by_x[end]][0] == x) end += 1;
+                var k = self.lowerBound(by_x, at, end, .{ x, q[1] - self.reach });
+                while (k < end and self.points[by_x[k]][1] <= q[1] + self.reach) : (k += 1) {
+                    work.add(.mesh_steps, 1);
+                    const p = by_x[k];
+                    for ([2]u32{ self.prev[@intCast(q_index)], @intCast(q_index) }) |edge| {
+                        if (self.touch(p, edge)) |pair| return pair;
+                    }
+                }
+                at = end;
+            }
+        }
+        return null;
+    }
+
+    /// The first index in `by_x[from..to]` whose point is not before `p` by x then y.
+    fn lowerBound(self: Rings, by_x: []const u32, from: usize, to: usize, p: Vec2) usize {
+        var lo = from;
+        var hi = to;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            work.add(.mesh_steps, 1);
+            if (lessXYPoint(self.points[by_x[mid]], p)) lo = mid + 1 else hi = mid;
+        }
+        return lo;
+    }
+};
+
+/// A sweep's status (`Rings.sweep`): the edges it crosses, west to east, by the turns of
+/// the points as the sweep sees them (`view`).
+const Status = struct {
+    rings: Rings,
+    view: []const Vec2,
+    status: *treap.Treap(treap.Plain),
+
+    /// An edge's end the sweep meets first, and the other.
+    fn upper(self: Status, e: u32) u32 {
+        const other = self.rings.next[e];
+        return if (lessAbove(self.view, e, other)) e else other;
+    }
+
+    fn lower(self: Status, e: u32) u32 {
+        return if (self.upper(e) == e) self.rings.next[e] else e;
+    }
+
+    /// The turn of point `p` from status edge `e` going down: positive east of it.
+    fn turn(self: Status, e: u32, p: Vec2) f64 {
+        return predicates.orient2d(self.view[self.upper(e)], self.view[self.lower(e)], p);
+    }
+
+    /// Edge `e` joins at its upper end, after every edge that end is east of; at an edge
+    /// through the end, east of it when it turns counter-clockwise from it going down (as
+    /// `Partition.rightOf` orders them).
+    fn insert(self: Status, e: u32) void {
+        self.status.insert(e, Joining{ .s = self, .e = e }, Joining.east);
+    }
+
+    const Joining = struct {
+        s: Status,
+        e: u32,
+
+        fn east(self: Joining, node: u32) bool {
+            work.add(.mesh_steps, 1);
+            const from = self.s.view[self.s.upper(self.e)];
+            const t = self.s.turn(node, from);
+            if (t != 0) return t > 0;
+            const along = vec.sub2(self.s.view[self.s.lower(node)], self.s.view[self.s.upper(node)]);
+            return vec.cross2(along, vec.sub2(self.s.view[self.s.lower(self.e)], from)) > 0;
         }
     };
-    const grid: Grid = .{ .lo = lo, .hi = hi, .side = side, .grow = band };
-    // The edges of each cell, by counting: the counts, their running sums as starts, the
-    // edges written in
-    const starts = try allocator.alloc(u32, side * side + 1);
-    defer allocator.free(starts);
-    @memset(starts, 0);
-    for (0..n) |i| {
-        const c = grid.cells(points[i], points[next[i]]);
-        for (c[1][0]..c[1][1] + 1) |y| for (c[0][0]..c[0][1] + 1) |x| {
-            starts[y * side + x + 1] += 1;
-        };
-    }
-    for (1..starts.len) |k| starts[k] += starts[k - 1];
-    const members = try allocator.alloc(u32, starts[starts.len - 1]);
-    defer allocator.free(members);
-    const filled = try allocator.alloc(u32, side * side);
-    defer allocator.free(filled);
-    @memcpy(filled, starts[0 .. side * side]);
-    for (0..n) |i| {
-        const c = grid.cells(points[i], points[next[i]]);
-        for (c[1][0]..c[1][1] + 1) |y| for (c[0][0]..c[0][1] + 1) |x| {
-            members[filled[y * side + x]] = @intCast(i);
-            filled[y * side + x] += 1;
-        };
-    }
-    for (0..side * side) |k| {
-        const in_cell = members[starts[k]..starts[k + 1]];
-        for (in_cell, 0..) |i, at| for (in_cell[at + 1 ..]) |j| {
+
+    /// Point `v` against the status edges crossing its height within the reach of it: from
+    /// the first the point the reach west of `v` is not east of, while the point the reach
+    /// east of it is not west.
+    fn window(self: Status, v: u32) Error!?[2]u32 {
+        const p = self.view[v];
+        const west: Vec2 = .{ p[0] - self.rings.reach, p[1] };
+        const east: Vec2 = .{ p[0] + self.rings.reach, p[1] };
+        var at = self.status.root;
+        var first = treap.NONE;
+        while (at != treap.NONE) {
             work.add(.mesh_steps, 1);
-            const a = points[i];
-            const b = points[next[i]];
-            const c = points[j];
-            const d = points[next[j]];
-            if (cross(a, b, c, d)) return notSimpleCount(diag, i, j);
-            // Two edges of one point, a turn of the ring, are not a touch
-            if (next[i] == j or next[j] == i) continue;
-            if (insideTo(c, a, b, band) or insideTo(d, a, b, band) or insideTo(a, c, d, band) or insideTo(b, c, d, band)) return notSimpleCount(diag, i, j);
-        };
+            if (self.turn(at, west) > 0) {
+                at = self.status.right[at];
+            } else {
+                first = at;
+                at = self.status.left[at];
+            }
+        }
+        var s = first;
+        while (s != treap.NONE and self.turn(s, east) >= 0) : (s = self.status.next(s)) {
+            work.add(.mesh_steps, 1);
+            if (self.rings.touch(v, s)) |pair| return pair;
+        }
+        return null;
     }
-}
+};
 
 /// Whether segments `a b` and `c d` cross: each one's ends strictly either side of the
 /// other's line.
-fn cross(a: Vec2, b: Vec2, c: Vec2, d: Vec2) bool {
+pub fn cross(a: Vec2, b: Vec2, c: Vec2, d: Vec2) bool {
     const c_side = predicates.orient2d(a, b, c);
     const d_side = predicates.orient2d(a, b, d);
     if (c_side == 0 or d_side == 0 or (c_side > 0) == (d_side > 0)) return false;
@@ -493,7 +637,7 @@ fn cross(a: Vec2, b: Vec2, c: Vec2, d: Vec2) bool {
 /// Whether `p` lies inside segment `a b` to within `band`: within `band` of its line, and
 /// along it more than `band` from either end (a point at an end is a ring through a point
 /// twice, or a hole touching the outer loop, no touch).
-fn insideTo(p: Vec2, a: Vec2, b: Vec2, band: f64) bool {
+pub fn insideTo(p: Vec2, a: Vec2, b: Vec2, band: f64) bool {
     const along = vec.sub2(b, a);
     const length = vec.length2(along);
     if (!(length > 2 * band)) return false;
@@ -546,6 +690,17 @@ fn lessAbove(points: []const Vec2, a: u32, b: u32) bool {
     return a < b;
 }
 
+/// The points by x, then y, then index.
+fn lessXY(points: []const Vec2, a: u32, b: u32) bool {
+    if (lessXYPoint(points[a], points[b])) return true;
+    if (lessXYPoint(points[b], points[a])) return false;
+    return a < b;
+}
+
+fn lessXYPoint(p: Vec2, q: Vec2) bool {
+    return p[0] < q[0] or (p[0] == q[0] and p[1] < q[1]);
+}
+
 fn samePlace(p: Vec2, q: Vec2) bool {
     return p[0] == q[0] and p[1] == q[1];
 }
@@ -566,8 +721,9 @@ const Partition = struct {
     kind: []Kind,
     /// The points, top down.
     order: []u32,
-    /// The edges the sweep line crosses, left to right, with the interior to their right.
-    status: std.ArrayList(u32) = .empty,
+    /// The edges the sweep line crosses, left to right, with the interior to their right:
+    /// a balanced tree, each insertion and removal logarithmic in its size.
+    status: treap.Treap(treap.Plain),
     helper: []u32,
     diagonals: std.ArrayList([2]u32) = .empty,
 
@@ -596,7 +752,9 @@ const Partition = struct {
         const helper = try allocator.alloc(u32, n);
         errdefer allocator.free(helper);
         @memset(helper, NONE);
-        var self: Partition = .{ .allocator = allocator, .points = polygon.points, .next = next, .prev = prev, .kind = kind, .order = order, .helper = helper };
+        var status = try treap.Treap(treap.Plain).init(allocator, n, .{});
+        errdefer status.deinit(allocator);
+        var self: Partition = .{ .allocator = allocator, .points = polygon.points, .next = next, .prev = prev, .kind = kind, .order = order, .helper = helper, .status = status };
         for (0..n) |i| self.kind[i] = self.classify(@intCast(i));
         return self;
     }
@@ -713,52 +871,47 @@ const Partition = struct {
         return vec.cross2(vec.sub2(lower, upper), down) > 0;
     }
 
-    /// The first status index whose edge vertex `v` is not east of.
-    fn position(self: *const Partition, v: u32, down: Vec2) usize {
-        var lo: usize = 0;
-        var hi: usize = self.status.items.len;
-        while (lo < hi) {
-            const mid = lo + (hi - lo) / 2;
-            work.add(.mesh_steps, 1);
-            if (self.rightOf(self.status.items[mid], v, down)) lo = mid + 1 else hi = mid;
-        }
-        return lo;
-    }
+    /// Whether vertex `v` (`down` standing for it) is east of status edge `e`, counted.
+    const Probe = struct {
+        partition: *const Partition,
+        v: u32,
+        down: Vec2,
 
-    /// Edge `e` leaves its upper vertex `e` downward: it joins the status at that vertex.
+        fn east(self: Probe, e: u32) bool {
+            work.add(.mesh_steps, 1);
+            return self.partition.rightOf(e, self.v, self.down);
+        }
+    };
+
+    /// Edge `e` leaves its upper vertex `e` downward: it joins the status at that vertex,
+    /// after every edge it is east of.
     fn insert(self: *Partition, e: u32) Error!void {
         self.helper[e] = e;
-        const at = self.position(e, vec.sub2(self.points[self.next[e]], self.points[e]));
-        // The status edges east of it move up one
-        work.add(.mesh_steps, self.status.items.len - at);
-        try self.status.insert(self.allocator, at, e);
+        self.status.insert(e, Probe{ .partition = self, .v = e, .down = vec.sub2(self.points[self.next[e]], self.points[e]) }, Probe.east);
     }
 
     /// Edge `e` ends at its lower vertex: it leaves the status there.
     fn remove(self: *Partition, e: u32, diag: *Diagnostics) Error!void {
-        const at = self.position(self.next[e], .{ 0, -1 });
-        if (at < self.status.items.len and self.status.items[at] == e) {
-            work.add(.mesh_steps, self.status.items.len - at);
-            _ = self.status.orderedRemove(at);
-            return;
-        }
-        // Another edge through the vertex (rings that touch): find it the slow way
-        for (self.status.items, 0..) |s, i| {
-            work.add(.mesh_steps, 1);
-            if (s == e) {
-                _ = self.status.orderedRemove(i);
-                return;
-            }
-        }
-        return notSimpleCount(diag, e, 0);
+        if (!self.status.inside[e]) return notSimpleCount(diag, e, 0);
+        self.status.remove(e);
     }
 
     /// The status edge directly west of vertex `v`, `down` the direction standing for the
-    /// vertex among edges starting at its point.
+    /// vertex among edges starting at its point: the last edge it is east of.
     fn leftOf(self: *const Partition, v: u32, down: Vec2, diag: *Diagnostics) Error!u32 {
-        const at = self.position(v, down);
-        if (at == 0) return notSimpleCount(diag, v, 0);
-        return self.status.items[at - 1];
+        const probe: Probe = .{ .partition = self, .v = v, .down = down };
+        var at = self.status.root;
+        var west = treap.NONE;
+        while (at != treap.NONE) {
+            if (probe.east(at)) {
+                west = at;
+                at = self.status.right[at];
+            } else {
+                at = self.status.left[at];
+            }
+        }
+        if (west == treap.NONE) return notSimpleCount(diag, v, 0);
+        return west;
     }
 };
 

@@ -221,7 +221,7 @@ locus/
     tolerance.zig     Tolerance, Resolution
     geometry/         types.zig curves.zig pcurves.zig surfaces.zig nurbs.zig arena.zig runs.zig (the fewest runs of a chain)
     topology/         types.zig body.zig euler.zig traverse.zig check.zig tags.zig bbox.zig integrals.zig
-    spatial/          aabb.zig grid.zig (hashed welding grid) bvh.zig (preorder flat) scan.zig (the tests' reference scan)
+    spatial/          aabb.zig grid.zig (hashed welding grid) bvh.zig (preorder flat) treap.zig (ordered sequence, interval tree) scan.zig (the tests' reference scan)
     sketch/           region.zig overlay.zig offset.zig hull.zig contours.zig
     construct/        primitives.zig sweep.zig (extrude, revolve) loft.zig sew.zig
     intersect/        curve_surface.zig surface_surface.zig planar_faces.zig march.zig events.zig
@@ -2299,8 +2299,11 @@ surface's derivative lengths at the middle of its UV box (on a cylinder `u` is r
 partition (BKOS ch. 3, deterministic, holes native), then Lawson flips to a constrained
 Delaunay (Lemma 9.4, exact `incircle`, boundary edges never flipped). Before the sweep
 the rings' edges are checked for a crossing (two edges each with its ends strictly either
-side of the other's line, exact turns; candidates by a grid of the edges' boxes,
-`expectNoCrossing`, OCCT's `BRepMesh_FaceChecker`): the count and the area cannot see
+side of the other's line, exact turns; `expectNoCrossing`, OCCT's
+`BRepMesh_FaceChecker`, every pair asked as one scan would, in `n log n`: crossings by
+Shamos and Hoey's sweep, touches by the status edges within two bands of each point
+across, in that sweep and in one a quarter turned, and by the edges ending within two
+bands of it; a grid of the edges' boxes made a star's long edges past quadratic, 2026-12-07): the count and the area cannot see
 rings that cross so that the region between them is wound twice, which the sweep covers
 twice (two arcs leaving a vertex 7° apart, curving the same way, the flatter one's chord
 across the other's polyline; the extrusion's cap left a side used once, the 2D chain
@@ -3050,8 +3053,7 @@ plate of many holes, the hull of points on a sphere, a star polygon's triangulat
 tree's queries) and holds each counter's ratio under 8 where the work is linear or
 `n log n`, above zero at both sizes. The loops known to do more (a face's loop walked once
 a query, the checker's holes against each other, sweeps along x
-alone, the hull's bookkeeping, Lawson's flips near a circle, the triangulator's crossing
-check and array status) are held under 20, or the star under a cap of its work, so none
+alone, the hull's bookkeeping, Lawson's flips near a circle) are held under 20, so none
 grows worse; each is listed in the test with its measured ratio, a finding to fix. Fixed
 when the guards were written: the shells' sense measured the body's whole box once a
 shell (`integrals.shellSense` takes the body's place from its caller), the paves' balls
@@ -3062,7 +3064,10 @@ every segment (`nestCycles` searches a tree of the segments' boxes nearest the v
 first and stops once the next box lies west of every hit kept and of their ends; the hits
 kept are folded by `consider` in the segments' order, so the hit is the scan's to the bit,
 whether or not `consider` is a total order: a pruned segment crosses west of every kept
-hit and shares no vertex with one).
+hit and shares no vertex with one). And the triangulator's crossing check bucketed long edges in every cell of
+their boxes and its sweep's status was an array, moved at each insertion and searched
+end to end where rings touch (Shamos–Hoey and a treap, `spatial/treap.zig`, whose
+removal goes by the edge, not by a search; the star from 3.3 million steps to 135,000).
 
 **CI.** Locus's own `zig build test` runs in Debug and ReleaseSafe on Linux, macOS and
 Windows, and under wasmtime for `wasm32-wasi`, in KupCAD's workflow; allocation-failure

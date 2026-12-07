@@ -53,13 +53,6 @@ const NEAR_LINEAR: f64 = 8;
 /// against every new face (`Quickhull.build`: 17.2); the Lawson flips on a polygon's points
 /// near one circle (7.8, the textbook worst case).
 const QUADRATIC: f64 = 20;
-/// The most work a star polygon of `POLYGON_POINTS · 4` points may take to triangulate:
-/// its check for crossing rings buckets each edge in every cell of its box, a grid a
-/// square root of the edges on a side, so a polygon of long edges (a star, a gear) puts
-/// the work past quadratic (35 at these sizes, 49 from 2,000 to 8,000 points); and the
-/// sweep's status is an array, each insertion and removal moving the edges east of it.
-/// Measured 3,343,904 on 2026-12-07; a finding left open, held here so it grows no worse.
-const STAR_MOST: u64 = 4_200_000;
 /// The sizes of the cases: sides of a prism, pegs and holes along a side of a square
 /// grid, rings along a side, points of a hull and of a polygon, boxes of a tree.
 const PRISM_SIDES = 48;
@@ -358,14 +351,10 @@ test "Complexity: the hull of points on a sphere" {
     try expectGrowth(hullOf, HULL_POINTS, 4 * HULL_POINTS, &.{ .bvh_visits, .walk_steps, .check_pairs }, &.{.hull_steps});
 }
 
-test "Complexity: a star polygon's triangulation, capped" {
+test "Complexity: a star polygon's triangulation grows near linearly in its points" {
     talloc.begin();
     defer talloc.end();
-    const small = try countsOf(starTriangulated, POLYGON_POINTS);
-    const large = try countsOf(starTriangulated, 4 * POLYGON_POINTS);
-    const i = @backingInt(Counter.mesh_steps);
-    try testing.expect(small[i] > 0);
-    try testing.expect(large[i] <= STAR_MOST);
+    try expectGrowth(starTriangulated, POLYGON_POINTS, 4 * POLYGON_POINTS, &.{.mesh_steps}, &.{});
 }
 
 test "Complexity: a tree's queries grow as n log n" {

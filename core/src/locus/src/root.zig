@@ -161,6 +161,7 @@ test {
     _ = @import("construct/primitives_test.zig");
     _ = @import("construct/hull_test.zig");
     _ = @import("spatial/bvh_test.zig");
+    _ = @import("spatial/treap_test.zig");
     _ = @import("io/step_write_test.zig");
     _ = @import("io/fixtures_test.zig");
     _ = @import("io/trace_test.zig");

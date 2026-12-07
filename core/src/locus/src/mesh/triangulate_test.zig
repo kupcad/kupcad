@@ -8,6 +8,7 @@ const vec = @import("../math/vec.zig");
 const predicates = @import("../math/predicates.zig");
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const triangulate = @import("triangulate.zig");
+const canonical = @import("../geometry/canonical.zig");
 const Vec2 = vec.Vec2;
 const Polygon = triangulate.Polygon;
 
@@ -46,6 +47,22 @@ const SLIVER = [_]Vec2{ .{ 8.774965413038618, 4.996003610813204e-16 }, .{ 8.1890
 const SLIVER_BASES = [_]f64{ 1e-6, 8.86e-4, 1e-2 };
 const SLIVER_APEX_OFFSETS = [_]f64{ -0.586, 0, 3 };
 const SLIVER_MOVES = [_]Vec2{ .{ 0, 0 }, .{ 1e3, -1e3 }, .{ -8.77, 0 } };
+/// The comparison of the crossing check with a scan over every pair of edges (the audit of
+/// 2026-12-07): random rings of at most `CHECK_POINTS_MOST` points; and a point some bands
+/// (D27's at the rings' coordinates) beside an edge, the edge flat, steep, diagonal and a
+/// hair either side of it, the point through the edge, on it, within the band, at it and
+/// past it, at the edge's middle, inside its end by and past it by bands, in place and far.
+const CHECK_RANDOM_RINGS: usize = 3000;
+const CHECK_POINTS_MOST: usize = 14;
+const CHECK_ANGLES = [_]f64{ 0, 0.5, std.math.pi / 4.0 - 1e-9, std.math.pi / 4.0, std.math.pi / 4.0 + 1e-9, 1.2, std.math.pi / 2.0, 2.4 };
+const CHECK_LIFTS = [_]f64{ -1, 0, 0.5, 0.99, 1, 1.01, 1.5, 2, 3 };
+/// Along the edge from its middle: units, and bands beyond.
+const CHECK_ALONG = [_][2]f64{ .{ 0, 0 }, .{ 4, -0.5 }, .{ 4, -1 }, .{ 4, -1.5 }, .{ 4, -3 }, .{ 4, 0.5 }, .{ -4, 1 }, .{ -4, 2 } };
+const CHECK_OFFSETS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -2e5 } };
+/// Steps of the point near a diagonal edge's end, along and across, over two bands.
+const CHECK_END_STEPS: usize = 200;
+/// The touch case's points: a rectangle and a triangle.
+const TOUCHING_POINTS = 7;
 
 /// The rings' signed area (`math/area.zig`, each ring about its first point).
 fn polygonArea(polygon: Polygon) f64 {
@@ -658,4 +675,130 @@ fn expectSliver(triangle: *const [3]Vec2) !void {
         defer testing.allocator.free(triangles);
         try testing.expectEqual(@as(usize, 1), triangles.len);
     };
+}
+
+test "triangulate: the crossing check's sweeps refuse exactly what asking every pair of edges refuses, crossings and touches to the band, steep, flat and diagonal, near an edge's end, far out and in every quarter turn (the audit of 2026-12-07)" {
+    // Shamos–Hoey for crossings and the edges near each point for touches stand for a scan
+    // over every pair (`meet` asked of each, as the grid of boxes asked every pair sharing a
+    // cell): random rings on a coarse grid (many cross, touch at points or run along each
+    // other) and fine (few do); and a point some bands beside an edge's inside or past its
+    // end, the edge at every angle and moved far, each turned a quarter three times
+    var prng = std.Random.DefaultPrng.init(20261207);
+    const random = prng.random();
+    var points: [CHECK_POINTS_MOST]Vec2 = undefined;
+    var refused: [2]usize = .{ 0, 0 };
+    for (0..CHECK_RANDOM_RINGS) |round| {
+        const n = 3 + random.uintLessThan(usize, CHECK_POINTS_MOST - 3);
+        for (points[0..n]) |*p| {
+            p.* = if (round % 2 == 0)
+                .{ @floatFromInt(random.uintLessThan(u32, 6)), @floatFromInt(random.uintLessThan(u32, 6)) }
+            else
+                .{ random.float(f64) * 10, random.float(f64) * 10 };
+        }
+        // Two rings when there are points enough for both
+        const split = if (n >= 6 and round % 3 == 0) n / 2 else n;
+        const two = [_]u32{ 0, @intCast(split), @intCast(n) };
+        const one = [_]u32{ 0, @intCast(n) };
+        const starts: []const u32 = if (split < n) &two else &one;
+        if (!validRings(points[0..n], starts)) continue;
+        refused[@intFromBool(try expectCheckAsScan(.{ .points = points[0..n], .starts = starts }))] += 1;
+    }
+    for (CHECK_ANGLES) |angle| for (CHECK_LIFTS) |lift| for (CHECK_ALONG) |along| for (CHECK_OFFSETS) |offset| {
+        var touching: [TOUCHING_POINTS]Vec2 = undefined;
+        touchingRings(&touching, angle, lift, along, offset);
+        const starts = [_]u32{ 0, 4, TOUCHING_POINTS };
+        refused[@intFromBool(try expectCheckAsScan(.{ .points = &touching, .starts = &starts }))] += 1;
+        for (0..3) |_| {
+            for (&touching) |*p| p.* = .{ -p[1], p[0] };
+            refused[@intFromBool(try expectCheckAsScan(.{ .points = &touching, .starts = &starts }))] += 1;
+        }
+    };
+    // At an end of a diagonal edge, a point a hair either side of the band along it and
+    // across it: the band's edge where a sweep's height alone may not hold the edge
+    for ([_]f64{ std.math.pi / 4.0, 3 * std.math.pi / 4.0 }) |angle| for (0..CHECK_END_STEPS) |i| for (0..CHECK_END_STEPS) |j| {
+        const step = 2.0 / @as(f64, @floatFromInt(CHECK_END_STEPS));
+        const along: [2]f64 = .{ 4, -@as(f64, @floatFromInt(i)) * step };
+        const lift = @as(f64, @floatFromInt(j)) * step;
+        var touching: [TOUCHING_POINTS]Vec2 = undefined;
+        touchingRings(&touching, angle, lift, along, .{ 0, 0 });
+        const starts = [_]u32{ 0, 4, TOUCHING_POINTS };
+        refused[@intFromBool(try expectCheckAsScan(.{ .points = &touching, .starts = &starts }))] += 1;
+    };
+    // Both verdicts were met, many times each
+    try testing.expect(refused[0] > 100 and refused[1] > 100);
+}
+
+/// Rings the check takes: three points or more each, no point twice in a row.
+fn validRings(points: []const Vec2, starts: []const u32) bool {
+    for (starts[0 .. starts.len - 1], starts[1..]) |a, b| {
+        if (b < a + 3) return false;
+        for (a..b) |i| {
+            const j = if (i + 1 == b) a else i + 1;
+            if (points[i][0] == points[j][0] and points[i][1] == points[j][1]) return false;
+        }
+    }
+    return true;
+}
+
+/// Whether the check refuses `polygon`, having checked that it does exactly when some pair
+/// of its edges crosses or touches (the scan over every pair).
+fn expectCheckAsScan(polygon: Polygon) !bool {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const refused = if (triangulate.expectNoCrossing(testing.allocator, polygon, &diag)) false else |err| switch (err) {
+        error.InvalidInput => true,
+        else => return err,
+    };
+    const scan = anyPairMeets(polygon);
+    if (refused != scan) {
+        std.debug.print("the check {} where the scan {}: {any} {any}\n", .{ refused, scan, polygon.points, polygon.starts });
+        return error.TestUnexpectedResult;
+    }
+    return refused;
+}
+
+/// The scan: every pair of edges asked whether they cross or an end of one is inside the
+/// other to D27's band at the rings' coordinates, a turn of a ring no touch.
+fn anyPairMeets(polygon: Polygon) bool {
+    const points = polygon.points;
+    var size: f64 = 0;
+    for (points) |p| size = @max(size, @abs(p[0]), @abs(p[1]));
+    const band = canonical.Comparison.distance(0, 0, size).band;
+    for (0..points.len) |i| for (i + 1..points.len) |j| {
+        const ni = nextInRing(polygon, i);
+        const nj = nextInRing(polygon, j);
+        const a = points[i];
+        const b = points[ni];
+        const c = points[j];
+        const d = points[nj];
+        if (triangulate.cross(a, b, c, d)) return true;
+        if (ni == j or nj == i) continue;
+        if (triangulate.insideTo(c, a, b, band) or triangulate.insideTo(d, a, b, band) or triangulate.insideTo(a, c, d, band) or triangulate.insideTo(b, c, d, band)) return true;
+    };
+    return false;
+}
+
+fn nextInRing(polygon: Polygon, i: usize) usize {
+    for (0..polygon.rings()) |r| {
+        const first = polygon.starts[r];
+        const last = polygon.starts[r + 1] - 1;
+        if (i >= first and i <= last) return if (i == last) first else i + 1;
+    }
+    unreachable;
+}
+
+/// A rectangle 8 by 6 whose bottom edge runs at `angle` about `offset`, and a triangle in
+/// it whose tip stands `lift` bands off that edge's line (D27's at the rectangle's
+/// coordinates), `along` from its middle (units, then bands further).
+fn touchingRings(out: *[TOUCHING_POINTS]Vec2, angle: f64, lift: f64, along: [2]f64, offset: Vec2) void {
+    const c = @cos(angle);
+    const s = @sin(angle);
+    const corners = [4]Vec2{ .{ -4, 0 }, .{ 4, 0 }, .{ 4, 6 }, .{ -4, 6 } };
+    for (corners, out[0..4]) |k, *p| p.* = .{ offset[0] + c * k[0] - s * k[1], offset[1] + s * k[0] + c * k[1] };
+    var size: f64 = 0;
+    for (out[0..4]) |p| size = @max(size, @abs(p[0]), @abs(p[1]));
+    const band = canonical.Comparison.distance(0, 0, size).band;
+    const tip: Vec2 = .{ along[0] + along[1] * band, lift * band };
+    const triangle = [3]Vec2{ tip, .{ tip[0] + 1, tip[1] + 2 }, .{ tip[0] - 1, tip[1] + 2 } };
+    for (triangle, out[4..]) |k, *p| p.* = .{ offset[0] + c * k[0] - s * k[1], offset[1] + s * k[0] + c * k[1] };
 }
