@@ -962,18 +962,33 @@ pub fn byShell(allocator: std.mem.Allocator, paves: *const Paves, fragments: *co
 
 /// Whether fragment `i`, of a face not in one plane with its twin `j`'s, is the pair's copy
 /// the result keeps: the one whose face's plane holds the region (their merged vertices)
-/// more closely, a tie (to rounding, `canonical.sameToRounding`) by the boolean's tie rule
-/// (`planar_faces.TieFace.before`, at the region's centroid). Not the first operand's, which made the result hang on the operands' order where
-/// the two faces are two planes: the region joins its own face's other fragments (one
-/// record), so A ∪ B kept a hull's corner the region reached and B ∪ A a flat
-/// tetrahedron's face over it (the 10K fuzz session, 2026-11-15). Both orders measure
-/// alike and choose alike.
+/// more closely, a tie (to rounding, `canonical.tieToRounding`, alike wherever the model
+/// lies) by the boolean's tie rule (`planar_faces.TieFace.beforeAlong`, at the region's
+/// centroid), its inner plane read along the faces' outward normals where they face alike
+/// (`on_same`; two faces of a twin pair are never parallel within the angle, or they would
+/// be in one plane). Not the first operand's, which made the result hang on the operands'
+/// order where the two faces are two planes: the region joins its own face's other
+/// fragments (one record), so A ∪ B kept a hull's corner the region reached and B ∪ A a
+/// flat tetrahedron's face over it (the 10K fuzz session, 2026-11-15). Both orders measure
+/// alike and choose alike. To this placement's rounding (`sameToRounding`) the tie moved
+/// with the model: a triangle 1e-4 by 2.5e-5 where a hull's corner lay on a box's side,
+/// the two planes 0.057 rad apart and holding its merged corners (each midway between
+/// them) 7.060e-7 and 7.049e-7 off, kept the box's copy in place and, 3e5 out where the
+/// band was 4e-9, the hull's by the tie rule, which read no inner plane for two faces not
+/// parallel and took the operands' order; the hull's copy merged into none of the box's
+/// side, and the union moved whole had a vertex more (find id, the locus session on
+/// b2ca647d; the audit of 2026-12-06's C5). Tied to the rounding at the largest
+/// coordinate, the box's side is the inner plane at the region's centroid (it lies
+/// 4.7e-7 outside the side and as far inside the hull's face), alike in every frame and
+/// either way round.
 fn represents(paves: *const Paves, fragments: *const Fragments, i: usize, j: usize) bool {
     const own = fragments.farthest(paves, i, .{ .frame = planeOfFragment(paves, fragments, i) });
     const other = fragments.farthest(paves, i, .{ .frame = planeOfFragment(paves, fragments, j) });
-    const scale = regionScale(paves, fragments, i, j);
-    if (!canonical.sameToRounding(own, other, scale)) return own < other;
-    return tieFace(paves, fragments, i).before(tieFace(paves, fragments, j), regionCentroid(paves, fragments, i), paves.tol);
+    if (!canonical.tieToRounding(paves.tol, own, other)) return own < other;
+    const x = tieFace(paves, fragments, i);
+    const y = tieFace(paves, fragments, j);
+    const way: ?Vec3 = if (vec.dot(x.outward, y.outward) > 0) x.outward else null;
+    return x.beforeAlong(y, way, regionCentroid(paves, fragments, i), paves.tol);
 }
 
 /// Fragment `i`'s face as the tie rule sees it.
@@ -991,16 +1006,6 @@ fn regionCentroid(paves: *const Paves, fragments: *const Fragments, region: usiz
         n += 1;
     };
     return if (n > 0) vec.scale(sum, 1 / n) else sum;
-}
-
-/// The size of fragment `region`'s merged vertices' coordinates and of the origins of its
-/// face's plane and fragment `other`'s: what their heights over the two are rounded at.
-fn regionScale(paves: *const Paves, fragments: *const Fragments, region: usize, other: usize) f64 {
-    var scale = canonical.magnitude(&.{ planeOfFragment(paves, fragments, region).origin, planeOfFragment(paves, fragments, other).origin });
-    for (fragments.loopsOf(region)) |loop| for (fragments.loopVertices(loop)) |v| {
-        scale = @max(scale, canonical.magnitude(&.{paves.point(v)}));
-    };
-    return scale;
 }
 
 /// The plane of fragment `i`'s face.

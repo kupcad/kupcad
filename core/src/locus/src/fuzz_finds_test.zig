@@ -1129,6 +1129,27 @@ const IB_PLATE_HI: vec.Vec3 = .{ 4, 4, 4 };
 const IB_PLATE_NUDGE: vec.Vec3 = .{ -1.9999999943156583e-5, 0, 2e-3 };
 const IB_HULL_SHIFTS = [_]f64{ 0, -1e-5, -5e-6, 5e-6, 1e-5 };
 const IB_PLATE_LIFTS = [_]f64{ 0, -5e-6, 5e-6 };
+/// Find id (the locus session on b2ca647d, run 110360), as the fuzzer drew it, all at the
+/// tests' zone: the hull of `ID_HULL` turned `ID_HULL_TURN` about z through the grid's
+/// middle, scaled `ID_HULL_SCALE`, moved `ID_HULL_MOVE` and nudged `ID_HULL_NUDGE` (its
+/// corner (2, 2, 2), the turn's centre, at (3, 1 + 5e-6, 1.998)), and the box over `ID_BOX`
+/// turned a quarter about z and nudged `ID_BOX_NUDGE`: its side x = 3 through the hull's
+/// corner, its front 2.5e-5 before it. The find moved the step whole by `ID_FAR_TURN`
+/// about y and shifted it `ID_FAR`. For the family the hull shifted each of
+/// `ID_HULL_SHIFTS` more in y (its corner 2e-5 to 3.5e-5 behind the box's front) and the
+/// box each of `ID_BOX_SHIFTS` more in x (the side through the corner, before it and
+/// behind it within the zone).
+const ID_HULL = [_]vec.Vec3{ .{ 2, 1, 3 }, .{ 0, 0, 0 }, .{ 2, 2, 2 }, .{ 2, 0, 0 }, .{ 2, 0, 0 }, .{ 1, 2, 2 }, .{ 1, 0, 4 }, .{ 2, 1, 3 } };
+const ID_HULL_TURN = TURN_AT_ANGLE - TURN_BAND;
+const ID_HULL_SCALE: vec.Vec3 = .{ 2, 0.5, 1 };
+const ID_HULL_MOVE: vec.Vec3 = .{ -1, 0, 0 };
+const ID_HULL_NUDGE: vec.Vec3 = .{ 0, 5e-6, -2e-3 };
+const ID_BOX = [2]vec.Vec3{ .{ 1, 1, 0 }, .{ 3, 3, 3 } };
+const ID_BOX_NUDGE: vec.Vec3 = .{ 0, -1.9999999957367437e-5, -1.9999999957367437e-5 };
+const ID_FAR_TURN = TURN_AT_ANGLE + TURN_BAND;
+const ID_FAR = MOVE_SHIFTS[2];
+const ID_HULL_SHIFTS = [_]f64{ 0, -5e-6, 5e-6, 1e-5 };
+const ID_BOX_SHIFTS = [_]f64{ 0, -5e-6, 5e-6 };
 /// Find hc (the locus session on e2f02498, run 763093), as the fuzzer drew it, all at the
 /// tests' zone: the hull of `HC_HULL` nudged `HC_HULL_NUDGE`, its y each of
 /// `HC_HULL_LIFTS`, joined with the box over `HC_BOX` scaled `HC_BOX_SCALE` and nudged
@@ -6162,6 +6183,88 @@ test "Fuzz solids: a short edge where a solid touches a face along it, the hull'
         for (outcomes[1..], 1..) |outcome, m| {
             const unmirrored = outcomes[if (test_moves.of(m).exact()) test_moves.of(m).base else 0];
             errdefer std.debug.print("the hull shifted {e} in y, the plate {e} in z, move {d}: {any}, unmoved or near {any}\n", .{ shift, lift, m, outcome, unmirrored });
+            if (test_moves.of(m).exact()) {
+                try testing.expectEqualDeep(unmirrored, outcome);
+            } else for (outcome, unmirrored) |op, near| {
+                if (near != .refused and !std.meta.eql(op, near)) try testing.expect(op == .refused);
+            }
+        }
+    };
+}
+
+/// Find id's operands (`ID_HULL` …), the hull shifted `shift` more in y and the box `slide`
+/// more in x, both moved by `move`.
+fn idOperands(shift: f64, slide: f64, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &ID_HULL, diag);
+    defer hull_shape.deinit();
+    var hull_body = try euPlaced(&hull_shape, ID_HULL_TURN, ID_HULL_SCALE, ID_HULL_MOVE, vec.add(ID_HULL_NUDGE, .{ 0, shift, 0 }), diag);
+    defer hull_body.deinit();
+    var box_shape = try boxFrom(ID_BOX[0], ID_BOX[1], tol, diag);
+    defer box_shape.deinit();
+    var box = try euPlaced(&box_shape, std.math.pi / 2.0, null, vec.ZERO3, vec.add(ID_BOX_NUDGE, .{ slide, 0, 0 }), diag);
+    defer box.deinit();
+    var a = try transform.transform(talloc.allocator(), &hull_body, move, .{}, diag);
+    errdefer a.deinit();
+    return .{ a, try transform.transform(talloc.allocator(), &box, move, .{}, diag) };
+}
+
+test "Fuzz solids: a region two faces not in one plane hold alike to rounding keeps the copy of the inner plane, a hull's corner on a box's side, alike far out, mirrored and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find id on b2ca647d (run 110360): a chain's last step, the hull
+    // ∪ the box, the hull's corner on the box's side 2.5e-5 behind its front, the hull's
+    // face there 0.057 rad off the side. Between the front and the corner the two faces
+    // shared a triangle 1e-4 by 2.5e-5, each fragment the other's twin, its corners merged
+    // midway between the two planes: held 7.060e-7 and 7.049e-7 off them, the side the
+    // closer. In place the side's copy was kept and merged into the rest of the side; moved
+    // whole 3e5 out (D27's band there 4e-9) the two were a tie, which the tie rule broke
+    // by the operands' order, the hull's copy, a face of its own and a vertex more (and the
+    // other way round, the box's). Tied to the rounding at the largest coordinate
+    // (`canonical.tieToRounding`) wherever the step lies, broken by the inner plane at the
+    // region's centroid (`classify.represents`), the side's copy everywhere. The step
+    // either way round through the solids oracles; moved whole as the find was and by the
+    // families' moves; mirrored
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var operands = try idOperands(0, 0, &MOVES[0], &diag);
+    defer for (&operands) |*body| body.deinit();
+    var result = try solid_boolean.tests.sound(&operands[0], &operands[1], .@"union");
+    defer result.deinit();
+    try testing.expectEqual(@as(u32, 16), result.counts().vertices);
+    _ = try expectStepEitherWay(&operands[0], &operands[1], &diag);
+    const steps = [_]oracle.Step{.{ .other = operands[1], .op = .@"union" }};
+    const far = Affine.translate(ID_FAR).compose(&Affine.rotate(vec.Y3, ID_FAR_TURN));
+    try oracle.expectMovedWhole(&operands[0], &steps, &result, &far, vec.length(ID_FAR) + SOLID_REACH, &diag);
+    for (MOVES[1..], 1..) |move, m| if (!test_moves.of(m).mirrored) {
+        errdefer std.debug.print("moved whole by the families' move {d}\n", .{m});
+        try oracle.expectMovedWhole(&operands[0], &steps, &result, &move, vec.length(move.translation) + SOLID_REACH, &diag);
+    };
+    try oracle.expectMirrored(&operands[0], &steps, &result, SOLID_REACH, &diag);
+}
+
+test "Fuzz solids: a region two faces not in one plane hold, the hull's corner nearer and farther from the box's front and side, decided alike turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // Find id's family: the hull shifted by each of `ID_HULL_SHIFTS` in y and the box by
+    // each of `ID_BOX_SHIFTS` in x, the step moved by each of the moves and as the find
+    // was, every operation either way round through the solids oracles; mirrored as not,
+    // in place and far out (a mirror rounds nothing); turned or moved, each operation made
+    // in place made alike or refused (D27)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const far = Affine.translate(ID_FAR).compose(&Affine.rotate(vec.Y3, ID_FAR_TURN));
+    const moves = MOVES ++ [_]Affine{far};
+    for (ID_HULL_SHIFTS) |shift| for (ID_BOX_SHIFTS) |slide| {
+        var outcomes: [moves.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (moves, 0..) |move, m| {
+            errdefer std.debug.print("the hull shifted {e} in y, the box {e} in x, move {d}\n", .{ shift, slide, m });
+            var operands = try idOperands(shift, slide, &move, &diag);
+            defer for (&operands) |*body| body.deinit();
+            outcomes[m] = try expectStepEitherWay(&operands[0], &operands[1], &diag);
+        }
+        for (outcomes[1..], 1..) |outcome, m| {
+            const unmirrored = outcomes[if (test_moves.of(m).exact()) test_moves.of(m).base else 0];
+            errdefer std.debug.print("the hull shifted {e} in y, the box {e} in x, move {d}: {any}, unmoved or near {any}\n", .{ shift, slide, m, outcome, unmirrored });
             if (test_moves.of(m).exact()) {
                 try testing.expectEqualDeep(unmirrored, outcome);
             } else for (outcome, unmirrored) |op, near| {

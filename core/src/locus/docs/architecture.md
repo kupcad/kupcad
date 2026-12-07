@@ -1729,9 +1729,13 @@ importing only those before it, which the layering test holds):**
   and a union of two 1000-sided prisms took 18% less time.
 - `select.zig`: Mäntylä's table, a coincident face kept once: from `a` where the two faces
   are in one plane (one record, D28, so either copy merges alike), else the copy whose face's
-  plane holds the region more closely, a tie to rounding by the boolean's tie rule
-  (`planar_faces.TieFace.before`: of faces facing alike the inner plane, then the finer
-  zone's, then the first operand's; `Classified.represents`; the first operand's made the result hang on the operands' order
+  plane holds the region more closely, a tie to the rounding at the largest coordinate the
+  tolerance takes (`canonical.tieToRounding`; to the placement's, a triangle held 7.060e-7
+  and 7.049e-7 off a hull's face and a box's side kept the side's copy in place and the
+  hull's 3e5 out, a vertex more: find id, 2026-12-07) by the boolean's tie rule
+  (`planar_faces.TieFace.beforeAlong`: the inner plane at the region's centroid, read
+  along each face's outward normal where the two face alike, though not parallel, then the
+  finer zone's, then the first operand's; `Classified.represents`; the first operand's made the result hang on the operands' order
   where the faces are two planes, 2026-11-15). A coplanar group's plane is chosen alike, by
   what it moves (D28, 2026-11-16), a tie to the rounding at the largest coordinate the
   tolerance takes, not the placement's (find fl, 2026-11-29), the tie rule's inner plane

@@ -3220,6 +3220,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // spur in the top's loop: the edge left, too short (a spur copy leaves its loop as
         // the edge collapses, `simplify.collapsible`, `euler.kevMergeCopies`)
         "solids 1 4 2 2 3 1 4 3 3 3 1 2 4 4 3 2 3 11 13 4 1 1 3 0 4 4 1 4 3 3 4 1 1 4 2 10 0 13 14 1",
+        // The locus session on b2ca647d (id, run 110360): hull ∪ box ∪ wall ∪ box a vertex
+        // more moved whole 3e5 out: a triangle by the hull's corner on the last box's side,
+        // twins of the hull's face and the side, held 1.1e-9 more closely by the side, the
+        // side's copy kept in place and the hull's far out, a tie to the placement's rounding
+        // broken by the operands' order (a tie to the rounding at the largest coordinate,
+        // broken by the inner plane at the region's centroid, `classify.represents`)
+        "solids 1 8 2 1 3 0 0 0 2 2 2 2 0 0 2 0 0 1 2 2 1 0 4 2 1 3 0 2 5 0 2 0 1 -2 3 14 6 3 1 0 2 3 1 3 1 3 0 0 0 2 4 5 8 5 0 2 3 1 5 4 1 3 4 1 3 1 1 3 0 3 3 5 2 10 8 0 2 0 1 3 1 3 0 3 0 2 0 1 0 10 10 2 0 1 6 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
