@@ -740,51 +740,16 @@ fn validRings(points: []const Vec2, starts: []const u32) bool {
     return true;
 }
 
-/// Whether the check refuses `polygon`, having checked that it does exactly when some pair
-/// of its edges crosses or touches (the scan over every pair).
+/// Whether the sweeps find a pair of `polygon`'s edges that cross or touch, having
+/// checked that they do exactly when the scan over every pair finds one.
 fn expectCheckAsScan(polygon: Polygon) !bool {
-    var diag = Diagnostics.init(testing.allocator);
-    defer diag.deinit();
-    const refused = if (triangulate.expectNoCrossing(testing.allocator, polygon, &diag)) false else |err| switch (err) {
-        error.InvalidInput => true,
-        else => return err,
-    };
-    const scan = anyPairMeets(polygon);
-    if (refused != scan) {
-        std.debug.print("the check {} where the scan {}: {any} {any}\n", .{ refused, scan, polygon.points, polygon.starts });
+    const swept = try triangulate.crossingPair(testing.allocator, polygon, true);
+    const scanned = try triangulate.crossingPair(testing.allocator, polygon, false);
+    if ((swept == null) != (scanned == null)) {
+        std.debug.print("the sweeps found {any} where the scan found {any}: {any} {any}\n", .{ swept, scanned, polygon.points, polygon.starts });
         return error.TestUnexpectedResult;
     }
-    return refused;
-}
-
-/// The scan: every pair of edges asked whether they cross or an end of one is inside the
-/// other to D27's band at the rings' coordinates, a turn of a ring no touch.
-fn anyPairMeets(polygon: Polygon) bool {
-    const points = polygon.points;
-    var size: f64 = 0;
-    for (points) |p| size = @max(size, @abs(p[0]), @abs(p[1]));
-    const band = canonical.Comparison.distance(0, 0, size).band;
-    for (0..points.len) |i| for (i + 1..points.len) |j| {
-        const ni = nextInRing(polygon, i);
-        const nj = nextInRing(polygon, j);
-        const a = points[i];
-        const b = points[ni];
-        const c = points[j];
-        const d = points[nj];
-        if (triangulate.cross(a, b, c, d)) return true;
-        if (ni == j or nj == i) continue;
-        if (triangulate.insideTo(c, a, b, band) or triangulate.insideTo(d, a, b, band) or triangulate.insideTo(a, c, d, band) or triangulate.insideTo(b, c, d, band)) return true;
-    };
-    return false;
-}
-
-fn nextInRing(polygon: Polygon, i: usize) usize {
-    for (0..polygon.rings()) |r| {
-        const first = polygon.starts[r];
-        const last = polygon.starts[r + 1] - 1;
-        if (i >= first and i <= last) return if (i == last) first else i + 1;
-    }
-    unreachable;
+    return swept != null;
 }
 
 /// A rectangle 8 by 6 whose bottom edge runs at `angle` about `offset`, and a triangle in

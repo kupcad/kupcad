@@ -3070,7 +3070,11 @@ end to end where rings touch (Shamos–Hoey and a treap, `spatial/treap.zig`, wh
 removal goes by the edge, not by a search; the star from 3.3 million steps to 135,000). And the overlay's broad phase swept along x alone, a grid of rings asking every
 pair of a column (`boxPairs` and `vertexPairs` sweep along x with the boxes crossed in
 an interval tree on y, and sort the pairs found, so `cutPair` and `cutAt` are asked the
-same pairs in the same order as before, each bound compared as it was rounded).
+same pairs in the same order as before, each bound compared as it was rounded). Each of these indexes is built only past 32 elements (`SCAN_MOST` in overlay.zig
+and triangulate.zig): under it the scan, which asks the same pairs in the same order
+(the tests compare the two), costs less than building them, and most overlays and faces
+are a few edges (the bench's pegs make 12,854 overlay passes of 5 edges on average; built
+every time, the indexes made that case 20% slower).
 
 **CI.** Locus's own `zig build test` runs in Debug and ReleaseSafe on Linux, macOS and
 Windows, and under wasmtime for `wasm32-wasi`, in KupCAD's workflow; allocation-failure

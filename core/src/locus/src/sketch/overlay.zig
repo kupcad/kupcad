@@ -38,6 +38,13 @@ const MAX_DEGREE: usize = 1 << 16;
 /// Passes of cutting at most (`cutAll`): two in practice, the second finding what the
 /// first pass's cuts moved.
 const MAX_CUT_PASSES: usize = 8;
+/// The most given edges (or a nesting's segments) asked by a scan rather than an index
+/// (`boxPairs`, `vertexPairs`, `NestSearch`): both ask the same pairs in the same order
+/// and keep the same hit (the overlay tests compare them), and under this many the scan's
+/// few comparisons cost less than building the index; most overlays are a face's few
+/// edges (the bench's 64 pegs make 12,854 passes of 5 edges on average, and the indexes
+/// built for each made the case 20% slower, 2026-12-07).
+const SCAN_MOST: usize = 32;
 /// How far past an arc's end an angle may be and still count as on it, in radians.
 const SPAN_SLACK: f64 = 1e-9;
 /// How far along its curve a half-edge is sampled for the order about its origin, in
@@ -650,7 +657,8 @@ pub const Overlay = struct {
         // Broad phase: the edges by their box's least x, each against the ones that follow
         // whose boxes may meet it, in that order (`boxPairs`: a sweep along x with the boxes
         // it crosses in an interval tree on y, so a grid of rings asks the pairs that meet
-        // and not every pair of a column, as a sweep along x alone did). The boxes reach past the zone by D27's band at
+        // and not every pair of a column, as a sweep along x alone did; up to `SCAN_MOST`
+        // edges, the scan along x, which asks the same pairs in the same order). The boxes reach past the zone by D27's band at
         // the inputs' size (`reach`), so that every pair a decision at the zone could put
         // within it, or at it to rounding, is asked: grown by the zone alone, the boxes'
         // own comparison decided a pair the zone apart to rounding first, one way in one
@@ -695,17 +703,30 @@ pub const Overlay = struct {
         const reach = self.tol.zone + canonical.Comparison.distance(0, self.tol.zone, self.sizeAt(size)).band;
         std.mem.sort(u32, order_by_x, boxes, byMinX);
         // Each box's reach across y and along x, as the comparisons have them
-        const lo = try allocator.alloc(f64, firsts);
+        // Each box's reach across y, as the comparisons have it (the sweeps')
+        const sweep = firsts > SCAN_MOST;
+        const lo = try allocator.alloc(f64, if (sweep) firsts else 0);
         defer allocator.free(lo);
-        const hi = try allocator.alloc(f64, firsts);
+        const hi = try allocator.alloc(f64, if (sweep) firsts else 0);
         defer allocator.free(hi);
-        for (order_by_x, lo, hi) |i, *l, *h| {
-            l.* = boxes[i].min[1] - reach;
-            h.* = boxes[i].max[1] + reach;
+        if (sweep) {
+            for (order_by_x, lo, hi) |i, *l, *h| {
+                l.* = boxes[i].min[1] - reach;
+                h.* = boxes[i].max[1] + reach;
+            }
+            var pairs = try boxPairs(allocator, order_by_x, boxes, lo, hi, reach);
+            defer pairs.deinit(allocator);
+            for (pairs.items) |pair| try self.cutPair(order_by_x[pair[0]], order_by_x[pair[1]], &cuts, &crossings);
+        } else {
+            for (order_by_x, 0..) |i, k| {
+                for (order_by_x[k + 1 ..]) |j| {
+                    work.add(.overlay_pairs, 1);
+                    if (boxes[j].min[0] > boxes[i].max[0] + reach) break;
+                    if (boxes[j].min[1] > boxes[i].max[1] + reach or boxes[j].max[1] < boxes[i].min[1] - reach) continue;
+                    try self.cutPair(i, j, &cuts, &crossings);
+                }
+            }
         }
-        var pairs = try boxPairs(allocator, order_by_x, boxes, lo, hi, reach);
-        defer pairs.deinit(allocator);
-        for (pairs.items) |pair| try self.cutPair(order_by_x[pair[0]], order_by_x[pair[1]], &cuts, &crossings);
         try self.weldCrossings(crossings.items, &cuts);
         // Every vertex within the zone of a given edge is a cut on it, whichever pair
         // made the vertex: a crossing computed from one of two coincident edges and not
@@ -713,14 +734,31 @@ pub const Overlay = struct {
         // from either end) would otherwise split one and not the other, and the map
         // would not be planar. The vertices by x, each edge against those within reach of
         // its box, edge by edge in the order above and each edge's vertices by x
-        // (`vertexPairs`)
+        // (`vertexPairs`; for a few edges each box's range binary-searched)
         const by_x = try allocator.alloc(u32, self.points.items.len);
         defer allocator.free(by_x);
         for (by_x, 0..) |*v, i| v.* = @intCast(i);
         std.mem.sort(u32, by_x, self.points.items, byPointX);
-        var near = try vertexPairs(allocator, order_by_x, boxes, lo, hi, reach, self.points.items, by_x);
-        defer near.deinit(allocator);
-        for (near.items) |pair| try self.cutAt(@intCast(order_by_x[pair[0]]), by_x[pair[1]], &cuts);
+        if (sweep) {
+            var near = try vertexPairs(allocator, order_by_x, boxes, lo, hi, reach, self.points.items, by_x);
+            defer near.deinit(allocator);
+            for (near.items) |pair| try self.cutAt(@intCast(order_by_x[pair[0]]), by_x[pair[1]], &cuts);
+        } else for (order_by_x) |i| {
+            const box = boxes[i];
+            var at: usize = 0;
+            var end: usize = by_x.len;
+            while (at < end) {
+                const mid = (at + end) / 2;
+                if (self.points.items[by_x[mid]][0] < box.min[0] - reach) at = mid + 1 else end = mid;
+            }
+            while (at < by_x.len and self.points.items[by_x[at]][0] <= box.max[0] + reach) : (at += 1) {
+                work.add(.overlay_pairs, 1);
+                const v = by_x[at];
+                const y = self.points.items[v][1];
+                if (y < box.min[1] - reach or y > box.max[1] + reach) continue;
+                try self.cutAt(@intCast(i), v, &cuts);
+            }
+        }
         // Each given edge's cuts in order along it, the pieces as edges
         std.mem.sort(Cut, cuts.items, {}, Cut.lessThan);
         // Two vertices cut onto one edge at one foot to rounding have no order along it
@@ -2357,7 +2395,7 @@ pub fn nestCycles(allocator: std.mem.Allocator, segments: []const Segment, start
     const n = areas.len;
     const parent = try allocator.alloc(u32, n);
     defer allocator.free(parent);
-    var search = try NestSearch.init(allocator, segments);
+    var search = try NestSearch.init(allocator, if (segments.len > SCAN_MOST) segments else &.{});
     defer search.deinit(allocator);
     for (0..n) |i| {
         owner[i] = UNBOUNDED;
@@ -2390,7 +2428,8 @@ pub fn nestCycles(allocator: std.mem.Allocator, segments: []const Segment, start
                 }
             }
         }
-        if (try search.nearest(allocator, v, v_at, zone)) |hit| parent[i] = hit.cycle;
+        const nearest = if (segments.len > SCAN_MOST) try search.nearest(allocator, v, v_at, zone) else try nearestByScan(allocator, segments, v, v_at, zone);
+        if (nearest) |hit| parent[i] = hit.cycle;
     }
     for (0..n) |i| {
         if (areas[i] > 0) continue;
@@ -2532,10 +2571,12 @@ const NestSearch = struct {
 };
 
 /// The hit `consider` keeps over every segment the ray from `v` crosses, in their order:
-/// what `NestSearch.nearest` finds without the scan, for the tests that hold the two alike.
+/// what `NestSearch.nearest` finds without the scan, taken for a few segments
+/// (`SCAN_MOST`), and by the tests that hold the two alike.
 pub fn nearestByScan(allocator: std.mem.Allocator, segments: []const Segment, v: Vec2, v_at: Crossing, zone: f64) error{OutOfMemory}!?Hit {
     var hits: std.ArrayList(NestSearch.Kept) = .empty;
     defer hits.deinit(allocator);
+    work.add(.overlay_nest, segments.len);
     for (segments, 0..) |s, index| try hitsOf(allocator, s, @intCast(index), v, v_at, zone, &hits);
     var best: ?Hit = null;
     for (hits.items) |kept| consider(&best, kept.hit, v[1]);

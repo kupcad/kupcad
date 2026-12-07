@@ -34,6 +34,12 @@ const NONE: u32 = std.math.maxInt(u32);
 const MAX_POINTS: usize = 1 << 29;
 /// A triangle's side `i` runs from its vertex `i` to its vertex `i + 1`.
 const SIDES = 3;
+/// The most points whose crossing check asks every pair of edges rather than sweeping
+/// (`crossingPair`): both find a pair exactly when one meets (the triangulator's tests
+/// compare them), and under this many the scan costs less than the sweeps' sorting and
+/// trees (most of a boolean's faces are a few edges; the sweeps alone made the bench's
+/// prisms 5% slower, 2026-12-07).
+const SCAN_MOST: usize = 32;
 /// How far from a point, in D27's bands at the rings' coordinates, the crossing check looks
 /// for an edge it may touch (`expectNoCrossing`): a point within one band of an edge's
 /// inside lies within √2 bands of it along either axis, or of an end of it.
@@ -393,8 +399,8 @@ fn trianglesArea(points: []const Vec2, triangles: []const [3]u32) Area {
 /// thick, the outer arc's one chord passing through the inner arc's top to 2.5e-17; the
 /// 2D chain fuzzer's find cw, 2026-11-22); refused, the arcs are refined and the chords
 /// part. Two edges of one point (a ring's turn, `tessellate.foldsBack`'s when it folds
-/// back) are not compared so. Every pair of edges is asked so, as one scan over all the
-/// pairs would, in time `n log n` (a star's or a gear's long edges, which a grid of their
+/// back) are not compared so. Every pair of edges is asked so, by a scan over all the
+/// pairs for a few points (`SCAN_MOST`), else in time `n log n` (a star's or a gear's long edges, which a grid of their
 /// boxes bucketed in every cell they covered, made the work past quadratic): crossings by
 /// Shamos and Hoey's sweep (BKOS §2.1; the topmost crossing's two edges are neighbours in
 /// the status just above it, or a point between them touches one), with the exact turns;
@@ -402,7 +408,15 @@ fn trianglesArea(points: []const Vec2, triangles: []const [3]u32) Area {
 /// sweep's status at the point's height those within the reach of it across (an edge
 /// steeper than a diagonal lies there), in a second sweep a quarter turned those flatter,
 /// and the edges ending near it, by the points sorted (`Rings`).
-pub fn expectNoCrossing(allocator: std.mem.Allocator, polygon: Polygon, diag: *Diagnostics) Error!void {
+fn expectNoCrossing(allocator: std.mem.Allocator, polygon: Polygon, diag: *Diagnostics) Error!void {
+    const pair = try crossingPair(allocator, polygon, polygon.points.len > SCAN_MOST) orelse return;
+    return notSimpleCount(diag, pair[0], pair[1]);
+}
+
+/// A pair of the rings' edges, the lesser first, that cross or touch (`Rings.meet`), or
+/// null when none do: by the sweeps (`sweep`), or by asking every pair, which the check
+/// takes for a few points and the tests hold the sweeps to.
+pub fn crossingPair(allocator: std.mem.Allocator, polygon: Polygon, sweep: bool) Error!?[2]u32 {
     const points = polygon.points;
     const n = points.len;
     var size: f64 = 0;
@@ -422,13 +436,20 @@ pub fn expectNoCrossing(allocator: std.mem.Allocator, polygon: Polygon, diag: *D
         }
     }
     const rings: Rings = .{ .points = points, .next = next, .prev = prev, .band = band, .reach = TOUCH_REACH * band };
-    if (try rings.sweep(allocator, points, true)) |pair| return notSimpleCount(diag, pair[0], pair[1]);
+    if (!sweep) {
+        for (0..n) |i| for (i + 1..n) |j| {
+            work.add(.mesh_steps, 1);
+            if (rings.meet(@intCast(i), @intCast(j))) return .{ @intCast(i), @intCast(j) };
+        };
+        return null;
+    }
+    if (try rings.sweep(allocator, points, true)) |pair| return pair;
     // The second sweep a quarter turned, (x, y) to (−y, x): exact, and the turns' signs kept
     const turned = try allocator.alloc(Vec2, n);
     defer allocator.free(turned);
     for (points, turned) |p, *t| t.* = .{ -p[1], p[0] };
-    if (try rings.sweep(allocator, turned, false)) |pair| return notSimpleCount(diag, pair[0], pair[1]);
-    if (try rings.nearEnds(allocator)) |pair| return notSimpleCount(diag, pair[0], pair[1]);
+    if (try rings.sweep(allocator, turned, false)) |pair| return pair;
+    return rings.nearEnds(allocator);
 }
 
 /// The rings as `expectNoCrossing` asks them: edge `i` runs from point `i` to `next[i]`.
@@ -625,7 +646,7 @@ const Status = struct {
 
 /// Whether segments `a b` and `c d` cross: each one's ends strictly either side of the
 /// other's line.
-pub fn cross(a: Vec2, b: Vec2, c: Vec2, d: Vec2) bool {
+fn cross(a: Vec2, b: Vec2, c: Vec2, d: Vec2) bool {
     const c_side = predicates.orient2d(a, b, c);
     const d_side = predicates.orient2d(a, b, d);
     if (c_side == 0 or d_side == 0 or (c_side > 0) == (d_side > 0)) return false;
@@ -637,7 +658,7 @@ pub fn cross(a: Vec2, b: Vec2, c: Vec2, d: Vec2) bool {
 /// Whether `p` lies inside segment `a b` to within `band`: within `band` of its line, and
 /// along it more than `band` from either end (a point at an end is a ring through a point
 /// twice, or a hole touching the outer loop, no touch).
-pub fn insideTo(p: Vec2, a: Vec2, b: Vec2, band: f64) bool {
+fn insideTo(p: Vec2, a: Vec2, b: Vec2, band: f64) bool {
     const along = vec.sub2(b, a);
     const length = vec.length2(along);
     if (!(length > 2 * band)) return false;
