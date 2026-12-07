@@ -220,10 +220,11 @@ pub const Builder = struct {
 /// a cavity's faces, sewn as an outer shell's, face into it. One rule for the builders of
 /// voids, the boolean's assembly and a revolved sheet with a hole.
 pub fn markVoids(body: *Body, diag: *Diagnostics) Error!void {
+    const place = integrals.placeOf(body);
     var shells = traverse.Shells.init(body);
     while (shells.next() catch return diagnostics.corrupt(diag, "the body")) |s| {
         if (body.shell(s).kind != .outer) continue;
-        if (try integrals.shellSense(body, s, .{}, diag) < 0) body.shell(s).kind = .void;
+        if (try integrals.shellSense(body, s, place, .{}, diag) < 0) body.shell(s).kind = .void;
     }
 }
 

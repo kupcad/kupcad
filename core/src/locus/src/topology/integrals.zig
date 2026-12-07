@@ -96,9 +96,11 @@ pub fn shell(body: *const Body, s: types.ShellIndex, place: Place, options: diag
 /// checker). The quadrature's coarse pass settles the sign unless the volume is within
 /// what its two rules differed by; then the measure's own precision does. A planar face
 /// is exact either way. The checker takes it of every body built, so a cylinder no longer
-/// pays the measure's 125 points a UV triangle to be found facing out (34 here).
-pub fn shellSense(body: *const Body, s: types.ShellIndex, options: diagnostics.Options, diag: *Diagnostics) Error!f64 {
-    const place = placeOf(body);
+/// pays the measure's 125 points a UV triangle to be found facing out (34 here). `place` is
+/// the body's (`placeOf`), taken once by a caller asking of every shell: taken here, a body
+/// of many shells (a sketch's islands, a plate's pegs) measured its whole box once a shell,
+/// work growing as the square of the shells (the complexity guards, 2026-12-07).
+pub fn shellSense(body: *const Body, s: types.ShellIndex, place: Place, options: diagnostics.Options, diag: *Diagnostics) Error!f64 {
     const coarse = try measure(body, s, place, SENSE, options, diag);
     if (@abs(coarse.volume) > coarse.volume_error) return coarse.volume;
     return (try measure(body, s, place, MEASURE, options, diag)).volume;

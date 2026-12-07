@@ -270,7 +270,7 @@ test "integrals: a shell's sense is its measure's sign, the coarse rules' where 
         const place = integrals.placeOf(body);
         var shells = traverse.Shells.init(body);
         while (try shells.next()) |s| {
-            const sense = try integrals.shellSense(body, s, .{}, &diag);
+            const sense = try integrals.shellSense(body, s, integrals.placeOf(body), .{}, &diag);
             const measure = (try integrals.shell(body, s, place, .{}, &diag)).volume;
             try testing.expectEqual(measure > 0, sense > 0);
             try testing.expectApproxEqRel(measure, sense, 1e-6);

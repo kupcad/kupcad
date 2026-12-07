@@ -814,6 +814,7 @@ const Checker = struct {
         defer xyz.deinit(self.allocator);
         var scratch = diagnostics.Diagnostics.init(self.allocator);
         defer scratch.deinit();
+        const place = integrals.placeOf(b);
         var shells = traverse.Shells.init(b);
         while (shells.next() catch return) |s| {
             var faces = traverse.Faces.init(b, s);
@@ -852,7 +853,7 @@ const Checker = struct {
                 }
             }
             // A body the structural rules found broken measures nothing
-            const volume = integrals.shellSense(b, s, .{}, &scratch) catch |err| switch (err) {
+            const volume = integrals.shellSense(b, s, place, .{}, &scratch) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => return,
             };
