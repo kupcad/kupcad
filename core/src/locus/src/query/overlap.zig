@@ -275,7 +275,7 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
             // height, the face is no candidate, and needs no placing in it
             if (!(@abs(h) < within + band)) continue;
             const asked = try faces.of(f, diag);
-            if (asked.hasCorner(vertex)) continue;
+            if (faces.hasCorner(asked, vertex)) continue;
             const foot = vec.addScaled(p, plane.n, -h);
             const uv = in_face.uvOf(body, f, foot);
             const place = if (asked.edges) |*i| try i.classify(body, foot, uv, diag) else try in_face.classify(body, f, foot, uv, 0, diag);
@@ -335,23 +335,27 @@ const FacesAsked = struct {
     body: *const Body,
     reach: f64,
     slots: []?Asked = &.{},
+    /// Every face's corners, each face's sorted, side by side (one list, not one a face:
+    /// a polyhedron of 2,000 triangles took twice as long allocating each its own).
+    corners: std.ArrayList(u32) = .empty,
 
     const Asked = struct {
-        /// Its loops' starts and lone vertices.
-        corners: []u32,
+        /// Its loops' starts and lone vertices: `corners[start..][0..len]`.
+        start: u32,
+        len: u32,
         edges: ?face_edges.FaceEdges,
-
-        fn hasCorner(self: *const Asked, v: types.VertexIndex) bool {
-            return std.sort.binarySearch(u32, self.corners, @backingInt(v), orderU32) != null;
-        }
     };
 
     fn deinit(self: *FacesAsked) void {
         for (self.slots) |*slot| if (slot.*) |*asked| {
-            self.allocator.free(asked.corners);
             if (asked.edges) |*i| i.deinit(self.allocator);
         };
         self.allocator.free(self.slots);
+        self.corners.deinit(self.allocator);
+    }
+
+    fn hasCorner(self: *const FacesAsked, asked: *const Asked, v: types.VertexIndex) bool {
+        return std.sort.binarySearch(u32, self.corners.items[asked.start..][0..asked.len], @backingInt(v), orderU32) != null;
     }
 
     fn of(self: *FacesAsked, f: types.FaceIndex, diag: *Diagnostics) Error!*const Asked {
@@ -361,22 +365,21 @@ const FacesAsked = struct {
         }
         const slot = &self.slots[@backingInt(f)];
         if (slot.*) |*asked| return asked;
-        var corners: std.ArrayList(u32) = .empty;
-        defer corners.deinit(self.allocator);
+        const start = self.corners.items.len;
+        errdefer self.corners.shrinkRetainingCapacity(start);
         var count: usize = 0;
         var loops = traverse.Loops.init(self.body, f);
         while (loops.next() catch return corrupt(diag)) |l| {
-            if (self.body.loop(l).vertex != .none) try corners.append(self.allocator, @backingInt(self.body.loop(l).vertex));
+            if (self.body.loop(l).vertex != .none) try self.corners.append(self.allocator, @backingInt(self.body.loop(l).vertex));
             var it = traverse.Coedges.init(self.body, l);
             while (it.next() catch return corrupt(diag)) |c| {
-                try corners.append(self.allocator, @backingInt(self.body.coedgeStart(c)));
+                try self.corners.append(self.allocator, @backingInt(self.body.coedgeStart(c)));
                 count += 1;
             }
         }
-        std.mem.sort(u32, corners.items, {}, std.sort.asc(u32));
-        var edges: ?face_edges.FaceEdges = if (count >= face_edges.INDEXED_AT_LEAST) try face_edges.FaceEdges.build(self.allocator, self.body, f, self.reach, diag) else null;
-        errdefer if (edges) |*i| i.deinit(self.allocator);
-        slot.* = .{ .corners = try corners.toOwnedSlice(self.allocator), .edges = edges };
+        std.mem.sort(u32, self.corners.items[start..], {}, std.sort.asc(u32));
+        const edges: ?face_edges.FaceEdges = if (count >= face_edges.INDEXED_AT_LEAST) try face_edges.FaceEdges.build(self.allocator, self.body, f, self.reach, diag) else null;
+        slot.* = .{ .start = @intCast(start), .len = @intCast(self.corners.items.len - start), .edges = edges };
         return &slot.*.?;
     }
 };
