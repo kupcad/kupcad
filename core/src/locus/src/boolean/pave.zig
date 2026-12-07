@@ -84,14 +84,6 @@ const MAX_CLIPPED = 64;
 /// the warning that the result will have faces that thin.
 const NEARLY_COPLANAR: f64 = 100;
 
-/// The squared sine of the angle under which two edges count as parallel for edge–edge:
-/// their crossing, if any, lies along an overlap that vertex–edge already split. A guard
-/// of `closestOnLines`' denominator, deciding no distance (whether two edges meet is their
-/// gap against the tolerance, `Decider.within`), so not a tolerance (source_test.zig's
-/// `NAMED_EPSILONS`). It lies under the denominator's own rounding (a few ε of `a·c`):
-/// between the two the lines' nearest points carry that rounding.
-const PARALLEL: f64 = 1e-20;
-
 /// No merged vertex.
 pub const NONE: u32 = std.math.maxInt(u32);
 
@@ -3770,18 +3762,26 @@ pub fn middle(a_given: Vec3, b_given: Vec3) Vec3 {
 }
 
 /// The parameters along two lines `p + s·d` and `q + u·e` of their closest points; null
-/// when they are parallel.
-fn closestOnLines(p: Vec3, d: Vec3, q: Vec3, e: Vec3) ?[2]f64 {
-    const r = vec.sub(p, q);
-    const a = vec.dot(d, d);
-    const b = vec.dot(d, e);
-    const c = vec.dot(e, e);
-    const f = vec.dot(e, r);
-    const g = vec.dot(d, r);
-    const denom = a * c - b * b;
-    // Parallel: the cross product's square against the lengths' (sin² of the angle)
-    if (denom <= PARALLEL * a * c) return null;
-    return .{ (b * f - c * g) / denom, (a * f - b * g) / denom };
+/// when they are parallel to rounding. From the cross product `n = d × e`, whose square is
+/// the closed form's denominator `|d|²|e|² − (d·e)²` without its cancellation: written as
+/// that difference, the denominator's own rounding (a few ε of `|d|²|e|²`) swamped it
+/// for edges under about 1.2e-7 rad apart, and their crossing parameters were rounding
+/// noise, a crossing of a box's edges 1.9 along one where it was at 2, null below 1e-10 rad
+/// where the lines' crossing was defined (the audit of 2026-12-07, pave `PARALLEL`); from
+/// the cross product a parameter carries the rounding the problem itself does, of order
+/// ε over the angle. Parallel is `|n|` zero to its rounding, D27's band at the size of its
+/// terms (`canonical.roundingAt` of `|d|·|e|`, a sine under 64 ε): the direction of `n`
+/// is then a rounding's and the crossing has no answer. Whether edges meet is not decided
+/// here but by the gap between the two points against the tolerance (`crossingOf`).
+pub fn closestOnLines(p: Vec3, d: Vec3, q: Vec3, e: Vec3) ?[2]f64 {
+    const n = vec.cross(d, e);
+    const nn = vec.dot(n, n);
+    const band = canonical.roundingAt(1);
+    if (!(nn > band * band * vec.dot(d, d) * vec.dot(e, e))) return null;
+    // The closest point on each line is where the plane through the other line along `n`
+    // crosses it: `s = ((q − p) × e)·n / |n|²`, `u = ((q − p) × d)·n / |n|²`
+    const r = vec.sub(q, p);
+    return .{ vec.dot(vec.cross(r, e), n) / nn, vec.dot(vec.cross(r, d), n) / nn };
 }
 
 fn orderU32(key: u32, item: u32) std.math.Order {

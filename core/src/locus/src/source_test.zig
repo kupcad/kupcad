@@ -71,9 +71,7 @@ const EPSILON_FREE_EXEMPT = [_][]const u8{ "math/", "tolerance.zig", "diagnostic
 const DECIDING = [_][]const u8{ "boolean/", "intersect/", "topology/check.zig" };
 
 /// The named epsilons of `DECIDING`'s files and why each is no tolerance.
-const NAMED_EPSILONS = [_]struct { path: []const u8, name: []const u8, reason: []const u8 }{
-    .{ .path = "boolean/pave.zig", .name = "PARALLEL", .reason = "a guard of a closed form's denominator (sin² of two edges' angle), under which the lines' nearest points have no answer; whether edges meet is decided by the gap against the tolerance (`Decider.within`), and edges along each other by vertex–edge" },
-};
+const NAMED_EPSILONS = [_]struct { path: []const u8, name: []const u8, reason: []const u8 }{};
 
 /// The standard library's inverse trigonometry goes through math/trig.zig, whose barrier
 /// keeps the wasm32 backend from a constant it cannot select (the file says how).

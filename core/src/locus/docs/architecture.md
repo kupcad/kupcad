@@ -621,8 +621,13 @@ edge is judged where the paves decide it (§9.1's canary), never on a made body.
 A tolerance is written as a number only in tolerance.zig, diagnostics.zig, canonical's
 bands and math/; elsewhere an epsilon is a named constant at the top of its file with a
 doc comment, and where topology is decided (the boolean, the intersectors, the checker) a
-named one too is listed with why it decides no distance (source_test.zig, "Tolerances":
-pave's `PARALLEL`, a denominator's guard). The source test reads the code with comments
+named one too is listed with why it decides no distance (source_test.zig, "Tolerances").
+A denominator is guarded by its own rounding, D27's band at its terms' size, never by a
+number under it: pave's `PARALLEL` (1e-20 on `|d|²|e|² − (d·e)²`) lay below that
+difference's rounding, so edges 1e-10 to 1.2e-7 rad apart had crossing parameters of
+rounding noise; `closestOnLines` now takes the cross product, whose square is the same
+denominator without the cancellation, and calls lines parallel when it is zero to its
+rounding (the audit of 2026-12-07). The source test reads the code with comments
 and strings blanked, so an epsilon in a function's body, a local constant's included,
 fails it (research/brepkit-booleans.md, idea 10).
 
@@ -1400,8 +1405,9 @@ importing only those before it, which the layering test holds):**
   `2·xsect` is not split but refused, `TooSmallEdge` naming it; both lengths decided as
   every distance is, a foot at a strip's bound to rounding refused `at_tolerance`, D27, as
   it was a pave or the strip's refusal by the rounding a placement moved, 2026-11-18);
-  edge–edge by the closest points of the two lines, within `xsect` and both edges' gaps
-  (`edgesMeet`; by `xsect` alone a box's edge between corners with gaps of 3.5e-5, its
+  edge–edge by the closest points of the two lines (from their directions' cross
+  product, parallel only when it is zero to its rounding: `closestOnLines`), within `xsect`
+  and both edges' gaps (`edgesMeet`; by `xsect` alone a box's edge between corners with gaps of 3.5e-5, its
   face in another's plane by them, missed that face's edge crossing it, 2026-11-16; a
   crossing whose vertex would lie past the zone from both refused, `gap_too_large`, as a
   ball past it is; the pairs taken nearest first, so which crossing a merged vertex stands

@@ -15,6 +15,7 @@ const transform = @import("../construct/transform.zig");
 const mat = @import("../math/mat.zig");
 const in_face = @import("../query/in_face.zig");
 const pave = @import("pave.zig");
+const canonical = @import("../geometry/canonical.zig");
 const incidence = @import("../geometry/incidence.zig");
 const imprint = @import("imprint.zig");
 const classify = @import("classify.zig");
@@ -38,6 +39,15 @@ const PIECE_ENDS_CASES = [_]struct { a: Vec3, b: Vec3, q: Vec3 }{
 /// x = 1, then one inside the partner, one outside it, or none; and whether the samples put
 /// the fragment inside the partner.
 const PROBE_AT: Vec3 = .{ 1 - 2e-5, 2, 1 };
+/// The angles, in radians, of the test of two lines' closest points across the band where
+/// `|d|²|e|² − (d·e)²` was rounding (the audit of 2026-12-07): under it, through it (1e-10 to
+/// 1.2e-7) and above it; and the angles the cross product's rounding takes for parallel.
+const NEAR_PARALLEL_ANGLES = [_]f64{ 1e-11, 1e-10, 1e-9, 1e-8, 1e-7, 1.2e-7, 1e-6 };
+const PARALLEL_TO_ROUNDING_ANGLES = [_]f64{ 0, 1e-16, 1e-15 };
+/// Where the lines cross along the first, from its start (`d` is 2 long): near its start,
+/// in its middle, past its end; and where along the second.
+const CROSSING_ALONG = [_]f64{ 0x1p-10, 1, 6 };
+const SECOND_ALONG = [_]f64{ 0x1p-10, 0.5, 3 };
 const PROBE_CASES = [_]struct { next: ?Vec3, inside: bool }{
     .{ .next = .{ 2, 2, 1 }, .inside = true },
     .{ .next = .{ 0.5, 0.5, 1 }, .inside = false },
@@ -582,4 +592,53 @@ fn fromStart(p0: Vec3, p1: Vec3, q: Vec3) f64 {
     const d = vec.sub(p1, p0);
     const s = std.math.clamp(vec.dot(vec.sub(q, p0), d) / vec.lengthSq(d), 0, 1);
     return vec.distance(q, vec.addScaled(p0, d, s));
+}
+
+test "paves: two edges' closest points are their crossing to rounding at every angle down to the cross product's rounding, near and far from their ends, mirrored, far and either order (the audit of 2026-12-07)" {
+    // The first line from `p` along (2, 0, 0), the second along (2, 2θ, 0) from where it
+    // reaches the first at `x` after `u` of its length: every number exact, so the closest
+    // points are (`x`/2, `u`) to the last bits whatever the angle. From the denominator
+    // `|d|²|e|² − (d·e)²` they were null under 1e-10 rad and rounding noise up to 1.2e-7
+    // (a crossing at 2 read at 1.93, the OCCT spec case's)
+    const places = [_]struct { offset: Vec3, flip: Vec3 }{
+        .{ .offset = .{ 0, 0, 0 }, .flip = .{ 1, 1, 1 } },
+        .{ .offset = .{ 0, 0, 0 }, .flip = .{ -1, 1, 1 } },
+        .{ .offset = .{ 0, 0, 0 }, .flip = .{ 1, -1, 1 } },
+        .{ .offset = .{ 3e5, 0, -2e5 }, .flip = .{ 1, 1, 1 } },
+        .{ .offset = .{ -3e5, 0, 2e5 }, .flip = .{ 1, -1, -1 } },
+    };
+    const band = canonical.roundingAt(1);
+    for (places) |place| for (CROSSING_ALONG) |x| for (SECOND_ALONG) |u| {
+        for (NEAR_PARALLEL_ANGLES) |theta| {
+            const lines = nearParallel(place.offset, place.flip, theta, x, u);
+            const s = x / 2;
+            const st = pave.closestOnLines(lines[0], lines[1], lines[2], lines[3]) orelse return error.TestUnexpectedResult;
+            const ts = pave.closestOnLines(lines[2], lines[3], lines[0], lines[1]) orelse return error.TestUnexpectedResult;
+            try testing.expectApproxEqAbs(s, st[0], band * (1 + s));
+            try testing.expectApproxEqAbs(u, st[1], band * (1 + u));
+            try testing.expectApproxEqAbs(u, ts[0], band * (1 + u));
+            try testing.expectApproxEqAbs(s, ts[1], band * (1 + s));
+        }
+        // Parallel to the cross product's rounding: no crossing either way round
+        for (PARALLEL_TO_ROUNDING_ANGLES) |theta| {
+            const lines = nearParallel(place.offset, place.flip, theta, x, u);
+            try testing.expect(pave.closestOnLines(lines[0], lines[1], lines[2], lines[3]) == null);
+            try testing.expect(pave.closestOnLines(lines[2], lines[3], lines[0], lines[1]) == null);
+        }
+    };
+}
+
+/// Two lines `p + s·d` and `q + t·e` (as `p, d, q, e`) at `theta` crossing at `x` along
+/// the first's direction from `p` (the first's parameter `x`/2) and `u` along the second's,
+/// in the plane z = 0, each coordinate times `flip` and plus `offset`, exact.
+fn nearParallel(offset: Vec3, flip: Vec3, theta: f64, x: f64, u: f64) [4]Vec3 {
+    const d: Vec3 = .{ 2, 0, 0 };
+    const e: Vec3 = .{ 2, 2 * theta, 0 };
+    const p: Vec3 = .{ 0, 0, 0 };
+    const q: Vec3 = .{ x - u * e[0], -u * e[1], 0 };
+    return .{ vec.add(times(p, flip), offset), times(d, flip), vec.add(times(q, flip), offset), times(e, flip) };
+}
+
+fn times(a: Vec3, b: Vec3) Vec3 {
+    return .{ a[0] * b[0], a[1] * b[1], a[2] * b[2] };
 }
