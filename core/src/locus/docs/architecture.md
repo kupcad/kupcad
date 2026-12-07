@@ -2810,6 +2810,24 @@ the table (`-Dupdate-snapshots`) and are the body reader's fuzz seeds too.
   rigid moves; failures are listed by family. A fast tier runs with the tests (about a
   minute in Debug); `-Dedge-matrix=true` runs every value, as the nightly does (some
   3,300 cases, a minute in ReleaseSafe). Its knife family drew find (ag) before the fix.
+- **Mutation sweep of the band and tie sites** (`core/scripts/locus-mutants.py`, M4's
+  closing check, 2026-12-07; brepkit's `cargo mutants` run per diff): every D27 band use
+  and tie (a `Comparison` made, a verdict read, a paves' `Decider` call, `either`/`both`,
+  `sameToRounding`, `tieToRounding`, `roundingAt`, `largestBand`, a band read whole, and
+  the listed branches: `TieFace`'s steps, the weld set's zone tests, `Leaving.upperHalf`,
+  `leavingSide`), each mutated a few ways (the band dropped, doubled, halved; at the
+  tolerance read as the same, as apart, by the exact side; the other connective or one
+  operand; a tie or a branch negated), judged by the integration families alone (the edge
+  matrix in full, the fuzz finds' replays, the ties, degeneracy, coverage, overlay and
+  offset tests, ReleaseSafe), never the unit tests, which pin a site to itself. All sites
+  are rewritten at once into a schema read at run time (`LOCUS_MUTANT`), one build; a
+  clean run traces which mutants would change a value on a judging test's path, and only
+  those run. A mutant is killed when a judging test fails or crashes; one that survives
+  names a missing family case (added) or a decision that cannot change an outcome
+  (reported, to simplify). Scoped: `--file boolean/pave.zig`, `--site <id>`,
+  `--kind tie`, `--in-diff origin/main` (the sites a diff touches);
+  `python3 core/scripts/locus-mutants.py list` shows the sites, `run --jobs N --out r.json`
+  sweeps them, `report r.json` writes the table.
 - **Allocation failure**: every operation under KupCAD's failing-allocator sweep leaves
   nothing allocated and its inputs untouched.
 - **Determinism**: §6.
