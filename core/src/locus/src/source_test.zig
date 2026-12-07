@@ -8,6 +8,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const testing = std.testing;
+const producers_test = @import("producers_test.zig");
 
 /// What the files under `path` (relative to src/; a directory ends in `/`) may import besides
 /// std, builtin, the build's named modules and BASE: paths under these prefixes. A file
@@ -74,6 +75,8 @@ const TEST_HELPERS = [_][]const u8{
     "test_alloc.zig",
     // The test families' moves (only tests import it)
     "test_moves.zig",
+    // Bodies with free-form geometry built by hand for tests (only tests import it)
+    "construct/test_bodies.zig",
     // The checks and measures the test files share (only tests import it)
     "test_helpers.zig",
 };
@@ -345,4 +348,385 @@ test "Layers: an import is resolved against its file, and the longest rule wins"
     try testing.expectEqualStrings("construct/", ruleFor("construct/primitives.zig").?.path);
     try testing.expectEqualStrings("io/", ruleFor("io/step_write.zig").?.path);
     try testing.expect(ruleFor("root.zig") == null);
+}
+
+// ---------------------------------------------------------------------------------------
+// Producers: every public function that hands out a body returns through the closing rules
+
+/// A closing step: what a producer's body passes before it is handed out (docs/
+/// architecture.md §7.1, "one entry for every operation that makes a solid"): the
+/// checker; the made solid's rules (`overlap.refuseMade`, the pinch test and `refuseNear`,
+/// or `refuseNear` after the boolean's own pinch test); its gaps grown to where its edges
+/// lie (`cover`); a sheet's rule (`sketch/overlap.check`).
+const Closing = enum { checker, made_rules, cover, sheet_rule };
+const Closings = std.EnumSet(Closing);
+
+/// The functions that are a closing step, by file and name: reached by a call through the
+/// file's import (`check.run(`) or within the file.
+const CLOSING_STEPS = [_]struct { path: []const u8, name: []const u8, step: Closing }{
+    .{ .path = "topology/check.zig", .name = "run", .step = .checker },
+    .{ .path = "query/overlap.zig", .name = "refuseMade", .step = .made_rules },
+    .{ .path = "query/overlap.zig", .name = "refuseNear", .step = .made_rules },
+    .{ .path = "topology/cover.zig", .name = "coverEdge", .step = .cover },
+    .{ .path = "topology/cover.zig", .name = "coverBody", .step = .cover },
+    .{ .path = "topology/cover.zig", .name = "coverLine", .step = .cover },
+    .{ .path = "topology/cover.zig", .name = "carryLine", .step = .cover },
+    .{ .path = "sketch/overlap.zig", .name = "check", .step = .sheet_rule },
+};
+
+/// What a made solid passes: the checker, the made solid's rules and its gaps covered.
+const MADE: []const Closing = &.{ .checker, .made_rules, .cover };
+/// What a body built from exact numbers passes: the checker (a primitive's features keep the
+/// minimum by construction and its edges lie on its faces, so it takes no made solid's
+/// rules: architecture §7.1, `Builder.made`), and what a sheet the overlay made passes (its
+/// edges meet only at its vertices by the overlay's construction, so the sheet rule, which
+/// is that overlay asked again, is for sheets from outside the kernel).
+const CHECKED: []const Closing = &.{.checker};
+
+/// Every public function under src/ that hands out a body (`Body`, an array or slice of
+/// them), with the closing steps it must reach, or none and the reason it hands out a body
+/// without them. A new producer fails the test until it is listed here; one listed that
+/// no longer exists fails it too.
+const PRODUCERS = [_]struct { at: []const u8, must: []const Closing, reason: []const u8 = "" }{
+    // The builders' finish: the closing step of every builder (check, then cover and the
+    // made solid's rules when an operation made it of its input, `Builder.made`)
+    .{ .at = "construct/primitives.zig:finish", .must = MADE },
+    .{ .at = "construct/primitives.zig:finishWithVoids", .must = MADE },
+    .{ .at = "construct/primitives.zig:box", .must = CHECKED },
+    .{ .at = "construct/primitives.zig:cylinder", .must = CHECKED },
+    .{ .at = "construct/primitives.zig:sphere", .must = CHECKED },
+    .{ .at = "construct/primitives.zig:cone", .must = CHECKED },
+    .{ .at = "construct/primitives.zig:torus", .must = CHECKED },
+    .{ .at = "construct/primitives.zig:polygon", .must = CHECKED },
+    .{ .at = "construct/primitives.zig:square", .must = CHECKED },
+    .{ .at = "construct/primitives.zig:circle", .must = CHECKED },
+    .{ .at = "construct/primitives.zig:polygonsEvenOdd", .must = CHECKED },
+    .{ .at = "construct/primitives.zig:outlines", .must = CHECKED },
+    .{ .at = "construct/primitives.zig:polyhedron", .must = MADE },
+    .{ .at = "construct/hull.zig:hull", .must = MADE },
+    .{ .at = "construct/sweep.zig:extrude", .must = MADE },
+    .{ .at = "construct/sweep.zig:revolve", .must = MADE },
+    .{ .at = "construct/transform.zig:transform", .must = MADE },
+    .{ .at = "boolean/pipeline.zig:boolean", .must = MADE },
+    .{ .at = "boolean/pipeline.zig:chain", .must = MADE },
+    .{ .at = "boolean/trim.zig:trimByPlane", .must = MADE },
+    .{ .at = "boolean/trim.zig:splitByPlane", .must = MADE },
+    .{ .at = "boolean/section.zig:slice", .must = CHECKED },
+    .{ .at = "sketch/boolean.zig:boolean", .must = CHECKED },
+    .{ .at = "sketch/boolean.zig:evenOdd", .must = CHECKED },
+    .{ .at = "sketch/boolean.zig:evenOddEdges", .must = CHECKED },
+    .{ .at = "sketch/boolean.zig:build", .must = CHECKED },
+    .{ .at = "sketch/hull.zig:hull", .must = CHECKED },
+    .{ .at = "sketch/offset.zig:offset", .must = CHECKED },
+    .{ .at = "construct/decompose.zig:decompose", .must = &.{}, .reason = "each part is whole solids of its input, its shells kept as they are: as valid as the input" },
+    .{ .at = "io/body_json.zig:load", .must = &.{}, .reason = "a reader: the body as written, which its caller grades as any body from outside the kernel (an operation checks its operands, `pipeline.validAt`)" },
+    .{ .at = "topology/body.zig:init", .must = &.{}, .reason = "an empty body to build in" },
+    .{ .at = "topology/body.zig:empty", .must = &.{}, .reason = "the empty body" },
+    .{ .at = "topology/body.zig:clone", .must = &.{}, .reason = "a copy of a body, as valid as it" },
+};
+
+/// Words a call's name is never: what precedes `(` in a statement.
+const NOT_CALLS = [_][]const u8{ "if", "while", "for", "switch", "catch", "return", "fn", "struct", "union", "enum", "orelse", "and", "or", "try", "error", "comptime", "inline", "align", "callconv", "addrspace", "linksection", "opaque", "packed", "extern" };
+
+/// The kernel's files, read once: each one's code with comments' and strings' contents
+/// blanked (so a name in a comment is no call), and what each of its names imports.
+const SourceFile = struct {
+    path: []const u8,
+    code: []const u8,
+    imports: std.StringHashMapUnmanaged([]const u8) = .empty,
+};
+
+/// A function of a file: its name, its body (nested functions' included), whether it is
+/// public and whether it hands out a body.
+const Function = struct {
+    file: usize,
+    name: []const u8,
+    body: []const u8,
+    public: bool,
+    hands_out: bool,
+};
+
+const Graph = struct {
+    arena: std.heap.ArenaAllocator,
+    files: std.ArrayList(SourceFile) = .empty,
+    functions: std.ArrayList(Function) = .empty,
+};
+
+var graph: Graph = undefined;
+
+fn isIdent(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_';
+}
+
+/// `source` with every comment's, string's and character's contents blanked, the same
+/// length, so offsets agree.
+fn blanked(allocator: std.mem.Allocator, source: []const u8) ![]u8 {
+    const out = try allocator.dupe(u8, source);
+    var i: usize = 0;
+    while (i < out.len) {
+        const c = out[i];
+        const line_comment = c == '/' and i + 1 < out.len and out[i + 1] == '/';
+        const line_string = c == '\\' and i + 1 < out.len and out[i + 1] == '\\';
+        if (line_comment or line_string) {
+            while (i < out.len and out[i] != '\n') : (i += 1) out[i] = ' ';
+            continue;
+        }
+        if (c == '"' or c == '\'') {
+            i += 1;
+            while (i < out.len and out[i] != c and out[i] != '\n') : (i += 1) {
+                if (out[i] == '\\' and i + 1 < out.len) {
+                    out[i] = ' ';
+                    i += 1;
+                }
+                out[i] = ' ';
+            }
+        }
+        i += 1;
+    }
+    return out;
+}
+
+/// The index past the bracket closing the one at `open` (`(`, `{` or `[`), or null.
+fn closing(code: []const u8, open: usize) ?usize {
+    const o = code[open];
+    const c: u8 = switch (o) {
+        '(' => ')',
+        '{' => '}',
+        '[' => ']',
+        else => return null,
+    };
+    var depth: usize = 0;
+    var i = open;
+    while (i < code.len) : (i += 1) {
+        if (code[i] == o) depth += 1;
+        if (code[i] == c) {
+            depth -= 1;
+            if (depth == 0) return i + 1;
+        }
+    }
+    return null;
+}
+
+/// Whether a return type names a body by value (`Body`, `[2]Body`, `[]Body`,
+/// `body_mod.Body`), not a pointer to one.
+fn handsOutBody(ret: []const u8) bool {
+    var at: usize = 0;
+    while (std.mem.findPos(u8, ret, at, "Body")) |i| : (at = i + 4) {
+        if (i + 4 < ret.len and isIdent(ret[i + 4])) continue;
+        if (i > 0 and std.ascii.isAlphanumeric(ret[i - 1])) continue;
+        var s = i;
+        while (s > 0 and (isIdent(ret[s - 1]) or ret[s - 1] == '.')) s -= 1;
+        while (s > 0 and ret[s - 1] == ' ') s -= 1;
+        if (std.mem.endsWith(u8, ret[0..s], "const")) s -= "const".len;
+        while (s > 0 and ret[s - 1] == ' ') s -= 1;
+        if (s > 0 and ret[s - 1] == '*') continue;
+        return true;
+    }
+    return false;
+}
+
+fn readFile(path: []const u8, source: []const u8) !void {
+    if (isTest(path) or std.mem.eql(u8, path, SELF)) return;
+    const allocator = graph.arena.allocator();
+    const code = try blanked(allocator, source);
+    var file: SourceFile = .{ .path = try allocator.dupe(u8, path), .code = code };
+    // `const name = @import("x.zig")` (and `.Member` after it): `name` stands for x.zig
+    var at: usize = 0;
+    while (std.mem.findPos(u8, code, at, "@import(")) |i| {
+        at = i + 8;
+        const end = std.mem.findScalarPos(u8, source, at + 1, '"') orelse continue;
+        const import = source[at + 1 .. end];
+        if (!std.mem.endsWith(u8, import, ".zig")) continue;
+        const line_start = if (std.mem.findScalarLast(u8, code[0..i], '\n')) |n| n + 1 else 0;
+        const line = code[line_start..i];
+        const decl = std.mem.find(u8, line, "const ") orelse continue;
+        var name_end = decl + 6;
+        while (name_end < line.len and isIdent(line[name_end])) name_end += 1;
+        var buf: [256]u8 = undefined;
+        const target = resolve(&buf, path, import) orelse continue;
+        try file.imports.put(allocator, line[decl + 6 .. name_end], try allocator.dupe(u8, target));
+    }
+    const index = graph.files.items.len;
+    try graph.files.append(allocator, file);
+    // Every `fn name(…) … { … }`
+    at = 0;
+    while (std.mem.findPos(u8, code, at, "fn ")) |i| {
+        at = i + 3;
+        if (i > 0 and isIdent(code[i - 1])) continue;
+        var name_end = at;
+        while (name_end < code.len and isIdent(code[name_end])) name_end += 1;
+        if (name_end == at or name_end >= code.len or code[name_end] != '(') continue;
+        const params_end = closing(code, name_end) orelse continue;
+        // The body's brace: past the return type (an inline error set's braces skipped)
+        var j = params_end;
+        const body_start: ?usize = while (j < code.len) : (j += 1) {
+            if (code[j] == ';') break null;
+            if (code[j] != '{') continue;
+            if (std.mem.endsWith(u8, std.mem.trimEnd(u8, code[params_end..j], " "), "error")) {
+                j = (closing(code, j) orelse break null) - 1;
+                continue;
+            }
+            break j;
+        } else null;
+        const open = body_start orelse continue;
+        const body_end = closing(code, open) orelse continue;
+        const line_start = if (std.mem.findScalarLast(u8, code[0..i], '\n')) |n| n + 1 else 0;
+        try graph.functions.append(allocator, .{
+            .file = index,
+            .name = code[at..name_end],
+            .body = code[open..body_end],
+            .public = std.mem.find(u8, code[line_start..i], "pub ") != null,
+            .hands_out = handsOutBody(code[params_end..open]),
+        });
+    }
+}
+
+/// The functions a call to `name` in file `file` may reach: through an import's name
+/// (`qualified`), the file's own, or (a method of a value, `x.name(`) the file's own and
+/// the public ones of the files it imports.
+fn callees(file: usize, receiver: ?[]const u8, name: []const u8, out: *std.ArrayList(usize), qualified: *bool) !void {
+    const allocator = graph.arena.allocator();
+    const f = graph.files.items[file];
+    qualified.* = true;
+    const target: ?[]const u8 = if (receiver) |r| f.imports.get(r) else f.path;
+    if (target) |path| {
+        for (graph.functions.items, 0..) |g, k| {
+            if (std.mem.eql(u8, g.name, name) and std.mem.eql(u8, graph.files.items[g.file].path, path)) try out.append(allocator, k);
+        }
+        return;
+    }
+    qualified.* = false;
+    for (graph.functions.items, 0..) |g, k| {
+        if (!std.mem.eql(u8, g.name, name)) continue;
+        const path = graph.files.items[g.file].path;
+        if (g.file == file) {
+            try out.append(allocator, k);
+            continue;
+        }
+        if (!g.public) continue;
+        var it = f.imports.valueIterator();
+        while (it.next()) |imported| if (std.mem.eql(u8, imported.*, path)) {
+            try out.append(allocator, k);
+            break;
+        };
+    }
+}
+
+/// The closing steps function `start` reaches through its calls.
+fn reached(start: usize) !Closings {
+    const allocator = graph.arena.allocator();
+    var steps: Closings = .empty;
+    const seen = try allocator.alloc(bool, graph.functions.items.len);
+    @memset(seen, false);
+    var stack: std.ArrayList(usize) = .empty;
+    try stack.append(allocator, start);
+    seen[start] = true;
+    var found: std.ArrayList(usize) = .empty;
+    while (stack.pop()) |k| {
+        const fun = graph.functions.items[k];
+        const body = fun.body;
+        var j: usize = 0;
+        while (std.mem.findScalarPos(u8, body, j, '(')) |paren| {
+            j = paren + 1;
+            var s = paren;
+            while (s > 0 and isIdent(body[s - 1])) s -= 1;
+            const name = body[s..paren];
+            if (name.len == 0 or (s > 0 and body[s - 1] == '@')) continue;
+            if (std.ascii.isDigit(name[0])) continue;
+            const keyword = for (NOT_CALLS) |w| {
+                if (std.mem.eql(u8, w, name)) break true;
+            } else false;
+            if (keyword) continue;
+            // The dotted chain before the name, its head an import's name or a value
+            var receiver: ?[]const u8 = null;
+            if (s > 0 and body[s - 1] == '.') {
+                var h = s - 1;
+                while (h > 0 and (isIdent(body[h - 1]) or body[h - 1] == '.')) h -= 1;
+                var head_end = h;
+                while (head_end < s and isIdent(body[head_end])) head_end += 1;
+                receiver = body[h..head_end];
+                if (receiver.?.len == 0) receiver = "";
+            }
+            found.clearRetainingCapacity();
+            var qualified = false;
+            try callees(fun.file, receiver, name, &found, &qualified);
+            for (found.items) |c| {
+                const callee = graph.functions.items[c];
+                if (qualified) for (CLOSING_STEPS) |step| {
+                    if (std.mem.eql(u8, step.name, callee.name) and std.mem.eql(u8, step.path, graph.files.items[callee.file].path)) steps.insert(step.step);
+                };
+                if (seen[c]) continue;
+                seen[c] = true;
+                try stack.append(allocator, c);
+            }
+        }
+    }
+    return steps;
+}
+
+test "Producers: every public function that hands out a body reaches the closing rules its kind takes, or is listed with the reason it needs none" {
+    if (builtin.cpu.arch == .wasm32) return error.SkipZigTest;
+    graph = .{ .arena = .init(testing.allocator) };
+    defer graph.arena.deinit();
+    try walkSources(readFile);
+    var faults: usize = 0;
+    for (graph.functions.items, 0..) |fun, k| {
+        if (!fun.public or !fun.hands_out) continue;
+        const path = graph.files.items[fun.file].path;
+        const entry = for (PRODUCERS) |p| {
+            const colon = std.mem.findScalar(u8, p.at, ':').?;
+            if (std.mem.eql(u8, p.at[0..colon], path) and std.mem.eql(u8, p.at[colon + 1 ..], fun.name)) break p;
+        } else {
+            std.debug.print("src/{s}: {s} hands out a body and is in no list of PRODUCERS: list it with the closing steps it reaches\n", .{ path, fun.name });
+            faults += 1;
+            continue;
+        };
+        const steps = try reached(k);
+        // The search tells a producer that closes from one that does not: a copy reaches
+        // no closing step
+        if (std.mem.eql(u8, entry.at, "topology/body.zig:clone")) try testing.expectEqual(@as(usize, 0), steps.count());
+        for (entry.must) |step| if (!steps.contains(step)) {
+            std.debug.print("src/{s}: {s} hands out a body without reaching the closing step {t}\n", .{ path, fun.name, step });
+            faults += 1;
+        };
+        if (entry.must.len == 0 and entry.reason.len == 0) {
+            std.debug.print("src/{s}: {s} is listed with no closing step and no reason\n", .{ path, fun.name });
+            faults += 1;
+        }
+    }
+    // No entry for a producer that is gone; each run by the behavioural test
+    for (PRODUCERS) |p| {
+        const exercised = for (producers_test.EXERCISED) |e| {
+            if (std.mem.eql(u8, e, p.at)) break true;
+        } else false;
+        if (!exercised) {
+            std.debug.print("PRODUCERS lists {s}, which producers_test.zig does not run (EXERCISED)\n", .{p.at});
+            faults += 1;
+        }
+        const colon = std.mem.findScalar(u8, p.at, ':').?;
+        const exists = for (graph.functions.items) |fun| {
+            if (fun.public and fun.hands_out and std.mem.eql(u8, graph.files.items[fun.file].path, p.at[0..colon]) and std.mem.eql(u8, fun.name, p.at[colon + 1 ..])) break true;
+        } else false;
+        if (!exists) {
+            std.debug.print("PRODUCERS lists {s}, which hands out no body\n", .{p.at});
+            faults += 1;
+        }
+    }
+    for (producers_test.EXERCISED) |e| {
+        const listed = for (PRODUCERS) |p| {
+            if (std.mem.eql(u8, e, p.at)) break true;
+        } else false;
+        if (!listed) {
+            std.debug.print("producers_test.zig runs {s}, which PRODUCERS does not list\n", .{e});
+            faults += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), faults);
+    // A body by value or in an array, never a pointer to one
+    try testing.expect(handsOutBody("Error!Body "));
+    try testing.expect(handsOutBody("Error![2]Body "));
+    try testing.expect(handsOutBody("Error![]body_mod.Body "));
+    try testing.expect(!handsOutBody("Error!*Body "));
+    try testing.expect(!handsOutBody("?*const body_mod.Body "));
+    try testing.expect(!handsOutBody("Error!BodyIndex "));
 }

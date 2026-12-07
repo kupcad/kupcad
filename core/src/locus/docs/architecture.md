@@ -1057,7 +1057,12 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   third more) and by `transform` under a general map (its `refuseNear` under a similarity
   whose gaps it grew, ia); the boolean runs `refuseNear` after
   its own pinch test (audit of 2026-11-22: the hull and polyhedron made a tetrahedron
-  whose sides lay in its base's plane, a transform squashed one so). The hull and
+  whose sides lay in its base's plane, a transform squashed one so). A source test holds
+  it (source_test.zig, "Producers"): every public function that hands out a body is on a
+  closed list with the closing steps its calls must reach (the checker; for a made solid
+  also the made solid's rules and its gaps covered), or with the reason it needs none (a
+  copy, a reader, whole solids of the input); producers_test.zig runs each under the test
+  moves and grades what it makes at `.global`. The hull and
   polyhedron make one vertex per point record the interner keeps, so points it welds (a
   corner listed twice, as an indexed mesh with duplicated vertices has it) are one vertex,
   and a triangle two of whose corners weld collapses, `edge_too_short` (a vertex per input
