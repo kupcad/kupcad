@@ -647,7 +647,14 @@ invalid: a feature under the minimum may lie within the tolerance of every plane
 it, as a hull's tip a plate cut off, a tetrahedron as high as the tolerance, whose faces
 all read coplanar, which no decision of the tolerance keeps apart (`overlap.nearRules`,
 the sweeps' rule too, §7.1; a pinch stays `pinched`; the sessions on 3681979b, bd; Leo,
-2026-11-19). The paves' own
+2026-11-19). One such pair the rules refuse themselves, wherever they read a body: a
+vertex inside a face by its distance from the face's boundary whose foot on the face's
+plane is within its reach of that boundary (`planar_faces.refuseFootAtBoundary`, the
+measure the paves refuse an operand's vertex by, `planar_faces.footDistance`), whose
+place by the face's loops hangs on where the foot falls: a hull's face crossing a
+cavity's top edge 2.75e-5 straight under the cavity's corner, its foot at the corner's,
+read outside the side in place and inside once moved whole, the two faces passing into
+each other (`faces_intersect`; find ie, 2026-12-07). The paves' own
 refusals below are what an operand
 past the minimum can still bring about, the two operands together: properties of the pair
 and its merged vertices (whose gaps reach up to the zone beyond the tolerance), kept in the

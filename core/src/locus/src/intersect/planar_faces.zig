@@ -669,9 +669,47 @@ fn inBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceInd
     const in_a = try placedAt(a, fa, at, tol, diag);
     const in_b = try placedAt(b, fb, at, tol, diag);
     if (in_a == .outside or in_b == .outside) return false;
+    if (in_a == .inside) try refuseFootAtBoundary(a, fa, at, tol, diag);
+    if (in_b == .inside) try refuseFootAtBoundary(b, fb, at, tol, diag);
     const taken_a = try band.take(a, fa, at.p, in_a, diag);
     const taken_b = try band.take(b, fb, at.p, in_b, diag);
     return taken_a != .outside and taken_b != .outside;
+}
+
+/// A vertex `at` inside face `f` of `body` by its distance from the face's boundary
+/// (`placedAt`), refused where its foot on the face's plane lies within its reach of that
+/// boundary (`footDistance`): the vertex and the boundary are features within the
+/// intersection tolerance of each other away from where they meet, closer than twice it,
+/// and no reading of the tolerance holds them consistently (`below_feature_size`), as the
+/// paves refuse such a vertex of either operand (`boolean/pave.zig`'s `featureSize`; the
+/// one measure). Its place by the face's loops then hangs on where the foot falls: a
+/// vertex of a face 1.75e-5 under the plane of another face of the body, 2.75e-5 from that
+/// face's corner straight over it (the corner itself 1e-5 off its own plane the other
+/// way), its foot on the corner's to rounding, was outside the face by the loops in place
+/// and inside once the body was moved whole, where the two faces then read as passing
+/// into each other along the line from their shared edge's end to the vertex
+/// (`faces_intersect`; the locus_solids session on b2ca647d, ie). A point that is no
+/// vertex (a crossing, a gap's middle) is no feature of the body, and a vertex outside the
+/// face is none of the face's.
+fn refuseFootAtBoundary(body: *const Body, f: types.FaceIndex, at: At, tol: Tolerance, diag: *Diagnostics) Error!void {
+    if (at.vertex.body != body or at.vertex.v == .none) return;
+    const from_foot = try footDistance(body, f, at.p, diag);
+    const reach = incidence.reach(tol, at.gap);
+    const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{at.p}) };
+    switch (decide.within(from_foot, reach)) {
+        .apart => {},
+        .same => return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = "a vertex inside a face of the body, and the face's boundary by the vertex's foot on its plane,", .measured = from_foot, .threshold = reach }),
+        .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(f)), .label = "a vertex inside a face of the body, its foot on the face's plane at the face's boundary or not", .measured = c.measured, .threshold = c.limit }),
+    }
+}
+
+/// How far the foot of `p` on planar face `f`'s plane lies from the face's boundary: where
+/// the face's imprint in its plane puts a point within reach of the plane. The one measure
+/// of a vertex inside a face against the face's boundary by its foot (the paves'
+/// `featureSize`, the overlap rules' `refuseFootAtBoundary`).
+pub fn footDistance(body: *const Body, f: types.FaceIndex, p: Vec3, diag: *Diagnostics) Error!f64 {
+    const plane = planeOf(frameOf(body, f) orelse return notPlanar(diag, f));
+    return in_face.boundaryDistance(body, f, vec.addScaled(p, plane.n, -plane.height(p)), diag);
 }
 
 /// Whether the gap between marks `m` and `n` lies in both faces, their boundaries

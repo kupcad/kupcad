@@ -1821,9 +1821,7 @@ const Filler = struct {
                     const f = self.faces[k][item];
                     const place = try self.placeOnFace(k, f, planar_faces.planeOf(planar_faces.frameOf(self.body(k), f).?), v) orelse continue;
                     if (place == .inside) {
-                        const plane = planar_faces.planeOf(planar_faces.frameOf(self.body(k), f).?);
-                        const foot = vec.addScaled(q, plane.n, -plane.height(q));
-                        const from_foot = try in_face.boundaryDistance(self.body(k), f, foot, self.diag);
+                        const from_foot = try planar_faces.footDistance(self.body(k), f, q, self.diag);
                         if (try self.within(from_foot, reach, .of(.face, @backingInt(f)))) return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = if (k == 0) "a vertex inside a face of the first operand, and the face's boundary by the vertex's foot on its plane," else "a vertex inside a face of the second operand, and the face's boundary by the vertex's foot on its plane,", .measured = from_foot, .threshold = reach });
                     }
                     on[count] = f;

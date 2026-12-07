@@ -16,6 +16,7 @@ const query = @import("sketch/query.zig");
 const overlay_mod = @import("sketch/overlay.zig");
 const overlap = @import("sketch/overlap.zig");
 const offset = @import("sketch/offset.zig");
+const solid_overlap = @import("query/overlap.zig");
 const transform = @import("construct/transform.zig");
 const section = @import("boolean/section.zig");
 const Affine = @import("math/mat.zig").Affine;
@@ -6395,4 +6396,135 @@ test "Fuzz chains: a round join's seam the zone to rounding from a line, turned 
     errdefer std.debug.print("refused {d} of {d}\n", .{ refused, IG_TURNS.len * test_moves.PLANE_MIRRORS.len * IG_SHIFTS.len });
     try testing.expect(find_refused);
     try testing.expect(refused < IG_TURNS.len);
+}
+
+/// Find ie (the locus_solids session on b2ca647d, run 150956), as the solids fuzzer drew
+/// it: wall ∪ wall − wall ∩ hull, each wall `IE_WALLS` (its middle, its extent and its gap in
+/// intersection tolerances), moved by `IE_WALL_MOVES` and nudged by `IE_WALL_NUDGES`; the
+/// hull of `IE_HULL` turned a quarter about z, scaled by `IE_HULL_SCALE`, moved
+/// `IE_HULL_MOVE` and nudged `IE_HULL_NUDGE`; the chain's result moved by `IE_TURN_ANGLE`
+/// about x and `IE_SHIFT`. The hull's face passes the corner of the second wall's cavity
+/// 2.3e-5 off, crossing the cavity's top edge 2.75e-5 from the corner, the corner 1e-5 off
+/// its side's plane: the hull's shifts in y the family sets it at (`IE_HULL_SHIFTS`).
+const IeWall = struct { at: vec.Vec3, lo: vec.Vec3, hi: vec.Vec3, xsects: f64 };
+const IE_WALLS = [3]IeWall{
+    .{ .at = .{ 3, 1, 3 }, .lo = .{ 0, 0, 1 }, .hi = .{ 2, 4, 4 }, .xsects = 2.5 },
+    .{ .at = .{ 4, 3, 3 }, .lo = .{ 2, 1, 2 }, .hi = .{ 3, 4, 3 }, .xsects = 3 },
+    .{ .at = .{ 3, 0, 3 }, .lo = .{ 2, 1, 1 }, .hi = .{ 3, 2, 4 }, .xsects = 2.5 },
+};
+const IE_WALL_MOVES = [3]vec.Vec3{ .{ 0, 0, 0 }, .{ 0, 0, -0.5 }, .{ 0, 0, 0 } };
+const IE_WALL_NUDGES = [3]vec.Vec3{
+    .{ 1.9999999943156583e-5, -1.9999999943156583e-5, -1e-5 },
+    .{ -1.9999999943156156e-5, -5e-6, 0 },
+    .{ 2.000000005684342e-5, 5e-6, -1.9999999943156583e-5 },
+};
+const IE_HULL = [_]vec.Vec3{ .{ 4, 0, 0 }, .{ 1, 3, 2 }, .{ 2, 4, 4 }, .{ 0, 4, 2 }, .{ 0, 1, 3 }, .{ 2, 2, 3 }, .{ 2, 0, 1 }, .{ 0, 0, 2 } };
+const IE_HULL_SCALE: vec.Vec3 = .{ 2, 0.5, 1 };
+const IE_HULL_MOVE: vec.Vec3 = .{ -0.5, 0, 0 };
+const IE_HULL_NUDGE: vec.Vec3 = .{ 0, 2e-5, -1.999999989341859e-5 };
+const IE_TURN_ANGLE: f64 = 1e-6;
+const IE_SHIFT: vec.Vec3 = .{ 1000, -2000, 500 };
+const IE_HULL_SHIFTS = [_]f64{ -1e-5, -5e-6, 0, 5e-6, 1e-5 };
+
+/// The find's move of the chain's result: turned `IE_TURN_ANGLE` about x, shifted
+/// `IE_SHIFT`.
+fn ieMove() Affine {
+    return Affine.translate(IE_SHIFT).compose(&Affine.rotate(vec.X3, IE_TURN_ANGLE));
+}
+
+/// Find ie's solids (`IE_WALLS` …), the hull shifted `hull_shift` in y, each moved by
+/// `move` after its placement: the three walls and the hull. The caller frees all four.
+fn ieSolids(hull_shift: f64, move: *const Affine, diag: *Diagnostics) ![4]Body {
+    var solids: [4]Body = undefined;
+    var count: usize = 0;
+    errdefer for (solids[0..count]) |*body| body.deinit();
+    for (IE_WALLS, IE_WALL_MOVES, IE_WALL_NUDGES) |wall, wall_move, nudge| {
+        var shape = try euWall(wall.at, wall.lo, wall.hi, wall.xsects, diag);
+        defer shape.deinit();
+        var placed = try euPlaced(&shape, 0, null, wall_move, nudge, diag);
+        defer placed.deinit();
+        solids[count] = try transform.transform(talloc.allocator(), &placed, move, .{}, diag);
+        count += 1;
+    }
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &IE_HULL, diag);
+    defer hull_shape.deinit();
+    var hull_body = try euPlaced(&hull_shape, std.math.pi / 2.0, IE_HULL_SCALE, IE_HULL_MOVE, vec.add(IE_HULL_NUDGE, .{ 0, hull_shift, 0 }), diag);
+    defer hull_body.deinit();
+    solids[count] = try transform.transform(talloc.allocator(), &hull_body, move, .{}, diag);
+    return solids;
+}
+
+/// Find ie's first two steps, sound: the first wall ∪ the second − the third.
+fn ieCut(solids: *const [4]Body) !Body {
+    var joined = try solid_boolean.tests.sound(&solids[0], &solids[1], .@"union");
+    defer joined.deinit();
+    return solid_boolean.tests.sound(&joined, &solids[2], .difference);
+}
+
+test "Fuzz solids: a vertex inside a face whose foot on the face's plane is at its boundary is refused by the overlap rules, a hull's face past a cavity's corner, the chain's result moved, mirrored and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find ie on b2ca647d (run 150956): the chain's result moved
+    // alone (turned 1e-6 about x, shifted to 2e3) read as overlapping itself
+    // (`faces_intersect`). The hull's face, through the cavity's side 5.5e-5 under its
+    // corner, crosses the cavity's top edge at a vertex 1.75e-5 under the side's plane,
+    // 2.75e-5 from the corner straight over it, the corner 1e-5 off that plane the other
+    // way: its foot on the side's plane falls on the corner's to rounding. The overlap rules
+    // put a vertex beyond reach of a face's boundary inside or outside it by the loops,
+    // which read its foot: outside in place, inside moved, and the hull's face then passed
+    // into the side from the shared edge's end to the vertex. Such a vertex, inside a face
+    // and within reach of its boundary by its foot, is refused `below_feature_size`
+    // (`planar_faces.refuseFootAtBoundary`), as the paves refuse it of an operand
+    // (`Filler.featureSize`). The result made in place, moved by the find's move refused
+    // so; the last step either way round through the solids oracles; the chain moved whole
+    // and mirrored
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var solids = try ieSolids(0, &Affine.identity, &diag);
+    defer for (&solids) |*body| body.deinit();
+    var cut = try ieCut(&solids);
+    defer cut.deinit();
+    var result = try solid_boolean.tests.sound(&cut, &solids[3], .intersection);
+    defer result.deinit();
+    var moved = try transform.transform(talloc.allocator(), &result, &ieMove(), .{}, &diag);
+    defer moved.deinit();
+    try testing.expectError(error.Degenerate, solid_overlap.check(talloc.allocator(), &moved, .{}, &diag));
+    try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
+    _ = try expectStepEitherWay(&cut, &solids[3], &diag);
+    const steps = [_]oracle.Step{ .{ .other = solids[1], .op = .@"union" }, .{ .other = solids[2], .op = .difference }, .{ .other = solids[3], .op = .intersection } };
+    try oracle.expectMovedWhole(&solids[0], &steps, &result, &ieMove(), vec.length(IE_SHIFT) + SOLID_REACH, &diag);
+    try oracle.expectMirrored(&solids[0], &steps, &result, SOLID_REACH, &diag);
+}
+
+test "Fuzz solids: a hull's face past a cavity's corner nearer and farther, its crossing of the cavity's edge with its foot at the corner's, decided alike turned, mirrored, far and either way round, the result moved sound or refused" {
+    talloc.begin();
+    defer talloc.end();
+    // Find ie's family: the hull shifted by each of `IE_HULL_SHIFTS` in y, every solid
+    // moved by each of the moves, the last step either way round through the solids
+    // oracles, mirrored as not, turned or far made alike or refused (D27); each result
+    // the chain made, moved by the find's move, sound or refused by design
+    // (`oracle.expectMovedSolid`)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (IE_HULL_SHIFTS) |shift| {
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("the hull shifted {e} in y, move {d}\n", .{ shift, m });
+            var solids = try ieSolids(shift, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            var cut = try ieCut(&solids);
+            defer cut.deinit();
+            outcomes[m] = try expectStepEitherWay(&cut, &solids[3], &diag);
+            var result = solid_boolean.pipeline.boolean(talloc.allocator(), &cut, &solids[3], .intersection, .{}, &diag, null) catch |err| {
+                try oracle.clean(err);
+                continue;
+            };
+            defer result.deinit();
+            var moved = (try resultMoved(&result, &ieMove(), &diag)) orelse continue;
+            defer moved.deinit();
+            try oracle.expectMovedSolid(&moved, &diag);
+        }
+        errdefer std.debug.print("the hull shifted {e} in y\n", .{shift});
+        try expectMovedAlike(&outcomes);
+    }
 }
