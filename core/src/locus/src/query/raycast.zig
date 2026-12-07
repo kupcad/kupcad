@@ -323,7 +323,7 @@ pub fn candidates(allocator: std.mem.Allocator, body: *const Body, index: *const
         for (ts.items) |t| {
             const p = vec.addScaled(origin, dir, t);
             const uv = in_face.uvOf(body, f, p);
-            const place = try in_face.meeting(body, f, p, uv, diag);
+            const place = try in_face.meetingIn(allocator, body, f, p, uv, index.edgesOf(item), diag);
             if (place == .outside) continue;
             const normal = in_face.outwardNormal(body, f, uv);
             try out.append(allocator, .{ .t = t, .face = f, .place = place, .normal = normal, .cosine = vec.dot(normal, dir) });
@@ -365,8 +365,31 @@ pub fn edgePasses(allocator: std.mem.Allocator, body: *const Body, index: *const
     std.mem.sort(u32, items.items, {}, std.sort.asc(u32));
     const a = vec.addScaled(origin, dir, lo);
     const b = vec.addScaled(origin, dir, hi);
+    var places: std.ArrayList(u32) = .empty;
+    defer places.deinit(allocator);
     for (items.items) |item| {
         const f = index.faces[item];
+        // A face of many edges: those whose boxes, grown by the zone, the segment meets,
+        // and its lone vertices, in its loops' order
+        if (index.edgesOf(item)) |edges| if (zone <= edges.reach) {
+            try edges.alongSegment(allocator, origin, dir, lo, hi, &places);
+            var last_lone: ?u32 = null;
+            for (places.items) |key| {
+                if (key % 2 == 1) {
+                    const at = edgePass(body, edges.edges[key / 2], a, b, zone) orelse continue;
+                    try appendPass(allocator, body, f, a, b, lo, hi, dir, at, out);
+                    continue;
+                }
+                if (last_lone == key) continue;
+                last_lone = key;
+                for (edges.lone, edges.lone_at) |lone, lone_at| {
+                    if (lone_at != key / 2) continue;
+                    const near = distance.segmentSegment(a, b, body.point(lone), body.point(lone));
+                    if (near.distance <= zone) try appendPass(allocator, body, f, a, b, lo, hi, dir, near.p, out);
+                }
+            }
+            continue;
+        };
         var loops = traverse.Loops.init(body, f);
         while (loops.next() catch return corrupt(diag)) |l| {
             const lone = body.loop(l).vertex;

@@ -12,6 +12,7 @@ const traverse = @import("../topology/traverse.zig");
 const bbox = @import("../topology/bbox.zig");
 const bvh_mod = @import("../spatial/bvh.zig");
 const canonical = @import("../geometry/canonical.zig");
+const face_edges = @import("face_edges.zig");
 const Body = body_mod.Body;
 const Box3 = geometry.Box3;
 const Diagnostics = diagnostics.Diagnostics;
@@ -54,6 +55,11 @@ pub const FaceIndex = struct {
     /// The body's box (not grown); empty for the empty body.
     box: Box3,
     bvh: bvh_mod.Bvh,
+    /// Each item's face's edges in trees, for the rays' questions of a face of many
+    /// (`face_edges.INDEXED_AT_LEAST`), reaching the body's zone; null for a face its
+    /// questions scan (the complexity guards, 2026-12-07: a ray's meetings walked a plate's
+    /// top of 64 holes whole, every one).
+    edges: []?face_edges.FaceEdges = &.{},
 
     /// The index of `body`'s faces, their boxes grown by the body's zone. Owned by
     /// `allocator`.
@@ -86,13 +92,33 @@ pub const FaceIndex = struct {
         }
         var tree = try bvh_mod.Bvh.build(allocator, boxes.items);
         errdefer tree.deinit(allocator);
-        return .{ .faces = try faces.toOwnedSlice(allocator), .box = box, .bvh = tree };
+        const edges = try allocator.alloc(?face_edges.FaceEdges, faces.items.len);
+        @memset(edges, null);
+        errdefer {
+            for (edges) |*e| if (e.*) |*i| i.deinit(allocator);
+            allocator.free(edges);
+        }
+        for (faces.items, edges) |f, *slot| {
+            var count: usize = 0;
+            var loops = traverse.Loops.init(body, f);
+            while (loops.next() catch return corrupt(diag)) |l| count += traverse.loopLength(body, l) catch return corrupt(diag);
+            if (count >= face_edges.INDEXED_AT_LEAST) slot.* = try face_edges.FaceEdges.buildForRays(allocator, body, f, body.tol.zone, diag);
+        }
+        return .{ .faces = try faces.toOwnedSlice(allocator), .box = box, .bvh = tree, .edges = edges };
     }
 
     pub fn deinit(self: *FaceIndex, allocator: std.mem.Allocator) void {
         allocator.free(self.faces);
         self.bvh.deinit(allocator);
+        for (self.edges) |*e| if (e.*) |*i| i.deinit(allocator);
+        allocator.free(self.edges);
         self.* = undefined;
+    }
+
+    /// Item `i`'s face's edges in trees, null for a face of few.
+    pub fn edgesOf(self: *const FaceIndex, i: u32) ?*const face_edges.FaceEdges {
+        if (self.edges[i]) |*e| return e;
+        return null;
     }
 
     /// The grown box of item `i`'s face.

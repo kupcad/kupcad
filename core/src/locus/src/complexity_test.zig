@@ -334,7 +334,7 @@ test "Complexity: the mesh of a plate of many holes grows near linearly in them"
 test "Complexity: a point's rays at a plate of many holes" {
     talloc.begin();
     defer talloc.end();
-    try expectGrowth(holedPlateRays, GRID_SIDE, 2 * GRID_SIDE, &.{ .rays, .ray_faces, .bvh_visits }, &.{});
+    try expectGrowth(holedPlateRays, GRID_SIDE, 2 * GRID_SIDE, &.{ .rays, .ray_faces, .bvh_visits, .walk_steps }, &.{});
 }
 
 test "Complexity: the hull of points on a sphere" {

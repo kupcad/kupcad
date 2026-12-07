@@ -60,10 +60,11 @@ pub fn classifyWithin(allocator: std.mem.Allocator, body: *const Body, index: *c
     try collectBox(allocator, index, Box3.ofPoint(p).inflated(zone), &near);
     for (near.items) |item| {
         const f = index.faces[item];
-        if (try in_face.nearEdge(body, f, p, zone, diag)) return .boundary;
+        const edges = index.edgesOf(item);
+        if (try in_face.nearEdgeIn(body, f, p, zone, edges, diag)) return .boundary;
         const uv = in_face.uvOf(body, f, p);
         const foot = body.geometry.surface(body.face(f).surface).eval(uv[0], uv[1]);
-        if (vec.distance(foot, p) <= zone and try in_face.classify(body, f, foot, uv, zone, diag) != .outside) return .boundary;
+        if (vec.distance(foot, p) <= zone and try in_face.classifyIn(body, f, foot, uv, zone, edges, diag) != .outside) return .boundary;
     }
 
     // The rays, long enough to leave the body's box from anywhere in it
@@ -82,7 +83,7 @@ pub fn classifyWithin(allocator: std.mem.Allocator, body: *const Body, index: *c
         const uv = in_face.uvOf(body, f, p);
         const foot = body.geometry.surface(body.face(f).surface).eval(uv[0], uv[1]);
         if (vec.distance(foot, p) <= zone) continue;
-        if (try in_face.meeting(body, f, foot, uv, diag) != .inside) continue;
+        if (try in_face.meetingIn(allocator, body, f, foot, uv, index.edgesOf(item), diag) != .inside) continue;
         const dir = vec.normalized(vec.sub(foot, p)) orelse continue;
         if (try decide(allocator, body, index, p, dir, reach, &found, diag)) |place| return place;
     }

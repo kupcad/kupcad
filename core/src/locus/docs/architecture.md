@@ -244,7 +244,7 @@ Allowed import direction, enforced by a layering test as KupCAD's `layering_test
 `math, tolerance` ← `geometry` ← `topology, spatial` ← `sketch, construct, intersect,
 measure, query, mesh, io` ← `boolean, local` ← `root`. Nothing imports upward; `io` and
 `check` import no operation (an operation may import `io` for its trace, §12); `topology`
-may use `spatial`'s indexes (the checker's), never the other way.
+may use `spatial`'s indexes (the checker's), never the other way (Leo, 2026-12-07).
 
 ```mermaid
 flowchart TD
@@ -3096,7 +3096,16 @@ bookkeeping (17.2 times on a sphere's points): the next face from a priority que
 scan's order, the removed faces' points placed again once each, and a round stitching
 only its new faces while the hull's half-edges pair one to one (else every half-edge, as
 before): the same hull, faces in the same order, and the same band decisions
-(`shaped_at_band`, `near`, `passedAtBand`), compared with the old on 65,800 point sets.
+(`shaped_at_band`, `near`, `passedAtBand`), compared with the old on 65,800 point sets. And a ray's meeting
+with a face of many holes, which walked the face's loops four times (its edges' distance,
+the crossing count, the chords and the slivers: 15.6 times for four times the holes): the
+face index keeps each face of many edges in trees (`FaceEdges.buildForRays`), the count
+over the lines' and arcs' images the ray from the point crosses (an arc's box its whole
+circle), and each edge's chord and sliver regions where three slabs the rules' own
+measures bound meet (the face's plane; the edge's line across and along, or the other
+face's plane within the edge's largest lift and along the edge or, past a corner, the
+next one's other plane), boxed by the slabs' inverse and grown by their rounding; a
+coedge no region bounds is asked every time. The same places as the walks.
 
 **CI.** Locus's own `zig build test` runs in Debug and ReleaseSafe on Linux, macOS and
 Windows, and under wasmtime for `wasm32-wasi`, in KupCAD's workflow; allocation-failure
