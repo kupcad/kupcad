@@ -1471,11 +1471,26 @@ pub const Overlay = struct {
             if (c.area > 0) continue;
             c.face = if (within == UNBOUNDED) UNBOUNDED else self.cycles.items[within].face;
         }
-        for (self.faces.items, 0..) |*f, fi| {
-            work.add(.overlay_faces, self.cycles.items.len);
-            f.first_hole = @intCast(self.face_holes.items.len);
-            for (self.cycles.items, 0..) |c, ci| if (c.area <= 0 and c.face == fi) try self.face_holes.append(allocator, @intCast(ci));
-            f.hole_count = @intCast(self.face_holes.items.len - f.first_hole);
+        // Each face's holes in the cycles' order, by counting: each face's count, their
+        // running sums as its first, the holes written in. A pass over the cycles for each
+        // face did work growing as the square of a sketch's islands (the complexity
+        // guards, 2026-12-07)
+        work.add(.overlay_faces, 2 * self.cycles.items.len);
+        for (self.cycles.items) |c| {
+            if (c.area <= 0 and c.face != UNBOUNDED) self.faces.items[c.face].hole_count += 1;
+        }
+        var first: u32 = 0;
+        for (self.faces.items) |*f| {
+            f.first_hole = first;
+            first += f.hole_count;
+            f.hole_count = 0;
+        }
+        try self.face_holes.resize(allocator, first);
+        for (self.cycles.items, 0..) |c, ci| {
+            if (c.area > 0 or c.face == UNBOUNDED) continue;
+            const f = &self.faces.items[c.face];
+            self.face_holes.items[f.first_hole + f.hole_count] = @intCast(ci);
+            f.hole_count += 1;
         }
     }
 
@@ -1494,18 +1509,28 @@ pub const Overlay = struct {
         var queue = std.ArrayList(u32).empty;
         defer queue.deinit(allocator);
         var pending = n_faces;
+        // Where the search for the next seed starts: the last seed's edge. An edge passed
+        // over was never a seed after: once a component is spread, a face beside a known
+        // one is known, so a seed has the plane on its right, and an edge whose right face
+        // was unknown when passed has, once that face is known, its left known too.
+        // Searched from the first edge each time, the work grew as the edges times the
+        // components (a sketch of many islands; the complexity guards, 2026-12-07)
+        var from: usize = 0;
         while (pending > 0) {
             // A seed: a face next to the plane or to a known face, through the half-edge
             // from the known side
             var seed: ?u32 = null;
-            for (0..self.edges.items.len) |e| {
+            for (from..self.edges.items.len) |e| {
                 work.add(.overlay_faces, 1);
                 for ([_]u32{ @intCast(2 * e), @intCast(2 * e + 1) }) |h| {
                     const left = self.leftOf(h);
                     const right = self.leftOf(h ^ 1);
                     if (left != UNBOUNDED and !known[left] and (right == UNBOUNDED or known[right])) seed = h;
                 }
-                if (seed != null) break;
+                if (seed != null) {
+                    from = e;
+                    break;
+                }
             }
             const start = seed orelse break;
             try self.cross(start);

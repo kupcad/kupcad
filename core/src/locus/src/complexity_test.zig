@@ -317,6 +317,12 @@ test "Complexity: the union of two prisms" {
     try expectGrowth(prismUnion, PRISM_SIDES, 4 * PRISM_SIDES, &.{ .pave_pairs, .pave_merges, .overlay_passes, .overlay_pairs, .overlay_faces, .overlay_nest, .weld_near, .bvh_visits, .check_pairs }, &.{ .walk_steps, .mesh_steps });
 }
 
+test "Complexity: a sketch of many holes" {
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(holedSketch, RINGS_SIDE, 2 * RINGS_SIDE, &.{ .overlay_faces, .weld_near, .runs_holds }, &.{ .overlay_pairs, .overlay_nest, .walk_steps, .check_pairs });
+}
+
 test "Complexity: the checker on a plate of many holes" {
     talloc.begin();
     defer talloc.end();
