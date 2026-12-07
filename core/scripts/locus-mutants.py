@@ -52,14 +52,15 @@ HERE = pathlib.Path(__file__).resolve().parent
 LOCUS = HERE.parent / "src" / "locus"
 
 # The judging tests (test-name filters): the edge matrix's families (full, `-Dedge-matrix`),
-# the fuzz finds' replays and the replay files, the ties, degeneracy and coverage tests,
-# the overlay and offset families
+# the fuzz finds' replays and the replay files, the ties, band, degeneracy and coverage
+# tests, the overlay and offset families
 JUDGES = [
     "edge matrix",
     "Fuzz finds",
     "Fuzz solids",
     "Fuzz overlay",
     "ties:",
+    "band:",
     "degeneracy:",
     "coverage:",
     "overlay",

@@ -2818,8 +2818,9 @@ the table (`-Dupdate-snapshots`) and are the body reader's fuzz seeds too.
   `leavingSide`), each mutated a few ways (the band dropped, doubled, halved; at the
   tolerance read as the same, as apart, by the exact side; the other connective or one
   operand; a tie or a branch negated), judged by the integration families alone (the edge
-  matrix in full, the fuzz finds' replays, the ties, degeneracy, coverage, overlay and
-  offset tests, ReleaseSafe), never the unit tests, which pin a site to itself. All sites
+  matrix in full, the fuzz finds' replays, the ties, band (D27's refusals at their limit
+  through every move, `band_test.zig`), degeneracy, coverage, overlay and offset tests,
+  ReleaseSafe), never the unit tests, which pin a site to itself. All sites
   are rewritten at once into a schema read at run time (`LOCUS_MUTANT`), one build; a
   clean run traces which mutants would change a value on a judging test's path, and only
   those run. A mutant is killed when a judging test fails or crashes; one that survives

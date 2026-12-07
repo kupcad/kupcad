@@ -875,7 +875,7 @@ fn xsectOf(ratio: f64) f64 {
 }
 
 /// The box from `lo` to `hi` at `zone`, turned by `angle` about `axis` through `pivot`.
-fn tiltedBox(zone: f64, lo: Vec3, hi: Vec3, pivot: Vec3, axis: Vec3, angle: f64) !Body {
+pub fn tiltedBox(zone: f64, lo: Vec3, hi: Vec3, pivot: Vec3, axis: Vec3, angle: f64) !Body {
     var b = try helpers.boxAt(Tolerance.fromZone(zone), lo, hi);
     if (angle == 0) return b;
     defer b.deinit();
@@ -1044,7 +1044,7 @@ test "edge matrix: a face along a solid whose vertices carry gaps" {
 
 /// The box (0, 0, 0)–(2, 2, 1) at `zone`, its top's corners at y = 0 moved `miss` of the
 /// zone down and given that gap; refused when the checker does not pass it.
-fn gapped(zone: f64, miss: f64) !Body {
+pub fn gapped(zone: f64, miss: f64) !Body {
     var body = try helpers.boxAt(Tolerance.fromZone(zone), .{ 0, 0, 0 }, .{ 2, 2, 1 });
     errdefer body.deinit();
     const gap = miss * zone;

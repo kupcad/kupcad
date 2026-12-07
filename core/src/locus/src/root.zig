@@ -196,6 +196,7 @@ test {
     _ = @import("boolean/trim_test.zig");
     _ = @import("boolean/degeneracy_test.zig");
     _ = @import("boolean/ties_test.zig");
+    _ = @import("boolean/band_test.zig");
     _ = @import("boolean/corpus_test.zig");
     _ = @import("boolean/coverage_test.zig");
     _ = @import("boolean/parameters_test.zig");

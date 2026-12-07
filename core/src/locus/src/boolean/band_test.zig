@@ -1,0 +1,352 @@
+//! The tests of D27's refusals, site by site (the mutation sweep of 2026-12-07, class R): a
+//! decision of the paves within rounding of its limit is refused `at_tolerance`, because a
+//! placement rounds it either way. Each case puts one measure at its limit to rounding, as
+//! the edge matrix's `1` does, and runs it through `test_moves`' moves (in place, turned,
+//! mirrored, far out at 3e5) either way round: read without the band, the measure falls
+//! within its limit in some frames and past it in others, and the solid is made in one and
+//! refused or made otherwise in another; with the band it is refused alike in every frame.
+//! Read as the same or as apart at the band, every frame would be made alike, so the test
+//! asks for the refusal itself: that is the decision D27 makes there.
+
+const std = @import("std");
+const testing = std.testing;
+const talloc = @import("../test_alloc.zig");
+const vec = @import("../math/vec.zig");
+const Tolerance = @import("../tolerance.zig").Tolerance;
+const diagnostics = @import("../diagnostics.zig");
+const Body = @import("../topology/body.zig").Body;
+const transform = @import("../construct/transform.zig");
+const pipeline = @import("pipeline.zig");
+const helpers = @import("pipeline_test.zig");
+const test_moves = @import("../test_moves.zig");
+const hull_mod = @import("../construct/hull.zig");
+const test_helpers = @import("../test_helpers.zig");
+const matrix = @import("matrix_test.zig");
+const Vec3 = vec.Vec3;
+const Diagnostics = diagnostics.Diagnostics;
+
+const tol = Tolerance.fromZone(1e-5);
+const OPS = [_]pipeline.Op{ .@"union", .intersection, .difference };
+/// A measure's limit to rounding, nudged by less than a rounding of the models in place
+/// (D27's band at their size, 64 ulps of 2 to 4: 2.8e-14 to 5.7e-14) either way: within
+/// the band in every frame, while read exactly each nudge falls on its own side in place,
+/// and far out (3e5, a rounding of 6e-11) the rounding decides the side.
+const NUDGES = [_]f64{ -5e-15, 0, 5e-15 };
+
+/// The box and the tetrahedron of the test of a vertex inside a face by its distance from
+/// the face's boundary and on the boundary by its foot (`pave.Filler.featureSize`): the
+/// tetrahedron's apex half a tolerance (`WITHIN_LIFT`) over the box's top, its foot the
+/// tolerance from the top's edge x = 2, so the apex is 1.12 tolerances from the edge.
+const WITHIN_BOX = [2]Vec3{ .{ 0, 0, 0 }, .{ 2, 2, 1 } };
+const WITHIN_LIFT: f64 = 0.5;
+const WITHIN_BASE = [3]Vec3{ .{ 1.5, 0.5, 2 }, .{ 1.5, 1.5, 2 }, .{ 2.5, 1, 2 } };
+
+/// The box and the tetrahedron of the test of a vertex the tolerance over a face
+/// (`pave.Filler.onPlane`): the apex over the middle of the box's top, the base above it.
+const ON_PLANE_BOX = [2]Vec3{ .{ 0, 0, 0 }, .{ 2, 2, 1 } };
+const ON_PLANE_APEX: Vec3 = .{ 1, 1, 1 };
+const ON_PLANE_BASE = [3]Vec3{ .{ 0.5, 0.5, 2 }, .{ 1.5, 0.5, 2 }, .{ 1, 1.5, 2 } };
+
+/// The tetrahedra of the test of two vertices the tolerance apart (`pave.Filler.firstMerged`):
+/// two sharp apexes pointing at each other across the direction `MERGED_ACROSS`, each
+/// clear of the other's faces (its foot on their planes past the apex), so only the
+/// vertices' distance decides.
+const MERGED_BASE = [3]Vec3{ .{ -1, -0.3, -0.3 }, .{ -1, 0.3, -0.3 }, .{ -1, 0, 0.3 } };
+const MERGED_ACROSS: Vec3 = .{ 0.6, 0.8, 0 };
+
+/// The tetrahedra of the test of a vertex at the bound of an edge's end's strip
+/// (`pave.Filler.along`, degeneracy's "a vertex on an edge at its end's strip to rounding"
+/// at either end): an edge on the z axis from 0 to 1, its faces tilted so the other's apex,
+/// `STRIP_OFF` from the edge and the tolerance along it from an end, is clear of them, and
+/// the other's base away from that end.
+const STRIP_EDGE = [4]Vec3{ .{ 0, 0, 1 }, .{ 0, 0, 0 }, .{ 1, 0, 0.5 }, .{ 0, 1, 0.5 } };
+const STRIP_OFF: f64 = -1.5e-5;
+
+/// The plate and the tetrahedron of the test of an edge too short to split
+/// (`pave.Filler.along`'s `short`): a plate four tolerances thick, its upright edges the
+/// two end strips and twice the tolerance between them long, the tetrahedron's apex on
+/// one's middle.
+const SHORT_PLATE = [2]Vec3{ .{ 0, 0, 0 }, .{ 1, 1, 0 } };
+const SHORT_BASE = [3]Vec3{ .{ 2, 1.5, -1 }, .{ 1.5, 2, -1 }, .{ 2, 2, 1 } };
+
+/// The box and the prism of the test of a warning at the tolerance (`pave.Filler.nearlyCoplanar`):
+/// the prism a square turned 45° about z (`COPLANAR_SQUARE`, its sides parallel to none of
+/// the box's), from `COPLANAR_BOTTOM` up to the tolerance over the box's top, its corner
+/// 50 tolerances from the box's side: within reach of the warning's pairs (100 tolerances),
+/// and of no other decision.
+const COPLANAR_BOX = [2]Vec3{ .{ 0, 0, 0 }, .{ 1, 1, 1 } };
+const COPLANAR_SQUARE = [4][2]f64{ .{ 1.001, 0.5 }, .{ 1.401, 0.1 }, .{ 1.801, 0.5 }, .{ 1.401, 0.9 } };
+const COPLANAR_BOTTOM: f64 = 0.5;
+
+/// The finer box of the test of a run of boundary blocks on a plane by its ends' reach and at
+/// it by its line (`pave.Filler.runOnPlane`; the edge matrix's "face along a gapped
+/// solid"): its bottom the tolerance under the gapped box's top, turned `RUN_TURN` about
+/// x through its front edge, which crosses the gapped top's front edge.
+const RUN_BOX = [2]Vec3{ .{ 0.5, -0.5, 0 }, .{ 1.5, 1, 1 } };
+/// The gapped box's top (`matrix.gapped`).
+const RUN_TOP: f64 = 1;
+const RUN_PIVOT: Vec3 = .{ 1, 0, 0 };
+const RUN_TURN: f64 = 1e-6;
+/// The gapped box's zones (`matrix.gapped`: its top's front corners moved down by `RUN_MISSES`
+/// of its zone and carrying that gap), the finer box at the first.
+const RUN_ZONES = [_]f64{ 1e-5, 1e-4 };
+const RUN_MISSES = [_]f64{ 0.5, 0.9 };
+
+/// The box and the regular tetrahedron of the test of crossings as steep merged as a set
+/// (`pave.Filler.ballsOf`): the apex `BALLS_LIFT` over the box's top, its base `BALLS_DEPTH`
+/// under the apex and spread so the three edges cross the top the tolerance from one
+/// another.
+const BALLS_BOX = [2]Vec3{ .{ 0, 0, 0 }, .{ 4, 4, 1 } };
+const BALLS_APEX: Vec3 = .{ 2.1, 2.05, 1 };
+const BALLS_LIFT: f64 = 3e-5;
+const BALLS_DEPTH: f64 = 2;
+
+/// One operation of a case in one frame: made (with how many warnings of the code a test
+/// watches), or refused with a code.
+const Outcome = struct {
+    code: ?diagnostics.Code,
+    measured: f64 = 0,
+    threshold: f64 = 0,
+    warned: usize = 0,
+
+    pub fn format(self: Outcome, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (self.code) |c| return w.print("refused {s} ({e} against {e})", .{ @tagName(c), self.measured, self.threshold });
+        try w.print("made, warned {d}", .{self.warned});
+    }
+};
+
+/// `a op b`, made or refused, counting the warnings `watched`.
+fn outcomeOf(a: *const Body, b: *const Body, op: pipeline.Op, watched: ?diagnostics.Code) !Outcome {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var made = pipeline.boolean(talloc.allocator(), a, b, op, .{}, &diag, null) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => {
+            const f = diag.first().?;
+            return .{ .code = f.code, .measured = f.measured, .threshold = f.threshold };
+        },
+    };
+    made.deinit();
+    return .{ .code = null, .warned = if (watched) |c| test_helpers.warned(&diag, c) else 0 };
+}
+
+/// `body` placed by move `m` of `test_moves.MOVES`.
+fn placed(body: *const Body, m: usize) !Body {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    return transform.transform(talloc.allocator(), body, &test_moves.MOVES[m].affine, .{}, &diag);
+}
+
+/// Each of `ops` of `a` and `b`, and of `b` and `a`, under every move of `test_moves.MOVES`:
+/// refused `at_tolerance` in every frame. Every frame's outcome is printed before the test
+/// fails, so a band read otherwise shows the frames it is made in.
+fn expectAtToleranceEverywhere(a: *const Body, b: *const Body, ops: []const pipeline.Op) !void {
+    var outcomes: [OPS.len][test_moves.MOVES.len][2]Outcome = undefined;
+    var differing: usize = 0;
+    for (ops, 0..) |op, i| for (0..test_moves.MOVES.len) |m| {
+        var ma = try placed(a, m);
+        defer ma.deinit();
+        var mb = try placed(b, m);
+        defer mb.deinit();
+        for ([2]bool{ false, true }, 0..) |swapped, s| {
+            const got = if (swapped) try outcomeOf(&mb, &ma, op, null) else try outcomeOf(&ma, &mb, op, null);
+            outcomes[i][m][s] = got;
+            if (got.code != .at_tolerance) differing += 1;
+        }
+    };
+    if (differing == 0) return;
+    for (ops, 0..) |op, i| for (test_moves.MOVES, 0..) |move, m| for (0..2) |s| {
+        std.debug.print("{s}, {s}{s}: {f}\n", .{ @tagName(op), move.name, if (s == 1) ", swapped" else "", outcomes[i][m][s] });
+    };
+    return error.TestExpectedAtTolerance;
+}
+
+/// Each of `ops` of `a` and `b`, and of `b` and `a`, under every move of `test_moves.MOVES`:
+/// made with no warning `code`, in every frame. Every frame's outcome is printed before
+/// the test fails.
+fn expectMadeUnwarnedEverywhere(a: *const Body, b: *const Body, ops: []const pipeline.Op, code: diagnostics.Code) !void {
+    var outcomes: [OPS.len][test_moves.MOVES.len][2]Outcome = undefined;
+    var differing: usize = 0;
+    for (ops, 0..) |op, i| for (0..test_moves.MOVES.len) |m| {
+        var ma = try placed(a, m);
+        defer ma.deinit();
+        var mb = try placed(b, m);
+        defer mb.deinit();
+        for ([2]bool{ false, true }, 0..) |swapped, s| {
+            const got = if (swapped) try outcomeOf(&mb, &ma, op, code) else try outcomeOf(&ma, &mb, op, code);
+            outcomes[i][m][s] = got;
+            if (got.code != null or got.warned != 0) differing += 1;
+        }
+    };
+    if (differing == 0) return;
+    for (ops, 0..) |op, i| for (test_moves.MOVES, 0..) |move, m| for (0..2) |s| {
+        std.debug.print("{s}, {s}{s}: {f}\n", .{ @tagName(op), move.name, if (s == 1) ", swapped" else "", outcomes[i][m][s] });
+    };
+    return error.TestUnexpectedResult;
+}
+
+test "band: a vertex inside a face, its foot the reach from the face's boundary to rounding, is refused wherever it lies and either way round" {
+    // `pave.Filler.featureSize`: a vertex inside a face by its distance from the face's
+    // boundary (the apex 1.12 tolerances from the top's edge) is on the boundary by its foot
+    // on the face's plane, within reach of it (`below_feature_size`), or not (a touch).
+    // Read exactly, the foot a third of a rounding past the reach is clear of it in place,
+    // and the rounding 3e5 out puts it within (`below_feature_size`)
+    talloc.begin();
+    defer talloc.end();
+    var box = try helpers.box(WITHIN_BOX[0], WITHIN_BOX[1]);
+    defer box.deinit();
+    for (NUDGES) |nudge| {
+        errdefer std.debug.print("the foot nudged {e}\n", .{nudge});
+        const apex: Vec3 = .{ WITHIN_BOX[1][0] - tol.xsect - nudge, 1, WITHIN_BOX[1][2] + WITHIN_LIFT * tol.xsect };
+        var tetrahedron = try helpers.tetrahedron(apex, WITHIN_BASE[0], WITHIN_BASE[1], WITHIN_BASE[2]);
+        defer tetrahedron.deinit();
+        try expectAtToleranceEverywhere(&box, &tetrahedron, &OPS);
+    }
+}
+
+test "band: three crossings as steep, the tolerance from one another to rounding, are refused as a set wherever they lie and either way round" {
+    // `pave.Filler.ballsOf`: a regular tetrahedron's three edges cross a box's top as steep,
+    // so their crossings merge as a set or not (the audit of 2026-12-06, A4). Read exactly,
+    // the crossings a rounding under the tolerance apart merge in place, the intersection's
+    // apex one vertex (`below_feature_size` for the edges about it), and stay three far out
+    // (made)
+    talloc.begin();
+    defer talloc.end();
+    var box = try helpers.box(BALLS_BOX[0], BALLS_BOX[1]);
+    defer box.deinit();
+    for (NUDGES) |nudge| {
+        errdefer std.debug.print("the crossings nudged {e}\n", .{nudge});
+        // The crossings lie `BALLS_LIFT / BALLS_DEPTH` of the spread from the apex's foot,
+        // each √3 times that from the others
+        const spread = (tol.xsect + nudge) * BALLS_DEPTH / (@sqrt(3.0) * BALLS_LIFT);
+        const apex = vec.add(BALLS_APEX, .{ 0, 0, BALLS_LIFT });
+        const across = spread * @sqrt(3.0) / 2.0;
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const corners = [_]Vec3{ apex, vec.add(apex, .{ spread, 0, -BALLS_DEPTH }), vec.add(apex, .{ -spread / 2.0, across, -BALLS_DEPTH }), vec.add(apex, .{ -spread / 2.0, -across, -BALLS_DEPTH }) };
+        var tetrahedron = try hull_mod.hull(talloc.allocator(), tol, &corners, &diag);
+        defer tetrahedron.deinit();
+        try expectAtToleranceEverywhere(&box, &tetrahedron, &OPS);
+    }
+}
+
+test "band: a vertex on an edge at the bound of either end's strip to rounding is refused wherever it lies and either way round" {
+    // `pave.Filler.along`: a vertex on an edge with its foot in an end's strip is refused
+    // (`edge_too_short`), past it a pave. Each end's strip is its own decision (the
+    // edge's start and end), so the apex goes to either end. Read exactly, the foot on
+    // the strip's bound in place is out of the strip, a pave the faces about the apex
+    // refuse (`below_feature_size`), and in it far out
+    talloc.begin();
+    defer talloc.end();
+    var edge = try helpers.tetrahedron(STRIP_EDGE[0], STRIP_EDGE[1], STRIP_EDGE[2], STRIP_EDGE[3]);
+    defer edge.deinit();
+    for ([_]bool{ false, true }) |top| for (NUDGES) |nudge| {
+        errdefer std.debug.print("at the top end {}, the foot nudged {e}\n", .{ top, nudge });
+        // At the top the case is the bottom's mirrored in z about the edge's middle
+        const z = if (top) 1 - tol.xsect - nudge else tol.xsect + nudge;
+        const away: f64 = if (top) 0 else 1;
+        var tetrahedron = try helpers.tetrahedron(.{ STRIP_OFF, 0, z }, .{ -1, -1, 0.5 }, .{ -1, 0.5, away }, .{ -0.5, -1, away });
+        defer tetrahedron.deinit();
+        try expectAtToleranceEverywhere(&edge, &tetrahedron, &.{ .@"union", .difference });
+    };
+}
+
+test "band: an edge as long as its two end strips and twice the tolerance to rounding, a vertex on its middle, is refused wherever it lies and either way round" {
+    // `pave.Filler.along`'s `short`: a pave on an edge no longer than its ends' strips and
+    // twice the tolerance would leave a piece too short to be an edge (`edge_too_short`).
+    // Read exactly, the plate four tolerances thick is too short in place a rounding under
+    // it, and made far out
+    talloc.begin();
+    defer talloc.end();
+    for (NUDGES) |nudge| {
+        errdefer std.debug.print("the edge nudged {e}\n", .{nudge});
+        var plate = try helpers.box(SHORT_PLATE[0], vec.add(SHORT_PLATE[1], .{ 0, 0, 4 * tol.xsect + nudge }));
+        defer plate.deinit();
+        var tetrahedron = try helpers.tetrahedron(.{ SHORT_PLATE[1][0], SHORT_PLATE[1][1], 2 * tol.xsect }, SHORT_BASE[0], SHORT_BASE[1], SHORT_BASE[2]);
+        defer tetrahedron.deinit();
+        try expectAtToleranceEverywhere(&plate, &tetrahedron, &OPS);
+    }
+}
+
+test "band: two parallel faces the tolerance apart to rounding are not warned of, wherever they lie and either way round" {
+    // `pave.Filler.nearlyCoplanar`: a warning (`nearly_coplanar`) for parallel faces farther
+    // apart than the tolerance and within a hundred of it. A warning refuses nothing, so at
+    // the tolerance to rounding is within it (`incidence.holds`), as the checker takes it,
+    // and none is given. Read exactly, the tops a rounding past the tolerance apart are
+    // warned of in place and not far out
+    talloc.begin();
+    defer talloc.end();
+    var box = try helpers.box(COPLANAR_BOX[0], COPLANAR_BOX[1]);
+    defer box.deinit();
+    for (NUDGES) |nudge| {
+        errdefer std.debug.print("the tops nudged {e}\n", .{nudge});
+        const top = COPLANAR_BOX[1][2] + tol.xsect + nudge;
+        var corners: [2 * COPLANAR_SQUARE.len]Vec3 = undefined;
+        for (COPLANAR_SQUARE, 0..) |c, i| {
+            corners[i] = .{ c[0], c[1], COPLANAR_BOTTOM };
+            corners[COPLANAR_SQUARE.len + i] = .{ c[0], c[1], top };
+        }
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var prism = try hull_mod.hull(talloc.allocator(), tol, &corners, &diag);
+        defer prism.deinit();
+        try expectMadeUnwarnedEverywhere(&box, &prism, &OPS, .nearly_coplanar);
+    }
+}
+
+test "band: a face boundary's run on a plane by its ends' reach, its line the tolerance off the plane to rounding, is refused wherever it lies and either way round" {
+    // `pave.Filler.runOnPlane`: a run of a face's boundary that a section takes, its ends on
+    // the other face by their reach (a gap's), lies on that face's plane by its line within
+    // the tolerance and the edge's gap, or is refused (`below_feature_size`). The finer box's
+    // bottom the tolerance under the gapped top puts the gapped front edge's line there.
+    // Read exactly, at the coarser zone the run is held in place and refused far out
+    talloc.begin();
+    defer talloc.end();
+    for (RUN_ZONES) |zone| for (RUN_MISSES) |miss| {
+        errdefer std.debug.print("the gapped box at the zone {e}, its corners {d} of it down\n", .{ zone, miss });
+        const under = RUN_TOP - Tolerance.fromZone(zone).xsect;
+        var gapped = try matrix.gapped(zone, miss);
+        defer gapped.deinit();
+        var box = try matrix.tiltedBox(RUN_ZONES[0], vec.add(RUN_BOX[0], .{ 0, 0, under }), vec.add(RUN_BOX[1], .{ 0, 0, under }), vec.add(RUN_PIVOT, .{ 0, 0, under }), vec.X3, RUN_TURN);
+        defer box.deinit();
+        try expectAtToleranceEverywhere(&gapped, &box, &OPS);
+    };
+}
+
+test "band: a vertex the tolerance over a face to rounding is refused wherever it lies and either way round" {
+    // `pave.Filler.onPlane`: a vertex within its reach of a face's plane, inside the face,
+    // touches it; past it the solids are apart. Read exactly, the apex touches the top or
+    // not by the nudge in place and by the coordinates' rounding far out
+    talloc.begin();
+    defer talloc.end();
+    var box = try helpers.box(ON_PLANE_BOX[0], ON_PLANE_BOX[1]);
+    defer box.deinit();
+    for (NUDGES) |nudge| {
+        errdefer std.debug.print("the apex nudged {e}\n", .{nudge});
+        var tetrahedron = try helpers.tetrahedron(vec.add(ON_PLANE_APEX, .{ 0, 0, tol.xsect + nudge }), ON_PLANE_BASE[0], ON_PLANE_BASE[1], ON_PLANE_BASE[2]);
+        defer tetrahedron.deinit();
+        try expectAtToleranceEverywhere(&box, &tetrahedron, &OPS);
+    }
+}
+
+test "band: two vertices the tolerance apart to rounding are refused wherever they lie and either way round" {
+    // `pave.Filler.firstMerged`: an operand's vertex within the tolerance and both gaps of a
+    // merged vertex is that vertex; past it two. Read exactly, the apexes are one or two by
+    // the nudge in place and by the coordinates' rounding far out. Read as apart, the apex
+    // is the tolerance from the other's edges' lines clamped at their ends, and vertex–edge
+    // refuses it at its own band: that mutant is masked here, the others not
+    talloc.begin();
+    defer talloc.end();
+    var first = try helpers.tetrahedron(vec.ZERO3, MERGED_BASE[0], MERGED_BASE[1], MERGED_BASE[2]);
+    defer first.deinit();
+    for (NUDGES) |nudge| {
+        errdefer std.debug.print("the apexes nudged {e}\n", .{nudge});
+        // The second the first turned a half about z, its apex moved the tolerance across
+        const apex = vec.scale(MERGED_ACROSS, tol.xsect + nudge);
+        var base: [3]Vec3 = undefined;
+        for (MERGED_BASE, &base) |p, *q| q.* = vec.add(apex, .{ -p[0], -p[1], p[2] });
+        var second = try helpers.tetrahedron(apex, base[0], base[1], base[2]);
+        defer second.deinit();
+        try expectAtToleranceEverywhere(&first, &second, &OPS);
+    }
+}
