@@ -92,6 +92,15 @@ const RUN_TURN: f64 = 1e-6;
 const RUN_ZONES = [_]f64{ 1e-5, 1e-4 };
 const RUN_MISSES = [_]f64{ 0.5, 0.9 };
 
+/// The operand of the test of two features of one operand twice the tolerance apart
+/// (`pipeline.featureSize`): the union of two boxes side by side, `PAIR_GAP_TOLERANCES`
+/// tolerances apart across x, one body of two solids; and a box apart from it, the other
+/// operand.
+const PAIR_FIRST = [2]Vec3{ .{ 0, 0, 0 }, .{ 1, 1, 1 } };
+const PAIR_SECOND_SIZE: Vec3 = .{ 1, 1, 1 };
+const PAIR_GAP_TOLERANCES: f64 = 2;
+const PAIR_OTHER = [2]Vec3{ .{ 0, 2, 0 }, .{ 1, 3, 1 } };
+
 /// The box and the regular tetrahedron of the test of crossings as steep merged as a set
 /// (`pave.Filler.ballsOf`): the apex `BALLS_LIFT` over the box's top, its base `BALLS_DEPTH`
 /// under the apex and spread so the three edges cross the top the tolerance from one
@@ -348,5 +357,28 @@ test "band: two vertices the tolerance apart to rounding are refused wherever th
         var second = try helpers.tetrahedron(apex, base[0], base[1], base[2]);
         defer second.deinit();
         try expectAtToleranceEverywhere(&first, &second, &OPS);
+    }
+}
+
+test "band: an operand's two solids twice the tolerance apart to rounding are refused wherever it lies and either way round" {
+    // `pipeline.featureSize`: an operand's features that do not meet, nearer than twice the
+    // tolerance, are below its minimum feature size (`below_feature_size`) before any
+    // interference. Read exactly, the boxes a rounding under twice the tolerance apart are
+    // refused in place and pass far out
+    talloc.begin();
+    defer talloc.end();
+    var other = try helpers.box(PAIR_OTHER[0], PAIR_OTHER[1]);
+    defer other.deinit();
+    var first = try helpers.box(PAIR_FIRST[0], PAIR_FIRST[1]);
+    defer first.deinit();
+    for (NUDGES) |nudge| {
+        errdefer std.debug.print("the boxes nudged {e}\n", .{nudge});
+        const lo: Vec3 = .{ PAIR_FIRST[1][0] + PAIR_GAP_TOLERANCES * tol.xsect + nudge, PAIR_FIRST[0][1], PAIR_FIRST[0][2] };
+        var second = try helpers.box(lo, vec.add(lo, PAIR_SECOND_SIZE));
+        defer second.deinit();
+        var pair = try helpers.sound(&first, &second, .@"union");
+        defer pair.deinit();
+        try testing.expectEqual([2]usize{ 2, 0 }, helpers.shellKinds(&pair));
+        try expectAtToleranceEverywhere(&pair, &other, &OPS);
     }
 }
