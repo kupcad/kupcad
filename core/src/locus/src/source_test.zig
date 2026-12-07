@@ -28,7 +28,7 @@ const RULES = [_]Rule{
     .{ .path = "parallel.zig", .may_import = &.{} },
     .{ .path = "work.zig", .may_import = &.{} },
     .{ .path = "geometry/", .may_import = &.{"geometry/"} },
-    .{ .path = "topology/", .may_import = &.{ "topology/", "geometry/" } },
+    .{ .path = "topology/", .may_import = &.{ "topology/", "spatial/", "geometry/" } },
     .{ .path = "spatial/", .may_import = &.{ "spatial/", "geometry/" } },
     // An operation may import io/ for its trace (io/trace.zig); io imports no operation
     .{ .path = "sketch/", .may_import = &([_][]const u8{"io/"} ++ OPERATIONS ++ MODEL) },

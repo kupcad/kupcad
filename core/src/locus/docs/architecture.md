@@ -243,7 +243,8 @@ registered in `root.zig`; `zig build test` in `locus/` runs them alone.
 Allowed import direction, enforced by a layering test as KupCAD's `layering_test.zig`:
 `math, tolerance` ← `geometry` ← `topology, spatial` ← `sketch, construct, intersect,
 measure, query, mesh, io` ← `boolean, local` ← `root`. Nothing imports upward; `io` and
-`check` import no operation (an operation may import `io` for its trace, §12).
+`check` import no operation (an operation may import `io` for its trace, §12); `topology`
+may use `spatial`'s indexes (the checker's), never the other way.
 
 ```mermaid
 flowchart TD
@@ -3054,8 +3055,7 @@ four times its elements (the union of two prisms, a plate joined to a sheet of p
 sketches of many islands and of many holes, the checker, the mesh and a point's rays on a
 plate of many holes, the hull of points on a sphere, a star polygon's triangulation, a
 tree's queries) and holds each counter's ratio under 8 where the work is linear or
-`n log n`, above zero at both sizes. The loops known to do more (the checker's holes
-against each other, its vertices apart swept along x alone, the hull's bookkeeping,
+`n log n`, above zero at both sizes. The loops known to do more (the hull's bookkeeping,
 Lawson's flips near a circle) are held under 20, so none
 grows worse; each is listed in the test with its measured ratio, a finding to fix. Fixed
 when the guards were written: the shells' sense measured the body's whole box once a
@@ -3085,7 +3085,13 @@ hold a merged vertex (`meetAt`, `ownBlock`, `blocksOnBoth` in the walk's order),
 pave blocks in its plane in a tree (`InPlane`, for `crossesInPlane` and `apartInPlane`,
 the blocks near a block in the walk's order), the face's edges in trees for the foot of a
 vertex inside it (`featureSize`) and for `overlap.nearest`, with each face's corners
-sorted: the same decisions, refusals and their order as the walks.
+sorted: the same decisions, refusals and their order as the walks. And the checker's holes of a face
+each against the others (9.3 times) and its vertices apart swept along x alone (`n^1.5`):
+each hole asks two trees for the holes before it whose box holds its first point or whose
+first point its box holds (a planar loop's box its vertices and its arcs' whole circles,
+a sampled polygon's widened by the rounding of its crossings), each vertex a grid for
+those within the zone, in the order along x: the same findings in the same order.
+`topology/` may import `spatial/`, the other half of its layer.
 
 **CI.** Locus's own `zig build test` runs in Debug and ReleaseSafe on Linux, macOS and
 Windows, and under wasmtime for `wasm32-wasi`, in KupCAD's workflow; allocation-failure

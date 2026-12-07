@@ -18,6 +18,8 @@ const types = @import("types.zig");
 const body_mod = @import("body.zig");
 const traverse = @import("traverse.zig");
 const work = @import("../work.zig");
+const grid = @import("../spatial/grid.zig");
+const bvh = @import("../spatial/bvh.zig");
 const condition = @import("condition.zig");
 const integrals = @import("integrals.zig");
 const signed_area = @import("../math/area.zig");
@@ -43,6 +45,11 @@ const LOOP_SAMPLES: usize = 4;
 /// Samples per pcurve of the level-2 pcurve rules, the ends among them (OpenGeometry's
 /// nine, research/opengeometry.md §6): a fixed count keeps the check linear.
 const PCURVE_SAMPLES: usize = 9;
+/// The rounding of `insidePolygon`'s crossing abscissae, in units of the last place of the
+/// polygon's largest abscissa: an edge's difference of abscissae, its product with a
+/// fraction of at most 1, and the sum with the first are each rounded once, within a few
+/// such units of the edge's span; twice that, so the box is never short.
+const POLYGON_ROUNDING: f64 = 16;
 
 pub const Error = error{OutOfMemory};
 
@@ -899,6 +906,37 @@ const Checker = struct {
         return inside;
     }
 
+    /// A box in the plane's coordinates holding every point `planarLoopHolds` may find
+    /// inside loop `l`, null where it answers nothing: every vertex, and each arc's whole
+    /// circle (its centre and radius as the count reads them, the box rounded outward).
+    /// Outside the box the count's ray crosses the loop an even number of times (above or
+    /// below it none, east of it none, west of it each crossing of the closed loop at that
+    /// height, by the same half-open rule).
+    fn loopBox(self: *Checker, l: LoopIndex) ?geometry.Box2 {
+        const b = self.body;
+        const face = b.face(b.loop(l).face);
+        if (face.surface.kind != .plane) return null;
+        const plane = b.geometry.planes.items[face.surface.index];
+        var box = geometry.Box2.empty;
+        var it = traverse.Coedges.init(b, l);
+        while (it.next() catch return null) |c| {
+            box.grow(plane.project(b.point(b.coedgeStart(c))));
+            box.grow(plane.project(b.point(b.coedgeEnd(c))));
+            switch (b.geometry.curve(b.edge(b.coedge(c).edge).curve)) {
+                .line => {},
+                .circle => |circle| {
+                    const centre = plane.project(circle.c);
+                    for (0..2) |k| {
+                        box.min[k] = @min(box.min[k], std.math.nextAfter(f64, centre[k] - circle.r, -std.math.inf(f64)));
+                        box.max[k] = @max(box.max[k], std.math.nextAfter(f64, centre[k] + circle.r, std.math.inf(f64)));
+                    }
+                },
+                else => return null,
+            }
+        }
+        return box;
+    }
+
     /// The loop as a polygon of `LOOP_SAMPLES` points per coedge, in space and in the
     /// face's UV (by the pcurve, else by projection). False when a coedge on a periodic
     /// surface has no pcurve: its UV would jump at the seam, so the UV polygon is not
@@ -1038,7 +1076,12 @@ const Checker = struct {
     }
 
     /// No two vertices within the zone of each other: sorted along x, each against the
-    /// ones that follow within the zone.
+    /// ones that follow within the zone, those a grid finds within the zone of it (in the
+    /// order along x: the same findings in the same order as a sweep over every one
+    /// following within the zone along x, which asked `k²` pairs of a column of `k`
+    /// vertices, `n^1.5` on a grid of holes; the complexity guards, 2026-12-07). A body
+    /// whose coordinates the grid cannot place (not finite, or past the scale guard) is
+    /// swept.
     fn verticesApart(self: *Checker) Error!void {
         const b = self.body;
         var order = std.ArrayList(u32).empty;
@@ -1051,9 +1094,63 @@ const Checker = struct {
             }
         };
         std.mem.sort(u32, order.items, Ctx{ .body = b }, Ctx.lessThan);
+        // The grid's items are the vertices in that order
+        var cells = grid.Grid.init(2 * b.tol.zone);
+        defer cells.deinit(self.allocator);
+        const placed = for (order.items, 0..) |i, k| {
+            cells.insert(self.allocator, @intCast(k), b.point(VertexIndex.of(i))) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.OutOfRange => break false,
+            };
+        } else true;
+        if (!placed) return self.verticesSwept(order.items);
+        const Near = struct {
+            allocator: std.mem.Allocator,
+            after: u32,
+            out: std.ArrayList(u32) = .empty,
+            failed: bool = false,
+            fn visit(n: *@This(), k: u32) bool {
+                if (k <= n.after) return true;
+                n.out.append(n.allocator, k) catch {
+                    n.failed = true;
+                    return false;
+                };
+                return true;
+            }
+        };
+        var near: Near = .{ .allocator = self.allocator, .after = 0 };
+        defer near.out.deinit(self.allocator);
         for (order.items, 0..) |i, k| {
             const p = b.point(VertexIndex.of(i));
-            for (order.items[k + 1 ..]) |j| {
+            // The query, and each vertex it finds
+            work.add(.check_pairs, 1);
+            near.after = @intCast(k);
+            near.out.clearRetainingCapacity();
+            cells.query(p, b.tol.zone, &near, Near.visit) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                // Placed, a point's neighbours' cells are too
+                error.OutOfRange => unreachable,
+            };
+            if (near.failed) return error.OutOfMemory;
+            std.mem.sort(u32, near.out.items, {}, std.sort.asc(u32));
+            for (near.out.items) |m| {
+                work.add(.check_pairs, 1);
+                const j = order.items[m];
+                const q = b.point(VertexIndex.of(j));
+                if (q[0] - p[0] > b.tol.zone) break;
+                const d = vec.distance(p, q);
+                if (d <= b.tol.zone) try self.add(.vertices_too_close, .of(.vertex, j), d, b.tol.zone);
+            }
+        }
+    }
+
+    /// `verticesApart` by the sweep along x: each vertex of `order` against every one
+    /// following it within the zone along x.
+    fn verticesSwept(self: *Checker, order: []const u32) Error!void {
+        const b = self.body;
+        for (order, 0..) |i, k| {
+            const p = b.point(VertexIndex.of(i));
+            for (order[k + 1 ..]) |j| {
                 work.add(.check_pairs, 1);
                 const q = b.point(VertexIndex.of(j));
                 if (q[0] - p[0] > b.tol.zone) break;
@@ -1087,45 +1184,48 @@ const Checker = struct {
         defer xyz.deinit(self.allocator);
         var outer_uv = std.ArrayList(Vec2).empty;
         defer outer_uv.deinit(self.allocator);
-        var hole_points = std.ArrayList(Vec2).empty;
-        defer hole_points.deinit(self.allocator);
-        var hole_loops = std.ArrayList(LoopIndex).empty;
-        defer hole_loops.deinit(self.allocator);
-        var hole_polygons = std.ArrayList([]Vec2).empty;
-        defer {
-            for (hole_polygons.items) |poly| self.allocator.free(poly);
-            hole_polygons.deinit(self.allocator);
-        }
+        var holes: Holes = .{};
+        defer holes.deinit(self.allocator);
         for (b.faces.items, 0..) |face, fi| {
             if (face.flags.tombstone) continue;
             if (face.first_loop == .none or b.loop(face.first_loop).next_in_face == .none) continue;
             if (!try self.sampleLoop(face.first_loop, &uv, &xyz)) continue;
             outer_uv.clearRetainingCapacity();
             try outer_uv.appendSlice(self.allocator, uv.items);
-            hole_points.clearRetainingCapacity();
-            for (hole_polygons.items) |poly| self.allocator.free(poly);
-            hole_polygons.clearRetainingCapacity();
+            holes.clear(self.allocator);
             var loops = traverse.Loops.init(b, types.FaceIndex.of(fi));
             _ = loops.next() catch return;
-            hole_loops.clearRetainingCapacity();
-            while (loops.next() catch return) |l| {
+            // The face's holes, in order: their polygons, first points and boxes (a walk
+            // that fails ends them, and the rule once they are asked)
+            var walked = true;
+            while (loops.next() catch failed: {
+                walked = false;
+                break :failed null;
+            }) |l| {
                 if (!try self.sampleLoop(l, &uv, &xyz)) continue;
                 if (uv.items.len == 0) continue;
+                try holes.add(self.allocator, l, uv.items, self.loopBox(l) orelse polygonBox(uv.items));
+            }
+            try holes.index(self.allocator);
+            for (holes.loops.items, holes.points.items, holes.polygons.items, holes.boxes.items, 0..) |l, first, polygon, box, i| {
                 // A planar loop of lines and arcs holds a point or not exactly
                 // (`planarLoopHolds`); any other by the polygon of its samples
-                const in_outer = self.planarLoopHolds(face.first_loop, uv.items[0]) orelse insidePolygon(outer_uv.items, uv.items[0]);
+                const in_outer = self.planarLoopHolds(face.first_loop, first) orelse insidePolygon(outer_uv.items, first);
                 if (!in_outer) try self.add(.hole_outside_outer, .of(.loop, @backingInt(l)), 0, 0);
-                for (hole_polygons.items, hole_points.items, hole_loops.items) |poly, point, other| {
+                // Against each hole before it that may hold its first point or whose first
+                // point it may hold, in order (any other holds neither: its box does not)
+                work.add(.check_pairs, 1);
+                try holes.before(self.allocator, i, first, box);
+                for (holes.near.items) |j| {
                     work.add(.check_pairs, 1);
-                    const in_other = self.planarLoopHolds(other, uv.items[0]) orelse insidePolygon(poly, uv.items[0]);
-                    const holds_other = self.planarLoopHolds(l, point) orelse insidePolygon(uv.items, point);
+                    const other = holes.loops.items[j];
+                    const point = holes.points.items[j];
+                    const in_other = self.planarLoopHolds(other, first) orelse insidePolygon(holes.polygons.items[j], first);
+                    const holds_other = self.planarLoopHolds(l, point) orelse insidePolygon(polygon, point);
                     if (in_other or holds_other) try self.add(.hole_outside_outer, .of(.loop, @backingInt(l)), 0, 0);
                 }
-                try hole_points.append(self.allocator, uv.items[0]);
-                try hole_loops.append(self.allocator, l);
-                try hole_polygons.ensureUnusedCapacity(self.allocator, 1);
-                hole_polygons.appendAssumeCapacity(try self.allocator.dupe(Vec2, uv.items));
             }
+            if (!walked) return;
         }
         for (b.edges.items, 0..) |e, i| {
             if (e.flags.tombstone or e.flags.seam or e.flags.degenerate or e.coedge == .none) continue;
@@ -1211,6 +1311,112 @@ fn insidePolygon(polygon: []const Vec2, p: Vec2) bool {
     }
     return inside;
 }
+
+/// A box holding every point `insidePolygon` may find inside `polygon`: its points' box,
+/// widened along x by the rounding of the crossings' abscissae (`POLYGON_ROUNDING`), so a
+/// point past it is crossed by no edge east of it, or by every edge at its height west of
+/// it, an even number.
+fn polygonBox(polygon: []const Vec2) geometry.Box2 {
+    var box = geometry.Box2.empty;
+    var largest: f64 = 0;
+    for (polygon) |p| {
+        box.grow(p);
+        largest = @max(largest, @abs(p[0]));
+    }
+    const slack = POLYGON_ROUNDING * std.math.floatEps(f64) * largest;
+    box.min[0] -= slack;
+    box.max[0] += slack;
+    return box;
+}
+
+/// A face's holes for the hole rule (`Checker.global`): each's loop, sampled polygon, first
+/// point and box, and two trees, over the boxes and over the first points, to find the
+/// holes a hole is asked against. Every hole against every other was quadratic in a face's
+/// holes (the complexity guards, 2026-12-07: a plate of 64 holes asked 9.3 times its 16's).
+const Holes = struct {
+    loops: std.ArrayList(LoopIndex) = .empty,
+    points: std.ArrayList(Vec2) = .empty,
+    polygons: std.ArrayList([]Vec2) = .empty,
+    boxes: std.ArrayList(geometry.Box2) = .empty,
+    box_tree: bvh.Bvh = .{},
+    point_tree: bvh.Bvh = .{},
+    /// The holes `before` found, in order.
+    near: std.ArrayList(u32) = .empty,
+
+    fn deinit(self: *Holes, allocator: std.mem.Allocator) void {
+        self.clear(allocator);
+        self.loops.deinit(allocator);
+        self.points.deinit(allocator);
+        self.polygons.deinit(allocator);
+        self.boxes.deinit(allocator);
+        self.near.deinit(allocator);
+    }
+
+    fn clear(self: *Holes, allocator: std.mem.Allocator) void {
+        for (self.polygons.items) |poly| allocator.free(poly);
+        self.loops.clearRetainingCapacity();
+        self.points.clearRetainingCapacity();
+        self.polygons.clearRetainingCapacity();
+        self.boxes.clearRetainingCapacity();
+        self.box_tree.deinit(allocator);
+        self.point_tree.deinit(allocator);
+        self.box_tree = .{};
+        self.point_tree = .{};
+    }
+
+    fn add(self: *Holes, allocator: std.mem.Allocator, l: LoopIndex, polygon: []const Vec2, box: geometry.Box2) Error!void {
+        try self.loops.ensureUnusedCapacity(allocator, 1);
+        try self.points.ensureUnusedCapacity(allocator, 1);
+        try self.boxes.ensureUnusedCapacity(allocator, 1);
+        try self.polygons.ensureUnusedCapacity(allocator, 1);
+        self.polygons.appendAssumeCapacity(try allocator.dupe(Vec2, polygon));
+        self.loops.appendAssumeCapacity(l);
+        self.points.appendAssumeCapacity(polygon[0]);
+        self.boxes.appendAssumeCapacity(box);
+    }
+
+    /// The two trees, once every hole is added.
+    fn index(self: *Holes, allocator: std.mem.Allocator) Error!void {
+        const boxes = try allocator.alloc(geometry.Box3, self.boxes.items.len);
+        defer allocator.free(boxes);
+        for (self.boxes.items, boxes) |box, *out| out.* = .{ .min = .{ box.min[0], box.min[1], 0 }, .max = .{ box.max[0], box.max[1], 0 } };
+        self.box_tree = try bvh.Bvh.build(allocator, boxes);
+        for (self.points.items, boxes) |p, *out| out.* = geometry.Box3.ofPoint(.{ p[0], p[1], 0 });
+        self.point_tree = try bvh.Bvh.build(allocator, boxes);
+    }
+
+    /// The holes before hole `i` (first point `first`, box `box`) whose box holds `first`
+    /// or whose first point `box` holds, in `near`, in order.
+    fn before(self: *Holes, allocator: std.mem.Allocator, i: usize, first: Vec2, box: geometry.Box2) Error!void {
+        const Collect = struct {
+            allocator: std.mem.Allocator,
+            out: *std.ArrayList(u32),
+            below: usize,
+            failed: bool = false,
+            fn visit(c: *@This(), item: u32) bool {
+                if (item >= c.below) return true;
+                c.out.append(c.allocator, item) catch {
+                    c.failed = true;
+                    return false;
+                };
+                return true;
+            }
+        };
+        self.near.clearRetainingCapacity();
+        var collect: Collect = .{ .allocator = allocator, .out = &self.near, .below = i };
+        self.box_tree.query(geometry.Box3.ofPoint(.{ first[0], first[1], 0 }), &collect, Collect.visit);
+        self.point_tree.query(.{ .min = .{ box.min[0], box.min[1], 0 }, .max = .{ box.max[0], box.max[1], 0 } }, &collect, Collect.visit);
+        if (collect.failed) return error.OutOfMemory;
+        std.mem.sort(u32, self.near.items, {}, std.sort.asc(u32));
+        var kept: usize = 0;
+        for (self.near.items) |j| {
+            if (kept > 0 and self.near.items[kept - 1] == j) continue;
+            self.near.items[kept] = j;
+            kept += 1;
+        }
+        self.near.shrinkRetainingCapacity(kept);
+    }
+};
 
 /// The minimum feature size: an edge no longer than it is too short (`edge_too_short`).
 /// Simplify collapses by the same measure (`edgeLength`), so what the checker would find
