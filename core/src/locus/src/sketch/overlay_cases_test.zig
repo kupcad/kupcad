@@ -1,6 +1,7 @@
 //! Overlay cases from the audit of 2026-12-04 (filters against the decisions they guard,
 //! first matches among several candidates): arcs' circles and boxes, lens merges, cuts at
-//! one foot.
+//! one foot; and from the audit of 2026-12-07 (W, "the first one met wins"): points and
+//! circles within the zone of each other welded as a set, whichever came first.
 
 const std = @import("std");
 const testing = std.testing;
@@ -34,6 +35,41 @@ const HQ_OFFSETS = [_]f64{ 1.5e-5, 2e-5, 2.5e-5 };
 const HQ_SLICES = [_]f64{ 0, 0.37 };
 /// The extruded sheet's height.
 const HQ_HEIGHT: f64 = 2;
+
+/// Audit W2's family: a unit square's corner (1, 1), the corner of a tab these many zones
+/// off it (0.67 zones, the probe's, and 0.54 the other way), the tab's next corner 4.6
+/// zones right of (1, 1) and 0.7 up; the offset the union is grown by with bevels.
+const W2_CORNER_OFFS = [_]Vec2{ .{ 0.6, -0.3 }, .{ -0.2, 0.5 } };
+const W2_NEXT: Vec2 = .{ 4.6, 0.7 };
+const W2_GROWN: f64 = 1.5;
+/// How near the areas of one placement's two orders are, and of two placements (the
+/// bevels' corners rounded at 3e5 out).
+const W2_ORDER_CLOSE: f64 = 1e-9;
+const W2_PLACED_CLOSE: f64 = 1e-6;
+/// Audit W3's family: the larger disc's radius past the unit disc's, and how far the box's
+/// top lies under the unit disc's bottom, in zones (the probe's: inside the larger disc's
+/// rim; and under both rims).
+const W3_GROWTH: f64 = 0.5;
+const W3_BOX_UNDER = [_]f64{ 0.3, 0.8 };
+
+/// A placement of a family: mirrored in x or y (`mirror` the axis), turned a quarter
+/// (exactly, `(x, y) → (−y, x)`), then moved by `at`.
+const Placement = struct {
+    mirror: ?usize = null,
+    quarter: bool = false,
+    at: Vec2 = .{ 0, 0 },
+
+    fn map(self: Placement, p: Vec2) Vec2 {
+        var q = p;
+        if (self.mirror) |k| q[k] = -q[k];
+        if (self.quarter) {
+            const was = q;
+            q = .{ -was[1], was[0] };
+        }
+        return vec.add2(q, self.at);
+    }
+};
+const PLACEMENTS = [_]Placement{ .{}, .{ .mirror = 0 }, .{ .mirror = 1 }, .{ .quarter = true }, .{ .mirror = 0, .quarter = true, .at = .{ 3e5, -3e5 } } };
 
 const Outcome = struct { made: bool, code: ?diagnostics.Code = null, faces: usize = 0, loops: usize = 0, edges: usize = 0, vertices: usize = 0, area: f64 = 0, checker_ok: bool = false, sheet_rule: ?diagnostics.Code = null };
 
@@ -410,4 +446,99 @@ test "sketch build: a hole nested by the boundary's own half-edges, not by merge
             }
         }
     };
+}
+
+/// A sheet of the outline `ring` placed by `place` (even-odd, so a mirror's reversed ring
+/// is the same region).
+fn placedSheet(ring: []const Vec2, place: Placement) !Body {
+    var placed: [8]Vec2 = undefined;
+    for (ring, placed[0..ring.len]) |p, *q| q.* = place.map(p);
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    return boolean.evenOdd(talloc.allocator(), tol, &.{placed[0..ring.len]}, &diag);
+}
+
+test "sketch booleans: two sheets' corners within the zone of each other weld at their middle, whichever sheet comes first: their union grown with bevels has one area either way round, in place, mirrored, turned and moved 3e5 out (audit 2026-12-07, W2)" {
+    // The audit's W2: the overlay kept the first input's point within the zone, so the
+    // tab's edge of 4.6 zones from the welded corner ran from the square's corner or the
+    // tab's, 7° apart, and the union grown 1.5 with bevels was 12.28672 square first and
+    // 12.29982 tab first. Welded as a set, the corner is their middle either way round
+    talloc.begin();
+    defer talloc.end();
+    const z = tol.zone;
+    for (W2_CORNER_OFFS) |off| {
+        var first_area: ?f64 = null;
+        for (PLACEMENTS) |place| {
+            const square = [_]Vec2{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } };
+            const tab = [_]Vec2{ .{ 0.5, 0.5 }, .{ 1 + off[0] * z, 1 + off[1] * z }, .{ 1 + W2_NEXT[0] * z, 1 + W2_NEXT[1] * z }, .{ 0.5, 2 } };
+            var sheets = [2]Body{ try placedSheet(&square, place), try placedSheet(&tab, place) };
+            defer for (&sheets) |*sheet| sheet.deinit();
+            var areas: [2]f64 = undefined;
+            for (0..2) |order| {
+                var diag = Diagnostics.init(talloc.allocator());
+                defer diag.deinit();
+                const ops: [2]*const Body = if (order == 0) .{ &sheets[0], &sheets[1] } else .{ &sheets[1], &sheets[0] };
+                var u = try boolean.boolean(talloc.allocator(), &ops, .@"union", .{}, &diag);
+                defer u.deinit();
+                var grown = try offset.offset(talloc.allocator(), &u, W2_GROWN, .bevel, 2, .{}, &diag);
+                defer grown.deinit();
+                areas[order] = try areaOf(&grown);
+            }
+            errdefer std.debug.print("corner off {any}, placed {any}: square first {d}, tab first {d}\n", .{ off, place, areas[0], areas[1] });
+            try testing.expectApproxEqAbs(areas[0], areas[1], W2_ORDER_CLOSE);
+            if (first_area) |a| try testing.expectApproxEqAbs(a, areas[0], W2_PLACED_CLOSE) else first_area = areas[0];
+        }
+    }
+}
+
+/// A disc of radius `r` about `c`, two arcs from its east point.
+fn disc(c: Vec2, r: f64, place: Placement) !Body {
+    const east = place.map(.{ c[0] + r, c[1] });
+    const west = place.map(.{ c[0] - r, c[1] });
+    // A mirror turns a counter-clockwise arc clockwise
+    const ccw = place.mirror == null;
+    const centre = place.map(c);
+    const edges = [_]@import("overlay.zig").InputEdge{
+        .{ .a = east, .b = west, .arc = .{ .c = centre, .r = r, .ccw = ccw } },
+        .{ .a = west, .b = east, .arc = .{ .c = centre, .r = r, .ccw = ccw } },
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    return boolean.evenOddEdges(talloc.allocator(), tol, &.{&edges}, &diag);
+}
+
+test "sketch booleans: two discs whose rims are within the zone of each other weld onto their mean circle, whichever comes first: a box's top between the rims meets it alike in every order, in place, mirrored, turned and moved 3e5 out (audit 2026-12-07, W3)" {
+    // The audit's W3: `weldArc` kept the first circle seen, so the union of the unit disc,
+    // a disc 0.5 zones larger and a box whose top lies 0.3 zones under the unit disc's
+    // bottom touched the welded circle at a point (two faces, pinched) when the unit disc
+    // came first and crossed it twice (one face) when the larger did. Welded as a set, the
+    // circle is their mean, and the union is one outcome in every order; the top 0.8
+    // zones under, under both rims, alike
+    talloc.begin();
+    defer talloc.end();
+    const z = tol.zone;
+    const orders = [_][3]usize{ .{ 0, 1, 2 }, .{ 1, 0, 2 }, .{ 2, 0, 1 }, .{ 2, 1, 0 }, .{ 0, 2, 1 }, .{ 1, 2, 0 } };
+    for (W3_BOX_UNDER) |under| {
+        var first: ?Outcome = null;
+        for (PLACEMENTS) |place| {
+            const box = [_]Vec2{ .{ -0.5, -2 }, .{ 0.5, -2 }, .{ 0.5, -1 - under * z }, .{ -0.5, -1 - under * z } };
+            var sheets = [3]Body{ try disc(.{ 0, 0 }, 1, place), try disc(.{ 0, 0 }, 1 + W3_GROWTH * z, place), try placedSheet(&box, place) };
+            defer for (&sheets) |*sheet| sheet.deinit();
+            for (orders) |order| {
+                const got = try booleanOutcome(&.{ &sheets[order[0]], &sheets[order[1]], &sheets[order[2]] }, .@"union");
+                errdefer std.debug.print("box {d} zones under, placed {any}, order {any}: {any} against {any}\n", .{ under, place, order, got, first });
+                if (first) |f| {
+                    try testing.expectEqual(f.made, got.made);
+                    try testing.expectEqual(f.code, got.code);
+                    try testing.expectEqual(f.faces, got.faces);
+                    try testing.expectEqual(f.edges, got.edges);
+                    try testing.expectEqual(f.vertices, got.vertices);
+                    // The arrangement is one in every order; which of the box's top pieces
+                    // through the touch the sheet's build merges follows the cycle's
+                    // first half-edge (the audit's W1), a sliver the zone high at most
+                    try testing.expectApproxEqAbs(f.area, got.area, z);
+                } else first = got;
+            }
+        }
+    }
 }

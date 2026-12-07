@@ -1460,7 +1460,10 @@ const EJ_SHIFTS = [_]vec.Vec3{ vec.ZERO3, .{ 3e5, -3e5, 0 }, .{ 2e6, -3e6, 0 } }
 /// within the zone, at it less and more D27's band, past it, and far off), mirrored in x and
 /// y or not, then shifted by `IG_SHIFTS` (none, the find's, and 1e3 out, where the bevel's
 /// ends at the zone are refused at its band); areas within `IG_AREA_CLOSE` of the mirror's
-/// in place.
+/// in place: the welding's slack, as the test's mirrors differ by 2.3e-7. Points within the
+/// zone are welded as a set (the audit of 2026-12-07, W2/W5), which moves the bevel's
+/// cluster at the rings' crossing by under the zone, and turned 0.0135 the area differs
+/// from in place by 6.7e-8 (Leo 2026-12-07; 1e-9 before).
 const IgPoint = struct { p: Vec2, bulge: ?f64 = null, ccw: bool = false };
 const IG_RINGS = [_][]const IgPoint{
     &.{ .{ .p = .{ 2, 3 }, .bulge = 1 }, .{ .p = .{ 3, 0 }, .bulge = -1 }, .{ .p = .{ 6, 3 }, .bulge = 0.5 }, .{ .p = .{ 2, 5 } }, .{ .p = .{ 5, 3 } } },
@@ -1473,7 +1476,7 @@ const IG_ROUND: f64 = 0.5;
 const IG_ROUND_LIMIT: f64 = 2;
 const IG_TURNS = [_]f64{ 0, 0.0135, TURN_AT_ANGLE - TURN_BAND, TURN_AT_ANGLE, TURN_AT_ANGLE + TURN_BAND, 0.0142, 0.3 };
 const IG_SHIFTS = [_]vec.Vec3{ vec.ZERO3, .{ 0.5, -1, 0 }, .{ 1e3, -2e3, 0 } };
-const IG_AREA_CLOSE: f64 = 1e-9;
+const IG_AREA_CLOSE: f64 = 3e-7;
 
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
     // overlay_test.zig's case: a region whose dents meet at a vertex a rounding above

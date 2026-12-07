@@ -38,8 +38,6 @@ pub fn check(allocator: std.mem.Allocator, sheet: *const Body, diag: *Diagnostic
     defer o.deinit();
     _ = o.addInput() catch |e| return boolean.mapError(diag, e);
     try boolean.addSheet(&o, sheet, diag);
-    // The sheet's vertices, welded: any point past them is one the cutting made
-    const own = o.points.items.len;
     o.run() catch |e| return boolean.mapError(diag, e);
     // Every region wound by one sign, once
     var sign: i32 = 0;
@@ -49,7 +47,8 @@ pub fn check(allocator: std.mem.Allocator, sheet: *const Body, diag: *Diagnostic
         if (sign == 0) sign = std.math.sign(w);
         if (w != sign) return diag.fail(error.NotValid, .{ .code = .faces_overlap, .entity = .{ .kind = .body }, .label = "a region of the sheet", .measured = @floatFromInt(w), .threshold = @floatFromInt(sign) });
     }
-    // Its edges meeting only at its vertices
-    const made = o.points.items.len - own;
+    // Its edges meeting only at its vertices: any point past theirs, welded, is one the
+    // cutting made
+    const made = o.points.items.len - o.input_points;
     if (made > 0) return diag.fail(error.NotValid, .{ .code = .not_simple, .entity = .{ .kind = .body }, .label = "the sheet, two of whose edges meet away from its vertices (the measured value: the points they meet at),", .measured = @floatFromInt(made), .threshold = 0 });
 }

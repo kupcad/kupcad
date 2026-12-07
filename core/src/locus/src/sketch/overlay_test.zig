@@ -372,6 +372,9 @@ const IC_EXACT_CENTRE: Vec2 = .{ 5.75, 3.75 };
 const IC_EXACT_RADIUS: f64 = 1.25;
 const IC_NEAR: f64 = 1e-3;
 const IC_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
+/// How far apart the touches of find ic's family are moved (`IC_TOUCH`'s two pairs), in
+/// zones: the audit's W5 probe's, and either side of it.
+const IC_APART = [_]f64{ 0.3, 0.5, 0.8 };
 
 const ARRANGED = [_]struct { v: Vec2, curves: [5]ArrangedCurve }{
     .{ .v = .{ 3.9010188172676057, 8.187130150446563 }, .curves = .{
@@ -2476,8 +2479,8 @@ test "overlay: two lines through one point, each touching a circle there, one ra
     // pair's vertex, it cut the second line, which touches a circle of radius 1.25 at the
     // same point, 3.8e-8 off its own line: the piece through it crossed that circle 3e-4
     // either side, two vertices more than mirrored, where the circles' crossing was
-    // welded first. Two roots within the zone are one touch at their middle
-    // (`meetingInto`). Two circles crossing by the rounding of their radii are the same
+    // welded first. Two roots within the zone are one touch at their middle (welded as a
+    // set, `weldCrossings`). Two circles crossing by the rounding of their radii are the same
     // touch, their two crossings either side of it
     const touch_tangent = [_]Vec2{ .{ 3, 3 }, .{ 5, 2 }, .{ 5, 4 } };
     const along_side = [_]Vec2{ .{ 2, 2.5 }, .{ IC_TOUCH[0], 2.5 }, .{ IC_TOUCH[0], 5.5 }, .{ 2, 5.5 } };
@@ -2507,6 +2510,44 @@ test "overlay: two lines through one point, each touching a circle there, one ra
             try testing.expectEqual(@as(usize, 1), near);
             const counts = [3]usize{ o.points.items.len, o.edges.items.len, o.faces.items.len };
             if (first) |f| try testing.expectEqual(f, counts) else first = counts;
+        };
+    }
+}
+
+test "overlay: two pairs' crossings within the zone of each other weld at their middle, whichever pair the broad phase meets first: find ic's touches moved apart, alike in each quarter turn, mirrored, far out, the inputs either order (audit 2026-12-07, W5)" {
+    // Find ic's family, the triangle (its side the tangent of the rounded circle) moved
+    // `IC_APART` zones out along the circle's normal at the touch: its touch, the middle of
+    // its two roots, and the square side's touch of the exact circle are crossings of two
+    // pairs that far apart. The welder kept whichever the broad phase met first, by the
+    // boxes' least x, which a mirror reverses, and the piece through it crossed the other
+    // circle twice: 16 vertices in 24 of the 32 cases against 18. Welded as a set, the
+    // touches stand at their middle, and the counts are one
+    for (IC_APART) |apart| {
+        const d = apart * tol.zone;
+        const n = vec.normalized2(vec.sub2(IC_TOUCH, IC_ROUNDED_CENTRE)).?;
+        var touch_tangent = [_]Vec2{ .{ 3, 3 }, .{ 5, 2 }, .{ 5, 4 } };
+        for (&touch_tangent) |*p| p.* = vec.addScaled2(p.*, n, d);
+        const along_side = [_]Vec2{ .{ 2, 2.5 }, .{ IC_TOUCH[0], 2.5 }, .{ IC_TOUCH[0], 5.5 }, .{ 2, 5.5 } };
+        var triangle: [touch_tangent.len]overlay.InputEdge = undefined;
+        for (&triangle, 0..) |*e, i| e.* = .{ .a = touch_tangent[i], .b = touch_tangent[(i + 1) % touch_tangent.len] };
+        var square: [along_side.len]overlay.InputEdge = undefined;
+        for (&square, 0..) |*e, i| e.* = .{ .a = along_side[i], .b = along_side[(i + 1) % along_side.len] };
+        const rounded = twoArcs(IC_ROUNDED_CENTRE, IC_ROUNDED_RADIUS);
+        const exact = twoArcs(IC_EXACT_CENTRE, IC_EXACT_RADIUS);
+        const rings = [_][]const overlay.InputEdge{ &rounded, &triangle, &square, &exact };
+        var first: ?[3]usize = null;
+        for (IC_SHIFTS) |shift| for (0..QUARTER_TURNS) |quarter| for ([_]bool{ false, true }) |mirrored| for ([_]bool{ false, true }) |reversed| {
+            errdefer std.debug.print("{d} zones apart, shift ({d}, {d}), quarter {d}, mirrored {}, reversed {}\n", .{ apart, shift[0], shift[1], quarter, mirrored, reversed });
+            var o = Overlay.init(talloc.allocator(), tol);
+            defer o.deinit();
+            for (0..rings.len) |k| {
+                _ = try o.addInput();
+                for (rings[if (reversed) rings.len - 1 - k else k]) |e| try o.addEdge(movedEdge(if (mirrored) mirroredEdge(e) else e, EXTREME_ENDS[quarter], shift));
+            }
+            try o.run();
+            try expectPlanar(&o);
+            const counts = [3]usize{ o.points.items.len, o.edges.items.len, o.faces.items.len };
+            if (first) |f| try testing.expectEqualSlices(usize, &f, &counts) else first = counts;
         };
     }
 }

@@ -88,6 +88,13 @@ pub const Grid = struct {
         self.* = undefined;
     }
 
+    /// Empties the grid, keeping its memory for the next points.
+    pub fn clearRetainingCapacity(self: *Grid) void {
+        self.first.clearRetainingCapacity();
+        self.next.clearRetainingCapacity();
+        self.cells.clearRetainingCapacity();
+    }
+
     pub fn count(self: *const Grid) usize {
         return self.next.items.len;
     }

@@ -3234,7 +3234,7 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // point, each touching a circle there, one radius √11.25 rounded: the line's first
         // root kept, 4.2e-8 off the touch, welded first and the second line moved off its
         // circle, two vertices more than mirrored (two roots within the zone are one touch
-        // at their middle, `overlay.meetingInto`)
+        // at their middle, `Overlay.weldCrossings`)
         "overlay 3 2 2 7 14 3 2 23 11 8 17 5 2 4 14 1 12 10 2 24 21 2 0 21 1 3 2 0 1 3 0 4 1 1 4 3 0 1 0 1 1 1 0 3 1 0 2 8 15 15 6 10 4 5 10 15 7 18 21 5 18 3 6 7 21 4 15 17 4 20 21 4 1 0 0 3 3 0 4 2 1 4 3 1 3 3 0 1 0 1 2 0 1 2 3 1 2 1 8 18 12 7 4 23 7 24 5 6 14 14 7 21 0 6 20 16 2 12 12 7 19 5 3 3 3 0 2 1 0 4 1 1 3 0 1 1 2 0 2 3 1 2 2 0 1 2 0 0 16 3 2 4 0 1 2 2 7 8 21 4 6 7 3 23 11 5 20 19 1 19 12 2 20 3 8 23 3 6 4 3 0 4 2 0 2 0 0 1 3 1 2 3 1 2 2 0 4 1 1 2 8 21 3 5 24 16 2 10 7 6 3 7 2 19 19 3 4 21 7 9 1 1 10 14 2 4 3 0 1 0 0 4 1 0 1 0 0 2 1 0 2 0 1 4 2 1 1 1 1 7 3",
         // The locus_solids session on b2ca647d (ib, run 10266): hull ∪ plate, the hull's
         // corner 2e-5 inside a thin plate's side and 2.5e-5 under its top, its section by

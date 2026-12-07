@@ -1,0 +1,346 @@
+//! Points within a radius of each other welded as a set (docs/architecture.md §7.3, the
+//! audit of 2026-12-07, W2; Leo 2026-12-07): the points are joined through any two within
+//! the radius into components, and each component is one point, at its centroid, so which
+//! point came first, a placement, a mirror or the operands' order, picks nothing. The
+//! paves' `Ball` (vertex–vertex, edge–face ties) and OCCT's `BOPAlgo_PaveFiller::PerformVV`
+//! (`BOPTools_AlgoTools::MakeVertex` of the list) weld so. Points of an earlier stage are
+//! fixed and never move (OCCT's `TreatNewVertices` welds only the new ones): a new point
+//! takes the nearest within the radius of it, two as near to rounding refused, and the
+//! new points within the radius of none are welded among themselves. A component whose points are not all within the
+//! radius of where it stands is refused (Leo's rule for sub-zone clusters: refuse, never
+//! chain-merge). Components standing within the radius of each other, or of a fixed
+//! point, are joined in turn, until none are: what is welded is the radius apart.
+
+const std = @import("std");
+const vec = @import("../math/vec.zig");
+const canonical = @import("../geometry/canonical.zig");
+const grid = @import("grid.zig");
+const Vec3 = vec.Vec3;
+
+pub const Error = error{
+    OutOfMemory,
+    /// A coordinate too large for the grid's cells.
+    OutOfRange,
+    /// Two points, or a point and where its component stands, the radius apart to within
+    /// rounding (D27): welded or not as the rounding falls.
+    AtTolerance,
+    /// A component not within the radius of one point: its points spread wider than the
+    /// radius about their centroid, or holding two fixed points.
+    NotOnePoint,
+};
+
+/// The welding's working memory, kept between welds at one radius (an overlay's inputs,
+/// then its passes' crossings), so a weld of a few points allocates nothing new.
+pub const Welder = struct {
+    radius: f64,
+    /// The points met so far but exact copies, in a grid reaching the radius and a band
+    /// (at most the radius); each cell item's point (`cell_point`).
+    cells: grid.Grid,
+    cell_point: std.ArrayList(u32) = .empty,
+    /// Each point's component (union-find, the lesser root standing for both), and the
+    /// earlier point it is an exact copy of (itself when none).
+    root: std.ArrayList(u32) = .empty,
+    copy_of: std.ArrayList(u32) = .empty,
+    near: std.ArrayList(u32) = .empty,
+    /// The pairs at the radius to rounding: refused when they end in two components (the
+    /// outcome hung on the rounding), not when others join them anyway.
+    at_band: std.ArrayList([2]u32) = .empty,
+    place: std.ArrayList(Vec3) = .empty,
+    by_root: std.ArrayList(u32) = .empty,
+    members: std.ArrayList(u32) = .empty,
+    stands: std.ArrayList(Vec3) = .empty,
+    stand_root: std.ArrayList(u32) = .empty,
+    stand_cells: grid.Grid,
+
+    pub fn init(radius: f64) Welder {
+        return .{ .radius = radius, .cells = grid.Grid.forReach(2 * radius), .stand_cells = grid.Grid.forReach(2 * radius) };
+    }
+
+    pub fn deinit(self: *Welder, allocator: std.mem.Allocator) void {
+        self.cells.deinit(allocator);
+        self.cell_point.deinit(allocator);
+        self.root.deinit(allocator);
+        self.copy_of.deinit(allocator);
+        self.near.deinit(allocator);
+        self.at_band.deinit(allocator);
+        self.place.deinit(allocator);
+        self.by_root.deinit(allocator);
+        self.members.deinit(allocator);
+        self.stands.deinit(allocator);
+        self.stand_root.deinit(allocator);
+        self.stand_cells.deinit(allocator);
+        self.* = undefined;
+    }
+
+    /// Welds `points`, the first `fixed` of them an earlier stage's: `of[i]` is the index
+    /// point `i` is welded to, among the fixed points (`of[i] < fixed`, a fixed point its
+    /// own) and then the places appended to `out` (`fixed + k` for the `k`-th appended), one
+    /// per component without a fixed point, in the order of their least member. A caller
+    /// whose `out` holds the fixed points as its first `fixed` reads `of` as indices into
+    /// it. A point the exact copy of an earlier one is that one (an outline's corner ends
+    /// two edges), counted once. Distances against the radius are decided at D27's band of
+    /// the larger of the points' own size and `size` (a flattened plane's coordinates',
+    /// `Overlay.source_size`), the band at most the radius.
+    pub fn weld(self: *Welder, allocator: std.mem.Allocator, points: []const Vec3, fixed: usize, size: f64, of: []u32, out: *std.ArrayList(Vec3)) Error!void {
+        const n = points.len;
+        const radius = self.radius;
+        std.debug.assert(of.len == n and fixed <= n);
+        self.cells.clearRetainingCapacity();
+        self.cell_point.clearRetainingCapacity();
+        self.at_band.clearRetainingCapacity();
+        try self.root.resize(allocator, n);
+        try self.copy_of.resize(allocator, n);
+        const root = self.root.items;
+        const copy_of = self.copy_of.items;
+        for (root, copy_of, 0..) |*r, *c, i| {
+            r.* = @intCast(i);
+            c.* = @intCast(i);
+        }
+        // The fixed points, then each new one against the points before it: each pair
+        // once, none of two fixed points
+        for (points[0..fixed], 0..) |p, i| try self.addCell(allocator, @intCast(i), p);
+        var joins = false;
+        for (fixed..n) |i| {
+            try within(allocator, &self.cells, points[i], 2 * radius, &self.near);
+            for (self.near.items) |*k| k.* = self.cell_point.items[k.*];
+            std.mem.sort(u32, self.near.items, {}, std.sort.asc(u32));
+            const copy = for (self.near.items) |j| {
+                if (std.mem.eql(f64, &points[j], &points[i])) break j;
+            } else null;
+            if (copy) |j| {
+                copy_of[i] = j;
+                continue;
+            }
+            // The nearest fixed point within the radius takes it, two as near to rounding
+            // refused; else the new points within the radius not taken by a fixed point
+            // join it
+            var taken: ?u32 = null;
+            for (self.near.items) |j| {
+                if (j >= fixed) break;
+                switch (decide(points[i], points[j], radius, size)) {
+                    .same => {
+                        if (taken) |t| {
+                            const dt = vec.distance(points[i], points[t]);
+                            const dj = vec.distance(points[i], points[j]);
+                            if (canonical.sameToRounding(dt, dj, @max(canonical.magnitude(&.{ points[i], points[t], points[j] }), size))) return error.NotOnePoint;
+                            if (dj < dt) taken = j;
+                        } else taken = j;
+                    },
+                    .at_tolerance => try self.at_band.append(allocator, .{ @intCast(i), j }),
+                    .apart => {},
+                }
+            }
+            if (taken) |j| {
+                unite(root, @intCast(i), j);
+                joins = true;
+            } else for (self.near.items) |j| {
+                if (j < fixed or componentOf(root, j) < fixed) continue;
+                switch (decide(points[i], points[j], radius, size)) {
+                    .same => {
+                        unite(root, @intCast(i), j);
+                        joins = true;
+                    },
+                    .at_tolerance => try self.at_band.append(allocator, .{ @intCast(i), j }),
+                    .apart => {},
+                }
+            }
+            try self.addCell(allocator, @intCast(i), points[i]);
+        }
+        // No two within the radius: each point its own, those at it to rounding refused
+        if (!joins) {
+            if (self.at_band.items.len > 0) return error.AtTolerance;
+            var placed: u32 = @intCast(fixed);
+            for (of, copy_of, 0..) |*o, c, i| {
+                if (i < fixed) {
+                    o.* = @intCast(i);
+                } else if (c != i) {
+                    o.* = of[c];
+                } else {
+                    o.* = placed;
+                    placed += 1;
+                    try out.append(allocator, points[i]);
+                }
+            }
+            return;
+        }
+        try self.components(allocator, points, fixed, size);
+        // The fixed points their own; each new component's place appended
+        try self.by_root.resize(allocator, n);
+        const index_of = self.by_root.items;
+        var placed: u32 = 0;
+        for (root, copy_of, 0..) |r, c, i| {
+            if (r != i or c != i or i < fixed) continue;
+            index_of[i] = @as(u32, @intCast(fixed)) + placed;
+            placed += 1;
+            try out.append(allocator, self.place.items[i]);
+        }
+        for (of, copy_of) |*o, c| {
+            const r = root[c];
+            o.* = if (r < fixed) r else index_of[r];
+        }
+    }
+
+    fn addCell(self: *Welder, allocator: std.mem.Allocator, point: u32, p: Vec3) Error!void {
+        try self.cells.insert(allocator, @intCast(self.cell_point.items.len), p);
+        try self.cell_point.append(allocator, point);
+    }
+
+    /// Each component placed (`place`, by its root) and refused where its points are not
+    /// all within the radius of it; components standing within the radius of another's
+    /// place, or of a fixed point of no component but its own, joined, until none are.
+    /// `root` flattened at the end.
+    fn components(self: *Welder, allocator: std.mem.Allocator, points: []const Vec3, fixed: usize, size: f64) Error!void {
+        const n = points.len;
+        const radius = self.radius;
+        const root = self.root.items;
+        const copy_of = self.copy_of.items;
+        try self.place.resize(allocator, n);
+        const place = self.place.items;
+        while (true) {
+            // The points but copies grouped by component, each component in index order
+            self.by_root.clearRetainingCapacity();
+            for (root, copy_of, 0..) |_, c, i| {
+                root[i] = componentOf(root, @intCast(i));
+                if (c == i) try self.by_root.append(allocator, @intCast(i));
+            }
+            const by_root = self.by_root.items;
+            std.mem.sort(u32, by_root, root, byRoot);
+            var start: usize = 0;
+            while (start < by_root.len) {
+                const r = root[by_root[start]];
+                var end = start + 1;
+                while (end < by_root.len and root[by_root[end]] == r) end += 1;
+                defer start = end;
+                const group = by_root[start..end];
+                place[r] = try standing(allocator, points, fixed, group, &self.members);
+                for (group) |m| switch (decide(points[m], place[r], radius, size)) {
+                    .same => {},
+                    .at_tolerance => return error.AtTolerance,
+                    .apart => return error.NotOnePoint,
+                };
+            }
+            for (self.at_band.items) |pair| {
+                if (root[pair[0]] != root[pair[1]]) return error.AtTolerance;
+            }
+            // Components standing within the radius of another's place, or of a fixed
+            // point of no component but its own, joined; at it to rounding refused
+            self.stands.clearRetainingCapacity();
+            self.stand_root.clearRetainingCapacity();
+            self.stand_cells.clearRetainingCapacity();
+            for (root, copy_of, 0..) |r, c, i| {
+                if (r != i or c != i) continue;
+                try self.stand_cells.insert(allocator, @intCast(self.stands.items.len), place[r]);
+                try self.stands.append(allocator, place[r]);
+                try self.stand_root.append(allocator, r);
+            }
+            var joined = false;
+            for (self.stands.items, self.stand_root.items, 0..) |p, r, k| {
+                // A component standing at a fixed point is that point: met from the others
+                if (r < fixed) continue;
+                try within(allocator, &self.stand_cells, p, 2 * radius, &self.near);
+                for (self.near.items) |l| {
+                    if (l == k) continue;
+                    const other = self.stand_root.items[l];
+                    // Two new components' places once
+                    if (other >= fixed and l < k) continue;
+                    switch (decide(p, self.stands.items[l], radius, size)) {
+                        .same => {
+                            unite(root, r, other);
+                            joined = true;
+                        },
+                        .at_tolerance => return error.AtTolerance,
+                        .apart => {},
+                    }
+                }
+            }
+            if (!joined) break;
+        }
+        for (root, 0..) |_, i| root[i] = componentOf(root, @intCast(i));
+    }
+};
+
+/// `Welder.weld` once, its memory freed after.
+pub fn weld(allocator: std.mem.Allocator, points: []const Vec3, fixed: usize, radius: f64, size: f64, of: []u32, out: *std.ArrayList(Vec3)) Error!void {
+    var welder = Welder.init(radius);
+    defer welder.deinit(allocator);
+    return welder.weld(allocator, points, fixed, size, of, out);
+}
+
+/// Where a component stands: at its fixed point, a component holding two refused; else
+/// at its centroid, summed as offsets from its least point by coordinates so the order
+/// the points came in rounds nothing differently.
+fn standing(allocator: std.mem.Allocator, points: []const Vec3, fixed: usize, group: []const u32, members: *std.ArrayList(u32)) Error!Vec3 {
+    var fixed_member: ?u32 = null;
+    for (group) |m| {
+        if (m >= fixed) continue;
+        if (fixed_member != null) return error.NotOnePoint;
+        fixed_member = m;
+    }
+    if (fixed_member) |m| return points[m];
+    if (group.len == 1) return points[group[0]];
+    members.clearRetainingCapacity();
+    try members.appendSlice(allocator, group);
+    std.mem.sort(u32, members.items, points, lesser);
+    const base = points[members.items[0]];
+    var sum = vec.ZERO3;
+    for (members.items[1..]) |m| sum = vec.add(sum, vec.sub(points[m], base));
+    return vec.add(base, vec.scale(sum, 1.0 / @as(f64, @floatFromInt(group.len))));
+}
+
+/// Whether `p` and `q` are one point: within `radius`, at it to D27's rounding at their
+/// size (or `size`, the larger) the tolerance, the band at most the radius (past it the
+/// radius is below the coordinates' rounding, and any two within twice it are refused).
+fn decide(p: Vec3, q: Vec3, radius: f64, size: f64) canonical.Verdict {
+    var c = canonical.Comparison.distance(vec.distance(p, q), radius, @max(canonical.magnitude(&.{ p, q }), size));
+    c.band = @min(c.band, radius);
+    return canonical.verdict(&.{c});
+}
+
+/// Every item of `cells` within `reach` of `p` (its cells' items; the caller measures),
+/// in ascending order.
+fn within(allocator: std.mem.Allocator, cells: *const grid.Grid, p: Vec3, reach: f64, out: *std.ArrayList(u32)) Error!void {
+    out.clearRetainingCapacity();
+    const Visit = struct {
+        out: *std.ArrayList(u32),
+        allocator: std.mem.Allocator,
+        failed: bool = false,
+        fn visit(self: *@This(), index: u32) bool {
+            self.out.append(self.allocator, index) catch {
+                self.failed = true;
+                return false;
+            };
+            return true;
+        }
+    };
+    var v: Visit = .{ .out = out, .allocator = allocator };
+    try cells.query(p, reach, &v, Visit.visit);
+    if (v.failed) return error.OutOfMemory;
+    std.mem.sort(u32, out.items, {}, std.sort.asc(u32));
+}
+
+fn componentOf(root: []u32, k: u32) u32 {
+    var r = k;
+    while (root[r] != r) r = root[r];
+    return r;
+}
+
+/// Joins the components of `a` and `b`, the lesser root standing for both.
+fn unite(root: []u32, a: u32, b: u32) void {
+    const ra = componentOf(root, a);
+    const rb = componentOf(root, b);
+    if (ra != rb) root[@max(ra, rb)] = @min(ra, rb);
+}
+
+fn byRoot(root: []const u32, x: u32, y: u32) bool {
+    if (root[x] != root[y]) return root[x] < root[y];
+    return x < y;
+}
+
+/// By x, then y, then z.
+fn lesser(points: []const Vec3, x: u32, y: u32) bool {
+    const p = points[x];
+    const q = points[y];
+    if (p[0] != q[0]) return p[0] < q[0];
+    if (p[1] != q[1]) return p[1] < q[1];
+    return p[2] < q[2];
+}

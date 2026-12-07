@@ -4,8 +4,8 @@
 //! polygon's even-odd fill, and later the imprinting of intersection curves on faces.
 //!
 //! The steps (BKOS §2.3, with the degeneracies the book leaves out handled first):
-//! endpoints and intersection points are welded within the zone, so coincident vertices
-//! across inputs are one vertex; edges are split at every vertex on them, collinear
+//! endpoints and intersection points are welded within the zone as sets, each at its
+//! centroid, so coincident vertices across inputs are one vertex whatever their order; edges are split at every vertex on them, collinear
 //! overlaps included, and sub-edges between one vertex pair on one curve become one edge
 //! carrying every input's contribution; the half-edges about each vertex are ordered by
 //! their tangent's angle, tangent arcs by curvature; cycles are walked with the face to
@@ -21,7 +21,7 @@ const trig = @import("../math/trig.zig");
 const predicates = @import("../math/predicates.zig");
 const canonical = @import("../geometry/canonical.zig");
 const curves = @import("../geometry/curves.zig");
-const grid = @import("../spatial/grid.zig");
+const weld_set = @import("../spatial/weld_set.zig");
 const diagnostics = @import("../diagnostics.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const Vec2 = vec.Vec2;
@@ -31,7 +31,9 @@ const Vec3 = vec.Vec3;
 /// `AtTolerance`: two curves the zone apart to within rounding (D27), touching or not.
 /// `NotTransitive`: edges between the same two vertices, each within the zone of the next
 /// and some not of each other: no one edge holds them all (`mergeLenses`).
-pub const Error = error{ OutOfMemory, TooMany, OutOfRange, AtTolerance, NotTransitive };
+/// `NotOnePoint`: points within the zone of each other, ends, crossings or circles' centres
+/// and radii, that are not all within the zone of one (`weld_set`).
+pub const Error = error{ OutOfMemory, TooMany, OutOfRange, AtTolerance, NotTransitive, NotOnePoint };
 
 /// What a caller's refusal of an overlay error names: the edges past the overlay's bound
 /// (`TooMany`), and two curves at the zone to rounding (`AtTolerance`).
@@ -46,6 +48,7 @@ pub fn refusal(diag: *diagnostics.Diagnostics, err: Error, subject: Subject) dia
         error.OutOfRange => diag.fail(error.InvalidInput, .{ .code = .too_large_for_tolerance, .label = "a coordinate" }),
         error.AtTolerance => diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = subject.at_tolerance }),
         error.NotTransitive => diag.fail(error.Degenerate, .{ .code = .below_feature_size, .label = "edges between the same two vertices, each within the zone of the next and not of each other: no one edge holds them all (move them apart by the zone)," }),
+        error.NotOnePoint => diag.fail(error.Degenerate, .{ .code = .below_feature_size, .label = "points within the zone of each other, not all within the zone of one: no one vertex holds them all (move them apart by the zone)," }),
     };
 }
 
@@ -166,17 +169,17 @@ pub const Overlay = struct {
     /// union one way round and passed it the other (find fj). Every band of the overlay is
     /// at the larger of its points' own size and this (`sizeAt`).
     source_size: f64 = 0,
-    /// The arcs' centres, welded like the vertices, and their radii, each the first seen
-    /// within the zone: cocircular arcs that reach the overlay by different arithmetic (a
-    /// round join at a vertex three faces share, each face's own) are one circle here, so
-    /// their pieces merge into one arrangement edge instead of lying on each other.
-    centers: std.ArrayList(Vec3) = .empty,
-    center_welder: grid.PointWelder,
-    radii: std.ArrayList(f64) = .empty,
-    /// The welded vertices, as 3D points for the welder (z = 0).
+    /// The inputs' edges as they were added, welded when the overlay runs (`weldInputs`).
+    added: std.ArrayList(Added) = .empty,
+    /// The welded vertices, as 3D points for the welder (z = 0): the inputs' ends first
+    /// (`input_points` of them), then the crossings each pass welds.
     points: std.ArrayList(Vec3) = .empty,
-    welder: grid.PointWelder,
-    /// The inputs' edges, their endpoints welded.
+    input_points: usize = 0,
+    /// The welding's memory (`weld_set`), and the points and their welds it is handed.
+    welder: weld_set.Welder,
+    scratch_points: std.ArrayList(Vec3) = .empty,
+    scratch_of: std.ArrayList(u32) = .empty,
+    /// The inputs' edges, their endpoints and circles welded.
     given: std.ArrayList(Given) = .empty,
     /// The arrangement's edges, half-edges `2e` (a → b) and `2e + 1` (b → a).
     edges: std.ArrayList(Edge) = .empty,
@@ -197,6 +200,10 @@ pub const Overlay = struct {
     windings: std.ArrayList(i32) = .empty,
 
     const Given = struct { a: u32, b: u32, arc: ?Arc, input: u32 };
+    const Added = struct { edge: InputEdge, input: u32 };
+    /// A crossing of given edges `i` and `j` at `p`, welded with the pass's others
+    /// (`weldCrossings`).
+    const Meeting = struct { i: u32, j: u32, p: Vec2 };
 
     const Cut = struct {
         given: u32,
@@ -216,7 +223,7 @@ pub const Overlay = struct {
     const GivenKey = struct { a: u32, b: u32, cx: u64, cy: u64, r: u64, kind: u8 };
 
     pub fn init(allocator: std.mem.Allocator, tol: Tolerance) Overlay {
-        return .{ .allocator = allocator, .tol = tol, .welder = grid.PointWelder.init(tol.zone), .center_welder = grid.PointWelder.init(tol.zone) };
+        return .{ .allocator = allocator, .tol = tol, .welder = weld_set.Welder.init(tol.zone) };
     }
 
     /// The size a band of D27's is taken at, for points of size `local` in this plane: the
@@ -228,11 +235,11 @@ pub const Overlay = struct {
 
     pub fn deinit(self: *Overlay) void {
         const a = self.allocator;
+        self.added.deinit(a);
         self.points.deinit(a);
         self.welder.deinit(a);
-        self.centers.deinit(a);
-        self.center_welder.deinit(a);
-        self.radii.deinit(a);
+        self.scratch_points.deinit(a);
+        self.scratch_of.deinit(a);
         self.given.deinit(a);
         self.edges.deinit(a);
         self.contributions.deinit(a);
@@ -256,74 +263,227 @@ pub const Overlay = struct {
         return self.inputs - 1;
     }
 
-    /// An edge of the last input opened. One whose ends weld to one vertex is nothing (an
-    /// arc that is a full circle is given as two).
+    /// An edge of the last input opened, welded when the overlay runs (`weldInputs`). One
+    /// whose ends weld to one vertex is nothing (an arc that is a full circle is given as
+    /// two).
     pub fn addEdge(self: *Overlay, edge: InputEdge) Error!void {
-        const a = try self.vertex(edge.a);
-        const b = try self.vertex(edge.b);
-        if (a == b) return;
-        const arc: ?Arc = if (edge.arc) |given| try self.weldArc(given) else null;
-        try self.given.append(self.allocator, .{ .a = a, .b = b, .arc = arc, .input = self.inputs - 1 });
+        try self.added.append(self.allocator, .{ .edge = edge, .input = self.inputs - 1 });
     }
 
-    /// The arc on the circle first seen the same as its own (`canonical.sameCircle`: the
-    /// rims within the zone all round), its centre found by the welder and its radius among
-    /// those kept; else on its own. A circle the zone from its own to rounding is refused
-    /// (D27, `AtTolerance`), as a vertex is. The centre and the radius welded apart, each
-    /// within the zone, let a rim move twice the zone: an arc of the unit circle took a
-    /// circle 0.9 zones off in centre and radius, its ends 1.8 zones off it, and crossed a
-    /// side it kept 1.4 zones clear of with no cut there (audit 2026-12-04, B2).
-    fn weldArc(self: *Overlay, arc: Arc) Error!Arc {
-        const p3 = Vec3{ arc.c[0], arc.c[1], 0 };
-        var c = arc.c;
-        if (try self.center_welder.find(self.centers.items, p3)) |found| {
-            c = .{ self.centers.items[found][0], self.centers.items[found][1] };
-        } else {
-            const index: u32 = @intCast(self.centers.items.len);
-            try self.centers.append(self.allocator, p3);
-            try self.center_welder.add(self.allocator, self.centers.items, index);
+    /// The inputs' edges as given edges: their ends welded as a set, their circles too
+    /// (`weldCircles`). Points within the zone of each other are one vertex at their
+    /// centroid, refused when they are not all within the zone of it (`weld_set`, the
+    /// audit of 2026-12-07, W2; Leo 2026-12-07): kept at the first input's point, a
+    /// square's corner and a tab's 0.67 zones from it welded onto whichever sheet came
+    /// first, the tab's edge 4.6 zones long from there turned by 7°, and the union grown
+    /// 1.5 with bevels was 12.28672 one way round and 12.29982 the other. A point the zone
+    /// from another to rounding is refused (D27, `AtTolerance`), as the paves' welder
+    /// refuses one at its radius: two boxes' sides in one plane, corners the zone less
+    /// 5.6e-14 apart (a band of 5.7e-14 at the model's size), welded onto the first face's
+    /// corner either way round, and the other face's edge, moved by that, was at the zone
+    /// of a third point to rounding one way round only: a union made A ∪ B and refused
+    /// B ∪ A (find fq, 2026-11-29). Welded when all are in, the bands are at the inputs'
+    /// final `source_size`.
+    fn weldInputs(self: *Overlay) Error!void {
+        const allocator = self.allocator;
+        // Each end, the exact copies of one (an outline's corner ends two edges) counted
+        // once; a point with no other within the zone keeps its bits (a caller reads its
+        // vertices back by them, `imprint`)
+        const n = self.added.items.len;
+        try self.scratch_points.resize(allocator, 2 * n);
+        try self.scratch_of.resize(allocator, 2 * n);
+        for (self.added.items, 0..) |added, k| {
+            self.scratch_points.items[2 * k] = .{ added.edge.a[0], added.edge.a[1], 0 };
+            self.scratch_points.items[2 * k + 1] = .{ added.edge.b[0], added.edge.b[1], 0 };
         }
-        const own = flatCircle(arc.c, arc.r);
-        var kept_radius = false;
-        for (self.radii.items) |known| {
-            if (known == arc.r) kept_radius = true;
-            if (@abs(known - arc.r) > self.tol.zone) continue;
-            switch (canonical.verdict(&canonical.sameCircle(own, flatCircle(c, known), self.tol))) {
-                .same => return .{ .c = c, .r = known, .ccw = arc.ccw },
-                .at_tolerance => return error.AtTolerance,
-                .apart => {},
+        const of = self.scratch_of.items;
+        self.points.clearRetainingCapacity();
+        try weldError(self.welder.weld(allocator, self.scratch_points.items, 0, self.source_size, of, &self.points));
+        self.input_points = self.points.items.len;
+        const circles = try self.weldCircles();
+        defer allocator.free(circles);
+        for (self.added.items, 0..) |added, k| {
+            const a = of[2 * k];
+            const b = of[2 * k + 1];
+            if (a == b) continue;
+            try self.given.append(allocator, .{ .a = a, .b = b, .arc = circles[k], .input = added.input });
+        }
+    }
+
+    /// Each added edge's circle, welded as a set (null for a line). The centres within the
+    /// zone of each other are one centre, at their centroid (`weld_set`), so concentric
+    /// circles share it; about it, circles the same (`canonical.sameCircle`: their own
+    /// rims within the zone all round) joined into components, each one circle of their
+    /// mean radius. Cocircular arcs that reach the overlay by different arithmetic (a round
+    /// join at a vertex three faces share, each face's own) are one circle here, so their
+    /// pieces merge into one arrangement edge instead of lying on each other. A member not
+    /// the same as its component's circle is refused (`NotOnePoint`), at it to rounding
+    /// refused (D27), as two circles the same to rounding are; a circle with no other the
+    /// same as it keeps its own where the welded centre moves its rim past the zone: the
+    /// centre and the radius welded apart, each within the zone, let a rim move twice the
+    /// zone, and an arc of the unit circle took a circle 0.9 zones off in centre and
+    /// radius, its ends 1.8 zones off it, and crossed a side it kept 1.4 zones clear of
+    /// with no cut there (audit 2026-12-04, B2). The first circle seen kept, two discs'
+    /// rims 0.5 zones apart welded onto whichever disc came first, and a box's top between
+    /// the rims touched the one circle at a point and crossed the other, the union two
+    /// faces one way round and one the other (the audit of 2026-12-07, W3).
+    fn weldCircles(self: *Overlay) Error![]?Arc {
+        const allocator = self.allocator;
+        const added = self.added.items;
+        const circles = try allocator.alloc(?Arc, added.len);
+        errdefer allocator.free(circles);
+        @memset(circles, null);
+        for (added) |a| {
+            if (a.edge.arc != null) break;
+        } else return circles;
+        // The distinct circles and their distinct centres, each once by its bits
+        const Own = struct { c: Vec2, r: f64, centre: u32 = 0 };
+        var owns: std.ArrayList(Own) = .empty;
+        defer owns.deinit(allocator);
+        var own_seen = std.AutoHashMapUnmanaged([3]u64, u32).empty;
+        defer own_seen.deinit(allocator);
+        var centres: std.ArrayList(Vec3) = .empty;
+        defer centres.deinit(allocator);
+        var centre_seen = std.AutoHashMapUnmanaged([2]u64, u32).empty;
+        defer centre_seen.deinit(allocator);
+        const own_of = try allocator.alloc(u32, added.len);
+        defer allocator.free(own_of);
+        for (added, own_of) |a, *o| {
+            const arc = a.edge.arc orelse continue;
+            const c = arc.c;
+            const entry = try own_seen.getOrPut(allocator, .{ @bitCast(c[0]), @bitCast(c[1]), @bitCast(arc.r) });
+            if (!entry.found_existing) {
+                const centre = try centre_seen.getOrPut(allocator, .{ @bitCast(c[0]), @bitCast(c[1]) });
+                if (!centre.found_existing) {
+                    centre.value_ptr.* = @intCast(centres.items.len);
+                    try centres.append(allocator, .{ c[0], c[1], 0 });
+                }
+                entry.value_ptr.* = @intCast(owns.items.len);
+                try owns.append(allocator, .{ .c = c, .r = arc.r, .centre = centre.value_ptr.* });
+            }
+            o.* = entry.value_ptr.*;
+        }
+        const welded_of = try allocator.alloc(u32, centres.items.len);
+        defer allocator.free(welded_of);
+        var welded: std.ArrayList(Vec3) = .empty;
+        defer welded.deinit(allocator);
+        try weldError(self.welder.weld(allocator, centres.items, 0, 0, welded_of, &welded));
+        for (owns.items) |*own| own.centre = welded_of[own.centre];
+        // About each welded centre, the circles by radius; the same ones joined
+        const m = owns.items.len;
+        const by_radius = try allocator.alloc(u32, m);
+        defer allocator.free(by_radius);
+        for (by_radius, 0..) |*b, i| b.* = @intCast(i);
+        const ByRadius = struct {
+            fn lessThan(list: []const Own, x: u32, y: u32) bool {
+                if (list[x].centre != list[y].centre) return list[x].centre < list[y].centre;
+                if (list[x].r != list[y].r) return list[x].r < list[y].r;
+                return x < y;
+            }
+        };
+        std.mem.sort(u32, by_radius, owns.items, ByRadius.lessThan);
+        const root = try allocator.alloc(u32, m);
+        defer allocator.free(root);
+        for (root, 0..) |*r, i| r.* = @intCast(i);
+        var at_band: std.ArrayList([2]u32) = .empty;
+        defer at_band.deinit(allocator);
+        for (by_radius, 0..) |x, k| {
+            const ox = owns.items[x];
+            for (by_radius[k + 1 ..]) |y| {
+                const oy = owns.items[y];
+                // Radii past twice the zone apart are apart by any band the zone allows
+                if (oy.centre != ox.centre or oy.r - ox.r > 2 * self.tol.zone) break;
+                switch (canonical.verdict(&canonical.sameCircle(flatCircle(ox.c, ox.r), flatCircle(oy.c, oy.r), self.tol))) {
+                    .same => {
+                        const rx = componentOf(root, x);
+                        const ry = componentOf(root, y);
+                        if (rx != ry) root[@max(rx, ry)] = @min(rx, ry);
+                    },
+                    .at_tolerance => try at_band.append(allocator, .{ x, y }),
+                    .apart => {},
+                }
             }
         }
-        if (!kept_radius) try self.radii.append(self.allocator, arc.r);
-        return switch (canonical.verdict(&canonical.sameCircle(own, flatCircle(c, arc.r), self.tol))) {
-            .same => .{ .c = c, .r = arc.r, .ccw = arc.ccw },
-            .at_tolerance => error.AtTolerance,
-            .apart => arc,
+        for (root, 0..) |_, i| root[i] = componentOf(root, @intCast(i));
+        for (at_band.items) |pair| if (root[pair[0]] != root[pair[1]]) return error.AtTolerance;
+        // Each component's mean radius, summed from the least (in `by_radius`'s order)
+        const sum = try allocator.alloc(f64, m);
+        defer allocator.free(sum);
+        const count = try allocator.alloc(u32, m);
+        defer allocator.free(count);
+        @memset(sum, 0);
+        @memset(count, 0);
+        for (by_radius) |x| {
+            sum[root[x]] += owns.items[x].r;
+            count[root[x]] += 1;
+        }
+        const welded_circle = try allocator.alloc(?Arc, m);
+        defer allocator.free(welded_circle);
+        for (owns.items, root, welded_circle) |own, r, *out| {
+            const centre = welded.items[own.centre];
+            const at = Vec2{ centre[0], centre[1] };
+            const radius = if (count[r] == 1) own.r else sum[r] / @as(f64, @floatFromInt(count[r]));
+            out.* = switch (canonical.verdict(&canonical.sameCircle(flatCircle(own.c, own.r), flatCircle(at, radius), self.tol))) {
+                .same => .{ .c = at, .r = radius, .ccw = true },
+                .at_tolerance => return error.AtTolerance,
+                .apart => if (count[r] == 1) null else return error.NotOnePoint,
+            };
+        }
+        for (added, own_of, circles) |a, o, *out| {
+            const arc = a.edge.arc orelse {
+                out.* = null;
+                continue;
+            };
+            const w = welded_circle[o] orelse {
+                out.* = arc;
+                continue;
+            };
+            out.* = .{ .c = w.c, .r = w.r, .ccw = arc.ccw };
+        }
+        return circles;
+    }
+
+    /// Welds the pass's crossings (`weld_set`), each then a cut on its two edges. A
+    /// crossing takes the nearest vertex within the zone of it, the earlier stage (the
+    /// inputs' ends, then each pass's welds), two as near to rounding refused; the rest
+    /// within the zone of each other are one vertex at their centroid, whichever pairs
+    /// made them. Two roots of one pair within the zone are one touch at their middle, the
+    /// foot the roots lie either side of (D16, as a pair missing by no more than the zone
+    /// touches midway): either root alone is off the touch by half their distance,
+    /// `√(2·r·δ)` for a rounding δ of the radius, and a line tangent to a circle of rounded
+    /// radius √11.25 kept its first root, 4.2e-8 along from the touch; welded before any
+    /// other pair's vertex there, it cut a second line, tangent at the touch to another
+    /// circle, 3.8e-8 off that line, and the piece through it crossed the circle twice,
+    /// 3e-4 either side; mirrored, another pair's vertex was welded there first, and the
+    /// map had two vertices fewer (the overlay fuzzer's find ic on b2ca647d). Two pairs'
+    /// crossings the same: welded onto the pair the broad phase met first, by the boxes'
+    /// least x, which a mirror reverses, the triangle of find ic moved 0.5 zones off the
+    /// circle had 16 vertices one way and 18 the other (the audit of 2026-12-07, W5).
+    fn weldCrossings(self: *Overlay, crossings: []const Meeting, cuts: *std.ArrayList(Cut)) Error!void {
+        if (crossings.len == 0) return;
+        const allocator = self.allocator;
+        const fixed = self.points.items.len;
+        try self.scratch_points.resize(allocator, fixed + crossings.len);
+        try self.scratch_of.resize(allocator, fixed + crossings.len);
+        const all = self.scratch_points.items;
+        @memcpy(all[0..fixed], self.points.items);
+        for (all[fixed..], crossings) |*q, c| q.* = .{ c.p[0], c.p[1], 0 };
+        const of = self.scratch_of.items;
+        try weldError(self.welder.weld(allocator, all, fixed, self.source_size, of, &self.points));
+        for (crossings, of[fixed..]) |c, v| {
+            try self.cutAt(c.i, v, cuts);
+            try self.cutAt(c.j, v, cuts);
+        }
+    }
+
+    fn weldError(result: weld_set.Error!void) Error!void {
+        result catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.OutOfRange => error.OutOfRange,
+            error.AtTolerance => error.AtTolerance,
+            error.NotOnePoint => error.NotOnePoint,
         };
     }
-
-    /// The vertex at `p`: an existing one within the zone, else a new one.
-    fn vertex(self: *Overlay, p: Vec2) Error!u32 {
-        const p3 = Vec3{ p[0], p[1], 0 };
-        // A kept point the zone from it to rounding is refused (D27, `AtTolerance`), as the
-        // paves' welder refuses one at its radius: welded or not as the rounding falls, and
-        // which of the two stands for both follows the order they came in. Two boxes' sides
-        // in one plane, corners the zone less 5.6e-14 apart (a band of 5.7e-14 at the
-        // model's size), welded onto the first face's corner either way round, and the
-        // other face's edge, moved by that, was at the zone of a third point to rounding
-        // one way round only: a union made A ∪ B and refused B ∪ A (find fq, 2026-11-29).
-        // The band at most the zone (the welder's cells reach no farther): past it the zone
-        // is below the coordinates' rounding, and any point within twice it of another is
-        // refused
-        const band = canonical.Comparison.distance(0, self.tol.zone, self.sizeAt(magnitude2(p))).band;
-        if (try self.welder.atRadiusBy(self.points.items, p3, @min(band, self.tol.zone)) != null) return error.AtTolerance;
-        if (try self.welder.find(self.points.items, p3)) |found| return found;
-        const index: u32 = @intCast(self.points.items.len);
-        try self.points.append(self.allocator, p3);
-        try self.welder.add(self.allocator, self.points.items, index);
-        return index;
-    }
-
     pub fn point(self: *const Overlay, v: u32) Vec2 {
         const p = self.points.items[v];
         return .{ p[0], p[1] };
@@ -365,6 +525,7 @@ pub const Overlay = struct {
 
     /// Builds the arrangement, its faces and their windings.
     pub fn run(self: *Overlay) Error!void {
+        try self.weldInputs();
         try self.cutAll();
         try self.order();
         try self.walkCycles();
@@ -479,6 +640,8 @@ pub const Overlay = struct {
         const allocator = self.allocator;
         var cuts = std.ArrayList(Cut).empty;
         defer cuts.deinit(allocator);
+        var crossings = std.ArrayList(Meeting).empty;
+        defer crossings.deinit(allocator);
         // Broad phase: the edges by their box's least x, each against the ones that follow
         // while their boxes may still meet. The boxes reach past the zone by D27's band at
         // the inputs' size (`reach`), so that every pair a decision at the zone could put
@@ -528,9 +691,10 @@ pub const Overlay = struct {
             for (order_by_x[k + 1 ..]) |j| {
                 if (boxes[j].min[0] > boxes[i].max[0] + reach) break;
                 if (boxes[j].min[1] > boxes[i].max[1] + reach or boxes[j].max[1] < boxes[i].min[1] - reach) continue;
-                try self.cutPair(i, j, &cuts);
+                try self.cutPair(i, j, &cuts, &crossings);
             }
         }
+        try self.weldCrossings(crossings.items, &cuts);
         // Every vertex within the zone of a given edge is a cut on it, whichever pair
         // made the vertex: a crossing computed from one of two coincident edges and not
         // from the other (a tangency, its discriminant a rounding either side of zero
@@ -647,8 +811,9 @@ pub const Overlay = struct {
     }
 
     /// Where two given edges meet: crossings, a vertex of one on the other, the overlap
-    /// of collinear or cocircular pieces; each becomes a cut on the edges it lies inside.
-    fn cutPair(self: *Overlay, i: u32, j: u32, cuts: *std.ArrayList(Cut)) Error!void {
+    /// of collinear or cocircular pieces; each becomes a cut on the edges it lies inside,
+    /// a crossing once the pass's are welded (`weldCrossings`).
+    fn cutPair(self: *Overlay, i: u32, j: u32, cuts: *std.ArrayList(Cut), crossings: *std.ArrayList(Meeting)) Error!void {
         const gi = self.given.items[i];
         const gj = self.given.items[j];
         var candidates: [4]Vec2 = undefined;
@@ -662,9 +827,7 @@ pub const Overlay = struct {
         }
         for (candidates[0..n]) |p| {
             if (try self.sameMeeting(gi, gj, p)) continue;
-            const v = try self.vertex(p);
-            try self.cutAt(i, v, cuts);
-            try self.cutAt(j, v, cuts);
+            try crossings.append(self.allocator, .{ .i = i, .j = j, .p = p });
         }
         // Each end of one on the other: a T-junction, or the end of an overlap
         for ([_]u32{ gj.a, gj.b }) |v| try self.cutAt(i, v, cuts);
@@ -844,7 +1007,8 @@ pub const Overlay = struct {
             if (place != .inside) continue;
             const p = vec.addScaled2(a, d, (-qb + signed) / (2 * qa));
             if (!onArcStrictly(arc_a, arc_b, arc, p)) continue;
-            n = meetingInto(out, n, p, self.tol.zone);
+            out[n] = p;
+            n += 1;
         }
         return n;
     }
@@ -902,28 +1066,10 @@ pub const Overlay = struct {
         for ([_]f64{ h, -h }) |side| {
             const p = vec.addScaled2(foot, across, side);
             if (!onArcStrictly(a_i, b_i, ai, p) or !onArcStrictly(a_j, b_j, aj, p)) continue;
-            n = meetingInto(out, n, p, self.tol.zone);
+            out[n] = p;
+            n += 1;
         }
         return n;
-    }
-
-    /// `out[0..n]` with the meeting `p` of two curves added, their second crossing: within
-    /// the zone of the first, the two are one touch at their middle, the foot the roots lie
-    /// either side of (D16, as a pair missing by no more than the zone touches midway).
-    /// Either root alone is off the touch by half their distance, `√(2·r·δ)` for a rounding
-    /// δ of the radius: a line tangent to a circle of rounded radius √11.25 kept its first
-    /// root, 4.2e-8 along from the touch; welded before any other pair's vertex there, it
-    /// cut a second line, tangent at the touch to another circle, 3.8e-8 off that line,
-    /// and the piece through it crossed the circle twice, 3e-4 either side; mirrored,
-    /// another pair's vertex was welded there first, and the map had two vertices fewer
-    /// (the overlay fuzzer's find ic on b2ca647d).
-    fn meetingInto(out: *[4]Vec2, n: usize, p: Vec2, zone: f64) usize {
-        if (n > 0 and vec.distance2(out[0], p) <= zone) {
-            out[0] = vec.lerp2(out[0], p, 0.5);
-            return n;
-        }
-        out[n] = p;
-        return n + 1;
     }
 
     /// Whether two curves `gap` apart (signed, either way) touch: within the zone (D16), at
@@ -1021,16 +1167,20 @@ pub const Overlay = struct {
             defer start = end;
             if (end - start == 1 and merged.get(.{ .a = first.a, .b = first.b, .arc = 0 }) == null) continue;
             // The group's edges, the line first where there is one, joined by within the
-            // zone of each other into components; each component one edge, the first of it
-            // (the line, else its first arc) within the zone of every other. Within the zone
-            // is not transitive: the first arc absorbing those within the zone of it left
-            // what was not, so which absorbed which followed their order (three arcs over
-            // one chord, each 0.95 zones from the next: a lens and the region over the
-            // middle arc intersected to a face lens first and to nothing the other way
-            // round, audit 2026-12-04, B4); a component no member of which holds all has no
-            // one edge for them, and is refused, as the paves refuse such a merge
+            // zone of each other into components; each component one edge: the line where
+            // it is within the zone of every other, else the arc of their mean bulge, all
+            // within the zone of it. Within the zone is not transitive: the first arc
+            // absorbing those within the zone of it left what was not, so which absorbed
+            // which followed their order (three arcs over one chord, each 0.95 zones from
+            // the next: a lens and the region over the middle arc intersected to a face
+            // lens first and to nothing the other way round, audit 2026-12-04, B4); a
+            // component not within the zone of one edge has none for them, and is refused,
+            // as the paves refuse such a merge. The first arc kept, whichever came first
+            // decided the circle every later decision reads (D26; the audit of 2026-12-07,
+            // W3, as `weldCircles`)
             var group: std.ArrayList(u32) = .empty;
             defer group.deinit(allocator);
+            const line_first = merged.get(.{ .a = first.a, .b = first.b, .arc = 0 }) != null;
             if (merged.get(.{ .a = first.a, .b = first.b, .arc = 0 })) |line| try group.append(allocator, line);
             try group.appendSlice(allocator, by_ends[start..end]);
             const root = try allocator.alloc(u32, group.items.len);
@@ -1046,15 +1196,10 @@ pub const Overlay = struct {
             }
             for (group.items, 0..) |_, k| {
                 if (componentOf(root, @intCast(k)) != k) continue;
-                // The component's first member within the zone of every other
-                const keeper = for (group.items, 0..) |x, l| {
-                    if (componentOf(root, @intCast(l)) != k) continue;
-                    const holds = for (group.items, 0..) |y, o| {
-                        if (o == l or componentOf(root, @intCast(o)) != k) continue;
-                        if (!self.withinZone(self.edges.items[x], self.edges.items[y])) break false;
-                    } else true;
-                    if (holds) break x;
-                } else return error.NotTransitive;
+                var size: usize = 0;
+                for (0..group.items.len) |o| size += @intFromBool(componentOf(root, @intCast(o)) == k);
+                if (size == 1) continue;
+                const keeper = try self.lensKeeper(group.items, root, @intCast(k), line_first);
                 for (group.items, 0..) |y, o| {
                     if (y == keeper or componentOf(root, @intCast(o)) != k) continue;
                     into[y] = keeper;
@@ -1075,6 +1220,49 @@ pub const Overlay = struct {
         }
         for (self.contributions.items) |*c| c.edge = index[into[c.edge]];
         self.edges.shrinkRetainingCapacity(kept);
+    }
+
+    /// The edge component `k` of a lens group (`group`, its line first when `line_first`)
+    /// merges into: the line, where it is within the zone of every other; else the
+    /// component's first edge on the arc of the members' mean bulge (summed in order of
+    /// size), every member within the zone of it, else refused (`NotTransitive`).
+    fn lensKeeper(self: *Overlay, group: []const u32, root: []u32, k: u32, line_first: bool) Error!u32 {
+        const first = self.edges.items[group[k]];
+        const pa = self.point(first.a);
+        const pb = self.point(first.b);
+        if (line_first and k == 0) {
+            const holds = for (group[1..], 1..) |y, o| {
+                if (componentOf(root, @intCast(o)) != k) continue;
+                if (!self.withinZone(self.edges.items[group[0]], self.edges.items[y])) break false;
+            } else true;
+            if (holds) return group[0];
+        }
+        var bulges: std.ArrayList(f64) = .empty;
+        defer bulges.deinit(self.allocator);
+        for (group, 0..) |y, o| {
+            if (componentOf(root, @intCast(o)) != k) continue;
+            try bulges.append(self.allocator, bulge(pa, pb, self.edges.items[y].arc).?);
+        }
+        std.mem.sort(f64, bulges.items, {}, std.sort.asc(f64));
+        var sum: f64 = 0;
+        for (bulges.items) |x| sum += x;
+        const mean = sum / @as(f64, @floatFromInt(bulges.items.len));
+        for (bulges.items) |x| if (@abs(x - mean) > self.tol.zone) return error.NotTransitive;
+        const keeper = group[k];
+        self.edges.items[keeper].arc = arcOfBulge(pa, pb, mean);
+        return keeper;
+    }
+
+    /// The minor arc from `a` to `b` bowing `s` from its chord (positive to its left, as
+    /// `bulge`), null for none: a line.
+    fn arcOfBulge(a: Vec2, b: Vec2, s: f64) ?Arc {
+        if (s == 0) return null;
+        const half = vec.distance2(a, b) / 2;
+        const r = (half * half + s * s) / (2 * @abs(s));
+        const left = vec.perp2(vec.scale2(vec.sub2(b, a), 1 / (2 * half)));
+        const mid = vec.lerp2(a, b, 0.5);
+        // Bowing left, the centre is to the right and the arc runs clockwise about it
+        return .{ .c = vec.addScaled2(mid, left, if (s > 0) s - r else s + r), .r = r, .ccw = s < 0 };
     }
 
     /// The first member of `k`'s component: roots point at a smaller member.

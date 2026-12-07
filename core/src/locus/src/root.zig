@@ -124,6 +124,7 @@ pub const io = struct {
 pub const spatial = struct {
     pub const grid = @import("spatial/grid.zig");
     pub const intern = @import("spatial/intern.zig");
+    pub const weld_set = @import("spatial/weld_set.zig");
     pub const bvh = @import("spatial/bvh.zig");
 };
 
@@ -146,6 +147,7 @@ test {
     _ = @import("geometry/canonical_test.zig");
     _ = @import("geometry/incidence_test.zig");
     _ = @import("spatial/intern_test.zig");
+    _ = @import("spatial/weld_set_test.zig");
     _ = @import("geometry/transform_test.zig");
     _ = @import("topology/body_test.zig");
     _ = @import("topology/euler_test.zig");

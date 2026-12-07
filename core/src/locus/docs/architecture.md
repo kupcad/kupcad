@@ -878,19 +878,35 @@ round and made the other (find fj, 2026-11-29); a plane section's pieces keep th
 coordinates' size, the height among them (`slice`, which drops z: a keel's two crossings
 the zone and 1e-12 apart, 3.6e6 up the z axis, were welded at their (x, y)'s band, the
 section empty, where in place they were kept, `edge_too_short`; the class-A sweep of D27's
-bands, 2026-11-29). A point the zone from a kept one to
-rounding is refused (`at_tolerance`), not welded to the first kept within the zone, as
-the paves refuse a merged vertex at its reach (`firstMerged`): which of two points stands for both followed
-the order they came in, two boxes' sides in one plane, corners the zone less 5.6e-14
-apart, welded onto the first face's corner either way round, and the other face's edge so
-moved lay at the zone of a third point to rounding one way round only, a union made A ∪ B
-and refused B ∪ A (find fq, 2026-11-29). Every decision about a circle is exact too (D26, 2026-11-11): whether a
+bands, 2026-11-29). Points within the zone of each other are welded as a set, never onto
+the one that came first (`spatial/weld_set.zig`; the audit of 2026-12-07, W2, W5; Leo
+2026-12-07): joined through any two within the zone into components, each component one
+vertex at its centroid, as the paves' `Ball` and OCCT's `BOPAlgo_PaveFiller::PerformVV`
+place one, and components standing within the zone of each other once placed joined in
+turn; a component whose points are not all within the zone of its centroid is refused
+`below_feature_size` (Leo's rule for sub-zone clusters: refuse, never chain-merge). The
+inputs' ends are welded once all are in (`weldInputs`, at the final `source_size`); each pass's crossings are welded after the broad phase (`weldCrossings`),
+the vertices already made fixed, never moved (OCCT's `TreatNewVertices` welds only the new
+ones): a crossing takes the nearest within the zone of it (two as near to rounding
+refused `below_feature_size`), and the crossings near none weld among themselves at their
+centroid (Leo 2026-12-07: refusing a crossing within the zone of two vertices refused find
+ig's bevel cluster outright). Kept at the first input's point, a square's corner and a
+tab's 0.67 zones from it welded onto whichever sheet came first, the tab's edge of 4.6 zones turned 7°, and
+the union grown 1.5 with bevels differed by 0.013 with the operands' order (W2); two pairs'
+touches 0.5 zones apart welded onto the pair the broad phase met first, by the boxes' least
+x, which a mirror reverses, and the map had two vertices more one way (W5). Two points the zone apart
+to rounding are refused (`at_tolerance`) unless the set joins them anyway, as the paves
+refuse a merged vertex at its reach (`firstMerged`): which of two points stood for both
+followed the order they came in, two boxes' sides in one plane, corners the zone less
+5.6e-14 apart, welded onto the first face's corner either way round, and the other face's
+edge so moved lay at the zone of a third point to rounding one way round only, a union made
+A ∪ B and refused B ∪ A (find fq, 2026-11-29). Every decision about a circle is exact too (D26, 2026-11-11): whether a
 line meets, touches or misses a circle and where each crossing lies along the segment
 (`lineCircleDiscriminant`, `lineCircleCrossing`; two crossings within the zone of each
 other, a line or a circle touching a circle to the rounding of its radius, are one touch
-at their middle, never whichever root came first, which lies `√(2·r·δ)` off it:
-`meetingInto`, find ic, 2026-12-07, a root 4.2e-8 off a touch welded first moved a second
-line tangent there off its circle, and the map had two vertices more than mirrored),
+at their middle, never whichever root came first, which lies `√(2·r·δ)` off it: the
+crossings' set weld, find ic, 2026-12-07, a root 4.2e-8 off a touch welded first moved a
+second line tangent there off its circle, and the map had two vertices more than mirrored),
 whether a point lies within an arc's turn
 about its centre (`orient2d` about the centre, never an angle: no seam, no slack, and the
 same answer for a vertex a little off the circle whichever piece of the arc asks; an arc
@@ -1169,11 +1185,19 @@ every frame (the structural sweep's class C, 2026-11-30). A trace that is an ell
 Three of the overlay's decisions are made once, by geometry, not by the order its inputs
 came in (audit 2026-12-04). Two circles are the same when their rims lie within the zone of
 each other all round, the centres' distance plus the radii's difference (`canonical.sameCircle`,
-which the body's interner reads too); an arc takes a kept circle only so, and its box, which
-finds the pairs to cut, is grown by how far its ends lie off its circle, so it holds every
-point the arc is read at. Edges between the same two vertices within the zone of each other
-become the one of them within the zone of all the others (the line first); where none is,
-within the zone not being transitive, the merge is refused `below_feature_size`. Two vertices
+which the body's interner reads too). The circles are welded as a set (`weldCircles`, the
+audit of 2026-12-07, W3): the centres as points (`weld_set`), so concentric circles share
+theirs, and about each centre the circles the same as each other one circle of their mean
+radius, a member not the same as it refused `below_feature_size`; a circle with no other the
+same keeps its own where the welded centre would move its rim past the zone. The first
+circle seen kept, two discs' rims 0.5 zones apart took whichever came first, and a box's
+top between them touched the one and crossed the other, two faces against one by the
+operands' order. An arc's box, which finds the pairs to cut, is grown by how far its ends
+lie off its circle, so it holds every point the arc is read at. Edges between the same two
+vertices within the zone of each other become one: the line where it is within the zone of
+all the others, else the arc of their mean bulge, never the first arc (W3); where they are
+not all within the zone of it, within the zone not being transitive, the merge is refused
+`below_feature_size`. Two vertices
 cut onto one line at one foot to rounding have no order along it and are refused
 `at_tolerance` (D27); on an arc they are the chord between them (find dz). The sheet the
 boolean builds carries the overlay's circles (D28): consecutive arcs merge into one edge

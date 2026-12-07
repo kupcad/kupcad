@@ -290,14 +290,19 @@ test "sketches: a square, an exact circle, a polygon turned around, polygons wit
     try testing.expect(try loopAreaUv(&holed, first) > 0);
     try testing.expect(try loopAreaUv(&holed, second) < 0);
     // A point repeated, and the first again at the end, are one corner each: the same
-    // body as the clean outline
+    // body as the clean outline, the corner given twice at the middle of its two (the
+    // overlay welds points within the zone as a set, the audit of 2026-12-07, W2)
     const clean = [_]vec.Vec2{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 3 } };
     const written_closed = [_]vec.Vec2{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 0 + 1e-7 }, .{ 4, 3 }, .{ 0, 0 } };
     var a = try primitives.polygon(testing.allocator, tol, &clean, &diag);
     defer a.deinit();
     var b = try primitives.polygon(testing.allocator, tol, &written_closed, &diag);
     defer b.deinit();
-    try testing.expectEqual(try body_json.hash(testing.allocator, &a), try body_json.hash(testing.allocator, &b));
+    const moved = [_]vec.Vec2{ .{ 0, 0 }, .{ 4, 0 + 0.5e-7 }, .{ 4, 3 } };
+    var c = try primitives.polygon(testing.allocator, tol, &moved, &diag);
+    defer c.deinit();
+    try testing.expectEqual(try body_json.hash(testing.allocator, &c), try body_json.hash(testing.allocator, &b));
+    try testing.expectEqual(a.counts(), b.counts());
     // Refusals
     try testing.expectError(error.InvalidInput, primitives.polygon(testing.allocator, tol, &.{ .{ 0, 0 }, .{ 1, 0 } }, &diag));
     try testing.expectError(error.Degenerate, primitives.polygon(testing.allocator, tol, &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 0 }, .{ 0, 0 } }, &diag));
