@@ -1,0 +1,621 @@
+//! The index-vs-scan contract (research/brepkit-booleans.md, idea 4; MILESTONES, checks for
+//! closing M4): every spatial index the kernel decides with answers what a full scan would,
+//! the order or tie its caller picks by included. The grid of the welders and of the
+//! paves' merged vertices (`grid.Grid`, `PointWelder`, `Paves.cells`), the 2D set weld
+//! (`weld_set`), the interner's record grids and the BVH broad phase are each asked by
+//! random and adversarial inputs: points on cells' boundaries, at a query's reach to
+//! rounding, far out (3e5, 1e9), mirrored, many copies of one point. Where a test can
+//! measure directly it compares with a brute-force scan; where the index sits inside an
+//! operation (the paves, the overlay's welds, the interner under the builders) it runs the
+//! operation twice, with the indexes and with the reference scan (`spatial/scan.zig`,
+//! every query answered by every item in index order), and the results must be the same
+//! to the bit or refused alike.
+
+const std = @import("std");
+const testing = std.testing;
+const talloc = @import("test_alloc.zig");
+const vec = @import("math/vec.zig");
+const mat = @import("math/mat.zig");
+const Tolerance = @import("tolerance.zig").Tolerance;
+const diagnostics = @import("diagnostics.zig");
+const geometry = @import("geometry/types.zig");
+const curves = @import("geometry/curves.zig");
+const surfaces = @import("geometry/surfaces.zig");
+const Geometry = @import("geometry/arena.zig").Geometry;
+const types = @import("topology/types.zig");
+const Body = @import("topology/body.zig").Body;
+const cover = @import("topology/cover.zig");
+const grid = @import("spatial/grid.zig");
+const scan = @import("spatial/scan.zig");
+const weld_set = @import("spatial/weld_set.zig");
+const intern = @import("spatial/intern.zig");
+const Interner = intern.Interner;
+const bvh = @import("spatial/bvh.zig");
+const primitives = @import("construct/primitives.zig");
+const hull = @import("construct/hull.zig");
+const transform = @import("construct/transform.zig");
+const pipeline = @import("boolean/pipeline.zig");
+const sketch_boolean = @import("sketch/boolean.zig");
+const body_json = @import("io/body_json.zig");
+const test_moves = @import("test_moves.zig");
+const Vec3 = vec.Vec3;
+const Vec2 = vec.Vec2;
+const Box3 = geometry.Box3;
+const Diagnostics = diagnostics.Diagnostics;
+
+const tol = Tolerance.fromZone(1e-5);
+const SEED = 0x5ca7;
+/// Where the point sets are placed: in place, far out where a coordinate's rounding is the
+/// band's (3e5), and where it is past the zone's (1e9, which the grids still index).
+const BASES = [_]Vec3{ vec.ZERO3, .{ 3e5, -3e5, 3e5 }, .{ 1e9, 1e9, -1e9 } };
+/// The radii the grids are asked at: the zone, the paves' reach (the tolerance and two
+/// zones), a unit and one of no short binary form.
+const RADII = [_]f64{ 1e-5, 4e-5, 1, 0.37 };
+/// Points per random set, and queries per set.
+const POINTS = 300;
+const QUERIES = 300;
+/// Copies of one point in the duplicates' set.
+const COPIES = 40;
+/// The gapped corners' moves along x, by twentieths of a zone: the probe's 130, over six
+/// zones and a half, so the corners cross a grid cell's boundary more than once.
+const GAPPED_STEPS = 130;
+/// The family's moves under the symmetries: every tenth of them.
+const GAPPED_FAMILY_EVERY = 10;
+
+/// The adversarial points about `base` for queries of `radius` in cells `cell` wide: on
+/// cells' boundaries and a rounding either side, at the radius from a boundary point along
+/// an axis and a diagonal and a rounding either side, copies of one point, and random
+/// points within a few radii; mirrored in every axis when `mirrored`.
+fn pointSet(allocator: std.mem.Allocator, random: std.Random, base: Vec3, radius: f64, cell: f64, mirrored: bool) ![]Vec3 {
+    var out: std.ArrayList(Vec3) = .empty;
+    errdefer out.deinit(allocator);
+    // A boundary of the cells near `base`: a whole number of cells
+    var corner: Vec3 = undefined;
+    for (&corner, base) |*c, b| c.* = @round(b / cell) * cell;
+    const sign: f64 = if (mirrored) -1 else 1;
+    const steps = [_]f64{ 0, 1, -1 };
+    for (steps) |sx| for (steps) |sy| for (steps) |sz| {
+        var p = corner;
+        for (&p, [3]f64{ sx, sy, sz }) |*c, s| {
+            if (s > 0) c.* = std.math.nextAfter(f64, c.*, std.math.inf(f64));
+            if (s < 0) c.* = std.math.nextAfter(f64, c.*, -std.math.inf(f64));
+        }
+        try out.append(allocator, p);
+    };
+    // At the radius from the corner along each axis and the diagonal, a rounding either way
+    const directions = [_]Vec3{ vec.X3, vec.Y3, vec.Z3, vec.neg(vec.X3), vec.normalized(.{ 1, 1, 1 }).?, vec.normalized(.{ -1, 1, -1 }).? };
+    for (directions) |d| for ([_]f64{ 1, 1 + 1e-15, 1 - 1e-15 }) |k| {
+        try out.append(allocator, vec.addScaled(corner, d, sign * k * radius));
+    };
+    // Copies of one point, beside its neighbours
+    for (0..COPIES) |_| try out.append(allocator, vec.addScaled(corner, vec.X3, 0.5 * radius));
+    while (out.items.len < POINTS) {
+        var p = corner;
+        for (&p) |*c| c.* += sign * (random.float(f64) - 0.5) * 6 * radius;
+        try out.append(allocator, p);
+    }
+    if (mirrored) for (out.items) |*p| {
+        p.* = .{ 2 * corner[0] - p[0], 2 * corner[1] - p[1], 2 * corner[2] - p[2] };
+    };
+    return out.toOwnedSlice(allocator);
+}
+
+/// The query points for a set: every point of it (a point is often at its own reach of
+/// another), and random ones among them.
+fn queryAt(random: std.Random, points: []const Vec3, k: usize, radius: f64) Vec3 {
+    const p = points[k % points.len];
+    if (k < points.len) return p;
+    return .{ p[0] + (random.float(f64) - 0.5) * 2 * radius, p[1] + (random.float(f64) - 0.5) * 2 * radius, p[2] + (random.float(f64) - 0.5) * 2 * radius };
+}
+
+const Visited = struct {
+    seen: []bool,
+    fn visit(self: *@This(), index: u32) bool {
+        self.seen[index] = true;
+        return true;
+    }
+};
+
+test "index vs scan: a grid query visits every point a scan finds within its radius, on cells' boundaries, at the reach to rounding, far out, mirrored, copied" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var prng = std.Random.DefaultPrng.init(SEED);
+    const random = prng.random();
+    for (BASES) |base| for (RADII) |radius| for ([_]bool{ false, true }) |mirrored| for ([_]f64{ 2, 8 }) |cells| {
+        errdefer std.debug.print("at {any}, radius {e}, cells {d} radii wide, mirrored {}\n", .{ base, radius, cells, mirrored });
+        // Tight cells (twice the radius: a box straddles cells most often) and a welder's
+        var g = grid.Grid.init(cells * radius);
+        defer g.deinit(allocator);
+        const points = try pointSet(allocator, random, base, radius, cells * radius, mirrored);
+        defer allocator.free(points);
+        for (points, 0..) |p, i| try g.insert(allocator, @intCast(i), p);
+        const seen = try allocator.alloc(bool, points.len);
+        defer allocator.free(seen);
+        for (0..QUERIES) |k| {
+            const q = queryAt(random, points, k, radius);
+            @memset(seen, false);
+            var visited: Visited = .{ .seen = seen };
+            try g.query(q, radius, &visited, Visited.visit);
+            for (points, 0..) |p, i| {
+                if (!(vec.distance(p, q) <= radius) or seen[i]) continue;
+                std.debug.print("query {any}: point {d} at {any}, {e} away, not visited\n", .{ q, i, p, vec.distance(p, q) });
+                return error.TestUnexpectedResult;
+            }
+        }
+    };
+}
+
+test "index vs scan: a welder's first point within the radius, first at it, and every point within a reach are the scan's, in its order" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var prng = std.Random.DefaultPrng.init(SEED + 1);
+    const random = prng.random();
+    for (BASES) |base| for (RADII) |radius| for ([_]bool{ false, true }) |mirrored| {
+        errdefer std.debug.print("at {any}, radius {e}, mirrored {}\n", .{ base, radius, mirrored });
+        const margin = 0.25 * radius;
+        var welder = grid.PointWelder.initWithMargin(radius, margin);
+        defer welder.deinit(allocator);
+        const points = try pointSet(allocator, random, base, radius, 8 * (radius + margin), mirrored);
+        defer allocator.free(points);
+        for (0..points.len) |i| try welder.add(allocator, points, @intCast(i));
+        var near: std.ArrayList(u32) = .empty;
+        defer near.deinit(allocator);
+        var expected: std.ArrayList(u32) = .empty;
+        defer expected.deinit(allocator);
+        for (0..QUERIES) |k| {
+            const q = queryAt(random, points, k, radius);
+            // The scan: the least index within the radius, the least at it within the margin
+            var first: ?u32 = null;
+            var at: ?u32 = null;
+            const reach = radius + margin;
+            expected.clearRetainingCapacity();
+            for (points, 0..) |p, i| {
+                if (first == null and vec.distanceSq(p, q) <= radius * radius) first = @intCast(i);
+                if (at == null and @abs(vec.distance(p, q) - radius) <= margin) at = @intCast(i);
+                if (vec.distanceSq(p, q) <= reach * reach) try expected.append(allocator, @intCast(i));
+            }
+            try testing.expectEqual(first, try welder.find(points, q));
+            try testing.expectEqual(at, try welder.atRadius(points, q));
+            try welder.near(allocator, points, q, reach, &near);
+            try testing.expectEqualSlices(u32, expected.items, near.items);
+        }
+    };
+}
+
+/// What an operation gave: its body's canonical dump, or the code it refused with (or the
+/// error, when it gave no finding).
+const Outcome = struct {
+    text: ?[]u8 = null,
+    code: ?diagnostics.Code = null,
+    err: ?anyerror = null,
+
+    fn deinit(self: *Outcome, allocator: std.mem.Allocator) void {
+        if (self.text) |t| allocator.free(t);
+    }
+
+    fn expectSame(a: Outcome, b: Outcome) !void {
+        if (a.text != null and b.text != null) return testing.expectEqualStrings(a.text.?, b.text.?);
+        try testing.expectEqual(a.text == null, b.text == null);
+        try testing.expectEqual(a.code, b.code);
+        try testing.expectEqual(a.err, b.err);
+    }
+};
+
+fn outcomeOf(allocator: std.mem.Allocator, made: anyerror!Body, diag: *const Diagnostics) !Outcome {
+    var body = made catch |e| {
+        if (e == error.OutOfMemory) return e;
+        return .{ .code = if (diag.first()) |f| f.code else null, .err = e };
+    };
+    defer body.deinit();
+    return .{ .text = try body_json.dump(allocator, &body) };
+}
+
+/// `run(case)` with the indexes, then with the reference scan: the same outcome.
+fn expectScanAlike(case: anytype, comptime run: fn (@TypeOf(case), std.mem.Allocator, *Diagnostics) anyerror!Body) !void {
+    const allocator = talloc.allocator();
+    var outcomes: [2]Outcome = undefined;
+    for (&outcomes, [2]bool{ false, true }) |*o, scanning| {
+        scan.reference = scanning;
+        defer scan.reference = false;
+        var diag = Diagnostics.init(allocator);
+        defer diag.deinit();
+        o.* = try outcomeOf(allocator, run(case, allocator, &diag), &diag);
+    }
+    defer for (&outcomes) |*o| o.deinit(allocator);
+    try Outcome.expectSame(outcomes[0], outcomes[1]);
+}
+
+test "index vs scan: the set weld's components and places are the scan's, points on cells' boundaries, at the radius to rounding, far out, mirrored, copied" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var prng = std.Random.DefaultPrng.init(SEED + 2);
+    const random = prng.random();
+    const radius = tol.zone;
+    for (BASES[0..2]) |base| for ([_]bool{ false, true }) |mirrored| for ([_]f64{ 0.4, 1, 3 }) |spread| {
+        errdefer std.debug.print("at {any}, mirrored {}, spread {d}\n", .{ base, mirrored, spread });
+        // In the plane z = 0 as the overlay welds; clusters a radius or so across, so
+        // components form, chain and are refused
+        const set = try pointSet(allocator, random, .{ base[0], base[1], 0 }, spread * radius, 16 * radius, mirrored);
+        defer allocator.free(set);
+        for (set) |*p| p[2] = 0;
+        for ([_]usize{ 0, 9 }) |fixed| {
+            var results: [2]struct { of: []u32, out: std.ArrayList(Vec3), err: ?weld_set.Error } = undefined;
+            for (&results, [2]bool{ false, true }) |*r, scanning| {
+                scan.reference = scanning;
+                defer scan.reference = false;
+                r.of = try allocator.alloc(u32, set.len);
+                r.out = .empty;
+                try r.out.appendSlice(allocator, set[0..fixed]);
+                r.err = null;
+                weld_set.weld(allocator, set, fixed, radius, 0, r.of, &r.out) catch |e| {
+                    if (e == error.OutOfMemory) return e;
+                    r.err = e;
+                };
+            }
+            defer for (&results) |*r| {
+                allocator.free(r.of);
+                r.out.deinit(allocator);
+            };
+            try testing.expectEqual(results[0].err, results[1].err);
+            if (results[0].err != null) continue;
+            try testing.expectEqualSlices(u32, results[0].of, results[1].of);
+            try testing.expectEqual(results[0].out.items.len, results[1].out.items.len);
+            for (results[0].out.items, results[1].out.items) |a, b| try testing.expect(std.meta.eql(a, b));
+        }
+    };
+}
+
+test "index vs scan: the interner keeps and finds the records a scan of every kept one would, points, lines, planes and spheres near each other, far out, mirrored" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var prng = std.Random.DefaultPrng.init(SEED + 3);
+    const random = prng.random();
+    const z = tol.zone;
+    for (BASES[0..2]) |base| for ([_]f64{ 1, -1 }) |sign| {
+        errdefer std.debug.print("at {any}, sign {d}\n", .{ base, sign });
+        // The same draws for both runs
+        const seed = random.int(u64);
+        var refs: [2]std.ArrayList(u64) = .{ .empty, .empty };
+        defer for (&refs) |*r| r.deinit(allocator);
+        for (&refs, [2]bool{ false, true }) |*r, scanning| {
+            scan.reference = scanning;
+            defer scan.reference = false;
+            var draws = std.Random.DefaultPrng.init(seed);
+            const d = draws.random();
+            var g: Geometry = .empty;
+            defer g.deinit(allocator);
+            var interner = Interner.init(tol);
+            defer interner.deinit(allocator);
+            for (0..400) |k| {
+                // About a few anchors, jittered by up to two zones, so records weld, miss and
+                // land at the zone to rounding
+                const anchor: Vec3 = .{ base[0] + sign * @as(f64, @floatFromInt(k % 5)) * 0.1, base[1], base[2] + sign * @as(f64, @floatFromInt(k % 3)) * 0.1 };
+                const jitter: Vec3 = .{ (d.float(f64) - 0.5) * 4 * z, (d.float(f64) - 0.5) * 4 * z, (d.float(f64) - 0.5) * 4 * z };
+                const p = vec.add(anchor, jitter);
+                const answer: intern.Error!u64 = switch (k % 4) {
+                    0 => if (interner.point(allocator, &g, p)) |i| @backingInt(i) else |e| e,
+                    1 => line: {
+                        const q = vec.add(p, .{ sign, 0.25 * (d.float(f64) - 0.5) * z, 0 });
+                        const l = curves.Line.through(p, q).?;
+                        break :line if (interner.line(allocator, &g, l, p, q)) |c| c.index else |e| e;
+                    },
+                    2 => plane: {
+                        const n = vec.normalized(.{ (d.float(f64) - 0.5) * z, (d.float(f64) - 0.5) * z, sign }).?;
+                        break :plane if (interner.plane(allocator, &g, .{ .frame = geometry.Frame.init(p, vec.X3, n) }, &.{p})) |s| s.index else |e| e;
+                    },
+                    else => if (interner.sphere(allocator, &g, .{ .frame = geometry.Frame.init(p, vec.X3, vec.Z3), .r = 1 + (d.float(f64) - 0.5) * 2 * z })) |s| s.index else |e| e,
+                };
+                try r.append(allocator, answer catch |e| switch (e) {
+                    error.OutOfMemory => return e,
+                    // A refusal as a value of its own, compared too
+                    else => std.math.maxInt(u64) - @as(u64, @intFromError(e)),
+                });
+            }
+        }
+        try testing.expectEqualSlices(u64, refs[0].items, refs[1].items);
+    };
+}
+
+test "index vs scan: a BVH query, segment and pairs are the scan's, boxes touching exactly, flat, copied, far out and mirrored" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var prng = std.Random.DefaultPrng.init(SEED + 4);
+    const random = prng.random();
+    for (BASES) |base| for ([_]f64{ 1, -1 }) |sign| {
+        errdefer std.debug.print("at {any}, sign {d}\n", .{ base, sign });
+        var boxes: std.ArrayList(Box3) = .empty;
+        defer boxes.deinit(allocator);
+        // A lattice of unit cells touching face to face, edge to edge and corner to corner;
+        // flat boxes on their shared faces; points; copies; random boxes among them
+        for (0..4) |i| for (0..4) |j| for (0..2) |k| {
+            const lo = vec.add(base, vec.scale(.{ @floatFromInt(i), @floatFromInt(j), @floatFromInt(k) }, sign));
+            const hi = vec.add(lo, vec.scale(.{ 1, 1, 1 }, sign));
+            try boxes.append(allocator, spanning(lo, hi));
+            try boxes.append(allocator, spanning(lo, vec.add(lo, vec.scale(.{ 1, 1, 0 }, sign))));
+            try boxes.append(allocator, Box3.ofPoint(lo));
+        };
+        for (0..COPIES) |_| try boxes.append(allocator, boxes.items[5]);
+        for (0..200) |_| {
+            const lo = vec.add(base, vec.scale(.{ random.float(f64) * 4, random.float(f64) * 4, random.float(f64) * 2 }, sign));
+            const size: Vec3 = .{ random.float(f64), random.float(f64) * 0.01, random.float(f64) };
+            try boxes.append(allocator, spanning(lo, vec.add(lo, vec.scale(size, sign))));
+        }
+        var tree = try bvh.Bvh.build(allocator, boxes.items);
+        defer tree.deinit(allocator);
+        const Collect = struct {
+            list: *std.ArrayList(u32),
+            pairs: *std.ArrayList([2]u32),
+            allocator: std.mem.Allocator,
+            fn visit(self: *@This(), item: u32) bool {
+                self.list.append(self.allocator, item) catch return false;
+                return true;
+            }
+            fn visitPair(self: *@This(), a: u32, b: u32) bool {
+                self.pairs.append(self.allocator, .{ a, b }) catch return false;
+                return true;
+            }
+        };
+        var lists: [2]std.ArrayList(u32) = .{ .empty, .empty };
+        defer for (&lists) |*l| l.deinit(allocator);
+        var pairs: [2]std.ArrayList([2]u32) = .{ .empty, .empty };
+        defer for (&pairs) |*l| l.deinit(allocator);
+        // Each box as a query (touching ones meet it), and segments along the lattice's lines
+        for (boxes.items, 0..) |query, n| for (&lists, &pairs, [2]bool{ false, true }) |*list, *pair_list, scanning| {
+            scan.reference = scanning;
+            defer scan.reference = false;
+            list.clearRetainingCapacity();
+            var collect: Collect = .{ .list = list, .pairs = pair_list, .allocator = allocator };
+            tree.query(query, &collect, Collect.visit);
+            const origin = query.min;
+            const dir = vec.scale(.{ 1, @as(f64, @floatFromInt(n % 3)) * 0.5, 0 }, sign);
+            tree.querySegment(origin, dir, 0, 2, 0, &collect, Collect.visit);
+            std.mem.sort(u32, list.items, {}, std.sort.asc(u32));
+        };
+        try testing.expectEqualSlices(u32, lists[1].items, lists[0].items);
+        for (&pairs, [2]bool{ false, true }) |*pair_list, scanning| {
+            scan.reference = scanning;
+            defer scan.reference = false;
+            var unused: std.ArrayList(u32) = .empty;
+            var collect: Collect = .{ .list = &unused, .pairs = pair_list, .allocator = allocator };
+            tree.selfPairs(&collect, Collect.visitPair);
+            tree.queryPairs(&tree, &collect, Collect.visitPair);
+            std.mem.sort([2]u32, pair_list.items, {}, lessPair);
+        }
+        try testing.expectEqualSlices([2]u32, pairs[1].items, pairs[0].items);
+    };
+}
+
+/// The box with corners `a` and `b`.
+fn spanning(a: Vec3, b: Vec3) Box3 {
+    return Box3.merge(Box3.ofPoint(a), Box3.ofPoint(b));
+}
+
+fn lessPair(_: void, x: [2]u32, y: [2]u32) bool {
+    return x[0] < y[0] or (x[0] == y[0] and x[1] < y[1]);
+}
+
+/// A unit box from `lo`.
+fn boxAt(allocator: std.mem.Allocator, lo: Vec3, diag: *Diagnostics) !Body {
+    var unit = try primitives.box(allocator, tol, 1, 1, 1, false, diag);
+    defer unit.deinit();
+    return transform.transform(allocator, &unit, &mat.Affine.translate(lo), .{}, diag);
+}
+
+/// A unit box from `lo` whose corner (its far one, or its near one) is moved along the
+/// box's diagonal away from it by `by` on each axis, off its three edges' lines, its edges'
+/// ranges ending at its foot on their lines and its gap covering it (overlap_test's fixture
+/// of find eh; the audit of 2026-12-04, probe 12).
+fn boxWithCornerOut(allocator: std.mem.Allocator, lo: Vec3, far: bool, by: f64, diag: *Diagnostics) !Body {
+    var body = try boxAt(allocator, lo, diag);
+    errdefer body.deinit();
+    const at: Vec3 = if (far) vec.add(lo, .{ 1, 1, 1 }) else lo;
+    const to: Vec3 = if (far) vec.add(at, .{ by, by, by }) else vec.sub(at, .{ by, by, by });
+    for (body.vertices.items, 0..) |v, k| {
+        if (v.tombstone or vec.distance(body.point(.of(k)), at) > tol.zone) continue;
+        body.geometry.points.items[@backingInt(v.point)] = to;
+        for (body.edges.items) |*e| {
+            if (e.flags.tombstone) continue;
+            const line = body.geometry.curve(e.curve).line;
+            if (e.start == types.VertexIndex.of(k)) e.t0 = line.project(body.point(e.start));
+            if (e.end == types.VertexIndex.of(k)) e.t1 = line.project(body.point(e.end));
+        }
+    }
+    try cover.coverBody(&body, diag);
+    return body;
+}
+
+/// Two boxes whose gapped corners face each other `apart` along x past the tolerance and
+/// a zone, within the tolerance and both gaps, both moved along x by `shift`.
+const GappedCorners = struct {
+    apart: f64,
+    shift: f64,
+    op: pipeline.Op,
+    /// The second box first.
+    swapped: bool = false,
+    /// Both mirrored (`test_moves.MIRRORS`) and then moved out by `far`.
+    mirror: usize = 0,
+    far: Vec3 = vec.ZERO3,
+
+    fn run(self: GappedCorners, allocator: std.mem.Allocator, diag: *Diagnostics) anyerror!Body {
+        // Each corner 2.9e-5 off its edges' lines, its gap then 9e-6
+        const by = 2.9e-5 * @sqrt(1.5) / @sqrt(3.0);
+        var a = try boxWithCornerOut(allocator, .{ self.shift, 0, 0 }, true, by, diag);
+        defer a.deinit();
+        var b = try boxWithCornerOut(allocator, .{ self.shift + 1 + 2 * by + self.apart, 1 + 2 * by, 1 + 2 * by }, false, by, diag);
+        defer b.deinit();
+        const place = mat.Affine.translate(self.far).compose(&test_moves.MIRRORS[self.mirror]);
+        var placed_a = try transform.transform(allocator, &a, &place, .{}, diag);
+        defer placed_a.deinit();
+        var placed_b = try transform.transform(allocator, &b, &place, .{}, diag);
+        defer placed_b.deinit();
+        const first = if (self.swapped) &placed_b else &placed_a;
+        const second = if (self.swapped) &placed_a else &placed_b;
+        return pipeline.boolean(allocator, first, second, self.op, .{}, diag, null);
+    }
+
+    /// Whether the corners are apart for the paves: past the tolerance and both gaps.
+    fn apartForPaves(self: GappedCorners) bool {
+        return self.apart > tol.xsect + 2 * GAPPED_GAP;
+    }
+};
+
+/// The gapped corners' gap (`GappedCorners`), what `cover` gives a corner 2.9e-5 off its
+/// edges' lines, less D27's band.
+const GAPPED_GAP: f64 = 9e-6;
+
+/// The gapped corners' outcome as the paves decide it: made where they are apart, else one
+/// merged vertex whose ball passes the zone, refused (`gap_too_large`).
+fn expectGappedOutcome(case: GappedCorners) !void {
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var made = case.run(allocator, &diag) catch |e| {
+        if (e == error.OutOfMemory or case.apartForPaves()) return e;
+        try testing.expectEqual(diagnostics.Code.gap_too_large, diag.first().?.code);
+        return;
+    };
+    defer made.deinit();
+    try testing.expect(case.apartForPaves());
+}
+
+test "index vs scan: the paves merge two gapped corners as a scan of every merged vertex does, wherever the grid's cells fall (the audit of 2026-12-04, A1)" {
+    // Two boxes, each with a corner 2.9e-5 off its edges' lines (its gap 9e-6), the corners
+    // 3.4 to 3.7 zones apart along x: within the tolerance and both gaps (3.8e-5), past the
+    // tolerance and one zone (3e-5), which the paves' vertex grid was searched within. Moved
+    // along x by twentieths of a zone, the union was made in 8 to 14 of 130 places and
+    // refused in the rest, as the grid's cells fell; a scan finds the corners one vertex
+    // everywhere, a ball past the zone, refused. Corners 2.5 zones apart merge however the
+    // grid falls, 4.2 zones apart never
+    talloc.begin();
+    defer talloc.end();
+    const z = tol.zone;
+    for ([_]f64{ 3.4 * z, 3.7 * z, 2.5 * z, 4.2 * z }) |apart| for (0..GAPPED_STEPS) |k| for ([_]pipeline.Op{ .@"union", .difference }) |op| {
+        const case: GappedCorners = .{ .apart = apart, .shift = 0.05 * z * @as(f64, @floatFromInt(k)), .op = op };
+        errdefer std.debug.print("corners {e} apart, moved {e}, {t}\n", .{ apart, case.shift, case.op });
+        try expectScanAlike(case, GappedCorners.run);
+        try expectGappedOutcome(case);
+    };
+}
+
+test "index vs scan: two gapped corners within the tolerance and both gaps are refused alike swapped, mirrored and far out, past it made alike (A1's family)" {
+    talloc.begin();
+    defer talloc.end();
+    const z = tol.zone;
+    for ([_]f64{ 3.4 * z, 3.7 * z, 4.2 * z }) |apart| for (0..GAPPED_STEPS / GAPPED_FAMILY_EVERY) |k| for ([_]bool{ false, true }) |swapped| for (0..test_moves.MIRRORS.len) |mirror| for ([_]Vec3{ vec.ZERO3, test_moves.FAR }) |far| {
+        const shift = 0.05 * z * @as(f64, @floatFromInt(k * GAPPED_FAMILY_EVERY));
+        const case: GappedCorners = .{ .apart = apart, .shift = shift, .op = .@"union", .swapped = swapped, .mirror = mirror, .far = far };
+        errdefer std.debug.print("corners {e} apart, moved {e}, swapped {}, mirror {d}, at {any}\n", .{ apart, shift, swapped, mirror, far });
+        try expectGappedOutcome(case);
+    };
+}
+
+/// A boolean of two boxes, the second `size` wide moved by `offset`, both moved by
+/// `test_moves` move `move`.
+const Boxes = struct {
+    size: Vec3,
+    offset: Vec3,
+    op: pipeline.Op,
+    move: usize,
+
+    fn run(self: Boxes, allocator: std.mem.Allocator, diag: *Diagnostics) anyerror!Body {
+        const place = test_moves.MOVES[self.move].affine;
+        var unit = try primitives.box(allocator, tol, 1, 1, 1, false, diag);
+        defer unit.deinit();
+        var other = try primitives.box(allocator, tol, self.size[0], self.size[1], self.size[2], false, diag);
+        defer other.deinit();
+        var a = try transform.transform(allocator, &unit, &place, .{}, diag);
+        defer a.deinit();
+        var b = try transform.transform(allocator, &other, &place.compose(&mat.Affine.translate(self.offset)), .{}, diag);
+        defer b.deinit();
+        return pipeline.boolean(allocator, &a, &b, self.op, .{}, diag, null);
+    }
+};
+
+test "index vs scan: booleans of boxes overlapping, touching, within the tolerance and at it to rounding are the scan's, under every move" {
+    talloc.begin();
+    defer talloc.end();
+    const x = tol.xsect;
+    const cases = [_]struct { size: Vec3, offset: Vec3 }{
+        .{ .size = .{ 1, 1, 1 }, .offset = .{ 0.5, 0.25, 0.125 } },
+        .{ .size = .{ 1, 1, 1 }, .offset = .{ 1, 0, 0 } },
+        .{ .size = .{ 0.5, 0.5, 0.5 }, .offset = .{ 1 + 0.5 * x, 0.25, 0.25 } },
+        .{ .size = .{ 1, 1, 1 }, .offset = .{ 1 + x, 1 + x, 0 } },
+        .{ .size = .{ 0.3, 2, 0.3 }, .offset = .{ 0.35, -0.5, 0.35 } },
+        .{ .size = .{ 1, 1, 1 }, .offset = .{ 0.5 * x, 0.5 * x, 0.5 * x } },
+    };
+    for (cases) |c| for ([_]pipeline.Op{ .@"union", .difference, .intersection }) |op| for (0..test_moves.MOVES.len) |m| {
+        const case: Boxes = .{ .size = c.size, .offset = c.offset, .op = op, .move = m };
+        errdefer std.debug.print("box {any} moved {any}, {t}, {s}\n", .{ c.size, c.offset, op, test_moves.MOVES[m].name });
+        try expectScanAlike(case, Boxes.run);
+    };
+}
+
+/// A sketch boolean of a square and a circle moved by `offset`, both mirrored by
+/// `mirror` (`test_moves.PLANE_MIRRORS`) and moved out by `far`.
+const Sheets = struct {
+    offset: Vec2,
+    op: sketch_boolean.Op,
+    mirror: usize,
+    far: Vec3,
+
+    fn run(self: Sheets, allocator: std.mem.Allocator, diag: *Diagnostics) anyerror!Body {
+        const place = mat.Affine.translate(self.far).compose(&test_moves.PLANE_MIRRORS[self.mirror]);
+        var square = try primitives.square(allocator, tol, 1, 1, false, diag);
+        defer square.deinit();
+        var circle = try primitives.circle(allocator, tol, 0.5, diag);
+        defer circle.deinit();
+        var a = try transform.transform(allocator, &square, &place, .{}, diag);
+        defer a.deinit();
+        var b = try transform.transform(allocator, &circle, &place.compose(&mat.Affine.translate(.{ self.offset[0], self.offset[1], 0 })), .{}, diag);
+        defer b.deinit();
+        return sketch_boolean.boolean(allocator, &.{ &a, &b }, self.op, .{}, diag);
+    }
+};
+
+test "index vs scan: sketch booleans, whose overlay welds its points as a set, are the scan's: touching, tangent, crossing at corners, far out, mirrored" {
+    talloc.begin();
+    defer talloc.end();
+    const z = tol.zone;
+    const offsets = [_]Vec2{ .{ 1, 0.5 }, .{ 1.5, 0.5 }, .{ 1.5 + 0.5 * z, 0.5 }, .{ 1, 1 }, .{ 0.5, 0.5 }, .{ 1 + 0.5 * z, 1 - 0.5 * z } };
+    for (offsets) |offset| for ([_]sketch_boolean.Op{ .@"union", .difference, .intersection }) |op| for (0..test_moves.PLANE_MIRRORS.len) |mirror| for ([_]Vec3{ vec.ZERO3, .{ 3e5, -3e5, 0 } }) |far| {
+        const case: Sheets = .{ .offset = offset, .op = op, .mirror = mirror, .far = far };
+        errdefer std.debug.print("circle at {any}, {t}, mirror {d}, at {any}\n", .{ offset, op, mirror, far });
+        try expectScanAlike(case, Sheets.run);
+    };
+}
+
+/// The hull of points about `base` (the interner welds their copies, near points miss or
+/// meet at the zone), mirrored by `mirror`.
+const Hull = struct {
+    base: Vec3,
+    mirror: usize,
+    seed: u64,
+
+    fn run(self: Hull, allocator: std.mem.Allocator, diag: *Diagnostics) anyerror!Body {
+        var prng = std.Random.DefaultPrng.init(self.seed);
+        const random = prng.random();
+        var points: [40]Vec3 = undefined;
+        const corners = [_]Vec3{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 }, .{ 1, 1, 1 } };
+        for (&points, 0..) |*p, k| {
+            const c = corners[k % corners.len];
+            const jitter: Vec3 = if (k < corners.len) vec.ZERO3 else .{ (random.float(f64) - 0.5) * 3 * tol.zone, (random.float(f64) - 0.5) * 3 * tol.zone, (random.float(f64) - 0.5) * 3 * tol.zone };
+            p.* = test_moves.MIRRORS[self.mirror].point(vec.add(vec.add(self.base, c), jitter));
+        }
+        return hull.hull(allocator, tol, &points, diag);
+    }
+};
+
+test "index vs scan: hulls of points copied and jittered about the zone, whose interner welds them, are the scan's, far out and mirrored" {
+    talloc.begin();
+    defer talloc.end();
+    for ([_]Vec3{ vec.ZERO3, .{ 3e5, -3e5, 3e5 } }) |base| for (0..test_moves.MIRRORS.len) |mirror| for (0..6) |seed| {
+        const case: Hull = .{ .base = base, .mirror = mirror, .seed = SEED + seed };
+        errdefer std.debug.print("hull at {any}, mirror {d}, seed {d}\n", .{ base, mirror, seed });
+        try expectScanAlike(case, Hull.run);
+    };
+}

@@ -108,6 +108,12 @@ pub const Decider = struct {
         return canonical.Comparison.distance(0, self.tol.xsect + 2 * self.tol.zone, self.scale).band;
     }
 
+    /// How far a search must reach to see every distance `within` decides against `limit`
+    /// as not apart: the limit and its band.
+    pub fn reachOf(self: Decider, limit: f64) f64 {
+        return limit + canonical.Comparison.distance(0, limit, self.scale).band;
+    }
+
     /// `d ≤ limit`, at the tolerance when `d` is within rounding of `limit`.
     pub fn within(self: Decider, d: f64, limit: f64) Verdict {
         return canonical.verdict(&.{canonical.Comparison.distance(d, limit, self.scale)});

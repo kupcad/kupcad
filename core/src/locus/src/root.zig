@@ -148,6 +148,7 @@ test {
     _ = @import("geometry/incidence_test.zig");
     _ = @import("spatial/intern_test.zig");
     _ = @import("spatial/weld_set_test.zig");
+    _ = @import("index_scan_test.zig");
     _ = @import("geometry/transform_test.zig");
     _ = @import("topology/body_test.zig");
     _ = @import("topology/euler_test.zig");

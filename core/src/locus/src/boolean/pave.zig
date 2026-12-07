@@ -793,8 +793,8 @@ const Filler = struct {
             try a_vertex.append(self.allocator, types.VertexIndex.of(i));
         }
         // `a`'s points in a grid wide enough for the tolerance and two gaps, each at most the
-        // zone (a ball past it is refused below)
-        var near = grid.Grid.init(2 * (p.tol.xsect + p.tol.zone + p.rounding));
+        // zone (a ball past it is refused below), as the merged vertices' (`cellsFor`)
+        var near = cellsFor(p.tol, p.rounding);
         defer near.deinit(self.allocator);
         for (p.points.items, 0..) |q, i| near.insert(self.allocator, @intCast(i), q) catch |e| return gridError(self.diag, e);
         const b = self.body(1);
@@ -856,8 +856,7 @@ const Filler = struct {
     /// tolerance and both gaps of `q`, a vertex of `b` with gap `gap`; one at that reach to
     /// rounding is refused (D27).
     fn mergedWith(self: *Filler, near: *const grid.Grid, q: Vec3, gap: f64) Error!?u32 {
-        const p = self.p;
-        return self.firstMerged(near, q, gap, p.tol.xsect + p.tol.zone + p.rounding);
+        return self.firstMerged(near, q, gap);
     }
 
     fn addPoint(self: *Filler, q: Vec3, gap: f64, owners: u2) Error!u32 {
@@ -880,18 +879,24 @@ const Filler = struct {
     /// 1.96e-5 between them on a triangle, which no collapse could take, a result the
     /// checker refused (the locus session's find ht on 6b2acd45; the audit's A1).
     fn joinedVertex(self: *Filler, q: Vec3, gap: f64) Error!?u32 {
-        const p = self.p;
-        // Every merged vertex's gap is within the zone (`weld`, `mergedWith`)
-        return self.firstMerged(&p.cells, q, gap, p.tol.xsect + gap + p.tol.zone + p.rounding);
+        return self.firstMerged(&self.p.cells, q, gap);
     }
 
     /// The first merged vertex in `near` (by index, whatever order the grid visits) that
     /// point `q` with gap `gap` is one with (`decide.merged`: within the tolerance and both
-    /// gaps), searched within `radius`; one at that reach to rounding is refused (D27),
-    /// naming it. The one search of vertex–vertex (`mergedWith`) and the intersections'
-    /// welds (`joinedVertex`).
-    fn firstMerged(self: *Filler, near: *const grid.Grid, q: Vec3, gap: f64, radius: f64) Error!?u32 {
+    /// gaps); one at that reach to rounding is refused (D27), naming it. The one search of
+    /// vertex–vertex (`mergedWith`) and the intersections' welds (`joinedVertex`). The grid
+    /// is searched as far as the decision reaches, so it answers what a scan of every
+    /// merged vertex would (index_scan_test.zig): the tolerance, `gap` and the largest gap
+    /// of a merged vertex, the zone (an operand's vertex is checked, `validAt`; a ball or
+    /// a crossing past it is refused before it is added), and that limit's band. Searched
+    /// within the tolerance and one zone, a vertex of `b` whose gap and the merged one's
+    /// together passed a zone was missed or found as the grid's cells fell, and a union of
+    /// two boxes with gapped corners was made or refused as they were moved along x by a
+    /// twentieth of a zone (the audit of 2026-12-04, A1).
+    fn firstMerged(self: *Filler, near: *const grid.Grid, q: Vec3, gap: f64) Error!?u32 {
         const p = self.p;
+        const radius = p.decide.reachOf(p.tol.xsect + p.tol.zone + gap);
         const Search = struct {
             p: *const Paves,
             q: Vec3,

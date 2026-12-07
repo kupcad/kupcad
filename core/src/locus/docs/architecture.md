@@ -221,7 +221,7 @@ locus/
     tolerance.zig     Tolerance, Resolution
     geometry/         types.zig curves.zig pcurves.zig surfaces.zig nurbs.zig arena.zig runs.zig (the fewest runs of a chain)
     topology/         types.zig body.zig euler.zig traverse.zig check.zig tags.zig bbox.zig integrals.zig
-    spatial/          aabb.zig grid.zig (hashed welding grid) bvh.zig (preorder flat)
+    spatial/          aabb.zig grid.zig (hashed welding grid) bvh.zig (preorder flat) scan.zig (the tests' reference scan)
     sketch/           region.zig overlay.zig offset.zig hull.zig contours.zig
     construct/        primitives.zig sweep.zig (extrude, revolve) loft.zig sew.zig
     intersect/        curve_surface.zig surface_surface.zig planar_faces.zig march.zig events.zig
@@ -680,7 +680,15 @@ failing case was found. An intersection's point joins a merged vertex by the sam
 decision, the tolerance and both gaps (`pave.joinedVertex`, as an operand's vertex joins,
 `mergedWith`): by the tolerance alone two edge–face crossings 2.71e-5 apart, each with a
 gap of 9.4e-6, stayed two and left an edge of 1.96e-5 on a triangle no collapse could
-take (find ht, 2026-12-05, the audit's A1). Tried: (1) a block's two ends are merged vertices the paves kept
+take (find ht, 2026-12-05, the audit's A1). Both search the merged vertices' grid as far as
+the decision reaches (`firstMerged`: the tolerance, the point's gap and the zone, a merged
+vertex's largest gap, and that limit's band, `Decider.reachOf`), so the grid answers what a
+scan of every merged vertex would: searched within the tolerance and one zone, two corners
+whose gaps together passed a zone were merged or not as the grid's cells fell, a union made
+or refused as both were moved along x (the audit of 2026-12-04, A1; the index-vs-scan
+contract, `index_scan_test.zig`, runs the booleans with every index replaced by a scan and
+compares). A grid query whose box is wider than a cell scans every item (`Grid.query`), as
+brepkit's vertex index answers only queries within its cell. Tried: (1) a block's two ends are merged vertices the paves kept
 apart, more than the tolerance and both gaps (`incidence.Decider.merged`), and a ball
 holding both about their centre has a radius past half of that, past the zone, so the
 first guard refuses every such merge: a merge in the paves is always the new refusal the

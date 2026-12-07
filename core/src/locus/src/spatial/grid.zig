@@ -7,6 +7,8 @@
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
+const scan = @import("scan.zig");
+const canonical = @import("../geometry/canonical.zig");
 const Vec3 = vec.Vec3;
 
 pub const Error = error{
@@ -126,12 +128,24 @@ pub const Grid = struct {
 
     /// Calls `visit(ctx, index)` for every item whose cell overlaps the box of radius
     /// `radius` about `p`, cells in a fixed order; `visit` returns false to stop. The
-    /// caller tests the distance itself. A box wider than a cell is clamped to the eight
-    /// neighbours, so `radius` must be at most half a cell.
+    /// caller tests the distance itself. The cells answer a box at most a cell wide (eight
+    /// cells at most); a wider one, which no caller's cells are sized for, visits every
+    /// item in index order, as a full scan does, not the cells it spans, which grow as its
+    /// width over the cell's cubed (brepkit's `pave_vertex_index` answers only queries
+    /// within its cell, research/brepkit-booleans.md, idea 4). So does a test's reference
+    /// scan (`scan.zig`). Every point whose distance from `p`, as measured, is
+    /// within `radius` is visited: the box reaches the radius and its rounding (D27's band
+    /// at the radius; a measured distance may round below the coordinates' difference), a
+    /// point within the box has coordinates between its corners', and a cell is taken from
+    /// a coordinate monotonically.
     pub fn query(self: *const Grid, p: Vec3, radius: f64, ctx: anytype, comptime visit: fn (@TypeOf(ctx), u32) bool) Error!void {
-        std.debug.assert(radius * 2.0 <= self.cell * (1.0 + CELL_SLACK));
-        const lo = try self.cellOf(vec.sub(p, .{ radius, radius, radius }));
-        const hi = try self.cellOf(vec.add(p, .{ radius, radius, radius }));
+        const reach = radius + canonical.roundingAt(radius);
+        const lo = try self.cellOf(vec.sub(p, .{ reach, reach, reach }));
+        const hi = try self.cellOf(vec.add(p, .{ reach, reach, reach }));
+        if (scan.scanning() or !(radius * 2.0 <= self.cell * (1.0 + CELL_SLACK))) {
+            for (0..self.next.items.len) |item| if (!visit(ctx, @intCast(item))) return;
+            return;
+        }
         var x = lo.x;
         while (x <= hi.x) : (x += 1) {
             var y = lo.y;
@@ -237,10 +251,12 @@ pub const PointWelder = struct {
     };
 
     /// Every kept point within `reach` of `p` (at most a little past `radius`), in
-    /// ascending order, into `out`.
+    /// ascending order, into `out`; under a test's reference scan (`scan.zig`) every kept
+    /// point, so a caller whose records' sameness reaches past `reach` is found out.
     pub fn near(self: *const PointWelder, allocator: std.mem.Allocator, points: []const Vec3, p: Vec3, reach: f64, out: *std.ArrayList(u32)) Error!void {
         out.clearRetainingCapacity();
-        var search = Near{ .points = points, .p = p, .reach_sq = reach * reach, .found = out, .allocator = allocator };
+        const reach_sq = if (scan.scanning()) std.math.inf(f64) else reach * reach;
+        var search = Near{ .points = points, .p = p, .reach_sq = reach_sq, .found = out, .allocator = allocator };
         try self.grid.query(p, reach, &search, Near.visit);
         if (search.failed) return error.OutOfMemory;
         std.mem.sort(u32, out.items, {}, std.sort.asc(u32));

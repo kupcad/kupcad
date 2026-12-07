@@ -4,11 +4,13 @@
 //! in preorder (a node's left child follows it; `right` names the right child; a leaf holds
 //! its items' range). Queries descend with an explicit stack, so no recursion and no
 //! allocation per query. The items are the caller's indices; the tree keeps a copy of
-//! their boxes.
+//! their boxes. Under a test's reference scan (`scan.zig`) every query visits the items
+//! whose boxes meet it in index order, as a full scan does.
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
 const geometry = @import("../geometry/types.zig");
+const scan = @import("scan.zig");
 const Vec3 = vec.Vec3;
 const Box3 = geometry.Box3;
 
@@ -98,6 +100,10 @@ pub const Bvh = struct {
     /// Calls `visit(ctx, item)` for every item whose box overlaps `box`; `visit` returns
     /// false to stop.
     pub fn query(self: *const Bvh, box: Box3, ctx: anytype, comptime visit: fn (@TypeOf(ctx), u32) bool) void {
+        if (scan.scanning()) {
+            for (self.boxes, 0..) |b, item| if (b.overlaps(box) and !visit(ctx, @intCast(item))) return;
+            return;
+        }
         if (self.nodes.len == 0) return;
         var stack: [MAX_DEPTH + 2]u32 = undefined;
         var top: usize = 1;
@@ -125,6 +131,10 @@ pub const Bvh = struct {
     /// `origin + t·dir`, `t` in `[lo, hi]`, meets (the slab test, RTCD §5.3.3); `visit`
     /// returns false to stop.
     pub fn querySegment(self: *const Bvh, origin: Vec3, dir: Vec3, lo: f64, hi: f64, grow: f64, ctx: anytype, comptime visit: fn (@TypeOf(ctx), u32) bool) void {
+        if (scan.scanning()) {
+            for (self.boxes, 0..) |b, item| if (segmentMeetsBox(b.inflated(grow), origin, dir, lo, hi) and !visit(ctx, @intCast(item))) return;
+            return;
+        }
         if (self.nodes.len == 0) return;
         var stack: [MAX_DEPTH + 2]u32 = undefined;
         var top: usize = 1;
@@ -151,6 +161,12 @@ pub const Bvh = struct {
     /// The pairs of items of two trees whose boxes overlap, through `visit(ctx, a, b)`,
     /// descending the larger node first (RTCD §6.4).
     pub fn queryPairs(self: *const Bvh, other: *const Bvh, ctx: anytype, comptime visit: fn (@TypeOf(ctx), u32, u32) bool) void {
+        if (scan.scanning()) {
+            for (self.boxes, 0..) |a, x| for (other.boxes, 0..) |b, y| {
+                if (a.overlaps(b) and !visit(ctx, @intCast(x), @intCast(y))) return;
+            };
+            return;
+        }
         if (self.nodes.len == 0 or other.nodes.len == 0) return;
         var stack: [2 * (2 * MAX_DEPTH + 4)]u32 = undefined;
         var top: usize = 2;
@@ -196,6 +212,12 @@ pub const Bvh = struct {
     /// are compared once each (RTCD §6.5, a self-test). A caller sorts the pairs when their
     /// order matters.
     pub fn selfPairs(self: *const Bvh, ctx: anytype, comptime visit: fn (@TypeOf(ctx), u32, u32) bool) void {
+        if (scan.scanning()) {
+            for (self.boxes, 0..) |a, x| for (self.boxes[x + 1 ..], x + 1..) |b, y| {
+                if (a.overlaps(b) and !visit(ctx, @intCast(x), @intCast(y))) return;
+            };
+            return;
+        }
         if (self.nodes.len == 0) return;
         // A node with itself pushes three pairs, two disjoint subtrees two: depth-first,
         // the stack holds at most two pairs a level of each kind
