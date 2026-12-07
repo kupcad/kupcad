@@ -3105,7 +3105,11 @@ circle), and each edge's chord and sliver regions where three slabs the rules' o
 measures bound meet (the face's plane; the edge's line across and along, or the other
 face's plane within the edge's largest lift and along the edge or, past a corner, the
 next one's other plane), boxed by the slabs' inverse and grown by their rounding; a
-coedge no region bounds is asked every time. The same places as the walks.
+coedge no region bounds is asked every time. The same places as the walks. A face's
+trees are built the first time a ray asks of it, not with the index (built at once, 5% of
+the union of two 1000-sided prisms went to faces no ray met): published once by a
+compare-and-swap, so threads sharing one index each see the trees whole, a thread that
+built a copy too late frees it, and no answer hangs on which thread built first.
 
 **CI.** Locus's own `zig build test` runs in Debug and ReleaseSafe on Linux, macOS and
 Windows, and under wasmtime for `wasm32-wasi`, in KupCAD's workflow; allocation-failure

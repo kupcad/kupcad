@@ -56,10 +56,28 @@ pub const FaceIndex = struct {
     box: Box3,
     bvh: bvh_mod.Bvh,
     /// Each item's face's edges in trees, for the rays' questions of a face of many
-    /// (`face_edges.INDEXED_AT_LEAST`), reaching the body's zone; null for a face its
-    /// questions scan (the complexity guards, 2026-12-07: a ray's meetings walked a plate's
-    /// top of 64 holes whole, every one).
-    edges: []?face_edges.FaceEdges = &.{},
+    /// (`face_edges.INDEXED_AT_LEAST`), reaching the body's zone (the complexity guards,
+    /// 2026-12-07: a ray's meetings walked a plate's top of 64 holes whole, every one).
+    /// Built the first time a ray asks of the face (`edgesOf`), not with the index: most
+    /// indexes answer few rays, and the boolean's operands' and result's built every large
+    /// face's at once, 5% of the union of two 1000-sided prisms.
+    trees: []Trees = &.{},
+    /// The allocator the index was built with, which a face's trees are built with when
+    /// asked: one the threads that query the index may share (`edgesOf`).
+    allocator: std.mem.Allocator = undefined,
+
+    /// One face's trees, built once asked: whether the face is of many edges, and the
+    /// trees once some query built them. Published by a compare-and-swap from null, with
+    /// release order, read with acquire: a query on any thread that sees the pointer sees
+    /// the trees whole. Two threads asking at once each build a copy, the first to publish
+    /// keeps its, the other frees its own and takes the published one: no thread waits on
+    /// another, and every copy is the same trees of the same face, so no answer depends on
+    /// which was built first (a per-query cache would build the trees again for each of the
+    /// many queries one index answers, the quadratic work this removes).
+    const Trees = struct {
+        many: bool,
+        built: std.atomic.Value(?*face_edges.FaceEdges) = .init(null),
+    };
 
     /// The index of `body`'s faces, their boxes grown by the body's zone. Owned by
     /// `allocator`.
@@ -92,33 +110,44 @@ pub const FaceIndex = struct {
         }
         var tree = try bvh_mod.Bvh.build(allocator, boxes.items);
         errdefer tree.deinit(allocator);
-        const edges = try allocator.alloc(?face_edges.FaceEdges, faces.items.len);
-        @memset(edges, null);
-        errdefer {
-            for (edges) |*e| if (e.*) |*i| i.deinit(allocator);
-            allocator.free(edges);
-        }
-        for (faces.items, edges) |f, *slot| {
+        const trees = try allocator.alloc(Trees, faces.items.len);
+        errdefer allocator.free(trees);
+        for (faces.items, trees) |f, *slot| {
             var count: usize = 0;
             var loops = traverse.Loops.init(body, f);
             while (loops.next() catch return corrupt(diag)) |l| count += traverse.loopLength(body, l) catch return corrupt(diag);
-            if (count >= face_edges.INDEXED_AT_LEAST) slot.* = try face_edges.FaceEdges.buildForRays(allocator, body, f, body.tol.zone, diag);
+            slot.* = .{ .many = count >= face_edges.INDEXED_AT_LEAST };
         }
-        return .{ .faces = try faces.toOwnedSlice(allocator), .box = box, .bvh = tree, .edges = edges };
+        return .{ .faces = try faces.toOwnedSlice(allocator), .box = box, .bvh = tree, .trees = trees, .allocator = allocator };
     }
 
     pub fn deinit(self: *FaceIndex, allocator: std.mem.Allocator) void {
         allocator.free(self.faces);
         self.bvh.deinit(allocator);
-        for (self.edges) |*e| if (e.*) |*i| i.deinit(allocator);
-        allocator.free(self.edges);
+        for (self.trees) |*slot| if (slot.built.load(.acquire)) |built| {
+            built.deinit(self.allocator);
+            self.allocator.destroy(built);
+        };
+        allocator.free(self.trees);
         self.* = undefined;
     }
 
-    /// Item `i`'s face's edges in trees, null for a face of few.
-    pub fn edgesOf(self: *const FaceIndex, i: u32) ?*const face_edges.FaceEdges {
-        if (self.edges[i]) |*e| return e;
-        return null;
+    /// Item `i`'s face's edges in trees (`body` the index's), built the first time asked;
+    /// null for a face of few. Safe to call from several threads at once on one index (its
+    /// allocator then one they may share): see `Trees`.
+    pub fn edgesOf(self: *const FaceIndex, i: u32, body: *const Body, diag: *Diagnostics) Error!?*const face_edges.FaceEdges {
+        const slot = &self.trees[i];
+        if (!slot.many) return null;
+        if (slot.built.load(.acquire)) |built| return built;
+        const mine = try self.allocator.create(face_edges.FaceEdges);
+        errdefer self.allocator.destroy(mine);
+        mine.* = try face_edges.FaceEdges.buildForRays(self.allocator, body, self.faces[i], body.tol.zone, diag);
+        if (slot.built.cmpxchgStrong(null, mine, .acq_rel, .acquire)) |published| {
+            mine.deinit(self.allocator);
+            self.allocator.destroy(mine);
+            return published.?;
+        }
+        return mine;
     }
 
     /// The grown box of item `i`'s face.

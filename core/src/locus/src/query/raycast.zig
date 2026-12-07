@@ -323,7 +323,7 @@ pub fn candidates(allocator: std.mem.Allocator, body: *const Body, index: *const
         for (ts.items) |t| {
             const p = vec.addScaled(origin, dir, t);
             const uv = in_face.uvOf(body, f, p);
-            const place = try in_face.meetingIn(allocator, body, f, p, uv, index.edgesOf(item), diag);
+            const place = try in_face.meetingIn(allocator, body, f, p, uv, try index.edgesOf(item, body, diag), diag);
             if (place == .outside) continue;
             const normal = in_face.outwardNormal(body, f, uv);
             try out.append(allocator, .{ .t = t, .face = f, .place = place, .normal = normal, .cosine = vec.dot(normal, dir) });
@@ -371,7 +371,7 @@ pub fn edgePasses(allocator: std.mem.Allocator, body: *const Body, index: *const
         const f = index.faces[item];
         // A face of many edges: those whose boxes, grown by the zone, the segment meets,
         // and its lone vertices, in its loops' order
-        if (index.edgesOf(item)) |edges| if (zone <= edges.reach) {
+        if (try index.edgesOf(item, body, diag)) |edges| if (zone <= edges.reach) {
             try edges.alongSegment(allocator, origin, dir, lo, hi, &places);
             var last_lone: ?u32 = null;
             for (places.items) |key| {
