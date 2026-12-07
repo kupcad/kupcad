@@ -48,6 +48,10 @@ const Face = struct {
     visible: bool = false,
     disabled: bool = false,
     outside: std.ArrayList(u32) = .empty,
+    /// The points over the face by no more than the zone, on it as quickhull has it, and
+    /// outside no face they were placed against (Qhull's coplanar set, a point in that of
+    /// each face it lies over): placed again when the face is replaced (`Quickhull.build`).
+    coplanar: std.ArrayList(u32) = .empty,
 };
 
 /// A triangle of the hull: its corners counter-clockwise seen from outside, and the plane
@@ -104,7 +108,10 @@ pub const Quickhull = struct {
         self.near.deinit(self.allocator);
         self.corner.deinit(self.allocator);
         self.allocator.free(self.placed_in);
-        for (self.faces.items) |*f| f.outside.deinit(self.allocator);
+        for (self.faces.items) |*f| {
+            f.outside.deinit(self.allocator);
+            f.coplanar.deinit(self.allocator);
+        }
         self.half_edges.deinit(self.allocator);
         self.faces.deinit(self.allocator);
     }
@@ -343,15 +350,35 @@ pub const Quickhull = struct {
         }
     }
 
-    fn assignOutside(self: *Quickhull, face: u32, point: u32) error{OutOfMemory}!void {
+    /// Point `point`, outside none of the faces `first_face` on by more than the zone, kept
+    /// with each of them it lies over (their coplanar sets), so that it is placed again,
+    /// as an outside point is, when one is replaced: a face that replaces it may lie under
+    /// the point by more than the zone, and the point is then outside the hull, a corner
+    /// to be. Passed by for good against the faces of the moment, a point 1.5 zones out of
+    /// a box's bottom by its edge was left outside the box, and points within the zone of
+    /// the bottom and the side lay up to 1.8 zones over faces made later; kept with the one
+    /// face it lay farthest over, as Qhull keeps it, 1.35 when another face it lay over was
+    /// replaced (2026-12-07). A point under every face it is placed against is inside the
+    /// hull, and stays inside as the hull grows (`seenFrom`).
+    fn assignCoplanar(self: *Quickhull, first_face: u32, point: u32) error{OutOfMemory}!void {
+        for (self.faces.items[first_face..], first_face..) |f, i| {
+            if (f.disabled) continue;
+            if (self.heightCmp(@intCast(i), self.points[point]).measured > 0) try self.faces.items[i].coplanar.append(self.allocator, point);
+        }
+    }
+
+    /// Point `point` in face `face`'s outside set when it lies over it by more than the
+    /// zone; whether it does.
+    fn assignOutside(self: *Quickhull, face: u32, point: u32) error{OutOfMemory}!bool {
         const f = &self.faces.items[face];
         const d = self.heightOver(face, point);
-        if (d <= self.epsilon) return;
+        if (d <= self.epsilon) return false;
         try f.outside.append(self.allocator, point);
         if (d > f.farthest_dist) {
             f.farthest_dist = d;
             f.farthest_point = point;
         }
+        return true;
     }
 
     /// The initial tetrahedron from the extreme points: the two farthest apart along x,
@@ -410,7 +437,7 @@ pub const Quickhull = struct {
                     far = @intCast(fi);
                 }
             }
-            if (far) |f| try self.assignOutside(f, @intCast(i));
+            if (far) |f| _ = try self.assignOutside(f, @intCast(i)) else try self.assignCoplanar(0, @intCast(i));
         }
     }
 
@@ -427,6 +454,9 @@ pub const Quickhull = struct {
         defer horizon.deinit(self.allocator);
         var unassigned = std.ArrayList(u32).empty;
         defer unassigned.deinit(self.allocator);
+        // Whether each of `unassigned` went to an outside set
+        var placed_outside = std.ArrayList(bool).empty;
+        defer placed_outside.deinit(self.allocator);
         var queue = std.ArrayList(u32).empty;
         defer queue.deinit(self.allocator);
         // Each round adds one point and removes at least one face: bounded by the points
@@ -483,17 +513,34 @@ pub const Quickhull = struct {
                 }
                 f.outside.clearRetainingCapacity();
             }
+            // Then their coplanar points, placed again as the outside ones are
+            for (visible.items) |fi| {
+                const f = &self.faces.items[fi];
+                for (f.coplanar.items) |p| {
+                    if (p == eye or self.corner.isSet(p) or self.placed_in[p] == round) continue;
+                    self.placed_in[p] = round;
+                    try unassigned.append(self.allocator, p);
+                }
+                f.coplanar.clearRetainingCapacity();
+            }
             const first_face: u32 = @intCast(self.faces.items.len);
+            try placed_outside.resize(self.allocator, unassigned.items.len);
+            @memset(placed_outside.items, false);
             for (horizon.items) |he| {
                 const edge = self.half_edges.items[he];
                 const next = self.half_edges.items[edge.next];
                 const prev = self.half_edges.items[next.next];
                 const new_face = try self.addFace(prev.end, edge.end, eye);
-                for (unassigned.items) |p| try self.assignOutside(new_face, p);
+                for (unassigned.items, placed_outside.items) |p, *out| {
+                    if (try self.assignOutside(new_face, p)) out.* = true;
+                }
             }
             if (!try self.stitchNew(horizon.items, first_face, eye)) {
                 self.simple = false;
                 try self.stitch();
+            }
+            for (unassigned.items, placed_outside.items) |p, out| {
+                if (!out) try self.assignCoplanar(first_face, p);
             }
             self.corner.set(eye);
             for (first_face..self.faces.items.len) |i| if (self.faces.items[i].outside.items.len > 0) try self.pending.push(self.allocator, @intCast(i));

@@ -82,6 +82,19 @@ const RUN_FOLDED = [_]Vec3{
     .{ -3.4584385366974334e-5, 5.623094172366913e0, -5.676579232652054e-6 },
     .{ -4.4089477338860325e-6, 9.63422401952377e0, -7.676293786688638e-6 },
 };
+/// Points by the box's bottom edge, one 1.5 zones out of the bottom and two within the
+/// zone of both its faces, of which quickhull passed by the one out of the bottom against
+/// a face of the moment and made the box, the point 1.5 zones outside it, far out turned
+/// and mirrored: the random runs' case 1430 of seed 9 (2026-12-07).
+const PASSED_OUT = [_]Vec3{
+    .{ -2.3689756606490656e-6, 4.201660442213948e0, -1.501801087598773e-5 },
+    .{ -8.301115376818899e-6, 5.676877014919092e0, -3.297537757414316e-6 },
+    .{ -2.639107113543226e-6, 1.0737248640122419e0, -6.282424259503787e-7 },
+};
+/// The family about it: the point within the zone of both faces moved along the edge
+/// (`PASSED_ALONG`) and out of the bottom (`PASSED_UNDER`, in zones).
+const PASSED_ALONG = [_]f64{ 4.7, 5.68, 6.5, 8 };
+const PASSED_UNDER = [_]f64{ 0.33, 0.6, 0.9 };
 /// The labels of the hull's two `at_tolerance` refusals (hull.zig).
 const ON_LINE_LABEL = "a point of the hull on the line of its neighbours or not, the tolerance to rounding";
 const OVER_FACE_LABEL = "a point within the zone of a face of the hull or outside it, the zone to rounding";
@@ -119,6 +132,50 @@ fn expectConvex(made: *const Body) !void {
             }
         }
     }
+}
+
+/// Every point of `pts` under the plane of each face of `made`, or over it by no more than
+/// the zone: the hull holds its points.
+fn expectHolds(made: *const Body, pts: []const Vec3) !void {
+    for (made.faces.items, 0..) |f, fi| {
+        const plane = made.geometry.planes.items[f.surface.index];
+        const outward = plane.outward(f.same_sense);
+        for (pts, 0..) |p, i| {
+            const over = vec.dot(vec.sub(p, plane.frame.origin), outward);
+            if (over > tol.zone) {
+                std.debug.print("point {d} {d} over face {d}'s plane\n", .{ i, over, fi });
+                return error.TestUnexpectedResult;
+            }
+        }
+    }
+}
+
+/// The hull of `pts` made, valid and convex, holding every one of them.
+fn expectHolding(pts: []const Vec3) !void {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var made = try hull.hull(talloc.allocator(), tol, pts, &diag);
+    defer made.deinit();
+    var report = try check.run(talloc.allocator(), &made, .geometric);
+    defer report.deinit(talloc.allocator());
+    try testing.expect(report.ok());
+    try expectConvex(&made);
+    try expectHolds(&made, pts);
+}
+
+/// The box's corners and `extra`, every point moved by `move`.
+fn boxWith(comptime n: usize, extra: [n]Vec3, move: *const Affine) [8 + n]Vec3 {
+    var pts: [8 + n]Vec3 = undefined;
+    var k: usize = 0;
+    for ([_]f64{ 0, BOX }) |x| for ([_]f64{ 0, BOX }) |y| for ([_]f64{ 0, BOX }) |z| {
+        pts[k] = move.point(.{ x, y, z });
+        k += 1;
+    };
+    for (extra) |p| {
+        pts[k] = move.point(p);
+        k += 1;
+    }
+    return pts;
 }
 
 /// The hull of `pts` made: valid, convex, with `vertices`, `edges` and `faces`.
@@ -221,17 +278,7 @@ test "hull: a point by a box's bottom edge clearly out of one face and within th
 test "hull: a run of points along a box's bottom edge a few zones out, which folded a face of the hull along the edge, is made convex, far out turned and mirrored" {
     talloc.begin();
     defer talloc.end();
-    var pts: [8 + RUN_FOLDED.len]Vec3 = undefined;
-    const move = moves.AFFINES[moves.AFFINES.len - 1];
-    var n: usize = 0;
-    for ([_]f64{ 0, BOX }) |x| for ([_]f64{ 0, BOX }) |y| for ([_]f64{ 0, BOX }) |z| {
-        pts[n] = move.point(.{ x, y, z });
-        n += 1;
-    };
-    for (RUN_FOLDED) |p| {
-        pts[n] = move.point(p);
-        n += 1;
-    }
+    const pts = boxWith(RUN_FOLDED.len, RUN_FOLDED, &moves.AFFINES[moves.AFFINES.len - 1]);
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var made = try hull.hull(talloc.allocator(), tol, &pts, &diag);
@@ -240,4 +287,21 @@ test "hull: a run of points along a box's bottom edge a few zones out, which fol
     defer report.deinit(talloc.allocator());
     try testing.expect(report.ok());
     try expectConvex(&made);
+}
+
+test "hull: a point 1.5 zones out of a box's bottom by its edge, by two within the zone of both its faces, is held by the hull, far out turned and mirrored" {
+    talloc.begin();
+    defer talloc.end();
+    try expectHolding(&boxWith(PASSED_OUT.len, PASSED_OUT, &moves.AFFINES[moves.AFFINES.len - 1]));
+}
+
+test "hull: points within the zone of a box's bottom and side by their edge, which quickhull places again as the faces they lie over are replaced, are held by the hull, turned, mirrored and far" {
+    talloc.begin();
+    defer talloc.end();
+    for (PASSED_ALONG) |along| for (PASSED_UNDER) |under| for (moves.AFFINES, 0..) |move, m| {
+        errdefer std.debug.print("along {d}, {d} zones under, move {d}\n", .{ along, under, m });
+        const z = tol.zone;
+        const extra = [_]Vec3{ .{ -0.237 * z, 4.2, -1.502 * z }, .{ -0.83 * z, along, -under * z }, .{ -0.264 * z, 1.07, -0.063 * z } };
+        try expectHolding(&boxWith(extra.len, extra, &move));
+    };
 }

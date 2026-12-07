@@ -1113,7 +1113,12 @@ merge of coplanar facets; the interner still makes the faces, the merge chooses 
 plane a triangle asks it for): by the zone, a face an eye lay over within the zone stayed
 and the triangle of the horizon's edge and the eye, a face of its own, leant up to 9° off
 it, folding the hull along the edge, a corner 1.6 over its plane, in one hull in six of a
-run of points a few zones out along a box's edge, 2026-12-07; a hull of two
+run of points a few zones out along a box's edge, 2026-12-07; and a point passed by
+within the zone is kept with each face it lies over (Qhull's coplanar sets) and placed
+again, as an outside point is, when one of them is replaced: passed by for good against
+the faces of the moment, a point 1.5 zones out of a box's bottom by its edge was left
+outside the box made, and points within the zone of two faces lay up to 1.8 zones over
+faces made later, 2026-12-07; a hull of two
   cubes 1e-5 apart along each axis, corners 1.73 zones apart past the zone it welds at,
   an edge too short: `NotValid` before), any other fault `NotValid`; an extrusion's height
   is checked against the shortest edge (`check.shortest`, twice the zone), not the zone. A
