@@ -1842,7 +1842,7 @@ test "Fuzz solids: a common block whose faces' planes tie with the other operand
     // ((plate ∪ box) ∩ hull) ∩ wall at one zone, the wall's top in one plane with the
     // hull's top to rounding and its front 5e-5 before the box's front. The tops' group
     // took the first operand's plane, the operands' order its only difference
-    // (`TieFace.before`), and the fronts' the box's, the inner, either way round; the
+    // (`TieFace.beforeAlong`), and the fronts' the box's, the inner, either way round; the
     // common block along their edge then took the line of the operand whose planes its
     // faces all took (`Provenance.tiedLines`): the box's front line one way round and,
     // the planes of both operands taken the other way round, neither line in both, the

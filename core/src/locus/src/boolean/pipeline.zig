@@ -1400,7 +1400,7 @@ const Provenance = struct {
     /// made the other (find ev, the locus_solids session on 73d5d8ee). The result's edge
     /// lies between those faces, and the plane choice is one decision already made for
     /// them, by intrinsic measures before the operands' order (D28's tie rule,
-    /// `planar_faces.TieFace.before`); the line by the operands' order alone was a second
+    /// `planar_faces.TieFace.beforeAlong`); the line by the operands' order alone was a second
     /// decision of the same thing, and could disagree with the first: a box's top and side each one plane with a trimmed plate's, a zone
     /// apart, both at zone 1e-5, both faces took the box's planes either way round, and the
     /// edge between them took the plate's line one way round and the box's the other, 1e-5
@@ -1591,7 +1591,7 @@ const Provenance = struct {
     /// shared faces), each given one face's plane (OCCT's same-domain representative): of
     /// those whose plane holds every face of the group within the intersection tolerance,
     /// the one moving the group's kept fragments least (`moved`, the report's shift), a tie
-    /// by the boolean's tie rule (`planar_faces.TieFace.before`); for one region
+    /// by the boolean's tie rule (`planar_faces.TieFace.beforeAlong`); for one region
     /// that is the plane nearest its corners, as a twin's copy is chosen
     /// (`classify.represents`). Not the first operand's first: two planes 1.9e-4 apart at a
     /// tolerance of 2e-4 both held a plate's top and a box's, each order of the operands
@@ -1683,7 +1683,7 @@ const Provenance = struct {
 
     /// The group's plane (`samePlanes`), the face whose record it takes first in the run of
     /// `alike_faces` returned, then the faces whose planes hold the group alike and the tie
-    /// rule tells apart from it only by the operands' order (`TieFace.ahead`), each of which
+    /// rule tells apart from it only by the operands' order (`TieFace.aheadAlong`), each of which
     /// the other order of the operands could take: the planes a line along the group may be
     /// read against (`tiedLines`).
     fn representative(self: *Provenance, group: []const u32, n_a: u32, diag: *Diagnostics) Error!Taken {
@@ -1752,7 +1752,7 @@ const Provenance = struct {
         if (self.alike_faces.items.len > start) {
             // A plane holding the group to rounding refuses only where, holding it, it
             // would be chosen in place of the plane chosen by what it moves or the tie
-            // rule's geometry (`TieFace.ahead`): chosen clearly before it, after it
+            // rule's geometry (`TieFace.aheadAlong`): chosen clearly before it, after it
             // unaltered, or ahead of it by the operands' order alone (alike, which the other
             // order takes the other way, a choice of no geometry), the choice stands
             // whatever the band says, as `pave.placeInBoth` settles a piece by either face.

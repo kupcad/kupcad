@@ -996,7 +996,7 @@ pub fn addFace(o: *overlay_mod.Overlay, body: *const Body, f: types.FaceIndex, f
 }
 
 /// A face of an operand as the last resort of a tie between faces' planes sees it
-/// (`TieFace.before`).
+/// (`TieFace.beforeAlong`).
 pub const TieFace = struct {
     frame: Frame,
     /// The face's outward normal.
@@ -1017,8 +1017,8 @@ pub const TieFace = struct {
     /// coplanar groups, `classify`'s twins, as `blockLines` breaks a tie between lines):
     /// - along the way the planes face (`way`): the inner plane, the one point `at` (the
     ///   region's or the group's, which the planes hold) lies farther outside of along the
-    ///   normal facing that way; for two faces, the way they face where they face alike
-    ///   (within the angular tolerance), none where they face apart;
+    ///   normal facing that way, the way every plane of the faces chosen from faces
+    ///   (`wayOf`), none where there is no such way;
     /// - else, or as far to rounding (`canonical.tieToRounding`, alike wherever the model
     ///   lies: to this placement's rounding, two tops 3e-9 apart took the inner in place
     ///   and the operands' order's 3e5 out, the audit of 2026-12-06, C5): the face of
@@ -1033,27 +1033,18 @@ pub const TieFace = struct {
     /// changed nothing and a turn that changed the choice: two boxes side by side, their
     /// tops 5e-6 apart and each kept alike, took the lower top in place and the upper
     /// turned 0.3 about x (the audit of the ties, finding 4, 2026-11-22).
-    pub fn before(x: TieFace, y: TieFace, at: Vec3, tol: Tolerance) bool {
-        return x.beforeAlong(y, x.pairWay(y, tol), at, tol);
-    }
-
-    /// Whether `x` comes before `y` by the geometry and the zones, the rule's steps before
-    /// the operands' order (`before`); null where only the operands' order (or the faces'
-    /// indices) tells them apart, a choice the other order of the operands makes the other
-    /// way, which says nothing of the geometry.
-    pub fn ahead(x: TieFace, y: TieFace, at: Vec3, tol: Tolerance) ?bool {
-        return x.aheadAlong(y, x.pairWay(y, tol), at, tol);
-    }
-
-    /// `before` among faces chosen from together, the inner plane read along `way`, the
-    /// way all their planes face (`wayOf`), or not at all where there is none.
+    /// Faces are chosen from together: the inner plane is read along `way`, the way all
+    /// their planes face (`wayOf`), or not at all where there is none.
     pub fn beforeAlong(x: TieFace, y: TieFace, way: ?Vec3, at: Vec3, tol: Tolerance) bool {
         if (x.aheadAlong(y, way, at, tol)) |first| return first;
         if (x.operand != y.operand) return x.operand < y.operand;
         return x.face < y.face;
     }
 
-    /// `ahead` among faces chosen from together (`beforeAlong`).
+    /// Whether `x` comes before `y` by the geometry and the zones, the rule's steps before
+    /// the operands' order (`beforeAlong`); null where only the operands' order (or the
+    /// faces' indices) tells them apart, a choice the other order of the operands makes the
+    /// other way, which says nothing of the geometry.
     pub fn aheadAlong(x: TieFace, y: TieFace, way: ?Vec3, at: Vec3, tol: Tolerance) ?bool {
         if (way) |w| {
             const hx = vec.dot(vec.sub(at, x.frame.origin), x.facing(w));
@@ -1094,11 +1085,6 @@ pub const TieFace = struct {
             way = d.outward;
         }
         return way;
-    }
-
-    /// Two faces' way where they face alike, none where they face apart.
-    fn pairWay(x: TieFace, y: TieFace, tol: Tolerance) ?Vec3 {
-        return if (tol.sameDirection(x.outward, y.outward)) x.outward else null;
     }
 
     /// The face's normal facing `way` (its plane's, either way).
