@@ -51,6 +51,10 @@ const W2_PLACED_CLOSE: f64 = 1e-6;
 /// rim; and under both rims).
 const W3_GROWTH: f64 = 0.5;
 const W3_BOX_UNDER = [_]f64{ 0.3, 0.8 };
+/// How near the areas of one placement's orders are, and of two placements (the circle's
+/// points rounded at 3e5 out).
+const W3_ORDER_CLOSE: f64 = 1e-9;
+const W3_PLACED_CLOSE: f64 = 1e-6;
 
 /// A placement of a family: mirrored in x or y (`mirror` the axis), turned a quarter
 /// (exactly, `(x, y) → (−y, x)`), then moved by `at`.
@@ -521,6 +525,7 @@ test "sketch booleans: two discs whose rims are within the zone of each other we
     for (W3_BOX_UNDER) |under| {
         var first: ?Outcome = null;
         for (PLACEMENTS) |place| {
+            var placed_first: ?Outcome = null;
             const box = [_]Vec2{ .{ -0.5, -2 }, .{ 0.5, -2 }, .{ 0.5, -1 - under * z }, .{ -0.5, -1 - under * z } };
             var sheets = [3]Body{ try disc(.{ 0, 0 }, 1, place), try disc(.{ 0, 0 }, 1 + W3_GROWTH * z, place), try placedSheet(&box, place) };
             defer for (&sheets) |*sheet| sheet.deinit();
@@ -533,11 +538,13 @@ test "sketch booleans: two discs whose rims are within the zone of each other we
                     try testing.expectEqual(f.faces, got.faces);
                     try testing.expectEqual(f.edges, got.edges);
                     try testing.expectEqual(f.vertices, got.vertices);
-                    // The arrangement is one in every order; which of the box's top pieces
-                    // through the touch the sheet's build merges follows the cycle's
-                    // first half-edge (the audit's W1), a sliver the zone high at most
-                    try testing.expectApproxEqAbs(f.area, got.area, z);
+                    // One arrangement in every order, and since W1 one merge of the box's
+                    // top pieces whatever the cycle's start: the areas agree to rounding
+                    try testing.expectApproxEqAbs(f.area, got.area, W3_PLACED_CLOSE);
                 } else first = got;
+                if (placed_first) |f| {
+                    try testing.expectApproxEqAbs(f.area, got.area, W3_ORDER_CLOSE);
+                } else placed_first = got;
             }
         }
     }
