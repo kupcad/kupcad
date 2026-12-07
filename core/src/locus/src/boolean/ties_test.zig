@@ -19,6 +19,7 @@ const helpers = @import("pipeline_test.zig");
 const touchingPair = helpers.touchingPair;
 const degeneracy = @import("degeneracy_test.zig");
 const hull_mod = @import("../construct/hull.zig");
+const test_moves = @import("../test_moves.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
@@ -1401,6 +1402,49 @@ test "ties: two boxes side by side, their tops a hair apart, take one top wherev
         try expectAlikeSwappedAndMovedBy(&a, &b, &FAR_MOVES);
         try expectAlikeMirrored(&a, &b);
     }
+}
+
+test "ties: two boxes side by side, their tops apart within the tolerance and moving each other alike, take the inner top, not the plane between, wherever they lie and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The mutation sweep of 2026-12-07: with no way the planes face (`TieFace.wayOf`
+    // made null), the group's two tops were told apart by the operands' order alone and
+    // took the plane between them; every test passed, the tops' choices compared only
+    // alike across frames. Facing one way, the inner plane decides (D28's tie rule), the
+    // lower top here, which the group's points' centroid lies outside of: the union's top
+    // on it in every placement, either way round
+    for (SIDE_TOP_LIFTS) |magnitude| for ([_]f64{ magnitude, -magnitude }) |lift| {
+        var a = try helpers.box(SIDE_A[0], SIDE_A[1]);
+        defer a.deinit();
+        var b = try helpers.box(SIDE_B[0], vec.add(SIDE_B[1], .{ 0, 0, lift }));
+        defer b.deinit();
+        const inner = SIDE_A[1][2] + @min(lift, 0);
+        for (test_moves.MOVES) |move| for ([_]bool{ false, true }) |swapped| {
+            errdefer std.debug.print("the second top {e} over the first, {s}, swapped {}\n", .{ lift, move.name, swapped });
+            const back = move.affine.inverse().?;
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            var ma = try transform.transform(talloc.allocator(), &a, &move.affine, .{}, &diag);
+            defer ma.deinit();
+            var mb = try transform.transform(talloc.allocator(), &b, &move.affine, .{}, &diag);
+            defer mb.deinit();
+            var made = try (if (swapped) pipeline.boolean(talloc.allocator(), &mb, &ma, .@"union", .{}, &diag, null) else pipeline.boolean(talloc.allocator(), &ma, &mb, .@"union", .{}, &diag, null));
+            defer made.deinit();
+            var tops: usize = 0;
+            for (made.faces.items, 0..) |face, i| {
+                if (face.flags.tombstone) continue;
+                const normal = back.vector(made.geometry.planes.items[face.surface.index].frame.z);
+                if (@abs(normal[2]) < 0.5) continue;
+                var loops = traverse.Loops.init(&made, types.FaceIndex.of(i));
+                var it = traverse.Coedges.init(&made, (try loops.next()).?);
+                const first = back.point(made.point(made.coedgeStart((try it.next()).?)));
+                if (first[2] < 0.5) continue;
+                tops += 1;
+                try testing.expectApproxEqAbs(inner, back.point(made.geometry.planes.items[face.surface.index].frame.origin)[2], SAME_POINT);
+            }
+            try testing.expect(tops > 0);
+        };
+    };
 }
 
 /// The hull of a frustum on the base [-1, 1]² at z = 0 whose top is the rhombus of
