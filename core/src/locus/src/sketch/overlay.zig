@@ -222,7 +222,7 @@ pub const Overlay = struct {
     /// The size a band of D27's is taken at, for points of size `local` in this plane: the
     /// larger of it and the size of the coordinates they were flattened from
     /// (`source_size`).
-    fn sizeAt(self: *const Overlay, local: f64) f64 {
+    pub fn sizeAt(self: *const Overlay, local: f64) f64 {
         return @max(local, self.source_size);
     }
 

@@ -20,6 +20,8 @@ const Tolerance = @import("../tolerance.zig").Tolerance;
 const sew = @import("../construct/sew.zig");
 const primitives = @import("../construct/primitives.zig");
 const overlay_mod = @import("overlay.zig");
+const canonical = @import("../geometry/canonical.zig");
+const chain_runs = @import("../geometry/runs.zig");
 const Body = body_mod.Body;
 const Builder = primitives.Builder;
 const Overlay = overlay_mod.Overlay;
@@ -27,6 +29,10 @@ const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
+
+/// How many zones about its own ends' line a run inside a held one stays within
+/// (`CycleRuns`): past it, no run containing it is held.
+const STRIP_ZONES: f64 = 2;
 
 pub const Op = enum { @"union", difference, intersection };
 
@@ -186,13 +192,15 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
     defer allocator.free(pieces);
     const piece_starts = try allocator.alloc(u32, n_cycles + 1);
     defer allocator.free(piece_starts);
+    var pts: Points = .{ .o = o };
+    defer pts.middles.deinit(allocator);
     var n_pieces: u32 = 0;
     for (0..n_cycles) |ci| {
         piece_starts[ci] = n_pieces;
-        n_pieces += cyclePieces(o, halves.items[starts.items[ci]..starts.items[ci + 1]], pieces[n_pieces..], uses, tol);
+        n_pieces += try cyclePieces(allocator, &pts, halves.items[starts.items[ci]..starts.items[ci + 1]], pieces[n_pieces..], uses, tol, diag);
     }
     piece_starts[n_cycles] = n_pieces;
-    const vertex_of = try allocator.alloc(types.VertexIndex, o.points.items.len);
+    const vertex_of = try allocator.alloc(types.VertexIndex, o.points.items.len + pts.middles.items.len);
     defer allocator.free(vertex_of);
     @memset(vertex_of, .none);
     // An arc piece across its circle's seam is two edges (`edgeSpecs`)
@@ -212,16 +220,18 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
         for (pieces[piece_starts[ci]..piece_starts[ci + 1]]) |piece| {
             var two: [2]sew.EdgeSpec = undefined;
             const made = if (piece.arc != null and piece.a == piece.b and uses[piece.a] == 1) try wholeCircle(&b, piece.arc.?, &circles, &seams, &two) else made: {
-                if (vertex_of[piece.a] == .none) vertex_of[piece.a] = try b.vertex(o.points.items[piece.a]);
-                if (vertex_of[piece.b] == .none) vertex_of[piece.b] = try b.vertex(o.points.items[piece.b]);
-                break :made try edgeSpecs(&b, o, piece, vertex_of[piece.a], vertex_of[piece.b], &circles, &seams, &two);
+                for ([2]u32{ piece.a, piece.b }) |v| {
+                    const p = pts.at(v);
+                    if (vertex_of[v] == .none) vertex_of[v] = try b.vertex(.{ p[0], p[1], 0 });
+                }
+                break :made try edgeSpecs(&b, &pts, piece, vertex_of[piece.a], vertex_of[piece.b], &circles, &seams, &two);
             };
             for (two[0..made]) |spec| {
                 specs[si] = spec;
                 si += 1;
             }
         }
-        areas[ci] = cycleArea(o, pieces[piece_starts[ci]..piece_starts[ci + 1]]);
+        areas[ci] = cycleArea(&pts, pieces[piece_starts[ci]..piece_starts[ci + 1]]);
     }
     spec_starts[n_cycles] = si;
     // Each hole's face: the outer cycle it lies in (`nestCycles`), by the boundary's own
@@ -271,7 +281,7 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
         loops[li] = .{ .edges = specs[spec_starts[oi]..spec_starts[oi + 1]] };
         li += 1;
         var box = geometry.Box2.empty;
-        growBox(&box, o, pieces[piece_starts[oi]..piece_starts[oi + 1]]);
+        growBox(&box, &pts, pieces[piece_starts[oi]..piece_starts[oi + 1]]);
         for (0..n_cycles) |hi| {
             if (owner[hi] != oi) continue;
             loops[li] = .{ .edges = specs[spec_starts[hi]..spec_starts[hi + 1]] };
@@ -284,16 +294,21 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
 }
 
 /// A piece of a cycle's boundary, what consecutive half-edges on one curve merge into: a
-/// run of them from vertex `a` to `b` of the overlay, straight or an arc the way the cycle
-/// runs it; the first leaves `a`, the last arrives at `b`. The run is `count` of its
-/// cycle's half-edges from the one at `at`, round the cycle's end to its start; `passed`
-/// bounds where the vertices a straight run passes between its ends lie.
-const Piece = struct { a: u32, b: u32, arc: ?overlay_mod.Arc, first: u32, last: u32, at: u32, count: u32 = 1, passed: Passed = .{} };
+/// run of them from point `a` to `b` (`Points`), straight or an arc the way the cycle runs
+/// it.
+const Piece = struct { a: u32, b: u32, arc: ?overlay_mod.Arc };
 
-/// Where the vertices a straight run passes between its ends lie, each a bound: none
-/// farther than `off` from the line through the run's ends, nor than `far` from its first
-/// end.
-const Passed = struct { off: f64 = 0, far: f64 = 0 };
+/// The points pieces run between: the overlay's vertices, then the middle points of
+/// vertices two ways of merging tied to rounding (`mergePieces`), numbered on from them.
+const Points = struct {
+    o: *const Overlay,
+    middles: std.ArrayList(Vec2) = .empty,
+
+    fn at(self: *const Points, i: u32) Vec2 {
+        const n = self.o.points.items.len;
+        return if (i < n) self.o.point(i) else self.middles.items[i - n];
+    }
+};
 
 /// The cycle's half-edges as pieces (`mergePieces`), or each half-edge a piece of its own
 /// where merging them would change the cycle's sense, outer or hole (its area's sign, as
@@ -308,120 +323,295 @@ const Passed = struct { off: f64 = 0, far: f64 = 0 };
 /// made it, the strip is a face narrower than the zone, refused by design (`sliver_face`,
 /// `Degenerate`). One reading for every cycle: a hole merged to no area, a slit, is a hole
 /// still.
-fn cyclePieces(o: *const Overlay, halves: []const u32, out: []Piece, uses: []const u32, tol: Tolerance) u32 {
-    for (halves, 0..) |h, i| out[i] = halfPiece(o, h, i);
-    const outer = cycleArea(o, out[0..halves.len]) > 0;
-    const n = mergePieces(o, halves, out, uses, tol);
-    if ((cycleArea(o, out[0..n]) > 0) == outer) return n;
-    for (halves, 0..) |h, i| out[i] = halfPiece(o, h, i);
+fn cyclePieces(allocator: std.mem.Allocator, pts: *Points, halves: []const u32, out: []Piece, uses: []const u32, tol: Tolerance, diag: *Diagnostics) Error!u32 {
+    const o = pts.o;
+    for (halves, 0..) |h, i| out[i] = halfPiece(o, h);
+    const outer = cycleArea(pts, out[0..halves.len]) > 0;
+    const n = try mergePieces(allocator, pts, halves, out, uses, tol, diag);
+    if ((cycleArea(pts, out[0..n]) > 0) == outer) return n;
+    for (halves, 0..) |h, i| out[i] = halfPiece(o, h);
     return @intCast(halves.len);
 }
 
-/// The half-edge `h`, the `i`-th of its cycle, as a piece of its own.
-fn halfPiece(o: *const Overlay, h: u32, i: usize) Piece {
-    return .{ .a = o.origin(h), .b = o.target(h), .arc = o.arcOf(h), .first = h, .last = h, .at = @intCast(i) };
+/// The half-edge `h` as a piece of its own.
+fn halfPiece(o: *const Overlay, h: u32) Piece {
+    return .{ .a = o.origin(h), .b = o.target(h), .arc = o.arcOf(h) };
 }
 
 /// A cycle's signed area, by its pieces about its first point (Green's theorem, an arc's
 /// segment exact): positive for an outer cycle.
-fn cycleArea(o: *const Overlay, pieces: []const Piece) f64 {
+fn cycleArea(pts: *const Points, pieces: []const Piece) f64 {
     var twice: f64 = 0;
-    const from = o.point(pieces[0].a);
-    for (pieces) |piece| twice += areaTerm(o, piece, from);
+    const from = pts.at(pieces[0].a);
+    for (pieces) |piece| twice += areaTerm(pts, piece, from);
     return twice / 2.0;
 }
 
-/// The cycle's half-edges as pieces, consecutive ones on one line (collinear, the same
-/// way) or on one circle (the same centre, radius and sense) merged where the boundary
-/// passes their shared vertex once (`uses`), the merge wrapping
-/// round the cycle's start. Returns how many pieces `out` got.
-fn mergePieces(o: *const Overlay, halves: []const u32, out: []Piece, uses: []const u32, tol: Tolerance) u32 {
-    var n: u32 = 0;
-    for (halves, 0..) |h, i| {
-        const piece = halfPiece(o, h, i);
-        const passed = if (n > 0 and uses[piece.a] == 1) continues(o, halves, out[n - 1], piece, tol) else null;
-        if (passed) |merged| {
-            out[n - 1].b = piece.b;
-            out[n - 1].last = h;
-            out[n - 1].count += 1;
-            out[n - 1].passed = merged;
-        } else {
-            out[n] = piece;
-            n += 1;
+/// The cycle's half-edges as pieces, consecutive ones on one line or on one circle (the
+/// same centre, radius and sense, `CycleRuns.holdRun`) merged where the boundary passes
+/// their shared vertex once (`uses`), the fewest pieces the cycle can be made, as the
+/// boolean's chains of edges are (`chain_runs`, one decision): a cycle with a vertex no
+/// run passes (a corner of two curves, one the boundary passes again) decided from it, a
+/// cycle with none over every start (`chain_runs.decideClosed`). Merged greedily from the
+/// cycle's first half-edge, a run grown a piece at a time while it held, the count
+/// followed where the walk began, which the input's edge order, a mirror (it reverses the
+/// loops) and the operands' order move, and which a quarter turn moved for a hull's ring
+/// started at its least point: a side of six pieces 1 long, its points 0.3, −0.9, −0.3
+/// and −0.9 zones off its line, kept five edges started at one vertex and four at the
+/// others, and mirrored five at four starts; a hull's convex side of ten points kept 5,
+/// 5, 5 and 6 edges by quarter turns (audit W, W1 and W4).
+///
+/// Two ways as few and as near their lines to rounding (a bevel or a cap at the zone, its
+/// ends mirror images either side of the corner; a tent's ridge) are a choice no measure
+/// makes: each vertex the ways keep differently is the middle of the first and the last
+/// it can be (`chain_runs.spansOf`; D28's fourth exception, as site 33's middle, Leo
+/// 2026-12-07). Refused, find ig's bevel 1.6e-5 long and find fi's shrunk cap were no
+/// sheet. The middle is the two points' sum halved, the same whichever way the cycle runs
+/// or is mirrored, and lies on a piece between them (a vertex between two straight
+/// pieces only: never off an arc's circle, D26); the new boundary is, point for point,
+/// the middle of the two ways' (the earliest and the latest, each held), so it comes no
+/// nearer any feature of the map than one of them does, and it is decided once from the
+/// overlay's own vertices, never from another middle. Refused `at_tolerance` where the
+/// middle lies past the zone of the pieces it stands for, or the pieces either side do not
+/// hold the vertices they pass (`CycleRuns.onPieces`, `holdsBetween`).
+///
+/// A whole circle, every piece an arc of it through vertices the boundary passes once, is
+/// one piece, made two halves by `wholeCircle` (D7). Returns how many pieces `out` got,
+/// round the cycle in its order.
+fn mergePieces(allocator: std.mem.Allocator, pts: *Points, halves: []const u32, out: []Piece, uses: []const u32, tol: Tolerance, diag: *Diagnostics) Error!u32 {
+    const o = pts.o;
+    const n = halves.len;
+    var ctx: CycleRuns = .{ .o = o, .halves = halves, .tol = tol, .from = 0, .stops = &.{}, .straight_from = &.{} };
+    // The first vertex no run passes, the chain's start then
+    var fixed: ?usize = null;
+    for (0..n) |k| if (!ctx.joins(uses, k)) {
+        fixed = k;
+        break;
+    };
+    if (fixed == null and o.arcOf(halves[0]) != null) {
+        out[0] = .{ .a = o.origin(halves[0]), .b = o.origin(halves[0]), .arc = o.arcOf(halves[0]) };
+        return 1;
+    }
+    ctx.from = fixed orelse 0;
+    const stops = try allocator.alloc(u32, 2 * n + 1);
+    defer allocator.free(stops);
+    const straight_from = try allocator.alloc(usize, 2 * n + 1);
+    defer allocator.free(straight_from);
+    ctx.fill(uses, stops, straight_from);
+    var spans: std.ArrayList(chain_runs.Span) = .empty;
+    defer spans.deinit(allocator);
+    const refused = if (fixed != null) try chain_runs.spansOf(void, allocator, n, ctx, 0, true, &spans) else try chain_runs.spansClosed(void, allocator, n, ctx, &spans);
+    if (refused) |r| {
+        const label = switch (r.reason) {
+            .count_at_rounding => "a sketch's pieces meeting end to end, on one line or not, to within rounding",
+            .tied => "a sketch's pieces meeting end to end, merged as few either way, whose middle does not hold them,",
+        };
+        return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = label, .measured = r.comparison.measured, .threshold = r.comparison.limit });
+    }
+    // Each span's point: its vertex, or the middle of its first and last
+    const ends = try allocator.alloc(u32, spans.items.len);
+    defer allocator.free(ends);
+    for (spans.items, ends) |span, *e| {
+        if (span.first == span.last) {
+            e.* = o.origin(ctx.half(span.first));
+            continue;
         }
+        // The two ends' sum halved: the same bits whichever way the cycle runs or is mirrored
+        const m = vec.scale2(vec.add2(ctx.point(span.first), ctx.point(span.last)), 0.5);
+        try ctx.onPieces(m, span.first, span.last, diag);
+        e.* = @intCast(o.points.items.len + pts.middles.items.len);
+        try pts.middles.append(allocator, m);
     }
-    // The last and the first
-    while (n > 1 and uses[out[0].a] == 1) {
-        const merged = continues(o, halves, out[n - 1], out[0], tol) orelse break;
-        out[0].a = out[n - 1].a;
-        out[0].first = out[n - 1].first;
-        out[0].at = out[n - 1].at;
-        out[0].count += out[n - 1].count;
-        out[0].passed = merged;
-        n -= 1;
+    var count: u32 = 0;
+    for (spans.items[0 .. spans.items.len - 1], spans.items[1..], 0..) |sa, sb, i| {
+        const h = ctx.half(sa.last);
+        if (sa.first == sa.last and sb.first == sb.last) {
+            // A run every best way takes, or a half-edge of its own
+            out[count] = if (sb.first == sa.first + 1) halfPiece(o, h) else .{ .a = ends[i], .b = ends[i + 1], .arc = o.arcOf(h) };
+        } else {
+            try ctx.holdsBetween(pts.at(ends[i]), pts.at(ends[i + 1]), sa, sb, diag);
+            out[count] = .{ .a = ends[i], .b = ends[i + 1], .arc = null };
+        }
+        count += 1;
     }
-    return n;
+    return count;
 }
 
-/// Whether `next` carries on `prev`'s curve, the two pieces of their cycle's `halves`:
-/// the same line the same way, or the same circle the same way round, closing it too (a
-/// whole circle is one piece, made two halves by `edgeSpecs`, D7). Null when it does not,
-/// else the merged piece's `passed`.
+/// Whether a run of a cycle's half-edges is one piece (`chain_runs`' question), the cycle
+/// numbered from its half-edge `from`, round it twice (vertex `k` the origin of half-edge
+/// `from + k`). A run of arcs is one piece when it passes only vertices the boundary passes
+/// once between arcs of one circle (as the overlay welded it, `weldArc`: arcs it took for
+/// one circle carry its centre and radius, the same bits; not a centre and radius each
+/// within the zone, which merged arcs of circles the overlay kept apart, their rims up to
+/// two zones apart, and left a vertex 1.4 zones off its edge's circle, the audit of
+/// 2026-12-06, D4).
 ///
-/// On a circle, the same circle as the overlay welded it (`weldArc`, `canonical.sameCircle`:
-/// arcs it took for one circle carry its centre and radius, the same bits): not a centre
-/// and radius each within the zone, which merged arcs of circles the overlay kept apart,
-/// their rims up to two zones apart, and left a vertex 1.4 zones off its edge's circle
-/// (the audit of 2026-12-06, D4).
-///
-/// On a line, the same way at the shared vertex, and every vertex the merged piece
-/// passes, the shared one and those the two runs passed already, within the zone of the
-/// line from the first end to the last (the turn is twice the triangle's area, that
-/// distance times the line's length): not the angle tolerance, which merged pieces a
-/// fraction of a degree apart into a line the vertex was far off; and not the shared
-/// vertex alone, which let a run of short pieces of several lines, each vertex within
+/// A straight run is one piece when every piece runs forward along the line through the
+/// run's ends and every vertex it passes lies within the zone of that line (the distance
+/// as `Comparison.distance` measures it at the points' size, D27's band: at the zone to
+/// rounding, at the tolerance); not the angle tolerance, which merged pieces a fraction of
+/// a degree apart into a line the vertex was far off; and not each vertex against its
+/// neighbours alone, which let a run of short pieces of several lines, each vertex within
 /// the zone of the line to the next, drift into a line an earlier vertex was 1.4 zones
 /// off, through another vertex of its cycle (the nightly of 2026-11-19, bi: an offset's
 /// bevel 2e-5 across, cut by a line through the corner it bevelled). The pieces between
 /// lie within the zone of the merged line then, so no vertex of the map, more than the
-/// zone from them, is left on its other side.
-fn continues(o: *const Overlay, halves: []const u32, prev: Piece, next: Piece, tol: Tolerance) ?Passed {
-    if (prev.arc) |pa| {
-        const na = next.arc orelse return null;
-        return if (std.meta.eql(pa, na)) .{} else null;
+/// zone from them, is left on its other side. How far the vertices lie off the line is
+/// the run's stray, which picks among ways as few.
+///
+/// Of a run held, every run inside it lies in a strip of two zones about its own ends'
+/// line: the vertices lie within the zone of the held run's line and forward along it, so
+/// the inner run's line lies within the zone of that line between its ends, and a vertex
+/// between them within two zones of it. A run with a vertex farther than that (its
+/// rounding added) is in no held run (`apart_beyond`), and the programme looks no farther.
+const CycleRuns = struct {
+    o: *const Overlay,
+    halves: []const u32,
+    tol: Tolerance,
+    from: usize,
+    /// How many vertices below `k` no run passes (`joins`), round the cycle twice.
+    stops: []const u32,
+    /// The first vertex of the longest run to vertex `k` that is exactly on one line, every
+    /// piece forward (exact predicates: one line exactly, nothing to measure).
+    straight_from: []const usize,
+
+    /// The cycle's vertex `k` (the origin of half-edge `from + k`).
+    fn point(self: CycleRuns, k: usize) Vec2 {
+        return self.o.point(self.o.origin(self.halves[(self.from + k) % self.halves.len]));
     }
-    if (next.arc != null) return null;
-    const a = o.point(prev.a);
-    const b = o.point(prev.b);
-    const c = o.point(next.b);
-    if (vec.dot2(vec.sub2(b, a), vec.sub2(c, b)) <= 0) return null;
-    const length = vec.distance2(a, c);
-    const reach = tol.zone * length;
-    const turn = @abs(predicates.orient2d(a, b, c));
-    if (turn > reach) return null;
-    const shared = vec.distance2(a, b);
-    var passed: Passed = .{ .off = turn / length, .far = @max(prev.passed.far, shared) };
-    // The line turns about its first end from the shared vertex onto the last end, by an
-    // angle whose sine is the turn over the two lengths. A point `r` from that end and `d`
-    // from the line before is within `d + r·sine` of the line after, wherever it lies: the
-    // first run's vertices are within the zone still when its bounds say so, and a run of
-    // collinear pieces, however long, is measured once a piece. Past that, each vertex is
-    // measured
-    if (next.count == 1) {
-        const bound = @max(passed.off, prev.passed.off + prev.passed.far * turn / (shared * length));
-        if (bound <= tol.zone) return .{ .off = bound, .far = passed.far };
+
+    fn half(self: CycleRuns, k: usize) u32 {
+        return self.halves[(self.from + k) % self.halves.len];
     }
-    for ([2]Piece{ prev, next }) |run| {
-        for (1..run.count) |step| {
-            const q = o.point(o.origin(halves[(run.at + step) % halves.len]));
-            const area = @abs(predicates.orient2d(a, q, c));
-            if (area > reach) return null;
-            passed.off = @max(passed.off, area / length);
-            passed.far = @max(passed.far, vec.distance2(a, q));
+
+    /// Whether a run may pass the origin of the cycle's half-edge `k` (numbered from the
+    /// cycle's first): the boundary passes it once, between two straight pieces or two
+    /// arcs of one circle.
+    fn joins(self: CycleRuns, uses: []const u32, k: usize) bool {
+        const n = self.halves.len;
+        const h = self.halves[k];
+        if (uses[self.o.origin(h)] != 1) return false;
+        const before = self.o.arcOf(self.halves[(k + n - 1) % n]);
+        const after = self.o.arcOf(h);
+        if (before) |b| {
+            const a = after orelse return false;
+            return std.meta.eql(a, b);
         }
+        return after == null;
     }
-    return passed;
-}
+
+    /// `stops` and `straight_from`, from `from`.
+    fn fill(self: *CycleRuns, uses: []const u32, stops: []u32, straight_from: []usize) void {
+        const n = self.halves.len;
+        stops[0] = 0;
+        for (1..2 * n + 1) |k| stops[k] = stops[k - 1] + @intFromBool(!self.joins(uses, (self.from + k - 1) % n));
+        straight_from[0] = 0;
+        for (1..2 * n + 1) |k| {
+            straight_from[k] = k - 1;
+            if (k < 2 or self.o.arcOf(self.half(k - 1)) != null or self.o.arcOf(self.half(k - 2)) != null) continue;
+            if (!self.joins(uses, (self.from + k - 1) % n)) continue;
+            const p = self.point(k - 2);
+            const q = self.point(k - 1);
+            const r = self.point(k);
+            if (vec.dot2(vec.sub2(q, p), vec.sub2(r, q)) <= 0) continue;
+            if (predicates.orient2d(self.point(straight_from[k - 1]), q, r) != 0) continue;
+            straight_from[k] = straight_from[k - 1];
+        }
+        self.stops = stops;
+        self.straight_from = straight_from;
+    }
+
+    /// The size D27's band is taken at for points `a` and `b`.
+    fn scaleOf(self: CycleRuns, a: Vec2, b: Vec2) f64 {
+        return self.o.sizeAt(@max(@max(@abs(a[0]), @abs(a[1])), @max(@abs(b[0]), @abs(b[1]))));
+    }
+
+    /// A middle point `m` of a span from vertex `first` to `last` stays on the boundary: within
+    /// the zone of the pieces between them (D27's band), so no curve moves past the zone;
+    /// else refused at the tolerance.
+    fn onPieces(self: CycleRuns, m: Vec2, first: usize, last: usize, diag: *Diagnostics) Error!void {
+        var nearest = std.math.inf(f64);
+        for (first..last) |k| nearest = @min(nearest, segmentDistance(m, self.point(k), self.point(k + 1)));
+        const c = canonical.Comparison.distance(nearest, self.tol.zone, self.scaleOf(self.point(first), self.point(last)));
+        if (canonical.verdict(&.{c}) != .same) return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "the middle of two ways of merging a sketch's pieces, off them by the zone or more,", .measured = c.measured, .threshold = c.limit });
+    }
+
+    /// The piece from `p` to `q`, the points of spans `sa` and `sb` (a middle at least one),
+    /// holds the vertices between them as a run must (`holdRun`): each piece forward along
+    /// it, each vertex within the zone of it (D27's band). A span's own vertices go to the
+    /// piece on their side of its middle, by their distance along the cycle (one at the
+    /// middle to both); else refused at the tolerance.
+    fn holdsBetween(self: CycleRuns, p: Vec2, q: Vec2, sa: chain_runs.Span, sb: chain_runs.Span, diag: *Diagnostics) Error!void {
+        const along = vec.sub2(q, p);
+        const length = vec.distance2(p, q);
+        const scale = self.scaleOf(p, q);
+        // Distances along the cycle from `sa.first`
+        var at: f64 = 0;
+        var mid_a: f64 = 0;
+        var mid_b: f64 = 0;
+        for (sa.first..sb.last) |k| {
+            if (k == sa.last) mid_a = at / 2;
+            if (k == sb.first) mid_b = at;
+            at += vec.distance2(self.point(k), self.point(k + 1));
+        }
+        if (sb.last == sb.first) mid_b = at else mid_b = (mid_b + at) / 2;
+        if (sa.first == sa.last) mid_a = 0;
+        var tally: canonical.Tally = .{};
+        var forward = length > 0;
+        var before = p;
+        at = 0;
+        for (sa.first..sb.last + 1) |k| {
+            if (k > sa.first) at += vec.distance2(self.point(k - 1), self.point(k));
+            const after_a = if (sa.first == sa.last) k > sa.first else at >= mid_a;
+            const before_b = if (sb.first == sb.last) k < sb.first else at <= mid_b;
+            if (!after_a or !before_b) continue;
+            const v = self.point(k);
+            forward = forward and vec.dot2(vec.sub2(v, before), along) > 0;
+            before = v;
+            if (length > 0) tally.add(canonical.Comparison.distance(@abs(predicates.orient2d(p, v, q)) / length, self.tol.zone, scale));
+        }
+        forward = forward and vec.dot2(vec.sub2(q, before), along) > 0;
+        const verdict = tally.verdict();
+        if (forward and verdict == .same) return;
+        const c: canonical.Comparison = switch (verdict) {
+            .at_tolerance => |x| x,
+            else => .{ .measured = length, .limit = self.tol.zone, .band = 0 },
+        };
+        return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "the middle of two ways of merging a sketch's pieces, whose pieces it does not hold,", .measured = c.measured, .threshold = c.limit });
+    }
+
+    pub fn holdRun(self: CycleRuns, lo: usize, hi: usize) error{}!chain_runs.Hold(void) {
+        // A vertex no run passes, inside
+        if (self.stops[hi] - self.stops[lo + 1] > 0) return .apart_beyond;
+        if (self.o.arcOf(self.half(lo)) != null or lo >= self.straight_from[hi]) return .{ .held = .{ .line = {} } };
+        const a = self.point(lo);
+        const c = self.point(hi);
+        const length = vec.distance2(a, c);
+        if (length == 0) return .apart_beyond;
+        const along = vec.sub2(c, a);
+        const scale = self.o.sizeAt(@max(@max(@abs(a[0]), @abs(a[1])), @max(@abs(c[0]), @abs(c[1]))));
+        var tally: canonical.Tally = .{};
+        var stray: chain_runs.Stray = .{};
+        var forward = true;
+        var p = a;
+        for (lo + 1..hi + 1) |k| {
+            const q = self.point(k);
+            forward = forward and vec.dot2(vec.sub2(q, p), along) > 0;
+            p = q;
+            if (k == hi) break;
+            const off = canonical.Comparison.distance(@abs(predicates.orient2d(a, q, c)) / length, self.tol.zone, scale);
+            if (off.measured > STRIP_ZONES * (off.limit + off.band)) return .apart_beyond;
+            tally.add(off);
+            stray.add(off);
+        }
+        if (!forward) return .apart;
+        return switch (tally.verdict()) {
+            .same => .{ .held = .{ .line = {}, .stray = stray } },
+            .apart => .apart,
+            .at_tolerance => |c2| .{ .at_tolerance = c2 },
+        };
+    }
+};
 
 /// The sheet's circle record of each circle the overlay welded, by its centre's and
 /// radius's bits (`edgeSpecs`).
@@ -437,13 +627,13 @@ const Circles = std.AutoHashMapUnmanaged([3]u64, geometry.CurveRef);
 /// centre) is two edges meeting at a vertex there (one per circle, `seams`), so that no
 /// edge's range leaves its circle's period and no face swept from it is periodic (D7); an
 /// end within the zone of the seam is taken as on it. Returns how many were written.
-fn edgeSpecs(b: *Builder, o: *const Overlay, piece: Piece, start: types.VertexIndex, end: types.VertexIndex, circles: *Circles, seams: *std.AutoHashMapUnmanaged(u32, types.VertexIndex), out: *[2]sew.EdgeSpec) Error!usize {
+fn edgeSpecs(b: *Builder, pts: *const Points, piece: Piece, start: types.VertexIndex, end: types.VertexIndex, circles: *Circles, seams: *std.AutoHashMapUnmanaged(u32, types.VertexIndex), out: *[2]sew.EdgeSpec) Error!usize {
     const arc = piece.arc orelse {
         out[0] = try b.straight(start, end);
         return 1;
     };
     const ref = try circleRecord(b, arc, circles);
-    const range = rangeOf(o, piece);
+    const range = rangeOf(pts, piece);
     var from = range[0];
     var to = range[1];
     const slack = b.body.tol.zone / arc.r;
@@ -516,10 +706,10 @@ fn twoHalves(arc: overlay_mod.Arc, ref: geometry.CurveRef, seam: types.VertexInd
 
 /// The circle's parameter range an arc piece covers, counter-clockwise from the end the
 /// arc starts from that way round: the start in `[0, 2π)`, the end past it by the sweep.
-fn rangeOf(o: *const Overlay, piece: Piece) [2]f64 {
+fn rangeOf(pts: *const Points, piece: Piece) [2]f64 {
     const arc = piece.arc.?;
-    const pa = o.point(piece.a);
-    const pb = o.point(piece.b);
+    const pa = pts.at(piece.a);
+    const pb = pts.at(piece.b);
     const first = if (arc.ccw) pa else pb;
     const from = @mod(trig.atan2(first[1] - arc.c[1], first[0] - arc.c[0]), geometry.TWO_PI);
     return .{ from, from + overlay_mod.arcSweep(pa, pb, arc) };
@@ -527,12 +717,12 @@ fn rangeOf(o: *const Overlay, piece: Piece) [2]f64 {
 
 /// Twice a piece's share of its cycle's area about `from`, a point of the cycle, as the
 /// overlay reckons it.
-fn areaTerm(o: *const Overlay, piece: Piece, from: Vec2) f64 {
-    const a = o.point(piece.a);
-    const b = o.point(piece.b);
+fn areaTerm(pts: *const Points, piece: Piece, from: Vec2) f64 {
+    const a = pts.at(piece.a);
+    const b = pts.at(piece.b);
     var twice = overlay_mod.chordTerm(a, b, from);
     if (piece.arc) |arc| {
-        const range = rangeOf(o, piece);
+        const range = rangeOf(pts, piece);
         const theta = range[1] - range[0];
         const segment = arc.r * arc.r * (theta - @sin(theta));
         twice += if (arc.ccw) segment else -segment;
@@ -541,12 +731,12 @@ fn areaTerm(o: *const Overlay, piece: Piece, from: Vec2) f64 {
 }
 
 /// The UV box of a cycle on the world plane: its ends and its arcs' extreme points.
-fn growBox(box: *geometry.Box2, o: *const Overlay, pieces: []const Piece) void {
+fn growBox(box: *geometry.Box2, pts: *const Points, pieces: []const Piece) void {
     for (pieces) |piece| {
-        box.grow(o.point(piece.a));
+        box.grow(pts.at(piece.a));
         if (piece.arc) |arc| {
             const circle = curves.Circle{ .c = .{ arc.c[0], arc.c[1], 0 }, .x = vec.X3, .y = vec.Y3, .r = arc.r };
-            const range = rangeOf(o, piece);
+            const range = rangeOf(pts, piece);
             const b3 = circle.bounds(range[0], range[1]);
             box.grow(.{ b3.min[0], b3.min[1] });
             box.grow(.{ b3.max[0], b3.max[1] });
@@ -560,4 +750,12 @@ pub fn mapError(diag: *Diagnostics, err: overlay_mod.Error) Error {
 
 fn corrupt(diag: *Diagnostics) Error {
     return diagnostics.corrupt(diag, "an operand");
+}
+
+/// The distance from `p` to the segment from `a` to `b`.
+fn segmentDistance(p: Vec2, a: Vec2, b: Vec2) f64 {
+    const d = vec.sub2(b, a);
+    const dd = vec.dot2(d, d);
+    const t = if (dd > 0) std.math.clamp(vec.dot2(vec.sub2(p, a), d) / dd, 0, 1) else 0;
+    return vec.distance2(p, vec.addScaled2(a, d, t));
 }

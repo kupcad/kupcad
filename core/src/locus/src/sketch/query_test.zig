@@ -33,6 +33,12 @@ const OUTLINE_CLEAR: f64 = 1e-9;
 const DENTS = [_]struct { dent: f64, convex: bool }{ .{ .dent = 5e-5, .convex = true }, .{ .dent = 1e-3, .convex = true }, .{ .dent = 1e-2, .convex = true }, .{ .dent = 5e-2, .convex = false } };
 const DENT_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
 
+/// The hull test of audit W's W4: a convex side of ten points 1 apart, these many zones
+/// up, under a top 50 up (the side's lowest point its second); a quarter turn moved the
+/// ring's least point, where it starts, from the side's end to its lowest point.
+const HULL_SIDE = [_]f64{ 0.0, -0.3855, -0.3095, -0.1403, 0.0501, 0.3929, 0.952, 1.6626, 2.4414, 3.4089 };
+const HULL_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -2e5 } };
+
 test "contours: a square is its corners, a circle its segments at the resolution, a hole runs clockwise" {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
@@ -316,4 +322,36 @@ test "contains: a point at a vertex's height, beside it, is in a rounded rectang
             try testing.expectEqual(d < 0, try query.contains(&sheet, placed(p, quarter, mirrored), 0, &diag));
         };
     };
+}
+
+test "hull: a convex side's points merge into as many edges whatever the ring's start, turned a quarter, mirrored and far out (audit W, W4)" {
+    // The ring starts at its least point by x then y, which a quarter turn moves from the
+    // side's end to its lowest point; merged greedily from there, the side kept 5, 5, 5 and
+    // 6 edges by quarter turns. The cycle's pieces are decided over every start now
+    var want: ?usize = null;
+    for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| for (HULL_SHIFTS) |shift| {
+        errdefer std.debug.print("quarter {d}, mirrored {}, shift {any}\n", .{ quarter, mirrored, shift });
+        var pts: [HULL_SIDE.len + 2]Vec2 = undefined;
+        for (HULL_SIDE, 0..) |y, i| pts[i] = .{ @floatFromInt(i), y * tol.zone };
+        pts[HULL_SIDE.len] = .{ @floatFromInt(HULL_SIDE.len - 1), 50 };
+        pts[HULL_SIDE.len + 1] = .{ 0, 50 };
+        for (&pts) |*p| {
+            if (mirrored) p[0] = -p[0];
+            for (0..quarter) |_| {
+                const was = p.*;
+                p.* = .{ -was[1], was[0] };
+            }
+            p.* = .{ p[0] + shift[0], p[1] + shift[1] };
+        }
+        const ring = try hull.hullOf(testing.allocator, &pts);
+        defer testing.allocator.free(ring);
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var sheet = try primitives.polygon(testing.allocator, tol, ring, &diag);
+        defer sheet.deinit();
+        const edges = sheet.counts().edges;
+        if (want) |w| try testing.expectEqual(w, edges) else want = edges;
+    };
+    // The top's three edges and the side's two, the fewest its points allow
+    try testing.expectEqual(@as(usize, 5), want.?);
 }

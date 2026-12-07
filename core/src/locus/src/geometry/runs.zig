@@ -85,7 +85,7 @@ pub const Refusal = struct { reason: enum { count_at_rounding, tied }, compariso
 /// Null, or why it is refused.
 pub fn decide(comptime Line: type, allocator: std.mem.Allocator, n: usize, ctx: anytype, runs: *std.ArrayList(Run(Line))) !?Refusal {
     if (n < 2) return null;
-    var best = try programme(Line, allocator, ctx, 0, n, true);
+    var best = try programme(Line, allocator, ctx, 0, n, true, null);
     defer best.deinit(allocator);
     if (best.refusal()) |r| return r;
     try runs.appendSlice(allocator, best.runs.items);
@@ -98,33 +98,10 @@ pub fn decide(comptime Line: type, allocator: std.mem.Allocator, n: usize, ctx: 
 /// asked for `hi` below `2n` and fewer than `n` pieces. Null, or why it is refused.
 pub fn decideClosed(comptime Line: type, allocator: std.mem.Allocator, n: usize, ctx: anytype, runs: *std.ArrayList(Run(Line))) !?Refusal {
     if (n < 3) return null;
-    // The starts a best way can have: vertex 0 (a way with a vertex there), and the ends of
-    // every run through it that a line holds, to rounding too
     var starts: std.ArrayList(usize) = .empty;
     defer starts.deinit(allocator);
-    try starts.append(allocator, 0);
-    reach: for (n + 1..2 * n - 1) |hi| {
-        var lo = n;
-        while (lo > hi + 1 - n) {
-            lo -= 1;
-            switch (try ctx.holdRun(lo, hi)) {
-                .held, .at_tolerance => {
-                    try starts.append(allocator, lo);
-                    try starts.append(allocator, hi - n);
-                },
-                .apart => {},
-                .apart_beyond => if (lo == n - 1) break :reach else break,
-            }
-        }
-    }
-    std.mem.sort(usize, starts.items, {}, std.sort.asc(usize));
-    var count: usize = 0;
-    for (starts.items) |s| {
-        if (count > 0 and starts.items[count - 1] == s) continue;
-        starts.items[count] = s;
-        count += 1;
-    }
-    const distinct = starts.items[0..count];
+    try closedStarts(allocator, n, ctx, &starts);
+    const distinct = starts.items;
     // The best way from each start, the best of those, and the least count to rounding
     var ways = try allocator.alloc(Way(Line), distinct.len);
     var made: usize = 0;
@@ -133,7 +110,7 @@ pub fn decideClosed(comptime Line: type, allocator: std.mem.Allocator, n: usize,
         allocator.free(ways);
     }
     for (distinct, 0..) |s, k| {
-        ways[k] = try programme(Line, allocator, ctx, s, n, false);
+        ways[k] = try programme(Line, allocator, ctx, s, n, false, null);
         made += 1;
     }
     var best: usize = 0;
@@ -156,6 +133,161 @@ pub fn decideClosed(comptime Line: type, allocator: std.mem.Allocator, n: usize,
     }
     try runs.appendSlice(allocator, b.runs.items);
     return null;
+}
+
+/// The starts a best way round a closed chain of `n` pieces can have (`decideClosed`):
+/// vertex 0 (a way with a vertex there), and the ends of every run through it that a line
+/// holds, to rounding too; in order, each once.
+fn closedStarts(allocator: std.mem.Allocator, n: usize, ctx: anytype, starts: *std.ArrayList(usize)) !void {
+    try starts.append(allocator, 0);
+    reach: for (n + 1..2 * n - 1) |hi| {
+        var lo = n;
+        while (lo > hi + 1 - n) {
+            lo -= 1;
+            switch (try ctx.holdRun(lo, hi)) {
+                .held, .at_tolerance => {
+                    try starts.append(allocator, lo);
+                    try starts.append(allocator, hi - n);
+                },
+                .apart => {},
+                .apart_beyond => if (lo == n - 1) break :reach else break,
+            }
+        }
+    }
+    std.mem.sort(usize, starts.items, {}, std.sort.asc(usize));
+    var count: usize = 0;
+    for (starts.items) |s| {
+        if (count > 0 and starts.items[count - 1] == s) continue;
+        starts.items[count] = s;
+        count += 1;
+    }
+    starts.shrinkRetainingCapacity(count);
+}
+
+/// Each vertex's least count of pieces and its stray, along a chain from one end
+/// (`programme`'s `trace`).
+const Trace = struct { count: []usize, stray: []Stray };
+
+/// Where a best way keeps its vertices, for a caller that takes ways tied to rounding to
+/// their middle (the sketch's cycles, Leo 2026-12-07) rather than refusing them: of the
+/// ways as few and as near their lines to rounding as the best, the vertex each keeps
+/// `k`-th lies between `first` and `last` (one vertex where every such way keeps it).
+pub const Span = struct { first: usize, last: usize };
+
+/// The spans of an open chain of `n` pieces from vertex `base` to `base + n` (`Span`),
+/// into `spans`, the first `base` and the last `base + n`: a vertex lies on a best way
+/// when the least count to it from each end adds to the least in all and their strays to
+/// the least to rounding, and the `k`-th a way keeps is one whose least count from the
+/// start is `k`. So whichever end the chain is walked from, the spans are the same. The
+/// earliest way and the latest (each span's first, each its last) must each be held, run
+/// by run; else refused, as a count that hangs on a run held to rounding is. `whole`: a
+/// run of all `n` pieces may be taken (not round a closed chain).
+pub fn spansOf(comptime Line: type, allocator: std.mem.Allocator, n: usize, ctx: anytype, base: usize, whole: bool, spans: *std.ArrayList(Span)) !?Refusal {
+    const counts = try allocator.alloc(usize, 2 * (n + 1));
+    defer allocator.free(counts);
+    const strays = try allocator.alloc(Stray, 2 * (n + 1));
+    defer allocator.free(strays);
+    const ahead: Trace = .{ .count = counts[0 .. n + 1], .stray = strays[0 .. n + 1] };
+    const back: Trace = .{ .count = counts[n + 1 ..], .stray = strays[n + 1 ..] };
+    var way = try programme(Line, allocator, ctx, base, n, whole, ahead);
+    defer way.deinit(allocator);
+    if (way.with != way.count) return way.refusal();
+    var backward = try programme(Line, allocator, Reversed(@TypeOf(ctx)){ .ctx = ctx, .end = base + n }, 0, n, whole, back);
+    defer backward.deinit(allocator);
+    const total = ahead.count[n];
+    const best = ahead.stray[n];
+    const start = spans.items.len;
+    for (0..n + 1) |j| {
+        const through = ahead.stray[j].plus(back.stray[n - j]);
+        if (ahead.count[j] + back.count[n - j] != total) continue;
+        if (through.sum - best.sum > through.band + best.band) continue;
+        const k = ahead.count[j];
+        if (spans.items.len - start == k) try spans.append(allocator, .{ .first = base + j, .last = base + j }) else spans.items[start + k].last = base + j;
+    }
+    // The earliest way and the latest, run by run
+    const made = spans.items[start..];
+    for (made[0 .. made.len - 1], made[1..]) |a, b| {
+        for ([2][2]usize{ .{ a.first, b.first }, .{ a.last, b.last } }) |run| {
+            if (run[1] - run[0] < 2) continue;
+            switch (try ctx.holdRun(run[0], run[1])) {
+                .held => {},
+                .at_tolerance => |c| return .{ .reason = .tied, .comparison = c, .piece = run[0] },
+                .apart, .apart_beyond => return .{ .reason = .tied, .comparison = best.against(best), .piece = run[0] },
+            }
+        }
+    }
+    return null;
+}
+
+/// The spans of a closed chain of `n` pieces (`spansOf`), from a vertex every best way
+/// keeps, round to it again (`base + n`); the ways from each start a best way can have
+/// (`closedStarts`), the best of them and those as near to rounding. With no vertex every
+/// best way keeps (an exactly regular fine polygon, whose every way can be turned a step
+/// onto another as good), no span can be told from the next: refused.
+pub fn spansClosed(comptime Line: type, allocator: std.mem.Allocator, n: usize, ctx: anytype, spans: *std.ArrayList(Span)) !?Refusal {
+    if (n < 3) {
+        for (0..n + 1) |k| try spans.append(allocator, .{ .first = k, .last = k });
+        return null;
+    }
+    var starts: std.ArrayList(usize) = .empty;
+    defer starts.deinit(allocator);
+    try closedStarts(allocator, n, ctx, &starts);
+    const ways = try allocator.alloc(Way(Line), starts.items.len);
+    var made: usize = 0;
+    defer {
+        for (ways[0..made]) |*w| w.deinit(allocator);
+        allocator.free(ways);
+    }
+    for (starts.items, 0..) |s, k| {
+        ways[k] = try programme(Line, allocator, ctx, s, n, false, null);
+        made += 1;
+    }
+    var best: usize = 0;
+    var with: usize = 0;
+    for (ways, 0..) |w, k| {
+        if (w.count < ways[best].count or (w.count == ways[best].count and w.stray.sum < ways[best].stray.sum)) best = k;
+        if (w.with < ways[with].with) with = k;
+    }
+    if (ways[with].with != ways[best].count) return .{ .reason = .count_at_rounding, .comparison = ways[with].rounding.?.comparison, .piece = ways[with].rounding.?.piece % n };
+    // The vertices every best way keeps: those every best start's spans keep alone
+    const always = try allocator.alloc(bool, n);
+    defer allocator.free(always);
+    @memset(always, true);
+    var found: std.ArrayList(Span) = .empty;
+    defer found.deinit(allocator);
+    for (ways, starts.items) |w, s| {
+        if (w.count != ways[best].count or !ways[best].stray.tiedWith(w.stray)) continue;
+        found.clearRetainingCapacity();
+        if (try spansOf(Line, allocator, n, ctx, s, false, &found)) |r| return .{ .reason = r.reason, .comparison = r.comparison, .piece = r.piece % n };
+        const alone = try allocator.alloc(bool, n);
+        defer allocator.free(alone);
+        @memset(alone, false);
+        for (found.items) |sp| {
+            if (sp.first == sp.last) alone[sp.first % n] = true;
+        }
+        for (always, alone) |*a, b| a.* = a.* and b;
+    }
+    const anchor = std.mem.indexOfScalar(bool, always, true) orelse {
+        // Another best way, its stray against the best's
+        const other = for (ways, 0..) |w, k| {
+            if (k != best and w.count == ways[best].count and ways[best].stray.tiedWith(w.stray)) break w;
+        } else ways[best];
+        return .{ .reason = .tied, .comparison = ways[best].stray.against(other.stray), .piece = starts.items[best] % n };
+    };
+    return spansOf(Line, allocator, n, ctx, anchor, false, spans);
+}
+
+/// A chain walked from its other end: run `lo` to `hi` is the caller's from `end − hi` to
+/// `end − lo`.
+fn Reversed(comptime Ctx: type) type {
+    return struct {
+        ctx: Ctx,
+        end: usize,
+
+        pub fn holdRun(self: @This(), lo: usize, hi: usize) @typeInfo(@TypeOf(Ctx.holdRun)).@"fn".return_type.? {
+            return self.ctx.holdRun(self.end - hi, self.end - lo);
+        }
+    };
 }
 
 /// The vertices of a closed chain of `n` pieces way `w` keeps, round from vertex 0.
@@ -203,8 +335,9 @@ fn Step(comptime Line: type) type {
 /// pieces to each vertex, without the runs held to rounding and with them; the vertex
 /// each least way (without) comes from, and its line; how far the chosen runs to it stray
 /// in all, and whether another way there as few strays as far to rounding. `whole`: a run
-/// of all `n` pieces may be taken (not round a closed chain).
-fn programme(comptime Line: type, allocator: std.mem.Allocator, ctx: anytype, base: usize, n: usize, whole: bool) !Way(Line) {
+/// of all `n` pieces may be taken (not round a closed chain). `trace`: each vertex's
+/// least count and its stray, written.
+fn programme(comptime Line: type, allocator: std.mem.Allocator, ctx: anytype, base: usize, n: usize, whole: bool, trace: ?Trace) !Way(Line) {
     const least = try allocator.alloc(usize, 2 * (n + 1));
     defer allocator.free(least);
     const without = least[0 .. n + 1];
@@ -267,6 +400,10 @@ fn programme(comptime Line: type, allocator: std.mem.Allocator, ctx: anytype, ba
             if (w.from == best.from or w.count != best.count) continue;
             if (best.stray.tiedWith(w.stray)) tied[j] = .{ .comparison = best.stray.against(w.stray), .piece = base + w.from };
         }
+    }
+    if (trace) |t| {
+        @memcpy(t.count, without);
+        @memcpy(t.stray, stray);
     }
     var way: Way(Line) = .{ .count = without[n], .with = with[n], .stray = stray[n], .tied = tied[n], .rounding = rounding, .runs = .empty };
     errdefer way.deinit(allocator);

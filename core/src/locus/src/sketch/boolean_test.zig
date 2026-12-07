@@ -20,6 +20,8 @@ const check = @import("../topology/check.zig");
 const overlay = @import("overlay.zig");
 const tessellate = @import("../mesh/tessellate.zig");
 const test_helpers = @import("../test_helpers.zig");
+const sweep = @import("../construct/sweep.zig");
+const section = @import("../boolean/section.zig");
 const areaOf = test_helpers.areaOf;
 const expectCounts = test_helpers.expectCounts;
 const Vec2 = vec.Vec2;
@@ -60,6 +62,95 @@ const HD_SQUARE = [_]Vec2{ .{ 0, -1 }, .{ 3, -1 }, .{ 3, 3 }, .{ 0, 3 } };
 /// two circles to the overlay (`canonical.sameCircle`); 0.3 zones apart, one.
 const ARC_APART = [2]f64{ 0.9, 0.5 };
 const ARC_WELDED = [2]f64{ 0.2, 0.1 };
+
+/// The sides of the tests of a cycle's pieces merged whatever its start (audit W, W1):
+/// six pieces 1 apart along x, their points off the line by these many zones, under a top
+/// 5 up. The audit's (every point within 0.9 zones of the line between the side's ends,
+/// one edge; merged from the first half-edge, two at some starts and mirrored); one bowed
+/// past the zone in its middle; a parabola, its sagitta over two pieces 0.6 zones and
+/// over three 1.2 (three edges, one way only).
+const WAVY_SIDES = [_][7]f64{
+    .{ 0, 0.3, -0.9, -0.3, -0.9, 0, 0 },
+    .{ 0, 0.5, 1.4, 1.5, 0.9, 0.2, 0 },
+    .{ 0, 0.6, 2.4, 5.4, 9.6, 15, 21.6 },
+};
+/// How many edges each side's sheet keeps: the side's edges and the top's three.
+const WAVY_EDGES = [_]usize{ 4, 5, 6 };
+/// The tests of a cycle with no vertex a run cannot pass (`chain_runs.decideClosed`): a
+/// polygon of `FINE_POINTS` points on the unit circle, every vertex 0.49 zones off the
+/// chord between its neighbours and 0.99 off the chord of three pieces about it (three
+/// pieces one edge, four not). Each point's angle moved by `FINE_JITTER`s of a step times
+/// the sine of seven times its number: exactly regular, the ways of 667 edges (merged
+/// from the first half-edge, the count) are as near as each other to rounding and share
+/// no vertex, so no middle can be taken (the polygon is its own turn by a step, and 667
+/// points cannot be: no sheet of 667 edges is the same whatever point it starts at):
+/// refused alike; jittered, one way is fewest and nearest, 859 edges.
+const FINE_POINTS: usize = 2000;
+const FINE_JITTER = [_]f64{ 0, 0.2 };
+const FINE_EDGES = [_]?usize{ null, 859 };
+const FINE_STARTS = [_]usize{ 0, 333, 1001 };
+/// The tests of an offset's corners whose offsets' ends lie within the zone, no join
+/// (audit W, W6): a 10 × 10 square whose bottom side bends 3 zones down at its middle (a
+/// turn of 1.2e-5 rad: ends 6e-6 apart offset by 0.5), and with a piece of 5 zones there,
+/// bending on 1 zone down or 0.5 zones up over 3 (each turn a corner of no join).
+const BENT_SIDES = [_][]const Vec2{
+    &.{ .{ 0, 0 }, .{ 5, -3e-5 }, .{ 10, 0 }, .{ 10, 10 }, .{ 0, 10 } },
+    &.{ .{ 0, 0 }, .{ 5, -3e-5 }, .{ 5.00005, -3.1e-5 }, .{ 10, 0 }, .{ 10, 10 }, .{ 0, 10 } },
+    &.{ .{ 0, 0 }, .{ 5, -3e-5 }, .{ 5.00003, -3.5e-5 }, .{ 10, 0 }, .{ 10, 10 }, .{ 0, 10 } },
+};
+const BENT_DELTAS = [_]f64{ 0.5, -0.5 };
+/// How near the bent sheets' offsets' areas come, started anywhere and mirrored: their
+/// rounding (a side merged otherwise moves it by its length times the zone, 5e-5).
+const BENT_SAME_AREA: f64 = 1e-9;
+/// The tests of two ways of merging tied to rounding, taken to their middle (Leo,
+/// 2026-12-07): a tent on a box, its ridge `TENT_RISE` zones up between two points
+/// `TENT_WIDTHS` apart, each within the zone of the line from the far corner past the
+/// other (mirror images: the ways keep one ridge point or the other, as near their lines
+/// as each other), the ridge as a whole not; two such tents side by side (two ties
+/// adjacent); and a box above the tent's ridge, its corner 2.5 zones over the middle (a
+/// feature near the tie).
+const TENT_WIDTHS = [_]f64{ 1.5e-5, 1e-3, 0.1 };
+const TENT_RISE: f64 = 1.5;
+const TENT_KINDS = [_]enum { one, two, near }{ .one, .two, .near };
+/// Each kind's edges: the box's three and the tent's two sides to its ridge's middle; two
+/// tents, four and the point between; the box above united, its four more.
+const TENT_EDGES = [_]usize{ 5, 7, 9 };
+/// Shapes bevelled or capped square 1.5 zones out (find ig's bevel): a corner turning 60°
+/// has its join's ends 0.75 zones from the other side's offset line, mirror images, a
+/// tie; one turning 120° 2.25 zones, none. A trapezoid, its top corners tied; a regular
+/// hexagon, every corner tied, the two best ways (every corner's first end kept, or
+/// every last) sharing no vertex to decide the cycle from: refused alike. The trapezoid
+/// grown keeps six edges: its base's two bevels or caps, and its sides to the middles.
+const CORNER_GROWTH: f64 = 1.5e-5;
+const TRAPEZOID = [_]Vec2{ .{ -2, 0 }, .{ 2, 0 }, .{ 1, 1.7320508075688772 }, .{ -1, 1.7320508075688772 } };
+const HEXAGON = [_]Vec2{ .{ 1, 0 }, .{ 0.5, 0.8660254037844386 }, .{ -0.5, 0.8660254037844386 }, .{ -1, 0 }, .{ -0.5, -0.8660254037844386 }, .{ 0.5, -0.8660254037844386 } };
+const CORNER_SHAPES = [_][]const Vec2{ &TRAPEZOID, &HEXAGON };
+/// How near the ties' sheets' areas come in every frame: the rounding of a move 3e5 out
+/// and back over their outlines.
+const TIE_SAME_AREA: f64 = 1e-8;
+/// Where the wavy outline is moved, after its quarter turns and mirror.
+const WAVY_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -2e5 } };
+
+/// The wavy outline of `side`, started at its point `start`, run backwards when
+/// `reversed`, mirrored in x when `mirrored`, turned `quarter` quarter turns (exactly) and
+/// moved by `shift`.
+fn wavyOutline(side: [7]f64, start: usize, reversed: bool, mirrored: bool, quarter: usize, shift: Vec2) [9]Vec2 {
+    var base: [9]Vec2 = undefined;
+    for (side, 0..) |off, k| base[k] = .{ @floatFromInt(k), off * tol.zone };
+    base[7] = .{ 6, 5 };
+    base[8] = .{ 0, 5 };
+    var out: [9]Vec2 = undefined;
+    for (&out, 0..) |*p, i| {
+        var q = base[if (reversed) (start + base.len - i) % base.len else (start + i) % base.len];
+        if (mirrored) q[0] = -q[0];
+        for (0..quarter) |_| {
+            const was = q;
+            q = .{ -was[1], was[0] };
+        }
+        p.* = .{ q[0] + shift[0], q[1] + shift[1] };
+    }
+    return out;
+}
 
 fn moved(sheet: *const Body, dx: f64, dy: f64, diag: *Diagnostics) !Body {
     return transform.transform(talloc.allocator(), sheet, &mat.Affine.translate(.{ dx, dy, 0 }), .{}, diag);
@@ -105,7 +196,6 @@ test "sketch booleans: two squares overlapping at a corner" {
     var halves = try boolean.boolean(talloc.allocator(), &.{ &plate, &bar_across }, .difference, .{}, &diag);
     defer halves.deinit();
     try testing.expectEqual(@as(usize, 2), halves.counts().shells);
-    const sweep = @import("../construct/sweep.zig");
     var blocks = try sweep.extrude(talloc.allocator(), &halves, .{ 0, 0, 1 }, .{}, &diag);
     defer blocks.deinit();
     try testing.expectEqual(@as(usize, 2), blocks.counts().shells);
@@ -813,4 +903,219 @@ test "sketch booleans: a coordinate past the welder's grid is refused too_large_
     @memset(sheets, &empty);
     try testing.expectError(error.LimitExceeded, boolean.boolean(talloc.allocator(), sheets, .@"union", .{}, &diag));
     try testing.expectEqual(diagnostics.Code.limit_exceeded, diag.first().?.code);
+}
+
+test "even-odd fill: a side's pieces merge into the fewest edges, whatever the outline's start, direction, mirror, quarter turn or place (audit W, W1)" {
+    // Merged greedily from the cycle's first half-edge, the audit's side kept two edges at
+    // one start of eight and one at the others, mirrored two at four starts: holding is
+    // not hereditary (the whole side is one line while its first pieces are not), so where
+    // the walk began decided. Now the fewest edges, the cycle decided over every start
+    for (WAVY_SIDES, WAVY_EDGES) |side, edges| {
+        for (0..9) |start| for ([_]bool{ false, true }) |reversed| for ([_]bool{ false, true }) |mirrored| for (0..4) |quarter| for (WAVY_SHIFTS) |shift| {
+            errdefer std.debug.print("side {any}, start {d}, reversed {}, mirrored {}, quarter {d}, shift {any}\n", .{ side, start, reversed, mirrored, quarter, shift });
+            const outline = wavyOutline(side, start, reversed, mirrored, quarter, shift);
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            var sheet = try boolean.evenOdd(talloc.allocator(), tol, &.{&outline}, &diag);
+            defer sheet.deinit();
+            try testing.expectEqual(edges, sheet.counts().edges);
+            try test_helpers.expectValidAt(&sheet, .global);
+        };
+    }
+}
+
+test "even-odd fill: a fine polygon no run's vertex fixes is decided over every start: as many edges started anywhere, mirrored and turned, or refused alike at a tie" {
+    // No vertex of the cycle stops a run, so no vertex can anchor the merge: the ways
+    // through its point 0 decide it (`chain_runs.decideClosed`), never its first
+    // half-edge (audit W, W1) nor its least point (W4)
+    for (FINE_JITTER, FINE_EDGES) |jitter, want| for (FINE_STARTS) |start| for ([_]bool{ false, true }) |mirrored| for (0..2) |quarter| {
+        errdefer std.debug.print("jitter {d}, start {d}, mirrored {}, quarter {d}\n", .{ jitter, start, mirrored, quarter });
+        var pts: [FINE_POINTS]Vec2 = undefined;
+        for (&pts, 0..) |*p, i| {
+            const k: f64 = @floatFromInt((start + i) % FINE_POINTS);
+            const t = (k + jitter * @sin(7 * k)) * 2 * PI / @as(f64, @floatFromInt(FINE_POINTS));
+            p.* = .{ @cos(t), @sin(t) };
+            if (mirrored) p[0] = -p[0];
+            const was = p.*;
+            if (quarter == 1) p.* = .{ -was[1], was[0] };
+        }
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        if (boolean.evenOdd(talloc.allocator(), tol, &.{&pts}, &diag)) |made| {
+            var sheet = made;
+            defer sheet.deinit();
+            try testing.expectEqual(want, sheet.counts().edges);
+        } else |err| {
+            try testing.expect(want == null);
+            try testing.expectEqual(error.Degenerate, err);
+            try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
+        }
+    };
+}
+
+test "offset: corners of no join between a sheet's slightly bent pieces give one sheet whatever the outline's start or mirror (audit W, W6)" {
+    // Two offset ends within the zone get no join and the overlay welds them where it
+    // meets them first; the welded vertex lies within the zone of the line through its
+    // neighbours, merged into it whichever end was kept. The sheet offset is the outline
+    // merged too: from the cycle's first half-edge, a side's pieces merged one way at one
+    // start and another at the next, its areas 5e-6 apart (W1); now one sheet
+    for (BENT_SIDES) |side| for (BENT_DELTAS) |delta| for ([_]offset_mod.Join{ .bevel, .round, .miter }) |join| {
+        var want: ?struct { counts: @TypeOf(@as(Body, undefined).counts()), area: f64 } = null;
+        for ([_]bool{ false, true }) |mirrored| for (0..side.len) |start| {
+            errdefer std.debug.print("side {any}, delta {d}, {s}, mirrored {}, start {d}\n", .{ side, delta, @tagName(join), mirrored, start });
+            var pts: [MOST_DRAWN]Vec2 = undefined;
+            for (0..side.len) |i| {
+                const q = side[(start + i) % side.len];
+                pts[i] = .{ if (mirrored) -q[0] else q[0], q[1] };
+            }
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            var sheet = try boolean.evenOdd(talloc.allocator(), tol, &.{pts[0..side.len]}, &diag);
+            defer sheet.deinit();
+            var grown = try offset_mod.offset(talloc.allocator(), &sheet, delta, join, 2, .{}, &diag);
+            defer grown.deinit();
+            const got = .{ .counts = grown.counts(), .area = try areaOf(&grown) };
+            if (want) |w| {
+                try testing.expectEqual(w.counts, got.counts);
+                try testing.expectApproxEqAbs(w.area, got.area, BENT_SAME_AREA);
+            } else want = .{ .counts = got.counts, .area = got.area };
+        };
+    };
+}
+
+/// A point of a tie's test moved: mirrored in x when `mirrored`, turned `quarter` quarter
+/// turns (exactly), moved by `shift`.
+fn tieMoved(p: Vec2, mirrored: bool, quarter: usize, shift: Vec2) Vec2 {
+    var q = p;
+    if (mirrored) q[0] = -q[0];
+    for (0..quarter) |_| {
+        const was = q;
+        q = .{ -was[1], was[0] };
+    }
+    return .{ q[0] + shift[0], q[1] + shift[1] };
+}
+
+/// What a tie's sheet must be in every frame: made, and valid at the checker's strictest
+/// level; with `downstream`, extruded, sliced at half height, its section as many edges
+/// and as large, and united with a box over half of it, valid. Its counts and area.
+fn expectTieSheet(sheet: *const Body, downstream: bool, mirrored: bool, quarter: usize, shift: Vec2, diag: *Diagnostics) !struct { edges: usize, area: f64 } {
+    try test_helpers.expectValidAt(sheet, .global);
+    const area = try areaOf(sheet);
+    if (!downstream) return .{ .edges = sheet.counts().edges, .area = area };
+    var solid = try sweep.extrude(talloc.allocator(), sheet, .{ 0, 0, 1 }, .{}, diag);
+    defer solid.deinit();
+    try test_helpers.expectValidAt(&solid, .global);
+    var cut = try section.slice(talloc.allocator(), &solid, 0.5, .{}, diag);
+    defer cut.deinit();
+    try test_helpers.expectValidAt(&cut, .global);
+    try testing.expectEqual(sheet.counts().edges, cut.counts().edges);
+    try testing.expectApproxEqAbs(area, try areaOf(&cut), TIE_SAME_AREA);
+    var box: [4]Vec2 = undefined;
+    for ([4]Vec2{ .{ 0.25, -3 }, .{ 3, -3 }, .{ 3, 3 }, .{ 0.25, 3 } }, &box) |p, *b| b.* = tieMoved(p, mirrored, quarter, shift);
+    var other = try boolean.evenOdd(talloc.allocator(), tol, &.{&box}, diag);
+    defer other.deinit();
+    var joined = try boolean.boolean(talloc.allocator(), &.{ sheet, &other }, .@"union", .{}, diag);
+    defer joined.deinit();
+    try test_helpers.expectValidAt(&joined, .global);
+    return .{ .edges = sheet.counts().edges, .area = area };
+}
+
+/// The tent outline of `kind` and ridge width `w`, from its point `start`, backwards when
+/// `reversed`, moved (`tieMoved`); its length.
+fn tentOutline(kind: @TypeOf(TENT_KINDS[0]), w: f64, start: usize, reversed: bool, mirrored: bool, quarter: usize, shift: Vec2, out: *[MOST_DRAWN]Vec2) usize {
+    const h = TENT_RISE * tol.zone;
+    var base: [MOST_DRAWN]Vec2 = undefined;
+    var n: usize = 0;
+    const ridges: []const f64 = if (kind == .two) &.{ -0.43, 0.43 } else &.{0};
+    base[n] = .{ -1, 0 };
+    n += 1;
+    for (ridges, 0..) |x, k| {
+        if (k > 0) {
+            base[n] = .{ 0, 0 };
+            n += 1;
+        }
+        base[n] = .{ x - w / 2, h };
+        base[n + 1] = .{ x + w / 2, h };
+        n += 2;
+    }
+    for ([_]Vec2{ .{ 1, 0 }, .{ 1, -2 }, .{ -1, -2 } }) |p| {
+        base[n] = p;
+        n += 1;
+    }
+    for (0..n) |i| out[i] = tieMoved(base[if (reversed) (start + n - i) % n else (start + i) % n], mirrored, quarter, shift);
+    return n;
+}
+
+test "even-odd fill: two ways of merging tied to rounding take their middle, alike started anywhere, reversed, mirrored, turned and far out; extruded, sliced and united soundly (Leo 2026-12-07)" {
+    // Fewest edges either way and as near their lines: a choice no measure makes. Refused,
+    // a tent's ridge or a bevel at the zone was a sheet no longer (finds fi and ig's
+    // tests); taken by the cycle's start, it followed the start. The two ridge points go
+    // to their middle, a new point (D28's exception, as site 33's collapse)
+    for (TENT_KINDS, TENT_EDGES) |kind, edges| for (TENT_WIDTHS) |w| {
+        var want: ?struct { edges: usize, area: f64 } = null;
+        for (0..9) |start| for ([_]bool{ false, true }) |reversed| for ([_]bool{ false, true }) |mirrored| for (0..4) |quarter| for (WAVY_SHIFTS) |shift| {
+            errdefer std.debug.print("tent {s} {e}, start {d}, reversed {}, mirrored {}, quarter {d}, shift {any}\n", .{ @tagName(kind), w, start, reversed, mirrored, quarter, shift });
+            var outline: [MOST_DRAWN]Vec2 = undefined;
+            const n = tentOutline(kind, w, start, reversed, mirrored, quarter, shift, &outline);
+            if (start >= n) continue;
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            errdefer std.debug.print("{f}\n", .{&diag});
+            var sheet = try boolean.evenOdd(talloc.allocator(), tol, &.{outline[0..n]}, &diag);
+            defer sheet.deinit();
+            if (kind == .near) {
+                // A box over the ridge, its corner 2.5 zones above the middle
+                var over: [4]Vec2 = undefined;
+                const y = (TENT_RISE + 2.5) * tol.zone;
+                for ([4]Vec2{ .{ 0, y }, .{ 0.5, y }, .{ 0.5, 1 }, .{ 0, 1 } }, &over) |p, *b| b.* = tieMoved(p, mirrored, quarter, shift);
+                var box = try boolean.evenOdd(talloc.allocator(), tol, &.{&over}, &diag);
+                defer box.deinit();
+                var joined = try boolean.boolean(talloc.allocator(), &.{ &sheet, &box }, .@"union", .{}, &diag);
+                defer joined.deinit();
+                const got = try expectTieSheet(&joined, start == 0 and !reversed, mirrored, quarter, shift, &diag);
+                if (want) |x| {
+                    try testing.expectEqual(x.edges, got.edges);
+                    try testing.expectApproxEqAbs(x.area, got.area, TIE_SAME_AREA);
+                } else want = .{ .edges = got.edges, .area = got.area };
+                continue;
+            }
+            const got = try expectTieSheet(&sheet, start == 0 and !reversed, mirrored, quarter, shift, &diag);
+            if (want) |x| {
+                try testing.expectEqual(x.edges, got.edges);
+                try testing.expectApproxEqAbs(x.area, got.area, TIE_SAME_AREA);
+            } else want = .{ .edges = got.edges, .area = got.area };
+        };
+        try testing.expectEqual(edges, want.?.edges);
+    };
+}
+
+test "offset: corners bevelled or capped at the zone, each join's merges tied, take their middles alike started anywhere, mirrored, turned and far out, or are refused alike with no vertex to start from (Leo 2026-12-07)" {
+    for (CORNER_SHAPES, 0..) |shape, which| for ([_]offset_mod.Join{ .bevel, .square }) |join| {
+        var want: ?struct { edges: usize, area: f64 } = null;
+        for (0..shape.len) |start| for ([_]bool{ false, true }) |reversed| for ([_]bool{ false, true }) |mirrored| for (0..4) |quarter| for (WAVY_SHIFTS) |shift| {
+            errdefer std.debug.print("shape {d}, {s}, start {d}, reversed {}, mirrored {}, quarter {d}, shift {any}\n", .{ which, @tagName(join), start, reversed, mirrored, quarter, shift });
+            var outline: [MOST_DRAWN]Vec2 = undefined;
+            const n = shape.len;
+            for (outline[0..n], 0..) |*p, i| p.* = tieMoved(shape[if (reversed) (start + n - i) % n else (start + i) % n], mirrored, quarter, shift);
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            errdefer std.debug.print("{f}\n", .{&diag});
+            var sheet = try boolean.evenOdd(talloc.allocator(), tol, &.{outline[0..n]}, &diag);
+            defer sheet.deinit();
+            var grown = offset_mod.offset(talloc.allocator(), &sheet, CORNER_GROWTH, join, 2, .{}, &diag) catch |err| {
+                try testing.expect(shape.ptr == &HEXAGON);
+                try testing.expectEqual(error.Degenerate, err);
+                try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
+                continue;
+            };
+            defer grown.deinit();
+            try testing.expect(shape.ptr != &HEXAGON);
+            const got = try expectTieSheet(&grown, start == 0 and !reversed, mirrored, quarter, shift, &diag);
+            if (want) |x| {
+                try testing.expectEqual(x.edges, got.edges);
+                try testing.expectApproxEqAbs(x.area, got.area, TIE_SAME_AREA);
+            } else want = .{ .edges = got.edges, .area = got.area };
+        };
+        if (shape.ptr == &TRAPEZOID) try testing.expectEqual(@as(usize, 6), want.?.edges) else try testing.expect(want == null);
+    };
 }
