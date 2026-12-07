@@ -33,6 +33,10 @@ const FAMILY_INPUTS: usize = 2;
 const NEST_ROUNDS: usize = 400;
 const NEST_SEGMENTS_MOST: usize = 40;
 const NEST_RAYS: usize = 12;
+/// The comparison of the broad phase's sweeps with the scans they replace (the audit of
+/// 2026-12-07): rounds of random boxes and points, coarse (ties of every bound) or fine.
+const BROAD_ROUNDS: usize = 300;
+const BROAD_BOXES_MOST: usize = 60;
 /// How far inside a face its probe point is taken (`probeOf`), and the share of that
 /// every circle must keep from it for the point to be in the face.
 const PROBE_INSET: f64 = 1e-3;
@@ -2611,4 +2615,66 @@ fn randomPoint(random: std.Random, coarse: bool) Vec2 {
 
 fn randomSlot(random: std.Random) u32 {
     return if (random.uintLessThan(u32, 4) == 0) overlay.NO_SLOT else random.uintLessThan(u32, 4);
+}
+
+test "overlay: the broad phase's sweeps ask the pairs the scans along x asked, in the same order, boxes against boxes and against vertices (the audit of 2026-12-07)" {
+    // The scans: each box by least x against those after it while their least x is within
+    // its reach, and against the vertices by x within its reach, each filtered by y; the
+    // sweeps with an interval tree on y must give those pairs in that order
+    var prng = std.Random.DefaultPrng.init(20261207);
+    const random = prng.random();
+    var boxes: [BROAD_BOXES_MOST]Overlay.Box = undefined;
+    var points: [BROAD_BOXES_MOST]vec.Vec3 = undefined;
+    var total: usize = 0;
+    for (0..BROAD_ROUNDS) |round| {
+        const n = 1 + random.uintLessThan(usize, BROAD_BOXES_MOST);
+        const coarse = round % 2 == 0;
+        const reach: f64 = if (coarse) 0.5 else 0.01;
+        for (boxes[0..n], points[0..n]) |*b, *p| {
+            const a = randomPoint(random, coarse);
+            const c = randomPoint(random, coarse);
+            b.* = .{ .min = .{ @min(a[0], c[0]), @min(a[1], c[1]) }, .max = .{ @max(a[0], c[0]), @max(a[1], c[1]) } };
+            const q = randomPoint(random, coarse);
+            p.* = .{ q[0], q[1], 0 };
+        }
+        var order: [BROAD_BOXES_MOST]u32 = undefined;
+        for (order[0..n], 0..) |*o, i| o.* = @intCast(i);
+        std.mem.sort(u32, order[0..n], @as([]const Overlay.Box, boxes[0..n]), Overlay.byMinX);
+        var by_x: [BROAD_BOXES_MOST]u32 = undefined;
+        for (by_x[0..n], 0..) |*o, i| o.* = @intCast(i);
+        std.mem.sort(u32, by_x[0..n], @as([]const vec.Vec3, points[0..n]), Overlay.byPointX);
+        var lo: [BROAD_BOXES_MOST]f64 = undefined;
+        var hi: [BROAD_BOXES_MOST]f64 = undefined;
+        for (order[0..n], lo[0..n], hi[0..n]) |i, *l, *h| {
+            l.* = boxes[i].min[1] - reach;
+            h.* = boxes[i].max[1] + reach;
+        }
+        // The scans
+        var expected: std.ArrayList([2]u32) = .empty;
+        defer expected.deinit(testing.allocator);
+        for (order[0..n], 0..) |i, k| for (order[k + 1 .. n], k + 1..) |j, l| {
+            if (boxes[j].min[0] > boxes[i].max[0] + reach) break;
+            if (boxes[j].min[1] > boxes[i].max[1] + reach or boxes[j].max[1] < boxes[i].min[1] - reach) continue;
+            try expected.append(testing.allocator, .{ @intCast(k), @intCast(l) });
+        };
+        var pairs = try Overlay.boxPairs(testing.allocator, order[0..n], boxes[0..n], lo[0..n], hi[0..n], reach);
+        defer pairs.deinit(testing.allocator);
+        try testing.expectEqualSlices([2]u32, expected.items, pairs.items);
+        total += pairs.items.len;
+        expected.clearRetainingCapacity();
+        for (order[0..n], 0..) |i, k| {
+            const box = boxes[i];
+            for (by_x[0..n], 0..) |v, r| {
+                const p = points[v];
+                if (p[0] < box.min[0] - reach or p[0] > box.max[0] + reach) continue;
+                if (p[1] < box.min[1] - reach or p[1] > box.max[1] + reach) continue;
+                try expected.append(testing.allocator, .{ @intCast(k), @intCast(r) });
+            }
+        }
+        var near = try Overlay.vertexPairs(testing.allocator, order[0..n], boxes[0..n], lo[0..n], hi[0..n], reach, points[0..n], by_x[0..n]);
+        defer near.deinit(testing.allocator);
+        try testing.expectEqualSlices([2]u32, expected.items, near.items);
+        total += near.items.len;
+    }
+    try testing.expect(total > BROAD_ROUNDS * 10);
 }

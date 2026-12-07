@@ -23,6 +23,7 @@ const canonical = @import("../geometry/canonical.zig");
 const curves = @import("../geometry/curves.zig");
 const weld_set = @import("../spatial/weld_set.zig");
 const bvh_mod = @import("../spatial/bvh.zig");
+const treap = @import("../spatial/treap.zig");
 const work = @import("../work.zig");
 const diagnostics = @import("../diagnostics.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
@@ -219,7 +220,7 @@ pub const Overlay = struct {
         }
     };
 
-    const Box = struct { min: Vec2, max: Vec2 };
+    pub const Box = struct { min: Vec2, max: Vec2 };
     const EdgeKey = struct { a: u32, b: u32, arc: u64 };
     /// A given edge's geometry, whichever way it is given: its ends from the lesser, and
     /// its arc's circle and sense that way round (`kind` 0 for a line).
@@ -647,7 +648,9 @@ pub const Overlay = struct {
         var crossings = std.ArrayList(Meeting).empty;
         defer crossings.deinit(allocator);
         // Broad phase: the edges by their box's least x, each against the ones that follow
-        // while their boxes may still meet. The boxes reach past the zone by D27's band at
+        // whose boxes may meet it, in that order (`boxPairs`: a sweep along x with the boxes
+        // it crosses in an interval tree on y, so a grid of rings asks the pairs that meet
+        // and not every pair of a column, as a sweep along x alone did). The boxes reach past the zone by D27's band at
         // the inputs' size (`reach`), so that every pair a decision at the zone could put
         // within it, or at it to rounding, is asked: grown by the zone alone, the boxes'
         // own comparison decided a pair the zone apart to rounding first, one way in one
@@ -691,40 +694,33 @@ pub const Overlay = struct {
         }
         const reach = self.tol.zone + canonical.Comparison.distance(0, self.tol.zone, self.sizeAt(size)).band;
         std.mem.sort(u32, order_by_x, boxes, byMinX);
-        for (order_by_x, 0..) |i, k| {
-            for (order_by_x[k + 1 ..]) |j| {
-                work.add(.overlay_pairs, 1);
-                if (boxes[j].min[0] > boxes[i].max[0] + reach) break;
-                if (boxes[j].min[1] > boxes[i].max[1] + reach or boxes[j].max[1] < boxes[i].min[1] - reach) continue;
-                try self.cutPair(i, j, &cuts, &crossings);
-            }
+        // Each box's reach across y and along x, as the comparisons have them
+        const lo = try allocator.alloc(f64, firsts);
+        defer allocator.free(lo);
+        const hi = try allocator.alloc(f64, firsts);
+        defer allocator.free(hi);
+        for (order_by_x, lo, hi) |i, *l, *h| {
+            l.* = boxes[i].min[1] - reach;
+            h.* = boxes[i].max[1] + reach;
         }
+        var pairs = try boxPairs(allocator, order_by_x, boxes, lo, hi, reach);
+        defer pairs.deinit(allocator);
+        for (pairs.items) |pair| try self.cutPair(order_by_x[pair[0]], order_by_x[pair[1]], &cuts, &crossings);
         try self.weldCrossings(crossings.items, &cuts);
         // Every vertex within the zone of a given edge is a cut on it, whichever pair
         // made the vertex: a crossing computed from one of two coincident edges and not
         // from the other (a tangency, its discriminant a rounding either side of zero
         // from either end) would otherwise split one and not the other, and the map
-        // would not be planar. The vertices by x, each edge's box binary-searched
+        // would not be planar. The vertices by x, each edge against those within reach of
+        // its box, edge by edge in the order above and each edge's vertices by x
+        // (`vertexPairs`)
         const by_x = try allocator.alloc(u32, self.points.items.len);
         defer allocator.free(by_x);
         for (by_x, 0..) |*v, i| v.* = @intCast(i);
         std.mem.sort(u32, by_x, self.points.items, byPointX);
-        for (order_by_x) |i| {
-            const box = boxes[i];
-            var lo: usize = 0;
-            var hi: usize = by_x.len;
-            while (lo < hi) {
-                const mid = (lo + hi) / 2;
-                if (self.points.items[by_x[mid]][0] < box.min[0] - reach) lo = mid + 1 else hi = mid;
-            }
-            while (lo < by_x.len and self.points.items[by_x[lo]][0] <= box.max[0] + reach) : (lo += 1) {
-                work.add(.overlay_pairs, 1);
-                const v = by_x[lo];
-                const y = self.points.items[v][1];
-                if (y < box.min[1] - reach or y > box.max[1] + reach) continue;
-                try self.cutAt(@intCast(i), v, &cuts);
-            }
-        }
+        var near = try vertexPairs(allocator, order_by_x, boxes, lo, hi, reach, self.points.items, by_x);
+        defer near.deinit(allocator);
+        for (near.items) |pair| try self.cutAt(@intCast(order_by_x[pair[0]]), by_x[pair[1]], &cuts);
         // Each given edge's cuts in order along it, the pieces as edges
         std.mem.sort(Cut, cuts.items, {}, Cut.lessThan);
         // Two vertices cut onto one edge at one foot to rounding have no order along it
@@ -782,11 +778,112 @@ pub const Overlay = struct {
         return cuts.items.len;
     }
 
-    fn byMinX(boxes: []const Box, i: u32, j: u32) bool {
+    /// The pairs `(k, l)`, `k < l`, of positions in `by_min_x` (edges by their box's least x)
+    /// whose boxes meet within `reach`: `l`'s least x at most `k`'s greatest plus `reach`,
+    /// and `l`'s y range meeting `[lo[k], hi[k]]` (`k`'s grown by it, as the caller
+    /// rounded it), each comparison as written. Sorted, so they come in the order a scan of
+    /// each `k` against the positions after it asks them. A sweep along x: the boxes it
+    /// crosses in an interval tree on y, a box leaving once the sweep is past its reach.
+    pub fn boxPairs(allocator: std.mem.Allocator, by_min_x: []const u32, boxes: []const Box, lo: []const f64, hi: []const f64, reach: f64) Error!std.ArrayList([2]u32) {
+        const ends = try allocator.alloc(f64, by_min_x.len);
+        defer allocator.free(ends);
+        for (by_min_x, ends) |i, *e| e.* = boxes[i].max[0] + reach;
+        var tree = try treap.IntervalTree.init(allocator, lo, hi);
+        defer tree.deinit(allocator);
+        var crossed = std.PriorityQueue(u32, []const f64, earlierEnd).initContext(ends);
+        defer crossed.deinit(allocator);
+        var collect: Collect = .{ .allocator = allocator };
+        errdefer collect.pairs.deinit(allocator);
+        for (by_min_x, 0..) |i, l| {
+            const box = boxes[i];
+            while (crossed.peek()) |k| {
+                if (!(box.min[0] > ends[k])) break;
+                _ = crossed.pop();
+                tree.remove(k);
+            }
+            collect.second = @intCast(l);
+            work.add(.overlay_pairs, try tree.query(box.min[1], box.max[1], &collect, Collect.firstOf));
+            tree.insert(@intCast(l));
+            try crossed.push(allocator, @intCast(l));
+        }
+        std.mem.sort([2]u32, collect.pairs.items, {}, lessPair);
+        return collect.pairs;
+    }
+
+    /// The pairs `(k, r)` of positions in `by_min_x` and ranks in `by_x` (the vertices by x)
+    /// whose vertex lies within `reach` of the box: its x from the box's least less `reach`
+    /// to its greatest plus `reach`, and its y in `[lo[k], hi[k]]`, each comparison as
+    /// written. Sorted, so they come in the order a scan of each box over the vertices by x
+    /// asks them. A sweep along the vertices by x, the boxes it is within reach of in an
+    /// interval tree on y.
+    pub fn vertexPairs(allocator: std.mem.Allocator, by_min_x: []const u32, boxes: []const Box, lo: []const f64, hi: []const f64, reach: f64, points: []const Vec3, by_x: []const u32) Error!std.ArrayList([2]u32) {
+        const starts = try allocator.alloc(f64, by_min_x.len);
+        defer allocator.free(starts);
+        const ends = try allocator.alloc(f64, by_min_x.len);
+        defer allocator.free(ends);
+        const by_start = try allocator.alloc(u32, by_min_x.len);
+        defer allocator.free(by_start);
+        for (by_min_x, starts, ends, by_start, 0..) |i, *s, *e, *b, k| {
+            s.* = boxes[i].min[0] - reach;
+            e.* = boxes[i].max[0] + reach;
+            b.* = @intCast(k);
+        }
+        std.mem.sort(u32, by_start, starts, lessAt);
+        var tree = try treap.IntervalTree.init(allocator, lo, hi);
+        defer tree.deinit(allocator);
+        var crossed = std.PriorityQueue(u32, []const f64, earlierEnd).initContext(ends);
+        defer crossed.deinit(allocator);
+        var collect: Collect = .{ .allocator = allocator };
+        errdefer collect.pairs.deinit(allocator);
+        var next: usize = 0;
+        for (by_x, 0..) |v, r| {
+            const p = points[v];
+            while (next < by_start.len and !(p[0] < starts[by_start[next]])) : (next += 1) {
+                tree.insert(by_start[next]);
+                try crossed.push(allocator, by_start[next]);
+            }
+            while (crossed.peek()) |k| {
+                if (!(p[0] > ends[k])) break;
+                _ = crossed.pop();
+                tree.remove(k);
+            }
+            collect.second = @intCast(r);
+            work.add(.overlay_pairs, try tree.query(p[1], p[1], &collect, Collect.firstOf));
+        }
+        std.mem.sort([2]u32, collect.pairs.items, {}, lessPair);
+        return collect.pairs;
+    }
+
+    /// The pairs an interval tree's query found, each with the one asked (`second`).
+    const Collect = struct {
+        allocator: std.mem.Allocator,
+        pairs: std.ArrayList([2]u32) = .empty,
+        second: u32 = 0,
+
+        fn firstOf(self: *Collect, first: u32) error{OutOfMemory}!void {
+            work.add(.overlay_pairs, 1);
+            try self.pairs.append(self.allocator, .{ first, self.second });
+        }
+    };
+
+    fn earlierEnd(ends: []const f64, a: u32, b: u32) std.math.Order {
+        if (ends[a] != ends[b]) return if (ends[a] < ends[b]) .lt else .gt;
+        return std.math.order(a, b);
+    }
+
+    fn lessAt(values: []const f64, a: u32, b: u32) bool {
+        return values[a] < values[b] or (values[a] == values[b] and a < b);
+    }
+
+    fn lessPair(_: void, a: [2]u32, b: [2]u32) bool {
+        return a[0] < b[0] or (a[0] == b[0] and a[1] < b[1]);
+    }
+
+    pub fn byMinX(boxes: []const Box, i: u32, j: u32) bool {
         return boxes[i].min[0] < boxes[j].min[0];
     }
 
-    fn byPointX(points: []const Vec3, i: u32, j: u32) bool {
+    pub fn byPointX(points: []const Vec3, i: u32, j: u32) bool {
         return points[i][0] < points[j][0];
     }
 

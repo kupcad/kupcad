@@ -3067,7 +3067,10 @@ whether or not `consider` is a total order: a pruned segment crosses west of eve
 hit and shares no vertex with one). And the triangulator's crossing check bucketed long edges in every cell of
 their boxes and its sweep's status was an array, moved at each insertion and searched
 end to end where rings touch (Shamos–Hoey and a treap, `spatial/treap.zig`, whose
-removal goes by the edge, not by a search; the star from 3.3 million steps to 135,000).
+removal goes by the edge, not by a search; the star from 3.3 million steps to 135,000). And the overlay's broad phase swept along x alone, a grid of rings asking every
+pair of a column (`boxPairs` and `vertexPairs` sweep along x with the boxes crossed in
+an interval tree on y, and sort the pairs found, so `cutPair` and `cutAt` are asked the
+same pairs in the same order as before, each bound compared as it was rounded).
 
 **CI.** Locus's own `zig build test` runs in Debug and ReleaseSafe on Linux, macOS and
 Windows, and under wasmtime for `wasm32-wasi`, in KupCAD's workflow; allocation-failure
