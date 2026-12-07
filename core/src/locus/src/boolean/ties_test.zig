@@ -345,6 +345,19 @@ const SLIVER_SIDE_ACROSS = [_]f64{ 2e-5 + 1e-12, 2e-5 + 1e-10, 2e-5 + 1e-8, 2e-5
 /// place and within it 3e5 out, either side of `SAME_POINT`.
 const SIDE_TOP_HAIRS = [_]f64{ 1e-12, 1e-10, 3e-9, 5e-9, -3e-9 };
 
+/// The frustums of the tests of a group's planes crossing at its points' centroid: a base
+/// [-1, 1]² at z = 0 and a top rhombus at z ≈ 1 from (-len/2, -len/2) to (len/2, len/2)
+/// along x = y, its side corners `half` across it, tilted `tilt` per unit across about
+/// that line (`tiltedFrustum`); the second the first with x and y swapped, a mirror
+/// rounding nothing. Their tops are one group by their merged corners (`2·half·tilt`
+/// apart), 0.021 to 0.028 rad apart, crossing along x = y.
+const CROSSING_HALVES = [_]f64{ 3e-4, 4e-4 };
+const CROSSING_TILTS = [_]f64{ 0.015, 0.02 };
+const CROSSING_LENGTHS = [_]f64{ 2e-3, 1e-2 };
+/// How near the normal of the plane between the two tops is to z: they are mirror images
+/// in x = y, so their middle plane is level.
+const LEVEL: f64 = 1e-9;
+
 const Outcome = struct {
     code: ?diagnostics.Code = null,
     counts: ?@TypeOf(@as(Body, undefined).counts()) = null,
@@ -1388,4 +1401,69 @@ test "ties: two boxes side by side, their tops a hair apart, take one top wherev
         try expectAlikeSwappedAndMovedBy(&a, &b, &FAR_MOVES);
         try expectAlikeMirrored(&a, &b);
     }
+}
+
+/// The hull of a frustum on the base [-1, 1]² at z = 0 whose top is the rhombus of
+/// `CROSSING_HALVES`' tests, tilted `tilt` per unit across x = y, with x and y swapped
+/// where `swapped`.
+fn tiltedFrustum(half: f64, tilt: f64, len: f64, swapped: bool) !Body {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const m = len / 2;
+    const corners = [_]Vec3{ .{ -m, -m, 1 }, .{ m, m, 1 }, .{ half, -half, 1 + tilt * half }, .{ -half, half, 1 - tilt * half }, .{ -1, -1, 0 }, .{ 1, 1, 0 }, .{ 1, -1, 0 }, .{ -1, 1, 0 } };
+    var points: [corners.len]Vec3 = undefined;
+    for (corners, &points) |c, *q| q.* = if (swapped) .{ c[1], c[0], c[2] } else c;
+    return hull_mod.hull(talloc.allocator(), Tolerance.fromZone(1e-5), &points, &diag);
+}
+
+test "ties: two frustums' tops tilted either way about the line through their middle, one group crossing at its centroid, take the plane between them, alike swapped, mirrored and moved far" {
+    talloc.begin();
+    defer talloc.end();
+    // The remaining-audits probe of 2026-12-07 (the exact tie the id fix left): the two
+    // tops, mirror images in x = y, are as far from the group's points' centroid, on the
+    // line where they cross, as each other. The middle plane was read between the two
+    // farthest apart there, and at that exact tie the first was both: one plane, no
+    // middle, the first operand's top taken A ∪ B and the second's B ∪ A. Moved whole the
+    // tie rounds apart and the middle was taken. Every placement and either way round,
+    // the union's and the intersection's top lie on the level plane between the two
+    var differing: usize = 0;
+    var cases: usize = 0;
+    for (CROSSING_HALVES) |half| for (CROSSING_TILTS) |tilt| for (CROSSING_LENGTHS) |len| {
+        var a = try tiltedFrustum(half, tilt, len, false);
+        defer a.deinit();
+        var b = try tiltedFrustum(half, tilt, len, true);
+        defer b.deinit();
+        for ([_]pipeline.Op{ .@"union", .intersection }) |op| {
+            for (0..1 + MIRROR_NORMALS.len + FAR_MOVES.len) |k| for ([_]bool{ false, true }) |swapped| {
+                const place = if (k == 0) mat.Affine.identity else if (k <= MIRROR_NORMALS.len) mat.Affine.mirror(MIRROR_NORMALS[k - 1]) else affineOf(FAR_MOVES[k - 1 - MIRROR_NORMALS.len]);
+                const back = place.inverse().?;
+                var diag = Diagnostics.init(talloc.allocator());
+                defer diag.deinit();
+                var ma = try transform.transform(talloc.allocator(), &a, &place, .{}, &diag);
+                defer ma.deinit();
+                var mb = try transform.transform(talloc.allocator(), &b, &place, .{}, &diag);
+                defer mb.deinit();
+                var made = try (if (swapped) pipeline.boolean(talloc.allocator(), &mb, &ma, op, .{}, &diag, null) else pipeline.boolean(talloc.allocator(), &ma, &mb, op, .{}, &diag, null));
+                defer made.deinit();
+                cases += 1;
+                // The top: the face whose corners lie at z ≈ 1, moved back
+                for (made.faces.items, 0..) |face, i| {
+                    if (face.flags.tombstone) continue;
+                    var loops = traverse.Loops.init(&made, types.FaceIndex.of(i));
+                    const l = (try loops.next()).?;
+                    var it = traverse.Coedges.init(&made, l);
+                    const top = while (try it.next()) |c| {
+                        if (back.point(made.point(made.coedgeStart(c)))[2] < 0.5) break false;
+                    } else true;
+                    if (!top) continue;
+                    const normal = vec.normalized(back.vector(made.geometry.planes.items[face.surface.index].frame.z)).?;
+                    if (@abs(normal[0]) <= LEVEL and @abs(normal[1]) <= LEVEL) continue;
+                    std.debug.print("half {e}, tilt {d}, len {e}, {s}, placement {d}, swapped {}: the top's normal {any}\n", .{ half, tilt, len, @tagName(op), k, swapped, normal });
+                    differing += 1;
+                }
+            };
+        }
+    };
+    errdefer std.debug.print("{d} of {d} cases differ\n", .{ differing, cases });
+    try testing.expectEqual(0, differing);
 }

@@ -1859,7 +1859,12 @@ const Provenance = struct {
     /// the tie rule reads them), its normal between theirs. The same plane whichever order
     /// the faces come in, and under a mirror: the two planes' normals turned one way and
     /// summed, the result's first non-zero component made positive, and its point the
-    /// middle of `at`'s feet on them.
+    /// middle of `at`'s feet on them. Planes all as far from `at` (crossing there) are the
+    /// first and the last: by the farthest-apart alone the first was both, one plane, and
+    /// the group took the first operand's plane A ∪ B and the second's B ∪ A, two frustums'
+    /// tops tilted 0.0141 rad either way about the line through their middle, mirror
+    /// images, one group by their merged corners (the remaining-audits probe of
+    /// 2026-12-07, the exact tie the id fix left).
     fn middleOf(self: *const Provenance, faces: []const Face, at: Vec3) ?surfaces.Plane {
         const p = self.paves;
         const way = planeOf(p.operands[faces[0].operand], faces[0].face).frame.z;
@@ -1880,6 +1885,14 @@ const Provenance = struct {
                 hi = along;
                 hi_frame = frame;
             }
+        }
+        // All as far from `at` (planes crossing there): the first is both, and the last the
+        // other
+        if (lo.?.height == hi.?.height) {
+            const frame = planeOf(p.operands[faces[faces.len - 1].operand], faces[faces.len - 1].face).frame;
+            const normal = if (vec.dot(frame.z, way) < 0) vec.neg(frame.z) else frame.z;
+            hi = .{ .normal = normal, .height = vec.dot(vec.sub(at, frame.origin), normal) };
+            hi_frame = frame;
         }
         if (planar_faces.onePlane(lo_frame, hi_frame, p.tol)) return null;
         var normal = vec.normalized(vec.add(lo.?.normal, hi.?.normal)) orelse return null;

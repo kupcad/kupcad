@@ -1751,7 +1751,10 @@ importing only those before it, which the layering test holds):**
   faces facing both ways ordered in a circle and the sort took the operands' order: finds
   gc, gd, 2026-11-29), planes it tells apart only by the operands' order and not one
   plane to rounding giving way to the plane between them (`Provenance.middleOf`, D28's
-  exception, Leo 2026-12-02), and gives no face of the group
+  exception, Leo 2026-12-02; the two farthest apart at the group's centroid, the first
+  and the last where all are as far, crossing there: by the farthest alone the first was
+  both and two frustums' tops tilted either way about their middle line took the first
+  operand's, 2026-12-07), and gives no face of the group
   a plane taking it within the tolerance of a feature of either operand the paves put on
   none of the group's faces (`keepsApart`, find fu, 2026-11-29); a point where an edge
   crosses a face's boundary is on it by construction, not classified again, an edge on
