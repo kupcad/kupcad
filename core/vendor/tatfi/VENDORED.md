@@ -1,8 +1,8 @@
 # tatfi in KupCAD
 
 A copy of [tatfi](https://git.sr.ht/~asibahi/tatfi), the font parser KupCAD's `text()` reads its
-embedded fonts with (`src/core/text.zig`), taken at v0.1.4 (upstream commit `910aa71`,
-2026-10-03). Its files are upstream's (the `src` tree, `build.zig`, `build.zig.zon`, the
+embedded fonts with (`src/core/text.zig`), taken at v0.1.5 (upstream commit `c85ac44`,
+2026-11-11). Its files are upstream's (the `src` tree, `build.zig`, `build.zig.zon`, the
 license, README and changelog), without upstream's editor and release tooling.
 
 KupCAD's `build.zig` makes the module itself (`tatfiModule`), with the tables `text()` needs:
@@ -17,11 +17,12 @@ tests couldn't run in KupCAD's target and mode.
   arguments in Zig 0.17's order (the element, then the minimum). In the old order it asked for
   `offset` copies of 1 and never matched, so a cyclic paint graph went 64 levels deep instead of
   stopping where the cycle closes. `src/tests/colr.zig` checks it stops there.
-- `src/tables/gpos.zig`: `PairSet.get` reads the second glyph's value record with the second
-  value format; it used the first's twice, so a pair whose second glyph has no value (as in
-  kerning) read past its record and was never found. A value record's Device offsets are taken
-  from the start of the PairSet table, as the spec has them, not from past its count.
-  `src/tests/gpos.zig` checks both.
+- `src/tests/gpos.zig`: the "pair set" tests, of what upstream fixed in v0.1.5 without a test
+  (they were KupCAD's fixes before it): `PairSet.get` reads the second glyph's value record
+  with the second value format, and a value record's Device offsets are from the start of the
+  PairSet table.
+- `src/tests/cff2.zig`: "the last contour is closed", of upstream's v0.1.5 change (CFF2 has
+  no `endchar`, so the end of a charstring closes its contour), which has no test there.
 - `src/tables/cff/cff1.zig`: a `hintmask` or `cntrmask` after an odd number of operands reads
   the glyph's width before it clears the operand stack. It read it after, an index out of
   bounds: ttf-parser's `clear` keeps the values, Zig's `clearRetainingCapacity` doesn't.
@@ -118,10 +119,9 @@ tests couldn't run in KupCAD's target and mode.
   past an `i16` being a map error as an interpolated one was; the `i16` and `i32` arithmetic
   overflowed (in ttf-parser too). `src/tests/avar.zig` has "an axis map past an i16" and "an
   axis map interpolated past an i32".
-- `src/lib.zig`: a glyph's advance, side bearing or vertical origin and its variation's offset
-  add in `f32`, rounded once and null past the metric's type, as ttf-parser does; they were
-  added in the metric's `u16` or `i16`, which overflowed (and a negative offset gave null).
-  `src/tests/main.zig` has "variable metrics past their type".
+- `src/tests/main.zig`: "variable metrics past their type", of what upstream fixed in v0.1.5
+  without a test (KupCAD's fix before it): a glyph's advance, side bearing or vertical origin
+  and its variation's offset add in `f32`, null past the metric's type.
 - `src/parser.zig`, `src/tables/cblc.zig`, `src/aat.zig`: what a 32-bit `usize` (wasm32)
   overflowed on a font's `u32`s. `Stream.read_array`'s length, a `u32` count times the size,
   is a checked product (a font collection of 0xFFFFFFFF faces; cmap format 12's groups);

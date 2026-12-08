@@ -971,25 +971,19 @@ pub const Face = struct {
         glyph_id: GlyphId,
     ) ?u16 {
         const t = self.tables.hmtx orelse return null;
-        const advance_maybe = t.advance(glyph_id);
+        var advance: f32 = @floatFromInt(t.advance(glyph_id) orelse return null);
 
-        // [KupCAD] here and below, a metric and its variation's offset add in f32 and round
-        // once, as ttf-parser does: added in the metric's u16 or i16, they overflowed
         if (cfg.variable_fonts) if (self.is_variable()) {
-            var advance: f32 = @floatFromInt(advance_maybe orelse return null);
 
             // Ignore variation offset when `hvar` is not set.
             if (self.tables.variable_fonts.hvar) |hvar| {
                 if (hvar.advance_offset(glyph_id, self.coords())) |offset|
-                    advance += offset;
-            } else if (self.glyph_phantom_points(gpa, glyph_id)) |points| {
-                advance += points.right.x;
-            }
-
-            return utils.f32_to_u16(@round(advance));
+                    advance += @round(offset);
+            } else if (self.glyph_phantom_points(gpa, glyph_id)) |points|
+                advance += @round(points.right.x);
         };
 
-        return advance_maybe;
+        return utils.f32_to_u16(advance);
     }
 
     /// Returns glyph's vertical advance.
@@ -1003,22 +997,19 @@ pub const Face = struct {
         glyph_id: GlyphId,
     ) ?u16 {
         const t = self.tables.vmtx orelse return null;
-        const advance = t.advance(glyph_id) orelse return null;
+        var advance: f32 = @floatFromInt(t.advance(glyph_id) orelse return null);
 
         if (cfg.variable_fonts) if (self.is_variable()) {
-            var advance_f: f32 = @floatFromInt(advance);
             // Ignore variation offset when `vvar` is not set.
             if (self.tables.variable_fonts.vvar) |vvar| {
                 if (vvar.advance_offset(glyph_id, self.coords())) |offset|
-                    advance_f += offset;
-            } else if (self.glyph_phantom_points(gpa, glyph_id)) |points| {
+                    advance += @round(offset);
+            } else if (self.glyph_phantom_points(gpa, glyph_id)) |points|
                 // [KupCAD] the bottom phantom point's y, as ttf-parser has it
-                advance_f += points.bottom.y;
-            }
-            return utils.f32_to_u16(@round(advance_f));
+                advance += @round(points.bottom.y);
         };
 
-        return advance;
+        return utils.f32_to_u16(advance);
     }
 
     /// Returns glyph's horizontal side bearing.
@@ -1029,15 +1020,15 @@ pub const Face = struct {
         glyph_id: GlyphId,
     ) ?i16 {
         const t = self.tables.hmtx orelse return null;
-        const bearing = t.side_bearing(glyph_id) orelse return null;
+        var bearing: f32 = @floatFromInt(t.side_bearing(glyph_id) orelse return null);
 
-        if (cfg.variable_fonts) if (self.is_variable()) {
-            if (self.tables.variable_fonts.hvar) |hvar| if (hvar
-                .left_side_bearing_offset(glyph_id, self.coords())) |offset|
-                return utils.f32_to_i16(@round(@as(f32, @floatFromInt(bearing)) + offset));
-        };
+        if (cfg.variable_fonts) if (self.is_variable())
+            if (self.tables.variable_fonts.hvar) |hvar|
+                if (hvar.left_side_bearing_offset(glyph_id, self.coords())) |offset| {
+                    bearing += @round(offset);
+                };
 
-        return bearing;
+        return utils.f32_to_i16(bearing);
     }
 
     /// Returns glyph's vertical side bearing.
@@ -1048,15 +1039,15 @@ pub const Face = struct {
         glyph_id: GlyphId,
     ) ?i16 {
         const t = self.tables.vmtx orelse return null;
-        const bearing = t.side_bearing(glyph_id) orelse return null;
+        var bearing: f32 = @floatFromInt(t.side_bearing(glyph_id) orelse return null);
 
-        if (cfg.variable_fonts) if (self.is_variable()) {
-            if (self.tables.variable_fonts.vvar) |vvar| if (vvar
-                .top_side_bearing_offset(glyph_id, self.coords())) |offset|
-                return utils.f32_to_i16(@round(@as(f32, @floatFromInt(bearing)) + offset));
-        };
+        if (cfg.variable_fonts) if (self.is_variable())
+            if (self.tables.variable_fonts.vvar) |vvar|
+                if (vvar.top_side_bearing_offset(glyph_id, self.coords())) |offset| {
+                    bearing += @round(offset);
+                };
 
-        return bearing;
+        return utils.f32_to_i16(bearing);
     }
 
     /// Returns glyph's vertical origin according to
@@ -1068,15 +1059,15 @@ pub const Face = struct {
         glyph_id: GlyphId,
     ) ?i16 {
         const t = self.tables.vorg orelse return null;
-        const origin = t.glyph_y_origin(glyph_id);
+        var origin: f32 = @floatFromInt(t.glyph_y_origin(glyph_id));
 
-        if (cfg.variable_fonts) if (self.is_variable()) {
-            if (self.tables.variable_fonts.vvar) |vvar| if (vvar
-                .vertical_origin_offset(glyph_id, self.coords())) |offset|
-                return utils.f32_to_i16(@round(@as(f32, @floatFromInt(origin)) + offset));
-        };
+        if (cfg.variable_fonts) if (self.is_variable())
+            if (self.tables.variable_fonts.vvar) |vvar|
+                if (vvar.vertical_origin_offset(glyph_id, self.coords())) |offset| {
+                    origin += @round(offset);
+                };
 
-        return origin;
+        return utils.f32_to_i16(origin);
     }
 
     /// Returns glyph's name.

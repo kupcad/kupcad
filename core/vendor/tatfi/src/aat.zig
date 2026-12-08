@@ -530,7 +530,7 @@ pub fn GenericStateEntry(T: type) type {
         ///
         /// Used by kern::format1 subtable.
         pub fn value_offset(self: Self) ValueOffset {
-            return @fromBackingInt(@intCast(self.flags & 0x3FFF));
+            return @fromBackingInt(self.flags & 0x3FFF);
         }
 
         /// If set, reset the kerning data (clear the stack).
@@ -568,6 +568,6 @@ pub const ValueOffset = enum(u16) {
     /// After reaching u16::MAX will start from 0.
     pub fn next(self: ValueOffset) ValueOffset {
         const ret: u16 = @backingInt(self) +% 2; // size of u16.
-        return @fromBackingInt(@intCast(ret));
+        return @fromBackingInt(ret);
     }
 };

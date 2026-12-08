@@ -30,7 +30,7 @@ fn pair_subtable(value_formats: [2]u16, pair_set: []const Unit) ![]u8 {
 fn pair(data: []const u8, second: u16) !struct { gpos.ValueRecord, gpos.ValueRecord } {
     const subtable = try gpos.PositioningSubtable.parse(data, 2);
     const set = subtable.pair.format1.sets.get(subtable.coverage().get(.{5}).?).?;
-    return set.get(.{second});
+    return set.get(.{second}) orelse error.ParseFail;
 }
 
 test "pair set: an empty second value format reads the first glyph's value only" {

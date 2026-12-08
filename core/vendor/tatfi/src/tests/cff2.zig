@@ -142,3 +142,61 @@ test "a private DICT read from its start, not its length" {
     const table = try Table.parse(data);
     try t.expectEqual(1, table.local_subrs.len());
 }
+
+test "the last contour is closed" {
+    // [KupCAD] CFF2 has no endchar: the end of the charstring closes the contour it left
+    // open (upstream's v0.1.5 change, which has no test of its own).
+    const data = try convert(&.{
+        // Header
+        .{ .unt8 = 2 }, // major version
+        .{ .unt8 = 0 }, // minor version
+        .{ .unt8 = 5 }, // header size
+        .{ .unt16 = 4 }, // Top DICT length
+        // Top DICT
+        .{ .cff_int = 35 },
+        .{ .unt8 = 17 }, // CharStrings offset
+        .{ .cff_int = 11 },
+        .{ .unt8 = 24 }, // variation store offset: its length is the subroutines' last two bytes
+        // Global Subroutines INDEX
+        .{ .unt32 = 0 }, // count
+        // Item variation store, at 13
+        .{ .unt16 = 1 }, // format
+        .{ .unt32 = 12 }, // offset to the region list
+        .{ .unt16 = 1 }, // number of item variation data
+        .{ .unt32 = 16 }, // offset to item variation data 0
+        // Region list
+        .{ .unt16 = 0 }, // axis count
+        .{ .unt16 = 0 }, // region count
+        // Item variation data 0
+        .{ .unt16 = 0 }, // item count
+        .{ .unt16 = 0 }, // word delta count
+        .{ .unt16 = 0 }, // region index count
+        // CharStrings INDEX, at 35
+        .{ .unt32 = 1 }, // count
+        .{ .unt8 = 1 }, // offset size
+        .{ .unt8 = 1 }, // index[0]
+        .{ .unt8 = 15 }, // index[1]
+        // Data: two contours
+        .{ .cff_int = 10 },
+        .{ .cff_int = 20 },
+        .{ .unt8 = 21 }, // rmoveto
+        .{ .cff_int = 30 },
+        .{ .unt8 = 6 }, // hlineto
+        .{ .cff_int = 40 },
+        .{ .unt8 = 7 }, // vlineto
+        .{ .cff_int = 5 },
+        .{ .cff_int = 5 },
+        .{ .unt8 = 21 }, // rmoveto
+        .{ .cff_int = 10 },
+        .{ .unt8 = 6 }, // hlineto
+        .{ .cff_int = 10 },
+        .{ .unt8 = 7 }, // vlineto
+    });
+    defer t.allocator.free(data);
+
+    const table = try Table.parse(data);
+    var writer: std.Io.Writer.Allocating = .init(t.allocator);
+    defer writer.deinit();
+    _ = try table.outline(&.{}, .{0}, init_outline_builder(&writer.writer));
+    try t.expectEqualStrings("M 10 20 L 40 20 L 40 60 Z M 45 65 L 55 65 L 55 75 Z ", writer.written());
+}
