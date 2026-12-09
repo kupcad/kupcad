@@ -6473,6 +6473,9 @@ const IE_HULL_NUDGE: vec.Vec3 = .{ 0, 2e-5, -1.999999989341859e-5 };
 const IE_TURN_ANGLE: f64 = 1e-6;
 const IE_SHIFT: vec.Vec3 = .{ 1000, -2000, 500 };
 const IE_HULL_SHIFTS = [_]f64{ -1e-5, -5e-6, 0, 5e-6, 1e-5 };
+/// The chain's result as the find made it in place (before the same-domain groups), its
+/// body JSON.
+const IE_FOUND = @embedFile("fixtures/cavity_corner_intersection.json");
 
 /// The find's move of the chain's result: turned `IE_TURN_ANGLE` about x, shifted
 /// `IE_SHIFT`.
@@ -6523,11 +6526,23 @@ test "Fuzz solids: a vertex inside a face whose foot on the face's plane is at i
     // into the side from the shared edge's end to the vertex. Such a vertex, inside a face
     // and within reach of its boundary by its foot, is refused `below_feature_size`
     // (`planar_faces.refuseFootAtBoundary`), as the paves refuse it of an operand
-    // (`Filler.featureSize`). The result made in place, moved by the find's move refused
-    // so; the last step either way round through the solids oracles; the chain moved whole
-    // and mirrored
+    // (`Filler.featureSize`). The result the find made in place (`IE_FOUND`), moved by the
+    // find's move, refused so. That result gave the hull's face's plane to the cut's face
+    // in it, and its own to the cut's face on the same record beside it; the cut's record
+    // is replaced for both now (the same-domain group, the faceted n-gon probe of
+    // 2026-12-09), moving the group less, and the hull's face takes it: the result made in
+    // place now, moved so, is sound. The last step either way round through the solids
+    // oracles; the chain moved whole and mirrored
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
+    {
+        var found = try @import("io/body_json.zig").load(talloc.allocator(), IE_FOUND);
+        defer found.deinit();
+        var moved = try transform.transform(talloc.allocator(), &found, &ieMove(), .{}, &diag);
+        defer moved.deinit();
+        try testing.expectError(error.Degenerate, solid_overlap.check(talloc.allocator(), &moved, .{}, &diag));
+        try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
+    }
     var solids = try ieSolids(0, &Affine.identity, &diag);
     defer for (&solids) |*body| body.deinit();
     var cut = try ieCut(&solids);
@@ -6536,8 +6551,7 @@ test "Fuzz solids: a vertex inside a face whose foot on the face's plane is at i
     defer result.deinit();
     var moved = try transform.transform(talloc.allocator(), &result, &ieMove(), .{}, &diag);
     defer moved.deinit();
-    try testing.expectError(error.Degenerate, solid_overlap.check(talloc.allocator(), &moved, .{}, &diag));
-    try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
+    try solid_overlap.check(talloc.allocator(), &moved, .{}, &diag);
     _ = try expectStepEitherWay(&cut, &solids[3], &diag);
     const steps = [_]oracle.Step{ .{ .other = solids[1], .op = .@"union" }, .{ .other = solids[2], .op = .difference }, .{ .other = solids[3], .op = .intersection } };
     try oracle.expectMovedWhole(&solids[0], &steps, &result, &ieMove(), vec.length(IE_SHIFT) + SOLID_REACH, &diag);

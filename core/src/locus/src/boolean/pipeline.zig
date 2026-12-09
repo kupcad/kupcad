@@ -1127,9 +1127,10 @@ fn builderVertex(b: *primitives.Builder, paves: *const pave.Paves, vertex_of: []
 
 /// Where the result's geometry comes from (D28; OCCT's images and same-domain faces): a
 /// fragment's plane is its face's own record, copied, unless the paves found the face in
-/// one plane with faces of the other operand, when the whole group takes one face's plane
-/// (`samePlanes`); an edge's line is the operand edge it is a piece of (one of the two for
-/// a common block, `blockLines`), else its section's line (`Paves.section_lines`). Nothing
+/// one plane with faces of the other operand, when the whole group, every face on a record
+/// of it, takes one face's plane (`samePlanes`); an edge's line is the operand edge it is
+/// a piece of (one of the two for a common block, `blockLines`), else its section's line
+/// (`Paves.section_lines`). Nothing
 /// is decided again by geometry: what the paves found coincident shares a record, and
 /// nothing else does.
 const Provenance = struct {
@@ -1168,6 +1169,12 @@ const Provenance = struct {
     /// Scratch: a face's points, each with how far it reaches (`Reaching`).
     points: std.ArrayList(Reaching) = .empty,
     merged: std.ArrayList(u32) = .empty,
+    /// The faces of the group `samePlanes` is deciding, by node (`nodeFace`).
+    in_group: std.DynamicBitSetUnmanaged = .{},
+    /// Each operand face's fragments (`fragmentsOf`): face `f` of operand `k` holds
+    /// `fragment_order[fragment_start[k][f]..fragment_start[k][f + 1]]`.
+    fragment_start: [2][]u32 = .{ &.{}, &.{} },
+    fragment_order: []u32 = &.{},
 
     const Face = struct { operand: u1, face: u32 };
     const Run = struct { start: u32 = 0, len: u32 = 0 };
@@ -1585,10 +1592,23 @@ const Provenance = struct {
         self.lines.deinit(self.allocator);
         self.points.deinit(self.allocator);
         self.merged.deinit(self.allocator);
+        self.in_group.deinit(self.allocator);
+        for (self.fragment_start) |list| self.allocator.free(list);
+        self.allocator.free(self.fragment_order);
     }
 
-    /// The groups of faces the paves found in one plane (`Paves.coplanar`, joined through
-    /// shared faces), each given one face's plane (OCCT's same-domain representative): of
+    /// The groups of faces the paves found in one plane (`Paves.coplanar`), each every face
+    /// carried on a record of its faces, either operand's (joined through shared records:
+    /// a domain), given one face's plane (OCCT's same-domain representative). A record is
+    /// one plane to its operand, and the result keeps it one: the group's plane replaces it
+    /// for every face it carries, not for the faces the paves paired alone, which are only
+    /// those the other operand touches. Given to the pairs alone, a cap of two triangles on
+    /// one record, a box beside it flush with it touching one of them, took the box's
+    /// plane for that triangle and kept its own for the other B ∪ A, two records on one
+    /// plane and the cap two faces, and the cap's for both A ∪ B, one face (the faceted
+    /// n-gon probe, 2026-12-09; a 444-gon's triangulated caps and a tooth, 888 vertices
+    /// A ∪ B and 892 B ∪ A). Simplify merges faces of one record only (find br), so
+    /// the record each face takes is decided here alone. Of
     /// those whose plane holds every face of the group within the intersection tolerance,
     /// the one moving the group's kept fragments least (`moved`, the report's shift), a tie
     /// by the boolean's tie rule (`planar_faces.TieFace.beforeAlong`); for one region
@@ -1644,33 +1664,62 @@ const Provenance = struct {
         const n_a: u32 = @intCast(p.operands[0].faces.items.len);
         const n: u32 = n_a + @as(u32, @intCast(p.operands[1].faces.items.len));
         if (p.coplanar.items.len == 0) return;
-        const parent = try self.allocator.alloc(u32, n);
+        // The domains: the operands' plane records joined by the coplanar pairs, each
+        // pair's two faces' records (a node per record, the second operand's after the
+        // first's)
+        const r_a: u32 = @intCast(p.operands[0].geometry.planes.items.len);
+        const parent = try self.allocator.alloc(u32, r_a + p.operands[1].geometry.planes.items.len);
         defer self.allocator.free(parent);
         for (parent, 0..) |*x, i| x.* = @intCast(i);
         for (p.coplanar.items) |pair| {
-            const x = findRoot(parent, pair[0]);
-            const y = findRoot(parent, n_a + pair[1]);
+            const x = findRoot(parent, recordNode(p, .{ .operand = 0, .face = pair[0] }, r_a));
+            const y = findRoot(parent, recordNode(p, .{ .operand = 1, .face = pair[1] }, r_a));
             if (x != y) parent[@max(x, y)] = @min(x, y);
         }
-        // The groups as runs of nodes sorted by root, each run in index order
-        const order = try self.allocator.alloc(u32, n);
-        defer self.allocator.free(order);
-        for (order, 0..) |*x, i| x.* = @intCast(i);
         for (parent, 0..) |_, i| parent[i] = findRoot(parent, @intCast(i));
-        const ByRoot = struct {
-            root: []const u32,
+        // A group: every face carried on a record of a domain, each operand's (a record
+        // no pair joined is no group's: its faces keep it)
+        var paired = try std.DynamicBitSetUnmanaged.initEmpty(self.allocator, parent.len);
+        defer paired.deinit(self.allocator);
+        for (p.coplanar.items) |pair| paired.set(parent[recordNode(p, .{ .operand = 0, .face = pair[0] }, r_a)]);
+        const root_of = try self.allocator.alloc(u32, n);
+        defer self.allocator.free(root_of);
+        // Each domain's first face, by which the groups are taken in face order
+        const first_face = try self.allocator.alloc(u32, parent.len);
+        defer self.allocator.free(first_face);
+        @memset(first_face, n);
+        var order: std.ArrayList(u32) = .empty;
+        defer order.deinit(self.allocator);
+        for (0..n) |i| {
+            const face = nodeFace(@intCast(i), n_a);
+            if (p.operands[face.operand].face(types.FaceIndex.of(face.face)).flags.tombstone) continue;
+            const root = parent[recordNode(p, face, r_a)];
+            if (!paired.isSet(root)) continue;
+            root_of[i] = first_face[root];
+            if (root_of[i] == n) {
+                first_face[root] = @intCast(i);
+                root_of[i] = @intCast(i);
+            }
+            try order.append(self.allocator, @intCast(i));
+        }
+        // The groups as runs of nodes sorted by their first face, each run in index order
+        const ByFirst = struct {
+            first: []const u32,
             fn lessThan(ctx: @This(), x: u32, y: u32) bool {
-                return ctx.root[x] < ctx.root[y] or (ctx.root[x] == ctx.root[y] and x < y);
+                return ctx.first[x] < ctx.first[y] or (ctx.first[x] == ctx.first[y] and x < y);
             }
         };
-        std.mem.sort(u32, order, ByRoot{ .root = parent }, ByRoot.lessThan);
+        std.mem.sort(u32, order.items, ByFirst{ .first = root_of }, ByFirst.lessThan);
+        try self.indexFragments();
+        self.in_group = try .initEmpty(self.allocator, n);
         var start: usize = 0;
-        while (start < n) {
+        while (start < order.items.len) {
             var end = start + 1;
-            while (end < n and parent[order[end]] == parent[order[start]]) end += 1;
+            while (end < order.items.len and root_of[order.items[end]] == root_of[order.items[start]]) end += 1;
             defer start = end;
-            const group = order[start..end];
-            if (group.len < 2) continue;
+            const group = order.items[start..end];
+            for (group) |node| self.in_group.set(node);
+            defer for (group) |node| self.in_group.unset(node);
             const taken = try self.representative(group, n_a, diag);
             for (group) |node| {
                 const face = nodeFace(node, n_a);
@@ -1679,6 +1728,44 @@ const Provenance = struct {
                 self.middle_of[face.operand][face.face] = taken.middle;
             }
         }
+    }
+
+    /// The node of face `face`'s plane record among both operands' (`samePlanes`), the
+    /// second operand's after the first's `r_a`.
+    fn recordNode(p: *const pave.Paves, face: Face, r_a: u32) u32 {
+        const index = p.operands[face.operand].face(types.FaceIndex.of(face.face)).surface.index;
+        return if (face.operand == 0) index else r_a + index;
+    }
+
+    /// Each operand face's fragments, in index order (`fragmentsOf`): a group's faces read
+    /// theirs without walking every fragment per face.
+    fn indexFragments(self: *Provenance) Error!void {
+        const items = self.fragments.items.items;
+        for (0..2) |k| {
+            self.fragment_start[k] = try self.allocator.alloc(u32, self.paves.operands[k].faces.items.len + 1);
+            @memset(self.fragment_start[k], 0);
+        }
+        for (items) |f| self.fragment_start[f.operand][f.face + 1] += 1;
+        var at: u32 = 0;
+        for (0..2) |k| for (self.fragment_start[k]) |*start| {
+            at += start.*;
+            start.* = at;
+        };
+        self.fragment_order = try self.allocator.alloc(u32, items.len);
+        // Each face's next slot, each fragment placed there in index order
+        var fill: [2][]u32 = .{ &.{}, &.{} };
+        defer for (fill) |list| self.allocator.free(list);
+        for (0..2) |k| fill[k] = try self.allocator.dupe(u32, self.fragment_start[k][0 .. self.fragment_start[k].len - 1]);
+        for (items, 0..) |f, i| {
+            self.fragment_order[fill[f.operand][f.face]] = @intCast(i);
+            fill[f.operand][f.face] += 1;
+        }
+    }
+
+    /// Face `g`'s fragments, in index order (`indexFragments`).
+    fn fragmentsOf(self: *const Provenance, g: Face) []const u32 {
+        const starts = self.fragment_start[g.operand];
+        return self.fragment_order[starts[g.face]..starts[g.face + 1]];
     }
 
     /// The group's plane (`samePlanes`), the face whose record it takes first in the run of
@@ -1700,12 +1787,18 @@ const Provenance = struct {
         // Planes whose holding the group is the tolerance to rounding (D27)
         var undecided: std.ArrayList(struct { candidate: PlaneCandidate, comparison: canonical.Comparison }) = .empty;
         defer undecided.deinit(self.allocator);
+        // One candidate per record and way it faces: the faces of one operand on one record
+        // facing alike are one plane to the tie rule but for their indices, the lowest first
+        var seen: std.AutoHashMapUnmanaged(struct { operand: u1, record: u32, same_sense: bool }, void) = .empty;
+        defer seen.deinit(self.allocator);
         for (group) |candidate| {
             const c = nodeFace(candidate, n_a);
+            const face = p.operands[c.operand].face(types.FaceIndex.of(c.face));
+            if ((try seen.getOrPut(self.allocator, .{ .operand = c.operand, .record = face.surface.index, .same_sense = face.same_sense })).found_existing) continue;
             const candidate_plane = planeOf(p.operands[c.operand], c.face);
             var tally: canonical.Tally = .{};
             for (points.items) |pt| tally.add(canonical.Comparison.distance(@abs(candidate_plane.height(pt.at)), incidence.reach(p.tol, pt.gap), canonical.magnitude(&.{ pt.at, candidate_plane.frame.origin })));
-            const taken: PlaneCandidate = .{ .face = c, .plane = candidate_plane, .moved = self.moved(group, n_a, candidate_plane) };
+            const taken: PlaneCandidate = .{ .face = c, .plane = candidate_plane, .moved = self.moved(n_a, candidate_plane) };
             switch (tally.verdict()) {
                 .same => try holding.append(self.allocator, taken),
                 .at_tolerance => |comparison| try undecided.append(self.allocator, .{ .candidate = taken, .comparison = comparison }),
@@ -1718,7 +1811,7 @@ const Provenance = struct {
         const start: u32 = @intCast(self.alike_faces.items.len);
         const picked_order = try self.pick(group, n_a, holding.items, centroid, &self.alike_faces, diag);
         const pressed = picked_order.pressed;
-        const keeps = self.keepsAny(group, n_a);
+        const keeps = self.keepsAny(n_a);
         // The planes alike, and their middle where they are not one plane (a group nothing
         // of which is kept gives no face its plane, and takes none)
         const middle: ?surfaces.Plane = if (keeps and self.alike_faces.items.len > start) self.middleOf(self.alike_faces.items[start..], centroid) else null;
@@ -2021,6 +2114,35 @@ const Provenance = struct {
                 for (on.items) |m| on_group.set(m);
             }
         }
+        // The features that may come near: the vertices and edges within reach of the
+        // plane or crossing it, found once, in order (a group of a faceted cap's every
+        // triangle, each a member, asks them all)
+        var near_vertices: [2]std.ArrayList(u32) = .{ .empty, .empty };
+        var near_edges: [2]std.ArrayList(u32) = .{ .empty, .empty };
+        defer for (&near_vertices, &near_edges) |*v, *e| {
+            v.deinit(p.allocator);
+            e.deinit(p.allocator);
+        };
+        for (p.operands, 0..) |other, k| {
+            for (other.vertices.items, 0..) |v, vi| {
+                const m = p.vertex_of[k][vi];
+                if (v.tombstone or m == pave.NONE or on_group.isSet(m)) continue;
+                const q = other.point(types.VertexIndex.of(vi));
+                if (reachOf(target, q, target.height(q), incidence.reach(p.tol, v.gap)) == .apart) continue;
+                try near_vertices[k].append(p.allocator, @intCast(vi));
+            }
+            edges: for (other.edges.items, 0..) |e, ei| {
+                if (e.flags.tombstone or e.flags.degenerate or e.coedge == .none or e.curve.kind != .line) continue;
+                for (p.edge_paves[k][ei].items) |at| if (on_group.isSet(at.vertex)) continue :edges;
+                const a = other.point(e.start);
+                const b = other.point(e.end);
+                const reach = planar_faces.edgeReach(other, &e, p.tol);
+                const ha = target.height(a);
+                const hb = target.height(b);
+                if (beyond(target, a, ha, reach) and beyond(target, b, hb, reach) and (ha > 0) == (hb > 0)) continue;
+                try near_edges[k].append(p.allocator, @intCast(ei));
+            }
+        }
         for (group) |member| {
             const g = nodeFace(member, n_a);
             const body = p.operands[g.operand];
@@ -2028,20 +2150,17 @@ const Provenance = struct {
             if (std.meta.eql(own.frame.origin, target.frame.origin) and std.meta.eql(own.frame.z, target.frame.z)) continue;
             const f = types.FaceIndex.of(g.face);
             for (p.operands, 0..) |other, k| {
-                for (other.vertices.items, 0..) |v, vi| {
-                    const m = p.vertex_of[k][vi];
-                    if (v.tombstone or m == pave.NONE or on_group.isSet(m)) continue;
+                for (near_vertices[k].items) |vi| {
+                    const v = other.vertices.items[vi];
                     if (pressOf(g, try self.brought(body, f, own, target, other.point(types.VertexIndex.of(vi)), incidence.reach(p.tol, v.gap), .measured, diag), &to_rounding)) |press| return press;
                 }
-                edges: for (other.edges.items, 0..) |e, ei| {
-                    if (e.flags.tombstone or e.flags.degenerate or e.coedge == .none or e.curve.kind != .line) continue;
-                    for (p.edge_paves[k][ei].items) |at| if (on_group.isSet(at.vertex)) continue :edges;
+                for (near_edges[k].items) |ei| {
+                    const e = other.edges.items[ei];
                     const a = other.point(e.start);
                     const b = other.point(e.end);
                     const reach = planar_faces.edgeReach(other, &e, p.tol);
                     const ha = target.height(a);
                     const hb = target.height(b);
-                    if (beyond(target, a, ha, reach) and beyond(target, b, hb, reach) and (ha > 0) == (hb > 0)) continue;
                     // Where it crosses the plane, and where it crosses the face's boundary
                     if ((ha > 0) != (hb > 0)) {
                         if (pressOf(g, try self.brought(body, f, own, target, vec.lerp(a, b, ha / (ha - hb)), reach, .measured, diag), &to_rounding)) |press| return press;
@@ -2132,8 +2251,8 @@ const Provenance = struct {
         }
         try p.verticesOn(g.operand, g.face, &self.merged);
         for (self.merged.items) |m| try self.points.append(self.allocator, self.reaching(m));
-        for (self.fragments.items.items, self.keeps, 0..) |fragment, keep, i| {
-            if (keep == .drop or fragment.operand != g.operand or fragment.face != g.face) continue;
+        for (self.fragmentsOf(g)) |i| {
+            if (self.keeps[i] == .drop) continue;
             for (self.fragments.loopsOf(i)) |loop| {
                 const vertices = self.fragments.loopVertices(loop);
                 for (vertices, 0..) |x, j| {
@@ -2177,10 +2296,10 @@ const Provenance = struct {
         return .{ .surface = entry.value_ptr.*, .same_sense = vec.dot(record.outward(true), outward) > 0 };
     }
 
-    /// How far `target` moves the kept fragments of `group`'s faces over their area: the
-    /// volume between each fragment, in its own face's plane, and `target` (the height of
-    /// its area centroid times its area, a height over a plane being linear), as a mean
-    /// thickness; 0 for a group with nothing kept, and for a fragment its own plane holds.
+    /// How far `target` moves the kept fragments of the group's faces (`in_group`) over
+    /// their area: the volume between each fragment, in its own face's plane, and `target`
+    /// (the height of its area centroid times its area, a height over a plane being
+    /// linear), as a mean thickness; 0 for a group with nothing kept, and for a fragment its own plane holds.
     /// A region of both operands kept counts by both its copies, the one the result keeps
     /// (`classify.Classified.represents`, the first operand's where the faces are in one
     /// plane) and its twin: by the kept copy alone it moved nothing on the first operand's
@@ -2189,20 +2308,15 @@ const Provenance = struct {
     /// across the face one edge A ∪ B and two B ∪ A). Not the report's shift (the farthest corner times the area), which a hole's corners
     /// off the face's plane by their gaps charged to the face's own plane (a plate's side
     /// with a peg's face in it, 1e-5 out, took the peg's plane).
-    fn moved(self: *const Provenance, group: []const u32, n_a: u32, target: surfaces.Plane) f64 {
+    fn moved(self: *const Provenance, n_a: u32, target: surfaces.Plane) f64 {
         var volume: f64 = 0;
         var area: f64 = 0;
         for (self.fragments.items.items, 0..) |fragment, i| {
-            if (!self.counted(i)) continue;
-            for (group) |member| {
-                const g = nodeFace(member, n_a);
-                if (g.operand != fragment.operand or g.face != fragment.face) continue;
-                const own = planeOf(self.paves.operands[g.operand], g.face);
-                const at = areaCentroid(self.paves, self.fragments, i, own) orelse break;
-                volume += at.area * @abs(target.height(at.centroid));
-                area += at.area;
-                break;
-            }
+            if (!self.counted(i) or !self.in_group.isSet(faceNode(fragment.operand, fragment.face, n_a))) continue;
+            const own = planeOf(self.paves.operands[fragment.operand], fragment.face);
+            const at = areaCentroid(self.paves, self.fragments, i, own) orelse continue;
+            volume += at.area * @abs(target.height(at.centroid));
+            area += at.area;
         }
         return if (area > 0) volume / area else 0;
     }
@@ -2215,15 +2329,11 @@ const Provenance = struct {
         return self.keeps[i] != .drop or (twin != classify.NONE and self.keeps[twin] != .drop);
     }
 
-    /// Whether the result keeps any fragment of `group`'s faces (`counted`): else the plane
-    /// the group takes is no face's.
-    fn keepsAny(self: *const Provenance, group: []const u32, n_a: u32) bool {
+    /// Whether the result keeps any fragment of the group's faces (`in_group`, `counted`):
+    /// else the plane the group takes is no face's.
+    fn keepsAny(self: *const Provenance, n_a: u32) bool {
         for (self.fragments.items.items, 0..) |fragment, i| {
-            if (!self.counted(i)) continue;
-            for (group) |member| {
-                const g = nodeFace(member, n_a);
-                if (g.operand == fragment.operand and g.face == fragment.face) return true;
-            }
+            if (self.counted(i) and self.in_group.isSet(faceNode(fragment.operand, fragment.face, n_a))) return true;
         }
         return false;
     }
@@ -2261,6 +2371,11 @@ const Provenance = struct {
 
     fn nodeFace(node: u32, n_a: u32) Face {
         return if (node < n_a) .{ .operand = 0, .face = node } else .{ .operand = 1, .face = node - n_a };
+    }
+
+    /// The node of face `face` of `operand` (`nodeFace`'s inverse).
+    fn faceNode(operand: u1, face: u32, n_a: u32) u32 {
+        return if (operand == 0) face else n_a + face;
     }
 
     fn planeOf(body: *const Body, face: u32) surfaces.Plane {

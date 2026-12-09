@@ -35,6 +35,7 @@ const pipeline = @import("pipeline.zig");
 const helpers = @import("pipeline_test.zig");
 const oracle = @import("oracle_test.zig");
 const test_moves = @import("../test_moves.zig");
+const Vec3 = vec.Vec3;
 const Vec2 = [2]f64;
 const Op = pipeline.Op;
 const Diagnostics = diagnostics.Diagnostics;
@@ -63,6 +64,42 @@ const STEPS = 4;
 /// neighbours' line at the crossover).
 const SWEEP_SIDES = [_]u32{ 400, 443, 444, 445, 446, 500 };
 const SWEEP_RADII = [_]f64{ 0.1, 0.2, 1, 5 };
+/// A 2 × 2 × 1 box of twelve triangles, as a faceted import gives it (each cap two
+/// triangles on one plane record, two faces), and a box beside it touching its side
+/// x = 2, flush with both caps.
+const FACETED_BOX_POINTS = [_]Vec3{ .{ 0, 0, 0 }, .{ 2, 0, 0 }, .{ 2, 2, 0 }, .{ 0, 2, 0 }, .{ 0, 0, 1 }, .{ 2, 0, 1 }, .{ 2, 2, 1 }, .{ 0, 2, 1 } };
+const FACETED_BOX_TRIANGLES = [_][3]u32{
+    .{ 0, 2, 1 }, .{ 0, 3, 2 }, .{ 4, 5, 6 }, .{ 4, 6, 7 },
+    .{ 0, 1, 5 }, .{ 0, 5, 4 }, .{ 1, 2, 6 }, .{ 1, 6, 5 },
+    .{ 2, 3, 7 }, .{ 2, 7, 6 }, .{ 3, 0, 4 }, .{ 3, 4, 7 },
+};
+const BESIDE_FACETED_BOX = [2]Vec3{ .{ 2, 0.5, 0 }, .{ 3, 1.5, 1 } };
+/// A faceted prism's caps: a fan from the middle to a ring of this many corners at half
+/// the radius, then strips from the ring to the rim (no corner with more faces than the
+/// boolean takes about one vertex).
+const RING_CORNERS: u32 = 32;
+/// The faceted family's prisms: a fan-capped one of a few sides and the ring-and-fan
+/// 444-gon, both of radius 1.
+const FAN_SHAPE: Shape = .{ .n = 12, .r = 1 };
+const RING_SHAPE: Shape = .{ .n = CROSSOVER_SIDES, .r = 1 };
+/// The faceted box's partners, each a box: beside it flush with both caps
+/// (`BESIDE_FACETED_BOX`), across its side flush with both caps, sunk into its top flush
+/// with it over one triangle of the cap only, and standing on its top.
+const FACETED_BOX_PARTNERS = [_][2]Vec3{
+    BESIDE_FACETED_BOX,
+    .{ .{ 1.5, 0.5, 0 }, .{ 3, 1.5, 1 } },
+    .{ .{ 1.2, 0.2, 0.5 }, .{ 1.8, 0.8, 1 } },
+    .{ .{ 0.5, 0.5, 1 }, .{ 1.5, 1.5, 2 } },
+};
+/// The prisms' partners (`PrismPartner`), by the prism's apothem and side: beside side 0 flush with
+/// both caps, across the rim flush with both caps, sunk into the top flush with it over
+/// part of the cap (across the 444-gon's ring), and standing on the top.
+const PRISM_PARTNERS = [_]PrismPartner{
+    .{ .x = .{ .{ 0, 0 }, .{ 0, TOOTH_LENGTH } }, .y_sides = 0.25, .z = .{ 0, HEIGHT } },
+    .{ .x = .{ .{ 0, -0.3 }, .{ 0, TOOTH_LENGTH } }, .y = 0.2, .z = .{ 0, HEIGHT } },
+    .{ .x = .{ .{ -1, -0.2 }, .{ -1, 0.7 } }, .y = 0.2, .z = .{ HEIGHT / 2, HEIGHT } },
+    .{ .x = .{ .{ -1, -0.3 }, .{ -1, 0.3 } }, .y = 0.3, .z = .{ HEIGHT, 1.5 * HEIGHT } },
+};
 
 const Kind = enum { teeth, flats };
 
@@ -516,4 +553,207 @@ test "n-gon prisms: the sweep's cases are its sides by its radii, both chains" {
         try testing.expectEqual(SWEEP_SIDES[i / SWEEP_RADII.len % SWEEP_SIDES.len], e.case.shape.n);
         try testing.expectEqual(SWEEP_RADII[i % SWEEP_RADII.len], e.case.shape.r);
     }
+}
+
+/// The prism of `shape` as a faceted import gives it: triangles over the polygon's
+/// corners and a ring at half its radius, each side two triangles (`primitives.polyhedron`:
+/// the triangles of one plane share its record, each its own face).
+fn facetedPrism(shape: Shape, diag: *Diagnostics) !Body {
+    const a = talloc.allocator();
+    const n = shape.n;
+    const rim = try corners(shape);
+    defer a.free(rim);
+    const m = RING_CORNERS;
+    const per_cap = n + m + 1;
+    const points = try a.alloc(Vec3, 2 * per_cap);
+    defer a.free(points);
+    const ring_at = try a.alloc(u32, m + 1);
+    defer a.free(ring_at);
+    for (ring_at, 0..) |*at, i| at.* = @intCast(i * n / m);
+    for (0..2) |cap| {
+        const z: f64 = @as(f64, @floatFromInt(cap)) * HEIGHT;
+        const base = cap * per_cap;
+        for (rim, 0..) |p, j| points[base + j] = .{ p[0], p[1], z };
+        for (0..m) |i| points[base + n + i] = .{ rim[ring_at[i]][0] / 2, rim[ring_at[i]][1] / 2, z };
+        points[base + n + m] = .{ 0, 0, z };
+    }
+    var triangles: std.ArrayList([3]u32) = .empty;
+    defer triangles.deinit(a);
+    for (0..2) |cap| {
+        const base: u32 = @intCast(cap * per_cap);
+        const up = cap == 1;
+        for (0..m) |i_| {
+            const i: u32 = @intCast(i_);
+            const ring = base + n + i;
+            const ring_next = base + n + (i + 1) % m;
+            try triangles.append(a, facing(up, .{ base + n + m, ring, ring_next }));
+            var j = ring_at[i];
+            while (j < ring_at[i + 1]) : (j += 1) try triangles.append(a, facing(up, .{ ring, base + j, base + (j + 1) % n }));
+            try triangles.append(a, facing(up, .{ ring, base + ring_at[i + 1] % n, ring_next }));
+        }
+    }
+    const top: u32 = @intCast(per_cap);
+    for (0..n) |j_| {
+        const j: u32 = @intCast(j_);
+        const k = (j + 1) % n;
+        try triangles.append(a, .{ j, k, top + k });
+        try triangles.append(a, .{ j, top + k, top + j });
+    }
+    return primitives.polyhedron(a, tol, points, triangles.items, diag);
+}
+
+/// A cap's triangle counter-clockwise seen from above, facing up or turned down.
+fn facing(up: bool, t: [3]u32) [3]u32 {
+    return if (up) t else .{ t[0], t[2], t[1] };
+}
+
+test "n-gon prisms: a box of triangles and a box beside it, flush with its caps, are united alike either way round" {
+    // Faceted ∪ box takes one plane record for each cap's group and merges each cap into
+    // one face: 16 vertices, 24 edges, 10 faces. Box ∪ faceted takes the box's record for
+    // the group (the planes tie exactly, so by the operands' order), which holds only the
+    // triangle the box touches; the cap's other triangle keeps the faceted box's record and
+    // the two stay faces apart across the diagonal: 26 edges, 12 faces
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var faceted = try helpers.polyhedron(&FACETED_BOX_POINTS, &FACETED_BOX_TRIANGLES);
+    defer faceted.deinit();
+    var beside = try helpers.box(BESIDE_FACETED_BOX[0], BESIDE_FACETED_BOX[1]);
+    defer beside.deinit();
+    var forward = try helpers.sound(&faceted, &beside, .@"union");
+    defer forward.deinit();
+    try oracle.expectSwappedAlike(&faceted, &beside, .@"union", &forward, &diag);
+}
+
+test "n-gon prisms: a faceted 444-gon prism and the first tooth are united alike either way round" {
+    // The probe's teeth chain on a faceted import of the 444-gon of radius 1: forward 888
+    // vertices and 446 faces, the other way round 892 and 448, each cap two faces (one of
+    // the tooth's record and one of the prism's)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const shape: Shape = .{ .n = CROSSOVER_SIDES, .r = 1 };
+    var faceted = try facetedPrism(shape, &diag);
+    defer faceted.deinit();
+    var tooth = try flushBox(chainOf(.teeth, shape)[0].rect);
+    defer tooth.deinit();
+    var forward = try helpers.sound(&faceted, &tooth, .@"union");
+    defer forward.deinit();
+    try oracle.expectSwappedAlike(&faceted, &tooth, .@"union", &forward, &diag);
+}
+
+/// A box partner of a faceted prism: its x span, each end `(1 + k)·a + d` of its pair
+/// `{k, d}` and the prism's apothem `a` (k 0 from side 0's plane, −1 from the middle); its
+/// half width in y, in sides (`y_sides`) and absolute (`y`); its z span.
+const PrismPartner = struct {
+    x: [2][2]f64,
+    y_sides: f64 = 0,
+    y: f64 = 0,
+    z: [2]f64,
+
+    fn box(self: PrismPartner, shape: Shape) !Body {
+        const a = shape.apothem();
+        const w = self.y + self.y_sides * shape.side();
+        const x = [2]f64{ (1 + self.x[0][0]) * a + self.x[0][1], (1 + self.x[1][0]) * a + self.x[1][1] };
+        return helpers.box(.{ x[0], -w, self.z[0] }, .{ x[1], w, self.z[1] });
+    }
+};
+
+/// The prism of `shape` with each cap a fan of triangles from its middle to the rim, each
+/// side two triangles (`primitives.polyhedron`: a plane's triangles one record).
+fn fanPrism(shape: Shape, diag: *Diagnostics) !Body {
+    const a = talloc.allocator();
+    const n = shape.n;
+    const rim = try corners(shape);
+    defer a.free(rim);
+    const points = try a.alloc(Vec3, 2 * (n + 1));
+    defer a.free(points);
+    for (0..2) |cap| {
+        const z: f64 = @as(f64, @floatFromInt(cap)) * HEIGHT;
+        for (rim, 0..) |p, j| points[cap * (n + 1) + j] = .{ p[0], p[1], z };
+        points[cap * (n + 1) + n] = .{ 0, 0, z };
+    }
+    var triangles: std.ArrayList([3]u32) = .empty;
+    defer triangles.deinit(a);
+    const top = n + 1;
+    for (0..n) |j_| {
+        const j: u32 = @intCast(j_);
+        const k = (j + 1) % n;
+        try triangles.append(a, facing(false, .{ n, j, k }));
+        try triangles.append(a, facing(true, .{ top + n, top + j, top + k }));
+        try triangles.append(a, .{ j, k, top + k });
+        try triangles.append(a, .{ j, top + k, top + j });
+    }
+    return primitives.polyhedron(a, tol, points, triangles.items, diag);
+}
+
+/// Each operation of `a` and `b`, made sound by the checker or refused, either way round,
+/// under every move of `test_moves.MOVES`: in place every one made; the union and the
+/// intersection alike either way round in every frame; mirrored exactly as unmirrored,
+/// turned and far out as their base or refused (`movedAlike`). The failures printed and
+/// counted in `failures`.
+fn expectFacetedAlike(name: []const u8, a: *const Body, b: *const Body, failures: *usize) !void {
+    var outcomes: [test_moves.MOVES.len][oracle.OPS.len][2]Outcome = undefined;
+    for (test_moves.MOVES, &outcomes) |move, *frame| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var ma = try transform.transform(talloc.allocator(), a, &move.affine, .{}, &diag);
+        defer ma.deinit();
+        var mb = try transform.transform(talloc.allocator(), b, &move.affine, .{}, &diag);
+        defer mb.deinit();
+        for (oracle.OPS, frame) |op, *both| both.* = .{ try outcomeOf(&ma, &mb, op, null), try outcomeOf(&mb, &ma, op, null) };
+    }
+    for (test_moves.MOVES, outcomes) |move, frame| for (oracle.OPS, frame, outcomes[0], outcomes[move.base]) |op, both, in_place, base| {
+        if (move.base == 0 and move.exact() and !move.mirrored) for (in_place) |x| if (x == .refused) {
+            failures.* += 1;
+            std.debug.print("{s}, {t} in place: {f}\n", .{ name, op, x });
+        };
+        if (op != .difference and !std.meta.eql(both[0], both[1])) {
+            failures.* += 1;
+            std.debug.print("{s}, {t}, {s}: {f}, the other way round {f}\n", .{ name, op, move.name, both[0], both[1] });
+        }
+        for (both, base, 0..) |got, want, s| if (!movedAlike(move, want, got)) {
+            failures.* += 1;
+            std.debug.print("{s}, {t}{s}, {s}: {f}, its base {f}\n", .{ name, op, if (s == 1) " the other way round" else "", move.name, got, want });
+        };
+    };
+}
+
+test "n-gon prisms: faceted solids and boxes flush with their caps, across them, over part of a cap or on it, made alike either way round wherever they lie" {
+    // The family about the two cases above: a box of triangles, a fan-capped 12-gon and the
+    // ring-and-fan 444-gon, each cap one plane record of many faces, with boxes flush with
+    // both caps beside or across a side, sunk flush into the top over part of it (over one
+    // of the box's two top triangles alone), and standing on it. Where a group of the caps
+    // takes a record, every face on the record it replaces takes it too (OCCT's same-domain
+    // faces), so the result is one either way round: every operation made in place, the
+    // union and the intersection alike either way round, under every move
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var failures: usize = 0;
+    var faceted = try helpers.polyhedron(&FACETED_BOX_POINTS, &FACETED_BOX_TRIANGLES);
+    defer faceted.deinit();
+    for (FACETED_BOX_PARTNERS, 0..) |corners_of, i| {
+        var partner = try helpers.box(corners_of[0], corners_of[1]);
+        defer partner.deinit();
+        var name_buffer: [64]u8 = undefined;
+        try expectFacetedAlike(try std.fmt.bufPrint(&name_buffer, "the box of triangles, partner {d}", .{i}), &faceted, &partner, &failures);
+    }
+    var fan = try fanPrism(FAN_SHAPE, &diag);
+    defer fan.deinit();
+    var ring = try facetedPrism(RING_SHAPE, &diag);
+    defer ring.deinit();
+    for ([_]struct { body: *const Body, shape: Shape, name: []const u8 }{
+        .{ .body = &fan, .shape = FAN_SHAPE, .name = "the fan-capped 12-gon" },
+        .{ .body = &ring, .shape = RING_SHAPE, .name = "the ring-and-fan 444-gon" },
+    }) |prism_case| for (PRISM_PARTNERS, 0..) |partner_of, i| {
+        var partner = try partner_of.box(prism_case.shape);
+        defer partner.deinit();
+        var name_buffer: [64]u8 = undefined;
+        try expectFacetedAlike(try std.fmt.bufPrint(&name_buffer, "{s}, partner {d}", .{ prism_case.name, i }), prism_case.body, &partner, &failures);
+    };
+    try testing.expectEqual(0, failures);
 }

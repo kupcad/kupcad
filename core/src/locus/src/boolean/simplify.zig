@@ -108,8 +108,8 @@ pub fn run(body: *Body, diag: *Diagnostics, log: ?*Log) Error!void {
 /// Whether faces `f` and `g` may be one face: of one attribute, on one surface record the
 /// same way. The record is the pipeline's (D28, `pipeline.Provenance`): the fragments of
 /// one face of an operand share that face's, and the faces the paves found in one plane
-/// (`Paves.coplanar`) share their group's, so one record is one plane as the paves decided
-/// it, and nothing else is one plane. Decided here again by geometry (the normals within
+/// (`Paves.coplanar`), with every face on a record of theirs, share their group's, so one
+/// record is one plane as the paves decided it, and nothing else is one plane. Decided here again by geometry (the normals within
 /// the angular tolerance, each face's corners within the intersection tolerance of the
 /// other's plane; OCCT's `UnifySameDomain` asks 1e-12 rad and is no step of its boolean),
 /// two faces of one operand were made one where a cut left little of them: a flat
