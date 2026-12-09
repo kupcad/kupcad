@@ -14,8 +14,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const testing = std.testing;
 const Body = @import("../topology/body.zig").Body;
-const step_write = @import("../io/step_write.zig");
-const decompose = @import("../construct/decompose.zig");
+const Exported = @import("../io/step_audit_test.zig").Exported;
 const mass = @import("../measure/mass.zig");
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 
@@ -41,21 +40,9 @@ pub fn add(body: *const Body, what: []const u8, gap: f64, shift: f64) !void {
     const io = testing.io;
     var diag = Diagnostics.init(allocator);
     defer diag.deinit();
-    var parts: []Body = &.{};
-    defer {
-        for (parts) |*p| p.deinit();
-        allocator.free(parts);
-    }
-    var bodies: std.ArrayList(*const Body) = .empty;
-    defer bodies.deinit(allocator);
-    if (step_write.writesWhole(body)) {
-        try bodies.append(allocator, body);
-    } else {
-        parts = try decompose.decompose(allocator, body, .{}, &diag);
-        for (parts) |*p| try bodies.append(allocator, p);
-    }
-    const text = try step_write.write(allocator, bodies.items);
-    defer allocator.free(text);
+    var exported = try Exported.of(allocator, body);
+    defer exported.deinit();
+    const text = exported.text;
     const m = try mass.mass(body, .{}, &diag);
     var solids: usize = 0;
     for (body.shells.items) |s| solids += @intFromBool(!s.tombstone and s.kind == .outer);

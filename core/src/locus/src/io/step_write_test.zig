@@ -10,6 +10,7 @@ const types = @import("../topology/types.zig");
 const Body = @import("../topology/body.zig").Body;
 const helpers = @import("../boolean/pipeline_test.zig");
 const decompose = @import("../construct/decompose.zig");
+const step_audit = @import("step_audit_test.zig");
 
 const tol = Tolerance.fromZone(1e-5);
 
@@ -27,6 +28,7 @@ test "step: the header's FILE_NAME has ISO 10303-21's seven parameters, its auth
     defer b.deinit();
     const text = try step_write.write(testing.allocator, &.{&b});
     defer testing.allocator.free(text);
+    try step_audit.expectKept(text, &.{&b});
     const start = (std.mem.indexOf(u8, text, "\nFILE_NAME(") orelse return error.TestUnexpectedResult) + "\nFILE_NAME(".len;
     const end = std.mem.indexOfPos(u8, text, start, ");\n") orelse return error.TestUnexpectedResult;
     // The parameters, split at the commas outside parentheses and strings
@@ -68,6 +70,7 @@ test "step: a box is one solid of eight vertices, twelve edges, six faces, writt
     defer b.deinit();
     const text = try step_write.write(testing.allocator, &.{&b});
     defer testing.allocator.free(text);
+    try step_audit.expectKept(text, &.{&b});
     try testing.expect(std.mem.startsWith(u8, text, "ISO-10303-21;\nHEADER;"));
     try testing.expect(std.mem.endsWith(u8, text, "ENDSEC;\nEND-ISO-10303-21;\n"));
     try testing.expectEqual(@as(usize, 8), count(text, "=VERTEX_POINT("));
@@ -111,6 +114,7 @@ test "step: a solid with a void is a BREP_WITH_VOIDS, the void its cavity's own 
     const written = try step_write.writeReported(testing.allocator, &.{&hollow});
     defer testing.allocator.free(written.text);
     const text = written.text;
+    try step_audit.expectKept(text, &.{&hollow});
     try testing.expectEqual(@as(usize, 1), count(text, "=BREP_WITH_VOIDS("));
     try testing.expectEqual(@as(usize, 0), count(text, "=MANIFOLD_SOLID_BREP("));
     try testing.expectEqual(@as(usize, 2), count(text, "=CLOSED_SHELL("));
@@ -140,6 +144,7 @@ test "step: a solid with a void is a BREP_WITH_VOIDS, the void its cavity's own 
     for (pieces, &bodies) |*piece, *b| b.* = piece;
     const both = try step_write.writeReported(testing.allocator, &bodies);
     defer testing.allocator.free(both.text);
+    try step_audit.expectKept(both.text, &bodies);
     try testing.expectEqual(@as(usize, 1), count(both.text, "=BREP_WITH_VOIDS("));
     try testing.expectEqual(@as(usize, 1), count(both.text, "=MANIFOLD_SOLID_BREP("));
     try testing.expectEqual(@as(usize, 2), both.report.solids);
@@ -163,6 +168,7 @@ test "step: a cylinder writes its circles and cylindrical surface; two bodies; a
     defer c.deinit();
     const text = try step_write.write(testing.allocator, &.{&c});
     defer testing.allocator.free(text);
+    try step_audit.expectKept(text, &.{&c});
     try testing.expectEqual(@as(usize, 4), count(text, "=VERTEX_POINT("));
     try testing.expectEqual(@as(usize, 6), count(text, "=EDGE_CURVE("));
     try testing.expectEqual(@as(usize, 4), count(text, "=CIRCLE("));
@@ -176,6 +182,7 @@ test "step: a cylinder writes its circles and cylindrical surface; two bodies; a
     defer b.deinit();
     const two = try step_write.write(testing.allocator, &.{ &c, &b });
     defer testing.allocator.free(two);
+    try step_audit.expectKept(two, &.{ &c, &b });
     try testing.expectEqual(@as(usize, 2), count(two, "=MANIFOLD_SOLID_BREP("));
     try testing.expect(count(two, "ADVANCED_BREP_SHAPE_REPRESENTATION('',(#17,#18)") == 1);
 
@@ -194,6 +201,7 @@ test "step: a cone narrowing along its axis is written widening along the axis r
     defer narrowing.deinit();
     const text = try step_write.write(testing.allocator, &.{&narrowing});
     defer testing.allocator.free(text);
+    try step_audit.expectKept(text, &.{&narrowing});
     try testing.expectEqual(@as(usize, 2), count(text, "=CONICAL_SURFACE("));
     try testing.expectEqual(@as(usize, 2), count(text, ",2.,0.3217505543966422)"));
     try testing.expectEqual(@as(usize, 0), count(text, ",-0.3217505543966422)"));
@@ -204,6 +212,7 @@ test "step: a cone narrowing along its axis is written widening along the axis r
     defer widening.deinit();
     const up = try step_write.write(testing.allocator, &.{&widening});
     defer testing.allocator.free(up);
+    try step_audit.expectKept(up, &.{&widening});
     try testing.expectEqual(@as(usize, 2), count(up, ",1.,0.3217505543966422)"));
 }
 
@@ -224,6 +233,7 @@ test "step: a free-form edge is a B-spline curve; swept, a surface of linear ext
     try testing.expect(report.ok());
     const text = try step_write.write(testing.allocator, &.{&block});
     defer testing.allocator.free(text);
+    try step_audit.expectKept(text, &.{&block});
     // The bottom and top edges, and the surface's own generator
     try testing.expectEqual(@as(usize, 3), count(text, "=B_SPLINE_CURVE_WITH_KNOTS("));
     try testing.expectEqual(@as(usize, 1), count(text, "=SURFACE_OF_LINEAR_EXTRUSION("));
@@ -241,6 +251,7 @@ test "step: a free-form edge is a B-spline curve; swept, a surface of linear ext
     try testing.expect(ring_report.ok());
     const ring_text = try step_write.write(testing.allocator, &.{&ring});
     defer testing.allocator.free(ring_text);
+    try step_audit.expectKept(ring_text, &.{&ring});
     try testing.expectEqual(@as(usize, 2), count(ring_text, "=SURFACE_OF_REVOLUTION("));
     try testing.expectEqual(@as(usize, 2), count(ring_text, "=AXIS1_PLACEMENT("));
 }
@@ -256,6 +267,7 @@ test "step: a face on a B-spline surface, and a rational curve's weights" {
     try testing.expect(report.ok());
     const text = try step_write.write(testing.allocator, &.{&body});
     defer testing.allocator.free(text);
+    try step_audit.expectKept(text, &.{&body});
     try testing.expectEqual(@as(usize, 1), count(text, "=B_SPLINE_SURFACE_WITH_KNOTS("));
     try testing.expect(count(text, ",1,1,((#") == 1);
 
@@ -267,6 +279,7 @@ test "step: a face on a B-spline surface, and a rational curve's weights" {
     defer wedge.deinit();
     const wedge_text = try step_write.write(testing.allocator, &.{&wedge});
     defer testing.allocator.free(wedge_text);
+    try step_audit.expectKept(wedge_text, &.{&wedge});
     try testing.expectEqual(@as(usize, 3), count(wedge_text, "RATIONAL_B_SPLINE_CURVE("));
     try testing.expectEqual(@as(usize, 0), count(wedge_text, "=B_SPLINE_CURVE_WITH_KNOTS("));
 }
@@ -278,6 +291,7 @@ test "step: the report counts what was written and bounds what a reader may find
     defer box.deinit();
     const written = try step_write.writeReported(testing.allocator, &.{&box});
     defer testing.allocator.free(written.text);
+    try step_audit.expectKept(written.text, &.{&box});
     const r = written.report;
     try testing.expectEqual(@as(u32, 1), r.solids);
     try testing.expectEqual(@as(u32, 1), r.shells);
@@ -306,6 +320,7 @@ test "step: the report counts what was written and bounds what a reader may find
     sphere.vertex(types.VertexIndex.of(0)).gap = 1e-6;
     const spherical = try step_write.writeReported(testing.allocator, &.{&sphere});
     defer testing.allocator.free(spherical.text);
+    try step_audit.expectKept(spherical.text, &.{&sphere});
     try testing.expect(spherical.report.degenerate_edges > 0);
     try testing.expectEqual(spherical.report.faces, count(spherical.text, "=ADVANCED_FACE("));
     try testing.expect(spherical.report.error_bound >= 1e-6);
@@ -324,6 +339,7 @@ test "step: a coordinate too small or too large for decimals is written with an 
     defer moved.deinit();
     const text = try step_write.write(testing.allocator, &.{&moved});
     defer testing.allocator.free(text);
+    try step_audit.expectKept(text, &.{&moved});
     try testing.expect(count(text, "CARTESIAN_POINT('',(5.E-324,-1.E-300,0.))") > 0);
     try testing.expect(count(text, "CARTESIAN_POINT('',(5.E-324,-1.E-300,4.))") > 0);
     // Every REAL of the entities has a capital exponent (the header's description is text)
@@ -349,6 +365,7 @@ test "step: the uncertainty is what the checker allows a vertex off its curve, t
     b.vertices.items[0].gap = 5e-6;
     const written = try step_write.writeReported(testing.allocator, &.{&b});
     defer testing.allocator.free(written.text);
+    try step_audit.expectKept(written.text, &.{&b});
     try testing.expectApproxEqRel(tol.xsect + written.report.error_bound, try uncertaintyOf(written.text), 1e-12);
     try testing.expectApproxEqRel(@as(f64, 2.5e-5), try uncertaintyOf(written.text), 1e-6);
 }
@@ -438,6 +455,7 @@ test "step: a mirrored body's surfaces of revolution are written facing out, mir
         defer moved.deinit();
         const text = try step_write.write(testing.allocator, &.{&moved});
         defer testing.allocator.free(text);
+        try step_audit.expectKept(text, &.{&moved});
         var senses: std.ArrayList(bool) = .empty;
         defer senses.deinit(testing.allocator);
         try revolutionSenses(text, &senses);

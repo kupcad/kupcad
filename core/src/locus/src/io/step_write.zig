@@ -51,13 +51,34 @@ pub const Error = error{
 };
 
 /// The entity ids of the header; bodies start after them.
-const HEADER_ENTITIES: u32 = 16;
+pub const HEADER_ENTITIES: u32 = 16;
 /// The longest a REAL is written in decimals (`Real`): a coordinate's seventeen
 /// significant digits with the zeros to a point between 1e-30 and 1e30; past that, with
 /// an exponent (at most 24 characters).
 const REAL_DIGITS = 64;
 /// The rounding share of a coordinate the error bound allows a reader: 64 ulp.
 const READER_ULPS: f64 = 64.0 * std.math.floatEps(f64);
+
+/// The names of the entities the writer writes a body's topology with, and the point and
+/// representation they hang from: what the audit of its text (io/step_audit_test.zig)
+/// reads back.
+pub const Entity = struct {
+    pub const point = "CARTESIAN_POINT";
+    pub const vertex = "VERTEX_POINT";
+    pub const edge = "EDGE_CURVE";
+    pub const oriented_edge = "ORIENTED_EDGE";
+    pub const loop = "EDGE_LOOP";
+    pub const outer_bound = "FACE_OUTER_BOUND";
+    pub const bound = "FACE_BOUND";
+    pub const face = "ADVANCED_FACE";
+    pub const shell = "CLOSED_SHELL";
+    /// A void's shell, under orientation `.F.`
+    pub const oriented_shell = "ORIENTED_CLOSED_SHELL";
+    pub const solid = "MANIFOLD_SOLID_BREP";
+    pub const solid_with_voids = "BREP_WITH_VOIDS";
+    /// The header's representation, which lists the solids
+    pub const representation = "ADVANCED_BREP_SHAPE_REPRESENTATION";
+};
 
 /// What a STEP file holds and how far its geometry may be off (the module doc).
 pub const Report = struct {
@@ -98,7 +119,7 @@ const Writer = struct {
     }
 
     fn point(self: *Writer, p: Vec3) Error!u32 {
-        return self.emit("CARTESIAN_POINT('',({f},{f},{f}))", .{ real(p[0]), real(p[1]), real(p[2]) });
+        return self.emit(Entity.point ++ "('',({f},{f},{f}))", .{ real(p[0]), real(p[1]), real(p[2]) });
     }
 
     fn direction(self: *Writer, d: Vec3) Error!u32 {
@@ -191,8 +212,8 @@ pub fn writeReported(allocator: std.mem.Allocator, bodies: []const *const Body) 
         \\#7=PRODUCT('KupCAD Part','KupCAD Part','',(#8));
         \\#8=PRODUCT_CONTEXT('',#2,'mechanical');
         \\#9=PRODUCT_DEFINITION_CONTEXT('part definition',#2,'design');
-        \\#10=ADVANCED_BREP_SHAPE_REPRESENTATION('',(
-    , .{ r.solids, r.shells, r.faces, r.edges, r.vertices, r.error_bound }) catch return error.OutOfMemory;
+        \\
+    ++ "#10=" ++ Entity.representation ++ "('',(", .{ r.solids, r.shells, r.faces, r.edges, r.vertices, r.error_bound }) catch return error.OutOfMemory;
     for (0..n_solids) |i| {
         file.writer.print("{s}#{d}", .{ if (i > 0) "," else "", first_solid + @as(u32, @intCast(i)) }) catch return error.OutOfMemory;
     }
@@ -268,7 +289,7 @@ fn writeBody(w: *Writer, body: *const Body, first_solid_id: u32) Error!void {
     for (body.vertices.items, 0..) |v, i| {
         if (v.tombstone) continue;
         const p = try w.point(body.geometry.point(v.point));
-        vertex_ids[i] = try w.emit("VERTEX_POINT('',#{d})", .{p});
+        vertex_ids[i] = try w.emit(Entity.vertex ++ "('',#{d})", .{p});
         w.report.vertices += 1;
     }
     // Edges once, each with its curve
@@ -283,7 +304,7 @@ fn writeBody(w: *Writer, body: *const Body, first_solid_id: u32) Error!void {
             continue;
         }
         const curve_id = try writeCurve(w, body.geometry.curve(e.curve));
-        edge_ids[i] = try w.emit("EDGE_CURVE('',#{d},#{d},#{d},.T.)", .{ vertex_ids[@backingInt(e.start)], vertex_ids[@backingInt(e.end)], curve_id });
+        edge_ids[i] = try w.emit(Entity.edge ++ "('',#{d},#{d},#{d},.T.)", .{ vertex_ids[@backingInt(e.start)], vertex_ids[@backingInt(e.end)], curve_id });
         w.report.edges += 1;
     }
     // Faces: their loops of oriented edges, their surface, their bounds
@@ -310,14 +331,14 @@ fn writeBody(w: *Writer, body: *const Body, first_solid_id: u32) Error!void {
                 while (try coedges.next()) |c| {
                     const ce = body.coedge(c);
                     if (body.edge(ce.edge).flags.degenerate) continue;
-                    try oriented.append(allocator, try w.emit("ORIENTED_EDGE('',*,*,#{d},.{s}.)", .{ edge_ids[@backingInt(ce.edge)], if (ce.same_sense) "T" else "F" }));
+                    try oriented.append(allocator, try w.emit(Entity.oriented_edge ++ "('',*,*,#{d},.{s}.)", .{ edge_ids[@backingInt(ce.edge)], if (ce.same_sense) "T" else "F" }));
                 }
                 w.next += 1;
                 const loop_id = w.next;
-                w.out.writer.print("#{d}=EDGE_LOOP('',(", .{loop_id}) catch return error.OutOfMemory;
+                w.out.writer.print("#{d}=" ++ Entity.loop ++ "('',(", .{loop_id}) catch return error.OutOfMemory;
                 for (oriented.items, 0..) |id, k| w.out.writer.print("{s}#{d}", .{ if (k > 0) "," else "", id }) catch return error.OutOfMemory;
                 w.out.writer.writeAll("));\n") catch return error.OutOfMemory;
-                try bound_ids.append(allocator, try w.emit("{s}('',#{d},.{s}.)", .{ if (first) "FACE_OUTER_BOUND" else "FACE_BOUND", loop_id, if (reversed) "F" else "T" }));
+                try bound_ids.append(allocator, try w.emit("{s}('',#{d},.{s}.)", .{ if (first) Entity.outer_bound else Entity.bound, loop_id, if (reversed) "F" else "T" }));
                 first = false;
             }
             const surface = body.geometry.surface(face.surface);
@@ -326,7 +347,7 @@ fn writeBody(w: *Writer, body: *const Body, first_solid_id: u32) Error!void {
             const sense = (face.same_sense != written.flipped) != reversed;
             w.next += 1;
             const face_id = w.next;
-            w.out.writer.print("#{d}=ADVANCED_FACE('',(", .{face_id}) catch return error.OutOfMemory;
+            w.out.writer.print("#{d}=" ++ Entity.face ++ "('',(", .{face_id}) catch return error.OutOfMemory;
             for (bound_ids.items, 0..) |id, k| w.out.writer.print("{s}#{d}", .{ if (k > 0) "," else "", id }) catch return error.OutOfMemory;
             w.out.writer.print("),#{d},.{s}.);\n", .{ written.id, if (sense) "T" else "F" }) catch return error.OutOfMemory;
             try face_ids.append(allocator, face_id);
@@ -334,7 +355,7 @@ fn writeBody(w: *Writer, body: *const Body, first_solid_id: u32) Error!void {
         }
         w.next += 1;
         const shell_id = w.next;
-        w.out.writer.print("#{d}=CLOSED_SHELL('',(", .{shell_id}) catch return error.OutOfMemory;
+        w.out.writer.print("#{d}=" ++ Entity.shell ++ "('',(", .{shell_id}) catch return error.OutOfMemory;
         for (face_ids.items, 0..) |id, k| w.out.writer.print("{s}#{d}", .{ if (k > 0) "," else "", id }) catch return error.OutOfMemory;
         w.out.writer.writeAll("));\n") catch return error.OutOfMemory;
         w.report.shells += 1;
@@ -346,15 +367,15 @@ fn writeBody(w: *Writer, body: *const Body, first_solid_id: u32) Error!void {
     defer void_ids.deinit(allocator);
     for (body.shells.items, shell_ids) |shell, id| {
         if (shell.tombstone or shell.kind != .void) continue;
-        try void_ids.append(allocator, try w.emit("ORIENTED_CLOSED_SHELL('',*,#{d},.F.)", .{id}));
+        try void_ids.append(allocator, try w.emit(Entity.oriented_shell ++ "('',*,#{d},.F.)", .{id}));
     }
     var solid_id = first_solid_id;
     for (body.shells.items, shell_ids) |shell, shell_id| {
         if (shell.tombstone or shell.kind != .outer) continue;
         if (void_ids.items.len == 0) {
-            w.out.writer.print("#{d}=MANIFOLD_SOLID_BREP('',#{d});\n", .{ solid_id, shell_id }) catch return error.OutOfMemory;
+            w.out.writer.print("#{d}=" ++ Entity.solid ++ "('',#{d});\n", .{ solid_id, shell_id }) catch return error.OutOfMemory;
         } else {
-            w.out.writer.print("#{d}=BREP_WITH_VOIDS('',#{d},(", .{ solid_id, shell_id }) catch return error.OutOfMemory;
+            w.out.writer.print("#{d}=" ++ Entity.solid_with_voids ++ "('',#{d},(", .{ solid_id, shell_id }) catch return error.OutOfMemory;
             for (void_ids.items, 0..) |id, i| w.out.writer.print("{s}#{d}", .{ if (i > 0) "," else "", id }) catch return error.OutOfMemory;
             w.out.writer.writeAll("));\n") catch return error.OutOfMemory;
         }
