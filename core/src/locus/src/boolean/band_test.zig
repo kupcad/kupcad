@@ -25,6 +25,7 @@ const matrix = @import("matrix_test.zig");
 const section = @import("section.zig");
 const primitives = @import("../construct/primitives.zig");
 const check = @import("../topology/check.zig");
+const sweep = @import("../construct/sweep.zig");
 const Vec3 = vec.Vec3;
 const Affine = @import("../math/mat.zig").Affine;
 const Diagnostics = diagnostics.Diagnostics;
@@ -223,6 +224,21 @@ const KNIFE_FAR = [2]Vec3{ .{ -1, 0.25, 0.2 }, .{ -1, 0.25, -1 } };
 /// The wedge's corners, the knife edge's first, and its triangles wound outward.
 const KNIFE_CORNERS = [_]Vec3{ .{ 0, 0, 0 }, .{ 0, 1, 0 }, .{ 1, 0, KNIFE_OPEN / 2.0 }, .{ 1, 1, KNIFE_OPEN / 2.0 }, .{ 1, 0, -KNIFE_OPEN / 2.0 }, .{ 1, 1, -KNIFE_OPEN / 2.0 } };
 const KNIFE_TRIANGLES = [_][3]u32{ .{ 0, 3, 1 }, .{ 0, 2, 3 }, .{ 0, 5, 4 }, .{ 0, 1, 5 }, .{ 2, 5, 3 }, .{ 2, 4, 5 }, .{ 0, 4, 2 }, .{ 1, 3, 5 } };
+
+/// The prism and the tilted box of the test of a face's boundary within reach of a section
+/// through a corner off the other face (`pave.Filler.alongBoundary`): a unit square
+/// extruded up to z = 1, its front edge from u (0, 0) to w (1, 0) dented into the top at
+/// `DENT_AT` along it (a reflex corner, the tolerance in from the chord u–w). The box's
+/// bottom, its normal `DENT_TILT` from z toward −y, lies `DENT_UNDER` tolerances from u and
+/// w (on it by their distance) and `DENT_UNDER` + sin(`DENT_TILT`) tolerances from the
+/// dent (off it); the box spans `DENT_ACROSS` along x, `DENT_UP` along its bottom across
+/// x and `DENT_DEPTH` deep, so its edges keep far from the prism.
+const DENT_AT: f64 = 0.25;
+const DENT_UNDER: f64 = 0.5;
+const DENT_TILT: f64 = std.math.pi / 3.0;
+const DENT_ACROSS = [2]f64{ -1, 2 };
+const DENT_UP = [2]f64{ -1, 1 };
+const DENT_DEPTH: f64 = 1;
 
 /// One operation of a case in one frame: made (with how many warnings of the code a test
 /// watches), or refused with a code.
@@ -857,5 +873,41 @@ test "band: an edge within reach of a knife's two faces, its ends the reach from
         var tetrahedron = try helpers.tetrahedron(first, second, vec.add(first, KNIFE_FAR[0]), vec.add(first, KNIFE_FAR[1]));
         defer tetrahedron.deinit();
         try expectAtToleranceEverywhere(&knife, &tetrahedron, &OPS);
+    }
+}
+
+test "band: a face's boundary within reach of a section through a corner off the other face, the corner the reach from the section to rounding, is refused wherever it lies and either way round" {
+    // `pave.Filler.alongBoundary`: a section piece between two merged vertices on a face's
+    // boundary, its middle within reach of it, is joined along the boundary by a run whose
+    // every vertex between keeps within the vertices' reach of the piece (here the
+    // tolerance: u and w carry no gap); through a vertex off the other face, the run is
+    // reported and the piece refused beside the face (`below_feature_size`, find ex). The
+    // top's piece with the box's bottom runs from u to w, the top's boundary from u to w
+    // through the dent, the dent off the bottom (so not in the line's order, and u–w is
+    // asked); the loop's other way leaves the piece at once, so no walk is clean and the
+    // band alone decides. Read exactly, the dent within reach is refused
+    // `below_feature_size` and past it made, by the nudge in place and by the rounding far
+    // out
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    // The bottom's normal, out of the box, and its direction across x
+    const out: Vec3 = .{ 0, -@sin(DENT_TILT), @cos(DENT_TILT) };
+    const up: Vec3 = .{ 0, @cos(DENT_TILT), @sin(DENT_TILT) };
+    const at = vec.add(vec.scale(out, DENT_UNDER * tol.xsect), vec.Z3);
+    var corners: [8]Vec3 = undefined;
+    for (DENT_ACROSS, 0..) |a, i| for (DENT_UP, 0..) |b, j| for ([_]f64{ 0, DENT_DEPTH }, 0..) |t, l| {
+        corners[4 * i + 2 * j + l] = vec.add(at, vec.add(vec.scale(vec.X3, a), vec.add(vec.scale(up, b), vec.scale(out, t))));
+    };
+    var box = try hull_mod.hull(talloc.allocator(), tol, &corners, &diag);
+    defer box.deinit();
+    for (NUDGES) |nudge| {
+        errdefer std.debug.print("the dent nudged {e}\n", .{nudge});
+        var outline = try primitives.polygon(talloc.allocator(), tol, &.{ .{ 0, 0 }, .{ DENT_AT, tol.xsect + nudge }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } }, &diag);
+        defer outline.deinit();
+        var prism = try sweep.extrude(talloc.allocator(), &outline, vec.Z3, .{}, &diag);
+        defer prism.deinit();
+        try expectAtToleranceEverywhere(&prism, &box, &OPS);
     }
 }
