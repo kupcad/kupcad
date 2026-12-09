@@ -197,6 +197,15 @@ const WELD_STARTS = [_]usize{ 0, 3, 4, 7 };
 const FIND_TURNS = [_]f64{ 0, PI / 2.0, PI, 0.3, 0.014142253477512098 };
 const FIND_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 1e3, -2e3 }, .{ 1e5, -2e5 }, .{ 2e6, -3e6 } };
 const FIND_AREA_CLOSE: f64 = 1e-5;
+/// The tie family (find ik): the 2D chain fuzzer's triangle grown 2e-5 bevelled, then by
+/// `TIE_GROWTHS` square, each 45° corner of the bevel capped with ends within the zone
+/// past its offsets' (`Band.capEnd`): two ways as few merge each cap's pieces, one keeping
+/// the cap's first end, one its second, whose strays differ by 6.5e-11 through the runs
+/// on to the far ends of the offset lines; then bevelled `WELD_BEVEL` out (limit
+/// `WELD_LIMIT`); the loop started at each vertex, turned, mirrored and moved near and far.
+const TIE_TRIANGLE = [3]Vec2{ .{ 5, 3 }, .{ 2, 6 }, .{ 4, 2 } };
+const TIE_BEVEL: f64 = 2e-5;
+const TIE_GROWTHS = [_]f64{ 1.5e-5, 2e-5, 2.5e-5 };
 
 fn grown(sheet: *const Body, delta: f64, join: offset.Join, diag: *Diagnostics) !Body {
     return offset.offset(talloc.allocator(), sheet, delta, join, 2, .{}, diag);
@@ -1238,4 +1247,38 @@ fn weldRing(first: usize, angle: f64, mirror: mat.Affine, flips: bool, shift: Ve
 fn placedPoint(p: Vec2, turn: Vec2, mirror: mat.Affine, shift: Vec2) Vec2 {
     const m = mirror.point(.{ p[0], p[1], 0 });
     return movedPoint(.{ m[0], m[1] }, turn, shift);
+}
+
+test "offset: two ways of merging a cap's pieces as near their lines to the rounding far out take their middles in every placement, grown, capped and bevelled alike, turned, mirrored and moved whole (the find ik)" {
+    // The 2D chain fuzzer's find ik (2026-12-09): a triangle grown 2e-5 bevelled, then 2e-5
+    // square: each cap's pieces merge as few two ways, keeping the cap's first end or its
+    // second, the strays 6.5e-11 apart through the runs on to the offset lines' far ends.
+    // At this placement's band two ways in place (the band 1.4e-13 at (5, 3)), one tie at
+    // (1000, −2000), taking the middles: bevelled 1.5 out the sheet was 24.4855 in place and
+    // 24.5265 turned 0.014 and moved. Ways tie to the rounding at the largest coordinate
+    // the tolerance takes (`runs.Stray.tiesWith`, `canonical.tieToRounding`)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (TIE_GROWTHS) |growth| {
+        var want: ?f64 = null;
+        for (0..TIE_TRIANGLE.len) |first| for (FIND_TURNS) |angle| for (test_moves.PLANE_MIRRORS, 0..) |mirror, side| for (FIND_SHIFTS) |shift| {
+            errdefer std.debug.print("capped {e}, first vertex {d}, turned {d}, mirror {d}, shifted {any}: {f}\n", .{ growth, first, angle, side, shift, &diag });
+            const turn: Vec2 = .{ @cos(angle), @sin(angle) };
+            var ring: [TIE_TRIANGLE.len]Vec2 = undefined;
+            for (&ring, 0..) |*q, k| q.* = placedPoint(TIE_TRIANGLE[(first + k) % TIE_TRIANGLE.len], turn, mirror, shift);
+            if (side != 0) std.mem.reverse(Vec2, &ring);
+            var sheet = try primitives.polygon(talloc.allocator(), tol, &ring, &diag);
+            defer sheet.deinit();
+            var bevelled = try offset.offset(talloc.allocator(), &sheet, TIE_BEVEL, .bevel, 2, .{}, &diag);
+            defer bevelled.deinit();
+            var capped = try offset.offset(talloc.allocator(), &bevelled, growth, .square, 2, .{}, &diag);
+            defer capped.deinit();
+            try expectSoundSheet(&capped, &diag);
+            var grown_out = try offset.offset(talloc.allocator(), &capped, WELD_BEVEL, .bevel, WELD_LIMIT, .{}, &diag);
+            defer grown_out.deinit();
+            try expectSoundSheet(&grown_out, &diag);
+            const area = try areaOf(&grown_out);
+            if (want) |w| try testing.expectApproxEqAbs(w, area, FIND_AREA_CLOSE) else want = area;
+        };
+    }
 }

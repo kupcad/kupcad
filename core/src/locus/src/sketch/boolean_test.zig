@@ -100,10 +100,16 @@ const WAVY_EDGES = [_]usize{ 4, 5, 6 };
 /// from the first half-edge, the count) are as near as each other to rounding and share
 /// no vertex, so no middle can be taken (the polygon is its own turn by a step, and 667
 /// points cannot be: no sheet of 667 edges is the same whatever point it starts at):
-/// refused alike; jittered, one way is fewest and nearest, 859 edges.
+/// refused alike; jittered 0.3, one way is fewest and nearest, 859 edges; jittered 0.2,
+/// ways as few lie as near their lines to the rounding at the largest coordinate the
+/// tolerance takes (`runs.Stray.tiesWith`) and their middles do not hold the pieces:
+/// refused alike. At this placement's band, 0.2 made 859 edges in place and was refused
+/// 1e3 out and farther (find ik's rule, 2026-12-09). In place and 3e6 out
+/// (`FINE_SHIFTS`).
 const FINE_POINTS: usize = 2000;
-const FINE_JITTER = [_]f64{ 0, 0.2 };
-const FINE_EDGES = [_]?usize{ null, 859 };
+const FINE_JITTER = [_]f64{ 0, 0.3, 0.2 };
+const FINE_EDGES = [_]?usize{ null, 859, null };
+const FINE_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e6, -1e6 } };
 const FINE_STARTS = [_]usize{ 0, 333, 1001 };
 /// The tests of an offset's corners whose offsets' ends lie within the zone, no join
 /// (audit W, W6): a 10 × 10 square whose bottom side bends 3 zones down at its middle (a
@@ -944,8 +950,8 @@ test "even-odd fill: a fine polygon no run's vertex fixes is decided over every 
     // No vertex of the cycle stops a run, so no vertex can anchor the merge: the ways
     // through its point 0 decide it (`chain_runs.decideClosed`), never its first
     // half-edge (audit W, W1) nor its least point (W4)
-    for (FINE_JITTER, FINE_EDGES) |jitter, want| for (FINE_STARTS) |start| for ([_]bool{ false, true }) |mirrored| for (0..2) |quarter| {
-        errdefer std.debug.print("jitter {d}, start {d}, mirrored {}, quarter {d}\n", .{ jitter, start, mirrored, quarter });
+    for (FINE_JITTER, FINE_EDGES) |jitter, want| for (FINE_STARTS) |start| for ([_]bool{ false, true }) |mirrored| for (0..2) |quarter| for (FINE_SHIFTS) |shift| {
+        errdefer std.debug.print("jitter {d}, start {d}, mirrored {}, quarter {d}, shifted {any}\n", .{ jitter, start, mirrored, quarter, shift });
         var pts: [FINE_POINTS]Vec2 = undefined;
         for (&pts, 0..) |*p, i| {
             const k: f64 = @floatFromInt((start + i) % FINE_POINTS);
@@ -954,6 +960,7 @@ test "even-odd fill: a fine polygon no run's vertex fixes is decided over every 
             if (mirrored) p[0] = -p[0];
             const was = p.*;
             if (quarter == 1) p.* = .{ -was[1], was[0] };
+            p.* = vec.add2(p.*, shift);
         }
         var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();

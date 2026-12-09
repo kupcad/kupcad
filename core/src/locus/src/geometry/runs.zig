@@ -29,6 +29,7 @@
 const std = @import("std");
 const canonical = @import("canonical.zig");
 const Comparison = canonical.Comparison;
+const Tolerance = @import("../tolerance.zig").Tolerance;
 const work = @import("../work.zig");
 
 /// How far the points a run's line holds lie off it, summed over the runs a way along a
@@ -51,9 +52,24 @@ pub const Stray = struct {
         return .{ .measured = other.sum, .limit = self.sum, .band = self.band + other.band };
     }
 
+    /// Two ways as near their lines to this placement's rounding: a tie a caller refuses
+    /// (`decide`, `decideClosed`), D27's band.
     fn tiedWith(self: Stray, other: Stray) bool {
         const c = self.against(other);
         return @abs(c.measured - c.limit) <= c.band;
+    }
+
+    /// Two ways as near their lines for a choice that refuses nothing (the sketch's
+    /// middles, `spansOf`, `spansClosed`): to the rounding at the largest coordinate the
+    /// tolerance takes (`canonical.tieToRounding`), so alike wherever the chain lies. At
+    /// this placement's band (`tiedWith`), a square cap's two ways round a corner, whose
+    /// runs on to the far ends of the offset lines 4.5 and 1.4 long put their strays
+    /// 6.5e-11 apart, were two ways at (5, 3), the band 1.4e-13, and one tie at
+    /// (1000, −2000), the band 2.8e-11 a measure: the cap's ends kept in place and their
+    /// middles moved, and the sheet grown 1.5 bevelled was 0.041 larger moved (the 2D
+    /// chain fuzzer's find ik, 2026-12-09).
+    fn tiesWith(self: Stray, other: Stray, tol: Tolerance) bool {
+        return canonical.tieToRounding(tol, self.sum, other.sum);
     }
 };
 
@@ -181,10 +197,11 @@ pub const Span = struct { first: usize, last: usize };
 /// when the least count to it from each end adds to the least in all and their strays to
 /// the least to rounding, and the `k`-th a way keeps is one whose least count from the
 /// start is `k`. So whichever end the chain is walked from, the spans are the same. The
-/// earliest way and the latest (each span's first, each its last) must each be held, run
-/// by run; else refused, as a count that hangs on a run held to rounding is. `whole`: a
-/// run of all `n` pieces may be taken (not round a closed chain).
-pub fn spansOf(comptime Line: type, allocator: std.mem.Allocator, n: usize, ctx: anytype, base: usize, whole: bool, spans: *std.ArrayList(Span)) !?Refusal {
+/// strays tie for `tol` (`Stray.tiesWith`: a span is a choice, its middle refusing
+/// nothing). The earliest way and the latest (each span's first, each its last) must each
+/// be held, run by run; else refused, as a count that hangs on a run held to rounding is.
+/// `whole`: a run of all `n` pieces may be taken (not round a closed chain).
+pub fn spansOf(comptime Line: type, allocator: std.mem.Allocator, n: usize, ctx: anytype, base: usize, whole: bool, tol: Tolerance, spans: *std.ArrayList(Span)) !?Refusal {
     const counts = try allocator.alloc(usize, 2 * (n + 1));
     defer allocator.free(counts);
     const strays = try allocator.alloc(Stray, 2 * (n + 1));
@@ -202,7 +219,7 @@ pub fn spansOf(comptime Line: type, allocator: std.mem.Allocator, n: usize, ctx:
     for (0..n + 1) |j| {
         const through = ahead.stray[j].plus(back.stray[n - j]);
         if (ahead.count[j] + back.count[n - j] != total) continue;
-        if (through.sum - best.sum > through.band + best.band) continue;
+        if (!through.tiesWith(best, tol)) continue;
         const k = ahead.count[j];
         if (spans.items.len - start == k) try spans.append(allocator, .{ .first = base + j, .last = base + j }) else spans.items[start + k].last = base + j;
     }
@@ -226,7 +243,7 @@ pub fn spansOf(comptime Line: type, allocator: std.mem.Allocator, n: usize, ctx:
 /// (`closedStarts`), the best of them and those as near to rounding. With no vertex every
 /// best way keeps (an exactly regular fine polygon, whose every way can be turned a step
 /// onto another as good), no span can be told from the next: refused.
-pub fn spansClosed(comptime Line: type, allocator: std.mem.Allocator, n: usize, ctx: anytype, spans: *std.ArrayList(Span)) !?Refusal {
+pub fn spansClosed(comptime Line: type, allocator: std.mem.Allocator, n: usize, ctx: anytype, tol: Tolerance, spans: *std.ArrayList(Span)) !?Refusal {
     if (n < 3) {
         for (0..n + 1) |k| try spans.append(allocator, .{ .first = k, .last = k });
         return null;
@@ -258,9 +275,9 @@ pub fn spansClosed(comptime Line: type, allocator: std.mem.Allocator, n: usize, 
     var found: std.ArrayList(Span) = .empty;
     defer found.deinit(allocator);
     for (ways, starts.items) |w, s| {
-        if (w.count != ways[best].count or !ways[best].stray.tiedWith(w.stray)) continue;
+        if (w.count != ways[best].count or !ways[best].stray.tiesWith(w.stray, tol)) continue;
         found.clearRetainingCapacity();
-        if (try spansOf(Line, allocator, n, ctx, s, false, &found)) |r| return .{ .reason = r.reason, .comparison = r.comparison, .piece = r.piece % n };
+        if (try spansOf(Line, allocator, n, ctx, s, false, tol, &found)) |r| return .{ .reason = r.reason, .comparison = r.comparison, .piece = r.piece % n };
         const alone = try allocator.alloc(bool, n);
         defer allocator.free(alone);
         @memset(alone, false);
@@ -272,11 +289,11 @@ pub fn spansClosed(comptime Line: type, allocator: std.mem.Allocator, n: usize, 
     const anchor = std.mem.indexOfScalar(bool, always, true) orelse {
         // Another best way, its stray against the best's
         const other = for (ways, 0..) |w, k| {
-            if (k != best and w.count == ways[best].count and ways[best].stray.tiedWith(w.stray)) break w;
+            if (k != best and w.count == ways[best].count and ways[best].stray.tiesWith(w.stray, tol)) break w;
         } else ways[best];
         return .{ .reason = .tied, .comparison = ways[best].stray.against(other.stray), .piece = starts.items[best] % n };
     };
-    return spansOf(Line, allocator, n, ctx, anchor, false, spans);
+    return spansOf(Line, allocator, n, ctx, anchor, false, tol, spans);
 }
 
 /// A chain walked from its other end: run `lo` to `hi` is the caller's from `end − hi` to

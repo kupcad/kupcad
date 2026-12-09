@@ -3286,6 +3286,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // long turned 0.03 rad (a weld stands at its smallest circle's centre, which copies
         // do not move, `weld_set.standing`)
         "chain 1 8 2 4 5 6 3 4 0 2 5 0 3 2 1 2 5 0 2 4 4 1 0 0 4 4 2 2 3 3 6 1 1 10 2 6 1 9 3 2 4 1 2",
+        // The locus session on 764f85d7 (ik, run 148518): a triangle grown 2e-5 bevelled and
+        // 2e-5 square, then 1.5 bevelled, turned 0.014 and moved to (1e3, -2e3): each cap's
+        // pieces merged as few two ways, strays 6.5e-11 apart, two ways at the band in
+        // place and a tie moved, the middles taken (ways tie for the sketch's middles to the
+        // rounding at the largest coordinate the tolerance takes, `runs.Stray.tiesWith`)
+        "chain 1 3 5 3 2 6 4 2 4 3 4 4 1 1 10 2 5 1 1 10 3 5 4 3 4 1 6 3 2 4 4 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

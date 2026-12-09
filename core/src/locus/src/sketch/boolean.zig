@@ -400,7 +400,7 @@ fn mergePieces(allocator: std.mem.Allocator, pts: *Points, halves: []const u32, 
     ctx.fill(uses, stops, straight_from);
     var spans: std.ArrayList(chain_runs.Span) = .empty;
     defer spans.deinit(allocator);
-    const refused = if (fixed != null) try chain_runs.spansOf(void, allocator, n, ctx, 0, true, &spans) else try chain_runs.spansClosed(void, allocator, n, ctx, &spans);
+    const refused = if (fixed != null) try chain_runs.spansOf(void, allocator, n, ctx, 0, true, tol, &spans) else try chain_runs.spansClosed(void, allocator, n, ctx, tol, &spans);
     if (refused) |r| {
         const label = switch (r.reason) {
             .count_at_rounding => "a sketch's pieces meeting end to end, on one line or not, to within rounding",
