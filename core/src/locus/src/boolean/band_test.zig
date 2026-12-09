@@ -24,6 +24,7 @@ const test_helpers = @import("../test_helpers.zig");
 const matrix = @import("matrix_test.zig");
 const section = @import("section.zig");
 const Vec3 = vec.Vec3;
+const Affine = @import("../math/mat.zig").Affine;
 const Diagnostics = diagnostics.Diagnostics;
 
 const tol = Tolerance.fromZone(1e-5);
@@ -162,16 +163,37 @@ const TILT_HEIGHT: f64 = 1;
 /// D27's band of an angle (`1 − cos`, of size 1: 64 ulps, 1.4e-14), nudged within it.
 const ANGLE_NUDGES = [_]f64{ -5e-15, 0, 5e-15 };
 
+/// The chain of the test of a coplanar group's plane pressing a face the tolerance from a
+/// feature (`Provenance.brought`, `reachOf`; find gh, "a coplanar group's plane that takes
+/// a face the tolerance from a feature to within rounding"): two plates at zone
+/// `PRESS_PLATE_ZONE` joined, the second turned a quarter about z through `PRESS_MIDDLE`,
+/// then a hull. The first plate's side and the hull's are one coplanar group whose plane,
+/// the first plate's, takes the hull's side the tolerance less 2.4e-16 from the second
+/// plate's side, where that plate's corner edge crosses the hull's side's edge.
+const PRESS_PLATE_ZONE: f64 = 1e-4;
+const PRESS_FIRST = [2]Vec3{ .{ 2, 2, 2 }, .{ 52, 102, 4 } };
+const PRESS_FIRST_MOVE: Vec3 = .{ -1e-4, 1, 5e-5 };
+const PRESS_SECOND = [2]Vec3{ .{ -98, 2, 1 }, .{ 2, 52, 4 } };
+const PRESS_SECOND_MOVE: Vec3 = .{ 1e-4, -1e-4, -2e-2 };
+const PRESS_MIDDLE: Vec3 = .{ 2, 2, 2 };
+const PRESS_HULL = [_]Vec3{ .{ 3, 1, 0 }, .{ 2, 4, 1 }, .{ 3, 2, 2 }, .{ 2, 1, 4 }, .{ 2, 0, 2 }, .{ 4, 2, 4 } };
+const PRESS_HULL_MOVE: Vec3 = .{ -2e-4, 2e-2, -1e-4 };
+/// The second plate's shifts in x about the find's, within D27's band at the chain's size
+/// (64 ulps of 64 to 128: 1.8e-12).
+const PRESS_SHIFTS = [_]f64{ 0, 1e-14, -1e-14 };
+
 /// One operation of a case in one frame: made (with how many warnings of the code a test
 /// watches), or refused with a code.
 const Outcome = struct {
     code: ?diagnostics.Code,
+    /// The refusal's label (a literal of the kernel's), which names the decision refused
+    label: []const u8 = "",
     measured: f64 = 0,
     threshold: f64 = 0,
     warned: usize = 0,
 
     pub fn format(self: Outcome, w: *std.Io.Writer) std.Io.Writer.Error!void {
-        if (self.code) |c| return w.print("refused {s} ({e} against {e})", .{ @tagName(c), self.measured, self.threshold });
+        if (self.code) |c| return w.print("refused {s}: {s} ({e} against {e})", .{ @tagName(c), self.label, self.measured, self.threshold });
         try w.print("made, warned {d}", .{self.warned});
     }
 };
@@ -184,7 +206,7 @@ fn outcomeOf(a: *const Body, b: *const Body, op: pipeline.Op, watched: ?diagnost
         error.OutOfMemory => return err,
         else => {
             const f = diag.first().?;
-            return .{ .code = f.code, .measured = f.measured, .threshold = f.threshold };
+            return .{ .code = f.code, .label = f.label, .measured = f.measured, .threshold = f.threshold };
         },
     };
     made.deinit();
@@ -654,5 +676,40 @@ test "band: a face crossing the slicing plane at the angular tolerance to roundi
         var wedge = try hull_mod.hull(talloc.allocator(), tol, &corners, &diag);
         defer wedge.deinit();
         try expectSliceAtToleranceEverywhere(&wedge, TILT_HEIGHT);
+    }
+}
+
+test "band: a coplanar group's plane taking a face the tolerance from a feature to rounding is refused wherever it lies and either way round" {
+    // `Provenance.brought` (`reachOf`): a plane chosen for a coplanar group takes each face
+    // of it within the tolerance of a feature of the other operand (pressed), or keeps it
+    // apart; at the tolerance to rounding, where it would change the plane chosen, refused.
+    // Find gh read it outside in place and on the boundary mirrored. Read exactly, the
+    // crossing lies the tolerance less 2.4e-16 from the second plate's side in place and
+    // 9.5e-12 past it far out
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const plate_tol = Tolerance.fromZone(PRESS_PLATE_ZONE);
+    var first_drawn = try helpers.boxAt(plate_tol, PRESS_FIRST[0], PRESS_FIRST[1]);
+    defer first_drawn.deinit();
+    var first = try transform.transform(talloc.allocator(), &first_drawn, &Affine.translate(PRESS_FIRST_MOVE), .{}, &diag);
+    defer first.deinit();
+    var second_drawn = try helpers.boxAt(plate_tol, PRESS_SECOND[0], PRESS_SECOND[1]);
+    defer second_drawn.deinit();
+    var hull_drawn = try hull_mod.hull(talloc.allocator(), tol, &PRESS_HULL, &diag);
+    defer hull_drawn.deinit();
+    var hull = try transform.transform(talloc.allocator(), &hull_drawn, &Affine.translate(PRESS_HULL_MOVE), .{}, &diag);
+    defer hull.deinit();
+    for (PRESS_SHIFTS) |shift| {
+        errdefer std.debug.print("the second plate shifted {e}\n", .{shift});
+        const place = Affine.translate(vec.add(PRESS_SECOND_MOVE, .{ shift, 0, 0 })).compose(&Affine.rotateAbout(PRESS_MIDDLE, vec.Z3, std.math.pi / 2.0));
+        var second = try transform.transform(talloc.allocator(), &second_drawn, &place, .{}, &diag);
+        defer second.deinit();
+        var joined = try helpers.sound(&first, &second, .@"union");
+        defer joined.deinit();
+        // The union keeps the group's faces either way round; the intersection keeps none
+        // of the pressed face, made alike, as is the hull less the plates
+        try expectAtToleranceEverywhere(&joined, &hull, &.{.@"union"});
     }
 }
