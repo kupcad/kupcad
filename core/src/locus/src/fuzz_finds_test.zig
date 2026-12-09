@@ -27,6 +27,8 @@ const solid_query = struct {
     const point_in_body = @import("query/point_in_body.zig");
 };
 const in_face = @import("query/in_face.zig");
+const check = @import("topology/check.zig");
+const canonical = @import("geometry/canonical.zig");
 const types = @import("topology/types.zig");
 const Vec2 = vec.Vec2;
 const Diagnostics = diagnostics.Diagnostics;
@@ -1495,6 +1497,33 @@ const IH_WALLS = [2]IhWall{
     .{ .at = .{ 1, 0, 1 }, .lo = .{ 1, 2, 0 }, .hi = .{ 2, 4, 2 }, .xsects = 3, .nudge = .{ -2e-5, -1.9999999943156583e-5, -1.9999999943156583e-5 } },
 };
 const IH_WALL_SHIFTS = [_]vec.Vec3{ vec.ZERO3, .{ -5e-6, 0, 0 }, .{ -2.5e-6, 0, 0 }, .{ 2.5e-6, 0, 0 }, .{ 5e-6, 0, 0 }, .{ 0, 0, -2e-6 }, .{ 0, 0, -1e-12 }, .{ 0, 0, 1e-12 }, .{ 0, 0, 2e-6 } };
+/// Find ii (the locus_solids session on 764f85d7, run 28321): box ∪ box as the solids
+/// fuzzer drew them, the first (`II_FIRST`) turned `II_TURN` about x through the grid's
+/// middle, moved `II_FIRST_MOVE` and nudged `II_FIRST_NUDGE` up, the second (`II_SECOND`)
+/// moved `II_SECOND_MOVE` and nudged `II_SECOND_NUDGE` along x; the union moved whole by
+/// `II_WHOLE_TURN` about y and `II_WHOLE_SHIFT`. The second's bottom lies under the first's
+/// top and its side past the first's side each by its nudge, a sliver 2e-5 across: on the
+/// first's back three vertices, the corner of the second's bottom and side between the two
+/// others, joined by two edges each under the minimum feature size, one cluster. The family
+/// sets each nudge at each of `II_NUDGES` (one plane within the tolerance, the find's, the
+/// edges' length at the collapse's margin less and more `II_MARGIN_HAIR`, clearly long) and
+/// the second's back `II_BACK_IN` short of the first's (a third short edge, a cluster of
+/// four); the vertices of each union, moved back, the same to `II_SAME_POINT` (the
+/// rounding of a move out to 3e5 and back; the find's two were 1.4e-5 apart).
+const II_FIRST = [2]vec.Vec3{ .{ 2, 1, 0 }, .{ 3, 3, 1 } };
+const II_TURN: f64 = 1e-9;
+const II_FIRST_MOVE: vec.Vec3 = .{ 1, 0.5, 0 };
+const II_FIRST_NUDGE: f64 = 2e-5;
+const II_SECOND = [2]vec.Vec3{ .{ 2, 1, 0 }, .{ 3, 4, 1 } };
+const II_SECOND_MOVE: vec.Vec3 = .{ 0, 0.5, 1 };
+const II_SECOND_NUDGE: f64 = 2.0000000063948848e-5;
+const II_WHOLE_TURN: f64 = 0.014142253477512098;
+const II_WHOLE_SHIFT: vec.Vec3 = .{ 0.5, -1, 2 };
+const II_MARGIN_HAIR: f64 = 1e-9;
+/// The nudges, a margin one `null` at the collapse's margin (`iiNudge`) less, one more.
+const II_NUDGES = [_]?f64{ 1.9e-5, II_SECOND_NUDGE, null, null, 2.5e-5 };
+const II_BACK_IN: f64 = 2e-5;
+const II_SAME_POINT: f64 = 1e-8;
 
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
     // overlay_test.zig's case: a region whose dents meet at a vertex a rounding above
@@ -6631,5 +6660,146 @@ test "Fuzz solids: a crossing beside an edge's end with no gap, nearer, farther,
         }
         errdefer std.debug.print("the wall shifted {any}\n", .{shift});
         try expectMovedAlike(&outcomes);
+    }
+}
+
+/// The nudge `II_NUDGES[k]` stands for: its own, or the length the collapse of a short edge
+/// takes as short (`check.shortest` and the margin `canonical.largestBand`) less
+/// `II_MARGIN_HAIR` for the first `null` and more for the second.
+fn iiNudge(k: usize) f64 {
+    if (II_NUDGES[k]) |nudge| return nudge;
+    const margin = check.shortest(tol) + canonical.largestBand(tol);
+    const first_null = std.mem.indexOfScalar(?f64, &II_NUDGES, null).?;
+    return if (k == first_null) margin - II_MARGIN_HAIR else margin + II_MARGIN_HAIR;
+}
+
+/// Find ii's two boxes (`II_FIRST` …), the second nudged `x_nudge` along x and its back
+/// `back_in` short, the first nudged `z_nudge` up, each moved by `move` after its
+/// placement. The caller frees both.
+fn iiSolids(x_nudge: f64, z_nudge: f64, back_in: f64, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    var first_shape = try boxFrom(II_FIRST[0], II_FIRST[1], tol, diag);
+    defer first_shape.deinit();
+    var second_shape = try boxFrom(II_SECOND[0], vec.sub(II_SECOND[1], .{ 0, back_in, 0 }), tol, diag);
+    defer second_shape.deinit();
+    var first = try placedAbout(&first_shape, vec.X3, II_TURN, II_FIRST_MOVE, .{ 0, 0, z_nudge }, diag);
+    defer first.deinit();
+    var second = try placedAbout(&second_shape, vec.X3, 0, II_SECOND_MOVE, .{ x_nudge, 0, 0 }, diag);
+    defer second.deinit();
+    var a = try transform.transform(talloc.allocator(), &first, move, .{}, diag);
+    errdefer a.deinit();
+    const b = try transform.transform(talloc.allocator(), &second, move, .{}, diag);
+    return .{ a, b };
+}
+
+/// The find's move of the union: turned `II_WHOLE_TURN` about y, shifted `II_WHOLE_SHIFT`.
+fn iiWhole() Affine {
+    return Affine.translate(II_WHOLE_SHIFT).compose(&Affine.rotate(vec.Y3, II_WHOLE_TURN));
+}
+
+/// The vertices of `a` ∪ `b`, each moved back by `back`; null where the union is refused.
+/// The caller frees them.
+fn iiUnionPoints(a: *const Body, b: *const Body, back: *const Affine) !?[]vec.Vec3 {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var result = solid_boolean.pipeline.boolean(talloc.allocator(), a, b, .@"union", .{}, &diag, null) catch |err| {
+        try oracle.clean(err);
+        return null;
+    };
+    defer result.deinit();
+    var points: std.ArrayList(vec.Vec3) = .empty;
+    errdefer points.deinit(talloc.allocator());
+    for (result.vertices.items, 0..) |v, i| {
+        if (!v.tombstone) try points.append(talloc.allocator(), back.point(result.point(.of(i))));
+    }
+    return try points.toOwnedSlice(talloc.allocator());
+}
+
+/// Each of `got` within `II_SAME_POINT` of one of `want`, as many of each.
+fn expectSamePoints(want: []const vec.Vec3, got: []const vec.Vec3) !void {
+    try testing.expectEqual(want.len, got.len);
+    for (got) |p| {
+        const near = for (want) |q| {
+            if (vec.distance(p, q) <= II_SAME_POINT) break true;
+        } else false;
+        errdefer std.debug.print("no vertex at {any} where it stood unmoved: {any}\n", .{ p, want });
+        try testing.expect(near);
+    }
+}
+
+test "Fuzz solids: two short edges from one vertex on a face across a sliver collapse at once into the vertex between them, mirrored as in place and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find ii on 764f85d7 (run 28321): box ∪ box, the second's
+    // bottom 2e-5 under the first's top and its side 2e-5 past the first's side. On the
+    // first's back the union had the first's corner (3, 3.5, 1), the second's corner of
+    // its bottom and side 2e-5 along x, and the first's top over it 2e-5 up: two edges
+    // under the minimum feature size from the middle vertex. Collapsed edge by edge, the
+    // first edge's two ends tied and it went into their middle, and the second into that
+    // middle; a mirror, renumbering the edges, took the other first: the union's vertex
+    // 1.4e-5 from where it stood in place. The two edges, one cluster, collapse at once
+    // into its member nearest the lines moved to it (`simplify.settle`): the second's
+    // corner, 2e-5 from the lines of either other, its own point. The union in place,
+    // mirrored and moved by the find's move through the solids oracles, either way round
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var solids = try iiSolids(II_SECOND_NUDGE, II_FIRST_NUDGE, 0, &Affine.identity, &diag);
+    defer for (&solids) |*body| body.deinit();
+    var result = try solid_boolean.tests.sound(&solids[0], &solids[1], .@"union");
+    defer result.deinit();
+    const corner_x = II_SECOND[1][0] + II_SECOND_MOVE[0] + II_SECOND_NUDGE;
+    const kept = for (result.vertices.items, 0..) |v, i| {
+        const p = result.point(.of(i));
+        if (!v.tombstone and p[0] == corner_x and p[2] == II_SECOND_MOVE[2] and @abs(p[1] - II_FIRST[1][1] - II_FIRST_MOVE[1]) < 1e-6) break true;
+    } else false;
+    try testing.expect(kept);
+    const steps = [_]oracle.Step{.{ .other = solids[1], .op = .@"union" }};
+    try oracle.expectMirrored(&solids[0], &steps, &result, SOLID_REACH, &diag);
+    try oracle.expectMovedWhole(&solids[0], &steps, &result, &iiWhole(), vec.length(II_WHOLE_SHIFT) + SOLID_REACH, &diag);
+    _ = try expectStepEitherWay(&solids[0], &solids[1], &diag);
+}
+
+test "Fuzz solids: short edges across a sliver at a corner, short, at the collapse's margin and long, a cluster of three and of four, decided alike mirrored, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // Find ii's family: the second box's x nudge at each of `II_NUDGES` with the first's z
+    // nudge the find's, the first's z nudge at each with the second's x nudge the find's,
+    // and the second's back `II_BACK_IN` short of the first's (three short edges, a
+    // cluster of four) with the find's nudges and with the x nudge clearly long; every
+    // solid moved by each of the moves, the step either way round through the solids
+    // oracles, mirrored as not, turned or far made alike or refused (D27), and the union's
+    // vertices, either way round and moved back, where they stood unmoved
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const Case = struct { x: f64, z: f64, back_in: f64 };
+    var cases: [2 * II_NUDGES.len + 2]Case = undefined;
+    for (0..II_NUDGES.len) |k| {
+        cases[k] = .{ .x = iiNudge(k), .z = II_FIRST_NUDGE, .back_in = 0 };
+        cases[II_NUDGES.len + k] = .{ .x = II_SECOND_NUDGE, .z = iiNudge(k), .back_in = 0 };
+    }
+    cases[2 * II_NUDGES.len] = .{ .x = II_SECOND_NUDGE, .z = II_FIRST_NUDGE, .back_in = II_BACK_IN };
+    cases[2 * II_NUDGES.len + 1] = .{ .x = iiNudge(II_NUDGES.len - 1), .z = II_FIRST_NUDGE, .back_in = II_BACK_IN };
+    for (cases) |case| {
+        errdefer std.debug.print("the second nudged {e} along x, the first {e} up, the back {e} in\n", .{ case.x, case.z, case.back_in });
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        var points: [MOVES.len][2]?[]vec.Vec3 = @splat(.{ null, null });
+        defer for (&points) |*both| for (both) |maybe| if (maybe) |p| talloc.allocator().free(p);
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d}\n", .{m});
+            var solids = try iiSolids(case.x, case.z, case.back_in, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            outcomes[m] = try expectStepEitherWay(&solids[0], &solids[1], &diag);
+            const back = move.inverse().?;
+            points[m][0] = try iiUnionPoints(&solids[0], &solids[1], &back);
+            points[m][1] = try iiUnionPoints(&solids[1], &solids[0], &back);
+        }
+        try expectMovedAlike(&outcomes);
+        for (points, 0..) |both, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            const base = points[test_moves.MOVES[m].base][0];
+            for (both) |maybe| {
+                const got = maybe orelse continue;
+                try expectSamePoints(base orelse continue, got);
+            }
+        }
     }
 }

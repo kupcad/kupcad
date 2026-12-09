@@ -3273,6 +3273,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // mirrored and made (the segment reaches round its ends as along it,
         // `incidence.segmentDistance`: refused in every frame)
         "solids 0 1 3 1 4 0 3 3 3 12 12 8 16 3 2 3 1 4 1 2 3 1 0 4 1 3 4 1 14 11 9 16 1 3 0 0 4 1 3 1 3 2 3 9 -2 6 15 1 3 3 1 5 1 1 2 0 2 4 1 0 2 2 8 10 10 15 0",
+        // The locus_solids session on 764f85d7 (ii, run 28321): box ∪ box, the second's
+        // bottom under the first's top and its side past the first's side each by 2e-5: on
+        // the first's back two short edges from one vertex, collapsed edge by edge into the
+        // middle of the first's ends, a mirror renumbering them, 1.4e-5 apart (a cluster of
+        // short edges collapses at once, `simplify.settle`)
+        "solids 0 2 3 1 3 0 1 0 0 8 1 2 1 7 3 1 1 0 2 3 1 4 0 1 1 2 11 1 2 6 0 1 4 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

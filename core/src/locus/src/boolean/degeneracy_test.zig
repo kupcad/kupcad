@@ -6469,7 +6469,7 @@ test "degeneracy: a short edge two solids of a union share collapses in both or 
     // body with a vertex gone. Here the edge's two ends lie as far from the lines moved to
     // them to rounding (3.3861482564e-5 and 3.3861482521e-5, a band of 5.7e-14): kept, either
     // end needs a gap past the zone, and the union was refused `gap_too_large`; the edge
-    // now collapses into the middle of the two (`simplify.cheaperEnd`, audit A's site 33,
+    // now collapses into the middle of the two (`simplify.settle`, audit A's site 33,
     // Leo 2026-12-02), which holds every line moved to it, and the union was made, sound
     // either way round. Since find ht (2026-12-05) the edge's two ends, crossings 1.89e-5
     // apart with gaps, are one vertex by the tolerance and both gaps (`pave.joinedVertex`),

@@ -961,3 +961,29 @@ test "incircle and orient3d: agree with big-integer arithmetic on coordinates ou
         try testing.expectEqual(try exactOrient3d(testing.allocator, s[0], s[1], s[2], s[3]), signOfFloat(orient3d(s[0], s[1], s[2], s[3])));
     }
 }
+
+test "roundedSum: the exact sum rounded once, whatever the order, a mirror's the negation" {
+    // Summed in order, 1 + 1e-16 + 1e-16 rounds each step to 1, the other way round to
+    // 1.0000000000000002; the exact sum, 1 + 2e-16, rounds to the latter either way. Half
+    // way between two doubles by the top components with the rest past it (2^53 + 1 + 1e-3)
+    // rounds up, not to even; and every order of a cluster's coordinates gives one sum, the
+    // negation of the negated values' sum
+    var partials: [8]f64 = undefined;
+    try testing.expectEqual(@as(f64, 1.0000000000000002), predicates.roundedSum(&.{ 1, 1e-16, 1e-16 }, &partials));
+    try testing.expectEqual(@as(f64, 1.0000000000000002), predicates.roundedSum(&.{ 1e-16, 1e-16, 1 }, &partials));
+    try testing.expectEqual(@as(f64, 9007199254740994), predicates.roundedSum(&.{ 9007199254740992, 1, 1e-3 }, &partials));
+    try testing.expectEqual(@as(f64, 0), predicates.roundedSum(&.{}, &partials));
+    const values = [4]f64{ 3.000020000000064, 3, 3.000020000000064, 3.0000000000000004 };
+    const want = predicates.roundedSum(&values, &partials);
+    const orders = [_][4]usize{ .{ 0, 1, 2, 3 }, .{ 3, 2, 1, 0 }, .{ 1, 3, 0, 2 }, .{ 2, 0, 3, 1 } };
+    for (orders) |order| {
+        var ordered: [4]f64 = undefined;
+        var negated: [4]f64 = undefined;
+        for (order, &ordered, &negated) |k, *o, *n| {
+            o.* = values[k];
+            n.* = -values[k];
+        }
+        try testing.expectEqual(want, predicates.roundedSum(&ordered, &partials));
+        try testing.expectEqual(-want, predicates.roundedSum(&negated, &partials));
+    }
+}

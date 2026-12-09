@@ -44,7 +44,7 @@ const SHORT_FAR: Vec3 = .{ 1.9e-5, 0.5e-5, 0 };
 const SHORT_FOOT: Vec3 = .{ 2.8e-5, 2.8e-5, 0 };
 const SHORT_LINE_GAP: f64 = 1e-5;
 /// The tests of a short edge whose two ends lie as far from the lines moved to them
-/// (`simplify.cheaperEnd`'s tie, audit A's site 33): the corner split off by an edge to
+/// (`simplify.settle`'s tie, audit A's site 33): the corner split off by an edge to
 /// `SHORT_FAR`, the edge up moved there on the upright line through (x, 0, 0), x each of
 /// `TIED_UP_XS`. Kept, the corner lies x from that line and the new vertex 1.9e-5 from the
 /// corner's edge along y: x = 1.9e-5 a tie, the middle (`TIED_MIDDLE`) kept; less, the
@@ -419,7 +419,7 @@ test "simplify: a short edge collapses into the end nearer the line moved to it,
     // from the corner (within the tolerance of both faces about it). Collapsed into the
     // corner, the edge up starts there and the corner's gap must hold it, as the builder
     // gives a vertex it puts on an edge (`simplify.coverLine`); the collapse keeps the end
-    // nearer the lines moved to it (`cheaperEnd`, the audit of 2026-11-22), here the new
+    // nearer the lines moved to it (`settle`, the audit of 2026-11-22), here the new
     // vertex, 1e-5 from the corner's two edges' lines and holding them with no gap
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
@@ -839,7 +839,7 @@ test "simplify: a chain joined as few either way keeps the vertex whose way lies
 }
 
 test "simplify: a short edge whose ends lie a hair from as far from the lines moved to them collapses into their middle wherever it lies, whichever way it runs and mirrored" {
-    // The audit of 2026-12-06, C3: the tie of `cheaperEnd` was judged at the rounding of
+    // The audit of 2026-12-06, C3: the tie of `settle` (then `cheaperEnd`) was judged at the rounding of
     // the edge's own coordinates, so reaches 1e-12 apart were told apart in place, the
     // new vertex kept, and tied 3e5 out, the middle kept, 1e-5 away. To the largest band,
     // a tie wherever the box lies: the middle

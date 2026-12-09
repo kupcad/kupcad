@@ -24,10 +24,11 @@
 //!   keeps one of them; where two hold the run as near its faces to rounding, the line
 //!   through the run's ends (`hold`, an exception to D28 at that tie alone).
 //! - An edge no longer than the minimum feature size (`check.shortest`, measured as the
-//!   checker measures it, `check.edgeLength`, D27's band beyond) collapses into the end
-//!   nearer the lines moved to it, two as near into their middle (`cheaperEnd`, an
-//!   exception to D28 at that tie alone; `kevMergeCopies`), the edges at the other end moved
-//!   there, their ranges taken to it and its gap grown to hold their lines (`coverLine`), when neither of its faces is left with fewer than
+//!   checker measures it, `check.edgeLength`, D27's band beyond) collapses, with every
+//!   short edge joined to it at a vertex, one cluster at once (OCCT's `MakeVertex` of a
+//!   connected group), into the member nearer the lines moved to it, several as near into
+//!   their centroid (`settle`, an exception to D28 at that tie alone; `kevMergeCopies`),
+//!   the edges at the other members moved there, their ranges taken to it and its gap grown to hold their lines (`coverLine`), when neither of its faces is left with fewer than
 //!   three edges; a sliver that would be is left for the checker to refuse. Where solids
 //!   touch along it, its copies collapse with it, each solid's edges moved (OCCT's small
 //!   edge removal replaces the vertex in every edge that shares it), a copy that is a spur
@@ -47,6 +48,7 @@ const euler = @import("../topology/euler.zig");
 const in_face = @import("../query/in_face.zig");
 const canonical = @import("../geometry/canonical.zig");
 const incidence = @import("../geometry/incidence.zig");
+const predicates = @import("../math/predicates.zig");
 const check = @import("../topology/check.zig");
 const cover = @import("../topology/cover.zig");
 const chain_runs = @import("../geometry/runs.zig");
@@ -814,76 +816,224 @@ fn rebase(body: *Body, e: types.EdgeIndex, curve: CurveRef) void {
 /// choice that refuses nothing: by D27's band at the edge's own coordinates, an edge
 /// 1e-9 past the minimum was kept at the origin and collapsed 3e5 out (the audit of
 /// 2026-12-06, F1).
+///
+/// The short edges that may go, joined at their vertices, collapse a cluster at a time
+/// into one vertex (`Cluster`, `settle`), as OCCT makes one vertex of each connected
+/// group of interfering vertices (`BOPTools_AlgoTools::MakeVertex`). Edge by edge, where
+/// the second of two short edges at a vertex collapsed into went was decided after the
+/// first had moved it: two short edges from a corner of the union of two boxes, along
+/// the two faces of a sliver 2e-5 across, went into the middle of the first edge's ends
+/// (a tie) and then into that middle, which a mirror, renumbering the edges, took for the
+/// other edge's: the vertex 1.4e-5 from where it stood in place (the locus_solids
+/// session on 764f85d7, ii).
 fn collapseShortEdges(body: *Body, diag: *Diagnostics) Error!bool {
-    var changed = false;
+    const allocator = body.allocator;
     const too_short = check.shortest(body.tol) + canonical.largestBand(body.tol);
     // The short edges, found before any goes: whether one may go is decided against all of
     // them (`collapsible`), not against those the edges' order has taken already
-    const short = try body.allocator.alloc(bool, body.edges.items.len);
-    defer body.allocator.free(short);
+    const short = try allocator.alloc(bool, body.edges.items.len);
+    defer allocator.free(short);
     for (body.edges.items, short) |e, *s| {
         s.* = !(e.flags.tombstone or e.flags.seam or e.flags.degenerate or e.coedge == .none) and check.edgeLength(body, e) <= too_short;
     }
-    for (0..body.edges.items.len) |i| {
-        const e = body.edges.items[i];
-        if (!short[i] or e.flags.tombstone) continue;
-        // The edge and its copies, where solids touch along it, go together: the vertex
-        // gone is each solid's (`euler.kevMergeCopies`)
+    // Which go: each short edge and its copies, where solids touch along it, together (the
+    // vertex gone is each solid's, `euler.kevMergeCopies`)
+    const goes = try allocator.alloc(bool, body.edges.items.len);
+    defer allocator.free(goes);
+    for (goes, 0..) |*g, i| {
+        g.* = false;
+        if (!short[i]) continue;
         var copies: [MAX_COPIES]types.EdgeIndex = undefined;
         const n = copiesOf(body, types.EdgeIndex.of(i), &copies) orelse continue;
-        if (!(try collapsible(body, copies[0..n], short, diag))) continue;
-        const into = try cheaperEnd(body, e.coedge, diag);
-        const gaps = @max(body.vertex(body.coedgeStart(into.out)).gap, body.vertex(body.coedgeEnd(into.out)).gap);
-        // Into an end, that end's record; into the middle, a point of its own, either end's
-        // record kept: the first that `kevMergeCopies` can merge the other into. Its start
-        // alone went by the way the edge runs, which a mirror turns: a vertex where two
-        // solids touch, merged into the other end, is refused (its edges are not one fan
-        // about it), and an edge 1e-11 past the minimum between such a vertex and a plain
-        // corner collapsed mirrored and stayed in place (find fm's family, as F1 of the
-        // audit of 2026-12-06 let the edge be taken in place)
-        const ways = [2]types.CoedgeIndex{ into.out, body.coedge(into.out).partner };
-        const keep = for (ways[0..if (into.middle != null) 2 else 1]) |way| {
-            const keep = body.coedgeStart(way);
-            var outs: [MAX_COPIES]types.CoedgeIndex = undefined;
-            for (copies[0..n], outs[0..n]) |copy, *o| {
-                const first = body.edge(copy).coedge;
-                o.* = if (body.coedgeStart(first) == keep) first else body.coedge(first).partner;
-            }
-            euler.kevMergeCopies(body, outs[0..n]) catch |err| switch (err) {
-                error.Invalid => continue,
-                else => return eulerError(diag, err),
-            };
-            break keep;
-        } else continue;
-        // Into the middle of the two: a point of its own, carrying both ends' gaps (each
-        // the reach the paves accepted its end by, carried, not measured again)
-        if (into.middle) |middle| {
-            body.vertex(keep).point = body.geometry.addPoint(body.allocator, middle) catch |err| return switch (err) {
+        g.* = try collapsible(body, copies[0..n], short, diag);
+    }
+    // The clusters: the vertices the edges that go join, each cluster's run in `members`
+    // by its least vertex, then by index
+    const root = try allocator.alloc(u32, body.vertices.items.len);
+    defer allocator.free(root);
+    for (root, 0..) |*r, v| r.* = @intCast(v);
+    const touched = try allocator.alloc(bool, body.vertices.items.len);
+    defer allocator.free(touched);
+    @memset(touched, false);
+    for (body.edges.items, goes) |e, g| {
+        if (!g) continue;
+        unite(root, @backingInt(e.start), @backingInt(e.end));
+        touched[@backingInt(e.start)] = true;
+        touched[@backingInt(e.end)] = true;
+    }
+    var members: std.ArrayList(types.VertexIndex) = .empty;
+    defer members.deinit(allocator);
+    for (touched, 0..) |t, v| {
+        if (t) try members.append(allocator, types.VertexIndex.of(v));
+    }
+    for (members.items) |v| root[@backingInt(v)] = componentOf(root, @backingInt(v));
+    std.mem.sort(types.VertexIndex, members.items, @as([]const u32, root), byCluster);
+    var changed = false;
+    var lo: usize = 0;
+    while (lo < members.items.len) {
+        const id = root[@backingInt(members.items[lo])];
+        var hi = lo + 1;
+        while (hi < members.items.len and root[@backingInt(members.items[hi])] == id) hi += 1;
+        const cluster: Cluster = .{ .members = members.items[lo..hi], .root = root, .id = id, .goes = goes };
+        lo = hi;
+        changed = try collapseCluster(body, cluster, diag) or changed;
+    }
+    return changed;
+}
+
+/// Vertices by their cluster (`root`, its least vertex), then by index.
+fn byCluster(root: []const u32, a: types.VertexIndex, b: types.VertexIndex) bool {
+    const ra = root[@backingInt(a)];
+    const rb = root[@backingInt(b)];
+    if (ra != rb) return ra < rb;
+    return @backingInt(a) < @backingInt(b);
+}
+
+fn componentOf(root: []u32, k: u32) u32 {
+    var r = k;
+    while (root[r] != r) r = root[r];
+    return r;
+}
+
+/// Joins the clusters of `a` and `b`, the lesser root standing for both.
+fn unite(root: []u32, a: u32, b: u32) void {
+    const ra = componentOf(root, a);
+    const rb = componentOf(root, b);
+    if (ra != rb) root[@max(ra, rb)] = @min(ra, rb);
+}
+
+/// A cluster of vertices joined by short edges that go (`goes`, by edge), its members in
+/// order of index, each with `root` its `id`.
+const Cluster = struct {
+    members: []const types.VertexIndex,
+    root: []const u32,
+    id: u32,
+    goes: []const bool,
+
+    /// Whether `v` is a member: only members were joined, so only they have the cluster's
+    /// least member for their root.
+    fn has(self: Cluster, v: types.VertexIndex) bool {
+        const i = @backingInt(v);
+        return i < self.root.len and self.root[i] == self.id;
+    }
+
+    /// Whether edge `e` lies inside the cluster, both its ends members.
+    fn inside(self: Cluster, e: types.Edge) bool {
+        return self.has(e.start) and self.has(e.end);
+    }
+
+    /// The line of edge `e` moved to the vertex the cluster collapses into: an edge at a
+    /// member other than `except` (the vertex kept, whose own edges move nothing) that
+    /// leaves the cluster; null for any other, and for a curve.
+    fn movedLine(self: Cluster, body: *const Body, e: types.Edge, except: ?types.VertexIndex) ?Line {
+        if (e.flags.tombstone or self.inside(e)) return null;
+        const at = if (self.has(e.start)) e.start else if (self.has(e.end)) e.end else return null;
+        if (except != null and at == except.?) return null;
+        return switch (body.geometry.curve(e.curve)) {
+            .line => |l| l,
+            else => null,
+        };
+    }
+};
+
+/// Where a cluster collapses (`settle`): into vertex `keep`, its own point (D28), or into
+/// `middle`, a point of its own, carrying the members' largest gap.
+const Settled = union(enum) { keep: types.VertexIndex, middle: struct { point: vec.Vec3, gap: f64 } };
+
+/// The cluster collapsed into one vertex where `settle` puts it, its lines' ranges taken
+/// to it and its gap grown to hold them; false where the cluster is left: an edge inside
+/// it that does not go (it would end where it starts), or no member the merges can keep
+/// (a vertex where two solids touch, its edges not one fan about it). Merged edge by edge
+/// into the vertex kept, the cluster's outcome is one whatever the order of the merges,
+/// all of them or none (a checkpoint where there are several).
+fn collapseCluster(body: *Body, cluster: Cluster, diag: *Diagnostics) Error!bool {
+    for (body.edges.items, 0..) |e, i| {
+        if (!e.flags.tombstone and cluster.inside(e) and !cluster.goes[i]) return false;
+    }
+    const settled = try settle(body, cluster, diag);
+    const keepers: []const types.VertexIndex = switch (settled) {
+        .keep => |*k| k[0..1],
+        .middle => cluster.members,
+    };
+    const keep = for (keepers) |keeper| {
+        if (try mergeInto(body, cluster, keeper, diag)) break keeper;
+    } else return false;
+    // Into the middle: a point of its own, carrying the members' gaps (each the reach the
+    // paves accepted its vertex by, carried, not measured again)
+    switch (settled) {
+        .keep => {},
+        .middle => |m| {
+            body.vertex(keep).point = body.geometry.addPoint(body.allocator, m.point) catch |err| return switch (err) {
                 error.OutOfMemory => error.OutOfMemory,
                 error.TooMany => diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "entities" }),
             };
-            body.vertex(keep).gap = gaps;
-        }
-        // The lines at the vertex kept: their ranges reach its point, its gap their lines
-        // (an edge moved over ended at the vertex gone, up to the short edge off it), and
-        // each edge covered again where it now ends (`coverEdge`: its height over its faces
-        // at the new end, and the kept vertex's gap raised to the edges' gaps, which moved
-        // edges brought from the vertex gone; the audit of 2026-11-22)
-        const at = body.point(keep);
-        for (0..body.edges.items.len) |j| {
-            const other = &body.edges.items[j];
-            if (other.flags.tombstone or (other.start != keep and other.end != keep)) continue;
-            const line = switch (body.geometry.curve(other.curve)) {
-                .line => |l| l,
-                else => continue,
-            };
-            if (other.start == keep) other.t0 = line.project(at) else other.t1 = line.project(at);
-            try cover.coverLine(body, keep, line, .of(.vertex, @backingInt(keep)), "a vertex a short edge collapsed into, off the line of an edge moved to it past the intersection tolerance by", diag);
-            try cover.coverEdge(body, types.EdgeIndex.of(j), diag);
-        }
-        changed = true;
+            body.vertex(keep).gap = m.gap;
+        },
     }
-    return changed;
+    // The lines at the vertex kept: their ranges reach its point, its gap their lines
+    // (an edge moved over ended at a vertex gone, up to a short edge off it), and each
+    // edge covered again where it now ends (`coverEdge`: its height over its faces at the
+    // new end, and the kept vertex's gap raised to the edges' gaps, which moved edges
+    // brought from the vertices gone; the audit of 2026-11-22)
+    const at = body.point(keep);
+    for (0..body.edges.items.len) |j| {
+        const other = &body.edges.items[j];
+        if (other.flags.tombstone or (other.start != keep and other.end != keep)) continue;
+        const line = switch (body.geometry.curve(other.curve)) {
+            .line => |l| l,
+            else => continue,
+        };
+        if (other.start == keep) other.t0 = line.project(at) else other.t1 = line.project(at);
+        try cover.coverLine(body, keep, line, .of(.vertex, @backingInt(keep)), "a vertex a short edge collapsed into, off the line of an edge moved to it past the intersection tolerance by", diag);
+        try cover.coverEdge(body, types.EdgeIndex.of(j), diag);
+    }
+    return true;
+}
+
+/// Every edge of `cluster` that goes merged into `keeper` (`kevMergeCopies`, an edge and
+/// its copies at once), each edge at the vertex kept in turn until none is left; false,
+/// the body as it was, where a merge is refused (`Invalid`) or an edge that goes is left.
+/// A cluster of two vertices is one merge, which changes nothing where it is refused;
+/// several are merged after a checkpoint, restored where one is refused.
+fn mergeInto(body: *Body, cluster: Cluster, keeper: types.VertexIndex, diag: *Diagnostics) Error!bool {
+    var saved: ?Body.Checkpoint = if (cluster.members.len > 2) body.checkpoint() catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.TooMany => diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "entities" }),
+    } else null;
+    defer if (saved) |*c| c.deinit();
+    if (try mergeAll(body, cluster, keeper, diag)) return true;
+    if (saved) |*c| {
+        c.restore(body);
+        saved = null;
+    }
+    return false;
+}
+
+fn mergeAll(body: *Body, cluster: Cluster, keeper: types.VertexIndex, diag: *Diagnostics) Error!bool {
+    var progress = true;
+    while (progress) {
+        progress = false;
+        for (0..body.edges.items.len) |i| {
+            const e = body.edges.items[i];
+            if (!cluster.goes[i] or e.flags.tombstone or !cluster.inside(e) or (e.start == keeper) == (e.end == keeper)) continue;
+            var copies: [MAX_COPIES]types.EdgeIndex = undefined;
+            const n = copiesOf(body, types.EdgeIndex.of(i), &copies) orelse return false;
+            var outs: [MAX_COPIES]types.CoedgeIndex = undefined;
+            for (copies[0..n], outs[0..n]) |copy, *o| {
+                const first = body.edge(copy).coedge;
+                o.* = if (body.coedgeStart(first) == keeper) first else body.coedge(first).partner;
+            }
+            euler.kevMergeCopies(body, outs[0..n]) catch |err| return switch (err) {
+                error.Invalid => false,
+                else => eulerError(diag, err),
+            };
+            progress = true;
+        }
+    }
+    for (body.edges.items, 0..) |e, i| {
+        if (cluster.goes[i] and !e.flags.tombstone and cluster.inside(e)) return false;
+    }
+    return true;
 }
 
 /// The live edges between edge `e`'s two vertices, `e` first, in `out`; null when more than
@@ -938,73 +1088,88 @@ fn keptOf(body: *const Body, l: types.LoopIndex, short: []const bool, diag: *Dia
     return n;
 }
 
-/// Where a short edge collapses (`cheaperEnd`): into the start of coedge `out`, which
-/// `kevMerge` keeps, moved to `middle` when there is one.
-const Collapse = struct { out: types.CoedgeIndex, middle: ?vec.Vec3 = null };
-
-/// Of short edge `c`'s two ends, the coedge leaving the one to keep (`kevMerge` keeps the
-/// start of the coedge it is given): the end nearer the lines that move to it, the largest
-/// distance from it to a line of the other end's edges, so the gap it takes to hold them
-/// (`coverLine`) is the smaller, and made against refused (`gap_too_large`) does not go by
-/// which way the edge runs or which of its coedges it records, which follow the operands'
-/// order (the audit of 2026-11-22: kept at its start, a corner needed a gap past the zone
-/// for a line moved to it, where the other end needed one within it). Each end stays its
-/// own point, as the paves merged it (D28).
+/// Where `cluster` collapses: into the member nearest the lines that move to it, the
+/// largest distance from it to a line of another member's edges leaving the cluster
+/// (`reachOf`), so the gap it takes to hold them (`coverLine`) is the least, and made
+/// against refused (`gap_too_large`) does not go by which way an edge runs or which of its
+/// coedges it records, which follow the operands' order (the audit of 2026-11-22: kept at
+/// its start, a corner needed a gap past the zone for a line moved to it, where the other
+/// end needed one within it). The member kept stays its own point, as the paves merged it
+/// (D28). Decided for the whole cluster at once: edge by edge, the second of two short
+/// edges at a vertex was decided after the first had moved it, by the edges' order (find
+/// ii, `collapseShortEdges`).
 ///
-/// The two as far to rounding (`canonical.tieToRounding`, alike wherever the model lies: to
-/// this placement's rounding, reaches 1e-12 apart were told apart in place and tied 3e5 out,
-/// the edge collapsing into an end in place and into the middle moved, the audit of
-/// 2026-12-06, C3) are a tie no measure of theirs breaks, and the end kept went
-/// by the edge's direction, which a mirror or the other order of the operands turns: a
-/// box's corner split off by an edge to a vertex 1.96e-5 from it, the edge up moved to
-/// that vertex on a line 1.9e-5 from the corner, the vertex 1.9e-5 from the corner's
-/// other edge's line, kept the corner, and with the edge run the other way the vertex
-/// (audit A's site 33, the sweep of ties, 2026-11-30). There the edge collapses into the
-/// middle of its two ends, the one point the tie names whatever the order or the frame,
-/// as OCCT's `BOPTools_AlgoTools::MakeVertex` makes one vertex of several at their centre:
-/// a new point, D28's exception beside `hold`'s line through a run's ends (Leo,
-/// 2026-12-02). It must hold every line moved to it as `coverLine` holds a line (within
-/// the tolerance and the zone, D27's band): where it does not, which point the edge
+/// Members as near as the nearest to rounding (`canonical.tieToRounding`, alike wherever
+/// the model lies: to this placement's rounding, reaches 1e-12 apart were told apart in
+/// place and tied 3e5 out, the edge collapsing into an end in place and into the middle
+/// moved, the audit of 2026-12-06, C3) are a tie no measure of theirs breaks, and the end
+/// kept went by the edge's direction, which a mirror or the other order of the operands
+/// turns: a box's corner split off by an edge to a vertex 1.96e-5 from it, the edge up
+/// moved to that vertex on a line 1.9e-5 from the corner, the vertex 1.9e-5 from the
+/// corner's other edge's line, kept the corner, and with the edge run the other way the
+/// vertex (audit A's site 33, the sweep of ties, 2026-11-30). There the cluster collapses
+/// into the centroid of the tied members, the middle of two, the one point the tie names
+/// whatever the order or the frame, as OCCT's `BOPTools_AlgoTools::MakeVertex` makes one
+/// vertex of several at their centre: a new point, D28's exception beside `hold`'s line
+/// through a run's ends (Leo, 2026-12-02; for a cluster, 2026-12-09), each coordinate
+/// summed correctly rounded (`predicates.roundedSum`), so neither the members' order nor
+/// a mirror rounds it differently. It must hold every line moved to it, the lines of
+/// every member's edges leaving the cluster, as `coverLine` holds a line (within the
+/// tolerance and the zone, D27's band): where it does not, which point the cluster
 /// collapses into hangs on the rounding that made the tie, refused (`at_tolerance`).
-fn cheaperEnd(body: *const Body, c: types.CoedgeIndex, diag: *Diagnostics) Error!Collapse {
-    const partner = body.coedge(c).partner;
-    const start = body.coedgeStart(c);
-    const end = body.coedgeEnd(c);
-    const reach_start = farthestLine(body, start, end);
-    const reach_end = farthestLine(body, end, start);
-    if (!canonical.tieToRounding(body.tol, reach_start, reach_end)) return .{ .out = if (reach_end < reach_start) partner else c };
-    const middle = vec.scale(vec.add(body.point(start), body.point(end)), 0.5);
-    // Every line at either end, other than the edges between them, which go
+fn settle(body: *const Body, cluster: Cluster, diag: *Diagnostics) Error!Settled {
+    const allocator = body.allocator;
+    const reaches = try allocator.alloc(f64, cluster.members.len);
+    defer allocator.free(reaches);
+    var least = std.math.inf(f64);
+    for (cluster.members, reaches) |v, *r| {
+        r.* = reachOf(body, cluster, v);
+        least = @min(least, r.*);
+    }
+    var tied: usize = 0;
+    var only: types.VertexIndex = .none;
+    for (cluster.members, reaches) |v, r| {
+        if (!canonical.tieToRounding(body.tol, r, least)) continue;
+        tied += 1;
+        only = v;
+    }
+    if (tied == 1) return .{ .keep = only };
+    // The centroid of the tied members, each coordinate correctly rounded
+    const values = try allocator.alloc(f64, 2 * tied);
+    defer allocator.free(values);
+    var middle: vec.Vec3 = undefined;
+    for (0..3) |axis| {
+        var k: usize = 0;
+        for (cluster.members, reaches) |v, r| {
+            if (!canonical.tieToRounding(body.tol, r, least)) continue;
+            values[k] = body.point(v)[axis];
+            k += 1;
+        }
+        middle[axis] = predicates.roundedSum(values[0..tied], values[tied..]) / @as(f64, @floatFromInt(tied));
+    }
+    var gap: f64 = 0;
+    for (cluster.members) |v| gap = @max(gap, body.vertex(v).gap);
+    // Every line moved there, at any member
     var tally: canonical.Tally = .{};
     var farthest: ?canonical.Comparison = null;
-    for ([2][2]types.VertexIndex{ .{ start, end }, .{ end, start } }) |ends| {
-        for (body.edges.items) |other| {
-            if (other.flags.tombstone or (other.start != ends[0] and other.end != ends[0]) or other.start == ends[1] or other.end == ends[1]) continue;
-            const line = switch (body.geometry.curve(other.curve)) {
-                .line => |l| l,
-                else => continue,
-            };
-            const held = canonical.Comparison.distance(canonical.lineOffset(line, middle), body.tol.xsect + body.tol.zone, canonical.magnitude(&.{ middle, line.o }));
-            tally.add(held);
-            if (farthest == null or held.measured > farthest.?.measured) farthest = held;
-        }
+    for (body.edges.items) |e| {
+        const line = cluster.movedLine(body, e, null) orelse continue;
+        const held = canonical.Comparison.distance(canonical.lineOffset(line, middle), body.tol.xsect + body.tol.zone, canonical.magnitude(&.{ middle, line.o }));
+        tally.add(held);
+        if (farthest == null or held.measured > farthest.?.measured) farthest = held;
     }
-    if (tally.verdict() == .same) return .{ .out = c, .middle = middle };
-    return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, @backingInt(body.coedge(c).edge)), .label = "a short edge whose ends lie as far from the lines moved to them to within rounding, collapsed into their middle, off a line moved there past the tolerance and the zone by", .measured = farthest.?.measured, .threshold = farthest.?.limit });
+    if (tally.verdict() == .same) return .{ .middle = .{ .point = middle, .gap = gap } };
+    return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.vertex, @backingInt(cluster.members[0])), .label = "short edges whose ends lie as far from the lines moved to them to within rounding, collapsed into the centroid of those ends, off a line moved there past the tolerance and the zone by", .measured = farthest.?.measured, .threshold = farthest.?.limit });
 }
 
-/// The largest distance from vertex `keep` to the line of an edge at vertex `gone`, other
-/// than the edges between them (the short edge and its copies, which go): what holding the
-/// edges `gone` would move to `keep` takes.
-fn farthestLine(body: *const Body, keep: types.VertexIndex, gone: types.VertexIndex) f64 {
+/// The largest distance from member `keep` of `cluster` to the line of an edge at another
+/// member leaving the cluster (the edges inside it go): what holding the edges the other
+/// members would move to `keep` takes.
+fn reachOf(body: *const Body, cluster: Cluster, keep: types.VertexIndex) f64 {
     const p = body.point(keep);
     var farthest: f64 = 0;
     for (body.edges.items) |e| {
-        if (e.flags.tombstone or (e.start != gone and e.end != gone) or e.start == keep or e.end == keep) continue;
-        const line = switch (body.geometry.curve(e.curve)) {
-            .line => |l| l,
-            else => continue,
-        };
+        const line = cluster.movedLine(body, e, keep) orelse continue;
         farthest = @max(farthest, canonical.lineOffset(line, p));
     }
     return farthest;

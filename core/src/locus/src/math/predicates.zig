@@ -353,6 +353,50 @@ fn estimate(e: []const f64) f64 {
     return q;
 }
 
+/// The sum of `values` correctly rounded: the double nearest the exact sum, ties to even,
+/// so the same whatever order the values come in and the negation of the sum of their
+/// negations (a mirror rounds it alike; a sum taken in order is neither). Shewchuk's grow-
+/// expansion into `partials` (at least `values.len` long; the exact sum as non-overlapping
+/// components, least first) and the rounding of the result as Python's `math.fsum`, which
+/// corrects the half-way case the top components alone would round the wrong way. Finite
+/// values whose sum does not overflow.
+pub fn roundedSum(values: []const f64, partials: []f64) f64 {
+    std.debug.assert(partials.len >= values.len);
+    var n: usize = 0;
+    for (values) |value| {
+        var x = value;
+        var kept: usize = 0;
+        for (partials[0..n]) |y| {
+            const s = if (@abs(x) < @abs(y)) fastTwoSum(y, x) else fastTwoSum(x, y);
+            if (s.lo != 0) {
+                partials[kept] = s.lo;
+                kept += 1;
+            }
+            x = s.hi;
+        }
+        partials[kept] = x;
+        n = kept + 1;
+    }
+    if (n == 0) return 0;
+    n -= 1;
+    var hi = partials[n];
+    var lo: f64 = 0;
+    while (n > 0) {
+        n -= 1;
+        const s = fastTwoSum(hi, partials[n]);
+        hi = s.hi;
+        lo = s.lo;
+        if (lo != 0) break;
+    }
+    // Half-way between two doubles by the top components, the rest past it on lo's side
+    if (n > 0 and ((lo < 0 and partials[n - 1] < 0) or (lo > 0 and partials[n - 1] > 0))) {
+        const y = lo * 2;
+        const x = hi + y;
+        if (y == x - hi) hi = x;
+    }
+    return hi;
+}
+
 /// An expansion of up to `capacity` components, with its length.
 fn Expansion(comptime capacity: usize) type {
     return struct {
