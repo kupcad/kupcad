@@ -24,6 +24,7 @@ const test_helpers = @import("../test_helpers.zig");
 const matrix = @import("matrix_test.zig");
 const section = @import("section.zig");
 const primitives = @import("../construct/primitives.zig");
+const check = @import("../topology/check.zig");
 const Vec3 = vec.Vec3;
 const Affine = @import("../math/mat.zig").Affine;
 const Diagnostics = diagnostics.Diagnostics;
@@ -204,6 +205,24 @@ const APART_TOP = [4]Vec3{ .{ 0, 0, 1 }, .{ 3, 0, 1 }, .{ 3, 2, 1 }, .{ 2, 2, 1 
 const APART_LEAN: f64 = 0.25;
 const APART_LIFT: f64 = 0.5;
 const APART_BASE = [3]Vec3{ .{ 0.5, -0.4, 1 }, .{ 0.5, 0.4, 1 }, .{ 1, 0, 1 } };
+
+/// The knife and the tetrahedron of the test of a block's stretch within reach of a knife
+/// pair ending at the reach of where they meet (`pave.Filler.knifeBlocks`): a wedge
+/// `KNIFE_OPEN` thick at its back x = 1, its top and bottom meeting at the knife edge on the
+/// y axis from 0 to 1 at an angle within the angular tolerance, the knife edge's ends given
+/// the gap `KNIFE_GAP` of the zone (so vertex–edge's limit, the tolerance and both gaps, is
+/// past the block's reach). The tetrahedron's edge along y over the knife's top, the
+/// tolerance from the knife edge along `KNIFE_TOWARD`, `KNIFE_SPAN` along it; its other
+/// corners `KNIFE_FAR` from its first end, past the knife edge, whose edges cross over the
+/// knife edge within the tolerance of it.
+const KNIFE_OPEN: f64 = 0.01;
+const KNIFE_GAP: f64 = 0.5;
+const KNIFE_TOWARD: Vec3 = .{ 0.6, 0, 0.8 };
+const KNIFE_SPAN = [2]f64{ 0.25, 0.75 };
+const KNIFE_FAR = [2]Vec3{ .{ -1, 0.25, 0.2 }, .{ -1, 0.25, -1 } };
+/// The wedge's corners, the knife edge's first, and its triangles wound outward.
+const KNIFE_CORNERS = [_]Vec3{ .{ 0, 0, 0 }, .{ 0, 1, 0 }, .{ 1, 0, KNIFE_OPEN / 2.0 }, .{ 1, 1, KNIFE_OPEN / 2.0 }, .{ 1, 0, -KNIFE_OPEN / 2.0 }, .{ 1, 1, -KNIFE_OPEN / 2.0 } };
+const KNIFE_TRIANGLES = [_][3]u32{ .{ 0, 3, 1 }, .{ 0, 2, 3 }, .{ 0, 5, 4 }, .{ 0, 1, 5 }, .{ 2, 5, 3 }, .{ 2, 4, 5 }, .{ 0, 4, 2 }, .{ 1, 3, 5 } };
 
 /// One operation of a case in one frame: made (with how many warnings of the code a test
 /// watches), or refused with a code.
@@ -809,5 +828,34 @@ test "band: a pave lifted over a face's edge, the tolerance from the face's othe
         var tetrahedron = try helpers.tetrahedron(apex, vec.add(apex, APART_BASE[0]), vec.add(apex, APART_BASE[1]), vec.add(apex, APART_BASE[2]));
         defer tetrahedron.deinit();
         try expectAtToleranceEverywhere(&prism, &tetrahedron, &OPS);
+    }
+}
+
+test "band: an edge within reach of a knife's two faces, its ends the reach from the knife edge to rounding, is refused wherever it lies and either way round" {
+    // `pave.Filler.knifeBlocks`: a pave block within reach of two faces facing apart at an
+    // angle within the angular tolerance must end within its reach of where they meet,
+    // past it refused (`below_feature_size`). The tetrahedron's edge over the knife's top,
+    // within reach of both planes over the knife, ends the tolerance from the knife edge:
+    // on it by vertex–edge (its limit grown by the knife edge's gap), and the block's
+    // stretch ends there at the reach. Its other edges cross the knife edge nearer, ending
+    // their stretches within reach. Read exactly, the ends are within or past by the nudge
+    // in place and by the rounding far out
+    talloc.begin();
+    defer talloc.end();
+    var knife = try helpers.polyhedron(&KNIFE_CORNERS, &KNIFE_TRIANGLES);
+    defer knife.deinit();
+    for (knife.vertices.items) |*v| {
+        if (knife.geometry.points.items[@backingInt(v.point)][0] == 0) v.gap = KNIFE_GAP * tol.zone;
+    }
+    var report = try check.run(talloc.allocator(), &knife, .global);
+    defer report.deinit(talloc.allocator());
+    try testing.expect(report.first() == null);
+    for (NUDGES) |nudge| {
+        errdefer std.debug.print("the edge nudged {e}\n", .{nudge});
+        const first = vec.add(vec.scale(KNIFE_TOWARD, tol.xsect + nudge), .{ 0, KNIFE_SPAN[0], 0 });
+        const second = vec.add(vec.scale(KNIFE_TOWARD, tol.xsect + nudge), .{ 0, KNIFE_SPAN[1], 0 });
+        var tetrahedron = try helpers.tetrahedron(first, second, vec.add(first, KNIFE_FAR[0]), vec.add(first, KNIFE_FAR[1]));
+        defer tetrahedron.deinit();
+        try expectAtToleranceEverywhere(&knife, &tetrahedron, &OPS);
     }
 }
