@@ -195,8 +195,8 @@ const PYRAMID_TRIANGLES = [_][3]u32{ .{ 0, 3, 2 }, .{ 0, 2, 1 }, .{ 0, 1, 4 }, .
 const RAISED: usize = 1;
 
 /// The most points and triangles a polyhedron of these tests has.
-const POLYHEDRON_POINTS: usize = 5;
-const POLYHEDRON_TRIANGLES: usize = 6;
+const POLYHEDRON_POINTS: usize = 8;
+const POLYHEDRON_TRIANGLES: usize = 12;
 
 /// The profile of the test of a plane whose key alone is the zone from a kept plane's
 /// (`canonical.samePlane`'s second comparison): a square off the y axis, turned about it
@@ -228,6 +228,37 @@ const SPIKE_NUDGES = [_]f64{ -3e-13, -6e-13 };
 /// origin, and the key point, the profile's first corner, is on the axis.
 const HALF_TURN_PROFILE = [_]vec.Vec2{ .{ 0, 0 }, .{ 1, 0 }, .{ 0, 1 } };
 const HALF_TURN_AXIS: Vec3 = .{ 0, 1, 0 };
+
+/// The cone of the tests of a line apart from a kept one by one measure alone
+/// (`canonical.sameLine`): a cone from a notched polygon in z = 0 to the first point, the
+/// interner's key point. The notch leaves two edges on the line y = 1, from x = 0 to 1 (the
+/// kept line, the first triangle's) and from x = 3 to 4 (`NOTCH_FIRST`, `NOTCH_SECOND`,
+/// asked for over its ends in that order), which each test moves off it. Its ends' own
+/// comparisons cannot be put at the limit alone: a closed solid asks for every edge's line
+/// from both ends, once for each of its two faces, so an end the zone off is the first end
+/// once and the second once against the same kept line.
+const NOTCH = [_]Vec3{ .{ 0, 0, 2 }, .{ 0, 0, 0 }, .{ 4, 0, 0 }, .{ 4, 1, 0 }, .{ 3, 1, 0 }, .{ 2, 0.5, 0 }, .{ 1, 1, 0 }, .{ 0, 1, 0 } };
+const NOTCH_TRIANGLES = [_][3]u32{
+    .{ 5, 7, 6 }, .{ 5, 1, 7 }, .{ 5, 2, 1 }, .{ 5, 3, 2 }, .{ 5, 4, 3 },
+    .{ 1, 2, 0 }, .{ 2, 3, 0 }, .{ 3, 4, 0 }, .{ 4, 5, 0 }, .{ 5, 6, 0 },
+    .{ 6, 7, 0 }, .{ 7, 1, 0 },
+};
+const NOTCH_FIRST: usize = 4;
+const NOTCH_SECOND: usize = 3;
+/// The key point over the kept line at x = 1 (the key's test) and over x = 3 (the
+/// angle's), the apex's height.
+const NOTCH_KEY_X: f64 = 1;
+const NOTCH_TILT_X: f64 = 3;
+const NOTCH_HEIGHT: f64 = 2;
+/// The angle's test: the far edge through (3, 1) at the slope of the angular tolerance,
+/// each end `j` steps of `NOTCH_GRID` across the line and `m` along it from there (so
+/// within 6.2e-6 of the kept line): the best ratios `j / m` with `m` under 2^23 whose
+/// `1 − cos` is the tolerance less 4.6e-15, plus 1.3e-16, and plus 4.7e-15. The grid is a
+/// coordinate's rounding far out (2^-34 at 3e5), so every move places the ends exactly
+/// and the angle, of an edge under 1e-3 long, is the same in every frame to the band of
+/// an angle.
+const NOTCH_GRID: f64 = 0x1p-34;
+const NOTCH_STEPS = [_][2]f64{ .{ 7439266, 105215 }, .{ 6038239, 85400 }, .{ 5104221, 72190 } };
 
 /// The prism and the tetrahedron of the test of a face's own blocks ending at a pave apart in
 /// its plane (`pave.Filler.sectionsApart`): the prism's top a quadrilateral with a corner of
@@ -937,6 +968,46 @@ test "band: two planes at the angular tolerance alone to rounding are refused wh
         errdefer std.debug.print("1 - cos nudged {e}\n", .{nudge});
         const short = std.math.acos(1 - (tol.angle + nudge));
         try expectRevolveAtToleranceEverywhere(&profile, vec.ZERO3, HALF_TURN_AXIS, std.math.pi - short);
+    }
+}
+
+/// `NOTCH` with its key point over the kept line at `x`.
+fn notchAt(x: f64) [NOTCH.len]Vec3 {
+    var points = NOTCH;
+    points[0] = .{ x, 1, NOTCH_HEIGHT };
+    return points;
+}
+
+test "band: a line whose key alone is the zone from a kept line's to rounding is refused wherever it is built" {
+    // `canonical.sameLine`'s key: the far edge's second end lifted across the line by half
+    // the zone, its first on it, so it holds both ends within the zone and tilts 5e-6 rad,
+    // while two edges' lengths back, at the key point's foot, it is the zone off the kept
+    // line. Read exactly, one record or two by the nudge in place and by the rounding far
+    // out
+    talloc.begin();
+    defer talloc.end();
+    for (NUDGES) |nudge| {
+        errdefer std.debug.print("the key nudged {e}\n", .{nudge});
+        var points = notchAt(NOTCH_KEY_X);
+        points[NOTCH_SECOND][1] += (tol.zone + nudge) / 2;
+        try expectPolyhedronAtToleranceEverywhere(&points, &NOTCH_TRIANGLES);
+    }
+}
+
+test "band: a line at the angular tolerance alone from a kept line to rounding is refused wherever it is built" {
+    // `canonical.sameLine`'s angle: the far edge shortened to 1e-3 about (3, 1) and tilted
+    // there so its `1 − cos` to the kept line is the angular tolerance and a nudge within
+    // the band, its ends within 6.2e-6 of the kept line and the key point over its middle.
+    // Read exactly, one record or two by the nudge in every frame alike
+    talloc.begin();
+    defer talloc.end();
+    for (NOTCH_STEPS) |steps| {
+        errdefer std.debug.print("the far edge's steps {d} along, {d} across\n", .{ steps[0], steps[1] });
+        var points = notchAt(NOTCH_TILT_X);
+        const half: Vec3 = .{ steps[0] * NOTCH_GRID, steps[1] * NOTCH_GRID, 0 };
+        points[NOTCH_FIRST] = vec.sub(.{ NOTCH_TILT_X, 1, 0 }, half);
+        points[NOTCH_SECOND] = vec.add(.{ NOTCH_TILT_X, 1, 0 }, half);
+        try expectPolyhedronAtToleranceEverywhere(&points, &NOTCH_TRIANGLES);
     }
 }
 
