@@ -3,11 +3,14 @@
 //! the line of its neighbours to rounding (`straightThrough`), a point on a straight run
 //! of the boundary dropped from both its faces, and a corner just out of two faces along
 //! their edge, which neither folds a face along the edge nor leaves a corner of the hull
-//! over a face's plane (`Quickhull.seenFrom`, `Quickhull.merge`). The two other refusals, "a face of the
-//! hull touching itself" (`singular_vertex`) and a cycle that does not close or keeps fewer
-//! than three points (`loop_not_closed`), are guards no input was found to reach: a face's
-//! triangles meet a point in one fan on a convex hull, and a point dropped from a face is
-//! one of two sides along a line both its faces hold, so a face keeps its corners. A point
+//! over a face's plane (`Quickhull.seenFrom`, `Quickhull.merge`), and a face of the hull
+//! whose middle triangle lies within the zone of a neighbour's plane, which once took that
+//! neighbour's plane record and left the face two triangles meeting at a point. The two
+//! other refusals, "a face of the hull touching itself" (`singular_vertex`) and a cycle that
+//! does not close or keeps fewer than three points (`loop_not_closed`), are guards no input
+//! was found to reach since: a face's triangles meet a point in one fan on a convex hull and
+//! take one plane record, asked for once, and a point dropped from a face is one of two
+//! sides along a line both its faces hold, so a face keeps its corners. A point
 //! within the zone of the hull of the others is a corner only as one of the initial
 //! tetrahedron's (quickhull keeps those whatever their height), which is how the tests
 //! below put a point on an edge.
@@ -95,6 +98,24 @@ const PASSED_OUT = [_]Vec3{
 /// (`PASSED_ALONG`) and out of the bottom (`PASSED_UNDER`, in zones).
 const PASSED_ALONG = [_]f64{ 4.7, 5.68, 6.5, 8 };
 const PASSED_UNDER = [_]f64{ 0.33, 0.6, 0.9 };
+/// Points by the box's bottom edge, about 5.8 zones out of the side and within the zone of
+/// the bottom, whose hull has two faces under the bottom: the one through the second
+/// point, of three triangles whose two outer ones have a corner 1.07 and 1.29 zones under
+/// the other's plane, and the middle one's corners within the zone of it. Each triangle
+/// asking the interner for its own plane, the middle one took the other face's record, and
+/// the face was two triangles meeting at the last point, refused as touching itself. A
+/// random run of points by the edge, in place and in every move (2026-12-09).
+const TOUCHING = [_]Vec3{
+    .{ -5.8468664291307187e-5, 2.040157027282928e0, -6.151647797447752e-7 },
+    .{ -5.849271843129882e-5, 3.7693091663423917e0, -9.922888213112705e-6 },
+    .{ -4.961365746497838e-5, 7.852092187347987e0, -6.739039440537464e-6 },
+    .{ -2.872653853886588e-5, 5.353608874901951e-1, -4.049135088749995e-6 },
+};
+/// The family about it: the last point's depth under the bottom scaled
+/// (`TOUCHING_DEEPER`) and the first point moved along the edge (`TOUCHING_ALONG`), each
+/// a face touching itself before.
+const TOUCHING_DEEPER = [_]f64{ 1, 1.25, 1.5 };
+const TOUCHING_ALONG = [_]f64{ -0.1, 0, 0.1 };
 /// The labels of the hull's two `at_tolerance` refusals (hull.zig).
 const ON_LINE_LABEL = "a point of the hull on the line of its neighbours or not, the tolerance to rounding";
 const OVER_FACE_LABEL = "a point within the zone of a face of the hull or outside it, the zone to rounding";
@@ -302,6 +323,18 @@ test "hull: points within the zone of a box's bottom and side by their edge, whi
         errdefer std.debug.print("along {d}, {d} zones under, move {d}\n", .{ along, under, m });
         const z = tol.zone;
         const extra = [_]Vec3{ .{ -0.237 * z, 4.2, -1.502 * z }, .{ -0.83 * z, along, -under * z }, .{ -0.264 * z, 1.07, -0.063 * z } };
+        try expectHolding(&boxWith(extra.len, extra, &move));
+    };
+}
+
+test "hull: a face of three triangles whose middle one lies within the zone of a neighbour's plane takes one plane record, not touching itself, turned, mirrored and far" {
+    talloc.begin();
+    defer talloc.end();
+    for (TOUCHING_DEEPER) |deeper| for (TOUCHING_ALONG) |along| for (moves.AFFINES, 0..) |move, m| {
+        errdefer std.debug.print("{d} as deep, {d} along, move {d}\n", .{ deeper, along, m });
+        var extra = TOUCHING;
+        extra[3][2] *= deeper;
+        extra[0][1] += along;
         try expectHolding(&boxWith(extra.len, extra, &move));
     };
 }

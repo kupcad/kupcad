@@ -54,9 +54,10 @@ const Face = struct {
     coplanar: std.ArrayList(u32) = .empty,
 };
 
-/// A triangle of the hull: its corners counter-clockwise seen from outside, and the plane
-/// of its face of the hull, its outward normal and the point it was taken through.
-pub const Triangle = struct { corners: [3]u32, normal: Vec3, on: u32 };
+/// A triangle of the hull: its corners counter-clockwise seen from outside, its face of the
+/// hull (the index of the triangle whose plane that face lies in), and the plane of that
+/// face, its outward normal and the point it was taken through.
+pub const Triangle = struct { corners: [3]u32, face: u32, normal: Vec3, on: u32 };
 
 pub const Quickhull = struct {
     allocator: std.mem.Allocator,
@@ -590,7 +591,7 @@ pub const Quickhull = struct {
         errdefer out.deinit(allocator);
         for (self.faces.items, 0..) |f, i| {
             if (f.disabled) continue;
-            try out.append(allocator, .{ .corners = self.cornersOf(@intCast(i)), .normal = self.faces.items[f.plane].normal, .on = self.cornersOf(f.plane)[0] });
+            try out.append(allocator, .{ .corners = self.cornersOf(@intCast(i)), .face = f.plane, .normal = self.faces.items[f.plane].normal, .on = self.cornersOf(f.plane)[0] });
         }
         return out.toOwnedSlice(allocator);
     }
@@ -598,16 +599,22 @@ pub const Quickhull = struct {
 
 /// The convex hull of `points` as a solid, every decision of sameness the interner's (D28:
 /// decided once): the points welded to its point records (the hull of those), each of
-/// quickhull's triangles given the plane record for the plane of its face of the hull
-/// (`Quickhull.merge`, which chooses only the plane a triangle asks the interner for, a
-/// plane of the hull's, never a sliver's own) and its sense, the triangles of one record and
-/// sense one face, bounded by their group's boundary (no fans: a group may be merged across a
-/// crease within the zone and so not convex), and a boundary point between two of the
-/// hull's faces on the line of its neighbours there, within the tolerance, dropped from
-/// both (a point quickhull kept on an edge of the hull). The hull's own coplanarity test
-/// grouped a flat tetrahedron's upper faces, 1.5e-5 apart at their far corners, as one,
-/// while the interner gave them two records: its fans did not sew (2026-11-14). Fewer than
-/// four points, or all of them within the zone of one plane, is `error.Degenerate`.
+/// quickhull's faces of the hull given the plane record for its plane (`Quickhull.merge`,
+/// which chooses only the plane a face asks the interner for, a plane of the hull's, never
+/// a sliver's own), asked for once holding all the face's corners, and its sense, which
+/// each of its triangles takes, the triangles of one record and sense one face, bounded by
+/// their group's boundary (no fans: a group may be merged across a crease within the zone
+/// and so not convex), and a boundary point between two of the hull's faces on the line of
+/// its neighbours there, within the tolerance, dropped from both (a point quickhull kept
+/// on an edge of the hull). The hull's own coplanarity test grouped a flat tetrahedron's
+/// upper faces, 1.5e-5 apart at their far corners, as one, while the interner gave them
+/// two records: its fans did not sew (2026-11-14). Asked for by each triangle holding its
+/// own corners, the middle of a face's three triangles, its corners within the zone of a
+/// neighbouring face's plane where the face's other two were not (1.07 and 1.29 zones
+/// under it), took that face's record: the face was two triangles meeting at a point,
+/// refused as a face touching itself (`singular_vertex`; points by a box's bottom edge,
+/// 3 random runs in 3,000, 2026-12-09). Fewer than four points, or all of them within the
+/// zone of one plane, is `error.Degenerate`.
 pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, diag: *Diagnostics) Error!Body {
     try diagnostics.input.nonEmpty(diag, "points", points.len);
     for (points) |p| for (p) |c| try diagnostics.input.finite(diag, "a point", c);
@@ -644,21 +651,42 @@ pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, 
     const tris = try qh.triangles(allocator);
     defer allocator.free(tris);
 
-    // Each triangle's plane record and sense: its group
+    // Each face of the hull's corners, its triangles' in turn: `holds[at[f]..at[f + 1]]`
+    const at = try allocator.alloc(u32, qh.faces.items.len + 1);
+    defer allocator.free(at);
+    @memset(at, 0);
+    for (tris) |tri| at[tri.face + 1] += 3;
+    for (at[1..], at[0 .. at.len - 1]) |*a, before| a.* += before;
+    const holds = try allocator.alloc(Vec3, 3 * tris.len);
+    defer allocator.free(holds);
+    const filled = try allocator.dupe(u32, at[0 .. at.len - 1]);
+    defer allocator.free(filled);
+    for (tris) |tri| for (tri.corners) |c| {
+        holds[filled[tri.face]] = kept.items[c];
+        filled[tri.face] += 1;
+    };
+    // Each face of the hull's plane record and sense, asked for once holding all its
+    // corners: its group, which each of its triangles takes
     var groups: std.AutoArrayHashMapUnmanaged(Group, void) = .empty;
     defer groups.deinit(allocator);
     const group_of = try allocator.alloc(u32, tris.len);
     defer allocator.free(group_of);
+    const face_group = try allocator.alloc(u32, qh.faces.items.len);
+    defer allocator.free(face_group);
+    @memset(face_group, NONE);
     for (tris, group_of, 0..) |tri, *g, i| {
         const t = tri.corners;
         const p0 = kept.items[t[0]];
         const p1 = kept.items[t[1]];
         const p2 = kept.items[t[2]];
         if (vec.normalized(vec.cross(vec.sub(p1, p0), vec.sub(p2, p0))) == null) return diag.fail(error.Degenerate, .{ .code = .face_without_loop, .label = "a flat triangle of the hull", .measured = @floatFromInt(i) });
-        const x = vec.normalized(vec.sub(p1, p0)).?;
-        const facing = try b.facingPlane(geometry.Frame.init(kept.items[tri.on], x, tri.normal), &.{ p0, p1, p2 });
-        const entry = try groups.getOrPut(allocator, .{ .plane = facing.surface.index, .same_sense = facing.same_sense });
-        g.* = @intCast(entry.index);
+        if (face_group[tri.face] == NONE) {
+            const x = vec.normalized(vec.sub(p1, p0)).?;
+            const facing = try b.facingPlane(geometry.Frame.init(kept.items[tri.on], x, tri.normal), holds[at[tri.face]..at[tri.face + 1]]);
+            const entry = try groups.getOrPut(allocator, .{ .plane = facing.surface.index, .same_sense = facing.same_sense });
+            face_group[tri.face] = @intCast(entry.index);
+        }
+        g.* = face_group[tri.face];
     }
     // All within the zone of one plane: no solid
     var one_plane = true;
