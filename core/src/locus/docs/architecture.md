@@ -430,6 +430,12 @@ booleans on gapped results keeps its gaps bounded, each operation's gaps measure
 its result lies, never added to the operand's (the guard test of audit step D; OCCT's
 tolerances grow with every operation that meets an edge again).
 
+A switch over a curve, surface or pcurve kind names every kind in an arm, so a kind M5 or
+M6 adds is a compile error at each site that must decide it, never handled as another
+kind by a default arm (vcad's tessellator flattened its curved faces through one). The
+`else` arms kept are listed with why in `ELSE_ARMS` (source_test.zig, "Kinds"): arms that
+refuse every kind they were not written for (`not_implemented`).
+
 ### 5.2 Topology
 
 Manifold B-Rep in the loop-edge-link ("half-edge") form that Stroud (S p.38, 44, App. A)

@@ -759,7 +759,7 @@ fn wedgeSide(allocator: std.mem.Allocator, paves: *const Paves, seams: *Seams, f
     const edge = body.edge(e);
     const line = switch (body.geometry.curve(edge.curve)) {
         .line => |l| l,
-        else => return null,
+        .circle, .ellipse, .nurbs => return null,
     };
     switch (canonical.verdict(&.{canonical.Comparison.lineInPlane(line.d, normal, paves.tol.angle)})) {
         .same => {},

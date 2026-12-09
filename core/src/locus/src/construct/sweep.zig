@@ -462,7 +462,7 @@ fn splitAtTorusSeams(allocator: std.mem.Allocator, input: *const Body, frame: Pr
         if (e.flags.tombstone or e.flags.degenerate) continue;
         const circle = switch (profile.geometry.curve(e.curve)) {
             .circle => |c| c,
-            else => continue,
+            .line, .ellipse, .nurbs => continue,
         };
         if (frame.place(circle.c).radius <= tol.zone) continue;
         const seam_point = vec.addScaled(circle.c, frame.r_dir, circle.r);
@@ -647,7 +647,7 @@ fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3
                 v_b += geometry.TWO_PI;
             }
         },
-        else => {
+        .ellipse, .nurbs => {
             // From the generator at angle 0, so the surface's u is the absolute angle
             surface = g.addRevolution(b.allocator, r.base.curve, frame.origin, frame.z) catch |e| return b.fail(e);
             v_a = if (r.base.forward) r.base.t0 else r.base.t1;
@@ -857,7 +857,7 @@ fn sideFace(b: *Builder, curve: curves.Curve, low: Copied, high: Copied, ends: E
             if (vec.dot(direction, frame.y) < 0) reverseLoop(edges);
             return .{ .surface = facing.surface, .same_sense = facing.same_sense, .loops = &.{}, .uv_box = box };
         },
-        else => {},
+        .circle, .ellipse, .nurbs => {},
     }
     // A cylinder when an arc is swept along its own normal; the extrusion surface else.
     // Both have u the curve's parameter and v a distance along `z`

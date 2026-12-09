@@ -671,7 +671,7 @@ fn naturalGrid(allocator: std.mem.Allocator, surface: surfaces.Surface, box: geo
             for (s.knots_u) |k| if (k > box.min[0] and k < box.max[0]) try grid_u.append(allocator, k);
             for (s.knots_v) |k| if (k > box.min[1] and k < box.max[1]) try grid_v.append(allocator, k);
         },
-        else => {},
+        .plane, .cylinder, .cone, .sphere, .torus => {},
     }
     const radii: [2]f64 = switch (surface) {
         .cylinder => |s| .{ s.r, 0 },

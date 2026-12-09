@@ -388,7 +388,7 @@ fn revolutionFacesIn(body: *const Body, senses: []const bool) !usize {
             const face = body.face(f);
             const r = switch (body.geometry.surface(face.surface)) {
                 .revolution => |r| r,
-                else => continue,
+                .plane, .cylinder, .cone, .sphere, .torus, .extrusion, .nurbs => continue,
             };
             const u = (face.uv_box.min[0] + face.uv_box.max[0]) / 2;
             const v = (face.uv_box.min[1] + face.uv_box.max[1]) / 2;

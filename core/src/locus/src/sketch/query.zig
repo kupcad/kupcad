@@ -124,7 +124,7 @@ fn walk(allocator: std.mem.Allocator, sheet: *const Body, resolution: tolerance.
                     const e = sheet.edge(coedge.edge);
                     const arc: ?OutlineArc = if (keep_arcs) switch (sheet.geometry.curve(e.curve)) {
                         .circle => |circle| .{ .c = flat(circle.c), .r = circle.r, .ccw = circle.ccwAbout(vec.Z3, coedge.same_sense), .angle = e.t1 - e.t0 },
-                        else => null,
+                        .line, .ellipse, .nurbs => null,
                     } else null;
                     if (arc != null) {
                         try points.append(allocator, flat(sheet.point(sheet.coedgeStart(c))));

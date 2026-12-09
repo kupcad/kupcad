@@ -2386,7 +2386,7 @@ pub fn pairTouching(allocator: std.mem.Allocator, body: *const Body, specs: []se
             // between the vertices, which their gaps turn on a short edge
             const line = switch (body.geometry.curve(specs[uses[u].spec].curve)) {
                 .line => |l| l,
-                else => {
+                .circle, .ellipse, .nurbs => {
                     try in_plane.append(allocator, u);
                     continue;
                 },

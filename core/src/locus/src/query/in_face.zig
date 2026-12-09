@@ -230,7 +230,7 @@ fn heightOver(body: *const Body, g: types.FaceIndex, p: Vec3) f64 {
     const surface = body.geometry.surface(body.face(g).surface);
     switch (surface) {
         .plane => |plane| return plane.height(p),
-        else => {
+        .cylinder, .cone, .sphere, .torus, .extrusion, .revolution, .nurbs => {
             const uv = uvOf(body, g, p);
             return vec.dot(vec.sub(p, surface.eval(uv[0], uv[1])), surface.normal(uv[0], uv[1]));
         },
@@ -422,7 +422,7 @@ fn windsPlanar(body: *const Body, f: types.FaceIndex, uv: Vec2, diag: *Diagnosti
                     const ccw = circle.ccwAbout(up, coedge.same_sense);
                     break :arc ray_crossing.arc(a, b, .{ centre[0], centre[1] }, circle.r, ccw, uv);
                 },
-                else => return null,
+                .ellipse, .nurbs => return null,
             };
             if (crosses) inside = !inside;
         }
@@ -480,7 +480,7 @@ const Image = struct {
             self.body.geometry.pcurve(self.pcurve).eval(t)
         else switch (self.surface) {
             .plane => |plane| plane.project(self.body.geometry.curve(self.edge.curve).eval(t)),
-            else => unwrap(self.surface, self.box, self.surface.project(self.body.geometry.curve(self.edge.curve).eval(t), self.body.tol.approx, NEWTON_STEPS)),
+            .cylinder, .cone, .sphere, .torus, .extrusion, .revolution, .nurbs => unwrap(self.surface, self.box, self.surface.project(self.body.geometry.curve(self.edge.curve).eval(t), self.body.tol.approx, NEWTON_STEPS)),
         };
         return vec.sub2(uv, self.p);
     }
@@ -498,7 +498,7 @@ const Image = struct {
         };
         const plane = switch (self.surface) {
             .plane => |plane| plane,
-            else => return .sampled,
+            .cylinder, .cone, .sphere, .torus, .extrusion, .revolution, .nurbs => return .sampled,
         };
         return switch (self.body.geometry.curve(self.edge.curve)) {
             .line => .line,

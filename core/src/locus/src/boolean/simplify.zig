@@ -931,7 +931,7 @@ const Cluster = struct {
         if (except != null and at == except.?) return null;
         return switch (body.geometry.curve(e.curve)) {
             .line => |l| l,
-            else => null,
+            .circle, .ellipse, .nurbs => null,
         };
     }
 };
@@ -981,7 +981,7 @@ fn collapseCluster(body: *Body, cluster: Cluster, diag: *Diagnostics) Error!bool
         if (other.flags.tombstone or (other.start != keep and other.end != keep)) continue;
         const line = switch (body.geometry.curve(other.curve)) {
             .line => |l| l,
-            else => continue,
+            .circle, .ellipse, .nurbs => continue,
         };
         if (other.start == keep) other.t0 = line.project(at) else other.t1 = line.project(at);
         try cover.coverLine(body, keep, line, .of(.vertex, @backingInt(keep)), "a vertex a short edge collapsed into, off the line of an edge moved to it past the intersection tolerance by", diag);

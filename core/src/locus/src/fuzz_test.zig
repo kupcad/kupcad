@@ -1785,7 +1785,7 @@ fn chordBound(body: *const Body, diag: *Diagnostics) !f64 {
         if (e.flags.tombstone) continue;
         const circle = switch (body.geometry.curve(e.curve)) {
             .circle => |c| c,
-            else => continue,
+            .line, .ellipse, .nurbs => continue,
         };
         const theta = 2 * std.math.pi / @as(f64, @floatFromInt(resolution.segmentsFor(circle.r)));
         const segments: f64 = @floatFromInt(edge_points.of(.of(i)).len - 1);

@@ -388,7 +388,7 @@ const Section = struct {
         const periodic = switch (curve) {
             .line => false,
             .circle => true,
-            else => return self.diag.fail(error.NotImplemented, .{ .code = .not_implemented, .entity = .of(.face, @backingInt(f)), .label = "a section whose trace on a face is an ellipse (a sketch's edges are lines and arcs)", .threshold = NO_MILESTONE }),
+            .ellipse, .nurbs => return self.diag.fail(error.NotImplemented, .{ .code = .not_implemented, .entity = .of(.face, @backingInt(f)), .label = "a section whose trace on a face is an ellipse (a sketch's edges are lines and arcs)", .threshold = NO_MILESTONE }),
         };
         self.marks.clearRetainingCapacity();
         for (self.points.items) |p| {
@@ -418,7 +418,7 @@ const Section = struct {
         return switch (curve) {
             .line => |line| line.project(p),
             .circle => |circle| circle.project(p),
-            else => unreachable,
+            .ellipse, .nurbs => unreachable,
         };
     }
 
@@ -430,7 +430,7 @@ const Section = struct {
         for (traces, 0..) |curve, k| {
             const d = switch (curve) {
                 .line, .circle => vec.distance(curve.eval(projectOnto(curve, p)), p),
-                else => continue,
+                .ellipse, .nurbs => continue,
             };
             if (d < nearest) {
                 nearest = d;
@@ -474,7 +474,7 @@ const Section = struct {
         const mid = middle(curve, a, b);
         const inside = try in_face.byLoops(self.body, f, mid, null, self.diag) == .inside or switch (curve) {
             .line => try in_face.byLoops(self.body, f, curve.eval((a.t + b.t) / 2), null, self.diag) == .inside,
-            else => false,
+            .circle, .ellipse, .nurbs => false,
         };
         if (!inside) return;
         const uv = in_face.uvOf(self.body, f, mid);
@@ -488,7 +488,7 @@ const Section = struct {
     fn middle(curve: Curve, a: Mark, b: Mark) Vec3 {
         return switch (curve) {
             .line => vec.lerp(a.p, b.p, 0.5),
-            else => curve.eval((a.t + b.t) / 2),
+            .circle, .ellipse, .nurbs => curve.eval((a.t + b.t) / 2),
         };
     }
 
@@ -643,7 +643,7 @@ const Section = struct {
                 try self.arc(circle, a, mid, ahead);
                 try self.arc(circle, mid, b, ahead);
             },
-            else => unreachable,
+            .ellipse, .nurbs => unreachable,
         }
     }
 
@@ -669,7 +669,7 @@ const Section = struct {
         return switch (curve) {
             .line => vec.dot(dir, vec.sub(b.p, a.p)) >= 0,
             .circle => |circle| vec.dot(dir, circle.sample((a.t + b.t) / 2).d1) >= 0,
-            else => null,
+            .ellipse, .nurbs => null,
         };
     }
 

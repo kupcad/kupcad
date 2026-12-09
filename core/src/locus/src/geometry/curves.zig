@@ -373,7 +373,7 @@ pub const Curve = union(types.CurveKind) {
     pub fn anyPoint(self: Curve) Vec3 {
         return switch (self) {
             .line => |c| c.o,
-            else => self.eval(self.domain().t0),
+            .circle, .ellipse, .nurbs => self.eval(self.domain().t0),
         };
     }
 };

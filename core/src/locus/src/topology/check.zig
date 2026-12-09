@@ -255,7 +255,7 @@ fn measureLoop(b: *const Body, l: LoopIndex, outward: Vec3) LoopMeasure {
                 walk.perimeter += circle.r * sweep;
                 walk.step(curve.eval(from), true);
             },
-            else => {
+            .line, .ellipse, .nurbs => {
                 var k: usize = 0;
                 while (k < LOOP_SAMPLES) : (k += 1) walk.step(curve.eval(sampleAt(e, coedge.same_sense, k)), false);
             },
@@ -899,7 +899,7 @@ const Checker = struct {
                 // Counter-clockwise in UV when its circle turns the plane's way and the
                 // coedge runs the circle's way, or neither
                 .circle => |circle| ray_crossing.arc(from, to, plane.project(circle.c), circle.r, circle.ccwAbout(up, coedge.same_sense), p),
-                else => return null,
+                .ellipse, .nurbs => return null,
             };
             if (crosses) inside = !inside;
         }
@@ -931,7 +931,7 @@ const Checker = struct {
                         box.max[k] = @max(box.max[k], std.math.nextAfter(f64, centre[k] + circle.r, std.math.inf(f64)));
                     }
                 },
-                else => return null,
+                .ellipse, .nurbs => return null,
             }
         }
         return box;

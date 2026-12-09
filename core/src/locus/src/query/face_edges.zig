@@ -139,7 +139,7 @@ pub const FaceEdges = struct {
                             box.max[k] = @max(box.max[k], std.math.nextAfter(f64, centre[k] + circle.r, std.math.inf(f64)));
                         }
                     },
-                    else => {
+                    .ellipse, .nurbs => {
                         planar = false;
                         continue;
                     },
@@ -470,7 +470,7 @@ const Regions = struct {
             if (prev == at) continue;
             const prev_side = switch (sides[prev]) {
                 .plane => |plane| plane,
-                else => continue,
+                .none, .unbounded => continue,
             };
             const prev_coedge = body.coedge(coedges[prev]);
             const prev_edge = body.edge(prev_coedge.edge);

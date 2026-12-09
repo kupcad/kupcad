@@ -122,7 +122,7 @@ pub fn coverEdge(body: *Body, e: types.EdgeIndex, diag: *Diagnostics) Error!void
                     gap = @max(gap, height + rounding - tol.xsect);
                 }
             },
-            else => if (!coedge.pcurve.isNone()) {
+            .cylinder, .cone, .sphere, .torus, .extrusion, .revolution, .nurbs => if (!coedge.pcurve.isNone()) {
                 const apart = check.pcurveLift(body, c);
                 const rounding = canonical.Comparison.distance(apart, tol.approx, canonical.magnitude(&.{ curve.eval(edge.t0), curve.eval(edge.t1) })).band;
                 gap = @max(gap, apart + rounding - tol.approx);

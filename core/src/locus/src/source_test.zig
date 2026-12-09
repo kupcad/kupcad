@@ -9,6 +9,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const testing = std.testing;
 const producers_test = @import("producers_test.zig");
+const geometry_types = @import("geometry/types.zig");
 
 /// What the files under `path` (relative to src/; a directory ends in `/`) may import besides
 /// std, builtin, the build's named modules and BASE: paths under these prefixes. A file
@@ -75,6 +76,24 @@ const DECIDING = [_][]const u8{ "boolean/", "intersect/", "topology/check.zig", 
 const NAMED_EPSILONS = [_]struct { path: []const u8, name: []const u8, reason: []const u8 }{
     .{ .path = "sketch/offset.zig", .name = "PARALLEL", .reason = "a guard of `linesMeet`'s denominator (the cross of two unit directions), under which a square cap's side has no meeting point with its offset line and the cap ends at the offset's end; whether a cap's end moves is decided by its distance against the zone (`Band.decide`), and a miter's tip is `miterPoint`'s, no crossing" },
     .{ .path = "sketch/overlay.zig", .name = "SPAN_SLACK", .reason = "how far past an arc's end, in angle, an extreme of its circle still widens the broad phase's box (`boxOf`): a box only adds candidate pairs, each then decided exactly (`cutPair`), and the slack covers the rounding of the span's angles, so an extreme at an end is never left out" },
+};
+
+/// The kinds a switch decides geometry by: a switch over one of them names each kind in an
+/// arm of its own, so a kind added (M5's, M6's) is a compile error at every site that must
+/// decide it, never handled as another kind by a default arm (vcad's tessellator flattened
+/// its curved faces through one; research/vcad-foundations.md, item 4).
+const KIND_ENUMS = .{ geometry_types.CurveKind, geometry_types.SurfaceKind, geometry_types.PCurveKind };
+
+/// The switches over a kind that keep an `else` arm, by file and the switch's subject as
+/// written, each with why. An arm that refuses every kind it was not written for
+/// (`not_implemented`) decides a new kind rightly too.
+const ELSE_ARMS = [_]struct { path: []const u8, subject: []const u8, reason: []const u8 }{
+    .{ .path = "boolean/section.zig", .subject = "curve", .reason = "`edgeInPlane`: a section along an edge takes lines and arcs and refuses any other curve (not_implemented)" },
+    .{ .path = "intersect/planar_faces.zig", .subject = "body.geometry.curve(e.curve)", .reason = "`addFace`: the overlay takes lines and arcs; any other edge of a planar face is refused (not_implemented, M5)" },
+    .{ .path = "sketch/boolean.zig", .subject = "sheet.geometry.curve(e.curve)", .reason = "`inputEdge`: a sketch's edges are lines and arcs; any other is refused (not_implemented)" },
+    .{ .path = "sketch/hull.zig", .subject = "curve", .reason = "`collect`: a sketch's edges are lines and arcs; any other is refused (not_implemented)" },
+    .{ .path = "construct/transform.zig", .subject = "face.surface.kind", .reason = "KNOWN BUG, left as found: the pcurves' v scale is 1 on a surface of revolution, whose v is its generator's parameter and scales with a line generator's (`geo_transform.surface`'s `v_scale`); to become explicit arms with the fix" },
+    .{ .path = "construct/transform.zig", .subject = "f.surface.kind", .reason = "KNOWN BUG, left as found: the UV box's v is not scaled on a surface of revolution whose generator is a line (as the pcurves' above); to become explicit arms with the fix" },
 };
 
 /// The standard library's inverse trigonometry goes through math/trig.zig, whose barrier
@@ -834,4 +853,106 @@ test "Producers: every public function that hands out a body reaches the closing
     try testing.expect(!handsOutBody("Error!*Body "));
     try testing.expect(!handsOutBody("?*const body_mod.Body "));
     try testing.expect(!handsOutBody("Error!BodyIndex "));
+}
+
+// ---------------------------------------------------------------------------------------
+// Kinds: no default arm decides a curve or surface kind
+
+/// How many switches each `ELSE_ARMS` entry matched in the walk.
+var else_arms_seen: [ELSE_ARMS.len]usize = undefined;
+
+fn isKindName(name: []const u8) bool {
+    inline for (KIND_ENUMS) |Kind| {
+        for (std.meta.fieldNames(Kind)) |kind| if (std.mem.eql(u8, kind, name)) return true;
+    }
+    return false;
+}
+
+/// Whether the arms of a switch (its body between the braces, comments and strings
+/// blanked) hold an `else` arm (not an `inline else`, which names each kind by its
+/// payload's type) beside an arm that names a kind (`.line`, `.cylinder`, `.nurbs2`).
+fn elseOverKind(arms: []const u8) bool {
+    var has_else = false;
+    var names_kind = false;
+    var depth: usize = 0;
+    var start: usize = 0;
+    var arrow: ?usize = null;
+    var i: usize = 0;
+    while (i <= arms.len) : (i += 1) {
+        const c: u8 = if (i < arms.len) arms[i] else ',';
+        switch (c) {
+            '{', '(', '[' => depth += 1,
+            '}', ')', ']' => depth -|= 1,
+            else => {},
+        }
+        if (depth != 0) continue;
+        if (arrow == null and c == '=' and i + 1 < arms.len and arms[i + 1] == '>') arrow = i;
+        if (c != ',') continue;
+        const pattern = std.mem.trim(u8, arms[start .. arrow orelse i], " \t\r\n");
+        if (std.mem.eql(u8, pattern, "else")) has_else = true;
+        var k: usize = 0;
+        while (k < pattern.len) : (k += 1) {
+            if (pattern[k] != '.' or (k > 0 and (isIdent(pattern[k - 1]) or pattern[k - 1] == '.'))) continue;
+            var end = k + 1;
+            while (end < pattern.len and isIdent(pattern[end])) end += 1;
+            if (isKindName(pattern[k + 1 .. end])) names_kind = true;
+        }
+        start = i + 1;
+        arrow = null;
+    }
+    return has_else and names_kind;
+}
+
+fn checkElseArms(path: []const u8, source: []const u8) !void {
+    if (std.mem.eql(u8, path, SELF)) return;
+    const code = try blanked(testing.allocator, source);
+    defer testing.allocator.free(code);
+    var number: usize = 1;
+    var counted: usize = 0;
+    var at: usize = 0;
+    while (std.mem.findPos(u8, code, at, "switch")) |i| {
+        at = i + "switch".len;
+        if (i > 0 and isIdent(code[i - 1])) continue;
+        var open = at;
+        while (open < code.len and code[open] == ' ') open += 1;
+        if (open >= code.len or code[open] != '(') continue;
+        const subject_end = closing(code, open) orelse continue;
+        var brace = subject_end;
+        while (brace < code.len and std.ascii.isWhitespace(code[brace])) brace += 1;
+        if (brace >= code.len or code[brace] != '{') continue;
+        const arms_end = closing(code, brace) orelse continue;
+        if (!elseOverKind(code[brace + 1 .. arms_end - 1])) continue;
+        const subject = std.mem.trim(u8, code[open + 1 .. subject_end - 1], " \t\r\n");
+        const listed = for (ELSE_ARMS, 0..) |entry, k| {
+            if (std.mem.eql(u8, entry.path, path) and std.mem.eql(u8, entry.subject, subject)) {
+                else_arms_seen[k] += 1;
+                break true;
+            }
+        } else false;
+        if (!listed) {
+            number += std.mem.count(u8, code[counted..i], "\n");
+            counted = i;
+            std.debug.print("src/{s}:{d} switches over a curve or surface kind ({s}) with an `else` arm: name each kind in an arm, or list a refusal in ELSE_ARMS with why\n", .{ path, number, subject });
+            violations += 1;
+        }
+    }
+}
+
+test "Kinds: no switch over a curve, surface or pcurve kind has an `else` arm but those ELSE_ARMS lists" {
+    if (builtin.cpu.arch == .wasm32) return error.SkipZigTest;
+    violations = 0;
+    @memset(&else_arms_seen, 0);
+    try walkSources(checkElseArms);
+    for (ELSE_ARMS, else_arms_seen) |entry, seen| if (seen != 1) {
+        std.debug.print("ELSE_ARMS lists switch ({s}) in src/{s}, which {d} switches with an `else` arm over a kind match: one each\n", .{ entry.subject, entry.path, seen });
+        violations += 1;
+    };
+    try testing.expectEqual(@as(usize, 0), violations);
+    try testing.expect(elseOverKind("\n .line => |l| l,\n else => return null,\n"));
+    try testing.expect(elseOverKind(" .plane, .cylinder => .{ .a = 1, .b = 2 }, else => {}, "));
+    try testing.expect(elseOverKind(" .circle => if (a) b else c, else => unreachable "));
+    try testing.expect(!elseOverKind(" .line => 1, .circle, .ellipse, .nurbs => 2, "));
+    try testing.expect(!elseOverKind(" .line => 1, inline else => |x| x.y(), "));
+    try testing.expect(!elseOverKind(" .none, .unbounded => continue, else => 3, "));
+    try testing.expect(!elseOverKind(" .a => x.line, else => y.plane, "));
 }
