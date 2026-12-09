@@ -4,7 +4,8 @@
 //! frames' handedness, so every parameter and pcurve stays as it was, and flips each
 //! face's `same_sense` and reverses each loop, so the outward normals and the "face to the
 //! left" rule hold on the mirror image. Edge ranges and pcurves scale where a line's or an
-//! extrusion's length parameter does. Under a general map (a non-uniform scale, a shear) a
+//! extrusion's length parameter does, and where a swept kind's generator's does (each
+//! surface's factors `geo_transform.surface`'s). Under a general map (a non-uniform scale, a shear) a
 //! body whose faces are all planes maps exactly, a mirrored one too: a plane's rebuilt
 //! frame turns with the map as a similarity's does (`geo_transform.surface`), so the one
 //! flip for a negative determinant (`Shape.mirrors`) holds; a curved face is
@@ -46,6 +47,7 @@ const vec = @import("../math/vec.zig");
 const mat = @import("../math/mat.zig");
 const geometry = @import("../geometry/types.zig");
 const geo_transform = @import("../geometry/transform.zig");
+const geometry_arena = @import("../geometry/arena.zig");
 const diagnostics = @import("../diagnostics.zig");
 const types = @import("../topology/types.zig");
 const body_mod = @import("../topology/body.zig");
@@ -60,6 +62,10 @@ const Body = body_mod.Body;
 const Affine = mat.Affine;
 const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
+
+/// A surface record's parameter factors under the map, `geo_transform.Surface`'s, for the
+/// pcurves and UV boxes on it; a plane's axes rebuilt under a general map, its box anew.
+const Scale = struct { u: f64, v: f64, reparameterized: bool };
 
 /// `body` under `affine`, in `allocator`'s memory; the input is untouched.
 pub fn transform(allocator: std.mem.Allocator, body: *const Body, input: *const Affine, options: diagnostics.Options, diag: *Diagnostics) Error!Body {
@@ -118,43 +124,16 @@ pub fn transform(allocator: std.mem.Allocator, body: *const Body, input: *const 
     for (g.nurbs_surfaces.items) |rec| {
         for (g.point4_pool.items[rec.points.start .. rec.points.start + rec.points.len]) |*q| q.* = vec.weighted(affine.point(vec.project4(q.*)), q[3]);
     }
-    // Surfaces: each record once; the parameter factors per record, applied to the pcurves
-    // of the faces on them
-    for (g.planes.items) |*p| {
-        var t = geo_transform.surface(allocator, .{ .plane = p.* }, geometry.Box2.empty, affine, shape) catch |e| return mapError(diag, e);
-        defer t.deinit(allocator);
-        p.* = t.surface.plane;
-    }
-    for (g.cylinders.items, 0..) |*c, i| {
-        const k = similarityOr(shape, diag, .surface, i) catch |e| return e;
-        c.* = .{ .frame = geo_transform.frame(c.frame, affine, k), .r = c.r * k };
-    }
-    for (g.cones.items, 0..) |*c, i| {
-        const k = similarityOr(shape, diag, .surface, i) catch |e| return e;
-        c.* = .{ .frame = geo_transform.frame(c.frame, affine, k), .r = c.r * k, .half_angle = c.half_angle };
-    }
-    for (g.spheres.items, 0..) |*s, i| {
-        const k = similarityOr(shape, diag, .surface, i) catch |e| return e;
-        s.* = .{ .frame = geo_transform.frame(s.frame, affine, k), .r = s.r * k };
-    }
-    for (g.tori.items, 0..) |*t, i| {
-        const k = similarityOr(shape, diag, .surface, i) catch |e| return e;
-        t.* = .{ .frame = geo_transform.frame(t.frame, affine, k), .major = t.major * k, .minor = t.minor * k };
-    }
-    for (g.revolutions.items, 0..) |*r, i| {
-        const k = similarityOr(shape, diag, .surface, i) catch |e| return e;
-        r.frame = geo_transform.frame(r.frame, affine, k);
-    }
-    // Each extrusion's v factor, for the pcurves and boxes on it
-    const extrusion_scale = try allocator.alloc(f64, g.extrusions.items.len);
-    defer allocator.free(extrusion_scale);
-    for (g.extrusions.items, extrusion_scale, 0..) |*e, *es, i| {
-        // The generator was mapped with the curves; an arc generator under a stretch is
-        // refused there. The direction by the map's factor under a similarity, as a line's
-        // (`geo_transform.extrusionAlong`)
-        const along = geo_transform.extrusionAlong(affine.vector(e.d), shape) orelse return notRepresentable(diag, .surface, i);
-        e.d = along.d;
-        es.* = along.v_scale;
+    // Surfaces: each record once by `geo_transform.surface`, with its parameters' factors
+    // for the pcurves and boxes on it: one rule, so a revolution's v and an extrusion's u,
+    // their line generator's parameter, scale as `geo_transform` scales them (a scaled
+    // revolution of a line once kept its v, its pcurves 10 off its edges, refused)
+    var scales: std.EnumArray(geometry.SurfaceKind, []Scale) = .initFill(&.{});
+    defer for (scales.values) |list| allocator.free(list);
+    for (std.enums.values(geometry.SurfaceKind)) |kind| {
+        const list = try allocator.alloc(Scale, g.surfacesOfKind(kind));
+        scales.set(kind, list);
+        for (list, 0..) |*scale, i| scale.* = try mapSurface(allocator, body, g, geometry.SurfaceRef.of(kind, i), affine, shape, diag);
     }
 
     // Edge ranges on lines scale with the line's parameter
@@ -164,55 +143,38 @@ pub fn transform(allocator: std.mem.Allocator, body: *const Body, input: *const 
         e.t0 *= ls;
         e.t1 *= ls;
     }
-    // Pcurves: v scales on cylinders, cones and extrusions (their v is a length), u on
-    // nothing stored (planes compute theirs); a pcurve record serves one scaling
+    // Pcurves: by their surface's factors (`Scale`) and their edge's line's; a pcurve record
+    // serves one scaling
     const pcurve_scaled = try allocator.alloc(bool, g.lines2.items.len);
     defer allocator.free(pcurve_scaled);
     @memset(pcurve_scaled, false);
     for (out.coedges.items) |c| {
         if (c.tombstone or c.pcurve.isNone()) continue;
         const face = out.face(out.loop(c.loop).face);
-        const v_scale: f64 = switch (face.surface.kind) {
-            .cylinder, .cone => factor,
-            .extrusion => extrusion_scale[face.surface.index],
-            else => 1.0,
-        };
+        const scale = scales.get(face.surface.kind)[face.surface.index];
         const edge_scale: f64 = if (out.edge(c.edge).curve.kind == .line) line_scale[out.edge(c.edge).curve.index] else 1.0;
-        if (v_scale == 1.0 and edge_scale == 1.0) continue;
+        if (scale.u == 1.0 and scale.v == 1.0 and edge_scale == 1.0) continue;
         switch (c.pcurve.kind) {
             .line2 => {
                 if (pcurve_scaled[c.pcurve.index]) continue;
                 pcurve_scaled[c.pcurve.index] = true;
                 const l = &g.lines2.items[c.pcurve.index];
                 // pcurve'(t') = S · pcurve(t' / edge_scale)
-                l.o = .{ l.o[0], l.o[1] * v_scale };
-                l.d = .{ l.d[0] / edge_scale, l.d[1] * v_scale / edge_scale };
+                l.o = .{ l.o[0] * scale.u, l.o[1] * scale.v };
+                l.d = .{ l.d[0] * scale.u / edge_scale, l.d[1] * scale.v / edge_scale };
             },
             .circle2, .nurbs2 => return notRepresentable(diag, .coedge, 0),
         }
     }
-    // UV boxes: v scales the same way
+    // UV boxes: by the same factors; a plane's rebuilt axes, its box anew
     for (out.faces.items, 0..) |*f, fi| {
         if (f.flags.tombstone or f.uv_box.isEmpty()) continue;
-        switch (f.surface.kind) {
-            .cylinder, .cone => {
-                f.uv_box.min[1] *= factor;
-                f.uv_box.max[1] *= factor;
-            },
-            .extrusion => {
-                const k = extrusion_scale[f.surface.index];
-                f.uv_box.min[1] *= k;
-                f.uv_box.max[1] *= k;
-            },
-            .plane => {
-                if (shape == .similarity) {
-                    f.uv_box.min = .{ f.uv_box.min[0] * factor, f.uv_box.min[1] * factor };
-                    f.uv_box.max = .{ f.uv_box.max[0] * factor, f.uv_box.max[1] * factor };
-                } else {
-                    f.uv_box = try planeBox(&out, types.FaceIndex.of(fi));
-                }
-            },
-            else => {},
+        const scale = scales.get(f.surface.kind)[f.surface.index];
+        if (scale.reparameterized) {
+            f.uv_box = try planeBox(&out, types.FaceIndex.of(fi));
+        } else {
+            f.uv_box.min = .{ f.uv_box.min[0] * scale.u, f.uv_box.min[1] * scale.v };
+            f.uv_box.max = .{ f.uv_box.max[0] * scale.u, f.uv_box.max[1] * scale.v };
         }
     }
 
@@ -347,11 +309,27 @@ fn mirrorTopology(out: *Body) Error!void {
     }
 }
 
-fn similarityOr(shape: geo_transform.Shape, diag: *Diagnostics, kind: diagnostics.EntityKind, index: usize) Error!f64 {
-    return switch (shape) {
-        .similarity => |s| s.scale,
-        else => notRepresentable(diag, kind, index),
+/// Surface record `ref` of `body` under the map, written to `g` (`out`'s arena, whose
+/// curves, a swept kind's generator among them, and NURBS control points are mapped
+/// already), and its parameters' factors.
+fn mapSurface(allocator: std.mem.Allocator, body: *const Body, g: *geometry_arena.Geometry, ref: geometry.SurfaceRef, affine: *const Affine, shape: geo_transform.Shape, diag: *Diagnostics) Error!Scale {
+    var t = geo_transform.surface(allocator, body.geometry.surface(ref), geometry.Box2.empty, affine, shape) catch |e| return switch (e) {
+        error.NotRepresentable => notRepresentable(diag, .surface, ref.index),
+        error.OutOfMemory => error.OutOfMemory,
     };
+    defer t.deinit(allocator);
+    const i = ref.index;
+    switch (t.surface) {
+        .plane => |p| g.planes.items[i] = p,
+        .cylinder => |c| g.cylinders.items[i] = c,
+        .cone => |c| g.cones.items[i] = c,
+        .sphere => |sp| g.spheres.items[i] = sp,
+        .torus => |tor| g.tori.items[i] = tor,
+        .extrusion => |e| g.extrusions.items[i].d = e.d,
+        .revolution => |r| g.revolutions.items[i].frame = r.frame,
+        .nurbs => {},
+    }
+    return .{ .u = t.u_scale, .v = t.v_scale, .reparameterized = t.reparameterized };
 }
 
 fn notRepresentable(diag: *Diagnostics, kind: diagnostics.EntityKind, index: usize) Error {

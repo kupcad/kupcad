@@ -239,6 +239,21 @@ pub const Geometry = struct {
             self.extrusions.items.len + self.revolutions.items.len + self.nurbs_surfaces.items.len;
     }
 
+    /// How many records of surface kind `kind` the arena holds: `SurfaceRef.of(kind, i)` for
+    /// `i` under it.
+    pub fn surfacesOfKind(self: *const Geometry, kind: types.SurfaceKind) usize {
+        return switch (kind) {
+            .plane => self.planes.items.len,
+            .cylinder => self.cylinders.items.len,
+            .cone => self.cones.items.len,
+            .sphere => self.spheres.items.len,
+            .torus => self.tori.items.len,
+            .extrusion => self.extrusions.items.len,
+            .revolution => self.revolutions.items.len,
+            .nurbs => self.nurbs_surfaces.items.len,
+        };
+    }
+
     fn pushKnots(self: *Geometry, allocator: std.mem.Allocator, knots: []const f64) Error!Range {
         const start = self.knot_pool.items.len;
         if (start + knots.len > std.math.maxInt(u32)) return error.TooMany;

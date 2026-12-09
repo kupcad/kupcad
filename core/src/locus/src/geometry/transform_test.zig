@@ -153,6 +153,8 @@ test "surface: every kind under a similarity keeps its kind; a mirror turns the 
         .{ .torus = .{ .frame = Frame.init(.{ 1, 1, 1 }, vec.X3, vec.Z3), .major = 5, .minor = 1 } },
         .{ .extrusion = .{ .curve = .{ .circle = circle }, .d = vec.Z3 } },
         .{ .revolution = surfaces.Revolution.init(.{ .line = gen }, vec.ZERO3, vec.Z3) },
+        // u the line's parameter, scaled with it (`u_scale`)
+        .{ .extrusion = .{ .curve = .{ .line = gen }, .d = vec.Y3 } },
     };
     for ([_]*const Affine{ &rigid, &scaled, &mirrored }) |a| {
         for (kinds) |s| {
@@ -207,6 +209,8 @@ test "surface: under a stretch a plane stays a plane and a swept NURBS survives,
     }) |s| {
         try testing.expectError(error.NotRepresentable, transform.surface(testing.allocator, s, box, &stretched, shape));
     }
+    // An extrusion of a line: exact, the line's stretch in u, the direction's in v
+    try expectSurfaceMapped(.{ .extrusion = .{ .curve = .{ .line = curves.Line.through(.{ 1, 0, 0 }, .{ 3, 0, 4 }).? }, .d = vec.Y3 } }, box, &stretched);
     // An extrusion of a NURBS curve along a direction: exact, the direction's stretch in v
     var arc = try nurbs.circleArc(testing.allocator, vec.ZERO3, vec.X3, vec.Y3, 2, 0, PI);
     defer arc.deinit(testing.allocator);

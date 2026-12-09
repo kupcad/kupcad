@@ -15,6 +15,10 @@ const pipeline = @import("../boolean/pipeline.zig");
 const overlap = @import("../query/overlap.zig");
 const mass = @import("../measure/mass.zig");
 const test_helpers = @import("../test_helpers.zig");
+const geometry = @import("../geometry/types.zig");
+const nurbs = @import("../geometry/nurbs.zig");
+const sew = @import("sew.zig");
+const sweep = @import("sweep.zig");
 const expectValid = test_helpers.expectValid;
 const expectVec = test_helpers.expectVec;
 const Affine = mat.Affine;
@@ -60,6 +64,19 @@ const NEAR_PAST = [_]f64{ 8e-6, 8e-5 };
 const NEAR_WITHIN = [_]f64{ 5e-8, 2e-8 };
 /// How a matrix is off a similarity: stretched along z, or sheared, y into x.
 const Near = enum { stretch, shear };
+
+/// The maps of the tests of the swept surfaces of a line (a revolution's, an extrusion's),
+/// each with its similarity's factor: scaled down, up and far up, mirrored, moved far out,
+/// and scaled, mirrored and moved far out at once.
+const SWEPT_LINE_MAPS = [_]struct { map: Affine, factor: f64 }{
+    .{ .map = Affine.scaleBy(.{ 0.5, 0.5, 0.5 }), .factor = 0.5 },
+    .{ .map = Affine.scaleBy(.{ 3, 3, 3 }), .factor = 3 },
+    .{ .map = Affine.scaleBy(.{ 1e3, 1e3, 1e3 }), .factor = 1e3 },
+    .{ .map = Affine.mirror(vec.X3), .factor = 1 },
+    .{ .map = Affine.mirror(vec.Z3), .factor = 1 },
+    .{ .map = Affine.translate(.{ 1e5, -2e5, 3e5 }), .factor = 1 },
+    .{ .map = Affine.translate(.{ 1e5, -2e5, 3e5 }).compose(&Affine.mirror(vec.Y3).compose(&Affine.scaleBy(.{ 3, 3, 3 }))), .factor = 3 },
+};
 
 /// The steps of the tests of a general map given as one matrix against the same steps
 /// chained, each applied first to last: a non-uniform scale after a turn and a shear, each
@@ -555,6 +572,127 @@ test "transform: a corner off its edges' lines past its own gap, within its edge
             var report = try check.run(testing.allocator, &moved, .global);
             defer report.deinit(testing.allocator);
             try testing.expect(report.ok());
+        }
+    }
+}
+
+/// A cylinder whose side is put on the surface of revolution of the line its seam runs
+/// along, in the cylinder's frame: the same point at every (u, v), so the same pcurves and
+/// box, v the line's parameter.
+fn revolvedLine(diag: *Diagnostics) !Body {
+    var c = try primitives.cylinder(testing.allocator, tol, 2, 5, false, diag);
+    errdefer c.deinit();
+    const g = &c.geometry;
+    const cyl = g.cylinders.items[0];
+    const line = try g.addLine(testing.allocator, .{ .o = cyl.frame.toWorld(.{ cyl.r, 0, 0 }), .d = cyl.frame.z });
+    const rev = try g.addRevolution(testing.allocator, line, cyl.frame.origin, cyl.frame.z);
+    g.revolutions.items[rev.index].frame = cyl.frame;
+    for (c.faces.items) |*f| if (f.surface.kind == .cylinder) {
+        f.surface = rev;
+    };
+    return c;
+}
+
+/// The square [0, 2] × [0, 3] extruded 1 along z, its side at x = 2 swept from a straight
+/// B-spline edge with the parameter of length, then put on the extrusion of the line that
+/// edge runs along: the same points, pcurves and box, u the line's parameter.
+fn extrudedLine(diag: *Diagnostics) !Body {
+    const a = testing.allocator;
+    var b = try primitives.Builder.init(a, tol, .sheet, diag);
+    defer b.deinit();
+    errdefer b.body.deinit();
+    const corners = [4]Vec3{ .{ 0, 0, 0 }, .{ 2, 0, 0 }, .{ 2, 3, 0 }, .{ 0, 3, 0 } };
+    var v: [4]types.VertexIndex = undefined;
+    for (corners, 0..) |p, i| v[i] = try b.vertex(p);
+    var spline = try nurbs.lineSegment(a, corners[1], corners[2], 0, 3);
+    defer spline.deinit(a);
+    const right = try b.body.geometry.addNurbsCurve(a, .{ .degree = spline.degree, .knots = spline.knots, .points = spline.points });
+    const edges = [4]sew.EdgeSpec{
+        try b.straight(v[0], v[1]),
+        .{ .start = v[1], .end = v[2], .curve = right, .t0 = 0, .t1 = 3 },
+        try b.straight(v[2], v[3]),
+        try b.straight(v[3], v[0]),
+    };
+    const plane = try b.plane(geometry.Frame.world, &.{});
+    var sheet = try b.finish(&.{.{ .surface = plane, .loops = &.{.{ .edges = &edges }}, .uv_box = .{ .min = .{ 0, 0 }, .max = .{ 2, 3 } } }}, .sheet);
+    defer sheet.deinit();
+    var solid = try sweep.extrude(a, &sheet, vec.Z3, .{}, diag);
+    errdefer solid.deinit();
+    try testing.expectEqual(@as(usize, 1), solid.geometry.extrusions.items.len);
+    const line = try solid.geometry.addLine(a, .{ .o = corners[1], .d = vec.Y3 });
+    solid.geometry.extrusions.items[0].curve = line;
+    return solid;
+}
+
+/// `out`, `body` under a similarity by `k`: valid, every pcurve within the zone of its edge,
+/// and every face on the swept surface of kind `kind` with its box scaled as the
+/// generator's parameter is (`along_generator`: its u for an extrusion, its v for a
+/// revolution) and the other parameter (an extrusion's v, a length; a revolution's u, an
+/// angle) as it scales.
+fn expectSweptScaled(body: *const Body, out: *const Body, kind: geometry.SurfaceKind, k: f64) !void {
+    try expectValid(out);
+    for (out.coedges.items, 0..) |c, i| {
+        if (c.tombstone) continue;
+        try testing.expect(check.pcurveLift(out, types.CoedgeIndex.of(i)) <= out.tol.zone);
+    }
+    const factors: [2]f64 = if (kind == .extrusion) .{ k, k } else .{ 1, k };
+    var seen: usize = 0;
+    for (body.faces.items, out.faces.items) |f, mapped| {
+        if (f.flags.tombstone or f.surface.kind != kind) continue;
+        seen += 1;
+        for (0..2) |j| {
+            try testing.expectApproxEqRel(f.uv_box.min[j] * factors[j], mapped.uv_box.min[j], 1e-12);
+            try testing.expectApproxEqRel(f.uv_box.max[j] * factors[j], mapped.uv_box.max[j], 1e-12);
+        }
+    }
+    try testing.expect(seen > 0);
+}
+
+test "transform: a face on a surface of revolution whose generator is a line, scaled, keeps its pcurves lifting and its box" {
+    // The revolution's v is its line generator's parameter, which scales with the line
+    // (`geo_transform.surface`'s `v_scale`); transform scaled v on cylinders, cones and
+    // extrusions alone, the side's pcurves lay 10 off its edges and the body was refused
+    // (Degenerate, a gap past the zone)
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var c = try revolvedLine(&diag);
+    defer c.deinit();
+    try expectValid(&c);
+    var scaled = try transform.transform(testing.allocator, &c, &Affine.scaleBy(.{ 3, 3, 3 }), .{}, &diag);
+    defer scaled.deinit();
+    try expectSweptScaled(&c, &scaled, .revolution, 3);
+}
+
+test "transform: a face on the extrusion of a line, scaled, keeps its pcurves lifting and its box" {
+    // The extrusion's u is its line generator's parameter, as a revolution's v: it scales
+    // with the line (`u_scale`), where transform kept it and its pcurves lay 6 off the
+    // edges (refused, Degenerate) and `geo_transform.surface` refused the scale
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var e = try extrudedLine(&diag);
+    defer e.deinit();
+    try expectValid(&e);
+    var scaled = try transform.transform(testing.allocator, &e, &Affine.scaleBy(.{ 3, 3, 3 }), .{}, &diag);
+    defer scaled.deinit();
+    try expectSweptScaled(&e, &scaled, .extrusion, 3);
+}
+
+test "transform: the swept surfaces of a line, scaled, mirrored and moved far out, keep their pcurves on their edges and their boxes" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var revolved = try revolvedLine(&diag);
+    defer revolved.deinit();
+    var extruded = try extrudedLine(&diag);
+    defer extruded.deinit();
+    for ([_]struct { body: *const Body, kind: geometry.SurfaceKind }{
+        .{ .body = &revolved, .kind = .revolution },
+        .{ .body = &extruded, .kind = .extrusion },
+    }) |case| {
+        for (SWEPT_LINE_MAPS) |m| {
+            errdefer std.debug.print("{t} under {any}\n", .{ case.kind, m.map.linear });
+            var out = try transform.transform(testing.allocator, case.body, &m.map, .{}, &diag);
+            defer out.deinit();
+            try expectSweptScaled(case.body, &out, case.kind, m.factor);
         }
     }
 }

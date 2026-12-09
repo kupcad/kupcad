@@ -2,7 +2,10 @@
 //! A similarity (a rigid move, a uniform scale, a mirror) maps every kind exactly, with its
 //! parameterization kept: frames move with the map and may turn left-handed under a mirror
 //! (STEP and OCCT allow such placements; the normals follow `Frame.sign`), radii scale,
-//! and a line's or an extrusion's length parameter scales by the map's factor. Under any
+//! and a line's or an extrusion's length parameter scales by the map's factor, as does a
+//! swept kind's parameter along its generator (an extrusion's u, a revolution's v) where
+//! the generator is a line (`Surface.u_scale`, `v_scale`: the one rule for the pcurves and
+//! boxes on it, construct/transform.zig's too). Under any
 //! other affine map (a non-uniform scale, a shear) a plane stays a plane, its axes rebuilt
 //! square with the handedness the map gives them, NURBS stay NURBS with their parameters,
 //! a line's parameter scales, the extrusion of a line or a NURBS curve survives, and every
@@ -265,22 +268,22 @@ pub fn surface(allocator: std.mem.Allocator, s: surfaces.Surface, box: types.Box
             return .{ .surface = .{ .torus = .{ .frame = frame(t.frame, a, k), .major = t.major * k, .minor = t.minor * k } } };
         },
         .extrusion => |e| {
-            // The generator under its own rule; the direction's length scales v
+            // The generator under its own rule, u its parameter scaled as the generator's
+            // is (a line's by the map's factor, `t_scale`); the direction's length scales v.
+            // An arc's NURBS form has another parameterization: refused
             var gen = try curve(allocator, e.curve, box.min[0], box.max[0], a, shape);
             errdefer gen.deinit(allocator);
-            // A line generator's u would scale, and an arc's NURBS form has another
-            // parameterization: only a generator that keeps its parameters survives
-            if (gen.t_scale != 1.0 or (gen.owned != null and e.curve != .nurbs)) return error.NotRepresentable;
+            if (gen.owned != null and e.curve != .nurbs) return error.NotRepresentable;
             const d = a.vector(e.d);
             const along = extrusionAlong(d, shape) orelse return error.NotRepresentable;
-            return .{ .surface = .{ .extrusion = .{ .curve = gen.curve, .d = along.d } }, .owned_curve = gen.owned, .v_scale = along.v_scale };
+            return .{ .surface = .{ .extrusion = .{ .curve = gen.curve, .d = along.d } }, .owned_curve = gen.owned, .u_scale = gen.t_scale, .v_scale = along.v_scale };
         },
         .revolution => |r| {
+            // v the generator's parameter, scaled as the generator's is
             const k = similarity orelse return error.NotRepresentable;
             var gen = try curve(allocator, r.curve, box.min[1], box.max[1], a, shape);
             errdefer gen.deinit(allocator);
-            if (gen.t_scale != 1.0) return .{ .surface = .{ .revolution = .{ .curve = gen.curve, .frame = frame(r.frame, a, k) } }, .owned_curve = gen.owned, .v_scale = gen.t_scale };
-            return .{ .surface = .{ .revolution = .{ .curve = gen.curve, .frame = frame(r.frame, a, k) } }, .owned_curve = gen.owned };
+            return .{ .surface = .{ .revolution = .{ .curve = gen.curve, .frame = frame(r.frame, a, k) } }, .owned_curve = gen.owned, .v_scale = gen.t_scale };
         },
         .nurbs => |n| {
             var data = try n.toOwned(allocator);

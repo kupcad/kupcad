@@ -337,7 +337,15 @@ its factor, never measuring a direction again: a line's direction and an extrusi
 parameters scaled by the factor), as frames and circles map, so a mirror through the
 origin maps a body exactly (a line renormalized under a mirror put its end 1 ulp off the
 mirror image's, and a distance at D27's band was refused in place and made mirrored: find
-er, 2026-11-27; an extrusion's direction alike, the audit of order and frame). A
+er, 2026-11-27; an extrusion's direction alike, the audit of order and frame). A swept
+surface's parameter along its generator (an extrusion's u, a revolution's v) is the
+generator's, and scales as it does, by the factor for a line; each surface record's
+factors are `geo_transform.surface`'s (`u_scale`, `v_scale`), which `transform` maps the
+records by and scales the pcurves and boxes on them by, one rule with no list of kinds of
+its own: its own list once scaled v on cylinders, cones and extrusions alone, so a scaled
+revolution of a line, and an extrusion of one in u, had their pcurves off their edges and
+were refused (`Degenerate`), and `geo_transform` refused the extrusion of a line under any
+map that scaled it. A
 similarity scales the body's length tolerances with it (`Tolerance.scaled`: `zone`,
 `xsect`, `approx`; `angle` and the relative `param` kept), as OCCT's
 `BRepTools_TrsfModification` scales a shape's tolerances, so every relation the body held

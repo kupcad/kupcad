@@ -92,8 +92,6 @@ const ELSE_ARMS = [_]struct { path: []const u8, subject: []const u8, reason: []c
     .{ .path = "intersect/planar_faces.zig", .subject = "body.geometry.curve(e.curve)", .reason = "`addFace`: the overlay takes lines and arcs; any other edge of a planar face is refused (not_implemented, M5)" },
     .{ .path = "sketch/boolean.zig", .subject = "sheet.geometry.curve(e.curve)", .reason = "`inputEdge`: a sketch's edges are lines and arcs; any other is refused (not_implemented)" },
     .{ .path = "sketch/hull.zig", .subject = "curve", .reason = "`collect`: a sketch's edges are lines and arcs; any other is refused (not_implemented)" },
-    .{ .path = "construct/transform.zig", .subject = "face.surface.kind", .reason = "KNOWN BUG, left as found: the pcurves' v scale is 1 on a surface of revolution, whose v is its generator's parameter and scales with a line generator's (`geo_transform.surface`'s `v_scale`); to become explicit arms with the fix" },
-    .{ .path = "construct/transform.zig", .subject = "f.surface.kind", .reason = "KNOWN BUG, left as found: the UV box's v is not scaled on a surface of revolution whose generator is a line (as the pcurves' above); to become explicit arms with the fix" },
 };
 
 /// The standard library's inverse trigonometry goes through math/trig.zig, whose barrier
