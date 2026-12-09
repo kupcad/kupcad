@@ -192,6 +192,19 @@ const PYRAMID = [_]Vec3{ .{ 0, 0, 0 }, .{ 10, 0, 0 }, .{ 10, 10, 0 }, .{ 0, 10, 
 const PYRAMID_TRIANGLES = [_][3]u32{ .{ 0, 3, 2 }, .{ 0, 2, 1 }, .{ 0, 1, 4 }, .{ 1, 2, 4 }, .{ 2, 3, 4 }, .{ 3, 0, 4 } };
 const RAISED: usize = 1;
 
+/// The prism and the tetrahedron of the test of a face's own blocks ending at a pave apart in
+/// its plane (`pave.Filler.sectionsApart`): the prism's top a quadrilateral with a corner of
+/// 45° at the origin's top, its front edge along x and its other edge there along (1, 1),
+/// its face under that edge leaning in by `APART_LEAN` of its height so a point over the
+/// front edge is farther from its plane than from the edge in the top's plane. The
+/// tetrahedron's apex `APART_LIFT` of the tolerance over the front edge, √2 tolerances
+/// from the corner (the tolerance from the other edge in the top's plane), its base
+/// `APART_BASE` above it, away from the corner.
+const APART_TOP = [4]Vec3{ .{ 0, 0, 1 }, .{ 3, 0, 1 }, .{ 3, 2, 1 }, .{ 2, 2, 1 } };
+const APART_LEAN: f64 = 0.25;
+const APART_LIFT: f64 = 0.5;
+const APART_BASE = [3]Vec3{ .{ 0.5, -0.4, 1 }, .{ 0.5, 0.4, 1 }, .{ 1, 0, 1 } };
+
 /// One operation of a case in one frame: made (with how many warnings of the code a test
 /// watches), or refused with a code.
 const Outcome = struct {
@@ -764,5 +777,37 @@ test "band: a face's corner the zone off a coplanar face's plane to rounding is 
         var points = PYRAMID;
         points[RAISED][2] = -(tol.zone + nudge);
         try expectPolyhedronAtToleranceEverywhere(&points, &PYRAMID_TRIANGLES);
+    }
+}
+
+test "band: a pave lifted over a face's edge, the tolerance from the face's other edge in its plane to rounding, is refused wherever it lies and either way round" {
+    // `pave.Filler.sectionsApart`: a face's own block ending at a pave the boolean made is
+    // measured in the face's plane against the face's other blocks, within the tolerance
+    // of one refused (`below_feature_size`), past it made. The apex is on the front edge
+    // (vertex–edge) and on the top by its lift, and clear in space of the corner, the
+    // other edge and the leaning face's plane; in the top's plane it lies the tolerance
+    // from the other edge, both blocks of the front edge hinged on it or on the corner
+    // measured so. Read exactly, the blocks are apart or within by the nudge in place and
+    // by the rounding far out
+    talloc.begin();
+    defer talloc.end();
+    var corners: [2 * APART_TOP.len]Vec3 = undefined;
+    for (APART_TOP, 0..) |c, i| {
+        corners[i] = c;
+        // The bottom's corners on the top's sides' planes at z = 0: the leaning face's
+        // along the front edge and the back one
+        const lean: f64 = if (c[0] == APART_TOP[1][0]) 0 else 2 * APART_LEAN;
+        corners[APART_TOP.len + i] = .{ c[0] + lean, c[1], 0 };
+    }
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var prism = try hull_mod.hull(talloc.allocator(), tol, &corners, &diag);
+    defer prism.deinit();
+    for (NUDGES) |nudge| {
+        errdefer std.debug.print("the apex nudged {e}\n", .{nudge});
+        const apex: Vec3 = .{ @sqrt(2.0) * (tol.xsect + nudge), 0, APART_TOP[0][2] + APART_LIFT * tol.xsect };
+        var tetrahedron = try helpers.tetrahedron(apex, vec.add(apex, APART_BASE[0]), vec.add(apex, APART_BASE[1]), vec.add(apex, APART_BASE[2]));
+        defer tetrahedron.deinit();
+        try expectAtToleranceEverywhere(&prism, &tetrahedron, &OPS);
     }
 }
