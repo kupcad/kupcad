@@ -327,6 +327,14 @@ const STEEP_FIRST = [4]Vec3{ .{ -4, 0, 0 }, .{ 0, 0, 0 }, .{ -2, -3, 0 }, .{ -2,
 const STEEP_SECOND = [4]Vec3{ .{ -3, 0, 0 }, .{ 0, 0, 0 }, .{ -1.5, 0, 2 }, .{ -1.5, -1, 1 } };
 const STEEP_ACROSS: f64 = 1.5e-5;
 const STEEP_TRIANGLES = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 0, 3, 2 }, .{ 1, 2, 3 }, .{ 4, 6, 5 }, .{ 4, 5, 7 }, .{ 4, 7, 6 }, .{ 5, 6, 7 } };
+/// The box and the block of the test of a run's far vertex the tolerance off the line of
+/// its first edge (`simplify.lineHolds`): the block against the box's end x = 1, its far end
+/// at x = 2 moved by `BENT_WAY` scaled to put its corners the tolerance off the box's long
+/// edges' lines, `1/√2` of it off each of the box's faces. The box twice as long, so the
+/// block's lines are twice the tolerance off the box's far corners.
+const BENT_BOX = [2]Vec3{ .{ -1, 0, 0 }, .{ 1, 1, 1 } };
+const BENT_END: f64 = 2;
+const BENT_WAY: Vec3 = .{ 0, -std.math.sqrt1_2, std.math.sqrt1_2 };
 
 /// One operation of a case in one frame: made (with how many warnings of the code a test
 /// watches), or refused with a code.
@@ -1162,5 +1170,34 @@ test "band: two corners whose place along two faces' line hangs on the angular t
         points[0][1] = STEEP_ACROSS;
         points[1] = .{ -(tol.angleSine() * STEEP_ACROSS + nudge), STEEP_ACROSS, 0 };
         try expectPolyhedronAtToleranceEverywhere(&points, &STEEP_TRIANGLES);
+    }
+}
+
+test "band: a run's far vertex the tolerance off its first edge's line to rounding is refused wherever it lies and either way round" {
+    // `simplify.lineHolds`: a run of edges end to end, in one pair of faces, joins on a
+    // line of its edges that holds every vertex within the tolerance and its gap. The
+    // union's long edges each run on from the box's edge into the block's, bent at x = 1:
+    // the box's line holds the block's far corner at the tolerance, the block's line holds
+    // the box's far corner past it. Read exactly, the run is joined or kept bent by the
+    // nudge in place and by the coordinates' rounding far out
+    talloc.begin();
+    defer talloc.end();
+    var box = try helpers.box(BENT_BOX[0], BENT_BOX[1]);
+    defer box.deinit();
+    for (NUDGES) |nudge| {
+        errdefer std.debug.print("the far end nudged {e}\n", .{nudge});
+        const shift = vec.scale(BENT_WAY, tol.xsect + nudge);
+        var corners: [8]Vec3 = undefined;
+        for (0..2) |j| for (0..2) |k| {
+            const y: f64 = @floatFromInt(j);
+            const z: f64 = @floatFromInt(k);
+            corners[2 * j + k] = .{ BENT_BOX[1][0], y, z };
+            corners[4 + 2 * j + k] = vec.add(.{ BENT_END, y, z }, shift);
+        };
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var block = try hull_mod.hull(talloc.allocator(), tol, &corners, &diag);
+        defer block.deinit();
+        try expectAtToleranceEverywhere(&box, &block, &.{.@"union"});
     }
 }
