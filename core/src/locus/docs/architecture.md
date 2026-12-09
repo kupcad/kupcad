@@ -723,7 +723,18 @@ whose gaps together passed a zone were merged or not as the grid's cells fell, a
 or refused as both were moved along x (the audit of 2026-12-04, A1; the index-vs-scan
 contract, `index_scan_test.zig`, runs the booleans with every index replaced by a scan and
 compares). A grid query whose box is wider than a cell scans every item (`Grid.query`), as
-brepkit's vertex index answers only queries within its cell. Tried: (1) a block's two ends are merged vertices the paves kept
+brepkit's vertex index answers only queries within its cell. Every broad phase before a
+banded decision (D27) reaches that decision's limit and its band, taken from the owner that
+decides (`Decider.reachOf`, the overlay's `reachPast`, both `Comparison.distance`'s band),
+never the limit alone: it may skip only what the comparison reads clearly apart. The
+overlay's search for a vertex of one sheet near another's edge (`nearAcrossInputs`, twice
+the zone) grew each edge's box by the limit exactly and skipped a triangle's tip a third
+of a rounding past it, read apart and made in place, where moved 3e5 across the side the
+comparison saw it and refused `at_tolerance` (2026-12-09). The overlay's sorted searches
+(`cutPass`'s pairs and vertices, `nearAcrossInputs`) and the paves' sweep of
+`sectionsApart` ask every pair under the reference scan, so the contract holds them too
+(`index_scan_test.zig`, a vertex at the zone or twice it to rounding of another sheet's
+side, swept and scanned). Tried: (1) a block's two ends are merged vertices the paves kept
 apart, more than the tolerance and both gaps (`incidence.Decider.merged`), and a ball
 holding both about their centre has a radius past half of that, past the zone, so the
 first guard refuses every such merge: a merge in the paves is always the new refusal the

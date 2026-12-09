@@ -2,8 +2,8 @@
 //! closing M4): every spatial index the kernel decides with answers what a full scan would,
 //! the order or tie its caller picks by included. The grid of the welders and of the
 //! paves' merged vertices (`grid.Grid`, `PointWelder`, `Paves.cells`), the 2D set weld
-//! (`weld_set`), the interner's record grids and the BVH broad phase are each asked by
-//! random and adversarial inputs: points on cells' boundaries, at a query's reach to
+//! (`weld_set`), the interner's record grids, the BVH broad phase and the overlay's sorted
+//! searches (`cutPass`, `nearAcrossInputs`) are each asked by random and adversarial inputs: points on cells' boundaries, at a query's reach to
 //! rounding, far out (3e5, 1e9), mirrored, many copies of one point. Where a test can
 //! measure directly it compares with a brute-force scan; where the index sits inside an
 //! operation (the paves, the overlay's welds, the interner under the builders) it runs the
@@ -38,6 +38,7 @@ const pipeline = @import("boolean/pipeline.zig");
 const sketch_boolean = @import("sketch/boolean.zig");
 const body_json = @import("io/body_json.zig");
 const test_moves = @import("test_moves.zig");
+const canonical = @import("geometry/canonical.zig");
 const Vec3 = vec.Vec3;
 const Vec2 = vec.Vec2;
 const Box3 = geometry.Box3;
@@ -61,6 +62,14 @@ const COPIES = 40;
 const GAPPED_STEPS = 130;
 /// The family's moves under the symmetries: every tenth of them.
 const GAPPED_FAMILY_EVERY = 10;
+/// The near sheets' comb: a square 10 wide whose top is this many teeth, so its edges are
+/// past the overlay's scan (`SCAN_MOST`) and its sweeps answer; the triangle's tip under
+/// its bottom side, at its middle, and the triangle's base below.
+const COMB_SIDE: f64 = 10;
+const COMB_TEETH = 20;
+const COMB_TOOTH: f64 = 0.5;
+const NEAR_TIP_X: f64 = 5;
+const NEAR_BASE = [2]Vec2{ .{ 6, -5 }, .{ 4, -5 } };
 
 /// The adversarial points about `base` for queries of `radius` in cells `cell` wide: on
 /// cells' boundaries and a rounding either side, at the radius from a boundary point along
@@ -586,6 +595,65 @@ test "index vs scan: sketch booleans, whose overlay welds its points as a set, a
         const case: Sheets = .{ .offset = offset, .op = op, .mirror = mirror, .far = far };
         errdefer std.debug.print("circle at {any}, {t}, mirror {d}, at {any}\n", .{ offset, op, mirror, far });
         try expectScanAlike(case, Sheets.run);
+    };
+}
+
+/// A comb (`COMB_TEETH` or none) and a triangle whose tip lies `below` its bottom side,
+/// placed by `mirror` and moved `far`: the overlay's searches for edges within the zone of
+/// each other and vertices within the zone (`cutPass`) or the minimum feature size
+/// (`nearAcrossInputs`) of an edge, at their limits to rounding.
+const NearSheets = struct {
+    below: f64,
+    teeth: bool,
+    op: sketch_boolean.Op,
+    mirror: usize,
+    far: Vec3,
+    swapped: bool,
+
+    fn run(self: NearSheets, allocator: std.mem.Allocator, diag: *Diagnostics) anyerror!Body {
+        const place = mat.Affine.translate(self.far).compose(&test_moves.PLANE_MIRRORS[self.mirror]);
+        var comb_points: [3 + 2 * COMB_TEETH]Vec2 = undefined;
+        comb_points[0] = .{ 0, 0 };
+        comb_points[1] = .{ COMB_SIDE, 0 };
+        comb_points[2] = .{ COMB_SIDE, COMB_SIDE };
+        var used: usize = 3;
+        if (self.teeth) {
+            for (0..COMB_TEETH) |k| {
+                const x = COMB_SIDE * @as(f64, @floatFromInt(COMB_TEETH - k)) / COMB_TEETH;
+                const step = COMB_SIDE / COMB_TEETH;
+                comb_points[used] = .{ x - 0.5 * step, COMB_SIDE + COMB_TOOTH };
+                comb_points[used + 1] = .{ x - step, COMB_SIDE };
+                used += 2;
+            }
+        } else {
+            comb_points[used] = .{ 0, COMB_SIDE };
+            used += 1;
+        }
+        var comb = try primitives.polygon(allocator, tol, comb_points[0..used], diag);
+        defer comb.deinit();
+        var triangle = try primitives.polygon(allocator, tol, &.{ .{ NEAR_TIP_X, -self.below }, NEAR_BASE[0], NEAR_BASE[1] }, diag);
+        defer triangle.deinit();
+        var a = try transform.transform(allocator, &comb, &place, .{}, diag);
+        defer a.deinit();
+        var b = try transform.transform(allocator, &triangle, &place, .{}, diag);
+        defer b.deinit();
+        const operands: [2]*const Body = if (self.swapped) .{ &b, &a } else .{ &a, &b };
+        return sketch_boolean.boolean(allocator, &operands, self.op, .{}, diag);
+    }
+};
+
+test "index vs scan: sketch booleans with a vertex at the zone or the minimum feature size of another sheet's side to rounding are the scan's, swept or scanned, far out, mirrored, either way round" {
+    // The overlay's searches skip only what their comparison reads clearly apart: a box
+    // grown by the limit alone skipped the triangle's tip half a band past twice the zone
+    // that `nearAcrossInputs` reads at the tolerance (2026-12-09)
+    talloc.begin();
+    defer talloc.end();
+    const band = canonical.roundingAt(NEAR_TIP_X);
+    const pasts = [_]f64{ -0.5 * band, 0, 0.5 * band };
+    for ([_]f64{ tol.zone, tol.xsect }) |limit| for (pasts) |past| for ([_]bool{ false, true }) |teeth| for ([_]sketch_boolean.Op{ .@"union", .difference, .intersection }) |op| for (0..test_moves.PLANE_MIRRORS.len) |mirror| for ([_]Vec3{ vec.ZERO3, .{ 3e5, -3e5, 0 } }) |far| for ([_]bool{ false, true }) |swapped| {
+        const case: NearSheets = .{ .below = limit + past, .teeth = teeth, .op = op, .mirror = mirror, .far = far, .swapped = swapped };
+        errdefer std.debug.print("the tip {e} below, teeth {}, {t}, mirror {d}, at {any}, swapped {}\n", .{ case.below, teeth, op, mirror, far, swapped });
+        try expectScanAlike(case, NearSheets.run);
     };
 }
 

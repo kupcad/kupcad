@@ -18,6 +18,7 @@ const offset_mod = @import("offset.zig");
 const test_bodies = @import("../construct/test_bodies.zig");
 const check = @import("../topology/check.zig");
 const overlay = @import("overlay.zig");
+const canonical = @import("../geometry/canonical.zig");
 const tessellate = @import("../mesh/tessellate.zig");
 const test_helpers = @import("../test_helpers.zig");
 const sweep = @import("../construct/sweep.zig");
@@ -39,6 +40,21 @@ const WIDE_SHIFTS = [_]f64{ 0, 3e5 };
 const WIDE_MOVED_CLOSE: f64 = 1e-3;
 /// How far the strip reaches either side of the disc's top.
 const STRIP_REACH: f64 = 1;
+/// The square and the triangle of the band test of a vertex of one sheet the minimum
+/// feature size from another's side (`Overlay.nearAcrossInputs`): the triangle's tip under
+/// the square's bottom side, apart from it.
+const NEAR_SQUARE = [_]Vec2{ .{ 0, 0 }, .{ 10, 0 }, .{ 10, 10 }, .{ 0, 10 } };
+const NEAR_TIP_X: f64 = 5;
+const NEAR_BASE = [2]Vec2{ .{ 6, -5 }, .{ 4, -5 } };
+/// The band tests' nudges of a measure at its limit, inside D27's band at the sheets' size
+/// (64 ulps of 8 to 16: 1.1e-13 to 2.3e-13) in place, each on its own side read exactly.
+const BAND_NUDGES = [_]f64{ -5e-15, 0, 5e-15 };
+/// The band tests' placements: quarter turns, mirrored in x or not, moved out by each.
+const BAND_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, 0 }, .{ 0, 3e5 }, .{ 3e5, -3e5 } };
+/// The size the band family's tip lies at in place (its larger coordinate), and past the
+/// largest any band placement moves a coordinate to: the bands, in place and far out.
+const BAND_TIP_SIZE: f64 = NEAR_TIP_X;
+const BAND_FARTHEST: f64 = 6e5;
 /// The most rings and points `drawnSheet` takes.
 const MOST_RINGS: usize = 4;
 const MOST_DRAWN: usize = 32;
@@ -1117,5 +1133,107 @@ test "offset: corners bevelled or capped at the zone, each join's merges tied, t
             } else want = .{ .edges = got.edges, .area = got.area };
         };
         if (shape.ptr == &TRAPEZOID) try testing.expectEqual(@as(usize, 6), want.?.edges) else try testing.expect(want == null);
+    };
+}
+
+/// `p` turned `quarters` quarter turns, mirrored in x first when `mirror`, moved by `by`.
+fn bandPlace(p: Vec2, quarters: usize, mirror: bool, by: Vec2) Vec2 {
+    var q: Vec2 = if (mirror) .{ -p[0], p[1] } else p;
+    for (0..quarters) |_| {
+        const turned: Vec2 = .{ -q[1], q[0] };
+        q = turned;
+    }
+    return vec.add2(q, by);
+}
+
+/// The polygon of `points` placed by `bandPlace`, its order reversed when mirrored.
+fn bandPolygon(points: []const Vec2, quarters: usize, mirror: bool, by: Vec2, buffer: []Vec2, diag: *Diagnostics) !Body {
+    const placed = buffer[0..points.len];
+    for (points, placed) |p, *q| q.* = bandPlace(p, quarters, mirror, by);
+    if (mirror) std.mem.reverse(Vec2, placed);
+    return primitives.polygon(talloc.allocator(), tol, placed, diag);
+}
+
+test "band: a vertex of one sheet the minimum feature size from another's side to rounding, apart from it, is refused wherever it lies and either way round" {
+    // `Overlay.nearAcrossInputs`: a vertex of one input nearer an edge of another than twice
+    // the zone, the two not meeting, is below the minimum feature size (`below_feature_size`),
+    // past it apart. Read exactly, the triangle's tip a rounding under twice the zone from
+    // the square's side is refused in place and made far out. Fails today (2026-12-09):
+    // the tip a third of a rounding past twice the zone is made where the side's line keeps
+    // its coordinate exactly (in place, or moved along the side) and refused `at_tolerance`
+    // where a move rounds it (moved 3e5 across the side). The search for vertices near an
+    // edge skips a vertex beyond the edge's box grown by the limit exactly (the bisection on
+    // x and the test on y before the comparison), so one past the limit by less than the
+    // band is never compared, read as apart
+    talloc.begin();
+    defer talloc.end();
+    for (BAND_NUDGES) |nudge| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| for (BAND_SHIFTS) |shift| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var buffer: [NEAR_SQUARE.len]Vec2 = undefined;
+        var square = try bandPolygon(&NEAR_SQUARE, quarter, mirrored, shift, &buffer, &diag);
+        defer square.deinit();
+        const triangle_points = [_]Vec2{ .{ NEAR_TIP_X, -tol.xsect - nudge }, NEAR_BASE[0], NEAR_BASE[1] };
+        var triangle = try bandPolygon(&triangle_points, quarter, mirrored, shift, &buffer, &diag);
+        defer triangle.deinit();
+        for ([_]boolean.Op{ .@"union", .difference, .intersection }) |op| for ([2][2]*const Body{ .{ &square, &triangle }, .{ &triangle, &square } }) |operands| {
+            errdefer std.debug.print("the tip nudged {e}, {s}, quarter turns {d}, mirrored {}, moved {any}: {f}\n", .{ nudge, @tagName(op), quarter, mirrored, shift, &diag });
+            if (boolean.boolean(talloc.allocator(), &operands, op, .{}, &diag)) |made| {
+                var body = made;
+                body.deinit();
+                return error.TestExpectedAtTolerance;
+            } else |err| {
+                try testing.expectEqual(error.Degenerate, err);
+                try testing.expectEqual(.at_tolerance, diag.first().?.code);
+            }
+            diag.deinit();
+            diag = Diagnostics.init(talloc.allocator());
+        };
+    };
+}
+
+/// What a band family's case must come to: made, refused below the minimum feature size,
+/// or refused at the tolerance.
+const BandWant = enum { made, below_feature_size, at_tolerance };
+
+test "band family: a sheet's vertex clearly within, a half band either side of, at, and clearly past the minimum feature size from another's side, turned, mirrored, moved along and across, either way round" {
+    // `Overlay.nearAcrossInputs` and its search (`reachPast`): within the band of twice
+    // the zone, either side, refused at the tolerance wherever the sheets lie; clearly
+    // nearer, below the feature size; clearly past, made. Half the band past twice the
+    // zone was made in place before the search reached past the limit by the band
+    talloc.begin();
+    defer talloc.end();
+    const near_band = canonical.roundingAt(BAND_TIP_SIZE);
+    const far_band = canonical.roundingAt(BAND_FARTHEST);
+    const cases = [_]struct { past: f64, want: BandWant }{
+        .{ .past = -2 * far_band, .want = .below_feature_size },
+        .{ .past = -0.5 * near_band, .want = .at_tolerance },
+        .{ .past = 0, .want = .at_tolerance },
+        .{ .past = 0.5 * near_band, .want = .at_tolerance },
+        .{ .past = 2 * far_band, .want = .made },
+    };
+    for (cases) |case| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| for (BAND_SHIFTS) |shift| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var buffer: [NEAR_SQUARE.len]Vec2 = undefined;
+        var square = try bandPolygon(&NEAR_SQUARE, quarter, mirrored, shift, &buffer, &diag);
+        defer square.deinit();
+        const triangle_points = [_]Vec2{ .{ NEAR_TIP_X, -tol.xsect - case.past }, NEAR_BASE[0], NEAR_BASE[1] };
+        var triangle = try bandPolygon(&triangle_points, quarter, mirrored, shift, &buffer, &diag);
+        defer triangle.deinit();
+        for ([_]boolean.Op{ .@"union", .difference, .intersection }) |op| for ([2][2]*const Body{ .{ &square, &triangle }, .{ &triangle, &square } }) |operands| {
+            errdefer std.debug.print("the tip past {e}, {s}, quarter turns {d}, mirrored {}, moved {any}: {f}\n", .{ case.past, @tagName(op), quarter, mirrored, shift, &diag });
+            if (boolean.boolean(talloc.allocator(), &operands, op, .{}, &diag)) |made| {
+                var body = made;
+                body.deinit();
+                try testing.expectEqual(BandWant.made, case.want);
+            } else |err| {
+                try testing.expectEqual(error.Degenerate, err);
+                try testing.expect(case.want != .made);
+                try testing.expectEqualStrings(@tagName(case.want), @tagName(diag.first().?.code));
+            }
+            diag.deinit();
+            diag = Diagnostics.init(talloc.allocator());
+        };
     };
 }

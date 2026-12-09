@@ -24,6 +24,7 @@ const curves = @import("../geometry/curves.zig");
 const weld_set = @import("../spatial/weld_set.zig");
 const bvh_mod = @import("../spatial/bvh.zig");
 const treap = @import("../spatial/treap.zig");
+const scan = @import("../spatial/scan.zig");
 const work = @import("../work.zig");
 const diagnostics = @import("../diagnostics.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
@@ -564,6 +565,14 @@ pub const Overlay = struct {
         }
     }
 
+    /// How far a broad phase searches for pairs a comparison of a distance against
+    /// `limit` decides, the points of size at most `size`: the limit and that comparison's
+    /// band there (`canonical.Comparison.distance`), so it skips only what the comparison
+    /// reads clearly apart, never a pair at the limit to rounding (D27).
+    fn reachPast(self: *const Overlay, limit: f64, size: f64) f64 {
+        return limit + canonical.Comparison.distance(0, limit, self.sizeAt(size)).band;
+    }
+
     /// Two features of different inputs that do not meet, nearer than twice the zone: a
     /// vertex of one input and an edge of another it is not an end of, their distance and
     /// the limit (`below_feature_size`), the nearest such; null when none is. Where no pair
@@ -589,6 +598,15 @@ pub const Overlay = struct {
         defer allocator.free(by_x);
         for (by_x, 0..) |*v, i| v.* = @intCast(i);
         std.mem.sort(u32, by_x, self.points.items, byPointX);
+        // The search skips only the vertices clearly past the limit: beyond each edge's box
+        // grown by the limit and the comparison's band at the largest point (`reachPast`).
+        // Grown by the limit alone, it skipped a vertex past it by less than the band, read
+        // apart where the comparison read it at the tolerance: a triangle's tip a third of a
+        // rounding past twice the zone under a square's side was made in place and refused
+        // `at_tolerance` moved 3e5 across the side (2026-12-09)
+        var size: f64 = 0;
+        for (self.points.items) |q| size = @max(size, magnitude2(.{ q[0], q[1] }));
+        const reach = self.reachPast(limit, size);
         var nearest: ?Near = null;
         var at_band = false;
         for (self.edges.items) |e| {
@@ -599,13 +617,13 @@ pub const Overlay = struct {
             var hi: usize = by_x.len;
             while (lo < hi) {
                 const mid = (lo + hi) / 2;
-                if (self.points.items[by_x[mid]][0] < box.min[0] - limit) lo = mid + 1 else hi = mid;
+                if (!scan.scanning() and self.points.items[by_x[mid]][0] < box.min[0] - reach) lo = mid + 1 else hi = mid;
             }
-            vertices: while (lo < by_x.len and self.points.items[by_x[lo]][0] <= box.max[0] + limit) : (lo += 1) {
+            vertices: while (lo < by_x.len and (scan.scanning() or self.points.items[by_x[lo]][0] <= box.max[0] + reach)) : (lo += 1) {
                 const v = by_x[lo];
                 if (v == e.a or v == e.b) continue;
                 const p = self.point(v);
-                if (p[1] < box.min[1] - limit or p[1] > box.max[1] + limit) continue;
+                if (!scan.scanning() and (p[1] < box.min[1] - reach or p[1] > box.max[1] + reach)) continue;
                 // A vertex of an input the edge carries is that input's own (`at`)
                 var shared = false;
                 for (self.contributions.items[e.first_contribution..][0..e.contributions]) |c| {
@@ -700,11 +718,13 @@ pub const Overlay = struct {
             boxes[i] = self.boxOf(g);
             size = @max(size, magnitude2(boxes[i].min), magnitude2(boxes[i].max));
         }
-        const reach = self.tol.zone + canonical.Comparison.distance(0, self.tol.zone, self.sizeAt(size)).band;
+        const reach = self.reachPast(self.tol.zone, size);
         std.mem.sort(u32, order_by_x, boxes, byMinX);
         // Each box's reach across y and along x, as the comparisons have them
         // Each box's reach across y, as the comparisons have it (the sweeps')
-        const sweep = firsts > SCAN_MOST;
+        // Under the reference scan (`spatial/scan.zig`, the index-vs-scan contract) every
+        // pair and every edge's vertices are asked, in the same order
+        const sweep = firsts > SCAN_MOST and !scan.scanning();
         const lo = try allocator.alloc(f64, if (sweep) firsts else 0);
         defer allocator.free(lo);
         const hi = try allocator.alloc(f64, if (sweep) firsts else 0);
@@ -721,8 +741,8 @@ pub const Overlay = struct {
             for (order_by_x, 0..) |i, k| {
                 for (order_by_x[k + 1 ..]) |j| {
                     work.add(.overlay_pairs, 1);
-                    if (boxes[j].min[0] > boxes[i].max[0] + reach) break;
-                    if (boxes[j].min[1] > boxes[i].max[1] + reach or boxes[j].max[1] < boxes[i].min[1] - reach) continue;
+                    if (!scan.scanning() and boxes[j].min[0] > boxes[i].max[0] + reach) break;
+                    if (!scan.scanning() and (boxes[j].min[1] > boxes[i].max[1] + reach or boxes[j].max[1] < boxes[i].min[1] - reach)) continue;
                     try self.cutPair(i, j, &cuts, &crossings);
                 }
             }
@@ -749,13 +769,13 @@ pub const Overlay = struct {
             var end: usize = by_x.len;
             while (at < end) {
                 const mid = (at + end) / 2;
-                if (self.points.items[by_x[mid]][0] < box.min[0] - reach) at = mid + 1 else end = mid;
+                if (!scan.scanning() and self.points.items[by_x[mid]][0] < box.min[0] - reach) at = mid + 1 else end = mid;
             }
-            while (at < by_x.len and self.points.items[by_x[at]][0] <= box.max[0] + reach) : (at += 1) {
+            while (at < by_x.len and (scan.scanning() or self.points.items[by_x[at]][0] <= box.max[0] + reach)) : (at += 1) {
                 work.add(.overlay_pairs, 1);
                 const v = by_x[at];
                 const y = self.points.items[v][1];
-                if (y < box.min[1] - reach or y > box.max[1] + reach) continue;
+                if (!scan.scanning() and (y < box.min[1] - reach or y > box.max[1] + reach)) continue;
                 try self.cutAt(@intCast(i), v, &cuts);
             }
         }

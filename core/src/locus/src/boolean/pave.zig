@@ -50,6 +50,7 @@ const geometry = @import("../geometry/types.zig");
 const diagnostics = @import("../diagnostics.zig");
 const types = @import("../topology/types.zig");
 const canonical = @import("../geometry/canonical.zig");
+const scan = @import("../spatial/scan.zig");
 const curves = @import("../geometry/curves.zig");
 const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
@@ -3473,9 +3474,16 @@ const Filler = struct {
                     }
                 };
                 std.mem.sort(Flat, flat.items, {}, Order.lessThan);
+                // Sorted by their least x: none further on than the tolerance and its band
+                // (`Decider.reachOf`, as `within` below decides) comes within reach. Past
+                // the tolerance alone, a pair within the band past it, which `within` reads
+                // at the tolerance, went unasked and read apart, as the overlay's search of
+                // `nearAcrossInputs` did (2026-12-09); no such pair is known to reach here,
+                // `featureSize` and the vertices' decisions at the same limit refusing it
+                // first. Under the reference scan (`spatial/scan.zig`) every pair is asked
+                const sweep_reach = p.decide.reachOf(p.tol.xsect);
                 for (flat.items, 0..) |x, i| for (flat.items[i + 1 ..]) |y| {
-                    // Sorted by their least x: none further on comes within reach
-                    if (y.lo > x.hi + p.tol.xsect) break;
+                    if (!scan.scanning() and y.lo > x.hi + sweep_reach) break;
                     if (x.own and y.own and !x.paved and !y.paved) continue;
                     const x_shared: [2]bool = .{ x.ends[0] == y.ends[0] or x.ends[0] == y.ends[1], x.ends[1] == y.ends[0] or x.ends[1] == y.ends[1] };
                     const hinged = x_shared[0] or x_shared[1];
