@@ -30,6 +30,7 @@ const traverse = @import("../topology/traverse.zig");
 const sew = @import("sew.zig");
 const primitives = @import("primitives.zig");
 const check = @import("../topology/check.zig");
+const intern_set = @import("../spatial/intern_set.zig");
 const Body = body_mod.Body;
 const Builder = primitives.Builder;
 const Vec3 = vec.Vec3;
@@ -85,6 +86,11 @@ pub fn extrude(allocator: std.mem.Allocator, sheet: *const Body, direction: Vec3
         bottom[i] = try b.vertex(p);
         top[i] = try b.vertex(vec.add(p, direction));
     }
+    // Every line and side plane the solid asks for, decided as sets (`Builder.decideLines`,
+    // `decidePlanes`): asked edge by edge, the first kept took a later one it held, in the
+    // order of the sheet's loops, which a mirror reverses (a notch's two sides on one plane,
+    // one end lifted half the zone, one record in place and two mirrored, 2026-12-09)
+    try decideExtruded(&b, sheet, direction, d_hat, tol);
 
     // What the face specifications point into: the caps' edges (bottom, then top, in
     // coedge order), the caps' loops (bottom, then top, in loop order), each side's four
@@ -173,6 +179,93 @@ pub fn extrude(allocator: std.mem.Allocator, sheet: *const Body, direction: Vec3
     return b.finish(specs, .outer);
 }
 
+/// The lines and the side planes `extrude` asks for, each as it asks: the caps' copies of
+/// the sheet's straight edges, every edge's two uprights, and each straight edge's side
+/// with its four corners; decided as sets. The caps' planes, of exact geometry and asked
+/// with no corners, one at a time and first, as `extrude` asks them, so a side nearly in a
+/// cap's plane (a strip swept askew, its rise 1.5 zones) is no cap's record. What `extrude`
+/// refuses (a direction along the sheet, a side along its own edge) is skipped here and
+/// refused there.
+fn decideExtruded(b: *Builder, sheet: *const Body, direction: Vec3, d_hat: Vec3, tol: Tolerance) Error!void {
+    const allocator = b.allocator;
+    var pieces: std.ArrayList(intern_set.Piece) = .empty;
+    defer pieces.deinit(allocator);
+    var corners: std.ArrayList([4]Vec3) = .empty;
+    defer corners.deinit(allocator);
+    var frames: std.ArrayList(Frame) = .empty;
+    defer frames.deinit(allocator);
+    var shells = traverse.Shells.init(sheet);
+    while (shells.next() catch return corrupt(b.diag)) |s| {
+        var faces = traverse.Faces.init(sheet, s);
+        while (faces.next() catch return corrupt(b.diag)) |f| {
+            const face = sheet.face(f);
+            const plane = sheet.geometry.planes.items[face.surface.index];
+            const n_sheet = plane.outward(face.same_sense);
+            const along = vec.dot(d_hat, n_sheet);
+            if (@abs(along) <= tol.angle) continue;
+            const n_bottom = if (along > 0) vec.neg(n_sheet) else n_sheet;
+            _ = try b.facingPlane(Frame.init(plane.frame.origin, plane.frame.x, n_bottom), &.{});
+            _ = try b.facingPlane(Frame.init(vec.add(plane.frame.origin, direction), plane.frame.x, vec.neg(n_bottom)), &.{});
+            var loops = traverse.Loops.init(sheet, f);
+            while (loops.next() catch return corrupt(b.diag)) |l| {
+                var it = traverse.Coedges.init(sheet, l);
+                while (it.next() catch return corrupt(b.diag)) |c| {
+                    const coedge = sheet.coedge(c);
+                    const edge = sheet.edge(coedge.edge);
+                    const pa = sheet.geometry.point(sheet.vertex(sheet.coedgeStart(c)).point);
+                    const pb = sheet.geometry.point(sheet.vertex(sheet.coedgeEnd(c)).point);
+                    // In `extrude`'s order: the caps' copies, then the uprights
+                    const curve = sheet.geometry.curve(edge.curve);
+                    if (curve == .line) {
+                        try pieces.append(allocator, .{ pa, pb });
+                        try pieces.append(allocator, .{ vec.add(pa, direction), vec.add(pb, direction) });
+                    }
+                    try pieces.append(allocator, .{ pa, vec.add(pa, direction) });
+                    try pieces.append(allocator, .{ pb, vec.add(pb, direction) });
+                    if (curve != .line) continue;
+                    const t_mid = (edge.t0 + edge.t1) / 2.0;
+                    const tangent = vec.scale(curve.d1(t_mid), if (coedge.same_sense) @as(f64, 1) else -1);
+                    const outward = vec.normalized(vec.cross(tangent, n_sheet)) orelse continue;
+                    try frames.append(allocator, sideFrame(pa, pb, d_hat, outward) orelse continue);
+                    try corners.append(allocator, sideCorners(pa, pb, direction));
+                }
+            }
+        }
+    }
+    const faces = try allocator.alloc(intern_set.Face, frames.items.len);
+    defer allocator.free(faces);
+    for (faces, frames.items, corners.items) |*face, frame, *c| face.* = .{ .frame = frame, .holds = c };
+    try b.decideLines(pieces.items);
+    try b.decidePlanes(faces);
+}
+
+/// The lines `revolve` asks for, each as it asks: each straight edge of the profile between
+/// its vertices at each of the `splits` angles (`verts`, the profile's vertices at each);
+/// decided as a set.
+fn decideRevolved(b: *Builder, sheet: *const Body, verts: []const types.VertexIndex, splits: usize) Error!void {
+    const allocator = b.allocator;
+    const n_vertices = sheet.vertices.items.len;
+    var pieces: std.ArrayList(intern_set.Piece) = .empty;
+    defer pieces.deinit(allocator);
+    var shells = traverse.Shells.init(sheet);
+    while (shells.next() catch return corrupt(b.diag)) |s| {
+        var faces = traverse.Faces.init(sheet, s);
+        while (faces.next() catch return corrupt(b.diag)) |f| {
+            var loops = traverse.Loops.init(sheet, f);
+            while (loops.next() catch return corrupt(b.diag)) |l| {
+                var it = traverse.Coedges.init(sheet, l);
+                while (it.next() catch return corrupt(b.diag)) |c| {
+                    if (sheet.geometry.curve(sheet.edge(sheet.coedge(c).edge).curve) != .line) continue;
+                    const ia = @backingInt(sheet.coedgeStart(c));
+                    const ib = @backingInt(sheet.coedgeEnd(c));
+                    for (0..splits) |k| try pieces.append(allocator, .{ b.body.point(verts[k * n_vertices + ia]), b.body.point(verts[k * n_vertices + ib]) });
+                }
+            }
+        }
+    }
+    try b.decideLines(pieces.items);
+}
+
 /// The sheet turned about the axis through `origin` along `axis`, which must lie in the
 /// sheet's plane, by `angle` radians (counter-clockwise seen from the axis's tip; negative
 /// the other way; a full turn at ±2π, or short of it by no more than the zone at the
@@ -245,6 +338,10 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
             for (0..turn.splits) |k| verts[k * n_vertices + i] = try b.vertex(Affine.rotateAbout(origin, z, turn.placeOf(k)).point(p));
         }
     }
+
+    // Every line the solid asks for, decided as a set (`Builder.decideLines`): the copies
+    // of the profile's straight edges at each split angle, as the generators below ask
+    try decideRevolved(&b, sheet, verts, turn.splits);
 
     // What the face specifications point into: the generator copies at each split angle
     // per coedge, each side's edges (four, or three on a plane) and loop, the caps' edges
@@ -856,11 +953,8 @@ fn sideFace(b: *Builder, curve: curves.Curve, low: Copied, high: Copied, ends: E
             // that normal, and a square swept along (0, 3, 3) had its sides 3 off their
             // top edges): v runs along the direction's part across the edge, so the loop
             // is counter-clockwise when the sweep rises
-            const tangent = vec.normalized(vec.sub(pb, pa)).?;
-            const across = vec.normalized(vec.cross(tangent, d_hat)) orelse return b.diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "a side swept along its own edge" });
-            const normal = if (vec.dot(across, outward) > 0) across else vec.neg(across);
-            const frame = Frame.init(pa, tangent, normal);
-            const corners = [_]Vec3{ pa, pb, vec.add(pa, direction), vec.add(pb, direction) };
+            const frame = sideFrame(pa, pb, d_hat, outward) orelse return b.diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "a side swept along its own edge" });
+            const corners = sideCorners(pa, pb, direction);
             const facing = try b.facingPlane(frame, &corners);
             const plane = g.surface(facing.surface).plane;
             var box = geometry.Box2.empty;
@@ -901,6 +995,21 @@ fn sideFace(b: *Builder, curve: curves.Curve, low: Copied, high: Copied, ends: E
 
 /// The pcurve of a vertical edge on a surface whose v is the distance along `z` from the
 /// sheet: `v(t) = (t − t_p)·(d · z)` for the line's parameter t, `t_p` at `p`.
+/// The frame of the plane a straight edge from `pa` to `pb` sweeps along `d_hat`: through
+/// the edge and the direction, facing `outward`'s side; null where the edge runs along the
+/// direction.
+fn sideFrame(pa: Vec3, pb: Vec3, d_hat: Vec3, outward: Vec3) ?Frame {
+    const tangent = vec.normalized(vec.sub(pb, pa)).?;
+    const across = vec.normalized(vec.cross(tangent, d_hat)) orelse return null;
+    const normal = if (vec.dot(across, outward) > 0) across else vec.neg(across);
+    return Frame.init(pa, tangent, normal);
+}
+
+/// The corners of the side a straight edge from `pa` to `pb` sweeps along `direction`.
+fn sideCorners(pa: Vec3, pb: Vec3, direction: Vec3) [4]Vec3 {
+    return .{ pa, pb, vec.add(pa, direction), vec.add(pb, direction) };
+}
+
 fn verticalPcurve(b: *Builder, line: curves.Line, p: Vec3, u: f64, z: Vec3) Error!geometry.PCurveRef {
     const k = vec.dot(line.d, z);
     const tp = line.project(p);

@@ -22,6 +22,7 @@ const types = @import("../topology/types.zig");
 const work = @import("../work.zig");
 const predicates = @import("../math/predicates.zig");
 const query_distance = @import("../query/distance.zig");
+const intern_set = @import("../spatial/intern_set.zig");
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
@@ -718,8 +719,29 @@ pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, 
         holds[filled[tri.face]] = kept.items[c];
         filled[tri.face] += 1;
     };
-    // Each face of the hull's plane record and sense, asked for once holding all its
-    // corners: its group, which each of its triangles takes
+    // Each face of the hull asks for its plane once, holding all its corners, the faces
+    // decided together as a set (`Builder.decidePlanes`: asked face by face, the first
+    // kept took a later face it held, in quickhull's order); its record and sense are its
+    // group, which each of its triangles takes
+    {
+        var asks: std.ArrayList(intern_set.Face) = .empty;
+        defer asks.deinit(allocator);
+        const asked = try allocator.alloc(bool, qh.faces.items.len);
+        defer allocator.free(asked);
+        @memset(asked, false);
+        for (tris) |tri| {
+            if (asked[tri.face]) continue;
+            const t = tri.corners;
+            const p0 = kept.items[t[0]];
+            const p1 = kept.items[t[1]];
+            // A flat triangle is refused below, where it is asked for
+            if (vec.normalized(vec.cross(vec.sub(p1, p0), vec.sub(kept.items[t[2]], p0))) == null) continue;
+            asked[tri.face] = true;
+            const x = vec.normalized(vec.sub(p1, p0)).?;
+            try asks.append(allocator, .{ .frame = geometry.Frame.init(kept.items[tri.on], x, tri.normal), .holds = holds[at[tri.face]..at[tri.face + 1]] });
+        }
+        try b.decidePlanes(asks.items);
+    }
     var groups: std.AutoArrayHashMapUnmanaged(Group, void) = .empty;
     defer groups.deinit(allocator);
     const group_of = try allocator.alloc(u32, tris.len);

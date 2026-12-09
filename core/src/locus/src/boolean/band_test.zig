@@ -206,20 +206,16 @@ const POLYHEDRON_TRIANGLES: usize = 12;
 /// feet on the two caps lie its radius times that sine apart.
 const KEY_PROFILE = [_]vec.Vec2{ .{ 1, 0 }, .{ 2, 0 }, .{ 2, 1 }, .{ 1, 1 } };
 
-/// The spike of the test of a plane whose origin alone is the zone off a kept plane
-/// (`canonical.samePlane`'s third comparison): a cone from a diamond in z = 0 to the
-/// first point, far along the x axis, the diamond's second triangle turned up about the x
-/// axis so its origin, its corner `SPIKE_RAISED`, is the zone off the first's plane. Its
-/// origin is a corner too, so `planeHolds` measures the same height; but at the first
-/// point's size, the key point's (64), which the origin's comparison is rounded at, not at
-/// the diamond's (2), as the corner's is. A nudge between the two roundings (2.8e-14 and
-/// 9.1e-13) under the zone puts the origin's comparison alone at its limit in place (far
-/// out both are). The key point lies over the hinge's line, its feet on the two planes
-/// half the zone apart.
+/// The spike of the test of a plane set's link at the zone (`intern_set.planes`, which
+/// links two faces when either's own plane holds every corner of the other): a cone from a
+/// diamond in z = 0 to the first point, far along the x axis, the diamond's second
+/// triangle turned up about the x axis so its corner `SPIKE_RAISED`, its origin, is the
+/// zone off the first's plane. Built in the test of `canonical.samePlane`'s third
+/// comparison, the origin's, which a face asked for one at a time measured at the key
+/// point's size (64), not the corner's (2).
 const SPIKE = [_]Vec3{ .{ 64, 0, 1 }, .{ 0, 0, 0 }, .{ 2, 0, 0 }, .{ 1, -2, 0 }, .{ 1, 2, 0 } };
 const SPIKE_TRIANGLES = [_][3]u32{ .{ 1, 2, 3 }, .{ 4, 2, 1 }, .{ 3, 2, 0 }, .{ 1, 3, 0 }, .{ 4, 1, 0 }, .{ 2, 4, 0 } };
 const SPIKE_RAISED: usize = 4;
-const SPIKE_NUDGES = [_]f64{ -3e-13, -6e-13 };
 
 /// The profile, axis and turn of the test of two planes at the angular tolerance alone
 /// (`canonical.samePlane`'s first comparison): a right triangle with an edge on the y
@@ -229,14 +225,10 @@ const SPIKE_NUDGES = [_]f64{ -3e-13, -6e-13 };
 const HALF_TURN_PROFILE = [_]vec.Vec2{ .{ 0, 0 }, .{ 1, 0 }, .{ 0, 1 } };
 const HALF_TURN_AXIS: Vec3 = .{ 0, 1, 0 };
 
-/// The cone of the tests of a line apart from a kept one by one measure alone
-/// (`canonical.sameLine`): a cone from a notched polygon in z = 0 to the first point, the
-/// interner's key point. The notch leaves two edges on the line y = 1, from x = 0 to 1 (the
-/// kept line, the first triangle's) and from x = 3 to 4 (`NOTCH_FIRST`, `NOTCH_SECOND`,
-/// asked for over its ends in that order), which each test moves off it. Its ends' own
-/// comparisons cannot be put at the limit alone: a closed solid asks for every edge's line
-/// from both ends, once for each of its two faces, so an end the zone off is the first end
-/// once and the second once against the same kept line.
+/// The cone of the tests of a line apart from another by one measure alone (the line set's,
+/// `intern_set.lines`): a cone from a notched polygon in z = 0 to the first point. The
+/// notch leaves two edges on the line y = 1, from x = 0 to 1 and from x = 3 to 4
+/// (`NOTCH_FIRST`, `NOTCH_SECOND`), which each test moves off it.
 const NOTCH = [_]Vec3{ .{ 0, 0, 2 }, .{ 0, 0, 0 }, .{ 4, 0, 0 }, .{ 4, 1, 0 }, .{ 3, 1, 0 }, .{ 2, 0.5, 0 }, .{ 1, 1, 0 }, .{ 0, 1, 0 } };
 const NOTCH_TRIANGLES = [_][3]u32{
     .{ 5, 7, 6 }, .{ 5, 1, 7 }, .{ 5, 2, 1 }, .{ 5, 3, 2 }, .{ 5, 4, 3 },
@@ -245,9 +237,7 @@ const NOTCH_TRIANGLES = [_][3]u32{
 };
 const NOTCH_FIRST: usize = 4;
 const NOTCH_SECOND: usize = 3;
-/// The key point over the kept line at x = 1 (the key's test) and over x = 3 (the
-/// angle's), the apex's height.
-const NOTCH_KEY_X: f64 = 1;
+/// The apex over the line y = 1 at x = 3 (the angle's test), and its height.
 const NOTCH_TILT_X: f64 = 3;
 const NOTCH_HEIGHT: f64 = 2;
 /// The angle's test: the far edge through (3, 1) at the slope of the angular tolerance,
@@ -348,6 +338,9 @@ const COMB_POLYGON_LIFTED: usize = 8;
 /// zone itself nudged by `NUDGES` (at the tolerance).
 const SHEET_LIFTS_WITHIN = [_]f64{ 0.3, 0.5, 0.9 };
 const SHEET_LIFT_PAST: f64 = 1.2;
+/// How far the sheets of the family above are extruded, along z (out of their plane in
+/// every move, which keeps them in the xy plane but for a mirror in z).
+const SHEET_RISE: Vec3 = .{ 0, 0, 1 };
 
 /// One operation of a case in one frame: made (with how many warnings of the code a test
 /// watches), or refused with a code.
@@ -950,15 +943,19 @@ test "band: a plane whose key alone is the zone from a kept plane's to rounding 
     }
 }
 
-test "band: a plane whose origin alone is the zone off a kept plane to rounding is refused wherever it is built" {
-    // `canonical.samePlane`'s origin: the second bottom triangle's origin the zone off the
-    // first's plane less a nudge past the rounding its corner is held at (`planeHolds`,
-    // within the zone there) and within the rounding at the key point's size, which the
-    // origin's comparison takes. Read exactly, one record in place
+test "band: a plane set's link, a face's corner the zone off another's plane to rounding, is refused wherever it is built" {
+    // `intern_set.planes`: two faces are linked when either's own plane holds every corner
+    // of the other within the zone. The polyhedron's faces are decided together, so
+    // `canonical.samePlane`'s origin, which a face asked for one at a time compared at the
+    // key point's size, is no longer asked of them; the caps and sectors still asked one at
+    // a time put their origins on one another's planes or measure them as the key does, so
+    // the origin's comparison alone may be beyond any construction's reach. The second
+    // triangle's corner the zone off the first's plane: read exactly, one record or two by
+    // the nudge in place and by the coordinates' rounding far out
     talloc.begin();
     defer talloc.end();
-    for (SPIKE_NUDGES) |nudge| {
-        errdefer std.debug.print("the origin nudged {e}\n", .{nudge});
+    for (NUDGES) |nudge| {
+        errdefer std.debug.print("the corner nudged {e}\n", .{nudge});
         var points = SPIKE;
         points[SPIKE_RAISED][2] = tol.zone + nudge;
         try expectPolyhedronAtToleranceEverywhere(&points, &SPIKE_TRIANGLES);
@@ -1021,18 +1018,23 @@ fn notchAt(x: f64) [NOTCH.len]Vec3 {
     return points;
 }
 
-test "band: a line whose key alone is the zone from a kept line's to rounding is refused wherever it is built" {
-    // `canonical.sameLine`'s key: the far edge's second end lifted across the line by half
-    // the zone, its first on it, so it holds both ends within the zone and tilts 5e-6 rad,
-    // while two edges' lengths back, at the key point's foot, it is the zone off the kept
-    // line. Read exactly, one record or two by the nudge in place and by the rounding far
-    // out
+test "band: a line set's link, an edge's end the zone off another's line to rounding, is refused wherever it is built" {
+    // `intern_set.lines`: two straight pieces are linked when either's own line holds both
+    // ends of the other within the zone. The polyhedron's edges are decided together, so
+    // `canonical.sameLine`'s key, which a piece asked for one at a time compared from the
+    // interner's first point, is no longer asked of them; the hull's edges and the
+    // primitives' lines, still asked one at a time, are never parallel within the zone of
+    // one another, and the hull's straight runs measure the key from a point on both lines,
+    // so the key's comparison alone may be beyond any construction's reach. The far edge's
+    // second end the zone off the near edge's line, whose own tilted line misses the near
+    // edge by two zones and more: read exactly, one record or two by the nudge in place and
+    // by the coordinates' rounding far out
     talloc.begin();
     defer talloc.end();
     for (NUDGES) |nudge| {
-        errdefer std.debug.print("the key nudged {e}\n", .{nudge});
-        var points = notchAt(NOTCH_KEY_X);
-        points[NOTCH_SECOND][1] += (tol.zone + nudge) / 2;
+        errdefer std.debug.print("the end nudged {e}\n", .{nudge});
+        var points = NOTCH;
+        points[NOTCH_SECOND][1] += tol.zone + nudge;
         try expectPolyhedronAtToleranceEverywhere(&points, &NOTCH_TRIANGLES);
     }
 }
@@ -1224,6 +1226,36 @@ fn notchPolygon(move: test_moves.Move, lift: f64) !SheetLines {
     return liftedPolygon(&NOTCH_POLYGON, NOTCH_POLYGON_LIFTED, move, lift);
 }
 
+/// A solid made, with how many line and plane records, or refused with a code.
+const SolidRecords = struct { code: ?diagnostics.Code, lines: usize, planes: usize };
+
+/// `polygon` with its corner `lifted` lifted by `lift` in y, placed by `move` in its plane
+/// and extruded by `SHEET_RISE` moved alike: the solid's line and plane records, or the
+/// refusal's code.
+fn extrudedPolygon(polygon: []const vec.Vec2, lifted: usize, move: test_moves.Move, lift: f64) !SolidRecords {
+    const allocator = talloc.allocator();
+    const points = try allocator.dupe(vec.Vec2, polygon);
+    defer allocator.free(points);
+    points[lifted][1] += lift;
+    for (points) |*p| {
+        const q = move.affine.point(.{ p[0], p[1], 0 });
+        p.* = .{ q[0], q[1] };
+    }
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var sheet = primitives.polygon(allocator, tol, points, &diag) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return .{ .code = diag.first().?.code, .lines = 0, .planes = 0 },
+    };
+    defer sheet.deinit();
+    var made = sweep.extrude(allocator, &sheet, move.affine.vector(SHEET_RISE), .{}, &diag) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return .{ .code = diag.first().?.code, .lines = 0, .planes = 0 },
+    };
+    defer made.deinit();
+    return .{ .code = null, .lines = made.geometry.lines.items.len, .planes = made.geometry.planes.items.len };
+}
+
 /// `polygon` with its corner `lifted` lifted by `lift` in y, placed by `move` in its plane:
 /// the number of line records made, or the refusal's code.
 fn liftedPolygon(polygon: []const vec.Vec2, lifted: usize, move: test_moves.Move, lift: f64) !SheetLines {
@@ -1269,8 +1301,8 @@ test "band: a sheet's two edges on one line, one's end lifted, are one line reco
 test "band: a sheet's edges on one line, one's end lifted within the zone, past it and at it, are one line, two, or refused, alike in every frame" {
     // The family of the test above: the lift within the zone (one record for the edges on
     // y = 1), past it (the lifted edge's own), and at the zone to rounding (refused, D27),
-    // for two edges on the line and for three (the two on it exactly a tie, the line through
-    // the run's ends), under every move
+    // for two edges on the line and for three (the two on it exactly one line to rounding,
+    // the first's), under every move
     talloc.begin();
     defer talloc.end();
     const Case = struct { polygon: []const vec.Vec2, lifted: usize, within: usize, past: usize };
@@ -1301,6 +1333,44 @@ test "band: a sheet's edges on one line, one's end lifted within the zone, past 
                     try testing.expectEqual(@as(?diagnostics.Code, null), got.code);
                     try testing.expectEqual(n, got.lines);
                 } else try testing.expectEqual(@as(?diagnostics.Code, .at_tolerance), got.code);
+            }
+        }
+    }
+}
+
+test "band: a sheet's edges on one line, one's end lifted, extruded: their caps' lines and their sides' planes are one record or two alike in every frame" {
+    // The extrusion asked the interner for each cap edge's line, each upright's and each
+    // side's plane one at a time, the first kept, in the order of the sheet's coedges,
+    // which a mirror reverses: the notch lifted half a zone, extruded, had 19 lines and 8
+    // planes in place and 21 and 9 mirrored in x (the near edge's tilted line and side
+    // plane kept first, the far edge's ends 1.5 zones off them). Within the zone the edges
+    // on y = 1 share a line in each cap and a plane for their sides; past it each keeps
+    // its own
+    talloc.begin();
+    defer talloc.end();
+    const Case = struct { polygon: []const vec.Vec2, lifted: usize, within: [2]usize, past: [2]usize };
+    const cases = [_]Case{
+        .{ .polygon = &NOTCH_POLYGON, .lifted = NOTCH_POLYGON_LIFTED, .within = .{ 19, 8 }, .past = .{ 21, 9 } },
+        .{ .polygon = &COMB_POLYGON, .lifted = COMB_POLYGON_LIFTED, .within = .{ 26, 10 }, .past = .{ 28, 11 } },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{d} corners\n", .{case.polygon.len});
+        var lifts: [SHEET_LIFTS_WITHIN.len + 1]f64 = undefined;
+        var expected: [lifts.len][2]usize = undefined;
+        for (SHEET_LIFTS_WITHIN, 0..) |zones, i| {
+            lifts[i] = zones * tol.zone;
+            expected[i] = case.within;
+        }
+        lifts[SHEET_LIFTS_WITHIN.len] = SHEET_LIFT_PAST * tol.zone;
+        expected[SHEET_LIFTS_WITHIN.len] = case.past;
+        for (lifts, expected) |lift, records| {
+            errdefer std.debug.print("lifted {e}\n", .{lift});
+            for (test_moves.MOVES) |move| {
+                errdefer std.debug.print("{s}\n", .{move.name});
+                const got = try extrudedPolygon(case.polygon, case.lifted, move, lift);
+                try testing.expectEqual(@as(?diagnostics.Code, null), got.code);
+                try testing.expectEqual(records[0], got.lines);
+                try testing.expectEqual(records[1], got.planes);
             }
         }
     }

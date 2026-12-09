@@ -22,7 +22,6 @@ const primitives = @import("../construct/primitives.zig");
 const overlay_mod = @import("overlay.zig");
 const canonical = @import("../geometry/canonical.zig");
 const chain_runs = @import("../geometry/runs.zig");
-const line_set = @import("../spatial/line_set.zig");
 const Body = body_mod.Body;
 const Builder = primitives.Builder;
 const Overlay = overlay_mod.Overlay;
@@ -628,31 +627,19 @@ const CycleRuns = struct {
 /// its two vertices.
 const Straight = struct { spec: u32, start: types.VertexIndex, end: types.VertexIndex };
 
-/// The straight pieces' lines, decided as a set (`spatial/line_set.zig`), and their
-/// specifications into `specs`: pieces whose lines may be one are one line, or each its
-/// own, alike whatever order the overlay walks the boundary in. Asked of the interner a
-/// piece at a time, the first line kept took a later piece whose ends it held, and a
-/// mirror, reversing the walk, kept the other first: a notch's two edges on one line, one
-/// end lifted half the zone, were one record in place and two mirrored, and lifted the
-/// zone, refused in place and made mirrored (2026-12-09).
+/// The straight pieces' lines, decided as a set (`Builder.decideLines`, the interner's
+/// `lineSet`), and their specifications into `specs`: pieces whose lines may be one are one
+/// line, or each its own, alike whatever order the overlay walks the boundary in. Asked of
+/// the interner a piece at a time, the first line kept took a later piece whose ends it
+/// held, and a mirror, reversing the walk, kept the other first: a notch's two edges on one
+/// line, one end lifted half the zone, were one record in place and two mirrored, and
+/// lifted the zone, refused in place and made mirrored (2026-12-09).
 fn straightLines(b: *Builder, specs: []sew.EdgeSpec, straight: []const Straight) Error!void {
-    const allocator = b.allocator;
-    const ends = try allocator.alloc(line_set.Piece, straight.len);
-    defer allocator.free(ends);
-    for (straight, ends) |piece, *e| {
-        e.* = .{ b.body.point(piece.start), b.body.point(piece.end) };
-        if (curves.Line.through(e[0], e[1]) == null) return b.diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "an edge" });
-    }
-    var lines: line_set.Lines = .{};
-    defer lines.deinit(allocator);
-    lines.decide(allocator, b.body.tol, ends) catch |err| return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.AtTolerance => b.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "two of a sheet's edges on lines the zone apart to within rounding: one line or two, either could be computed", .measured = lines.refused.?.measured, .threshold = lines.refused.?.limit }),
-    };
-    const refs = try allocator.alloc(geometry.CurveRef, lines.lines.items.len);
-    defer allocator.free(refs);
-    for (lines.lines.items, refs) |line, *ref| ref.* = b.body.geometry.addLine(b.body.allocator, line) catch |e| return b.fail(e);
-    for (straight, lines.of.items) |piece, k| specs[piece.spec] = b.straightOn(piece.start, piece.end, refs[k]);
+    const ends = try b.allocator.alloc([2]Vec3, straight.len);
+    defer b.allocator.free(ends);
+    for (straight, ends) |piece, *e| e.* = .{ b.body.point(piece.start), b.body.point(piece.end) };
+    try b.decideLines(ends);
+    for (straight) |piece| specs[piece.spec] = try b.straight(piece.start, piece.end);
 }
 
 /// The sheet's circle record of each circle the overlay welded, by its centre's and

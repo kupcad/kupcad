@@ -200,7 +200,7 @@ pub fn sameLine(a: curves.Line, b: curves.Line, at: Vec3, p: Vec3, q: Vec3, tol:
 /// Line `a` holding a piece from `p` to `q` of direction `d`: parallel within the angle,
 /// and both ends within the zone, measured at `scale` (a line is shared only over the
 /// extent that asks for it). `sameLine` less its key, which is measured from a first point
-/// asked: all of what a set of pieces decided at once asks (`spatial/line_set.zig`), with
+/// asked: all of what a set of pieces decided at once asks (`spatial/intern_set.zig`), with
 /// no first.
 pub fn holdsPiece(a: curves.Line, d: Vec3, p: Vec3, q: Vec3, scale: f64, tol: Tolerance) [3]Comparison {
     return .{

@@ -19,6 +19,7 @@ const body_mod = @import("../topology/body.zig");
 const check = @import("../topology/check.zig");
 const cover = @import("../topology/cover.zig");
 const Interner = @import("../spatial/intern.zig").Interner;
+const intern_set = @import("../spatial/intern_set.zig");
 const sew = @import("sew.zig");
 const traverse = @import("../topology/traverse.zig");
 const integrals = @import("../topology/integrals.zig");
@@ -33,6 +34,29 @@ const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
 const TWO_PI = geometry.TWO_PI;
 const PI = std.math.pi;
+
+/// A decided line's key (`Builder.decideLines`): its two ends' bits, the lesser first, so
+/// either way round is one key.
+fn endsKey(a: Vec3, b: Vec3) [6]u64 {
+    const ka: [3]u64 = @bitCast(a);
+    const kb: [3]u64 = @bitCast(b);
+    const a_first = std.mem.order(u64, &ka, &kb) != .gt;
+    const lo = if (a_first) ka else kb;
+    const hi = if (a_first) kb else ka;
+    return lo ++ hi;
+}
+
+/// A decided plane's key (`Builder.decidePlanes`): the corners it was asked with, by their
+/// bits.
+const HoldsContext = struct {
+    pub fn hash(_: HoldsContext, holds: []const Vec3) u64 {
+        return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(holds));
+    }
+
+    pub fn eql(_: HoldsContext, a: []const Vec3, b: []const Vec3) bool {
+        return std.mem.eql(u8, std.mem.sliceAsBytes(a), std.mem.sliceAsBytes(b));
+    }
+};
 
 /// A generator line as an edge from one point to another: see `Builder.generator`.
 pub const Generator = struct { curve: geometry.CurveRef, t0: f64, t1: f64, forward: bool, pcurve: geometry.PCurveRef };
@@ -57,6 +81,13 @@ pub const Builder = struct {
     /// curved ones' faces are M5's, which the rules skip), and on which the rules cost a
     /// third more (the bench, 2026-11-22).
     made: ?[]const u8 = null,
+    /// The lines and the planes the construction decided as sets (`decideLines`,
+    /// `decidePlanes`), which `line` and `facingPlane` then read: a line by its two ends
+    /// either way round, a plane by the corners it was asked with.
+    decided_lines: ?std.AutoHashMapUnmanaged([6]u64, geometry.CurveRef) = null,
+    decided_planes: ?std.HashMapUnmanaged([]const Vec3, geometry.SurfaceRef, HoldsContext, std.hash_map.default_max_load_percentage) = null,
+    /// The corners the decided planes were asked with, which their keys are slices of.
+    plane_holds: []Vec3 = &.{},
 
     pub fn init(allocator: std.mem.Allocator, tol: Tolerance, kind: body_mod.Kind, diag: *Diagnostics) Error!Builder {
         try diagnostics.input.tolerance(diag, tol);
@@ -69,6 +100,62 @@ pub const Builder = struct {
     /// (after which `body.allocator` is gone, so the builder keeps its own).
     pub fn deinit(self: *Builder) void {
         self.interner.deinit(self.allocator);
+        if (self.decided_lines) |*t| t.deinit(self.allocator);
+        if (self.decided_planes) |*t| t.deinit(self.allocator);
+        self.allocator.free(self.plane_holds);
+    }
+
+    /// Every line the construction will ask for (`line`, `straight`), the straight pieces
+    /// it knows together, decided as one set (`Interner.lineSet`): pieces whose lines may be
+    /// one are one line or each their own whatever order the construction makes them in.
+    /// Asked one at a time, the first line kept took a later piece whose ends it held, and
+    /// a mirror, reversing loops, kept the other first (2026-12-09). Once.
+    pub fn decideLines(self: *Builder, pieces: []const intern_set.Piece) Error!void {
+        std.debug.assert(self.decided_lines == null);
+        var table: std.AutoHashMapUnmanaged([6]u64, geometry.CurveRef) = .empty;
+        errdefer table.deinit(self.allocator);
+        // Each piece once, whichever way round it comes
+        var unique: std.ArrayList(intern_set.Piece) = .empty;
+        defer unique.deinit(self.allocator);
+        for (pieces) |piece| {
+            if (curves.Line.through(piece[0], piece[1]) == null) return self.diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "an edge" });
+            const entry = table.getOrPut(self.allocator, endsKey(piece[0], piece[1])) catch return error.OutOfMemory;
+            if (entry.found_existing) continue;
+            try unique.append(self.allocator, piece);
+        }
+        const refs = try self.allocator.alloc(geometry.CurveRef, unique.items.len);
+        defer self.allocator.free(refs);
+        self.interner.lineSet(self.body.allocator, &self.body.geometry, unique.items, refs) catch |e| return self.fail(e);
+        for (unique.items, refs) |piece, ref| table.getPtr(endsKey(piece[0], piece[1])).?.* = ref;
+        self.decided_lines = table;
+    }
+
+    /// Every plane the construction will ask for with its corners (`facingPlane`), decided
+    /// as one set (`Interner.planeSet`), as `decideLines`. A plane asked with no corners
+    /// (one of exact geometry) is asked one at a time still. Once.
+    pub fn decidePlanes(self: *Builder, faces: []const intern_set.Face) Error!void {
+        std.debug.assert(self.decided_planes == null);
+        var count: usize = 0;
+        for (faces) |face| count += face.holds.len;
+        self.plane_holds = try self.allocator.alloc(Vec3, count);
+        var table: std.HashMapUnmanaged([]const Vec3, geometry.SurfaceRef, HoldsContext, std.hash_map.default_max_load_percentage) = .empty;
+        errdefer table.deinit(self.allocator);
+        var unique: std.ArrayList(intern_set.Face) = .empty;
+        defer unique.deinit(self.allocator);
+        var at: usize = 0;
+        for (faces) |face| {
+            const holds = self.plane_holds[at..][0..face.holds.len];
+            @memcpy(holds, face.holds);
+            at += face.holds.len;
+            const entry = try table.getOrPut(self.allocator, holds);
+            if (entry.found_existing) continue;
+            try unique.append(self.allocator, .{ .frame = face.frame, .holds = holds });
+        }
+        const refs = try self.allocator.alloc(geometry.SurfaceRef, unique.items.len);
+        defer self.allocator.free(refs);
+        self.interner.planeSet(self.body.allocator, &self.body.geometry, unique.items, refs) catch |e| return self.fail(e);
+        for (unique.items, refs) |face, ref| table.getPtr(face.holds).?.* = ref;
+        self.decided_planes = table;
     }
 
     /// The arena's, the interner's and the sewer's errors as the operation's.
@@ -97,6 +184,7 @@ pub const Builder = struct {
     }
 
     pub fn line(self: *Builder, a: Vec3, b: Vec3) Error!geometry.CurveRef {
+        if (self.decided_lines) |table| return table.get(endsKey(a, b)).?;
         const l = curves.Line.through(a, b) orelse return self.diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "an edge" });
         return self.interner.line(self.body.allocator, &self.body.geometry, l, a, b) catch |e| return self.fail(e);
     }
@@ -114,7 +202,7 @@ pub const Builder = struct {
     /// other way had made the record first (two sides of a sweep on one line, a groove's
     /// walls; `polyhedron` and the sweeps, 2026-11-12).
     pub fn facingPlane(self: *Builder, frame: Frame, holds: []const Vec3) Error!Facing {
-        const surface = try self.plane(frame, holds);
+        const surface = if (self.decided_planes != null and holds.len > 0) self.decided_planes.?.get(holds).? else try self.plane(frame, holds);
         const record = self.body.geometry.planes.items[surface.index];
         return .{ .surface = surface, .same_sense = vec.dot(record.frame.z, frame.z) > 0 };
     }
@@ -125,15 +213,12 @@ pub const Builder = struct {
     /// interned, so it may run the other way: the edge's own range follows the line, and
     /// `forward` says which way the loop runs it.
     pub fn straight(self: *Builder, a: types.VertexIndex, b: types.VertexIndex) Error!sew.EdgeSpec {
-        return self.straightOn(a, b, try self.line(self.body.point(a), self.body.point(b)));
-    }
-
-    /// The straight edge from vertex `a` to `b` on line record `ref`, decided elsewhere (a
-    /// sheet's lines, decided as a set: `spatial/line_set.zig`), as `straight` makes it.
-    pub fn straightOn(self: *Builder, a: types.VertexIndex, b: types.VertexIndex, ref: geometry.CurveRef) sew.EdgeSpec {
+        const pa = self.body.point(a);
+        const pb = self.body.point(b);
+        const ref = try self.line(pa, pb);
         const l = self.body.geometry.curve(ref).line;
-        const ta = l.project(self.body.point(a));
-        const tb = l.project(self.body.point(b));
+        const ta = l.project(pa);
+        const tb = l.project(pb);
         return .{ .start = a, .end = b, .curve = ref, .t0 = @min(ta, tb), .t1 = @max(ta, tb), .forward = ta < tb };
     }
 
@@ -645,8 +730,17 @@ pub fn polyhedron(allocator: std.mem.Allocator, tol: Tolerance, points: []const 
     defer allocator.free(loops);
     const specs = try allocator.alloc(sew.FaceSpec, triangles.len);
     defer allocator.free(specs);
-    for (triangles, 0..) |t, f| {
-        // The welded corners, as the edges and the face's plane hold them
+    // Each triangle's welded corners, as its edges and its plane hold them, and its frame;
+    // its edges' lines and its plane then decided as sets, what the triangles know together
+    // (`decideLines`, `decidePlanes`): asked triangle by triangle, the first kept took a
+    // later one it held, in the order the triangles come in
+    const corners = try allocator.alloc([3]Vec3, triangles.len);
+    defer allocator.free(corners);
+    const frames = try allocator.alloc(Frame, triangles.len);
+    defer allocator.free(frames);
+    const pieces = try allocator.alloc([2]Vec3, 3 * triangles.len);
+    defer allocator.free(pieces);
+    for (triangles, corners, frames, 0..) |t, *c, *frame, f| {
         const p0 = b.body.point(vertices[t[0]]);
         const p1 = b.body.point(vertices[t[1]]);
         const p2 = b.body.point(vertices[t[2]]);
@@ -656,13 +750,22 @@ pub fn polyhedron(allocator: std.mem.Allocator, tol: Tolerance, points: []const 
         }
         const n = vec.normalized(vec.cross(vec.sub(p1, p0), vec.sub(p2, p0))) orelse return diag.fail(error.Degenerate, .{ .code = .face_without_loop, .label = "a flat triangle", .measured = @floatFromInt(f) });
         const x = vec.normalized(vec.sub(p1, p0)) orelse return diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "a triangle's edge", .measured = @floatFromInt(f) });
-        const frame = Frame.init(p0, x, n);
+        frame.* = Frame.init(p0, x, n);
+        c.* = .{ p0, p1, p2 };
+        for (0..3) |k| pieces[3 * f + k] = .{ c[k], c[(k + 1) % 3] };
+    }
+    const faces = try allocator.alloc(intern_set.Face, triangles.len);
+    defer allocator.free(faces);
+    for (faces, frames, corners) |*face, frame, *c| face.* = .{ .frame = frame, .holds = c };
+    try b.decideLines(pieces);
+    try b.decidePlanes(faces);
+    for (triangles, corners, frames, 0..) |t, *c, frame, f| {
         for (0..3) |k| {
             edges[f][k] = try b.straight(vertices[t[k]], vertices[t[(k + 1) % 3]]);
         }
         loops[f] = .{.{ .edges = &edges[f] }};
         // The plane record is shared whichever way a coplanar triangle faces
-        const facing = try b.facingPlane(frame, &.{ p0, p1, p2 });
+        const facing = try b.facingPlane(frame, c);
         // The plane a face was given has its own x; the UV box is in that plane's frame
         const given = b.body.geometry.planes.items[facing.surface.index].frame;
         var uv = geometry.Box2.empty;

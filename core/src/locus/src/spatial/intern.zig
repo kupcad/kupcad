@@ -13,8 +13,19 @@
 //!
 //! The first kept decides where sameness is over an extent (a line holding a piece's ends,
 //! a plane a face's corners): one-sided, so the order of asking does. What a construction
-//! knows together it decides together, once: a sheet's lines are a set (`line_set.zig`),
-//! a hull's face asks for its plane with all its corners.
+//! knows together it decides together, once, by the set calls (`lineSet`, `planeSet`;
+//! `intern_set.zig`, one rule for both): a sheet's straight pieces, an extrusion's lines and
+//! side planes, a revolution's lines, a polyhedron's edges and triangles, a hull's faces
+//! (each asking once with all its corners). The records a set decides are kept like any
+//! other, and a later lookup of one at a time finds them; a set asks no record kept before
+//! it (an extrusion asks its caps first, one at a time). Asked one at a time, the first
+//! kept: points (welded within the zone; a construction's points are its input's, apart
+//! past the zone, or the primitives' own), circles and the curved surfaces (the same as a
+//! whole, no extent to hold), planes of exact geometry asking for no extent (a sketch's
+//! plane, an extrusion's caps, a revolution's caps and the planes its edges across the
+//! axis sweep), the primitives' lines (their edges' own, none near another), and the
+//! hull's edges (a follow-up: its loops are made face by face, after `straightThrough`
+//! decided which points they pass).
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
@@ -25,6 +36,7 @@ const canonical = @import("../geometry/canonical.zig");
 const Geometry = @import("../geometry/arena.zig").Geometry;
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const grid = @import("grid.zig");
+const intern_set = @import("intern_set.zig");
 const SCALE_GUARD = @import("../diagnostics.zig").SCALE_GUARD;
 const Vec3 = vec.Vec3;
 const CurveRef = types.CurveRef;
@@ -190,6 +202,55 @@ pub const Interner = struct {
         errdefer _ = g.lines.pop();
         try self.lines.add(allocator, key);
         return ref;
+    }
+
+    /// The lines of `pieces`, a construction's straight pieces it knows together, decided
+    /// as a set (`intern_set.lines`), each piece's record into `out`: the records kept as
+    /// `line` keeps them. The records kept before are not asked: a construction asks for
+    /// its lines one at a time or as one set.
+    pub fn lineSet(self: *Interner, allocator: std.mem.Allocator, g: *Geometry, pieces: []const intern_set.Piece, out: []CurveRef) Error!void {
+        for (pieces) |piece| _ = try self.reach(&piece, 0);
+        var decided: intern_set.Decided(curves.Line) = .{};
+        defer decided.deinit(allocator);
+        intern_set.lines(allocator, self.tol, pieces, &decided) catch |err| return self.setError(err, decided.refused);
+        const refs = try allocator.alloc(CurveRef, decided.records.items.len);
+        defer allocator.free(refs);
+        for (decided.records.items, refs) |record, *ref| {
+            ref.* = try g.addLine(allocator, record);
+            try self.lines.add(allocator, canonical.lineKey(record, self.keyOrigin(record.o)));
+        }
+        for (decided.of.items, out) |k, *ref| ref.* = refs[k];
+    }
+
+    /// The planes of `faces`, a construction's planar faces it knows together, each with
+    /// all its corners, decided as a set (`intern_set.planes`), each face's record into
+    /// `out`; as `lineSet`.
+    pub fn planeSet(self: *Interner, allocator: std.mem.Allocator, g: *Geometry, faces: []const intern_set.Face, out: []SurfaceRef) Error!void {
+        for (faces) |face| {
+            _ = try self.reach(face.holds, 0);
+            _ = try self.reach(&.{face.frame.origin}, 0);
+        }
+        var decided: intern_set.Decided(surfaces.Plane) = .{};
+        defer decided.deinit(allocator);
+        intern_set.planes(allocator, self.tol, faces, &decided) catch |err| return self.setError(err, decided.refused);
+        const refs = try allocator.alloc(SurfaceRef, decided.records.items.len);
+        defer allocator.free(refs);
+        for (decided.records.items, refs) |record, *ref| {
+            ref.* = try g.addPlane(allocator, record);
+            try self.planes.add(allocator, canonical.planeKey(record, self.keyOrigin(record.frame.origin)));
+        }
+        for (decided.of.items, out) |k, *ref| ref.* = refs[k];
+    }
+
+    /// A set's error as a lookup's, its refusal's comparison kept (`refused`).
+    fn setError(self: *Interner, err: intern_set.Error, refused: ?canonical.Comparison) Error {
+        return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.AtTolerance => {
+                self.refused = refused;
+                return error.AtTolerance;
+            },
+        };
     }
 
     pub fn circle(self: *Interner, allocator: std.mem.Allocator, g: *Geometry, item: curves.Circle) Error!CurveRef {

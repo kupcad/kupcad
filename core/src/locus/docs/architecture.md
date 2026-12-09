@@ -448,28 +448,46 @@ The interner keeps the first record that is the same, by design: each lookup is 
 against those kept. Where sameness is over an extent it is one-sided (a kept line must hold
 the new piece's ends, a kept plane the new face's corners, never the other way), so which of
 two is asked first decides whether they are one, and a mirror, reversing loops, changes that
-order. What a construction knows together it decides together, once: a face of the hull asks
-for its plane once with all its corners (`hull.zig`, 2026-12-09), and a sheet's straight
-pieces take their lines from `spatial/line_set.zig`, never asked of the interner one at a
-time (`sketch/boolean.straightLines`). There two pieces are linked when either's own line
-holds the other (`canonical.holdsPiece`: `sameLine` without its key, which is measured from
-the first point asked: parallel within the angle, both ends within the zone), the links are
-joined into groups (as OCCT's `BOPTools_AlgoTools::MakeVertex` makes one vertex of a
-connected group of vertices), and each group's line is decided once with every member's ends
-held: of the members' lines that hold the whole group the one nearest its ends (the least
-largest offset); two or more as near to the rounding at the largest coordinate the tolerance
-takes (`canonical.tieToRounding`, every exactly collinear group), the line through the
-group's two farthest ends (site 32's rule, D28; OCCT's `MergeSubSeq`), refused `at_tolerance`
-where it does not hold them; a group no member's line holds whole keeps each member's own
-line, as OCCT shares a curve between edges only by construction. A link at the tolerance to
-rounding between two groups, or a group's choice resting on a line that holds it only to
-rounding, is refused `at_tolerance` (D27), as the weld set refuses a pair at the radius that
-ends in two components. Asked a piece at a time, a notch's two edges on y = 1, one end
-lifted half the zone, were one record in place (the far edge's line kept, holding the near
-edge's ends) and two mirrored in x (the near edge's tilted line kept, 1.5 zones off the far
-edge's ends), and lifted the zone, refused in place and made mirrored (2026-12-09). The
-interner's first-kept rule stays for its other callers, each asking a record at a time
-where the construction makes it.
+order. What a construction knows together it decides together, once, by the interner's set
+calls (`Interner.lineSet`, `planeSet`; `spatial/intern_set.zig`, one rule for both), which a
+builder makes before it asks (`Builder.decideLines`, `decidePlanes`; `line`,
+`straight` and `facingPlane` then read the decisions): a sheet's straight pieces
+(`sketch/boolean.straightLines`), an extrusion's caps' copies, uprights and sides, a
+revolution's copies of its profile's lines at each split angle, a polyhedron's edges and
+triangles, and a hull's faces, each asking once with all its corners (2026-12-09). Two items
+are linked when either's own record holds the other (a line, `canonical.holdsPiece`:
+`sameLine` without its key, which is measured from the first point asked, parallel within
+the angle and both ends within the zone; a plane, parallel within the angle and every corner
+within the zone), the links are joined into groups (as OCCT's
+`BOPTools_AlgoTools::MakeVertex` makes one vertex of a connected group of vertices), and
+each group's record is decided once with every member held: of the members' records that
+hold the whole group the one nearest it (the least largest distance); two or more as near to
+the rounding at the largest coordinate the tolerance takes (`canonical.tieToRounding`) that
+are one record to that rounding over the group (every exactly collinear or coplanar group),
+the least member's, the group in one place whichever it takes (as `simplify.hold` takes the
+least record); two records as near, a tie no measure breaks, the record the tie names: the
+line through the group's two farthest ends (site 32's rule, D28; OCCT's `MergeSubSeq`), the
+middle plane (the tied normals summed the nearest's way, through the corners' centroid,
+summed correctly rounded; D28's third exception), refused `at_tolerance` where it does not
+hold the group; a group no member's record holds whole keeps each member's own, as OCCT
+shares a curve or a surface only by construction. A link at the tolerance to rounding
+between two groups, or a group's choice resting on a record that holds it only to rounding,
+is refused `at_tolerance` (D27), as the weld set refuses a pair at the radius that ends in
+two components. A set's records are kept as any other, and a later lookup of one at a time
+finds them; a set asks no record kept before it, so an extrusion asks its caps first, one at
+a time, as before (a strip swept askew, its rise 1.5 zones, had a side nearly in a cap's
+plane, which the cap took asked after it). Asked a piece at a time, a notch's two edges on
+y = 1, one end lifted half the zone, were one record in place (the far edge's line kept,
+holding the near edge's ends) and two mirrored in x (the near edge's tilted line kept, 1.5
+zones off the far edge's ends), and lifted the zone, refused in place and made mirrored;
+extruded, 19 lines and 8 planes in place and 21 and 9 mirrored (2026-12-09). One at a time,
+the first kept, stay: points (welded within the zone; a construction's points are its
+input's, apart past the zone, or a primitive's own), circles and the curved surfaces (the
+same as a whole, no extent to hold), planes of exact geometry asking for no extent (a
+sketch's plane, an extrusion's and a revolution's caps, the planes a revolution's edges
+across its axis sweep), the primitives' lines (none near another), and the hull's edges, a
+follow-up: its loops are made face by face, after `straightThrough` has decided which
+points they pass.
 
 ### 5.2 Topology
 
@@ -2205,7 +2223,7 @@ tetrahedron's section, a strip 1.02e-5 to 1.04e-5 across with its ends cut 1.3e-
 its sides, merged into two edges between one pair of vertices, a hole in no face, where
 kept it is a face narrower than the zone, refused `sliver_face`; find hd, 2026-12-04); the
 pieces' lines are decided as a set, pieces whose lines may be one taking one line or each
-its own whatever order the boundary is walked in (§5.1, `spatial/line_set.zig`); offset is the sheet united with
+its own whatever order the boundary is walked in (§5.1, `spatial/intern_set.zig`); offset is the sheet united with
 (grown) or less (shrunk)
 the band its boundary sweeps, each edge's sweep (a rectangle, an annular sector, the pies
 about a centre the offset passes) and each opening corner's join (round, miter, bevel,

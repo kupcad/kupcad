@@ -161,6 +161,37 @@ pub const Bvh = struct {
         }
     }
 
+    /// Calls `visit(ctx, item)` for every item whose box, grown by `grow`, the plane
+    /// through `origin` of unit normal `normal` meets; `visit` returns false to stop.
+    pub fn queryPlane(self: *const Bvh, origin: Vec3, normal: Vec3, grow: f64, ctx: anytype, comptime visit: fn (@TypeOf(ctx), u32) bool) void {
+        if (scan.scanning()) {
+            for (self.boxes, 0..) |b, item| if (planeMeetsBox(b.inflated(grow), origin, normal) and !visit(ctx, @intCast(item))) return;
+            return;
+        }
+        if (self.nodes.len == 0) return;
+        var stack: [MAX_DEPTH + 2]u32 = undefined;
+        var top: usize = 1;
+        stack[0] = 0;
+        while (top > 0) {
+            top -= 1;
+            const index = stack[top];
+            const node = self.nodes[index];
+            work.add(.bvh_visits, 1 + node.count);
+            if (!planeMeetsBox(node.box.inflated(grow), origin, normal)) continue;
+            if (node.isLeaf()) {
+                var i = node.right;
+                while (i < node.right + node.count) : (i += 1) {
+                    const item = self.items[i];
+                    if (planeMeetsBox(self.boxes[item].inflated(grow), origin, normal) and !visit(ctx, item)) return;
+                }
+            } else {
+                stack[top] = node.right;
+                stack[top + 1] = index + 1;
+                top += 2;
+            }
+        }
+    }
+
     /// The pairs of items of two trees whose boxes overlap, through `visit(ctx, a, b)`,
     /// descending the larger node first (RTCD §6.4).
     pub fn queryPairs(self: *const Bvh, other: *const Bvh, ctx: anytype, comptime visit: fn (@TypeOf(ctx), u32, u32) bool) void {
@@ -304,6 +335,17 @@ pub fn segmentMeetsBox(box: Box3, origin: Vec3, dir: Vec3, lo: f64, hi: f64) boo
         if (t0 > t1) return false;
     }
     return true;
+}
+
+/// Whether the plane through `origin` of unit normal `normal` meets `box` (closed): the
+/// box's centre no farther from it than the box's half extent along the normal (RTCD
+/// §5.2.3).
+pub fn planeMeetsBox(box: Box3, origin: Vec3, normal: Vec3) bool {
+    if (box.isEmpty()) return false;
+    const c = box.center();
+    const e = vec.scale(vec.sub(box.max, box.min), 0.5);
+    const r = e[0] * @abs(normal[0]) + e[1] * @abs(normal[1]) + e[2] * @abs(normal[2]);
+    return @abs(vec.dot(vec.sub(c, origin), normal)) <= r;
 }
 
 /// Moves the items whose box centre is below `split` on `axis` to the front; returns how
