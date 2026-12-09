@@ -68,10 +68,29 @@ test "incidence: a point's distance from an edge's segment, and its verdict, are
         const q = place.point(c.q);
         const d: Decider = .{ .tol = tol, .scale = c.scale + vec.length(place.point(.{ 0, 0, 0 })) };
         try std.testing.expectEqual(incidence.segmentDistance(p0, p1, q), incidence.segmentDistance(p1, p0, q));
-        try std.testing.expectEqual(incidence.segmentReading(p0, p1, q), incidence.segmentReading(p1, p0, q));
-        const verdicts = [2]Verdict{ d.within(incidence.segmentReading(p0, p1, q), tol.xsect), d.within(incidence.segmentReading(p1, p0, q), tol.xsect) };
+        const verdicts = [2]Verdict{ d.within(incidence.segmentDistance(p0, p1, q), tol.xsect), d.within(incidence.segmentDistance(p1, p0, q), tol.xsect) };
         try std.testing.expectEqual(std.meta.activeTag(verdicts[0]), std.meta.activeTag(verdicts[1]));
     };
+}
+
+test "incidence: a point beside an edge's end with no gap, not merged with the end vertex, is on the edge by its gap alike before, at and past the end (find ih)" {
+    const tol = Tolerance.fromZone(1e-5);
+    const d: Decider = .{ .tol = tol, .scale = 10 };
+    // Find ih's crossing: 3.16e-5 from the edge's end with no gap, square to the edge, its
+    // gap 1e-5 (a reach of 3e-5), the edge's other end gapped 5e-6 (its gap). Apart from
+    // the end vertex, and on the edge with its foot before the end, at it or past it,
+    // whichever end the edge starts at
+    const p0: Vec3 = .{ 0, 0, 2 };
+    const p1: Vec3 = .{ 0, 0, 0 };
+    const gap_q = 1e-5;
+    const edge_gap = incidence.edgeGap(5e-6, 0);
+    for ([_]f64{ 1e-12, 0, -1e-12 }) |along| {
+        const q: Vec3 = .{ 3e-5, 1e-5, along };
+        try std.testing.expectEqual(Verdict.apart, d.merged(vec.distance(q, p1), gap_q, 0));
+        for ([2]f64{ incidence.segmentDistance(p0, p1, q), incidence.segmentDistance(p1, p0, q) }) |chord| {
+            try std.testing.expectEqual(Verdict.same, d.onEdgeOrLine(chord, std.math.inf(f64), incidence.reach(tol, gap_q), edge_gap));
+        }
+    }
 }
 
 /// How far `q` lies from the segment from `p0` to `p1`, measured from `p0`: the reading

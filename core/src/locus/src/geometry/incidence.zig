@@ -50,28 +50,18 @@ pub fn edgeGap(gap_start: f64, gap_end: f64) f64 {
 
 /// How far `q` lies from the segment between `p0` and `p1`, an edge's end vertices' points
 /// (the edge as the paves cut it), measured from the lesser end (`lesserFirst`) whichever
-/// is given first.
+/// is given first: past an end, from that end's point. The segment's reading of a vertex
+/// on an edge (`Decider.onEdgeOrLine`), its reach round its ends as along it, as the line's
+/// reading reaches round its ends' feet (`lineDistance`; OCCT's edge tolerance tube closes
+/// round the edge's ends). Read as unbounded past an end, the end left to the end vertex
+/// alone, the edge's reach (its ends' larger gap) passed the end vertex's where that end's
+/// gap is the smaller, and a point beside the end was on the edge or not by the rounding
+/// of its foot past it (find ih, `pave.Filler.stripAt`).
 pub fn segmentDistance(p0: Vec3, p1: Vec3, q: Vec3) f64 {
     const ends = lesserFirst(p0, p1);
     const d = vec.sub(ends[1], ends[0]);
     const len_sq = vec.lengthSq(d);
     const s = if (len_sq == 0) 0 else std.math.clamp(vec.dot(vec.sub(q, ends[0]), d) / len_sq, 0, 1);
-    return vec.distance(q, vec.addScaled(ends[0], d, s));
-}
-
-/// How far `q` lies from the segment between `p0` and `p1` where its foot falls on it;
-/// past an end, or with no segment, unbounded: the end is the end vertex, which a point
-/// is one with or not by the vertices' own decision (`Decider.merged`), not the edge's.
-/// The segment's reading of a vertex on an edge (`Decider.onEdgeOrLine`), as the paves
-/// take it at an edge's ends (`pave.Filler.stripAt`). From the lesser end, as
-/// `segmentDistance`.
-pub fn segmentReading(p0: Vec3, p1: Vec3, q: Vec3) f64 {
-    const ends = lesserFirst(p0, p1);
-    const d = vec.sub(ends[1], ends[0]);
-    const len_sq = vec.lengthSq(d);
-    if (len_sq == 0) return std.math.inf(f64);
-    const s = vec.dot(vec.sub(q, ends[0]), d) / len_sq;
-    if (s < 0 or s > 1) return std.math.inf(f64);
     return vec.distance(q, vec.addScaled(ends[0], d, s));
 }
 

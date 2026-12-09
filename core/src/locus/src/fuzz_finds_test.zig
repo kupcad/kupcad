@@ -1477,6 +1477,24 @@ const IG_ROUND_LIMIT: f64 = 2;
 const IG_TURNS = [_]f64{ 0, 0.0135, TURN_AT_ANGLE - TURN_BAND, TURN_AT_ANGLE, TURN_AT_ANGLE + TURN_BAND, 0.0142, 0.3 };
 const IG_SHIFTS = [_]vec.Vec3{ vec.ZERO3, .{ 0.5, -1, 0 }, .{ 1e3, -2e3, 0 } };
 const IG_AREA_CLOSE: f64 = 3e-7;
+/// Find ih (the locus_solids session, nightly run 48244459471): box − wall − box ∪ wall, as
+/// the solids fuzzer drew them (`IH_BOXES`, `IH_WALLS`: each placed with no turn, moved and
+/// nudged). The cut's upright edge ends at a corner with no gap, its other end merged with
+/// a gap of 5e-6, and the last wall's edge crosses the corner's other edge 3e-5 from the
+/// corner, 3.16e-5 from it with its foot on the upright edge at the corner exactly. The
+/// family shifts the last wall by `IH_WALL_SHIFTS`: in x, the crossing nearer the corner and
+/// farther; in z, its foot on the upright edge before the corner and past it.
+const IhBox = struct { lo: vec.Vec3, hi: vec.Vec3, move: vec.Vec3, nudge: vec.Vec3 };
+const IH_BOXES = [2]IhBox{
+    .{ .lo = .{ 1, 1, 0 }, .hi = .{ 3, 4, 3 }, .move = vec.ZERO3, .nudge = .{ -2.000000005684342e-5, -2.000000005684342e-5, -2e-5 } },
+    .{ .lo = .{ 0, 1, 1 }, .hi = .{ 4, 3, 3 }, .move = .{ 0, -1, 0 }, .nudge = .{ 1.9999999943156583e-5, 0, -1e-5 } },
+};
+const IhWall = struct { at: vec.Vec3, lo: vec.Vec3, hi: vec.Vec3, xsects: f64, nudge: vec.Vec3 };
+const IH_WALLS = [2]IhWall{
+    .{ .at = .{ 1, 1, 1 }, .lo = .{ 2, 0, 3 }, .hi = .{ 3, 4, 4 }, .xsects = 2.5, .nudge = .{ -2e-3, 2.000000005684342e-5, 1.9999999943156583e-5 } },
+    .{ .at = .{ 1, 0, 1 }, .lo = .{ 1, 2, 0 }, .hi = .{ 2, 4, 2 }, .xsects = 3, .nudge = .{ -2e-5, -1.9999999943156583e-5, -1.9999999943156583e-5 } },
+};
+const IH_WALL_SHIFTS = [_]vec.Vec3{ vec.ZERO3, .{ -5e-6, 0, 0 }, .{ -2.5e-6, 0, 0 }, .{ 2.5e-6, 0, 0 }, .{ 5e-6, 0, 0 }, .{ 0, 0, -2e-6 }, .{ 0, 0, -1e-12 }, .{ 0, 0, 1e-12 }, .{ 0, 0, 2e-6 } };
 
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
     // overlay_test.zig's case: a region whose dents meet at a vertex a rounding above
@@ -6528,6 +6546,90 @@ test "Fuzz solids: a hull's face past a cavity's corner nearer and farther, its 
             try oracle.expectMovedSolid(&moved, &diag);
         }
         errdefer std.debug.print("the hull shifted {e} in y\n", .{shift});
+        try expectMovedAlike(&outcomes);
+    }
+}
+
+/// Find ih's solids (`IH_BOXES`, `IH_WALLS`), the last wall shifted `wall_shift`, each moved
+/// by `move` after its placement: the first box, the first wall, the second box and the
+/// last wall. The caller frees all four.
+fn ihSolids(wall_shift: vec.Vec3, move: *const Affine, diag: *Diagnostics) ![4]Body {
+    var solids: [4]Body = undefined;
+    var count: usize = 0;
+    errdefer for (solids[0..count]) |*body| body.deinit();
+    for (0..2) |i| {
+        var box_shape = try boxFrom(IH_BOXES[i].lo, IH_BOXES[i].hi, tol, diag);
+        defer box_shape.deinit();
+        var box = try euPlaced(&box_shape, 0, null, IH_BOXES[i].move, IH_BOXES[i].nudge, diag);
+        defer box.deinit();
+        var wall_shape = try euWall(IH_WALLS[i].at, IH_WALLS[i].lo, IH_WALLS[i].hi, IH_WALLS[i].xsects, diag);
+        defer wall_shape.deinit();
+        const nudge = if (i == 1) vec.add(IH_WALLS[i].nudge, wall_shift) else IH_WALLS[i].nudge;
+        var wall = try euPlaced(&wall_shape, 0, null, vec.ZERO3, nudge, diag);
+        defer wall.deinit();
+        // In the chain's order: box, wall, box, wall
+        for ([2]*const Body{ &box, &wall }) |body| {
+            solids[count] = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+            count += 1;
+        }
+    }
+    return solids;
+}
+
+/// Find ih's first two steps, sound: the first box − the first wall − the second box.
+fn ihCut(solids: *const [4]Body) !Body {
+    var first = try solid_boolean.tests.sound(&solids[0], &solids[1], .difference);
+    defer first.deinit();
+    return solid_boolean.tests.sound(&first, &solids[2], .difference);
+}
+
+test "Fuzz solids: a crossing beside an edge's end with no gap, its foot at the end exactly, is on the edge in its end's strip whichever side of the end its foot falls, refused in place, mirrored and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find ih (nightly run 48244459471): box − wall − box ∪ wall,
+    // the union refused `edge_too_short` in place (an edge too short to split at a crossing
+    // of two edges on it, measured 0) and made mirrored. The cut's upright edge runs down to
+    // a corner with no gap, its top end merged with a gap of 5e-6; the last wall's edge
+    // crosses the corner's other edge 3e-5 from the corner and 2e-5 off it, a crossing
+    // 3.16e-5 from the corner with its foot on the upright edge at the corner exactly. Apart
+    // from the corner (a reach of 3e-5) and on the upright edge by its gap (3.5e-5), it was
+    // refused in the edge's end strip; mirrored, its foot a rounding past the end, the
+    // segment read nothing there and the crossing was off the edge. The segment reaches
+    // round its ends as along it (`incidence.segmentDistance`): refused in every frame. The
+    // union in place either way round through the solids oracles, the chain mirrored
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var solids = try ihSolids(vec.ZERO3, &Affine.identity, &diag);
+    defer for (&solids) |*body| body.deinit();
+    var cut = try ihCut(&solids);
+    defer cut.deinit();
+    try testing.expectEqual(BooleanOutcome{ .refused = .edge_too_short }, try booleanOutcome(&cut, &solids[3], .@"union"));
+    const outcomes = try expectStepEitherWay(&cut, &solids[3], &diag);
+    try testing.expectEqual(BooleanOutcome{ .refused = .edge_too_short }, outcomes[0]);
+    const steps = [_]oracle.Step{ .{ .other = solids[1], .op = .difference }, .{ .other = solids[2], .op = .difference } };
+    try oracle.expectMirroredRefused(&solids[0], &steps, &solids[3], .@"union", &diag);
+}
+
+test "Fuzz solids: a crossing beside an edge's end with no gap, nearer, farther, before and past the end, decided alike turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // Find ih's family: the last wall shifted by each of `IH_WALL_SHIFTS` (its crossing
+    // nearer and farther from the corner, its foot before, at and past the upright edge's
+    // end), every solid moved by each of the moves, the last step either way round through
+    // the solids oracles, mirrored as not, turned or far made alike or refused (D27)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (IH_WALL_SHIFTS) |shift| {
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("the wall shifted {any}, move {d}\n", .{ shift, m });
+            var solids = try ihSolids(shift, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            var cut = try ihCut(&solids);
+            defer cut.deinit();
+            outcomes[m] = try expectStepEitherWay(&cut, &solids[3], &diag);
+        }
+        errdefer std.debug.print("the wall shifted {any}\n", .{shift});
         try expectMovedAlike(&outcomes);
     }
 }

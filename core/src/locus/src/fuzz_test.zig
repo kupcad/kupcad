@@ -3267,6 +3267,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // reach of its boundary by its foot is refused `below_feature_size`, as the paves
         // refuse it, `planar_faces.refuseFootAtBoundary`)
         "solids 3 1 4 3 0 2 1 0 4 3 1 4 1 9 10 6 4 3 3 3 1 5 4 2 3 3 1 4 3 2 3 1 10 4 -1 13 0 1 3 1 4 3 2 3 0 1 2 3 1 4 3 11 3 10 13 1 3 1 8 4 0 0 1 3 2 2 4 4 0 4 2 0 1 3 2 2 3 2 0 1 0 0 2 0 2 0 0 2 0 1 -1 7 10 9 2 0 7 1",
+        // The locus_solids nightly (ih, run 48244459471): box − wall − box ∪ wall, a crossing
+        // 3.16e-5 from an edge's end with no gap, its foot at the end exactly: on the edge by
+        // its other end's gap in place and refused in its end strip, a rounding past the end
+        // mirrored and made (the segment reaches round its ends as along it,
+        // `incidence.segmentDistance`: refused in every frame)
+        "solids 0 1 3 1 4 0 3 3 3 12 12 8 16 3 2 3 1 4 1 2 3 1 0 4 1 3 4 1 14 11 9 16 1 3 0 0 4 1 3 1 3 2 3 9 -2 6 15 1 3 3 1 5 1 1 2 0 2 4 1 0 2 2 8 10 10 15 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

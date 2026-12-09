@@ -590,10 +590,17 @@ segments alone, a wedge's ridge at 0.3 rad to such an edge, 2.24e-5 from its seg
 1e-5 from its line, passed it while vertex–edge put the ridge's crossing of the edge's face
 on it: three paves where the ridge met the edge once, an edge with four coedges (the edge
 matrix's off-end family, 2026-12-02). An end's strip is read the same way
-(`pave.Filler.stripAt`): past the segment's end the segment reads nothing (its end is the
-end vertex, which vertex–vertex decided), but the line reads to its ends' feet, which no
-vertex holds; a point there within reach of the line is on the edge at its end, not its
-end vertex, and is refused (`edge_too_short`). Read as off the edge, a ridge's crossing of
+(`pave.Filler.stripAt`), both readings reaching round their ends: the segment to its end's
+point (`incidence.segmentDistance`, within the reach and the edge's gap), the line to its
+ends' feet, which no vertex holds; a point within reach of an end and not merged with the
+end vertex (vertex–vertex decided that first) is on the edge at its end, not its end
+vertex, and is refused (`edge_too_short`), whichever side of the end its foot falls (as
+OCCT's tolerance tube closes round an edge's ends). The segment read as nothing past its
+end left the end to vertex–vertex, whose reach is the end's gap where the edge's is the
+larger of its two ends': a crossing 3.16e-5 beside an end with no gap (a reach of 3e-5),
+the other end's gap 5e-6, its foot at that end exactly, was on the edge in place and
+refused, and mirrored, its foot a rounding past the end, off it and the union made (find
+ih, 2026-12-09); one decision, the edge's reach, read one way on both sides of the end. Read as off the edge, a ridge's crossing of
 a block's upright edge 3.2e-5 under the corner and 1.5e-5 from the end of the top edge's
 line (1.8e-5 under the corner) left a sliver of the front that the top edge's piece, on
 its line, crossed: a loop wound backwards (the same family). A result can hold such a
@@ -752,7 +759,7 @@ them, a hull's block and another's section 2e-5 and a hair apart measured either
 it, made one way round and refused the other, find co, 2026-11-22; in space too, a ring
 vertex's distance from a piece in `alongBoundary` and a piece's middle in `sectionOf` and
 `blocksInside`, the audit of 2026-12-06, A5; and every segment reading of a vertex on an
-edge, `incidence.segmentDistance` and `segmentReading` from `incidence.lesserFirst`, so an
+edge, `incidence.segmentDistance` from `incidence.lesserFirst`, so an
 edge built the other way round reads alike, H3): the paves decide a vertex against an edge's line in space, and the imprint's
 overlay cuts the edge between its merged vertices' points in the plane, up to their reach
 off that line. A hull's edge laid in a box's bottom along the bottom's edge at 1e-6 rad,

@@ -570,7 +570,7 @@ pub const Paves = struct {
     /// by the segment alone and missed by the tree's box, left a sliver whose loop wound
     /// backwards; since the checker leaves a sliver's sense to the sliver rule, find gs,
     /// a sliver refusal alone). Every pair asked again here, by brute force, of the
-    /// readings the paves take (`incidence.segmentReading`, `incidence.lineDistance`, the
+    /// readings the paves take (`incidence.segmentDistance`, `incidence.lineDistance`, the
     /// edge's line between its merged ends' feet), not of the trees, so a box that misses a
     /// reading is caught too. Judged on the paves' own state, never on a made body, whose
     /// features may lie nearer than the reach where the paves read them apart (§6; a joined
@@ -593,7 +593,7 @@ pub const Paves = struct {
                 const line = operand.geometry.curve(edge.curve).line;
                 for (self.points.items, self.owners.items, 0..) |q, owners, w| {
                     if (owners & (@as(u2, 1) << @intCast(k)) != 0 or w == v[0] or w == v[1]) continue;
-                    const chord = incidence.segmentReading(p0, p1, q);
+                    const chord = incidence.segmentDistance(p0, p1, q);
                     const off_line = incidence.lineDistance(line, p0, p1, q);
                     const reach = incidence.reach(self.tol, self.gaps.items[w]);
                     const verdict = self.onEdgeVerdict(k, e, chord, off_line, reach);
@@ -1657,22 +1657,26 @@ const Filler = struct {
     }
 
     /// `endStrip` for a point `q` reaching `reach`, not yet a merged vertex: refused when
-    /// on edge `e` of operand `k` (`onEdgeVerdict`) with its foot in an end's strip. Past
-    /// the segment's end the segment reads nothing: its end is the end vertex, which
-    /// vertex–vertex merged with the point or not. The line reads to its ends' feet
-    /// (`lineDistance`), which no vertex holds where the line lies off its ends: a point
-    /// past the segment's end within reach of the line's end is on the edge at its end,
-    /// not its end vertex. A wedge's ridge crossed a block's upright edge 3.2e-5 under its
-    /// corner, 1.5e-5 from the end of the front's top edge's line, which a union had left
-    /// 1.8e-5 under the corner (a run joined on one of its edges' lines); read past the
-    /// segment's end as off the edge, the front kept a sliver between the corner, the
-    /// crossing and the top edge's piece, whose line crossed the sliver's third side: a
-    /// loop wound backwards (the edge matrix's off-end family, 2026-12-02).
+    /// on edge `e` of operand `k` (`onEdgeVerdict`) with its foot in an end's strip. Both
+    /// readings reach round their ends: the segment to its end's point (`edgeDistance`,
+    /// within the reach and the edge's gap), the line to its ends' feet (`lineDistance`),
+    /// which no vertex holds where the line lies off its ends. A point within reach of an
+    /// end and not merged with the end vertex (vertex–vertex, before) is on the edge at
+    /// its end, whichever side of the end its foot falls, never the end vertex. Read as
+    /// nothing past the segment's end, the segment's verdict hung on the rounding of the
+    /// foot where the edge's gap (its ends' larger) passes its end vertex's: a crossing
+    /// 3.16e-5 beside an end with no gap (a reach of 3e-5), the other end's gap 5e-6, its
+    /// foot at the end exactly, was on the edge in place and refused, and mirrored, a
+    /// rounding past the end, off it and the union made (find ih, 2026-12-09). A wedge's
+    /// ridge crossed a block's upright edge 3.2e-5 under its corner, 1.5e-5 from the end
+    /// of the front's top edge's line, which a union had left 1.8e-5 under the corner (a
+    /// run joined on one of its edges' lines); read past the segment's end as off the edge,
+    /// the front kept a sliver between the corner, the crossing and the top edge's piece,
+    /// whose line crossed the sliver's third side: a loop wound backwards (the edge
+    /// matrix's off-end family, 2026-12-02).
     fn stripAt(self: *Filler, k: usize, e: types.EdgeIndex, q: Vec3, reach: f64, split: SplitAt) Error!void {
         const at = self.along(k, e, q) orelse return;
-        const v = self.ends(k, e);
-        const chord = incidence.segmentReading(self.p.point(v[0]), self.p.point(v[1]), q);
-        if (!try self.settle(self.onEdgeVerdict(k, e, chord, self.lineDistance(k, e, q), reach), .of(.edge, @backingInt(e)))) return;
+        if (!try self.settle(self.onEdgeVerdict(k, e, self.edgeDistance(k, e, q), self.lineDistance(k, e, q), reach), .of(.edge, @backingInt(e)))) return;
         // Reported at the end whose strip it is nearer inside of: its distance and its strip
         const at_start = at.from_start - at.lo <= at.span - at.from_start - at.hi;
         const measured = if (at_start) at.from_start else at.span - at.from_start;
