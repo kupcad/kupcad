@@ -22,8 +22,10 @@
 //! does, as the test does here). An extrusion gives both caps its sheet face's tag and its
 //! sides none (`construct/sweep.zig`; M7's "tags by profile entity", after M4): a cap
 //! given the other's lineage, or a side another side's, would change no tag, so the
-//! extrusions here are named by the test like any operand, and what the sweep assigns is
-//! not checked. No operation tags an edge yet (architecture §8's boolean edge from the pair
+//! extrusions of the families and orders are named by the test like any operand; what the
+//! sweep assigns is checked as far as it goes (`expectCapsNamed`: both caps the sheet
+//! face's name, resolved in the solid's own table, through a boolean and the body JSON).
+//! No operation tags an edge yet (architecture §8's boolean edge from the pair
 //! of its faces' tags is not built; a box's, a hull's and a sweep's edges are untagged):
 //! the edges' lineages are compared, every one empty today, so the check holds the day
 //! they are not.
@@ -42,6 +44,7 @@ const hull_mod = @import("../construct/hull.zig");
 const sweep = @import("../construct/sweep.zig");
 const faces_query = @import("../query/faces.zig");
 const in_face = @import("../query/in_face.zig");
+const body_json = @import("../io/body_json.zig");
 const pipeline = @import("pipeline.zig");
 const helpers = @import("pipeline_test.zig");
 const matrix = @import("matrix_test.zig");
@@ -136,6 +139,13 @@ const L_HEIGHT = 2;
 /// The boxes the L meets: through its top, and flush with its bottom and a side out past
 /// its inner corner.
 const L_BOXES = [_][2]Vec3{ .{ .{ 0.5, 0.5, 1 }, .{ 2, 2, 3 } }, .{ .{ 0, 0.5, 0 }, .{ 2, 2, 1 } } };
+/// The square the sweeps' own tags are tested on (beside the y axis it is turned about),
+/// the name its face is given, the partial turn, and the box a prism of it meets, over
+/// a corner of it clear of its bottom cap.
+const SWEPT_SQUARE = [_]Vec2{ .{ 1, 0 }, .{ 2, 0 }, .{ 2, 1 }, .{ 1, 1 } };
+const SHEET_NAME: u32 = 300;
+const SWEPT_TURN = std.math.pi / 2.0;
+const SWEPT_BOX = [2]Vec3{ .{ 1.5, 0.5, 0.5 }, .{ 3, 2, 2 } };
 
 /// How a tag's own row came: the entity named, split, merged or made from a pair.
 const Kind = enum(u8) { untagged, named, split, merged, pair };
@@ -793,4 +803,94 @@ test "Tag stability: an extrusion whose profile starts at another corner or runs
         try expectOrderFree(what, &a, &b, &x, &b);
     };
     try testing.expect(reordered > 0);
+}
+
+/// The square `SWEPT_SQUARE` as a sheet whose face is named `SHEET_NAME`.
+fn namedSquare() !Body {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var sheet = try primitives.polygon(talloc.allocator(), Tolerance.fromZone(ZONE), &SWEPT_SQUARE, &diag);
+    errdefer sheet.deinit();
+    for (sheet.faces.items) |*f| {
+        if (!f.flags.tombstone) f.tag = try sheet.tags.named(sheet.allocator, NAMING_OP, SHEET_NAME);
+    }
+    return sheet;
+}
+
+/// `body`'s caps: its two tagged faces, each resolving in its own table to `SHEET_NAME`.
+fn expectCapsNamed(body: *const Body) !void {
+    var caps: usize = 0;
+    for (body.faces.items) |f| {
+        if (f.flags.tombstone or f.tag == .untagged) continue;
+        caps += 1;
+        try testing.expect(@backingInt(f.tag) <= body.tags.rows.items.len);
+        try testing.expectEqual(@as(?u32, SHEET_NAME), body.tags.nameOf(f.tag));
+    }
+    try testing.expectEqual(@as(usize, 2), caps);
+}
+
+test "Tag stability: a swept sheet's named face tags the caps through the solid's own table" {
+    talloc.begin();
+    defer talloc.end();
+    // An extrusion and a partial revolution give both caps the sheet face's tag, a row of
+    // the sheet's table, which the solid must hold: its table was left empty, the caps'
+    // tag naming no row (`Table.row` indexed past it, a panic in a safe build)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var sheet = try namedSquare();
+    defer sheet.deinit();
+    var prism = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, 1 }, .{}, &diag);
+    defer prism.deinit();
+    var turned = try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, SWEPT_TURN, .{}, &diag);
+    defer turned.deinit();
+    for ([_]*const Body{ &prism, &turned }) |body| try expectCapsNamed(body);
+}
+
+test "Tag stability: a named prism's caps keep the sheet's name as the first operand of a union" {
+    talloc.begin();
+    defer talloc.end();
+    // The boolean keeps the first operand's tags as they are and moves the second's past
+    // its rows: with the prism's table empty, its bottom cap's tag 1 named the box's first
+    // row, a face of the box
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var sheet = try namedSquare();
+    defer sheet.deinit();
+    var prism = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, 1 }, .{}, &diag);
+    defer prism.deinit();
+    var b = try boxAt(ZONE, SWEPT_BOX[0], SWEPT_BOX[1]);
+    defer b.deinit();
+    try nameLike(&b, &b, B_NAMES);
+    var u = try operate("a named prism and a box", &prism, &b, .@"union");
+    defer u.deinit();
+    const faces = try faceRecords(&u);
+    defer talloc.allocator().free(faces);
+    const bottom = for (faces) |f| {
+        if (f.normal[2] < -1 + NORMAL_SLACK and f.centroid[2] < SWEPT_BOX[0][2]) break f;
+    } else return error.NoBottomCap;
+    try testing.expectEqualSlices(u32, &.{SHEET_NAME}, bottom.lineage.names());
+    try expectInPlace("a named prism and a box, the union", faces, .{ &prism, &b }, PLANE_SLACK_XSECTS * Tolerance.fromZone(ZONE).xsect, false);
+}
+
+test "Tag stability: a swept named sheet's tags survive the body JSON" {
+    talloc.begin();
+    defer talloc.end();
+    // The reader refuses a tag past the table: a swept named sheet was written and read
+    // back as malformed
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var sheet = try namedSquare();
+    defer sheet.deinit();
+    var prism = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, 1 }, .{}, &diag);
+    defer prism.deinit();
+    var turned = try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, SWEPT_TURN, .{}, &diag);
+    defer turned.deinit();
+    for ([_]*const Body{ &prism, &turned }) |body| {
+        const text = try body_json.dump(talloc.allocator(), body);
+        defer talloc.allocator().free(text);
+        var loaded = try body_json.load(talloc.allocator(), text);
+        defer loaded.deinit();
+        try testing.expectEqual(body.tags.rows.items.len, loaded.tags.rows.items.len);
+        try expectCapsNamed(&loaded);
+    }
 }

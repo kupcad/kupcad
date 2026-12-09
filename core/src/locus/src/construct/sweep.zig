@@ -72,6 +72,7 @@ pub fn extrude(allocator: std.mem.Allocator, sheet: *const Body, direction: Vec3
     // bv)
     b.options = options;
     b.made = "faces of the swept solid, within its features nearer than the minimum feature size,";
+    try keepSheetTags(&b, sheet);
 
     // The sheet's vertices at the bottom and the top of the solid
     const bottom = try allocator.alloc(types.VertexIndex, sheet.vertices.items.len);
@@ -223,6 +224,7 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
     // bv)
     b.options = options;
     b.made = "faces of the swept solid, within its features nearer than the minimum feature size,";
+    try keepSheetTags(&b, sheet);
     const g = &b.body.geometry;
 
     // The sheet's vertices at each split angle, with their place about the axis; a
@@ -452,6 +454,15 @@ const ProfileFrame = struct {
 /// split at that point, so no swept face's UV box wraps or leaves the domain (D7); an arc
 /// about a centre on the axis sweeps a sphere, whose `v` runs from pole to pole with no
 /// seam in reach.
+/// The sheet's tag rows as the solid's own table, before any face is made: the caps take
+/// the sheet face's tag, a row of the sheet's table, which must resolve in the solid's
+/// (architecture §8). The rows copied as they are, as a moved body keeps them
+/// (`Body.clone`); the sides stay untagged until M7 names them by profile entity.
+fn keepSheetTags(b: *Builder, sheet: *const Body) Error!void {
+    std.debug.assert(b.body.tags.rows.items.len == 0);
+    b.body.tags = sheet.tags.clone(b.body.allocator) catch |e| return b.fail(e);
+}
+
 fn splitAtTorusSeams(allocator: std.mem.Allocator, input: *const Body, frame: ProfileFrame, tol: Tolerance, diag: *Diagnostics) Error!Body {
     const euler = @import("../topology/euler.zig");
     var profile = input.clone(allocator) catch return diag.fail(error.OutOfMemory, .{ .code = .limit_exceeded, .label = "the profile's copy" });

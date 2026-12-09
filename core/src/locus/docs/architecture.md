@@ -2572,6 +2572,17 @@ rows: following both parents of every merge and pair again for each path was exp
 in a valid table whose merges reuse earlier rows, and a file holding one could hang a host
 (found fixing G2; the JSON reader's fuzz target walks it now).
 
+A body's tags resolve in its own table: an operation that hands an entity a tag from its
+input carries the rows with it. A move copies the body and its table (`Body.clone`); the
+boolean adopts both operands' rows, the second's moved past the first's (`adoptTags`); a
+sweep starts the solid's table as a copy of the sheet's (`sweep.keepSheetTags`), since its
+caps take the sheet face's tag. Before that copy the swept solid's table was empty and its
+caps' tag named no row: read in place it indexed past the table, written as JSON it was
+refused as malformed on reading back, and as a boolean's first operand it named the second
+operand's first row, a face of the other solid (found by the tag-stability tests,
+`boolean/tags_test.zig`, 2026-12-09). The sides stay untagged and both caps share the
+face's tag until M7 names them by profile entity.
+
 As built (2026-11-12): `Face.attribute`, 0 for none, passive data Locus never reads (Stroud's
 rule for it: copy on split, keep both on merge). It goes with the face wherever the face goes:
 a clone or a move (the body copied index for index), a face's split (`mef`, and `mfkrh` making
