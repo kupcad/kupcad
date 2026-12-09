@@ -10,6 +10,11 @@
 //! zone" holds by construction. A candidate before the first that is the same, which is
 //! the zone from the record to within rounding (`canonical.verdict`), is refused
 //! (`AtTolerance`, D27): one computation would find it the same and another not.
+//!
+//! The first kept decides where sameness is over an extent (a line holding a piece's ends,
+//! a plane a face's corners): one-sided, so the order of asking does. What a construction
+//! knows together it decides together, once: a sheet's lines are a set (`line_set.zig`),
+//! a hull's face asks for its plane with all its corners.
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");

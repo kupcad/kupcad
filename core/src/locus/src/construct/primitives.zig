@@ -125,12 +125,15 @@ pub const Builder = struct {
     /// interned, so it may run the other way: the edge's own range follows the line, and
     /// `forward` says which way the loop runs it.
     pub fn straight(self: *Builder, a: types.VertexIndex, b: types.VertexIndex) Error!sew.EdgeSpec {
-        const pa = self.body.point(a);
-        const pb = self.body.point(b);
-        const ref = try self.line(pa, pb);
+        return self.straightOn(a, b, try self.line(self.body.point(a), self.body.point(b)));
+    }
+
+    /// The straight edge from vertex `a` to `b` on line record `ref`, decided elsewhere (a
+    /// sheet's lines, decided as a set: `spatial/line_set.zig`), as `straight` makes it.
+    pub fn straightOn(self: *Builder, a: types.VertexIndex, b: types.VertexIndex, ref: geometry.CurveRef) sew.EdgeSpec {
         const l = self.body.geometry.curve(ref).line;
-        const ta = l.project(pa);
-        const tb = l.project(pb);
+        const ta = l.project(self.body.point(a));
+        const tb = l.project(self.body.point(b));
         return .{ .start = a, .end = b, .curve = ref, .t0 = @min(ta, tb), .t1 = @max(ta, tb), .forward = ta < tb };
     }
 

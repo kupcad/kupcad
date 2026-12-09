@@ -122,11 +122,13 @@ pub const io = struct {
     pub const step_write = @import("io/step_write.zig");
     pub const trace = @import("io/trace.zig");
 };
-/// Spatial structures: the welding grid, interning over an arena, the BVH.
+/// Spatial structures: the welding grid, interning over an arena, points welded and lines
+/// decided as sets, the BVH.
 pub const spatial = struct {
     pub const grid = @import("spatial/grid.zig");
     pub const intern = @import("spatial/intern.zig");
     pub const weld_set = @import("spatial/weld_set.zig");
+    pub const line_set = @import("spatial/line_set.zig");
     pub const bvh = @import("spatial/bvh.zig");
 };
 
@@ -150,6 +152,7 @@ test {
     _ = @import("geometry/incidence_test.zig");
     _ = @import("spatial/intern_test.zig");
     _ = @import("spatial/weld_set_test.zig");
+    _ = @import("spatial/line_set_test.zig");
     _ = @import("index_scan_test.zig");
     _ = @import("producers_test.zig");
     _ = @import("geometry/transform_test.zig");

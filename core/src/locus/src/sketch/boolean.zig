@@ -22,6 +22,7 @@ const primitives = @import("../construct/primitives.zig");
 const overlay_mod = @import("overlay.zig");
 const canonical = @import("../geometry/canonical.zig");
 const chain_runs = @import("../geometry/runs.zig");
+const line_set = @import("../spatial/line_set.zig");
 const Body = body_mod.Body;
 const Builder = primitives.Builder;
 const Overlay = overlay_mod.Overlay;
@@ -203,7 +204,7 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
     const vertex_of = try allocator.alloc(types.VertexIndex, o.points.items.len + pts.middles.items.len);
     defer allocator.free(vertex_of);
     @memset(vertex_of, .none);
-    // An arc piece across its circle's seam is two edges (`edgeSpecs`)
+    // An arc piece across its circle's seam is two edges (`arcSpecs`)
     const specs = try allocator.alloc(sew.EdgeSpec, 2 * n_pieces);
     defer allocator.free(specs);
     const spec_starts = try allocator.alloc(u32, n_cycles + 1);
@@ -214,6 +215,10 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
     defer circles.deinit(allocator);
     const areas = try allocator.alloc(f64, n_cycles);
     defer allocator.free(areas);
+    // The straight pieces, their specifications written once all their lines are decided
+    // (`straightLines`)
+    var straight: std.ArrayList(Straight) = .empty;
+    defer straight.deinit(allocator);
     var si: u32 = 0;
     for (0..n_cycles) |ci| {
         spec_starts[ci] = si;
@@ -224,7 +229,12 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
                     const p = pts.at(v);
                     if (vertex_of[v] == .none) vertex_of[v] = try b.vertex(.{ p[0], p[1], 0 });
                 }
-                break :made try edgeSpecs(&b, &pts, piece, vertex_of[piece.a], vertex_of[piece.b], &circles, &seams, &two);
+                if (piece.arc == null) {
+                    try straight.append(allocator, .{ .spec = si, .start = vertex_of[piece.a], .end = vertex_of[piece.b] });
+                    two[0] = undefined;
+                    break :made 1;
+                }
+                break :made try arcSpecs(&b, &pts, piece, vertex_of[piece.a], vertex_of[piece.b], &circles, &seams, &two);
             };
             for (two[0..made]) |spec| {
                 specs[si] = spec;
@@ -234,6 +244,7 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
         areas[ci] = cycleArea(&pts, pieces[piece_starts[ci]..piece_starts[ci + 1]]);
     }
     spec_starts[n_cycles] = si;
+    try straightLines(&b, specs, straight.items);
     // Each hole's face: the outer cycle it lies in (`nestCycles`), by the boundary's own
     // half-edges, each with its place in the overlay's order about its ends; the region is
     // on every half-edge's left and nothing is known beyond it. Not by the merged pieces: a
@@ -613,12 +624,43 @@ const CycleRuns = struct {
     }
 };
 
+/// A straight piece of the new sheet: where its specification goes in the sheet's, and
+/// its two vertices.
+const Straight = struct { spec: u32, start: types.VertexIndex, end: types.VertexIndex };
+
+/// The straight pieces' lines, decided as a set (`spatial/line_set.zig`), and their
+/// specifications into `specs`: pieces whose lines may be one are one line, or each its
+/// own, alike whatever order the overlay walks the boundary in. Asked of the interner a
+/// piece at a time, the first line kept took a later piece whose ends it held, and a
+/// mirror, reversing the walk, kept the other first: a notch's two edges on one line, one
+/// end lifted half the zone, were one record in place and two mirrored, and lifted the
+/// zone, refused in place and made mirrored (2026-12-09).
+fn straightLines(b: *Builder, specs: []sew.EdgeSpec, straight: []const Straight) Error!void {
+    const allocator = b.allocator;
+    const ends = try allocator.alloc(line_set.Piece, straight.len);
+    defer allocator.free(ends);
+    for (straight, ends) |piece, *e| {
+        e.* = .{ b.body.point(piece.start), b.body.point(piece.end) };
+        if (curves.Line.through(e[0], e[1]) == null) return b.diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "an edge" });
+    }
+    var lines: line_set.Lines = .{};
+    defer lines.deinit(allocator);
+    lines.decide(allocator, b.body.tol, ends) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.AtTolerance => b.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "two of a sheet's edges on lines the zone apart to within rounding: one line or two, either could be computed", .measured = lines.refused.?.measured, .threshold = lines.refused.?.limit }),
+    };
+    const refs = try allocator.alloc(geometry.CurveRef, lines.lines.items.len);
+    defer allocator.free(refs);
+    for (lines.lines.items, refs) |line, *ref| ref.* = b.body.geometry.addLine(b.body.allocator, line) catch |e| return b.fail(e);
+    for (straight, lines.of.items) |piece, k| specs[piece.spec] = b.straightOn(piece.start, piece.end, refs[k]);
+}
+
 /// The sheet's circle record of each circle the overlay welded, by its centre's and
-/// radius's bits (`edgeSpecs`).
+/// radius's bits (`arcSpecs`).
 const Circles = std.AutoHashMapUnmanaged([3]u64, geometry.CurveRef);
 
-/// A piece as edge specifications of the new sheet, into `out`: a line through its ends,
-/// or its circle with the angles of its ends as the range, run the way the piece does.
+/// An arc piece as edge specifications of the new sheet, into `out`: its circle with the
+/// angles of its ends as the range, run the way the piece does.
 /// The circle is the overlay's (`weldArc`, which gave arcs it took for one circle the same
 /// centre and radius): one record per welded circle, carried, not interned again, which
 /// took two circles the overlay kept apart for one (a radius half a zone larger about the
@@ -627,11 +669,8 @@ const Circles = std.AutoHashMapUnmanaged([3]u64, geometry.CurveRef);
 /// centre) is two edges meeting at a vertex there (one per circle, `seams`), so that no
 /// edge's range leaves its circle's period and no face swept from it is periodic (D7); an
 /// end within the zone of the seam is taken as on it. Returns how many were written.
-fn edgeSpecs(b: *Builder, pts: *const Points, piece: Piece, start: types.VertexIndex, end: types.VertexIndex, circles: *Circles, seams: *std.AutoHashMapUnmanaged(u32, types.VertexIndex), out: *[2]sew.EdgeSpec) Error!usize {
-    const arc = piece.arc orelse {
-        out[0] = try b.straight(start, end);
-        return 1;
-    };
+fn arcSpecs(b: *Builder, pts: *const Points, piece: Piece, start: types.VertexIndex, end: types.VertexIndex, circles: *Circles, seams: *std.AutoHashMapUnmanaged(u32, types.VertexIndex), out: *[2]sew.EdgeSpec) Error!usize {
+    const arc = piece.arc.?;
     const ref = try circleRecord(b, arc, circles);
     const range = rangeOf(pts, piece);
     var from = range[0];
@@ -659,7 +698,7 @@ fn edgeSpecs(b: *Builder, pts: *const Points, piece: Piece, start: types.VertexI
     return 2;
 }
 
-/// The sheet's record of the overlay's welded circle `arc`, one per circle (`edgeSpecs`).
+/// The sheet's record of the overlay's welded circle `arc`, one per circle (`arcSpecs`).
 fn circleRecord(b: *Builder, arc: overlay_mod.Arc, circles: *Circles) Error!geometry.CurveRef {
     const kept = try circles.getOrPut(b.allocator, .{ @bitCast(arc.c[0]), @bitCast(arc.c[1]), @bitCast(arc.r) });
     if (!kept.found_existing) {

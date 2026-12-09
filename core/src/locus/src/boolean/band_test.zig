@@ -336,6 +336,19 @@ const BENT_BOX = [2]Vec3{ .{ -1, 0, 0 }, .{ 1, 1, 1 } };
 const BENT_END: f64 = 2;
 const BENT_WAY: Vec3 = .{ 0, -std.math.sqrt1_2, std.math.sqrt1_2 };
 
+/// The notched polygon of the finding below: two edges on y = 1, from x = 4 to 3 and from
+/// x = 1 to 0, its corner (1, 1) the one lifted.
+const NOTCH_POLYGON = [_]vec.Vec2{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 1 }, .{ 3, 1 }, .{ 2, 0.5 }, .{ 1, 1 }, .{ 0, 1 } };
+const NOTCH_POLYGON_LIFTED: usize = 5;
+/// The notched polygon with a second notch: three edges on y = 1, x 6 to 5, 4 to 3 and 1
+/// to 0, its corner (1, 1) the one lifted; its notches' sides on four lines of their own.
+const COMB_POLYGON = [_]vec.Vec2{ .{ 0, 0 }, .{ 6, 0 }, .{ 6, 1 }, .{ 5, 1 }, .{ 4.5, 0.5 }, .{ 4, 1 }, .{ 3, 1 }, .{ 2, 0.5 }, .{ 1, 1 }, .{ 0, 1 } };
+const COMB_POLYGON_LIFTED: usize = 8;
+/// The lifts of the family, in zones: within the zone (one line), past it (two), and the
+/// zone itself nudged by `NUDGES` (at the tolerance).
+const SHEET_LIFTS_WITHIN = [_]f64{ 0.3, 0.5, 0.9 };
+const SHEET_LIFT_PAST: f64 = 1.2;
+
 /// One operation of a case in one frame: made (with how many warnings of the code a test
 /// watches), or refused with a code.
 const Outcome = struct {
@@ -1199,5 +1212,96 @@ test "band: a run's far vertex the tolerance off its first edge's line to roundi
         var block = try hull_mod.hull(talloc.allocator(), tol, &corners, &diag);
         defer block.deinit();
         try expectAtToleranceEverywhere(&box, &block, &.{.@"union"});
+    }
+}
+
+/// A sheet made, with how many line records, or refused with a code.
+const SheetLines = struct { code: ?diagnostics.Code, lines: usize };
+
+/// `NOTCH_POLYGON` with its corner lifted by `lift`, placed by `move` in its plane: the
+/// number of line records made, or the refusal's code.
+fn notchPolygon(move: test_moves.Move, lift: f64) !SheetLines {
+    return liftedPolygon(&NOTCH_POLYGON, NOTCH_POLYGON_LIFTED, move, lift);
+}
+
+/// `polygon` with its corner `lifted` lifted by `lift` in y, placed by `move` in its plane:
+/// the number of line records made, or the refusal's code.
+fn liftedPolygon(polygon: []const vec.Vec2, lifted: usize, move: test_moves.Move, lift: f64) !SheetLines {
+    const allocator = talloc.allocator();
+    const points = try allocator.dupe(vec.Vec2, polygon);
+    defer allocator.free(points);
+    points[lifted][1] += lift;
+    for (points) |*p| {
+        const q = move.affine.point(.{ p[0], p[1], 0 });
+        p.* = .{ q[0], q[1] };
+    }
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var made = primitives.polygon(allocator, tol, points, &diag) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return .{ .code = diag.first().?.code, .lines = 0 },
+    };
+    defer made.deinit();
+    return .{ .code = null, .lines = made.geometry.lines.items.len };
+}
+
+test "band: a sheet's two edges on one line, one's end lifted, are one line record or two alike mirrored" {
+    // A sheet asks for each edge's line once, and the interner shares a kept line with an
+    // edge whose ends it holds. Which of the two edges is kept follows the overlay's order,
+    // which a mirror changes: lifted half the zone, the far edge's line holds the near
+    // edge's ends in place (one record) while mirrored the near edge's tilted line is kept
+    // and misses the far edge's ends by 1.5 zones (two); lifted the zone, refused in place
+    // and made mirrored
+    talloc.begin();
+    defer talloc.end();
+    for ([_]f64{ tol.zone / 2, tol.zone }) |lift| {
+        errdefer std.debug.print("lifted {e}\n", .{lift});
+        const in_place = try notchPolygon(test_moves.MOVES[0], lift);
+        for (test_moves.MOVES) |move| {
+            errdefer std.debug.print("{s}\n", .{move.name});
+            const got = try notchPolygon(move, lift);
+            try testing.expectEqual(in_place.code, got.code);
+            try testing.expectEqual(in_place.lines, got.lines);
+        }
+    }
+}
+
+test "band: a sheet's edges on one line, one's end lifted within the zone, past it and at it, are one line, two, or refused, alike in every frame" {
+    // The family of the test above: the lift within the zone (one record for the edges on
+    // y = 1), past it (the lifted edge's own), and at the zone to rounding (refused, D27),
+    // for two edges on the line and for three (the two on it exactly a tie, the line through
+    // the run's ends), under every move
+    talloc.begin();
+    defer talloc.end();
+    const Case = struct { polygon: []const vec.Vec2, lifted: usize, within: usize, past: usize };
+    const cases = [_]Case{
+        .{ .polygon = &NOTCH_POLYGON, .lifted = NOTCH_POLYGON_LIFTED, .within = 6, .past = 7 },
+        .{ .polygon = &COMB_POLYGON, .lifted = COMB_POLYGON_LIFTED, .within = 8, .past = 9 },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{d} corners\n", .{case.polygon.len});
+        var lifts: [SHEET_LIFTS_WITHIN.len + 1 + NUDGES.len]f64 = undefined;
+        var expected: [lifts.len]?usize = undefined;
+        for (SHEET_LIFTS_WITHIN, 0..) |zones, i| {
+            lifts[i] = zones * tol.zone;
+            expected[i] = case.within;
+        }
+        lifts[SHEET_LIFTS_WITHIN.len] = SHEET_LIFT_PAST * tol.zone;
+        expected[SHEET_LIFTS_WITHIN.len] = case.past;
+        for (NUDGES, SHEET_LIFTS_WITHIN.len + 1..) |nudge, i| {
+            lifts[i] = tol.zone + nudge;
+            expected[i] = null;
+        }
+        for (lifts, expected) |lift, lines| {
+            errdefer std.debug.print("lifted {e}\n", .{lift});
+            for (test_moves.MOVES) |move| {
+                errdefer std.debug.print("{s}\n", .{move.name});
+                const got = try liftedPolygon(case.polygon, case.lifted, move, lift);
+                if (lines) |n| {
+                    try testing.expectEqual(@as(?diagnostics.Code, null), got.code);
+                    try testing.expectEqual(n, got.lines);
+                } else try testing.expectEqual(@as(?diagnostics.Code, .at_tolerance), got.code);
+            }
+        }
     }
 }

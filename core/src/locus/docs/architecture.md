@@ -444,6 +444,33 @@ kind by a default arm (vcad's tessellator flattened its curved faces through one
 `else` arms kept are listed with why in `ELSE_ARMS` (source_test.zig, "Kinds"): arms that
 refuse every kind they were not written for (`not_implemented`).
 
+The interner keeps the first record that is the same, by design: each lookup is one record
+against those kept. Where sameness is over an extent it is one-sided (a kept line must hold
+the new piece's ends, a kept plane the new face's corners, never the other way), so which of
+two is asked first decides whether they are one, and a mirror, reversing loops, changes that
+order. What a construction knows together it decides together, once: a face of the hull asks
+for its plane once with all its corners (`hull.zig`, 2026-12-09), and a sheet's straight
+pieces take their lines from `spatial/line_set.zig`, never asked of the interner one at a
+time (`sketch/boolean.straightLines`). There two pieces are linked when either's own line
+holds the other (`canonical.holdsPiece`: `sameLine` without its key, which is measured from
+the first point asked: parallel within the angle, both ends within the zone), the links are
+joined into groups (as OCCT's `BOPTools_AlgoTools::MakeVertex` makes one vertex of a
+connected group of vertices), and each group's line is decided once with every member's ends
+held: of the members' lines that hold the whole group the one nearest its ends (the least
+largest offset); two or more as near to the rounding at the largest coordinate the tolerance
+takes (`canonical.tieToRounding`, every exactly collinear group), the line through the
+group's two farthest ends (site 32's rule, D28; OCCT's `MergeSubSeq`), refused `at_tolerance`
+where it does not hold them; a group no member's line holds whole keeps each member's own
+line, as OCCT shares a curve between edges only by construction. A link at the tolerance to
+rounding between two groups, or a group's choice resting on a line that holds it only to
+rounding, is refused `at_tolerance` (D27), as the weld set refuses a pair at the radius that
+ends in two components. Asked a piece at a time, a notch's two edges on y = 1, one end
+lifted half the zone, were one record in place (the far edge's line kept, holding the near
+edge's ends) and two mirrored in x (the near edge's tilted line kept, 1.5 zones off the far
+edge's ends), and lifted the zone, refused in place and made mirrored (2026-12-09). The
+interner's first-kept rule stays for its other callers, each asking a record at a time
+where the construction makes it.
+
 ### 5.2 Topology
 
 Manifold B-Rep in the loop-edge-link ("half-edge") form that Stroud (S p.38, 44, App. A)
@@ -2176,7 +2203,9 @@ cycles (an outer cycle the merge would leave of no area, or a hole it would leav
 positive area, keeps its half-edges; a hole merged to no area, a slit, is a hole still: a flat
 tetrahedron's section, a strip 1.02e-5 to 1.04e-5 across with its ends cut 1.3e-4 rad off
 its sides, merged into two edges between one pair of vertices, a hole in no face, where
-kept it is a face narrower than the zone, refused `sliver_face`; find hd, 2026-12-04); offset is the sheet united with
+kept it is a face narrower than the zone, refused `sliver_face`; find hd, 2026-12-04); the
+pieces' lines are decided as a set, pieces whose lines may be one taking one line or each
+its own whatever order the boundary is walked in (§5.1, `spatial/line_set.zig`); offset is the sheet united with
 (grown) or less (shrunk)
 the band its boundary sweeps, each edge's sweep (a rectangle, an annular sector, the pies
 about a centre the offset passes) and each opening corner's join (round, miter, bevel,

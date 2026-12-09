@@ -193,9 +193,18 @@ pub fn lineKey(line: curves.Line, at: Vec3) Vec3 {
 /// `a` holding both ends (a line is shared only over the extent that asks for it).
 pub fn sameLine(a: curves.Line, b: curves.Line, at: Vec3, p: Vec3, q: Vec3, tol: Tolerance) [4]Comparison {
     const scale = magnitude(&.{ a.o, b.o, p, q, at });
+    const held = holdsPiece(a, b.d, p, q, scale, tol);
+    return .{ held[0], Comparison.distance(vec.distance(lineKey(a, at), lineKey(b, at)), tol.zone, scale), held[1], held[2] };
+}
+
+/// Line `a` holding a piece from `p` to `q` of direction `d`: parallel within the angle,
+/// and both ends within the zone, measured at `scale` (a line is shared only over the
+/// extent that asks for it). `sameLine` less its key, which is measured from a first point
+/// asked: all of what a set of pieces decided at once asks (`spatial/line_set.zig`), with
+/// no first.
+pub fn holdsPiece(a: curves.Line, d: Vec3, p: Vec3, q: Vec3, scale: f64, tol: Tolerance) [3]Comparison {
     return .{
-        Comparison.angle(oneMinusAbsCos(a.d, b.d), tol.angle),
-        Comparison.distance(vec.distance(lineKey(a, at), lineKey(b, at)), tol.zone, scale),
+        Comparison.angle(oneMinusAbsCos(a.d, d), tol.angle),
         Comparison.distance(lineOffset(a, p), tol.zone, scale),
         Comparison.distance(lineOffset(a, q), tol.zone, scale),
     };
