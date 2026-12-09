@@ -27,6 +27,12 @@
 //! The fast tier (a ladder's values on either side of each boundary, and the next step of
 //! every `NEXT_EVERY_FAST`-th case made) runs with the suite; `-Dedge-matrix=true` runs
 //! every value and every case's next step, as the nightly does.
+//!
+//! The full tier is gated both ways (the vcad research, 2026-12-09): every case's outcome
+//! and its next steps' are compared with the outcome file (`OUTCOMES_FILE`), and any
+//! difference fails the family, a refusal turned made included, listing the cases changed.
+//! `-Dedge-matrix-bless=true` rewrites the file instead, committed on its own with the
+//! cases changed and why (docs/architecture.md §9.2).
 
 const std = @import("std");
 const testing = std.testing;
@@ -51,6 +57,35 @@ const Diagnostics = diagnostics.Diagnostics;
 
 /// Every value of every ladder, not the fast tier's (`-Dedge-matrix=true`).
 const FULL: bool = @import("test_paths").edge_matrix_full;
+/// Rewrite the outcome file from this run instead of comparing the run with it
+/// (`-Dedge-matrix-bless=true`, which runs the full tier).
+const BLESS: bool = @import("test_paths").edge_matrix_bless;
+/// The full tier's outcome of every case, the baseline its run must equal (`Tally.finish`),
+/// in src/fixtures: a section per family, `# ` and its name, sections sorted by name; in
+/// it a line per case in the order the family draws them: its key (`keyOf`), a tab, how
+/// it ended (`Outcome.write`) and, for a case made, a tab and how each of `NEXT_STEPS`
+/// ended, apart by spaces. Keyed, not named: the names (some 120 bytes each) made the
+/// file 5.4 MB, the keys make it a fifth of that; a failing run prints the names.
+const OUTCOMES_FILE = "edge_matrix.txt";
+/// The file as it was built, read only to compare with (the bless reads it from disk,
+/// as each family rewrites its own section).
+const OUTCOMES: []const u8 = if (FULL and !BLESS) @embedFile("../fixtures/" ++ OUTCOMES_FILE) else "";
+/// The outcome file's first lines, which name its format and how it changes.
+const OUTCOMES_HEADER =
+    \\; The edge matrix's full tier, case by case (src/boolean/matrix_test.zig, docs/architecture.md §9.2).
+    \\; A section per family ("# " and its name); a line per case, in the order drawn: the key of its name
+    \\; (48 bits of its Wyhash), tab, how it ended (m made; u, i or d and a code: the union, intersection or
+    \\; difference refused so; n not built, n:N for N cases; x failed) and, for a case made, tab and its
+    \\; three next steps' (- for an empty result, which takes none).
+    \\; Rewritten by -Dedge-matrix-bless=true only, in a commit of its own listing the changed cases and why.
+    \\
+;
+/// The most the outcome file may hold when the bless reads it.
+const MAX_OUTCOMES_BYTES = 64 << 20;
+/// The bits of a case's key (`keyOf`): no two names of a family share one by chance.
+const KEY_BITS = 48;
+/// The changed cases a failing comparison lists per family (the bless lists all).
+const OUTCOME_CHANGES_SHOWN = 40;
 /// The first operand's zone; the second's is it or ten times it (`ZONES`).
 const ZONE = 1e-5;
 /// Distances in intersection tolerances (of the two operands' merged tolerance): the reach
@@ -654,6 +689,10 @@ const Tally = struct {
     /// its limit to rounding, the first decision of the case's that is): made, or refused
     /// otherwise, it fails
     at_tolerance: bool = false,
+    /// The family's lines of the outcome file (`OUTCOMES_FILE`), the full tier's alone,
+    /// and the names of their cases, a line each, for the changes printed
+    outcomes: std.ArrayList(u8) = .empty,
+    names: std.ArrayList(u8) = .empty,
 
     const Counts = struct {
         cases: usize = 0,
@@ -664,8 +703,38 @@ const Tally = struct {
         codes: std.EnumArray(diagnostics.Code, usize) = .initFill(0),
     };
 
-    /// Fails the test when any case or next step did, after the family's summary.
-    fn finish(self: *const Tally) !void {
+    /// Counts `count` cases not built as one line of the outcomes, `name` naming them:
+    /// the solids they share could not be built.
+    fn notBuilt(self: *Tally, name: []const u8, count: usize) !void {
+        if (count == 0) return;
+        self.cases += count;
+        self.unbuilt += count;
+        try self.record(name, .{ .unbuilt = count }, null);
+    }
+
+    /// The case `name`'s line of the outcomes (the full tier's alone): how it `ended`, and
+    /// how its next steps did when it took them.
+    fn record(self: *Tally, name: []const u8, ended: Outcome, next: ?[NEXT_STEPS.len]Outcome) !void {
+        if (!FULL) return;
+        // A name is a line of `names`
+        std.debug.assert(std.mem.indexOfScalar(u8, name, '\n') == null);
+        const gpa = outcomesAllocator();
+        try self.outcomes.print(gpa, "{s}\t", .{&keyOf(name)});
+        try self.names.print(gpa, "{s}\n", .{name});
+        try ended.write(gpa, &self.outcomes);
+        if (next) |steps| for (steps, 0..) |s, k| {
+            try self.outcomes.append(gpa, if (k == 0) '\t' else ' ');
+            try s.write(gpa, &self.outcomes);
+        };
+        try self.outcomes.append(gpa, '\n');
+    }
+
+    /// Fails the test when any case or next step did, after the family's summary; in the
+    /// full tier, when the cases' outcomes differ from the outcome file's section of the
+    /// family (or, blessing, rewrites that section).
+    fn finish(self: *Tally) !void {
+        defer self.outcomes.deinit(outcomesAllocator());
+        defer self.names.deinit(outcomesAllocator());
         if (FULL or self.failed > 0) {
             std.debug.print("edge matrix, {s}: {d} cases, {d} made, {d} refused, {d} not built, {d} failed\n", .{ self.family, self.cases, self.made, self.refused, self.unbuilt, self.failed });
             for (std.enums.values(diagnostics.Code)) |code| if (self.codes.get(code) > 0) std.debug.print("  refused {t}: {d}\n", .{ code, self.codes.get(code) });
@@ -676,17 +745,188 @@ const Tally = struct {
             for (std.enums.values(diagnostics.Code)) |code| if (n.codes.get(code) > 0) std.debug.print("  next refused {t}: {d}\n", .{ code, n.codes.get(code) });
         }
         if (self.failed > 0 or n.failed > 0) return error.EdgeMatrixFailed;
+        if (!FULL) return;
+        if (BLESS) return blessOutcomes(self.family, self.outcomes.items, self.names.items);
+        const old = sectionOf(OUTCOMES, self.family) orelse "";
+        if (std.mem.eql(u8, old, self.outcomes.items)) return;
+        const changed = try printChanges(self.family, old, self.outcomes.items, self.names.items, OUTCOME_CHANGES_SHOWN);
+        std.debug.print("matrix outcomes, {s}: {d} cases changed against src/fixtures/{s}. If the change is meant, rewrite the file with `zig build test -Doptimize=ReleaseSafe -Dedge-matrix-bless=true -Dtest-filter=\"edge matrix\"` and commit it on its own, listing the changed cases and why (docs/architecture.md §9.2)\n", .{ self.family, changed, OUTCOMES_FILE });
+        return error.EdgeMatrixOutcomesChanged;
     }
 };
 
-const Outcome = union(enum) { made, refused: diagnostics.Code };
+/// How a case or a next step ended, as the outcome file writes it.
+const Outcome = union(enum) {
+    made,
+    /// The first operation refused, in `oracle.OPS`' order, and its code
+    refused: struct { op: pipeline.Op, code: diagnostics.Code },
+    /// Not built, so many cases (a construction refusing a solid is no case)
+    unbuilt: usize,
+    failed,
+    /// A next step from a result that holds no solid, which none is taken from
+    empty,
+
+    fn write(self: Outcome, gpa: std.mem.Allocator, out: *std.ArrayList(u8)) !void {
+        switch (self) {
+            .made => try out.append(gpa, 'm'),
+            .refused => |r| try out.print(gpa, "{c}:{t}", .{ opLetter(r.op), r.code }),
+            .unbuilt => |count| if (count == 1) try out.append(gpa, 'n') else try out.print(gpa, "n:{d}", .{count}),
+            .failed => try out.append(gpa, 'x'),
+            .empty => try out.append(gpa, '-'),
+        }
+    }
+};
+
+/// The letter the outcome file writes `op` as.
+fn opLetter(op: pipeline.Op) u8 {
+    return switch (op) {
+        .@"union" => 'u',
+        .intersection => 'i',
+        .difference => 'd',
+    };
+}
+
+/// The key of the case `name` in the outcome file: `KEY_BITS` of its hash, in hex.
+fn keyOf(name: []const u8) [KEY_BITS / 4]u8 {
+    const key: u64 = std.hash.Wyhash.hash(0, name) >> (64 - KEY_BITS);
+    var text: [KEY_BITS / 4]u8 = undefined;
+    _ = std.fmt.bufPrint(&text, "{x:0>12}", .{key}) catch unreachable;
+    return text;
+}
+
+/// The allocator of a family's outcome lines: outside the family's (`talloc`), so a family
+/// that stops on an error reports that error, not a leak of its lines.
+fn outcomesAllocator() std.mem.Allocator {
+    return std.heap.page_allocator;
+}
+
+/// The section of `family` in the outcome file's `text`, its lines without the header;
+/// null when the file has none.
+fn sectionOf(text: []const u8, family: []const u8) ?[]const u8 {
+    var sections = Sections{ .text = text };
+    while (sections.next()) |s| if (std.mem.eql(u8, s.family, family)) return s.lines;
+    return null;
+}
+
+/// The sections of an outcome file, in its order (`OUTCOMES_FILE`); the lines before the
+/// first (the header) skipped.
+const Sections = struct {
+    text: []const u8,
+    at: usize = 0,
+
+    const Section = struct { family: []const u8, lines: []const u8 };
+
+    fn next(self: *Sections) ?Section {
+        const start = headerAt(self.text, self.at) orelse return null;
+        const name_end = std.mem.indexOfScalarPos(u8, self.text, start, '\n') orelse self.text.len;
+        const lines_start = @min(name_end + 1, self.text.len);
+        const end = headerAt(self.text, lines_start) orelse self.text.len;
+        self.at = end;
+        return .{ .family = self.text[start + 2 .. name_end], .lines = self.text[lines_start..end] };
+    }
+
+    /// Where the first line from `from` on that starts with `# ` starts.
+    fn headerAt(text: []const u8, from: usize) ?usize {
+        var at = from;
+        while (at < text.len) {
+            if (std.mem.startsWith(u8, text[at..], "# ")) return at;
+            at = (std.mem.indexOfScalarPos(u8, text, at, '\n') orelse return null) + 1;
+        }
+        return null;
+    }
+};
+
+/// Prints the cases of `family` whose outcome differs between `old` and `new` (a section's
+/// lines each, `names` the names of `new`'s, a line each), the first `shown` of them (old
+/// → new, or added, or gone by key), and returns how many differ. Two cases of `new` with
+/// one key fail: the file keys its cases.
+fn printChanges(family: []const u8, old: []const u8, new: []const u8, names: []const u8, shown: usize) !usize {
+    const gpa = outcomesAllocator();
+    var before: std.StringHashMapUnmanaged([]const u8) = .empty;
+    defer before.deinit(gpa);
+    var lines = std.mem.splitScalar(u8, old, '\n');
+    while (lines.next()) |line| if (line.len > 0) {
+        const tab = std.mem.indexOfScalar(u8, line, '\t') orelse line.len;
+        try before.put(gpa, line[0..tab], line[@min(tab + 1, line.len)..]);
+    };
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    defer seen.deinit(gpa);
+    var changed: usize = 0;
+    lines = std.mem.splitScalar(u8, new, '\n');
+    var named = std.mem.splitScalar(u8, names, '\n');
+    while (lines.next()) |line| if (line.len > 0) {
+        const name = named.next().?;
+        const tab = std.mem.indexOfScalar(u8, line, '\t').?;
+        const key = line[0..tab];
+        const now = line[tab + 1 ..];
+        if ((try seen.fetchPut(gpa, key, {})) != null) {
+            std.debug.print("matrix outcomes, {s}: the case \"{s}\" has the key {s} of a case before it (drawn twice?); the outcome file needs its keys unique\n", .{ family, name, key });
+            return error.EdgeMatrixKeyRepeated;
+        }
+        const was = before.get(key);
+        if (was != null and std.mem.eql(u8, was.?, now)) continue;
+        changed += 1;
+        if (changed <= shown) std.debug.print("  case {s} ({s}): {s} -> {s}\n", .{ name, key, was orelse "(new)", now });
+    };
+    var olds = before.iterator();
+    while (olds.next()) |e| if (!seen.contains(e.key_ptr.*)) {
+        changed += 1;
+        if (changed <= shown) std.debug.print("  case {s}: {s} -> (gone)\n", .{ e.key_ptr.*, e.value_ptr.* });
+    };
+    if (shown > 0 and changed > shown) std.debug.print("  ... and {d} more\n", .{changed - shown});
+    return changed;
+}
+
+/// Rewrites the outcome file with `lines` (of the cases `names`) as the section of `family`, the other sections
+/// as they are, all sorted by family; prints the cases changed.
+fn blessOutcomes(family: []const u8, lines: []const u8, names: []const u8) !void {
+    const gpa = outcomesAllocator();
+    const path = @import("test_paths").locus_dir ++ "/src/fixtures/" ++ OUTCOMES_FILE;
+    const text = std.Io.Dir.cwd().readFileAlloc(testing.io, path, gpa, .limited(MAX_OUTCOMES_BYTES)) catch |err| switch (err) {
+        error.FileNotFound => try gpa.dupe(u8, ""),
+        else => return err,
+    };
+    defer gpa.free(text);
+    if (sectionOf(text, family)) |old| {
+        const changed = try printChanges(family, old, lines, names, std.math.maxInt(usize));
+        std.debug.print("matrix outcomes, {s}: blessed, {d} cases changed\n", .{ family, changed });
+    } else {
+        _ = try printChanges(family, "", lines, names, 0);
+        std.debug.print("matrix outcomes, {s}: blessed, a new family\n", .{family});
+    }
+    var sections: std.ArrayList(Sections.Section) = .empty;
+    defer sections.deinit(gpa);
+    var all = Sections{ .text = text };
+    while (all.next()) |s| if (!std.mem.eql(u8, s.family, family)) try sections.append(gpa, s);
+    try sections.append(gpa, .{ .family = family, .lines = lines });
+    std.mem.sort(Sections.Section, sections.items, {}, struct {
+        fn lessThan(_: void, a: Sections.Section, b: Sections.Section) bool {
+            return std.mem.lessThan(u8, a.family, b.family);
+        }
+    }.lessThan);
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    try out.appendSlice(gpa, OUTCOMES_HEADER);
+    for (sections.items) |s| try out.print(gpa, "# {s}\n{s}", .{ s.family, s.lines });
+    var file = try std.Io.Dir.cwd().createFile(testing.io, path, .{});
+    defer file.close(testing.io);
+    try file.writeStreamingAll(testing.io, out.items);
+}
 
 /// One case: `a` and `b` (null when either could not be built: a construction refusing a
 /// solid is no case), `thin` when one is drawn below the minimum feature size. Its
 /// failure is counted and printed with `name`, never returned; a case made takes its next
-/// step (`nextStep`).
+/// step (`nextStep`). Its outcome is recorded under `name` (`Tally.record`).
 fn run(tally: *Tally, name: []const u8, a: anyerror!Body, b: anyerror!Body, thin: bool) !void {
     tally.cases += 1;
+    var next: ?[NEXT_STEPS.len]Outcome = null;
+    const ended = try runCase(tally, name, a, b, thin, &next);
+    try tally.record(name, ended, next);
+}
+
+/// `run`'s case, counted; how it ended, and in `next` how its next steps did when it took
+/// them.
+fn runCase(tally: *Tally, name: []const u8, a: anyerror!Body, b: anyerror!Body, thin: bool, next: *?[NEXT_STEPS.len]Outcome) !Outcome {
     var first = a catch |err| {
         // The second was built already
         if (b) |built| {
@@ -695,42 +935,44 @@ fn run(tally: *Tally, name: []const u8, a: anyerror!Body, b: anyerror!Body, thin
         } else |_| {}
         if (err == error.OutOfMemory) return err;
         tally.unbuilt += 1;
-        return;
+        return .{ .unbuilt = 1 };
     };
     defer first.deinit();
     var second = b catch |err| {
         if (err == error.OutOfMemory) return err;
         tally.unbuilt += 1;
-        return;
+        return .{ .unbuilt = 1 };
     };
     defer second.deinit();
     var results: [3]Body = undefined;
     var made: usize = 0;
     defer for (results[0..made]) |*r| r.deinit();
-    const outcome = step(&first, &second, thin, tally.reach, &results, &made) catch |err| {
+    const ended = step(&first, &second, thin, tally.reach, &results, &made) catch |err| {
         if (err == error.OutOfMemory) return err;
         tally.failed += 1;
         std.debug.print("edge matrix FAILED, {s}: {s}: {t}\n", .{ tally.family, name, err });
-        return;
+        return .failed;
     };
-    switch (outcome) {
+    switch (ended) {
         .made => {
             tally.made += 1;
             if (tally.at_tolerance) {
                 tally.failed += 1;
                 std.debug.print("edge matrix FAILED, {s}: {s}: made where D27 requires at_tolerance\n", .{ tally.family, name });
             }
-            if (FULL or (tally.made - 1) % NEXT_EVERY_FAST == 0) try nextStep(tally, name, &results);
+            if (FULL or (tally.made - 1) % NEXT_EVERY_FAST == 0) next.* = try nextStep(tally, name, &results);
         },
-        .refused => |code| {
+        .refused => |r| {
             tally.refused += 1;
-            tally.codes.getPtr(code).* += 1;
-            if (tally.at_tolerance and code != .at_tolerance) {
+            tally.codes.getPtr(r.code).* += 1;
+            if (tally.at_tolerance and r.code != .at_tolerance) {
                 tally.failed += 1;
-                std.debug.print("edge matrix FAILED, {s}: {s}: refused {t} where D27 requires at_tolerance\n", .{ tally.family, name, code });
+                std.debug.print("edge matrix FAILED, {s}: {s}: refused {t} where D27 requires at_tolerance\n", .{ tally.family, name, r.code });
             }
         },
+        else => unreachable,
     }
+    return ended;
 }
 
 /// The fuzzer's step on `a` and `b` (`operate`), then the step under each of `MOVES`; the
@@ -740,7 +982,8 @@ fn step(a: *const Body, b: *const Body, thin: bool, reach: f64, results: *[3]Bod
     defer diag.deinit();
     const refused = try operate(a, b, thin, results, made, &diag);
     if (!thin) try expectMirroredAndSwapped(a, b, results[0..made.*], refused, reach, &diag);
-    if (refused) |code| return .{ .refused = code };
+    // The operation refused is the one after those made
+    if (refused) |code| return .{ .refused = .{ .op = oracle.OPS[made.*], .code = code } };
     for (moves()) |m| {
         const move = Affine.translate(m.shift).compose(&Affine.rotate(vec.normalized(m.axis).?, m.angle));
         for (oracle.OPS, results) |op, *result| {
@@ -804,34 +1047,43 @@ fn expectMirroredAndSwapped(a: *const Body, b: *const Body, made: []const Body, 
 /// A made case's next step (`NEXT_STEPS`): each result named there, when it holds any
 /// solid, under the three operations with the solid named, by `operate`. Counted in
 /// `tally.next`; a failure is printed with the case's `name` and counted, never returned.
-fn nextStep(tally: *Tally, name: []const u8, results: *const [3]Body) !void {
-    for (NEXT_STEPS) |next| {
-        const k = std.mem.indexOfScalar(pipeline.Op, &oracle.OPS, next.from).?;
-        const from = &results[k];
-        if (from.counts().faces == 0) continue;
-        tally.next.cases += 1;
-        var other = nextOperand(from, next.with) catch |err| {
-            if (err == error.OutOfMemory) return err;
-            tally.next.unbuilt += 1;
-            continue;
-        };
-        defer other.deinit();
-        var diag = Diagnostics.init(talloc.allocator());
-        defer diag.deinit();
-        var further: [3]Body = undefined;
-        var made: usize = 0;
-        defer for (further[0..made]) |*r| r.deinit();
-        const refused = operate(from, &other, false, &further, &made, &diag) catch |err| {
-            if (err == error.OutOfMemory) return err;
-            tally.next.failed += 1;
-            std.debug.print("edge matrix FAILED, {s}, next step (the {t} with its {t}): {s}: {t}\n", .{ tally.family, next.from, next.with, name, err });
-            continue;
-        };
-        if (refused) |code| {
-            tally.next.refused += 1;
-            tally.next.codes.getPtr(code).* += 1;
-        } else tally.next.made += 1;
+/// How each of `NEXT_STEPS` ended, in its order.
+fn nextStep(tally: *Tally, name: []const u8, results: *const [3]Body) ![NEXT_STEPS.len]Outcome {
+    var ended: [NEXT_STEPS.len]Outcome = undefined;
+    for (NEXT_STEPS, &ended) |next, *e| e.* = try nextOne(tally, name, results, next);
+    return ended;
+}
+
+/// One of `nextStep`'s steps, `next`, counted; how it ended.
+fn nextOne(tally: *Tally, name: []const u8, results: *const [3]Body, next: @TypeOf(NEXT_STEPS[0])) !Outcome {
+    const k = std.mem.indexOfScalar(pipeline.Op, &oracle.OPS, next.from).?;
+    const from = &results[k];
+    if (from.counts().faces == 0) return .empty;
+    tally.next.cases += 1;
+    var other = nextOperand(from, next.with) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        tally.next.unbuilt += 1;
+        return .{ .unbuilt = 1 };
+    };
+    defer other.deinit();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var further: [3]Body = undefined;
+    var made: usize = 0;
+    defer for (further[0..made]) |*r| r.deinit();
+    const refused = operate(from, &other, false, &further, &made, &diag) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        tally.next.failed += 1;
+        std.debug.print("edge matrix FAILED, {s}, next step (the {t} with its {t}): {s}: {t}\n", .{ tally.family, next.from, next.with, name, err });
+        return .failed;
+    };
+    if (refused) |code| {
+        tally.next.refused += 1;
+        tally.next.codes.getPtr(code).* += 1;
+        return .{ .refused = .{ .op = oracle.OPS[made], .code = code } };
     }
+    tally.next.made += 1;
+    return .made;
 }
 
 /// The solid a next step meets `body` with, at `body`'s zone: a box touching its bounds'
@@ -1543,8 +1795,7 @@ test "edge matrix: a common block tied between operands of different zones, the 
         const label = try std.fmt.bufPrint(&name, "zones {e} and {e}, tops {d} tolerances apart, {d} quarter turns{s}", .{ pair[0], pair[1], d, quarter, if (mirrored) ", mirrored" else "" });
         const solids = drawn.tieSolids(pair, TIE_BOX_TOP_UNDER + d * x, quarter, mirrored) catch |err| {
             if (err == error.OutOfMemory) return err;
-            tally.cases += 1;
-            tally.unbuilt += 1;
+            try tally.notBuilt(label, 1);
             continue;
         };
         try run(&tally, label, solids[0], solids[1], false);
@@ -1563,8 +1814,7 @@ test "edge matrix: a plate's edge along a hull's sloped face, at the tolerance t
         const label = try std.fmt.bufPrint(&name, "the hull lifted {e}, turn {d}", .{ lift, t });
         const operands = drawn.slopeOperands(lift, turn) catch |err| {
             if (err == error.OutOfMemory) return err;
-            tally.cases += 1;
-            tally.unbuilt += 1;
+            try tally.notBuilt(label, 1);
             continue;
         };
         try run(&tally, label, operands[0], operands[1], false);
@@ -1749,10 +1999,8 @@ fn offEndRun(tally: *Tally, config: OffEndStep, height: [2]f64, feet: OffEndFeet
     const h = height[0] * x + height[1] * OFF_END_BAND;
     var first = offEndFirst(config, h) catch |err| {
         if (err == error.OutOfMemory) return err;
-        const count = alongs.len * meets.len * ats.len;
-        tally.cases += count;
-        tally.unbuilt += count;
-        return;
+        var name: [160]u8 = undefined;
+        return tally.notBuilt(try std.fmt.bufPrint(&name, "{s}, {e} off its end: the first step's result not built", .{ config.name, h }), alongs.len * meets.len * ats.len);
     };
     defer first.deinit();
     // The run's far end, under the low top's line by h, and the way back along it
@@ -1957,10 +2205,7 @@ fn offPlaneRun(tally: *Tally, config: OffPlaneStep, height: [2]f64, meets: []con
     try run(tally, try std.fmt.bufPrint(&name, "{s}, h {e}: the first step", .{ config.name, h }), if (operands) |o| o[0] else |err| err, if (operands) |o| o[1] else |err| err, false);
     var first = offPlaneFirst(config.way, h) catch |err| {
         if (err == error.OutOfMemory) return err;
-        const count = meets.len * ats.len;
-        tally.cases += count;
-        tally.unbuilt += count;
-        return;
+        return tally.notBuilt(try std.fmt.bufPrint(&name, "{s}, h {e}: the first step's result not built", .{ config.name, h }), meets.len * ats.len);
     };
     defer first.deinit();
     const face = OffPlaneFace.of(config.way, h);

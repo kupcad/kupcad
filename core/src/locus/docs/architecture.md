@@ -2875,7 +2875,20 @@ the table (`-Dupdate-snapshots`) and are the body reader's fuzz seeds too.
   oracles (`boolean/oracle_test.zig`, one module for both drivers) and the step under
   rigid moves; failures are listed by family. A fast tier runs with the tests (about a
   minute in Debug); `-Dedge-matrix=true` runs every value, as the nightly does (some
-  3,300 cases, a minute in ReleaseSafe). Its knife family drew find (ag) before the fix.
+  35,000 cases and 63,000 next steps, seven minutes in ReleaseSafe). Its knife family drew
+  find (ag) before the fix.
+  The full tier is gated both ways on its **outcome file** (`src/fixtures/edge_matrix.txt`,
+  from the vcad research, 2026-12-09): a section per family, a line per case in the order
+  drawn (its key, 48 bits of its name's hash, as the names would make the file 5.4 MB; how
+  it ended: `m` made, `u`/`i`/`d` and the code of the first operation refused, `n` not
+  built; and for a case made how each next step ended), and the run fails on any difference
+  from it, a refusal turned made as much as a case made turned refused, listing the changed
+  cases by name, old → new. A meant change is written by `-Dedge-matrix-bless=true` (the
+  full tier, each family rewriting its section, the sections sorted by name) and
+  **committed on its own**, its message listing the changed cases and why; never in the
+  commit of the change it excuses, so the review sees the kernel change judged against the
+  old file first. The per-family summary lines (`edge matrix, <family>: …`, `  refused
+  <code>: …`) print as before.
 - **Mutation sweep of the band and tie sites** (`core/scripts/locus-mutants.py`, M4's
   closing check, 2026-12-07; brepkit's `cargo mutants` run per diff): every D27 band use
   and tie (a `Comparison` made, a verdict read, a paves' `Decider` call, `either`/`both`,
