@@ -62,6 +62,24 @@ const FACE_BANDS = [_]f64{ 0.5, -0.5, 3 };
 /// of its two faces, lies from the edge's line, in zones: within the zone (dropped), and
 /// the zone (to rounding, refused).
 const EDGE_WITHIN = 0.5;
+/// How far points off the middle of the box's bottom edge lie from its line, in zones, all
+/// within the zone of both its faces but the last: within the zone (passed by or dropped,
+/// the box), and past it (a corner of the hull on the edge, 9 vertices, 13 edges and 6
+/// faces), and clearly out of both faces (9 vertices, 17 edges, 10 faces). Past the zone,
+/// the point was a corner as one of the first tetrahedron's and passed by otherwise, by its
+/// heights over the faces (0.78 and 0.85 zones): 8 vertices turned a quarter about z, 9 in
+/// place (2026-12-09).
+const OFF_EDGE = [_]f64{ 0.5, 0.9, 1.1, 1.2, 2 };
+/// The moves of the points-off-an-edge family: the shared list, and turned about each
+/// axis, a quarter and 0.3, in place and far out.
+const TURNS = moves.AFFINES ++ [_]Affine{
+    Affine.rotate(vec.X3, std.math.pi / 2.0),
+    Affine.rotate(vec.Y3, std.math.pi / 2.0),
+    Affine.rotate(vec.X3, 0.3),
+    Affine.rotate(vec.Y3, 0.3),
+    Affine.rotate(vec.Z3, 0.3),
+    Affine.translate(FAR).compose(&Affine.rotate(vec.Y3, 0.3)),
+};
 /// How far the point by the box's bottom edge lies out from the face it is clearly out of,
 /// in zones: a corner of the hull whatever the other face.
 const RUN_OUT = 3.5;
@@ -365,5 +383,21 @@ test "hull: a face whose corner lies the zone from a neighbour's plane to roundi
                 try expectHull(&pts, 9, 15, 8);
             } else try expectHull(&pts, 9, 16, 9);
         }
+    };
+}
+
+test "hull: a point off a box's edge is a corner of the hull by its distance from the hull of the others, whichever point the hull starts from, turned about every axis" {
+    talloc.begin();
+    defer talloc.end();
+    for (OFF_EDGE) |zones| for ([_]bool{ true, false }) |first| for (TURNS, 0..) |move, m| {
+        errdefer std.debug.print("{d} zones off, {s}, move {d}\n", .{ zones, if (first) "first" else "last", m });
+        var pts = boxAnd(offEdge(zones), &move);
+        // Listed first, the point is the least x in place, one of the first tetrahedron's
+        if (!first) std.mem.swap(Vec3, &pts[0], &pts[8]);
+        if (zones < 1) {
+            try expectBox(&pts);
+        } else if (zones < std.math.sqrt2) {
+            try expectHull(&pts, 9, 13, 6);
+        } else try expectHull(&pts, 9, 17, 10);
     };
 }

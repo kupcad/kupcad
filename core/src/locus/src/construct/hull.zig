@@ -1,7 +1,8 @@
 //! The convex hull of points (quickhull, as the first model had it: an initial tetrahedron
 //! from extreme points, then each face's farthest point outside it by more than the zone
-//! added, the faces it lies over at all removed (exactly) and the horizon joined to it; then
-//! the triangles merged into faces, a face within the zone of a neighbour's plane taking
+//! added, the faces it lies over at all removed (exactly) and the horizon joined to it, and
+//! a point passed by but farther than the zone from the hull added so too; then the
+//! triangles merged into faces, a face within the zone of a neighbour's plane taking
 //! it), and the hull as a body: a face for each plane of its triangles as the interner
 //! keeps them, over the points its faces use. Flat-faced
 //! solids only: a curved solid's hull from its vertices is not its hull (the driver refuses
@@ -20,6 +21,7 @@ const canonical = @import("../geometry/canonical.zig");
 const types = @import("../topology/types.zig");
 const work = @import("../work.zig");
 const predicates = @import("../math/predicates.zig");
+const query_distance = @import("../query/distance.zig");
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
@@ -368,6 +370,57 @@ pub const Quickhull = struct {
         }
     }
 
+    /// A point the hull passed by, outside the hull of the moment by more than the zone
+    /// though within the zone of each face's plane (over an edge or a corner of the hull,
+    /// where its distance from the hull is more than its height over any face), given to
+    /// the face it lies farthest over as that face's outside point, an eye to come: that
+    /// face, or null when there is none. Whether a point is a corner of the hull is its
+    /// distance from the hull of the others against the zone, as the interner has a point
+    /// on a plane, a line or a point (`canonical.planeHolds`, `sameLine`, the weld), and
+    /// as the hull decides it of its corners after (`merge`, `straightThrough`). Taken by
+    /// its height over each face alone, a point 1.2 zones off a box's edge (0.85 zones
+    /// over both its faces) was passed by, 8 corners, where as a corner of the first
+    /// tetrahedron (the hull of the others not asked) it was kept, 9; and a point over a
+    /// roof's ridge the zone from its line was refused at the band as a corner and made
+    /// without it as a point passed by: what the hull was hung on which points its first
+    /// tetrahedron took, the model turned a quarter about z or not (2026-12-09). Of a
+    /// distance the zone to rounding, remembered (`shaped_at_band`). Points asked in
+    /// their order, the same in every placement.
+    fn passedOutside(self: *Quickhull) error{OutOfMemory}!?u32 {
+        var it = self.near.iterator(.{});
+        while (it.next()) |i| {
+            if (self.corner.isSet(i)) continue;
+            const p = self.points[i];
+            var over: ?u32 = null;
+            var most: f64 = 0;
+            var nearest = std.math.inf(f64);
+            for (self.faces.items, 0..) |f, fi| {
+                if (f.disabled) continue;
+                const h = self.heightCmp(@intCast(fi), p).measured;
+                if (h <= 0) continue;
+                const c = self.cornersOf(@intCast(fi));
+                nearest = @min(nearest, vec.distance(p, query_distance.closestOnTriangle(p, .{ self.points[c[0]], self.points[c[1]], self.points[c[2]] })));
+                if (h > most) {
+                    most = h;
+                    over = @intCast(fi);
+                }
+            }
+            const face = over orelse continue;
+            const cmp = canonical.Comparison.distance(nearest, self.epsilon, canonical.magnitude(&.{p}));
+            if (atBand(cmp)) {
+                self.noteBand(cmp);
+                continue;
+            }
+            if (cmp.measured <= cmp.limit) continue;
+            const f = &self.faces.items[face];
+            try f.outside.append(self.allocator, @intCast(i));
+            f.farthest_point = @intCast(i);
+            f.farthest_dist = most;
+            return face;
+        }
+        return null;
+    }
+
     /// Point `point` in face `face`'s outside set when it lies over it by more than the
     /// zone; whether it does.
     fn assignOutside(self: *Quickhull, face: u32, point: u32) error{OutOfMemory}!bool {
@@ -467,7 +520,7 @@ pub const Quickhull = struct {
             const start = while (self.pending.pop()) |f| {
                 work.add(.hull_steps, 1);
                 if (!self.faces.items[f].disabled) break f;
-            } else break;
+            } else (try self.passedOutside()) orelse break;
             const eye = self.faces.items[start].farthest_point;
             const eye_pt = self.points[eye];
             // Whether the eye is a corner, its height over the face it is outside of

@@ -147,6 +147,13 @@ const BESIDE_EDGES_REACH: f64 = 3e-5;
 const BESIDE_DISTANCES = [_]f64{ 1.75e-5, 2.25e-5, 2.75e-5, 3.25e-5 };
 const BESIDE_LIFTS = [_]f64{ -2e-6, -1e-12, -1e-15, 0, 1e-15, 1e-12, 2e-6 };
 
+/// The hull of the test of a corner the zone from its neighbours' line (`canonical.sameLine`,
+/// the hull's `straightThrough`): a prism with a roof at 45° either side of its ridge along
+/// x, and a point over the ridge's middle (the last, lifted by the test). Off the ridge
+/// along z alone, the point is no extreme along x in any move, but in place the farthest
+/// from the line of the two the hull starts from, so a corner of its first tetrahedron.
+const ROOF = [_]Vec3{ .{ 0, -1, 0 }, .{ 2, -1, 0 }, .{ 2, 1, 0 }, .{ 0, 1, 0 }, .{ 0, -1, 1 }, .{ 2, -1, 1 }, .{ 2, 1, 1 }, .{ 0, 1, 1 }, .{ 0, 0, 2 }, .{ 2, 0, 2 }, .{ 1, 0, 2 } };
+
 /// One operation of a case in one frame: made (with how many warnings of the code a test
 /// watches), or refused with a code.
 const Outcome = struct {
@@ -567,4 +574,49 @@ test "band: an edge passing square beside another's end with no gap, nearer and 
         const expected: ?diagnostics.Code = if (d > BESIDE_CORNER_REACH and d <= BESIDE_EDGES_REACH) .edge_too_short else null;
         for (in_place) |sides| for (sides) |outcome| try testing.expectEqual(expected, outcome.code);
     };
+}
+
+/// The hull of `points` placed by every move of `test_moves.MOVES`: refused `at_tolerance`
+/// in every frame. Every frame's outcome is printed before the test fails.
+fn expectHullAtToleranceEverywhere(points: []const Vec3) !void {
+    var outcomes: [test_moves.MOVES.len]Outcome = undefined;
+    var differing: usize = 0;
+    var placed_points: [16]Vec3 = undefined;
+    for (test_moves.MOVES, &outcomes) |move, *got| {
+        for (points, placed_points[0..points.len]) |p, *q| q.* = move.affine.point(p);
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        got.* = if (hull_mod.hull(talloc.allocator(), tol, placed_points[0..points.len], &diag)) |made| blk: {
+            var body = made;
+            body.deinit();
+            break :blk .{ .code = null };
+        } else |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => .{ .code = diag.first().?.code, .measured = diag.first().?.measured, .threshold = diag.first().?.threshold },
+        };
+        if (got.code != .at_tolerance) differing += 1;
+    }
+    if (differing == 0) return;
+    for (test_moves.MOVES, outcomes) |move, got| std.debug.print("{s}: {f}\n", .{ move.name, got });
+    return error.TestExpectedAtTolerance;
+}
+
+test "band: a hull's corner the zone from its neighbours' line to rounding is refused wherever it is built" {
+    // `canonical.sameLine` (the hull's `straightThrough`): a corner of the hull within the
+    // zone of the line of its neighbours on the boundary is on it, dropped; past it a
+    // corner. A point over a roof's ridge the zone off its line, within the zone of both
+    // roof faces. Read exactly, it is on the line or not by the nudge in place and by the
+    // coordinates' rounding far out. A corner of the hull's first tetrahedron in place,
+    // mirrored and far out, it was refused at the line; turned a quarter or a half about z
+    // it was passed by, its heights over the roof faces 0.71 zones, and the hull made
+    // without it: a point passed by is now a corner by its distance from the hull, the
+    // zone from the ridge to rounding refused (`Quickhull.passedOutside`)
+    talloc.begin();
+    defer talloc.end();
+    for (NUDGES) |nudge| {
+        errdefer std.debug.print("the point nudged {e}\n", .{nudge});
+        var points = ROOF;
+        points[ROOF.len - 1][2] += tol.zone + nudge;
+        try expectHullAtToleranceEverywhere(&points);
+    }
 }
