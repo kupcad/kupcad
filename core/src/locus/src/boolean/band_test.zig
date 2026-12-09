@@ -315,6 +315,18 @@ const NEAR_BOTTOM: Vec3 = .{ 1, 1, -2 };
 const NEAR_APEX: Vec3 = .{ 1, 1, 0 };
 const NEAR_BASE = [3]Vec3{ .{ 0, 0, 2 }, .{ 2, 0, 2 }, .{ 0, 2, 2 } };
 const NEAR_TRIANGLES = [_][3]u32{ .{ 0, 1, 2 }, .{ 0, 3, 1 }, .{ 0, 2, 3 }, .{ 1, 3, 2 }, .{ 4, 6, 5 }, .{ 4, 5, 7 }, .{ 4, 7, 6 }, .{ 5, 6, 7 } };
+/// The two tetrahedra of the test of two points whose place along two faces' line hangs on
+/// the angular tolerance (`planar_faces.Along.steepPair`, the overlap rules' `meet`): one
+/// body of two solids. The first's top in z = 0 (`STEEP_FIRST`, its corner `STEEP_FIRST[1]`
+/// the second's), its edge from `STEEP_FIRST[0]` along the x axis `STEEP_ACROSS` off it in y;
+/// the second's front in y = 0 (`STEEP_SECOND`), its bottom edge on the x axis from
+/// `STEEP_SECOND[0]` to the origin, lying on the first's top. The first's corner by the
+/// origin stands `STEEP_ACROSS` across the faces' line from the origin and back along it
+/// by the angular tolerance's sine of that; their triangles wound outward.
+const STEEP_FIRST = [4]Vec3{ .{ -4, 0, 0 }, .{ 0, 0, 0 }, .{ -2, -3, 0 }, .{ -2, -1, -2 } };
+const STEEP_SECOND = [4]Vec3{ .{ -3, 0, 0 }, .{ 0, 0, 0 }, .{ -1.5, 0, 2 }, .{ -1.5, -1, 1 } };
+const STEEP_ACROSS: f64 = 1.5e-5;
+const STEEP_TRIANGLES = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 0, 3, 2 }, .{ 1, 2, 3 }, .{ 4, 6, 5 }, .{ 4, 5, 7 }, .{ 4, 7, 6 }, .{ 5, 6, 7 } };
 
 /// One operation of a case in one frame: made (with how many warnings of the code a test
 /// watches), or refused with a code.
@@ -1131,5 +1143,24 @@ test "band: a vertex the tolerance over a face of its own body to rounding is re
         errdefer std.debug.print("the apex nudged {e}\n", .{nudge});
         const points = [_]Vec3{ NEAR_TOP[0], NEAR_TOP[1], NEAR_TOP[2], NEAR_BOTTOM, vec.add(NEAR_APEX, .{ 0, 0, tol.xsect + nudge }), NEAR_BASE[0], NEAR_BASE[1], NEAR_BASE[2] };
         try expectPolyhedronAtToleranceEverywhere(&points, &NEAR_TRIANGLES);
+    }
+}
+
+test "band: two corners whose place along two faces' line hangs on the angular tolerance to rounding are refused wherever the polyhedron is built" {
+    // `planar_faces.Along.steepPair`: two points of two faces' line whose separation lies
+    // across it within the angular tolerance's sine are at one place along it, past it at
+    // two; at it to rounding, refused where the pieces asked hang on it (`Along.places`,
+    // fz). The first's corner by the origin and the origin, both on both faces, at the sine
+    // to rounding: at two places the second's far corner on the line and the origin are
+    // no neighbours, at one they are. Read exactly, the pair is one place or two by the
+    // nudge in place and by the coordinates' rounding far out
+    talloc.begin();
+    defer talloc.end();
+    for (NUDGES) |nudge| {
+        errdefer std.debug.print("the corner nudged {e}\n", .{nudge});
+        var points: [STEEP_FIRST.len + STEEP_SECOND.len]Vec3 = STEEP_FIRST ++ STEEP_SECOND;
+        points[0][1] = STEEP_ACROSS;
+        points[1] = .{ -(tol.angleSine() * STEEP_ACROSS + nudge), STEEP_ACROSS, 0 };
+        try expectPolyhedronAtToleranceEverywhere(&points, &STEEP_TRIANGLES);
     }
 }
