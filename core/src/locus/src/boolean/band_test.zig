@@ -194,6 +194,41 @@ const PYRAMID = [_]Vec3{ .{ 0, 0, 0 }, .{ 10, 0, 0 }, .{ 10, 10, 0 }, .{ 0, 10, 
 const PYRAMID_TRIANGLES = [_][3]u32{ .{ 0, 3, 2 }, .{ 0, 2, 1 }, .{ 0, 1, 4 }, .{ 1, 2, 4 }, .{ 2, 3, 4 }, .{ 3, 0, 4 } };
 const RAISED: usize = 1;
 
+/// The most points and triangles a polyhedron of these tests has.
+const POLYHEDRON_POINTS: usize = 5;
+const POLYHEDRON_TRIANGLES: usize = 6;
+
+/// The profile of the test of a plane whose key alone is the zone from a kept plane's
+/// (`canonical.samePlane`'s second comparison): a square off the y axis, turned about it
+/// short of a half turn by the angle whose sine at the key point's radius is the zone. Its
+/// caps, through the axis, hold no corners and share the axis's origin; the key point, the
+/// first point the revolve asks for, is the profile's first vertex, off the axis, and its
+/// feet on the two caps lie its radius times that sine apart.
+const KEY_PROFILE = [_]vec.Vec2{ .{ 1, 0 }, .{ 2, 0 }, .{ 2, 1 }, .{ 1, 1 } };
+
+/// The spike of the test of a plane whose origin alone is the zone off a kept plane
+/// (`canonical.samePlane`'s third comparison): a cone from a diamond in z = 0 to the
+/// first point, far along the x axis, the diamond's second triangle turned up about the x
+/// axis so its origin, its corner `SPIKE_RAISED`, is the zone off the first's plane. Its
+/// origin is a corner too, so `planeHolds` measures the same height; but at the first
+/// point's size, the key point's (64), which the origin's comparison is rounded at, not at
+/// the diamond's (2), as the corner's is. A nudge between the two roundings (2.8e-14 and
+/// 9.1e-13) under the zone puts the origin's comparison alone at its limit in place (far
+/// out both are). The key point lies over the hinge's line, its feet on the two planes
+/// half the zone apart.
+const SPIKE = [_]Vec3{ .{ 64, 0, 1 }, .{ 0, 0, 0 }, .{ 2, 0, 0 }, .{ 1, -2, 0 }, .{ 1, 2, 0 } };
+const SPIKE_TRIANGLES = [_][3]u32{ .{ 1, 2, 3 }, .{ 4, 2, 1 }, .{ 3, 2, 0 }, .{ 1, 3, 0 }, .{ 4, 1, 0 }, .{ 2, 4, 0 } };
+const SPIKE_RAISED: usize = 4;
+const SPIKE_NUDGES = [_]f64{ -3e-13, -6e-13 };
+
+/// The profile, axis and turn of the test of two planes at the angular tolerance alone
+/// (`canonical.samePlane`'s first comparison): a right triangle with an edge on the y
+/// axis, turned about it short of a half turn so its caps, through the axis, are the
+/// angular tolerance from one plane. The caps have no corners to hold, share the axis's
+/// origin, and the key point, the profile's first corner, is on the axis.
+const HALF_TURN_PROFILE = [_]vec.Vec2{ .{ 0, 0 }, .{ 1, 0 }, .{ 0, 1 } };
+const HALF_TURN_AXIS: Vec3 = .{ 0, 1, 0 };
+
 /// The prism and the tetrahedron of the test of a face's own blocks ending at a pave apart in
 /// its plane (`pave.Filler.sectionsApart`): the prism's top a quadrilateral with a corner of
 /// 45° at the origin's top, its front edge along x and its other edge there along (1, 1),
@@ -778,8 +813,8 @@ test "band: a coplanar group's plane taking a face the tolerance from a feature 
 fn expectPolyhedronAtToleranceEverywhere(points: []const Vec3, triangles: []const [3]u32) !void {
     var outcomes: [test_moves.MOVES.len]Outcome = undefined;
     var differing: usize = 0;
-    var placed_points: [PYRAMID.len]Vec3 = undefined;
-    var placed_triangles: [PYRAMID_TRIANGLES.len][3]u32 = undefined;
+    var placed_points: [POLYHEDRON_POINTS]Vec3 = undefined;
+    var placed_triangles: [POLYHEDRON_TRIANGLES][3]u32 = undefined;
     for (test_moves.MOVES, &outcomes) |move, *got| {
         for (points, placed_points[0..points.len]) |p, *q| q.* = move.affine.point(p);
         for (triangles, placed_triangles[0..triangles.len]) |t, *u| u.* = if (move.mirrored) .{ t[0], t[2], t[1] } else t;
@@ -812,6 +847,96 @@ test "band: a face's corner the zone off a coplanar face's plane to rounding is 
         var points = PYRAMID;
         points[RAISED][2] = -(tol.zone + nudge);
         try expectPolyhedronAtToleranceEverywhere(&points, &PYRAMID_TRIANGLES);
+    }
+}
+
+test "band: a plane whose key alone is the zone from a kept plane's to rounding is refused wherever it is built" {
+    // `canonical.samePlane`'s key: two planes through one line, tilted 1e-5 rad, are one
+    // plane unless the key point, a point of the model, is the zone off one of them. A
+    // revolve's caps, which it asks for one at a time with no corners to hold: through the
+    // axis, so the second's origin is on the first, and tilted so little that `1 − cos`
+    // (5e-11) is far within the angular tolerance; the key point, the profile's first
+    // vertex, the zone off the second at its radius. The caps' normals are the profile's
+    // turned, the same in every frame to a turn's few ulps; read exactly, one record or two
+    // by the nudge in every frame alike
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var profile = try primitives.polygon(talloc.allocator(), tol, &KEY_PROFILE, &diag);
+    defer profile.deinit();
+    // The key point's radius: its distance from the y axis, the profile lying in z = 0
+    const radius = for (profile.vertices.items) |v| {
+        if (!v.tombstone) break @abs(profile.geometry.point(v.point)[0]);
+    } else unreachable;
+    for (NUDGES) |nudge| {
+        errdefer std.debug.print("the key nudged {e}\n", .{nudge});
+        const tilt = std.math.asin((tol.zone + nudge) / radius);
+        try expectRevolveAtToleranceEverywhere(&profile, vec.ZERO3, HALF_TURN_AXIS, std.math.pi - tilt);
+    }
+}
+
+test "band: a plane whose origin alone is the zone off a kept plane to rounding is refused wherever it is built" {
+    // `canonical.samePlane`'s origin: the second bottom triangle's origin the zone off the
+    // first's plane less a nudge past the rounding its corner is held at (`planeHolds`,
+    // within the zone there) and within the rounding at the key point's size, which the
+    // origin's comparison takes. Read exactly, one record in place
+    talloc.begin();
+    defer talloc.end();
+    for (SPIKE_NUDGES) |nudge| {
+        errdefer std.debug.print("the origin nudged {e}\n", .{nudge});
+        var points = SPIKE;
+        points[SPIKE_RAISED][2] = tol.zone + nudge;
+        try expectPolyhedronAtToleranceEverywhere(&points, &SPIKE_TRIANGLES);
+    }
+}
+
+/// The revolve of `profile` about the axis through `origin` along `axis` by `angle`,
+/// placed by every move of `test_moves.MOVES` (a mirror's axis reversed, so the turn is
+/// the unmoved one's mirrored and the profile on the side of the axis it turns from):
+/// refused `at_tolerance` in every frame. Every frame's outcome is printed before the test
+/// fails.
+fn expectRevolveAtToleranceEverywhere(profile: *const Body, origin: Vec3, axis: Vec3, angle: f64) !void {
+    var outcomes: [test_moves.MOVES.len]Outcome = undefined;
+    var differing: usize = 0;
+    for (test_moves.MOVES, &outcomes, 0..) |move, *got, m| {
+        var moved = try placed(profile, m);
+        defer moved.deinit();
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const along = move.affine.vector(axis);
+        got.* = if (sweep.revolve(talloc.allocator(), &moved, move.affine.point(origin), if (move.mirrored) vec.neg(along) else along, angle, .{}, &diag)) |made| blk: {
+            var body = made;
+            body.deinit();
+            break :blk .{ .code = null };
+        } else |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => .{ .code = diag.first().?.code, .label = diag.first().?.label, .measured = diag.first().?.measured, .threshold = diag.first().?.threshold },
+        };
+        if (got.code != .at_tolerance) differing += 1;
+    }
+    if (differing == 0) return;
+    for (test_moves.MOVES, outcomes) |move, got| std.debug.print("{s}: {f}\n", .{ move.name, got });
+    return error.TestExpectedAtTolerance;
+}
+
+test "band: two planes at the angular tolerance alone to rounding are refused wherever they are built" {
+    // `canonical.samePlane`'s angle: a revolve's caps, through its axis, short of a half
+    // turn by the angle whose `1 − cos` is the angular tolerance and a nudge within the
+    // band. Neither cap holds a corner, both have the axis's origin, and the key point is on
+    // the axis, so the angle alone decides. The caps' normals are the profile's turned, the
+    // same in every frame to a turn's few ulps; read exactly, one record or two by the
+    // nudge in every frame alike
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var profile = try primitives.polygon(talloc.allocator(), tol, &HALF_TURN_PROFILE, &diag);
+    defer profile.deinit();
+    for (ANGLE_NUDGES) |nudge| {
+        errdefer std.debug.print("1 - cos nudged {e}\n", .{nudge});
+        const short = std.math.acos(1 - (tol.angle + nudge));
+        try expectRevolveAtToleranceEverywhere(&profile, vec.ZERO3, HALF_TURN_AXIS, std.math.pi - short);
     }
 }
 
