@@ -1,9 +1,13 @@
 //! Points within a radius of each other welded as a set (docs/architecture.md §7.3, the
 //! audit of 2026-12-07, W2; Leo 2026-12-07): the points are joined through any two within
-//! the radius into components, and each component is one point, at its centroid, so which
-//! point came first, a placement, a mirror or the operands' order, picks nothing. The
-//! paves' `Ball` (vertex–vertex, edge–face ties) and OCCT's `BOPAlgo_PaveFiller::PerformVV`
-//! (`BOPTools_AlgoTools::MakeVertex` of the list) weld so. Points of an earlier stage are
+//! the radius into components, and each component is one point, at the centre of the
+//! smallest circle holding its points, so which point came first, a placement, a mirror or
+//! the operands' order, picks nothing, and neither does how many of them are one point to
+//! rounding (find ij, 2026-12-09). OCCT's `BOPAlgo_PaveFiller::PerformVV` welds a list of
+//! vertices so (`BOPTools_AlgoTools::MakeVertex`, the smallest ball holding them), as
+//! Segal's merged vertex is the smallest sphere holding its parents
+//! (research/consistent-tolerances.md). The points lie in one plane of z (the overlay's
+//! points, z 0), and the circle is in it. Points of an earlier stage are
 //! fixed and never move (OCCT's `TreatNewVertices` welds only the new ones): a new point
 //! takes the nearest within the radius of it, two as near to rounding refused, and the
 //! new points within the radius of none are welded among themselves. A component whose points are not all within the
@@ -16,7 +20,13 @@ const vec = @import("../math/vec.zig");
 const canonical = @import("../geometry/canonical.zig");
 const grid = @import("grid.zig");
 const work = @import("../work.zig");
+const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
+
+/// How far past a circle a point may lie and still be in it, and how near to collinear
+/// three points are taken as on a line, in ulps of the component's reach from its least
+/// point: the rounding of the circle's centre and radius, computed from those offsets.
+const ENCLOSING_ULPS: f64 = 16;
 
 pub const Error = error{
     OutOfMemory,
@@ -25,8 +35,8 @@ pub const Error = error{
     /// Two points, or a point and where its component stands, the radius apart to within
     /// rounding (D27): welded or not as the rounding falls.
     AtTolerance,
-    /// A component not within the radius of one point: its points spread wider than the
-    /// radius about their centroid, or holding two fixed points.
+    /// A component not within the radius of one point: its smallest circle wider than the
+    /// radius, or holding two fixed points.
     NotOnePoint,
 };
 
@@ -268,8 +278,16 @@ pub fn weld(allocator: std.mem.Allocator, points: []const Vec3, fixed: usize, ra
 }
 
 /// Where a component stands: at its fixed point, a component holding two refused; else
-/// at its centroid, summed as offsets from its least point by coordinates so the order
-/// the points came in rounds nothing differently.
+/// at the centre of the smallest circle holding its points (`smallestCircle`). Not their
+/// centroid, which weighs each point by how many of the component's points lie on it: a
+/// bevel's end and an arc's moved end, one point computed two ways, 2e-17 apart at
+/// (5, 0), were two points of three there and one bit for bit 2e5 out, so the vertex stood
+/// a third of the way to the third point in place and halfway moved, 1.3e-6 apart; the
+/// edge after it, 3.8e-5 long, turned 0.03 rad, and grown 1.5 with bevels the sheet was
+/// 2.6e-3 larger moved (the 2D chain fuzzer's find ij, 2026-12-09). The smallest circle
+/// is the points' extent alone: a copy, exact or to rounding, moves it by its rounding at
+/// most, and a mirror, a turn or a shift moves it with the points. Two points stand at
+/// their middle, as the paves' two-point balls do.
 fn standing(allocator: std.mem.Allocator, points: []const Vec3, fixed: usize, group: []const u32, members: *std.ArrayList(u32)) Error!Vec3 {
     var fixed_member: ?u32 = null;
     for (group) |m| {
@@ -283,9 +301,84 @@ fn standing(allocator: std.mem.Allocator, points: []const Vec3, fixed: usize, gr
     try members.appendSlice(allocator, group);
     std.mem.sort(u32, members.items, points, lesser);
     const base = points[members.items[0]];
-    var sum = vec.ZERO3;
-    for (members.items[1..]) |m| sum = vec.add(sum, vec.sub(points[m], base));
-    return vec.add(base, vec.scale(sum, 1.0 / @as(f64, @floatFromInt(group.len))));
+    const centre = smallestCircle(points, members.items);
+    return .{ base[0] + centre[0], base[1] + centre[1], base[2] };
+}
+
+/// The centre of the smallest circle holding the points `members` (in order, the least
+/// first), as an offset from the first: Welzl's algorithm, written as three loops (de
+/// Berg et al., Computational Geometry, §4.7). The circle is unique, so the order the
+/// points come in changes only its rounding; each is taken as an offset from the least,
+/// whose differences a weld's points, within a few radii of each other, make exactly.
+fn smallestCircle(points: []const Vec3, members: []const u32) Vec2 {
+    const base = points[members[0]];
+    var reach: f64 = 0;
+    for (members) |m| {
+        std.debug.assert(points[m][2] == base[2]);
+        reach = @max(reach, vec.length2(offsetOf(points[m], base)));
+    }
+    const slack = ENCLOSING_ULPS * std.math.floatEps(f64) * reach;
+    var circle: Circle = .{ .centre = vec.ZERO2, .radius = 0 };
+    for (members[1..], 1..) |mi, i| {
+        const pi = offsetOf(points[mi], base);
+        if (circle.holds(pi, slack)) continue;
+        // The smallest circle of the points so far with `pi` on it
+        circle = .{ .centre = pi, .radius = 0 };
+        for (members[0..i], 0..) |mj, j| {
+            const pj = offsetOf(points[mj], base);
+            if (circle.holds(pj, slack)) continue;
+            // With `pi` and `pj` on it
+            circle = Circle.through2(pi, pj);
+            for (members[0..j]) |mk| {
+                const pk = offsetOf(points[mk], base);
+                if (circle.holds(pk, slack)) continue;
+                circle = Circle.through3(pi, pj, pk, slack);
+            }
+        }
+    }
+    return circle.centre;
+}
+
+/// A circle in the plane of a component's points (`smallestCircle`).
+const Circle = struct {
+    centre: Vec2,
+    radius: f64,
+
+    fn holds(self: Circle, p: Vec2, slack: f64) bool {
+        return vec.distance2(self.centre, p) <= self.radius + slack;
+    }
+
+    /// The smallest circle through two points: on their middle.
+    fn through2(p: Vec2, q: Vec2) Circle {
+        const centre = vec.scale2(vec.add2(p, q), 0.5);
+        return .{ .centre = centre, .radius = vec.distance2(centre, p) };
+    }
+
+    /// The smallest circle with `p` and `q` on it holding `r`: through all three, or, three
+    /// points on a line to the slack, through the two farthest apart (the circle through
+    /// all three is then no smaller, and its centre far off).
+    fn through3(p: Vec2, q: Vec2, r: Vec2, slack: f64) Circle {
+        const b = vec.sub2(q, p);
+        const c = vec.sub2(r, p);
+        const across = vec.cross2(b, c);
+        if (@abs(across) <= slack * @max(vec.length2(b), vec.length2(c))) {
+            const pq = vec.distance2(p, q);
+            const pr = vec.distance2(p, r);
+            const qr = vec.distance2(q, r);
+            if (pq >= pr and pq >= qr) return through2(p, q);
+            return if (pr >= qr) through2(p, r) else through2(q, r);
+        }
+        const bb = vec.lengthSq2(b);
+        const cc = vec.lengthSq2(c);
+        const u: Vec2 = .{ (c[1] * bb - b[1] * cc) / (2 * across), (b[0] * cc - c[0] * bb) / (2 * across) };
+        const centre = vec.add2(p, u);
+        return .{ .centre = centre, .radius = @max(vec.distance2(centre, p), @max(vec.distance2(centre, q), vec.distance2(centre, r))) };
+    }
+};
+
+/// `p` less `base` in the plane.
+fn offsetOf(p: Vec3, base: Vec3) Vec2 {
+    return .{ p[0] - base[0], p[1] - base[1] };
 }
 
 /// Whether `p` and `q` are one point: within `radius`, at it to D27's rounding at their

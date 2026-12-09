@@ -55,6 +55,9 @@ const W3_BOX_UNDER = [_]f64{ 0.3, 0.8 };
 /// points rounded at 3e5 out).
 const W3_ORDER_CLOSE: f64 = 1e-9;
 const W3_PLACED_CLOSE: f64 = 1e-6;
+/// How near the union of three discs, two of one radius to rounding, comes to the union
+/// of two (the radii's middle, which a copy does not move; their mean was 5.2e-6 off).
+const W3_COPY_CLOSE: f64 = 1e-9;
 
 /// A placement of a family: mirrored in x or y (`mirror` the axis), turned a quarter
 /// (exactly, `(x, y) → (−y, x)`), then moved by `at`.
@@ -546,6 +549,30 @@ test "sketch booleans: two discs whose rims are within the zone of each other we
                     try testing.expectApproxEqAbs(f.area, got.area, W3_ORDER_CLOSE);
                 } else placed_first = got;
             }
+        }
+    }
+}
+
+test "sketch booleans: a circle the same as another to rounding counts once in their weld, near and far, mirrored and in every order: three discs, two of one radius to rounding, unite as the two (find ij's rule)" {
+    // Circles welded as a set stand at the middle of their radii, the least and the
+    // greatest, as points at their smallest circle's centre (`weld_set`, find ij): their
+    // mean weighed the unit circle twice where an arc reached it by other arithmetic, a
+    // radius one ulp off, and the welded circle stood a sixth of the way to the larger
+    // disc's rim, not a quarter (`Overlay.weldCircles`)
+    talloc.begin();
+    defer talloc.end();
+    const z = tol.zone;
+    const orders = [_][3]usize{ .{ 0, 1, 2 }, .{ 1, 0, 2 }, .{ 2, 0, 1 }, .{ 2, 1, 0 }, .{ 0, 2, 1 }, .{ 1, 2, 0 } };
+    for (PLACEMENTS) |place| {
+        var sheets = [3]Body{ try disc(.{ 0, 0 }, 1, place), try disc(.{ 0, 0 }, std.math.nextAfter(f64, 1, 2), place), try disc(.{ 0, 0 }, 1 + W3_GROWTH * z, place) };
+        defer for (&sheets) |*sheet| sheet.deinit();
+        const two = try booleanOutcome(&.{ &sheets[0], &sheets[2] }, .@"union");
+        try testing.expect(two.made);
+        for (orders) |order| {
+            const got = try booleanOutcome(&.{ &sheets[order[0]], &sheets[order[1]], &sheets[order[2]] }, .@"union");
+            errdefer std.debug.print("placed {any}, order {any}: {any} against {any}\n", .{ place, order, got, two });
+            try testing.expect(got.made);
+            try testing.expectApproxEqAbs(two.area, got.area, W3_COPY_CLOSE);
         }
     }
 }

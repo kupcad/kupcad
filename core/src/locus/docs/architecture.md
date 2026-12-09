@@ -938,9 +938,18 @@ section empty, where in place they were kept, `edge_too_short`; the class-A swee
 bands, 2026-11-29). Points within the zone of each other are welded as a set, never onto
 the one that came first (`spatial/weld_set.zig`; the audit of 2026-12-07, W2, W5; Leo
 2026-12-07): joined through any two within the zone into components, each component one
-vertex at its centroid, as the paves' `Ball` and OCCT's `BOPAlgo_PaveFiller::PerformVV`
-place one, and components standing within the zone of each other once placed joined in
-turn; a component whose points are not all within the zone of its centroid is refused
+vertex at the centre of the smallest circle holding its points, as OCCT's
+`BOPAlgo_PaveFiller::PerformVV` places one (`BOPTools_AlgoTools::MakeVertex`, the smallest
+ball holding the vertices) and Segal's merged vertex is the smallest sphere holding its
+parents (research/consistent-tolerances.md); not their centroid, which weighs a point by
+how many of the component's points lie on it: an arc's moved end and a bevel's end, one
+point computed two ways, 2e-17 apart at (5, 0) and the same bits 2e5 out, welded with a
+side's offset end 7.6e-6 away stood a third of the way to it in place and halfway moved,
+the 3.8e-5 edge after it turned 0.03 rad, and grown 1.5 with bevels the sheet was 2.6e-3
+larger moved (the 2D chain fuzzer's find ij, 2026-12-09; welded circles likewise take the
+middle of their radii, `weldCircles`). Components standing within the zone of each other
+once placed are joined in turn; a component whose points are not all within the zone of
+where it stands is refused
 `below_feature_size` (Leo's rule for sub-zone clusters: refuse, never chain-merge). The
 inputs' ends are welded once all are in (`weldInputs`, at the final `source_size`); each pass's crossings are welded after the broad phase (`weldCrossings`),
 the vertices already made fixed, never moved (OCCT's `TreatNewVertices` welds only the new
@@ -1262,8 +1271,9 @@ came in (audit 2026-12-04). Two circles are the same when their rims lie within 
 each other all round, the centres' distance plus the radii's difference (`canonical.sameCircle`,
 which the body's interner reads too). The circles are welded as a set (`weldCircles`, the
 audit of 2026-12-07, W3): the centres as points (`weld_set`), so concentric circles share
-theirs, and about each centre the circles the same as each other one circle of their mean
-radius, a member not the same as it refused `below_feature_size`; a circle with no other the
+theirs, and about each centre the circles the same as each other one circle of the middle
+of their radii, the least and the greatest (a radius reached twice to rounding counts once,
+as a weld of points stands at its smallest circle's centre: find ij), a member not the same as it refused `below_feature_size`; a circle with no other the
 same keeps its own where the welded centre would move its rim past the zone. The first
 circle seen kept, two discs' rims 0.5 zones apart took whichever came first, and a box's
 top between them touched the one and crossed the other, two faces against one by the

@@ -174,6 +174,29 @@ const CAP_BEVEL: f64 = 1.5;
 const CAP_TURNS = [_]f64{ 0, 1e-9, PI / 2.0, 0.3 };
 const CAP_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 }, .{ 2e6, -3e6 } };
 const CAP_AREA_CLOSE: f64 = 1e-5;
+/// The multiplicity family (find ij): the 2D chain fuzzer's ring touching itself at (5, 0),
+/// its edge from (0, 2) to (5, 0) an arc bulging −1 clockwise, a lens between that arc and
+/// the line to (2, 4) touching a triangle at (5, 0). Grown by `WELD_GROWTHS` with bevels,
+/// the triangle's side's offset end, the arc's moved end and the bevel's end there lie
+/// within the zone of each other (`δ·0.38`, within it below 2.64e-5; 3e-5 a control), the
+/// arc's end computed twice, then bevelled `WELD_BEVEL` out (limit `WELD_LIMIT`), which
+/// turns the 3.8e-5 edge the weld leaves into 1.5 of reach; the ring started at each
+/// point, turned, mirrored in x and y and moved near and far (the find's turn and shift
+/// among them); the areas alike to the rounding far out.
+const WELD_RING = [8]Vec2{ .{ 2, 4 }, .{ 5, 6 }, .{ 3, 4 }, .{ 0, 2 }, .{ 5, 0 }, .{ 3, 2 }, .{ 1, 2 }, .{ 5, 0 } };
+/// The ring's arc: its edge from point `WELD_ARC`, the centre `WELD_BULGE` of the
+/// half-chord off the chord's middle (the fuzzer's `BULGES`), clockwise.
+const WELD_ARC = 3;
+const WELD_BULGE: f64 = -1;
+const WELD_GROWTHS = [_]f64{ 1.5e-5, 2e-5, 2.5e-5, 3e-5 };
+const WELD_BEVEL: f64 = 1.5;
+const WELD_LIMIT: f64 = 4;
+const WELD_STARTS = [_]usize{ 0, 3, 4, 7 };
+/// The turns and shifts a fuzz find's family is moved by, near and far (the finds' own
+/// among them), and how near the areas come.
+const FIND_TURNS = [_]f64{ 0, PI / 2.0, PI, 0.3, 0.014142253477512098 };
+const FIND_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 1e3, -2e3 }, .{ 1e5, -2e5 }, .{ 2e6, -3e6 } };
+const FIND_AREA_CLOSE: f64 = 1e-5;
 
 fn grown(sheet: *const Body, delta: f64, join: offset.Join, diag: *Diagnostics) !Body {
     return offset.offset(talloc.allocator(), sheet, delta, join, 2, .{}, diag);
@@ -1160,4 +1183,59 @@ fn crossingWide(v: Vec2, t1: Vec2, t2: Vec2, delta: f64) Vec2 {
     const s2y = vy - d * a2;
     const s = ((s2x - e1x) * b2 - (s2y - e1y) * a2) / (a1 * b2 - b1 * a2);
     return .{ @floatCast(e1x + s * a1), @floatCast(e1y + s * b1) };
+}
+
+test "offset: points one to rounding weld as one, a bevel's end and an arc's moved end where a lens touches a triangle, grown and bevelled alike wherever the ring starts, turned, mirrored and moved whole (the find ij)" {
+    // The 2D chain fuzzer's find ij (2026-12-09): grown 2e-5 with bevels, the triangle's
+    // side's offset end and the arc's moved end at (5, 0), 7.6e-6 apart, welded with the
+    // bevel's end, the arc's end computed a second way, 2e-17 off it in place and the same
+    // bits 2e5 out. The weld stood at the centroid, a third of the way to the side's end in
+    // place and halfway moved, 1.3e-6 apart; the 3.8e-5 edge from it to the bevel turned
+    // 0.03 rad, and bevelled 1.5 out the sheet was 40.59741 in place and 40.59998 turned π
+    // and moved to (1e5, −2e5). A weld stands at the centre of the smallest circle holding
+    // its points, which copies do not move (`weld_set.standing`)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (WELD_GROWTHS) |growth| {
+        var want: ?f64 = null;
+        for (WELD_STARTS) |first| for (FIND_TURNS) |angle| for (test_moves.PLANE_MIRRORS, 0..) |mirror, side| for (FIND_SHIFTS) |shift| {
+            errdefer std.debug.print("grown {e}, first point {d}, turned {d}, mirror {d}, shifted {any}: {f}\n", .{ growth, first, angle, side, shift, &diag });
+            var sheet = try weldRing(first, angle, mirror, side != 0, shift, &diag);
+            defer sheet.deinit();
+            var welded = try offset.offset(talloc.allocator(), &sheet, growth, .bevel, 2, .{}, &diag);
+            defer welded.deinit();
+            try expectSoundSheet(&welded, &diag);
+            var bevelled = try offset.offset(talloc.allocator(), &welded, WELD_BEVEL, .bevel, WELD_LIMIT, .{}, &diag);
+            defer bevelled.deinit();
+            try expectSoundSheet(&bevelled, &diag);
+            const area = try areaOf(&bevelled);
+            if (want) |w| try testing.expectApproxEqAbs(w, area, FIND_AREA_CLOSE) else want = area;
+        };
+    }
+}
+
+/// The multiplicity family's ring, started at point `first`, mirrored (`mirror`, which
+/// turns the arc the other way when `flips`), turned and shifted.
+fn weldRing(first: usize, angle: f64, mirror: mat.Affine, flips: bool, shift: Vec2, diag: *Diagnostics) !Body {
+    const turn: Vec2 = .{ @cos(angle), @sin(angle) };
+    const n = WELD_RING.len;
+    var ring: [n]primitives.OutlineEdge = undefined;
+    for (&ring, 0..) |*e, j| {
+        const k = (first + j) % n;
+        const a = WELD_RING[k];
+        const b = WELD_RING[(k + 1) % n];
+        e.* = .{ .a = placedPoint(a, turn, mirror, shift), .b = placedPoint(b, turn, mirror, shift) };
+        if (k == WELD_ARC) {
+            const half = vec.scale2(vec.sub2(b, a), 0.5);
+            const c = vec.add2(vec.add2(a, half), vec.scale2(vec.perp2(half), WELD_BULGE));
+            e.arc = .{ .c = placedPoint(c, turn, mirror, shift), .r = vec.distance2(a, c), .ccw = flips };
+        }
+    }
+    return primitives.outlines(talloc.allocator(), tol, &.{&ring}, diag);
+}
+
+/// A point mirrored, turned and shifted.
+fn placedPoint(p: Vec2, turn: Vec2, mirror: mat.Affine, shift: Vec2) Vec2 {
+    const m = mirror.point(.{ p[0], p[1], 0 });
+    return movedPoint(.{ m[0], m[1] }, turn, shift);
 }

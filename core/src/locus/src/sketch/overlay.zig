@@ -4,8 +4,8 @@
 //! polygon's even-odd fill, and later the imprinting of intersection curves on faces.
 //!
 //! The steps (BKOS §2.3, with the degeneracies the book leaves out handled first):
-//! endpoints and intersection points are welded within the zone as sets, each at its
-//! centroid, so coincident vertices across inputs are one vertex whatever their order; edges are split at every vertex on them, collinear
+//! endpoints and intersection points are welded within the zone as sets, each at the
+//! centre of its smallest circle, so coincident vertices across inputs are one vertex whatever their order; edges are split at every vertex on them, collinear
 //! overlaps included, and sub-edges between one vertex pair on one curve become one edge
 //! carrying every input's contribution; the half-edges about each vertex are ordered by
 //! their tangent's angle, tangent arcs by curvature; cycles are walked with the face to
@@ -283,8 +283,8 @@ pub const Overlay = struct {
     }
 
     /// The inputs' edges as given edges: their ends welded as a set, their circles too
-    /// (`weldCircles`). Points within the zone of each other are one vertex at their
-    /// centroid, refused when they are not all within the zone of it (`weld_set`, the
+    /// (`weldCircles`). Points within the zone of each other are one vertex at the centre
+    /// of their smallest circle, refused when they are not all within the zone of it (`weld_set`, the
     /// audit of 2026-12-07, W2; Leo 2026-12-07): kept at the first input's point, a
     /// square's corner and a tab's 0.67 zones from it welded onto whichever sheet came
     /// first, the tab's edge 4.6 zones long from there turned by 7°, and the union grown
@@ -323,10 +323,10 @@ pub const Overlay = struct {
     }
 
     /// Each added edge's circle, welded as a set (null for a line). The centres within the
-    /// zone of each other are one centre, at their centroid (`weld_set`), so concentric
+    /// zone of each other are one centre, at their smallest circle's centre (`weld_set`), so concentric
     /// circles share it; about it, circles the same (`canonical.sameCircle`: their own
-    /// rims within the zone all round) joined into components, each one circle of their
-    /// mean radius. Cocircular arcs that reach the overlay by different arithmetic (a round
+    /// rims within the zone all round) joined into components, each one circle of the
+    /// middle of their radii, the least and the greatest. Cocircular arcs that reach the overlay by different arithmetic (a round
     /// join at a vertex three faces share, each face's own) are one circle here, so their
     /// pieces merge into one arrangement edge instead of lying on each other. A member not
     /// the same as its component's circle is refused (`NotOnePoint`), at it to rounding
@@ -418,23 +418,29 @@ pub const Overlay = struct {
         }
         for (root, 0..) |_, i| root[i] = componentOf(root, @intCast(i));
         for (at_band.items) |pair| if (root[pair[0]] != root[pair[1]]) return error.AtTolerance;
-        // Each component's mean radius, summed from the least (in `by_radius`'s order)
-        const sum = try allocator.alloc(f64, m);
-        defer allocator.free(sum);
+        // Each component's middle radius, between its least and its greatest (in
+        // `by_radius`'s order): the smallest interval holding its radii, as a weld of points
+        // stands at its smallest circle's centre (`weld_set`), so a radius two arcs reach by
+        // different arithmetic, one to rounding, counts as one and not twice (find ij's rule)
+        const least = try allocator.alloc(f64, m);
+        defer allocator.free(least);
+        const greatest = try allocator.alloc(f64, m);
+        defer allocator.free(greatest);
         const count = try allocator.alloc(u32, m);
         defer allocator.free(count);
-        @memset(sum, 0);
         @memset(count, 0);
         for (by_radius) |x| {
-            sum[root[x]] += owns.items[x].r;
-            count[root[x]] += 1;
+            const r = root[x];
+            if (count[r] == 0) least[r] = owns.items[x].r;
+            greatest[r] = owns.items[x].r;
+            count[r] += 1;
         }
         const welded_circle = try allocator.alloc(?Arc, m);
         defer allocator.free(welded_circle);
         for (owns.items, root, welded_circle) |own, r, *out| {
             const centre = welded.items[own.centre];
             const at = Vec2{ centre[0], centre[1] };
-            const radius = if (count[r] == 1) own.r else sum[r] / @as(f64, @floatFromInt(count[r]));
+            const radius = if (count[r] == 1) own.r else (least[r] + greatest[r]) / 2;
             out.* = switch (canonical.verdict(&canonical.sameCircle(flatCircle(own.c, own.r), flatCircle(at, radius), self.tol))) {
                 .same => .{ .c = at, .r = radius, .ccw = true },
                 .at_tolerance => return error.AtTolerance,
@@ -458,7 +464,7 @@ pub const Overlay = struct {
     /// Welds the pass's crossings (`weld_set`), each then a cut on its two edges. A
     /// crossing takes the nearest vertex within the zone of it, the earlier stage (the
     /// inputs' ends, then each pass's welds), two as near to rounding refused; the rest
-    /// within the zone of each other are one vertex at their centroid, whichever pairs
+    /// within the zone of each other are one vertex at their smallest circle's centre, whichever pairs
     /// made them. Two roots of one pair within the zone are one touch at their middle, the
     /// foot the roots lie either side of (D16, as a pair missing by no more than the zone
     /// touches midway): either root alone is off the touch by half their distance,

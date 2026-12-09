@@ -3279,6 +3279,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // middle of the first's ends, a mirror renumbering them, 1.4e-5 apart (a cluster of
         // short edges collapses at once, `simplify.settle`)
         "solids 0 2 3 1 3 0 1 0 0 8 1 2 1 7 3 1 1 0 2 3 1 4 0 1 1 2 11 1 2 6 0 1 4 0",
+        // The locus session on 764f85d7 (ij, run 42669): a ring touching itself with an
+        // arc, grown 2e-5 and 1.5 bevelled, turned π and moved to (1e5, -2e5): an arc's
+        // moved end computed twice, 2e-17 apart in place and the same bits moved, welded
+        // with a bevel's end at the centroid, a third of the way or halfway, an edge 3.8e-5
+        // long turned 0.03 rad (a weld stands at its smallest circle's centre, which copies
+        // do not move, `weld_set.standing`)
+        "chain 1 8 2 4 5 6 3 4 0 2 5 0 3 2 1 2 5 0 2 4 4 1 0 0 4 4 2 2 3 3 6 1 1 10 2 6 1 9 3 2 4 1 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

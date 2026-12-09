@@ -28,7 +28,7 @@ fn placesOf(points: []const Vec3, fixed: usize) ![]Vec3 {
     return places;
 }
 
-test "weld_set: points within the zone of each other stand at their centroid, the same in every order they come in; one alone keeps its own; at 3e5 alike" {
+test "weld_set: points within the zone of each other stand at the centre of their smallest circle, the same in every order they come in; one alone keeps its own; at 3e5 alike" {
     for ([_]Vec3{ vec.ZERO3, FAR }) |at| {
         // Three points in a chain 0.6 zones apart (one component, its ends 0.6 zones from
         // the middle), and one 5 zones off alone
@@ -57,9 +57,9 @@ test "weld_set: points within the zone of each other stand at their centroid, th
     }
 }
 
-test "weld_set: a chain of points each within the zone of the next, its ends past the zone of their centroid, is refused, never chain-merged; one that fits is welded" {
+test "weld_set: a chain of points each within the zone of the next, its ends past the zone of where it would stand, is refused, never chain-merged; one that fits is welded" {
     for ([_]Vec3{ vec.ZERO3, FAR }) |at| for ([_]bool{ false, true }) |reversed| {
-        // 0, 0.9, 1.8, 2.7 zones: the centroid 1.35 zones from either end
+        // 0, 0.9, 1.8, 2.7 zones: the middle 1.35 zones from either end
         var chain: [4]Vec3 = undefined;
         for (&chain, 0..) |*p, k| p.* = vec.add(at, .{ 0.9 * ZONE * @as(f64, @floatFromInt(if (reversed) 3 - k else k)), 0, 0 });
         try testing.expectError(error.NotOnePoint, placesOf(&chain, 0));
@@ -114,11 +114,48 @@ test "weld_set: an earlier stage's nearest point within the zone stands for a ne
 
 test "weld_set: two components standing within the zone of each other once welded are joined; two points the zone apart to rounding refused" {
     // Two points 0.9 zones apart, and a third 1.05 zones from each, 0.95 from their middle:
-    // joined once the pair stands at its middle, the three within the zone of their centroid
+    // joined once the pair stands at its middle, the three within the zone of one point
     const h = @sqrt(1.05 * 1.05 - 0.45 * 0.45);
     const points = [_]Vec3{ .{ -0.45 * ZONE, 0, 0 }, .{ 0.45 * ZONE, 0, 0 }, .{ 0, h * ZONE, 0 } };
     const places = try placesOf(&points, 0);
     defer talloc.allocator().free(places);
     for (places) |p| try testing.expectEqual(places[0], p);
     try testing.expectError(error.AtTolerance, placesOf(&.{ .{ 0, 0, 0 }, .{ ZONE, 0, 0 } }, 0));
+}
+
+test "weld_set: a point and a copy of another to rounding stand where the two points do, the middle, near and far, mirrored and in every order; three stand at their smallest circle's centre (the find ij)" {
+    // Find ij: an arc's moved end computed two ways, 2e-17 apart at (5, 0) and the same bits
+    // 2e5 out, welded with a bevel's end 7.6e-6 off: at the centroid the vertex stood a
+    // third of the way in place and halfway moved. A copy to rounding moves the smallest
+    // circle by its rounding alone
+    const close = 1e-14;
+    for ([_]Vec3{ .{ 5, 0, 0 }, FAR }) |at| for ([_]f64{ 1, -1 }) |mirror| {
+        const a = vec.add(at, .{ mirror * 0.42 * ZONE, 0.63 * ZONE, 0 });
+        const b = vec.add(at, .{ mirror * 0.7 * ZONE, 0.05 * ZONE, 0 });
+        // `b`'s copy a few ulps off it
+        const b_copy: Vec3 = .{ std.math.nextAfter(f64, std.math.nextAfter(f64, b[0], std.math.inf(f64)), std.math.inf(f64)), std.math.nextAfter(f64, b[1], -std.math.inf(f64)), 0 };
+        const middle = vec.scale(vec.add(a, b), 0.5);
+        for ([_][3]Vec3{ .{ a, b, b_copy }, .{ b_copy, a, b }, .{ b, b_copy, a } }) |points| {
+            const places = try placesOf(&points, 0);
+            defer talloc.allocator().free(places);
+            for (places) |p| {
+                try testing.expectEqual(places[0], p);
+                try testing.expectApproxEqAbs(middle[0], p[0], close * @max(1, @abs(at[0])));
+                try testing.expectApproxEqAbs(middle[1], p[1], close * @max(1, @abs(at[1])));
+            }
+        }
+    };
+    // An acute triangle stands at its circumcentre, an obtuse one at its longest side's
+    // middle, each point within the zone of it
+    const acute = [_]Vec3{ .{ 0, 0, 0 }, .{ 0.9 * ZONE, 0, 0 }, .{ 0.4 * ZONE, 0.75 * ZONE, 0 } };
+    const acute_places = try placesOf(&acute, 0);
+    defer talloc.allocator().free(acute_places);
+    const c = acute_places[0];
+    try testing.expectApproxEqAbs(vec.distance(c, acute[0]), vec.distance(c, acute[1]), 1e-19);
+    try testing.expectApproxEqAbs(vec.distance(c, acute[0]), vec.distance(c, acute[2]), 1e-19);
+    const obtuse = [_]Vec3{ .{ 0, 0, 0 }, .{ 1.2 * ZONE, 0, 0 }, .{ 0.5 * ZONE, 0.15 * ZONE, 0 } };
+    const obtuse_places = try placesOf(&obtuse, 0);
+    defer talloc.allocator().free(obtuse_places);
+    try testing.expectApproxEqAbs(0.6 * ZONE, obtuse_places[0][0], 1e-19);
+    try testing.expectApproxEqAbs(0, obtuse_places[0][1], 1e-19);
 }
