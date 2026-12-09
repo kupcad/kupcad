@@ -600,7 +600,15 @@ end left the end to vertex–vertex, whose reach is the end's gap where the edge
 larger of its two ends': a crossing 3.16e-5 beside an end with no gap (a reach of 3e-5),
 the other end's gap 5e-6, its foot at that end exactly, was on the edge in place and
 refused, and mirrored, its foot a rounding past the end, off it and the union made (find
-ih, 2026-12-09); one decision, the edge's reach, read one way on both sides of the end. Read as off the edge, a ridge's crossing of
+ih, 2026-12-09); one decision, the edge's reach, read one way on both sides of the end.
+Two edges are read the same way: each reading to its nearest points, clamped to its ends
+(`pave.closestOnSegments`), so an edge passing beside another's end within the two edges'
+reach meets it there, in the end's strip, and is refused. The lines' crossing past either
+reading's end was read as no meeting whatever its gap: a wedge's edge square to a gapped
+edge 2.25e-5 beside its end with no gap (vertex–edge's reach 2e-5, the two edges' 3e-5)
+was refused with its nearest point at the end or a rounding before it, and made a
+rounding past it in place, refused there 3e5 out (band_test's "beside another's end",
+2026-12-09). Read as off the edge, a ridge's crossing of
 a block's upright edge 3.2e-5 under the corner and 1.5e-5 from the end of the top edge's
 line (1.8e-5 under the corner) left a sliver of the front that the top edge's piece, on
 its line, crossed: a loop wound backwards (the same family). A result can hold such a

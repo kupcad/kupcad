@@ -432,10 +432,9 @@ const OFF_PLANE_LEFT_OUT = [_]OffPlaneCase{};
 /// the line before that foot, at it and past it (`LINE_END_ALONG`, a negative distance
 /// past it), by none, the band, the zone's half, and the tolerance less, at and more than
 /// the band; on the line, within its reach, at it to the band either way and past it. A
-/// ridge nearest the line past the foot is no meeting to edge–edge (off either reading,
-/// `pave.Filler.crossingOf`) though it passes the line's end within reach, the nearer the
-/// shallower, where a point is on the edge in its end's strip by the line
-/// (`pave.Filler.stripAt`). Steep, 0.3 rad and shallow ridges and the corners; a model's
+/// ridge nearest the line past the foot meets the edge at the line's end where it passes
+/// within reach (each reading clamped to its ends, `pave.closestOnSegments`), as a point
+/// is on the edge in its end's strip by the line (`pave.Filler.stripAt`). Steep, 0.3 rad and shallow ridges and the corners; a model's
 /// line, one off the top's plane and a section's, the far end under or over the line.
 const LINE_END_STEPS = [_]OffEndStep{ OFF_END_STEPS[0], OFF_END_STEPS[2], OFF_END_STEPS[3] };
 const LINE_END_HEIGHTS = [_][2]f64{ .{ 0.9, 0 }, .{ 1, -1 }, .{ -0.9, 0 }, .{ -1, 1 } };
@@ -460,8 +459,8 @@ const FAST_LINE_END_ATS = [_]OffEndAt{ OFF_END_ATS[5], OFF_END_ATS[7] };
 /// The same at the segment's end (`OffEndFeet.segment`): the meeting point's foot on the
 /// segment at the end to the band either way, its nearest on the line 1e-10 past the
 /// line's foot of the end. The segments' crossing there has its foot past the segment's
-/// end or not by rounding, which edge–edge's strip reads by the line alone past it
-/// (`pave.Filler.stripAt`); within reach of the segment the end vertex holds it.
+/// end or not by rounding, which edge–edge reads alike, each reading clamped to its ends
+/// (`pave.closestOnSegments`); within reach of the segment the end vertex holds it.
 const SEGMENT_END_ALONG = [_][2]f64{ .{ 0, OFF_END_BAND }, .{ 0, 0 }, .{ 0, -OFF_END_BAND } };
 
 /// The tied-run family (simplify's site 32; Leo, 2026-12-03): a run simplify joins whose two

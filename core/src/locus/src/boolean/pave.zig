@@ -1876,7 +1876,18 @@ const Filler = struct {
     /// once, the union's edge with four coedges (the edge matrix's off-end family,
     /// 2026-12-02). The crossing is the segments' where they meet, as before; else the
     /// nearest pairing's that meets (OCCT's `IntTools_EdgeEdge` meets the edges' curves
-    /// within their tolerances). Null for an edge of no length.
+    /// within their tolerances). Null for an edge of no length. Each reading is measured
+    /// to its nearest points (`closestOnSegments`), reaching round its ends as along it,
+    /// as vertex–edge reads an edge (`incidence.segmentDistance`, find ih): an edge
+    /// passing beside another's end within the two edges' reach meets it there, in the
+    /// end's strip, and is refused (`stripAt`). The lines' crossing past either reading's
+    /// end was read as no meeting whatever its gap (at the tolerance to rounding 99 units
+    /// past a box's edge it refused a union the box's edge lay inside, the 10K session on
+    /// 0fce3ff4, at), and beside an end the meeting hung on the rounding of the crossing's
+    /// foot: a wedge's edge square to a gapped edge 2.25e-5 beside its end with no gap
+    /// (vertex–edge's reach 2e-5, the two edges' 2.5e-5), refused at the end and a
+    /// rounding before it, made a rounding past it in place and refused there far out
+    /// (2026-12-09).
     fn crossingOf(self: *const Filler, ea: types.EdgeIndex, eb: types.EdgeIndex) ?Crossing {
         const ra = self.readings(0, ea);
         const rb = self.readings(1, eb);
@@ -1884,19 +1895,14 @@ const Filler = struct {
         var chosen: ?Crossing = null;
         var segments = false;
         for (ra, 0..) |x, i| for (rb, 0..) |y, j| {
-            const closest = closestOnLines(x.o, x.d, y.o, y.d) orelse continue;
+            const closest = closestOnSegments(x.o, x.d, y.o, y.d) orelse continue;
             const c0 = vec.addScaled(x.o, x.d, closest[0]);
             const c1 = vec.addScaled(y.o, y.d, closest[1]);
             const mid = vec.lerp(c0, c1, 0.5);
             const at_a = self.along(0, ea, mid) orelse return null;
             const at_b = self.along(1, eb, mid) orelse return null;
             const gap = vec.distance(c0, c1);
-            const off = closest[0] < 0 or closest[0] > 1 or closest[1] < 0 or closest[1] > 1;
-            // Off either reading the lines' crossing is no meeting whatever its gap (where
-            // an end is near the other edge, vertex–edge decided it), so its gap is not
-            // asked: at the tolerance to rounding 99 units past a box's edge, it refused a
-            // union the box's edge lay inside (the 10K session on 0fce3ff4, at)
-            const meets: Verdict = if (canonical.either(at_a.strip, at_b.strip) != .apart and off) .apart else self.p.decide.within(gap, self.p.tol.xsect + x.gap + y.gap);
+            const meets = self.p.decide.within(gap, self.p.tol.xsect + x.gap + y.gap);
             verdict = canonical.either(verdict, meets);
             const sine = vec.length(vec.cross(x.d, y.d)) / (vec.length(x.d) * vec.length(y.d));
             const crossing: Crossing = .{ .ea = ea, .eb = eb, .gap = gap, .mid = mid, .sine = sine, .at_a = at_a, .at_b = at_b, .verdict = meets };
@@ -3974,6 +3980,21 @@ pub fn closestOnLines(p: Vec3, d: Vec3, q: Vec3, e: Vec3) ?[2]f64 {
     // crosses it: `s = ((q − p) × e)·n / |n|²`, `u = ((q − p) × d)·n / |n|²`
     const r = vec.sub(q, p);
     return .{ vec.dot(vec.cross(r, e), n) / nn, vec.dot(vec.cross(r, d), n) / nn };
+}
+
+/// The parameters, each from 0 to 1, of the closest points of the segments `p + s·d` and
+/// `q + u·e`: the lines' (`closestOnLines`) where both fall on the segments, else one
+/// clamped to its segment, the other's nearest point to it clamped to its own, and the
+/// first's nearest to that (Ericson, Real-Time Collision Detection §5.1.9). A segment
+/// read to its ends as along it (`crossingOf`), as `incidence.segmentDistance` reads a
+/// point. Null when the lines are parallel to rounding.
+pub fn closestOnSegments(p: Vec3, d: Vec3, q: Vec3, e: Vec3) ?[2]f64 {
+    const lines = closestOnLines(p, d, q, e) orelse return null;
+    if (lines[0] >= 0 and lines[0] <= 1 and lines[1] >= 0 and lines[1] <= 1) return lines;
+    var s = std.math.clamp(lines[0], 0, 1);
+    const u = std.math.clamp(vec.dot(vec.sub(vec.addScaled(p, d, s), q), e) / vec.dot(e, e), 0, 1);
+    s = std.math.clamp(vec.dot(vec.sub(vec.addScaled(q, e, u), p), d) / vec.dot(d, d), 0, 1);
+    return .{ s, u };
 }
 
 fn orderU32(key: u32, item: u32) std.math.Order {

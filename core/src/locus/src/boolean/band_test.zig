@@ -119,6 +119,34 @@ const BALLS_APEX: Vec3 = .{ 2.1, 2.05, 1 };
 const BALLS_LIFT: f64 = 3e-5;
 const BALLS_DEPTH: f64 = 2;
 
+/// The operands of the tests of an edge passing beside another's end (`pave.Filler.crossingOf`,
+/// read to the segments' ends): `matrix.gapped`'s box with its corners at y = 0, z = 1
+/// dropped and gapped `BESIDE_GAP` zones, so its upright edge at x = y = 0 has the gap at its
+/// top and none at its bottom corner, the origin; and a wedge whose ridge runs along
+/// `BESIDE_RIDGE`, square to that edge, through the point `d` from the corner along
+/// `-BESIDE_AWAY` (out of the box, past its corner), lifted `lift` in z: the ridge's nearest
+/// point on the upright edge's line at the corner, a hair before it or past it. Its faces
+/// open `2·BESIDE_HALF_OPEN` away from the box (each the bisector's `BESIDE_HALF_OPEN` off,
+/// so the corner is farther than the tolerance from their planes), `BESIDE_DEPTH` deep and
+/// `BESIDE_HALF_LENGTH` along the ridge either way. At `BESIDE_DISTANCES`: within vertex–edge's
+/// reach of the corner (the tolerance, 2e-5), past it and within the two edges' (the
+/// tolerance and the upright edge's gap, 3e-5), and past both; `BESIDE_LIFTS` before the
+/// end (up the edge) and past it, by roundings and by more.
+const BESIDE_GAP: f64 = 1;
+const BESIDE_AWAY: Vec3 = .{ std.math.sqrt1_2, std.math.sqrt1_2, 0 };
+const BESIDE_RIDGE: Vec3 = .{ 1.0 / std.math.sqrt(3.0), -1.0 / std.math.sqrt(3.0), 1.0 / std.math.sqrt(3.0) };
+const BESIDE_SIDE: Vec3 = .{ -1.0 / std.math.sqrt(6.0), 1.0 / std.math.sqrt(6.0), 2.0 / std.math.sqrt(6.0) };
+const BESIDE_HALF_OPEN: f64 = 75.0 * std.math.pi / 180.0;
+const BESIDE_DEPTH: f64 = 0.5;
+const BESIDE_HALF_LENGTH: f64 = 1;
+const BESIDE_AT: f64 = 2.25e-5;
+/// Vertex–edge's reach of the corner (the tolerance) and the two edges' (and the upright
+/// edge's gap).
+const BESIDE_CORNER_REACH: f64 = 2e-5;
+const BESIDE_EDGES_REACH: f64 = 3e-5;
+const BESIDE_DISTANCES = [_]f64{ 1.75e-5, 2.25e-5, 2.75e-5, 3.25e-5 };
+const BESIDE_LIFTS = [_]f64{ -2e-6, -1e-12, -1e-15, 0, 1e-15, 1e-12, 2e-6 };
+
 /// One operation of a case in one frame: made (with how many warnings of the code a test
 /// watches), or refused with a code.
 const Outcome = struct {
@@ -450,4 +478,93 @@ test "band: two faces hinged on gapped merged vertices, their planes the toleran
         defer box.deinit();
         try expectAtToleranceEverywhere(&gapped, &box, &OPS);
     }
+}
+
+/// The wedge of the tests of an edge beside another's end (`BESIDE_RIDGE` …), its ridge `d`
+/// past the box's corner and lifted `lift`.
+fn besideWedge(d: f64, lift: f64) !Body {
+    const p = vec.add(vec.scale(BESIDE_AWAY, -d), .{ 0, 0, lift });
+    const across = [2]Vec3{
+        vec.add(vec.scale(BESIDE_AWAY, -@cos(BESIDE_HALF_OPEN)), vec.scale(BESIDE_SIDE, @sin(BESIDE_HALF_OPEN))),
+        vec.add(vec.scale(BESIDE_AWAY, -@cos(BESIDE_HALF_OPEN)), vec.scale(BESIDE_SIDE, -@sin(BESIDE_HALF_OPEN))),
+    };
+    var points: [6]Vec3 = undefined;
+    for ([2]f64{ -BESIDE_HALF_LENGTH, BESIDE_HALF_LENGTH }, 0..) |along, i| {
+        const on_ridge = vec.addScaled(p, BESIDE_RIDGE, along);
+        points[3 * i] = on_ridge;
+        for (across, 1..) |way, j| points[3 * i + j] = vec.addScaled(on_ridge, way, BESIDE_DEPTH);
+    }
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    return hull_mod.hull(talloc.allocator(), tol, &points, &diag);
+}
+
+/// Each operation of `a` and `b`, either way round, under every move of `test_moves.MOVES`:
+/// mirrored exactly as unmirrored, turned and far out as in place or refused
+/// `at_tolerance`. Every frame's outcomes, `a` first.
+fn expectAlikeEverywhere(a: *const Body, b: *const Body) ![test_moves.MOVES.len][OPS.len][2]Outcome {
+    var outcomes: [test_moves.MOVES.len][OPS.len][2]Outcome = undefined;
+    for (0..test_moves.MOVES.len) |m| {
+        var ma = try placed(a, m);
+        defer ma.deinit();
+        var mb = try placed(b, m);
+        defer mb.deinit();
+        for (OPS, 0..) |op, i| {
+            outcomes[m][i] = .{ try outcomeOf(&ma, &mb, op, null), try outcomeOf(&mb, &ma, op, null) };
+        }
+    }
+    for (test_moves.MOVES, 0..) |move, m| for (0..OPS.len) |i| for (0..2) |s| {
+        const got = outcomes[m][i][s];
+        const base = outcomes[move.base][i][s];
+        const alike = got.code == base.code and (move.exact() or got.code != null or got.warned == base.warned);
+        if (alike or (!move.exact() and got.code == .at_tolerance)) continue;
+        std.debug.print("{s}, {s}{s}: {f}; its base {f}\n", .{ @tagName(OPS[i]), move.name, if (s == 1) ", swapped" else "", got, base });
+        return error.TestExpectedAlike;
+    };
+    return outcomes;
+}
+
+test "band: an edge passing square beside another's end with no gap, the two edges' reach apart, its foot at the end, a rounding before or past it, is refused alike wherever it lies and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The wedge's ridge 2.25e-5 from the box's corner, its nearest point on the upright
+    // edge at the corner: apart from the corner (vertex–edge's reach, 2e-5) and within the
+    // two edges' reach (3e-5, the upright edge's gap 1e-5) of the edge, in its end's strip.
+    // Edge–edge read the lines' crossing past either segment's end as no meeting: refused
+    // `edge_too_short` with the crossing at the end and a rounding before it, made a
+    // rounding past it in place and refused far out (3e5), where the placement's rounding
+    // takes it to the end. Each segment is read to its ends as along it (`pave.closestOnSegments`, as
+    // vertex–edge reads one, find ih): refused in every frame
+    var box = try matrix.gapped(tol.zone, BESIDE_GAP);
+    defer box.deinit();
+    for ([_]f64{ -1e-15, 0, 1e-15 }) |lift| {
+        errdefer std.debug.print("lifted {e}\n", .{lift});
+        var wedge = try besideWedge(BESIDE_AT, lift);
+        defer wedge.deinit();
+        const outcomes = try expectAlikeEverywhere(&box, &wedge);
+        for (outcomes, 0..) |frame, m| for (frame) |sides| for (sides) |outcome| {
+            errdefer std.debug.print("{s}: {f}\n", .{ test_moves.MOVES[m].name, outcome });
+            try testing.expectEqual(@as(?diagnostics.Code, .edge_too_short), outcome.code);
+        };
+    }
+}
+
+test "band: an edge passing square beside another's end with no gap, nearer and farther, before, at and past the end, is decided alike wherever it lies and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // The family about the case above: the ridge within vertex–edge's reach of the corner,
+    // within the two edges', and past both (`BESIDE_DISTANCES`), lifted before and past the
+    // end by roundings and by more (`BESIDE_LIFTS`): each alike in every frame either way
+    // round; refused in the end's strip between the two reaches, else made
+    var box = try matrix.gapped(tol.zone, BESIDE_GAP);
+    defer box.deinit();
+    for (BESIDE_DISTANCES) |d| for (BESIDE_LIFTS) |lift| {
+        errdefer std.debug.print("{e} beside the corner, lifted {e}\n", .{ d, lift });
+        var wedge = try besideWedge(d, lift);
+        defer wedge.deinit();
+        const in_place = (try expectAlikeEverywhere(&box, &wedge))[0];
+        // On the edge's end strip between the two reaches, else made
+        const expected: ?diagnostics.Code = if (d > BESIDE_CORNER_REACH and d <= BESIDE_EDGES_REACH) .edge_too_short else null;
+        for (in_place) |sides| for (sides) |outcome| try testing.expectEqual(expected, outcome.code);
+    };
 }
