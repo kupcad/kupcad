@@ -14,7 +14,8 @@
 //! time in sixteen), each at the tolerance of its own size (`Tolerance.fromSize`: a plate's
 //! zone is ten times a box's, so a chain mixes zones), put
 //! through chains of booleans and cuts by planes; every result through the checker, the
-//! overlap rules and its report, the volume identities holding, membership in each
+//! overlap rules and its report, its STEP text audited (io/step_audit_test.zig; the
+//! replays' results and moved copies not, an extruded sketch's too), the volume identities holding, membership in each
 //! boolean's results the operation on membership in its operands at points clear of
 //! their boundaries (Shapiro's set-membership classification), each kept result's plane
 //! section holding what the result holds at its height, the chain moved whole by a drawn
@@ -70,6 +71,7 @@ const types = @import("topology/types.zig");
 const chords = @import("mesh/chords.zig");
 const curves = @import("geometry/curves.zig");
 const test_helpers = @import("test_helpers.zig");
+const step_audit = @import("io/step_audit_test.zig");
 const movedPoint = test_helpers.movedPoint;
 const Vec2 = vec.Vec2;
 const Diagnostics = diagnostics.Diagnostics;
@@ -1607,6 +1609,7 @@ fn expectSolidMesh(sheet_body: *const Body, height: f64, diag: *Diagnostics) !vo
         std.debug.print("the checker on the extrusion: {f}\n", .{report.first().?});
         return error.ResultNotValid;
     }
+    try step_audit.expectAudited(&solid);
     // Its faces meet only on their boundaries and its solids lie apart (the planar pairs:
     // curved ones are M5's)
     solid_overlap.check(talloc.allocator(), &solid, .{}, diag) catch |err| {

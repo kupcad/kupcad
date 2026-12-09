@@ -2596,7 +2596,16 @@ with an external reader (`check:step`: OpenCascade's load check list empty, its 
 face and solid counts, the exact volume, the header's counts; boolean results among the
 models since 2026-11-13), and every boolean result Locus's own tests check with its solids
 fuzzer's plain run through the same reader (`check:locus-step`, `-Dstep-corpus`; in CI
-since 2026-11-14, once one solid's shells touching was refused, P1). Numbers are written
+since 2026-11-14, once one solid's shells touching was refused, P1). The bodies the
+fuzzers make never reach that reader, so every solid the oracles pass (the solids
+fuzzer's operands, results and cuts, the edge matrix's; not the replays moved, mirrored or
+swapped, nor rigid copies: the audit reads topology alone, and with them the solids
+fuzzer's plain run took 28% longer, without them 13%) and every solid the sketch fuzzer extrudes is written in
+memory and its text audited against the body (io/step_audit_test.zig, 2026-12-09,
+research/vcad-foundations.md idea 8): every reference resolved and every entity past the
+header's referenced, each EDGE_CURVE used by two ORIENTED_EDGEs of one CLOSED_SHELL, once
+each way, every vertex an edge's end, every loop closed, a void under orientation `.F.`,
+the counts the body's; a violation fails the run with its `replay:` line. Numbers are written
 at full `f64` precision (the shortest text that reads back to the same double, Zig's
 `{d}`), never rounded: the present writer prints radii with six decimals, which is a
 0.1 µm error on every circle and makes a "lossless" export lossy. The file's

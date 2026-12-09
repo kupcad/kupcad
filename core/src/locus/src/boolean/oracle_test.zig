@@ -30,6 +30,7 @@ const sketch_query = @import("../sketch/query.zig");
 const in_face = @import("../query/in_face.zig");
 const types = @import("../topology/types.zig");
 const traverse = @import("../topology/traverse.zig");
+const step_audit = @import("../io/step_audit_test.zig");
 const Vec3 = vec.Vec3;
 const pipeline = @import("pipeline.zig");
 const tests = @import("pipeline_test.zig");
@@ -83,14 +84,27 @@ pub fn clean(err: anyerror) anyerror!void {
     }
 }
 
-/// A solid passes every rule of the checker and the overlap rules.
+/// A solid passes every rule of the checker and the overlap rules, and its STEP text the
+/// audit's (io/step_audit_test.zig).
 pub fn expectSolid(body: *const Body, diag: *Diagnostics) !void {
+    try expectChecked(body);
+    try step_audit.expectAudited(body);
+    overlap.check(talloc.allocator(), body, .{}, diag) catch |err| return overlapFailed(err, diag);
+}
+
+/// A step of a chain replayed moved whole or mirrored: `expectSolid` but the STEP audit,
+/// which the chain's own steps had. The audit reads topology alone, and a replay's
+/// result is held to the counts and shells of the chain's; audited too, the replays and
+/// the copies moved (`expectMovedSolid`) made the solids fuzzer's plain run 28% slower,
+/// where the chain's own solids make it 13% (2026-12-09).
+fn expectReplayed(body: *const Body, diag: *Diagnostics) !void {
     try expectChecked(body);
     overlap.check(talloc.allocator(), body, .{}, diag) catch |err| return overlapFailed(err, diag);
 }
 
 /// A made solid under a rigid move (`transform` made it): it passes every rule of the
-/// checker, and the overlap rules or their refusal by design. A distance at the tolerance
+/// checker, and the overlap rules or their refusal by design (no STEP audit: a move keeps
+/// the topology, which the audit reads, and its source had one). A distance at the tolerance
 /// moves by a rounding, at most onto the refused side (D27: a floor the tolerance thin
 /// moved reads within it, its wall's edge touching its underside, `pinched`), as a step of
 /// the chain moved whole may be refused (`expectMovedWhole`); the rules failing
@@ -268,7 +282,7 @@ pub fn expectMovedWhole(first: *const Body, steps: []const Step, result: *const 
         defer report.deinit();
         var next = pipeline.boolean(talloc.allocator(), &moved, &other, step.op, .{}, diag, &report) catch |err| return clean(err);
         defer next.deinit();
-        try expectSolid(&next, diag);
+        try expectReplayed(&next, diag);
         try tests.expectReportFits(&report, &moved, &other, &next, step.op);
         std.mem.swap(Body, &moved, &next);
     }
@@ -387,7 +401,7 @@ fn mirroredChain(first: *const Body, steps: []const Step, diag: *Diagnostics) !?
         errdefer std.debug.print("mirrored: step {d}, the {s}: {any}\n", .{ i, @tagName(step.op), diag.first() });
         var next = try pipeline.boolean(talloc.allocator(), &mirrored, &other, step.op, .{}, diag, &report);
         defer next.deinit();
-        try expectSolid(&next, diag);
+        try expectReplayed(&next, diag);
         try tests.expectReportFits(&report, &mirrored, &other, &next, step.op);
         std.mem.swap(Body, &mirrored, &next);
     }
