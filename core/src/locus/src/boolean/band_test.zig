@@ -23,6 +23,7 @@ const hull_mod = @import("../construct/hull.zig");
 const test_helpers = @import("../test_helpers.zig");
 const matrix = @import("matrix_test.zig");
 const section = @import("section.zig");
+const primitives = @import("../construct/primitives.zig");
 const Vec3 = vec.Vec3;
 const Affine = @import("../math/mat.zig").Affine;
 const Diagnostics = diagnostics.Diagnostics;
@@ -181,6 +182,15 @@ const PRESS_HULL_MOVE: Vec3 = .{ -2e-4, 2e-2, -1e-4 };
 /// The second plate's shifts in x about the find's, within D27's band at the chain's size
 /// (64 ulps of 64 to 128: 1.8e-12).
 const PRESS_SHIFTS = [_]f64{ 0, 1e-14, -1e-14 };
+
+/// The pyramid of the test of a plane holding a face's corner the zone off it
+/// (`canonical.planeHolds`, the interner's, which shares one plane record between
+/// coplanar faces): its base two triangles, the second's corner `RAISED` lifted off the
+/// first's plane. A boolean's result takes its records from its operands (D28) and asks
+/// the interner nothing; a construction asks it of every face.
+const PYRAMID = [_]Vec3{ .{ 0, 0, 0 }, .{ 10, 0, 0 }, .{ 10, 10, 0 }, .{ 0, 10, 0 }, .{ 5, 5, 10 } };
+const PYRAMID_TRIANGLES = [_][3]u32{ .{ 0, 3, 2 }, .{ 0, 2, 1 }, .{ 0, 1, 4 }, .{ 1, 2, 4 }, .{ 2, 3, 4 }, .{ 3, 0, 4 } };
+const RAISED: usize = 1;
 
 /// One operation of a case in one frame: made (with how many warnings of the code a test
 /// watches), or refused with a code.
@@ -711,5 +721,48 @@ test "band: a coplanar group's plane taking a face the tolerance from a feature 
         // The union keeps the group's faces either way round; the intersection keeps none
         // of the pressed face, made alike, as is the hull less the plates
         try expectAtToleranceEverywhere(&joined, &hull, &.{.@"union"});
+    }
+}
+
+/// `primitives.polyhedron` of `points` and `triangles` placed by every move of
+/// `test_moves.MOVES` (a mirror's triangles turned round): refused `at_tolerance` in every
+/// frame. Every frame's outcome is printed before the test fails.
+fn expectPolyhedronAtToleranceEverywhere(points: []const Vec3, triangles: []const [3]u32) !void {
+    var outcomes: [test_moves.MOVES.len]Outcome = undefined;
+    var differing: usize = 0;
+    var placed_points: [PYRAMID.len]Vec3 = undefined;
+    var placed_triangles: [PYRAMID_TRIANGLES.len][3]u32 = undefined;
+    for (test_moves.MOVES, &outcomes) |move, *got| {
+        for (points, placed_points[0..points.len]) |p, *q| q.* = move.affine.point(p);
+        for (triangles, placed_triangles[0..triangles.len]) |t, *u| u.* = if (move.mirrored) .{ t[0], t[2], t[1] } else t;
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        got.* = if (primitives.polyhedron(talloc.allocator(), tol, placed_points[0..points.len], placed_triangles[0..triangles.len], &diag)) |made| blk: {
+            var body = made;
+            body.deinit();
+            break :blk .{ .code = null };
+        } else |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => .{ .code = diag.first().?.code, .label = diag.first().?.label, .measured = diag.first().?.measured, .threshold = diag.first().?.threshold },
+        };
+        if (got.code != .at_tolerance) differing += 1;
+    }
+    if (differing == 0) return;
+    for (test_moves.MOVES, outcomes) |move, got| std.debug.print("{s}: {f}\n", .{ move.name, got });
+    return error.TestExpectedAtTolerance;
+}
+
+test "band: a face's corner the zone off a coplanar face's plane to rounding is refused wherever it is built" {
+    // `canonical.planeHolds`: the interner gives a face a kept plane that holds every one of
+    // its corners within the zone, else a plane of its own. The pyramid's second base
+    // triangle's corner the zone under the first's plane: one record or two. Read exactly,
+    // one by the nudge in place and by the coordinates' rounding far out
+    talloc.begin();
+    defer talloc.end();
+    for (NUDGES) |nudge| {
+        errdefer std.debug.print("the corner nudged {e}\n", .{nudge});
+        var points = PYRAMID;
+        points[RAISED][2] = -(tol.zone + nudge);
+        try expectPolyhedronAtToleranceEverywhere(&points, &PYRAMID_TRIANGLES);
     }
 }
