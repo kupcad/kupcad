@@ -90,6 +90,14 @@ pub const Grid = struct {
         self.* = undefined;
     }
 
+    /// Room for `more` points, so placing them grows nothing (a set's records,
+    /// `Interner.lineSet`).
+    pub fn ensureUnusedCapacity(self: *Grid, allocator: std.mem.Allocator, more: usize) Error!void {
+        try self.first.ensureUnusedCapacity(allocator, @intCast(more));
+        try self.next.ensureUnusedCapacity(allocator, more);
+        try self.cells.ensureUnusedCapacity(allocator, more);
+    }
+
     /// Empties the grid, keeping its memory for the next points.
     pub fn clearRetainingCapacity(self: *Grid) void {
         self.first.clearRetainingCapacity();
@@ -260,6 +268,11 @@ pub const PointWelder = struct {
         try self.grid.query(p, reach, &search, Near.visit);
         if (search.failed) return error.OutOfMemory;
         std.mem.sort(u32, out.items, {}, std.sort.asc(u32));
+    }
+
+    /// Room for `more` points (`Grid.ensureUnusedCapacity`).
+    pub fn ensureUnusedCapacity(self: *PointWelder, allocator: std.mem.Allocator, more: usize) Error!void {
+        try self.grid.ensureUnusedCapacity(allocator, more);
     }
 
     /// Registers `points[index]`, the point just appended.

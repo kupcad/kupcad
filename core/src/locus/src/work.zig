@@ -54,6 +54,10 @@ pub const Counter = enum {
     /// The 3D hull (construct/hull.zig): faces scanned for the next point, half-edges
     /// stitched, points tested against faces.
     hull_steps,
+    /// The interner's sets (spatial/intern_set.zig): items a record's search by direction
+    /// tested one by one, and records measured against an item (the links and the groups'
+    /// decisions).
+    set_steps,
 };
 
 const COUNTERS = std.enums.values(Counter).len;

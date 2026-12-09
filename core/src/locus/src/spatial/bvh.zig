@@ -133,8 +133,9 @@ pub const Bvh = struct {
     /// `origin + t·dir`, `t` in `[lo, hi]`, meets (the slab test, RTCD §5.3.3); `visit`
     /// returns false to stop.
     pub fn querySegment(self: *const Bvh, origin: Vec3, dir: Vec3, lo: f64, hi: f64, grow: f64, ctx: anytype, comptime visit: fn (@TypeOf(ctx), u32) bool) void {
+        const segment = Segment.init(origin, dir, lo, hi);
         if (scan.scanning()) {
-            for (self.boxes, 0..) |b, item| if (segmentMeetsBox(b.inflated(grow), origin, dir, lo, hi) and !visit(ctx, @intCast(item))) return;
+            for (self.boxes, 0..) |b, item| if (segment.meets(b.inflated(grow)) and !visit(ctx, @intCast(item))) return;
             return;
         }
         if (self.nodes.len == 0) return;
@@ -146,12 +147,12 @@ pub const Bvh = struct {
             const index = stack[top];
             const node = self.nodes[index];
             work.add(.bvh_visits, 1 + node.count);
-            if (!segmentMeetsBox(node.box.inflated(grow), origin, dir, lo, hi)) continue;
+            if (!segment.meets(node.box.inflated(grow))) continue;
             if (node.isLeaf()) {
                 var i = node.right;
                 while (i < node.right + node.count) : (i += 1) {
                     const item = self.items[i];
-                    if (segmentMeetsBox(self.boxes[item].inflated(grow), origin, dir, lo, hi) and !visit(ctx, item)) return;
+                    if (segment.meets(self.boxes[item].inflated(grow)) and !visit(ctx, item)) return;
                 }
             } else {
                 stack[top] = node.right;
@@ -318,24 +319,44 @@ pub const Bvh = struct {
 /// parameter range left after clipping by each axis's slab is not empty. A direction
 /// component of zero keeps the range when the origin is within the slab, empties it else.
 pub fn segmentMeetsBox(box: Box3, origin: Vec3, dir: Vec3, lo: f64, hi: f64) bool {
-    if (box.isEmpty()) return false;
-    var t0 = lo;
-    var t1 = hi;
-    for (0..3) |axis| {
-        if (dir[axis] == 0) {
-            if (origin[axis] < box.min[axis] or origin[axis] > box.max[axis]) return false;
-            continue;
-        }
-        const inv = 1.0 / dir[axis];
-        var near = (box.min[axis] - origin[axis]) * inv;
-        var far = (box.max[axis] - origin[axis]) * inv;
-        if (near > far) std.mem.swap(f64, &near, &far);
-        t0 = @max(t0, near);
-        t1 = @min(t1, far);
-        if (t0 > t1) return false;
-    }
-    return true;
+    return Segment.init(origin, dir, lo, hi).meets(box);
 }
+
+/// A segment tested against many boxes (`querySegment`, the interner's sets): the
+/// direction's reciprocals taken once, each the one `segmentMeetsBox` divides by, so every
+/// box's answer is the same to the bit.
+pub const Segment = struct {
+    origin: Vec3,
+    dir: Vec3,
+    inv: Vec3,
+    lo: f64,
+    hi: f64,
+
+    pub fn init(origin: Vec3, dir: Vec3, lo: f64, hi: f64) Segment {
+        var inv: Vec3 = undefined;
+        for (&inv, dir) |*i, d| i.* = if (d == 0) 0 else 1.0 / d;
+        return .{ .origin = origin, .dir = dir, .inv = inv, .lo = lo, .hi = hi };
+    }
+
+    pub fn meets(self: Segment, box: Box3) bool {
+        if (box.isEmpty()) return false;
+        var t0 = self.lo;
+        var t1 = self.hi;
+        for (0..3) |axis| {
+            if (self.dir[axis] == 0) {
+                if (self.origin[axis] < box.min[axis] or self.origin[axis] > box.max[axis]) return false;
+                continue;
+            }
+            var near = (box.min[axis] - self.origin[axis]) * self.inv[axis];
+            var far = (box.max[axis] - self.origin[axis]) * self.inv[axis];
+            if (near > far) std.mem.swap(f64, &near, &far);
+            t0 = @max(t0, near);
+            t1 = @min(t1, far);
+            if (t0 > t1) return false;
+        }
+        return true;
+    }
+};
 
 /// Whether the plane through `origin` of unit normal `normal` meets `box` (closed): the
 /// box's centre no farther from it than the box's half extent along the normal (RTCD

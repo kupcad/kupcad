@@ -47,7 +47,8 @@ const NEAR_LINEAR: f64 = 8;
 /// textbook worst case).
 const QUADRATIC: f64 = 20;
 /// The sizes of the cases: sides of a prism, pegs and holes along a side of a square
-/// grid, rings along a side, points of a hull and of a polygon, boxes of a tree.
+/// grid, rings along a side, points of a hull and of a polygon, boxes of a tree, bands of
+/// a sphere's facets.
 const PRISM_SIDES = 48;
 const GRID_SIDE = 4;
 const RINGS_SIDE = 8;
@@ -58,6 +59,9 @@ const DISC_RADIUS: f64 = 0.7;
 const HULL_POINTS = 250;
 const POLYGON_POINTS = 500;
 const TREE_BOXES = 1000;
+/// Latitude bands of the sets' sphere (its faces four times the square, its staircase's
+/// steps as many).
+const SET_BANDS = 8;
 
 const COUNTERS = std.enums.values(Counter).len;
 
@@ -296,6 +300,58 @@ fn hullOf(n: usize) !void {
     body.deinit();
 }
 
+/// The interner's sets (`intern_set`): a polyhedron of a sphere's facets by `bands`
+/// latitude bands (each face asks its plane with its corners, each edge its line, the
+/// bands' quads two triangles in one plane, the rings' edges parallel ring to ring), and a
+/// staircase of as many steps extruded (its uprights all parallel, its sides' planes and
+/// its caps' edges two parallel families, none on one line or plane).
+fn setsOf(bands: usize) !void {
+    const allocator = talloc.allocator();
+    const around = 2 * bands;
+    var points: std.ArrayList([3]f64) = .empty;
+    defer points.deinit(allocator);
+    var triangles: std.ArrayList([3]u32) = .empty;
+    defer triangles.deinit(allocator);
+    try points.append(allocator, .{ 0, 0, 10 });
+    for (1..bands) |i| {
+        const phi = std.math.pi * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(bands));
+        for (0..around) |j| {
+            const theta = 2 * std.math.pi * @as(f64, @floatFromInt(j)) / @as(f64, @floatFromInt(around));
+            try points.append(allocator, .{ 10 * @sin(phi) * @cos(theta), 10 * @sin(phi) * @sin(theta), 10 * @cos(phi) });
+        }
+    }
+    try points.append(allocator, .{ 0, 0, -10 });
+    const last: u32 = @intCast(points.items.len - 1);
+    const ring = struct {
+        fn at(band: usize, j: usize, n: usize) u32 {
+            return @intCast(1 + (band - 1) * n + (j % n));
+        }
+    }.at;
+    for (0..around) |j| try triangles.append(allocator, .{ 0, ring(1, j, around), ring(1, j + 1, around) });
+    for (1..bands - 1) |i| for (0..around) |j| {
+        try triangles.append(allocator, .{ ring(i, j, around), ring(i + 1, j, around), ring(i + 1, j + 1, around) });
+        try triangles.append(allocator, .{ ring(i, j, around), ring(i + 1, j + 1, around), ring(i, j + 1, around) });
+    };
+    for (0..around) |j| try triangles.append(allocator, .{ last, ring(bands - 1, j + 1, around), ring(bands - 1, j, around) });
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var sphere = try primitives.polyhedron(allocator, tol, points.items, triangles.items, &diag);
+    sphere.deinit();
+    const steps = 4 * bands * bands;
+    var outline: std.ArrayList(Vec2) = .empty;
+    defer outline.deinit(allocator);
+    try outline.appendSlice(allocator, &.{ .{ 0, 0 }, .{ @floatFromInt(steps), 0 } });
+    for (0..steps) |k| {
+        const x: f64 = @floatFromInt(steps - k);
+        const y: f64 = @floatFromInt(k + 1);
+        try outline.appendSlice(allocator, &.{ .{ x, y }, .{ x - 1, y } });
+    }
+    var sheet = try primitives.polygon(allocator, tol, outline.items, &diag);
+    defer sheet.deinit();
+    var stairs = try sweep.extrude(allocator, &sheet, .{ 0, 0, 5 }, .{}, &diag);
+    stairs.deinit();
+}
+
 /// A star polygon of `n` points, alternating radii 10 and 6, triangulated.
 fn starTriangulated(n: usize) !void {
     const allocator = talloc.allocator();
@@ -399,7 +455,16 @@ test "Complexity: a point's rays at a plate of many holes" {
 test "Complexity: the hull of points on a sphere" {
     talloc.begin();
     defer talloc.end();
-    try expectGrowth(hullOf, HULL_POINTS, 4 * HULL_POINTS, &.{ .bvh_visits, .walk_steps, .check_pairs, .hull_steps }, &.{});
+    try expectGrowth(hullOf, HULL_POINTS, 4 * HULL_POINTS, &.{ .bvh_visits, .walk_steps, .check_pairs, .hull_steps, .set_steps }, &.{});
+}
+
+test "Complexity: the interner's sets of a sphere's facets and a staircase's sides grow near linearly in them" {
+    // Asked through one tree of every item's box, a facet's plane met its neighbours' boxes
+    // over a patch that grows with the sphere's facets (a hundred at 4,000 facets, all apart
+    // by their angle), and a group's members are each measured over the whole group
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(setsOf, SET_BANDS, 2 * SET_BANDS, &.{ .set_steps, .bvh_visits }, &.{});
 }
 
 test "Complexity: a star polygon's triangulation grows near linearly in its points" {

@@ -72,6 +72,12 @@ const KeyGrid = struct {
         try self.welder.near(allocator, self.keys.items, key, reach, out);
     }
 
+    /// Room for `count` more keys: a set's records, added at once.
+    fn ensureUnusedCapacity(self: *KeyGrid, allocator: std.mem.Allocator, count: usize) Error!void {
+        try self.keys.ensureUnusedCapacity(allocator, count);
+        try self.welder.ensureUnusedCapacity(allocator, count);
+    }
+
     fn add(self: *KeyGrid, allocator: std.mem.Allocator, key: Vec3) Error!void {
         try self.keys.append(allocator, key);
         errdefer _ = self.keys.pop();
@@ -215,6 +221,8 @@ pub const Interner = struct {
         intern_set.lines(allocator, self.tol, pieces, &decided) catch |err| return self.setError(err, decided.refused);
         const refs = try allocator.alloc(CurveRef, decided.records.items.len);
         defer allocator.free(refs);
+        try g.lines.ensureUnusedCapacity(allocator, refs.len);
+        try self.lines.ensureUnusedCapacity(allocator, refs.len);
         for (decided.records.items, refs) |record, *ref| {
             ref.* = try g.addLine(allocator, record);
             try self.lines.add(allocator, canonical.lineKey(record, self.keyOrigin(record.o)));
@@ -235,6 +243,8 @@ pub const Interner = struct {
         intern_set.planes(allocator, self.tol, faces, &decided) catch |err| return self.setError(err, decided.refused);
         const refs = try allocator.alloc(SurfaceRef, decided.records.items.len);
         defer allocator.free(refs);
+        try g.planes.ensureUnusedCapacity(allocator, refs.len);
+        try self.planes.ensureUnusedCapacity(allocator, refs.len);
         for (decided.records.items, refs) |record, *ref| {
             ref.* = try g.addPlane(allocator, record);
             try self.planes.add(allocator, canonical.planeKey(record, self.keyOrigin(record.frame.origin)));

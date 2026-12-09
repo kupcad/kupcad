@@ -40,6 +40,8 @@ const surfaces = @import("../geometry/surfaces.zig");
 const canonical = @import("../geometry/canonical.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const bvh = @import("bvh.zig");
+const scan = @import("scan.zig");
+const work = @import("../work.zig");
 const Vec3 = vec.Vec3;
 const Line = curves.Line;
 const Plane = surfaces.Plane;
@@ -54,6 +56,32 @@ const EXTREME_REACHES: f64 = 4;
 /// How far past the zone the search for an item a record may hold reaches, in the largest
 /// bands: one for the comparison's band, one for the search's own rounding.
 const SEARCH_BANDS: f64 = 2;
+/// How far the chord about a record's direction the search takes is widened past the
+/// rounding of the angle's measure and of the directions made unit (each 1e-15 or less):
+/// what the search's bound rests on (`Index`), and far under what would add an item.
+const DIRECTION_SLACK: f64 = 1e-12;
+/// The most a record's direction may differ from unit length for the search by direction:
+/// past it the search asks every item, as a scan does (`Index.init`).
+const MAX_DIRECTION_DEVIATION: f64 = 1e-6;
+/// The largest chord the search by direction takes; past it (an angular tolerance of
+/// about 0.005) every item is asked.
+const MAX_DIRECTION_CHORD: f64 = 0.1;
+/// A direction cell's width in chords: the box a query takes about a direction, a chord
+/// each side, spans at most two cells along each axis.
+const DIRECTION_CELL_CHORDS: f64 = 4;
+/// The most direction cells a set's grid has an item (every cell a count, so a lookup is
+/// an index): a smaller set's cells are widened until it holds.
+const DIRECTION_CELLS_PER_ITEM: usize = 32;
+/// How much a set's cells are widened at a time, and the widest they get: the cells about
+/// a direction and about its reverse, a chord and a cell past each, stay apart (a unit
+/// direction lies 0.577 or more from its reverse along some axis), so no item is met
+/// twice.
+const DIRECTION_CELL_GROWTH: f64 = 1.25;
+const MAX_DIRECTION_CELL: f64 = 0.25;
+/// The items of one direction cell past which they are searched by a tree of their boxes,
+/// not one by one: many parallel items (a prism's uprights, a polyhedron's edges along one
+/// way round its rings).
+const TREE_CELL: usize = 16;
 
 pub const Error = error{
     OutOfMemory,
@@ -98,7 +126,11 @@ pub fn planes(allocator: std.mem.Allocator, tol: Tolerance, faces: []const Face,
 }
 
 /// A record holding an item: its comparisons, and the largest distance of the item's
-/// points from it with that distance's band.
+/// points from it with that distance's band. Once a comparison is apart the record holds
+/// nothing whatever the rest say (`canonical.Tally`), and an apart record's distance is
+/// read nowhere (`Set.decideGroup` reads the same and the at-tolerance records'), so the
+/// measuring stops there: an item's points are measured only once its direction is
+/// parallel, and a group's members only while each holds.
 const Held = struct {
     tally: canonical.Tally = .{},
     stray: f64 = 0,
@@ -122,11 +154,13 @@ const LineKind = struct {
         return Line.through(item[0], item[1]).?;
     }
 
-    /// `line` holding `piece` of direction `d` (`canonical.holdsPiece`).
+    /// `line` holding `piece` of direction `d` (`canonical.holdsPiece`), its ends not
+    /// measured where the directions are apart (`Held`).
     fn holds(line: Record, piece: Item, d: Vec3, tol: Tolerance, held: *Held) void {
+        held.tally.add(canonical.parallel(line.d, d, tol));
+        if (held.tally.apart) return;
         const scale = canonical.magnitude(&.{ line.o, piece[0], piece[1] });
         const c = canonical.holdsPiece(line, d, piece[0], piece[1], scale, tol);
-        held.tally.add(c[0]);
         held.distance(c[1]);
         held.distance(c[2]);
     }
@@ -141,9 +175,12 @@ const LineKind = struct {
         return b;
     }
 
-    /// The items whose boxes, grown by `reach`, `line` passes through over the whole set's
-    /// box `all`.
-    fn near(tree: *const bvh.Bvh, all: Box3, line: Record, reach: f64, out: *std.ArrayList(u32)) void {
+    /// The search for the items a line may hold: its stretch over the whole set's box,
+    /// past it by the reach.
+    const Query = bvh.Segment;
+
+    /// `line`'s search over the whole set's box `all`, `reach` past it.
+    fn query(all: Box3, line: Record, reach: f64) Query {
         var lo = std.math.inf(f64);
         var hi = -std.math.inf(f64);
         for (0..8) |k| {
@@ -156,7 +193,17 @@ const LineKind = struct {
             lo = @min(lo, t);
             hi = @max(hi, t);
         }
-        tree.querySegment(line.o, line.d, lo - reach, hi + reach, reach, out, collect);
+        return bvh.Segment.init(line.o, line.d, lo - reach, hi + reach);
+    }
+
+    /// Whether the search passes through `grown` (an item's box, grown by the reach).
+    fn meets(grown: Box3, q: Query) bool {
+        return q.meets(grown);
+    }
+
+    /// The items of `tree` whose boxes, grown by `reach`, the search passes through.
+    fn inTree(tree: *const bvh.Bvh, q: Query, reach: f64, ctx: anytype, comptime visit: fn (@TypeOf(ctx), u32) bool) void {
+        tree.querySegment(q.origin, q.dir, q.lo, q.hi, reach, ctx, visit);
     }
 
     /// Whether lines `a` and `b` are one line over the group to rounding: `b` through `a`'s
@@ -219,10 +266,14 @@ const PlaneKind = struct {
     }
 
     /// `plane` holding the face `item` of normal `n`: parallel within the angle, and every
-    /// corner within the zone (`canonical.planeHolds`).
+    /// corner within the zone (`canonical.planeHolds`), no corner measured past one apart
+    /// (`Held`).
     fn holds(plane: Record, item: Item, n: Vec3, tol: Tolerance, held: *Held) void {
-        held.tally.add(canonical.Comparison.angle(1.0 - @abs(vec.dot(plane.frame.z, n)), tol.angle));
-        for (item.holds) |p| held.distance(canonical.planeHolds(plane, p, tol));
+        held.tally.add(canonical.parallel(plane.frame.z, n, tol));
+        for (item.holds) |p| {
+            if (held.tally.apart) return;
+            held.distance(canonical.planeHolds(plane, p, tol));
+        }
     }
 
     fn direction(record: Record) Vec3 {
@@ -235,10 +286,23 @@ const PlaneKind = struct {
         return b;
     }
 
-    /// The items whose boxes, grown by `reach`, `plane` passes through.
-    fn near(tree: *const bvh.Bvh, all: Box3, plane: Record, reach: f64, out: *std.ArrayList(u32)) void {
+    /// The search for the items a plane may hold: the plane itself.
+    const Query = struct { origin: Vec3, normal: Vec3 };
+
+    fn query(all: Box3, plane: Record, reach: f64) Query {
         _ = all;
-        tree.queryPlane(plane.frame.origin, plane.frame.z, reach, out, collect);
+        _ = reach;
+        return .{ .origin = plane.frame.origin, .normal = plane.frame.z };
+    }
+
+    /// Whether the plane meets `grown` (an item's box, grown by the reach).
+    fn meets(grown: Box3, q: Query) bool {
+        return bvh.planeMeetsBox(grown, q.origin, q.normal);
+    }
+
+    /// The items of `tree` whose boxes, grown by `reach`, the plane meets.
+    fn inTree(tree: *const bvh.Bvh, q: Query, reach: f64, ctx: anytype, comptime visit: fn (@TypeOf(ctx), u32) bool) void {
+        tree.queryPlane(q.origin, q.normal, reach, ctx, visit);
     }
 
     /// Whether planes `a` and `b` are one plane over the group to rounding: `b` through
@@ -283,15 +347,200 @@ const PlaneKind = struct {
     }
 };
 
-/// `near`'s visit: each item met, into a list with room for every item.
-fn collect(out: *std.ArrayList(u32), item: u32) bool {
-    out.appendAssumeCapacity(item);
-    return true;
+/// The items a set's record may hold, by direction and then by box (`Set.link`): a record
+/// holds an item only parallel to it within the angle, `1 − |cos|` within it and its band
+/// (`canonical.parallel`), so the item's direction made unit lies within a chord of the
+/// record's or of its reverse, √(2·(angle + band + rounding)), widened by the directions'
+/// distance from unit length. The directions, each turned to the upper half (z ≥ 0, so a
+/// direction and its reverse are one), are counted into the cells of a grid a few chords
+/// wide over the half ball, each cell a range of the items by cell (a lookup an index, no
+/// hash); a query visits the cells about the record's direction turned so, and about its
+/// reverse where that reaches the upper half (a record within a chord of z = 0), and of
+/// their items those whose boxes, grown by the reach, the record's search meets (one by
+/// one, or by a tree of a cell's boxes where it holds many). Every item it leaves is one
+/// the record's direction is apart from, which holds nothing (`Held`), and every item it
+/// gives one a tree of every box would: an index answers what a scan does (`scan.zig`),
+/// which a test's reference scan asks of every item's box in index order, as the tree of
+/// every box did (2026-12-10: asked through one tree, a sphere's faces each met a hundred
+/// boxes, the planes of their neighbours, all apart by their angle).
+fn Index(comptime Kind: type) type {
+    return struct {
+        const Self = @This();
+
+        boxes: []const Box3,
+        /// Each cell's first item in `order`, the next cell's its end (`cells + 1`).
+        starts: []u32 = &.{},
+        /// The items, by cell, each cell's in index order.
+        order: []u32 = &.{},
+        /// The trees of the cells holding more than `TREE_CELL` items, by cell.
+        trees: std.ArrayList(bvh.Bvh) = .empty,
+        tree_of: std.AutoHashMapUnmanaged(u32, u32) = .empty,
+        /// The chord about a direction a query takes, a cell's width, the grid's least cell
+        /// along x and y (z's is 0), and its cells along each axis.
+        chord: f64 = 0,
+        width: f64 = 0,
+        low: [2]i64 = .{ 0, 0 },
+        size: [3]i64 = .{ 0, 0, 0 },
+        /// Directions the cells cannot answer for (too far from unit length, or an angle too
+        /// wide): every item asked.
+        every: bool = true,
+
+        fn init(allocator: std.mem.Allocator, tol: Tolerance, own: []const Kind.Record, boxes: []const Box3) Error!Self {
+            var self: Self = .{ .boxes = boxes };
+            errdefer self.deinit(allocator);
+            var deviation: f64 = 0;
+            for (own) |record| {
+                const off = @abs(vec.length(Kind.direction(record)) - 1);
+                if (!(off <= MAX_DIRECTION_DEVIATION)) return self;
+                deviation = @max(deviation, off);
+            }
+            // Not apart: `1 − |cos|` of the two as measured within the limit and its band
+            const parallel = canonical.Comparison.angle(0, tol.angle);
+            const chord = @sqrt(2 * (parallel.limit + parallel.band + DIRECTION_SLACK + 3 * deviation)) + DIRECTION_SLACK;
+            if (!(chord <= MAX_DIRECTION_CHORD)) return self;
+            self.every = false;
+            self.chord = chord;
+            // The cells over the half ball and a chord past it, widened for a small set
+            self.width = DIRECTION_CELL_CHORDS * chord;
+            var cells: usize = undefined;
+            while (true) {
+                const least = self.at(-1 - chord);
+                const most = self.at(1 + chord);
+                self.low = .{ least, least };
+                self.size = .{ most - least + 1, most - least + 1, most + 1 };
+                cells = @intCast(self.size[0] * self.size[1] * self.size[2]);
+                if (cells <= DIRECTION_CELLS_PER_ITEM * @max(own.len, 1) or self.width * DIRECTION_CELL_GROWTH > MAX_DIRECTION_CELL) break;
+                self.width *= DIRECTION_CELL_GROWTH;
+            }
+            // Each cell's count, then where its items end, then its items in index order
+            // placed back from there
+            self.starts = try allocator.alloc(u32, cells + 1);
+            @memset(self.starts, 0);
+            for (own) |record| self.starts[self.cellOf(unit(record))] += 1;
+            var total: u32 = 0;
+            for (self.starts) |*start| {
+                total += start.*;
+                start.* = total;
+            }
+            self.order = try allocator.alloc(u32, own.len);
+            var i = own.len;
+            while (i > 0) {
+                i -= 1;
+                const start = &self.starts[self.cellOf(unit(own[i]))];
+                start.* -= 1;
+                self.order[start.*] = @intCast(i);
+            }
+            for (0..cells) |k| {
+                const items = self.order[self.starts[k]..self.starts[k + 1]];
+                if (items.len <= TREE_CELL) continue;
+                const cell_boxes = try allocator.alloc(Box3, items.len);
+                defer allocator.free(cell_boxes);
+                for (cell_boxes, items) |*b, item| b.* = boxes[item];
+                try self.trees.ensureUnusedCapacity(allocator, 1);
+                try self.tree_of.put(allocator, @intCast(k), @intCast(self.trees.items.len));
+                self.trees.appendAssumeCapacity(try bvh.Bvh.build(allocator, cell_boxes));
+            }
+            return self;
+        }
+
+        fn deinit(self: *Self, allocator: std.mem.Allocator) void {
+            for (self.trees.items) |*tree| tree.deinit(allocator);
+            self.trees.deinit(allocator);
+            self.tree_of.deinit(allocator);
+            allocator.free(self.order);
+            allocator.free(self.starts);
+            self.* = undefined;
+        }
+
+        /// A record's direction made unit, turned to the upper half.
+        fn unit(record: Kind.Record) Vec3 {
+            const d = vec.normalized(Kind.direction(record)).?;
+            return if (d[2] < 0) vec.neg(d) else d;
+        }
+
+        /// The cell a coordinate falls in along an axis: over the width, floored (within
+        /// ±(1 + chord) / width, which the chord and the angle's band bound).
+        fn at(self: *const Self, x: f64) i64 {
+            return @intFromFloat(@floor(x / self.width));
+        }
+
+        /// The cell of a unit direction in the upper half, by index.
+        fn cellOf(self: *const Self, u: Vec3) usize {
+            return self.index(self.at(u[0]), self.at(u[1]), self.at(u[2]));
+        }
+
+        fn index(self: *const Self, x: i64, y: i64, z: i64) usize {
+            return @intCast((z * self.size[1] + (y - self.low[1])) * self.size[0] + (x - self.low[0]));
+        }
+
+        /// A cell's tree's visit: its items are the cell's range, in order.
+        const InCell = struct {
+            out: *std.ArrayList(u32),
+            items: []const u32,
+
+            fn visit(self: *const InCell, k: u32) bool {
+                self.out.appendAssumeCapacity(self.items[k]);
+                return true;
+            }
+        };
+
+        /// The items `record` (searching by `q`) may hold, into `out` (room for every
+        /// item), each once, the record's own item among them.
+        fn near(self: *const Self, record: Kind.Record, q: Kind.Query, reach: f64, out: *std.ArrayList(u32)) void {
+            if (scan.scanning() or self.every) {
+                for (self.boxes, 0..) |b, j| {
+                    work.add(.set_steps, 1);
+                    if (Kind.meets(b.inflated(reach), q)) out.appendAssumeCapacity(@intCast(j));
+                }
+                return;
+            }
+            const u = unit(record);
+            // About the direction and about its reverse: the cells either way are apart
+            // (`MAX_DIRECTION_CELL`), so no item is met twice; no direction lies under
+            // z = 0, nor past the grid
+            for ([2]Vec3{ u, vec.neg(u) }) |d| {
+                var lo: [3]i64 = undefined;
+                var hi: [3]i64 = undefined;
+                for (0..3) |axis| {
+                    lo[axis] = self.at(d[axis] - self.chord);
+                    hi[axis] = self.at(d[axis] + self.chord);
+                }
+                lo = .{ @max(lo[0], self.low[0]), @max(lo[1], self.low[1]), @max(lo[2], 0) };
+                hi = .{ @min(hi[0], self.low[0] + self.size[0] - 1), @min(hi[1], self.low[1] + self.size[1] - 1), @min(hi[2], self.size[2] - 1) };
+                var z = lo[2];
+                while (z <= hi[2]) : (z += 1) {
+                    var y = lo[1];
+                    while (y <= hi[1]) : (y += 1) {
+                        var x = lo[0];
+                        while (x <= hi[0]) : (x += 1) {
+                            const k = self.index(x, y, z);
+                            const items = self.order[self.starts[k]..self.starts[k + 1]];
+                            if (items.len > TREE_CELL) {
+                                const in_cell: InCell = .{ .out = out, .items = items };
+                                Kind.inTree(&self.trees.items[self.tree_of.get(@intCast(k)).?], q, reach, &in_cell, InCell.visit);
+                                continue;
+                            }
+                            for (items) |j| {
+                                work.add(.set_steps, 1);
+                                if (Kind.meets(self.boxes[j].inflated(reach), q)) out.appendAssumeCapacity(j);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
 }
 
+/// The root of `k`'s group, halving the path to it on the way (Tarjan's path halving):
+/// every item still leads to the same root, so the groups and their least members are
+/// those the links make, in near-constant time a find.
 fn componentOf(root: []u32, k: u32) u32 {
     var r = k;
-    while (root[r] != r) r = root[r];
+    while (root[r] != r) {
+        root[r] = root[root[r]];
+        r = root[r];
+    }
     return r;
 }
 
@@ -302,14 +551,18 @@ fn unite(root: []u32, a: u32, b: u32) void {
     if (ra != rb) root[@max(ra, rb)] = @min(ra, rb);
 }
 
-/// Items by their group (`root`, its least item), then by index.
-fn byGroup(root: []const u32, a: u32, b: u32) bool {
-    if (root[a] != root[b]) return root[a] < root[b];
-    return a < b;
-}
-
 /// A link at the tolerance to rounding: item `a`'s record holding item `b` only to it.
-const AtBand = struct { a: u32, b: u32, at: canonical.Comparison };
+const AtBand = struct {
+    a: u32,
+    b: u32,
+    at: canonical.Comparison,
+
+    /// By the record's item, then the held item's: the order a scan asks them in.
+    fn before(_: void, x: AtBand, y: AtBand) bool {
+        if (x.a != y.a) return x.a < y.a;
+        return x.b < y.b;
+    }
+};
 
 /// A member's record as the group's: its verdict over every member, and how far the
 /// farthest point lies off it, with that distance's band.
@@ -344,23 +597,38 @@ fn Set(comptime Kind: type) type {
             for (at_band.items) |x| {
                 if (root[x.a] != root[x.b]) return refuse(out, x.at);
             }
-            // Each group's members, by its least member (its root), then by index
+            // Each group's members, by its least member (its root), then by index: counted
+            // by root (`index_of` each root's count, then where its members start)
             const members = try allocator.alloc(u32, n);
             defer allocator.free(members);
-            for (members, 0..) |*m, i| m.* = @intCast(i);
-            std.mem.sort(u32, members, @as([]const u32, root), byGroup);
+            const index_of = try allocator.alloc(u32, n);
+            defer allocator.free(index_of);
+            @memset(index_of, 0);
+            for (root) |r| index_of[r] += 1;
+            var start: u32 = 0;
+            for (index_of) |*at| {
+                const count = at.*;
+                at.* = start;
+                start += count;
+            }
+            for (root, 0..) |r, i| {
+                members[index_of[r]] = @intCast(i);
+                index_of[r] += 1;
+            }
             // Each group's record, by its root: one record, or none (each member its own)
             const decided = try allocator.alloc(?Record, n);
             defer allocator.free(decided);
             @memset(decided, null);
             var candidates: std.ArrayList(Candidate) = .empty;
             defer candidates.deinit(allocator);
+            var tied: std.ArrayList(u32) = .empty;
+            defer tied.deinit(allocator);
             var lo: usize = 0;
             while (lo < n) {
                 var hi = lo + 1;
                 while (hi < n and root[members[hi]] == root[members[lo]]) hi += 1;
                 if (hi - lo > 1) {
-                    decided[root[members[lo]]] = switch (try decideGroup(allocator, tol, items, own, members[lo..hi], &candidates)) {
+                    decided[root[members[lo]]] = switch (try decideGroup(allocator, tol, items, own, members[lo..hi], &candidates, &tied)) {
                         .separate => null,
                         .one => |record| record,
                         .refused => |at| return refuse(out, at),
@@ -369,20 +637,19 @@ fn Set(comptime Kind: type) type {
                 lo = hi;
             }
             // The records in the order of the items first taking them
-            const index_of = try allocator.alloc(u32, n);
-            defer allocator.free(index_of);
+            try out.records.ensureTotalCapacity(allocator, n);
             @memset(index_of, std.math.maxInt(u32));
             for (0..n) |i| {
                 const g = root[i];
                 if (decided[g]) |record| {
                     if (index_of[g] == std.math.maxInt(u32)) {
                         index_of[g] = @intCast(out.records.items.len);
-                        try out.records.append(allocator, record);
+                        out.records.appendAssumeCapacity(record);
                     }
                     out.of.items[i] = index_of[g];
                 } else {
                     out.of.items[i] = @intCast(out.records.items.len);
-                    try out.records.append(allocator, own[i]);
+                    out.records.appendAssumeCapacity(own[i]);
                 }
             }
         }
@@ -394,6 +661,7 @@ fn Set(comptime Kind: type) type {
 
         /// `record` holding the item `m` of the set.
         fn holding(tol: Tolerance, items: []const Item, own: []const Record, record: Record, m: u32, held: *Held) void {
+            work.add(.set_steps, 1);
             Kind.holds(record, items[m], Kind.direction(own[m]), tol, held);
         }
 
@@ -411,17 +679,19 @@ fn Set(comptime Kind: type) type {
                 b.* = Kind.box(item);
                 all = all.merge(b.*);
             }
-            var tree = try bvh.Bvh.build(allocator, boxes);
-            defer tree.deinit(allocator);
+            var index = try Index(Kind).init(allocator, tol, own, boxes);
+            defer index.deinit(allocator);
             var near: std.ArrayList(u32) = .empty;
             defer near.deinit(allocator);
             try near.ensureTotalCapacity(allocator, n);
             for (own, 0..) |record, i| {
                 near.clearRetainingCapacity();
-                Kind.near(&tree, all, record, reach, &near);
-                std.mem.sort(u32, near.items, {}, std.sort.asc(u32));
+                index.near(record, Kind.query(all, record, reach), reach, &near);
                 for (near.items) |j| {
                     if (j == i) continue;
+                    // Two items of one group already: whatever the record says joins
+                    // nothing, and a link at the tolerance within a group refuses nothing
+                    if (componentOf(root, @intCast(i)) == componentOf(root, j)) continue;
                     var held: Held = .{};
                     holding(tol, items, own, record, j, &held);
                     switch (held.tally.verdict()) {
@@ -431,20 +701,26 @@ fn Set(comptime Kind: type) type {
                     }
                 }
             }
+            // The groups are the links' whatever order they are found in; the links at the
+            // tolerance are read in a scan's order, the first between two groups refused
+            std.mem.sort(AtBand, at_band.items, {}, AtBand.before);
         }
 
         /// `record` as the group's, its verdict over every member (`member` the one it is
         /// measured as).
         fn measure(tol: Tolerance, items: []const Item, own: []const Record, members: []const u32, member: u32, record: Record) Candidate {
             var held: Held = .{};
-            for (members) |m| holding(tol, items, own, record, m, &held);
+            for (members) |m| {
+                holding(tol, items, own, record, m, &held);
+                if (held.tally.apart) break;
+            }
             return .{ .member = member, .verdict = held.tally.verdict(), .stray = held.stray, .band = held.band };
         }
 
         /// The group's one record; separate where no member's record holds the whole group
         /// (each member keeps its own); refused where the choice hangs on a comparison at
         /// the tolerance to rounding, or the record a tie names does not hold the group.
-        fn decideGroup(allocator: std.mem.Allocator, tol: Tolerance, items: []const Item, own: []const Record, members: []const u32, candidates: *std.ArrayList(Candidate)) Error!Decision {
+        fn decideGroup(allocator: std.mem.Allocator, tol: Tolerance, items: []const Item, own: []const Record, members: []const u32, candidates: *std.ArrayList(Candidate), tied: *std.ArrayList(u32)) Error!Decision {
             candidates.clearRetainingCapacity();
             for (members) |c| try candidates.append(allocator, measure(tol, items, own, members, c, own[c]));
             // The nearest of the members' records holding the group
@@ -466,8 +742,7 @@ fn Set(comptime Kind: type) type {
                 else => {},
             };
             // The members whose records tie with the nearest
-            var tied: std.ArrayList(u32) = .empty;
-            defer tied.deinit(allocator);
+            tied.clearRetainingCapacity();
             var other: ?Candidate = null;
             for (candidates.items) |c| {
                 if (c.verdict != .same or !canonical.tieToRounding(tol, c.stray, best.stray)) continue;

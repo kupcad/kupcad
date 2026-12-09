@@ -29,6 +29,7 @@ const grid = @import("spatial/grid.zig");
 const scan = @import("spatial/scan.zig");
 const weld_set = @import("spatial/weld_set.zig");
 const intern = @import("spatial/intern.zig");
+const intern_set = @import("spatial/intern_set.zig");
 const Interner = intern.Interner;
 const bvh = @import("spatial/bvh.zig");
 const primitives = @import("construct/primitives.zig");
@@ -70,6 +71,20 @@ const COMB_TEETH = 20;
 const COMB_TOOTH: f64 = 0.5;
 const NEAR_TIP_X: f64 = 5;
 const NEAR_BASE = [2]Vec2{ .{ 6, -5 }, .{ 4, -5 } };
+/// The interner's sets: sets per place and way round, and items a set (a family of many
+/// parallel items, past a direction cell's tree, `intern_set.TREE_CELL`).
+const SETS = 24;
+const SET_ITEMS = 60;
+/// The spreads of a set's items across their line or plane, in zones: one record jittered
+/// within the zone, about it, past it, and apart.
+const SET_SPREADS = [_]f64{ 0, 0.5, 1.5, 4 };
+/// The sets' directions' tilts, in the angular tolerance's chord (`√(2·angle)`): within it,
+/// at it to a part in 1e9 either side, past it, and either side of z = 0, where the search
+/// by direction turns a direction to its reverse: so little (1e-4 and 3e-5 chords) that
+/// items either side still lie within the zone of one line or plane, and link.
+/// A short item's length: tilted by the angle (0.014), its far end 2.8e-6 off.
+const SET_SHORT: f64 = 2e-4;
+const SET_TILTS = [_]f64{ 0, 1e-4, -1e-4, 3e-5, -3e-5, 0.3, -0.3, 0.5, -0.5, 1 - 1e-9, 1 + 1e-9, -(1 - 1e-9), 2 };
 
 /// The adversarial points about `base` for queries of `radius` in cells `cell` wide: on
 /// cells' boundaries and a rounding either side, at the radius from a boundary point along
@@ -685,5 +700,93 @@ test "index vs scan: hulls of points copied and jittered about the zone, whose i
         const case: Hull = .{ .base = base, .mirror = mirror, .seed = SEED + seed };
         errdefer std.debug.print("hull at {any}, mirror {d}, seed {d}\n", .{ base, mirror, seed });
         try expectScanAlike(case, Hull.run);
+    };
+}
+
+/// The outcome of a set decided, as words: each record's bits and each item's record, or
+/// the refusal and what it measured.
+fn setOutcome(comptime Record: type, allocator: std.mem.Allocator, decided: anyerror!void, out: *const intern_set.Decided(Record), words: *std.ArrayList(u64)) !void {
+    decided catch |e| switch (e) {
+        error.AtTolerance => {
+            try words.appendSlice(allocator, &.{ std.math.maxInt(u64), @bitCast(out.refused.?.measured), @bitCast(out.refused.?.limit) });
+            return;
+        },
+        else => return e,
+    };
+    for (out.records.items) |r| {
+        const points: []const Vec3 = if (Record == curves.Line) &.{ r.o, r.d } else &.{ r.frame.origin, r.frame.x, r.frame.y, r.frame.z };
+        for (points) |p| for (p) |c| try words.append(allocator, @bitCast(c));
+        if (Record == curves.Line) {
+            const known = r.known orelse [2]f64{ std.math.nan(f64), std.math.nan(f64) };
+            for (known) |c| try words.append(allocator, @bitCast(c));
+        }
+    }
+    for (out.of.items) |k| try words.append(allocator, k);
+}
+
+/// A unit direction turned from `d` towards `across` (unit, perpendicular to it) by `tilt`
+/// chords of the angular tolerance.
+fn tilted(d: Vec3, across: Vec3, tilt: f64) Vec3 {
+    return vec.normalized(vec.addScaled(d, across, tilt * @sqrt(2 * tol.angle))).?;
+}
+
+test "index vs scan: the interner's sets decide what a scan of every item's box would: parallel families past a cell's tree, at the angle to a part in 1e9, either side of z = 0, coplanar, far out, mirrored" {
+    // The sets' search takes the items by direction, then by box (`intern_set.Index`): the
+    // records, which items share them and the refusals must be a scan's, which asks every
+    // item whose box the record's search meets
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    const z = tol.zone;
+    // Two ways a family runs: along x (its tilts towards z cross z = 0) and slanting
+    const ways = [_][2]Vec3{ .{ vec.X3, vec.Z3 }, .{ vec.normalized(.{ 0.6, 0.8, 0 }).?, vec.Z3 } };
+    for (BASES[0..2]) |base| for ([_]f64{ 1, -1 }) |sign| for (0..SETS) |set| {
+        errdefer std.debug.print("at {any}, sign {d}, set {d}\n", .{ base, sign, set });
+        const seed = SEED + 7 + set;
+        const spread = SET_SPREADS[set % SET_SPREADS.len] * z;
+        var words: [2][2]std.ArrayList(u64) = .{ .{ .empty, .empty }, .{ .empty, .empty } };
+        defer for (&words) |*w| for (w) |*l| l.deinit(allocator);
+        for (0..2) |run| {
+            scan.reference = run == 1;
+            defer scan.reference = false;
+            var draws = std.Random.DefaultPrng.init(seed);
+            const d = draws.random();
+            var pieces: [SET_ITEMS]intern_set.Piece = undefined;
+            var corners: [SET_ITEMS][3]Vec3 = undefined;
+            var faces: [SET_ITEMS]intern_set.Face = undefined;
+            for (0..SET_ITEMS) |k| {
+                const way = ways[(set / 4 + k) % ways.len];
+                // Tilted towards z, or every other item towards a random side, so a tilt of
+                // a chord lands anywhere about a direction cell's boundaries
+                const turn = if (k % 2 == 0) 0 else d.float(f64) * 2 * std.math.pi;
+                const across = vec.add(vec.scale(way[1], @cos(turn)), vec.scale(vec.cross(way[1], way[0]), @sin(turn)));
+                const along = tilted(way[0], across, SET_TILTS[d.uintLessThan(usize, SET_TILTS.len)]);
+                const side = vec.cross(way[1], along);
+                const at: Vec3 = vec.add(base, .{ sign * (@as(f64, @floatFromInt(k % 7)) + (d.float(f64) - 0.5) * spread), (d.float(f64) - 0.5) * spread, (d.float(f64) - 0.5) * spread });
+                // Long, or so short that tilted by the whole angle its far end still lies
+                // within the zone of a line or plane it starts on
+                const length = if (d.boolean()) 0.5 + d.float(f64) else SET_SHORT;
+                pieces[k] = .{ at, vec.addScaled(at, .{ sign * along[0], along[1], along[2] }, length) };
+                // A face whose normal is the tilted direction, its corners off its plane by
+                // up to the spread
+                const n: Vec3 = .{ sign * along[0], along[1], along[2] };
+                const u = vec.normalized(vec.cross(n, way[1])) orelse side;
+                const v = vec.cross(n, u);
+                corners[k] = .{
+                    at,
+                    vec.addScaled(vec.addScaled(at, u, length), n, (d.float(f64) - 0.5) * spread),
+                    vec.addScaled(vec.addScaled(at, v, length), n, (d.float(f64) - 0.5) * spread),
+                };
+                faces[k] = .{ .frame = geometry.Frame.init(at, u, n), .holds = &corners[k] };
+            }
+            var lines: intern_set.Decided(curves.Line) = .{};
+            defer lines.deinit(allocator);
+            try setOutcome(curves.Line, allocator, intern_set.lines(allocator, tol, &pieces, &lines), &lines, &words[run][0]);
+            var planes: intern_set.Decided(surfaces.Plane) = .{};
+            defer planes.deinit(allocator);
+            try setOutcome(surfaces.Plane, allocator, intern_set.planes(allocator, tol, &faces, &planes), &planes, &words[run][1]);
+        }
+        try testing.expectEqualSlices(u64, words[0][0].items, words[1][0].items);
+        try testing.expectEqualSlices(u64, words[0][1].items, words[1][1].items);
     };
 }

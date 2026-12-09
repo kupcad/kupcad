@@ -182,6 +182,13 @@ fn oneMinusAbsCos(a: Vec3, b: Vec3) f64 {
     return 1.0 - @abs(vec.dot(a, b));
 }
 
+/// Unit directions `a` and `b` parallel either way within the angle: `1 − |cos|` against
+/// it. What a set's record asks first of an item (`spatial/intern_set.zig`, `holdsPiece`'s
+/// first comparison), before its points.
+pub fn parallel(a: Vec3, b: Vec3, tol: Tolerance) Comparison {
+    return Comparison.angle(oneMinusAbsCos(a, b), tol.angle);
+}
+
 /// The point of the line nearest `at`, from `at`: the same for the same line however it is
 /// placed or directed.
 pub fn lineKey(line: curves.Line, at: Vec3) Vec3 {
@@ -218,7 +225,7 @@ pub fn sameLine(a: curves.Line, b: curves.Line, at: Vec3, p: Vec3, q: Vec3, tol:
 /// no first.
 pub fn holdsPiece(a: curves.Line, d: Vec3, p: Vec3, q: Vec3, scale: f64, tol: Tolerance) [3]Comparison {
     return .{
-        Comparison.angle(oneMinusAbsCos(a.d, d), tol.angle),
+        parallel(a.d, d, tol),
         Comparison.distance(lineOffset(a, p), tol.zone, scale),
         Comparison.distance(lineOffset(a, q), tol.zone, scale),
     };

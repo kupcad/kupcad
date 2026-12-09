@@ -34,6 +34,29 @@ const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
 const TWO_PI = geometry.TWO_PI;
 const PI = std.math.pi;
+/// The odd multiplier a decided record's key's words are folded in by (the 64-bit golden
+/// ratio), and MurmurHash3's two finaliser multipliers (`hashWords`).
+const WORD_SPREAD: u64 = 0x9E3779B97F4A7C15;
+const MIX = [2]u64{ 0xFF51AFD7ED558CCD, 0xC4CEB9FE1A85EC53 };
+
+/// A decided record's key's hash (`EndsContext`, `HoldsContext`): its words each folded in
+/// by an odd multiplier, then mixed by MurmurHash3's 64-bit finaliser, whose every output
+/// bit depends on every input bit (as `grid.CellContext`). A byte hash over a key of six
+/// words or a face's corners cost a polyhedron's build more than its lines' set
+/// (2026-12-10). Only where a key lands depends on it.
+fn hashWords(words: []const u64) u64 {
+    var h: u64 = 0;
+    for (words) |w| {
+        h = (h ^ w) *% WORD_SPREAD;
+        h ^= h >> 29;
+    }
+    h ^= h >> 33;
+    h *%= MIX[0];
+    h ^= h >> 33;
+    h *%= MIX[1];
+    h ^= h >> 33;
+    return h;
+}
 
 /// A decided line's key (`Builder.decideLines`): its two ends' bits, the lesser first, so
 /// either way round is one key.
@@ -50,11 +73,22 @@ fn endsKey(a: Vec3, b: Vec3) [6]u64 {
 /// bits.
 const HoldsContext = struct {
     pub fn hash(_: HoldsContext, holds: []const Vec3) u64 {
-        return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(holds));
+        return hashWords(std.mem.bytesAsSlice(u64, std.mem.sliceAsBytes(holds)));
     }
 
     pub fn eql(_: HoldsContext, a: []const Vec3, b: []const Vec3) bool {
         return std.mem.eql(u8, std.mem.sliceAsBytes(a), std.mem.sliceAsBytes(b));
+    }
+};
+
+/// A decided line's table: by its key (`endsKey`).
+const EndsContext = struct {
+    pub fn hash(_: EndsContext, key: [6]u64) u64 {
+        return hashWords(&key);
+    }
+
+    pub fn eql(_: EndsContext, a: [6]u64, b: [6]u64) bool {
+        return std.mem.eql(u64, &a, &b);
     }
 };
 
@@ -84,7 +118,7 @@ pub const Builder = struct {
     /// The lines and the planes the construction decided as sets (`decideLines`,
     /// `decidePlanes`), which `line` and `facingPlane` then read: a line by its two ends
     /// either way round, a plane by the corners it was asked with.
-    decided_lines: ?std.AutoHashMapUnmanaged([6]u64, geometry.CurveRef) = null,
+    decided_lines: ?std.HashMapUnmanaged([6]u64, geometry.CurveRef, EndsContext, std.hash_map.default_max_load_percentage) = null,
     decided_planes: ?std.HashMapUnmanaged([]const Vec3, geometry.SurfaceRef, HoldsContext, std.hash_map.default_max_load_percentage) = null,
     /// The corners the decided planes were asked with, which their keys are slices of.
     plane_holds: []Vec3 = &.{},
@@ -112,16 +146,18 @@ pub const Builder = struct {
     /// a mirror, reversing loops, kept the other first (2026-12-09). Once.
     pub fn decideLines(self: *Builder, pieces: []const intern_set.Piece) Error!void {
         std.debug.assert(self.decided_lines == null);
-        var table: std.AutoHashMapUnmanaged([6]u64, geometry.CurveRef) = .empty;
+        var table: std.HashMapUnmanaged([6]u64, geometry.CurveRef, EndsContext, std.hash_map.default_max_load_percentage) = .empty;
         errdefer table.deinit(self.allocator);
         // Each piece once, whichever way round it comes
         var unique: std.ArrayList(intern_set.Piece) = .empty;
         defer unique.deinit(self.allocator);
+        try table.ensureTotalCapacity(self.allocator, @intCast(pieces.len));
+        try unique.ensureTotalCapacity(self.allocator, pieces.len);
         for (pieces) |piece| {
             if (curves.Line.through(piece[0], piece[1]) == null) return self.diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "an edge" });
-            const entry = table.getOrPut(self.allocator, endsKey(piece[0], piece[1])) catch return error.OutOfMemory;
+            const entry = table.getOrPutAssumeCapacity(endsKey(piece[0], piece[1]));
             if (entry.found_existing) continue;
-            try unique.append(self.allocator, piece);
+            unique.appendAssumeCapacity(piece);
         }
         const refs = try self.allocator.alloc(geometry.CurveRef, unique.items.len);
         defer self.allocator.free(refs);
@@ -142,14 +178,16 @@ pub const Builder = struct {
         errdefer table.deinit(self.allocator);
         var unique: std.ArrayList(intern_set.Face) = .empty;
         defer unique.deinit(self.allocator);
+        try table.ensureTotalCapacity(self.allocator, @intCast(faces.len));
+        try unique.ensureTotalCapacity(self.allocator, faces.len);
         var at: usize = 0;
         for (faces) |face| {
             const holds = self.plane_holds[at..][0..face.holds.len];
             @memcpy(holds, face.holds);
             at += face.holds.len;
-            const entry = try table.getOrPut(self.allocator, holds);
+            const entry = table.getOrPutAssumeCapacity(holds);
             if (entry.found_existing) continue;
-            try unique.append(self.allocator, .{ .frame = face.frame, .holds = holds });
+            unique.appendAssumeCapacity(.{ .frame = face.frame, .holds = holds });
         }
         const refs = try self.allocator.alloc(geometry.SurfaceRef, unique.items.len);
         defer self.allocator.free(refs);
@@ -736,11 +774,11 @@ pub fn polyhedron(allocator: std.mem.Allocator, tol: Tolerance, points: []const 
     // later one it held, in the order the triangles come in
     const corners = try allocator.alloc([3]Vec3, triangles.len);
     defer allocator.free(corners);
-    const frames = try allocator.alloc(Frame, triangles.len);
-    defer allocator.free(frames);
+    const faces = try allocator.alloc(intern_set.Face, triangles.len);
+    defer allocator.free(faces);
     const pieces = try allocator.alloc([2]Vec3, 3 * triangles.len);
     defer allocator.free(pieces);
-    for (triangles, corners, frames, 0..) |t, *c, *frame, f| {
+    for (triangles, corners, faces, 0..) |t, *c, *face, f| {
         const p0 = b.body.point(vertices[t[0]]);
         const p1 = b.body.point(vertices[t[1]]);
         const p2 = b.body.point(vertices[t[2]]);
@@ -750,22 +788,19 @@ pub fn polyhedron(allocator: std.mem.Allocator, tol: Tolerance, points: []const 
         }
         const n = vec.normalized(vec.cross(vec.sub(p1, p0), vec.sub(p2, p0))) orelse return diag.fail(error.Degenerate, .{ .code = .face_without_loop, .label = "a flat triangle", .measured = @floatFromInt(f) });
         const x = vec.normalized(vec.sub(p1, p0)) orelse return diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "a triangle's edge", .measured = @floatFromInt(f) });
-        frame.* = Frame.init(p0, x, n);
         c.* = .{ p0, p1, p2 };
+        face.* = .{ .frame = Frame.init(p0, x, n), .holds = c };
         for (0..3) |k| pieces[3 * f + k] = .{ c[k], c[(k + 1) % 3] };
     }
-    const faces = try allocator.alloc(intern_set.Face, triangles.len);
-    defer allocator.free(faces);
-    for (faces, frames, corners) |*face, frame, *c| face.* = .{ .frame = frame, .holds = c };
     try b.decideLines(pieces);
     try b.decidePlanes(faces);
-    for (triangles, corners, frames, 0..) |t, *c, frame, f| {
+    for (triangles, corners, faces, 0..) |t, *c, face, f| {
         for (0..3) |k| {
             edges[f][k] = try b.straight(vertices[t[k]], vertices[t[(k + 1) % 3]]);
         }
         loops[f] = .{.{ .edges = &edges[f] }};
         // The plane record is shared whichever way a coplanar triangle faces
-        const facing = try b.facingPlane(frame, c);
+        const facing = try b.facingPlane(face.frame, c);
         // The plane a face was given has its own x; the UV box is in that plane's frame
         const given = b.body.geometry.planes.items[facing.surface.index].frame;
         var uv = geometry.Box2.empty;
