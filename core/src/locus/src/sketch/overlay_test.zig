@@ -860,7 +860,9 @@ test "overlay: a line tangent to a circle meets it at one vertex, which cuts the
     // A unit disc and a square whose bottom side y = 1 touches it at (0, 1), between the
     // arc's ends: the touch is a vertex (the exact discriminant says tangent, never a miss
     // or two crossings a rounding apart) shared by the side and the upper arc, so the
-    // square's four sides become five edges and the circle's two halves three
+    // square's four sides become five edges and the circle two, from the touch round to its
+    // west point and back: the halves' east end, joining two arcs of the circle and nothing
+    // else, is no vertex of the map once the touch cuts the circle (`Joint`, smooth)
     var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     _ = try o.addInput();
@@ -869,7 +871,7 @@ test "overlay: a line tangent to a circle meets it at one vertex, which cuts the
     try polygon(&o, &.{ .{ -1, 1 }, .{ 1, 1 }, .{ 1, 3 }, .{ -1, 3 } });
     try o.run();
     try expectPlanar(&o);
-    try testing.expectEqual(@as(usize, 8), o.edges.items.len);
+    try testing.expectEqual(@as(usize, 7), o.edges.items.len);
     var touch: usize = 0;
     for (o.points.items) |p| touch += @intFromBool(vec.distance2(.{ p[0], p[1] }, .{ 0, 1 }) <= tol.zone);
     try testing.expectEqual(@as(usize, 1), touch);
@@ -889,7 +891,7 @@ test "overlay: a line tangent to a circle meets it at one vertex, which cuts the
         try o2.run();
         try expectPlanar(&o2);
         const touches = above - 1 <= tol.zone;
-        try testing.expectEqual(@as(usize, if (touches) 8 else 6), o2.edges.items.len);
+        try testing.expectEqual(@as(usize, if (touches) 7 else 6), o2.edges.items.len);
     }
 }
 
@@ -1315,6 +1317,11 @@ test "overlay: two arcs between the same vertices within the zone of each other 
 }
 
 /// The point of the stub family's circle, about the origin, at `angle`.
+/// `p` with its y one ulp up.
+fn ulpUp(p: Vec2) Vec2 {
+    return .{ p[0], std.math.nextAfter(f64, p[1], std.math.inf(f64)) };
+}
+
 fn onStubCircle(angle: f64) Vec2 {
     return .{ STUB_RADIUS * @cos(angle), STUB_RADIUS * @sin(angle) };
 }
@@ -1325,7 +1332,11 @@ test "overlay: an arc piece within the zone of its chord keeps its circle, cut o
     // the circle's tangent at the end. A circle of two arcs, one starting the stub short
     // of the point to +x of the centre or ending the stub past it, and a square with a
     // side along the radius through that point, which cuts the stub off: the circle's
-    // four pieces are arcs, the square's six are lines
+    // four pieces are arcs, the square's six are lines. The second arc's ends are given
+    // one ulp off the first's, so each pair welds into one plain vertex, as an outline's
+    // corner does: at the same bits the vertex is smooth (`Joint`), joining two arcs of one
+    // circle and nothing else, no end of the curve, and the arcs are joined across it, no
+    // stub made, which this test is about
     for (STUB_ANGLES) |stub| {
         for ([_]bool{ false, true }) |at_end| {
             for ([_]bool{ true, false }) |ccw| {
@@ -1335,8 +1346,9 @@ test "overlay: an arc piece within the zone of its chord keeps its circle, cut o
                 _ = try o.addInput();
                 const start: f64 = if (at_end) stub - PI else -stub;
                 const ends = [_]Vec2{ onStubCircle(start), onStubCircle(start + PI) };
-                for (ends, 0..) |from, k| {
-                    const to = ends[1 - k];
+                for (ends, 0..) |end, k| {
+                    const from = if (k == 0) end else ulpUp(end);
+                    const to = if (k == 0) ends[1] else ulpUp(ends[0]);
                     try o.addEdge(if (ccw) .{ .a = from, .b = to, .arc = .{ .c = .{ 0, 0 }, .r = STUB_RADIUS, .ccw = true } } else .{ .a = to, .b = from, .arc = .{ .c = .{ 0, 0 }, .r = STUB_RADIUS, .ccw = false } });
                 }
                 _ = try o.addInput();

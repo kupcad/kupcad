@@ -1312,6 +1312,29 @@ hair from the seam, its short arc refused `edge_too_short` at one turn about z a
 another (a 45° cone sliced 1.1e-5 under its apex; one of radius 1 turned 3e-5 rad and
 sliced through its middle; the audit of 2026-12-06, batch 4's open item).
 
+So the seam is the parameterization's point, not the shape's: it lies to +x of the centre
+in every frame, and a turn moves the shape past it. Read back by the overlay (a sheet an
+operand of a boolean or an offset), a vertex joining two arcs of one circle of one input
+and nothing else, at their exact bits (`Overlay.Joint`, smooth: a whole circle's halves'
+ends, an arc split at the seam, an outline's arc given in two), decides nothing. It welds
+onto another input's end within the zone of it, after those are welded, never with them
+at their middle; it cuts no edge it lies near and is no contact of two curves
+(`cutAt`, `sameMeeting`); a crossing or a touch on the radius through it is on its arcs
+(`onGivenArc`) and it gives way to the crossing's vertex within the zone of it, moved
+there (`yieldSmooth`, nothing refused at the zone to rounding: left in place it is joined
+away in the next pass, the map the same); its two arcs are one given edge again at each
+pass where the joined arc does not end where it starts (`joinAtSmooth`), and a smooth
+vertex no operand's feature comes near is the build's to merge, as before. It is no
+vertex of the near-feature rule. A smooth vertex decided as a vertex was where a box's top
+touched W3's two welded discs in the frame that put the seam there: cut onto the box's top
+on the circle, where the touch elsewhere is the overlay's own, midway between the line and
+the circle (`lineArc`, D16), 0.275 zones apart, and the union's area 2.75e-6 different by
+the frame; a corner 0.3 zones outside the circle by the seam welded with the seams at
+their middle in place and stayed turned; and a round join's arc crossing a line by its
+seam, the zone from it to rounding in one frame, was refused there alone (find ig,
+2026-12-09; OCCT keeps a closed edge's vertex as a vertex, its tolerance the bound, and
+tells nothing by frame).
+
 A sketch boolean refuses, as the 3D booleans do, features of two of its sheets nearer than
 the minimum feature size, twice the zone, that do not meet: a vertex of one sheet and an
 edge of another it was not cut onto (`Overlay.nearAcrossInputs`), `below_feature_size`, or
@@ -2678,7 +2701,8 @@ decided, and the rule refuses one the zone from a line to rounding, `at_toleranc
 the chain fuzzer takes on a step of a chain moved whole alone, `expectMovedStep`: a round
 join's arc turned at the angular tolerance had its seam on it the zone from a line less
 6.3e-16, the region the same and in place no seam there, an at-band frame difference,
-M5's, find ig, 2026-12-07); for solids with planar faces, since 2026-11-12,
+M5's, find ig, 2026-12-07; since the operands' seams decide nothing in the overlay, §7.3,
+find ig's sheet is made and passes the rule in every frame, 2026-12-09); for solids with planar faces, since 2026-11-12,
 `query/overlap.zig`: two faces meet only on both their boundaries (what they share, by
 `intersect/planar_faces.zig`, within `xsect` of an edge of each, a piece a gap between
 crossings in both faces, a gap outside a face by its loops in it only where it keeps within

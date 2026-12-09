@@ -6392,16 +6392,17 @@ fn igGrown(sheet_body: *const Body, moved: bool, diag: *Diagnostics) !?Body {
     return rounded;
 }
 
-test "Fuzz chains: a round join's seam the zone to rounding from a line, turned at the angular tolerance, is refused by the overlap rule in that frame alone, the region alike turned, mirrored and far" {
+test "Fuzz chains: a round join's seam the zone to rounding from a line, turned at the angular tolerance, decides nothing: the region made alike and the overlap rule passing turned, mirrored and far" {
     // Find ig: three rings grown 2e-5 bevelled and 0.5 round, turned by the angle whose
     // `1 − cos` is the angular tolerance and shifted (0.5, -1). The round join's arc about
     // (4.00002, 2) crosses a line 4e-5 inside its circle; turned so, the circle's seam (D7,
     // to +x of the centre, split as the sheet is built, after the overlay) lies on the arc
     // 5e-5 in, the zone from the line exactly (1e-5 less 6.3e-16, D27's band 7.1e-14), and
-    // the overlap rule refused the sheet `at_tolerance`, where the chain fuzzer asked it
-    // sound. In place the seam is the arc's end. Turned less (the seam within the zone, cut
-    // and merged) or more (clear of it) the rule passes, and the region is the same every
-    // way: a refusal at the band in one frame (M5's), taken by `expectMovedStep`. Each
+    // the overlap rule refused the sheet `at_tolerance` in that frame alone, where the chain
+    // fuzzer asked it sound. In place the seam is the arc's end. The seam is a smooth
+    // vertex (`overlay.Overlay.Joint`): it joins two arcs of one circle and nothing else,
+    // where the frame puts it, and decides nothing, so no frame is refused (Leo approved
+    // the change of this test's expectation from that one frame's refusal, 2026-12-09). Each
     // mirror is held to its own in place: the bevel at the rings' crossing welds the ends of
     // the two quadrants' offsets as they come, which a mirror reverses (2.3e-7 of area, within
     // the welding's slack the chain fuzzer allows)
@@ -6418,7 +6419,6 @@ test "Fuzz chains: a round join's seam the zone to rounding from a line, turned 
         w.* = try areaOf(&in_place);
     }
     var refused: usize = 0;
-    var find_refused = false;
     for (IG_TURNS) |angle| for (test_moves.PLANE_MIRRORS, want, 0..) |mirror, mirror_area, side| for (IG_SHIFTS) |shift| {
         errdefer std.debug.print("turned {d}, mirror {d}, shifted {any}\n", .{ angle, side, shift });
         var move = Affine.translate(shift).compose(&Affine.rotate(vec.Z3, angle));
@@ -6438,14 +6438,12 @@ test "Fuzz chains: a round join's seam the zone to rounding from a line, turned 
             try testing.expectEqual(error.Degenerate, err);
             try testing.expectEqual(diagnostics.Code.at_tolerance, diag.findings.items[diag.findings.items.len - 1].code);
             refused += 1;
-            if (angle == TURN_AT_ANGLE and side == 0 and shift[0] == IG_SHIFTS[1][0]) find_refused = true;
         };
         diag.clear();
     };
-    // The find's frame refused, and few others
+    // No frame refused, the find's neither
     errdefer std.debug.print("refused {d} of {d}\n", .{ refused, IG_TURNS.len * test_moves.PLANE_MIRRORS.len * IG_SHIFTS.len });
-    try testing.expect(find_refused);
-    try testing.expect(refused < IG_TURNS.len);
+    try testing.expectEqual(@as(usize, 0), refused);
 }
 
 /// Find ie (the locus_solids session on b2ca647d, run 150956), as the solids fuzzer drew

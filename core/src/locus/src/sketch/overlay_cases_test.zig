@@ -55,6 +55,21 @@ const W3_BOX_UNDER = [_]f64{ 0.3, 0.8 };
 /// points rounded at 3e5 out).
 const W3_ORDER_CLOSE: f64 = 1e-9;
 const W3_PLACED_CLOSE: f64 = 1e-6;
+/// How near a vertex of one placement comes to its image in another: the points rounded at
+/// 3e5 out (6e-11), and a shallow crossing's place along the line by that over the line's
+/// slope to the circle there (3.9e-3: 1.5e-8); far under the zone, so a meeting placed
+/// otherwise (a quarter of a zone, 2.5e-6) shows.
+const MEETING_CLOSE: f64 = 1e-7;
+/// How near the box's top line a vertex lies to be one of the meetings along it, in zones.
+const MEETING_REACH_ZONES: f64 = 2;
+/// The box's top under the unit disc's bottom, in zones, in the family of the touch: W3's
+/// two (touching the welded circle), and 0.5 zones above it (crossing it 3.9e-3 either
+/// side of its lowest point, which the seam's vertex lay 0.75 zones above, between).
+const MEETING_BOX_UNDER = W3_BOX_UNDER ++ [_]f64{-0.5};
+/// The diamond of the test of a corner near the welded circle's seam: its corner nearest
+/// the circle this many zones outside it on the x axis (to +x, where a sheet's whole
+/// circle has its seam, in place), its other corners 1 and 2 farther out.
+const DIAMOND_OUT_ZONES = [_]f64{ 0.3, 0.6, 0.9 };
 /// How near the union of three discs, two of one radius to rounding, comes to the union
 /// of two (the radii's middle, which a copy does not move; their mean was 5.2e-6 off).
 const W3_COPY_CLOSE: f64 = 1e-9;
@@ -65,6 +80,17 @@ const Placement = struct {
     mirror: ?usize = null,
     quarter: bool = false,
     at: Vec2 = .{ 0, 0 },
+
+    /// The point placed at `p` (`map`'s inverse).
+    fn unmap(self: Placement, p: Vec2) Vec2 {
+        var q = vec.sub2(p, self.at);
+        if (self.quarter) {
+            const was = q;
+            q = .{ was[1], -was[0] };
+        }
+        if (self.mirror) |k| q[k] = -q[k];
+        return q;
+    }
 
     fn map(self: Placement, p: Vec2) Vec2 {
         var q = p;
@@ -549,6 +575,94 @@ test "sketch booleans: two discs whose rims are within the zone of each other we
                     try testing.expectApproxEqAbs(f.area, got.area, W3_ORDER_CLOSE);
                 } else placed_first = got;
             }
+        }
+    }
+}
+
+/// The vertices of `sheet` within `MEETING_REACH_ZONES` of the line y = `y` in the
+/// placement's frame, unplaced, by x.
+fn meetingsAlong(sheet: *const Body, place: Placement, y: f64) !std.ArrayList(Vec2) {
+    var out: std.ArrayList(Vec2) = .empty;
+    errdefer out.deinit(talloc.allocator());
+    for (sheet.vertices.items) |v| {
+        if (v.point == .none) continue;
+        const p = sheet.geometry.points.items[@backingInt(v.point)];
+        const q = place.unmap(.{ p[0], p[1] });
+        if (@abs(q[1] - y) <= MEETING_REACH_ZONES * tol.zone) try out.append(talloc.allocator(), q);
+    }
+    const ByX = struct {
+        fn lessThan(_: void, a: Vec2, b: Vec2) bool {
+            return a[0] < b[0];
+        }
+    };
+    std.mem.sort(Vec2, out.items, {}, ByX.lessThan);
+    return out;
+}
+
+test "sketch booleans: a box's top touching or crossing two welded discs meets their circle at one place in every frame, never at the vertex the circle's seam puts there (the touch's family of W3)" {
+    // W3's union: two discs welded onto their mean circle and a box whose top lies 0.8
+    // zones under the unit disc's bottom touch at the circle's lowest point, and 0.3 zones
+    // under cross it 1e-3 either side. In place the touch was the overlay's, midway between
+    // the line and the circle; turned a quarter, the discs' sheets have the vertex their
+    // whole circle is split at (the seam, to +x of the centre) at that point, and the box
+    // was cut at it, on the circle: 0.275 zones apart. Crossing, the seam's vertex lay
+    // 0.05 zones off the box's top between the crossings, and the box was cut there too
+    const z = tol.zone;
+    talloc.begin();
+    defer talloc.end();
+    for (MEETING_BOX_UNDER) |under| {
+        var first: ?std.ArrayList(Vec2) = null;
+        defer if (first) |*f| f.deinit(talloc.allocator());
+        for (PLACEMENTS) |place| {
+            const box = [_]Vec2{ .{ -0.5, -2 }, .{ 0.5, -2 }, .{ 0.5, -1 - under * z }, .{ -0.5, -1 - under * z } };
+            var sheets = [3]Body{ try disc(.{ 0, 0 }, 1, place), try disc(.{ 0, 0 }, 1 + W3_GROWTH * z, place), try placedSheet(&box, place) };
+            defer for (&sheets) |*sheet| sheet.deinit();
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            var made = try boolean.boolean(talloc.allocator(), &.{ &sheets[0], &sheets[1], &sheets[2] }, .@"union", .{}, &diag);
+            defer made.deinit();
+            var got = try meetingsAlong(&made, place, -1 - under * z);
+            var kept = false;
+            defer if (!kept) got.deinit(talloc.allocator());
+            errdefer std.debug.print("box {d} zones under, placed {any}: {any} against {any}\n", .{ under, place, got.items, if (first) |f| f.items else got.items });
+            if (first) |f| {
+                try testing.expectEqual(f.items.len, got.items.len);
+                for (f.items, got.items) |x, y| try testing.expect(vec.distance2(x, y) <= MEETING_CLOSE);
+            } else {
+                first = got;
+                kept = true;
+            }
+        }
+    }
+}
+
+test "sketch booleans: a corner within the zone of the welded discs' circle stays where it is in every frame, never welded with the vertex the circle's seam puts there (the touch's family of W3)" {
+    // The corner of a diamond outside the two discs of W3 near the circle's point to +x:
+    // in place there is the seam's vertex of each disc's sheet (their whole circles split
+    // there, D7), and the corner was welded with it at their middle; turned a quarter the
+    // corner lay by the circle with no vertex there and stayed, cutting the arc
+    const z = tol.zone;
+    talloc.begin();
+    defer talloc.end();
+    const mean = 1 + W3_GROWTH * z / 2;
+    for (DIAMOND_OUT_ZONES) |out| {
+        const corner = Vec2{ mean + out * z, 0 };
+        for (PLACEMENTS) |place| {
+            const diamond = [_]Vec2{ corner, .{ corner[0] + 1, -1 }, .{ corner[0] + 2, 0 }, .{ corner[0] + 1, 1 } };
+            var sheets = [3]Body{ try disc(.{ 0, 0 }, 1, place), try disc(.{ 0, 0 }, 1 + W3_GROWTH * z, place), try placedSheet(&diamond, place) };
+            defer for (&sheets) |*sheet| sheet.deinit();
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            var made = try boolean.boolean(talloc.allocator(), &.{ &sheets[0], &sheets[1], &sheets[2] }, .@"union", .{}, &diag);
+            defer made.deinit();
+            var nearest = std.math.inf(f64);
+            for (made.vertices.items) |v| {
+                if (v.point == .none) continue;
+                const p = made.geometry.points.items[@backingInt(v.point)];
+                nearest = @min(nearest, vec.distance2(place.unmap(.{ p[0], p[1] }), corner));
+            }
+            errdefer std.debug.print("corner {d} zones out, placed {any}: the nearest vertex {e} from it\n", .{ out, place, nearest });
+            try testing.expect(nearest <= MEETING_CLOSE);
         }
     }
 }
