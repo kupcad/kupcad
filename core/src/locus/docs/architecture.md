@@ -734,7 +734,10 @@ comparison saw it and refused `at_tolerance` (2026-12-09). The overlay's sorted 
 (`cutPass`'s pairs and vertices, `nearAcrossInputs`) and the paves' sweep of
 `sectionsApart` ask every pair under the reference scan, so the contract holds them too
 (`index_scan_test.zig`, a vertex at the zone or twice it to rounding of another sheet's
-side, swept and scanned). Tried: (1) a block's two ends are merged vertices the paves kept
+side, swept and scanned). The `sectionsApart` sweep still stops at the tolerance alone: no
+case is known where a pair within its band past it reaches that decision (`featureSize`
+and the vertices' decisions at the same limit refuse every one tried first), so it waits
+for one (Leo 2026-12-09). Tried: (1) a block's two ends are merged vertices the paves kept
 apart, more than the tolerance and both gaps (`incidence.Decider.merged`), and a ball
 holding both about their centre has a radius past half of that, past the zone, so the
 first guard refuses every such merge: a merge in the paves is always the new refusal the

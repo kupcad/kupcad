@@ -3474,16 +3474,14 @@ const Filler = struct {
                     }
                 };
                 std.mem.sort(Flat, flat.items, {}, Order.lessThan);
-                // Sorted by their least x: none further on than the tolerance and its band
-                // (`Decider.reachOf`, as `within` below decides) comes within reach. Past
-                // the tolerance alone, a pair within the band past it, which `within` reads
-                // at the tolerance, went unasked and read apart, as the overlay's search of
-                // `nearAcrossInputs` did (2026-12-09); no such pair is known to reach here,
-                // `featureSize` and the vertices' decisions at the same limit refusing it
-                // first. Under the reference scan (`spatial/scan.zig`) every pair is asked
-                const sweep_reach = p.decide.reachOf(p.tol.xsect);
+                // Sorted by their least x: none further on comes within reach. Under the
+                // reference scan (`spatial/scan.zig`) every pair is asked. Whether the
+                // sweep should reach the tolerance's band past it, as the overlay's
+                // `nearAcrossInputs` must (2026-12-09), waits for a case: `featureSize`
+                // and the vertices' decisions at the same limit refuse every pair tried
+                // first (Leo 2026-12-09)
                 for (flat.items, 0..) |x, i| for (flat.items[i + 1 ..]) |y| {
-                    if (!scan.scanning() and y.lo > x.hi + sweep_reach) break;
+                    if (!scan.scanning() and y.lo > x.hi + p.tol.xsect) break;
                     if (x.own and y.own and !x.paved and !y.paved) continue;
                     const x_shared: [2]bool = .{ x.ends[0] == y.ends[0] or x.ends[0] == y.ends[1], x.ends[1] == y.ends[0] or x.ends[1] == y.ends[1] };
                     const hinged = x_shared[0] or x_shared[1];
