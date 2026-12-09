@@ -202,6 +202,7 @@ test {
     _ = @import("boolean/parameters_test.zig");
     _ = @import("boolean/oracle_test.zig");
     _ = @import("boolean/matrix_test.zig");
+    _ = @import("boolean/tags_test.zig");
     _ = @import("construct/decompose_test.zig");
     _ = @import("construct/test_bodies.zig");
     _ = @import("determinism_test.zig");
