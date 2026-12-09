@@ -191,10 +191,24 @@ pub const Overlay = struct {
     input_points: usize = 0,
     /// Each vertex's part in the map's decisions (`Joint`).
     joints: std.ArrayList(Joint) = .empty,
+    /// The smooth vertices by index, kept as their joints change, and how many are gone:
+    /// an overlay with none (no input has an arc) pays nothing for them, and a pass with
+    /// some visits them alone, not every vertex (`smoothVertices`, `allPlain`).
+    smooth: std.ArrayList(u32) = .empty,
+    gone: usize = 0,
     /// The welding's memory (`weld_set`), and the points and their welds it is handed.
     welder: weld_set.Welder,
     scratch_points: std.ArrayList(Vec3) = .empty,
     scratch_of: std.ArrayList(u32) = .empty,
+    /// The smooth vertices' work kept between passes: the places a pass's crossings may
+    /// take and their vertices (`weldCrossings`), the places taken (`yieldSmooth`), the
+    /// given ends at each vertex (`joinAtSmooth`), and flags of either.
+    scratch_places: std.ArrayList(Vec3) = .empty,
+    scratch_fixed: std.ArrayList(u32) = .empty,
+    scratch_vertex: std.ArrayList(u32) = .empty,
+    scratch_used: std.ArrayList(u32) = .empty,
+    scratch_ends: std.ArrayList(Ends) = .empty,
+    scratch_flags: std.ArrayList(bool) = .empty,
     /// The inputs' edges, their endpoints and circles welded.
     given: std.ArrayList(Given) = .empty,
     /// The arrangement's edges, half-edges `2e` (a → b) and `2e + 1` (b → a).
@@ -230,6 +244,9 @@ pub const Overlay = struct {
     /// apart (W3's union turned a quarter, 2026-12-09). A gone one is a smooth vertex that
     /// took another's place: no edge ends at it.
     const Joint = enum(u8) { plain, smooth, gone };
+    /// A vertex's given ends (`joinAtSmooth`): how many, the last given edge arriving and
+    /// the last leaving.
+    const Ends = struct { count: u32, arriving: u32, departing: u32 };
     const Added = struct { edge: InputEdge, input: u32 };
     /// A crossing of given edges `i` and `j` at `p`, welded with the pass's others
     /// (`weldCrossings`).
@@ -268,9 +285,16 @@ pub const Overlay = struct {
         self.added.deinit(a);
         self.points.deinit(a);
         self.joints.deinit(a);
+        self.smooth.deinit(a);
         self.welder.deinit(a);
         self.scratch_points.deinit(a);
         self.scratch_of.deinit(a);
+        self.scratch_places.deinit(a);
+        self.scratch_fixed.deinit(a);
+        self.scratch_vertex.deinit(a);
+        self.scratch_used.deinit(a);
+        self.scratch_ends.deinit(a);
+        self.scratch_flags.deinit(a);
         self.given.deinit(a);
         self.edges.deinit(a);
         self.contributions.deinit(a);
@@ -326,26 +350,64 @@ pub const Overlay = struct {
         // vertices back by them, `imprint`). The smooth ends after the rest, each onto the
         // rest's vertex within the zone of it, or welded among themselves (`Joint`)
         const n = self.added.items.len;
-        const smooth = try allocator.alloc(bool, 2 * n);
-        defer allocator.free(smooth);
-        try self.smoothEnds(smooth);
-        const of = try allocator.alloc(u32, 2 * n);
-        defer allocator.free(of);
         self.points.clearRetainingCapacity();
         self.joints.clearRetainingCapacity();
-        // The plain ends welded as a set, then the smooth ones among themselves
+        self.smooth.clearRetainingCapacity();
+        self.gone = 0;
+        const smooth = try self.smoothEnds();
+        defer if (smooth) |s| allocator.free(s);
+        var of_smooth: []u32 = &.{};
+        defer allocator.free(of_smooth);
+        const of = if (smooth) |is_smooth| of: {
+            of_smooth = try allocator.alloc(u32, 2 * n);
+            try self.weldSmoothApart(is_smooth, of_smooth);
+            break :of of_smooth;
+        } else of: {
+            // No end smooth: every end welded as one set, as the smooth ones' stage would
+            // leave them
+            try self.scratch_points.resize(allocator, 2 * n);
+            try self.scratch_of.resize(allocator, 2 * n);
+            for (self.added.items, 0..) |added, k| {
+                self.scratch_points.items[2 * k] = .{ added.edge.a[0], added.edge.a[1], 0 };
+                self.scratch_points.items[2 * k + 1] = .{ added.edge.b[0], added.edge.b[1], 0 };
+            }
+            try weldError(self.welder.weld(allocator, self.scratch_points.items, 0, self.source_size, self.scratch_of.items, &self.points));
+            try self.joints.appendNTimes(allocator, .plain, self.points.items.len);
+            break :of self.scratch_of.items;
+        };
+        self.input_points = self.points.items.len;
+        const circles = try self.weldCircles();
+        defer allocator.free(circles);
+        for (self.added.items, 0..) |added, k| {
+            const a = of[2 * k];
+            const b = of[2 * k + 1];
+            if (a == b) continue;
+            try self.given.append(allocator, .{ .a = a, .b = b, .arc = circles[k], .input = added.input });
+        }
+    }
+
+    /// `weldInputs` where some ends are smooth (`smooth`, by end): the plain ends welded as
+    /// a set, then the smooth ones among themselves, each smooth vertex then onto the plain
+    /// one nearest within the zone of it, else a vertex of its own; each end's vertex into
+    /// `of`.
+    fn weldSmoothApart(self: *Overlay, smooth: []const bool, of: []u32) Error!void {
+        const allocator = self.allocator;
+        work.add(.overlay_smooth, smooth.len);
         var smooth_points: std.ArrayList(Vec3) = .empty;
         defer smooth_points.deinit(allocator);
+        var slots: std.ArrayList(u32) = .empty;
+        defer slots.deinit(allocator);
+        try slots.ensureTotalCapacity(allocator, smooth.len);
+        try self.scratch_points.ensureTotalCapacity(allocator, smooth.len);
         for ([_]bool{ false, true }) |stage| {
-            var slots: std.ArrayList(u32) = .empty;
-            defer slots.deinit(allocator);
+            slots.clearRetainingCapacity();
             self.scratch_points.clearRetainingCapacity();
             for (smooth, 0..) |is_smooth, slot| {
                 if (is_smooth != stage) continue;
                 const added = self.added.items[slot / 2].edge;
                 const p = if (slot % 2 == 0) added.a else added.b;
-                try self.scratch_points.append(allocator, .{ p[0], p[1], 0 });
-                try slots.append(allocator, @intCast(slot));
+                self.scratch_points.appendAssumeCapacity(.{ p[0], p[1], 0 });
+                slots.appendAssumeCapacity(@intCast(slot));
             }
             try self.scratch_of.resize(allocator, self.scratch_points.items.len);
             const out = if (stage) &smooth_points else &self.points;
@@ -367,56 +429,74 @@ pub const Overlay = struct {
             v.* = @intCast(self.points.items.len);
             try self.points.append(allocator, q);
             try self.joints.append(allocator, .smooth);
+            try self.smooth.append(allocator, v.*);
         }
         for (of, smooth) |*v, is_smooth| {
             if (is_smooth) v.* = smooth_vertex[v.*];
-        }
-        self.input_points = self.points.items.len;
-        const circles = try self.weldCircles();
-        defer allocator.free(circles);
-        for (self.added.items, 0..) |added, k| {
-            const a = of[2 * k];
-            const b = of[2 * k + 1];
-            if (a == b) continue;
-            try self.given.append(allocator, .{ .a = a, .b = b, .arc = circles[k], .input = added.input });
         }
     }
 
     /// Which ends of the added edges (`2k` edge `k`'s start, `2k + 1` its end) are smooth
     /// (`Joint`): at their exact bits, the end of one arc and the start of another of the
-    /// same input, on the same circle the same way round, and no other end.
-    fn smoothEnds(self: *const Overlay, out: []bool) Error!void {
+    /// same input, on the same circle the same way round, and no other end. Null when none
+    /// is; with no arc, none is asked (a smooth end is two arcs' and nothing else's), and
+    /// with some, only the places arcs end at are kept, the lines' ends counted there.
+    fn smoothEnds(self: *const Overlay) Error!?[]bool {
         const allocator = self.allocator;
-        @memset(out, false);
-        const Ends = struct { count: u32 = 0, ending: u32 = 0, starting: u32 = 0, arcs_in: u32 = 0, arcs_out: u32 = 0 };
-        var at = std.AutoHashMapUnmanaged([2]u64, Ends).empty;
-        defer at.deinit(allocator);
         const added = self.added.items;
-        for (added, 0..) |x, k| for ([2]Vec2{ x.edge.a, x.edge.b }, [2]bool{ false, true }) |p, is_end| {
-            const entry = try at.getOrPut(allocator, .{ @bitCast(p[0]), @bitCast(p[1]) });
-            if (!entry.found_existing) entry.value_ptr.* = .{};
-            const e = entry.value_ptr;
-            e.count += 1;
+        var arc_ends: usize = 0;
+        for (added) |x| {
+            if (x.edge.arc != null) arc_ends += 2;
+        }
+        if (arc_ends == 0) return null;
+        work.add(.overlay_smooth, 2 * added.len);
+        const At = struct { count: u32 = 0, ending: u32 = 0, starting: u32 = 0, arcs_in: u32 = 0, arcs_out: u32 = 0 };
+        var at = std.AutoHashMapUnmanaged([2]u64, At).empty;
+        defer at.deinit(allocator);
+        try at.ensureTotalCapacity(allocator, @intCast(arc_ends));
+        for (added, 0..) |x, k| {
             if (x.edge.arc == null) continue;
-            if (is_end) {
-                e.ending = @intCast(k);
-                e.arcs_in += 1;
-            } else {
-                e.starting = @intCast(k);
-                e.arcs_out += 1;
+            for ([2]Vec2{ x.edge.a, x.edge.b }, [2]bool{ false, true }) |p, is_end| {
+                const entry = at.getOrPutAssumeCapacity(.{ @bitCast(p[0]), @bitCast(p[1]) });
+                if (!entry.found_existing) entry.value_ptr.* = .{};
+                const e = entry.value_ptr;
+                e.count += 1;
+                if (is_end) {
+                    e.ending = @intCast(k);
+                    e.arcs_in += 1;
+                } else {
+                    e.starting = @intCast(k);
+                    e.arcs_out += 1;
+                }
             }
-        };
-        for (added, 0..) |x, k| for ([2]Vec2{ x.edge.a, x.edge.b }, 0..) |p, side| {
-            const e = at.get(.{ @bitCast(p[0]), @bitCast(p[1]) }).?;
-            if (e.count != 2 or e.arcs_in != 1 or e.arcs_out != 1 or e.ending == e.starting) continue;
-            const in = added[e.ending];
-            const out_arc = added[e.starting];
-            if (in.input != out_arc.input) continue;
-            const ai = in.edge.arc.?;
-            const ao = out_arc.edge.arc.?;
-            if (!std.meta.eql(ai, ao)) continue;
-            out[2 * k + side] = true;
-        };
+        }
+        for (added) |x| {
+            if (x.edge.arc != null) continue;
+            for ([2]Vec2{ x.edge.a, x.edge.b }) |p| {
+                if (at.getPtr(.{ @bitCast(p[0]), @bitCast(p[1]) })) |e| e.count += 1;
+            }
+        }
+        var out: ?[]bool = null;
+        errdefer if (out) |o| allocator.free(o);
+        for (added, 0..) |x, k| {
+            if (x.edge.arc == null) continue;
+            for ([2]Vec2{ x.edge.a, x.edge.b }, 0..) |p, side| {
+                const e = at.get(.{ @bitCast(p[0]), @bitCast(p[1]) }).?;
+                if (e.count != 2 or e.arcs_in != 1 or e.arcs_out != 1 or e.ending == e.starting) continue;
+                const in = added[e.ending];
+                const out_arc = added[e.starting];
+                if (in.input != out_arc.input) continue;
+                const ai = in.edge.arc.?;
+                const ao = out_arc.edge.arc.?;
+                if (!std.meta.eql(ai, ao)) continue;
+                if (out == null) {
+                    out = try allocator.alloc(bool, 2 * added.len);
+                    @memset(out.?, false);
+                }
+                out.?[2 * k + side] = true;
+            }
+        }
+        return out;
     }
 
     /// Each added edge's circle, welded as a set (null for a line). The centres within the
@@ -577,26 +657,48 @@ pub const Overlay = struct {
     fn weldCrossings(self: *Overlay, crossings: []const Meeting, cuts: *std.ArrayList(Cut)) Error!void {
         if (crossings.len == 0) return;
         const allocator = self.allocator;
+        if (self.allPlain()) {
+            // Every vertex is one a crossing may take, so the places are the vertices, as
+            // the general way below would copy them
+            const fixed = self.points.items.len;
+            try self.scratch_points.resize(allocator, fixed + crossings.len);
+            try self.scratch_of.resize(allocator, fixed + crossings.len);
+            const all = self.scratch_points.items;
+            @memcpy(all[0..fixed], self.points.items);
+            for (all[fixed..], crossings) |*q, c| q.* = .{ c.p[0], c.p[1], 0 };
+            const of = self.scratch_of.items;
+            try weldError(self.welder.weld(allocator, all, fixed, self.source_size, of, &self.points));
+            try self.joints.appendNTimes(allocator, .plain, self.points.items.len - fixed);
+            for (crossings, of[fixed..]) |c, v| {
+                try self.cutAt(c.i, v, cuts);
+                try self.cutAt(c.j, v, cuts);
+            }
+            return;
+        }
         // The vertices a crossing may take: every one but the smooth and the gone
-        var fixed_of: std.ArrayList(u32) = .empty;
-        defer fixed_of.deinit(allocator);
-        var places: std.ArrayList(Vec3) = .empty;
-        defer places.deinit(allocator);
+        work.add(.overlay_smooth, self.joints.items.len);
+        const fixed_of = &self.scratch_fixed;
+        const places = &self.scratch_places;
+        fixed_of.clearRetainingCapacity();
+        places.clearRetainingCapacity();
+        try fixed_of.ensureTotalCapacity(allocator, self.joints.items.len);
+        try places.ensureTotalCapacity(allocator, self.joints.items.len);
         for (self.joints.items, 0..) |joint, v| {
             if (joint != .plain) continue;
-            try fixed_of.append(allocator, @intCast(v));
-            try places.append(allocator, self.points.items[v]);
+            fixed_of.appendAssumeCapacity(@intCast(v));
+            places.appendAssumeCapacity(self.points.items[v]);
         }
         const fixed = places.items.len;
         self.scratch_points.clearRetainingCapacity();
-        try self.scratch_points.appendSlice(allocator, places.items);
-        for (crossings) |c| try self.scratch_points.append(allocator, .{ c.p[0], c.p[1], 0 });
-        const of = try allocator.alloc(u32, fixed + crossings.len);
-        defer allocator.free(of);
-        try weldError(self.welder.weld(allocator, self.scratch_points.items, fixed, self.source_size, of, &places));
+        try self.scratch_points.ensureTotalCapacity(allocator, fixed + crossings.len);
+        self.scratch_points.appendSliceAssumeCapacity(places.items);
+        for (crossings) |c| self.scratch_points.appendAssumeCapacity(.{ c.p[0], c.p[1], 0 });
+        try self.scratch_of.resize(allocator, fixed + crossings.len);
+        const of = self.scratch_of.items;
+        try weldError(self.welder.weld(allocator, self.scratch_points.items, fixed, self.source_size, of, places));
         // Each place a crossing took, as a vertex: a fixed one's own, a new one's once made
-        const vertex_of = try allocator.alloc(u32, places.items.len);
-        defer allocator.free(vertex_of);
+        try self.scratch_vertex.resize(allocator, places.items.len);
+        const vertex_of = self.scratch_vertex.items;
         for (vertex_of, 0..) |*v, k| v.* = if (k < fixed) fixed_of.items[k] else NO_VERTEX;
         try self.yieldSmooth(places.items, of[fixed..], vertex_of);
         for (vertex_of[fixed..], places.items[fixed..]) |*v, q| {
@@ -617,21 +719,30 @@ pub const Overlay = struct {
     /// a place already a vertex is gone, its arcs ending at that vertex. Nothing is refused
     /// at the zone to rounding, nor between two places as near: a smooth vertex left where
     /// it is lies on its circle, cut onto nothing, and its arcs are one again in the next
-    /// pass (`joinAtSmooth`), the map the same as where it gave way.
+    /// pass (`joinAtSmooth`), the map the same as where it gave way. The given edges are
+    /// moved off the gone ones at the end, in one walk: a vertex they move onto is never
+    /// one that goes.
     fn yieldSmooth(self: *Overlay, places: []const Vec3, taken: []const u32, vertex_of: []u32) Error!void {
+        const smooth = try self.smoothVertices();
+        if (smooth.len == 0) return;
         const allocator = self.allocator;
-        var used: std.ArrayList(u32) = .empty;
-        defer used.deinit(allocator);
-        var seen = std.AutoHashMapUnmanaged(u32, void).empty;
-        defer seen.deinit(allocator);
+        work.add(.overlay_smooth, smooth.len + taken.len + places.len);
+        // The places taken, each once in the order first taken, then by x (a stable sort)
+        try self.scratch_flags.resize(allocator, places.len);
+        const seen = self.scratch_flags.items;
+        @memset(seen, false);
+        const used = &self.scratch_used;
+        used.clearRetainingCapacity();
+        try used.ensureTotalCapacity(allocator, taken.len);
         for (taken) |k| {
-            if ((try seen.getOrPut(allocator, k)).found_existing) continue;
-            try used.append(allocator, k);
+            if (seen[k]) continue;
+            seen[k] = true;
+            used.appendAssumeCapacity(k);
         }
         std.mem.sort(u32, used.items, places, byPointX);
-        for (self.joints.items, 0..) |joint, i| {
-            if (joint != .smooth) continue;
-            const v: u32 = @intCast(i);
+        var moved = std.AutoHashMapUnmanaged(u32, u32).empty;
+        defer moved.deinit(allocator);
+        for (smooth) |v| {
             const place = nearestWithin(places, used.items, self.points.items[v], self.tol.zone);
             if (place == NO_VERTEX) continue;
             if (vertex_of[place] == NO_VERTEX) {
@@ -640,13 +751,53 @@ pub const Overlay = struct {
                 self.joints.items[v] = .plain;
                 continue;
             }
-            const to = vertex_of[place];
-            for (self.given.items) |*g| {
-                if (g.a == v) g.a = to;
-                if (g.b == v) g.b = to;
-            }
+            try moved.put(allocator, v, vertex_of[place]);
             self.joints.items[v] = .gone;
+            self.gone += 1;
         }
+        self.keepSmooth();
+        if (moved.count() == 0) return;
+        work.add(.overlay_smooth, self.given.items.len);
+        for (self.given.items) |*g| {
+            if (self.joints.items[g.a] == .gone) g.a = moved.get(g.a) orelse g.a;
+            if (self.joints.items[g.b] == .gone) g.b = moved.get(g.b) orelse g.b;
+        }
+    }
+
+    /// The smooth vertices by index (`smooth`); under the reference scan
+    /// (`spatial/scan.zig`) read from every vertex's joint instead, which the list kept
+    /// must answer.
+    fn smoothVertices(self: *Overlay) Error![]const u32 {
+        if (scan.scanning()) {
+            self.smooth.clearRetainingCapacity();
+            for (self.joints.items, 0..) |joint, v| {
+                if (joint == .smooth) try self.smooth.append(self.allocator, @intCast(v));
+            }
+        }
+        return self.smooth.items;
+    }
+
+    /// Whether every vertex is plain (`Joint`): none smooth (`smooth`) and none gone, or
+    /// under the reference scan every vertex's joint read.
+    fn allPlain(self: *const Overlay) bool {
+        if (scan.scanning()) {
+            for (self.joints.items) |joint| {
+                if (joint != .plain) return false;
+            }
+            return true;
+        }
+        return self.smooth.items.len == 0 and self.gone == 0;
+    }
+
+    /// The smooth list with the vertices no longer smooth dropped, in order.
+    fn keepSmooth(self: *Overlay) void {
+        var kept: usize = 0;
+        for (self.smooth.items) |v| {
+            if (self.joints.items[v] != .smooth) continue;
+            self.smooth.items[kept] = v;
+            kept += 1;
+        }
+        self.smooth.shrinkRetainingCapacity(kept);
     }
 
     fn weldError(result: weld_set.Error!void) Error!void {
@@ -829,51 +980,55 @@ pub const Overlay = struct {
     /// arriving and one leaving, of one input (`Joint`), where the joined arc does not end
     /// where it starts (a whole circle keeps two vertices, at its halves' ends or its
     /// cuts); the vertex then gone. In order of the vertices, so the same whichever way the
-    /// edges were given.
+    /// edges were given. Only the smooth vertices' ends are counted (`smoothVertices`).
     fn joinAtSmooth(self: *Overlay) Error!void {
+        const smooth = try self.smoothVertices();
+        if (smooth.len == 0) return;
         const allocator = self.allocator;
-        for (self.joints.items) |joint| {
-            if (joint == .smooth) break;
-        } else return;
-        const n_points = self.points.items.len;
-        // Each vertex's given ends: how many, and the arc arriving and the arc leaving
-        const count = try allocator.alloc(u32, n_points);
-        defer allocator.free(count);
-        @memset(count, 0);
-        const arriving = try allocator.alloc(u32, n_points);
-        defer allocator.free(arriving);
-        const departing = try allocator.alloc(u32, n_points);
-        defer allocator.free(departing);
+        work.add(.overlay_smooth, smooth.len + self.given.items.len);
+        // Each smooth vertex's given ends: how many, and the arc arriving and the arc
+        // leaving
+        try self.scratch_ends.resize(allocator, self.points.items.len);
+        const ends = self.scratch_ends.items;
+        for (smooth) |v| ends[v] = .{ .count = 0, .arriving = NO_VERTEX, .departing = NO_VERTEX };
         for (self.given.items, 0..) |g, i| {
-            count[g.a] += 1;
-            count[g.b] += 1;
-            departing[g.a] = @intCast(i);
-            arriving[g.b] = @intCast(i);
+            if (self.joints.items[g.a] == .smooth) {
+                ends[g.a].count += 1;
+                ends[g.a].departing = @intCast(i);
+            }
+            if (self.joints.items[g.b] == .smooth) {
+                ends[g.b].count += 1;
+                ends[g.b].arriving = @intCast(i);
+            }
         }
-        const dropped = try allocator.alloc(bool, self.given.items.len);
-        defer allocator.free(dropped);
-        @memset(dropped, false);
-        var any = false;
-        for (self.joints.items, 0..) |joint, v| {
-            if (joint != .smooth or count[v] != 2) continue;
-            const in = arriving[v];
-            const out = departing[v];
+        var joined: usize = 0;
+        for (smooth) |v| {
+            if (ends[v].count != 2) continue;
+            const in = ends[v].arriving;
+            const out = ends[v].departing;
+            if (in == NO_VERTEX or out == NO_VERTEX) continue;
             const gi = self.given.items[in];
             const go = self.given.items[out];
             if (in == out or gi.b != v or go.a != v or gi.a == go.b or gi.input != go.input) continue;
             const ai = gi.arc orelse continue;
             const ao = go.arc orelse continue;
             if (!std.meta.eql(ai, ao)) continue;
+            if (joined == 0) {
+                try self.scratch_flags.resize(allocator, self.given.items.len);
+                @memset(self.scratch_flags.items, false);
+            }
             self.given.items[in].b = go.b;
-            arriving[go.b] = in;
-            dropped[out] = true;
+            ends[go.b].arriving = in;
+            self.scratch_flags.items[out] = true;
             self.joints.items[v] = .gone;
-            any = true;
+            joined += 1;
         }
-        if (!any) return;
+        if (joined == 0) return;
+        self.gone += joined;
+        self.keepSmooth();
         var kept: usize = 0;
-        for (self.given.items, dropped) |g, d| {
-            if (d) continue;
+        for (self.given.items, self.scratch_flags.items) |g, dropped| {
+            if (dropped) continue;
             self.given.items[kept] = g;
             kept += 1;
         }

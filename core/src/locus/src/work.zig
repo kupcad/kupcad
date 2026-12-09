@@ -29,6 +29,10 @@ pub const Counter = enum {
     overlay_faces,
     /// The overlay's nesting: segments a hole cycle's ray is tested against.
     overlay_nest,
+    /// The overlay's smooth vertices (`Overlay.Joint`): arc ends and the line ends at them
+    /// looked at for them, the ends welded apart from the rest, and each pass's vertices
+    /// and given edges their joins and yields visit. None where no input has an arc.
+    overlay_smooth,
     /// The weld set (spatial/weld_set.zig): neighbours a point's grid query handed out.
     weld_near,
     /// The chain programme (geometry/runs.zig): runs asked whether a line holds them.

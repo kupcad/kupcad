@@ -24,6 +24,7 @@ const transform = @import("construct/transform.zig");
 const hull = @import("construct/hull.zig");
 const pipeline = @import("boolean/pipeline.zig");
 const sketch_boolean = @import("sketch/boolean.zig");
+const overlay = @import("sketch/overlay.zig");
 const triangulate = @import("mesh/triangulate.zig");
 const tessellate = @import("mesh/tessellate.zig");
 const bvh = @import("spatial/bvh.zig");
@@ -50,6 +51,10 @@ const QUADRATIC: f64 = 20;
 const PRISM_SIDES = 48;
 const GRID_SIDE = 4;
 const RINGS_SIDE = 8;
+/// Discs along a side of a square grid, a unit apart, and their radius: each overlaps the
+/// four beside it and keeps clear of those across a diagonal.
+const DISCS_SIDE = 6;
+const DISC_RADIUS: f64 = 0.7;
 const HULL_POINTS = 250;
 const POLYGON_POINTS = 500;
 const TREE_BOXES = 1000;
@@ -83,6 +88,17 @@ fn expectGrowth(comptime run: fn (usize) anyerror!void, n: usize, large_n: usize
     for (std.enums.values(Counter), small, large, bounds) |c, x, y, bound| {
         std.debug.print("{t}: {d} at {d}, {d} at {d}, a ratio of {d:.2} (the bound {?d})\n", .{ c, x, n, y, large_n, @as(f64, @floatFromInt(y)) / @as(f64, @floatFromInt(@max(x, 1))), bound });
     }
+    return error.TestUnexpectedResult;
+}
+
+/// `run` at `n`: each counter of `none` at zero, `ran` above it (the operation reached the
+/// loops whose part `none` counts). Every count is printed when one is not.
+fn expectNone(comptime run: fn (usize) anyerror!void, n: usize, ran: Counter, none: []const Counter) !void {
+    const counts = try countsOf(run, n);
+    var failed = counts[@backingInt(ran)] == 0;
+    for (none) |c| failed = failed or counts[@backingInt(c)] != 0;
+    if (!failed) return;
+    for (std.enums.values(Counter), counts) |c, x| std.debug.print("{t}: {d} at {d}\n", .{ c, x, n });
     return error.TestUnexpectedResult;
 }
 
@@ -196,6 +212,31 @@ fn holedSketch(side: usize) !void {
     contours[0] = &outer;
     for (rings, contours[1..]) |r, *c| c.* = r;
     var sheet = try sketch_boolean.evenOdd(allocator, tol, contours, &diag);
+    sheet.deinit();
+}
+
+/// Whole circles of `DISC_RADIUS` at every unit along a grid of `side` by `side`, each
+/// given as two halves (a vertex joining them at either end smooth, `Overlay.Joint`), filled
+/// by the even-odd rule: each circle crosses the four beside it.
+fn discsSketch(side: usize) !void {
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    const outlines = try allocator.alloc([2]overlay.InputEdge, side * side);
+    defer allocator.free(outlines);
+    const views = try allocator.alloc([]const overlay.InputEdge, side * side);
+    defer allocator.free(views);
+    for (0..side) |i| for (0..side) |j| {
+        const c: Vec2 = .{ @floatFromInt(i), @floatFromInt(j) };
+        const east: Vec2 = .{ c[0] + DISC_RADIUS, c[1] };
+        const west: Vec2 = .{ c[0] - DISC_RADIUS, c[1] };
+        const arc: overlay.Arc = .{ .c = c, .r = DISC_RADIUS, .ccw = true };
+        const k = i * side + j;
+        outlines[k] = .{ .{ .a = east, .b = west, .arc = arc }, .{ .a = west, .b = east, .arc = arc } };
+        views[k] = &outlines[k];
+    };
+    work.reset();
+    var sheet = try sketch_boolean.evenOddEdges(allocator, tol, views, &diag);
     sheet.deinit();
 }
 
@@ -317,6 +358,24 @@ test "Complexity: a sketch of many holes" {
     talloc.begin();
     defer talloc.end();
     try expectGrowth(holedSketch, RINGS_SIDE, 2 * RINGS_SIDE, &.{ .overlay_pairs, .overlay_faces, .overlay_nest, .weld_near, .runs_holds, .walk_steps, .check_pairs }, &.{});
+}
+
+test "Complexity: a sketch of many overlapping discs, their halves joined at smooth vertices" {
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(discsSketch, DISCS_SIDE, 2 * DISCS_SIDE, &.{ .overlay_passes, .overlay_pairs, .overlay_smooth, .weld_near }, &.{});
+}
+
+test "Complexity: an overlay of lines alone does no work for smooth vertices" {
+    // A smooth vertex joins two arcs (`Overlay.Joint`): with none, the overlay pays
+    // nothing for them, at its ends' weld or at any pass (the bench's prisms were 10%
+    // slower, and its pegs 13%, for a table of every end, a sort of every vertex at the
+    // weld and a copy of them at each pass, made with none smooth, 2026-12-09)
+    talloc.begin();
+    defer talloc.end();
+    try expectNone(prismUnion, PRISM_SIDES, .overlay_passes, &.{.overlay_smooth});
+    try expectNone(platePegs, GRID_SIDE, .overlay_passes, &.{.overlay_smooth});
+    try expectNone(ringsSketch, RINGS_SIDE, .overlay_pairs, &.{.overlay_smooth});
 }
 
 test "Complexity: the checker on a plate of many holes" {

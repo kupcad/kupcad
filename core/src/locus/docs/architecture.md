@@ -1383,7 +1383,12 @@ the frame; a corner 0.3 zones outside the circle by the seam welded with the sea
 their middle in place and stayed turned; and a round join's arc crossing a line by its
 seam, the zone from it to rounding in one frame, was refused there alone (find ig,
 2026-12-09; OCCT keeps a closed edge's vertex as a vertex, its tolerance the bound, and
-tells nothing by frame).
+tells nothing by frame). The smooth vertices are kept in a list as their joints change,
+with a count of the gone: an overlay with no arc pays nothing for them, its ends welded
+and its crossings placed as before, and a pass with some visits them alone (written first
+as a table of every end, a sort of every vertex and a copy of them at each pass, made with
+none smooth, it made the bench's prisms 10% and its pegs 13% slower; `overlay_smooth`
+counts the work, none for lines alone).
 
 A sketch boolean refuses, as the 3D booleans do, features of two of its sheets nearer than
 the minimum feature size, twice the zone, that do not meet: a vertex of one sheet and an
@@ -3254,19 +3259,20 @@ factors wait for the profiler.
 
 **Complexity guards** (2026-12-07, research brepkit-foundations idea 9). The hot loops
 count their steps in `work.zig`: the paves' candidate pairs and merge searches, the
-overlay's cut passes, pair tests, face gathering and nesting, the weld set's neighbours,
-the chain programme's runs asked, the rays and the faces they meet, the triangulator's
-steps, the BVH's visits, the walks over a body's lists, the checker's pairs, the hull's
-steps. Counting is on in test builds only (`builtin.is_test`): elsewhere `work.add` is an
+overlay's cut passes, pair tests, face gathering, nesting and smooth vertices, the weld
+set's neighbours, the chain programme's runs asked, the rays and the faces they meet, the
+triangulator's steps, the BVH's visits, the walks over a body's lists, the checker's
+pairs, the hull's steps. Counting is on in test builds only (`builtin.is_test`): elsewhere `work.add` is an
 empty inline function, so no host build carries it and the bench is unchanged; the Euler
 operators' structural check after each step, which runs in tests and Debug alone, leaves
 the counts as it found them. `complexity_test.zig` runs each operation at a size and at
 four times its elements (the union of two prisms, a plate joined to a sheet of pegs,
-sketches of many islands and of many holes, the checker, the mesh and a point's rays on a
-plate of many holes, the hull of points on a sphere, a star polygon's triangulation, a
-tree's queries) and holds each counter's ratio under 8 where the work is linear or
-`n log n`, above zero at both sizes. The loop known to do more (Lawson's flips near a
-circle) is held under 20, so none
+sketches of many islands, of many holes and of many overlapping discs, the checker, the
+mesh and a point's rays on a plate of many holes, the hull of points on a sphere, a star
+polygon's triangulation, a tree's queries) and holds each counter's ratio under 8 where
+the work is linear or `n log n`, above zero at both sizes; an overlay of lines alone (the
+prisms, the pegs, the islands) counts no work for smooth vertices at all (`expectNone`).
+The loop known to do more (Lawson's flips near a circle) is held under 20, so none
 grows worse; each is listed in the test with its measured ratio, a finding to fix. Fixed
 when the guards were written: the shells' sense measured the body's whole box once a
 shell (`integrals.shellSense` takes the body's place from its caller), the paves' balls
