@@ -116,6 +116,16 @@ const TOUCHING = [_]Vec3{
 /// a face touching itself before.
 const TOUCHING_DEEPER = [_]f64{ 1, 1.25, 1.5 };
 const TOUCHING_ALONG = [_]f64{ -0.1, 0, 0.1 };
+/// How far a point lies out of the box's front (y = 0), over the middle of its top edge, in
+/// model units: the face of the hull through the edge and the point leans off the top by
+/// the point's depth under the top's plane over this.
+const LID_OUT = [_]f64{ 0.5, 5 };
+/// Where the point is under the top's plane, in bands past the zone: three under it
+/// (within the zone, the face merged into the top, 8 faces), half a band either side and
+/// none (the zone to rounding, refused), three over it (a face of its own, 9 faces). The
+/// edge matrix's plates nudged with a lid 0.5 thick reached this refusal (`Quickhull.merge`)
+/// with a corner exactly the zone over a face's plane, and no test did.
+const LID_BANDS = [_]f64{ -3, -0.5, 0, 0.5, 3 };
 /// The labels of the hull's two `at_tolerance` refusals (hull.zig).
 const ON_LINE_LABEL = "a point of the hull on the line of its neighbours or not, the tolerance to rounding";
 const OVER_FACE_LABEL = "a point within the zone of a face of the hull or outside it, the zone to rounding";
@@ -336,5 +346,24 @@ test "hull: a face of three triangles whose middle one lies within the zone of a
         extra[3][2] *= deeper;
         extra[0][1] += along;
         try expectHolding(&boxWith(extra.len, extra, &move));
+    };
+}
+
+test "hull: a face whose corner lies the zone from a neighbour's plane to rounding is refused at_tolerance, within the zone merged into it and past it a face of its own, turned, mirrored and far" {
+    talloc.begin();
+    defer talloc.end();
+    for (LID_OUT) |out| for (moves.AFFINES, 0..) |move, m| {
+        // The band where the point is
+        const corner = move.point(.{ BOX, 0, BOX });
+        const band = canonical.Comparison.distance(0, tol.zone, canonical.magnitude(&.{corner})).band;
+        for (LID_BANDS) |bands| {
+            errdefer std.debug.print("{d} out, {d} bands past the zone, move {d}\n", .{ out, bands, m });
+            const pts = boxAnd(.{ BOX / 2, -out, BOX - tol.zone - bands * band }, &move);
+            if (@abs(bands) < 1) {
+                try expectAtTolerance(&pts, OVER_FACE_LABEL);
+            } else if (bands < 0) {
+                try expectHull(&pts, 9, 15, 8);
+            } else try expectHull(&pts, 9, 16, 9);
+        }
     };
 }
