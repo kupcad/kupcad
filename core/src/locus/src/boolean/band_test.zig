@@ -154,6 +154,14 @@ const BESIDE_LIFTS = [_]f64{ -2e-6, -1e-12, -1e-15, 0, 1e-15, 1e-12, 2e-6 };
 /// from the line of the two the hull starts from, so a corner of its first tetrahedron.
 const ROOF = [_]Vec3{ .{ 0, -1, 0 }, .{ 2, -1, 0 }, .{ 2, 1, 0 }, .{ 0, 1, 0 }, .{ 0, -1, 1 }, .{ 2, -1, 1 }, .{ 2, 1, 1 }, .{ 0, 1, 1 }, .{ 0, 0, 2 }, .{ 2, 0, 2 }, .{ 1, 0, 2 } };
 
+/// The wedge of the test of a face crossing the slicing plane at the angular tolerance
+/// (`planar_faces.parallelPlanes`, `section.Section.steepEnough`): a block `TILT_SPAN`
+/// across x and 1 deep, its top through (0, y, `TILT_HEIGHT`) sloped along x, sliced there.
+const TILT_SPAN: f64 = 1;
+const TILT_HEIGHT: f64 = 1;
+/// D27's band of an angle (`1 − cos`, of size 1: 64 ulps, 1.4e-14), nudged within it.
+const ANGLE_NUDGES = [_]f64{ -5e-15, 0, 5e-15 };
+
 /// One operation of a case in one frame: made (with how many warnings of the code a test
 /// watches), or refused with a code.
 const Outcome = struct {
@@ -618,5 +626,33 @@ test "band: a hull's corner the zone from its neighbours' line to rounding is re
         var points = ROOF;
         points[ROOF.len - 1][2] += tol.zone + nudge;
         try expectHullAtToleranceEverywhere(&points);
+    }
+}
+
+test "band: a face crossing the slicing plane at the angular tolerance to rounding is refused wherever it lies" {
+    // `planar_faces.parallelPlanes` (`section.Section.steepEnough`): a face crossing the plane
+    // parallel to it within the angular tolerance is within the tolerance of it over a strip
+    // wider than the tolerance (`below_feature_size`); past the angle it crosses along a
+    // line. The top's `1 − cos` to the plane at the tolerance and a nudge within the band.
+    // The angle moves with the normals alone, which a move rounds by a turn's few ulps; read
+    // exactly, a nudge decides it one way or the other in every frame alike, as the band
+    // takes it whichever way it rounds
+    talloc.begin();
+    defer talloc.end();
+    for (ANGLE_NUDGES) |nudge| {
+        errdefer std.debug.print("1 - cos nudged {e}\n", .{nudge});
+        const c = 1 - (tol.angle + nudge);
+        const slope = @sqrt(1 - c * c) / c;
+        const rise = TILT_SPAN * slope;
+        var corners: [8]Vec3 = undefined;
+        for ([_]f64{ -TILT_SPAN, TILT_SPAN }, 0..) |x, i| for ([_]f64{ 0, 1 }, 0..) |y, j| {
+            corners[4 * i + 2 * j] = .{ x, y, 0 };
+            corners[4 * i + 2 * j + 1] = .{ x, y, TILT_HEIGHT + std.math.sign(x) * rise };
+        };
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var wedge = try hull_mod.hull(talloc.allocator(), tol, &corners, &diag);
+        defer wedge.deinit();
+        try expectSliceAtToleranceEverywhere(&wedge, TILT_HEIGHT);
     }
 }
