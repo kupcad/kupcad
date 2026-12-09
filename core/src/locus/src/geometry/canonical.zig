@@ -194,7 +194,21 @@ pub fn lineKey(line: curves.Line, at: Vec3) Vec3 {
 pub fn sameLine(a: curves.Line, b: curves.Line, at: Vec3, p: Vec3, q: Vec3, tol: Tolerance) [4]Comparison {
     const scale = magnitude(&.{ a.o, b.o, p, q, at });
     const held = holdsPiece(a, b.d, p, q, scale, tol);
-    return .{ held[0], Comparison.distance(vec.distance(lineKey(a, at), lineKey(b, at)), tol.zone, scale), held[1], held[2] };
+    return .{
+        held[0],
+        // The key: a kept guard, which no construction puts at its band alone (2026-12-09).
+        // What a construction knows together it decides as a set, its pieces linked by
+        // `holdsPiece`, which has no key; the lines still asked one at a time (the
+        // primitives', none near another, and the hull's edges) are never parallel within
+        // the zone of a kept line, and the hull's straight runs (`straightThrough`) measure
+        // the key from a point on both lines. Kept for a caller to come (Leo, 2026-12-09),
+        // a plain D27 comparison on its fixed limit: canonical_test.zig's "a line whose key
+        // alone is the zone…" holds its band, and source_test.zig's "Guards" lists every
+        // caller with why it reaches the key alone nowhere (`GUARD_CALLERS`).
+        Comparison.distance(vec.distance(lineKey(a, at), lineKey(b, at)), tol.zone, scale),
+        held[1],
+        held[2],
+    };
 }
 
 /// Line `a` holding a piece from `p` to `q` of direction `d`: parallel within the angle,
@@ -249,6 +263,16 @@ pub fn samePlane(a: surfaces.Plane, b: surfaces.Plane, at: Vec3, tol: Tolerance)
     return .{
         Comparison.angle(oneMinusAbsCos(a.frame.z, b.frame.z), tol.angle),
         Comparison.distance(vec.distance(planeKey(a, at), planeKey(b, at)), tol.zone, scale),
+        // `b`'s origin on `a`: a kept guard, which no construction puts at its band alone
+        // (2026-12-09). Faces asking with their corners are decided as a set, linked by
+        // `planeHolds`, which has no origin; a plane still asked one at a time (a cap, a
+        // revolution's sector, a primitive's face) is apart from the kept one by the angle,
+        // parallel to it, where its origin's height is the keys' distance and the key is at
+        // the band with it, or through the revolution's axis that holds the kept one's
+        // origin and its own, at height 0. Kept for a caller to come (Leo, 2026-12-09), a
+        // plain D27 comparison on its fixed limit: canonical_test.zig's "a plane whose
+        // origin alone is the zone…" holds its band, and source_test.zig's "Guards" lists
+        // every caller with why it reaches the origin alone nowhere (`GUARD_CALLERS`).
         Comparison.distance(@abs(a.height(b.frame.origin)), tol.zone, scale),
     };
 }

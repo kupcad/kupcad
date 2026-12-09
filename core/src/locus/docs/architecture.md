@@ -487,7 +487,12 @@ same as a whole, no extent to hold), planes of exact geometry asking for no exte
 sketch's plane, an extrusion's and a revolution's caps, the planes a revolution's edges
 across its axis sweep), the primitives' lines (none near another), and the hull's edges, a
 follow-up: its loops are made face by face, after `straightThrough` has decided which
-points they pass.
+points they pass. Since the sets, no construction puts `canonical.sameLine`'s key or
+`samePlane`'s origin at its band alone (the sets link by `holdsPiece` and `planeHolds`, and
+the callers asking one at a time reach neither alone); both stay as plain D27 guards for a
+caller to come (Leo, 2026-12-09), held by cases of their own (`geometry/canonical_test.zig`),
+and every call is listed in `GUARD_CALLERS` (source_test.zig, "Guards"), so a new one fails
+until a band case reaches the guard from it or shows it cannot.
 
 ### 5.2 Topology
 

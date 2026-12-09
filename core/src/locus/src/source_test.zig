@@ -94,6 +94,23 @@ const ELSE_ARMS = [_]struct { path: []const u8, subject: []const u8, reason: []c
     .{ .path = "sketch/hull.zig", .subject = "curve", .reason = "`collect`: a sketch's edges are lines and arcs; any other is refused (not_implemented)" },
 };
 
+/// The kept guards (Leo, 2026-12-09): `canonical.sameLine`'s key and
+/// `canonical.samePlane`'s origin, which no construction puts at their band alone since the
+/// interner's set calls (geometry/canonical.zig says why at each), kept as plain D27
+/// comparisons for a caller to come and held by cases of their own
+/// (geometry/canonical_test.zig): the functions that ask them, found by their calls through
+/// `canonical.`, the name every file imports it by.
+const GUARDED = [_][]const u8{ "sameLine", "samePlane" };
+/// Every call of a `GUARDED` function outside canonical.zig and the tests, one entry each,
+/// with why it puts the kept guard at its band alone nowhere. A new call is listed once a
+/// band case (boolean/band_test.zig, as "a plane whose key alone…") reaches the guard from
+/// it, or once it is shown never to reach it alone.
+const GUARD_CALLERS = [_]struct { path: []const u8, callee: []const u8, reason: []const u8 }{
+    .{ .path = "spatial/intern.zig", .callee = "sameLine", .reason = "`Interner.line`, a line asked one at a time: the primitives' (none near another) and the hull's edges, never parallel within the zone of a kept line; what a construction knows together goes through `lineSet`, linked by `holdsPiece`, which has no key" },
+    .{ .path = "spatial/intern.zig", .callee = "samePlane", .reason = "`Interner.plane`, a plane asked one at a time (a cap, a revolution's sector, a primitive's face): apart from the kept one by the angle, parallel to it, its origin's height the keys' distance, or through the revolution's axis holding both origins; faces asking with corners go through `planeSet`, linked by `planeHolds`" },
+    .{ .path = "construct/hull.zig", .callee = "sameLine", .reason = "`straightThrough`: a point against its neighbours' line, the key measured from the neighbour both lines pass through" },
+};
+
 /// The standard library's inverse trigonometry goes through math/trig.zig, whose barrier
 /// keeps the wasm32 backend from a constant it cannot select (the file says how).
 const TRIG_THROUGH_BARRIER = [_][]const u8{ "std.math.atan2(", "std.math.atan(" };
@@ -953,4 +970,66 @@ test "Kinds: no switch over a curve, surface or pcurve kind has an `else` arm bu
     try testing.expect(!elseOverKind(" .line => 1, inline else => |x| x.y(), "));
     try testing.expect(!elseOverKind(" .none, .unbounded => continue, else => 3, "));
     try testing.expect(!elseOverKind(" .a => x.line, else => y.plane, "));
+}
+
+// ---------------------------------------------------------------------------------------
+// Guards: the comparisons no construction reaches alone are asked only where listed
+
+/// How many calls each `GUARD_CALLERS` entry matched in the walk.
+var guard_callers_seen: [GUARD_CALLERS.len]usize = undefined;
+
+/// The offset of the first call of `canonical.<callee>` in `code` (comments and strings
+/// blanked) at or past `from`, the whole name on both sides; null when none is.
+fn guardedCall(code: []const u8, from: usize, callee: []const u8) ?usize {
+    var at = from;
+    while (std.mem.findPos(u8, code, at, "canonical.")) |i| {
+        at = i + "canonical.".len;
+        if (i > 0 and (isIdent(code[i - 1]) or code[i - 1] == '.')) continue;
+        if (!std.mem.startsWith(u8, code[at..], callee)) continue;
+        const end = at + callee.len;
+        if (end < code.len and isIdent(code[end])) continue;
+        return i;
+    }
+    return null;
+}
+
+fn checkGuardCalls(path: []const u8, source: []const u8) !void {
+    if (isTest(path) or std.mem.eql(u8, path, SELF) or std.mem.eql(u8, path, "geometry/canonical.zig")) return;
+    const code = try blanked(testing.allocator, source);
+    defer testing.allocator.free(code);
+    for (GUARDED) |callee| {
+        var at: usize = 0;
+        while (guardedCall(code, at, callee)) |i| {
+            at = i + 1;
+            const listed = for (GUARD_CALLERS, 0..) |entry, k| {
+                if (std.mem.eql(u8, entry.path, path) and std.mem.eql(u8, entry.callee, callee)) {
+                    guard_callers_seen[k] += 1;
+                    break true;
+                }
+            } else false;
+            if (!listed) {
+                const line = std.mem.count(u8, code[0..i], "\n") + 1;
+                std.debug.print("src/{s}:{d} calls canonical.{s}, whose kept guard (sameLine's key, samePlane's origin) no construction reaches alone: add a band case reaching it from this caller (boolean/band_test.zig), or show it cannot, and list the call in GUARD_CALLERS with why\n", .{ path, line, callee });
+                violations += 1;
+            }
+        }
+    }
+}
+
+test "Guards: every call of canonical's sameLine and samePlane is one GUARD_CALLERS lists with why it reaches the kept guard alone nowhere" {
+    if (builtin.cpu.arch == .wasm32) return error.SkipZigTest;
+    violations = 0;
+    @memset(&guard_callers_seen, 0);
+    try walkSources(checkGuardCalls);
+    for (GUARD_CALLERS, guard_callers_seen) |entry, seen| if (seen != 1) {
+        std.debug.print("GUARD_CALLERS lists a call of canonical.{s} in src/{s}, which calls it {d} times: one entry each\n", .{ entry.callee, entry.path, seen });
+        violations += 1;
+    };
+    try testing.expectEqual(@as(usize, 0), violations);
+    try testing.expectEqual(@as(?usize, 7), guardedCall("return canonical.sameLine(a, b);", 0, "sameLine"));
+    try testing.expectEqual(@as(?usize, 13), guardedCall("const same = canonical.samePlane;", 0, "samePlane"));
+    try testing.expect(guardedCall("self.samePlanes(diag); canonical.samePlanes(x)", 0, "samePlane") == null);
+    try testing.expect(guardedCall("sameLine(body, a, b); simplify.sameLine(x)", 0, "sameLine") == null);
+    try testing.expect(guardedCall("noncanonical.sameLine(x); p.canonical.sameLine(y)", 0, "sameLine") == null);
+    try testing.expect(guardedCall("canonical.sameLine(x)", 1, "sameLine") == null);
 }
