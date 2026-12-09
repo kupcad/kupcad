@@ -306,6 +306,16 @@ const DENT_ACROSS = [2]f64{ -1, 2 };
 const DENT_UP = [2]f64{ -1, 1 };
 const DENT_DEPTH: f64 = 1;
 
+/// The two tetrahedra of the test of a vertex the tolerance over a face of its own body
+/// (`planar_faces.onPlaneOf`, the overlap rules' end of an edge on a face's plane): one
+/// body of two solids, the first's top `NEAR_TOP`, the second's apex over its middle and its
+/// base above, and their triangles wound outward.
+const NEAR_TOP = [3]Vec3{ .{ 0, 0, 0 }, .{ 4, 0, 0 }, .{ 0, 4, 0 } };
+const NEAR_BOTTOM: Vec3 = .{ 1, 1, -2 };
+const NEAR_APEX: Vec3 = .{ 1, 1, 0 };
+const NEAR_BASE = [3]Vec3{ .{ 0, 0, 2 }, .{ 2, 0, 2 }, .{ 0, 2, 2 } };
+const NEAR_TRIANGLES = [_][3]u32{ .{ 0, 1, 2 }, .{ 0, 3, 1 }, .{ 0, 2, 3 }, .{ 1, 3, 2 }, .{ 4, 6, 5 }, .{ 4, 5, 7 }, .{ 4, 7, 6 }, .{ 5, 6, 7 } };
+
 /// One operation of a case in one frame: made (with how many warnings of the code a test
 /// watches), or refused with a code.
 const Outcome = struct {
@@ -1105,5 +1115,21 @@ test "band: a face's boundary within reach of a section through a corner off the
         var prism = try sweep.extrude(talloc.allocator(), &outline, vec.Z3, .{}, &diag);
         defer prism.deinit();
         try expectAtToleranceEverywhere(&prism, &box, &OPS);
+    }
+}
+
+test "band: a vertex the tolerance over a face of its own body to rounding is refused wherever the polyhedron is built" {
+    // `planar_faces.planeVerdict` (`onPlaneOf`, the overlap rules' `crossings`): an edge's
+    // end within its reach of a face's plane, its foot in the face, is on the face, past
+    // it not. The second tetrahedron's apex over the first's top: its features nearer
+    // than the minimum feature size, the rules run on the body (`overlap.refuseMade`).
+    // Read exactly, the apex touches the top or not by the nudge in place and by the
+    // coordinates' rounding far out
+    talloc.begin();
+    defer talloc.end();
+    for (NUDGES) |nudge| {
+        errdefer std.debug.print("the apex nudged {e}\n", .{nudge});
+        const points = [_]Vec3{ NEAR_TOP[0], NEAR_TOP[1], NEAR_TOP[2], NEAR_BOTTOM, vec.add(NEAR_APEX, .{ 0, 0, tol.xsect + nudge }), NEAR_BASE[0], NEAR_BASE[1], NEAR_BASE[2] };
+        try expectPolyhedronAtToleranceEverywhere(&points, &NEAR_TRIANGLES);
     }
 }
