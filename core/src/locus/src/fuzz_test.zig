@@ -3307,6 +3307,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // farther mirrored, 1e-9 apart, refused in place and made mirrored (two segments'
         // least distance is at an end where not inside both, `distance.segmentSegment`)
         "solids 2 3 4 2 3 1 4 0 3 8 1 0 10 2 9 3 3 0 2 4 3 4 3 4 0 2 8 3 11 9 -1 14 0 3 0 3 4 0 4 2 4 1 3 11 10 3 16 0 1 0 2 4 0 2 0 3 0 2 3 1 9 11 0 5 1",
+        // The locus_solids session on 38602144 (in, run 184408): box − hull, the hull's edge
+        // 2e-5 and 1e-9 under the box's side, its ends that far along the box's edges from
+        // its corners; simplify collapsed the pieces between, laid the edge in the side, and
+        // the difference was made pinched along it (a collapse reaches the overlap rules,
+        // `simplify.Collapsed`: refused `pinched`)
+        "solids 0 3 4 3 4 1 4 0 2 8 1 0 0 0 4 1 3 1 8 3 4 4 0 2 3 2 0 2 1 0 3 4 3 1 2 4 1 3 3 0 4 1 0 3 3 2 8 4 4 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

@@ -69,12 +69,15 @@ const MAX_PASSES: usize = 64;
 const MAX_COPIES: usize = 8;
 
 /// What simplification did to the faces, for a caller following them (the boolean's
-/// face map): each merge, and the renumbering.
+/// face map): each merge, and the renumbering; and the shortest edge a collapse took, for
+/// the boolean's closing rules (`Collapsed`).
 pub const Log = struct {
     /// Faces merged away, as `{gone, into}` in the order merged, before compaction.
     merged: std.ArrayList([2]u32) = .empty,
     /// Each face's index after compaction, `Body.Remap.NONE` for one removed; owned.
     faces: []u32 = &.{},
+    /// The shortest edge `collapseShortEdges` took, null when it took none.
+    collapsed: ?Collapsed = null,
 
     pub fn deinit(self: *Log, allocator: std.mem.Allocator) void {
         self.merged.deinit(allocator);
@@ -82,6 +85,19 @@ pub const Log = struct {
         self.* = undefined;
     }
 };
+
+/// A short edge collapsed (`collapseShortEdges`): two features of the body nearer than its
+/// minimum feature size, its two ends, made one vertex, the edges at the vertices gone
+/// moved to the one kept by up to the edge's length. A move that size may take an edge
+/// within the intersection tolerance of a face it was apart from, which no rule of the
+/// collapse reads and the body's nearest pair, the edge gone, no longer shows: the caller
+/// runs the overlap rules on the body for it (`pipeline.boolean`, `overlap.nearRules`;
+/// OCCT reports a sub-shape whose vertices' growth makes it interfere with its own
+/// argument, `BOPAlgo_AlertAcquiredSelfIntersection`). `vertex`: the vertex its cluster
+/// went into, in the compacted body (`Body.Remap.NONE` where a later pass took it too);
+/// `length` the edge's, as the checker measures it; `limit` the length it was short by
+/// (`check.shortest` and the margin).
+pub const Collapsed = struct { vertex: u32, length: f64, limit: f64 };
 
 /// Simplifies `body` in place and compacts it, its face merges and renumbering in `log`
 /// when given.
@@ -94,7 +110,7 @@ pub fn run(body: *Body, diag: *Diagnostics, log: ?*Log) Error!void {
         changed = try mergeFaces(body, diag, log) or changed;
         changed = try removeInnerEdges(body, diag) or changed;
         changed = try joinEdges(body, &absorbed, diag) or changed;
-        changed = try collapseShortEdges(body, diag) or changed;
+        changed = try collapseShortEdges(body, diag, log) or changed;
         if (!changed) break;
     }
     var remap = body.compact() catch |err| return switch (err) {
@@ -102,7 +118,10 @@ pub fn run(body: *Body, diag: *Diagnostics, log: ?*Log) Error!void {
         error.TooMany => diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "entities" }),
     };
     defer remap.deinit(body.allocator);
-    if (log) |l| l.faces = try body.allocator.dupe(u32, remap.faces);
+    if (log) |l| {
+        l.faces = try body.allocator.dupe(u32, remap.faces);
+        if (l.collapsed) |*c| c.vertex = remap.vertices[c.vertex];
+    }
 }
 
 /// Whether faces `f` and `g` may be one face: of one attribute, on one surface record the
@@ -826,15 +845,21 @@ fn rebase(body: *Body, e: types.EdgeIndex, curve: CurveRef) void {
 /// (a tie) and then into that middle, which a mirror, renumbering the edges, took for the
 /// other edge's: the vertex 1.4e-5 from where it stood in place (the locus_solids
 /// session on 764f85d7, ii).
-fn collapseShortEdges(body: *Body, diag: *Diagnostics) Error!bool {
+///
+/// The shortest edge taken goes in `log` (`Collapsed`): the move may bring an edge onto a
+/// face it was apart from, for the overlap rules to refuse.
+fn collapseShortEdges(body: *Body, diag: *Diagnostics, log: ?*Log) Error!bool {
     const allocator = body.allocator;
     const too_short = check.shortest(body.tol) + canonical.largestBand(body.tol);
     // The short edges, found before any goes: whether one may go is decided against all of
     // them (`collapsible`), not against those the edges' order has taken already
     const short = try allocator.alloc(bool, body.edges.items.len);
     defer allocator.free(short);
-    for (body.edges.items, short) |e, *s| {
-        s.* = !(e.flags.tombstone or e.flags.seam or e.flags.degenerate or e.coedge == .none) and check.edgeLength(body, e) <= too_short;
+    const lengths = try allocator.alloc(f64, body.edges.items.len);
+    defer allocator.free(lengths);
+    for (body.edges.items, short, lengths) |e, *s, *length| {
+        length.* = if (e.flags.tombstone or e.coedge == .none) std.math.inf(f64) else check.edgeLength(body, e);
+        s.* = !(e.flags.tombstone or e.flags.seam or e.flags.degenerate or e.coedge == .none) and length.* <= too_short;
     }
     // Which go: each short edge and its copies, where solids touch along it, together (the
     // vertex gone is each solid's, `euler.kevMergeCopies`)
@@ -876,7 +901,15 @@ fn collapseShortEdges(body: *Body, diag: *Diagnostics) Error!bool {
         while (hi < members.items.len and root[@backingInt(members.items[hi])] == id) hi += 1;
         const cluster: Cluster = .{ .members = members.items[lo..hi], .root = root, .id = id, .goes = goes };
         lo = hi;
-        changed = try collapseCluster(body, cluster, diag) or changed;
+        // Its shortest edge that goes, read before the collapse takes the edges
+        var shortest: f64 = std.math.inf(f64);
+        for (body.edges.items[0..goes.len], goes, lengths) |e, g, length| {
+            if (g and cluster.inside(e)) shortest = @min(shortest, length);
+        }
+        const kept = try collapseCluster(body, cluster, diag) orelse continue;
+        changed = true;
+        const l = log orelse continue;
+        if (l.collapsed == null or shortest < l.collapsed.?.length) l.collapsed = .{ .vertex = @backingInt(kept), .length = shortest, .limit = too_short };
     }
     return changed;
 }
@@ -941,14 +974,14 @@ const Cluster = struct {
 const Settled = union(enum) { keep: types.VertexIndex, middle: struct { point: vec.Vec3, gap: f64 } };
 
 /// The cluster collapsed into one vertex where `settle` puts it, its lines' ranges taken
-/// to it and its gap grown to hold them; false where the cluster is left: an edge inside
-/// it that does not go (it would end where it starts), or no member the merges can keep
-/// (a vertex where two solids touch, its edges not one fan about it). Merged edge by edge
-/// into the vertex kept, the cluster's outcome is one whatever the order of the merges,
-/// all of them or none (a checkpoint where there are several).
-fn collapseCluster(body: *Body, cluster: Cluster, diag: *Diagnostics) Error!bool {
+/// to it and its gap grown to hold them: that vertex; null where the cluster is left: an
+/// edge inside it that does not go (it would end where it starts), or no member the merges
+/// can keep (a vertex where two solids touch, its edges not one fan about it). Merged edge
+/// by edge into the vertex kept, the cluster's outcome is one whatever the order of the
+/// merges, all of them or none (a checkpoint where there are several).
+fn collapseCluster(body: *Body, cluster: Cluster, diag: *Diagnostics) Error!?types.VertexIndex {
     for (body.edges.items, 0..) |e, i| {
-        if (!e.flags.tombstone and cluster.inside(e) and !cluster.goes[i]) return false;
+        if (!e.flags.tombstone and cluster.inside(e) and !cluster.goes[i]) return null;
     }
     const settled = try settle(body, cluster, diag);
     const keepers: []const types.VertexIndex = switch (settled) {
@@ -957,7 +990,7 @@ fn collapseCluster(body: *Body, cluster: Cluster, diag: *Diagnostics) Error!bool
     };
     const keep = for (keepers) |keeper| {
         if (try mergeInto(body, cluster, keeper, diag)) break keeper;
-    } else return false;
+    } else return null;
     // Into the middle: a point of its own, carrying the members' gaps (each the reach the
     // paves accepted its vertex by, carried, not measured again)
     switch (settled) {
@@ -987,7 +1020,7 @@ fn collapseCluster(body: *Body, cluster: Cluster, diag: *Diagnostics) Error!bool
         try cover.coverLine(body, keep, line, .of(.vertex, @backingInt(keep)), "a vertex a short edge collapsed into, off the line of an edge moved to it past the intersection tolerance by", diag);
         try cover.coverEdge(body, types.EdgeIndex.of(j), diag);
     }
-    return true;
+    return keep;
 }
 
 /// Every edge of `cluster` that goes merged into `keeper` (`kevMergeCopies`, an edge and

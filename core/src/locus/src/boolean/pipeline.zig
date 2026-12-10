@@ -328,8 +328,19 @@ pub fn boolean(allocator: std.mem.Allocator, a: *const Body, b: *const Body, op:
     // d5d78c4b, 2026-11-19: a difference kept a spike whose root was a triangle 2·xsect a
     // side under a plate, a wall thinner than the tolerance, made pinched; Leo: the rules
     // gated on the result's nearest pair, results with near features still made; one rule
-    // with every operation that makes a solid, `overlap.refuseMade`)
-    r.near = try overlap.refuseNear(allocator, &result, &index, "faces of the result, within its features nearer than the minimum feature size,", common, diag);
+    // with every operation that makes a solid, `overlap.refuseMade`). A short edge
+    // `simplify` collapsed was such a pair too, its two ends, and the collapse moved the
+    // edges at them by up to its length, which the result's nearest pair no longer shows:
+    // the rules run for it as well (`simplify.Collapsed`; find in, the locus_solids session
+    // on 38602144: a hull's edge 2e-5 and 1e-9 under a box's side, its ends on two of the
+    // box's edges each that far from the box's corners, the pieces between collapsed, laid
+    // the hull's edge in the side, and the difference was made pinched along it)
+    const label = "faces of the result, within its features nearer than the minimum feature size,";
+    r.near = try overlap.refuseNear(allocator, &result, &index, label, common, diag);
+    if (r.near == null) if (log.collapsed) |c| {
+        const at: diagnostics.EntityRef = if (c.vertex == Body.Remap.NONE) .none else .of(.vertex, c.vertex);
+        try overlap.nearRules(allocator, &result, &index, .{ .distance = c.length, .limit = c.limit, .a = at, .b = at }, label, common, diag);
+    };
     try trace.data(allocator, &common, "boolean", "report", r.view());
     return result;
 }

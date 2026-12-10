@@ -1555,6 +1555,23 @@ const IL_LINE_REACH: f64 = 0.3;
 const IL_CLOSES: f64 = 1e-9;
 const IL_QUARTERS: usize = 4;
 const IL_FAR: Vec2 = .{ 3e5, -3e5 };
+/// Find in (the locus_solids session on 38602144, run 184408), as the solids fuzzer drew
+/// it: the box over `IN_BOX` turned `IN_TURN` about z through the grid's middle, and the
+/// hull of `IN_HULL` moved `IN_HULL_MOVE` and nudged `IN_HULL_NUDGE`. The hull's edge from
+/// (3, 4, 1) to (4, 4, 4), moved, runs under the box's side y = 4 by the y nudge and the
+/// turn (2e-5 + 1e-9 at its lower end, + 2e-9 at its upper), its two ends on the box's
+/// edges x = 3, z = 1 and x = 4, z = 4 that far from the box's corners (5e-6 off them by
+/// the z nudge): the pieces of those edges between are 2e-5 and a hair long, past the end
+/// strips (the tolerance) and within the margin past the minimum feature size simplify
+/// collapses by (`canonical.largestBand`, 1.4e-7). The family's y nudges (`IN_Y_NUDGES`):
+/// the find's, a hair and 1e-7 further (still in the margin), past the margin, well past
+/// it, and inside the strips.
+const IN_BOX = [2]vec.Vec3{ .{ 3, 3, 1 }, .{ 4, 4, 4 } };
+const IN_TURN: f64 = 1e-9;
+const IN_HULL = [_]vec.Vec3{ .{ 3, 4, 4 }, .{ 0, 2, 3 }, .{ 2, 0, 2 }, .{ 1, 0, 3 }, .{ 4, 3, 1 }, .{ 2, 4, 1 }, .{ 3, 3, 0 }, .{ 4, 1, 0 } };
+const IN_HULL_MOVE: vec.Vec3 = .{ 1, 0, 0 };
+const IN_HULL_NUDGE: vec.Vec3 = .{ 0, -2e-5, -5e-6 };
+const IN_Y_NUDGES = [_]f64{ -2e-5, -2e-5 - 1e-10, -2e-5 - 1e-7, -2e-5 - 3e-7, -2.5e-5, -1.9e-5 };
 
 /// Find im (the locus_solids session on 38602144, run 145602), as the solids fuzzer drew
 /// it: plate ∪ box ∪ box, then with a third box. The plate over `IM_PLATE` turned
@@ -7139,5 +7156,95 @@ test "Fuzz solids: a union's edges parallel to rounding at, under and over the m
         errdefer std.debug.print("the second box shifted {e} in y: the joins {any}, the last steps {any}\n", .{ shift, joins, lasts });
         try expectMovedAlike(&joins);
         try expectMovedAlike(&lasts);
+    }
+}
+
+/// Find in's solids (`IN_BOX`, `IN_HULL` …), the hull nudged `y_nudge` in y, both then
+/// moved by `move`. The caller frees both.
+fn inSolids(y_nudge: f64, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    var box_shape = try boxFrom(IN_BOX[0], IN_BOX[1], tol, diag);
+    defer box_shape.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &IN_HULL, diag);
+    defer hull_shape.deinit();
+    var box = try placedAbout(&box_shape, vec.Z3, IN_TURN, vec.ZERO3, vec.ZERO3, diag);
+    defer box.deinit();
+    var hull = try placedAbout(&hull_shape, vec.Z3, 0, IN_HULL_MOVE, .{ IN_HULL_NUDGE[0], y_nudge, IN_HULL_NUDGE[2] }, diag);
+    defer hull.deinit();
+    var a = try transform.transform(talloc.allocator(), &box, move, .{}, diag);
+    errdefer a.deinit();
+    const b = try transform.transform(talloc.allocator(), &hull, move, .{}, diag);
+    return .{ a, b };
+}
+
+/// Whether find in's pieces (the box's edges between its corners and the hull's corners on
+/// them) fall in the margin past the minimum feature size simplify collapses by, the hull
+/// nudged `y_nudge`: the shorter piece, by the y nudge and the box's turn at x = 3, past
+/// `check.shortest` and within `canonical.largestBand` of it.
+fn inCollapsed(y_nudge: f64) bool {
+    const piece = -y_nudge + IN_TURN;
+    const shortest = check.shortest(tol);
+    return piece > shortest and piece <= shortest + canonical.largestBand(tol);
+}
+
+test "Fuzz solids: a short edge simplify collapsed has the overlap rules run on the result, a hull's edge laid in a box's side, the difference refused pinched, mirrored and either way round (find in)" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find in on 38602144 (run 184408): box − hull, the hull's
+    // edge 2e-5 and 1e-9 under the box's side y = 4, its ends on the box's edges x = 3,
+    // z = 1 and x = 4, z = 4, 2e-5 and 1e-9 from the box's corners along them (5e-6 off
+    // them). The paves kept the hull's corners apart from the box's (2.06e-5 against a reach
+    // of 2e-5) and past the edges' end strips, the pieces between pave blocks; simplify
+    // collapsed both, 2e-5 + 1e-9 within its margin past the minimum (`largestBand`,
+    // 1.4e-7), the hull's corners into the corners or their middle, which laid the hull's
+    // edge in the box's side: the difference touched itself along it, and with the
+    // result's nearest pair gone with the collapsed edges, the rules never ran on it (made,
+    // pinched). The collapse reaches the rules (`simplify.Collapsed`): refused `pinched`,
+    // as hull − box is (the hull's corner on the box's edge, its faces about it in two
+    // fans); the union and the intersection made and sound, alike either way round, and
+    // the difference refused mirrored too
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var solids = try inSolids(IN_HULL_NUDGE[1], &Affine.identity, &diag);
+    defer for (&solids) |*body| body.deinit();
+    const outcomes = try expectStepEitherWay(&solids[0], &solids[1], &diag);
+    try testing.expect(outcomes[0] == .made and outcomes[1] == .made);
+    try testing.expectEqual(BooleanOutcome{ .refused = .pinched }, outcomes[2]);
+    try testing.expectEqual(BooleanOutcome{ .refused = .pinched }, try booleanOutcome(&solids[1], &solids[0], .difference));
+    try oracle.expectMirroredRefused(&solids[0], &.{}, &solids[1], .difference, &diag);
+}
+
+test "Fuzz solids: a hull's edge under a box's side, its ends on the box's edges shorter, at and past the collapse's margin from the corners, decided alike mirrored, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // Find in's family: the hull nudged by each of `IN_Y_NUDGES`, the pieces of the box's
+    // edges between the hull's corners and the box's inside the end strips (the corners
+    // merged), within the margin simplify collapses by and past it; every solid moved by
+    // each of the moves, the step either way round through the solids oracles, mirrored as
+    // not, turned or far made alike or refused (D27), and the difference the other way
+    // round alike too. In place, the difference is refused `pinched` exactly where the
+    // pieces collapse, and made past the margin
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (IN_Y_NUDGES) |y_nudge| {
+        errdefer std.debug.print("the hull nudged {e} in y\n", .{y_nudge});
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        var reversed: [MOVES.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var solids = try inSolids(y_nudge, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            outcomes[m] = try expectStepEitherWay(&solids[0], &solids[1], &diag);
+            reversed[m] = try booleanOutcome(&solids[1], &solids[0], .difference);
+        }
+        try expectMovedAlike(&outcomes);
+        for (reversed[1..], 1..) |outcome, m| {
+            const base = reversed[test_moves.MOVES[m].base];
+            errdefer std.debug.print("hull − box, move {d} ({s}): {any}, unmoved or near {any}\n", .{ m, test_moves.MOVES[m].name, outcome, base });
+            if (test_moves.MOVES[m].turned) try testing.expect(outcome == .refused or std.meta.eql(outcome, base)) else try testing.expectEqualDeep(base, outcome);
+        }
+        try testing.expect(outcomes[0][0] == .made and outcomes[0][1] == .made);
+        if (inCollapsed(y_nudge)) {
+            try testing.expectEqual(BooleanOutcome{ .refused = .pinched }, outcomes[0][2]);
+        } else try testing.expect(outcomes[0][2] == .made);
     }
 }

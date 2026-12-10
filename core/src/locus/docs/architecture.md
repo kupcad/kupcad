@@ -751,8 +751,17 @@ the rules read within reach of two features to rounding lies between them; gated
 plain comparison, a union's bottom face with two corners across a mouth 5e-10 past the
 minimum, its middle the tolerance from both to rounding moved to 3e5, was made where
 the rules on it refused it `at_tolerance`, and in place with the mouth a rounding past;
-find hb, 2026-12-04). What they find there is refused as below the feature size, not called
-invalid: a feature under the minimum may lie within the tolerance of every plane about
+find hb, 2026-12-04). A short edge `simplify` collapsed was such a pair too, its two ends,
+gone with it: the collapse moves the edges at them by up to its length, which may lay an edge
+within the tolerance of a face it was apart from, and the result's nearest pair no longer
+shows it, so the rules run on a result simplify collapsed an edge in as well
+(`simplify.Collapsed`; OCCT reports a sub-shape whose vertices' growth makes it interfere
+with its own argument, `BOPAlgo_AlertAcquiredSelfIntersection`): a hull's edge 2e-5 and
+1e-9 under a box's side, its ends on two of the box's edges that far from the box's
+corners, past the end strips and within the collapse's margin, the pieces collapsed laid the
+hull's edge in the side, and the difference was made pinched along it, now refused
+`pinched` as hull − box is (find in, 2026-12-10). What they find there is refused as below
+the feature size, not called invalid: a feature under the minimum may lie within the tolerance of every plane about
 it, as a hull's tip a plate cut off, a tetrahedron as high as the tolerance, whose faces
 all read coplanar, which no decision of the tolerance keeps apart (`overlap.nearRules`,
 the sweeps' rule too, §7.1; a pinch stays `pinched`; the sessions on 3681979b, bd; Leo,
@@ -785,7 +794,12 @@ face becoming two). OCCT unites the vertices of a pave block too small to split 
 same-domain vertex whose tolerance grows to hold both (`BOPAlgo_PaveFiller`'s SD
 vertices; `BOPAlgo_AlertTooSmallEdge` reports such an edge); with a tolerance that may
 grow, that is always possible. The code is not moved (audit step D, 2026-11-28): no
-failing case was found. An intersection's point joins a merged vertex by the same
+failing case was found. Find in (2026-12-10) has two such blocks by the collapse's margin,
+pieces 2e-5 + 1e-9 past the end strips (the tolerance, at this placement's band) and within
+`largestBand` past the minimum; there the merge would refuse all three operations by the
+first guard (the two corners 2.06e-5 apart, their ball past the zone), where the collapse
+makes the union and the intersection sound and the difference reaches the overlap rules
+(above), refused `pinched`: the code still waits. An intersection's point joins a merged vertex by the same
 decision, the tolerance and both gaps (`pave.joinedVertex`, as an operand's vertex joins,
 `mergedWith`): by the tolerance alone two edge–face crossings 2.71e-5 apart, each with a
 gap of 9.4e-6, stayed two and left an edge of 1.96e-5 on a triangle no collapse could
@@ -1508,7 +1522,9 @@ Hoffmann's once-only incidence rule and OCCT's "paves" vocabulary:
    second of two short edges from one vertex across a sliver 2e-5 across was decided after
    the first had moved that vertex to the middle of its ends, by the edges' order, which a
    mirror turns, and the union's vertex stood 1.4e-5 apart, find ii, 2026-12-09; the
-   two-vertex case of the same rule, `cheaperEnd` until then)
+   two-vertex case of the same rule, `cheaperEnd` until then; the shortest edge taken
+   reported, `simplify.Collapsed`, for the overlap rules the boolean then runs, a collapse
+   having laid a hull's edge in a box's side, find in, 2026-12-10)
    into the member nearer the lines that move to it (the member whose largest distance
    from the other members' edges' lines leaving the cluster is the least, each member its
    own point as the paves merged it; kept at its start, which goes by the way the
