@@ -1024,9 +1024,13 @@ exact turn over the segment's length against the zone, at the zone to rounding r
 (`at_tolerance`, `onLine`), whether the question is a crossing or a cut: measured by the
 turn for the one and by the foot for the other, an offset's bevel at a 60° corner, its end
 `delta·cos 60°`, the zone, from the other leg, was neither, and the result differed in
-place and moved (the audit of 2026-11-22, kind 6). An end at the zone to rounding is
-refused only where a cut or a crossing hangs on it: inside the other segment's span, or
-where the exact turns put a crossing. Every band the overlay takes is the rounding of the
+place and moved (the audit of 2026-11-22, kind 6). A vertex is on an arc by its distance
+from the arc's circle against the zone alike, at the zone to rounding refused (`onCircle`):
+by the plain comparison a triangle's tip 1e-11 of a zone inside a disc's circle was cut
+onto it in place and, a rounding past the zone 1e3 out, a vertex near the circle refused
+below the feature size (the audit of tolerance semantics, 2026-12-10). An end at the zone
+to rounding is refused only where a cut or a crossing hangs on it: inside the other
+segment's span or the arc's, or where the exact turns put a crossing. Every band the overlay takes is the rounding of the
 coordinates its points came from: a face flattened into its frame keeps its model
 coordinates' size (`Overlay.source_size`, `planar_faces.flatInto`, for the overlap rules'
 coplanar faces and the boolean's imprint), which its coordinates in the frame, small near

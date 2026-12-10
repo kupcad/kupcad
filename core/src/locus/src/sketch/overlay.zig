@@ -1498,13 +1498,14 @@ pub const Overlay = struct {
     /// end a point the zone from it rounds either side (1.00000000003e-5 one way,
     /// 9.99999999997e-6 the other), and two coincident sides given opposite ways were cut
     /// at it one and not the other, a sliver face one zone wide between them. Whether it
-    /// is within the zone of a line is `onLine`'s, as for `lineLine`.
+    /// is within the zone of a line is `onLine`'s, as for `lineLine`; of an arc's circle
+    /// `onCircle`'s.
     fn paramOn(self: *const Overlay, g: Given, p: Vec2) Error!?f64 {
         const a = self.point(g.a);
         const b = self.point(g.b);
         if (g.arc) |arc| {
-            if (offCircle(arc, p) > self.tol.zone) return null;
             if (!onArcStrictly(a, b, arc, p)) return null;
+            if (!try self.onCircle(arc, p)) return null;
             return arcParam(a, b, arc, p);
         }
         const from_b = b[0] < a[0] or (b[0] == a[0] and b[1] < a[1]);
@@ -1532,6 +1533,16 @@ pub const Overlay = struct {
             .apart => false,
             .at_tolerance => error.AtTolerance,
         };
+    }
+
+    /// Whether `p` lies within the zone of `arc`'s circle (`offCircle`), at the zone to
+    /// rounding refused (D27, `AtTolerance`), as `onLine` decides for a line and `touch`
+    /// for two curves. By the plain comparison a triangle's tip 1e-5 less a rounding
+    /// outside a disc's circle was cut onto it in place, the union made, and moved 3e5
+    /// out, 2.5e-12 farther there, was a vertex near the circle not meeting it, refused
+    /// below the feature size (the audit of tolerance semantics, 2026-12-10).
+    fn onCircle(self: *const Overlay, arc: Arc, p: Vec2) Error!bool {
+        return self.touch(offCircle(arc, p), @max(magnitude2(p), magnitude2(arc.c) + arc.r));
     }
 
     /// The crossing of two line segments inside both (an end on the other is a cut of its

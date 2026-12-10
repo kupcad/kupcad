@@ -55,6 +55,18 @@ const BAND_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, 0 }, .{ 0, 3e5 }, .{ 3e5, -3e5 }
 /// largest any band placement moves a coordinate to: the bands, in place and far out.
 const BAND_TIP_SIZE: f64 = NEAR_TIP_X;
 const BAND_FARTHEST: f64 = 6e5;
+/// The test of a triangle's tip outside a disc's circle (`Overlay.onCircle`): the tip's
+/// angle on the unit circle, the triangle's reach out from it and half-width there, and its
+/// distance outside the circle in zones: within the zone, at it less 1e-11 of it, at it,
+/// past it by as much, and clearly past it (cut, at the zone to rounding in every
+/// placement, a vertex near the circle refused below the minimum feature size).
+const RIM_ANGLE: f64 = 0.7;
+const RIM_REACH: f64 = 1;
+const RIM_HALF_WIDTH: f64 = 0.3;
+const RIM_ZONES = [_]f64{ 0.99, 1 - 1e-11, 1, 1 + 1e-11, 1.01 };
+/// Where the rim test puts the sheets: in place and moved out by each, turned a quarter or
+/// not, mirrored in x or not.
+const RIM_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 1e3, 2e3 }, .{ 3e5, -3e5 } };
 /// The most rings and points `drawnSheet` takes.
 const MOST_RINGS: usize = 4;
 const MOST_DRAWN: usize = 32;
@@ -678,6 +690,58 @@ test "sketch booleans: a triangle's tip the zone past a square's side, to roundi
                 };
                 try testing.expectApproxEqAbs(want, try areaOf(&made), 1e-4);
             }
+        };
+    }
+}
+
+test "sketch booleans: a triangle's tip the zone outside a disc's circle to rounding is refused at the zone to rounding, within it cut there, past it refused below the minimum feature size, in place, turned, mirrored and moved whole (the audit of tolerance semantics)" {
+    // By the plain comparison of the tip's distance from the circle with the zone, the tip
+    // 1e-11 of a zone inside it was cut onto the arc and the union made in place, and 1e3
+    // or 3e5 out, its distance a rounding past the zone there, it was a vertex near the
+    // circle meeting nothing, refused below the feature size; a tip near a line was
+    // refused at the zone to rounding in every placement (`onLine`)
+    talloc.begin();
+    defer talloc.end();
+    const out: Vec2 = .{ @cos(RIM_ANGLE), @sin(RIM_ANGLE) };
+    const across: Vec2 = .{ -out[1], out[0] };
+    for (RIM_ZONES) |zones| {
+        const tip = vec.scale2(out, 1 + zones * tol.zone);
+        const base = vec.add2(tip, vec.scale2(out, RIM_REACH));
+        const triangle = [_]Vec2{ tip, vec.addScaled2(base, across, -RIM_HALF_WIDTH), vec.addScaled2(base, across, RIM_HALF_WIDTH) };
+        var area: ?f64 = null;
+        for (RIM_SHIFTS) |shift| for ([_]bool{ false, true }) |turned| for ([_]bool{ false, true }) |mirrored| {
+            errdefer std.debug.print("{d} zones, moved {any}, turned {}, mirrored {}\n", .{ zones, shift, turned, mirrored });
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            const turn = if (turned) mat.Affine.rotate(vec.Z3, PI / 2.0) else mat.Affine.identity;
+            const mirror = if (mirrored) mat.Affine.mirror(vec.X3) else mat.Affine.identity;
+            const move = mat.Affine.translate(.{ shift[0], shift[1], 0 }).compose(&turn.compose(&mirror));
+            var disc0 = try primitives.circle(talloc.allocator(), tol, 1, &diag);
+            defer disc0.deinit();
+            var triangle0 = try primitives.polygon(talloc.allocator(), tol, &triangle, &diag);
+            defer triangle0.deinit();
+            var disc = try transform.transform(talloc.allocator(), &disc0, &move, .{}, &diag);
+            defer disc.deinit();
+            var tri = try transform.transform(talloc.allocator(), &triangle0, &move, .{}, &diag);
+            defer tri.deinit();
+            const made = boolean.boolean(talloc.allocator(), &.{ &disc, &tri }, .@"union", .{}, &diag);
+            if (zones > 1.001) {
+                try testing.expectError(error.Degenerate, made);
+                try testing.expectEqual(.below_feature_size, diag.first().?.code);
+                continue;
+            }
+            if (zones > 0.999) {
+                try testing.expectError(error.Degenerate, made);
+                try testing.expectEqual(.at_tolerance, diag.first().?.code);
+                continue;
+            }
+            var sheet = try made;
+            defer sheet.deinit();
+            var report = try check.run(talloc.allocator(), &sheet, .global);
+            defer report.deinit(talloc.allocator());
+            try testing.expect(report.ok());
+            const a = try areaOf(&sheet);
+            if (area) |want| try testing.expectApproxEqRel(want, a, 1e-9) else area = a;
         };
     }
 }
