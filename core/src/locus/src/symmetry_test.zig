@@ -528,10 +528,11 @@ test "symmetry: a point against a segment, the segment either way round, mirrore
     try expectAll(&.{ lesser_swap, lesser_exact, dist_swap, foot_swap, dist_exact, foot_exact, dist_rounding });
 }
 
-test "symmetry: the decider's verdicts, either reading first; its reach and band hold every distance not apart" {
+test "symmetry: the decider's verdicts, either reading first, either gap first; its reach and band hold every distance not apart" {
     var prng = std.Random.DefaultPrng.init(SEED +% 3);
     const g: Gen = .{ .r = prng.random() };
     var either_swap: Check = .{ .name = "Decider.onEdgeOrLine: the readings' order (canonical.either)" };
+    var gaps_swap: Check = .{ .name = "Decider.merged, Decider.edgesMeet: the gaps swapped (jointReach)" };
     var reach: Check = .{ .name = "Decider.reachOf: a distance past it is apart" };
     var band: Check = .{ .name = "Decider.band: past every limit's band" };
     for (PLACEMENTS) |placement| for (0..CASES * SHAPES.len) |_| {
@@ -544,15 +545,15 @@ test "symmetry: the decider's verdicts, either reading first; its reach and band
         // Gaps of a vertex up to the zone, often 0 or the zone
         const ga = g.pick(&.{ 0, tol.zone }, tol.zone);
         const gb = g.pick(&.{ 0, tol.zone }, tol.zone);
-        const limit = tol.xsect + ga + gb;
+        const limit = incidence.jointReach(tol, ga, gb);
         const d = @max(0, limit + g.pick(&.{ -1, 0, 1 }, 1) * g.sign() * g.f(0, 3) * canonical.Comparison.distance(0, limit, scale).band);
-        // `merged` and `edgesMeet` are not asked with their gaps swapped: their limit sums
-        // the gaps in the order given, `(xsect + a) + b`, which rounds otherwise swapped
+        // Bit for bit: the limit sums the gaps first, `xsect + (a + b)`, the same either way
+        gaps_swap.expect(std.meta.eql(decide.merged(d, ga, gb), decide.merged(d, gb, ga)) and std.meta.eql(decide.edgesMeet(d, ga, gb), decide.edgesMeet(d, gb, ga)), "scale {e}, gaps {e} {e}, distance {e}", .{ scale, ga, gb, d });
         const vertex_reach = incidence.reach(tol, ga);
         const chord = d;
         const line = @max(0, d + g.sign() * g.f(0, 2) * canonical.Comparison.distance(0, vertex_reach, scale).band);
-        const e1 = decide.onEdgeOrLine(chord, line, vertex_reach, gb);
-        const e2 = canonical.either(decide.within(line, vertex_reach), decide.within(chord, vertex_reach + gb));
+        const e1 = decide.onEdgeOrLine(chord, line, ga, gb);
+        const e2 = canonical.either(decide.within(line, vertex_reach), decide.within(chord, incidence.jointReach(tol, ga, gb)));
         // The verdict reads the same; at the tolerance either part's comparison may be named
         either_swap.expect(std.meta.activeTag(e1) == std.meta.activeTag(e2), "scale {e}, chord {e}, line {e}", .{ scale, chord, line });
         const past = std.math.nextAfter(f64, decide.reachOf(limit), std.math.inf(f64));
@@ -560,7 +561,7 @@ test "symmetry: the decider's verdicts, either reading first; its reach and band
         const widest = std.math.nextAfter(f64, limit + decide.band(), std.math.inf(f64));
         band.expect(decide.within(widest, limit) == .apart, "scale {e}, limit {e}", .{ scale, limit });
     };
-    try expectAll(&.{ either_swap, reach, band });
+    try expectAll(&.{ either_swap, gaps_swap, reach, band });
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1477,4 +1478,17 @@ test "symmetry find B: two triangles' distance changes with their corners' order
     const dx = distance.triangleTriangle(.{ a[1], a[2], a[0] }, .{ b[0], b[2], b[1] }).distance;
     errdefer std.debug.print("{e}, reordered {e}\n", .{ d, dx });
     try testing.expectEqual(d, dx);
+}
+
+// ---------------------------------------------------------------------------------------
+// Find C (the symmetry audit, 2026-12-10): the decider's limit sums two gaps in the order
+// given
+
+test "symmetry find C: two vertices with gaps 9e-6 and 6e-6 are apart one way round and at the tolerance the other (Decider.merged, Decider.edgesMeet)" {
+    // `(xsect + a) + b`: 3.5e-5 one way, 3.5000000000000004e-5 the other
+    const decide: incidence.Decider = .{ .tol = tol, .scale = 1 };
+    const d: f64 = 3.500000001421086e-5;
+    errdefer std.debug.print("{any} against {any}\n", .{ decide.merged(d, 9e-6, 6e-6), decide.merged(d, 6e-6, 9e-6) });
+    try testing.expectEqual(std.meta.activeTag(decide.merged(d, 9e-6, 6e-6)), std.meta.activeTag(decide.merged(d, 6e-6, 9e-6)));
+    try testing.expectEqual(std.meta.activeTag(decide.edgesMeet(d, 9e-6, 6e-6)), std.meta.activeTag(decide.edgesMeet(d, 6e-6, 9e-6)));
 }

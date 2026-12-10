@@ -1509,7 +1509,11 @@ Hoffmann's once-only incidence rule and OCCT's "paves" vocabulary:
    geometry (S p.137–139).
 1. **Interfere in dimension order** (OCCT `BOPAlgo_PaveFiller`): vertex–vertex, then
    vertex–edge, edge–edge, vertex–face, edge–face, each within the candidate pairs. Two
-   things interfere when their distance is at most the sum of their gaps plus `xsect`.
+   things interfere when their distance is at most the sum of their gaps plus `xsect`,
+   the gaps summed first, `xsect + (a + b)` (`incidence.jointReach`), so the limit is the
+   same bit for bit whichever is named first (summed in the order given, two vertices
+   3.500000001421086e-5 apart with gaps 9e-6 and 6e-6 were apart one way round and at the
+   tolerance the other: the symmetry audit's find C, 2026-12-10).
    That "on" is written once, in `geometry/incidence.zig` (a vertex's reach, the
    tolerance and its gap; D27's band about every limit), which the paves, the
    simplification, the provenance and the overlap rules ask (OCCT's `IntTools_Context`;

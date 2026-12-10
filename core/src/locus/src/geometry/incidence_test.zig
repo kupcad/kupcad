@@ -88,7 +88,7 @@ test "incidence: a point beside an edge's end with no gap, not merged with the e
         const q: Vec3 = .{ 3e-5, 1e-5, along };
         try std.testing.expectEqual(Verdict.apart, d.merged(vec.distance(q, p1), gap_q, 0));
         for ([2]f64{ incidence.segmentDistance(p0, p1, q), incidence.segmentDistance(p1, p0, q) }) |chord| {
-            try std.testing.expectEqual(Verdict.same, d.onEdgeOrLine(chord, std.math.inf(f64), incidence.reach(tol, gap_q), edge_gap));
+            try std.testing.expectEqual(Verdict.same, d.onEdgeOrLine(chord, std.math.inf(f64), gap_q, edge_gap));
         }
     }
 }

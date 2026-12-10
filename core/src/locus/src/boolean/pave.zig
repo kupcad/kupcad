@@ -551,12 +551,12 @@ pub const Paves = struct {
         return incidence.edgeGap(self.gaps.items[v[0]], self.gaps.items[v[1]]);
     }
 
-    /// A point reaching `reach`, `chord` from the segment between edge `e` of operand
-    /// `k`'s merged ends and `line` from the edge's line, on the edge
+    /// A point with gap `gap`, `chord` from the segment between edge `e` of operand `k`'s
+    /// merged ends and `line` from the edge's line, on the edge
     /// (`incidence.Decider.onEdgeOrLine` with the edge's gap; `Filler.onEdgeVerdict` says
     /// why both readings): the verdict, not yet taken.
-    fn onEdgeVerdict(self: *const Paves, k: usize, e: types.EdgeIndex, chord: f64, line: f64, reach: f64) Verdict {
-        return self.decide.onEdgeOrLine(chord, line, reach, self.edgeGapOf(k, e));
+    fn onEdgeVerdict(self: *const Paves, k: usize, e: types.EdgeIndex, chord: f64, line: f64, gap: f64) Verdict {
+        return self.decide.onEdgeOrLine(chord, line, gap, self.edgeGapOf(k, e));
     }
 
     /// The paves' canary (docs/architecture.md §9.1): the first merged vertex that the one
@@ -597,7 +597,7 @@ pub const Paves = struct {
                     const chord = incidence.segmentDistance(p0, p1, q);
                     const off_line = incidence.lineDistance(line, p0, p1, q);
                     const reach = incidence.reach(self.tol, self.gaps.items[w]);
-                    const verdict = self.onEdgeVerdict(k, e, chord, off_line, reach);
+                    const verdict = self.onEdgeVerdict(k, e, chord, off_line, self.gaps.items[w]);
                     if (verdict == .apart) continue;
                     const paved = for (self.edge_paves[k][i].items) |pave| {
                         if (pave.vertex == w) break true;
@@ -1018,7 +1018,7 @@ const Filler = struct {
     /// twentieth of a zone (the audit of 2026-12-04, A1).
     fn firstMerged(self: *Filler, near: *const grid.Grid, q: Vec3, gap: f64) Error!?u32 {
         const p = self.p;
-        const radius = p.decide.reachOf(p.tol.xsect + p.tol.zone + gap);
+        const radius = p.decide.reachOf(incidence.jointReach(p.tol, p.tol.zone, gap));
         const Search = struct {
             p: *const Paves,
             q: Vec3,
@@ -1038,7 +1038,7 @@ const Filler = struct {
         var search: Search = .{ .p = p, .q = q, .gap = gap };
         work.add(.pave_merges, 1);
         near.query(q, radius, &search, Search.visit) catch |e| return gridError(self.diag, e);
-        if (search.at != NONE) return self.atTolerance(vec.distance(p.points.items[search.at], q), p.tol.xsect + p.gaps.items[search.at] + gap, .of(.vertex, search.at));
+        if (search.at != NONE) return self.atTolerance(vec.distance(p.points.items[search.at], q), incidence.jointReach(p.tol, p.gaps.items[search.at], gap), .of(.vertex, search.at));
         return if (search.best == NONE) null else search.best;
     }
 
@@ -1082,7 +1082,7 @@ const Filler = struct {
             for (out, set, 0..) |o, s, i| if (s == i) {
                 largest = @max(largest, o.gap);
             };
-            const limit = self.p.tol.xsect + 2 * largest;
+            const limit = incidence.jointReach(self.p.tol, largest, largest);
             const radius = limit + canonical.Comparison.distance(0, limit, self.p.decide.scale).band;
             var cells = grid.Grid.init(2 * radius);
             defer cells.deinit(self.allocator);
@@ -1105,7 +1105,7 @@ const Filler = struct {
                             if (ri != rj) root[@max(ri, rj)] = @min(ri, rj);
                             joined = true;
                         },
-                        .at_tolerance => return self.atTolerance(vec.distance(out[i].centre, out[j].centre), self.p.tol.xsect + out[i].gap + out[j].gap, entity),
+                        .at_tolerance => return self.atTolerance(vec.distance(out[i].centre, out[j].centre), incidence.jointReach(self.p.tol, out[i].gap, out[j].gap), entity),
                         .apart => {},
                     }
                 }
@@ -1242,7 +1242,7 @@ const Filler = struct {
         };
         const reach = self.reachOf(found);
         for (made_on) |feature| {
-            const beyond = try self.beyondReach(found, reach, feature) orelse continue;
+            const beyond = try self.beyondReach(found, feature) orelse continue;
             const first = feature.operand() == 0;
             return self.diag.fail(error.Degenerate, .{
                 .code = .below_feature_size,
@@ -1258,16 +1258,16 @@ const Filler = struct {
         return found;
     }
 
-    /// How far merged vertex `v` lies from `feature` when beyond `reach` of it, as
-    /// vertex–edge and vertex–face decide (a face: its plane, then its boundary for a
-    /// vertex outside it); null within reach.
-    fn beyondReach(self: *Filler, v: u32, reach: f64, feature: Feature) Error!?f64 {
+    /// How far merged vertex `v` lies from `feature` when beyond its reach of it
+    /// (`reachOf`), as vertex–edge and vertex–face decide (a face: its plane, then its
+    /// boundary for a vertex outside it); null within reach.
+    fn beyondReach(self: *Filler, v: u32, feature: Feature) Error!?f64 {
         const point = self.p.point(v);
         switch (feature) {
             .edge => |e| {
                 const chord = self.edgeDistance(e.k, e.e, point);
                 const line = self.lineDistance(e.k, e.e, point);
-                return if (try self.settle(self.onEdgeVerdict(e.k, e.e, chord, line, reach), feature.entity())) null else @min(chord, line);
+                return if (try self.settle(self.onEdgeVerdict(e.k, e.e, chord, line, self.p.gaps.items[v]), feature.entity())) null else @min(chord, line);
             },
             .face => |f| {
                 const operand = self.body(f.k);
@@ -1275,7 +1275,7 @@ const Filler = struct {
                 // Beyond the plane or outside the face settles it whatever the other, as
                 // `placeOnFace` decides; at the plane's reach to rounding inside, refused
                 const height = @abs(plane.height(point));
-                const verdict = self.p.decide.within(height, reach);
+                const verdict = self.p.decide.within(height, self.reachOf(v));
                 if (verdict == .apart) return height;
                 if (try self.placeIn(f.k, f.f, point, v) == .outside) return try in_face.boundaryDistance(operand, f.f, vec.addScaled(point, plane.n, -plane.height(point)), self.diag);
                 _ = try self.settle(verdict, feature.entity());
@@ -1615,7 +1615,7 @@ const Filler = struct {
     /// tolerance and the end's gap), which `strip` and `short` decide by.
     const Along = struct { s: f64, distance: f64, off_line: f64, from_start: f64, span: f64, lo: f64, hi: f64, strip: Verdict, short: Verdict };
 
-    /// Whether a point reaching `reach` (the tolerance and a vertex's gap), `chord` from the
+    /// Whether a point with gap `gap` (reaching the tolerance and that gap), `chord` from the
     /// segment between edge `e`'s merged ends and `line` from the edge's line, lies on the
     /// edge: within that reach and the edge's gap of the segment, or within the reach of
     /// the line (`incidence.Decider.onCurve`, as `in_face.placeWithin` reads a face's
@@ -1632,8 +1632,8 @@ const Filler = struct {
     /// holding settles it (`canonical.either`), so neither is asked first: the one
     /// predicate, `incidence.Decider.onEdgeOrLine` (`Paves.onEdgeVerdict`, which the
     /// paves' canary asks too, `Paves.misread`).
-    fn onEdgeVerdict(self: *const Filler, k: usize, e: types.EdgeIndex, chord: f64, line: f64, reach: f64) Verdict {
-        return self.p.onEdgeVerdict(k, e, chord, line, reach);
+    fn onEdgeVerdict(self: *const Filler, k: usize, e: types.EdgeIndex, chord: f64, line: f64, gap: f64) Verdict {
+        return self.p.onEdgeVerdict(k, e, chord, line, gap);
     }
 
     /// Whether `at`, a point on edge `e` (within its reach of it), is in an end's strip;
@@ -1654,10 +1654,10 @@ const Filler = struct {
     fn endStrip(self: *Filler, k: usize, e: types.EdgeIndex, v: u32, split: SplitAt) Error!void {
         const at_ends = self.ends(k, e);
         if (v == at_ends[0] or v == at_ends[1]) return;
-        return self.stripAt(k, e, self.p.point(v), self.reachOf(v), split);
+        return self.stripAt(k, e, self.p.point(v), self.p.gaps.items[v], split);
     }
 
-    /// `endStrip` for a point `q` reaching `reach`, not yet a merged vertex: refused when
+    /// `endStrip` for a point `q` with gap `gap`, not yet a merged vertex: refused when
     /// on edge `e` of operand `k` (`onEdgeVerdict`) with its foot in an end's strip. Both
     /// readings reach round their ends: the segment to its end's point (`edgeDistance`,
     /// within the reach and the edge's gap), the line to its ends' feet (`lineDistance`),
@@ -1675,9 +1675,9 @@ const Filler = struct {
     /// the front kept a sliver between the corner, the crossing and the top edge's piece,
     /// whose line crossed the sliver's third side: a loop wound backwards (the edge
     /// matrix's off-end family, 2026-12-02).
-    fn stripAt(self: *Filler, k: usize, e: types.EdgeIndex, q: Vec3, reach: f64, split: SplitAt) Error!void {
+    fn stripAt(self: *Filler, k: usize, e: types.EdgeIndex, q: Vec3, gap: f64, split: SplitAt) Error!void {
         const at = self.along(k, e, q) orelse return;
-        if (!try self.settle(self.onEdgeVerdict(k, e, self.edgeDistance(k, e, q), self.lineDistance(k, e, q), reach), .of(.edge, @backingInt(e)))) return;
+        if (!try self.settle(self.onEdgeVerdict(k, e, self.edgeDistance(k, e, q), self.lineDistance(k, e, q), gap), .of(.edge, @backingInt(e)))) return;
         // Reported at the end whose strip it is nearer inside of: its distance and its strip
         const at_start = at.from_start - at.lo <= at.span - at.from_start - at.hi;
         const measured = if (at_start) at.from_start else at.span - at.from_start;
@@ -1764,7 +1764,7 @@ const Filler = struct {
             // In an end's strip `endStrip` asks whether the vertex is on the edge; elsewhere
             // it is asked first, so that only a vertex on the edge is refused at a strip's
             // bound
-            if (at.strip != .same and !try self.settle(self.onEdgeVerdict(k, e, at.distance, at.off_line, self.reachOf(v)), .of(.edge, @backingInt(e)))) continue;
+            if (at.strip != .same and !try self.settle(self.onEdgeVerdict(k, e, at.distance, at.off_line, self.p.gaps.items[v]), .of(.edge, @backingInt(e)))) continue;
             if (try self.inStrip(at, e)) try self.endStrip(k, e, v, split) else try self.addPave(k, e, v, at, split);
         }
     }
@@ -1843,11 +1843,10 @@ const Filler = struct {
             const gap = candidate.gap;
             const mid = candidate.mid;
             // On both edges: in an end's strip refused
-            const reach = incidence.reach(self.p.tol, gap / 2);
             var in_strip = false;
             for ([2]usize{ 0, 1 }, [2]types.EdgeIndex{ ea, eb }, [2]Along{ candidate.at_a, candidate.at_b }) |k, e, at| {
                 if (!try self.inStrip(at, e)) continue;
-                try self.stripAt(k, e, mid, reach, .own);
+                try self.stripAt(k, e, mid, gap / 2, .own);
                 in_strip = true;
             }
             if (in_strip) continue;
@@ -1903,7 +1902,7 @@ const Filler = struct {
             const at_a = self.along(0, ea, mid) orelse return null;
             const at_b = self.along(1, eb, mid) orelse return null;
             const gap = vec.distance(c0, c1);
-            const meets = self.p.decide.within(gap, self.p.tol.xsect + x.gap + y.gap);
+            const meets = self.p.decide.edgesMeet(gap, x.gap, y.gap);
             verdict = canonical.either(verdict, meets);
             const sine = vec.length(vec.cross(x.d, y.d)) / (vec.length(x.d) * vec.length(y.d));
             const crossing: Crossing = .{ .ea = ea, .eb = eb, .gap = gap, .mid = mid, .sine = sine, .at_a = at_a, .at_b = at_b, .verdict = meets };
@@ -3851,7 +3850,7 @@ const Filler = struct {
                 .at_tolerance => |cmp| if (at == null) {
                     at = cmp;
                 },
-                .same => return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = if (k == 0) "a face of the first operand in one plane with a face of the second, its boundary within reach of that face's boundary in the plane, not where the paves met them, by" else "a face of the second operand in one plane with a face of the first, its boundary within reach of that face's boundary in the plane, not where the paves met them, by", .measured = gap, .threshold = p.tol.xsect + self.edgeGapOf(k, e) + self.edgeGapOf(other, near.edge) }),
+                .same => return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = if (k == 0) "a face of the first operand in one plane with a face of the second, its boundary within reach of that face's boundary in the plane, not where the paves met them, by" else "a face of the second operand in one plane with a face of the first, its boundary within reach of that face's boundary in the plane, not where the paves met them, by", .measured = gap, .threshold = incidence.jointReach(p.tol, self.edgeGapOf(k, e), self.edgeGapOf(other, near.edge)) }),
             }
         }
         if (at) |cmp| return self.atTolerance(cmp.measured, cmp.limit, .of(.face, @backingInt(f)));

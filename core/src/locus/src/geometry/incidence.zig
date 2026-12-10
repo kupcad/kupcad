@@ -40,6 +40,18 @@ pub fn reach(tol: Tolerance, gap: f64) f64 {
     return tol.xsect + gap;
 }
 
+/// How far two things with gaps `gap_a` and `gap_b` (two vertices, a vertex and an edge,
+/// two edges: `edgeGap`) reach each other: the intersection tolerance and both gaps, the
+/// gaps summed first, `xsect + (a + b)`, so the limit is the same bit for bit whichever is
+/// given first (a sum of two terms commutes). Summed in the order given, `(xsect + a) + b`
+/// rounded otherwise swapped: two vertices with gaps 9e-6 and 6e-6 had the limits 3.5e-5
+/// and 3.5000000000000004e-5, and 3.500000001421086e-5 apart were apart one way round and
+/// at the tolerance the other (the symmetry audit of 2026-12-10, find C). Every limit of
+/// two gaps is this one, decided (`Decider`) or reported against.
+pub fn jointReach(tol: Tolerance, gap_a: f64, gap_b: f64) f64 {
+    return tol.xsect + (gap_a + gap_b);
+}
+
 /// How far an edge reaches beyond the tolerance: the larger of its end vertices' gaps
 /// (`gap_start`, `gap_end`), within which the edge lies of the segment between their
 /// points all along. A boolean's result can hold its line, the record its pieces keep,
@@ -167,31 +179,33 @@ pub const Decider = struct {
     }
 
     /// A vertex with gap `gap`, `distance` from an edge with gap `edge_gap` (`edgeGap`), on
-    /// it.
+    /// it (`jointReach`).
     pub fn onEdge(self: Decider, distance: f64, gap: f64, edge_gap: f64) Verdict {
-        return self.within(distance, self.tol.xsect + gap + edge_gap);
+        return self.within(distance, jointReach(self.tol, gap, edge_gap));
     }
 
-    /// A point reaching `vertex_reach` (`reach`: the tolerance and a vertex's gap), `chord` from
-    /// the segment between a straight edge's end vertices' points (`segmentDistance`) and
-    /// `line` from the edge's line between their feet (`lineDistance`), on the edge: within
-    /// that reach and the edge's gap `edge_gap` (`edgeGap`) of the segment, or within the
-    /// reach of the line, either reading holding settling it (`canonical.either`, so
-    /// neither is asked first). The one "on" of a vertex and a straight edge that the paves
-    /// decide a pave by (`pave.Filler.onEdgeVerdict`, which says why both readings).
-    pub fn onEdgeOrLine(self: Decider, chord: f64, line: f64, vertex_reach: f64, edge_gap: f64) Verdict {
-        return canonical.either(self.within(chord, vertex_reach + edge_gap), self.within(line, vertex_reach));
+    /// A point with gap `gap`, `chord` from the segment between a straight edge's end
+    /// vertices' points (`segmentDistance`) and `line` from the edge's line between their
+    /// feet (`lineDistance`), on the edge: within the tolerance, its gap and the edge's
+    /// gap `edge_gap` (`edgeGap`) of the segment (`onEdge`'s `jointReach`), or within its
+    /// reach (`reach`) of the line, either reading holding settling it
+    /// (`canonical.either`, so neither is asked first). The one "on" of a vertex and a
+    /// straight edge that the paves decide a pave by (`pave.Filler.onEdgeVerdict`, which
+    /// says why both readings).
+    pub fn onEdgeOrLine(self: Decider, chord: f64, line: f64, gap: f64, edge_gap: f64) Verdict {
+        return canonical.either(self.within(chord, jointReach(self.tol, gap, edge_gap)), self.within(line, reach(self.tol, gap)));
     }
 
     /// Two edges with gaps `gap_a` and `gap_b` (`edgeGap`), their nearest points
-    /// `distance` apart, meeting there.
+    /// `distance` apart, meeting there (`jointReach`: the same either way round).
     pub fn edgesMeet(self: Decider, distance: f64, gap_a: f64, gap_b: f64) Verdict {
-        return self.within(distance, self.tol.xsect + gap_a + gap_b);
+        return self.within(distance, jointReach(self.tol, gap_a, gap_b));
     }
 
-    /// Two vertices `distance` apart, with gaps `gap_a` and `gap_b`, one vertex.
+    /// Two vertices `distance` apart, with gaps `gap_a` and `gap_b`, one vertex
+    /// (`jointReach`: the same either way round).
     pub fn merged(self: Decider, distance: f64, gap_a: f64, gap_b: f64) Verdict {
-        return self.within(distance, self.tol.xsect + gap_a + gap_b);
+        return self.within(distance, jointReach(self.tol, gap_a, gap_b));
     }
 };
 

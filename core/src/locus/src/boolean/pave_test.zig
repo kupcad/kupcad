@@ -451,7 +451,7 @@ test "paves' canary: a corner beyond reach of an edge's line and its segment is 
     // At the line's reach exactly (2e-5 off, 2.5e-5 from the segment), unpaved: the paves
     // refuse that when they ask it (D27), so left standing it was never asked
     p.points.items[v] = CANARY_AT_REACH;
-    try testing.expect(p.decide.onEdgeOrLine(2.5e-5, 2e-5, tol.xsect, 0) == .at_tolerance);
+    try testing.expect(p.decide.onEdgeOrLine(2.5e-5, 2e-5, 0, 0) == .at_tolerance);
     const m = p.misread().?;
     try testing.expectEqual(v, m.vertex);
     try testing.expectEqual(a.edge, m.edge);
