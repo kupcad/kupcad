@@ -1538,9 +1538,17 @@ so its seams stay smooth.
 
 A sketch boolean refuses, as the 3D booleans do, features of two of its sheets nearer than
 the minimum feature size, twice the zone, that do not meet: a vertex of one sheet and an
-edge of another it was not cut onto (`Overlay.nearAcrossInputs`), `below_feature_size`, or
-`at_tolerance` where no pair is clearly near and one is at twice the zone to rounding. It is
-asked once the result is otherwise made, so a refusal of the build stands (Leo, 2026-12-04).
+edge of another it was not cut onto (`Overlay.nearAcrossInputs`), or an arc of one where it
+turns toward an edge of another (its point whose radius is square to a line, or on the line
+of two centres), on the arc (strictly, or on a smooth end's radius: a seam decides nothing)
+and clear of its plain ends, past the zone of the edge (within it the two meet) and within
+twice it: nearest there, or farthest between two crossings, a lens (`NearTurns`; find is,
+a sketch intersection's lens of an arc and a grown side 1.85e-5 across, extruded with its
+cap in its side's plane; Leo, 2026-12-10). Refused `below_feature_size`, or `at_tolerance`
+where no pair is clearly near and one is at a limit to rounding. It is asked once the result
+is otherwise made, so a refusal of the build stands (Leo, 2026-12-04). A disc dipping 1.01
+zones under a square's top, its lens of the two taken away by a difference, is refused
+since (Leo approved, 2026-12-10).
 
 ### 7.4 Booleans
 

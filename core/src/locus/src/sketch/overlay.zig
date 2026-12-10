@@ -1017,11 +1017,152 @@ pub const Overlay = struct {
                 }
             }
         }
+        // An arc and an edge of another input where the arc turns nearest the edge's
+        // curve, or farthest from it between where the two cross
+        var turns: NearTurns = .{ .overlay = self, .limit = limit, .nearest = &nearest, .at_band = &at_band };
+        try turns.ask(reach);
         // A pair clearly near refuses whatever a pair at the band reads (D27: the outcome
         // hangs on no rounding); at the band alone, refused at the tolerance
         if (nearest == null and at_band) return error.AtTolerance;
         return nearest;
     }
+
+    /// `nearAcrossInputs`'s curved features: an arc's turns toward an edge of another
+    /// input. Straight pieces are nearest at a vertex, which the vertices' pairs ask; an
+    /// arc is nearest a line, or another circle, where it turns (its point whose radius is
+    /// square to the line, or on the line of the two centres), or farthest from it there
+    /// between where the two cross: a lens of an arc and a side of another sheet. Each such
+    /// point on the arc (`onArcBetween`: strictly inside it, or on the radius through a
+    /// smooth end, where the curve goes on) and clear of its plain ends (an end within the
+    /// zone is that vertex, the vertices' pair; a smooth one decides nothing, so a seam at
+    /// or inside the lens hides no turn), measured against the edge as a vertex is: within
+    /// the zone the two meet there, past it and within twice the zone they are features
+    /// apart below the minimum, each with D27's band. A sketch intersection kept a lens of a grown side and an arc that
+    /// touched its line, 0.0229 long and 1.85e-5 across, with no vertex near an edge, and
+    /// its extrusion laid the cap in its side's plane (find is; Leo 2026-12-10: refused
+    /// here, as the 2D rule of 2026-12-04 reads it).
+    const NearTurns = struct {
+        overlay: *const Overlay,
+        limit: f64,
+        nearest: *?Near,
+        at_band: *bool,
+
+        /// Every pair of an arc and an edge whose boxes meet within `reach`, by the sweep
+        /// the cutting takes (`boxPairs`), or every pair under the reference scan.
+        fn ask(self: *NearTurns, reach: f64) Error!void {
+            const o = self.overlay;
+            const allocator = o.allocator;
+            const n = o.edges.items.len;
+            for (o.edges.items) |e| {
+                if (e.arc != null) break;
+            } else return;
+            const boxes = try allocator.alloc(Box, n);
+            defer allocator.free(boxes);
+            const by_min_x = try allocator.alloc(u32, n);
+            defer allocator.free(by_min_x);
+            for (o.edges.items, boxes, by_min_x, 0..) |e, *box, *k, i| {
+                box.* = o.boxOf(.{ .a = e.a, .b = e.b, .arc = e.arc, .input = 0 });
+                k.* = @intCast(i);
+            }
+            std.mem.sort(u32, by_min_x, boxes, byMinX);
+            if (n > SCAN_MOST and !scan.scanning()) {
+                const lo = try allocator.alloc(f64, n);
+                defer allocator.free(lo);
+                const hi = try allocator.alloc(f64, n);
+                defer allocator.free(hi);
+                for (by_min_x, lo, hi) |i, *l, *h| {
+                    l.* = boxes[i].min[1] - reach;
+                    h.* = boxes[i].max[1] + reach;
+                }
+                var pairs = try boxPairs(allocator, by_min_x, boxes, lo, hi, reach);
+                defer pairs.deinit(allocator);
+                for (pairs.items) |both_at| self.pair(by_min_x[both_at[0]], by_min_x[both_at[1]]);
+            } else {
+                for (by_min_x, 0..) |i, k| {
+                    for (by_min_x[k + 1 ..]) |j| {
+                        work.add(.overlay_pairs, 1);
+                        if (!scan.scanning() and boxes[j].min[0] > boxes[i].max[0] + reach) break;
+                        if (!scan.scanning() and (boxes[j].min[1] > boxes[i].max[1] + reach or boxes[j].max[1] < boxes[i].min[1] - reach)) continue;
+                        self.pair(i, j);
+                    }
+                }
+            }
+        }
+
+        /// Edges `i` and `j`, of no input in common: each arc's turns toward the other.
+        fn pair(self: *NearTurns, i: u32, j: u32) void {
+            const o = self.overlay;
+            const x = o.edges.items[i];
+            const y = o.edges.items[j];
+            for (o.contributions.items[x.first_contribution..][0..x.contributions]) |cx| {
+                for (o.contributions.items[y.first_contribution..][0..y.contributions]) |cy| {
+                    if (cx.input == cy.input) return;
+                }
+            }
+            if (x.arc != null) self.turnsOf(x, y);
+            if (y.arc != null) self.turnsOf(y, x);
+        }
+
+        /// Arc edge `x`'s turns toward edge `e`'s curve, each measured against `e`.
+        fn turnsOf(self: *NearTurns, x: Edge, e: Edge) void {
+            const o = self.overlay;
+            const arc = x.arc.?;
+            const xa = o.point(x.a);
+            const xb = o.point(x.b);
+            const pa = o.point(e.a);
+            const pb = o.point(e.b);
+            // The directions from the arc's centre it turns at: square to a line, along the
+            // two centres; about one centre, every point is as far, and its middle stands
+            // for the arc (an end inside the other is the vertices' pair)
+            var dirs: [2]Vec2 = undefined;
+            if (e.arc) |circle| {
+                const along = vec.normalized2(vec.sub2(circle.c, arc.c)) orelse middleOf(xa, xb, arc);
+                dirs = .{ along, vec.scale2(along, -1) };
+            } else {
+                const side = vec.perp2(vec.normalized2(vec.sub2(pb, pa)) orelse return);
+                dirs = .{ side, vec.scale2(side, -1) };
+            }
+            for (dirs) |dir| {
+                const p = vec.addScaled2(arc.c, dir, arc.r);
+                if (!o.onArcBetween(x.a, x.b, arc, p)) continue;
+                // The turn is computed from the circle, and the edge measured from its ends
+                // and its circle: their size is the rounding (`lensSize`'s), not the
+                // turn's own, which lies near the origin where a lens's bottom is
+                const size = o.sizeAt(@max(magnitude2(p), magnitude2(pa), magnitude2(pb), magnitude2(arc.c) + arc.r, if (e.arc) |circle| magnitude2(circle.c) + circle.r else 0));
+                // Within the zone of a plain end it is that vertex
+                var end: canonical.Verdict = .apart;
+                for ([_]u32{ x.a, x.b }) |v| {
+                    if (o.joints.items[v] != .plain) continue;
+                    end = canonical.either(end, canonical.verdict(&.{canonical.Comparison.distance(vec.distance2(p, o.point(v)), o.tol.zone, size)}));
+                }
+                if (end == .same) continue;
+                const d = if (e.arc) |circle|
+                    (if (onArcStrictly(pa, pb, circle, p)) offCircle(circle, p) else @min(vec.distance2(p, pa), vec.distance2(p, pb)))
+                else
+                    segmentDistance2(pa, pb, p);
+                // Within the zone of the edge the two meet there, the curve on it as a
+                // vertex within the zone is cut onto it: the overlay's (a touch, or pieces
+                // one to the zone)
+                switch (canonical.verdict(&.{canonical.Comparison.distance(d, o.tol.zone, size)})) {
+                    .same => continue,
+                    .at_tolerance => {
+                        self.at_band.* = true;
+                        continue;
+                    },
+                    .apart => {},
+                }
+                switch (canonical.verdict(&.{canonical.Comparison.distance(d, self.limit, size)})) {
+                    .apart => {},
+                    .at_tolerance => self.at_band.* = true,
+                    .same => if (end == .at_tolerance) {
+                        self.at_band.* = true;
+                    } else if (self.nearest.* == null or d < self.nearest.*.?.distance) {
+                        self.nearest.* = .{ .distance = d, .limit = self.limit };
+                    },
+                }
+            }
+        }
+    };
 
     /// The arrangement's edges as the given edges again, one per contribution, for a
     /// further pass of cutting; the arrangement's edges cleared.
@@ -1690,9 +1831,13 @@ pub const Overlay = struct {
     /// (`onArcStrictly`), or on the radius through a smooth end (`Joint`), which is no end
     /// of the curve: there the arc goes on as the next, and a meeting there is theirs.
     fn onGivenArc(self: *const Overlay, g: Given, p: Vec2) bool {
-        const arc = g.arc.?;
-        if (onArcStrictly(self.point(g.a), self.point(g.b), arc, p)) return true;
-        for ([2]u32{ g.a, g.b }) |v| {
+        return self.onArcBetween(g.a, g.b, g.arc.?, p);
+    }
+
+    /// `onGivenArc` of the arc from vertex `a` to vertex `b` about `arc`'s circle.
+    fn onArcBetween(self: *const Overlay, a: u32, b: u32, arc: Arc, p: Vec2) bool {
+        if (onArcStrictly(self.point(a), self.point(b), arc, p)) return true;
+        for ([2]u32{ a, b }) |v| {
             if (self.joints.items[v] == .smooth and onRay(arc.c, self.point(v), p)) return true;
         }
         return false;
@@ -2574,6 +2719,14 @@ fn sideOf(v: Vec2, c: Leaving, p: Vec2) f64 {
 /// The circle about `c` of radius `r` in the sketch's plane.
 fn flatCircle(c: Vec2, r: f64) curves.Circle {
     return .{ .c = .{ c[0], c[1], 0 }, .x = vec.X3, .y = vec.Y3, .r = r };
+}
+
+/// The direction from `arc`'s centre to the middle of its run from `a` to `b`.
+fn middleOf(a: Vec2, b: Vec2, arc: Arc) Vec2 {
+    const ra = vec.sub2(a, arc.c);
+    const rb = vec.sub2(b, arc.c);
+    const mid = vec.normalized2(vec.add2(ra, rb)) orelse vec.perp2(vec.normalized2(ra) orelse return .{ 1, 0 });
+    return if (onArcStrictly(a, b, arc, vec.addScaled2(arc.c, mid, arc.r))) mid else vec.scale2(mid, -1);
 }
 
 /// How far `p` lies from `arc`'s circle: the measure a cut (`paramOn`) and the order

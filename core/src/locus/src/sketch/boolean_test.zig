@@ -768,11 +768,16 @@ test "sketch booleans: a triangle's tip the zone outside a disc's circle to roun
     }
 }
 
-test "sketch booleans: a disc's bottom dipping the zone under a square's top to rounding is refused at the zone to rounding, within it one edge with the top, past it a lens, in place, turned, mirrored and moved whole (the audit of tolerance semantics)" {
+test "sketch booleans: a disc's bottom dipping the zone under a square's top to rounding is refused at the zone to rounding, within it one edge with the top, past it a lens below the feature size refused, in place, turned, mirrored and moved whole (the audit of tolerance semantics)" {
     // By the plain comparison of the two edges' bulges over their chord with the zone,
     // the lens between the square's top and the disc's bottom, the disc dipping the zone
     // under it, was no region in place, the difference the whole square, and moved 3e5
-    // out a lens of 6e-8 taken from the square
+    // out a lens of 6e-8 taken from the square. Past the zone the lens is a feature of
+    // the two sheets within twice the zone of each other away from where they meet, the
+    // disc's bottom turning 1.01 zones under the top between the two crossings: refused
+    // below the minimum feature size (`Overlay.nearAcrossInputs`), as a vertex that near
+    // an edge of the other sheet is (Leo approved the change of this expectation from a
+    // lens taken, 2026-12-10; find is)
     talloc.begin();
     defer talloc.end();
     for (RIM_ZONES) |zones| {
@@ -798,6 +803,11 @@ test "sketch booleans: a disc's bottom dipping the zone under a square's top to 
             if (zones > 0.999 and zones < 1.001) {
                 try testing.expectError(error.Degenerate, made);
                 try testing.expectEqual(.at_tolerance, diag.first().?.code);
+                continue;
+            }
+            if (zones > 1) {
+                try testing.expectError(error.Degenerate, made);
+                try testing.expectEqual(.below_feature_size, diag.first().?.code);
                 continue;
             }
             var sheet = try made;
