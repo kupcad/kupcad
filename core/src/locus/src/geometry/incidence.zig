@@ -102,9 +102,7 @@ fn footFrom(from: Vec3, to: Vec3, q: Vec3) Vec3 {
 /// `a` and `b`, the lesser first by x, then y, then z (`planar_faces.pointBefore`'s
 /// order): the same pair whichever is given first. An order of coordinates, which a mirror
 /// or a turn reverses: a measure that decides takes its reference from the geometry
-/// instead (`segmentFoot`'s, the end nearer the point). What it orders here is a choice
-/// among equals, as which of two pairs of points equally near `distance.segmentSegment`
-/// names.
+/// instead (`segmentFoot`'s, the end nearer the point; `segmentsNearest`'s, the middle).
 pub fn lesserFirst(a: Vec3, b: Vec3) [2]Vec3 {
     for (0..3) |i| if (a[i] != b[i]) return if (b[i] < a[i]) .{ b, a } else .{ a, b };
     return .{ a, b };

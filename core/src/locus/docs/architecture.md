@@ -667,8 +667,8 @@ refused, and mirrored, its foot a rounding past the end, off it and the union ma
 ih, 2026-12-09); one decision, the edge's reach, read one way on both sides of the end.
 Two edges are read the same way: each reading to its nearest points, clamped to its ends
 (`incidence.segmentsNearest`: the least of the common perpendicular strictly inside both
-and each end against the other, each segment read from its middle, so neither the
-operands' order, an edge's direction nor a mirror rounds it; the lines' parameters taken
+and each end against the other, each segment read from its middle and each end's foot
+from the other's end nearer it, `incidence.segmentFoot`, so neither the operands' order, an edge's direction nor a mirror rounds it; the lines' parameters taken
 wherever both fell on the segments read two nearly parallel edges overlapping 9.1e-3
 apart, the symmetry audit's find D, 2026-12-10), so an edge passing beside another's end
 within the two edges' reach meets it there, in the end's strip, and is refused. The lines' crossing past either
@@ -737,9 +737,9 @@ below its resolution; Leo, 2026-11-15, in place of refusals the paves added find
 where the other operand reached such a pair, and costing about 3% of a boolean). Two
 edges' distance there is their least over both segments: their common perpendicular
 where it meets both inside them, else an end of one against the other
-(`distance.segmentSegment`, each end's foot by `incidence.segmentFoot`, the segments
-taken lesser end first; OCCT's `Extrema_ExtCC` adds the trimmed curves' bounds to the
-extrema of their lines). RTCD's solve with its clamp and recompute (§5.1.9) found a side's
+(`distance.segmentSegment`, the paves' one solve, `incidence.segmentsNearest`, each
+segment read from its middle, each end's foot by `incidence.segmentFoot`; OCCT's `Extrema_ExtCC` adds the trimmed curves' bounds to
+the extrema of their lines). RTCD's solve with its clamp and recompute (§5.1.9) found a side's
 least only from the side it started on, and for two edges parallel to rounding (its
 denominator 0, the first's start taken) measured from whichever end the edge began at:
 a union's edge sloping 2e-9 over the other's, 4.0001e-5 apart at the nearer end and

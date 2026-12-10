@@ -27,7 +27,6 @@ const bvh_mod = @import("../spatial/bvh.zig");
 const tessellate = @import("../mesh/tessellate.zig");
 const in_face = @import("in_face.zig");
 const incidence = @import("../geometry/incidence.zig");
-const planar_faces = @import("../intersect/planar_faces.zig");
 const predicates = @import("../math/predicates.zig");
 const Vec3 = vec.Vec3;
 const Body = body_mod.Body;
@@ -353,44 +352,22 @@ fn over(p: Vec3, t: [3]Vec3, n: Vec3) bool {
     return true;
 }
 
-/// The nearest points of segments `p1 q1` and `p2 q2`, and their distance: the least of
-/// the segments' common perpendicular where it meets both inside them (`commonPerpendicular`)
-/// and each segment's ends against the other segment (`incidence.segmentFoot`), the four
-/// sides of the parameter square, where the least distance lies when not inside it (as
-/// OCCT's `Extrema_ExtCC` adds the trimmed curves' bounds to the extrema of their lines).
-/// RTCD §5.1.9's clamp and recompute finds a side's least only from the side its solve
-/// starts on, and two segments parallel to rounding (its denominator rounded to 0, `s = 0`
-/// taken, "arbitrary") were measured from the first one's start: an edge sloping 2e-9
-/// over its length 2 above another under half of it, nearest the other's inner end and
-/// 1e-9 farther from its outer one, measured from the outer one where the first edge
-/// started at its other end (find im: the minimum feature size to rounding in place,
-/// apart mirrored). Each candidate is measured from references that move with the
-/// geometry (the segments' middles, an end's nearest point measured from the other
-/// segment's end nearer it), so its distance is the same to the last bit whichever
-/// segment is first, whichever way each runs, mirrored or turned a quarter (the symmetry
-/// audit of 2026-12-10, find A: from the lesser ends by x, then y, then z, a point 2e-5
-/// and a band off an edge read apart in place and at the tolerance mirrored). Which of
-/// several pairs as near is named goes by each segment's ends lesser first
-/// (`incidence.lesserFirst`) and the two segments by their lesser ends
-/// (`planar_faces.pointBefore`): a choice among equals, the distance the same.
+/// The nearest points of segments `p1 q1` and `p2 q2`, and their distance: the paves' one
+/// solve (`incidence.segmentsNearest`), the least of the segments' common perpendicular
+/// where it meets both strictly inside them and each segment's ends against the other
+/// segment, each segment read from its middle, so neither the arguments' order, an edge's
+/// direction nor a mirror rounds it. RTCD §5.1.9's clamp and recompute finds a side's
+/// least only from the side its solve starts on, and two segments parallel to rounding
+/// (its denominator rounded to 0, `s = 0` taken, "arbitrary") were measured from the first
+/// one's start: an edge sloping 2e-9 over its length 2 above another under half of it,
+/// nearest the other's inner end and 1e-9 farther from its outer one, measured from the
+/// outer one where the first edge started at its other end (find im: the minimum feature
+/// size to rounding in place, apart mirrored). Its own copy of the solve, from each
+/// segment's lesser end, was rounded otherwise mirrored (the symmetry audit's find A), and
+/// the paves' copy read nearly parallel segments apart where they overlapped (find D).
 pub fn segmentSegment(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) Near {
-    const given = [2][2]Vec3{ incidence.lesserFirst(p1, q1), incidence.lesserFirst(p2, q2) };
-    const swapped = segmentBefore(given[1], given[0]);
-    const a = given[@intFromBool(swapped)];
-    const b = given[@intFromBool(!swapped)];
-    // On `a` first, on `b` second
-    var best: Near = commonPerpendicular(a[0], a[1], b[0], b[1]) orelse .{ .p = a[0], .q = b[0], .distance = std.math.inf(f64) };
-    for (a) |end| {
-        const foot = incidence.segmentFoot(b[0], b[1], end);
-        const d = vec.distance(end, foot);
-        if (d < best.distance) best = .{ .p = end, .q = foot, .distance = d };
-    }
-    for (b) |end| {
-        const foot = incidence.segmentFoot(a[0], a[1], end);
-        const d = vec.distance(end, foot);
-        if (d < best.distance) best = .{ .p = foot, .q = end, .distance = d };
-    }
-    return if (swapped) .{ .p = best.q, .q = best.p, .distance = best.distance } else best;
+    const near = incidence.segmentsNearest(p1, q1, p2, q2);
+    return .{ .p = near.p, .q = near.q, .distance = near.distance };
 }
 
 /// The common perpendicular of segments `p1 q1` and `p2 q2` where it meets both strictly
@@ -404,13 +381,6 @@ pub fn segmentSegment(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) Near {
 pub fn commonPerpendicular(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) ?Near {
     const c = incidence.commonPerpendicular(p1, q1, p2, q2) orelse return null;
     return .{ .p = c[0], .q = c[1], .distance = vec.distance(c[0], c[1]) };
-}
-
-/// Segment `x` (its ends lesser first) before `y`: by their lesser ends, then their
-/// greater ones (`planar_faces.pointBefore`).
-fn segmentBefore(x: [2]Vec3, y: [2]Vec3) bool {
-    if (!std.meta.eql(x[0], y[0])) return planar_faces.pointBefore(x[0], y[0]);
-    return planar_faces.pointBefore(x[1], y[1]);
 }
 
 /// Where segment `p q` crosses triangle `t`, if it does: its ends on opposite sides of
