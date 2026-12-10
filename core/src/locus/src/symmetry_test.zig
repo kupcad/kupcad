@@ -323,6 +323,16 @@ fn same(a: f64, b: f64) bool {
     return a == b or (std.math.isNan(a) and std.math.isNan(b));
 }
 
+/// Both runs refused for the same reason, or neither. Unwrapped, not `a == b`: Zig 0.17's
+/// own x86_64 backend (Debug's default there) compiles `==` between two optional error
+/// sets passed in as arguments to false even when both are null or the same error, which
+/// failed the overlay's family on CI's Linux Debug job with every decision alike.
+fn sameRefusal(a: ?anyerror, b: ?anyerror) bool {
+    const x = a orelse return b == null;
+    const y = b orelse return false;
+    return x == y;
+}
+
 fn sameVec(a: Vec3, b: Vec3) bool {
     return same(a[0], b[0]) and same(a[1], b[1]) and same(a[2], b[2]);
 }
@@ -946,7 +956,7 @@ const Arranged = struct {
     /// The same to D27's band at the coordinates' size: the refusal, the counts, each
     /// vertex (when `vertices`), the nearest features' distance.
     fn alike(x: Arranged, y: Arranged, size: f64, vertices: bool) bool {
-        if (x.refused != null or y.refused != null) return x.refused == y.refused;
+        if (x.refused != null or y.refused != null) return sameRefusal(x.refused, y.refused);
         if (x.count != y.count or x.edges != y.edges or x.faces != y.faces) return false;
         const band = canonical.roundingAt(size);
         // Each vertex has one in the other within the band (sorted, two a rounding apart
@@ -962,7 +972,7 @@ const Arranged = struct {
     }
 
     fn same(x: Arranged, y: Arranged) bool {
-        if (x.refused != null or y.refused != null) return x.refused == y.refused;
+        if (x.refused != null or y.refused != null) return sameRefusal(x.refused, y.refused);
         if (x.count != y.count or x.edges != y.edges or x.faces != y.faces) return false;
         for (x.vertices[0..x.count], y.vertices[0..y.count]) |p, q| if (!sameVec2(p, q)) return false;
         if ((x.near == null) != (y.near == null)) return false;
@@ -1232,7 +1242,7 @@ const Welded = struct {
     places: [WELD_POINTS_MOST]Vec3 = undefined,
 
     fn same(x: Welded, y: Welded, n: usize) bool {
-        if (x.refused != null or y.refused != null) return x.refused == y.refused;
+        if (x.refused != null or y.refused != null) return sameRefusal(x.refused, y.refused);
         for (x.places[0..n], y.places[0..n]) |p, q| if (!sameVec(p, q)) return false;
         return true;
     }
