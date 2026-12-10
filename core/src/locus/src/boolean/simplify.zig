@@ -870,9 +870,21 @@ fn collapseShortEdges(body: *Body, diag: *Diagnostics, log: ?*Log) Error!bool {
     defer allocator.free(short);
     const lengths = try allocator.alloc(f64, body.edges.items.len);
     defer allocator.free(lengths);
-    for (body.edges.items, short, lengths) |e, *s, *length| {
+    for (body.edges.items, short, lengths, 0..) |e, *s, *length, i| {
         length.* = if (e.flags.tombstone or e.coedge == .none) std.math.inf(f64) else check.edgeLength(body, e);
-        s.* = !(e.flags.tombstone or e.flags.seam or e.flags.degenerate or e.coedge == .none) and length.* <= too_short;
+        s.* = false;
+        if (e.flags.tombstone or e.flags.seam or e.flags.degenerate or e.coedge == .none) continue;
+        // The margin's own limit is a limit like any other: an edge at it to rounding is
+        // refused (D27), never collapsed in one placement and kept in another (the audit
+        // of tolerance semantics, 2026-12-10: two boxes stacked that far apart sideways
+        // kept their union's slivers whole 3e5 out and collapsed an edge of one in place
+        // and one of each turned 0.3, the edges of one length to rounding)
+        const scale = canonical.magnitude(&.{ body.point(e.start), body.point(e.end) });
+        s.* = switch (canonical.verdict(&.{canonical.Comparison.distance(length.*, too_short, scale)})) {
+            .same => true,
+            .apart => false,
+            .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, i), .label = "an edge of a boolean's result the minimum feature size and the margin past it long to rounding: collapsed or kept, either could be computed", .measured = c.measured, .threshold = c.limit }),
+        };
     }
     // Which go: each short edge and its copies, where solids touch along it, together (the
     // vertex gone is each solid's, `euler.kevMergeCopies`)

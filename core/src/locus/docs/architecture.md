@@ -1545,6 +1545,10 @@ Hoffmann's once-only incidence rule and OCCT's "paves" vocabulary:
    collapse edges below `δ` (and within `canonical.largestBand` past it, the margin for the
    checker's measure the same wherever the model lies: by the edge's own coordinates' band an
    edge 1e-9 past `δ` was kept in place and collapsed 3e5 out, the audit of 2026-12-06, F1;
+   an edge at the margin's own limit to rounding refused `at_tolerance`, D27: by the plain
+   comparison two boxes stacked that far apart sideways kept their union's slivers whole 3e5
+   out, collapsed an edge of one in place and one of each turned, the audit of tolerance
+   semantics, 2026-12-10;
    whether one may go decided against every short edge of the pass, a loop keeping three
    edges once all its short ones go, not against those the edges' order took first: a
    sliver face's two short edges kept one corner in place and the other mirrored; with

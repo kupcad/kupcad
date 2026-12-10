@@ -62,6 +62,10 @@ const TIED_HAIRS = [_]f64{ 1e-12, -1e-12, 1e-11, 1e-10, -1e-10 };
 /// past D27's band at its coordinates in place (3e-21) and within it 3e5 out (4.3e-9), and
 /// either side of the largest band (1.4e-7 at the tests' zone).
 const PAST_SHORTEST = [_]f64{ 1e-12, 1e-10, 1e-9, 5e-8, 3e-7, 1e-6 };
+/// How far past the margin (`canonical.largestBand` past the minimum feature size) the
+/// edge of the test of the margin's limit is: within it and past it by more than the band
+/// 3.7e5 out (5e-9), and at it.
+const MARGIN_NUDGES = [_]f64{ -1e-8, 0, 1e-8 };
 
 /// The tests of a chain's runs (`simplify.decide`): a unit cube's front top edge split at
 /// a vertex lifted `TIE_LIFT` and more over the top at x = 0.4 and one `TIE_LIFT` in from
@@ -935,6 +939,38 @@ test "simplify: an edge a hair past the minimum feature size is kept or collapse
         try expectValidAt(&body, .global);
         const within = past <= canonical.largestBand(tol);
         try testing.expectEqual(@as(usize, if (within) 8 else 9), body.counts().vertices);
+    };
+}
+
+test "simplify: an edge the minimum feature size and the margin past it long to rounding is refused at_tolerance wherever the box lies, turned and mirrored; either side collapsed or kept alike (the audit of tolerance semantics)" {
+    // The margin's own limit was a plain comparison: two boxes stacked 2·zone + the largest
+    // band apart sideways, their union's two slivers each with a short edge at each end,
+    // kept 16 vertices 3e5 out, 15 in place and 14 turned 0.3 about z, the edges of one
+    // length to rounding taken short one by one. At the limit to rounding refused (D27);
+    // either side, past the far band, decided alike
+    const moves = [_]Affine{
+        Affine.translate(.{ 0, 0, 0 }),
+        Affine.translate(.{ 3e5, 0, 0 }),
+        Affine.mirror(vec.X3),
+        Affine.mirror(vec.Y3),
+        Affine.mirror(vec.Z3),
+        Affine.translate(TIE_SHIFT).compose(&Affine.rotate(vec.normalized(TIE_TURN_AXIS).?, std.math.pi / 4.0)),
+        Affine.translate(TIE_SHIFT).compose(&Affine.mirror(vec.X3)),
+    };
+    for (MARGIN_NUDGES) |nudge| for (moves, 0..) |move, m| {
+        errdefer std.debug.print("the edge {e} past the margin, move {d}\n", .{ nudge, m });
+        var body = try shortCornerBox(check.shortest(tol) + canonical.largestBand(tol) + nudge, &move);
+        defer body.deinit();
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        if (nudge == 0) {
+            try testing.expectError(error.Degenerate, simplify.run(&body, &diag, null));
+            try testing.expectEqual(.at_tolerance, diag.first().?.code);
+            continue;
+        }
+        try simplify.run(&body, &diag, null);
+        try expectValidAt(&body, .global);
+        try testing.expectEqual(@as(usize, if (nudge < 0) 8 else 9), body.counts().vertices);
     };
 }
 
