@@ -2028,7 +2028,13 @@ importing only those before it, which the layering test holds):**
   crosses a face's boundary is on it by construction, not classified again, an edge on
   the line of a side to rounding meeting it only where they overlap (`crossingAlong`,
   coincidence first: an edge 6.6e-5 past a side's end on its line crossed it by the turns
-  in place and not mirrored, find hn, 2026-12-05), and a plane
+  in place and not mirrored, find hn, 2026-12-05); the features asked are the operands'
+  vertices, the edges with no pave on the group, and the crossings the paves made apart
+  from it, a vertex's foot over a face where within D27's band of its boundary (find iq,
+  2026-12-10: a crossing on an edge with a pave on the group at its other end, its foot on
+  the last box's side's top edge to rounding, was asked by none, and the tie's first
+  operand's plane, 1e-9 rad off, took it the tolerance to rounding from the side, refused
+  by the result's overlap rules one way round and made the other); and a plane
   taking a face the tolerance from a feature to within rounding (D27) is refused
   `at_tolerance` where, taken as keeping it apart, it would be chosen in place of the plane
   chosen (find gh, 2026-11-29: the crossing read outside the face in place and on its

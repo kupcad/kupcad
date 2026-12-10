@@ -3332,6 +3332,14 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // whose sliver was unclassified (two pieces hinged at one merged vertex held apart
         // in the face's plane, `pave.sectionsApart`: refused `below_feature_size`)
         "solids 0 1 4 0 2 2 3 1 1 5 12 7 12 3 3 1 8 1 1 0 1 0 0 4 0 4 4 2 2 3 1 2 1 3 0 3 4 3 2 4 1 1 3 5 11 13 14 1 1 1 8 1 0 4 3 1 4 3 1 0 2 4 4 2 0 4 1 3 1 0 3 3 0 3 0 2 2 11 -1 7 13 2",
+
+        // The locus session on 38602144 (iq, run 190010): ((box ∪ box) − hull) ∪ box, two
+        // boxes' sides one plane to rounding (1e-9 rad), the tie giving the group the first
+        // operand's plane, which took a crossing apart from the group the tolerance to
+        // rounding from a side: refused by the result's overlap rules one way round and made
+        // the other (`Provenance.keepsApart` asks the crossings, a foot over a face at D27's
+        // band)
+        "solids 0 0 4 1 3 1 3 3 2 -2 0 1 9 3 2 0 3 4 1 4 1 4 2 1 2 7 8 7 0 1 1 8 3 1 3 3 4 1 4 0 3 1 4 3 4 4 2 1 3 2 2 0 1 3 3 0 3 0 1 2 1 3 4 1 1 0 6 1 2 0 2 4 1 3 1 3 0 0 8 1 1 0 1 11 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

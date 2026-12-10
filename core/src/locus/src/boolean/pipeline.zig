@@ -2136,6 +2136,17 @@ const Provenance = struct {
             v.deinit(p.allocator);
             e.deinit(p.allocator);
         };
+        // The merged vertices no operand's vertex is (crossings of an edge with a face or
+        // another edge), vertices of the result as the operands' are: an edge with a pave
+        // on the group is passed over whole, and a crossing of it elsewhere, apart from the
+        // group, is asked as a vertex (find iq)
+        var near_crossings: std.ArrayList(u32) = .empty;
+        defer near_crossings.deinit(p.allocator);
+        for (p.points.items, p.owners.items, 0..) |q, owners, m| {
+            if (owners != 0 or on_group.isSet(m)) continue;
+            if (reachOf(target, q, target.height(q), incidence.reach(p.tol, p.gaps.items[m])) == .apart) continue;
+            try near_crossings.append(p.allocator, @intCast(m));
+        }
         for (p.operands, 0..) |other, k| {
             for (other.vertices.items, 0..) |v, vi| {
                 const m = p.vertex_of[k][vi];
@@ -2162,6 +2173,9 @@ const Provenance = struct {
             const own = planeOf(body, g.face);
             if (std.meta.eql(own.frame.origin, target.frame.origin) and std.meta.eql(own.frame.z, target.frame.z)) continue;
             const f = types.FaceIndex.of(g.face);
+            for (near_crossings.items) |m| {
+                if (pressOf(g, try self.brought(body, f, own, target, p.point(m), incidence.reach(p.tol, p.gaps.items[m]), .measured, diag), &to_rounding)) |press| return press;
+            }
             for (p.operands, 0..) |other, k| {
                 for (near_vertices[k].items) |vi| {
                     const v = other.vertices.items[vi];
@@ -2240,12 +2254,19 @@ const Provenance = struct {
     /// (D27). A point where an edge crosses the face's boundary (`foot` `.boundary`) is on
     /// it by construction: classified again, a corner edge of a plate crossing a hull's
     /// edge exactly over the hull's face's boundary read outside the face in place and on
-    /// its boundary mirrored (find gh).
+    /// its boundary mirrored (find gh). A point's foot measured is over the face within
+    /// D27's band of its boundary, as a crossing on it is: a crossing on a box's top, its
+    /// foot on the side's top edge to rounding, read outside the side at no band, and the
+    /// tie's plane pressed the side to rounding one way round only (find iq).
     fn brought(self: *Provenance, body: *const Body, f: types.FaceIndex, own: surfaces.Plane, target: surfaces.Plane, q: Vec3, reach: f64, foot: Foot, diag: *Diagnostics) Error!canonical.Verdict {
         _ = self;
         const within = reachOf(target, q, target.height(q), reach);
         if (within == .apart or @abs(own.height(q)) <= reach) return .apart;
-        if (foot == .measured and try in_face.classify(body, f, q, in_face.uvOf(body, f, q), 0, diag) == .outside) return .apart;
+        if (foot == .measured) {
+            const uv = in_face.uvOf(body, f, q);
+            const on_surface = body.geometry.surface(body.face(f).surface).eval(uv[0], uv[1]);
+            if (try in_face.classify(body, f, on_surface, uv, canonical.roundingAt(canonical.magnitude(&.{q})), diag) == .outside) return .apart;
+        }
         return within;
     }
 

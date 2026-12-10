@@ -1648,6 +1648,30 @@ const IR_CUT_SHIFTS = [_]f64{ 0, 1e-5, 3e-5 };
 /// bottom `dy` across the face's line on it lies |dy|·4/√17 from the face (76°).
 const IR_PROBE_NORMAL: vec.Vec3 = .{ 0, 4, 1 };
 
+/// Find iq (the locus session on 38602144, run 190010), as the solids fuzzer drew it:
+/// ((box ∪ box) − hull) ∪ box. The first box over `IQ_FIRST` moved `IQ_FIRST_MOVE`; the
+/// second over `IQ_SECOND` moved `IQ_SECOND_MOVE` and nudged `IQ_SECOND_NUDGE`, its side
+/// the intersection tolerance off the first's plane y = 1; the hull of `IQ_HULL` scaled
+/// `IQ_HULL_SCALE`, moved `IQ_HULL_MOVE` and nudged `IQ_HULL_NUDGE`; the last box over
+/// `IQ_LAST` turned `IQ_LAST_TURN` about x through the grid's middle and moved
+/// `IQ_LAST_MOVE`, its side y = 1 one plane to rounding with the first box's. The family
+/// turns the last box by each of `IQ_LAST_TURNS` and moves the second box's side by each
+/// of `IQ_SECOND_SHIFTS` more in y.
+const IQ_FIRST = [2]vec.Vec3{ .{ 0, 1, 1 }, .{ 4, 3, 3 } };
+const IQ_FIRST_MOVE: vec.Vec3 = .{ -1, 0, 0.5 };
+const IQ_SECOND = [2]vec.Vec3{ .{ 3, 1, 1 }, .{ 4, 4, 4 } };
+const IQ_SECOND_MOVE: vec.Vec3 = .{ 1, 0, 0 };
+const IQ_SECOND_NUDGE: vec.Vec3 = .{ 0, 2e-5, -2e-5 };
+const IQ_HULL = [_]vec.Vec3{ .{ 3, 1, 3 }, .{ 3, 4, 1 }, .{ 4, 0, 3 }, .{ 1, 4, 3 }, .{ 4, 4, 2 }, .{ 1, 3, 2 }, .{ 2, 0, 1 }, .{ 3, 3, 0 } };
+const IQ_HULL_SCALE: vec.Vec3 = .{ 1, 2, 1 };
+const IQ_HULL_MOVE: vec.Vec3 = .{ -1e-15, 0, 0.5 };
+const IQ_HULL_NUDGE: vec.Vec3 = .{ 5e-6, -5e-6, 0 };
+const IQ_LAST = [2]vec.Vec3{ .{ 2, 1, 1 }, .{ 4, 3, 3 } };
+const IQ_LAST_TURN: f64 = 1e-9;
+const IQ_LAST_MOVE: vec.Vec3 = .{ 0.5, 0, 0.5 };
+const IQ_LAST_TURNS = [_]f64{ IQ_LAST_TURN, 0, -IQ_LAST_TURN, 5e-10, 2e-9 };
+const IQ_SECOND_SHIFTS = [_]f64{ 0, -1e-9, 1e-9, -5e-6 };
+
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
     // overlay_test.zig's case: a region whose dents meet at a vertex a rounding above
     // y = −0.5, a sliver touching it there, and a second input whose leftmost vertex lies
@@ -7497,4 +7521,110 @@ fn irSolids(cut_shift: f64, probe_shift: f64, move: *const Affine, diag: *Diagno
         moved += 1;
     }
     return out;
+}
+
+test "Fuzz solids: a crossing apart from a coplanar group is asked when the tie gives the group a plane, its foot on a face's boundary to rounding over the face, either way round and mirrored" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find iq on 38602144 (run 190010): ((box ∪ box) − hull) ∪ box.
+    // The first box's side y = 1 and the last box's, turned 1e-9 rad about x, are one
+    // group the paves found in one plane, one plane to rounding, so the tie gives it the
+    // first operand's plane (`Provenance.pick`). The second box's side lies the tolerance
+    // off y = 1, and its edge x = 4 crosses the last box's top where that box's side, at
+    // its own plane, is the tolerance and 1e-9 from it: apart, as the paves found it. The
+    // first box's plane moves the last box's side the 1e-9 there, and that crossing came
+    // the tolerance to rounding from it; the result's overlap rules refused it
+    // `at_tolerance` forward and made it the other way round, the last box's plane taken.
+    // `keepsApart`, which guards the tie against such a press, asked the operands' own
+    // vertices and the edges with no pave on the group: the crossing was neither (its
+    // edge has a pave on the group at the last box's bottom), and its foot lay on the
+    // side's top edge to rounding, outside it at no band. A crossing apart from the group
+    // is asked as a vertex, its foot over the face at D27's band: the first box's plane
+    // presses the side to rounding, and the tie takes the last box's plane either way
+    // round. The step either way round through the solids oracles, and the chain mirrored
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var solids = try iqSolids(IQ_LAST_TURN, 0, &Affine.identity, &diag);
+    defer for (&solids) |*body| body.deinit();
+    var joined = try iqJoined(&solids);
+    defer joined.deinit();
+    const forward = try booleanOutcome(&joined, &solids[3], .@"union");
+    const swapped = try booleanOutcome(&solids[3], &joined, .@"union");
+    try testing.expect(forward == .made);
+    try testing.expectEqualDeep(forward, swapped);
+    _ = try expectStepEitherWay(&joined, &solids[3], &diag);
+    var result = try solid_boolean.tests.sound(&joined, &solids[3], .@"union");
+    defer result.deinit();
+    const steps = [_]oracle.Step{
+        .{ .other = solids[1], .op = .@"union" },
+        .{ .other = solids[2], .op = .difference },
+        .{ .other = solids[3], .op = .@"union" },
+    };
+    try oracle.expectMirrored(&solids[0], &steps, &result, SOLID_REACH, &diag);
+}
+
+test "Fuzz solids: a crossing apart from a coplanar group the tie moves a face to, the group's planes turned less and more and the side shifted, decided alike turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // Find iq's family: the last box turned by each of `IQ_LAST_TURNS` (none: the two
+    // sides one plane exactly), the second box's side shifted by each of
+    // `IQ_SECOND_SHIFTS`, every solid moved by each of the moves, the last step either way
+    // round through the solids oracles, mirrored as not, turned or far made alike or
+    // refused (D27)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (IQ_LAST_TURNS) |turn| for (IQ_SECOND_SHIFTS) |shift| {
+        errdefer std.debug.print("the last box turned {e}, the second shifted {e}\n", .{ turn, shift });
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d}\n", .{m});
+            var solids = try iqSolids(turn, shift, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            var joined = try iqJoined(&solids);
+            defer joined.deinit();
+            outcomes[m] = try expectStepEitherWay(&joined, &solids[3], &diag);
+        }
+        try expectMovedAlike(&outcomes);
+    };
+}
+
+/// Find iq's solids (`IQ_FIRST` …), the last box turned `turn` about x, the second box
+/// shifted `shift` more in y, each moved by `move` once placed: the two boxes, the hull
+/// and the last box. The caller frees all four.
+fn iqSolids(turn: f64, shift: f64, move: *const Affine, diag: *Diagnostics) ![4]Body {
+    var first_shape = try boxFrom(IQ_FIRST[0], IQ_FIRST[1], tol, diag);
+    defer first_shape.deinit();
+    var second_shape = try boxFrom(IQ_SECOND[0], IQ_SECOND[1], tol, diag);
+    defer second_shape.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &IQ_HULL, diag);
+    defer hull_shape.deinit();
+    var last_shape = try boxFrom(IQ_LAST[0], IQ_LAST[1], tol, diag);
+    defer last_shape.deinit();
+    var placed: [4]Body = undefined;
+    var made: usize = 0;
+    defer for (placed[0..made]) |*body| body.deinit();
+    placed[0] = try placedAbout(&first_shape, vec.X3, 0, IQ_FIRST_MOVE, vec.ZERO3, diag);
+    made += 1;
+    placed[1] = try placedAbout(&second_shape, vec.X3, 0, IQ_SECOND_MOVE, vec.add(IQ_SECOND_NUDGE, .{ 0, shift, 0 }), diag);
+    made += 1;
+    placed[2] = try euPlaced(&hull_shape, 0, IQ_HULL_SCALE, IQ_HULL_MOVE, IQ_HULL_NUDGE, diag);
+    made += 1;
+    placed[3] = try placedAbout(&last_shape, vec.X3, turn, IQ_LAST_MOVE, vec.ZERO3, diag);
+    made += 1;
+    var out: [4]Body = undefined;
+    var moved: usize = 0;
+    errdefer for (out[0..moved]) |*body| body.deinit();
+    for (&placed, &out) |*body, *o| {
+        o.* = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+        moved += 1;
+    }
+    return out;
+}
+
+/// The chain's first two steps on find iq's `solids` (`iqSolids`): (box ∪ box) − hull,
+/// each made and sound.
+fn iqJoined(solids: *const [4]Body) !Body {
+    var first = try solid_boolean.tests.sound(&solids[0], &solids[1], .@"union");
+    defer first.deinit();
+    return solid_boolean.tests.sound(&first, &solids[2], .difference);
 }
