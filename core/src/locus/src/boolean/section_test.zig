@@ -260,6 +260,18 @@ const CORNER_HEIGHTS = [_]f64{ 9.8e-6, 5e-6, -5e-6, -9.8e-6, 2e-5, -2e-5 };
 const CORNER_DEPTH: f64 = 1;
 const CORNER_AREA_SLACK: f64 = 1e-4;
 const CORNER_PROBE_OFFSET: f64 = 0.01;
+/// The family about a curved edge's end off its vertex (the audit of one question answered
+/// in two places, 2026-12-11): `cornerSheet`'s left region with its arc's circle moved
+/// `OFF_CORNER_OFFSETS` along the radius through the corner, so the corner lies that far
+/// outside it (inside, negative) and the arc's own end that far from the corner, extruded,
+/// stood up and sliced `OFF_CORNER_HEIGHTS` from the corner: past the zone from the corner
+/// and within it of the arc's end, on the side the arc's end lies.
+const OFF_CORNER_SLOPES = [_]f64{ 10, 20, 35, 60 };
+const OFF_CORNER_OFFSETS = [_]f64{ -6e-6, 6e-6 };
+const OFF_CORNER_HEIGHTS = [_]f64{ 1.1e-5, 1.4e-5 };
+/// The find: the arc leaving the corner at 20°, the corner 6e-6 inside its circle, sliced
+/// 1.4e-5 over the corner.
+const OFF_CORNER_FIND = .{ .slope = 20, .off = -6e-6, .height = 1.4e-5 };
 
 /// A keel: a prism whose bottom is an edge along x, its sides rising `KEEL_SLOPES` across
 /// y a unit of height, sliced over the edge where its section is a strip the zone wide
@@ -1281,9 +1293,16 @@ test "slice: a sheet's regions touching at a corner just under the plane, an arc
 /// The family about fv's sheet: the region left of the corner, and with `touching` the
 /// one right of it, for an arc leaving the corner `slope` degrees over the horizontal.
 fn cornerSheet(slope: f64, touching: bool) !Body {
+    return offCornerSheet(slope, 0, touching);
+}
+
+/// `cornerSheet` with its arc's circle moved `off` along the radius through the corner,
+/// away from it: the corner `off` outside the circle (inside, negative), within the zone,
+/// as an outline's arc may end.
+fn offCornerSheet(slope: f64, off: f64, touching: bool) !Body {
     const lean = slope * PI / 180.0;
     // The arc's centre under the corner, its radius square to the arc's way out of it
-    const centre: Vec2 = .{ -CORNER_RADIUS * @sin(lean), -CORNER_RADIUS * @cos(lean) };
+    const centre: Vec2 = .{ -(CORNER_RADIUS + off) * @sin(lean), -(CORNER_RADIUS + off) * @cos(lean) };
     const end_angle = PI / 2.0 - lean + CORNER_SPAN * PI / 180.0;
     const top: Vec2 = .{ centre[0] + CORNER_RADIUS * @cos(end_angle), centre[1] + CORNER_RADIUS * @sin(end_angle) };
     const left = [_]primitives.OutlineEdge{
@@ -1351,6 +1370,59 @@ test "slice: the family about fv, a sheet's corner where an arc leaves it, alone
                 const p = place.point(.{ x, height, CORNER_DEPTH / 2.0 });
                 try testing.expect(try sketch_query.contains(&cut, .{ p[0], p[1] }, 0, &diag));
             }
+        };
+    };
+}
+
+/// `solid` placed by `place` and sliced `height` over the corner (the sheet's y, stood
+/// up): made, valid, and holding what the solid holds (`oracle.expectSliceHolds`).
+fn expectCornerSlice(solid: *const Body, place: Affine, height: f64) !void {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var moved = try turned(solid, place);
+    defer moved.deinit();
+    const z = place.point(.{ 0, height, 0 })[2];
+    var cut = try sliced(&moved, z);
+    defer cut.deinit();
+    var index = try FaceIndex.build(talloc.allocator(), &moved, &diag);
+    defer index.deinit(talloc.allocator());
+    try oracle.expectSliceHolds(&moved, &index, &cut, z, &diag);
+}
+
+test "slice: an arc ending off its circle by the corner, the corner past the zone from the plane and the arc's end within it, crosses where its vertex says (the one-question audit)" {
+    // The arc's end, on its circle 5.6e-6 over the corner, lies 8.4e-6 under the plane
+    // 1.4e-5 over the corner: by the curve's end the arc crossed the plane at the corner,
+    // while the corner, off the plane, made its other edge cross 1.4e-5 from it, and the
+    // section's outline was left open (`loop_not_closed`). An end is on the plane by its
+    // vertex alone (`Section.sideOf`, `curve_surface.curvePlane`)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var sheet = try offCornerSheet(OFF_CORNER_FIND.slope, OFF_CORNER_FIND.off, false);
+    defer sheet.deinit();
+    var solid = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, CORNER_DEPTH }, .{}, &diag);
+    defer solid.deinit();
+    try expectCornerSlice(&solid, Affine.rotate(vec.X3, PI / 2.0), OFF_CORNER_FIND.height);
+}
+
+test "slice: the family about an arc ending off its circle by the corner, alone or touching another region, sliced where the corner and the arc's end lie either side of the zone, turned, mirrored and moved far" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const up = Affine.rotate(vec.X3, PI / 2.0);
+    for (OFF_CORNER_SLOPES) |slope| for (OFF_CORNER_OFFSETS) |off| for ([_]bool{ false, true }) |touching| {
+        var sheet = try offCornerSheet(slope, off, touching);
+        defer sheet.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, CORNER_DEPTH }, .{}, &diag);
+        defer solid.deinit();
+        // On the side of the corner the arc's end lies: over it when the corner lies
+        // inside the circle
+        const side: f64 = if (off < 0) 1 else -1;
+        for (OFF_CORNER_HEIGHTS) |height| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| for (RIDGE_SHIFTS) |shift| {
+            errdefer std.debug.print("arc at {d} degrees {e} off the corner, touching {}, sliced {e} from it, quarter turns {d}, mirrored {}, shifted {any}\n", .{ slope, off, touching, side * height, quarter, mirrored, shift });
+            try expectCornerSlice(&solid, placement(quarter, mirrored, shift).compose(&up), side * height);
         };
     };
 }

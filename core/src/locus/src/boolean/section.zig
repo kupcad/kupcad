@@ -384,10 +384,12 @@ const Section = struct {
             }
         } else if (!edge.flags.degenerate) {
             const curve = body.geometry.curve(edge.curve);
-            const crossings = try curve_surface.curvePlane(curve, edge.t0, edge.t1, self.plane, self.tol.zone, self.diag);
-            cut.lies_in = crossings.lies_in;
             const ends = [2]Vec3{ body.point(edge.start), body.point(edge.end) };
+            // Its ends on the plane by their vertices (`sideOf`), the curve's own ends
+            // deciding nothing (`curve_surface.curvePlane`)
             const on = [2]bool{ try self.sideOf(edge.start) == .on, try self.sideOf(edge.end) == .on };
+            const crossings = try curve_surface.curvePlane(curve, edge.t0, edge.t1, self.plane, self.tol.zone, on, self.diag);
+            cut.lies_in = crossings.lies_in;
             // An end on the plane is its edge's crossing there, and a root of the curve's
             // height in that contact is the end's (`joins`)
             if (!cut.lies_in) for (ends, on) |end, end_on| if (end_on) cut.add(self.tol, end);

@@ -21,7 +21,13 @@ const CLOSE = 1e-12;
 fn crossings(curve: Curve, t0: f64, t1: f64, height: f64) !curve_surface.Crossings {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
-    return curve_surface.curvePlane(curve, t0, t1, Plane.level(height), tol.zone, &diag);
+    return curve_surface.curvePlane(curve, t0, t1, Plane.level(height), tol.zone, endsOn(curve, t0, t1, height), &diag);
+}
+
+/// The ends of `curve` over `[t0, t1]` on the plane at `height` as vertices on the curve's
+/// ends would be: within the zone of it.
+fn endsOn(curve: Curve, t0: f64, t1: f64, height: f64) [2]bool {
+    return .{ @abs(curve.eval(t0)[2] - height) <= tol.zone, @abs(curve.eval(t1)[2] - height) <= tol.zone };
 }
 
 fn expectParams(want: []const f64, got: curve_surface.Crossings) !void {
@@ -104,8 +110,29 @@ test "curvePlane: a range whose farthest point is the reach from the plane to ro
     try testing.expect(!(try crossings(standing, 0, short, 5 + 1.1 * tol.zone)).lies_in);
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
-    try testing.expectError(error.Degenerate, curve_surface.curvePlane(standing, 0, short, Plane.level(5 + tol.zone), tol.zone, &diag));
+    try testing.expectError(error.Degenerate, curve_surface.curvePlane(standing, 0, short, Plane.level(5 + tol.zone), tol.zone, endsOn(standing, 0, short, 5 + tol.zone), &diag));
     try testing.expectEqual(@import("../diagnostics.zig").Code.at_tolerance, diag.first().?.code);
     // The overlap rules' verdict is the same one
     try testing.expect(try curve_surface.liesIn(standing, 0, short, Plane.level(5 + tol.zone), tol.zone, &diag) == .at_tolerance);
+}
+
+test "curvePlane: an end is on the plane as the caller puts it (its vertex), never by the curve's own end; a root just past an end off the plane is no crossing" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    // A line whose end is a fraction of the zone under the plane: on it when its vertex
+    // is, else no crossing (its heights lie on one side)
+    const up: Curve = .{ .line = .{ .o = .{ 1, 2, 0 }, .d = vec.Z3 } };
+    const near_top = Plane.level(10 + 0.5e-5);
+    try expectParams(&.{}, try curve_surface.curvePlane(up, 0, 10, near_top, tol.zone, .{ false, false }, &diag));
+    try expectParams(&.{10}, try curve_surface.curvePlane(up, 0, 10, near_top, tol.zone, .{ false, true }, &diag));
+    // A circle in the xz-plane about (0, 0, 5), its height 5 + 2 sin t, from its point level
+    // with the centre: a plane a fraction of the zone under it is crossed just before the
+    // range starts, the start's crossing when its vertex is on the plane, none when not
+    const standing: Curve = .{ .circle = .{ .c = .{ 0, 0, 5 }, .x = vec.X3, .y = vec.Z3, .r = 2 } };
+    const under = Plane.level(5 - 0.5e-5);
+    try expectParams(&.{0}, try curve_surface.curvePlane(standing, 0, PI / 2.0, under, tol.zone, .{ true, false }, &diag));
+    try expectParams(&.{}, try curve_surface.curvePlane(standing, 0, PI / 2.0, under, tol.zone, .{ false, false }, &diag));
+    // Inside the range, a root is the curve's whatever its ends
+    const over = Plane.level(5 + 0.5e-5);
+    try expectParams(&.{std.math.asin(@as(f64, 0.25e-5))}, try curve_surface.curvePlane(standing, 0, PI / 2.0, over, tol.zone, .{ false, false }, &diag));
 }

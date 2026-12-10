@@ -1353,7 +1353,13 @@ its axis, a sphere and a torus along its axis in circles; a plane only touching 
 `tangent`; the rest waits for M5), and each edge's crossings with the plane from
 `intersect/curve_surface.zig`, computed once per edge so both faces of an edge split their
 traces at the same points: an end on the plane by its vertex's side (`sideOf`, one decision
-per vertex) is the edge's crossing there, for a curved edge as for a straight one, and a root
+per vertex) is the edge's crossing there, for a curved edge as for a straight one, never by
+the curve's own end, which lies off the vertex by up to the tolerance and the gaps, and a
+root just past an end off the plane is no crossing (`curve_surface.curvePlane` takes the
+ends' verdicts from the caller; by the curve's end, an arc whose corner lay 6e-6 inside its
+circle, stood up and sliced 1.4e-5 over the corner, crossed the plane at the corner while
+the corner's other edge crossed 1.4e-5 from it, and the outline was left open: the audit of
+one question answered in two places, 2026-12-11), and a root
 of a curved edge's height in that end's contact (the curve turning no farther than the zone
 from the plane between them, `farthestTurn`, D27's band refused) is that end, not another
 mark (an arc leaving a corner 9.8e-6 under the plane at 35° crossed it 1.7e-5 on, past the

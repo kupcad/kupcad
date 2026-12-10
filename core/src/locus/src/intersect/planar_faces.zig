@@ -631,12 +631,12 @@ fn crossings(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex
             // 2.6e-5 off its other face's plane lay in it by its far end's gap of 7.4e-6,
             // and its two faces lay in one plane (the nightly, 2026-11-15: a hull's
             // ridge and a flat tetrahedron's intersection "lying on" its own face)
-            if (on[0] and on[1] and (curve == .line or (try curve_surface.curvePlane(curve, edge.t0, edge.t1, plane, edgeReach(body, edge, tol), diag)).lies_in)) continue;
+            if (on[0] and on[1] and (curve == .line or (try curve_surface.curvePlane(curve, edge.t0, edge.t1, plane, edgeReach(body, edge, tol), on, diag)).lies_in)) continue;
             every_in = false;
             // An end on the plane is where the edge meets it (once); else its curve's
             // crossings inside its range
             if (on[0] or on[1]) continue;
-            const crossed = try curve_surface.curvePlane(curve, edge.t0, edge.t1, plane, 0, diag);
+            const crossed = try curve_surface.curvePlane(curve, edge.t0, edge.t1, plane, 0, on, diag);
             for (crossed.params()) |t| {
                 // A crossing within the zone of an end is that vertex, exactly
                 var mark: Mark = .{ .p = curve.eval(t), .gap = 0 };

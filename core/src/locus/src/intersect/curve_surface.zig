@@ -86,18 +86,27 @@ pub fn crown(gap: f64, reach: f64, scale: f64, diag: *Diagnostics) Error!Crown {
 /// What `crown` decides.
 pub const Crown = enum { miss, touch, cross };
 
-/// Where `curve` over `[t0, t1]` meets `plane`: each end within `reach` of it, and each
-/// root of the curve's height above it inside the range (a root where the curve only
-/// touches the plane is one crossing); or `lies_in` when every point of the range is within
-/// `reach`. `reach` is the caller's "on the plane": the zone for a section, the
+/// Where `curve` over `[t0, t1]` meets `plane`: each end the caller puts on it (`ends`),
+/// and each root of the curve's height above it inside the range (a root where the curve
+/// only touches the plane is one crossing); or `lies_in` when every point of the range is
+/// within `reach`. `reach` is the caller's "on the plane": the zone for a section, the
 /// intersection tolerance and the ends' gaps for faces a boolean made, whose vertex lies
-/// on a face that far off its plane (an end within reach is the crossing: an edge meets a
-/// plane once). A NURBS curve is `NotImplemented` (M5).
-pub fn curvePlane(curve: Curve, t0: f64, t1: f64, plane: Plane, reach: f64, diag: *Diagnostics) Error!Crossings {
+/// on a face that far off its plane (an end on it is the crossing: an edge meets a plane
+/// once). An end is on the plane by its vertex, as the caller decided it (D27's band,
+/// `boolean/section.zig`'s `sideOf`, `planar_faces.onPlaneOf`), never by the curve's own
+/// end, which lies off the vertex by up to the tolerance and the gaps: a sheet's corner 6e-6
+/// inside its arc's circle, extruded and stood up, sliced 1.4e-5 over the corner, was off
+/// the plane while the arc's end on its circle was on it, the arc crossing at the corner
+/// while the corner's other edge crossed 1.4e-5 from it, and the section's outline was left
+/// open (the audit of one question answered in two places, 2026-12-11). A root just past
+/// an end, within the reach's parameter step of it, is that end's crossing where the end
+/// is on the plane, and no crossing of the range where it is not. A NURBS curve is
+/// `NotImplemented` (M5).
+pub fn curvePlane(curve: Curve, t0: f64, t1: f64, plane: Plane, reach: f64, ends: [2]bool, diag: *Diagnostics) Error!Crossings {
     return switch (curve) {
-        .line => |line| linePlane(line, t0, t1, plane, reach),
-        .circle => |circle| try conicPlane(curve, circle.c, vec.scale(circle.x, circle.r), vec.scale(circle.y, circle.r), circle.r, t0, t1, plane, reach, diag),
-        .ellipse => |ellipse| try conicPlane(curve, ellipse.c, vec.scale(ellipse.x, ellipse.a), vec.scale(ellipse.y, ellipse.b), @max(ellipse.a, ellipse.b), t0, t1, plane, reach, diag),
+        .line => |line| linePlane(line, t0, t1, plane, ends),
+        .circle => |circle| try conicPlane(curve, circle.c, vec.scale(circle.x, circle.r), vec.scale(circle.y, circle.r), circle.r, t0, t1, plane, reach, ends, diag),
+        .ellipse => |ellipse| try conicPlane(curve, ellipse.c, vec.scale(ellipse.x, ellipse.a), vec.scale(ellipse.y, ellipse.b), @max(ellipse.a, ellipse.b), t0, t1, plane, reach, ends, diag),
         .nurbs => diagnostics.notImplemented(diag, "a plane's crossings with a free-form edge", 5),
     };
 }
@@ -142,17 +151,17 @@ fn curveScale(curve: Curve, plane: Plane) f64 {
     return canonical.magnitude(&.{ at, vec.scale(plane.n, plane.d) });
 }
 
-/// A line's height is linear in `t`: its ends decide.
-fn linePlane(line: curves.Line, t0: f64, t1: f64, plane: Plane, reach: f64) Crossings {
+/// A line's height is linear in `t`: its ends decide, on the plane as the caller put them
+/// (`ends`), else crossing it between them when their heights lie either side of it.
+fn linePlane(line: curves.Line, t0: f64, t1: f64, plane: Plane, ends: [2]bool) Crossings {
     var out: Crossings = .{};
+    if (ends[0] and ends[1]) return .{ .lies_in = true };
+    if (ends[0]) out.add(t0, 0);
+    if (ends[1]) out.add(t1, 0);
+    if (ends[0] or ends[1]) return out;
     const h0 = plane.height(line.eval(t0));
     const h1 = plane.height(line.eval(t1));
-    const on0 = @abs(h0) <= reach;
-    const on1 = @abs(h1) <= reach;
-    if (on0 and on1) return .{ .lies_in = true };
-    if (on0) out.add(t0, 0);
-    if (on1) out.add(t1, 0);
-    if (!on0 and !on1 and (h0 < 0) != (h1 < 0)) out.add(t0 + (t1 - t0) * h0 / (h0 - h1), 0);
+    if ((h0 < 0) != (h1 < 0)) out.add(t0 + (t1 - t0) * h0 / (h0 - h1), 0);
     return out;
 }
 
@@ -211,10 +220,10 @@ const ConicHeight = struct {
 };
 
 /// A circle's or an ellipse's height (`ConicHeight`): `lies_in` when no point of the
-/// range is further than `reach`, else the ends on the plane and the roots
-/// `t = φ ± acos(−b/m)` (`m = √(A² + B²)`) taken into the range, a root within `reach` of
-/// touching being one. `radius` turns `reach` into a parameter step.
-fn conicPlane(curve: Curve, c: Vec3, x: Vec3, y: Vec3, radius: f64, t0: f64, t1: f64, plane: Plane, reach: f64, diag: *Diagnostics) Error!Crossings {
+/// range is further than `reach`, else the ends on the plane (`ends`, the caller's) and
+/// the roots `t = φ ± acos(−b/m)` (`m = √(A² + B²)`) taken into the range, a root within
+/// `reach` of touching being one. `radius` turns `reach` into a parameter step.
+fn conicPlane(curve: Curve, c: Vec3, x: Vec3, y: Vec3, radius: f64, t0: f64, t1: f64, plane: Plane, reach: f64, ends: [2]bool, diag: *Diagnostics) Error!Crossings {
     var out: Crossings = .{};
     const height = ConicHeight.of(c, x, y, plane);
     const m = height.m;
@@ -229,8 +238,9 @@ fn conicPlane(curve: Curve, c: Vec3, x: Vec3, y: Vec3, radius: f64, t0: f64, t1:
     // A whole turn ends where it starts: its end is its start's crossing
     const whole = t1 - t0 >= TWO_PI - same;
     const last = if (whole) t1 - same else t1;
-    if (@abs(height.at(t0)) <= reach) out.add(t0, same);
-    if (!whole and @abs(height.at(t1)) <= reach) out.add(t1, same);
+    const end_on = if (whole) ends[0] else ends[1];
+    if (ends[0]) out.add(t0, same);
+    if (!whole and end_on) out.add(t1, same);
     if (m == 0) return out;
     const k = -height.b / m;
     // The turn within the reach of the plane, on either side of it: a touch, one crossing
@@ -245,7 +255,7 @@ fn conicPlane(curve: Curve, c: Vec3, x: Vec3, y: Vec3, radius: f64, t0: f64, t1:
         .miss => return out,
         .touch => {
             const t = into(if (k > 0) phi else phi + std.math.pi, t0 - same);
-            if (t <= last + same) out.add(std.math.clamp(t, t0, last), same);
+            if (inRange(t, t0, last, same, .{ ends[0], end_on })) out.add(std.math.clamp(t, t0, last), same);
             return out;
         },
         .cross => {},
@@ -255,9 +265,19 @@ fn conicPlane(curve: Curve, c: Vec3, x: Vec3, y: Vec3, radius: f64, t0: f64, t1:
     const spread = if (k >= 1) 0 else if (k <= -1) std.math.pi else std.math.acos(k);
     for ([_]f64{ phi - spread, phi + spread }) |root| {
         const t = into(root, t0 - same);
-        if (t <= last + same) out.add(std.math.clamp(t, t0, last), same);
+        if (inRange(t, t0, last, same, .{ ends[0], end_on })) out.add(std.math.clamp(t, t0, last), same);
     }
     return out;
+}
+
+/// Whether root `t` (taken into the range from `same` before `t0`) is a crossing of the
+/// range `[t0, last]`: inside it, or within `same` past an end on the plane (`ends`), where
+/// it is that end's crossing. Past an end off the plane it is none: the end's vertex
+/// decided that the edge does not meet the plane there (`curvePlane`).
+fn inRange(t: f64, t0: f64, last: f64, same: f64, ends: [2]bool) bool {
+    if (t < t0) return ends[0];
+    if (t > last) return ends[1] and t <= last + same;
+    return true;
 }
 
 /// `t` moved by whole turns to the first value at or after `from`.
