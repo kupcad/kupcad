@@ -1802,14 +1802,26 @@ pub const Overlay = struct {
             const root = try allocator.alloc(u32, group.items.len);
             defer allocator.free(root);
             for (root, 0..) |*r, k| r.* = @intCast(k);
+            // A pair the zone apart to rounding refused where the components hang on it,
+            // as the welder refuses such a pair of points
+            var at_band: std.ArrayList([2]u32) = .empty;
+            defer at_band.deinit(allocator);
             for (group.items, 0..) |x, k| {
                 for (group.items[k + 1 ..], k + 1..) |y, l| {
-                    if (!self.withinZone(self.edges.items[x], self.edges.items[y])) continue;
+                    switch (self.withinZone(self.edges.items[x], self.edges.items[y])) {
+                        .same => {},
+                        .apart => continue,
+                        .at_tolerance => {
+                            try at_band.append(allocator, .{ @intCast(k), @intCast(l) });
+                            continue;
+                        },
+                    }
                     const rk = componentOf(root, @intCast(k));
                     const rl = componentOf(root, @intCast(l));
                     if (rk != rl) root[@max(rk, rl)] = @min(rk, rl);
                 }
             }
+            for (at_band.items) |pair| if (componentOf(root, pair[0]) != componentOf(root, pair[1])) return error.AtTolerance;
             for (group.items, 0..) |_, k| {
                 if (componentOf(root, @intCast(k)) != k) continue;
                 var size: usize = 0;
@@ -1847,11 +1859,18 @@ pub const Overlay = struct {
         const pa = self.point(first.a);
         const pb = self.point(first.b);
         if (line_first and k == 0) {
-            const holds = for (group[1..], 1..) |y, o| {
+            // Within the zone of every other, one clearly past it whatever the rest read;
+            // else one at it to rounding refused (D27)
+            var holds: canonical.Verdict = .same;
+            for (group[1..], 1..) |y, o| {
                 if (componentOf(root, @intCast(o)) != k) continue;
-                if (!self.withinZone(self.edges.items[group[0]], self.edges.items[y])) break false;
-            } else true;
-            if (holds) return group[0];
+                holds = canonical.both(holds, self.withinZone(self.edges.items[group[0]], self.edges.items[y]));
+            }
+            switch (holds) {
+                .same => return group[0],
+                .apart => {},
+                .at_tolerance => return error.AtTolerance,
+            }
         }
         var bulges: std.ArrayList(f64) = .empty;
         defer bulges.deinit(self.allocator);
@@ -1863,7 +1882,11 @@ pub const Overlay = struct {
         var sum: f64 = 0;
         for (bulges.items) |x| sum += x;
         const mean = sum / @as(f64, @floatFromInt(bulges.items.len));
-        for (bulges.items) |x| if (@abs(x - mean) > self.tol.zone) return error.NotTransitive;
+        for (bulges.items) |x| switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(x - mean), self.tol.zone, self.lensSize(first, first))})) {
+            .same => {},
+            .apart => return error.NotTransitive,
+            .at_tolerance => return error.AtTolerance,
+        };
         const keeper = group[k];
         self.edges.items[keeper].arc = arcOfBulge(pa, pb, mean);
         return keeper;
@@ -1890,13 +1913,28 @@ pub const Overlay = struct {
 
     /// Whether two edges between the same vertices lie within the zone of each other: each
     /// a line or a minor arc, their bulges across the chord (signed by the side they bow
-    /// to) the zone apart at most.
-    fn withinZone(self: *const Overlay, x: Edge, y: Edge) bool {
+    /// to) the zone apart at most; the zone apart to rounding `at_tolerance` (D27), at the
+    /// band of the ends' and the circles' size (`lensSize`). By the plain comparison a
+    /// square's top and a unit disc's bottom dipping the zone below it, between the two
+    /// points where the disc crosses it, were one edge in place, the difference the whole
+    /// square, and two moved 3e5 out, a lens of 6e-8 taken from it (the audit of tolerance
+    /// semantics, 2026-12-10).
+    fn withinZone(self: *const Overlay, x: Edge, y: Edge) canonical.Verdict {
         const pa = self.point(x.a);
         const pb = self.point(x.b);
-        const bx = bulge(pa, pb, x.arc) orelse return false;
-        const by = bulge(pa, pb, y.arc) orelse return false;
-        return @abs(bx - by) <= self.tol.zone;
+        const bx = bulge(pa, pb, x.arc) orelse return .apart;
+        const by = bulge(pa, pb, y.arc) orelse return .apart;
+        return canonical.verdict(&.{canonical.Comparison.distance(@abs(bx - by), self.tol.zone, self.lensSize(x, y))});
+    }
+
+    /// The size two edges between the same vertices are measured at (`withinZone`): their
+    /// ends' and each arc's circle's, whose bulge rounds at the circle's size.
+    fn lensSize(self: *const Overlay, x: Edge, y: Edge) f64 {
+        var size = @max(magnitude2(self.point(x.a)), magnitude2(self.point(x.b)));
+        for ([2]?Arc{ x.arc, y.arc }) |arc| if (arc) |c| {
+            size = @max(size, magnitude2(c.c) + c.r);
+        };
+        return self.sizeAt(size);
     }
 
     /// How far a line or a minor arc from `a` to `b` bows from its chord, positive to the

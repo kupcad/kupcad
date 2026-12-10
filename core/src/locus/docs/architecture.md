@@ -1030,7 +1030,11 @@ by the plain comparison a triangle's tip 1e-11 of a zone inside a disc's circle 
 onto it in place and, a rounding past the zone 1e3 out, a vertex near the circle refused
 below the feature size (the audit of tolerance semantics, 2026-12-10). An end at the zone
 to rounding is refused only where a cut or a crossing hangs on it: inside the other
-segment's span or the arc's, or where the exact turns put a crossing. Every band the overlay takes is the rounding of the
+segment's span or the arc's, or where the exact turns put a crossing. Two edges between
+one pair of vertices are one edge by their bulges over the chord within the zone alike, a
+pair at it to rounding refused where the edges merged hang on it (`withinZone`): by the
+plain comparison a square's top and a disc dipping the zone under it were one edge in
+place and a lens of 6e-8 3e5 out (the same audit). Every band the overlay takes is the rounding of the
 coordinates its points came from: a face flattened into its frame keeps its model
 coordinates' size (`Overlay.source_size`, `planar_faces.flatInto`, for the overlap rules'
 coplanar faces and the boolean's imprint), which its coordinates in the frame, small near

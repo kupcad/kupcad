@@ -67,6 +67,12 @@ const RIM_ZONES = [_]f64{ 0.99, 1 - 1e-11, 1, 1 + 1e-11, 1.01 };
 /// Where the rim test puts the sheets: in place and moved out by each, turned a quarter or
 /// not, mirrored in x or not.
 const RIM_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 1e3, 2e3 }, .{ 3e5, -3e5 } };
+/// The test of a lens between a square's top and a unit disc's bottom dipping under it
+/// (`Overlay.withinZone`): the square, the turn the disc's seams are given (off the
+/// square's top), and how far the disc dips, in zones, as `RIM_ZONES` (one edge, at the
+/// zone to rounding in every placement, a lens).
+const DIP_SQUARE = [_]Vec2{ .{ -1, -1 }, .{ 1, -1 }, .{ 1, 0 }, .{ -1, 0 } };
+const DIP_SEAM_TURN: f64 = 1;
 /// The most rings and points `drawnSheet` takes.
 const MOST_RINGS: usize = 4;
 const MOST_DRAWN: usize = 32;
@@ -742,6 +748,51 @@ test "sketch booleans: a triangle's tip the zone outside a disc's circle to roun
             try testing.expect(report.ok());
             const a = try areaOf(&sheet);
             if (area) |want| try testing.expectApproxEqRel(want, a, 1e-9) else area = a;
+        };
+    }
+}
+
+test "sketch booleans: a disc's bottom dipping the zone under a square's top to rounding is refused at the zone to rounding, within it one edge with the top, past it a lens, in place, turned, mirrored and moved whole (the audit of tolerance semantics)" {
+    // By the plain comparison of the two edges' bulges over their chord with the zone,
+    // the lens between the square's top and the disc's bottom, the disc dipping the zone
+    // under it, was no region in place, the difference the whole square, and moved 3e5
+    // out a lens of 6e-8 taken from the square
+    talloc.begin();
+    defer talloc.end();
+    for (RIM_ZONES) |zones| {
+        const dip = zones * tol.zone;
+        var area: ?f64 = null;
+        for (RIM_SHIFTS) |shift| for ([_]bool{ false, true }) |turned| for ([_]bool{ false, true }) |mirrored| {
+            errdefer std.debug.print("{d} zones, moved {any}, turned {}, mirrored {}\n", .{ zones, shift, turned, mirrored });
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            const turn = if (turned) mat.Affine.rotate(vec.Z3, PI / 2.0) else mat.Affine.identity;
+            const mirror = if (mirrored) mat.Affine.mirror(vec.X3) else mat.Affine.identity;
+            const move = mat.Affine.translate(.{ shift[0], shift[1], 0 }).compose(&turn.compose(&mirror));
+            const place_disc = move.compose(&mat.Affine.translate(.{ 0, 1 - dip, 0 }).compose(&mat.Affine.rotate(vec.Z3, DIP_SEAM_TURN)));
+            var square0 = try primitives.polygon(talloc.allocator(), tol, &DIP_SQUARE, &diag);
+            defer square0.deinit();
+            var disc0 = try primitives.circle(talloc.allocator(), tol, 1, &diag);
+            defer disc0.deinit();
+            var square = try transform.transform(talloc.allocator(), &square0, &move, .{}, &diag);
+            defer square.deinit();
+            var disc = try transform.transform(talloc.allocator(), &disc0, &place_disc, .{}, &diag);
+            defer disc.deinit();
+            const made = boolean.boolean(talloc.allocator(), &.{ &square, &disc }, .difference, .{}, &diag);
+            if (zones > 0.999 and zones < 1.001) {
+                try testing.expectError(error.Degenerate, made);
+                try testing.expectEqual(.at_tolerance, diag.first().?.code);
+                continue;
+            }
+            var sheet = try made;
+            defer sheet.deinit();
+            var report = try check.run(talloc.allocator(), &sheet, .global);
+            defer report.deinit(talloc.allocator());
+            try testing.expect(report.ok());
+            const a = try areaOf(&sheet);
+            // Within the zone the lens is no region: the square whole
+            if (zones < 1) try testing.expectApproxEqRel(@as(f64, 2), a, 1e-12);
+            if (area) |want| try testing.expectApproxEqRel(want, a, 1e-12) else area = a;
         };
     }
 }
