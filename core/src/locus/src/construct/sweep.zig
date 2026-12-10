@@ -33,6 +33,7 @@ const check = @import("../topology/check.zig");
 const intern_set = @import("../spatial/intern_set.zig");
 const Smooth = @import("../topology/smooth.zig").Smooth;
 const canonical = @import("../geometry/canonical.zig");
+const curve_surface = @import("../intersect/curve_surface.zig");
 const Body = body_mod.Body;
 const Builder = primitives.Builder;
 const Vec3 = vec.Vec3;
@@ -561,6 +562,13 @@ const ProfileFrame = struct {
         return .{ .radius = vec.dot(d, self.r_dir), .axial = vec.dot(d, self.z) };
     }
 
+    /// The plane through the axis square to the radial direction: a point's height over it
+    /// is its `place`'s radius, an edge's least and greatest its reach along the radius
+    /// (`curve_surface.heights`).
+    fn radial(self: ProfileFrame) curve_surface.Plane {
+        return .{ .n = self.r_dir, .d = vec.dot(self.r_dir, self.origin) };
+    }
+
     /// `p`'s place, on the axis within the zone of it: a vertex there sweeps a degenerate
     /// edge (a pole, an apex), a circle centred there a sphere. The zone from the axis to
     /// rounding is refused (`at_tolerance`, D27; `entity` names what was asked): decided
@@ -620,7 +628,12 @@ fn splitAtTorusSeams(allocator: std.mem.Allocator, input: *const Body, frame: Pr
 }
 
 /// The profile's frame, every face checked on one plane through the axis, and every edge
-/// checked on the radial side of it.
+/// checked on the radial side of it by its least radius (`curve_surface.heights`: a line's
+/// ends, an arc's ends and turns). Not by its box's corners, which lie off the edge by as
+/// much as its box is wide across the radius wherever the axis is not along one of the
+/// world's: an edge on an axis turned 30° about z had a corner 0.87 across it, and every
+/// profile about that axis was refused as crossing it (the audit of curved edges,
+/// 2026-12-11).
 fn profileFrame(sheet: *const Body, origin: Vec3, z: Vec3, tol: Tolerance, diag: *Diagnostics) Error!ProfileFrame {
     var frame: ?ProfileFrame = null;
     for (sheet.faces.items, 0..) |face, fi| {
@@ -637,13 +650,10 @@ fn profileFrame(sheet: *const Body, origin: Vec3, z: Vec3, tol: Tolerance, diag:
         frame = .{ .origin = origin, .z = z, .r_dir = vec.normalized(vec.cross(z, n)).?, .normal = n };
     }
     const fr = frame orelse return corrupt(diag);
+    const radial = fr.radial();
     for (sheet.edges.items, 0..) |e, i| {
         if (e.flags.tombstone) continue;
-        const box = sheet.geometry.curve(e.curve).bounds(e.t0, e.t1);
-        var lowest = std.math.inf(f64);
-        for ([_]f64{ box.min[0], box.max[0] }) |x| for ([_]f64{ box.min[1], box.max[1] }) |y| for ([_]f64{ box.min[2], box.max[2] }) |zc| {
-            lowest = @min(lowest, fr.place(.{ x, y, zc }).radius);
-        };
+        const lowest = curve_surface.heights(sheet.geometry.curve(e.curve), e.t0, e.t1, radial).least;
         if (lowest < -tol.zone) return diag.fail(error.NotRepresentable, .{ .code = .not_implemented, .entity = .of(.edge, i), .label = "a profile crossing the axis", .measured = lowest });
     }
     return fr;
@@ -653,8 +663,14 @@ fn profileFrame(sheet: *const Body, origin: Vec3, z: Vec3, tol: Tolerance, diag:
 /// measured among (D27's band).
 const Reach = struct { radius: f64, scale: f64 };
 
-/// The profile's largest distance from the axis: over its vertices, and over the corners
-/// of the boxes of its edges that are not lines (a bound on an arc's bulge).
+/// The profile's largest distance from the axis: over its vertices, and over its edges
+/// that are not lines, each by its greatest radius (`curve_surface.heights`: an arc's ends
+/// and turns), the frame's own measure. By the corners of an arc's box, a bound that grows
+/// as the frame turns, a disc of radius 1 about 2 from the axis reached 3 in place and 3.41
+/// turned 45° about the profile's normal: a turn short of the full one by 0.95 zones at 3
+/// was closed into a torus in place and left open, refused, turned (the audit of curved
+/// edges, 2026-12-11). The size the reach is rounded at is the edges' boxes', the largest
+/// coordinate each reaches, which its box holds exactly.
 fn profileReach(sheet: *const Body, frame: ProfileFrame) Reach {
     var reach: Reach = .{ .radius = 0, .scale = canonical.magnitude(&.{frame.origin}) };
     for (sheet.vertices.items) |v| {
@@ -663,13 +679,14 @@ fn profileReach(sheet: *const Body, frame: ProfileFrame) Reach {
         reach.radius = @max(reach.radius, @abs(frame.place(p).radius));
         reach.scale = @max(reach.scale, canonical.magnitude(&.{p}));
     }
+    const radial = frame.radial();
     for (sheet.edges.items) |e| {
         if (e.flags.tombstone or e.curve.kind == .line) continue;
-        const box = sheet.geometry.curve(e.curve).bounds(e.t0, e.t1);
-        for ([_]f64{ box.min[0], box.max[0] }) |x| for ([_]f64{ box.min[1], box.max[1] }) |y| for ([_]f64{ box.min[2], box.max[2] }) |zc| {
-            reach.radius = @max(reach.radius, @abs(frame.place(.{ x, y, zc }).radius));
-            reach.scale = @max(reach.scale, canonical.magnitude(&.{.{ x, y, zc }}));
-        };
+        const curve = sheet.geometry.curve(e.curve);
+        const along = curve_surface.heights(curve, e.t0, e.t1, radial);
+        reach.radius = @max(reach.radius, -along.least, along.greatest);
+        const box = curve.bounds(e.t0, e.t1);
+        reach.scale = @max(reach.scale, canonical.magnitude(&.{ box.min, box.max }));
     }
     return reach;
 }

@@ -289,6 +289,22 @@ pub const Curve = struct {
         return box;
     }
 
+    /// The least and greatest of `dir·p` over the control points whose spans cover
+    /// `[t0, t1]` (the convex hull property, P3.5): bounds on the curve's there along `dir`,
+    /// the same however the curve is turned, as a box's are not.
+    pub fn extentAlong(self: Curve, t0: f64, t1: f64, dir: Vec3) [2]f64 {
+        const p = self.degree;
+        const first = findSpan(self.n(), p, t0, self.knots);
+        const last = findSpan(self.n(), p, t1, self.knots);
+        var out: [2]f64 = .{ std.math.inf(f64), -std.math.inf(f64) };
+        var i = first - p;
+        while (i <= last) : (i += 1) {
+            const h = vec.dot(dir, vec.project4(self.points[i]));
+            out = .{ @min(out[0], h), @max(out[1], h) };
+        }
+        return out;
+    }
+
     pub fn toOwned(self: Curve, allocator: std.mem.Allocator) Error!CurveData {
         return .{
             .degree = self.degree,

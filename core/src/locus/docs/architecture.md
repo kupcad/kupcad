@@ -1207,7 +1207,12 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   limit to rounding refused `at_tolerance` (`ProfileFrame.decided`, `level`, `Turn.of`).
   By the plain comparisons a rectangle's side 1e-5 from the axis swept a pole in place
   and a hole 2e-5 across moved 3e5 out whole (the audit of tolerance semantics,
-  2026-12-10).
+  2026-12-10). The profile's reach along the radius, least (on the axis's side) and
+  greatest (the largest radius), is each edge's own (`curve_surface.heights`: a line's
+  ends, an arc's ends and turns), never its box's corners, which turn with the frame: by
+  them every profile about an axis turned off the world's axes was refused as crossing it,
+  and an arc's largest radius grew 14% turned 45°, closing a turn in place that it left
+  open turned (the audit of curved edges, 2026-12-11).
 - A profile's regions may touch at a vertex (an outline crossing itself): the line or
   circle swept from it bounds two solids, each with an edge of its own there, one per
   passage of the profile through the vertex (`sew.EdgeSpec.copy`), never one edge of

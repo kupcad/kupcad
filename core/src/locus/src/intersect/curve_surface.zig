@@ -133,17 +133,41 @@ pub fn curvePlane(curve: Curve, t0: f64, t1: f64, plane: Plane, reach: f64, ends
     };
 }
 
-/// The farthest `curve` over `[t0, t1]` lies from `plane`: the larger of its ends' heights
-/// and its turns' inside the range (`ConicHeight`); a line's ends. The one measure of a
-/// range lying in a plane (`curvePlane`'s `lies_in`, within its reach) and of how near a
-/// curved edge running between two corners of a planar face stays to it
-/// (`query/overlap.zig`'s `nearest`). A NURBS curve is `NotImplemented` (M5).
+/// The farthest `curve` over `[t0, t1]` lies from `plane`: the larger of its least and
+/// greatest heights there (`heights`). The one measure of a range lying in a plane
+/// (`curvePlane`'s `lies_in`, within its reach) and of how near a curved edge running
+/// between two corners of a planar face stays to it (`query/overlap.zig`'s `nearest`). A
+/// NURBS curve is `NotImplemented` (M5): its heights are only bounded.
 pub fn farthestHeight(curve: Curve, t0: f64, t1: f64, plane: Plane, diag: *Diagnostics) Error!f64 {
+    if (curve == .nurbs) return diagnostics.notImplemented(diag, "a plane's crossings with a free-form edge", 5);
+    const h = heights(curve, t0, t1, plane);
+    return @max(-h.least, h.greatest);
+}
+
+/// The least and greatest height of a curve's range over a plane.
+pub const Heights = struct { least: f64, greatest: f64 };
+
+/// The least and greatest heights of `curve` over `[t0, t1]` above `plane`: a line's at its
+/// ends (its height is linear), a circle's or an ellipse's at its ends and its turns inside
+/// the range (`ConicHeight`), exact whatever the frame; a free-form curve's bounded by its
+/// control points over the range (the convex hull property, P3.5; its own extremes are
+/// M5's). The measure of how far an edge reaches along a direction, which a box's corners
+/// only bound, and by an amount that turns with the frame: a revolve's profile measured by
+/// its edges' boxes read an edge along an axis turned off the world's axes as crossing it,
+/// and an arc's largest radius by its box's far corner (`construct/sweep.zig`).
+pub fn heights(curve: Curve, t0: f64, t1: f64, plane: Plane) Heights {
     return switch (curve) {
-        .line => |line| @max(@abs(plane.height(line.eval(t0))), @abs(plane.height(line.eval(t1)))),
-        .circle => |circle| ConicHeight.of(circle.c, vec.scale(circle.x, circle.r), vec.scale(circle.y, circle.r), plane).farthest(t0, t1),
-        .ellipse => |ellipse| ConicHeight.of(ellipse.c, vec.scale(ellipse.x, ellipse.a), vec.scale(ellipse.y, ellipse.b), plane).farthest(t0, t1),
-        .nurbs => diagnostics.notImplemented(diag, "a plane's crossings with a free-form edge", 5),
+        .line => |line| ends: {
+            const h0 = plane.height(line.eval(t0));
+            const h1 = plane.height(line.eval(t1));
+            break :ends .{ .least = @min(h0, h1), .greatest = @max(h0, h1) };
+        },
+        .circle => |circle| ConicHeight.of(circle.c, vec.scale(circle.x, circle.r), vec.scale(circle.y, circle.r), plane).range(t0, t1),
+        .ellipse => |ellipse| ConicHeight.of(ellipse.c, vec.scale(ellipse.x, ellipse.a), vec.scale(ellipse.y, ellipse.b), plane).range(t0, t1),
+        .nurbs => |spline| hull: {
+            const along = spline.extentAlong(t0, t1, plane.n);
+            break :hull .{ .least = along[0] - plane.d, .greatest = along[1] - plane.d };
+        },
     };
 }
 
@@ -197,8 +221,8 @@ fn linePlane(line: curves.Line, t0: f64, t1: f64, plane: Plane, ends: [2]bool) C
 pub fn farthestTurn(curve: Curve, ta: f64, tb: f64, plane: Plane, diag: *Diagnostics) Error!f64 {
     return switch (curve) {
         .line => 0,
-        .circle => |circle| ConicHeight.of(circle.c, vec.scale(circle.x, circle.r), vec.scale(circle.y, circle.r), plane).farthestTurn(ta, tb, false),
-        .ellipse => |ellipse| ConicHeight.of(ellipse.c, vec.scale(ellipse.x, ellipse.a), vec.scale(ellipse.y, ellipse.b), plane).farthestTurn(ta, tb, false),
+        .circle => |circle| ConicHeight.of(circle.c, vec.scale(circle.x, circle.r), vec.scale(circle.y, circle.r), plane).farthestTurn(ta, tb),
+        .ellipse => |ellipse| ConicHeight.of(ellipse.c, vec.scale(ellipse.x, ellipse.a), vec.scale(ellipse.y, ellipse.b), plane).farthestTurn(ta, tb),
         .nurbs => diagnostics.notImplemented(diag, "a plane's crossings with a free-form edge", 5),
     };
 }
@@ -223,19 +247,28 @@ const ConicHeight = struct {
         return self.b + self.a_cos * @cos(t) + self.b_sin * @sin(t);
     }
 
-    /// The farthest the height reaches over `[ta, tb]`: at its ends or a turn between.
-    fn farthest(self: ConicHeight, ta: f64, tb: f64) f64 {
-        return @max(@abs(self.at(ta)), @abs(self.at(tb)), self.farthestTurn(ta, tb, true));
+    /// The least and greatest height over `[ta, tb]`: at its ends or a turn between.
+    fn range(self: ConicHeight, ta: f64, tb: f64) Heights {
+        const a = self.at(ta);
+        const b = self.at(tb);
+        var out: Heights = .{ .least = @min(a, b), .greatest = @max(a, b) };
+        for ([_]f64{ self.phi, self.phi + std.math.pi }) |turn| {
+            const t = into(turn, ta);
+            if (t > tb) continue;
+            const h = self.at(t);
+            out.least = @min(out.least, h);
+            out.greatest = @max(out.greatest, h);
+        }
+        return out;
     }
 
-    /// The farthest the height reaches at a turn inside `[ta, tb]` (its ends too when
-    /// `closed`), 0 when it turns nowhere there.
-    fn farthestTurn(self: ConicHeight, ta: f64, tb: f64, closed: bool) f64 {
+    /// The farthest the height reaches at a turn strictly inside `(ta, tb)`, 0 when it
+    /// turns nowhere there.
+    fn farthestTurn(self: ConicHeight, ta: f64, tb: f64) f64 {
         var far: f64 = 0;
         for ([_]f64{ self.phi, self.phi + std.math.pi }) |turn| {
             const t = into(turn, ta);
-            const inside = if (closed) t <= tb else t > ta and t < tb;
-            if (inside) far = @max(far, @abs(self.at(t)));
+            if (t > ta and t < tb) far = @max(far, @abs(self.at(t)));
         }
         return far;
     }

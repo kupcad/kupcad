@@ -118,6 +118,26 @@ const SEAM_ANGLES = [_]f64{ 0, std.math.pi / 2.0, 0.3 };
 const SEAM_HEIGHT: f64 = 2;
 const SEAM_RADIUS: f64 = 3;
 
+/// The frames of the tests of a revolve about an axis off the world's axes: the profile,
+/// drawn about the y axis, and its axis turned by each of `OFF_AXIS_TURNS` (radians) about
+/// z, the profile's normal, and by `OFF_AXIS_OBLIQUE_ANGLE` about `OFF_AXIS_OBLIQUE`, which
+/// stands it out of the xy plane; each in place, mirrored in x and moved `OFF_AXIS_FAR`.
+const OFF_AXIS_TURNS = [_]f64{ 0, 0.3, std.math.pi / 6.0, std.math.pi / 4.0, 1.2, std.math.pi / 2.0 };
+const OFF_AXIS_OBLIQUE: Vec3 = .{ 1, 2, 3 };
+const OFF_AXIS_OBLIQUE_ANGLE: f64 = 0.7;
+const OFF_AXIS_FAR: Vec3 = .{ 3e5, -3e5, 3e5 };
+/// Where the profiles of those tests start along the radius (on the axis, or off it), and
+/// the angles they are turned by.
+const OFF_AXIS_INNER = [_]f64{ 0, 0.5 };
+const OFF_AXIS_ANGLES = [_]f64{ 2 * std.math.pi, 1 };
+/// The disc of the tests of a turn short of the full one by an arc's reach: radius
+/// `REACH_DISC_RADIUS` about `REACH_DISC_CENTRE` from the axis, so farthest from it at
+/// their sum; the turn short there by each of `REACH_SHORT_ZONES` zones (within the zone,
+/// the full turn; past it, open), none at the zone to rounding.
+const REACH_DISC_RADIUS: f64 = 1;
+const REACH_DISC_CENTRE: f64 = 2;
+const REACH_SHORT_ZONES = [_]f64{ 0.5, 0.95, 1.05, 1.5 };
+
 /// How far into a face from its first edge the probe point sits, and how far off the face
 /// the two probes are placed (the first small against any curvature).
 const INTO_FACE = 5e-3;
@@ -1264,4 +1284,104 @@ test "extrude and revolve: a disc united with a triangle whose tip lies between 
             try test_helpers.expectValidAt(&ring, .global);
         };
     };
+}
+
+/// The frames `offAxisFrames` gives: each turn about z, then the oblique turn; each in place,
+/// mirrored in x and moved far out.
+const OFF_AXIS_FRAMES = (OFF_AXIS_TURNS.len + 1) * 3;
+
+/// Frame `k` of `OFF_AXIS_FRAMES` (`OFF_AXIS_TURNS` about z, then the oblique turn; in
+/// place, mirrored in x, far out) and whether it mirrors.
+fn offAxisFrame(k: usize) struct { map: @import("../math/mat.zig").Affine, mirrored: bool } {
+    const mat = @import("../math/mat.zig");
+    const which = k / 3;
+    const turn = if (which < OFF_AXIS_TURNS.len) mat.Affine.rotate(vec.Z3, OFF_AXIS_TURNS[which]) else mat.Affine.rotate(vec.normalized(OFF_AXIS_OBLIQUE).?, OFF_AXIS_OBLIQUE_ANGLE);
+    return switch (k % 3) {
+        0 => .{ .map = turn, .mirrored = false },
+        1 => .{ .map = turn.compose(&mat.Affine.mirror(vec.X3)), .mirrored = true },
+        else => .{ .map = mat.Affine.translate(OFF_AXIS_FAR).compose(&turn), .mirrored = false },
+    };
+}
+
+/// `profile`, drawn about the y axis through the origin, moved by frame `k` and revolved by
+/// `angle` about the axis moved with it (turned against the profile's normal when the frame
+/// mirrors, to keep the profile on the radial side).
+fn revolvedInFrame(profile: *const Body, k: usize, angle: f64, diag: *Diagnostics) !Body {
+    const transform = @import("transform.zig");
+    const frame = offAxisFrame(k);
+    var moved = try transform.transform(talloc.allocator(), profile, &frame.map, .{}, diag);
+    defer moved.deinit();
+    const along = frame.map.vector(vec.Y3);
+    return sweep.revolve(talloc.allocator(), &moved, frame.map.point(vec.ZERO3), if (frame.mirrored) vec.neg(along) else along, angle, .{}, diag);
+}
+
+test "revolve: a profile about an axis turned off the world's axes is made as in place, on the axis or off it, its outer side straight or round, turned, mirrored and far (the audit of curved edges: refused as crossing the axis by its edges' boxes)" {
+    // `profileFrame` read each edge's least radius off its box's corners: an edge along an
+    // axis turned 30° about z had a corner 0.87 across it, and every profile about such an
+    // axis was refused as crossing it (NotRepresentable). By its own extremes
+    // (`curve_surface.heights`: a line's ends, an arc's ends and turns), the same in every
+    // frame
+    for (OFF_AXIS_INNER) |inner| for ([_]bool{ false, true }) |round| for (OFF_AXIS_ANGLES) |angle| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const outer = inner + 1;
+        var ring: [4]primitives.OutlineEdge = .{
+            .{ .a = .{ inner, -1 }, .b = .{ outer, -1 } },
+            .{ .a = .{ outer, -1 }, .b = .{ outer, 1 } },
+            .{ .a = .{ outer, 1 }, .b = .{ inner, 1 } },
+            .{ .a = .{ inner, 1 }, .b = .{ inner, -1 } },
+        };
+        // The outer side a half circle bulging out from the axis
+        if (round) ring[1].arc = .{ .c = .{ outer, 0 }, .r = 1, .ccw = true };
+        var profile = try primitives.outlines(talloc.allocator(), tol, &.{&ring}, &diag);
+        defer profile.deinit();
+        var volume: ?f64 = null;
+        for (0..OFF_AXIS_FRAMES) |k| {
+            errdefer std.debug.print("inner {d}, round {}, angle {d}, frame {d}: {f}\n", .{ inner, round, angle, k, diag });
+            var solid = try revolvedInFrame(&profile, k, angle, &diag);
+            defer solid.deinit();
+            try test_helpers.expectValidAt(&solid, .global);
+            const v = (try mass.mass(&solid, .{}, &diag)).volume;
+            if (volume) |want| try testing.expectApproxEqRel(want, v, 1e-9) else volume = v;
+        }
+    };
+}
+
+test "revolve: a turn short of the full one by an opening within the zone at an arc's farthest point from the axis is the full turn in every frame, past it refused alike (the audit of curved edges: by the arc's box, open turned 45°)" {
+    // `profileReach` took an arc's largest radius off its box's corners: a disc of radius 1
+    // about 2 from the axis reached 3 in place and 3.41 turned 45° about the profile's
+    // normal, and a turn short by 0.95 zones at 3 was a closed torus in place and an open
+    // one, refused, turned. By the arc's own farthest point (`curve_surface.heights`), the
+    // same in every frame
+    const Code = @import("../diagnostics.zig").Code;
+    const reach = REACH_DISC_CENTRE + REACH_DISC_RADIUS;
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var disc_shape = try primitives.circle(talloc.allocator(), tol, REACH_DISC_RADIUS, &diag);
+    defer disc_shape.deinit();
+    const mat = @import("../math/mat.zig");
+    var disc = try @import("transform.zig").transform(talloc.allocator(), &disc_shape, &mat.Affine.translate(.{ REACH_DISC_CENTRE, 0, 0 }), .{}, &diag);
+    defer disc.deinit();
+    var full = try revolvedInFrame(&disc, 0, 2 * std.math.pi, &diag);
+    const full_faces = full.counts().faces;
+    full.deinit();
+    for (REACH_SHORT_ZONES) |zones| {
+        const angle = 2 * std.math.pi - zones * tol.zone / reach;
+        var refused: ?Code = null;
+        for (0..OFF_AXIS_FRAMES) |k| {
+            errdefer std.debug.print("{d} zones short, frame {d}: {f}\n", .{ zones, k, diag });
+            diag.clear();
+            const swept = revolvedInFrame(&disc, k, angle, &diag);
+            if (zones < 1) {
+                var solid = try swept;
+                defer solid.deinit();
+                try test_helpers.expectValidAt(&solid, .global);
+                try testing.expectEqual(full_faces, solid.counts().faces);
+                continue;
+            }
+            try testing.expectError(error.Degenerate, swept);
+            const code = diag.first().?.code;
+            if (refused) |want| try testing.expectEqual(want, code) else refused = code;
+        }
+    }
 }
