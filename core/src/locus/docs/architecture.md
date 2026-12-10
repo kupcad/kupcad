@@ -724,7 +724,11 @@ boolean's precondition on its operands: features that do not meet are more than
 `2·(xsect + gaps)` apart (Hoffmann's `δ > 2ε` with ε the boolean's reach, `xsect` and the
 vertices' gaps, not the zone; Hoffmann–Hopcroft–Karasick ask 3ε), else the operand is
 refused before any interference is decided (`below_feature_size`, `pipeline.featureSize`
-over `overlap.nearest`, D27's band about the limit; Stroud p.466, as ACIS refuses a body
+over `overlap.nearest`, D27's band about the limit, decided by the pair farthest inside
+its own limit, which the gaps make each pair's: by the nearest pair, two pairs at one
+distance, one at its limit to rounding and one a gap inside its own, were refused
+`at_tolerance` or `below_feature_size` by the operand's numbering, the audit of order and
+direction, 2026-12-10; Stroud p.466, as ACIS refuses a body
 below its resolution; Leo, 2026-11-15, in place of refusals the paves added find by find
 where the other operand reached such a pair, and costing about 3% of a boolean). Two
 edges' distance there is their least over both segments: their common perpendicular

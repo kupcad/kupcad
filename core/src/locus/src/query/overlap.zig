@@ -194,15 +194,17 @@ pub fn refuseNear(allocator: std.mem.Allocator, body: *const Body, index: *const
 /// distance they must keep (twice the tolerance and their vertices' gaps).
 pub const Near = struct { distance: f64, limit: f64, a: diagnostics.EntityRef, b: diagnostics.EntityRef };
 
-/// The nearest two features of `body` that do not meet come, when nearer than twice the
+/// The two features of `body` that do not meet nearest their limit, twice the
 /// intersection tolerance and their vertices' gaps (the minimum feature size a boolean
 /// reaching both needs, Hoffmann p.118 with ε the boolean's reach, architecture §3;
-/// research/consistent-tolerances.md, T3): a vertex and a face or an edge it is not on, or
-/// two edges sharing no vertex (two planar faces apart are nearest at one of those). Null
-/// when none is. `band`: how far past its limit a pair still counts (D27's, for a caller
-/// that refuses a pair at its limit to rounding; the rules' rounding at both reaches for
-/// one that runs them, `refuseNear`; 0 for a plain report). Planar faces and straight
-/// edges (curved ones M5's).
+/// research/consistent-tolerances.md, T3), when within it: a vertex and a face or an edge
+/// it is not on, or two edges sharing no vertex (two planar faces apart are nearest at one
+/// of those). Null when none is. `band`: how far past its limit a pair still counts (D27's,
+/// for a caller that refuses a pair at its limit to rounding; the rules' rounding at both
+/// reaches for one that runs them, `refuseNear`; 0 for a plain report). Planar faces and
+/// straight edges (curved ones M5's). Of the pairs within reach, the one whose distance
+/// lies farthest inside its limit (`closer`): the pair the minimum feature size is decided
+/// by (`pipeline.featureSize`), so it is the same whatever the features' numbering.
 pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, tol: Tolerance, band: f64, diag: *Diagnostics) Error!?Near {
     if (body.kind != .solid) return null;
     const reach = 2 * tol.xsect;
@@ -306,8 +308,8 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
     defer pairs.out.deinit(allocator);
     tree.selfPairs(&pairs, Pairs.visit);
     if (pairs.failed) return error.OutOfMemory;
-    // In index order, so that of pairs as near the first is kept; each pair once, so an
-    // unstable sort gives that order too
+    // In index order, so that of pairs as far inside their limits the first is kept; each
+    // pair once, so an unstable sort gives that order too
     std.sort.pdq([2]u32, pairs.out.items, {}, lessPair);
     for (pairs.out.items) |pair| {
         const x = body.edge(edges.items[pair[0]]);
@@ -319,11 +321,19 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
     return best;
 }
 
-/// `best` made the pair `a`, `b` when `d` is within `within` (and `band`) and nearer
-/// than it was.
+/// `best` made the pair `a`, `b` when `d` is within `within` (and `band`) and farther
+/// inside it than the pair kept is inside its own. Pairs differ in their limits by their
+/// vertices' gaps, so the nearest pair is not the one that decides: of two pairs 4e-5
+/// apart, one at the limit of two ungapped vertices to rounding and one a gapped vertex's
+/// 1e-5 inside its own, the union of two boxes was refused `at_tolerance` or
+/// `below_feature_size` as an operand by which pair its numbering asked first, the union
+/// taken one way round or the other (`pipeline.featureSize`, which decides by the pair
+/// alone). Pairs as far inside their limits are one verdict, D27's band the rounding at
+/// the body's size, whichever is kept.
 fn closer(best: *?Near, d: f64, within: f64, band: f64, a: diagnostics.EntityRef, b: diagnostics.EntityRef) Error!void {
     if (!(d < within + band)) return;
-    if (best.* == null or d < best.*.?.distance) best.* = .{ .distance = d, .limit = within, .a = a, .b = b };
+    if (best.*) |kept| if (!(d - within < kept.distance - kept.limit)) return;
+    best.* = .{ .distance = d, .limit = within, .a = a, .b = b };
 }
 
 /// The faces `nearest` asks vertices against, each found once on first asking: its

@@ -109,6 +109,10 @@ const PAIR_FIRST = [2]Vec3{ .{ 0, 0, 0 }, .{ 1, 1, 1 } };
 const PAIR_SECOND_SIZE: Vec3 = .{ 1, 1, 1 };
 const PAIR_GAP_TOLERANCES: f64 = 2;
 const PAIR_OTHER = [2]Vec3{ .{ 0, 2, 0 }, .{ 1, 3, 1 } };
+/// The corners of the pair's two facing sides (`PAIR_FIRST`'s at x = 1, the second box's
+/// at x = 1 and the gap), by their place across: each in turn given a gap of the zone in
+/// the test of pairs at one distance with different limits.
+const PAIR_FACING = [4][2]f64{ .{ 0, 0 }, .{ 1, 0 }, .{ 0, 1 }, .{ 1, 1 } };
 
 /// The box of the test of a vertex the zone from a slicing plane (`section.Section.sideOf`),
 /// sliced the zone under its top.
@@ -641,6 +645,51 @@ test "band: an operand's two solids twice the tolerance apart to rounding are re
         try testing.expectEqual([2]usize{ 2, 0 }, helpers.shellKinds(&pair));
         try expectAtToleranceEverywhere(&pair, &other, &OPS);
     }
+}
+
+test "band: an operand's pairs at one distance, one at its limit to rounding and one a gap inside its own, are refused below the feature size whatever its numbering" {
+    // `pipeline.featureSize` over `overlap.nearest`: the union of two boxes twice the
+    // tolerance apart to rounding, one corner of their facing sides given a gap of the
+    // zone. Every pair across is as far apart; the pairs of that corner have a limit the
+    // zone larger, clearly within, the rest are at theirs to rounding. Decided by the
+    // nearest pair alone, the operand was refused `below_feature_size` or `at_tolerance`
+    // by which pair its numbering asked first: the union taken one way round or the other
+    // (the audit of order and direction, 2026-12-10). The pair farthest inside its limit
+    // decides, alike every way round and in every frame
+    talloc.begin();
+    defer talloc.end();
+    var other = try helpers.box(PAIR_OTHER[0], PAIR_OTHER[1]);
+    defer other.deinit();
+    var first = try helpers.box(PAIR_FIRST[0], PAIR_FIRST[1]);
+    defer first.deinit();
+    const across = PAIR_FIRST[1][0] + PAIR_GAP_TOLERANCES * tol.xsect;
+    const lo: Vec3 = .{ across, PAIR_FIRST[0][1], PAIR_FIRST[0][2] };
+    var second = try helpers.box(lo, vec.add(lo, PAIR_SECOND_SIZE));
+    defer second.deinit();
+    for ([2]f64{ PAIR_FIRST[1][0], across }) |x| for (PAIR_FACING) |yz| for ([2]bool{ false, true }) |swapped| {
+        errdefer std.debug.print("the corner at x {e}, y {d}, z {d} gapped, the union {s}\n", .{ x, yz[0], yz[1], if (swapped) "the other way round" else "in order" });
+        var pair = if (swapped) try helpers.sound(&second, &first, .@"union") else try helpers.sound(&first, &second, .@"union");
+        defer pair.deinit();
+        const corner: Vec3 = .{ x, yz[0], yz[1] };
+        var gapped: usize = 0;
+        for (pair.vertices.items, 0..) |*v, i| if (!v.tombstone and std.meta.eql(pair.point(.of(i)), corner)) {
+            v.gap = tol.zone;
+            gapped += 1;
+        };
+        try testing.expectEqual(@as(usize, 1), gapped);
+        for (0..test_moves.MOVES.len) |m| {
+            errdefer std.debug.print("  {s}\n", .{test_moves.MOVES[m].name});
+            var moved_pair = try placed(&pair, m);
+            defer moved_pair.deinit();
+            var moved_other = try placed(&other, m);
+            defer moved_other.deinit();
+            for ([2]bool{ false, true }) |operands_swapped| {
+                const got = if (operands_swapped) try outcomeOf(&moved_other, &moved_pair, .@"union", null) else try outcomeOf(&moved_pair, &moved_other, .@"union", null);
+                errdefer std.debug.print("  {f}\n", .{got});
+                try testing.expectEqual(@as(?diagnostics.Code, .below_feature_size), got.code);
+            }
+        }
+    };
 }
 
 test "band: a box's corners the zone from a slicing plane to rounding are refused wherever it lies" {

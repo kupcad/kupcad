@@ -470,6 +470,8 @@ fn contacts(paves: *const pave.Paves, classes: []const classify.Classified, r: *
 /// D27), naming the first feature, before any interference is decided, whether or not
 /// the other operand comes near (Leo, 2026-11-15: one precondition in place of the
 /// refusals the paves added find by find where the other operand reached such a pair).
+/// Decided by the pair farthest inside its limit (`overlap.nearest`), so at that distance
+/// to rounding only where no pair lies clearly within its own.
 fn featureSize(allocator: std.mem.Allocator, operand: *const Body, decide: incidence.Decider, k: usize, diag: *Diagnostics) Error!void {
     var index = try index_mod.FaceIndex.build(allocator, operand, diag);
     defer index.deinit(allocator);
