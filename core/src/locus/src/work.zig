@@ -58,6 +58,9 @@ pub const Counter = enum {
     /// tested one by one, and records measured against an item (the links and the groups'
     /// decisions).
     set_steps,
+    /// A body's smooth vertices (topology/smooth.zig): edges tallied into the tables of
+    /// the vertices joining arcs. None where the body has no arc between two vertices.
+    smooth_steps,
 };
 
 const COUNTERS = std.enums.values(Counter).len;

@@ -434,6 +434,18 @@ test "Complexity: an overlay of lines alone does no work for smooth vertices" {
     try expectNone(ringsSketch, RINGS_SIDE, .overlay_pairs, &.{.overlay_smooth});
 }
 
+test "Complexity: a body with no arc builds no tables of smooth vertices" {
+    // Only an arc makes a vertex smooth (`topology/smooth.zig`): a body with none pays
+    // nothing for them at its sweep, its check or its nearest features (the bench's box
+    // ×1000 ran 5-10% slower for three tables built at every check of a solid,
+    // 2026-12-10); the discs' sketch, all arcs, builds them
+    talloc.begin();
+    defer talloc.end();
+    try expectNone(prismUnion, PRISM_SIDES, .check_pairs, &.{.smooth_steps});
+    try expectNone(platePegs, GRID_SIDE, .check_pairs, &.{.smooth_steps});
+    try expectNone(discsSketch, DISCS_SIDE, .smooth_steps, &.{});
+}
+
 test "Complexity: the checker on a plate of many holes" {
     talloc.begin();
     defer talloc.end();

@@ -51,6 +51,9 @@ const PCURVE_SAMPLES: usize = 9;
 /// fraction of at most 1, and the sum with the first are each rounded once, within a few
 /// such units of the edge's span; twice that, so the box is never short.
 const POLYGON_ROUNDING: f64 = 16;
+/// The bytes on the stack a body's smooth vertices are tallied in before the heap (three
+/// `u32` a vertex: a primitive's or a small sweep's check allocates nothing for them).
+const SMOOTH_STACK_BYTES = 1024;
 
 pub const Error = error{OutOfMemory};
 
@@ -688,8 +691,11 @@ const Checker = struct {
         if (!(tol.zone >= magnitude * diagnostics.SCALE_GUARD)) try self.add(.too_large_for_tolerance, .{ .kind = .body }, magnitude, tol.zone / diagnostics.SCALE_GUARD);
         // The smooth vertices decide nothing: a circle's edge ending at one is as long as
         // its run between real vertices (`topology/smooth.zig`)
-        var smooth = try Smooth.init(self.allocator, b);
-        defer smooth.deinit(self.allocator);
+        var smooth_stack: [SMOOTH_STACK_BYTES]u8 = undefined;
+        var smooth_memory = std.heap.BufferFirstAllocator.init(&smooth_stack, self.allocator);
+        const smooth_allocator = smooth_memory.allocator();
+        var smooth = try Smooth.init(smooth_allocator, b);
+        defer smooth.deinit(smooth_allocator);
         for (b.edges.items, 0..) |e, i| {
             if (e.flags.tombstone) continue;
             const curve = b.geometry.curve(e.curve);

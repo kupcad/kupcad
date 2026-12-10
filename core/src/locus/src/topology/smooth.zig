@@ -19,12 +19,14 @@ const std = @import("std");
 const geometry = @import("../geometry/types.zig");
 const types = @import("types.zig");
 const body_mod = @import("body.zig");
+const work = @import("../work.zig");
 const Body = body_mod.Body;
 
 pub const Error = error{OutOfMemory};
 
 /// A body's smooth vertices: each vertex's edge arriving and edge leaving (by the edges'
-/// parameter) when smooth, else `NONE`.
+/// parameter) when smooth, else `NONE`. A body with no arc between two vertices has no
+/// smooth vertex and no tables (empty, read as `NONE` throughout).
 pub const Smooth = struct {
     arriving: []u32,
     leaving: []u32,
@@ -36,6 +38,13 @@ pub const Smooth = struct {
     pub const Span = struct { from: f64, to: f64 };
 
     pub fn init(allocator: std.mem.Allocator, b: *const Body) Error!Smooth {
+        // Only an arc makes a vertex smooth: a body with none (a box, a polyhedron, a
+        // boolean of planar solids) pays nothing for the tables (the bench's box ×1000 ran
+        // 5-10% slower for them, every check of a solid building three, 2026-12-10)
+        for (b.edges.items) |e| {
+            if (isArc(e)) break;
+        } else return .{ .arriving = &.{}, .leaving = &.{} };
+        work.add(.smooth_steps, b.edges.items.len);
         const n = b.vertices.items.len;
         const arriving = try allocator.alloc(u32, n);
         errdefer allocator.free(arriving);
@@ -50,7 +59,7 @@ pub const Smooth = struct {
             if (e.flags.tombstone or e.flags.seam) continue;
             count[@backingInt(e.start)] += 1;
             count[@backingInt(e.end)] += 1;
-            if (e.flags.degenerate or e.curve.kind != .circle or e.start == e.end) continue;
+            if (!isArc(e)) continue;
             arriving[@backingInt(e.end)] = @intCast(i);
             leaving[@backingInt(e.start)] = @intCast(i);
         }
@@ -70,7 +79,23 @@ pub const Smooth = struct {
 
     /// Whether vertex `v` is smooth.
     pub fn at(self: *const Smooth, v: types.VertexIndex) bool {
-        return self.arriving[@backingInt(v)] != NONE;
+        return self.arrivingAt(v) != NONE;
+    }
+
+    /// The edge arriving at smooth vertex `v`, else `NONE`.
+    fn arrivingAt(self: *const Smooth, v: types.VertexIndex) u32 {
+        return if (self.arriving.len == 0) NONE else self.arriving[@backingInt(v)];
+    }
+
+    /// The edge leaving smooth vertex `v`, else `NONE`.
+    fn leavingAt(self: *const Smooth, v: types.VertexIndex) u32 {
+        return if (self.leaving.len == 0) NONE else self.leaving[@backingInt(v)];
+    }
+
+    /// Whether edge `e` is an arc between two vertices that may join another at a smooth
+    /// vertex: a live circle edge, not a seam, a point or a whole circle.
+    fn isArc(e: types.Edge) bool {
+        return !e.flags.tombstone and !e.flags.seam and !e.flags.degenerate and e.curve.kind == .circle and e.start != e.end;
     }
 
     /// The span of the run of edges across smooth vertices circle edge `i` is a piece of,
@@ -88,14 +113,14 @@ pub const Smooth = struct {
         };
         var sweep = e.t1 - e.t0;
         var last = i;
-        while (self.arriving[@backingInt(b.edges.items[last].end)] == last) {
-            last = self.leaving[@backingInt(b.edges.items[last].end)];
+        while (self.arrivingAt(b.edges.items[last].end) == last) {
+            last = self.leavingAt(b.edges.items[last].end);
             if (last == i) return null;
             sweep += b.edges.items[last].t1 - b.edges.items[last].t0;
         }
         var first = i;
-        while (self.leaving[@backingInt(b.edges.items[first].start)] == first) {
-            first = self.arriving[@backingInt(b.edges.items[first].start)];
+        while (self.leavingAt(b.edges.items[first].start) == first) {
+            first = self.arrivingAt(b.edges.items[first].start);
             sweep += b.edges.items[first].t1 - b.edges.items[first].t0;
         }
         const from = circle.project(b.point(b.edges.items[first].start));
