@@ -28,6 +28,7 @@ const tessellate = @import("../mesh/tessellate.zig");
 const in_face = @import("in_face.zig");
 const incidence = @import("../geometry/incidence.zig");
 const planar_faces = @import("../intersect/planar_faces.zig");
+const predicates = @import("../math/predicates.zig");
 const Vec3 = vec.Vec3;
 const Body = body_mod.Body;
 const Box3 = geometry.Box3;
@@ -295,33 +296,61 @@ pub fn triangleTriangle(a: [3]Vec3, b: [3]Vec3) Near {
     return best;
 }
 
-/// The point of triangle `t` nearest `p` (RTCD §5.1.5, by its Voronoi regions).
+/// The point of triangle `t` nearest `p`: the foot of `p` on the triangle's plane where `p`
+/// lies over the triangle, else the nearest point of its sides (each measured from its end
+/// nearer `p`, `incidence.segmentFoot`), the first of the sides as near in the order given.
+/// Everything it decides by and measures is the same to the last bit whichever corner the
+/// triangle starts at and whichever way it runs, mirrored or turned a quarter: the normal
+/// is the three corners' cross products summed correctly rounded (`predicates.roundedSum`,
+/// a sum no order of its terms rounds otherwise and a negation negates), each side's area
+/// seen from `p` is measured from `p` itself, and the height over the plane is the three
+/// corners' summed so. RTCD §5.1.5's Voronoi regions about the first corner solved from
+/// there: a point 2e-5 and a band over a triangle read apart, and at the tolerance with
+/// the corners started at the second (the symmetry audit of 2026-12-10, find B). The sum
+/// of the three normals errs as their mean, never past the worst corner's.
 pub fn closestOnTriangle(p: Vec3, t: [3]Vec3) Vec3 {
-    const a = t[0];
-    const b = t[1];
-    const c = t[2];
-    const ab = vec.sub(b, a);
-    const ac = vec.sub(c, a);
-    const ap = vec.sub(p, a);
-    const d1 = vec.dot(ab, ap);
-    const d2 = vec.dot(ac, ap);
-    if (d1 <= 0 and d2 <= 0) return a;
-    const bp = vec.sub(p, b);
-    const d3 = vec.dot(ab, bp);
-    const d4 = vec.dot(ac, bp);
-    if (d3 >= 0 and d4 <= d3) return b;
-    const vc = d1 * d4 - d3 * d2;
-    if (vc <= 0 and d1 >= 0 and d3 <= 0) return vec.addScaled(a, ab, d1 / (d1 - d3));
-    const cp = vec.sub(p, c);
-    const d5 = vec.dot(ab, cp);
-    const d6 = vec.dot(ac, cp);
-    if (d6 >= 0 and d5 <= d6) return c;
-    const vb = d5 * d2 - d1 * d6;
-    if (vb <= 0 and d2 >= 0 and d6 <= 0) return vec.addScaled(a, ac, d2 / (d2 - d6));
-    const va = d3 * d6 - d5 * d4;
-    if (va <= 0 and (d4 - d3) >= 0 and (d5 - d6) >= 0) return vec.addScaled(b, vec.sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6)));
-    const denom = 1 / (va + vb + vc);
-    return vec.add(a, vec.add(vec.scale(ab, vb * denom), vec.scale(ac, vc * denom)));
+    const n = triangleNormal(t);
+    const nn = vec.dot(n, n);
+    if (nn > 0 and over(p, t, n)) {
+        var heights: [3]f64 = undefined;
+        for (t, &heights) |corner, *h| h.* = vec.dot(vec.sub(p, corner), n);
+        var partials: [3]f64 = undefined;
+        return vec.addScaled(p, n, -predicates.roundedSum(&heights, &partials) / (3 * nn));
+    }
+    var best = incidence.segmentFoot(t[0], t[1], p);
+    var best_d = vec.distanceSq(p, best);
+    for (1..3) |i| {
+        const foot = incidence.segmentFoot(t[i], t[(i + 1) % 3], p);
+        const d = vec.distanceSq(p, foot);
+        if (d < best_d) {
+            best = foot;
+            best_d = d;
+        }
+    }
+    return best;
+}
+
+/// Triangle `t`'s normal, twice its area long: the cross products of its sides at each
+/// corner summed correctly rounded per coordinate, so the same whichever corner is first
+/// and negated exactly run the other way.
+fn triangleNormal(t: [3]Vec3) Vec3 {
+    var at: [3]Vec3 = undefined;
+    for (0..3) |i| at[i] = vec.cross(vec.sub(t[(i + 1) % 3], t[i]), vec.sub(t[(i + 2) % 3], t[i]));
+    var n: Vec3 = undefined;
+    var partials: [3]f64 = undefined;
+    for (0..3) |k| n[k] = predicates.roundedSum(&[3]f64{ at[0][k], at[1][k], at[2][k] }, &partials) / 3;
+    return n;
+}
+
+/// Whether `p` lies over triangle `t` of normal `n` (its foot on the plane inside the
+/// triangle or on its boundary): each side seen from `p` turning the normal's way, the
+/// side's two ends measured from `p`.
+fn over(p: Vec3, t: [3]Vec3, n: Vec3) bool {
+    for (0..3) |i| {
+        const area = vec.dot(vec.cross(vec.sub(t[(i + 1) % 3], p), vec.sub(t[(i + 2) % 3], p)), n);
+        if (!(area >= 0)) return false;
+    }
+    return true;
 }
 
 /// The nearest points of segments `p1 q1` and `p2 q2`, and their distance: the least of
@@ -396,21 +425,29 @@ fn segmentBefore(x: [2]Vec3, y: [2]Vec3) bool {
     return planar_faces.pointBefore(x[1], y[1]);
 }
 
-/// Where segment `p q` crosses triangle `t`, if it does (its ends on opposite sides of
-/// the triangle's plane, or in it, and the crossing inside the triangle).
+/// Where segment `p q` crosses triangle `t`, if it does: its ends on opposite sides of
+/// the triangle's plane, or one in it, and the segment's line through the triangle or its
+/// boundary. Decided by exact orientations (`predicates.orient3d`), whose signs a corner
+/// order, a segment's direction or a mirror only negate together, so the same crossing
+/// whichever way either is written (from the first corner's rounded normal it hung on the
+/// order at a rounding, a distance of 0 or of the rounding: find B); where, from that
+/// normal, the point named.
 fn segmentTriangle(p: Vec3, q: Vec3, t: [3]Vec3) ?Vec3 {
+    const op = predicates.orient3d(t[0], t[1], t[2], p);
+    const oq = predicates.orient3d(t[0], t[1], t[2], q);
+    if ((op > 0 and oq > 0) or (op < 0 and oq < 0) or (op == 0 and oq == 0)) return null;
+    var turns_left = false;
+    var turns_right = false;
+    for (0..3) |i| {
+        const o = predicates.orient3d(p, q, t[i], t[(i + 1) % 3]);
+        turns_left = turns_left or o > 0;
+        turns_right = turns_right or o < 0;
+    }
+    if (turns_left and turns_right) return null;
     const n = vec.cross(vec.sub(t[1], t[0]), vec.sub(t[2], t[0]));
     const dp = vec.dot(n, vec.sub(p, t[0]));
     const dq = vec.dot(n, vec.sub(q, t[0]));
-    if ((dp > 0 and dq > 0) or (dp < 0 and dq < 0)) return null;
-    if (dp == dq) return null;
-    const x = vec.lerp(p, q, dp / (dp - dq));
-    // Inside: on the same side of every edge as the normal
-    for (0..3) |i| {
-        const edge_n = vec.cross(vec.sub(t[(i + 1) % 3], t[i]), vec.sub(x, t[i]));
-        if (vec.dot(edge_n, n) < 0) return null;
-    }
-    return x;
+    return vec.lerp(p, q, if (dp == dq) 0.5 else std.math.clamp(dp / (dp - dq), 0, 1));
 }
 
 fn corrupt(diag: *Diagnostics) Error {

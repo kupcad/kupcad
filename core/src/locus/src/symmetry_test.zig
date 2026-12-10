@@ -408,15 +408,6 @@ test "symmetry: segment distances, either segment first, either way round, mirro
     try expectAll(&.{ swap, reverse, exact, rounding, perp_exact });
 }
 
-/// How thin a triangle is: its longest side over its least height (infinite for a
-/// degenerate one).
-fn thinness(t: [3]Vec3) f64 {
-    var longest: f64 = 0;
-    for (0..3) |i| longest = @max(longest, vec.distance(t[i], t[(i + 1) % 3]));
-    const twice_area = vec.length(vec.cross(vec.sub(t[1], t[0]), vec.sub(t[2], t[0])));
-    return longest * longest / twice_area;
-}
-
 fn reordered(t: [3]Vec3, order: [3]usize) [3]Vec3 {
     return .{ t[order[0]], t[order[1]], t[order[2]] };
 }
@@ -424,11 +415,11 @@ fn reordered(t: [3]Vec3, order: [3]usize) [3]Vec3 {
 test "symmetry: triangle distances, the corners in any order, either triangle first, mirrored and turned" {
     var prng = std.Random.DefaultPrng.init(SEED +% 1);
     const g: Gen = .{ .r = prng.random() };
-    var closest_order: Check = .{ .name = "closestOnTriangle: corners reordered, the distance to rounding" };
+    var closest_order: Check = .{ .name = "closestOnTriangle: corners reordered, the distance" };
     var closest_exact: Check = .{ .name = "closestOnTriangle: mirrored or turned about z" };
     var closest_rounding: Check = .{ .name = "closestOnTriangle: far out or turned about x, the distance" };
-    var tt_swap: Check = .{ .name = "triangleTriangle: swapped, the distance to rounding" };
-    var tt_order: Check = .{ .name = "triangleTriangle: corners reordered, the distance to rounding" };
+    var tt_swap: Check = .{ .name = "triangleTriangle: swapped, the distance" };
+    var tt_order: Check = .{ .name = "triangleTriangle: corners reordered, the distance" };
     var tt_exact: Check = .{ .name = "triangleTriangle: mirrored or turned about z" };
     var tt_rounding: Check = .{ .name = "triangleTriangle: far out or turned about x, the distance" };
     for (SHAPES) |shape| for (PLACEMENTS) |placement| for (0..CASES) |_| {
@@ -439,13 +430,12 @@ test "symmetry: triangle distances, the corners in any order, either triangle fi
         // a corner where the shape puts it there)
         const p = b[0];
         const c = distance.closestOnTriangle(p, a);
-        // Not bit for bit: the point is solved from the first corner (RTCD's Voronoi
-        // regions about `a`), rounded otherwise from another, by as much more as the
-        // triangle is thin (its solve's lever, the longest side over the least height)
-        const lever = @max(1, thinness(a));
+        // The distance bit for bit: nothing is solved from a corner (find B: RTCD's
+        // Voronoi regions about the first rounded otherwise from another). Which of two
+        // sides as near names the point goes by the order given
         for (CORNER_ORDERS[1..]) |order| {
             const cx = distance.closestOnTriangle(p, reordered(a, order));
-            closest_order.expect(@abs(vec.distance(p, c) - vec.distance(p, cx)) <= lever * canonical.roundingAt(canonical.magnitude(&(a ++ [1]Vec3{p}))), "{any} {any} {any}: {any} against {any}", .{ p, a, order, c, cx });
+            closest_order.expect(same(vec.distance(p, c), vec.distance(p, cx)), "{any} {any} {any}: {any} against {any}", .{ p, a, order, c, cx });
         }
         for (EXACT) |m| {
             const cx = distance.closestOnTriangle(m.apply(p), moved(3, m, a));
@@ -457,16 +447,16 @@ test "symmetry: triangle distances, the corners in any order, either triangle fi
             const cx = distance.closestOnTriangle(px, x);
             closest_rounding.expect(nearToRounding(vec.distance(p, c), vec.distance(px, cx), &(x ++ [1]Vec3{px})), "{t} {any} {any}", .{ m, p, a });
         }
-        // Not bit for bit by order (its points are not unique where the triangles meet or
-        // lie parallel; its distance is the least of `closestOnTriangle`'s and
-        // `commonPerpendicular`'s, each asked in the triangles' order): the distance to
-        // rounding
+        // The distance bit for bit by order, the least of candidates each symmetric
+        // (`closestOnTriangle`'s, `commonPerpendicular`'s, the crossing's exact
+        // orientations); its points are not unique where the triangles meet or lie
+        // parallel, so not compared
         const r = distance.triangleTriangle(a, b);
         const sw = distance.triangleTriangle(b, a);
-        tt_swap.expect(nearToRounding(r.distance, sw.distance, &(a ++ b)), "{any} {any}: {any} against {any}", .{ a, b, r, sw });
+        tt_swap.expect(same(r.distance, sw.distance), "{any} {any}: {any} against {any}", .{ a, b, r, sw });
         for (CORNER_ORDERS[1..]) |order| {
             const rx = distance.triangleTriangle(reordered(a, order), reordered(b, CORNER_ORDERS[(order[0] + 2) % CORNER_ORDERS.len]));
-            tt_order.expect(nearToRounding(r.distance, rx.distance, &(a ++ b)), "{any} {any} {any}: {any} against {any}", .{ a, b, order, r, rx });
+            tt_order.expect(same(r.distance, rx.distance), "{any} {any} {any}: {any} against {any}", .{ a, b, order, r, rx });
         }
         for (EXACT) |m| {
             const rx = distance.triangleTriangle(moved(3, m, a), moved(3, m, b));
@@ -1456,4 +1446,32 @@ test "symmetry find A: two segments 1e-9 apart and parallel to 1e-9, mirrored in
     const dm = distance.segmentSegment(x[0], x[1], x[2], x[3]).distance;
     errdefer std.debug.print("{e}, mirrored {e}\n", .{ d, dm });
     try testing.expect(nearToRounding(d, dm, &s));
+}
+
+// ---------------------------------------------------------------------------------------
+// Find B (the symmetry audit, 2026-12-10): a triangle's nearest point solved from its first
+// corner, the triangles' distance from their order
+
+test "symmetry find B: a point the tolerance and a band over a triangle is apart, and at the tolerance with the corners started at the second (closestOnTriangle)" {
+    const t = [3]Vec3{ .{ 1.6, -1.8, -0.9 }, .{ 0.1, 0.4, 1.4 }, .{ -0.5, 0.6, 0 } };
+    const p: Vec3 = .{ 0.3999860293872273, -0.26668040048939234, 0.16667069209746554 };
+    const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{ t[0], t[1], t[2], p }) };
+    // 2.000000002566053e-5 apart; from the second corner 2.0000000025455473e-5, at the
+    // tolerance
+    const a = vec.distance(p, distance.closestOnTriangle(p, t));
+    const b = vec.distance(p, distance.closestOnTriangle(p, .{ t[1], t[2], t[0] }));
+    errdefer std.debug.print("{e}, from the second corner {e}\n", .{ a, b });
+    try testing.expectEqual(std.meta.activeTag(decide.within(a, tol.xsect)), std.meta.activeTag(decide.within(b, tol.xsect)));
+    try testing.expectEqual(a, b);
+}
+
+test "symmetry find B: two triangles' distance changes with their corners' order (triangleTriangle)" {
+    const a = [3]Vec3{ .{ 0.16249278379548437, 0.07302071235834529, 1.7113164750172625 }, .{ 0.38764737160642637, -1.0645246648335909, 1.7047076877078586 }, .{ -1.1354507168062165, -0.7053565281122505, 0.21996845580014668 } };
+    const b = [3]Vec3{ .{ -0.34547284937513245, -1.9328879180290968, 0.6665982812643763 }, .{ -0.7602479732291669, 0.08262925290966638, -0.2932761868128524 }, .{ 0.3147305021299278, -1.0756303002918692, 0.4817959402869616 } };
+    // 0.4528153468187005, and 0.4528153468187006 with the first started at its second
+    // corner and the second run the other way from its first
+    const d = distance.triangleTriangle(a, b).distance;
+    const dx = distance.triangleTriangle(.{ a[1], a[2], a[0] }, .{ b[0], b[2], b[1] }).distance;
+    errdefer std.debug.print("{e}, reordered {e}\n", .{ d, dx });
+    try testing.expectEqual(d, dx);
 }
