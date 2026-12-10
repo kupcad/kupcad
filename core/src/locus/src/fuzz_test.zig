@@ -3313,6 +3313,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // the difference was made pinched along it (a collapse reaches the overlap rules,
         // `simplify.Collapsed`: refused `pinched`)
         "solids 0 3 4 3 4 1 4 0 2 8 1 0 0 0 4 1 3 1 8 3 4 4 0 2 3 2 0 2 1 0 3 4 3 1 2 4 1 3 3 0 4 1 0 3 3 2 8 4 4 0",
+
+        // The locus session on 38602144 (io, run 121563): ((hull ∪ box) ∪ wall) ∩ box, the
+        // two boxes' tops one plane to rounding, the group taking the first operand's, a
+        // hull's edge 2.125e-5 over them: measured again over its own faces at the band's
+        // edge, the union refused one way round and made the other (an edge on a run's line
+        // lies on its faces by its gap, `simplify.lineHolds`)
+        "solids 1 8 2 2 4 1 1 4 3 3 4 4 3 0 3 4 3 1 2 3 3 4 3 2 4 1 3 3 9 10 11 11 3 3 0 3 4 1 2 1 2 0 1 8 1 9 12 10 10 0 3 3 1 5 2 2 3 4 3 4 1 1 2 2 9 12 4 10 0 3 0 1 4 0 2 1 2 3 0 1 2 1 2 10 12 12 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

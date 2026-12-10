@@ -2099,7 +2099,14 @@ importing only those before it, which the layering test holds):**
   ending an edge of the run on the candidate line is on it by the body's record, not
   measured again: a box's corner the paves put on a hull's edge 2.12e-5 off, its gap the
   rest, measured at its reach was at the tolerance to rounding by construction, refused
-  one way round and joined by record the other, fb, 2026-11-28; every other point
+  one way round and joined by record the other, fb, 2026-11-28; likewise an edge of the
+  run on the candidate line is on its faces by its gap, not measured again: its gap
+  covers its line's height over their planes with D27's band on the set side
+  (`cover.coverEdge`), so measured again with the same band it read the band's edge by
+  construction, a hull's edge 2.125e-5 over a box's top 4.26e-14 within a band of
+  4.26e-14 on one box's plane and just past it on the other's, the two tops one plane to
+  rounding and the group taking the first operand's, refused `at_tolerance` one way
+  round and joined the other, io, 2026-12-10; every other point
   measured on the candidate line where that line is known, the span its record carries
   (`Line.known`: a line drawn through two points found, a section's through its two
   merged vertices or the line through a run's ends, `Line.between`, between those two;

@@ -639,9 +639,19 @@ fn offFaces(body: *const Body, line: Line, chain: *const Chain, lo: usize, hi: u
 /// and the union of the two, its edge along the line the hull's on one side of the
 /// corner and the box's on the other, was refused `at_tolerance` one way round and made
 /// the other, where the edges on both sides were the hull's (find fb, the locus_solids
-/// session on 419c261b). Every other point is measured on the line where it is known
-/// only to the rounding of those vertices (`Known`). `curve` null: the line through the
-/// run's ends (`throughEnds`), the two ends on it by construction.
+/// session on 419c261b). Likewise an edge of the run on `curve` lies on its faces by the
+/// body's record: its gap covers its line's height over their planes, with D27's band on
+/// the set side (`cover.coverEdge`, the one rule for an edge's gap), so its height
+/// measured again against the tolerance and that gap with the same band reads the band's
+/// edge by construction, and only the last rounding said whether it was within: a hull's
+/// edge 2.125e-5 over two boxes' tops, one plane to rounding (`planar_faces.onePlane`), its
+/// gap set to cover that, read 4.26e-14 within a band of 4.26e-14 on one top's plane and
+/// just past it on the other's, turned 1e-9 rad, the group's plane the first operand's,
+/// and the union's run past the edge was refused `at_tolerance` one way round and joined
+/// the other (find io, the locus session on 38602144). Its faces are not measured again
+/// either; another edge of the run, off `curve`, is held to its faces on `line`. Every other point is measured on the line where it is known only
+/// to the rounding of those vertices (`Known`). `curve` null: the line through the run's
+/// ends (`throughEnds`), the two ends on it by construction.
 fn lineHolds(body: *const Body, line: Line, curve: ?CurveRef, chain: *const Chain, absorbed: *const Absorbed, lo: usize, hi: usize) Error!Holds {
     const tol = body.tol;
     const known = Known.of(line);
@@ -664,10 +674,13 @@ fn lineHolds(body: *const Body, line: Line, curve: ?CurveRef, chain: *const Chai
         const edge = body.edge(e);
         const own = body.geometry.curve(edge.curve).line;
         tally.add(canonical.Comparison.angle(1.0 - @abs(vec.dot(line.d, own.d)), tol.angle));
+        // On `curve`, on its faces by its gap (`cover.coverEdge`)
+        const on_record = if (curve) |record| edge.curve.eql(record) else false;
         for (traverse.coedgesOfEdge(body, e)) |c| {
             if (c == .none) continue;
             const face = body.face(body.loop(body.coedge(c).loop).face);
             if (face.surface.kind != .plane) return .{ .verdict = .apart };
+            if (on_record) continue;
             const plane = body.geometry.planes.items[face.surface.index];
             for ([2]types.VertexIndex{ edge.start, edge.end }) |v| {
                 const end = line.eval(line.project(body.point(v)));

@@ -1599,6 +1599,33 @@ const IM_LAST_TURN: f64 = 0.3;
 const IM_LAST_NUDGE: vec.Vec3 = .{ 1.9999999936026808e-5, 2.0000000063973195e-5, 0 };
 const IM_SECOND_SHIFTS = [_]f64{ 0, -2e-9, 2e-9, -5e-6, 5e-6 };
 
+/// Find io (the locus session on 38602144, run 121563), as the solids fuzzer drew it:
+/// ((hull ∪ box) ∪ wall) ∩ cutter. The hull of `IO_HULL` nudged `IO_HULL_NUDGE`; the box
+/// over `IO_BOX` turned `IO_BOX_TURN` about y through the grid's middle and nudged
+/// `IO_BOX_NUDGE`; the wall with a gap of `IO_WALL_XSECTS` intersection tolerances about
+/// `IO_WALL_AT`, across `IO_WALL_LO` to `IO_WALL_HI`, nudged `IO_WALL_NUDGE`; the cutter
+/// over `IO_CUTTER` scaled `IO_CUTTER_SCALE`, moved `IO_CUTTER_MOVE` and nudged
+/// `IO_CUTTER_NUDGE`. The cutter's top and the box's, turned, are one plane to rounding
+/// (`planar_faces.onePlane`), 5e-10 apart where a hull's edge runs 2.125e-5 over them; the
+/// family turns the box by each of `IO_BOX_TURNS` and lifts the hull by each of
+/// `IO_HULL_LIFTS`.
+const IO_HULL = [_]vec.Vec3{ .{ 2, 2, 4 }, .{ 1, 1, 4 }, .{ 3, 3, 4 }, .{ 4, 3, 0 }, .{ 3, 4, 3 }, .{ 1, 2, 3 }, .{ 3, 4, 3 }, .{ 2, 4, 1 } };
+const IO_HULL_NUDGE: vec.Vec3 = .{ 1.9999999943156583e-5, -1.9999999943156583e-5, 2.000000005684342e-5 };
+const IO_BOX = [2]vec.Vec3{ .{ 3, 1, 1 }, .{ 4, 2, 2 } };
+const IO_BOX_TURN: f64 = 1e-9;
+const IO_BOX_NUDGE: vec.Vec3 = .{ 1.9999999943156583e-5, -2.000000005684342e-5, -1.9999999943156583e-5 };
+const IO_WALL_AT: vec.Vec3 = .{ 2, 4, 1 };
+const IO_WALL_LO: vec.Vec3 = .{ 2, 3, 1 };
+const IO_WALL_HI: vec.Vec3 = .{ 3, 4, 2 };
+const IO_WALL_XSECTS: f64 = 3;
+const IO_WALL_NUDGE: vec.Vec3 = .{ 1.9999999943156583e-5, -2.000000005684342e-5, -5e-6 };
+const IO_CUTTER = [2]vec.Vec3{ .{ 1, 0, 1 }, .{ 4, 2, 2 } };
+const IO_CUTTER_SCALE: vec.Vec3 = .{ 1, 2, 1 };
+const IO_CUTTER_MOVE: vec.Vec3 = .{ 1, 0, 0 };
+const IO_CUTTER_NUDGE: vec.Vec3 = .{ 0, -1.9999999928945728e-5, -2.0000000071054275e-5 };
+const IO_BOX_TURNS = [_]f64{ IO_BOX_TURN, 0, 5e-10, 2e-9 };
+const IO_HULL_LIFTS = [_]f64{ 0, 1e-6, -1e-6 };
+
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
     // overlay_test.zig's case: a region whose dents meet at a vertex a rounding above
     // y = −0.5, a sliver touching it there, and a second input whose leftmost vertex lies
@@ -7247,4 +7274,105 @@ test "Fuzz solids: a hull's edge under a box's side, its ends on the box's edges
             try testing.expectEqual(BooleanOutcome{ .refused = .pinched }, outcomes[0][2]);
         } else try testing.expect(outcomes[0][2] == .made);
     }
+}
+
+test "Fuzz solids: an edge of a run on the run's line lies on its faces by its gap, not measured again, a hull's edge over a box's top whichever box's plane the group takes, either way round and mirrored" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus session's find io on 38602144 (run 121563): ((hull ∪ box) ∪ wall) ∩
+    // cutter. The cutter's top and the box's, turned 1e-9 rad, are one group the paves
+    // found in one plane, one plane to rounding, so the group takes the first operand's
+    // (`Provenance.samePlanes`): 5e-10 apart where a hull's edge runs 2.125e-5 over them.
+    // The edge's gap covers that height with D27's band (`cover.coverEdge`), and simplify,
+    // asking whether the edge's line held a run of three edges past it, measured the edge
+    // over its own faces again: at the band's edge by construction, 4.26e-14 within a band
+    // of 4.26e-14 on the cutter's plane, just past it on the box's. The cutter ∪ the rest
+    // was refused `at_tolerance` and the rest ∪ the cutter made, the run one edge. An edge
+    // on the run's line is on its faces by its gap (`simplify.lineHolds`), as a vertex
+    // ending one is on the line. The step either way round through the solids oracles,
+    // and the chain mirrored
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var solids = try ioSolids(IO_BOX_TURN, 0, &Affine.identity, &diag);
+    defer for (&solids) |*body| body.deinit();
+    var joined = try ioJoined(&solids);
+    defer joined.deinit();
+    const forward = try booleanOutcome(&joined, &solids[3], .@"union");
+    const swapped = try booleanOutcome(&solids[3], &joined, .@"union");
+    try testing.expect(forward == .made);
+    try testing.expectEqualDeep(forward, swapped);
+    _ = try expectStepEitherWay(&joined, &solids[3], &diag);
+    var result = try solid_boolean.tests.sound(&joined, &solids[3], .intersection);
+    defer result.deinit();
+    const steps = [_]oracle.Step{
+        .{ .other = solids[1], .op = .@"union" },
+        .{ .other = solids[2], .op = .@"union" },
+        .{ .other = solids[3], .op = .intersection },
+    };
+    try oracle.expectMirrored(&solids[0], &steps, &result, SOLID_REACH, &diag);
+}
+
+test "Fuzz solids: an edge of a run on the run's line over a box's top, the box turned less and more and the hull lifted, decided alike turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // Find io's family: the box turned by each of `IO_BOX_TURNS` (none: the two tops one
+    // plane exactly), the hull lifted by each of `IO_HULL_LIFTS`, every solid moved by
+    // each of the moves, the last step either way round through the solids oracles,
+    // mirrored as not, turned or far made alike or refused (D27)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (IO_BOX_TURNS) |turn| for (IO_HULL_LIFTS) |lift| {
+        errdefer std.debug.print("the box turned {e}, the hull lifted {e}\n", .{ turn, lift });
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d}\n", .{m});
+            var solids = try ioSolids(turn, lift, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            var joined = try ioJoined(&solids);
+            defer joined.deinit();
+            outcomes[m] = try expectStepEitherWay(&joined, &solids[3], &diag);
+        }
+        try expectMovedAlike(&outcomes);
+    };
+}
+
+/// Find io's solids (`IO_HULL` …), the box turned `turn` about y, the hull lifted `lift`
+/// more, each moved by `move` once placed: the hull, the box, the wall and the cutter.
+/// The caller frees all four.
+fn ioSolids(turn: f64, lift: f64, move: *const Affine, diag: *Diagnostics) ![4]Body {
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &IO_HULL, diag);
+    defer hull_shape.deinit();
+    var box_shape = try boxFrom(IO_BOX[0], IO_BOX[1], tol, diag);
+    defer box_shape.deinit();
+    var wall_shape = try euWall(IO_WALL_AT, IO_WALL_LO, IO_WALL_HI, IO_WALL_XSECTS, diag);
+    defer wall_shape.deinit();
+    var cutter_shape = try boxFrom(IO_CUTTER[0], IO_CUTTER[1], tol, diag);
+    defer cutter_shape.deinit();
+    var placed: [4]Body = undefined;
+    var made: usize = 0;
+    defer for (placed[0..made]) |*body| body.deinit();
+    placed[0] = try placedAbout(&hull_shape, vec.Y3, 0, vec.ZERO3, vec.add(IO_HULL_NUDGE, .{ 0, 0, lift }), diag);
+    made += 1;
+    placed[1] = try placedAbout(&box_shape, vec.Y3, turn, vec.ZERO3, IO_BOX_NUDGE, diag);
+    made += 1;
+    placed[2] = try placedAbout(&wall_shape, vec.Y3, 0, vec.ZERO3, IO_WALL_NUDGE, diag);
+    made += 1;
+    placed[3] = try euPlaced(&cutter_shape, 0, IO_CUTTER_SCALE, IO_CUTTER_MOVE, IO_CUTTER_NUDGE, diag);
+    made += 1;
+    var out: [4]Body = undefined;
+    var moved: usize = 0;
+    errdefer for (out[0..moved]) |*body| body.deinit();
+    for (&placed, &out) |*body, *o| {
+        o.* = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+        moved += 1;
+    }
+    return out;
+}
+
+/// The chain's first two steps on find io's `solids` (`ioSolids`): (hull ∪ box) ∪ wall,
+/// each made and sound.
+fn ioJoined(solids: *const [4]Body) !Body {
+    var first = try solid_boolean.tests.sound(&solids[0], &solids[1], .@"union");
+    defer first.deinit();
+    return solid_boolean.tests.sound(&first, &solids[2], .@"union");
 }
