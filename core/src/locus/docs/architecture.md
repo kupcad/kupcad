@@ -1234,7 +1234,10 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   lies a curve in a plane by), is a pair of `nearest`, and lying in the plane over the
   face it is a fault of the rules (`overlap.CurvedOnFace`, `faces_intersect`, run before
   the faces' pairs; at its reach to rounding `at_tolerance`), a run of arcs across a seam
-  taken whole. The faces' pairs cannot read it: a face lying in another's plane at an
+  taken whole. Lying in the plane is one verdict, `curve_surface.liesIn`, with D27's band
+  at the curve's and the plane's size: `curvePlane`'s `lies_in` and the rule take it, so
+  they never read one curve apart (by the plain comparison a range whose farthest point
+  was the reach off to rounding lay in the plane one way and crossed it the other). The faces' pairs cannot read it: a face lying in another's plane at an
   angle has no arc in that plane for an arc of its own, and its circle flattened there as
   it stood read the two faces covering a region together, or not, by their order. A lens
   of an arc and a line 1.85e-5 across, a sound face of a sketch intersection, swept a cap

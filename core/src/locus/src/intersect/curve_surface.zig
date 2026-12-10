@@ -96,8 +96,8 @@ pub const Crown = enum { miss, touch, cross };
 pub fn curvePlane(curve: Curve, t0: f64, t1: f64, plane: Plane, reach: f64, diag: *Diagnostics) Error!Crossings {
     return switch (curve) {
         .line => |line| linePlane(line, t0, t1, plane, reach),
-        .circle => |circle| try conicPlane(circle.c, vec.scale(circle.x, circle.r), vec.scale(circle.y, circle.r), circle.r, t0, t1, plane, reach, diag),
-        .ellipse => |ellipse| try conicPlane(ellipse.c, vec.scale(ellipse.x, ellipse.a), vec.scale(ellipse.y, ellipse.b), @max(ellipse.a, ellipse.b), t0, t1, plane, reach, diag),
+        .circle => |circle| try conicPlane(curve, circle.c, vec.scale(circle.x, circle.r), vec.scale(circle.y, circle.r), circle.r, t0, t1, plane, reach, diag),
+        .ellipse => |ellipse| try conicPlane(curve, ellipse.c, vec.scale(ellipse.x, ellipse.a), vec.scale(ellipse.y, ellipse.b), @max(ellipse.a, ellipse.b), t0, t1, plane, reach, diag),
         .nurbs => diagnostics.notImplemented(diag, "a plane's crossings with a free-form edge", 5),
     };
 }
@@ -114,6 +114,32 @@ pub fn farthestHeight(curve: Curve, t0: f64, t1: f64, plane: Plane, diag: *Diagn
         .ellipse => |ellipse| ConicHeight.of(ellipse.c, vec.scale(ellipse.x, ellipse.a), vec.scale(ellipse.y, ellipse.b), plane).farthest(t0, t1),
         .nurbs => diagnostics.notImplemented(diag, "a plane's crossings with a free-form edge", 5),
     };
+}
+
+/// Whether `curve` over `[t0, t1]` lies in `plane` within `reach`: its farthest height
+/// (`farthestHeight`) against the reach, at its reach to rounding of the curve's and the
+/// plane's size `at_tolerance` (D27); a reach of 0 compares exactly, as `crown` does. The
+/// one verdict of a range lying in a plane: `curvePlane`'s `lies_in`, and the overlap
+/// rules' curved edge between two corners of a face (`query/overlap.zig`'s
+/// `CurvedOnFace`), so the two never read one curve apart. By the plain comparison a
+/// curve whose farthest point was the reach from the plane to rounding lay in it in one
+/// frame and crossed it in another.
+pub fn liesIn(curve: Curve, t0: f64, t1: f64, plane: Plane, reach: f64, diag: *Diagnostics) Error!canonical.Verdict {
+    const far = try farthestHeight(curve, t0, t1, plane, diag);
+    if (reach == 0) return if (far == 0) .same else .apart;
+    return canonical.verdict(&.{canonical.Comparison.distance(far, reach, curveScale(curve, plane))});
+}
+
+/// The size a curve's heights over `plane` are rounded at: its centre's (a line's origin)
+/// and the plane's offset, as `crown` reads a conic's.
+fn curveScale(curve: Curve, plane: Plane) f64 {
+    const at: Vec3 = switch (curve) {
+        .line => |line| line.o,
+        .circle => |circle| circle.c,
+        .ellipse => |ellipse| ellipse.c,
+        .nurbs => vec.ZERO3,
+    };
+    return canonical.magnitude(&.{ at, vec.scale(plane.n, plane.d) });
 }
 
 /// A line's height is linear in `t`: its ends decide.
@@ -188,13 +214,17 @@ const ConicHeight = struct {
 /// range is further than `reach`, else the ends on the plane and the roots
 /// `t = φ ± acos(−b/m)` (`m = √(A² + B²)`) taken into the range, a root within `reach` of
 /// touching being one. `radius` turns `reach` into a parameter step.
-fn conicPlane(c: Vec3, x: Vec3, y: Vec3, radius: f64, t0: f64, t1: f64, plane: Plane, reach: f64, diag: *Diagnostics) Error!Crossings {
+fn conicPlane(curve: Curve, c: Vec3, x: Vec3, y: Vec3, radius: f64, t0: f64, t1: f64, plane: Plane, reach: f64, diag: *Diagnostics) Error!Crossings {
     var out: Crossings = .{};
     const height = ConicHeight.of(c, x, y, plane);
     const m = height.m;
     const phi = height.phi;
-    // The range's extreme heights: its ends and the turns inside it
-    if (height.farthest(t0, t1) <= reach) return .{ .lies_in = true };
+    // The range's extreme heights, its ends and the turns inside it, within the reach
+    switch (try liesIn(curve, t0, t1, plane, reach, diag)) {
+        .same => return .{ .lies_in = true },
+        .apart => {},
+        .at_tolerance => |cmp| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "a curve whose farthest point from a plane is the reach from it to within rounding: lying in it or crossing it, either could be computed", .measured = cmp.measured, .threshold = cmp.limit }),
+    }
     const same = reach / radius;
     // A whole turn ends where it starts: its end is its start's crossing
     const whole = t1 - t0 >= TWO_PI - same;

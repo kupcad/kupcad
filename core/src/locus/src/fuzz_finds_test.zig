@@ -7979,7 +7979,7 @@ test "Fuzz chains: find is's lens at twice the zone across to rounding is refuse
     // The disc dipping `IS_AT_DIP` zones under the square's top, its bottom twice the zone
     // from the top to rounding: the 2D rule's limit (`Overlay.nearAcrossInputs`) and, the
     // lens drawn alone and extruded, the reach its arc lies in its side's plane by
-    // (`overlap.CurvedOnFace`): refused
+    // (`curve_surface.liesIn`, which `curvePlane` and the overlap rules share): refused
     // `at_tolerance` in every placement, never made in one and refused in another
     talloc.begin();
     defer talloc.end();

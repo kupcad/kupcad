@@ -92,3 +92,20 @@ test "farthestTurn: a circle's height turns inside a range or not; a line's neve
     const slope: Curve = .{ .line = .{ .o = .{ 0, 0, 0 }, .d = vec.normalized(.{ 1, 0, 1 }).? } };
     try testing.expectEqual(@as(f64, 0), try curve_surface.farthestTurn(slope, -4, 4, plane, &diag));
 }
+
+test "curvePlane: a range whose farthest point is the reach from the plane to rounding is refused, within it lies in it, past it crosses (D27)" {
+    // In the xz-plane about (0, 0, 5), a short range from its point level with the centre:
+    // its farthest from a plane at 5 + `at` is its start, `at` under it. By the plain
+    // comparison a range the reach off to rounding lay in the plane one way and crossed it
+    // the other (`liesIn`, the verdict the overlap rules' curved edges share)
+    const standing: Curve = .{ .circle = .{ .c = .{ 0, 0, 5 }, .x = vec.X3, .y = vec.Z3, .r = 2 } };
+    const short = std.math.asin(tol.zone) / 2.0;
+    try testing.expect((try crossings(standing, 0, short, 5 + 0.9 * tol.zone)).lies_in);
+    try testing.expect(!(try crossings(standing, 0, short, 5 + 1.1 * tol.zone)).lies_in);
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    try testing.expectError(error.Degenerate, curve_surface.curvePlane(standing, 0, short, Plane.level(5 + tol.zone), tol.zone, &diag));
+    try testing.expectEqual(@import("../diagnostics.zig").Code.at_tolerance, diag.first().?.code);
+    // The overlap rules' verdict is the same one
+    try testing.expect(try curve_surface.liesIn(standing, 0, short, Plane.level(5 + tol.zone), tol.zone, &diag) == .at_tolerance);
+}

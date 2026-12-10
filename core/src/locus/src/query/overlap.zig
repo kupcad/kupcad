@@ -427,9 +427,10 @@ const CurvedNear = struct {
 };
 
 /// The rule on curved edges between two corners of a planar face (`CurvedPair`): one lying
-/// in the face's plane (within its reach, its ends' gaps widening it, as `crossings` lies an
-/// edge in a plane), over the face (its middle's foot in the face or on its boundary), lies
-/// on the face between two of its corners and is no edge of it, the faces it bounds meeting
+/// in the face's plane (`curve_surface.liesIn` within its reach, its ends' gaps widening
+/// it: the verdict `crossings` lies an edge in a plane by), over the face (its middle's
+/// foot in the face or on its boundary), lies on the face between two of its corners and
+/// is no edge of it, the faces it bounds meeting
 /// the face away from where they meet it or narrower than the tolerance along its edge
 /// (`faces_intersect`, naming a face the curve bounds; at its reach to rounding
 /// `at_tolerance`, D27). The faces' pairs cannot read it (M4's rules take planar pairs, and
@@ -446,8 +447,8 @@ const CurvedOnFace = struct {
     fn visit(self: *const CurvedOnFace, pair: CurvedPair) Error!void {
         const b = self.body;
         const gap = incidence.edgeGap(b.vertex(pair.span.start).gap, b.vertex(pair.span.end).gap);
-        const decide: incidence.Decider = .{ .tol = self.tol, .scale = canonical.magnitude(&.{ b.point(pair.span.start), b.point(pair.span.end), vec.scale(pair.plane.n, pair.plane.d) }) };
-        const verdict = decide.onPlane(pair.height, gap);
+        // The verdict `crossings` lies the curve in the plane by, one decision for both
+        const verdict = try curve_surface.liesIn(pair.curve, pair.span.from, pair.span.to, pair.plane, incidence.reach(self.tol, gap), self.diag);
         if (verdict == .apart) return;
         const middle = pair.curve.eval((pair.span.from + pair.span.to) / 2);
         if (try planar_faces.place(b, pair.face, middle, gap, self.tol, self.diag) == .outside) return;
