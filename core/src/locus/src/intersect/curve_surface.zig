@@ -86,6 +86,28 @@ pub fn crown(gap: f64, reach: f64, scale: f64, diag: *Diagnostics) Error!Crown {
 /// What `crown` decides.
 pub const Crown = enum { miss, touch, cross };
 
+/// `crown` where the touch may fall at an end its vertex decided off the plane
+/// (`off_end`: the touch within the end's reach of it, the reach's step along the curve or
+/// the surface): the vertex overrules the touch there, as it decides that end
+/// (`curvePlane`), and the crown is read by its gap's sign alone, a crossing inside the
+/// crown and a miss outside it. Taken as a touch, an arc leaving a corner at its crown, the
+/// corner 3e-6 outside the circle and 1.1e-5 over the plane, touched the plane at the
+/// corner, and the cylinder it swept was touched along its edge there, while the corner
+/// was off the plane and its other edge crossed it 1.1e-5 from it: the outline was left
+/// open (the audit of one question answered in two places, 2026-12-11; Leo: the vertex
+/// decides at an end). The one rule for a curve's crown (`conicPlane`) and a lying
+/// cylinder's (`surface_surface.planeFace`).
+pub fn crownBeside(gap: f64, reach: f64, scale: f64, off_end: bool, diag: *Diagnostics) Error!Crown {
+    const c = try crown(gap, reach, scale, diag);
+    if (c != .touch or !off_end) return c;
+    return if (gap < 0) .cross else .miss;
+}
+
+/// Whether angles `a` and `b` lie within `step` of each other, by whole turns.
+pub fn withinTurn(a: f64, b: f64, step: f64) bool {
+    return @abs(@mod(a - b + std.math.pi, TWO_PI) - std.math.pi) <= step;
+}
+
 /// Where `curve` over `[t0, t1]` meets `plane`: each end the caller puts on it (`ends`),
 /// and each root of the curve's height above it inside the range (a root where the curve
 /// only touches the plane is one crossing); or `lies_in` when every point of the range is
@@ -251,11 +273,14 @@ fn conicPlane(curve: Curve, c: Vec3, x: Vec3, y: Vec3, radius: f64, t0: f64, t1:
     // crossed the plane 9.5e-3 apart 5.65e-6 inside its lowest generator while the cylinder
     // between them was touched, and the section was left open (the locus session's find
     // ho on 44d304b3). Beyond the extreme by more than the reach: no root
-    switch (try crown(@abs(height.b) - m, reach, canonical.magnitude(&.{ c, vec.scale(plane.n, plane.d) }), diag)) {
+    // At an end its vertex decided off the plane, the touch is read by the vertex
+    // (`crownBeside`)
+    const turn = into(if (k > 0) phi else phi + std.math.pi, t0 - same);
+    const off_end = (turn <= t0 + same and !ends[0]) or (turn >= last - same and !end_on);
+    switch (try crownBeside(@abs(height.b) - m, reach, canonical.magnitude(&.{ c, vec.scale(plane.n, plane.d) }), off_end, diag)) {
         .miss => return out,
         .touch => {
-            const t = into(if (k > 0) phi else phi + std.math.pi, t0 - same);
-            if (inRange(t, t0, last, same, .{ ends[0], end_on })) out.add(std.math.clamp(t, t0, last), same);
+            if (inRange(turn, t0, last, same, .{ ends[0], end_on })) out.add(std.math.clamp(turn, t0, last), same);
             return out;
         },
         .cross => {},

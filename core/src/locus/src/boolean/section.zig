@@ -28,6 +28,7 @@ const vec = @import("../math/vec.zig");
 const trace = @import("../io/trace.zig");
 const geometry = @import("../geometry/types.zig");
 const curves = @import("../geometry/curves.zig");
+const surfaces = @import("../geometry/surfaces.zig");
 const diagnostics = @import("../diagnostics.zig");
 const types = @import("../topology/types.zig");
 const body_mod = @import("../topology/body.zig");
@@ -259,10 +260,38 @@ const Section = struct {
         // (`surface_surface.ownExtent`), else its box's in the world's axes
         const uv = body.face(f).uv_box;
         const extent = surface_surface.ownExtent(surface, uv) orelse vec.distance(box.min, box.max);
-        const traced = surface_surface.planeFace(self.plane, surface, near, extent, uv, self.tol, self.diag) catch |e| return self.refused(e, f);
+        const traced = surface_surface.planeFace(self.plane, surface, near, extent, uv, try self.uEndsOn(f, surface, uv), self.tol, self.diag) catch |e| return self.refused(e, f);
         if (traced.kind != .curves) return;
         const traces = traced.slice();
         for (traces, 0..) |curve, k| try self.tracePieces(f, curve, traces, k);
+    }
+
+    /// Whether curved face `f`'s boundary at each end of its UV box's u range lies on the
+    /// plane: every vertex of the face there on it (`sideOf`), true where it has none. A
+    /// lying cylinder's: a vertex within the zone's step of the end (`zone / r`, the reach
+    /// a touch there is read in, `surface_surface.planeFace`); the other kinds' ends
+    /// decide nothing there, true.
+    fn uEndsOn(self: *Section, f: types.FaceIndex, surface: surfaces.Surface, uv: geometry.Box2) Error![2]bool {
+        const cyl = switch (surface) {
+            .cylinder => |c| c,
+            .plane, .cone, .sphere, .torus, .extrusion, .revolution, .nurbs => return .{ true, true },
+        };
+        if (uv.isEmpty()) return .{ true, true };
+        const body = self.body;
+        const step = self.tol.zone / cyl.r;
+        var on: [2]bool = .{ true, true };
+        var loops = traverse.Loops.init(body, f);
+        while (loops.next() catch return corrupt(self.diag)) |l| {
+            var it = traverse.Coedges.init(body, l);
+            while (it.next() catch return corrupt(self.diag)) |c| {
+                const v = body.coedgeStart(c);
+                const u = cyl.project(body.point(v))[0];
+                for ([_]f64{ uv.min[0], uv.max[0] }, &on) |end, *end_on| {
+                    if (curve_surface.withinTurn(u, end, step) and try self.sideOf(v) != .on) end_on.* = false;
+                }
+            }
+        }
+        return on;
     }
 
     /// Refuses planar face `f` when it crosses the plane, a vertex of it beyond the zone on

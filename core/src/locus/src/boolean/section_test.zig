@@ -272,6 +272,11 @@ const OFF_CORNER_HEIGHTS = [_]f64{ 1.1e-5, 1.4e-5 };
 /// The find: the arc leaving the corner at 20°, the corner 6e-6 inside its circle, sliced
 /// 1.4e-5 over the corner.
 const OFF_CORNER_FIND = .{ .slope = 20, .off = -6e-6, .height = 1.4e-5 };
+/// The crown case: the arc leaving the corner level, at its circle's crown, the corner
+/// `CROWN_CORNER_OFF` outside the circle, sliced `CROWN_CORNER_HEIGHTS` under the corner:
+/// the crown within the zone of the plane, the corner past it.
+const CROWN_CORNER_OFF: f64 = 3e-6;
+const CROWN_CORNER_HEIGHTS = [_]f64{ -1.1e-5, -1.2e-5 };
 
 /// A keel: a prism whose bottom is an edge along x, its sides rising `KEEL_SLOPES` across
 /// y a unit of height, sliced over the edge where its section is a strip the zone wide
@@ -1425,6 +1430,42 @@ test "slice: the family about an arc ending off its circle by the corner, alone 
             try expectCornerSlice(&solid, placement(quarter, mirrored, shift).compose(&up), side * height);
         };
     };
+}
+
+test "slice: an arc leaving the corner at its crown, the crown within the zone of the plane and the corner past it, leaves the plane with the corner (the one-question audit, the crown case)" {
+    // The corner 3e-6 outside the arc's circle, at its crown, sliced 1.1e-5 under the
+    // corner: the crown 8e-6 over the plane was a touch of the arc and of the cylinder it
+    // swept, along their edge at the corner, while the corner was off the plane and its
+    // other edge crossed it 1.1e-5 from it, and the outline was left open. The corner's
+    // verdict overrules the touch at its end (`curve_surface.crownBeside`): the arc and
+    // the cylinder cross the plane where they do, 5.7e-3 from the corner (Leo, 2026-12-11)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var sheet = try offCornerSheet(0, CROWN_CORNER_OFF, false);
+    defer sheet.deinit();
+    var solid = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, CORNER_DEPTH }, .{}, &diag);
+    defer solid.deinit();
+    try expectCornerSlice(&solid, Affine.rotate(vec.X3, PI / 2.0), CROWN_CORNER_HEIGHTS[0]);
+}
+
+test "slice: the family about an arc leaving the corner at its crown, alone or touching another region, sliced where the crown is within the zone of the plane and the corner past it, turned, mirrored and moved far" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const up = Affine.rotate(vec.X3, PI / 2.0);
+    for ([_]bool{ false, true }) |touching| {
+        var sheet = try offCornerSheet(0, CROWN_CORNER_OFF, touching);
+        defer sheet.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, CORNER_DEPTH }, .{}, &diag);
+        defer solid.deinit();
+        for (CROWN_CORNER_HEIGHTS) |height| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| for (RIDGE_SHIFTS) |shift| {
+            errdefer std.debug.print("touching {}, sliced {e} from the corner, quarter turns {d}, mirrored {}, shifted {any}\n", .{ touching, height, quarter, mirrored, shift });
+            try expectCornerSlice(&solid, placement(quarter, mirrored, shift).compose(&up), height);
+        };
+    }
 }
 
 test "slice: the family about a step whose bottom leaves its edge on the plane at the angular tolerance to rounding, read both ways, turned, mirrored and moved far" {

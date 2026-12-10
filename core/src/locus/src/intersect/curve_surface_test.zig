@@ -136,3 +136,22 @@ test "curvePlane: an end is on the plane as the caller puts it (its vertex), nev
     const over = Plane.level(5 + 0.5e-5);
     try expectParams(&.{std.math.asin(@as(f64, 0.25e-5))}, try curve_surface.curvePlane(standing, 0, PI / 2.0, over, tol.zone, .{ false, false }, &diag));
 }
+
+test "curvePlane: a touch at an end whose vertex is off the plane is read by the vertex, the crown crossed or missed by its sign (crownBeside)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    // In the xz-plane about (0, 0, 5), its height 5 + 2 sin t, from its top at π/2: a plane
+    // a fraction of the zone under the top touches it at the range's start
+    const standing: Curve = .{ .circle = .{ .c = .{ 0, 0, 5 }, .x = vec.X3, .y = vec.Z3, .r = 2 } };
+    const under = Plane.level(7 - 0.5e-5);
+    try expectParams(&.{PI / 2.0}, try curve_surface.curvePlane(standing, PI / 2.0, PI, under, tol.zone, .{ true, false }, &diag));
+    // The start's vertex off the plane: the circle crosses where it does
+    try expectParams(&.{PI - std.math.asin(@as(f64, 1 - 0.25e-5))}, try curve_surface.curvePlane(standing, PI / 2.0, PI, under, tol.zone, .{ false, false }, &diag));
+    // Over the top, missed
+    try expectParams(&.{}, try curve_surface.curvePlane(standing, PI / 2.0, PI, Plane.level(7 + 0.5e-5), tol.zone, .{ false, false }, &diag));
+    // Away from an end the touch stands
+    try expectParams(&.{PI / 2.0}, try curve_surface.curvePlane(standing, 0, PI, under, tol.zone, .{ false, false }, &diag));
+    try testing.expectEqual(curve_surface.Crown.cross, try curve_surface.crownBeside(-0.5e-5, tol.zone, 7, true, &diag));
+    try testing.expectEqual(curve_surface.Crown.miss, try curve_surface.crownBeside(0.5e-5, tol.zone, 7, true, &diag));
+    try testing.expectEqual(curve_surface.Crown.touch, try curve_surface.crownBeside(-0.5e-5, tol.zone, 7, false, &diag));
+}
