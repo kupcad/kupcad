@@ -31,9 +31,9 @@
 //! architecture §3), and the paves refuse it (`below_feature_size`): at a merged vertex,
 //! within reach of two faces that meet nowhere near it (`featureSize`); and at a face, two
 //! faces of the other operand in its plane but not in one (`coplanarTogether`), two
-//! pieces they leave on it within the tolerance of each other in its plane where they share
-//! no merged vertex, or one within it of the face's own boundary where the paves did not
-//! join them (`sectionsApart`), and two faces of the other facing apart and parallel
+//! pieces they leave on it within the tolerance of each other in its plane away from where
+//! the paves joined them, or one within it of the face's own boundary there
+//! (`sectionsApart`), and two faces of the other facing apart and parallel
 //! to it, both within the tolerance of one point of it, whether they meet or not (a thin
 //! feature or a knife edge it lies along, `sandwiched`); and at two faces of the operands
 //! parallel within the angular tolerance and not in one plane, the line of the merged
@@ -3399,9 +3399,21 @@ const Filler = struct {
     /// Two segments are two of the other operand's features within the tolerance of each
     /// other here, away from where they meet (a flat tetrahedron's opposite edges 1.5e-5
     /// apart, both in the plane of a face between them, crossing there; Segal and Séquin
-    /// 1988's R3). Two sharing a vertex are the minimum feature size's: the other end of
-    /// one within reach of the other is a merged vertex within reach of two of that
-    /// operand's faces away from where they meet (`featureSize`).
+    /// 1988's R3: two features meeting a face whose projections onto it align must align
+    /// themselves). Two sharing one merged vertex, where the paves joined them, are
+    /// measured by their other ends (`hingedGap`), as a segment and a block are:
+    /// `featureSize` decides the other end against the other operand's faces in space, and
+    /// the face's plane drops the distance off it, so the end can lie past the reach of
+    /// the other segment's line in space and within the zone of it in the plane, where the
+    /// overlay welds it on. A box's bottom with a corner 4e-5 from its front edge, a
+    /// hull's face crossing the bottom at 76° between them, 1.94e-5 from each: its
+    /// sections with the bottom ran from the edge's paves through the corner, the edge's
+    /// piece between those paves in the face too, and the corner lay 3.07e-5 from that
+    /// piece in space, past its reach of 2.97e-5, and 9.7e-6 in the face's plane. The
+    /// hull's face welded it on, the bottom kept the sliver between them, 3.06e-5 wide
+    /// and within the tolerance of the face all over, with no twin and no reading of its
+    /// own (`unclassified`, IntersectionFailed; the locus_solids session on 8290e2b4, ir).
+    /// A segment along another, sharing both ends, is that piece.
     ///
     /// A segment and a block are a feature of each operand, which no rule of one operand
     /// holds apart, and the paves decide a vertex against an edge's line in space while the
@@ -3486,9 +3498,8 @@ const Filler = struct {
                     const x_shared: [2]bool = .{ x.ends[0] == y.ends[0] or x.ends[0] == y.ends[1], x.ends[1] == y.ends[0] or x.ends[1] == y.ends[1] };
                     const hinged = x_shared[0] or x_shared[1];
                     const with_own = x.own or y.own;
-                    // Two segments sharing a vertex are `featureSize`'s; a segment along a block
-                    // is that block
-                    if (hinged and (!with_own or (x_shared[0] and x_shared[1]))) continue;
+                    // A segment along a block, or along another segment, is that piece
+                    if (x_shared[0] and x_shared[1]) continue;
                     const gap = if (hinged) hingedGap(x.at, @intFromBool(x_shared[0]), y.at, @intFromBool(y.ends[0] == x.ends[0] or y.ends[0] == x.ends[1])) else segmentGap(x.at[0], x.at[1], y.at[0], y.at[1]);
                     switch (p.decide.within(gap, p.tol.xsect)) {
                         .apart => {},
@@ -3902,7 +3913,7 @@ fn pairBefore(p: *const Paves, x: [2]u32, y: [2]u32) bool {
 fn apartLabel(k: usize, with_own: bool, both_own: bool) []const u8 {
     if (both_own) return if (k == 0) "a vertex the second operand leaves on the boundary of a face of the first, nearer another piece of that boundary in its plane than the reach where the paves did not join them," else "a vertex the first operand leaves on the boundary of a face of the second, nearer another piece of that boundary in its plane than the reach where the paves did not join them,";
     if (with_own) return if (k == 0) "a piece the second operand leaves on a face of the first, nearer the face's own boundary in its plane than the reach where the paves did not join them," else "a piece the first operand leaves on a face of the second, nearer the face's own boundary in its plane than the reach where the paves did not join them,";
-    return if (k == 0) "two of the pieces the second operand leaves on a face of the first, nearer each other in its plane than the reach where they do not meet," else "two of the pieces the first operand leaves on a face of the second, nearer each other in its plane than the reach where they do not meet,";
+    return if (k == 0) "two of the pieces the second operand leaves on a face of the first, nearer each other in its plane than the reach away from where they meet," else "two of the pieces the first operand leaves on a face of the second, nearer each other in its plane than the reach away from where they meet,";
 }
 
 /// The distance in a plane between two segments sharing one end, `x`'s other end its

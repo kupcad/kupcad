@@ -3324,6 +3324,14 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // edge, the union refused one way round and made the other (an edge on a run's line
         // lies on its faces by its gap, `simplify.lineHolds`)
         "solids 1 8 2 2 4 1 1 4 3 3 4 4 3 0 3 4 3 1 2 3 3 4 3 2 4 1 3 3 9 10 11 11 3 3 0 3 4 1 2 1 2 0 1 8 1 9 12 10 10 0 3 3 1 5 2 2 3 4 3 4 1 1 2 2 9 12 4 10 0 3 0 1 4 0 2 1 2 3 0 1 2 1 2 10 12 12 2",
+
+        // The locus_solids session on 8290e2b4 (ir, run 106427): (box − hull) ∩ hull, the
+        // second hull's face across the difference's bottom at 76°, 1.94e-5 from a corner
+        // and from the front edge 4e-5 from it: the corner 9.7e-6 from the edge's piece in
+        // the face's plane, 3.07e-5 in space, welded on in the face and not in the bottom,
+        // whose sliver was unclassified (two pieces hinged at one merged vertex held apart
+        // in the face's plane, `pave.sectionsApart`: refused `below_feature_size`)
+        "solids 0 1 4 0 2 2 3 1 1 5 12 7 12 3 3 1 8 1 1 0 1 0 0 4 0 4 4 2 2 3 1 2 1 3 0 3 4 3 2 4 1 1 3 5 11 13 14 1 1 1 8 1 0 4 3 1 4 3 1 0 2 4 4 2 0 4 1 3 1 0 3 3 0 3 0 2 2 11 -1 7 13 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

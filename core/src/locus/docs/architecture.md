@@ -857,7 +857,7 @@ end, which the end's imprint did not (`imprint_unmatched`, find gb, 2026-11-29).
 no vertex does (research/consistent-tolerances.md, Segal and Séquin's restrictions R1 and
 R3): two faces of one operand both in a face's plane must be in one plane or share an edge
 (a wall 1.5 tolerances thick with a face inside it), and the pieces one operand leaves on a
-face must keep the tolerance apart in its plane where they share no merged vertex (a flat
+face must keep the tolerance apart in its plane away from where the paves joined them (a flat
 tetrahedron's opposite edges both in the face's plane, crossing there); both refused
 `below_feature_size`. A piece left on a face keeps the tolerance from the face's own
 boundary too, in its plane, other than where the paves joined them (`pave.sectionsApart`,
@@ -880,7 +880,17 @@ sessions on ab354a0a, bf). The face's own pieces are held apart so too where one
 pave the boolean made, not at the operand's own vertex: a crossing paved on a hull's edge
 3.3e-5 from a corner of 24.6°, 1.88e-5 off the face's plane, was off the corner's other
 edge in space and 8.9e-6 from it in the plane, where the overlay cut that edge (find ek,
-2026-11-27). So too a face within the tolerance of two faces of the other
+2026-11-27). So are two of the pieces left on a face hinged at one merged vertex, by their
+other ends: `featureSize` holds that end apart from the other operand's faces in space,
+and the face's plane drops the distance off it. A hull's face crossing a box's bottom at
+76° midway between the bottom's front edge and a corner of the bottom 4e-5 from it,
+1.94e-5 from each, had its sections with the bottom run from the edge's paves through the
+corner, and the edge's piece between those paves lay in it too: the corner was 3.07e-5
+from that piece in space, past its reach, and 9.7e-6 in the face's plane, where the
+overlay welded it on, while the bottom kept the sliver between them, within the tolerance
+of the face all over, no twin of anything and read by nothing (`unclassified`, find ir,
+2026-12-10; Segal and Séquin's R3: two features meeting a face whose projections onto it
+align must align themselves). So too a face within the tolerance of two faces of the other
 operand at one point, the three parallel within the angular tolerance and the two facing
 apart (`pave.sandwiched`, over the faces' triangles in its plane): a flat tetrahedron's
 face 3.8e-5 rad off a plate 2.5e-5 thick (the operands' order chose the result). Two

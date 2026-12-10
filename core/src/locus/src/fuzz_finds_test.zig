@@ -1626,6 +1626,28 @@ const IO_CUTTER_NUDGE: vec.Vec3 = .{ 0, -1.9999999928945728e-5, -2.0000000071054
 const IO_BOX_TURNS = [_]f64{ IO_BOX_TURN, 0, 5e-10, 2e-9 };
 const IO_HULL_LIFTS = [_]f64{ 0, 1e-6, -1e-6 };
 
+/// Find ir (the locus_solids session on 8290e2b4, run 106427), as the solids fuzzer drew
+/// it: (box − hull) ∩ hull. The box over `IR_BOX` nudged `IR_BOX_NUDGE`; the first hull, of
+/// `IR_CUT`, nudged `IR_CUT_NUDGE`, its edge along y = 2e-5 crossing the box's bottom at a
+/// corner of the difference's bottom 4e-5 from the bottom's front edge; the second hull, of
+/// `IR_PROBE`, moved `IR_PROBE_MOVE` and nudged `IR_PROBE_NUDGE`, its face through
+/// (1, −0.5, 4), (3, 0.5, 0) and (2, −0.5, 4) crossing the bottom at 76° midway between
+/// the two, 1.94e-5 from each. The family shifts the second hull in y by each of
+/// `IR_PROBE_SHIFTS` (its face nearer one of the two, or reaching one alone) and the first
+/// in y by each of `IR_CUT_SHIFTS` (the corner farther from the edge).
+const IR_BOX = [2]vec.Vec3{ .{ 1, 0, 2 }, .{ 4, 2, 3 } };
+const IR_BOX_NUDGE: vec.Vec3 = .{ 1e-5, -2.000000005684342e-5, 2e-5 };
+const IR_CUT = [_]vec.Vec3{ .{ 1, 1, 0 }, .{ 1, 0, 0 }, .{ 4, 0, 4 }, .{ 4, 2, 2 }, .{ 3, 1, 2 }, .{ 1, 3, 0 }, .{ 3, 4, 3 }, .{ 2, 4, 1 } };
+const IR_CUT_NUDGE: vec.Vec3 = .{ 1e-5, 2.000000005684342e-5, 2e-3 };
+const IR_PROBE = [_]vec.Vec3{ .{ 1, 0, 4 }, .{ 3, 1, 4 }, .{ 3, 1, 0 }, .{ 2, 4, 4 }, .{ 2, 0, 4 }, .{ 1, 3, 1 }, .{ 0, 3, 3 }, .{ 0, 3, 0 } };
+const IR_PROBE_MOVE: vec.Vec3 = .{ 0, -0.5, 0 };
+const IR_PROBE_NUDGE: vec.Vec3 = .{ 2.000000005684342e-5, 0, 2e-5 };
+const IR_PROBE_SHIFTS = [_]f64{ 0, -3e-7, 3e-7, -1e-6, 1e-6, -1.5e-5, 1.5e-5, -3e-5, 3e-5 };
+const IR_CUT_SHIFTS = [_]f64{ 0, 1e-5, 3e-5 };
+/// The normal of the second hull's face across the bottom, unnormalized: a point of the
+/// bottom `dy` across the face's line on it lies |dy|·4/√17 from the face (76°).
+const IR_PROBE_NORMAL: vec.Vec3 = .{ 0, 4, 1 };
+
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
     // overlay_test.zig's case: a region whose dents meet at a vertex a rounding above
     // y = −0.5, a sliver touching it there, and a second input whose leftmost vertex lies
@@ -7375,4 +7397,104 @@ fn ioJoined(solids: *const [4]Body) !Body {
     var first = try solid_boolean.tests.sound(&solids[0], &solids[1], .@"union");
     defer first.deinit();
     return solid_boolean.tests.sound(&first, &solids[2], .@"union");
+}
+
+test "Fuzz solids: two pieces left on a face, hinged at one merged vertex, nearer in its plane than the tolerance away from where they meet, refused below the feature size, either way round and mirrored (find ir)" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find ir on 8290e2b4 (run 106427): (box − hull) ∩ hull.
+    // The difference's bottom has a corner 4e-5 from its front edge (the first hull's edge
+    // crossing it), and the second hull's face crosses the bottom at 76° midway between
+    // them, 1.94e-5 from each: its sections with the bottom run from the edge's paves
+    // through the corner, and the edge's piece between those paves lies in it too, hinged
+    // with them at its ends. In the face's plane the corner lay 9.7e-6 from that piece, in
+    // space 3.07e-5, past its reach (2.97e-5), so `featureSize` passed it and the face's
+    // overlay welded it onto the piece; the bottom, where it lay 3.06e-5 off, kept the
+    // sliver between them, within the tolerance of the face all over, with no twin on it
+    // and no reading of its own (`unclassified`, IntersectionFailed). The pieces on a face
+    // are held apart in its plane hinged too (`pave.sectionsApart`): every operation
+    // refused `below_feature_size`, alike either way round and mirrored
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var solids = try irSolids(0, 0, &Affine.identity, &diag);
+    defer for (&solids) |*body| body.deinit();
+    var first = try solid_boolean.tests.sound(&solids[0], &solids[1], .difference);
+    defer first.deinit();
+    const refused: BooleanOutcome = .{ .refused = .below_feature_size };
+    const outcomes = try expectStepEitherWay(&first, &solids[2], &diag);
+    for (outcomes) |outcome| try testing.expectEqual(refused, outcome);
+    try testing.expectEqual(refused, try booleanOutcome(&solids[2], &first, .difference));
+    const steps = [_]oracle.Step{.{ .other = solids[1], .op = .difference }};
+    try oracle.expectMirroredRefused(&solids[0], &steps, &solids[2], .intersection, &diag);
+}
+
+test "Fuzz solids: a face crossing a corner and an edge of the other operand at 76°, shifted between and past them and the corner moved off, decided alike mirrored, turned, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // Find ir's family: the second hull shifted in y by each of `IR_PROBE_SHIFTS` (its face
+    // nearer the corner or the edge, or within the tolerance of one alone), the first by
+    // each of `IR_CUT_SHIFTS` (the corner 4e-5, 5e-5 and 7e-5 from the edge); every solid
+    // moved by each of the moves, the box − the first hull made and sound, then the step
+    // with the second either way round through the solids oracles, mirrored as not,
+    // turned or far made alike or refused (D27). In place, refused `below_feature_size`
+    // exactly where the face comes within the tolerance of both (`irReachesBoth`), made
+    // elsewhere
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (IR_CUT_SHIFTS) |cut_shift| for (IR_PROBE_SHIFTS) |probe_shift| {
+        errdefer std.debug.print("the first hull shifted {e} in y, the second {e}\n", .{ cut_shift, probe_shift });
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var solids = try irSolids(cut_shift, probe_shift, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            var first = try solid_boolean.tests.sound(&solids[0], &solids[1], .difference);
+            defer first.deinit();
+            outcomes[m] = try expectStepEitherWay(&first, &solids[2], &diag);
+        }
+        try expectMovedAlike(&outcomes);
+        if (irReachesBoth(cut_shift, probe_shift)) {
+            for (outcomes[0]) |outcome| try testing.expectEqual(BooleanOutcome{ .refused = .below_feature_size }, outcome);
+        } else for (outcomes[0]) |outcome| try testing.expect(outcome == .made);
+    };
+}
+
+/// Whether find ir's second hull's face, its line on the box's bottom shifted
+/// `probe_shift` in y, comes within the intersection tolerance of both the bottom's front
+/// edge and the difference's corner, shifted `cut_shift` in y: each's distance across the
+/// line in the bottom times the sine of the face's 76° to it (`IR_PROBE_NORMAL`).
+fn irReachesBoth(cut_shift: f64, probe_shift: f64) bool {
+    const sine = IR_PROBE_NORMAL[1] / vec.length(IR_PROBE_NORMAL);
+    const edge = @abs(IR_BOX_NUDGE[1] - probe_shift) * sine;
+    const corner = @abs(IR_CUT_NUDGE[1] + cut_shift - probe_shift) * sine;
+    return edge <= tol.xsect and corner <= tol.xsect;
+}
+
+/// Find ir's solids (`IR_BOX`, `IR_CUT`, `IR_PROBE` …), the first hull shifted `cut_shift`
+/// and the second `probe_shift` more in y, each moved by `move` once placed: the box, the
+/// first hull and the second. The caller frees all three.
+fn irSolids(cut_shift: f64, probe_shift: f64, move: *const Affine, diag: *Diagnostics) ![3]Body {
+    var box_shape = try boxFrom(IR_BOX[0], IR_BOX[1], tol, diag);
+    defer box_shape.deinit();
+    var cut_shape = try solid_hull.hull(talloc.allocator(), tol, &IR_CUT, diag);
+    defer cut_shape.deinit();
+    var probe_shape = try solid_hull.hull(talloc.allocator(), tol, &IR_PROBE, diag);
+    defer probe_shape.deinit();
+    var placed: [3]Body = undefined;
+    var made: usize = 0;
+    defer for (placed[0..made]) |*body| body.deinit();
+    placed[0] = try placedAbout(&box_shape, vec.Z3, 0, vec.ZERO3, IR_BOX_NUDGE, diag);
+    made += 1;
+    placed[1] = try placedAbout(&cut_shape, vec.Z3, 0, vec.ZERO3, vec.add(IR_CUT_NUDGE, .{ 0, cut_shift, 0 }), diag);
+    made += 1;
+    placed[2] = try placedAbout(&probe_shape, vec.Z3, 0, IR_PROBE_MOVE, vec.add(IR_PROBE_NUDGE, .{ 0, probe_shift, 0 }), diag);
+    made += 1;
+    var out: [3]Body = undefined;
+    var moved: usize = 0;
+    errdefer for (out[0..moved]) |*body| body.deinit();
+    for (&placed, &out) |*body, *o| {
+        o.* = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+        moved += 1;
+    }
+    return out;
 }
