@@ -216,10 +216,13 @@ pub const Near = struct { distance: f64, limit: f64, a: diagnostics.EntityRef, b
 /// research/consistent-tolerances.md, T3), when within it: a vertex and a face or an edge
 /// it is not on, or two edges sharing no vertex (two planar faces apart are nearest at one
 /// of those), or a curved edge and a planar face whose corners both its ends are
-/// (`CurvedNear`). Null when none is. `band`: how far past its limit a pair still
+/// (`CurvedNear`). Null when none is. A circle's arc is an edge of the pairs, a run across
+/// smooth vertices whole (`arcItem`): a vertex against it, and it against another edge in
+/// a parallel plane (`edgesApart`). `band`: how far past its limit a pair still
 /// counts (D27's, for a caller that refuses a pair at its limit to rounding; the rules'
 /// rounding at both reaches for one that runs them, `refuseNear`; 0 for a plain report).
-/// Planar faces and straight edges otherwise (curved ones M5's). Of the pairs within reach, the one whose distance
+/// Planar faces, lines and circles otherwise (curved faces, an arc and a curve askew to
+/// its plane, ellipses and free-form edges M5's). Of the pairs within reach, the one whose distance
 /// lies farthest inside its limit (`closer`): the pair the minimum feature size is decided
 /// by (`pipeline.featureSize`), so it is the same whatever the features' numbering.
 pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, tol: Tolerance, band: f64, diag: *Diagnostics) Error!?Near {
@@ -229,22 +232,36 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
     // A seam edge and a smooth vertex are no features (`topology/smooth.zig`)
     var smooth = try Smooth.init(allocator, body);
     defer smooth.deinit(allocator);
-    // Straight edges in a tree, each box grown by half the reach and its ends' gaps
+    // Straight edges and circles' arcs in a tree, each box grown by half the reach and its
+    // ends' gaps: an arc a run across smooth vertices taken whole, between its real
+    // vertices (`Smooth.run`), from its first edge; a whole circle's pieces, which have no
+    // real vertex, each its own (`arcItem`)
     var edges: std.ArrayList(types.EdgeIndex) = .empty;
     defer edges.deinit(allocator);
     // Each tree edge's two ends, side by side, for the many candidates that end at the
     // vertex asked about or share one with the other edge
     var ends: std.ArrayList([2]types.VertexIndex) = .empty;
     defer ends.deinit(allocator);
+    // Each tree item's arc, null for a straight edge
+    var arcs: std.ArrayList(?distance.Arc) = .empty;
+    defer arcs.deinit(allocator);
     var boxes: std.ArrayList(geometry.Box3) = .empty;
     defer boxes.deinit(allocator);
     for (body.edges.items, 0..) |e, i| {
-        if (e.flags.tombstone or e.flags.degenerate or e.flags.seam or e.coedge == .none or e.curve.kind != .line) continue;
+        if (e.flags.tombstone or e.flags.degenerate or e.flags.seam or e.coedge == .none) continue;
+        const item: ?ArcItem = switch (e.curve.kind) {
+            .line => null,
+            .circle => arcItem(body, &smooth, @intCast(i)) orelse continue,
+            .ellipse, .nurbs => continue,
+        };
+        const first: [2]types.VertexIndex = if (item) |a| .{ a.start, a.end } else .{ e.start, e.end };
         try edges.append(allocator, types.EdgeIndex.of(i));
-        try ends.append(allocator, .{ e.start, e.end });
-        var box = geometry.Box3.ofPoint(body.point(e.start));
-        box.grow(body.point(e.end));
-        try boxes.append(allocator, box.inflated(reach / 2 + @max(body.vertex(e.start).gap, body.vertex(e.end).gap) + band / 2));
+        try ends.append(allocator, first);
+        try arcs.append(allocator, if (item) |a| a.arc else null);
+        var box = if (item) |a| a.arc.circle.bounds(a.arc.from, a.arc.to) else geometry.Box3.ofPoint(body.point(e.start));
+        box.grow(body.point(first[0]));
+        box.grow(body.point(first[1]));
+        try boxes.append(allocator, box.inflated(reach / 2 + @max(body.vertex(first[0]).gap, body.vertex(first[1]).gap) + band / 2));
     }
     var tree = try bvh_mod.Bvh.build(allocator, boxes.items);
     defer tree.deinit(allocator);
@@ -281,7 +298,7 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
         for (near.out.items) |item| {
             const e = ends.items[item];
             if (e[0] == vertex or e[1] == vertex) continue;
-            const d = in_face.edgeDistance(body, edges.items[item], p);
+            const d = if (arcs.items[item]) |arc| vec.distance(arc.nearest(p), p) else in_face.edgeDistance(body, edges.items[item], p);
             try closer(&best, d, within + incidence.edgeGap(body.vertex(e[0]).gap, body.vertex(e[1]).gap), band, .of(.vertex, vi), .of(.edge, @backingInt(edges.items[item])));
         }
         // A vertex and a face it is not on
@@ -335,13 +352,46 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
     // pair once, so an unstable sort gives that order too
     std.sort.pdq([2]u32, pairs.out.items, {}, lessPair);
     for (pairs.out.items) |pair| {
-        const x = body.edge(edges.items[pair[0]]);
-        const y = body.edge(edges.items[pair[1]]);
-        const d = distance.segmentSegment(body.point(x.start), body.point(x.end), body.point(y.start), body.point(y.end)).distance;
-        const gaps = incidence.edgeGap(body.vertex(x.start).gap, body.vertex(x.end).gap) + incidence.edgeGap(body.vertex(y.start).gap, body.vertex(y.end).gap);
+        const x = ends.items[pair[0]];
+        const y = ends.items[pair[1]];
+        const d = edgesApart(body, arcs.items[pair[0]], x, arcs.items[pair[1]], y) orelse continue;
+        const gaps = incidence.edgeGap(body.vertex(x[0]).gap, body.vertex(x[1]).gap) + incidence.edgeGap(body.vertex(y[0]).gap, body.vertex(y[1]).gap);
         try closer(&best, d, reach + gaps, band, .of(.edge, @backingInt(edges.items[pair[0]])), .of(.edge, @backingInt(edges.items[pair[1]])));
     }
     return best;
+}
+
+/// A circle's arc as `nearest` takes it: the run across smooth vertices edge `i` is a piece
+/// of, between its real vertices, asked from its first edge (null from the others); a piece
+/// of a whole circle, which has no real vertex, each its own.
+const ArcItem = struct { arc: distance.Arc, start: types.VertexIndex, end: types.VertexIndex };
+
+fn arcItem(body: *const Body, smooth: *const Smooth, i: u32) ?ArcItem {
+    const e = body.edges.items[i];
+    const circle = body.geometry.curve(e.curve).circle;
+    if (smooth.run(body, i)) |span| {
+        if (smooth.at(e.start)) return null;
+        return .{ .arc = .{ .circle = circle, .from = span.from, .to = span.to }, .start = span.start, .end = span.end };
+    }
+    return .{ .arc = .{ .circle = circle, .from = e.t0, .to = e.t1 }, .start = e.start, .end = e.end };
+}
+
+/// How far apart two of `nearest`'s edges sharing no vertex lie, each straight between its
+/// `ends` or a circle's arc: two segments by their nearest points; an arc and a segment or
+/// another arc in parallel planes by the closed forms (`distance.arcSegment`,
+/// `distance.arcArc`): a revolve's circles about one axis, an extrusion's caps. Null for an
+/// arc and a curve not in such a plane (M5; their ends are the vertices' pairs). Without the
+/// arcs, a full turn's profile, every vertex of it a circle's smooth one, had no pair at
+/// all: a slot 1.5 zones wide across the axis swept two annuli that lay on each other,
+/// made, which its check refused (`pinched`), and the same profile extruded or turned part
+/// way was refused below the feature size (the audit of curved edges, 2026-12-11).
+fn edgesApart(body: *const Body, a: ?distance.Arc, x: [2]types.VertexIndex, b: ?distance.Arc, y: [2]types.VertexIndex) ?f64 {
+    if (a) |arc_a| {
+        if (b) |arc_b| return distance.arcArc(arc_a, arc_b);
+        return distance.arcSegment(arc_a, body.point(y[0]), body.point(y[1]));
+    }
+    if (b) |arc_b| return distance.arcSegment(arc_b, body.point(x[0]), body.point(x[1]));
+    return distance.segmentSegment(body.point(x[0]), body.point(x[1]), body.point(y[0]), body.point(y[1])).distance;
 }
 
 /// A curved edge's run between two corners of a planar face not in the curve's plane

@@ -137,6 +137,12 @@ const OFF_AXIS_ANGLES = [_]f64{ 2 * std.math.pi, 1 };
 const REACH_DISC_RADIUS: f64 = 1;
 const REACH_DISC_CENTRE: f64 = 2;
 const REACH_SHORT_ZONES = [_]f64{ 0.5, 0.95, 1.05, 1.5 };
+/// The strip of the tests of a narrow strip turned about an axis across it: from
+/// `ACROSS_INNER` radii out, one long, `NARROW_WIDTHS` or `WIDE_WIDTHS` zones wide along
+/// the axis, its ends askew (as `narrowSheet`'s drawn strip), turned fully or by
+/// `ACROSS_PART`.
+const ACROSS_INNER = [_]f64{ 1, 0.25 };
+const ACROSS_PART: f64 = 1.5;
 
 /// How far into a face from its first edge the probe point sits, and how far off the face
 /// the two probes are placed (the first small against any curvature).
@@ -1384,4 +1390,50 @@ test "revolve: a turn short of the full one by an opening within the zone at an 
             if (refused) |want| try testing.expectEqual(want, code) else refused = code;
         }
     }
+}
+
+test "revolve: a strip within the intersection tolerance across, turned about an axis across it, is refused below a solid's feature size, a full turn as a part one and its extrusion; past it made, in every frame (the audit of curved edges)" {
+    // A full turn's profile has no real vertex off the axis (each sweeps a circle whose
+    // vertices are smooth) and no straight edge but its seams, and `overlap.nearest` took
+    // straight edges only: a strip 1.5 zones wide across the axis swept two annuli within
+    // the tolerance of each other, the solid made, and its check refused it (`pinched`,
+    // the two faces back to back over an area); turned part way (its caps' corners real)
+    // or extruded, the same strip was refused below the feature size. The circles are edges
+    // of the nearest pairs now (`overlap.edgesApart`), the two rims of the annuli the
+    // strip's width apart
+    const overlap = @import("../query/overlap.zig");
+    const Code = @import("../diagnostics.zig").Code;
+    for (ACROSS_INNER) |inner| for (NARROW_WIDTHS ++ WIDE_WIDTHS, 0..) |zones, n| for ([_]f64{ 2 * std.math.pi, ACROSS_PART }) |angle| {
+        const narrow = n < NARROW_WIDTHS.len;
+        const w = zones * tol.zone;
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var strip = try primitives.polygon(talloc.allocator(), tol, &.{ .{ inner, 0 }, .{ inner + 1, 0 }, .{ inner + 1 + w, w }, .{ inner + w, w } }, &diag);
+        defer strip.deinit();
+        for (0..OFF_AXIS_FRAMES) |k| {
+            errdefer std.debug.print("inner {d}, {d} zones, angle {d}, frame {d}: {f}\n", .{ inner, zones, angle, k, diag });
+            diag.clear();
+            const swept = revolvedInFrame(&strip, k, angle, &diag);
+            if (narrow) {
+                try testing.expectError(error.Degenerate, swept);
+                try testing.expectEqual(Code.below_feature_size, diag.first().?.code);
+                continue;
+            }
+            var solid = try swept;
+            defer solid.deinit();
+            try test_helpers.expectValidAt(&solid, .global);
+            try overlap.check(talloc.allocator(), &solid, .{}, &diag);
+        }
+        if (angle != ACROSS_PART) continue;
+        // The same strip extruded, its sides the strip's width apart
+        diag.clear();
+        const extruded = sweep.extrude(talloc.allocator(), &strip, .{ 0, 0, 3 }, .{}, &diag);
+        if (narrow) {
+            try testing.expectError(error.Degenerate, extruded);
+            try testing.expectEqual(Code.below_feature_size, diag.first().?.code);
+        } else {
+            var solid = try extruded;
+            solid.deinit();
+        }
+    };
 }

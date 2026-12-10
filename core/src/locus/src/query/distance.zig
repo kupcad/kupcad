@@ -28,6 +28,8 @@ const tessellate = @import("../mesh/tessellate.zig");
 const in_face = @import("in_face.zig");
 const incidence = @import("../geometry/incidence.zig");
 const predicates = @import("../math/predicates.zig");
+const curves = @import("../geometry/curves.zig");
+const canonical = @import("../geometry/canonical.zig");
 const Vec3 = vec.Vec3;
 const Body = body_mod.Body;
 const Box3 = geometry.Box3;
@@ -381,6 +383,117 @@ pub fn segmentSegment(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) Near {
 pub fn commonPerpendicular(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) ?Near {
     const c = incidence.commonPerpendicular(p1, q1, p2, q2) orelse return null;
     return .{ .p = c[0], .q = c[1], .distance = vec.distance(c[0], c[1]) };
+}
+
+/// A circle's arc from parameter `from` to `to` (`from ≤ to ≤ from + 2π`): an edge's
+/// range, or a run of arcs across smooth vertices taken whole (`topology/smooth.zig`).
+pub const Arc = struct {
+    circle: curves.Circle,
+    from: f64,
+    to: f64,
+
+    /// Whether the circle's parameter `t`, a whole turn either way, lies on the arc.
+    pub fn holds(self: Arc, t: f64) bool {
+        return t + geometry.TWO_PI * @ceil((self.from - t) / geometry.TWO_PI) <= self.to;
+    }
+
+    pub fn ends(self: Arc) [2]Vec3 {
+        return .{ self.circle.eval(self.from), self.circle.eval(self.to) };
+    }
+
+    /// The point of the arc nearest `p`: its foot on the circle when that is on the arc,
+    /// else the nearer end (on the circle's axis every point is as near: the foot the
+    /// projection's angle gives).
+    pub fn nearest(self: Arc, p: Vec3) Vec3 {
+        const t = self.circle.project(p);
+        if (self.holds(t)) return self.circle.eval(t);
+        const e = self.ends();
+        return if (vec.distance(e[0], p) <= vec.distance(e[1], p)) e[0] else e[1];
+    }
+
+    /// The point of the circle at `p`'s angle about it, when that is on the arc.
+    fn at(self: Arc, p: Vec3) ?Vec3 {
+        const t = self.circle.project(p);
+        return if (self.holds(t)) self.circle.eval(t) else null;
+    }
+};
+
+/// The least distance between arc `a` and the segment `p q`, when the segment lies in a
+/// plane parallel to the arc's (its ends' heights over the arc's plane the same to
+/// rounding at the coordinates' size); null otherwise (M5). In such planes the distance is
+/// the plane's height and the distance of the two in the arc's plane, least at an end of
+/// either, at the arc's point nearest the segment's line where it misses the circle (its
+/// radius square to the line), or where the line crosses the circle.
+pub fn arcSegment(a: Arc, p: Vec3, q: Vec3) ?f64 {
+    const c = a.circle.c;
+    const n = a.circle.normal();
+    const hp = vec.dot(n, vec.sub(p, c));
+    const hq = vec.dot(n, vec.sub(q, c));
+    if (!(@abs(hp - hq) <= canonical.roundingAt(canonical.magnitude(&.{ c, p, q }) + a.circle.r))) return null;
+    var least = std.math.inf(f64);
+    for (a.ends()) |e| least = @min(least, vec.distance(e, incidence.segmentFoot(p, q, e)));
+    for ([_]Vec3{ p, q }) |e| least = @min(least, vec.distance(e, a.nearest(e)));
+    const d = vec.sub(q, p);
+    const length2 = vec.dot(d, d);
+    if (!(length2 > 0)) return least;
+    // The centre's foot on the line, and how far from the centre it lies across
+    const s = vec.dot(vec.sub(c, p), d) / length2;
+    const foot = vec.addScaled(p, d, s);
+    const off = vec.sub(vec.sub(foot, c), vec.scale(n, vec.dot(n, vec.sub(foot, c))));
+    const across = vec.length(off);
+    if (across > a.circle.r) {
+        if (s >= 0 and s <= 1) if (a.at(vec.add(c, off))) |on| {
+            least = @min(least, vec.distance(on, foot));
+        };
+        return least;
+    }
+    const half = @sqrt(a.circle.r * a.circle.r - across * across) / @sqrt(length2);
+    for ([_]f64{ s - half, s + half }) |sx| {
+        if (!(sx >= 0 and sx <= 1)) continue;
+        const x = vec.addScaled(p, d, sx);
+        if (a.at(x)) |on| least = @min(least, vec.distance(on, x));
+    }
+    return least;
+}
+
+/// The least distance between arcs `a` and `b`, when their circles lie in parallel planes
+/// (their normals' cross product, over the larger radius, within rounding at the
+/// coordinates' size: a revolve's circles about one axis, an extrusion's caps' arcs); null
+/// otherwise (M5). In such planes it is the planes' height and the distance of the two in
+/// one plane, least at an end of either, at a point of each on the line of the two
+/// centres, or where the two circles cross; circles about one centre are as near
+/// everywhere, and an end of one on the other decides it.
+pub fn arcArc(a: Arc, b: Arc) ?f64 {
+    const n = a.circle.normal();
+    const scale = canonical.magnitude(&.{ a.circle.c, b.circle.c }) + @max(a.circle.r, b.circle.r);
+    if (!(vec.length(vec.cross(n, b.circle.normal())) * @max(a.circle.r, b.circle.r) <= canonical.roundingAt(scale))) return null;
+    var least = std.math.inf(f64);
+    for (a.ends()) |e| least = @min(least, vec.distance(e, b.nearest(e)));
+    for (b.ends()) |e| least = @min(least, vec.distance(e, a.nearest(e)));
+    const between = vec.sub(b.circle.c, a.circle.c);
+    const w = vec.sub(between, vec.scale(n, vec.dot(n, between)));
+    const apart = vec.length(w);
+    if (!(apart > 0)) return least;
+    const u = vec.scale(w, 1 / apart);
+    for ([_]f64{ -1, 1 }) |sa| for ([_]f64{ -1, 1 }) |sb| {
+        const pa = a.at(vec.addScaled(a.circle.c, u, sa)) orelse continue;
+        const pb = b.at(vec.addScaled(b.circle.c, u, sb)) orelse continue;
+        least = @min(least, vec.distance(pa, pb));
+    };
+    const ra = a.circle.r;
+    const rb = b.circle.r;
+    if (apart > @abs(ra - rb) and apart < ra + rb) {
+        const along = (apart * apart + ra * ra - rb * rb) / (2 * apart);
+        const side = vec.cross(n, u);
+        const off = @sqrt(@max(ra * ra - along * along, 0));
+        for ([_]f64{ -1, 1 }) |sign| {
+            const x = vec.addScaled(vec.addScaled(a.circle.c, u, along), side, sign * off);
+            const pa = a.at(x) orelse continue;
+            const pb = b.at(vec.addScaled(x, n, vec.dot(n, between))) orelse continue;
+            least = @min(least, vec.distance(pa, pb));
+        }
+    }
+    return least;
 }
 
 /// Where segment `p q` crosses triangle `t`, if it does: its ends on opposite sides of

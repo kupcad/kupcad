@@ -34,6 +34,11 @@ const SEGMENT_OFFSET: f64 = 1e-4;
 const SEGMENT_TILT: f64 = 1e-9;
 /// The rounding a segment distance may lie above brute force or its points' distance by.
 const SEGMENT_CLOSE: f64 = 1e-12;
+/// Arcs in parallel planes drawn against brute force, the samples along each, and how far
+/// below the samples' least the exact one may lie (a sample's step's bow and offset).
+const ARC_PAIRS: usize = 150;
+const ARC_SAMPLES: usize = 4000;
+const ARC_SLACK: f64 = 2e-3;
 
 /// A body moved by `offset`, with its mesh at `resolution`.
 const Meshed = struct {
@@ -202,4 +207,56 @@ test "distance: the segment distances against brute force on random pairs, cross
         // Either order, either direction: the same to the last bit
         try testing.expectEqual(near.distance, distance.segmentSegment(q2, p2, q1, p1).distance);
     }
+}
+
+/// A random arc in the plane `z = height`: its centre within 2 of the origin, its radius
+/// from 0.2 to 1.7, its normal up or down, its range a random start and sweep (whole turns
+/// among them).
+fn randomArc(random: std.Random, height: f64) distance.Arc {
+    const up = random.boolean();
+    const turn = random.float(f64) * 2 * std.math.pi;
+    const x: Vec3 = .{ @cos(turn), @sin(turn), 0 };
+    const y: Vec3 = if (up) .{ -@sin(turn), @cos(turn), 0 } else .{ @sin(turn), -@cos(turn), 0 };
+    const from = (random.float(f64) - 0.5) * 4 * std.math.pi;
+    const sweep = if (random.uintLessThan(u8, 5) == 0) 2 * std.math.pi else random.float(f64) * 2 * std.math.pi;
+    return .{ .circle = .{ .c = .{ (random.float(f64) - 0.5) * 4, (random.float(f64) - 0.5) * 4, height }, .x = x, .y = y, .r = 0.2 + random.float(f64) * 1.5 }, .from = from, .to = from + sweep };
+}
+
+fn arcSample(a: distance.Arc, k: usize) Vec3 {
+    return a.circle.eval(a.from + (a.to - a.from) * @as(f64, @floatFromInt(k)) / ARC_SAMPLES);
+}
+
+test "distance: an arc and a segment or another arc in parallel planes, against brute force; askew, unmeasured" {
+    // `overlap.nearest`'s closed forms (the audit of curved edges): never above the samples'
+    // least, and within their step of it
+    var prng = std.Random.DefaultPrng.init(0xa2c5);
+    const random = prng.random();
+    for (0..ARC_PAIRS) |_| {
+        const h = (random.float(f64) - 0.5) * 0.2;
+        const a = randomArc(random, 0);
+        const b = randomArc(random, h);
+        const p: Vec3 = .{ (random.float(f64) - 0.5) * 4, (random.float(f64) - 0.5) * 4, h };
+        const q: Vec3 = .{ (random.float(f64) - 0.5) * 4, (random.float(f64) - 0.5) * 4, h };
+        var arcs = std.math.inf(f64);
+        var segment = std.math.inf(f64);
+        for (0..ARC_SAMPLES + 1) |i| {
+            const pa = arcSample(a, i);
+            for (0..ARC_SAMPLES / 40 + 1) |j| arcs = @min(arcs, vec.distance(pa, arcSample(b, j * 40)));
+            segment = @min(segment, vec.distance(pa, vec.lerp(p, q, @as(f64, @floatFromInt(i)) / ARC_SAMPLES)));
+            segment = @min(segment, vec.distance(a.nearest(vec.lerp(p, q, @as(f64, @floatFromInt(i)) / ARC_SAMPLES)), vec.lerp(p, q, @as(f64, @floatFromInt(i)) / ARC_SAMPLES)));
+        }
+        // The second arc's every sample against the first's nearest point too
+        for (0..ARC_SAMPLES + 1) |j| arcs = @min(arcs, vec.distance(arcSample(b, j), a.nearest(arcSample(b, j))));
+        const exact_arcs = distance.arcArc(a, b).?;
+        const exact_segment = distance.arcSegment(a, p, q).?;
+        try testing.expect(exact_arcs <= arcs + SEGMENT_CLOSE and exact_arcs >= arcs - ARC_SLACK);
+        try testing.expect(exact_segment <= segment + SEGMENT_CLOSE and exact_segment >= segment - ARC_SLACK);
+    }
+    // Askew: a segment rising off the arc's plane, an arc in a plane at an angle
+    const flat = randomArc(random, 0);
+    try testing.expectEqual(@as(?f64, null), distance.arcSegment(flat, .{ 0, 0, 0 }, .{ 1, 0, 1e-3 }));
+    var tilted = flat;
+    tilted.circle.y = vec.normalized(.{ flat.circle.y[0], flat.circle.y[1], 1e-3 }).?;
+    tilted.circle.x = vec.normalized(vec.cross(tilted.circle.y, vec.cross(flat.circle.x, flat.circle.y))).?;
+    try testing.expectEqual(@as(?f64, null), distance.arcArc(flat, tilted));
 }

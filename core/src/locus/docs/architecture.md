@@ -1250,7 +1250,16 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   corners and its arc no straight edge, and the sweep handed the solid out (the locus
   session on 21e4f795, is); refused `below_feature_size` since. An arc whose circle the
   frame is not parallel to is no longer flattened into it (`planar_faces.addFace`,
-  `NotImplemented`, M5): its projection there is an ellipse, not an arc. One entry for
+  `NotImplemented`, M5): its projection there is an ellipse, not an arc. A circle's arc
+  is an edge of `nearest`'s pairs too, a run across smooth vertices whole and a whole
+  circle's pieces each their own: a vertex against it by its foot, and it against a
+  segment or another arc in a parallel plane by closed forms (`distance.arcSegment`,
+  `distance.arcArc`: ends, the points on the line of the centres or square to the line,
+  crossings), which take a revolve's circles about one axis and an extrusion's caps'; an
+  arc against a curve askew to its plane is M5's. A full turn's profile has no real vertex
+  off the axis and no straight edge but its seams, and `nearest` had found no pair at all:
+  a strip 1.5 zones wide across the axis swept two annuli lying on each other, made, its
+  check refusing it `pinched` (the audit of curved edges, 2026-12-11). One entry for
   every operation that makes a solid, `overlap.refuseMade` (the pinch test, then
   `refuseNear`: `nearest` and `nearRules`), run by `Builder.finish` on every solid an
   operation made of its input (`Builder.made`: the sweeps, the hull, polyhedron; not the
