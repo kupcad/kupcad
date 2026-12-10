@@ -21,6 +21,7 @@ const work = @import("../work.zig");
 const grid = @import("../spatial/grid.zig");
 const bvh = @import("../spatial/bvh.zig");
 const condition = @import("condition.zig");
+const Smooth = @import("smooth.zig").Smooth;
 const integrals = @import("integrals.zig");
 const signed_area = @import("../math/area.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
@@ -685,10 +686,10 @@ const Checker = struct {
             for (b.geometry.point(v.point)) |x| magnitude = @max(magnitude, @abs(x));
         }
         if (!(tol.zone >= magnitude * diagnostics.SCALE_GUARD)) try self.add(.too_large_for_tolerance, .{ .kind = .body }, magnitude, tol.zone / diagnostics.SCALE_GUARD);
-        // A sheet's smooth vertices decide nothing: an edge ending at one is as long as
-        // its run (`Smooth`)
-        var smooth: ?Smooth = if (b.kind == .sheet) try Smooth.init(self.allocator, b) else null;
-        defer if (smooth) |*sm| sm.deinit(self.allocator);
+        // The smooth vertices decide nothing: a circle's edge ending at one is as long as
+        // its run between real vertices (`topology/smooth.zig`)
+        var smooth = try Smooth.init(self.allocator, b);
+        defer smooth.deinit(self.allocator);
         for (b.edges.items, 0..) |e, i| {
             if (e.flags.tombstone) continue;
             const curve = b.geometry.curve(e.curve);
@@ -701,12 +702,14 @@ const Checker = struct {
             const allowed1 = tol.xsect + e.gap + b.vertex(e.end).gap;
             if (!(d0 <= allowed0)) try self.add(.vertex_off_curve, .of(.edge, i), d0, allowed0);
             if (!(d1 <= allowed1)) try self.add(.vertex_off_curve, .of(.edge, i), d1, allowed1);
-            // A degenerate edge is a point; any other is longer than the minimum feature
+            // A degenerate edge is a point; a seam (D7) is no feature (`topology/smooth.zig`):
+            // a sweep's seam is a copy of the profile's run, which its own rule measured;
+            // any other edge is longer than the minimum feature
             if (e.flags.degenerate) {
                 const d = vec.distance(p0, p1);
                 if (!(d <= tol.xsect)) try self.add(.degenerate_edge_not_point, .of(.edge, i), d, tol.xsect);
-            } else {
-                const len = if (smooth) |*sm| sm.runLength(b, @intCast(i)) else chordLength(curve, e.t0, e.t1);
+            } else if (!e.flags.seam) {
+                const len = if (smooth.run(b, @intCast(i))) |span| chordLength(curve, span.from, span.to) else chordLength(curve, e.t0, e.t1);
                 if (len <= shortest(tol)) try self.add(.edge_too_short, .of(.edge, i), len, shortest(tol));
             }
             // The gaps are ordered: vertex ≥ edge
@@ -763,7 +766,7 @@ const Checker = struct {
             }
         }
         try self.windings();
-        try self.verticesApart(if (smooth) |*sm| sm else null);
+        try self.verticesApart(&smooth);
         try self.slivers();
     }
 
@@ -1086,14 +1089,13 @@ const Checker = struct {
     /// vertices, `n^1.5` on a grid of holes; the complexity guards, 2026-12-07). A body
     /// whose coordinates the grid cannot place (not finite, or past the scale guard) is
     /// swept.
-    fn verticesApart(self: *Checker, smooth: ?*const Smooth) Error!void {
+    fn verticesApart(self: *Checker, smooth: *const Smooth) Error!void {
         const b = self.body;
         var order = std.ArrayList(u32).empty;
         defer order.deinit(self.allocator);
-        // A sheet's smooth vertex is no feature (`Smooth`): asked of no other
+        // A smooth vertex is no feature (`topology/smooth.zig`): asked of no other
         for (b.vertices.items, 0..) |v, i| {
-            if (v.tombstone) continue;
-            if (smooth) |sm| if (sm.arriving[i] != Smooth.NONE) continue;
+            if (v.tombstone or smooth.at(VertexIndex.of(i))) continue;
             try order.append(self.allocator, @intCast(i));
         }
         const Ctx = struct {
@@ -1424,106 +1426,6 @@ const Holes = struct {
             kept += 1;
         }
         self.near.shrinkRetainingCapacity(kept);
-    }
-};
-
-/// A sheet's smooth vertices (the overlay's `Joint.smooth`, read from the body): a vertex
-/// joining two edges of one circle record and nothing else, one ending where the other
-/// starts on the circle (at its parameter's bits, or the seam's 2π and 0). A seam the
-/// sheet build splits a circle at (D7, `sketch/boolean.arcSpecs`), the point opposite it
-/// where a whole circle's halves meet, or a vertex the overlay kept on a run of arcs back
-/// where it started: it carries no geometry, where it lies is the parameterization's
-/// choice, and it decides nothing (Leo, 2026-12-10: seams decide nothing). An edge ending
-/// at one is a piece of the run of edges across such vertices between two real ones, and
-/// is as long as the run (`runLength`): by its own length, a disc united with a triangle
-/// whose tip lay 1.01e-5 above the seam the build split the circle at, an edge from the
-/// tip to the seam, was refused `edge_too_short` in place and made mirrored in x, where
-/// the tip lay by the other side's point (the audit of tolerance semantics, 2026-12-10).
-/// The length rule reads it, and the vertices kept apart (`verticesApart`) ask none: the
-/// build places a seam vertex where D7 puts it, never welded onto a vertex of the sheet nor
-/// refused at the zone of one (`arcSpecs`).
-const Smooth = struct {
-    /// Each vertex's edge arriving at it and edge leaving it (by the edges' parameter)
-    /// when it is smooth, else `NONE`.
-    arriving: []u32,
-    leaving: []u32,
-
-    const NONE = std.math.maxInt(u32);
-
-    fn init(allocator: std.mem.Allocator, b: *const Body) Error!Smooth {
-        const n = b.vertices.items.len;
-        const arriving = try allocator.alloc(u32, n);
-        errdefer allocator.free(arriving);
-        const leaving = try allocator.alloc(u32, n);
-        errdefer allocator.free(leaving);
-        const count = try allocator.alloc(u32, n);
-        defer allocator.free(count);
-        @memset(arriving, NONE);
-        @memset(leaving, NONE);
-        @memset(count, 0);
-        for (b.edges.items, 0..) |e, i| {
-            if (e.flags.tombstone) continue;
-            count[@backingInt(e.start)] += 1;
-            count[@backingInt(e.end)] += 1;
-            if (e.flags.degenerate or e.curve.kind != .circle or e.start == e.end) continue;
-            arriving[@backingInt(e.end)] = @intCast(i);
-            leaving[@backingInt(e.start)] = @intCast(i);
-        }
-        for (arriving, leaving, count) |*in, *out, c| {
-            if (c != 2 or in.* == NONE or out.* == NONE) {
-                in.* = NONE;
-                out.* = NONE;
-                continue;
-            }
-            const x = b.edges.items[in.*];
-            const y = b.edges.items[out.*];
-            const on = x.curve.eql(y.curve) and (x.t1 == y.t0 or (x.t1 == geometry.TWO_PI and y.t0 == 0));
-            if (!on) {
-                in.* = NONE;
-                out.* = NONE;
-            }
-        }
-        return .{ .arriving = arriving, .leaving = leaving };
-    }
-
-    fn deinit(self: *Smooth, allocator: std.mem.Allocator) void {
-        allocator.free(self.arriving);
-        allocator.free(self.leaving);
-    }
-
-    /// Edge `i`'s length as the length rule takes it: a circle's edge, the run of edges
-    /// across smooth vertices it is a piece of, from the real vertex before it to the real
-    /// one after, over the sweep between those two vertices' own places on the circle
-    /// (their parameters' sweep, which the build takes from the seam for an end within the
-    /// zone of it, `arcSpecs`, a measure of where the seam lies: an arc 2.05e-5 long,
-    /// its ends 0.9 zones before the seam and 1.15 after, measured 1.15e-5 there and
-    /// 2.05e-5 turned 0.5); a run that closes on itself (a whole circle, no real vertex
-    /// on it) each edge its own; any other edge its own.
-    fn runLength(self: *const Smooth, b: *const Body, i: u32) f64 {
-        const e = b.edges.items[i];
-        const curve = b.geometry.curve(e.curve);
-        const circle = switch (curve) {
-            .circle => |c| c,
-            .line, .ellipse, .nurbs => return chordLength(curve, e.t0, e.t1),
-        };
-        var sweep = e.t1 - e.t0;
-        var last = i;
-        while (self.leaving[@backingInt(b.edges.items[last].end)] != NONE) {
-            last = self.leaving[@backingInt(b.edges.items[last].end)];
-            if (last == i) return chordLength(curve, e.t0, e.t1);
-            sweep += b.edges.items[last].t1 - b.edges.items[last].t0;
-        }
-        var first = i;
-        while (self.arriving[@backingInt(b.edges.items[first].start)] != NONE) {
-            first = self.arriving[@backingInt(b.edges.items[first].start)];
-            sweep += b.edges.items[first].t1 - b.edges.items[first].t0;
-        }
-        // The real ends' sweep, the turn nearest the parameters' (a run the build took
-        // from the seam differs from it by less than the zone's angle)
-        const from = circle.project(b.point(b.edges.items[first].start));
-        const to = circle.project(b.point(b.edges.items[last].end));
-        const turns = @round((sweep - (to - from)) / geometry.TWO_PI);
-        return chordLength(curve, from, to + turns * geometry.TWO_PI);
     }
 };
 

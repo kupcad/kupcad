@@ -102,6 +102,22 @@ const AXIS_CONES_PAST = 2;
 /// changed it by 9e-6 of itself.
 const AXIS_VOLUME_RELATIVE = 1e-9;
 
+/// The tests of a seam deciding nothing in a swept solid (`topology/smooth.zig`): a unit
+/// disc united with a triangle whose tip lies this many zones above the disc's seam (its
+/// circle's +x point, where the sheet build splits the union's arc, D7), the triangle
+/// running out `SEAM_REACH` from it `SEAM_HALF_WIDTH` either side; the disc's own seams
+/// turned by each of `SEAM_TURNS` first; the union placed by each of `SEAM_SHIFTS`, turned
+/// by each of `SEAM_ANGLES`, mirrored in x, y or not; extruded `SEAM_HEIGHT` up, and stood
+/// up `SEAM_RADIUS` from the z axis and revolved a full turn about it.
+const SEAM_TIP_ZONES = [_]f64{ 1.01, 1.5, 1.99 };
+const SEAM_REACH: f64 = 1;
+const SEAM_HALF_WIDTH: f64 = 0.3;
+const SEAM_TURNS = [_]f64{ 0, std.math.pi / 2.0 };
+const SEAM_SHIFTS = [_]vec.Vec2{ .{ 0, 0 }, .{ 1e3, 2e3 }, .{ 3e5, -3e5 } };
+const SEAM_ANGLES = [_]f64{ 0, std.math.pi / 2.0, 0.3 };
+const SEAM_HEIGHT: f64 = 2;
+const SEAM_RADIUS: f64 = 3;
+
 /// How far into a face from its first edge the probe point sits, and how far off the face
 /// the two probes are placed (the first small against any curvature).
 const INTO_FACE = 5e-3;
@@ -1186,5 +1202,66 @@ test "revolve: a profile's point the zone from the axis, a line's ends the zone 
             const volume = (try mass.mass(&solid, .{}, &diag)).volume;
             if (base) |v| try testing.expectApproxEqRel(v, volume, AXIS_VOLUME_RELATIVE) else base = volume;
         }
+    };
+}
+
+/// The union of a unit disc, its seams turned by `seam_turn`, and a triangle whose tip lies
+/// `tip` above the disc's +x point, both placed by `move` in the sketch's plane.
+fn seamUnion(tip: f64, seam_turn: f64, move: *const @import("../math/mat.zig").Affine, diag: *Diagnostics) !Body {
+    const transform = @import("transform.zig");
+    const mat = @import("../math/mat.zig");
+    const sketch_boolean = @import("../sketch/boolean.zig");
+    const triangle = [_]vec.Vec2{ .{ 1, tip }, .{ 1 + SEAM_REACH, tip - SEAM_HALF_WIDTH }, .{ 1 + SEAM_REACH, tip + SEAM_HALF_WIDTH } };
+    var disc0 = try primitives.circle(talloc.allocator(), tol, 1, diag);
+    defer disc0.deinit();
+    var triangle0 = try primitives.polygon(talloc.allocator(), tol, &triangle, diag);
+    defer triangle0.deinit();
+    var disc = try transform.transform(talloc.allocator(), &disc0, &move.compose(&mat.Affine.rotate(vec.Z3, seam_turn)), .{}, diag);
+    defer disc.deinit();
+    var tri = try transform.transform(talloc.allocator(), &triangle0, move, .{}, diag);
+    defer tri.deinit();
+    return sketch_boolean.boolean(talloc.allocator(), &.{ &disc, &tri }, .@"union", .{}, diag);
+}
+
+test "extrude and revolve: a disc united with a triangle whose tip lies between one and two zones from the seam sweeps a valid solid in every placement, the seam deciding nothing (Leo 2026-12-10)" {
+    // The union's arc is split at the circle's +x point (D7), a vertex the tip's height
+    // from the tip; swept, its upright a seam of the side faces and the arcs at it one run.
+    // Taken for features, the solids kept an arc from the tip's upright to the seam's,
+    // refused `edge_too_short` in place, mirrored in y and 3e5 out, made mirrored in x and
+    // turned 0.3, where the seam lay by the circle's other side
+    const transform = @import("transform.zig");
+    const mat = @import("../math/mat.zig");
+    for (SEAM_TURNS) |seam_turn| for (SEAM_TIP_ZONES) |zones| {
+        var volume: ?f64 = null;
+        for (SEAM_SHIFTS) |shift| for (SEAM_ANGLES) |angle| for ([_]?Vec3{ null, vec.X3, vec.Y3 }) |mirror_in| {
+            errdefer std.debug.print("seams turned {d}, {d} zones, moved {any}, turned {d}, mirrored in {any}\n", .{ seam_turn, zones, shift, angle, mirror_in });
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            const mirror = if (mirror_in) |n| mat.Affine.mirror(n) else mat.Affine.identity;
+            const move = mat.Affine.translate(.{ shift[0], shift[1], 0 }).compose(&mat.Affine.rotate(vec.Z3, angle).compose(&mirror));
+            var sheet = try seamUnion(zones * tol.zone, seam_turn, &move, &diag);
+            defer sheet.deinit();
+            var solid = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, SEAM_HEIGHT }, .{}, &diag);
+            defer solid.deinit();
+            try test_helpers.expectValidAt(&solid, .global);
+            const v = (try mass.mass(&solid, .{}, &diag)).volume;
+            if (volume) |want| try testing.expectApproxEqRel(want, v, 1e-9) else volume = v;
+        };
+        // Revolved: in place and turned in the sketch's plane, stood up off the axis
+        for (SEAM_ANGLES) |angle| for ([_]?Vec3{ null, vec.X3, vec.Y3 }) |mirror_in| {
+            errdefer std.debug.print("revolved: seams turned {d}, {d} zones, turned {d}, mirrored in {any}\n", .{ seam_turn, zones, angle, mirror_in });
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            const mirror = if (mirror_in) |n| mat.Affine.mirror(n) else mat.Affine.identity;
+            const move = mat.Affine.rotate(vec.Z3, angle).compose(&mirror);
+            var sheet = try seamUnion(zones * tol.zone, seam_turn, &move, &diag);
+            defer sheet.deinit();
+            const up = mat.Affine.rotate(vec.X3, std.math.pi / 2.0).compose(&mat.Affine.translate(.{ SEAM_RADIUS, 0, 0 }));
+            var profile = try transform.transform(talloc.allocator(), &sheet, &up, .{}, &diag);
+            defer profile.deinit();
+            var ring = try sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Z3, 2 * std.math.pi, .{}, &diag);
+            defer ring.deinit();
+            try test_helpers.expectValidAt(&ring, .global);
+        };
     };
 }

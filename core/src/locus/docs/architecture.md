@@ -220,7 +220,7 @@ locus/
     math/             vec.zig mat.zig predicates.zig (exact orient/incircle) ray_crossing.zig (point in a loop of lines and arcs) area.zig (a ring's signed area, about its first point, with its rounding) solve.zig (Newton, LM, Jacobi)
     tolerance.zig     Tolerance, Resolution
     geometry/         types.zig curves.zig pcurves.zig surfaces.zig nurbs.zig arena.zig runs.zig (the fewest runs of a chain)
-    topology/         types.zig body.zig euler.zig traverse.zig check.zig tags.zig bbox.zig integrals.zig
+    topology/         types.zig body.zig euler.zig traverse.zig check.zig tags.zig bbox.zig integrals.zig smooth.zig (the vertices that decide nothing)
     spatial/          aabb.zig grid.zig (hashed welding grid) bvh.zig (preorder flat) treap.zig (ordered sequence, interval tree) scan.zig (the tests' reference scan)
     sketch/           region.zig overlay.zig offset.zig hull.zig contours.zig
     construct/        primitives.zig sweep.zig (extrude, revolve) loft.zig sew.zig
@@ -1456,7 +1456,7 @@ the overlay kept on a run back where it started) is no feature: the length rule 
 an arc as the run of edges across such vertices between two real ones, over the sweep
 between those vertices' own places on the circle, not the parameters the build took from
 the seam for an end within the zone of it; the vertices kept apart ask none
-(`check.Smooth`); and the seam's point is no point another is welded onto or refused
+(`topology/smooth.zig`); and the seam's point is no point another is welded onto or refused
 against (`Interner.seam`, `Builder.seamVertex`). The seam stays where D7 puts it. By each
 edge's own length, a disc united with a triangle whose tip lay 1.01e-5 above the seam, the
 build's edge from the tip to the seam was refused `edge_too_short` in place, mirrored in y
@@ -1464,6 +1464,18 @@ and far out, and made mirrored in x and turned, where the seam lay by the circle
 side; an arc 2.05e-5 long with its ends 0.9 zones before the seam and 1.15 after measured
 1.15e-5 from the seam and was refused there, made turned 0.5; and the seam vertex the
 zone to rounding from an end was refused `at_tolerance` by the interner there alone.
+The solids swept from such a sheet read the same rule, one definition for every body
+(Leo, 2026-12-10): an extrusion's upright from a smooth vertex of the profile is a seam
+of its side faces (`flags.seam`, G1), as a revolution's generators at its split angles and
+a primitive's seams are; a vertex joining two edges of one circle record and nothing else
+but seams is smooth; a seam edge takes no part in the length rule (it copies a profile's
+run, which the sheet's rule measured) and none in the nearest features
+(`overlap.nearest`, which the made solid's rules and the boolean's operands' feature size
+read; a curved operand the boolean refuses before, M5), and a smooth vertex none in the
+nearest or the vertices kept apart. The seam stays where D7 puts it. Taken for features,
+the extrusion and the revolution of that disc and triangle kept a short arc between the
+tip's upright or circle and the seam's, refused `edge_too_short` in place, mirrored in y
+and far out, and made mirrored in x and turned.
 
 A smooth vertex's two arcs are one arc, and an arc turns less than once about its centre
 (or once exactly, ending where it starts: a whole circle, whose halves keep two vertices).
@@ -3285,7 +3297,7 @@ through the tag table (§8). Anything else new is a plan change first (§11).
 | D4 | Pure Zig; `Parallel` injected | Eigen + oneTBB C++ bridges | Standalone build, Wasm without flags, one toolchain; the numeric routines are small |
 | D5 | One `Tolerance` per body (zone / xsect / approx / angle), gaps recorded per entity, never grown | Per-entity tolerances, global constants | SMLib's scheme with its stale-tolerance lesson; KupCAD's parity rule that one `tolerance` means the same on both kernels |
 | D6 | Exact predicates for 2D combinatorics, thick tolerances for 3D classification | One epsilon everywhere | Consistent sweeps and flips; tolerances where exactness is impossible (RTCD ch. 11) |
-| D7 | Faces are never periodic: split at seams | One face with a seam edge | Removes a class of defects every seam-based kernel still has; SolveSpace's experience |
+| D7 | Faces are never periodic: split at seams; a seam and its vertices decide nothing (Leo, 2026-12-10): no feature of the length rule, the nearest features or the vertices kept apart, an arc across a seam vertex measured as one run between real vertices (`topology/smooth.zig`, §7.3), the seam where D7 puts it | One face with a seam edge; a seam vertex taken for a feature, which put an edge the tip's height long next to it wherever the frame put the seam by a vertex (a disc and a triangle united, extruded or revolved: refused in place, made mirrored) | Removes a class of defects every seam-based kernel still has; SolveSpace's experience |
 | D8 | Analytic surfaces plus extrusion and revolution kinds; NURBS only where needed | Everything as NURBS | Exact primitives, exact extrude/revolve, trivial STEP, cheap intersections for most of KupCAD's models |
 | D9 | Map overlay in UV as the one face-splitting engine, its weld at the zone included (kept by Leo, 2026-11-14) | 3D segment slicing per face; a walk of the paves' pieces with no second weld (OCCT's WireSplitter, tried 2026-11-14) | Exact combinatorics; shared between 2D and 3D; the deleted attempt's slicer is what hung. The walk failed where sections stray up to the tolerance outside their face and where pieces nearer than the zone would leave fragments that thin: the weld is what makes the paves' decisions an exact planar map (§7.4) |
 | D10 | Stroud's stepwise boolean, Hoffmann's once-only incidence, no post-repair | Split then heal | §2 |

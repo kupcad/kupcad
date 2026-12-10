@@ -73,14 +73,14 @@ const RIM_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 1e3, 2e3 }, .{ 3e5, -3e5 } };
 /// zone to rounding in every placement, a lens).
 const DIP_SQUARE = [_]Vec2{ .{ -1, -1 }, .{ 1, -1 }, .{ 1, 0 }, .{ -1, 0 } };
 const DIP_SEAM_TURN: f64 = 1;
-/// The test of a seam deciding nothing (`check.Smooth`): a triangle's tip this many zones
+/// The test of a seam deciding nothing (`topology/smooth.zig`): a triangle's tip this many zones
 /// above a unit disc's seam (its circle's +x point, where the build splits an arc, D7),
 /// between the zone and twice it (the minimum feature size), the triangle running out
 /// `RIM_REACH` from it `RIM_HALF_WIDTH` either side; the disc's own seams turned by each
 /// of `SEAM_TURNS` first, so the build's seam and the disc's halves' ends part.
 const SEAM_TIP_ZONES = [_]f64{ 1.01, 1.5, 1.99 };
 const SEAM_TURNS = [_]f64{ 0, PI / 2.0 };
-/// The test of an arc's ends about the seam (`check.Smooth`, `Builder.seamVertex`): how
+/// The test of an arc's ends about the seam (`topology/smooth.zig`, `Builder.seamVertex`): how
 /// many zones before and after the seam of a unit circle its ends lie, along it: within
 /// the zone of the seam (the build takes the end as on it, no seam vertex) or past it (a
 /// seam vertex the zone or less from an end), the arc longer than twice the zone, each

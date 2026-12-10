@@ -1,0 +1,106 @@
+//! The vertices that decide nothing (Leo, 2026-12-10: seams decide nothing): the overlay's
+//! `Joint.smooth` read from a body. A vertex joining two edges of one circle record, one
+//! arriving at it and the other leaving it the way the circle runs, and nothing else but
+//! D7 seam edges (`flags.seam`): a seam the sheet build splits a circle at
+//! (`sketch/boolean.arcSpecs`), the point opposite it where a whole circle's halves meet, a
+//! vertex the overlay kept on a run of arcs back where it started, and in a solid the ends
+//! of a seam a sweep or a primitive splits a periodic face at. It carries no geometry: where
+//! it lies is the parameterization's choice. So it is no feature of the length rule, which
+//! measures an arc across it as the run between two real vertices (`check.zig`), of the
+//! vertices kept apart (`check.verticesApart`), or of the nearest features
+//! (`query/overlap.nearest`, which the boolean's operands' feature size and the made
+//! solid's rules read), and a seam edge is no feature of the nearest either. One rule for
+//! every reader. Taken for features, a disc united with a triangle whose tip lay 1.01e-5
+//! above the seam the build split the circle at kept an edge from the tip to the seam,
+//! refused `edge_too_short` in place and made mirrored in x, and its extrusion a short arc
+//! at the seam's upright, refused the same way (the audit of tolerance semantics).
+
+const std = @import("std");
+const geometry = @import("../geometry/types.zig");
+const types = @import("types.zig");
+const body_mod = @import("body.zig");
+const Body = body_mod.Body;
+
+pub const Error = error{OutOfMemory};
+
+/// A body's smooth vertices: each vertex's edge arriving and edge leaving (by the edges'
+/// parameter) when smooth, else `NONE`.
+pub const Smooth = struct {
+    arriving: []u32,
+    leaving: []u32,
+
+    pub const NONE = std.math.maxInt(u32);
+
+    /// What a run of edges across smooth vertices spans on its circle: from its first real
+    /// vertex's place to its last's, the turn nearest the edges' parameters' sweep.
+    pub const Span = struct { from: f64, to: f64 };
+
+    pub fn init(allocator: std.mem.Allocator, b: *const Body) Error!Smooth {
+        const n = b.vertices.items.len;
+        const arriving = try allocator.alloc(u32, n);
+        errdefer allocator.free(arriving);
+        const leaving = try allocator.alloc(u32, n);
+        errdefer allocator.free(leaving);
+        const count = try allocator.alloc(u32, n);
+        defer allocator.free(count);
+        @memset(arriving, NONE);
+        @memset(leaving, NONE);
+        @memset(count, 0);
+        for (b.edges.items, 0..) |e, i| {
+            if (e.flags.tombstone or e.flags.seam) continue;
+            count[@backingInt(e.start)] += 1;
+            count[@backingInt(e.end)] += 1;
+            if (e.flags.degenerate or e.curve.kind != .circle or e.start == e.end) continue;
+            arriving[@backingInt(e.end)] = @intCast(i);
+            leaving[@backingInt(e.start)] = @intCast(i);
+        }
+        for (arriving, leaving, count) |*in, *out, c| {
+            const smooth = c == 2 and in.* != NONE and out.* != NONE and in.* != out.* and b.edges.items[in.*].curve.eql(b.edges.items[out.*].curve);
+            if (smooth) continue;
+            in.* = NONE;
+            out.* = NONE;
+        }
+        return .{ .arriving = arriving, .leaving = leaving };
+    }
+
+    pub fn deinit(self: *Smooth, allocator: std.mem.Allocator) void {
+        allocator.free(self.arriving);
+        allocator.free(self.leaving);
+    }
+
+    /// Whether vertex `v` is smooth.
+    pub fn at(self: *const Smooth, v: types.VertexIndex) bool {
+        return self.arriving[@backingInt(v)] != NONE;
+    }
+
+    /// The span of the run of edges across smooth vertices circle edge `i` is a piece of,
+    /// between the real vertex before it and the real one after, over their own places on
+    /// the circle (not the parameters the build takes from the seam for an end within the
+    /// zone of it, `arcSpecs`, a measure of where the seam lies: an arc 2.05e-5 long, its
+    /// ends 0.9 zones before the seam and 1.15 after, measured 1.15e-5 there and 2.05e-5
+    /// turned 0.5). Null for an edge on no circle, and for a run that closes on itself (a
+    /// whole circle, no real vertex on it), each of whose edges is its own.
+    pub fn run(self: *const Smooth, b: *const Body, i: u32) ?Span {
+        const e = b.edges.items[i];
+        const circle = switch (b.geometry.curve(e.curve)) {
+            .circle => |c| c,
+            .line, .ellipse, .nurbs => return null,
+        };
+        var sweep = e.t1 - e.t0;
+        var last = i;
+        while (self.arriving[@backingInt(b.edges.items[last].end)] == last) {
+            last = self.leaving[@backingInt(b.edges.items[last].end)];
+            if (last == i) return null;
+            sweep += b.edges.items[last].t1 - b.edges.items[last].t0;
+        }
+        var first = i;
+        while (self.leaving[@backingInt(b.edges.items[first].start)] == first) {
+            first = self.arriving[@backingInt(b.edges.items[first].start)];
+            sweep += b.edges.items[first].t1 - b.edges.items[first].t0;
+        }
+        const from = circle.project(b.point(b.edges.items[first].start));
+        const to = circle.project(b.point(b.edges.items[last].end));
+        const turns = @round((sweep - (to - from)) / geometry.TWO_PI);
+        return .{ .from = from, .to = to + turns * geometry.TWO_PI };
+    }
+};

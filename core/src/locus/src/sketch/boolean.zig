@@ -698,7 +698,7 @@ fn circleRecord(b: *Builder, arc: overlay_mod.Arc, circles: *Circles) Error!geom
 /// The vertex at the seam of circle record `ref` (the point to +x of the centre), one per
 /// circle. A seam decides nothing (Leo, 2026-12-10): its point is where D7 puts it, never
 /// welded onto a vertex of the sheet or refused at the zone of one (`Builder.seamVertex`),
-/// and the checker takes it for no feature (`check.Smooth`). Interned, an arc ending the zone
+/// and the checker takes it for no feature (`topology/smooth.zig`). Interned, an arc ending the zone
 /// past the seam to rounding was refused `at_tolerance` where the frame put the seam
 /// there and made elsewhere (the audit of tolerance semantics, 2026-12-10).
 fn seamOf(b: *Builder, arc: overlay_mod.Arc, ref: geometry.CurveRef, seams: *std.AutoHashMapUnmanaged(u32, types.VertexIndex)) Error!types.VertexIndex {

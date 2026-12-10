@@ -51,6 +51,7 @@ const overlay_mod = @import("../sketch/overlay.zig");
 const sketch_overlap = @import("../sketch/overlap.zig");
 const triangulate = @import("../mesh/triangulate.zig");
 const condition = @import("../topology/condition.zig");
+const Smooth = @import("../topology/smooth.zig").Smooth;
 const Body = body_mod.Body;
 const Piece = planar_faces.Piece;
 const Vec2 = vec.Vec2;
@@ -209,6 +210,9 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
     if (body.kind != .solid) return null;
     const reach = 2 * tol.xsect;
     var best: ?Near = null;
+    // A seam edge and a smooth vertex are no features (`topology/smooth.zig`)
+    var smooth = try Smooth.init(allocator, body);
+    defer smooth.deinit(allocator);
     // Straight edges in a tree, each box grown by half the reach and its ends' gaps
     var edges: std.ArrayList(types.EdgeIndex) = .empty;
     defer edges.deinit(allocator);
@@ -219,7 +223,7 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
     var boxes: std.ArrayList(geometry.Box3) = .empty;
     defer boxes.deinit(allocator);
     for (body.edges.items, 0..) |e, i| {
-        if (e.flags.tombstone or e.flags.degenerate or e.coedge == .none or e.curve.kind != .line) continue;
+        if (e.flags.tombstone or e.flags.degenerate or e.flags.seam or e.coedge == .none or e.curve.kind != .line) continue;
         try edges.append(allocator, types.EdgeIndex.of(i));
         try ends.append(allocator, .{ e.start, e.end });
         var box = geometry.Box3.ofPoint(body.point(e.start));
@@ -250,8 +254,8 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
     var faces: FacesAsked = .{ .allocator = allocator, .body = body, .reach = reach + largest_gap + band };
     defer faces.deinit();
     for (body.vertices.items, 0..) |v, vi| {
-        if (v.tombstone) continue;
         const vertex = types.VertexIndex.of(vi);
+        if (v.tombstone or smooth.at(vertex)) continue;
         const p = body.point(vertex);
         const within = reach + v.gap;
         // A vertex and an edge it does not end

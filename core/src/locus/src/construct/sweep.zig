@@ -31,6 +31,7 @@ const sew = @import("sew.zig");
 const primitives = @import("primitives.zig");
 const check = @import("../topology/check.zig");
 const intern_set = @import("../spatial/intern_set.zig");
+const Smooth = @import("../topology/smooth.zig").Smooth;
 const canonical = @import("../geometry/canonical.zig");
 const Body = body_mod.Body;
 const Builder = primitives.Builder;
@@ -92,6 +93,10 @@ pub fn extrude(allocator: std.mem.Allocator, sheet: *const Body, direction: Vec3
     // order of the sheet's loops, which a mirror reverses (a notch's two sides on one plane,
     // one end lifted half the zone, one record in place and two mirrored, 2026-12-09)
     try decideExtruded(&b, sheet, direction, d_hat, tol);
+    // The sheet's smooth vertices (a seam the build split a circle at, D7): each sweeps a
+    // seam of the side faces, no feature (Leo, 2026-12-10: seams decide nothing)
+    var smooth = Smooth.init(allocator, sheet) catch return diag.fail(error.OutOfMemory, .{ .code = .limit_exceeded, .label = "the profile's smooth vertices" });
+    defer smooth.deinit(allocator);
 
     // What the face specifications point into: the caps' edges (bottom, then top, in
     // coedge order), the caps' loops (bottom, then top, in loop order), each side's four
@@ -148,7 +153,7 @@ pub fn extrude(allocator: std.mem.Allocator, sheet: *const Body, direction: Vec3
                     const curve = sheet.geometry.curve(edge.curve);
                     const low = try copyCurve(&b, curve, edge.t1 - edge.t0, &Affine.identity, pa, pb, coedge.same_sense);
                     const high = try copyCurve(&b, curve, edge.t1 - edge.t0, &Affine.translate(direction), vec.add(pa, direction), vec.add(pb, direction), coedge.same_sense);
-                    const ends = Ends{ .bottom_a = bottom[@backingInt(va)], .bottom_b = bottom[@backingInt(vb)], .top_a = top[@backingInt(va)], .top_b = top[@backingInt(vb)], .passage_a = passageAt(c), .passage_b = passageAt(coedge.next) };
+                    const ends = Ends{ .bottom_a = bottom[@backingInt(va)], .bottom_b = bottom[@backingInt(vb)], .top_a = top[@backingInt(va)], .top_b = top[@backingInt(vb)], .passage_a = passageAt(c), .passage_b = passageAt(coedge.next), .seam_a = smooth.at(va), .seam_b = smooth.at(vb) };
                     cap_edges[ci] = .{ .start = ends.bottom_a, .end = ends.bottom_b, .curve = low.curve, .t0 = low.t0, .t1 = low.t1, .forward = low.forward };
                     cap_edges[counts.coedges + ci] = .{ .start = ends.top_a, .end = ends.top_b, .curve = high.curve, .t0 = high.t0, .t1 = high.t1, .forward = high.forward };
                     growByCurve(&bottom_box, b.body.geometry.surface(bottom_plane).plane, b.body.geometry.curve(low.curve), low.t0, low.t1);
@@ -925,6 +930,10 @@ const Ends = struct {
     top_b: types.VertexIndex,
     passage_a: u32,
     passage_b: u32,
+    /// Whether the profile's vertex at each end is smooth (`topology/smooth.zig`): the
+    /// upright an extrusion sweeps from it is a seam (D7), its ends no features.
+    seam_a: bool = false,
+    seam_b: bool = false,
 };
 
 /// The passage of the profile through the vertex coedge `c` leaves, as an edge copy
@@ -990,6 +999,16 @@ fn arcOn(ref: geometry.CurveRef, curve: curves.Curve, sweep: f64, pa: Vec3, pb: 
     return .{ .curve = ref, .t0 = start, .t1 = start + sweep, .forward = same_sense };
 }
 
+/// An upright's flags: a seam (D7) where it is swept from a smooth vertex of the profile.
+fn seamFlags(seam: bool) types.EdgeFlags {
+    return if (seam) primitives.SEAM else .{};
+}
+
+/// An upright's regularity: a seam's two faces are one surface across it.
+fn seamRegularity(seam: bool) types.Regularity {
+    return if (seam) .g1 else .c0;
+}
+
 /// The face swept by one edge: a plane for a line, a cylinder for an arc swept along its
 /// normal, a linear-extrusion surface for any other curve; its loop counter-clockwise
 /// about `outward`. The four edges go to `edges`.
@@ -1006,9 +1025,9 @@ fn sideFace(b: *Builder, curve: curves.Curve, low: Copied, high: Copied, ends: E
     // The natural order: along the bottom, up at b, back along the top, down at a
     edges.* = .{
         .{ .start = ends.bottom_a, .end = ends.bottom_b, .curve = low.curve, .t0 = low.t0, .t1 = low.t1, .forward = low.forward },
-        .{ .start = ends.bottom_b, .end = ends.top_b, .curve = up_b, .t0 = @min(tb0, tb1), .t1 = @max(tb0, tb1), .forward = tb0 < tb1, .copy = ends.passage_b },
+        .{ .start = ends.bottom_b, .end = ends.top_b, .curve = up_b, .t0 = @min(tb0, tb1), .t1 = @max(tb0, tb1), .forward = tb0 < tb1, .copy = ends.passage_b, .flags = seamFlags(ends.seam_b), .regularity = seamRegularity(ends.seam_b) },
         .{ .start = ends.top_b, .end = ends.top_a, .curve = high.curve, .t0 = high.t0, .t1 = high.t1, .forward = !high.forward },
-        .{ .start = ends.top_a, .end = ends.bottom_a, .curve = up_a, .t0 = @min(ta0, ta1), .t1 = @max(ta0, ta1), .forward = ta1 < ta0, .copy = ends.passage_a },
+        .{ .start = ends.top_a, .end = ends.bottom_a, .curve = up_a, .t0 = @min(ta0, ta1), .t1 = @max(ta0, ta1), .forward = ta1 < ta0, .copy = ends.passage_a, .flags = seamFlags(ends.seam_a), .regularity = seamRegularity(ends.seam_a) },
     };
     switch (curve) {
         .line => {
