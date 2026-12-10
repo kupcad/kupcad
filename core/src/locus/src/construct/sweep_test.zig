@@ -97,6 +97,10 @@ const AXIS_ZONES = [_]f64{ 0.99, 1, 1.01 };
 const AXIS_FACES_WITHIN = 6;
 const AXIS_FACES_PAST = 8;
 const AXIS_CONES_PAST = 2;
+/// How near a moved solid's volume comes to its base's (in place, or far out): the
+/// rounding of the moves, where a plane through the other end of a line 0.99 zones up
+/// changed it by 9e-6 of itself.
+const AXIS_VOLUME_RELATIVE = 1e-9;
 
 /// How far into a face from its first edge the probe point sits, and how far off the face
 /// the two probes are placed (the first small against any curvature).
@@ -1147,8 +1151,10 @@ test "revolve: a profile's point the zone from the axis, a line's ends the zone 
         defer diag.deinit();
         var made = try axisProfile(case, zones * tol.zone, &diag);
         defer made.profile.deinit();
-        for (test_moves.MOVES) |move| {
+        var base: ?f64 = null;
+        for (test_moves.MOVES, 0..) |move, m| {
             errdefer std.debug.print("{s}\n", .{move.name});
+            if (m == test_moves.FAR_BASE) base = null;
             var profile = try transform.transform(talloc.allocator(), &made.profile, &move.affine, .{}, &diag);
             defer profile.deinit();
             // A mirror turns the profile's normal against the axis: the axis turns too, to
@@ -1175,6 +1181,10 @@ test "revolve: a profile's point the zone from the axis, a line's ends the zone 
             } else {
                 try testing.expectEqual(@as(usize, if (zones < 1) 0 else AXIS_CONES_PAST), conesOf(&solid));
             }
+            // Mirrored, the coedges run the other way: the plane or the cylinder of a line
+            // level about the axis the same
+            const volume = (try mass.mass(&solid, .{}, &diag)).volume;
+            if (base) |v| try testing.expectApproxEqRel(v, volume, AXIS_VOLUME_RELATIVE) else base = volume;
         }
     };
 }

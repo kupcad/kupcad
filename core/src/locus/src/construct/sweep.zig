@@ -747,8 +747,9 @@ fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3
         // generator's on the same cylinder or cone (two collinear pieces of a profile, as
         // where an outline crosses itself): its origin is where that one's v began
         .line => if (try level(d_radial, r, tol, b.diag, "a line of the profile along the axis or oblique, its ends the zone apart in their distance from it to rounding")) {
-            // Along the axis: a cylinder, v the axial coordinate
-            surface = b.interner.cylinder(b.allocator, g, .{ .frame = Frame.init(frame.origin, frame.r_dir, frame.z), .r = r.place_a.radius }) catch |e| return b.fail(e);
+            // Along the axis: a cylinder, v the axial coordinate, its radius the middle of
+            // the ends' (`middle`)
+            surface = b.interner.cylinder(b.allocator, g, .{ .frame = Frame.init(frame.origin, frame.r_dir, frame.z), .r = middle(r.place_a.radius, r.place_b.radius) }) catch |e| return b.fail(e);
             const record = g.surface(surface).cylinder.frame;
             v_a = vec.dot(vec.sub(frame.onAxis(r.place_a.axial), record.origin), record.z);
             v_b = vec.dot(vec.sub(frame.onAxis(r.place_b.axial), record.origin), record.z);
@@ -827,6 +828,17 @@ fn level(d: f64, r: RevolvedEdge, tol: Tolerance, diag: *Diagnostics, what: []co
     };
 }
 
+/// The middle of the two ends' coordinates `a` and `b` of a line `level` keeps within the
+/// zone, where its plane across the axis or its cylinder along it stands: the same bits
+/// whichever end the coedge starts at, which a mirror reverses. At its start's, a
+/// bottom whose far end lay 9e-6 up swept a plane through its near end in place and
+/// through its far end mirrored, the solid 8.5e-5 smaller (the audit of tolerance
+/// semantics, 2026-12-10); between the two, as a short edge collapses into its middle
+/// (`simplify.settle`, OCCT's `MakeVertex`), each end lies within half the zone of it.
+fn middle(a: f64, b: f64) f64 {
+    return (a + b) / 2;
+}
+
 /// The pcurve of a generator at angle `u` whose parameter maps to v linearly: v_a at its
 /// start and v_b at its end, the way the edge runs it.
 fn generatorPcurve(b: *Builder, gen: Copied, u: f64, v_a: f64, v_b: f64) Error!geometry.PCurveRef {
@@ -843,8 +855,9 @@ fn planeSector(b: *Builder, r: RevolvedEdge, outward: Vec3, edges: []sew.EdgeSpe
     const g = &b.body.geometry;
     const frame = r.frame;
     const normal = if (vec.dot(outward, frame.z) > 0) frame.z else vec.neg(frame.z);
-    // Across the axis exactly: no plane tilted from it comes near
-    const facing = try b.facingPlane(Frame.init(frame.onAxis(r.place_a.axial), frame.r_dir, normal), &.{});
+    // Across the axis exactly: no plane tilted from it comes near; through the middle of
+    // the ends' places along it (`middle`)
+    const facing = try b.facingPlane(Frame.init(frame.onAxis(middle(r.place_a.axial, r.place_b.axial)), frame.r_dir, normal), &.{});
     const plane = g.surface(facing.surface).plane;
     var kept: usize = 0;
     for (0..SIDE_EDGES) |i| {
