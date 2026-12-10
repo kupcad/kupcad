@@ -1448,7 +1448,22 @@ with a count of the gone: an overlay with no arc pays nothing for them, its ends
 and its crossings placed as before, and a pass with some visits them alone (written first
 as a table of every end, a sort of every vertex and a copy of them at each pass, made with
 none smooth, it made the bench's prisms 10% and its pegs 13% slower; `overlay_smooth`
-counts the work, none for lines alone).
+counts the work, none for lines alone). The sheet the build makes is read by the same
+rule (Leo, 2026-12-10: seams decide nothing): a vertex of a sheet joining two edges of
+one circle record and nothing else, one ending where the other starts on the circle (the
+seam `arcSpecs` splits an arc at, D7, the point a whole circle's halves meet at, a vertex
+the overlay kept on a run back where it started) is no feature: the length rule measures
+an arc as the run of edges across such vertices between two real ones, over the sweep
+between those vertices' own places on the circle, not the parameters the build took from
+the seam for an end within the zone of it; the vertices kept apart ask none
+(`check.Smooth`); and the seam's point is no point another is welded onto or refused
+against (`Interner.seam`, `Builder.seamVertex`). The seam stays where D7 puts it. By each
+edge's own length, a disc united with a triangle whose tip lay 1.01e-5 above the seam, the
+build's edge from the tip to the seam was refused `edge_too_short` in place, mirrored in y
+and far out, and made mirrored in x and turned, where the seam lay by the circle's other
+side; an arc 2.05e-5 long with its ends 0.9 zones before the seam and 1.15 after measured
+1.15e-5 from the seam and was refused there, made turned 0.5; and the seam vertex the
+zone to rounding from an end was refused `at_tolerance` by the interner there alone.
 
 A smooth vertex's two arcs are one arc, and an arc turns less than once about its centre
 (or once exactly, ending where it starts: a whole circle, whose halves keep two vertices).

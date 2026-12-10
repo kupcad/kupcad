@@ -96,6 +96,8 @@ pub const Interner = struct {
     spheres: KeyGrid,
     tori: KeyGrid,
     scratch: std.ArrayList(u32) = .empty,
+    /// The points no other is welded onto or refused against (`seam`), by index.
+    seams: std.ArrayList(u32) = .empty,
     /// The point the lines', planes' and axes' keys are taken from (`canonical.lineKey`):
     /// the first point given, so it moves with the model and the keys are the model's size
     /// from it, whatever its distance from the origin.
@@ -128,6 +130,7 @@ pub const Interner = struct {
         self.points.deinit(allocator);
         inline for (.{ "lines", "circles", "planes", "cylinders", "cones", "spheres", "tori" }) |name| @field(self, name).deinit(allocator);
         self.scratch.deinit(allocator);
+        self.seams.deinit(allocator);
         self.* = undefined;
     }
 
@@ -168,6 +171,16 @@ pub const Interner = struct {
     pub fn point(self: *Interner, allocator: std.mem.Allocator, g: *Geometry, p: Vec3) Error!PointIndex {
         _ = self.keyOrigin(p);
         try self.points.near(allocator, g.points.items, p, try self.reach(&.{p}, 0), &self.scratch);
+        // A seam is no point another is the same as (`seam`)
+        if (self.seams.items.len > 0) {
+            var kept: usize = 0;
+            for (self.scratch.items) |i| {
+                if (std.mem.indexOfScalar(u32, self.seams.items, i) != null) continue;
+                self.scratch.items[kept] = i;
+                kept += 1;
+            }
+            self.scratch.shrinkRetainingCapacity(kept);
+        }
         const Points = struct {
             kept: []const Vec3,
             p: Vec3,
@@ -180,6 +193,23 @@ pub const Interner = struct {
         const index = try g.addPoint(allocator, p);
         errdefer _ = g.points.pop();
         try self.points.add(allocator, g.points.items, @backingInt(index));
+        return index;
+    }
+
+    /// `p` added as a seam, where D7 splits a circle (`sketch/boolean.seamOf`): kept as it
+    /// is, no kept point taken for it nor refused at the zone of it, and no point asked
+    /// later taken for it (`point`). A seam decides nothing (Leo, 2026-12-10): where it
+    /// lies is the parameterization's choice, and a sheet's vertex the zone from it to
+    /// rounding was refused `at_tolerance` where the frame put the seam there and made
+    /// elsewhere (the audit of tolerance semantics).
+    pub fn seam(self: *Interner, allocator: std.mem.Allocator, g: *Geometry, p: Vec3) Error!PointIndex {
+        _ = self.keyOrigin(p);
+        _ = try self.reach(&.{p}, 0);
+        try self.seams.ensureUnusedCapacity(allocator, 1);
+        const index = try g.addPoint(allocator, p);
+        errdefer _ = g.points.pop();
+        try self.points.add(allocator, g.points.items, @backingInt(index));
+        self.seams.appendAssumeCapacity(@backingInt(index));
         return index;
     }
 

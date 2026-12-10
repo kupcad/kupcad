@@ -217,6 +217,12 @@ pub const Builder = struct {
         return self.interner.point(self.body.allocator, &self.body.geometry, p) catch |e| return self.fail(e);
     }
 
+    /// A vertex at a seam D7 splits a circle at, its point no other is the same as
+    /// (`Interner.seam`).
+    pub fn seamVertex(self: *Builder, p: Vec3) Error!types.VertexIndex {
+        return self.vertexAt(self.interner.seam(self.body.allocator, &self.body.geometry, p) catch |e| return self.fail(e));
+    }
+
     pub fn vertexAt(self: *Builder, at: geometry.PointIndex) Error!types.VertexIndex {
         return self.body.addVertex(.{ .point = at }) catch |e| return self.fail(e);
     }

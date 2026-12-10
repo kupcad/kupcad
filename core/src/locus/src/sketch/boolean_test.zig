@@ -73,6 +73,22 @@ const RIM_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 1e3, 2e3 }, .{ 3e5, -3e5 } };
 /// zone to rounding in every placement, a lens).
 const DIP_SQUARE = [_]Vec2{ .{ -1, -1 }, .{ 1, -1 }, .{ 1, 0 }, .{ -1, 0 } };
 const DIP_SEAM_TURN: f64 = 1;
+/// The test of a seam deciding nothing (`check.Smooth`): a triangle's tip this many zones
+/// above a unit disc's seam (its circle's +x point, where the build splits an arc, D7),
+/// between the zone and twice it (the minimum feature size), the triangle running out
+/// `RIM_REACH` from it `RIM_HALF_WIDTH` either side; the disc's own seams turned by each
+/// of `SEAM_TURNS` first, so the build's seam and the disc's halves' ends part.
+const SEAM_TIP_ZONES = [_]f64{ 1.01, 1.5, 1.99 };
+const SEAM_TURNS = [_]f64{ 0, PI / 2.0 };
+/// The test of an arc's ends about the seam (`check.Smooth`, `Builder.seamVertex`): how
+/// many zones before and after the seam of a unit circle its ends lie, along it: within
+/// the zone of the seam (the build takes the end as on it, no seam vertex) or past it (a
+/// seam vertex the zone or less from an end), the arc longer than twice the zone, each
+/// made; and an arc 1.5 zones long across the seam, refused `edge_too_short`.
+const SEAM_ENDS = [_][2]f64{ .{ 0.9, 1.15 }, .{ 0.5, 1.6 }, .{ 1.1, 1.0 }, .{ 1.0, 1.1 }, .{ 0.75, 0.75 } };
+/// Where the rest of that outline runs, from the arc's end: out to the point opposite
+/// the seam twice the radius from the centre, and back.
+const SEAM_FAR: f64 = 2;
 /// The most rings and points `drawnSheet` takes.
 const MOST_RINGS: usize = 4;
 const MOST_DRAWN: usize = 32;
@@ -793,6 +809,90 @@ test "sketch booleans: a disc's bottom dipping the zone under a square's top to 
             // Within the zone the lens is no region: the square whole
             if (zones < 1) try testing.expectApproxEqRel(@as(f64, 2), a, 1e-12);
             if (area) |want| try testing.expectApproxEqRel(want, a, 1e-12) else area = a;
+        };
+    }
+}
+
+test "sketch booleans: a triangle's tip between one and two zones from a disc's seam is united alike in place, turned, mirrored and moved whole, the seam deciding nothing (Leo 2026-12-10)" {
+    // The build splits the union's arc at its circle's +x point (D7), a vertex the tip's
+    // height from the tip: taken for a feature, the edge between was refused
+    // `edge_too_short` in place, mirrored in y and 3e5 out, and made mirrored in x and
+    // turned 0.3, where the seam lay by the circle's other side
+    talloc.begin();
+    defer talloc.end();
+    for (SEAM_TURNS) |seam_turn| for (SEAM_TIP_ZONES) |zones| {
+        const d = zones * tol.zone;
+        const triangle = [_]Vec2{ .{ 1, d }, .{ 1 + RIM_REACH, d - RIM_HALF_WIDTH }, .{ 1 + RIM_REACH, d + RIM_HALF_WIDTH } };
+        var area: ?f64 = null;
+        for (RIM_SHIFTS) |shift| for ([_]f64{ 0, PI / 2.0, 0.3 }) |turn_by| for ([_]?vec.Vec3{ null, vec.X3, vec.Y3 }) |mirror_in| {
+            errdefer std.debug.print("seams turned {d}, {d} zones, moved {any}, turned {d}, mirrored in {any}\n", .{ seam_turn, zones, shift, turn_by, mirror_in });
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            const mirror = if (mirror_in) |n| mat.Affine.mirror(n) else mat.Affine.identity;
+            const move = mat.Affine.translate(.{ shift[0], shift[1], 0 }).compose(&mat.Affine.rotate(vec.Z3, turn_by).compose(&mirror));
+            const place_disc = move.compose(&mat.Affine.rotate(vec.Z3, seam_turn));
+            var disc0 = try primitives.circle(talloc.allocator(), tol, 1, &diag);
+            defer disc0.deinit();
+            var triangle0 = try primitives.polygon(talloc.allocator(), tol, &triangle, &diag);
+            defer triangle0.deinit();
+            var disc = try transform.transform(talloc.allocator(), &disc0, &place_disc, .{}, &diag);
+            defer disc.deinit();
+            var tri = try transform.transform(talloc.allocator(), &triangle0, &move, .{}, &diag);
+            defer tri.deinit();
+            var sheet = try boolean.boolean(talloc.allocator(), &.{ &disc, &tri }, .@"union", .{}, &diag);
+            defer sheet.deinit();
+            var report = try check.run(talloc.allocator(), &sheet, .global);
+            defer report.deinit(talloc.allocator());
+            try testing.expect(report.ok());
+            const a = try areaOf(&sheet);
+            if (area) |want| try testing.expectApproxEqRel(want, a, 1e-9) else area = a;
+        };
+    };
+}
+
+test "even-odd fill of edges: an arc whose ends lie about its circle's seam is measured between its ends, made or refused alike in place, turned, mirrored and moved whole (Leo 2026-12-10)" {
+    // The build took an end within the zone of the seam as on it, and the length rule then
+    // measured the arc from the seam: 2.05e-5 between its ends, 1.15e-5 from the seam,
+    // refused `edge_too_short` where the seam lay there and made turned 0.5; and a seam
+    // vertex the zone to rounding from an end was refused `at_tolerance` by the interner
+    talloc.begin();
+    defer talloc.end();
+    const overlay_mod = @import("overlay.zig");
+    for (SEAM_ENDS) |ends| {
+        const before = ends[0] * tol.zone;
+        const after = ends[1] * tol.zone;
+        const made = before + after > 2 * tol.zone;
+        for (RIM_SHIFTS) |shift| for ([_]f64{ 0, 0.5, PI / 2.0 }) |turn_by| for ([_]bool{ false, true }) |mirrored| {
+            errdefer std.debug.print("ends {any} zones about the seam, moved {any}, turned {d}, mirrored {}\n", .{ ends, shift, turn_by, mirrored });
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            const mirror = if (mirrored) mat.Affine.mirror(vec.X3) else mat.Affine.identity;
+            const move = mat.Affine.translate(.{ shift[0], shift[1], 0 }).compose(&mat.Affine.rotate(vec.Z3, turn_by).compose(&mirror));
+            const at = struct {
+                fn point(m: *const mat.Affine, p: Vec2) Vec2 {
+                    const q = m.point(.{ p[0], p[1], 0 });
+                    return .{ q[0], q[1] };
+                }
+            };
+            const a = at.point(&move, .{ @cos(-before), @sin(-before) });
+            const b = at.point(&move, .{ @cos(after), @sin(after) });
+            const far = at.point(&move, .{ -SEAM_FAR, 0 });
+            const outline = [_]overlay_mod.InputEdge{
+                .{ .a = a, .b = b, .arc = .{ .c = at.point(&move, .{ 0, 0 }), .r = 1, .ccw = !mirrored } },
+                .{ .a = b, .b = far },
+                .{ .a = far, .b = a },
+            };
+            const sheet = boolean.evenOddEdges(talloc.allocator(), tol, &.{&outline}, &diag);
+            if (!made) {
+                try testing.expectError(error.Degenerate, sheet);
+                try testing.expectEqual(.edge_too_short, diag.first().?.code);
+                continue;
+            }
+            var body = try sheet;
+            defer body.deinit();
+            var report = try check.run(talloc.allocator(), &body, .global);
+            defer report.deinit(talloc.allocator());
+            try testing.expect(report.ok());
         };
     }
 }
