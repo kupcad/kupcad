@@ -726,7 +726,17 @@ vertices' gaps, not the zone; Hoffmann–Hopcroft–Karasick ask 3ε), else the 
 refused before any interference is decided (`below_feature_size`, `pipeline.featureSize`
 over `overlap.nearest`, D27's band about the limit; Stroud p.466, as ACIS refuses a body
 below its resolution; Leo, 2026-11-15, in place of refusals the paves added find by find
-where the other operand reached such a pair, and costing about 3% of a boolean). A body
+where the other operand reached such a pair, and costing about 3% of a boolean). Two
+edges' distance there is their least over both segments: their common perpendicular
+where it meets both inside them, else an end of one against the other
+(`distance.segmentSegment`, each end's foot by `incidence.segmentFoot`, the segments
+taken lesser end first; OCCT's `Extrema_ExtCC` adds the trimmed curves' bounds to the
+extrema of their lines). RTCD's solve with its clamp and recompute (§5.1.9) found a side's
+least only from the side it started on, and for two edges parallel to rounding (its
+denominator 0, the first's start taken) measured from whichever end the edge began at:
+a union's edge sloping 2e-9 over the other's, 4.0001e-5 apart at the nearer end and
+4.0002e-5 at the farther, at the minimum to rounding in place and apart mirrored (find
+im, 2026-12-10). A body
 may be nearer: an operation's result is one (the overlap rules warn, `features_near`, and
 a boolean's report keeps its result's nearest pair), which the next boolean refuses
 (research/consistent-tolerances.md). Such a result may also touch itself within the

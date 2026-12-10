@@ -26,6 +26,8 @@ const traverse = @import("../topology/traverse.zig");
 const bvh_mod = @import("../spatial/bvh.zig");
 const tessellate = @import("../mesh/tessellate.zig");
 const in_face = @import("in_face.zig");
+const incidence = @import("../geometry/incidence.zig");
+const planar_faces = @import("../intersect/planar_faces.zig");
 const Vec3 = vec.Vec3;
 const Body = body_mod.Body;
 const Box3 = geometry.Box3;
@@ -282,10 +284,11 @@ pub fn triangleTriangle(a: [3]Vec3, b: [3]Vec3) Near {
         const d = vec.distance(p, q);
         if (d < best.distance) best = .{ .p = p, .q = q, .distance = d };
     }
-    // An edge against an edge
+    // An edge against an edge inside both (at an end of either, a vertex against the
+    // other triangle, asked above)
     for (0..3) |i| {
         for (0..3) |j| {
-            const near = segmentSegment(a[i], a[(i + 1) % 3], b[j], b[(j + 1) % 3]);
+            const near = commonPerpendicular(a[i], a[(i + 1) % 3], b[j], b[(j + 1) % 3]) orelse continue;
             if (near.distance < best.distance) best = near;
         }
     }
@@ -321,41 +324,69 @@ pub fn closestOnTriangle(p: Vec3, t: [3]Vec3) Vec3 {
     return vec.add(a, vec.add(vec.scale(ab, vb * denom), vec.scale(ac, vc * denom)));
 }
 
-/// The nearest points of segments `p1 q1` and `p2 q2` (RTCD §5.1.9).
+/// The nearest points of segments `p1 q1` and `p2 q2`, and their distance: the least of
+/// the segments' common perpendicular where it meets both inside them (`commonPerpendicular`)
+/// and each segment's ends against the other segment (`incidence.segmentFoot`), the four
+/// sides of the parameter square, where the least distance lies when not inside it (as
+/// OCCT's `Extrema_ExtCC` adds the trimmed curves' bounds to the extrema of their lines).
+/// RTCD §5.1.9's clamp and recompute finds a side's least only from the side its solve
+/// starts on, and two segments parallel to rounding (its denominator rounded to 0, `s = 0`
+/// taken, "arbitrary") were measured from the first one's start: an edge sloping 2e-9
+/// over its length 2 above another under half of it, nearest the other's inner end and
+/// 1e-9 farther from its outer one, measured from the outer one where the first edge
+/// started at its other end (find im: the minimum feature size to rounding in place,
+/// apart mirrored). Each segment's ends taken lesser first
+/// (`incidence.lesserFirst`) and the two segments by their lesser ends
+/// (`planar_faces.pointBefore`), so neither the arguments' order nor an edge's direction
+/// rounds the result.
 pub fn segmentSegment(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) Near {
+    const given = [2][2]Vec3{ incidence.lesserFirst(p1, q1), incidence.lesserFirst(p2, q2) };
+    const swapped = segmentBefore(given[1], given[0]);
+    const a = given[@intFromBool(swapped)];
+    const b = given[@intFromBool(!swapped)];
+    // On `a` first, on `b` second
+    var best: Near = commonPerpendicular(a[0], a[1], b[0], b[1]) orelse .{ .p = a[0], .q = b[0], .distance = std.math.inf(f64) };
+    for (a) |end| {
+        const foot = incidence.segmentFoot(b[0], b[1], end);
+        const d = vec.distance(end, foot);
+        if (d < best.distance) best = .{ .p = end, .q = foot, .distance = d };
+    }
+    for (b) |end| {
+        const foot = incidence.segmentFoot(a[0], a[1], end);
+        const d = vec.distance(end, foot);
+        if (d < best.distance) best = .{ .p = foot, .q = end, .distance = d };
+    }
+    return if (swapped) .{ .p = best.q, .q = best.p, .distance = best.distance } else best;
+}
+
+/// The common perpendicular of segments `p1 q1` and `p2 q2` where it meets both strictly
+/// inside them (RTCD §5.1.9's solve, unclamped), its foot on the first first; null when it
+/// meets either outside, or the two are parallel to rounding or a point: the least
+/// distance of the two is then at an end of one of them. A distance of two points of the
+/// segments wherever the solve's rounding puts them, so never below the least.
+pub fn commonPerpendicular(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) ?Near {
     const d1 = vec.sub(q1, p1);
     const d2 = vec.sub(q2, p2);
     const r = vec.sub(p1, p2);
     const a = vec.dot(d1, d1);
     const e = vec.dot(d2, d2);
-    const f = vec.dot(d2, r);
-    var s: f64 = 0;
-    var t: f64 = 0;
-    if (a == 0 and e == 0) {
-        // Both points
-    } else if (a == 0) {
-        t = std.math.clamp(f / e, 0, 1);
-    } else {
-        const c = vec.dot(d1, r);
-        if (e == 0) {
-            s = std.math.clamp(-c / a, 0, 1);
-        } else {
-            const b = vec.dot(d1, d2);
-            const denom = a * e - b * b;
-            s = if (denom != 0) std.math.clamp((b * f - c * e) / denom, 0, 1) else 0;
-            t = (b * s + f) / e;
-            if (t < 0) {
-                t = 0;
-                s = std.math.clamp(-c / a, 0, 1);
-            } else if (t > 1) {
-                t = 1;
-                s = std.math.clamp((b - c) / a, 0, 1);
-            }
-        }
-    }
+    const b = vec.dot(d1, d2);
+    const denom = a * e - b * b;
+    if (!(a > 0 and e > 0 and denom > 0)) return null;
+    const s = (b * vec.dot(d2, r) - vec.dot(d1, r) * e) / denom;
+    if (!(s > 0 and s < 1)) return null;
+    const t = (b * s + vec.dot(d2, r)) / e;
+    if (!(t > 0 and t < 1)) return null;
     const p = vec.addScaled(p1, d1, s);
     const q = vec.addScaled(p2, d2, t);
     return .{ .p = p, .q = q, .distance = vec.distance(p, q) };
+}
+
+/// Segment `x` (its ends lesser first) before `y`: by their lesser ends, then their
+/// greater ones (`planar_faces.pointBefore`).
+fn segmentBefore(x: [2]Vec3, y: [2]Vec3) bool {
+    if (!std.meta.eql(x[0], y[0])) return planar_faces.pointBefore(x[0], y[0]);
+    return planar_faces.pointBefore(x[1], y[1]);
 }
 
 /// Where segment `p q` crosses triangle `t`, if it does (its ends on opposite sides of

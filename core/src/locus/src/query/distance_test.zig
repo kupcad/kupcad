@@ -1,7 +1,7 @@
 //! The gap between solids on their exact geometry: boxes apart along an axis and across a
 //! corner, a box and a cylinder (the exact gap, not the polygons'), two spheres, a pin in
-//! a hollow, touching and crossing solids, the search cap; and the triangle distances the
-//! search stands on, against brute force.
+//! a hollow, touching and crossing solids, the search cap; and the triangle and segment
+//! distances the search and the overlap rules stand on, against brute force.
 
 const std = @import("std");
 const testing = std.testing;
@@ -18,6 +18,22 @@ const Vec3 = vec.Vec3;
 
 const tol = tolerance.Tolerance.fromZone(1e-5);
 const CLOSE = 1e-7;
+/// Find im's two edges (`overlap.nearest`'s pair): one sloping 2e-9 over its length 2, the
+/// other parallel to it to rounding (the solve's denominator rounds to 0) under one half,
+/// their nearest points the second's inner end (its second) and the first's middle.
+const IM_FIRST = [2]Vec3{ .{ 2.000019998000057, 4.000019999999943, 2.5 }, .{ 4.000019998000057, 4.0000200019999435, 2.5 } };
+const IM_SECOND = [2]Vec3{ .{ 4.000019999000077, 3.9999800000000567, 2.5 }, .{ 3.000020000000057, 3.9999800000000567, 2.5 } };
+/// Their least distance: the second's inner end against the first.
+const IM_LEAST: f64 = 4.000099988665795e-5;
+/// Segments drawn against brute force, and the samples along each.
+const SEGMENT_PAIRS: usize = 300;
+const SEGMENT_SAMPLES: usize = 200;
+/// How far a parallel pair's second segment starts from the first's start, at most along
+/// each axis, and how far its end is tilted off parallel for a nearly parallel pair.
+const SEGMENT_OFFSET: f64 = 1e-4;
+const SEGMENT_TILT: f64 = 1e-9;
+/// The rounding a segment distance may lie above brute force or its points' distance by.
+const SEGMENT_CLOSE: f64 = 1e-12;
 
 /// A body moved by `offset`, with its mesh at `resolution`.
 const Meshed = struct {
@@ -127,8 +143,63 @@ test "distance: the triangle distances against brute force on random pairs" {
             const q = distance.closestOnTriangle(p, b);
             brute = @min(brute, vec.distance(p, q));
         };
-        try testing.expect(near.distance <= brute + 1e-12);
+        try testing.expect(near.distance <= brute + SEGMENT_CLOSE);
         try testing.expect(brute - near.distance <= 0.25);
         try testing.expectApproxEqAbs(near.distance, vec.distance(near.p, near.q), 1e-12);
+    }
+}
+
+test "distance: two segments parallel to rounding are measured at their nearest ends, whichever end each starts at, whichever is given first, mirrored alike" {
+    // Find im: RTCD's solve, its denominator rounded to 0, took the first segment's start
+    // and measured from there, 4.0002e-5 from the second's outer end instead of 4.0001e-5
+    // from its inner one, by which end the edge started at
+    const mirrors = [_]mat.Affine{ mat.Affine.identity, mat.Affine.mirror(vec.X3), mat.Affine.mirror(vec.Y3), mat.Affine.mirror(vec.Z3) };
+    for (mirrors) |m| {
+        const a = [2]Vec3{ m.point(IM_FIRST[0]), m.point(IM_FIRST[1]) };
+        const b = [2]Vec3{ m.point(IM_SECOND[0]), m.point(IM_SECOND[1]) };
+        for (0..8) |order| {
+            const x = if (order & 1 == 0) a else .{ a[1], a[0] };
+            const y = if (order & 2 == 0) b else .{ b[1], b[0] };
+            const near = if (order & 4 == 0) distance.segmentSegment(x[0], x[1], y[0], y[1]) else distance.segmentSegment(y[0], y[1], x[0], x[1]);
+            errdefer std.debug.print("mirror {any}, order {d}: {any}\n", .{ m, order, near });
+            try testing.expectEqual(IM_LEAST, near.distance);
+            // The nearest point of the second segment its inner end
+            const on_second = if (order & 4 == 0) near.q else near.p;
+            try testing.expectEqual(b[1], on_second);
+            try testing.expectEqual(near.distance, vec.distance(near.p, near.q));
+        }
+    }
+}
+
+test "distance: the segment distances against brute force on random pairs, crossing, skew, parallel and nearly parallel" {
+    var prng = std.Random.DefaultPrng.init(0x5e65);
+    const random = prng.random();
+    for (0..SEGMENT_PAIRS) |k| {
+        const p1: Vec3 = .{ random.float(f64) * 4, random.float(f64) * 4, random.float(f64) * 4 };
+        const q1: Vec3 = .{ random.float(f64) * 4, random.float(f64) * 4, random.float(f64) * 4 };
+        // Two in three the second segment parallel to the first, one of them nearly
+        // (`SEGMENT_TILT` off), shifted
+        const parallel = k % 3 != 0;
+        const off: Vec3 = .{ random.float(f64) * 2 - 1, random.float(f64) * 2 - 1, random.float(f64) * 2 - 1 };
+        const p2 = if (parallel) vec.add(p1, vec.scale(off, SEGMENT_OFFSET)) else Vec3{ random.float(f64) * 4, random.float(f64) * 4, random.float(f64) * 4 };
+        const along = random.float(f64) * 2 - 0.5;
+        const tilt: Vec3 = if (k % 3 == 2) .{ SEGMENT_TILT, -SEGMENT_TILT, 0 } else vec.ZERO3;
+        const q2 = if (parallel) vec.add(vec.add(p2, vec.scale(vec.sub(q1, p1), along)), tilt) else Vec3{ random.float(f64) * 4, random.float(f64) * 4, random.float(f64) * 4 };
+        const near = distance.segmentSegment(p1, q1, p2, q2);
+        // Brute force: samples of each against the other's nearest point (its ends among
+        // them, where a parallel pair is nearest), never below the answer to rounding
+        var brute = std.math.inf(f64);
+        for (0..SEGMENT_SAMPLES + 1) |i| {
+            const u = @as(f64, @floatFromInt(i)) / SEGMENT_SAMPLES;
+            const on_first = vec.lerp(p1, q1, u);
+            const on_second = vec.lerp(p2, q2, u);
+            brute = @min(brute, vec.distance(on_first, distance.segmentSegment(p2, q2, on_first, on_first).p));
+            brute = @min(brute, vec.distance(on_second, distance.segmentSegment(p1, q1, on_second, on_second).p));
+        }
+        errdefer std.debug.print("pair {d}: {any} {any} {any} {any}: {any}, brute {e}\n", .{ k, p1, q1, p2, q2, near, brute });
+        try testing.expect(near.distance <= brute + SEGMENT_CLOSE);
+        try testing.expectApproxEqAbs(near.distance, vec.distance(near.p, near.q), SEGMENT_CLOSE);
+        // Either order, either direction: the same to the last bit
+        try testing.expectEqual(near.distance, distance.segmentSegment(q2, p2, q1, p1).distance);
     }
 }

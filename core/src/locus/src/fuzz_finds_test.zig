@@ -1556,6 +1556,32 @@ const IL_CLOSES: f64 = 1e-9;
 const IL_QUARTERS: usize = 4;
 const IL_FAR: Vec2 = .{ 3e5, -3e5 };
 
+/// Find im (the locus_solids session on 38602144, run 145602), as the solids fuzzer drew
+/// it: plate ∪ box ∪ box, then with a third box. The plate over `IM_PLATE` turned
+/// `IM_TINY_TURN` about `IM_PLATE_AXIS` through the grid's middle, moved `IM_PLATE_MOVE`
+/// and nudged `IM_PLATE_NUDGE`; the first box over `IM_FIRST` turned `IM_TINY_TURN` about
+/// z, moved `IM_FIRST_MOVE` and nudged `IM_FIRST_NUDGE`; the second over `IM_SECOND`
+/// nudged `IM_SECOND_NUDGE`; the third over `IM_LAST` turned `IM_LAST_TURN` about z and
+/// nudged `IM_LAST_NUDGE`. The two boxes' union keeps the first's back bottom edge,
+/// sloping 2e-9 along its length by the turn, 4.0001e-5 above the second's back edge
+/// under it (the second's corner's gap 1e-9): the minimum feature size to rounding. The
+/// family shifts the second box in y by each of `IM_SECOND_SHIFTS` (the find's, a hair
+/// past either way, and clearly under and over the minimum).
+const IM_PLATE = [2]vec.Vec3{ .{ 52, 2, 1 }, .{ 102, 52, 4 } };
+const IM_PLATE_AXIS: vec.Vec3 = .{ 1, 2, 3 };
+const IM_TINY_TURN: f64 = 1e-9;
+const IM_PLATE_MOVE: vec.Vec3 = .{ 0, 0, 1 };
+const IM_PLATE_NUDGE: vec.Vec3 = .{ 0, -1.999999855049282e-5, 0 };
+const IM_FIRST = [2]vec.Vec3{ .{ 2, 3, 3 }, .{ 4, 4, 4 } };
+const IM_FIRST_MOVE: vec.Vec3 = .{ 0, 0, -0.5 };
+const IM_FIRST_NUDGE: vec.Vec3 = .{ 2.000000005684342e-5, 1.9999999943156583e-5, 0 };
+const IM_SECOND = [2]vec.Vec3{ .{ 3, 0, 2 }, .{ 4, 4, 4 } };
+const IM_SECOND_NUDGE: vec.Vec3 = .{ 2.000000005684342e-5, -1.9999999943156583e-5, 5e-6 };
+const IM_LAST = [2]vec.Vec3{ .{ 2, 0, 0 }, .{ 4, 2, 3 } };
+const IM_LAST_TURN: f64 = 0.3;
+const IM_LAST_NUDGE: vec.Vec3 = .{ 1.9999999936026808e-5, 2.0000000063973195e-5, 0 };
+const IM_SECOND_SHIFTS = [_]f64{ 0, -2e-9, 2e-9, -5e-6, 5e-6 };
+
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
     // overlay_test.zig's case: a region whose dents meet at a vertex a rounding above
     // y = −0.5, a sliver touching it there, and a second input whose leftmost vertex lies
@@ -7020,5 +7046,98 @@ test "Fuzz solids: short edges across a sliver at a corner, short, at the collap
                 try expectSamePoints(base orelse continue, got);
             }
         }
+    }
+}
+
+/// Find im's solids (`IM_PLATE` …), the second box shifted `shift` more in y, each moved by
+/// `move` after its placement: the plate, the two boxes and the third. The caller frees
+/// them.
+fn imSolids(shift: f64, move: *const Affine, diag: *Diagnostics) ![4]Body {
+    const drawn = [4]struct { box: [2]vec.Vec3, axis: vec.Vec3, turn: f64, move: vec.Vec3, nudge: vec.Vec3 }{
+        .{ .box = IM_PLATE, .axis = vec.normalized(IM_PLATE_AXIS).?, .turn = IM_TINY_TURN, .move = IM_PLATE_MOVE, .nudge = IM_PLATE_NUDGE },
+        .{ .box = IM_FIRST, .axis = vec.Z3, .turn = IM_TINY_TURN, .move = IM_FIRST_MOVE, .nudge = IM_FIRST_NUDGE },
+        .{ .box = IM_SECOND, .axis = vec.Z3, .turn = 0, .move = vec.ZERO3, .nudge = vec.add(IM_SECOND_NUDGE, .{ 0, shift, 0 }) },
+        .{ .box = IM_LAST, .axis = vec.Z3, .turn = IM_LAST_TURN, .move = vec.ZERO3, .nudge = IM_LAST_NUDGE },
+    };
+    var solids: [4]Body = undefined;
+    var built: usize = 0;
+    errdefer for (solids[0..built]) |*body| body.deinit();
+    for (drawn) |d| {
+        var shape = try boxFrom(d.box[0], d.box[1], tol, diag);
+        defer shape.deinit();
+        var placed = try placedAbout(&shape, d.axis, d.turn, d.move, d.nudge, diag);
+        defer placed.deinit();
+        solids[built] = try transform.transform(talloc.allocator(), &placed, move, .{}, diag);
+        built += 1;
+    }
+    return solids;
+}
+
+test "Fuzz solids: two edges parallel to rounding are measured at their nearest ends, a union's edges at the minimum feature size to rounding refused as an operand mirrored as in place (find im)" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find im on 38602144 (run 145602): plate ∪ box ∪ box, then
+    // its union with a box turned 0.3 refused `at_tolerance` in place and made mirrored.
+    // The boxes' union keeps the first's back bottom edge, sloping 2e-9 by its turn,
+    // 4.000099988665795e-5 from the second's back edge under it, whose far corner's gap is
+    // 1e-9: against 4.000099998009873e-5 (twice the tolerance and that gap), the minimum
+    // feature size to rounding. The two edges' distance was RTCD's solve's, its
+    // denominator rounded to 0, taken from the first edge's start: from the second's
+    // inner end in place, from its outer end mirrored (an edge built the other way round),
+    // 4.0002e-5, apart. Their least distance is at an end, whichever it starts at
+    // (`distance.segmentSegment`): refused alike in place and mirrored in x, y and z
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var solids = try imSolids(0, &Affine.identity, &diag);
+    defer for (&solids) |*body| body.deinit();
+    const steps = [_]oracle.Step{ .{ .other = solids[1], .op = .@"union" }, .{ .other = solids[2], .op = .@"union" } };
+    var joined = try solid_boolean.tests.sound(&solids[0], &solids[1], .@"union");
+    defer joined.deinit();
+    var result = try solid_boolean.tests.sound(&joined, &solids[2], .@"union");
+    defer result.deinit();
+    try oracle.expectMirrored(&solids[0], &steps, &result, SOLID_REACH, &diag);
+    for (test_moves.MIRRORS) |mirror| {
+        var mirrored = try transform.transform(talloc.allocator(), &result, &mirror, .{}, &diag);
+        defer mirrored.deinit();
+        var last = try transform.transform(talloc.allocator(), &solids[3], &mirror, .{}, &diag);
+        defer last.deinit();
+        errdefer std.debug.print("mirror {any}\n", .{mirror});
+        try testing.expectEqual(BooleanOutcome{ .refused = .at_tolerance }, try booleanOutcome(&mirrored, &last, .@"union"));
+    }
+    try oracle.expectMirroredRefused(&solids[0], &steps, &solids[3], .@"union", &diag);
+}
+
+test "Fuzz solids: a union's edges parallel to rounding at, under and over the minimum feature size, decided alike mirrored, turned, far and either way round (find im)" {
+    talloc.begin();
+    defer talloc.end();
+    // Find im's family: the second box shifted in y by each of `IM_SECOND_SHIFTS`, every
+    // solid moved by each of the moves; the boxes' union and then the last step either
+    // way round through the solids oracles, mirrored as not, turned or far made alike or
+    // refused (D27)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (IM_SECOND_SHIFTS) |shift| {
+        var joins: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        var lasts: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("the second box shifted {e} in y, move {d}\n", .{ shift, m });
+            var solids = try imSolids(shift, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            var joined = try solid_boolean.tests.sound(&solids[0], &solids[1], .@"union");
+            defer joined.deinit();
+            joins[m] = try expectStepEitherWay(&joined, &solids[2], &diag);
+            var union_diag = Diagnostics.init(talloc.allocator());
+            defer union_diag.deinit();
+            var result = solid_boolean.pipeline.boolean(talloc.allocator(), &joined, &solids[2], .@"union", .{}, &union_diag, null) catch |err| {
+                try oracle.clean(err);
+                lasts[m] = @splat(.{ .refused = union_diag.first().?.code });
+                continue;
+            };
+            defer result.deinit();
+            lasts[m] = try expectStepEitherWay(&result, &solids[3], &diag);
+        }
+        errdefer std.debug.print("the second box shifted {e} in y: the joins {any}, the last steps {any}\n", .{ shift, joins, lasts });
+        try expectMovedAlike(&joins);
+        try expectMovedAlike(&lasts);
     }
 }

@@ -3301,6 +3301,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // run of arcs joined at smooth vertices turns no more than once, its vertices plain
         // where it laps, `Overlay.plainAlongLaps`)
         "overlay 3 2 2 6 18 11 4 18 22 6 0 4 1 11 6 7 10 14 2 13 24 4 4 0 0 1 0 0 3 0 0 1 0 1 1 0 1 1 0 1 0 0 22 1 0 1 0 2 0 23 0 8 0 0 1 2 6 23 12 5 5 6 2 7 22 4 5 11 8 0 7 2 12 13 4 4 1 1 1 3 1 1 2 1 1 2 0 3 0 0 1 3 1 2 2 8 18 0 1 9 18 7 23 4 8 5 8 2 24 15 5 4 0 2 3 19 5 6 17 7 1 1 0 2 2 1 1 3 1 1 2 1 2 0 0 2 0 1 1 3 0 1 2 1 2 8 6 23 5 7 17 5 9 14 4 19 24 1 3 10 4 13 7 8 19 10 5 13 4 7 2 0 1 2 1 0 3 0 0 2 0 0 2 0 0 1 0 1 1 2 1 3 0 0",
+        // The locus_solids session on 38602144 (im, run 145602): plate ∪ box ∪ box ∪ box,
+        // the boxes' union keeping two edges parallel to rounding the minimum feature size to
+        // rounding apart, measured from the first's start: at the nearer end in place, the
+        // farther mirrored, 1e-9 apart, refused in place and made mirrored (two segments'
+        // least distance is at an end where not inside both, `distance.segmentSegment`)
+        "solids 2 3 4 2 3 1 4 0 3 8 1 0 10 2 9 3 3 0 2 4 3 4 3 4 0 2 8 3 11 9 -1 14 0 3 0 3 4 0 4 2 4 1 3 11 10 3 16 0 1 0 2 4 0 2 0 3 0 2 3 1 9 11 0 5 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

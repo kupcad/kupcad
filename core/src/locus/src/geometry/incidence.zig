@@ -58,11 +58,17 @@ pub fn edgeGap(gap_start: f64, gap_end: f64) f64 {
 /// gap is the smaller, and a point beside the end was on the edge or not by the rounding
 /// of its foot past it (find ih, `pave.Filler.stripAt`).
 pub fn segmentDistance(p0: Vec3, p1: Vec3, q: Vec3) f64 {
+    return vec.distance(q, segmentFoot(p0, p1, q));
+}
+
+/// The point of the segment between `p0` and `p1` nearest `q` (`segmentDistance`'s),
+/// measured from the lesser end whichever is given first.
+pub fn segmentFoot(p0: Vec3, p1: Vec3, q: Vec3) Vec3 {
     const ends = lesserFirst(p0, p1);
     const d = vec.sub(ends[1], ends[0]);
     const len_sq = vec.lengthSq(d);
     const s = if (len_sq == 0) 0 else std.math.clamp(vec.dot(vec.sub(q, ends[0]), d) / len_sq, 0, 1);
-    return vec.distance(q, vec.addScaled(ends[0], d, s));
+    return vec.addScaled(ends[0], d, s);
 }
 
 /// `a` and `b`, the lesser first by x, then y, then z (`planar_faces.pointBefore`'s
