@@ -612,8 +612,8 @@ test "paves: two edges' closest points are their crossing to rounding at every a
         for (NEAR_PARALLEL_ANGLES) |theta| {
             const lines = nearParallel(place.offset, place.flip, theta, x, u);
             const s = x / 2;
-            const st = pave.closestOnLines(lines[0], lines[1], lines[2], lines[3]) orelse return error.TestUnexpectedResult;
-            const ts = pave.closestOnLines(lines[2], lines[3], lines[0], lines[1]) orelse return error.TestUnexpectedResult;
+            const st = incidence.closestOnLines(lines[0], lines[1], lines[2], lines[3]) orelse return error.TestUnexpectedResult;
+            const ts = incidence.closestOnLines(lines[2], lines[3], lines[0], lines[1]) orelse return error.TestUnexpectedResult;
             try testing.expectApproxEqAbs(s, st[0], band * (1 + s));
             try testing.expectApproxEqAbs(u, st[1], band * (1 + u));
             try testing.expectApproxEqAbs(u, ts[0], band * (1 + u));
@@ -622,8 +622,8 @@ test "paves: two edges' closest points are their crossing to rounding at every a
         // Parallel to the cross product's rounding: no crossing either way round
         for (PARALLEL_TO_ROUNDING_ANGLES) |theta| {
             const lines = nearParallel(place.offset, place.flip, theta, x, u);
-            try testing.expect(pave.closestOnLines(lines[0], lines[1], lines[2], lines[3]) == null);
-            try testing.expect(pave.closestOnLines(lines[2], lines[3], lines[0], lines[1]) == null);
+            try testing.expect(incidence.closestOnLines(lines[0], lines[1], lines[2], lines[3]) == null);
+            try testing.expect(incidence.closestOnLines(lines[2], lines[3], lines[0], lines[1]) == null);
         }
     };
 }

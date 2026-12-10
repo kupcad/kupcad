@@ -779,8 +779,9 @@ test "band: an edge passing square beside another's end with no gap, the two edg
     // Edge–edge read the lines' crossing past either segment's end as no meeting: refused
     // `edge_too_short` with the crossing at the end and a rounding before it, made a
     // rounding past it in place and refused far out (3e5), where the placement's rounding
-    // takes it to the end. Each segment is read to its ends as along it (`pave.closestOnSegments`, as
-    // vertex–edge reads one, find ih): refused in every frame
+    // takes it to the end. Each segment is read to its ends as along it
+    // (`incidence.segmentsNearest`, as vertex–edge reads one, find ih): refused in every
+    // frame
     var box = try matrix.gapped(tol.zone, BESIDE_GAP);
     defer box.deinit();
     for ([_]f64{ -1e-15, 0, 1e-15 }) |lift| {

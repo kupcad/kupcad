@@ -394,28 +394,16 @@ pub fn segmentSegment(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) Near {
 }
 
 /// The common perpendicular of segments `p1 q1` and `p2 q2` where it meets both strictly
-/// inside them, its foot on the first first; null when it meets either outside, or the
-/// two are parallel to rounding or a point: the least distance of the two is then at an
-/// end of one of them. A distance of two points of the segments wherever the solve's
-/// rounding puts them, so never below the least. Solved about each segment's middle along
-/// its half (`m + u·h`, `|u| < 1` inside), by the cross product of the halves
-/// (`incidence.closestOnLines`), so that neither the arguments' order nor a segment's direction
-/// nor a mirror or a quarter turn rounds it: the middle is the same sum either way round,
-/// a half run the other way is negated exactly, and with it its parameter. From each
-/// segment's start (RTCD §5.1.9's closed form, its denominator `|d1|²|d2|² − (d1·d2)²`)
-/// it rounded by which end was first, and for segments 1e-9 apart and parallel to 1e-9
-/// that denominator's cancellation decided whether the perpendicular fell inside both:
-/// inside in place, outside mirrored in x, and the distance an end's 2.5e-11 more (find A).
+/// inside them, its foot on the first first, and its length; null when it meets either
+/// outside, or the two are parallel to rounding or a point: the least distance of the two
+/// is then at an end of one of them. A distance of two points of the segments wherever the
+/// solve's rounding puts them, so never below the least. The paves' solve about the
+/// segments' middles (`incidence.commonPerpendicular`, `segmentsNearest`'s inside
+/// candidate), so neither the arguments' order nor a segment's direction nor a mirror or
+/// a quarter turn rounds it (find A).
 pub fn commonPerpendicular(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) ?Near {
-    const m1 = vec.scale(vec.add(p1, q1), 0.5);
-    const m2 = vec.scale(vec.add(p2, q2), 0.5);
-    const h1 = vec.scale(vec.sub(q1, p1), 0.5);
-    const h2 = vec.scale(vec.sub(q2, p2), 0.5);
-    const along = incidence.closestOnLines(m1, h1, m2, h2) orelse return null;
-    if (!(@abs(along[0]) < 1 and @abs(along[1]) < 1)) return null;
-    const p = vec.addScaled(m1, h1, along[0]);
-    const q = vec.addScaled(m2, h2, along[1]);
-    return .{ .p = p, .q = q, .distance = vec.distance(p, q) };
+    const c = incidence.commonPerpendicular(p1, q1, p2, q2) orelse return null;
+    return .{ .p = c[0], .q = c[1], .distance = vec.distance(c[0], c[1]) };
 }
 
 /// Segment `x` (its ends lesser first) before `y`: by their lesser ends, then their

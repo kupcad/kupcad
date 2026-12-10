@@ -33,7 +33,6 @@ const incidence = @import("geometry/incidence.zig");
 const curves = @import("geometry/curves.zig");
 const surfaces = @import("geometry/surfaces.zig");
 const distance = @import("query/distance.zig");
-const pave = @import("boolean/pave.zig");
 const overlay = @import("sketch/overlay.zig");
 const talloc = @import("test_alloc.zig");
 const Diagnostics = @import("diagnostics.zig").Diagnostics;
@@ -694,41 +693,60 @@ test "symmetry: lines and planes the same, either way round, their points in eit
 }
 
 // ---------------------------------------------------------------------------------------
-// pave
+// The paves' edge–edge: closest points of two lines and of two segments (incidence)
 
-test "symmetry: the paves' closest points of two lines, swapped, reversed, mirrored and turned; of two segments, mirrored and turned" {
+fn sameSegmentsNear(a: incidence.SegmentsNear, b: incidence.SegmentsNear) bool {
+    return a.parallel == b.parallel and same(a.distance, b.distance) and sameVec(a.p, b.p) and sameVec(a.q, b.q);
+}
+
+test "symmetry: the paves' closest points of two lines and of two segments, swapped, reversed, mirrored and turned" {
     var prng = std.Random.DefaultPrng.init(SEED +% 5);
     const g: Gen = .{ .r = prng.random() };
     var lines_swap: Check = .{ .name = "closestOnLines: swapped" };
     var lines_rev: Check = .{ .name = "closestOnLines: a direction reversed" };
     var lines_exact: Check = .{ .name = "closestOnLines: mirrored or turned about z" };
-    var segs_exact: Check = .{ .name = "closestOnSegments: mirrored or turned about z" };
+    var segs_swap: Check = .{ .name = "segmentsNearest: swapped" };
+    var segs_rev: Check = .{ .name = "segmentsNearest: either segment or both reversed" };
+    var segs_exact: Check = .{ .name = "segmentsNearest: mirrored or turned about z" };
+    var segs_rounding: Check = .{ .name = "segmentsNearest: far out or turned about x, the distance" };
     for (SHAPES) |shape| for (PLACEMENTS) |placement| for (0..CASES) |_| {
         const s = segmentPair(g, shape, placement);
         const p = s[0];
         const d = vec.sub(s[1], s[0]);
         const q = s[2];
         const e = vec.sub(s[3], s[2]);
-        const l = pave.closestOnLines(p, d, q, e);
-        const lsw = pave.closestOnLines(q, e, p, d);
+        const l = incidence.closestOnLines(p, d, q, e);
+        const lsw = incidence.closestOnLines(q, e, p, d);
         lines_swap.expect((l == null) == (lsw == null) and (l == null or (same(l.?[0], lsw.?[1]) and same(l.?[1], lsw.?[0]))), "{any}: {any} against {any}", .{ s, l, lsw });
-        const lrev = pave.closestOnLines(p, vec.neg(d), q, e);
+        const lrev = incidence.closestOnLines(p, vec.neg(d), q, e);
         lines_rev.expect((l == null) == (lrev == null) and (l == null or (same(l.?[0], -lrev.?[0]) and same(l.?[1], lrev.?[1]))), "{any}: {any} against {any}", .{ s, l, lrev });
         for (EXACT) |m| {
-            const lx = pave.closestOnLines(m.apply(p), m.apply(d), m.apply(q), m.apply(e));
+            const lx = incidence.closestOnLines(m.apply(p), m.apply(d), m.apply(q), m.apply(e));
             lines_exact.expect((l == null) == (lx == null) and (l == null or (same(l.?[0], lx.?[0]) and same(l.?[1], lx.?[1]))), "{t} {any}: {any} against {any}", .{ m, s, l, lx });
         }
-        // Mirrored and turned alone: the segments' order and direction, and a move that
-        // rounds, change more than the last bits where the two are nearly parallel (the
-        // lines' parameters each rounded apart, both on the segments, returned as they
-        // are)
-        const c = pave.closestOnSegments(p, d, q, e) orelse continue;
+        // Every rewrite that rounds nothing, bit for bit: each segment read from its middle,
+        // the ties at their centroid
+        const r = incidence.segmentsNearest(s[0], s[1], s[2], s[3]);
+        const sw = incidence.segmentsNearest(s[2], s[3], s[0], s[1]);
+        segs_swap.expect(sw.parallel == r.parallel and same(r.distance, sw.distance) and sameVec(r.p, sw.q) and sameVec(r.q, sw.p), "{any}: {any} against {any}", .{ s, r, sw });
+        for ([_][4]Vec3{ .{ s[1], s[0], s[2], s[3] }, .{ s[0], s[1], s[3], s[2] }, .{ s[1], s[0], s[3], s[2] } }) |x| {
+            const rx = incidence.segmentsNearest(x[0], x[1], x[2], x[3]);
+            segs_rev.expect(sameSegmentsNear(r, rx), "{any}: {any} against {any}", .{ x, r, rx });
+        }
         for (EXACT) |m| {
-            const cx = pave.closestOnSegments(m.apply(p), m.apply(d), m.apply(q), m.apply(e));
-            segs_exact.expect(cx != null and same(c[0], cx.?[0]) and same(c[1], cx.?[1]), "{t} {any}: {any} against {any}", .{ m, s, c, cx });
+            const x = moved(4, m, s);
+            var rx = incidence.segmentsNearest(x[0], x[1], x[2], x[3]);
+            rx.p = m.back(rx.p);
+            rx.q = m.back(rx.q);
+            segs_exact.expect(sameSegmentsNear(r, rx), "{t} {any}: {any} against {any}", .{ m, s, r, rx });
+        }
+        for (ROUNDING) |m| {
+            const x = movedRounding(4, m, s);
+            const rx = incidence.segmentsNearest(x[0], x[1], x[2], x[3]);
+            segs_rounding.expect(nearToRounding(r.distance, rx.distance, &x), "{t} {any}: {e} against {e}", .{ m, s, r.distance, rx.distance });
         }
     };
-    try expectAll(&.{ lines_swap, lines_rev, lines_exact, segs_exact });
+    try expectAll(&.{ lines_swap, lines_rev, lines_exact, segs_swap, segs_rev, segs_exact, segs_rounding });
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1491,4 +1509,38 @@ test "symmetry find C: two vertices with gaps 9e-6 and 6e-6 are apart one way ro
     errdefer std.debug.print("{any} against {any}\n", .{ decide.merged(d, 9e-6, 6e-6), decide.merged(d, 6e-6, 9e-6) });
     try testing.expectEqual(std.meta.activeTag(decide.merged(d, 9e-6, 6e-6)), std.meta.activeTag(decide.merged(d, 6e-6, 9e-6)));
     try testing.expectEqual(std.meta.activeTag(decide.edgesMeet(d, 9e-6, 6e-6)), std.meta.activeTag(decide.edgesMeet(d, 6e-6, 9e-6)));
+}
+
+// ---------------------------------------------------------------------------------------
+// Find D (the symmetry audit, 2026-12-10): the paves' closest points of two segments
+// nearly parallel were the lines' parameters each rounded apart
+
+test "symmetry find D: two segments on one line, one tilted 1e-13, overlap and are read 9.1e-3 apart (segmentsNearest, was closestOnSegments)" {
+    // The second along the first's line from 0.9 to -0.1 of it, its end lifted 1e-13 in z:
+    // the lines' parameters (0.9029, 0.0016) both on the segments and were returned, the
+    // points 9.1e-3 apart where the segments touch (segmentSegment: 0)
+    const p: Vec3 = .{ 0.2, -0.1, 0 };
+    const d: Vec3 = .{ 0, 1.4, 1.5 };
+    const q: Vec3 = .{ 0.2, 1.16, 1.35 };
+    const q_end: Vec3 = .{ 0.2, -0.24, -0.15 + 1e-13 };
+    const near = incidence.segmentsNearest(p, vec.add(p, d), q, q_end);
+    const gap = vec.distance(near.p, near.q);
+    const least = distance.segmentSegment(p, vec.add(p, d), q, q_end).distance;
+    const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{ p, vec.add(p, d), q, q_end }) };
+    errdefer std.debug.print("{any}: gap {e}, least {e}\n", .{ near, gap, least });
+    try testing.expect(!near.parallel);
+    try testing.expectEqual(std.meta.activeTag(decide.edgesMeet(least, 0, 0)), std.meta.activeTag(decide.edgesMeet(gap, 0, 0)));
+    try testing.expectEqual(std.meta.activeTag(decide.edgesMeet(least, 0, 0)), std.meta.activeTag(decide.edgesMeet(near.distance, 0, 0)));
+}
+
+test "symmetry find D: two segments swapped meet at an end on one and a rounding inside it on the other (segmentsNearest, was closestOnSegments)" {
+    // The parameters were { 0.9393025646004418, 1 }, swapped { 0.9999999999999996,
+    // 0.9393025646004418 }
+    const s = [4]Vec3{ .{ 0.006249676831911355, 1.7591766832664342, 1.636386667446827 }, .{ 0.13293698721507763, -1.1998981261115476, -0.9496201436459637 }, .{ 0.08059391068228694, 0.02271853288850604, 0.11884078161188638 }, .{ 0.1252481031423836, -1.0202832929778565, -0.792663657925032 } };
+    const c = incidence.segmentsNearest(s[0], s[1], s[2], s[3]);
+    const sw = incidence.segmentsNearest(s[2], s[3], s[0], s[1]);
+    errdefer std.debug.print("{any}, swapped {any}\n", .{ c, sw });
+    try testing.expectEqual(c.p, sw.q);
+    try testing.expectEqual(c.q, sw.p);
+    try testing.expectEqual(c.distance, sw.distance);
 }

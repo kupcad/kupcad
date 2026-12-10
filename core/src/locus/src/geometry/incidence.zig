@@ -28,6 +28,7 @@
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
+const predicates = @import("../math/predicates.zig");
 const canonical = @import("canonical.zig");
 const curves = @import("curves.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
@@ -128,9 +129,11 @@ pub fn lineDistance(line: curves.Line, p0: Vec3, p1: Vec3, q: Vec3) f64 {
 /// the cross product a parameter carries the rounding the problem itself does, of order
 /// ε over the angle. Parallel is `|n|` zero to its rounding, D27's band at the size of its
 /// terms (`canonical.roundingAt` of `|d|·|e|`, a sine under 64 ε): the direction of `n`
-/// is then a rounding's and the crossing has no answer. Whether edges meet is not decided
-/// here but by the gap between the two points against the tolerance (`pave.crossingOf`); the
-/// common perpendicular of two segments is solved by it too (`distance.commonPerpendicular`).
+/// is then a rounding's and the crossing has no answer. Swapping the lines swaps the
+/// parameters, reversing `d` negates `s`, and a mirror or a quarter turn about z changes
+/// neither, bit for bit (each a sign or an order of terms that commute). Whether edges
+/// meet is not decided here but by the gap between their nearest points against the
+/// tolerance (`segmentsNearest`, `pave.Filler.crossingOf`).
 pub fn closestOnLines(p: Vec3, d: Vec3, q: Vec3, e: Vec3) ?[2]f64 {
     const n = vec.cross(d, e);
     const nn = vec.dot(n, n);
@@ -140,6 +143,128 @@ pub fn closestOnLines(p: Vec3, d: Vec3, q: Vec3, e: Vec3) ?[2]f64 {
     // crosses it: `s = ((q − p) × e)·n / |n|²`, `u = ((q − p) × d)·n / |n|²`
     const r = vec.sub(q, p);
     return .{ vec.dot(vec.cross(r, e), n) / nn, vec.dot(vec.cross(r, d), n) / nn };
+}
+
+/// The nearest points of two segments (`segmentsNearest`): `p` on the first, `q` on the
+/// second, `distance` apart; `parallel` when their lines are parallel to rounding
+/// (`closestOnLines` null), where the nearest points are an end's and the segments'
+/// crossing has no answer.
+pub const SegmentsNear = struct { p: Vec3, q: Vec3, distance: f64, parallel: bool };
+
+/// The nearest points of the segments between `a0` and `a1` and between `b0` and `b1`:
+/// the least of their common perpendicular, only where it meets both strictly inside
+/// them, and each segment's ends against the other segment (its nearest point there,
+/// clamped to an end), the four sides of the parameter square, where the least lies when
+/// not inside it (as OCCT's `Extrema_ExtCC` adds the trimmed curves' bounds to the
+/// extrema of their lines). The common perpendicular's points are wherever the solve's
+/// rounding puts them, so never nearer than the least: where two segments are nearly
+/// parallel (a sine just above 64 ε) each of its parameters is rounded apart on its own,
+/// the two points far from corresponding, and only an end's reading holds the least. Read
+/// as the lines' parameters wherever both fell on the segments, two segments on one line,
+/// one end lifted 1e-13, overlapped and were measured 9.1e-3 apart, the paves' edges
+/// apart where they met (the symmetry audit of 2026-12-10, find D; find im's class in
+/// `distance.segmentSegment`, the one solve now).
+///
+/// Each segment is read from its middle, `(a0 + a1)/2` along `a1 − a0` from −½ to ½
+/// (`Segment`), which neither the order of its ends nor a mirror moves: no end is the
+/// reference, by the arguments' order or by a coordinate order a mirror reverses
+/// (`lesserFirst`); an end's nearest point on the other segment is measured from that
+/// segment's end nearer it (`segmentFoot`, the one point–segment reading). The candidates
+/// the least ties exactly (a rounding's coincidence; the least itself is unique for
+/// segments not parallel) are taken together, at their centroid on each segment, each
+/// coordinate summed correctly rounded (`predicates.roundedSum`), as simplify's `settle`
+/// collapses a tied cluster: so the result is the same bit for bit with the segments
+/// swapped (its points swapped), either run the other way, or the whole mirrored or
+/// turned a quarter about z.
+pub fn segmentsNearest(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) SegmentsNear {
+    const a: Segment = .of(a0, a1);
+    const b: Segment = .of(b0, b1);
+    // At most the common perpendicular and the four ends
+    var candidates: [5][2]Vec3 = undefined;
+    var n: usize = 0;
+    const lines = closestOnLines(a.middle, a.d, b.middle, b.d);
+    if (lines) |t| if (inside(a, b, t)) |c| {
+        candidates[n] = c;
+        n += 1;
+    };
+    for (a.ends) |end| {
+        candidates[n] = .{ end, segmentFoot(b0, b1, end) };
+        n += 1;
+    }
+    for (b.ends) |end| {
+        candidates[n] = .{ segmentFoot(a0, a1, end), end };
+        n += 1;
+    }
+    var least = std.math.inf(f64);
+    for (candidates[0..n]) |c| least = @min(least, vec.distance(c[0], c[1]));
+    // The distinct candidates at the least
+    var tied: [5][2]Vec3 = undefined;
+    var m: usize = 0;
+    for (candidates[0..n]) |c| {
+        if (!(vec.distance(c[0], c[1]) == least)) continue;
+        const seen = for (tied[0..m]) |t| {
+            if (samePoint(t[0], c[0]) and samePoint(t[1], c[1])) break true;
+        } else false;
+        if (seen) continue;
+        tied[m] = c;
+        m += 1;
+    }
+    if (m == 0) return .{ .p = a.middle, .q = b.middle, .distance = vec.distance(a.middle, b.middle), .parallel = lines == null };
+    if (m == 1) return .{ .p = tied[0][0], .q = tied[0][1], .distance = least, .parallel = lines == null };
+    var centroid: [2]Vec3 = undefined;
+    var values: [5]f64 = undefined;
+    var partials: [5]f64 = undefined;
+    for (0..2) |side| for (0..3) |axis| {
+        for (tied[0..m], values[0..m]) |t, *v| v.* = t[side][axis];
+        centroid[side][axis] = predicates.roundedSum(values[0..m], &partials) / @as(f64, @floatFromInt(m));
+    };
+    return .{ .p = centroid[0], .q = centroid[1], .distance = least, .parallel = lines == null };
+}
+
+/// The common perpendicular of the segments between `a0` and `a1` and between `b0` and
+/// `b1` where it meets both strictly inside them, its foot on the first first; null where
+/// it meets either outside, or the two are parallel to rounding or a point: the least
+/// distance of the two is then at an end of one of them. `segmentsNearest`'s inside
+/// candidate, solved about the middles (`Segment`), so neither the arguments' order nor a
+/// segment's direction nor a mirror or a quarter turn rounds it. From each segment's
+/// start (RTCD §5.1.9's closed form, its denominator `|d1|²|d2|² − (d1·d2)²`) it rounded
+/// by which end was first, and for segments 1e-9 apart and parallel to 1e-9 that
+/// denominator's cancellation decided whether the perpendicular fell inside both: inside
+/// in place, outside mirrored in x (the symmetry audit of 2026-12-10, find A).
+pub fn commonPerpendicular(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) ?[2]Vec3 {
+    const a: Segment = .of(a0, a1);
+    const b: Segment = .of(b0, b1);
+    return inside(a, b, closestOnLines(a.middle, a.d, b.middle, b.d) orelse return null);
+}
+
+/// The points at parameters `t` of the lines of `a` and `b` (`closestOnLines` about their
+/// middles), where both fall strictly inside the segments; else null.
+fn inside(a: Segment, b: Segment, t: [2]f64) ?[2]Vec3 {
+    if (!(@abs(t[0]) < 0.5 and @abs(t[1]) < 0.5)) return null;
+    return .{ a.at(t[0]), b.at(t[1]) };
+}
+
+/// A segment read from its middle (`segmentsNearest`): `middle + t·d`, `t` from −½ at
+/// `ends[0]` to ½ at `ends[1]`. Its ends swapped, `d` and every `t` change sign exactly
+/// and every point is the same.
+const Segment = struct {
+    ends: [2]Vec3,
+    middle: Vec3,
+    d: Vec3,
+
+    fn of(p0: Vec3, p1: Vec3) Segment {
+        return .{ .ends = .{ p0, p1 }, .middle = vec.scale(vec.add(p0, p1), 0.5), .d = vec.sub(p1, p0) };
+    }
+
+    /// The point at `t`, strictly inside.
+    fn at(s: Segment, t: f64) Vec3 {
+        return vec.addScaled(s.middle, s.d, t);
+    }
+};
+
+/// `a` and `b` the same point (0 and −0 alike).
+fn samePoint(a: Vec3, b: Vec3) bool {
+    return a[0] == b[0] and a[1] == b[1] and a[2] == b[2];
 }
 
 /// The decisions at a tolerance, for coordinates of size `scale` at most (what their

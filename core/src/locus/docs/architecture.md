@@ -666,8 +666,12 @@ the other end's gap 5e-6, its foot at that end exactly, was on the edge in place
 refused, and mirrored, its foot a rounding past the end, off it and the union made (find
 ih, 2026-12-09); one decision, the edge's reach, read one way on both sides of the end.
 Two edges are read the same way: each reading to its nearest points, clamped to its ends
-(`pave.closestOnSegments`), so an edge passing beside another's end within the two edges'
-reach meets it there, in the end's strip, and is refused. The lines' crossing past either
+(`incidence.segmentsNearest`: the least of the common perpendicular strictly inside both
+and each end against the other, each segment read from its middle, so neither the
+operands' order, an edge's direction nor a mirror rounds it; the lines' parameters taken
+wherever both fell on the segments read two nearly parallel edges overlapping 9.1e-3
+apart, the symmetry audit's find D, 2026-12-10), so an edge passing beside another's end
+within the two edges' reach meets it there, in the end's strip, and is refused. The lines' crossing past either
 reading's end was read as no meeting whatever its gap: a wedge's edge square to a gapped
 edge 2.25e-5 beside its end with no gap (vertex–edge's reach 2e-5, the two edges' 3e-5)
 was refused with its nearest point at the end or a rounding before it, and made a
