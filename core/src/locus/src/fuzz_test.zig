@@ -3295,6 +3295,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // place and a tie moved, the middles taken (ways tie for the sketch's middles to the
         // rounding at the largest coordinate the tolerance takes, `runs.Stray.tiesWith`)
         "chain 1 3 5 3 2 6 4 2 4 3 4 4 1 1 10 2 5 1 1 10 3 5 4 3 4 1 6 3 2 4 4 1",
+        // The locus_overlay nightly (il, run 48435490361): an arc given in two pieces of
+        // one circle, 270° and 127°, lapping 37° past a full turn, joined at the smooth
+        // vertex between them into the lap alone, the input's area a full circle short (a
+        // run of arcs joined at smooth vertices turns no more than once, its vertices plain
+        // where it laps, `Overlay.plainAlongLaps`)
+        "overlay 3 2 2 6 18 11 4 18 22 6 0 4 1 11 6 7 10 14 2 13 24 4 4 0 0 1 0 0 3 0 0 1 0 1 1 0 1 1 0 1 0 0 22 1 0 1 0 2 0 23 0 8 0 0 1 2 6 23 12 5 5 6 2 7 22 4 5 11 8 0 7 2 12 13 4 4 1 1 1 3 1 1 2 1 1 2 0 3 0 0 1 3 1 2 2 8 18 0 1 9 18 7 23 4 8 5 8 2 24 15 5 4 0 2 3 19 5 6 17 7 1 1 0 2 2 1 1 3 1 1 2 1 2 0 0 2 0 1 1 3 0 1 2 1 2 8 6 23 5 7 17 5 9 14 4 19 24 1 3 10 4 13 7 8 19 10 5 13 4 7 2 0 1 2 1 0 3 0 0 2 0 0 2 0 0 1 0 1 1 2 1 3 0 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

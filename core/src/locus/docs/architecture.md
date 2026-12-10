@@ -1390,6 +1390,22 @@ as a table of every end, a sort of every vertex and a copy of them at each pass,
 none smooth, it made the bench's prisms 10% and its pegs 13% slower; `overlay_smooth`
 counts the work, none for lines alone).
 
+A smooth vertex's two arcs are one arc, and an arc turns less than once about its centre
+(or once exactly, ending where it starts: a whole circle, whose halves keep two vertices).
+So the arcs joined at smooth vertices, a run of them, must turn no more than once: along a
+run turning further the outline laps itself, and its vertices are plain, the outline's
+vertices as before (`Overlay.plainAlongLaps`, asked where the smooth ends are told, at the
+input's bits). An arc given in two pieces, 270° and 127° about one centre, was joined at
+the smooth vertex between them into the arc from the first's start to the second's end,
+which is the 37° of the lap: the input's area 3.65 weighed −0.77, a full circle short
+(find il, the nightly of 2026-12-10). The run is walked exactly, by `onArcStrictly` at the
+ends' bits, no angle summed: a run from `s` to `p` turning less than once goes on to `q`
+still less than once where `p` lies within the turn from `s` to `q`; past a full turn
+that turn is the lap, short of `p`. A closed run (an outline round twice in five arcs,
+every vertex smooth) is told the same from whichever arc it is walked, and its vertices
+then cut its pieces over each other as any outline's do. A sheet's runs turn once at most,
+so its seams stay smooth.
+
 A sketch boolean refuses, as the 3D booleans do, features of two of its sheets nearer than
 the minimum feature size, twice the zone, that do not meet: a vertex of one sheet and an
 edge of another it was not cut onto (`Overlay.nearAcrossInputs`), `below_feature_size`, or

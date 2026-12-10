@@ -1525,6 +1525,37 @@ const II_NUDGES = [_]?f64{ 1.9e-5, II_SECOND_NUDGE, null, null, 2.5e-5 };
 const II_BACK_IN: f64 = 2e-5;
 const II_SAME_POINT: f64 = 1e-8;
 
+/// Find il's family (the locus_overlay nightly run 48435490361): an outline's arc about
+/// the origin of radius `IL_RADIUS` given in pieces joined at smooth vertices (`IL_RUNS`:
+/// each run's first piece from `IL_START`, its pieces' turns in turns, closed back to the
+/// start by a line where the run does not close), alone and crossed near the vertex
+/// between its first two pieces by a line along the radius and by a whole circle of
+/// radius `IL_CROSSER_RADIUS` given in halves, `IL_CROSSER_SLANT` off the radius, each
+/// through the run's circle `IL_NEAR_ZONES` zones along it from that vertex; then every
+/// placement of `IL_QUARTERS` quarter turns, mirrored in x or not, moved `IL_FAR` out or
+/// not.
+const IL_RADIUS: f64 = 1;
+const IL_START: f64 = 0.3;
+const IL_RUNS = [_][]const f64{
+    // Near the find's (270° and 127°): 270° and 126°, lapping 36° past a full turn
+    &.{ 0.75, 0.35 },
+    // Lapping far past the start, and not at all
+    &.{ 0.6, 0.6 },
+    &.{ 0.5, 0.3 },
+    // A whole circle in halves, and twice round in five pieces with no plain end
+    &.{ 0.5, 0.5 },
+    &.{ 0.4, 0.4, 0.4, 0.4, 0.4 },
+};
+const IL_NEAR_ZONES = [_]f64{ 0, 0.5, 3 };
+const IL_CROSSER_RADIUS: f64 = 0.5;
+const IL_CROSSER_SLANT: f64 = std.math.pi / 3.0;
+/// How far the radial line reaches inside and outside the run's circle, in its radius.
+const IL_LINE_REACH: f64 = 0.3;
+/// How near a run's turns come to a whole number of turns to close where it starts.
+const IL_CLOSES: f64 = 1e-9;
+const IL_QUARTERS: usize = 4;
+const IL_FAR: Vec2 = .{ 3e5, -3e5 };
+
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
     // overlay_test.zig's case: a region whose dents meet at a vertex a rounding above
     // y = −0.5, a sliver touching it there, and a second input whose leftmost vertex lies
@@ -1568,6 +1599,182 @@ test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting
     try o.run();
     try expectWeighed(&o, &own_area, &perimeter);
     try expectLabels(&o, &inputs);
+}
+
+/// Runs the overlay of `inputs` and checks it against the oracle: each input's area weighed
+/// by the faces' windings, each face labelled by a point in it.
+fn expectOverlayOracle(inputs: []const []const overlay_mod.InputEdge) !void {
+    var o = overlay_mod.Overlay.init(talloc.allocator(), tol);
+    defer o.deinit();
+    var own_area: [8]f64 = @splat(0);
+    var perimeter: [8]f64 = @splat(0);
+    for (inputs, 0..) |edges_k, k| {
+        _ = try o.addInput();
+        for (edges_k) |e| {
+            try o.addEdge(e);
+            own_area[k] += greenTerm(e, edges_k[0].a) / 2;
+            perimeter[k] += edgeLength(e);
+        }
+    }
+    try o.run();
+    try expectWeighed(&o, own_area[0..inputs.len], perimeter[0..inputs.len]);
+    try expectLabels(&o, inputs);
+}
+
+test "Fuzz overlay: an arc given in two pieces that lap past a full turn keeps both turns, not the lap alone (find il)" {
+    // The locus_overlay nightly's find il (run 48435490361, run 241251 of its worker):
+    // input 2's arc about (4.375, 1.375) given as 270° from (3.25, 1.75) to (4.75, 2.5)
+    // and 127° on to (3.25, 1), the vertex between them smooth. Joined there into one
+    // given edge, the arc from (3.25, 1.75) to (3.25, 1) was the 37° lap: the input's area
+    // 3.6512 weighed −0.7667, a full circle short. Inputs 0 and 1 hold whole circles in
+    // halves and quarters, which stay smooth.
+    talloc.begin();
+    defer talloc.end();
+    const v0: Vec2 = .{ 5e-324, 1 };
+    const c0: Vec2 = .{ 5e-324, 5.5 };
+    const c2: Vec2 = .{ 4.375, 1.375 };
+    const r2 = 1.1858541225631423;
+    const inputs = [3][]const overlay_mod.InputEdge{
+        &.{
+            .{ .a = .{ 4.5, 2.75 }, .b = .{ 4.5, 5.5 } },
+            .{ .a = .{ 4.5, 5.5 }, .b = v0, .arc = .{ .c = .{ 0, 5.5 }, .r = 4.5, .ccw = false } },
+            .{ .a = v0, .b = .{ 2.75, 1.5 } },
+            .{ .a = .{ 2.75, 1.5 }, .b = .{ 2.5, 3.5 }, .arc = .{ .c = .{ 3.625, 2.625 }, .r = 1.4252192813739224, .ccw = true } },
+            .{ .a = .{ 2.5, 3.5 }, .b = .{ 3.25, 6 }, .arc = .{ .c = .{ 4.125, 4.375 }, .r = 1.845602882529175, .ccw = true } },
+            .{ .a = .{ 3.25, 6 }, .b = .{ 4.5, 2.75 }, .arc = .{ .c = .{ 2.25, 3.75 }, .r = 2.462214450449026, .ccw = true } },
+            .{ .a = .{ 0.25, 5.5 }, .b = .{ -4.592425496802574e-17, 5.25 }, .arc = .{ .c = c0, .r = 0.25, .ccw = false } },
+            .{ .a = .{ -4.592425496802574e-17, 5.25 }, .b = .{ -0.25, 5.5 }, .arc = .{ .c = c0, .r = 0.25, .ccw = false } },
+            .{ .a = .{ -0.25, 5.5 }, .b = .{ 1.5308084989341915e-17, 5.75 }, .arc = .{ .c = c0, .r = 0.25, .ccw = false } },
+            .{ .a = .{ 1.5308084989341915e-17, 5.75 }, .b = .{ 0.25, 5.5 }, .arc = .{ .c = c0, .r = 0.25, .ccw = false } },
+        },
+        &.{
+            .{ .a = .{ 6, 0 }, .b = .{ 5.5, 3.061616997868383e-17 }, .arc = .{ .c = .{ 5.75, 0 }, .r = 0.25, .ccw = true } },
+            .{ .a = .{ 5.5, 3.061616997868383e-17 }, .b = .{ 6, 0 }, .arc = .{ .c = .{ 5.75, 0 }, .r = 0.25, .ccw = true } },
+            .{ .a = .{ 5.75, 3 }, .b = .{ 1.25, 1.5 } },
+            .{ .a = .{ 1.25, 1.5 }, .b = .{ 1.75, 5.5 }, .arc = .{ .c = .{ -0.5, 3.75 }, .r = 2.850438562747845, .ccw = true } },
+            .{ .a = .{ 1.75, 5.5 }, .b = .{ 1.25, 2.75 }, .arc = .{ .c = .{ 2.1875, 4 }, .r = 1.5625, .ccw = true } },
+            .{ .a = .{ 1.25, 2.75 }, .b = .{ 0, 1.75 }, .arc = .{ .c = .{ 0.875, 1.9375 }, .r = 0.8948638164547721, .ccw = false } },
+            .{ .a = .{ 0, 1.75 }, .b = .{ 3, 3.25 } },
+            .{ .a = .{ 3, 3.25 }, .b = .{ 5.75, 3 }, .arc = .{ .c = .{ 4.5, 4.5 }, .r = 1.9525624189766635, .ccw = true } },
+        },
+        &.{
+            .{ .a = .{ 4.500000000000001, 0 }, .b = .{ 2.25, 4.5 }, .arc = .{ .c = .{ 4.5, 2.8125 }, .r = 2.8125, .ccw = false } },
+            .{ .a = .{ 2.25, 4.5 }, .b = .{ 5.75, 1 } },
+            .{ .a = .{ 5.75, 1 }, .b = .{ 1.25, 2 }, .arc = .{ .c = .{ 3, -0.75 }, .r = 3.2596012026013246, .ccw = true } },
+            .{ .a = .{ 1.25, 2 }, .b = .{ 6, 3.75 }, .arc = .{ .c = .{ 3.1875, 4.0625 }, .r = 2.829807855667943, .ccw = true } },
+            .{ .a = .{ 6, 3.75 }, .b = .{ 1, 0 } },
+            .{ .a = .{ 1, 0 }, .b = .{ 0.75, 4.75 } },
+            .{ .a = .{ 0.75, 4.75 }, .b = .{ 1.5, 4.25 }, .arc = .{ .c = .{ 1.375, 4.875 }, .r = 0.6373774391990981, .ccw = false } },
+            .{ .a = .{ 1.5, 4.25 }, .b = .{ 4.500000000000001, 0 }, .arc = .{ .c = .{ 4.0625, 2.875 }, .r = 2.9080975310329604, .ccw = true } },
+            .{ .a = .{ 1.5, 5.75 }, .b = .{ 1.75, 4.25 } },
+            .{ .a = .{ 1.75, 4.25 }, .b = .{ 2.25, 3.5 } },
+            .{ .a = .{ 2.25, 3.5 }, .b = .{ 4.750000000000001, 6 } },
+            .{ .a = .{ 4.750000000000001, 6 }, .b = .{ 0.75, 2.5 } },
+            .{ .a = .{ 0.75, 2.5 }, .b = .{ 3.25, 1.75 } },
+            .{ .a = .{ 3.25, 1.75 }, .b = .{ 4.75, 2.5 }, .arc = .{ .c = c2, .r = r2, .ccw = true } },
+            .{ .a = .{ 4.75, 2.5 }, .b = .{ 3.25, 1 }, .arc = .{ .c = c2, .r = r2, .ccw = true } },
+            .{ .a = .{ 3.25, 1 }, .b = .{ 1.5, 5.75 } },
+        },
+    };
+    try expectOverlayOracle(&inputs);
+}
+
+/// A placement of find il's family: mirrored in x, turned `quarters` quarter turns
+/// exactly, moved by `at`.
+const IlPlacement = struct {
+    mirrored: bool,
+    quarters: usize,
+    at: Vec2,
+
+    fn point(self: IlPlacement, p: Vec2) Vec2 {
+        var q = p;
+        if (self.mirrored) q[0] = -q[0];
+        for (0..self.quarters) |_| {
+            const was = q;
+            q = .{ -was[1], was[0] };
+        }
+        return vec.add2(q, self.at);
+    }
+
+    fn edge(self: IlPlacement, e: overlay_mod.InputEdge) overlay_mod.InputEdge {
+        var placed: overlay_mod.InputEdge = .{ .a = self.point(e.a), .b = self.point(e.b) };
+        if (e.arc) |arc| placed.arc = .{ .c = self.point(arc.c), .r = arc.r, .ccw = arc.ccw != self.mirrored };
+        return placed;
+    }
+};
+
+fn ilOnCircle(c: Vec2, r: f64, turn: f64) Vec2 {
+    const angle = 2 * std.math.pi * turn;
+    return .{ c[0] + r * @cos(angle), c[1] + r * @sin(angle) };
+}
+
+test "Fuzz overlay: arcs of one circle joined at smooth vertices weigh their own area lapping or not, crossed by a line or an arc near the joint, mirrored, turned and far (find il's family)" {
+    // A smooth vertex's arcs are one arc, and an arc turns less than once: a run of them
+    // turning further laps itself, and its vertices are plain. The run's pieces share their
+    // ends' bits and their circle, so the vertices between them are smooth wherever the
+    // run lies; the crossers meet the run's circle on the vertex between its first two
+    // pieces, half a zone along from it (the crossing's vertex takes the smooth one's
+    // place) and three zones along.
+    talloc.begin();
+    defer talloc.end();
+    const centre: Vec2 = .{ 0, 0 };
+    var run_edges: [8]overlay_mod.InputEdge = undefined;
+    var crosser_edges: [4]overlay_mod.InputEdge = undefined;
+    for (IL_RUNS, 0..) |turns, run| for ([_]?usize{ null, 0, 1 }) |crosser| for (IL_NEAR_ZONES) |near| for ([_]bool{ false, true }) |mirrored| for (0..IL_QUARTERS) |quarters| for ([_]Vec2{ .{ 0, 0 }, IL_FAR }) |at| {
+        if (crosser == null and near != IL_NEAR_ZONES[0]) continue;
+        errdefer std.debug.print("run {d}, crosser {?d}, {d} zones from the joint, mirrored {}, {d} quarter turns, at {any}\n", .{ run, crosser, near, mirrored, quarters, at });
+        const placed: IlPlacement = .{ .mirrored = mirrored, .quarters = quarters, .at = at };
+        // The run, closed by a line where it does not end at its start
+        var n: usize = 0;
+        var from = ilOnCircle(centre, IL_RADIUS, IL_START);
+        var turned: f64 = IL_START;
+        const start = from;
+        const arc: overlay_mod.Arc = .{ .c = centre, .r = IL_RADIUS, .ccw = true };
+        var whole: f64 = 0;
+        for (turns) |t| whole += t;
+        const closes = @abs(whole - @round(whole)) < IL_CLOSES;
+        for (turns, 0..) |t, k| {
+            turned += t;
+            const to = if (k + 1 == turns.len and closes) start else ilOnCircle(centre, IL_RADIUS, turned);
+            run_edges[n] = placed.edge(.{ .a = from, .b = to, .arc = arc });
+            n += 1;
+            from = to;
+        }
+        if (from[0] != start[0] or from[1] != start[1]) {
+            run_edges[n] = placed.edge(.{ .a = from, .b = start });
+            n += 1;
+        }
+        // The crosser through the circle `near` zones along from the joint
+        const joint_turn = IL_START + turns[0];
+        const meet = ilOnCircle(centre, IL_RADIUS, joint_turn + near * tol.zone / (2 * std.math.pi * IL_RADIUS));
+        var m: usize = 0;
+        if (crosser) |kind| {
+            const out = vec.scale2(meet, 1 / IL_RADIUS);
+            const along: Vec2 = .{ -out[1], out[0] };
+            if (kind == 0) {
+                // A thin triangle whose first side lies along the radius through the meeting
+                const inside = vec.addScaled2(meet, out, -IL_LINE_REACH * IL_RADIUS);
+                const outside = vec.addScaled2(meet, out, IL_LINE_REACH * IL_RADIUS);
+                const corner = vec.addScaled2(outside, along, IL_LINE_REACH * IL_RADIUS);
+                crosser_edges[0] = placed.edge(.{ .a = inside, .b = outside });
+                crosser_edges[1] = placed.edge(.{ .a = outside, .b = corner });
+                crosser_edges[2] = placed.edge(.{ .a = corner, .b = inside });
+                m = 3;
+            } else {
+                // A whole circle in halves through the meeting, its centre off the radius
+                const dir = vec.add2(vec.scale2(out, @cos(IL_CROSSER_SLANT)), vec.scale2(along, @sin(IL_CROSSER_SLANT)));
+                const c = vec.addScaled2(meet, dir, IL_CROSSER_RADIUS);
+                const east: Vec2 = .{ c[0] + IL_CROSSER_RADIUS, c[1] };
+                const west: Vec2 = .{ c[0] - IL_CROSSER_RADIUS, c[1] };
+                const circle: overlay_mod.Arc = .{ .c = c, .r = IL_CROSSER_RADIUS, .ccw = true };
+                crosser_edges[0] = placed.edge(.{ .a = east, .b = west, .arc = circle });
+                crosser_edges[1] = placed.edge(.{ .a = west, .b = east, .arc = circle });
+                m = 2;
+            }
+        }
+        const inputs = [2][]const overlay_mod.InputEdge{ run_edges[0..n], crosser_edges[0..m] };
+        try expectOverlayOracle(inputs[0..if (m == 0) 1 else 2]);
+    };
 }
 
 test "Fuzz solids: a union along a sloped face, its edge within the intersection tolerance of the face, stays sound moved by the chains' turns and shifts" {

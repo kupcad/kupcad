@@ -232,17 +232,18 @@ pub const Overlay = struct {
     const Given = struct { a: u32, b: u32, arc: ?Arc, input: u32 };
     /// What a vertex is to the map's decisions. A smooth one joins two arcs of one circle
     /// of one input and nothing else (a whole circle's halves, the seam a sheet splits a
-    /// circle at, D7, or an outline's arc given in two): it carries no geometry, and where
-    /// it lies is the parameterization's choice, not the shape's (a sheet's seam lies to
-    /// +x of the centre in every frame, so a turn moves the shape past it). It decides
-    /// nothing: it welds onto another input's end near it, cuts no edge near it, and takes
-    /// the place of a crossing or touch near it (`weldInputs`, `cutAt`, `sameMeeting`,
-    /// `onArcOrSmooth`, `weldCrossings`), and its two arcs are one given edge where they
-    /// can be (`joinAtSmooth`). Decided as a vertex, it was where a box's top touched two
-    /// welded discs' circle in a frame that put the seam there, on the circle, and midway
-    /// between the line and the circle where the touch was the overlay's own, 0.275 zones
-    /// apart (W3's union turned a quarter, 2026-12-09). A gone one is a smooth vertex that
-    /// took another's place: no edge ends at it.
+    /// circle at, D7, or an outline's arc given in two), along a run of such arcs that
+    /// turns no more than once about the circle (`plainAlongLaps`): it carries no
+    /// geometry, and where it lies is the parameterization's choice, not the shape's (a
+    /// sheet's seam lies to +x of the centre in every frame, so a turn moves the shape past
+    /// it). It decides nothing: it welds onto another input's end near it, cuts no edge
+    /// near it, and takes the place of a crossing or touch near it (`weldInputs`, `cutAt`,
+    /// `sameMeeting`, `onArcOrSmooth`, `weldCrossings`), and its two arcs are one given
+    /// edge where they can be (`joinAtSmooth`). Decided as a vertex, it was where a box's
+    /// top touched two welded discs' circle in a frame that put the seam there, on the
+    /// circle, and midway between the line and the circle where the touch was the
+    /// overlay's own, 0.275 zones apart (W3's union turned a quarter, 2026-12-09). A gone
+    /// one is a smooth vertex that took another's place: no edge ends at it.
     const Joint = enum(u8) { plain, smooth, gone };
     /// A vertex's given ends (`joinAtSmooth`): how many, the last given edge arriving and
     /// the last leaving.
@@ -438,9 +439,10 @@ pub const Overlay = struct {
 
     /// Which ends of the added edges (`2k` edge `k`'s start, `2k + 1` its end) are smooth
     /// (`Joint`): at their exact bits, the end of one arc and the start of another of the
-    /// same input, on the same circle the same way round, and no other end. Null when none
-    /// is; with no arc, none is asked (a smooth end is two arcs' and nothing else's), and
-    /// with some, only the places arcs end at are kept, the lines' ends counted there.
+    /// same input, on the same circle the same way round, and no other end, on a run of
+    /// such arcs turning no more than once (`plainAlongLaps`). Null when none is; with no
+    /// arc, none is asked (a smooth end is two arcs' and nothing else's), and with some,
+    /// only the places arcs end at are kept, the lines' ends counted there.
     fn smoothEnds(self: *const Overlay) Error!?[]bool {
         const allocator = self.allocator;
         const added = self.added.items;
@@ -478,6 +480,9 @@ pub const Overlay = struct {
         }
         var out: ?[]bool = null;
         errdefer if (out) |o| allocator.free(o);
+        // Each arc's next across its end, where that end is smooth
+        var next: []?u32 = &.{};
+        defer allocator.free(next);
         for (added, 0..) |x, k| {
             if (x.edge.arc == null) continue;
             for ([2]Vec2{ x.edge.a, x.edge.b }, 0..) |p, side| {
@@ -492,11 +497,67 @@ pub const Overlay = struct {
                 if (out == null) {
                     out = try allocator.alloc(bool, 2 * added.len);
                     @memset(out.?, false);
+                    next = try allocator.alloc(?u32, added.len);
+                    @memset(next, null);
                 }
                 out.?[2 * k + side] = true;
+                if (side == 1) next[k] = e.starting;
             }
         }
-        return out;
+        const smooth = out orelse return null;
+        if (!try self.plainAlongLaps(smooth, next)) {
+            allocator.free(smooth);
+            return null;
+        }
+        return smooth;
+    }
+
+    /// The smooth ends of `smoothEnds` (`smooth`; `next`, each arc's next across its end
+    /// where that end is smooth) made plain along each run of arcs joined at them that
+    /// turns more than once about the circle: a smooth vertex's arcs are one arc, and an arc
+    /// turns less than once, or once exactly where it ends where it starts (a whole circle,
+    /// whose halves `joinAtSmooth` leaves two). A run turning further laps itself, and its
+    /// vertices are the outline's: an arc given in two pieces, 270° and 127° about one
+    /// centre, was joined at the vertex between them into the 37° from the first's start to
+    /// the second's end, the input's area a full circle short (find il, 2026-12-10).
+    /// Decided exactly, at the ends' bits, the same whichever arc a closed run is walked
+    /// from: a run from `s` to `p` turning less than once goes on to `q` still less than
+    /// once where `p` is within the turn from `s` to `q` (`onArcStrictly`); past a full
+    /// turn, the turn from `s` to `q` is the lap, short of `p`. Whether any end is still
+    /// smooth.
+    fn plainAlongLaps(self: *const Overlay, smooth: []bool, next: []const ?u32) Error!bool {
+        const allocator = self.allocator;
+        const added = self.added.items;
+        const walked = try allocator.alloc(bool, added.len);
+        defer allocator.free(walked);
+        @memset(walked, false);
+        // The runs from a plain end first, then the closed ones, each from any of its arcs
+        for ([_]bool{ true, false }) |open| {
+            for (added, next, 0..) |x, after, k| {
+                if (after == null or walked[k] or (open and smooth[2 * k])) continue;
+                const s = x.edge.a;
+                const arc = x.edge.arc.?;
+                var laps = false;
+                var at: u32 = @intCast(k);
+                while (next[at]) |n| : (at = n) {
+                    if (walked[n]) break;
+                    walked[at] = true;
+                    const q = added[n].edge.b;
+                    // Closing where it starts: once round exactly
+                    if (sameBits(q, s)) continue;
+                    if (!onArcStrictly(s, q, arc, added[at].edge.b)) laps = true;
+                }
+                walked[at] = true;
+                if (!laps) continue;
+                at = @intCast(k);
+                while (next[at]) |n| : (at = n) {
+                    if (!smooth[2 * at + 1]) break;
+                    smooth[2 * at + 1] = false;
+                    smooth[2 * n] = false;
+                }
+            }
+        }
+        return std.mem.indexOfScalar(bool, smooth, true) != null;
     }
 
     /// Each added edge's circle, welded as a set (null for a line). The centres within the
@@ -979,8 +1040,10 @@ pub const Overlay = struct {
     /// The given arcs of one circle joined across each smooth vertex they alone end at, one
     /// arriving and one leaving, of one input (`Joint`), where the joined arc does not end
     /// where it starts (a whole circle keeps two vertices, at its halves' ends or its
-    /// cuts); the vertex then gone. In order of the vertices, so the same whichever way the
-    /// edges were given. Only the smooth vertices' ends are counted (`smoothVertices`).
+    /// cuts); the vertex then gone. The joined arc turns less than once, as the run of
+    /// arcs it is a piece of does (`plainAlongLaps`). In order of the vertices, so the same
+    /// whichever way the edges were given. Only the smooth vertices' ends are counted
+    /// (`smoothVertices`).
     fn joinAtSmooth(self: *Overlay) Error!void {
         const smooth = try self.smoothVertices();
         if (smooth.len == 0) return;
@@ -2648,6 +2711,12 @@ const Place = union(enum) {
         };
     }
 };
+
+/// Whether `p` and `q` are one point at their exact bits, as the smooth ends are told
+/// (`Overlay.smoothEnds`).
+fn sameBits(p: Vec2, q: Vec2) bool {
+    return @as(u64, @bitCast(p[0])) == @as(u64, @bitCast(q[0])) and @as(u64, @bitCast(p[1])) == @as(u64, @bitCast(q[1]));
+}
 
 /// Of `points` listed in `by_x` (by x), the one nearest `p` within `reach` of it, the
 /// first of several as near; `NO_VERTEX` when none is.
