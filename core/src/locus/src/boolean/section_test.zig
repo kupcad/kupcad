@@ -68,6 +68,17 @@ const TAB_HEIGHTS = [_]f64{ 0, 0.5, 1.11, 1.5, 2.9 };
 const SHALLOW_BOTTOM = [_]Vec2{ .{ 0, 0 }, .{ 1, 0 }, .{ 1.2, 0.55 }, .{ 1, 1 }, .{ 0, 1 } };
 const SHALLOW_CORNER: usize = 2;
 const SHALLOW_TILTS = [_]struct { slope: f64, refused: bool }{ .{ .slope = 1e-4, .refused = true }, .{ .slope = 6.3e-5, .refused = true }, .{ .slope = 0.02, .refused = false } };
+/// A sphere's wedge (a unit half disc on the y axis, its arc bulging to +x, revolved by
+/// -1 about y) whose half disc in z = 0 is tilted about a line square to (1, 1, 0) across
+/// its arc's bulge, `BULGE_PIVOTS` from the centre (past the chord between the arc's
+/// 45° point's neighbours, the poles and the seam's vertex at 0.71), by each of
+/// `BULGE_TILTS` (rad; within the angular tolerance, the bulge over the plane beyond the
+/// zone and every vertex under it, or the other way) and `BULGE_STEEP` (past it), and
+/// moved by `BULGE_MOVES` (each keeps the plane z = 0 on itself); sliced at 0.
+const BULGE_PIVOTS = [_]f64{ 0.85, 0.9 };
+const BULGE_TILTS = [_]f64{ 1e-3, -1e-3, 5e-4 };
+const BULGE_STEEP: f64 = 0.05;
+const BULGE_MOVES = [_]Affine{ Affine.identity, Affine.rotate(vec.Z3, PI / 2.0), Affine.mirror(vec.X3), Affine.mirror(vec.Y3), Affine.translate(.{ 3e5, -3e5, 0 }) };
 const WEDGE_SLOPES = [_]f64{ 10, 20, 29 };
 const WEDGE_RISES = [_]f64{ 0.4, 0.6, 0.9, -0.4, -0.6, -0.9 };
 /// The height a wedge is sliced at.
@@ -887,6 +898,43 @@ test "slice: a face crossing the plane parallel to it within the angular toleran
         // the strip the corner on the plane by the zone moves the outline across (the zone
         // over the slope, along the prism's width)
         try testing.expectApproxEqAbs(clippedArea(&SHALLOW_BOTTOM, at / tilt.slope), try areaOf(&cut), tol.zone / tilt.slope * 1.2);
+    };
+}
+
+test "slice: a planar face crossing the plane parallel to it within the angular tolerance between its vertices, by its arc's bulge, is refused below the feature size, turned, mirrored and far (the audit of curved edges)" {
+    // `steepEnough` read a face's crossing of the plane off its vertices, as for a face of
+    // straight edges, whose heights are extreme at its corners. A face with an arc is
+    // extreme where the arc turns too: a sphere's wedge's half disc tilted 1e-3 rad about a
+    // line across its bulge, its poles and seam vertex under the plane and the bulge over
+    // it beyond the zone, crosses the plane within the angle and was traced (made), where
+    // find ea's rule refuses a face of straight edges so (`Section.curvedSides`). Past the
+    // angular tolerance it is traced and made
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const half = [_]primitives.OutlineEdge{
+        .{ .a = .{ 0, -1 }, .b = .{ 0, 1 }, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true } },
+        .{ .a = .{ 0, 1 }, .b = .{ 0, -1 } },
+    };
+    var profile = try primitives.outlines(talloc.allocator(), tol, &.{&half}, &diag);
+    defer profile.deinit();
+    var wedge = try sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Y3, -1, .{}, &diag);
+    defer wedge.deinit();
+    const across = vec.normalized(.{ -1, 1, 0 }).?;
+    for (BULGE_PIVOTS) |at| for (BULGE_TILTS ++ [_]f64{BULGE_STEEP}) |tilt| for (BULGE_MOVES, 0..) |move, m| {
+        errdefer std.debug.print("pivot {d}, tilt {d}, move {d}: {f}\n", .{ at, tilt, m, diag });
+        diag.clear();
+        const pivot = vec.scale(vec.normalized(.{ 1, 1, 0 }).?, at);
+        var tilted = try turned(&wedge, move.compose(&Affine.rotateAbout(pivot, across, tilt)));
+        defer tilted.deinit();
+        const cut = section.slice(talloc.allocator(), &tilted, 0, .{}, &diag);
+        if (tilt == BULGE_STEEP) {
+            var made = try cut;
+            defer made.deinit();
+            try testing.expect(try areaOf(&made) > 0);
+            continue;
+        }
+        try testing.expectError(error.Degenerate, cut);
+        try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
     };
 }
 

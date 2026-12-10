@@ -308,8 +308,44 @@ const Section = struct {
         const n = planar_faces.frameOf(self.body, f).?.z;
         const parallel = planar_faces.parallelPlanes(n, self.plane.n, self.tol);
         if (parallel == .apart) return;
-        const crossing: canonical.Verdict = if (sides.below and sides.above) .same else .apart;
+        const all = try self.curvedSides(f, sides);
+        const crossing: canonical.Verdict = if (all.below and all.above) .same else .apart;
         return planar_faces.refuseCrossingParallel(parallel, crossing, n, self.plane.n, self.tol, .of(.face, @backingInt(f)), self.diag);
+    }
+
+    /// Face `f`'s `sides` (its vertices', `vertexSides`) with its curved edges' turns: a
+    /// planar face's heights over the plane are greatest and least on its boundary, at a
+    /// vertex or where an arc turns (`curve_surface.heights`), each decided as a vertex's
+    /// side is (`sideAt`). By its vertices alone, a sphere's wedge's half disc tilted 1e-3
+    /// rad off the plane about a line across its arc's bulge, its corners and its seam's
+    /// vertex under the plane and the bulge over it beyond the zone, crossed the plane
+    /// parallel within the angle and was traced, where a polygon's face would have a corner
+    /// there and be refused (the audit of curved edges, 2026-12-11). A free-form edge's cut
+    /// refuses it (`cutOf`, M5).
+    fn curvedSides(self: *Section, f: types.FaceIndex, sides: Sides) Error!Sides {
+        const body = self.body;
+        var out = sides;
+        var loops = traverse.Loops.init(body, f);
+        while (loops.next() catch return corrupt(self.diag)) |l| {
+            var it = traverse.Coedges.init(body, l);
+            while (it.next() catch return corrupt(self.diag)) |c| {
+                const e = body.coedge(c).edge;
+                const edge = body.edge(e);
+                if (edge.flags.degenerate) continue;
+                const curve = body.geometry.curve(edge.curve);
+                switch (curve) {
+                    .line, .nurbs => continue,
+                    .circle, .ellipse => {},
+                }
+                const h = curve_surface.heights(curve, edge.t0, edge.t1, self.plane);
+                for ([_]f64{ h.least, h.greatest }) |height| switch (try self.sideAt(height, .of(.edge, @backingInt(e)), "a curved edge turning the zone from the slicing plane to within rounding: on it or not, either could be computed")) {
+                    .below => out.below = true,
+                    .above => out.above = true,
+                    .on => {},
+                };
+            }
+        }
+        return out;
     }
 
     /// Whether face `f` has a vertex under the plane and one over it (`sideOf`).
@@ -361,14 +397,21 @@ const Section = struct {
     fn sideOf(self: *Section, v: types.VertexIndex) Error!Side {
         const i = @backingInt(v);
         if (self.sides[i]) |side| return side;
-        const height = self.plane.height(self.body.point(v));
-        const side: Side = switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(height), self.tol.zone, self.scale)})) {
-            .same => .on,
-            .apart => if (height < 0) .below else .above,
-            .at_tolerance => |c| return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.vertex, i), .label = "a vertex the zone from the slicing plane to within rounding: on it or not, either could be computed", .measured = c.measured, .threshold = c.limit }),
-        };
+        const side = try self.sideAt(self.plane.height(self.body.point(v)), .of(.vertex, i), "a vertex the zone from the slicing plane to within rounding: on it or not, either could be computed");
         self.sides[i] = side;
         return side;
+    }
+
+    /// The side of the plane a point `height` over it lies on: on it within the zone, D27's
+    /// band about the zone refused (`at_tolerance`, naming `entity` with `label`), else
+    /// below or above. The one decision for a vertex (`sideOf`) and an arc's turn
+    /// (`curvedSides`).
+    fn sideAt(self: *Section, height: f64, entity: diagnostics.EntityRef, label: []const u8) Error!Side {
+        return switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(height), self.tol.zone, self.scale)})) {
+            .same => .on,
+            .apart => if (height < 0) .below else .above,
+            .at_tolerance => |c| self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = entity, .label = label, .measured = c.measured, .threshold = c.limit }),
+        };
     }
 
     /// Whether face `f`, lying in the plane along some of its edges, rises from it: a

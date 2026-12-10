@@ -1452,7 +1452,13 @@ the bottom rose by its slope from the hole's front floor edge, 1e-6 over the pla
 its vertices lay on and under it, and cancelled the hole's wall there, the outline open by
 2; find it's open case, 2026-12-10). OCCT widens a near-parallel plane–plane tolerance to
 `tol / sin a` for the same band; here the vertices, decided once with D27's band, settle the
-side and no tolerance grows. A face with a curved edge keeps the reading by its slope. A trace that is an ellipse has no sketch edge and is refused naming the face.
+side and no tolerance grows. A face with a curved edge keeps the reading by its slope. A
+planar face crossing the plane parallel to it within the angular tolerance is refused below
+the feature size (find ea's rule), its crossing read where its heights are extreme: at its
+vertices and where its arcs turn (`curvedSides`, decided as a vertex's side): by its
+vertices alone, a sphere's wedge's half disc tilted 1e-3 rad about a line across its arc's
+bulge, its corners under the plane and its bulge over it, was traced (the audit of curved
+edges, 2026-12-11). A trace that is an ellipse has no sketch edge and is refused naming the face.
 
 Three of the overlay's decisions are made once, by geometry, not by the order its inputs
 came in (audit 2026-12-04). Two circles are the same when their rims lie within the zone of
