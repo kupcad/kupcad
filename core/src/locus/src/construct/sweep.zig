@@ -31,6 +31,7 @@ const sew = @import("sew.zig");
 const primitives = @import("primitives.zig");
 const check = @import("../topology/check.zig");
 const intern_set = @import("../spatial/intern_set.zig");
+const canonical = @import("../geometry/canonical.zig");
 const Body = body_mod.Body;
 const Builder = primitives.Builder;
 const Vec3 = vec.Vec3;
@@ -291,9 +292,15 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
     // taken as radians whatever the radius: at a radius of 100 a turn 8e-6 short leaves a
     // gap 8e-4 wide and was closed, and at 1000 a wedge 8e-3 thick was no angle (the audit
     // of 2026-11-22)
+    // Each a verdict (D27): at its limit to rounding refused, `at_tolerance`, never decided
+    // by the placement's rounding of the reach
     const reach = profileReach(input, frame);
-    if (@abs(angle) * reach <= tol.xsect) return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .{ .kind = .argument }, .label = "the wedge the angle opens at the profile's largest radius", .measured = @abs(angle) * reach, .threshold = tol.xsect });
-    const turn = Turn.of(angle, reach, tol);
+    switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(angle) * reach.radius, tol.xsect, reach.scale)})) {
+        .same => return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .{ .kind = .argument }, .label = "the wedge the angle opens at the profile's largest radius", .measured = @abs(angle) * reach.radius, .threshold = tol.xsect }),
+        .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .{ .kind = .argument }, .label = "the wedge the angle opens at the profile's largest radius, the intersection tolerance to rounding", .measured = c.measured, .threshold = c.limit }),
+        .apart => {},
+    }
+    const turn = try Turn.of(angle, reach, tol, diag);
 
     // The profile with every arc across its torus's seam split there (D7)
     var profile = try splitAtTorusSeams(allocator, input, frame, tol, diag);
@@ -330,8 +337,8 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
     for (sheet.vertices.items, 0..) |v, i| {
         if (v.tombstone) continue;
         const p = sheet.geometry.point(v.point);
-        places[i] = frame.place(p);
-        if (places[i].radius <= tol.zone) {
+        places[i] = try frame.decided(p, tol, .of(.vertex, i), diag);
+        if (places[i].on_axis) {
             verts[i] = try b.vertex(frame.onAxis(places[i].axial));
             for (1..turn.splits) |k| verts[k * n_vertices + i] = verts[i];
         } else {
@@ -392,7 +399,7 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
                     const ia = @backingInt(sheet.coedgeStart(c));
                     const ib = @backingInt(sheet.coedgeEnd(c));
                     const curve = sheet.geometry.curve(edge.curve);
-                    const on_axis = places[ia].radius <= tol.zone and places[ib].radius <= tol.zone;
+                    const on_axis = places[ia].on_axis and places[ib].on_axis;
                     // The generator at each split angle: the curve turned there, between
                     // the vertices there; an edge on the axis is itself at every angle
                     for (0..turn.splits) |k| {
@@ -471,10 +478,16 @@ const Turn = struct {
     middle: ?f64,
 
     /// `reach`: the profile's largest radius, at which a turn short of the full one by no
-    /// more than the zone is the full one. The split of a long turn in two is a
-    /// construction's choice, not a verdict: its slack is the parametric tolerance.
-    fn of(angle: f64, reach: f64, tol: Tolerance) Turn {
-        const full = (geometry.TWO_PI - @abs(angle)) * reach <= tol.zone;
+    /// more than the zone is the full one; short of it by the zone to rounding refused
+    /// (`at_tolerance`, D27). The split of a long turn in two is a construction's choice,
+    /// not a verdict: its slack is the parametric tolerance.
+    fn of(angle: f64, reach: Reach, tol: Tolerance, diag: *Diagnostics) Error!Turn {
+        const short = (geometry.TWO_PI - @abs(angle)) * reach.radius;
+        const full = switch (canonical.verdict(&.{canonical.Comparison.distance(short, tol.zone, reach.scale)})) {
+            .same => true,
+            .apart => false,
+            .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .{ .kind = .argument }, .label = "a turn short of the full one by the zone at the profile's largest radius to rounding: full or not, either could be computed", .measured = c.measured, .threshold = c.limit }),
+        };
         if (full) return .{ .start = 0, .end = geometry.TWO_PI, .full = true, .splits = 2, .middle = std.math.pi };
         const start: f64 = if (angle > 0) 0 else geometry.TWO_PI + angle;
         const end: f64 = if (angle > 0) angle else geometry.TWO_PI;
@@ -525,8 +538,9 @@ const Turn = struct {
 };
 
 /// Where a point of the profile is about the axis: its distance from it along the radial
-/// direction and its coordinate along the axis.
-const Place = struct { radius: f64, axial: f64 };
+/// direction, its coordinate along the axis, the size of the coordinates both were
+/// measured among (D27's band), and whether it is on the axis (`ProfileFrame.decided`).
+const Place = struct { radius: f64, axial: f64, scale: f64, on_axis: bool };
 
 /// The profile's plane about the axis: the axis's direction, the radial direction in the
 /// plane (the side the profile lies on) and the plane's outward normal.
@@ -536,9 +550,27 @@ const ProfileFrame = struct {
     r_dir: Vec3,
     normal: Vec3,
 
-    fn place(self: ProfileFrame, p: Vec3) Place {
+    /// `p`'s distance from the axis along the radial direction and its coordinate along it.
+    fn place(self: ProfileFrame, p: Vec3) struct { radius: f64, axial: f64 } {
         const d = vec.sub(p, self.origin);
         return .{ .radius = vec.dot(d, self.r_dir), .axial = vec.dot(d, self.z) };
+    }
+
+    /// `p`'s place, on the axis within the zone of it: a vertex there sweeps a degenerate
+    /// edge (a pole, an apex), a circle centred there a sphere. The zone from the axis to
+    /// rounding is refused (`at_tolerance`, D27; `entity` names what was asked): decided
+    /// by the plain comparison, a rectangle's side 1e-5 from the axis swept a pole in place
+    /// and, moved 3e5 out whole, a hole 2e-5 across, two solids for one model (the audit
+    /// of tolerance semantics, 2026-12-10).
+    fn decided(self: ProfileFrame, p: Vec3, tol: Tolerance, entity: diagnostics.EntityRef, diag: *Diagnostics) Error!Place {
+        const at = self.place(p);
+        const scale = canonical.magnitude(&.{ p, self.origin });
+        const on_axis = switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(at.radius), tol.zone, scale)})) {
+            .same => true,
+            .apart => false,
+            .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = entity, .label = "a point of the profile the zone from the axis to rounding: on it or not, either could be computed", .measured = c.measured, .threshold = c.limit }),
+        };
+        return .{ .radius = at.radius, .axial = at.axial, .scale = scale, .on_axis = on_axis };
     }
 
     fn onAxis(self: ProfileFrame, axial: f64) Vec3 {
@@ -572,7 +604,7 @@ fn splitAtTorusSeams(allocator: std.mem.Allocator, input: *const Body, frame: Pr
             .circle => |c| c,
             .line, .ellipse, .nurbs => continue,
         };
-        if (frame.place(circle.c).radius <= tol.zone) continue;
+        if ((try frame.decided(circle.c, tol, .of(.edge, i), diag)).on_axis) continue;
         const seam_point = vec.addScaled(circle.c, frame.r_dir, circle.r);
         const t = circle.project(seam_point);
         if (!(t > e.t0 + tol.param and t < e.t1 - tol.param)) continue;
@@ -612,19 +644,26 @@ fn profileFrame(sheet: *const Body, origin: Vec3, z: Vec3, tol: Tolerance, diag:
     return fr;
 }
 
+/// The profile's largest distance from the axis, and the size of the coordinates it was
+/// measured among (D27's band).
+const Reach = struct { radius: f64, scale: f64 };
+
 /// The profile's largest distance from the axis: over its vertices, and over the corners
 /// of the boxes of its edges that are not lines (a bound on an arc's bulge).
-fn profileReach(sheet: *const Body, frame: ProfileFrame) f64 {
-    var reach: f64 = 0;
+fn profileReach(sheet: *const Body, frame: ProfileFrame) Reach {
+    var reach: Reach = .{ .radius = 0, .scale = canonical.magnitude(&.{frame.origin}) };
     for (sheet.vertices.items) |v| {
         if (v.tombstone) continue;
-        reach = @max(reach, @abs(frame.place(sheet.geometry.point(v.point)).radius));
+        const p = sheet.geometry.point(v.point);
+        reach.radius = @max(reach.radius, @abs(frame.place(p).radius));
+        reach.scale = @max(reach.scale, canonical.magnitude(&.{p}));
     }
     for (sheet.edges.items) |e| {
         if (e.flags.tombstone or e.curve.kind == .line) continue;
         const box = sheet.geometry.curve(e.curve).bounds(e.t0, e.t1);
         for ([_]f64{ box.min[0], box.max[0] }) |x| for ([_]f64{ box.min[1], box.max[1] }) |y| for ([_]f64{ box.min[2], box.max[2] }) |zc| {
-            reach = @max(reach, @abs(frame.place(.{ x, y, zc }).radius));
+            reach.radius = @max(reach.radius, @abs(frame.place(.{ x, y, zc }).radius));
+            reach.scale = @max(reach.scale, canonical.magnitude(&.{.{ x, y, zc }}));
         };
     }
     return reach;
@@ -685,10 +724,10 @@ fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3
     const seam_flags: types.EdgeFlags = if (r.seam) primitives.SEAM else .{};
     const seam_regularity: types.Regularity = if (r.seam) .g1 else .c0;
     edges[0] = specOf(r.low, r.ends.bottom_a, r.ends.bottom_b);
-    edges[1] = .{ .start = r.ends.bottom_b, .end = r.ends.top_b, .curve = try directorArc(b, frame, r.place_b), .t0 = r.u0, .t1 = r.u1, .flags = if (r.place_b.radius <= tol.zone) primitives.DEGENERATE else .{}, .copy = r.ends.passage_b };
+    edges[1] = .{ .start = r.ends.bottom_b, .end = r.ends.top_b, .curve = try directorArc(b, frame, r.place_b), .t0 = r.u0, .t1 = r.u1, .flags = if (r.place_b.on_axis) primitives.DEGENERATE else .{}, .copy = r.ends.passage_b };
     edges[2] = specOf(r.high, r.ends.top_b, r.ends.top_a);
     edges[2].forward = !r.high.forward;
-    edges[3] = .{ .start = r.ends.top_a, .end = r.ends.bottom_a, .curve = try directorArc(b, frame, r.place_a), .t0 = r.u0, .t1 = r.u1, .forward = false, .flags = if (r.place_a.radius <= tol.zone) primitives.DEGENERATE else .{}, .copy = r.ends.passage_a };
+    edges[3] = .{ .start = r.ends.top_a, .end = r.ends.bottom_a, .curve = try directorArc(b, frame, r.place_a), .t0 = r.u0, .t1 = r.u1, .forward = false, .flags = if (r.place_a.on_axis) primitives.DEGENERATE else .{}, .copy = r.ends.passage_a };
     edges[0].flags = seam_flags;
     edges[2].flags = seam_flags;
     edges[0].regularity = seam_regularity;
@@ -696,7 +735,7 @@ fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3
 
     const d_axial = r.place_b.axial - r.place_a.axial;
     const d_radial = r.place_b.radius - r.place_a.radius;
-    if (curve == .line and @abs(d_axial) <= tol.zone) return planeSector(b, r, outward, edges);
+    if (curve == .line and try level(d_axial, r, tol, b.diag, "a line of the profile across the axis or oblique, its ends the zone apart along the axis to rounding")) return planeSector(b, r, outward, edges);
 
     // The parametric surfaces: u the angle, v along the generator as each kind has it,
     // read at both ends, and the generator's parameter mapped to v linearly
@@ -707,7 +746,7 @@ fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3
         // v is read off the surface record the interner gives, whose frame may be another
         // generator's on the same cylinder or cone (two collinear pieces of a profile, as
         // where an outline crosses itself): its origin is where that one's v began
-        .line => if (@abs(d_radial) <= tol.zone) {
+        .line => if (try level(d_radial, r, tol, b.diag, "a line of the profile along the axis or oblique, its ends the zone apart in their distance from it to rounding")) {
             // Along the axis: a cylinder, v the axial coordinate
             surface = b.interner.cylinder(b.allocator, g, .{ .frame = Frame.init(frame.origin, frame.r_dir, frame.z), .r = r.place_a.radius }) catch |e| return b.fail(e);
             const record = g.surface(surface).cylinder.frame;
@@ -729,9 +768,9 @@ fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3
             // Centred on the axis a sphere, off it a torus; v is the angle about the
             // circle's centre from the radial direction toward the axis, at `a` by its
             // place, at `b` by the arc's extent the way the edge runs it
-            const centre = frame.place(c.c);
+            const centre = try frame.decided(c.c, tol, .none, b.diag);
             const base = Frame.init(frame.onAxis(centre.axial), frame.r_dir, frame.z);
-            if (centre.radius <= tol.zone) {
+            if (centre.on_axis) {
                 surface = b.interner.sphere(b.allocator, g, .{ .frame = base, .r = c.r }) catch |e| return b.fail(e);
             } else {
                 surface = b.interner.torus(b.allocator, g, .{ .frame = base, .major = centre.radius, .minor = c.r }) catch |e| return b.fail(e);
@@ -750,7 +789,7 @@ fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3
             v_b = v_a + direction * (if (r.base.forward) extent else -extent);
             // A torus's v runs from 0 at the seam: an arc ending there from below is a
             // turn further on (its seam crossings were split, so it is all on one side)
-            if (centre.radius > tol.zone and @min(v_a, v_b) < -tol.param) {
+            if (!centre.on_axis and @min(v_a, v_b) < -tol.param) {
                 v_a += geometry.TWO_PI;
                 v_b += geometry.TWO_PI;
             }
@@ -773,6 +812,19 @@ fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3
     const same_sense = vec.dot(g.surface(surface).normal(u_mid, (v_a + v_b) / 2.0), Affine.rotate(frame.z, u_mid).vector(outward)) > 0;
     if ((v_b < v_a) != same_sense) reverseLoop(edges[0..SIDE_EDGES]);
     return .{ .spec = .{ .surface = surface, .same_sense = same_sense, .loops = &.{}, .uv_box = box }, .edge_count = SIDE_EDGES };
+}
+
+/// Whether a line of the profile from `r`'s `a` to its `b` keeps one coordinate about the
+/// axis within the zone, `d` their difference in it (along the axis, a plane across it; in
+/// the distance from it, a cylinder), else a cone; the zone to rounding refused
+/// (`at_tolerance`, D27, `what` saying which), as the profile's points are on the axis
+/// or not (`ProfileFrame.decided`).
+fn level(d: f64, r: RevolvedEdge, tol: Tolerance, diag: *Diagnostics, what: []const u8) Error!bool {
+    return switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(d), tol.zone, @max(r.place_a.scale, r.place_b.scale))})) {
+        .same => true,
+        .apart => false,
+        .at_tolerance => |c| diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = what, .measured = c.measured, .threshold = c.limit }),
+    };
 }
 
 /// The pcurve of a generator at angle `u` whose parameter maps to v linearly: v_a at its
@@ -821,7 +873,7 @@ fn planeSector(b: *Builder, r: RevolvedEdge, outward: Vec3, edges: []sew.EdgeSpe
 /// point of the axis sweeps a zero-radius circle, a degenerate edge's curve.
 fn directorArc(b: *Builder, frame: ProfileFrame, place: Place) Error!geometry.CurveRef {
     const centre = frame.onAxis(place.axial);
-    if (place.radius <= b.body.tol.zone) return b.pointCurve(centre);
+    if (place.on_axis) return b.pointCurve(centre);
     return b.interner.circle(b.allocator, &b.body.geometry, .{ .c = centre, .x = frame.r_dir, .y = vec.cross(frame.z, frame.r_dir), .r = place.radius }) catch |e| return b.fail(e);
 }
 

@@ -86,6 +86,17 @@ const ASKEW_LOW: Vec3 = .{ 0.1, 0, 1.5e-5 };
 /// A height between the zone and twice it: past the extrusion's old guard, an edge too
 /// short for the checker.
 const LOW_HEIGHT: f64 = 1.5e-5;
+/// The tests of a revolution's decisions at the zone (D27): how far a rectangle's side lies
+/// from the axis, a line's two ends lie apart along the axis or in their distance from it,
+/// or a turn falls short of the full one at a radius of 1, in zones; at 1 exactly each is
+/// the zone to rounding in every frame, 1e-2 zones either side clear of the band far out.
+const AXIS_ZONES = [_]f64{ 0.99, 1, 1.01 };
+/// What each decision gives within the zone and past it: a pole or a hole (the faces), a
+/// plane or a cone, a cylinder or a cone (the cone's faces, two spans), a full turn or a
+/// wedge refused.
+const AXIS_FACES_WITHIN = 6;
+const AXIS_FACES_PAST = 8;
+const AXIS_CONES_PAST = 2;
 
 /// How far into a face from its first edge the probe point sits, and how far off the face
 /// the two probes are placed (the first small against any curvature).
@@ -1092,4 +1103,78 @@ test "extrude: a disc swept askew along any direction is a valid solid of its vo
             }
         };
     }
+}
+
+/// The profile of a test of a revolution's decisions at the zone (`AXIS_ZONES`), `d` the
+/// zone times its entry, stood up in the xz plane, and the angle it is turned by: a
+/// rectangle whose side lies `d` from the axis; a quadrilateral whose bottom runs across
+/// the axis, its far end `d` up; one whose inner side runs along it, its top `d` out; a
+/// unit square on the axis turned `d` short of the full turn.
+const AxisCase = enum { side, across, along, turn };
+
+/// How many of `body`'s faces lie on cones.
+fn conesOf(body: *const Body) usize {
+    var n: usize = 0;
+    for (body.faces.items) |f| {
+        if (!f.flags.tombstone and f.surface.kind == .cone) n += 1;
+    }
+    return n;
+}
+
+fn axisProfile(case: AxisCase, d: f64, diag: *Diagnostics) !struct { profile: Body, angle: f64 } {
+    const full = 2 * std.math.pi;
+    const points: [4]vec.Vec2, const angle: f64 = switch (case) {
+        .side => .{ .{ .{ d, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ d, 1 } }, full },
+        .across => .{ .{ .{ 1, 0 }, .{ 2, d }, .{ 2, 1 }, .{ 1, 1 } }, full },
+        .along => .{ .{ .{ 1, 0 }, .{ 2, 0 }, .{ 2, 1 }, .{ 1 + d, 1 } }, full },
+        .turn => .{ .{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } }, full - d },
+    };
+    var flat = try primitives.polygon(talloc.allocator(), tol, &points, diag);
+    defer flat.deinit();
+    return .{ .profile = try stoodUp(&flat, diag), .angle = angle };
+}
+
+test "revolve: a profile's point the zone from the axis, a line's ends the zone apart about it, a turn the zone short of the full one, each to rounding, are refused at_tolerance, turned, mirrored and far; either side made alike (the audit of tolerance semantics)" {
+    // Decided by plain comparisons with the zone, a rectangle's side 1e-5 from the axis
+    // swept a pole in place and a hole 2e-5 across moved 3e5 out whole, and a bottom whose
+    // far end lay 1e-5 up swept a plane in place and a cone far out: one model, two solids
+    const transform = @import("transform.zig");
+    const test_moves = @import("../test_moves.zig");
+    const Code = @import("../diagnostics.zig").Code;
+    for (std.enums.values(AxisCase)) |case| for (AXIS_ZONES) |zones| {
+        errdefer std.debug.print("{t}, {d} zones\n", .{ case, zones });
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var made = try axisProfile(case, zones * tol.zone, &diag);
+        defer made.profile.deinit();
+        for (test_moves.MOVES) |move| {
+            errdefer std.debug.print("{s}\n", .{move.name});
+            var profile = try transform.transform(talloc.allocator(), &made.profile, &move.affine, .{}, &diag);
+            defer profile.deinit();
+            // A mirror turns the profile's normal against the axis: the axis turns too, to
+            // keep the profile on the radial side
+            const along = move.affine.vector(vec.Z3);
+            const axis = if (move.mirrored) vec.neg(along) else along;
+            const swept = sweep.revolve(talloc.allocator(), &profile, move.affine.point(vec.ZERO3), axis, made.angle, .{}, &diag);
+            if (zones == 1) {
+                try testing.expectError(error.Degenerate, swept);
+                try testing.expectEqual(Code.at_tolerance, diag.findings.items[diag.findings.items.len - 1].code);
+                continue;
+            }
+            if (case == .turn and zones > 1) {
+                // A wedge as thin as the turn leaves open: below a solid's feature size
+                try testing.expectError(error.Degenerate, swept);
+                try testing.expectEqual(Code.below_feature_size, diag.findings.items[diag.findings.items.len - 1].code);
+                continue;
+            }
+            var solid = try swept;
+            defer solid.deinit();
+            try expectValid(&solid);
+            if (case == .side) {
+                try testing.expectEqual(@as(usize, if (zones < 1) AXIS_FACES_WITHIN else AXIS_FACES_PAST), solid.counts().faces);
+            } else {
+                try testing.expectEqual(@as(usize, if (zones < 1) 0 else AXIS_CONES_PAST), conesOf(&solid));
+            }
+        }
+    };
 }

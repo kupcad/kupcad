@@ -1188,7 +1188,14 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   the zone there is the full one, and a wedge no thicker there than the intersection
   tolerance is refused (`below_feature_size`); against the parametric tolerance as
   radians, a turn 8e-6 short at a radius of 100, a gap 8e-4 wide, was closed, and a wedge
-  8e-3 thick at 1000 was no angle (2026-11-22, audit).
+  8e-3 thick at 1000 was no angle (2026-11-22, audit). Each of revolve's decisions at the
+  zone is a verdict (D27): a point on the axis (a pole, an apex; a circle's centre, a
+  sphere), a line's ends level along the axis (a plane) or in their distance from it (a
+  cylinder), a turn the full one, and the wedge at the intersection tolerance, each at its
+  limit to rounding refused `at_tolerance` (`ProfileFrame.decided`, `level`, `Turn.of`).
+  By the plain comparisons a rectangle's side 1e-5 from the axis swept a pole in place
+  and a hole 2e-5 across moved 3e5 out whole (the audit of tolerance semantics,
+  2026-12-10).
 - A profile's regions may touch at a vertex (an outline crossing itself): the line or
   circle swept from it bounds two solids, each with an edge of its own there, one per
   passage of the profile through the vertex (`sew.EdgeSpec.copy`), never one edge of
