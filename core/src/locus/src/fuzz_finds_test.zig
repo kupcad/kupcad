@@ -1708,6 +1708,26 @@ const IS_THIN_DIPS = [_]f64{ 1.6, 1.8535530082575136, 1.95 };
 const IS_WIDE_DIPS = [_]f64{ 2.05, 2.5, 3, 3.9, 5 };
 const IS_SHIFTS = [_]vec.Vec3{ vec.ZERO3, .{ 3e5, -3e5, 0 } };
 
+/// Find it (the locus_solids session on 21e4f795, run 319416), as the solids fuzzer drew
+/// it: (plate − plate) − hull. The first plate over `IT_PLATE` at zone `IT_PLATE_ZONE`,
+/// turned `IT_TURN` about x through the grid's middle and nudged `IT_PLATE_NUDGE`; the
+/// second over `IT_CUTTER` at that zone, nudged `IT_CUTTER_NUDGE`, leaving a sliver of the
+/// first under its bottom, 4e-4 thick at its front and 5e-4 at its back; the hull of
+/// `IT_HULL` (zone 1e-5) moved `IT_HULL_MOVE` and nudged `IT_HULL_NUDGE`, a hole through
+/// the sliver. The family turns the first plate by each of `IT_TURNS` and lifts the
+/// second's nudge by each of `IT_CUTTER_LIFTS` (the sliver thinner and thicker).
+const IT_PLATE = [2]vec.Vec3{ .{ -98, -98, 0 }, .{ 102, 2, 3 } };
+const IT_CUTTER = [2]vec.Vec3{ .{ -98, -98, 0 }, .{ 102, 2, 4 } };
+const IT_PLATE_ZONE: f64 = 1e-4;
+const IT_TURN: f64 = 1e-6;
+const IT_PLATE_NUDGE: vec.Vec3 = .{ 0, 1e-4, -1.9999999855049283e-4 };
+const IT_CUTTER_NUDGE: vec.Vec3 = .{ 0, 0, 1.9999999855049283e-4 };
+const IT_HULL = [_]vec.Vec3{ .{ 0, 4, 1 }, .{ 4, 3, 3 }, .{ 3, 0, 4 }, .{ 0, 0, 4 }, .{ 4, 1, 3 }, .{ 2, 0, 0 }, .{ 4, 0, 0 }, .{ 4, 2, 4 } };
+const IT_HULL_MOVE: vec.Vec3 = .{ 0, 0, -0.5 };
+const IT_HULL_NUDGE: vec.Vec3 = .{ 5e-5, -5e-5, 0 };
+const IT_TURNS = [_]f64{ IT_TURN, 1e-7, 1e-5 };
+const IT_CUTTER_LIFTS = [_]f64{ 0, -5e-5, 5e-5, 1e-4 };
+
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
     // overlay_test.zig's case: a region whose dents meet at a vertex a rounding above
     // y = −0.5, a sliver touching it there, and a second input whose leftmost vertex lies
@@ -7766,4 +7786,106 @@ test "Fuzz chains: a lens of a disc dipping under a square's top, within the int
         }
         diag.clear();
     };
+}
+
+test "Fuzz solids: a sliver's bottom parallel to the slicing plane within the angle has no trace, a hole's corners and the front edge on the plane and its back under it, either way round and mirrored (find it)" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find it on 21e4f795 (run 319416): (plate − plate) − hull.
+    // The difference of the plates is a sliver under the second's bottom, its own bottom
+    // turned 1e-6 rad about x, and the hull cuts a hole through it. Sliced at 0.37 of its
+    // height, 8.5e-5 over its bottom's front edge (a zone of 1e-4): the front edge and the
+    // hole's floor on the plane, the bottom's back corners 1.85e-4 under it. The bottom is parallel to the plane within the angular tolerance,
+    // falling from its edges on the plane by its vertices (`flatBound`), but its plane's
+    // trace, tilted by 1e-6 against a face 224 across (`planeFace`'s own rule), lay 85
+    // behind its front, and the gaps along it between the hole's corners and the front's
+    // ends, their middles in the bottom by its loops, were pieces of the section: the
+    // outline open by 99 (`loop_not_closed`, IntersectionFailed). A face parallel to the
+    // plane within the angle has no trace (`Section.face`): the section is the sliver less
+    // the hole, holding what the result holds; the step either way round through the
+    // solids oracles, and the chain mirrored
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var solids = try itSolids(IT_TURN, 0, &Affine.identity, &diag);
+    defer for (&solids) |*body| body.deinit();
+    var first = try solid_boolean.tests.sound(&solids[0], &solids[1], .difference);
+    defer first.deinit();
+    var result = try solid_boolean.tests.sound(&first, &solids[2], .difference);
+    defer result.deinit();
+    var index = try solid_query.FaceIndex.build(talloc.allocator(), &result, &diag);
+    defer index.deinit(talloc.allocator());
+    const z = index.box.min[2] + oracle.SLICE_AT * index.box.size()[2];
+    var cut = try section.slice(talloc.allocator(), &result, z, .{}, &diag);
+    defer cut.deinit();
+    try expectSound(&cut, &diag);
+    // One face, the sliver's outline with the hole in it
+    try testing.expectEqual(@as(usize, 1), cut.counts().faces);
+    try testing.expectEqual(@as(usize, 2), cut.counts().loops);
+    try oracle.expectSliceHolds(&result, &index, &cut, z, &diag);
+    _ = try expectStepEitherWay(&first, &solids[2], &diag);
+    const steps = [_]oracle.Step{
+        .{ .other = solids[1], .op = .difference },
+        .{ .other = solids[2], .op = .difference },
+    };
+    try oracle.expectMirrored(&solids[0], &steps, &result, SOLID_REACH, &diag);
+}
+
+test "Fuzz solids: a sliver's bottom turned less and more within the angle and the sliver thinner and thicker, less a hull, decided alike and sliced as it holds itself turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
+    // Find it's family: the first plate turned by each of `IT_TURNS`, the second plate's
+    // nudge lifted by each of `IT_CUTTER_LIFTS`, every solid moved by each of the moves;
+    // the plates' difference made and sound, then the step with the hull either way round
+    // through the solids oracles, mirrored as not, turned or far made alike or refused
+    // (D27), and the difference less the hull, where made, sliced as it holds itself
+    // (`expectSliced`: an open outline is a find)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (IT_TURNS) |turn| for (IT_CUTTER_LIFTS) |lift| {
+        errdefer std.debug.print("the first plate turned {e}, the second lifted {e}\n", .{ turn, lift });
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var solids = try itSolids(turn, lift, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            var first = try solid_boolean.tests.sound(&solids[0], &solids[1], .difference);
+            defer first.deinit();
+            outcomes[m] = try expectStepEitherWay(&first, &solids[2], &diag);
+            if (outcomes[m][2] != .made) continue;
+            var result = try solid_boolean.tests.sound(&first, &solids[2], .difference);
+            defer result.deinit();
+            try expectSliced(&result, &diag);
+        }
+        try expectMovedAlike(&outcomes);
+    };
+}
+
+/// Find it's solids (`IT_PLATE`, `IT_CUTTER`, `IT_HULL` …), the first plate turned `turn`
+/// about x, the second's nudge lifted `lift` more, each moved by `move` once placed: the two
+/// plates and the hull. The caller frees all three.
+fn itSolids(turn: f64, lift: f64, move: *const Affine, diag: *Diagnostics) ![3]Body {
+    const coarse = tolerance.Tolerance.fromZone(IT_PLATE_ZONE);
+    var plate_shape = try boxFrom(IT_PLATE[0], IT_PLATE[1], coarse, diag);
+    defer plate_shape.deinit();
+    var cutter_shape = try boxFrom(IT_CUTTER[0], IT_CUTTER[1], coarse, diag);
+    defer cutter_shape.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &IT_HULL, diag);
+    defer hull_shape.deinit();
+    var placed: [3]Body = undefined;
+    var made: usize = 0;
+    defer for (placed[0..made]) |*body| body.deinit();
+    placed[0] = try placedAbout(&plate_shape, vec.X3, turn, vec.ZERO3, IT_PLATE_NUDGE, diag);
+    made += 1;
+    placed[1] = try placedAbout(&cutter_shape, vec.X3, 0, vec.ZERO3, vec.add(IT_CUTTER_NUDGE, .{ 0, 0, lift }), diag);
+    made += 1;
+    placed[2] = try placedAbout(&hull_shape, vec.X3, 0, IT_HULL_MOVE, IT_HULL_NUDGE, diag);
+    made += 1;
+    var out: [3]Body = undefined;
+    var moved: usize = 0;
+    errdefer for (out[0..moved]) |*body| body.deinit();
+    for (&placed, &out) |*body, *o| {
+        o.* = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+        moved += 1;
+    }
+    return out;
 }

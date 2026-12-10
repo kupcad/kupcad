@@ -115,9 +115,11 @@ pub fn slice(allocator: std.mem.Allocator, body: *const Body, height: f64, optio
 /// Where an edge meets the plane: the whole edge, or its crossing points (an end on the
 /// plane, `sideOf`, is its vertex, exactly, and stands for a curved edge's root in its
 /// contact, `Section.joins`; another crossing within the zone of an end is that end's
-/// vertex too).
+/// vertex too), and whether a straight edge crosses the plane between its ends, which lie
+/// either side of it.
 const Cut = struct {
     lies_in: bool = false,
+    crosses: bool = false,
     count: u8 = 0,
     points: [CUT_POINTS]Vec3 = undefined,
 
@@ -142,6 +144,16 @@ const Mark = struct {
 
 /// Where a vertex lies against the plane, decided once (`Section.sideOf`).
 const Side = enum { below, on, above };
+
+/// Whether some vertex of a face lies under the plane, and some over it
+/// (`Section.vertexSides`).
+const Sides = struct { below: bool = false, above: bool = false };
+
+/// Whether edge `e` of `body` is a straight one (a line, or a degenerate edge, a point).
+fn isStraight(body: *const Body, e: types.EdgeIndex) bool {
+    const edge = body.edge(e);
+    return edge.flags.degenerate or body.geometry.curve(edge.curve) == .line;
+}
 
 const Section = struct {
     allocator: std.mem.Allocator,
@@ -177,6 +189,28 @@ const Section = struct {
     /// `PRUNE_ZONES` from the plane: a face's box under a zone tall had it lying in the
     /// plane while edges of it with their ends either side of the zone crossed it (a box's
     /// bottom tilted 0.9e-5 each way across, sliced at its bottom, gave nothing).
+    ///
+    /// A planar face bounded by straight edges is traced only where it crosses the plane:
+    /// an edge of it crosses between its ends (`Cut.crosses`), or its vertices lie on both
+    /// sides (`sideOf`). Otherwise it lies on one side of the plane by its vertices, the
+    /// polygon they bound, its height along it a linear one, and meets the plane only at
+    /// its vertices on it and along its edges lying in it, which bound the section where it
+    /// rises from them (`edgeInPlane`); a piece of its trace between two of those vertices
+    /// is no part of it, only rounding. A curved edge's heights between its ends are not
+    /// theirs (a lying cylinder's end disc, its two arcs from vertices on the plane, one
+    /// over it and one under it), and a face with one is traced. A face's plane's trace lies
+    /// its vertices' heights within the zone over the sine of its slope from them, as far off
+    /// as the face is long when it is parallel to the plane within the angle, and every gap
+    /// between two of its marks whose middle the face's loops held was a piece: a sliver's
+    /// bottom 1e-6 rad off the plane, its front edge and a hole's floor within the zone
+    /// over it (a zone of 1e-4) and its back beyond it under, traced its tilted plane's
+    /// line 85 behind its front, two pieces along the front between the hole's corners and
+    /// the front's ends bounding nothing, and the outline was left open by 99 (the
+    /// locus_solids session's find it on 21e4f795; the vertices decide the side,
+    /// `steepEnough` and `flatBound`, the tilt against the face's size decided the trace,
+    /// `surface_surface.planeFace`). A face steeper than the angle spreads its vertices on
+    /// the plane over the zone over its slope's sine too, and is not traced either where it
+    /// does not cross.
     fn face(self: *Section, f: types.FaceIndex) Error!void {
         const body = self.body;
         const box = bbox.faceBounds(body, f) catch return corrupt(self.diag);
@@ -186,10 +220,14 @@ const Section = struct {
         if (box.max[2] < h - prune or box.min[2] > h + prune) return;
         // A plane face lying in the plane: its edges are the section's from the faces
         // rising from them. A curved face no taller than the zone, the same
-        if (body.face(f).surface.kind == .plane) {
+        const planar = body.face(f).surface.kind == .plane;
+        var sides: Sides = .{};
+        if (planar) {
             if (try self.liesIn(f)) return;
-            try self.steepEnough(f);
+            sides = try self.vertexSides(f);
+            try self.steepEnough(f, sides);
         } else if (box.max[2] - box.min[2] <= self.tol.zone) return;
+        var crossed = sides.below and sides.above;
         self.points.clearRetainingCapacity();
         var loops = traverse.Loops.init(body, f);
         while (loops.next() catch return corrupt(self.diag)) |l| {
@@ -199,6 +237,8 @@ const Section = struct {
             while (it.next() catch return corrupt(self.diag)) |c| {
                 const e = body.coedge(c).edge;
                 const cut = try self.cutOf(e);
+                // A curved edge's heights between its ends are not its ends'
+                crossed = crossed or cut.crosses or !isStraight(body, e);
                 if (cut.lies_in) {
                     try self.addPoint(body.point(body.edge(e).start));
                     try self.addPoint(body.point(body.edge(e).end));
@@ -206,6 +246,7 @@ const Section = struct {
                 } else for (cut.points[0..cut.count]) |p| try self.addPoint(p);
             }
         }
+        if (planar and !crossed) return;
         const near = vec.scale(vec.add(box.min, box.max), 0.5);
         const surface = body.geometry.surface(body.face(f).surface);
         // The face's size in its surface's own frame, the same however the body is turned
@@ -228,24 +269,28 @@ const Section = struct {
     /// rad off the plane, a vertex 6.5e-6 under the plane and 0.12 from the bottom's trace:
     /// the section was left open, no area, where the solid holds material (the solids
     /// oracle's slice on 9015ab26, ea).
-    fn steepEnough(self: *Section, f: types.FaceIndex) Error!void {
-        const body = self.body;
-        const n = planar_faces.frameOf(body, f).?.z;
+    fn steepEnough(self: *Section, f: types.FaceIndex, sides: Sides) Error!void {
+        const n = planar_faces.frameOf(self.body, f).?.z;
         const parallel = planar_faces.parallelPlanes(n, self.plane.n, self.tol);
         if (parallel == .apart) return;
-        var below = false;
-        var above = false;
+        const crossing: canonical.Verdict = if (sides.below and sides.above) .same else .apart;
+        return planar_faces.refuseCrossingParallel(parallel, crossing, n, self.plane.n, self.tol, .of(.face, @backingInt(f)), self.diag);
+    }
+
+    /// Whether face `f` has a vertex under the plane and one over it (`sideOf`).
+    fn vertexSides(self: *Section, f: types.FaceIndex) Error!Sides {
+        const body = self.body;
+        var sides: Sides = .{};
         var loops = traverse.Loops.init(body, f);
         while (loops.next() catch return corrupt(self.diag)) |l| {
             var it = traverse.Coedges.init(body, l);
             while (it.next() catch return corrupt(self.diag)) |c| switch (try self.sideOf(body.coedgeStart(c))) {
-                .below => below = true,
-                .above => above = true,
+                .below => sides.below = true,
+                .above => sides.above = true,
                 .on => {},
             };
         }
-        const crossing: canonical.Verdict = if (below and above) .same else .apart;
-        return planar_faces.refuseCrossingParallel(parallel, crossing, n, self.plane.n, self.tol, .of(.face, @backingInt(f)), self.diag);
+        return sides;
     }
 
     /// A refusal of `planeSurface`'s, its finding naming face `f`.
@@ -324,6 +369,7 @@ const Section = struct {
                 cut.points[0] = body.point(ends[if (sides[0] == .on) 0 else 1]);
                 cut.count = 1;
             } else if (sides[0] != sides[1]) {
+                cut.crosses = true;
                 const p0 = body.point(edge.start);
                 const p1 = body.point(edge.end);
                 const h0 = self.plane.height(p0);
@@ -514,6 +560,8 @@ const Section = struct {
     /// the plane, four of its corners within the zone of it (a zone of 1e-4) along three
     /// edges in the plane, gave a trace piece 50 long between the run's two ends that
     /// cancelled a side's piece, the outline open (the locus session's find hp on fa3db463).
+    /// A face of straight edges that does not cross the plane is no longer traced at all
+    /// (`face`, find it), so the run stands for a crossing face's edges in the plane.
     fn ownEdgeInPlane(self: *Section, f: types.FaceIndex, p: Vec3, q: Vec3) Error!bool {
         const body = self.body;
         var loops = traverse.Loops.init(body, f);

@@ -3348,6 +3348,15 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // two faces on each other, no pair near for the sweep's rules (a curved edge between
         // two corners of a planar face, `overlap.CurvedOnFace`: refused `below_feature_size`)
         "chain 2 3 5 1 3 4 3 3 4 3 3 3 2 1 3 4 5 2 2 4 1 1 1 3 1 1 10 3 4 0 1 6 5 0 1 3 1 1 2 2 1 1 1 2 1 3 1 3 4 1 0 1 4 3 2 3 1",
+
+        // The locus_solids session on 21e4f795 (it, run 319416): (plate − plate) − hull at
+        // zones of 1e-4, 1e-4 and 1e-5, a sliver 4e-4 to 5e-4 thick whose bottom is turned
+        // 1e-6 rad, a hole through it; sliced with its front edge and the hole's floor
+        // within the zone over the bottom, the bottom's tilted trace lay 85 behind its
+        // front and the gaps between the hole's corners and the sides were pieces, the
+        // outline open by 99 (`IntersectionFailed`; a planar face parallel to the plane
+        // within the angular tolerance has no trace, `section.Section.face`)
+        "solids 2 0 4 0 2 0 3 0 0 7 2 0 5 10 14 2 3 2 0 4 0 2 0 4 3 3 0 0 9 16 1 2 1 8 0 4 1 4 3 3 3 0 4 0 0 4 4 1 3 2 0 0 4 0 0 4 2 4 1 3 3 4 -1 8 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

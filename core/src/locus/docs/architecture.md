@@ -1406,7 +1406,26 @@ rounding (at the angular tolerance's band) is read both ways, by its slope and b
 vertices, and refused `at_tolerance` only where the two give different bounds: a step's
 bottom leaving its edge at the angular tolerance's own angle, sliced through the edge,
 bounds alike either way (rising, the left half; falling, nothing), and was refused in
-every frame (the structural sweep's class C, 2026-11-30). A trace that is an ellipse has no sketch edge and is refused naming the face.
+every frame (the structural sweep's class C, 2026-11-30). A planar face bounded by straight
+edges is traced only where it crosses the plane, an edge of it crossing between its ends or
+its vertices on both sides; otherwise it lies on one side of the plane by its vertices, its
+height along the polygon they bound a linear one, and meets the plane only at its vertices
+and along its edges on it, which bound the section by the rule above (a curved edge's
+heights between its ends are not theirs, a lying cylinder's end disc with both vertices on
+the plane crossing it by its arcs, and a face with one is traced). Its trace lies the vertices' heights
+within the zone over its slope's sine from them, as far off as the face is long when it is
+parallel within the angle, and the gaps between its marks whose middles its loops held were
+pieces: a sliver's bottom 1e-6 rad off the plane at a zone of 1e-4, its front edge and a
+hole's floor on the plane and its back under it, was traced 85 behind its front, two pieces
+along the front between the hole's corners and the front's ends bounded nothing, and the
+outline was left open by 99 (the locus_solids session's find it on 21e4f795, 2026-12-10;
+the face's side was its vertices' decision, its trace the tilt's against the face's size in
+`planeFace`, two decisions). Still open past the angular tolerance: an edge on the plane
+bounds by the face's slope (`steepBound`), which within the zone over the slope's sine
+disagrees with the face's vertices (a plate's bottom at 0.02 rad, a hole 2e-4 behind its
+front edge, sliced 5e-6 under that edge: the bottom rose by its slope from the hole's front
+floor edge, 1e-6 over the plane, though its vertices lay on and under it, and cancelled the
+hole's wall there, the outline open by 2; by 6 before find it's rule). A trace that is an ellipse has no sketch edge and is refused naming the face.
 
 Three of the overlay's decisions are made once, by geometry, not by the order its inputs
 came in (audit 2026-12-04). Two circles are the same when their rims lie within the zone of

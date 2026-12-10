@@ -132,6 +132,17 @@ const PARALLEL_AREA_SLACK: f64 = 1e-6;
 /// under it).
 const HP_TILTS = [_]f64{ 1e-6, 1e-5 };
 const HP_OVER = [_]f64{ 0.3, 0.6, 0.9 };
+/// Find it's family (the locus_solids session on 21e4f795): a plate over `HOLED_PLATE` with a
+/// hole through it over `HOLED_HOLE`, 2e-4 to 6e-4 behind its front edge, turned about
+/// that edge (`HOLED_PIVOT`) by each of `HOLED_TURNS` so that its bottom falls away behind
+/// it (parallel to the plane within the angular tolerance), sliced at `HOLED_HEIGHTS` about
+/// the edge: the front edge and the hole's corners within the zone of the plane, the
+/// bottom's back beyond it under the plane.
+const HOLED_PLATE = [2]Vec3{ .{ 0, 0, 0 }, .{ 10, 1, 0.1 } };
+const HOLED_HOLE = [2]Vec3{ .{ 4, 1 - 6e-4, -1 }, .{ 6, 1 - 2e-4, 1 } };
+const HOLED_PIVOT: Vec3 = .{ 0, 1, 0 };
+const HOLED_TURNS = [_]f64{ 1e-4, 1e-3, 5e-3 };
+const HOLED_HEIGHTS = [_]f64{ -5e-6, -2e-6, 5e-6 };
 /// Find ez (the solids oracle's slice on 73d5d8ee, locus.2), as the fuzzer drew it: a plate
 /// 3 intersection tolerances thick, drawn 3 by 2 about z = 1, turned a quarter about z
 /// through the grid's middle and moved to 2 by 3 about z = 2, less a box turned about y
@@ -1644,5 +1655,38 @@ test "slice: a circle cut whole from a cone or a torus is two halves at the shee
                 try testing.expectApproxEqRel(PI * (outer * outer - inner * inner), try areaOf(&cut), APEX_AREA_SLACK);
             }
         }
+    }
+}
+
+test "slice: a plate's bottom on one side of the plane, its front edge and a hole's corners within the zone of it, has no trace, turned, mirrored and moved far (find it)" {
+    // Find it: a sliver's bottom 1e-6 rad off the plane, its front edge and a hole's floor
+    // within the zone over it and its back under it. The bottom meets the plane only along
+    // its edges and at its vertices on it, but its trace lay 85 behind its front, the gaps
+    // along it between the hole's corners and the front's ends were pieces, and the
+    // outline was left open by 99. A planar face is traced only where its boundary crosses
+    // the plane (`Section.face`). Here the bottom turned 1e-4 to 5e-3 rad, the hole 2e-4
+    // behind the front (before, left open: `loop_not_closed`). The section is the
+    // plate less the hole, 1/cos wide, to the strip the zone over the slope's sine the
+    // front's vertices move it
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var plate = try helpers.boxAt(tol, HOLED_PLATE[0], HOLED_PLATE[1]);
+    defer plate.deinit();
+    var hole = try helpers.boxAt(tol, HOLED_HOLE[0], HOLED_HOLE[1]);
+    defer hole.deinit();
+    var holed = try helpers.sound(&plate, &hole, .difference);
+    defer holed.deinit();
+    const width = HOLED_PLATE[1][0] - HOLED_PLATE[0][0];
+    const depth = HOLED_PLATE[1][1] - HOLED_PLATE[0][1];
+    const hole_area = (HOLED_HOLE[1][0] - HOLED_HOLE[0][0]) * (HOLED_HOLE[1][1] - HOLED_HOLE[0][1]);
+    for (HOLED_TURNS) |turn| {
+        var tilted = try turned(&holed, Affine.rotateAbout(HOLED_PIVOT, vec.X3, turn));
+        defer tilted.deinit();
+        const want = (width * depth - hole_area) / @cos(turn);
+        const slack = width * tol.zone / @sin(turn) + PARALLEL_AREA_SLACK;
+        for (HOLED_HEIGHTS) |height| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| for (RIDGE_SHIFTS) |shift| {
+            errdefer std.debug.print("turned {e}, sliced {e} about the front edge, quarter turns {d}, mirrored {}, shifted {any}\n", .{ turn, height, quarter, mirrored, shift });
+            try testing.expectApproxEqAbs(want, try placedArea(&tilted, placement(quarter, mirrored, shift), height), slack);
+        };
     }
 }
