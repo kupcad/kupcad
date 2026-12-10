@@ -211,6 +211,7 @@ test {
     _ = @import("construct/decompose_test.zig");
     _ = @import("construct/test_bodies.zig");
     _ = @import("determinism_test.zig");
+    _ = @import("symmetry_test.zig");
     _ = @import("alloc_failure_test.zig");
     _ = @import("fuzz_test.zig");
     _ = @import("fuzz_finds_test.zig");
