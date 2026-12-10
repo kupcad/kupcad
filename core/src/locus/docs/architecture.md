@@ -1212,7 +1212,11 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   ends, an arc's ends and turns), never its box's corners, which turn with the frame: by
   them every profile about an axis turned off the world's axes was refused as crossing it,
   and an arc's largest radius grew 14% turned 45°, closing a turn in place that it left
-  open turned (the audit of curved edges, 2026-12-11).
+  open turned (the audit of curved edges, 2026-12-11). A generator's copy is read on the
+  circle the interner keeps, which may turn the other way (a circle is the same either way
+  round): the edge then runs it the other way (`copyCurve`, `arcOn`). Read its own way, an
+  arc centred on the axis turned by π, on the profile's own circle reversed, ran from the
+  wrong end, and no full or half sphere was made (`gap_too_large`, 2 off; the same audit).
 - A profile's regions may touch at a vertex (an outline crossing itself): the line or
   circle swept from it bounds two solids, each with an edge of its own there, one per
   passage of the profile through the vertex (`sew.EdgeSpec.copy`), never one edge of

@@ -143,6 +143,13 @@ const REACH_SHORT_ZONES = [_]f64{ 0.5, 0.95, 1.05, 1.5 };
 /// `ACROSS_PART`.
 const ACROSS_INNER = [_]f64{ 1, 0.25 };
 const ACROSS_PART: f64 = 1.5;
+/// The profiles of the tests of an arc turned about an axis through its centre or past it:
+/// a half disc and a quarter disc of radius 1 whose straight sides lie on the axis or
+/// along it, their arc's centre on it or `ROUND_CENTRES` (zones; just past the zone, and
+/// well off) from it; turned by each of `ROUND_ANGLES` (by 1 just past the zone, the side
+/// along the axis sweeps an arc shorter than a solid's least edge, refused).
+const ROUND_CENTRES = [_]f64{ 0, 1.5, 2e5 };
+const ROUND_ANGLES = [_]f64{ 2 * std.math.pi, std.math.pi, 1 };
 
 /// How far into a face from its first edge the probe point sits, and how far off the face
 /// the two probes are placed (the first small against any curvature).
@@ -1434,6 +1441,52 @@ test "revolve: a strip within the intersection tolerance across, turned about an
         } else {
             var solid = try extruded;
             solid.deinit();
+        }
+    };
+}
+
+test "revolve: a half or a quarter disc whose arc is centred on the axis is a sphere's ball or half, turned fully or by π as by 1, its centre just past the zone or off the axis a torus's, in every frame (the audit of curved edges: the copy at π read on the profile's own circle the wrong way round)" {
+    // An arc centred on the axis, turned by π, lies on the profile's own circle the other
+    // way round, which the interner keeps (a circle is the same either way round): the copy
+    // read the kept record its own way, the quarter below the axis's foot on the far side
+    // ran as the near side's, a seam edge 2 off its sphere (`gap_too_large`), and no full or
+    // half turn of such a profile was made (`arcOn`)
+    for (ROUND_CENTRES) |zones| for ([_]bool{ false, true }) |quarter| for (ROUND_ANGLES) |angle| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const d = zones * tol.zone;
+        // Counter-clockwise: the side on (or along) the axis downward, the arc out and up
+        const low: vec.Vec2 = if (quarter) .{ d, 0 } else .{ d, -1 };
+        const ring = [_]primitives.OutlineEdge{
+            .{ .a = .{ d, 1 }, .b = low },
+            .{ .a = low, .b = .{ d + 1, 0 } },
+            .{ .a = .{ d + 1, 0 }, .b = .{ d, 1 }, .arc = .{ .c = .{ d, 0 }, .r = 1, .ccw = true } },
+        };
+        // The half disc's arc runs from the bottom: its bottom side is a point
+        const half = [_]primitives.OutlineEdge{
+            .{ .a = .{ d, 1 }, .b = low },
+            .{ .a = low, .b = .{ d, 1 }, .arc = .{ .c = .{ d, 0 }, .r = 1, .ccw = true } },
+        };
+        var profile = try primitives.outlines(talloc.allocator(), tol, &.{if (quarter) &ring else &half}, &diag);
+        defer profile.deinit();
+        // Pappus: the profile's area about its centroid's radius
+        const area: f64 = if (quarter) std.math.pi / 4.0 else std.math.pi / 2.0;
+        const want = angle * area * (d + 4.0 / (3.0 * std.math.pi));
+        for (0..OFF_AXIS_FRAMES) |k| {
+            errdefer std.debug.print("centre {d} zones off, quarter {}, angle {d}, frame {d}: {f}\n", .{ zones, quarter, angle, k, diag });
+            diag.clear();
+            const swept = revolvedInFrame(&profile, k, angle, &diag);
+            // Just past the zone from the axis, the side along it sweeps an arc of its
+            // distance times the angle: by 1, shorter than a solid's least edge
+            if (zones > 0 and d * angle <= check.shortest(tol)) {
+                try testing.expectError(error.Degenerate, swept);
+                try testing.expectEqual(@import("../diagnostics.zig").Code.edge_too_short, diag.first().?.code);
+                continue;
+            }
+            var solid = try swept;
+            defer solid.deinit();
+            try test_helpers.expectValidAt(&solid, .global);
+            try testing.expectApproxEqRel(want, (try mass.mass(&solid, .{}, &diag)).volume, 1e-9);
         }
     };
 }

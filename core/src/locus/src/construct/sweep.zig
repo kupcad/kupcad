@@ -979,8 +979,12 @@ fn copyCurve(b: *Builder, curve: curves.Curve, sweep: f64, map: *const Affine, p
             return .{ .curve = ref, .t0 = @min(ta, tb), .t1 = @max(ta, tb), .forward = ta < tb };
         },
         .circle => |c| {
-            const ref = b.interner.circle(b.allocator, g, .{ .c = map.point(c.c), .x = map.vector(c.x), .y = map.vector(c.y), .r = c.r }) catch |e| return b.fail(e);
-            return arcOn(ref, g.curve(ref), sweep, pa, pb, same_sense, b.body.tol);
+            const asked: curves.Circle = .{ .c = map.point(c.c), .x = map.vector(c.x), .y = map.vector(c.y), .r = c.r };
+            const ref = b.interner.circle(b.allocator, g, asked) catch |e| return b.fail(e);
+            // A circle is the same either way round (`canonical.sameCircle`): a kept one
+            // turning against the copy runs the edge the other way
+            const reversed = vec.dot(asked.normal(), g.curve(ref).circle.normal()) < 0;
+            return arcOn(ref, g.curve(ref), sweep, pa, pb, same_sense != reversed, b.body.tol);
         },
         .ellipse => |e| {
             const ref = g.addEllipse(b.allocator, .{ .c = map.point(e.c), .x = map.vector(e.x), .y = map.vector(e.y), .a = e.a, .b = e.b }) catch |err| return b.fail(err);
@@ -1002,8 +1006,13 @@ fn copyCurve(b: *Builder, curve: curves.Curve, sweep: f64, map: *const Affine, p
 
 /// The arc of a closed curve the edge from `pa` to `pb` covers: from the parameter of the
 /// end it starts at (`pa` when the edge runs the curve forward, `pb` otherwise), found on
-/// the copy (an interned circle may be an equal one with its own start), over `sweep`, the
-/// sheet's edge's own range. A rigid map keeps a curve's parameter lengths, so the sweep
+/// the copy (an interned circle may be an equal one with its own start, or turning the
+/// other way, the caller's `same_sense` then flipped), over `sweep`, the sheet's edge's own
+/// range. Taken the copy's way round on a kept circle turning against it, a profile's arc
+/// centred on the axis turned by π, which lies on the profile's own circle the other way
+/// round, ran from its start the wrong way: the quarter below the axis's foot on the far
+/// side read as the near side's, a sphere's seam edge 2 off its faces (`gap_too_large`),
+/// and no full or half sphere was made (the audit of curved edges, 2026-12-11). A rigid map keeps a curve's parameter lengths, so the sweep
 /// is the sheet's decision carried over, a full turn where the sheet's edge was one. Not
 /// re-derived from the two ends' angles: that read an end within the parametric tolerance
 /// (1e-5, taken as radians) past the start as the start again, a turn further on, and an
