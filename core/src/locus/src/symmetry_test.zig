@@ -14,11 +14,14 @@
 //!
 //! Where a function is not symmetric by design (it returns a parameter along its first
 //! argument, or one argument is the kept record and the other the asked one), the quantity
-//! the decision reads is compared instead: a distance, a verdict, a point. Where the
-//! answer is the same only to rounding (it is measured from an end a mirror makes the
-//! other, or from a given edge's start), it is compared within D27's band, and the check
-//! says why next to it; what differs past that is left out and said there too (the
-//! audit's symmetry report of 2026-12-10).
+//! the decision reads is compared instead: a distance, a verdict, a point. A measure
+//! takes its reference from the geometry, never from which end, corner or direction comes
+//! first nor from an order of coordinates a mirror reverses (the symmetry report of
+//! 2026-12-10, finds A and B: a segment from its end nearer the point, a perpendicular
+//! about the middles, a triangle with no first corner), so these are compared bit for bit
+//! too. Where the answer is still the same only to rounding (a face's edge measured on the
+//! line drawn through its start, find E), it is compared within D27's band or left out,
+//! and the check says why next to it.
 
 const std = @import("std");
 const testing = std.testing;
@@ -1436,16 +1439,16 @@ test "symmetry find A: a point the tolerance and a band off an edge is apart in 
 }
 
 test "symmetry find A: two segments 1e-9 apart and parallel to 1e-9, mirrored in x, are measured 2.5e-11 apart, past the band (segmentSegment)" {
-    // Whether the common perpendicular falls inside both is a rounding's: in place it does
-    // (9.744896920478048e-10), mirrored not, and the end's distance is taken
-    // (9.999999347380336e-10)
+    // Whether the common perpendicular falls inside both was a rounding's: in place it did
+    // (9.744896920478048e-10), mirrored not, and the end's distance was taken
+    // (9.999999347380336e-10). Solved about the middles by the cross product, alike
     const s = [4]Vec3{ .{ -1.562569883048416, 1.9420658872680705, 0.20139661270471265 }, .{ 1.6921956616529172, -1.9360093934992115, 0.33628727042397744 }, .{ -1.1338221866382638, 1.4312100921567548, 0.21916565338743207 }, .{ 2.5834952707085344, -2.997998937253542, 0.3732263337591057 } };
     const m = Exact.mirror_x;
     const x = moved(4, m, s);
     const d = distance.segmentSegment(s[0], s[1], s[2], s[3]).distance;
     const dm = distance.segmentSegment(x[0], x[1], x[2], x[3]).distance;
     errdefer std.debug.print("{e}, mirrored {e}\n", .{ d, dm });
-    try testing.expect(nearToRounding(d, dm, &s));
+    try testing.expectEqual(d, dm);
 }
 
 // ---------------------------------------------------------------------------------------
