@@ -135,14 +135,24 @@ const HP_OVER = [_]f64{ 0.3, 0.6, 0.9 };
 /// Find it's family (the locus_solids session on 21e4f795): a plate over `HOLED_PLATE` with a
 /// hole through it over `HOLED_HOLE`, 2e-4 to 6e-4 behind its front edge, turned about
 /// that edge (`HOLED_PIVOT`) by each of `HOLED_TURNS` so that its bottom falls away behind
-/// it (parallel to the plane within the angular tolerance), sliced at `HOLED_HEIGHTS` about
-/// the edge: the front edge and the hole's corners within the zone of the plane, the
-/// bottom's back beyond it under the plane.
+/// it (parallel to the plane within the angular tolerance, 1e-4 to 0.01, and past it, 0.015
+/// to 0.05), sliced at `HOLED_HEIGHTS` about the edge: the front edge and the hole's front
+/// corners within the zone of the plane, its back corners on it or under it, the bottom's
+/// back beyond it under the plane. The example past the angle (`HOLED_STEEP_TURN`, sliced
+/// `HOLED_STEEP_HEIGHT` about the edge) and its probes, in the plate's own frame: between
+/// the hole and the front edge, in the hole, and past the front edge.
 const HOLED_PLATE = [2]Vec3{ .{ 0, 0, 0 }, .{ 10, 1, 0.1 } };
 const HOLED_HOLE = [2]Vec3{ .{ 4, 1 - 6e-4, -1 }, .{ 6, 1 - 2e-4, 1 } };
 const HOLED_PIVOT: Vec3 = .{ 0, 1, 0 };
-const HOLED_TURNS = [_]f64{ 1e-4, 1e-3, 5e-3 };
-const HOLED_HEIGHTS = [_]f64{ -5e-6, -2e-6, 5e-6 };
+const HOLED_TURNS = [_]f64{ 1e-4, 1e-3, 5e-3, 0.01, 0.015, 0.02, 0.05 };
+const HOLED_HEIGHTS = [_]f64{ -5e-6, -3e-6, 5e-6 };
+const HOLED_STEEP_TURN: f64 = 0.02;
+const HOLED_STEEP_HEIGHT: f64 = -5e-6;
+const HOLED_PROBES = [_]struct { p: Vec2, inside: bool }{
+    .{ .p = .{ 5, 1 - 1e-4 }, .inside = true },
+    .{ .p = .{ 5, 1 - 4e-4 }, .inside = false },
+    .{ .p = .{ 5, 1 + 1e-4 }, .inside = false },
+};
 /// Find ez (the solids oracle's slice on 73d5d8ee, locus.2), as the fuzzer drew it: a plate
 /// 3 intersection tolerances thick, drawn 3 by 2 about z = 1, turned a quarter about z
 /// through the grid's middle and moved to 2 by 3 about z = 2, less a box turned about y
@@ -1664,10 +1674,11 @@ test "slice: a plate's bottom on one side of the plane, its front edge and a hol
     // its edges and at its vertices on it, but its trace lay 85 behind its front, the gaps
     // along it between the hole's corners and the front's ends were pieces, and the
     // outline was left open by 99. A planar face is traced only where its boundary crosses
-    // the plane (`Section.face`). Here the bottom turned 1e-4 to 5e-3 rad, the hole 2e-4
-    // behind the front (before, left open: `loop_not_closed`). The section is the
-    // plate less the hole, 1/cos wide, to the strip the zone over the slope's sine the
-    // front's vertices move it
+    // the plane (`Section.face`). Here the bottom turned 1e-4 to 0.05 rad, the hole 2e-4
+    // behind the front (before, left open: `loop_not_closed`), and past the angular
+    // tolerance its edges on the plane bound by its vertices (`Section.polygonBound`);
+    // flipped over, a top rising from them. The section is the plate less the hole, 1/cos
+    // wide, to the strip the zone over the slope's sine the front's vertices move it
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var plate = try helpers.boxAt(tol, HOLED_PLATE[0], HOLED_PLATE[1]);
@@ -1684,9 +1695,47 @@ test "slice: a plate's bottom on one side of the plane, its front edge and a hol
         defer tilted.deinit();
         const want = (width * depth - hole_area) / @cos(turn);
         const slack = width * tol.zone / @sin(turn) + PARALLEL_AREA_SLACK;
-        for (HOLED_HEIGHTS) |height| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| for (RIDGE_SHIFTS) |shift| {
-            errdefer std.debug.print("turned {e}, sliced {e} about the front edge, quarter turns {d}, mirrored {}, shifted {any}\n", .{ turn, height, quarter, mirrored, shift });
-            try testing.expectApproxEqAbs(want, try placedArea(&tilted, placement(quarter, mirrored, shift), height), slack);
+        for (HOLED_HEIGHTS) |height| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| for (RIDGE_SHIFTS) |shift| for ([_]bool{ false, true }) |flipped| {
+            errdefer std.debug.print("turned {e}, sliced {e} about the front edge, quarter turns {d}, mirrored {}, shifted {any}, flipped {}\n", .{ turn, height, quarter, mirrored, shift, flipped });
+            var place = placement(quarter, mirrored, shift);
+            if (flipped) place = place.compose(&Affine.mirror(vec.Z3));
+            try testing.expectApproxEqAbs(want, try placedArea(&tilted, place, height), slack);
         };
+    }
+}
+
+test "slice: a plate's bottom past the angular tolerance falling from its edges on the plane by its vertices, a hole's front floor edge among them, bounds nothing there, its wall the hole's side (find it's open case)" {
+    // The open case of find it: the plate with a hole 2e-4 to 6e-4 behind its front edge,
+    // turned 0.02 rad about that edge (past the angular tolerance, 1 − cos 2e-4 against
+    // 1e-4), sliced 5e-6 under the edge. The front edge, 5e-6 over the plane, and the hole's
+    // corners, 1e-6 over it and 7e-6 under it, lie on it by the zone; the bottom's back,
+    // 0.02 under, under it. By its slope (`steepBound`) the bottom rose from the hole's
+    // front floor edge toward the front, within the zone of the plane all the way, and its
+    // bound cancelled the hole's front wall's: the outline was left open by 2 (by 6 before
+    // find it's rule). Its zone over the slope's sine, 5e-4, spans the hole's floor: there
+    // the slope says nothing (OCCT's near-parallel planes widen the tolerance to tol/sin a
+    // for the same reason). The face's side is its vertices' (`Section.polygonBound`), on
+    // and under: it falls from every edge on the plane, and the section is the plate less
+    // the hole
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var plate = try helpers.boxAt(tol, HOLED_PLATE[0], HOLED_PLATE[1]);
+    defer plate.deinit();
+    var hole = try helpers.boxAt(tol, HOLED_HOLE[0], HOLED_HOLE[1]);
+    defer hole.deinit();
+    var holed = try helpers.sound(&plate, &hole, .difference);
+    defer holed.deinit();
+    var tilted = try turned(&holed, Affine.rotateAbout(HOLED_PIVOT, vec.X3, HOLED_STEEP_TURN));
+    defer tilted.deinit();
+    var cut = try sliced(&tilted, HOLED_STEEP_HEIGHT);
+    defer cut.deinit();
+    try testing.expectEqual(@as(usize, 1), cut.counts().faces);
+    try testing.expectEqual(@as(usize, 2), cut.counts().loops);
+    var index = try FaceIndex.build(talloc.allocator(), &tilted, &diag);
+    defer index.deinit(talloc.allocator());
+    try oracle.expectSliceHolds(&tilted, &index, &cut, HOLED_STEEP_HEIGHT, &diag);
+    for (HOLED_PROBES) |probe| {
+        errdefer std.debug.print("the probe {any}\n", .{probe.p});
+        try testing.expectEqual(probe.inside, try sketch_query.contains(&cut, probe.p, 0, &diag));
     }
 }

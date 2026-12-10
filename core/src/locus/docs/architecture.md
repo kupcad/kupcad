@@ -1420,12 +1420,18 @@ hole's floor on the plane and its back under it, was traced 85 behind its front,
 along the front between the hole's corners and the front's ends bounded nothing, and the
 outline was left open by 99 (the locus_solids session's find it on 21e4f795, 2026-12-10;
 the face's side was its vertices' decision, its trace the tilt's against the face's size in
-`planeFace`, two decisions). Still open past the angular tolerance: an edge on the plane
-bounds by the face's slope (`steepBound`), which within the zone over the slope's sine
-disagrees with the face's vertices (a plate's bottom at 0.02 rad, a hole 2e-4 behind its
-front edge, sliced 5e-6 under that edge: the bottom rose by its slope from the hole's front
-floor edge, 1e-6 over the plane, though its vertices lay on and under it, and cancelled the
-hole's wall there, the outline open by 2; by 6 before find it's rule). A trace that is an ellipse has no sketch edge and is refused naming the face.
+`planeFace`, two decisions). Such a face's edges on the plane bound the section by its
+vertices at any angle too (`polygonBound`): it rises from an edge exactly where a vertex of
+it is over the plane, and covers the side a face rising from the edge covers, leaning by its
+facing when nearer level than upright and by its normal when upright (the two agree on its
+level lines at 45°). By its slope alone, past the angular tolerance, its vertices on the
+plane spread across the zone over the slope's sine and it rose from edges it only touched (a
+plate's bottom at 0.02 rad, a hole 2e-4 behind its front edge, sliced 5e-6 under that edge:
+the bottom rose by its slope from the hole's front floor edge, 1e-6 over the plane, though
+its vertices lay on and under it, and cancelled the hole's wall there, the outline open by
+2; find it's open case, 2026-12-10). OCCT widens a near-parallel plane–plane tolerance to
+`tol / sin a` for the same band; here the vertices, decided once with D27's band, settle the
+side and no tolerance grows. A face with a curved edge keeps the reading by its slope. A trace that is an ellipse has no sketch edge and is refused naming the face.
 
 Three of the overlay's decisions are made once, by geometry, not by the order its inputs
 came in (audit 2026-12-04). Two circles are the same when their rims lie within the zone of

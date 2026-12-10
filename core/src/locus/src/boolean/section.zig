@@ -64,6 +64,12 @@ const PRUNE_ZONES = 2;
 /// count the producers can give, whether or not the side of an end and its curve's root
 /// agree about it (the audit of 2026-12-06, C8).
 const CUT_POINTS = 2 + curve_surface.MAX_CROSSINGS;
+/// A face nearer level than upright, its normal within 45° of the plane's (the cosine):
+/// the side it covers across an edge in the plane is its inward direction's, leaning by its
+/// facing (`Section.flatBound`), well conditioned there; an upright face's by its normal's
+/// lean (`Section.steepBound`). The two agree on every edge a face rising from it can
+/// hold at 45° (its level lines).
+const LEVEL_FACING: f64 = std.math.sqrt1_2;
 
 /// The section of `body` (a solid) by the plane `z = height`, as a sheet on `z = 0`: the
 /// solid just above the plane (see the file's comment). A plane that misses the solid gives
@@ -619,6 +625,22 @@ const Section = struct {
     /// angular tolerance's own angle, sliced through the edge, gave the left half rising
     /// and nothing falling either way, and was refused in every frame (the structural
     /// sweep's class C, 2026-11-30).
+    ///
+    /// A planar face of straight edges is decided by its vertices at any angle
+    /// (`polygonBound`): its height is linear along the polygon they bound, so it rises
+    /// from an edge on the plane exactly where a vertex of it is over the plane, and a face
+    /// with vertices on both sides holds an edge on the plane only along its trace. By its
+    /// slope alone a face past the angle, its vertices on the plane spread across the zone
+    /// over its slope's sine, rose from an edge it only touched: a plate's bottom turned 0.02
+    /// rad, a hole 2e-4 behind its front edge, sliced 5e-6 under that edge, rose from the
+    /// hole's front floor edge toward the front, within the zone of the plane all the way,
+    /// its vertices on and under it, and its bound cancelled the hole's wall's, the outline
+    /// open by 2 (find it's open case, 2026-12-10). OCCT's near-parallel planes take the
+    /// same band as a tolerance grown to `tol / sin a` about their line; here the vertices,
+    /// each decided once with D27's band (`sideOf`), say which side the face is on, and no
+    /// tolerance grows. A face with a curved edge, whose heights between its vertices are
+    /// not theirs, keeps the reading by its slope and, parallel within the angle, by its
+    /// vertices as above.
     fn edgeInPlane(self: *Section, f: types.FaceIndex, c: types.CoedgeIndex) Error!void {
         const body = self.body;
         const coedge = body.coedge(c);
@@ -635,9 +657,14 @@ const Section = struct {
         if (body.face(f).surface.kind != .plane and self.tol.parallel(n, self.plane.n)) return;
         // Into the face, across the edge: the face lies left of its coedge seen from outside
         const inward = vec.cross(n, along);
-        const parallel: canonical.Verdict = if (body.face(f).surface.kind == .plane) planar_faces.parallelPlanes(n, self.plane.n, self.tol) else .apart;
         const start: Mark = .{ .t = edge.t0, .p = body.point(edge.start) };
         const end: Mark = .{ .t = edge.t1, .p = body.point(edge.end) };
+        const planar = body.face(f).surface.kind == .plane;
+        if (planar and try self.straightEdged(f)) {
+            const dir = (try self.polygonBound(f, n, inward)) orelse return;
+            return self.add(curve, start, end, dir);
+        }
+        const parallel: canonical.Verdict = if (planar) planar_faces.parallelPlanes(n, self.plane.n, self.tol) else .apart;
         const dir = switch (parallel) {
             .apart => steepBound(n, inward, self.plane.n) orelse return,
             .same => (try self.flatBound(f, n, inward)) orelse return,
@@ -668,12 +695,46 @@ const Section = struct {
         return vec.cross(plane_n, n);
     }
 
+    /// `edgeInPlane`'s bound of planar face `f` of straight edges (its normal `n`, `inward`
+    /// into it across the edge), by its vertices at any angle (`vertexSides`): a face with
+    /// vertices on both sides crosses the plane, and its edge in it lies along its trace,
+    /// its slope deciding (`steepBound`); otherwise it rises from the edge where a vertex of
+    /// it is over the plane and falls where none is, and covers the side a face rising from
+    /// the edge covers, leaning by its facing when nearer level than upright (`flatBound`'s
+    /// lean, `LEVEL_FACING`) and by its normal when upright (`steepBound`'s).
+    fn polygonBound(self: *Section, f: types.FaceIndex, n: Vec3, inward: Vec3) Error!?Vec3 {
+        const sides = try self.vertexSides(f);
+        if (sides.below and sides.above) return steepBound(n, inward, self.plane.n);
+        if (!sides.above) return null;
+        if (@abs(vec.dot(n, self.plane.n)) >= LEVEL_FACING) return levelLean(n, inward, self.plane.n);
+        return vec.cross(self.plane.n, n);
+    }
+
+    /// Whether every edge of face `f` is straight (`isStraight`).
+    fn straightEdged(self: *Section, f: types.FaceIndex) Error!bool {
+        const body = self.body;
+        var loops = traverse.Loops.init(body, f);
+        while (loops.next() catch return corrupt(self.diag)) |l| {
+            var it = traverse.Coedges.init(body, l);
+            while (it.next() catch return corrupt(self.diag)) |c| if (!isStraight(body, body.coedge(c).edge)) return false;
+        }
+        return true;
+    }
+
+    /// The direction a bound runs along an edge of a face rising from it by its vertices,
+    /// the face nearer level than upright (its normal `n`, `inward` into it across the
+    /// edge): leaning as a face rising from the edge does facing the way it faces, a top
+    /// away from its side, a bottom towards it.
+    fn levelLean(n: Vec3, inward: Vec3, plane_n: Vec3) Vec3 {
+        return vec.cross(plane_n, if (vec.dot(n, plane_n) > 0) vec.neg(inward) else inward);
+    }
+
     /// `edgeInPlane`'s bound of face `f` parallel to the plane within the angular tolerance:
     /// where it rises from the plane by its vertices (`rises`), leaning as a face rising from
     /// the edge does facing the way it faces; null where it does not rise.
     fn flatBound(self: *Section, f: types.FaceIndex, n: Vec3, inward: Vec3) Error!?Vec3 {
         if (!try self.rises(f)) return null;
-        return vec.cross(self.plane.n, if (vec.dot(n, self.plane.n) > 0) vec.neg(inward) else inward);
+        return levelLean(n, inward, self.plane.n);
     }
 
     /// The piece of `curve` from `a` to `b` (increasing parameter) as an overlay edge on
