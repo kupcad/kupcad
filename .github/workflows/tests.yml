@@ -297,12 +297,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Debug, with UBSan on the C++ kernel.
+          # Debug, with UBSan on the C++ kernel. The core, the export checks and wasm here, and
+          # Locus with its boolean results read back by OpenCascade as a job of its own beside
+          # it: one after the other (core 11, Locus 55, Locus's STEP 32, wasm 25 minutes) they
+          # outgrew the job's 120 (2026-12-10), as macOS's did its 60.
           - name: linux debug
             os: ubuntu-latest
             core_task: test:core
-            locus_task: test:locus
+            locus_task: ""
             wasm_task: test:wasm
+          - name: linux debug locus
+            os: ubuntu-latest
+            core_task: ""
+            locus_task: test:locus
+            wasm_task: ""
           # The mode the released binaries are built in, which nothing tested.
           - name: linux release-safe
             os: ubuntu-latest
@@ -373,7 +381,7 @@ jobs:
           pnpm check:gltf
 
       - name: Install Python
-        if: matrix.name == 'linux debug'
+        if: matrix.name == 'linux debug' || matrix.name == 'linux debug locus'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: .tool-versions
@@ -398,8 +406,10 @@ jobs:
       # plain run (about 900 files): a message from the reader, a shape its checker finds
       # invalid, or solids, faces or a volume other than Locus's fails.
       - name: Validate Locus's boolean results with OpenCascade
-        if: matrix.name == 'linux debug'
-        run: pnpm check:locus-step
+        if: matrix.name == 'linux debug locus'
+        run: |
+          pip install -r core/scripts/requirements.txt
+          pnpm check:locus-step
 
       # ezdxf's recovering reader and auditor: an error, or anything it had to fix, fails
       # the check; an SVG must be well-formed XML with a path per shape.
