@@ -335,10 +335,15 @@ pub fn closestOnTriangle(p: Vec3, t: [3]Vec3) Vec3 {
 /// over its length 2 above another under half of it, nearest the other's inner end and
 /// 1e-9 farther from its outer one, measured from the outer one where the first edge
 /// started at its other end (find im: the minimum feature size to rounding in place,
-/// apart mirrored). Each segment's ends taken lesser first
+/// apart mirrored). Each candidate is measured from references that move with the
+/// geometry (the segments' middles, an end's nearest point measured from the other
+/// segment's end nearer it), so its distance is the same to the last bit whichever
+/// segment is first, whichever way each runs, mirrored or turned a quarter (the symmetry
+/// audit of 2026-12-10, find A: from the lesser ends by x, then y, then z, a point 2e-5
+/// and a band off an edge read apart in place and at the tolerance mirrored). Which of
+/// several pairs as near is named goes by each segment's ends lesser first
 /// (`incidence.lesserFirst`) and the two segments by their lesser ends
-/// (`planar_faces.pointBefore`), so neither the arguments' order nor an edge's direction
-/// rounds the result.
+/// (`planar_faces.pointBefore`): a choice among equals, the distance the same.
 pub fn segmentSegment(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) Near {
     const given = [2][2]Vec3{ incidence.lesserFirst(p1, q1), incidence.lesserFirst(p2, q2) };
     const swapped = segmentBefore(given[1], given[0]);
@@ -360,25 +365,27 @@ pub fn segmentSegment(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) Near {
 }
 
 /// The common perpendicular of segments `p1 q1` and `p2 q2` where it meets both strictly
-/// inside them (RTCD §5.1.9's solve, unclamped), its foot on the first first; null when it
-/// meets either outside, or the two are parallel to rounding or a point: the least
-/// distance of the two is then at an end of one of them. A distance of two points of the
-/// segments wherever the solve's rounding puts them, so never below the least.
+/// inside them, its foot on the first first; null when it meets either outside, or the
+/// two are parallel to rounding or a point: the least distance of the two is then at an
+/// end of one of them. A distance of two points of the segments wherever the solve's
+/// rounding puts them, so never below the least. Solved about each segment's middle along
+/// its half (`m + u·h`, `|u| < 1` inside), by the cross product of the halves
+/// (`incidence.closestOnLines`), so that neither the arguments' order nor a segment's direction
+/// nor a mirror or a quarter turn rounds it: the middle is the same sum either way round,
+/// a half run the other way is negated exactly, and with it its parameter. From each
+/// segment's start (RTCD §5.1.9's closed form, its denominator `|d1|²|d2|² − (d1·d2)²`)
+/// it rounded by which end was first, and for segments 1e-9 apart and parallel to 1e-9
+/// that denominator's cancellation decided whether the perpendicular fell inside both:
+/// inside in place, outside mirrored in x, and the distance an end's 2.5e-11 more (find A).
 pub fn commonPerpendicular(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) ?Near {
-    const d1 = vec.sub(q1, p1);
-    const d2 = vec.sub(q2, p2);
-    const r = vec.sub(p1, p2);
-    const a = vec.dot(d1, d1);
-    const e = vec.dot(d2, d2);
-    const b = vec.dot(d1, d2);
-    const denom = a * e - b * b;
-    if (!(a > 0 and e > 0 and denom > 0)) return null;
-    const s = (b * vec.dot(d2, r) - vec.dot(d1, r) * e) / denom;
-    if (!(s > 0 and s < 1)) return null;
-    const t = (b * s + vec.dot(d2, r)) / e;
-    if (!(t > 0 and t < 1)) return null;
-    const p = vec.addScaled(p1, d1, s);
-    const q = vec.addScaled(p2, d2, t);
+    const m1 = vec.scale(vec.add(p1, q1), 0.5);
+    const m2 = vec.scale(vec.add(p2, q2), 0.5);
+    const h1 = vec.scale(vec.sub(q1, p1), 0.5);
+    const h2 = vec.scale(vec.sub(q2, p2), 0.5);
+    const along = incidence.closestOnLines(m1, h1, m2, h2) orelse return null;
+    if (!(@abs(along[0]) < 1 and @abs(along[1]) < 1)) return null;
+    const p = vec.addScaled(m1, h1, along[0]);
+    const q = vec.addScaled(m2, h2, along[1]);
     return .{ .p = p, .q = q, .distance = vec.distance(p, q) };
 }
 

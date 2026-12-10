@@ -21,6 +21,7 @@
 //! audit's symmetry report of 2026-12-10).
 
 const std = @import("std");
+const testing = std.testing;
 const vec = @import("math/vec.zig");
 const predicates = @import("math/predicates.zig");
 const Tolerance = @import("tolerance.zig").Tolerance;
@@ -366,7 +367,7 @@ test "symmetry: segment distances, either segment first, either way round, mirro
     const g: Gen = .{ .r = prng.random() };
     var swap: Check = .{ .name = "segmentSegment: swapped" };
     var reverse: Check = .{ .name = "segmentSegment: a segment reversed" };
-    var exact: Check = .{ .name = "segmentSegment: mirrored or turned about z, the distance to rounding" };
+    var exact: Check = .{ .name = "segmentSegment: mirrored or turned about z, the distance" };
     var rounding: Check = .{ .name = "segmentSegment: far out or turned about x" };
     var perp_exact: Check = .{ .name = "commonPerpendicular: mirrored or turned about z" };
     for (SHAPES) |shape| for (PLACEMENTS) |placement| for (0..CASES) |_| {
@@ -378,29 +379,25 @@ test "symmetry: segment distances, either segment first, either way round, mirro
             const rx = distance.segmentSegment(x[0], x[1], x[2], x[3]);
             reverse.expect(sameNear(r, rx), "{any}: {any} against {any}", .{ x, r, rx });
         }
-        // Not bit for bit: each segment is measured from its lesser end (`lesserFirst`), an
-        // order of coordinates a mirror or a turn reverses, so the mirrored distance is
-        // rounded otherwise (the last bits; at the band's edge a verdict with it). Nor
-        // to rounding where the two are nearly parallel: whether their common
-        // perpendicular falls inside both is then a rounding's, and the distance is its
-        // or an end's, 2.5e-11 apart for segments 1e-9 apart
-        if (shape != .near_parallel) {
-            for (EXACT) |m| {
-                const x = moved(4, m, s);
-                const rx = distance.segmentSegment(x[0], x[1], x[2], x[3]);
-                exact.expect(nearToRounding(r.distance, rx.distance, &x), "{t} {any}: {any} against {any}", .{ m, s, r, rx });
-            }
-            for (ROUNDING) |m| {
-                const x = movedRounding(4, m, s);
-                const rx = distance.segmentSegment(x[0], x[1], x[2], x[3]);
-                rounding.expect(nearToRounding(r.distance, rx.distance, &x), "{t} {any}: {e} against {e}", .{ m, s, r.distance, rx.distance });
-            }
+        // The distance bit for bit: every candidate is measured from references that move
+        // with the geometry (the middles, an end's nearer end of the other), not from the
+        // lesser ends, an order of coordinates a mirror or a turn reverses (find A); near
+        // parallel too, where the perpendicular is solved by the cross product (a mirror
+        // rounds it alike). Which of several pairs as near is named goes by that order
+        for (EXACT) |m| {
+            const x = moved(4, m, s);
+            const rx = distance.segmentSegment(x[0], x[1], x[2], x[3]);
+            exact.expect(same(r.distance, rx.distance), "{t} {any}: {any} against {any}", .{ m, s, r, rx });
         }
-        // The common perpendicular's feet are on the first first, solved from its start,
-        // and it is null where they fall outside either: swapped or reversed, a foot at an
-        // end to rounding falls either side, and the distance rounds otherwise.
-        // `segmentSegment` is its symmetric form (it orders its segments and asks the ends
-        // too); `triangleTriangle` asks it in the triangles' order, compared below
+        for (ROUNDING) |m| {
+            const x = movedRounding(4, m, s);
+            const rx = distance.segmentSegment(x[0], x[1], x[2], x[3]);
+            rounding.expect(nearToRounding(r.distance, rx.distance, &x), "{t} {t} {any}: {e} against {e}", .{ m, shape, s, r.distance, rx.distance });
+        }
+        // The common perpendicular's feet are on the first first, solved about the
+        // segments' middles, and it is null where they fall outside either.
+        // `segmentSegment` is its symmetric form (it asks the ends too); `triangleTriangle`
+        // asks it in the triangles' order, compared below
         const c = distance.commonPerpendicular(s[0], s[1], s[2], s[3]);
         for (EXACT) |m| {
             const x = moved(4, m, s);
@@ -495,8 +492,8 @@ test "symmetry: a point against a segment, the segment either way round, mirrore
     var lesser_exact: Check = .{ .name = "lesserFirst: mirrored or turned about z, the two ends" };
     var dist_swap: Check = .{ .name = "segmentDistance: reversed" };
     var foot_swap: Check = .{ .name = "segmentFoot: reversed" };
-    var dist_exact: Check = .{ .name = "segmentDistance: mirrored or turned about z, to rounding" };
-    var foot_exact: Check = .{ .name = "segmentFoot: mirrored or turned about z, to rounding" };
+    var dist_exact: Check = .{ .name = "segmentDistance: mirrored or turned about z" };
+    var foot_exact: Check = .{ .name = "segmentFoot: mirrored or turned about z" };
     var dist_rounding: Check = .{ .name = "segmentDistance: far out or turned about x" };
     for (SHAPES) |shape| for (PLACEMENTS) |placement| for (0..CASES) |_| {
         // The segment, and the point: the second segment's start (near the first, at its
@@ -520,13 +517,14 @@ test "symmetry: a point against a segment, the segment either way round, mirrore
         const f = incidence.segmentFoot(p0, p1, q);
         dist_swap.expect(same(d, incidence.segmentDistance(p1, p0, q)), "{any}", .{s[0..3]});
         foot_swap.expect(sameVec(f, incidence.segmentFoot(p1, p0, q)), "{any}", .{s[0..3]});
-        // Not bit for bit: measured from the lesser end, which a mirror or a turn makes the
-        // other (the last bits; at the band's edge a verdict with them)
+        // Bit for bit: measured from the end nearer the point, which moves with it (find A:
+        // from the lesser end, which a mirror or a turn makes the other, the last bits
+        // differed, and at the band's edge a verdict with them)
         for (EXACT) |m| {
             const dx = incidence.segmentDistance(m.apply(p0), m.apply(p1), m.apply(q));
             const fx = incidence.segmentFoot(m.apply(p0), m.apply(p1), m.apply(q));
-            dist_exact.expect(nearToRounding(d, dx, s[0..3]), "{t} {any}: {e} against {e}", .{ m, s[0..3], d, dx });
-            foot_exact.expect(vec.distance(f, m.back(fx)) <= canonical.roundingAt(canonical.magnitude(s[0..3])), "{t} {any}: {any} against {any}", .{ m, s[0..3], f, m.back(fx) });
+            dist_exact.expect(same(d, dx), "{t} {any}: {e} against {e}", .{ m, s[0..3], d, dx });
+            foot_exact.expect(sameVec(f, m.back(fx)), "{t} {any}: {any} against {any}", .{ m, s[0..3], f, m.back(fx) });
         }
         for (ROUNDING) |m| {
             const x = movedRounding(3, m, s[0..3].*);
@@ -1421,4 +1419,41 @@ test "symmetry: lines and planes decided as sets, the items in any order, run ei
         }
     };
     try expectAll(&.{ line_order, line_exact, plane_order, plane_exact });
+}
+
+// ---------------------------------------------------------------------------------------
+// Find A (the symmetry audit, 2026-12-10): a segment measured from its lesser end, which a
+// mirror makes the other
+
+test "symmetry find A: a point the tolerance and a band off an edge is apart in place and at the tolerance mirrored in x (segmentDistance, segmentSegment)" {
+    const p0: Vec3 = .{ 0.6, -0.3, 1.4 };
+    const p1: Vec3 = .{ -0.3, -0.8, 0.9 };
+    const q: Vec3 = .{ 0.1499902871413668, -0.5499825168544602, 1.15 };
+    const q_end: Vec3 = .{ -0.3356526440372653, 0.3241747592670775, 1.15 };
+    const m = Exact.mirror_x;
+    const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{ p0, p1, q, q_end }) };
+    // In place 2.00000000199306e-5, apart; mirrored 2.0000000019849724e-5, at the tolerance
+    const d = incidence.segmentDistance(p0, p1, q);
+    const dm = incidence.segmentDistance(m.apply(p0), m.apply(p1), m.apply(q));
+    errdefer std.debug.print("segmentDistance {e}, mirrored {e}\n", .{ d, dm });
+    try testing.expectEqual(std.meta.activeTag(decide.within(d, tol.xsect)), std.meta.activeTag(decide.within(dm, tol.xsect)));
+    const s = distance.segmentSegment(p0, p1, q, q_end).distance;
+    const sm = distance.segmentSegment(m.apply(p0), m.apply(p1), m.apply(q), m.apply(q_end)).distance;
+    errdefer std.debug.print("segmentSegment {e}, mirrored {e}\n", .{ s, sm });
+    try testing.expectEqual(std.meta.activeTag(decide.edgesMeet(s, 0, 0)), std.meta.activeTag(decide.edgesMeet(sm, 0, 0)));
+    try testing.expectEqual(d, dm);
+    try testing.expectEqual(s, sm);
+}
+
+test "symmetry find A: two segments 1e-9 apart and parallel to 1e-9, mirrored in x, are measured 2.5e-11 apart, past the band (segmentSegment)" {
+    // Whether the common perpendicular falls inside both is a rounding's: in place it does
+    // (9.744896920478048e-10), mirrored not, and the end's distance is taken
+    // (9.999999347380336e-10)
+    const s = [4]Vec3{ .{ -1.562569883048416, 1.9420658872680705, 0.20139661270471265 }, .{ 1.6921956616529172, -1.9360093934992115, 0.33628727042397744 }, .{ -1.1338221866382638, 1.4312100921567548, 0.21916565338743207 }, .{ 2.5834952707085344, -2.997998937253542, 0.3732263337591057 } };
+    const m = Exact.mirror_x;
+    const x = moved(4, m, s);
+    const d = distance.segmentSegment(s[0], s[1], s[2], s[3]).distance;
+    const dm = distance.segmentSegment(x[0], x[1], x[2], x[3]).distance;
+    errdefer std.debug.print("{e}, mirrored {e}\n", .{ d, dm });
+    try testing.expect(nearToRounding(d, dm, &s));
 }

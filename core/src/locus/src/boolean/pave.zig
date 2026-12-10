@@ -3976,28 +3976,9 @@ pub fn middle(a_given: Vec3, b_given: Vec3) Vec3 {
     return vec.lerp(ends[0], ends[1], 0.5);
 }
 
-/// The parameters along two lines `p + s·d` and `q + u·e` of their closest points; null
-/// when they are parallel to rounding. From the cross product `n = d × e`, whose square is
-/// the closed form's denominator `|d|²|e|² − (d·e)²` without its cancellation: written as
-/// that difference, the denominator's own rounding (a few ε of `|d|²|e|²`) swamped it
-/// for edges under about 1.2e-7 rad apart, and their crossing parameters were rounding
-/// noise, a crossing of a box's edges 1.9 along one where it was at 2, null below 1e-10 rad
-/// where the lines' crossing was defined (the audit of 2026-12-07, pave `PARALLEL`); from
-/// the cross product a parameter carries the rounding the problem itself does, of order
-/// ε over the angle. Parallel is `|n|` zero to its rounding, D27's band at the size of its
-/// terms (`canonical.roundingAt` of `|d|·|e|`, a sine under 64 ε): the direction of `n`
-/// is then a rounding's and the crossing has no answer. Whether edges meet is not decided
-/// here but by the gap between the two points against the tolerance (`crossingOf`).
-pub fn closestOnLines(p: Vec3, d: Vec3, q: Vec3, e: Vec3) ?[2]f64 {
-    const n = vec.cross(d, e);
-    const nn = vec.dot(n, n);
-    const band = canonical.roundingAt(1);
-    if (!(nn > band * band * vec.dot(d, d) * vec.dot(e, e))) return null;
-    // The closest point on each line is where the plane through the other line along `n`
-    // crosses it: `s = ((q − p) × e)·n / |n|²`, `u = ((q − p) × d)·n / |n|²`
-    const r = vec.sub(q, p);
-    return .{ vec.dot(vec.cross(r, e), n) / nn, vec.dot(vec.cross(r, d), n) / nn };
-}
+/// The parameters along two lines of their closest points (`incidence.closestOnLines`,
+/// where the distance's common perpendicular solves them too).
+pub const closestOnLines = incidence.closestOnLines;
 
 /// The parameters, each from 0 to 1, of the closest points of the segments `p + s·d` and
 /// `q + u·e`: the lines' (`closestOnLines`) where both fall on the segments, else one

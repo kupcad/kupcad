@@ -49,11 +49,11 @@ pub fn edgeGap(gap_start: f64, gap_end: f64) f64 {
 }
 
 /// How far `q` lies from the segment between `p0` and `p1`, an edge's end vertices' points
-/// (the edge as the paves cut it), measured from the lesser end (`lesserFirst`) whichever
-/// is given first: past an end, from that end's point. The segment's reading of a vertex
-/// on an edge (`Decider.onEdgeOrLine`), its reach round its ends as along it, as the line's
-/// reading reaches round its ends' feet (`lineDistance`; OCCT's edge tolerance tube closes
-/// round the edge's ends). Read as unbounded past an end, the end left to the end vertex
+/// (the edge as the paves cut it), measured from the end nearer `q` (`segmentFoot`): past
+/// an end, from that end's point. The segment's reading of a vertex on an edge
+/// (`Decider.onEdgeOrLine`), its reach round its ends as along it, as the line's reading
+/// reaches round its ends' feet (`lineDistance`; OCCT's edge tolerance tube closes round
+/// the edge's ends). Read as unbounded past an end, the end left to the end vertex
 /// alone, the edge's reach (its ends' larger gap) passed the end vertex's where that end's
 /// gap is the smaller, and a point beside the end was on the edge or not by the rounding
 /// of its foot past it (find ih, `pave.Filler.stripAt`).
@@ -62,21 +62,36 @@ pub fn segmentDistance(p0: Vec3, p1: Vec3, q: Vec3) f64 {
 }
 
 /// The point of the segment between `p0` and `p1` nearest `q` (`segmentDistance`'s),
-/// measured from the lesser end whichever is given first.
+/// measured from the end nearer `q`, and from both, their feet's middle, where `q` is as
+/// near each (a sum and a halving round alike in either order and negated). A reference
+/// that moves with the geometry: the squared distances that choose it are the same to the
+/// last bit however the segment runs, mirrored or turned a quarter, where the lesser end
+/// by x, then y, then z (`lesserFirst`) was the other end mirrored, and a point 2e-5 and a
+/// band off an edge read apart in place and `at_tolerance` mirrored in x (the symmetry
+/// audit of 2026-12-10, find A). From the nearer end the foot is at most halfway along
+/// (the least lever of either end), and past an end it is that end's point, unrounded.
 pub fn segmentFoot(p0: Vec3, p1: Vec3, q: Vec3) Vec3 {
-    const ends = lesserFirst(p0, p1);
-    const d = vec.sub(ends[1], ends[0]);
+    const d0 = vec.distanceSq(q, p0);
+    const d1 = vec.distanceSq(q, p1);
+    if (d0 < d1) return footFrom(p0, p1, q);
+    if (d1 < d0) return footFrom(p1, p0, q);
+    return vec.scale(vec.add(footFrom(p0, p1, q), footFrom(p1, p0, q)), 0.5);
+}
+
+/// The foot of `q` on the segment from `from` to `to`, measured from `from`.
+fn footFrom(from: Vec3, to: Vec3, q: Vec3) Vec3 {
+    const d = vec.sub(to, from);
     const len_sq = vec.lengthSq(d);
-    const s = if (len_sq == 0) 0 else std.math.clamp(vec.dot(vec.sub(q, ends[0]), d) / len_sq, 0, 1);
-    return vec.addScaled(ends[0], d, s);
+    const s = if (len_sq == 0) 0 else std.math.clamp(vec.dot(vec.sub(q, from), d) / len_sq, 0, 1);
+    return vec.addScaled(from, d, s);
 }
 
 /// `a` and `b`, the lesser first by x, then y, then z (`planar_faces.pointBefore`'s
-/// order): the end a segment's measures start from, so that they do not round by which
-/// end an edge starts at. From its start, a point 2e-5 from an edge in place read
-/// `at_tolerance` against the reach one way round and apart the other, the edge's
-/// direction deciding (the audit of 2026-12-06, H3; find co's class, which `pave.pointGap`
-/// fixed in a plane).
+/// order): the same pair whichever is given first. An order of coordinates, which a mirror
+/// or a turn reverses: a measure that decides takes its reference from the geometry
+/// instead (`segmentFoot`'s, the end nearer the point). What it orders here is a choice
+/// among equals, as which of two pairs of points equally near `distance.segmentSegment`
+/// names.
 pub fn lesserFirst(a: Vec3, b: Vec3) [2]Vec3 {
     for (0..3) |i| if (a[i] != b[i]) return if (b[i] < a[i]) .{ b, a } else .{ a, b };
     return .{ a, b };
@@ -89,6 +104,30 @@ pub fn lineDistance(line: curves.Line, p0: Vec3, p1: Vec3, q: Vec3) f64 {
     const t0 = line.project(p0);
     const t1 = line.project(p1);
     return vec.distance(q, line.eval(std.math.clamp(line.project(q), @min(t0, t1), @max(t0, t1))));
+}
+
+/// The parameters along two lines `p + s·d` and `q + u·e` of their closest points; null
+/// when they are parallel to rounding. From the cross product `n = d × e`, whose square is
+/// the closed form's denominator `|d|²|e|² − (d·e)²` without its cancellation: written as
+/// that difference, the denominator's own rounding (a few ε of `|d|²|e|²`) swamped it
+/// for edges under about 1.2e-7 rad apart, and their crossing parameters were rounding
+/// noise, a crossing of a box's edges 1.9 along one where it was at 2, null below 1e-10 rad
+/// where the lines' crossing was defined (the audit of 2026-12-07, pave `PARALLEL`); from
+/// the cross product a parameter carries the rounding the problem itself does, of order
+/// ε over the angle. Parallel is `|n|` zero to its rounding, D27's band at the size of its
+/// terms (`canonical.roundingAt` of `|d|·|e|`, a sine under 64 ε): the direction of `n`
+/// is then a rounding's and the crossing has no answer. Whether edges meet is not decided
+/// here but by the gap between the two points against the tolerance (`pave.crossingOf`); the
+/// common perpendicular of two segments is solved by it too (`distance.commonPerpendicular`).
+pub fn closestOnLines(p: Vec3, d: Vec3, q: Vec3, e: Vec3) ?[2]f64 {
+    const n = vec.cross(d, e);
+    const nn = vec.dot(n, n);
+    const band = canonical.roundingAt(1);
+    if (!(nn > band * band * vec.dot(d, d) * vec.dot(e, e))) return null;
+    // The closest point on each line is where the plane through the other line along `n`
+    // crosses it: `s = ((q − p) × e)·n / |n|²`, `u = ((q − p) × d)·n / |n|²`
+    const r = vec.sub(q, p);
+    return .{ vec.dot(vec.cross(r, e), n) / nn, vec.dot(vec.cross(r, d), n) / nn };
 }
 
 /// The decisions at a tolerance, for coordinates of size `scale` at most (what their
