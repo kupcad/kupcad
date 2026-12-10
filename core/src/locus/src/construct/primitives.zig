@@ -227,6 +227,9 @@ pub const Builder = struct {
         return self.body.addVertex(.{ .point = at }) catch |e| return self.fail(e);
     }
 
+    /// The line from `a` to `b` interned, drawn through `a` when asked alone: a generator's
+    /// pcurve and a cylinder's seam read `t = 0` there. A line the construction decided as
+    /// a set (`decideLines`) is that set's record.
     pub fn line(self: *Builder, a: Vec3, b: Vec3) Error!geometry.CurveRef {
         if (self.decided_lines) |table| return table.get(endsKey(a, b)).?;
         const l = curves.Line.through(a, b) orelse return self.diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "an edge" });
@@ -255,11 +258,19 @@ pub const Builder = struct {
 
     /// The straight edge from vertex `a` to `b`, in a loop's direction. The line is
     /// interned, so it may run the other way: the edge's own range follows the line, and
-    /// `forward` says which way the loop runs it.
+    /// `forward` says which way the loop runs it. Drawn through the edge's middle
+    /// (`curves.Line.throughMiddle`), the same line whichever end the loop starts the edge
+    /// at, so a distance measured on it does not round by the loop's direction: through
+    /// its start, a point the reach and a band off a triangle's side was at the tolerance,
+    /// and outside with the loop run the other way (`in_face.placeWithin`, the symmetry
+    /// audit of 2026-12-10, find E).
     pub fn straight(self: *Builder, a: types.VertexIndex, b: types.VertexIndex) Error!sew.EdgeSpec {
         const pa = self.body.point(a);
         const pb = self.body.point(b);
-        const ref = try self.line(pa, pb);
+        const ref = if (self.decided_lines) |table| table.get(endsKey(pa, pb)).? else blk: {
+            const l = curves.Line.throughMiddle(pa, pb) orelse return self.diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "an edge" });
+            break :blk self.interner.line(self.body.allocator, &self.body.geometry, l, pa, pb) catch |e| return self.fail(e);
+        };
         const l = self.body.geometry.curve(ref).line;
         const ta = l.project(pa);
         const tb = l.project(pb);

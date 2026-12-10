@@ -2422,8 +2422,9 @@ As built (`query/`, 2026-11-11). `index.zig`: each live face's box grown by the 
 BVH over them, built once per body and kept by the host beside its mesh (the driver's
 `BrepSolid.index`); `Bvh.querySegment` descends it by slab tests. `in_face.zig`, the one
 primitive every query stands on: a point of a face's surface is on the face's boundary
-when within the zone of an edge (in space, on the exact curves: `nearestOnEdge`), else
-inside when the face's loops wind about its UV, the winding being the angle each coedge's
+when within the zone of an edge (in space, on the exact curves: `nearestOnEdge`; the
+tolerance's decision, `in_face.placeWithin`, reads that distance against a point's reach
+with `Decider.onCurve`), else inside when the face's loops wind about its UV, the winding being the angle each coedge's
 image sweeps about the point (its pcurve; on a plane its curve projected; on a curved face
 without one its curve projected onto the surface), a piece halved until its chord's angle
 is certified: the point lies outside a hull of the piece, exactly (`orient2d`), so the piece
@@ -2436,6 +2437,19 @@ fuzzer, dg, 2026-11-22; and the acceptance that mended it, a piece and its halve
 a quarter radian, holds for a circle and not for an ellipse 12 to 1, whose piece's ends and
 middle lay one way from a point near its end while it went round it, the audit of
 2026-11-22). A point no halving puts outside is on the image to rounding: on the boundary.
+A construction's straight edge lies on the line through its middle
+(`curves.Line.throughMiddle`: `primitives.Builder.straight`, and the interner's own record
+of a line asked by two ends), the same line, its direction negated exactly, whichever end
+the edge starts at, so an edge's distance, its foot on that line, does not round by the
+loop's direction: drawn through the edge's start, a point the reach and a band off a
+triangle's side was at the tolerance, and outside with the loop run the other way (the
+symmetry audit of 2026-12-10, find E). A line asked alone by `Builder.line` stays drawn
+through its first point, where a cylinder's seam's pcurve reads `t = 0`, and a boolean's
+edge keeps its source's line wherever its origin lies (D28). A corner evaluated on a line
+through the middle is the corner only to rounding, so a face's boundary is read with its
+edges' end vertices too (`in_face.boundaryEdgeDistance`: each vertex's ball, as OCCT's
+tolerance tube closes round an edge's ends): a ring's corner is on the boundary exactly,
+by its vertex.
 Free-form images keep the sampled acceptance until their pieces get control-polygon hulls
 (M5). So no polyline of the boundary stands in for it and
 lines, circles, ellipses and NURBS are one case; periodic parameters are moved by whole

@@ -17,11 +17,11 @@
 //! the decision reads is compared instead: a distance, a verdict, a point. A measure
 //! takes its reference from the geometry, never from which end, corner or direction comes
 //! first nor from an order of coordinates a mirror reverses (the symmetry report of
-//! 2026-12-10, finds A and B: a segment from its end nearer the point, a perpendicular
-//! about the middles, a triangle with no first corner), so these are compared bit for bit
-//! too. Where the answer is still the same only to rounding (a face's edge measured on the
-//! line drawn through its start, find E), it is compared within D27's band or left out,
-//! and the check says why next to it.
+//! 2026-12-10, finds A, B, D and E: a segment from its end nearer the point, two segments
+//! about their middles, a triangle with no first corner, a face's edge on the line drawn
+//! through its middle), so these are compared bit for bit too. Where the answer is still
+//! the same only to rounding (an overlay's crossing computed from a given edge's start),
+//! it is compared within D27's band or left out, and the check says why next to it.
 
 const std = @import("std");
 const testing = std.testing;
@@ -1165,6 +1165,7 @@ test "symmetry: a point near a face's boundary, the loop started at any corner, 
     var prng = std.Random.DefaultPrng.init(SEED +% 8);
     const g: Gen = .{ .r = prng.random() };
     var start: Check = .{ .name = "in_face.placeWithin: the loop started at another corner" };
+    var reverse: Check = .{ .name = "in_face.placeWithin: the loop run the other way" };
     var exact: Check = .{ .name = "in_face.placeWithin: mirrored or turned a quarter" };
     for ([_]Placement{ .in_place, .far }) |placement| for (0..FACE_CASES) |_| {
         // A convex ring counter-clockwise, its corners at angles drawn about a centre
@@ -1204,8 +1205,13 @@ test "symmetry: a point near a face's boundary, the loop started at any corner, 
                 const px = try placed(x[0..n], p, &diag);
                 start.expect(samePlaced(base, px), "{any} {any} from {d}: {any} against {any}", .{ ring[0..n], p, k, base, px });
             }
-            // Not run the other way: each edge's line is drawn through its start, and from
-            // the other end the distance rounds otherwise (at the band's edge, the verdict)
+            // Run the other way, bit for bit: each edge's line is drawn through its middle,
+            // the same line from either end (find E: through its start, from the other end
+            // the distance rounded otherwise, and at the band's edge the verdict with it)
+            var rev: [FACE_CORNERS_MOST]Vec2 = undefined;
+            for (0..n) |j| rev[j] = ring[n - 1 - j];
+            const pr = try placed(rev[0..n], p, &diag);
+            reverse.expect(samePlaced(base, pr), "{any} {any} reversed: {any} against {any}", .{ ring[0..n], p, base, pr });
             for (EXACT_2D) |m| {
                 var x: [FACE_CORNERS_MOST]Vec2 = undefined;
                 for (0..n) |j| x[j] = m.apply2(ring[j]);
@@ -1214,7 +1220,7 @@ test "symmetry: a point near a face's boundary, the loop started at any corner, 
             }
         }
     };
-    try expectAll(&.{ start, exact });
+    try expectAll(&.{ start, reverse, exact });
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1543,4 +1549,24 @@ test "symmetry find D: two segments swapped meet at an end on one and a rounding
     try testing.expectEqual(c.p, sw.q);
     try testing.expectEqual(c.q, sw.p);
     try testing.expectEqual(c.distance, sw.distance);
+}
+
+// ---------------------------------------------------------------------------------------
+// Find E (the symmetry audit, 2026-12-10): a face's edge measured along the line drawn
+// through its start, now through its middle
+
+test "symmetry find E: a point the reach and a band off a triangle's side is at the tolerance, and outside with the loop run the other way (in_face.placeWithin)" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const ring = [3]Vec2{ .{ 0, 0 }, .{ 1.3, 0.2 }, .{ 0.4, 1.1 } };
+    const reversed = [3]Vec2{ ring[2], ring[1], ring[0] };
+    const p: Vec2 = .{ 0.9100030411436878, 0.13998023256602873 };
+    // At the tolerance, measured 2.0000000000018469518e-5 (a band of 1.8474e-14); the face
+    // down, outside
+    const x = try placed(&ring, p, &diag);
+    const y = try placed(&reversed, p, &diag);
+    errdefer std.debug.print("{any}, reversed {any}\n", .{ x, y });
+    try testing.expect(samePlaced(x, y));
 }

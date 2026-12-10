@@ -47,13 +47,23 @@ pub const Line = struct {
         return line;
     }
 
-    /// `between` through the two points' middle, `t = 0` there: the same line whichever
-    /// comes first (a run's ends, a common block's), known over `[−h, h]`, `h` half their
-    /// distance.
-    pub fn centred(a: Vec3, b: Vec3) ?Line {
+    /// `through` the two points' middle, `t = 0` there: the same line whichever comes
+    /// first, its direction negated exactly and `t` with it (the middle is one sum either
+    /// way round), so a measure on it does not round by which end an edge starts at. A
+    /// model's edge between its given corners (`primitives.Builder.straight`), known
+    /// everywhere.
+    pub fn throughMiddle(a: Vec3, b: Vec3) ?Line {
         const d = vec.normalized(vec.sub(b, a)) orelse return null;
+        return .{ .o = vec.scale(vec.add(a, b), 0.5), .d = d };
+    }
+
+    /// `between` through the two points' middle (`throughMiddle`) for two points found (a
+    /// run's ends, a common block's), known over `[−h, h]`, `h` half their distance.
+    pub fn centred(a: Vec3, b: Vec3) ?Line {
+        var line = throughMiddle(a, b) orelse return null;
         const half = vec.distance(a, b) / 2;
-        return .{ .o = vec.scale(vec.add(a, b), 0.5), .d = d, .known = .{ -half, half } };
+        line.known = .{ -half, half };
+        return line;
     }
 
     pub fn domain(_: Line) Domain {

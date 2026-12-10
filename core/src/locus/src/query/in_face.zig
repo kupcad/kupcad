@@ -338,16 +338,29 @@ pub fn reachGap(body: *const Body, f: types.FaceIndex, diag: *Diagnostics) Error
     return gap;
 }
 
-/// The distance from `p` to face `f`'s boundary: its nearest edge's, or a loop's vertex.
+/// The distance from `p` to face `f`'s boundary: its nearest edge's with its end
+/// vertices (`boundaryEdgeDistance`), or a loop's lone vertex.
 pub fn boundaryDistance(body: *const Body, f: types.FaceIndex, p: Vec3, diag: *Diagnostics) Error!f64 {
     var nearest = std.math.inf(f64);
     var loops = traverse.Loops.init(body, f);
     while (loops.next() catch return corrupt(diag)) |l| {
         if (body.loop(l).vertex != .none) nearest = @min(nearest, vec.distance(body.point(body.loop(l).vertex), p));
         var it = traverse.Coedges.init(body, l);
-        while (it.next() catch return corrupt(diag)) |c| nearest = @min(nearest, edgeDistance(body, body.coedge(c).edge, p));
+        while (it.next() catch return corrupt(diag)) |c| nearest = @min(nearest, boundaryEdgeDistance(body, body.coedge(c).edge, p));
     }
     return nearest;
+}
+
+/// The distance from `p` to edge `e` as a face's boundary reads it: the edge's curve within
+/// its range (`edgeDistance`) or either end vertex's point, the nearer. The vertices'
+/// balls close the edge's tube round its ends, as OCCT's tolerance tube does: an edge's
+/// line is drawn through its middle (`curves.Line.throughMiddle`), so a corner evaluated
+/// on it is the corner only to rounding, and a ring's corner, exactly on the boundary,
+/// is so by its vertex.
+pub fn boundaryEdgeDistance(body: *const Body, e: types.EdgeIndex, p: Vec3) f64 {
+    const edge = body.edge(e);
+    const ends = @min(vec.distance(body.point(edge.start), p), vec.distance(body.point(edge.end), p));
+    return @min(edgeDistance(body, e, p), ends);
 }
 
 /// The distance from `p` to edge `e`: to the nearest point of its curve within its range,

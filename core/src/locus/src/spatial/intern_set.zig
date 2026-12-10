@@ -150,8 +150,10 @@ const LineKind = struct {
     const Item = Piece;
     const Record = Line;
 
+    /// A piece's own record: the line through its middle, the same whichever end comes
+    /// first (`Line.throughMiddle`, as `primitives.Builder.straight` draws one alone).
     fn own(item: Item) Record {
-        return Line.through(item[0], item[1]).?;
+        return Line.throughMiddle(item[0], item[1]).?;
     }
 
     /// `line` holding `piece` of direction `d` (`canonical.holdsPiece`), its ends not

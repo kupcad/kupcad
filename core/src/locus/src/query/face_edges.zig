@@ -209,7 +209,7 @@ pub const FaceEdges = struct {
         p: Vec3,
         nearest: f64 = std.math.inf(f64),
         fn visit(s: *@This(), item: u32) bool {
-            s.nearest = @min(s.nearest, in_face.edgeDistance(s.body, s.self.edges[item], s.p));
+            s.nearest = @min(s.nearest, in_face.boundaryEdgeDistance(s.body, s.self.edges[item], s.p));
             return true;
         }
     };
