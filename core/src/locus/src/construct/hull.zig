@@ -23,6 +23,7 @@ const work = @import("../work.zig");
 const predicates = @import("../math/predicates.zig");
 const query_distance = @import("../query/distance.zig");
 const intern_set = @import("../spatial/intern_set.zig");
+const planar_faces = @import("../intersect/planar_faces.zig");
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
@@ -56,6 +57,28 @@ const Face = struct {
     /// each face it lies over): placed again when the face is replaced (`Quickhull.build`).
     coplanar: std.ArrayList(u32) = .empty,
 };
+
+/// The vertex at corner `p` of the hull, its point interned (`Builder.point`). Two
+/// corners are farther apart than the zone (each lies farther than it from the hull of the
+/// rest); one the interner welds to another's record is refused, as the checker refuses
+/// two vertices within the zone (`vertices_too_close`).
+fn cornerVertex(allocator: std.mem.Allocator, b: *primitives.Builder, records: *std.AutoHashMapUnmanaged(u32, void), p: Vec3) Error!types.VertexIndex {
+    const r = try b.point(p);
+    if ((try records.getOrPut(allocator, @backingInt(r))).found_existing) return b.diag.fail(error.Degenerate, .{ .code = .vertices_too_close, .label = "two corners of the hull, within the zone of each other" });
+    return b.vertexAt(r);
+}
+
+/// Whether point `i` of `pts` goes before point `j` where a measure of the initial
+/// tetrahedron ties them exactly: the one farther from `centre` (the points' box's), which
+/// a mirror, a turn or a shift moves with the points, then the lesser by x, y, z
+/// (`planar_faces.pointBefore`) where they are as far; the same whatever order the points
+/// are listed in.
+fn tieBefore(pts: []const Vec3, centre: Vec3, i: u32, j: u32) bool {
+    const di = vec.lengthSq(vec.sub(pts[i], centre));
+    const dj = vec.lengthSq(vec.sub(pts[j], centre));
+    if (di != dj) return di > dj;
+    return planar_faces.pointBefore(pts[i], pts[j]);
+}
 
 /// A triangle of the hull: its corners counter-clockwise seen from outside, its face of the
 /// hull (the index of the triangle whose plane that face lies in), and the plane of that
@@ -437,16 +460,24 @@ pub const Quickhull = struct {
     }
 
     /// The initial tetrahedron from the extreme points: the two farthest apart along x,
-    /// the farthest from their line, the farthest from their plane.
+    /// the farthest from their line, the farthest from their plane, each a corner of the
+    /// hull whatever else. Points a measure ties exactly (a box's corners share their x)
+    /// go by `tieBefore`, never by their index: by the first listed, a box's corner and two
+    /// points 0.6 and 1.2 zones beyond it along y, all three at the box's greatest x, gave
+    /// the hull its corner at whichever of them was listed first (the audit of order and
+    /// direction, 2026-12-10).
     fn initialTetrahedron(self: *Quickhull) error{ OutOfMemory, Degenerate }!void {
         const pts = self.points;
         if (pts.len < 4) return error.Degenerate;
         self.near = try std.DynamicBitSetUnmanaged.initEmpty(self.allocator, pts.len);
+        var box = geometry.Box3.empty;
+        for (pts) |p| box.grow(p);
+        const centre = vec.scale(vec.add(box.min, box.max), 0.5);
         var v0: u32 = 0;
         var v1: u32 = 0;
         for (pts, 0..) |p, i| {
-            if (p[0] < pts[v0][0]) v0 = @intCast(i);
-            if (p[0] > pts[v1][0]) v1 = @intCast(i);
+            if (p[0] < pts[v0][0] or (p[0] == pts[v0][0] and tieBefore(pts, centre, @intCast(i), v0))) v0 = @intCast(i);
+            if (p[0] > pts[v1][0] or (p[0] == pts[v1][0] and tieBefore(pts, centre, @intCast(i), v1))) v1 = @intCast(i);
         }
         if (v0 == v1) v1 = if (v0 == 0) 1 else 0;
         const dir = vec.normalized(vec.sub(pts[v1], pts[v0])) orelse return error.Degenerate;
@@ -455,7 +486,7 @@ pub const Quickhull = struct {
         for (pts, 0..) |p, i| {
             const d = vec.sub(p, pts[v0]);
             const off = vec.lengthSq(vec.sub(d, vec.scale(dir, vec.dot(d, dir))));
-            if (off > best) {
+            if (off > best or (off == best and tieBefore(pts, centre, @intCast(i), v2))) {
                 best = off;
                 v2 = @intCast(i);
             }
@@ -466,7 +497,7 @@ pub const Quickhull = struct {
         best = -1;
         for (pts, 0..) |p, i| {
             const d = @abs(height(normal, distance, p));
-            if (d > best) {
+            if (d > best or (d == best and tieBefore(pts, centre, @intCast(i), v3))) {
                 best = d;
                 v3 = @intCast(i);
             }
@@ -652,7 +683,11 @@ pub const Quickhull = struct {
 };
 
 /// The convex hull of `points` as a solid, every decision of sameness the interner's (D28:
-/// decided once): the points welded to its point records (the hull of those), each of
+/// decided once): the hull of the points as given (an exact copy once, nothing welded
+/// before it: welded one at a time, each to the first kept within the zone, its corner
+/// stood where the first listed of points within the zone of each other stood, the audit
+/// of order and direction, 2026-12-10), its corners alone interned, each farther than the
+/// zone from the hull of the rest and so from every other corner, each of
 /// quickhull's faces of the hull given the plane record for its plane (`Quickhull.merge`,
 /// which chooses only the plane a face asks the interner for, a plane of the hull's, never
 /// a sliver's own), asked for once holding all the face's corners, and its sense, which
@@ -680,18 +715,20 @@ pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, 
     // refused as any made solid is (`Builder.finish`, `overlap.refuseMade`)
     b.made = "faces of the hull, within its features nearer than the minimum feature size,";
 
-    // The points as the interner keeps them, one record each
-    var records: std.ArrayList(geometry.PointIndex) = .empty;
-    defer records.deinit(allocator);
+    // The points as given, an exact copy once; never welded before the hull is found:
+    // welded one at a time, the first kept, a box's corner and points 0.6 and 1.2 zones
+    // beyond it took the corner at whichever came first (the audit of order and
+    // direction, 2026-12-10). The corners quickhull takes lie farther than the zone from
+    // the hull of the rest, so apart from each other, and only they are interned
     var kept: std.ArrayList(Vec3) = .empty;
     defer kept.deinit(allocator);
-    var seen: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    var seen: std.AutoHashMapUnmanaged([3]u64, void) = .empty;
     defer seen.deinit(allocator);
     for (points) |p| {
-        const r = try b.point(p);
-        if ((try seen.getOrPut(allocator, @backingInt(r))).found_existing) continue;
-        try records.append(allocator, r);
-        try kept.append(allocator, b.body.geometry.points.items[@backingInt(r)]);
+        // −0 and +0 one coordinate
+        const at: Vec3 = .{ p[0] + 0.0, p[1] + 0.0, p[2] + 0.0 };
+        if ((try seen.getOrPut(allocator, @bitCast(at))).found_existing) continue;
+        try kept.append(allocator, p);
     }
     var qh = Quickhull.init(allocator, kept.items, tol);
     defer qh.deinit();
@@ -787,6 +824,8 @@ pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, 
     const vertex_of = try allocator.alloc(types.VertexIndex, kept.items.len);
     defer allocator.free(vertex_of);
     @memset(vertex_of, .none);
+    var corner_of: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    defer corner_of.deinit(allocator);
     var specs: std.ArrayList(sew.FaceSpec) = .empty;
     defer specs.deinit(allocator);
     var loop_specs: std.ArrayList(sew.LoopSpec) = .empty;
@@ -859,7 +898,7 @@ pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, 
             for (ring, 0..) |a, i| {
                 const c = ring[(i + 1) % ring.len];
                 for ([_]u32{ a, c }) |q| {
-                    if (vertex_of[q] == .none) vertex_of[q] = try b.vertexAt(records.items[q]);
+                    if (vertex_of[q] == .none) vertex_of[q] = try cornerVertex(allocator, &b, &corner_of, kept.items[q]);
                 }
                 try edge_specs.append(allocator, try b.straight(vertex_of[a], vertex_of[c]));
             }

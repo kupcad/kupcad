@@ -1222,11 +1222,18 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   closed list with the closing steps its calls must reach (the checker; for a made solid
   also the made solid's rules and its gaps covered), or with the reason it needs none (a
   copy, a reader, whole solids of the input); producers_test.zig runs each under the test
-  moves and grades what it makes at `.global`. The hull and
-  polyhedron make one vertex per point record the interner keeps, so points it welds (a
+  moves and grades what it makes at `.global`. The
+  polyhedron makes one vertex per point record the interner keeps, so points it welds (a
   corner listed twice, as an indexed mesh with duplicated vertices has it) are one vertex,
   and a triangle two of whose corners weld collapses, `edge_too_short` (a vertex per input
-  index left the copies' triangles unsewn, `NotValid`: the audit of 2026-12-06, E2). Triangles of a
+  index left the copies' triangles unsewn, `NotValid`: the audit of 2026-12-06, E2). The
+  hull welds nothing before it is found: it takes the points as given, an exact copy once,
+  and interns its corners alone, each farther than the zone from the hull of the rest and
+  so from every other; the initial tetrahedron's extreme points tied exactly go by their
+  distance from the points' box's centre, then by x, y, z, never by their index. Welded one
+  at a time, each to the first kept within the zone, a box's corner and two points 0.6 and
+  1.2 zones beyond it had the hull's corner at whichever was listed first (the audit of
+  order and direction, 2026-12-10). Triangles of a
   polyhedron crossing far from any near feature (a box whose top's fan dips through its
   bottom) pass: the ungated rules cost 18 times the build of a 2,000-triangle sphere, and
   OCCT's makers too leave self-interference to the caller's argument check

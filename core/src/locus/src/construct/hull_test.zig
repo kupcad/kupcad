@@ -21,7 +21,8 @@ const vec = @import("../math/vec.zig");
 const Affine = @import("../math/mat.zig").Affine;
 const canonical = @import("../geometry/canonical.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
-const Diagnostics = @import("../diagnostics.zig").Diagnostics;
+const diagnostics = @import("../diagnostics.zig");
+const Diagnostics = diagnostics.Diagnostics;
 const check = @import("../topology/check.zig");
 const mass = @import("../measure/mass.zig");
 const hull = @import("hull.zig");
@@ -144,6 +145,21 @@ const LID_OUT = [_]f64{ 0.5, 5 };
 /// edge matrix's plates nudged with a lid 0.5 thick reached this refusal (`Quickhull.merge`)
 /// with a corner exactly the zone over a face's plane, and no test did.
 const LID_BANDS = [_]f64{ -3, -0.5, 0, 0.5, 3 };
+/// Points beyond the box's top far corner, out along x (in zones, the zone `tol.zone`): the
+/// first within the zone of the corner, the second within it of the first and past it of
+/// the corner, the hull's corner the farthest whatever order they come in
+/// (`NEAR_CORNER`); and the family's other spacings, along x, along y and out along the
+/// diagonal of the top.
+const NEAR_CORNER = [2]f64{ 0.6, 1.2 };
+const NEAR_SPACINGS = [_][2]f64{ NEAR_CORNER, .{ 0.3, 0.9 }, .{ 0.5, 1.5 }, .{ 0.9, 1.8 } };
+const NEAR_WAYS = [_]Vec3{ vec.X3, vec.Y3, .{ std.math.sqrt1_2, std.math.sqrt1_2, 0 } };
+/// How near a mirrored hull's corner, mapped back, must be to its base's: the rounding of
+/// the coordinates far out (6e-11) and well under the points' spacing.
+const NEAR_SAME: f64 = 1e-9;
+/// The orders the box's corner and the two points beyond it are listed in, among the box's
+/// other corners (indices into the corner, the first point and the second), and whether
+/// the three go first in the list or last.
+const NEAR_ORDERS = [_][3]usize{ .{ 0, 1, 2 }, .{ 0, 2, 1 }, .{ 1, 0, 2 }, .{ 1, 2, 0 }, .{ 2, 0, 1 }, .{ 2, 1, 0 } };
 /// The labels of the hull's two `at_tolerance` refusals (hull.zig).
 const ON_LINE_LABEL = "a point of the hull on the line of its neighbours or not, the tolerance to rounding";
 const OVER_FACE_LABEL = "a point within the zone of a face of the hull or outside it, the zone to rounding";
@@ -400,4 +416,122 @@ test "hull: a point off a box's edge is a corner of the hull by its distance fro
             try expectHull(&pts, 9, 13, 6);
         } else try expectHull(&pts, 9, 17, 10);
     };
+}
+
+test "hull: a box's corner and two points beyond it within the zone of each other make one hull whatever order they are listed in" {
+    // The audit of order and direction (2026-12-10): the points were welded one at a time
+    // before the hull was found, each to the first kept within the zone, so the corner
+    // listed first took the one 0.6 zones out, and the one 1.2 zones out was a record of
+    // its own or not by the order: the hull's corner stood at 1 + 1.2e-5 or 1 + 6e-6. The
+    // points are the hull's as given, its corners taken by quickhull, the farthest
+    talloc.begin();
+    defer talloc.end();
+    var first: ?NearHull = null;
+    defer if (first) |*h| h.deinit();
+    for (NEAR_ORDERS) |order| for ([_]bool{ false, true }) |leading| {
+        errdefer std.debug.print("order {any}, {s}\n", .{ order, if (leading) "first" else "last" });
+        var got = try nearHull(NEAR_CORNER, vec.X3, order, leading, &Affine.identity);
+        if (first) |*h| {
+            defer got.deinit();
+            try h.expectSame(&got);
+        } else first = got;
+    };
+    try testing.expectEqual(@as(usize, 8), first.?.points.len);
+    try testing.expect(first.?.has(.{ BOX + NEAR_CORNER[1] * tol.zone, BOX, BOX }));
+}
+
+test "hull: points within the zone of each other beyond a box's corner make one hull in every order, along each way out, turned, mirrored and far" {
+    // The family of the test above: each of `NEAR_SPACINGS` along each of `NEAR_WAYS`,
+    // listed in each of `NEAR_ORDERS` first or last, under every move: alike in every order
+    // within a move, and mirrored as in place exactly
+    talloc.begin();
+    defer talloc.end();
+    for (NEAR_SPACINGS) |spacing| for (NEAR_WAYS) |way| {
+        var placed: [moves.MOVES.len]?NearHull = @splat(null);
+        defer for (&placed) |*h| if (h.*) |*x| x.deinit();
+        for (moves.MOVES, 0..) |move, m| {
+            for (NEAR_ORDERS) |order| for ([_]bool{ false, true }) |leading| {
+                errdefer std.debug.print("spacing {any}, way {any}, {s}, order {any}, {s}\n", .{ spacing, way, move.name, order, if (leading) "first" else "last" });
+                var got = try nearHull(spacing, way, order, leading, &move.affine);
+                if (placed[m]) |*h| {
+                    defer got.deinit();
+                    try h.expectSame(&got);
+                } else placed[m] = got;
+            };
+            if (!move.mirrored or move.turned) continue;
+            errdefer std.debug.print("spacing {any}, way {any}, {s} against its base\n", .{ spacing, way, move.name });
+            // The base's hull, mirrored back to the base's place: a mirror rounds nothing,
+            // far out the shift's rounding of the coordinates (`NEAR_SAME`)
+            const back = moves.MOVES[move.base].affine.compose(&move.affine.inverse().?);
+            const base = &placed[move.base].?;
+            const mirrored = &placed[m].?;
+            try testing.expectEqual(base.code, mirrored.code);
+            try testing.expectEqual(base.points.len, mirrored.points.len);
+            for (mirrored.points) |p| try testing.expect(base.near(back.point(p)));
+        }
+    };
+}
+
+/// A hull of `nearHull`'s: refused with a code, or made with its corners.
+const NearHull = struct {
+    code: ?diagnostics.Code = null,
+    points: []Vec3 = &.{},
+
+    fn deinit(self: *NearHull) void {
+        talloc.allocator().free(self.points);
+    }
+
+    fn has(self: *const NearHull, p: Vec3) bool {
+        for (self.points) |q| if (std.meta.eql(p, q)) return true;
+        return false;
+    }
+
+    /// Whether a corner lies within `NEAR_SAME` of `p`.
+    fn near(self: *const NearHull, p: Vec3) bool {
+        for (self.points) |q| if (vec.distance(p, q) <= NEAR_SAME) return true;
+        return false;
+    }
+
+    /// `other` the same hull exactly: one refusal, or the same corners.
+    fn expectSame(self: *const NearHull, other: *const NearHull) !void {
+        try testing.expectEqual(self.code, other.code);
+        try testing.expectEqual(self.points.len, other.points.len);
+        for (other.points) |p| try testing.expect(self.has(p));
+    }
+};
+
+/// The hull of the box's corners and two points beyond its top far corner along `way`,
+/// `spacing` zones out, every point moved by `move`: the corner and the two listed in
+/// `order` (0 the corner, 1 and 2 the points), first in the list or last.
+fn nearHull(spacing: [2]f64, way: Vec3, order: [3]usize, leading: bool, move: *const Affine) !NearHull {
+    const corner: Vec3 = .{ BOX, BOX, BOX };
+    const near = [3]Vec3{ corner, vec.addScaled(corner, way, spacing[0] * tol.zone), vec.addScaled(corner, way, spacing[1] * tol.zone) };
+    var pts: [10]Vec3 = undefined;
+    var n: usize = 0;
+    if (leading) for (order) |k| {
+        pts[n] = near[k];
+        n += 1;
+    };
+    for (0..8) |i| {
+        const c: Vec3 = .{ if (i & 1 != 0) BOX else 0, if (i & 2 != 0) BOX else 0, if (i & 4 != 0) BOX else 0 };
+        if (std.meta.eql(c, corner)) continue;
+        pts[n] = c;
+        n += 1;
+    }
+    if (!leading) for (order) |k| {
+        pts[n] = near[k];
+        n += 1;
+    };
+    for (&pts) |*p| p.* = move.point(p.*);
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var made = hull.hull(talloc.allocator(), tol, &pts, &diag) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return .{ .code = diag.first().?.code },
+    };
+    defer made.deinit();
+    var points: std.ArrayList(Vec3) = .empty;
+    errdefer points.deinit(talloc.allocator());
+    for (made.vertices.items, 0..) |v, i| if (!v.tombstone) try points.append(talloc.allocator(), made.point(.of(i)));
+    return .{ .points = try points.toOwnedSlice(talloc.allocator()) };
 }
