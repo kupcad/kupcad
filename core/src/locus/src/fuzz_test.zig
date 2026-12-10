@@ -3340,6 +3340,14 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // the other (`Provenance.keepsApart` asks the crossings, a foot over a face at D27's
         // band)
         "solids 0 0 4 1 3 1 3 3 2 -2 0 1 9 3 2 0 3 4 1 4 1 4 2 1 2 7 8 7 0 1 1 8 3 1 3 3 4 1 4 0 3 1 4 3 4 4 2 1 3 2 2 0 1 3 3 0 3 0 1 2 1 3 4 1 1 0 6 1 2 0 2 4 1 3 1 3 0 0 8 1 1 0 1 11 0",
+
+        // The locus session on 21e4f795 (is, run 174608): two rings meeting at (3, 4) grown
+        // 2e-5 square, intersected with a ring through (1, 1) twice whose arc touched a
+        // grown side's line, extruded 1: a lens of the arc and the side 1.85e-5 across, a
+        // sound face of the sheet, its extrusion's cap read in its flat side's plane and the
+        // two faces on each other, no pair near for the sweep's rules (a curved edge between
+        // two corners of a planar face, `overlap.CurvedOnFace`: refused `below_feature_size`)
+        "chain 2 3 5 1 3 4 3 3 4 3 3 3 2 1 3 4 5 2 2 4 1 1 1 3 1 1 10 3 4 0 1 6 5 0 1 3 1 1 2 2 1 1 1 2 1 3 1 3 4 1 0 1 4 3 2 3 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

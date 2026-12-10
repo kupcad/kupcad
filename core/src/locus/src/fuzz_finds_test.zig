@@ -21,6 +21,8 @@ const transform = @import("construct/transform.zig");
 const section = @import("boolean/section.zig");
 const Affine = @import("math/mat.zig").Affine;
 const test_moves = @import("test_moves.zig");
+const sketch_boolean = @import("sketch/boolean.zig");
+const sweep = @import("construct/sweep.zig");
 const solid_query = struct {
     const FaceIndex = @import("query/index.zig").FaceIndex;
     const raycast = @import("query/raycast.zig");
@@ -1671,6 +1673,40 @@ const IQ_LAST_TURN: f64 = 1e-9;
 const IQ_LAST_MOVE: vec.Vec3 = .{ 0.5, 0, 0.5 };
 const IQ_LAST_TURNS = [_]f64{ IQ_LAST_TURN, 0, -IQ_LAST_TURN, 5e-10, 2e-9 };
 const IQ_SECOND_SHIFTS = [_]f64{ 0, -1e-9, 1e-9, -5e-6 };
+/// The most rings a find's sheet drawn as the chain fuzzer draws it has (`ringsSheet`).
+const CHAIN_MOST_RINGS = 3;
+
+/// Find is (the locus session on 21e4f795, run 174608), as the chain fuzzer drew it: a
+/// sheet of two rings meeting at (3, 4) (`IS_GROWN`, each point with the bulge of the arc to
+/// the next, `IgPoint`) grown `IS_GROW` with square joins (the miter limit a denormal), its
+/// side from (5, 1) to (3, 3) moved onto x + y = 6 − 2.83e-5; intersected with a ring through
+/// (1, 1) twice (`IS_CUT`), whose arc about (1.5, −0.5) touches x + y = 6 at (4, 2). The
+/// side cuts the arc 2e-5 inside its circle and the intersection keeps the lens between
+/// them, 0.0229 long and `IS_LENS_ACROSS` across: past the zone, a face of the sheet, and
+/// within the intersection tolerance, so its extrusion (`IS_HEIGHT`) laid its cap in its
+/// flat side's plane by its arc.
+const IS_GROWN = [_][]const IgPoint{
+    &.{ .{ .p = .{ 5, 1 } }, .{ .p = .{ 3, 4 } }, .{ .p = .{ 3, 3 } } },
+    &.{ .{ .p = .{ 2, 1 } }, .{ .p = .{ 3, 4 } }, .{ .p = .{ 5, 2 }, .bulge = -0.5, .ccw = true } },
+};
+const IS_CUT = [_][]const IgPoint{
+    &.{ .{ .p = .{ 5, 0 }, .bulge = 1, .ccw = true }, .{ .p = .{ 1, 3 } }, .{ .p = .{ 1, 1 } }, .{ .p = .{ 2, 2 }, .bulge = -1, .ccw = true }, .{ .p = .{ 1, 1 } }, .{ .p = .{ 1, 2 } } },
+};
+const IS_GROW: f64 = 2e-5;
+const IS_HEIGHT: f64 = 1;
+/// The lens's arc's farthest from its side's plane, measured on the find's sheet.
+const IS_LENS_ACROSS: f64 = 1.8535530082575136e-5;
+const IS_LENS_CLOSE: f64 = 1e-12;
+/// The family (`isLens`): a unit disc dipping under the top of `IS_SQUARE` by each of
+/// `IS_THIN_DIPS` and `IS_WIDE_DIPS` zones, the two intersected either way round or the lens drawn as one ring of a
+/// line and an arc, the inputs mirrored in x or y or not, turned by quarter turns (a quarter
+/// puts the disc's seam, to +x of its centre, D7, inside the lens) and moved by
+/// `IS_SHIFTS`. Within the intersection tolerance (`IS_THIN_DIPS`, the find's 1.85 among
+/// them) the extrusion is refused; past it, made and sound.
+const IS_SQUARE = [_]Vec2{ .{ -1, -1 }, .{ 1, -1 }, .{ 1, 0 }, .{ -1, 0 } };
+const IS_THIN_DIPS = [_]f64{ 1.6, 1.8535530082575136, 1.95 };
+const IS_WIDE_DIPS = [_]f64{ 2.05, 2.5, 3, 3.9, 5 };
+const IS_SHIFTS = [_]vec.Vec3{ vec.ZERO3, .{ 3e5, -3e5, 0 } };
 
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
     // overlay_test.zig's case: a region whose dents meet at a vertex a rounding above
@@ -6675,13 +6711,18 @@ test "Fuzz solids: a region two faces not in one plane hold, the hull's corner n
     };
 }
 
-/// Find ig's sheet (`IG_RINGS`), its arcs drawn as the chain fuzzer draws them: the circle
-/// through both ends whose centre is the bulge's share of the half-chord off the chord's
-/// middle.
+/// Find ig's sheet (`IG_RINGS`), its arcs drawn as the chain fuzzer draws them
+/// (`ringsSheet`).
 fn igSheet(diag: *Diagnostics) !Body {
-    var edges: [IG_RINGS.len][IG_MOST_POINTS]primitives.OutlineEdge = undefined;
-    var rings: [IG_RINGS.len][]const primitives.OutlineEdge = undefined;
-    for (IG_RINGS, &edges, &rings) |ring, *ring_edges, *out| {
+    return ringsSheet(&IG_RINGS, diag);
+}
+
+/// The sheet of `rings`, its arcs drawn as the chain fuzzer draws them: the circle through
+/// both ends whose centre is the bulge's share of the half-chord off the chord's middle.
+fn ringsSheet(rings: []const []const IgPoint, diag: *Diagnostics) !Body {
+    var edges: [CHAIN_MOST_RINGS][IG_MOST_POINTS]primitives.OutlineEdge = undefined;
+    var outlines: [CHAIN_MOST_RINGS][]const primitives.OutlineEdge = undefined;
+    for (rings, edges[0..rings.len], outlines[0..rings.len]) |ring, *ring_edges, *out| {
         for (ring, 0..) |q, k| {
             const b = ring[(k + 1) % ring.len].p;
             ring_edges[k] = .{ .a = q.p, .b = b };
@@ -6693,7 +6734,7 @@ fn igSheet(diag: *Diagnostics) !Body {
         }
         out.* = ring_edges[0..ring.len];
     }
-    return primitives.outlines(talloc.allocator(), tol, &rings, diag);
+    return primitives.outlines(talloc.allocator(), tol, outlines[0..rings.len], diag);
 }
 
 /// Find ig's chain on `sheet_body`: grown `IG_BEVEL` with bevels and `IG_ROUND` round, each
@@ -7627,4 +7668,102 @@ fn iqJoined(solids: *const [4]Body) !Body {
     var first = try solid_boolean.tests.sound(&solids[0], &solids[1], .@"union");
     defer first.deinit();
     return solid_boolean.tests.sound(&first, &solids[2], .difference);
+}
+
+test "Fuzz chains: a lens of an arc and a side within the intersection tolerance across, a sound face of a sketch intersection, is refused by its extrusion below the feature size (find is)" {
+    // Find is: the intersection keeps a lens between a grown side and an arc that touched
+    // its line, `IS_LENS_ACROSS` across. The sheet is sound: the lens is past the zone
+    // across, its two edges meeting only at its ends. Extruded, its cap lay within the
+    // intersection tolerance of its flat side's plane by its arc, and the overlap rules
+    // found the two faces on each other (`faces_intersect`): the sweep ran them only where
+    // its nearest features were near, and the nearest saw no pair, the lens's ends being
+    // the side's corners and its arc no straight edge. A curved edge between two corners of
+    // a planar face is such a pair by how far it strays from the face's plane
+    // (`overlap.curvedBetweenCorners`), and the sweep refuses the lens as it refuses a
+    // straight strip that thin (bv)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var first = try ringsSheet(&IS_GROWN, &diag);
+    defer first.deinit();
+    var other = try ringsSheet(&IS_CUT, &diag);
+    defer other.deinit();
+    var grown = try offset.offset(talloc.allocator(), &first, IS_GROW, .square, std.math.floatTrueMin(f64), .{}, &diag);
+    defer grown.deinit();
+    try expectSound(&grown, &diag);
+    var cut = try sketch_boolean.boolean(talloc.allocator(), &.{ &grown, &other }, .intersection, .{}, &diag);
+    defer cut.deinit();
+    try expectSound(&cut, &diag);
+    diag.clear();
+    try testing.expectError(error.Degenerate, sweep.extrude(talloc.allocator(), &cut, .{ 0, 0, IS_HEIGHT }, .{}, &diag));
+    const found = diag.first().?;
+    try testing.expectEqual(diagnostics.Code.below_feature_size, found.code);
+    try testing.expectApproxEqAbs(IS_LENS_ACROSS, found.measured, IS_LENS_CLOSE);
+    try testing.expectEqual(2 * tol.xsect, found.threshold);
+}
+
+/// How find is's family makes its lens (`isLens`): the square and the disc intersected
+/// either way round, or the lens drawn as one ring.
+const IsKind = enum { square_first, disc_first, drawn };
+
+/// A lens between the top of `IS_SQUARE` and a unit disc dipping `dip` under it, made as
+/// `kind` says, moved by `move`.
+fn isLens(kind: IsKind, dip: f64, move: *const Affine, diag: *Diagnostics) !Body {
+    if (kind == .drawn) {
+        // The arc from the right end to the left through the disc's bottom, clockwise
+        const half = @sqrt(dip * (2 - dip));
+        const ring = [_]primitives.OutlineEdge{
+            .{ .a = .{ -half, 0 }, .b = .{ half, 0 } },
+            .{ .a = .{ half, 0 }, .b = .{ -half, 0 }, .arc = .{ .c = .{ 0, 1 - dip }, .r = 1, .ccw = false } },
+        };
+        var drawn = try primitives.outlines(talloc.allocator(), tol, &.{&ring}, diag);
+        defer drawn.deinit();
+        return transform.transform(talloc.allocator(), &drawn, move, .{}, diag);
+    }
+    var square_shape = try primitives.polygon(talloc.allocator(), tol, &IS_SQUARE, diag);
+    defer square_shape.deinit();
+    var disc_shape = try primitives.circle(talloc.allocator(), tol, 1, diag);
+    defer disc_shape.deinit();
+    var square = try transform.transform(talloc.allocator(), &square_shape, move, .{}, diag);
+    defer square.deinit();
+    var disc = try transform.transform(talloc.allocator(), &disc_shape, &move.compose(&Affine.translate(.{ 0, 1 - dip, 0 })), .{}, diag);
+    defer disc.deinit();
+    const operands: [2]*const Body = if (kind == .square_first) .{ &square, &disc } else .{ &disc, &square };
+    return sketch_boolean.boolean(talloc.allocator(), &operands, .intersection, .{}, diag);
+}
+
+test "Fuzz chains: a lens of a disc dipping under a square's top, within the intersection tolerance across or past it, is a sound sheet whose extrusion is refused or made alike, mirrored, turned, far and either way round (find is's family)" {
+    // Find is's lens alone, as thin as the find's and nearer and farther from the
+    // tolerance: every sheet sound (past the zone across, a face); within the intersection
+    // tolerance its extrusion refused below the feature size in every placement, the
+    // disc's seam inside the lens or not, the lens made by an intersection either way
+    // round or drawn; past it the solid made and sound
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (IS_THIN_DIPS ++ IS_WIDE_DIPS, 0..) |zones, n| for (std.enums.values(IsKind)) |kind| for (test_moves.PLANE_MIRRORS, 0..) |mirror, side| for (0..4) |quarter| for (IS_SHIFTS) |shift| {
+        errdefer std.debug.print("{d} zones, {t}, mirror {d}, {d} quarter turns, shifted {any}: {f}\n", .{ zones, kind, side, quarter, shift, diag });
+        const turn = Affine.rotate(vec.Z3, @as(f64, @floatFromInt(quarter)) * std.math.pi / 2.0);
+        const move = Affine.translate(shift).compose(&turn.compose(&mirror));
+        var lens = try isLens(kind, zones * tol.zone, &move, &diag);
+        defer lens.deinit();
+        try expectSound(&lens, &diag);
+        try testing.expectEqual(@as(usize, 1), lens.counts().faces);
+        diag.clear();
+        const made = sweep.extrude(talloc.allocator(), &lens, .{ 0, 0, IS_HEIGHT }, .{}, &diag);
+        if (n < IS_THIN_DIPS.len) {
+            try testing.expectError(error.Degenerate, made);
+            try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
+        } else {
+            var solid = try made;
+            defer solid.deinit();
+            var report = try check.run(talloc.allocator(), &solid, .global);
+            defer report.deinit(talloc.allocator());
+            try testing.expect(report.ok());
+            try solid_overlap.check(talloc.allocator(), &solid, .{}, &diag);
+        }
+        diag.clear();
+    };
 }

@@ -13,6 +13,9 @@
 //!   edge each on the line) pass, as touching at a point does in the checker; a face
 //!   passing through another, or lying on it, does not. Solids (two shells) touching at a
 //!   point inside a face of one, a corner on a face, pass too: a point splits no face.
+//! - A curved edge between two corners of a planar face lies in its plane over it only as
+//!   an edge of it (`CurvedOnFace`): the one curved reading, which the planar pairs cannot
+//!   make (find is).
 //! - Each shell lies where the other shells put no material (an outer shell) or one solid's
 //!   worth (a void): at a point inside one of its faces, the other shells' winding numbers
 //!   (a closed shell's solid angle about the point over 4π, +1 inside an outer shell, −1
@@ -45,6 +48,8 @@ const distance = @import("distance.zig");
 const point_in_body = @import("point_in_body.zig");
 const bvh_mod = @import("../spatial/bvh.zig");
 const planar_faces = @import("../intersect/planar_faces.zig");
+const curve_surface = @import("../intersect/curve_surface.zig");
+const curves = @import("../geometry/curves.zig");
 const incidence = @import("../geometry/incidence.zig");
 const canonical = @import("../geometry/canonical.zig");
 const overlay_mod = @import("../sketch/overlay.zig");
@@ -95,6 +100,16 @@ fn rules(allocator: std.mem.Allocator, body: *const Body, index: *const index_mo
     const tol = options.tolerance orelse body.tol;
     var solids = try Solids.init(allocator, body, options, diag);
     defer solids.deinit(allocator);
+    // Curved edges lying on a face between its corners first: the faces' pairs read such
+    // a face in the other's plane with no arc there for its own (`CurvedOnFace`)
+    {
+        var smooth = try Smooth.init(allocator, body);
+        defer smooth.deinit(allocator);
+        var faces: FacesAsked = .{ .allocator = allocator, .body = body, .reach = 2 * tol.xsect };
+        defer faces.deinit();
+        const rule: CurvedOnFace = .{ .body = body, .tol = tol, .diag = diag };
+        try curvedBetweenCorners(allocator, body, index, &smooth, &faces, tol, &rule, diag);
+    }
     try facePairs(allocator, body, index, &solids, near, tol, options, diag);
     try shellCounts(allocator, body, options, diag);
 }
@@ -200,10 +215,11 @@ pub const Near = struct { distance: f64, limit: f64, a: diagnostics.EntityRef, b
 /// reaching both needs, Hoffmann p.118 with ε the boolean's reach, architecture §3;
 /// research/consistent-tolerances.md, T3), when within it: a vertex and a face or an edge
 /// it is not on, or two edges sharing no vertex (two planar faces apart are nearest at one
-/// of those). Null when none is. `band`: how far past its limit a pair still counts (D27's,
-/// for a caller that refuses a pair at its limit to rounding; the rules' rounding at both
-/// reaches for one that runs them, `refuseNear`; 0 for a plain report). Planar faces and
-/// straight edges (curved ones M5's). Of the pairs within reach, the one whose distance
+/// of those), or a curved edge and a planar face whose corners both its ends are
+/// (`CurvedNear`). Null when none is. `band`: how far past its limit a pair still
+/// counts (D27's, for a caller that refuses a pair at its limit to rounding; the rules'
+/// rounding at both reaches for one that runs them, `refuseNear`; 0 for a plain report).
+/// Planar faces and straight edges otherwise (curved ones M5's). Of the pairs within reach, the one whose distance
 /// lies farthest inside its limit (`closer`): the pair the minimum feature size is decided
 /// by (`pipeline.featureSize`), so it is the same whatever the features' numbering.
 pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, tol: Tolerance, band: f64, diag: *Diagnostics) Error!?Near {
@@ -290,6 +306,9 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
             try closer(&best, d, within, band, .of(.vertex, vi), .of(.face, @backingInt(f)));
         }
     }
+    // A curved edge and a planar face whose corners both its ends are
+    const curved: CurvedNear = .{ .body = body, .best = &best, .reach = reach, .band = band };
+    try curvedBetweenCorners(allocator, body, index, &smooth, &faces, tol, &curved, diag);
     // Two edges sharing no vertex
     const Pairs = struct {
         allocator: std.mem.Allocator,
@@ -324,6 +343,122 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
     }
     return best;
 }
+
+/// A curved edge's run between two corners of a planar face not in the curve's plane
+/// (`curvedBetweenCorners`): the run's first edge, its curve and span between its real
+/// vertices, the face and its plane, and how far the run strays from that plane between the
+/// two (`curve_surface.farthestHeight`, the measure the rules lie a curve in a plane by:
+/// `planar_faces.crossings`, `curvePlane`'s `lies_in`).
+const CurvedPair = struct {
+    edge: u32,
+    curve: curves.Curve,
+    span: Smooth.Span,
+    face: types.FaceIndex,
+    plane: curve_surface.Plane,
+    height: f64,
+};
+
+/// Each curved edge of `body` and each planar face whose corners both its ends are, the
+/// face's plane not the curve's (within the angular tolerance), as a `CurvedPair` to
+/// `visitor.visit`. A run of arcs across smooth vertices is taken whole, between its real
+/// vertices (`Smooth.run`; seams decide nothing): a seam inside such a run left both pieces
+/// with an end no face's corner. A face in the curve's plane is a question within that
+/// plane (`coplanarOverlap`), not of a height: the faces the curve bounds lie there. Free-
+/// form edges are M5's.
+fn curvedBetweenCorners(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, smooth: *const Smooth, faces: *FacesAsked, tol: Tolerance, visitor: anytype, diag: *Diagnostics) Error!void {
+    const Collect = struct {
+        allocator: std.mem.Allocator,
+        out: std.ArrayList(u32) = .empty,
+        failed: bool = false,
+        fn visit(c: *@This(), item: u32) bool {
+            c.out.append(c.allocator, item) catch {
+                c.failed = true;
+                return false;
+            };
+            return true;
+        }
+    };
+    var near: Collect = .{ .allocator = allocator };
+    defer near.out.deinit(allocator);
+    for (body.edges.items, 0..) |e, i| {
+        if (e.flags.tombstone or e.flags.degenerate or e.flags.seam or e.coedge == .none) continue;
+        const curve = body.geometry.curve(e.curve);
+        const normal = switch (curve) {
+            .line, .nurbs => continue,
+            .circle => |c| c.normal(),
+            .ellipse => |el| el.normal(),
+        };
+        // Each run once, from its first edge: a run around a whole circle has no real end
+        if (smooth.at(e.start)) continue;
+        const span: Smooth.Span = smooth.run(body, @intCast(i)) orelse .{ .from = e.t0, .to = e.t1, .start = e.start, .end = e.end };
+        near.out.clearRetainingCapacity();
+        index.bvh.query(geometry.Box3.ofPoint(body.point(span.start)), &near, Collect.visit);
+        if (near.failed) return error.OutOfMemory;
+        for (near.out.items) |item| {
+            const f = index.faces[item];
+            const frame = planar_faces.frameOf(body, f) orelse continue;
+            if (tol.parallel(frame.z, normal)) continue;
+            const asked = try faces.of(f, diag);
+            if (!faces.hasCorner(asked, span.start) or !faces.hasCorner(asked, span.end)) continue;
+            const plane = planar_faces.planeOf(frame);
+            const height = try curve_surface.farthestHeight(curve, span.from, span.to, plane, diag);
+            try visitor.visit(.{ .edge = @intCast(i), .curve = curve, .span = span, .face = f, .plane = plane, .height = height });
+        }
+    }
+}
+
+/// `nearest`'s pair of a curved edge between two corners of a planar face (`CurvedPair`),
+/// the distance how far it strays from the face's plane: within the minimum feature size it
+/// never leaves the face's reach between where they meet, which the other pairs cannot see,
+/// its ends being the face's corners and it no straight edge. A lens of an arc and a line
+/// 1.85e-5 across, made by a sketch intersection, extruded: the sweep ran the rules only
+/// where its nearest features were near, and none were (find is, the locus session on
+/// 21e4f795).
+const CurvedNear = struct {
+    body: *const Body,
+    best: *?Near,
+    reach: f64,
+    band: f64,
+
+    fn visit(self: *const CurvedNear, pair: CurvedPair) Error!void {
+        const within = self.reach + incidence.edgeGap(self.body.vertex(pair.span.start).gap, self.body.vertex(pair.span.end).gap);
+        try closer(self.best, pair.height, within, self.band, .of(.edge, pair.edge), .of(.face, @backingInt(pair.face)));
+    }
+};
+
+/// The rule on curved edges between two corners of a planar face (`CurvedPair`): one lying
+/// in the face's plane (within its reach, its ends' gaps widening it, as `crossings` lies an
+/// edge in a plane), over the face (its middle's foot in the face or on its boundary), lies
+/// on the face between two of its corners and is no edge of it, the faces it bounds meeting
+/// the face away from where they meet it or narrower than the tolerance along its edge
+/// (`faces_intersect`, naming a face the curve bounds; at its reach to rounding
+/// `at_tolerance`, D27). The faces' pairs cannot read it (M4's rules take planar pairs, and
+/// a face lying in another's plane at an angle has no arc in that plane for an arc of its
+/// own): find is, a lens of an arc and a line 1.85e-5 across extruded, its cap read in its
+/// flat side's plane with the arc's circle flattened into the side's plane as it stood,
+/// whose reading of the two faces' overlap then differed by their order with the circle's
+/// seam inside the lens.
+const CurvedOnFace = struct {
+    body: *const Body,
+    tol: Tolerance,
+    diag: *Diagnostics,
+
+    fn visit(self: *const CurvedOnFace, pair: CurvedPair) Error!void {
+        const b = self.body;
+        const gap = incidence.edgeGap(b.vertex(pair.span.start).gap, b.vertex(pair.span.end).gap);
+        const decide: incidence.Decider = .{ .tol = self.tol, .scale = canonical.magnitude(&.{ b.point(pair.span.start), b.point(pair.span.end), vec.scale(pair.plane.n, pair.plane.d) }) };
+        const verdict = decide.onPlane(pair.height, gap);
+        if (verdict == .apart) return;
+        const middle = pair.curve.eval((pair.span.from + pair.span.to) / 2);
+        if (try planar_faces.place(b, pair.face, middle, gap, self.tol, self.diag) == .outside) return;
+        const bounded = b.loop(b.coedge(b.edges.items[pair.edge].coedge).loop).face;
+        return switch (verdict) {
+            .apart => {},
+            .same => self.diag.fail(error.NotValid, .{ .code = .faces_intersect, .entity = .of(.face, @backingInt(bounded)), .measured = @floatFromInt(@backingInt(pair.face)) }),
+            .at_tolerance => |c| self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, pair.edge), .label = "a curved edge between two corners of a face, in its plane or not", .measured = c.measured, .threshold = c.limit }),
+        };
+    }
+};
 
 /// `best` made the pair `a`, `b` when `d` is within `within` (and `band`) and farther
 /// inside it than the pair kept is inside its own. Pairs differ in their limits by their

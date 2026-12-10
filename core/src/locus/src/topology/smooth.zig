@@ -34,8 +34,9 @@ pub const Smooth = struct {
     pub const NONE = std.math.maxInt(u32);
 
     /// What a run of edges across smooth vertices spans on its circle: from its first real
-    /// vertex's place to its last's, the turn nearest the edges' parameters' sweep.
-    pub const Span = struct { from: f64, to: f64 };
+    /// vertex's place to its last's, the turn nearest the edges' parameters' sweep; and
+    /// those two vertices, where the run starts and where it ends.
+    pub const Span = struct { from: f64, to: f64, start: types.VertexIndex, end: types.VertexIndex };
 
     pub fn init(allocator: std.mem.Allocator, b: *const Body) Error!Smooth {
         // Only an arc makes a vertex smooth: a body with none (a box, a polyhedron, a
@@ -126,6 +127,6 @@ pub const Smooth = struct {
         const from = circle.project(b.point(b.edges.items[first].start));
         const to = circle.project(b.point(b.edges.items[last].end));
         const turns = @round((sweep - (to - from)) / geometry.TWO_PI);
-        return .{ .from = from, .to = to + turns * geometry.TWO_PI };
+        return .{ .from = from, .to = to + turns * geometry.TWO_PI, .start = b.edges.items[first].start, .end = b.edges.items[last].end };
     }
 };

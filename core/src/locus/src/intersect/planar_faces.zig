@@ -987,7 +987,18 @@ pub fn addFace(o: *overlay_mod.Overlay, body: *const Body, f: types.FaceIndex, f
             const pb = flatInto(o, frame, body.point(body.coedgeEnd(c)));
             const edge: overlay_mod.InputEdge = switch (body.geometry.curve(e.curve)) {
                 .line => .{ .a = pa, .b = pb },
-                .circle => |circle| .{ .a = pa, .b = pb, .arc = .{ .c = flatInto(o, frame, circle.c), .r = circle.r, .ccw = circle.ccwAbout(frame.turn(), coedge.same_sense) } },
+                .circle => |circle| arc: {
+                    // A circle the frame's plane is not parallel to flattens to no circle
+                    // there (an ellipse, a segment square to it): a face read in the plane
+                    // of a face at an angle to it, lying there by its reach alone. Taken as
+                    // it stood, its centre flattened and its radius kept, its ends lay off
+                    // it and the overlay's reading of the two faces' overlap was made up
+                    // (find is: a lens's cap in its flat side's plane, read covering a region
+                    // of the side in place and differing by the faces' order with the
+                    // circle's seam inside the lens)
+                    if (!o.tol.parallel(circle.normal(), frame.z)) return diagnostics.notImplemented(diag, "a face with an arc read in the plane of a face at an angle to it", 5);
+                    break :arc .{ .a = pa, .b = pb, .arc = .{ .c = flatInto(o, frame, circle.c), .r = circle.r, .ccw = circle.ccwAbout(frame.turn(), coedge.same_sense) } };
+                },
                 else => return diagnostics.notImplemented(diag, "a planar face's edge that is neither a line nor an arc, overlaid", 5),
             };
             o.addEdge(edge) catch |err| return overlayError(diag, err);

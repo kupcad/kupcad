@@ -102,6 +102,20 @@ pub fn curvePlane(curve: Curve, t0: f64, t1: f64, plane: Plane, reach: f64, diag
     };
 }
 
+/// The farthest `curve` over `[t0, t1]` lies from `plane`: the larger of its ends' heights
+/// and its turns' inside the range (`ConicHeight`); a line's ends. The one measure of a
+/// range lying in a plane (`curvePlane`'s `lies_in`, within its reach) and of how near a
+/// curved edge running between two corners of a planar face stays to it
+/// (`query/overlap.zig`'s `nearest`). A NURBS curve is `NotImplemented` (M5).
+pub fn farthestHeight(curve: Curve, t0: f64, t1: f64, plane: Plane, diag: *Diagnostics) Error!f64 {
+    return switch (curve) {
+        .line => |line| @max(@abs(plane.height(line.eval(t0))), @abs(plane.height(line.eval(t1)))),
+        .circle => |circle| ConicHeight.of(circle.c, vec.scale(circle.x, circle.r), vec.scale(circle.y, circle.r), plane).farthest(t0, t1),
+        .ellipse => |ellipse| ConicHeight.of(ellipse.c, vec.scale(ellipse.x, ellipse.a), vec.scale(ellipse.y, ellipse.b), plane).farthest(t0, t1),
+        .nurbs => diagnostics.notImplemented(diag, "a plane's crossings with a free-form edge", 5),
+    };
+}
+
 /// A line's height is linear in `t`: its ends decide.
 fn linePlane(line: curves.Line, t0: f64, t1: f64, plane: Plane, reach: f64) Crossings {
     var out: Crossings = .{};
@@ -152,6 +166,11 @@ const ConicHeight = struct {
         return self.b + self.a_cos * @cos(t) + self.b_sin * @sin(t);
     }
 
+    /// The farthest the height reaches over `[ta, tb]`: at its ends or a turn between.
+    fn farthest(self: ConicHeight, ta: f64, tb: f64) f64 {
+        return @max(@abs(self.at(ta)), @abs(self.at(tb)), self.farthestTurn(ta, tb, true));
+    }
+
     /// The farthest the height reaches at a turn inside `[ta, tb]` (its ends too when
     /// `closed`), 0 when it turns nowhere there.
     fn farthestTurn(self: ConicHeight, ta: f64, tb: f64, closed: bool) f64 {
@@ -175,8 +194,7 @@ fn conicPlane(c: Vec3, x: Vec3, y: Vec3, radius: f64, t0: f64, t1: f64, plane: P
     const m = height.m;
     const phi = height.phi;
     // The range's extreme heights: its ends and the turns inside it
-    const high = @max(@abs(height.at(t0)), @abs(height.at(t1)), height.farthestTurn(t0, t1, true));
-    if (high <= reach) return .{ .lies_in = true };
+    if (height.farthest(t0, t1) <= reach) return .{ .lies_in = true };
     const same = reach / radius;
     // A whole turn ends where it starts: its end is its start's crossing
     const whole = t1 - t0 >= TWO_PI - same;

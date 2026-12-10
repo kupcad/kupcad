@@ -569,6 +569,45 @@ fn overlaidArea(body: *const Body, f: types.FaceIndex, diag: *Diagnostics) !f64 
     return area;
 }
 
+test "overlap: a planar face with an arc is not overlaid in the plane of a face at an angle to it, where its circle is no circle (find is)" {
+    // Find is: a lens's cap read in its flat side's plane (every edge within reach of it),
+    // its arc's circle flattened there as it stood, its centre moved onto the side's plane
+    // and its radius kept, the ends off it: the two faces read covering a region together
+    // in place and differing by their order with the circle's seam inside the lens. A
+    // circle the frame's plane is not parallel to is an ellipse there, or a segment square
+    // to it, which the overlay does not hold (M5): refused, never made up. The major
+    // segment of the H1 test below, extruded: its cap in its chord's side's frame
+    const s: f64 = @sqrt(3.0) / 2.0;
+    const outline = [_]@import("../sketch/overlay.zig").InputEdge{
+        .{ .a = .{ s, 0.5 }, .b = .{ -s, 0.5 } },
+        .{ .a = .{ -s, 0.5 }, .b = .{ s, 0.5 }, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true } },
+    };
+    const planar_faces = @import("../intersect/planar_faces.zig");
+    const overlay_mod = @import("../sketch/overlay.zig");
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var sheet = try @import("../sketch/boolean.zig").evenOddEdges(testing.allocator, tol, &.{&outline}, &diag);
+    defer sheet.deinit();
+    var solid = try sweep.extrude(testing.allocator, &sheet, .{ 0, 0, 1 }, .{}, &diag);
+    defer solid.deinit();
+    var cap: ?types.FaceIndex = null;
+    var side: ?geometry.Frame = null;
+    for (solid.faces.items, 0..) |face, i| {
+        if (face.flags.tombstone or face.surface.kind != .plane) continue;
+        const frame = solid.geometry.planes.items[face.surface.index].frame;
+        if (@abs(frame.z[2]) > 0.5) cap = types.FaceIndex.of(i) else side = frame;
+    }
+    var o = overlay_mod.Overlay.init(testing.allocator, tol);
+    defer o.deinit();
+    _ = try o.addInput();
+    try testing.expectError(error.NotImplemented, planar_faces.addFace(&o, &solid, cap.?, side.?, &diag));
+    // In its own plane, an arc as before
+    var own = overlay_mod.Overlay.init(testing.allocator, tol);
+    defer own.deinit();
+    _ = try own.addInput();
+    try planar_faces.addFace(&own, &solid, cap.?, planar_faces.frameOf(&solid, cap.?).?, &diag);
+}
+
 test "overlap: a planar face with an arc is overlaid as itself mirrored in x, y or z, turned and moved far out" {
     // The audit of 2026-12-06, H1: `planar_faces.addFace` took an arc's sense against its
     // plane's `frame.z`, not against `x × y` (`Frame.turn`), which the overlay's

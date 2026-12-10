@@ -1228,7 +1228,21 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   zones wide left by an offset and an intersection, its end face in its side's plane by
   its corners, `faces_intersect` from a sweep that asked only for a pinch); a sheet whose
   swept features keep the minimum, or come nearer where the rules find no fault, is swept
-  as it is. Planar faces and straight edges, as the rules are until M5. One entry for
+  as it is. Planar faces and straight edges, as the rules are until M5, with one curved
+  pair: a curved edge between two corners of a planar face not in its plane, by how far
+  it strays from that plane (`curve_surface.farthestHeight`, the measure `curvePlane`
+  lies a curve in a plane by), is a pair of `nearest`, and lying in the plane over the
+  face it is a fault of the rules (`overlap.CurvedOnFace`, `faces_intersect`, run before
+  the faces' pairs; at its reach to rounding `at_tolerance`), a run of arcs across a seam
+  taken whole. The faces' pairs cannot read it: a face lying in another's plane at an
+  angle has no arc in that plane for an arc of its own, and its circle flattened there as
+  it stood read the two faces covering a region together, or not, by their order. A lens
+  of an arc and a line 1.85e-5 across, a sound face of a sketch intersection, swept a cap
+  read in its flat side's plane that way while `nearest` saw no pair, its ends the side's
+  corners and its arc no straight edge, and the sweep handed the solid out (the locus
+  session on 21e4f795, is); refused `below_feature_size` since. An arc whose circle the
+  frame is not parallel to is no longer flattened into it (`planar_faces.addFace`,
+  `NotImplemented`, M5): its projection there is an ellipse, not an arc. One entry for
   every operation that makes a solid, `overlap.refuseMade` (the pinch test, then
   `refuseNear`: `nearest` and `nearRules`), run by `Builder.finish` on every solid an
   operation made of its input (`Builder.made`: the sweeps, the hull, polyhedron; not the
