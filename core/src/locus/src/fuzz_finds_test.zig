@@ -1713,8 +1713,14 @@ const IX_AREA: f64 = 55.63495408493621;
 const IY_GROW: f64 = 1;
 const IY_MITER: f64 = 3;
 const IY_AREA: f64 = 66.87721215130772;
+/// Find iz (the locus session on f546061a, run 179153): one ring of three arcs, its last
+/// point its first (`hull_test.izSheet`), hulled twice, the chain moved whole by 0.3 and
+/// (2e6, −3e6). The hull's area `IZ_AREA`; the ring's `IZ_SHEET_AREA`, which in place the
+/// hull fell short of (2.01).
+const IZ_AREA: f64 = 7.515506364079032;
+const IZ_SHEET_AREA: f64 = 6.535071886466179;
 /// How near the moved chains' areas are to their own in place: the rounding where the
-/// moves take them, well within the fuzzer's allowance (2.8e-4 and 3.1e-4).
+/// moves take them, well within the fuzzer's allowance (2.8e-4, 3.1e-4 and 5.7e-5).
 const IXY_AREA_CLOSE: f64 = 1e-9;
 const IU_TURN_STEPS: usize = 24;
 const IU_TURNS = [_]f64{ 0.3, 1e-6 };
@@ -8360,5 +8366,30 @@ test "Fuzz chains: a round corner of two zones split by its seam is one piece of
         var grown = try offset.offset(talloc.allocator(), h, IY_GROW, .miter, IY_MITER, .{}, &diag);
         defer grown.deinit();
         try testing.expectApproxEqAbs(IY_AREA, try areaOf(&grown), IXY_AREA_CLOSE);
+    }
+}
+
+test "Fuzz chains: an arc leaving a vertex at the walk's direction, the line from the circle before tangent to it there, is taken at once, in place as moved whole, and hulled again (find iz)" {
+    // In place the line from the circle about (5.5, 1.5) to (5, 3) is tangent there to the
+    // arc about (4, 2) leaving it, exactly: that arc, at the walk's direction to rounding,
+    // was compared with the others by the sign of a rounding, lost to the circle the walk
+    // came from, and the walk left the arc out, a hull of 2.01 for a sheet of 6.54. Moved
+    // whole the rounding put the direction within the arc's range and it was taken at
+    // once (7.52). An element at the walk's direction is taken at once either way
+    // (`Walk.fromPoint`)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var sheet = try hull_test.izSheet(&Affine.identity, &diag);
+    defer sheet.deinit();
+    try testing.expectApproxEqAbs(IZ_SHEET_AREA, try areaOf(&sheet), IXY_AREA_CLOSE);
+    var hulls = try hullsInPlaceAndMoved(hull_test.izSheet, hull_test.IZ_TURN, hull_test.IZ_SHIFT, &diag);
+    defer for (&hulls) |*h| h.deinit();
+    for (&hulls) |*h| {
+        try testing.expectApproxEqAbs(IZ_AREA, try areaOf(h), IXY_AREA_CLOSE);
+        var again = try sketch_hull.hull(talloc.allocator(), &.{h}, .{}, &diag);
+        defer again.deinit();
+        try testing.expectApproxEqAbs(IZ_AREA, try areaOf(&again), IXY_AREA_CLOSE);
     }
 }

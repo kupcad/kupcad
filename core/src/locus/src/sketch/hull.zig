@@ -339,7 +339,8 @@ const Walk = struct {
                 } else {
                     // At `phi` to rounding: it supports the hull there, at once, as an element
                     // on the line there does (not by the sign of a turn of a rounding against
-                    // a candidate a half turn on, where the walk came from)
+                    // a candidate a half turn on, where the walk came from: find iz in place,
+                    // the arc left out, its sheet's area past its hull's)
                     const now: Candidate = .{ .step = .{ .from = x, .to = i, .kind = .own_start, .dir = alpha } };
                     if (at_once == null or self.pointPrefers(x, now, at_once.?)) at_once = now;
                     continue;

@@ -35,11 +35,15 @@ const TURN: f64 = 0.3;
 const CORNER_CLOSE: f64 = 1e-7;
 /// How near a moved hull's area is to the base's, relative: the rounding far out.
 const AREA_CLOSE: f64 = 1e-9;
-/// The moves the chain fuzzer drew for finds ix and iy (turned about z, then shifted).
+/// The moves the chain fuzzer drew for finds ix, iy and iz (turned about z, then shifted).
 pub const IX_TURN: f64 = PI / 4.0;
 pub const IX_SHIFT: [3]f64 = .{ 0.5, -1, 0 };
 pub const IY_TURN: f64 = PI;
 pub const IY_SHIFT: [3]f64 = .{ 1000, -2000, 0 };
+pub const IZ_TURN: f64 = 0.3;
+pub const IZ_SHIFT: [3]f64 = .{ 2e6, -3e6, 0 };
+/// Nearer out than `FAR`: where the chain fuzzer's 2D shifts reach.
+const NEAR_OUT: [3]f64 = .{ 1e3, -2e3, 0 };
 /// The round corners of find iy: two zones in radius, at the zone the hull's tests take.
 const IY_CORNER: f64 = 2e-5;
 /// A disc with a hole touching its circle from inside at `RUN_TOUCH` (a vertex of four arcs
@@ -369,22 +373,29 @@ test "hull: a vertex or an arc within the zone of the rest is left off it, past 
 }
 
 /// More moves for a family: turned 45° and three eighths, a quarter mirrored, the chain
-/// fuzzer's moves for finds ix and iy, and far out turned 45° and mirrored.
-fn eighthMoves() [7]Affine {
+/// fuzzer's moves for finds ix, iy and iz (2e6 out), 1e3 out turned 0.3, far out turned
+/// 45° and mirrored, and 2e6 out turned 45° and mirrored.
+fn eighthMoves() [10]Affine {
     const out = Affine.translate(FAR);
+    const farther = Affine.translate(IZ_SHIFT);
     const eighth = Affine.rotate(vec.Z3, PI / 4.0);
+    const turned_mirrored = Affine.rotate(vec.Z3, -PI / 4.0).compose(&Affine.mirror(vec.X3));
     return .{
         eighth,
         Affine.rotate(vec.Z3, 3.0 * PI / 4.0).compose(&Affine.mirror(vec.X3)),
         Affine.rotate(vec.Z3, PI / 2.0).compose(&Affine.mirror(vec.Y3)),
         Affine.translate(IX_SHIFT).compose(&Affine.rotate(vec.Z3, IX_TURN)),
         Affine.translate(IY_SHIFT).compose(&Affine.rotate(vec.Z3, IY_TURN)),
+        farther.compose(&Affine.rotate(vec.Z3, IZ_TURN)),
+        Affine.translate(NEAR_OUT).compose(&Affine.rotate(vec.Z3, TURN)),
         out.compose(&eighth),
-        out.compose(&Affine.rotate(vec.Z3, -PI / 4.0).compose(&Affine.mirror(vec.X3))),
+        out.compose(&turned_mirrored),
+        farther.compose(&turned_mirrored),
     };
 }
 
-/// `expectFamily`, and the hull under `eighthMoves` in both orders the hull in place moved.
+/// `expectFamily`, and under `eighthMoves` in both orders the hull in place moved, holding
+/// the sheets (its area theirs at least) and the hull of the hull itself within the zone.
 fn expectEighthFamily(sheets: []const *const Body, want: ?Expect, area_close: f64) !void {
     try expectFamily(sheets, want, area_close);
     var diag = Diagnostics.init(talloc.allocator());
@@ -393,23 +404,33 @@ fn expectEighthFamily(sheets: []const *const Body, want: ?Expect, area_close: f6
     defer h.deinit();
     var base = try Shape.of(&h);
     defer base.deinit();
+    for (sheets) |sheet| try testing.expect(try helpers.areaOf(sheet) <= base.area);
     for (eighthMoves(), 0..) |m, i| for ([_]bool{ false, true }) |reversed| {
         errdefer std.debug.print("eighth move {d}, reversed {}\n", .{ i, reversed });
         try expectMovedHull(&base, sheets, &m, reversed);
+        var moved = try transform.transform(talloc.allocator(), &h, &m, .{}, &diag);
+        defer moved.deinit();
+        try testing.expectApproxEqAbs(base.area, try hullArea(&.{&moved}), ZONE * @max(1, base.area));
     };
 }
 
-/// The chain that made `sheet` (`ixSheet`, `iySheet`) moved whole by every move, its hull
-/// the area of `sheet`'s.
+/// The chain that made `sheet` (`ixSheet`, `iySheet`, `izSheet`) moved whole by every
+/// move, its hull, and the hull of that, the area of `sheet`'s and its hull's.
 fn expectChainMoved(comptime sheetOf: anytype, sheet: *const Body) !void {
-    const want = try hullArea(&.{sheet});
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var h = try hull.hull(talloc.allocator(), &.{sheet}, .{}, &diag);
+    defer h.deinit();
+    const want = try helpers.areaOf(&h);
+    const want_again = try hullArea(&.{&h});
     for (moves() ++ eighthMoves(), 0..) |m, i| {
         errdefer std.debug.print("the chain moved by move {d}\n", .{i});
-        var diag = Diagnostics.init(talloc.allocator());
-        defer diag.deinit();
         var moved = try sheetOf(&m, &diag);
         defer moved.deinit();
-        try testing.expectApproxEqAbs(want, try hullArea(&.{&moved}), AREA_CLOSE * @max(1, want));
+        var moved_hull = try hull.hull(talloc.allocator(), &.{&moved}, .{}, &diag);
+        defer moved_hull.deinit();
+        try testing.expectApproxEqAbs(want, try helpers.areaOf(&moved_hull), AREA_CLOSE * @max(1, want));
+        try testing.expectApproxEqAbs(want_again, try hullArea(&.{&moved_hull}), AREA_CLOSE * @max(1, want_again));
     }
 }
 
@@ -591,7 +612,16 @@ pub fn iySheet(m: *const Affine, diag: *Diagnostics) !Body {
     return offset.offset(talloc.allocator(), &ring, IY_CORNER, .round, -1e15, .{}, diag);
 }
 
-test "hull: a run of one circle's arcs is one piece of the hull, wherever a seam or a vertex of other edges splits it, turned 45°, mirrored, far out and in either order (finds ix and iy)" {
+/// Find iz's sheet: one ring of three arcs, its last point its first, moved by `m`.
+pub fn izSheet(m: *const Affine, diag: *Diagnostics) !Body {
+    var e1: [4]primitives.OutlineEdge = undefined;
+    const r1 = ringOf(&.{ .{ .p = .{ 5, 3 }, .bulge = -1, .ccw = true }, .{ .p = .{ 5, 1 }, .bulge = 1 }, .{ .p = .{ 6, 1 }, .bulge = -0.5 }, .{ .p = .{ 5, 3 } } }, &e1);
+    var drawn = try primitives.outlines(talloc.allocator(), tol, &.{r1}, diag);
+    defer drawn.deinit();
+    return transform.transform(talloc.allocator(), &drawn, m, .{}, diag);
+}
+
+test "hull: a run of one circle's arcs is one piece of the hull wherever a seam or a vertex of other edges splits it, and an element on the walk's line is taken by the tie, turned 45°, mirrored, out 1e3, 3e5 and 2e6, hulled again and in either order (finds ix, iy and iz)" {
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     // The finds' sheets: a tangent landing at the vertex where a circle's arcs meet (ix), a
@@ -604,6 +634,12 @@ test "hull: a run of one circle's arcs is one piece of the hull, wherever a seam
     defer iy.deinit();
     try expectEighthFamily(&.{&iy}, null, 0);
     try expectChainMoved(iySheet, &iy);
+    // An arc leaving a vertex at the walk's direction exactly, the line from the circle
+    // before it tangent to it there (iz)
+    var iz = try izSheet(&Affine.identity, &diag);
+    defer iz.deinit();
+    try expectEighthFamily(&.{&iz}, null, 0);
+    try expectChainMoved(izSheet, &iz);
     // A disc with a hole touching it from inside at a vertex of four arcs, and a tip from
     // which the disc's supporting line touches it there exactly, given before and after
     var whole = try disc(RUN_DISC, .{ 0, 0 });

@@ -2539,7 +2539,11 @@ and an element on the line at the walk's direction there or ahead (an arc leavin
 that way, a circle touching it there), taken at once: never the sign of a rounding between
 lines one to rounding (finds ix and iy, 2026-12-11: a tangent landing where a circle is
 touched from inside, at the vertex where its arcs and the inner circle's meet, went by that
-sign to the inner circle, and the walk, inside the outer one, never reached it). A smooth
+sign to the inner circle, and the walk, inside the outer one, never reached it; find iz:
+an arc leaving a vertex at the walk's direction exactly, the line from the circle before
+tangent to it there, lost to that circle by the sign of a turn a half turn on, and the hull
+in place fell short of its sheet, 2.01 for 6.54, where 2e6 out the rounding put the direction
+within the arc's range and took it at once). A smooth
 vertex (`topology/smooth.zig`) is no candidate: it decides nothing, the walk passing it
 only from the arc arriving to the arc leaving. The zone (D27): a vertex within the zone of an arc's circle
 within its range, not one of its own, is on it, and an arc whose piece passes the line from

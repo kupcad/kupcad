@@ -3373,6 +3373,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // grown 1 with miters, moved whole by π and (1000, −2000): a corner's arc of two zones
         // split by its seam, each piece left off against its own chord, 67.05 for 66.88
         "chain 1 7 1 5 6 1 0 3 4 1 5 0 6 5 0 5 3 3 2 3 1 1 1 2 4 3 1 1 10 0 5 2 1 11 2 1 3 1 1",
+
+        // The locus.2 session on f546061a (iz, run 179153): a ring of three arcs hulled
+        // twice, moved whole by 0.3 and (2e6, −3e6): in place the arc leaving a vertex at the
+        // walk's direction exactly lost to the circle the walk came from by the sign of a
+        // rounding, a hull of 2.01 for a sheet of 6.54 (taken at once since)
+        "chain 1 4 5 3 5 1 6 1 5 3 1 0 1 1 3 0 1 1 0 1 3 3 3 2 2 3 3",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
