@@ -2534,11 +2534,24 @@ taken at once when ahead on the line past that rounding and passing again later 
 two elements at one place on a line, or two arcs leaving a vertex one way, go to the larger
 radius (the plain run of the 2D chain fuzzer found each, ten finds on the day, every one
 a hull of a hull or of an offset's round joins or of circles crossing where an arc starts;
-hull_test.zig keeps them). The zone (D27): a vertex within the zone of an arc's circle
+hull_test.zig keeps them); so do two candidates each on the other's line to that rounding,
+and an element on the line at the walk's direction there or ahead (an arc leaving the vertex
+that way, a circle touching it there), taken at once: never the sign of a rounding between
+lines one to rounding (finds ix and iy, 2026-12-11: a tangent landing where a circle is
+touched from inside, at the vertex where its arcs and the inner circle's meet, went by that
+sign to the inner circle, and the walk, inside the outer one, never reached it). A smooth
+vertex (`topology/smooth.zig`) is no candidate: it decides nothing, the walk passing it
+only from the arc arriving to the arc leaving. The zone (D27): a vertex within the zone of an arc's circle
 within its range, not one of its own, is on it, and an arc whose piece passes the line from
 where the hull leaves the element before to where it lands on the one after by no more than
 the zone is left off and the walk taken again, each at the zone to rounding refused
-`at_tolerance` (a bump of height `δ` on an arc is two segments `√(2rδ)` long,
+`at_tolerance`; the piece is a run of one circle's arcs the walk passes from one to the next
+at a vertex (a seam where a turn puts it, or a vertex of other edges), with the arcs' own
+first and last vertices where the walk comes to or leaves it there, its neighbours the
+elements before and after (each arc measured alone against its own vertices, a round
+corner of 2e-5 split by its seam was left off in pieces within the zone of their chords
+where whole it passed its neighbours' line by 2, and a tangent landing at an arc's last
+vertex by a rounding left off a piece of no length: find iy turned π, find ix turned π/4) (a bump of height `δ` on an arc is two segments `√(2rδ)` long,
 ill-conditioned in the rounding); points against lines are left to the build's straight
 runs, as the hull of points always was. KupCAD's driver takes a sketch with arcs to it since
 2026-12-11 (D24); `query.contours` outputs closed polylines at a

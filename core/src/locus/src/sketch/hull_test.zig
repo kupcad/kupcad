@@ -35,6 +35,21 @@ const TURN: f64 = 0.3;
 const CORNER_CLOSE: f64 = 1e-7;
 /// How near a moved hull's area is to the base's, relative: the rounding far out.
 const AREA_CLOSE: f64 = 1e-9;
+/// The moves the chain fuzzer drew for finds ix and iy (turned about z, then shifted).
+pub const IX_TURN: f64 = PI / 4.0;
+pub const IX_SHIFT: [3]f64 = .{ 0.5, -1, 0 };
+pub const IY_TURN: f64 = PI;
+pub const IY_SHIFT: [3]f64 = .{ 1000, -2000, 0 };
+/// The round corners of find iy: two zones in radius, at the zone the hull's tests take.
+const IY_CORNER: f64 = 2e-5;
+/// A disc with a hole touching its circle from inside at `RUN_TOUCH` (a vertex of four arcs
+/// where the big circle's arcs meet), and a point `RUN_TIP` from which the line supporting
+/// the disc touches it there exactly (find ix's frame in place): the disc's radius, the
+/// hole's, and the tip's distance along the circle's tangent at the touch.
+const RUN_DISC: f64 = 5;
+const RUN_HOLE: f64 = 2;
+const RUN_TOUCH: Vec2 = .{ 3, 4 };
+const RUN_TIP_ALONG: f64 = 2;
 
 /// A case's hull in place: its corners, straight edges, runs of arcs and area.
 const Expect = struct { corners: usize, lines: usize, arc_runs: usize, area: f64 };
@@ -353,6 +368,51 @@ test "hull: a vertex or an arc within the zone of the rest is left off it, past 
     try expectRefusedAtTolerance(&.{ &sq, &under });
 }
 
+/// More moves for a family: turned 45° and three eighths, a quarter mirrored, the chain
+/// fuzzer's moves for finds ix and iy, and far out turned 45° and mirrored.
+fn eighthMoves() [7]Affine {
+    const out = Affine.translate(FAR);
+    const eighth = Affine.rotate(vec.Z3, PI / 4.0);
+    return .{
+        eighth,
+        Affine.rotate(vec.Z3, 3.0 * PI / 4.0).compose(&Affine.mirror(vec.X3)),
+        Affine.rotate(vec.Z3, PI / 2.0).compose(&Affine.mirror(vec.Y3)),
+        Affine.translate(IX_SHIFT).compose(&Affine.rotate(vec.Z3, IX_TURN)),
+        Affine.translate(IY_SHIFT).compose(&Affine.rotate(vec.Z3, IY_TURN)),
+        out.compose(&eighth),
+        out.compose(&Affine.rotate(vec.Z3, -PI / 4.0).compose(&Affine.mirror(vec.X3))),
+    };
+}
+
+/// `expectFamily`, and the hull under `eighthMoves` in both orders the hull in place moved.
+fn expectEighthFamily(sheets: []const *const Body, want: ?Expect, area_close: f64) !void {
+    try expectFamily(sheets, want, area_close);
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var h = try hull.hull(talloc.allocator(), sheets, .{}, &diag);
+    defer h.deinit();
+    var base = try Shape.of(&h);
+    defer base.deinit();
+    for (eighthMoves(), 0..) |m, i| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("eighth move {d}, reversed {}\n", .{ i, reversed });
+        try expectMovedHull(&base, sheets, &m, reversed);
+    };
+}
+
+/// The chain that made `sheet` (`ixSheet`, `iySheet`) moved whole by every move, its hull
+/// the area of `sheet`'s.
+fn expectChainMoved(comptime sheetOf: anytype, sheet: *const Body) !void {
+    const want = try hullArea(&.{sheet});
+    for (moves() ++ eighthMoves(), 0..) |m, i| {
+        errdefer std.debug.print("the chain moved by move {d}\n", .{i});
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var moved = try sheetOf(&m, &diag);
+        defer moved.deinit();
+        try testing.expectApproxEqAbs(want, try hullArea(&.{&moved}), AREA_CLOSE * @max(1, want));
+    }
+}
+
 /// The ring's edges, in `out`.
 fn ringOf(spec: []const Spec, out: []primitives.OutlineEdge) []const primitives.OutlineEdge {
     for (spec, 0..) |sp, k| {
@@ -497,4 +557,81 @@ test "hull: the fuzzer's chains (2026-12-11): a vertex on its arc's circle, tang
     var less = try boolean.boolean(talloc.allocator(), &.{ &minuend, &subtrahend }, .difference, .{}, &diag);
     defer less.deinit();
     try expectFamily(&.{&less}, null, 0);
+}
+
+/// Find ix's sheet: three self-touching rings with arcs, moved by `m`, grown 0.5 with round
+/// joins and shrunk 0.5 with bevels (fuzz_test.zig's chain, moved whole by its first sheet).
+pub fn ixSheet(m: *const Affine, diag: *Diagnostics) !Body {
+    const offset = @import("offset.zig");
+    var e1: [7]primitives.OutlineEdge = undefined;
+    var e2: [7]primitives.OutlineEdge = undefined;
+    var e3: [8]primitives.OutlineEdge = undefined;
+    const r1 = ringOf(&.{ .{ .p = .{ 4, 0 } }, .{ .p = .{ 1, 6 } }, .{ .p = .{ 4, 2 } }, .{ .p = .{ 6, 4 } }, .{ .p = .{ 0, 4 } }, .{ .p = .{ 1, 2 } }, .{ .p = .{ 2, 5 }, .bulge = 1, .ccw = true } }, &e1);
+    const r2 = ringOf(&.{ .{ .p = .{ 2, 5 } }, .{ .p = .{ 5, 1 } }, .{ .p = .{ 6, 6 } }, .{ .p = .{ 1, 2 } }, .{ .p = .{ 4, 5 } }, .{ .p = .{ 1, 5 }, .bulge = -1, .ccw = true }, .{ .p = .{ 4, 1 } } }, &e2);
+    const r3 = ringOf(&.{ .{ .p = .{ 0, 0 }, .bulge = 1 }, .{ .p = .{ 0, 1 }, .bulge = 1, .ccw = true }, .{ .p = .{ 4, 5 } }, .{ .p = .{ 0, 0 } }, .{ .p = .{ 0, 2 }, .bulge = 1 }, .{ .p = .{ 0, 4 } }, .{ .p = .{ 0, 6 }, .bulge = 1, .ccw = true }, .{ .p = .{ 3, 5 } } }, &e3);
+    var drawn = try primitives.outlines(talloc.allocator(), tol, &.{ r1, r2, r3 }, diag);
+    defer drawn.deinit();
+    var rings = try transform.transform(talloc.allocator(), &drawn, m, .{}, diag);
+    defer rings.deinit();
+    var grown = try offset.offset(talloc.allocator(), &rings, 0.5, .round, 2, .{}, diag);
+    defer grown.deinit();
+    return offset.offset(talloc.allocator(), &grown, -0.5, .bevel, 2, .{}, diag);
+}
+
+/// Find iy's sheet: one self-crossing ring with an arc, moved by `m`, grown by `IY_CORNER`
+/// with round joins (arcs of two zones at its corners).
+pub fn iySheet(m: *const Affine, diag: *Diagnostics) !Body {
+    const offset = @import("offset.zig");
+    var e1: [7]primitives.OutlineEdge = undefined;
+    const r1 = ringOf(&.{ .{ .p = .{ 1, 5 } }, .{ .p = .{ 6, 1 } }, .{ .p = .{ 0, 3 } }, .{ .p = .{ 4, 1 } }, .{ .p = .{ 5, 0 }, .bulge = -0.5, .ccw = true }, .{ .p = .{ 6, 5 } }, .{ .p = .{ 0, 5 } } }, &e1);
+    var drawn = try primitives.outlines(talloc.allocator(), tol, &.{r1}, diag);
+    defer drawn.deinit();
+    var ring = try transform.transform(talloc.allocator(), &drawn, m, .{}, diag);
+    defer ring.deinit();
+    return offset.offset(talloc.allocator(), &ring, IY_CORNER, .round, -1e15, .{}, diag);
+}
+
+test "hull: a run of one circle's arcs is one piece of the hull, wherever a seam or a vertex of other edges splits it, turned 45°, mirrored, far out and in either order (finds ix and iy)" {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    // The finds' sheets: a tangent landing at the vertex where a circle's arcs meet (ix), a
+    // polygon's corners rounded by arcs of two zones that a seam splits (iy)
+    var ix = try ixSheet(&Affine.identity, &diag);
+    defer ix.deinit();
+    try expectEighthFamily(&.{&ix}, null, 0);
+    try expectChainMoved(ixSheet, &ix);
+    var iy = try iySheet(&Affine.identity, &diag);
+    defer iy.deinit();
+    try expectEighthFamily(&.{&iy}, null, 0);
+    try expectChainMoved(iySheet, &iy);
+    // A disc with a hole touching it from inside at a vertex of four arcs, and a tip from
+    // which the disc's supporting line touches it there exactly, given before and after
+    var whole = try disc(RUN_DISC, .{ 0, 0 });
+    defer whole.deinit();
+    const hole_at = vec.scale2(RUN_TOUCH, (RUN_DISC - RUN_HOLE) / RUN_DISC);
+    var hole = try disc(RUN_HOLE, hole_at);
+    defer hole.deinit();
+    var holed = try boolean.boolean(talloc.allocator(), &.{ &whole, &hole }, .difference, .{}, &diag);
+    defer holed.deinit();
+    const along = vec.scale2(vec.perp2(RUN_TOUCH), RUN_TIP_ALONG / RUN_DISC);
+    const tip_at = vec.add2(RUN_TOUCH, along);
+    var tip = try polygon(&.{ tip_at, .{ 0, 1 }, .{ -1, 0 } });
+    defer tip.deinit();
+    // The disc and the kite of the centre, the touch, the tip and the touch's mirror in
+    // the line through the tip, less the sector between the touches
+    const reach = vec.length2(tip_at);
+    const half = std.math.acos(RUN_DISC / reach);
+    const want = PI * RUN_DISC * RUN_DISC - RUN_DISC * RUN_DISC * half + RUN_DISC * RUN_TIP_ALONG;
+    try expectEighthFamily(&.{ &holed, &tip }, .{ .corners = 3, .lines = 2, .arc_runs = 1, .area = want }, 1e-9);
+    // Polygons rounded at every corner by two zones and by more: each corner's arc kept
+    // whole wherever the seam falls on it
+    for ([_]f64{ IY_CORNER, 4 * IY_CORNER, 0.25 }) |r| {
+        errdefer std.debug.print("corners rounded {d}\n", .{r});
+        const offset = @import("offset.zig");
+        var tri = try polygon(&.{ .{ 0, 0 }, .{ 5, 1 }, .{ 2, 4 }, .{ 1, 2 } });
+        defer tri.deinit();
+        var rounded = try offset.offset(talloc.allocator(), &tri, r, .round, 2, .{}, &diag);
+        defer rounded.deinit();
+        try expectEighthFamily(&.{&rounded}, null, 0);
+    }
 }

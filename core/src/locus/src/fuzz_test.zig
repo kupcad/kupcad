@@ -3361,6 +3361,18 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // The locus session on f546061a (iv, run 66130): iu's crossing at a circle's smooth
         // vertex, turned π/2, lost alike, a face's winding −1 for 1
         "overlay 3 2 0 24 14 6 0 0 0 0 11 9 5 2 1 1 2 2 5 16 14 1 11 2 4 7 15 8 19 17 7 21 14 2 1 3 0 1 2 0 1 2 1 1 0 1 2 0 0 2 3 20 22 3 24 4 4 17 5 3 1 2 0 1 1 1 4 1 1 2 1 5 9 24 8 3 11 2 1 23 2 19 22 3 7 13 8 1 2 1 1 2 1 1 2 0 4 0 0 4 2 1 1 5 11 13 6 1 21 7 16 18 5 19 0 5 11 14 5 1 2 0 4 2 1 3 1 0 4 3 0 3 0 1 0 0",
+
+        // The locus session on f546061a (ix, run 148720): three rings grown 0.5 round,
+        // shrunk 0.5 bevelled and hulled, moved whole by π/4 and (0.5, −1): a tangent landing
+        // by a rounding on the end of an arc where a circle touches it from inside, a piece of
+        // no length left off, and the walk went inside the circle, 45.40 for 55.63 (a run of
+        // one circle's arcs one piece of the hull, elements on one line ordered by the tie)
+        "chain 3 7 4 0 1 6 4 2 6 4 0 4 1 2 2 5 2 4 4 2 3 3 1 3 1 7 2 5 5 1 6 6 1 2 4 5 1 5 4 1 2 4 4 4 3 1 0 1 2 8 0 0 0 1 4 5 0 0 0 2 0 4 0 6 3 5 1 3 0 1 3 1 2 4 1 3 0 4 1 3 1 4 4 1 14 1 0 2 1 14 -1 2 2 2 1 7 0 3 4 2 0",
+
+        // The locus session on 04578da9 (iy, run 36114): a ring grown 2e-5 round, hulled and
+        // grown 1 with miters, moved whole by π and (1000, −2000): a corner's arc of two zones
+        // split by its seam, each piece left off against its own chord, 67.05 for 66.88
+        "chain 1 7 1 5 6 1 0 3 4 1 5 0 6 5 0 5 3 3 2 3 1 1 1 2 4 3 1 1 10 0 5 2 1 11 2 1 3 1 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

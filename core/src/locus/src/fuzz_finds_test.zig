@@ -47,6 +47,8 @@ const solid_boolean = struct {
 const oracle = @import("boolean/oracle_test.zig");
 const degeneracy = @import("boolean/degeneracy_test.zig");
 const solid_hull = @import("construct/hull.zig");
+const sketch_hull = @import("sketch/hull.zig");
+const hull_test = @import("sketch/hull_test.zig");
 const expectSolid = oracle.expectSolid;
 /// The fuzz harness's, which the finds' tests share with it.
 const fuzz = @import("fuzz_test.zig");
@@ -1699,6 +1701,21 @@ const IU_SEAM_TURNS = [_]f64{ 0, 0.3 };
 /// opposite it (`Overlay.joinAtSmooth`).
 const IW_RADIUS: f64 = 0.5;
 const IW_ZONES_OFF: f64 = 3;
+/// Find ix (the locus session on f546061a, run 148720): three rings grown 0.5 round and
+/// shrunk 0.5 bevelled (`hull_test.ixSheet`), hulled, the chain moved whole by π/4 and
+/// (0.5, −1). The hull in place, its area `IX_AREA`: a tangent from (0, 6) touches the
+/// circle about (0.5, 1.5) of radius √12.5 exactly at (−2, 4), a vertex of four arcs where
+/// a circle of radius √2 touches that one from inside.
+const IX_AREA: f64 = 55.63495408493621;
+/// Find iy (the locus session on 04578da9, run 36114): one ring grown 2e-5 round
+/// (`hull_test.iySheet`), hulled, then grown 1 with miters (limit `IY_MITER`); the chain
+/// moved whole by π and (1000, −2000). Its area in place `IY_AREA`.
+const IY_GROW: f64 = 1;
+const IY_MITER: f64 = 3;
+const IY_AREA: f64 = 66.87721215130772;
+/// How near the moved chains' areas are to their own in place: the rounding where the
+/// moves take them, well within the fuzzer's allowance (2.8e-4 and 3.1e-4).
+const IXY_AREA_CLOSE: f64 = 1e-9;
 const IU_TURN_STEPS: usize = 24;
 const IU_TURNS = [_]f64{ 0.3, 1e-6 };
 /// The exact quarter turns, by their cosine and sine.
@@ -8293,4 +8310,55 @@ test "Fuzz chains: find is's lens at twice the zone across to rounding is refuse
         try testing.expectError(error.Degenerate, sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, IS_HEIGHT }, .{}, &diag));
         try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
     };
+}
+
+/// The hulls of the find's sheet (`hull_test.ixSheet` or `iySheet`) in place and with
+/// the chain moved whole by `turn` about z and `shift`, as the fuzzer moved it.
+fn hullsInPlaceAndMoved(comptime sheetOf: anytype, turn: f64, shift: [3]f64, diag: *Diagnostics) ![2]Body {
+    const move = Affine.translate(shift).compose(&Affine.rotate(vec.Z3, turn));
+    var hulls: [2]Body = undefined;
+    for ([_]Affine{ Affine.identity, move }, &hulls, 0..) |m, *h, k| {
+        errdefer for (hulls[0..k]) |*made| made.deinit();
+        var sheet = try sheetOf(&m, diag);
+        defer sheet.deinit();
+        h.* = try sketch_hull.hull(talloc.allocator(), &.{&sheet}, .{}, diag);
+    }
+    return hulls;
+}
+
+test "Fuzz chains: a tangent landing where a circle is touched from inside, at the vertex its arcs meet, is one piece of the hull moved whole, the arc not left off for a piece of no length (find ix)" {
+    // Moved, the tangent from (0, 6) landed on the arc ending at the touch by a rounding,
+    // a piece of no length: measured against that arc's own last vertex it was left off,
+    // and the walk taken again went from (0, 6) to the inner circle (the tie at the touch
+    // by the sign of a rounding) and, inside the outer one, never reached it: 45.40 for
+    // 55.63. A run of one circle's arcs is one piece of the hull (`Walk.leaveOff`), and
+    // elements on one line are ordered by the tie (`Walk.oneLine`)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var hulls = try hullsInPlaceAndMoved(hull_test.ixSheet, hull_test.IX_TURN, hull_test.IX_SHIFT, &diag);
+    defer for (&hulls) |*h| h.deinit();
+    try testing.expectApproxEqAbs(IX_AREA, try areaOf(&hulls[0]), IXY_AREA_CLOSE);
+    try testing.expectApproxEqAbs(IX_AREA, try areaOf(&hulls[1]), IXY_AREA_CLOSE);
+    try testing.expectEqual(hulls[0].counts(), hulls[1].counts());
+}
+
+test "Fuzz chains: a round corner of two zones split by its seam is one piece of the hull moved whole, kept as in place (find iy)" {
+    // Turned π, the seam (to +x of the centre) fell on the corner's arc about (0, 3): its
+    // two pieces, each measured against its own chord (2.1e-6 and 9.7e-6), were left off
+    // where the whole corner passes its neighbours' line by 2.04; the hull lost the corner
+    // and its seam became a vertex of it, and grown 1 with miters it was 67.05 for 66.88
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var hulls = try hullsInPlaceAndMoved(hull_test.iySheet, hull_test.IY_TURN, hull_test.IY_SHIFT, &diag);
+    defer for (&hulls) |*h| h.deinit();
+    try testing.expectApproxEqAbs(try areaOf(&hulls[0]), try areaOf(&hulls[1]), IXY_AREA_CLOSE);
+    for (&hulls) |*h| {
+        var grown = try offset.offset(talloc.allocator(), h, IY_GROW, .miter, IY_MITER, .{}, &diag);
+        defer grown.deinit();
+        try testing.expectApproxEqAbs(IY_AREA, try areaOf(&grown), IXY_AREA_CLOSE);
+    }
 }

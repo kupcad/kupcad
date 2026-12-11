@@ -30,7 +30,11 @@
 //! the next, touching), taken at once when it lies ahead on the line past the rounding, and
 //! otherwise passing again later, as an element behind does; two elements on one line at
 //! one place to rounding, or two arcs leaving a vertex one way to rounding (circles touching
-//! there), go to the larger radius (it holds the other there), then the first element.
+//! there), go to the larger radius (it holds the other there), then the first element; two
+//! candidates each on the other's line to that rounding are ordered by the same tie, never
+//! by the sign of a rounding (`Walk.oneLine`), and an element on the line at the walk's
+//! direction there or ahead is taken at once. A smooth vertex (`topology/smooth.zig`) is
+//! no candidate: the walk passes it from the arc arriving to the arc leaving.
 //!
 //! The zone (D27): a vertex within the zone of an arc's circle within its range, other than
 //! its own, is on it and no corner of the hull (a bump of height `δ` on an arc is two
@@ -38,8 +42,11 @@
 //! the hull passes the line from where the hull leaves the element before to where it
 //! lands on the one after by no more than the zone (or, between two passes of one circle,
 //! passes that circle so) is left off, the walk taken again without that step; each at the
-//! zone to rounding refused `at_tolerance`. Points against lines are left to the sheet's
-//! build, as the hull of points always was (its straight runs, D28's fourth exception).
+//! zone to rounding refused `at_tolerance`. The piece is a run of one circle's arcs passed
+//! at the vertices between them, with their own end vertices where the walk comes or goes
+//! there (`Walk.leaveOff`): wherever a seam or a vertex splits it, one piece. Points
+//! against lines are left to the sheet's build, as the hull of points always was (its
+//! straight runs, D28's fourth exception).
 //! The outline is filled as `primitives.outlines` fills one (`sketch_boolean.evenOddEdges`):
 //! the overlay welds what lies within the zone and keeps each arc on a circle of its centre
 //! and radius, so a full circle alone is itself.
@@ -52,6 +59,7 @@ const canonical = @import("../geometry/canonical.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const diagnostics = @import("../diagnostics.zig");
 const body_mod = @import("../topology/body.zig");
+const smooth_mod = @import("../topology/smooth.zig");
 const overlay = @import("overlay.zig");
 const sketch_boolean = @import("boolean.zig");
 const Body = body_mod.Body;
@@ -117,8 +125,13 @@ const Element = struct {
     start: u32 = NONE,
     end: u32 = NONE,
     /// Whether the walk asks it: not a point inside the hull of the points or within the
-    /// zone of an arc it is no vertex of, nor an arc inside the hull of the points.
+    /// zone of an arc it is no vertex of, nor a smooth vertex, nor an arc inside the hull
+    /// of the points.
     candidate: bool = true,
+    /// A smooth vertex (`topology/smooth.zig`): a place on its circle the build chose, which
+    /// decides nothing; the walk passes it only from the arc arriving at it to the arc
+    /// leaving it.
+    smooth: bool = false,
 
     fn isArc(self: Element) bool {
         return self.start != NONE;
@@ -130,12 +143,14 @@ const Element = struct {
 fn collect(allocator: std.mem.Allocator, sheet: *const Body, elements: *std.ArrayList(Element), diag: *Diagnostics) Error!void {
     const at = try allocator.alloc(u32, sheet.vertices.items.len);
     defer allocator.free(at);
-    for (sheet.vertices.items, at) |v, *index| {
+    var smooth = try smooth_mod.Smooth.init(allocator, sheet);
+    defer smooth.deinit(allocator);
+    for (sheet.vertices.items, at, 0..) |v, *index, i| {
         index.* = NONE;
         if (v.tombstone) continue;
         const p = sheet.geometry.point(v.point);
         index.* = @intCast(elements.items.len);
-        try elements.append(allocator, .{ .c = .{ p[0], p[1] } });
+        try elements.append(allocator, .{ .c = .{ p[0], p[1] }, .smooth = smooth.at(@fromBackingInt(@intCast(i))) });
     }
     for (sheet.edges.items) |e| {
         if (e.flags.tombstone) continue;
@@ -223,7 +238,7 @@ const Walk = struct {
         defer corners.deinit(self.allocator);
         for (ring) |p| try corners.put(self.allocator, .{ @bitCast(p[0]), @bitCast(p[1]) }, {});
         for (items) |*e| {
-            if (!e.isArc()) e.candidate = corners.contains(.{ @bitCast(e.c[0]), @bitCast(e.c[1]) });
+            if (!e.isArc()) e.candidate = !e.smooth and corners.contains(.{ @bitCast(e.c[0]), @bitCast(e.c[1]) });
         }
         for (items) |*e| {
             if (e.isArc() and ring.len >= 3 and insideRing(ring, e.c, e.r)) e.candidate = false;
@@ -305,6 +320,7 @@ const Walk = struct {
     fn fromPoint(self: *const Walk, x: u32, phi: Dir) ?Step {
         const items = self.elements.items;
         var best: ?Candidate = null;
+        var at_once: ?Candidate = null;
         for (self.candidates.items) |i| {
             if (i == x) continue;
             const a = items[i];
@@ -320,6 +336,13 @@ const Walk = struct {
                     if (self.inRange(a, phi) and self.quadrant(self.first(a), phi) != 0) return .{ .from = x, .to = i, .kind = .own_start, .dir = phi };
                     const across = self.cross(phi, alpha);
                     if (!(across > 0 or (across == 0 and self.signAt(phi, self.first(a), 0, 0) > 0))) continue;
+                } else {
+                    // At `phi` to rounding: it supports the hull there, at once, as an element
+                    // on the line there does (not by the sign of a turn of a rounding against
+                    // a candidate a half turn on, where the walk came from)
+                    const now: Candidate = .{ .step = .{ .from = x, .to = i, .kind = .own_start, .dir = alpha } };
+                    if (at_once == null or self.pointPrefers(x, now, at_once.?)) at_once = now;
+                    continue;
                 }
                 c = .{ .step = .{ .from = x, .to = i, .kind = .own_start, .dir = alpha } };
             } else {
@@ -327,13 +350,21 @@ const Walk = struct {
                 if (self.isLeftOff(x, i, .tangent)) continue;
                 if (!self.outer(x, i)) continue;
                 const least = Arrow{ .to = items[x].c, .from = a.c };
+                if (self.onLine(phi, i, x) and (self.ahead(phi, i, x) or (a.r > 0 and !self.ahead(phi, x, i)))) {
+                    // On the line at `phi` to rounding, ahead on it (where the walk came from
+                    // an arc's own vertex, or a tangent point copied as a vertex), or a circle
+                    // touching it at the point's place: it passes at `phi`, at once (as in
+                    // `fromArc`), whichever side of the line the rounding put it
+                    const now: Candidate = .{ .step = .{ .from = x, .to = i, .kind = .tangent, .dir = .{ .tangent = .{ x, i } } } };
+                    if (a.isArc() and !self.inRange(a, now.step.dir)) continue;
+                    if (at_once == null or self.pointPrefers(x, now, at_once.?)) at_once = now;
+                    continue;
+                }
                 var wrapped = false;
-                if (self.beyond(phi, i, x) > 0 and !(self.onLine(phi, i, x) and self.ahead(phi, i, x))) {
-                    // Past the line at `phi`: on it to rounding and ahead (where the walk
-                    // came from an arc's own vertex, or a tangent point copied as a vertex),
-                    // it passes a hair before `phi`; else (behind on the line, where the walk
-                    // came from, or a circle past it where its arc is not) it falls behind
-                    // and passes again within the half turn when its lead is least ahead
+                if (self.beyond(phi, i, x) > 0) {
+                    // Past the line at `phi` (behind on it, where the walk came from, or a
+                    // circle past it where its arc is not): it falls behind and passes again
+                    // within the half turn when its lead is least ahead
                     wrapped = self.cross(phi, .{ .arrow = least }) > 0;
                     if (!wrapped) continue;
                 }
@@ -343,6 +374,7 @@ const Walk = struct {
             }
             if (best == null or self.pointPrefers(x, c, best.?)) best = c;
         }
+        if (at_once) |c| return c.step;
         return if (best) |b| b.step else null;
     }
 
@@ -352,6 +384,7 @@ const Walk = struct {
         // Two arcs starting at the point one way to rounding (circles touching there, one
         // inside the other): a tie, whichever way the rounding turned them
         if (a.step.kind == .own_start and b.step.kind == .own_start and self.sameWay(a.step.dir, b.step.dir, @max(self.elements.items[a.step.to].r, self.elements.items[b.step.to].r))) return self.prefers(a.step.to, b.step.to, b.step.dir);
+        if (self.oneLine(x, a, b)) return self.prefers(a.step.to, b.step.to, b.step.dir);
         const s = self.precedes(x, a, b.step.dir);
         if (s != 0) return s > 0;
         return self.prefers(a.step.to, b.step.to, b.step.dir);
@@ -421,6 +454,7 @@ const Walk = struct {
     /// Whether candidate `a` from arc `x` passes before candidate `b`: its support already
     /// past the arc's on `b`'s line, or its whole passing over before `b`'s line.
     fn arcPrefers(self: *const Walk, x: u32, a: Candidate, b: Candidate) bool {
+        if (self.oneLine(x, a, b)) return self.prefers(a.step.to, b.step.to, b.step.dir);
         const s = self.beyond(b.step.dir, a.step.to, x);
         if (a.wrapped) {
             // It passes again after its least lead: before `b`'s line only past that
@@ -433,6 +467,17 @@ const Walk = struct {
         if (earlier) return true;
         if (s < 0) return false;
         return self.prefers(a.step.to, b.step.to, b.step.dir);
+    }
+
+    /// Whether candidates `a` and `b` from element `x` pass on one line to rounding, each
+    /// on the other's (`onLine`; neither passing again after falling behind): which comes
+    /// first is the tie's (`prefers`), not the sign of a rounding. A tangent from a point
+    /// landing where a circle is touched from inside by another (find ix's sheet, a vertex
+    /// of four arcs) went to the inner circle by that sign, and the walk, inside the outer
+    /// circle, never reached it.
+    fn oneLine(self: *const Walk, x: u32, a: Candidate, b: Candidate) bool {
+        if (a.wrapped or b.wrapped) return false;
+        return self.onLine(b.step.dir, a.step.to, x) and self.onLine(a.step.dir, b.step.to, x);
     }
 
     /// The tie of two elements on one supporting line of direction `dir`: the one that
@@ -449,6 +494,15 @@ const Walk = struct {
         return a < b;
     }
 
+    /// Whether step `on` takes the walk from the vertex step `off` ended an arc at onto an
+    /// arc of the same circle (its centre and radius, the given numbers).
+    fn continues(self: *const Walk, off: Step, on: Step) bool {
+        if (off.kind != .own_end or on.kind != .own_start or on.from != off.to) return false;
+        const a = self.elements.items[off.from];
+        const b = self.elements.items[on.to];
+        return a.r == b.r and a.c[0] == b.c[0] and a.c[1] == b.c[1];
+    }
+
     fn isLeftOff(self: *const Walk, from: u32, to: u32, kind: Kind) bool {
         for (self.left_off.items) |s| {
             if (s.from == from and s.to == to and s.kind == kind) return true;
@@ -458,7 +512,14 @@ const Walk = struct {
 
     /// Leaves off the steps onto arcs whose piece of the hull passes the line between
     /// their neighbours by no more than the zone; whether any was. At the zone to rounding
-    /// refused.
+    /// refused. Arcs of one circle the walk passes from one to the next at the vertex
+    /// between them (a smooth vertex, a seam the build split the circle at where a turn
+    /// moves it, or a vertex of other edges on the circle) are one piece of the hull, its
+    /// neighbours the elements before and after the run: measured each against the vertex
+    /// it ends at, a round corner's arc of 2e-5 split at its seam was left off in pieces,
+    /// each within the zone of its own chord, where whole it was kept (find iy), and a
+    /// tangent landing on an arc's last vertex by a rounding left off a piece of no length
+    /// and the walk taken again went inside the circle (find ix).
     fn leaveOff(self: *Walk) Error!bool {
         const items = self.elements.items;
         const steps = self.steps.items;
@@ -466,14 +527,32 @@ const Walk = struct {
         for (steps, 0..) |s, i| {
             const y = items[s.to];
             if (!y.isArc()) continue;
-            const after = steps[(i + 1) % steps.len];
-            const p = items[s.from];
-            const n = items[after.to];
-            const lead = (if (s.from == after.to)
+            // A piece after the first of a run: measured with the run, from its first
+            if (s.kind == .own_start and self.continues(steps[(i + steps.len - 1) % steps.len], s)) continue;
+            // The run's last piece, on across each vertex where the next arc of the circle
+            // starts; the whole hull one circle's run, nothing to measure
+            var end = i;
+            var taken: usize = 1;
+            while (taken < steps.len and self.continues(steps[(end + 1) % steps.len], steps[(end + 2) % steps.len])) {
+                end = (end + 2) % steps.len;
+                taken += 2;
+            }
+            const after = steps[(end + 1) % steps.len];
+            // Its neighbours: the elements the walk leaves for the run and lands on after
+            // it, past the arcs' own vertices where it starts or ends there (on their
+            // circle, part of the piece: a tangent landing on an arc's first vertex to
+            // rounding, or on that vertex and on along the arc, is one piece of the hull)
+            const leave = if (s.kind == .own_start) steps[(i + steps.len - 1) % steps.len] else s;
+            const land = if (after.kind == .own_end) steps[(end + 2) % steps.len] else after;
+            // The whole hull the run and its own vertices, nothing to measure
+            if (taken + 1 + @intFromBool(s.kind == .own_start) + @intFromBool(after.kind == .own_end) > steps.len) continue;
+            const p = items[leave.from];
+            const n = items[land.to];
+            const lead = (if (leave.from == land.to)
                 // Between two passes of one circle: how far it passes that circle
                 vec.distance2(y.c, p.c) + y.r - p.r
             else
-                self.height(s, after)) orelse continue;
+                height(y, self.leaving(leave), self.landing(land), self.landing(s), self.leaving(after))) orelse continue;
             const cmp = canonical.Comparison.distance(lead, self.tol.zone, scaleOf(&.{ y.c, p.c, n.c }, @max(y.r, @max(p.r, n.r))));
             switch (canonical.verdict(&.{cmp})) {
                 .apart => {},
@@ -487,22 +566,17 @@ const Walk = struct {
         return any;
     }
 
-    /// How far the arc's piece between step `in`, onto it, and step `out`, off it, passes
-    /// the line from where `in` leaves the element before to where `out` lands on the one
-    /// after (both on the hull without the arc, so the piece lies within that far of it);
-    /// null where the two are one point.
-    fn height(self: *const Walk, in: Step, out: Step) ?f64 {
-        const y = self.elements.items[in.to];
-        const a = self.leaving(in);
-        const b = self.landing(out);
+    /// How far the piece of arc `y` from `from` to `to` passes the line from `a`, where the
+    /// hull leaves the element before, to `b`, where it lands on the one after (both on
+    /// the hull without the arc, so the piece lies within that far of it); null where the
+    /// two are one point.
+    fn height(y: Element, a: Vec2, b: Vec2, from: Vec2, to: Vec2) ?f64 {
         const t = vec.sub2(b, a);
         const len = vec.length2(t);
         if (!(len > 0)) return null;
         const n: Vec2 = .{ t[1] / len, -t[0] / len };
         // The piece's support along `n`: its circle's where `n` lies within its sweep, else
         // its farther end's
-        const from = self.landing(in);
-        const to = self.leaving(out);
         const start = trig.atan2(from[1] - y.c[1], from[0] - y.c[0]);
         const sweep = @mod(trig.atan2(to[1] - y.c[1], to[0] - y.c[0]) - start, 2 * std.math.pi);
         const along = @mod(trig.atan2(n[1], n[0]) - start, 2 * std.math.pi);
