@@ -2524,50 +2524,42 @@ each tip moved 3.6e6 out, where the line crossed the circle by a rounding, two c
 1.76e-5 apart; fi, 2026-11-29; a touch missing by a few millionths, tilting the line's
 pieces by its weld, can leave the caps' sides and the pieces' bands a sliver apart,
 refused `edge_too_short`); hull is the exact convex hull of the vertices and the arcs
-(`sketch/hull.zig`, 2026-12-11): each vertex a point and each arc a circle limited to its
-range, the hull's support along a direction the greatest of theirs, followed round by a gift
-wrap (Rappaport's hull of circles, each arc limited to its range: from the element
-supporting the hull, the one whose support passes it first, on the line supporting both, an
-arc's own last vertex where its range ends, or from a vertex the arc it starts; a circle
-may pass, fall behind and pass again, so two candidates are ordered by where each passes),
-every decision a sign of the given numbers (`predicates.tangentSign`, `directionSign`,
-`outerTangents`: the sign of `w·n + m` for a supporting line's normal `n`, one square root,
-squared to a degree-four polynomial, no two such lines ever compared), the walk ended where
-a step comes again; its boundary the arcs on their own circles (centre and radius) joined
-by segments on supporting lines, so a disc is itself and the same sketch turned gives the
-same hull turned (each arc gave its ends and its extreme points along the frame's axes
-before, a polygon a turn changed: a disc's hull was the square of area 2r² in place and a
-hexagon turned 0.3). Ties are choices to the rounding at the largest coordinate
-(`canonical.tieToRounding`): an element past the line at the walk's direction by no more is
-on it (a tangent point a hull made, kept as a vertex; a round join's two arcs touching),
-taken at once when ahead on the line past that rounding and passing again later otherwise;
-two elements at one place on a line, or two arcs leaving a vertex one way, go to the larger
-radius (the plain run of the 2D chain fuzzer found each, ten finds on the day, every one
-a hull of a hull or of an offset's round joins or of circles crossing where an arc starts;
-hull_test.zig keeps them); so do two candidates each on the other's line to that rounding,
-and an element on the line at the walk's direction there or ahead (an arc leaving the vertex
-that way, a circle touching it there), taken at once: never the sign of a rounding between
-lines one to rounding (finds ix and iy, 2026-12-11: a tangent landing where a circle is
-touched from inside, at the vertex where its arcs and the inner circle's meet, went by that
-sign to the inner circle, and the walk, inside the outer one, never reached it; find iz:
-an arc leaving a vertex at the walk's direction exactly, the line from the circle before
-tangent to it there, lost to that circle by the sign of a turn a half turn on, and the hull
-in place fell short of its sheet, 2.01 for 6.54, where 2e6 out the rounding put the direction
-within the arc's range and took it at once). A smooth
-vertex (`topology/smooth.zig`) is no candidate: it decides nothing, the walk passing it
-only from the arc arriving to the arc leaving. The zone (D27): a vertex within the zone of an arc's circle
-within its range, not one of its own, is on it, and an arc whose piece passes the line from
-where the hull leaves the element before to where it lands on the one after by no more than
-the zone is left off and the walk taken again, each at the zone to rounding refused
-`at_tolerance`; the piece is a run of one circle's arcs the walk passes from one to the next
-at a vertex (a seam where a turn puts it, or a vertex of other edges), with the arcs' own
-first and last vertices where the walk comes to or leaves it there, its neighbours the
-elements before and after (each arc measured alone against its own vertices, a round
-corner of 2e-5 split by its seam was left off in pieces within the zone of their chords
-where whole it passed its neighbours' line by 2, and a tangent landing at an arc's last
-vertex by a rounding left off a piece of no length: find iy turned π, find ix turned π/4) (a bump of height `δ` on an arc is two segments `√(2rδ)` long,
-ill-conditioned in the rounding); points against lines are left to the build's straight
-runs, as the hull of points always was. KupCAD's driver takes a sketch with arcs to it since
+(`sketch/hull.zig`; the walk of 2026-12-11, after `research/hull-of-arcs.md`, option (a)):
+the upper envelope of the elements' support functions over the circle of directions
+(Rappaport's hull of discs, Devillers and Golin's envelope), in four steps, each decision in
+one place. (1) The elements come from provenance, no number asked: one per circle record,
+a run of its convex arcs of outer loops (an arc whose face lies inside its circle; a
+concave arc's or a hole's interior is never on the hull), its domain of directions the union
+of their ranges, so a seam or a smooth vertex is no end of anything; each vertex a point
+whose domain is the circle less its runs' (it never competes with its own circle, whichever
+side of it its rounding put it), a vertex a run passes through no element. (2) D27 before
+the walk, on heights: an element whose circle reaches past a larger run's circle by no more
+than the zone (a vertex the zone off an arc, a bump √(2rδ) long; a circle touching another
+from inside, find ix's) is bound to it, its domain less the run's, at the zone to rounding
+refused `at_tolerance`; then what lies strictly inside the hull of the vertices is no
+candidate (exact). (3) The walk, exact, with no window: the current element is the exact
+maximum just past the walk's direction; the next event, the earliest counter-clockwise, is
+its domain ending or another element overtaking it, at the line supporting both
+(`predicates.tangentSign`) or at its own domain's start where it is above already; there the
+new current is the maximum just past, by value, then slope, then the larger radius, then
+the first element: exact signs of the given numbers, a total order fixed by the geometry, so
+a turn changes nothing and a mirror picks the mirror image. Two supporting lines from the
+current are never compared with each other (two square roots): each element is above the
+current on an arc of directions centred on its greatest lead, and two lines are ordered by
+where each element lies on the other's arc (Rappaport's "a small disc passes and falls
+behind"). The walk closes within a bounded count of events (asserted: not closing is a bug,
+not an input). (4) Points last, then D27 on the output: tangent points in floating point, a
+run's own vertex where its domain ends there, and an arc piece whose sagitta over its own
+chord (`2r·sin²(Δθ/4)`) is within the zone is that chord, at the zone to rounding refused;
+points against lines are left to the build's straight runs (D28's fourth exception), as the
+hull of points always was. The walk before it (a gift wrap with windows to the rounding at
+the largest coordinate, an arc's own vertex taken now on its circle, now as its double, and
+arcs left off between their neighbours and the walk taken again) gave another hull in
+another frame for every window it had: finds ix, iy, iz, ja and jb, and jd and je on main
+(a tangent landing where a circle is touched from inside went inside it, a corner's arc split
+by its seam left off in pieces, an arc leaving a vertex at the walk's direction left out in
+place, an arc left off between neighbours at one place for a turn of 1e-6).
+KupCAD's driver takes a sketch with arcs to it since
 2026-12-11 (D24); `query.contours` outputs closed polylines at a
 `Resolution` (the mesh engine's polygon: lofts, sweeps) and `query.outlines` the same loops with
 their arcs exact (`OutlineArc`: centre, radius, way round, sweep from the edge's range), what the

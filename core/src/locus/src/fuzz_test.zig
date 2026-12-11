@@ -3387,6 +3387,20 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // smooth vertex placed there gives way to the plain vertex within the zone,
         // `Overlay.giveWayOpposite`)
         "overlay 1 1 2 4 21 13 2 17 15 6 22 15 3 17 15 8 1 1 0 1 2 0 1 3 1 1 2 0",
+
+        // The locus.2 session on ab4a1be1 (ja, run 38094; jd, the same chain): a ring of
+        // three arcs hulled twice, moved whole by π/4 and (1000, −2000): a line touching an
+        // arc's circle at its last vertex landed by a rounding on a piece of no length, the
+        // next arc's neighbours one place and its line pointed by the rounding, every arc
+        // left off (4.5 for 6.49; the exact walk since)
+        "chain 1 3 6 5 3 2 3 5 1 3 1 1 3 1 1 1 0 2 2 2 2 1",
+
+        // The locus.3 session on ab4a1be1 (jb, run 85196; je, the same chain): a ring of
+        // four arcs hulled, united, intersected and hulled, moved whole by a turn of 1e-6 and
+        // (0.5, −1): the first hull's corner where lines touch two circles at their arcs'
+        // ends, the big circle's run between neighbours at one place left off (10.28 for
+        // 26.28, ja's)
+        "chain 1 4 2 3 5 6 2 6 5 3 1 0 1 1 0 0 1 0 0 1 0 0 4 2 0 1 4 2 0 4 2 1 1 2 1 4 3 2 1 1 1 0 0 3 4 4 3 2 2 2 4 1 3 1 0 0 4 1 2 1 2 3 5 5 6 4 4 1 4 3 3 8 3 4 4 3 3 6 3 3 5 6 5 1 6 5 1 2 3 3 2 1 0 1 1 3 0 3 1 1 1 4 2 2 7 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

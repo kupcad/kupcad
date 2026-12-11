@@ -1709,16 +1709,30 @@ const IW_ZONES_OFF: f64 = 3;
 const IX_AREA: f64 = 55.63495408493621;
 /// Find iy (the locus session on 04578da9, run 36114): one ring grown 2e-5 round
 /// (`hull_test.iySheet`), hulled, then grown 1 with miters (limit `IY_MITER`); the chain
-/// moved whole by π and (1000, −2000). Its area in place `IY_AREA`.
+/// moved whole by π and (1000, −2000). Its area in place `IY_AREA` (66.88 before the walk of
+/// 2026-12-11: the corners' arcs of 2e-5, 5.9e-6 over their chords, are those chords now,
+/// so grown with miters they are mitred, not round).
 const IY_GROW: f64 = 1;
 const IY_MITER: f64 = 3;
-const IY_AREA: f64 = 66.87721215130772;
+const IY_AREA: f64 = 66.92763109721247;
 /// Find iz (the locus session on f546061a, run 179153): one ring of three arcs, its last
 /// point its first (`hull_test.izSheet`), hulled twice, the chain moved whole by 0.3 and
 /// (2e6, −3e6). The hull's area `IZ_AREA`; the ring's `IZ_SHEET_AREA`, which in place the
 /// hull fell short of (2.01).
 const IZ_AREA: f64 = 7.515506364079032;
 const IZ_SHEET_AREA: f64 = 6.535071886466179;
+/// Find ja (the locus.2 session on ab4a1be1, run 38094): one ring of three arcs
+/// (`hull_test.jaSheet`), hulled twice, the chain moved whole by π/4 and (1000, −2000).
+/// Its hull's area `JA_AREA`; `JA_TRIANGLE` the triangle of its three vertices, all the
+/// moved hull kept.
+const JA_AREA: f64 = 6.488855768795879;
+const JA_TRIANGLE: f64 = 4.5;
+/// Find jb (the locus.3 session on ab4a1be1, run 85196): a ring of four arcs hulled,
+/// united and intersected with other rings, and hulled (`hull_test.jbSheet`, then the
+/// hull), the chain moved whole by a turn of 1e-6 and (0.5, −1). The last hull's area
+/// `JB_AREA`; the first's `JB_FIRST_AREA`, 10.28 moved before the fix.
+const JB_AREA: f64 = 26.28099166067121;
+const JB_FIRST_AREA: f64 = 30.205750411731106;
 /// How near the moved chains' areas are to their own in place: the rounding where the
 /// moves take them, well within the fuzzer's allowance (2.8e-4, 3.1e-4 and 5.7e-5).
 const IXY_AREA_CLOSE: f64 = 1e-9;
@@ -8447,8 +8461,8 @@ test "Fuzz chains: a tangent landing where a circle is touched from inside, at t
     // a piece of no length: measured against that arc's own last vertex it was left off,
     // and the walk taken again went from (0, 6) to the inner circle (the tie at the touch
     // by the sign of a rounding) and, inside the outer one, never reached it: 45.40 for
-    // 55.63. A run of one circle's arcs is one piece of the hull (`Walk.leaveOff`), and
-    // elements on one line are ordered by the tie (`Walk.oneLine`)
+    // 55.63. A vertex is no candidate against its own circles, the circle touching from
+    // inside is bound to the outer one (`Walk.bind`), and the walk is exact
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
@@ -8460,11 +8474,13 @@ test "Fuzz chains: a tangent landing where a circle is touched from inside, at t
     try testing.expectEqual(hulls[0].counts(), hulls[1].counts());
 }
 
-test "Fuzz chains: a round corner of two zones split by its seam is one piece of the hull moved whole, kept as in place (find iy)" {
+test "Fuzz chains: a round corner of two zones split by its seam is one piece of the hull moved whole, as in place (find iy)" {
     // Turned π, the seam (to +x of the centre) fell on the corner's arc about (0, 3): its
     // two pieces, each measured against its own chord (2.1e-6 and 9.7e-6), were left off
     // where the whole corner passes its neighbours' line by 2.04; the hull lost the corner
-    // and its seam became a vertex of it, and grown 1 with miters it was 67.05 for 66.88
+    // and its seam became a vertex of it, and grown 1 with miters it was 67.05 for 66.88.
+    // A circle record is one element, whatever splits it; the corner, 5.9e-6 over its
+    // chord, is that chord in every frame (`Walk.outline`)
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
@@ -8485,8 +8501,8 @@ test "Fuzz chains: an arc leaving a vertex at the walk's direction, the line fro
     // was compared with the others by the sign of a rounding, lost to the circle the walk
     // came from, and the walk left the arc out, a hull of 2.01 for a sheet of 6.54. Moved
     // whole the rounding put the direction within the arc's range and it was taken at
-    // once (7.52). An element at the walk's direction is taken at once either way
-    // (`Walk.fromPoint`)
+    // once (7.52). The walk's current is the exact maximum just past its direction, its
+    // ties by value, slope, radius and index (`Walk.aboveAt`)
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
@@ -8502,4 +8518,48 @@ test "Fuzz chains: an arc leaving a vertex at the walk's direction, the line fro
         defer again.deinit();
         try testing.expectApproxEqAbs(IZ_AREA, try areaOf(&again), IXY_AREA_CLOSE);
     }
+}
+
+test "Fuzz chains: a line tangent to an arc's circle at its last vertex lands on that vertex, not on a piece of no length, in place as moved whole, and hulled again (finds ja and jd)" {
+    // From (3, 5) the line down to (3, 2) touches the circle about (6, 2) of radius 3
+    // exactly at its arc's last vertex. Moved, the rounding put the touch within the arc's
+    // range: a piece of no length, the walk going on from it to (3, 2) as its own last
+    // vertex, so the arc from (6, 5) to (3, 5) had both neighbours at (3, 2), 1e-13 apart;
+    // their line, pointed by the rounding, put the arc within the zone of it (0) and it was
+    // left off, the hull the triangle of the vertices (4.5 for 6.49; find jd on main, the
+    // same chain). The walk leaves nothing off: its events are exact, the arc's domain ends
+    // where its own vertex's begins
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var hulls = try hullsInPlaceAndMoved(hull_test.jaSheet, hull_test.JA_TURN, hull_test.JA_SHIFT, &diag);
+    defer for (&hulls) |*h| h.deinit();
+    for (&hulls) |*h| {
+        try testing.expectApproxEqAbs(JA_AREA, try areaOf(h), IXY_AREA_CLOSE);
+        try testing.expect(try areaOf(h) > JA_TRIANGLE);
+        var again = try sketch_hull.hull(talloc.allocator(), &.{h}, .{}, &diag);
+        defer again.deinit();
+        try testing.expectApproxEqAbs(JA_AREA, try areaOf(&again), IXY_AREA_CLOSE);
+    }
+}
+
+test "Fuzz chains: a hull whose corner is where a line touches one circle at its arc's last vertex and another at its arc's first, turned 1e-6, is the hull in place, and so is the chain's last hull (finds jb and je)" {
+    // The first hull's corner (2, 6): the line from (5, 6) touches the circle about (2, 3)
+    // of radius 3 there, at its arc's last vertex, and the line down to (2, 3) touches the
+    // circle about (5, 3) at its arc's first. Turned 1e-6 the walk landed on the first
+    // circle's piece of no length and went on to (2, 6) as its last vertex: the big circle's
+    // run had both neighbours at (2, 6), their line pointed by the rounding, and the run was
+    // left off (lead −3e-6), the hull 10.28 for 30.21 and the chain's last 10.28 for 26.28
+    // (find je on main, the same chain; find ja's case)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var firsts = try hullsInPlaceAndMoved(hull_test.jbFirst, hull_test.JB_TURN, hull_test.JB_SHIFT, &diag);
+    defer for (&firsts) |*h| h.deinit();
+    for (&firsts) |*h| try testing.expectApproxEqAbs(JB_FIRST_AREA, try areaOf(h), IXY_AREA_CLOSE);
+    var lasts = try hullsInPlaceAndMoved(hull_test.jbSheet, hull_test.JB_TURN, hull_test.JB_SHIFT, &diag);
+    defer for (&lasts) |*h| h.deinit();
+    for (&lasts) |*h| try testing.expectApproxEqAbs(JB_AREA, try areaOf(h), IXY_AREA_CLOSE);
 }
