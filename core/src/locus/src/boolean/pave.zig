@@ -551,6 +551,22 @@ pub const Paves = struct {
         return incidence.edgeGap(self.gaps.items[v[0]], self.gaps.items[v[1]]);
     }
 
+    /// How far `q` lies from edge `e` of operand `k`, the segment between its merged ends
+    /// (`incidence.segmentDistance`): one of the two readings of a point against a straight
+    /// edge (`onEdgeVerdict`), taken here alone, by the decisions and the canary alike.
+    fn edgeDistance(self: *const Paves, k: usize, e: types.EdgeIndex, q: Vec3) f64 {
+        const v = self.ends(k, e);
+        return incidence.segmentDistance(self.point(v[0]), self.point(v[1]), q);
+    }
+
+    /// How far `q` lies from edge `e` of operand `k`'s line between its merged ends' feet on
+    /// it (`incidence.lineDistance`, `edgeDistance`'s range on the record its pieces keep):
+    /// the other reading, taken here alone.
+    fn lineDistance(self: *const Paves, k: usize, e: types.EdgeIndex, q: Vec3) f64 {
+        const v = self.ends(k, e);
+        return incidence.lineDistance(self.operands[k].geometry.curve(self.operands[k].edge(e).curve).line, self.point(v[0]), self.point(v[1]), q);
+    }
+
     /// A point with gap `gap`, `chord` from the segment between edge `e` of operand `k`'s
     /// merged ends and `line` from the edge's line, on the edge
     /// (`incidence.Decider.onEdgeOrLine` with the edge's gap; `Filler.onEdgeVerdict` says
@@ -571,9 +587,9 @@ pub const Paves = struct {
     /// by the segment alone and missed by the tree's box, left a sliver whose loop wound
     /// backwards; since the checker leaves a sliver's sense to the sliver rule, find gs,
     /// a sliver refusal alone). Every pair asked again here, by brute force, of the
-    /// readings the paves take (`incidence.segmentDistance`, `incidence.lineDistance`, the
-    /// edge's line between its merged ends' feet), not of the trees, so a box that misses a
-    /// reading is caught too. Judged on the paves' own state, never on a made body, whose
+    /// readings the paves take (`edgeDistance`, `lineDistance`: the very functions, so a
+    /// pair the paves asked reads here as they read it, find jh), not of the trees, so a
+    /// box that misses a reading is caught too. Judged on the paves' own state, never on a made body, whose
     /// features may lie nearer than the reach where the paves read them apart (§6; a joined
     /// run's line, find fo's chain). A verdict at the reach to rounding is the paves' to
     /// refuse (D27): asked, the paves stop there, so one standing at their end was never
@@ -589,13 +605,10 @@ pub const Paves = struct {
                 if (edge.flags.tombstone or edge.coedge == .none or edge.curve.kind != .line) continue;
                 const e = types.EdgeIndex.of(i);
                 const v = self.ends(k, e);
-                const p0 = self.point(v[0]);
-                const p1 = self.point(v[1]);
-                const line = operand.geometry.curve(edge.curve).line;
                 for (self.points.items, self.owners.items, 0..) |q, owners, w| {
                     if (owners & (@as(u2, 1) << @intCast(k)) != 0 or w == v[0] or w == v[1]) continue;
-                    const chord = incidence.segmentDistance(p0, p1, q);
-                    const off_line = incidence.lineDistance(line, p0, p1, q);
+                    const chord = self.edgeDistance(k, e, q);
+                    const off_line = self.lineDistance(k, e, q);
                     const reach = incidence.reach(self.tol, self.gaps.items[w]);
                     const verdict = self.onEdgeVerdict(k, e, chord, off_line, self.gaps.items[w]);
                     if (verdict == .apart) continue;
@@ -1284,17 +1297,16 @@ const Filler = struct {
         }
     }
 
-    /// How far `q` lies from edge `e` of operand `k`, the segment between its merged ends.
+    /// How far `q` lies from edge `e` of operand `k`, the segment between its merged ends
+    /// (`Paves.edgeDistance`, the one reading).
     fn edgeDistance(self: *const Filler, k: usize, e: types.EdgeIndex, q: Vec3) f64 {
-        const v = self.ends(k, e);
-        return incidence.segmentDistance(self.p.point(v[0]), self.p.point(v[1]), q);
+        return self.p.edgeDistance(k, e, q);
     }
 
     /// How far `q` lies from edge `e` of operand `k`'s line between its merged ends' feet on
-    /// it (`edgeDistance`'s range on the record its pieces keep).
+    /// it (`Paves.lineDistance`, the one reading).
     fn lineDistance(self: *const Filler, k: usize, e: types.EdgeIndex, q: Vec3) f64 {
-        const v = self.ends(k, e);
-        return incidence.lineDistance(self.body(k).geometry.curve(self.body(k).edge(e).curve).line, self.p.point(v[0]), self.p.point(v[1]), q);
+        return self.p.lineDistance(k, e, q);
     }
 
     // --- the trees and each edge's ends ---
@@ -1559,8 +1571,10 @@ const Filler = struct {
     }
 
     /// Where `q` lies along edge `e` of operand `k` (null for an edge of no length): its
-    /// parameter from start (0) to end (1) and its distance from the segment between the
-    /// edge's merged ends (`incidence.Decider.onEdge`'s), and whether its foot is in an
+    /// parameter from start (0) to end (1), its distance from the segment between the
+    /// edge's merged ends and from the edge's line between their feet (`edgeDistance`,
+    /// `lineDistance`: the readings every "on" of a point and an edge takes,
+    /// `onEdgeVerdict`), and whether its foot is in an
     /// end's strip, outside the edge's shrunk range (OCCT's `IntTools_ShrunkRange`):
     /// within the intersection tolerance and the end's gap of either end, where the end's
     /// ball holds it. `short` is whether the shrunk range is shorter than twice the
@@ -1598,8 +1612,8 @@ const Filler = struct {
         const hi = xsect + self.p.gaps.items[v[1]];
         return .{
             .s = s,
-            .distance = vec.distance(q, vec.addScaled(p0, d, s)),
-            .off_line = vec.distance(q, line.eval(line.project(q))),
+            .distance = self.edgeDistance(k, e, q),
+            .off_line = self.lineDistance(k, e, q),
             .from_start = from_start,
             .span = span,
             .lo = lo,
@@ -1610,8 +1624,15 @@ const Filler = struct {
     }
 
     /// `distance` from the segment between the merged ends, `off_line` from the edge's
-    /// line; `from_start` and `span`: the foot's distance from the start and the end's,
-    /// along the edge's line; `lo` and `hi`: the start's and the end's strips (the
+    /// line between their feet: the one reading of each (`Paves.edgeDistance`,
+    /// `Paves.lineDistance`), which vertex–edge, an end's strip, a weld and the paves'
+    /// canary decide by alike. Read here by vertex–edge's own computation (the foot on the
+    /// line through the merged ends, taken from the edge's start), a crossing 2e-5 and
+    /// 5.69e-14 from a hull's edge with no gap, its foot as far from the edge's end, was
+    /// 2.0000000056974443e-5 off, apart by a hair past D27's band, and 2.00000000567524e-5
+    /// read from the end nearer it, at the reach to rounding: a pair the paves never
+    /// refused, which the canary stopped (find jh, 2026-12-11). `from_start` and `span`:
+    /// the foot's distance from the start and the end's, along the edge's line; `lo` and `hi`: the start's and the end's strips (the
     /// tolerance and the end's gap), which `strip` and `short` decide by.
     const Along = struct { s: f64, distance: f64, off_line: f64, from_start: f64, span: f64, lo: f64, hi: f64, strip: Verdict, short: Verdict };
 
@@ -1677,7 +1698,7 @@ const Filler = struct {
     /// matrix's off-end family, 2026-12-02).
     fn stripAt(self: *Filler, k: usize, e: types.EdgeIndex, q: Vec3, gap: f64, split: SplitAt) Error!void {
         const at = self.along(k, e, q) orelse return;
-        if (!try self.settle(self.onEdgeVerdict(k, e, self.edgeDistance(k, e, q), self.lineDistance(k, e, q), gap), .of(.edge, @backingInt(e)))) return;
+        if (!try self.settle(self.onEdgeVerdict(k, e, at.distance, at.off_line, gap), .of(.edge, @backingInt(e)))) return;
         // Reported at the end whose strip it is nearer inside of: its distance and its strip
         const at_start = at.from_start - at.lo <= at.span - at.from_start - at.hi;
         const measured = if (at_start) at.from_start else at.span - at.from_start;

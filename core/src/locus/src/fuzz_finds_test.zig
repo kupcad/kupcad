@@ -1894,6 +1894,44 @@ const IQ_LAST_TURN: f64 = 1e-9;
 const IQ_LAST_MOVE: vec.Vec3 = .{ 0.5, 0, 0.5 };
 const IQ_LAST_TURNS = [_]f64{ IQ_LAST_TURN, 0, -IQ_LAST_TURN, 5e-10, 2e-9 };
 const IQ_SECOND_SHIFTS = [_]f64{ 0, -1e-9, 1e-9, -5e-6 };
+
+/// Find jh (the locus_solids session on 66ff8931, 2026-12-11), as the solids fuzzer drew
+/// it: (hull − hull) and a box. The first hull, of `JH_FIRST` nudged `JH_FIRST_NUDGE`, has
+/// a corner at (1, 4, 3) less the nudge, its edges from there to (4, 1, 3) and to (3, 3, 1);
+/// the second, of `JH_SECOND` moved `JH_SECOND_MOVE` and nudged `JH_SECOND_NUDGE`, lies
+/// away from it; the box over `JH_BOX`, moved `JH_BOX_MOVE` and nudged `JH_BOX_NUDGE`, has
+/// its side y = 4 a depth d under the corner, the intersection tolerance and D27's band
+/// (5.7e-14). The first edge crosses that side (d, −d, 0) from the corner, a distance d
+/// from the second edge with its foot d from that edge's end along it: the edge's reach
+/// and its end's strip both, to rounding. The family shifts the box in y by each of
+/// `JH_BOX_SHIFTS`, made or refused in place as `JH_IN_PLACE` says (by `oracle.OPS`; null
+/// made).
+const JH_FIRST = [_]vec.Vec3{ .{ 0, 4, 4 }, .{ 4, 1, 3 }, .{ 3, 3, 1 }, .{ 2, 0, 2 }, .{ 4, 2, 1 }, .{ 1, 4, 0 }, .{ 1, 4, 3 }, .{ 3, 0, 3 } };
+const JH_FIRST_NUDGE: vec.Vec3 = .{ -2e-5, 0, -5e-6 };
+const JH_SECOND = [_]vec.Vec3{ .{ 0, 2, 4 }, .{ 4, 3, 4 }, .{ 3, 2, 3 }, .{ 4, 3, 2 }, .{ 1, 2, 2 }, .{ 2, 0, 2 } };
+const JH_SECOND_MOVE: vec.Vec3 = .{ 0.5, 0, 0 };
+const JH_SECOND_NUDGE: vec.Vec3 = .{ 0, 2e-3, -5e-6 };
+const JH_BOX = [2]vec.Vec3{ .{ 0, 3, 0 }, .{ 2, 4, 4 } };
+const JH_BOX_MOVE: vec.Vec3 = .{ 0.5, 0, 0 };
+const JH_BOX_NUDGE: vec.Vec3 = .{ 0, -2.000000005684342e-5, 2e-3 };
+/// The box's shifts up in y: none (the find, d the tolerance and a band), a band up (d
+/// the tolerance) and down (d the tolerance and two bands), 2e-13 and 1e-6 either way,
+/// and 1e-5 down (d = 3e-5).
+const JH_BOX_SHIFTS = [_]f64{ 0, 5.684342e-14, -5.684342e-14, 2e-13, -2e-13, 1e-6, -1e-6, -1e-5 };
+/// `JH_BOX_SHIFTS`' outcomes in place, by `oracle.OPS`: d at the tolerance to rounding,
+/// every operation refused `at_tolerance`; within it, the corner on the box's side, made;
+/// beyond it by less than the zone, the union and the difference keeping a sliver of the
+/// side under the corner (`sliver_face`), the intersection made; at 3e-5, made.
+const JH_IN_PLACE = [JH_BOX_SHIFTS.len][3]?diagnostics.Code{
+    .{ .at_tolerance, .at_tolerance, .at_tolerance },
+    .{ .at_tolerance, .at_tolerance, .at_tolerance },
+    .{ .sliver_face, null, .sliver_face },
+    .{ null, null, null },
+    .{ .sliver_face, null, .sliver_face },
+    .{ null, null, null },
+    .{ .sliver_face, null, .sliver_face },
+    .{ null, null, null },
+};
 /// The most rings a find's sheet drawn as the chain fuzzer draws it has, and the most
 /// points a ring of it (`ringsSheet`; the fuzzer's own most).
 const CHAIN_MOST_RINGS = 3;
@@ -8790,4 +8828,88 @@ test "Fuzz chains: rays within the zone of a prism's side or edge, along it from
             };
         }
     }
+}
+
+test "Fuzz solids: a crossing at an edge's reach to rounding, its foot at the end's strip, is asked by the one reading of the edge and refused, either way round and mirrored (find jh)" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find jh on 66ff8931: (hull − hull) ∪ box. The box's side
+    // lies the tolerance and a band (5.7e-14) under the first hull's corner, and edge–face
+    // crosses one of the corner's edges with it 2e-5 and 5.69e-14 (exactly) from the
+    // corner's other edge, its foot as far from that edge's end. Vertex–edge read the
+    // crossing 2.0000000056974443e-5 from the edge, its foot on the line through the merged
+    // ends taken from the edge's start (`along`'s own reading), apart past D27's band by a
+    // hair; the canary read it 2.00000000567524e-5, from the end nearer it
+    // (`incidence.segmentDistance`, as `stripAt` and a weld read it), at the reach to
+    // rounding: a pair never asked, the boolean stopped (`pave misread`). One reading of a
+    // point against an edge (`Paves.edgeDistance`, `Paves.lineDistance`): every operation
+    // refused `at_tolerance`, alike either way round and mirrored
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var solids = try jhSolids(0, &Affine.identity, &diag);
+    defer for (&solids) |*body| body.deinit();
+    var first = try solid_boolean.tests.sound(&solids[0], &solids[1], .difference);
+    defer first.deinit();
+    const refused: BooleanOutcome = .{ .refused = .at_tolerance };
+    const outcomes = try expectStepEitherWay(&first, &solids[2], &diag);
+    for (outcomes) |outcome| try testing.expectEqual(refused, outcome);
+    try testing.expectEqual(refused, try booleanOutcome(&solids[2], &first, .difference));
+    const steps = [_]oracle.Step{.{ .other = solids[1], .op = .difference }};
+    for (oracle.OPS) |op| try oracle.expectMirroredRefused(&solids[0], &steps, &solids[2], op, &diag);
+}
+
+test "Fuzz solids: a crossing at, within and beyond an edge's reach with its foot at the end's strip, the first hull against the box shifted, decided alike mirrored, turned, far and either way round (find jh's family)" {
+    talloc.begin();
+    defer talloc.end();
+    // Find jh's family: the first hull against the box shifted in y by each of
+    // `JH_BOX_SHIFTS` (the corner's depth over the box's side, the crossing's distance
+    // from the corner's other edge and its foot's from that edge's end, all d), every solid
+    // moved by each of the moves, the step either way round through the solids oracles,
+    // mirrored as not, turned or far made alike or refused (D27); in place as
+    // `JH_IN_PLACE` says. The second hull lies away from the corner and decides nothing
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (JH_BOX_SHIFTS, JH_IN_PLACE) |shift, in_place| {
+        errdefer std.debug.print("the box shifted {e} in y\n", .{shift});
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var solids = try jhSolids(shift, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            outcomes[m] = try expectStepEitherWay(&solids[0], &solids[2], &diag);
+        }
+        try expectMovedAlike(&outcomes);
+        for (outcomes[0], in_place) |outcome, expected| {
+            if (expected) |code| try testing.expectEqual(BooleanOutcome{ .refused = code }, outcome) else try testing.expect(outcome == .made);
+        }
+    }
+}
+
+/// Find jh's solids (`JH_FIRST`, `JH_SECOND`, `JH_BOX` …), the box shifted `shift` more in
+/// y, each moved by `move` once placed: the first hull, the second and the box. The caller
+/// frees all three.
+fn jhSolids(shift: f64, move: *const Affine, diag: *Diagnostics) ![3]Body {
+    var first_shape = try solid_hull.hull(talloc.allocator(), tol, &JH_FIRST, diag);
+    defer first_shape.deinit();
+    var second_shape = try solid_hull.hull(talloc.allocator(), tol, &JH_SECOND, diag);
+    defer second_shape.deinit();
+    var box_shape = try boxFrom(JH_BOX[0], JH_BOX[1], tol, diag);
+    defer box_shape.deinit();
+    var placed: [3]Body = undefined;
+    var made: usize = 0;
+    defer for (placed[0..made]) |*body| body.deinit();
+    placed[0] = try placedAbout(&first_shape, vec.Z3, 0, vec.ZERO3, JH_FIRST_NUDGE, diag);
+    made += 1;
+    placed[1] = try placedAbout(&second_shape, vec.Z3, 0, JH_SECOND_MOVE, JH_SECOND_NUDGE, diag);
+    made += 1;
+    placed[2] = try placedAbout(&box_shape, vec.Z3, 0, JH_BOX_MOVE, vec.add(JH_BOX_NUDGE, .{ 0, shift, 0 }), diag);
+    made += 1;
+    var out: [3]Body = undefined;
+    var moved: usize = 0;
+    errdefer for (out[0..moved]) |*body| body.deinit();
+    for (&placed, &out) |*body, *o| {
+        o.* = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+        moved += 1;
+    }
+    return out;
 }

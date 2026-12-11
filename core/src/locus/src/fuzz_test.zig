@@ -3417,6 +3417,14 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // on the edge still: an entry and no exit (a run's sides outside its span,
         // `raycast.Sides.span`)
         "chain 1 3 5 5 1 5 1 2 4 3 2 4 1 1 10 0 9 1 2 -2 1 2 4 6 3 3 2",
+
+        // The locus_solids session on 66ff8931 (jh): (hull − hull) ∪ box, the box's side the
+        // tolerance and D27's band under the first hull's corner: edge–face's crossing of
+        // one of the corner's edges 2e-5 and 5.69e-14 from its other edge, read apart by
+        // vertex–edge's own reading (from the edge's start) and at the reach to rounding by
+        // the canary's (from the end nearer it), a pair never asked (`pave misread`; one
+        // reading of a point against an edge, `pave.Paves.edgeDistance`)
+        "solids 1 8 0 4 4 4 1 3 3 3 1 2 0 2 4 2 1 1 4 0 1 4 3 3 0 3 3 1 8 0 4 3 3 2 1 6 0 2 4 4 3 4 3 2 3 4 3 2 1 2 2 2 0 2 3 1 1 13 4 12 1 2 0 0 2 3 4 0 4 1 2 1 12 13 7 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

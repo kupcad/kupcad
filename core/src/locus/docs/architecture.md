@@ -645,7 +645,17 @@ boolean's result can hold an edge's line the intersection tolerance off its ends
 joined on one of its edges' lines), and a hull's corner 2.55e-5 from such an edge's
 segment and 1.1e-5 from its line, off the edge, left a sliver of the hull's side 2.5e-5
 tall that the edge's piece, on that line, crossed: a loop wound backwards (find gm,
-2026-12-02). Two edges meet by the same two readings of each (`pave.Filler.crossingOf`):
+2026-12-02). Each reading is taken once, by one function (`pave.Paves.edgeDistance`,
+`pave.Paves.lineDistance`), which vertex–edge, an end's strip, a weld and the paves'
+canary all read: two computations of one distance differ in their last bits, and at
+D27's band edge one reads apart where the other reads at the tolerance, so a pair the
+paves read apart is one the canary finds never asked. Vertex–edge took its own reading
+(the foot on the line through the merged ends, measured from the edge's start): a
+crossing 2e-5 + 5.69e-14 from a hull's edge, its foot as far from the edge's end, read
+2.0000000056974443e-5 there, apart by a hair past the band (5.687e-14), and
+2.00000000567524e-5 from the end nearer it, at the tolerance (find jh, 2026-12-11). OCCT
+measures a vertex against an edge once too, by projecting it on the edge's curve
+(`IntTools_Context::ComputeVE`). Two edges meet by the same two readings of each (`pave.Filler.crossingOf`):
 the segments within the tolerance and both edges' gaps, a line and the other's segment
 within the tolerance and that edge's gap, or the lines within the tolerance, any pairing
 settling it (`canonical.either`; OCCT's `IntTools_EdgeEdge` meets the edges' curves); the
@@ -877,8 +887,8 @@ them, a hull's block and another's section 2e-5 and a hair apart measured either
 it, made one way round and refused the other, find co, 2026-11-22; in space too, a ring
 vertex's distance from a piece in `alongBoundary` and a piece's middle in `sectionOf` and
 `blocksInside`, the audit of 2026-12-06, A5; and every segment reading of a vertex on an
-edge, `incidence.segmentDistance` from `incidence.lesserFirst`, so an
-edge built the other way round reads alike, H3): the paves decide a vertex against an edge's line in space, and the imprint's
+edge, `incidence.segmentDistance` from the end nearer the vertex, `incidence.segmentFoot`,
+so an edge built the other way round, mirrored or turned reads alike, H3 and find A): the paves decide a vertex against an edge's line in space, and the imprint's
 overlay cuts the edge between its merged vertices' points in the plane, up to their reach
 off that line. A hull's edge laid in a box's bottom along the bottom's edge at 1e-6 rad,
 its first corner 1.965e-5 from that edge, on it, its second 2.06e-5 from the edge's line,
