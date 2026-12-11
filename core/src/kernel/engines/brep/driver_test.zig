@@ -419,7 +419,10 @@ test "Driver: a slice is the exact section, the solid just above the plane; an e
     const disc = driver.driver.sliceFn(cyl, 4) orelse return error.SliceFailed;
     defer driver.driver.destructCrossSectionFn(disc);
     try std.testing.expectApproxEqRel(25 * std.math.pi, driver.driver.crossSectionAreaFn(disc), 1e-9);
-    try std.testing.expect(driver.hasCurvedEdges(.{ .engine = .brep_native, .ptr = disc.ptr }));
+    // Its circle an arc
+    const outline = driver.driver.crossSectionOutlinesFn(.{ .engine = .brep_native, .ptr = disc.ptr }, std.testing.allocator) orelse return error.NoOutline;
+    defer outline.deinit(std.testing.allocator);
+    try std.testing.expect(outline.arcs.len > 0 and outline.arcs[0] != null);
     try std.testing.expect(driver.supports(.slice));
     const tilted = driver.driver.rotateFn(cyl, 30, 0, 0) orelse return error.KernelFailed;
     defer driver.driver.destructFn(tilted);

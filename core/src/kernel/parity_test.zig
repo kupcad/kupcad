@@ -72,8 +72,10 @@ const SHAPES = [_][]const u8{
     "square(4, center: true).revolve(segments: 64)",
     // Text (M2): its glyphs' chords filled by the even-odd rule on both engines, so exact
     "text(\"Hi\", size: 10).extrude(2)",
-    // The hull of sketches (M2), of polygons: one with arcs is refused (`curved_hull`)
+    // The hull of sketches (M2): of polygons, and of circles (exact on the B-Rep engine
+    // since 2026-12-11, the mesh engine's of their segments)
     "square(10).hull(square(4).translate(15, 5)).extrude(1)",
+    "circle(r: 2, segments: 64).hull(circle(r: 2, segments: 64).translate(6, 0)).extrude(1)",
     // Revolutions (M1): the profile stood up, x the radius; the mesh engine's slices at
     // every quarter turn, where the extremes are (segments a multiple of 4)
     "square(4).revolve(segments: 64)",

@@ -2480,11 +2480,11 @@ test "Stdlib: what the B-Rep engine can't do yet is an error naming it, never a 
         .{ .src = comptime rescued("cylinder(h: 10, r1: 5, r2: 2).simplify"), .expected = "no error" }, // was a plain cylinder; exact since M1
         .{ .src = comptime rescued("cylinder(r: 5, h: 10, sides: 6).simplify"), .expected = "no error" }, // a prism is an extrusion, exact since M1
         .{ .src = comptime rescued("sphere(r: 5).simplify"), .expected = "no error" }, // was 16-sided whatever the resolution; exact since M1
-        .{ .src = comptime rescued("cylinder(r: 5, h: 10).hull.simplify"), .expected = brepLacks(.curved_hull) }, // hulled only its few vertices
-        .{ .src = comptime rescued("batch_hull([cube(10), cylinder(r: 5, h: 20)]).simplify"), .expected = brepLacks(.curved_hull) },
+        .{ .src = comptime rescued("cylinder(r: 5, h: 10).hull.simplify"), .expected = brepLacks(.curved_solid_hull) }, // hulled only its few vertices
+        .{ .src = comptime rescued("batch_hull([cube(10), cylinder(r: 5, h: 20)]).simplify"), .expected = brepLacks(.curved_solid_hull) },
         .{ .src = comptime rescued("square(10).offset(1).extrude(1).simplify"), .expected = "no error" }, // exact since M2
         .{ .src = comptime rescued("square(10).hull.extrude(1).simplify"), .expected = "no error" }, // exact since M2
-        .{ .src = comptime rescued("square(10).hull(circle(r: 3).translate(15, 5)).extrude(1).simplify"), .expected = brepLacks(.curved_hull) }, // hulled the arcs' extreme points only
+        .{ .src = comptime rescued("square(10).hull(circle(r: 3).translate(15, 5)).extrude(1).simplify"), .expected = "no error" }, // was refused (it hulled the arcs' extreme points); exact, its arcs kept, since 2026-12-11
         .{ .src = comptime rescued("cube(10).offset(-1).simplify"), .expected = brepLacks(.minkowski) },
         .{ .src = comptime rescued("cube(10).shell(1).simplify"), .expected = brepLacks(.minkowski) },
         .{ .src = comptime rescued("cube(10).round_edges(1).simplify"), .expected = brepLacks(.minkowski) },
@@ -2570,6 +2570,45 @@ test "Stdlib: the sketch measures and operations answer alike on both engines" {
             try testing.expectEqual(InterpretResult.ok, try runOn(&vm, case.src));
             try testing.expectApproxEqAbs(case.expected, vm.globals.get("r").?.asNumber(), 1e-9);
         }
+    }
+}
+
+test "Stdlib: a sketch's hull with arcs is the convex hull on both engines, exact on B-Rep and within the chords on the mesh engine" {
+    // Every circle has 64 segments, the mesh engine's polygon reaching its extremes on both
+    // axes; here its hull falls short of the exact one by no more than what the 64-gon of a
+    // circle of r = 3 misses of its disc, r² (π − 32 sin(2π/64)), as a slice's does. A point
+    // is a triangle's apex, its other corners inside the disc. The corners and arcs aren't
+    // compared: the B-Rep hull keeps its arcs and the mesh engine's has a corner for each
+    // segment, as in every curved operation.
+    const chords = 9 * (std.math.pi - 32 * @sin(2 * std.math.pi / 64.0));
+    // The tangent from (10, 0) to the disc of r = 3 touches it at acos(3 / 10) from the
+    // axis: the kite of the two tangents (3 √91) and the rest of the disc
+    const cone = 3 * @sqrt(91.0) + 9 * (std.math.pi - std.math.acos(@as(f64, 0.3)));
+    const cases = [_]struct { src: []const u8, exact: f64 }{
+        .{ .src = "circle(r: 3, segments: 64).hull", .exact = 9 * std.math.pi },
+        .{ .src = "circle(r: 3, segments: 64).hull(polygon([[0, -1], [10, 0], [0, 1]]))", .exact = cone },
+        // A stadium: the two half discs and the 6 by 10 between them
+        .{ .src = "circle(r: 3, segments: 64).hull(circle(r: 3, segments: 64).translate(10, 0))", .exact = 9 * std.math.pi + 60 },
+        // Convex already: the hull is the rounded square, 100 less the four corners' 4 − π
+        .{ .src = "square(10, round_r: 2, segments: 64).hull", .exact = 100 - 4 * (4 - std.math.pi) },
+    };
+    for (cases) |case| {
+        var areas: [2]f64 = undefined;
+        for ([_][]const u8{ "manifold", "brep" }, &areas) |engine, *area| {
+            errdefer std.debug.print("engine: {s}\nscript: {s}\n", .{ engine, case.src });
+            var vm = try initVm();
+            defer vm.deinit();
+            const script = try std.fmt.allocPrint(testing.allocator, "CAD.config(engine: :{s})\nh = {s}\nr = h.area", .{ engine, case.src });
+            defer testing.allocator.free(script);
+            try testing.expectEqual(InterpretResult.ok, try runOn(&vm, script));
+            area.* = vm.globals.get("r").?.asNumber();
+            try testing.expectEqual(true, kernel.crossSectionIsConvex(try vm.ensureConcreteCrossSection(vm.globals.get("h").?)));
+        }
+        errdefer std.debug.print("script: {s}\nmesh: {d}, brep: {d}, exact: {d}\n", .{ case.src, areas[0], areas[1], case.exact });
+        try testing.expectApproxEqAbs(case.exact, areas[1], 1e-9);
+        // The mesh engine's hull lies inside the exact one, its chords short of the arcs
+        try testing.expect(areas[0] <= areas[1] + 1e-9);
+        try testing.expectApproxEqAbs(areas[1], areas[0], chords + 1e-9);
     }
 }
 

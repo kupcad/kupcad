@@ -6,7 +6,7 @@
 //! it), and the hull as a body: a face for each plane of its triangles as the interner
 //! keeps them, over the points its faces use. Flat-faced
 //! solids only: a curved solid's hull from its vertices is not its hull (the driver refuses
-//! it, `curved_hull`).
+//! it, `curved_solid_hull`).
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");

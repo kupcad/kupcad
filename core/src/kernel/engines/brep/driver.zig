@@ -179,26 +179,15 @@ pub fn hasCurvedFaces(handle: geom.GeometryHandle) bool {
     return false;
 }
 
-/// Whether any edge of the sketch is an arc. The hull is built from the sketch's vertices
-/// and its arcs' extreme points, which is the true hull only when every edge is straight.
-pub fn hasCurvedEdges(handle: geom.CrossSectionHandle) bool {
-    const body = &solidOf(handle.ptr).body;
-    for (body.edges.items) |e| {
-        if (!e.flags.tombstone and e.curve.kind != .line) return true;
-    }
-    return false;
-}
-
-/// What Locus implements so far: boxes, cylinders, cones, spheres, polyhedra, sketches
-/// (square, circle, polygon, even-odd polygons, closed paths and rounded rectangles with
-/// their arcs exact), sketch booleans, offsets, hulls (of
-/// straight-edged sketches), outlines, containment and convexity, extrusions (no twist or
-/// taper) and revolutions (of a sketch on one side of the axis), their volume, area, genus
-/// and box (a sketch's area and box too), hulls of flat-faced solids, every rigid move,
-/// uniform scale and mirror, meshes, a solid's point containment, ray casts, gaps and
-/// faces by direction, plane sections (`slice`), materials (each face's attribute, in the
-/// meshes as the mesh engine's), and STEP export. Everything else is refused before the driver runs
-/// (kernel.Feature), never answered with a stand-in.
+/// What Locus implements so far: boxes, cylinders, cones, spheres, polyhedra, sketches (square,
+/// circle, polygon, even-odd polygons, closed paths and rounded rectangles with their arcs
+/// exact), sketch booleans, offsets, hulls (exact, arcs and all), outlines, containment and
+/// convexity, extrusions (no twist or taper) and revolutions (of a sketch on one side of the
+/// axis), their volume, area, genus and box (a sketch's area and box too), hulls of flat-faced
+/// solids, every rigid move, uniform scale and mirror, meshes, a solid's point containment, ray
+/// casts, gaps and faces by direction, plane sections (`slice`), materials (each face's
+/// attribute, in the meshes as the mesh engine's), and STEP export. Everything else is refused
+/// before the driver runs (kernel.Feature), never answered with a stand-in.
 pub fn supports(feature: kernel.Feature) bool {
     return switch (feature) {
         .transform, .sphere, .cone, .extrude, .revolve, .volume, .surface_area, .genus, .bounding_box, .sketch_measure, .sketch_boolean, .offset, .sketch_hull, .sketch_contours, .sketch_contains, .mesh, .contains_point, .ray_cast, .min_gap, .faces, .slice, .materials => true,
@@ -207,7 +196,7 @@ pub fn supports(feature: kernel.Feature) bool {
         .boolean, .trim_by_plane, .decompose, .empty => true,
         .curved_boolean,
         .loft,
-        .curved_hull,
+        .curved_solid_hull,
         .extrude_twist,
         .extrude_scale,
         .minkowski,
@@ -590,8 +579,8 @@ fn erodeImpl(a: geom.GeometryHandle, radius: f64, segments: i32) ?geom.GeometryH
     return null;
 }
 
-/// The hull of the sketches' vertices and their arcs' extreme points, as a polygon: the
-/// arcs themselves are not on it (the mesh engine's hull follows a circle's segments).
+/// The exact hull of the sketches' vertices and arcs: where it runs along a circle its edge
+/// is that arc (the mesh engine's hull follows a circle's segments).
 fn crossSectionHullImpl(allocator: std.mem.Allocator, sketches: []const geom.CrossSectionHandle) ?geom.CrossSectionHandle {
     const bodies = allocator.alloc(*const Body, sketches.len) catch return null;
     defer allocator.free(bodies);

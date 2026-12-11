@@ -143,7 +143,7 @@ fn checkEstimatedVertices(vm: *VM, tag: dag.DAGTag, factors: []const usize, limi
 
 /// A hull of a curved solid needs an engine that hulls curved faces, not just vertices.
 fn requireFlatOrCurvedHull(vm: *VM, solid: geom.GeometryHandle) !void {
-    if (kernel.hasCurvedFaces(solid)) try vm.requireFeature(solid.engine, .curved_hull);
+    if (kernel.hasCurvedFaces(solid)) try vm.requireFeature(solid.engine, .curved_solid_hull);
 }
 
 const EvalState = enum {
@@ -849,9 +849,9 @@ fn executeSketchHull(vm: *VM, v_stack: *IntermediateStack, tag: dag.DAGTag, coun
         cs.* = try crossSectionOf(e);
         try vm.requireSameEngine(sketches[0].engine, cs.engine);
     }
+    // Arcs too: both engines hull a sketch with arcs (the B-Rep engine exactly, the mesh
+    // engine its circles' segments)
     try vm.requireFeature(sketches[0].engine, .sketch_hull);
-    // A hull of a sketch with arcs needs an engine that hulls arcs, not just vertices
-    for (sketches) |cs| if (kernel.hasCurvedEdges(cs)) try vm.requireFeature(cs.engine, .curved_hull);
     try pushSketch(vm, v_stack, tag, kernel.crossSectionHull(vm.allocator, sketches));
 }
 
