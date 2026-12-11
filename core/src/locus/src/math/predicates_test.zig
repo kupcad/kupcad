@@ -987,3 +987,151 @@ test "roundedSum: the exact sum rounded once, whatever the order, a mirror's the
         try testing.expectEqual(-want, predicates.roundedSum(&negated, &partials));
     }
 }
+
+/// An arrow's vector over big integers: `to − from`, turned as it says.
+fn exactArrow(exact: Exact, a: predicates.Arrow) ![2]Managed {
+    var x = try exact.diff(a.to[0], a.from[0]);
+    errdefer x.deinit();
+    var y = try exact.diff(a.to[1], a.from[1]);
+    errdefer y.deinit();
+    switch (a.turn) {
+        .none => return .{ x, y },
+        .left => {
+            y.negate();
+            return .{ y, x };
+        },
+        .back => {
+            x.negate();
+            y.negate();
+            return .{ x, y };
+        },
+        .right => {
+            x.negate();
+            return .{ y, x };
+        },
+    }
+}
+
+/// `a·b` of two vectors over big integers.
+fn exactDot2(exact: Exact, a: *const [2]Managed, b: *const [2]Managed) !Managed {
+    var xx = try exact.mul(&a[0], &b[0]);
+    defer xx.deinit();
+    var yy = try exact.mul(&a[1], &b[1]);
+    defer yy.deinit();
+    return exact.add(&xx, &yy);
+}
+
+/// `tangentSign` from its definition over big integers: the sign of `A − √D·S` by
+/// squaring `D·S²` (degree six), not by the identity the predicate reduces it with.
+fn exactTangentSign(allocator: std.mem.Allocator, c1: [2]f64, r1: f64, c2: [2]f64, r2: f64, w: predicates.Arrow, m1: f64, m2: f64) !i8 {
+    const exact = Exact.init(allocator, &.{ c1[0], c1[1], r1, c2[0], c2[1], r2, w.to[0], w.to[1], w.from[0], w.from[1], m1, m2 });
+    var d = try exactArrow(exact, .{ .to = c2, .from = c1 });
+    defer for (&d) |*x| x.deinit();
+    var wv = try exactArrow(exact, w);
+    defer for (&wv) |*x| x.deinit();
+    var k = try exact.diff(r1, r2);
+    defer k.deinit();
+    var m = try exact.diff(m1, m2);
+    defer m.deinit();
+    var dd = try exactDot2(exact, &d, &d);
+    defer dd.deinit();
+    var wd = try exactDot2(exact, &wv, &d);
+    defer wd.deinit();
+    var kwd = try exact.mul(&k, &wd);
+    defer kwd.deinit();
+    var mdd = try exact.mul(&m, &dd);
+    defer mdd.deinit();
+    var a = try exact.add(&kwd, &mdd);
+    defer a.deinit();
+    var t1 = try exact.mul(&wv[1], &d[0]);
+    defer t1.deinit();
+    var t2 = try exact.mul(&wv[0], &d[1]);
+    defer t2.deinit();
+    var s = try exact.sub(&t1, &t2);
+    defer s.deinit();
+    var kk = try exact.mul(&k, &k);
+    defer kk.deinit();
+    var root = try exact.sub(&dd, &kk);
+    defer root.deinit();
+    var ss = try exact.mul(&s, &s);
+    defer ss.deinit();
+    var b = try exact.mul(&root, &ss);
+    defer b.deinit();
+    if (!root.isPositive() or root.eqlZero()) return signOf(&a);
+    return exactSignPlusSqrt(exact, &a, -signOf(&s), &b);
+}
+
+/// `directionSign` from its definition over big integers.
+fn exactDirectionSign(allocator: std.mem.Allocator, v: predicates.Arrow, w: predicates.Arrow, m1: f64, m2: f64) !i8 {
+    const exact = Exact.init(allocator, &.{ v.to[0], v.to[1], v.from[0], v.from[1], w.to[0], w.to[1], w.from[0], w.from[1], m1, m2 });
+    var vv = try exactArrow(exact, v);
+    defer for (&vv) |*x| x.deinit();
+    var wv = try exactArrow(exact, w);
+    defer for (&wv) |*x| x.deinit();
+    var m = try exact.diff(m1, m2);
+    defer m.deinit();
+    var a = try exactDot2(exact, &wv, &vv);
+    defer a.deinit();
+    var len = try exactDot2(exact, &vv, &vv);
+    defer len.deinit();
+    var mm = try exact.mul(&m, &m);
+    defer mm.deinit();
+    var b = try exact.mul(&mm, &len);
+    defer b.deinit();
+    return exactSignPlusSqrt(exact, &a, signOf(&m), &b);
+}
+
+fn randomArrow(random: std.Random, comptime degree: u8) predicates.Arrow {
+    return .{ .to = randomPoint2(random, degree), .from = randomPoint2(random, degree), .turn = random.enumValue(predicates.Arrow.Turn) };
+}
+
+test "tangentSign and directionSign: a supporting line of two circles and a direction, zero exactly where the line touches" {
+    const tangentSign = predicates.tangentSign;
+    const directionSign = predicates.directionSign;
+    // Two unit circles 4 apart along x: the line on which the second takes over from the
+    // first counter-clockwise is y = −1, its outward normal (0, −1)
+    const c1 = [2]f64{ 0, 0 };
+    const c2 = [2]f64{ 4, 0 };
+    try testing.expectEqual(@as(f64, -1), tangentSign(c1, 1, c2, 1, .{ .to = .{ 0, 1 } }, 0, 0));
+    try testing.expectEqual(@as(f64, 1), tangentSign(c1, 1, c2, 1, .{ .to = .{ 0, 1 }, .turn = .back }, 0, 0));
+    // A point on the line, under it and over it: its height over the first's support
+    try testing.expectEqual(@as(f64, 0), tangentSign(c1, 1, c2, 1, .{ .to = .{ 2, -1 }, .from = c1 }, 0, 1));
+    try testing.expectEqual(@as(f64, 1), tangentSign(c1, 1, c2, 1, .{ .to = .{ 2, std.math.nextAfter(f64, -1, -2) }, .from = c1 }, 0, 1));
+    try testing.expectEqual(@as(f64, -1), tangentSign(c1, 1, c2, 1, .{ .to = .{ 2, std.math.nextAfter(f64, -1, 0) }, .from = c1 }, 0, 1));
+    // Radii 2 and 1, 5 apart: n = (1/5, −√24/5); a circle of radius 2 about (2.5, 0)
+    // touches the line exactly where the first does along n's own component: its height
+    // (c − c₁)·n + r − r₁ is ½ (irrational parts cancel only for a centre along x)
+    try testing.expectEqual(@as(f64, 1), tangentSign(c1, 2, .{ 5, 0 }, 1, .{ .to = .{ 2.5, 0 }, .from = c1 }, 2, 2));
+    // The direction (3, 4): a point at height 2.5 along it less 2.5 is on the line
+    try testing.expectEqual(@as(f64, 0), directionSign(.{ .to = .{ 3, 4 } }, .{ .to = .{ 0.5, 0.25 } }, 0, 0.5));
+    try testing.expectEqual(@as(f64, 1), directionSign(.{ .to = .{ 3, 4 } }, .{ .to = .{ 0.5, 0.25 } }, 0, std.math.nextAfter(f64, 0.5, 0)));
+    // The cross product of two arrows: (1, 0) × (0, 1) > 0
+    try testing.expectEqual(@as(f64, 1), directionSign(.{ .to = .{ 0, 1 } }, (predicates.Arrow{ .to = .{ 1, 0 } }).left(), 0, 0));
+}
+
+test "tangentSign and directionSign: agree with big-integer arithmetic on random near-degenerate inputs and out of the expansions' range" {
+    var prng = std.Random.DefaultPrng.init(SEED);
+    const random = prng.random();
+    for (0..FUZZ_CASES) |i| {
+        const far = i % 4 == 3;
+        const c1 = if (far) outOfRangePoint(random) else randomPoint2(random, 4);
+        const c2 = if (far) outOfRangePoint(random) else randomPoint2(random, 4);
+        const r1 = @abs(if (far) outOfRange(random) else randomCoordinate(random, 4));
+        const r2 = @abs(if (far) outOfRange(random) else randomCoordinate(random, 4));
+        var w = randomArrow(random, 4);
+        var v = randomArrow(random, 4);
+        if (far) {
+            w = .{ .to = outOfRangePoint(random), .from = outOfRangePoint(random), .turn = w.turn };
+            v = .{ .to = outOfRangePoint(random), .from = outOfRangePoint(random), .turn = v.turn };
+        }
+        const m1 = if (far) outOfRange(random) else randomCoordinate(random, 4);
+        const m2 = if (far) outOfRange(random) else randomCoordinate(random, 4);
+        errdefer std.debug.print("c1 {any} r1 {e} c2 {any} r2 {e} w {any} v {any} m {e} {e}\n", .{ c1, r1, c2, r2, w, v, m1, m2 });
+        if (predicates.outerTangents(c1, r1, c2, r2)) {
+            try testing.expectEqual(try exactTangentSign(testing.allocator, c1, r1, c2, r2, w, m1, m2), signOfFloat(predicates.tangentSign(c1, r1, c2, r2, w, m1, m2)));
+        }
+        if (v.to[0] != v.from[0] or v.to[1] != v.from[1]) {
+            try testing.expectEqual(try exactDirectionSign(testing.allocator, v, w, m1, m2), signOfFloat(predicates.directionSign(v, w, m1, m2)));
+        }
+    }
+}

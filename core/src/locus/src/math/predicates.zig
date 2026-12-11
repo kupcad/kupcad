@@ -27,7 +27,8 @@
 //!
 //! The second half of the file holds the **radical predicates** the 2D overlay's circles
 //! need (`inCircle`, `lineCircleDiscriminant`, `lineCircleCrossing`, `compareArcX`,
-//! `compareArcXWithLine`; research/li-chen-egc.md §2, D26). Each expression there has
+//! `compareArcXWithLine`; research/li-chen-egc.md §2, D26), and those of the hull of a
+//! sketch's arcs (`outerTangents`, `tangentSign`, `directionSign`). Each expression there has
 //! bounded depth and `f64` leaves, so its sign is exact without big numbers or root
 //! bounds: a floating evaluation carrying an error bound (`Approx`, forward error analysis)
 //! decides the easy cases, and otherwise the same formula runs on expansions (`Exact`),
@@ -122,6 +123,11 @@ const ARC_LINE_CAP: usize = 672;
 const LINE_X_CAP: usize = 96;
 /// `d² − (r₁ ± r₂)²`: two squared differences (8 components each) and a squared sum (8).
 const CIRCLE_PAIR_CAP: usize = 32;
+/// `k²|w|² + 2km(w·d) + m²|d|² − (w·d⊥)²` of `tangentSign`: 2·8·16 + 2·(2·8·16) + 2·8·16
+/// + 2·16·16.
+const TANGENT_CAP: usize = 1536;
+/// `m²|v|² − (w·v)²` of `directionSign`: 2·8·16 + 2·16·16.
+const DIRECTION_CAP: usize = 768;
 
 /// A sum or product as the rounded result `hi` and the exact remainder `lo`: `hi + lo` is
 /// the exact value.
@@ -1248,6 +1254,10 @@ const Approx = struct {
         return .{ .v = s * a.v, .err = a.err };
     }
 
+    fn neg(a: Approx) Approx {
+        return a.signed(-1);
+    }
+
     /// The sign, when certain.
     fn sign(a: Approx) ?f64 {
         if (@abs(a.v) > a.err) return if (a.v > 0) 1 else -1;
@@ -1543,4 +1553,115 @@ fn compareLineXIn(comptime N: type, y: f64, a1: [2]f64, b1: [2]f64, a2: [2]f64, 
     const h2 = N.diff(b2[1], a2[1]);
     const lhs = h2.mul(lineXNumeratorIn(N, y, a1, b1)).sub(h1.mul(lineXNumeratorIn(N, y, a2, b2)));
     return h1.sign() * h2.sign() * lhs.sign();
+}
+
+// ---------------------------------------------------------------------------------------
+// Supporting lines of circles: the hull of a sketch's arcs (sketch/hull.zig)
+
+/// A vector the two predicates below take, given by two points: `to − from`, turned by
+/// `turn` (a quarter counter-clockwise, a half, or a quarter clockwise), so that a dot
+/// product with it is a cross product when turned a quarter. Exact: the differences are
+/// taken in the predicates' own numbers.
+pub const Arrow = struct {
+    to: [2]f64,
+    from: [2]f64 = .{ 0, 0 },
+    turn: Turn = .none,
+
+    pub const Turn = enum { none, left, back, right };
+
+    /// The same arrow turned a quarter more counter-clockwise.
+    pub fn left(self: Arrow) Arrow {
+        var a = self;
+        a.turn = switch (self.turn) {
+            .none => .left,
+            .left => .back,
+            .back => .right,
+            .right => .none,
+        };
+        return a;
+    }
+};
+
+fn arrowIn(comptime N: type, a: Arrow) [2]N {
+    const x = N.diff(a.to[0], a.from[0]);
+    const y = N.diff(a.to[1], a.from[1]);
+    return switch (a.turn) {
+        .none => .{ x, y },
+        .left => .{ y.neg(), x },
+        .back => .{ x.neg(), y.neg() },
+        .right => .{ y, x.neg() },
+    };
+}
+
+fn dotIn(comptime N: type, a: [2]N, b: [2]N) N {
+    return a[0].mul(b[0]).add(a[1].mul(b[1]));
+}
+
+/// A sign as an optional: certain for exact numbers, `null` where the filter cannot say.
+fn certain(x: anytype) ?f64 {
+    return x.sign();
+}
+
+/// Whether two circles (a radius 0 a point) have their two outer supporting lines apart:
+/// `|c₂ − c₁|² > (r₁ − r₂)²`, neither within the other nor touching it from inside, and
+/// two points not one. Exact.
+pub fn outerTangents(c1: [2]f64, r1: f64, c2: [2]f64, r2: f64) bool {
+    return signOfGap(c1, c2, r1, -r2) > 0;
+}
+
+/// The sign of `w·n + (m₁ − m₂)`, `n` the unit outward normal of the line supporting the
+/// circle about `c1` of radius `r1` and that about `c2` of radius `r2` (a radius 0 a point)
+/// on the side where, turning counter-clockwise, the second takes over from the first:
+/// `n·(c₂ − c₁) = r₁ − r₂`, `n = (k·d − √D·d⊥) / |d|²` with `d = c₂ − c₁`, `k = r₁ − r₂`,
+/// `D = |d|² − k²` and `d⊥` `d` turned a quarter counter-clockwise. Exact, for circles with
+/// outer tangents (`outerTangents`). Multiplied by `|d|²`, the value is `A − √D·S` with
+/// `A = k(w·d) + m|d|²` and `S = w·d⊥`; where the two pull apart, `A² − D·S²` is `|d|²`
+/// times `Q = k²|w|² + 2km(w·d) + m²|d|² − S²` (by `(w·d)² + S² = |w|²|d|²`), of degree
+/// four, so the exact path stays within the `Wide` numbers' degree.
+pub fn tangentSign(c1: [2]f64, r1: f64, c2: [2]f64, r2: f64, w: Arrow, m1: f64, m2: f64) f64 {
+    if (tangentSignIn(Approx, c1, r1, c2, r2, w, m1, m2)) |s| return s;
+    if (!expansionsHold(&.{ c1[0], c1[1], r1, c2[0], c2[1], r2, w.to[0], w.to[1], w.from[0], w.from[1], m1, m2 })) return tangentSignIn(Wide, c1, r1, c2, r2, w, m1, m2).?;
+    return tangentSignIn(Exact(TANGENT_CAP), c1, r1, c2, r2, w, m1, m2).?;
+}
+
+fn tangentSignIn(comptime N: type, c1: [2]f64, r1: f64, c2: [2]f64, r2: f64, w_arrow: Arrow, m1: f64, m2: f64) ?f64 {
+    const d = [2]N{ N.diff(c2[0], c1[0]), N.diff(c2[1], c1[1]) };
+    const k = N.diff(r1, r2);
+    const m = N.diff(m1, m2);
+    const w = arrowIn(N, w_arrow);
+    const dd = dotIn(N, d, d);
+    const wd = dotIn(N, w, d);
+    // `w·d⊥`, `d⊥ = (−d_y, d_x)`
+    const s_term = w[1].mul(d[0]).sub(w[0].mul(d[1]));
+    const a = k.mul(wd).add(m.mul(dd));
+    const sa = certain(a) orelse return null;
+    const ss = certain(s_term) orelse return null;
+    const root = certain(dd.sub(k.square())) orelse return null;
+    if (root <= 0 or ss == 0) return sa;
+    if (sa == 0) return -ss;
+    if (sa != ss) return sa;
+    const km = k.mul(m).mul(wd);
+    const q = k.square().mul(dotIn(N, w, w)).add(km).add(km).add(m.square().mul(dd)).sub(s_term.square());
+    const sq = certain(q) orelse return null;
+    return sa * sq;
+}
+
+/// The sign of `w·v/|v| + (m₁ − m₂)` for a vector `v` that is not zero: the height over a
+/// line of normal `v` measured along it, a support's offset `m` added. Exact.
+pub fn directionSign(v: Arrow, w: Arrow, m1: f64, m2: f64) f64 {
+    filter: {
+        const vv = arrowIn(Approx, v);
+        const len = dotIn(Approx, vv, vv).sqrt() orelse break :filter;
+        const value = dotIn(Approx, arrowIn(Approx, w), vv).add(Approx.diff(m1, m2).mul(len));
+        if (value.sign()) |s| return s;
+    }
+    if (!expansionsHold(&.{ v.to[0], v.to[1], v.from[0], v.from[1], w.to[0], w.to[1], w.from[0], w.from[1], m1, m2 })) return directionSignIn(Wide, v, w, m1, m2);
+    return directionSignIn(Exact(DIRECTION_CAP), v, w, m1, m2);
+}
+
+fn directionSignIn(comptime N: type, v_arrow: Arrow, w_arrow: Arrow, m1: f64, m2: f64) f64 {
+    const v = arrowIn(N, v_arrow);
+    const m = N.diff(m1, m2);
+    const wv = dotIn(N, arrowIn(N, w_arrow), v);
+    return signPlusSqrt(wv, m.sign(), m.square().mul(dotIn(N, v, v)));
 }

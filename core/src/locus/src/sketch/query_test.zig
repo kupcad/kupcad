@@ -193,7 +193,7 @@ test "convex: a square and a disc are, an L and a pierced plate are not" {
     try testing.expect(!try query.isConvex(&bitten, &diag));
 }
 
-test "hull: of two squares apart, of a disc (its extreme points), and of points on a line is refused" {
+test "hull: of two squares apart, of a disc (the disc), and of points on a line is refused" {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
     var a = try primitives.square(testing.allocator, tol, 2, 2, false, &diag);
@@ -208,10 +208,11 @@ test "hull: of two squares apart, of a disc (its extreme points), and of points 
 
     var disc = try primitives.circle(testing.allocator, tol, 2, &diag);
     defer disc.deinit();
-    var diamond = try hull.hull(testing.allocator, &.{&disc}, .{}, &diag);
-    defer diamond.deinit();
-    try testing.expectEqual(@as(usize, 4), diamond.counts().edges);
-    try testing.expectApproxEqRel(@as(f64, 8), (try mass.mass(&diamond, .{}, &diag)).area, 1e-12);
+    // Its arcs kept: the disc itself, its two halves (hull_test.zig turns it)
+    var same = try hull.hull(testing.allocator, &.{&disc}, .{}, &diag);
+    defer same.deinit();
+    try testing.expectEqual(@as(usize, 2), same.counts().edges);
+    try testing.expectApproxEqRel(4 * PI, (try mass.mass(&same, .{}, &diag)).area, 1e-12);
 
     const ring = try hull.hullOf(testing.allocator, &.{ .{ 0, 0 }, .{ 1, 1 }, .{ 2, 2 }, .{ 3, 3 } });
     defer testing.allocator.free(ring);

@@ -1,0 +1,500 @@
+//! The hull of sketches with arcs: the same hull whatever frame the sketches are drawn in
+//! (turned, mirrored, far out) and whatever order they are given in, its arcs kept on
+//! their circles and joined by segments on supporting lines; a vertex or an arc within the
+//! zone of the rest left off it.
+
+const std = @import("std");
+const testing = std.testing;
+const talloc = @import("../test_alloc.zig");
+const vec = @import("../math/vec.zig");
+const mat = @import("../math/mat.zig");
+const tolerance = @import("../tolerance.zig");
+const diagnostics = @import("../diagnostics.zig");
+const Diagnostics = diagnostics.Diagnostics;
+const primitives = @import("../construct/primitives.zig");
+const transform = @import("../construct/transform.zig");
+const smooth_mod = @import("../topology/smooth.zig");
+const Body = @import("../topology/body.zig").Body;
+const boolean = @import("boolean.zig");
+const query = @import("query.zig");
+const hull = @import("hull.zig");
+const helpers = @import("../test_helpers.zig");
+const Affine = mat.Affine;
+const Vec2 = vec.Vec2;
+const PI = std.math.pi;
+
+const tol = tolerance.Tolerance.fromZone(1e-5);
+const ZONE = tol.zone;
+/// Far out in the plane of the sketch: past where a coordinate's rounding (6e-11) reaches
+/// a distance at the band in place (test_moves.zig's `FAR`, at z = 0).
+const FAR: [3]f64 = .{ 3e5, -3e5, 0 };
+/// The turn no axis of the frame is aligned with.
+const TURN: f64 = 0.3;
+/// How near a moved hull's corner lies to the base's corner moved: the rounding of a
+/// tangent point far out, well within the zone.
+const CORNER_CLOSE: f64 = 1e-7;
+/// How near a moved hull's area is to the base's, relative: the rounding far out.
+const AREA_CLOSE: f64 = 1e-9;
+
+/// A case's hull in place: its corners, straight edges, runs of arcs and area.
+const Expect = struct { corners: usize, lines: usize, arc_runs: usize, area: f64 };
+/// A fuzz chain's ring point: the point, and the edge from it an arc of this bulge (its
+/// centre a share of the half-chord off the chord's middle, fuzz_test.zig's `sheet`).
+const Spec = struct { p: Vec2, bulge: ?f64 = null, ccw: bool = false };
+
+/// The moves a case is hulled under: in place, turned by an angle no axis is aligned with,
+/// a quarter and a half, mirrored in x and in y (a sheet's plane kept), far out, and far
+/// out turned and mirrored.
+fn moves() [8]Affine {
+    const out = Affine.translate(FAR);
+    const turn = Affine.rotate(vec.Z3, TURN);
+    return .{
+        Affine.identity,
+        turn,
+        Affine.rotate(vec.Z3, PI / 2.0),
+        Affine.rotate(vec.Z3, PI),
+        Affine.mirror(vec.X3),
+        Affine.mirror(vec.Y3),
+        out,
+        out.compose(&turn.compose(&Affine.mirror(vec.Y3))),
+    };
+}
+
+/// What a hull is, frame aside: its corners (the vertices that are not smooth: a seam
+/// where the build splits a circle decides nothing, and a turn moves it along the arc),
+/// its straight edges, its runs of arcs between corners, and its area.
+const Shape = struct {
+    corners: std.ArrayList(Vec2) = .empty,
+    lines: usize = 0,
+    arc_runs: usize = 0,
+    area: f64 = 0,
+
+    fn of(body: *const Body) !Shape {
+        var shape: Shape = .{};
+        errdefer shape.deinit();
+        var smooth = try smooth_mod.Smooth.init(talloc.allocator(), body);
+        defer smooth.deinit(talloc.allocator());
+        var arcs: usize = 0;
+        var smooth_count: usize = 0;
+        for (body.edges.items) |e| {
+            if (e.flags.tombstone) continue;
+            if (e.curve.kind == .circle) arcs += 1 else shape.lines += 1;
+        }
+        for (body.vertices.items, 0..) |v, i| {
+            if (v.tombstone) continue;
+            if (smooth.at(@fromBackingInt(@intCast(i)))) {
+                smooth_count += 1;
+                continue;
+            }
+            const p = body.geometry.point(v.point);
+            try shape.corners.append(talloc.allocator(), .{ p[0], p[1] });
+        }
+        shape.arc_runs = arcs - smooth_count;
+        shape.area = try helpers.areaOf(body);
+        return shape;
+    }
+
+    fn deinit(self: *Shape) void {
+        self.corners.deinit(talloc.allocator());
+    }
+};
+
+fn movedPoint(m: *const Affine, p: Vec2) Vec2 {
+    const q = m.point(.{ p[0], p[1], 0 });
+    return .{ q[0], q[1] };
+}
+
+/// The hull of `sheets` moved by `m`, in `order`, is the hull in place moved: as many
+/// corners, each the base's moved within `CORNER_CLOSE`, as many straight edges and runs
+/// of arcs, and the area to rounding.
+fn expectMovedHull(base: *const Shape, sheets: []const *const Body, m: *const Affine, reversed: bool) !void {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var moved: [4]Body = undefined;
+    var made: usize = 0;
+    defer for (moved[0..made]) |*b| b.deinit();
+    for (sheets) |s| {
+        moved[made] = try transform.transform(talloc.allocator(), s, m, .{}, &diag);
+        made += 1;
+    }
+    var ptrs: [4]*const Body = undefined;
+    for (0..made) |i| ptrs[i] = &moved[if (reversed) made - 1 - i else i];
+    var h = try hull.hull(talloc.allocator(), ptrs[0..made], .{}, &diag);
+    defer h.deinit();
+    try helpers.expectValid(&h);
+    try testing.expect(try query.isConvex(&h, &diag));
+    var shape = try Shape.of(&h);
+    defer shape.deinit();
+    try testing.expectApproxEqAbs(base.area, shape.area, AREA_CLOSE * @max(1, base.area));
+    try testing.expectEqual(base.corners.items.len, shape.corners.items.len);
+    try testing.expectEqual(base.lines, shape.lines);
+    try testing.expectEqual(base.arc_runs, shape.arc_runs);
+    for (base.corners.items) |p| {
+        const want = movedPoint(m, p);
+        var nearest: f64 = std.math.inf(f64);
+        for (shape.corners.items) |q| nearest = @min(nearest, vec.distance2(want, q));
+        errdefer std.debug.print("corner {any} moved to {any}: nearest {e}\n", .{ p, want, nearest });
+        try testing.expect(nearest <= CORNER_CLOSE);
+    }
+}
+
+/// Under every move and both orders the hull of `sheets` is its hull in place moved, the
+/// hull of that hull is itself, and it is `want` where given (its area within
+/// `area_close`).
+fn expectFamily(sheets: []const *const Body, want: ?Expect, area_close: f64) !void {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var h = try hull.hull(talloc.allocator(), sheets, .{}, &diag);
+    defer h.deinit();
+    try helpers.expectValid(&h);
+    var base = try Shape.of(&h);
+    defer base.deinit();
+    errdefer std.debug.print("in place: {d} corners, {d} lines, {d} arc runs, area {d}\n", .{ base.corners.items.len, base.lines, base.arc_runs, base.area });
+    for (moves(), 0..) |m, i| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("move {d}, reversed {}\n", .{ i, reversed });
+        try expectMovedHull(&base, sheets, &m, reversed);
+    };
+    // The hull of the hull is itself within the zone (its tangent points now vertices on
+    // its lines; an arc's piece that passed its neighbours' line by more than the zone may
+    // pass the line between its own ends, now vertices, by less, and is left off then)
+    var again = try hull.hull(talloc.allocator(), &.{&h}, .{}, &diag);
+    defer again.deinit();
+    try helpers.expectValid(&again);
+    try testing.expect(try query.isConvex(&again, &diag));
+    try testing.expectApproxEqAbs(base.area, try helpers.areaOf(&again), ZONE * @max(1, base.area));
+    if (want == null) return;
+    try testing.expectEqual(want.?.corners, base.corners.items.len);
+    try testing.expectEqual(want.?.lines, base.lines);
+    try testing.expectEqual(want.?.arc_runs, base.arc_runs);
+    try testing.expectApproxEqAbs(want.?.area, base.area, area_close);
+}
+
+/// Under every move and both orders the hull of `sheets` is refused `at_tolerance`.
+fn expectRefusedAtTolerance(sheets: []const *const Body) !void {
+    for (moves(), 0..) |m, i| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("move {d}, reversed {}\n", .{ i, reversed });
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var moved: [4]Body = undefined;
+        var made: usize = 0;
+        defer for (moved[0..made]) |*b| b.deinit();
+        for (sheets) |s| {
+            moved[made] = try transform.transform(talloc.allocator(), s, &m, .{}, &diag);
+            made += 1;
+        }
+        var ptrs: [4]*const Body = undefined;
+        for (0..made) |k| ptrs[k] = &moved[if (reversed) made - 1 - k else k];
+        try testing.expectError(error.Degenerate, hull.hull(talloc.allocator(), ptrs[0..made], .{}, &diag));
+        try testing.expectEqual(diagnostics.Code.at_tolerance, diag.findings.items[diag.findings.items.len - 1].code);
+    };
+}
+
+fn disc(r: f64, c: Vec2) !Body {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var d = try primitives.circle(talloc.allocator(), tol, r, &diag);
+    defer d.deinit();
+    return transform.transform(talloc.allocator(), &d, &Affine.translate(.{ c[0], c[1], 0 }), .{}, &diag);
+}
+
+fn polygon(points: []const Vec2) !Body {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    return primitives.polygon(talloc.allocator(), tol, points, &diag);
+}
+
+/// The area of the hull of discs of radius `r1` and `r2` whose centres are `d` apart: the
+/// two arcs' sectors beyond the tangents, the trapezoid between the tangent points' chords.
+fn twoDiscsArea(r1: f64, r2: f64, d: f64) f64 {
+    // The tangents leave at `cos θ = (r1 − r2)/d` from the line of centres
+    const theta = std.math.acos((r1 - r2) / d);
+    const side = @sqrt(d * d - (r1 - r2) * (r1 - r2));
+    // Sector of the first over 2π − 2θ, of the second over 2θ, and the quadrilateral of the
+    // centres and the tangent points twice (each a right trapezoid of height `side`)
+    return r1 * r1 * (PI - theta) + r2 * r2 * theta + side * (r1 + r2);
+}
+
+test "hull: a disc, turned 0.3 and a quarter, is the disc turned (its arcs, not its extreme points along the axes)" {
+    // Each arc gave its ends and the extreme points along the frame's axes it reaches: in
+    // place the square of area 2r² through (±r, 0) and (0, ±r), turned 0.3 a hexagon
+    var d = try disc(2, .{ 0, 0 });
+    defer d.deinit();
+    try expectFamily(&.{&d}, .{ .corners = 0, .lines = 0, .arc_runs = 0, .area = 4 * PI }, 1e-12);
+    // A disc beside a point outside it: the point and the arc between the tangents from it
+    var tip = try polygon(&.{ .{ 4.5, -0.01 }, .{ 5, 0 }, .{ 4.5, 0.01 } });
+    defer tip.deinit();
+    const theta = std.math.acos(@as(f64, 2.0 / 5.0));
+    const want = 4 * (PI - theta) + 2 * @sqrt(21.0);
+    try expectFamily(&.{ &d, &tip }, .{ .corners = 3, .lines = 2, .arc_runs = 1, .area = want }, 1e-12);
+}
+
+test "hull: two discs apart, overlapping and united, beside a square, along a square's side, turned, mirrored, far out and in either order" {
+    var a = try disc(1, .{ 0, 0 });
+    defer a.deinit();
+    var b = try disc(2, .{ 5, 1 });
+    defer b.deinit();
+    try expectFamily(&.{ &a, &b }, .{ .corners = 4, .lines = 2, .arc_runs = 2, .area = twoDiscsArea(2, 1, @sqrt(26.0)) }, 1e-12);
+
+    // United into one sheet, their notches concave: left inside
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var c = try disc(1.5, .{ 2.5, 0 });
+    defer c.deinit();
+    var big = try disc(2, .{ 0, 0 });
+    defer big.deinit();
+    var both = try boolean.boolean(talloc.allocator(), &.{ &big, &c }, .@"union", .{}, &diag);
+    defer both.deinit();
+    try expectFamily(&.{&both}, .{ .corners = 4, .lines = 2, .arc_runs = 2, .area = twoDiscsArea(2, 1.5, 2.5) }, 1e-12);
+
+    // A square and a disc beside it: tangents from its corners
+    var sq = try polygon(&.{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 4 }, .{ 0, 4 } });
+    defer sq.deinit();
+    var e = try disc(1.5, .{ 7, 2 });
+    defer e.deinit();
+    // The tangents from (4, 0) and (4, 4) to the disc about (7, 2): the square, the
+    // triangle of the two corners and the centre, the two right triangles of each corner,
+    // its tangent point and the centre, and the sector beyond the tangent points
+    const reach = @sqrt(13.0 - 1.5 * 1.5);
+    const sweep = 2 * PI - 2 * std.math.atan2(@as(f64, 2.0), 3.0) - 2 * std.math.acos(1.5 / @sqrt(@as(f64, 13.0)));
+    const sq_e = 16 + 6 + 1.5 * reach + 1.5 * 1.5 / 2.0 * sweep;
+    try expectFamily(&.{ &sq, &e }, .{ .corners = 6, .lines = 5, .arc_runs = 1, .area = sq_e }, 1e-9);
+
+    // A disc on a square's top, its sides tangent to the disc's sides: exact ties of
+    // corners, tangent points and the disc's own vertices on one line
+    var unit = try polygon(&.{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 2 }, .{ 0, 2 } });
+    defer unit.deinit();
+    var top = try disc(1, .{ 1, 3 });
+    defer top.deinit();
+    try expectFamily(&.{ &unit, &top }, .{ .corners = 4, .lines = 3, .arc_runs = 1, .area = 6 + PI / 2.0 }, 1e-12);
+}
+
+/// The area of the hull of `sheets` in place.
+fn hullArea(sheets: []const *const Body) !f64 {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var h = try hull.hull(talloc.allocator(), sheets, .{}, &diag);
+    defer h.deinit();
+    return helpers.areaOf(&h);
+}
+
+test "hull: convex arcs kept, concave arcs left inside (a rounded square, a bitten square, a crescent)" {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    // A square with rounded corners is its own hull
+    const r = 0.5;
+    const edges = [_]primitives.OutlineEdge{
+        .{ .a = .{ r, 0 }, .b = .{ 4 - r, 0 } },
+        .{ .a = .{ 4 - r, 0 }, .b = .{ 4, r }, .arc = .{ .c = .{ 4 - r, r }, .r = r, .ccw = true } },
+        .{ .a = .{ 4, r }, .b = .{ 4, 4 - r } },
+        .{ .a = .{ 4, 4 - r }, .b = .{ 4 - r, 4 }, .arc = .{ .c = .{ 4 - r, 4 - r }, .r = r, .ccw = true } },
+        .{ .a = .{ 4 - r, 4 }, .b = .{ r, 4 } },
+        .{ .a = .{ r, 4 }, .b = .{ 0, 4 - r }, .arc = .{ .c = .{ r, 4 - r }, .r = r, .ccw = true } },
+        .{ .a = .{ 0, 4 - r }, .b = .{ 0, r } },
+        .{ .a = .{ 0, r }, .b = .{ r, 0 }, .arc = .{ .c = .{ r, r }, .r = r, .ccw = true } },
+    };
+    var rounded = try primitives.outlines(talloc.allocator(), tol, &.{&edges}, &diag);
+    defer rounded.deinit();
+    try expectFamily(&.{&rounded}, .{ .corners = 8, .lines = 4, .arc_runs = 4, .area = 16 - (4 - PI) * r * r }, 1e-12);
+
+    // A square bitten at a corner by a disc: the bite's arc is concave, the hull a pentagon
+    var sq = try polygon(&.{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 4 }, .{ 0, 4 } });
+    defer sq.deinit();
+    var bite = try disc(1, .{ 4, 4 });
+    defer bite.deinit();
+    var bitten = try boolean.boolean(talloc.allocator(), &.{ &sq, &bite }, .difference, .{}, &diag);
+    defer bitten.deinit();
+    try expectFamily(&.{&bitten}, .{ .corners = 5, .lines = 5, .arc_runs = 0, .area = 15.5 }, 1e-12);
+
+    // A crescent, a disc less one beside it: its outer arc and the segment across its horns
+    var outer = try disc(2, .{ 0, 0 });
+    defer outer.deinit();
+    var inner = try disc(2, .{ 1, 0 });
+    defer inner.deinit();
+    var crescent = try boolean.boolean(talloc.allocator(), &.{ &outer, &inner }, .difference, .{}, &diag);
+    defer crescent.deinit();
+    // The horns at x = 0.5, y = ±√3.75; the major arc's segment beyond the chord
+    const half = std.math.acos(@as(f64, 0.5 / 2.0));
+    const segment = 4 * (2 * PI - 2 * half - @sin(2 * PI - 2 * half)) / 2.0;
+    try expectFamily(&.{&crescent}, .{ .corners = 2, .lines = 1, .arc_runs = 1, .area = segment }, 1e-12);
+}
+
+test "hull: a vertex or an arc within the zone of the rest is left off it, past the zone kept, turned, mirrored and far out" {
+    var d = try disc(1, .{ 0, 0 });
+    defer d.deinit();
+    // A thin spike from inside the disc, its tip half a zone out (on the arc) and three out
+    // (a corner, with two tangents √(2·3e-5) long)
+    for ([_]struct { out: f64, corners: usize }{ .{ .out = 0.5, .corners = 0 }, .{ .out = 3, .corners = 3 } }) |case| {
+        errdefer std.debug.print("tip {d} zones out\n", .{case.out});
+        const tip = 1 + case.out * ZONE;
+        var spike = try polygon(&.{ .{ 0.5, -0.01 }, .{ tip * @cos(0.2), tip * @sin(0.2) }, .{ 0.5, 0.01 } });
+        defer spike.deinit();
+        const area = try hullArea(&.{ &d, &spike });
+        try expectFamily(&.{ &d, &spike }, .{ .corners = case.corners, .lines = if (case.corners == 0) 0 else 2, .arc_runs = if (case.corners == 0) 0 else 1, .area = area }, 0);
+        try testing.expectApproxEqAbs(PI, area, 1e-6);
+    }
+    // A disc under a square's bottom, past it by half a zone (left off: the square) and by
+    // three (its arc between two tangents from the bottom corners)
+    var sq = try polygon(&.{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 4 }, .{ 0, 4 } });
+    defer sq.deinit();
+    for ([_]struct { out: f64, corners: usize, lines: usize, arc_runs: usize }{ .{ .out = 0.5, .corners = 4, .lines = 4, .arc_runs = 0 }, .{ .out = 3, .corners = 6, .lines = 5, .arc_runs = 1 } }) |case| {
+        errdefer std.debug.print("disc {d} zones past the bottom\n", .{case.out});
+        var under = try disc(1, .{ 2, 1 - case.out * ZONE });
+        defer under.deinit();
+        const area = try hullArea(&.{ &sq, &under });
+        try expectFamily(&.{ &sq, &under }, .{ .corners = case.corners, .lines = case.lines, .arc_runs = case.arc_runs, .area = area }, 0);
+        try testing.expectApproxEqAbs(@as(f64, 16), area, 1e-3);
+    }
+    // At the zone exactly, each is refused wherever it lies
+    var spike = try polygon(&.{ .{ 0.5, -0.01 }, .{ (1 + ZONE) * @cos(0.2), (1 + ZONE) * @sin(0.2) }, .{ 0.5, 0.01 } });
+    defer spike.deinit();
+    try expectRefusedAtTolerance(&.{ &d, &spike });
+    var under = try disc(1, .{ 2, 1 - ZONE });
+    defer under.deinit();
+    try expectRefusedAtTolerance(&.{ &sq, &under });
+}
+
+/// The ring's edges, in `out`.
+fn ringOf(spec: []const Spec, out: []primitives.OutlineEdge) []const primitives.OutlineEdge {
+    for (spec, 0..) |sp, k| {
+        const a = sp.p;
+        const b = spec[(k + 1) % spec.len].p;
+        out[k] = .{ .a = a, .b = b };
+        if (sp.bulge) |bulge| {
+            const half = vec.scale2(vec.sub2(b, a), 0.5);
+            const c = vec.add2(vec.add2(a, half), vec.scale2(vec.perp2(half), bulge));
+            out[k].arc = .{ .c = c, .r = vec.distance2(a, c), .ccw = sp.ccw };
+        }
+    }
+    return out[0..spec.len];
+}
+
+test "hull: the fuzzer's chains (2026-12-11): a vertex on its arc's circle, tangent points kept as vertices, two circles crossing where an arc starts, a circle passing again, a circle on the line at the walk's direction or past it, round joins, circles touching at a vertex, a circle on the line behind" {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    // An arc's piece measured against the line from the arc before to a vertex on that
+    // arc's own circle (a tangent there, not the neighbours' line): left off, 24.37 where
+    // the hull is 27.72
+    var e0: [6]primitives.OutlineEdge = undefined;
+    const r0 = ringOf(&.{ .{ .p = .{ 1, 4 } }, .{ .p = .{ 0, 6 } }, .{ .p = .{ 1, 6 } }, .{ .p = .{ 5, 0 }, .bulge = 1 }, .{ .p = .{ 4, 1 }, .bulge = 1 }, .{ .p = .{ 6, 4 } } }, &e0);
+    var s0 = try primitives.outlines(talloc.allocator(), tol, &.{r0}, &diag);
+    defer s0.deinit();
+    try expectFamily(&.{&s0}, null, 0);
+    // Hulls of hulls: a vertex on the line leaving an arc's last vertex, past it by a
+    // rounding, ahead (taken: dropped, the hull 44.19 for 46.82) and behind (where the walk
+    // came from: taken, the hull 4.31 for 8.00)
+    var e1: [8]primitives.OutlineEdge = undefined;
+    var e2: [6]primitives.OutlineEdge = undefined;
+    var e3: [5]primitives.OutlineEdge = undefined;
+    const r1 = ringOf(&.{ .{ .p = .{ 1, 1 } }, .{ .p = .{ 2, 2 } }, .{ .p = .{ 3, 1 } }, .{ .p = .{ 6, 4 } }, .{ .p = .{ 5, 6 }, .bulge = -1 }, .{ .p = .{ 1, 6 } }, .{ .p = .{ 0, 0 } }, .{ .p = .{ 6, 1 } } }, &e1);
+    const r2 = ringOf(&.{ .{ .p = .{ 2, 5 } }, .{ .p = .{ 4, 3 }, .bulge = 0.5 }, .{ .p = .{ 6, 6 } }, .{ .p = .{ 6, 1 } }, .{ .p = .{ 5, 0 } }, .{ .p = .{ 5, 0 }, .bulge = 0.5 } }, &e2);
+    const r3 = ringOf(&.{ .{ .p = .{ 6, 1 } }, .{ .p = .{ 4, 1 } }, .{ .p = .{ 6, 6 } }, .{ .p = .{ 4, 3 } }, .{ .p = .{ 4, 0 } } }, &e3);
+    var s1 = try primitives.outlines(talloc.allocator(), tol, &.{ r1, r2, r3 }, &diag);
+    defer s1.deinit();
+    try expectFamily(&.{&s1}, null, 0);
+    var e4: [7]primitives.OutlineEdge = undefined;
+    const r4 = ringOf(&.{ .{ .p = .{ 4, 3 } }, .{ .p = .{ 1, 4 }, .bulge = -0.5 }, .{ .p = .{ 2, 3 } }, .{ .p = .{ 1, 1 } }, .{ .p = .{ 5, 5 } }, .{ .p = .{ 4, 3 } }, .{ .p = .{ 0, 5 } } }, &e4);
+    var s4 = try primitives.outlines(talloc.allocator(), tol, &.{r4}, &diag);
+    defer s4.deinit();
+    try expectFamily(&.{&s4}, null, 0);
+    // Two circles crossing where one's arc ends and the other's starts, the second's circle
+    // past the first's when the walk came onto it: the step between them was not taken,
+    // and the hull turned back at the crossing (not convex)
+    const offset = @import("offset.zig");
+    var a1: [5]primitives.OutlineEdge = undefined;
+    var a2: [8]primitives.OutlineEdge = undefined;
+    const ra1 = ringOf(&.{ .{ .p = .{ 5, 3 } }, .{ .p = .{ 1, 0 } }, .{ .p = .{ 6, 3 } }, .{ .p = .{ 1, 2 } }, .{ .p = .{ 5, 3 } } }, &a1);
+    const ra2 = ringOf(&.{ .{ .p = .{ 4, 3 } }, .{ .p = .{ 5, 4 }, .bulge = -1 }, .{ .p = .{ 3, 5 } }, .{ .p = .{ 4, 0 }, .bulge = -0.5, .ccw = true }, .{ .p = .{ 3, 4 } }, .{ .p = .{ 6, 2 } }, .{ .p = .{ 2, 4 } }, .{ .p = .{ 2, 0 } } }, &a2);
+    var first = try primitives.outlines(talloc.allocator(), tol, &.{ ra1, ra2 }, &diag);
+    defer first.deinit();
+    var off = try offset.offset(talloc.allocator(), &first, -1, .square, 4, .{}, &diag);
+    defer off.deinit();
+    var b1: [3]primitives.OutlineEdge = undefined;
+    var b2: [8]primitives.OutlineEdge = undefined;
+    var b3: [5]primitives.OutlineEdge = undefined;
+    const rb1 = ringOf(&.{ .{ .p = .{ 1, 1 } }, .{ .p = .{ 2, 3 }, .bulge = 1 }, .{ .p = .{ 2, 6 } } }, &b1);
+    const rb2 = ringOf(&.{ .{ .p = .{ 5, 1 }, .bulge = 0.5, .ccw = true }, .{ .p = .{ 2, 2 } }, .{ .p = .{ 3, 4 } }, .{ .p = .{ 1, 0 }, .bulge = -0.5, .ccw = true }, .{ .p = .{ 6, 0 } }, .{ .p = .{ 6, 5 } }, .{ .p = .{ 6, 1 } }, .{ .p = .{ 4, 0 } } }, &b2);
+    const rb3 = ringOf(&.{ .{ .p = .{ 5, 2 } }, .{ .p = .{ 6, 2 }, .bulge = 1 }, .{ .p = .{ 2, 6 } }, .{ .p = .{ 2, 2 } }, .{ .p = .{ 0, 1 } } }, &b3);
+    var second = try primitives.outlines(talloc.allocator(), tol, &.{ rb1, rb2, rb3 }, &diag);
+    defer second.deinit();
+    var u = try boolean.boolean(talloc.allocator(), &.{ &off, &second }, .@"union", .{}, &diag);
+    defer u.deinit();
+    try expectFamily(&.{&u}, null, 0);
+    // From a vertex, a circle past its line where its arc is not, which passes again within
+    // the half turn before the arc's own first vertex: the hull went to the vertex and
+    // turned back onto the arc there (not convex)
+    var f1: [5]primitives.OutlineEdge = undefined;
+    var f2: [3]primitives.OutlineEdge = undefined;
+    const rf1 = ringOf(&.{ .{ .p = .{ 5, 0 } }, .{ .p = .{ 2, 5 } }, .{ .p = .{ 0, 0 }, .bulge = -1, .ccw = true }, .{ .p = .{ 2, 0 }, .bulge = -0.5, .ccw = true }, .{ .p = .{ 5, 1 } } }, &f1);
+    const rf2 = ringOf(&.{ .{ .p = .{ 1, 3 } }, .{ .p = .{ 2, 4 }, .bulge = 1, .ccw = true }, .{ .p = .{ 6, 0 }, .bulge = 1 } }, &f2);
+    var crossing = try primitives.outlines(talloc.allocator(), tol, &.{ rf1, rf2 }, &diag);
+    defer crossing.deinit();
+    try expectFamily(&.{&crossing}, null, 0);
+    // From an arc's last vertex, the line on to another circle the line at the walk's
+    // direction to rounding, past it: taken for a circle passing again, left, and the hull
+    // went to that circle's first vertex and turned back onto it (not convex)
+    var g1: [5]primitives.OutlineEdge = undefined;
+    var g2: [6]primitives.OutlineEdge = undefined;
+    var g3: [8]primitives.OutlineEdge = undefined;
+    const rg1 = ringOf(&.{ .{ .p = .{ 5, 2 } }, .{ .p = .{ 0, 4 } }, .{ .p = .{ 6, 4 } }, .{ .p = .{ 4, 0 } }, .{ .p = .{ 2, 6 } } }, &g1);
+    const rg2 = ringOf(&.{ .{ .p = .{ 0, 0 }, .bulge = -1 }, .{ .p = .{ 2, 2 } }, .{ .p = .{ 6, 5 } }, .{ .p = .{ 3, 4 } }, .{ .p = .{ 5, 3 } }, .{ .p = .{ 3, 0 } } }, &g2);
+    const rg3 = ringOf(&.{ .{ .p = .{ 6, 0 } }, .{ .p = .{ 2, 6 }, .bulge = -1 }, .{ .p = .{ 4, 6 }, .bulge = -0.5 }, .{ .p = .{ 6, 0 } }, .{ .p = .{ 3, 6 }, .bulge = -1, .ccw = true }, .{ .p = .{ 1, 6 }, .bulge = -0.5, .ccw = true }, .{ .p = .{ 5, 5 } }, .{ .p = .{ 1, 5 } } }, &g3);
+    var tangent = try primitives.outlines(talloc.allocator(), tol, &.{ rg1, rg2, rg3 }, &diag);
+    defer tangent.deinit();
+    try expectFamily(&.{&tangent}, null, 0);
+    // A circle past an arc's line well beyond rounding, its own arc passing again past the
+    // arc's range, taken for one on the line ahead: the hull went round the wrong way
+    var h1: [8]primitives.OutlineEdge = undefined;
+    var h2: [6]primitives.OutlineEdge = undefined;
+    var h3: [7]primitives.OutlineEdge = undefined;
+    const rh1 = ringOf(&.{ .{ .p = .{ 2, 5 }, .bulge = 1, .ccw = true }, .{ .p = .{ 5, 4 } }, .{ .p = .{ 6, 1 } }, .{ .p = .{ 0, 3 } }, .{ .p = .{ 1, 5 } }, .{ .p = .{ 0, 5 } }, .{ .p = .{ 3, 3 } }, .{ .p = .{ 4, 4 }, .bulge = -1, .ccw = true } }, &h1);
+    const rh2 = ringOf(&.{ .{ .p = .{ 6, 0 }, .bulge = -0.5, .ccw = true }, .{ .p = .{ 5, 0 } }, .{ .p = .{ 1, 0 } }, .{ .p = .{ 5, 3 } }, .{ .p = .{ 6, 0 } }, .{ .p = .{ 3, 6 } } }, &h2);
+    const rh3 = ringOf(&.{ .{ .p = .{ 2, 5 } }, .{ .p = .{ 5, 0 }, .bulge = 1 }, .{ .p = .{ 4, 1 }, .bulge = 0.5, .ccw = true }, .{ .p = .{ 0, 3 } }, .{ .p = .{ 4, 4 }, .bulge = -0.5 }, .{ .p = .{ 6, 3 } }, .{ .p = .{ 5, 6 } } }, &h3);
+    var drawn = try primitives.outlines(talloc.allocator(), tol, &.{ rh1, rh2, rh3 }, &diag);
+    defer drawn.deinit();
+    var rebuilt = try offset.offset(talloc.allocator(), &drawn, 0, .round, 3, .{}, &diag);
+    defer rebuilt.deinit();
+    try expectFamily(&.{&rebuilt}, null, 0);
+    // Round joins: an arc's circle and the next touching one another and the walk's line
+    // at their common vertex, the one taken for lying farther on by a rounding, and the walk
+    // went back onto the arc it came from (in place, the hull 38.69 for 41.32)
+    var k1: [6]primitives.OutlineEdge = undefined;
+    var k2: [8]primitives.OutlineEdge = undefined;
+    var k3: [4]primitives.OutlineEdge = undefined;
+    const rk1 = ringOf(&.{ .{ .p = .{ 4, 1 } }, .{ .p = .{ 1, 1 }, .bulge = 1, .ccw = true }, .{ .p = .{ 5, 3 } }, .{ .p = .{ 5, 1 }, .bulge = 0.5 }, .{ .p = .{ 3, 4 }, .bulge = -0.5 }, .{ .p = .{ 0, 0 }, .bulge = 0.5, .ccw = true } }, &k1);
+    const rk2 = ringOf(&.{ .{ .p = .{ 4, 0 }, .bulge = 1, .ccw = true }, .{ .p = .{ 1, 0 } }, .{ .p = .{ 6, 6 } }, .{ .p = .{ 1, 0 }, .bulge = 0.5, .ccw = true }, .{ .p = .{ 3, 6 }, .bulge = -1 }, .{ .p = .{ 4, 2 } }, .{ .p = .{ 3, 5 } }, .{ .p = .{ 3, 1 } } }, &k2);
+    const rk3 = ringOf(&.{ .{ .p = .{ 6, 2 } }, .{ .p = .{ 1, 5 } }, .{ .p = .{ 4, 1 } }, .{ .p = .{ 6, 5 } } }, &k3);
+    var joined = try primitives.outlines(talloc.allocator(), tol, &.{ rk1, rk2, rk3 }, &diag);
+    defer joined.deinit();
+    var grown = try offset.offset(talloc.allocator(), &joined, 0.5, .round, 4, .{}, &diag);
+    defer grown.deinit();
+    try expectFamily(&.{&grown}, null, 0);
+    // Two arcs from one vertex on circles touching there, one inside the other: the inner
+    // taken where a turn put the two directions a rounding apart (30.21 for 30.52)
+    var m1: [8]primitives.OutlineEdge = undefined;
+    const rm1 = ringOf(&.{ .{ .p = .{ 6, 1 } }, .{ .p = .{ 4, 3 } }, .{ .p = .{ 0, 5 }, .bulge = -1, .ccw = true }, .{ .p = .{ 3, 6 } }, .{ .p = .{ 2, 4 } }, .{ .p = .{ 0, 2 }, .bulge = 0.5 }, .{ .p = .{ 6, 2 } }, .{ .p = .{ 3, 3 } } }, &m1);
+    var touching = try primitives.outlines(talloc.allocator(), tol, &.{rm1}, &diag);
+    defer touching.deinit();
+    try expectFamily(&.{&touching}, null, 0);
+    // A circle touching the line the walk came along behind it, past that line by a
+    // rounding: passed over for good, where it passes the vertex again farther on (its arc
+    // there), and the hull cut its corner (49.251 for 49.258)
+    var n1: [4]primitives.OutlineEdge = undefined;
+    var n2: [3]primitives.OutlineEdge = undefined;
+    var n3: [7]primitives.OutlineEdge = undefined;
+    var p1: [3]primitives.OutlineEdge = undefined;
+    var p2: [4]primitives.OutlineEdge = undefined;
+    var p3: [5]primitives.OutlineEdge = undefined;
+    const rn1 = ringOf(&.{ .{ .p = .{ 1, 3 }, .bulge = 0.5, .ccw = true }, .{ .p = .{ 3, 2 } }, .{ .p = .{ 1, 2 } }, .{ .p = .{ 3, 6 } } }, &n1);
+    const rn2 = ringOf(&.{ .{ .p = .{ 6, 4 } }, .{ .p = .{ 6, 4 } }, .{ .p = .{ 5, 6 } } }, &n2);
+    const rn3 = ringOf(&.{ .{ .p = .{ 0, 5 } }, .{ .p = .{ 4, 2 } }, .{ .p = .{ 0, 3 } }, .{ .p = .{ 4, 0 } }, .{ .p = .{ 5, 6 } }, .{ .p = .{ 1, 4 } }, .{ .p = .{ 4, 1 }, .bulge = -1, .ccw = true } }, &n3);
+    const rp1 = ringOf(&.{ .{ .p = .{ 4, 3 } }, .{ .p = .{ 0, 2 }, .bulge = -1 }, .{ .p = .{ 6, 1 } } }, &p1);
+    const rp2 = ringOf(&.{ .{ .p = .{ 2, 4 } }, .{ .p = .{ 0, 4 } }, .{ .p = .{ 0, 3 }, .bulge = 1 }, .{ .p = .{ 3, 5 } } }, &p2);
+    const rp3 = ringOf(&.{ .{ .p = .{ 3, 0 } }, .{ .p = .{ 3, 4 } }, .{ .p = .{ 0, 2 } }, .{ .p = .{ 3, 2 } }, .{ .p = .{ 6, 0 } } }, &p3);
+    var minuend = try primitives.outlines(talloc.allocator(), tol, &.{ rn1, rn2, rn3 }, &diag);
+    defer minuend.deinit();
+    var subtrahend = try primitives.outlines(talloc.allocator(), tol, &.{ rp1, rp2, rp3 }, &diag);
+    defer subtrahend.deinit();
+    var less = try boolean.boolean(talloc.allocator(), &.{ &minuend, &subtrahend }, .difference, .{}, &diag);
+    defer less.deinit();
+    try expectFamily(&.{&less}, null, 0);
+}

@@ -1304,13 +1304,14 @@ const SheetStep = union(enum) {
 /// took it. Its counts are not compared, unlike a solid chain's: an arc is split at its
 /// circle's seam, to +x of its centre (D7), which a turn moves along the arc (the fuzzer,
 /// 2026-11-14: a seam vertex the chain's result did not have), and a tangency is decided
-/// exactly (D26; `expectArrangementMovedWhole`). A hull of a sheet with arcs ends the
-/// check: it takes each arc's extreme points along the axes, which a turn moves (D24's
-/// stand-in, refused by KupCAD as `curved_hull`; the fuzzer, 2026-11-14: 16.52 turned,
-/// 17.19 not). A step the moved chain refuses is clean (D27: a distance near the tolerance
-/// moves by a rounding, at most onto the refused side), and the chain's result moved alone
-/// may be refused by the overlap rule so (`expectMovedSheet`), as a sheet a step of the
-/// moved chain made may be at the tolerance alone (`expectMovedStep`); a failure is a find.
+/// exactly (D26; `expectArrangementMovedWhole`). A hull of a sheet with arcs is checked
+/// as any step: it keeps its arcs, decided by nothing of the frame (it took each arc's
+/// extreme points along the axes, which a turn moved, and ended the check: the fuzzer,
+/// 2026-11-14, 16.52 turned, 17.19 not; the exact hull since 2026-12-11). A step the
+/// moved chain refuses is clean (D27: a distance near the tolerance moves by a rounding,
+/// at most onto the refused side), and the chain's result moved alone may be refused by
+/// the overlap rule so (`expectMovedSheet`), as a sheet a step of the moved chain made may
+/// be at the tolerance alone (`expectMovedStep`); a failure is a find.
 fn expectSheetMovedWhole(source: anytype, log: *Log, first: *const Body, steps: []const SheetStep, result: *const Body, diag: *Diagnostics) !void {
     const angle = TURNS[source.index(TURNS.len)];
     const shift = MOVE_SHIFTS_2D[source.index(MOVE_SHIFTS_2D.len)];
@@ -1328,7 +1329,6 @@ fn expectSheetMovedWhole(source: anytype, log: *Log, first: *const Body, steps: 
     defer moved.deinit();
     try expectSound(&moved, diag);
     for (steps) |step| {
-        if (step == .hull and hasArcs(&moved)) return;
         var next = switch (step) {
             .boolean => |s| made: {
                 var other = transform.transform(talloc.allocator(), &s.other, &move, .{}, diag) catch |err| return refusedMove(err);
@@ -1350,14 +1350,6 @@ fn expectSheetMovedWhole(source: anytype, log: *Log, first: *const Body, steps: 
     const close = try weldingSlack(result, diag) + IDENTITY_CLOSE * @max(a, 1) + try moveRounding(result, vec.length2(shift), diag);
     errdefer std.debug.print("moved whole: area {d}; the chain's: {d}\n", .{ am, a });
     try testing.expectApproxEqAbs(a, am, close);
-}
-
-/// Whether any edge of the sheet is an arc.
-fn hasArcs(body: *const Body) bool {
-    for (body.edges.items) |e| {
-        if (!e.flags.tombstone and body.geometry.curve(e.curve) == .circle) return true;
-    }
-    return false;
 }
 
 /// What a sheet's area may move by under a rigid move by `distance`: each vertex by

@@ -179,6 +179,7 @@ test {
     _ = @import("sketch/offset_test.zig");
     _ = @import("sketch/parameters_test.zig");
     _ = @import("sketch/query_test.zig");
+    _ = @import("sketch/hull_test.zig");
     _ = @import("sketch/overlap_test.zig");
     _ = @import("mesh/triangulate_test.zig");
     _ = @import("mesh/tessellate_test.zig");
