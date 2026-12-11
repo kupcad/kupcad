@@ -1611,6 +1611,16 @@ along, and the short piece read under it at its end, so they fell in opposite ha
 (`Leaving.upperHalf`). The defect is the piece ending on another curve within the zone,
 which a smooth vertex alone can leave; opposite the circle's own vertex it is within the
 zone of another curve only where the circle meets that curve, and gives way to the meeting.
+Placed there within the zone of a plain vertex, it gives way to that vertex, welded onto it
+as where its input put it (`plainUnder`, `giveWayOpposite`): left beside it, it is the end
+of both its arcs, so the plain vertex lies strictly inside neither and cuts neither, and
+the meetings there are the vertex's own contact, cut nowhere. One input's ring round a
+whole circle with one vertex of its own and over a lens from that vertex, the lens's other
+vertex exactly opposite it, had the smooth vertex placed at that vertex's bits, two
+vertices at one point, the circle uncut there, and a face's winding read −1 for 1 (find jc,
+the overlay nightly on ab4a1be1, 2026-12-11; since iw's rule, 04578da9). A plain vertex near
+the opposite point but not at it is a meeting of its curves with the circle, given way to
+as before.
 
 A sketch boolean refuses, as the 3D booleans do, features of two of its sheets nearer than
 the minimum feature size, twice the zone, that do not meet: a vertex of one sheet and an

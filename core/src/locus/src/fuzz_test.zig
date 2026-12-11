@@ -3379,6 +3379,14 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // walk's direction exactly lost to the circle the walk came from by the sign of a
         // rounding, a hull of 2.01 for a sheet of 6.54 (taken at once since)
         "chain 1 4 5 3 5 1 6 1 5 3 1 0 1 1 3 0 1 1 0 1 3 3 3 2 2 3 3",
+
+        // The locus_overlay nightly on ab4a1be1 (jc, run 48785892673, run 114284): one ring
+        // round a whole circle with one vertex of its own and over a lens from it, in place:
+        // the circle's smooth vertex placed opposite that vertex fell exactly on the lens's
+        // other vertex and stood beside it, the circle uncut there, a winding −1 for 1 (a
+        // smooth vertex placed there gives way to the plain vertex within the zone,
+        // `Overlay.giveWayOpposite`)
+        "overlay 1 1 2 4 21 13 2 17 15 6 22 15 3 17 15 8 1 1 0 1 2 0 1 3 1 1 2 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

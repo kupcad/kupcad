@@ -425,7 +425,7 @@ pub const Overlay = struct {
         for (plain, 0..) |*v, i| v.* = @intCast(i);
         std.mem.sort(u32, plain, self.points.items, byPointX);
         for (smooth_points.items, smooth_vertex) |q, *v| {
-            v.* = nearestWithin(self.points.items, plain, q, self.tol.zone);
+            v.* = self.plainUnder(plain, q);
             if (v.* != NO_VERTEX) continue;
             v.* = @intCast(self.points.items.len);
             try self.points.append(allocator, q);
@@ -435,6 +435,16 @@ pub const Overlay = struct {
         for (of, smooth) |*v, is_smooth| {
             if (is_smooth) v.* = smooth_vertex[v.*];
         }
+    }
+
+    /// The plain vertex a smooth vertex at `q` gives way to: the nearest of `plain` (plain
+    /// vertices by x) within the zone of `q`, `NO_VERTEX` for none. Wherever a smooth vertex
+    /// is put, where its input put it (`weldSmoothApart`) or opposite its circle's own
+    /// vertex (`joinAtSmooth`), it is welded onto that vertex, its arcs ending there, never
+    /// standing beside it: it decides nothing (`Joint`), and a plain vertex at it is on
+    /// neither of its arcs (`onArcStrictly`), so would cut neither.
+    fn plainUnder(self: *const Overlay, plain: []const u32, q: Vec3) u32 {
+        return nearestWithin(self.points.items, plain, q, self.tol.zone);
     }
 
     /// Which ends of the added edges (`2k` edge `k`'s start, `2k + 1` its end) are smooth
@@ -1196,7 +1206,9 @@ pub const Overlay = struct {
     /// 1e-3 and 7.5e-6 along, and the map had no face; given counter-clockwise it kept its
     /// west vertex and was right (find iw, the family of iu). Opposite the vertex, the
     /// smooth one is the zone from another curve only where the circle meets that curve
-    /// there, and gives way to the meeting (`yieldSmooth`).
+    /// there, and gives way to the meeting (`yieldSmooth`); within the zone of a plain
+    /// vertex it gives way to that vertex, as where its input put it (`giveWayOpposite`,
+    /// find jc).
     fn joinAtSmooth(self: *Overlay) Error!void {
         const smooth = try self.smoothVertices();
         if (smooth.len == 0) return;
@@ -1241,6 +1253,8 @@ pub const Overlay = struct {
         }
         // A whole circle with one vertex of its own keeps a smooth one, its two arcs from
         // that vertex round to it: opposite the vertex, through the welded centre
+        var placed: std.ArrayList(u32) = .empty;
+        defer placed.deinit(allocator);
         for (smooth) |v| {
             if (self.joints.items[v] != .smooth or ends[v].count != 2) continue;
             const in = ends[v].arriving;
@@ -1255,10 +1269,15 @@ pub const Overlay = struct {
             const a = self.point(gi.a);
             const opposite = vec.sub2(vec.scale2(ai.c, 2), a);
             self.points.items[v] = .{ opposite[0], opposite[1], 0 };
+            try placed.append(allocator, v);
         }
-        if (joined == 0) return;
-        self.gone += joined;
+        // Each one placed there onto the plain vertex within the zone of it, as where its
+        // input put it (`plainUnder`)
+        const given_way = if (placed.items.len > 0) try self.giveWayOpposite(placed.items, ends) else 0;
+        if (joined + given_way == 0) return;
+        self.gone += joined + given_way;
         self.keepSmooth();
+        if (joined == 0) return;
         var kept: usize = 0;
         for (self.given.items, self.scratch_flags.items) |g, dropped| {
             if (dropped) continue;
@@ -1266,6 +1285,37 @@ pub const Overlay = struct {
             kept += 1;
         }
         self.given.shrinkRetainingCapacity(kept);
+    }
+
+    /// The smooth vertices `joinAtSmooth` placed opposite their circles' own vertices
+    /// (`placed`, each with its two arcs in `ends`) welded onto the plain vertex within the
+    /// zone of each (`plainUnder`), gone, their arcs ending at that vertex; how many. There
+    /// the circle passes the plain vertex, and a smooth vertex left beside it is the end of
+    /// both its arcs, so the plain vertex lies strictly inside neither and cuts neither: an
+    /// input's ring whose circle's smooth vertex was placed opposite its one vertex exactly
+    /// onto the vertex two other arcs of the ring met at, at its bits, left the circle
+    /// uncut there, two vertices at one point, and a face's winding read −1 for 1 (find jc,
+    /// the overlay nightly on ab4a1be1).
+    fn giveWayOpposite(self: *Overlay, placed: []const u32, ends: []const Ends) Error!usize {
+        const allocator = self.allocator;
+        work.add(.overlay_smooth, self.joints.items.len);
+        var plain: std.ArrayList(u32) = .empty;
+        defer plain.deinit(allocator);
+        try plain.ensureTotalCapacity(allocator, self.joints.items.len);
+        for (self.joints.items, 0..) |joint, v| {
+            if (joint == .plain) plain.appendAssumeCapacity(@intCast(v));
+        }
+        std.mem.sort(u32, plain.items, self.points.items, byPointX);
+        var given_way: usize = 0;
+        for (placed) |v| {
+            const onto = self.plainUnder(plain.items, self.points.items[v]);
+            if (onto == NO_VERTEX) continue;
+            self.given.items[ends[v].arriving].b = onto;
+            self.given.items[ends[v].departing].a = onto;
+            self.joints.items[v] = .gone;
+            given_way += 1;
+        }
+        return given_way;
     }
 
     /// One pass of `cutAll` over the given edges; how many cuts it made.

@@ -1730,6 +1730,41 @@ const IU_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 0.5, -1 }, .{ 1e3, -2e3 }, .{ 3e5, -3e5
 /// How far out a touch's count is compared: the move's rounding δ at the shift turns a
 /// touch into two crossings √(2rδ) apart, past the zone 3e5 out (`expectArrangementMovedWhole`).
 const IU_TOUCH_COUNTED_WITHIN: f64 = 1e4;
+/// Find jc (the locus_overlay nightly on ab4a1be1, run 48785892673, run 114284 of its
+/// worker), as the overlay fuzzer drew it: one input's ring from (5.25, 3.25) clockwise
+/// round the circle about `JC_CENTRE` of radius `JC_RADIUS` to (4.25, 3.75), over a lens of
+/// two arcs to (5.5, 3.75) and back, and round the circle on to its start. The circle's
+/// two arcs make it whole, its one vertex of its own (4.25, 3.75), its smooth vertex
+/// (5.25, 3.25). Placed opposite its own vertex (`Overlay.joinAtSmooth`), the smooth vertex
+/// fell at the bits of the lens's other vertex, (5.5, 3.75), stood beside it, the circle
+/// uncut there, and a face's winding read −1 for 1.
+const JC_CENTRE: Vec2 = .{ 4.875, 3.75 };
+const JC_RADIUS: f64 = 0.625;
+const JC_RING = [_]overlay_mod.InputEdge{
+    .{ .a = .{ 5.25, 3.25 }, .b = .{ 4.25, 3.75 }, .arc = .{ .c = JC_CENTRE, .r = JC_RADIUS, .ccw = false } },
+    .{ .a = .{ 4.25, 3.75 }, .b = .{ 5.5, 3.75 }, .arc = .{ .c = .{ 4.875, 4.0625 }, .r = 0.6987712429686843, .ccw = false } },
+    .{ .a = .{ 5.5, 3.75 }, .b = .{ 4.25, 3.75 }, .arc = .{ .c = .{ 4.875, 3.125 }, .r = 0.8838834764831844, .ccw = true } },
+    .{ .a = .{ 4.25, 3.75 }, .b = .{ 5.25, 3.25 }, .arc = .{ .c = JC_CENTRE, .r = JC_RADIUS, .ccw = false } },
+};
+/// Find jc's family: the unit circle about the origin with one vertex of its own,
+/// `JC_VERTEX`, given in two arcs from it round to a smooth vertex at each of `JC_SMOOTH`
+/// and back, either way round; and a lens of two arcs from `JC_VERTEX` to a point `q` and
+/// back, their centres off the middle of the two by `JC_LENS_BULGES` of half their
+/// distance, square to it (find jc's lens, scaled). `q` is the circle's point opposite the
+/// vertex, (1, 0); along the circle from there, and out and in along the radius, by each
+/// of `JC_NEAR_ZONES` zones; or away from it (`JC_AWAY`: on the circle, and outside it).
+/// Each drawn as one input's ring as the find was, that ring reversed, or the circle and
+/// the lens as two inputs either first, then in every placement of iu's family.
+const JC_VERTEX: Vec2 = .{ -1, 0 };
+const JC_SMOOTH = [_]Vec2{ .{ 0.6, -0.8 }, .{ 0, 1 } };
+const JC_LENS_BULGES = [2]f64{ 0.5, -1 };
+const JC_NEAR_ZONES = [_]f64{ 0.5, 3 };
+const JC_AWAY = [_]Vec2{ .{ 0.8, 0.6 }, .{ 1.5, 0 } };
+/// The family's points `q`: the opposite point, each of `JC_NEAR_ZONES` along the circle,
+/// out and in, and `JC_AWAY`.
+const JC_Q_COUNT = 1 + 3 * JC_NEAR_ZONES.len + JC_AWAY.len;
+/// The ways the family's circle and lens are given (`jcInputs`).
+const JcOrder = enum { ring, ring_reversed, circle_first, lens_first };
 /// Find in (the locus_solids session on 38602144, run 184408), as the solids fuzzer drew
 /// it: the box over `IN_BOX` turned `IN_TURN` about z through the grid's middle, and the
 /// hull of `IN_HULL` moved `IN_HULL_MOVE` and nudged `IN_HULL_NUDGE`. The hull's edge from
@@ -2273,6 +2308,81 @@ test "Fuzz overlay: a circle in pieces crossed or touched by another curve at a 
             if (reference) |r| try testing.expectEqual(r, counts) else reference = counts;
         };
     };
+}
+
+test "Fuzz overlay: a whole circle's smooth vertex placed opposite its one vertex of its own exactly onto a vertex of the same ring gives way to it, the circle cut there (find jc)" {
+    talloc.begin();
+    defer talloc.end();
+    const inputs = [1][]const overlay_mod.InputEdge{&JC_RING};
+    try expectOverlayOracle(&inputs);
+}
+
+/// Find jc's family's point `q` of index `k` (`JC_Q_COUNT`).
+fn jcQ(k: usize) Vec2 {
+    if (k == 0) return .{ 1, 0 };
+    if (k < 1 + 3 * JC_NEAR_ZONES.len) {
+        const off = JC_NEAR_ZONES[(k - 1) / 3] * tol.zone;
+        return switch ((k - 1) % 3) {
+            0 => .{ @cos(off), @sin(off) },
+            1 => .{ 1 + off, 0 },
+            else => .{ 1 - off, 0 },
+        };
+    }
+    return JC_AWAY[k - 1 - 3 * JC_NEAR_ZONES.len];
+}
+
+/// Find jc's family's edges given `order`: the circle in two arcs through `smooth`
+/// (`ccw` or not) and the lens to `q`, as one input's ring (from `smooth` round to the
+/// vertex, over the lens and back, round to `smooth`, as the find was drawn), that ring
+/// reversed, or two inputs. The edges into `edges`; the inputs returned.
+fn jcInputs(order: JcOrder, smooth: Vec2, ccw: bool, q: Vec2, edges: *[4]overlay_mod.InputEdge) [2][]const overlay_mod.InputEdge {
+    const circle: overlay_mod.Arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = ccw };
+    const middle = vec.scale2(vec.add2(JC_VERTEX, q), 0.5);
+    const half = vec.sub2(q, middle);
+    const square: Vec2 = .{ -half[1], half[0] };
+    var lens: [2]overlay_mod.Arc = undefined;
+    for (&lens, JC_LENS_BULGES, [2]bool{ false, true }) |*arc, bulge, lens_ccw| {
+        const c = vec.addScaled2(middle, square, bulge);
+        arc.* = .{ .c = c, .r = vec.distance2(c, JC_VERTEX), .ccw = lens_ccw };
+    }
+    const to_smooth: overlay_mod.InputEdge = .{ .a = JC_VERTEX, .b = smooth, .arc = circle };
+    const from_smooth: overlay_mod.InputEdge = .{ .a = smooth, .b = JC_VERTEX, .arc = circle };
+    const out: overlay_mod.InputEdge = .{ .a = JC_VERTEX, .b = q, .arc = lens[0] };
+    const back: overlay_mod.InputEdge = .{ .a = q, .b = JC_VERTEX, .arc = lens[1] };
+    switch (order) {
+        .ring => edges.* = .{ from_smooth, out, back, to_smooth },
+        .ring_reversed => for (edges, [4]overlay_mod.InputEdge{ to_smooth, back, out, from_smooth }) |*e, given| {
+            const arc = given.arc.?;
+            e.* = .{ .a = given.b, .b = given.a, .arc = .{ .c = arc.c, .r = arc.r, .ccw = !arc.ccw } };
+        },
+        .circle_first => edges.* = .{ to_smooth, from_smooth, out, back },
+        .lens_first => edges.* = .{ out, back, to_smooth, from_smooth },
+    }
+    return switch (order) {
+        .ring, .ring_reversed => .{ edges[0..4], edges[4..4] },
+        .circle_first, .lens_first => .{ edges[0..2], edges[2..4] },
+    };
+}
+
+test "Fuzz overlay: a whole circle with one vertex of its own and curves meeting opposite it, near it or away, is one map given as a ring, reversed or as two inputs either first, mirrored, turned and far (find jc's family)" {
+    talloc.begin();
+    defer talloc.end();
+    var edges: [4]overlay_mod.InputEdge = undefined;
+    for (0..JC_Q_COUNT) |k| {
+        const q = jcQ(k);
+        var reference: ?[3]usize = null;
+        for (JC_SMOOTH) |smooth| for ([_]bool{ false, true }) |ccw| for (std.enums.values(JcOrder)) |order| for ([_]bool{ false, true }) |mirrored| for (0..IU_TURN_STEPS + IU_TURNS.len + IU_QUARTERS.len) |t| for (IU_SHIFTS) |at| {
+            const by: Vec2 = if (t < IU_TURN_STEPS) turn: {
+                const turn = 2 * std.math.pi * @as(f64, @floatFromInt(t)) / IU_TURN_STEPS;
+                break :turn .{ @cos(turn), @sin(turn) };
+            } else if (t < IU_TURN_STEPS + IU_TURNS.len) .{ @cos(IU_TURNS[t - IU_TURN_STEPS]), @sin(IU_TURNS[t - IU_TURN_STEPS]) } else IU_QUARTERS[t - IU_TURN_STEPS - IU_TURNS.len];
+            errdefer std.debug.print("q {d} ({any}), smooth {any}, ccw {}, {t}, mirrored {}, turn {d} ({any}), at {any}\n", .{ k, q, smooth, ccw, order, mirrored, t, by, at });
+            const inputs = jcInputs(order, smooth, ccw, q, &edges);
+            const given = if (inputs[1].len == 0) inputs[0..1] else inputs[0..2];
+            const counts = try iuCounts(given, .{ .mirrored = mirrored, .turn = by, .at = at });
+            if (reference) |r| try testing.expectEqual(r, counts) else reference = counts;
+        };
+    }
 }
 
 test "Fuzz solids: a union along a sloped face, its edge within the intersection tolerance of the face, stays sound moved by the chains' turns and shifts" {
