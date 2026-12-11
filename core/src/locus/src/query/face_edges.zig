@@ -300,10 +300,11 @@ pub const FaceEdges = struct {
         return false;
     }
 
-    /// Whether `p` lies in an edge's sliver (`in_face.inSliver`): the coedges whose regions
-    /// hold it, and those no region bounds, asked; any other's sliver holds it not, and a
-    /// corner both of whose coedges hold it has its region.
-    pub fn inSliver(self: *const FaceEdges, allocator: std.mem.Allocator, body: *const Body, p: Vec3, scratch: *std.ArrayList(u32)) Error!bool {
+    /// Whether `p`, a point the face's loops put `place`, lies in an edge's sliver
+    /// (`in_face.inSliver`): the coedges whose regions hold it, and those no region
+    /// bounds, asked; any other's sliver holds it not, and a corner both of whose coedges
+    /// hold it has its region.
+    pub fn inSliver(self: *const FaceEdges, allocator: std.mem.Allocator, body: *const Body, p: Vec3, place: in_face.Place, scratch: *std.ArrayList(u32)) Error!bool {
         const r = &self.regions.?;
         try r.holding(allocator, body, self.face, p, scratch);
         // The places asked, each once in order
@@ -329,7 +330,7 @@ pub const FaceEdges = struct {
         var held: std.ArrayList(in_face.Held) = .empty;
         defer held.deinit(allocator);
         for (places.items) |at| {
-            const h = in_face.sliverOf(body, self.face, self.coedges[at], p);
+            const h = in_face.sliverOf(body, self.face, self.coedges[at], p, place);
             if (h == .abreast) return true;
             try held.append(allocator, h);
         }

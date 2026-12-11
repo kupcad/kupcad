@@ -68,7 +68,7 @@ pub fn meeting(body: *const Body, f: types.FaceIndex, p: Vec3, uv: Vec2, diag: *
     const place = try classify(body, f, p, uv, body.tol.zone, diag);
     if (place == .boundary) return .boundary;
     if (try betweenLineAndChord(body, f, p, diag)) return .boundary;
-    return if (try inSliver(body, f, p, diag)) .boundary else place;
+    return if (try inSliver(body, f, p, place, diag)) .boundary else place;
 }
 
 /// `meeting`, each rule asked of the face's edges in trees (`index`, built for the rays:
@@ -79,12 +79,12 @@ pub fn meetingIn(allocator: std.mem.Allocator, body: *const Body, f: types.FaceI
     if (place == .boundary) return .boundary;
     if (i.regions == null) {
         if (try betweenLineAndChord(body, f, p, diag)) return .boundary;
-        return if (try inSliver(body, f, p, diag)) .boundary else place;
+        return if (try inSliver(body, f, p, place, diag)) .boundary else place;
     }
     var scratch: std.ArrayList(u32) = .empty;
     defer scratch.deinit(allocator);
     if (try i.betweenLineAndChord(allocator, body, p, &scratch)) return .boundary;
-    return if (try i.inSliver(allocator, body, p, &scratch)) .boundary else place;
+    return if (try i.inSliver(allocator, body, p, place, &scratch)) .boundary else place;
 }
 
 /// `nearEdge`, by the face's edges in trees (`index`) when the caller keeps them and they
@@ -166,8 +166,13 @@ pub fn chordHolds(body: *const Body, normal: Vec3, e: types.EdgeIndex, p: Vec3) 
 /// surface stands the edge's lift over it, the surfaces' line stands at none, and the
 /// sliver is what stands between, abreast of the edge; past an end of the edge, what the
 /// next edge's sliver holds too (the corner the two lines cut off). An edge on both
-/// surfaces to rounding has none.
-pub fn inSliver(body: *const Body, f: types.FaceIndex, p: Vec3, diag: *Diagnostics) Error!bool {
+/// surfaces to rounding has none. The sliver lies on the side of the edge the surfaces'
+/// line does, and holds there what the face's loops put on that side alone (`place`, the
+/// loops' answer for `p`): inside them where the face runs past the other's surface,
+/// outside where it stops short. A point of the face's surface the loops put otherwise is
+/// past another of its edges, where neither face is, however near the two surfaces stay
+/// (`sliverOf`).
+pub fn inSliver(body: *const Body, f: types.FaceIndex, p: Vec3, place: Place, diag: *Diagnostics) Error!bool {
     var loops = traverse.Loops.init(body, f);
     while (loops.next() catch return corrupt(diag)) |l| {
         // Whether the coedge before holds `p` past its end, and the loop's first past its
@@ -177,7 +182,7 @@ pub fn inSliver(body: *const Body, f: types.FaceIndex, p: Vec3, diag: *Diagnosti
         var first = true;
         var it = traverse.Coedges.init(body, l);
         while (it.next() catch return corrupt(diag)) |c| {
-            const held = sliverOf(body, f, c, p);
+            const held = sliverOf(body, f, c, p, place);
             if (held == .abreast) return true;
             const past_start = held == .past_start;
             if (past_start and past_end_before) return true;
@@ -194,8 +199,17 @@ pub fn inSliver(body: *const Body, f: types.FaceIndex, p: Vec3, diag: *Diagnosti
 /// start or end (nearest that vertex).
 pub const Held = enum { no, abreast, past_start, past_end };
 
-/// How the sliver of coedge `c`'s edge on face `f` holds `p` (`inSliver`).
-pub fn sliverOf(body: *const Body, f: types.FaceIndex, c: types.CoedgeIndex, p: Vec3) Held {
+/// How the sliver of coedge `c`'s edge on face `f` holds `p`, a point the face's loops
+/// put `place` (inside or outside, `inSliver`).
+///
+/// Its side of the edge is read against the loops: `p` inward of the edge (to the left of
+/// the coedge seen from outside, where the face lies) is in the sliver only inside the
+/// loops, outward of it only outside them. Two faces 1e-6 rad apart, the edge 2e-5 over
+/// this face's plane, have a sliver 20 units wide, past the face's far edges: a point of
+/// its plane in a notch past them, 0.58 from the nearest and 1.33 from the edge, was in
+/// it, and every ray from that point met the face at its start, on the boundary, and was
+/// retried past the table (find ji, 2026-12-11).
+pub fn sliverOf(body: *const Body, f: types.FaceIndex, c: types.CoedgeIndex, p: Vec3, place: Place) Held {
     const coedge = body.coedge(c);
     if (coedge.partner == .none) return .no;
     const g = body.loop(body.coedge(coedge.partner).loop).face;
@@ -206,6 +220,9 @@ pub fn sliverOf(body: *const Body, f: types.FaceIndex, c: types.CoedgeIndex, p: 
     if (canonical.sameToRounding(lift, 0, canonical.magnitude(&.{ p, near.point }))) return .no;
     const h = heightOver(body, g, p);
     if (if (lift > 0) h < 0 or h > lift else h > 0 or h < lift) return .no;
+    const along = body.geometry.curve(body.edge(coedge.edge).curve).d1(near.t);
+    const inward = vec.cross(outwardNormal(body, f, uvOf(body, f, on_face)), if (coedge.same_sense) along else vec.neg(along));
+    if ((vec.dot(vec.sub(p, on_face), inward) > 0) != (place == .inside)) return .no;
     return switch (near.end) {
         .none => .abreast,
         .start => if (coedge.same_sense) .past_start else .past_end,
@@ -377,10 +394,10 @@ pub fn nearestOnEdge(body: *const Body, e: types.EdgeIndex, p: Vec3) Vec3 {
 
 /// The nearest point to `p` on edge `e`, and the end of the edge it is when `p` lies past
 /// that end (none within the edge's range).
-fn nearestAlongEdge(body: *const Body, e: types.EdgeIndex, p: Vec3) struct { point: Vec3, end: enum { none, start, end } } {
+fn nearestAlongEdge(body: *const Body, e: types.EdgeIndex, p: Vec3) struct { point: Vec3, t: f64, end: enum { none, start, end } } {
     const edge = body.edge(e);
     const curve = body.geometry.curve(edge.curve);
-    if (edge.flags.degenerate) return .{ .point = curve.eval(edge.t0), .end = .start };
+    if (edge.flags.degenerate) return .{ .point = curve.eval(edge.t0), .t = edge.t0, .end = .start };
     var t = curve.project(p, body.tol.approx, NEWTON_STEPS);
     const domain = curve.domain();
     if (domain.periodic and (t < edge.t0 or t > edge.t1)) {
@@ -392,10 +409,10 @@ fn nearestAlongEdge(body: *const Body, e: types.EdgeIndex, p: Vec3) struct { poi
             }
         }
     }
-    if (t >= edge.t0 and t <= edge.t1) return .{ .point = curve.eval(t), .end = .none };
+    if (t >= edge.t0 and t <= edge.t1) return .{ .point = curve.eval(t), .t = t, .end = .none };
     const a = curve.eval(edge.t0);
     const b = curve.eval(edge.t1);
-    return if (vec.distance(a, p) <= vec.distance(b, p)) .{ .point = a, .end = .start } else .{ .point = b, .end = .end };
+    return if (vec.distance(a, p) <= vec.distance(b, p)) .{ .point = a, .t = edge.t0, .end = .start } else .{ .point = b, .t = edge.t1, .end = .end };
 }
 
 /// Whether the loops of face `f` hold `uv`, for a planar face whose edges are lines and

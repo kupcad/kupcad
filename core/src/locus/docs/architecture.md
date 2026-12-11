@@ -2693,7 +2693,18 @@ with nothing to answer it, a clean crossing that was none, or the solid's bounda
 nowhere. The sliver is measured by the height over the other face's surface, from the
 lift at the edge's foot to none at the line, abreast of the edge (past an end, where the
 next edge's sliver holds the point too); an edge on both surfaces to rounding has none,
-so a solid no boolean made is met as before. A slab's edge 1.8e-4 over its top's plane
+so a solid no boolean made is met as before. The sliver lies on the side of the edge the
+surfaces' line does and holds there only what the face's loops put on that side: inward
+of the edge (where the face lies, left of the coedge seen from outside) inside the loops,
+where the face runs past the other's surface; outward of it outside them, where the face
+stops short. A point of the face's surface the loops put otherwise is past another of
+the face's edges, where neither face is, however near the two surfaces stay there
+(`in_face.sliverOf`, given the loops' answer): a box's top 2e-5 under a wall's, its
+planes 1e-6 rad apart, met it at an edge on the wall's line with a sliver 20 units wide,
+across the top and past its far edges, and a union's void's point in the top's plane in
+a notch past them, 0.58 from the top's nearest edge and 1.33 from the sliver's, met the
+top at the start of every ray, on the boundary: each ray was retried, past the table
+(find ji, 2026-12-11). A slab's edge 1.8e-4 over its top's plane
 (a tolerance of 2e-4), its side face at 42° to the top: a box 3.4e-4 clear of the slab,
 over the top by the edge, was inside it (its corner's foot on the side face 1.09e-4
 along from the edge, past the zone; the ray to it left by the gap), the union the slab

@@ -3432,6 +3432,14 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // ended the arc at the vertex and turned right to the bevel's end (the arc's own end
         // an element of the walk, `hull.Walk.addEnds`)
         "chain 2 5 2 5 0 5 5 6 0 5 2 0 2 1 0 0 3 3 2 5 2 0 3 2 4 2 0 3 2 4 3 1 1 1 1 1 1 3 1 0 0 3 1 1 10 2 8 3 2 2",
+
+        // The locus_solids session on 66ff8931 (ji, run 107197): a wall turned 1e-6 ∪ a
+        // hull ∪ a wall, then a box 2e-5 under the first wall's top, either way round: the
+        // union's void's point in the box's top's plane, past that face's far edges, lay in
+        // the sliver of its edge on the wall's line (the planes 1e-6 rad apart, a sliver 20
+        // units wide), and every ray met the top at its start and was retried (a sliver
+        // holds what the face's loops put on its side of the edge alone, `in_face.sliverOf`)
+        "solids 3 1 4 2 3 4 1 1 3 2 1 2 0 1 7 -1 0 2 1 2 6 3 1 1 8 1 4 3 4 3 4 0 0 1 0 3 2 0 0 1 1 4 4 4 2 1 1 3 3 0 0 5 2 -1 10 2 4 0 1 3 1 4 4 3 4 4 2 4 2 1 4 2 12 10 14 13 0 3 0 1 3 2 4 1 2 2 2 7 -1 10 9 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

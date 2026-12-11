@@ -2069,6 +2069,47 @@ const JJ_AREA: f64 = 23.491391507952727;
 /// How near the hull's corner lies to `JJ_END`: the rounding of a point at 5.
 const JJ_CORNER_CLOSE: f64 = 1e-12;
 
+/// Find ji (the locus_solids session on 66ff8931, run 107197), as the solids fuzzer drew
+/// it: ((wall ∪ hull) ∪ wall) with the box, either way round. The first wall with a gap
+/// of `JI_FIRST_XSECTS` intersection tolerances about `JI_FIRST_AT` across `JI_FIRST_LO`
+/// to `JI_FIRST_HI`, turned `JI_FIRST_TURN` about y, moved `JI_FIRST_MOVE`; the hull of
+/// `JI_HULL` turned `JI_HULL_TURN` about x, moved `JI_HULL_MOVE`, nudged `JI_HULL_NUDGE`;
+/// the second wall about `JI_SECOND_AT` across `JI_SECOND_LO` to `JI_SECOND_HI`, nudged
+/// `JI_SECOND_NUDGE`; the box over `JI_BOX` moved `JI_BOX_MOVE`, nudged `JI_BOX_NUDGE`.
+/// The box's top, 2e-5 under the first wall's, meets it at an edge on the wall's line,
+/// the two planes 1e-6 rad apart, and the union's void has a face in the box's top's plane
+/// past that face's far edges.
+const JI_FIRST_AT: vec.Vec3 = .{ 2, 1, 2 };
+const JI_FIRST_LO: vec.Vec3 = .{ 3, 1, 1 };
+const JI_FIRST_HI: vec.Vec3 = .{ 4, 3, 2 };
+const JI_FIRST_XSECTS: f64 = 2.5;
+const JI_FIRST_TURN: f64 = 1e-6;
+const JI_FIRST_MOVE: vec.Vec3 = .{ -0.5, 0, -1e-15 };
+const JI_HULL = [_]vec.Vec3{ .{ 1, 4, 3 }, .{ 4, 3, 4 }, .{ 0, 0, 1 }, .{ 0, 3, 2 }, .{ 0, 0, 1 }, .{ 1, 4, 4 }, .{ 4, 2, 1 }, .{ 1, 3, 3 } };
+const JI_HULL_TURN: f64 = 0.014142253476507214;
+const JI_HULL_MOVE: vec.Vec3 = .{ -0.5, 0, 1 };
+const JI_HULL_NUDGE: vec.Vec3 = .{ 0, -1.9999999928546637e-5, 0 };
+const JI_SECOND_AT: vec.Vec3 = .{ 4, 4, 2 };
+const JI_SECOND_LO: vec.Vec3 = .{ 3, 2, 1 };
+const JI_SECOND_HI: vec.Vec3 = .{ 4, 4, 4 };
+const JI_SECOND_NUDGE: vec.Vec3 = .{ -2.0000000056843776e-5, -1.9999999943156227e-5, -2e-3 };
+const JI_BOX = [2]vec.Vec3{ .{ 1, 2, 1 }, .{ 3, 4, 2 } };
+const JI_BOX_MOVE: vec.Vec3 = .{ 0, -0.5, 0 };
+const JI_BOX_NUDGE: vec.Vec3 = .{ 2e-5, 0, -1.999999995026201e-5 };
+/// The family (`jiStep`): a low box and a high one over its edge, the high top lifted
+/// each of `JI_STEP_LIFTS` over the low top's plane and turned each of `JI_STEP_TURNS`
+/// about y through `JI_STEP_HINGE`, and a tower on the low top; `JI_STEP_POINTS` on the
+/// low top's plane, in the tower's footprint (inside) and in the top.
+const JI_STEP_LOW = [2]vec.Vec3{ .{ 0, 0, 0 }, .{ 2, 2, 1 } };
+const JI_STEP_HIGH = [2]vec.Vec3{ .{ -2, 0, 0.25 }, .{ 0.5, 2, 1 } };
+const JI_STEP_TOWER = [2]vec.Vec3{ .{ 1, 0.5, 0.5 }, .{ 1.5, 1.5, 2 } };
+const JI_STEP_HINGE: vec.Vec3 = .{ 0.5, 1, 1 };
+const JI_STEP_LIFTS = [_]f64{ 1.99e-5, 1.5e-5 };
+const JI_STEP_TURNS = [_]f64{ 1e-6, -1e-6, 1e-7, 4e-6 };
+const JI_STEP_POINTS = [_]vec.Vec3{ .{ 1.25, 1, 1 }, .{ 1.9, 0.25, 1 } };
+/// How far over the low top's plane the family's points stand, in zones.
+const JI_STEP_ZONES = [_]f64{ -5, 0, 5 };
+
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
     // overlay_test.zig's case: a region whose dents meet at a vertex a rounding above
     // y = −0.5, a sliver touching it there, and a second input whose leftmost vertex lies
@@ -8978,4 +9019,126 @@ test "Fuzz chains: an arc whose vertex the weld put inside its circle ends at it
     defer again.deinit();
     try testing.expect(try query.isConvex(&again, &diag));
     try testing.expectApproxEqAbs(JJ_AREA, try areaOf(&again), IXY_AREA_CLOSE);
+}
+
+/// Find ji's operands (`JI_FIRST_AT` …), each moved by `move` once placed: the union of
+/// the two walls and the hull, made and sound, and the box.
+fn jiOperands(move: *const Affine, diag: *Diagnostics) ![2]Body {
+    var first_shape = try euWall(JI_FIRST_AT, JI_FIRST_LO, JI_FIRST_HI, JI_FIRST_XSECTS, diag);
+    defer first_shape.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &JI_HULL, diag);
+    defer hull_shape.deinit();
+    var second_shape = try euWall(JI_SECOND_AT, JI_SECOND_LO, JI_SECOND_HI, JI_FIRST_XSECTS, diag);
+    defer second_shape.deinit();
+    var box_shape = try boxFrom(JI_BOX[0], JI_BOX[1], tol, diag);
+    defer box_shape.deinit();
+    const placed = [_]struct { shape: *const Body, axis: vec.Vec3, turn: f64, move: vec.Vec3, nudge: vec.Vec3 }{
+        .{ .shape = &first_shape, .axis = vec.Y3, .turn = JI_FIRST_TURN, .move = JI_FIRST_MOVE, .nudge = vec.ZERO3 },
+        .{ .shape = &hull_shape, .axis = vec.X3, .turn = JI_HULL_TURN, .move = JI_HULL_MOVE, .nudge = JI_HULL_NUDGE },
+        .{ .shape = &second_shape, .axis = vec.Y3, .turn = 0, .move = vec.ZERO3, .nudge = JI_SECOND_NUDGE },
+        .{ .shape = &box_shape, .axis = vec.Y3, .turn = 0, .move = JI_BOX_MOVE, .nudge = JI_BOX_NUDGE },
+    };
+    var solids: [placed.len]Body = undefined;
+    var made: usize = 0;
+    defer for (solids[0..made]) |*body| body.deinit();
+    for (placed, &solids) |at, *solid| {
+        var here = try placedAbout(at.shape, at.axis, at.turn, at.move, at.nudge, diag);
+        defer here.deinit();
+        solid.* = try transform.transform(talloc.allocator(), &here, move, .{}, diag);
+        made += 1;
+    }
+    var first = try solid_boolean.tests.sound(&solids[0], &solids[1], .@"union");
+    defer first.deinit();
+    var joined = try solid_boolean.tests.sound(&first, &solids[2], .@"union");
+    errdefer joined.deinit();
+    return .{ joined, try solids[3].clone(talloc.allocator()) };
+}
+
+/// Whether every void of `body` lies in one of its solids (`overlap.Solids`).
+fn jiVoidsOwned(body: *const Body, diag: *Diagnostics) !bool {
+    var solids = try solid_overlap.Solids.init(talloc.allocator(), body, .{}, diag);
+    defer solids.deinit(talloc.allocator());
+    for (body.shells.items, solids.owner) |shell, owner| {
+        if (shell.tombstone or shell.kind != .void) continue;
+        if (owner == solid_overlap.NO_SOLID) return false;
+    }
+    return true;
+}
+
+test "Fuzz solids: a void's point on a face's plane past its far edges, in the sliver of an edge 2e-5 over that plane between faces 1e-6 rad apart, is classified, not retried past the table (find ji)" {
+    // The box ∪ the joined walls and hull, the box first: the union's void has a face in
+    // the box's top's plane, in a notch of the top past its far edges. The top meets the
+    // first wall's top 1e-6 rad off it at an edge 2e-5 over the top's plane, a sliver 20
+    // units wide across the top and past it, and the void's point, 1.33 from that edge and
+    // 0.58 from the top's nearest edge, lay in it: every ray from it met the top at its
+    // start, on the boundary, and was retried, past the table (`limit_exceeded`). The
+    // sliver holds what the face's loops put on its side of the edge alone
+    // (`in_face.sliverOf`): the point, outside the top's loops on its inward side, is not
+    // in it, and the void is the union's
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var operands = try jiOperands(&Affine.identity, &diag);
+    defer for (&operands) |*body| body.deinit();
+    var swapped = try solid_boolean.tests.sound(&operands[1], &operands[0], .@"union");
+    defer swapped.deinit();
+    try testing.expect(try jiVoidsOwned(&swapped, &diag));
+    try expectStepWith(&operands[0], &operands[1], &diag);
+}
+
+/// Find ji's family (`jiStep`): box `JI_STEP_LOW`, box `JI_STEP_HIGH` lifted by `lift`
+/// and turned `turn` about y through `JI_STEP_HINGE` (over the low top's edge its top
+/// `lift` over the low top's plane, the planes `turn` apart), and the tower
+/// `JI_STEP_TOWER` on the low top, each moved by `move`, united.
+fn jiStep(lift: f64, turn: f64, move: *const Affine, diag: *Diagnostics) !Body {
+    var low_shape = try boxFrom(JI_STEP_LOW[0], JI_STEP_LOW[1], tol, diag);
+    defer low_shape.deinit();
+    var high_shape = try boxFrom(JI_STEP_HIGH[0], JI_STEP_HIGH[1], tol, diag);
+    defer high_shape.deinit();
+    var tower_shape = try boxFrom(JI_STEP_TOWER[0], JI_STEP_TOWER[1], tol, diag);
+    defer tower_shape.deinit();
+    var low = try transform.transform(talloc.allocator(), &low_shape, move, .{}, diag);
+    defer low.deinit();
+    const high_place = move.compose(&Affine.translate(.{ 0, 0, lift }).compose(&Affine.rotateAbout(JI_STEP_HINGE, vec.Y3, turn)));
+    var high = try transform.transform(talloc.allocator(), &high_shape, &high_place, .{}, diag);
+    defer high.deinit();
+    var tower = try transform.transform(talloc.allocator(), &tower_shape, move, .{}, diag);
+    defer tower.deinit();
+    var both = try solid_boolean.tests.sound(&low, &high, .@"union");
+    defer both.deinit();
+    return solid_boolean.tests.sound(&both, &tower, .@"union");
+}
+
+test "Fuzz solids: points on a top's plane in a tower standing on it and in the top, beside an edge over the top 1e-7 to 4e-6 rad off it either way, classified alike mirrored, turned and far (find ji's family)" {
+    // A low box and a high one over its edge, the high top `JI_STEP_LIFTS` over the low
+    // top's plane and turned `JI_STEP_TURNS` about y. Where the union keeps both tops
+    // (turned 1e-6 or 4e-6 the positive way) they meet at an edge on the high top's line,
+    // the low top's plane `lift` under it, and the planes meet `lift / turn` from it
+    // inward of the low top, past its far edges and the tower's footprint (20 units for
+    // the find's); elsewhere the union takes one plane for both. Each of `JI_STEP_POINTS`,
+    // `JI_STEP_ZONES` over the low top's plane, is classified alike under every move, the
+    // tower's point inside, never retried past the table (its rays met the top at their
+    // start in the sliver: `in_face.sliverOf`)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (JI_STEP_LIFTS) |lift| for (JI_STEP_TURNS) |turn| {
+        var in_place: [JI_STEP_POINTS.len][JI_STEP_ZONES.len]in_face.Place = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("lift {e}, turn {e}, move {d} ({s})\n", .{ lift, turn, m, test_moves.MOVES[m].name });
+            var solid = try jiStep(lift, turn, &move, &diag);
+            defer solid.deinit();
+            var index = try solid_query.FaceIndex.build(talloc.allocator(), &solid, &diag);
+            defer index.deinit(talloc.allocator());
+            for (JI_STEP_POINTS, 0..) |at, i| for (JI_STEP_ZONES, 0..) |zones, k| {
+                errdefer std.debug.print("the point {any}, {d} zones over\n", .{ at, zones });
+                const p = move.point(vec.add(at, .{ 0, 0, zones * tol.zone }));
+                const place = try solid_query.point_in_body.classify(talloc.allocator(), &solid, &index, p, .{}, &diag);
+                if (i == 0) try testing.expectEqual(in_face.Place.inside, place);
+                if (m == 0) in_place[i][k] = place else try testing.expectEqual(in_place[i][k], place);
+            };
+        }
+    };
 }
