@@ -1595,6 +1595,23 @@ was a plain vertex that cut the third circle itself). A line meets a circle one 
 (`lineArc`, line first). OCCT's analytic intersector likewise fixes one order for a pair of
 curve kinds and swaps its result (research/occt.md); two circles need no order.
 
+A whole circle with one vertex of its own (cut once, or welded onto another input's end)
+keeps one smooth vertex, its two arcs running from that vertex round to it. That vertex
+stands opposite the circle's own vertex (`joinAtSmooth`), a place the shape decides. Left
+where the input put it, it was whichever of the halves' ends the joins left, which the way
+the circle was given chose: a circle touched inside 3 zones from its west vertex, given
+clockwise, kept its east one, and the inner circle's own west vertex, 1.5 zones from the
+touch and 1.1e-10 inside the outer circle, cut nothing; the two pieces leaving the touch
+never parted by the zone, a half circle and a piece 1.5e-5 long, their chords read 1e-3 and
+7.5e-6 along put them in the wrong order about the touch, and the map had no face. Given
+counter-clockwise it kept its west vertex and was right (find iw, iu's family, 2026-12-11).
+Reading both pieces at one reach mended that frame and not the next: with the circle's
+pieces turned 0.3, the half circle parted from the axis through the touch above it, far
+along, and the short piece read under it at its end, so they fell in opposite half-planes
+(`Leaving.upperHalf`). The defect is the piece ending on another curve within the zone,
+which a smooth vertex alone can leave; opposite the circle's own vertex it is within the
+zone of another curve only where the circle meets that curve, and gives way to the meeting.
+
 A sketch boolean refuses, as the 3D booleans do, features of two of its sheets nearer than
 the minimum feature size, twice the zone, that do not meet: a vertex of one sheet and an
 edge of another it was not cut onto (`Overlay.nearAcrossInputs`), or an arc of one where it

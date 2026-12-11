@@ -1456,8 +1456,10 @@ test "overlay: circles missing each other by less than the zone touch at one ver
     try circle(&o, .{ 0, 1 }, 1 - 1e-6);
     try o.run();
     try testing.expectEqual(@as(usize, 5), o.points.items.len);
+    // At the top: each circle's smooth vertex stands opposite the touch, at its bottom
+    // (`Overlay.joinAtSmooth`)
     var at_top: usize = 0;
-    for (o.points.items) |p| if (@abs(p[0]) < 0.5) {
+    for (o.points.items) |p| if (@abs(p[0]) < 0.5 and p[1] > 1.5) {
         at_top += 1;
         try testing.expect(@abs(vec.length2(.{ p[0], p[1] }) - 2) <= tol.zone);
         try testing.expect(@abs(vec.distance2(.{ p[0], p[1] }, .{ 0, 1 }) - (1 - 1e-6)) <= tol.zone);

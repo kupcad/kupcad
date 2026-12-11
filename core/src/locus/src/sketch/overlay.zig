@@ -1184,7 +1184,19 @@ pub const Overlay = struct {
     /// cuts); the vertex then gone. The joined arc turns less than once, as the run of
     /// arcs it is a piece of does (`plainAlongLaps`). In order of the vertices, so the same
     /// whichever way the edges were given. Only the smooth vertices' ends are counted
-    /// (`smoothVertices`).
+    /// (`smoothVertices`). A whole circle with one vertex of its own (a cut, a weld onto
+    /// another input's end) keeps one smooth vertex, its two arcs from that vertex round to
+    /// it, and it stands opposite that vertex, a place the circle's own vertex decides:
+    /// left where its input put it, it was the sheet's seam, or whichever of a circle's
+    /// halves' ends the joins left, which the way the circle was given chooses. A circle
+    /// touched inside 3 zones from its west vertex, given clockwise, kept its east vertex:
+    /// the inner circle's own west vertex, 1.5 zones from the touch and 1.1e-10 inside the
+    /// circle, cut nothing (`Joint`), the two pieces from the touch never parted by the
+    /// zone, a half circle and a piece 1.5e-5 long ordered about the touch by their chords
+    /// 1e-3 and 7.5e-6 along, and the map had no face; given counter-clockwise it kept its
+    /// west vertex and was right (find iw, the family of iu). Opposite the vertex, the
+    /// smooth one is the zone from another curve only where the circle meets that curve
+    /// there, and gives way to the meeting (`yieldSmooth`).
     fn joinAtSmooth(self: *Overlay) Error!void {
         const smooth = try self.smoothVertices();
         if (smooth.len == 0) return;
@@ -1226,6 +1238,23 @@ pub const Overlay = struct {
             self.scratch_flags.items[out] = true;
             self.joints.items[v] = .gone;
             joined += 1;
+        }
+        // A whole circle with one vertex of its own keeps a smooth one, its two arcs from
+        // that vertex round to it: opposite the vertex, through the welded centre
+        for (smooth) |v| {
+            if (self.joints.items[v] != .smooth or ends[v].count != 2) continue;
+            const in = ends[v].arriving;
+            const out = ends[v].departing;
+            if (in == NO_VERTEX or out == NO_VERTEX or in == out) continue;
+            const gi = self.given.items[in];
+            const go = self.given.items[out];
+            if (gi.b != v or go.a != v or gi.a != go.b or self.joints.items[gi.a] != .plain or gi.input != go.input) continue;
+            const ai = gi.arc orelse continue;
+            const ao = go.arc orelse continue;
+            if (!std.meta.eql(ai, ao)) continue;
+            const a = self.point(gi.a);
+            const opposite = vec.sub2(vec.scale2(ai.c, 2), a);
+            self.points.items[v] = .{ opposite[0], opposite[1], 0 };
         }
         if (joined == 0) return;
         self.gone += joined;
