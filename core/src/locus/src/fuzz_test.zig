@@ -3349,6 +3349,18 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // outline open by 99 (`IntersectionFailed`; a planar face parallel to the plane
         // within the angular tolerance has no trace, `section.Section.face`)
         "solids 2 0 4 0 2 0 3 0 0 7 2 0 5 10 14 2 3 2 0 4 0 2 0 4 3 3 0 0 9 16 1 2 1 8 0 4 1 4 3 3 3 0 4 0 0 4 4 1 3 2 0 0 4 0 0 4 2 4 1 3 3 4 -1 8 1",
+
+        // The locus_overlay session on f546061a (iu, run 135111): a circle in halves whose
+        // smooth vertex lay exactly on another input's arc, moved whole by π/4 and (0.5,
+        // −1): the crossing there built from each half's pair in its own order fell either
+        // side of the vertex's radius, outside the half it was built with, and was lost, the
+        // map not planar (two circles' points built alike whichever comes first,
+        // `overlay.CircleMeeting`)
+        "overlay 3 2 2 5 6 3 3 19 11 3 8 4 8 21 7 6 8 20 7 4 1 1 1 0 0 2 2 1 1 0 0 4 2 0 1 6 24 0 2 11 18 1 13 18 2 5 3 8 16 3 6 7 17 4 3 2 0 4 3 1 4 1 0 4 0 1 1 3 1 4 0 1 2 0 22 17 6 1 1 0 0 2 12 3 1 0 0 2 2 6 13 4 1 4 18 6 22 6 1 0 20 1 24 14 3 3 8 5 4 1 0 3 2 0 4 3 1 4 3 1 2 2 0 3 0 1 1 8 18 5 5 18 16 4 10 6 1 0 4 7 24 0 8 9 15 3 15 11 5 18 17 3 3 3 1 1 3 1 3 0 0 4 2 1 1 3 0 3 3 0 4 3 1 1 1 1 2 0",
+
+        // The locus session on f546061a (iv, run 66130): iu's crossing at a circle's smooth
+        // vertex, turned π/2, lost alike, a face's winding −1 for 1
+        "overlay 3 2 0 24 14 6 0 0 0 0 11 9 5 2 1 1 2 2 5 16 14 1 11 2 4 7 15 8 19 17 7 21 14 2 1 3 0 1 2 0 1 2 1 1 0 1 2 0 0 2 3 20 22 3 24 4 4 17 5 3 1 2 0 1 1 1 4 1 1 2 1 5 9 24 8 3 11 2 1 23 2 19 22 3 7 13 8 1 2 1 1 2 1 1 2 0 4 0 0 4 2 1 1 5 11 13 6 1 21 7 16 18 5 19 0 5 11 14 5 1 2 0 4 2 1 3 1 0 4 3 0 3 0 1 0 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

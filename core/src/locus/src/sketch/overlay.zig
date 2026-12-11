@@ -1775,41 +1775,30 @@ pub const Overlay = struct {
     /// left a touch to the rounding of the radii: two circles on the grid touching inside,
     /// of radii √11.25 and √0.3125, came out nested by 1e-16, no vertex was made where
     /// they touch, and a sheet's face touched itself there (the nightly, 2026-11-16, run
-    /// 43773180777).
+    /// 43773180777). Each point is built from the two circles alike whichever comes first
+    /// (`meetingOfCircles`), so every pair of arcs of the same two circles asks its
+    /// exact questions (`onGivenArc`) of the same point.
     fn arcArc(self: *const Overlay, gi: Given, gj: Given, out: *[4]Vec2) Error!usize {
         const ai = gi.arc.?;
         const aj = gj.arc.?;
-        const between = vec.sub2(aj.c, ai.c);
-        const dist = vec.length2(between);
+        const meeting = meetingOfCircles(ai, aj);
+        const dist = meeting.dist;
         // Concentric within the zone: one circle, welded (`addEdge`), overlapping
         if (dist <= self.tol.zone) return 0;
         const pair = predicates.circlePair(ai.c, ai.r, aj.c, aj.r);
         if (pair != .crossing) {
-            // Along the centres from `ai`'s, the point midway between the nearest points
+            // On the line of the centres, the point midway between the nearest points
             const scale = @max(magnitude2(ai.c) + ai.r, magnitude2(aj.c) + aj.r);
             const outside = pair == .apart or pair == .touching_outside;
             const gap = if (outside) dist - (ai.r + aj.r) else @abs(ai.r - aj.r) - dist;
             if (!try self.touch(gap, scale)) return 0;
-            const x = if (outside) (ai.r + dist - aj.r) / 2 else if (ai.r >= aj.r) (ai.r + dist + aj.r) / 2 else (dist - ai.r - aj.r) / 2;
-            const p = vec.addScaled2(ai.c, vec.scale2(between, 1.0 / dist), x);
+            const p = if (outside) meeting.touchOutside() else meeting.touchInside();
             if (!self.onGivenArc(gi, p) or !self.onGivenArc(gj, p)) return 0;
             out[0] = p;
             return 1;
         }
-        // The radical line: `x` along the centres, `h` across it
-        const d2 = vec.dot2(between, between);
-        const x = (d2 + ai.r * ai.r - aj.r * aj.r) / (2 * dist);
-        const h = blk: {
-            const sum = ai.r + aj.r;
-            const diff = ai.r - aj.r;
-            break :blk @sqrt(@max((sum * sum - d2) * (d2 - diff * diff), 0)) / (2 * dist);
-        };
-        const along = vec.scale2(between, 1.0 / dist);
-        const across = Vec2{ -along[1], along[0] };
-        const foot = vec.addScaled2(ai.c, along, x);
         var n: usize = 0;
-        for ([_]f64{ h, -h }) |side| {
-            const p = vec.addScaled2(foot, across, side);
+        for (meeting.crossings()) |p| {
             if (!self.onGivenArc(gi, p) or !self.onGivenArc(gj, p)) continue;
             out[n] = p;
             n += 1;
@@ -2727,6 +2716,69 @@ fn middleOf(a: Vec2, b: Vec2, arc: Arc) Vec2 {
     const rb = vec.sub2(b, arc.c);
     const mid = vec.normalized2(vec.add2(ra, rb)) orelse vec.perp2(vec.normalized2(ra) orelse return .{ 1, 0 });
     return if (onArcStrictly(a, b, arc, vec.addScaled2(arc.c, mid, arc.r))) mid else vec.scale2(mid, -1);
+}
+
+/// Where two circles meet, built symmetrically in the two (`arcArc`): from the middle of
+/// their centres, along the unit vector between them, by terms that swapping the circles
+/// negates exactly (a difference of the same two numbers, a unit vector's components), so
+/// the points have the same bits whichever circle comes first. Built from the first
+/// circle's centre, they did not: a circle's two halves met a third circle exactly at the
+/// smooth vertex between them, each half met with the third circle on the other side, and
+/// the two builds of that crossing, 9e-16 apart, fell 3e-16 and 5e-16 either side of the vertex's
+/// radius, each outside the half it was built with; the crossing was lost and the map was
+/// not planar, the circle's seam left smooth on the third circle (the overlay fuzzer's
+/// finds iu and iv, f546061a). OCCT sets one order for a pair of curve kinds and a swap
+/// flag (research/occt.md); for two circles no order is needed.
+const CircleMeeting = struct {
+    /// The middle of the centres, the unit vector from the first centre to the second,
+    /// the centres' distance and its square, and the radii.
+    middle: Vec2,
+    along: Vec2,
+    dist: f64,
+    d2: f64,
+    r1: f64,
+    r2: f64,
+
+    /// The two crossings of crossing circles: the radical line's foot, `(r₁² − r₂²)/2d`
+    /// along from the middle, and `h` either side across, `h²` in factored form
+    /// (`arcArc`). The same two points with the circles swapped, in the other order.
+    fn crossings(self: CircleMeeting) [2]Vec2 {
+        const foot = vec.addScaled2(self.middle, self.along, (self.r1 * self.r1 - self.r2 * self.r2) / (2 * self.dist));
+        const d2 = self.d2;
+        const sum = self.r1 + self.r2;
+        const diff = self.r1 - self.r2;
+        const h = @sqrt(@max((sum * sum - d2) * (d2 - diff * diff), 0)) / (2 * self.dist);
+        const across = vec.perp2(self.along);
+        return .{ vec.addScaled2(foot, across, h), vec.addScaled2(foot, across, -h) };
+    }
+
+    /// Midway between the nearest points of circles outside each other: `(r₁ − r₂)/2`
+    /// along from the middle of the centres.
+    fn touchOutside(self: CircleMeeting) Vec2 {
+        return vec.addScaled2(self.middle, self.along, (self.r1 - self.r2) / 2);
+    }
+
+    /// Midway between the nearest points of one circle inside the other: `(r₁ + r₂)/2`
+    /// from the middle of the centres, on the larger circle's side away from its centre
+    /// (the radii differ, the centres more than the zone apart: `arcArc`).
+    fn touchInside(self: CircleMeeting) Vec2 {
+        const half = (self.r1 + self.r2) / 2;
+        return vec.addScaled2(self.middle, self.along, if (self.r1 > self.r2) half else -half);
+    }
+};
+
+/// `CircleMeeting` of two arcs' circles.
+fn meetingOfCircles(a: Arc, b: Arc) CircleMeeting {
+    const between = vec.sub2(b.c, a.c);
+    const dist = vec.length2(between);
+    return .{
+        .middle = vec.scale2(vec.add2(a.c, b.c), 0.5),
+        .along = vec.scale2(between, 1.0 / dist),
+        .dist = dist,
+        .d2 = vec.dot2(between, between),
+        .r1 = a.r,
+        .r2 = b.r,
+    };
 }
 
 /// How far `p` lies from `arc`'s circle: the measure a cut (`paramOn`) and the order

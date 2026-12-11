@@ -67,7 +67,8 @@ const clean = fuzz.clean;
 const expectSound = fuzz.expectSound;
 const expectMovedSheet = fuzz.expectMovedSheet;
 const expectMovedStep = fuzz.expectMovedStep;
-const areaOf = @import("test_helpers.zig").areaOf;
+const test_helpers = @import("test_helpers.zig");
+const areaOf = test_helpers.areaOf;
 const expectSliced = fuzz.expectSliced;
 const resultMoved = fuzz.resultMoved;
 const boxFrom = fuzz.boxFrom;
@@ -1557,6 +1558,139 @@ const IL_LINE_REACH: f64 = 0.3;
 const IL_CLOSES: f64 = 1e-9;
 const IL_QUARTERS: usize = 4;
 const IL_FAR: Vec2 = .{ 3e5, -3e5 };
+/// Find iu (the locus_overlay session on f546061a, run 135111), as the overlay fuzzer drew
+/// it: input 1's circle about (0.5, 3) of radius 0.5 in halves, its smooth vertex (0, 3)
+/// exactly on input 2's arc about (2.25, 0) of radius 3.75, which crosses the circle there
+/// and again at (144/193, 663/193). Moved whole as the fuzzer moved it (`IU_TURN`, then
+/// `IU_SHIFT`), the two builds of the crossing at the smooth vertex fell either side of its
+/// radius, each outside the half it was built with, and the map lost it: Euler's count 0
+/// for two components.
+const IU_ARRANGEMENT = [3][]const overlay_mod.InputEdge{
+    &.{
+        .{ .a = .{ 1.5, 0.75 }, .b = .{ 4.75, 2.75 } },
+        .{ .a = .{ 4.75, 2.75 }, .b = .{ 2, 1 }, .arc = .{ .c = .{ 2.5, 3.25 }, .r = 2.3048861143232218, .ccw = false } },
+        .{ .a = .{ 2, 1 }, .b = .{ 5.25, 1.75 } },
+        .{ .a = .{ 5.25, 1.75 }, .b = .{ 2, 5 }, .arc = .{ .c = .{ 5.25, 5 }, .r = 3.25, .ccw = false } },
+        .{ .a = .{ 2, 5 }, .b = .{ 1.5, 0.75 } },
+        .{ .a = .{ 6, 0 }, .b = .{ 2.7500000000000004, 4.5 } },
+        .{ .a = .{ 2.7500000000000004, 4.5 }, .b = .{ 3.25, 4.5 } },
+        .{ .a = .{ 3.25, 4.5 }, .b = .{ 1.25, 0.75 } },
+        .{ .a = .{ 1.25, 0.75 }, .b = .{ 4, 0.75 } },
+        .{ .a = .{ 4, 0.75 }, .b = .{ 1.75, 4.25 }, .arc = .{ .c = .{ 1.125, 1.375 }, .r = 2.942150573984955, .ccw = true } },
+        .{ .a = .{ 1.75, 4.25 }, .b = .{ 6, 0 } },
+    },
+    &.{
+        .{ .a = .{ 6, 4.25 }, .b = .{ 5.5, 3.75 }, .arc = .{ .c = .{ 5.5, 4.25 }, .r = 0.5, .ccw = false } },
+        .{ .a = .{ 5.5, 3.75 }, .b = .{ 5, 4.25 }, .arc = .{ .c = .{ 5.5, 4.25 }, .r = 0.5, .ccw = false } },
+        .{ .a = .{ 5, 4.25 }, .b = .{ 5.5, 4.75 }, .arc = .{ .c = .{ 5.5, 4.25 }, .r = 0.5, .ccw = false } },
+        .{ .a = .{ 5.5, 4.75 }, .b = .{ 6, 4.25 }, .arc = .{ .c = .{ 5.5, 4.25 }, .r = 0.5, .ccw = false } },
+        .{ .a = .{ 1, 3 }, .b = .{ 0, 3 }, .arc = .{ .c = .{ 0.5, 3 }, .r = 0.5, .ccw = false } },
+        .{ .a = .{ 0, 3 }, .b = .{ 1, 3 }, .arc = .{ .c = .{ 0.5, 3 }, .r = 0.5, .ccw = false } },
+    },
+    &.{
+        .{ .a = .{ 3.2500000000000004, 1 }, .b = .{ 1, 4.5 } },
+        .{ .a = .{ 1, 4.5 }, .b = .{ 5.500000000000001, 1.5 } },
+        .{ .a = .{ 5.500000000000001, 1.5 }, .b = .{ 5e-324, 5 } },
+        .{ .a = .{ 5e-324, 5 }, .b = .{ 6, 3.5 } },
+        .{ .a = .{ 6, 3.5 }, .b = .{ 0.75, 2 } },
+        .{ .a = .{ 0.75, 2 }, .b = .{ 3.2500000000000004, 1 } },
+        .{ .a = .{ 4.5, 1.25 }, .b = .{ 4.5, 4 } },
+        .{ .a = .{ 4.5, 4 }, .b = .{ 2.5000000000000004, 1.5 }, .arc = .{ .c = .{ 4.75, 1.7500000000000002 }, .r = 2.2638462845343543, .ccw = true } },
+        .{ .a = .{ 2.5000000000000004, 1.5 }, .b = .{ 0, 1 } },
+        .{ .a = .{ 0, 1 }, .b = .{ 6, 0 } },
+        .{ .a = .{ 6, 0 }, .b = .{ 2.25, 3.75 }, .arc = .{ .c = .{ 2.25, 0 }, .r = 3.75, .ccw = false } },
+        .{ .a = .{ 2.25, 3.75 }, .b = .{ 3.75, 2.75 } },
+        .{ .a = .{ 3.75, 2.75 }, .b = .{ 4.5, 4.25 } },
+        .{ .a = .{ 4.5, 4.25 }, .b = .{ 4.5, 1.25 }, .arc = .{ .c = .{ 3.75, 2.75 }, .r = 1.6770509831248424, .ccw = true } },
+    },
+};
+const IU_TURN: f64 = std.math.pi / 4.0;
+const IU_SHIFT: Vec2 = .{ 0.5, -1 };
+/// Find iv (the locus session on f546061a, run 66130), as the overlay fuzzer drew it:
+/// input 0's circle about (6, 3.5) of radius 0.25 in halves, its smooth vertex (5.75, 3.5)
+/// exactly on input 1's arc about (4.875, 1.375) of radius √5.28125, which crosses the
+/// circle there. Moved whole as the fuzzer moved it (`IV_TURN`, then `IU_SHIFT`), iu's
+/// crossing lost, a face's winding −1 where the input's edges make it 1.
+const IV_ARRANGEMENT = [3][]const overlay_mod.InputEdge{
+    &.{
+        .{ .a = .{ 6.25, 3.5 }, .b = .{ 5.75, 3.5 }, .arc = .{ .c = .{ 6, 3.5 }, .r = 0.25, .ccw = false } },
+        .{ .a = .{ 5.75, 3.5 }, .b = .{ 6.25, 3.5 }, .arc = .{ .c = .{ 6, 3.5 }, .r = 0.25, .ccw = false } },
+        .{ .a = .{ 3.75, 2.25 }, .b = .{ 2.75, 3.25 }, .arc = .{ .c = .{ 2.75, 2.25 }, .r = 1, .ccw = true } },
+        .{ .a = .{ 2.75, 3.25 }, .b = .{ 1.75, 2.25 }, .arc = .{ .c = .{ 2.75, 2.25 }, .r = 1, .ccw = true } },
+        .{ .a = .{ 1.75, 2.25 }, .b = .{ 2.75, 1.25 }, .arc = .{ .c = .{ 2.75, 2.25 }, .r = 1, .ccw = true } },
+        .{ .a = .{ 2.75, 1.25 }, .b = .{ 3.75, 2.25 }, .arc = .{ .c = .{ 2.75, 2.25 }, .r = 1, .ccw = true } },
+    },
+    &.{
+        .{ .a = .{ 4.000000000000001, 3.5 }, .b = .{ 2.75, 0.5 }, .arc = .{ .c = .{ 4.875, 1.3749999999999996 }, .r = 2.2980970388562794, .ccw = false } },
+        .{ .a = .{ 2.75, 0.5 }, .b = .{ 1.75, 3.75 }, .arc = .{ .c = .{ 1.4375, 1.875 }, .r = 1.9008632907181937, .ccw = false } },
+        .{ .a = .{ 1.75, 3.75 }, .b = .{ 4.75, 4.25 }, .arc = .{ .c = .{ 3.125, 4.75 }, .r = 1.7001838135919305, .ccw = true } },
+        .{ .a = .{ 4.75, 4.25 }, .b = .{ 5.25, 3.5 }, .arc = .{ .c = .{ 4.625, 3.625 }, .r = 0.6373774391990981, .ccw = true } },
+        .{ .a = .{ 5.25, 3.5 }, .b = .{ 4.000000000000001, 3.5 } },
+        .{ .a = .{ 5, 5.5 }, .b = .{ 6, 1 }, .arc = .{ .c = .{ 6.625, 3.5 }, .r = 2.576941016011038, .ccw = false } },
+        .{ .a = .{ 6, 1 }, .b = .{ 4.25, 1.25 }, .arc = .{ .c = .{ 5.1875, 1.5625 }, .r = 0.9882117688026185, .ccw = true } },
+        .{ .a = .{ 4.25, 1.25 }, .b = .{ 5, 5.5 } },
+    },
+    &.{
+        .{ .a = .{ 2.25, 6 }, .b = .{ 0.75, 2.75 }, .arc = .{ .c = .{ 2.3125, 4 }, .r = 2.000976324197765, .ccw = true } },
+        .{ .a = .{ 0.75, 2.75 }, .b = .{ 0.25, 5.75 }, .arc = .{ .c = .{ -0.25, 4.125 }, .r = 1.7001838135919305, .ccw = true } },
+        .{ .a = .{ 0.25, 5.75 }, .b = .{ 4.75, 5.5 }, .arc = .{ .c = .{ 2.5625, 6.75 }, .r = 2.5194555463432966, .ccw = false } },
+        .{ .a = .{ 4.75, 5.5 }, .b = .{ 1.75, 3.25 } },
+        .{ .a = .{ 1.75, 3.25 }, .b = .{ 2.25, 6 } },
+        .{ .a = .{ 2.75, 3.25 }, .b = .{ 0.25, 5.25 }, .arc = .{ .c = .{ 1, 3.625 }, .r = 1.7897276329095442, .ccw = false } },
+        .{ .a = .{ 0.25, 5.25 }, .b = .{ 4, 4.5 } },
+        .{ .a = .{ 4, 4.5 }, .b = .{ 4.75, 0 } },
+        .{ .a = .{ 4.75, 0 }, .b = .{ 2.75, 3.5 } },
+        .{ .a = .{ 2.75, 3.5 }, .b = .{ 2.75, 3.25 } },
+    },
+};
+const IV_TURN: f64 = std.math.pi / 2.0;
+/// The family of finds iu and iv: a circle given in pieces (`IuSeam`) whose vertex lies
+/// on a second curve (`IuCrosser`): the finds' own two pairs (iu's circle in halves and
+/// the arc through its vertex, closed by its chord; iv's likewise), and the unit circle in
+/// halves or quarters either way round, met at its west point by a circle crossing it
+/// (3-4-5 triangles, exact) or touching it outside, at its north point (a vertex of the
+/// quarters only) by a crossing circle, and at its west point by a crossing circle given
+/// in halves split there (a vertex both circles end at, plain). Each crosser of the unit
+/// circle also turned about its centre so the meeting lies `IU_NEAR_ZONES` zones along it
+/// from the vertex. Then every placement: mirrored in x or not, turned by each of
+/// `IU_TURNS` (twenty-fourths of a turn, and the fuzzer's turns) or an exact quarter turn
+/// (`IU_QUARTERS`), shifted by each of `IU_SHIFTS`, the two in either order. A touch
+/// inside off the vertex, a smooth vertex of the inner circle left within the zone of the
+/// outer one, is ordered about the touch by its sample past its end (the open find
+/// reported with iu): not drawn here.
+const IuSeam = struct { c: Vec2, r: f64, pieces: usize, ccw: bool, from: Vec2 };
+const IuCrosser = struct { c: Vec2, r: f64, ccw: bool = true, arc: ?[2]Vec2 = null, split_at_meeting: bool = false, touch: bool = false };
+const IuCase = struct { seam: IuSeam, crosser: IuCrosser, meets: Vec2, near: bool };
+const IU_CASES = blk: {
+    var cases: []const IuCase = &.{
+        // Find iu's pair, and find iv's
+        .{ .seam = .{ .c = .{ 0.5, 3 }, .r = 0.5, .pieces = 2, .ccw = false, .from = .{ 1, 3 } }, .crosser = .{ .c = .{ 2.25, 0 }, .r = 3.75, .ccw = false, .arc = .{ .{ 6, 0 }, .{ 2.25, 3.75 } } }, .meets = .{ 0, 3 }, .near = false },
+        .{ .seam = .{ .c = .{ 6, 3.5 }, .r = 0.25, .pieces = 2, .ccw = false, .from = .{ 6.25, 3.5 } }, .crosser = .{ .c = .{ 4.875, 1.375 }, .r = IV_RADIUS, .ccw = false, .arc = .{ .{ 4, 3.5 }, .{ 2.75, 0.5 } } }, .meets = .{ 5.75, 3.5 }, .near = false },
+    };
+    for ([_]usize{ 2, 4 }) |pieces| for ([_]bool{ true, false }) |ccw| {
+        const seam: IuSeam = .{ .c = .{ 0, 0 }, .r = 1, .pieces = pieces, .ccw = ccw, .from = .{ 1, 0 } };
+        cases = cases ++ [_]IuCase{
+            .{ .seam = seam, .crosser = .{ .c = .{ 2, 4 }, .r = 5 }, .meets = .{ -1, 0 }, .near = true },
+            .{ .seam = seam, .crosser = .{ .c = .{ -3, 0 }, .r = 2, .touch = true }, .meets = .{ -1, 0 }, .near = true },
+            .{ .seam = seam, .crosser = .{ .c = .{ -0.5, 0 }, .r = 0.5, .touch = true }, .meets = .{ -1, 0 }, .near = false },
+            .{ .seam = seam, .crosser = .{ .c = .{ 4, 4 }, .r = 5 }, .meets = .{ 0, 1 }, .near = true },
+            .{ .seam = seam, .crosser = .{ .c = .{ 2, 4 }, .r = 5, .split_at_meeting = true }, .meets = .{ -1, 0 }, .near = true },
+        };
+    };
+    break :blk cases[0..cases.len].*;
+};
+/// Find iv's crossing circle's radius, √5.28125: through (4, 3.5), (2.75, 0.5) and the
+/// circle's vertex (5.75, 3.5) exactly.
+const IV_RADIUS: f64 = 2.2980970388562794;
+const IU_NEAR_ZONES = [_]f64{ 0, 0.5, 3 };
+const IU_TURN_STEPS: usize = 24;
+const IU_TURNS = [_]f64{ 0.3, 1e-6 };
+/// The exact quarter turns, by their cosine and sine.
+const IU_QUARTERS = [_]Vec2{ .{ 0, 1 }, .{ -1, 0 }, .{ 0, -1 } };
+const IU_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 0.5, -1 }, .{ 1e3, -2e3 }, .{ 3e5, -3e5 } };
+/// How far out a touch's count is compared: the move's rounding δ at the shift turns a
+/// touch into two crossings √(2rδ) apart, past the zone 3e5 out (`expectArrangementMovedWhole`).
+const IU_TOUCH_COUNTED_WITHIN: f64 = 1e4;
 /// Find in (the locus_solids session on 38602144, run 184408), as the solids fuzzer drew
 /// it: the box over `IN_BOX` turned `IN_TURN` about z through the grid's middle, and the
 /// hull of `IN_HULL` moved `IN_HULL_MOVE` and nudged `IN_HULL_NUDGE`. The hull's edge from
@@ -1960,6 +2094,115 @@ test "Fuzz overlay: arcs of one circle joined at smooth vertices weigh their own
         }
         const inputs = [2][]const overlay_mod.InputEdge{ run_edges[0..n], crosser_edges[0..m] };
         try expectOverlayOracle(inputs[0..if (m == 0) 1 else 2]);
+    };
+}
+
+/// A rigid placement of find iu's family: mirrored in x, then turned by `turn` (cosine and
+/// sine), then shifted by `at`.
+const IuPlacement = struct {
+    mirrored: bool,
+    turn: Vec2,
+    at: Vec2,
+
+    fn point(self: IuPlacement, p: Vec2) Vec2 {
+        const q: Vec2 = if (self.mirrored) .{ -p[0], p[1] } else p;
+        return test_helpers.movedPoint(q, self.turn, self.at);
+    }
+
+    fn edge(self: IuPlacement, e: overlay_mod.InputEdge) overlay_mod.InputEdge {
+        var placed: overlay_mod.InputEdge = .{ .a = self.point(e.a), .b = self.point(e.b) };
+        if (e.arc) |arc| placed.arc = .{ .c = self.point(arc.c), .r = arc.r, .ccw = arc.ccw != self.mirrored };
+        return placed;
+    }
+};
+
+/// The overlay of `inputs` placed by `placed`, checked by the oracle (`expectOverlayOracle`):
+/// its vertices, edges and faces.
+fn iuCounts(inputs: []const []const overlay_mod.InputEdge, placed: IuPlacement) ![3]usize {
+    var o = overlay_mod.Overlay.init(talloc.allocator(), tol);
+    defer o.deinit();
+    var own_area: [8]f64 = @splat(0);
+    var perimeter: [8]f64 = @splat(0);
+    var given: [8][16]overlay_mod.InputEdge = undefined;
+    var moved: [8][]const overlay_mod.InputEdge = undefined;
+    for (inputs, 0..) |edges_k, k| {
+        _ = try o.addInput();
+        for (edges_k, 0..) |e, i| {
+            given[k][i] = placed.edge(e);
+            try o.addEdge(given[k][i]);
+            own_area[k] += greenTerm(given[k][i], given[k][0].a) / 2;
+            perimeter[k] += edgeLength(given[k][i]);
+        }
+        moved[k] = given[k][0..edges_k.len];
+    }
+    try o.run();
+    try expectWeighed(&o, own_area[0..inputs.len], perimeter[0..inputs.len]);
+    try expectLabels(&o, moved[0..inputs.len]);
+    return .{ o.points.items.len, o.edges.items.len, o.faces.items.len };
+}
+
+test "Fuzz overlay: a circle's halves crossed by another circle exactly at their smooth vertex keep the crossing moved whole, the map planar and labelled as in place (find iu)" {
+    talloc.begin();
+    defer talloc.end();
+    const in_place = try iuCounts(&IU_ARRANGEMENT, .{ .mirrored = false, .turn = .{ 1, 0 }, .at = .{ 0, 0 } });
+    const moved = try iuCounts(&IU_ARRANGEMENT, .{ .mirrored = false, .turn = .{ @cos(IU_TURN), @sin(IU_TURN) }, .at = IU_SHIFT });
+    try testing.expectEqual(in_place, moved);
+}
+
+test "Fuzz overlay: a circle's halves crossed by another circle exactly at their smooth vertex keep the crossing turned a quarter, a face labelled as in place (find iv)" {
+    talloc.begin();
+    defer talloc.end();
+    const in_place = try iuCounts(&IV_ARRANGEMENT, .{ .mirrored = false, .turn = .{ 1, 0 }, .at = .{ 0, 0 } });
+    const moved = try iuCounts(&IV_ARRANGEMENT, .{ .mirrored = false, .turn = .{ @cos(IV_TURN), @sin(IV_TURN) }, .at = IU_SHIFT });
+    try testing.expectEqual(in_place, moved);
+}
+
+test "Fuzz overlay: a circle in pieces crossed or touched by another curve at a vertex between its pieces or near it is one map in every placement, mirrored, turned, far and either first (finds iu and iv's family)" {
+    talloc.begin();
+    defer talloc.end();
+    var seam_edges: [4]overlay_mod.InputEdge = undefined;
+    var crosser_edges: [2]overlay_mod.InputEdge = undefined;
+    for (IU_CASES, 0..) |case, kind| for (IU_NEAR_ZONES) |near| {
+        if (!case.near and near != 0) continue;
+        const seam = case.seam;
+        // The circle's pieces from `from`, its points exact where they are on the grid
+        const start = vec.sub2(seam.from, seam.c);
+        for (0..seam.pieces) |k| {
+            var ends: [2]Vec2 = undefined;
+            for (&ends, [2]usize{ k, k + 1 }) |*p, at| {
+                const angle = 2 * std.math.pi * @as(f64, @floatFromInt(at % seam.pieces)) / @as(f64, @floatFromInt(seam.pieces));
+                const turned = test_helpers.movedPoint(start, .{ @round(@cos(angle)), @round(@sin(angle)) }, seam.c);
+                p.* = turned;
+            }
+            const arc: overlay_mod.Arc = .{ .c = seam.c, .r = seam.r, .ccw = seam.ccw };
+            seam_edges[k] = if (seam.ccw) .{ .a = ends[0], .b = ends[1], .arc = arc } else .{ .a = ends[1], .b = ends[0], .arc = arc };
+        }
+        // The crosser turned about the circle's centre by `near` zones along the circle
+        const angle = near * tol.zone / seam.r;
+        const spin: Vec2 = .{ @cos(angle), @sin(angle) };
+        const shape = case.crosser;
+        const c = test_helpers.movedPoint(vec.sub2(shape.c, seam.c), spin, seam.c);
+        const arc: overlay_mod.Arc = .{ .c = c, .r = shape.r, .ccw = shape.ccw };
+        if (shape.arc) |ends| {
+            crosser_edges = .{ .{ .a = ends[0], .b = ends[1], .arc = arc }, .{ .a = ends[1], .b = ends[0] } };
+        } else {
+            const meet = test_helpers.movedPoint(vec.sub2(case.meets, seam.c), spin, seam.c);
+            const split = if (shape.split_at_meeting) meet else vec.add2(c, .{ shape.r, 0 });
+            const opposite = vec.sub2(vec.scale2(c, 2), split);
+            crosser_edges = .{ .{ .a = split, .b = opposite, .arc = arc }, .{ .a = opposite, .b = split, .arc = arc } };
+        }
+        var reference: ?[3]usize = null;
+        for ([_]bool{ false, true }) |crosser_first| for ([_]bool{ false, true }) |mirrored| for (0..IU_TURN_STEPS + IU_TURNS.len + IU_QUARTERS.len) |t| for (IU_SHIFTS) |at| {
+            const by: Vec2 = if (t < IU_TURN_STEPS) turn: {
+                const turn = 2 * std.math.pi * @as(f64, @floatFromInt(t)) / IU_TURN_STEPS;
+                break :turn .{ @cos(turn), @sin(turn) };
+            } else if (t < IU_TURN_STEPS + IU_TURNS.len) .{ @cos(IU_TURNS[t - IU_TURN_STEPS]), @sin(IU_TURNS[t - IU_TURN_STEPS]) } else IU_QUARTERS[t - IU_TURN_STEPS - IU_TURNS.len];
+            errdefer std.debug.print("case {d}, {d} zones off, crosser first {}, mirrored {}, turn {d} ({any}), at {any}\n", .{ kind, near, crosser_first, mirrored, t, by, at });
+            const inputs: [2][]const overlay_mod.InputEdge = if (crosser_first) .{ &crosser_edges, seam_edges[0..seam.pieces] } else .{ seam_edges[0..seam.pieces], &crosser_edges };
+            const counts = try iuCounts(&inputs, .{ .mirrored = mirrored, .turn = by, .at = at });
+            if (shape.touch and vec.length2(at) > IU_TOUCH_COUNTED_WITHIN) continue;
+            if (reference) |r| try testing.expectEqual(r, counts) else reference = counts;
+        };
     };
 }
 

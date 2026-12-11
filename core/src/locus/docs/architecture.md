@@ -1576,6 +1576,25 @@ every vertex smooth) is told the same from whichever arc it is walked, and its v
 then cut its pieces over each other as any outline's do. A sheet's runs turn once at most,
 so its seams stay smooth.
 
+A crossing or a touch on the radius through a smooth vertex is found by whichever of the
+vertex's two arcs holds it (`onGivenArc`, exact): the radii through the arcs' ends part
+the turn between them, so one point is held by one arc, or by both on the radius itself.
+That holds only where both arcs are asked of one point. Two circles' meeting is a
+construction, and it is built from the two circles alike whichever comes first
+(`overlay.CircleMeeting`: from the middle of the centres, by terms a swap negates exactly),
+so that every pair of arcs of the same two circles builds the same bits. Built from the
+first circle's centre, in the order the broad phase met each pair (the boxes' least x,
+which a turn changes), a circle's halves met a third circle exactly at their smooth vertex,
+one half met as the first of its pair and the other as the second; the two builds, 9e-16
+apart, fell 3e-16 and 5e-16 either side of the vertex's radius, each outside the half it
+was built with, both by orders of magnitude inside D27's band and the zone, and the
+crossing was lost: the vertex stayed smooth on the third circle, the map lost two faces
+(Euler's count 0 for two components) and a face's winding read −1 for 1 (the overlay
+fuzzer's finds iu and iv on f546061a, turned π/4 and π/2; since fce66667, where the seam
+was a plain vertex that cut the third circle itself). A line meets a circle one way only
+(`lineArc`, line first). OCCT's analytic intersector likewise fixes one order for a pair of
+curve kinds and swaps its result (research/occt.md); two circles need no order.
+
 A sketch boolean refuses, as the 3D booleans do, features of two of its sheets nearer than
 the minimum feature size, twice the zone, that do not meet: a vertex of one sheet and an
 edge of another it was not cut onto (`Overlay.nearAcrossInputs`), or an arc of one where it
