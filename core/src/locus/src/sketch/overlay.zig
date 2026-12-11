@@ -2587,26 +2587,33 @@ pub const Leaving = struct {
     /// through `v`, an arc's sample taken farther along until it parts from the axis
     /// (`farther`), as two curves' samples are; a line within the zone by its far end's
     /// side, exact. An arc that does not part from the axis by its middle is read as the
-    /// cuts read it (D26), as `endSide` reads it against a line along the axis: by its far
-    /// end's side where that is past the zone, else by its stored circle's height over
-    /// `v` at the reach the samples got to (within its rounding, by the way the curve
-    /// bends). One rule for every arc within the zone, the first sample's included: a
-    /// sample within its rounding of the axis was put in its half by the bend at once,
-    /// and the same stored circle with its sample a rounding off the axis by the circle,
-    /// the opposite half (the audit of 2026-12-06, D2). Not by the samples, on the circle
-    /// through the welded ends (`throughEnds`), which says nothing there: an arc tangent
-    /// to a side at a vertex, cut 0.006 on at a vertex welded 9.1e-6 off its circle
-    /// towards the side, left the vertex under the side and crossed back over it by its
-    /// middle, within the zone all the way; its middle sample's rounding put it under the
-    /// side, `endSide` over it at its other end, and the lens between them was walked
-    /// twisted (the 2D chain fuzzer's find hy on 4756264c: an offset's windings wrong
-    /// across 399 edges). Nor by the circle's rise from its point under `v`: with `v`
-    /// welded 5.1e-6 over a circle of radius 29.9, that rose 1.5e-10 while the circle lay
-    /// under the axis all along the piece, its end 1.04e-5 under it; the arc leaving west
-    /// went into the upper half, a line on the axis west into the lower, and the side
-    /// between them put the line first: a map of genus one, planar mirrored (D1). Nor by
-    /// its tangent at `v` alone: at a circle's top, the tangent's slope a rounding, the
-    /// circle falls 9e-6 over the reach (find dz's family turned 3π/4).
+    /// cuts read it (D26), as `endSide` reads it against a line along the axis as long as
+    /// it, east or west as its far end lies: by its far end's side of the axis, and by the
+    /// line's far end's side of its stored circle, each where past the zone (both, as two
+    /// curves of one length are, nothing where they disagree). Where neither is, the cuts
+    /// read the arc as on the axis and its samples decide, within their rounding by the
+    /// way it bends, as `leavingSide` reads two curves that have not parted: the half and
+    /// the order within a half are one reading. Read apart, they put two short pieces in
+    /// halves their order did not: from one crossing, an arc's piece 1.13 zones long to a
+    /// vertex on another circle 0.92 zones off its own, and that circle's piece 1.18 zones
+    /// long to a vertex on the first circle, their circles' tangents 54° the other way
+    /// round from their chords; with the x axis between, each went in its half by its
+    /// stored circle's rise over the reach (3.9e-6 and −1.1e-6, within the zone, which no
+    /// cut reads), and would have been ordered within one by its samples (`endSide`: each
+    /// end within the zone of the other's circle), a map of genus one; an offset's band
+    /// wound wrong kept 0.049 of area outside the sheet (the 2D chain fuzzer's find jf on
+    /// ac081269; since hy's rule, f51999af). Not by the samples where the stored
+    /// circle parts from the axis: an arc tangent to a side at a vertex, cut 0.006 on at a
+    /// vertex welded 9.1e-6 off its circle towards the side, left the vertex under the
+    /// side and crossed back over it by its middle, within the zone all the way, while its
+    /// circle rose 1.8e-5 over the side by its end; its middle sample's rounding put it
+    /// under the side, `endSide` over it at the side's end, and the lens between them was
+    /// walked twisted (find hy on 4756264c: an offset's windings wrong across 399 edges).
+    /// Nor by the circle's rise from its point under `v`: with `v` welded 5.1e-6 over a
+    /// circle of radius 29.9, that rose 1.5e-10 while the circle lay under the axis all
+    /// along the piece, its end 1.04e-5 under it; the arc leaving west went into the upper
+    /// half, a line on the axis west into the lower, and the side between them put the
+    /// line first: a map of genus one, planar mirrored (the audit of 2026-12-06, D1).
     fn upperHalf(self: Leaving, v: Vec2) bool {
         var x = self;
         while (true) {
@@ -2616,19 +2623,13 @@ pub const Leaving = struct {
                 x = f;
                 continue;
             }
-            const arc = x.stored orelse return d[1] > 0 or (d[1] == 0 and d[0] > 0);
-            const end = x.end[1] - v[1];
-            if (@abs(end) > x.zone) return end > 0;
-            // The stored circle's height over `v` at the reach: its rise from the angle of
-            // `v` about its centre, `r·(sin(θ + φ) − sin θ)` as a product, which has no
-            // cancellation, and the height of that point of the circle over `v`,
-            // `(r − |v − c|)·sin θ`
-            const at = trig.atan2(v[1] - arc.c[1], v[0] - arc.c[0]);
-            const turn = (if (arc.ccw) x.reach else -x.reach) / arc.r;
-            const rise = 2 * arc.r * @cos(at + turn / 2) * @sin(turn / 2);
-            const height = rise + (arc.r - vec.distance2(v, arc.c)) * @sin(at);
-            if (@abs(height) <= x.rounding) return (d[0] > 0) == (bendSign(x) > 0);
-            return height > 0;
+            if (x.stored == null) return d[1] > 0 or (d[1] == 0 and d[0] > 0);
+            const east = x.end[0] > v[0];
+            var axis = leaving(v, .{ if (east) v[0] + x.length else v[0] - x.length, v[1] }, null, x.zone);
+            axis.length = x.length;
+            if (endSide(v, x, axis)) |side| return (side > 0) != east;
+            if (@abs(d[1]) <= x.rounding) return (d[0] > 0) == (bendSign(x) > 0);
+            return d[1] > 0;
         }
     }
 };

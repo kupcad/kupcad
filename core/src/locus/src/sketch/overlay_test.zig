@@ -417,6 +417,26 @@ const ARRANGED = [_]struct { v: Vec2, curves: [5]ArrangedCurve }{
 const HY_STORED: overlay.Arc = .{ .c = .{ 0.15, 9999.999998875 }, .r = 1e4, .ccw = true };
 const HY_STORED_END: f64 = 0.4;
 
+/// Find jf's three circles (the 2D chain fuzzer's find jf on ac081269, a union shrunk 0.5
+/// with round joins): an arc of the sheet about (−2, 4), the band's offset of another about
+/// (1, 4) and a round join's circle about (0, 3 − √3), crossing pairwise 1.06 to 1.18 zones
+/// apart near (0.4854, 1.3879). The join's radius grown `JF_JOIN_STEPS` zones puts each
+/// crossing about 2 or 1.4 zones off the circle it is not on (cut nowhere), 0.9 to 1 zones
+/// (every crossing cut onto the third circle), within the zone of the other two (welded,
+/// or at one point), or as in the find (0): two crossings within the zone of the third
+/// circle and the first 1.025 zones off it. Each turned every `1/JF_TURNS` of a turn (the
+/// find's frame had the x axis through the first crossing between each of its two pieces'
+/// tangent and its chord), mirrored, shifted by `JF_SHIFTS`, and given in either order.
+const JF_CENTRES = [3]Vec2{ .{ -2, 4 }, .{ 1, 4 }, .{ 0, 1.2679491924311228 } };
+const JF_RADII = [3]f64{ 3.605551275463989, 2.6622776601683795, 0.5 };
+const JF_JOIN_STEPS = [_]f64{ -3, -2.5, -2, -1.5, -1, -0.5, 0, 0.5, 1 };
+/// The step at which every crossing lies within the zone of the third circle and none of
+/// another: the cut passes never settle, refused `TooMany` in every frame (find hk's class,
+/// a cluster below the feature size; Leo 2026-12-05, M5).
+const JF_UNSETTLED: f64 = -2;
+const JF_TURNS: usize = 24;
+const JF_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
+
 /// A closed polygon as one input's edges, in the order given (counter-clockwise for a
 /// region, clockwise for a hole).
 fn polygon(o: *Overlay, points: []const Vec2) !void {
@@ -1785,6 +1805,54 @@ test "overlay: three curves crossing pairwise near one point, the line moved thr
     }
 }
 
+/// Find jf's circles (`JF_CENTRES`), the join's radius grown `step` zones, each a circle of
+/// its own input in two counter-clockwise halves (the inputs the other way round when
+/// `reversed`), mirrored in the y axis when `mirrored`, then turned by `turn` and shifted by
+/// `shift`.
+fn jfCircles(o: *Overlay, step: f64, turn: Vec2, shift: Vec2, mirrored: bool, reversed: bool) !void {
+    for (0..JF_CENTRES.len) |k| {
+        const i = if (reversed) JF_CENTRES.len - 1 - k else k;
+        const c = JF_CENTRES[i];
+        const r = if (i == JF_CENTRES.len - 1) JF_RADII[i] + step * tol.zone else JF_RADII[i];
+        const east = Vec2{ c[0] + r, c[1] };
+        const west = Vec2{ c[0] - r, c[1] };
+        _ = try o.addInput();
+        for ([_]overlay.InputEdge{
+            .{ .a = east, .b = west, .arc = .{ .c = c, .r = r, .ccw = true } },
+            .{ .a = west, .b = east, .arc = .{ .c = c, .r = r, .ccw = true } },
+        }) |e| try o.addEdge(movedEdge(if (mirrored) mirroredEdge(e) else e, turn, shift));
+    }
+}
+
+test "overlay: three circles crossing pairwise near one point, the third's radius through every regime, are planar alike turned all round, mirrored, far out and in either order (find jf's family)" {
+    // Find jf: in the find's frame the first crossing's two pieces, 1.13 and 1.18 zones long
+    // and each ending on the other's circle, left it by their circles' tangents 54° the other
+    // way round from their chords, and the x axis through it lay between: each was put in
+    // its half by its stored circle (`Leaving.upperHalf`), the two in the halves opposite
+    // their chords', while the order within a half reads their samples (`endSide`: each end
+    // within the zone of the other's circle), a map of genus one in 48 of the 192 frames. A
+    // piece within the zone of the axis goes in its half as `endSide` reads it against a
+    // line along the axis as long as it, the samples deciding where that does not. Each
+    // step's frames are alike: the same faces, or refused alike where the cuts never settle
+    for (JF_JOIN_STEPS) |step| {
+        var first: ?usize = null;
+        for (0..JF_TURNS) |k| for ([_]bool{ false, true }) |mirrored| for (JF_SHIFTS) |shift| for ([_]bool{ false, true }) |reversed| {
+            errdefer std.debug.print("the join grown {d} zones, turned {d}/{d}, mirrored {}, shifted {any}, reversed {}\n", .{ step, k, JF_TURNS, mirrored, shift, reversed });
+            const angle = 2 * PI * @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(JF_TURNS));
+            var o = Overlay.init(talloc.allocator(), tol);
+            defer o.deinit();
+            try jfCircles(&o, step, .{ @cos(angle), @sin(angle) }, shift, mirrored, reversed);
+            if (step == JF_UNSETTLED) {
+                try testing.expectError(error.TooMany, o.run());
+                continue;
+            }
+            try o.run();
+            try expectPlanar(&o);
+            if (first) |faces| try testing.expectEqual(faces, o.faces.items.len) else first = o.faces.items.len;
+        };
+    }
+}
+
 /// The tangent family's arrangement: the larger circle (input 0, counter-clockwise), the
 /// smaller of variant `small` (input 1, clockwise) and the island with its west vertex
 /// `rise` above the tangent height (input 2, clockwise), mirrored in the y axis when
@@ -2422,15 +2490,18 @@ fn hyStoredEnd(rise: f64) Vec2 {
     return .{ HY_STORED_END, HY_STORED.c[1] - @sqrt(HY_STORED.r * HY_STORED.r - dx * dx) + rise };
 }
 
-test "overlay: an arc that never parts from the x axis is put in one half by its stored circle, its first sample on the axis to rounding or a rounding off it (the audit of 2026-12-06, D2)" {
+test "overlay: an arc that never parts from the x axis is put in one half by its samples, the stored circle within the zone, its first sample on the axis to rounding or a rounding off it (the audit of 2026-12-06, D2)" {
     // `Leaving.upperHalf` put an arc whose first sample (on the circle through its welded
     // ends) lay within its rounding of the axis in its half by its bend, and one whose
     // sample lay a rounding off it, by the same stored circle: the opposite halves. The
     // far end raised so that the circle through the ends crosses the axis at the first
     // sample, stepped by doubles until the sample is within its rounding of it, and 4e-7
-    // more: the stored circle under the axis past the arc's middle, both arcs leave in
-    // the lower half, after a line leaving 1° under east; mirrored in y, both in the upper
-    // half, before a line 1° over east
+    // more. The stored circle lies under the axis by 1.1e-6 at most, within the zone, and
+    // the far end 8e-6 over it: the cuts read the arc as on the axis and its samples
+    // decide, as between two curves that have not parted (find jf: a sub-zone rise of the
+    // stored circle decides nothing). Both arcs leave in the upper half, before a line
+    // leaving 1° over east; mirrored in y, both in the lower half, after a line 1° under
+    // east
     const v: Vec2 = .{ 0, 0 };
     const first = 100 * tol.zone;
     var rise = HY_STORED_END * (HY_STORED_END - first) / (2 * HY_STORED.r) - hyStoredEnd(0)[1];
@@ -2451,8 +2522,12 @@ test "overlay: an arc that never parts from the x axis is put in one half by its
         const flip: f64 = if (mirrored) -1 else 1;
         const arc: overlay.Arc = .{ .c = .{ HY_STORED.c[0], flip * HY_STORED.c[1] }, .r = HY_STORED.r, .ccw = !mirrored };
         const a = overlay.leaving(v, .{ end[0], flip * end[1] }, arc, tol.zone);
-        const line = overlay.leaving(v, .{ @cos(0.0175), -flip * @sin(0.0175) }, null, tol.zone);
-        try testing.expectEqual(@as(?bool, !mirrored), overlay.leavesBefore(v, line, a));
+        const line = overlay.leaving(v, .{ @cos(0.0175), flip * @sin(0.0175) }, null, tol.zone);
+        if (mirrored) {
+            try testing.expectEqual(@as(?bool, true), overlay.leavesBefore(v, line, a));
+        } else {
+            try testing.expectEqual(@as(?bool, true), overlay.leavesBefore(v, a, line));
+        }
     };
 }
 

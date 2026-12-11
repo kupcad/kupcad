@@ -1477,7 +1477,6 @@ const IG_RINGS = [_][]const IgPoint{
     &.{ .{ .p = .{ 2, 3 } }, .{ .p = .{ 0, 4 } }, .{ .p = .{ 4, 2 } }, .{ .p = .{ 4, 5 }, .bulge = 0.5, .ccw = true }, .{ .p = .{ 4, 1 } }, .{ .p = .{ 3, 1 } } },
     &.{ .{ .p = .{ 0, 1 } }, .{ .p = .{ 5, 0 } }, .{ .p = .{ 5, 5 } }, .{ .p = .{ 5, 2 } }, .{ .p = .{ 5, 5 }, .bulge = -0.5 }, .{ .p = .{ 4, 0 } }, .{ .p = .{ 3, 4 }, .bulge = -0.5, .ccw = true } },
 };
-const IG_MOST_POINTS = 7;
 const IG_BEVEL: f64 = 2e-5;
 const IG_ROUND: f64 = 0.5;
 const IG_ROUND_LIMIT: f64 = 2;
@@ -1895,8 +1894,10 @@ const IQ_LAST_TURN: f64 = 1e-9;
 const IQ_LAST_MOVE: vec.Vec3 = .{ 0.5, 0, 0.5 };
 const IQ_LAST_TURNS = [_]f64{ IQ_LAST_TURN, 0, -IQ_LAST_TURN, 5e-10, 2e-9 };
 const IQ_SECOND_SHIFTS = [_]f64{ 0, -1e-9, 1e-9, -5e-6 };
-/// The most rings a find's sheet drawn as the chain fuzzer draws it has (`ringsSheet`).
+/// The most rings a find's sheet drawn as the chain fuzzer draws it has, and the most
+/// points a ring of it (`ringsSheet`; the fuzzer's own most).
 const CHAIN_MOST_RINGS = 3;
+const CHAIN_MOST_POINTS = 8;
 
 /// Find is (the locus session on 21e4f795, run 174608), as the chain fuzzer drew it: a
 /// sheet of two rings meeting at (3, 4) (`IS_GROWN`, each point with the bulge of the arc to
@@ -1943,6 +1944,30 @@ const IS_LENS_RADIUS: f64 = 3.5355339059327378;
 const IS_DISC_GAPS = [_]f64{ 1.2, 1.6, 1.95, 2.05, 2.5, 4 };
 const IS_DISC_NEAR = 3;
 const IS_INNER_RADIUS: f64 = 0.5;
+/// Find jf (the locus session on ac081269, run 111716), as the chain fuzzer drew it: a
+/// sheet of three rings (`JF_FIRST`) united with one of two (`JF_SECOND`), shrunk
+/// `JF_SHRINK` with round joins (the miter limit `JF_LIMIT`), its area `JF_AREA`. The
+/// band's arc of the union about (−2, 4), the arc's offset about (1, 4) and a round join's
+/// circle about (0, 3 − √3) cross pairwise 1.06 to 1.18 zones apart near (0.4854, 1.3879);
+/// in place the band's map was walked with genus one and the shrunk sheet kept two pieces
+/// outside the union, 21.03712 for 20.98763. The family moves the chain by each of
+/// `JF_TURNS` (the overlay's failing frames lay within 11° of 0 and π; 0.3 clear of them)
+/// and `JF_SHIFTS`, mirrored, the union either way round.
+const JF_FIRST = [_][]const IgPoint{
+    &.{ .{ .p = .{ 0, 1 }, .bulge = 1, .ccw = true }, .{ .p = .{ 3, 2 } }, .{ .p = .{ 1, 6 }, .bulge = -1 }, .{ .p = .{ 0, 1 }, .bulge = 0.5, .ccw = true }, .{ .p = .{ 4, 5 } }, .{ .p = .{ 0, 2 } } },
+    &.{ .{ .p = .{ 1, 5 }, .bulge = -1, .ccw = true }, .{ .p = .{ 3, 3 }, .bulge = -0.5 }, .{ .p = .{ 1, 3 }, .bulge = 1 }, .{ .p = .{ 3, 1 } }, .{ .p = .{ 6, 1 } }, .{ .p = .{ 4, 3 }, .bulge = -0.5, .ccw = true }, .{ .p = .{ 5, 3 } }, .{ .p = .{ 4, 2 } } },
+    &.{ .{ .p = .{ 1, 3 }, .bulge = -1, .ccw = true }, .{ .p = .{ 6, 2 }, .bulge = -0.5 }, .{ .p = .{ 0, 6 } }, .{ .p = .{ 6, 5 } }, .{ .p = .{ 6, 2 }, .bulge = -0.5, .ccw = true }, .{ .p = .{ 0, 0 } }, .{ .p = .{ 1, 6 }, .bulge = -0.5 }, .{ .p = .{ 4, 5 } } },
+};
+const JF_SECOND = [_][]const IgPoint{
+    &.{ .{ .p = .{ 3, 5 } }, .{ .p = .{ 0, 1 } }, .{ .p = .{ 5, 6 } }, .{ .p = .{ 6, 6 } }, .{ .p = .{ 0, 5 } }, .{ .p = .{ 4, 1 }, .bulge = 1 }, .{ .p = .{ 3, 3 }, .bulge = -1, .ccw = true } },
+    &.{ .{ .p = .{ 0, 5 } }, .{ .p = .{ 3, 4 }, .bulge = -1, .ccw = true }, .{ .p = .{ 1, 2 } }, .{ .p = .{ 6, 6 }, .bulge = -0.5 }, .{ .p = .{ 3, 0 } }, .{ .p = .{ 0, 3 } } },
+};
+const JF_SHRINK: f64 = -0.5;
+const JF_LIMIT: f64 = 4;
+const JF_AREA: f64 = 20.98763334750998;
+const JF_TURNS = [_]f64{ 0, 0.1, 0.3, std.math.pi / 2.0, std.math.pi, 3.1 };
+const JF_SHIFTS = [_]vec.Vec3{ vec.ZERO3, .{ 0.5, -1, 0 }, .{ 1e3, -2e3, 0 } };
+const JF_AREA_CLOSE: f64 = 1e-9;
 
 /// Find it (the locus_solids session on 21e4f795, run 319416), as the solids fuzzer drew
 /// it: (plate − plate) − hull. The first plate over `IT_PLATE` at zone `IT_PLATE_ZONE`,
@@ -7190,7 +7215,7 @@ fn igSheet(diag: *Diagnostics) !Body {
 /// The sheet of `rings`, its arcs drawn as the chain fuzzer draws them: the circle through
 /// both ends whose centre is the bulge's share of the half-chord off the chord's middle.
 fn ringsSheet(rings: []const []const IgPoint, diag: *Diagnostics) !Body {
-    var edges: [CHAIN_MOST_RINGS][IG_MOST_POINTS]primitives.OutlineEdge = undefined;
+    var edges: [CHAIN_MOST_RINGS][CHAIN_MOST_POINTS]primitives.OutlineEdge = undefined;
     var outlines: [CHAIN_MOST_RINGS][]const primitives.OutlineEdge = undefined;
     for (rings, edges[0..rings.len], outlines[0..rings.len]) |ring, *ring_edges, *out| {
         for (ring, 0..) |q, k| {
@@ -8562,4 +8587,59 @@ test "Fuzz chains: a hull whose corner is where a line touches one circle at its
     var lasts = try hullsInPlaceAndMoved(hull_test.jbSheet, hull_test.JB_TURN, hull_test.JB_SHIFT, &diag);
     defer for (&lasts) |*h| h.deinit();
     for (&lasts) |*h| try testing.expectApproxEqAbs(JB_AREA, try areaOf(h), IXY_AREA_CLOSE);
+}
+
+/// Find jf's chain moved by `move`: `JF_FIRST` ∪ `JF_SECOND` (the other way round when
+/// `swapped`), shrunk `JF_SHRINK` round; each sheet sound and the shrunk one within the
+/// union, its area that of its intersection with it. The caller frees the shrunk sheet.
+fn jfShrunk(move: *const Affine, swapped: bool, diag: *Diagnostics) !Body {
+    var first_shape = try ringsSheet(&JF_FIRST, diag);
+    defer first_shape.deinit();
+    var second_shape = try ringsSheet(&JF_SECOND, diag);
+    defer second_shape.deinit();
+    var first = try transform.transform(talloc.allocator(), &first_shape, move, .{}, diag);
+    defer first.deinit();
+    var second = try transform.transform(talloc.allocator(), &second_shape, move, .{}, diag);
+    defer second.deinit();
+    const operands: [2]*const Body = if (swapped) .{ &second, &first } else .{ &first, &second };
+    var joined = try sketch_boolean.boolean(talloc.allocator(), &operands, .@"union", .{}, diag);
+    defer joined.deinit();
+    try expectSound(&joined, diag);
+    var shrunk = try offset.offset(talloc.allocator(), &joined, JF_SHRINK, .round, JF_LIMIT, .{}, diag);
+    errdefer shrunk.deinit();
+    try expectSound(&shrunk, diag);
+    var both = try sketch_boolean.boolean(talloc.allocator(), &.{ &shrunk, &joined }, .intersection, .{}, diag);
+    defer both.deinit();
+    try testing.expectApproxEqAbs(try areaOf(&shrunk), try areaOf(&both), JF_AREA_CLOSE);
+    return shrunk;
+}
+
+test "Fuzz chains: a union shrunk round whose band has three curves crossing pairwise within the zone of one another's circles keeps nothing outside the union (find jf)" {
+    // The first crossing's two pieces, each ending on the other's circle, were put in the
+    // halves about it by their stored circles' tangents and ordered within a half by their
+    // chords, 54° the other way round: the band's map had genus one, its windings wrong
+    // across the faces about it, and two pieces of the union's outside, 0.0495 of area,
+    // were kept. A piece within the zone of the axis goes in its half as `endSide` reads it
+    // against a line along the axis (`Leaving.upperHalf`)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var shrunk = try jfShrunk(&Affine.identity, false, &diag);
+    defer shrunk.deinit();
+    try testing.expectApproxEqAbs(JF_AREA, try areaOf(&shrunk), JF_AREA_CLOSE);
+}
+
+test "Fuzz chains: find jf's union shrunk round is within the union and of one area turned, mirrored, far and either way round (find jf's family)" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (JF_TURNS) |angle| for (test_moves.PLANE_MIRRORS, 0..) |mirror, side| for (JF_SHIFTS) |shift| for ([_]bool{ false, true }) |swapped| {
+        errdefer std.debug.print("turned {d}, mirror {d}, shifted {any}, swapped {}: {f}\n", .{ angle, side, shift, swapped, diag });
+        const move = Affine.translate(shift).compose(&Affine.rotate(vec.Z3, angle).compose(&mirror));
+        var shrunk = try jfShrunk(&move, swapped, &diag);
+        defer shrunk.deinit();
+        try testing.expectApproxEqAbs(JF_AREA, try areaOf(&shrunk), JF_AREA_CLOSE);
+    };
 }

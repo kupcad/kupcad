@@ -993,21 +993,33 @@ outside moved 2e6 out, their tangency welded 9.4e-6 off both, the shorter's piec
 circle through its ends before it ended, a map of genus one (Leo, 2026-11-27, the overlay's
 session on 9015ab26, eb; cutting against the circles through the ends instead never
 settles, every cut moving them). An arc that does not part from the x axis by its middle
-is put in its half as the cuts read it alike, as `endSide` reads it against a line along
-the axis: by its far end's side where that is past the zone, else by its stored circle's
-height over the vertex at the reach the samples got to, by the bend within its rounding
-(not by its tangent alone, which at a circle's top is a rounding while the circle falls by
-the reach's bend): an offset's join arc tangent to a side at a vertex, cut 0.006 on 9.1e-6 off its
-circle towards the side, ran under the side and back over it by its middle, within the
-zone all the way; its middle's rounding put it under the side, its end over it, and the
-lens between was walked twisted (the 2D chain fuzzer's find hy, 2026-12-06). One rule for
-every arc within the zone of the axis, its first sample's too, and measured from the vertex:
-the rise from the circle's point under a vertex welded 5.1e-6 over a circle of radius 29.9
-was 1.5e-10 while the circle lay under the axis, its end past the zone under it, and an arc
-leaving west went into the upper half and a line along the axis into the lower, the side
-between them the other way, planar only mirrored (the audit of 2026-12-06, D1; a first
-sample within its rounding of the axis went by the bend at once and the same circle a
-rounding off it by the circle, D2). An arranged-pieces search (five curves leaving one
+is put in its half as the cuts read it, as `endSide` reads it against a line along the axis
+as long as it, east or west as its far end lies: by its far end's side of the axis and by
+the line's far end's side of its stored circle, each where past the zone; where neither
+is, the cuts read it as on the axis and its samples decide, by the bend within their
+rounding, as they decide between two curves that have not parted. The half and the order
+within a half are one reading. The stored circle where it parts from the axis: an
+offset's join arc tangent to a side at a vertex, cut 0.006 on 9.1e-6 off its circle towards
+the side, ran under the side and back over it by its middle, within the zone all the way,
+while its circle rose 1.8e-5 over the side by its end; its middle's rounding put it under
+the side, the side's end read against the circle over it, and the lens between was walked
+twisted (the 2D chain fuzzer's find hy, 2026-12-06). Not its rise within the zone, which
+no cut reads: three circles crossing pairwise 1.06 to 1.18 zones apart (an offset's arc
+of the sheet, the offset of another and a round join), two of the crossings within the
+zone of the third circle and cut onto it, left the first crossing two pieces each ending
+on the other's circle, their tangents 54° the other way round from their chords; with the
+x axis between, each went in its half by its circle's rise over the reach (3.9e-6 and
+−1.1e-6), the opposite halves of their chords', which the order within a half reads, a
+map of genus one, and the band wound wrong kept 0.049 of area outside the sheet (find jf
+on ac081269; 48 of 192 frames of its circles turned, mirrored and far out, and 84 of 300K
+random triple points of lines and arcs a few zones apart, none since). Read against the
+axis through the vertex, not by the circle's rise from its point under it: that rise under a
+vertex welded 5.1e-6 over a circle of radius 29.9 was 1.5e-10 while the circle lay under
+the axis, its end past the zone under it, and an arc leaving west went into the upper half
+and a line along the axis into the lower, the side between them the other way, planar
+only mirrored (the audit of 2026-12-06, D1; a first sample within its rounding of the axis
+went by the bend at once and the same circle a rounding off it by the circle, D2: both by
+one reading since). An arranged-pieces search (five curves leaving one
 vertex nearly along the axis either way, 720K configurations) finds no intransitive
 triple and no configuration ordered other than its mirror image reversed. A crossing
 of two curves that share a vertex is that

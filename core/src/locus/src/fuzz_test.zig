@@ -3401,6 +3401,14 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // ends, the big circle's run between neighbours at one place left off (10.28 for
         // 26.28, ja's)
         "chain 1 4 2 3 5 6 2 6 5 3 1 0 1 1 0 0 1 0 0 1 0 0 4 2 0 1 4 2 0 4 2 1 1 2 1 4 3 2 1 1 1 0 0 3 4 4 3 2 2 2 4 1 3 1 0 0 4 1 2 1 2 3 5 5 6 4 4 1 4 3 3 8 3 4 4 3 3 6 3 3 5 6 5 1 6 5 1 2 3 3 2 1 0 1 1 3 0 3 1 1 1 4 2 2 7 0",
+
+        // The locus session on ac081269 (jf, run 111716): a sheet of three rings ∪ one of
+        // two, shrunk 0.5 round, in place: three band circles crossing pairwise 1.06 to 1.18
+        // zones apart, two pieces from one crossing put in their halves by their stored
+        // circles and ordered within one by their chords, the band's map of genus one and
+        // 0.049 of area kept outside the union (a piece within the zone of the axis read
+        // as `endSide` reads it against a line along the axis, `Leaving.upperHalf`)
+        "chain 3 6 0 1 3 2 1 6 0 1 4 5 0 2 1 3 1 2 1 0 0 1 2 1 4 4 8 1 5 3 3 1 3 3 1 6 1 4 3 5 3 4 2 1 0 1 1 1 0 1 3 0 2 2 1 1 1 4 3 8 1 3 6 2 0 6 6 5 6 2 0 0 1 6 4 5 1 0 1 1 1 0 4 3 1 1 1 4 1 1 0 4 4 0 2 7 3 5 0 1 5 6 6 6 0 5 4 1 3 3 2 2 3 3 4 1 3 0 1 0 1 6 0 5 3 4 1 2 6 6 3 0 0 3 3 1 0 1 4 1 1 0 3 2 0 1 10 -1 0 4",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
