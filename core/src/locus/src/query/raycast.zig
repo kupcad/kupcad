@@ -27,9 +27,11 @@
 //! meets that face more than the zone along from the edge's other faces). A place that
 //! is one candidate strictly inside its face, the segment not tangent there, crosses by
 //! the sign of its normal against the segment. Any other (an edge, a vertex, a tangency)
-//! is decided by what is on either side: the points halfway to the neighbouring places
-//! (the segment's ends neighbouring the first and the last, since along a tangent the
-//! segment stays within the zone of a curved face for √(2·r·zone), past any fixed step)
+//! is decided by what is on either side: the points halfway from the place's ends to the
+//! neighbouring places (a place along a face the segment lies in reaches from its first
+//! candidate to its last, `Sides.span`; the segment's ends neighbouring the first and the
+//! last, since along a tangent the segment stays within the zone of a curved face for
+//! √(2·r·zone), past any fixed step)
 //! are classified (`point_in_body.zig`), but past a candidate crossing cleanly at either
 //! end of the place its normal says the side; the difference is the crossing; no
 //! difference is a touch, reported as an entry and an exit at the same distance, which
@@ -203,7 +205,7 @@ pub fn cast(allocator: std.mem.Allocator, body: *const Body, index: *const FaceI
         const before_place = if (last > first and sides.clean(first))
             cleanSide(place[0], .before)
         else if (first > 0) try sides.between(first - 1) else try sides.at(@min(place[0].t / 2, place[0].t - SIDE_STEP_ZONES * zone));
-        const end_t = found.items[runs.items[last][0]].t;
+        const end_t = sides.span(last)[1];
         const after_place = if (last > first and sides.clean(last))
             cleanSide(found.items[runs.items[last][0]], .after)
         else if (last + 1 < runs.items.len) try sides.between(last) else try sides.at(@max((end_t + length) / 2, end_t + SIDE_STEP_ZONES * zone));
@@ -275,10 +277,22 @@ const Sides = struct {
         return run[1] - run[0] == 1 and self.found[run[0]].isClean();
     }
 
-    /// Halfway between run `k` and run `k + 1` (their first candidates).
+    /// Where run `k` begins and ends along the segment: its first candidate's distance and
+    /// its last's. Its candidates are each one place with the one before (`onePlace`), the
+    /// next on the face of the one before within their reach, so a run along a face the
+    /// segment lies in (within the zone of it) holds that face's every meeting and edge
+    /// passed: an interval, not a point, as a line lying on a surface meets it in a
+    /// segment (OCCT's `IntCurveSurface_IntersectionSegment`). The one measure of a run's
+    /// place for its sides: halfway to the next run (`between`) and past the last.
+    fn span(self: *const Sides, k: usize) [2]f64 {
+        const run = self.runs[k];
+        return .{ self.found[run[0]].t, self.found[run[1] - 1].t };
+    }
+
+    /// Halfway between run `k`'s end and run `k + 1`'s start (`span`).
     fn between(self: *Sides, k: usize) Error!in_face.Place {
         if (self.gaps[k]) |place| return place;
-        const place = try self.at((self.found[self.runs[k][0]].t + self.found[self.runs[k + 1][0]].t) / 2);
+        const place = try self.at((self.span(k)[1] + self.span(k + 1)[0]) / 2);
         self.gaps[k] = place;
         return place;
     }

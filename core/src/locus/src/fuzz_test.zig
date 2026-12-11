@@ -3409,6 +3409,14 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // 0.049 of area kept outside the union (a piece within the zone of the axis read
         // as `endSide` reads it against a line along the axis, `Leaving.upperHalf`)
         "chain 3 6 0 1 3 2 1 6 0 1 4 5 0 2 1 3 1 2 1 0 0 1 2 1 4 4 8 1 5 3 3 1 3 3 1 6 1 4 3 5 3 4 2 1 0 1 1 1 0 1 3 0 2 2 1 1 1 4 3 8 1 3 6 2 0 6 6 5 6 2 0 0 1 6 4 5 1 0 1 1 1 0 4 3 1 1 1 4 1 1 0 4 4 0 2 7 3 5 0 1 5 6 6 6 0 5 4 1 3 3 2 2 3 3 4 1 3 0 1 0 1 6 0 5 3 4 1 2 6 6 3 0 0 3 3 1 0 1 4 1 1 0 3 2 0 1 10 -1 0 4",
+
+        // The locus session on 40010b19 (jg, run 94300): a triangle grown 2e-5 round and
+        // shrunk 1 with miters, its inradius, extruded 2: a query ray 8.6e-6 from the small
+        // triangle's corner, within the zone of its vertical edge from cap to cap, one run of
+        // candidates from t = 1 to 3, its far side sampled from the run's first candidate,
+        // on the edge still: an entry and no exit (a run's sides outside its span,
+        // `raycast.Sides.span`)
+        "chain 1 3 5 5 1 5 1 2 4 3 2 4 1 1 10 0 9 1 2 -2 1 2 4 6 3 3 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

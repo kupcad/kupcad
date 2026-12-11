@@ -2690,7 +2690,16 @@ pocket below read the nearer, the fuzzer, 2026-11-19), and so are places the seg
 stays on the boundary between (the
 point halfway between them within the zone of it: at 13° to a face, a segment 3.3e-6 from
 the edge two regions touched at met that face 1.4e-5 along from the others, and the place
-by the edge, its side on the boundary, was a touch, the fuzzer, 2026-11-18); a place
+by the edge, its side on the boundary, was a touch, the fuzzer, 2026-11-18). A run of
+candidates so joined is an interval along the segment, from its first candidate to its
+last (`raycast.Sides.span`, the one measure of where a run lies): a segment lying on a
+face within the zone meets it along a segment, as OCCT's line–surface intersection
+gives one (`IntCurveSurface_IntersectionSegment`), and its every meeting and edge passed
+is one run; a run's sides are sampled outside it, halfway from its end to the next run's
+start and past the last run's end (a vertical ray 8.6e-6 from a small prism's corner,
+within the zone of its edge from cap to cap, was one run from the bottom to the top,
+its far side sampled halfway from the run's first candidate to the segment's end, on
+the edge still, so in: an entry and no exit, find jg, 2026-12-11); a place
 that is one candidate strictly inside its face, not tangent, crosses by the sign of its
 normal; any other (edge, vertex, tangency) is decided by classifying the points halfway to its neighbours (the segment's ends the neighbours of
 the first and the last: along a tangent the segment stays within the zone of a curved

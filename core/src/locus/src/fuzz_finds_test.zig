@@ -1989,6 +1989,28 @@ const IT_HULL_NUDGE: vec.Vec3 = .{ 5e-5, -5e-5, 0 };
 const IT_TURNS = [_]f64{ IT_TURN, 1e-7, 1e-5 };
 const IT_CUTTER_LIFTS = [_]f64{ 0, -5e-5, 5e-5, 1e-4 };
 
+/// Find jg (the locus session on 40010b19, run 94300), as the chain fuzzer drew it: the
+/// triangle `JG_RING` grown `JG_GROW` round (miter `JG_GROW_MITER`) and shrunk by
+/// `JG_SHRINK` with miters (`JG_SHRINK_MITER`), its inradius 1: left is the triangle of
+/// `JG_SMALL` (sides 6e-5, 8e-5, 1e-4), extruded `JG_HEIGHT`. The chain's query ray up
+/// through it at `JG_RAY` passes its corner at (1.99998, 3.99996) 8.6e-6 off, 0.96e-6
+/// outside its long side, within the zone of the corner's vertical edge from cap to cap.
+const JG_RING = [_]Vec2{ .{ 5, 5 }, .{ 1, 5 }, .{ 1, 2 } };
+const JG_GROW: f64 = 2e-5;
+const JG_GROW_MITER: f64 = 1e-5;
+const JG_SHRINK: f64 = -1;
+const JG_SHRINK_MITER: f64 = 2;
+const JG_HEIGHT: f64 = 2;
+const JG_SMALL_AREA: f64 = 2.4e-9;
+const JG_AREA_CLOSE: f64 = 1e-15;
+const JG_RAY: Vec2 = .{ 1.9999873999999995, 3.99996435 };
+/// The family: vertical rays at each side's ends and middle and horizontal ones along each
+/// side at mid height, each `JG_ACROSS` zones across the side (negative outside), on
+/// `JG_RING`'s prism and on the find's; within the zone the ray lies on the boundary.
+const JG_ACROSS = [_]f64{ -1.5, -0.9, -0.5, 0, 0.5, 0.9, 1.5 };
+/// How far past the prism a family's ray starts and ends.
+const JG_REACH: f64 = 1;
+
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
     // overlay_test.zig's case: a region whose dents meet at a vertex a rounding above
     // y = −0.5, a sliver touching it there, and a second input whose leftmost vertex lies
@@ -8642,4 +8664,130 @@ test "Fuzz chains: find jf's union shrunk round is within the union and of one a
         defer shrunk.deinit();
         try testing.expectApproxEqAbs(JF_AREA, try areaOf(&shrunk), JF_AREA_CLOSE);
     };
+}
+
+/// Find jg's sheet: `JG_RING` grown and shrunk as the chain did, the small triangle.
+fn jgSmall(diag: *Diagnostics) !Body {
+    var ring = try primitives.polygon(talloc.allocator(), tol, &JG_RING, diag);
+    defer ring.deinit();
+    var grown = try offset.offset(talloc.allocator(), &ring, JG_GROW, .round, JG_GROW_MITER, .{}, diag);
+    defer grown.deinit();
+    return offset.offset(talloc.allocator(), &grown, JG_SHRINK, .miter, JG_SHRINK_MITER, .{}, diag);
+}
+
+/// The crossings of the segment from `o` to `e` with `solid`, both ends outside it, as the
+/// chain fuzzer checks its rays (`fuzz_test.zig`'s `expectQueries`): the running count of
+/// entries less exits at 0 or 1 and ending at 0, and at the segment's middle the middle's
+/// containment when that is off the boundary. Each crossing's sign into `out` (at most
+/// its length), the count returned.
+fn jgCrossings(solid: *const Body, index: *const solid_query.FaceIndex, o: vec.Vec3, e: vec.Vec3, out: []i32, diag: *Diagnostics) !usize {
+    const hits = try solid_query.raycast.cast(talloc.allocator(), solid, index, o, e, .{}, diag);
+    defer talloc.allocator().free(hits);
+    errdefer {
+        std.debug.print("ray {any} → {any}:", .{ o, e });
+        for (hits) |h| std.debug.print(" ({d}, {d})", .{ h.t, h.crossing });
+        std.debug.print("\n", .{});
+    }
+    try testing.expect(hits.len <= out.len);
+    const mid_t = vec.distance(o, e) / 2;
+    var count: i32 = 0;
+    var at_mid: ?i32 = null;
+    for (hits, 0..) |h, k| {
+        if (at_mid == null and h.t > mid_t) at_mid = count;
+        count += h.crossing;
+        try testing.expect(count == 0 or count == 1);
+        out[k] = h.crossing;
+    }
+    try testing.expectEqual(@as(i32, 0), count);
+    const place = try solid_query.point_in_body.classify(talloc.allocator(), solid, index, vec.lerp(o, e, 0.5), .{}, diag);
+    if (place != .boundary) try testing.expectEqual(@as(i32, @intFromBool(place == .inside)), at_mid orelse 0);
+    return hits.len;
+}
+
+test "Fuzz chains: a ray within the zone of a prism's edge from cap to cap is one place on the boundary, a touch, not an entry with no exit (find jg)" {
+    // The ray met the bottom cap and the top cap on their boundary and passed the corner's
+    // vertical edge all the way up: one run of candidates, each on the face of the one
+    // before, from t = 1 to t = 3. The side after it was sampled halfway from the run's
+    // first candidate to the segment's end, at t = 2.5, still on the edge, so counted in:
+    // an entry at the bottom and no exit. A run is the interval from its first candidate
+    // to its last, its sides sampled outside it (`raycast.Sides.span`): a touch
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var small = try jgSmall(&diag);
+    defer small.deinit();
+    try testing.expectEqual(@as(usize, 3), small.counts().edges);
+    try testing.expectApproxEqAbs(JG_SMALL_AREA, try areaOf(&small), JG_AREA_CLOSE);
+    var solid = try sweep.extrude(talloc.allocator(), &small, .{ 0, 0, JG_HEIGHT }, .{}, &diag);
+    defer solid.deinit();
+    var index = try solid_query.FaceIndex.build(talloc.allocator(), &solid, &diag);
+    defer index.deinit(talloc.allocator());
+    var crossings: [4]i32 = undefined;
+    const n = try jgCrossings(&solid, &index, .{ JG_RAY[0], JG_RAY[1], -JG_REACH }, .{ JG_RAY[0], JG_RAY[1], JG_HEIGHT + JG_REACH }, &crossings, &diag);
+    try testing.expectEqualSlices(i32, &.{ 1, -1 }, crossings[0..n]);
+}
+
+test "Fuzz chains: rays within the zone of a prism's side or edge, along it from cap to cap or from end to end, and just past the zone, decided alike mirrored, turned and far (find jg's family)" {
+    // Vertical rays at each side's ends and middle and horizontal rays along each side at
+    // mid height, `JG_ACROSS` zones across it, on the find's prism and on `JG_RING`'s:
+    // within the zone each lies on the boundary from where it meets the prism to where it
+    // leaves, one place, a touch; past the zone outside it misses, inside it crosses
+    // cleanly in and out. Every ray's crossings are the same under every move
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var ring = try primitives.polygon(talloc.allocator(), tol, &JG_RING, &diag);
+    defer ring.deinit();
+    var small = try jgSmall(&diag);
+    defer small.deinit();
+    for ([_]*const Body{ &small, &ring }, 0..) |sheet, which| {
+        var corners: [3]Vec2 = undefined;
+        var at: usize = 0;
+        for (sheet.vertices.items, 0..) |v, i| {
+            if (v.tombstone) continue;
+            const p = sheet.point(.of(@intCast(i)));
+            corners[at] = .{ p[0], p[1] };
+            at += 1;
+        }
+        try testing.expectEqual(@as(usize, 3), at);
+        // Counterclockwise, so a side's inward normal is to its left
+        const turn = (corners[1][0] - corners[0][0]) * (corners[2][1] - corners[0][1]) - (corners[1][1] - corners[0][1]) * (corners[2][0] - corners[0][0]);
+        if (turn < 0) std.mem.swap(Vec2, &corners[1], &corners[2]);
+        var shape = try sweep.extrude(talloc.allocator(), sheet, .{ 0, 0, JG_HEIGHT }, .{}, &diag);
+        defer shape.deinit();
+        var in_place: [3][3 + 1][JG_ACROSS.len][4]i32 = undefined;
+        var in_place_n: [3][3 + 1][JG_ACROSS.len]usize = undefined;
+        for (MOVES, 0..) |move, m| {
+            var solid = try transform.transform(talloc.allocator(), &shape, &move, .{}, &diag);
+            defer solid.deinit();
+            var index = try solid_query.FaceIndex.build(talloc.allocator(), &solid, &diag);
+            defer index.deinit(talloc.allocator());
+            for (0..3) |side| for (0..4) |kind| for (JG_ACROSS, 0..) |across, s| {
+                errdefer std.debug.print("{s} prism, move {d}, side {d}, ray kind {d}, {d} zones across: {f}\n", .{ if (which == 0) "the find's" else "the ring's", m, side, kind, across, diag });
+                const a = corners[side];
+                const b = corners[(side + 1) % 3];
+                const along = vec.normalized2(vec.sub2(b, a)).?;
+                const shift = vec.scale2(vec.perp2(along), across * tol.zone);
+                // Kinds 0 to 2: vertical at the side's start, middle and end; 3: along it
+                const o: vec.Vec3, const e: vec.Vec3 = if (kind < 3) blk: {
+                    const q = vec.add2(vec.add2(a, vec.scale2(vec.sub2(b, a), @as(f64, @floatFromInt(kind)) / 2)), shift);
+                    break :blk .{ .{ q[0], q[1], -JG_REACH }, .{ q[0], q[1], JG_HEIGHT + JG_REACH } };
+                } else blk: {
+                    const from = vec.add2(vec.add2(a, vec.scale2(along, -JG_REACH)), shift);
+                    const to = vec.add2(vec.add2(b, vec.scale2(along, JG_REACH)), shift);
+                    break :blk .{ .{ from[0], from[1], JG_HEIGHT / 2 }, .{ to[0], to[1], JG_HEIGHT / 2 } };
+                };
+                var crossings: [4]i32 = undefined;
+                const n = try jgCrossings(&solid, &index, move.point(o), move.point(e), &crossings, &diag);
+                if (m == 0) {
+                    in_place[side][kind][s] = crossings;
+                    in_place_n[side][kind][s] = n;
+                    continue;
+                }
+                try testing.expectEqualSlices(i32, in_place[side][kind][s][0..in_place_n[side][kind][s]], crossings[0..n]);
+            };
+        }
+    }
 }
