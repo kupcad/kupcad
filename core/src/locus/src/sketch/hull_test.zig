@@ -67,6 +67,20 @@ const RUN_DISC: f64 = 5;
 const RUN_HOLE: f64 = 2;
 const RUN_TOUCH: Vec2 = .{ 3, 4 };
 const RUN_TIP_ALONG: f64 = 2;
+/// Find jj's family: a unit disc's quarter arc from (1, 0) ending at a vertex inside its
+/// circle by each of `END_DEPTHS` zones along `END_AT` (straight up), or at `END_ROUNDED`,
+/// inside it by a rounding (|v|² = 1 − 5.3e-17); a neighbour `END_ALONG` (zones) past the
+/// end along the arc's way on, at each of `END_HEIGHTS` times the depth under the circle's
+/// point there (0 on its tangent, 1 level with the vertex, between them in the band, 2
+/// under the vertex), on the arc's loop after the vertex or a corner of a second sheet.
+const END_DEPTHS = [_]f64{ 0.5, 0.9 };
+const END_HEIGHTS = [_]f64{ 0, 0.5, 1, 2 };
+const END_ALONG = [_]f64{ 2.5, 100 };
+const END_ROUNDED: Vec2 = .{ 0.28, 0.96 };
+/// The rounded end's neighbours: on its tangent, and half a zone under it.
+const END_ROUNDED_DROPS = [_]f64{ 0, 0.5 };
+/// How near the hull's corner lies to the arc's own end: the rounding at the unit disc.
+const END_CORNER_CLOSE: f64 = 1e-15;
 
 /// A case's hull in place: its corners, straight edges, runs of arcs and area.
 const Expect = struct { corners: usize, lines: usize, arc_runs: usize, area: f64 };
@@ -863,4 +877,64 @@ test "hull: a run of one circle's arcs is one piece of the hull wherever a seam 
         defer rounded.deinit();
         try expectEighthFamily(&.{&rounded}, null, 0);
     }
+}
+
+/// Find jj's family, one case: the quarter arc of the unit disc from (1, 0) to `end`, then
+/// on to (−1, −1) and (1, −1), with `neighbour` after `end` on its loop (`on_loop`) or a
+/// corner of a triangle of its own; the hull in place has a corner at `corner`, the arc's
+/// own end.
+fn expectEndCase(end: Vec2, neighbour: Vec2, on_loop: bool, corner: Vec2) !void {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    errdefer std.debug.print("end {any}, neighbour {any}, on the loop {}\n", .{ end, neighbour, on_loop });
+    const arc: primitives.OutlineEdge = .{ .a = .{ 1, 0 }, .b = end, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true } };
+    var ring: [5]primitives.OutlineEdge = undefined;
+    var n: usize = 0;
+    ring[n] = .{ .a = .{ 1, -1 }, .b = .{ 1, 0 } };
+    n += 1;
+    ring[n] = arc;
+    n += 1;
+    if (on_loop) {
+        ring[n] = .{ .a = end, .b = neighbour };
+        n += 1;
+        ring[n] = .{ .a = neighbour, .b = .{ -1, -1 } };
+    } else ring[n] = .{ .a = end, .b = .{ -1, -1 } };
+    n += 1;
+    ring[n] = .{ .a = .{ -1, -1 }, .b = .{ 1, -1 } };
+    n += 1;
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{ring[0..n]}, &diag);
+    defer sheet.deinit();
+    var triangle = try polygon(&.{ neighbour, .{ neighbour[0] - 1, neighbour[1] - 0.5 }, .{ neighbour[0] - 0.5, neighbour[1] - 1 } });
+    defer triangle.deinit();
+    const sheets: []const *const Body = if (on_loop) &.{&sheet} else &.{ &sheet, &triangle };
+    try expectFamily(sheets, null, 0);
+    var h = try hull.hull(talloc.allocator(), sheets, .{}, &diag);
+    defer h.deinit();
+    // The neighbour may be within the zone of the side past it, one straight run of the
+    // build with it (D28's fourth exception)
+    try testing.expect(try query.contains(&h, end, 0, &diag));
+    try testing.expect(try query.contains(&h, neighbour, ZONE, &diag));
+    var nearest: f64 = std.math.inf(f64);
+    for (h.vertices.items, 0..) |v, i| {
+        if (v.tombstone) continue;
+        const q = h.point(.of(@intCast(i)));
+        nearest = @min(nearest, vec.distance2(corner, .{ q[0], q[1] }));
+    }
+    try testing.expect(nearest <= END_CORNER_CLOSE);
+}
+
+test "hull: an arc whose end vertex lies inside its circle, by the zone or a rounding, ends at its own end on the circle, a neighbour on the circle's tangent, between them, level with the vertex or under it, on its loop or another sheet's, turned, mirrored, far out, in either order and hulled again (find jj's family)" {
+    // Straight up from the disc's centre: the arc's own end is (0, 1) exactly, the vertex
+    // the depth under it, the neighbour past it to the left
+    for (END_DEPTHS) |depth| for (END_HEIGHTS) |height| for (END_ALONG) |along| for ([_]bool{ true, false }) |on_loop| {
+        const end: Vec2 = .{ 0, 1 - depth * ZONE };
+        const neighbour: Vec2 = .{ -along * ZONE, 1 - height * depth * ZONE };
+        try expectEndCase(end, neighbour, on_loop, .{ 0, 1 });
+    };
+    // A vertex inside its circle by a rounding: its own end a rounding from it
+    const t: Vec2 = .{ -END_ROUNDED[1], END_ROUNDED[0] };
+    for (END_ROUNDED_DROPS) |drop| for (END_ALONG) |along| for ([_]bool{ true, false }) |on_loop| {
+        const neighbour = vec.addScaled2(vec.addScaled2(END_ROUNDED, t, along * ZONE), END_ROUNDED, -drop * ZONE);
+        try expectEndCase(END_ROUNDED, neighbour, on_loop, END_ROUNDED);
+    };
 }

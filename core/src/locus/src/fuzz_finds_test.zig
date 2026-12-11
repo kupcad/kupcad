@@ -2049,6 +2049,26 @@ const JG_ACROSS = [_]f64{ -1.5, -0.9, -0.5, 0, 0.5, 0.9, 1.5 };
 /// How far past the prism a family's ray starts and ends.
 const JG_REACH: f64 = 1;
 
+/// Find jj (the locus session on 66ff8931, run 83393), as the chain fuzzer drew it: a sheet
+/// of the two rings `JJ_RINGS` grown `JJ_GROW` with bevels (miter `JJ_MITER`), then hulled.
+/// The grown sheet's arc about (3, 3) ends at its vertex `JJ_VERTEX`, which the weld put
+/// 8.906e-6 inside the circle; the bevel's end `JJ_BEVEL` after it lies 4.571e-6 above that
+/// vertex along the arc's end direction and 4.335e-6 under the circle's point there,
+/// `JJ_END`. The hull ended the arc at the vertex, then ran to the bevel's end: a right turn
+/// of 10.4°, not convex. Its area is `JJ_AREA`, its corner the arc's own end.
+const JJ_RINGS = [_][]const IgPoint{
+    &.{ .{ .p = .{ 2, 5 } }, .{ .p = .{ 0, 5 }, .bulge = -1 }, .{ .p = .{ 5, 6 } }, .{ .p = .{ 0, 5 } }, .{ .p = .{ 2, 0 } } },
+    &.{ .{ .p = .{ 2, 0 } }, .{ .p = .{ 3, 2 }, .bulge = -0.5, .ccw = true }, .{ .p = .{ 4, 2 }, .bulge = -0.5, .ccw = true }, .{ .p = .{ 0, 3 } }, .{ .p = .{ 2, 4 }, .bulge = -1 } },
+};
+const JJ_GROW: f64 = 2e-5;
+const JJ_MITER: f64 = 1e15;
+const JJ_VERTEX: Vec2 = .{ 0, 5.00002 };
+const JJ_BEVEL: Vec2 = .{ -1.760526985219e-5, 5.000001833095199 };
+const JJ_END: Vec2 = .{ -7.41018190231e-6, 5.00002494017067 };
+const JJ_AREA: f64 = 23.491391507952727;
+/// How near the hull's corner lies to `JJ_END`: the rounding of a point at 5.
+const JJ_CORNER_CLOSE: f64 = 1e-12;
+
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
     // overlay_test.zig's case: a region whose dents meet at a vertex a rounding above
     // y = −0.5, a sliver touching it there, and a second input whose leftmost vertex lies
@@ -8912,4 +8932,50 @@ fn jhSolids(shift: f64, move: *const Affine, diag: *Diagnostics) ![3]Body {
         moved += 1;
     }
     return out;
+}
+
+/// The nearest of `body`'s vertices to `p`, its distance.
+fn nearestVertex(body: *const Body, p: Vec2) f64 {
+    var nearest: f64 = std.math.inf(f64);
+    for (body.vertices.items, 0..) |v, i| {
+        if (v.tombstone) continue;
+        const q = body.point(.of(@intCast(i)));
+        nearest = @min(nearest, vec.distance2(p, .{ q[0], q[1] }));
+    }
+    return nearest;
+}
+
+test "Fuzz chains: an arc whose vertex the weld put inside its circle ends at its own end on the circle, so a bevel's end between them along the arc's end direction leaves the hull convex (find jj)" {
+    // The grown sheet's arc about (3, 3) ended at its vertex, 8.9e-6 inside the circle, and
+    // the bevel's end after it lay 4.6e-6 above that vertex along the arc's end direction,
+    // under the circle: the walk held the circle's height to the arc's end and took the
+    // bevel's end just past it, the outline ended the arc at the vertex, and the hull turned
+    // right there by 10.4°. The arc's own end is an element of the walk (`Walk.addEnds`):
+    // the hull's corner, the walk on from it to the bevel's end and the arc about
+    // (2.25, 3.5); the bevel's end is 9.3e-6 off the line between them, one straight run
+    // of the build (D28's fourth exception), within the zone of the hull
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var sheet = try ringsSheet(&JJ_RINGS, &diag);
+    defer sheet.deinit();
+    var grown = try offset.offset(talloc.allocator(), &sheet, JJ_GROW, .bevel, JJ_MITER, .{}, &diag);
+    defer grown.deinit();
+    try expectSound(&grown, &diag);
+    try testing.expect(nearestVertex(&grown, JJ_VERTEX) <= JJ_CORNER_CLOSE);
+    try testing.expect(nearestVertex(&grown, JJ_BEVEL) <= JJ_CORNER_CLOSE);
+    var h = try sketch_hull.hull(talloc.allocator(), &.{&grown}, .{}, &diag);
+    defer h.deinit();
+    try expectSound(&h, &diag);
+    try testing.expect(try query.isConvex(&h, &diag));
+    try testing.expectApproxEqAbs(JJ_AREA, try areaOf(&h), IXY_AREA_CLOSE);
+    try testing.expect(nearestVertex(&h, JJ_END) <= JJ_CORNER_CLOSE);
+    try testing.expect(nearestVertex(&h, JJ_BEVEL) > tol.zone);
+    try testing.expect(try query.contains(&h, JJ_BEVEL, tol.zone, &diag));
+    try testing.expect(try query.contains(&h, JJ_VERTEX, 0, &diag));
+    var again = try sketch_hull.hull(talloc.allocator(), &.{&h}, .{}, &diag);
+    defer again.deinit();
+    try testing.expect(try query.isConvex(&again, &diag));
+    try testing.expectApproxEqAbs(JJ_AREA, try areaOf(&again), IXY_AREA_CLOSE);
 }

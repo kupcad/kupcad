@@ -13,8 +13,11 @@
 //!    hole's interior is never on the hull); each vertex a point whose domain of
 //!    directions is the circle less the domains of the runs it is a vertex of (it never
 //!    competes with its own circle, whichever side of it the rounding put it), a vertex a
-//!    run passes through no element at all. An element's support along `n` is `c·n + r`
-//!    on its domain.
+//!    run passes through no element at all. A run's end whose own vertex lies strictly
+//!    inside its circle (an exact sign) ends at the arc's own end instead, the circle's
+//!    point along `v − c`, a point with the vertex's cone beside it (`Walk.addEnds`): the
+//!    run's height at its domain's end is that point's, so nothing passes over it unseen
+//!    (find jj). An element's support along `n` is `c·n + r` on its domain.
 //! 2. D27 before the walk, on heights (`Walk.bind`): an element whose circle reaches past
 //!    a larger run's circle by no more than the zone (a vertex the zone off an arc, the
 //!    bump √(2rδ) long; a circle touching another from inside, find ix's) is bound to it,
@@ -33,7 +36,7 @@
 //!    greatest lead (`Walk.order`). The walk closes within twice its elements and domain
 //!    ends (asserted; not closing is a bug, not an input).
 //! 4. Points last, then D27 on the output (`Walk.outline`): tangent points in floating
-//!    point, a run's own vertex where its domain ends there, and an arc piece whose
+//!    point, a run's end's point where its domain ends there, and an arc piece whose
 //!    sagitta over its own chord is within the zone is that chord; at the zone to rounding
 //!    refused. Points against lines are left to the sheet's build (D28's fourth
 //!    exception). The outline is filled as `primitives.outlines` fills one
@@ -98,8 +101,9 @@ fn degenerate(diag: *Diagnostics, count: usize) Error {
     return diag.fail(error.Degenerate, .{ .code = .empty_input, .label = "the hull: fewer than three points off one line", .measured = @floatFromInt(count), .threshold = 3 });
 }
 
-/// An end of a domain interval: its direction, and the vertex (an element) it points at
-/// from the run's centre where the interval ends at the run's own vertex.
+/// An end of a domain interval: its direction, and the point (an element) it points at
+/// from the run's centre where the interval ends at the run's own vertex: that vertex, or
+/// the arc's own end on its circle where the vertex lies inside it (`Walk.addEnds`).
 const End = struct { at: Arrow, vertex: u32 = NONE };
 
 /// A domain interval, counter-clockwise from `from` to `to`: the element supports the hull
@@ -255,6 +259,45 @@ const Walk = struct {
         for (runs.keys(), runs.values()) |key, arcs| {
             const circle = sheet.geometry.curve(@bitCast(key)).circle;
             try self.addRun(.{ circle.c[0], circle.c[1] }, circle.r, arcs.items);
+        }
+        try self.addEnds();
+    }
+
+    /// Each run's ends where its own vertex lies strictly inside its circle (the exact sign
+    /// of `|v − c| − r`): the arc's own end, the circle's point along `v − c` (in floating
+    /// point, as a tangent point), a point with the vertex's cone, which the run's interval
+    /// ends at instead. The run's height at its domain's end is that point's, so past it
+    /// the point stands until something overtakes it, exactly; a vertex the rounding put
+    /// under its circle, with another element between them along the end's direction, was
+    /// the arc's end, and the hull turned right there (find jj). A vertex on or outside its
+    /// circle holds the circle's point there (above it within a quarter turn), as it is.
+    fn addEnds(self: *Walk) Error!void {
+        const allocator = self.allocator;
+        const count = self.elements.items.len;
+        for (0..count) |ri| {
+            if (!self.elements.items[ri].run) continue;
+            for (0..self.elements.items[ri].intervals.items.len) |k| for ([_]bool{ false, true }) |at_to| {
+                const run = self.elements.items[ri];
+                const iv = run.intervals.items[k];
+                const end = if (at_to) iv.to else iv.from;
+                if (end.vertex == NONE) continue;
+                const v = self.elements.items[end.vertex];
+                const radial = Arrow{ .to = v.c, .from = run.c };
+                if (!(predicates.directionSign(radial, radial, 0, run.r) < 0)) continue;
+                var point: Element = .{ .c = vec.addScaled2(run.c, unitOf(radial), run.r) };
+                try self.points.append(allocator, point.c);
+                const index: u32 = @intCast(self.elements.items.len);
+                point.own.appendSlice(allocator, v.own.items) catch |err| {
+                    point.deinit(allocator);
+                    return err;
+                };
+                self.elements.append(allocator, point) catch |err| {
+                    point.deinit(allocator);
+                    return err;
+                };
+                const ends = &self.elements.items[ri].intervals.items[k];
+                if (at_to) ends.to.vertex = index else ends.from.vertex = index;
+            };
         }
     }
 
@@ -741,8 +784,9 @@ const Walk = struct {
     }
 
     /// Where element `k` supports the hull along event `ev`'s direction: a vertex itself;
-    /// a run's own vertex where the event is the end of its domain there; else the
-    /// circle's point along the direction's unit vector.
+    /// a run's end's point where the event is the end of its domain there (its own vertex,
+    /// or the arc's own end where that lies inside the circle); else the circle's point
+    /// along the direction's unit vector.
     fn support(self: *const Walk, k: u32, ev: Event) Vec2 {
         const e = self.elements.items[k];
         if (!e.run) return e.c;

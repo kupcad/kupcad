@@ -2554,7 +2554,17 @@ a run of its convex arcs of outer loops (an arc whose face lies inside its circl
 concave arc's or a hole's interior is never on the hull), its domain of directions the union
 of their ranges, so a seam or a smooth vertex is no end of anything; each vertex a point
 whose domain is the circle less its runs' (it never competes with its own circle, whichever
-side of it its rounding put it), a vertex a run passes through no element. (2) D27 before
+side of it its rounding put it), a vertex a run passes through no element; a run's end whose
+own vertex lies strictly inside its circle (the exact sign of `|v − c| − r`; a weld puts it
+up to the zone in) ends at the arc's own end instead, the circle's point along `v − c` (in
+floating point, as a tangent point), a point with the vertex's cone, beside the vertex
+(`Walk.addEnds`): the walk holds the circle's height to the run's domain's end, so that
+height's point must be an element past it, or what lies between the vertex and the circle
+along the end's direction passes unseen (find jj, 2026-12-12: an arc's vertex welded 8.9e-6
+inside its circle, a bevel's end 4.6e-6 above it along the arc's end direction and under the
+circle; the walk took the bevel's end past the arc, the outline ended the arc at its vertex,
+and the hull turned right there by 10.4°); a vertex on or outside its circle holds the
+circle's point there (above it within a quarter turn) and needs nothing. (2) D27 before
 the walk, on heights: an element whose circle reaches past a larger run's circle by no more
 than the zone (a vertex the zone off an arc, a bump √(2rδ) long; a circle touching another
 from inside, find ix's) is bound to it, its domain less the run's, at the zone to rounding
@@ -2571,7 +2581,11 @@ current on an arc of directions centred on its greatest lead, and two lines are 
 where each element lies on the other's arc (Rappaport's "a small disc passes and falls
 behind"). The walk closes within a bounded count of events (asserted: not closing is a bug,
 not an input). (4) Points last, then D27 on the output: tangent points in floating point, a
-run's own vertex where its domain ends there, and an arc piece whose sagitta over its own
+run's end's point where its domain ends there (its own vertex, or the arc's own end where the
+vertex lies inside: then a computed corner, which the fill does not weld back to the vertex,
+the vertex lying under it and on no side of the hull where the hull turns on there by less
+than a quarter turn; a vertex inside by a rounding gives a corner a rounding from it), and an
+arc piece whose sagitta over its own
 chord (`2r·sin²(Δθ/4)`) is within the zone is that chord, at the zone to rounding refused;
 points against lines are left to the build's straight runs (D28's fourth exception), as the
 hull of points always was. The walk before it (a gift wrap with windows to the rounding at

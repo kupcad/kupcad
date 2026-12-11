@@ -3425,6 +3425,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // the canary's (from the end nearer it), a pair never asked (`pave misread`; one
         // reading of a point against an edge, `pave.Paves.edgeDistance`)
         "solids 1 8 0 4 4 4 1 3 3 3 1 2 0 2 4 2 1 1 4 0 1 4 3 3 0 3 3 1 8 0 4 3 3 2 1 6 0 2 4 4 3 4 3 2 3 4 3 2 1 2 2 2 0 2 3 1 1 13 4 12 1 2 0 0 2 3 4 0 4 1 2 1 12 13 7 1",
+
+        // The locus session on 66ff8931 (jj): two rings with arcs grown 2e-5 with bevels, then
+        // hulled: an arc's end vertex welded 8.9e-6 inside its circle, the bevel's end after it
+        // above the vertex along the arc's end direction and under the circle, and the hull
+        // ended the arc at the vertex and turned right to the bevel's end (the arc's own end
+        // an element of the walk, `hull.Walk.addEnds`)
+        "chain 2 5 2 5 0 5 5 6 0 5 2 0 2 1 0 0 3 3 2 5 2 0 3 2 4 2 0 3 2 4 3 1 1 1 1 1 1 3 1 0 0 3 1 1 10 2 8 3 2 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
