@@ -81,6 +81,22 @@ const END_ROUNDED: Vec2 = .{ 0.28, 0.96 };
 const END_ROUNDED_DROPS = [_]f64{ 0, 0.5 };
 /// How near the hull's corner lies to the arc's own end: the rounding at the unit disc.
 const END_CORNER_CLOSE: f64 = 1e-15;
+/// Find jk's family: the arc of the circle of radius `BIND_R` about the origin from
+/// `BIND_ARC[0]` to `BIND_ARC[1]` (on it exactly, or its vertices `BIND_DEPTHS` zones
+/// inside it), lines from its ends down to `BIND_BASE`; a corner of a second sheet each of
+/// `BIND_HEIGHTS` zones off the circle (outside positive) and `BIND_ALONG` zones along it
+/// past either end of the arc (negative: inside the arc's range, before its end; 0: on the
+/// end's radius).
+const BIND_R: f64 = 5;
+const BIND_ARC = [2]Vec2{ .{ 3, 4 }, .{ -3, 4 } };
+const BIND_BASE = [2]Vec2{ .{ -1, -5 }, .{ 1, -5 } };
+const BIND_HEIGHTS = [_]f64{ -1.5, -0.9, -0.5, 0.5, 0.9, 1.5 };
+const BIND_ALONG = [_]f64{ -2.5, 0, 2.5 };
+const BIND_DEPTHS = [_]f64{ 0, 0.5 };
+/// How near a hull's corner lies to the neighbour it is (a vertex's own point), and how
+/// far the nearest lies from a neighbour that is no corner.
+const BIND_CORNER_CLOSE: f64 = 1e-12;
+const BIND_NO_CORNER: f64 = 1e-9;
 
 /// A case's hull in place: its corners, straight edges, runs of arcs and area.
 const Expect = struct { corners: usize, lines: usize, arc_runs: usize, area: f64 };
@@ -936,5 +952,60 @@ test "hull: an arc whose end vertex lies inside its circle, by the zone or a rou
     for (END_ROUNDED_DROPS) |drop| for (END_ALONG) |along| for ([_]bool{ true, false }) |on_loop| {
         const neighbour = vec.addScaled2(vec.addScaled2(END_ROUNDED, t, along * ZONE), END_ROUNDED, -drop * ZONE);
         try expectEndCase(END_ROUNDED, neighbour, on_loop, END_ROUNDED);
+    };
+}
+
+/// Find jk's family, one case: the arc's vertices `depth` zones inside its circle, a corner
+/// of a second sheet at `neighbour`; the neighbour a corner of the hull in place where
+/// `corner`, else no corner within `BIND_NO_CORNER`.
+fn expectBindCase(depth: f64, neighbour: Vec2, corner: bool) !void {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    errdefer std.debug.print("depth {d}, neighbour {any}, a corner {}\n", .{ depth, neighbour, corner });
+    const inward = (BIND_R - depth * ZONE) / BIND_R;
+    const a = vec.scale2(BIND_ARC[0], inward);
+    const b = vec.scale2(BIND_ARC[1], inward);
+    const ring = [_]primitives.OutlineEdge{
+        .{ .a = BIND_BASE[1], .b = a },
+        .{ .a = a, .b = b, .arc = .{ .c = .{ 0, 0 }, .r = BIND_R, .ccw = true } },
+        .{ .a = b, .b = BIND_BASE[0] },
+        .{ .a = BIND_BASE[0], .b = BIND_BASE[1] },
+    };
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&ring}, &diag);
+    defer sheet.deinit();
+    var triangle = try polygon(&.{ neighbour, vec.scale2(neighbour, 0.5), vec.add2(vec.scale2(neighbour, 0.5), vec.scale2(vec.perp2(neighbour), 0.1)) });
+    defer triangle.deinit();
+    try expectFamily(&.{ &sheet, &triangle }, null, 0);
+    var h = try hull.hull(talloc.allocator(), &.{ &sheet, &triangle }, .{}, &diag);
+    defer h.deinit();
+    try testing.expect(try query.contains(&h, neighbour, ZONE, &diag));
+    try testing.expect(try query.contains(&h, a, 0, &diag));
+    try testing.expect(try query.contains(&h, b, 0, &diag));
+    var nearest: f64 = std.math.inf(f64);
+    for (h.vertices.items, 0..) |v, i| {
+        if (v.tombstone) continue;
+        const q = h.point(.of(@intCast(i)));
+        nearest = @min(nearest, vec.distance2(neighbour, .{ q[0], q[1] }));
+    }
+    if (corner) try testing.expect(nearest <= BIND_CORNER_CLOSE) else try testing.expect(nearest > BIND_NO_CORNER);
+}
+
+test "hull: a vertex near an arc's end binds to the arc only within the zone of the arc itself: outside its circle by half a zone or 0.9 inside the arc's range, on its end's radius or past its end, by 1.5, or inside the circle, turned, mirrored, far out, in either order and hulled again (find jk's family)" {
+    // Past an end the vertex is 2.5 zones and more from the arc's own end there: no point
+    // of the arc, an element, and the walk takes its tangent to the arc. Within the range
+    // or on the end's radius it is its height off the circle from the arc: within the zone
+    // a point of the arc, no element; past it, an element. Inside the circle it is under
+    // the circle wherever the arc is: an element, a corner past the arc's end.
+    for (BIND_DEPTHS) |depth| for (BIND_HEIGHTS) |height| for (BIND_ALONG) |along| for ([_]usize{ 0, 1 }) |end| {
+        if (depth > 0 and height < 0) continue;
+        // Past the start is clockwise, past the end counter-clockwise
+        const way: f64 = if (end == 0) -1 else 1;
+        const radius = BIND_R + height * ZONE;
+        const neighbour = if (along == 0) vec.scale2(BIND_ARC[end], radius / BIND_R) else n: {
+            const angle = std.math.atan2(BIND_ARC[end][1], BIND_ARC[end][0]) + way * along * ZONE / BIND_R;
+            break :n Vec2{ radius * @cos(angle), radius * @sin(angle) };
+        };
+        const corner = if (height > 0) height > 1 or along > 0 else along > 0;
+        try expectBindCase(depth, neighbour, corner);
     };
 }

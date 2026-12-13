@@ -2568,8 +2568,23 @@ circle's point there (above it within a quarter turn) and needs nothing. (2) D27
 the walk, on heights: an element whose circle reaches past a larger run's circle by no more
 than the zone (a vertex the zone off an arc, a bump √(2rδ) long; a circle touching another
 from inside, find ix's) is bound to it, its domain less the run's, at the zone to rounding
-refused `at_tolerance`; then what lies strictly inside the hull of the vertices is no
-candidate (exact). (3) The walk, exact, with no window: the current element is the exact
+refused `at_tolerance`, where its bump lies over the run's arcs or off them: above the
+circle at none of the run's domain ends (its height over the circle along each, a tie to
+rounding no crossing, `canonical.tieToRounding`, the step a bound element leaves there then a
+rounding). One that crosses an end would, less the run's domain, stand above that end alone,
+and the hull step down from it onto the arc (find jk, 2026-12-13: a bevel's corner 2.1e-6
+outside an arc's circle, 0.0019° before the arc's start and 2.4e-5 from its own end there,
+bound to the whole circle, and the hull turned right by 5.07°). It binds then only as a
+point of the arcs (`Walk.pointOfArcs`, OCCT's vertex on an edge: by its projection within
+the edge's range, else on its end vertex): a vertex that ends no run, outside the circle,
+within the zone of the arcs themselves (its height over the circle where its direction from
+the centre lies in the run's domain, else its distance to the nearer of the arcs' own ends
+on the circle, continuous across an end; at the zone to rounding refused), is no element,
+nor a point of the vertices' hull below, the hull short of it by that distance at most;
+anything else stays an element and the walk takes its tangent to the run, exactly (the
+find's corner: 0.139° into the arc, a segment 1.7e-3 long). A run's end vertex is not
+dropped so, its run's end standing on it; then what lies strictly inside the hull of the
+vertices is no candidate (exact). (3) The walk, exact, with no window: the current element is the exact
 maximum just past the walk's direction; the next event, the earliest counter-clockwise, is
 its domain ending or another element overtaking it, at the line supporting both
 (`predicates.tangentSign`) or at its own domain's start where it is above already; there the

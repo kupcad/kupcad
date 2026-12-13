@@ -21,8 +21,12 @@
 //! 2. D27 before the walk, on heights (`Walk.bind`): an element whose circle reaches past
 //!    a larger run's circle by no more than the zone (a vertex the zone off an arc, the
 //!    bump √(2rδ) long; a circle touching another from inside, find ix's) is bound to it,
-//!    its domain losing the run's; at the zone to rounding refused `at_tolerance`. Then the
-//!    elements inside the hull of the vertices are no candidates (exact).
+//!    its domain losing the run's, where it is above the circle at none of the run's
+//!    domain ends; at the zone to rounding refused `at_tolerance`. One that crosses an end
+//!    would stand above it alone, and binds only as a point of the arcs (a vertex ending
+//!    no run, within the zone of the arcs themselves: no element), else stays one (find
+//!    jk). Then the elements inside the hull of the vertices (less the points of arcs) are
+//!    no candidates (exact).
 //! 3. The walk (`Walk.walk`), exact, with no window: the current element is the exact
 //!    maximum just past the walk's direction. The next event, the earliest turning
 //!    counter-clockwise, is the current's domain ending, or another element overtaking it:
@@ -138,6 +142,10 @@ const Element = struct {
     own: std.ArrayList(u32) = .empty,
     /// Whether the walk asks it.
     candidate: bool = true,
+    /// A vertex's point (`Walk.points`), and whether it is a point of some run's arcs
+    /// (`Walk.bind`): no element, nor a point of the vertices' hull.
+    point: u32 = NONE,
+    of_arcs: bool = false,
 
     fn empty(self: Element) bool {
         return !self.full and self.intervals.items.len == 0;
@@ -213,10 +221,11 @@ const Walk = struct {
             index.* = NONE;
             if (v.tombstone) continue;
             const p = sheet.geometry.point(v.point);
+            const point: u32 = @intCast(self.points.items.len);
             try self.points.append(allocator, .{ p[0], p[1] });
             if (smooth.at(@fromBackingInt(@intCast(i)))) continue;
             index.* = @intCast(self.elements.items.len);
-            try self.elements.append(allocator, .{ .c = .{ p[0], p[1] } });
+            try self.elements.append(allocator, .{ .c = .{ p[0], p[1] }, .point = point });
         }
         // The convex arcs of the outer loops (the face to an arc's left inside its
         // circle), by circle record
@@ -284,7 +293,7 @@ const Walk = struct {
                 const v = self.elements.items[end.vertex];
                 const radial = Arrow{ .to = v.c, .from = run.c };
                 if (!(predicates.directionSign(radial, radial, 0, run.r) < 0)) continue;
-                var point: Element = .{ .c = vec.addScaled2(run.c, unitOf(radial), run.r) };
+                var point: Element = .{ .c = vec.addScaled2(run.c, unitOf(radial), run.r), .point = @intCast(self.points.items.len) };
                 try self.points.append(allocator, point.c);
                 const index: u32 = @intCast(self.elements.items.len);
                 point.own.appendSlice(allocator, v.own.items) catch |err| {
@@ -347,12 +356,18 @@ const Walk = struct {
 
     // Step 2: D27 before the walk
 
-    /// Each vertex's domain the circle less its own runs'; then each element whose circle
-    /// reaches past a larger run's circle (or an equal one listed first) by no more than
-    /// the zone bound to it, its domain less the run's (by the runs' domains as collected,
-    /// so the order binds nothing). The reach `|c − c'| + r − R` is the bump's height,
-    /// well conditioned (`onArc` was its case of a vertex); at the zone to rounding
-    /// refused.
+    /// Each vertex's domain the circle less its own runs'; then D27 against each larger run
+    /// (or an equal one listed first; by the runs' domains as collected, so the order binds
+    /// nothing), at the zone to rounding refused. An element whose circle reaches past the
+    /// run's circle by no more than the zone (`|c − c'| + r − R`, the bump's height, well
+    /// conditioned; `onArc` was its case of a vertex) and is above it at none of the run's
+    /// domain ends (exact signs: its bump lies over the run's arcs, or off them) is bound to
+    /// it, its domain less the run's: what it loses is within that height of the arcs.
+    /// Where it is above the circle at an end, its bump crosses the arcs' end, and less the
+    /// run's domain it would stand above that end alone, the hull stepping down onto the
+    /// arc there (find jk). It is then bound only as a point of the arcs (`pointOfArcs`):
+    /// a vertex that ends no run, within the zone of the arcs themselves, is no element;
+    /// anything else stays one, and the walk takes its tangent to the run, exactly.
     fn bind(self: *Walk) Error!void {
         const items = self.elements.items;
         for (items) |*e| {
@@ -372,22 +387,56 @@ const Walk = struct {
         }
         for (items, 0..) |*b, bi| {
             if (!b.candidate or b.empty()) continue;
+            // Whether it is a point of some run's arcs, over every run it crosses the end of
+            var of_arcs: canonical.Verdict = .apart;
             for (originals.items, 0..) |a, ai| {
                 if (ai == bi or !a.run or a.empty()) continue;
                 if (b.r > a.r or (b.r == a.r and bi < ai)) continue;
                 if (std.mem.indexOfScalar(u32, b.own.items, @intCast(ai)) != null) continue;
                 const reach = vec.distance2(b.c, a.c) + b.r - a.r;
                 const cmp = canonical.Comparison.distance(reach, self.tol.zone, scaleOf(&.{ a.c, b.c }, a.r));
-                switch (canonical.verdict(&.{cmp})) {
-                    .apart => {},
+                const verdict = canonical.verdict(&.{cmp});
+                if (verdict == .apart) continue;
+                if (crossesEnd(self.tol, &a, b)) {
+                    if (!b.run and b.own.items.len == 0) of_arcs = canonical.either(of_arcs, self.pointOfArcs(&a, b.c));
+                    continue;
+                }
+                switch (verdict) {
+                    .apart => unreachable,
                     .same => try self.subtract(b, &a),
                     .at_tolerance => return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "a vertex or an arc of the hull within the zone of a larger arc's circle, the zone to rounding", .measured = reach, .threshold = self.tol.zone }),
                 }
+            }
+            switch (of_arcs) {
+                .apart => {},
+                .same => {
+                    b.full = false;
+                    b.intervals.clearRetainingCapacity();
+                    b.of_arcs = true;
+                },
+                .at_tolerance => |cmp| return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "a vertex of the hull within the zone of an arc's end, the zone to rounding", .measured = cmp.measured, .threshold = self.tol.zone }),
             }
         }
         for (items) |*e| {
             if (e.empty()) e.candidate = false;
         }
+    }
+
+    /// Whether point `p`, outside run `a`'s circle, lies within the zone of its arcs (OCCT's
+    /// vertex on an edge: by its projection within the edge's range, else on the edge's end
+    /// vertex): its height off the circle where its direction from the centre lies in the
+    /// run's domain (its foot on an arc), else its distance to the nearer of the arcs' own
+    /// ends on the circle (`c + r·unit`, as `addEnds` takes them). Its distance to the arcs
+    /// is continuous across an end, so one comparison decides it, and the hull without it
+    /// is short of it by that distance at most.
+    fn pointOfArcs(self: *const Walk, a: *const Element, p: Vec2) canonical.Verdict {
+        var distance: f64 = std.math.inf(f64);
+        if (defined(self.elements.items, a, .{ .arrow = .{ .to = p, .from = a.c } })) {
+            distance = vec.distance2(p, a.c) - a.r;
+        } else for (a.intervals.items) |iv| for ([_]Arrow{ iv.from.at, iv.to.at }) |end| {
+            distance = @min(distance, vec.distance2(p, vec.addScaled2(a.c, unitOf(end), a.r)));
+        };
+        return canonical.verdict(&.{canonical.Comparison.distance(distance, self.tol.zone, scaleOf(&.{ a.c, p }, a.r))});
     }
 
     /// Element `b`'s domain less element `a`'s: cut at every end of either, each piece kept
@@ -449,7 +498,17 @@ const Walk = struct {
     /// the vertices, nor a run inside it by its radius (exact; the vertices are the input,
     /// so what is strictly inside them is off the hull).
     fn choose(self: *Walk) Error!void {
-        const ring = try hullOf(self.allocator, self.points.items);
+        // The vertices but those that are points of arcs: the hull is short of them
+        const kept = try self.allocator.alloc(bool, self.points.items.len);
+        defer self.allocator.free(kept);
+        @memset(kept, true);
+        for (self.elements.items) |e| if (e.of_arcs) {
+            kept[e.point] = false;
+        };
+        var points = std.ArrayList(Vec2).empty;
+        defer points.deinit(self.allocator);
+        for (self.points.items, kept) |p, k| if (k) try points.append(self.allocator, p);
+        const ring = try hullOf(self.allocator, points.items);
         defer self.allocator.free(ring);
         var corners = std.AutoHashMapUnmanaged([2]u64, void).empty;
         defer corners.deinit(self.allocator);
@@ -906,6 +965,19 @@ fn sameDirection(a: Arrow, b: Arrow) bool {
 fn defined(items: []const Element, e: *const Element, dir: Dir) bool {
     if (e.full) return true;
     for (e.intervals.items) |iv| if (inInterval(items, iv, dir)) return true;
+    return false;
+}
+
+/// Whether element `b` is above run `a`'s circle along an end of `a`'s domain, its height
+/// over the circle there (`(c_b − c_a)·n + r_b − r_a`) past a tie to rounding
+/// (`canonical.tieToRounding`, a choice that refuses nothing, so alike wherever the sketch
+/// lies): within it, the step the bound element leaves at that end is a rounding.
+fn crossesEnd(tol: Tolerance, a: *const Element, b: *const Element) bool {
+    if (a.full) return false;
+    for (a.intervals.items) |iv| for ([_]Arrow{ iv.from.at, iv.to.at }) |end| {
+        const height = vec.dot2(vec.sub2(b.c, a.c), unitOf(end)) + b.r - a.r;
+        if (height > 0 and !canonical.tieToRounding(tol, height, 0)) return true;
+    };
     return false;
 }
 

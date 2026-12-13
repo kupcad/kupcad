@@ -2068,6 +2068,26 @@ const JJ_END: Vec2 = .{ -7.41018190231e-6, 5.00002494017067 };
 const JJ_AREA: f64 = 23.491391507952727;
 /// How near the hull's corner lies to `JJ_END`: the rounding of a point at 5.
 const JJ_CORNER_CLOSE: f64 = 1e-12;
+/// Find jk (the locus session), as the chain fuzzer drew it: the ring `JK_RING` grown
+/// `JK_GROW` with mitres limited to `JK_MITER` (bevels), then hulled. The grown sheet's
+/// corner `JK_CORNER` lies 2.084e-6 outside the circle of the arc about `JK_CENTRE` and
+/// 0.0019° before the arc's range starts, 2.36e-5 from the arc's own end `JK_END` there:
+/// no point of the arc. Bound to the whole circle, it lost the arc's directions and stood
+/// above the arc's start alone, and the hull stepped down from it onto the arc, a right
+/// turn of 5.07°. Its tangent lands 0.139° into the arc, at `JK_TANGENT`; the hull's area
+/// is `JK_AREA`.
+const JK_RING = [_][]const IgPoint{
+    &.{ .{ .p = .{ 2, 6 } }, .{ .p = .{ 6, 2 } }, .{ .p = .{ 1, 6 } }, .{ .p = .{ 5, 2 } }, .{ .p = .{ 1, 5 }, .bulge = -1 }, .{ .p = .{ 1, 6 } } },
+};
+const JK_GROW: f64 = 2e-5;
+const JK_MITER: f64 = 1e-5;
+const JK_CORNER: Vec2 = .{ 0.9999858393499343, 6.000017071067812 };
+const JK_CENTRE: Vec2 = .{ 1.5, 5.5 };
+const JK_END: Vec2 = .{ 0.9999706950749564, 5.999998978886382 };
+const JK_TANGENT: Vec2 = .{ 0.9987747978347086, 5.998800141725732 };
+const JK_AREA: f64 = 6.142970527939615;
+/// How near the hull's corners lie to `JK_CORNER` and `JK_TANGENT`: the rounding at 6.
+const JK_CORNER_CLOSE: f64 = 1e-12;
 
 /// Find ji (the locus_solids session on 66ff8931, run 107197), as the solids fuzzer drew
 /// it: ((wall ∪ hull) ∪ wall) with the box, either way round. The first wall with a gap
@@ -9141,4 +9161,38 @@ test "Fuzz solids: points on a top's plane in a tower standing on it and in the 
             };
         }
     };
+}
+
+test "Fuzz chains: a corner the zone off an arc's circle but past the arc's start is no point of the arc, and the hull takes its tangent to the arc (find jk)" {
+    // The grown sheet's corner lies 2.1e-6 outside the circle of the arc about (1.5, 5.5),
+    // 0.0019° before the arc's range starts and 2.4e-5 from the arc's own end there. Bound
+    // to the whole circle (its reach within the zone), it lost the arc's directions and
+    // stood above the arc's start alone: the hull stepped down from it onto the arc, a
+    // right turn of 5.07°. It crosses the arc's start, so it binds only as a point of the
+    // arc (`Walk.pointOfArcs`), which it is not: the hull runs from it along its tangent,
+    // landing 0.139° into the arc
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var sheet = try ringsSheet(&JK_RING, &diag);
+    defer sheet.deinit();
+    var grown = try offset.offset(talloc.allocator(), &sheet, JK_GROW, .miter, JK_MITER, .{}, &diag);
+    defer grown.deinit();
+    try expectSound(&grown, &diag);
+    try testing.expect(nearestVertex(&grown, JK_CORNER) <= JK_CORNER_CLOSE);
+    try testing.expect(vec.distance2(JK_CORNER, JK_END) > tol.zone);
+    var h = try sketch_hull.hull(talloc.allocator(), &.{&grown}, .{}, &diag);
+    defer h.deinit();
+    try expectSound(&h, &diag);
+    try testing.expect(try query.isConvex(&h, &diag));
+    try testing.expectApproxEqAbs(JK_AREA, try areaOf(&h), IXY_AREA_CLOSE);
+    try testing.expect(nearestVertex(&h, JK_CORNER) <= JK_CORNER_CLOSE);
+    try testing.expect(nearestVertex(&h, JK_TANGENT) <= JK_CORNER_CLOSE);
+    try testing.expectApproxEqAbs(vec.distance2(JK_END, JK_CENTRE), vec.distance2(JK_TANGENT, JK_CENTRE), JK_CORNER_CLOSE);
+    try testing.expect(try query.contains(&h, JK_END, 0, &diag));
+    var again = try sketch_hull.hull(talloc.allocator(), &.{&h}, .{}, &diag);
+    defer again.deinit();
+    try testing.expect(try query.isConvex(&again, &diag));
+    try testing.expectApproxEqAbs(JK_AREA, try areaOf(&again), IXY_AREA_CLOSE);
 }

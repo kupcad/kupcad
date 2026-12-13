@@ -3440,6 +3440,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // units wide), and every ray met the top at its start and was retried (a sliver
         // holds what the face's loops put on its side of the edge alone, `in_face.sliverOf`)
         "solids 3 1 4 2 3 4 1 1 3 2 1 2 0 1 7 -1 0 2 1 2 6 3 1 1 8 1 4 3 4 3 4 0 0 1 0 3 2 0 0 1 1 4 4 4 2 1 1 3 3 0 0 5 2 -1 10 2 4 0 1 3 1 4 4 3 4 4 2 4 2 1 4 2 12 10 14 13 0 3 0 1 3 2 4 1 2 2 2 7 -1 10 9 2",
+
+        // The locus session (jk): a ring with an arc grown 2e-5 with bevels, then hulled: a
+        // corner 2.1e-6 off the arc's circle and 2.4e-5 before the arc's start, bound to
+        // the whole circle, stood above the start alone, and the hull stepped down onto the
+        // arc (a vertex crossing an arc's end binds only as a point of the arc,
+        // `hull.Walk.pointOfArcs`)
+        "chain 1 6 2 6 6 2 1 6 5 2 1 5 1 6 2 2 3 3 1 0 0 4 4 1 1 10 1 9 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
