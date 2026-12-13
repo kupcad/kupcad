@@ -21,6 +21,7 @@ const EXAMPLES = [_][]const u8{
     "spiral_staircase",
     "standoff",
     "text",
+    "tiny_quad_frame",
     "twisted_vase",
 };
 
