@@ -151,21 +151,14 @@ describe('Playground', () => {
     await tick();
     expect(script.style.getPropertyValue('--editor-width')).toBe('420px');
 
-    // jsdom captures no pointer: the bar takes the drag as a browser gives it
-    const capture = HTMLElement.prototype.setPointerCapture;
-    HTMLElement.prototype.setPointerCapture = () => {};
-    try {
-      const set = vi.spyOn(settings, 'set');
-      const bar = screen.getByRole('separator', { name: 'Resize the script' });
-      await fireEvent.pointerDown(bar, { button: 0, clientX: 500, pointerId: 1 });
-      for (const clientX of [520, 540]) await fireEvent.pointerMove(bar, { clientX, pointerId: 1 });
-      expect(script.style.getPropertyValue('--editor-width')).toBe('460px');
-      expect(set).not.toHaveBeenCalled();
-      await fireEvent.pointerUp(bar, { pointerId: 1 });
-      expect(set).toHaveBeenCalledExactlyOnceWith('playground.editor', 460);
-    } finally {
-      HTMLElement.prototype.setPointerCapture = capture;
-    }
+    const set = vi.spyOn(settings, 'set');
+    const bar = screen.getByRole('separator', { name: 'Resize the script' });
+    await fireEvent.pointerDown(bar, { button: 0, clientX: 500, pointerId: 1 });
+    for (const clientX of [520, 540]) await fireEvent.pointerMove(bar, { clientX, pointerId: 1 });
+    expect(script.style.getPropertyValue('--editor-width')).toBe('460px');
+    expect(set).not.toHaveBeenCalled();
+    await fireEvent.pointerUp(bar, { pointerId: 1 });
+    expect(set).toHaveBeenCalledExactlyOnceWith('playground.editor', 460);
   });
 
   it("tells its host each edit of the script, the host's buttons after Export, for sharing it", async () => {

@@ -18,9 +18,12 @@ globalThis.ResizeObserver ??= class {
 Range.prototype.getClientRects ??= () => /** @type {DOMRectList} */ (/** @type {unknown} */ ([]));
 Range.prototype.getBoundingClientRect ??= () => DOMRect.fromRect();
 
-Element.prototype.setPointerCapture ??= () => {};
-Element.prototype.releasePointerCapture ??= () => {};
-Element.prototype.hasPointerCapture ??= () => false;
+// Set whether jsdom has them or not: from 31.1 jsdom's throw unless the pointer is its one
+// mouse (id 1) and the element is in the document, which a test's dispatched events and
+// unattached canvas are not; it captures nothing either way
+Element.prototype.setPointerCapture = () => {};
+Element.prototype.releasePointerCapture = () => {};
+Element.prototype.hasPointerCapture = () => false;
 
 HTMLCanvasElement.prototype.getContext = /** @type {HTMLCanvasElement['getContext']} */ (
   () => null

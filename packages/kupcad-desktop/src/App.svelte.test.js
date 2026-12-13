@@ -384,20 +384,13 @@ describe('the window', () => {
     windowOn({ settings });
     await openFolder();
     const set = vi.spyOn(settings, 'set');
-    // jsdom captures no pointer: the bar takes the drag as a browser gives it
-    const capture = HTMLElement.prototype.setPointerCapture;
-    HTMLElement.prototype.setPointerCapture = () => {};
-    try {
-      const bar = screen.getByRole('separator', { name: 'Resize the files' });
-      await fireEvent.pointerDown(bar, { button: 0, clientX: 300, pointerId: 1 });
-      for (const clientX of [320, 340]) await fireEvent.pointerMove(bar, { clientX, pointerId: 1 });
-      expect(filesShown()?.style.width).toBe('264px');
-      expect(set).not.toHaveBeenCalled();
-      await fireEvent.pointerUp(bar, { pointerId: 1 });
-      expect(set).toHaveBeenCalledExactlyOnceWith('app.files', 264);
-    } finally {
-      HTMLElement.prototype.setPointerCapture = capture;
-    }
+    const bar = screen.getByRole('separator', { name: 'Resize the files' });
+    await fireEvent.pointerDown(bar, { button: 0, clientX: 300, pointerId: 1 });
+    for (const clientX of [320, 340]) await fireEvent.pointerMove(bar, { clientX, pointerId: 1 });
+    expect(filesShown()?.style.width).toBe('264px');
+    expect(set).not.toHaveBeenCalled();
+    await fireEvent.pointerUp(bar, { pointerId: 1 });
+    expect(set).toHaveBeenCalledExactlyOnceWith('app.files', 264);
   });
 
   it("closes and opens the tree's folders, keeping none of it beyond the folder opened", async () => {

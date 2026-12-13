@@ -2,7 +2,7 @@ import { stubRenderer } from './viewer/testing.js';
 import { testCore } from '@kupcad/wasm/testing';
 import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { bound } from './bound.test-helper.svelte.js';
 import PreviewPanel from './PreviewPanel.svelte';
 import { memorySettings } from './settings.js';
@@ -438,15 +438,6 @@ const column = () =>
   /** @type {HTMLElement} */ (screen.queryByRole('complementary', { name: 'Parameters' }));
 
 describe('PreviewPanel settings', () => {
-  // jsdom captures no pointer: the bar takes the drag as a browser gives it, the moves its own
-  const capture = HTMLElement.prototype.setPointerCapture;
-  beforeEach(() => {
-    HTMLElement.prototype.setPointerCapture = () => {};
-  });
-  afterEach(() => {
-    HTMLElement.prototype.setPointerCapture = capture;
-  });
-
   it('follows them as they are set elsewhere, with no click of its own', async () => {
     const settings = memorySettings();
     await shownOn(settings);

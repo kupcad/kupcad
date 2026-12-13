@@ -1,15 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/svelte';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import Splitter from './Splitter.svelte';
-
-// jsdom captures no pointer: the bar takes the drag as a browser gives it, the moves its own
-const capture = HTMLElement.prototype.setPointerCapture;
-beforeEach(() => {
-  HTMLElement.prototype.setPointerCapture = () => {};
-});
-afterEach(() => {
-  HTMLElement.prototype.setPointerCapture = capture;
-});
 
 /**
  * A bar sizing a pane of `size`, and the sizes it gave once a move was done.
