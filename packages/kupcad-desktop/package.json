@@ -27,7 +27,7 @@
     "@tauri-apps/plugin-updater": "^2.14.1"
   },
   "devDependencies": {
-    "@codemirror/view": "^6.44.2",
+    "@codemirror/view": "^6.44.3",
     "@sveltejs/vite-plugin-svelte": "catalog:",
     "@tauri-apps/cli": "~2.13.0",
     "@testing-library/svelte": "catalog:",
