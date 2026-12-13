@@ -33,6 +33,10 @@ pub fn build(b: *std.Build) void {
     const edge_matrix_bless = b.option(bool, "edge-matrix-bless", "Rewrite the edge-case matrix's outcome file (src/fixtures/edge_matrix.txt) from a full run") orelse false;
     test_paths.addOption(bool, "edge_matrix_full", edge_matrix_bless or (b.option(bool, "edge-matrix", "Run every value of the edge-case matrix's ladders, not the fast tier (the nightly's), against its outcome file") orelse false));
     test_paths.addOption(bool, "edge_matrix_bless", edge_matrix_bless);
+    // The fingerprint's lines printed (src/fingerprint_test.zig): a hash of each of a fixed
+    // sample of chains' results, which the nightly compares across platforms with the full
+    // matrix's outcome summary
+    test_paths.addOption(bool, "fingerprint", b.option(bool, "fingerprint", "Print the fingerprint's lines (src/fingerprint_test.zig), compared across platforms by the nightly") orelse false);
     // The fuzz finds a plain run replays (src/fuzz_test.zig): a file of the `replay:` lines
     // a failing chain or arrangement prints, read here so the tests touch no file system
     // (they run under wasmtime too). Empty without the option, and the replay test skips.

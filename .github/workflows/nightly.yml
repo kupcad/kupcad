@@ -171,10 +171,25 @@ jobs:
     # fuzzer's oracles; the pull-request tests run its fast tier. ReleaseSafe: the safety
     # checks kept. Gated both ways on src/fixtures/edge_matrix.txt: any case whose outcome
     # differs from the file's fails the job and is listed (re-blessed in a commit of its
-    # own, docs/architecture.md §9.2).
-    name: Locus edge-case matrix (linux)
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # own, docs/architecture.md §9.2). On Linux x86_64, macOS arm64 and wasm32, each writing
+    # its fingerprint (the matrix's outcome summary and src/fingerprint_test.zig's hashes of a
+    # fixed sample of chains) for `fingerprints` to compare.
+    name: Locus edge-case matrix (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux x86_64
+            os: ubuntu-latest
+            target: native
+          - name: macos arm64
+            os: macos-latest
+            target: native
+          - name: wasm32
+            os: ubuntu-latest
+            target: wasm32-wasi
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -186,9 +201,62 @@ jobs:
         with:
           zig-version-file: .tool-versions
 
+      - name: Setup `wasmtime`
+        if: matrix.target == 'wasm32-wasi'
+        uses: bytecodealliance/actions/wasmtime/setup@9152e710e9f7182e4c29ad218e4f335a7b203613 # v1.1.3
+
       - name: Run the matrix
         working-directory: core/src/locus
-        run: zig build test -Doptimize=ReleaseSafe -Dedge-matrix=true -Dtest-filter="edge matrix" --summary line
+        run: |
+          set -o pipefail
+          zig build test -Dtarget=${{ matrix.target }} -Doptimize=ReleaseSafe -Dedge-matrix=true -Dfingerprint=true -Dtest-filter="edge matrix" -Dtest-filter="fingerprint" --summary line 2>&1 | tee matrix.log
+
+      # The families' summaries, their refusals by code (each prefixed with its family) and
+      # the chains' hashes, sorted: the runner prints a failing test's output after the
+      # others, and under wasmtime a test's name before its first line, on the same line
+      - name: Write the fingerprint
+        if: ${{ !cancelled() }}
+        run: |
+          grep -oE 'edge matrix, [^:]*: [0-9]+ cases, .*|  (next )?refused .*|fingerprint zone .*' core/src/locus/matrix.log \
+            | awk '/^edge matrix, / { family = $0; sub(/: [0-9]+ cases, .*/, "", family) } { print (/^  / ? family " |" : "") $0 }' \
+            | LC_ALL=C sort > fingerprint.txt
+
+      - name: Keep the fingerprint
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fingerprint-${{ matrix.target }}-${{ runner.arch }}
+          path: fingerprint.txt
+
+  fingerprints:
+    # The three platforms' fingerprints equal (springrep's five-platform CI, cadrs'
+    # tests/fingerprint.rs): a difference is arithmetic that depends on the CPU, the libm or
+    # the build, printed as a diff against Linux x86_64's. Only this job fails on it.
+    name: Locus fingerprints across platforms
+    needs: edge-matrix
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Collect the fingerprints
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: fingerprint-*
+          path: fingerprints
+
+      - name: Compare them
+        run: |
+          base=fingerprints/fingerprint-native-X64/fingerprint.txt
+          status=0
+          for f in fingerprints/*/fingerprint.txt; do
+            [ "$f" = "$base" ] && continue
+            if ! diff -u "$base" "$f"; then
+              echo "::error::$f differs from Linux x86_64's fingerprint"
+              status=1
+            fi
+          done
+          [ "$(ls fingerprints | wc -l)" -eq 3 ] || { echo "::error::expected 3 fingerprints, found: $(ls fingerprints)"; status=1; }
+          exit $status
 
   gc-stress:
     # Every test with every VM collecting at each object allocation: a value a native or
