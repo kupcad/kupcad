@@ -287,7 +287,7 @@ pub fn boolean(allocator: std.mem.Allocator, a: *const Body, b: *const Body, op:
     r.checks = stats.checks;
     defer allocator.free(classes);
     for (fragments.items.items, classes) |fragment, c| r.fragments[fragment.operand][@backingInt(c.class)] += 1;
-    const keeps = try select.run(allocator, op, &fragments, classes);
+    const keeps = try select.run(allocator, op, &fragments, classes, tol, diag);
     defer allocator.free(keeps);
     try refuseLyingOnOwn(allocator, &paves, &fragments, keeps, diag);
     try contacts(&paves, classes, r);

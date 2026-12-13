@@ -5,7 +5,8 @@
 //! have is made once: the first operand's when the two faces are in one plane (the table
 //! below), else the pair's representative (`classify.Classified.represents`, the copy whose
 //! face holds the region more closely), the second operand's turned where the table keeps
-//! a first operand's opposite one:
+//! a first operand's opposite one. A region kept whose two copies on two planes only the
+//! operands' order tells apart is refused (`run`, `at_tolerance`):
 //!
 //! | class        | union      | difference          | intersection |
 //! |--------------|------------|---------------------|--------------|
@@ -20,7 +21,11 @@
 const std = @import("std");
 const classify = @import("classify.zig");
 const imprint = @import("imprint.zig");
+const diagnostics = @import("../diagnostics.zig");
+const canonical = @import("../geometry/canonical.zig");
+const Tolerance = @import("../tolerance.zig").Tolerance;
 const Class = classify.Class;
+const Diagnostics = diagnostics.Diagnostics;
 
 pub const Op = enum { @"union", difference, intersection };
 
@@ -45,10 +50,20 @@ pub fn keep(op: Op, operand: u1, class: Class) Keep {
     };
 }
 
-/// Each fragment's fate, by index; owned by `allocator`.
-pub fn run(allocator: std.mem.Allocator, op: Op, fragments: *const imprint.Fragments, classes: []const classify.Classified) error{OutOfMemory}![]Keep {
+/// Each fragment's fate, by index; owned by `allocator`. A coincident region kept whose
+/// two copies only the operands' order tells apart (`classify.Classified.tied`, two planes
+/// holding it alike to the largest band) is refused (D27, `at_tolerance`): the copy kept
+/// joins its own face's other fragments, so either choice makes the result hang on the
+/// operands' order (find jl). A dropped region decides nothing and is not refused.
+pub fn run(allocator: std.mem.Allocator, op: Op, fragments: *const imprint.Fragments, classes: []const classify.Classified, tol: Tolerance, diag: *Diagnostics) diagnostics.Error![]Keep {
     const out = try allocator.alloc(Keep, classes.len);
-    for (fragments.items.items, classes, out) |fragment, c, *k| k.* = keepClassified(op, fragment.operand, c);
+    errdefer allocator.free(out);
+    for (fragments.items.items, classes, out) |fragment, c, *k| {
+        k.* = keepClassified(op, fragment.operand, c);
+        const tied = c.tied orelse continue;
+        if (keep(op, 0, c.class) == .drop) continue;
+        return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, fragment.face), .label = "a region of both operands' faces on two planes, which hold it alike to rounding and tie but by the operands' order, the planes' farthest corners apart by", .measured = tied, .threshold = canonical.largestBand(tol) });
+    }
     return out;
 }
 

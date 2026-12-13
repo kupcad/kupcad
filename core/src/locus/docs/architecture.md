@@ -2225,7 +2225,18 @@ importing only those before it, which the layering test holds):**
   (`planar_faces.TieFace.beforeAlong`: the inner plane at the region's centroid, read
   along each face's outward normal where the two face alike, though not parallel, then the
   finer zone's, then the first operand's; `Classified.represents`; the first operand's made the result hang on the operands' order
-  where the faces are two planes, 2026-11-15). A coplanar group's plane is chosen alike, by
+  where the faces are two planes, 2026-11-15). The operands' order is that rule's last
+  step only where either copy merges alike (one plane, one record, D28): a twin pair on
+  two planes told apart by nothing else (`TieFace.aheadAlong` null) is `tied`, and a
+  result keeping its region is refused (D27, `at_tolerance`, `select.run`; a dropped
+  region decides nothing and is made), as a coplanar group whose planes tie but by the
+  operands' order takes the plane between them or is refused (`Provenance.middleHolds`,
+  D28's exception, Leo 2026-12-02): two planes at an angle have no plane between them. A
+  hull's face 35° off a box's bottom cut off a triangle of it 2.9e-5 to 4.2e-5 across,
+  held 6.124e-6 and 6.000e-6 off at its farthest corner and 1.225e-6 and 1.333e-6 at its
+  centroid, each within the largest band (1.42e-7); the first operand's copy kept the
+  hull's corner in a notch of the bottom, and the union had a vertex more one way round
+  than the other (find jl, the locus_solids nightly on 1b7e0007). A coplanar group's plane is chosen alike, by
   what it moves (D28, 2026-11-16), a tie to the rounding at the largest coordinate the
   tolerance takes, not the placement's (find fl, 2026-11-29), the tie rule's inner plane
   read along the way every candidate plane has a face facing (`TieFace.wayOf`), none

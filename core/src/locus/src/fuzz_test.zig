@@ -3447,6 +3447,14 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // arc (a vertex crossing an arc's end binds only as a point of the arc,
         // `hull.Walk.pointOfArcs`)
         "chain 1 6 2 6 6 2 1 6 5 2 1 5 1 6 2 2 3 3 1 0 0 4 4 1 1 10 1 9 2",
+
+        // The locus_solids nightly on 1b7e0007 (jl): a hull ∪ a box turned 1e-6, the hull's
+        // corner 2.5e-5 inside the box's side within the zone of its bottom, and a triangle
+        // of the bottom the hull's face cuts off held by the two planes alike to the largest
+        // band: the tie rule took the first operand's copy, and the union had a vertex more
+        // one way round than the other (a twin pair told apart only by the operands' order
+        // refused where kept, `classify.represents`, `select.run`)
+        "solids 1 4 0 2 2 1 1 1 1 0 3 0 0 1 1 1 7 6 4 3 2 1 0 1 2 1 4 1 4 0 1 7 1 4 -1 0 8 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

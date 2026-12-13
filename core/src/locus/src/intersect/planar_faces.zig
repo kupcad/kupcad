@@ -1036,10 +1036,14 @@ pub const TieFace = struct {
     ///   the operand built at the finer zone, whose plane is stated the more closely;
     /// - else the first operand's, then the lower face of one operand.
     /// None of it changes when the solids are moved whole; only the operands' order, for
-    /// two faces of the two at one zone tied exactly, which OCCT's same-domain faces take
-    /// the first argument's too. A coplanar group whose planes it tells apart only so, and
-    /// which are not one plane, takes the plane between them (`pipeline.Provenance`'s
-    /// middle plane, D28's exception, Leo 2026-12-02). By the planes' normals made canonical (their first
+    /// two faces of the two at one zone tied to the largest band, which OCCT's same-domain
+    /// faces take the first argument's too. That last step is taken only where either
+    /// choice makes one result: faces in one plane (one record, D28). A coplanar group
+    /// whose planes it tells apart only so, and which are not one plane, takes the plane
+    /// between them (`pipeline.Provenance`'s middle plane, D28's exception, Leo
+    /// 2026-12-02); a twin pair on two planes, which has none, is refused where the result
+    /// keeps its region (`classify.represents`, `select.run`, D27's `at_tolerance`, find
+    /// jl). By the planes' normals made canonical (their first
     /// non-zero component positive) and their offsets, it was the operands' order that
     /// changed nothing and a turn that changed the choice: two boxes side by side, their
     /// tops 5e-6 apart and each kept alike, took the lower top in place and the upper

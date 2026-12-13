@@ -74,6 +74,11 @@ pub const Classified = struct {
     /// counts both copies, `Provenance.moved`), else the one whose face's plane holds the
     /// region more closely (`represents`).
     represents: bool = true,
+    /// Of a twin pair on two planes whose copies only the operands' order tells apart
+    /// (`represents`): how far apart the two planes hold the region (the difference of
+    /// their farthest corners), within the largest band. A result keeping the region is
+    /// refused (`select.run`, `at_tolerance`); null for every other fragment.
+    tied: ?f64 = null,
 };
 
 pub const NONE: u32 = std.math.maxInt(u32);
@@ -156,7 +161,8 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const 
             const n_g = in_face.outwardNormal(other_body, types.FaceIndex.of(g), .{ 0, 0 });
             try paves.coplanarWith(fragment.operand, fragment.face, &partners);
             const coplanar = std.mem.indexOfScalar(u32, partners.items, g) != null;
-            classes[i] = .{ .class = if (vec.dot(n_f, n_g) > 0) .on_same else .on_opposite, .partner = g, .twin = twin_of[i], .represents = if (coplanar) fragment.operand == 0 else represents(paves, fragments, i, twin_of[i]) };
+            const choice: Representative = if (coplanar) .{ .represents = fragment.operand == 0 } else represents(paves, fragments, i, twin_of[i]);
+            classes[i] = .{ .class = if (vec.dot(n_f, n_g) > 0) .on_same else .on_opposite, .partner = g, .twin = twin_of[i], .represents = choice.represents, .tied = choice.tied };
             decided[i] = true;
             continue;
         }
@@ -980,16 +986,33 @@ pub fn byShell(allocator: std.mem.Allocator, paves: *const Paves, fragments: *co
 /// b2ca647d; the audit of 2026-12-06's C5). Tied to the rounding at the largest
 /// coordinate, the box's side is the inner plane at the region's centroid (it lies
 /// 4.7e-7 outside the side and as far inside the hull's face), alike in every frame and
-/// either way round.
-fn represents(paves: *const Paves, fragments: *const Fragments, i: usize, j: usize) bool {
+/// either way round. Where the tie rule tells the two apart only by the operands' order
+/// (`TieFace.aheadAlong` null: the inner plane tied too, one zone), the pair is `tied`,
+/// as a coplanar group whose planes tie but by the operands' order is (D28's exception,
+/// `pipeline.Provenance.middleHolds`, Leo 2026-12-02): two planes at an angle have no
+/// plane between them to take, and a copy taken by the operands' order joins its own
+/// face's other fragments, so the result keeping the region is refused (D27,
+/// `at_tolerance`, `select.run`). The first operand's copy kept a hull's corner 2.5e-5
+/// inside a box's side within the zone of its bottom, the box first left it out: the
+/// planes held the triangle there 6.124e-6 and 6.000e-6 off at its farthest corner and
+/// 1.225e-6 and 1.333e-6 at its centroid, each within the largest band (1.42e-7), and
+/// the union had a vertex more one way round than the other (find jl, the locus_solids
+/// nightly on 1b7e0007).
+fn represents(paves: *const Paves, fragments: *const Fragments, i: usize, j: usize) Representative {
     const own = fragments.farthest(paves, i, .{ .frame = planeOfFragment(paves, fragments, i) });
     const other = fragments.farthest(paves, i, .{ .frame = planeOfFragment(paves, fragments, j) });
-    if (!canonical.tieToRounding(paves.tol, own, other)) return own < other;
+    if (!canonical.tieToRounding(paves.tol, own, other)) return .{ .represents = own < other };
     const x = tieFace(paves, fragments, i);
     const y = tieFace(paves, fragments, j);
     const way: ?Vec3 = if (vec.dot(x.outward, y.outward) > 0) x.outward else null;
-    return x.beforeAlong(y, way, regionCentroid(paves, fragments, i), paves.tol);
+    const at = regionCentroid(paves, fragments, i);
+    const first = x.aheadAlong(y, way, at, paves.tol) orelse return .{ .represents = x.beforeAlong(y, way, at, paves.tol), .tied = @abs(own - other) };
+    return .{ .represents = first };
 }
+
+/// A coincident fragment's choice (`represents`): whether it is its pair's kept copy, and
+/// the tie the operands' order alone breaks (`Classified.tied`).
+const Representative = struct { represents: bool, tied: ?f64 = null };
 
 /// Fragment `i`'s face as the tie rule sees it.
 fn tieFace(paves: *const Paves, fragments: *const Fragments, i: usize) planar_faces.TieFace {

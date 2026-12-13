@@ -2130,6 +2130,44 @@ const JI_STEP_POINTS = [_]vec.Vec3{ .{ 1.25, 1, 1 }, .{ 1.9, 0.25, 1 } };
 /// How far over the low top's plane the family's points stand, in zones.
 const JI_STEP_ZONES = [_]f64{ -5, 0, 5 };
 
+/// Find jl (the locus_solids nightly on 1b7e0007), as the solids fuzzer drew it: the hull
+/// of `JL_HULL` nudged `JL_HULL_NUDGE` ∪ the box over `JL_BOX` turned `JL_BOX_TURN` about
+/// y, moved `JL_BOX_MOVE` and nudged `JL_BOX_NUDGE`. The hull's corner (1, 1, 1), nudged,
+/// lies 2.5e-5 inside the box's side x = 1 and within the zone of its bottom; the hull's
+/// bottom face, 35° off the box's, cuts a triangle of 2.9e-5 to 4.2e-5 sides off it, a
+/// twin pair on two planes, which hold it 6.124e-6 and 6.000e-6 off at its farthest corner
+/// and 1.225e-6 and 1.333e-6 at its centroid: within the largest band (1.42e-7) both. The
+/// family shifts the box in x by each of `JL_BOX_SHIFTS` (the planes' farthest corners
+/// apart by 1.24e-7 less about 0.31 of the shift), refused or made in place as
+/// `JL_IN_PLACE` says.
+const JL_HULL = [_]vec.Vec3{ .{ 0, 2, 2 }, .{ 1, 1, 1 }, .{ 1, 0, 3 }, .{ 0, 0, 1 } };
+const JL_HULL_NUDGE: vec.Vec3 = .{ 2e-5, -1e-5, -5e-6 };
+const JL_BOX = [2]vec.Vec3{ .{ 1, 1, 1 }, .{ 2, 4, 4 } };
+const JL_BOX_TURN: f64 = 1e-6;
+const JL_BOX_MOVE: vec.Vec3 = .{ 0, -0.5, 0 };
+const JL_BOX_NUDGE: vec.Vec3 = .{ -5e-6, 0, 0 };
+/// The box's shifts in x: none (the find, farthest corners 1.24e-7 apart, the centroid
+/// tied too), −2e-8 and −5e-8 (1.30e-7 and 1.39e-7, still tied both ways), 5e-7 and
+/// 8e-7 (farthest corners −2.9e-8 and −1.21e-7 apart, tied, the inner plane at the
+/// centroid the box's), −1e-7 (1.55e-7, just past the band, the box's plane nearer),
+/// 1e-6 (−1.82e-7, just past it the other way, the hull's plane nearer) and −1e-6
+/// (4.30e-7).
+const JL_BOX_SHIFTS = [_]f64{ 0, -2e-8, -5e-8, 5e-7, 8e-7, -1e-7, 1e-6, -1e-6 };
+/// `JL_BOX_SHIFTS`' outcomes in place, by `oracle.OPS`: tied but by the operands' order,
+/// the union and the intersection, which keep the triangle, refused `at_tolerance` and the
+/// difference, which drops both copies, made; told apart, all made, but the intersection
+/// with the box's copy kept, whose piece of the hull's corner is a sliver (`sliver_face`).
+const JL_IN_PLACE = [JL_BOX_SHIFTS.len][3]?diagnostics.Code{
+    .{ .at_tolerance, .at_tolerance, null },
+    .{ .at_tolerance, .at_tolerance, null },
+    .{ .at_tolerance, .at_tolerance, null },
+    .{ null, .sliver_face, null },
+    .{ null, .sliver_face, null },
+    .{ null, .sliver_face, null },
+    .{ null, null, null },
+    .{ null, null, null },
+};
+
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
     // overlay_test.zig's case: a region whose dents meet at a vertex a rounding above
     // y = −0.5, a sliver touching it there, and a second input whose leftmost vertex lies
@@ -9195,4 +9233,71 @@ test "Fuzz chains: a corner the zone off an arc's circle but past the arc's star
     defer again.deinit();
     try testing.expect(try query.isConvex(&again, &diag));
     try testing.expectApproxEqAbs(JK_AREA, try areaOf(&again), IXY_AREA_CLOSE);
+}
+
+/// Find jl's solids (`JL_HULL` …), the box shifted `shift` more in x, each moved by `move`
+/// once placed: the hull and the box. The caller frees both.
+fn jlSolids(shift: f64, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &JL_HULL, diag);
+    defer hull_shape.deinit();
+    var box_shape = try boxFrom(JL_BOX[0], JL_BOX[1], tol, diag);
+    defer box_shape.deinit();
+    var hull = try placedAbout(&hull_shape, vec.Y3, 0, vec.ZERO3, JL_HULL_NUDGE, diag);
+    defer hull.deinit();
+    var box = try placedAbout(&box_shape, vec.Y3, JL_BOX_TURN, JL_BOX_MOVE, vec.add(JL_BOX_NUDGE, .{ shift, 0, 0 }), diag);
+    defer box.deinit();
+    var moved_hull = try transform.transform(talloc.allocator(), &hull, move, .{}, diag);
+    errdefer moved_hull.deinit();
+    return .{ moved_hull, try transform.transform(talloc.allocator(), &box, move, .{}, diag) };
+}
+
+test "Fuzz solids: a region cut off a box's bottom by a hull's face 35° off it, which the two planes hold alike to the largest band, is refused where kept, either way round and mirrored (find jl)" {
+    // The hull ∪ the box: the hull's corner 2.5e-5 inside the box's side, within the zone
+    // of its bottom, and a triangle of the bottom the hull's face cuts off, a twin pair on
+    // two planes. Each plane held it alike to the largest band (farthest corners 6.124e-6
+    // and 6.000e-6 off, the centroid 1.225e-6 and 1.333e-6), and the tie rule took the
+    // first operand's copy: the hull first kept the hull's corner in a notch of the box's
+    // bottom (17 vertices), the box first the bottom whole (16). Told apart only by the
+    // operands' order, the region kept is refused (`classify.represents`, `select.run`,
+    // D27's `at_tolerance`): the union and the intersection either way round and mirrored;
+    // the difference, which drops both copies, made
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var solids = try jlSolids(0, &Affine.identity, &diag);
+    defer for (&solids) |*body| body.deinit();
+    const outcomes = try expectStepEitherWay(&solids[0], &solids[1], &diag);
+    const refused: BooleanOutcome = .{ .refused = .at_tolerance };
+    try testing.expectEqual(refused, outcomes[0]);
+    try testing.expectEqual(refused, outcomes[1]);
+    try testing.expect(outcomes[2] == .made);
+    try testing.expect(try booleanOutcome(&solids[1], &solids[0], .difference) == .made);
+    for (oracle.OPS[0..2]) |op| try oracle.expectMirroredRefused(&solids[0], &.{}, &solids[1], op, &diag);
+}
+
+test "Fuzz solids: a region cut off a box's bottom by a hull's face, the box shifted so the planes hold it within, near and past the largest band apart, decided alike mirrored, turned, far and either way round (find jl's family)" {
+    // Find jl's family: the box shifted in x by each of `JL_BOX_SHIFTS`, both solids moved
+    // by each of the moves, the step either way round through the solids oracles; mirrored
+    // and far as in place, turned made alike or refused; in place as `JL_IN_PLACE` says:
+    // refused where the planes tie but by the operands' order, else the copy of the plane
+    // nearer, or inner at the centroid, kept alike either way round
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (JL_BOX_SHIFTS, JL_IN_PLACE) |shift, in_place| {
+        errdefer std.debug.print("the box shifted {e} in x\n", .{shift});
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var solids = try jlSolids(shift, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            outcomes[m] = try expectStepEitherWay(&solids[0], &solids[1], &diag);
+        }
+        try expectMovedAlike(&outcomes);
+        for (outcomes[0], in_place) |outcome, expected| {
+            if (expected) |code| try testing.expectEqual(BooleanOutcome{ .refused = code }, outcome) else try testing.expect(outcome == .made);
+        }
+    }
 }
