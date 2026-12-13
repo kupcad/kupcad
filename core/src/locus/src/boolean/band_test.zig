@@ -31,6 +31,10 @@ const Affine = @import("../math/mat.zig").Affine;
 const Diagnostics = diagnostics.Diagnostics;
 
 const tol = Tolerance.fromZone(1e-5);
+/// The frames every family here runs its case in: the test moves and the scale moves
+/// (`test_moves.WITH_SCALES`), a built solid's tolerance scaled with the move
+/// (`Move.tolerance`), a moved one's by `transform`.
+const FRAMES = test_moves.WITH_SCALES;
 const OPS = [_]pipeline.Op{ .@"union", .intersection, .difference };
 /// A measure's limit to rounding, nudged by less than a rounding of the models in place
 /// (D27's band at their size, 64 ulps of 2 to 4: 2.8e-14 to 5.7e-14) either way: within
@@ -377,20 +381,20 @@ fn outcomeOf(a: *const Body, b: *const Body, op: pipeline.Op, watched: ?diagnost
     return .{ .code = null, .warned = if (watched) |c| test_helpers.warned(&diag, c) else 0 };
 }
 
-/// `body` placed by move `m` of `test_moves.MOVES`.
+/// `body` placed by move `m` of `FRAMES`.
 fn placed(body: *const Body, m: usize) !Body {
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    return transform.transform(talloc.allocator(), body, &test_moves.MOVES[m].affine, .{}, &diag);
+    return transform.transform(talloc.allocator(), body, &FRAMES[m].affine, .{}, &diag);
 }
 
-/// Each of `ops` of `a` and `b`, and of `b` and `a`, under every move of `test_moves.MOVES`:
+/// Each of `ops` of `a` and `b`, and of `b` and `a`, under every move of `FRAMES`:
 /// refused `at_tolerance` in every frame. Every frame's outcome is printed before the test
 /// fails, so a band read otherwise shows the frames it is made in.
 fn expectAtToleranceEverywhere(a: *const Body, b: *const Body, ops: []const pipeline.Op) !void {
-    var outcomes: [OPS.len][test_moves.MOVES.len][2]Outcome = undefined;
+    var outcomes: [OPS.len][FRAMES.len][2]Outcome = undefined;
     var differing: usize = 0;
-    for (ops, 0..) |op, i| for (0..test_moves.MOVES.len) |m| {
+    for (ops, 0..) |op, i| for (0..FRAMES.len) |m| {
         var ma = try placed(a, m);
         defer ma.deinit();
         var mb = try placed(b, m);
@@ -402,19 +406,19 @@ fn expectAtToleranceEverywhere(a: *const Body, b: *const Body, ops: []const pipe
         }
     };
     if (differing == 0) return;
-    for (ops, 0..) |op, i| for (test_moves.MOVES, 0..) |move, m| for (0..2) |s| {
+    for (ops, 0..) |op, i| for (FRAMES, 0..) |move, m| for (0..2) |s| {
         std.debug.print("{s}, {s}{s}: {f}\n", .{ @tagName(op), move.name, if (s == 1) ", swapped" else "", outcomes[i][m][s] });
     };
     return error.TestExpectedAtTolerance;
 }
 
-/// `body` sliced at `height` under every move of `test_moves.MOVES` (each keeps the planes
+/// `body` sliced at `height` under every move of `FRAMES` (each keeps the planes
 /// of constant z, so the plane moves with the body): refused `at_tolerance` in every frame.
 /// Every frame's outcome is printed before the test fails.
 fn expectSliceAtToleranceEverywhere(body: *const Body, height: f64) !void {
-    var outcomes: [test_moves.MOVES.len]Outcome = undefined;
+    var outcomes: [FRAMES.len]Outcome = undefined;
     var differing: usize = 0;
-    for (test_moves.MOVES, &outcomes, 0..) |move, *got, m| {
+    for (FRAMES, &outcomes, 0..) |move, *got, m| {
         var moved = try placed(body, m);
         defer moved.deinit();
         var diag = Diagnostics.init(talloc.allocator());
@@ -430,17 +434,17 @@ fn expectSliceAtToleranceEverywhere(body: *const Body, height: f64) !void {
         if (got.code != .at_tolerance) differing += 1;
     }
     if (differing == 0) return;
-    for (test_moves.MOVES, outcomes) |move, got| std.debug.print("{s}: {f}\n", .{ move.name, got });
+    for (FRAMES, outcomes) |move, got| std.debug.print("{s}: {f}\n", .{ move.name, got });
     return error.TestExpectedAtTolerance;
 }
 
-/// Each of `ops` of `a` and `b`, and of `b` and `a`, under every move of `test_moves.MOVES`:
+/// Each of `ops` of `a` and `b`, and of `b` and `a`, under every move of `FRAMES`:
 /// made with no warning `code`, in every frame. Every frame's outcome is printed before
 /// the test fails.
 fn expectMadeUnwarnedEverywhere(a: *const Body, b: *const Body, ops: []const pipeline.Op, code: diagnostics.Code) !void {
-    var outcomes: [OPS.len][test_moves.MOVES.len][2]Outcome = undefined;
+    var outcomes: [OPS.len][FRAMES.len][2]Outcome = undefined;
     var differing: usize = 0;
-    for (ops, 0..) |op, i| for (0..test_moves.MOVES.len) |m| {
+    for (ops, 0..) |op, i| for (0..FRAMES.len) |m| {
         var ma = try placed(a, m);
         defer ma.deinit();
         var mb = try placed(b, m);
@@ -452,7 +456,7 @@ fn expectMadeUnwarnedEverywhere(a: *const Body, b: *const Body, ops: []const pip
         }
     };
     if (differing == 0) return;
-    for (ops, 0..) |op, i| for (test_moves.MOVES, 0..) |move, m| for (0..2) |s| {
+    for (ops, 0..) |op, i| for (FRAMES, 0..) |move, m| for (0..2) |s| {
         std.debug.print("{s}, {s}{s}: {f}\n", .{ @tagName(op), move.name, if (s == 1) ", swapped" else "", outcomes[i][m][s] });
     };
     return error.TestUnexpectedResult;
@@ -677,8 +681,8 @@ test "band: an operand's pairs at one distance, one at its limit to rounding and
             gapped += 1;
         };
         try testing.expectEqual(@as(usize, 1), gapped);
-        for (0..test_moves.MOVES.len) |m| {
-            errdefer std.debug.print("  {s}\n", .{test_moves.MOVES[m].name});
+        for (0..FRAMES.len) |m| {
+            errdefer std.debug.print("  {s}\n", .{FRAMES[m].name});
             var moved_pair = try placed(&pair, m);
             defer moved_pair.deinit();
             var moved_other = try placed(&other, m);
@@ -745,12 +749,12 @@ fn besideWedge(d: f64, lift: f64) !Body {
     return hull_mod.hull(talloc.allocator(), tol, &points, &diag);
 }
 
-/// Each operation of `a` and `b`, either way round, under every move of `test_moves.MOVES`:
+/// Each operation of `a` and `b`, either way round, under every move of `FRAMES`:
 /// mirrored exactly as unmirrored, turned and far out as in place or refused
 /// `at_tolerance`. Every frame's outcomes, `a` first.
-fn expectAlikeEverywhere(a: *const Body, b: *const Body) ![test_moves.MOVES.len][OPS.len][2]Outcome {
-    var outcomes: [test_moves.MOVES.len][OPS.len][2]Outcome = undefined;
-    for (0..test_moves.MOVES.len) |m| {
+fn expectAlikeEverywhere(a: *const Body, b: *const Body) ![FRAMES.len][OPS.len][2]Outcome {
+    var outcomes: [FRAMES.len][OPS.len][2]Outcome = undefined;
+    for (0..FRAMES.len) |m| {
         var ma = try placed(a, m);
         defer ma.deinit();
         var mb = try placed(b, m);
@@ -759,7 +763,7 @@ fn expectAlikeEverywhere(a: *const Body, b: *const Body) ![test_moves.MOVES.len]
             outcomes[m][i] = .{ try outcomeOf(&ma, &mb, op, null), try outcomeOf(&mb, &ma, op, null) };
         }
     }
-    for (test_moves.MOVES, 0..) |move, m| for (0..OPS.len) |i| for (0..2) |s| {
+    for (FRAMES, 0..) |move, m| for (0..OPS.len) |i| for (0..2) |s| {
         const got = outcomes[m][i][s];
         const base = outcomes[move.base][i][s];
         const alike = got.code == base.code and (move.exact() or got.code != null or got.warned == base.warned);
@@ -790,7 +794,7 @@ test "band: an edge passing square beside another's end with no gap, the two edg
         defer wedge.deinit();
         const outcomes = try expectAlikeEverywhere(&box, &wedge);
         for (outcomes, 0..) |frame, m| for (frame) |sides| for (sides) |outcome| {
-            errdefer std.debug.print("{s}: {f}\n", .{ test_moves.MOVES[m].name, outcome });
+            errdefer std.debug.print("{s}: {f}\n", .{ FRAMES[m].name, outcome });
             try testing.expectEqual(@as(?diagnostics.Code, .edge_too_short), outcome.code);
         };
     }
@@ -816,17 +820,17 @@ test "band: an edge passing square beside another's end with no gap, nearer and 
     };
 }
 
-/// The hull of `points` placed by every move of `test_moves.MOVES`: refused `at_tolerance`
+/// The hull of `points` placed by every move of `FRAMES`: refused `at_tolerance`
 /// in every frame. Every frame's outcome is printed before the test fails.
 fn expectHullAtToleranceEverywhere(points: []const Vec3) !void {
-    var outcomes: [test_moves.MOVES.len]Outcome = undefined;
+    var outcomes: [FRAMES.len]Outcome = undefined;
     var differing: usize = 0;
     var placed_points: [16]Vec3 = undefined;
-    for (test_moves.MOVES, &outcomes) |move, *got| {
+    for (FRAMES, &outcomes) |move, *got| {
         for (points, placed_points[0..points.len]) |p, *q| q.* = move.affine.point(p);
         var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
-        got.* = if (hull_mod.hull(talloc.allocator(), tol, placed_points[0..points.len], &diag)) |made| blk: {
+        got.* = if (hull_mod.hull(talloc.allocator(), move.tolerance(tol), placed_points[0..points.len], &diag)) |made| blk: {
             var body = made;
             body.deinit();
             break :blk .{ .code = null };
@@ -837,7 +841,7 @@ fn expectHullAtToleranceEverywhere(points: []const Vec3) !void {
         if (got.code != .at_tolerance) differing += 1;
     }
     if (differing == 0) return;
-    for (test_moves.MOVES, outcomes) |move, got| std.debug.print("{s}: {f}\n", .{ move.name, got });
+    for (FRAMES, outcomes) |move, got| std.debug.print("{s}: {f}\n", .{ move.name, got });
     return error.TestExpectedAtTolerance;
 }
 
@@ -925,19 +929,19 @@ test "band: a coplanar group's plane taking a face the tolerance from a feature 
 }
 
 /// `primitives.polyhedron` of `points` and `triangles` placed by every move of
-/// `test_moves.MOVES` (a mirror's triangles turned round): refused `at_tolerance` in every
+/// `FRAMES` (a mirror's triangles turned round): refused `at_tolerance` in every
 /// frame. Every frame's outcome is printed before the test fails.
 fn expectPolyhedronAtToleranceEverywhere(points: []const Vec3, triangles: []const [3]u32) !void {
-    var outcomes: [test_moves.MOVES.len]Outcome = undefined;
+    var outcomes: [FRAMES.len]Outcome = undefined;
     var differing: usize = 0;
     var placed_points: [POLYHEDRON_POINTS]Vec3 = undefined;
     var placed_triangles: [POLYHEDRON_TRIANGLES][3]u32 = undefined;
-    for (test_moves.MOVES, &outcomes) |move, *got| {
+    for (FRAMES, &outcomes) |move, *got| {
         for (points, placed_points[0..points.len]) |p, *q| q.* = move.affine.point(p);
         for (triangles, placed_triangles[0..triangles.len]) |t, *u| u.* = if (move.mirrored) .{ t[0], t[2], t[1] } else t;
         var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
-        got.* = if (primitives.polyhedron(talloc.allocator(), tol, placed_points[0..points.len], placed_triangles[0..triangles.len], &diag)) |made| blk: {
+        got.* = if (primitives.polyhedron(talloc.allocator(), move.tolerance(tol), placed_points[0..points.len], placed_triangles[0..triangles.len], &diag)) |made| blk: {
             var body = made;
             body.deinit();
             break :blk .{ .code = null };
@@ -948,7 +952,7 @@ fn expectPolyhedronAtToleranceEverywhere(points: []const Vec3, triangles: []cons
         if (got.code != .at_tolerance) differing += 1;
     }
     if (differing == 0) return;
-    for (test_moves.MOVES, outcomes) |move, got| std.debug.print("{s}: {f}\n", .{ move.name, got });
+    for (FRAMES, outcomes) |move, got| std.debug.print("{s}: {f}\n", .{ move.name, got });
     return error.TestExpectedAtTolerance;
 }
 
@@ -1013,14 +1017,14 @@ test "band: a plane set's link, a face's corner the zone off another's plane to 
 }
 
 /// The revolve of `profile` about the axis through `origin` along `axis` by `angle`,
-/// placed by every move of `test_moves.MOVES` (a mirror's axis reversed, so the turn is
+/// placed by every move of `FRAMES` (a mirror's axis reversed, so the turn is
 /// the unmoved one's mirrored and the profile on the side of the axis it turns from):
 /// refused `at_tolerance` in every frame. Every frame's outcome is printed before the test
 /// fails.
 fn expectRevolveAtToleranceEverywhere(profile: *const Body, origin: Vec3, axis: Vec3, angle: f64) !void {
-    var outcomes: [test_moves.MOVES.len]Outcome = undefined;
+    var outcomes: [FRAMES.len]Outcome = undefined;
     var differing: usize = 0;
-    for (test_moves.MOVES, &outcomes, 0..) |move, *got, m| {
+    for (FRAMES, &outcomes, 0..) |move, *got, m| {
         var moved = try placed(profile, m);
         defer moved.deinit();
         var diag = Diagnostics.init(talloc.allocator());
@@ -1037,7 +1041,7 @@ fn expectRevolveAtToleranceEverywhere(profile: *const Body, origin: Vec3, axis: 
         if (got.code != .at_tolerance) differing += 1;
     }
     if (differing == 0) return;
-    for (test_moves.MOVES, outcomes) |move, got| std.debug.print("{s}: {f}\n", .{ move.name, got });
+    for (FRAMES, outcomes) |move, got| std.debug.print("{s}: {f}\n", .{ move.name, got });
     return error.TestExpectedAtTolerance;
 }
 
@@ -1293,7 +1297,7 @@ fn extrudedPolygon(polygon: []const vec.Vec2, lifted: usize, move: test_moves.Mo
     }
     var diag = Diagnostics.init(allocator);
     defer diag.deinit();
-    var sheet = primitives.polygon(allocator, tol, points, &diag) catch |err| switch (err) {
+    var sheet = primitives.polygon(allocator, move.tolerance(tol), points, &diag) catch |err| switch (err) {
         error.OutOfMemory => return err,
         else => return .{ .code = diag.first().?.code, .lines = 0, .planes = 0 },
     };
@@ -1319,7 +1323,7 @@ fn liftedPolygon(polygon: []const vec.Vec2, lifted: usize, move: test_moves.Move
     }
     var diag = Diagnostics.init(allocator);
     defer diag.deinit();
-    var made = primitives.polygon(allocator, tol, points, &diag) catch |err| switch (err) {
+    var made = primitives.polygon(allocator, move.tolerance(tol), points, &diag) catch |err| switch (err) {
         error.OutOfMemory => return err,
         else => return .{ .code = diag.first().?.code, .lines = 0 },
     };
@@ -1338,8 +1342,8 @@ test "band: a sheet's two edges on one line, one's end lifted, are one line reco
     defer talloc.end();
     for ([_]f64{ tol.zone / 2, tol.zone }) |lift| {
         errdefer std.debug.print("lifted {e}\n", .{lift});
-        const in_place = try notchPolygon(test_moves.MOVES[0], lift);
-        for (test_moves.MOVES) |move| {
+        const in_place = try notchPolygon(FRAMES[0], lift);
+        for (FRAMES) |move| {
             errdefer std.debug.print("{s}\n", .{move.name});
             const got = try notchPolygon(move, lift);
             try testing.expectEqual(in_place.code, got.code);
@@ -1376,7 +1380,7 @@ test "band: a sheet's edges on one line, one's end lifted within the zone, past 
         }
         for (lifts, expected) |lift, lines| {
             errdefer std.debug.print("lifted {e}\n", .{lift});
-            for (test_moves.MOVES) |move| {
+            for (FRAMES) |move| {
                 errdefer std.debug.print("{s}\n", .{move.name});
                 const got = try liftedPolygon(case.polygon, case.lifted, move, lift);
                 if (lines) |n| {
@@ -1415,7 +1419,7 @@ test "band: a sheet's edges on one line, one's end lifted, extruded: their caps'
         expected[SHEET_LIFTS_WITHIN.len] = case.past;
         for (lifts, expected) |lift, records| {
             errdefer std.debug.print("lifted {e}\n", .{lift});
-            for (test_moves.MOVES) |move| {
+            for (FRAMES) |move| {
                 errdefer std.debug.print("{s}\n", .{move.name});
                 const got = try extrudedPolygon(case.polygon, case.lifted, move, lift);
                 try testing.expectEqual(@as(?diagnostics.Code, null), got.code);

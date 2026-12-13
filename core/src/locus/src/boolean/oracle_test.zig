@@ -4,7 +4,8 @@
 //! fitting it; then the volume identities, membership where it is clear and the operands
 //! the other way round (`expectStep`, or `expectSwappedUntilRefused` for a step that
 //! stopped at a refusal); a chain under one rigid move (`expectMovedWhole`) and mirrored
-//! (`expectMirrored`, `expectMirroredRefused`).
+//! (`expectMirrored`, `expectMirroredRefused`); a step scaled by a power of two
+//! (`expectScaled`).
 //! A refusal by design is clean (`clean`); the general path failing on valid operands is a
 //! find, whichever driver drew them.
 
@@ -413,6 +414,109 @@ fn mirroredOperand(body: *const Body, diag: *Diagnostics) !?Body {
         try clean(err);
         return null;
     };
+}
+
+/// The step of `a` and `b` again with both scaled by `scale` about the origin (one of
+/// `test_moves.SCALES`: a power of two, the tolerance scaled with them by `transform`): it
+/// rounds nothing, and every distance the kernel compares scales with the tolerance, so the
+/// step ends as it did (`made`, the results of the operations of `OPS` made in its order,
+/// then the one refused with the code `refused`, if any): each operation made again, its
+/// result the one made scaled bit for bit (`expectScaledBack`), and the one refused refused
+/// with the same code. A difference, a refusal included, is a find: a decision resting on
+/// an absolute constant instead of the tolerance.
+pub fn expectScaled(a: *const Body, b: *const Body, made: []const Body, refused: ?diagnostics.Code, scale: f64) !void {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const move = Affine.scaleBy(@splat(scale));
+    var scaled_a = try scaledOperand(a, &move, scale, &diag);
+    defer scaled_a.deinit();
+    var scaled_b = try scaledOperand(b, &move, scale, &diag);
+    defer scaled_b.deinit();
+    for (OPS[0 .. made.len + @intFromBool(refused != null)], 0..) |op, k| {
+        var result = pipeline.boolean(talloc.allocator(), &scaled_a, &scaled_b, op, .{}, &diag, null) catch |err| {
+            if (err == error.OutOfMemory) return err;
+            const code = if (diag.first()) |f| f.code else .unclassified;
+            if (k == made.len and code == refused.?) return;
+            if (k < made.len) {
+                std.debug.print("scaled by {e}: the {t} refused ({t}: {any}), made in place\n", .{ scale, op, err, diag.first() });
+                return error.ScaledRefused;
+            }
+            std.debug.print("scaled by {e}: the {t} refused {t}, in place {t}\n", .{ scale, op, code, refused.? });
+            return error.ScaledRefusedOtherwise;
+        };
+        defer result.deinit();
+        if (k == made.len) {
+            std.debug.print("scaled by {e}: the {t} made, refused {t} in place\n", .{ scale, op, refused.? });
+            return error.ScaledMade;
+        }
+        errdefer std.debug.print("scaled by {e}: the {t}\n", .{ scale, op });
+        try expectScaledBack(&made[k], &result, scale);
+    }
+}
+
+/// `body` scaled by `move` (`scale`), which rounds nothing: refused, it is a find.
+fn scaledOperand(body: *const Body, move: *const Affine, scale: f64, diag: *Diagnostics) !Body {
+    return transform.transform(talloc.allocator(), body, move, .{}, diag) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        std.debug.print("scaled by {e}: an operand refused ({t}: {any})\n", .{ scale, err, diag.first() });
+        return error.ScaledOperandRefused;
+    };
+}
+
+/// `scaled`, a result made from operands scaled by `scale` (a power of two), `result`
+/// scaled bit for bit: every entity at its index with the same references, flags and tags;
+/// every point, gap, line's edge range and face box `result`'s times `scale` exactly (a product by a power of
+/// two is exact; `==`, so a zero's sign is not read); the tolerance, the area and the volume
+/// likewise.
+pub fn expectScaledBack(result: *const Body, scaled: *const Body, scale: f64) !void {
+    errdefer std.debug.print("scaled: {any}, shells {any}; in place: {any}, shells {any}\n", .{ scaled.counts(), tests.shellKinds(scaled), result.counts(), tests.shellKinds(result) });
+    try testing.expectEqual(result.counts(), scaled.counts());
+    try testing.expectEqual(result.tol.scaled(scale), scaled.tol);
+    try testing.expectEqual(result.kind, scaled.kind);
+    try testing.expectEqual(result.first_shell, scaled.first_shell);
+    const g = &result.geometry;
+    const sg = &scaled.geometry;
+    try testing.expectEqual(g.points.items.len, sg.points.items.len);
+    for (g.points.items, sg.points.items, 0..) |p, q, i| {
+        if (std.meta.eql(vec.scale(p, scale), q)) continue;
+        std.debug.print("scaled: point {d} at {any}, in place {any} scaled {any}\n", .{ i, q, p, vec.scale(p, scale) });
+        return error.ScaledPointMoved;
+    }
+    try expectEntities(types.Vertex, result.vertices.items, scaled.vertices.items, scale);
+    try expectEntities(types.Edge, result.edges.items, scaled.edges.items, scale);
+    try expectEntities(types.Coedge, result.coedges.items, scaled.coedges.items, scale);
+    try expectEntities(types.Loop, result.loops.items, scaled.loops.items, scale);
+    try expectEntities(types.Face, result.faces.items, scaled.faces.items, scale);
+    try expectEntities(types.Shell, result.shells.items, scaled.shells.items, scale);
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const m = try mass.mass(result, .{}, &diag);
+    const ms = try mass.mass(scaled, .{}, &diag);
+    errdefer std.debug.print("scaled: area {e}, volume {e}; in place scaled: area {e}, volume {e}\n", .{ ms.area, ms.volume, m.area * scale * scale, m.volume * scale * scale * scale });
+    try testing.expectEqual(m.area * scale * scale, ms.area);
+    try testing.expectEqual(m.volume * scale * scale * scale, ms.volume);
+}
+
+/// The entities of one table, `scaled`'s each `result`'s at its index: its lengths (a gap,
+/// a line's edge range, a face's box) times `scale`, every other field equal.
+fn expectEntities(comptime T: type, result: []const T, scaled: []const T, scale: f64) !void {
+    try testing.expectEqual(result.len, scaled.len);
+    for (result, scaled, 0..) |r, s, i| {
+        var back = r;
+        if (@hasField(T, "gap")) back.gap = r.gap * scale;
+        // A line's parameter is a length (its direction a unit one); an arc's an angle
+        if (T == types.Edge and r.curve.kind == .line) {
+            back.t0 = r.t0 * scale;
+            back.t1 = r.t1 * scale;
+        }
+        if (@hasField(T, "uv_box") and !r.uv_box.isEmpty()) {
+            back.uv_box.min = vec.scale2(r.uv_box.min, scale);
+            back.uv_box.max = vec.scale2(r.uv_box.max, scale);
+        }
+        if (std.meta.eql(back, s)) continue;
+        std.debug.print("scaled: {s} {d} is {any}, in place {any} scaled {any}\n", .{ @typeName(T), i, s, r, back });
+        return error.ScaledEntityDiffers;
+    }
 }
 
 /// A move refused (a solid past the tolerance's reach once moved) ends the check cleanly.

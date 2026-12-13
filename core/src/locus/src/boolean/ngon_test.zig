@@ -690,13 +690,13 @@ fn fanPrism(shape: Shape, diag: *Diagnostics) !Body {
 }
 
 /// Each operation of `a` and `b`, made sound by the checker or refused, either way round,
-/// under every move of `test_moves.MOVES`: in place every one made; the union and the
-/// intersection alike either way round in every frame; mirrored exactly as unmirrored,
+/// under every move of `test_moves.WITH_SCALES`: in place every one made; the union and the
+/// intersection alike either way round in every frame; mirrored and scaled exactly as their base,
 /// turned and far out as their base or refused (`movedAlike`). The failures printed and
 /// counted in `failures`.
 fn expectFacetedAlike(name: []const u8, a: *const Body, b: *const Body, failures: *usize) !void {
-    var outcomes: [test_moves.MOVES.len][oracle.OPS.len][2]Outcome = undefined;
-    for (test_moves.MOVES, &outcomes) |move, *frame| {
+    var outcomes: [test_moves.WITH_SCALES.len][oracle.OPS.len][2]Outcome = undefined;
+    for (test_moves.WITH_SCALES, &outcomes) |move, *frame| {
         var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
         var ma = try transform.transform(talloc.allocator(), a, &move.affine, .{}, &diag);
@@ -705,7 +705,7 @@ fn expectFacetedAlike(name: []const u8, a: *const Body, b: *const Body, failures
         defer mb.deinit();
         for (oracle.OPS, frame) |op, *both| both.* = .{ try outcomeOf(&ma, &mb, op, null), try outcomeOf(&mb, &ma, op, null) };
     }
-    for (test_moves.MOVES, outcomes) |move, frame| for (oracle.OPS, frame, outcomes[0], outcomes[move.base]) |op, both, in_place, base| {
+    for (test_moves.WITH_SCALES, outcomes) |move, frame| for (oracle.OPS, frame, outcomes[0], outcomes[move.base]) |op, both, in_place, base| {
         if (move.base == 0 and move.exact() and !move.mirrored) for (in_place) |x| if (x == .refused) {
             failures.* += 1;
             std.debug.print("{s}, {t} in place: {f}\n", .{ name, op, x });

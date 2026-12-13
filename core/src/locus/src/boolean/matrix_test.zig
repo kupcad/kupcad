@@ -22,7 +22,10 @@
 //! them so, with the operands the other way round (audit A, 2026-11-27: the matrix run so
 //! once found 20 cases made one way and refused the other, all one decision, which no
 //! family showed while a refused case was never swapped and no case mirrored): each
-//! operation the case ran made or refused alike (`expectMirroredAndSwapped`).
+//! operation the case ran made or refused alike (`expectMirroredAndSwapped`). And every case
+//! runs scaled by 2^20 and by 2^-20 with its tolerance (`test_moves.SCALES`, the research of
+//! 2026-12-13): a power of two rounds nothing, so each operation ends as it did, a refusal
+//! with its code, and a result scaled back is the case's bit for bit (`oracle.expectScaled`).
 //!
 //! The fast tier (a ladder's values on either side of each boundary, and the next step of
 //! every `NEXT_EVERY_FAST`-th case made) runs with the suite; `-Dedge-matrix=true` runs
@@ -52,6 +55,7 @@ const helpers = @import("pipeline_test.zig");
 const touchingPair = helpers.touchingPair;
 const oracle = @import("oracle_test.zig");
 const drawn = @import("degeneracy_test.zig");
+const test_moves = @import("../test_moves.zig");
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
 
@@ -975,13 +979,17 @@ fn runCase(tally: *Tally, name: []const u8, a: anyerror!Body, b: anyerror!Body, 
     return ended;
 }
 
-/// The fuzzer's step on `a` and `b` (`operate`), then the step under each of `MOVES`; the
-/// results made in `results`, `made` of them, for the caller to free.
+/// The fuzzer's step on `a` and `b` (`operate`), mirrored and swapped
+/// (`expectMirroredAndSwapped`), scaled by a power of two up and down, its tolerance with it,
+/// ending as it did and its results scaled bit for bit (`oracle.expectScaled`), then the step
+/// under each of `MOVES`; the results made in `results`, `made` of them, for the caller to
+/// free.
 fn step(a: *const Body, b: *const Body, thin: bool, reach: f64, results: *[3]Body, made: *usize) !Outcome {
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const refused = try operate(a, b, thin, results, made, &diag);
     if (!thin) try expectMirroredAndSwapped(a, b, results[0..made.*], refused, reach, &diag);
+    for (test_moves.SCALES) |s| try oracle.expectScaled(a, b, results[0..made.*], refused, s.scale);
     // The operation refused is the one after those made
     if (refused) |code| return .{ .refused = .{ .op = oracle.OPS[made.*], .code = code } };
     for (moves()) |m| {
