@@ -7,11 +7,13 @@ elsewhere is listed here; nothing else is copied.
 |---|---|---|---|
 | Adaptive-precision predicates `orient2d`, `incircle`, `orient3d` (`src/math/predicates.zig`) | Jonathan Richard Shewchuk, *Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric Predicates* (1996), `predicates.c` | Public domain | Ported to Zig: the expansion arithmetic and the staged error bounds as published |
 | The NURBS algorithms (`src/geometry/nurbs.zig`), by their numbers | Piegl and Tiller, *The NURBS Book*, 2nd ed. | The book's pseudocode, reimplemented | Written from the descriptions, tested on the book's examples |
+| The planar near-tolerance boolean cases (`src/boolean/springrep_test.zig`) | springrep, Copyright (c) 2026 Springcraft, Inc.: `tests/booleans.rs`, `src/boolean/tests.rs`, `tests/touching.rs` | MIT OR Apache-2.0 | Test cases ported (Leo, 2026-12-13): their configurations restated as Zig and rescaled to Locus's zone, the expected outcomes Locus's own; the copyright line kept in the file |
 
 The other kernels read while planning and building Locus — OCCT (LGPL-2.1), SolveSpace
 (GPL-3), SMLib and usd-brep (proprietary), libfive (MPL-2), SolidCraft (MIT OR Apache-2.0)
 — contributed ideas and test cases only: data structures, phase orders, tolerance schemes, the lists of what goes wrong.
-No code of theirs is in this tree; KupCAD is dual-licensed, so none could be.
+No code of theirs is in this tree. Test code under MIT OR Apache-2.0 may be ported with its
+copyright line kept (Leo, 2026-12-13); what is, is in the table above.
 
 OCCT's test suite gave the boolean corpus configurations and expected areas
 (`src/boolean/corpus_test.zig`, `degeneracy_test.zig`): the box pairs of
