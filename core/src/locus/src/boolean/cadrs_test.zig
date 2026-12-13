@@ -19,6 +19,13 @@
 //! `boxes_union_volume`, `iterated_box_unions`, `iterated_rotated_unions`) and
 //! `crates/cadrs_kernel/src/native/polytope.rs` (`Polytope::of_box`, `volume`, `clip`),
 //! restated in Zig.
+//!
+//! Locus policy, not a bug: the fan chain (`FAN_CUBE`) is refused `edge_too_short` at its
+//! fourth step, where cadrs makes all 11. The new copy's side runs within reach of a
+//! vertical edge's end without merging with it, and `pave.Filler.stripAt` refuses the
+//! short edge left beside the end. The refusal is the rule under test, pinned on purpose;
+//! do not change the kernel, or this test, toward cadrs's result. A change to the rule is
+//! Leo's decision first.
 
 const std = @import("std");
 const testing = std.testing;
@@ -629,6 +636,8 @@ test "corpus cadrs: a cube united with its copies turned by growing small angles
         var next: Body = undefined;
         const outcome = try run(&chain, &b, .@"union", &next);
         if (i > FAN_MADE) {
+            // Locus policy, not a bug (edge_too_short under non-merging proximity): see the
+            // file's doc; do not make this step toward cadrs's.
             try testing.expectEqual(Outcome{ .refused = .edge_too_short }, outcome);
             break;
         }

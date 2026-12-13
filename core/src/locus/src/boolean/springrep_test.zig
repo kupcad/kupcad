@@ -33,6 +33,16 @@
 //! zone over `LINEAR`, so it is the same multiple of the zone it was of `LINEAR`; the models'
 //! sizes are kept. Locus meets at `xsect`, twice the zone, so where springrep's hair was
 //! under its tolerance, Locus's is under half its intersection tolerance.
+//!
+//! Locus policy, not bugs: where Locus refuses what springrep builds, the refusal is the
+//! rule under test, pinned on purpose. Do not change the kernel, or these tests, toward
+//! springrep's result; a change to the rule is Leo's decision first. The first two are
+//! marked "Locus policy" where they are pinned:
+//! - Feature-size floor: equal boxes a hair apart are refused `below_feature_size`
+//!   (springrep unites them within gap × area).
+//! - D27 band far from the origin: the key 2.5 zones off its wall is refused
+//!   `at_tolerance` far out, though made in place (see `far_at_band`).
+//! - Touching results: `pinched` refusals stand (Leo 2026-12-13: keep refusing pinched).
 
 const std = @import("std");
 const testing = std.testing;
@@ -316,6 +326,8 @@ test "corpus springrep: equal boxes, one turned a hair about an oblique axis and
     // one side of the crossing and past it on the other, which springrep united to the box
     // within g × area. In Locus no plane holds such a face's corners within the tolerance
     // while its crossing stays within twice it of them: refused below the feature size.
+    // Locus policy, not a bug (feature-size floor): the refusal is the rule under test.
+    // Do not make it toward springrep's union; a change to the floor is Leo's decision.
     var a = try box(.{ vec.ZERO3, EQUAL_SIZE });
     defer a.deinit();
     const place = Affine.translate(EQUAL_SHIFT).compose(&Affine.rotateAbout(EQUAL_CENTRE, vec.normalized(EQUAL_AXIS).?, EQUAL_TURN));
@@ -444,6 +456,10 @@ test "corpus springrep: a key in a pocket of its own size, tilted and moved a ha
             .difference = Want.within(1, wall_volume - common, c.slack),
             .swapped_difference = Want.within(1, key_volume - common, c.slack),
         };
+        // Locus policy, not a bug (D27 band far from the origin): far out the coordinates'
+        // rounding widens the band, and the tilted sliver has a distance within it of the
+        // intersection tolerance; refused `at_tolerance` there, made in place. test_moves
+        // compares far-out moves only with each other. Do not make it toward springrep's.
         var far = wants;
         far.@"union" = .{ .refused = .at_tolerance };
         far.difference = .{ .refused = .at_tolerance };
