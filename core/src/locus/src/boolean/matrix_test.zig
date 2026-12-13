@@ -26,6 +26,9 @@
 //! runs scaled by 2^20 and by 2^-20 with its tolerance (`test_moves.SCALES`, the research of
 //! 2026-12-13): a power of two rounds nothing, so each operation ends as it did, a refusal
 //! with its code, and a result scaled back is the case's bit for bit (`oracle.expectScaled`).
+//! And with both operands renumbered (`test_renumber.zig`: the same solids, their entities
+//! stored in a shuffled order), ending as it did, a result the case's up to renumbering
+//! (`oracle.expectRenumbered`).
 //!
 //! The fast tier (a ladder's values on either side of each boundary, and the next step of
 //! every `NEXT_EVERY_FAST`-th case made) runs with the suite; `-Dedge-matrix=true` runs
@@ -90,6 +93,56 @@ const MAX_OUTCOMES_BYTES = 64 << 20;
 const KEY_BITS = 48;
 /// The changed cases a failing comparison lists per family (the bless lists all).
 const OUTCOME_CHANGES_SHOWN = 40;
+/// The full tier's cases left out of the renumbered replay (`oracle.expectRenumbered`)
+/// until their fix: each a find of 2026-12-13, its outcome depending on the order its
+/// operands store their entities in. Kept out of that oracle alone; every other oracle
+/// still runs them.
+const RenumberedCase = struct { family: []const u8, name: []const u8 };
+const RENUMBERED_LEFT_OUT = [_]RenumberedCase{
+    // find: refused either way, the code the order's: as stored `at_tolerance`, renumbered
+    // `below_feature_size` (the union). Suspected: the first refusing decision is the first
+    // pair the paves visit, in the operands' storage order
+    .{ .family = "face along a gapped solid", .name = "zone ×1, gaps 0.9 of the zone, -1.1 tolerances, 1e-6 rad" },
+    // find: as stored `at_tolerance`, renumbered `below_feature_size` or `edge_too_short`
+    // (the union); the same suspected cause
+    .{ .family = "plates nudged", .name = "zone ×1, walls 0.5 and 1.25 tolerances, lid -1.1" },
+    .{ .family = "plates nudged", .name = "zone ×1, walls 0.5 and 1.25 tolerances, lid 0.9" },
+    .{ .family = "plates nudged", .name = "zone ×1, walls 0.5 and 1.25 tolerances, lid 1.1" },
+    .{ .family = "plates nudged", .name = "zone ×1, walls 1 and 0.5 tolerances, lid -1.1" },
+    .{ .family = "plates nudged", .name = "zone ×10, walls 0.5 and 1.25 tolerances, lid 0.9" },
+    // find: as stored `below_feature_size`, renumbered `at_tolerance` (the union, as drawn
+    // and mirrored); the same suspected cause
+    .{ .family = "box at an edge off its top's plane", .name = "edge -0.9 tolerances over, cut at 0e0: a box beside the slab, its corner 0.5 tolerances past the edge's end and 1.1 over it" },
+    .{ .family = "box at an edge off its top's plane", .name = "edge -0.9 tolerances over, cut at 0e0, mirrored: a box beside the slab, its corner 0.5 tolerances past the edge's end and 1.1 over it" },
+    // find: made either way with the same counts, one vertex of the union mirrored
+    // across the tied plane: as stored at 2 − 1.2226e-5 in y (the prisms) or 2 + 1.2226e-5
+    // in z (the boxes), renumbered at 2 + 1.2226e-5 or 2 − 1.2226e-5 (2.36e-5 to 2.45e-5
+    // apart, past the zone). Suspected: a tie D28 breaks by the operands' order (site 33, the
+    // middle plane of a group facing apart, 7ff53f11) reads their storage order instead
+    .{ .family = "face on a plane off its corners", .name = "a prism's top tilted h over a box's at its far end, h 0e0; a corner at the edge's middle, past the plane: 1.500 tolerances from the plane, 1.500 from the outline" },
+    .{ .family = "face on a plane off its corners", .name = "a prism's top tilted h over a box's at its far end, h 1e-14; a corner at the edge's middle, past the plane: 1.500 tolerances from the plane, 1.500 from the outline" },
+    .{ .family = "face on a plane off its corners", .name = "a prism's top tilted h over a box's at its far end, h -5e-6; a corner at the edge's middle, past the outline: 1.750 tolerances from the plane, 1.500 from the outline" },
+    .{ .family = "face on a plane off its corners", .name = "a prism's top tilted h over a box's at its far end, h -1.9999999000000002e-5; a corner at the edge's middle, past the outline: 2.500 tolerances from the plane, 1.500 from the outline" },
+    .{ .family = "face on a plane off its corners", .name = "two boxes touching along a line, their sides h apart, h 0e0; a corner at the edge's middle, past the plane: 1.500 tolerances from the plane, 1.500 from the outline" },
+    .{ .family = "face on a plane off its corners", .name = "two boxes touching along a line, their sides h apart, h 1e-14; a corner at the edge's middle, past the outline: 1.500 tolerances from the plane, 1.500 from the outline" },
+    .{ .family = "face on a plane off its corners", .name = "two boxes touching along a line, their sides h apart, h 5e-6; a corner at the edge's middle, past the outline: 1.625 tolerances from the plane, 1.500 from the outline" },
+    .{ .family = "face on a plane off its corners", .name = "two boxes touching along a line, their sides h apart, h 1.9999999000000002e-5; a corner at the edge's middle, past the outline: 2.000 tolerances from the plane, 1.500 from the outline" },
+    .{ .family = "face on a plane off its corners", .name = "two boxes touching along a line, their sides h apart, h -1.8e-5; a corner at the edge's middle, at the plane's reach: 1.000 tolerances from the plane, 1.450 from the outline" },
+    .{ .family = "face on a plane off its corners", .name = "two boxes touching along a line, their sides h apart, h -1.9999999000000002e-5; a corner at the edge's middle, at the plane's reach: 1.000 tolerances from the plane, 1.500 from the outline" },
+    // find: the intersection made either way, its area 9.999999999996 as stored and
+    // 9.99999999999525 renumbered (7.5e-13 apart against a rounding bound of 5.5e-13), and
+    // 6.001999999996999 and 6.001999999996249 (the chord near the angle; bound 3.1e-13);
+    // every vertex within 1e-9. Suspected: of the run's two holding lines 1e-12 apart, the
+    // one met first is taken
+    .{ .family = "run on two tied lines, its ends from different operands", .name = "step, the run long (2e0), the lines one line (0e0, 1e-12), a band off the tie" },
+    .{ .family = "run on two tied lines, its ends from different operands", .name = "step, the run its chord near the angle (1e-3), the lines one line (0e0, 1e-12), a band off the tie" },
+    // find: as stored `edge_too_short`, renumbered `below_feature_size` (the union); the
+    // first refusing decision the storage order's, as above
+    .{ .family = "run on two tied lines, its ends from different operands", .name = "step, the run 4.2 tolerances (8.400000000000001e-5), the lines the tolerance apart (1.4142135623730951e-5, 1.414213662373095e-5), a band off the tie" },
+    .{ .family = "run on two tied lines, its ends from different operands", .name = "step, the run 4.2 tolerances (8.400000000000001e-5), the lines the tolerance apart (1.4142135623730951e-5, 1.414213662373095e-5), a band off the tie, the second first" },
+    .{ .family = "run on two tied lines, its ends from different operands", .name = "step, the run 4.2 tolerances (8.400000000000001e-5), the lines the tolerance apart (-1.4142135623730951e-5, 1.414213662373095e-5), a band off the tie" },
+    .{ .family = "run on two tied lines, its ends from different operands", .name = "step, the run 4.2 tolerances (8.400000000000001e-5), the lines the tolerance apart (-1.4142135623730951e-5, 1.414213662373095e-5), a band off the tie, the second first" },
+};
 /// The first operand's zone; the second's is it or ten times it (`ZONES`).
 const ZONE = 1e-5;
 /// Distances in intersection tolerances (of the two operands' merged tolerance): the reach
@@ -951,7 +1004,8 @@ fn runCase(tally: *Tally, name: []const u8, a: anyerror!Body, b: anyerror!Body, 
     var results: [3]Body = undefined;
     var made: usize = 0;
     defer for (results[0..made]) |*r| r.deinit();
-    const ended = step(&first, &second, thin, tally.reach, &results, &made) catch |err| {
+    const seed: ?u64 = if (renumberedLeftOut(tally.family, name)) null else std.hash.Wyhash.hash(0, name);
+    const ended = step(&first, &second, thin, tally.reach, seed, &results, &made) catch |err| {
         if (err == error.OutOfMemory) return err;
         tally.failed += 1;
         std.debug.print("edge matrix FAILED, {s}: {s}: {t}\n", .{ tally.family, name, err });
@@ -979,17 +1033,27 @@ fn runCase(tally: *Tally, name: []const u8, a: anyerror!Body, b: anyerror!Body, 
     return ended;
 }
 
+/// Whether the case `name` of `family` is one of `RENUMBERED_LEFT_OUT`.
+fn renumberedLeftOut(family: []const u8, name: []const u8) bool {
+    for (RENUMBERED_LEFT_OUT) |out| {
+        if (std.mem.eql(u8, out.family, family) and std.mem.eql(u8, out.name, name)) return true;
+    }
+    return false;
+}
+
 /// The fuzzer's step on `a` and `b` (`operate`), mirrored and swapped
 /// (`expectMirroredAndSwapped`), scaled by a power of two up and down, its tolerance with it,
-/// ending as it did and its results scaled bit for bit (`oracle.expectScaled`), then the step
-/// under each of `MOVES`; the results made in `results`, `made` of them, for the caller to
-/// free.
-fn step(a: *const Body, b: *const Body, thin: bool, reach: f64, results: *[3]Body, made: *usize) !Outcome {
+/// ending as it did and its results scaled bit for bit (`oracle.expectScaled`), with its
+/// operands renumbered by `seed` (`oracle.expectRenumbered`; null for a case of
+/// `RENUMBERED_LEFT_OUT`), then the step under each of
+/// `MOVES`; the results made in `results`, `made` of them, for the caller to free.
+fn step(a: *const Body, b: *const Body, thin: bool, reach: f64, seed: ?u64, results: *[3]Body, made: *usize) !Outcome {
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const refused = try operate(a, b, thin, results, made, &diag);
     if (!thin) try expectMirroredAndSwapped(a, b, results[0..made.*], refused, reach, &diag);
     for (test_moves.SCALES) |s| try oracle.expectScaled(a, b, results[0..made.*], refused, s.scale);
+    if (seed) |s| try oracle.expectRenumbered(a, b, results[0..made.*], refused, s);
     // The operation refused is the one after those made
     if (refused) |code| return .{ .refused = .{ .op = oracle.OPS[made.*], .code = code } };
     for (moves()) |m| {
@@ -1422,7 +1486,7 @@ test "edge matrix: faces in one plane, an edge from a corner along the other's e
         var made: usize = 0;
         defer for (results[0..made]) |*r| r.deinit();
         errdefer std.debug.print("zone ×{d}, {d} tolerances over the inner corner, {d} over the outer, edge {d} tolerances in\n", .{ ratio, c[0], c[1], c[2] });
-        try testing.expectEqual(Outcome.made, try step(&a, &b, false, REACH, &results, &made));
+        try testing.expectEqual(Outcome.made, try step(&a, &b, false, REACH, std.hash.Wyhash.hash(@bitCast(ratio), std.mem.asBytes(&c)), &results, &made));
     };
 }
 

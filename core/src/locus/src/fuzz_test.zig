@@ -22,7 +22,8 @@
 //! rigid move (near or far out) giving the same result, every result it made moved alone
 //! by that move still valid (the chain's result sound, a sketch chain's too), and the
 //! chain mirrored made and refused step for step as it was, its result's measures the
-//! same. A fuzz worker writes each
+//! same, and the chain with every operand renumbered (test_renumber.zig) made step for step,
+//! its result the same up to renumbering. A fuzz worker writes each
 //! run's draws down as it draws them and runs a watchdog: a run that panics or passes its
 //! wall-clock bound (`RUN_BUDGET_S`) leaves its `replay:` line for `zig build fuzz-run`.
 //! The finds rebuilt as tests of their own, with their families, are in
@@ -3608,10 +3609,19 @@ fn runSolids(source: anytype, tally: ?*RefusalTally) !Outcome {
         try oracle.expectMovedSolid(&held, &diag);
     }
     try oracle.expectMirrored(&first, steps.items, &current, SOLID_REACH, &diag);
+    // The chain again with every operand renumbered (its entities stored in a shuffled
+    // order, the seed the result's counts: no draw of its own), its result this one's
+    try oracle.expectRenumberedChain(&first, steps.items, &current, countsSeed(current.counts()), &diag);
     return .checked;
 }
 
 const SolidStep = oracle.Step;
+
+/// A seed from a body's counts, alike on every target (`usize` is 32 bits on wasm32).
+fn countsSeed(c: Body.Counts) u64 {
+    const all = [_]u64{ c.vertices, c.edges, c.coedges, c.loops, c.faces, c.shells };
+    return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(&all));
+}
 
 /// A copy of a result the chain made, kept for its end (`runSolids`).
 fn keepMade(made_results: *std.ArrayList(Body), result: *const Body) !void {

@@ -5,7 +5,8 @@
 //! the other way round (`expectStep`, or `expectSwappedUntilRefused` for a step that
 //! stopped at a refusal); a chain under one rigid move (`expectMovedWhole`) and mirrored
 //! (`expectMirrored`, `expectMirroredRefused`); a step scaled by a power of two
-//! (`expectScaled`).
+//! (`expectScaled`); a step or a chain with its operands renumbered (`expectRenumbered`,
+//! `expectRenumberedChain`).
 //! A refusal by design is clean (`clean`); the general path failing on valid operands is a
 //! find, whichever driver drew them.
 
@@ -32,6 +33,7 @@ const in_face = @import("../query/in_face.zig");
 const types = @import("../topology/types.zig");
 const traverse = @import("../topology/traverse.zig");
 const step_audit = @import("../io/step_audit_test.zig");
+const test_renumber = @import("../test_renumber.zig");
 const Vec3 = vec.Vec3;
 const pipeline = @import("pipeline.zig");
 const tests = @import("pipeline_test.zig");
@@ -516,6 +518,104 @@ fn expectEntities(comptime T: type, result: []const T, scaled: []const T, scale:
         if (std.meta.eql(back, s)) continue;
         std.debug.print("scaled: {s} {d} is {any}, in place {any} scaled {any}\n", .{ @typeName(T), i, s, r, back });
         return error.ScaledEntityDiffers;
+    }
+}
+
+/// The step of `a` and `b` again with both renumbered (`test_renumber.renumbered`, by
+/// `seed` and the next seed): the same operands stored in another order, so the step ends
+/// as it did (`made`, the results of the operations of `OPS` made in its order, then the one
+/// refused with the code `refused`, if any): each operation made again, its result the one
+/// made up to renumbering (`expectRenumberedAlike`), and the one refused refused with the
+/// same code. A difference is a find: a decision resting on the order the operands store
+/// their entities in (springrep's `edges_meetings_are_placed_whatever_order_they_were_found_in`).
+pub fn expectRenumbered(a: *const Body, b: *const Body, made: []const Body, refused: ?diagnostics.Code, seed: u64) !void {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var renumbered_a = try test_renumber.renumberedChecked(a, seed, .geometric);
+    defer renumbered_a.deinit();
+    var renumbered_b = try test_renumber.renumberedChecked(b, seed +% 1, .geometric);
+    defer renumbered_b.deinit();
+    for (OPS[0 .. made.len + @intFromBool(refused != null)], 0..) |op, k| {
+        var result = pipeline.boolean(talloc.allocator(), &renumbered_a, &renumbered_b, op, .{}, &diag, null) catch |err| {
+            if (err == error.OutOfMemory) return err;
+            const code = if (diag.first()) |f| f.code else .unclassified;
+            if (k == made.len and code == refused.?) return;
+            if (k < made.len) {
+                std.debug.print("renumbered by seed {d}: the {t} refused ({t}: {any}), made as stored\n", .{ seed, op, err, diag.first() });
+                return error.RenumberedRefused;
+            }
+            std.debug.print("renumbered by seed {d}: the {t} refused {t}, as stored {t}\n", .{ seed, op, code, refused.? });
+            return error.RenumberedRefusedOtherwise;
+        };
+        defer result.deinit();
+        if (k == made.len) {
+            std.debug.print("renumbered by seed {d}: the {t} made, refused {t} as stored\n", .{ seed, op, refused.? });
+            return error.RenumberedMade;
+        }
+        errdefer std.debug.print("renumbered by seed {d}: the {t}\n", .{ seed, op });
+        try expectReplayed(&result, &diag);
+        try expectRenumberedAlike(&made[k], &result, &diag);
+    }
+}
+
+/// The chain again with its first solid and every other operand renumbered
+/// (`test_renumber.renumbered`, by `seed` and the seeds after it): every step made again
+/// and sound, the result the chain's up to renumbering (`expectRenumberedAlike`). A step
+/// refused is a find, as a mirrored chain's is (`expectMirrored`): nothing moved.
+pub fn expectRenumberedChain(first: *const Body, steps: []const Step, result: *const Body, seed: u64, diag: *Diagnostics) !void {
+    var current = try test_renumber.renumberedChecked(first, seed, .geometric);
+    defer current.deinit();
+    for (steps, 1..) |step, i| {
+        var other = try test_renumber.renumberedChecked(&step.other, seed +% i, .geometric);
+        defer other.deinit();
+        errdefer std.debug.print("renumbered by seed {d}: step {d}, the {s}: {any}\n", .{ seed, i - 1, @tagName(step.op), diag.first() });
+        var next = try pipeline.boolean(talloc.allocator(), &current, &other, step.op, .{}, diag, null);
+        defer next.deinit();
+        try expectReplayed(&next, diag);
+        std.mem.swap(Body, &current, &next);
+    }
+    errdefer std.debug.print("renumbered by seed {d}\n", .{seed});
+    try expectRenumberedAlike(result, &current, diag);
+}
+
+/// `renumbered`, a result made from renumbered operands, `result` up to renumbering: the
+/// same counts and shells, each vertex of either within `MIRROR_SAME_POINT` of one of the
+/// other's (an order may round a point otherwise, never move it: a vertex placed by a
+/// choice the order made lies a tolerance off), and the area and the volume to their
+/// rounding (`MOVE_ROUNDING_ULPS` of the result's reach times its area).
+pub fn expectRenumberedAlike(result: *const Body, renumbered: *const Body, diag: *Diagnostics) !void {
+    errdefer std.debug.print("renumbered: {any}, shells {any}; as stored: {any}, shells {any}\n", .{ renumbered.counts(), tests.shellKinds(renumbered), result.counts(), tests.shellKinds(result) });
+    try testing.expectEqual(result.counts(), renumbered.counts());
+    try testing.expectEqual(tests.shellKinds(result), tests.shellKinds(renumbered));
+    try expectPointsNear(result, renumbered, "renumbered: no vertex near the vertex as stored");
+    try expectPointsNear(renumbered, result, "as stored: no vertex near the renumbered vertex");
+    const m = try mass.mass(result, .{}, diag);
+    const mr = try mass.mass(renumbered, .{}, diag);
+    var reach: f64 = 1;
+    for (result.vertices.items, 0..) |v, i| if (!v.tombstone) {
+        reach = @max(reach, vec.length(result.point(.of(i))));
+    };
+    const close = MOVE_ROUNDING_ULPS * std.math.floatEps(f64) * reach * @max(m.area, 1);
+    errdefer std.debug.print("renumbered: area {d}, volume {d}; as stored: area {d}, volume {d}; within {e}\n", .{ mr.area, mr.volume, m.area, m.volume, close });
+    try testing.expectApproxEqAbs(m.area, mr.area, close);
+    try testing.expectApproxEqAbs(m.volume, mr.volume, close);
+}
+
+/// Each live vertex of `body` within `MIRROR_SAME_POINT` (relative past 1) of one of
+/// `other`'s.
+fn expectPointsNear(body: *const Body, other: *const Body, comptime missing: []const u8) !void {
+    for (body.vertices.items, 0..) |v, i| {
+        if (v.tombstone) continue;
+        const p = body.point(.of(i));
+        var nearest: ?Vec3 = null;
+        for (other.vertices.items, 0..) |w, j| {
+            if (w.tombstone) continue;
+            const q = other.point(.of(j));
+            if (nearest == null or vec.distance(p, q) < vec.distance(p, nearest.?)) nearest = q;
+        }
+        if (nearest != null and vec.distance(p, nearest.?) <= MIRROR_SAME_POINT * @max(1, vec.length(p))) continue;
+        std.debug.print(missing ++ " {d} at {any}; the nearest at {any}, {e} away\n", .{ i, p, nearest, if (nearest) |q| vec.distance(p, q) else std.math.inf(f64) });
+        return error.RenumberedVertexMoved;
     }
 }
 

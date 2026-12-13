@@ -125,6 +125,8 @@ const TEST_HELPERS = [_][]const u8{
     "test_alloc.zig",
     // The test families' moves (only tests import it)
     "test_moves.zig",
+    // A body renumbered, its entities in a shuffled order (only tests import it)
+    "test_renumber.zig",
     // Bodies with free-form geometry built by hand for tests (only tests import it)
     "construct/test_bodies.zig",
     // The checks and measures the test files share (only tests import it)

@@ -35,6 +35,7 @@ const pipeline = @import("pipeline.zig");
 const helpers = @import("pipeline_test.zig");
 const oracle = @import("oracle_test.zig");
 const test_moves = @import("../test_moves.zig");
+const test_renumber = @import("../test_renumber.zig");
 const Vec3 = vec.Vec3;
 const Vec2 = [2]f64;
 const Op = pipeline.Op;
@@ -43,6 +44,8 @@ const Diagnostics = diagnostics.Diagnostics;
 /// The sweep, not the fast tier's three cases (`-Dedge-matrix=true`, the nightly's).
 const FULL: bool = @import("test_paths").edge_matrix_full;
 const tol = Tolerance.fromZone(1e-5);
+/// The seed the faceted family renumbers its operands by (`test_renumber`).
+const RENUMBER_SEED = 2026_12_13;
 /// The last n whose sides turn past the angular tolerance; n + 1 turn within it.
 const CROSSOVER_SIDES: u32 = 444;
 /// The prisms' and the boxes' height: every box flush with both caps.
@@ -692,8 +695,8 @@ fn fanPrism(shape: Shape, diag: *Diagnostics) !Body {
 /// Each operation of `a` and `b`, made sound by the checker or refused, either way round,
 /// under every move of `test_moves.WITH_SCALES`: in place every one made; the union and the
 /// intersection alike either way round in every frame; mirrored and scaled exactly as their base,
-/// turned and far out as their base or refused (`movedAlike`). The failures printed and
-/// counted in `failures`.
+/// turned and far out as their base or refused (`movedAlike`); renumbered in place
+/// (`test_renumber`) as in place. The failures printed and counted in `failures`.
 fn expectFacetedAlike(name: []const u8, a: *const Body, b: *const Body, failures: *usize) !void {
     var outcomes: [test_moves.WITH_SCALES.len][oracle.OPS.len][2]Outcome = undefined;
     for (test_moves.WITH_SCALES, &outcomes) |move, *frame| {
@@ -719,6 +722,18 @@ fn expectFacetedAlike(name: []const u8, a: *const Body, b: *const Body, failures
             std.debug.print("{s}, {t}{s}, {s}: {f}, its base {f}\n", .{ name, op, if (s == 1) " the other way round" else "", move.name, got, want });
         };
     };
+    // Renumbered in place, their entities stored in a shuffled order: as in place exactly
+    var ra = try test_renumber.renumberedChecked(a, RENUMBER_SEED, .geometric);
+    defer ra.deinit();
+    var rb = try test_renumber.renumberedChecked(b, RENUMBER_SEED + 1, .geometric);
+    defer rb.deinit();
+    for (oracle.OPS, outcomes[0]) |op, in_place| {
+        const got = [2]Outcome{ try outcomeOf(&ra, &rb, op, null), try outcomeOf(&rb, &ra, op, null) };
+        for (got, in_place, 0..) |g, want, s| if (!std.meta.eql(g, want)) {
+            failures.* += 1;
+            std.debug.print("{s}, {t}{s}, renumbered: {f}, in place {f}\n", .{ name, op, if (s == 1) " the other way round" else "", g, want });
+        };
+    }
 }
 
 test "n-gon prisms: faceted solids and boxes flush with their caps, across them, over part of a cap or on it, made alike either way round wherever they lie" {
