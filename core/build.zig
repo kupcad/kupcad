@@ -310,7 +310,10 @@ pub fn build(b: *std.Build) void {
     // this build's target and mode; its tests run in the `test` step below. Its fuzz workers
     // write each run's draws in the cache's `f/`, beside the fuzzer's crash, where `zig build
     // fuzz-run` (scripts/fuzz_run.zig) finds the line of a run that panicked.
-    const locus = b.dependency("locus", .{ .target = active_target, .optimize = optimize, .@"fuzz-draws" = std.Build.LazyPath.cache_root.path(b, FUZZ_DIR) });
+    // Its 2D fuzz targets replay each case with its inputs reordered unless
+    // `-Dfuzz-reorder=false` (about twice a case's cost: a throughput run turns it off).
+    const fuzz_reorder = b.option(bool, "fuzz-reorder", "Whether Locus's 2D fuzz targets (locus, locus_overlay) replay each case with its inputs reordered (on by default; about twice a case's cost)") orelse true;
+    const locus = b.dependency("locus", .{ .target = active_target, .optimize = optimize, .@"fuzz-draws" = std.Build.LazyPath.cache_root.path(b, FUZZ_DIR), .@"fuzz-reorder" = fuzz_reorder });
 
     // --- list all deps ---
     const module_imports: []const std.Build.Module.Import = &.{
@@ -814,6 +817,7 @@ pub fn build(b: *std.Build) void {
         fuzz_run.addArg(fuzz_runs);
         fuzz_run.addArg(@tagName(optimize));
         fuzz_run.addArg(b.fmt("{d}", .{fuzz_minutes}));
+        fuzz_run.addArg(if (fuzz_reorder) "true" else "false");
         if (fuzz_target) |t| fuzz_run.addArg(@tagName(t));
         fuzz_run.setCwd(b.path("."));
         fuzz_run.has_side_effects = true;

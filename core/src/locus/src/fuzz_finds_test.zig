@@ -8523,7 +8523,12 @@ fn isLens(kind: IsKind, op: sketch_boolean.Op, dip: f64, move: *const Affine, di
     var disc = try transform.transform(talloc.allocator(), &disc_shape, &move.compose(&Affine.translate(.{ 0, 1 - dip, 0 })), .{}, diag);
     defer disc.deinit();
     const operands: [2]*const Body = if (kind == .square_first) .{ &square, &disc } else .{ &disc, &square };
-    return sketch_boolean.boolean(talloc.allocator(), &operands, op, .{}, diag);
+    // Ending alike with the sheets reordered (`oracle.expectReorderedEnded`)
+    const mark = diag.findings.items.len;
+    var ended = sketch_boolean.boolean(talloc.allocator(), &operands, op, .{}, diag);
+    errdefer if (ended) |*m| m.deinit() else |_| {};
+    try oracle.expectReorderedEnded(&operands, .{ .boolean = op }, &ended, diag, mark);
+    return ended;
 }
 
 test "Fuzz chains: a disc dipping under a square's top within twice the zone or past it is refused by every sketch boolean or made alike, its lens drawn alone refused by its extrusion or swept, mirrored, turned, far and either way round (find is's family)" {
@@ -8601,7 +8606,12 @@ test "Fuzz chains: two discs within twice the zone of each other and meeting now
         var small = try transform.transform(talloc.allocator(), &small_shape, &move.compose(&Affine.translate(.{ offset_x, 0, 0 })), .{}, &diag);
         defer small.deinit();
         const operands: [2]*const Body = if (swapped) .{ &small, &big } else .{ &big, &small };
-        const made = sketch_boolean.boolean(talloc.allocator(), &operands, op, .{}, &diag);
+        const mark = diag.findings.items.len;
+        var made = sketch_boolean.boolean(talloc.allocator(), &operands, op, .{}, &diag);
+        oracle.expectReorderedEnded(&operands, .{ .boolean = op }, &made, &diag, mark) catch |err| {
+            if (made) |*m| m.deinit() else |_| {}
+            return err;
+        };
         if (n < IS_DISC_NEAR) {
             try testing.expectError(error.Degenerate, made);
             try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);

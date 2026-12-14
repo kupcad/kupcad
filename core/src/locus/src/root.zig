@@ -135,6 +135,7 @@ pub const spatial = struct {
 test {
     _ = @import("source_test.zig");
     _ = @import("test_renumber.zig");
+    _ = @import("test_reorder.zig");
     _ = @import("fingerprint_test.zig");
     _ = @import("parallel_test.zig");
     _ = @import("math/vec_test.zig");

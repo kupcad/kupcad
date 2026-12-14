@@ -43,6 +43,7 @@ pub fn build(b: *std.Build) void {
     const replay_path = b.option([]const u8, "fuzz-replay", "A file of fuzz finds' `replay:` lines for the replay test to run");
     const replay_text: []const u8 = if (replay_path) |path| std.Io.Dir.cwd().readFileAlloc(b.graph.io, path, b.allocator, .limited(MAX_REPLAY_BYTES)) catch |err| std.debug.panic("-Dfuzz-replay={s}: {t}", .{ path, err }) else "";
     test_paths.addOption([]const u8, "fuzz_replay", replay_text);
+    test_paths.addOption(bool, "fuzz_reorder", b.option(bool, "fuzz-reorder", "Whether the 2D fuzz targets (the sketch chains, the overlay's arrangements) replay each case with its inputs reordered (test_reorder.zig; on by default, about twice a case's cost: a throughput run turns it off). The test families run it always") orelse true);
     // Where a fuzz worker writes each run's draws as it draws them (src/fuzz_test.zig's
     // `DrawLog`): a panic ends the worker before the run's `replay:` line is printed, and
     // `zig build fuzz-run` (core) prints the file instead. Core passes its cache's `f/`;

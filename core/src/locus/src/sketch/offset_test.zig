@@ -207,8 +207,14 @@ const TIE_TRIANGLE = [3]Vec2{ .{ 5, 3 }, .{ 2, 6 }, .{ 4, 2 } };
 const TIE_BEVEL: f64 = 2e-5;
 const TIE_GROWTHS = [_]f64{ 1.5e-5, 2e-5, 2.5e-5 };
 
+/// `sheet` offset by `delta` with `join` (a miter's limit 2), ending alike with the sheet
+/// reordered (`oracle.expectReorderedEnded`).
 fn grown(sheet: *const Body, delta: f64, join: offset.Join, diag: *Diagnostics) !Body {
-    return offset.offset(talloc.allocator(), sheet, delta, join, 2, .{}, diag);
+    const mark = diag.findings.items.len;
+    var ended = offset.offset(talloc.allocator(), sheet, delta, join, 2, .{}, diag);
+    errdefer if (ended) |*m| m.deinit() else |_| {};
+    try oracle.expectReorderedEnded(&.{sheet}, .{ .offset = .{ .delta = delta, .join = join, .limit = 2 } }, &ended, diag, mark);
+    return ended;
 }
 
 const RingPoint = test_bodies.RingPoint;

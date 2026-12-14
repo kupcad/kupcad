@@ -24,7 +24,9 @@
 //! Arguments: the zig executable, the cache directory, the run count (`--fuzz=`'s), the
 //! optimize mode (`-Doptimize=`'s: the outer build's, which the session would not inherit,
 //! so `zig build fuzz-run -Doptimize=safe` fuzzes a ReleaseSafe build), the deadline in
-//! minutes (0 for none), and the fuzz target (`-Dfuzz-target=`'s), or none for every target.
+//! minutes (0 for none), whether Locus's 2D targets replay each case reordered
+//! (`-Dfuzz-reorder=`'s, `true` or `false`), and the fuzz target (`-Dfuzz-target=`'s), or
+//! none for every target.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -53,8 +55,8 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const io = init.io;
     const args = try init.minimal.args.toSlice(arena);
-    if (args.len < 6 or args.len > 7) {
-        try std.Io.File.stderr().writeStreamingAll(io, "usage: fuzz_run ZIG CACHE_DIR RUNS OPTIMIZE MINUTES [TARGET]\n");
+    if (args.len < 7 or args.len > 8) {
+        try std.Io.File.stderr().writeStreamingAll(io, "usage: fuzz_run ZIG CACHE_DIR RUNS OPTIMIZE MINUTES REORDER [TARGET]\n");
         std.process.exit(2);
     }
     const zig = args[1];
@@ -84,7 +86,8 @@ pub fn main(init: std.process.Init) !void {
 
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(arena, &.{ zig, "build", "fuzz", try std.fmt.allocPrint(arena, "--fuzz={s}", .{runs}), try std.fmt.allocPrint(arena, "-Doptimize={s}", .{optimize}) });
-    if (args.len == 7) try argv.append(arena, try std.fmt.allocPrint(arena, "-Dfuzz-target={s}", .{args[6]}));
+    try argv.append(arena, try std.fmt.allocPrint(arena, "-Dfuzz-reorder={s}", .{args[6]}));
+    if (args.len == 8) try argv.append(arena, try std.fmt.allocPrint(arena, "-Dfuzz-target={s}", .{args[7]}));
     // A process group of its own (its leader's id), which the deadline stops whole
     var child = try std.process.spawn(io, .{ .argv = argv.items, .stdout = .inherit, .stderr = .pipe, .pgid = if (HAS_DEADLINE) 0 else null });
     var stopped = std.atomic.Value(bool).init(false);

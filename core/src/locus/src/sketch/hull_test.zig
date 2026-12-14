@@ -19,6 +19,7 @@ const boolean = @import("boolean.zig");
 const query = @import("query.zig");
 const hull = @import("hull.zig");
 const helpers = @import("../test_helpers.zig");
+const oracle = @import("../boolean/oracle_test.zig");
 const Affine = mat.Affine;
 const Vec2 = vec.Vec2;
 const PI = std.math.pi;
@@ -209,6 +210,8 @@ fn expectFamily(sheets: []const *const Body, want: ?Expect, area_close: f64) !vo
     var h = try hull.hull(talloc.allocator(), sheets, .{}, &diag);
     defer h.deinit();
     try helpers.expectValid(&h);
+    // The sheets reordered: in another order, their loops in another and started elsewhere
+    try oracle.expectReordered(sheets, .hull, &h, null, oracle.reorderSeed(sheets, .hull));
     var base = try Shape.of(&h);
     defer base.deinit();
     errdefer std.debug.print("in place: {d} corners, {d} lines, {d} arc runs, area {d}\n", .{ base.corners.items.len, base.lines, base.arc_runs, base.area });
@@ -231,8 +234,10 @@ fn expectFamily(sheets: []const *const Body, want: ?Expect, area_close: f64) !vo
     try testing.expectApproxEqAbs(want.?.area, base.area, area_close);
 }
 
-/// Under every move and both orders the hull of `sheets` is refused `at_tolerance`.
+/// Under every move and both orders the hull of `sheets` is refused `at_tolerance`, and
+/// in place with the sheets reordered (`oracle.expectReordered`).
 fn expectRefusedAtTolerance(sheets: []const *const Body) !void {
+    try oracle.expectReordered(sheets, .hull, null, .at_tolerance, oracle.reorderSeed(sheets, .hull));
     for (moves(), 0..) |m, i| for ([_]bool{ false, true }) |reversed| {
         errdefer std.debug.print("move {d}, reversed {}\n", .{ i, reversed });
         var diag = Diagnostics.init(talloc.allocator());

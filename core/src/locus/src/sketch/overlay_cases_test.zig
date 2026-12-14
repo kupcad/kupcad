@@ -21,6 +21,7 @@ const section = @import("../boolean/section.zig");
 const overlap = @import("overlap.zig");
 const check = @import("../topology/check.zig");
 const test_helpers = @import("../test_helpers.zig");
+const oracle = @import("../boolean/oracle_test.zig");
 const areaOf = test_helpers.areaOf;
 const Vec2 = vec.Vec2;
 
@@ -123,14 +124,18 @@ fn outcomeOf(made: *const Body) !Outcome {
     return .{ .made = true, .faces = c.faces, .loops = c.loops, .edges = c.edges, .vertices = c.vertices, .area = if (made.isEmpty()) 0 else try areaOf(made), .checker_ok = report.ok(), .sheet_rule = try sheetRule(made) };
 }
 
+/// How the boolean of `sheets` ended, and ended alike with them reordered
+/// (`oracle.expectReorderedEnded`).
 fn booleanOutcome(sheets: []const *const Body, op: boolean.Op) !Outcome {
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var made = boolean.boolean(talloc.allocator(), sheets, op, .{}, &diag) catch |e| {
+    var ended = boolean.boolean(talloc.allocator(), sheets, op, .{}, &diag);
+    defer if (ended) |*m| m.deinit() else |_| {};
+    try oracle.expectReorderedEnded(sheets, .{ .boolean = op }, &ended, &diag, 0);
+    const made = ended catch |e| {
         if (e == error.OutOfMemory) return e;
         return .{ .made = false, .code = diag.first().?.code };
     };
-    defer made.deinit();
     return outcomeOf(&made);
 }
 

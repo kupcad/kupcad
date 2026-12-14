@@ -127,6 +127,8 @@ const TEST_HELPERS = [_][]const u8{
     "test_moves.zig",
     // A body renumbered, its entities in a shuffled order (only tests import it)
     "test_renumber.zig",
+    // A 2D operation's inputs reordered, given in a shuffled order (only tests import it)
+    "test_reorder.zig",
     // Bodies with free-form geometry built by hand for tests (only tests import it)
     "construct/test_bodies.zig",
     // The checks and measures the test files share (only tests import it)

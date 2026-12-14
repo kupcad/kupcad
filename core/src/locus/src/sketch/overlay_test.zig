@@ -10,6 +10,7 @@ const trig = @import("../math/trig.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const overlay = @import("overlay.zig");
 const test_helpers = @import("../test_helpers.zig");
+const oracle = @import("../boolean/oracle_test.zig");
 const movedPoint = test_helpers.movedPoint;
 const Overlay = overlay.Overlay;
 const Vec2 = vec.Vec2;
@@ -451,10 +452,17 @@ fn circle(o: *Overlay, c: Vec2, r: f64) !void {
     try o.addEdge(.{ .a = west, .b = east, .arc = .{ .c = c, .r = r, .ccw = true } });
 }
 
+/// `expectPlanarMap`, and the arrangement again with its inputs reordered the same map up
+/// to renumbering (`oracle.expectReorderedOverlay`).
+pub fn expectPlanar(o: *const Overlay) !void {
+    try expectPlanarMap(o);
+    try oracle.expectReorderedOverlay(o);
+}
+
 /// The arrangement is a planar map whose labels are consistent: Euler's formula over its
 /// vertices, edges, bounded faces and connected components (`V − E + F = C`), and across
 /// every edge the windings differ by what the inputs contributed to it.
-pub fn expectPlanar(o: *const Overlay) !void {
+pub fn expectPlanarMap(o: *const Overlay) !void {
     const n = o.points.items.len;
     var used = try talloc.allocator().alloc(bool, n);
     defer talloc.allocator().free(used);

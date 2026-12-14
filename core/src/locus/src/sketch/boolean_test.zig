@@ -21,6 +21,7 @@ const overlay = @import("overlay.zig");
 const canonical = @import("../geometry/canonical.zig");
 const tessellate = @import("../mesh/tessellate.zig");
 const test_helpers = @import("../test_helpers.zig");
+const oracle = @import("../boolean/oracle_test.zig");
 const sweep = @import("../construct/sweep.zig");
 const section = @import("../boolean/section.zig");
 const areaOf = test_helpers.areaOf;
@@ -589,12 +590,17 @@ test "sketch booleans: a narrow strip across the top of a wide disc keeps a shor
 /// What a sketch boolean made: its counts and area, or that it was refused.
 const SheetOutcome = struct { made: bool, faces: usize = 0, loops: usize = 0, edges: usize = 0, area: f64 = 0 };
 
+/// How the boolean of `sheets` ended, and ended alike with them reordered
+/// (`oracle.expectReorderedEnded`).
 fn sheetOutcome(sheets: []const *const Body, op: boolean.Op, diag: *Diagnostics) !SheetOutcome {
-    var made = boolean.boolean(talloc.allocator(), sheets, op, .{}, diag) catch |e| {
+    const mark = diag.findings.items.len;
+    var ended = boolean.boolean(talloc.allocator(), sheets, op, .{}, diag);
+    defer if (ended) |*m| m.deinit() else |_| {};
+    try oracle.expectReorderedEnded(sheets, .{ .boolean = op }, &ended, diag, mark);
+    const made = ended catch |e| {
         if (e == error.OutOfMemory) return e;
         return .{ .made = false };
     };
-    defer made.deinit();
     var report = try check.run(talloc.allocator(), &made, .global);
     defer report.deinit(talloc.allocator());
     try testing.expect(report.ok());

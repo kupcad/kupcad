@@ -6,7 +6,10 @@
 //! passes or a clean error, nothing leaks, the area identities of the booleans hold, the
 //! triangulation's area is the sheet's, and no run can hang: the counts bound every loop.
 //! Each chain and each overlay arrangement runs again moved whole (a turn about z, a shift
-//! as far as 2e6), checked as it was, a chain's area the same. A plain run tallies its
+//! as far as 2e6), checked as it was, a chain's area the same. Each step of a chain (its
+//! sheets' outlines too) and each arrangement runs again with its inputs reordered
+//! (test_reorder.zig: the inputs, their loops or rings and each loop's start), ending as
+//! it did, its result the same up to renumbering; and the chain with every sheet reordered. A plain run tallies its
 //! refusals by code, and fails when one takes more than its share of the runs.
 //! A failing chain is printed as its rings and operations, so it can become a parity case.
 //! And booleans of solids (M4, `-Dfuzz-target=locus_solids`): boxes and hulls of grid
@@ -72,6 +75,7 @@ const types = @import("topology/types.zig");
 const chords = @import("mesh/chords.zig");
 const curves = @import("geometry/curves.zig");
 const test_helpers = @import("test_helpers.zig");
+const test_reorder = @import("test_reorder.zig");
 const step_audit = @import("io/step_audit_test.zig");
 const movedPoint = test_helpers.movedPoint;
 const Vec2 = vec.Vec2;
@@ -106,6 +110,9 @@ const IDENTITY_CLOSE = oracle.IDENTITY_CLOSE;
 /// The directory a fuzz worker writes each run's draws in (`DrawLog`), from the build's
 /// `-Dfuzz-draws`; empty, none are written.
 const FUZZ_DRAWS_DIR: []const u8 = @import("test_paths").fuzz_draws;
+/// Whether the 2D targets replay each case with its inputs reordered (`-Dfuzz-reorder`, on
+/// by default: about twice a case's cost, so a throughput run turns it off).
+const FUZZ_REORDER: bool = @import("test_paths").fuzz_reorder;
 /// A draws file's name, before its kind and `.txt` (core's scripts/fuzz_run.zig reads
 /// `draws-*.txt` after a crash).
 const DRAWS_FILE_PREFIX = "draws-";
@@ -877,11 +884,18 @@ fn arrangement(source: anytype, refused: *?anyerror) !Outcome {
             }
         }
     }
-    o.run() catch |err| return refuse(refused, err);
-    try expectWeighed(&o, own_area[0..n_inputs], perimeter[0..n_inputs]);
     var inputs: [MAX_INPUTS][]const overlay_mod.InputEdge = undefined;
     for (given[0..n_inputs], inputs[0..n_inputs]) |g, *i| i.* = g.items;
+    // The arrangement again with its inputs reordered (`oracle.expectReorderedArrangement`;
+    // the seed the inputs' own: no draw of its own) ends as it does
+    const seed = test_reorder.edgesSeed(inputs[0..n_inputs], oracle.OVERLAY_SEED_TAG);
+    o.run() catch |err| {
+        if (FUZZ_REORDER and err != error.OutOfMemory) try oracle.expectReorderedArrangement(tol, 0, inputs[0..n_inputs], null, err, seed);
+        return refuse(refused, err);
+    };
+    try expectWeighed(&o, own_area[0..n_inputs], perimeter[0..n_inputs]);
     try expectLabels(&o, inputs[0..n_inputs]);
+    if (FUZZ_REORDER) try oracle.expectReorderedArrangement(tol, 0, inputs[0..n_inputs], &o, null, seed);
     try expectArrangementMovedWhole(source, inputs[0..n_inputs]);
     try expectArrangementMirrored(&o, inputs[0..n_inputs]);
     return .checked;
@@ -1095,7 +1109,7 @@ fn crossesOddly(cycle_edges: []const overlay_mod.InputEdge, p: Vec2) bool {
 /// the sum over faces of winding_k × area is `own_area[k]`, the signed area its edges
 /// enclose, within the welding along its `perimeter[k]`.
 pub fn expectWeighed(o: *const overlay_mod.Overlay, own_area: []const f64, perimeter: []const f64) !void {
-    try @import("sketch/overlay_test.zig").expectPlanar(o);
+    try @import("sketch/overlay_test.zig").expectPlanarMap(o);
     for (own_area, perimeter, 0..) |own, length, k| {
         var weighed: f64 = 0;
         for (o.faces.items, 0..) |f, fi| {
@@ -1234,9 +1248,15 @@ fn runChain(smith: anytype, tally: ?*RefusalTally) !Outcome {
                 const op = pick(boolean.Op, smith);
                 try log.add("  {s}\n", .{@tagName(op)});
                 try expectAreaIdentities(&current, &other, &diag);
-                var result = boolean.boolean(talloc.allocator(), &.{ &current, &other }, op, .{}, &diag) catch |err| return clean(err);
+                const operands = [_]*const Body{ &current, &other };
+                const mark = diag.findings.items.len;
+                var result = boolean.boolean(talloc.allocator(), &operands, op, .{}, &diag) catch |err| {
+                    if (FUZZ_REORDER) try expectReorderedRefusal(&operands, .{ .boolean = op }, err, &diag, mark);
+                    return clean(err);
+                };
                 errdefer result.deinit();
                 try expectSound(&result, &diag);
+                if (FUZZ_REORDER) try oracle.expectReordered(&operands, .{ .boolean = op }, &result, null, oracle.reorderSeed(&operands, .{ .boolean = op }));
                 var kept = try other.clone(talloc.allocator());
                 steps.append(talloc.allocator(), .{ .boolean = .{ .other = kept, .op = op } }) catch |err| {
                     kept.deinit();
@@ -1251,9 +1271,15 @@ fn runChain(smith: anytype, tally: ?*RefusalTally) !Outcome {
                 const join = pick(offset.Join, smith);
                 const limit: f64 = if (extreme) EXTREMES[smith.index(EXTREMES.len)] else @floatFromInt(smith.valueRangeAtMost(u8, 2, 4));
                 try log.add("  offset {d} {s} miter {d}\n", .{ delta, @tagName(join), limit });
-                var result = offset.offset(talloc.allocator(), &current, delta, join, limit, .{}, &diag) catch |err| return clean(err);
+                const sheet_op: oracle.SheetOp = .{ .offset = .{ .delta = delta, .join = join, .limit = limit } };
+                const mark = diag.findings.items.len;
+                var result = offset.offset(talloc.allocator(), &current, delta, join, limit, .{}, &diag) catch |err| {
+                    if (FUZZ_REORDER) try expectReorderedRefusal(&.{&current}, sheet_op, err, &diag, mark);
+                    return clean(err);
+                };
                 errdefer result.deinit();
                 try expectSound(&result, &diag);
+                if (FUZZ_REORDER) try oracle.expectReordered(&.{&current}, sheet_op, &result, null, oracle.reorderSeed(&.{&current}, sheet_op));
                 // Shrunk, the sheet holds its result; grown, the result holds the sheet
                 if (delta < 0) try expectWithin(&result, &current, &diag) else try expectWithin(&current, &result, &diag);
                 try steps.append(talloc.allocator(), .{ .offset = .{ .delta = delta, .join = join, .limit = limit } });
@@ -1262,9 +1288,14 @@ fn runChain(smith: anytype, tally: ?*RefusalTally) !Outcome {
             },
             .hull => {
                 try log.add("  hull\n", .{});
-                var result = hull.hull(talloc.allocator(), &.{&current}, .{}, &diag) catch |err| return clean(err);
+                const mark = diag.findings.items.len;
+                var result = hull.hull(talloc.allocator(), &.{&current}, .{}, &diag) catch |err| {
+                    if (FUZZ_REORDER) try expectReorderedRefusal(&.{&current}, .hull, err, &diag, mark);
+                    return clean(err);
+                };
                 errdefer result.deinit();
                 try expectSound(&result, &diag);
+                if (FUZZ_REORDER) try oracle.expectReordered(&.{&current}, .hull, &result, null, oracle.reorderSeed(&.{&current}, .hull));
                 // A hull holds its own vertices and is convex
                 try testing.expect(try query.isConvex(&result, &diag));
                 try steps.append(talloc.allocator(), .hull);
@@ -1289,7 +1320,31 @@ fn runChain(smith: anytype, tally: ?*RefusalTally) !Outcome {
         }
     }
     try expectSheetMovedWhole(smith, &log, &first, steps.items, &current, &diag);
+    // The chain again with every sheet reordered (its loops in another order and started
+    // elsewhere, a union's and an intersection's sheets either way round; the seed the
+    // result's points: no draw of its own), its result this one's
+    if (FUZZ_REORDER) try expectSheetChainReordered(&first, steps.items, &current);
     return .checked;
+}
+
+/// A step of a sketch chain refused with `err` (its findings in `diag` from `mark`): the
+/// step again on its inputs reordered refused with the same code (`oracle.expectReordered`).
+fn expectReorderedRefusal(sheets: []const *const Body, op: oracle.SheetOp, err: anyerror, diag: *const Diagnostics, mark: usize) !void {
+    if (err == error.OutOfMemory) return err;
+    try oracle.expectReordered(sheets, op, null, oracle.failureSince(diag, mark), oracle.reorderSeed(sheets, op));
+}
+
+/// The sketch chain from `first` by `steps` to `result`, again reordered
+/// (`oracle.expectReorderedChain`), seeded by the result's points.
+fn expectSheetChainReordered(first: *const Body, steps: []const SheetStep, result: *const Body) !void {
+    const chain = try talloc.allocator().alloc(oracle.SheetChainStep, steps.len);
+    defer talloc.allocator().free(chain);
+    for (steps, chain) |*step, *c| c.* = switch (step.*) {
+        .boolean => |*s| .{ .op = .{ .boolean = s.op }, .other = &s.other },
+        .offset => |s| .{ .op = .{ .offset = .{ .delta = s.delta, .join = s.join, .limit = s.limit } } },
+        .hull => .{ .op = .hull },
+    };
+    try oracle.expectReorderedChain(first, chain, result, test_reorder.bodiesSeed(&.{ first, result }, steps.len));
 }
 
 /// A step of a sketch chain that made its next sheet, for the chain moved whole.
@@ -1484,10 +1539,17 @@ fn sheet(smith: anytype, log: *Log, diag: *Diagnostics) !?Body {
         try log.add(";", .{});
     }
     try log.add("\n", .{});
-    return primitives.outlines(talloc.allocator(), tol, rings[0..ring_count], diag) catch |err| {
+    const seed = test_reorder.edgesSeed(rings[0..ring_count], oracle.OUTLINES_SEED_TAG);
+    const mark = diag.findings.items.len;
+    var made = primitives.outlines(talloc.allocator(), tol, rings[0..ring_count], diag) catch |err| {
         _ = try clean(err);
+        // The rings reordered refused alike
+        if (FUZZ_REORDER) try oracle.expectReorderedOutlines(tol, rings[0..ring_count], null, oracle.failureSince(diag, mark), seed);
         return null;
     };
+    errdefer made.deinit();
+    if (FUZZ_REORDER) try oracle.expectReorderedOutlines(tol, rings[0..ring_count], &made, null, seed);
+    return made;
 }
 
 /// The sheet passes every rule of the checker and the overlap rule (sketch/overlap.zig),
