@@ -1819,6 +1819,11 @@ const JM_NUDGE_ZONES = [_]f64{ 0, 4e-11, 0.5, 3 };
 /// counter-clockwise past its east to its top, closed by the chord back (the find's
 /// ring), or from its south point to its top, closed by the diameter.
 const JmAlong = enum { from_west, from_south };
+/// One input's two arcs meeting at (0, 1), on the unit circle about the origin and on
+/// one about `(O1B_CENTRE_OFFSETS · zone, 0)` of the radius reaching (0, 1): the same
+/// circle (`canonical.sameCircle`) at every offset, its bits equal only at 0 and where a
+/// placement rounds them together (the audit of 2026-12-14, O1-b).
+const O1B_CENTRE_OFFSETS = [_]f64{ 0, 1e-7, 1e-6, 0.5 };
 /// Find in (the locus_solids session on 38602144, run 184408), as the solids fuzzer drew
 /// it: the box over `IN_BOX` turned `IN_TURN` about z through the grid's middle, and the
 /// hull of `IN_HULL` moved `IN_HULL_MOVE` and nudged `IN_HULL_NUDGE`. The hull's edge from
@@ -9393,5 +9398,37 @@ test "Fuzz solids: a region cut off a box's bottom by a hull's face, the box shi
         for (outcomes[0], in_place) |outcome, expected| {
             if (expected) |code| try testing.expectEqual(BooleanOutcome{ .refused = code }, outcome) else try testing.expect(outcome == .made);
         }
+    }
+}
+
+test "Fuzz overlay: one input's two arcs on one circle to the zone, their bits apart, meet at a vertex smooth in every placement, mirrored, turned and far (the audit of 2026-12-14, O1-b)" {
+    // Read at the given bits, the vertex between them was plain where the circles' bits
+    // differ and smooth where a placement rounded them together (`Overlay.smoothEnds`
+    // before `weldCircles`): a vertex more in one frame than in another
+    talloc.begin();
+    defer talloc.end();
+    var reference: ?[3]usize = null;
+    for (O1B_CENTRE_OFFSETS) |off| {
+        const c: Vec2 = .{ off * tol.zone, 0 };
+        const r = vec.length2(vec.sub2(.{ 0, 1 }, c));
+        const halves = [_]overlay_mod.InputEdge{
+            .{ .a = .{ 1, 0 }, .b = .{ 0, 1 }, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true } },
+            .{ .a = .{ 0, 1 }, .b = .{ -1, 0 }, .arc = .{ .c = c, .r = r, .ccw = true } },
+            .{ .a = .{ -1, 0 }, .b = .{ 1, 0 } },
+        };
+        const along = [_]overlay_mod.InputEdge{
+            .{ .a = .{ -1, 0 }, .b = .{ 0.6, 0.8 }, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = false } },
+            .{ .a = .{ 0.6, 0.8 }, .b = .{ -1, 0 } },
+        };
+        const inputs = [_][]const overlay_mod.InputEdge{ &halves, &along };
+        for ([_]bool{ false, true }) |mirrored| for (0..IU_TURN_STEPS + IU_TURNS.len + IU_QUARTERS.len) |t| for (IU_SHIFTS) |at| {
+            const by: Vec2 = if (t < IU_TURN_STEPS) turn: {
+                const turn = 2 * std.math.pi * @as(f64, @floatFromInt(t)) / IU_TURN_STEPS;
+                break :turn .{ @cos(turn), @sin(turn) };
+            } else if (t < IU_TURN_STEPS + IU_TURNS.len) .{ @cos(IU_TURNS[t - IU_TURN_STEPS]), @sin(IU_TURNS[t - IU_TURN_STEPS]) } else IU_QUARTERS[t - IU_TURN_STEPS - IU_TURNS.len];
+            errdefer std.debug.print("centre {d} zones off, mirrored {}, turn {d} ({any}), at {any}\n", .{ off, mirrored, t, by, at });
+            const counts = try iuCounts(&inputs, .{ .mirrored = mirrored, .turn = by, .at = at });
+            if (reference) |ref| try testing.expectEqual(ref, counts) else reference = counts;
+        };
     }
 }

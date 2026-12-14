@@ -1703,7 +1703,13 @@ bits, two inputs' seams at one point were plain where a frame rounded them to th
 bits and smooth where it did not, a vertex more in one frame than another (jm's family,
 1e3 out). OCCT has no smooth vertices: every vertex of a closed edge is a vertex; here a
 smooth vertex is one only where each input's arcs at it are one arc, so it is always
-joined away once its circle is cut elsewhere.
+joined away once its circle is cut elsewhere. "The same circle" is the welded
+circle's: the circles are welded first (`weldCircles`, `canonical.sameCircle`) and an end
+is smooth where its input's two arcs take one welded circle, the one `joinable` and the
+sketch boolean's `CycleRuns.joins` read; a run's laps are read on it too
+(`plainAlongLaps`). Read at the given circles' bits, an input's two arcs on circles the
+same but 1e-12 apart in centre met at a plain vertex in place and a smooth one 3e5 out,
+where the placement rounded the centres to one (the audit of 2026-12-14, O1-b).
 
 A sketch boolean refuses, as the 3D booleans do, features of two of its sheets nearer than
 the minimum feature size, twice the zone, that do not meet: a vertex of one sheet and an

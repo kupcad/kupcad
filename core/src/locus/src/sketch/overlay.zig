@@ -372,7 +372,11 @@ pub const Overlay = struct {
         self.joints.clearRetainingCapacity();
         self.smooth.clearRetainingCapacity();
         self.gone = 0;
-        const smooth = try self.smoothEnds();
+        // The circles welded first: an end is smooth on the welded circle, never on the
+        // given bits (`smoothEnds`)
+        const circles = try self.weldCircles();
+        defer allocator.free(circles);
+        const smooth = try self.smoothEnds(circles);
         defer if (smooth) |s| allocator.free(s);
         var of_smooth: []u32 = &.{};
         defer allocator.free(of_smooth);
@@ -394,8 +398,6 @@ pub const Overlay = struct {
             break :of self.scratch_of.items;
         };
         self.input_points = self.points.items.len;
-        const circles = try self.weldCircles();
-        defer allocator.free(circles);
         for (self.added.items, 0..) |added, k| {
             const a = of[2 * k];
             const b = of[2 * k + 1];
@@ -554,7 +556,14 @@ pub const Overlay = struct {
     /// to one point and a smooth one where it did not (find jm's family). Null when none is;
     /// with no arc, none is asked (a smooth end is two arcs' and nothing else's), and with
     /// some, only the places arcs end at are kept, the lines' ends counted there.
-    fn smoothEnds(self: *const Overlay) Error!?[]bool {
+    ///
+    /// "The same circle" is the welded circle's (`circles`, `weldCircles`: one circle by
+    /// `canonical.sameCircle`), the one `joinable` and `sketch.boolean`'s `CycleRuns.joins`
+    /// read, never the given bits: an input's two arcs on circles the same but not bit for
+    /// bit (an outline's arc split by an operation, a round join three faces share) met
+    /// at a plain vertex in place and a smooth one 3e5 out, where the placement rounded
+    /// their centres to one (the audit of 2026-12-14, O1-b; jm's per-input reading kept).
+    fn smoothEnds(self: *const Overlay, circles: []const ?Arc) Error!?[]bool {
         const allocator = self.allocator;
         const added = self.added.items;
         var arc_ends: usize = 0;
@@ -602,9 +611,7 @@ pub const Overlay = struct {
                 const in = added[e.ending];
                 const out_arc = added[e.starting];
                 if (in.input != out_arc.input) continue;
-                const ai = in.edge.arc.?;
-                const ao = out_arc.edge.arc.?;
-                if (!std.meta.eql(ai, ao)) continue;
+                if (!std.meta.eql(circles[e.ending].?, circles[e.starting].?)) continue;
                 if (out == null) {
                     out = try allocator.alloc(bool, 2 * added.len);
                     @memset(out.?, false);
@@ -616,7 +623,7 @@ pub const Overlay = struct {
             }
         }
         const smooth = out orelse return null;
-        if (!try self.plainAlongLaps(smooth, next)) {
+        if (!try self.plainAlongLaps(smooth, next, circles)) {
             allocator.free(smooth);
             return null;
         }
@@ -636,7 +643,7 @@ pub const Overlay = struct {
     /// once where `p` is within the turn from `s` to `q` (`onArcStrictly`); past a full
     /// turn, the turn from `s` to `q` is the lap, short of `p`. Whether any end is still
     /// smooth.
-    fn plainAlongLaps(self: *const Overlay, smooth: []bool, next: []const ?u32) Error!bool {
+    fn plainAlongLaps(self: *const Overlay, smooth: []bool, next: []const ?u32, circles: []const ?Arc) Error!bool {
         const allocator = self.allocator;
         const added = self.added.items;
         const walked = try allocator.alloc(bool, added.len);
@@ -647,7 +654,8 @@ pub const Overlay = struct {
             for (added, next, 0..) |x, after, k| {
                 if (after == null or walked[k] or (open and smooth[2 * k])) continue;
                 const s = x.edge.a;
-                const arc = x.edge.arc.?;
+                // The run's welded circle, the one its ends are smooth on (`smoothEnds`)
+                const arc = circles[k].?;
                 var laps = false;
                 var at: u32 = @intCast(k);
                 while (next[at]) |n| : (at = n) {
