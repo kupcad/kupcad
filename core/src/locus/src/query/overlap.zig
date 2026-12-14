@@ -797,13 +797,21 @@ fn facePairs(allocator: std.mem.Allocator, body: *const Body, index: *const inde
     // Each pair once, so an unstable sort gives the items' order too
     std.sort.pdq([2]u32, collect.out.items, {}, Collect.lessThan);
 
-    // Faces meeting away from their boundaries anywhere are the body's finding, a pinch
-    // only where none do: the pairs come in the faces' order, which a mirror or the
-    // operands' order renumbers, and a pinch found first named a body whose faces also
-    // lay on each other (a narrow side folded back over its neighbour, extruded: the
-    // neighbour and the face after the fold touching along the fold's far edge, and the
-    // narrow face over the neighbour, pinched mirrored and `below_feature_size` in place)
-    var pinched: ?struct { shell: types.ShellIndex, face: types.FaceIndex } = null;
+    // The pairs come in the faces' order, which a mirror or the operands' order
+    // renumbers, so they are a set no order ranks: every pair is asked and its finding
+    // or refusal gathered, the first by `Code.outranks` reported
+    // (`diagnostics.Refusals`). Faces meeting away from their boundaries anywhere are the
+    // body's finding, a pinch only where none do: a pinch found first named a body whose
+    // faces also lay on each other (a narrow side folded back over its neighbour,
+    // extruded: the neighbour and the face after the fold touching along the fold's far
+    // edge, and the narrow face over the neighbour, pinched mirrored and
+    // `below_feature_size` in place). And a pair's refusal is the set's only where it
+    // ranks first: a union with a box beside a slab, its corner past the end of the
+    // slab's edge off its top's plane, was refused `below_feature_size` (a vertex inside a
+    // face, its boundary within reach) as stored and `at_tolerance` (two of a face's
+    // curves the zone apart to rounding) with the operands renumbered (the edge matrix's
+    // renumbered-operand move, 2026-12-13)
+    var refusals: diagnostics.Refusals = .{};
     var pieces: std.ArrayList(Piece) = .empty;
     defer pieces.deinit(allocator);
     for (collect.out.items) |pair| {
@@ -811,15 +819,18 @@ fn facePairs(allocator: std.mem.Allocator, body: *const Body, index: *const inde
         const f = index.faces[pair[0]];
         const g = index.faces[pair[1]];
         if (planar_faces.frameOf(body, f) == null or planar_faces.frameOf(body, g) == null) continue;
-        switch (try pairFinding(allocator, body, f, g, solids, near, tol, &pieces, diag)) {
+        const mark = diagnostics.Refusals.mark(diag);
+        const finding = pairFinding(allocator, body, f, g, solids, near, tol, &pieces, diag) catch |err| {
+            try refusals.caught(diag, mark, err);
+            continue;
+        };
+        switch (finding) {
             .none => {},
-            .pinched => if (pinched == null) {
-                pinched = .{ .shell = body.face(f).shell, .face = g };
-            },
-            .intersect => return diag.fail(error.NotValid, .{ .code = .faces_intersect, .entity = .of(.face, @backingInt(f)), .measured = @floatFromInt(@backingInt(g)) }),
+            .pinched => refusals.add(error.Degenerate, pinchFinding(body.face(f).shell, g)),
+            .intersect => refusals.add(error.NotValid, .{ .code = .faces_intersect, .entity = .of(.face, @backingInt(f)), .measured = @floatFromInt(@backingInt(g)) }),
         }
     }
-    if (pinched) |at| return pinch(diag, at.shell, at.face);
+    return refusals.settle(diag);
 }
 
 /// What faces `f` and `g` of `body` show: nothing, a solid touching itself (`pinched`), or
@@ -913,8 +924,8 @@ fn onBoundaries(body: *const Body, f: types.FaceIndex, g: types.FaceIndex, piece
 }
 
 /// A solid touching itself where shell `s`'s face meets face `g` (`pinched`, by design).
-fn pinch(diag: *Diagnostics, s: types.ShellIndex, g: types.FaceIndex) Error {
-    return diag.fail(error.Degenerate, .{ .code = .pinched, .entity = .of(.shell, @backingInt(s)), .label = "the body", .measured = @floatFromInt(@backingInt(g)) });
+fn pinchFinding(s: types.ShellIndex, g: types.FaceIndex) diagnostics.Finding {
+    return .{ .code = .pinched, .entity = .of(.shell, @backingInt(s)), .label = "the body", .measured = @floatFromInt(@backingInt(g)) };
 }
 
 /// Whether every point of `piece` (its ends and middle) lies on face `f`'s boundary or on

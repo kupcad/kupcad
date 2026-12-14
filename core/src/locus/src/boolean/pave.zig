@@ -776,8 +776,7 @@ const Crossing = struct {
 
     /// Nearer first, as near the steeper first (placed better along both lines: two lines
     /// stay within a reach of each other over the reach's excess over their gap divided by
-    /// the sine); the sort (a block sort, stable) keeps pairs as near and as steep in their
-    /// order.
+    /// the sine); pairs as near and as steep to rounding are a set (`Filler.crossTied`).
     fn nearer(_: void, x: Crossing, y: Crossing) bool {
         return x.gap < y.gap or (x.gap == y.gap and x.sine > y.sine);
     }
@@ -801,6 +800,13 @@ const Crossing = struct {
 
     fn steeper(_: void, x: Crossing, y: Crossing) bool {
         return x.sine > y.sine;
+    }
+
+    /// Whether this pair and `first` are as near and as steep to rounding: neither placed
+    /// better than the other, a tie no measure breaks (`canonical.tieToRounding`, as
+    /// edge–face's crossings as steep are, `Filler.edgeFace`).
+    fn tiedWith(self: Crossing, first: Crossing, tol: Tolerance) bool {
+        return canonical.tieToRounding(tol, self.gap, first.gap) and canonical.tieToRounding(tol, self.sine, first.sine);
     }
 };
 
@@ -1220,9 +1226,9 @@ const Filler = struct {
         return self.diag.fail(error.Degenerate, self.atFinding(d, limit, entity));
     }
 
-    /// `atTolerance`'s finding, for a check that refuses at the tolerance only once no
-    /// part of it is decided past it: a part clearly decided refuses whatever the parts
-    /// before it, so the code does not hang on which part is asked first (`knifeBlocks`).
+    /// `atTolerance`'s finding, for a set of decisions that gathers its refusals
+    /// (`diagnostics.Refusals`): a part clearly decided refuses whatever the parts before
+    /// it, so the code does not hang on which part is asked first (`knifeBlocks`).
     fn atFinding(self: *const Filler, d: f64, limit: f64, entity: diagnostics.EntityRef) diagnostics.Finding {
         return .{ .code = .at_tolerance, .entity = entity, .label = stageLabel(self.stage.*), .measured = d, .threshold = limit };
     }
@@ -1813,8 +1819,8 @@ const Filler = struct {
     /// 2.2e-4 from a plate's edge, its edge passing the plate's 9.8e-5 away 2e-4 from the
     /// corner, made one way round and refused the other). The pairs are taken nearest
     /// first (by the distance between their lines; pairs as near the steeper first, by
-    /// the sine of the angle between the lines; pairs as near and as steep in their
-    /// order): which crossing becomes the merged vertex, and which others then share it,
+    /// the sine of the angle between the lines; pairs as near and as steep to rounding a
+    /// set, `crossTied`): which crossing becomes the merged vertex, and which others then share it,
     /// is the nearest meeting's, the least uncertain, never the edges' numbering. In the
     /// numbering's order a near miss came first and stood for the meeting: a
     /// tetrahedron's apex 2.5e-5 from a hull's edge, one of its edges crossing that edge
@@ -1856,30 +1862,76 @@ const Filler = struct {
         // move changed, the merged vertex the first one's (gaps 0, 5.6e-17 and 4.4e-16): one
         // vertex fewer in the result moved whole (the locus session's find hw on 6b2acd45)
         Crossing.steeperAsNear(candidates.items, self.p.tol);
-        for (candidates.items) |candidate| {
-            const ea = candidate.ea;
-            const eb = candidate.eb;
-            if (self.sharePave(ea, eb)) continue;
-            if (!try self.settle(candidate.verdict, .of(.edge, @backingInt(ea)))) continue;
-            const gap = candidate.gap;
-            const mid = candidate.mid;
-            // On both edges: in an end's strip refused
-            var in_strip = false;
-            for ([2]usize{ 0, 1 }, [2]types.EdgeIndex{ ea, eb }, [2]Along{ candidate.at_a, candidate.at_b }) |k, e, at| {
-                if (!try self.inStrip(at, e)) continue;
-                try self.stripAt(k, e, mid, gap / 2, .own);
-                in_strip = true;
-            }
-            if (in_strip) continue;
-            const v = try self.weld(mid, gap / 2, .{ .{ .edge = .{ .k = 0, .e = ea } }, .{ .edge = .{ .k = 1, .e = eb } } });
-            for ([2]usize{ 0, 1 }, [2]types.EdgeIndex{ ea, eb }) |k, e| {
-                if (self.hasPave(k, e, v)) continue;
-                const at = self.along(k, e, self.p.point(v)) orelse continue;
-                if (try self.inStrip(at, e)) continue;
-                try self.addPave(k, e, v, at, .own);
-            }
-            try self.crossingOnEdges(v, .{ ea, eb });
+        // Pairs as near and as steep to rounding decided as a set (`crossTied`), never in
+        // the order their edges are stored in
+        var i: usize = 0;
+        while (i < candidates.items.len) {
+            var j = i + 1;
+            while (j < candidates.items.len and candidates.items[j].tiedWith(candidates.items[i], self.p.tol)) j += 1;
+            try self.crossTied(candidates.items[i..j]);
+            i = j;
         }
+    }
+
+    /// Edge–edge's pairs in `tied`, as near and as steep to rounding (`Crossing.tiedWith`):
+    /// a set no measure orders, so its refusal is not the first pair's to refuse. Each pair
+    /// is asked whether its edges meet as the paves stand (`pairMeets`) and its crossing
+    /// welded and paved (`cross`), as before; a pair refusing is gathered and the rest of
+    /// the set still asked, the first refusal by `Code.outranks` reported
+    /// (`diagnostics.Refusals`), as OCCT's pave filler intersects every pair of a class and
+    /// collects their alerts before it stops (`PerformEE`, `HasErrors`). Taken as the first
+    /// found, the refusal was the order's, which the operands' storage order sets: two
+    /// plates nudged 0.5 and 1.25 tolerances apart, a corner's upright edge crossing the
+    /// other plate's bottom and top edges at one distance and angle 2 apart, were refused
+    /// `at_tolerance` at the bottom crossing (its vertex the reach from the back edge to
+    /// rounding) as stored and `edge_too_short` at the top one (in the upright edge's end
+    /// strip) renumbered (the edge matrix's renumbered-operand move, 2026-12-13). Where the
+    /// set's crossings merge, the vertex is still the first's to weld, the others joining
+    /// it; welding them at their set's ball, as edge–face's crossings as steep are
+    /// (`tiedBalls`), refused 21 cases of the edge matrix made today (a tetrahedron's
+    /// corner on a chain's face off its corners' plane: the ball 3e-5 from an edge), left
+    /// for Leo (2026-12-14).
+    fn crossTied(self: *Filler, tied: []const Crossing) Error!void {
+        var refusals: diagnostics.Refusals = .{};
+        for (tied) |c| {
+            const mark = diagnostics.Refusals.mark(self.diag);
+            self.crossOne(c) catch |err| try refusals.caught(self.diag, mark, err);
+        }
+        return refusals.settle(self.diag);
+    }
+
+    /// Pair `c` crossed where its edges meet (`pairMeets`, `cross`).
+    fn crossOne(self: *Filler, c: Crossing) Error!void {
+        if (try self.pairMeets(c)) try self.cross(c, .{ .centre = c.mid, .gap = c.gap / 2 });
+    }
+
+    /// Whether the edges of pair `c` meet where the paves stand: not at a pave both have
+    /// (where they meet already), within reach of each other, and away from either's ends'
+    /// strips (a crossing there is refused, `stripAt`, or lies past the edge's reach).
+    fn pairMeets(self: *Filler, c: Crossing) Error!bool {
+        if (self.sharePave(c.ea, c.eb)) return false;
+        if (!try self.settle(c.verdict, .of(.edge, @backingInt(c.ea)))) return false;
+        // On both edges: in an end's strip refused
+        var in_strip = false;
+        for ([2]usize{ 0, 1 }, [2]types.EdgeIndex{ c.ea, c.eb }, [2]Along{ c.at_a, c.at_b }) |k, e, at| {
+            if (!try self.inStrip(at, e)) continue;
+            try self.stripAt(k, e, c.mid, c.gap / 2, .own);
+            in_strip = true;
+        }
+        return !in_strip;
+    }
+
+    /// Pair `c`'s crossing welded at `ball`, a pave of both edges and tried against every
+    /// other edge too.
+    fn cross(self: *Filler, c: Crossing, ball: Ball) Error!void {
+        const v = try self.weld(ball.centre, ball.gap, .{ .{ .edge = .{ .k = 0, .e = c.ea } }, .{ .edge = .{ .k = 1, .e = c.eb } } });
+        for ([2]usize{ 0, 1 }, [2]types.EdgeIndex{ c.ea, c.eb }) |k, e| {
+            if (self.hasPave(k, e, v)) continue;
+            const at = self.along(k, e, self.p.point(v)) orelse continue;
+            if (try self.inStrip(at, e)) continue;
+            try self.addPave(k, e, v, at, .own);
+        }
+        try self.crossingOnEdges(v, .{ c.ea, c.eb });
     }
 
     /// Where edges `ea` of the first operand and `eb` of the second meet, decided once over
@@ -2117,8 +2169,7 @@ const Filler = struct {
         const p = self.p;
         var scratch: Stretch = .{};
         defer scratch.deinit(self.allocator);
-        var beyond: ?diagnostics.Finding = null;
-        var at: ?diagnostics.Finding = null;
+        var refusals: diagnostics.Refusals = .{};
         for (0..2) |k| {
             const other = 1 - k;
             const body_k = self.body(k);
@@ -2150,20 +2201,15 @@ const Filler = struct {
                             if (from == std.math.inf(f64)) break;
                             switch (p.decide.within(from, reach)) {
                                 .same => {},
-                                .apart => if (beyond == null) {
-                                    beyond = .{ .code = .below_feature_size, .entity = entity, .label = if (k == 0) "an edge of the first operand within reach of two faces of the second facing apart at an angle within the angular tolerance, away from where they meet," else "an edge of the second operand within reach of two faces of the first facing apart at an angle within the angular tolerance, away from where they meet,", .measured = from, .threshold = reach };
-                                },
-                                .at_tolerance => |c| if (at == null) {
-                                    at = .{ .code = .at_tolerance, .entity = entity, .label = if (k == 0) "an edge of the first operand within reach of two faces of the second facing apart, at the reach of where they meet to rounding" else "an edge of the second operand within reach of two faces of the first facing apart, at the reach of where they meet to rounding", .measured = c.measured, .threshold = c.limit };
-                                },
+                                .apart => refusals.add(error.Degenerate, .{ .code = .below_feature_size, .entity = entity, .label = if (k == 0) "an edge of the first operand within reach of two faces of the second facing apart at an angle within the angular tolerance, away from where they meet," else "an edge of the second operand within reach of two faces of the first facing apart at an angle within the angular tolerance, away from where they meet,", .measured = from, .threshold = reach }),
+                                .at_tolerance => |c| refusals.add(error.Degenerate, .{ .code = .at_tolerance, .entity = entity, .label = if (k == 0) "an edge of the first operand within reach of two faces of the second facing apart, at the reach of where they meet to rounding" else "an edge of the second operand within reach of two faces of the first facing apart, at the reach of where they meet to rounding", .measured = c.measured, .threshold = c.limit }),
                             }
                         }
                     };
                 }
             }
         }
-        if (beyond) |d| return self.diag.fail(error.Degenerate, d);
-        if (at) |d| return self.diag.fail(error.Degenerate, d);
+        return refusals.settle(self.diag);
     }
 
     /// Whether faces `g1` and `g2` of operand `k` are a knife pair: faces of one shell (two
@@ -2382,8 +2428,18 @@ const Filler = struct {
             const tied = candidates.items[i..j];
             balls.clearRetainingCapacity();
             try balls.appendNTimes(self.allocator, null, tied.len);
-            if (tied.len > 1) try self.tiedBalls(tied, balls.items);
-            for (tied, balls.items) |candidate, ball| try self.pierce(candidate, ball);
+            // Every refusal of the set gathered, the first by `Code.outranks` reported, as
+            // edge–edge's (`crossTied`)
+            var refusals: diagnostics.Refusals = .{};
+            if (tied.len > 1) {
+                const mark = diagnostics.Refusals.mark(self.diag);
+                self.tiedBalls(tied, balls.items, &refusals) catch |err| try refusals.caught(self.diag, mark, err);
+            }
+            for (tied, balls.items) |candidate, ball| {
+                const mark = diagnostics.Refusals.mark(self.diag);
+                self.pierce(candidate, ball) catch |err| try refusals.caught(self.diag, mark, err);
+            }
+            try refusals.settle(self.diag);
             i = j;
         }
     }
@@ -2468,7 +2524,8 @@ const Filler = struct {
 
     /// The balls of edge–face's crossings in `tied`, as steep as its first to rounding
     /// (`out[i]` for `tied[i]`; null for one that makes no crossing as the paves stand
-    /// before the run): `ballsOf` their points. The steepest crossing's point is the least
+    /// before the run, or refuses, its refusal gathered in `refusals`): `ballsOf` their
+    /// points. The steepest crossing's point is the least
     /// uncertain, so it stands for the crossings within the tolerance of it; crossings as
     /// steep in exact arithmetic were ordered by the last bits of their rounding, then by
     /// the operands' order and the edges' numbering, so the merged vertex was whichever
@@ -2477,18 +2534,24 @@ const Filler = struct {
     /// 1.08e-5 apart mirrored alone and in 48 cases of its quarter turns (the audit of
     /// 2026-12-06, A4). As a set, by what no move changes, as vertex–vertex places a
     /// merged vertex (OCCT's `BOPAlgo_PaveFiller::TreatNewVertices`).
-    fn tiedBalls(self: *Filler, tied: []const Piercing, out: []?Ball) Error!void {
+    fn tiedBalls(self: *Filler, tied: []const Piercing, out: []?Ball, refusals: *diagnostics.Refusals) Error!void {
         var points: std.ArrayList(Vec3) = .empty;
         defer points.deinit(self.allocator);
         var members: std.ArrayList(usize) = .empty;
         defer members.deinit(self.allocator);
-        for (tied, 0..) |c, i| switch (try self.pierced(c)) {
-            .crossing => |x| {
-                try points.append(self.allocator, x.q);
-                try members.append(self.allocator, i);
-            },
-            else => {},
-        };
+        for (tied, 0..) |c, i| {
+            const mark = diagnostics.Refusals.mark(self.diag);
+            switch (self.pierced(c) catch |err| {
+                try refusals.caught(self.diag, mark, err);
+                continue;
+            }) {
+                .crossing => |x| {
+                    try points.append(self.allocator, x.q);
+                    try members.append(self.allocator, i);
+                },
+                else => {},
+            }
+        }
         if (points.items.len < 2) return;
         const gaps = try self.allocator.alloc(f64, points.items.len);
         defer self.allocator.free(gaps);
@@ -2869,8 +2932,7 @@ const Filler = struct {
             for (list[0 .. list.len - 1], list[1..]) |x, y| try of_a.append(self.allocator, .{ @min(x.vertex, y.vertex), @max(x.vertex, y.vertex), @backingInt(e) });
         }
         std.mem.sort([3]u32, of_a.items, {}, lessTriple);
-        var apart: ?diagnostics.Finding = null;
-        var at: ?diagnostics.Finding = null;
+        var refusals: diagnostics.Refusals = .{};
         for (self.edges[1]) |e| {
             const list = p.edge_paves[1][@backingInt(e)].items;
             for (list[0 .. list.len - 1], list[1..]) |x, y| {
@@ -2879,14 +2941,13 @@ const Filler = struct {
                 if (range[0] == range[1]) continue;
                 for (of_a.items[range[0]..range[1]]) |block| switch (self.alongEachOther(block[2], @backingInt(e), key)) {
                     .along => {},
-                    .apart => |finding| apart = apart orelse finding,
-                    .at_tolerance => |finding| at = at orelse finding,
+                    .apart => |finding| refusals.add(error.TooSmallEdge, finding),
+                    .at_tolerance => |finding| refusals.add(error.Degenerate, finding),
                 };
                 try p.common.append(self.allocator, .{ .vertices = key, .edges = .{ of_a.items[range[1] - 1][2], @backingInt(e) } });
             }
         }
-        if (apart) |d| return self.diag.fail(error.TooSmallEdge, d);
-        if (at) |d| return self.diag.fail(error.Degenerate, d);
+        return refusals.settle(self.diag);
     }
 
     /// Whether edge `ea` of `a` and `eb` of `b`, sharing a piece (`commonBlocks`), run along
@@ -2941,88 +3002,116 @@ const Filler = struct {
     /// operands were turned 0.3 rad and the plate's box grew over the other's, and the box's
     /// face was given the plate's plane (the 10K fuzz session on 2b26eef1, the solids
     /// moved whole).
+    /// Each pair's decisions are its own (the paves are fixed once edge–face is done), so
+    /// the pairs are a set no order ranks: every pair is asked and the refusals gathered,
+    /// the first by `Code.outranks` reported (`diagnostics.Refusals`). Taken as the first
+    /// pair refusing, a box's bottom 1.1 tolerances into a top whose front corners carry
+    /// gaps of 0.9 zones, turned 1e-6 rad, was refused `at_tolerance` (its bottom in the
+    /// top's plane at the reach to rounding) as stored, and `below_feature_size` (the box's
+    /// edge on the top by its ends' reach and off it by its line) with its faces renumbered
+    /// (the edge matrix's renumbered-operand move, 2026-12-13).
     fn faceFace(self: *Filler) Error!void {
-        const p = self.p;
         var pairs = try self.overlapping(&self.face_tree[0], &self.face_tree[1]);
         defer pairs.deinit(self.allocator);
-        var on_a: std.ArrayList(u32) = .empty;
-        defer on_a.deinit(self.allocator);
-        var on_b: std.ArrayList(u32) = .empty;
-        defer on_b.deinit(self.allocator);
-        var both: std.ArrayList(u32) = .empty;
-        defer both.deinit(self.allocator);
-        // The pieces of a pair decided so far, each its two vertices, the lesser first
-        var asked: std.ArrayList([2]u32) = .empty;
-        defer asked.deinit(self.allocator);
-        // Where each place along a pair's line starts among its merged vertices
-        // (`Along.places`)
-        var starts: std.ArrayList(usize) = .empty;
-        defer starts.deinit(self.allocator);
+        var scratch: FacePairScratch = .{};
+        defer scratch.deinit(self.allocator);
+        var refusals: diagnostics.Refusals = .{};
         for (pairs.items) |pair| {
             try self.options.checkCancel();
-            const fa = self.faces[0][pair[0]];
-            const fb = self.faces[1][pair[1]];
-            try p.verticesOn(0, @backingInt(fa), &on_a);
-            try p.verticesOn(1, @backingInt(fb), &on_b);
-            both.clearRetainingCapacity();
-            var i: usize = 0;
-            var j: usize = 0;
-            while (i < on_a.items.len and j < on_b.items.len) {
-                if (on_a.items[i] == on_b.items[j]) {
-                    try both.append(self.allocator, on_a.items[i]);
-                    i += 1;
-                    j += 1;
-                } else if (on_a.items[i] < on_b.items[j]) i += 1 else j += 1;
-            }
-            if (both.items.len == 0) continue;
-            const frame_a = planar_faces.frameOf(self.body(0), fa).?;
-            const frame_b = planar_faces.frameOf(self.body(1), fb).?;
-            const a_in_b = try self.liesIn(0, fa, frame_b);
-            const b_in_a = try self.liesIn(1, fb, frame_a);
-            if (try self.settle(canonical.either(a_in_b, b_in_a), if (a_in_b == .at_tolerance) .of(.face, @backingInt(fa)) else .of(.face, @backingInt(fb)))) {
+            const mark = diagnostics.Refusals.mark(self.diag);
+            self.facePair(self.faces[0][pair[0]], self.faces[1][pair[1]], &scratch) catch |err| try refusals.caught(self.diag, mark, err);
+        }
+        return refusals.settle(self.diag);
+    }
+
+    /// `facePair`'s lists, kept between pairs.
+    const FacePairScratch = struct {
+        on_a: std.ArrayList(u32) = .empty,
+        on_b: std.ArrayList(u32) = .empty,
+        both: std.ArrayList(u32) = .empty,
+        /// The pieces of a pair decided so far, each its two vertices, the lesser first
+        asked: std.ArrayList([2]u32) = .empty,
+        /// Where each place along a pair's line starts among its merged vertices
+        /// (`Along.places`)
+        starts: std.ArrayList(usize) = .empty,
+
+        fn deinit(self: *FacePairScratch, allocator: std.mem.Allocator) void {
+            self.on_a.deinit(allocator);
+            self.on_b.deinit(allocator);
+            self.both.deinit(allocator);
+            self.asked.deinit(allocator);
+            self.starts.deinit(allocator);
+        }
+    };
+
+    /// Face `fa` of `a` and `fb` of `b`, as `faceFace` decides a pair.
+    fn facePair(self: *Filler, fa: types.FaceIndex, fb: types.FaceIndex, scratch: *FacePairScratch) Error!void {
+        const p = self.p;
+        const on_a = &scratch.on_a;
+        const on_b = &scratch.on_b;
+        const both = &scratch.both;
+        const asked = &scratch.asked;
+        const starts = &scratch.starts;
+        try p.verticesOn(0, @backingInt(fa), on_a);
+        try p.verticesOn(1, @backingInt(fb), on_b);
+        both.clearRetainingCapacity();
+        var i: usize = 0;
+        var j: usize = 0;
+        while (i < on_a.items.len and j < on_b.items.len) {
+            if (on_a.items[i] == on_b.items[j]) {
+                try both.append(self.allocator, on_a.items[i]);
+                i += 1;
+                j += 1;
+            } else if (on_a.items[i] < on_b.items[j]) i += 1 else j += 1;
+        }
+        if (both.items.len == 0) return;
+        const frame_a = planar_faces.frameOf(self.body(0), fa).?;
+        const frame_b = planar_faces.frameOf(self.body(1), fb).?;
+        const a_in_b = try self.liesIn(0, fa, frame_b);
+        const b_in_a = try self.liesIn(1, fb, frame_a);
+        if (try self.settle(canonical.either(a_in_b, b_in_a), if (a_in_b == .at_tolerance) .of(.face, @backingInt(fa)) else .of(.face, @backingInt(fb)))) {
+            try p.coplanar.append(self.allocator, .{ @backingInt(fa), @backingInt(fb) });
+            try self.blocksInside(1, fb, 0, fa);
+            try self.blocksInside(0, fa, 1, fb);
+            return;
+        }
+        if (both.items.len < 2) return;
+        const line = switch (try self.meetingLine(frame_a, frame_b, both.items, .of(.face, @backingInt(fb)))) {
+            .line => |d| d,
+            .one_plane => {
                 try p.coplanar.append(self.allocator, .{ @backingInt(fa), @backingInt(fb) });
                 try self.blocksInside(1, fb, 0, fa);
                 try self.blocksInside(0, fa, 1, fb);
-                continue;
+                return;
+            },
+        };
+        const order = planar_faces.Along.init(line, planar_faces.outward(self.body(0), fa), planar_faces.outward(self.body(1), fb), 0, p.tol);
+        // Two whose separation lies across the line within the angle are at one place
+        // along it, and a place's points are not ordered; a pair at the angle to
+        // rounding is refused where it changes the pieces asked (`Along.places`)
+        try starts.resize(self.allocator, 2 * both.items.len + 1);
+        const groups = switch (order.places(u32, both.items, p.points.items, mergedPoint, onBoth, p.tol.angleSine(), starts.items)) {
+            .groups => |n| n,
+            .refused => |refusal| switch (refusal) {
+                .at => |tie| return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(fb)), .label = "two merged vertices on two faces facing opposite ways, at one place along the faces' line to rounding", .measured = vec.distance(p.point(tie[0]), p.point(tie[1])), .threshold = p.tol.xsect }),
+                .steep => |at| return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(fb)), .label = "two merged vertices on two faces whose place along the faces' line hangs on the angular tolerance to rounding", .measured = at.comparison.measured, .threshold = at.comparison.limit }),
+            },
+        };
+        // Each pair of a place's points, and each with each of the next place's: the
+        // pieces the line's order leaves to `sectionOf`, whichever way across
+        asked.clearRetainingCapacity();
+        for (0..groups) |g| {
+            const here = both.items[starts.items[g]..starts.items[g + 1]];
+            const next = if (g + 1 < groups) both.items[starts.items[g + 1]..starts.items[g + 2]] else &.{};
+            for (here, 0..) |u, k| {
+                for (here[k + 1 ..]) |w| try self.ask(fa, fb, u, w, asked);
+                for (next) |w| try self.ask(fa, fb, u, w, asked);
             }
-            if (both.items.len < 2) continue;
-            const line = switch (try self.meetingLine(frame_a, frame_b, both.items, .of(.face, @backingInt(fb)))) {
-                .line => |d| d,
-                .one_plane => {
-                    try p.coplanar.append(self.allocator, .{ @backingInt(fa), @backingInt(fb) });
-                    try self.blocksInside(1, fb, 0, fa);
-                    try self.blocksInside(0, fa, 1, fb);
-                    continue;
-                },
-            };
-            const order = planar_faces.Along.init(line, planar_faces.outward(self.body(0), fa), planar_faces.outward(self.body(1), fb), 0, p.tol);
-            // Two whose separation lies across the line within the angle are at one place
-            // along it, and a place's points are not ordered; a pair at the angle to
-            // rounding is refused where it changes the pieces asked (`Along.places`)
-            try starts.resize(self.allocator, 2 * both.items.len + 1);
-            const groups = switch (order.places(u32, both.items, p.points.items, mergedPoint, onBoth, p.tol.angleSine(), starts.items)) {
-                .groups => |n| n,
-                .refused => |refusal| switch (refusal) {
-                    .at => |tie| return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(fb)), .label = "two merged vertices on two faces facing opposite ways, at one place along the faces' line to rounding", .measured = vec.distance(p.point(tie[0]), p.point(tie[1])), .threshold = p.tol.xsect }),
-                    .steep => |at| return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(fb)), .label = "two merged vertices on two faces whose place along the faces' line hangs on the angular tolerance to rounding", .measured = at.comparison.measured, .threshold = at.comparison.limit }),
-                },
-            };
-            // Each pair of a place's points, and each with each of the next place's: the
-            // pieces the line's order leaves to `sectionOf`, whichever way across
-            asked.clearRetainingCapacity();
-            for (0..groups) |g| {
-                const here = both.items[starts.items[g]..starts.items[g + 1]];
-                const next = if (g + 1 < groups) both.items[starts.items[g + 1]..starts.items[g + 2]] else &.{};
-                for (here, 0..) |u, k| {
-                    for (here[k + 1 ..]) |w| try self.ask(fa, fb, u, w, &asked);
-                    for (next) |w| try self.ask(fa, fb, u, w, &asked);
-                }
-            }
-            // Each face's own pave blocks between two of them, where the line's order did
-            // not make them a gap (`blocksOnBoth`)
-            try self.blocksOnBoth(0, fa, fb, both.items, &asked);
-            try self.blocksOnBoth(1, fb, fa, both.items, &asked);
         }
+        // Each face's own pave blocks between two of them, where the line's order did
+        // not make them a gap (`blocksOnBoth`)
+        try self.blocksOnBoth(0, fa, fb, both.items, asked);
+        try self.blocksOnBoth(1, fb, fa, both.items, asked);
     }
 
     /// The piece between merged vertices `u` and `w` of the line of faces `fa` and `fb`,
@@ -3365,7 +3454,7 @@ const Filler = struct {
     /// (`at_tolerance`) only where no pair is clearly apart, whichever pair comes first.
     fn coplanarTogether(self: *Filler) Error!void {
         const p = self.p;
-        var at: ?diagnostics.Finding = null;
+        var refusals: diagnostics.Refusals = .{};
         var pairs: std.ArrayList([2]u32) = .empty;
         defer pairs.deinit(self.allocator);
         for (0..2) |k| {
@@ -3387,16 +3476,14 @@ const Filler = struct {
                     const g_in_f = try self.liesIn(other, g, planar_faces.frameOf(self.body(other), f).?);
                     switch (canonical.both(f_in_g, g_in_f)) {
                         .same => {},
-                        .apart => return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, y[1]), .label = if (other == 0) "two faces of the first operand in the plane of one face of the second, not in one plane," else "two faces of the second operand in the plane of one face of the first, not in one plane,", .threshold = p.tol.xsect }),
-                        .at_tolerance => |c| if (at == null) {
-                            at = self.atFinding(c.measured, c.limit, .of(.face, if (f_in_g == .at_tolerance) x[1] else y[1]));
-                        },
+                        .apart => refusals.add(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, y[1]), .label = if (other == 0) "two faces of the first operand in the plane of one face of the second, not in one plane," else "two faces of the second operand in the plane of one face of the first, not in one plane,", .threshold = p.tol.xsect }),
+                        .at_tolerance => |c| refusals.add(error.Degenerate, self.atFinding(c.measured, c.limit, .of(.face, if (f_in_g == .at_tolerance) x[1] else y[1]))),
                     }
                 };
                 start = end;
             }
         }
-        if (at) |d| return self.diag.fail(error.Degenerate, d);
+        return refusals.settle(self.diag);
     }
 
     /// Whether faces `f` and `g` of operand `k` share an edge.
@@ -3462,7 +3549,7 @@ const Filler = struct {
     /// operation either way round; the locus session on 5e73cbcd, ek).
     fn sectionsApart(self: *Filler) Error!void {
         const p = self.p;
-        var at: ?diagnostics.Finding = null;
+        var refusals: diagnostics.Refusals = .{};
         // A section segment, or one of the face's own pave blocks (`own`), and whether a
         // block ends at a pave the boolean made (`paved`)
         const Flat = struct { ends: [2]u32, at: [2]Vec2, lo: f64, hi: f64, own: bool, paved: bool = false };
@@ -3527,15 +3614,13 @@ const Filler = struct {
                     const gap = if (hinged) hingedGap(x.at, @intFromBool(x_shared[0]), y.at, @intFromBool(y.ends[0] == x.ends[0] or y.ends[0] == x.ends[1])) else segmentGap(x.at[0], x.at[1], y.at[0], y.at[1]);
                     switch (p.decide.within(gap, p.tol.xsect)) {
                         .apart => {},
-                        .same => return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = apartLabel(k, with_own, x.own and y.own), .measured = gap, .threshold = p.tol.xsect }),
-                        .at_tolerance => |c| if (at == null) {
-                            at = self.atFinding(c.measured, c.limit, .of(.face, @backingInt(f)));
-                        },
+                        .same => refusals.add(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = apartLabel(k, with_own, x.own and y.own), .measured = gap, .threshold = p.tol.xsect }),
+                        .at_tolerance => |c| refusals.add(error.Degenerate, self.atFinding(c.measured, c.limit, .of(.face, @backingInt(f)))),
                     }
                 };
             }
         }
-        if (at) |d| return self.diag.fail(error.Degenerate, d);
+        return refusals.settle(self.diag);
     }
 
     /// Each face of one operand within the intersection tolerance of two faces of the
@@ -3561,7 +3646,7 @@ const Filler = struct {
     /// plate 2.5e-5 thick, within the tolerance of its top and its bottom over x 2.04–2.43.
     fn sandwiched(self: *Filler) Error!void {
         const p = self.p;
-        var at: ?diagnostics.Finding = null;
+        var refusals: diagnostics.Refusals = .{};
         var pairs = try self.overlapping(&self.face_tree[0], &self.face_tree[1]);
         defer pairs.deinit(self.allocator);
         var scratch: Sandwich = .{};
@@ -3590,15 +3675,13 @@ const Filler = struct {
                     if (vec.dot(in_face.outwardNormal(self.body(other), g1, .{ 0, 0 }), in_face.outwardNormal(self.body(other), g2, .{ 0, 0 })) >= 0) continue;
                     switch (try self.reachesBoth(k, f, frame, other, g1, g2, &scratch)) {
                         .apart => {},
-                        .same => return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(g2)), .label = if (other == 0) "two faces of the first operand facing apart, both within reach of one face of the second parallel to them," else "two faces of the second operand facing apart, both within reach of one face of the first parallel to them,", .threshold = p.tol.xsect }),
-                        .at_tolerance => |c| if (at == null) {
-                            at = self.atFinding(c.measured, c.limit, .of(.face, @backingInt(g2)));
-                        },
+                        .same => refusals.add(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(g2)), .label = if (other == 0) "two faces of the first operand facing apart, both within reach of one face of the second parallel to them," else "two faces of the second operand facing apart, both within reach of one face of the first parallel to them,", .threshold = p.tol.xsect }),
+                        .at_tolerance => |c| refusals.add(error.Degenerate, self.atFinding(c.measured, c.limit, .of(.face, @backingInt(g2)))),
                     }
                 };
             }
         }
-        if (at) |d| return self.diag.fail(error.Degenerate, d);
+        return refusals.settle(self.diag);
     }
 
     /// Whether a point of face `f` of operand `k` (in the plane of `frame`) lies within the

@@ -278,6 +278,25 @@ error set: `fn boolean(allocator, a: *const Body, b: *const Body, op, options, d
 measured values. A host that ignores diagnostics still gets a precise error; one that
 reads them gets the entity (KupCAD's error line can then name the face).
 
+An operation refuses at its first refusing decision, and where decisions come in an
+order no measure gives (every pair of faces of the operands asked in one place, the pairs
+of edges as near and as steep to rounding, the result's faces met pairwise by the overlap
+rules) that order is the order the operands store their entities in. Such a set gathers
+its refusals as it is decided and reports the first by one precedence
+(`diagnostics.Refusals`, `Code.outranks`, `REFUSAL_PRECEDENCE`): a fault, a guard or a
+limit first, then features nearer than the minimum feature size (`below_feature_size`,
+`mixed_tolerance`), its particular forms at one merged vertex and along one edge
+(`gap_too_large`, `edge_too_short`), a result refused by design (`pinched`,
+`sliver_face`), and D27's band last (`at_tolerance`), which says only that one decision
+could go either way. Taken as the first found, the same operands stored in another order
+were refused with another code (the edge matrix's renumbered-operand move, 2026-12-13:
+plates nudged, `at_tolerance` and `edge_too_short`; a box at a gapped top,
+`at_tolerance` and `below_feature_size`); OCCT's pave filler likewise decides an
+interference class's pairs on their own and collects their alerts before it stops
+(`BOPAlgo_Options::AddError`, `HasErrors` after each class). The checks that refused at
+the band only once nothing was decided past it (`knifeBlocks`, `commonBlocks`, the overlap
+rules' pinch after a crossing) are that rule's first cases and take the one owner.
+
 `Options` is per operation and always has `tolerance: ?Tolerance` (null: the bodies'),
 `limits: Limits`, `cancel: ?*const std.atomic.Value(bool)`, `parallel: ?Parallel` and
 `trace: ?Trace` (§12).
@@ -1856,7 +1875,14 @@ importing only those before it, which the layering test holds):**
   `below_feature_size`, and made mirrored, ft, 2026-11-29; as near to the rounding at the
   largest coordinate the tolerance takes, `canonical.tieToRounding`: to the crossings' own,
   gaps 1e-12 apart were nearer first in place and steeper first 3e5 out, the audit of
-  2026-12-06, A1)
+  2026-12-06, A1; pairs as near and as steep to rounding a set no measure orders, its
+  refusals gathered and the first by §4.1's precedence reported, `crossTied` (its
+  crossings still welded in their order; welding them at their set's ball, as edge–face's,
+  refused 21 matrix cases made, left for Leo, 2026-12-14):
+  taken in the storage order, two plates nudged 0.5 and 1.25 tolerances apart, a corner's
+  upright edge crossing the other's bottom and top edges as near and as steep 2 apart,
+  were refused `at_tolerance` at the bottom crossing as stored and `edge_too_short` at
+  the top one renumbered, the edge matrix's renumbered-operand move, 2026-12-13)
   (parallel lines skipped: their overlaps
   are made of vertex–edge's paves; two edges with a pave in common skipped, two straight
   edges meeting once, there, however far the computed point is: at a shallow angle they

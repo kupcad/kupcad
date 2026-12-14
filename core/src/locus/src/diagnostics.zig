@@ -8,6 +8,19 @@ const std = @import("std");
 const Tolerance = @import("tolerance.zig").Tolerance;
 const Parallel = @import("parallel.zig").Parallel;
 
+/// The order of the refusals of one set of decisions (`Code.outranks`, `Refusals`): features
+/// nearer than the minimum feature size, which no decision of the tolerance holds
+/// consistently (`below_feature_size`), and the operands at two tolerances
+/// (`mixed_tolerance`); the particular forms of that nearness at one merged vertex (a ball
+/// past the zone, `gap_too_large`) and along one edge (a point in an end's strip, an edge
+/// too short to split where it is met, `edge_too_short`); a result one shell cannot hold or
+/// a face narrower than the zone, refused by design (`pinched`, `sliver_face`); and last a
+/// distance at the tolerance to rounding (`at_tolerance`, D27), which says only that one
+/// decision could go either way, where a clear one holds whatever order the set is asked
+/// in (`overlap.closer`'s pair farthest inside its limit, 2026-12-10). The order of the
+/// boolean's closed list of refusals (`pipeline.REFUSALS`), its band moved last.
+pub const REFUSAL_PRECEDENCE = [_]Code{ .below_feature_size, .mixed_tolerance, .gap_too_large, .edge_too_short, .pinched, .sliver_face, .at_tolerance };
+
 /// How an operation fails. The class is the error; the entity and the numbers are in the
 /// `Diagnostics`.
 pub const Error = error{
@@ -198,6 +211,24 @@ pub const Code = enum(u16) {
             .not_simple => "is not simple: its rings cross or touch, or repeat a point",
         };
     }
+
+    /// Whether a refusal with this code is reported before one with `other` where both are
+    /// refusals of one set of decisions no order ranks (`Refusals`). First a fault, a guard
+    /// or a limit (every code `REFUSAL_PRECEDENCE` does not list): it holds whatever else
+    /// the set decides and is never hidden behind a refusal. Then the refusals in
+    /// `REFUSAL_PRECEDENCE`'s order, the configuration the tolerance cannot resolve before
+    /// a result refused by design, D27's band last. Codes ranked alike by the list (the
+    /// faults) go by their order here, so of two codes one is always first.
+    pub fn outranks(self: Code, other: Code) bool {
+        const x = precedence(self);
+        const y = precedence(other);
+        return x < y or (x == y and @backingInt(self) < @backingInt(other));
+    }
+
+    fn precedence(self: Code) usize {
+        for (REFUSAL_PRECEDENCE, 1..) |c, i| if (c == self) return i;
+        return 0;
+    }
 };
 
 /// The longest label a finding carries: each is a literal in the source, at most this long
@@ -312,6 +343,67 @@ pub const Diagnostics = struct {
             try f.format(writer);
             try writer.writeByte('\n');
         }
+    }
+};
+
+/// The refusals of one set of decisions no order ranks (every pair of faces of the operands
+/// asked in one place, a tied group of crossings), gathered as the set is decided, and the
+/// one an operation reports: the first by `Code.outranks`. Taken as the first found, the
+/// code was the order's: the order the set was asked in, which the operands' storage order
+/// sets, so the same operands renumbered were refused `at_tolerance` and
+/// `below_feature_size`, or `edge_too_short` and `below_feature_size` (the edge matrix's
+/// renumbered-operand move, 2026-12-13: plates nudged, a face along a gapped solid, a box at
+/// an edge off its top's plane, a run on two tied lines). OCCT's pave filler likewise
+/// decides an interference class's pairs on their own and collects their alerts in its
+/// report before it stops (`BOPAlgo_Options::AddError`, `HasErrors` after each class).
+/// Of refusals of one code the first gathered is kept: its entity and measure are the
+/// order's, its code is not.
+pub const Refusals = struct {
+    kept: ?Refusal = null,
+
+    const Refusal = struct { err: Error, finding: Finding };
+
+    /// The findings' count before a decision of the set is asked, for `caught`.
+    pub fn mark(diag: *const Diagnostics) usize {
+        return diag.findings.items.len;
+    }
+
+    /// A refusal decided by the set's own code: `err` with `finding`.
+    pub fn add(self: *Refusals, err: Error, finding: Finding) void {
+        var f = finding;
+        f.severity = .failure;
+        if (self.kept) |k| if (!f.code.outranks(k.finding.code)) return;
+        self.kept = .{ .err = err, .finding = f };
+    }
+
+    /// `err`, returned by a decision of the set asked when `diag` held `at` findings
+    /// (`mark`): its failure taken out of `diag` and gathered (the warnings stay). An error
+    /// with no failure (out of memory, canceled) refuses nothing and is returned.
+    pub fn caught(self: *Refusals, diag: *Diagnostics, at: usize, err: Error) Error!void {
+        if (err == error.OutOfMemory or err == error.Canceled) return err;
+        var failure: ?Finding = null;
+        var kept = at;
+        for (diag.findings.items[at..]) |f| {
+            if (f.severity == .failure) {
+                failure = f;
+                continue;
+            }
+            diag.findings.items[kept] = f;
+            kept += 1;
+        }
+        diag.findings.shrinkRetainingCapacity(kept);
+        self.add(err, failure orelse return err);
+    }
+
+    /// Whether a refusal was gathered.
+    pub fn any(self: *const Refusals) bool {
+        return self.kept != null;
+    }
+
+    /// The refusal reported, when the set gathered one: its error, its finding in `diag`.
+    pub fn settle(self: *const Refusals, diag: *Diagnostics) Error!void {
+        const k = self.kept orelse return;
+        return diag.fail(k.err, k.finding);
     }
 };
 

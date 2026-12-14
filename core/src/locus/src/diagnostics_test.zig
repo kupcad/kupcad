@@ -143,3 +143,54 @@ test "Findings: every code's longest message fits MAX_FINDING_BYTES, so no host'
         }
     }
 }
+
+test "Refusals: the refusal reported is the first by the precedence, whatever order the set gathered them in" {
+    // Every order of three refusals of one set reports the same code, a fault before them
+    const gathered = [_]struct { err: diagnostics.Error, code: diagnostics.Code }{
+        .{ .err = error.Degenerate, .code = .at_tolerance },
+        .{ .err = error.TooSmallEdge, .code = .edge_too_short },
+        .{ .err = error.Degenerate, .code = .below_feature_size },
+        .{ .err = error.NotValid, .code = .faces_intersect },
+    };
+    const orders = [_][4]usize{ .{ 0, 1, 2, 3 }, .{ 3, 2, 1, 0 }, .{ 1, 0, 3, 2 }, .{ 2, 3, 0, 1 } };
+    for (orders) |order| for (1..gathered.len + 1) |n| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var refusals: diagnostics.Refusals = .{};
+        var expected: ?diagnostics.Code = null;
+        for (order) |i| {
+            if (i >= n) continue;
+            refusals.add(gathered[i].err, .{ .code = gathered[i].code });
+            if (expected == null or gathered[i].code.outranks(expected.?)) expected = gathered[i].code;
+        }
+        try testing.expectEqual(gathered[n - 1].code, expected.?);
+        const err = refusals.settle(&diag);
+        try testing.expectEqual(gathered[n - 1].err, err);
+        try testing.expectEqual(expected.?, diag.first().?.code);
+        try testing.expectEqual(@as(usize, 1), diag.failures());
+    };
+    // The band last; the codes the list does not rank (faults, guards, limits) first
+    for (diagnostics.REFUSAL_PRECEDENCE[0 .. diagnostics.REFUSAL_PRECEDENCE.len - 1]) |c| try testing.expect(c.outranks(.at_tolerance));
+    try testing.expect(diagnostics.Code.limit_exceeded.outranks(.below_feature_size));
+    try testing.expect(!diagnostics.Code.at_tolerance.outranks(.at_tolerance));
+}
+
+test "Refusals: a caught error's failure is taken out of the findings and gathered, its warnings kept; one with no failure is returned" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var refusals: diagnostics.Refusals = .{};
+    try testing.expect(!refusals.any());
+    try refusals.settle(&diag);
+    const mark = diagnostics.Refusals.mark(&diag);
+    try diag.warn(.{ .code = .nearly_coplanar });
+    try refusals.caught(&diag, mark, diag.fail(error.Degenerate, .{ .code = .at_tolerance }));
+    try testing.expect(refusals.any());
+    try testing.expectEqual(@as(usize, 0), diag.failures());
+    try testing.expectEqual(@as(usize, 1), diag.warnings());
+    try refusals.caught(&diag, diagnostics.Refusals.mark(&diag), diag.fail(error.TooSmallEdge, .{ .code = .edge_too_short }));
+    try testing.expectError(error.OutOfMemory, refusals.caught(&diag, diagnostics.Refusals.mark(&diag), error.OutOfMemory));
+    try testing.expectError(error.NotValid, refusals.caught(&diag, diagnostics.Refusals.mark(&diag), error.NotValid));
+    try testing.expectError(error.TooSmallEdge, refusals.settle(&diag));
+    try testing.expectEqual(diagnostics.Code.edge_too_short, diag.first().?.code);
+    try testing.expectEqual(@as(usize, 1), diag.failures());
+}

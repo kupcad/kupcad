@@ -99,21 +99,6 @@ const OUTCOME_CHANGES_SHOWN = 40;
 /// still runs them.
 const RenumberedCase = struct { family: []const u8, name: []const u8 };
 const RENUMBERED_LEFT_OUT = [_]RenumberedCase{
-    // find: refused either way, the code the order's: as stored `at_tolerance`, renumbered
-    // `below_feature_size` (the union). Suspected: the first refusing decision is the first
-    // pair the paves visit, in the operands' storage order
-    .{ .family = "face along a gapped solid", .name = "zone ×1, gaps 0.9 of the zone, -1.1 tolerances, 1e-6 rad" },
-    // find: as stored `at_tolerance`, renumbered `below_feature_size` or `edge_too_short`
-    // (the union); the same suspected cause
-    .{ .family = "plates nudged", .name = "zone ×1, walls 0.5 and 1.25 tolerances, lid -1.1" },
-    .{ .family = "plates nudged", .name = "zone ×1, walls 0.5 and 1.25 tolerances, lid 0.9" },
-    .{ .family = "plates nudged", .name = "zone ×1, walls 0.5 and 1.25 tolerances, lid 1.1" },
-    .{ .family = "plates nudged", .name = "zone ×1, walls 1 and 0.5 tolerances, lid -1.1" },
-    .{ .family = "plates nudged", .name = "zone ×10, walls 0.5 and 1.25 tolerances, lid 0.9" },
-    // find: as stored `below_feature_size`, renumbered `at_tolerance` (the union, as drawn
-    // and mirrored); the same suspected cause
-    .{ .family = "box at an edge off its top's plane", .name = "edge -0.9 tolerances over, cut at 0e0: a box beside the slab, its corner 0.5 tolerances past the edge's end and 1.1 over it" },
-    .{ .family = "box at an edge off its top's plane", .name = "edge -0.9 tolerances over, cut at 0e0, mirrored: a box beside the slab, its corner 0.5 tolerances past the edge's end and 1.1 over it" },
     // find: made either way with the same counts, one vertex of the union mirrored
     // across the tied plane: as stored at 2 − 1.2226e-5 in y (the prisms) or 2 + 1.2226e-5
     // in z (the boxes), renumbered at 2 + 1.2226e-5 or 2 − 1.2226e-5 (2.36e-5 to 2.45e-5
@@ -129,12 +114,6 @@ const RENUMBERED_LEFT_OUT = [_]RenumberedCase{
     .{ .family = "face on a plane off its corners", .name = "two boxes touching along a line, their sides h apart, h 1.9999999000000002e-5; a corner at the edge's middle, past the outline: 2.000 tolerances from the plane, 1.500 from the outline" },
     .{ .family = "face on a plane off its corners", .name = "two boxes touching along a line, their sides h apart, h -1.8e-5; a corner at the edge's middle, at the plane's reach: 1.000 tolerances from the plane, 1.450 from the outline" },
     .{ .family = "face on a plane off its corners", .name = "two boxes touching along a line, their sides h apart, h -1.9999999000000002e-5; a corner at the edge's middle, at the plane's reach: 1.000 tolerances from the plane, 1.500 from the outline" },
-    // find: as stored `edge_too_short`, renumbered `below_feature_size` (the union); the
-    // first refusing decision the storage order's, as above
-    .{ .family = "run on two tied lines, its ends from different operands", .name = "step, the run 4.2 tolerances (8.400000000000001e-5), the lines the tolerance apart (1.4142135623730951e-5, 1.414213662373095e-5), a band off the tie" },
-    .{ .family = "run on two tied lines, its ends from different operands", .name = "step, the run 4.2 tolerances (8.400000000000001e-5), the lines the tolerance apart (1.4142135623730951e-5, 1.414213662373095e-5), a band off the tie, the second first" },
-    .{ .family = "run on two tied lines, its ends from different operands", .name = "step, the run 4.2 tolerances (8.400000000000001e-5), the lines the tolerance apart (-1.4142135623730951e-5, 1.414213662373095e-5), a band off the tie" },
-    .{ .family = "run on two tied lines, its ends from different operands", .name = "step, the run 4.2 tolerances (8.400000000000001e-5), the lines the tolerance apart (-1.4142135623730951e-5, 1.414213662373095e-5), a band off the tie, the second first" },
 };
 /// The first operand's zone; the second's is it or ten times it (`ZONES`).
 const ZONE = 1e-5;
@@ -584,7 +563,7 @@ const FAST_TIED_RUN_WAYS = TIED_RUN_WAYS[0..1];
 /// The second operand's line nudged in z by this many `TIED_RUN_BAND`s more: the tie exact,
 /// or not by a band (the nearer line taken).
 const TIED_RUN_NUDGES = [_]f64{ 0, 1 };
-const TIED_RUN_BAND = 1e-12;
+pub const TIED_RUN_BAND = 1e-12;
 /// The two prisms end to end (`TiedRunShape`): the top's height, how far the deep one
 /// reaches under it and the narrow one back from its front, how far the wide one reaches
 /// back, and how far each one's far side slants out along the run from its corner.
@@ -2420,11 +2399,11 @@ test "Renumbered runs: a run on two records of one line to rounding, a band apar
 /// floor's back, so the front takes the wall's plane and the floor the box's bottom's; the
 /// run the concave edge, from the box's corner on the floor's edge to the step's corner
 /// (find gk's chain).
-const TiedRunShape = enum { front_first, front_second, step };
+pub const TiedRunShape = enum { front_first, front_second, step };
 
 /// Operand `first` or the second of the tied-run family's `shape` (`TiedRunShape`), the run
 /// `l` long, the second's front and top (or bottom) `offset` across from the first's.
-fn tiedRunOperand(shape: TiedRunShape, first: bool, l: f64, offset: [2]f64) !Body {
+pub fn tiedRunOperand(shape: TiedRunShape, first: bool, l: f64, offset: [2]f64) !Body {
     switch (shape) {
         .front_first, .front_second => {
             const h = l / 2;

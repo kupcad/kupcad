@@ -20,6 +20,8 @@ const touchingPair = helpers.touchingPair;
 const degeneracy = @import("degeneracy_test.zig");
 const hull_mod = @import("../construct/hull.zig");
 const test_moves = @import("../test_moves.zig");
+const test_renumber = @import("../test_renumber.zig");
+const matrix = @import("matrix_test.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
@@ -358,6 +360,41 @@ const CROSSING_LENGTHS = [_]f64{ 2e-3, 1e-2 };
 /// How near the normal of the plane between the two tops is to z: they are mirror images
 /// in x = y, so their middle plane is level.
 const LEVEL: f64 = 1e-9;
+
+/// The seeds the tests of a refusal's code renumber each operand by
+/// (`test_renumber.renumbered`): its entities and lists stored in another order, the same
+/// solid.
+const RENUMBER_SEEDS = [_]u64{ 1, 2, 3, 6 };
+/// The frames those tests run in: in place and mirrored in x (`test_moves.MIRRORS`), a
+/// mirror reversing every loop the operands store.
+const RENUMBER_FRAMES = test_moves.MIRRORS[0..2];
+/// The plates nudged against each other (the edge matrix's family "plates nudged"): a
+/// plate `PLATE_SIZE` at the zone and one at `PLATE_ZONES` times it, nudged by walls in
+/// intersection tolerances along x and y, its top lids over the first's: the find's walls
+/// (0.5 and 1.25, 1 and 0.5) and their neighbours, the lids either side of the reach.
+const PLATE_SIZE: Vec3 = .{ 100, 150, 2 };
+const PLATE_ZONES = [_]f64{ 1, 10 };
+const PLATE_WALLS = [_][2]f64{ .{ 0.5, 1.25 }, .{ 1, 0.5 }, .{ 1.25, 0.5 } };
+const PLATE_LIDS = [_]f64{ -1.1, 0.9, 1.1 };
+/// The finer box's bottom over the gapped top in intersection tolerances (the edge
+/// matrix's "face along a gapped solid", its find at -1.1 tolerances, 1e-6 rad, gaps 0.9
+/// zones), the turns about x and the gaps in zones.
+const GAPPED_DEPTHS = [_]f64{ -1.25, -1.1, -0.9 };
+const GAPPED_TURNS = [_]f64{ 0, 1e-6, 4e-5 };
+const GAPPED_MISSES = [_]f64{ 0.5, 0.9 };
+/// The slabs whose edge lies off their top's plane, in intersection tolerances (the edge
+/// matrix's "box at an edge off its top's plane", its find at -0.9), and the box beside
+/// the slab: its corner past the edge's end and over it, in intersection tolerances.
+const SLAB_LIPS = [_]f64{ -0.9, -0.5 };
+const SLAB_PAST_END = [_]f64{ 0, 0.5 };
+const SLAB_OVER_EDGE = [_]f64{ 0.85, 1.1, 1.25 };
+/// The tied run's step (the edge matrix's "run on two tied lines"): the run 4.2 tolerances
+/// long, its lines the tolerance or the tolerance less a band apart, each of four ways
+/// across, the tie exact or a band off it.
+const TIED_STEP_LENGTH: f64 = 4.2;
+const TIED_STEP_APART = [_]f64{ 1, 1 - 1e-7 };
+const TIED_STEP_WAYS = [_][2]f64{ .{ 1, 1 }, .{ -1, -1 }, .{ 1, -1 }, .{ -1, 1 } };
+const TIED_STEP_NUDGES = [_]f64{ 0, 1 };
 
 const Outcome = struct {
     code: ?diagnostics.Code = null,
@@ -1510,4 +1547,140 @@ test "ties: two frustums' tops tilted either way about the line through their mi
     };
     errdefer std.debug.print("{d} of {d} cases differ\n", .{ differing, cases });
     try testing.expectEqual(0, differing);
+}
+
+/// The union, intersection and difference of `a` and `b`, either way round, in each of
+/// `RENUMBER_FRAMES`, and of their copies renumbered by each of `RENUMBER_SEEDS`: each made
+/// in every order, or refused with one code in every order. The operations stop at the
+/// first refused, as the edge matrix's do. The count of refusals seen, for the family's
+/// own check that it reaches them.
+fn expectCodeWhateverOrder(a: *const Body, b: *const Body) !usize {
+    var refused: usize = 0;
+    for (RENUMBER_FRAMES, 0..) |frame, f| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var fa = try transform.transform(talloc.allocator(), a, &frame, .{}, &diag);
+        defer fa.deinit();
+        var fb = try transform.transform(talloc.allocator(), b, &frame, .{}, &diag);
+        defer fb.deinit();
+        for ([2]bool{ false, true }) |swapped| {
+            const x = if (swapped) &fb else &fa;
+            const y = if (swapped) &fa else &fb;
+            for (OPS) |op| {
+                const stored = try codeOf(x, y, op);
+                for (RENUMBER_SEEDS) |seed| {
+                    var rx = try test_renumber.renumberedChecked(x, seed, .geometric);
+                    defer rx.deinit();
+                    var ry = try test_renumber.renumberedChecked(y, seed +% 1, .geometric);
+                    defer ry.deinit();
+                    const got = try codeOf(&rx, &ry, op);
+                    if (got != stored) {
+                        std.debug.print("the {t}{s}{s}: as stored {?t}, renumbered by seed {d} {?t}\n", .{ op, if (swapped) ", swapped" else "", if (f == 0) "" else ", mirrored", stored, seed, got });
+                        return error.TestCodeByOrder;
+                    }
+                }
+                if (stored != null) {
+                    refused += 1;
+                    break;
+                }
+            }
+        }
+    }
+    return refused;
+}
+
+/// `op` of `a` and `b`: null when made (and sound), else the code it was refused with.
+fn codeOf(a: *const Body, b: *const Body, op: pipeline.Op) !?diagnostics.Code {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var made = pipeline.boolean(talloc.allocator(), a, b, op, .{}, &diag, null) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return diag.first().?.code,
+    };
+    made.deinit();
+    return null;
+}
+
+test "ties: plates nudged against each other, a corner's upright edge crossing the other's bottom and top edges as near and as steep, refused with one code whatever order the operands are stored in" {
+    // The bottom crossing's vertex lies the reach from the back edge to rounding
+    // (`at_tolerance`), the top one in the upright edge's end strip (`edge_too_short`) or
+    // merged with a vertex beyond its reach (`below_feature_size`): taken in their order,
+    // the first named the refusal (`pave.Filler.crossTied`, the edge matrix's
+    // renumbered-operand move, 2026-12-13)
+    talloc.begin();
+    defer talloc.end();
+    var refused: usize = 0;
+    for (PLATE_ZONES) |ratio| for (PLATE_WALLS) |walls| for (PLATE_LIDS) |lid| {
+        errdefer std.debug.print("zone ×{d}, walls {d} and {d} tolerances, lid {d}\n", .{ ratio, walls[0], walls[1], lid });
+        const x = Tolerance.fromZone(1e-5 * ratio).xsect;
+        var a = try helpers.boxAt(Tolerance.fromZone(1e-5), .{ 0, 0, 0 }, PLATE_SIZE);
+        defer a.deinit();
+        var b = try helpers.boxAt(Tolerance.fromZone(1e-5 * ratio), .{ walls[0] * x, -walls[1] * x, -1 }, vec.add(PLATE_SIZE, .{ 1, -walls[1] * x, lid * x }));
+        defer b.deinit();
+        refused += try expectCodeWhateverOrder(&a, &b);
+    };
+    try testing.expect(refused > 0);
+}
+
+test "ties: a box's bottom along a top whose front corners carry gaps, refused with one code whatever order the operands are stored in" {
+    // Face–face's pairs: one at the top's plane to rounding (`at_tolerance`), another
+    // with the box's edge on the top by its ends' reach and off it by its line
+    // (`below_feature_size`); the first pair asked named the refusal
+    // (`pave.Filler.faceFace`, the edge matrix's renumbered-operand move, 2026-12-13)
+    talloc.begin();
+    defer talloc.end();
+    var refused: usize = 0;
+    for (GAPPED_MISSES) |miss| for (GAPPED_DEPTHS) |d| for (GAPPED_TURNS) |turn| {
+        errdefer std.debug.print("gaps {d} of the zone, {d} tolerances, {e} rad\n", .{ miss, d, turn });
+        const h = 1 + d * Tolerance.fromZone(1e-5).xsect;
+        var a = try matrix.gapped(1e-5, miss);
+        defer a.deinit();
+        var b = try matrix.tiltedBox(1e-5, .{ 0.5, -0.5, h }, .{ 1.5, 1, h + 1 }, .{ 1, 0, h }, vec.X3, turn);
+        defer b.deinit();
+        refused += try expectCodeWhateverOrder(&a, &b);
+    };
+    try testing.expect(refused > 0);
+}
+
+test "ties: a box beside a slab whose edge lies off its top's plane, its corner past the edge's end and over it, refused with one code whatever order the operands are stored in" {
+    // The rules on the union: one pair of its faces with a vertex inside a face within
+    // reach of the face's boundary (`below_feature_size`), another with two curves of a
+    // face the zone apart to rounding (`at_tolerance`); the first pair asked named the
+    // refusal (`overlap.facePairs`, the edge matrix's renumbered-operand move, 2026-12-13)
+    talloc.begin();
+    defer talloc.end();
+    const x = Tolerance.fromZone(1e-4).xsect;
+    var refused: usize = 0;
+    for (SLAB_LIPS) |lip| for ([2]bool{ false, true }) |mirrored| for (SLAB_PAST_END) |o| for (SLAB_OVER_EDGE) |over| {
+        errdefer std.debug.print("edge {d} tolerances over{s}, the corner {d} past the end and {d} over it\n", .{ lip, if (mirrored) ", mirrored" else "", o, over });
+        var a = try degeneracy.lippedSlabTurned(lip * x, 0, mirrored);
+        defer a.deinit();
+        var b = try degeneracy.lipOperand(.{ .by_end = .{ .{ -1, -1, degeneracy.LIP_Z + over * x }, .{ o * x, o * x, 3 } } }, lip * x, mirrored);
+        defer b.deinit();
+        refused += try expectCodeWhateverOrder(&a, &b);
+    };
+    try testing.expect(refused > 0);
+}
+
+test "ties: a box in a step's corner, the run of the step's edge and the box's a few tolerances long on lines the tolerance apart, refused with one code whatever order the operands are stored in" {
+    // Edge–edge's pairs as near and as steep: one crossing in an edge's end strip
+    // (`edge_too_short`), the other merged with a vertex beyond its reach
+    // (`below_feature_size`); taken in their order, the first named the refusal
+    // (`pave.Filler.crossTied`, the edge matrix's renumbered-operand move, 2026-12-13)
+    talloc.begin();
+    defer talloc.end();
+    const x = Tolerance.fromZone(1e-5).xsect;
+    const l = TIED_STEP_LENGTH * x;
+    var refused: usize = 0;
+    for (TIED_STEP_APART) |apart| for (TIED_STEP_WAYS) |way| for (TIED_STEP_NUDGES) |nudge| {
+        errdefer std.debug.print("the lines {d} tolerances apart, way {any}, nudged {d} bands\n", .{ apart, way, nudge });
+        const d = apart * x / std.math.sqrt2;
+        const offset: [2]f64 = .{ way[0] * d, way[1] * d + nudge * matrix.TIED_RUN_BAND };
+        var a = try matrix.tiedRunOperand(.step, true, l, offset);
+        defer a.deinit();
+        var b = try matrix.tiedRunOperand(.step, false, l, offset);
+        defer b.deinit();
+        refused += try expectCodeWhateverOrder(&a, &b);
+    };
+    try testing.expect(refused > 0);
 }
