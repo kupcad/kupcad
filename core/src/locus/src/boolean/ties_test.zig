@@ -550,6 +550,8 @@ fn expectAlikeSwappedAndMovedBy(a: *const Body, b: *const Body, moves: []const @
 }
 
 test "ties: two merged vertices at one position along two faces' line, apart across it, pair alike swapped and moved whole" {
+    talloc.begin();
+    defer talloc.end();
     // The locus fuzzer's be (2026-11-19), reduced to a box: the merged vertices on the
     // hull's side and the box's bottom, sorted along the faces' line, had two at the box's
     // side at one position, 3.2e-5 apart across the line. be's fix ordered them by their
@@ -589,6 +591,8 @@ test "ties: two boxes side by side, their tops a hair apart and moving each othe
 }
 
 test "ties: two overlapping boxes, their tops a hair apart, take the same top mirrored as in place" {
+    talloc.begin();
+    defer talloc.end();
     // The solids oracle's mirrored replay (2026-11-26, on the replay of a find of the
     // 2026-11-13 list): a wall's top and a hull's 1.5e-5 apart were one group, and the tie
     // rule takes the inner plane by the faces' outward normals, which took a plane's
@@ -823,6 +827,8 @@ test "ties: a tetrahedron's edges crossing a box's top within the tolerance of o
 }
 
 test "ties: the tetrahedron whose edges cross a box's top within the tolerance of one another, alike swapped and moved far" {
+    talloc.begin();
+    defer talloc.end();
     var box = try helpers.box(APEX_BOX[0], APEX_BOX[1]);
     defer box.deinit();
     for (APEX_MIRRORS) |mirror| {
@@ -884,6 +890,8 @@ test "ties: a regular tetrahedron's three edges crossing a box's top as steep bu
 }
 
 test "ties: the regular tetrahedron whose edges cross a box's top as steep but for rounding, alike swapped, moved far and mirrored in x, y and z" {
+    talloc.begin();
+    defer talloc.end();
     var box = try helpers.box(APEX_BOX[0], APEX_BOX[1]);
     defer box.deinit();
     for (REGULAR_APEX_LIFTS) |lift| for (REGULAR_APEX_SPREADS) |spread| {
@@ -896,6 +904,8 @@ test "ties: the regular tetrahedron whose edges cross a box's top as steep but f
 }
 
 test "ties: a pocket's wall over a vertex a zone under the face it is cut from is placed alike mirrored (find dp)" {
+    talloc.begin();
+    defer talloc.end();
     // Find dp: the union's top has a vertex a zone under its plane, and the third plate's
     // wall rises from there to 2e-4 over it. The overlap rules placed the wall's upper end
     // against the top (`in_face.placeWithin`): 3e-4 from the vertex in space, beyond the
@@ -1035,6 +1045,8 @@ test "ties: the family about dv, the box's corner moved across and along the fac
 }
 
 test "ties: a box's bottom over a hull's top within the tolerance at their edge, turned along it a hair, is ordered about the edge as its corners lie, the bottom over the top (find ef)" {
+    talloc.begin();
+    defer talloc.end();
     // Find ef: the box's bottom edge is a chord of the hull's top between two merged
     // vertices, the bottom 1.9e-5 to 2.1e-5 over the top (an intersection tolerance of
     // 2e-5), turned 1e-6 along the edge and not about it. Both read outside the other by
@@ -1204,6 +1216,8 @@ test "ties: a shell's probe point at a face's boundary to rounding says nothing,
 }
 
 test "ties: two paves of one edge across it at one place along it come only from an operand below its minimum feature size, refused alike swapped, moved and mirrored" {
+    talloc.begin();
+    defer talloc.end();
     // The audit of the later phases (2026-11-27), audit-8-9 A2 and A3 and audit-3 item 5:
     // an edge's paves sorted by their place along its merged ends' chord, a block's side
     // read from its chord, a short block collapsed by `simplify` only after it was decided.

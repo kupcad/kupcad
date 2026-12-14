@@ -826,6 +826,8 @@ fn expectCase(name: []const u8, a: *const Body, b: *const Body, op: pipeline.Op,
 }
 
 test "corpus: each case's counts, area, volume and largest gap, every operation" {
+    talloc.begin();
+    defer talloc.end();
     for (CASES) |case| {
         var a = try helpers.box(case.a[0], case.a[1]);
         defer a.deinit();
@@ -838,6 +840,8 @@ test "corpus: each case's counts, area, volume and largest gap, every operation"
 }
 
 test "corpus: the volume identities hold on every case" {
+    talloc.begin();
+    defer talloc.end();
     for (CASES) |case| {
         errdefer std.debug.print("case \"{s}\"\n", .{case.name});
         var a = try helpers.box(case.a[0], case.a[1]);
@@ -982,6 +986,8 @@ test "corpus: OCCT's turned box pairs, each operation's counts, area, volume and
 }
 
 test "corpus: the volume identities hold on every turned pair, both differences" {
+    talloc.begin();
+    defer talloc.end();
     for (TURNED) |row| {
         errdefer std.debug.print("case \"{s}\"\n", .{row.name});
         var pair = try turnedPair(row);
@@ -1072,6 +1078,8 @@ fn boxBy(origin_size: [2]Vec3) !Body {
 }
 
 test "corpus: OCCT's chains of pockets, slots and contacts, each result's counts, area, volume and largest gap" {
+    talloc.begin();
+    defer talloc.end();
     for (CHAINS) |chain| {
         errdefer std.debug.print("chain \"{s}\"\n", .{chain.name});
         var bodies: [MAX_CHAIN]Body = undefined;
@@ -1116,6 +1124,8 @@ test "corpus: OCCT's U-shaped prism, a slot across its arms whose far wall is on
 }
 
 test "corpus: OCCT's slab of 16 cubes joined, then its copy moved onto it (bug27878_6)" {
+    talloc.begin();
+    defer talloc.end();
     // After OCCT `tests/bugs/modalg_6/bug27878_6`: its coordinates, area and volume; counts
     // worked out here (OCCT's 78 faces keep every cube's faces apart). The slab, then the
     // slab moved by (½, ½, 1): face to face over 3.5 × 3.5 (96 − 2 · 12.25; 32); each

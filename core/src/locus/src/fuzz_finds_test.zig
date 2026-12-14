@@ -7523,6 +7523,8 @@ fn igGrown(sheet_body: *const Body, moved: bool, diag: *Diagnostics) !?Body {
 }
 
 test "Fuzz chains: a round join's seam the zone to rounding from a line, turned at the angular tolerance, decides nothing: the region made alike and the overlap rule passing turned, mirrored and far" {
+    talloc.begin();
+    defer talloc.end();
     // Find ig: three rings grown 2e-5 bevelled and 0.5 round, turned by the angle whose
     // `1 − cos` is the angular tolerance and shifted (0.5, -1). The round join's arc about
     // (4.00002, 2) crosses a line 4e-5 inside its circle; turned so, the circle's seam (D7,

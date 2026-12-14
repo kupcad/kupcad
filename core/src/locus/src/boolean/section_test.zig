@@ -766,6 +766,8 @@ fn quarterTurned(p: Vec2, quarter: usize, mirrored: bool) Vec2 {
 }
 
 test "slice: a side face two zones wide (a tab's end) bounds the section at every height, turned and mirrored" {
+    talloc.begin();
+    defer talloc.end();
     // The 2D chain fuzzer's find cc (2026-11-22): the trace across the tab's end face, its
     // middle the zone from both the face's edges, was taken for the face's boundary and
     // dropped, and the section's outline left open: no area at every height but the
@@ -835,6 +837,8 @@ fn tetrahedronSection(corners: [4]Vec3, z: f64) f64 {
 }
 
 test "slice: a vertex on the plane within the zone, on a face at under 30° to it, bounds that face's trace, turned and mirrored" {
+    talloc.begin();
+    defer talloc.end();
     // A tetrahedron with a face at `WEDGE_SLOPES` to the slicing plane, one corner of it
     // `WEDGE_RISES` zones over the height (on the plane, `sideOf`), one over it and one
     // under: the face's trace runs from that corner to the crossing of the other two's
@@ -1172,6 +1176,8 @@ fn placedArea(solid: *const Body, place: Affine, height: f64) !f64 {
 }
 
 test "slice: the family about ez, a step whose bottom leaves its edge on the plane within the angular tolerance, turned, mirrored and moved far" {
+    talloc.begin();
+    defer talloc.end();
     // A bottom rising from the edge over the plane bounds the section with its other side
     // on the bound's left, cancelling the wall's bound there (the block's left half); one
     // falling from it under the plane bounds nothing, the wall's bound alone (all of it). As
@@ -1517,6 +1523,8 @@ test "slice: the family about an arc leaving the corner at its crown, alone or t
 }
 
 test "slice: the family about a step whose bottom leaves its edge on the plane at the angular tolerance to rounding, read both ways, turned, mirrored and moved far" {
+    talloc.begin();
+    defer talloc.end();
     // The bottom at the angular tolerance's own angle to the plane (1 − cos of it the
     // tolerance, and a hair either way within D27's band) bounds alike by its slope and by
     // its vertices: rising, the left half; falling, nothing beside the wall's bound. Before,
@@ -1613,6 +1621,8 @@ test "slice: a face whose trace is a whole circle, with no mark or one, is cut i
 }
 
 test "slice: a lying cylinder tilted within the zone over its length is cut where both its ends cross, nothing where neither does, refused where one does; turned, mirrored and moved far (audit C2)" {
+    talloc.begin();
+    defer talloc.end();
     // `planeCylinder` took a cylinder tilted so that no point moves past the zone as lying
     // in the plane and decided touch or cross once, at its frame's origin, while each end
     // arc decided at its own height: one end touched, the other crossed, and the outline
@@ -1715,6 +1725,8 @@ test "slice: a cone sliced near its apex touches it within the zone of the apex'
 }
 
 test "slice: a torus whose inner circle's radius is under the zone is cut in its ring, or refused for its short edges, never left open; turned, mirrored and moved far (audit C10)" {
+    talloc.begin();
+    defer talloc.end();
     // `planeTorus` dropped an inner circle of radius within the zone, while the tube's edges
     // crossed the plane there, marks the outer circle took: a torus of radius 1 + 9e-6 and
     // tube 1 sliced at 1e-3 (inner circle 9.5e-6) was refused `loop_not_closed`. The inner
@@ -1751,6 +1763,8 @@ test "slice: a torus whose inner circle's radius is under the zone is cut in its
 }
 
 test "slice: a lying cylinder tilted within the zone over its length has the same section however it is turned about z (the audit of 2026-12-06, batch 4's open item)" {
+    talloc.begin();
+    defer talloc.end();
     // The judgement of a cylinder lying in the plane took the face's box in the world's
     // axes, which grows as the body is turned: tilted 8e-7, the cylinder was cut in two
     // lines in place and refused as an ellipse turned 0.3 about z. Its box in its own frame
@@ -1830,6 +1844,8 @@ test "slice: a circle cut whole from a cone or a torus is two halves at the shee
 }
 
 test "slice: a plate's bottom on one side of the plane, its front edge and a hole's corners within the zone of it, has no trace, turned, mirrored and moved far (find it)" {
+    talloc.begin();
+    defer talloc.end();
     // Find it: a sliver's bottom 1e-6 rad off the plane, its front edge and a hole's floor
     // within the zone over it and its back under it. The bottom meets the plane only along
     // its edges and at its vertices on it, but its trace lay 85 behind its front, the gaps

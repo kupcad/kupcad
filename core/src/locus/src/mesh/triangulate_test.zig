@@ -3,6 +3,7 @@
 //! area, the winding, the constraint edges and the Delaunay condition.
 
 const std = @import("std");
+const talloc = @import("../test_alloc.zig");
 const testing = std.testing;
 const vec = @import("../math/vec.zig");
 const predicates = @import("../math/predicates.zig");
@@ -100,7 +101,7 @@ fn expectTriangulation(polygon: Polygon, triangles: []const [3]u32) !void {
     if (!repeated) try testing.expectEqual(points.len + 2 * (polygon.rings() - 1) - 2, triangles.len);
     var area: f64 = 0;
     var edges: std.AutoHashMapUnmanaged(u64, u32) = .empty;
-    defer edges.deinit(testing.allocator);
+    defer edges.deinit(talloc.allocator());
     for (triangles) |t| {
         const a = points[t[0]];
         const b = points[t[1]];
@@ -113,7 +114,7 @@ fn expectTriangulation(polygon: Polygon, triangles: []const [3]u32) !void {
         for (0..3) |i| {
             // A touching point may be named by any of its passages
             const key = edgeKey(firstAt(points, t[i]), firstAt(points, t[(i + 1) % 3]));
-            const entry = try edges.getOrPut(testing.allocator, key);
+            const entry = try edges.getOrPut(talloc.allocator(), key);
             if (!entry.found_existing) entry.value_ptr.* = 0;
             entry.value_ptr.* += 1;
         }
@@ -170,18 +171,18 @@ fn isRingEdge(polygon: Polygon, a: u32, b: u32) bool {
 
 fn expectPolygon(points: []const Vec2, starts: []const u32) !void {
     const polygon: Polygon = .{ .points = points, .starts = starts };
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     errdefer std.debug.print("polygon of {d} points in {d} rings: {f}\n", .{ points.len, starts.len - 1, &diag });
-    const triangles = try triangulate.triangulate(testing.allocator, polygon, &diag);
-    defer testing.allocator.free(triangles);
+    const triangles = try triangulate.triangulate(talloc.allocator(), polygon, &diag);
+    defer talloc.allocator().free(triangles);
     try expectTriangulation(polygon, triangles);
 }
 
 fn expectRefused(points: []const Vec2, starts: []const u32, code: @import("../diagnostics.zig").Code) !void {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    try testing.expectError(error.InvalidInput, triangulate.triangulate(testing.allocator, .{ .points = points, .starts = starts }, &diag));
+    try testing.expectError(error.InvalidInput, triangulate.triangulate(talloc.allocator(), .{ .points = points, .starts = starts }, &diag));
     try testing.expectEqual(code, diag.first().?.code);
 }
 
@@ -253,10 +254,10 @@ test "triangulate: a thin quadrilateral gets the Delaunay diagonal, the other be
     // and the bottom, which is the illegal diagonal here: the flip must happen
     const points = [_]Vec2{ .{ 0, 0 }, .{ 10, -1 }, .{ 20, 0 }, .{ 10, 1 } };
     const polygon: Polygon = .{ .points = &points, .starts = &.{ 0, 4 } };
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    const triangles = try triangulate.triangulate(testing.allocator, polygon, &diag);
-    defer testing.allocator.free(triangles);
+    const triangles = try triangulate.triangulate(talloc.allocator(), polygon, &diag);
+    defer talloc.allocator().free(triangles);
     try expectTriangulation(polygon, triangles);
     // Both triangles hold the short diagonal (1, 3)
     for (triangles) |t| {
@@ -273,12 +274,12 @@ test "triangulate: a thin quadrilateral gets the Delaunay diagonal, the other be
 test "triangulate: the same polygon twice gives the same triangles" {
     const points = [_]Vec2{ .{ 0, 0 }, .{ 20, 0 }, .{ 20, 10 }, .{ 15, 10 }, .{ 15, 8 }, .{ 12, 8 }, .{ 12, 10 }, .{ 0, 10 }, .{ 3, 3 }, .{ 3, 8 }, .{ 8, 8 }, .{ 8, 3 } };
     const polygon: Polygon = .{ .points = &points, .starts = &.{ 0, 8, 12 } };
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    const first = try triangulate.triangulate(testing.allocator, polygon, &diag);
-    defer testing.allocator.free(first);
-    const second = try triangulate.triangulate(testing.allocator, polygon, &diag);
-    defer testing.allocator.free(second);
+    const first = try triangulate.triangulate(talloc.allocator(), polygon, &diag);
+    defer talloc.allocator().free(first);
+    const second = try triangulate.triangulate(talloc.allocator(), polygon, &diag);
+    defer talloc.allocator().free(second);
     try testing.expectEqualSlices([3]u32, first, second);
 }
 
@@ -304,7 +305,7 @@ test "triangulate: what is not a simple polygon is refused, saying what" {
 test "triangulate: allocation failure anywhere leaves nothing allocated" {
     const points = [_]Vec2{ .{ 0, 0 }, .{ 20, 0 }, .{ 20, 10 }, .{ 15, 10 }, .{ 15, 8 }, .{ 12, 8 }, .{ 12, 10 }, .{ 0, 10 }, .{ 3, 3 }, .{ 3, 8 }, .{ 8, 8 }, .{ 8, 3 } };
     const polygon: Polygon = .{ .points = &points, .starts = &.{ 0, 8, 12 } };
-    try testing.checkAllAllocationFailures(testing.allocator, struct {
+    try testing.checkAllAllocationFailures(talloc.allocator(), struct {
         fn run(allocator: std.mem.Allocator, p: Polygon) !void {
             var diag = Diagnostics.init(allocator);
             defer diag.deinit();
@@ -320,28 +321,28 @@ test "triangulate: allocation failure anywhere leaves nothing allocated" {
 /// Delaunay across every other edge.
 fn expectInserted(points: []const Vec2, starts: []const u32, extra: []const Vec2, used: usize) !void {
     const polygon: Polygon = .{ .points = points, .starts = starts };
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    const triangles = try triangulate.triangulateWith(testing.allocator, polygon, extra, &diag);
-    defer testing.allocator.free(triangles);
-    const all = try testing.allocator.alloc(Vec2, points.len + extra.len);
-    defer testing.allocator.free(all);
+    const triangles = try triangulate.triangulateWith(talloc.allocator(), polygon, extra, &diag);
+    defer talloc.allocator().free(triangles);
+    const all = try talloc.allocator().alloc(Vec2, points.len + extra.len);
+    defer talloc.allocator().free(all);
     @memcpy(all[0..points.len], points);
     @memcpy(all[points.len..], extra);
     try testing.expectEqual(points.len + 2 * (polygon.rings() - 1) - 2 + 2 * used, triangles.len);
-    const degree = try testing.allocator.alloc(usize, all.len);
-    defer testing.allocator.free(degree);
+    const degree = try talloc.allocator().alloc(usize, all.len);
+    defer talloc.allocator().free(degree);
     @memset(degree, 0);
     var area: f64 = 0;
     var edges: std.AutoHashMapUnmanaged(u64, u32) = .empty;
-    defer edges.deinit(testing.allocator);
+    defer edges.deinit(talloc.allocator());
     for (triangles) |t| {
         const turn = predicates.orient2d(all[t[0]], all[t[1]], all[t[2]]);
         try testing.expect(turn > 0);
         area += turn / 2;
         for (0..3) |i| {
             degree[t[i]] += 1;
-            const entry = try edges.getOrPut(testing.allocator, edgeKey(t[i], t[(i + 1) % 3]));
+            const entry = try edges.getOrPut(talloc.allocator(), edgeKey(t[i], t[(i + 1) % 3]));
             if (!entry.found_existing) entry.value_ptr.* = 0;
             entry.value_ptr.* += 1;
         }
@@ -383,9 +384,9 @@ test "triangulateWith: a point inside a triangle splits it in three, one on a di
     try expectInserted(&square, &.{ 0, 4 }, &.{ .{ 5, 5 }, .{ 2, 2 }, .{ 8, 2 } }, 3);
     // Outside, on a ring's edge, at a vertex, not finite
     try expectInserted(&square, &.{ 0, 4 }, &.{ .{ 15, 5 }, .{ 5, 0 }, .{ 0, 0 }, .{ 10, 10 } }, 0);
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    try testing.expectError(error.InvalidInput, triangulate.triangulateWith(testing.allocator, .{ .points = &square, .starts = &.{ 0, 4 } }, &.{.{ std.math.nan(f64), 1 }}, &diag));
+    try testing.expectError(error.InvalidInput, triangulate.triangulateWith(talloc.allocator(), .{ .points = &square, .starts = &.{ 0, 4 } }, &.{.{ std.math.nan(f64), 1 }}, &diag));
 }
 
 test "triangulateWith: a grid of points in a square is a Delaunay grid; points in a hole are left out" {
@@ -420,9 +421,9 @@ test "triangulate: the area refusal reports areas of any size or sign" {
     const negative = [_]Vec2{ .{ 0, 0 }, .{ 10, 0 }, .{ 5, 5 }, .{ 10, 10 }, .{ 0, 10 }, .{ 5, 5 }, .{ 20, 2 }, .{ 20, 8 }, .{ 40, 8 }, .{ 40, 2 } };
     const expected = [_]f64{ 5e23 - 4.8e23, 50 - 120 };
     for ([_][]const Vec2{ &huge, &negative }, expected) |points, area| {
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
-        try testing.expectError(error.InvalidInput, triangulate.triangulate(testing.allocator, .{ .points = points, .starts = &.{ 0, 6, 10 } }, &diag));
+        try testing.expectError(error.InvalidInput, triangulate.triangulate(talloc.allocator(), .{ .points = points, .starts = &.{ 0, 6, 10 } }, &diag));
         const finding = diag.first().?;
         try testing.expectEqual(.not_simple, finding.code);
         try testing.expectApproxEqRel(area, finding.threshold, 1e-9);
@@ -473,10 +474,10 @@ test "triangulate: rings whose edges cross, the region between them wound twice,
 /// `splitSlits` of the loop `ids` (and `steps`), as the rings of vertices it makes.
 fn expectSplit(ids: []const u32, steps: ?[]const u32, rings: []const []const u32) !void {
     var order: std.ArrayList(u32) = .empty;
-    defer order.deinit(testing.allocator);
+    defer order.deinit(talloc.allocator());
     var starts: std.ArrayList(u32) = .empty;
-    defer starts.deinit(testing.allocator);
-    try triangulate.splitSlits(testing.allocator, ids, steps, &order, &starts);
+    defer starts.deinit(talloc.allocator());
+    try triangulate.splitSlits(talloc.allocator(), ids, steps, &order, &starts);
     try testing.expectEqual(rings.len, starts.items.len);
     for (rings, 0..) |ring, r| {
         const to = if (r + 1 < starts.items.len) starts.items[r + 1] else order.items.len;
@@ -519,21 +520,21 @@ test "triangulate: a face's loop bridged to a hole triangulates once its bridge 
     // region's area
     var points: [KEYHOLE_LOOP.len]Vec2 = undefined;
     for (KEYHOLE_LOOP, &points) |v, *p| p.* = KEYHOLE_POINTS[v];
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    try testing.expectError(error.InvalidInput, triangulate.triangulate(testing.allocator, .{ .points = &points, .starts = &.{ 0, points.len } }, &diag));
+    try testing.expectError(error.InvalidInput, triangulate.triangulate(talloc.allocator(), .{ .points = &points, .starts = &.{ 0, points.len } }, &diag));
     var order: std.ArrayList(u32) = .empty;
-    defer order.deinit(testing.allocator);
+    defer order.deinit(talloc.allocator());
     var starts: std.ArrayList(u32) = .empty;
-    defer starts.deinit(testing.allocator);
-    try triangulate.splitSlits(testing.allocator, &KEYHOLE_LOOP, null, &order, &starts);
+    defer starts.deinit(talloc.allocator());
+    try triangulate.splitSlits(talloc.allocator(), &KEYHOLE_LOOP, null, &order, &starts);
     var rings: [KEYHOLE_LOOP.len]Vec2 = undefined;
     for (order.items, 0..) |k, i| rings[i] = KEYHOLE_POINTS[KEYHOLE_LOOP[k]];
-    try starts.append(testing.allocator, @intCast(order.items.len));
+    try starts.append(talloc.allocator(), @intCast(order.items.len));
     const polygon: Polygon = .{ .points = rings[0..order.items.len], .starts = starts.items };
     try testing.expectApproxEqAbs(KEYHOLE_AREA, polygonArea(polygon), CLOSE);
-    const triangles = try triangulate.triangulate(testing.allocator, polygon, &diag);
-    defer testing.allocator.free(triangles);
+    const triangles = try triangulate.triangulate(talloc.allocator(), polygon, &diag);
+    defer talloc.allocator().free(triangles);
     var area: f64 = 0;
     for (triangles) |t| area += vec.cross2(vec.sub2(polygon.points[t[1]], polygon.points[t[0]]), vec.sub2(polygon.points[t[2]], polygon.points[t[0]])) / 2;
     try testing.expectApproxEqAbs(KEYHOLE_AREA, area, CLOSE * KEYHOLE_AREA);
@@ -628,11 +629,11 @@ test "triangulate: a long thin strip, turned, and a plate with a hole, scaled up
             points[2 * sides - 1 - i] = vec.addScaled2(vec.scale2(u, along), n, size[1]);
         }
         errdefer std.debug.print("strip {any}, turned {d}\n", .{ size, turn });
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
         errdefer std.debug.print("{f}\n", .{&diag});
-        const triangles = try triangulate.triangulate(testing.allocator, .{ .points = &points, .starts = &.{ 0, 2 * sides } }, &diag);
-        defer testing.allocator.free(triangles);
+        const triangles = try triangulate.triangulate(talloc.allocator(), .{ .points = &points, .starts = &.{ 0, 2 * sides } }, &diag);
+        defer talloc.allocator().free(triangles);
         try testing.expectEqual(@as(usize, 2 * sides - 2), triangles.len);
     };
     for ([_]f64{ 1, 1e3, 1e5, 1e7 }) |scale| for ([_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } }) |at| {
@@ -668,16 +669,18 @@ fn expectSliver(triangle: *const [3]Vec2) !void {
             p.* = if (mirrored) .{ -q[0], q[1] } else q;
         }
         errdefer std.debug.print("{any}, from corner {d}, mirrored {}\n", .{ triangle, first, mirrored });
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
         errdefer std.debug.print("{f}\n", .{&diag});
-        const triangles = try triangulate.triangulate(testing.allocator, .{ .points = &points, .starts = &.{ 0, 3 } }, &diag);
-        defer testing.allocator.free(triangles);
+        const triangles = try triangulate.triangulate(talloc.allocator(), .{ .points = &points, .starts = &.{ 0, 3 } }, &diag);
+        defer talloc.allocator().free(triangles);
         try testing.expectEqual(@as(usize, 1), triangles.len);
     };
 }
 
 test "triangulate: the crossing check's sweeps refuse exactly what asking every pair of edges refuses, crossings and touches to the band, steep, flat and diagonal, near an edge's end, far out and in every quarter turn (the audit of 2026-12-07)" {
+    talloc.begin();
+    defer talloc.end();
     // Shamos–Hoey for crossings and the edges near each point for touches stand for a scan
     // over every pair (`meet` asked of each, as the grid of boxes asked every pair sharing a
     // cell): random rings on a coarse grid (many cross, touch at points or run along each
@@ -743,8 +746,8 @@ fn validRings(points: []const Vec2, starts: []const u32) bool {
 /// Whether the sweeps find a pair of `polygon`'s edges that cross or touch, having
 /// checked that they do exactly when the scan over every pair finds one.
 fn expectCheckAsScan(polygon: Polygon) !bool {
-    const swept = try triangulate.crossingPair(testing.allocator, polygon, true);
-    const scanned = try triangulate.crossingPair(testing.allocator, polygon, false);
+    const swept = try triangulate.crossingPair(talloc.allocator(), polygon, true);
+    const scanned = try triangulate.crossingPair(talloc.allocator(), polygon, false);
     if ((swept == null) != (scanned == null)) {
         std.debug.print("the sweeps found {any} where the scan found {any}: {any} {any}\n", .{ swept, scanned, polygon.points, polygon.starts });
         return error.TestUnexpectedResult;

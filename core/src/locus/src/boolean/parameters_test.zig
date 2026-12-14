@@ -7,6 +7,7 @@
 //! sketch/parameters_test.zig does for the 2D kernel.
 
 const std = @import("std");
+const talloc = @import("../test_alloc.zig");
 const testing = std.testing;
 const vec = @import("../math/vec.zig");
 const mat = @import("../math/mat.zig");
@@ -41,20 +42,22 @@ fn graded(result: anyerror!Body, diag: *Diagnostics) !void {
         return;
     };
     defer body.deinit();
-    var report = try check.run(testing.allocator, &body, .global);
-    defer report.deinit(testing.allocator);
+    var report = try check.run(talloc.allocator(), &body, .global);
+    defer report.deinit(talloc.allocator());
     if (report.first()) |f| std.debug.print("checker: {f}\n", .{f});
     try testing.expect(report.ok());
-    try overlap.check(testing.allocator, &body, .{}, diag);
+    try overlap.check(talloc.allocator(), &body, .{}, diag);
 }
 
 fn fresh(diag: *Diagnostics) void {
     diag.deinit();
-    diag.* = Diagnostics.init(testing.allocator);
+    diag.* = Diagnostics.init(talloc.allocator());
 }
 
 test "parameters: a cut's normal and offset at every extreme" {
-    var diag = Diagnostics.init(testing.allocator);
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var a = try helpers.box(.{ 0, 0, 0 }, .{ 2, 2, 2 });
     defer a.deinit();
@@ -63,17 +66,17 @@ test "parameters: a cut's normal and offset at every extreme" {
             var normal: Vec3 = .{ 0, 0, 1 };
             normal[k] = v;
             fresh(&diag);
-            try graded(trim.trimByPlane(testing.allocator, &a, normal, 1, .{}, &diag, null), &diag);
+            try graded(trim.trimByPlane(talloc.allocator(), &a, normal, 1, .{}, &diag, null), &diag);
         }
         fresh(&diag);
-        try graded(trim.trimByPlane(testing.allocator, &a, .{ 0, 0, 1 }, v, .{}, &diag, null), &diag);
+        try graded(trim.trimByPlane(talloc.allocator(), &a, .{ 0, 0, 1 }, v, .{}, &diag, null), &diag);
         fresh(&diag);
-        try graded(trim.trimByPlane(testing.allocator, &a, .{ 1, 1, 1 }, v, .{}, &diag, null), &diag);
+        try graded(trim.trimByPlane(talloc.allocator(), &a, .{ 1, 1, 1 }, v, .{}, &diag, null), &diag);
     }
 }
 
 test "parameters: a boolean's and a chain's tolerance at every extreme" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var a = try helpers.box(.{ 0, 0, 0 }, .{ 2, 2, 2 });
     defer a.deinit();
@@ -83,15 +86,17 @@ test "parameters: a boolean's and a chain's tolerance at every extreme" {
         const given = Tolerance.fromZone(zone);
         for ([_]pipeline.Op{ .@"union", .difference, .intersection }) |op| {
             fresh(&diag);
-            try graded(pipeline.boolean(testing.allocator, &a, &b, op, .{ .common = .{ .tolerance = given } }, &diag, null), &diag);
+            try graded(pipeline.boolean(talloc.allocator(), &a, &b, op, .{ .common = .{ .tolerance = given } }, &diag, null), &diag);
         }
         fresh(&diag);
-        try graded(pipeline.chain(testing.allocator, &.{ &a, &b, &a }, .@"union", .{ .common = .{ .tolerance = given } }, &diag, null), &diag);
+        try graded(pipeline.chain(talloc.allocator(), &.{ &a, &b, &a }, .@"union", .{ .common = .{ .tolerance = given } }, &diag, null), &diag);
     }
 }
 
 test "parameters: a boolean's operand moved, turned and scaled by every extreme" {
-    var diag = Diagnostics.init(testing.allocator);
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var a = try helpers.box(.{ 0, 0, 0 }, .{ 2, 2, 2 });
     defer a.deinit();
@@ -106,7 +111,7 @@ test "parameters: a boolean's operand moved, turned and scaled by every extreme"
         };
         for (&placements) |*place| {
             fresh(&diag);
-            var b = transform.transform(testing.allocator, &b0, place, .{}, &diag) catch |err| {
+            var b = transform.transform(talloc.allocator(), &b0, place, .{}, &diag) catch |err| {
                 if (err == error.OutOfMemory) return err;
                 try testing.expect(diag.first() != null);
                 continue;
@@ -114,7 +119,7 @@ test "parameters: a boolean's operand moved, turned and scaled by every extreme"
             defer b.deinit();
             for ([_]pipeline.Op{ .@"union", .difference, .intersection }) |op| {
                 fresh(&diag);
-                try graded(pipeline.boolean(testing.allocator, &a, &b, op, .{}, &diag, null), &diag);
+                try graded(pipeline.boolean(talloc.allocator(), &a, &b, op, .{}, &diag, null), &diag);
             }
         }
     }

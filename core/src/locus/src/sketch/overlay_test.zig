@@ -1825,6 +1825,8 @@ fn jfCircles(o: *Overlay, step: f64, turn: Vec2, shift: Vec2, mirrored: bool, re
 }
 
 test "overlay: three circles crossing pairwise near one point, the third's radius through every regime, are planar alike turned all round, mirrored, far out and in either order (find jf's family)" {
+    talloc.begin();
+    defer talloc.end();
     // Find jf: in the find's frame the first crossing's two pieces, 1.13 and 1.18 zones long
     // and each ending on the other's circle, left it by their circles' tangents 54° the other
     // way round from their chords, and the x axis through it lay between: each was put in
@@ -2023,6 +2025,8 @@ fn tangentLens(o: *Overlay, along: f64, in: f64, before: f64, quarter: usize, mi
 }
 
 test "overlay: an arc leaving a vertex along a side, tangent to it, its end welded within the zone of the side, is put in its half by its circle: planar alike in each quarter turn and mirrored, and far out (find hy)" {
+    talloc.begin();
+    defer talloc.end();
     // The 2D chain fuzzer's find hy on 4756264c: an offset's band arc of radius 1 tangent
     // to the sheet's side at a vertex, cut 0.006 on at a vertex welded 9.1e-6 off its
     // circle towards the side. The piece through its ends left the vertex under the side
@@ -2685,8 +2689,8 @@ test "overlay: the nesting search keeps the hit the scan of every segment keeps,
                 v = .{ arc.c[0] - arc.r, arc.c[1] };
                 v_at = .{ .arc = .{ .c = arc.c, .r = arc.r, .side = .west } };
             };
-            const scan = try overlay.nearestByScan(testing.allocator, segments[0..n], v, v_at, tol.zone);
-            const search = try overlay.nearestBySearch(testing.allocator, segments[0..n], v, v_at, tol.zone);
+            const scan = try overlay.nearestByScan(talloc.allocator(), segments[0..n], v, v_at, tol.zone);
+            const search = try overlay.nearestBySearch(talloc.allocator(), segments[0..n], v, v_at, tol.zone);
             try testing.expectEqual(scan == null, search == null);
             if (scan) |hit| {
                 found += 1;
@@ -2740,14 +2744,14 @@ test "overlay: the broad phase's sweeps ask the pairs the scans along x asked, i
         }
         // The scans
         var expected: std.ArrayList([2]u32) = .empty;
-        defer expected.deinit(testing.allocator);
+        defer expected.deinit(talloc.allocator());
         for (order[0..n], 0..) |i, k| for (order[k + 1 .. n], k + 1..) |j, l| {
             if (boxes[j].min[0] > boxes[i].max[0] + reach) break;
             if (boxes[j].min[1] > boxes[i].max[1] + reach or boxes[j].max[1] < boxes[i].min[1] - reach) continue;
-            try expected.append(testing.allocator, .{ @intCast(k), @intCast(l) });
+            try expected.append(talloc.allocator(), .{ @intCast(k), @intCast(l) });
         };
-        var pairs = try Overlay.boxPairs(testing.allocator, order[0..n], boxes[0..n], lo[0..n], hi[0..n], reach);
-        defer pairs.deinit(testing.allocator);
+        var pairs = try Overlay.boxPairs(talloc.allocator(), order[0..n], boxes[0..n], lo[0..n], hi[0..n], reach);
+        defer pairs.deinit(talloc.allocator());
         try testing.expectEqualSlices([2]u32, expected.items, pairs.items);
         total += pairs.items.len;
         expected.clearRetainingCapacity();
@@ -2757,11 +2761,11 @@ test "overlay: the broad phase's sweeps ask the pairs the scans along x asked, i
                 const p = points[v];
                 if (p[0] < box.min[0] - reach or p[0] > box.max[0] + reach) continue;
                 if (p[1] < box.min[1] - reach or p[1] > box.max[1] + reach) continue;
-                try expected.append(testing.allocator, .{ @intCast(k), @intCast(r) });
+                try expected.append(talloc.allocator(), .{ @intCast(k), @intCast(r) });
             }
         }
-        var near = try Overlay.vertexPairs(testing.allocator, order[0..n], boxes[0..n], lo[0..n], hi[0..n], reach, points[0..n], by_x[0..n]);
-        defer near.deinit(testing.allocator);
+        var near = try Overlay.vertexPairs(talloc.allocator(), order[0..n], boxes[0..n], lo[0..n], hi[0..n], reach, points[0..n], by_x[0..n]);
+        defer near.deinit(talloc.allocator());
         try testing.expectEqualSlices([2]u32, expected.items, near.items);
         total += near.items.len;
     }

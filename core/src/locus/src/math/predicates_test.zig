@@ -1,4 +1,5 @@
 const std = @import("std");
+const talloc = @import("../test_alloc.zig");
 const testing = std.testing;
 const predicates = @import("predicates.zig");
 const orient2d = predicates.orient2d;
@@ -453,6 +454,8 @@ test "orient2d: the sign of a turn, and zero for collinear points however they a
 }
 
 test "orient2d: Kettner's near-collinear grid, where the naive determinant fails" {
+    talloc.begin();
+    defer talloc.end();
     // Points p + k ulps in x and y around (0.5, 0.5), against q = (12, 12), r = (24, 24):
     // the naive determinant's sign is wrong on many of them; the exact one agrees with
     // big-integer arithmetic on all.
@@ -466,7 +469,7 @@ test "orient2d: Kettner's near-collinear grid, where the naive determinant fails
         var j: usize = 0;
         while (j < 64) : (j += 1) {
             const p = [2]f64{ x, y };
-            const expected = try exactOrient2d(testing.allocator, p, q, r);
+            const expected = try exactOrient2d(talloc.allocator(), p, q, r);
             try testing.expectEqual(expected, signOfFloat(orient2d(p, q, r)));
             const naive = (p[0] - r[0]) * (q[1] - r[1]) - (p[1] - r[1]) * (q[0] - r[0]);
             if (signOfFloat(naive) != expected) disagreements += 1;
@@ -531,7 +534,7 @@ test "orient2d: agrees with big-integer arithmetic on points mixing coordinates 
         var p: [3][2]f64 = undefined;
         for (&p) |*q| q.* = .{ values[random.uintLessThan(usize, values.len)], values[random.uintLessThan(usize, values.len)] };
         errdefer std.debug.print("{any}\n", .{p});
-        try testing.expectEqual(try exactOrient2d(testing.allocator, p[0], p[1], p[2]), signOfFloat(orient2d(p[0], p[1], p[2])));
+        try testing.expectEqual(try exactOrient2d(talloc.allocator(), p[0], p[1], p[2]), signOfFloat(orient2d(p[0], p[1], p[2])));
     }
 }
 
@@ -542,7 +545,7 @@ test "orient2d: agrees with big-integer arithmetic on random near-degenerate poi
         const a = randomPoint2(random, 2);
         const b = randomPoint2(random, 2);
         const c = randomPoint2(random, 2);
-        try testing.expectEqual(try exactOrient2d(testing.allocator, a, b, c), signOfFloat(orient2d(a, b, c)));
+        try testing.expectEqual(try exactOrient2d(talloc.allocator(), a, b, c), signOfFloat(orient2d(a, b, c)));
     }
 }
 
@@ -561,6 +564,8 @@ test "incircle: inside, outside, and zero for cocircular points" {
 }
 
 test "incircle: agrees with big-integer arithmetic on random near-degenerate points" {
+    talloc.begin();
+    defer talloc.end();
     var prng = std.Random.DefaultPrng.init(SEED);
     const random = prng.random();
     for (0..FUZZ_CASES) |_| {
@@ -568,7 +573,7 @@ test "incircle: agrees with big-integer arithmetic on random near-degenerate poi
         const b = randomPoint2(random, 4);
         const c = randomPoint2(random, 4);
         const d = randomPoint2(random, 4);
-        try testing.expectEqual(try exactIncircle(testing.allocator, a, b, c, d), signOfFloat(incircle(a, b, c, d)));
+        try testing.expectEqual(try exactIncircle(talloc.allocator(), a, b, c, d), signOfFloat(incircle(a, b, c, d)));
     }
 }
 
@@ -583,6 +588,8 @@ test "orient3d: the side of a plane, and zero for coplanar points" {
 }
 
 test "orient3d: agrees with big-integer arithmetic on random near-degenerate points" {
+    talloc.begin();
+    defer talloc.end();
     var prng = std.Random.DefaultPrng.init(SEED);
     const random = prng.random();
     for (0..FUZZ_CASES) |_| {
@@ -590,7 +597,7 @@ test "orient3d: agrees with big-integer arithmetic on random near-degenerate poi
         const b = randomPoint3(random);
         const c = randomPoint3(random);
         const d = randomPoint3(random);
-        try testing.expectEqual(try exactOrient3d(testing.allocator, a, b, c, d), signOfFloat(orient3d(a, b, c, d)));
+        try testing.expectEqual(try exactOrient3d(talloc.allocator(), a, b, c, d), signOfFloat(orient3d(a, b, c, d)));
     }
 }
 
@@ -643,7 +650,7 @@ test "inCircle: inside, outside, on the circle at integer points, and a ulp off 
     for (0..5) |_| {
         var y: f64 = std.math.nextAfter(f64, std.math.nextAfter(f64, 4.0, 0.0), 0.0);
         for (0..5) |_| {
-            try testing.expectEqual(try exactInCircle(testing.allocator, c, 5, .{ x, y }), signOfFloat(inCircle(c, 5, .{ x, y })));
+            try testing.expectEqual(try exactInCircle(talloc.allocator(), c, 5, .{ x, y }), signOfFloat(inCircle(c, 5, .{ x, y })));
             y = std.math.nextAfter(f64, y, 10.0);
         }
         x = std.math.nextAfter(f64, x, 10.0);
@@ -657,7 +664,7 @@ test "inCircle: agrees with big-integer arithmetic on random near-degenerate inp
         const c = randomPoint2(random, 2);
         const r = randomCoordinate(random, 2);
         const p = randomPoint2(random, 2);
-        try testing.expectEqual(try exactInCircle(testing.allocator, c, r, p), signOfFloat(inCircle(c, r, p)));
+        try testing.expectEqual(try exactInCircle(talloc.allocator(), c, r, p), signOfFloat(inCircle(c, r, p)));
     }
 }
 
@@ -685,7 +692,7 @@ test "lineCircleDiscriminant: a tangent is zero, a ulp either side crosses or mi
         for (0..5) |_| {
             const a = [2]f64{ x, -1 };
             const b = [2]f64{ top, 1 };
-            try testing.expectEqual(try exactDiscriminant(testing.allocator, a, b, c, 5), signOfFloat(lineCircleDiscriminant(a, b, c, 5)));
+            try testing.expectEqual(try exactDiscriminant(talloc.allocator(), a, b, c, 5), signOfFloat(lineCircleDiscriminant(a, b, c, 5)));
             top = std.math.nextAfter(f64, top, 10.0);
         }
         x = std.math.nextAfter(f64, x, 10.0);
@@ -701,7 +708,7 @@ test "lineCircleDiscriminant: agrees with big-integer arithmetic on random near-
         if (a[0] == b[0] and a[1] == b[1]) continue;
         const c = randomPoint2(random, 4);
         const r = randomCoordinate(random, 4);
-        try testing.expectEqual(try exactDiscriminant(testing.allocator, a, b, c, r), signOfFloat(lineCircleDiscriminant(a, b, c, r)));
+        try testing.expectEqual(try exactDiscriminant(talloc.allocator(), a, b, c, r), signOfFloat(lineCircleDiscriminant(a, b, c, r)));
     }
 }
 
@@ -734,6 +741,8 @@ test "lineCircleCrossing: where each root lies along the segment" {
 }
 
 test "lineCircleCrossing: agrees with the formula over big integers on random inputs" {
+    talloc.begin();
+    defer talloc.end();
     var prng = std.Random.DefaultPrng.init(SEED);
     const random = prng.random();
     for (0..FUZZ_CASES) |_| {
@@ -742,7 +751,7 @@ test "lineCircleCrossing: agrees with the formula over big integers on random in
         const c = randomPoint2(random, 4);
         const r = randomCoordinate(random, 4);
         for ([_]Root{ .first, .second }) |root| {
-            try testing.expectEqual(try exactCrossing(testing.allocator, a, b, c, r, root), lineCircleCrossing(a, b, c, r, root));
+            try testing.expectEqual(try exactCrossing(talloc.allocator(), a, b, c, r, root), lineCircleCrossing(a, b, c, r, root));
         }
     }
 }
@@ -778,7 +787,7 @@ test "compareArcX: agrees with big-integer arithmetic and with quadruple precisi
         const side1: Side = if (random.boolean()) .east else .west;
         const side2: Side = if (random.boolean()) .east else .west;
         const got = signOfFloat(compareArcX(c1, r1, side1, c2, r2, side2, y));
-        try testing.expectEqual(try exactCompareArcX(testing.allocator, c1, r1, side1, c2, r2, side2, y), got);
+        try testing.expectEqual(try exactCompareArcX(talloc.allocator(), c1, r1, side1, c2, r2, side2, y), got);
         // Where quadruple precision is far from zero relative to the operands, it agrees
         const x1 = arcX128(c1, r1, side1, y) orelse continue;
         const x2 = arcX128(c2, r2, side2, y) orelse continue;
@@ -818,7 +827,7 @@ test "compareArcXWithLine: agrees with big-integer arithmetic on random inputs" 
         const a = randomPoint2(random, 4);
         const b = randomPoint2(random, 4);
         const side: Side = if (random.boolean()) .east else .west;
-        const expected = try exactCompareArcXWithLine(testing.allocator, c, r, side, y, a, b);
+        const expected = try exactCompareArcXWithLine(talloc.allocator(), c, r, side, y, a, b);
         const got = compareArcXWithLine(c, r, side, y, a, b);
         if (expected) |e| {
             try testing.expectEqual(e, signOfFloat(got.?));
@@ -855,7 +864,7 @@ test "compareLineX: agrees with big-integer arithmetic on random near-degenerate
         const b1 = randomPoint2(random, 3);
         const a2 = randomPoint2(random, 3);
         const b2 = randomPoint2(random, 3);
-        const expected = try exactCompareLineX(testing.allocator, y, a1, b1, a2, b2);
+        const expected = try exactCompareLineX(talloc.allocator(), y, a1, b1, a2, b2);
         const got = compareLineX(y, a1, b1, a2, b2);
         if (expected) |e| {
             try testing.expectEqual(e, signOfFloat(got.?));
@@ -909,6 +918,8 @@ test "radical predicates: a point the least double off a circle or a line is tol
 }
 
 test "radical predicates: agree with big-integer arithmetic on coordinates out of the expansions' range" {
+    talloc.begin();
+    defer talloc.end();
     var prng = std.Random.DefaultPrng.init(SEED);
     const random = prng.random();
     for (0..FUZZ_CASES) |_| {
@@ -919,26 +930,28 @@ test "radical predicates: agree with big-integer arithmetic on coordinates out o
         const y = outOfRange(random);
         const side: Side = if (random.boolean()) .east else .west;
         errdefer std.debug.print("c {any} r {e} p {any} q {any} y {e} {s}\n", .{ c, r, p, q, y, @tagName(side) });
-        try testing.expectEqual(try exactInCircle(testing.allocator, c, r, p), signOfFloat(inCircle(c, r, p)));
+        try testing.expectEqual(try exactInCircle(talloc.allocator(), c, r, p), signOfFloat(inCircle(c, r, p)));
         if (p[0] != q[0] or p[1] != q[1]) {
-            try testing.expectEqual(try exactDiscriminant(testing.allocator, p, q, c, r), signOfFloat(lineCircleDiscriminant(p, q, c, r)));
-            for ([_]Root{ .first, .second }) |root| try testing.expectEqual(try exactCrossing(testing.allocator, p, q, c, r, root), lineCircleCrossing(p, q, c, r, root));
+            try testing.expectEqual(try exactDiscriminant(talloc.allocator(), p, q, c, r), signOfFloat(lineCircleDiscriminant(p, q, c, r)));
+            for ([_]Root{ .first, .second }) |root| try testing.expectEqual(try exactCrossing(talloc.allocator(), p, q, c, r, root), lineCircleCrossing(p, q, c, r, root));
         }
-        if (try exactCompareArcXWithLine(testing.allocator, c, r, side, y, p, q)) |expected| {
+        if (try exactCompareArcXWithLine(talloc.allocator(), c, r, side, y, p, q)) |expected| {
             try testing.expectEqual(expected, signOfFloat(compareArcXWithLine(c, r, side, y, p, q).?));
         } else try testing.expectEqual(@as(?f64, null), compareArcXWithLine(c, r, side, y, p, q));
         const c2 = outOfRangePoint(random);
         const r2 = outOfRange(random);
         const side2: Side = if (random.boolean()) .east else .west;
         errdefer std.debug.print("c2 {any} r2 {e} {s}\n", .{ c2, r2, @tagName(side2) });
-        try testing.expectEqual(try exactCompareArcX(testing.allocator, c, r, side, c2, r2, side2, y), signOfFloat(compareArcX(c, r, side, c2, r2, side2, y)));
-        if (try exactCompareLineX(testing.allocator, y, p, q, c, c2)) |expected| {
+        try testing.expectEqual(try exactCompareArcX(talloc.allocator(), c, r, side, c2, r2, side2, y), signOfFloat(compareArcX(c, r, side, c2, r2, side2, y)));
+        if (try exactCompareLineX(talloc.allocator(), y, p, q, c, c2)) |expected| {
             try testing.expectEqual(expected, signOfFloat(compareLineX(y, p, q, c, c2).?));
         } else try testing.expectEqual(@as(?f64, null), compareLineX(y, p, q, c, c2));
     }
 }
 
 test "incircle and orient3d: agree with big-integer arithmetic on coordinates out of the expansions' range" {
+    talloc.begin();
+    defer talloc.end();
     // The audit of 2026-11-22 (kind 9, B3): Shewchuk's stages assume no underflow; a
     // coordinate the least double off another squares to nothing in the lift
     const hair = std.math.floatTrueMin(f64);
@@ -954,11 +967,11 @@ test "incircle and orient3d: agree with big-integer arithmetic on coordinates ou
         var p: [4][2]f64 = undefined;
         for (&p) |*q| q.* = outOfRangePoint(random);
         errdefer std.debug.print("{any}\n", .{p});
-        try testing.expectEqual(try exactIncircle(testing.allocator, p[0], p[1], p[2], p[3]), signOfFloat(incircle(p[0], p[1], p[2], p[3])));
+        try testing.expectEqual(try exactIncircle(talloc.allocator(), p[0], p[1], p[2], p[3]), signOfFloat(incircle(p[0], p[1], p[2], p[3])));
         var s: [4][3]f64 = undefined;
         for (&s) |*q| q.* = .{ outOfRange(random), outOfRange(random), outOfRange(random) };
         errdefer std.debug.print("{any}\n", .{s});
-        try testing.expectEqual(try exactOrient3d(testing.allocator, s[0], s[1], s[2], s[3]), signOfFloat(orient3d(s[0], s[1], s[2], s[3])));
+        try testing.expectEqual(try exactOrient3d(talloc.allocator(), s[0], s[1], s[2], s[3]), signOfFloat(orient3d(s[0], s[1], s[2], s[3])));
     }
 }
 
@@ -1110,6 +1123,8 @@ test "tangentSign and directionSign: a supporting line of two circles and a dire
 }
 
 test "tangentSign and directionSign: agree with big-integer arithmetic on random near-degenerate inputs and out of the expansions' range" {
+    talloc.begin();
+    defer talloc.end();
     var prng = std.Random.DefaultPrng.init(SEED);
     const random = prng.random();
     for (0..FUZZ_CASES) |i| {
@@ -1128,10 +1143,10 @@ test "tangentSign and directionSign: agree with big-integer arithmetic on random
         const m2 = if (far) outOfRange(random) else randomCoordinate(random, 4);
         errdefer std.debug.print("c1 {any} r1 {e} c2 {any} r2 {e} w {any} v {any} m {e} {e}\n", .{ c1, r1, c2, r2, w, v, m1, m2 });
         if (predicates.outerTangents(c1, r1, c2, r2)) {
-            try testing.expectEqual(try exactTangentSign(testing.allocator, c1, r1, c2, r2, w, m1, m2), signOfFloat(predicates.tangentSign(c1, r1, c2, r2, w, m1, m2)));
+            try testing.expectEqual(try exactTangentSign(talloc.allocator(), c1, r1, c2, r2, w, m1, m2), signOfFloat(predicates.tangentSign(c1, r1, c2, r2, w, m1, m2)));
         }
         if (v.to[0] != v.from[0] or v.to[1] != v.from[1]) {
-            try testing.expectEqual(try exactDirectionSign(testing.allocator, v, w, m1, m2), signOfFloat(predicates.directionSign(v, w, m1, m2)));
+            try testing.expectEqual(try exactDirectionSign(talloc.allocator(), v, w, m1, m2), signOfFloat(predicates.directionSign(v, w, m1, m2)));
         }
     }
 }

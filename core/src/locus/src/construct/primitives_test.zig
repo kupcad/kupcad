@@ -1,4 +1,5 @@
 const std = @import("std");
+const talloc = @import("../test_alloc.zig");
 const testing = std.testing;
 const vec = @import("../math/vec.zig");
 const geometry = @import("../geometry/types.zig");
@@ -99,9 +100,9 @@ fn loopAreaUv(body: *const Body, l: types.LoopIndex) !f64 {
 }
 
 test "box: counts, the checker, the bounds, and every face counter-clockwise about its outward normal" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var b = try primitives.box(testing.allocator, tol, 2, 3, 4, false, &diag);
+    var b = try primitives.box(talloc.allocator(), tol, 2, 3, 4, false, &diag);
     defer b.deinit();
     try expectCounts(&b, 8, 12, 6, 6);
     try expectValid(&b);
@@ -117,19 +118,19 @@ test "box: counts, the checker, the bounds, and every face counter-clockwise abo
         const o = b.geometry.planes.items[f.surface.index].frame.origin;
         try testing.expect(vec.dot(n, vec.sub(o, .{ 1, 1.5, 2 })) > 0);
     }
-    var c = try primitives.box(testing.allocator, tol, 2, 2, 2, true, &diag);
+    var c = try primitives.box(talloc.allocator(), tol, 2, 2, 2, true, &diag);
     defer c.deinit();
     const cbox = try bbox.bodyBounds(&c);
     try expectVec(.{ -1, -1, -1 }, cbox.min, 1e-12);
     try expectVec(.{ 1, 1, 1 }, cbox.max, 1e-12);
-    try testing.expectError(error.InvalidInput, primitives.box(testing.allocator, tol, 0, 1, 1, false, &diag));
-    try testing.expectError(error.InvalidInput, primitives.box(testing.allocator, tol, 1, std.math.nan(f64), 1, false, &diag));
+    try testing.expectError(error.InvalidInput, primitives.box(talloc.allocator(), tol, 0, 1, 1, false, &diag));
+    try testing.expectError(error.InvalidInput, primitives.box(talloc.allocator(), tol, 1, std.math.nan(f64), 1, false, &diag));
 }
 
 test "cylinder: two half-faces with seams and pcurves, two caps, the checker and the bounds" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var b = try primitives.cylinder(testing.allocator, tol, 2, 5, true, &diag);
+    var b = try primitives.cylinder(talloc.allocator(), tol, 2, 5, true, &diag);
     defer b.deinit();
     try expectCounts(&b, 4, 6, 4, 4);
     try expectValid(&b);
@@ -155,9 +156,9 @@ test "cylinder: two half-faces with seams and pcurves, two caps, the checker and
 }
 
 test "sphere: two hemispheres, one meridian circle in two halves, a degenerate edge per pole per face" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var b = try primitives.sphere(testing.allocator, tol, 3, &diag);
+    var b = try primitives.sphere(talloc.allocator(), tol, 3, &diag);
     defer b.deinit();
     try expectCounts(&b, 2, 6, 2, 2);
     try expectValid(&b);
@@ -177,13 +178,13 @@ test "sphere: two hemispheres, one meridian circle in two halves, a degenerate e
     try testing.expectEqual(@as(usize, 2), seams);
     for (b.loops.items, 0..) |_, i| try testing.expect(try loopAreaUv(&b, types.LoopIndex.of(i)) > 0);
     for (b.coedges.items) |c| try testing.expect(!c.pcurve.isNone());
-    try testing.expectError(error.InvalidInput, primitives.sphere(testing.allocator, tol, 0, &diag));
+    try testing.expectError(error.InvalidInput, primitives.sphere(talloc.allocator(), tol, 0, &diag));
 }
 
 test "cone: two half-faces and caps; an apex is a degenerate edge per face; equal radii are the cylinder" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var frustum = try primitives.cone(testing.allocator, tol, 2, 1, 3, false, &diag);
+    var frustum = try primitives.cone(talloc.allocator(), tol, 2, 1, 3, false, &diag);
     defer frustum.deinit();
     try expectCounts(&frustum, 4, 6, 4, 4);
     try expectValid(&frustum);
@@ -197,7 +198,7 @@ test "cone: two half-faces and caps; an apex is a degenerate edge per face; equa
     const n = frustum.geometry.surface(frustum.faces.items[0].surface).normal(0, 0);
     try testing.expect(n[0] > 0 and n[2] > 0);
 
-    var apex_up = try primitives.cone(testing.allocator, tol, 2, 0, 3, true, &diag);
+    var apex_up = try primitives.cone(talloc.allocator(), tol, 2, 0, 3, true, &diag);
     defer apex_up.deinit();
     try expectCounts(&apex_up, 3, 6, 3, 3);
     try expectValid(&apex_up);
@@ -209,7 +210,7 @@ test "cone: two half-faces and caps; an apex is a degenerate edge per face; equa
     try testing.expectEqual(@as(usize, 2), degenerate);
     for (apex_up.loops.items, 0..) |_, i| try testing.expect(try loopAreaUv(&apex_up, types.LoopIndex.of(i)) > 0);
 
-    var apex_down = try primitives.cone(testing.allocator, tol, 0, 2, 3, false, &diag);
+    var apex_down = try primitives.cone(talloc.allocator(), tol, 0, 2, 3, false, &diag);
     defer apex_down.deinit();
     try expectCounts(&apex_down, 3, 6, 3, 3);
     try expectValid(&apex_down);
@@ -217,18 +218,18 @@ test "cone: two half-faces and caps; an apex is a degenerate edge per face; equa
     try expectVec(.{ -2, -2, 0 }, dbox.min, 1e-12);
     try expectVec(.{ 2, 2, 3 }, dbox.max, 1e-12);
 
-    var same = try primitives.cone(testing.allocator, tol, 2, 2, 3, false, &diag);
+    var same = try primitives.cone(talloc.allocator(), tol, 2, 2, 3, false, &diag);
     defer same.deinit();
     try testing.expectEqual(@as(usize, 1), same.geometry.cylinders.items.len);
-    try testing.expectError(error.InvalidInput, primitives.cone(testing.allocator, tol, 0, 0, 3, false, &diag));
-    try testing.expectError(error.InvalidInput, primitives.cone(testing.allocator, tol, -1, 2, 3, false, &diag));
-    try testing.expectError(error.InvalidInput, primitives.cone(testing.allocator, tol, 1, 2, 0, false, &diag));
+    try testing.expectError(error.InvalidInput, primitives.cone(talloc.allocator(), tol, 0, 0, 3, false, &diag));
+    try testing.expectError(error.InvalidInput, primitives.cone(talloc.allocator(), tol, -1, 2, 3, false, &diag));
+    try testing.expectError(error.InvalidInput, primitives.cone(talloc.allocator(), tol, 1, 2, 0, false, &diag));
 }
 
 test "torus: four faces over the two periods, eight arcs, the checker, the bounds" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var b = try primitives.torus(testing.allocator, tol, 5, 2, &diag);
+    var b = try primitives.torus(talloc.allocator(), tol, 5, 2, &diag);
     defer b.deinit();
     try expectCounts(&b, 4, 8, 4, 4);
     try expectValid(&b);
@@ -245,14 +246,14 @@ test "torus: four faces over the two periods, eight arcs, the checker, the bound
         try testing.expect(partner != .none);
         try testing.expect(b.coedge(partner).same_sense != b.coedge(e.coedge).same_sense);
     }
-    try testing.expectError(error.InvalidInput, primitives.torus(testing.allocator, tol, 2, 2, &diag));
-    try testing.expectError(error.InvalidInput, primitives.torus(testing.allocator, tol, 2, -1, &diag));
+    try testing.expectError(error.InvalidInput, primitives.torus(talloc.allocator(), tol, 2, 2, &diag));
+    try testing.expectError(error.InvalidInput, primitives.torus(talloc.allocator(), tol, 2, -1, &diag));
 }
 
 test "sketches: a square, an exact circle, a polygon turned around, polygons with a hole" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var sq = try primitives.square(testing.allocator, tol, 4, 2, true, &diag);
+    var sq = try primitives.square(talloc.allocator(), tol, 4, 2, true, &diag);
     defer sq.deinit();
     try testing.expectEqual(@import("../topology/body.zig").Kind.sheet, sq.kind);
     try expectCounts(&sq, 4, 4, 1, 1);
@@ -261,7 +262,7 @@ test "sketches: a square, an exact circle, a polygon turned around, polygons wit
     try expectVec(.{ -2, -1, 0 }, sbox.min, 1e-12);
     try expectVec(.{ 2, 1, 0 }, sbox.max, 1e-12);
 
-    var ci = try primitives.circle(testing.allocator, tol, 3, &diag);
+    var ci = try primitives.circle(talloc.allocator(), tol, 3, &diag);
     defer ci.deinit();
     try expectCounts(&ci, 2, 2, 1, 1);
     try expectValid(&ci);
@@ -272,7 +273,7 @@ test "sketches: a square, an exact circle, a polygon turned around, polygons wit
 
     // A clockwise triangle is turned around
     const cw = [_]vec.Vec2{ .{ 0, 0 }, .{ 0, 1 }, .{ 1, 0 } };
-    var tri = try primitives.polygon(testing.allocator, tol, &cw, &diag);
+    var tri = try primitives.polygon(talloc.allocator(), tol, &cw, &diag);
     defer tri.deinit();
     try expectValid(&tri);
     try testing.expect(try loopAreaUv(&tri, types.LoopIndex.of(0)) > 0);
@@ -280,7 +281,7 @@ test "sketches: a square, an exact circle, a polygon turned around, polygons wit
     // A square with a square hole: the hole clockwise
     const outer = [_]vec.Vec2{ .{ -10, -10 }, .{ 10, -10 }, .{ 10, 10 }, .{ -10, 10 } };
     const inner = [_]vec.Vec2{ .{ -5, -5 }, .{ -5, 5 }, .{ 5, 5 }, .{ 5, -5 } };
-    var holed = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &outer, &inner }, &diag);
+    var holed = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &.{ &outer, &inner }, &diag);
     defer holed.deinit();
     try expectCounts(&holed, 8, 8, 1, 2);
     try expectValid(&holed);
@@ -294,27 +295,27 @@ test "sketches: a square, an exact circle, a polygon turned around, polygons wit
     // overlay welds points within the zone as a set, the audit of 2026-12-07, W2)
     const clean = [_]vec.Vec2{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 3 } };
     const written_closed = [_]vec.Vec2{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 0 + 1e-7 }, .{ 4, 3 }, .{ 0, 0 } };
-    var a = try primitives.polygon(testing.allocator, tol, &clean, &diag);
+    var a = try primitives.polygon(talloc.allocator(), tol, &clean, &diag);
     defer a.deinit();
-    var b = try primitives.polygon(testing.allocator, tol, &written_closed, &diag);
+    var b = try primitives.polygon(talloc.allocator(), tol, &written_closed, &diag);
     defer b.deinit();
     const moved = [_]vec.Vec2{ .{ 0, 0 }, .{ 4, 0 + 0.5e-7 }, .{ 4, 3 } };
-    var c = try primitives.polygon(testing.allocator, tol, &moved, &diag);
+    var c = try primitives.polygon(talloc.allocator(), tol, &moved, &diag);
     defer c.deinit();
-    try testing.expectEqual(try body_json.hash(testing.allocator, &c), try body_json.hash(testing.allocator, &b));
+    try testing.expectEqual(try body_json.hash(talloc.allocator(), &c), try body_json.hash(talloc.allocator(), &b));
     try testing.expectEqual(a.counts(), b.counts());
     // Refusals
-    try testing.expectError(error.InvalidInput, primitives.polygon(testing.allocator, tol, &.{ .{ 0, 0 }, .{ 1, 0 } }, &diag));
-    try testing.expectError(error.Degenerate, primitives.polygon(testing.allocator, tol, &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 0 }, .{ 0, 0 } }, &diag));
-    try testing.expectError(error.InvalidInput, primitives.circle(testing.allocator, tol, -1, &diag));
+    try testing.expectError(error.InvalidInput, primitives.polygon(talloc.allocator(), tol, &.{ .{ 0, 0 }, .{ 1, 0 } }, &diag));
+    try testing.expectError(error.Degenerate, primitives.polygon(talloc.allocator(), tol, &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 0 }, .{ 0, 0 } }, &diag));
+    try testing.expectError(error.InvalidInput, primitives.circle(talloc.allocator(), tol, -1, &diag));
 }
 
 test "polyhedron: a pyramid, the checker, and refusals of bad indices and open shells" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const pts = [_]Vec3{ .{ 0, 0, 0 }, .{ 10, 0, 0 }, .{ 10, 10, 0 }, .{ 0, 10, 0 }, .{ 5, 5, 10 } };
     const tris = [_][3]u32{ .{ 0, 3, 2 }, .{ 0, 2, 1 }, .{ 0, 1, 4 }, .{ 1, 2, 4 }, .{ 2, 3, 4 }, .{ 3, 0, 4 } };
-    var p = try primitives.polyhedron(testing.allocator, tol, &pts, &tris, &diag);
+    var p = try primitives.polyhedron(talloc.allocator(), tol, &pts, &tris, &diag);
     defer p.deinit();
     try expectCounts(&p, 5, 9, 6, 6);
     try expectValid(&p);
@@ -322,8 +323,8 @@ test "polyhedron: a pyramid, the checker, and refusals of bad indices and open s
     try testing.expectEqual(@as(usize, 5), p.geometry.planes.items.len);
     for (p.loops.items, 0..) |_, i| try testing.expect(try loopAreaUv(&p, types.LoopIndex.of(i)) > 0);
     const bad = [_][3]u32{.{ 0, 1, 9 }};
-    try testing.expectError(error.InvalidInput, primitives.polyhedron(testing.allocator, tol, &pts, &bad, &diag));
-    try testing.expectError(error.NotValid, primitives.polyhedron(testing.allocator, tol, &pts, tris[0..3], &diag));
+    try testing.expectError(error.InvalidInput, primitives.polyhedron(talloc.allocator(), tol, &pts, &bad, &diag));
+    try testing.expectError(error.NotValid, primitives.polyhedron(talloc.allocator(), tol, &pts, tris[0..3], &diag));
     try testing.expect(diag.failures() >= 2);
 }
 
@@ -332,7 +333,7 @@ test "polyhedron: a corner listed twice, at one place or within the zone, is one
     // of the apex unsewn ("an edge has not one or two coedges"). The interner decides the
     // copies are one point; one vertex per point record carries that. Turned, mirrored in
     // x, y and z (triangles reversed), moved 3e5 out.
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const tris = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 1, 2, 4 }, .{ 2, 0, 4 } };
     const c = @cos(0.7);
@@ -352,7 +353,7 @@ test "polyhedron: a corner listed twice, at one place or within the zone, is one
         const det = vec.dot(mv.m[0], vec.cross(mv.m[1], mv.m[2]));
         var turned = tris;
         if (det < 0) for (&turned) |*t| std.mem.swap(u32, &t[1], &t[2]);
-        var b = try primitives.polyhedron(testing.allocator, tol, &pts, &turned, &diag);
+        var b = try primitives.polyhedron(talloc.allocator(), tol, &pts, &turned, &diag);
         defer b.deinit();
         try expectCounts(&b, 4, 6, 4, 4);
         try expectValid(&b);
@@ -361,19 +362,19 @@ test "polyhedron: a corner listed twice, at one place or within the zone, is one
     // A triangle two of whose corners are the welded copies collapses: refused, named
     const pts = [_]Vec3{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 }, .{ 1e-7, 0, 1 } };
     const collapsed = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 1, 2, 3 }, .{ 2, 0, 3 }, .{ 0, 3, 4 } };
-    try testing.expectError(error.Degenerate, primitives.polyhedron(testing.allocator, tol, &pts, &collapsed, &diag));
+    try testing.expectError(error.Degenerate, primitives.polyhedron(talloc.allocator(), tol, &pts, &collapsed, &diag));
     try testing.expectEqual(diagnostics_mod.Code.edge_too_short, diag.first().?.code);
 }
 
 test "hull: a cube's corners with interior points give the cube; two cubes give their hull" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var pts = std.ArrayList(Vec3).empty;
-    defer pts.deinit(testing.allocator);
-    for ([_]f64{ 0, 10 }) |x| for ([_]f64{ 0, 10 }) |y| for ([_]f64{ 0, 10 }) |z| try pts.append(testing.allocator, .{ x, y, z });
-    try pts.append(testing.allocator, .{ 5, 5, 5 });
-    try pts.append(testing.allocator, .{ 2, 3, 4 });
-    var h = try hull.hull(testing.allocator, tol, pts.items, &diag);
+    defer pts.deinit(talloc.allocator());
+    for ([_]f64{ 0, 10 }) |x| for ([_]f64{ 0, 10 }) |y| for ([_]f64{ 0, 10 }) |z| try pts.append(talloc.allocator(), .{ x, y, z });
+    try pts.append(talloc.allocator(), .{ 5, 5, 5 });
+    try pts.append(talloc.allocator(), .{ 2, 3, 4 });
+    var h = try hull.hull(talloc.allocator(), tol, pts.items, &diag);
     defer h.deinit();
     try expectValid(&h);
     // The cube's faces, one for each plane its triangles were given
@@ -384,16 +385,16 @@ test "hull: a cube's corners with interior points give the cube; two cubes give 
     try expectVec(.{ 0, 0, 0 }, box.min, 1e-12);
     try expectVec(.{ 10, 10, 10 }, box.max, 1e-12);
     // Two cubes 20 apart: a 30 × 10 × 10 box
-    for (0..8) |i| try pts.append(testing.allocator, vec.add(pts.items[i], .{ 20, 0, 0 }));
-    var two = try hull.hull(testing.allocator, tol, pts.items, &diag);
+    for (0..8) |i| try pts.append(talloc.allocator(), vec.add(pts.items[i], .{ 20, 0, 0 }));
+    var two = try hull.hull(talloc.allocator(), tol, pts.items, &diag);
     defer two.deinit();
     try expectValid(&two);
     try testing.expectEqual(@as(usize, 8), two.counts().vertices);
     const tbox = try bbox.bodyBounds(&two);
     try expectVec(.{ 30, 10, 10 }, tbox.max, 1e-12);
     // Coplanar or too few points
-    try testing.expectError(error.Degenerate, hull.hull(testing.allocator, tol, &.{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 1, 1, 0 } }, &diag));
-    try testing.expectError(error.Degenerate, hull.hull(testing.allocator, tol, pts.items[0..3], &diag));
+    try testing.expectError(error.Degenerate, hull.hull(talloc.allocator(), tol, &.{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 1, 1, 0 } }, &diag));
+    try testing.expectError(error.Degenerate, hull.hull(talloc.allocator(), tol, pts.items[0..3], &diag));
 }
 
 test "hull: faces by the interner's plane records, points by its point records: a flat tetrahedron, a cube with points within the zone of it" {
@@ -401,9 +402,9 @@ test "hull: faces by the interner's plane records, points by its point records: 
     // opposite edges are 1.5e-5 apart: its upper faces, 1.5e-5 apart at their far corners,
     // were one face by the hull's own coplanarity test and two plane records by the
     // interner's, and the fans did not sew
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var flat = try hull.hull(testing.allocator, tol, &.{ .{ -1, 0, 0 }, .{ 1, 0, 0 }, .{ 0, -1, 1.5e-5 }, .{ 0, 1, 1.5e-5 } }, &diag);
+    var flat = try hull.hull(talloc.allocator(), tol, &.{ .{ -1, 0, 0 }, .{ 1, 0, 0 }, .{ 0, -1, 1.5e-5 }, .{ 0, 1, 1.5e-5 } }, &diag);
     defer flat.deinit();
     try expectValid(&flat);
     try testing.expectEqual(@as(usize, 4), flat.counts().faces);
@@ -412,12 +413,12 @@ test "hull: faces by the interner's plane records, points by its point records: 
     // its edges' middles: within the zone, the top's plane and the corner's point; on its
     // edges, the lines of their neighbours. The cube, its eight corners and six faces
     var pts = std.ArrayList(Vec3).empty;
-    defer pts.deinit(testing.allocator);
-    for ([_]f64{ 0, 10 }) |x| for ([_]f64{ 0, 10 }) |y| for ([_]f64{ 0, 10 }) |z| try pts.append(testing.allocator, .{ x, y, z });
-    try pts.append(testing.allocator, .{ 5, 5, 10 + 1e-7 });
-    try pts.append(testing.allocator, .{ 10 + 1e-7, 10, 10 });
-    for ([_]Vec3{ .{ 5, 0, 0 }, .{ 10, 5, 0 }, .{ 0, 0, 5 }, .{ 10, 10, 5 } }) |p| try pts.append(testing.allocator, p);
-    var cube = try hull.hull(testing.allocator, tol, pts.items, &diag);
+    defer pts.deinit(talloc.allocator());
+    for ([_]f64{ 0, 10 }) |x| for ([_]f64{ 0, 10 }) |y| for ([_]f64{ 0, 10 }) |z| try pts.append(talloc.allocator(), .{ x, y, z });
+    try pts.append(talloc.allocator(), .{ 5, 5, 10 + 1e-7 });
+    try pts.append(talloc.allocator(), .{ 10 + 1e-7, 10, 10 });
+    for ([_]Vec3{ .{ 5, 0, 0 }, .{ 10, 5, 0 }, .{ 0, 0, 5 }, .{ 10, 10, 5 } }) |p| try pts.append(talloc.allocator(), p);
+    var cube = try hull.hull(talloc.allocator(), tol, pts.items, &diag);
     defer cube.deinit();
     try expectValid(&cube);
     try testing.expectEqual(@as(usize, 8), cube.counts().vertices);
@@ -425,11 +426,11 @@ test "hull: faces by the interner's plane records, points by its point records: 
     try testing.expectEqual(@as(usize, 6), cube.counts().faces);
     try testing.expectApproxEqAbs(@as(f64, 1000), (try mass.mass(&cube, .{}, &diag)).volume, 1e-4);
     // All within the zone of one plane: no solid
-    try testing.expectError(error.Degenerate, hull.hull(testing.allocator, tol, &.{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 1, 1, 5e-6 } }, &diag));
+    try testing.expectError(error.Degenerate, hull.hull(talloc.allocator(), tol, &.{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 1, 1, 5e-6 } }, &diag));
 }
 
 test "outlines: a rounded rectangle, a stadium, a circle as two arcs and a major arc, exact; refusals" {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     // A 4 by 2 rectangle with its corners rounded to a half, counter-clockwise from the
     // bottom edge: area 8 − (4 − π) r²
@@ -444,7 +445,7 @@ test "outlines: a rounded rectangle, a stadium, a circle as two arcs and a major
         .{ .a = .{ 0, 1.5 }, .b = .{ 0, 0.5 } },
         .{ .a = .{ 0, 0.5 }, .b = .{ 0.5, 0 }, .arc = Arc{ .c = .{ 0.5, 0.5 }, .r = 0.5, .ccw = true } },
     };
-    var rect = try primitives.outlines(testing.allocator, tol, &.{&rounded}, &diag);
+    var rect = try primitives.outlines(talloc.allocator(), tol, &.{&rounded}, &diag);
     defer rect.deinit();
     try expectCounts(&rect, 8, 8, 1, 1);
     try expectValid(&rect);
@@ -460,7 +461,7 @@ test "outlines: a rounded rectangle, a stadium, a circle as two arcs and a major
         .{ .a = .{ 4, 2 }, .b = .{ 4, 0 }, .arc = Arc{ .c = .{ 4, 1 }, .r = 1, .ccw = false } },
         .{ .a = .{ 4, 0 }, .b = .{ 0, 0 } },
     };
-    var slot = try primitives.outlines(testing.allocator, tol, &.{&stadium}, &diag);
+    var slot = try primitives.outlines(talloc.allocator(), tol, &.{&stadium}, &diag);
     defer slot.deinit();
     // The right arc crosses its circle's seam (the point to +x of the centre), so it is
     // two edges meeting there: no edge's range leaves its circle's period (D7)
@@ -472,7 +473,7 @@ test "outlines: a rounded rectangle, a stadium, a circle as two arcs and a major
         .{ .a = .{ 3, 0 }, .b = .{ -3, 0 }, .arc = Arc{ .c = .{ 0, 0 }, .r = 3, .ccw = true } },
         .{ .a = .{ -3, 0 }, .b = .{ 3, 0 }, .arc = Arc{ .c = .{ 0, 0 }, .r = 3, .ccw = true } },
     };
-    var disc = try primitives.outlines(testing.allocator, tol, &.{&halves}, &diag);
+    var disc = try primitives.outlines(talloc.allocator(), tol, &.{&halves}, &diag);
     defer disc.deinit();
     try expectCounts(&disc, 2, 2, 1, 1);
     try expectValid(&disc);
@@ -487,7 +488,7 @@ test "outlines: a rounded rectangle, a stadium, a circle as two arcs and a major
         .{ .a = .{ 0, 0 }, .b = .{ 2, 0 } },
         .{ .a = .{ 2, 0 }, .b = .{ 0, 0 }, .arc = Arc{ .c = .{ 1, -0.5 }, .r = @sqrt(r2), .ccw = true } },
     };
-    var bite = try primitives.outlines(testing.allocator, tol, &.{&minor}, &diag);
+    var bite = try primitives.outlines(talloc.allocator(), tol, &.{&minor}, &diag);
     defer bite.deinit();
     try expectValid(&bite);
     try testing.expectApproxEqRel(segment, try areaOf(&bite), 1e-9);
@@ -495,7 +496,7 @@ test "outlines: a rounded rectangle, a stadium, a circle as two arcs and a major
         .{ .a = .{ 0, 0 }, .b = .{ 2, 0 } },
         .{ .a = .{ 2, 0 }, .b = .{ 0, 0 }, .arc = Arc{ .c = .{ 1, -0.5 }, .r = @sqrt(r2), .ccw = false } },
     };
-    var bitten = try primitives.outlines(testing.allocator, tol, &.{&major}, &diag);
+    var bitten = try primitives.outlines(talloc.allocator(), tol, &.{&major}, &diag);
     defer bitten.deinit();
     try expectValid(&bitten);
     try testing.expectApproxEqRel(PI * r2 - segment, try areaOf(&bitten), 1e-9);
@@ -506,7 +507,7 @@ test "outlines: a rounded rectangle, a stadium, a circle as two arcs and a major
         .{ .a = .{ 9, 7 }, .b = .{ -5, 7 } },
         .{ .a = .{ -5, 7 }, .b = .{ -5, -5 } },
     };
-    var framed = try primitives.outlines(testing.allocator, tol, &.{ &frame, &stadium }, &diag);
+    var framed = try primitives.outlines(talloc.allocator(), tol, &.{ &frame, &stadium }, &diag);
     defer framed.deinit();
     try expectCounts(&framed, 9, 9, 1, 2);
     try expectValid(&framed);
@@ -514,31 +515,31 @@ test "outlines: a rounded rectangle, a stadium, a circle as two arcs and a major
     // Refusals: an edge ending off the next one's start, an arc's end off its circle, a
     // radius that is not positive, outlines of no area
     const unchained = [_]primitives.OutlineEdge{ .{ .a = .{ 0, 0 }, .b = .{ 1, 0 } }, .{ .a = .{ 2, 0 }, .b = .{ 0, 1 } }, .{ .a = .{ 0, 1 }, .b = .{ 0, 0 } } };
-    try testing.expectError(error.InvalidInput, primitives.outlines(testing.allocator, tol, &.{&unchained}, &diag));
+    try testing.expectError(error.InvalidInput, primitives.outlines(talloc.allocator(), tol, &.{&unchained}, &diag));
     const off_circle = [_]primitives.OutlineEdge{ .{ .a = .{ 0, 0 }, .b = .{ 2, 0 } }, .{ .a = .{ 2, 0 }, .b = .{ 0, 0 }, .arc = Arc{ .c = .{ 1, 0 }, .r = 0.9, .ccw = true } } };
-    try testing.expectError(error.InvalidInput, primitives.outlines(testing.allocator, tol, &.{&off_circle}, &diag));
+    try testing.expectError(error.InvalidInput, primitives.outlines(talloc.allocator(), tol, &.{&off_circle}, &diag));
     const no_radius = [_]primitives.OutlineEdge{ .{ .a = .{ 0, 0 }, .b = .{ 2, 0 } }, .{ .a = .{ 2, 0 }, .b = .{ 0, 0 }, .arc = Arc{ .c = .{ 1, 0 }, .r = 0, .ccw = true } } };
-    try testing.expectError(error.InvalidInput, primitives.outlines(testing.allocator, tol, &.{&no_radius}, &diag));
+    try testing.expectError(error.InvalidInput, primitives.outlines(talloc.allocator(), tol, &.{&no_radius}, &diag));
     const flat = [_]primitives.OutlineEdge{ .{ .a = .{ 0, 0 }, .b = .{ 2, 0 } }, .{ .a = .{ 2, 0 }, .b = .{ 0, 0 } } };
-    try testing.expectError(error.Degenerate, primitives.outlines(testing.allocator, tol, &.{&flat}, &diag));
-    try testing.expectError(error.InvalidInput, primitives.outlines(testing.allocator, tol, &.{}, &diag));
+    try testing.expectError(error.Degenerate, primitives.outlines(talloc.allocator(), tol, &.{&flat}, &diag));
+    try testing.expectError(error.InvalidInput, primitives.outlines(talloc.allocator(), tol, &.{}, &diag));
 }
 
 test "polyhedron: two tetrahedra meeting at a vertex, a face of each on one plane facing opposite ways" {
     // The plane record is shared by coplanar triangles; the one facing against its
     // normal took its sense from it and its loop ran backwards (the checker's
     // loop_winding), found when the shell grades were tested
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const pts = [_]Vec3{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 }, .{ -1, 0, 0 }, .{ 0, -1, 0 }, .{ 0, 0, -1 } };
     const tris = [_][3]u32{
         .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 0, 3, 2 }, .{ 1, 2, 3 },
         .{ 0, 4, 5 }, .{ 0, 6, 4 }, .{ 0, 5, 6 }, .{ 4, 6, 5 },
     };
-    var pair = try primitives.polyhedron(testing.allocator, tol, &pts, &tris, &diag);
+    var pair = try primitives.polyhedron(talloc.allocator(), tol, &pts, &tris, &diag);
     defer pair.deinit();
-    var report = try check.run(testing.allocator, &pair, .geometric);
-    defer report.deinit(testing.allocator);
+    var report = try check.run(talloc.allocator(), &pair, .geometric);
+    defer report.deinit(talloc.allocator());
     try testing.expect(report.ok());
     try testing.expectApproxEqAbs(@as(f64, 2.0 / 6.0), (try mass.mass(&pair, .{}, &diag)).volume, 1e-12);
 }
@@ -569,29 +570,29 @@ test "polyhedron and hull: a tetrahedron lower than the intersection tolerance i
     // Its sides lie in its base's plane within the tolerance: faces on each other, which a
     // boolean refuses of its result and of its operands (find bd's tetrahedron, made by the
     // constructors directly)
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
         const triangles = lowTriangles(mirrored);
         for (LOW_THIN) |rise| {
             errdefer std.debug.print("rise {d} zones, quarter turns {d}, mirrored {}\n", .{ rise, quarter, mirrored });
             const points = lowPoints(rise, quarter, mirrored);
-            try testing.expectError(error.Degenerate, primitives.polyhedron(testing.allocator, tol, &points, &triangles, &diag));
+            try testing.expectError(error.Degenerate, primitives.polyhedron(talloc.allocator(), tol, &points, &triangles, &diag));
             try testing.expectEqual(.below_feature_size, diag.first().?.code);
             diag.deinit();
-            diag = Diagnostics.init(testing.allocator);
-            try testing.expectError(error.Degenerate, hull.hull(testing.allocator, tol, &points, &diag));
+            diag = Diagnostics.init(talloc.allocator());
+            try testing.expectError(error.Degenerate, hull.hull(talloc.allocator(), tol, &points, &diag));
             try testing.expectEqual(.below_feature_size, diag.first().?.code);
             diag.deinit();
-            diag = Diagnostics.init(testing.allocator);
+            diag = Diagnostics.init(talloc.allocator());
         }
         for (LOW_APART) |rise| {
             errdefer std.debug.print("rise {d} zones, quarter turns {d}, mirrored {}: {any}\n", .{ rise, quarter, mirrored, diag.first() });
             const points = lowPoints(rise, quarter, mirrored);
-            var p = try primitives.polyhedron(testing.allocator, tol, &points, &triangles, &diag);
+            var p = try primitives.polyhedron(talloc.allocator(), tol, &points, &triangles, &diag);
             defer p.deinit();
             try expectValid(&p);
-            var h = try hull.hull(testing.allocator, tol, &points, &diag);
+            var h = try hull.hull(talloc.allocator(), tol, &points, &diag);
             defer h.deinit();
             try expectValid(&h);
         }
@@ -603,7 +604,7 @@ test "hull: two cubes nudged apart by less than the intersection tolerance give 
     // corners 1.73 zones apart are two points, and the hull's edge between them is shorter
     // than the checker allows; a body the input's sizes made, refused as such
     // (`Degenerate`), where it read as the kernel's fault (`NotValid`)
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (WELD_NUDGES) |d| {
         var pts: [16]Vec3 = undefined;
@@ -614,13 +615,13 @@ test "hull: two cubes nudged apart by less than the intersection tolerance give 
             n += 1;
         };
         errdefer std.debug.print("nudge {e}: {any}\n", .{ d, diag.first() });
-        if (hull.hull(testing.allocator, tol, &pts, &diag)) |h| {
+        if (hull.hull(talloc.allocator(), tol, &pts, &diag)) |h| {
             var made = h;
             defer made.deinit();
             try expectValid(&made);
         } else |e| try testing.expectEqual(error.Degenerate, e);
         diag.deinit();
-        diag = Diagnostics.init(testing.allocator);
+        diag = Diagnostics.init(talloc.allocator());
     }
 }
 
@@ -652,12 +653,12 @@ fn tiltedLune(radii: [2]f64, degrees: f64, turn: usize, mirrored: bool, diag: *D
         .{ .a = v, .b = p, .arc = .{ .c = at.place(a_centre, turn, mirrored), .r = radii[0], .ccw = !mirrored } },
         .{ .a = p, .b = v, .arc = .{ .c = at.place(b_centre, turn, mirrored), .r = radii[1], .ccw = mirrored } },
     };
-    return primitives.outlines(testing.allocator, tol, &.{&lune}, diag);
+    return primitives.outlines(talloc.allocator(), tol, &.{&lune}, diag);
 }
 
 /// The lune's outcome: made, or the code of the finding it was refused with.
 fn luneOutcome(radii: [2]f64, degrees: f64, turn: usize, mirrored: bool) !?diagnostics_mod.Code {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var sheet = tiltedLune(radii, degrees, turn, mirrored, &diag) catch |err| switch (err) {
         error.Degenerate, error.NotValid => return diag.findings.items[diag.findings.items.len - 1].code,
@@ -700,13 +701,13 @@ fn circleOutline(c: Vec2, r: f64, ccw: bool) [2]primitives.OutlineEdge {
 /// The disc with its hole on the ray at `degrees`, `at` from the centre, the hole's
 /// outline mirrored in the x axis when `mirrored`: made, or the code it was refused with.
 fn rimHoleOutcome(at: f64, degrees: f64, mirrored: bool) !?diagnostics_mod.Code {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const angle = degrees * PI / 180.0;
     const centre: Vec2 = .{ at * @cos(angle), if (mirrored) -at * @sin(angle) else at * @sin(angle) };
     const disc = circleOutline(.{ 0, 0 }, RIM_DISC, true);
     const hole = circleOutline(centre, RIM_HOLE, false);
-    var sheet = primitives.outlines(testing.allocator, tol, &.{ &disc, &hole }, &diag) catch |err| switch (err) {
+    var sheet = primitives.outlines(talloc.allocator(), tol, &.{ &disc, &hole }, &diag) catch |err| switch (err) {
         error.Degenerate, error.NotValid => return diag.findings.items[diag.findings.items.len - 1].code,
         else => return err,
     };
@@ -737,7 +738,7 @@ test "primitives: a disc with a round hole near its rim is made wherever round t
 /// in `cuts` edges (consecutive pieces of one circle are one edge but at a vertex another
 /// region touches). Turned and mirrored. Made, or the code it was refused with.
 fn cRingOutcome(sweep: f64, share: f64, cuts: usize, turn: usize, mirrored: bool) !?diagnostics_mod.Code {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const at = struct {
         fn polar(r: f64, degrees: f64) Vec2 {
@@ -779,7 +780,7 @@ fn cRingOutcome(sweep: f64, share: f64, cuts: usize, turn: usize, mirrored: bool
         for (0..3) |c| teeth[k - 1][c] = .{ .a = corners[c], .b = corners[(c + 1) % 3] };
         contours[k] = &teeth[k - 1];
     }
-    var sheet = primitives.outlines(testing.allocator, tol, contours[0..cuts], &diag) catch |err| switch (err) {
+    var sheet = primitives.outlines(talloc.allocator(), tol, contours[0..cuts], &diag) catch |err| switch (err) {
         error.Degenerate, error.NotValid => return diag.findings.items[diag.findings.items.len - 1].code,
         else => return err,
     };
@@ -797,6 +798,8 @@ fn cRingOutcome(sweep: f64, share: f64, cuts: usize, turn: usize, mirrored: bool
 }
 
 test "primitives: a C ring is made however many edges its inner arc is in, in every quarter turn, mirrored or not" {
+    talloc.begin();
+    defer talloc.end();
     // The audit of 2026-11-22: the checker took a loop's winding from the polygon of four
     // samples a coedge; an arc of 270° in one edge lost far more area to its chords than
     // the inner arc in two, and a ring 0.7 wide read as wound backwards (`loop_winding`)
@@ -810,9 +813,9 @@ test "primitives: a C ring is made however many edges its inner arc is in, in ev
 const HullOutcome = struct { made: bool, v: usize = 0, e: usize = 0, f: usize = 0, code: diagnostics_mod.Code = .empty_input };
 
 fn hullOutcome(points: []const Vec3) !HullOutcome {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    if (hull.hull(testing.allocator, tol, points, &diag)) |made| {
+    if (hull.hull(talloc.allocator(), tol, points, &diag)) |made| {
         var h = made;
         defer h.deinit();
         try expectValid(&h);
@@ -825,6 +828,8 @@ fn hullOutcome(points: []const Vec3) !HullOutcome {
 }
 
 test "hull: a box and a point a little over its top, the same hull in place and moved whole" {
+    talloc.begin();
+    defer talloc.end();
     const lifts = [_]f64{ 1e-13, 1e-10, 1e-8, 1e-7, 1e-6, 5e-6 };
     const places = [_][2]f64{ .{ 5, 5 }, .{ 5, 10 - 2e-5 }, .{ 10 - 2e-5, 10 - 2e-5 }, .{ 10 + 1e-3, 10 } };
     const moves = [_]Vec3{ .{ 0, 0, 0 }, .{ 3e5, 0, 0 }, .{ 0, 3e5, 0 }, .{ 0, 0, 3e5 }, .{ 3e5, 3e5, 3e5 }, .{ 1e6, -2e6, 3e6 } };

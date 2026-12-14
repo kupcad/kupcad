@@ -3264,6 +3264,8 @@ fn expectProbe(a: *const Body, b: *const Body) !void {
 }
 
 test "degeneracy: OCCT's D4 and C6 scaled until the neck and the spike are 2, 1 and ½ intersection tolerances: made and sound, or refused by type" {
+    talloc.begin();
+    defer talloc.end();
     // research/occt-tests.md §2 C: one geometry at several scales, the feature the
     // tolerance has to decide on shrinking past it: D4's neck between the bar's end and
     // the box's corner, C6's spike past the box's side
@@ -3282,6 +3284,8 @@ test "degeneracy: OCCT's D4 and C6 scaled until the neck and the spike are 2, 1 
 }
 
 test "degeneracy: OCCT's H7 thinned to 5, 3 and 1.5 intersection tolerances, the twin path on a sliver: made and sound, or refused alike either way round" {
+    talloc.begin();
+    defer talloc.end();
     // research/occt-tests.md §4 a (research-review item 2's open question): H7's bar,
     // whose top and bottom lie in the box's, as thin as a few tolerances, so its common
     // part with the box is a strip of coincident faces that thin
@@ -3294,6 +3298,8 @@ test "degeneracy: OCCT's H7 thinned to 5, 3 and 1.5 intersection tolerances, the
 }
 
 test "degeneracy: OCCT's spec case, a box 1e-6 and 1e-4 taller and deeper than the one it is joined to, united either way round" {
+    talloc.begin();
+    defer talloc.end();
     // After OCCT's `dox/specification/boolean_operations` §11a.1.1, case 2: a cube of 10
     // and the next box along x, 10 + δ high and deep. Within the zone (δ = 1e-6) the tops
     // and backs are one plane each (D28: the plane moving the faces least, here the two
@@ -3875,6 +3881,8 @@ fn expectSolidCounts(a: *const Body, b: *const Body, solids: usize, common: usiz
 }
 
 test "degeneracy: a wedge resting on its ridge in a plate's face, its face beside the plate's shallow to it within the angular tolerance or past it, touches the plate along the ridge where that face rises and cuts into it where it dips, mirrored or not, the ridge within the tolerance of the face or on it" {
+    talloc.begin();
+    defer talloc.end();
     // The targeted review of the places that take "in one plane" from the normals' angle
     // (2026-11-20, after bl): `classify.wedgeSide` reads the plate's face beside the
     // ridge, an edge of the wedge, with the wedge's shallow face "in the fragment's plane"
@@ -3906,6 +3914,8 @@ test "degeneracy: a wedge resting on its ridge in a plate's face, its face besid
 }
 
 test "degeneracy: a box's edge along a wedge's ridge, the wedge's face over the box's shallow to it within the angular tolerance or past it, or the box beside the ridge: they touch along the edge, or the wedge cuts into the box where its face dips" {
+    talloc.begin();
+    defer talloc.end();
     // The same review: both operands' edges on the ridge, so each one's faces are read
     // about the other's edge (`classify.wedgeSide`: the box's face under the wedge's
     // shallow one runs onto it, no side; the box's side and the wedge's steep face are
@@ -3928,6 +3938,8 @@ test "degeneracy: a box's edge along a wedge's ridge, the wedge's face over the 
 }
 
 test "degeneracy: two wedges ridge to ridge, their facing faces shallow to each other within the angular tolerance or past it, touch along the ridge with a gap between the faces, join where the faces are one plane, and cut into each other where they cross" {
+    talloc.begin();
+    defer talloc.end();
     // The same review: a wedge under y = 0 and one over it share the ridge, the lower's
     // top turned by the first angle and the upper's bottom by the second. The upper's
     // bottom the steeper, the two touch along the ridge, the faces the difference apart
@@ -3954,6 +3966,8 @@ test "degeneracy: two wedges ridge to ridge, their facing faces shallow to each 
 }
 
 test "degeneracy: a wedge's strip past the angular tolerance to a plate's face, its far edge within the tolerance of the face, is joined to the plate along the strip; its far edge past the tolerance, the wedge touches the plate along its ridge or cuts into it" {
+    talloc.begin();
+    defer talloc.end();
     // The same review, the two decisions the other way round: a strip 1e-3 wide from the
     // ridge, turned 0.018 (past the angular tolerance, 0.01414), has its far edge 1.8e-5
     // off the plate's face, within the tolerance, so the paves hold strip and face in one
@@ -3980,6 +3994,8 @@ test "degeneracy: a wedge's strip past the angular tolerance to a plate's face, 
 }
 
 test "degeneracy: a block notched down to an edge in a plate's face, the notch's floor shallow to the face within the angular tolerance or past it, is joined and cut with the floor over the face or under it" {
+    talloc.begin();
+    defer talloc.end();
     // The same review, a concave edge: the block holds the plate's face about the ridge
     // but for the notch over it, whose floor leaves the ridge the turn over the face (a
     // sliver of the block between them, which the block less the plate keeps as a solid of
@@ -4001,6 +4017,8 @@ test "degeneracy: a block notched down to an edge in a plate's face, the notch's
 }
 
 test "degeneracy: a keel in a plate's face, both faces of it shallow to the plate's within the angular tolerance or one past it, touches the plate where both rise, cuts into it either side where both dip, and through it where one does; a knife of two such faces lying on the plate is refused" {
+    talloc.begin();
+    defer talloc.end();
     // The same review, both faces of the edge "in the fragment's plane" by the angle: a
     // block's bottom creased along the ridge, each side leaving it at its own angle to the
     // plate's face (`classify.wedgeSide` tells no side of the plate's face either way
@@ -4278,6 +4296,8 @@ fn expectLipCases(cases: []const LipCase) !void {
 }
 
 test "degeneracy: a box on the top of a slab whose edge lies off the top's plane, over it or under it, is joined in the top's plane, refused where the plane or the edge alone holds it, and apart past both" {
+    talloc.begin();
+    defer talloc.end();
     // The targeted review after bn (2026-11-20): a boolean's result has corners up to the
     // tolerance off their own face's plane (D28), and every decision that takes a face's
     // corner for a point of its plane is asked here with one that is not. The top's
@@ -4292,6 +4312,8 @@ test "degeneracy: a box on the top of a slab whose edge lies off the top's plane
 }
 
 test "degeneracy: a box through the top of a slab whose edge lies off the top's plane, across the edge, along it and beside it, cuts the slab as the edge's own line has it" {
+    talloc.begin();
+    defer talloc.end();
     // The edge's line, not its foot in the top's plane, is what an edge of the box
     // passes within the tolerance of (edge–edge), and what a point of the top is on the
     // boundary by (`in_face.placeWithin`, measured in space); the section along it keeps
@@ -4302,6 +4324,8 @@ test "degeneracy: a box through the top of a slab whose edge lies off the top's 
 }
 
 test "degeneracy: an edge, a corner and a wedge on the edge of a slab that lies off its top's plane touch the slab along it, join it, or are refused where they are on the edge and off the plane" {
+    talloc.begin();
+    defer talloc.end();
     // A box's edge or a wedge's within the tolerance of the lifted edge is on it
     // (vertex–edge, a common block), and its corner at the edge's end is that corner
     // (vertex–vertex), whatever the top's plane: beside the slab two solids touching, over
@@ -4313,6 +4337,8 @@ test "degeneracy: an edge, a corner and a wedge on the edge of a slab that lies 
 }
 
 test "degeneracy: a box against the one corner of a slab's bottom that lies off the bottom's plane is joined, overlaps or touches at the corner as the bottom's plane has it, and is refused where the corner is past the tolerance inside it" {
+    talloc.begin();
+    defer talloc.end();
     // One corner off the plane, not an edge: no line of merged vertices for two parallel
     // faces to meet along, so a box's top 1e-4 past the corner and 2.8e-4 past the
     // bottom's plane overlaps the slab by that; a top the tolerance from the plane with
@@ -4361,6 +4387,8 @@ test "degeneracy: a slab whose edge lies off its top's plane is cut by planes at
 }
 
 test "degeneracy: what a boolean made of a slab whose edge lies off its top's plane is an operand of the next: cut across the edge, joined along it and joined under its bottom, then crossed by a bar" {
+    talloc.begin();
+    defer talloc.end();
     // A chain's third step: the lifted edge cut in two by a box through it, kept whole
     // under a box joined along it, and the bottom's corner under a box joined to the
     // bottom; then a bar across the whole of each, through the top and at the edge's
@@ -4608,6 +4636,8 @@ fn expectThroughSide(joined: *const Body, hull: *const Body, voids: usize) !void
 }
 
 test "degeneracy: a hull's corner within the tolerance of a side's plane and off the side, on the box's edge beside it, its edge crossing the side farther on, is cut by the side there" {
+    talloc.begin();
+    defer talloc.end();
     // The nightly's find (2026-11-20, locus_solids, bp), as it drew it: a box hollowed to
     // a wall 3 tolerances thick, joined with a plate whose side is 1e-4 inside the wall's
     // (one face, in the plate's plane, the wall's edges 1e-4 off it), then a hull whose
@@ -5450,6 +5480,8 @@ fn expectPairedEitherWay(a: *const Body, b: *const Body) !void {
 }
 
 test "degeneracy: an edge two faces hold across their planes, a side's two pieces and a hull face's slit, pairs each plane's uses" {
+    talloc.begin();
+    defer talloc.end();
     // The nightly's find on 1ade5090 (run 44955501203, 2026-11-21, locus_solids, ce), as
     // the solids fuzzer drew it: (a plate ∪ a wall) ∩ a hull. A section line 4.9e-4 long
     // crosses the wall's side y = 1 at 8° to it, the side's pieces either side of it, and
@@ -5543,6 +5575,8 @@ fn fuzzPlaced(shape: *const Body, axis: Vec3, turn: f64, scale: ?Vec3, move: Vec
 }
 
 test "degeneracy: a plate's edge along a hull's sloped face tilted under it, its height changing along the edge, is decided alike either way round" {
+    talloc.begin();
+    defer talloc.end();
     // The audit of 2026-11-22 drew this to reach a join of pieces of different gaps
     // (simplify.coverEdge after joinRun): the cover gives each piece of the plate's edge
     // the gap of its line's height at its own ends, and a run joined into one edge must
@@ -5954,6 +5988,8 @@ test "degeneracy: a tetrahedron's apex beside a hull's edge, its edges crossing 
 }
 
 test "degeneracy: crossings beside a corner are decided alike in every quarter turn and mirror, union and intersection either way round" {
+    talloc.begin();
+    defer talloc.end();
     for (SPUR_INSETS) |inset| for ([_]pipeline.Op{ .@"union", .intersection, .difference }) |op| {
         var outcome: ?Outcome = null;
         for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
@@ -6108,6 +6144,8 @@ test "degeneracy: two faces taken for one plane whose boundaries pass each other
 }
 
 test "degeneracy: a section piece running across the line its faces meet along shows no side, the chain decided moved whole" {
+    talloc.begin();
+    defer talloc.end();
     // The nightly's find on ff515852 (cz), as the fuzzer drew it: (box ∪ wall − hull) ∪
     // hull, moved whole. A section piece 5e-5 long at a tolerance of 2e-5, its two merged
     // vertices both within reach of both faces, ran across the line the faces meet along,
@@ -6211,6 +6249,8 @@ test "degeneracy: a section segment's middle outside one face and the tolerance 
 }
 
 test "degeneracy: two solids touching along a line through a face's centroid are one sound union, its shells counted clear of each other" {
+    talloc.begin();
+    defer talloc.end();
     // A locus_solids ReleaseSafe run's find on e83d2a0e (dk), as the fuzzer drew it: the
     // block (box − box) leaves touches the hull's face along its edge, laid in that face
     // as a slit through the face's centroid. The shells' count sampled the hull at that
@@ -6288,6 +6328,8 @@ fn fuzzBoxMovedPlaced() !Body {
 }
 
 test "degeneracy: a corner face whose edge ends a hair from its vertex measures alike mirrored, a sliver or not" {
+    talloc.begin();
+    defer talloc.end();
     // The equal-zone family of by (2026-11-22): the slab's corner triangle has a top edge,
     // the hull's, ending 1e-4 under the vertex it meets the box's edge at (D28: an edge
     // keeps its source's line). The checker's sliver measure walked each line short of
@@ -6401,6 +6443,8 @@ fn ownBlockSolids(nudge: Vec3, quarter: usize) ![2]Body {
 }
 
 test "degeneracy: a hull's base edge along a face it lies in, between ends merged onto it by their reach, cuts the face, so a pocket meeting it is refused" {
+    talloc.begin();
+    defer talloc.end();
     // The nightly's locus_solids find dn (2026-11-24): the last hull's base edge ran along
     // the running solid's face at x = 4, its ends merged onto the box's top edge 1.5e-5
     // off it across and along (2.1e-5, within their reach of 2.5e-5 by their gap of 5e-6).
@@ -6648,6 +6692,8 @@ fn carriedApex(y: f64, depth: f64) !Body {
 }
 
 test "degeneracy: a corner with a gap put on an edge between gapped ends, past the tolerance and the zone from the edge's line, gives the edge the rest, turned, mirrored, far and either way round" {
+    talloc.begin();
+    defer talloc.end();
     // Audit B's B23 (Leo 2026-11-28, audit step D): the paves put a vertex on an edge
     // within the tolerance, its gap and the edge's from the segment between the edge's
     // merged ends; the builder held it to the edge's line by its own gap alone, up to the
@@ -6699,6 +6745,8 @@ test "degeneracy: a corner with a gap put on an edge between gapped ends, past t
 }
 
 test "degeneracy: a union whose corner the paves carried past the tolerance and the zone off an edge's line moves as it is, every move of it, in place and every way" {
+    talloc.begin();
+    defer talloc.end();
     // The audit of 2026-12-06, E3: the builder puts the apex on the box's edge by the
     // apex's gap up to the zone and the rest on the edge's (`cover.carryLine`), and the
     // checker passes the union; a map re-measured every line edge's ends by the vertex's
@@ -6823,6 +6871,8 @@ fn carriedChain(move: *const mat.Affine, gaps: *[CARRIED_CHAIN.len][2]f64) !Body
 }
 
 test "degeneracy: gaps carried through a chain of booleans on gapped results stay bounded, in place, turned, mirrored and far" {
+    talloc.begin();
+    defer talloc.end();
     // Audit step D's guard (Leo 2026-11-28): a gap the paves accepted is carried, and the
     // bound on it (`gap_too_large`) is applied once, where it is accepted; no operation
     // grows a gap an earlier one left because it meets it again (OCCT's tolerances grow

@@ -532,6 +532,8 @@ fn ringOf(spec: []const Spec, out: []primitives.OutlineEdge) []const primitives.
 }
 
 test "hull: the fuzzer's chains (2026-12-11): a vertex on its arc's circle, tangent points kept as vertices, two circles crossing where an arc starts, a circle passing again, a circle on the line at the walk's direction or past it, round joins, circles touching at a vertex, a circle on the line behind" {
+    talloc.begin();
+    defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     // An arc's piece measured against the line from the arc before to a vertex on that
@@ -786,6 +788,8 @@ fn threeArcs(spec: *[3]Spec, m: *const Affine, diag: *Diagnostics) !?Body {
 }
 
 test "hull: rings of three arcs, as the chain fuzzer draws them, have one hull and one hull of the hull in every frame, holding the ring (find ja's family)" {
+    talloc.begin();
+    defer talloc.end();
     var prng = std.Random.DefaultPrng.init(RINGS_SEED);
     const random = prng.random();
     var checked: usize = 0;
@@ -831,6 +835,8 @@ test "hull: rings of three arcs, as the chain fuzzer draws them, have one hull a
 }
 
 test "hull: a run of one circle's arcs is one piece of the hull wherever a seam or a vertex of other edges splits it, and an element on the walk's line is taken by the tie, turned 45° and by 1e-9, 1e-6 and 1e-3, mirrored, out 1e3, 3e5 and 2e6, hulled again and in either order (finds ix, iy, iz, ja and jb)" {
+    talloc.begin();
+    defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     // The finds' sheets: a tangent landing at the vertex where a circle's arcs meet (ix), a
@@ -940,6 +946,8 @@ fn expectEndCase(end: Vec2, neighbour: Vec2, on_loop: bool, corner: Vec2) !void 
 }
 
 test "hull: an arc whose end vertex lies inside its circle, by the zone or a rounding, ends at its own end on the circle, a neighbour on the circle's tangent, between them, level with the vertex or under it, on its loop or another sheet's, turned, mirrored, far out, in either order and hulled again (find jj's family)" {
+    talloc.begin();
+    defer talloc.end();
     // Straight up from the disc's centre: the arc's own end is (0, 1) exactly, the vertex
     // the depth under it, the neighbour past it to the left
     for (END_DEPTHS) |depth| for (END_HEIGHTS) |height| for (END_ALONG) |along| for ([_]bool{ true, false }) |on_loop| {
@@ -991,6 +999,8 @@ fn expectBindCase(depth: f64, neighbour: Vec2, corner: bool) !void {
 }
 
 test "hull: a vertex near an arc's end binds to the arc only within the zone of the arc itself: outside its circle by half a zone or 0.9 inside the arc's range, on its end's radius or past its end, by 1.5, or inside the circle, turned, mirrored, far out, in either order and hulled again (find jk's family)" {
+    talloc.begin();
+    defer talloc.end();
     // Past an end the vertex is 2.5 zones and more from the arc's own end there: no point
     // of the arc, an element, and the walk takes its tangent to the arc. Within the range
     // or on the end's radius it is its height off the circle from the arc: within the zone

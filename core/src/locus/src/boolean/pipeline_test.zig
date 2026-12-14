@@ -839,6 +839,8 @@ pub fn shellKinds(body: *const Body) [2]usize {
 }
 
 test "containment: operands that meet nowhere are answered by the table as the general path answers them" {
+    talloc.begin();
+    defer talloc.end();
     var outer = try box(.{ 0, 0, 0 }, .{ 6, 6, 6 });
     defer outer.deinit();
     var inner = try box(.{ 2, 2, 2 }, .{ 3, 3, 3 });
@@ -885,6 +887,8 @@ test "containment: operands that meet nowhere are answered by the table as the g
 }
 
 test "boolean: classification by seams, then contagion, agrees with each fragment decided alone, and casts fewer rays" {
+    talloc.begin();
+    defer talloc.end();
     // research/truck.md §3: a component of fragments the other operand touches nowhere
     // takes its seams' class, or one ray's, a second ray checking it; the general path
     // alone (no table), with contagion and without, must give one result
@@ -1099,6 +1103,8 @@ fn expectIdentitiesMerged(a: *const Body, b: *const Body) !void {
 }
 
 test "boolean: operands of different tolerances merge to the larger: a 200 mm plate with 5 mm pegs, valid, the identities to the merged slab" {
+    talloc.begin();
+    defer talloc.end();
     // KupCAD's zone by size: the plate's 1e-4, a peg's 1e-5
     const plate_tol = Tolerance.fromSize(200);
     const peg_tol = Tolerance.fromSize(15);
@@ -1589,6 +1595,8 @@ test "pipeline: the top of a small box cut from a large plate has a point inside
 }
 
 test "pipeline: a small frame merged from two U-shaped halves keeps its outer loop first wherever it lies, mirrored, turned and either operand first" {
+    talloc.begin();
+    defer talloc.end();
     // Audit C6: the merged top's bridge removed, its outer loop and its hole told apart by
     // the checker's loop area, never by cross products of world coordinates
     for (C6_SIDES) |side| for (C6_PLACES) |at| for (C6_MIRRORS) |normal| for (C6_TURNS) |turn| for ([_]bool{ false, true }) |swap| {

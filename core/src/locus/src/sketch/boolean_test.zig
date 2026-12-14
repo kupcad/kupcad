@@ -908,6 +908,8 @@ test "even-odd fill of edges: an arc whose ends lie about its circle's seam is m
 }
 
 test "sketch booleans: two discs tangent inside, nearly one radius, in place, turned and moved whole, at two zones" {
+    talloc.begin();
+    defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for ([_]f64{ 1e-5, 1e-6 }) |zone| for ([_][2]f64{ .{ 10, 10.001 }, .{ 1e3, 1e3 + 0.01 }, .{ 1e4, 1e4 + 0.1 } }) |radii| for ([_]boolean.Op{ .@"union", .difference, .intersection }) |op| {
@@ -1153,6 +1155,8 @@ test "sketch booleans: a coordinate past the welder's grid is refused too_large_
 }
 
 test "even-odd fill: a side's pieces merge into the fewest edges, whatever the outline's start, direction, mirror, quarter turn or place (audit W, W1)" {
+    talloc.begin();
+    defer talloc.end();
     // Merged greedily from the cycle's first half-edge, the audit's side kept two edges at
     // one start of eight and one at the others, mirrored two at four starts: holding is
     // not hereditary (the whole side is one line while its first pieces are not), so where
@@ -1172,6 +1176,8 @@ test "even-odd fill: a side's pieces merge into the fewest edges, whatever the o
 }
 
 test "even-odd fill: a fine polygon no run's vertex fixes is decided over every start: as many edges started anywhere, mirrored and turned, or refused alike at a tie" {
+    talloc.begin();
+    defer talloc.end();
     // No vertex of the cycle stops a run, so no vertex can anchor the merge: the ways
     // through its point 0 decide it (`chain_runs.decideClosed`), never its first
     // half-edge (audit W, W1) nor its least point (W4)
@@ -1202,6 +1208,8 @@ test "even-odd fill: a fine polygon no run's vertex fixes is decided over every 
 }
 
 test "offset: corners of no join between a sheet's slightly bent pieces give one sheet whatever the outline's start or mirror (audit W, W6)" {
+    talloc.begin();
+    defer talloc.end();
     // Two offset ends within the zone get no join and the overlay welds them where it
     // meets them first; the welded vertex lies within the zone of the line through its
     // neighbours, merged into it whichever end was kept. The sheet offset is the outline
@@ -1295,6 +1303,8 @@ fn tentOutline(kind: @TypeOf(TENT_KINDS[0]), w: f64, start: usize, reversed: boo
 }
 
 test "even-odd fill: two ways of merging tied to rounding take their middle, alike started anywhere, reversed, mirrored, turned and far out; extruded, sliced and united soundly (Leo 2026-12-07)" {
+    talloc.begin();
+    defer talloc.end();
     // Fewest edges either way and as near their lines: a choice no measure makes. Refused,
     // a tent's ridge or a bevel at the zone was a sheet no longer (finds fi and ig's
     // tests); taken by the cycle's start, it followed the start. The two ridge points go
@@ -1338,6 +1348,8 @@ test "even-odd fill: two ways of merging tied to rounding take their middle, ali
 }
 
 test "offset: corners bevelled or capped at the zone, each join's merges tied, take their middles alike started anywhere, mirrored, turned and far out, or are refused alike with no vertex to start from (Leo 2026-12-07)" {
+    talloc.begin();
+    defer talloc.end();
     for (CORNER_SHAPES, 0..) |shape, which| for ([_]offset_mod.Join{ .bevel, .square }) |join| {
         var want: ?struct { edges: usize, area: f64 } = null;
         for (0..shape.len) |start| for ([_]bool{ false, true }) |reversed| for ([_]bool{ false, true }) |mirrored| for (0..4) |quarter| for (WAVY_SHIFTS) |shift| {

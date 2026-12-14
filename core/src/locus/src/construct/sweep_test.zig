@@ -796,6 +796,8 @@ fn placedSheet(sheet: *const Body, turn: usize, mirrored: bool, diag: *Diagnosti
 }
 
 test "extrude: a sheet with a strip or a gap past the zone and within the intersection tolerance across is refused below a solid's feature size, however it was made, turned or mirrored; past the tolerance it is swept" {
+    talloc.begin();
+    defer talloc.end();
     // The locus fuzzer's find (the session on 6f83a2ff, bv): an offset by two zones and an
     // intersection left a strip two zones wide and one long, its ends askew (3.4e-5 and
     // 2.8e-5, no edge shorter than a sheet may have). The sheet is sound: its edges meet
@@ -1061,6 +1063,8 @@ fn expectShortArcSwept(t: Tolerance, r: f64, length: f64) !void {
 }
 
 test "sweep: an arc piece sweeping less than the parametric tolerance is swept as itself, not as its whole circle" {
+    talloc.begin();
+    defer talloc.end();
     // The audit of 2026-11-22: the copy of a sheet's arc took its range from its ends'
     // angles and read an end no more than the parametric tolerance (1e-5, as radians) past
     // the start as the start again, a full turn: a piece 2.5e-5 long on a radius of 2.5,
@@ -1257,6 +1261,8 @@ fn seamUnion(tip: f64, seam_turn: f64, move: *const @import("../math/mat.zig").A
 }
 
 test "extrude and revolve: a disc united with a triangle whose tip lies between one and two zones from the seam sweeps a valid solid in every placement, the seam deciding nothing (Leo 2026-12-10)" {
+    talloc.begin();
+    defer talloc.end();
     // The union's arc is split at the circle's +x point (D7), a vertex the tip's height
     // from the tip; swept, its upright a seam of the side faces and the arcs at it one run.
     // Taken for features, the solids kept an arc from the tip's upright to the seam's,
@@ -1400,6 +1406,8 @@ test "revolve: a turn short of the full one by an opening within the zone at an 
 }
 
 test "revolve: a strip within the intersection tolerance across, turned about an axis across it, is refused below a solid's feature size, a full turn as a part one and its extrusion; past it made, in every frame (the audit of curved edges)" {
+    talloc.begin();
+    defer talloc.end();
     // A full turn's profile has no real vertex off the axis (each sweeps a circle whose
     // vertices are smooth) and no straight edge but its seams, and `overlap.nearest` took
     // straight edges only: a strip 1.5 zones wide across the axis swept two annuli within
@@ -1446,6 +1454,8 @@ test "revolve: a strip within the intersection tolerance across, turned about an
 }
 
 test "revolve: a half or a quarter disc whose arc is centred on the axis is a sphere's ball or half, turned fully or by π as by 1, its centre just past the zone or off the axis a torus's, in every frame (the audit of curved edges: the copy at π read on the profile's own circle the wrong way round)" {
+    talloc.begin();
+    defer talloc.end();
     // An arc centred on the axis, turned by π, lies on the profile's own circle the other
     // way round, which the interner keeps (a circle is the same either way round): the copy
     // read the kept record its own way, the quarter below the axis's foot on the far side

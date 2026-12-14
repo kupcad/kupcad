@@ -942,6 +942,8 @@ fn cuspSheet(share: f64, reach: f64, quarter: usize, mirrored: bool, as_hole: bo
 }
 
 test "tessellate: a short tighter arc tangent to a long flatter one at a cusp has its far vertex matched too, the sliver meshed and its extrusion closed in every quarter turn, mirrored or not, as a sheet or a hole" {
+    talloc.begin();
+    defer talloc.end();
     // The mesher audit (2026-11-22, finding 3): a tighter arc of radius 100 sweeping 7e-4
     // rad, its far vertex 2.2e-5 above a flatter arc of radius 1000 tangent to it at the
     // origin. The cusp matcher gave the flatter arc the tighter one's interior points'
@@ -960,6 +962,8 @@ test "tessellate: a short tighter arc tangent to a long flatter one at a cusp ha
 }
 
 test "tessellate: tighter arcs of a half, a tenth and a hundredth of a flatter one's radius, tangent to it at a cusp and ending at three tangent coordinates, are meshed and their extrusions closed in every quarter turn, mirrored or not" {
+    talloc.begin();
+    defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (CUSP_TIGHT_SHARES) |share| for (CUSP_TIGHT_REACHES) |reach| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
@@ -1073,6 +1077,8 @@ test "tessellate: an arc the flatter at one cusp and the tighter at its other en
 }
 
 test "tessellate: three arcs of one bulge on chords along one line, tangent in a chain at two cusps, in either ring order, are meshed and their extrusions closed in every quarter turn, mirrored or not" {
+    talloc.begin();
+    defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (CHAIN_PLACES) |places| for (CHAIN_BULGES) |bulge| for ([_]bool{ false, true }) |reversed| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
@@ -1087,6 +1093,8 @@ test "tessellate: three arcs of one bulge on chords along one line, tangent in a
 }
 
 test "tessellate: three tangent arcs on chords along one line, their points in other orders, an arc read as the tighter at one cusp before its other cusp adds points to it, are meshed and their extrusions closed in every quarter turn, mirrored or not" {
+    talloc.begin();
+    defer talloc.end();
     // The other order of find gw's: the cusp matcher reads a tighter arc in parameter order
     // whichever cusp comes first, the points it takes as the flatter at its other end in
     // its list already or not

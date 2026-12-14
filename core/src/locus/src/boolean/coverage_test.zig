@@ -15,6 +15,7 @@
 //! one per guard. (The fuzzer's finds and the other configurations are degeneracy_test.zig's.)
 
 const std = @import("std");
+const talloc = @import("../test_alloc.zig");
 const testing = std.testing;
 const vec = @import("../math/vec.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
@@ -127,11 +128,11 @@ const Coverage = struct {
 
     /// `op` of `a` and `b`, recorded: a result or a refusal, which `expect` names when given.
     fn boolean(self: *Coverage, a: *const Body, b: *const Body, op: select.Op, options: pipeline.Options, expect: ?Code) !void {
-        var diag = Diagnostics.init(testing.allocator);
+        var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
-        var report = pipeline.Report.init(testing.allocator);
+        var report = pipeline.Report.init(talloc.allocator());
         defer report.deinit();
-        if (pipeline.boolean(testing.allocator, a, b, op, options, &diag, &report)) |made| {
+        if (pipeline.boolean(talloc.allocator(), a, b, op, options, &diag, &report)) |made| {
             var result = made;
             result.deinit();
             try testing.expectEqual(@as(?Code, null), expect);
@@ -159,9 +160,9 @@ const Coverage = struct {
 // --- the cases of the refusal reasons ---
 
 fn notASolid(cov: *Coverage) !void {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var sheet = try primitives.square(testing.allocator, tol, 1, 1, false, &diag);
+    var sheet = try primitives.square(talloc.allocator(), tol, 1, 1, false, &diag);
     defer sheet.deinit();
     var b = try box(.{ 0, 0, 0 }, .{ 1, 1, 1 });
     defer b.deinit();
@@ -169,9 +170,9 @@ fn notASolid(cov: *Coverage) !void {
 }
 
 fn chainOfNone(cov: *Coverage) !void {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    try cov.refused(pipeline.chain(testing.allocator, &.{}, .@"union", .{}, &diag, null), &diag, .empty_input);
+    try cov.refused(pipeline.chain(talloc.allocator(), &.{}, .@"union", .{}, &diag, null), &diag, .empty_input);
 }
 
 fn badTolerance(cov: *Coverage) !void {
@@ -183,27 +184,27 @@ fn badTolerance(cov: *Coverage) !void {
 }
 
 fn cutNotFinite(cov: *Coverage) !void {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var a = try box(.{ 0, 0, 0 }, .{ 2, 2, 2 });
     defer a.deinit();
-    try cov.refused(trim.trimByPlane(testing.allocator, &a, .{ 0, 0, 1 }, std.math.nan(f64), .{}, &diag, null), &diag, .not_finite);
+    try cov.refused(trim.trimByPlane(talloc.allocator(), &a, .{ 0, 0, 1 }, std.math.nan(f64), .{}, &diag, null), &diag, .not_finite);
 }
 
 fn cutNormalOfNoLength(cov: *Coverage) !void {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var a = try box(.{ 0, 0, 0 }, .{ 2, 2, 2 });
     defer a.deinit();
-    try cov.refused(trim.trimByPlane(testing.allocator, &a, .{ 0, 0, 0 }, 1, .{}, &diag, null), &diag, .not_positive);
+    try cov.refused(trim.trimByPlane(talloc.allocator(), &a, .{ 0, 0, 0 }, 1, .{}, &diag, null), &diag, .not_positive);
 }
 
 fn curvedOperand(cov: *Coverage) !void {
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var a = try box(.{ 0, 0, 0 }, .{ 2, 2, 2 });
     defer a.deinit();
-    var c = try primitives.cylinder(testing.allocator, tol, 0.5, 3, false, &diag);
+    var c = try primitives.cylinder(talloc.allocator(), tol, 0.5, 3, false, &diag);
     defer c.deinit();
     try cov.boolean(&a, &c, .difference, .{}, .not_implemented);
 }
@@ -308,11 +309,11 @@ fn pinched(cov: *Coverage) !void {
 fn sliverResult(cov: *Coverage) !void {
     // A box cut 1.1 tolerances from an edge, the edge's side kept: a prism whose ends are
     // right triangles of an inradius under the zone
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var a = try box(.{ 0, 0, 0 }, .{ 1, 1, 1 });
     defer a.deinit();
-    try cov.refused(trim.trimByPlane(testing.allocator, &a, .{ 1, 0, -1 }, 1.0 / @sqrt(2.0) - 1.1 * tol.xsect, .{}, &diag, null), &diag, .sliver_face);
+    try cov.refused(trim.trimByPlane(talloc.allocator(), &a, .{ 1, 0, -1 }, 1.0 / @sqrt(2.0) - 1.1 * tol.xsect, .{}, &diag, null), &diag, .sliver_face);
 }
 
 fn nearlyCoplanar(cov: *Coverage) !void {
@@ -346,16 +347,16 @@ fn sectionLeftOpen(cov: *Coverage) !void {
     defer a.deinit();
     const side = types.FaceIndex.of(helpers.facing(&a, .{ 1, 0, 0 }));
     a.removeFace(a.face(side).shell, side);
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    try cov.refused(section.slice(testing.allocator, &a, 1, .{}, &diag), &diag, .loop_not_closed);
+    try cov.refused(section.slice(talloc.allocator(), &a, 1, .{}, &diag), &diag, .loop_not_closed);
 }
 
 fn overlappingFace(cov: *Coverage) !void {
     // A prism on a pentagram: its top face's one loop goes round the centre twice. A box
     // through one of the star's arms (wound once, so the paves find it crossing the face;
     // the centre, wound twice, is outside by parity) puts the face through the overlay
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var star = try pentagramPrism(&diag);
     defer star.deinit();
@@ -368,15 +369,15 @@ fn overlappingFace(cov: *Coverage) !void {
     // precondition as the other guards are, through the stages
     try cov.boolean(&star, &other, .difference, .{}, .below_feature_size);
     var stage: pave.Stage = .operands;
-    var paves = try pave.run(testing.allocator, &star, &other, tol, .{}, &diag, &stage);
+    var paves = try pave.run(talloc.allocator(), &star, &other, tol, .{}, &diag, &stage);
     defer paves.deinit();
-    try cov.refused(imprint.run(testing.allocator, &paves, .{}, &diag), &diag, .faces_overlap);
+    try cov.refused(imprint.run(talloc.allocator(), &paves, .{}, &diag), &diag, .faces_overlap);
 }
 
 /// A prism 1 high on the pentagram of a unit circle's fifths taken every second: a closed
 /// shell whose top and bottom faces each cover the inner pentagon twice.
 fn pentagramPrism(diag: *Diagnostics) !Body {
-    var b = try primitives.Builder.init(testing.allocator, tol, .solid, diag);
+    var b = try primitives.Builder.init(talloc.allocator(), tol, .solid, diag);
     defer b.deinit();
     errdefer b.body.deinit();
     var top: [5]types.VertexIndex = undefined;
@@ -426,7 +427,7 @@ fn pentagramPrism(diag: *Diagnostics) !Body {
 /// The paves of two cubes overlapping at a corner.
 fn cornerPaves(a: *const Body, b: *const Body, diag: *Diagnostics) !pave.Paves {
     var stage: pave.Stage = .operands;
-    return pave.run(testing.allocator, a, b, tol, .{}, diag, &stage);
+    return pave.run(talloc.allocator(), a, b, tol, .{}, diag, &stage);
 }
 
 /// The merged vertex at `p`.
@@ -442,15 +443,15 @@ fn crossingMissed(cov: *Coverage) !void {
     defer a.deinit();
     var b = try box(.{ 1, 1, 1 }, .{ 3, 3, 3 });
     defer b.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var paves = try cornerPaves(&a, &b, &diag);
     defer paves.deinit();
     const face = helpers.facing(&a, .{ 1, 0, 0 });
     const u = mergedAt(&paves, .{ 2, 0, 2 });
     const w = mergedAt(&paves, .{ 2, 2, 1 });
-    try paves.sections[0][face].append(testing.allocator, .{ @min(u, w), @max(u, w) });
-    try cov.refused(imprint.run(testing.allocator, &paves, .{}, &diag), &diag, .imprint_unmatched);
+    try paves.sections[0][face].append(talloc.allocator(), .{ @min(u, w), @max(u, w) });
+    try cov.refused(imprint.run(talloc.allocator(), &paves, .{}, &diag), &diag, .imprint_unmatched);
 }
 
 fn paveDropped(cov: *Coverage) !void {
@@ -462,7 +463,7 @@ fn paveDropped(cov: *Coverage) !void {
     defer a.deinit();
     var b = try box(.{ 1, 1, 1 }, .{ 3, 3, 3 });
     defer b.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var paves = try cornerPaves(&a, &b, &diag);
     defer paves.deinit();
@@ -476,7 +477,7 @@ fn paveDropped(cov: *Coverage) !void {
         };
     }
     try testing.expect(dropped);
-    try cov.refused(imprint.run(testing.allocator, &paves, .{}, &diag), &diag, .imprint_unmatched);
+    try cov.refused(imprint.run(talloc.allocator(), &paves, .{}, &diag), &diag, .imprint_unmatched);
     // This guard's reason, not a crossing the overlay made
     try testing.expect(std.mem.indexOf(u8, diag.first().?.label, "the paves did not put on it") != null);
 }
@@ -490,12 +491,12 @@ fn coplanarForgotten(cov: *Coverage) !void {
     defer a.deinit();
     var b = try box(.{ 1, 1, 0 }, .{ 3, 3, 2 });
     defer b.deinit();
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var paves = try cornerPaves(&a, &b, &diag);
     defer paves.deinit();
     paves.coplanar.clearRetainingCapacity();
-    var fragments = try imprint.run(testing.allocator, &paves, .{}, &diag);
+    var fragments = try imprint.run(talloc.allocator(), &paves, .{}, &diag);
     defer fragments.deinit();
     var k: usize = 0;
     while (k < fragments.items.items.len) {
@@ -504,9 +505,9 @@ fn coplanarForgotten(cov: *Coverage) !void {
         if (fragment.operand == 1 and @abs(up) == 1) _ = fragments.items.orderedRemove(k) else k += 1;
     }
     var stats: classify.Stats = .{};
-    const classes = classify.run(testing.allocator, &paves, &fragments, .{}, true, &diag, &stats);
+    const classes = classify.run(talloc.allocator(), &paves, &fragments, .{}, true, &diag, &stats);
     if (classes) |c| {
-        testing.allocator.free(c);
+        talloc.allocator().free(c);
         return error.TestUnexpectedResult;
     } else |err| {
         if (err == error.OutOfMemory) return err;
@@ -517,9 +518,9 @@ fn coplanarForgotten(cov: *Coverage) !void {
 
 fn edgeUsedThrice(cov: *Coverage) !void {
     // Three fragments' uses of one edge: no pairing of faces about it
-    var diag = Diagnostics.init(testing.allocator);
+    var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var b = try primitives.Builder.init(testing.allocator, tol, .solid, &diag);
+    var b = try primitives.Builder.init(talloc.allocator(), tol, .solid, &diag);
     defer b.deinit();
     defer b.body.deinit();
     const p = try b.vertex(.{ 0, 0, 0 });
@@ -527,12 +528,14 @@ fn edgeUsedThrice(cov: *Coverage) !void {
     var specs = [_]sew.EdgeSpec{ try b.straight(p, q), try b.straight(q, p), try b.straight(p, q) };
     const uses = [_]pipeline.Use{ .{ .spec = 0, .face = 0 }, .{ .spec = 1, .face = 1 }, .{ .spec = 2, .face = 2 } };
     const normals = [_]Vec3{ vec.X3, vec.Y3, vec.neg(vec.X3) };
-    try testing.expectError(error.NotValid, pipeline.pairTouching(testing.allocator, &b.body, &specs, &uses, &normals, null, &diag));
+    try testing.expectError(error.NotValid, pipeline.pairTouching(talloc.allocator(), &b.body, &specs, &uses, &normals, null, &diag));
     try testing.expectEqual(Code.edge_coedge_count, diag.first().?.code);
     cov.findings(&diag);
 }
 
 test "coverage: every interference class, selection rule, refusal reason, warning and guard is exercised by the corpus" {
+    talloc.begin();
+    defer talloc.end();
     var cov: Coverage = .{};
     for (corpus.CASES) |case| {
         errdefer std.debug.print("corpus case \"{s}\"\n", .{case.name});

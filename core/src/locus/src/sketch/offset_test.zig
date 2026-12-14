@@ -757,6 +757,8 @@ test "offset: a segment of a disc grown with bevels, then with each join, is the
 }
 
 test "offset: a cusp's miter is a cap however the sheet is turned, mirrored or moved, whatever the limit (the find dh)" {
+    talloc.begin();
+    defer talloc.end();
     // The 2D chain fuzzer's find dh (2026-11-22): at a cusp, an arc arriving tangent to the
     // line it leaves by, the offset lines are parallel and the miter is capped; moved 2e5
     // out and turned 0.014, the tangents' cross was a rounding of 1e-11, the lines met
@@ -825,6 +827,8 @@ test "offset: an arc whose end lies off its circle within the zone moves to the 
 }
 
 test "offset: a 60° corner bevelled at twice the zone, its bevel's end the zone from the other leg, refused at the tolerance, in place, turned and moved whole" {
+    talloc.begin();
+    defer talloc.end();
     // The audit of 2026-11-22 (kind 6, item 14): the bevel's end is `delta·cos 60°`, the
     // zone to rounding, from the other leg's line, which the overlay measured by the turn
     // for a crossing and by the foot for a cut. In place 14 of 24 were refused for an edge
@@ -1063,6 +1067,8 @@ fn expectSoundSheet(s: *const Body, diag: *Diagnostics) !void {
 }
 
 test "offset: a miter reaching the limit and the zone to rounding is refused, else mitered or capped alike, turned, mirrored and moved whole" {
+    talloc.begin();
+    defer talloc.end();
     // The audit of 2026-12-06, D3: the miter's reach was measured to the offset lines'
     // meeting point, rounded at the sheet's coordinates, and compared with the limit and
     // the zone with no band: an apex reaching them less 3e-11 was mitered in place and
@@ -1106,6 +1112,8 @@ test "offset: a miter reaching the limit and the zone to rounding is refused, el
 }
 
 test "offset: a square cap whose ends lie within the zone past its offsets' ends ends at them, wherever the loop starts, turned, mirrored and moved whole (the find if)" {
+    talloc.begin();
+    defer talloc.end();
     // The 2D chain fuzzer's find if (2026-12-07): grown 2e-5 square, the cap at the 101°
     // corner ran 9.5e-6 past each offset's end, and the welding kept whichever point came
     // first: the cap's end where the next sweep came after the corner, the sweep's where it
@@ -1195,6 +1203,8 @@ fn crossingWide(v: Vec2, t1: Vec2, t2: Vec2, delta: f64) Vec2 {
 }
 
 test "offset: points one to rounding weld as one, a bevel's end and an arc's moved end where a lens touches a triangle, grown and bevelled alike wherever the ring starts, turned, mirrored and moved whole (the find ij)" {
+    talloc.begin();
+    defer talloc.end();
     // The 2D chain fuzzer's find ij (2026-12-09): grown 2e-5 with bevels, the triangle's
     // side's offset end and the arc's moved end at (5, 0), 7.6e-6 apart, welded with the
     // bevel's end, the arc's end computed a second way, 2e-17 off it in place and the same
@@ -1250,6 +1260,8 @@ fn placedPoint(p: Vec2, turn: Vec2, mirror: mat.Affine, shift: Vec2) Vec2 {
 }
 
 test "offset: two ways of merging a cap's pieces as near their lines to the rounding far out take their middles in every placement, grown, capped and bevelled alike, turned, mirrored and moved whole (the find ik)" {
+    talloc.begin();
+    defer talloc.end();
     // The 2D chain fuzzer's find ik (2026-12-09): a triangle grown 2e-5 bevelled, then 2e-5
     // square: each cap's pieces merge as few two ways, keeping the cap's first end or its
     // second, the strays 6.5e-11 apart through the runs on to the offset lines' far ends.

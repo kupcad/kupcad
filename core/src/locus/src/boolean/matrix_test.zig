@@ -1206,6 +1206,8 @@ test "edge matrix: an edge along an edge, above it or beside it, at a shallow an
 }
 
 test "edge matrix: a face along a plate a few tolerances thick, or crossing it" {
+    talloc.begin();
+    defer talloc.end();
     // A plate t tolerances thick and a box whose bottom lies inside it, just over it or
     // well past it, turned about x: lying along the thin feature or crossing it (finds j,
     // the sandwich)
@@ -1220,6 +1222,8 @@ test "edge matrix: a face along a plate a few tolerances thick, or crossing it" 
 }
 
 test "edge matrix: a face along a flat tetrahedron's knife edges" {
+    talloc.begin();
+    defer talloc.end();
     // A tetrahedron g tolerances thick (its opposite edges that far apart, its faces
     // meeting at about g · xsect rad), and a box's top at a height through it, turned about
     // x: a face lying along the knife edges, within the zone of both its faces. Whole over
@@ -1363,6 +1367,8 @@ test "edge matrix: plates nudged against each other, a difference leaving thin w
 }
 
 test "edge matrix: a face crossing another within the angle, a corner of it off its own plane" {
+    talloc.begin();
+    defer talloc.end();
     // A pyramid whose bottom crosses a box's top at a slope within the angular tolerance,
     // its plane d tolerances over the top at the near corner, which lies g of its zone
     // above that plane (a merged vertex's gap): the piece the top cuts off at the corner
@@ -1394,6 +1400,8 @@ fn cornerPyramid(over: f64, off: f64, slope: f64) !Body {
 }
 
 test "edge matrix: faces in one plane, an edge within reach of a corner in the plane, past it across" {
+    talloc.begin();
+    defer talloc.end();
     // An L-shaped slab's top and a plate's bottom h tolerances over the notch's inner
     // corner and o over its outer one (one plane, the plate turned about y a hair), the
     // plate's back edge e tolerances inside the slab's notch edge in that plane: each
@@ -1476,6 +1484,8 @@ fn turnedCutter(zone: f64, phi: f64, off: f64) !Body {
 }
 
 test "edge matrix: a narrow face tilted past the angle, within reach of a face across its width" {
+    talloc.begin();
+    defer talloc.end();
     // A prism along x whose top is w tolerances wide, tilted by θ past the angular
     // tolerance, its low edge d tolerances over a box's top: by distance the narrow top is
     // in the box's plane, by angle it is not (step 2's inventory: classify asks one plane
@@ -1520,6 +1530,8 @@ test "edge matrix: two boxes side by side, one's top a step over the other's and
 }
 
 test "edge matrix: a hull's top shallow to a plate's top, its corners about the plate's top" {
+    talloc.begin();
+    defer talloc.end();
     // The solids fuzzer's hull turned about y, its top's corners on the line x = 2 lifted d
     // tolerances over a plate's top (under it when negative), 0.028 inside the plate's side
     // at the tolerance turn or s tolerances inside it: the two tops parallel within the angular
@@ -1605,6 +1617,8 @@ fn lipLifts(lip: f64, buffer: *[LIP_LIFTS.len + LIP_OVER_EDGE.len]f64) []const f
 }
 
 test "edge matrix: a box on the top of a slab whose edge lies off the top's plane" {
+    talloc.begin();
+    defer talloc.end();
     // A slab cut from a hull by a plate whose top came within the tolerance of one of the
     // hull's edges: the edge kept on its own line (D28), l tolerances off the top's plane.
     // A box over the whole top, inside it clear of the edge, or across the edge (its sides
@@ -1622,6 +1636,8 @@ test "edge matrix: a box on the top of a slab whose edge lies off the top's plan
 }
 
 test "edge matrix: a box through, along or at the end of a slab's edge that lies off its top's plane" {
+    talloc.begin();
+    defer talloc.end();
     // The same slabs and a box through the top (a side along the edge or an upright edge
     // through it, o tolerances inside it or outside, the box either side), a box's bottom
     // edge along the edge h tolerances over it, a box's corner at the edge's end, and a
@@ -1662,6 +1678,8 @@ test "edge matrix: a box through, along or at the end of a slab's edge that lies
 }
 
 test "edge matrix: a box against the one corner of a slab's bottom that lies off the bottom's plane" {
+    talloc.begin();
+    defer talloc.end();
     // The same slabs' bottoms, one corner of each l tolerances off the bottom's plane: a
     // box under the whole bottom, or with a corner of its own at that corner under the
     // slab or beside it, its top h tolerances over the plane (into the slab); and a box
@@ -1687,6 +1705,8 @@ test "edge matrix: a box against the one corner of a slab's bottom that lies off
 }
 
 test "edge matrix: a prism's ridge in a face, its face beside shallow to that face" {
+    talloc.begin();
+    defer talloc.end();
     // A prism whose ridge lies along z in the face y = 0 of a plate, of a box whose edge
     // runs along the ridge (under the shallow face) or of a box beside it, lifted l
     // tolerances off that face, its face from the ridge turned by θ from the plate's:
@@ -1708,6 +1728,8 @@ test "edge matrix: a prism's ridge in a face, its face beside shallow to that fa
 }
 
 test "edge matrix: two wedges ridge to ridge, their facing faces shallow to each other" {
+    talloc.begin();
+    defer talloc.end();
     // A wedge under y = 0 and one over it, their ridges along z, the upper lifted l
     // tolerances, each turned about its ridge: the facing faces apart with a gap between
     // (touching along the ridge), in one plane, or crossing, within the angular tolerance
@@ -1722,6 +1744,8 @@ test "edge matrix: two wedges ridge to ridge, their facing faces shallow to each
 }
 
 test "edge matrix: a keel in a face, both its faces shallow to that face" {
+    talloc.begin();
+    defer talloc.end();
     // A prism whose two lower faces meet at a ridge in a plate's face y = 0, lifted l
     // tolerances, each rising from the plate's or dipping into it by its own turn: both
     // faces of the edge parallel to the plate's by angle, or one, or neither (lead 2:
@@ -1802,6 +1826,8 @@ fn wallHull(along: f64, up: f64, mirrored: bool) !Body {
 }
 
 test "edge matrix: a common block tied between operands of different zones, the tops a ladder apart" {
+    talloc.begin();
+    defer talloc.end();
     // Find by's box and the hull turned over it (`drawn.tieSolids`): both tops and both sides
     // one plane each, so the slab the hull cuts off the box's side has its top edge a common
     // block of an edge of each, a region of both on either side, a tie the finer zone breaks
@@ -1842,6 +1868,8 @@ test "edge matrix: a plate's edge along a hull's sloped face, at the tolerance t
 }
 
 test "edge matrix: a chain's edge joined on a line off its end, met by a corner or a ridge off the line or the segment" {
+    talloc.begin();
+    defer talloc.end();
     // Finds gm and gl: a first step joins an edge on a line h off its far end
     // (`offEndFirst`: a model's line known everywhere or a section's known between its
     // ends, its piece short or long, and the line in the top's plane or h off it), and a
@@ -1859,6 +1887,8 @@ test "edge matrix: a chain's edge joined on a line off its end, met by a corner 
 }
 
 test "edge matrix: a ridge or a corner by the end of a chain's edge's line, nearest it before, at or past the end's foot" {
+    talloc.begin();
+    defer talloc.end();
     // The off-end family about the line's end (`LINE_END_ALONG`, `SEGMENT_END_ALONG`), the
     // two readings 65cb6c63 left with no case: edge–edge leaves apart a ridge nearest the
     // line past its end and within reach of the line's end, where vertex–edge and the
@@ -2329,6 +2359,8 @@ fn offPlaneMeeting(meet: OffPlaneMeet, face: OffPlaneFace, point: Vec3) !Body {
 }
 
 test "edge matrix: a run whose two holding lines tie, its ends from different operands" {
+    talloc.begin();
+    defer talloc.end();
     // Simplify's site 32 (find gk; `simplify.hold`): a run of two operands' edges, each
     // operand's line on one of the run's faces and as far off the other, joined on the line
     // through its ends, one a corner of each operand, the chord turned off both lines by
@@ -2437,6 +2469,8 @@ pub fn tiedRunOperand(shape: TiedRunShape, first: bool, l: f64, offset: [2]f64) 
 }
 
 test "edge matrix: a corner, a ridge or a side by a face's boundary edge whose ends carry gaps, across it from inside to outside" {
+    talloc.begin();
+    defer talloc.end();
     // The face's reading of its boundary (`in_face.placeWithin`: the edges' curves, within
     // the tolerance and the point's gap) beside the paves' reading of the edge
     // (`incidence.Decider.onEdgeOrLine`: its segment within those and the edge's gap too):
