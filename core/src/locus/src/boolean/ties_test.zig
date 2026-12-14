@@ -22,6 +22,7 @@ const hull_mod = @import("../construct/hull.zig");
 const test_moves = @import("../test_moves.zig");
 const test_renumber = @import("../test_renumber.zig");
 const matrix = @import("matrix_test.zig");
+const oracle = @import("oracle_test.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
@@ -395,6 +396,12 @@ const TIED_STEP_LENGTH: f64 = 4.2;
 const TIED_STEP_APART = [_]f64{ 1, 1 - 1e-7 };
 const TIED_STEP_WAYS = [_][2]f64{ .{ 1, 1 }, .{ -1, -1 }, .{ 1, -1 }, .{ -1, 1 } };
 const TIED_STEP_NUDGES = [_]f64{ 0, 1 };
+/// The off-plane family's heights the mirror-image crossings are drawn at (the edge
+/// matrix's "face on a plane off its corners": the corner's two edges crossing the face's
+/// edge as near and as steep), its finds' and either side, and the corner's places from
+/// the plane: past it, at its reach, within it, past the outline.
+const MIRROR_CROSSING_HEIGHTS = [_][2]f64{ .{ 0, 0 }, .{ 0, 0.01 }, .{ 0.9, 0 }, .{ -0.9, 0 } };
+const MIRROR_CROSSING_ATS = [_]usize{ 0, 1, 2, 7 };
 
 const Outcome = struct {
     code: ?diagnostics.Code = null,
@@ -1550,10 +1557,12 @@ test "ties: two frustums' tops tilted either way about the line through their mi
 }
 
 /// The union, intersection and difference of `a` and `b`, either way round, in each of
-/// `RENUMBER_FRAMES`, and of their copies renumbered by each of `RENUMBER_SEEDS`: each made
-/// in every order, or refused with one code in every order. The operations stop at the
-/// first refused, as the edge matrix's do. The count of refusals seen, for the family's
-/// own check that it reaches them.
+/// `RENUMBER_FRAMES`, and of their copies renumbered by each of `RENUMBER_SEEDS`: refused
+/// with one code in every order, or made in every order, the results alike up to
+/// renumbering (`oracle.expectRenumberedAlike`: counts, shells, every vertex within 1e-9
+/// of one of the other's, area and volume to rounding). The operations stop at the first
+/// refused, as the edge matrix's do. The count of refusals seen, for the family's own
+/// check that it reaches them.
 fn expectCodeWhateverOrder(a: *const Body, b: *const Body) !usize {
     var refused: usize = 0;
     for (RENUMBER_FRAMES, 0..) |frame, f| {
@@ -1567,19 +1576,20 @@ fn expectCodeWhateverOrder(a: *const Body, b: *const Body) !usize {
             const x = if (swapped) &fb else &fa;
             const y = if (swapped) &fa else &fb;
             for (OPS) |op| {
-                const stored = try codeOf(x, y, op);
+                var stored = try endOf(x, y, op);
+                defer stored.deinit();
                 for (RENUMBER_SEEDS) |seed| {
                     var rx = try test_renumber.renumberedChecked(x, seed, .geometric);
                     defer rx.deinit();
                     var ry = try test_renumber.renumberedChecked(y, seed +% 1, .geometric);
                     defer ry.deinit();
-                    const got = try codeOf(&rx, &ry, op);
-                    if (got != stored) {
-                        std.debug.print("the {t}{s}{s}: as stored {?t}, renumbered by seed {d} {?t}\n", .{ op, if (swapped) ", swapped" else "", if (f == 0) "" else ", mirrored", stored, seed, got });
-                        return error.TestCodeByOrder;
-                    }
+                    var got = try endOf(&rx, &ry, op);
+                    defer got.deinit();
+                    errdefer std.debug.print("the {t}{s}{s}: as stored {f}, renumbered by seed {d} {f}\n", .{ op, if (swapped) ", swapped" else "", if (f == 0) "" else ", mirrored", stored, seed, got });
+                    if (stored.code != got.code) return error.TestCodeByOrder;
+                    if (stored.made) |*made| try oracle.expectRenumberedAlike(made, &got.made.?, &diag);
                 }
-                if (stored != null) {
+                if (stored.code != null) {
                     refused += 1;
                     break;
                 }
@@ -1589,16 +1599,30 @@ fn expectCodeWhateverOrder(a: *const Body, b: *const Body) !usize {
     return refused;
 }
 
-/// `op` of `a` and `b`: null when made (and sound), else the code it was refused with.
-fn codeOf(a: *const Body, b: *const Body, op: pipeline.Op) !?diagnostics.Code {
+/// How an operation ended: made (the result), or refused with a code.
+const End = struct {
+    made: ?Body = null,
+    code: ?diagnostics.Code = null,
+
+    fn deinit(self: *End) void {
+        if (self.made) |*m| m.deinit();
+    }
+
+    pub fn format(self: End, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (self.code) |c| return w.print("refused {t}", .{c});
+        try w.writeAll("made");
+    }
+};
+
+/// `op` of `a` and `b`, made or refused.
+fn endOf(a: *const Body, b: *const Body, op: pipeline.Op) !End {
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var made = pipeline.boolean(talloc.allocator(), a, b, op, .{}, &diag, null) catch |err| switch (err) {
+    const made = pipeline.boolean(talloc.allocator(), a, b, op, .{}, &diag, null) catch |err| switch (err) {
         error.OutOfMemory => return err,
-        else => return diag.first().?.code,
+        else => return .{ .code = diag.first().?.code },
     };
-    made.deinit();
-    return null;
+    return .{ .made = made };
 }
 
 test "ties: plates nudged against each other, a corner's upright edge crossing the other's bottom and top edges as near and as steep, refused with one code whatever order the operands are stored in" {
@@ -1681,6 +1705,24 @@ test "ties: a box in a step's corner, the run of the step's edge and the box's a
         var b = try matrix.tiedRunOperand(.step, false, l, offset);
         defer b.deinit();
         refused += try expectCodeWhateverOrder(&a, &b);
+    };
+    try testing.expect(refused > 0);
+}
+
+test "ties: a tetrahedron's corner on a chain's face off its corners' plane, its two edges crossing the face's edge as mirror images, decided as a set whatever order the operands are stored in" {
+    // Edge–edge's pairs as near and as steep to rounding: taken in their order, the first
+    // pair's crossing was the merged vertex and the union's vertex lay 2.4e-5 apart across
+    // the tied plane as stored and renumbered; at their ball, 3e-5 from an edge they pass
+    // within 2e-5 of, refused `below_feature_size` in every order (`pave.Filler.crossTied`,
+    // the edge matrix's renumbered-operand move, 2026-12-13; Leo, 2026-12-14)
+    talloc.begin();
+    defer talloc.end();
+    var refused: usize = 0;
+    for (0..matrix.OFF_PLANE_STEPS.len) |step| for (MIRROR_CROSSING_HEIGHTS) |height| for (MIRROR_CROSSING_ATS) |at| {
+        errdefer std.debug.print("step {d}, height {any}, at {d}\n", .{ step, height, at });
+        var operands = try matrix.offPlaneCorner(step, height, at) orelse continue;
+        defer for (&operands) |*o| o.deinit();
+        refused += try expectCodeWhateverOrder(&operands[0], &operands[1]);
     };
     try testing.expect(refused > 0);
 }

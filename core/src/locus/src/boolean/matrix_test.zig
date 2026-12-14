@@ -93,28 +93,6 @@ const MAX_OUTCOMES_BYTES = 64 << 20;
 const KEY_BITS = 48;
 /// The changed cases a failing comparison lists per family (the bless lists all).
 const OUTCOME_CHANGES_SHOWN = 40;
-/// The full tier's cases left out of the renumbered replay (`oracle.expectRenumbered`)
-/// until their fix: each a find of 2026-12-13, its outcome depending on the order its
-/// operands store their entities in. Kept out of that oracle alone; every other oracle
-/// still runs them.
-const RenumberedCase = struct { family: []const u8, name: []const u8 };
-const RENUMBERED_LEFT_OUT = [_]RenumberedCase{
-    // find: made either way with the same counts, one vertex of the union mirrored
-    // across the tied plane: as stored at 2 − 1.2226e-5 in y (the prisms) or 2 + 1.2226e-5
-    // in z (the boxes), renumbered at 2 + 1.2226e-5 or 2 − 1.2226e-5 (2.36e-5 to 2.45e-5
-    // apart, past the zone). Suspected: a tie D28 breaks by the operands' order (site 33, the
-    // middle plane of a group facing apart, 7ff53f11) reads their storage order instead
-    .{ .family = "face on a plane off its corners", .name = "a prism's top tilted h over a box's at its far end, h 0e0; a corner at the edge's middle, past the plane: 1.500 tolerances from the plane, 1.500 from the outline" },
-    .{ .family = "face on a plane off its corners", .name = "a prism's top tilted h over a box's at its far end, h 1e-14; a corner at the edge's middle, past the plane: 1.500 tolerances from the plane, 1.500 from the outline" },
-    .{ .family = "face on a plane off its corners", .name = "a prism's top tilted h over a box's at its far end, h -5e-6; a corner at the edge's middle, past the outline: 1.750 tolerances from the plane, 1.500 from the outline" },
-    .{ .family = "face on a plane off its corners", .name = "a prism's top tilted h over a box's at its far end, h -1.9999999000000002e-5; a corner at the edge's middle, past the outline: 2.500 tolerances from the plane, 1.500 from the outline" },
-    .{ .family = "face on a plane off its corners", .name = "two boxes touching along a line, their sides h apart, h 0e0; a corner at the edge's middle, past the plane: 1.500 tolerances from the plane, 1.500 from the outline" },
-    .{ .family = "face on a plane off its corners", .name = "two boxes touching along a line, their sides h apart, h 1e-14; a corner at the edge's middle, past the outline: 1.500 tolerances from the plane, 1.500 from the outline" },
-    .{ .family = "face on a plane off its corners", .name = "two boxes touching along a line, their sides h apart, h 5e-6; a corner at the edge's middle, past the outline: 1.625 tolerances from the plane, 1.500 from the outline" },
-    .{ .family = "face on a plane off its corners", .name = "two boxes touching along a line, their sides h apart, h 1.9999999000000002e-5; a corner at the edge's middle, past the outline: 2.000 tolerances from the plane, 1.500 from the outline" },
-    .{ .family = "face on a plane off its corners", .name = "two boxes touching along a line, their sides h apart, h -1.8e-5; a corner at the edge's middle, at the plane's reach: 1.000 tolerances from the plane, 1.450 from the outline" },
-    .{ .family = "face on a plane off its corners", .name = "two boxes touching along a line, their sides h apart, h -1.9999999000000002e-5; a corner at the edge's middle, at the plane's reach: 1.000 tolerances from the plane, 1.500 from the outline" },
-};
 /// The first operand's zone; the second's is it or ten times it (`ZONES`).
 const ZONE = 1e-5;
 /// Distances in intersection tolerances (of the two operands' merged tolerance): the reach
@@ -426,7 +404,7 @@ const STRIP_READ_ATS = [_]OffEndAt{ OFF_END_ATS[5], LINE_READ_ATS[2], OFF_END_AT
 ///   corners h/2 inside it (outside it when h is negative, the boxes overlapping).
 const OffPlaneWay = enum { beside, tilt, middle };
 const OffPlaneStep = struct { name: []const u8, way: OffPlaneWay };
-const OFF_PLANE_STEPS = [_]OffPlaneStep{
+pub const OFF_PLANE_STEPS = [_]OffPlaneStep{
     .{ .name = "a box beside a larger one, its top h over the larger's", .way = .beside },
     .{ .name = "a prism's top tilted h over a box's at its far end", .way = .tilt },
     .{ .name = "two boxes touching along a line, their sides h apart", .way = .middle },
@@ -444,7 +422,7 @@ const OFF_PLANE_SPREAD = 0.5;
 /// The first step's h in intersection tolerances and `OFF_PLANE_BAND`s: none, below the
 /// rounding band, the zone's half, near the tolerance, and the tolerance less and more
 /// than the band, either way (for `middle`, the sides' gap: the plane half of it off).
-const OFF_PLANE_HEIGHTS = [_][2]f64{ .{ 0, 0 }, .{ 0, 0.01 }, .{ 0.25, 0 }, .{ 0.9, 0 }, .{ 1, -1 }, .{ 1, 1 }, .{ -0.25, 0 }, .{ -0.9, 0 }, .{ -1, 1 }, .{ -1, -1 } };
+pub const OFF_PLANE_HEIGHTS = [_][2]f64{ .{ 0, 0 }, .{ 0, 0.01 }, .{ 0.25, 0 }, .{ 0.9, 0 }, .{ 1, -1 }, .{ 1, 1 }, .{ -0.25, 0 }, .{ -0.9, 0 }, .{ -1, 1 }, .{ -1, -1 } };
 const FAST_OFF_PLANE_HEIGHTS = [_][2]f64{.{ 0.9, 0 }};
 /// Ten times the rounding band (D27) at the solids' size.
 const OFF_PLANE_BAND = 1e-12;
@@ -476,7 +454,7 @@ const FAST_OFF_PLANE_MEETS = [_]OffPlaneMeet{ OFF_PLANE_MEETS[1], OFF_PLANE_MEET
 /// reach, at it and within it on the far side from the outline, on the plane, on the
 /// outline, within the outline's reach, at it and past it beyond the outline.
 const OffPlaneAt = struct { name: []const u8, xsects: f64, height: f64 };
-const OFF_PLANE_ATS = [_]OffPlaneAt{
+pub const OFF_PLANE_ATS = [_]OffPlaneAt{
     .{ .name = "past the plane", .xsects = -1.5, .height = 0 },
     .{ .name = "at the plane's reach", .xsects = -1, .height = 0 },
     .{ .name = "within the plane's reach", .xsects = -0.5, .height = 0 },
@@ -982,7 +960,7 @@ fn runCase(tally: *Tally, name: []const u8, a: anyerror!Body, b: anyerror!Body, 
     var results: [3]Body = undefined;
     var made: usize = 0;
     defer for (results[0..made]) |*r| r.deinit();
-    const seed: ?u64 = if (renumberedLeftOut(tally.family, name)) null else std.hash.Wyhash.hash(0, name);
+    const seed = std.hash.Wyhash.hash(0, name);
     const ended = step(&first, &second, thin, tally.reach, seed, &results, &made) catch |err| {
         if (err == error.OutOfMemory) return err;
         tally.failed += 1;
@@ -1011,27 +989,18 @@ fn runCase(tally: *Tally, name: []const u8, a: anyerror!Body, b: anyerror!Body, 
     return ended;
 }
 
-/// Whether the case `name` of `family` is one of `RENUMBERED_LEFT_OUT`.
-fn renumberedLeftOut(family: []const u8, name: []const u8) bool {
-    for (RENUMBERED_LEFT_OUT) |out| {
-        if (std.mem.eql(u8, out.family, family) and std.mem.eql(u8, out.name, name)) return true;
-    }
-    return false;
-}
-
 /// The fuzzer's step on `a` and `b` (`operate`), mirrored and swapped
 /// (`expectMirroredAndSwapped`), scaled by a power of two up and down, its tolerance with it,
 /// ending as it did and its results scaled bit for bit (`oracle.expectScaled`), with its
-/// operands renumbered by `seed` (`oracle.expectRenumbered`; null for a case of
-/// `RENUMBERED_LEFT_OUT`), then the step under each of
+/// operands renumbered by `seed` (`oracle.expectRenumbered`), then the step under each of
 /// `MOVES`; the results made in `results`, `made` of them, for the caller to free.
-fn step(a: *const Body, b: *const Body, thin: bool, reach: f64, seed: ?u64, results: *[3]Body, made: *usize) !Outcome {
+fn step(a: *const Body, b: *const Body, thin: bool, reach: f64, seed: u64, results: *[3]Body, made: *usize) !Outcome {
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const refused = try operate(a, b, thin, results, made, &diag);
     if (!thin) try expectMirroredAndSwapped(a, b, results[0..made.*], refused, reach, &diag);
     for (test_moves.SCALES) |s| try oracle.expectScaled(a, b, results[0..made.*], refused, s.scale);
-    if (seed) |s| try oracle.expectRenumbered(a, b, results[0..made.*], refused, s);
+    try oracle.expectRenumbered(a, b, results[0..made.*], refused, seed);
     // The operation refused is the one after those made
     if (refused) |code| return .{ .refused = .{ .op = oracle.OPS[made.*], .code = code } };
     for (moves()) |m| {
@@ -2276,6 +2245,37 @@ fn offPlaneRun(tally: *Tally, config: OffPlaneStep, height: [2]f64, meets: []con
             try run(tally, label, helpers.moved(&first, vec.ZERO3), offPlaneMeeting(meet, face, vec.addScaled(base, face.out, sign * s)), false);
         }
     }
+}
+
+/// The operands of the off-plane family's case of `OFF_PLANE_STEPS[way]` at `height`,
+/// met by a tetrahedron's corner at the edge's middle at `OFF_PLANE_ATS[at]`: the first
+/// step's result and the tetrahedron (its two edges from the corner cross the face's
+/// edge as mirror images, as near and as steep). Null where the first step is not built
+/// or the point is one to rounding with the one before it, as `offPlaneRun` skips it.
+pub fn offPlaneCorner(way: usize, height: [2]f64, at: usize) !?[2]Body {
+    const config = OFF_PLANE_STEPS[way];
+    const x = xsectOf(1);
+    const h = height[0] * x + height[1] * OFF_PLANE_BAND;
+    var first = offPlaneFirst(config.way, h) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        return null;
+    };
+    errdefer first.deinit();
+    const face = OffPlaneFace.of(config.way, h);
+    const meet = OFF_PLANE_MEETS[1];
+    const in = meet.inward[0] * x + meet.inward[1];
+    const off = face.offAt(in);
+    const sign: f64 = if (off < 0) -1 else 1;
+    const s = OFF_PLANE_ATS[at].xsects * x + OFF_PLANE_ATS[at].height * @abs(off);
+    if (at > 0) {
+        const before = OFF_PLANE_ATS[at - 1].xsects * x + OFF_PLANE_ATS[at - 1].height * @abs(off);
+        if (@abs(s - before) < OFF_PLANE_BAND) {
+            first.deinit();
+            return null;
+        }
+    }
+    const other = try offPlaneMeeting(meet, face, vec.addScaled(face.under(meet.along, in), face.out, sign * s));
+    return .{ first, other };
 }
 
 /// Whether a case is one of `OFF_PLANE_LEFT_OUT`.

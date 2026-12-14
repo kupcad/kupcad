@@ -6473,9 +6473,14 @@ test "degeneracy: a short edge two solids of a union share collapses in both or 
     // Leo 2026-12-02), which holds every line moved to it, and the union was made, sound
     // either way round. Since find ht (2026-12-05) the edge's two ends, crossings 1.89e-5
     // apart with gaps, are one vertex by the tolerance and both gaps (`pave.joinedVertex`),
-    // which lies beyond a feature's reach: the union is refused below the minimum feature
-    // size, alike either way round. The plate lifted a hair breaks the tie: the nearer end
-    // kept, refused as before
+    // which lies beyond a feature's reach: the union was refused below the minimum feature
+    // size, alike either way round. The two crossings are edge–edge's, as near and as steep
+    // to rounding: since Leo's Option A (2026-12-14) a set decided as one, merged into their
+    // ball as edge–face's crossings as steep are (`pave.Filler.crossTied`), not the first
+    // one's vertex joined by the other; that ball's gap, 2.27e-5, passes the zone, and the
+    // union is refused `gap_too_large`, as vertex–vertex and edge–face refuse a ball past it,
+    // alike either way round. The plate lifted a hair breaks the tie: the nearer end kept,
+    // refused as before
     const half = EM_XSECTS * tol.xsect / 2;
     var plate = try fuzzBoxPlaced(tol, .{ EM_PLATE[0][0], EM_PLATE[0][1], EM_PLATE[0][2] - half }, .{ EM_PLATE[1][0], EM_PLATE[1][1], EM_PLATE[1][2] + half }, vec.Z3, 0, null, EM_PLATE_NUDGE);
     defer plate.deinit();
@@ -6483,7 +6488,7 @@ test "degeneracy: a short edge two solids of a union share collapses in both or 
     defer hull.deinit();
     try expectAlikeEitherWay(&plate, &hull, .@"union");
     const em = try outcomeOf(&plate, &hull, .@"union");
-    try testing.expect(em == .refused and em.refused == .below_feature_size);
+    try testing.expect(em == .refused and em.refused == .gap_too_large);
     for (EM_PLATE_LIFTS) |lift| {
         var outcome: ?Outcome = null;
         for (EM_SHIFTS) |shift| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {

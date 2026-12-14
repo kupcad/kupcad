@@ -1874,35 +1874,74 @@ const Filler = struct {
     }
 
     /// Edge–edge's pairs in `tied`, as near and as steep to rounding (`Crossing.tiedWith`):
-    /// a set no measure orders, so its refusal is not the first pair's to refuse. Each pair
-    /// is asked whether its edges meet as the paves stand (`pairMeets`) and its crossing
-    /// welded and paved (`cross`), as before; a pair refusing is gathered and the rest of
-    /// the set still asked, the first refusal by `Code.outranks` reported
-    /// (`diagnostics.Refusals`), as OCCT's pave filler intersects every pair of a class and
-    /// collects their alerts before it stops (`PerformEE`, `HasErrors`). Taken as the first
-    /// found, the refusal was the order's, which the operands' storage order sets: two
-    /// plates nudged 0.5 and 1.25 tolerances apart, a corner's upright edge crossing the
-    /// other plate's bottom and top edges at one distance and angle 2 apart, were refused
-    /// `at_tolerance` at the bottom crossing (its vertex the reach from the back edge to
-    /// rounding) as stored and `edge_too_short` at the top one (in the upright edge's end
-    /// strip) renumbered (the edge matrix's renumbered-operand move, 2026-12-13). Where the
-    /// set's crossings merge, the vertex is still the first's to weld, the others joining
-    /// it; welding them at their set's ball, as edge–face's crossings as steep are
-    /// (`tiedBalls`), refused 21 cases of the edge matrix made today (a tetrahedron's
-    /// corner on a chain's face off its corners' plane: the ball 3e-5 from an edge), left
-    /// for Leo (2026-12-14).
+    /// a set no measure orders, decided as a set as edge–face's crossings as steep are
+    /// (`edgeFace`, `tiedBalls`) and as OCCT merges the new vertices of an interference
+    /// class (`BOPAlgo_PaveFiller::TreatNewVertices`). The crossings of the pairs whose
+    /// edges meet as the paves stand before the set (`pairMeets`) are merged into balls
+    /// (`ballsOf`: those one with another joined, the sets' balls joined until none are
+    /// one), and each pair is then crossed at its ball (`cross`). Its refusals are
+    /// gathered and the first by `Code.outranks` reported (`diagnostics.Refusals`), as
+    /// OCCT's pave filler intersects every pair of a class and collects their alerts
+    /// before it stops (`PerformEE`, `HasErrors`). Taken in their order, the first pair's
+    /// crossing became the merged vertex, the others joining it, and the first pair
+    /// refusing named the refusal, both by the order the operands store their edges in: a
+    /// tetrahedron's corner on a chain's face off its corners' plane, its two edges
+    /// crossing the face's edge mirror images of each other, put the union's vertex
+    /// 2.4e-5 apart across the tied plane as stored and renumbered; two plates nudged 0.5
+    /// and 1.25 tolerances apart, a corner's upright edge crossing the other plate's bottom
+    /// and top edges at one distance and angle 2 apart, were refused `at_tolerance` at the
+    /// bottom crossing as stored and `edge_too_short` at the top one renumbered (the edge
+    /// matrix's renumbered-operand move, 2026-12-13). Merged at their ball, the
+    /// tetrahedron's crossings lie 3e-5 from an edge each passes within 2e-5 of:
+    /// `below_feature_size` wherever the operands are stored (Leo, 2026-12-14).
     fn crossTied(self: *Filler, tied: []const Crossing) Error!void {
         var refusals: diagnostics.Refusals = .{};
-        for (tied) |c| {
+        const balls = try self.allocator.alloc(?Ball, tied.len);
+        defer self.allocator.free(balls);
+        @memset(balls, null);
+        if (tied.len > 1) {
             const mark = diagnostics.Refusals.mark(self.diag);
-            self.crossOne(c) catch |err| try refusals.caught(self.diag, mark, err);
+            self.tiedCrossings(tied, balls, &refusals) catch |err| try refusals.caught(self.diag, mark, err);
+        }
+        for (tied, balls) |c, ball| {
+            const mark = diagnostics.Refusals.mark(self.diag);
+            self.crossOne(c, ball) catch |err| try refusals.caught(self.diag, mark, err);
         }
         return refusals.settle(self.diag);
     }
 
-    /// Pair `c` crossed where its edges meet (`pairMeets`, `cross`).
-    fn crossOne(self: *Filler, c: Crossing) Error!void {
-        if (try self.pairMeets(c)) try self.cross(c, .{ .centre = c.mid, .gap = c.gap / 2 });
+    /// The balls of edge–edge's crossings in `tied` (`out[i]` for `tied[i]`; null for a
+    /// pair whose edges do not meet as the paves stand before the set, or that refuses, its
+    /// refusal gathered in `refusals`): `ballsOf` their crossings, as `tiedBalls` merges
+    /// edge–face's.
+    fn tiedCrossings(self: *Filler, tied: []const Crossing, out: []?Ball, refusals: *diagnostics.Refusals) Error!void {
+        var points: std.ArrayList(Vec3) = .empty;
+        defer points.deinit(self.allocator);
+        var gaps: std.ArrayList(f64) = .empty;
+        defer gaps.deinit(self.allocator);
+        var members: std.ArrayList(usize) = .empty;
+        defer members.deinit(self.allocator);
+        for (tied, 0..) |c, i| {
+            const mark = diagnostics.Refusals.mark(self.diag);
+            if (!(self.pairMeets(c) catch |err| {
+                try refusals.caught(self.diag, mark, err);
+                continue;
+            })) continue;
+            try points.append(self.allocator, c.mid);
+            try gaps.append(self.allocator, c.gap / 2);
+            try members.append(self.allocator, i);
+        }
+        if (points.items.len < 2) return;
+        const balls = try self.allocator.alloc(Ball, points.items.len);
+        defer self.allocator.free(balls);
+        try self.ballsOf(points.items, gaps.items, balls, .of(.edge, @backingInt(tied[members.items[0]].ea)));
+        for (members.items, balls) |i, ball| out[i] = ball;
+    }
+
+    /// Pair `c` crossed where its edges meet as the paves stand (`pairMeets`), at `ball`
+    /// (its set's, `tiedCrossings`) or, for none, at its own crossing.
+    fn crossOne(self: *Filler, c: Crossing, ball: ?Ball) Error!void {
+        if (try self.pairMeets(c)) try self.cross(c, ball orelse .{ .centre = c.mid, .gap = c.gap / 2 });
     }
 
     /// Whether the edges of pair `c` meet where the paves stand: not at a pave both have
@@ -1921,8 +1960,8 @@ const Filler = struct {
         return !in_strip;
     }
 
-    /// Pair `c`'s crossing welded at `ball`, a pave of both edges and tried against every
-    /// other edge too.
+    /// Pair `c`'s crossing welded at `ball` (its set's, `crossTied`), a pave of both edges
+    /// and tried against every other edge too.
     fn cross(self: *Filler, c: Crossing, ball: Ball) Error!void {
         const v = try self.weld(ball.centre, ball.gap, .{ .{ .edge = .{ .k = 0, .e = c.ea } }, .{ .edge = .{ .k = 1, .e = c.eb } } });
         for ([2]usize{ 0, 1 }, [2]types.EdgeIndex{ c.ea, c.eb }) |k, e| {

@@ -1875,14 +1875,19 @@ importing only those before it, which the layering test holds):**
   `below_feature_size`, and made mirrored, ft, 2026-11-29; as near to the rounding at the
   largest coordinate the tolerance takes, `canonical.tieToRounding`: to the crossings' own,
   gaps 1e-12 apart were nearer first in place and steeper first 3e5 out, the audit of
-  2026-12-06, A1; pairs as near and as steep to rounding a set no measure orders, its
-  refusals gathered and the first by §4.1's precedence reported, `crossTied` (its
-  crossings still welded in their order; welding them at their set's ball, as edge–face's,
-  refused 21 matrix cases made, left for Leo, 2026-12-14):
-  taken in the storage order, two plates nudged 0.5 and 1.25 tolerances apart, a corner's
-  upright edge crossing the other's bottom and top edges as near and as steep 2 apart,
-  were refused `at_tolerance` at the bottom crossing as stored and `edge_too_short` at
-  the top one renumbered, the edge matrix's renumbered-operand move, 2026-12-13)
+  2026-12-06, A1; pairs as near and as steep to rounding a set no measure orders, decided
+  as a set by the rule edge–face's crossings as steep take (`tiedBalls`, OCCT's
+  `TreatNewVertices`): the crossings of the pairs that meet as the paves stand before the
+  set merged into balls, each pair crossed at its ball, the set's refusals gathered and the
+  first by §4.1's precedence reported, `crossTied`, `tiedCrossings`: taken in the storage
+  order, a tetrahedron's corner on a chain's face off its corners' plane, its two edges
+  crossing the face's edge mirror images, put the union's vertex 2.4e-5 apart across the
+  tied plane as stored and renumbered, and two plates nudged 0.5 and 1.25 tolerances
+  apart, a corner's upright edge crossing the other's bottom and top edges as near and as
+  steep 2 apart, were refused `at_tolerance` at the bottom crossing as stored and
+  `edge_too_short` at the top one renumbered, the edge matrix's renumbered-operand move,
+  2026-12-13; merged at their ball the tetrahedron's crossings lie 3e-5 from an edge they
+  pass within 2e-5 of, refused `below_feature_size` in every order, Leo 2026-12-14)
   (parallel lines skipped: their overlaps
   are made of vertex–edge's paves; two edges with a pave in common skipped, two straight
   edges meeting once, there, however far the computed point is: at a shallow angle they
