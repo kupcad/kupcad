@@ -2227,7 +2227,7 @@ const Provenance = struct {
                     while (crossings.next() catch return corrupt(diag)) |l| {
                         var it = traverse.Coedges.init(body, l);
                         while (it.next() catch return corrupt(diag)) |c| {
-                            const meets = crossingAlong(own.frame, a, b, body.point(body.coedgeStart(c)), body.point(body.coedgeEnd(c)));
+                            const meets = crossingAlong(body.tol, own.frame, a, b, body.point(body.coedgeStart(c)), body.point(body.coedgeEnd(c)));
                             for (meets.at[0..meets.count]) |t| {
                                 if (pressOf(g, try self.brought(body, f, own, target, vec.lerp(a, b, t), reach, .boundary, diag), &to_rounding)) |press| return press;
                             }
@@ -2457,8 +2457,11 @@ const Provenance = struct {
 /// 6.6e-5 past the side's end, crossed the side exactly at its end in place (t 0, u 1) and
 /// missed it mirrored (t −1.5e-5), so a face of a coplanar group was pressed to rounding at
 /// a point whose foot lay outside it, and a union refused in place was made mirrored (the
-/// locus session's find hn on a6c2690d).
-fn crossingAlong(frame: Frame, a: Vec3, b: Vec3, c: Vec3, d: Vec3) Meets {
+/// locus session's find hn on a6c2690d). On one line and parallel are choices that refuse
+/// nothing, so to the rounding at the largest coordinate `tol` takes
+/// (`canonical.tieToRounding`), the same wherever the model lies, never to this
+/// placement's band, which moved them with the model (the audit of 2026-12-14, O3-c).
+fn crossingAlong(tol: Tolerance, frame: Frame, a: Vec3, b: Vec3, c: Vec3, d: Vec3) Meets {
     const none: Meets = .{};
     const pa = frame.toLocal(a);
     const pb = frame.toLocal(b);
@@ -2469,13 +2472,12 @@ fn crossingAlong(frame: Frame, a: Vec3, b: Vec3, c: Vec3, d: Vec3) Meets {
     const lr = @sqrt(r[0] * r[0] + r[1] * r[1]);
     const ls = @sqrt(s[0] * s[0] + s[1] * s[1]);
     if (lr == 0 or ls == 0) return none;
-    const scale = canonical.magnitude(&.{ a, b, c, d });
     const qp: [2]f64 = .{ pc[0] - pa[0], pc[1] - pa[1] };
     const qd: [2]f64 = .{ pd[0] - pa[0], pd[1] - pa[1] };
     // On one line to rounding: the overlap's ends along the first
     const off_c = @abs(qp[0] * r[1] - qp[1] * r[0]) / lr;
     const off_d = @abs(qd[0] * r[1] - qd[1] * r[0]) / lr;
-    if (canonical.sameToRounding(off_c, 0, scale) and canonical.sameToRounding(off_d, 0, scale)) {
+    if (canonical.tieToRounding(tol, off_c, 0) and canonical.tieToRounding(tol, off_d, 0)) {
         const tc = (qp[0] * r[0] + qp[1] * r[1]) / (lr * lr);
         const td = (qd[0] * r[0] + qd[1] * r[1]) / (lr * lr);
         const lo = @max(0, @min(tc, td));
@@ -2486,7 +2488,7 @@ fn crossingAlong(frame: Frame, a: Vec3, b: Vec3, c: Vec3, d: Vec3) Meets {
     }
     // Parallel to rounding: the direction's turn moves neither segment's far end by more
     const denom = r[0] * s[1] - r[1] * s[0];
-    if (canonical.sameToRounding(@abs(denom) / (lr * ls) * @max(lr, ls), 0, scale)) return none;
+    if (canonical.tieToRounding(tol, @abs(denom) / (lr * ls) * @max(lr, ls), 0)) return none;
     const t = (qp[0] * s[1] - qp[1] * s[0]) / denom;
     const u = (qp[0] * r[1] - qp[1] * r[0]) / denom;
     if (t < 0 or t > 1 or u < 0 or u > 1) return none;

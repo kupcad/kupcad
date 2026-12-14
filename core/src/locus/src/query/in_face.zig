@@ -217,7 +217,10 @@ pub fn sliverOf(body: *const Body, f: types.FaceIndex, c: types.CoedgeIndex, p: 
     const near = nearestAlongEdge(body, coedge.edge, p);
     const on_face = footOn(body, f, near.point);
     const lift = heightOver(body, g, on_face);
-    if (canonical.sameToRounding(lift, 0, canonical.magnitude(&.{ p, near.point }))) return .no;
+    // No lift to rounding, a choice that refuses nothing: at the rounding at the largest
+    // coordinate the tolerance takes (`canonical.tieToRounding`), never this placement's
+    // (the audit of 2026-12-14, O3-c)
+    if (canonical.tieToRounding(body.tol, lift, 0)) return .no;
     const h = heightOver(body, g, p);
     if (if (lift > 0) h < 0 or h > lift else h > 0 or h < lift) return .no;
     const along = body.geometry.curve(body.edge(coedge.edge).curve).d1(near.t);

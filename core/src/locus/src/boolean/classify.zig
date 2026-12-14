@@ -694,6 +694,11 @@ fn faceSide(paves: *const Paves, fragments: *const Fragments, i: usize, body: *c
 /// lies on, the turn's only where it is null (ew): the
 /// classification's (`faceSide`), whose class orders the result's faces about an edge
 /// where solids touch (`pipeline.Sides`), and that order for two faces of one operand.
+/// A corner off the plane only by rounding is on it, a choice that refuses nothing: by
+/// the rounding at the largest coordinate the tolerance takes (`canonical.tieToRounding`),
+/// the same wherever the model lies, never by the paves' own band, which grows with the
+/// model's distance from the origin (`canonical.sameToRounding`'s rule; the audit of
+/// 2026-12-14, O3-c).
 pub fn cornersSide(paves: *const Paves, fragments: *const Fragments, i: usize, body: *const Body, g: types.FaceIndex, n_g: Vec3) ?Class {
     const origin = planar_faces.frameOf(body, g).?.origin;
     var front = false;
@@ -704,7 +709,7 @@ pub fn cornersSide(paves: *const Paves, fragments: *const Fragments, i: usize, b
     const on = paves.onFaceOf(of, @backingInt(g));
     for (fragments.loopsOf(i)) |loop| for (fragments.loopVertices(loop)) |m| {
         const height = vec.dot(vec.sub(paves.point(m), origin), n_g);
-        if (@abs(height) <= paves.rounding or on.has(m)) continue;
+        if (canonical.tieToRounding(paves.tol, height, 0) or on.has(m)) continue;
         if (height > 0) front = true else behind = true;
         if (front and behind) return null;
     };
