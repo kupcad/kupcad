@@ -407,6 +407,29 @@ pub const Refusals = struct {
     }
 };
 
+/// `Refusals` for an error set whose refusals carry no finding yet (the 2D overlay's and
+/// its welder's, which their caller names, `overlay.refusal`): of the errors a set of
+/// decisions gathers, the one whose code (`code_of`) outranks the others' by
+/// `Code.outranks` is kept, so the error does not hang on which decision was asked first.
+/// An out-of-memory error refuses nothing and is returned at once.
+pub fn Outranking(comptime E: type, comptime code_of: fn (E) Code) type {
+    return struct {
+        kept: ?E = null,
+
+        /// `err`, returned by a decision of the set, gathered.
+        pub fn caught(self: *@This(), err: E) E!void {
+            if (err == error.OutOfMemory) return err;
+            if (self.kept) |k| if (!code_of(err).outranks(code_of(k))) return;
+            self.kept = err;
+        }
+
+        /// The error kept, when the set gathered one.
+        pub fn settle(self: *const @This()) E!void {
+            if (self.kept) |k| return k;
+        }
+    };
+}
+
 /// The bounds on every iteration a bad input could lengthen. The loops are bounded by
 /// construction; these make the bounds explicit and the host's to set (KupCAD's
 /// `max_newton_trials` and `max_marching_steps` are two of them).

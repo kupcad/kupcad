@@ -516,15 +516,18 @@ fn validAt(allocator: std.mem.Allocator, operand: *const Body, tol: Tolerance, k
 /// (`Degenerate`) as the builder refuses such a body: the paves keep features past the
 /// intersection tolerance distinct, and a cut just past it from an edge leaves faces of an
 /// inradius under the zone (0.41 of the distance at a right angle). Only when slivers are
-/// all the checker finds, so no fault is named as one.
+/// all the checker finds, so no fault is named as one. Of the checker's failures, which
+/// come in the result's storage order, the first by `Code.outranks` is reported
+/// (`diagnostics.Refusals`, architecture §4.1): a fault before a sliver, and of two faults
+/// one, whichever entity the result stores first.
 fn refuseInvalid(allocator: std.mem.Allocator, body: *const Body, level: check.Level, diag: *Diagnostics) Error!void {
     var checked = try check.run(allocator, body, level);
     defer checked.deinit(allocator);
-    const f = checked.first() orelse return;
+    var refusals: diagnostics.Refusals = .{};
     for (checked.findings.items) |g| {
-        if (g.severity == .failure and g.code != .sliver_face) return diag.fail(error.NotValid, g);
+        if (g.severity == .failure) refusals.add(if (g.code == .sliver_face) error.Degenerate else error.NotValid, g);
     }
-    return diag.fail(error.Degenerate, f);
+    return refusals.settle(diag);
 }
 
 /// `NotImplemented` naming the first face of `body` that is not planar or has an edge that
@@ -1264,14 +1267,20 @@ const Provenance = struct {
     /// edge's; `sharedLine`), all of a piece's edges decided at once.
     fn sharedLines(self: *Provenance, shared: []Shared, diag: *Diagnostics) Error!void {
         std.mem.sort(Shared, shared, {}, Shared.less);
+        // Each piece decided on its own, in the merged vertices' order: a set no measure
+        // orders, its refusals gathered and the first by `Code.outranks` reported
+        // (`diagnostics.Refusals`, architecture §4.1)
+        var refusals: diagnostics.Refusals = .{};
         var start: usize = 0;
         while (start < shared.len) {
             const vertices = shared[start].piece;
             var end = start + 1;
             while (end < shared.len and std.mem.eql(u32, &shared[end].piece, &vertices)) end += 1;
-            try self.sharedLine(vertices, shared[start..end], diag);
+            const mark = diagnostics.Refusals.mark(diag);
+            self.sharedLine(vertices, shared[start..end], diag) catch |err| try refusals.caught(diag, mark, err);
             start = end;
         }
+        return refusals.settle(diag);
     }
 
     /// The line of the piece between merged vertices `vertices`, held by the edge `line_of`
@@ -1452,6 +1461,10 @@ const Provenance = struct {
     fn tiedLines(self: *Provenance, diag: *Diagnostics) Error!void {
         const p = self.paves;
         const one_zone = p.operands[0].tol.zone == p.operands[1].tol.zone;
+        // Each block decided on its own, in the blocks' order: a set no measure orders, its
+        // refusals gathered and the first by `Code.outranks` reported
+        // (`diagnostics.Refusals`, architecture §4.1)
+        var refusals: diagnostics.Refusals = .{};
         for (self.tied.items) |index| {
             const block = p.common.items[index];
             const ends = [2]Vec3{ p.point(block.vertices[0]), p.point(block.vertices[1]) };
@@ -1482,15 +1495,24 @@ const Provenance = struct {
                 0b01 => 0,
                 0b10 => 1,
                 else => if (one_zone and near) @intFromBool(off[1].height < off[0].height) else if (one_zone and !oneLine(p.tol, lines, ends)) {
-                    const between = try self.betweenLine(index, lines, diag);
-                    try self.madeHolds(block.vertices, between, diag);
-                    self.line_of.putAssumeCapacity(block.vertices, .{ .made = @intCast(self.made_lines.items.len) });
-                    try self.made_lines.append(self.allocator, between);
+                    const mark = diagnostics.Refusals.mark(diag);
+                    self.lineBetween(index, lines, diag) catch |err| try refusals.caught(diag, mark, err);
                     continue;
                 } else continue,
             };
             self.line_of.putAssumeCapacity(block.vertices, .{ .edge = .{ .operand = operand, .edge = block.edges[operand] } });
         }
+        return refusals.settle(diag);
+    }
+
+    /// Common block `index` given the line between its two edges' `lines` (`betweenLine`),
+    /// refused where that line does not hold it (`madeHolds`).
+    fn lineBetween(self: *Provenance, index: u32, lines: [2]curves.Line, diag: *Diagnostics) Error!void {
+        const vertices = self.paves.common.items[index].vertices;
+        const between = try self.betweenLine(index, lines, diag);
+        try self.madeHolds(vertices, between, diag);
+        self.line_of.putAssumeCapacity(vertices, .{ .made = @intCast(self.made_lines.items.len) });
+        try self.made_lines.append(self.allocator, between);
     }
 
     /// The heights of `lines` over `plane` at their feet at the block's `ends`, each the
@@ -1725,6 +1747,10 @@ const Provenance = struct {
         std.mem.sort(u32, order.items, ByFirst{ .first = root_of }, ByFirst.lessThan);
         try self.indexFragments();
         self.in_group = try .initEmpty(self.allocator, n);
+        // Each group decided on its own, in the order of its first face: a set no measure
+        // orders, its refusals gathered and the first by `Code.outranks` reported
+        // (`diagnostics.Refusals`, architecture §4.1)
+        var refusals: diagnostics.Refusals = .{};
         var start: usize = 0;
         while (start < order.items.len) {
             var end = start + 1;
@@ -1733,7 +1759,11 @@ const Provenance = struct {
             const group = order.items[start..end];
             for (group) |node| self.in_group.set(node);
             defer for (group) |node| self.in_group.unset(node);
-            const taken = try self.representative(group, n_a, diag);
+            const mark = diagnostics.Refusals.mark(diag);
+            const taken = self.representative(group, n_a, diag) catch |err| {
+                try refusals.caught(diag, mark, err);
+                continue;
+            };
             for (group) |node| {
                 const face = nodeFace(node, n_a);
                 self.plane_of[face.operand][face.face] = self.alike_faces.items[taken.alike.start];
@@ -1741,6 +1771,7 @@ const Provenance = struct {
                 self.middle_of[face.operand][face.face] = taken.middle;
             }
         }
+        return refusals.settle(diag);
     }
 
     /// The node of face `face`'s plane record among both operands' (`samePlanes`), the
@@ -2523,69 +2554,81 @@ pub fn pairTouching(allocator: std.mem.Allocator, body: *const Body, specs: []se
     defer in_plane.deinit(allocator);
     var across: std.ArrayList(u32) = .empty;
     defer across.deinit(allocator);
+    // Each edge paired on its own, in the order its uses came: a set no measure orders,
+    // its refusals gathered and the first by `Code.outranks` reported
+    // (`diagnostics.Refusals`, architecture §4.1)
+    var refusals: diagnostics.Refusals = .{};
     for (groups.keys(), groups.values()) |key, *list| {
         if (list.items.len <= 2) continue;
-        if (list.items.len % 2 != 0) return diag.fail(error.NotValid, .{ .code = .edge_coedge_count, .label = "an edge of a boolean's result", .measured = @floatFromInt(list.items.len) });
-        const origin = body.point(types.VertexIndex.of(key.lo));
-        const axis = vec.normalized(vec.sub(body.point(types.VertexIndex.of(key.hi)), origin)) orelse return diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "an edge of a boolean's result" });
-        in_plane.clearRetainingCapacity();
-        across.clearRetainingCapacity();
-        for (list.items) |u| {
-            // The use's own line (D28: its source edge's or its section's), not the chord
-            // between the vertices, which their gaps turn on a short edge
-            const line = switch (body.geometry.curve(specs[uses[u].spec].curve)) {
-                .line => |l| l,
-                .circle, .ellipse, .nurbs => {
-                    try in_plane.append(allocator, u);
-                    continue;
-                },
-            };
-            switch (canonical.verdict(&.{canonical.Comparison.lineInPlane(line.d, normals[uses[u].face], body.tol.angle)})) {
-                .same => try in_plane.append(allocator, u),
-                .apart => try across.append(allocator, u),
-                .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "an edge of a boolean's result where solids touch, in a face's plane or across it, the angle between them the angular tolerance to rounding", .measured = c.measured, .threshold = c.limit }),
-            }
-        }
-        var copy: u32 = 0;
-        // The faces holding the edge across their planes, by plane: a plane's two uses one
-        // edge (a slit's two sides, or its pieces either side), a plane's lone use a face
-        // bounded by the edge, read by its bi-normal with the rest. Paired the most
-        // parallel first (`1 − |cos|`, parallel within the angle by D27's band): taken in
-        // the order the uses came, a face 0.0141422534765 rad off two faces of one plane,
-        // parallel to both within the angle, found two partners and the union was refused
-        // `NotValid`, where the two of one plane were the pair (the locus session's find hu
-        // on 6b2acd45). Two couples sharing a use, as parallel to rounding, hang on it
-        var couples: std.ArrayList(Couple) = .empty;
-        defer couples.deinit(allocator);
-        for (across.items, 0..) |u, i| for (across.items[i + 1 ..]) |v| {
-            const measure = 1.0 - @abs(vec.dot(normals[uses[u].face], normals[uses[v].face]));
-            switch (canonical.verdict(&.{canonical.Comparison.angle(measure, body.tol.angle)})) {
-                .same => try couples.append(allocator, .{ .u = u, .v = v, .measure = measure }),
-                .apart => {},
-                .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "an edge of a boolean's result where solids touch, two faces across it parallel or not, the angle between them the angular tolerance to rounding", .measured = c.measured, .threshold = c.limit }),
-            }
-        };
-        std.mem.sort(Couple, couples.items, {}, Couple.lessThan);
-        var paired_uses: std.AutoHashMapUnmanaged(u32, void) = .empty;
-        defer paired_uses.deinit(allocator);
-        for (couples.items, 0..) |couple, i| {
-            if (paired_uses.contains(couple.u) or paired_uses.contains(couple.v)) continue;
-            // Another couple of either use as parallel to rounding, both of it still free
-            for (couples.items[i + 1 ..]) |other| {
-                if (!canonical.sameToRounding(other.measure, couple.measure, 1)) break;
-                if (paired_uses.contains(other.u) or paired_uses.contains(other.v)) continue;
-                const shares = other.u == couple.u or other.u == couple.v or other.v == couple.u or other.v == couple.v;
-                if (shares) return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "an edge of a boolean's result where solids touch, a face across it as parallel to two others to within rounding", .measured = couple.measure, .threshold = body.tol.angle });
-            }
-            try paired_uses.put(allocator, couple.u, {});
-            try paired_uses.put(allocator, couple.v, {});
-            specs[uses[couple.u].spec].copy = copy;
-            specs[uses[couple.v].spec].copy = copy;
-            copy += 1;
-        }
-        for (across.items) |u| if (!paired_uses.contains(u)) try in_plane.append(allocator, u);
-        try pairByWedges(allocator, body.tol, specs, uses, normals, sides, key.lo, axis, in_plane.items, angle_of, &copy, list.items.len, diag);
+        const mark = diagnostics.Refusals.mark(diag);
+        pairEdge(allocator, body, specs, uses, normals, sides, .{ key.lo, key.hi }, list.items, angle_of, &in_plane, &across, diag) catch |err| try refusals.caught(diag, mark, err);
     }
+    return refusals.settle(diag);
+}
+
+/// `pairTouching` at one edge, from vertex `ends[0]` to `ends[1]`, its uses `list`
+/// (`in_plane`, `across` and `angle_of` the working lists).
+fn pairEdge(allocator: std.mem.Allocator, body: *const Body, specs: []sew.EdgeSpec, uses: []const Use, normals: []const Vec3, sides: ?Sides, ends: [2]u32, list: []u32, angle_of: []f64, in_plane: *std.ArrayList(u32), across: *std.ArrayList(u32), diag: *Diagnostics) Error!void {
+    if (list.len % 2 != 0) return diag.fail(error.NotValid, .{ .code = .edge_coedge_count, .label = "an edge of a boolean's result", .measured = @floatFromInt(list.len) });
+    const origin = body.point(types.VertexIndex.of(ends[0]));
+    const axis = vec.normalized(vec.sub(body.point(types.VertexIndex.of(ends[1])), origin)) orelse return diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "an edge of a boolean's result" });
+    in_plane.clearRetainingCapacity();
+    across.clearRetainingCapacity();
+    for (list) |u| {
+        // The use's own line (D28: its source edge's or its section's), not the chord
+        // between the vertices, which their gaps turn on a short edge
+        const line = switch (body.geometry.curve(specs[uses[u].spec].curve)) {
+            .line => |l| l,
+            .circle, .ellipse, .nurbs => {
+                try in_plane.append(allocator, u);
+                continue;
+            },
+        };
+        switch (canonical.verdict(&.{canonical.Comparison.lineInPlane(line.d, normals[uses[u].face], body.tol.angle)})) {
+            .same => try in_plane.append(allocator, u),
+            .apart => try across.append(allocator, u),
+            .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "an edge of a boolean's result where solids touch, in a face's plane or across it, the angle between them the angular tolerance to rounding", .measured = c.measured, .threshold = c.limit }),
+        }
+    }
+    var copy: u32 = 0;
+    // The faces holding the edge across their planes, by plane: a plane's two uses one
+    // edge (a slit's two sides, or its pieces either side), a plane's lone use a face
+    // bounded by the edge, read by its bi-normal with the rest. Paired the most
+    // parallel first (`1 − |cos|`, parallel within the angle by D27's band): taken in
+    // the order the uses came, a face 0.0141422534765 rad off two faces of one plane,
+    // parallel to both within the angle, found two partners and the union was refused
+    // `NotValid`, where the two of one plane were the pair (the locus session's find hu
+    // on 6b2acd45). Two couples sharing a use, as parallel to rounding, hang on it
+    var couples: std.ArrayList(Couple) = .empty;
+    defer couples.deinit(allocator);
+    for (across.items, 0..) |u, i| for (across.items[i + 1 ..]) |v| {
+        const measure = 1.0 - @abs(vec.dot(normals[uses[u].face], normals[uses[v].face]));
+        switch (canonical.verdict(&.{canonical.Comparison.angle(measure, body.tol.angle)})) {
+            .same => try couples.append(allocator, .{ .u = u, .v = v, .measure = measure }),
+            .apart => {},
+            .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "an edge of a boolean's result where solids touch, two faces across it parallel or not, the angle between them the angular tolerance to rounding", .measured = c.measured, .threshold = c.limit }),
+        }
+    };
+    std.mem.sort(Couple, couples.items, {}, Couple.lessThan);
+    var paired_uses: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    defer paired_uses.deinit(allocator);
+    for (couples.items, 0..) |couple, i| {
+        if (paired_uses.contains(couple.u) or paired_uses.contains(couple.v)) continue;
+        // Another couple of either use as parallel to rounding, both of it still free
+        for (couples.items[i + 1 ..]) |other| {
+            if (!canonical.sameToRounding(other.measure, couple.measure, 1)) break;
+            if (paired_uses.contains(other.u) or paired_uses.contains(other.v)) continue;
+            const shares = other.u == couple.u or other.u == couple.v or other.v == couple.u or other.v == couple.v;
+            if (shares) return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "an edge of a boolean's result where solids touch, a face across it as parallel to two others to within rounding", .measured = couple.measure, .threshold = body.tol.angle });
+        }
+        try paired_uses.put(allocator, couple.u, {});
+        try paired_uses.put(allocator, couple.v, {});
+        specs[uses[couple.u].spec].copy = copy;
+        specs[uses[couple.v].spec].copy = copy;
+        copy += 1;
+    }
+    for (across.items) |u| if (!paired_uses.contains(u)) try in_plane.append(allocator, u);
+    try pairByWedges(allocator, body.tol, specs, uses, normals, sides, ends[0], axis, in_plane.items, angle_of, &copy, list.len, diag);
 }
 
 /// The uses `list` of one edge from vertex `lo` along `axis`, each face holding it in its

@@ -402,6 +402,18 @@ const TIED_STEP_NUDGES = [_]f64{ 0, 1 };
 /// the plane: past it, at its reach, within it, past the outline.
 const MIRROR_CROSSING_HEIGHTS = [_][2]f64{ .{ 0, 0 }, .{ 0, 0.01 }, .{ 0.9, 0 }, .{ -0.9, 0 } };
 const MIRROR_CROSSING_ATS = [_]usize{ 0, 1, 2, 7 };
+/// Two vertices of one operand near a box's bottom front edge (`pave.Filler.vertexEdge`):
+/// one off the edge's middle by these many intersection tolerances (its reach to rounding,
+/// and either side of it), another in the edge's start strip, these many tolerances along
+/// the edge and off it (unmerged with the corner, 1.17 tolerances from it at 0.9 and 0.75).
+const STRIP_PAIR_OFF = [_]f64{ 0.9, 1, 1.1 };
+const STRIP_PAIR_ENDS = [_][2]f64{ .{ 0.9, 0.75 }, .{ 0.6, 0.9 } };
+/// Two vertices of one operand over a frustum's top (`pave.Filler.featureSize`): one over
+/// the top near its front edge, its foot clearly within reach of the boundary, at these
+/// heights in intersection tolerances, and another the tolerance in from its side edge at
+/// these heights (0.75: its foot the reach from the boundary to rounding).
+const OVER_TOP_NEAR = [_]f64{ 0.5, 0.9 };
+const OVER_TOP_SIDE = [_]f64{ 0.5, 0.75, 0.95 };
 
 const Outcome = struct {
     code: ?diagnostics.Code = null,
@@ -1737,6 +1749,72 @@ test "ties: a tetrahedron's corner on a chain's face off its corners' plane, its
         var operands = try matrix.offPlaneCorner(step, height, at) orelse continue;
         defer for (&operands) |*o| o.deinit();
         refused += try expectCodeWhateverOrder(&operands[0], &operands[1]);
+    };
+    try testing.expect(refused > 0);
+}
+
+/// A tetrahedron whose apex points along -y (`helpers.tetrahedron`), at `apex`.
+fn tetraFront(apex: Vec3) !Body {
+    return helpers.tetrahedron(apex, vec.add(apex, .{ -0.3, -1, -0.3 }), vec.add(apex, .{ 0.4, -1, -0.2 }), vec.add(apex, .{ 0, -1.2, 0.4 }));
+}
+
+/// A tetrahedron whose apex points down (`helpers.tetrahedron`), at `apex`.
+fn tetraDown(apex: Vec3) !Body {
+    return helpers.tetrahedron(apex, vec.add(apex, .{ -0.3, -0.3, 1 }), vec.add(apex, .{ 0.4, -0.2, 1 }), vec.add(apex, .{ 0, 0.4, 1.2 }));
+}
+
+test "ties: two tetrahedra's apexes near a box's edge, one at the edge's reach and one in its end strip, refused with one code whatever order the operands are stored in" {
+    // Vertex–edge's merged vertices, each against its near edges: one the edge's reach
+    // from its middle to rounding (`at_tolerance`), the other in the edge's start strip
+    // (`edge_too_short`); taken in the merged vertices' order (the second operand's
+    // storage order), the first named the refusal (`pave.Filler.vertexEdge`, the audit of
+    // 2026-12-14, P1)
+    talloc.begin();
+    defer talloc.end();
+    const x = Tolerance.fromZone(1e-5).xsect;
+    var refused: usize = 0;
+    for (STRIP_PAIR_OFF) |off| for (STRIP_PAIR_ENDS) |ends| {
+        errdefer std.debug.print("the middle's apex {d} tolerances off, the strip's {d} along and {d} off\n", .{ off, ends[0], ends[1] });
+        var a = try helpers.boxAt(Tolerance.fromZone(1e-5), .{ 0, 0, 0 }, .{ 4, 4, 4 });
+        defer a.deinit();
+        const d = off * x / std.math.sqrt2;
+        var t1 = try tetraFront(.{ 2, -d, -d });
+        defer t1.deinit();
+        const e = ends[1] * x / std.math.sqrt2;
+        var t2 = try tetraFront(.{ ends[0] * x, -e, -e });
+        defer t2.deinit();
+        var b = try helpers.sound(&t1, &t2, .@"union");
+        defer b.deinit();
+        refused += try expectCodeWhateverOrder(&a, &b);
+    };
+    try testing.expect(refused > 0);
+}
+
+test "ties: two tetrahedra's apexes over a frustum's top near its boundary, one clearly and one at the reach to rounding, refused with one code whatever order the operands are stored in" {
+    // The minimum feature size at merged vertices: one inside the top but within reach of
+    // its boundary by its foot (`below_feature_size`), the other at that reach to rounding
+    // (`at_tolerance`); taken in the merged vertices' order, the first named the refusal
+    // (`pave.Filler.featureSize`, the audit of 2026-12-14, P2)
+    talloc.begin();
+    defer talloc.end();
+    const x = Tolerance.fromZone(1e-5).xsect;
+    // Wider at the bottom: its sides lean out, so a point over the top near an edge is
+    // clearly off the side's plane while its foot is near the top's boundary
+    const pts = [_]Vec3{ .{ 0, 0, 4 }, .{ 4, 0, 4 }, .{ 4, 4, 4 }, .{ 0, 4, 4 }, .{ -0.5, -0.5, 0 }, .{ 4.5, -0.5, 0 }, .{ 4.5, 4.5, 0 }, .{ -0.5, 4.5, 0 } };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var a = try hull_mod.hull(talloc.allocator(), Tolerance.fromZone(1e-5), &pts, &diag);
+    defer a.deinit();
+    var refused: usize = 0;
+    for (OVER_TOP_NEAR) |near| for (OVER_TOP_SIDE) |side| {
+        errdefer std.debug.print("the front apex {d} tolerances over, the side's {d}\n", .{ near, side });
+        var t1 = try tetraDown(.{ 2, 0.5 * x, 4 + near * x });
+        defer t1.deinit();
+        var t2 = try tetraDown(.{ 4 - x, 2, 4 + side * x });
+        defer t2.deinit();
+        var b = try helpers.sound(&t1, &t2, .@"union");
+        defer b.deinit();
+        refused += try expectCodeWhateverOrder(&a, &b);
     };
     try testing.expect(refused > 0);
 }

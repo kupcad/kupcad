@@ -1730,15 +1730,26 @@ const Filler = struct {
     // --- vertex–edge ---
 
     /// Every merged vertex holding no vertex of an operand, against that operand's edges.
+    /// The vertices are decided each on its own, in the order they were merged in (the
+    /// first operand's storage order, then the second's): a set no measure orders, its
+    /// refusals gathered and the first by `Code.outranks` reported (`diagnostics.Refusals`,
+    /// architecture §4.1), as OCCT's `PerformVE` intersects every pair of the class before
+    /// it stops. Taken as the first found, two tetrahedra's apexes near a box's bottom front
+    /// edge, one the edge's reach from its middle to rounding and the other in its start
+    /// strip, were refused `at_tolerance` as stored and `edge_too_short` with the second
+    /// operand renumbered (the audit of 2026-12-14, P1).
     fn vertexEdge(self: *Filler) Error!void {
         const count = self.p.points.items.len;
+        var refusals: diagnostics.Refusals = .{};
         for (0..count) |v| {
             const owners = self.p.owners.items[v];
             for (0..2) |k| {
                 if (owners & (@as(u2, 1) << @intCast(k)) != 0) continue;
-                try self.onEdges(k, @intCast(v), null);
+                const mark = diagnostics.Refusals.mark(self.diag);
+                self.onEdges(k, @intCast(v), null) catch |err| try refusals.caught(self.diag, mark, err);
             }
         }
+        return refusals.settle(self.diag);
     }
 
     /// Merged vertex `v`, where edge–edge or edge–face met (`weld`), against every edge of
@@ -1757,11 +1768,19 @@ const Filler = struct {
     /// and gt, 2026-12-03). Now refused `edge_too_short`, as vertex–edge refuses a vertex
     /// there.
     fn crossingOnEdges(self: *Filler, v: u32, made_on: [2]?types.EdgeIndex) Error!void {
-        for (made_on, 0..) |e, k| try self.onEdges(k, v, e);
+        var refusals: diagnostics.Refusals = .{};
+        for (made_on, 0..) |e, k| {
+            const mark = diagnostics.Refusals.mark(self.diag);
+            self.onEdges(k, v, e) catch |err| try refusals.caught(self.diag, mark, err);
+        }
+        return refusals.settle(self.diag);
     }
 
     /// Merged vertex `v` as a pave of every edge of operand `k` it lies on (within the
-    /// tolerance, its gap and the edge's: `incidence.Decider.onEdge`), but `skip`.
+    /// tolerance, its gap and the edge's: `incidence.Decider.onEdge`), but `skip`. Each
+    /// edge is decided on its own (`onEdge`), in the edges' storage order: its refusals
+    /// gathered and the first by `Code.outranks` reported (`diagnostics.Refusals`), so the
+    /// code does not hang on which edge is stored first.
     fn onEdges(self: *Filler, k: usize, v: u32, skip: ?types.EdgeIndex) Error!void {
         const q = self.p.point(v);
         const Collect = struct {
@@ -1783,17 +1802,26 @@ const Filler = struct {
         if (collect.count == collect.out.len) return self.diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "edges near one vertex", .measured = @floatFromInt(collect.count) });
         work.add(.pave_pairs, collect.count);
         std.mem.sort(u32, collect.out[0..collect.count], {}, std.sort.asc(u32));
+        var refusals: diagnostics.Refusals = .{};
         for (collect.out[0..collect.count]) |item| {
             const e = self.edges[k][item];
             if (skip != null and skip.? == e) continue;
-            if (self.hasPave(k, e, v)) continue;
-            const at = self.along(k, e, q) orelse continue;
-            // In an end's strip `endStrip` asks whether the vertex is on the edge; elsewhere
-            // it is asked first, so that only a vertex on the edge is refused at a strip's
-            // bound
-            if (at.strip != .same and !try self.settle(self.onEdgeVerdict(k, e, at.distance, at.off_line, self.p.gaps.items[v]), .of(.edge, @backingInt(e)))) continue;
-            if (try self.inStrip(at, e)) try self.endStrip(k, e, v, split) else try self.addPave(k, e, v, at, split);
+            const mark = diagnostics.Refusals.mark(self.diag);
+            self.onEdge(k, e, v, q, split) catch |err| try refusals.caught(self.diag, mark, err);
         }
+        return refusals.settle(self.diag);
+    }
+
+    /// Merged vertex `v` at `q` as a pave of edge `e` of operand `k`, when on it: refused
+    /// in an end's strip (`endStrip`) or where the edge cannot be split (`addPave`).
+    fn onEdge(self: *Filler, k: usize, e: types.EdgeIndex, v: u32, q: Vec3, split: SplitAt) Error!void {
+        if (self.hasPave(k, e, v)) return;
+        const at = self.along(k, e, q) orelse return;
+        // In an end's strip `endStrip` asks whether the vertex is on the edge; elsewhere
+        // it is asked first, so that only a vertex on the edge is refused at a strip's
+        // bound
+        if (at.strip != .same and !try self.settle(self.onEdgeVerdict(k, e, at.distance, at.off_line, self.p.gaps.items[v]), .of(.edge, @backingInt(e)))) return;
+        if (try self.inStrip(at, e)) try self.endStrip(k, e, v, split) else try self.addPave(k, e, v, at, split);
     }
 
     // --- edge–edge ---
@@ -2079,26 +2107,41 @@ const Filler = struct {
 
     /// Every merged vertex holding a vertex of one operand, against the other's faces: on
     /// a face's plane within the tolerance and inside it, it lies on the face.
+    /// The vertices and each one's near faces are decided each on its own, in the order
+    /// they were merged in and the faces are stored in: a set no measure orders, its
+    /// refusals gathered and the first by `Code.outranks` reported (`diagnostics.Refusals`,
+    /// architecture §4.1), as vertex–edge's (`vertexEdge`).
     fn vertexFace(self: *Filler) Error!void {
         const count = self.p.points.items.len;
+        var refusals: diagnostics.Refusals = .{};
         for (0..count) |v| {
             const owners = self.p.owners.items[v];
             if (owners == 0 or owners == 3) continue;
             const k: usize = if (owners == 1) 1 else 0;
-            try self.onFaces(k, @intCast(v));
+            const mark = diagnostics.Refusals.mark(self.diag);
+            self.onFaces(k, @intCast(v)) catch |err| try refusals.caught(self.diag, mark, err);
         }
+        return refusals.settle(self.diag);
     }
 
+    /// Merged vertex `v` against every face of operand `k` near it (`placeVertexOn`), each on its
+    /// own: their refusals gathered, the first by `Code.outranks` reported.
     fn onFaces(self: *Filler, k: usize, v: u32) Error!void {
-        const q = self.p.point(v);
-        const near = try self.facesNear(k, q, self.p.gaps.items[v]);
+        const near = try self.facesNear(k, self.p.point(v), self.p.gaps.items[v]);
+        var refusals: diagnostics.Refusals = .{};
         for (near.items[0..near.count]) |item| {
-            const f = self.faces[k][item];
-            const frame = planar_faces.frameOf(self.body(k), f).?;
-            const place = try self.placeOnFace(k, f, planar_faces.planeOf(frame), v) orelse continue;
-            self.p.reach.items[v] = @max(self.p.reach.items[v], @abs(planar_faces.planeOf(frame).height(q)));
-            try self.foundOn(k, f, v, place);
+            const mark = diagnostics.Refusals.mark(self.diag);
+            self.placeVertexOn(k, self.faces[k][item], v) catch |err| try refusals.caught(self.diag, mark, err);
         }
+        return refusals.settle(self.diag);
+    }
+
+    /// Merged vertex `v` found on face `f` of operand `k` when on it (`placeOnFace`).
+    fn placeVertexOn(self: *Filler, k: usize, f: types.FaceIndex, v: u32) Error!void {
+        const plane = planar_faces.planeOf(planar_faces.frameOf(self.body(k), f).?);
+        const place = try self.placeOnFace(k, f, plane, v) orelse return;
+        self.p.reach.items[v] = @max(self.p.reach.items[v], @abs(plane.height(self.p.point(v))));
+        try self.foundOn(k, f, v, place);
     }
 
     /// Merged vertex `v` found on face `f` of operand `k` at `place` (inside it or on its
@@ -2122,6 +2165,8 @@ const Filler = struct {
         self.face_tree[k].query(Box3.ofPoint(q).inflated(gap), &near, NearFaces.visit);
         if (near.count == near.items.len) return self.diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "faces near one vertex", .measured = @floatFromInt(near.count) });
         work.add(.pave_pairs, near.count);
+        // In the faces' storage order, as `onEdges` takes the edges, not the tree's visit
+        std.mem.sort(u32, near.items[0..near.count], {}, std.sort.asc(u32));
         return near;
     }
 
@@ -2143,37 +2188,61 @@ const Filler = struct {
     /// reach of the boundary by its foot on the face's plane: the face's imprint, in that
     /// plane, has it on the boundary (the box's corner 1e-5 from the plate's side's edge
     /// there, and its edge imprinted on the side then welded onto that edge).
+    ///
+    /// Every vertex, each face near it and each pair of those faces is decided on its own,
+    /// in the order the vertices were merged in and the faces are stored in: a set no
+    /// measure orders, its refusals gathered and the first by `Code.outranks` reported
+    /// (`diagnostics.Refusals`, architecture §4.1). Taken as the first found, two
+    /// tetrahedra's apexes over a frustum's top, one inside it within reach of its boundary
+    /// by its foot and the other at that reach to rounding, were refused
+    /// `below_feature_size` as stored and `at_tolerance` with the second operand renumbered
+    /// (the audit of 2026-12-14, P2).
     fn featureSize(self: *Filler) Error!void {
         const p = self.p;
         var members: [2]Members = .{ .{}, .{} };
         defer for (&members) |*m| m.deinit(self.allocator);
         for (0..2) |k| members[k] = try Members.init(self.allocator, p.vertex_of[k], p.points.items.len);
+        var refusals: diagnostics.Refusals = .{};
         for (0..p.points.items.len) |i| {
-            const v: u32 = @intCast(i);
-            const q = p.point(v);
-            const reach = self.reachOf(v);
-            for (0..2) |k| {
-                const near = try self.facesNear(k, q, p.gaps.items[v]);
-                var on: [near.items.len]types.FaceIndex = undefined;
-                var count: usize = 0;
-                for (near.items[0..near.count]) |item| {
-                    const f = self.faces[k][item];
-                    const place = try self.placeOnFace(k, f, planar_faces.planeOf(planar_faces.frameOf(self.body(k), f).?), v) orelse continue;
-                    if (place == .inside) {
-                        // Infinite past the trees' reach, which is past this one's and its
-                        // band, so decided alike
-                        const from_foot = try planar_faces.footDistance(self.body(k), f, q, try self.edgesOf(k, f), self.diag);
-                        if (try self.within(from_foot, reach, .of(.face, @backingInt(f)))) return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = if (k == 0) "a vertex inside a face of the first operand, and the face's boundary by the vertex's foot on its plane," else "a vertex inside a face of the second operand, and the face's boundary by the vertex's foot on its plane,", .measured = from_foot, .threshold = reach });
-                    }
-                    on[count] = f;
-                    count += 1;
-                }
-                for (on[0..count], 0..) |a, x| for (on[x + 1 .. count]) |b| {
-                    if (try self.meetAt(k, a, b, v, &members[k])) continue;
-                    return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(b)), .label = if (k == 0) "two faces of the first operand within reach of one vertex," else "two faces of the second operand within reach of one vertex,", .threshold = reach });
-                };
-            }
+            for (0..2) |k| try self.featureSizeAt(k, @intCast(i), &members[k], &refusals);
         }
+        return refusals.settle(self.diag);
+    }
+
+    /// `featureSize` at merged vertex `v` against the faces of operand `k`, its refusals
+    /// gathered in `refusals`.
+    fn featureSizeAt(self: *Filler, k: usize, v: u32, members: *const Members, refusals: *diagnostics.Refusals) Error!void {
+        const reach = self.reachOf(v);
+        const near = try self.facesNear(k, self.p.point(v), self.p.gaps.items[v]);
+        var on: [near.items.len]types.FaceIndex = undefined;
+        var count: usize = 0;
+        for (near.items[0..near.count]) |item| {
+            const f = self.faces[k][item];
+            const mark = diagnostics.Refusals.mark(self.diag);
+            const held = self.clearOnFace(k, f, v, reach) catch |err| {
+                try refusals.caught(self.diag, mark, err);
+                continue;
+            };
+            if (!held) continue;
+            on[count] = f;
+            count += 1;
+        }
+        for (on[0..count], 0..) |a, x| for (on[x + 1 .. count]) |b| {
+            if (try self.meetAt(k, a, b, v, members)) continue;
+            refusals.add(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(b)), .label = if (k == 0) "two faces of the first operand within reach of one vertex," else "two faces of the second operand within reach of one vertex,", .threshold = reach });
+        };
+    }
+
+    /// Whether merged vertex `v` is on face `f` of operand `k` (`placeOnFace`); refused
+    /// inside it within `reach` of its boundary by the vertex's foot on its plane.
+    fn clearOnFace(self: *Filler, k: usize, f: types.FaceIndex, v: u32, reach: f64) Error!bool {
+        const place = try self.placeOnFace(k, f, planar_faces.planeOf(planar_faces.frameOf(self.body(k), f).?), v) orelse return false;
+        if (place != .inside) return true;
+        // Infinite past the trees' reach, which is past this one's and its band, so decided
+        // alike
+        const from_foot = try planar_faces.footDistance(self.body(k), f, self.p.point(v), try self.edgesOf(k, f), self.diag);
+        if (try self.within(from_foot, reach, .of(.face, @backingInt(f)))) return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = if (k == 0) "a vertex inside a face of the first operand, and the face's boundary by the vertex's foot on its plane," else "a vertex inside a face of the second operand, and the face's boundary by the vertex's foot on its plane,", .measured = from_foot, .threshold = reach });
+        return true;
     }
 
     /// Every pave block against the knife pairs of the other operand near it: two faces

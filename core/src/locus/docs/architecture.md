@@ -297,6 +297,27 @@ interference class's pairs on their own and collects their alerts before it stop
 the band only once nothing was decided past it (`knifeBlocks`, `commonBlocks`, the overlap
 rules' pinch after a crossing) are that rule's first cases and take the one owner.
 
+Every such set takes the owner, never a loop's own order (the audit of 2026-12-14):
+the paves' vertex–edge (each merged vertex, and each near edge of one, `vertexEdge`,
+`onEdges`), vertex–face (`vertexFace`, `onFaces`, the near faces in their storage order,
+not the tree's visit) and the minimum feature size at merged vertices (`featureSize`:
+each vertex, each near face and each pair of them); the imprint's faces (`imprint.run`)
+and a slice's (`section.slice`); the provenance's groups of one plane (`samePlanes`), its
+shared pieces and tied blocks (`sharedLines`, `tiedLines`); the edges where the result's
+solids touch (`pairTouching`); the checker's failures on a result (`refuseInvalid`: a
+fault before a sliver, of two faults one); the short edges' clusters, each settled
+against the body as the paves left it before any collapses (`simplify`). Taken as the
+first found, two tetrahedra's apexes near a box's edge, one its reach from the edge to
+rounding and one in its end strip, were refused `at_tolerance` as stored and
+`edge_too_short` with the second operand renumbered; two over a frustum's top,
+`below_feature_size` and `at_tolerance`. The 2D overlay's errors carry no finding until
+their caller names them (`overlay.refusal`), so its sets keep the error whose code
+(`overlay.codeOf`, `weld_set.codeOf`) outranks (`diagnostics.Outranking`): the welder's
+components (`weld_set`), the welded circles (`weldCircles`), the lens groups and a
+lens's members (`mergeLenses`, `lensKeeper`); and a sketch boolean's build and its
+features of two sheets nearer than the minimum feature size are one set, no longer the
+build's band first.
+
 `Options` is per operation and always has `tolerance: ?Tolerance` (null: the bodies'),
 `limits: Limits`, `cancel: ?*const std.atomic.Value(bool)`, `parallel: ?Parallel` and
 `trace: ?Trace` (§12).

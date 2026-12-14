@@ -100,14 +100,20 @@ pub fn slice(allocator: std.mem.Allocator, body: *const Body, height: f64, optio
     // section empty) where in place they were kept (`edge_too_short`), and 1e-12 under
     // the zone apart, 3e5 up, kept where in place they were welded
     o.source_size = section.scale;
+    // Each face sliced on its own, in the faces' storage order: a set no measure orders,
+    // its refusals gathered and the first by `Code.outranks` reported
+    // (`diagnostics.Refusals`, architecture §4.1)
+    var refusals: diagnostics.Refusals = .{};
     var shells = traverse.Shells.init(body);
     while (shells.next() catch return corrupt(diag)) |s| {
         var faces = traverse.Faces.init(body, s);
         while (faces.next() catch return corrupt(diag)) |f| {
             try options.checkCancel();
-            try section.face(f);
+            const mark = diagnostics.Refusals.mark(diag);
+            section.face(f) catch |err| try refusals.caught(diag, mark, err);
         }
     }
+    try refusals.settle(diag);
     o.run() catch |e| return overlayError(diag, e);
     try closedOutline(allocator, &o, tol, section.scale, diag);
     const keep = try allocator.alloc(bool, o.faces.items.len);

@@ -88,10 +88,15 @@ pub const Fragments = struct {
     }
 };
 
-/// The fragments of every face of both operands.
+/// The fragments of every face of both operands. Each face is imprinted on its own, in
+/// the faces' storage order: a set no measure orders, its refusals gathered and the first
+/// by `Code.outranks` reported (`diagnostics.Refusals`, architecture §4.1), so one face's
+/// overlay at the zone to rounding and another's points no one vertex holds are refused
+/// with one code whichever face is stored first.
 pub fn run(allocator: std.mem.Allocator, paves: *const Paves, options: diagnostics.Options, diag: *Diagnostics) Error!Fragments {
     var out: Fragments = .{ .allocator = allocator };
     errdefer out.deinit();
+    var refusals: diagnostics.Refusals = .{};
     for (0..2) |k| {
         const body = paves.operands[k];
         var shells = traverse.Shells.init(body);
@@ -99,10 +104,12 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, options: diagnosti
             var faces = traverse.Faces.init(body, s);
             while (faces.next() catch return corrupt(diag)) |f| {
                 try options.checkCancel();
-                try face(allocator, paves, @intCast(k), f, &out, diag);
+                const mark = diagnostics.Refusals.mark(diag);
+                face(allocator, paves, @intCast(k), f, &out, diag) catch |err| try refusals.caught(diag, mark, err);
             }
         }
     }
+    try refusals.settle(diag);
     return out;
 }
 

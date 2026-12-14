@@ -20,6 +20,7 @@ const vec = @import("../math/vec.zig");
 const canonical = @import("../geometry/canonical.zig");
 const grid = @import("grid.zig");
 const work = @import("../work.zig");
+const diagnostics = @import("../diagnostics.zig");
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 
@@ -39,6 +40,20 @@ pub const Error = error{
     /// radius, or holding two fixed points.
     NotOnePoint,
 };
+
+/// The code each refusal is reported with (`overlay.refusal`, which names it): the one
+/// order the refusals of a set of decisions are ranked by (`diagnostics.Outranking`).
+pub fn codeOf(err: Error) diagnostics.Code {
+    return switch (err) {
+        error.OutOfMemory => .limit_exceeded,
+        error.OutOfRange => .too_large_for_tolerance,
+        error.AtTolerance => .at_tolerance,
+        error.NotOnePoint => .below_feature_size,
+    };
+}
+
+/// A set of decisions' refusals, the first by `Code.outranks` reported.
+const Refused = diagnostics.Outranking(Error, codeOf);
 
 /// The welding's working memory, kept between welds at one radius (an overlay's inputs,
 /// then its passes' crossings), so a weld of a few points allocates nothing new.
@@ -216,6 +231,10 @@ pub const Welder = struct {
             }
             const by_root = self.by_root.items;
             std.mem.sort(u32, by_root, root, byRoot);
+            // Each component and each member decided on its own, in the points' order: their
+            // refusals gathered, the first by `Code.outranks` reported (`codeOf`), so a
+            // member past the radius is refused as such whichever member comes first
+            var refused: Refused = .{};
             var start: usize = 0;
             while (start < by_root.len) {
                 const r = root[by_root[start]];
@@ -223,16 +242,20 @@ pub const Welder = struct {
                 while (end < by_root.len and root[by_root[end]] == r) end += 1;
                 defer start = end;
                 const group = by_root[start..end];
-                place[r] = try standing(allocator, points, fixed, group, &self.members);
+                place[r] = standing(allocator, points, fixed, group, &self.members) catch |err| {
+                    try refused.caught(err);
+                    continue;
+                };
                 for (group) |m| switch (decide(points[m], place[r], radius, size)) {
                     .same => {},
-                    .at_tolerance => return error.AtTolerance,
-                    .apart => return error.NotOnePoint,
+                    .at_tolerance => try refused.caught(error.AtTolerance),
+                    .apart => try refused.caught(error.NotOnePoint),
                 };
             }
             for (self.at_band.items) |pair| {
-                if (root[pair[0]] != root[pair[1]]) return error.AtTolerance;
+                if (root[pair[0]] != root[pair[1]]) try refused.caught(error.AtTolerance);
             }
+            try refused.settle();
             // Components standing within the radius of another's place, or of a fixed
             // point of no component but its own, joined; at it to rounding refused
             self.stands.clearRetainingCapacity();

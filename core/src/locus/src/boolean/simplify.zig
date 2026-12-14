@@ -919,7 +919,16 @@ fn collapseShortEdges(body: *Body, diag: *Diagnostics, log: ?*Log) Error!bool {
     }
     for (members.items) |v| root[@backingInt(v)] = componentOf(root, @backingInt(v));
     std.mem.sort(types.VertexIndex, members.items, @as([]const u32, root), byCluster);
-    var changed = false;
+    // The clusters, each settled (`settle`) before any collapses: where each goes is
+    // decided against the body as the paves left it, never after a cluster earlier in the
+    // vertices' order has moved its edges and raised its gaps; the clusters' refusals
+    // gathered and the first by `Code.outranks` reported (`diagnostics.Refusals`,
+    // architecture §4.1), as OCCT's `MakeVertex` makes each group's vertex from its own
+    // vertices. Then each collapsed, its refusals gathered alike.
+    const Planned = struct { cluster: Cluster, settled: Settled, shortest: f64 };
+    var planned: std.ArrayList(Planned) = .empty;
+    defer planned.deinit(allocator);
+    var refusals: diagnostics.Refusals = .{};
     var lo: usize = 0;
     while (lo < members.items.len) {
         const id = root[@backingInt(members.items[lo])];
@@ -927,16 +936,32 @@ fn collapseShortEdges(body: *Body, diag: *Diagnostics, log: ?*Log) Error!bool {
         while (hi < members.items.len and root[@backingInt(members.items[hi])] == id) hi += 1;
         const cluster: Cluster = .{ .members = members.items[lo..hi], .root = root, .id = id, .goes = goes };
         lo = hi;
+        if (!whole(body, cluster)) continue;
         // Its shortest edge that goes, read before the collapse takes the edges
         var shortest: f64 = std.math.inf(f64);
         for (body.edges.items[0..goes.len], goes, lengths) |e, g, length| {
             if (g and cluster.inside(e)) shortest = @min(shortest, length);
         }
-        const kept = try collapseCluster(body, cluster, diag) orelse continue;
+        const mark = diagnostics.Refusals.mark(diag);
+        const settled = settle(body, cluster, diag) catch |err| {
+            try refusals.caught(diag, mark, err);
+            continue;
+        };
+        try planned.append(allocator, .{ .cluster = cluster, .settled = settled, .shortest = shortest });
+    }
+    try refusals.settle(diag);
+    var changed = false;
+    for (planned.items) |plan| {
+        const mark = diagnostics.Refusals.mark(diag);
+        const kept = collapseCluster(body, plan.cluster, plan.settled, diag) catch |err| {
+            try refusals.caught(diag, mark, err);
+            continue;
+        } orelse continue;
         changed = true;
         const l = log orelse continue;
-        if (l.collapsed == null or shortest < l.collapsed.?.length) l.collapsed = .{ .vertex = @backingInt(kept), .length = shortest, .limit = too_short };
+        if (l.collapsed == null or plan.shortest < l.collapsed.?.length) l.collapsed = .{ .vertex = @backingInt(kept), .length = plan.shortest, .limit = too_short };
     }
+    try refusals.settle(diag);
     return changed;
 }
 
@@ -1005,11 +1030,7 @@ const Settled = union(enum) { keep: types.VertexIndex, middle: struct { point: v
 /// can keep (a vertex where two solids touch, its edges not one fan about it). Merged edge
 /// by edge into the vertex kept, the cluster's outcome is one whatever the order of the
 /// merges, all of them or none (a checkpoint where there are several).
-fn collapseCluster(body: *Body, cluster: Cluster, diag: *Diagnostics) Error!?types.VertexIndex {
-    for (body.edges.items, 0..) |e, i| {
-        if (!e.flags.tombstone and cluster.inside(e) and !cluster.goes[i]) return null;
-    }
-    const settled = try settle(body, cluster, diag);
+fn collapseCluster(body: *Body, cluster: Cluster, settled: Settled, diag: *Diagnostics) Error!?types.VertexIndex {
     const keepers: []const types.VertexIndex = switch (settled) {
         .keep => |*k| k[0..1],
         .middle => cluster.members,
@@ -1047,6 +1068,15 @@ fn collapseCluster(body: *Body, cluster: Cluster, diag: *Diagnostics) Error!?typ
         try cover.coverEdge(body, types.EdgeIndex.of(j), diag);
     }
     return keep;
+}
+
+/// Whether every edge inside `cluster` goes: a cluster with an edge between two members
+/// that stays is left whole.
+fn whole(body: *const Body, cluster: Cluster) bool {
+    for (body.edges.items, 0..) |e, i| {
+        if (!e.flags.tombstone and cluster.inside(e) and !cluster.goes[i]) return false;
+    }
+    return true;
 }
 
 /// Every edge of `cluster` that goes merged into `keeper` (`kevMergeCopies`, an edge and

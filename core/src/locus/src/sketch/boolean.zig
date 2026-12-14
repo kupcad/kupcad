@@ -55,8 +55,10 @@ pub fn boolean(allocator: std.mem.Allocator, sheets: []const *const Body, op: Op
     }
     try options.checkCancel();
     o.run() catch |e| return mapError(diag, e);
-    // Features of two sheets nearer than the minimum feature size, refused once the
-    // result is otherwise made: a refusal of the build (at the zone to rounding) stands
+    // Features of two sheets nearer than the minimum feature size and the build's own
+    // refusals, two decisions of one result: the first by `Code.outranks` reported
+    // (`diagnostics.Refusals`, architecture §4.1), a build at the zone to rounding no
+    // longer standing before features nearer than the minimum feature size
     const near = if (o.inputs > 1) o.nearAcrossInputs() else @as(overlay_mod.Error!?overlay_mod.Near, null);
     const keep = try allocator.alloc(bool, o.faces.items.len);
     defer allocator.free(keep);
@@ -75,16 +77,21 @@ pub fn boolean(allocator: std.mem.Allocator, sheets: []const *const Body, op: Op
             .intersection => all,
         };
     }
-    var made = try build(allocator, tol, &o, keep, diag);
-    const found = near catch |e| {
-        made.deinit();
-        return mapError(diag, e);
+    var refusals: diagnostics.Refusals = .{};
+    const mark = diagnostics.Refusals.mark(diag);
+    var made: ?Body = build(allocator, tol, &o, keep, diag) catch |err| made: {
+        try refusals.caught(diag, mark, err);
+        break :made null;
     };
-    if (found) |n| {
-        made.deinit();
-        return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .label = "a vertex of one sheet and an edge of another, nearer than the minimum feature size and not meeting,", .measured = n.distance, .threshold = n.limit });
+    errdefer if (made) |*m| m.deinit();
+    if (near) |found| {
+        if (found) |n| refusals.add(error.Degenerate, .{ .code = .below_feature_size, .label = "a vertex of one sheet and an edge of another, nearer than the minimum feature size and not meeting,", .measured = n.distance, .threshold = n.limit });
+    } else |e| {
+        const at = diagnostics.Refusals.mark(diag);
+        try refusals.caught(diag, at, mapError(diag, e));
     }
-    return made;
+    try refusals.settle(diag);
+    return made.?;
 }
 
 /// The region the outlines fill by the even-odd rule, whichever way each runs, as a

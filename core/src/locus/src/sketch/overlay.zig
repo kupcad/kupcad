@@ -74,15 +74,31 @@ pub const Subject = struct { edges: []const u8, at_tolerance: []const u8 };
 /// An overlay error as the caller's refusal, its finding naming `subject`: the one map of
 /// every overlay's caller (sketch booleans and offsets, faces, sections).
 pub fn refusal(diag: *diagnostics.Diagnostics, err: Error, subject: Subject) diagnostics.Error {
+    const code = codeOf(err);
     return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        error.TooMany => diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = subject.edges }),
-        error.OutOfRange => diag.fail(error.InvalidInput, .{ .code = .too_large_for_tolerance, .label = "a coordinate" }),
-        error.AtTolerance => diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = subject.at_tolerance }),
-        error.NotTransitive => diag.fail(error.Degenerate, .{ .code = .below_feature_size, .label = "edges between the same two vertices, each within the zone of the next and not of each other: no one edge holds them all (move them apart by the zone)," }),
-        error.NotOnePoint => diag.fail(error.Degenerate, .{ .code = .below_feature_size, .label = "points within the zone of each other, not all within the zone of one: no one vertex holds them all (move them apart by the zone)," }),
+        error.TooMany => diag.fail(error.LimitExceeded, .{ .code = code, .label = subject.edges }),
+        error.OutOfRange => diag.fail(error.InvalidInput, .{ .code = code, .label = "a coordinate" }),
+        error.AtTolerance => diag.fail(error.Degenerate, .{ .code = code, .label = subject.at_tolerance }),
+        error.NotTransitive => diag.fail(error.Degenerate, .{ .code = code, .label = "edges between the same two vertices, each within the zone of the next and not of each other: no one edge holds them all (move them apart by the zone)," }),
+        error.NotOnePoint => diag.fail(error.Degenerate, .{ .code = code, .label = "points within the zone of each other, not all within the zone of one: no one vertex holds them all (move them apart by the zone)," }),
     };
 }
+
+/// The code an overlay error is refused with (`refusal`), the welder's own its
+/// (`weld_set.codeOf`): what a set of the overlay's decisions ranks its refusals by
+/// (`Refused`, `Code.outranks`).
+pub fn codeOf(err: Error) diagnostics.Code {
+    return switch (err) {
+        error.TooMany => .limit_exceeded,
+        error.NotTransitive => .below_feature_size,
+        error.OutOfMemory, error.OutOfRange, error.AtTolerance, error.NotOnePoint => |e| weld_set.codeOf(e),
+    };
+}
+
+/// The refusals of a set of the overlay's decisions no order ranks, the first by
+/// `Code.outranks` reported (`diagnostics.Outranking`, architecture §4.1).
+const Refused = diagnostics.Outranking(Error, codeOf);
 
 /// A circular arc's circle: the arc runs from the edge's `a` to its `b` about `c`,
 /// counter-clockwise when `ccw`.
@@ -770,16 +786,21 @@ pub const Overlay = struct {
         }
         const welded_circle = try allocator.alloc(?Arc, m);
         defer allocator.free(welded_circle);
+        // Each circle decided on its own, in the order the circles were given: their
+        // refusals gathered, the first by `Code.outranks` reported (`Refused`)
+        var refused: Refused = .{};
         for (owns.items, root, welded_circle) |own, r, *out| {
             const centre = welded.items[own.centre];
             const at = Vec2{ centre[0], centre[1] };
             const radius = if (count[r] == 1) own.r else (least[r] + greatest[r]) / 2;
-            out.* = switch (canonical.verdict(&canonical.sameCircle(flatCircle(own.c, own.r), flatCircle(at, radius), self.tol))) {
-                .same => .{ .c = at, .r = radius, .ccw = true },
-                .at_tolerance => return error.AtTolerance,
-                .apart => if (count[r] == 1) null else return error.NotOnePoint,
-            };
+            out.* = null;
+            switch (canonical.verdict(&canonical.sameCircle(flatCircle(own.c, own.r), flatCircle(at, radius), self.tol))) {
+                .same => out.* = .{ .c = at, .r = radius, .ccw = true },
+                .at_tolerance => try refused.caught(error.AtTolerance),
+                .apart => if (count[r] != 1) try refused.caught(error.NotOnePoint),
+            }
         }
+        try refused.settle();
         for (added, own_of, circles) |a, o, *out| {
             const arc = a.edge.arc orelse {
                 out.* = null;
@@ -2161,6 +2182,9 @@ pub const Overlay = struct {
         defer allocator.free(into);
         for (into, 0..) |*x, i| x.* = @intCast(i);
         var merges: usize = 0;
+        // Each group decided on its own, in its vertices' order: their refusals gathered,
+        // the first by `Code.outranks` reported (`Refused`)
+        var refused: Refused = .{};
         var start: usize = 0;
         while (start < m) {
             var end = start + 1;
@@ -2207,13 +2231,21 @@ pub const Overlay = struct {
                     if (rk != rl) root[@max(rk, rl)] = @min(rk, rl);
                 }
             }
-            for (at_band.items) |pair| if (componentOf(root, pair[0]) != componentOf(root, pair[1])) return error.AtTolerance;
+            var at_band_apart = false;
+            for (at_band.items) |pair| at_band_apart = at_band_apart or componentOf(root, pair[0]) != componentOf(root, pair[1]);
+            if (at_band_apart) {
+                try refused.caught(error.AtTolerance);
+                continue;
+            }
             for (group.items, 0..) |_, k| {
                 if (componentOf(root, @intCast(k)) != k) continue;
                 var size: usize = 0;
                 for (0..group.items.len) |o| size += @intFromBool(componentOf(root, @intCast(o)) == k);
                 if (size == 1) continue;
-                const keeper = try self.lensKeeper(group.items, root, @intCast(k), line_first);
+                const keeper = self.lensKeeper(group.items, root, @intCast(k), line_first) catch |err| {
+                    try refused.caught(err);
+                    continue;
+                };
                 for (group.items, 0..) |y, o| {
                     if (y == keeper or componentOf(root, @intCast(o)) != k) continue;
                     into[y] = keeper;
@@ -2221,6 +2253,7 @@ pub const Overlay = struct {
                 }
             }
         }
+        try refused.settle();
         if (merges == 0) return;
         // The edges kept, renumbered, and every contribution moved onto its edge's
         const index = try allocator.alloc(u32, n);
@@ -2268,11 +2301,15 @@ pub const Overlay = struct {
         var sum: f64 = 0;
         for (bulges.items) |x| sum += x;
         const mean = sum / @as(f64, @floatFromInt(bulges.items.len));
+        // Every member asked, the first refusal by `Code.outranks` reported: the bulges in
+        // order of size, which a mirror reverses
+        var refused: Refused = .{};
         for (bulges.items) |x| switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(x - mean), self.tol.zone, self.lensSize(first, first))})) {
             .same => {},
-            .apart => return error.NotTransitive,
-            .at_tolerance => return error.AtTolerance,
+            .apart => try refused.caught(error.NotTransitive),
+            .at_tolerance => try refused.caught(error.AtTolerance),
         };
+        try refused.settle();
         const keeper = group[k];
         self.edges.items[keeper].arc = arcOfBulge(pa, pb, mean);
         return keeper;
