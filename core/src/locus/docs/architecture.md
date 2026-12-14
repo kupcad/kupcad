@@ -464,8 +464,7 @@ each group's record is decided once with every member held: of the members' reco
 hold the whole group the one nearest it (the least largest distance); two or more as near to
 the rounding at the largest coordinate the tolerance takes (`canonical.tieToRounding`) that
 are one record to that rounding over the group (every exactly collinear or coplanar group),
-the least member's, the group in one place whichever it takes (as `simplify.hold` takes the
-least record); two records as near, a tie no measure breaks, the record the tie names: the
+the least member's, the group in one place whichever it takes; two records as near, a tie no measure breaks, the record the tie names: the
 line through the group's two farthest ends (site 32's rule, D28; OCCT's `MergeSubSeq`), the
 middle plane (the tied normals summed the nearest's way, through the corners' centroid,
 summed correctly rounded; D28's third exception), refused `at_tolerance` where it does not
@@ -1731,7 +1730,11 @@ Hoffmann's once-only incidence rule and OCCT's "paves" vocabulary:
    valence two on a single curve, or on two lines the same within the tolerance (the
    later edge given the earlier's line: OCCT's `UnifySameDomain` joining edges, D28; two
    lines holding the run as near its faces to rounding, the line through the run's ends,
-   an exception to D28, find gk);
+   an exception to D28, find gk; records of one line to rounding, the nearest of them, as
+   a common block's piece keeps, never the least record: the records are numbered as the
+   result's pieces are built, in the operands' storage order, and a step's edge held by
+   two records 1e-12 apart took the one in the faces' planes as stored and the other with
+   the operands renumbered, the area 7.5e-13 apart, the renumbered move, 2026-12-13);
    collapse edges below `δ` (and within `canonical.largestBand` past it, the margin for the
    checker's measure the same wherever the model lies: by the edge's own coordinates' band an
    edge 1e-9 past `δ` was kept in place and collapsed 3e5 out, the audit of 2026-12-06, F1;

@@ -512,6 +512,14 @@ const Holding = struct { curve: CurveRef, off: Off, stray: Stray };
 /// alone (Leo, 2026-11-29). It holds the run as a source's line must (`lineHolds`); where
 /// it does not, the run's line hangs on the rounding that made the tie, and the run is at
 /// the tolerance.
+///
+/// Records of one line to rounding (`sameLine`) keep the nearest, as a common block's
+/// piece does (`pipeline.Provenance.sharedLine`): one place to rounding, but not one place.
+/// The least record of them hung on the order the result's pieces were built in, which
+/// the operands' storage order sets: a step's concave edge held by the floor's line in the
+/// faces' planes and a box's 1e-12 off them, the intersection's area 9.999999999996 as
+/// stored and 9.99999999999525 with the operands renumbered (the edge matrix's tied-run
+/// family under the renumbered move, 2026-12-13).
 fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, absorbed: *const Absorbed, lo: usize, hi: usize) Error!Hold {
     const edges = chain.edges.items[lo..hi];
     const first = body.edge(edges[0]).curve;
@@ -570,15 +578,8 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
         if (h.curve.eql(nearest.curve) or sameLine(body, h.curve, nearest.curve, chain, lo, hi)) continue;
         if (canonical.tieToRounding(body.tol, h.off.height, nearest.off.height)) break h;
     } else null;
-    const other = tie orelse {
-        // Every record as near is one line with the nearest: the least, one place either way
-        var least = nearest;
-        for (holding.items) |h| {
-            if (!canonical.tieToRounding(body.tol, h.off.height, nearest.off.height)) continue;
-            if (@as(u32, @bitCast(h.curve)) < @as(u32, @bitCast(least.curve))) least = h;
-        }
-        return .{ .held = .{ .line = .{ .record = least.curve }, .stray = least.stray } };
-    };
+    // Every record as near is one line with the nearest: the nearest, one place either way
+    const other = tie orelse return .{ .held = .{ .line = .{ .record = nearest.curve }, .stray = nearest.stray } };
     const ends = throughEnds(body, chain, lo, hi) orelse return .{ .at_tolerance = tieComparison(nearest, other) };
     const holds = try lineHolds(body, ends, null, chain, absorbed, lo, hi);
     return switch (holds.verdict) {
@@ -590,8 +591,8 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
 
 /// Whether records `a` and `b` are one line over the run `lo` to `hi` of `chain`, to
 /// rounding: `b`'s line through `a`'s points at the run's two ends. Two records of one line
-/// (two boxes' edges along each other exactly) put the joined edge in one place whichever
-/// it takes, so they are no tie of two lines (`hold`).
+/// (two boxes' edges along each other exactly) put the joined edge in one place to
+/// rounding whichever it takes, so they are no tie of two lines (`hold` keeps the nearer).
 fn sameLine(body: *const Body, a: CurveRef, b: CurveRef, chain: *const Chain, lo: usize, hi: usize) bool {
     const la = body.geometry.curve(a).line;
     const lb = body.geometry.curve(b).line;

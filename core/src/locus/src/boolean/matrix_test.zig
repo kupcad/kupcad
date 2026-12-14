@@ -129,13 +129,6 @@ const RENUMBERED_LEFT_OUT = [_]RenumberedCase{
     .{ .family = "face on a plane off its corners", .name = "two boxes touching along a line, their sides h apart, h 1.9999999000000002e-5; a corner at the edge's middle, past the outline: 2.000 tolerances from the plane, 1.500 from the outline" },
     .{ .family = "face on a plane off its corners", .name = "two boxes touching along a line, their sides h apart, h -1.8e-5; a corner at the edge's middle, at the plane's reach: 1.000 tolerances from the plane, 1.450 from the outline" },
     .{ .family = "face on a plane off its corners", .name = "two boxes touching along a line, their sides h apart, h -1.9999999000000002e-5; a corner at the edge's middle, at the plane's reach: 1.000 tolerances from the plane, 1.500 from the outline" },
-    // find: the intersection made either way, its area 9.999999999996 as stored and
-    // 9.99999999999525 renumbered (7.5e-13 apart against a rounding bound of 5.5e-13), and
-    // 6.001999999996999 and 6.001999999996249 (the chord near the angle; bound 3.1e-13);
-    // every vertex within 1e-9. Suspected: of the run's two holding lines 1e-12 apart, the
-    // one met first is taken
-    .{ .family = "run on two tied lines, its ends from different operands", .name = "step, the run long (2e0), the lines one line (0e0, 1e-12), a band off the tie" },
-    .{ .family = "run on two tied lines, its ends from different operands", .name = "step, the run its chord near the angle (1e-3), the lines one line (0e0, 1e-12), a band off the tie" },
     // find: as stored `edge_too_short`, renumbered `below_feature_size` (the union); the
     // first refusing decision the storage order's, as above
     .{ .family = "run on two tied lines, its ends from different operands", .name = "step, the run 4.2 tolerances (8.400000000000001e-5), the lines the tolerance apart (1.4142135623730951e-5, 1.414213662373095e-5), a band off the tie" },
@@ -609,6 +602,12 @@ const TIED_STEP_WALL_BACK = 3;
 const TIED_STEP_WALL_HIGH = 5;
 const TIED_STEP_BOX_BACK = 6;
 const TIED_STEP_BOX_HIGH = 2;
+/// The renumbered tied runs (`"Renumbered runs: …"`): the run long and its chord near the
+/// angle; the second's line one with the first's (exactly, or a band off in z, in y or
+/// both, either way: one line to rounding); the seeds each case is renumbered by.
+const TIED_RENUMBERED_LENGTHS = [_]f64{ 2, 1e-3 };
+const TIED_RENUMBERED_OFFSETS = [_][2]f64{ .{ 0, 0 }, .{ 0, TIED_RUN_BAND }, .{ 0, -TIED_RUN_BAND }, .{ TIED_RUN_BAND, 0 }, .{ -TIED_RUN_BAND, 0 }, .{ TIED_RUN_BAND, TIED_RUN_BAND } };
+const TIED_RENUMBERED_SEEDS = [_]u64{ 1, 0x5eed };
 
 /// The gapped-edge families (Leo, 2026-12-03: the two parity gaps the gt fix left with no
 /// case). A box `GAP_BOX` from the origin whose front's top edge (y = 0, z = `GAP_BOX[2]`,
@@ -2381,6 +2380,33 @@ test "edge matrix: a run whose two holding lines tie, its ends from different op
         };
     };
     try tally.finish();
+}
+
+test "Renumbered runs: a run on two records of one line to rounding, a band apart, takes the nearer record however the operands store their entities, alike mirrored, swapped, scaled and moved" {
+    // The tied-run family's step, its run long or its chord near the angle, the lines one
+    // line (0, 1e-12): the intersection's area 9.999999999996 as stored and
+    // 9.99999999999525 with the operands renumbered (6.001999999996999 and
+    // 6.001999999996249 for the short run), every vertex in place. The run's bottom front
+    // edge was held by two records one line to rounding, the floor's at the faces' planes
+    // and the box's 1e-12 off them, and `simplify.hold` kept the least record of the two,
+    // numbered in the order the result's pieces were built, which the operands' storage
+    // order sets (2026-12-13). It keeps the nearer, as a common block's piece does
+    // (`Provenance.sharedLine`). Each of the three shapes, the second's line exactly on the
+    // first's or a band off it each way, either operand first, under the matrix's oracles
+    // (`step`: mirrored, swapped, scaled, renumbered by each seed and moved)
+    talloc.begin();
+    defer talloc.end();
+    for (std.enums.values(TiedRunShape)) |shape| for (TIED_RENUMBERED_LENGTHS) |l| for (TIED_RENUMBERED_OFFSETS) |offset| for (both()) |swapped| for (TIED_RENUMBERED_SEEDS) |seed| {
+        errdefer std.debug.print("{t}, the run {e}, the second's line off by {any}, swapped {}, seed {d}\n", .{ shape, l, offset, swapped, seed });
+        var first = try tiedRunOperand(shape, true, l, offset);
+        defer first.deinit();
+        var second = try tiedRunOperand(shape, false, l, offset);
+        defer second.deinit();
+        var results: [3]Body = undefined;
+        var made: usize = 0;
+        defer for (results[0..made]) |*r| r.deinit();
+        _ = if (swapped) try step(&second, &first, false, REACH, seed, &results, &made) else try step(&first, &second, false, REACH, seed, &results, &made);
+    };
 }
 
 /// The tied-run family's constructions. Two prisms end to end along x, meeting at x = 0,
