@@ -1469,8 +1469,8 @@ const Filler = struct {
     }
 
     /// Face `f` of operand `k`'s edges in trees, when it has many; built on first asking.
-    /// Their reach is the farthest `placeIn` asks: the tolerance, a gap (the zone at most)
-    /// and D27's band.
+    /// Their reach is the farthest `placeIn` asks: the tolerance, a point's gap and an
+    /// edge's (`in_face.onBoundaryEdge`, the zone at most each) and D27's band.
     fn edgesOf(self: *Filler, k: usize, f: types.FaceIndex) Error!?*const face_edges.FaceEdges {
         const entry = try self.indexed[k].getOrPut(self.allocator, @backingInt(f));
         if (!entry.found_existing) {
@@ -1483,7 +1483,7 @@ const Filler = struct {
             }
             if (count >= face_edges.INDEXED_AT_LEAST) {
                 const p = self.p;
-                entry.value_ptr.* = try face_edges.FaceEdges.build(self.allocator, self.body(k), f, p.tol.xsect + p.tol.zone + p.rounding, self.diag);
+                entry.value_ptr.* = try face_edges.FaceEdges.build(self.allocator, self.body(k), f, p.tol.xsect + 2 * p.tol.zone + p.rounding, self.diag);
             }
         }
         return if (entry.value_ptr.*) |*index| index else null;

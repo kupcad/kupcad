@@ -25,6 +25,7 @@ const traverse = @import("../topology/traverse.zig");
 const bvh_mod = @import("../spatial/bvh.zig");
 const in_face = @import("in_face.zig");
 const canonical = @import("../geometry/canonical.zig");
+const incidence = @import("../geometry/incidence.zig");
 const Body = body_mod.Body;
 const Box3 = geometry.Box3;
 const Bvh = bvh_mod.Bvh;
@@ -202,6 +203,30 @@ pub const FaceEdges = struct {
         nearest = @min(nearest, search.nearest);
         return if (nearest <= within) nearest else std.math.inf(f64);
     }
+
+    /// `in_face.boundaryVerdict`'s answer, from the edges and lone vertices within the
+    /// trees' reach, which must hold the farthest a point reaching `gap` is on an edge:
+    /// the tolerance, `gap`, the largest vertex gap of the body and the decider's band.
+    pub fn boundaryVerdict(self: *const FaceEdges, decide: incidence.Decider, body: *const Body, p: Vec3, gap: f64) canonical.Verdict {
+        var on: canonical.Verdict = .apart;
+        for (self.lone) |v| on = in_face.onEither(on, decide.onCurve(vec.distance(body.point(v), p), gap));
+        var search: VerdictSearch = .{ .self = self, .decide = decide, .body = body, .p = p, .gap = gap };
+        self.near.query(Box3.ofPoint(p), &search, VerdictSearch.visit);
+        return in_face.onEither(on, search.on);
+    }
+
+    const VerdictSearch = struct {
+        self: *const FaceEdges,
+        decide: incidence.Decider,
+        body: *const Body,
+        p: Vec3,
+        gap: f64,
+        on: canonical.Verdict = .apart,
+        fn visit(s: *@This(), item: u32) bool {
+            s.on = in_face.onEither(s.on, in_face.onBoundaryEdge(s.decide, s.body, s.self.edges[item], s.p, s.gap));
+            return true;
+        }
+    };
 
     const Search = struct {
         self: *const FaceEdges,

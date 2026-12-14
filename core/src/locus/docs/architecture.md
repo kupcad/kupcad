@@ -2736,8 +2736,13 @@ BVH over them, built once per body and kept by the host beside its mesh (the dri
 `BrepSolid.index`); `Bvh.querySegment` descends it by slab tests. `in_face.zig`, the one
 primitive every query stands on: a point of a face's surface is on the face's boundary
 when within the zone of an edge (in space, on the exact curves: `nearestOnEdge`; the
-tolerance's decision, `in_face.placeWithin`, reads that distance against a point's reach
-with `Decider.onCurve`), else inside when the face's loops wind about its UV, the winding being the angle each coedge's
+tolerance's decision, `in_face.placeWithin`, reads an arc's distance against a point's
+reach with `Decider.onCurve`, and a straight edge as the paves read a vertex on one,
+`Decider.onEdgeOrLine`: the segment between its end vertices within the tolerance, the
+point's gap and the edge's, or its line between their feet within the point's reach,
+`in_face.onBoundaryEdge`; by the line alone a point that is no vertex, a block's or a
+piece's middle, under an edge whose ends carry gaps, on it by the segment, read inside the
+face where the paves cut it onto the edge, the audit of 2026-12-14, O3-a), else inside when the face's loops wind about its UV, the winding being the angle each coedge's
 image sweeps about the point (its pcurve; on a plane its curve projected; on a curved face
 without one its curve projected onto the surface), a piece halved until its chord's angle
 is certified: the point lies outside a hull of the piece, exactly (`orient2d`), so the piece

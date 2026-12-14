@@ -421,7 +421,7 @@ const Seams = struct {
                 var it = traverse.Coedges.init(body, l);
                 while (it.next() catch return corrupt(diag)) |_| count += 1;
             }
-            if (count >= face_edges.INDEXED_AT_LEAST) entry.value_ptr.* = try face_edges.FaceEdges.build(allocator, body, g, paves.tol.xsect + paves.tol.zone + paves.decide.band(), diag);
+            if (count >= face_edges.INDEXED_AT_LEAST) entry.value_ptr.* = try face_edges.FaceEdges.build(allocator, body, g, paves.tol.xsect + 2 * paves.tol.zone + paves.decide.band(), diag);
         }
         return if (entry.value_ptr.*) |*index| index else null;
     }

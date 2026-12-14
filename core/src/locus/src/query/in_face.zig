@@ -269,9 +269,17 @@ pub const Placed = union(enum) { inside, outside, boundary, at_tolerance: canoni
 /// by the reach, the overlap rules and the classification again by the zone). `index`:
 /// the face's edges in trees, when the caller keeps them (reaching the decider's band
 /// beyond the reach).
+///
+/// A straight edge is read as the paves read one (`onBoundaryEdge`): within the tolerance,
+/// the point's gap and the edge's of the segment between its end vertices, or within the
+/// point's reach of its line between their feet (`incidence.Decider.onEdgeOrLine`). By the
+/// line alone, without the edge's gap, a point that is no vertex (a block's middle, a
+/// piece's) the paves would put on an edge whose ends carry gaps, its line off them, was
+/// clearly inside or outside here (the audit of 2026-12-14, O3-a, the jh pattern one level
+/// up). An arc keeps its curve's distance (`onCurve`) until curved booleans (M5).
 pub fn placeWithin(decide: incidence.Decider, body: *const Body, f: types.FaceIndex, p: Vec3, gap: f64, index: ?*const face_edges.FaceEdges, diag: *Diagnostics) Error!Placed {
-    const distance = if (index) |i| i.boundaryDistance(body, p, incidence.reach(decide.tol, gap) + decide.band()) else try boundaryDistance(body, f, p, diag);
-    switch (decide.onCurve(distance, gap)) {
+    const on = if (index) |i| i.boundaryVerdict(decide, body, p, gap) else try boundaryVerdict(decide, body, f, p, gap, diag);
+    switch (on) {
         .same => return .boundary,
         .at_tolerance => |c| return .{ .at_tolerance = c },
         .apart => {},
@@ -369,6 +377,52 @@ pub fn boundaryDistance(body: *const Body, f: types.FaceIndex, p: Vec3, diag: *D
         while (it.next() catch return corrupt(diag)) |c| nearest = @min(nearest, boundaryEdgeDistance(body, body.coedge(c).edge, p));
     }
     return nearest;
+}
+
+/// Whether `p`, reaching `gap` beyond the intersection tolerance, lies on face `f`'s
+/// boundary (`placeWithin`'s reading): on any edge (`onBoundaryEdge`) or lone vertex, every
+/// part's verdict combined (`onEither`), so no edge is asked first.
+pub fn boundaryVerdict(decide: incidence.Decider, body: *const Body, f: types.FaceIndex, p: Vec3, gap: f64, diag: *Diagnostics) Error!canonical.Verdict {
+    var on: canonical.Verdict = .apart;
+    var loops = traverse.Loops.init(body, f);
+    while (loops.next() catch return corrupt(diag)) |l| {
+        if (body.loop(l).vertex != .none) on = onEither(on, decide.onCurve(vec.distance(body.point(body.loop(l).vertex), p), gap));
+        var it = traverse.Coedges.init(body, l);
+        while (it.next() catch return corrupt(diag)) |c| on = onEither(on, onBoundaryEdge(decide, body, body.coedge(c).edge, p, gap));
+    }
+    return on;
+}
+
+/// Two parts of a face's boundary as one: `canonical.either`, and of two at the tolerance
+/// the nearer (the least measured, then the least limit), so the comparison reported is
+/// the same whichever edge the loop starts at or which way it runs (as the least distance
+/// was before the edges were read by their own limits).
+pub fn onEither(a: canonical.Verdict, b: canonical.Verdict) canonical.Verdict {
+    if (a == .at_tolerance and b == .at_tolerance) {
+        const x = a.at_tolerance;
+        const y = b.at_tolerance;
+        return if (y.measured < x.measured or (y.measured == x.measured and y.limit < x.limit)) b else a;
+    }
+    return canonical.either(a, b);
+}
+
+/// Whether `p`, reaching `gap`, lies on edge `e` of a face's boundary: a straight edge as
+/// the paves read a vertex on one (`pave.Filler.onEdgeVerdict`), the segment between its end
+/// vertices' points within the tolerance, the point's gap and the edge's
+/// (`incidence.edgeGap` of the vertices' gaps), or its line between their feet within the
+/// point's reach (`incidence.Decider.onEdgeOrLine`); a curve by its distance within its
+/// range or from an end vertex (`boundaryEdgeDistance`, `onCurve`).
+pub fn onBoundaryEdge(decide: incidence.Decider, body: *const Body, e: types.EdgeIndex, p: Vec3, gap: f64) canonical.Verdict {
+    const edge = body.edge(e);
+    switch (body.geometry.curve(edge.curve)) {
+        .line => |line| {
+            const p0 = body.point(edge.start);
+            const p1 = body.point(edge.end);
+            const edge_gap = incidence.edgeGap(body.vertex(edge.start).gap, body.vertex(edge.end).gap);
+            return decide.onEdgeOrLine(incidence.segmentDistance(p0, p1, p), incidence.lineDistance(line, p0, p1, p), gap, edge_gap);
+        },
+        .circle, .ellipse, .nurbs => return decide.onCurve(boundaryEdgeDistance(body, e, p), gap),
+    }
 }
 
 /// The distance from `p` to edge `e` as a face's boundary reads it: the edge's curve within
