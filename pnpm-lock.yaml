@@ -16,8 +16,8 @@ catalogs:
       specifier: ^26.6.12
       version: 26.6.12
     jsdom:
-      specifier: ^31.1.0
-      version: 31.1.0
+      specifier: ^31.2.0
+      version: 31.2.0
     svelte:
       specifier: ^5.60.2
       version: 5.60.2
@@ -67,7 +67,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@types/node@26.6.12)(jsdom@31.1.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
+        version: 5.1.2(@types/node@26.6.12)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
 
   packages/kupcad-cli:
     devDependencies:
@@ -76,7 +76,7 @@ importers:
         version: 26.6.12
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@types/node@26.6.12)(jsdom@31.1.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
+        version: 5.1.2(@types/node@26.6.12)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
 
   packages/kupcad-desktop:
     dependencies:
@@ -122,13 +122,13 @@ importers:
         version: 2.13.0
       '@testing-library/svelte':
         specifier: 'catalog:'
-        version: 5.4.2(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(jsdom@31.1.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1)))
+        version: 5.4.2(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1)))
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.12
       jsdom:
         specifier: 'catalog:'
-        version: 31.1.0
+        version: 31.2.0
       svelte:
         specifier: 'catalog:'
         version: 5.60.2
@@ -140,7 +140,7 @@ importers:
         version: 8.4.2(@types/node@26.6.12)(yaml@2.9.1)
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@types/node@26.6.12)(jsdom@31.1.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
+        version: 5.1.2(@types/node@26.6.12)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
 
   packages/kupcad-editor:
     dependencies:
@@ -189,13 +189,13 @@ importers:
         version: 7.3.3(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
       '@testing-library/svelte':
         specifier: 'catalog:'
-        version: 5.4.2(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(jsdom@31.1.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1)))
+        version: 5.4.2(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1)))
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.12
       jsdom:
         specifier: 'catalog:'
-        version: 31.1.0
+        version: 31.2.0
       svelte:
         specifier: 'catalog:'
         version: 5.60.2
@@ -207,7 +207,7 @@ importers:
         version: 8.4.2(@types/node@26.6.12)(yaml@2.9.1)
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@types/node@26.6.12)(jsdom@31.1.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
+        version: 5.1.2(@types/node@26.6.12)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
 
   packages/kupcad-files:
     dependencies:
@@ -220,13 +220,13 @@ importers:
         version: 7.3.3(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
       '@testing-library/svelte':
         specifier: 'catalog:'
-        version: 5.4.2(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(jsdom@31.1.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1)))
+        version: 5.4.2(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1)))
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.12
       jsdom:
         specifier: 'catalog:'
-        version: 31.1.0
+        version: 31.2.0
       svelte:
         specifier: 'catalog:'
         version: 5.60.2
@@ -238,7 +238,7 @@ importers:
         version: 8.4.2(@types/node@26.6.12)(yaml@2.9.1)
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@types/node@26.6.12)(jsdom@31.1.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
+        version: 5.1.2(@types/node@26.6.12)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
 
   packages/kupcad-playground:
     dependencies:
@@ -272,13 +272,13 @@ importers:
         version: 7.3.3(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
       '@testing-library/svelte':
         specifier: 'catalog:'
-        version: 5.4.2(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(jsdom@31.1.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1)))
+        version: 5.4.2(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1)))
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.12
       jsdom:
         specifier: 'catalog:'
-        version: 31.1.0
+        version: 31.2.0
       svelte:
         specifier: 'catalog:'
         version: 5.60.2
@@ -290,7 +290,7 @@ importers:
         version: 8.4.2(@types/node@26.6.12)(yaml@2.9.1)
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@types/node@26.6.12)(jsdom@31.1.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
+        version: 5.1.2(@types/node@26.6.12)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
 
   packages/kupcad-protocol:
     devDependencies:
@@ -299,7 +299,7 @@ importers:
         version: 26.6.12
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@types/node@26.6.12)(jsdom@31.1.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
+        version: 5.1.2(@types/node@26.6.12)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
 
   packages/kupcad-ui:
     dependencies:
@@ -324,7 +324,7 @@ importers:
         version: 7.3.3(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
       '@testing-library/svelte':
         specifier: 'catalog:'
-        version: 5.4.2(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(jsdom@31.1.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1)))
+        version: 5.4.2(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1)))
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.12
@@ -333,7 +333,7 @@ importers:
         version: 0.187.0
       jsdom:
         specifier: 'catalog:'
-        version: 31.1.0
+        version: 31.2.0
       svelte:
         specifier: 'catalog:'
         version: 5.60.2
@@ -345,7 +345,7 @@ importers:
         version: 8.4.2(@types/node@26.6.12)(yaml@2.9.1)
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@types/node@26.6.12)(jsdom@31.1.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
+        version: 5.1.2(@types/node@26.6.12)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
 
   packages/kupcad-vscode:
     devDependencies:
@@ -372,7 +372,7 @@ importers:
         version: 7.3.3(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
       '@testing-library/svelte':
         specifier: 'catalog:'
-        version: 5.4.2(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(jsdom@31.1.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1)))
+        version: 5.4.2(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1)))
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.12
@@ -390,7 +390,7 @@ importers:
         version: 10.1.0
       jsdom:
         specifier: 'catalog:'
-        version: 31.1.0
+        version: 31.2.0
       svelte:
         specifier: 'catalog:'
         version: 5.60.2
@@ -402,7 +402,7 @@ importers:
         version: 8.4.2(@types/node@26.6.12)(yaml@2.9.1)
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@types/node@26.6.12)(jsdom@31.1.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
+        version: 5.1.2(@types/node@26.6.12)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
       vscode-languageclient:
         specifier: ^12.0.0
         version: 12.0.0
@@ -418,7 +418,7 @@ importers:
         version: 26.6.12
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@types/node@26.6.12)(jsdom@31.1.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
+        version: 5.1.2(@types/node@26.6.12)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
 
 packages:
 
@@ -1852,8 +1852,8 @@ packages:
   js-tokens@4.0.0:
     resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
 
-  jsdom@31.1.0:
-    resolution: {integrity: sha512-as/5l6LvvkNodvftPSSdEC3S5kcM5SUi6YV9fl7DnXaAEninZ/qtTfqRu8t7y/KAafQSzdqoCf0YjucP7UHEvA==}
+  jsdom@31.2.0:
+    resolution: {integrity: sha512-caXr7Roz//+6iDEMOs+qZr0Fs9CPMx2AErFoDQmmGA14mM4iefbbcikeY5odc8OtlqLaObaB/5P1nlgNzkh9RA==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
     peerDependencies:
       '@napi-rs/canvas': ^1.0.13
@@ -3372,14 +3372,14 @@ snapshots:
     dependencies:
       svelte: 5.60.2
 
-  '@testing-library/svelte@5.4.2(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(jsdom@31.1.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1)))':
+  '@testing-library/svelte@5.4.2(svelte@5.60.2)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))(vitest@5.1.2(@types/node@26.6.12)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1)))':
     dependencies:
       '@testing-library/dom': 10.4.2
       '@testing-library/svelte-core': 1.1.3(svelte@5.60.2)
       svelte: 5.60.2
     optionalDependencies:
       vite: 8.4.2(@types/node@26.6.12)(yaml@2.9.1)
-      vitest: 5.1.2(@types/node@26.6.12)(jsdom@31.1.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
+      vitest: 5.1.2(@types/node@26.6.12)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
 
   '@tufjs/canonical-json@2.0.0': {}
 
@@ -3838,7 +3838,7 @@ snapshots:
 
   js-tokens@4.0.0: {}
 
-  jsdom@31.1.0:
+  jsdom@31.2.0:
     dependencies:
       '@exodus/bytes': 1.16.0
       bcp-47: 3.0.1
@@ -4415,7 +4415,7 @@ snapshots:
     optionalDependencies:
       vite: 8.4.2(@types/node@26.6.12)(yaml@2.9.1)
 
-  vitest@5.1.2(@types/node@26.6.12)(jsdom@31.1.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1)):
+  vitest@5.1.2(@types/node@26.6.12)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1)):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/mocker': 5.1.2(vite@8.4.2(@types/node@26.6.12)(yaml@2.9.1))
@@ -4433,7 +4433,7 @@ snapshots:
       why-is-node-running: 3.2.1
     optionalDependencies:
       '@types/node': 26.6.12
-      jsdom: 31.1.0
+      jsdom: 31.2.0
     transitivePeerDependencies:
       - msw
 
