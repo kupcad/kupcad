@@ -1662,6 +1662,28 @@ the overlay nightly on ab4a1be1, 2026-12-11; since iw's rule, 04578da9). A plain
 the opposite point but not at it is a meeting of its curves with the circle, given way to
 as before.
 
+"Two arcs and nothing else" is read per input, at the ends' bits and again of the vertex
+the smooth ends weld into (`Overlay.smoothEnds`, `plainWhereMore`): the smooth ends are
+welded among themselves first, and a vertex where one input ends more than one arc
+arriving and one leaving (the arcs lying wholly at it, a run's piece shorter than the zone,
+not counted) is plain, its ends welded with the plain ones as a set, as one input's two
+runs at one end's bits are. Another input's ends there are its own: a plain one takes the
+smooth vertex (`plainUnder`), and smooth ones of several inputs are one smooth vertex
+whose arcs are joined input by input, one arriving to one leaving (`joinAcrossInputs`), so
+two discs' seams within the zone of each other still decide nothing (W3) and are always
+joined away. Smooth at each end's bits and never joined (`joinAtSmooth` joined a vertex of
+two ends alone), such a vertex cut nothing and stood as its arcs' end while another
+input's arc along their circle passed it uncut: one input's circle given twice, either way
+round, its halves' ends 4e-16 apart, and another input's arc along it past the east ends
+lay over the pieces either side of the welded vertex, the map not planar (Euler's count −1
+for one component; the locus session's find jm on 9d121652, 2026-12-14); two inputs' discs
+so and a third input along them, alike (jm's family). Read of every input's ends at the
+bits, two inputs' seams at one point were plain where a frame rounded them to the same
+bits and smooth where it did not, a vertex more in one frame than another (jm's family,
+1e3 out). OCCT has no smooth vertices: every vertex of a closed edge is a vertex; here a
+smooth vertex is one only where each input's arcs at it are one arc, so it is always
+joined away once its circle is cut elsewhere.
+
 A sketch boolean refuses, as the 3D booleans do, features of two of its sheets nearer than
 the minimum feature size, twice the zone, that do not meet: a vertex of one sheet and an
 edge of another it was not cut onto (`Overlay.nearAcrossInputs`), or an arc of one where it

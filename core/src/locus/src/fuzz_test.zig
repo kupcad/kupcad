@@ -3456,6 +3456,14 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // one way round than the other (a twin pair told apart only by the operands' order
         // refused where kept, `classify.represents`, `select.run`)
         "solids 1 4 0 2 2 1 1 1 1 0 3 0 0 1 1 1 7 6 4 3 2 1 0 1 2 1 4 1 4 0 1 7 1 4 -1 0 8 0",
+
+        // The locus session on 9d121652 (jm, locus.2, run 158783): one input's circle given
+        // twice, either way round, its halves' ends 4e-16 apart, another input's arc along
+        // it past the east ends: smooth at each copy's bits, the ends welded into one
+        // smooth vertex of four halves, never joined and cutting nothing, and the arc lay
+        // over the pieces either side of it, the map not planar (a vertex welded of more
+        // than one arc arriving and one leaving is plain, `Overlay.plainWhereMore`)
+        "overlay 2 2 0 12 1 1 0 0 0 0 12 1 2 0 0 1 2 0 7 1 5 2 0 0 1 8 11 1 1 12 2 1 7 6 6 11 0 7 18 19 7 7 17 1 21 3 8 13 0 3 1 0 1 1 3 0 4 0 1 1 3 1 4 3 1 3 0 1 2 3 1 1 2 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

@@ -231,8 +231,9 @@ pub const Overlay = struct {
 
     const Given = struct { a: u32, b: u32, arc: ?Arc, input: u32 };
     /// What a vertex is to the map's decisions. A smooth one joins two arcs of one circle
-    /// of one input and nothing else (a whole circle's halves, the seam a sheet splits a
-    /// circle at, D7, or an outline's arc given in two), along a run of such arcs that
+    /// of one input and nothing else of it, at their ends' bits and welded
+    /// (`plainWhereMore`; a whole circle's halves, the seam a sheet splits a circle at, D7,
+    /// or an outline's arc given in two), along a run of such arcs that
     /// turns no more than once about the circle (`plainAlongLaps`): it carries no
     /// geometry, and where it lies is the parameterization's choice, not the shape's (a
     /// sheet's seam lies to +x of the centre in every frame, so a turn moves the shape past
@@ -387,11 +388,12 @@ pub const Overlay = struct {
         }
     }
 
-    /// `weldInputs` where some ends are smooth (`smooth`, by end): the plain ends welded as
-    /// a set, then the smooth ones among themselves, each smooth vertex then onto the plain
-    /// one nearest within the zone of it, else a vertex of its own; each end's vertex into
-    /// `of`.
-    fn weldSmoothApart(self: *Overlay, smooth: []const bool, of: []u32) Error!void {
+    /// `weldInputs` where some ends are smooth (`smooth`, by end): the smooth ends welded
+    /// among themselves, those of a vertex where more meet than one arc arriving and one
+    /// leaving made plain (`plainWhereMore`), the plain ends welded as a set, each smooth
+    /// vertex then onto the plain one nearest within the zone of it, else a vertex of its
+    /// own; each end's vertex into `of`.
+    fn weldSmoothApart(self: *Overlay, smooth: []bool, of: []u32) Error!void {
         const allocator = self.allocator;
         work.add(.overlay_smooth, smooth.len);
         var smooth_points: std.ArrayList(Vec3) = .empty;
@@ -400,21 +402,14 @@ pub const Overlay = struct {
         defer slots.deinit(allocator);
         try slots.ensureTotalCapacity(allocator, smooth.len);
         try self.scratch_points.ensureTotalCapacity(allocator, smooth.len);
-        for ([_]bool{ false, true }) |stage| {
-            slots.clearRetainingCapacity();
-            self.scratch_points.clearRetainingCapacity();
-            for (smooth, 0..) |is_smooth, slot| {
-                if (is_smooth != stage) continue;
-                const added = self.added.items[slot / 2].edge;
-                const p = if (slot % 2 == 0) added.a else added.b;
-                self.scratch_points.appendAssumeCapacity(.{ p[0], p[1], 0 });
-                slots.appendAssumeCapacity(@intCast(slot));
-            }
-            try self.scratch_of.resize(allocator, self.scratch_points.items.len);
-            const out = if (stage) &smooth_points else &self.points;
-            try weldError(self.welder.weld(allocator, self.scratch_points.items, 0, self.source_size, self.scratch_of.items, out));
-            for (slots.items, self.scratch_of.items) |slot, v| of[slot] = v;
+        try self.weldStage(smooth, true, of, &slots, &smooth_points);
+        // Welded again without the ends made plain: the rest's components are their own
+        // (`weld_set`), so none of them is made plain in turn
+        if (try self.plainWhereMore(smooth, of, smooth_points.items.len)) {
+            smooth_points.clearRetainingCapacity();
+            try self.weldStage(smooth, true, of, &slots, &smooth_points);
         }
+        try self.weldStage(smooth, false, of, &slots, &self.points);
         try self.joints.appendNTimes(allocator, .plain, self.points.items.len);
         // Each smooth vertex onto the plain one nearest within the zone of it, else a
         // vertex of its own (`Joint`)
@@ -437,6 +432,90 @@ pub const Overlay = struct {
         }
     }
 
+    /// The ends `smooth` says are of `stage` welded as a set (`weld_set`), the points into
+    /// `out`, each end's vertex into `of`.
+    fn weldStage(self: *Overlay, smooth: []const bool, stage: bool, of: []u32, slots: *std.ArrayList(u32), out: *std.ArrayList(Vec3)) Error!void {
+        const allocator = self.allocator;
+        slots.clearRetainingCapacity();
+        self.scratch_points.clearRetainingCapacity();
+        for (smooth, 0..) |is_smooth, slot| {
+            if (is_smooth != stage) continue;
+            const added = self.added.items[slot / 2].edge;
+            const p = if (slot % 2 == 0) added.a else added.b;
+            self.scratch_points.appendAssumeCapacity(.{ p[0], p[1], 0 });
+            slots.appendAssumeCapacity(@intCast(slot));
+        }
+        try self.scratch_of.resize(allocator, self.scratch_points.items.len);
+        try weldError(self.welder.weld(allocator, self.scratch_points.items, 0, self.source_size, self.scratch_of.items, out));
+        for (slots.items, self.scratch_of.items) |slot, v| of[slot] = v;
+    }
+
+    /// The smooth ends (`smooth`, welded among themselves into `vertices` vertices, each
+    /// end's in `of`) made plain where their vertex is, to one input, the end of more than
+    /// one arc arriving and one leaving, the arcs lying wholly at it not counted; whether
+    /// any was. A smooth vertex joins two arcs of an input and nothing else of it (`Joint`),
+    /// and `smoothEnds` reads that at each end's bits, before the weld: one input's ends of
+    /// two runs within the zone of each other are each smooth there and one vertex welded,
+    /// its arcs never joined (`joinAtSmooth` joins an input's one arc arriving to its one
+    /// leaving), so it stood as their end while it cut nothing near it. An input's circle
+    /// given twice, either way round, its halves' ends 4e-16 apart, was cut at a smooth
+    /// vertex where the four halves ended, and another input's arc along the circle past
+    /// it, uncut there, lay over the pieces either side: the map was not planar (Euler's
+    /// count −1 for one component; the locus session's find jm on 9d121652). Read of the
+    /// vertex welded, it is the vertex of every end there, plain, as at one end's bits two
+    /// runs' ends are, and as OCCT keeps every vertex of a closed edge. Within one run,
+    /// ends welded together are one vertex of the run: an arc between them lies wholly at
+    /// it. Two inputs' runs welded at one vertex keep it smooth, each input's two arcs
+    /// joined there (two discs' seams within the zone of each other decide nothing, W3).
+    fn plainWhereMore(self: *const Overlay, smooth: []bool, of: []const u32, vertices: usize) Error!bool {
+        const allocator = self.allocator;
+        // How many ends each vertex has, the arcs lying wholly at it not counted: two are
+        // one input's (each input's run gives an arc arriving and one leaving)
+        const count = try allocator.alloc(u32, vertices);
+        defer allocator.free(count);
+        @memset(count, 0);
+        for (0..self.added.items.len) |k| {
+            const a = 2 * k;
+            const b = a + 1;
+            if (smooth[a] and smooth[b] and of[a] == of[b]) continue;
+            if (smooth[a]) count[of[a]] += 1;
+            if (smooth[b]) count[of[b]] += 1;
+        }
+        if (std.mem.allEqual(u32, count, 2)) return false;
+        // The ends of the other vertices as their vertex and input, sorted: an input's ends
+        // at a vertex next to one another
+        var keys: std.ArrayList(u64) = .empty;
+        defer keys.deinit(allocator);
+        for (self.added.items, 0..) |added, k| {
+            const a = 2 * k;
+            const b = a + 1;
+            if (smooth[a] and smooth[b] and of[a] == of[b]) continue;
+            for ([2]usize{ a, b }) |slot| {
+                if (smooth[slot] and count[of[slot]] != 2) try keys.append(allocator, @as(u64, of[slot]) << 32 | added.input);
+            }
+        }
+        std.mem.sort(u64, keys.items, {}, std.sort.asc(u64));
+        const plain = try allocator.alloc(bool, vertices);
+        defer allocator.free(plain);
+        @memset(plain, false);
+        var start: usize = 0;
+        var made = false;
+        while (start < keys.items.len) {
+            var end = start + 1;
+            while (end < keys.items.len and keys.items[end] == keys.items[start]) end += 1;
+            if (end - start != 2) {
+                plain[@intCast(keys.items[start] >> 32)] = true;
+                made = true;
+            }
+            start = end;
+        }
+        if (!made) return false;
+        for (smooth, of) |*is_smooth, v| {
+            if (is_smooth.* and plain[v]) is_smooth.* = false;
+        }
+        return true;
+    }
+
     /// The plain vertex a smooth vertex at `q` gives way to: the nearest of `plain` (plain
     /// vertices by x) within the zone of `q`, `NO_VERTEX` for none. Wherever a smooth vertex
     /// is put, where its input put it (`weldSmoothApart`) or opposite its circle's own
@@ -449,10 +528,16 @@ pub const Overlay = struct {
 
     /// Which ends of the added edges (`2k` edge `k`'s start, `2k + 1` its end) are smooth
     /// (`Joint`): at their exact bits, the end of one arc and the start of another of the
-    /// same input, on the same circle the same way round, and no other end, on a run of
-    /// such arcs turning no more than once (`plainAlongLaps`). Null when none is; with no
-    /// arc, none is asked (a smooth end is two arcs' and nothing else's), and with some,
-    /// only the places arcs end at are kept, the lines' ends counted there.
+    /// same input, on the same circle the same way round, and no other end of that input,
+    /// on a run of such arcs turning no more than once (`plainAlongLaps`); welded, a vertex
+    /// where an input has more is plain (`plainWhereMore`), the same reading. Another
+    /// input's ends there are its own: welded with them (a plain one takes the smooth
+    /// vertex, `plainUnder`; a smooth one is one vertex with it, its arcs joined apart,
+    /// `joinAcrossInputs`), as where they lie within the zone of each other. Read of every
+    /// end at the bits, two discs' seams were one plain vertex where a frame rounded them
+    /// to one point and a smooth one where it did not (find jm's family). Null when none is;
+    /// with no arc, none is asked (a smooth end is two arcs' and nothing else's), and with
+    /// some, only the places arcs end at are kept, the lines' ends counted there.
     fn smoothEnds(self: *const Overlay) Error!?[]bool {
         const allocator = self.allocator;
         const added = self.added.items;
@@ -463,13 +548,13 @@ pub const Overlay = struct {
         if (arc_ends == 0) return null;
         work.add(.overlay_smooth, 2 * added.len);
         const At = struct { count: u32 = 0, ending: u32 = 0, starting: u32 = 0, arcs_in: u32 = 0, arcs_out: u32 = 0 };
-        var at = std.AutoHashMapUnmanaged([2]u64, At).empty;
+        var at = std.AutoHashMapUnmanaged([3]u64, At).empty;
         defer at.deinit(allocator);
         try at.ensureTotalCapacity(allocator, @intCast(arc_ends));
         for (added, 0..) |x, k| {
             if (x.edge.arc == null) continue;
             for ([2]Vec2{ x.edge.a, x.edge.b }, [2]bool{ false, true }) |p, is_end| {
-                const entry = at.getOrPutAssumeCapacity(.{ @bitCast(p[0]), @bitCast(p[1]) });
+                const entry = at.getOrPutAssumeCapacity(.{ @bitCast(p[0]), @bitCast(p[1]), x.input });
                 if (!entry.found_existing) entry.value_ptr.* = .{};
                 const e = entry.value_ptr;
                 e.count += 1;
@@ -485,7 +570,7 @@ pub const Overlay = struct {
         for (added) |x| {
             if (x.edge.arc != null) continue;
             for ([2]Vec2{ x.edge.a, x.edge.b }) |p| {
-                if (at.getPtr(.{ @bitCast(p[0]), @bitCast(p[1]) })) |e| e.count += 1;
+                if (at.getPtr(.{ @bitCast(p[0]), @bitCast(p[1]), x.input })) |e| e.count += 1;
             }
         }
         var out: ?[]bool = null;
@@ -496,7 +581,7 @@ pub const Overlay = struct {
         for (added, 0..) |x, k| {
             if (x.edge.arc == null) continue;
             for ([2]Vec2{ x.edge.a, x.edge.b }, 0..) |p, side| {
-                const e = at.get(.{ @bitCast(p[0]), @bitCast(p[1]) }).?;
+                const e = at.get(.{ @bitCast(p[0]), @bitCast(p[1]), x.input }).?;
                 if (e.count != 2 or e.arcs_in != 1 or e.arcs_out != 1 or e.ending == e.starting) continue;
                 const in = added[e.ending];
                 const out_arc = added[e.starting];
@@ -1189,8 +1274,9 @@ pub const Overlay = struct {
     }
 
     /// The given arcs of one circle joined across each smooth vertex they alone end at, one
-    /// arriving and one leaving, of one input (`Joint`), where the joined arc does not end
-    /// where it starts (a whole circle keeps two vertices, at its halves' ends or its
+    /// arriving and one leaving, of one input (`Joint`; at a vertex of several inputs'
+    /// runs, each input's, `joinAcrossInputs`), where the joined arc does not end where it
+    /// starts (a whole circle keeps two vertices, at its halves' ends or its
     /// cuts); the vertex then gone. The joined arc turns less than once, as the run of
     /// arcs it is a piece of does (`plainAlongLaps`). In order of the vertices, so the same
     /// whichever way the edges were given. Only the smooth vertices' ends are counted
@@ -1229,28 +1315,18 @@ pub const Overlay = struct {
                 ends[g.b].arriving = @intCast(i);
             }
         }
+        var dropped: usize = 0;
         var joined: usize = 0;
         for (smooth) |v| {
             if (ends[v].count != 2) continue;
             const in = ends[v].arriving;
             const out = ends[v].departing;
-            if (in == NO_VERTEX or out == NO_VERTEX) continue;
-            const gi = self.given.items[in];
-            const go = self.given.items[out];
-            if (in == out or gi.b != v or go.a != v or gi.a == go.b or gi.input != go.input) continue;
-            const ai = gi.arc orelse continue;
-            const ao = go.arc orelse continue;
-            if (!std.meta.eql(ai, ao)) continue;
-            if (joined == 0) {
-                try self.scratch_flags.resize(allocator, self.given.items.len);
-                @memset(self.scratch_flags.items, false);
-            }
-            self.given.items[in].b = go.b;
-            ends[go.b].arriving = in;
-            self.scratch_flags.items[out] = true;
+            if (!self.joinable(v, in, out)) continue;
+            try self.joinAt(in, out, ends, &dropped);
             self.joints.items[v] = .gone;
             joined += 1;
         }
+        joined += try self.joinAcrossInputs(smooth, ends, &dropped);
         // A whole circle with one vertex of its own keeps a smooth one, its two arcs from
         // that vertex round to it: opposite the vertex, through the welded centre
         var placed: std.ArrayList(u32) = .empty;
@@ -1277,14 +1353,111 @@ pub const Overlay = struct {
         if (joined + given_way == 0) return;
         self.gone += joined + given_way;
         self.keepSmooth();
-        if (joined == 0) return;
+        if (dropped == 0) return;
         var kept: usize = 0;
-        for (self.given.items, self.scratch_flags.items) |g, dropped| {
-            if (dropped) continue;
+        for (self.given.items, self.scratch_flags.items) |g, is_dropped| {
+            if (is_dropped) continue;
             self.given.items[kept] = g;
             kept += 1;
         }
         self.given.shrinkRetainingCapacity(kept);
+    }
+
+    /// Whether the given arcs `in`, arriving at the smooth vertex `v`, and `out`, leaving
+    /// it, are one arc there (`joinAtSmooth`): one input's, on one circle the same way
+    /// round, the arc joined of them not ending where it starts.
+    fn joinable(self: *const Overlay, v: u32, in: u32, out: u32) bool {
+        if (in == NO_VERTEX or out == NO_VERTEX or in == out) return false;
+        const gi = self.given.items[in];
+        const go = self.given.items[out];
+        if (gi.b != v or go.a != v or gi.a == go.b or gi.input != go.input) return false;
+        const ai = gi.arc orelse return false;
+        const ao = go.arc orelse return false;
+        return std.meta.eql(ai, ao);
+    }
+
+    /// The given arc `in` joined to `out`, the arc leaving where `in` arrives (`joinable`):
+    /// `in` runs on to `out`'s end, and `out` is flagged dropped (`scratch_flags`, `dropped`
+    /// of them).
+    fn joinAt(self: *Overlay, in: u32, out: u32, ends: []Ends, dropped: *usize) Error!void {
+        if (dropped.* == 0) {
+            try self.scratch_flags.resize(self.allocator, self.given.items.len);
+            @memset(self.scratch_flags.items, false);
+        }
+        const b = self.given.items[out].b;
+        self.given.items[in].b = b;
+        ends[b].arriving = in;
+        self.scratch_flags.items[out] = true;
+        dropped.* += 1;
+    }
+
+    /// `joinAtSmooth`'s joins at the smooth vertices where more than one input's arcs end
+    /// (`ends`, more than two): at each, each input's one arc arriving joined to its one
+    /// arc leaving (`joinable`, `joinAt`; one input's two runs welded at one vertex make it
+    /// plain, `plainWhereMore`), and the vertex gone where every input's were; how many
+    /// went. Two discs' seams within the zone of each other are one smooth vertex that
+    /// decides nothing (W3), so another input's arc along their circle passes it uncut; its
+    /// arcs never joined there, the discs' pieces ending at it lay over that arc's piece
+    /// past it, and the map was not planar (find jm's family, 2026-12-14).
+    fn joinAcrossInputs(self: *Overlay, smooth: []const u32, ends: []Ends, dropped: *usize) Error!usize {
+        const allocator = self.allocator;
+        for (smooth) |v| {
+            if (ends[v].count > 2) break;
+        } else return 0;
+        // The given arcs ending at such a vertex, by vertex, input and arriving first
+        const End = struct {
+            key: u64,
+            from_it: bool,
+            given: u32,
+            fn less(_: void, x: @This(), y: @This()) bool {
+                if (x.key != y.key) return x.key < y.key;
+                return !x.from_it and y.from_it;
+            }
+        };
+        var at: std.ArrayList(End) = .empty;
+        defer at.deinit(allocator);
+        for (self.given.items, 0..) |g, i| {
+            if (dropped.* > 0 and self.scratch_flags.items[i]) continue;
+            for ([2]u32{ g.a, g.b }, [2]bool{ true, false }) |v, from_it| {
+                if (self.joints.items[v] != .smooth or ends[v].count <= 2) continue;
+                try at.append(allocator, .{ .key = @as(u64, v) << 32 | g.input, .from_it = from_it, .given = @intCast(i) });
+            }
+        }
+        work.add(.overlay_smooth, at.items.len);
+        std.mem.sort(End, at.items, {}, End.less);
+        // An arc joined on is its joiner's from then: the joined arc arrives where it ended
+        var into = std.AutoHashMapUnmanaged(u32, u32).empty;
+        defer into.deinit(allocator);
+        var gone: usize = 0;
+        var start: usize = 0;
+        while (start < at.items.len) {
+            const v: u32 = @intCast(at.items[start].key >> 32);
+            var all = true;
+            var group = start;
+            while (group < at.items.len and at.items[group].key >> 32 == v) {
+                var end = group + 1;
+                while (end < at.items.len and at.items[end].key == at.items[group].key) end += 1;
+                defer group = end;
+                if (end - group != 2) {
+                    all = false;
+                    continue;
+                }
+                var in = at.items[group].given;
+                while (into.get(in)) |joiner| in = joiner;
+                const out = at.items[group + 1].given;
+                if (!self.joinable(v, in, out)) {
+                    all = false;
+                    continue;
+                }
+                try self.joinAt(in, out, ends, dropped);
+                try into.put(allocator, out, in);
+            }
+            start = group;
+            if (!all) continue;
+            self.joints.items[v] = .gone;
+            gone += 1;
+        }
+        return gone;
     }
 
     /// The smooth vertices `joinAtSmooth` placed opposite their circles' own vertices

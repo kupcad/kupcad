@@ -1778,6 +1778,47 @@ const JC_AWAY = [_]Vec2{ .{ 0.8, 0.6 }, .{ 1.5, 0 } };
 const JC_Q_COUNT = 1 + 3 * JC_NEAR_ZONES.len + JC_AWAY.len;
 /// The ways the family's circle and lens are given (`jcInputs`).
 const JcOrder = enum { ring, ring_reversed, circle_first, lens_first };
+/// Find jm (the locus session locus.2 on 9d121652, the M4 round of 2026-12-14), as the
+/// overlay fuzzer drew it: input 0 the circle of radius 0.25 about (3, 0.25) given twice,
+/// clockwise and counter-clockwise, each in two halves from its east end round to its
+/// west and back, the copies' centres and ends 4e-16 apart; input 1 a ring tangent to it
+/// at its west point and running along it from there counter-clockwise past its east end
+/// to its top, and another ring touching it from outside there. At each copy's bits its
+/// ends were smooth, and the east ends, welded, one smooth vertex of four halves: never
+/// joined and cutting nothing, it stood as their end while input 1's arc passed it, and
+/// the map was not planar (Euler's count −1 for one component).
+const JM_C0: Vec2 = .{ 3.0000000000000004, 0.25 };
+const JM_INPUTS = [2][]const overlay_mod.InputEdge{
+    &.{
+        .{ .a = .{ 3.2500000000000004, 0.25 }, .b = .{ 2.7500000000000004, 0.25000000000000006 }, .arc = .{ .c = JM_C0, .r = 0.25, .ccw = false } },
+        .{ .a = .{ 2.7500000000000004, 0.25000000000000006 }, .b = .{ 3.2500000000000004, 0.25 }, .arc = .{ .c = JM_C0, .r = 0.25, .ccw = false } },
+        .{ .a = .{ 3.25, 0.25 }, .b = .{ 2.75, 0.25000000000000006 }, .arc = .{ .c = .{ 3, 0.25 }, .r = 0.25, .ccw = true } },
+        .{ .a = .{ 2.75, 0.25000000000000006 }, .b = .{ 3.25, 0.25 }, .arc = .{ .c = .{ 3, 0.25 }, .r = 0.25, .ccw = true } },
+    },
+    &.{
+        .{ .a = .{ 2.75, 0.25 }, .b = .{ 0.75, 0.2500000000000001 }, .arc = .{ .c = .{ 1.75, 0.25 }, .r = 1, .ccw = false } },
+        .{ .a = .{ 0.75, 0.2500000000000001 }, .b = .{ 2.75, 0.25 }, .arc = .{ .c = .{ 1.75, 0.25 }, .r = 1, .ccw = false } },
+        .{ .a = .{ 2.7500000000000004, 0.25 }, .b = .{ 3.0000000000000004, 0.5 }, .arc = .{ .c = JM_C0, .r = 0.25, .ccw = true } },
+        .{ .a = .{ 3.0000000000000004, 0.5 }, .b = .{ 1.75, 1.5 }, .arc = .{ .c = .{ 1.875, 0.3749999999999998 }, .r = 1.1319231422671776, .ccw = false } },
+        .{ .a = .{ 1.75, 1.5 }, .b = .{ 2.75, 0 } },
+        .{ .a = .{ 2.75, 0 }, .b = .{ 4.5, 4.75 }, .arc = .{ .c = .{ 1.25, 3.25 }, .r = 3.5794552658190883, .ccw = true } },
+        .{ .a = .{ 4.5, 4.75 }, .b = .{ 1.7500000000000002, 4.25 } },
+        .{ .a = .{ 1.7500000000000002, 4.25 }, .b = .{ 5.25, 0.75 } },
+        .{ .a = .{ 5.25, 0.75 }, .b = .{ 3.25, 0 } },
+        .{ .a = .{ 3.25, 0 }, .b = .{ 2.7500000000000004, 0.25 }, .arc = .{ .c = .{ 2.9375, 0.00000000000000011102230246251565 }, .r = 0.3125, .ccw = false } },
+    },
+};
+/// Find jm's family: the unit circle about the origin given twice by one input, each copy
+/// in two halves from its east end round to the opposite point and back, the second
+/// copy's ends turned along the circle from the first's by each of `JM_NUDGE_ZONES`
+/// zones (the same bits, a rounding, half a zone, and three zones, past the weld), either
+/// way round to the first; the other input running along the circle past the east ends
+/// (`JmAlong`).
+const JM_NUDGE_ZONES = [_]f64{ 0, 4e-11, 0.5, 3 };
+/// The other input of find jm's family: the circle's arc from its west point
+/// counter-clockwise past its east to its top, closed by the chord back (the find's
+/// ring), or from its south point to its top, closed by the diameter.
+const JmAlong = enum { from_west, from_south };
 /// Find in (the locus_solids session on 38602144, run 184408), as the solids fuzzer drew
 /// it: the box over `IN_BOX` turned `IN_TURN` about z through the grid's middle, and the
 /// hull of `IN_HULL` moved `IN_HULL_MOVE` and nudged `IN_HULL_NUDGE`. The hull's edge from
@@ -2601,6 +2642,57 @@ test "Fuzz overlay: a whole circle with one vertex of its own and curves meeting
             if (reference) |r| try testing.expectEqual(r, counts) else reference = counts;
         };
     }
+}
+
+test "Fuzz overlay: a circle given twice by one input, its halves' ends welded at one vertex of four, is cut there as a plain vertex, another input's arc along it past that vertex cut with it (find jm)" {
+    talloc.begin();
+    defer talloc.end();
+    try expectOverlayOracle(&JM_INPUTS);
+}
+
+/// Find jm's family's edges: the doubled circle's two copies (the first counter-clockwise
+/// or not, the second the same way round or the other, its ends `nudge` zones along the
+/// circle, given first or second) as one input or two (`apart`), and `along` as another,
+/// first or last. The edges into `doubled` and `other`; the inputs, `count` of them,
+/// returned.
+fn jmInputs(nudge: f64, first_ccw: bool, same_way: bool, nudged_first: bool, apart: bool, along: JmAlong, along_first: bool, doubled: *[4]overlay_mod.InputEdge, other: *[2]overlay_mod.InputEdge) struct { inputs: [3][]const overlay_mod.InputEdge, count: usize } {
+    const angle = nudge * tol.zone;
+    const ends = [2][2]Vec2{ .{ .{ 1, 0 }, .{ -1, 0 } }, .{ .{ @cos(angle), @sin(angle) }, .{ -@cos(angle), -@sin(angle) } } };
+    for (0..2) |copy| {
+        const k = if (nudged_first) 1 - copy else copy;
+        const ccw = if (k == 0) first_ccw else first_ccw == same_way;
+        const circle: overlay_mod.Arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = ccw };
+        doubled[2 * copy] = .{ .a = ends[k][0], .b = ends[k][1], .arc = circle };
+        doubled[2 * copy + 1] = .{ .a = ends[k][1], .b = ends[k][0], .arc = circle };
+    }
+    const from: Vec2 = switch (along) {
+        .from_west => .{ -1, 0 },
+        .from_south => .{ 0, -1 },
+    };
+    const top: Vec2 = .{ 0, 1 };
+    other.* = .{ .{ .a = from, .b = top, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true } }, .{ .a = top, .b = from } };
+    if (!apart) return .{ .inputs = if (along_first) .{ other, doubled, &.{} } else .{ doubled, other, &.{} }, .count = 2 };
+    return .{ .inputs = if (along_first) .{ other, doubled[0..2], doubled[2..4] } else .{ doubled[0..2], doubled[2..4], other }, .count = 3 };
+}
+
+test "Fuzz overlay: a circle given twice by one input or two, the copies' ends at the same bits, a rounding, half a zone or three zones apart, another input along it past them, is one map either way round, either copy or input first, mirrored, turned and far (find jm's family)" {
+    talloc.begin();
+    defer talloc.end();
+    var doubled: [4]overlay_mod.InputEdge = undefined;
+    var other: [2]overlay_mod.InputEdge = undefined;
+    for (JM_NUDGE_ZONES) |nudge| for ([_]bool{ false, true }) |apart| for (std.enums.values(JmAlong)) |along| {
+        var reference: ?[3]usize = null;
+        for ([_]bool{ false, true }) |first_ccw| for ([_]bool{ false, true }) |same_way| for ([_]bool{ false, true }) |nudged_first| for ([_]bool{ false, true }) |along_first| for ([_]bool{ false, true }) |mirrored| for (0..IU_TURN_STEPS + IU_TURNS.len + IU_QUARTERS.len) |t| for (IU_SHIFTS) |at| {
+            const by: Vec2 = if (t < IU_TURN_STEPS) turn: {
+                const turn = 2 * std.math.pi * @as(f64, @floatFromInt(t)) / IU_TURN_STEPS;
+                break :turn .{ @cos(turn), @sin(turn) };
+            } else if (t < IU_TURN_STEPS + IU_TURNS.len) .{ @cos(IU_TURNS[t - IU_TURN_STEPS]), @sin(IU_TURNS[t - IU_TURN_STEPS]) } else IU_QUARTERS[t - IU_TURN_STEPS - IU_TURNS.len];
+            errdefer std.debug.print("nudge {d} zones, apart {}, {t}, first ccw {}, same way {}, nudged first {}, along first {}, mirrored {}, turn {d} ({any}), at {any}\n", .{ nudge, apart, along, first_ccw, same_way, nudged_first, along_first, mirrored, t, by, at });
+            const given = jmInputs(nudge, first_ccw, same_way, nudged_first, apart, along, along_first, &doubled, &other);
+            const counts = try iuCounts(given.inputs[0..given.count], .{ .mirrored = mirrored, .turn = by, .at = at });
+            if (reference) |r| try testing.expectEqual(r, counts) else reference = counts;
+        };
+    };
 }
 
 test "Fuzz solids: a union along a sloped face, its edge within the intersection tolerance of the face, stays sound moved by the chains' turns and shifts" {
