@@ -12,6 +12,7 @@ const Tolerance = @import("../tolerance.zig").Tolerance;
 const overlay = @import("overlay.zig");
 const test_helpers = @import("../test_helpers.zig");
 const oracle = @import("../boolean/oracle_test.zig");
+const canonical = @import("../geometry/canonical.zig");
 const movedPoint = test_helpers.movedPoint;
 const Overlay = overlay.Overlay;
 const Vec2 = vec.Vec2;
@@ -539,6 +540,28 @@ const SEAM_OFF_ANGLES = [_]f64{ 0.3, 1.9 };
 const SEAM_TOUCH_AT: f64 = 0.7;
 const SEAM_FEATURE_AT: f64 = 0.7 + 1.1;
 const WHOLE_AT_ZONE_RADIUS: f64 = 0.5;
+
+/// The line-tangent family (touch or crossing of a line and a circle, Leo 2026-12-15): the
+/// turns of its frames (`k·π/12` and one of 1 rad), their shifts; where on the unit circle
+/// a triangle's side is tangent to it, half that side's length and the apex's height from
+/// it (outside the disc or into it); the circle's seam at the tangent point or this far
+/// past it; the side's place, signed, in the band of the frame (`canonical.roundingAt` of
+/// its size): a crossing (negative) or a gap within a quarter band of it, a touch; then
+/// four bands deep, two crossings; and gaps in zones, a touch within the zone.
+const LT_TURNS: usize = 24;
+const LT_ODD_TURN: f64 = 1;
+const LT_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
+const LT_FRAMES: usize = (LT_TURNS + 1) * 2 * LT_SHIFTS.len;
+const LT_TOUCH_AT: f64 = 0.7;
+const LT_SIDE: f64 = 0.8;
+const LT_APEX: f64 = 0.9;
+const LT_SEAM_FAR: f64 = 1.9;
+const LT_TOUCHES = [_]struct { bands: f64, zones: f64 }{ .{ .bands = 0, .zones = 0 }, .{ .bands = 0.25, .zones = 0 }, .{ .bands = -0.25, .zones = 0 }, .{ .bands = 0, .zones = 0.5 }, .{ .bands = 0, .zones = 0.9 } };
+const LT_PAST_BAND: f64 = -4;
+/// How near the touch a vertex counts as its (two crossings four bands deep, 3e5 out, are
+/// 3.7e-4 apart).
+const LT_NEAR: f64 = 1e-3;
+const LT_REORDER_STEP: usize = 4;
 
 /// A closed polygon as one input's edges, in the order given (counter-clockwise for a
 /// region, clockwise for a hole).
@@ -4043,6 +4066,7 @@ const SeamShape = struct {
     nd: usize = 0,
     tris: [2][3]Vec2 = undefined,
     tri_input: [2]u32 = undefined,
+    tri_cw: [2]bool = @splat(false),
     nt: usize = 0,
 
     fn input(s: *SeamShape) u32 {
@@ -4078,11 +4102,20 @@ const SeamShape = struct {
 
     /// A triangle, counter-clockwise.
     fn tri(s: *SeamShape, k: u32, t: [3]Vec2) void {
+        s.triTurning(k, t, false);
+    }
+
+    /// A triangle, clockwise where `cw` (a hole, winding −1 inside).
+    fn triTurning(s: *SeamShape, k: u32, t: [3]Vec2, cw: bool) void {
         const turn = vec.cross2(vec.sub2(t[1], t[0]), vec.sub2(t[2], t[0]));
         const ccw: [3]Vec2 = if (turn > 0) t else .{ t[0], t[2], t[1] };
-        for (ccw, 0..) |p, i| s.edge(k, .{ .a = p, .b = ccw[(i + 1) % 3] });
+        for (ccw, 0..) |p, i| {
+            const q = ccw[(i + 1) % 3];
+            s.edge(k, if (cw) .{ .a = q, .b = p } else .{ .a = p, .b = q });
+        }
         s.tris[s.nt] = ccw;
         s.tri_input[s.nt] = k;
+        s.tri_cw[s.nt] = cw;
         s.nt += 1;
     }
 
@@ -4128,11 +4161,11 @@ const SeamShape = struct {
                 for (s.discs[0..s.nd]) |d| {
                     if (d.input == k and vec.distance2(p, copyMove(d.c, fr)) < d.r) want += if (d.ccw) 1 else -1;
                 }
-                for (s.tris[0..s.nt], s.tri_input[0..s.nt]) |t, ti| {
+                for (s.tris[0..s.nt], s.tri_input[0..s.nt], s.tri_cw[0..s.nt]) |t, ti, cw| {
                     if (ti != k) continue;
                     var moved: [3]Vec2 = undefined;
                     for (t, &moved) |q, *m| m.* = copyMove(q, fr);
-                    if (CopyShape.polyWinding(&moved, p) != 0) want += 1;
+                    if (CopyShape.polyWinding(&moved, p) != 0) want += if (cw) -1 else 1;
                 }
                 if (fr.mirrored) want = -want;
                 errdefer std.debug.print("face {d} at ({d}, {d}): input {d}\n", .{ fi, p[0], p[1], k });
@@ -4440,4 +4473,90 @@ test "overlay: the seam stress family: copies of a circle, a circle touching it,
             .counts => try testing.expectEqual(want, got),
         }
     }
+}
+
+/// Every frame of the line-tangent family (`LT_FRAMES`): turned `k·π/12` or 1 rad,
+/// mirrored or not, shifted.
+fn ltFrames(out: *[LT_FRAMES]CopyFrame) void {
+    var i: usize = 0;
+    for (0..LT_TURNS + 1) |t| for ([_]bool{ false, true }) |m| for (LT_SHIFTS) |shift| {
+        const turn = if (t == LT_TURNS) LT_ODD_TURN else @as(f64, @floatFromInt(t)) * PI / 12;
+        out[i] = .{ .turn = turn, .mirrored = m, .shift = shift };
+        i += 1;
+    };
+}
+
+/// D27's band for the line-tangent shape in frame `fr`, at least (the shape's coordinates
+/// are its shift and up to 1 more; the meeting's band is at most three times this).
+fn ltBand(fr: CopyFrame) f64 {
+    return canonical.roundingAt(@max(@abs(fr.shift[0]), @abs(fr.shift[1])) + 1);
+}
+
+/// The unit circle in two arcs, its seam at the tangent point or far from it, and a
+/// triangle (clockwise where `cw`, by another input) whose side lies `off` outside the
+/// circle (inside where negative) square to the tangent point's radius, its apex away from
+/// the disc or into it.
+fn ltShape(off: f64, into: bool, at_seam: bool, cw: bool) SeamShape {
+    var s: SeamShape = .{};
+    s.circle(s.input(), .{ 0, 0 }, 1, if (at_seam) LT_TOUCH_AT else LT_TOUCH_AT + LT_SEAM_FAR, 2, true);
+    const u: Vec2 = .{ @cos(LT_TOUCH_AT), @sin(LT_TOUCH_AT) };
+    const along = vec.perp2(u);
+    const foot = vec.scale2(u, 1 + off);
+    s.triTurning(s.input(), .{ vec.addScaled2(foot, along, -LT_SIDE), vec.addScaled2(foot, along, LT_SIDE), vec.addScaled2(foot, u, if (into) -LT_APEX else LT_APEX) }, cw);
+    return s;
+}
+
+/// The vertices of a run of `s` within `LT_NEAR` of the tangent point, its counts, or its
+/// refusal; checked planar (with the reordered oracle where `reorder`) and by windings.
+fn ltRun(s: *const SeamShape, fr: CopyFrame, order: []const u32, reorder: bool) !struct { near: usize, counts: CopyCounts } {
+    var o = Overlay.init(talloc.allocator(), tol);
+    defer o.deinit();
+    if (try s.run(&o, fr, order)) |err| return err;
+    if (reorder) try expectPlanar(&o) else try expectPlanarMap(&o);
+    try s.expectWindings(&o, fr, order);
+    const at = copyMove(.{ @cos(LT_TOUCH_AT), @sin(LT_TOUCH_AT) }, fr);
+    var used = try talloc.allocator().alloc(bool, o.points.items.len);
+    defer talloc.allocator().free(used);
+    @memset(used, false);
+    for (o.edges.items) |e| {
+        used[e.a] = true;
+        used[e.b] = true;
+    }
+    var near: usize = 0;
+    for (used, 0..) |u, v| near += @intFromBool(u and vec.distance2(o.point(@intCast(v)), at) <= LT_NEAR);
+    return .{ .near = near, .counts = try copyCounts(&o) };
+}
+
+test "overlay: a line tangent to a circle, crossing it by a rounding or missing it within the zone, is one touch in every frame, either order, either way round, the circle's seam there or far; crossing it by more is two crossings where they are the zone apart (Leo 2026-12-15)" {
+    talloc.begin();
+    defer talloc.end();
+    // Touch or crossing is one decision for a circle and a curve (`arcArc`, `lineArc`):
+    // the line's crossings a rounding deep were two crossings 1.08e-5 apart 3e5 out where
+    // a gap as small was one touch
+    var frames: [LT_FRAMES]CopyFrame = undefined;
+    ltFrames(&frames);
+    var order_buf: [6]u32 = undefined;
+    var run: usize = 0;
+    for ([_]bool{ false, true }) |into| for ([_]bool{ false, true }) |at_seam| for ([_]bool{ false, true }) |cw| {
+        var want: ?CopyCounts = null;
+        for (LT_TOUCHES) |place| for ([_]bool{ false, true }) |reversed| for (frames) |fr| {
+            const off = place.bands * ltBand(fr) + place.zones * tol.zone;
+            errdefer std.debug.print("off {e} (bands {d}, zones {d}), into {}, at seam {}, cw {}, reversed {}, frame {any}\n", .{ off, place.bands, place.zones, into, at_seam, cw, reversed, fr });
+            const s = ltShape(off, into, at_seam, cw);
+            const got = try ltRun(&s, fr, seamOrder(&order_buf, s.n, reversed), run % LT_REORDER_STEP == 0);
+            run += 1;
+            try testing.expectEqual(@as(usize, 1), got.near);
+            if (want) |w| try testing.expectEqual(w, got.counts) else want = got.counts;
+        };
+        // Four bands deep: two crossings, welded to one only where within the zone
+        for ([_]bool{ false, true }) |reversed| for (frames) |fr| {
+            const depth = -LT_PAST_BAND * ltBand(fr);
+            errdefer std.debug.print("past the band: {e} deep, into {}, at seam {}, cw {}, reversed {}, frame {any}\n", .{ depth, into, at_seam, cw, reversed, fr });
+            const s = ltShape(-depth, into, at_seam, cw);
+            const got = try ltRun(&s, fr, seamOrder(&order_buf, s.n, reversed), run % LT_REORDER_STEP == 0);
+            run += 1;
+            const apart = 2 * @sqrt(2 * depth);
+            try testing.expectEqual(@as(usize, if (apart > tol.zone) 2 else 1), got.near);
+        };
+    };
 }

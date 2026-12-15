@@ -2124,40 +2124,44 @@ pub const Overlay = struct {
         return 1;
     }
 
-    /// The crossings of a line segment and an arc, inside both: whether the line meets
-    /// the circle, touches it or misses it, and where each root lies along the segment,
-    /// by the exact predicates (D26; a touch is the one point, the foot of the centre's
-    /// perpendicular); whether the point is on the arc, by the chord. A line missing the
-    /// circle by no more than the zone touches it (D16, as `arcArc`), one point midway
-    /// between the foot and the circle. The point itself is a construction, welded by the
-    /// caller.
+    /// The crossings of a line segment and an arc, inside both: whether the line crosses
+    /// the circle, by the exact predicates (D26), and where each root lies along the
+    /// segment; whether a crossing or a miss is a touch, `contact`'s, as for two circles
+    /// (`arcArc`): a line missing the circle by no more than the zone (D16), or crossing it
+    /// by no more than its rounding, touches it at one point, midway between the foot of
+    /// the centre's perpendicular and the circle; whether a point is on the arc, by the
+    /// chord. Crossing by a rounding was two crossings: a triangle's side tangent to the
+    /// unit circle, turned π/6, mirrored and 3e5 out, crossed it at two points 1.08e-5 apart
+    /// where a gap as small, and every other frame, gave one touch (Leo 2026-12-15). The
+    /// point itself is a construction, welded by the caller.
     fn lineArc(self: *const Overlay, line: Given, arc_edge: Given, out: *[4]Vec2) Error!usize {
         const arc = arc_edge.arc.?;
         // From the line's lesser end by x then y, whichever way it runs (K4, `lineLine`)
         const ends = canonicalEnds(.{ self.point(line.a), self.point(line.b) });
         const a = ends[0];
         const b = ends[1];
-        const disc = predicates.lineCircleDiscriminant(a, b, arc.c, arc.r);
-        if (disc < 0) {
-            // Missing the circle by no more than the zone: a touch, midway between the
-            // perpendicular's foot and the circle
-            const d = vec.sub2(b, a);
-            const s = vec.dot2(vec.sub2(arc.c, a), d) / vec.dot2(d, d);
-            const foot = vec.addScaled2(a, d, s);
-            const off = vec.distance2(foot, arc.c);
-            const scale = @max(magnitude2(a), magnitude2(b), magnitude2(arc.c) + arc.r);
-            if (!try self.touch(off - arc.r, scale)) return 0;
-            const p = vec.addScaled2(arc.c, vec.sub2(foot, arc.c), (off + arc.r) / (2 * off));
-            if (s <= 0 or s >= 1 or !self.onGivenArc(arc_edge, p)) return 0;
-            out[0] = p;
-            return 1;
-        }
         const d = vec.sub2(b, a);
+        const s = vec.dot2(vec.sub2(arc.c, a), d) / vec.dot2(d, d);
+        const foot = vec.addScaled2(a, d, s);
+        const off = vec.distance2(foot, arc.c);
+        const scale = @max(magnitude2(a), magnitude2(b), magnitude2(arc.c) + arc.r);
+        const crossing = predicates.lineCircleDiscriminant(a, b, arc.c, arc.r) > 0;
+        switch (try self.contact(crossing, if (crossing) arc.r - off else off - arc.r, scale)) {
+            .apart => return 0,
+            .touch => {
+                // Midway between the perpendicular's foot and the circle
+                const p = vec.addScaled2(arc.c, vec.sub2(foot, arc.c), (off + arc.r) / (2 * off));
+                if (s <= 0 or s >= 1 or !self.onGivenArc(arc_edge, p)) return 0;
+                out[0] = p;
+                return 1;
+            },
+            .crossing => {},
+        }
         const f = vec.sub2(a, arc.c);
         const qa = vec.dot2(d, d);
         const qb = 2 * vec.dot2(f, d);
         const qc = vec.dot2(f, f) - arc.r * arc.r;
-        const root = if (disc == 0) 0 else @sqrt(@max(qb * qb - 4 * qa * qc, 0));
+        const root = @sqrt(@max(qb * qb - 4 * qa * qc, 0));
         var n: usize = 0;
         for ([_]predicates.Root{ .first, .second }, [_]f64{ -root, root }) |which, signed| {
             const place = predicates.lineCircleCrossing(a, b, arc.c, arc.r, which) orelse continue;
@@ -2174,10 +2178,11 @@ pub const Overlay = struct {
     /// How the circles lie is the exact sign on their centres and radii (D26,
     /// `predicates.circlePair`). Crossing, the two points, `h²` in factored form,
     /// `((r₁ + r₂)² − d²)(d² − (r₁ − r₂)²) / 4d²`, each factor positive (two within the
-    /// zone of each other are one, welded). Touching, or missing each other by no more
-    /// than the zone, outside (`d − (r₁ + r₂)`) or inside (`|r₁ − r₂| − d`), or crossing
-    /// by no more than their rounding (those gaps below 0, the nearer taken): one point,
-    /// coincidence first (D16, Leo 2026-11-16), on the line of the centres midway
+    /// zone of each other are one, welded). Whether a crossing or a miss is a touch is
+    /// `contact`'s, as for a line (`lineArc`): missing each other by no more than the zone,
+    /// outside (`d − (r₁ + r₂)`) or inside (`|r₁ − r₂| − d`), or crossing by no more than
+    /// their rounding (those gaps below 0, the nearer taken), one point, coincidence first
+    /// (D16, Leo 2026-11-16), on the line of the centres midway
     /// between their nearest points (`touch`), never the radical line's foot, which near
     /// an inner touch moves by the gap times `(r₁ + r₂)/d` (a pair missing by less than
     /// the zone took a touch point on neither circle). The exact sign alone (2026-11-14)
@@ -2200,32 +2205,27 @@ pub const Overlay = struct {
         // Concentric within the zone: one circle, welded (`addEdge`), overlapping
         if (dist <= self.tol.zone) return 0;
         const pair = predicates.circlePair(ai.c, ai.r, aj.c, aj.r);
-        if (pair != .crossing) {
-            // On the line of the centres, the point midway between the nearest points
-            const scale = @max(magnitude2(ai.c) + ai.r, magnitude2(aj.c) + aj.r);
-            const outside = pair == .apart or pair == .touching_outside;
-            const gap = if (outside) dist - (ai.r + aj.r) else @abs(ai.r - aj.r) - dist;
-            if (!try self.touch(gap, scale)) return 0;
-            const p = if (outside) meeting.touchOutside() else meeting.touchInside();
-            if (!self.onGivenArc(gi, p) or !self.onGivenArc(gj, p)) return 0;
-            out[0] = p;
-            return 1;
-        }
-        // Crossing by a rounding, outside or inside, a touch (the nearer): the exact sign
-        // read on centres and radii already rounded, as missing by a rounding is above.
-        // Crossing by more is two crossings, however near (a lens thinner than the zone
-        // between them merged, `mergeLenses`)
         const scale = @max(magnitude2(ai.c) + ai.r, magnitude2(aj.c) + aj.r);
+        const crossing = pair == .crossing;
+        // Missing, the gap outside or inside; crossing, the nearer depth, outside or
+        // inside: the exact sign read on centres and radii already rounded
         const outside_depth = (ai.r + aj.r) - dist;
         const inside_depth = dist - @abs(ai.r - aj.r);
-        const outside = outside_depth <= inside_depth;
-        const depth = if (outside) outside_depth else inside_depth;
-        if (depth <= canonical.Comparison.distance(depth, 0, self.sizeAt(scale)).band) {
-            const p = if (outside) meeting.touchOutside() else meeting.touchInside();
-            if (!self.onGivenArc(gi, p) or !self.onGivenArc(gj, p)) return 0;
-            out[0] = p;
-            return 1;
+        const outside = if (crossing) outside_depth <= inside_depth else pair == .apart or pair == .touching_outside;
+        const gap = if (crossing) @min(outside_depth, inside_depth) else if (outside) -outside_depth else -inside_depth;
+        switch (try self.contact(crossing, gap, scale)) {
+            .apart => return 0,
+            .touch => {
+                // On the line of the centres, the point midway between the nearest points
+                const p = if (outside) meeting.touchOutside() else meeting.touchInside();
+                if (!self.onGivenArc(gi, p) or !self.onGivenArc(gj, p)) return 0;
+                out[0] = p;
+                return 1;
+            },
+            .crossing => {},
         }
+        // Crossing by more is two crossings, however near (a lens thinner than the zone
+        // between them merged, `mergeLenses`)
         var n: usize = 0;
         for (meeting.crossings()) |p| {
             if (!self.onGivenArc(gi, p) or !self.onGivenArc(gj, p)) continue;
@@ -2233,6 +2233,24 @@ pub const Overlay = struct {
             n += 1;
         }
         return n;
+    }
+
+    /// How a curve and a circle meet (`Contact`): the one decision of touch or crossing,
+    /// for a line (`lineArc`) and a circle (`arcArc`) alike. Whether they cross is the
+    /// exact sign (D26); `gap` is how far they miss each other where they do not cross,
+    /// else how deep the nearer crossing is. Missing by no more than the zone is a touch
+    /// (D16, at it to rounding refused, `touch`); crossing by no more than the rounding of
+    /// the coordinates (D27's band at `scale`, `sizeAt`) is a touch too: the exact sign
+    /// read on coordinates already rounded, one side of a touch or the other by the frame.
+    /// The band, never the zone: a crossing 1e-7 deep is two crossings, and the lens
+    /// between them, thinner than the zone, is merged (`mergeLenses`). Decided by each
+    /// meeting alone, a line tangent to a circle crossed it at two points 1.08e-5 apart in
+    /// one frame where it touched in the others, as two circles touching had (Leo
+    /// 2026-12-15).
+    fn contact(self: *const Overlay, crossing: bool, gap: f64, scale: f64) Error!Contact {
+        if (!crossing) return if (try self.touch(gap, scale)) .touch else .apart;
+        if (gap <= canonical.Comparison.distance(gap, 0, self.sizeAt(scale)).band) return .touch;
+        return .crossing;
     }
 
     /// Whether two curves `gap` apart (signed, either way) touch: within the zone (D16), at
@@ -3206,6 +3224,10 @@ fn sideOf(v: Vec2, c: Leaving, p: Vec2) f64 {
     };
     return if (left > 0) 1 else -1;
 }
+
+/// How a curve and a circle meet (`Overlay.contact`): not at all, at one touch, or at two
+/// crossings.
+const Contact = enum { apart, touch, crossing };
 
 /// The circle about `c` of radius `r` in the sketch's plane.
 fn flatCircle(c: Vec2, r: f64) curves.Circle {

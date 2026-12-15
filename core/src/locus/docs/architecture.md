@@ -1188,7 +1188,7 @@ A ∪ B and refused B ∪ A (find fq, 2026-11-29). Every decision about a circle
 line meets, touches or misses a circle and where each crossing lies along the segment
 (`lineCircleDiscriminant`, `lineCircleCrossing`; two crossings within the zone of each
 other, a line or a circle touching a circle to the rounding of its radius, are one touch
-at their middle, never whichever root came first, which lies `√(2·r·δ)` off it: the
+at their middle (`contact`), never whichever root came first, which lies `√(2·r·δ)` off it: the
 crossings' set weld, find ic, 2026-12-07, a root 4.2e-8 off a touch welded first moved a
 second line tangent there off its circle, and the map had two vertices more than mirrored),
 whether a point lies within an arc's turn
@@ -1737,13 +1737,21 @@ changed by them on d1b5e5d6), and each question has one owner:
   half the zone (a copy's radius welded, an end given off it), a triangle's corner 1.3
   zones inside the circle took the seam, and the map changed with where the seam was
   (case B).
-- Touch or crossing: the meeting's (`arcArc`). Two circles crossing by a rounding are a
-  touch, as two missing each other by the zone are: turned 3.665 rad, mirrored and 3e5
-  out, a unit circle and one of radius 0.4 touching it inside crossed by a rounding at two
-  points 1.24e-5 apart where every other frame gave one touch (case E), which is find jw's
-  mechanism: a sheet's two circles touching at its vertex, far out two crossings 1.4e-5
-  apart, the sheet not simple. Crossing by more, however little, is two crossings, the
-  lens between them merged where it is thinner than the zone (`mergeLenses`), as before.
+- Touch or crossing: `contact`'s, one decision for a circle met by a circle (`arcArc`) or
+  by a line (`lineArc`), each giving it the exact sign of crossing and the gap or the
+  nearer crossing's depth, and building the touch point its own canonical way (midway
+  between the nearest points: on the line of the centres, from both circles alike; from
+  the perpendicular's foot, the line from its lesser end). Crossing by a rounding (D27's
+  band, never the zone) is a touch, as missing by the zone is: turned 3.665 rad, mirrored
+  and 3e5 out, a unit circle and one of radius 0.4 touching it inside crossed by a
+  rounding at two points 1.24e-5 apart where every other frame gave one touch (case E),
+  which is find jw's mechanism: a sheet's two circles touching at its vertex, far out two
+  crossings 1.4e-5 apart, the sheet not simple. The line kept its own rule after that, and
+  a triangle's side tangent to the unit circle, turned π/6, mirrored and 3e5 out, crossed
+  it at two points 1.08e-5 apart where every other frame gave one touch (928 of 8000 of the
+  line-tangent family 3e5 out, Leo 2026-12-15). Crossing by more, however little, is two
+  crossings, the lens between them merged where it is thinner than the zone
+  (`mergeLenses`), as before.
 - Where a kept vertex goes: a run back to one vertex keeps one opposite it, a closed run
   (a circle nothing meets) its least and its greatest (`mergeSmooth`): a mirror or a turn
   takes the pair to the pair, where its least and the point opposite it was another pair
