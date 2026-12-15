@@ -183,9 +183,10 @@ pub const LineOff = struct {
 pub const LineRank = enum {
     nearer,
     farther,
-    /// Alike by every measure, and at the same feet at both ends: either is the one place.
+    /// Alike by every measure, and one line over the stretch to rounding
+    /// (`oneLineOver`): either is the one place.
     same_place,
-    /// Alike by every measure at different feet: no measure orders them.
+    /// Alike by every measure, two lines over the stretch: no measure orders them.
     tied,
 };
 
@@ -196,20 +197,24 @@ pub const LineRank = enum {
 /// as a set (`spatial/intern_set.zig`: the farthest point's distance, the stretch the
 /// group's farthest ends). The nearer by the exact height; as high exactly, the nearer the
 /// stretch's ends (the sum of the ends' distances from the line, a measure no frame or
-/// order changes); alike by both, one place when their feet at both ends are the same
-/// points, else tied, and the caller takes the line the tie names (through the ends),
-/// never the first in its order. By the height alone with a strict `<`, two records as
-/// high exactly kept the one asked first, the result's or the operands' storage order
-/// (the audit of 2026-12-14, S2, S3), and the interner's set the least member's (S16).
-pub fn rankLines(x: curves.Line, x_height: f64, y: curves.Line, y_height: f64, ends: [2]Vec3) LineRank {
+/// order changes); alike by both, one place when they are one line over the stretch to
+/// rounding (`oneLineOver`, the callers' own test of two records one line), else tied,
+/// and the caller takes the line the tie names (through the ends), never the first in its
+/// order. By the height alone with a strict `<`, two records as high exactly kept the one
+/// asked first, the result's or the operands' storage order (the audit of 2026-12-14, S2,
+/// S3), and the interner's set the least member's (S16). One place was the feet at both
+/// ends the same points exactly, and a foot is projected from the record's own origin: a
+/// box's vertical line given as three records from origins at z = 1, 1.5 and 3 put the
+/// run's lower end's foot an ulp apart from the first and from the others, so the run took
+/// the record as one order stored the pieces and the line through its ends, 5e-6 off it at
+/// one end, as the other did, the area 7.3e-6 apart (the locus_solids session's find ju on
+/// aef0aa4f, the renumbered oracle).
+pub fn rankLines(tol: Tolerance, x: curves.Line, x_height: f64, y: curves.Line, y_height: f64, ends: [2]Vec3) LineRank {
     if (x_height != y_height) return if (x_height < y_height) .nearer else .farther;
     const kx = lineOffset(x, ends[0]) + lineOffset(x, ends[1]);
     const ky = lineOffset(y, ends[0]) + lineOffset(y, ends[1]);
     if (kx != ky) return if (kx < ky) .nearer else .farther;
-    for (ends) |end| {
-        if (!std.meta.eql(x.eval(x.project(end)), y.eval(y.project(end)))) return .tied;
-    }
-    return .same_place;
+    return if (oneLineOver(tol, x, y, ends)) .same_place else .tied;
 }
 
 /// Whether line `b` is line `a` over the stretch between `ends` to rounding: through

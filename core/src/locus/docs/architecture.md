@@ -336,9 +336,12 @@ vertex put on a later one's edge made that one a pave of it in one order and its
 vertex in the other (P5, P6). The nearest line has one owner, `canonical.rankLines`, for a run's
 joined edge (`simplify.hold`) and a piece several edges hold
 (`pipeline.Provenance.sharedLine`): the exact height off the faces, then the sum of the
-stretch's ends' distances from the line; two alike by both at the same feet are one place,
-at other feet a tie, the line through the ends as for two lines tied (a strict `<` kept the
-one asked first, S2, S3). "One line over a stretch" is `canonical.oneLineOver` for both.
+stretch's ends' distances from the line; two alike by both that are one line over the
+stretch to rounding (`canonical.oneLineOver`) are one place, two lines a tie, the line
+through the ends as for two lines tied (a strict `<` kept the one asked first, S2, S3).
+"One place" read as feet equal exactly took one line given from two origins, its feet an
+ulp apart by the projection's rounding, for a tie, and the run's line hung on which records
+an order gave it (find ju). "One line over a stretch" is `canonical.oneLineOver` for both.
 `hold` asks every record whose holding is at the tolerance to rounding, not the one that
 may lie nearest alone (S1). The interner's set ranks its members' records by the same owner
 (the farthest point's distance, then the group's farthest ends' distances): the nearest

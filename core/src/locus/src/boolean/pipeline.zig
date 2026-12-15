@@ -1311,20 +1311,20 @@ const Provenance = struct {
     /// where it does not hold the piece (`madeHolds`). Two records of one line keep the
     /// nearest, the same line either way: nearest by `canonical.rankLines`, the one owner
     /// with `simplify.hold` (the exact height, then the ends' distances from the line; two
-    /// alike by both at other feet a tie, never the first edge's; the audit of 2026-12-14,
-    /// S3).
+    /// alike by both and two lines over the piece, not one to rounding, a tie, never the
+    /// first edge's; the audit of 2026-12-14, S3; find ju).
     fn sharedLine(self: *Provenance, vertices: [2]u32, further: []const Shared, diag: *Diagnostics) Error!void {
         const taken = self.line_of.getPtr(vertices).?;
         const first = taken.edge;
         const ends = [2]Vec3{ self.paves.point(vertices[0]), self.paves.point(vertices[1]) };
         // The nearest (`canonical.rankLines`, the one owner with `simplify.hold`), and
-        // whether another is alike by every measure at other feet
+        // whether another is alike by every measure and another line
         var nearest = first;
         var near = self.offFaces(first.operand, first.edge, vertices);
         var alike = false;
         for (further) |s| {
             const off = self.offFaces(s.source.operand, s.source.edge, vertices);
-            switch (canonical.rankLines(self.edgeLine(s.source.operand, s.source.edge), off.height, self.edgeLine(nearest.operand, nearest.edge), near.height, ends)) {
+            switch (canonical.rankLines(self.paves.tol, self.edgeLine(s.source.operand, s.source.edge), off.height, self.edgeLine(nearest.operand, nearest.edge), near.height, ends)) {
                 .nearer => {
                     nearest = s.source;
                     near = off;

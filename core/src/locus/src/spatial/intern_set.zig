@@ -232,8 +232,8 @@ const LineKind = struct {
     /// Line `x`, the group's farthest point `x_stray` off it, against `y`: by
     /// `canonical.rankLines` over the group's farthest ends, the one owner of the nearest
     /// line with `simplify.hold` and `Provenance.sharedLine`.
-    fn rank(x: Record, x_stray: f64, y: Record, y_stray: f64, ends: Span) canonical.LineRank {
-        return canonical.rankLines(x, x_stray, y, y_stray, ends);
+    fn rank(tol: Tolerance, x: Record, x_stray: f64, y: Record, y_stray: f64, ends: Span) canonical.LineRank {
+        return canonical.rankLines(tol, x, x_stray, y, y_stray, ends);
     }
 
     /// The line a tie names: through the group's farthest ends (`span`), as a run's two
@@ -380,7 +380,8 @@ const PlaneKind = struct {
     /// Plane `x`, the group's farthest corner `x_stray` off it, against `y`: nearer by the
     /// exact distance; as far exactly, a tie unless they are one record (a plane has no
     /// ends a second measure is read at, as a line's `canonical.rankLines`).
-    fn rank(x: Record, x_stray: f64, y: Record, y_stray: f64, ends: Span) canonical.LineRank {
+    fn rank(tol: Tolerance, x: Record, x_stray: f64, y: Record, y_stray: f64, ends: Span) canonical.LineRank {
+        _ = tol;
         _ = ends;
         if (x_stray != y_stray) return if (x_stray < y_stray) .nearer else .farther;
         return if (std.meta.eql(x, y)) .same_place else .tied;
@@ -829,7 +830,7 @@ fn Set(comptime Kind: type) type {
                     ends = try Kind.span(allocator, scratch, tol, items, members, own[c.member]);
                     continue;
                 };
-                switch (Kind.rank(own[c.member], c.stray, own[n.member], n.stray, ends)) {
+                switch (Kind.rank(tol, own[c.member], c.stray, own[n.member], n.stray, ends)) {
                     .nearer => {
                         nearest = c;
                         alike = false;

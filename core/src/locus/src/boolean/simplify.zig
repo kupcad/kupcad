@@ -521,8 +521,10 @@ const Holding = struct { curve: CurveRef, off: Off, stray: Stray };
 /// stored and 9.99999999999525 with the operands renumbered (the edge matrix's tied-run
 /// family under the renumbered move, 2026-12-13). The nearest is `canonical.rankLines`'s,
 /// the one owner with `Provenance.sharedLine`: two records as high exactly by the ends'
-/// distances from their lines, and two alike by both at other feet are a tie, the line
-/// through the run's ends, never the record asked first (the audit of 2026-12-14, S2).
+/// distances from their lines, and two alike by both and two lines over the run (not one
+/// to rounding, `canonical.oneLineOver`) are a tie, the line through the run's ends, never
+/// the record asked first (the audit of 2026-12-14, S2; find ju: one line's records from
+/// two origins, their feet an ulp apart, were read as two).
 fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, absorbed: *const Absorbed, lo: usize, hi: usize) Error!Hold {
     const edges = chain.edges.items[lo..hi];
     const first = body.edge(edges[0]).curve;
@@ -557,11 +559,11 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
         if (at) |c| return .{ .at_tolerance = c };
         return .apart;
     }
-    // The nearest (`canonical.rankLines`), and one alike by every measure at other feet
+    // The nearest (`canonical.rankLines`), and one alike by every measure and another line
     const ends = [2]vec.Vec3{ body.point(chain.vertices.items[lo]), body.point(chain.vertices.items[hi]) };
     var nearest = holding.items[0];
     var alike: ?Holding = null;
-    for (holding.items[1..]) |h| switch (canonical.rankLines(lineOf(body, h.curve), h.off.height, lineOf(body, nearest.curve), nearest.off.height, ends)) {
+    for (holding.items[1..]) |h| switch (canonical.rankLines(body.tol, lineOf(body, h.curve), h.off.height, lineOf(body, nearest.curve), nearest.off.height, ends)) {
         .nearer => {
             nearest = h;
             alike = null;
@@ -591,9 +593,9 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
         if (canonical.tieToRounding(body.tol, h.off.height, nearest.off.height)) break h;
     } else alike;
     // Every record as near is one line with the nearest, and none alike by every measure
-    // at other feet: the nearest, one place either way. Two alike by every measure (two
-    // lines one line to rounding, mirror images about the faces and the ends) take the line
-    // the tie names, as two lines tied do
+    // and another line: the nearest, one place either way. Two lines alike by every
+    // measure (mirror images about the faces and the ends) take the line the tie names, as
+    // two lines tied to rounding do
     const other = tie orelse return .{ .held = .{ .line = .{ .record = nearest.curve }, .stray = nearest.stray } };
     const through = throughEnds(body, chain, lo, hi) orelse return .{ .at_tolerance = tieComparison(nearest, other) };
     const holds = try lineHolds(body, through, null, chain, absorbed, lo, hi);
