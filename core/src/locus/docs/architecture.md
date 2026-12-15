@@ -2966,6 +2966,8 @@ ran a chord back along the line, the ring not simple, 2026-11-16). That is the
 kernel-parity rule (every parameter means
 the same on both engines): a cylinder tessellated by Locus has the vertices Manifold's
 cylinder has, so the parity tests' bounding boxes and the viewer's picture agree. Two arcs
+of two circle records (one record is one circle, `CurveRef.eql`, as the body's own readers
+tell it, never centres and radii within the zone; the audit of 2026-12-14, O1-c)
 tangent at a vertex and curving the same way bound a cusp, where chords of the two cross
 however fine the grids (the flatter arc's chord dips under the tighter arc); there the
 flatter arc also takes a point at each tangent coordinate the tighter arc's points have,

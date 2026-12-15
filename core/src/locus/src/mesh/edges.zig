@@ -272,12 +272,18 @@ fn leaving(body: *const Body, end: End) Leaving {
     return .{ .along = along, .inward = vec.scale(vec.sub(circle.c, v), 1.0 / circle.r), .circle = circle, .reach = circle.r * @sin(sweep) };
 }
 
-/// The cusp of two circle edges' ends at one vertex, or null when they bound none.
+/// The cusp of two circle edges' ends at one vertex, or null when they bound none. Two
+/// pieces of one circle record (`CurveRef.eql`) are no cusp, as the body's own readers
+/// tell one circle (`topology/smooth.zig`); two records are two circles, a cusp where they are
+/// tangent. By centres and radii each within the zone, separately and plain, two records
+/// the interner and the overlay keep apart (centres and radii 0.6 zones apart, 1.2 zones
+/// by `sameCircle`) read as one, and their chords near the vertex went unmatched (the
+/// audit of 2026-12-14, decisions inventory D1-4, O1-c).
 fn cuspOf(body: *const Body, first: End, second: End, tol: Tolerance) ?Cusp {
+    // One circle (two pieces at a seam): no cusp
+    if (body.edge(types.EdgeIndex.of(first.edge)).curve.eql(body.edge(types.EdgeIndex.of(second.edge)).curve)) return null;
     const a = leaving(body, first);
     const b = leaving(body, second);
-    // One circle (two pieces at a seam): no cusp
-    if (@abs(a.circle.r - b.circle.r) <= tol.zone and vec.distance(a.circle.c, b.circle.c) <= tol.zone) return null;
     // Tangent at the vertex, leaving it the same way, curving to the same side, coplanar
     if (!tol.sameDirection(a.along, b.along)) return null;
     if (vec.dot(a.inward, b.inward) <= 0) return null;
