@@ -1709,22 +1709,49 @@ its result (research/occt.md); two circles need no order.
 
 #### Smooth vertices: one reading, cut on their circle, merged once (the seam review of 2026-12-15)
 
-Which vertices are smooth is read once, at the welded vertex (`Overlay.plainWhereMore`):
-every arc's ends are welded among themselves first, circle by circle (`weldByCircle`, the
-welded circles of `weldCircles`, `canonical.sameCircle`), and a vertex is smooth where each
-class of the arcs there (input, circle, sense, `ClassKey`) has as many arriving as leaving,
-whatever the input and either way round. Two circles' ends are never one smooth vertex:
-where two circles meet is the meeting's to find (`cutPair`, `weldCrossings`), each seam
-near it giving way to it (`yieldSmooth`). Welded together and read plain, two circles'
-seams 0.45 zones either side of their crossing were one plain vertex at their middle, and
-the crossing welded onto it 2.25e-6 off its place (the review of 2026-12-15). One input's
-ends of two circles welded together are read first, every candidate welded as one set:
-there its boundary meets itself, a vertex of its own, plain, the meeting the given vertex
-(`weldSmoothApart`). Welded circle by circle too, a sheet's two circles touching at its
-vertex were read by the touch alone, which far out rounds to two crossings 1.4e-5 apart,
-and the sheet was not simple (find jw, a chain session on the redesign, 385173b3); one
-input's two seams 0.45 zones either side of its circles' crossing are its vertex, the
-crossing within the zone of it welded there. An arc lying wholly at the vertex, both its ends welded there,
+Which ends are smooth is read once, at the welded vertex (`Overlay.plainWhereMore`): every
+arc's ends are welded among themselves, circle by circle (`weldByCircle`, the welded
+circles of `weldCircles`, `canonical.sameCircle`), and an end is smooth where its class
+there (input, circle, sense, `ClassKey`) has as many arriving as leaving, whatever the
+input and either way round. The ends of a class short of that are plain (its boundary
+turns there off its circle), and no other class's; the rest are read again until none is
+short. Seams decide nothing (the consolidation after the review of 2026-12-15, its cases
+A to E; 149 of 16000 of its stress family refused by seams alone and 46 of 8000 maps
+changed by them on d1b5e5d6), and each question has one owner:
+
+- Smooth or plain: the class, as above. Read vertex by vertex, every class there plain
+  where one was short, an outline's arc corner made another input's seam of its circle
+  0.3 zones from it plain, the two welded at their middle, and the corner moved by half
+  the seam's distance (case A). One input's ends of two circles welded together were read
+  plain as well (f4333e95, for find jw), and moved a touch of its two circles toward its
+  seams by up to 4.5e-6 (case C); jw is the meeting's, below.
+- Where a seam stands: nowhere that matters. A circle's seams are joined through any two
+  within the zone (`weld_set.joinWithin`) and never refused: every grouping is the same map
+  once the circle is cut at each and merged (`cutAt`, `mergeSmooth`). Welded as a set,
+  refused at the zone to rounding, one circle given twice in halves, the copy's seams a
+  chord of the zone on, was refused where seams far apart built (case D).
+- On this circle: a seam gives way to a plain vertex (`plainUnder`) or a meeting's place
+  (`yieldSmooth`) only where that point lies on the seam's circle (`nearestOnCircle`, the
+  cut's `onCircle`, at it to rounding refused as the cut there would be), within the zone
+  of the seam. Within the zone of the seam point alone, which lies off its circle by up to
+  half the zone (a copy's radius welded, an end given off it), a triangle's corner 1.3
+  zones inside the circle took the seam, and the map changed with where the seam was
+  (case B).
+- Touch or crossing: the meeting's (`arcArc`). Two circles crossing by a rounding are a
+  touch, as two missing each other by the zone are: turned 3.665 rad, mirrored and 3e5
+  out, a unit circle and one of radius 0.4 touching it inside crossed by a rounding at two
+  points 1.24e-5 apart where every other frame gave one touch (case E), which is find jw's
+  mechanism: a sheet's two circles touching at its vertex, far out two crossings 1.4e-5
+  apart, the sheet not simple. Crossing by more, however little, is two crossings, the
+  lens between them merged where it is thinner than the zone (`mergeLenses`), as before.
+- Where a kept vertex goes: a run back to one vertex keeps one opposite it, a closed run
+  (a circle nothing meets) its least and its greatest (`mergeSmooth`): a mirror or a turn
+  takes the pair to the pair, where its least and the point opposite it was another pair
+  mirrored (336 of 9000 of the symmetry test's overlays differed). A lens's keeper on one
+  welded circle keeps its bits (`lensKeeper`), so its smooth vertices still read it as
+  theirs.
+
+An arc lying wholly at the vertex, both its ends welded there,
 is not counted: shorter than the zone, it is nothing (`weldInputs` drops it), a point that
 decides nothing. Whether an arc whose ends weld is nothing or a whole circle is its own
 extent's (`wholeAt`): more than a half turn from its given start to its given end (exact,
@@ -1732,10 +1759,12 @@ extent's (`wholeAt`): more than a half turn from its given start to its given en
 the whole circle, two arcs through the point opposite its vertex (`wholeCircle`); else
 nothing. Dropped because its ends welded, an arc of 359.9999° closed by one of 2e-6 rad was
 nothing as well as the short one, the circle gone, no edge (the review of 2026-12-15, older
-than the seam review). Else it is plain, its ends welded with the plain ones as a set: an arc
-going back the way it came, an arc with no other of its circle on (an outline's corner,
+than the seam review). A short class's ends are welded with the plain ones as a set: an
+arc going back the way it came, an arc with no other of its circle on (an outline's corner,
 its input going on along a line or another circle; OCCT keeps every vertex of a closed
-edge). A line's end near a smooth vertex is a plain
+edge). An input's own corner given twice, its arc split 0.3 zones from it and the short
+piece nothing, is welded so at the middle of its two given points, as any corner given
+twice is (W2). A line's end on the circle near a smooth vertex is a plain
 vertex it gives way to (`plainUnder`), and a crossing or touch near it takes its place
 (`yieldSmooth`): a smooth vertex never moves a plain one (W3). Read twice, at the given
 bits and again at the welded vertex (until the seam review), a vertex was smooth or plain

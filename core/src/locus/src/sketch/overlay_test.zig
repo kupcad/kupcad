@@ -514,6 +514,30 @@ const WHOLE_GAPS = [_]f64{ 2e-6, 5e-6, 8e-6, 2e-5 };
 const WHOLE_STARTS = [_]f64{ 0, 0.7, PI / 2.0 };
 const WHOLE_CROSSING: Vec2 = .{ 1.2, 0.3 };
 const WHOLE_SPECK_RADIUS: f64 = 0.4;
+/// The seam review's families (2026-12-15, `SeamShape`): every how many of the review's
+/// frames are taken; where a seam far from every feature is put (radians past the
+/// feature's); the angle of the half disc's corner; the distances, in zones, of a seam
+/// near a touch; the radius of the circle touching the unit one (and how far the touch's
+/// vertex may lie from it); the stress family's
+/// rounds, seed, seam offsets (in zones, then radians), and where its touch and its
+/// other feature lie on the unit circle.
+const SEAM_FRAME_STEP: usize = 3;
+/// How far inside a face the seam families count its windings, and how far from every
+/// circle that point must be to be counted.
+const SEAM_PROBE_INSET: f64 = 2e-5;
+const SEAM_PROBE_CLEAR: f64 = 0.9e-5;
+const SEAM_FAR: f64 = 0.37 * PI;
+const SEAM_CORNER: f64 = 0.3;
+const SEAM_NEAR_ZONES = [_]f64{ 0, 0.3, 0.6, 0.9, 1.4, -1.6, 3, 1e5 };
+const SEAM_TOUCH_RADIUS: f64 = 0.4;
+/// How far the touch vertex may lie from where the circles touch: their rounding, 3e5 out.
+const SEAM_TOUCH_SLACK: f64 = 1e-9;
+const SEAM_ROUNDS: usize = 4000;
+const SEAM_SEED: u64 = 0xfeed_0002;
+const SEAM_OFF_ZONES = [_]f64{ 0, 0.5, -0.5, 0.9, 1.4, -1.6, 5, -5, 20, -20 };
+const SEAM_OFF_ANGLES = [_]f64{ 0.3, 1.9 };
+const SEAM_TOUCH_AT: f64 = 0.7;
+const SEAM_FEATURE_AT: f64 = 0.7 + 1.1;
 const WHOLE_AT_ZONE_RADIUS: f64 = 0.5;
 
 /// A closed polygon as one input's edges, in the order given (counter-clockwise for a
@@ -631,6 +655,11 @@ const Disc = struct {
 /// A point `PROBE_INSET` inside face `f`: left of the middle of its outer cycle's longest
 /// half-edge.
 fn probeOf(o: *const Overlay, f: overlay.Face) Vec2 {
+    return probeInset(o, f, PROBE_INSET);
+}
+
+/// `probeOf`, `inset` inside.
+fn probeInset(o: *const Overlay, f: overlay.Face, inset: f64) Vec2 {
     var probe: Vec2 = undefined;
     var longest: f64 = -1;
     for (o.halvesOf(f.outer)) |h| {
@@ -643,7 +672,7 @@ fn probeOf(o: *const Overlay, f: overlay.Face) Vec2 {
             const start = trig.atan2(a[1] - arc.c[1], a[0] - arc.c[0]);
             const angle = if (arc.ccw) start + sweep / 2 else start - sweep / 2;
             // Left of a counter-clockwise arc is toward its centre
-            const r = if (arc.ccw) arc.r - PROBE_INSET else arc.r + PROBE_INSET;
+            const r = if (arc.ccw) arc.r - inset else arc.r + inset;
             probe = .{ arc.c[0] + r * @cos(angle), arc.c[1] + r * @sin(angle) };
             continue;
         }
@@ -651,7 +680,7 @@ fn probeOf(o: *const Overlay, f: overlay.Face) Vec2 {
         if (length <= longest) continue;
         longest = length;
         const along = vec.scale2(vec.sub2(b, a), 1 / length);
-        probe = vec.add2(vec.scale2(vec.add2(a, b), 0.5), vec.scale2(vec.perp2(along), PROBE_INSET));
+        probe = vec.add2(vec.scale2(vec.add2(a, b), 0.5), vec.scale2(vec.perp2(along), inset));
     }
     return probe;
 }
@@ -4000,4 +4029,415 @@ test "overlay: a circle given as an arc of nearly a whole turn, open or closed b
         try expectPlanar(&o);
         try testing.expectEqual(@as(usize, 0), o.edges.items.len);
     };
+}
+
+/// The seam review's families (2026-12-15): a shape given in local coordinates by input,
+/// each circle and triangle kept to count windings by, run in a frame (`CopyFrame`) and an
+/// order of its inputs. Two runs of one shape, its seams near a feature and far from every
+/// one (`SEAM_FAR`), must give one map, or both be refused.
+const SeamShape = struct {
+    edges: [6][32]overlay.InputEdge = undefined,
+    counts: [6]usize = @splat(0),
+    n: usize = 0,
+    discs: [8]Disc = undefined,
+    nd: usize = 0,
+    tris: [2][3]Vec2 = undefined,
+    tri_input: [2]u32 = undefined,
+    nt: usize = 0,
+
+    fn input(s: *SeamShape) u32 {
+        s.n += 1;
+        return @intCast(s.n - 1);
+    }
+
+    fn edge(s: *SeamShape, k: u32, e: overlay.InputEdge) void {
+        s.edges[k][s.counts[k]] = e;
+        s.counts[k] += 1;
+    }
+
+    /// A whole circle about `c` in arcs between `angles` (ascending), its ends at radius
+    /// `ends` (the circle's own where it is `r`).
+    fn circleEnds(s: *SeamShape, k: u32, c: Vec2, r: f64, angles: []const f64, ccw: bool, ends: f64) void {
+        for (angles, 0..) |a0, i| {
+            const a1 = angles[(i + 1) % angles.len];
+            const p: Vec2 = .{ c[0] + ends * @cos(a0), c[1] + ends * @sin(a0) };
+            const q: Vec2 = .{ c[0] + ends * @cos(a1), c[1] + ends * @sin(a1) };
+            const arc: overlay.Arc = .{ .c = c, .r = r, .ccw = ccw };
+            s.edge(k, if (ccw) .{ .a = p, .b = q, .arc = arc } else .{ .a = q, .b = p, .arc = arc });
+        }
+        s.discs[s.nd] = .{ .input = k, .c = c, .r = r, .ccw = ccw };
+        s.nd += 1;
+    }
+
+    /// A whole circle in `parts` equal arcs from `start`.
+    fn circle(s: *SeamShape, k: u32, c: Vec2, r: f64, start: f64, parts: usize, ccw: bool) void {
+        var angles: [8]f64 = undefined;
+        for (0..parts) |i| angles[i] = start + 2 * PI * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(parts));
+        s.circleEnds(k, c, r, angles[0..parts], ccw, r);
+    }
+
+    /// A triangle, counter-clockwise.
+    fn tri(s: *SeamShape, k: u32, t: [3]Vec2) void {
+        const turn = vec.cross2(vec.sub2(t[1], t[0]), vec.sub2(t[2], t[0]));
+        const ccw: [3]Vec2 = if (turn > 0) t else .{ t[0], t[2], t[1] };
+        for (ccw, 0..) |p, i| s.edge(k, .{ .a = p, .b = ccw[(i + 1) % 3] });
+        s.tris[s.nt] = ccw;
+        s.tri_input[s.nt] = k;
+        s.nt += 1;
+    }
+
+    /// The shape in frame `fr`, its inputs in `order`, run; null where refused, with the
+    /// refusal.
+    fn run(s: *const SeamShape, o: *Overlay, fr: CopyFrame, order: []const u32) !?anyerror {
+        for (order) |k| {
+            _ = try o.addInput();
+            for (s.edges[k][0..s.counts[k]]) |e| {
+                var m: overlay.InputEdge = .{ .a = copyMove(e.a, fr), .b = copyMove(e.b, fr) };
+                if (e.arc) |arc| m.arc = .{ .c = copyMove(arc.c, fr), .r = arc.r, .ccw = arc.ccw != fr.mirrored };
+                try o.addEdge(m);
+            }
+        }
+        o.run() catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            return @as(?anyerror, err);
+        };
+        return null;
+    }
+
+    /// Every face's windings against the shape's own count at a point just inside it
+    /// (`SEAM_PROBE_INSET`, as near as a sliver's width), the faces whose point lies within
+    /// `SEAM_PROBE_CLEAR` of a circle or a triangle's side left out (a sliver's point may
+    /// not be in it).
+    fn expectWindings(s: *const SeamShape, o: *const Overlay, fr: CopyFrame, order: []const u32) !void {
+        for (o.faces.items, 0..) |f, fi| {
+            const p = probeInset(o, f, SEAM_PROBE_INSET);
+            var clear = true;
+            for (s.discs[0..s.nd]) |d| {
+                if (@abs(vec.distance2(p, copyMove(d.c, fr)) - d.r) < SEAM_PROBE_CLEAR) clear = false;
+            }
+            for (s.tris[0..s.nt]) |t| for (t, 0..) |a, i| {
+                const pa = copyMove(a, fr);
+                const pb = copyMove(t[(i + 1) % 3], fr);
+                const along = vec.sub2(pb, pa);
+                const at = std.math.clamp(vec.dot2(vec.sub2(p, pa), along) / vec.dot2(along, along), 0, 1);
+                if (vec.distance2(p, vec.addScaled2(pa, along, at)) < SEAM_PROBE_CLEAR) clear = false;
+            };
+            if (!clear) continue;
+            for (order, 0..) |k, slot| {
+                var want: i32 = 0;
+                for (s.discs[0..s.nd]) |d| {
+                    if (d.input == k and vec.distance2(p, copyMove(d.c, fr)) < d.r) want += if (d.ccw) 1 else -1;
+                }
+                for (s.tris[0..s.nt], s.tri_input[0..s.nt]) |t, ti| {
+                    if (ti != k) continue;
+                    var moved: [3]Vec2 = undefined;
+                    for (t, &moved) |q, *m| m.* = copyMove(q, fr);
+                    if (CopyShape.polyWinding(&moved, p) != 0) want += 1;
+                }
+                if (fr.mirrored) want = -want;
+                errdefer std.debug.print("face {d} at ({d}, {d}): input {d}\n", .{ fi, p[0], p[1], k });
+                try testing.expectEqual(want, o.windingOf(@intCast(fi), @intCast(slot)));
+            }
+        }
+    }
+};
+
+/// What a run of a seam family gave: refused, or its counts.
+const SeamOutcome = union(enum) { refused: anyerror, counts: CopyCounts };
+
+/// Runs `s` and checks it: planar, the reordered-inputs oracle where `reorder`, the
+/// windings by count.
+fn seamRun(s: *const SeamShape, fr: CopyFrame, order: []const u32, reorder: bool) !SeamOutcome {
+    var o = Overlay.init(talloc.allocator(), tol);
+    defer o.deinit();
+    if (try s.run(&o, fr, order)) |err| return .{ .refused = err };
+    if (reorder) try expectPlanar(&o) else try expectPlanarMap(&o);
+    try s.expectWindings(&o, fr, order);
+    return .{ .counts = try copyCounts(&o) };
+}
+
+/// The order `0, 1, …` of `n` inputs, reversed where `reversed`.
+fn seamOrder(buf: *[6]u32, n: usize, reversed: bool) []const u32 {
+    for (0..n) |i| buf[i] = @intCast(if (reversed) n - 1 - i else i);
+    return buf[0..n];
+}
+
+/// A half disc of the unit circle about the origin, from `angle` round to its opposite
+/// and back along the diameter: an outline with arc corners at both.
+fn halfDisc(s: *SeamShape, k: u32, angle: f64) void {
+    const from: Vec2 = .{ @cos(angle), @sin(angle) };
+    const to: Vec2 = .{ @cos(angle + PI), @sin(angle + PI) };
+    s.edge(k, .{ .a = from, .b = to, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true } });
+    s.edge(k, .{ .a = to, .b = from });
+}
+
+test "overlay: an outline's arc corner stays where its input put it, whatever another input's seams of its circle near it, a chord of the zone from it to rounding or not, either way round, either order, in a sample of frames (the review of 2026-12-15, case A)" {
+    talloc.begin();
+    defer talloc.end();
+    // Read vertex by vertex, every class plain where one was short: the corner's class
+    // short, the other input's seam beside it was made plain, welded with the corner at
+    // their middle, and the corner moved by half the seam's distance
+    var frames: [COPY_FRAMES]CopyFrame = undefined;
+    copyFrames(&frames);
+    const chord = 2 * std.math.asin(tol.zone / 2);
+    var order_buf: [6]u32 = undefined;
+    for ([_]f64{ 0, 0.3 * tol.zone, 0.6 * tol.zone, 0.9 * tol.zone, chord - 1e-15, chord, chord + 1e-15, 3 * tol.zone, -0.6 * tol.zone }) |delta| for ([_]bool{ true, false }) |ccw| for ([_]bool{ false, true }) |reversed| for (0..COPY_FRAMES / SEAM_FRAME_STEP) |f| {
+        const fr = frames[f * SEAM_FRAME_STEP];
+        errdefer std.debug.print("seam {e} from the corner, ccw {}, reversed {}, frame {any}\n", .{ delta, ccw, reversed, fr });
+        var s: SeamShape = .{};
+        halfDisc(&s, s.input(), SEAM_CORNER);
+        s.circleEnds(s.input(), .{ 0, 0 }, 1, &.{ SEAM_CORNER + delta, SEAM_CORNER + delta + PI }, ccw, 1);
+        const order = seamOrder(&order_buf, s.n, reversed);
+        var o = Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        if (try s.run(&o, fr, order)) |err| return err;
+        try expectPlanar(&o);
+        try testing.expectEqual(CopyCounts{ .v = 2, .e = 3, .f = 2 }, try copyCounts(&o));
+        const corner = copyMove(.{ @cos(SEAM_CORNER), @sin(SEAM_CORNER) }, fr);
+        var found = false;
+        for (o.points.items) |q| found = found or (q[0] == corner[0] and q[1] == corner[1]);
+        try testing.expect(found);
+    };
+}
+
+/// The seam families' triangle with its corner at `x` and sides at ±45° from −x.
+fn seamCorner(s: *SeamShape, k: u32, x: Vec2) void {
+    const d1: Vec2 = .{ @cos(PI / 4.0), @sin(PI / 4.0) };
+    const d2: Vec2 = .{ @cos(-PI / 4.0), @sin(-PI / 4.0) };
+    s.tri(k, .{ x, vec.addScaled2(x, d2, 0.3), vec.addScaled2(x, d1, 0.3) });
+}
+
+test "overlay: a seam gives way only to a point on its circle: a corner or two lines' crossing 1.3 zones inside a circle given off it or by copies welded, the seams at it or far, in a sample of frames (the review of 2026-12-15, case B)" {
+    talloc.begin();
+    defer talloc.end();
+    // Within the zone of the seam point alone, which lies off its circle by as much as half
+    // the zone, the seam gave way to a corner 1.3 zones inside the circle, and the map
+    // changed with where the seam was
+    var frames: [COPY_FRAMES]CopyFrame = undefined;
+    copyFrames(&frames);
+    var order_buf: [6]u32 = undefined;
+    const welded = 1 + 0.45 * tol.zone;
+    for (0..3) |case| for ([_]bool{ false, true }) |reversed| for (0..COPY_FRAMES / SEAM_FRAME_STEP) |f| {
+        const fr = frames[f * SEAM_FRAME_STEP];
+        var outcomes: [2]SeamOutcome = undefined;
+        for ([_]f64{ 0, SEAM_FAR }, &outcomes) |seam, *out| {
+            errdefer std.debug.print("case B{d}, seam at {d}, reversed {}, frame {any}\n", .{ case + 1, seam, reversed, fr });
+            var s: SeamShape = .{};
+            switch (case) {
+                0 => {
+                    // The circle's ends given half the zone inside it
+                    s.circleEnds(s.input(), .{ 0, 0 }, 1, &.{ seam, seam + PI }, true, 1 - 0.5 * tol.zone);
+                    seamCorner(&s, s.input(), .{ 1 - 1.3 * tol.zone, 0 });
+                },
+                1 => {
+                    // Copies of radius 1 and 1 + 0.9 zones, welded to 1 + 0.45
+                    s.circle(s.input(), .{ 0, 0 }, 1, seam, 2, true);
+                    s.circle(s.input(), .{ 0, 0 }, 1 + 0.9 * tol.zone, 1, 2, true);
+                    seamCorner(&s, s.input(), .{ welded - 1.3 * tol.zone, 0 });
+                },
+                else => {
+                    // Two triangles' sides crossing there
+                    s.circle(s.input(), .{ 0, 0 }, 1, seam, 2, true);
+                    s.circle(s.input(), .{ 0, 0 }, 1 + 0.9 * tol.zone, 1, 2, true);
+                    const x: Vec2 = .{ welded - 1.3 * tol.zone, 0 };
+                    const d1: Vec2 = .{ @cos(PI / 4.0), @sin(PI / 4.0) };
+                    const d2: Vec2 = .{ @cos(-PI / 4.0), @sin(-PI / 4.0) };
+                    s.tri(s.input(), .{ vec.addScaled2(x, d1, -0.2), vec.addScaled2(x, d1, 0.3), vec.addScaled2(x, .{ -1, 0 }, 0.3) });
+                    s.tri(s.input(), .{ vec.addScaled2(x, d2, -0.2), vec.addScaled2(x, .{ -1, 0 }, 0.31), vec.addScaled2(x, d2, 0.3) });
+                },
+            }
+            out.* = try seamRun(&s, fr, seamOrder(&order_buf, s.n, reversed), true);
+        }
+        errdefer std.debug.print("case B{d}, reversed {}, frame {any}: {any} against far {any}\n", .{ case + 1, reversed, fr, outcomes[0], outcomes[1] });
+        try testing.expectEqual(outcomes[1], outcomes[0]);
+    };
+}
+
+test "overlay: one input's or two inputs' two circles touching, their seams at the touch, near it or far, give one map, the touch where it is, in a sample of frames (the review of 2026-12-15, case C)" {
+    talloc.begin();
+    defer talloc.end();
+    // One input's seams of two circles within the zone of each other were one plain vertex,
+    // welded at their middle: the touch moved by half a seam's distance, and seams 1.4 and
+    // 1.6 zones either side made a vertex of their own 1.02 zones from it
+    var frames: [COPY_FRAMES]CopyFrame = undefined;
+    copyFrames(&frames);
+    var order_buf: [6]u32 = undefined;
+    const touch_at: f64 = 0.7;
+    const u: Vec2 = .{ @cos(touch_at), @sin(touch_at) };
+    for (SEAM_NEAR_ZONES) |a_off| for (SEAM_NEAR_ZONES) |b_off| for ([_]bool{ true, false }) |one| for ([_]bool{ false, true }) |inside| for (0..COPY_FRAMES / (4 * SEAM_FRAME_STEP)) |f| {
+        const fr = frames[(4 * f + @as(usize, @intFromBool(one)) + 2 * @as(usize, @intFromBool(inside))) * SEAM_FRAME_STEP % COPY_FRAMES];
+        errdefer std.debug.print("A's seam {d} zones, B's {d}, one input {}, inside {}, frame {any}\n", .{ a_off, b_off, one, inside, fr });
+        var s: SeamShape = .{};
+        const a = s.input();
+        s.circle(a, .{ 0, 0 }, 1, touch_at + a_off * tol.zone, 2, true);
+        const b = if (one) a else s.input();
+        const r = SEAM_TOUCH_RADIUS;
+        const cb = vec.scale2(u, if (inside) 1 - r else 1 + r);
+        s.circle(b, cb, r, (if (inside) touch_at else touch_at + PI) + b_off * tol.zone, 2, true);
+        var o = Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        const order = seamOrder(&order_buf, s.n, false);
+        if (try s.run(&o, fr, order)) |err| return err;
+        try expectPlanar(&o);
+        try s.expectWindings(&o, fr, order);
+        try testing.expectEqual(CopyCounts{ .v = 3, .e = 4, .f = 2 }, try copyCounts(&o));
+        // The touch where the circles touch, not moved toward a seam
+        const touch = copyMove(u, fr);
+        var nearest: f64 = std.math.inf(f64);
+        for (o.edges.items) |e| for ([2]u32{ e.a, e.b }) |v| {
+            nearest = @min(nearest, vec.distance2(o.point(v), touch));
+        };
+        try testing.expect(nearest <= SEAM_TOUCH_SLACK);
+    };
+}
+
+test "overlay: one circle given twice in halves, by one input or two, the copy's seams a chord of the zone on to rounding, nearer or twice as far, is never refused for the seams, in a sample of frames (the review of 2026-12-15, case D)" {
+    talloc.begin();
+    defer talloc.end();
+    // Welded as a set, the seams at the zone of each other to rounding were refused
+    // (D27), where seams far apart built: a refusal decided by seams alone
+    var frames: [COPY_FRAMES]CopyFrame = undefined;
+    copyFrames(&frames);
+    var order_buf: [6]u32 = undefined;
+    const chord = 2 * std.math.asin(tol.zone / 2);
+    for ([_]f64{ chord, chord * (1 + 1e-7), chord * (1 - 1e-7), chord + 1e-15, chord - 1e-15, 2 * chord }) |delta| for ([_]bool{ false, true }) |one| for (0..COPY_FRAMES / SEAM_FRAME_STEP) |f| {
+        const fr = frames[f * SEAM_FRAME_STEP];
+        errdefer std.debug.print("seams {e} apart, one input {}, frame {any}\n", .{ delta, one, fr });
+        var s: SeamShape = .{};
+        const a = s.input();
+        s.circle(a, .{ 0, 0 }, 1, 0.3, 2, true);
+        s.circle(if (one) a else s.input(), .{ 0, 0 }, 1, 0.3 + delta, 2, true);
+        const out = try seamRun(&s, fr, seamOrder(&order_buf, s.n, false), true);
+        try testing.expectEqual(SeamOutcome{ .counts = .{ .v = 2, .e = 2, .f = 1 } }, out);
+    };
+}
+
+test "overlay: two circles touching inside exactly, by two inputs or one, either way round, are one touch in every frame, never two crossings a rounding deep (the review of 2026-12-15, case E; find jw's mechanism)" {
+    talloc.begin();
+    defer talloc.end();
+    // Turned 3.665 rad, mirrored and 3e5 out, the circles crossed by a rounding at two
+    // points 1.24e-5 apart, where every other frame gave one touch
+    var frames: [COPY_FRAMES + 1]CopyFrame = undefined;
+    copyFrames(frames[0..COPY_FRAMES]);
+    frames[COPY_FRAMES] = .{ .turn = 3.665191429188092, .mirrored = true, .shift = .{ 3e5, -2.1e5 } };
+    var order_buf: [6]u32 = undefined;
+    const touch_at: f64 = 0.7;
+    const u: Vec2 = .{ @cos(touch_at), @sin(touch_at) };
+    for ([_]bool{ false, true }) |one| for ([_]bool{ true, false }) |ccw| for (frames) |fr| {
+        errdefer std.debug.print("one input {}, ccw {}, frame {any}\n", .{ one, ccw, fr });
+        var s: SeamShape = .{};
+        const a = s.input();
+        s.circle(a, .{ 0, 0 }, 1, touch_at + 1.9, 2, ccw);
+        s.circle(if (one) a else s.input(), vec.scale2(u, 1 - SEAM_TOUCH_RADIUS), SEAM_TOUCH_RADIUS, touch_at + 0.3, 2, ccw);
+        const out = try seamRun(&s, fr, seamOrder(&order_buf, s.n, false), true);
+        try testing.expectEqual(SeamOutcome{ .counts = .{ .v = 3, .e = 4, .f = 2 } }, out);
+    };
+}
+
+/// One draw of the seam stress family: copies of the unit circle, each by a new input or
+/// the first's, its seams at the touch or the other feature less or more an offset; a
+/// circle touching it outside or inside, or none; a third feature: none, a triangle's side
+/// through the touch or the feature, a small circle at the feature of 5 or 0.4 zones, or a
+/// triangle's side tangent to the circle at the touch.
+const SeamDraw = struct {
+    copies: usize,
+    new_input: [3]bool,
+    at_touch: [3]bool,
+    off: [3]f64,
+    parts: [3]usize,
+    ccw: [3]bool,
+    touch: usize,
+    b_off: f64,
+    b_parts: usize,
+    b_ccw: bool,
+    third: usize,
+
+    fn draw(random: std.Random) SeamDraw {
+        var d: SeamDraw = undefined;
+        d.copies = 1 + random.uintLessThan(usize, 3);
+        for (0..3) |i| {
+            d.new_input[i] = random.boolean();
+            d.at_touch[i] = random.boolean();
+            d.off[i] = seamOff(random);
+            d.parts[i] = 2 + random.uintLessThan(usize, 6);
+            d.ccw[i] = random.boolean();
+        }
+        d.touch = random.uintLessThan(usize, 3);
+        d.b_off = seamOff(random);
+        d.b_parts = 2 + random.uintLessThan(usize, 3);
+        d.b_ccw = random.boolean();
+        d.third = random.uintLessThan(usize, 6);
+        return d;
+    }
+
+    fn seamOff(random: std.Random) f64 {
+        const k = random.uintLessThan(usize, SEAM_OFF_ZONES.len + SEAM_OFF_ANGLES.len);
+        return if (k < SEAM_OFF_ZONES.len) SEAM_OFF_ZONES[k] * tol.zone else SEAM_OFF_ANGLES[k - SEAM_OFF_ZONES.len];
+    }
+
+    /// The shape, its seams as drawn or every one far from every feature (`SEAM_FAR`).
+    fn shape(d: SeamDraw, far: bool) SeamShape {
+        var s: SeamShape = .{};
+        var first: u32 = 0;
+        for (0..d.copies) |i| {
+            const k = if (i == 0 or d.new_input[i]) s.input() else first;
+            if (i == 0) first = k;
+            const start = if (far) SEAM_TOUCH_AT + SEAM_FAR + 0.1 * @as(f64, @floatFromInt(i)) else (if (d.at_touch[i]) SEAM_TOUCH_AT else SEAM_FEATURE_AT) + d.off[i];
+            s.circle(k, .{ 0, 0 }, 1, start, if (far) 2 else d.parts[i], d.ccw[i]);
+        }
+        const u: Vec2 = .{ @cos(SEAM_TOUCH_AT), @sin(SEAM_TOUCH_AT) };
+        if (d.touch != 0) {
+            const r = SEAM_TOUCH_RADIUS;
+            const at = if (d.touch == 1) SEAM_TOUCH_AT + PI else SEAM_TOUCH_AT;
+            s.circle(s.input(), vec.scale2(u, if (d.touch == 1) 1 + r else 1 - r), r, at + (if (far) SEAM_FAR else d.b_off), if (far) 2 else d.b_parts, d.b_ccw);
+        }
+        switch (d.third) {
+            0 => {},
+            1, 2 => {
+                const at = if (d.third == 1) SEAM_TOUCH_AT else SEAM_FEATURE_AT;
+                const q: Vec2 = .{ @cos(at), @sin(at) };
+                const along: Vec2 = .{ -q[1], q[0] };
+                const dir = vec.add2(vec.scale2(along, @cos(PI / 3.0)), vec.scale2(q, @sin(PI / 3.0)));
+                s.tri(s.input(), .{ vec.addScaled2(q, dir, -1.3), vec.addScaled2(q, dir, 1.3), vec.addScaled2(vec.addScaled2(q, dir, 0.2), vec.perp2(dir), 1.7) });
+            },
+            3, 4 => {
+                const q: Vec2 = .{ @cos(SEAM_FEATURE_AT), @sin(SEAM_FEATURE_AT) };
+                s.circle(s.input(), q, @as(f64, if (d.third == 3) 5 else 0.4) * tol.zone, SEAM_FEATURE_AT + 0.25, 2, true);
+            },
+            else => {
+                const along: Vec2 = .{ -u[1], u[0] };
+                s.tri(s.input(), .{ vec.addScaled2(u, along, -0.8), vec.addScaled2(u, along, 0.8), vec.addScaled2(u, u, 0.9) });
+            },
+        }
+        return s;
+    }
+};
+
+test "overlay: the seam stress family: copies of a circle, a circle touching it, a third feature, seams near the touch or the feature or far, in random frames and orders, give one map or are both refused (the review of 2026-12-15)" {
+    talloc.begin();
+    defer talloc.end();
+    // Seams decide nothing: the same shape with every seam far from every feature is the
+    // same map, or both are refused (149 of 16000 refused by seams alone and 46 maps
+    // changed on d1b5e5d6)
+    var frames: [COPY_FRAMES]CopyFrame = undefined;
+    copyFrames(&frames);
+    var prng = std.Random.DefaultPrng.init(SEAM_SEED);
+    const random = prng.random();
+    var order_buf: [6]u32 = undefined;
+    for (0..SEAM_ROUNDS) |round| {
+        const d = SeamDraw.draw(random);
+        const fr = frames[random.uintLessThan(usize, COPY_FRAMES)];
+        const near = d.shape(false);
+        const far = d.shape(true);
+        for (0..near.n) |i| order_buf[i] = @intCast(i);
+        const order = order_buf[0..near.n];
+        random.shuffle(u32, order);
+        errdefer std.debug.print("round {d}: {any}, frame {any}, order {any}\n", .{ round, d, fr, order });
+        const got = try seamRun(&near, fr, order, round % 4 == 0);
+        const want = try seamRun(&far, fr, order, false);
+        switch (want) {
+            .refused => try testing.expect(got == .refused),
+            .counts => try testing.expectEqual(want, got),
+        }
+    }
 }

@@ -300,6 +300,62 @@ pub fn weld(allocator: std.mem.Allocator, points: []const Vec3, fixed: usize, ra
     return welder.weld(allocator, points, fixed, size, of, out);
 }
 
+/// Points joined through any two within `radius` of each other (`<=`, no band) into
+/// components, each one point at the centre of the smallest circle holding its points
+/// (`standing`); `of[i]` the index of its place among those appended to `out` (0 the
+/// first appended), one per component in the order of its least member. Never refused, neither at the radius to rounding nor
+/// for a component wider than it: for points whose place decides nothing, an overlay's
+/// seams (`Overlay.weldByCircle`), every grouping of which gives the same map once its
+/// circle is cut at each and merged (`Overlay.mergeSmooth`). Refused there, one circle
+/// given twice in halves, the copy's seams a chord of the zone from the first's, was
+/// refused where seams far apart built (the review of 2026-12-15, its case D).
+pub fn joinWithin(allocator: std.mem.Allocator, points: []const Vec3, radius: f64, of: []u32, out: *std.ArrayList(Vec3)) error{OutOfMemory}!void {
+    const n = points.len;
+    std.debug.assert(of.len == n);
+    if (n == 0) return;
+    const order = try allocator.alloc(u32, n);
+    defer allocator.free(order);
+    const root = try allocator.alloc(u32, n);
+    defer allocator.free(root);
+    for (order, root, 0..) |*o, *r, i| {
+        o.* = @intCast(i);
+        r.* = @intCast(i);
+    }
+    // Each pair within the radius once, swept by x
+    std.mem.sort(u32, order, points, lesser);
+    for (order, 0..) |i, k| {
+        for (order[k + 1 ..]) |j| {
+            if (points[j][0] - points[i][0] > radius) break;
+            work.add(.weld_near, 1);
+            if (vec.distance(points[i], points[j]) <= radius) unite(root, i, j);
+        }
+    }
+    for (root, 0..) |*r, i| r.* = componentOf(root, @intCast(i));
+    // Each component's members, by root then index
+    for (order, 0..) |*o, i| o.* = @intCast(i);
+    std.mem.sort(u32, order, @as([]const u32, root), byRoot);
+    const index_of = try allocator.alloc(u32, n);
+    defer allocator.free(index_of);
+    var members: std.ArrayList(u32) = .empty;
+    defer members.deinit(allocator);
+    var start: usize = 0;
+    var placed: u32 = 0;
+    while (start < n) {
+        const r = root[order[start]];
+        var end = start + 1;
+        while (end < n and root[order[end]] == r) end += 1;
+        defer start = end;
+        index_of[r] = placed;
+        placed += 1;
+        const place = standing(allocator, points, 0, order[start..end], &members) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => unreachable,
+        };
+        try out.append(allocator, place);
+    }
+    for (of, root) |*o, r| o.* = index_of[r];
+}
+
 /// Where a component stands: at its fixed point, a component holding two refused; else
 /// at the centre of the smallest circle holding its points (`smallestCircle`). Not their
 /// centroid, which weighs each point by how many of the component's points lie on it: a

@@ -485,7 +485,7 @@ pub const Overlay = struct {
             if (joint == .plain) try plain.append(allocator, @intCast(w));
         }
         std.mem.sort(u32, plain.items, self.points.items, byPointX);
-        var m = self.plainUnder(plain.items, q);
+        var m = try self.plainUnder(plain.items, q, arc);
         if (m == NO_VERTEX) {
             m = @intCast(self.points.items.len);
             try self.points.append(allocator, q);
@@ -497,45 +497,42 @@ pub const Overlay = struct {
     }
 
     /// `weldInputs` where some ends are smooth (`smooth`, by end): the smooth ends welded
-    /// among themselves, those of a vertex where an input's arcs are not of one circle
-    /// made plain (`plainWhereMore`), the plain ends welded as a set, each smooth vertex
-    /// then onto the plain one nearest within the zone of it, else a vertex of its own;
-    /// each end's vertex into `of`.
+    /// circle by circle (`weldByCircle`), the ends of each class there short of arriving
+    /// or leaving made plain (`plainWhereMore`) and the rest read again until none is, the
+    /// plain ends welded as a set, each smooth vertex then onto the plain one on its circle
+    /// nearest within the zone of it (`plainUnder`), else a vertex of its own; each end's
+    /// vertex into `of`.
     fn weldSmoothApart(self: *Overlay, smooth: []bool, of: []u32, circles: []const ?Arc) Error!void {
         const allocator = self.allocator;
         work.add(.overlay_smooth, smooth.len);
         var smooth_points: std.ArrayList(Vec3) = .empty;
         defer smooth_points.deinit(allocator);
+        var smooth_arcs: std.ArrayList(Arc) = .empty;
+        defer smooth_arcs.deinit(allocator);
         var slots: std.ArrayList(u32) = .empty;
         defer slots.deinit(allocator);
         try slots.ensureTotalCapacity(allocator, smooth.len);
         try self.scratch_points.ensureTotalCapacity(allocator, smooth.len);
-        // Every candidate welded as one set first: where one input's ends of two circles
-        // weld, its boundary meets itself, plain (`plainWhereMore`); then the rest circle by
-        // circle, so that two inputs' seams of two circles are never one vertex
-        // (`weldByCircle`), read again
-        try self.weldStage(smooth, true, of, &slots, &smooth_points);
-        _ = try self.plainWhereMore(smooth, of, smooth_points.items.len, circles);
-        smooth_points.clearRetainingCapacity();
-        try self.weldByCircle(smooth, of, circles, &slots, &smooth_points);
-        // Welded again without the ends made plain: the rest's components are their own
-        // (`weld_set`), so none of them is made plain in turn
-        if (try self.plainWhereMore(smooth, of, smooth_points.items.len, circles)) {
+        // Read circle by circle until no class is short: an end made plain leaves its
+        // class's neighbours' weld, which is read again
+        while (true) {
             smooth_points.clearRetainingCapacity();
-            try self.weldByCircle(smooth, of, circles, &slots, &smooth_points);
+            smooth_arcs.clearRetainingCapacity();
+            try self.weldByCircle(smooth, of, circles, &slots, &smooth_points, &smooth_arcs);
+            if (!try self.plainWhereMore(smooth, of, circles)) break;
         }
         try self.weldStage(smooth, false, of, &slots, &self.points);
         try self.joints.appendNTimes(allocator, .plain, self.points.items.len);
-        // Each smooth vertex onto the plain one nearest within the zone of it, else a
-        // vertex of its own (`Joint`)
+        // Each smooth vertex onto the plain one on its circle nearest within the zone of
+        // it, else a vertex of its own (`Joint`)
         const smooth_vertex = try allocator.alloc(u32, smooth_points.items.len);
         defer allocator.free(smooth_vertex);
         const plain = try allocator.alloc(u32, self.points.items.len);
         defer allocator.free(plain);
         for (plain, 0..) |*v, i| v.* = @intCast(i);
         std.mem.sort(u32, plain, self.points.items, byPointX);
-        for (smooth_points.items, smooth_vertex) |q, *v| {
-            v.* = self.plainUnder(plain, q);
+        for (smooth_points.items, smooth_arcs.items, smooth_vertex) |q, arc, *v| {
+            v.* = try self.plainUnder(plain, q, arc);
             if (v.* != NO_VERTEX) continue;
             v.* = @intCast(self.points.items.len);
             try self.points.append(allocator, q);
@@ -548,18 +545,21 @@ pub const Overlay = struct {
     }
 
     /// The candidates for smooth ends (`smooth`) welded circle by circle (`circles`, the
-    /// welded ones), each circle's as a set (`weld_set`), the points appended to `out`,
-    /// each end's vertex into `of`. Two inputs' seams of two circles are never one smooth
-    /// vertex: where two circles meet is the meeting's to find (`cutPair`,
-    /// `weldCrossings`), each seam near it giving way to it (`yieldSmooth`). Welded
-    /// together and read plain, two inputs' seams 0.45 zones either side of their
-    /// circles' crossing were one plain vertex at their middle, and the crossing welded
-    /// onto it 2.25e-6 off its place (the review of 2026-12-15). One input's ends of two
-    /// circles welded are read plain before (`weldSmoothApart`): its boundary meets itself
-    /// there, as its outline's corner does, the given vertex the meeting's (find jw: a
-    /// sheet's two circles touching at its vertex, welded circle by circle, read far out
-    /// by the touch alone as two crossings 1.4e-5 apart, the sheet not simple).
-    fn weldByCircle(self: *Overlay, smooth: []const bool, of: []u32, circles: []const ?Arc, slots: *std.ArrayList(u32), out: *std.ArrayList(Vec3)) Error!void {
+    /// welded ones), each circle's joined through any two within the zone
+    /// (`weld_set.joinWithin`), the points appended to `out` and their circles to `arcs`,
+    /// each end's vertex into `of`. Never refused: where a smooth vertex stands decides
+    /// nothing, as every grouping of a circle's seams is the same map once the circle is
+    /// cut at each and merged (`cutAt`, `mergeSmooth`; welded as a set, refused at the zone
+    /// to rounding, one circle given twice in halves, the copy's seams a chord of the zone
+    /// on, was refused where seams far apart built: the review of 2026-12-15, its case D).
+    /// Two circles' seams are never one smooth vertex, of one input or of two: where two
+    /// circles meet is the meeting's to find (`arcArc`, `weldCrossings`), each seam near it
+    /// giving way to it (`yieldSmooth`). Welded together and read plain, two inputs' seams
+    /// 0.45 zones either side of their circles' crossing were one plain vertex at their
+    /// middle, and the crossing welded onto it 2.25e-6 off its place, and one input's seams
+    /// of two circles touching moved the touch by up to 4.5e-6 (the review of 2026-12-15,
+    /// its case C).
+    fn weldByCircle(self: *Overlay, smooth: []const bool, of: []u32, circles: []const ?Arc, slots: *std.ArrayList(u32), out: *std.ArrayList(Vec3), arcs: *std.ArrayList(Arc)) Error!void {
         const allocator = self.allocator;
         slots.clearRetainingCapacity();
         for (smooth, 0..) |is_smooth, slot| {
@@ -596,7 +596,8 @@ pub const Overlay = struct {
             }
             try self.scratch_of.resize(allocator, self.scratch_points.items.len);
             const base: u32 = @intCast(out.items.len);
-            try weldError(self.welder.weld(allocator, self.scratch_points.items, 0, self.source_size, self.scratch_of.items, out));
+            try weld_set.joinWithin(allocator, self.scratch_points.items, self.tol.zone, self.scratch_of.items, out);
+            try arcs.appendNTimes(allocator, circle, out.items.len - base);
             for (slots.items[start..end], self.scratch_of.items) |slot, v| of[slot] = base + v;
         }
     }
@@ -619,37 +620,41 @@ pub const Overlay = struct {
         for (slots.items, self.scratch_of.items) |slot, v| of[slot] = v;
     }
 
-    /// The one reading of which vertices are smooth (`Joint`), made of the candidates
-    /// (`smooth`: every arc's ends, `arcEnds`) welded among themselves, as one set or
-    /// circle by circle (`weldByCircle`), into `vertices` vertices, each end's in `of`: a vertex is smooth
-    /// where each class of the arcs ending there (`ClassKey`: input, welded circle, sense)
-    /// has as many arriving as leaving, whatever the input and either way round; an arc
-    /// lying wholly at the vertex, both its ends welded there, is not counted: shorter
-    /// than the zone, it is nothing (`weldInputs` drops it), a point that decides nothing,
-    /// however it was split (find jq: a circle of radius 0 given in two arcs at a quarter
-    /// point of another circle made that point a vertex where the other circle was split
-    /// there and none where it was split elsewhere). Else it is plain, its ends welded
-    /// with the plain ones as a set (`weldSmoothApart`): an arc going back the way it
-    /// came, an arc with no other of its circle on (an outline's corner, where its input
-    /// goes on along a line or another circle), one input's arcs of two circles (its
-    /// boundary meeting itself there, read where every candidate is welded as one set,
-    /// `weldSmoothApart`, find jw). Another input's curve there is no part of this
-    /// reading: a line's end near the vertex is a plain vertex it gives way
-    /// to (`plainUnder`), and another circle's meeting with it is found by the meeting
-    /// (`cutPair`, `weldCrossings`), the smooth vertex giving way to it (`yieldSmooth`):
-    /// a smooth vertex never moves a plain one (W3). Read once, at the welded vertex,
-    /// never at the given bits: read twice, at the bits and again welded, a vertex was
-    /// smooth or plain as a frame rounded its ends together or apart (jm's family, the
-    /// audit of 2026-12-14, O1-b). Whether any was made plain.
-    fn plainWhereMore(self: *const Overlay, smooth: []bool, of: []const u32, vertices: usize, circles: []const ?Arc) Error!bool {
+    /// The one reading of which ends are smooth (`Joint`), made of the candidates
+    /// (`smooth`: every arc's ends, `arcEnds`) welded circle by circle (`weldByCircle`)
+    /// into `vertices` vertices, each end's in `of`: an end is smooth where its class there
+    /// (`ClassKey`: input, welded circle, sense) has as many arriving as leaving, whatever
+    /// the input and either way round. The ends of a class short of that are plain, its
+    /// boundary turning there off its circle (an outline's corner, where its input goes on
+    /// along a line or another circle, or an arc going back the way it came), and no other
+    /// class's: one input's corner is no reason another input's seam there is plain. Read
+    /// by vertex, every class there plain where one was short, an outline's arc corner made
+    /// a seam of another input's copy of the circle 0.3 zones from it plain, the two welded
+    /// at their middle and the corner moved 1.5e-6 (the review of 2026-12-15, its case A).
+    /// An arc lying wholly at the vertex, both its ends welded there, is not counted
+    /// unless it is a whole circle by its own extent (`wholeAt`): shorter than the zone, it
+    /// is nothing (`weldInputs` drops it), a point that decides nothing, however it was
+    /// split (find jq: a circle of radius 0 given in two arcs at a quarter point of
+    /// another circle made that point a vertex where the other circle was split there and
+    /// none where it was split elsewhere). Another curve there is no part of this reading:
+    /// a plain vertex on the circle near the smooth one is a vertex it gives way to
+    /// (`plainUnder`), and another circle's meeting with it is found by the meeting
+    /// (`arcArc`, `weldCrossings`), the smooth vertex giving way to it (`yieldSmooth`): a
+    /// smooth vertex never moves a plain one (W3). Read once, at the welded vertex, never
+    /// at the given bits: read twice, at the bits and again welded, a vertex was smooth or
+    /// plain as a frame rounded its ends together or apart (jm's family, the audit of
+    /// 2026-12-14, O1-b). Whether any end was made plain.
+    fn plainWhereMore(self: *const Overlay, smooth: []bool, of: []const u32, circles: []const ?Arc) Error!bool {
         const allocator = self.allocator;
         // Each candidate's class, by vertex, then class, arriving first
         const End = struct {
             key: ClassKey,
             arriving: bool,
+            slot: u32,
             fn less(_: void, x: @This(), y: @This()) bool {
                 if (!std.meta.eql(x.key, y.key)) return x.key.lessThan(y.key);
-                return x.arriving and !y.arriving;
+                if (x.arriving != y.arriving) return x.arriving;
+                return x.slot < y.slot;
             }
         };
         var ends: std.ArrayList(End) = .empty;
@@ -663,59 +668,67 @@ pub const Overlay = struct {
             // along the whole circle)
             if (smooth[a] and smooth[b] and of[a] == of[b] and !try self.wholeAt(k, circles[k])) continue;
             for ([2]usize{ a, b }) |slot| {
-                if (smooth[slot]) try ends.append(allocator, .{ .key = ClassKey.of(of[slot], added.input, circles[k].?), .arriving = slot == b });
+                if (smooth[slot]) try ends.append(allocator, .{ .key = ClassKey.of(of[slot], added.input, circles[k].?), .arriving = slot == b, .slot = @intCast(slot) });
             }
         }
         std.mem.sort(End, ends.items, {}, End.less);
-        const plain = try allocator.alloc(bool, vertices);
-        defer allocator.free(plain);
-        @memset(plain, false);
-        var start: usize = 0;
-        while (start < ends.items.len) {
-            // One vertex's ends
-            const first = ends.items[start].key;
-            var end = start + 1;
-            while (end < ends.items.len and ends.items[end].key.v == first.v) end += 1;
-            defer start = end;
-            var one = true;
-            var class = start;
-            while (class < end) {
-                var class_end = class + 1;
-                while (class_end < end and std.meta.eql(ends.items[class_end].key, ends.items[class].key)) class_end += 1;
-                defer class = class_end;
-                // One input's arcs of two circles: its boundary meeting itself (sorted by
-                // input, then circle)
-                if (class > start) {
-                    const before = ends.items[class - 1].key;
-                    const now = ends.items[class].key;
-                    if (before.input == now.input and !(before.c0 == now.c0 and before.c1 == now.c1 and before.r == now.r)) one = false;
-                }
-                var arriving: usize = 0;
-                while (class + arriving < class_end and ends.items[class + arriving].arriving) arriving += 1;
-                if (2 * arriving != class_end - class) one = false;
-            }
-            plain[first.v] = !one;
-        }
-        // An arc's end whose other end is plain or a line's: the arc and no other on
         var made = false;
-        for (self.added.items, 0..) |_, k| {
-            for ([2]usize{ 2 * k, 2 * k + 1 }) |slot| {
-                if (smooth[slot] and plain[of[slot]]) {
-                    smooth[slot] = false;
-                    made = true;
-                }
-            }
+        var class: usize = 0;
+        while (class < ends.items.len) {
+            var class_end = class + 1;
+            while (class_end < ends.items.len and std.meta.eql(ends.items[class_end].key, ends.items[class].key)) class_end += 1;
+            defer class = class_end;
+            var arriving: usize = 0;
+            while (class + arriving < class_end and ends.items[class + arriving].arriving) arriving += 1;
+            if (2 * arriving == class_end - class) continue;
+            for (ends.items[class..class_end]) |e| smooth[e.slot] = false;
+            made = true;
         }
         return made;
     }
 
-    /// The plain vertex a smooth vertex at `q` gives way to: the nearest of `plain` (plain
-    /// vertices by x) within the zone of `q`, `NO_VERTEX` for none. Wherever a smooth vertex
-    /// is put, where its input put it (`weldSmoothApart`), it is welded onto that vertex, its arcs ending there, never
-    /// standing beside it: it decides nothing (`Joint`), and a plain vertex at it is on
-    /// neither of its arcs (`onArcStrictly`), so would cut neither.
-    fn plainUnder(self: *const Overlay, plain: []const u32, q: Vec3) u32 {
-        return nearestWithin(self.points.items, plain, q, self.tol.zone);
+    /// The plain vertex a smooth vertex at `q` on `arc`'s circle gives way to: of `plain`
+    /// (plain vertices by x), the nearest within the zone of `q` that lies on the circle
+    /// (`onCircle`, at it to rounding refused), `NO_VERTEX` for none (`nearestOnCircle`).
+    /// Wherever a smooth vertex is put, where its input put it (`weldSmoothApart`), it is
+    /// welded onto that vertex, its arcs ending there, never standing beside it: it decides
+    /// nothing (`Joint`), and a plain vertex at it is on neither of its arcs
+    /// (`onArcStrictly`), so would cut neither.
+    fn plainUnder(self: *const Overlay, plain: []const u32, q: Vec3, arc: Arc) Error!u32 {
+        return self.nearestOnCircle(self.points.items, plain, q, arc);
+    }
+
+    /// Of `points` listed in `by_x` (by x), the one nearest `q` within the zone of it that
+    /// lies on `arc`'s circle (`onCircle`), the first of several as near; `NO_VERTEX` when
+    /// none is. The one test a smooth vertex gives way by, to a plain vertex (`plainUnder`)
+    /// or a meeting's place (`yieldSmooth`): the point must be one of its circle, as a cut
+    /// asks (`paramOn`), not merely within the zone of where the seam stands, which lies off
+    /// the circle by as much as half the zone (a copy's radius welded, an end given off
+    /// it). Within the zone of the seam alone, a triangle's corner 1.3 zones inside a
+    /// circle took a seam given 0.5 zones inside it, and the map changed with where the
+    /// seams were (the review of 2026-12-15, its case B). Every candidate within the zone
+    /// is asked, so a refusal is the candidates' and no order's.
+    fn nearestOnCircle(self: *const Overlay, points: []const Vec3, by_x: []const u32, q: Vec3, arc: Arc) Error!u32 {
+        const reach = self.tol.zone;
+        var lo: usize = 0;
+        var hi: usize = by_x.len;
+        while (lo < hi) {
+            const mid = (lo + hi) / 2;
+            if (points[by_x[mid]][0] < q[0] - reach) lo = mid + 1 else hi = mid;
+        }
+        var best: u32 = NO_VERTEX;
+        var nearest = reach;
+        while (lo < by_x.len and points[by_x[lo]][0] <= q[0] + reach) : (lo += 1) {
+            const p = points[by_x[lo]];
+            const d = vec.distance(p, q);
+            if (d > reach) continue;
+            if (!try self.onCircle(arc, .{ p[0], p[1] })) continue;
+            if (best == NO_VERTEX or d < nearest) {
+                best = by_x[lo];
+                nearest = d;
+            }
+        }
+        return best;
     }
 
     /// The candidates for smooth ends (`Joint`): every arc's two ends (`2k` edge `k`'s
@@ -955,10 +968,12 @@ pub const Overlay = struct {
     }
 
     /// The smooth vertices within the zone of a place the pass's crossings took (`taken`,
-    /// into `places`) give way to the nearest (`Joint`): one takes a new place, moved there,
-    /// its arcs with it (`vertex_of`, `NO_VERTEX` for a new place none has taken); one onto
-    /// a place already a vertex is gone, its arcs ending at that vertex. Nothing is refused
-    /// at the zone to rounding, nor between two places as near: a smooth vertex left where
+    /// into `places`) on their circle give way to the nearest (`Joint`, `nearestOnCircle`:
+    /// a place at the zone of the circle to rounding is refused, as its cut on the circle
+    /// would be): one takes a new place, moved there, its arcs with it (`vertex_of`,
+    /// `NO_VERTEX` for a new place none has taken); one onto a place already a vertex is
+    /// gone, its arcs ending at that vertex. Nothing is refused at the zone of the seam to
+    /// rounding, nor between two places as near: a smooth vertex left where
     /// it is lies on its circle, cutting only the arcs of its circle, and its arcs are one
     /// again once the cuts have settled (`mergeSmooth`), the map the same as where it gave
     /// way. The given edges are
@@ -984,8 +999,18 @@ pub const Overlay = struct {
         std.mem.sort(u32, used.items, places, byPointX);
         var moved = std.AutoHashMapUnmanaged(u32, u32).empty;
         defer moved.deinit(allocator);
+        // Each smooth vertex's circle: the welded one its arcs are of (`weldByCircle`)
+        var circle_of = std.AutoHashMapUnmanaged(u32, Arc).empty;
+        defer circle_of.deinit(allocator);
+        for (self.given.items) |g| {
+            const arc = g.arc orelse continue;
+            for ([2]u32{ g.a, g.b }) |v| {
+                if (self.joints.items[v] == .smooth) try circle_of.put(allocator, v, arc);
+            }
+        }
         for (smooth) |v| {
-            const place = nearestWithin(places, used.items, self.points.items[v], self.tol.zone);
+            const arc = circle_of.get(v) orelse continue;
+            const place = try self.nearestOnCircle(places, used.items, self.points.items[v], arc);
             if (place == NO_VERTEX) continue;
             if (vertex_of[place] == NO_VERTEX) {
                 vertex_of[place] = v;
@@ -2150,7 +2175,8 @@ pub const Overlay = struct {
     /// `predicates.circlePair`). Crossing, the two points, `h²` in factored form,
     /// `((r₁ + r₂)² − d²)(d² − (r₁ − r₂)²) / 4d²`, each factor positive (two within the
     /// zone of each other are one, welded). Touching, or missing each other by no more
-    /// than the zone, outside (`d − (r₁ + r₂)`) or inside (`|r₁ − r₂| − d`): one point,
+    /// than the zone, outside (`d − (r₁ + r₂)`) or inside (`|r₁ − r₂| − d`), or crossing
+    /// by no more than their rounding (those gaps below 0, the nearer taken): one point,
     /// coincidence first (D16, Leo 2026-11-16), on the line of the centres midway
     /// between their nearest points (`touch`), never the radical line's foot, which near
     /// an inner touch moves by the gap times `(r₁ + r₂)/d` (a pair missing by less than
@@ -2158,7 +2184,12 @@ pub const Overlay = struct {
     /// left a touch to the rounding of the radii: two circles on the grid touching inside,
     /// of radii √11.25 and √0.3125, came out nested by 1e-16, no vertex was made where
     /// they touch, and a sheet's face touched itself there (the nightly, 2026-11-16, run
-    /// 43773180777). Each point is built from the two circles alike whichever comes first
+    /// 43773180777). Crossing by a rounding was two crossings: a unit circle and
+    /// one of radius 0.4 touching it inside, turned 3.665 rad, mirrored and 3e5 out,
+    /// crossed by a rounding at two points 1.24e-5 apart where every other frame gave one
+    /// touch (the review of 2026-12-15, its case E; find jw's mechanism, a sheet's two
+    /// circles touching at its vertex far out). Each point is built from the two circles
+    /// alike whichever comes first
     /// (`meetingOfCircles`), so every pair of arcs of the same two circles asks its
     /// exact questions (`onGivenArc`) of the same point.
     fn arcArc(self: *const Overlay, gi: Given, gj: Given, out: *[4]Vec2) Error!usize {
@@ -2175,6 +2206,21 @@ pub const Overlay = struct {
             const outside = pair == .apart or pair == .touching_outside;
             const gap = if (outside) dist - (ai.r + aj.r) else @abs(ai.r - aj.r) - dist;
             if (!try self.touch(gap, scale)) return 0;
+            const p = if (outside) meeting.touchOutside() else meeting.touchInside();
+            if (!self.onGivenArc(gi, p) or !self.onGivenArc(gj, p)) return 0;
+            out[0] = p;
+            return 1;
+        }
+        // Crossing by a rounding, outside or inside, a touch (the nearer): the exact sign
+        // read on centres and radii already rounded, as missing by a rounding is above.
+        // Crossing by more is two crossings, however near (a lens thinner than the zone
+        // between them merged, `mergeLenses`)
+        const scale = @max(magnitude2(ai.c) + ai.r, magnitude2(aj.c) + aj.r);
+        const outside_depth = (ai.r + aj.r) - dist;
+        const inside_depth = dist - @abs(ai.r - aj.r);
+        const outside = outside_depth <= inside_depth;
+        const depth = if (outside) outside_depth else inside_depth;
+        if (depth <= canonical.Comparison.distance(depth, 0, self.sizeAt(scale)).band) {
             const p = if (outside) meeting.touchOutside() else meeting.touchInside();
             if (!self.onGivenArc(gi, p) or !self.onGivenArc(gj, p)) return 0;
             out[0] = p;
@@ -2401,6 +2447,15 @@ pub const Overlay = struct {
                 .at_tolerance => return error.AtTolerance,
             }
         }
+        // Every member of one welded circle: the keeper keeps its bits, so its smooth
+        // vertices still read it as theirs (`mergeableAt`, `smooth_circles`)
+        const one_circle = for (group, 0..) |y, o| {
+            if (componentOf(root, @intCast(o)) != k) continue;
+            const arc = self.edges.items[y].arc orelse break false;
+            const own = first.arc orelse break false;
+            if (!sameBits(arc.c, own.c) or @as(u64, @bitCast(arc.r)) != @as(u64, @bitCast(own.r))) break false;
+        } else true;
+        if (one_circle) return group[k];
         var bulges: std.ArrayList(f64) = .empty;
         defer bulges.deinit(self.allocator);
         for (group, 0..) |y, o| {
@@ -3407,27 +3462,6 @@ const Place = union(enum) {
 /// Whether `p` and `q` are one point at their exact bits.
 fn sameBits(p: Vec2, q: Vec2) bool {
     return @as(u64, @bitCast(p[0])) == @as(u64, @bitCast(q[0])) and @as(u64, @bitCast(p[1])) == @as(u64, @bitCast(q[1]));
-}
-
-/// Of `points` listed in `by_x` (by x), the one nearest `p` within `reach` of it, the
-/// first of several as near; `NO_VERTEX` when none is.
-fn nearestWithin(points: []const Vec3, by_x: []const u32, p: Vec3, reach: f64) u32 {
-    var lo: usize = 0;
-    var hi: usize = by_x.len;
-    while (lo < hi) {
-        const mid = (lo + hi) / 2;
-        if (points[by_x[mid]][0] < p[0] - reach) lo = mid + 1 else hi = mid;
-    }
-    var best: u32 = NO_VERTEX;
-    var nearest = reach;
-    while (lo < by_x.len and points[by_x[lo]][0] <= p[0] + reach) : (lo += 1) {
-        const d = vec.distance(points[by_x[lo]], p);
-        if (d <= nearest and (best == NO_VERTEX or d < nearest)) {
-            best = by_x[lo];
-            nearest = d;
-        }
-    }
-    return best;
 }
 
 /// Whether `p` lies on the ray from `c` through `a`.
