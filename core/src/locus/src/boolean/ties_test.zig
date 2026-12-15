@@ -263,6 +263,12 @@ const FACING_A = [2]Vec3{ .{ 0, 0, 0 }, .{ 1, 1, 2 } };
 const FACING_B = [2]Vec3{ .{ 1, 1, 0 }, .{ 2, 2, 2 } };
 const FACING_GAPS = [_]f64{ 5e-6, 1e-5, 1.5e-5 };
 const FACING_RAISES = [_]f64{ 0, 1 };
+/// `FACING_B`'s gaps along x that leave the two boxes' edges along the touching line one
+/// line to the largest band (1.42e-7 at their zone) and two lines to this placement's
+/// rounding (find kf's review), and how near the block's line must be alike either way
+/// round, mirrored and moved (the rounding of a coordinate 3e5 out, with room).
+const FACING_ONE_LINE_GAPS = [_]f64{ 5e-8, 1e-7, 1.3e-7 };
+const FACING_LINE_ALIKE: f64 = 1e-9;
 /// The boxes of the tests of a tied common block whose ends are a corner of each
 /// (find go): `FACING_A`, and `FACING_B` moved `STAGGER_GAPS` along x or y (its sides
 /// there and `FACING_A`'s one group facing apart, apart or into each other) and lifted so
@@ -1320,6 +1326,60 @@ test "ties: two boxes touching along a line, their sides there facing apart and 
     };
     errdefer std.debug.print("{d} of {d} cases differ\n", .{ differing, cases });
     try testing.expectEqual(0, differing);
+}
+
+/// The ends of the line record of `body`'s edge along x = 1, y = 1 from z = 0 to z = 2 (its
+/// curve at its range's ends), moved back by `back`, the lower first.
+fn touchingLine(body: *const Body, back: mat.Affine) ![2]Vec3 {
+    for (body.edges.items) |e| {
+        if (e.flags.tombstone) continue;
+        const ends = [2]Vec3{ back.point(body.point(e.start)), back.point(body.point(e.end)) };
+        const on = for (ends) |p| {
+            if (@abs(p[0] - 1) > 1e-6 or @abs(p[1] - 1) > 1e-6) break false;
+        } else true;
+        if (!on or @abs(ends[0][2] - ends[1][2]) < 1) continue;
+        const line = body.geometry.curve(e.curve).line;
+        const a = back.point(line.eval(e.t0));
+        const b = back.point(line.eval(e.t1));
+        return if (a[2] < b[2]) .{ a, b } else .{ b, a };
+    }
+    return error.TestUnexpectedResult;
+}
+
+test "ties: two boxes touching along a line, their edges there one line only to the largest band, take the line between the two whichever is the first operand, mirrored and moved (find kf's review)" {
+    // As find go's boxes, the sides facing apart a gap of `FACING_ONE_LINE_GAPS` (the
+    // group's middle plane, each edge's line as high off it): the block's two lines, one
+    // line to the largest band, were no tie at `tiedLines` and the block kept the first
+    // operand's line, A's in A ∪ B and B's in B ∪ A, the gap apart. Two records as near are
+    // a tie (`canonical.nearestLine`): the line between them, either way round, in every
+    // frame of `test_moves` and mirrored in x, y and z
+    talloc.begin();
+    defer talloc.end();
+    for (FACING_ONE_LINE_GAPS) |gap| {
+        errdefer std.debug.print("gap {e}\n", .{gap});
+        var a = try helpers.box(FACING_A[0], FACING_A[1]);
+        defer a.deinit();
+        var b = try helpers.box(vec.add(FACING_B[0], .{ gap, 0, 0 }), vec.add(FACING_B[1], .{ gap, 0, 0 }));
+        defer b.deinit();
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var first = try pipeline.boolean(talloc.allocator(), &a, &b, .@"union", .{}, &diag, null);
+        defer first.deinit();
+        const want = try touchingLine(&first, mat.Affine.identity);
+        for (test_moves.MOVES) |move| for (test_moves.MIRRORS) |mirror| for ([_]bool{ false, true }) |swapped| {
+            errdefer std.debug.print("{s}, mirrored by {any}, swapped {}\n", .{ move.name, mirror, swapped });
+            const place = move.affine.compose(&mirror);
+            var ma = try transform.transform(talloc.allocator(), &a, &place, .{}, &diag);
+            defer ma.deinit();
+            var mb = try transform.transform(talloc.allocator(), &b, &place, .{}, &diag);
+            defer mb.deinit();
+            var got = if (swapped) try pipeline.boolean(talloc.allocator(), &mb, &ma, .@"union", .{}, &diag, null) else try pipeline.boolean(talloc.allocator(), &ma, &mb, .@"union", .{}, &diag, null);
+            defer got.deinit();
+            const line = try touchingLine(&got, place.inverse().?);
+            errdefer std.debug.print("want {any}, got {any}\n", .{ want, line });
+            for (want, line) |p, q| try testing.expect(vec.distance(p, q) <= FACING_LINE_ALIKE);
+        };
+    }
 }
 
 test "ties: two boxes touching along part of a line, their sides there facing apart, the block's ends a corner of each, take the line between the block's two lines, sound or refused alike swapped, mirrored and moved far" {

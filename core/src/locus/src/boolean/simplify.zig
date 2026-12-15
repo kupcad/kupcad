@@ -495,9 +495,8 @@ const Holding = struct { curve: CurveRef, off: Off, stray: Stray };
 /// plane at its far end, the tolerance spent twice (the 10K session, 2026-11-15: a plate's
 /// top and a notch's ceiling 1.8e-4 under it, the plate first, `edge_off_surface`).
 ///
-/// Two records of two lines (not one line to rounding, `sameLine`) as near the faces to
-/// rounding are a tie no measure of theirs breaks: two lines symmetric about the faces'
-/// planes, each the other's distance off the other's
+/// Two records as near the faces to rounding are a tie no measure of theirs breaks: two
+/// lines symmetric about the faces' planes, each the other's distance off the other's
 /// face. The least record broke it, and the records are numbered in the order the
 /// fragments' pieces are built, which a mirror changes (it reverses every loop): a box's
 /// bottom front edge along a union's edge where a wall's front meets a hull's top, 1.4e-5
@@ -513,18 +512,16 @@ const Holding = struct { curve: CurveRef, off: Off, stray: Stray };
 /// it does not, the run's line hangs on the rounding that made the tie, and the run is at
 /// the tolerance.
 ///
-/// Records of one line to rounding (`sameLine`) keep the nearest, as a common block's
-/// piece does (`pipeline.Provenance.sharedLine`): one place to rounding, but not one place.
-/// The least record of them hung on the order the result's pieces were built in, which
-/// the operands' storage order sets: a step's concave edge held by the floor's line in the
-/// faces' planes and a box's 1e-12 off them, the intersection's area 9.999999999996 as
-/// stored and 9.99999999999525 with the operands renumbered (the edge matrix's tied-run
-/// family under the renumbered move, 2026-12-13). The nearest is `canonical.rankLines`'s,
-/// the one owner with `Provenance.sharedLine`: two records as high exactly by the ends'
-/// distances from their lines, and two alike by both and two lines over the run (not one
-/// to rounding, `canonical.oneLineOver`) are a tie, the line through the run's ends, never
-/// the record asked first (the audit of 2026-12-14, S2; find ju: one line's records from
-/// two origins, their feet an ulp apart, were read as two).
+/// Which records are as near, and whether they are a tie, is `canonical.nearestLine`'s,
+/// the one owner with `Provenance.sharedLine` and the interner, decided over the set:
+/// records one line to rounding (`canonical.oneLineOver`) but two records are a tie too (Leo
+/// 2026-12-15, the interner's S16 rule for every line). Each nearest by a running pair
+/// hung on an order: the least record (a step's concave edge held by the floor's line and
+/// a box's 1e-12 off the faces, the area 9.999999999996 as stored and 9.99999999999525
+/// renumbered, the edge matrix's tied-run family, 2026-12-13); the exact height (find kf:
+/// two records mirror images about the run's middle plane, as high exactly, read 2e-16
+/// apart one way as stored and the other renumbered, the run's line 4.9e-7 apart at one
+/// end, the area 1.1e-7); the feet read exactly (find ju).
 fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, absorbed: *const Absorbed, lo: usize, hi: usize) Error!Hold {
     const edges = chain.edges.items[lo..hi];
     const first = body.edge(edges[0]).curve;
@@ -559,18 +556,14 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
         if (at) |c| return .{ .at_tolerance = c };
         return .apart;
     }
-    // The nearest (`canonical.rankLines`), and one alike by every measure and another line
+    // The nearest and whether the set as near is a tie (`canonical.nearestLine`)
     const ends = [2]vec.Vec3{ body.point(chain.vertices.items[lo]), body.point(chain.vertices.items[hi]) };
-    var nearest = holding.items[0];
-    var alike: ?Holding = null;
-    for (holding.items[1..]) |h| switch (canonical.rankLines(body.tol, lineOf(body, h.curve), h.off.height, lineOf(body, nearest.curve), nearest.off.height, ends)) {
-        .nearer => {
-            nearest = h;
-            alike = null;
-        },
-        .tied => alike = h,
-        .farther, .same_place => {},
-    };
+    var lines: std.ArrayList(canonical.LineCandidate) = .empty;
+    defer lines.deinit(allocator);
+    try lines.ensureTotalCapacity(allocator, holding.items.len);
+    for (holding.items) |h| lines.appendAssumeCapacity(.{ .line = lineOf(body, h.curve), .height = h.off.height });
+    const pick = canonical.nearestLine(body.tol, lines.items, ends);
+    const nearest = holding.items[pick.index];
     // A record whose holding is at the tolerance to rounding may be the nearest where its
     // height off the faces, known no better than that comparison's band, can be the
     // nearest's or less: which line the run takes hangs on that rounding (D27), and taking
@@ -583,20 +576,27 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
     // vertex in place and two far out (the locus session's find hl on 7221c762). Every such
     // record asked, never the one that may lie nearest alone: kept by a strict `<`, of two
     // as near the one asked first stood for both, and one of them one line with the
-    // nearest hid another that is not (the audit of 2026-12-14, S1)
+    // nearest hid another that is not (the audit of 2026-12-14, S1). Refused unless it is
+    // a record of the set as near itself, bit for bit (`canonical.nearestLine`): holding,
+    // any other would be a second record as near and the run a tie, the line through its
+    // ends, so skipped as one line with the nearest to the largest band it kept a record
+    // where it was at the tolerance and took the line through the ends where it held, and
+    // one line with one of two records tied and not with the other, it made the run or
+    // refused it by which stood for the tie (find kf's review)
+    var least = std.math.inf(f64);
+    for (holding.items) |h| least = @min(least, h.off.height);
     for (undecided.items) |u| {
         const as_near = u.off.height - u.at.band <= nearest.off.height or canonical.tieToRounding(body.tol, u.off.height, nearest.off.height);
-        if (as_near and !u.curve.eql(nearest.curve) and !sameLine(body, u.curve, nearest.curve, chain, lo, hi)) return .{ .at_tolerance = u.at };
+        if (!as_near) continue;
+        const line = lineOf(body, u.curve);
+        const in_set = for (holding.items) |h| {
+            if (canonical.tieToRounding(body.tol, h.off.height, least) and std.meta.eql(line, lineOf(body, h.curve))) break true;
+        } else false;
+        if (!in_set) return .{ .at_tolerance = u.at };
     }
-    const tie: ?Holding = for (holding.items) |h| {
-        if (h.curve.eql(nearest.curve) or sameLine(body, h.curve, nearest.curve, chain, lo, hi)) continue;
-        if (canonical.tieToRounding(body.tol, h.off.height, nearest.off.height)) break h;
-    } else alike;
-    // Every record as near is one line with the nearest, and none alike by every measure
-    // and another line: the nearest, one place either way. Two lines alike by every
-    // measure (mirror images about the faces and the ends) take the line the tie names, as
-    // two lines tied to rounding do
-    const other = tie orelse return .{ .held = .{ .line = .{ .record = nearest.curve }, .stray = nearest.stray } };
+    // A set of one record: the nearest. Two or more: the line the tie names, through the
+    // run's ends
+    const other = holding.items[pick.other orelse return .{ .held = .{ .line = .{ .record = nearest.curve }, .stray = nearest.stray } }];
     const through = throughEnds(body, chain, lo, hi) orelse return .{ .at_tolerance = tieComparison(nearest, other) };
     const holds = try lineHolds(body, through, null, chain, absorbed, lo, hi);
     return switch (holds.verdict) {
@@ -604,14 +604,6 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
         .at_tolerance => |c| .{ .at_tolerance = c },
         .apart => .{ .at_tolerance = tieComparison(nearest, other) },
     };
-}
-
-/// Whether records `a` and `b` are one line over the run `lo` to `hi` of `chain`, to
-/// rounding: `b`'s line through `a`'s points at the run's two ends. Two records of one line
-/// (two boxes' edges along each other exactly) put the joined edge in one place to
-/// rounding whichever it takes, so they are no tie of two lines (`hold` keeps the nearer).
-fn sameLine(body: *const Body, a: CurveRef, b: CurveRef, chain: *const Chain, lo: usize, hi: usize) bool {
-    return canonical.oneLineOver(body.tol, lineOf(body, a), lineOf(body, b), .{ body.point(chain.vertices.items[lo]), body.point(chain.vertices.items[hi]) });
 }
 
 /// Record `curve`'s line.

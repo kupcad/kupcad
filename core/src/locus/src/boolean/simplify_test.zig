@@ -98,6 +98,20 @@ const TIE_NEAR_SHIFT: Vec3 = .{ 3, -1, 2 };
 const TWO_WAY_XS = [2]f64{ 0.45, 0.55 };
 const TWO_WAY_SPLITS = [_][2]f64{ .{ 1.2e-5, 1.1e-5 }, .{ 1.1e-5, 1.2e-5 }, .{ 1.2e-5, 1.2e-5 } };
 
+/// The tests of a record at the tolerance beside the records that hold a run
+/// (`simplify.hold`, find kf's review): the cube's front top edge from (0, 0, 1) to
+/// (1, 0, 1) split on its line at `UNDECIDED_SPLITS`, each piece given a record. A record
+/// known along `UNDECIDED_SPAN` alone holds the run only at the tolerance (its lever,
+/// some 1e10 at the run's far vertices, makes its band past the distance to the limit).
+const UNDECIDED_SPLITS = [2]Vec3{ .{ 0.4, 0, 1 }, .{ 0.8, 0, 1 } };
+const UNDECIDED_SPAN: f64 = 1e-10;
+/// Scenario B: two records mirror images about the top's plane, `UNDECIDED_TILT` over it
+/// at one end and under it at the other (one line to the largest band, 1.42e-7 here), and
+/// the record at the tolerance the first lifted `UNDECIDED_LIFT`: one line to that band
+/// with the first and not with the second, as near the faces to rounding.
+const UNDECIDED_TILT: f64 = 3e-8;
+const UNDECIDED_LIFT: f64 = 1e-7;
+
 /// A unit cube whose top is split along x = 0.5 into two faces on one plane, of
 /// attributes `left` and `right`; the front's top edge split there too, at a vertex of
 /// the split.
@@ -158,6 +172,11 @@ fn tiedChain(lift: f64, farther: f64, mirrored: bool, top_first: bool) !Body {
 /// each piece on a line of its own, mirrored in x = 0 when `mirrored`, its top face built
 /// before its front when `top_first` (the chain then walked the other way round).
 fn chainCube(splits: [2]Vec3, mirrored: bool, top_first: bool) !Body {
+    return chainCubeOn(splits, null, mirrored, top_first);
+}
+
+/// `chainCube`, its front top edge's three pieces, from (0, 0, 1), on `records` when given.
+fn chainCubeOn(splits: [2]Vec3, records: ?[3]curves.Line, mirrored: bool, top_first: bool) !Body {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
     var b = try primitives.Builder.init(testing.allocator, tol, .solid, &diag);
@@ -188,6 +207,9 @@ fn chainCube(splits: [2]Vec3, mirrored: bool, top_first: bool) !Body {
     // apart, as a boolean's result keeps them from different operands
     var own: std.AutoHashMapUnmanaged([2]u32, geometry.CurveRef) = .empty;
     defer own.deinit(testing.allocator);
+    if (records) |given| for ([3][2]u32{ .{ 4, 8 }, .{ 8, 9 }, .{ 5, 9 } }, given) |key, line| {
+        try own.put(testing.allocator, key, try b.body.geometry.addLine(b.body.allocator, line));
+    };
     for (cycles, normals, 0..) |drawn, drawn_n, f| {
         // Mirrored, a cycle runs the other way about its normal mirrored
         var cycle = drawn;
@@ -229,9 +251,13 @@ fn ownLine(b: *primitives.Builder, own: *std.AutoHashMapUnmanaged([2]u32, geomet
     const p_hi = b.body.point(types.VertexIndex.of(hi));
     const entry = try own.getOrPut(testing.allocator, .{ lo, hi });
     if (!entry.found_existing) entry.value_ptr.* = try b.body.geometry.addLine(b.body.allocator, curves.Line.through(p_lo, p_hi).?);
-    // Its range by projection, as the builder's `straight` and simplify's rebase take it
+    // Its range by projection, as the builder's `straight` and simplify's rebase take it;
+    // a record given running from the higher vertex to the lower, the range that way
     const l = b.body.geometry.curve(entry.value_ptr.*).line;
-    return .{ .start = a, .end = z, .curve = entry.value_ptr.*, .t0 = l.project(p_lo), .t1 = l.project(p_hi), .forward = @backingInt(a) == lo };
+    const t_lo = l.project(p_lo);
+    const t_hi = l.project(p_hi);
+    if (t_lo > t_hi) return .{ .start = a, .end = z, .curve = entry.value_ptr.*, .t0 = t_hi, .t1 = t_lo, .forward = @backingInt(a) == hi };
+    return .{ .start = a, .end = z, .curve = entry.value_ptr.*, .t0 = t_lo, .t1 = t_hi, .forward = @backingInt(a) == lo };
 }
 
 /// The chain's cube simplified in place and moved whole: the same counts, its edges two
@@ -1090,4 +1116,57 @@ test "simplify: a closed chain's runs are decided over every start, not from its
     // The cube's 12 edges and the inset's four: its left side one edge, every point
     // within the tolerance of the line between its ends
     try testing.expectEqual(@as(usize, 12 + 4), want.?);
+}
+
+/// The cube of `UNDECIDED_SPLITS` on `records`, simplified in every frame of `test_moves`,
+/// mirrored in x, y and z, and walked either way round: refused `at_tolerance` in every one.
+fn expectUndecidedRefused(records: [3]curves.Line) !void {
+    const transform = @import("../construct/transform.zig");
+    const test_moves = @import("../test_moves.zig");
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for ([_]bool{ false, true }) |top_first| {
+        var drawn = try chainCubeOn(UNDECIDED_SPLITS, records, false, top_first);
+        defer drawn.deinit();
+        for (test_moves.MOVES) |move| for (test_moves.MIRRORS) |mirror| {
+            errdefer std.debug.print("{s}, mirrored by {any}, top first {}\n", .{ move.name, mirror, top_first });
+            const m = move.affine.compose(&mirror);
+            var body = try transform.transform(testing.allocator, &drawn, &m, .{}, &diag);
+            defer body.deinit();
+            var log: simplify.Log = .{};
+            defer log.deinit(testing.allocator);
+            diag.clear();
+            const made = if (simplify.run(&body, &diag, &log)) true else |err| if (err == error.OutOfMemory) return err else false;
+            errdefer std.debug.print("made {}, {any}, {d} edges\n", .{ made, diag.first(), body.counts().edges });
+            try testing.expect(!made);
+            try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
+        };
+    }
+}
+
+test "simplify: a record of the run's line from another origin, holding it only at the tolerance, refuses the run, never skipped as one line with the record that holds (find kf's review, scenario A)" {
+    // The run's line given as two records: the first piece's and the last's from the near
+    // corner, the middle piece's from the middle, known along 1e-10 alone, so it holds the
+    // run only at the tolerance. Holding, it would be a second record as near and the run a
+    // tie, the line through its ends; skipped as one line with the first (`sameLine`), the
+    // run kept the first's record in a frame where the other was at the tolerance and took
+    // the line through its ends where it held: the run's line hung on that rounding (D27)
+    const line: curves.Line = .{ .o = .{ 0, 0, 1 }, .d = vec.X3 };
+    const other: curves.Line = .{ .o = .{ 0.5, 0, 1 }, .d = vec.X3, .known = .{ 0, UNDECIDED_SPAN } };
+    try expectUndecidedRefused(.{ line, other, line });
+}
+
+test "simplify: a record at the tolerance one line with one of two records tied and not with the other refuses the run whichever stands for the tie (find kf's review, scenario B)" {
+    // The first and last pieces' records mirror images about the top's plane, as near the
+    // faces: a tie, the line through the run's ends. The middle piece's record, the first
+    // lifted, known along 1e-10 alone, holds only at the tolerance and is as near: one line
+    // with the first to the largest band, not with the second, so skipping it as one line
+    // with the tie's representative made the run where the first stood for the tie and
+    // refused it where the second did, by the coordinates' last bits
+    const up = vec.normalized(.{ 1, 0, -2 * UNDECIDED_TILT }).?;
+    const down = vec.normalized(.{ 1, 0, 2 * UNDECIDED_TILT }).?;
+    const first: curves.Line = .{ .o = .{ 0, 0, 1 + UNDECIDED_TILT }, .d = up };
+    const last: curves.Line = .{ .o = .{ 0, 0, 1 - UNDECIDED_TILT }, .d = down };
+    const lifted: curves.Line = .{ .o = .{ 0, 0, 1 + UNDECIDED_TILT + UNDECIDED_LIFT }, .d = up, .known = .{ 0, UNDECIDED_SPAN } };
+    try expectUndecidedRefused(.{ first, lifted, last });
 }

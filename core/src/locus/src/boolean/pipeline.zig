@@ -1295,55 +1295,38 @@ const Provenance = struct {
     /// way, it took the line within the tolerance of both faces and was made (find fc, the
     /// locus session on 419c261b).
     ///
-    /// Two lines of two records (not one line to rounding, `oneLine`) as near those planes
-    /// to rounding (`canonical.tieToRounding`, alike wherever the model lies, as
-    /// `tiedLines`) are a tie no measure of theirs breaks, and the first edge's, which kept
-    /// it, is the operand's numbering, which a mirror changes: three edges of a union from
-    /// one corner, 0.014 rad apart, a cutter's corner 7e-5 out put on all three, their
-    /// heights over the faces along the piece greatest at that corner and so alike, the
-    /// piece took the line rising out of the cutter's bottom in place and one lying in it
-    /// mirrored, and the next edge along that bottom, its line 1.4e-10 rad off the second,
-    /// joined it mirrored only: the difference a vertex fewer mirrored (the locus_solids
-    /// session's find hz on 4756264c). There the piece takes the line through its two ends
-    /// (`curves.Line.centred`, as `simplify.hold`'s tie and OCCT's `MergeSubSeq`): the one
-    /// line the tie names whatever the order or the frame, made at the tie as a tied
-    /// block's line between its edges' lines is (D28's exceptions), refused `at_tolerance`
-    /// where it does not hold the piece (`madeHolds`). Two records of one line keep the
-    /// nearest, the same line either way: nearest by `canonical.rankLines`, the one owner
-    /// with `simplify.hold` (the exact height, then the ends' distances from the line; two
-    /// alike by both and two lines over the piece, not one to rounding, a tie, never the
-    /// first edge's; the audit of 2026-12-14, S3; find ju).
+    /// Two records as near those planes to rounding (`canonical.tieToRounding`, alike
+    /// wherever the model lies, as `tiedLines`) are a tie no measure of theirs breaks, and
+    /// the first edge's, which kept it, is the operand's numbering, which a mirror changes:
+    /// three edges of a union from one corner, 0.014 rad apart, a cutter's corner 7e-5 out
+    /// put on all three, their heights over the faces along the piece greatest at that
+    /// corner and so alike, the piece took the line rising out of the cutter's bottom in
+    /// place and one lying in it mirrored, and the next edge along that bottom, its line
+    /// 1.4e-10 rad off the second, joined it mirrored only: the difference a vertex fewer
+    /// mirrored (the locus_solids session's find hz on 4756264c). There the piece takes the
+    /// line through its two ends (`curves.Line.centred`, as `simplify.hold`'s tie and OCCT's
+    /// `MergeSubSeq`): the one line the tie names whatever the order or the frame, made at
+    /// the tie as a tied block's line between its edges' lines is (D28's exceptions),
+    /// refused `at_tolerance` where it does not hold the piece (`madeHolds`). Which records
+    /// are as near, and whether they are a tie, is `canonical.nearestLine`'s, the one owner
+    /// with `simplify.hold` and the interner, decided over the set: records one line to
+    /// rounding but two records are a tie too (the audit of 2026-12-14, S3; finds ju, kf).
     fn sharedLine(self: *Provenance, vertices: [2]u32, further: []const Shared, diag: *Diagnostics) Error!void {
         const taken = self.line_of.getPtr(vertices).?;
         const first = taken.edge;
         const ends = [2]Vec3{ self.paves.point(vertices[0]), self.paves.point(vertices[1]) };
-        // The nearest (`canonical.rankLines`, the one owner with `simplify.hold`), and
-        // whether another is alike by every measure and another line
-        var nearest = first;
-        var near = self.offFaces(first.operand, first.edge, vertices);
-        var alike = false;
-        for (further) |s| {
-            const off = self.offFaces(s.source.operand, s.source.edge, vertices);
-            switch (canonical.rankLines(self.paves.tol, self.edgeLine(s.source.operand, s.source.edge), off.height, self.edgeLine(nearest.operand, nearest.edge), near.height, ends)) {
-                .nearer => {
-                    nearest = s.source;
-                    near = off;
-                    alike = false;
-                },
-                .tied => alike = true,
-                .farther, .same_place => {},
-            }
+        // The nearest and whether the set as near is a tie (`canonical.nearestLine`), over
+        // the edge `line_of` has and the further ones
+        var lines: std.ArrayList(canonical.LineCandidate) = .empty;
+        defer lines.deinit(self.allocator);
+        try lines.ensureTotalCapacity(self.allocator, further.len + 1);
+        for (0..further.len + 1) |i| {
+            const source = if (i == 0) first else further[i - 1].source;
+            lines.appendAssumeCapacity(.{ .line = self.edgeLine(source.operand, source.edge), .height = self.offFaces(source.operand, source.edge, vertices).height });
         }
-        const nearest_line = self.edgeLine(nearest.operand, nearest.edge);
-        const tie = alike or for (0..further.len + 1) |i| {
-            const other = if (i == 0) first else further[i - 1].source;
-            if (other.edge == nearest.edge) continue;
-            const off = self.offFaces(other.operand, other.edge, vertices);
-            if (!canonical.tieToRounding(self.paves.tol, off.height, near.height)) continue;
-            if (!oneLine(self.paves.tol, .{ nearest_line, self.edgeLine(other.operand, other.edge) }, ends)) break true;
-        } else false;
-        if (!tie) {
-            taken.* = .{ .edge = nearest };
+        const nearest = canonical.nearestLine(self.paves.tol, lines.items, ends);
+        if (nearest.other == null) {
+            taken.* = .{ .edge = if (nearest.index == 0) first else further[nearest.index - 1].source };
             return;
         }
         const through = curves.Line.centred(ends[0], ends[1]) orelse return diag.fail(error.Degenerate, .{ .code = .edge_too_short, .entity = .of(.vertex, vertices[0]), .label = "a piece several edges of one operand hold as near the planes its faces take, of no length" });
@@ -1458,17 +1441,19 @@ const Provenance = struct {
     /// common block takes the first argument's and grows its tolerance to cover its faces;
     /// Locus keeps the tolerance fixed, so its line is the one its faces' planes hold.
     /// A group's middle plane (`middleOf`) stands for its planes alike, either operand's.
-    /// Two lines of two records (not one line to rounding, `oneLine`) as near those planes
-    /// to rounding at one zone (`canonical.tieToRounding`, as `simplify.hold`'s: to this
-    /// placement's rounding, lines 1e-10 apart in height took one operand's line in place
-    /// and the line between the two 3e5 out, the audit of 2026-12-06, B1) are a tie no measure of theirs breaks, and by the first
+    /// Two records as near those planes to rounding at one zone (`canonical.nearestLine`,
+    /// the one owner with `simplify.hold`: to this placement's rounding, lines 1e-10 apart
+    /// in height took one operand's line in place and the line between the two 3e5 out,
+    /// the audit of 2026-12-06, B1) are a tie no measure of theirs breaks, and by the first
     /// operand's two boxes touching along a line, their sides there one group facing apart
     /// and given its middle plane, had their edge copies on the first box's line A ∪ B and
     /// the second's B ∪ A, the gap between the sides apart: the block takes the line
     /// between the two (`betweenLine`), as the group the plane between its planes (D28's
     /// exceptions, Leo, 2026-12-02; through the block's ends, find go), refused
     /// `at_tolerance` where that line does not hold the block (`madeHolds`). Two records
-    /// of one line keep the first operand's, the same line either way.
+    /// one line only to the largest band (`canonical.oneLineOver`) are such a tie too: kept
+    /// as one line, the block took A's line in A ∪ B and B's in B ∪ A, as far apart as the
+    /// boxes' sides (find kf's review).
     fn tiedLines(self: *Provenance, diag: *Diagnostics) Error!void {
         const p = self.paves;
         const one_zone = p.operands[0].tol.zone == p.operands[1].tol.zone;
@@ -1501,11 +1486,15 @@ const Provenance = struct {
                 }
                 every &= could;
             }
-            const near = !canonical.tieToRounding(p.tol, off[0].height, off[1].height);
             const operand: u1 = switch (every) {
                 0b01 => 0,
                 0b10 => 1,
-                else => if (one_zone and near) @intFromBool(off[1].height < off[0].height) else if (one_zone and !oneLine(p.tol, lines, ends)) {
+                // The nearer by `canonical.nearestLine`, the one owner with `simplify.hold`;
+                // two records as near a tie, the line between them
+                else => if (one_zone) nearest: {
+                    const candidates = [2]canonical.LineCandidate{ .{ .line = lines[0], .height = off[0].height }, .{ .line = lines[1], .height = off[1].height } };
+                    const chosen = canonical.nearestLine(p.tol, &candidates, ends);
+                    if (chosen.other == null) break :nearest @intCast(chosen.index);
                     const mark = diagnostics.Refusals.mark(diag);
                     self.lineBetween(index, lines, diag) catch |err| try refusals.caught(diag, mark, err);
                     continue;
@@ -1530,13 +1519,6 @@ const Provenance = struct {
     /// greatest so far in `off` (`canonical.LineOff`).
     fn measureOff(on: surfaces.Plane, lines: [2]curves.Line, ends: [2]Vec3, off: *[2]canonical.LineOff) void {
         for (lines, off) |line, *o| o.over(line, on, ends);
-    }
-
-    /// Whether a block's two `lines` are one line over it to rounding: the second through
-    /// the first's points at the block's `ends` (as `simplify.sameLine`). Two records of
-    /// one line put the edge in one place whichever it takes, and are no tie of two lines.
-    fn oneLine(tol: Tolerance, lines: [2]curves.Line, ends: [2]Vec3) bool {
-        return canonical.oneLineOver(tol, lines[0], lines[1], ends);
     }
 
     /// The line between tied common block `index`'s two edges' `lines`: through the middle

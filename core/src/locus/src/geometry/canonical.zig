@@ -31,6 +31,9 @@ const Vec3 = vec.Vec3;
 /// How near its limit a measure may come, in ulps of the quantities it is measured from,
 /// and still be decided: D27's 64, as the boolean's paves take it.
 pub const AT_TOLERANCE_ULPS: f64 = 64;
+/// How many values `lineBefore` reads of a candidate line: the ends' distances summed, the
+/// height, the two feet, the origin and the direction.
+const LINE_KEYS = 14;
 
 /// D27's rounding of a quantity of size `scale`: `AT_TOLERANCE_ULPS` of its spacing. The
 /// one formula of "the rounding at this size"; a site with a measure of its own size takes
@@ -178,49 +181,92 @@ pub const LineOff = struct {
     }
 };
 
-/// How a line a run or a piece may take ranks against another for the stretch between
-/// `ends` (`rankLines`): nearer or farther the faces, one place, or tied.
-pub const LineRank = enum {
-    nearer,
-    farther,
-    /// Alike by every measure, and one line over the stretch to rounding
-    /// (`oneLineOver`): either is the one place.
-    same_place,
-    /// Alike by every measure, two lines over the stretch: no measure orders them.
-    tied,
-};
+/// A line a run, a piece or a group may take (`nearestLine`): its record, and its height
+/// off what it must hold along the stretch (a run's or a piece's faces, `LineOff`; a
+/// group's farthest member point).
+pub const LineCandidate = struct { line: curves.Line, height: f64 };
 
-/// Line `x`, `x_height` off what it must hold along the stretch between `ends`, against
-/// line `y`, `y_height` off it: the one owner of "the nearest line" for a run's joined
-/// edge and a piece several edges hold (`simplify.hold`, `pipeline.Provenance.sharedLine`:
-/// the height off the faces, `LineOff`) and for a group of pieces the interner decides
-/// as a set (`spatial/intern_set.zig`: the farthest point's distance, the stretch the
-/// group's farthest ends). The nearer by the exact height; as high exactly, the nearer the
-/// stretch's ends (the sum of the ends' distances from the line, a measure no frame or
-/// order changes); alike by both, one place when they are one line over the stretch to
-/// rounding (`oneLineOver`, the callers' own test of two records one line), else tied,
-/// and the caller takes the line the tie names (through the ends), never the first in its
-/// order. By the height alone with a strict `<`, two records as high exactly kept the one
-/// asked first, the result's or the operands' storage order (the audit of 2026-12-14, S2,
-/// S3), and the interner's set the least member's (S16). One place was the feet at both
-/// ends the same points exactly, and a foot is projected from the record's own origin: a
-/// box's vertical line given as three records from origins at z = 1, 1.5 and 3 put the
-/// run's lower end's foot an ulp apart from the first and from the others, so the run took
-/// the record as one order stored the pieces and the line through its ends, 5e-6 off it at
-/// one end, as the other did, the area 7.3e-6 apart (the locus_solids session's find ju on
-/// aef0aa4f, the renumbered oracle).
-pub fn rankLines(tol: Tolerance, x: curves.Line, x_height: f64, y: curves.Line, y_height: f64, ends: [2]Vec3) LineRank {
-    if (x_height != y_height) return if (x_height < y_height) .nearer else .farther;
-    const kx = lineOffset(x, ends[0]) + lineOffset(x, ends[1]);
-    const ky = lineOffset(y, ends[0]) + lineOffset(y, ends[1]);
-    if (kx != ky) return if (kx < ky) .nearer else .farther;
-    return if (oneLineOver(tol, x, y, ends)) .same_place else .tied;
+/// What `nearestLine` decided: the nearest candidate, `index`; with `other`, a tie, the
+/// set as near holding a second record (`other`, one of them), and the caller takes the
+/// line the tie names, through the stretch's ends.
+pub const NearestLine = struct { index: usize, other: ?usize = null };
+
+/// The nearest of `candidates` (one or more) for the stretch between `ends`, decided as a
+/// set: the one owner of the line a run's joined edge takes (`simplify.hold`), a piece
+/// several edges of one operand hold (`pipeline.Provenance.sharedLine`) and a group of
+/// pieces the interner decides together (`spatial/intern_set.zig`).
+///
+/// The as-near set is every candidate within `tieToRounding` of the least height: anchored
+/// at the least, so no visit order and no chain of ties changes who is in it. A set of one
+/// record (every member bit-identical) is that record. A set of two or more records is a
+/// tie, whatever else tells them apart: two lines as near (gk, hz), records of one line to
+/// rounding from two origins or ways (S16, ju), or records one line only to the largest
+/// band (`oneLineOver`) and apart by more than this placement rounds (kf). Every such
+/// choice of one of them hung on a rounding: the heights of kf's two records were equal
+/// in exact geometry (mirror images about the middle plane of the run's faces) and were
+/// read 2e-16 apart one way as stored and the other way with the chain's operands
+/// renumbered, by the bits an earlier step's order left; the run took either line, 4.9e-7
+/// apart at one end, and the area moved 1.1e-7. A running nearest by pairs could not
+/// decide it: exactly, the heights' last bits chose; to rounding, three records spread
+/// over the band ranked otherwise by the ends gave each visiting order its own nearest.
+///
+/// `index` is the set's representative, the least by the ends' distances summed (a
+/// measure no frame or order changes), then the height, then the records' coordinates
+/// (`lineBefore`), for what a caller measures a tie or a refusal against; `other` the
+/// least by the same order of the records distinct from it.
+pub fn nearestLine(tol: Tolerance, candidates: []const LineCandidate, ends: [2]Vec3) NearestLine {
+    std.debug.assert(candidates.len > 0);
+    var least = std.math.inf(f64);
+    for (candidates) |c| least = @min(least, c.height);
+    var best: ?usize = null;
+    for (candidates, 0..) |c, i| {
+        if (!tieToRounding(tol, c.height, least)) continue;
+        if (best == null or lineBefore(c, candidates[best.?], ends)) best = i;
+    }
+    const index = best orelse 0;
+    var other: ?usize = null;
+    for (candidates, 0..) |c, i| {
+        if (!tieToRounding(tol, c.height, least) or std.meta.eql(c.line, candidates[index].line)) continue;
+        if (other == null or lineBefore(c, candidates[other.?], ends)) other = i;
+    }
+    return .{ .index = index, .other = other };
+}
+
+/// Whether candidate `x` comes before `y` in `nearestLine`'s order: the ends' distances
+/// from the line summed, then the height, then the line's feet at the two ends (the
+/// lesser by coordinates first, so the same whichever way the stretch is walked: a mirror
+/// reverses a run's chain), its origin and its direction, each coordinate in turn, all
+/// read exactly. A total order of the records whatever the order they are asked in; the
+/// coordinates decide only between records alike by both measures, which `nearestLine`
+/// takes as a tie anyway.
+fn lineBefore(x: LineCandidate, y: LineCandidate, ends: [2]Vec3) bool {
+    const kx = lineKeys(x, ends);
+    const ky = lineKeys(y, ends);
+    for (kx, ky) |a, b| {
+        if (a != b) return a < b;
+    }
+    return false;
+}
+
+/// The values `lineBefore` reads, in its order.
+fn lineKeys(c: LineCandidate, ends: [2]Vec3) [LINE_KEYS]f64 {
+    const l = c.line;
+    const a = l.eval(l.project(ends[0]));
+    const b = l.eval(l.project(ends[1]));
+    const first = for (a, b) |x, y| {
+        if (x != y) break x < y;
+    } else true;
+    const f0 = if (first) a else b;
+    const f1 = if (first) b else a;
+    return .{ lineOffset(l, ends[0]) + lineOffset(l, ends[1]), c.height, f0[0], f0[1], f0[2], f1[0], f1[1], f1[2], l.o[0], l.o[1], l.o[2], l.d[0], l.d[1], l.d[2] };
 }
 
 /// Whether line `b` is line `a` over the stretch between `ends` to rounding: through
-/// `a`'s feet at both ends within `largestBand` (`tieToRounding`). Two such records put
-/// an edge in one place whichever it takes, and are no tie of two lines (`simplify.hold`,
-/// `pipeline.Provenance`).
+/// `a`'s feet at both ends within `largestBand` (`tieToRounding`): one place to the
+/// rounding at the largest coordinate, as `simplify.hold` reads a record at the tolerance
+/// against the nearest and `pipeline.Provenance` a tied block's two lines. Which of two
+/// such records a run takes is still a tie (`nearestLine`): they lie apart by up to that
+/// band, more than this placement rounds by (find kf).
 pub fn oneLineOver(tol: Tolerance, a: curves.Line, b: curves.Line, ends: [2]Vec3) bool {
     for (ends) |end| {
         if (!tieToRounding(tol, lineOffset(b, a.eval(a.project(end))), 0)) return false;

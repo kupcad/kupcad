@@ -59,6 +59,28 @@ const MIRROR_OFF: f64 = 1e-5;
 const MIRROR_ENDS = [2]Vec3{ .{ 0, 0, 0.5 }, .{ 0, 0, 3 } };
 /// The tolerance of ju's solids.
 const JU_ZONE: f64 = 1e-5;
+/// The most candidates a test asks `nearestLine` about in every order.
+const MAX_ASKED = 4;
+/// Find kf's run (the locus_solids session on 69e5705e): its ends on the face x = 1, the
+/// side face's point, the run's middle plane (its normal tilted half of plate 2's 1e-6 turn
+/// and the y of its origin as stored and renumbered, an ulp apart), step 2's horizontal
+/// line and plate 2's tilted one (its direction's y, and its z as stored and renumbered).
+const KF_ENDS = [2]Vec3{ .{ 1, 1.87, 1.5 }, .{ 1, 2.486666504511165, 1.5000004864665046 } };
+const KF_SIDE_AT: Vec3 = .{ 1, -47.9998, 0.5 };
+const KF_PLANE_AT: Vec3 = .{ -11.10001904299735, 2.0009730050800094, 1.5000000003865026 };
+const KF_PLANE_YS = [_]f64{ 2.0009730050800094, 2.0009730050800085 };
+const KF_PLANE_NORMAL: Vec3 = .{ 0, 0.0000004999999999999792, -0.9999999999998751 };
+const KF_FLAT_AT: Vec3 = .{ 1, -0.0001, 1.5 };
+const KF_TILTED_AT: Vec3 = .{ 1, 1.9999, 1.5 };
+const KF_TILTED_Y: f64 = 0.9999999999995007;
+const KF_TILTS = [_]f64{ 0.0000009993836883307224, 0.0000009993836887868847 };
+/// The tolerance of kf's solids.
+const KF_ZONE: f64 = 1e-4;
+/// The three-record family: how far apart its parallel lines lie, and the heights of the
+/// second and third in largest bands (the first's is 0): the third out of the set and in
+/// it.
+const SPREAD_OFF: f64 = 1e-7;
+const SPREADS = [_][2]f64{ .{ 0.6, 1.1 }, .{ 0.6, 0.9 }, .{ 0.9, 1.8 } };
 
 test "canonical: the largest band holds this placement's band at every coordinate the tolerance takes" {
     for (ZONES) |zone| {
@@ -201,38 +223,64 @@ fn movedLine(line: curves.Line, m: *const Affine) curves.Line {
     return .{ .o = m.point(line.o), .d = m.vector(line.d) };
 }
 
-/// The rank of `y` against `x`, from the rank of `x` against `y`.
-fn converse(r: canonical.LineRank) canonical.LineRank {
-    return switch (r) {
-        .nearer => .farther,
-        .farther => .nearer,
-        .same_place, .tied => r,
-    };
+/// `nearestLine` over `candidates` in the order `order` gives them, the lines it names
+/// (the nearest and the tie's other, null for none): what every order must name alike.
+fn picked(tol: Tolerance, candidates: []const canonical.LineCandidate, order: []const usize, ends: [2]Vec3) struct { curves.Line, ?curves.Line } {
+    var asked: [MAX_ASKED]canonical.LineCandidate = undefined;
+    for (order, 0..) |k, i| asked[i] = candidates[k];
+    const pick = canonical.nearestLine(tol, asked[0..order.len], ends);
+    return .{ asked[pick.index].line, if (pick.other) |o| asked[o].line else null };
 }
 
-test "canonical: records of one line given from two origins are one place, their feet an ulp apart (find ju)" {
+/// Every order of `candidates` (at most `MAX_ASKED`) names the same lines as the order
+/// given, which it returns.
+fn expectEveryOrder(tol: Tolerance, candidates: []const canonical.LineCandidate, ends: [2]Vec3) !struct { curves.Line, ?curves.Line } {
+    var order: [MAX_ASKED]usize = undefined;
+    for (order[0..candidates.len], 0..) |*o, i| o.* = i;
+    const first = picked(tol, candidates, order[0..candidates.len], ends);
+    // Heap's permutations
+    var c: [MAX_ASKED]usize = @splat(0);
+    var i: usize = 1;
+    while (i < candidates.len) {
+        if (c[i] < i) {
+            std.mem.swap(usize, &order[if (i % 2 == 0) 0 else c[i]], &order[i]);
+            const got = picked(tol, candidates, order[0..candidates.len], ends);
+            errdefer std.debug.print("asked in the order {any}\n", .{order[0..candidates.len]});
+            try testing.expect(std.meta.eql(first[0], got[0]));
+            try testing.expect(std.meta.eql(first[1], got[1]));
+            c[i] += 1;
+            i = 1;
+        } else {
+            c[i] = 0;
+            i += 1;
+        }
+    }
+    return first;
+}
+
+test "canonical: records of one line given from two origins are a tie, never one place the order picks (finds ju, kf)" {
     // The box's vertical line of ju's run as two of its records gave it, from z = 1 upward
-    // and from z = 3 downward, as high off the faces exactly: the lower end's foot is
-    // 0.02805637176907394 from the one and an ulp more from the other, which the feet read
-    // exactly took for two lines tied, and the run the line through its ends
+    // and from z = 3 downward, as high off the faces exactly: one line to rounding but two
+    // records, a tie in either order (the run takes the line through its ends), as the
+    // interner's S16 rule takes them (Leo 2026-12-15). The same record twice is that record
     const tol = Tolerance.fromZone(JU_ZONE);
     const up = zRecord(JU_LINE_AT, 1, 1);
     const down = zRecord(JU_LINE_AT, 3, -1);
-    try testing.expectEqual(canonical.LineRank.same_place, canonical.rankLines(tol, up, JU_HEIGHT, down, JU_HEIGHT, JU_ENDS));
-    try testing.expectEqual(canonical.LineRank.same_place, canonical.rankLines(tol, down, JU_HEIGHT, up, JU_HEIGHT, JU_ENDS));
+    const both = [_]canonical.LineCandidate{ .{ .line = up, .height = JU_HEIGHT }, .{ .line = down, .height = JU_HEIGHT } };
+    const got = try expectEveryOrder(tol, &both, JU_ENDS);
+    try testing.expect(got[1] != null);
+    const twice = [_]canonical.LineCandidate{ .{ .line = up, .height = JU_HEIGHT }, .{ .line = up, .height = JU_HEIGHT } };
+    try testing.expectEqual(@as(?curves.Line, null), (try expectEveryOrder(tol, &twice, JU_ENDS))[1]);
 }
 
-test "canonical: one line from any origin either way is never a tie in any order or frame; two lines mirror images about the ends stay tied (find ju's family)" {
-    // Every pair of records of ju's line (`ONE_LINE_ORIGINS`, each either way) asked both
-    // ways round, in every frame of `test_moves` and mirrored in x, y and z: never tied
-    // (one place, or nearer by a measure's rounding, which leaves the edge where either
-    // puts it), and each order the converse of the other. Against them two lines mirror
-    // images about a run's ends (gk's and hz's tie, D28's exception), from the same origins:
-    // tied in place and mirrored, never one place in any frame
+test "canonical: one line from any origin either way, and two lines mirror images about the ends, are a tie in every order and frame (find ju's family)" {
+    // Every pair of records of ju's line (`ONE_LINE_ORIGINS`, each either way), and two
+    // lines mirror images about a run's ends (gk's and hz's tie, D28's exception) from the
+    // same origins, in every frame of `test_moves` and mirrored in x, y and z: two records
+    // a tie naming the same lines in either order, one record twice that record
     const tol = Tolerance.fromZone(JU_ZONE);
     for (test_moves.MOVES) |move| for (test_moves.MIRRORS) |mirror| {
         const m = move.affine.compose(&mirror);
-        const exact = move.exact() and move.base == 0;
         errdefer std.debug.print("{s}, mirrored by {any}\n", .{ move.name, mirror });
         const ends = [2]Vec3{ m.point(JU_ENDS[0]), m.point(JU_ENDS[1]) };
         const mirror_ends = [2]Vec3{ m.point(MIRROR_ENDS[0]), m.point(MIRROR_ENDS[1]) };
@@ -241,17 +289,76 @@ test "canonical: one line from any origin either way is never a tie in any order
                 errdefer std.debug.print("records from {d} way {d} and {d} way {d}\n", .{ zx, sx, zy, sy });
                 const x = movedLine(zRecord(JU_LINE_AT, zx, sx), &m);
                 const y = movedLine(zRecord(JU_LINE_AT, zy, sy), &m);
-                const r = canonical.rankLines(tol, x, JU_HEIGHT, y, JU_HEIGHT, ends);
-                try testing.expect(r != .tied);
-                try testing.expectEqual(converse(r), canonical.rankLines(tol, y, JU_HEIGHT, x, JU_HEIGHT, ends));
+                const one = [_]canonical.LineCandidate{ .{ .line = x, .height = JU_HEIGHT }, .{ .line = y, .height = JU_HEIGHT } };
+                const got = try expectEveryOrder(tol, &one, ends);
+                try testing.expectEqual(!std.meta.eql(x, y), got[1] != null);
                 // The mirror images: one each side of the ends
                 const a = movedLine(zRecord(.{ MIRROR_OFF, 0, 0 }, zx, sx), &m);
                 const b = movedLine(zRecord(.{ -MIRROR_OFF, 0, 0 }, zy, sy), &m);
-                const t = canonical.rankLines(tol, a, JU_HEIGHT, b, JU_HEIGHT, mirror_ends);
-                try testing.expect(t != .same_place);
-                if (exact) try testing.expectEqual(canonical.LineRank.tied, t);
-                try testing.expectEqual(converse(t), canonical.rankLines(tol, b, JU_HEIGHT, a, JU_HEIGHT, mirror_ends));
+                const two = [_]canonical.LineCandidate{ .{ .line = a, .height = JU_HEIGHT }, .{ .line = b, .height = JU_HEIGHT } };
+                try testing.expect((try expectEveryOrder(tol, &two, mirror_ends))[1] != null);
             };
         };
     };
+}
+
+test "canonical: kf's two records mirror images about the run's middle plane are a tie whichever bits an earlier order left them (find kf)" {
+    // Find kf's run (the locus_solids session on 69e5705e, the renumbered oracle): on the
+    // face x = 1, from y = 1.87 to 2.4867, step 2's horizontal line through the near end
+    // and plate 2's line turned 1e-6 through the far end, the run's other face the middle
+    // plane of the two. Their heights off the faces are equal in exact geometry; read, they
+    // were 2e-16 apart one way as stored and the other way with the chain renumbered (the
+    // plane's origin and the tilted direction an ulp apart, `KF_PLANE_YS`, `KF_TILTS`), and
+    // the run took the nearer by that rounding, the two 4.9e-7 apart at one end (one line
+    // to the largest band). Every such reading, in every order, frame and mirror: a tie
+    // naming the same two lines
+    const tol = Tolerance.fromZone(KF_ZONE);
+    for (test_moves.MOVES) |move| for (test_moves.MIRRORS) |mirror| {
+        const m = move.affine.compose(&mirror);
+        errdefer std.debug.print("{s}, mirrored by {any}\n", .{ move.name, mirror });
+        const ends = [2]Vec3{ m.point(KF_ENDS[0]), m.point(KF_ENDS[1]) };
+        const side = surfaces.Plane{ .frame = Frame.fromAxis(m.point(KF_SIDE_AT), vec.normalized(m.vector(vec.X3)).?) };
+        for (KF_PLANE_YS) |plane_y| for (KF_TILTS) |tilt| {
+            errdefer std.debug.print("the middle plane from y = {d}, the tilt {e}\n", .{ plane_y, tilt });
+            const middle = surfaces.Plane{ .frame = Frame.fromAxis(m.point(.{ KF_PLANE_AT[0], plane_y, KF_PLANE_AT[2] }), vec.normalized(m.vector(KF_PLANE_NORMAL)).?) };
+            const flat = movedLine(.{ .o = KF_FLAT_AT, .d = vec.Y3 }, &m);
+            const tilted = movedLine(.{ .o = KF_TILTED_AT, .d = .{ 0, KF_TILTED_Y, tilt } }, &m);
+            var candidates: [2]canonical.LineCandidate = undefined;
+            for (&candidates, [2]curves.Line{ flat, tilted }) |*c, line| {
+                var off: canonical.LineOff = .{};
+                off.over(line, side, ends);
+                off.over(line, middle, ends);
+                c.* = .{ .line = line, .height = off.height };
+            }
+            const got = try expectEveryOrder(tol, &candidates, ends);
+            try testing.expect(got[1] != null);
+        };
+    };
+}
+
+test "canonical: three records spread over the band and ranked the other way by the ends name one answer in every order (the set, never a running pair)" {
+    // Three parallel lines along y beside the ends, the farther from the ends the lower
+    // off the faces: the least height anchors the as-near set, so a record within the band
+    // of the one within the band of the least is out of it, whatever order chains them (a
+    // running nearest by pairs to rounding gave each order its own). Within the set the
+    // ends' distances name the representative, and two records are a tie
+    const tol = Tolerance.fromZone(KF_ZONE);
+    const band = canonical.largestBand(tol);
+    const ends = [2]Vec3{ .{ 0, 0, 0 }, .{ 0, 1, 0 } };
+    const lines = [3]curves.Line{ .{ .o = .{ 3 * SPREAD_OFF, 0, 0 }, .d = vec.Y3 }, .{ .o = .{ 2 * SPREAD_OFF, 0, 0 }, .d = vec.Y3 }, .{ .o = .{ SPREAD_OFF, 0, 0 }, .d = vec.Y3 } };
+    for (SPREADS) |spread| {
+        errdefer std.debug.print("heights 0, {d} and {d} bands\n", .{ spread[0], spread[1] });
+        const candidates = [3]canonical.LineCandidate{ .{ .line = lines[0], .height = 0 }, .{ .line = lines[1], .height = spread[0] * band }, .{ .line = lines[2], .height = spread[1] * band } };
+        const got = try expectEveryOrder(tol, &candidates, ends);
+        // The nearest the ends of the set, and the next of it the tie's other
+        const in_set: usize = if (spread[1] <= 1) 3 else 2;
+        try testing.expect(std.meta.eql(lines[in_set - 1], got[0]));
+        try testing.expect(std.meta.eql(lines[in_set - 2], got[1].?));
+    }
+    // The least alone in its set, the others past the band of it: that record, a copy of it
+    // one record
+    const alone = [3]canonical.LineCandidate{ .{ .line = lines[0], .height = 0 }, .{ .line = lines[0], .height = 0 }, .{ .line = lines[2], .height = 1.5 * band } };
+    const got = try expectEveryOrder(tol, &alone, ends);
+    try testing.expect(std.meta.eql(lines[0], got[0]));
+    try testing.expectEqual(@as(?curves.Line, null), got[1]);
 }

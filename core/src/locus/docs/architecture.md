@@ -333,24 +333,36 @@ stood before the set: what each makes (`pierced`, `pairMeets`) is read once, for
 (`tiedBalls`, `tiedCrossings`), and the crossing is made from that reading, never asked
 again after an earlier member of the set has paved; asked again, an earlier member's
 vertex put on a later one's edge made that one a pave of it in one order and its own
-vertex in the other (P5, P6). The nearest line has one owner, `canonical.rankLines`, for a run's
-joined edge (`simplify.hold`) and a piece several edges hold
-(`pipeline.Provenance.sharedLine`): the exact height off the faces, then the sum of the
-stretch's ends' distances from the line; two alike by both that are one line over the
-stretch to rounding (`canonical.oneLineOver`) are one place, two lines a tie, the line
-through the ends as for two lines tied (a strict `<` kept the one asked first, S2, S3).
-"One place" read as feet equal exactly took one line given from two origins, its feet an
-ulp apart by the projection's rounding, for a tie, and the run's line hung on which records
-an order gave it (find ju). "One line over a stretch" is `canonical.oneLineOver` for both.
-`hold` asks every record whose holding is at the tolerance to rounding, not the one that
-may lie nearest alone (S1). The interner's set ranks its members' records by the same owner
-(the farthest point's distance, then the group's farthest ends' distances): the nearest
-member's record of records one to rounding where one is nearest, and where two members'
-records are as near by every measure and are two records (at the same feet too: two origins,
-two ways) the line the tie names, through the group's farthest ends, its direction's first
-non-zero component positive (`canonical.unoriented`), the middle plane for planes, never
-the least member's nor the first asked (S16, Leo 2026-12-15); pairs of ends exactly as far
-apart stand at each side's middle, as site 33's tied ends.
+vertex in the other (P5, P6). The nearest line has one owner, `canonical.nearestLine`, for a run's joined
+edge (`simplify.hold`), a piece several edges hold (`pipeline.Provenance.sharedLine`), a
+tied common block's two lines (`Provenance.tiedLines`, its tie the line between them) and a
+line group of the interner's set, decided over the set, never by a running pair (Leo
+2026-12-15, a freeze exception: ju and kf are one class). The as-near set is every record
+within `canonical.tieToRounding` of the least height off the faces (the group's farthest
+point's distance for the interner): anchored at the least, so neither the visiting order nor
+a chain of ties within the band changes who is in it. A set of one record (members
+bit-identical) is that record; a set of two or more records is a tie, the line through the
+stretch's ends (through the group's farthest ends, its direction's first non-zero component
+positive, `canonical.unoriented`, for the interner), whether they are two lines (gk, hz),
+one line given from two origins or ways (S16), or one line only to the largest band
+(`canonical.oneLineOver`). Within the set the ends' distances summed, then the height, then
+the records' coordinates (the two feet in coordinate order, alike whichever way the
+stretch is walked) name a representative, what a caller measures a refusal against. A
+record holding a run only at the tolerance and as near refuses it unless it is a record of
+the set bit for bit (`hold`, S1): holding, any other would make the set a tie, so skipped as
+one line with the representative it kept a record in one frame and the line through the
+ends in another, or made the run or refused it by which of two tied records stood for the
+tie; and a tied block's two lines one line only to the largest band kept the first
+operand's, A's line in A ∪ B and B's in B ∪ A (find kf's review). A running nearest read the exact height first: kf's
+two records, step 2's horizontal line and a plate's turned 1e-6, mirror images about the
+run's middle plane, were as high exactly and read 2e-16 apart one way as stored and the
+other with the chain renumbered, 4.9e-7 apart at one end and so "one place" to the largest
+band, and the run took either, the area 1.1e-7 apart; before, a strict `<` kept the one
+asked first (S2, S3), the least member's (S16), and feet read exactly took one line from
+two origins for two (ju). Read to rounding pair by pair, three records spread over the band
+and ranked the other way by the ends gave each order its own nearest. Planes keep their own
+rank and the middle plane (`intern_set`'s `PlaneKind`); pairs of ends exactly as far apart
+stand at each side's middle, as site 33's tied ends.
 Edge–face's pave on the face (`paveOnFace`) asks an edge's paves nearest first, those as near
 to rounding as one set: two on the face are both where the edge meets it and both are found
 on it, three are refused `at_tolerance`; asked in the order the paves were added, a strict
@@ -553,8 +565,8 @@ each group's record is decided once with every member held: of the members' reco
 hold the whole group the one nearest it (the least largest distance); two or more as near to
 the rounding at the largest coordinate the tolerance takes (`canonical.tieToRounding`) that
 are one record to that rounding over the group, the nearest's, the group in one place
-whichever it takes, where one is nearest by `canonical.rankLines` (lines; planes by the
-distance alone); two records as near, to rounding apart or exactly by every measure (every
+whichever it takes, for planes, where one is nearest by the distance alone (lines are
+`canonical.nearestLine`'s: two records as near are a tie); two records as near, to rounding apart or exactly by every measure (every
 exactly collinear or coplanar group of members' records not one record), a tie no measure
 breaks, the record the tie names: the line through the group's two farthest ends, pairs
 exactly as long at each side's middle, its way `canonical.unoriented` (site 32's rule, D28;

@@ -15,18 +15,18 @@
 //! every corner within the zone), the links joined into groups, each decided once with
 //! every member held, as OCCT's `BOPTools_AlgoTools::MakeVertex` makes one vertex of a
 //! connected group and the hull's face asks for its plane once with all its corners: of
-//! the members' own records that hold the whole group, the one nearest it (the least
-//! largest distance, then for lines the group's farthest ends' distances: one owner with
-//! the line a run takes, `canonical.rankLines`, `simplify.hold`); where two or more are as
-//! near to the rounding at the largest coordinate the tolerance takes
-//! (`canonical.tieToRounding`), one nearest, and one record to that rounding over the
-//! group, the nearest member's, the group in one place whichever it takes (as
-//! `simplify.hold` takes the nearest record); where they are two records, or two members'
-//! records are as near by every measure and not one record (every exactly collinear or
-//! coplanar group: two origins, two ways, the least member's before, the audit of
-//! 2026-12-14, S16), a tie no measure breaks, the one record the tie names whatever the
-//! order: for lines the line through the group's two farthest ends, its way
-//! `canonical.unoriented` (site 32's rule, D28; OCCT's
+//! the members' own records that hold the whole group, the one nearest it. For lines that
+//! is `canonical.nearestLine`, one owner with the line a run takes (`simplify.hold`): the
+//! records within `canonical.tieToRounding` of the least largest distance, one record
+//! the group's, two or more records a tie (two lines as near, or one line to rounding
+//! given from two origins or ways: S16, finds ju and kf). For planes, the least largest
+//! distance; where two or more are as near to the rounding at the largest coordinate the
+//! tolerance takes (`canonical.tieToRounding`), one nearest, and one record to that
+//! rounding over the group, the nearest member's, the group in one place whichever it
+//! takes; where they are two records, or two members' records are as near exactly and
+//! not one record (every exactly coplanar group: the least member's before, S16), a tie.
+//! A tie takes the one record it names whatever the order: for lines the line through the
+//! group's two farthest ends, its way `canonical.unoriented` (site 32's rule, D28; OCCT's
 //! `ShapeUpgrade_UnifySameDomain` `MergeSubSeq`), for planes the middle plane, the tied
 //! normals' sum through the corners' centroid (D28's third exception), refused
 //! `at_tolerance` where it does not hold the group. A group no
@@ -212,28 +212,12 @@ const LineKind = struct {
         tree.querySegment(q.origin, q.dir, q.lo, q.hi, reach, ctx, visit);
     }
 
-    /// Whether lines `a` and `b` are one line over the group to rounding: `b` through `a`'s
-    /// points at the group's farthest ends (`canonical.oneLineOver`, as `simplify.sameLine`
-    /// tells two records one).
-    fn same(tol: Tolerance, items: []const Item, members: []const u32, a: Record, b: Record, ends: Span) bool {
-        _ = items;
-        _ = members;
-        return canonical.oneLineOver(tol, a, b, ends);
-    }
-
     /// The stretch a group's records are ranked over and a tie's line drawn through: the
     /// group's farthest ends (`farthest`), `record` a line holding every end within a reach.
     const Span = [2]Vec3;
 
     fn span(allocator: std.mem.Allocator, scratch: *Scratch, tol: Tolerance, items: []const Item, members: []const u32, record: Record) Error!Span {
         return farthest(allocator, scratch, tol, items, members, record.d);
-    }
-
-    /// Line `x`, the group's farthest point `x_stray` off it, against `y`: by
-    /// `canonical.rankLines` over the group's farthest ends, the one owner of the nearest
-    /// line with `simplify.hold` and `Provenance.sharedLine`.
-    fn rank(tol: Tolerance, x: Record, x_stray: f64, y: Record, y_stray: f64, ends: Span) canonical.LineRank {
-        return canonical.rankLines(tol, x, x_stray, y, y_stray, ends);
     }
 
     /// The line a tie names: through the group's farthest ends (`span`), as a run's two
@@ -379,8 +363,8 @@ const PlaneKind = struct {
 
     /// Plane `x`, the group's farthest corner `x_stray` off it, against `y`: nearer by the
     /// exact distance; as far exactly, a tie unless they are one record (a plane has no
-    /// ends a second measure is read at, as a line's `canonical.rankLines`).
-    fn rank(tol: Tolerance, x: Record, x_stray: f64, y: Record, y_stray: f64, ends: Span) canonical.LineRank {
+    /// ends a second measure is read at, as a line's `canonical.nearestLine`).
+    fn rank(tol: Tolerance, x: Record, x_stray: f64, y: Record, y_stray: f64, ends: Span) Rank {
         _ = tol;
         _ = ends;
         if (x_stray != y_stray) return if (x_stray < y_stray) .nearer else .farther;
@@ -407,14 +391,19 @@ const PlaneKind = struct {
 };
 
 /// What a set's groups are decided in, kept from group to group (`Set.decide`): the
-/// sums of a centroid, a plane tie's corners, a line group's ends by side.
+/// sums of a centroid, a plane tie's corners, a line group's ends by side, its candidates.
 const Scratch = struct {
     values: std.ArrayList(f64) = .empty,
     partials: std.ArrayList(f64) = .empty,
     points: std.ArrayList(Vec3) = .empty,
     sides: [2]std.ArrayList(Vec3) = .{ .empty, .empty },
+    /// A line group's candidates for `canonical.nearestLine`, and the candidate each is
+    lines: std.ArrayList(canonical.LineCandidate) = .empty,
+    of: std.ArrayList(usize) = .empty,
 
     fn deinit(self: *Scratch, allocator: std.mem.Allocator) void {
+        self.lines.deinit(allocator);
+        self.of.deinit(allocator);
         self.values.deinit(allocator);
         self.partials.deinit(allocator);
         self.points.deinit(allocator);
@@ -658,6 +647,10 @@ const AtBand = struct {
 /// farthest point lies off it, with that distance's band.
 const Candidate = struct { member: u32, verdict: canonical.Verdict, stray: f64, band: f64 };
 
+/// How a plane record ranks against another for a group (`PlaneKind.rank`): nearer or
+/// farther the group, one record, or tied.
+const Rank = enum { nearer, farther, same_place, tied };
+
 /// The one rule of a set of items of `Kind` (the module's doc).
 fn Set(comptime Kind: type) type {
     return struct {
@@ -815,15 +808,31 @@ fn Set(comptime Kind: type) type {
         fn decideGroup(allocator: std.mem.Allocator, tol: Tolerance, items: []const Item, own: []const Record, members: []const u32, candidates: *std.ArrayList(Candidate), tied: *std.ArrayList(u32), scratch: *Scratch) Error!Decision {
             candidates.clearRetainingCapacity();
             for (members) |c| try candidates.append(allocator, measure(tol, items, own, members, c, own[c]));
-            // The nearest of the members' records holding the group (`Kind.rank`: for lines
-            // `canonical.rankLines`, the one owner with `simplify.hold`), over the group's
-            // stretch, and whether another as near by every measure is another record: a
-            // tie no measure breaks, never the one asked first (the least member's, the
-            // audit of 2026-12-14, S16)
+            // The nearest of the members' records holding the group over the group's
+            // stretch, and whether the set as near is a tie: for lines
+            // `canonical.nearestLine`'s, the one owner with `simplify.hold` (two records as
+            // near are a tie, never the one asked first: the least member's, the audit of
+            // 2026-12-14, S16; finds ju, kf); for planes by `PlaneKind.rank`, another as near
+            // by every measure and another record a tie
             var nearest: ?Candidate = null;
             var ends: Kind.Span = undefined;
             var alike = false;
-            for (candidates.items) |c| {
+            var line_tie: ?Candidate = null;
+            if (Kind == LineKind) {
+                scratch.lines.clearRetainingCapacity();
+                scratch.of.clearRetainingCapacity();
+                for (candidates.items, 0..) |c, i| {
+                    if (c.verdict != .same) continue;
+                    if (scratch.lines.items.len == 0) ends = try Kind.span(allocator, scratch, tol, items, members, own[c.member]);
+                    try scratch.lines.append(allocator, .{ .line = own[c.member], .height = c.stray });
+                    try scratch.of.append(allocator, i);
+                }
+                if (scratch.lines.items.len > 0) {
+                    const pick = canonical.nearestLine(tol, scratch.lines.items, ends);
+                    nearest = candidates.items[scratch.of.items[pick.index]];
+                    if (pick.other) |o| line_tie = candidates.items[scratch.of.items[o]];
+                }
+            } else for (candidates.items) |c| {
                 if (c.verdict != .same) continue;
                 const n = nearest orelse {
                     nearest = c;
@@ -854,19 +863,19 @@ fn Set(comptime Kind: type) type {
                 .at_tolerance => |at| if (c.stray - c.band <= best.stray or canonical.tieToRounding(tol, c.stray, best.stray)) return .{ .refused = at },
                 else => {},
             };
-            // The members whose records tie with the nearest
+            // The members whose records tie with the nearest, for planes (a line's tie is
+            // `canonical.nearestLine`'s, its record through the group's ends)
             tied.clearRetainingCapacity();
             var other: ?Candidate = null;
-            for (candidates.items) |c| {
+            if (Kind != LineKind) for (candidates.items) |c| {
                 if (c.verdict != .same or !canonical.tieToRounding(tol, c.stray, best.stray)) continue;
                 try tied.append(allocator, c.member);
                 if (c.member != best.member and other == null) other = c;
-            }
-            const second = other orelse return .{ .one = own[best.member] };
-            // Records one to rounding put the group in one place whichever it takes: no tie
-            // of two, the nearest member's, where it is the one nearest (as `simplify.hold`
-            // takes the nearest record)
-            if (!alike) {
+            };
+            const second = if (Kind == LineKind) line_tie orelse return .{ .one = own[best.member] } else other orelse return .{ .one = own[best.member] };
+            // Planes one record to rounding put the group in one place whichever it takes:
+            // no tie of two, the nearest member's, where it is the one nearest
+            if (Kind != LineKind and !alike) {
                 for (tied.items) |m| {
                     if (!Kind.same(tol, items, members, own[best.member], own[m], ends)) break;
                 } else return .{ .one = own[best.member] };

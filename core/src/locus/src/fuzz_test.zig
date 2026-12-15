@@ -3611,9 +3611,16 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // up that side joined into one run whose box line came as three records from
         // origins at z = 1, 1.5 and 3, the lower end's foot an ulp apart: read as two lines
         // tied, the run took the line through its ends as stored and the box's line
-        // renumbered, the area 7.3e-6 apart (one line over the stretch to rounding is one
-        // place, `canonical.rankLines`)
+        // renumbered, the area 7.3e-6 apart (two records as near are a tie, the line
+        // through the run's ends, `canonical.nearestLine`)
         "solids 0 2 4 0 4 2 4 3 3 13 4 -2 7 3 2 0 1 4 3 4 3 4 3 0 1 1 0 13 4 0 7 1 2 1 8 4 4 0 3 3 4 4 4 4 2 2 2 2 1 4 4 2 2 0 2 4 3 2 1 0 2 4 1 10 6 10 9 0 2 3 1 5 4 1 2 2 2 3 2 0 3 2 13 2 6 15 0 0 2 0",
+        // The locus_solids session on 69e5705e (kf, run 271586, the renumbered oracle):
+        // plate ∪ wall ∩ hull ∪ a plate turned 1e-6; on the face x = 1 a run of step 2's
+        // horizontal line and the turned plate's, mirror images about the run's middle
+        // plane, as high off it exactly and read 2e-16 apart one way as stored and the other
+        // renumbered: one line to the largest band, the run took the nearer by that rounding,
+        // the area 1.1e-7 apart (two records as near are a tie, `canonical.nearestLine`)
+        "solids 2 0 2 1 3 0 2 1 2 -2 7 1 11 3 3 3 1 4 1 3 4 0 0 2 2 1 3 1 2 6 1 4 0 2 1 5 3 3 0 0 3 0 1 2 3 2 3 0 2 0 4 3 3 0 14 13 13 2 2 2 0 2 1 3 2 3 0 0 7 2 6 11 -1 4 0 3 2 0",
         // jz (a locus session on 385173b3, the reordered-inputs oracle, run 32815): a sheet
         // of three rings with arcs grown 2e-5 round: an arc's end welded 9.3e-6 off its
         // circle at a cluster of three vertices 1.1e-5 across, a hole's ray 5.9e-6 below
