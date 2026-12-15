@@ -2215,6 +2215,24 @@ const JL_IN_PLACE = [JL_BOX_SHIFTS.len][3]?diagnostics.Code{
     .{ null, null, null },
     .{ null, null, null },
 };
+/// Find kb's chain (the locus_solids session on aef0aa4f, run 305626): the hull, then three
+/// walls (`GapShape.wall`, their gaps in intersection tolerances), each turned about y
+/// through the grid's middle by its turn, moved and nudged as drawn: hull ∪ first ∪ second,
+/// and the third.
+const KB_HULL = [_]vec.Vec3{ .{ 3, 2, 0 }, .{ 2, 2, 0 }, .{ 2, 4, 4 }, .{ 4, 2, 4 }, .{ 2, 4, 1 }, .{ 4, 2, 2 }, .{ 1, 1, 3 }, .{ 3, 2, 2 } };
+const KB_HULL_NUDGE: vec.Vec3 = .{ -2.000000005684342e-5, 2e-3, -1.9999999943156583e-5 };
+const KB_WALLS = [3]struct { at: vec.Vec3, lo: vec.Vec3, hi: vec.Vec3, xsects: f64, turn: f64, move: vec.Vec3, nudge: vec.Vec3 }{
+    .{ .at = .{ 3, 3, 3 }, .lo = .{ 3, 1, 0 }, .hi = .{ 4, 3, 3 }, .xsects = 3, .turn = std.math.pi / 2.0, .move = vec.ZERO3, .nudge = .{ 2e-5, -2e-3, 0 } },
+    .{ .at = .{ 2, 3, 2 }, .lo = .{ 3, 0, 1 }, .hi = .{ 4, 3, 4 }, .xsects = 3, .turn = 1e-9, .move = .{ 0, 0.5, 0 }, .nudge = .{ 5e-6, 0, -1.9999999943156583e-5 } },
+    .{ .at = .{ 2, 3, 1 }, .lo = .{ 3, 3, 2 }, .hi = .{ 4, 4, 4 }, .xsects = 2.1, .turn = 0, .move = .{ -0.5, 0, -1 }, .nudge = .{ 0, -2e-3, 0 } },
+};
+/// The third wall's shifts in z: none (the find, its bottom a step 3e-5 over the second
+/// wall's top beside it, refused), down 1e-6 (a step of 2.9e-5, refused alike), up 1e-6
+/// (a piece of an edge shorter than the tolerance, `edge_too_short`), down 2e-5 (a step
+/// of 1e-5, within the tolerance, made) and up 7e-5 (1e-4, past twice it, made).
+const KB_WALL_SHIFTS = [_]f64{ 0, -1e-6, 1e-6, -2e-5, 7e-5 };
+/// The renumbering seeds of find kb's family (`test_renumber.renumberedChecked`).
+const KB_SEEDS = [_]u64{ 1, 2, 3 };
 
 /// Find ka (the locus_solids session on aef0aa4f, run 306037), as the solids fuzzer drew
 /// its last step: the wall `KA_WALL` (a gap of `KA_GAP_XSECTS`) moved `KA_WALL_MOVE` and
@@ -9573,5 +9591,121 @@ test "Fuzz solids: a face in one plane with another, a vertex of its boundary ne
         for (outcomes[0]) |outcome| {
             if (refused) try testing.expectEqual(BooleanOutcome{ .refused = .below_feature_size }, outcome) else try testing.expect(outcome == .made);
         }
+    }
+}
+
+/// Find kb's chain (`KB_HULL` …), the third wall shifted `shift` in z, every solid moved by
+/// `move` first: hull ∪ first wall ∪ second wall, made and sound, then the third wall, the
+/// hull and the first two walls (the chain's solids, for the chain mirrored). The caller
+/// frees all five.
+fn kbChain(shift: f64, move: *const Affine, diag: *Diagnostics) ![5]Body {
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &KB_HULL, diag);
+    defer hull_shape.deinit();
+    var placed: [4]Body = undefined;
+    var count: usize = 0;
+    defer for (placed[0..count]) |*body| body.deinit();
+    placed[0] = try placedAbout(&hull_shape, vec.Y3, 0, vec.ZERO3, KB_HULL_NUDGE, diag);
+    count += 1;
+    for (KB_WALLS, 1..) |w, k| {
+        const gap: GapShape = .{ .kind = .wall, .at = w.at, .lo = w.lo, .hi = w.hi, .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, w.xsects).? };
+        var shape = try gap.build(tol, diag);
+        defer shape.deinit();
+        const nudge = if (k == 3) vec.add(w.nudge, .{ 0, 0, shift }) else w.nudge;
+        placed[k] = try placedAbout(&shape, vec.Y3, w.turn, w.move, nudge, diag);
+        count += 1;
+    }
+    var moved: [4]Body = undefined;
+    var made: usize = 0;
+    errdefer for (moved[0..made]) |*body| body.deinit();
+    for (&placed, &moved) |*body, *out| {
+        out.* = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+        made += 1;
+    }
+    var joined = try solid_boolean.tests.sound(&moved[0], &moved[1], .@"union");
+    defer joined.deinit();
+    const second = try solid_boolean.tests.sound(&joined, &moved[2], .@"union");
+    return .{ second, moved[3], moved[0], moved[1], moved[2] };
+}
+
+/// Find kb's last step in place with both operands renumbered by each of `KB_SEEDS`:
+/// decided as stored (`outcomes`).
+fn expectKbRenumbered(chain: *const [5]Body, outcomes: [oracle.OPS.len]BooleanOutcome) !void {
+    for (KB_SEEDS) |seed| {
+        var a = try test_renumber.renumberedChecked(&chain[0], seed, .geometric);
+        defer a.deinit();
+        var b = try test_renumber.renumberedChecked(&chain[1], seed +% 1, .geometric);
+        defer b.deinit();
+        for (oracle.OPS, outcomes) |op, expected| {
+            errdefer std.debug.print("renumbered by seed {d}, the {t}\n", .{ seed, op });
+            try testing.expectEqualDeep(expected, try booleanOutcome(&a, &b, op));
+        }
+    }
+}
+
+/// Find kb's chain as drawn, the third wall shifted `shift`, mirrored in x = 0 as made or
+/// refused in place (`oracle.expectMirrored`, `oracle.expectMirroredRefused`).
+fn expectKbMirrored(chain: *const [5]Body, diag: *Diagnostics) !void {
+    const steps = [_]oracle.Step{ .{ .other = chain[3], .op = .@"union" }, .{ .other = chain[4], .op = .@"union" } };
+    for (oracle.OPS) |op| {
+        errdefer std.debug.print("the {t} mirrored\n", .{op});
+        var made: ?Body = solid_boolean.pipeline.boolean(talloc.allocator(), &chain[0], &chain[1], op, .{}, diag, null) catch |err| blk: {
+            try oracle.clean(err);
+            break :blk null;
+        };
+        defer if (made) |*body| body.deinit();
+        const all = steps ++ [_]oracle.Step{.{ .other = chain[1], .op = op }};
+        if (made) |*result| {
+            try oracle.expectMirrored(&chain[2], &all, result, SOLID_REACH, diag);
+        } else try oracle.expectMirroredRefused(&chain[2], &steps, &chain[1], op, diag);
+        diag.clear();
+    }
+}
+
+test "Fuzz solids: a union's face along a step 3e-5 high, the step's two edges one line in its plane, is refused alike wherever its loop is stored, mirrored and either way round (find kb)" {
+    // The locus_solids session on aef0aa4f (kb, run 305626): hull ∪ wall ∪ wall, then ∪ a
+    // third wall whose bottom stands 3e-5 over the second's top beside it. The result's
+    // face along that step runs up one of the step's edges and back down the other, one
+    // line in its plane, the far end of one 3e-14 inside the other: the overlap rules'
+    // triangulation of the face never asked the turn, and partitioned it by where the loop
+    // was stored, refused (34 triangles for 15) from the fold's tip and made from anywhere
+    // else. The union, whose features come within the minimum feature size, was refused
+    // (`below_feature_size`) in place and made mirrored, the loop stored from another
+    // coedge (`MirrorMade`). Two passages along one segment, the fold is refused exactly
+    // (`triangulate.Rings.foldsBack`): in place, mirrored, renumbered and either way round
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var chain = try kbChain(0, &Affine.identity, &diag);
+    defer for (&chain) |*body| body.deinit();
+    const outcomes = try expectStepEitherWay(&chain[0], &chain[1], &diag);
+    try testing.expectEqual(BooleanOutcome{ .refused = .below_feature_size }, outcomes[0]);
+    try expectKbRenumbered(&chain, outcomes);
+    try expectKbMirrored(&chain, &diag);
+}
+
+test "Fuzz solids: a step under a union's face within, near and past the tolerance, its edges one line in the face's plane, decided alike mirrored, turned, far, renumbered and either way round (find kb's family)" {
+    // Find kb's family: the third wall shifted in z by each of `KB_WALL_SHIFTS`, every solid
+    // moved by each of the moves, the last step either way round through the solids
+    // oracles; mirrored and far as in place, turned made alike or refused; in place
+    // renumbered as stored, and the chain mirrored as made or refused
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KB_WALL_SHIFTS) |shift| {
+        errdefer std.debug.print("the third wall shifted {e} in z\n", .{shift});
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var chain = try kbChain(shift, &move, &diag);
+            defer for (&chain) |*body| body.deinit();
+            outcomes[m] = try expectStepEitherWay(&chain[0], &chain[1], &diag);
+        }
+        try expectMovedAlike(&outcomes);
+        var chain = try kbChain(shift, &Affine.identity, &diag);
+        defer for (&chain) |*body| body.deinit();
+        try expectKbRenumbered(&chain, outcomes[0]);
+        try expectKbMirrored(&chain, &diag);
     }
 }

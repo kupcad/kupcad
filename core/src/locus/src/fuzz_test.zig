@@ -3601,6 +3601,14 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // beside the wall's front by its loops, the imprints apart (a vertex over a face in
         // its plane beyond reach of it refused, `pave.Filler.heldToPlane`)
         "solids 1 6 2 1 0 2 0 0 4 2 4 4 3 1 1 2 3 2 2 3 1 0 0 0 1 11 10 6 2 3 2 3 1 3 3 0 3 1 0 4 1 1 3 1 3 3 -1 1 1 7 0 1 1 8 3 3 0 2 4 4 3 0 1 1 0 1 3 4 1 2 0 1 2 3 2 1 1 1 2 2 -1 9 -1 6 0 1 3 1 3 3 0 2 1 1 4 4 1 3 0 2 1 12 6 -1 6 0",
+
+        // The locus_solids session on aef0aa4f (kb, run 305626): hull ∪ wall ∪ wall, then
+        // ∪ a wall whose bottom stands 3e-5 over the second's top beside it; the result's
+        // face along that step ran up one of its edges and back down the other, one line in
+        // the face's plane, and the overlap rules' triangulation partitioned the fold by
+        // where the loop was stored: refused in place, made mirrored (a turn folding back
+        // exactly is refused, `triangulate.Rings.foldsBack`)
+        "solids 1 8 3 2 0 2 2 0 2 4 4 4 2 4 2 4 1 4 2 2 1 1 3 3 2 2 2 1 12 13 10 13 3 1 3 1 5 3 3 4 3 1 3 3 0 3 0 1 0 7 14 0 12 0 1 3 1 5 2 3 4 3 0 3 2 1 4 0 1 8 3 1 10 4 0 1 3 1 3 2 3 4 3 3 4 1 2 4 1 -1 14 -2 14 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

@@ -3099,7 +3099,14 @@ fuzzer's find bw, 2026-11-21); touching rings are no crossing, but a point of th
 inside another of their edges to within rounding (D27's band at the rings' coordinates)
 is refused as a touch, the arcs refined (a crescent's outer chord through the inner arc's
 top to 2.5e-17, meshed with a triangle of no area in 3D: find cw, 2026-11-22; a fold of
-one point's two edges is `foldsBack`'s). After the sweep the
+one point's two edges is `foldsBack`'s). A turn folding back onto itself exactly, its two
+edges along one line the same way from the point (`Rings.foldsBack`, exact turn and
+signs), is two passages along one segment, refused as a bridge's are: when the far end of
+one lay inside the other within the band of its end, `insideTo` read it as the ring through
+one point twice, which `reweave` never saw twice, and the sweep partitioned the fold by
+where the ring was stored, 34 triangles for 15 stored from the tip and made from any other
+point (a union's face along a step 3e-5 high, read by the overlap rules, refused in place
+and made mirrored, its loop stored from another coedge: find kb, 2026-12-15). After the sweep the
 triangles are checked by their count (Euler), their area (against the two sums' own
 rounding, 64 ulps of the products they are summed from, not a share of the area: a strip
 1e5 long and 0.01 wide, turned 0.3, rounded by more than 1e-9 of its area and was refused

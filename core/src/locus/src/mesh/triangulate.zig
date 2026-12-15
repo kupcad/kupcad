@@ -399,7 +399,9 @@ fn trianglesArea(points: []const Vec2, triangles: []const [3]u32) Area {
 /// thick, the outer arc's one chord passing through the inner arc's top to 2.5e-17; the
 /// 2D chain fuzzer's find cw, 2026-11-22); refused, the arcs are refined and the chords
 /// part. Two edges of one point (a ring's turn, `tessellate.foldsBack`'s when it folds
-/// back) are not compared so. Every pair of edges is asked so, by a scan over all the
+/// back) are not compared so; a turn folding back onto itself exactly, the two edges
+/// along one line the same way from the point, is refused before any pair
+/// (`Rings.foldsBack`, find kb). Every pair of edges is asked so, by a scan over all the
 /// pairs for a few points (`SCAN_MOST`), else in time `n log n` (a star's or a gear's long edges, which a grid of their
 /// boxes bucketed in every cell they covered, made the work past quadratic): crossings by
 /// Shamos and Hoey's sweep (BKOS §2.1; the topmost crossing's two edges are neighbours in
@@ -436,6 +438,8 @@ pub fn crossingPair(allocator: std.mem.Allocator, polygon: Polygon, sweep: bool)
         }
     }
     const rings: Rings = .{ .points = points, .next = next, .prev = prev, .band = band, .reach = TOUCH_REACH * band };
+    // A turn folding back runs two passages along one segment, which no pair below asks
+    for (0..n) |v| if (rings.foldsBack(@intCast(v))) return .{ @min(prev[v], @as(u32, @intCast(v))), @max(prev[v], @as(u32, @intCast(v))) };
     if (!sweep) {
         for (0..n) |i| for (i + 1..n) |j| {
             work.add(.mesh_steps, 1);
@@ -472,6 +476,30 @@ const Rings = struct {
         // Two edges of one point, a turn of the ring, are not a touch
         if (self.next[i] == j or self.next[j] == i) return false;
         return insideTo(c, a, b, self.band) or insideTo(d, a, b, self.band) or insideTo(a, c, d, self.band) or insideTo(b, c, d, self.band);
+    }
+
+    /// Whether the ring turns back on itself at point `v`, exactly: its two edges there run
+    /// from it along one line the same way, so the shorter lies along the longer, two
+    /// passages along one segment, which leave no wedge to reweave (as a bridge's do, find
+    /// cp). `meet` asks no turn: its far ends are apart, or one is inside the other edge
+    /// only to the band of its end, which `insideTo` reads as the ring passing through one
+    /// point twice, a point `reweave` never sees twice. Unasked, the sweep partitioned such
+    /// a fold by where the ring was stored: refused (34 triangles for 15) with the ring
+    /// stored from the fold's tip, made from any other point (find kb, a union's face along
+    /// a step 3e-5 high across it, the step's two edges one line in the face's plane, the
+    /// far end of one 3e-14 inside the other; the overlap rules' reading of the face, and
+    /// so the union, refused in place and made mirrored). Exact turns and signs: the same
+    /// whatever the ring's first point, its sense, a quarter turn or a mirror.
+    fn foldsBack(self: Rings, v: u32) bool {
+        const tip = self.points[v];
+        const before = self.points[self.prev[v]];
+        const after = self.points[self.next[v]];
+        if (predicates.orient2d(before, tip, after) != 0) return false;
+        // On one line through the tip, neither at it (no point twice in a row): the same
+        // way from it when each coordinate's difference has the same sign
+        const u = vec.sub2(before, tip);
+        const w = vec.sub2(after, tip);
+        return std.math.sign(u[0]) == std.math.sign(w[0]) and std.math.sign(u[1]) == std.math.sign(w[1]);
     }
 
     /// The pair of edges, the lesser first, by which point `v` touches edge `s`: an edge of

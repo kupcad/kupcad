@@ -64,6 +64,19 @@ const CHECK_OFFSETS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -2e5 } };
 const CHECK_END_STEPS: usize = 200;
 /// The touch case's points: a rectangle and a triangle.
 const TOUCHING_POINTS = 7;
+/// Find kb's face (the overlap rules' reading of a union's face in its plane, the
+/// locus_solids session on aef0aa4f): the face runs up a step's edge from its fifth-last
+/// point to the first and back down the step's other edge to the second, on one line
+/// (x = 2.498 exactly), the second 3e-14 below the fifth-last, within D27's band of it.
+const KB_FACE = [_]Vec2{ .{ 2.498, 0.0000000000000049453638771845835 }, .{ 2.498, -0.2499849990000197 }, .{ 2.498, -0.5000049990000198 }, .{ 3.498, -0.5000049990000198 }, .{ 3.498, 1.2500160009999801 }, .{ 3, 1.25001600099998 }, .{ 3, 1.6782607152651607 }, .{ 1.1686700000000187, 1.4166450009999723 }, .{ 1.1686700000000187, 2.0833150009999915 }, .{ 1.3591557142857387, 2.7500150010000106 }, .{ 0.498, 2.7500150010000106 }, .{ 0.498, 1.7500300000000053 }, .{ 0, 1.7500300000000002 }, .{ 0, 0 }, .{ 0.498, 0.000000000000004834341574722068 }, .{ 0.498, -0.24998499899998966 }, .{ 2.498, -0.24998499899998966 } };
+/// Find kb's family: a notch's side up to a tip and back down along it past the notch's
+/// corner by each of these (the far end beyond the corner, at it, within D27's band of it
+/// either way, past the band, and short of the corner), and the tip moved off the line
+/// across by each of `FOLD_TIP_OFFSETS`, the region then a wedge.
+const FOLD_PASTS = [_]f64{ 0, 1e-15, 3e-14, 1e-13, 1e-3, -1e-15, -3e-14, -1e-3 };
+const FOLD_TIP_OFFSETS = [_]f64{ 1e-15, 1e-12, 1e-6, 1e-3 };
+/// The fold's points (`foldRing`).
+const FOLD_POINTS = 10;
 
 /// The rings' signed area (`math/area.zig`, each ring about its first point).
 fn polygonArea(polygon: Polygon) f64 {
@@ -769,4 +782,77 @@ fn touchingRings(out: *[TOUCHING_POINTS]Vec2, angle: f64, lift: f64, along: [2]f
     const tip: Vec2 = .{ along[0] + along[1] * band, lift * band };
     const triangle = [3]Vec2{ tip, .{ tip[0] + 1, tip[1] + 2 }, .{ tip[0] - 1, tip[1] + 2 } };
     for (triangle, out[4..]) |k, *p| p.* = .{ offset[0] + c * k[0] - s * k[1], offset[1] + s * k[0] + c * k[1] };
+}
+
+/// Whether `ring` is triangulated (`expectPolygon`) or refused not simple, alike in every
+/// quarter turn, mirrored or not, stored from each of its points: true when triangulated.
+fn expectAlikeFromEveryPoint(ring: []const Vec2) !bool {
+    var buf: [KB_FACE.len]Vec2 = undefined;
+    const points = buf[0..ring.len];
+    const starts = [_]u32{ 0, @intCast(ring.len) };
+    var made: ?bool = null;
+    for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| for (0..ring.len) |first| {
+        // A mirror turns the ring clockwise: it is read backwards, the region kept on its left
+        for (ring, 0..) |p, k| {
+            const at = (k + ring.len - first) % ring.len;
+            points[if (mirrored) ring.len - 1 - at else at] = moved(p, quarter, mirrored);
+        }
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const this = if (triangulate.triangulate(talloc.allocator(), .{ .points = points, .starts = &starts }, &diag)) |triangles| blk: {
+            defer talloc.allocator().free(triangles);
+            try expectTriangulation(.{ .points = points, .starts = &starts }, triangles);
+            break :blk true;
+        } else |err| blk: {
+            try testing.expectEqual(error.InvalidInput, err);
+            try testing.expectEqual(.not_simple, diag.first().?.code);
+            break :blk false;
+        };
+        errdefer std.debug.print("quarter turns {d}, mirrored {}, stored from point {d}: triangulated {}, before {?}\n", .{ quarter, mirrored, first, this, made });
+        if (made) |before| try testing.expectEqual(before, this);
+        made = this;
+    };
+    return made.?;
+}
+
+/// A rectangle with a notch whose right side runs up from its corner (2.5, -0.25) to a tip
+/// `tip_off` right of (2.5, 0) and back down to `past` below the corner, then on down the
+/// rectangle's side.
+fn foldRing(past: f64, tip_off: f64) [FOLD_POINTS]Vec2 {
+    return .{ .{ 0, 0 }, .{ 0.5, 0 }, .{ 0.5, -0.25 }, .{ 2.5, -0.25 }, .{ 2.5 + tip_off, 0 }, .{ 2.5, -0.25 - past }, .{ 2.5, -0.5 }, .{ 3.5, -0.5 }, .{ 3.5, 1.25 }, .{ 0, 1.25 } };
+}
+
+test "triangulate: a ring turning back on itself along one line, its far end within rounding of a point it passed, is refused from whichever point it is stored, in every quarter turn, mirrored or not (find kb)" {
+    // The locus_solids session on aef0aa4f (kb): a union's face along a step 3e-5 high, the
+    // step's two edges one line in the face's plane, one's far end 3e-14 inside the other,
+    // within D27's band of its end (`insideTo`: the ring through one point twice, which
+    // `reweave` never sees twice). A turn was never asked, and the sweep partitioned the
+    // fold by where the ring was stored: 34 triangles for 15 stored from the tip, made
+    // stored from any other point; the overlap rules refused the union in place and made
+    // it mirrored, its loop stored from another coedge. Two passages along one segment, a
+    // fold is refused exactly, as a bridge's are (find cp)
+    talloc.begin();
+    defer talloc.end();
+    try testing.expect(!try expectAlikeFromEveryPoint(&KB_FACE));
+}
+
+test "triangulate: a notch's side up to a tip and back down past its corner, at it, within rounding of it either way, past it and short, refused from every point; the tip moved off the line, a wedge, decided alike (find kb's family)" {
+    talloc.begin();
+    defer talloc.end();
+    for (FOLD_PASTS) |past| {
+        errdefer std.debug.print("folded {e} past the corner\n", .{past});
+        const ring = foldRing(past, 0);
+        try testing.expect(!try expectAlikeFromEveryPoint(&ring));
+    }
+    // Off the line, the ring is simple or touches by the exact turns and D27's band: a
+    // wedge whose far end lies well past the corner made, far down within the band of the
+    // corner refused (a point within the band of an edge), whatever the first point
+    for (FOLD_TIP_OFFSETS) |off| for ([_]f64{ 1e-3, 3e-14 }) |past| {
+        errdefer std.debug.print("the tip {e} off the line, {e} past the corner\n", .{ off, past });
+        const ring = foldRing(past, off);
+        const made = try expectAlikeFromEveryPoint(&ring);
+        // A corner within the band of the wedge's far side is a touch
+        const touches = past == 1e-3 and off <= 1e-12;
+        try testing.expectEqual(!touches, made);
+    };
 }
