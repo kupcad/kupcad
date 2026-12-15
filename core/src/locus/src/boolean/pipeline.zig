@@ -1997,56 +1997,107 @@ const Provenance = struct {
     }
 
     /// The middle plane of the planes of `faces` (a group's planes alike, `pick`: told
-    /// apart only by the operands' order or the faces' indices): null where they are one
-    /// plane to rounding (`planar_faces.onePlane`), else the plane halfway
-    /// between the two lying farthest apart at `at` (the group's points' centroid, where
-    /// the tie rule reads them), its normal between theirs. The same plane whichever order
-    /// the faces come in, and under a mirror: the two planes' normals turned one way and
-    /// summed, the result's first non-zero component made positive, and its point the
-    /// middle of `at`'s feet on them. Planes all as far from `at` (crossing there) are the
-    /// first and the last: by the farthest-apart alone the first was both, one plane, and
-    /// the group took the first operand's plane A ∪ B and the second's B ∪ A, two frustums'
-    /// tops tilted 0.0141 rad either way about the line through their middle, mirror
-    /// images, one group by their merged corners (the remaining-audits probe of
-    /// 2026-12-07, the exact tie the id fix left).
+    /// apart only by the operands' order or the faces' indices, in that order): the plane
+    /// halfway between the planes lying farthest apart at `at` (the group's points'
+    /// centroid, where the tie rule reads them), each extreme the set of planes at it
+    /// exactly, its normal between theirs (`Extremes`). The same plane whichever order the
+    /// faces come in, and under a mirror. Where they are one plane to rounding
+    /// (`planar_faces.onePlane`), null and the group takes the first's plane, the operands'
+    /// order's (D28's tie rule) — unless the first's operand has faces among them on two
+    /// planes, which only the faces' indices order: the middle of those (the audit of
+    /// 2026-12-14, S4). An earlier union's two box tops 1e-12 to 3e-9 apart, one plane to
+    /// rounding with a third box's top over both, took the lower face index's top, and the
+    /// union's volume was 2.125 as stored and 2.12500000675 with the operand renumbered.
+    /// Planes all as far from `at` (crossing there) are both extremes: by the
+    /// farthest-apart alone the first was both, one plane, and the group took the first
+    /// operand's plane A ∪ B and the second's B ∪ A, two frustums' tops tilted 0.0141 rad
+    /// either way about the line through their middle, mirror images, one group by their
+    /// merged corners (the remaining-audits probe of 2026-12-07, the exact tie the id fix
+    /// left); by the first and the last after it, three crossing there took two of them by
+    /// order (S4).
     fn middleOf(self: *const Provenance, faces: []const Face, at: Vec3) ?surfaces.Plane {
         const p = self.paves;
         const way = planeOf(p.operands[faces[0].operand], faces[0].face).frame.z;
-        const Along = struct { normal: Vec3, height: f64 };
-        var lo: ?Along = null;
-        var hi: ?Along = null;
-        var lo_frame: geometry.Frame = undefined;
-        var hi_frame: geometry.Frame = undefined;
-        for (faces) |f| {
-            const frame = planeOf(p.operands[f.operand], f.face).frame;
-            const normal = if (vec.dot(frame.z, way) < 0) vec.neg(frame.z) else frame.z;
-            const along: Along = .{ .normal = normal, .height = vec.dot(vec.sub(at, frame.origin), normal) };
-            if (lo == null or along.height < lo.?.height) {
-                lo = along;
-                lo_frame = frame;
+        const whole = Extremes.of(p, faces, faces[0].operand, false, way, at);
+        if (!whole.one) return whole.middle();
+        const own = Extremes.of(p, faces, faces[0].operand, true, way, at);
+        if (own.exact) return null;
+        return own.middle();
+    }
+
+    /// The planes of a group's faces at their extremes along a way (`middleOf`).
+    const Extremes = struct {
+        /// Each extreme's normals (turned the way) summed, and its feet of `at` summed, the
+        /// least height's first.
+        normals: [2]Vec3 = .{ vec.ZERO3, vec.ZERO3 },
+        feet: [2]Vec3 = .{ vec.ZERO3, vec.ZERO3 },
+        counts: [2]f64 = .{ 0, 0 },
+        /// Every extreme plane one with every other to rounding (`planar_faces.onePlane`).
+        one: bool = true,
+        /// Every plane the same exactly: one height and one normal.
+        exact: bool = true,
+
+        /// The extremes of the planes of `faces` (of operand `operand` alone when `own`).
+        fn of(p: *const pave.Paves, faces: []const Face, operand: u1, own: bool, way: Vec3, at: Vec3) Extremes {
+            var lo = std.math.inf(f64);
+            var hi = -std.math.inf(f64);
+            var first: ?Along = null;
+            var e: Extremes = .{};
+            for (faces) |f| {
+                if (own and f.operand != operand) continue;
+                const along = alongWay(planeOf(p.operands[f.operand], f.face).frame, way, at);
+                lo = @min(lo, along.height);
+                hi = @max(hi, along.height);
+                if (first) |x| {
+                    if (x.height != along.height or !std.meta.eql(x.normal, along.normal)) e.exact = false;
+                } else first = along;
             }
-            if (hi == null or along.height > hi.?.height) {
-                hi = along;
-                hi_frame = frame;
+            for (faces) |f| {
+                if (own and f.operand != operand) continue;
+                const fa = planeOf(p.operands[f.operand], f.face).frame;
+                const along = alongWay(fa, way, at);
+                if (along.height != lo and along.height != hi) continue;
+                for ([2]f64{ lo, hi }, 0..) |extreme, side| {
+                    if (along.height != extreme) continue;
+                    e.normals[side] = vec.add(e.normals[side], along.normal);
+                    e.feet[side] = vec.add(e.feet[side], vec.addScaled(at, along.normal, -along.height));
+                    e.counts[side] += 1;
+                }
+                for (faces) |g| {
+                    if (own and g.operand != operand) continue;
+                    const fb = planeOf(p.operands[g.operand], g.face).frame;
+                    const hb = alongWay(fb, way, at).height;
+                    if (hb != lo and hb != hi) continue;
+                    if (!planar_faces.onePlane(fa, fb, p.tol)) e.one = false;
+                }
             }
+            return e;
         }
-        // All as far from `at` (planes crossing there): the first is both, and the last the
-        // other
-        if (lo.?.height == hi.?.height) {
-            const frame = planeOf(p.operands[faces[faces.len - 1].operand], faces[faces.len - 1].face).frame;
-            const normal = if (vec.dot(frame.z, way) < 0) vec.neg(frame.z) else frame.z;
-            hi = .{ .normal = normal, .height = vec.dot(vec.sub(at, frame.origin), normal) };
-            hi_frame = frame;
+
+        /// The plane halfway between the extremes: the normals of each summed and the two
+        /// summed, the first non-zero component made positive, through the middle of the
+        /// extremes' feet (each averaged).
+        fn middle(e: Extremes) ?surfaces.Plane {
+            const lo = vec.normalized(e.normals[0]) orelse return null;
+            const hi = vec.normalized(e.normals[1]) orelse return null;
+            var normal = vec.normalized(vec.add(lo, hi)) orelse return null;
+            for (normal) |c| {
+                if (c == 0) continue;
+                if (c < 0) normal = vec.neg(normal);
+                break;
+            }
+            const feet = vec.add(vec.scale(e.feet[0], 1 / e.counts[0]), vec.scale(e.feet[1], 1 / e.counts[1]));
+            return .{ .frame = .fromAxis(vec.scale(feet, 0.5), normal) };
         }
-        if (planar_faces.onePlane(lo_frame, hi_frame, p.tol)) return null;
-        var normal = vec.normalized(vec.add(lo.?.normal, hi.?.normal)) orelse return null;
-        for (normal) |c| {
-            if (c == 0) continue;
-            if (c < 0) normal = vec.neg(normal);
-            break;
-        }
-        const feet = vec.add(vec.addScaled(at, lo.?.normal, -lo.?.height), vec.addScaled(at, hi.?.normal, -hi.?.height));
-        return .{ .frame = .fromAxis(vec.scale(feet, 0.5), normal) };
+    };
+
+    /// A plane's normal turned some way, and the height of a point over it along that.
+    const Along = struct { normal: Vec3, height: f64 };
+
+    /// A plane's normal turned `way`, and the height of `at` over the plane along it.
+    fn alongWay(frame: geometry.Frame, way: Vec3, at: Vec3) Along {
+        const normal = if (vec.dot(frame.z, way) < 0) vec.neg(frame.z) else frame.z;
+        return .{ .normal = normal, .height = vec.dot(vec.sub(at, frame.origin), normal) };
     }
 
     /// Whether two middle planes (`middleOf`) are one: both none, or one plane to rounding.

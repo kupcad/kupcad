@@ -347,6 +347,16 @@ to rounding as one set: two on the face are both where the edge meets it and bot
 on it, three are refused `at_tolerance`; asked in the order the paves were added, a strict
 `<` kept the first of two as near, and a farther pave could refuse only when added before
 the nearest (P7).
+A coplanar group's planes alike (told apart only by the operands' order or the faces'
+indices) take their middle plane (`Provenance.middleOf`), each extreme the set of planes at
+it exactly; one plane to rounding, the first's plane, the operands' order's, unless the
+first operand's faces among them lie on two planes, which only the faces' indices order:
+the middle of those. An earlier union's two box tops 1e-12 to 3e-9 apart under a third
+box's top took the lower face index's, the union's volume 2.125 as stored and
+2.12500000675 renumbered (S4). Ordering the candidates by their exact measures (how far a
+plane moves the group, how far the centroid lies off it) before the operands' order was
+tried and dropped: two tops a hair apart move the group alike, and the exact measures
+then differ by rounding alone, so the choice turned with the solids moved whole.
 
 `Options` is per operation and always has `tolerance: ?Tolerance` (null: the bodies'),
 `limits: Limits`, `cancel: ?*const std.atomic.Value(bool)`, `parallel: ?Parallel` and

@@ -414,6 +414,9 @@ const STRIP_PAIR_ENDS = [_][2]f64{ .{ 0.9, 0.75 }, .{ 0.6, 0.9 } };
 /// these heights (0.75: its foot the reach from the boundary to rounding).
 const OVER_TOP_NEAR = [_]f64{ 0.5, 0.9 };
 const OVER_TOP_SIDE = [_]f64{ 0.5, 0.75, 0.95 };
+/// One operand's two box tops a hair apart (`pipeline.Provenance.middleOf`): the second
+/// box's top lifted by these, one plane to rounding at the largest band (3e-9) and below.
+const OWN_TOP_HAIRS = [_]f64{ 1e-12, 1e-10, 3e-9, -3e-9 };
 
 const Outcome = struct {
     code: ?diagnostics.Code = null,
@@ -1817,4 +1820,29 @@ test "ties: two tetrahedra's apexes over a frustum's top near its boundary, one 
         refused += try expectCodeWhateverOrder(&a, &b);
     };
     try testing.expect(refused > 0);
+}
+
+test "ties: one operand's two box tops a hair apart under a third box's top over both take one plane whatever order the operand stores them in, alike swapped, mirrored and moved far" {
+    // Of a coplanar group's planes one plane to rounding, the first's was taken: the first
+    // operand's, then the lower face index, so an earlier union's two tops, 1e-12 to 3e-9
+    // apart, gave the group the top its numbering put first, and the union's volume was
+    // 2.125 as stored and 2.12500000675 with the operand renumbered (the audit of
+    // 2026-12-14, S4). The first operand's faces on two planes take the middle of them
+    talloc.begin();
+    defer talloc.end();
+    var refused: usize = 0;
+    for (OWN_TOP_HAIRS) |lift| for ([_]bool{ false, true }) |first_lifted| {
+        errdefer std.debug.print("the {s} box's top lifted {e}\n", .{ if (first_lifted) "first" else "second", lift });
+        var a1 = try helpers.box(.{ 0, 0, 0 }, .{ 1, 1, 1 + if (first_lifted) lift else 0 });
+        defer a1.deinit();
+        var a2 = try helpers.box(.{ 1.5, 0, 0 }, .{ 2.5, 1, 1 + if (first_lifted) 0 else lift });
+        defer a2.deinit();
+        var a = try helpers.sound(&a1, &a2, .@"union");
+        defer a.deinit();
+        var b = try helpers.box(.{ 0.5, 0.25, 0.5 }, .{ 2, 0.75, 1 });
+        defer b.deinit();
+        refused += try expectCodeWhateverOrder(&a, &b);
+        try expectAlikeSwappedAndMovedBy(&a, &b, &FAR_MOVES);
+    };
+    try testing.expectEqual(0, refused);
 }
