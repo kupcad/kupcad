@@ -1331,8 +1331,11 @@ const Filler = struct {
     }
 
     /// How far merged vertex `v` lies from `feature` when beyond its reach of it
-    /// (`reachOf`), as vertex–edge and vertex–face decide (a face: its plane, then its
-    /// boundary for a vertex outside it); null within reach.
+    /// (`reachOf`), as vertex–edge and vertex–face decide (a face: `faceVerdict`, the one
+    /// reading, a pave of the face's edges on it by that record, else its plane, then its
+    /// boundary for a vertex outside it); null within reach. The face re-measured by its
+    /// plane alone, a pave of the face's edge past its reach of the plane was apart here
+    /// and on the face by `faceVerdict` (the audit of 2026-12-14, O3-e; gb's pattern).
     fn beyondReach(self: *Filler, v: u32, feature: Feature) Error!?f64 {
         const point = self.p.point(v);
         switch (feature) {
@@ -1346,12 +1349,15 @@ const Filler = struct {
                 const plane = planar_faces.planeOf(planar_faces.frameOf(operand, f.f).?);
                 // Beyond the plane or outside the face settles it whatever the other, as
                 // `placeOnFace` decides; at the plane's reach to rounding inside, refused
+                const at = try self.faceVerdict(f.k, f.f, plane, v);
+                if (at.on != .apart) {
+                    _ = try self.settle(at.on, feature.entity());
+                    return null;
+                }
+                // How far: past the plane's reach its height, else from the boundary
                 const height = @abs(plane.height(point));
-                const verdict = self.p.decide.within(height, self.reachOf(v));
-                if (verdict == .apart) return height;
-                if (try self.placeIn(f.k, f.f, point, v) == .outside) return try in_face.boundaryDistance(operand, f.f, vec.addScaled(point, plane.n, -plane.height(point)), self.diag);
-                _ = try self.settle(verdict, feature.entity());
-                return null;
+                if (self.p.decide.within(height, self.reachOf(v)) == .apart) return height;
+                return try in_face.boundaryDistance(operand, f.f, vec.addScaled(point, plane.n, -plane.height(point)), self.diag);
             },
         }
     }
