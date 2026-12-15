@@ -42,6 +42,7 @@ const triangulate = @import("triangulate.zig");
 const chords = @import("chords.zig");
 const overlap = @import("../query/overlap.zig");
 const canonical = @import("../geometry/canonical.zig");
+const incidence = @import("../geometry/incidence.zig");
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 const Body = body_mod.Body;
@@ -752,12 +753,9 @@ fn inside(polygon: triangulate.Polygon, p: Vec2, near: f64) bool {
     return crossings % 2 == 1;
 }
 
-/// The squared distance from `p` to the segment `a b`.
+/// The squared distance from `p` to the segment `a b` (from `incidence.segmentFoot2`, the one 2D reading).
 fn segmentDistanceSq(a: Vec2, b: Vec2, p: Vec2) f64 {
-    const ab = vec.sub2(b, a);
-    const len_sq = vec.lengthSq2(ab);
-    const t = if (len_sq > 0) std.math.clamp(vec.dot2(vec.sub2(p, a), ab) / len_sq, 0, 1) else 0;
-    return vec.distanceSq2(p, vec.addScaled2(a, ab, t));
+    return vec.distanceSq2(p, incidence.segmentFoot2(a, b, p));
 }
 
 /// Removes every spike from the ring at `start`, a point where the ring turns back on

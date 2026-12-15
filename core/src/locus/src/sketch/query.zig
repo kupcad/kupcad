@@ -9,6 +9,7 @@ const vec = @import("../math/vec.zig");
 const trig = @import("../math/trig.zig");
 const ray_crossing = @import("../math/ray_crossing.zig");
 const curves = @import("../geometry/curves.zig");
+const incidence = @import("../geometry/incidence.zig");
 const tolerance = @import("../tolerance.zig");
 const diagnostics = @import("../diagnostics.zig");
 const body_mod = @import("../topology/body.zig");
@@ -217,11 +218,7 @@ fn distanceTo(edge: Edge, p: Vec2) f64 {
         if (along <= sweepOf(edge)) return @abs(vec.distance2(p, arc.c) - arc.r);
         return @min(vec.distance2(p, edge.a), vec.distance2(p, edge.b));
     }
-    const d = vec.sub2(edge.b, edge.a);
-    const len_sq = vec.dot2(d, d);
-    if (len_sq == 0) return vec.distance2(p, edge.a);
-    const t = std.math.clamp(vec.dot2(vec.sub2(p, edge.a), d) / len_sq, 0, 1);
-    return vec.distance2(p, vec.addScaled2(edge.a, d, t));
+    return incidence.segmentDistance2(edge.a, edge.b, p);
 }
 
 /// Whether the corner from `prev` to `next` turns left (or goes straight on, within the

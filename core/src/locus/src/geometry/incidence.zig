@@ -32,6 +32,7 @@ const predicates = @import("../math/predicates.zig");
 const canonical = @import("canonical.zig");
 const curves = @import("curves.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
+const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 
 pub const Verdict = canonical.Verdict;
@@ -97,6 +98,36 @@ fn footFrom(from: Vec3, to: Vec3, q: Vec3) Vec3 {
     const len_sq = vec.lengthSq(d);
     const s = if (len_sq == 0) 0 else std.math.clamp(vec.dot(vec.sub(q, from), d) / len_sq, 0, 1);
     return vec.addScaled(from, d, s);
+}
+
+/// How far `q` lies from the segment between `a` and `b` in a plane: `segmentDistance` in
+/// 2D, from the end nearer `q` (`segmentFoot2`). The one 2D segment distance (the audit of
+/// 2026-12-14, O3-b): measured from the first end given, or from the lesser by x then y,
+/// it changed in its last bits with the segment reversed or mirrored (three in four of
+/// random points 2e-5 off a segment), and a decision at D27's band (`pave`'s gaps in a
+/// plane, a sketch's runs) was made in place and refused mirrored, find A's class in the
+/// plane.
+pub fn segmentDistance2(a: Vec2, b: Vec2, q: Vec2) f64 {
+    return vec.distance2(q, segmentFoot2(a, b, q));
+}
+
+/// The point of the segment between `a` and `b` nearest `q` in a plane: `segmentFoot` in
+/// 2D, from the end nearer `q`, and from both, their feet's middle, where `q` is as near
+/// each.
+pub fn segmentFoot2(a: Vec2, b: Vec2, q: Vec2) Vec2 {
+    const d0 = vec.distanceSq2(q, a);
+    const d1 = vec.distanceSq2(q, b);
+    if (d0 < d1) return footFrom2(a, b, q);
+    if (d1 < d0) return footFrom2(b, a, q);
+    return vec.scale2(vec.add2(footFrom2(a, b, q), footFrom2(b, a, q)), 0.5);
+}
+
+/// The foot of `q` on the segment from `from` to `to` in a plane, measured from `from`.
+fn footFrom2(from: Vec2, to: Vec2, q: Vec2) Vec2 {
+    const d = vec.sub2(to, from);
+    const len_sq = vec.lengthSq2(d);
+    const s = if (len_sq == 0) 0 else std.math.clamp(vec.dot2(vec.sub2(q, from), d) / len_sq, 0, 1);
+    return vec.addScaled2(from, d, s);
 }
 
 /// `a` and `b`, the lesser first by x, then y, then z (`planar_faces.pointBefore`'s

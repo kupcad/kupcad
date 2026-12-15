@@ -957,7 +957,13 @@ is read against the face's boundary by its foot as any point is (`planar_faces.f
 `in_face.boundaryVerdict`: a straight edge by the segment with the edge's gap, or the line),
 not by the edges' curves alone: a foot 1.1 to 1.2 tolerances under an edge whose ends carry
 half a zone was clear of it, the union made, where the face's own reading puts it on the
-edge (the audit of 2026-12-14, O3-a's question for the foot). A face of the other operand probes the same way where
+edge (the audit of 2026-12-14, O3-a's question for the foot). A point's distance from a segment in
+a plane has one reading too, `incidence.segmentDistance2` (from the end nearer the point,
+as `segmentDistance` in 3D since find A): `pave`'s gaps in a plane (`pointGap`,
+`hingedGap`), a sketch's runs (`onPieces`), the overlap rules' clearance, the sketch query
+and the tessellator; measured from the first end given or the lesser by x, three in four
+random points 2e-5 off a segment changed in their last bits reversed or mirrored (O3-b).
+The overlay's own `segmentDistance2` is left to the overlay's audit. A face of the other operand probes the same way where
 no vertex does (research/consistent-tolerances.md, Segal and Séquin's restrictions R1 and
 R3): two faces of one operand both in a face's plane must be in one plane or share an edge
 (a wall 1.5 tolerances thick with a face inside it), and the pieces one operand leaves on a

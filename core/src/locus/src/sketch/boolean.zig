@@ -21,6 +21,7 @@ const sew = @import("../construct/sew.zig");
 const primitives = @import("../construct/primitives.zig");
 const overlay_mod = @import("overlay.zig");
 const canonical = @import("../geometry/canonical.zig");
+const incidence = @import("../geometry/incidence.zig");
 const chain_runs = @import("../geometry/runs.zig");
 const Body = body_mod.Body;
 const Builder = primitives.Builder;
@@ -789,10 +790,7 @@ fn corrupt(diag: *Diagnostics) Error {
     return diagnostics.corrupt(diag, "an operand");
 }
 
-/// The distance from `p` to the segment from `a` to `b`.
+/// The distance from `p` to the segment from `a` to `b` (`incidence.segmentDistance2`, the one 2D reading).
 fn segmentDistance(p: Vec2, a: Vec2, b: Vec2) f64 {
-    const d = vec.sub2(b, a);
-    const dd = vec.dot2(d, d);
-    const t = if (dd > 0) std.math.clamp(vec.dot2(vec.sub2(p, a), d) / dd, 0, 1) else 0;
-    return vec.distance2(p, vec.addScaled2(a, d, t));
+    return incidence.segmentDistance2(a, b, p);
 }

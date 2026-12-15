@@ -7,7 +7,11 @@ const Verdict = incidence.Verdict;
 const holds = incidence.holds;
 const vec = @import("../math/vec.zig");
 const mat = @import("../math/mat.zig");
+const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
+
+/// Random segments and points within 2e-5 of them (`segmentDistance2`'s symmetry test).
+const SEGMENT2_CASES = 20000;
 
 /// Points 2e-5 from a segment (a random search's, the first two in place, the third 1e3
 /// out) whose distance from it, read from either end, falls either side of the edge of
@@ -99,4 +103,31 @@ fn fromStart(p0: Vec3, p1: Vec3, q: Vec3) f64 {
     const d = vec.sub(p1, p0);
     const s = std.math.clamp(vec.dot(vec.sub(q, p0), d) / vec.lengthSq(d), 0, 1);
     return vec.distance(q, vec.addScaled(p0, d, s));
+}
+
+test "incidence: a point's distance from a segment in a plane is the same to the last bit whichever end the segment starts at, mirrored in x or y and turned a quarter (the audit of 2026-12-14, O3-b)" {
+    // Measured from the first end given, or from the lesser by x then y (`pave.pointGap`,
+    // a sketch's runs, the overlap rules, the tessellator), three in four of these differed
+    // in their last bits reversed or mirrored, and a decision at D27's band was made in
+    // place and refused mirrored (find A's class in the plane)
+    var prng = std.Random.DefaultPrng.init(0x5e6);
+    const r = prng.random();
+    const frames = [_][2]Vec2{ .{ .{ -1, 0 }, .{ 0, 1 } }, .{ .{ 1, 0 }, .{ 0, -1 } }, .{ .{ 0, -1 }, .{ 1, 0 } } };
+    for (0..SEGMENT2_CASES) |_| {
+        const a: Vec2 = .{ r.float(f64) * 10 - 5, r.float(f64) * 10 - 5 };
+        const b: Vec2 = .{ r.float(f64) * 10 - 5, r.float(f64) * 10 - 5 };
+        const t = r.float(f64) * 1.2 - 0.1;
+        const q = vec.add2(vec.addScaled2(a, vec.sub2(b, a), t), .{ 2e-5 * (r.float(f64) - 0.5), 2e-5 * (r.float(f64) - 0.5) });
+        const d = incidence.segmentDistance2(a, b, q);
+        try std.testing.expectEqual(d, incidence.segmentDistance2(b, a, q));
+        for (frames) |m| {
+            const f = struct {
+                fn of(n: [2]Vec2, p: Vec2) Vec2 {
+                    return .{ n[0][0] * p[0] + n[0][1] * p[1], n[1][0] * p[0] + n[1][1] * p[1] };
+                }
+            }.of;
+            try std.testing.expectEqual(d, incidence.segmentDistance2(f(m, a), f(m, b), f(m, q)));
+            try std.testing.expectEqual(d, incidence.segmentDistance2(f(m, b), f(m, a), f(m, q)));
+        }
+    }
 }

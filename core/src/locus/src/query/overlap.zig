@@ -1399,12 +1399,9 @@ fn centroidOf(a: Vec2, b: Vec2, c: Vec2) Vec2 {
     return .{ (a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0 };
 }
 
-/// The distance from `p` to the segment from `a` to `b`.
+/// The distance from `p` to the segment from `a` to `b` (`incidence.segmentDistance2`, the one 2D reading).
 fn segmentDistance(p: Vec2, a: Vec2, b: Vec2) f64 {
-    const d = vec.sub2(b, a);
-    const len_sq = vec.lengthSq2(d);
-    const s = if (len_sq == 0) 0 else std.math.clamp(vec.dot2(vec.sub2(p, a), d) / len_sq, 0, 1);
-    return vec.distance2(p, vec.addScaled2(a, d, s));
+    return incidence.segmentDistance2(a, b, p);
 }
 
 fn corrupt(diag: *Diagnostics) Error {
