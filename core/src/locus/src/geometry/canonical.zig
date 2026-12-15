@@ -189,18 +189,20 @@ pub const LineRank = enum {
     tied,
 };
 
-/// Line `x`, `x_off` off the faces along the stretch between `ends`, against line `y`,
-/// `y_off` off them: the one owner of "the nearest line" for a run's joined edge
-/// (`simplify.hold`) and a piece several edges hold (`pipeline.Provenance.sharedLine`).
-/// The nearer by the exact height (`LineOff`); as high exactly, the nearer the stretch's
-/// ends (the sum of the ends' distances from the line, a measure no frame or order
-/// changes); alike by both, one place when their feet at both ends are the same points,
-/// else tied, and the caller takes the line the tie names (through the ends), never the
-/// first in its order. By the height alone with a strict `<`, two records as high
-/// exactly kept the one asked first, the result's or the operands' storage order (the
-/// audit of 2026-12-14, S2, S3).
-pub fn rankLines(x: curves.Line, x_off: LineOff, y: curves.Line, y_off: LineOff, ends: [2]Vec3) LineRank {
-    if (x_off.height != y_off.height) return if (x_off.height < y_off.height) .nearer else .farther;
+/// Line `x`, `x_height` off what it must hold along the stretch between `ends`, against
+/// line `y`, `y_height` off it: the one owner of "the nearest line" for a run's joined
+/// edge and a piece several edges hold (`simplify.hold`, `pipeline.Provenance.sharedLine`:
+/// the height off the faces, `LineOff`) and for a group of pieces the interner decides
+/// as a set (`spatial/intern_set.zig`: the farthest point's distance, the stretch the
+/// group's farthest ends). The nearer by the exact height; as high exactly, the nearer the
+/// stretch's ends (the sum of the ends' distances from the line, a measure no frame or
+/// order changes); alike by both, one place when their feet at both ends are the same
+/// points, else tied, and the caller takes the line the tie names (through the ends),
+/// never the first in its order. By the height alone with a strict `<`, two records as
+/// high exactly kept the one asked first, the result's or the operands' storage order
+/// (the audit of 2026-12-14, S2, S3), and the interner's set the least member's (S16).
+pub fn rankLines(x: curves.Line, x_height: f64, y: curves.Line, y_height: f64, ends: [2]Vec3) LineRank {
+    if (x_height != y_height) return if (x_height < y_height) .nearer else .farther;
     const kx = lineOffset(x, ends[0]) + lineOffset(x, ends[1]);
     const ky = lineOffset(y, ends[0]) + lineOffset(y, ends[1]);
     if (kx != ky) return if (kx < ky) .nearer else .farther;
@@ -219,6 +221,17 @@ pub fn oneLineOver(tol: Tolerance, a: curves.Line, b: curves.Line, ends: [2]Vec3
         if (!tieToRounding(tol, lineOffset(b, a.eval(a.project(end))), 0)) return false;
     }
     return true;
+}
+
+/// Direction `d` of a line or a plane's normal where no way is the record's own (a line a
+/// tie names, a middle plane): turned so its first non-zero component is positive, the
+/// same whichever way it was found (the ends or the tied members in either order).
+pub fn unoriented(d: Vec3) Vec3 {
+    for (d) |c| {
+        if (c == 0) continue;
+        return if (c < 0) vec.neg(d) else d;
+    }
+    return d;
 }
 
 fn oneMinusAbsCos(a: Vec3, b: Vec3) f64 {

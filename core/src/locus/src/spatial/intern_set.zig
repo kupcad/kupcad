@@ -16,13 +16,17 @@
 //! every member held, as OCCT's `BOPTools_AlgoTools::MakeVertex` makes one vertex of a
 //! connected group and the hull's face asks for its plane once with all its corners: of
 //! the members' own records that hold the whole group, the one nearest it (the least
-//! largest distance, as a run's line is chosen, `simplify.hold`); where two or more are as
+//! largest distance, then for lines the group's farthest ends' distances: one owner with
+//! the line a run takes, `canonical.rankLines`, `simplify.hold`); where two or more are as
 //! near to the rounding at the largest coordinate the tolerance takes
-//! (`canonical.tieToRounding`) and are one record to that rounding over the group (every
-//! exactly collinear or coplanar group), the nearest member's, the group in one place
-//! whichever it takes (as `simplify.hold` takes the nearest record); where they are two
-//! records, a tie no measure breaks, the one record the tie names whatever the order: for
-//! lines the line through the group's two farthest ends (site 32's rule, D28; OCCT's
+//! (`canonical.tieToRounding`), one nearest, and one record to that rounding over the
+//! group, the nearest member's, the group in one place whichever it takes (as
+//! `simplify.hold` takes the nearest record); where they are two records, or two members'
+//! records are as near by every measure and not one record (every exactly collinear or
+//! coplanar group: two origins, two ways, the least member's before, the audit of
+//! 2026-12-14, S16), a tie no measure breaks, the one record the tie names whatever the
+//! order: for lines the line through the group's two farthest ends, its way
+//! `canonical.unoriented` (site 32's rule, D28; OCCT's
 //! `ShapeUpgrade_UnifySameDomain` `MergeSubSeq`), for planes the middle plane, the tied
 //! normals' sum through the corners' centroid (D28's third exception), refused
 //! `at_tolerance` where it does not hold the group. A group no
@@ -209,30 +213,59 @@ const LineKind = struct {
     }
 
     /// Whether lines `a` and `b` are one line over the group to rounding: `b` through `a`'s
-    /// points at the group's two farthest ends (`canonical.tieToRounding`), as
-    /// `simplify.sameLine` tells two records one.
-    fn same(tol: Tolerance, items: []const Item, members: []const u32, a: Record, b: Record) bool {
-        for (farthest(tol, items, members, a.d)) |end| {
-            if (!canonical.tieToRounding(tol, canonical.lineOffset(b, a.eval(a.project(end))), 0)) return false;
-        }
-        return true;
+    /// points at the group's farthest ends (`canonical.oneLineOver`, as `simplify.sameLine`
+    /// tells two records one).
+    fn same(tol: Tolerance, items: []const Item, members: []const u32, a: Record, b: Record, ends: Span) bool {
+        _ = items;
+        _ = members;
+        return canonical.oneLineOver(tol, a, b, ends);
     }
 
-    /// The line a tie names: through the group's two farthest ends (`best` a line holding
-    /// every end within a reach).
-    fn tie(allocator: std.mem.Allocator, tol: Tolerance, items: []const Item, members: []const u32, tied: []const u32, best: Record) Error!Record {
+    /// The stretch a group's records are ranked over and a tie's line drawn through: the
+    /// group's farthest ends (`farthest`), `record` a line holding every end within a reach.
+    const Span = [2]Vec3;
+
+    fn span(allocator: std.mem.Allocator, scratch: *Scratch, tol: Tolerance, items: []const Item, members: []const u32, record: Record) Error!Span {
+        return farthest(allocator, scratch, tol, items, members, record.d);
+    }
+
+    /// Line `x`, the group's farthest point `x_stray` off it, against `y`: by
+    /// `canonical.rankLines` over the group's farthest ends, the one owner of the nearest
+    /// line with `simplify.hold` and `Provenance.sharedLine`.
+    fn rank(x: Record, x_stray: f64, y: Record, y_stray: f64, ends: Span) canonical.LineRank {
+        return canonical.rankLines(x, x_stray, y, y_stray, ends);
+    }
+
+    /// The line a tie names: through the group's farthest ends (`span`), as a run's two
+    /// lines tied take the line through its ends (site 32's rule, D28; `simplify.hold`),
+    /// its direction `canonical.unoriented`: the group's ends have no first, so neither the
+    /// members' order nor the way each runs turns it. None where the ends coincide
+    /// (`farthest`).
+    fn tie(allocator: std.mem.Allocator, scratch: *Scratch, tol: Tolerance, items: []const Item, members: []const u32, tied: []const u32, best: Record, ends: Span) Error!?Record {
         _ = allocator;
+        _ = scratch;
+        _ = tol;
+        _ = items;
+        _ = members;
         _ = tied;
-        const ends = farthest(tol, items, members, best.d);
-        return Line.centred(ends[0], ends[1]).?;
+        _ = best;
+        var line = Line.centred(ends[0], ends[1]) orelse return null;
+        line.d = canonical.unoriented(line.d);
+        return line;
     }
 
     /// The group's two ends farthest apart, from among those within `EXTREME_REACHES` of
     /// the least and the greatest along `d`, the direction of a line holding every end
     /// within a reach: a pair with an end farther in is shorter than those two by more
     /// than the reach across can add (every end in a strip two reaches wide). A group
-    /// spanning less than twice that takes every end on both sides.
-    fn farthest(tol: Tolerance, items: []const Item, members: []const u32, d: Vec3) [2]Vec3 {
+    /// spanning less than twice that takes every end on both sides. Pairs exactly as long
+    /// are a tie no order breaks: each side's ends of them (the lesser along `d` and the
+    /// greater) stand at their middle, each coordinate summed correctly rounded
+    /// (`centroid`), as site 33's tied ends collapse into their middle (D28); taken by a
+    /// strict `>`, the pair met first in member order stood for the group. The two
+    /// coincide only where a longest pair lies across the line exactly (a group no longer
+    /// along it than across), which no line through its ends stands for (`tie`).
+    fn farthest(allocator: std.mem.Allocator, scratch: *Scratch, tol: Tolerance, items: []const Item, members: []const u32, d: Vec3) Error![2]Vec3 {
         var lo = std.math.inf(f64);
         var hi = -std.math.inf(f64);
         for (members) |m| for (items[m]) |p| {
@@ -241,20 +274,34 @@ const LineKind = struct {
         };
         const margin = EXTREME_REACHES * (tol.zone + canonical.largestBand(tol));
         const every = hi - lo <= 2 * margin;
-        var best: f64 = -1;
-        var ends: [2]Vec3 = undefined;
+        // The longest, exactly
+        var longest: f64 = -1;
         for (members) |a| for (items[a]) |p| {
             if (!every and vec.dot(p, d) > lo + margin) continue;
             for (members) |b| for (items[b]) |q| {
                 if (!every and vec.dot(q, d) < hi - margin) continue;
-                const length = vec.distance(p, q);
-                if (length > best) {
-                    best = length;
-                    ends = .{ p, q };
-                }
+                longest = @max(longest, vec.distance(p, q));
             };
         };
-        return ends;
+        // Each side's distinct ends of the pairs that long
+        const sides = &scratch.sides;
+        for (sides) |*side| side.clearRetainingCapacity();
+        for (members) |a| for (items[a]) |p| {
+            if (!every and vec.dot(p, d) > lo + margin) continue;
+            for (members) |b| for (items[b]) |q| {
+                if (!every and vec.dot(q, d) < hi - margin) continue;
+                if (vec.distance(p, q) != longest) continue;
+                const first: usize = if (vec.dot(p, d) <= vec.dot(q, d)) 0 else 1;
+                try addDistinct(allocator, &sides[first], p);
+                try addDistinct(allocator, &sides[1 - first], q);
+            };
+        };
+        return .{ try centroid(allocator, scratch, sides[0].items), try centroid(allocator, scratch, sides[1].items) };
+    }
+
+    fn addDistinct(allocator: std.mem.Allocator, points: *std.ArrayList(Vec3), p: Vec3) Error!void {
+        for (points.items) |q| if (std.meta.eql(p, q)) return;
+        try points.append(allocator, p);
     }
 };
 
@@ -309,7 +356,8 @@ const PlaneKind = struct {
 
     /// Whether planes `a` and `b` are one plane over the group to rounding: `b` through
     /// `a`'s point under every corner (`canonical.tieToRounding`).
-    fn same(tol: Tolerance, items: []const Item, members: []const u32, a: Record, b: Record) bool {
+    fn same(tol: Tolerance, items: []const Item, members: []const u32, a: Record, b: Record, ends: Span) bool {
+        _ = ends;
         for (members) |m| for (items[m].holds) |p| {
             const on = vec.addScaled(p, a.frame.z, -a.height(p));
             if (!canonical.tieToRounding(tol, @abs(b.height(on)), 0)) return false;
@@ -317,37 +365,76 @@ const PlaneKind = struct {
         return true;
     }
 
+    /// A plane's stretch: none, its measure every corner (`same`, `Held`).
+    const Span = void;
+
+    fn span(allocator: std.mem.Allocator, scratch: *Scratch, tol: Tolerance, items: []const Item, members: []const u32, record: Record) Error!Span {
+        _ = allocator;
+        _ = scratch;
+        _ = tol;
+        _ = items;
+        _ = members;
+        _ = record;
+    }
+
+    /// Plane `x`, the group's farthest corner `x_stray` off it, against `y`: nearer by the
+    /// exact distance; as far exactly, a tie unless they are one record (a plane has no
+    /// ends a second measure is read at, as a line's `canonical.rankLines`).
+    fn rank(x: Record, x_stray: f64, y: Record, y_stray: f64, ends: Span) canonical.LineRank {
+        _ = ends;
+        if (x_stray != y_stray) return if (x_stray < y_stray) .nearer else .farther;
+        return if (std.meta.eql(x, y)) .same_place else .tied;
+    }
+
     /// The plane a tie names: the middle plane, the tied planes' normals summed, each turned
     /// the way `best`'s faces (the record faces as its faces ask it, which way a face takes
-    /// it is its sense, `Builder.facingPlane`), through the centroid of the group's corners,
-    /// each coordinate summed correctly rounded (`predicates.roundedSum`), so neither the
-    /// members' order nor a mirror moves it.
-    fn tie(allocator: std.mem.Allocator, tol: Tolerance, items: []const Item, members: []const u32, tied: []const u32, best: Record) Error!Record {
+    /// it is its sense, `Builder.facingPlane`), through the centroid of the group's corners
+    /// (`centroid`), so neither the members' order nor a mirror moves it.
+    fn tie(allocator: std.mem.Allocator, scratch: *Scratch, tol: Tolerance, items: []const Item, members: []const u32, tied: []const u32, best: Record, ends: Span) Error!?Record {
         _ = tol;
+        _ = ends;
         var sum = vec.ZERO3;
         for (tied) |m| {
             const n = items[m].frame.z;
             sum = vec.add(sum, if (vec.dot(n, best.frame.z) < 0) vec.neg(n) else n);
         }
         const normal = vec.normalized(sum).?;
-        var count: usize = 0;
-        for (members) |m| count += items[m].holds.len;
-        const values = try allocator.alloc(f64, count);
-        defer allocator.free(values);
-        const partials = try allocator.alloc(f64, count);
-        defer allocator.free(partials);
-        var centroid: Vec3 = undefined;
-        for (0..3) |axis| {
-            var k: usize = 0;
-            for (members) |m| for (items[m].holds) |p| {
-                values[k] = p[axis];
-                k += 1;
-            };
-            centroid[axis] = predicates.roundedSum(values, partials) / @as(f64, @floatFromInt(count));
-        }
-        return .{ .frame = Frame.fromAxis(centroid, normal) };
+        scratch.points.clearRetainingCapacity();
+        for (members) |m| try scratch.points.appendSlice(allocator, items[m].holds);
+        return .{ .frame = Frame.fromAxis(try centroid(allocator, scratch, scratch.points.items), normal) };
     }
 };
+
+/// What a set's groups are decided in, kept from group to group (`Set.decide`): the
+/// sums of a centroid, a plane tie's corners, a line group's ends by side.
+const Scratch = struct {
+    values: std.ArrayList(f64) = .empty,
+    partials: std.ArrayList(f64) = .empty,
+    points: std.ArrayList(Vec3) = .empty,
+    sides: [2]std.ArrayList(Vec3) = .{ .empty, .empty },
+
+    fn deinit(self: *Scratch, allocator: std.mem.Allocator) void {
+        self.values.deinit(allocator);
+        self.partials.deinit(allocator);
+        self.points.deinit(allocator);
+        for (&self.sides) |*side| side.deinit(allocator);
+    }
+};
+
+/// The centroid of `points` (one or more), each coordinate summed correctly rounded
+/// (`predicates.roundedSum`), so neither their order nor a mirror moves it.
+fn centroid(allocator: std.mem.Allocator, scratch: *Scratch, points: []const Vec3) Error!Vec3 {
+    try scratch.values.resize(allocator, points.len);
+    try scratch.partials.resize(allocator, points.len);
+    const values = scratch.values.items;
+    const partials = scratch.partials.items;
+    var out: Vec3 = undefined;
+    for (0..3) |axis| {
+        for (values, points) |*v, p| v.* = p[axis];
+        out[axis] = predicates.roundedSum(values, partials) / @as(f64, @floatFromInt(points.len));
+    }
+    return out;
+}
 
 /// The items a set's record may hold, by direction and then by box (`Set.link`): a record
 /// holds an item only parallel to it within the angle, `1 − |cos|` within it and its band
@@ -625,12 +712,14 @@ fn Set(comptime Kind: type) type {
             defer candidates.deinit(allocator);
             var tied: std.ArrayList(u32) = .empty;
             defer tied.deinit(allocator);
+            var scratch: Scratch = .{};
+            defer scratch.deinit(allocator);
             var lo: usize = 0;
             while (lo < n) {
                 var hi = lo + 1;
                 while (hi < n and root[members[hi]] == root[members[lo]]) hi += 1;
                 if (hi - lo > 1) {
-                    decided[root[members[lo]]] = switch (try decideGroup(allocator, tol, items, own, members[lo..hi], &candidates, &tied)) {
+                    decided[root[members[lo]]] = switch (try decideGroup(allocator, tol, items, own, members[lo..hi], &candidates, &tied, &scratch)) {
                         .separate => null,
                         .one => |record| record,
                         .refused => |at| return refuse(out, at),
@@ -722,13 +811,34 @@ fn Set(comptime Kind: type) type {
         /// The group's one record; separate where no member's record holds the whole group
         /// (each member keeps its own); refused where the choice hangs on a comparison at
         /// the tolerance to rounding, or the record a tie names does not hold the group.
-        fn decideGroup(allocator: std.mem.Allocator, tol: Tolerance, items: []const Item, own: []const Record, members: []const u32, candidates: *std.ArrayList(Candidate), tied: *std.ArrayList(u32)) Error!Decision {
+        fn decideGroup(allocator: std.mem.Allocator, tol: Tolerance, items: []const Item, own: []const Record, members: []const u32, candidates: *std.ArrayList(Candidate), tied: *std.ArrayList(u32), scratch: *Scratch) Error!Decision {
             candidates.clearRetainingCapacity();
             for (members) |c| try candidates.append(allocator, measure(tol, items, own, members, c, own[c]));
-            // The nearest of the members' records holding the group
+            // The nearest of the members' records holding the group (`Kind.rank`: for lines
+            // `canonical.rankLines`, the one owner with `simplify.hold`), over the group's
+            // stretch, and whether another as near by every measure is another record: a
+            // tie no measure breaks, never the one asked first (the least member's, the
+            // audit of 2026-12-14, S16)
             var nearest: ?Candidate = null;
+            var ends: Kind.Span = undefined;
+            var alike = false;
             for (candidates.items) |c| {
-                if (c.verdict == .same and (nearest == null or c.stray < nearest.?.stray)) nearest = c;
+                if (c.verdict != .same) continue;
+                const n = nearest orelse {
+                    nearest = c;
+                    ends = try Kind.span(allocator, scratch, tol, items, members, own[c.member]);
+                    continue;
+                };
+                switch (Kind.rank(own[c.member], c.stray, own[n.member], n.stray, ends)) {
+                    .nearer => {
+                        nearest = c;
+                        alike = false;
+                    },
+                    // At the same feet the place is one, but which member's record (its
+                    // origin, its way) is the order's: the record the tie names stands
+                    .tied, .same_place => alike = alike or !std.meta.eql(own[c.member], own[n.member]),
+                    .farther => {},
+                }
             }
             const best = nearest orelse {
                 for (candidates.items) |c| switch (c.verdict) {
@@ -753,19 +863,22 @@ fn Set(comptime Kind: type) type {
             }
             const second = other orelse return .{ .one = own[best.member] };
             // Records one to rounding put the group in one place whichever it takes: no tie
-            // of two, the nearest member's (as `simplify.hold` takes the nearest record; the
-            // least member's before, the audit of 2026-12-14, S16)
-            for (tied.items) |m| {
-                if (!Kind.same(tol, items, members, own[best.member], own[m])) break;
-            } else return .{ .one = own[best.member] };
+            // of two, the nearest member's, where it is the one nearest (as `simplify.hold`
+            // takes the nearest record)
+            if (!alike) {
+                for (tied.items) |m| {
+                    if (!Kind.same(tol, items, members, own[best.member], own[m], ends)) break;
+                } else return .{ .one = own[best.member] };
+            }
             // A tie no measure breaks: the record it names, which must hold the group as a
             // member's does
-            const named = try Kind.tie(allocator, tol, items, members, tied.items, own[best.member]);
+            const apart = canonical.Comparison.distance(second.stray, best.stray, @max(second.stray, best.stray));
+            const named = try Kind.tie(allocator, scratch, tol, items, members, tied.items, own[best.member], ends) orelse return .{ .refused = apart };
             const held = measure(tol, items, own, members, best.member, named);
             return switch (held.verdict) {
                 .same => .{ .one = named },
                 .at_tolerance => |at| .{ .refused = at },
-                .apart => .{ .refused = canonical.Comparison.distance(second.stray, best.stray, @max(second.stray, best.stray)) },
+                .apart => .{ .refused = apart },
             };
         }
     };

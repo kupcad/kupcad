@@ -561,7 +561,7 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
     const ends = [2]vec.Vec3{ body.point(chain.vertices.items[lo]), body.point(chain.vertices.items[hi]) };
     var nearest = holding.items[0];
     var alike: ?Holding = null;
-    for (holding.items[1..]) |h| switch (canonical.rankLines(lineOf(body, h.curve), h.off, lineOf(body, nearest.curve), nearest.off, ends)) {
+    for (holding.items[1..]) |h| switch (canonical.rankLines(lineOf(body, h.curve), h.off.height, lineOf(body, nearest.curve), nearest.off.height, ends)) {
         .nearer => {
             nearest = h;
             alike = null;

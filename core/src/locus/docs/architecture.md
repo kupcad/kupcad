@@ -340,8 +340,14 @@ stretch's ends' distances from the line; two alike by both at the same feet are 
 at other feet a tie, the line through the ends as for two lines tied (a strict `<` kept the
 one asked first, S2, S3). "One line over a stretch" is `canonical.oneLineOver` for both.
 `hold` asks every record whose holding is at the tolerance to rounding, not the one that
-may lie nearest alone (S1), and the interner's set keeps the nearest member's record of
-records one to rounding, not the least member's (S16).
+may lie nearest alone (S1). The interner's set ranks its members' records by the same owner
+(the farthest point's distance, then the group's farthest ends' distances): the nearest
+member's record of records one to rounding where one is nearest, and where two members'
+records are as near by every measure and are two records (at the same feet too: two origins,
+two ways) the line the tie names, through the group's farthest ends, its direction's first
+non-zero component positive (`canonical.unoriented`), the middle plane for planes, never
+the least member's nor the first asked (S16, Leo 2026-12-15); pairs of ends exactly as far
+apart stand at each side's middle, as site 33's tied ends.
 Edge–face's pave on the face (`paveOnFace`) asks an edge's paves nearest first, those as near
 to rounding as one set: two on the face are both where the edge meets it and both are found
 on it, three are refused `at_tolerance`; asked in the order the paves were added, a strict
@@ -543,9 +549,13 @@ within the zone), the links are joined into groups (as OCCT's
 each group's record is decided once with every member held: of the members' records that
 hold the whole group the one nearest it (the least largest distance); two or more as near to
 the rounding at the largest coordinate the tolerance takes (`canonical.tieToRounding`) that
-are one record to that rounding over the group (every exactly collinear or coplanar group),
-the least member's, the group in one place whichever it takes; two records as near, a tie no measure breaks, the record the tie names: the
-line through the group's two farthest ends (site 32's rule, D28; OCCT's `MergeSubSeq`), the
+are one record to that rounding over the group, the nearest's, the group in one place
+whichever it takes, where one is nearest by `canonical.rankLines` (lines; planes by the
+distance alone); two records as near, to rounding apart or exactly by every measure (every
+exactly collinear or coplanar group of members' records not one record), a tie no measure
+breaks, the record the tie names: the line through the group's two farthest ends, pairs
+exactly as long at each side's middle, its way `canonical.unoriented` (site 32's rule, D28;
+OCCT's `MergeSubSeq`; S16, the least member's before), the
 middle plane (the tied normals summed the nearest's way, through the corners' centroid,
 summed correctly rounded; D28's third exception), refused `at_tolerance` where it does not
 hold the group; a group no member's record holds whole keeps each member's own, as OCCT

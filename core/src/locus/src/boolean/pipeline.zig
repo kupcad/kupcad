@@ -1324,7 +1324,7 @@ const Provenance = struct {
         var alike = false;
         for (further) |s| {
             const off = self.offFaces(s.source.operand, s.source.edge, vertices);
-            switch (canonical.rankLines(self.edgeLine(s.source.operand, s.source.edge), off, self.edgeLine(nearest.operand, nearest.edge), near, ends)) {
+            switch (canonical.rankLines(self.edgeLine(s.source.operand, s.source.edge), off.height, self.edgeLine(nearest.operand, nearest.edge), near.height, ends)) {
                 .nearer => {
                     nearest = s.source;
                     near = off;
@@ -2075,17 +2075,12 @@ const Provenance = struct {
         }
 
         /// The plane halfway between the extremes: the normals of each summed and the two
-        /// summed, the first non-zero component made positive, through the middle of the
-        /// extremes' feet (each averaged).
+        /// summed, the first non-zero component made positive (`canonical.unoriented`),
+        /// through the middle of the extremes' feet (each averaged).
         fn middle(e: Extremes) ?surfaces.Plane {
             const lo = vec.normalized(e.normals[0]) orelse return null;
             const hi = vec.normalized(e.normals[1]) orelse return null;
-            var normal = vec.normalized(vec.add(lo, hi)) orelse return null;
-            for (normal) |c| {
-                if (c == 0) continue;
-                if (c < 0) normal = vec.neg(normal);
-                break;
-            }
+            const normal = canonical.unoriented(vec.normalized(vec.add(lo, hi)) orelse return null);
             const feet = vec.add(vec.scale(e.feet[0], 1 / e.counts[0]), vec.scale(e.feet[1], 1 / e.counts[1]));
             return .{ .frame = .fromAxis(vec.scale(feet, 0.5), normal) };
         }
