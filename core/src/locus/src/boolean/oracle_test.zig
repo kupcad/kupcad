@@ -100,39 +100,9 @@ pub const OVERLAY_SEED_TAG: u64 = 2;
 /// their fix, by the seed each is reordered by (the hash of its inputs, `test_reorder`'s
 /// `bodiesSeed` and `edgesSeed`): each a find of 2026-12-14, its outcome depending on the
 /// order its inputs are given in. Kept out of that oracle alone; every other oracle still
-/// runs them.
-const REORDERED_LEFT_OUT = [_]u64{
-    // find: the island family (overlay_test.zig, "an island beside a circle…"), 52 of its
-    // 168 arrangements (the islands' arcs ending at their extremes or lattice points, every
-    // case, every quarter turn): made either way with the same counts (10 vertices, 10
-    // edges, 5 faces) and labels, one island's two vertices at other quarter points of its
-    // circle (0.354 apart, a quarter of its radius 0.25 times √2): the lone island is four
-    // smooth arcs, and which of its smooth vertices `joinAtSmooth` joins and which stay
-    // follows the order the arcs are given in (the rings started elsewhere or in another
-    // order). Suspected: `joinAtSmooth`, the smooth vertices visited by index (the audit's
-    // K6, the seam of the arc given first)
-    220461990627041078,   257033689282398475,   629546740169058976,   1844676530082017063,
-    1854954008014168248,  1878371413816604438,  1933084315064656872,  2072810462949213376,
-    2531353090953386469,  2651531670598290112,  2764324944954532386,  3419436910035315541,
-    3754643954221341255,  3916076769551314989,  4490488301832153923,  5026684684856263943,
-    5508416461757265580,  5584056803165026416,  5613077455016200743,  5668673928829828766,
-    6024264405393635726,  6310103191767412563,  6452812495638899244,  6834225599287778006,
-    6928415389860218109,  7254734831956351790,  7314285432124095114,  7437499175846298886,
-    7794745835586335695,  7907894434353297421,  8210159922281907971,  8409191973010529906,
-    8589769333379270615,  9394291374034209591,  9692390202408326922,  9772291274728202494,
-    10125375271820878353, 11698608374050834635, 12270773528062706846, 12375048059202557342,
-    12390079203421475707, 12455856532327677485, 13043668477922403166, 13940626263173379271,
-    15676966933535499546, 16107714914048071604, 16410009623369176076, 16502022703497729000,
-    16627066120396443946, 16694282529805657854, 17560051403166864408, 18172100810927440411,
-    // find: the fuzz replay jm (fuzz_test.zig's finds of 2026-11-13 and the replay file):
-    // one input's circle given twice, either way round, its halves' ends 4e-16 apart,
-    // another input's arcs along it; with the inputs in the order { 1, 0 } and the copies
-    // and the other circle split in quarters, made with 22 plain vertices, 36 edges and 15
-    // faces against 21, 35 and 15 as given. Suspected: `plainWhereMore` (a vertex welded of
-    // more than one arc arriving and one leaving is plain), so a whole circle's split
-    // decides whether a smooth vertex is a plain one (K6)
-    17526674904378429050,
-};
+/// runs them. None since the audit of 2026-12-14's step 3 (the island family and jm's
+/// replay: which smooth vertices a circle keeps, `Overlay.keptOnRuns`, `pairedAt`).
+const REORDERED_LEFT_OUT = [_]u64{};
 /// Whether a reordered move's find is printed and the run goes on (`reorderedFind`), to
 /// list a run's every find; off, the first fails the test.
 const REORDERED_COLLECT = false;

@@ -3523,8 +3523,8 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // twice, either way round, its halves' ends 4e-16 apart, another input's arc along
         // it past the east ends: smooth at each copy's bits, the ends welded into one
         // smooth vertex of four halves, never joined and cutting nothing, and the arc lay
-        // over the pieces either side of it, the map not planar (a vertex welded of more
-        // than one arc arriving and one leaving is plain, `Overlay.plainWhereMore`)
+        // over the pieces either side of it, the map not planar (the copies' arcs at such a
+        // vertex pair by sense and sweep and are joined, `Overlay.pairedAt`)
         "overlay 2 2 0 12 1 1 0 0 0 0 12 1 2 0 0 1 2 0 7 1 5 2 0 0 1 8 11 1 1 12 2 1 7 6 6 11 0 7 18 19 7 7 17 1 21 3 8 13 0 3 1 0 1 1 3 0 4 0 1 1 3 1 4 3 1 3 0 1 2 3 1 1 2 0",
     };
     for (finds) |line| {

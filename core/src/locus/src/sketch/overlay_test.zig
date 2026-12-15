@@ -5,6 +5,7 @@
 const std = @import("std");
 const testing = std.testing;
 const talloc = @import("../test_alloc.zig");
+const test_reorder = @import("../test_reorder.zig");
 const vec = @import("../math/vec.zig");
 const trig = @import("../math/trig.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
@@ -2995,4 +2996,101 @@ test "overlay: the order about a vertex of curves leaving it nearly along one li
             if (in_place) |p| try testing.expectEqualSlices(u32, p[0..n], order[0..n]) else in_place = order;
         };
     }
+}
+
+/// The lone circles of the smooth-run family: a centre off the grid, a radius, and the
+/// numbers of arcs each is given in.
+const LONE_CENTRE: Vec2 = .{ 0.3, 0.2 };
+const LONE_RADIUS: f64 = 1.25;
+const LONE_PARTS = [_]usize{ 2, 3, 4, 8 };
+
+test "overlay: a lone circle given in arcs, started at any of them, either way round, turned by quarters and mirrored, keeps its least and greatest given points as its two vertices (the reordered-inputs oracle's island family)" {
+    talloc.begin();
+    defer talloc.end();
+    // A circle's smooth vertices decide nothing, but a whole circle keeps two, and which
+    // two was the joins' visiting order's: the arcs started elsewhere kept other quarter
+    // points, beside each other one way and apart the other. The run keeps its least
+    // point and its greatest, by x then y (`Overlay.keptOnRuns`), whatever its order
+    var edges: [8]overlay.InputEdge = undefined;
+    for (LONE_PARTS) |parts| for (0..parts) |start| for ([_]bool{ true, false }) |ccw| for (0..QUARTER_TURNS) |quarter| for ([_]bool{ false, true }) |mirrored| {
+        errdefer std.debug.print("{d} arcs, started at {d}, ccw {}, quarter turns {d}, mirrored {}\n", .{ parts, start, ccw, quarter, mirrored });
+        var least: ?Vec2 = null;
+        var greatest: ?Vec2 = null;
+        for (0..parts) |k| {
+            const at = (start + k) % parts;
+            const from = 2 * PI * @as(f64, @floatFromInt(at)) / @as(f64, @floatFromInt(parts));
+            const to = 2 * PI * @as(f64, @floatFromInt((at + 1) % parts)) / @as(f64, @floatFromInt(parts));
+            const a: Vec2 = .{ LONE_CENTRE[0] + LONE_RADIUS * @cos(from), LONE_CENTRE[1] + LONE_RADIUS * @sin(from) };
+            const b: Vec2 = .{ LONE_CENTRE[0] + LONE_RADIUS * @cos(to), LONE_CENTRE[1] + LONE_RADIUS * @sin(to) };
+            const e: overlay.InputEdge = if (ccw) .{ .a = a, .b = b, .arc = .{ .c = LONE_CENTRE, .r = LONE_RADIUS, .ccw = true } } else .{ .a = b, .b = a, .arc = .{ .c = LONE_CENTRE, .r = LONE_RADIUS, .ccw = false } };
+            const m = movedEdge(if (mirrored) mirroredEdge(e) else e, EXTREME_ENDS[quarter], .{ 0, 0 });
+            edges[if (ccw) k else parts - 1 - k] = m;
+            for ([_]Vec2{ m.a, m.b }) |p| {
+                if (least == null or lefterOrLower(p, least.?)) least = p;
+                if (greatest == null or lefterOrLower(greatest.?, p)) greatest = p;
+            }
+        }
+        var o = Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        _ = try o.addInput();
+        for (edges[0..parts]) |e| try o.addEdge(e);
+        try o.run();
+        try expectPlanar(&o);
+        try testing.expectEqual(@as(usize, 2), o.edges.items.len);
+        for (o.edges.items) |e| for ([_]u32{ e.a, e.b }) |v| {
+            const p = o.point(v);
+            try testing.expect(std.meta.eql(p, least.?) or std.meta.eql(p, greatest.?));
+        };
+    };
+}
+
+/// Whether `p` is before `q` by x, then y.
+fn lefterOrLower(p: Vec2, q: Vec2) bool {
+    return p[0] < q[0] or (p[0] == q[0] and p[1] < q[1]);
+}
+
+test "overlay: a circle given twice by one input, either way round, each copy in halves or in quarters, another input along it, is one map however it is split, turned by quarters and mirrored (find jm's replay reordered)" {
+    talloc.begin();
+    defer talloc.end();
+    // The reordered-inputs oracle on jm's replay: split in quarters, the copies' welded
+    // seams were plain vertices where an input's runs met more than once, one at each
+    // quarter point; in halves at two: a vertex and an edge more one way than the other.
+    // The copies' seams on one circle pair by sense and sweep and are joined run by run
+    // (`Overlay.plainWhereMore`, `pairedAt`), so the split decides nothing
+    var copies: [8]overlay.InputEdge = undefined;
+    const circle_ccw: overlay.Arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true };
+    const along = [_]overlay.InputEdge{ .{ .a = .{ -1, 0 }, .b = .{ 0, 1 }, .arc = circle_ccw }, .{ .a = .{ 0, 1 }, .b = .{ -1, 0 } } };
+    for ([_]bool{ false, true }) |same_way| {
+        var reference: ?[3]usize = null;
+        for ([_]usize{ 2, 4 }) |first_parts| for ([_]usize{ 2, 4 }) |second_parts| for (0..QUARTER_TURNS) |quarter| for ([_]bool{ false, true }) |mirrored| {
+            errdefer std.debug.print("same way {}, the copies in {d} and {d} arcs, quarter turns {d}, mirrored {}\n", .{ same_way, first_parts, second_parts, quarter, mirrored });
+            var n: usize = 0;
+            for ([_]usize{ first_parts, second_parts }, [_]bool{ true, same_way }) |parts, ccw| {
+                test_reorder.arrangementCircle(.{ 0, 0 }, 1, parts, ccw, copies[n..][0..parts]);
+                n += parts;
+            }
+            var o = Overlay.init(talloc.allocator(), tol);
+            defer o.deinit();
+            for ([_][]const overlay.InputEdge{ copies[0..n], &along }) |input| {
+                _ = try o.addInput();
+                for (input) |e| try o.addEdge(movedEdge(if (mirrored) mirroredEdge(e) else e, EXTREME_ENDS[quarter], .{ 0, 0 }));
+            }
+            try o.run();
+            try expectPlanar(&o);
+            const counts = [3]usize{ try usedVertices(&o), o.edges.items.len, o.faces.items.len };
+            if (reference) |r| try testing.expectEqual(r, counts) else reference = counts;
+        };
+    }
+}
+
+/// How many vertices of `o` an edge ends at.
+fn usedVertices(o: *const Overlay) !usize {
+    const used = try talloc.allocator().alloc(bool, o.points.items.len);
+    defer talloc.allocator().free(used);
+    @memset(used, false);
+    for (o.edges.items) |e| {
+        used[e.a] = true;
+        used[e.b] = true;
+    }
+    return std.mem.count(bool, used, &.{true});
 }
