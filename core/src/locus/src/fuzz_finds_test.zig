@@ -2393,6 +2393,72 @@ const KC_LENS_HALVES = [_]f64{ 2e-3, 3e-3, 3.3e-3, 3.6e-3, 4e-3, 1e-2 };
 /// from its chord by the zone to rounding, one either side.
 const KC_LENS_EQUAL_RADII = [_]f64{ 1, 0.7, 2.5 };
 
+/// Find ke (the locus session on 69e5705e, run 28623, the reordered-inputs oracle): a sheet
+/// grown 2e-5 with round joins, the band's three rings at the sheet's corner (2, 2), reduced
+/// from its 138 (`KE_ARRANGEMENT`, one input as the offset gives them): a join's pie of
+/// radius 2e-5 about the corner, a sweep of the arc about (2, 1) of radius 1 through the
+/// corner, between it and radius 0.99998 (so the pie's circle touches that inner arc
+/// outside, at (2, 1.99998)), and a sweep of the arc about (2.5, 1.5) whose outer arc cuts
+/// the pie's. The pie's end at −149° lies 0.986 zones off the inner arc's circle and cuts
+/// it; its other end is welded with the inner arc's, 0.32 zones from the touch. From that
+/// vertex the inner arc's piece, 2.3 zones long, ends a zone above its circle, and the
+/// pie's piece to the cut ends on its own: read on their circles they left the other way
+/// round from their ends, a map of genus one (Euler's count 0 for one component), and the
+/// labels' spanning tree went by the inputs' order (refused `edge_too_short` reordered,
+/// made as given). Each piece lies within the zone of its chord, read as its chord since
+/// find kc's fix (`overlay.oneToZone`, `orderAbout`).
+const KE_ARRANGEMENT = [1][]const overlay_mod.InputEdge{&.{
+    .{ .a = .{ 2, 2 }, .b = .{ 1.9999828501414858, 1.9999897100848913 } },
+    .{ .a = .{ 1.9999828501414858, 1.9999897100848913 }, .b = .{ 2.0000063245553203, 1.999981026334039 }, .arc = .{ .c = .{ 2, 2 }, .r = 0.00002, .ccw = true } },
+    .{ .a = .{ 2.0000063245553203, 1.999981026334039 }, .b = .{ 2, 2 } },
+    .{ .a = .{ 2, 2 }, .b = .{ 1.999985857864376, 2.000014142135624 } },
+    .{ .a = .{ 1.999985857864376, 2.000014142135624 }, .b = .{ 1.8877281585213157, 1.8537675462836414 }, .arc = .{ .c = .{ 2.5, 1.5 }, .r = 0.7071267811865476, .ccw = true } },
+    .{ .a = .{ 1.8877281585213157, 1.8537675462836414 }, .b = .{ 1.8877454756943541, 1.8537575405094096 } },
+    .{ .a = .{ 1.8877454756943541, 1.8537575405094096 }, .b = .{ 2, 2 }, .arc = .{ .c = .{ 2.5, 1.5 }, .r = 0.7071067811865476, .ccw = false } },
+    .{ .a = .{ 1.8108330374954416, 1.9819449375075977 }, .b = .{ 1.8108368208346917, 1.9819252986088471 } },
+    .{ .a = .{ 1.8108368208346917, 1.9819252986088471 }, .b = .{ 2, 1.9999799999999999 }, .arc = .{ .c = .{ 2, 1 }, .r = 0.99998, .ccw = false } },
+    .{ .a = .{ 2, 1.9999799999999999 }, .b = .{ 2, 2 } },
+    .{ .a = .{ 2, 2 }, .b = .{ 1.8108330374954416, 1.9819449375075977 }, .arc = .{ .c = .{ 2, 1 }, .r = 1, .ccw = true } },
+}};
+/// Find ke's family: ke's three rings rebuilt about `KE_CORNER` (the band's width and the
+/// pie's radius `KE_WIDTH`), the swept arc of each of `KE_RADII` through the corner, its
+/// centre below it, swept `KE_SWEEP_LENGTH` along it (`KE_SWEEP_MOST` rad at most), its
+/// band inside it (the pie's circle touching the band's arc outside, ke's) or outside it
+/// (touching inside, the pie turned up); the pie's far end `KE_OFF_ZONES` zones off the
+/// band's arc's circle, just inside the zone and just outside it, and its near end
+/// `KE_PIE_NEAR` off the touch's direction (ke's −71.6°: welded with the band's end); the
+/// cutting sweep about the corner moved by `KE_CUTTER_CENTRE` (mirrored up for the inside
+/// touch), from the corner's radius `KE_CUTTER_SPAN` rad on. One input, as the offset
+/// gives them, or one each; in the kc families' frames, reordered.
+const KE_CORNER: Vec2 = .{ 2, 2 };
+const KE_WIDTH: f64 = 2e-5;
+const KE_RADII = [_]f64{ 1, 0.25, 4 };
+const KE_SWEEP_LENGTH: f64 = 0.19;
+const KE_SWEEP_MOST: f64 = 0.6;
+const KE_OFF_ZONES = [_]f64{ 0.5, 0.9, 0.986, 1.02, 1.1, 1.5 };
+const KE_PIE_NEAR: f64 = 0.3217505543966422;
+const KE_CUTTER_CENTRE: Vec2 = .{ 0.5, -0.5 };
+const KE_CUTTER_SPAN: f64 = std.math.pi / 12.0;
+/// The nesting's two readings (find ke's fix, its review): a face `KE_NEST_SQUARE` across
+/// from the origin; an island whose top is an arc of `KE_NEST_RADIUS` bowing the zone from
+/// its chord to rounding, the chord at `KE_NEST_AT` (so its outer boundary is a hole of the
+/// face with that arc on top), its bottom `KE_NEST_DROP` below; and a second island east of
+/// it, its leftmost vertex `KE_NEST_EAST` east of the arc's end and half a zone over the
+/// chord, so its ray passes between the chord and the arc. Read on its circle the ray meets
+/// the first island's hole, read as its chord the face's side: one face either way. The
+/// second island's other corners `KE_NEST_ISLAND` east of its leftmost, half that either side.
+const KE_NEST_SQUARE: f64 = 4;
+const KE_NEST_AT: Vec2 = .{ 2, 2 };
+const KE_NEST_RADIUS: f64 = 0.5;
+const KE_NEST_DROP: f64 = 0.3;
+const KE_NEST_EAST: f64 = 1e-3;
+const KE_NEST_ISLAND: f64 = 0.2;
+/// The nesting's two readings tested on its cycles alone (`overlay_mod.nestCycles`): the
+/// frames it is read in, each a shift with or without a mirror across the chord's line
+/// (which keeps the ray between the chord and the arc), and the turns of each cycle's start.
+const KE_NEST_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
+const KE_NEST_STARTS = [_]usize{ 0, 1, 2 };
+
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
     // overlay_test.zig's case: a region whose dents meet at a vertex a rounding above
     // y = −0.5, a sliver touching it there, and a second input whose leftmost vertex lies
@@ -10086,5 +10152,236 @@ test "Fuzz overlay: two equal circles whose lens pieces each bow from their chor
         errdefer std.debug.print("radius {d}, ccw {}\n", .{ r, ccw });
         try testing.expectEqual(@as(usize, 2), at_zone);
         for (KC_REORDER_SEEDS) |seed| try oracle.expectReorderedArrangement(tol, 0, &all, &o, null, seed);
+    };
+}
+
+test "Fuzz overlay: a round join's pie touching outside the band of an arc through its corner, its far end a zone off the band's circle cutting it, is one planar map labelled by its inputs, reordered (find ke)" {
+    // From the vertex where the pie's end and the band's welded, the band's piece ending a
+    // zone above its circle and the pie's piece ending on its own were read on their
+    // circles, the other way round from their ends: a map of genus one, labelled by the
+    // inputs' order
+    talloc.begin();
+    defer talloc.end();
+    try expectOverlayOracle(&KE_ARRANGEMENT);
+    var o = overlay_mod.Overlay.init(talloc.allocator(), tol);
+    defer o.deinit();
+    for (KE_ARRANGEMENT) |input| {
+        _ = try o.addInput();
+        for (input) |e| try o.addEdge(e);
+    }
+    try o.run();
+    for (KC_REORDER_SEEDS) |seed| try oracle.expectReorderedArrangement(tol, 0, &KE_ARRANGEMENT, &o, null, seed);
+}
+
+/// `ring` run the other way where its area is negative, so its region is on its left.
+fn keOriented(ring: []overlay_mod.InputEdge) void {
+    var twice: f64 = 0;
+    for (ring) |e| twice += greenTerm(e, ring[0].a);
+    if (twice > 0) return;
+    std.mem.reverse(overlay_mod.InputEdge, ring);
+    for (ring) |*e| {
+        e.* = .{ .a = e.b, .b = e.a, .arc = if (e.arc) |a| .{ .c = a.c, .r = a.r, .ccw = !a.ccw } else null };
+    }
+}
+
+/// Find ke's family's three rings into `edges`: the band of the arc of radius `r` through
+/// `KE_CORNER` inside it (`inside`, the pie touching it outside) or outside it, the pie's
+/// far end `off_zones` zones off the band's arc's circle, and the cutting sweep; one input,
+/// or one each where `split`.
+fn keInputs(r: f64, inside: bool, off_zones: f64, split: bool, edges: *[11]overlay_mod.InputEdge) [3][]const overlay_mod.InputEdge {
+    const p = KE_CORNER;
+    const d = KE_WIDTH;
+    // +1 where the band and the pie lie below the corner (ke's), −1 above it
+    const down: f64 = if (inside) 1 else -1;
+    const c: Vec2 = .{ p[0], p[1] - r };
+    const band_r = r - down * d;
+    // The band's arc's far end, west of the corner
+    const turned = @min(KE_SWEEP_LENGTH / r, KE_SWEEP_MOST);
+    const u: Vec2 = .{ -@sin(turned), @cos(turned) };
+    const far = vec.addScaled2(c, u, r);
+    const far_band = vec.addScaled2(c, u, band_r);
+    const near_band: Vec2 = .{ p[0], p[1] - down * d };
+    edges[0] = .{ .a = far, .b = far_band };
+    edges[1] = .{ .a = far_band, .b = near_band, .arc = .{ .c = c, .r = band_r, .ccw = false } };
+    edges[2] = .{ .a = near_band, .b = p };
+    edges[3] = .{ .a = p, .b = far, .arc = .{ .c = c, .r = r, .ccw = true } };
+    keOriented(edges[0..4]);
+    // The pie: its far end where its circle lies `off_zones` zones off the band's arc's,
+    // west of the touch; its near end `KE_PIE_NEAR` east of the touch's direction
+    const want = band_r + down * off_zones * tol.zone;
+    const sine = (want * want - r * r - d * d) / (2 * r * d);
+    const far_angle = -down * std.math.pi - std.math.asin(sine);
+    const near_angle = down * (KE_PIE_NEAR - std.math.pi / 2.0);
+    const pie_far = vec.addScaled2(p, .{ @cos(far_angle), @sin(far_angle) }, d);
+    const pie_near = vec.addScaled2(p, .{ @cos(near_angle), @sin(near_angle) }, d);
+    edges[4] = .{ .a = p, .b = pie_far };
+    edges[5] = .{ .a = pie_far, .b = pie_near, .arc = .{ .c = p, .r = d, .ccw = inside } };
+    edges[6] = .{ .a = pie_near, .b = p };
+    keOriented(edges[4..7]);
+    // The cutting sweep, outward from its circle through the corner
+    const cc: Vec2 = .{ p[0] + KE_CUTTER_CENTRE[0], p[1] + down * KE_CUTTER_CENTRE[1] };
+    const cr = vec.length2(KE_CUTTER_CENTRE);
+    const from = vec.scale2(vec.sub2(p, cc), 1 / cr);
+    const turn: Vec2 = .{ @cos(down * KE_CUTTER_SPAN), @sin(down * KE_CUTTER_SPAN) };
+    const to: Vec2 = .{ turn[0] * from[0] - turn[1] * from[1], turn[1] * from[0] + turn[0] * from[1] };
+    const p_out = vec.addScaled2(cc, from, cr + d);
+    const to_in = vec.addScaled2(cc, to, cr);
+    const to_out = vec.addScaled2(cc, to, cr + d);
+    edges[7] = .{ .a = p, .b = p_out };
+    edges[8] = .{ .a = p_out, .b = to_out, .arc = .{ .c = cc, .r = cr + d, .ccw = inside } };
+    edges[9] = .{ .a = to_out, .b = to_in };
+    edges[10] = .{ .a = to_in, .b = p, .arc = .{ .c = cc, .r = cr, .ccw = !inside } };
+    keOriented(edges[7..11]);
+    return if (split) .{ edges[0..4], edges[4..7], edges[7..11] } else .{ edges[0..11], edges[11..11], edges[11..11] };
+}
+
+test "Fuzz overlay: a round join's pie touching the band of an arc through its corner outside or inside, of radii 0.25 to 4, its far end just inside or outside the zone of the band's circle, one input or three, in every frame, reordered, is one planar map labelled by its inputs (find ke's family)" {
+    talloc.begin();
+    defer talloc.end();
+    var edges: [11]overlay_mod.InputEdge = undefined;
+    for (KE_RADII) |r| for ([_]bool{ true, false }) |inside| for (KE_OFF_ZONES) |off| for ([_]bool{ false, true }) |split| {
+        const all = keInputs(r, inside, off, split, &edges);
+        const inputs = if (split) all[0..3] else all[0..1];
+        var reference: ?[3]usize = null;
+        for ([_]bool{ false, true }) |mirrored| for (0..KC_TURNS + 1) |t| for (KC_SHIFTS) |at| {
+            const turn = if (t == KC_TURNS) KC_ODD_TURN else @as(f64, @floatFromInt(t)) * std.math.pi / 12;
+            errdefer std.debug.print("radius {d}, inside {}, {d} zones off, split {}, mirrored {}, turn {d}, at {any}\n", .{ r, inside, off, split, mirrored, turn, at });
+            const counts = try iuCounts(inputs, .{ .mirrored = mirrored, .turn = .{ @cos(turn), @sin(turn) }, .at = at });
+            if (reference) |ref| try testing.expectEqual(ref, counts) else reference = counts;
+        };
+        var o = overlay_mod.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        for (inputs) |input| {
+            _ = try o.addInput();
+            for (input) |e| try o.addEdge(e);
+        }
+        try o.run();
+        for (KC_REORDER_SEEDS) |seed| {
+            errdefer std.debug.print("radius {d}, inside {}, {d} zones off, split {}, reorder seed {d}\n", .{ r, inside, off, split, seed });
+            try oracle.expectReorderedArrangement(tol, 0, inputs, &o, null, seed);
+        }
+    };
+}
+
+/// The ends and the arc of the nesting cases' arc: from its west end to its east end over
+/// the chord at `KE_NEST_AT`, bowing up the zone to rounding, counter-clockwise where `ccw`.
+fn keNestArc(ccw: bool) struct { west: Vec2, east: Vec2, arc: overlay_mod.Arc } {
+    const r = KE_NEST_RADIUS;
+    const below = r - tol.zone;
+    const half = @sqrt(r * r - below * below);
+    return .{
+        .west = .{ KE_NEST_AT[0] - half, KE_NEST_AT[1] },
+        .east = .{ KE_NEST_AT[0] + half, KE_NEST_AT[1] },
+        .arc = .{ .c = .{ KE_NEST_AT[0], KE_NEST_AT[1] - below }, .r = r, .ccw = ccw },
+    };
+}
+
+test "Fuzz overlay: an island's hole topped by an arc bowing the zone from its chord to rounding, another island's ray passing between the arc and its chord, nests in the one face either reading, made in every frame, reordered (find ke's fix, the review)" {
+    // Read on its circle the ray met the hole, read as its chord the face: the cycles met
+    // first differed and the hole was refused, though both resolve to the face
+    talloc.begin();
+    defer talloc.end();
+    const top = keNestArc(true);
+    const bottom: Vec2 = .{ KE_NEST_AT[0], KE_NEST_AT[1] - KE_NEST_DROP };
+    const k: Vec2 = .{ top.east[0] + KE_NEST_EAST, KE_NEST_AT[1] + tol.zone / 2 };
+    const square = KE_NEST_SQUARE;
+    const inputs = [3][]const overlay_mod.InputEdge{
+        &.{ .{ .a = .{ 0, 0 }, .b = .{ square, 0 } }, .{ .a = .{ square, 0 }, .b = .{ square, square } }, .{ .a = .{ square, square }, .b = .{ 0, square } }, .{ .a = .{ 0, square }, .b = .{ 0, 0 } } },
+        &.{ .{ .a = bottom, .b = top.east }, .{ .a = top.east, .b = top.west, .arc = top.arc }, .{ .a = top.west, .b = bottom } },
+        &.{ .{ .a = k, .b = .{ k[0] + KE_NEST_ISLAND, k[1] - KE_NEST_ISLAND / 2 } }, .{ .a = .{ k[0] + KE_NEST_ISLAND, k[1] - KE_NEST_ISLAND / 2 }, .b = .{ k[0] + KE_NEST_ISLAND, k[1] + KE_NEST_ISLAND / 2 } }, .{ .a = .{ k[0] + KE_NEST_ISLAND, k[1] + KE_NEST_ISLAND / 2 }, .b = k } },
+    };
+    var reference: ?[3]usize = null;
+    for ([_]bool{ false, true }) |mirrored| for (0..KC_TURNS + 1) |t| for (KC_SHIFTS) |at| {
+        const turn = if (t == KC_TURNS) KC_ODD_TURN else @as(f64, @floatFromInt(t)) * std.math.pi / 12;
+        errdefer std.debug.print("mirrored {}, turn {d}, at {any}\n", .{ mirrored, turn, at });
+        const counts = try iuCounts(&inputs, .{ .mirrored = mirrored, .turn = .{ @cos(turn), @sin(turn) }, .at = at });
+        if (reference) |ref| try testing.expectEqual(ref, counts) else reference = counts;
+    };
+    var o = overlay_mod.Overlay.init(talloc.allocator(), tol);
+    defer o.deinit();
+    for (inputs) |input| {
+        _ = try o.addInput();
+        for (input) |e| try o.addEdge(e);
+    }
+    try o.run();
+    // The arc at the zone of its chord to rounding in place, as the case is built to be
+    var at_zone: usize = 0;
+    for (o.edges.items) |e| {
+        const arc = e.arc orelse continue;
+        at_zone += @intFromBool(overlay_mod.oneToZone(o.point(e.a), o.point(e.b), arc, null, tol.zone, 2 * KE_NEST_RADIUS + vec.length2(KE_NEST_AT)) == .at_tolerance);
+    }
+    try testing.expectEqual(@as(usize, 1), at_zone);
+    for (KC_REORDER_SEEDS) |seed| try oracle.expectReorderedArrangement(tol, 0, &inputs, &o, null, seed);
+}
+
+/// The nesting cases' three cycles as `nestCycles` takes them, into `segments` (`starts`
+/// their bounds): the face's square (cycle 0, counter-clockwise), the arc's cycle (cycle 1:
+/// a hole under it where `hole`, else a face), and the second island's hole (cycle 2), its
+/// leftmost vertex east of the arc's end where `hole`, else between the arc and its chord;
+/// mirrored across the chord's line where `mirrored`, moved by `at`, each cycle started
+/// `start` segments on.
+fn keNestCycles(hole: bool, mirrored: bool, at: Vec2, start: usize, segments: *[10]overlay_mod.Segment, starts: *[4]u32, areas: *[3]f64) void {
+    const top = keNestArc(!hole);
+    const bottom: Vec2 = .{ KE_NEST_AT[0], KE_NEST_AT[1] - KE_NEST_DROP };
+    const k: Vec2 = if (hole) .{ top.east[0] + KE_NEST_EAST, KE_NEST_AT[1] + tol.zone / 2 } else .{ KE_NEST_AT[0], KE_NEST_AT[1] + tol.zone / 2 };
+    const square = KE_NEST_SQUARE;
+    const k1: Vec2 = .{ k[0] + KE_NEST_ISLAND, k[1] + KE_NEST_ISLAND / 2 };
+    const k2: Vec2 = .{ k[0] + KE_NEST_ISLAND, k[1] - KE_NEST_ISLAND / 2 };
+    const arc_cycle = if (hole) [3]overlay_mod.InputEdge{ .{ .a = top.west, .b = top.east, .arc = top.arc }, .{ .a = top.east, .b = bottom }, .{ .a = bottom, .b = top.west } } else [3]overlay_mod.InputEdge{ .{ .a = bottom, .b = top.east }, .{ .a = top.east, .b = top.west, .arc = top.arc }, .{ .a = top.west, .b = bottom } };
+    const cycles = [3][]const overlay_mod.InputEdge{
+        &.{ .{ .a = .{ 0, 0 }, .b = .{ square, 0 } }, .{ .a = .{ square, 0 }, .b = .{ square, square } }, .{ .a = .{ square, square }, .b = .{ 0, square } }, .{ .a = .{ 0, square }, .b = .{ 0, 0 } } },
+        &arc_cycle,
+        &.{ .{ .a = k, .b = k1 }, .{ .a = k1, .b = k2 }, .{ .a = k2, .b = k } },
+    };
+    const place = struct {
+        fn point(p: Vec2, flip: bool, shift: Vec2) Vec2 {
+            const y = if (flip) 2 * KE_NEST_AT[1] - p[1] else p[1];
+            return .{ p[0] + shift[0], y + shift[1] };
+        }
+    }.point;
+    var n: u32 = 0;
+    for (cycles, 0..) |cycle, ci| {
+        starts[ci] = n;
+        const len = cycle.len;
+        for (0..len) |step| {
+            // Mirrored, the cycle runs the other way round, its region still on its left
+            const i = (start + step) % len;
+            const e = if (mirrored) cycle[len - 1 - i] else cycle[i];
+            var seg: overlay_mod.Segment = .{ .a = place(e.a, mirrored, at), .b = place(e.b, mirrored, at), .arc = if (e.arc) |c| .{ .c = place(c.c, mirrored, at), .r = c.r, .ccw = c.ccw } else null, .cycle = @intCast(ci) };
+            if (mirrored) std.mem.swap(Vec2, &seg.a, &seg.b);
+            segments[n] = seg;
+            n += 1;
+        }
+    }
+    starts[3] = n;
+    areas.* = .{ square * square, -1, -1 };
+    if (!hole) areas[1] = 1;
+}
+
+test "Fuzz overlay: a hole's ray passing between an arc bowing the zone from its chord to rounding and the chord nests it by the face each reading resolves to, refused only where the faces differ, mirrored, far out, from every start (find ke's fix, the review)" {
+    talloc.begin();
+    defer talloc.end();
+    var segments: [10]overlay_mod.Segment = undefined;
+    var starts: [4]u32 = undefined;
+    var areas: [3]f64 = undefined;
+    var owner: [3]u32 = undefined;
+    for ([_]bool{ true, false }) |hole| for ([_]bool{ false, true }) |mirrored| for (KE_NEST_SHIFTS) |at| for (KE_NEST_STARTS) |start| {
+        errdefer std.debug.print("hole {}, mirrored {}, at {any}, start {d}\n", .{ hole, mirrored, at, start });
+        keNestCycles(hole, mirrored, at, start, &segments, &starts, &areas);
+        // The arc at the zone of its chord to rounding, as the case is built to be
+        for (segments[starts[1]..starts[2]]) |sg| if (sg.arc) |arc| {
+            const size = 2 * KE_NEST_RADIUS + vec.length2(vec.addScaled2(KE_NEST_AT, at, 1));
+            try testing.expect(overlay_mod.oneToZone(sg.a, sg.b, arc, null, tol.zone, size) == .at_tolerance);
+        };
+        const nested = overlay_mod.nestCycles(talloc.allocator(), &segments, &starts, &areas, tol.zone, 0, &owner);
+        if (hole) {
+            // Under the arc's hole on its circle, beside it as a chord: the face's either way
+            try nested;
+            try testing.expectEqual(@as(u32, 0), owner[2]);
+            try testing.expectEqual(@as(u32, 0), owner[1]);
+        } else {
+            // Inside the arc's face on its circle, in the square's as a chord
+            try testing.expectError(error.ReadingsDiffer, nested);
+        }
     };
 }

@@ -2733,7 +2733,10 @@ pub const Overlay = struct {
         starts[n] = @intCast(self.cycle_halves.items.len);
         const owner = try allocator.alloc(u32, n);
         defer allocator.free(owner);
-        try nestCycles(allocator, segments, starts, areas, self.tol.zone, self.source_size, owner);
+        nestCycles(allocator, segments, starts, areas, self.tol.zone, self.source_size, owner) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.AtTolerance, error.ReadingsDiffer => error.AtTolerance,
+        };
         for (self.cycles.items, owner) |*c, within| {
             if (c.area > 0) continue;
             c.face = if (within == UNBOUNDED) UNBOUNDED else self.cycles.items[within].face;
@@ -3682,9 +3685,11 @@ pub fn arcCrossings(a: Vec2, b: Vec2, arc: Arc, p: Vec2) bool {
     return odd;
 }
 
-/// What a nesting refuses: memory, and a ray whose crossings have no nearest
-/// (`nearestOf`), D27's `AtTolerance`.
-pub const NestError = error{ OutOfMemory, AtTolerance };
+/// What a nesting refuses: memory; a ray whose crossings have no nearest (`nearestOf`),
+/// D27's `AtTolerance`; and a hole a piece at the zone of its chord to rounding nests in
+/// one face read on its circle and in another read as its chord (`ReadingsDiffer`, D27 too:
+/// `readAsChord`).
+pub const NestError = error{ OutOfMemory, AtTolerance, ReadingsDiffer };
 
 /// A segment of a cycle for `nestCycles`: from `a` to `b`, straight or along `arc`, run
 /// by `cycle` with its region on the left; `beyond` is the cycle on its other side, when
@@ -3722,55 +3727,101 @@ pub fn nestCycles(allocator: std.mem.Allocator, segments: []const Segment, start
     defer allocator.free(parent);
     var search = try NestSearch.init(allocator, if (segments.len > SCAN_MOST) segments else &.{});
     defer search.deinit(allocator);
+    // A piece whose bulge from its chord is the zone to rounding is read both ways, on its
+    // circle and as its chord, as the map's order reads it (`sortAbout`): the hole is
+    // refused only where the two readings nest it otherwise
+    var at_tolerance = false;
+    for (segments) |s| at_tolerance = at_tolerance or (s.arc != null and chordVerdict(s, zone, source_size) == .at_tolerance);
     for (0..n) |i| {
         owner[i] = UNBOUNDED;
         parent[i] = UNBOUNDED;
         if (areas[i] > 0) continue;
-        // The cycle's leftmost point: a vertex, or an arc's west extreme when the arc
-        // bulges past its ends. The point is compared with the crossings as what it is:
-        // a vertex by its own x, an extreme as the arc's own crossing there (its x as a
-        // number is a rounding of `cx − r`, which the exact comparison would put a hair
-        // off the arc's crossing, and the cycle's own segment must be passed, never hit).
-        // An extreme within the zone of the arc's end is that end, as the welding has it:
-        // every edge leaving the vertex crosses the ray there a rounding to either side of
-        // the extreme, and one taken for a hit to its west nests the cycle in its own
-        // region (the overlay fuzz target, 2026-11-12: a circle's west extreme a rounding
-        // below the vertex its half and a lens arc leave, the lens arc's radius rounded to
-        // cross west of it, a component's outer boundary a hole of one of its faces)
-        var v = segments[starts[i]].a;
-        var v_at: Crossing = .{ .point = v[0] };
-        for (segments[starts[i]..starts[i + 1]]) |s| {
-            if (lefter(s.a, v)) {
-                v = s.a;
-                v_at = .{ .point = v[0] };
-            }
-            if (s.arc) |arc| {
-                const west: Vec2 = .{ arc.c[0] - arc.r, arc.c[1] };
-                const at_end = vec.distance2(west, s.a) <= zone or vec.distance2(west, s.b) <= zone;
-                if (!at_end and onArcStrictly(s.a, s.b, arc, west) and lefter(west, v)) {
-                    v = west;
-                    v_at = .{ .arc = .{ .c = arc.c, .r = arc.r, .side = .west } };
-                }
-            }
-        }
-        const nearest = if (segments.len > SCAN_MOST) try search.nearest(allocator, v, v_at, zone, source_size) else try nearestByScan(allocator, segments, v, v_at, zone, source_size);
-        if (nearest) |hit| parent[i] = hit.cycle;
+        parent[i] = try holeParent(allocator, &search, segments, starts, i, zone, source_size, false);
     }
+    for (0..n) |i| owner[i] = ownerOf(parent, areas, i);
+    if (!at_tolerance) return;
+    // Read as chords, each hole's owner the same: compared by the face each resolves to,
+    // never the cycle its ray meets first, which may be another hole of the same face
     for (0..n) |i| {
         if (areas[i] > 0) continue;
-        var within = parent[i];
-        var steps: usize = 0;
-        while (within != UNBOUNDED and areas[within] <= 0) : (steps += 1) {
-            // A chain of holes reaches further left each step and cannot loop; bounded all
-            // the same, so that no input can make this spin
-            if (steps > n) {
-                within = UNBOUNDED;
-                break;
-            }
-            within = parent[within];
-        }
-        owner[i] = within;
+        parent[i] = try holeParent(allocator, &search, segments, starts, i, zone, source_size, true);
     }
+    for (0..n) |i| if (ownerOf(parent, areas, i) != owner[i]) return error.ReadingsDiffer;
+}
+
+/// The counter-clockwise cycle clockwise cycle `i` lies in by `parent` (each hole's cycle
+/// its ray meets first, `holeParent`), followed through holes to a face, `UNBOUNDED` for a
+/// hole of the plane and for a counter-clockwise cycle (`nestCycles`).
+fn ownerOf(parent: []const u32, areas: []const f64, i: usize) u32 {
+    if (areas[i] > 0) return UNBOUNDED;
+    var within = parent[i];
+    var steps: usize = 0;
+    while (within != UNBOUNDED and areas[within] <= 0) : (steps += 1) {
+        // A chain of holes reaches further left each step and cannot loop; bounded all
+        // the same, so that no input can make this spin
+        if (steps > parent.len) return UNBOUNDED;
+        within = parent[within];
+    }
+    return within;
+}
+
+/// The cycle the ray from clockwise cycle `i`'s leftmost point first meets has its region
+/// (`nestCycles`), `UNBOUNDED` for none: each piece read as the map's order reads it, on
+/// its circle or as its chord (`readAsChord`), a piece at the zone of its chord to
+/// rounding as its chord where `chord_at_tolerance`.
+fn holeParent(allocator: std.mem.Allocator, search: *NestSearch, segments: []const Segment, starts: []const u32, i: usize, zone: f64, source_size: f64, chord_at_tolerance: bool) NestError!u32 {
+    // The cycle's leftmost point: a vertex, or an arc's west extreme when the arc
+    // bulges past its ends. The point is compared with the crossings as what it is:
+    // a vertex by its own x, an extreme as the arc's own crossing there (its x as a
+    // number is a rounding of `cx − r`, which the exact comparison would put a hair
+    // off the arc's crossing, and the cycle's own segment must be passed, never hit).
+    // An extreme within the zone of the arc's end is that end, as the welding has it:
+    // every edge leaving the vertex crosses the ray there a rounding to either side of
+    // the extreme, and one taken for a hit to its west nests the cycle in its own
+    // region (the overlay fuzz target, 2026-11-12: a circle's west extreme a rounding
+    // below the vertex its half and a lens arc leave, the lens arc's radius rounded to
+    // cross west of it, a component's outer boundary a hole of one of its faces)
+    var v = segments[starts[i]].a;
+    var v_at: Crossing = .{ .point = v[0] };
+    for (segments[starts[i]..starts[i + 1]]) |s| {
+        if (lefter(s.a, v)) {
+            v = s.a;
+            v_at = .{ .point = v[0] };
+        }
+        if (s.arc) |arc| if (!readAsChord(s, zone, source_size, chord_at_tolerance)) {
+            const west: Vec2 = .{ arc.c[0] - arc.r, arc.c[1] };
+            const at_end = vec.distance2(west, s.a) <= zone or vec.distance2(west, s.b) <= zone;
+            if (!at_end and onArcStrictly(s.a, s.b, arc, west) and lefter(west, v)) {
+                v = west;
+                v_at = .{ .arc = .{ .c = arc.c, .r = arc.r, .side = .west } };
+            }
+        };
+    }
+    const nearest = if (segments.len > SCAN_MOST) try search.nearest(allocator, v, v_at, zone, source_size, chord_at_tolerance) else try nearestRead(allocator, segments, v, v_at, zone, source_size, chord_at_tolerance);
+    return if (nearest) |hit| hit.cycle else UNBOUNDED;
+}
+
+/// How a piece of the nesting stands to its chord: `oneToZone`, the equality the map's order
+/// reads a piece as its chord by (`leavingAt`), at the overlay's size (`pieceSize`).
+fn chordVerdict(s: Segment, zone: f64, source_size: f64) canonical.Verdict {
+    return oneToZone(s.a, s.b, s.arc, null, zone, pieceSize(s.a, s.b, s.arc, source_size));
+}
+
+/// Whether the nesting reads segment `s` as its chord, a line between its ends, as the
+/// map's order reads it (`leavingAt`): a line, or an arc within the zone of its chord; at
+/// the zone to rounding as `chord_at_tolerance` says (both readings asked, `nestCycles`).
+/// Read on its stored circle, a piece whose welded end lay half a zone off it crossed a
+/// hole's ray west of the cycle's leftmost vertex where its chord, and the order about its
+/// ends, put it east: a component's outer boundary nested in a sliver face of its own, every
+/// face labelled 0 (find ke's family, the band of an arc touched outside by a join's pie
+/// turned 13π/12).
+fn readAsChord(s: Segment, zone: f64, source_size: f64, chord_at_tolerance: bool) bool {
+    if (s.arc == null) return true;
+    return switch (chordVerdict(s, zone, source_size)) {
+        .same => true,
+        .apart => false,
+        .at_tolerance => chord_at_tolerance,
+    };
 }
 
 /// The nearest crossing of a hole's ray (`nestCycles`), found among the segments nearest
@@ -3823,7 +3874,7 @@ const NestSearch = struct {
 
     /// The hit `consider` keeps for the ray from `v` (`v_at` as the crossings compare it)
     /// to −x, or null when it crosses nothing.
-    fn nearest(self: *NestSearch, allocator: std.mem.Allocator, v: Vec2, v_at: Crossing, zone: f64, source_size: f64) NestError!?Hit {
+    fn nearest(self: *NestSearch, allocator: std.mem.Allocator, v: Vec2, v_at: Crossing, zone: f64, source_size: f64, chord_at_tolerance: bool) NestError!?Hit {
         self.queue.clearRetainingCapacity();
         self.hits.clearRetainingCapacity();
         // The search, and each node and segment it takes from the queue
@@ -3839,7 +3890,7 @@ const NestSearch = struct {
             if (westmost) |w| if (entry.x < west_end and compareCrossings(.{ .point = entry.x }, w, y) < 0) break;
             if (entry.item) {
                 const from = self.hits.items.len;
-                try hitsOf(allocator, self.segments[entry.index], entry.index, v, v_at, zone, &self.hits);
+                try hitsOf(allocator, self.segments[entry.index], entry.index, v, v_at, zone, readAsChord(self.segments[entry.index], zone, source_size, chord_at_tolerance), &self.hits);
                 for (self.hits.items[from..]) |kept| {
                     const hit = kept.hit;
                     if (westmost == null or compareCrossings(hit.at, westmost.?, y) < 0) westmost = hit.at;
@@ -3897,10 +3948,16 @@ const NestSearch = struct {
 /// what `NestSearch.nearest` finds without the scan, taken for a few segments
 /// (`SCAN_MOST`), and by the tests that hold the two alike.
 pub fn nearestByScan(allocator: std.mem.Allocator, segments: []const Segment, v: Vec2, v_at: Crossing, zone: f64, source_size: f64) NestError!?Hit {
+    return nearestRead(allocator, segments, v, v_at, zone, source_size, false);
+}
+
+/// `nearestByScan`, a piece at the zone of its chord to rounding read as its chord where
+/// `chord_at_tolerance` (`readAsChord`).
+fn nearestRead(allocator: std.mem.Allocator, segments: []const Segment, v: Vec2, v_at: Crossing, zone: f64, source_size: f64, chord_at_tolerance: bool) NestError!?Hit {
     var hits: std.ArrayList(NestSearch.Kept) = .empty;
     defer hits.deinit(allocator);
     work.add(.overlay_nest, segments.len);
-    for (segments, 0..) |s, index| try hitsOf(allocator, s, @intCast(index), v, v_at, zone, &hits);
+    for (segments, 0..) |s, index| try hitsOf(allocator, s, @intCast(index), v, v_at, zone, readAsChord(s, zone, source_size, chord_at_tolerance), &hits);
     return nearestOf(hits.items, v[1], zone, source_size);
 }
 
@@ -3909,13 +3966,14 @@ pub fn nearestByScan(allocator: std.mem.Allocator, segments: []const Segment, v:
 pub fn nearestBySearch(allocator: std.mem.Allocator, segments: []const Segment, v: Vec2, v_at: Crossing, zone: f64, source_size: f64) NestError!?Hit {
     var search = try NestSearch.init(allocator, segments);
     defer search.deinit(allocator);
-    return search.nearest(allocator, v, v_at, zone, source_size);
+    return search.nearest(allocator, v, v_at, zone, source_size, false);
 }
 
 /// The crossings of the ray from `v` (`v_at`) to −x that segment `s`, the `index`th,
-/// makes, one per piece it crosses there in their order, onto `out`.
-fn hitsOf(allocator: std.mem.Allocator, s: Segment, index: u32, v: Vec2, v_at: Crossing, zone: f64, out: *std.ArrayList(NestSearch.Kept)) error{OutOfMemory}!void {
-    if (s.arc) |arc| {
+/// makes, one per piece it crosses there in their order, onto `out`: an arc read as its
+/// chord where `chord` (`readAsChord`), its circle kept for the order about its ends.
+fn hitsOf(allocator: std.mem.Allocator, s: Segment, index: u32, v: Vec2, v_at: Crossing, zone: f64, chord: bool, out: *std.ArrayList(NestSearch.Kept)) error{OutOfMemory}!void {
+    if (s.arc) |arc| if (!chord) {
         var pieces = ArcPieces.init(s.a, s.b, arc);
         while (pieces.next()) |piece| {
             // The piece's ends: the arc's own ends, or extremes of its circle (no
@@ -3948,7 +4006,7 @@ fn hitsOf(allocator: std.mem.Allocator, s: Segment, index: u32, v: Vec2, v_at: C
             try out.append(allocator, .{ .segment = index, .hit = .{ .at = where, .up = up, .bend = bend, .top = top, .bottom = bottom, .slot_top = slot_top, .slot_bottom = slot_bottom, .past = past orelse bottom, .slot_past = if (past) |end| slotAt(s, end) else NO_SLOT, .cycle = if (descending) s.cycle else s.beyond, .a = s.a, .b = s.b, .arc = s.arc } });
         }
         return;
-    }
+    };
     if ((s.a[1] > v[1]) == (s.b[1] > v[1])) return;
     const where: Crossing = if (v[1] == s.a[1]) .{ .point = s.a[0] } else if (v[1] == s.b[1]) .{ .point = s.b[0] } else .{ .line = .{ .a = s.a, .b = s.b } };
     if (compareCrossings(where, v_at, v[1]) >= 0) return;
@@ -3956,7 +4014,7 @@ fn hitsOf(allocator: std.mem.Allocator, s: Segment, index: u32, v: Vec2, v_at: C
     const up = if (descending) vec.sub2(s.a, s.b) else vec.sub2(s.b, s.a);
     const top = if (descending) s.a else s.b;
     const bottom = if (descending) s.b else s.a;
-    try out.append(allocator, .{ .segment = index, .hit = .{ .at = where, .up = up, .bend = 0, .top = top, .bottom = bottom, .slot_top = if (descending) s.slot_a else s.slot_b, .slot_bottom = if (descending) s.slot_b else s.slot_a, .cycle = if (descending) s.cycle else s.beyond, .a = s.a, .b = s.b } });
+    try out.append(allocator, .{ .segment = index, .hit = .{ .at = where, .up = up, .bend = 0, .top = top, .bottom = bottom, .slot_top = if (descending) s.slot_a else s.slot_b, .slot_bottom = if (descending) s.slot_b else s.slot_a, .cycle = if (descending) s.cycle else s.beyond, .a = s.a, .b = s.b, .arc = s.arc, .chord = s.arc != null } });
 }
 
 /// Where a segment crosses the ray's height, as the exact predicates compare it
@@ -4033,6 +4091,9 @@ pub const Hit = struct {
     a: Vec2,
     b: Vec2,
     arc: ?Arc = null,
+    /// Whether the nesting read the arc as its chord (`readAsChord`): it leaves its
+    /// vertices so too.
+    chord: bool = false,
 
     /// A vertex the hit's segment leaves, with its slot there.
     const End = struct { at: Vec2, slot: u32 };
@@ -4050,9 +4111,13 @@ pub const Hit = struct {
     fn leavingFrom(self: Hit, at: Vec2, zone: f64, source_size: f64) Leaving {
         // At the size the overlay's order reads the piece at (`Overlay.leavingOf`)
         const size = pieceSize(self.a, self.b, self.arc, source_size);
-        if (sameBits(at, self.a)) return leavingAt(self.a, self.b, self.arc, zone, size);
         const back: ?Arc = if (self.arc) |c| .{ .c = c.c, .r = c.r, .ccw = !c.ccw } else null;
-        return leavingAt(self.b, self.a, back, zone, size);
+        const from_a = sameBits(at, self.a);
+        const from = if (from_a) self.a else self.b;
+        const to = if (from_a) self.b else self.a;
+        const arc = if (from_a) self.arc else back;
+        if (self.chord) return asChord(from, to, arc, zone);
+        return leavingAt(from, to, arc, zone, size);
     }
 };
 

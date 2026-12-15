@@ -278,6 +278,7 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
     overlay_mod.nestCycles(allocator, segments, half_starts, areas, tol.zone, o.source_size, owner) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.AtTolerance => diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "a hole's ray to its face, its crossings within the zone of vertices of the result and no one of them the nearest," }),
+        error.ReadingsDiffer => diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "a hole of the result, nested in one face by an arc bowing the zone from its chord to rounding and in another by that chord," }),
     };
     var n_faces: usize = 0;
     for (0..n_cycles) |ci| {

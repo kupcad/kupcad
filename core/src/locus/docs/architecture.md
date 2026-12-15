@@ -1130,7 +1130,24 @@ round, are one map in every frame (`fuzz_finds_test.zig`, find kc's fix). A tie 
 two pieces at a vertex is not settled by their ends alone: read by the ends against each
 other and by the samples against the other curves there, the pieces' order with their
 opposite continuations was a consistent cyclic order of genus one in place and refused 3e5
-out (kc's first attempt, `endSide`). Two samples within their own rounding of one line through the
+out (kc's first attempt, `endSide`). The nesting's ray reads a piece as the order does,
+as its chord within the zone of it (`readAsChord`, by `oneToZone`; at the zone to rounding
+both ways, the hole refused `at_tolerance` only where the two readings put it in another
+face, `ReadingsDiffer`, as `sortAbout` refuses by the outcome: compared by the cycle each
+ray met first, a hole whose ray met another hole of the same face read on the circle and
+that face read as a chord was refused, one face either way, the review of ke's fix): read on its stored circle, a piece whose welded end lay half a
+zone off it crossed a hole's ray west of the cycle's leftmost vertex where its chord and
+the order about its ends put it east, a component's outer boundary nested in a sliver
+face of its own and every face labelled 0 (find ke's family: the band of an arc touched
+outside by a round join's pie, turned 11π/12 or 13π/12, older than kc). Find ke itself (a
+locus session on 69e5705e, an offset 2e-5 round, refused `edge_too_short` reordered and
+made as given) is kc's class and fixed by kc's rule at its owner (`oneToZone`, read by
+`leavingAt`): a join's pie touching outside the band of an arc through its corner, its
+far end 0.986 zones off the band's circle cutting it, and from the vertex where its other
+end and the band's welded the band's piece (2.3 zones, ending a zone above its circle) and
+the pie's were read on their circles, the other way round from their ends, a map of genus
+one labelled by the inputs' order (not a vertex left uncut: the pieces cross nowhere read
+as their chords). Two samples within their own rounding of one line through the
 vertex leaving it one way are tangent to that rounding, and the one bending further left
 is further round (a line bends none, an arc `1/r` to its side, radii compared exactly;
 two arcs of one radius about different centres by their tangents, the exact turn of the

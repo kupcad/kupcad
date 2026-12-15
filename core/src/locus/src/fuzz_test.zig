@@ -3663,6 +3663,16 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // a map of genus one (two chords to one end by the side each bows to,
         // `overlay.orderAbout`; on 69e5705e it failed too)
         "overlay 3 1 1 6 3 22 8 5 7 5 4 22 8 15 24 4 19 20 4 23 24 3 1 2 0 1 2 1 4 1 1 2 2 1 3 1 1 4 0 0 2 1 5 16 16 7 14 23 7 21 14 2 0 5 1 4 20 7 1 1 0 3 1 1 4 0 1 3 3 0 4 3 0 1 6 6 12 8 10 4 4 4 9 6 24 9 7 11 11 5 9 13 3 2 0 1 1 3 1 2 1 0 2 1 1 3 1 1 2 1 1 2 2 6 9 7 8 9 17 4 8 5 5 4 6 1 1 10 3 3 3 6 2 1 0 4 0 1 2 3 0 1 1 1 4 1 1 2 0 1 2 3 6 13 6 3 23 8 24 21 6 1 2 0 2 1 0 3 0 1",
+        // ke (the locus session on 69e5705e, run 28623, the reordered-inputs oracle): a
+        // sheet of three rings with arcs grown 2e-5 round; at a corner a join's pie touched
+        // outside the band of an arc through the corner, its far end 0.986 zones off the
+        // band's circle cutting it: from the vertex where the pie's other end and the band's
+        // welded, the band's piece (2.3 zones, ending a zone above its circle) and the pie's
+        // were read on their circles, the other way round from their ends, a map of genus
+        // one, labelled by the inputs' order: refused `edge_too_short` reordered, made as
+        // given (each piece within the zone of its chord is read as its chord, kc's
+        // `overlay.oneToZone`; the nesting's ray reads it so too, `overlay.readAsChord`)
+        "chain 3 7 0 2 0 2 1 2 1 4 3 3 3 2 1 4 1 3 3 2 4 2 1 0 1 4 2 2 1 3 6 4 3 2 1 1 1 1 0 0 2 1 3 0 7 2 2 6 1 3 0 0 5 1 0 2 2 3 1 1 3 0 4 4 3 1 1 0 1 1 0 1 3 0 3 4 0 3 4 6 3 1 1 10 0 8",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
