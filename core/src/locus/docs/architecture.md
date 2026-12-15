@@ -1608,17 +1608,17 @@ sliced through its middle; the audit of 2026-12-06, batch 4's open item).
 
 So the seam is the parameterization's point, not the shape's: it lies to +x of the centre
 in every frame, and a turn moves the shape past it. Read back by the overlay (a sheet an
-operand of a boolean or an offset), a vertex joining two arcs of one circle of one input
-and nothing else, at their exact bits (`Overlay.Joint`, smooth: a whole circle's halves'
-ends, an arc split at the seam, an outline's arc given in two), decides nothing. It welds
+operand of a boolean or an offset), a vertex where arcs of one welded circle meet and
+nothing else (`Overlay.Joint`, smooth: a whole circle's halves' ends, an arc split at the
+seam, an outline's arc given in two), decides nothing. It welds
 onto another input's end within the zone of it, after those are welded, never with them
-at their middle; it cuts no edge it lies near and is no contact of two curves
-(`cutAt`, `sameMeeting`); a crossing or a touch on the radius through it is on its arcs
+at their middle; it cuts no edge of another curve it lies near and is no contact of two
+curves (`cutAt`, `sameMeeting`); a crossing or a touch on the radius through it is on its arcs
 (`onGivenArc`) and it gives way to the crossing's vertex within the zone of it, moved
-there (`yieldSmooth`, nothing refused at the zone to rounding: left in place it is joined
-away in the next pass, the map the same); its two arcs are one given edge again at each
-pass where the joined arc does not end where it starts (`joinAtSmooth`), and a smooth
-vertex no operand's feature comes near is the build's to merge, as before. It is no
+there (`yieldSmooth`, nothing refused at the zone to rounding: left in place it is merged
+away once the cuts have settled, the map the same); its edges are one again once the cuts
+have settled (`mergeSmooth`, below), and a smooth vertex no operand's feature comes near
+is the build's to merge, as before. It is no
 vertex of the near-feature rule. A smooth vertex decided as a vertex was where a box's top
 touched W3's two welded discs in the frame that put the seam there: cut onto the box's top
 on the circle, where the touch elsewhere is the overlay's own, midway between the line and
@@ -1661,21 +1661,14 @@ the extrusion and the revolution of that disc and triangle kept a short arc betw
 tip's upright or circle and the seam's, refused `edge_too_short` in place, mirrored in y
 and far out, and made mirrored in x and turned.
 
-A smooth vertex's two arcs are one arc, and an arc turns less than once about its centre
-(or once exactly, ending where it starts: a whole circle, whose halves keep two vertices).
-So the arcs joined at smooth vertices, a run of them, must turn no more than once: along a
-run turning further the outline laps itself, and its vertices are plain, the outline's
-vertices as before (`Overlay.plainAlongLaps`, asked where the smooth ends are told, at the
-input's bits). An arc given in two pieces, 270° and 127° about one centre, was joined at
-the smooth vertex between them into the arc from the first's start to the second's end,
-which is the 37° of the lap: the input's area 3.65 weighed −0.77, a full circle short
-(find il, the nightly of 2026-12-10). The run is walked exactly, by `onArcStrictly` at the
-ends' bits, no angle summed: a run from `s` to `p` turning less than once goes on to `q`
-still less than once where `p` lies within the turn from `s` to `q`; past a full turn
-that turn is the lap, short of `p`. A closed run (an outline round twice in five arcs,
-every vertex smooth) is told the same from whichever arc it is walked, and its vertices
-then cut its pieces over each other as any outline's do. A sheet's runs turn once at most,
-so its seams stay smooth.
+A run of arcs of one circle may lap itself: an arc given in two pieces, 270° and 127°
+about one centre, was joined at the smooth vertex between them into the arc from the
+first's start to the second's end, which is the 37° of the lap, the input's area 3.65
+weighed −0.77, a full circle short (find il, the nightly of 2026-12-10; told then by
+walking each run at the ends' bits, `plainAlongLaps`). No arc is joined before the cuts
+now: each piece of a lapping run is cut at the vertices on it as any outline's are, the
+lap's pieces lie twice with their contributions summed, and two edges merge only at a
+smooth vertex of degree two between them (`mergeSmooth`), which a lap leaves none of.
 
 A crossing or a touch on the radius through a smooth vertex is found by whichever of the
 vertex's two arcs holds it (`onGivenArc`, exact): the radii through the arcs' ends part
@@ -1702,83 +1695,84 @@ is now the same point to the bit whichever is given first and whichever way each
 OCCT's analytic intersector likewise fixes one order for a pair of curve kinds and swaps
 its result (research/occt.md); two circles need no order.
 
-A whole circle with one vertex of its own (cut once, or welded onto another input's end)
-keeps one smooth vertex, its two arcs running from that vertex round to it. That vertex
-stands opposite the circle's own vertex (`joinAtSmooth`), a place the shape decides. Left
-where the input put it, it was whichever of the halves' ends the joins left, which the way
-the circle was given chose: a circle touched inside 3 zones from its west vertex, given
-clockwise, kept its east one, and the inner circle's own west vertex, 1.5 zones from the
-touch and 1.1e-10 inside the outer circle, cut nothing; the two pieces leaving the touch
-never parted by the zone, a half circle and a piece 1.5e-5 long, their chords read 1e-3 and
-7.5e-6 along put them in the wrong order about the touch, and the map had no face. Given
-counter-clockwise it kept its west vertex and was right (find iw, iu's family, 2026-12-11).
-Reading both pieces at one reach mended that frame and not the next: with the circle's
-pieces turned 0.3, the half circle parted from the axis through the touch above it, far
-along, and the short piece read under it at its end, so they fell in opposite half-planes
-(`Leaving.upperHalf`). The defect is the piece ending on another curve within the zone,
-which a smooth vertex alone can leave; opposite the circle's own vertex it is within the
-zone of another curve only where the circle meets that curve, and gives way to the meeting.
-Placed there within the zone of a plain vertex, it gives way to that vertex, welded onto it
-as where its input put it (`plainUnder`, `giveWayOpposite`): left beside it, it is the end
-of both its arcs, so the plain vertex lies strictly inside neither and cuts neither, and
-the meetings there are the vertex's own contact, cut nowhere. One input's ring round a
-whole circle with one vertex of its own and over a lens from that vertex, the lens's other
-vertex exactly opposite it, had the smooth vertex placed at that vertex's bits, two
-vertices at one point, the circle uncut there, and a face's winding read −1 for 1 (find jc,
-the overlay nightly on ab4a1be1, 2026-12-11; since iw's rule, 04578da9). A plain vertex near
-the opposite point but not at it is a meeting of its curves with the circle, given way to
-as before.
+#### Smooth vertices: one reading, cut on their circle, merged once (the seam review of 2026-12-15)
 
-"Two arcs and nothing else" is read per input and per circle, one reading at the ends'
-bits and again of the vertex the smooth ends weld into (`Overlay.smoothEnds`,
-`plainWhereMore`): at a point no line of the input ends at, the input's arcs there all of
-one welded circle, either way round, and each way round as many arriving as leaving
-(`ClassKey`); its arcs then pair by sense and, where one input's runs of the circle meet
-more than once there (a circle given twice, its copies' seams at one point), by rank of
-sweep, the shortest arriving into the shortest leaving (`pairedAt`): any pairing joins the
-same arcs once every seam is joined, and this one is the geometry's. A point where an
-input's arcs are of two circles is that input's boundary meeting itself, a vertex of the
-shape, plain (a sheet's two rings touching where their arcs cross). The smooth ends are
-welded among themselves first and read again at the welded vertex; a plain one is welded
-with the plain ends as a set. Another input's ends there are its own: a plain one takes
-the smooth vertex (`plainUnder`), and smooth ones of several inputs are one smooth vertex
-whose arcs are joined class by class (`joinAcrossInputs`), so two discs' seams within the
-zone of each other still decide nothing (W3) and are always joined away. Smooth at each
-end's bits and never joined (`joinAtSmooth` joined a vertex of two ends alone), such a
-vertex cut nothing and stood as its arcs' end while another input's arc along their circle
-passed it uncut: one input's circle given twice, either way round, its halves' ends 4e-16
-apart, and another input's arc along it past the east ends lay over the pieces either side
-of the welded vertex, the map not planar (Euler's count −1 for one component; the locus
-session's find jm on 9d121652, 2026-12-14). Made plain there instead (until the audit of
-2026-12-14's step 3), the copies' seams were vertices of the map, and a circle given twice
-in quarters had two more than in halves (the reordered-inputs oracle on jm's replay, 22
-vertices against 21). Read of every input's ends at the bits, two inputs' seams at one
-point were plain where a frame rounded them to the same bits and smooth where it did not,
-a vertex more in one frame than another (jm's family, 1e3 out). OCCT has no smooth
-vertices: every vertex of a closed edge is a vertex; here a smooth vertex is one only
-where each input's arcs at it are one arc, so it is always joined away once its circle is
-cut elsewhere. "The same circle" is the welded circle's: the circles are welded first
-(`weldCircles`, `canonical.sameCircle`) and an end is smooth where its input's arcs take
-one welded circle, the one `joinable` and the sketch boolean's `CycleRuns.joins` read; a
-run's laps are read on it too (`plainAlongLaps`). Read at the given circles' bits, an
-input's two arcs on circles the same but 1e-12 apart in centre met at a plain vertex in
-place and a smooth one 3e5 out, where the placement rounded the centres to one (the audit
-of 2026-12-14, O1-b).
+Which vertices are smooth is read once, at the welded vertex (`Overlay.plainWhereMore`):
+every arc's ends are welded among themselves first, circle by circle (`weldByCircle`, the
+welded circles of `weldCircles`, `canonical.sameCircle`), and a vertex is smooth where each
+class of the arcs there (input, circle, sense, `ClassKey`) has as many arriving as leaving,
+whatever the input and either way round. Two circles' ends are never one smooth vertex:
+where two circles meet is the meeting's to find (`cutPair`, `weldCrossings`), each seam
+near it giving way to it (`yieldSmooth`). Welded together and read plain, two circles'
+seams 0.45 zones either side of their crossing were one plain vertex at their middle, and
+the crossing welded onto it 2.25e-6 off its place (the review of 2026-12-15). An arc lying wholly at the vertex, both its ends welded there,
+is not counted: shorter than the zone, it is nothing (`weldInputs` drops it), a point that
+decides nothing. Else it is plain, its ends welded with the plain ones as a set: an arc
+going back the way it came, an arc with no other of its circle on (an outline's corner,
+its input going on along a line or another circle; OCCT keeps every vertex of a closed
+edge). A line's end near a smooth vertex is a plain
+vertex it gives way to (`plainUnder`), and a crossing or touch near it takes its place
+(`yieldSmooth`): a smooth vertex never moves a plain one (W3). Read twice, at the given
+bits and again at the welded vertex (until the seam review), a vertex was smooth or plain
+as a frame rounded its ends together or apart: two inputs' seams at one point (jm's
+family, 1e3 out), an input's two arcs on circles 1e-12 apart in centre (the audit of
+2026-12-14, O1-b), and a circle of radius 0 given in two arcs at a quarter point of
+another circle, a plain vertex there where the other circle was split there and none
+where it was split elsewhere (find jq, the reordered-inputs oracle).
 
-Which smooth vertices a whole circle keeps is decided once, by where they lie, never by the
-order its joins visit them in (`keptOnRuns`). A closed run of smooth vertices (one input's
-arcs of one circle the same way round, paired as above, back where they start through
-smooth vertices alone) keeps every vertex while the passes cut: what crosses or touches it
-is cut first, and the run's joins then go from the vertices the cuts made. Once the cuts
-have settled, one pass more (`cutAll`, `collapse_runs`) joins each run still closed down
-to two vertices, its least point and its greatest, by x then y, exactly, and cuts nothing
-new, the runs being the same circles. Joined in the vertices' order, a lone island of four
-quarter arcs kept the two its joins came to last, which the input's order chose: two
-quarter points beside each other one way round, the other two the other (the
-reordered-inputs oracle's island family, 52 of 168 arrangements). Joined down before the
-cuts, the vertex another curve crosses the circle at was kept in one frame and joined
-away in another (iu's family). A circle split in halves or in quarters at its extremes
-keeps its east and west vertices either way, as a sheet's disc has them (D7).
+A smooth vertex cuts every arc of its own circle through it (`cutAt`, `smooth_circles`),
+and nothing else: there it is a vertex of that circle, which all of the circle's arcs end
+at, as two overlapping curves are split at each other's ends (CGAL's overlap, OCCT's
+common block). So every input's and every copy's arcs of one circle share its vertices,
+and no arc is joined while the passes cut. Once the cuts have settled, the map's smooth
+vertices of degree two are merged away (`mergeSmooth`, CGAL's `remove_redundant_edges`
+and its `Are_mergeable_2`): both edges arcs of one welded circle, running on the same way
+round, each input's contribution to one the same as to the other. An arc does not end
+where it starts, so a run of such edges back to the one vertex it leaves keeps one smooth
+vertex, placed opposite that vertex through the circle's centre, and a closed run keeps
+two, its least and its greatest by x, then y. The choice is the circle's, made once, of
+the vertices every input's arcs end at, and a kept vertex lies on the circle alone: a
+closed run meets nothing, and opposite a run's one vertex nothing meets the circle (a
+curve within the zone of it there would cut it, a second vertex of the run). So the
+choice changes neither the faces nor their labels. Kept where an input put it, the seam
+farthest from the run's vertex was still within the zone of the curve touching the
+circle there where every seam lay near the touch, and the pieces' order about the touch
+misread: a circle touched inside, its seams 1.5 to 10 zones either side of the touch, 4
+edges and no face (the review of 2026-12-15; iw's mechanism, why the vertex was placed
+opposite before). Where a merge went, the pieces are cut once more: two arcs merged
+between the same two vertices may lie within the zone of each other, a lens, merged as
+any is (`mergeLenses`); near-tangent circles' pieces through a touch that rounds to two
+crossings far out were left as four edges between two vertices, the map not planar (two
+discs tangent inside at radii 10 and 10.001, 1.4e6 out, and find jt, the smoke on the
+redesign's first draft: a circle touched inside exactly at the other's seam, 3.6e6 out). A circle
+split in halves or in quarters at its extremes keeps its east and west vertices either
+way, as a sheet's disc has them (D7). The merge is made before the order about the
+vertices (`order`), on the arrangement's edges, as the last of the cut passes (`cutAll`):
+at a vertex that stays, the edges leaving it are the same curves either way.
+
+What this replaces, and why. Each input's runs of a circle were joined at their smooth
+vertices pass by pass (`joinAtSmooth`), a closed run kept every vertex while the passes
+cut and then the least and greatest of its own (`keptOnRuns`, O1-b, 23c11ddd), a run back
+to one vertex placed its smooth vertex opposite it pass by pass (`joinAtSmooth`, iw) or
+onto the plain vertex there (`giveWayOpposite`, jc), and several inputs' runs at one vertex were joined
+class by class (`joinAcrossInputs`, `pairedAt`). The vertices kept were each run's, and a
+smooth vertex cut no arc: a circle given twice, by two inputs or by one, in halves and in
+quarters, turned a quarter, kept the halves' ends for the halves and the other two quarter
+points for the quarters, and the halves passed the quarters' vertices uncut, the map not
+planar (Euler's count −1 for 2, a face's label −1, 0 for 1 or 2: finds jn, jo, jp, jr and
+js, the overlay sessions on aef0aa4f, 2026-12-15; jp's centres 1e-15 apart, jr's copies
+the opposite ways at 45°, js at the same bits). Halves at east and west against halves at
+north and south were two discs over each other, each input labelling half the disc,
+before O1-b too, and a circle with one plain vertex kept a seam its inputs' order chose
+(the reordered-inputs oracle, the K6 case). The review's family, one circle given twice
+split in 2, 3 or 4 at other points, by one input or two, with a triangle touching it or
+none, turned by twelfths of a half turn, mirrored and far out: 11530 of 20736 failed on
+aef0aa4f. Before O1-b, the joins kept by luck the vertices the copies shared. The earlier
+history: a smooth vertex left beside a plain one stood as its arcs' end, the plain vertex
+cutting neither (jc); a whole circle's seam 1.5 zones from a touch left a piece 1.5e-5
+long whose chord misread its order (iw); one input's circle given twice, a smooth vertex
+never joined, another input's arc along it passing uncut (jm). Each is now the cut on the
+circle and the one merge.
 
 A sketch boolean refuses, as the 3D booleans do, features of two of its sheets nearer than
 the minimum feature size, twice the zone, that do not meet: a vertex of one sheet and an

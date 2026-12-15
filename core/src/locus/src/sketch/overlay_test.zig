@@ -73,6 +73,9 @@ const HAIR_PROBE_XS = [_]f64{ -2, 0, 2 };
 const STUB_RADIUS: f64 = 4;
 const STUB_ANGLES = [_]f64{ 3e-4, 1.2e-3, 4e-3 };
 const STUB_PAST_CHORD: f64 = 1e-2;
+/// How far the centre of the stub family's second circle (the outline's other arc, through
+/// the first arc's ends) lies from the first's, across the line between those ends.
+const STUB_SECOND_OFFSET: f64 = 2;
 
 /// The grazing joins family (the test of two pies of one radius about corners a hair apart,
 /// find ey): the corner, the radius, the start and end directions of the first pie (a join
@@ -454,6 +457,45 @@ const JF_JOIN_STEPS = [_]f64{ -3, -2.5, -2, -1.5, -1, -0.5, 0, 0.5, 1 };
 const JF_UNSETTLED: f64 = -2;
 const JF_TURNS: usize = 24;
 const JF_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
+/// The seam family (finds jn, jo): one circle given twice, by two inputs or by one, each
+/// copy in halves or quarters, the second's split started on the first's ends, a quarter
+/// turn on or an eighth: the
+/// circle's directions from its centre by eighths, the extremes exact; how many eighths a
+/// split starts on; the circle (jn's), and the shifts after the turn (jn's the second).
+const JN_EIGHTHS: usize = 8;
+const JN_STARTS = [_]usize{ 0, 2, 1 };
+const JN_PARTS = [_]usize{ 2, 4 };
+const JN_CENTRE: Vec2 = .{ 6, 4.5 };
+const JN_RADIUS: f64 = 2;
+const JN_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 1e5, -2e5 } };
+/// The seam review's family (the review of 2026-12-15, cases A to G): a circle given twice,
+/// each copy split in 2, 3 or 4 arcs, the second's split started on the first's or an
+/// eighth or a quarter turn on, by one input or two, the whole turned by twelfths of a
+/// half turn, mirrored and shifted far out; with a triangle touching the circle an eighth
+/// turn round from the first copy's start, or none (case D). The triangle's side along
+/// the tangent reaches `SEAM_SIDE` either side of the touch, its far corner `SEAM_APEX`
+/// out from the centre in radii.
+const SEAM_SPLITS = [_]usize{ 2, 3, 4 };
+const SEAM_OFFSETS = [_]f64{ 0, 0.25 * PI, 0.5 * PI };
+const SEAM_TURNS: usize = 24;
+const SEAM_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
+const SEAM_SIDE: f64 = 1.5;
+const SEAM_APEX: f64 = 2.5;
+/// The review's families of 2026-12-15 (`CopyShape`): their frames, turned by twelfths of a
+/// half turn and a tenth of a radian more (no turn an exact quarter), mirrored or not,
+/// shifted or not; the random rounds; the seams' distances from a touch, in zones (iw's
+/// mechanism); the seams' distances from two circles' crossing, in zones, and the
+/// distance of seams far from it, in radians.
+const COPY_TURNS: usize = 24;
+const COPY_TURN_OFF: f64 = 0.1;
+const COPY_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
+const COPY_FRAMES: usize = COPY_TURNS * 2 * COPY_SHIFTS.len;
+const COPY_ROUNDS: usize = 300;
+const COPY_ROUND_SEED: u64 = 0x5eed;
+const COPY_GRID: usize = 24;
+const NEAR_TOUCH_ZONES = [_]f64{ 0, 1.5, 3, 10, 100, 300, 600, 2000 };
+const NEAR_CROSSING_ZONES = [_]f64{ 0, 0.2, 0.4, 0.45 };
+const FAR_FROM_CROSSING: f64 = 1;
 
 /// A closed polygon as one input's edges, in the order given (counter-clockwise for a
 /// region, clockwise for a hole).
@@ -794,7 +836,8 @@ test "overlay: a circle through a square, two circles overlapping, and two tange
         try testing.expectEqual(@as(usize, 2), o.faces.items.len);
         try testing.expectApproxEqAbs(PI, areaWhere(&o, 1, 0).area, 1e-12);
         try testing.expectApproxEqAbs(PI, areaWhere(&o, 0, 1).area, 1e-12);
-        try testing.expectEqual(@as(usize, 3), o.points.items.len);
+        // The touch, and each circle's one vertex more opposite it
+        try testing.expectEqual(@as(usize, 3), try usedVertices(&o));
     }
 }
 
@@ -1362,11 +1405,6 @@ test "overlay: two arcs between the same vertices within the zone of each other 
 }
 
 /// The point of the stub family's circle, about the origin, at `angle`.
-/// `p` with its y one ulp up.
-fn ulpUp(p: Vec2) Vec2 {
-    return .{ p[0], std.math.nextAfter(f64, p[1], std.math.inf(f64)) };
-}
-
 fn onStubCircle(angle: f64) Vec2 {
     return .{ STUB_RADIUS * @cos(angle), STUB_RADIUS * @sin(angle) };
 }
@@ -1377,11 +1415,12 @@ test "overlay: an arc piece within the zone of its chord keeps its circle, cut o
     // the circle's tangent at the end. A circle of two arcs, one starting the stub short
     // of the point to +x of the centre or ending the stub past it, and a square with a
     // side along the radius through that point, which cuts the stub off: the circle's
-    // four pieces are arcs, the square's six are lines. The second arc's ends are given
-    // one ulp off the first's, so each pair welds into one plain vertex, as an outline's
-    // corner does: at the same bits the vertex is smooth (`Joint`), joining two arcs of one
-    // circle and nothing else, no end of the curve, and the arcs are joined across it, no
-    // stub made, which this test is about
+    // four pieces are arcs, the square's six are lines. The outline's other arc is of
+    // another circle through the first arc's ends, so each end is a plain vertex, an
+    // outline's corner: an arc of the same circle there would make it smooth (`Joint`),
+    // joining two arcs and no end of the curve, and the arcs would be merged across it,
+    // no stub made, which this test is about (made smooth once welded, not at the given
+    // bits: its ends given one ulp apart made it plain until the audit of 2026-12-14)
     for (STUB_ANGLES) |stub| {
         for ([_]bool{ false, true }) |at_end| {
             for ([_]bool{ true, false }) |ccw| {
@@ -1391,10 +1430,14 @@ test "overlay: an arc piece within the zone of its chord keeps its circle, cut o
                 _ = try o.addInput();
                 const start: f64 = if (at_end) stub - PI else -stub;
                 const ends = [_]Vec2{ onStubCircle(start), onStubCircle(start + PI) };
+                // The other arc's circle: its centre across the chord on the first arc's side
+                const second = vec.scale2(.{ -ends[0][1], ends[0][0] }, STUB_SECOND_OFFSET / STUB_RADIUS);
+                const second_radius = vec.distance2(second, ends[0]);
                 for (ends, 0..) |end, k| {
-                    const from = if (k == 0) end else ulpUp(end);
-                    const to = if (k == 0) ends[1] else ulpUp(ends[0]);
-                    try o.addEdge(if (ccw) .{ .a = from, .b = to, .arc = .{ .c = .{ 0, 0 }, .r = STUB_RADIUS, .ccw = true } } else .{ .a = to, .b = from, .arc = .{ .c = .{ 0, 0 }, .r = STUB_RADIUS, .ccw = false } });
+                    const to = ends[1 - k];
+                    const c: Vec2 = if (k == 0) .{ 0, 0 } else second;
+                    const r = if (k == 0) STUB_RADIUS else second_radius;
+                    try o.addEdge(if (ccw) .{ .a = end, .b = to, .arc = .{ .c = c, .r = r, .ccw = true } } else .{ .a = to, .b = end, .arc = .{ .c = c, .r = r, .ccw = false } });
                 }
                 _ = try o.addInput();
                 const corners = [_]Vec2{ .{ STUB_RADIUS - 1, 0 }, .{ STUB_RADIUS + 1, 0 }, .{ STUB_RADIUS + 1, 1 }, .{ STUB_RADIUS - 1, 1 } };
@@ -1501,8 +1544,8 @@ test "overlay: circles missing each other by less than the zone touch at one ver
     try circle(&o, .{ 0, 1 }, 1 - 1e-6);
     try o.run();
     try testing.expectEqual(@as(usize, 5), o.points.items.len);
-    // At the top: each circle's smooth vertex stands opposite the touch, at its bottom
-    // (`Overlay.joinAtSmooth`)
+    // At the top: each circle keeps the seam farthest from the touch, at its bottom
+    // (`Overlay.mergeSmooth`)
     var at_top: usize = 0;
     for (o.points.items) |p| if (@abs(p[0]) < 0.5 and p[1] > 1.5) {
         at_top += 1;
@@ -2243,7 +2286,11 @@ test "overlay: a small circle crossing a larger one inside it by a hair where bo
     // the vertex was measured from the vertex, which lay on the other circle, and not from
     // its own circle's point there, 1e-7 off it, and the arcs crossed where the map had no
     // vertex, a pinch in place and two cusps turned a quarter. Each depth, each move,
-    // either order, mirrored or not: planar, the welded vertex and both crossings
+    // either order, mirrored or not: planar, both crossings. The two circles' seams there
+    // decide nothing: each is its own circle's (`Overlay.weldByCircle`), merged away, and
+    // the lens 1e-7 thick between the crossings is one edge (welded into one plain vertex,
+    // two circles' seams were a third vertex between the crossings until the review of
+    // 2026-12-15)
     for (SEAM_CROSS_DEPTHS) |depth| for ([_]bool{ false, true }) |small_first| for ([_]bool{ false, true }) |mirrored| {
         const touch: Vec2 = .{ SEAM_CROSS_CENTRE[0] - SEAM_CROSS_RADIUS, SEAM_CROSS_CENTRE[1] };
         const small: Vec2 = .{ touch[0] + SEAM_CROSS_SMALL - depth, touch[1] };
@@ -2267,7 +2314,7 @@ test "overlay: a small circle crossing a larger one inside it by a hair where bo
             errdefer std.debug.print("{e} deep, the small circle first {}, mirrored {}, move {d}\n", .{ depth, small_first, mirrored, m });
             try expectPlanar(&o);
             const at = movedPoint(if (mirrored) .{ -touch[0], touch[1] } else touch, turn, move.shift);
-            // The vertices about the touch an edge ends at: the welded one, the crossings
+            // The vertices about the touch an edge ends at: the crossings
             var used = try talloc.allocator().alloc(bool, o.points.items.len);
             defer talloc.allocator().free(used);
             @memset(used, false);
@@ -2277,7 +2324,7 @@ test "overlay: a small circle crossing a larger one inside it by a hair where bo
             }
             var near: usize = 0;
             for (used, 0..) |u, v| near += @intFromBool(u and vec.distance2(o.point(@intCast(v)), at) <= SEAM_CROSS_NEAR);
-            try testing.expectEqual(@as(usize, 3), near);
+            try testing.expectEqual(@as(usize, 2), near);
         }
     };
 }
@@ -3031,7 +3078,7 @@ test "overlay: a lone circle given in arcs, started at any of them, either way r
     // A circle's smooth vertices decide nothing, but a whole circle keeps two, and which
     // two was the joins' visiting order's: the arcs started elsewhere kept other quarter
     // points, beside each other one way and apart the other. The run keeps its least
-    // point and its greatest, by x then y (`Overlay.keptOnRuns`), whatever its order
+    // point and its greatest, by x then y (`Overlay.mergeSmooth`), whatever its order
     var edges: [8]overlay.InputEdge = undefined;
     for (LONE_PARTS) |parts| for (0..parts) |start| for ([_]bool{ true, false }) |ccw| for (0..QUARTER_TURNS) |quarter| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("{d} arcs, started at {d}, ccw {}, quarter turns {d}, mirrored {}\n", .{ parts, start, ccw, quarter, mirrored });
@@ -3076,8 +3123,8 @@ test "overlay: a circle given twice by one input, either way round, each copy in
     // The reordered-inputs oracle on jm's replay: split in quarters, the copies' welded
     // seams were plain vertices where an input's runs met more than once, one at each
     // quarter point; in halves at two: a vertex and an edge more one way than the other.
-    // The copies' seams on one circle pair by sense and sweep and are joined run by run
-    // (`Overlay.plainWhereMore`, `pairedAt`), so the split decides nothing
+    // Every copy's arcs end at each seam of the circle (`Overlay.cutAt`) and are merged
+    // once for the circle (`Overlay.mergeSmooth`), so the split decides nothing
     var copies: [8]overlay.InputEdge = undefined;
     const circle_ccw: overlay.Arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true };
     const along = [_]overlay.InputEdge{ .{ .a = .{ -1, 0 }, .b = .{ 0, 1 }, .arc = circle_ccw }, .{ .a = .{ 0, 1 }, .b = .{ -1, 0 } } };
@@ -3227,6 +3274,577 @@ test "overlay: three lines and a circle crossing pairwise are the same vertices 
             var points: [K4_POINTS_MOST]Vec2 = undefined;
             const n = try k4Points(reordered.inputs, &points);
             try testing.expectEqualSlices(Vec2, reference[0..reference_n], points[0..n]);
+        }
+    }
+}
+
+/// Direction `k` of `JN_EIGHTHS` from a circle's centre, counter-clockwise from +x, the
+/// extremes exact.
+fn jnDirection(k: usize) Vec2 {
+    const h = @sqrt(0.5);
+    const all = [JN_EIGHTHS]Vec2{ .{ 1, 0 }, .{ h, h }, .{ 0, 1 }, .{ -h, h }, .{ -1, 0 }, .{ -h, -h }, .{ 0, -1 }, .{ h, -h } };
+    return all[k % JN_EIGHTHS];
+}
+
+test "overlay: one circle given twice, by two inputs or by one, in halves or quarters split at other points, either way round, in either order, turned by quarters, mirrored and far out, is one circle cut where every copy's arcs are (finds jn, jo)" {
+    talloc.begin();
+    defer talloc.end();
+    // Halves at east and west and quarters at the extremes: turned a quarter, the halves'
+    // run kept its two ends and the quarters' run its least and greatest by x, the other
+    // two; a smooth vertex cut no arc, so the halves passed the quarters' kept vertices
+    // uncut and the map was not planar (Euler's count −1 for 2, find jn on aef0aa4f); one
+    // input's two copies alike, a face's label −1 for 1 (find jo). A kept vertex of a
+    // circle is a vertex of every arc of it (`Overlay.cutAt`). Turned by eighths: at 45°
+    // the least and greatest by x, then y, are other seams again (jr). One input's copies
+    // the other way round cancel, the circle's label 0 (jr's small circle)
+    for ([_]bool{ false, true }) |one_input| for (JN_STARTS) |start| for (JN_PARTS) |first_parts| for (JN_PARTS) |second_parts| for ([_]bool{ true, false }) |second_ccw| for ([_]bool{ false, true }) |swapped| for (0..JN_EIGHTHS) |eighth| for ([_]bool{ false, true }) |mirrored| for (JN_SHIFTS) |shift| {
+        errdefer std.debug.print("one input {}, start {d} eighths, parts {d} and {d}, second ccw {}, swapped {}, turned {d} eighths, mirrored {}, shift {any}\n", .{ one_input, start, first_parts, second_parts, second_ccw, swapped, eighth, mirrored, shift });
+        try expectSeamCase(one_input, start, .{ first_parts, second_parts }, second_ccw, swapped, eighth, mirrored, shift);
+    };
+}
+
+/// One case of the seam family (finds jn, jo): the circle given twice, by two inputs or
+/// by one (`one_input`), the first copy counter-clockwise from east in `parts[0]` arcs,
+/// the second `start` eighths on in `parts[1]`, `second_ccw` or not, given second first
+/// when `swapped`, then turned `eighth` eighths and shifted: one circle, two vertices, one
+/// face, labelled by each input's copies, whatever the splits and the frame.
+fn expectSeamCase(one_input: bool, start: usize, parts: [2]usize, second_ccw: bool, swapped: bool, eighth: usize, mirrored: bool, shift: Vec2) !void {
+    var given: [2][4]overlay.InputEdge = undefined;
+    for (parts, [2]usize{ 0, start }, [2]bool{ true, second_ccw }, 0..) |n, from, ccw, k| {
+        const step = JN_EIGHTHS / n;
+        for (0..n) |i| {
+            const a = vec.add2(JN_CENTRE, vec.scale2(jnDirection(from + i * step), JN_RADIUS));
+            const b = vec.add2(JN_CENTRE, vec.scale2(jnDirection(from + (i + 1) * step), JN_RADIUS));
+            const e: overlay.InputEdge = if (ccw) .{ .a = a, .b = b, .arc = .{ .c = JN_CENTRE, .r = JN_RADIUS, .ccw = true } } else .{ .a = b, .b = a, .arc = .{ .c = JN_CENTRE, .r = JN_RADIUS, .ccw = false } };
+            const m = movedEdge(if (mirrored) mirroredEdge(e) else e, jnDirection(eighth), shift);
+            given[k][i] = m;
+        }
+    }
+    var o = Overlay.init(talloc.allocator(), tol);
+    defer o.deinit();
+    for (0..2) |n| {
+        const k = if (swapped) 1 - n else n;
+        if (n == 0 or !one_input) _ = try o.addInput();
+        for (given[k][0..parts[k]]) |e| try o.addEdge(e);
+    }
+    try o.run();
+    try expectPlanar(&o);
+    try testing.expectEqual(@as(usize, 2), try usedVertices(&o));
+    try testing.expectEqual(@as(usize, 2), o.edges.items.len);
+    try testing.expectEqual(@as(usize, 1), o.faces.items.len);
+    // Either way round the circle is the outline of each input's disc, or of its hole
+    const windings = [2]i32{ if (mirrored) -1 else 1, if (second_ccw != mirrored) 1 else -1 };
+    if (one_input) {
+        try testing.expectEqual(windings[0] + windings[1], o.windingOf(0, 0));
+    } else for (0..2) |n| try testing.expectEqual(windings[if (swapped) 1 - n else n], o.windingOf(0, @intCast(n)));
+}
+
+test "overlay: one circle given twice, split in 2, 3 or 4 arcs at other points, by one input or two, either way round, with a triangle touching it or none, turned by twelfths of a half turn, mirrored and far out, is one circle every input labels whole (the seam review, cases A to G)" {
+    talloc.begin();
+    defer talloc.end();
+    // A: halves against quarters, two inputs; B: one input's halves and quarters; C: two
+    // inputs' halves at east and west and at north and south (each input labelled half
+    // the disc); D: C with a triangle touching it; E: one input's counter-clockwise halves
+    // and clockwise quarters; F: halves against thirds; G: the same halves twice. Seams
+    // decide nothing: every arc of the circle ends at each of them (`Overlay.cutAt`), and
+    // they are merged away but two, or one beside a plain vertex (`mergeSmooth`)
+    for (SEAM_SPLITS) |first| for (SEAM_SPLITS) |second| for (SEAM_OFFSETS) |offset| for ([_]bool{ false, true }) |one_input| for ([_]bool{ true, false }) |second_ccw| for ([_]bool{ false, true }) |touched| for (0..SEAM_TURNS) |turn| for ([_]bool{ false, true }) |mirrored| for (SEAM_SHIFTS) |shift| {
+        errdefer std.debug.print("splits {d} and {d}, offset {d}, one input {}, second ccw {}, touched {}, turned {d} twelfths, mirrored {}, shift {any}\n", .{ first, second, offset, one_input, second_ccw, touched, turn, mirrored, shift });
+        try expectSeamReviewCase(.{ first, second }, offset, one_input, second_ccw, touched, @as(f64, @floatFromInt(turn)) * PI / 12, mirrored, shift);
+    };
+}
+
+/// The point at `angle` on the seam review's circle, mirrored in x when `mirrored`, then
+/// shifted.
+fn seamPoint(angle: f64, mirrored: bool, shift: Vec2) Vec2 {
+    const x = JN_CENTRE[0] + JN_RADIUS * @cos(angle);
+    const y = JN_CENTRE[1] + JN_RADIUS * @sin(angle);
+    return .{ (if (mirrored) -x else x) + shift[0], y + shift[1] };
+}
+
+/// One case of the seam review's family: see its test.
+fn expectSeamReviewCase(splits: [2]usize, offset: f64, one_input: bool, second_ccw: bool, touched: bool, turn: f64, mirrored: bool, shift: Vec2) !void {
+    var o = Overlay.init(talloc.allocator(), tol);
+    defer o.deinit();
+    const centre: Vec2 = .{ (if (mirrored) -JN_CENTRE[0] else JN_CENTRE[0]) + shift[0], JN_CENTRE[1] + shift[1] };
+    var discs: [2]Disc = undefined;
+    for (splits, [2]f64{ turn, turn + offset }, [2]bool{ true, second_ccw }, 0..) |n, start, ccw, k| {
+        if (k == 0 or !one_input) _ = try o.addInput();
+        // Counter-clockwise before the mirror, which turns it about
+        const runs_ccw = ccw != mirrored;
+        discs[k] = .{ .input = @intCast(o.inputs - 1), .c = centre, .r = JN_RADIUS, .ccw = runs_ccw };
+        for (0..n) |i| {
+            const from = seamPoint(start + 2 * PI * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(n)), mirrored, shift);
+            const to = seamPoint(start + 2 * PI * @as(f64, @floatFromInt(i + 1)) / @as(f64, @floatFromInt(n)), mirrored, shift);
+            try o.addEdge(if (ccw) .{ .a = from, .b = to, .arc = .{ .c = centre, .r = JN_RADIUS, .ccw = runs_ccw } } else .{ .a = to, .b = from, .arc = .{ .c = centre, .r = JN_RADIUS, .ccw = runs_ccw } });
+        }
+    }
+    // The triangle touching the circle an eighth turn round, its side along the tangent
+    var corners: [3]Vec2 = undefined;
+    if (touched) {
+        const at = turn + 0.25 * PI;
+        const u: Vec2 = .{ @cos(at), @sin(at) };
+        const t: Vec2 = .{ -u[1], u[0] };
+        const touch = vec.add2(JN_CENTRE, vec.scale2(u, JN_RADIUS));
+        const local = [3]Vec2{ vec.add2(touch, vec.scale2(t, -SEAM_SIDE)), vec.add2(JN_CENTRE, vec.scale2(u, SEAM_APEX * JN_RADIUS)), vec.add2(touch, vec.scale2(t, SEAM_SIDE)) };
+        _ = try o.addInput();
+        for (local, &corners) |p, *c| c.* = .{ (if (mirrored) -p[0] else p[0]) + shift[0], p[1] + shift[1] };
+        for (0..3) |i| {
+            const a = corners[if (mirrored) 2 - i else i];
+            const b = corners[if (mirrored) (4 - i) % 3 else (i + 1) % 3];
+            try o.addEdge(.{ .a = a, .b = b });
+        }
+    }
+    try o.run();
+    try expectPlanar(&o);
+    // One circle: two vertices of its own, or one beside the touch
+    try testing.expectEqual(@as(usize, if (touched) 6 else 2), o.edges.items.len);
+    try testing.expectEqual(@as(usize, if (touched) 5 else 2), try usedVertices(&o));
+    try testing.expectEqual(@as(usize, if (touched) 2 else 1), o.faces.items.len);
+    // Every face labelled by the circles' own count, and the triangle's inside it
+    for (o.faces.items, 0..) |f, fi| {
+        const p = probeOf(&o, f);
+        for (0..o.inputs) |k| {
+            var want: i32 = 0;
+            for (discs) |d| {
+                if (d.input == k and vec.distance2(p, d.c) < d.r) want += if (d.ccw) 1 else -1;
+            }
+            if (touched and k == o.inputs - 1 and insideTriangle(p, corners)) want = 1;
+            errdefer std.debug.print("face {d} at ({d}, {d}): input {d}\n", .{ fi, p[0], p[1], k });
+            try testing.expectEqual(want, o.windingOf(@intCast(fi), @intCast(k)));
+        }
+    }
+}
+
+/// Whether `p` is strictly inside the triangle `t`, either way round.
+fn insideTriangle(p: Vec2, t: [3]Vec2) bool {
+    var sides: [3]f64 = undefined;
+    for (0..3) |i| sides[i] = vec.cross2(vec.sub2(t[(i + 1) % 3], t[i]), vec.sub2(p, t[i]));
+    return (sides[0] > 0 and sides[1] > 0 and sides[2] > 0) or (sides[0] < 0 and sides[1] < 0 and sides[2] < 0);
+}
+
+test "overlay: a circle in halves or quarters given by two inputs, one with a triangle's corner at its west point, in either order, turned by twelfths of a half turn and mirrored, is one map with the same vertices however given (the K6 case)" {
+    talloc.begin();
+    defer talloc.end();
+    // The circle has one plain vertex, the triangle's corner, and keeps one of its seams
+    // besides: chosen per input's run beside it, opposite its own vertex, which a
+    // reordering of the inputs moved (the reordered-inputs oracle, `ReorderedVertexMoved`);
+    // now the circle's, opposite the plain vertex (`mergeSmooth`)
+    for ([_]usize{ 2, 4 }) |first| for ([_]usize{ 2, 4 }) |second| for ([_]bool{ false, true }) |swapped| for (0..SEAM_TURNS) |turn| for ([_]bool{ false, true }) |mirrored| {
+        errdefer std.debug.print("splits {d} and {d}, swapped {}, turned {d} twelfths, mirrored {}\n", .{ first, second, swapped, turn, mirrored });
+        const angle = @as(f64, @floatFromInt(turn)) * PI / 12;
+        var o = Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        for (0..2) |n| {
+            const k = if (swapped) 1 - n else n;
+            _ = try o.addInput();
+            const parts = if (k == 0) first else second;
+            for (0..parts) |i| {
+                const a = seamPoint(angle + 2 * PI * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(parts)), mirrored, .{ 0, 0 });
+                const b = seamPoint(angle + 2 * PI * @as(f64, @floatFromInt(i + 1)) / @as(f64, @floatFromInt(parts)), mirrored, .{ 0, 0 });
+                const c: Vec2 = .{ if (mirrored) -JN_CENTRE[0] else JN_CENTRE[0], JN_CENTRE[1] };
+                try o.addEdge(.{ .a = a, .b = b, .arc = .{ .c = c, .r = JN_RADIUS, .ccw = !mirrored } });
+            }
+            if (k != 1) continue;
+            // The triangle out from the west point, a corner at it
+            const west = seamPoint(angle + PI, mirrored, .{ 0, 0 });
+            const out = vec.sub2(west, seamPoint(angle, mirrored, .{ 0, 0 }));
+            const across: Vec2 = .{ -out[1], out[0] };
+            const tri = [3]Vec2{ west, vec.add2(vec.add2(west, vec.scale2(out, 0.5)), vec.scale2(across, 0.25)), vec.add2(vec.add2(west, vec.scale2(out, 0.5)), vec.scale2(across, -0.25)) };
+            for (0..3) |i| try o.addEdge(.{ .a = tri[i], .b = tri[(i + 1) % 3] });
+        }
+        try o.run();
+        try expectPlanar(&o);
+    };
+}
+
+/// A frame of the review's families: turned, mirrored in x first, then shifted.
+const CopyFrame = struct { turn: f64, mirrored: bool, shift: Vec2 };
+
+fn copyMove(p: Vec2, f: CopyFrame) Vec2 {
+    const q: Vec2 = if (f.mirrored) .{ -p[0], p[1] } else p;
+    return movedPoint(q, .{ @cos(f.turn), @sin(f.turn) }, f.shift);
+}
+
+/// Every frame of the review's families (`COPY_FRAMES`).
+fn copyFrames(out: *[COPY_FRAMES]CopyFrame) void {
+    var i: usize = 0;
+    for (0..COPY_TURNS) |t| for ([_]bool{ false, true }) |m| for (COPY_SHIFTS) |shift| {
+        out[i] = .{ .turn = @as(f64, @floatFromInt(t)) * PI / 12 + COPY_TURN_OFF, .mirrored = m, .shift = shift };
+        i += 1;
+    };
+}
+
+/// An arrangement of the review's families as it is given, its circles and polygons kept
+/// to count each face's windings by (`expectWindings`).
+const CopyShape = struct {
+    o: *Overlay,
+    frame: CopyFrame,
+    circles: [8]Disc = undefined,
+    nc: usize = 0,
+    polys: [4][8]Vec2 = undefined,
+    poly_len: [4]usize = .{ 0, 0, 0, 0 },
+    poly_input: [4]u32 = undefined,
+    np: usize = 0,
+
+    /// A whole circle given in arcs between the angles `angles` (ascending, in the frame
+    /// before the move), counter-clockwise or not.
+    fn circleAt(s: *CopyShape, input: u32, c: Vec2, r: f64, angles: []const f64, ccw: bool) !void {
+        const fc = copyMove(c, s.frame);
+        const runs = ccw != s.frame.mirrored;
+        s.circles[s.nc] = .{ .input = input, .c = fc, .r = r, .ccw = runs };
+        s.nc += 1;
+        for (angles, 0..) |a0, i| {
+            const a1 = angles[(i + 1) % angles.len];
+            const p = copyMove(.{ c[0] + r * @cos(a0), c[1] + r * @sin(a0) }, s.frame);
+            const q = copyMove(.{ c[0] + r * @cos(a1), c[1] + r * @sin(a1) }, s.frame);
+            const arc: overlay.Arc = .{ .c = fc, .r = r, .ccw = runs };
+            try s.o.addEdge(if (ccw) .{ .a = p, .b = q, .arc = arc } else .{ .a = q, .b = p, .arc = arc });
+        }
+    }
+
+    fn poly(s: *CopyShape, input: u32, pts: []const Vec2) !void {
+        for (pts, 0..) |p, i| s.polys[s.np][i] = copyMove(p, s.frame);
+        s.poly_len[s.np] = pts.len;
+        s.poly_input[s.np] = input;
+        const fp = s.polys[s.np][0..pts.len];
+        for (fp, 0..) |p, i| try s.o.addEdge(.{ .a = p, .b = fp[(i + 1) % fp.len] });
+        s.np += 1;
+    }
+
+    fn polyWinding(pts: []const Vec2, p: Vec2) i32 {
+        var w: i32 = 0;
+        for (pts, 0..) |a, i| {
+            const b = pts[(i + 1) % pts.len];
+            const cr = vec.cross2(vec.sub2(b, a), vec.sub2(p, a));
+            if (a[1] <= p[1]) {
+                if (b[1] > p[1] and cr > 0) w += 1;
+            } else if (b[1] <= p[1] and cr < 0) w -= 1;
+        }
+        return w;
+    }
+
+    /// Every face's windings against the shape's own count at a point inside it.
+    fn expectWindings(s: *const CopyShape) !void {
+        const o = s.o;
+        for (o.faces.items, 0..) |f, fi| {
+            const p = probeOf(o, f);
+            for (0..o.inputs) |k| {
+                var want: i32 = 0;
+                for (s.circles[0..s.nc]) |d| {
+                    if (d.input == k and vec.distance2(p, d.c) < d.r) want += if (d.ccw) 1 else -1;
+                }
+                for (0..s.np) |j| {
+                    if (s.poly_input[j] == k) want += polyWinding(s.polys[j][0..s.poly_len[j]], p);
+                }
+                errdefer std.debug.print("face {d} at ({d}, {d}): input {d}\n", .{ fi, p[0], p[1], k });
+                try testing.expectEqual(want, o.windingOf(@intCast(fi), @intCast(k)));
+            }
+        }
+    }
+};
+
+const CopyCounts = struct { v: usize, e: usize, f: usize };
+
+fn copyCounts(o: *Overlay) !CopyCounts {
+    return .{ .v = try usedVertices(o), .e = o.edges.items.len, .f = o.faces.items.len };
+}
+
+test "overlay: one circle given three times, by three inputs or one, in unequal arcs at seven seams or at shared ones, either way round, in every frame, is one circle (the review of 2026-12-15)" {
+    talloc.begin();
+    defer talloc.end();
+    var frames: [COPY_FRAMES]CopyFrame = undefined;
+    copyFrames(&frames);
+    const sets = [_][3][]const f64{
+        .{ &.{ 0.3, 3.0 }, &.{ 1.1, 4.4 }, &.{ 2.0, 3.7, 5.5 } },
+        .{ &.{ 0.0, PI }, &.{ 0.5, 2.6, 4.2 }, &.{ 0.2, 1.0, 1.9, 3.3, 6.0 } },
+        // Seams the copies share
+        .{ &.{ 0.0, PI }, &.{ 0.0, PI / 2.0, PI, 1.5 * PI }, &.{ 0.0, 1.0, PI, 4.0, 5.0 } },
+    };
+    for (sets, 0..) |set, si| for ([_]bool{ false, true }) |one_input| for ([_][3]bool{ .{ true, true, true }, .{ true, false, true }, .{ false, true, false } }) |senses| for (frames) |fr| {
+        errdefer std.debug.print("set {d} one input {} senses {any} frame {any}\n", .{ si, one_input, senses, fr });
+        var o = Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        var s: CopyShape = .{ .o = &o, .frame = fr };
+        for (set, senses, 0..) |angles, ccw, k| {
+            if (k == 0 or !one_input) _ = try o.addInput();
+            try s.circleAt(@intCast(o.inputs - 1), JN_CENTRE, JN_RADIUS, angles, ccw);
+        }
+        try o.run();
+        try expectPlanar(&o);
+        try s.expectWindings();
+        try testing.expectEqual(CopyCounts{ .v = 2, .e = 2, .f = 1 }, try copyCounts(&o));
+    };
+}
+
+test "overlay: a circle's seam exactly where a triangle's side crosses it, the triangle the circle's input's or another's, in every frame (the review of 2026-12-15)" {
+    talloc.begin();
+    defer talloc.end();
+    var frames: [COPY_FRAMES]CopyFrame = undefined;
+    copyFrames(&frames);
+    var first: ?CopyCounts = null;
+    for ([_]bool{ false, true }) |same_input| for ([_]usize{ 2, 3, 4 }) |parts| for (frames) |fr| {
+        errdefer std.debug.print("same input {} parts {d} frame {any}\n", .{ same_input, parts, fr });
+        var o = Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        var s: CopyShape = .{ .o = &o, .frame = fr };
+        _ = try o.addInput();
+        var angles: [4]f64 = undefined;
+        for (0..parts) |i| angles[i] = 2 * PI * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(parts));
+        try s.circleAt(0, .{ 0, 0 }, 1, angles[0..parts], true);
+        // A seam at (1, 0), a triangle's side through it at 45°
+        if (!same_input) _ = try o.addInput();
+        try s.poly(@intCast(o.inputs - 1), &.{ .{ 0.5, -0.5 }, .{ 1.6, -0.3 }, .{ 1.5, 0.5 } });
+        try o.run();
+        try expectPlanar(&o);
+        try s.expectWindings();
+        const c = try copyCounts(&o);
+        if (first == null) first = c;
+        if (!same_input) try testing.expectEqual(first.?, c);
+    };
+}
+
+test "overlay: a circle shorter than the zone at a point of another circle's, of its input or another, decides nothing, in every frame (find jq's family)" {
+    talloc.begin();
+    defer talloc.end();
+    var frames: [COPY_FRAMES]CopyFrame = undefined;
+    copyFrames(&frames);
+    for ([_]f64{ 0, 2e-6, 4e-6 }) |tiny| for ([_]bool{ false, true }) |same_input| for ([_]f64{ 0, PI / 2.0, 0.7 }) |at| for (frames) |fr| {
+        errdefer std.debug.print("tiny {d} same input {} at {d} frame {any}\n", .{ tiny, same_input, at, fr });
+        var o = Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        var s: CopyShape = .{ .o = &o, .frame = fr };
+        _ = try o.addInput();
+        try s.circleAt(0, .{ 0, 0 }, 1, &.{ 0, PI }, true);
+        if (!same_input) _ = try o.addInput();
+        // The tiny circle centred at a point of the big one, given in halves
+        const c: Vec2 = .{ @cos(at), @sin(at) };
+        const fc = copyMove(c, fr);
+        const e = copyMove(.{ c[0] + tiny, c[1] }, fr);
+        const w = copyMove(.{ c[0] - tiny, c[1] }, fr);
+        const arc: overlay.Arc = .{ .c = fc, .r = tiny, .ccw = !fr.mirrored };
+        try o.addEdge(.{ .a = e, .b = w, .arc = arc });
+        try o.addEdge(.{ .a = w, .b = e, .arc = arc });
+        try o.run();
+        try expectPlanar(&o);
+        try s.expectWindings();
+        try testing.expectEqual(CopyCounts{ .v = 2, .e = 2, .f = 1 }, try copyCounts(&o));
+    };
+}
+
+test "overlay: two circles welded to one given the opposite ways, a square's side tangent at a seam, in every frame, either first (the review of 2026-12-15)" {
+    talloc.begin();
+    defer talloc.end();
+    var frames: [COPY_FRAMES]CopyFrame = undefined;
+    copyFrames(&frames);
+    var first: ?CopyCounts = null;
+    for ([_]usize{ 2, 3, 4 }) |parts| for ([_]bool{ false, true }) |swap| for (frames) |fr| {
+        errdefer std.debug.print("parts {d} swap {} frame {any}\n", .{ parts, swap, fr });
+        var o = Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        var s: CopyShape = .{ .o = &o, .frame = fr };
+        var angles: [4]f64 = undefined;
+        for (0..parts) |i| angles[i] = 2 * PI * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(parts));
+        for (0..2) |n| {
+            const k = if (swap) 1 - n else n;
+            _ = try o.addInput();
+            if (k == 0) try s.circleAt(@intCast(n), .{ 0, 0 }, 1, &.{ 0, PI }, true) else try s.circleAt(@intCast(n), .{ 1e-15, -1e-15 }, 1, angles[0..parts], false);
+        }
+        _ = try o.addInput();
+        // A square, its left side on x = 1, tangent at the seam (1, 0)
+        try s.poly(2, &.{ .{ 1, -0.5 }, .{ 2, -0.5 }, .{ 2, 0.5 }, .{ 1, 0.5 } });
+        try o.run();
+        try expectPlanar(&o);
+        try s.expectWindings();
+        const c = try copyCounts(&o);
+        if (first == null) first = c;
+        try testing.expectEqual(first.?, c);
+    };
+}
+
+test "overlay: a circle touched inside, the inner circle's seams a few zones to thousands either side of the touch, either way round, in every frame, is one map labelled by both (iw's mechanism, the review of 2026-12-15)" {
+    talloc.begin();
+    defer talloc.end();
+    // The inner circle's one vertex of its own is the touch; kept at its seam farthest from
+    // the touch, the seam was still within the zone of the unit circle where every seam lay
+    // near the touch, and the pieces about the touch misread (4 edges, no face). The vertex
+    // it keeps stands opposite the touch (`Overlay.mergeSmooth`). The counts are compared
+    // in place alone: far out the touch rounds to a crossing or not as the frame rounds,
+    // its points `√(2rδ)` apart, past the zone, as the fuzzer's moved arrangements read it
+    var frames: [COPY_FRAMES]CopyFrame = undefined;
+    copyFrames(&frames);
+    var first: ?CopyCounts = null;
+    const touch: f64 = 2.0;
+    const inner_radius: f64 = 0.5;
+    // The inner circle's seams at the touch exactly (none zones: split there and opposite),
+    // and the unit circle's too, or not (find jt: a circle touched inside exactly at the
+    // other's seam, 45° turned and 3.6e6 out)
+    for (NEAR_TOUCH_ZONES) |zones| for ([_]bool{ false, true }) |outer_at_touch| for ([_]bool{ true, false }) |ccw| for (frames) |fr| {
+        errdefer std.debug.print("seams {d} zones from the touch, the unit circle's at it {}, ccw {}, frame {any}\n", .{ zones, outer_at_touch, ccw, fr });
+        var o = Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        var s: CopyShape = .{ .o = &o, .frame = fr };
+        _ = try o.addInput();
+        try s.circleAt(0, .{ 0, 0 }, 1, if (outer_at_touch) &.{ touch - PI, touch } else &.{ 0, PI }, true);
+        _ = try o.addInput();
+        const c: Vec2 = .{ (1 - inner_radius) * @cos(touch), (1 - inner_radius) * @sin(touch) };
+        const d = zones * tol.zone / inner_radius;
+        try s.circleAt(1, c, inner_radius, if (zones == 0) &.{ touch - PI, touch } else &.{ touch - d, touch + d }, ccw);
+        o.run() catch |err| switch (err) {
+            // Far out, the touch is at the zone to rounding (D27)
+            error.AtTolerance => if (fr.shift[0] != 0) continue else return err,
+            else => return err,
+        };
+        try expectPlanar(&o);
+        try s.expectWindings();
+        if (fr.shift[0] != 0) continue;
+        const counts = try copyCounts(&o);
+        if (first == null) first = counts;
+        try testing.expectEqual(first.?, counts);
+    };
+}
+
+test "overlay: two circles crossing, each split near the crossing or at it, by one input or two, cross at the crossing's own place, as with their seams far (the review of 2026-12-15)" {
+    talloc.begin();
+    defer talloc.end();
+    // Welded together and read plain, the two circles' seams 0.45 zones either side of the
+    // crossing were one vertex at their middle, and the crossing welded onto it, 2.25e-6
+    // off its place. A smooth vertex is welded on its circle alone (`Overlay.weldByCircle`)
+    var frames: [COPY_FRAMES]CopyFrame = undefined;
+    copyFrames(&frames);
+    const crossing: Vec2 = .{ 0.5, @sqrt(3.0) / 2.0 };
+    for ([_]bool{ false, true }) |two_inputs| for (frames) |fr| {
+        var reference: ?Vec2 = null;
+        for ([_]?f64{null} ++ NEAR_CROSSING_ZONES) |near| {
+            errdefer std.debug.print("seams {?d} zones from the crossing, two inputs {}, frame {any}\n", .{ near, two_inputs, fr });
+            var o = Overlay.init(talloc.allocator(), tol);
+            defer o.deinit();
+            var s: CopyShape = .{ .o = &o, .frame = fr };
+            const d = if (near) |zones| zones * tol.zone else FAR_FROM_CROSSING;
+            _ = try o.addInput();
+            try s.circleAt(0, .{ 0, 0 }, 1, &.{ PI / 3.0 + d, PI / 3.0 + d + PI }, true);
+            if (two_inputs) _ = try o.addInput();
+            try s.circleAt(@intCast(o.inputs - 1), .{ 1, 0 }, 1, &.{ 2.0 * PI / 3.0 - d, 2.0 * PI / 3.0 - d + PI }, true);
+            try o.run();
+            try expectPlanar(&o);
+            try s.expectWindings();
+            // The vertex nearest the crossing, at its bits as the seams far placed it
+            const x = copyMove(crossing, fr);
+            var best: ?Vec2 = null;
+            for (o.edges.items) |e| for ([_]u32{ e.a, e.b }) |v| {
+                const p = o.point(v);
+                if (best == null or vec.distance2(p, x) < vec.distance2(best.?, x)) best = p;
+            };
+            if (reference) |r| try testing.expectEqual(r, best.?) else reference = best.?;
+        }
+    };
+}
+
+test "overlay: one input round a circle k times in n arcs, alone or with a second input's halves, in every frame, labels it k times (laps, the review of 2026-12-15)" {
+    talloc.begin();
+    defer talloc.end();
+    var frames: [COPY_FRAMES]CopyFrame = undefined;
+    copyFrames(&frames);
+    const centre: Vec2 = .{ 1, 2 };
+    const radius: f64 = 1.5;
+    for ([_][2]usize{ .{ 2, 3 }, .{ 2, 5 }, .{ 3, 4 }, .{ 3, 7 }, .{ 2, 7 } }) |kn| for ([_]bool{ false, true }) |second| for ([_]bool{ true, false }) |ccw| for (frames) |fr| {
+        const k = kn[0];
+        const n = kn[1];
+        errdefer std.debug.print("k {d} n {d} second {} ccw {} frame {any}\n", .{ k, n, second, ccw, fr });
+        var o = Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        _ = try o.addInput();
+        const c = copyMove(centre, fr);
+        const runs = ccw != fr.mirrored;
+        for (0..n) |i| {
+            const a0 = 0.3 + 2 * PI * @as(f64, @floatFromInt(k * i)) / @as(f64, @floatFromInt(n));
+            const a1 = 0.3 + 2 * PI * @as(f64, @floatFromInt(k * (i + 1))) / @as(f64, @floatFromInt(n));
+            const p = copyMove(.{ centre[0] + radius * @cos(a0), centre[1] + radius * @sin(a0) }, fr);
+            const q = copyMove(.{ centre[0] + radius * @cos(a1), centre[1] + radius * @sin(a1) }, fr);
+            const arc: overlay.Arc = .{ .c = c, .r = radius, .ccw = runs };
+            try o.addEdge(if (ccw) .{ .a = p, .b = q, .arc = arc } else .{ .a = q, .b = p, .arc = arc });
+        }
+        var s: CopyShape = .{ .o = &o, .frame = fr };
+        for (0..k) |_| {
+            s.circles[s.nc] = .{ .input = 0, .c = c, .r = radius, .ccw = runs };
+            s.nc += 1;
+        }
+        if (second) {
+            _ = try o.addInput();
+            try s.circleAt(1, centre, radius, &.{ 1.0, 1.0 + PI }, true);
+        }
+        try o.run();
+        try expectPlanar(&o);
+        try s.expectWindings();
+        try testing.expectEqual(CopyCounts{ .v = 2, .e = 2, .f = 1 }, try copyCounts(&o));
+    };
+}
+
+test "overlay: random circles given again and again in random arcs, by random inputs, with a touching triangle or one whose side crosses at a seam, is one map in a sample of frames (the review of 2026-12-15)" {
+    talloc.begin();
+    defer talloc.end();
+    var prng = std.Random.DefaultPrng.init(COPY_ROUND_SEED);
+    const random = prng.random();
+    var frames: [COPY_FRAMES]CopyFrame = undefined;
+    copyFrames(&frames);
+    for (0..COPY_ROUNDS) |round| {
+        var copies: [4][6]f64 = undefined;
+        var parts: [4]usize = undefined;
+        var input_of: [4]u32 = undefined;
+        var sense: [4]bool = undefined;
+        const ncopies = 1 + random.uintLessThan(usize, 4);
+        const ninputs = 1 + random.uintLessThan(u32, 3);
+        for (0..ncopies) |k| {
+            parts[k] = 2 + random.uintLessThan(usize, 5);
+            // On a grid of 24ths, so seams coincide often
+            var used: [COPY_GRID]bool = @splat(false);
+            var n: usize = 0;
+            while (n < parts[k]) {
+                const g = random.uintLessThan(usize, COPY_GRID);
+                if (used[g]) continue;
+                used[g] = true;
+                n += 1;
+            }
+            n = 0;
+            for (used, 0..) |u, g| if (u) {
+                copies[k][n] = 2 * PI * @as(f64, @floatFromInt(g)) / COPY_GRID;
+                n += 1;
+            };
+            input_of[k] = random.uintLessThan(u32, ninputs);
+            sense[k] = random.boolean();
+        }
+        // None, a touching triangle, or one whose side crosses at a seam
+        const extra = random.uintLessThan(u8, 3);
+        const g_extra = 2 * PI * @as(f64, @floatFromInt(random.uintLessThan(usize, COPY_GRID))) / COPY_GRID;
+        var reference: ?CopyCounts = null;
+        for (frames, 0..) |fr, fi| {
+            if (fi % 7 != round % 7) continue;
+            errdefer std.debug.print("round {d} copies {d} parts {any} inputs {any} senses {any} extra {d} at {d} frame {any}\n", .{ round, ncopies, parts[0..ncopies], input_of[0..ncopies], sense[0..ncopies], extra, g_extra, fr });
+            var o = Overlay.init(talloc.allocator(), tol);
+            defer o.deinit();
+            var s: CopyShape = .{ .o = &o, .frame = fr };
+            for (0..ninputs) |i| {
+                _ = try o.addInput();
+                for (0..ncopies) |k| if (input_of[k] == i) try s.circleAt(input_of[k], .{ 0, 0 }, 1, copies[k][0..parts[k]], sense[k]);
+            }
+            _ = try o.addInput();
+            const u: Vec2 = .{ @cos(g_extra), @sin(g_extra) };
+            const t: Vec2 = .{ -u[1], u[0] };
+            switch (extra) {
+                1 => try s.poly(ninputs, &.{ vec.add2(u, vec.scale2(t, -0.7)), vec.scale2(u, 2.5), vec.add2(u, vec.scale2(t, 0.7)) }),
+                2 => try s.poly(ninputs, &.{ vec.sub2(u, vec.scale2(vec.add2(u, t), 0.4)), vec.add2(u, vec.scale2(vec.add2(u, t), 0.4)), vec.add2(vec.scale2(u, 1.6), vec.scale2(t, -0.6)) }),
+                else => {},
+            }
+            o.run() catch |err| switch (err) {
+                // Far out, a touch is at the zone to rounding (D27)
+                error.AtTolerance => if (extra == 1 and fr.shift[0] != 0) continue else return err,
+                else => return err,
+            };
+            try expectPlanar(&o);
+            try s.expectWindings();
+            const c = try copyCounts(&o);
+            if (reference == null) reference = c;
+            try testing.expectEqual(reference.?, c);
         }
     }
 }

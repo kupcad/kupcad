@@ -3352,9 +3352,10 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         "chain 1 3 5 3 2 6 4 2 4 3 4 4 1 1 10 2 5 1 1 10 3 5 4 3 4 1 6 3 2 4 4 1",
         // The locus_overlay nightly (il, run 48435490361): an arc given in two pieces of
         // one circle, 270° and 127°, lapping 37° past a full turn, joined at the smooth
-        // vertex between them into the lap alone, the input's area a full circle short (a
-        // run of arcs joined at smooth vertices turns no more than once, its vertices plain
-        // where it laps, `Overlay.plainAlongLaps`)
+        // vertex between them into the lap alone, the input's area a full circle short (no
+        // arc is joined before the cuts: each piece of the circle is cut at every vertex on
+        // it, the lap's pieces lie twice, and two edges merge only at a smooth vertex of
+        // degree two, `Overlay.mergeSmooth`)
         "overlay 3 2 2 6 18 11 4 18 22 6 0 4 1 11 6 7 10 14 2 13 24 4 4 0 0 1 0 0 3 0 0 1 0 1 1 0 1 1 0 1 0 0 22 1 0 1 0 2 0 23 0 8 0 0 1 2 6 23 12 5 5 6 2 7 22 4 5 11 8 0 7 2 12 13 4 4 1 1 1 3 1 1 2 1 1 2 0 3 0 0 1 3 1 2 2 8 18 0 1 9 18 7 23 4 8 5 8 2 24 15 5 4 0 2 3 19 5 6 17 7 1 1 0 2 2 1 1 3 1 1 2 1 2 0 0 2 0 1 1 3 0 1 2 1 2 8 6 23 5 7 17 5 9 14 4 19 24 1 3 10 4 13 7 8 19 10 5 13 4 7 2 0 1 2 1 0 3 0 0 2 0 0 2 0 0 1 0 1 1 2 1 3 0 0",
         // The locus_solids session on 38602144 (im, run 145602): plate ∪ box ∪ box ∪ box,
         // the boxes' union keeping two edges parallel to rounding the minimum feature size to
@@ -3446,9 +3447,9 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // The locus_overlay nightly on ab4a1be1 (jc, run 48785892673, run 114284): one ring
         // round a whole circle with one vertex of its own and over a lens from it, in place:
         // the circle's smooth vertex placed opposite that vertex fell exactly on the lens's
-        // other vertex and stood beside it, the circle uncut there, a winding −1 for 1 (a
-        // smooth vertex placed there gives way to the plain vertex within the zone,
-        // `Overlay.giveWayOpposite`)
+        // other vertex and stood beside it, the circle uncut there, a winding −1 for 1 (no
+        // smooth vertex is placed: the circle keeps one of its own seams, the farthest
+        // from its plain vertex, `Overlay.mergeSmooth`)
         "overlay 1 1 2 4 21 13 2 17 15 6 22 15 3 17 15 8 1 1 0 1 2 0 1 3 1 1 2 0",
 
         // The locus.2 session on ab4a1be1 (ja, run 38094; jd, the same chain): a ring of
@@ -3523,9 +3524,41 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // twice, either way round, its halves' ends 4e-16 apart, another input's arc along
         // it past the east ends: smooth at each copy's bits, the ends welded into one
         // smooth vertex of four halves, never joined and cutting nothing, and the arc lay
-        // over the pieces either side of it, the map not planar (the copies' arcs at such a
-        // vertex pair by sense and sweep and are joined, `Overlay.pairedAt`)
+        // over the pieces either side of it, the map not planar (a smooth vertex cuts every
+        // arc of its circle through it, `Overlay.cutAt`, and is merged away once the cuts
+        // have settled, `Overlay.mergeSmooth`)
         "overlay 2 2 0 12 1 1 0 0 0 0 12 1 2 0 0 1 2 0 7 1 5 2 0 0 1 8 11 1 1 12 2 1 7 6 6 11 0 7 18 19 7 7 17 1 21 3 8 13 0 3 1 0 1 1 3 0 4 0 1 1 3 1 4 3 1 3 0 1 2 3 1 1 2 0",
+
+        // The overlay sessions on aef0aa4f (jn, locus_overlay.3, run 10039; jo, another
+        // overlay session): one circle given twice, by two inputs (jn) or by one (jo), in
+        // halves and in quarters, turned a quarter: each copy's closed run kept its own
+        // least and greatest vertex, the halves' ends against the quarters' other two, and
+        // a smooth vertex cut no arc, so the halves passed the quarters' vertices uncut,
+        // the map not planar (a smooth vertex cuts the arcs of its own welded circle,
+        // `Overlay.cutAt`)
+        "overlay 3 2 0 24 18 2 4 0 1 1 3 16 6 2 0 5 4 2 15 3 2 2 1 1 1 0 1 2 1 1 0 24 18 2 4 1 1 1 1 3 7 8 1 0 9 4 20 9 6 3 1 1 2 3 0 1 0 0 0 2",
+        "overlay 1 2 0 14 4 2 3 0 0 0 14 4 3 3 1 0 0 3",
+        // jp, jr, js (the same sessions): the circle's centres 1e-15 apart and welded, the
+        // copies either way round (jp); one input's small circle given twice the opposite
+        // ways, turned 45° (jr); two inputs' copies at the same bits, clockwise quarters and
+        // counter-clockwise halves (js)
+        "overlay 3 1 0 24 18 1 5 1 1 1 0 24 18 6 5 0 0 1 0 6 4 1 1 1 0 0 0",
+        "overlay 2 1 0 3 8 8 5 0 1 2 0 4 8 1 0 1 0 0 4 8 1 0 0 1 2 0",
+        "overlay 2 1 0 7 20 3 3 1 0 1 0 7 20 8 3 0 1 0 0",
+        // jq (a locus session on aef0aa4f, the reordered-inputs oracle): a circle of radius
+        // 0 given in two arcs at a quarter point of another circle of the same input, in
+        // quarters: read at the given bits, two circles of one input made that point a
+        // plain vertex, and split elsewhere the other circle had none there (the smooth
+        // reading made once, at the welded vertex, an arc wholly at it not counted,
+        // `Overlay.plainWhereMore`)
+        "overlay 1 2 1 3 20 18 4 20 18 1 20 18 2 1 2 0 1 0 0 4 0 0 0 20 22 6 2 1 0",
+        // jt (the locus_overlay smoke on the seam redesign's first draft, 9e19f780): a
+        // circle touched inside exactly at the other circle's seam, turned 45° and moved
+        // 3.6e6 out, where the touch rounds to two crossings: merged at their seams, the
+        // circles' pieces between those crossings were two arcs over one chord within the
+        // zone of each other, left a lens (cut once more after the merge, `mergeLenses`;
+        // the vertex kept beside the touch placed opposite it, `Overlay.mergeSmooth`)
+        "overlay 2 1 0 17 23 2 0 0 1 2 0 17 12 7 5 1 1 0 19 1 4 2 1 0 2 3",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

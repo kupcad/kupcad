@@ -1692,12 +1692,13 @@ const IU_SEAM_TURNS = [_]f64{ 0, 0.3 };
 /// circle of radius `IW_RADIUS` inside it touching it `IW_ZONES_OFF` zones along from its
 /// west vertex, in halves from its east point; its west vertex is 1.5 zones from the
 /// touch and 1.1e-10 inside the unit circle. The unit circle's halves joined at the west
-/// vertex (`joinAtSmooth`), the piece of it leaving the touch was a half circle, sampled
+/// vertex (joined then before the cuts), the piece of it leaving the touch was a half circle, sampled
 /// 1e-3 along, and the inner circle's piece 1.5e-5 long, sampled at its middle: the
 /// chords at those reaches put the unit circle clockwise of the inner one, and the map had
 /// no face. Given counter-clockwise, the halves joined at the east vertex, both pieces
-/// short, it was right. A whole circle with one vertex of its own keeps its smooth one
-/// opposite it (`Overlay.joinAtSmooth`).
+/// short, it was right. A whole circle with one vertex of its own keeps one smooth vertex,
+/// opposite that vertex, its arcs merged at the rest once the cuts have settled
+/// (`Overlay.mergeSmooth`).
 const IW_RADIUS: f64 = 0.5;
 const IW_ZONES_OFF: f64 = 3;
 /// Find ix (the locus session on f546061a, run 148720): three rings grown 0.5 round and
@@ -1748,7 +1749,7 @@ const IU_TOUCH_COUNTED_WITHIN: f64 = 1e4;
 /// round the circle about `JC_CENTRE` of radius `JC_RADIUS` to (4.25, 3.75), over a lens of
 /// two arcs to (5.5, 3.75) and back, and round the circle on to its start. The circle's
 /// two arcs make it whole, its one vertex of its own (4.25, 3.75), its smooth vertex
-/// (5.25, 3.25). Placed opposite its own vertex (`Overlay.joinAtSmooth`), the smooth vertex
+/// (5.25, 3.25). Placed opposite its own vertex (before `Overlay.mergeSmooth`), the smooth vertex
 /// fell at the bits of the lens's other vertex, (5.5, 3.75), stood beside it, the circle
 /// uncut there, and a face's winding read −1 for 1.
 const JC_CENTRE: Vec2 = .{ 4.875, 3.75 };
@@ -9413,8 +9414,9 @@ test "Fuzz solids: a region cut off a box's bottom by a hull's face, the box shi
 
 test "Fuzz overlay: one input's two arcs on one circle to the zone, their bits apart, meet at a vertex smooth in every placement, mirrored, turned and far (the audit of 2026-12-14, O1-b)" {
     // Read at the given bits, the vertex between them was plain where the circles' bits
-    // differ and smooth where a placement rounded them together (`Overlay.smoothEnds`
-    // before `weldCircles`): a vertex more in one frame than in another
+    // differ and smooth where a placement rounded them together (read at the given bits
+    // before `weldCircles`; now once, at the welded vertex, `Overlay.plainWhereMore`): a
+    // vertex more in one frame than in another
     talloc.begin();
     defer talloc.end();
     var reference: ?[3]usize = null;

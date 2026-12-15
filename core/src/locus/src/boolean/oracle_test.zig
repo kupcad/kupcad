@@ -101,7 +101,7 @@ pub const OVERLAY_SEED_TAG: u64 = 2;
 /// `bodiesSeed` and `edgesSeed`): each a find of 2026-12-14, its outcome depending on the
 /// order its inputs are given in. Kept out of that oracle alone; every other oracle still
 /// runs them. None since the audit of 2026-12-14's step 3 (the island family and jm's
-/// replay: which smooth vertices a circle keeps, `Overlay.keptOnRuns`, `pairedAt`).
+/// replay: which smooth vertices a circle keeps, `Overlay.mergeSmooth`).
 const REORDERED_LEFT_OUT = [_]u64{};
 /// Whether a reordered move's find is printed and the run goes on (`reorderedFind`), to
 /// list a run's every find; off, the first fails the test.
