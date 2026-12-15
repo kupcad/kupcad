@@ -3643,6 +3643,19 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // the second chain, a right turn of 2.6° (a vertex competes with its circle's other
         // chains, `hull.Walk.ownChain`)
         "chain 3 3 3 6 6 5 1 1 3 1 0 1 2 5 3 6 4 4 3 1 6 0 0 6 3 1 3 0 3 2 4 8 5 5 6 0 3 3 6 0 5 3 3 6 5 4 6 1 3 2 4 2 3 2 3 3 4 1 1 10 3 9 3 1 2",
+        // kc (the locus_overlay session on 69e5705e, run 191437): two arcs and a line of one
+        // input crossing pairwise at three points a zone or two apart, each piece from the
+        // arcs' crossing ending at the next on the other arc's circle; read on their stored
+        // circles the two pieces left the other way round from their ends, a map of genus
+        // one (a piece within the zone of its chord is read as its chord, by the lens
+        // merge's equality, `overlay.oneToZone`)
+        "overlay 3 2 1 6 0 14 8 11 16 5 6 22 6 17 10 4 10 12 5 20 22 7 1 3 0 1 2 0 4 3 0 1 1 1 4 0 1 1 0 0 2 6 0 0 4 6 0 7 22 18 8 8 3 8 20 12 2 24 24 5 3 0 1 1 1 0 1 3 1 4 3 1 4 0 0 4 1 1 2 0 17 6 7 5 1 1 1 8 15 15 2 13 0 2 15 15 2 0 17 2 8 18 4 4 0 5 16 24 1 9 17 8 4 2 0 1 2 0 1 3 0 2 1 1 2 2 0 1 3 0 1 1 1 4 0 0 2 0 20 8 2 0 1 0 1 7 24 8 5 21 9 4 15 0 7 24 17 1 0 11 1 14 23 1 11 0 1 4 0 0 1 3 0 1 2 0 4 3 1 1 2 1 2 3 0 4 0 1",
+        // A smoke session on kc's fix's first commit (run 68400): two circles crossing at
+        // two points 7.2e-3 apart, each piece of their lens within the zone of its chord,
+        // the lens 1.4e-5 thick kept: both read as the one chord, ordered by their index,
+        // a map of genus one (two chords to one end by the side each bows to,
+        // `overlay.orderAbout`; on 69e5705e it failed too)
+        "overlay 3 1 1 6 3 22 8 5 7 5 4 22 8 15 24 4 19 20 4 23 24 3 1 2 0 1 2 1 4 1 1 2 2 1 3 1 1 4 0 0 2 1 5 16 16 7 14 23 7 21 14 2 0 5 1 4 20 7 1 1 0 3 1 1 4 0 1 3 3 0 4 3 0 1 6 6 12 8 10 4 4 4 9 6 24 9 7 11 11 5 9 13 3 2 0 1 1 3 1 2 1 0 2 1 1 3 1 1 2 1 1 2 2 6 9 7 8 9 17 4 8 5 5 4 6 1 1 10 3 3 3 6 2 1 0 4 0 1 2 3 0 1 1 1 4 1 1 2 0 1 2 3 6 13 6 3 23 8 24 21 6 1 2 0 2 1 0 3 0 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

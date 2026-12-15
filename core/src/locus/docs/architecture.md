@@ -1087,13 +1087,38 @@ every frame and from every first curve, or are refused in every frame (68 of the
 lie on it from the angle of the vertex about it, as the cuts, the side of an end
 (`endSide`) and the tangents (`turnAt`) read it; sampled on the circle through its welded
 ends instead, the order and the cuts disagreed where the two circles crossed between the
-ends (cb, eb, jf; D1-2). A piece whose middle on its stored circle lies within the zone
-of the vertex is read as its chord, a line to its far end: the welding put the vertex up
-to the zone off the circle, so a point within the zone of it is the vertex and says
-nothing of the way the piece leaves, while its far end, another vertex, does (two pieces
-1.3 zones long, each to a vertex on the other's circle, left their own circles' tangents
-44° the other way round from their ends, a map of genus one; 2026-11-21, the locus
-target's overlay, cb). Two samples within their own rounding of one line through the
+ends (cb, eb, jf; D1-2). A piece within the zone of its chord is read as that chord, a
+line to its far end: the welding put its ends up to the zone off its circle, so within the
+zone the circle says nothing of the way the piece leaves, while its far end, another
+vertex, does. Whether it is within the zone of its chord is the lens merge's equality of
+two curves between the same ends (`oneToZone`, its one owner: bulges across the chord the
+zone apart at most, a major arc apart from every other curve, the zone apart to rounding
+`at_tolerance`). A piece at that rounding is read both ways, on its circle and as its chord,
+and the vertex refused only where the two orders differ (`sortAbout`): refused outright,
+pieces whose bulge was within 0.4% of the zone 2e6 out failed the hull's family of finds
+ix to jb. Two pieces read as chords to one end, each within the zone of it, are a lens the
+merge kept apart (their bulges more than the zone apart), the one bowing further left
+further round (`orderAbout`): read as one chord they were ordered by their index, a map of
+genus one (two circles crossing 7.2e-3 apart, a lens 1.4e-5 thick, a smoke session on kc's
+fix's first commit). A piece is read as its chord by one builder (`asChord`), with its
+bulge, both where it is within the zone and in `sortAbout`'s second reading: built there
+without it, two pieces of a lens bowing the zone to rounding either side tied as chords
+and took the order they were given in, refused or made as the inputs came (the review of
+kc's fix). The map's order and the nesting's ray at a shared vertex read a piece at one
+size, the overlay's (`pieceSize`, `Overlay.sizeAt`): the ray read it at its own
+coordinates', where a section's `source_size` is larger. Two pieces 1.3 zones long, each to a vertex on the other's
+circle, left their own circles' tangents 44° the other way round from their ends, a map of
+genus one (2026-11-21, the locus target's overlay, cb); gated by the piece's middle within
+the zone of its vertex, which cb's fix was, pieces 2.05 zones long of the same class (three
+curves crossing pairwise, the crossings a zone or two apart, each within the zone of the
+third curve and cutting it) left their tangents 0.44 rad the wrong way round, Euler's count
+0 for two components (find kc, a session on 69e5705e). Two arcs tangent at a vertex, of
+radii 0.5 to 50, their pieces within the zone of their chords or past it, read either way
+round, are one map in every frame (`fuzz_finds_test.zig`, find kc's fix). A tie between
+two pieces at a vertex is not settled by their ends alone: read by the ends against each
+other and by the samples against the other curves there, the pieces' order with their
+opposite continuations was a consistent cyclic order of genus one in place and refused 3e5
+out (kc's first attempt, `endSide`). Two samples within their own rounding of one line through the
 vertex leaving it one way are tangent to that rounding, and the one bending further left
 is further round (a line bends none, an arc `1/r` to its side, radii compared exactly;
 two arcs of one radius about different centres by their tangents, the exact turn of the
@@ -1140,7 +1165,7 @@ below the feature size (the audit of tolerance semantics, 2026-12-10). An end at
 to rounding is refused only where a cut or a crossing hangs on it: inside the other
 segment's span or the arc's, or where the exact turns put a crossing. Two edges between
 one pair of vertices are one edge by their bulges over the chord within the zone alike, a
-pair at it to rounding refused where the edges merged hang on it (`withinZone`): by the
+pair at it to rounding refused where the edges merged hang on it (`withinZone`, by `oneToZone`, the equality a piece is read as its chord by too): by the
 plain comparison a square's top and a disc dipping the zone under it were one edge in
 place and a lens of 6e-8 3e5 out (the same audit). Every band the overlay takes is the rounding of the
 coordinates its points came from: a face flattened into its frame keeps its model

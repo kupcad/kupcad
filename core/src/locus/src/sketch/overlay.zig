@@ -2526,11 +2526,7 @@ pub const Overlay = struct {
     /// square, and two moved 3e5 out, a lens of 6e-8 taken from it (the audit of tolerance
     /// semantics, 2026-12-10).
     fn withinZone(self: *const Overlay, x: Edge, y: Edge) canonical.Verdict {
-        const pa = self.point(x.a);
-        const pb = self.point(x.b);
-        const bx = bulge(pa, pb, x.arc) orelse return .apart;
-        const by = bulge(pa, pb, y.arc) orelse return .apart;
-        return canonical.verdict(&.{canonical.Comparison.distance(@abs(bx - by), self.tol.zone, self.lensSize(x, y))});
+        return oneToZone(self.point(x.a), self.point(x.b), x.arc, y.arc, self.tol.zone, self.lensSize(x, y));
     }
 
     /// The size two edges between the same vertices are measured at (`withinZone`): their
@@ -2636,7 +2632,10 @@ pub const Overlay = struct {
 
     /// The half-edge as the order about its origin reads it (`leaving`).
     fn leavingOf(self: *const Overlay, half: u32) Leaving {
-        return leaving(self.point(self.origin(half)), self.point(self.target(half)), self.arcOf(half), self.tol.zone);
+        const a = self.point(self.origin(half));
+        const b = self.point(self.target(half));
+        const arc = self.arcOf(half);
+        return leavingAt(a, b, arc, self.tol.zone, pieceSize(a, b, arc, self.source_size));
     }
 
     // --- cycles ---
@@ -2734,7 +2733,7 @@ pub const Overlay = struct {
         starts[n] = @intCast(self.cycle_halves.items.len);
         const owner = try allocator.alloc(u32, n);
         defer allocator.free(owner);
-        try nestCycles(allocator, segments, starts, areas, self.tol.zone, owner);
+        try nestCycles(allocator, segments, starts, areas, self.tol.zone, self.source_size, owner);
         for (self.cycles.items, owner) |*c, within| {
             if (c.area > 0) continue;
             c.face = if (within == UNBOUNDED) UNBOUNDED else self.cycles.items[within].face;
@@ -2961,6 +2960,13 @@ pub const Leaving = struct {
     end: Vec2,
     length: f64,
     stored: ?Arc = null,
+    /// Whether the arc's bulge from its chord is the zone to rounding (`oneToZone`): read
+    /// on its circle here, and read as its chord again by `sortAbout`, which refuses where
+    /// the two readings order the vertex otherwise.
+    at_tolerance: bool = false,
+    /// A piece read as its chord: how far it bows from it, positive to the left
+    /// (`Overlay.bulge`); none for a line.
+    bulge: f64 = 0,
 
     /// The arc sampled twice as far along, up to its middle and to `cap`; null for a
     /// line, whose sample is its far end, or an arc sampled as far as it may go. Two
@@ -2997,14 +3003,31 @@ pub const Leaving = struct {
 /// of an end (`endSide`) and the tangents (`turnAt`) read too. Read on the circle through
 /// the welded ends instead, the samples and the cuts disagreed where the two circles
 /// crossed between the ends (cb, eb, jf; the audit of 2026-12-14, D1-2).
+///
+/// A piece within the zone of its chord is that chord, read by its far end (`oneToZone`,
+/// the lens merge's equality of an arc and a line between the same ends): the welding put
+/// its ends up to the zone off its circle, so within the zone the circle says nothing of
+/// the way the piece leaves, while its far end, another vertex, does. Read on its circle,
+/// three curves crossing pairwise a zone or two apart, each piece from one crossing ending
+/// at the next on the other's circle, left their circles' tangents the other way round from
+/// their ends, a map of genus one: pieces 1.3 zones long (cb, 2026-11-21), and gated by the
+/// piece's middle within the zone of its vertex, pieces 2.05 zones long (find kc, a session
+/// on 69e5705e). At the zone to rounding the piece is marked `at_tolerance`.
 pub fn leaving(a: Vec2, b: Vec2, arc: ?Arc, zone: f64) Leaving {
-    const given = arc orelse return .{ .sample = b, .zone = zone, .end = b, .length = vec.distance2(a, b) };
+    return leavingAt(a, b, arc, zone, curveSize(a, b, arc));
+}
+
+/// `leaving`, the band of its chord's equality taken at `size` (the overlay's `sizeAt`).
+pub fn leavingAt(a: Vec2, b: Vec2, arc: ?Arc, zone: f64, size: f64) Leaving {
+    const given = arc orelse return asChord(a, b, null, zone);
+    const verdict = oneToZone(a, b, given, null, zone, size);
+    if (verdict == .same) return asChord(a, b, given, zone);
     const span = arcSpan(a, b, given);
     const limit = given.r * span.sweep / 2.0;
     const s = @min(ORDER_REACH * zone, limit);
     const sample = arcPoint(given, span.start, s);
-    if (vec.distance2(sample, a) <= zone) return .{ .sample = b, .zone = zone, .end = b, .length = vec.distance2(a, b) };
     return .{
+        .at_tolerance = verdict == .at_tolerance,
         .end = b,
         .length = given.r * span.sweep,
         .stored = given,
@@ -3016,6 +3039,39 @@ pub fn leaving(a: Vec2, b: Vec2, arc: ?Arc, zone: f64) Leaving {
         .reach = s,
         .limit = limit,
     };
+}
+
+/// Whether two curves from `a` to `b`, each a line or an arc of `x` and `y`, are one curve
+/// to the zone: each bows from the chord by its bulge (`Overlay.bulge`), and two whose
+/// bulges are the zone apart or less are one; the zone apart to rounding `at_tolerance`
+/// (D27, the band at `size`); a major arc is apart from every other curve. The one
+/// equality of two curves between the same ends: the lens merge's (`withinZone`) and a
+/// piece's with its chord, by which it leaves its vertex (`leavingAt`).
+pub fn oneToZone(a: Vec2, b: Vec2, x: ?Arc, y: ?Arc, zone: f64, size: f64) canonical.Verdict {
+    const bx = Overlay.bulge(a, b, x) orelse return .apart;
+    const by = Overlay.bulge(a, b, y) orelse return .apart;
+    return canonical.verdict(&.{canonical.Comparison.distance(@abs(bx - by), zone, size)});
+}
+
+/// The curve from `a` to `b` (straight, or along a minor `arc`) read as its chord, a line to
+/// its far end, with how far it bows from it (`Leaving.bulge`): the one reading of a piece
+/// as its chord, by `leavingAt` and by `sortAbout`'s second reading of a piece at the zone
+/// to rounding.
+fn asChord(a: Vec2, b: Vec2, arc: ?Arc, zone: f64) Leaving {
+    return .{ .sample = b, .zone = zone, .end = b, .length = vec.distance2(a, b), .bulge = Overlay.bulge(a, b, arc).? };
+}
+
+/// The size a piece from `a` to `b` is read at by an overlay whose coordinates were
+/// flattened from `source_size` (`Overlay.sizeAt`): its ends' and its circle's, or that.
+fn pieceSize(a: Vec2, b: Vec2, arc: ?Arc, source_size: f64) f64 {
+    return @max(curveSize(a, b, arc), source_size);
+}
+
+/// The size a curve from `a` to `b` is measured at: its ends' and its circle's.
+fn curveSize(a: Vec2, b: Vec2, arc: ?Arc) f64 {
+    var size = @max(magnitude2(a), magnitude2(b));
+    if (arc) |c| size = @max(size, magnitude2(c.c) + c.r);
+    return size;
 }
 
 /// The point `s` along `circle` from the angle `start`, its way round.
@@ -3059,6 +3115,10 @@ pub fn orderAbout(v: Vec2, p: Leaving, q: Leaving) Turn {
         const band = x.rounding * to_y + y.rounding * to_x;
         if (@abs(side) <= band) {
             if (vec.dot2(vec.sub2(x.sample, v), vec.sub2(y.sample, v)) <= 0) return .along_opposite;
+            // Two read as chords to one end, each within the zone of it: a lens the merge
+            // kept apart, its bulges more than the zone apart, the one bowing further
+            // left further round (`oneToZone`)
+            if (x.stored == null and y.stored == null and sameBits(x.end, y.end) and x.bulge != y.bulge) return turnOf(y.bulge - x.bulge);
             const bend = bendOrder(y, x);
             if (bend != 0) return turnOf(bend);
             const tangent = tangentOrder(v, x, y);
@@ -3104,7 +3164,29 @@ fn turnOf(side: f64) Turn {
 /// vertex, read apart farther along by one pair and not by another), so which order the
 /// map took would be the reference's, the input's order: refused `AtTolerance` (D27), as
 /// the welder refuses points no one vertex holds (`NotOnePoint`).
+///
+/// A piece whose bulge from its chord is the zone to rounding (`Leaving.at_tolerance`) is
+/// read both ways, on its circle and as its chord: the vertex is refused `AtTolerance`
+/// (D27) only where the two orders differ, its outcome hanging on that rounding.
 pub fn sortAbout(allocator: std.mem.Allocator, v: Vec2, ls: []const Leaving, order: []u32) error{ OutOfMemory, AtTolerance }!void {
+    try sortRead(allocator, v, ls, order);
+    if (ls.len <= 2) return;
+    var at_tolerance = false;
+    for (ls) |l| at_tolerance = at_tolerance or l.at_tolerance;
+    if (!at_tolerance) return;
+    const chords = try allocator.alloc(Leaving, ls.len);
+    defer allocator.free(chords);
+    for (ls, chords) |l, *c| c.* = if (l.at_tolerance) asChord(v, l.end, l.stored, l.zone) else l;
+    const again = try allocator.alloc(u32, ls.len);
+    defer allocator.free(again);
+    try sortRead(allocator, v, chords, again);
+    // One cyclic order: the same list from where the first starts
+    const start = std.mem.indexOfScalar(u32, again, order[0]).?;
+    for (order, 0..) |k, i| if (again[(start + i) % again.len] != k) return error.AtTolerance;
+}
+
+/// `sortAbout` by the readings `ls` as they are.
+fn sortRead(allocator: std.mem.Allocator, v: Vec2, ls: []const Leaving, order: []u32) error{ OutOfMemory, AtTolerance }!void {
     const n = ls.len;
     for (order, 0..) |*o, k| o.* = @intCast(k);
     // Two curves are one cyclic order whatever they read
@@ -3634,7 +3716,7 @@ pub const Segment = struct {
 /// then the bend) bounds the region east of it. A clockwise cycle found that way lies in
 /// the same face and reaches further left, so the owners resolve in a bounded chain.
 /// `AtTolerance` where a ray's crossings have no nearest (`nearestOf`).
-pub fn nestCycles(allocator: std.mem.Allocator, segments: []const Segment, starts: []const u32, areas: []const f64, zone: f64, owner: []u32) NestError!void {
+pub fn nestCycles(allocator: std.mem.Allocator, segments: []const Segment, starts: []const u32, areas: []const f64, zone: f64, source_size: f64, owner: []u32) NestError!void {
     const n = areas.len;
     const parent = try allocator.alloc(u32, n);
     defer allocator.free(parent);
@@ -3671,7 +3753,7 @@ pub fn nestCycles(allocator: std.mem.Allocator, segments: []const Segment, start
                 }
             }
         }
-        const nearest = if (segments.len > SCAN_MOST) try search.nearest(allocator, v, v_at, zone) else try nearestByScan(allocator, segments, v, v_at, zone);
+        const nearest = if (segments.len > SCAN_MOST) try search.nearest(allocator, v, v_at, zone, source_size) else try nearestByScan(allocator, segments, v, v_at, zone, source_size);
         if (nearest) |hit| parent[i] = hit.cycle;
     }
     for (0..n) |i| {
@@ -3741,7 +3823,7 @@ const NestSearch = struct {
 
     /// The hit `consider` keeps for the ray from `v` (`v_at` as the crossings compare it)
     /// to −x, or null when it crosses nothing.
-    fn nearest(self: *NestSearch, allocator: std.mem.Allocator, v: Vec2, v_at: Crossing, zone: f64) NestError!?Hit {
+    fn nearest(self: *NestSearch, allocator: std.mem.Allocator, v: Vec2, v_at: Crossing, zone: f64, source_size: f64) NestError!?Hit {
         self.queue.clearRetainingCapacity();
         self.hits.clearRetainingCapacity();
         // The search, and each node and segment it takes from the queue
@@ -3786,7 +3868,7 @@ const NestSearch = struct {
                 return a.segment < b.segment;
             }
         }.lessThan);
-        return nearestOf(self.hits.items, y, zone);
+        return nearestOf(self.hits.items, y, zone, source_size);
     }
 
     /// Whether a box may hold a crossing of the ray from `v` to −x: across its height (one
@@ -3814,20 +3896,20 @@ const NestSearch = struct {
 /// The hit `consider` keeps over every segment the ray from `v` crosses, in their order:
 /// what `NestSearch.nearest` finds without the scan, taken for a few segments
 /// (`SCAN_MOST`), and by the tests that hold the two alike.
-pub fn nearestByScan(allocator: std.mem.Allocator, segments: []const Segment, v: Vec2, v_at: Crossing, zone: f64) NestError!?Hit {
+pub fn nearestByScan(allocator: std.mem.Allocator, segments: []const Segment, v: Vec2, v_at: Crossing, zone: f64, source_size: f64) NestError!?Hit {
     var hits: std.ArrayList(NestSearch.Kept) = .empty;
     defer hits.deinit(allocator);
     work.add(.overlay_nest, segments.len);
     for (segments, 0..) |s, index| try hitsOf(allocator, s, @intCast(index), v, v_at, zone, &hits);
-    return nearestOf(hits.items, v[1], zone);
+    return nearestOf(hits.items, v[1], zone, source_size);
 }
 
 /// The hit the search finds for the ray from `v` (`v_at`) over `segments`, as
 /// `nestCycles` asks it.
-pub fn nearestBySearch(allocator: std.mem.Allocator, segments: []const Segment, v: Vec2, v_at: Crossing, zone: f64) NestError!?Hit {
+pub fn nearestBySearch(allocator: std.mem.Allocator, segments: []const Segment, v: Vec2, v_at: Crossing, zone: f64, source_size: f64) NestError!?Hit {
     var search = try NestSearch.init(allocator, segments);
     defer search.deinit(allocator);
-    return search.nearest(allocator, v, v_at, zone);
+    return search.nearest(allocator, v, v_at, zone, source_size);
 }
 
 /// The crossings of the ray from `v` (`v_at`) to −x that segment `s`, the `index`th,
@@ -3965,10 +4047,12 @@ pub const Hit = struct {
     }
 
     /// The segment as it leaves its vertex `at`, one of its ends (`leaving`).
-    fn leavingAt(self: Hit, at: Vec2, zone: f64) Leaving {
-        if (sameBits(at, self.a)) return leaving(self.a, self.b, self.arc, zone);
+    fn leavingFrom(self: Hit, at: Vec2, zone: f64, source_size: f64) Leaving {
+        // At the size the overlay's order reads the piece at (`Overlay.leavingOf`)
+        const size = pieceSize(self.a, self.b, self.arc, source_size);
+        if (sameBits(at, self.a)) return leavingAt(self.a, self.b, self.arc, zone, size);
         const back: ?Arc = if (self.arc) |c| .{ .c = c.c, .r = c.r, .ccw = !c.ccw } else null;
-        return leaving(self.b, self.a, back, zone);
+        return leavingAt(self.b, self.a, back, zone, size);
     }
 };
 
@@ -3990,17 +4074,17 @@ pub const Hit = struct {
 /// after; where every hit has one nearer, every order is refused alike. The search's
 /// pruned segments lose to every hit it keeps (`NestSearch`), so the kept hits decide
 /// alone.
-fn nearestOf(hits: []const NestSearch.Kept, y: f64, zone: f64) error{AtTolerance}!?Hit {
+fn nearestOf(hits: []const NestSearch.Kept, y: f64, zone: f64, source_size: f64) error{AtTolerance}!?Hit {
     var best: ?Hit = null;
-    for (hits) |kept| consider(&best, kept.hit, y, zone);
+    for (hits) |kept| consider(&best, kept.hit, y, zone, source_size);
     const b = best orelse return null;
-    for (hits) |kept| if (nearer(kept.hit, b, y, zone)) return error.AtTolerance;
+    for (hits) |kept| if (nearer(kept.hit, b, y, zone, source_size)) return error.AtTolerance;
     return b;
 }
 
 /// Keeps the hit nearer the vertex (`nearer`).
-fn consider(best: *?Hit, hit: Hit, y: f64, zone: f64) void {
-    if (best.* == null or nearer(hit, best.*.?, y, zone)) best.* = hit;
+fn consider(best: *?Hit, hit: Hit, y: f64, zone: f64, source_size: f64) void {
+    if (best.* == null or nearer(hit, best.*.?, y, zone, source_size)) best.* = hit;
 }
 
 /// Whether `hit` is nearer the vertex than `b`. Two segments sharing a vertex are ordered
@@ -4019,8 +4103,8 @@ fn consider(best: *?Hit, hit: Hit, y: f64, zone: f64) void {
 /// opposite at their common lowest point, whose cross product is 0. A tie at an extreme
 /// on the ray fans up only: pieces from an extreme at the ray's height and down are not
 /// crossings, by the half-open rule.)
-fn nearer(hit: Hit, b: Hit, y: f64, zone: f64) bool {
-    if (orderAtSharedVertex(hit, b, y, zone)) |hit_nearer| return hit_nearer;
+fn nearer(hit: Hit, b: Hit, y: f64, zone: f64, source_size: f64) bool {
+    if (orderAtSharedVertex(hit, b, y, zone, source_size)) |hit_nearer| return hit_nearer;
     const order = compareCrossings(hit.at, b.at, y);
     if (order != 0) return order > 0;
     const turn = vec.cross2(hit.up, b.up);
@@ -4051,15 +4135,15 @@ fn nearer(hit: Hit, b: Hit, y: f64, zone: f64) bool {
 /// of the point, east of it about the vertex. The line beat the east piece, the west
 /// piece beat the line, the east piece the west: the hit kept was whichever came last,
 /// and an island east of the line was placed west of it).
-fn orderAtSharedVertex(p: Hit, q: Hit, y: f64, zone: f64) ?bool {
+fn orderAtSharedVertex(p: Hit, q: Hit, y: f64, zone: f64, source_size: f64) ?bool {
     const top = sharedEnd(p.ends(true, y), q.ends(true, y));
     const bottom = sharedEnd(p.ends(false, y), q.ends(false, y));
     if (top == null and bottom == null) return null;
     const down = if (top != null and bottom != null) top.?.y - y < y - bottom.?.y else top != null;
     const at = if (down) top.? else bottom.?;
     if (at.p == at.q) return null;
-    const lp = p.leavingAt(at.at, zone);
-    const lq = q.leavingAt(at.at, zone);
+    const lp = p.leavingFrom(at.at, zone, source_size);
+    const lq = q.leavingFrom(at.at, zone, source_size);
     return switch (orderAbout(at.at, lq, lp)) {
         .ccw => down,
         .cw => !down,

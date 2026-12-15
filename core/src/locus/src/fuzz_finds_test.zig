@@ -2290,6 +2290,109 @@ const KA_REFUSED_IN_PLACE = [KA_HULL_SHIFTS.len]bool{ true, true, false, true, t
 /// The renumberings' seeds (`test_renumber.renumberedChecked`) each case is asked again by.
 const KA_RENUMBER_SEEDS = [_]u64{ 1, 2, 3 };
 
+/// Find kc (the locus_overlay session on 69e5705e, run 191437): three inputs of rings of
+/// lines and arcs (`KC_ARRANGEMENT`). Input 0's arcs about `KC_A_CENTRE` and `KC_B_CENTRE`
+/// cross at `KC_CROSSING` (the overlay's vertex there), and its side from (1.5, 5.5) to
+/// (4.25, 2.5) crosses each 2.2 zones from it: three crossings a zone or two apart, each
+/// within the zone of the third curve and cutting it, none welded.
+const KC_ARRANGEMENT = [3][]const overlay_mod.InputEdge{
+    &.{
+        .{ .a = .{ 0, 3.5 }, .b = .{ 2.75, 4 }, .arc = .{ .c = .{ 1.125, 5.125 }, .r = 1.976423537605237, .ccw = false } },
+        .{ .a = .{ 2.75, 4 }, .b = .{ 1.5, 5.5 }, .arc = .{ .c = .{ 1.75, 4.4375 }, .r = 1.0915155747858112, .ccw = false } },
+        .{ .a = .{ 1.5, 5.5 }, .b = .{ 4.25, 2.5 } },
+        .{ .a = .{ 4.25, 2.5 }, .b = .{ 2.5, 3 }, .arc = .{ .c = .{ 3.5, 3.1875 }, .r = 1.0174262872562316, .ccw = true } },
+        .{ .a = .{ 2.5, 3 }, .b = .{ 5, 5.5 } },
+        .{ .a = .{ 5, 5.5 }, .b = .{ 0, 3.5 }, .arc = .{ .c = .{ 1.5, 7 }, .r = 3.8078865529319543, .ccw = false } },
+        .{ .a = .{ 0, 0 }, .b = .{ 1.5, 0 } },
+        .{ .a = .{ 1.5, 0 }, .b = .{ 5.5, 4.5 }, .arc = .{ .c = .{ 4.625, 1.25 }, .r = 3.365728004459065, .ccw = false } },
+        .{ .a = .{ 5.5, 4.5 }, .b = .{ 2, 0.75 }, .arc = .{ .c = .{ 5.625, 0.875 }, .r = 3.627154532136727, .ccw = true } },
+        .{ .a = .{ 2, 0.75 }, .b = .{ 5, 3 } },
+        .{ .a = .{ 5, 3 }, .b = .{ 6, 6 } },
+        .{ .a = .{ 6, 6 }, .b = .{ 0, 0 } },
+    },
+    &.{
+        .{ .a = .{ 7.25, 1.5 }, .b = .{ 4.25, 4.5 }, .arc = .{ .c = .{ 4.25, 1.5 }, .r = 3, .ccw = true } },
+        .{ .a = .{ 4.25, 4.5 }, .b = .{ 1.25, 1.5000000000000004 }, .arc = .{ .c = .{ 4.25, 1.5 }, .r = 3, .ccw = true } },
+        .{ .a = .{ 1.25, 1.5000000000000004 }, .b = .{ 4.249999999999999, -1.5 }, .arc = .{ .c = .{ 4.25, 1.5 }, .r = 3, .ccw = true } },
+        .{ .a = .{ 4.249999999999999, -1.5 }, .b = .{ 7.25, 1.5 }, .arc = .{ .c = .{ 4.25, 1.5 }, .r = 3, .ccw = true } },
+        .{ .a = .{ 3.75, 3.75 }, .b = .{ 3.25, 0 } },
+        .{ .a = .{ 3.25, 0 }, .b = .{ 3.75, 3.75 }, .arc = .{ .c = .{ 2.5625, 2 }, .r = 2.114865539461079, .ccw = false } },
+        .{ .a = .{ 3.75, 3.75 }, .b = .{ 0, 4.25 }, .arc = .{ .c = .{ 1.625, 2.125 }, .r = 2.675116819879087, .ccw = false } },
+        .{ .a = .{ 0, 4.25 }, .b = .{ 2, 4.5 } },
+        .{ .a = .{ 2, 4.5 }, .b = .{ 1, 0 } },
+        .{ .a = .{ 1, 0 }, .b = .{ 4.000000000000001, 6 }, .arc = .{ .c = .{ -0.49999999999999956, 4.5 }, .r = 4.743416490252569, .ccw = false } },
+        .{ .a = .{ 4.000000000000001, 6 }, .b = .{ 2.25, 4.25 }, .arc = .{ .c = .{ 2.6875000000000004, 5.5625 }, .r = 1.3834964763236663, .ccw = true } },
+        .{ .a = .{ 2.25, 4.25 }, .b = .{ 3.75, 3.75 } },
+    },
+    &.{
+        .{ .a = .{ 5.25, 2 }, .b = .{ 5, 1.75 }, .arc = .{ .c = .{ 5, 2 }, .r = 0.25, .ccw = false } },
+        .{ .a = .{ 5, 1.75 }, .b = .{ 4.75, 2 }, .arc = .{ .c = .{ 5, 2 }, .r = 0.25, .ccw = false } },
+        .{ .a = .{ 4.75, 2 }, .b = .{ 5, 2.25 }, .arc = .{ .c = .{ 5, 2 }, .r = 0.25, .ccw = false } },
+        .{ .a = .{ 5, 2.25 }, .b = .{ 5.25, 2 }, .arc = .{ .c = .{ 5, 2 }, .r = 0.25, .ccw = false } },
+        .{ .a = .{ 6, 2 }, .b = .{ 5.25, 2.25 } },
+        .{ .a = .{ 5.25, 2.25 }, .b = .{ 3.75, 0 }, .arc = .{ .c = .{ 5.625, 0.375 }, .r = 1.9121323175972944, .ccw = false } },
+        .{ .a = .{ 3.75, 0 }, .b = .{ 6.000000000000001, 4.25 }, .arc = .{ .c = .{ 3.8125, 2.6875 }, .r = 2.688226645950821, .ccw = false } },
+        .{ .a = .{ 6.000000000000001, 4.25 }, .b = .{ 5e-324, 2.75 } },
+        .{ .a = .{ 5e-324, 2.75 }, .b = .{ 3.5000000000000004, 5.75 }, .arc = .{ .c = .{ 1.0000000000000002, 5.125 }, .r = 2.576941016011038, .ccw = true } },
+        .{ .a = .{ 3.5000000000000004, 5.75 }, .b = .{ 2.7500000000000004, 0 } },
+        .{ .a = .{ 2.7500000000000004, 0 }, .b = .{ 6, 2 } },
+    },
+};
+const KC_A_CENTRE: Vec2 = .{ 1.125, 5.125 };
+const KC_A_RADIUS: f64 = 1.976423537605237;
+const KC_B_CENTRE: Vec2 = .{ 4.625, 1.25 };
+const KC_B_RADIUS: f64 = 3.365728004459065;
+const KC_CROSSING: Vec2 = .{ 2.8021892816668865, 4.079396770537834 };
+/// Find kc's family: the two circles whole, by one input or two, and a triangle whose side
+/// runs along one of `KC_SIDE_DIRECTIONS` (the find's, and one crossing the circles at
+/// other angles) `KC_OFFSETS` zones either side of their crossing (the find's 2.24 among
+/// them; 0 through it), `KC_SIDE_HALF` either way, its apex `KC_APEX` off it either side;
+/// the frames' turns (`k·π/12` and 1 rad) and shifts; the reorder seeds of the in-place
+/// frame (`oracle.expectReorderedArrangement`).
+const KC_SIDE_DIRECTIONS = [_]Vec2{ .{ 2.75, -3 }, .{ 3, -1 } };
+const KC_OFFSETS = [_]f64{ 0, 0.5, 0.9, 1.1, 1.5, 2, 2.24, 3, 4, 8 };
+const KC_SIDE_HALF: f64 = 2;
+const KC_APEX: f64 = 1.5;
+const KC_TURNS: usize = 24;
+const KC_ODD_TURN: f64 = 1;
+const KC_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
+const KC_REORDER_SEEDS = [_]u64{ 1, 2, 3, 4, 5, 6 };
+/// The tangent-pieces family (find kc's fix: a piece within the zone of its chord is
+/// read as its chord): two inputs' rings each leaving `KC_TANGENT_AT` along an arc tangent
+/// to +x there, of the radius and length given (`KC_TANGENT_PIECES`: within the zone of
+/// its chord, `√(8·r·zone)`, or past it), its centre above or below, then square off it
+/// `KC_TANGENT_OUT` and back to the vertex along a line `KC_TANGENT_BACK` off −x; and a
+/// third input's triangle with a side through the vertex at `KC_TANGENT_THIRD` rad, or none.
+const KC_TANGENT_AT: Vec2 = .{ 0.75, 0.25 };
+const KcPiece = struct { r: f64, length: f64 };
+const KC_TANGENT_PIECES = [_]KcPiece{
+    .{ .r = 0.5, .length = 3e-3 },
+    .{ .r = 0.5, .length = 2e-2 },
+    .{ .r = 0.5, .length = 0.3 },
+    .{ .r = 50, .length = 3e-3 },
+    .{ .r = 50, .length = 2e-2 },
+    .{ .r = 50, .length = 0.3 },
+    .{ .r = 0.5005, .length = 4e-3 },
+};
+const KC_TANGENT_OUT: f64 = 1;
+const KC_TANGENT_BACK: f64 = 0.4;
+const KC_TANGENT_THIRD: f64 = 1.2;
+const KC_TANGENT_THIRD_HALF: f64 = 0.6;
+/// The lens family (a smoke session on find kc's fix's first commit): a circle of
+/// `KC_LENS_RADIUS` below `KC_LENS_AT` and one of each of `KC_LENS_RADII` above it, crossing
+/// at `KC_LENS_HALVES` either side of it; with the first radius each lens piece
+/// within the zone of its chord (`√(2·r·zone)` the most), the lens within the zone (merged)
+/// up to 2e-3 and 3e-3, past it at 3.3e-3 and 3.6e-3, past one chord's zone at 4e-3 and
+/// both at 1e-2.
+const KC_LENS_AT: Vec2 = .{ 0.75, 2.875 };
+const KC_LENS_RADIUS: f64 = 0.7;
+const KC_LENS_RADII = [_]f64{ 1.46, 50 };
+const KC_LENS_HALVES = [_]f64{ 2e-3, 3e-3, 3.3e-3, 3.6e-3, 4e-3, 1e-2 };
+/// The lens at the zone: two circles of `KC_LENS_EQUAL_RADII` each, their centres twice the
+/// radius less the zone apart either side of `KC_LENS_AT`, each piece of their lens bowing
+/// from its chord by the zone to rounding, one either side.
+const KC_LENS_EQUAL_RADII = [_]f64{ 1, 0.7, 2.5 };
+
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
     // overlay_test.zig's case: a region whose dents meet at a vertex a rounding above
     // y = −0.5, a sliver touching it there, and a second input whose leftmost vertex lies
@@ -9762,4 +9865,226 @@ test "Fuzz solids: a step under a union's face within, near and past the toleran
         try expectKbRenumbered(&chain, outcomes[0]);
         try expectKbMirrored(&chain, &diag);
     }
+}
+
+test "Fuzz overlay: two arcs and a line of one input crossing pairwise at three points a zone or two apart, each within the zone of the third curve, is one planar map labelled by its inputs (find kc)" {
+    // Each piece from the arcs' crossing ends at the next crossing, on the other arc's
+    // circle; read on their stored circles the two pieces, 2.3 zones long, left 0.44 rad
+    // the other way round from their ends, a map of genus one, a face labelled 0 for 2
+    talloc.begin();
+    defer talloc.end();
+    try expectOverlayOracle(&KC_ARRANGEMENT);
+    for (KC_REORDER_SEEDS) |seed| {
+        var o = overlay_mod.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        for (KC_ARRANGEMENT) |input| {
+            _ = try o.addInput();
+            for (input) |e| try o.addEdge(e);
+        }
+        try o.run();
+        try oracle.expectReorderedArrangement(tol, 0, &KC_ARRANGEMENT, &o, null, seed);
+    }
+}
+
+/// Find kc's family's shape, the side `zones_off` zones beside the circles' crossing: the circles whole in halves, either
+/// way round, by inputs 0 and 1 or both by 0, and the triangle by the last input, either
+/// way round; its edges into `edges`, its inputs returned.
+fn kcInputs(direction: Vec2, zones_off: f64, apex_left: bool, one_input: bool, ccw: bool, cw: bool, edges: *[7]overlay_mod.InputEdge) [3][]const overlay_mod.InputEdge {
+    const circles = [2]struct { c: Vec2, r: f64 }{ .{ .c = KC_A_CENTRE, .r = KC_A_RADIUS }, .{ .c = KC_B_CENTRE, .r = KC_B_RADIUS } };
+    for (circles, 0..) |circle, i| {
+        const east: Vec2 = .{ circle.c[0] + circle.r, circle.c[1] };
+        const west: Vec2 = .{ circle.c[0] - circle.r, circle.c[1] };
+        const arc: overlay_mod.Arc = .{ .c = circle.c, .r = circle.r, .ccw = ccw };
+        edges[2 * i] = .{ .a = east, .b = west, .arc = arc };
+        edges[2 * i + 1] = .{ .a = west, .b = east, .arc = arc };
+    }
+    const along = vec.scale2(direction, 1 / vec.length2(direction));
+    const across = vec.perp2(along);
+    const foot = vec.addScaled2(KC_CROSSING, across, zones_off * tol.zone);
+    const corners = [3]Vec2{ vec.addScaled2(foot, along, -KC_SIDE_HALF), vec.addScaled2(foot, along, KC_SIDE_HALF), vec.addScaled2(foot, across, if (apex_left) KC_APEX else -KC_APEX) };
+    for (0..3) |i| {
+        const p = corners[i];
+        const q = corners[(i + 1) % 3];
+        edges[4 + i] = if (cw == apex_left) .{ .a = q, .b = p } else .{ .a = p, .b = q };
+    }
+    return if (one_input) .{ edges[0..4], edges[4..7], edges[7..7] } else .{ edges[0..2], edges[2..4], edges[4..7] };
+}
+
+test "Fuzz overlay: two circles and a triangle's side crossing pairwise near one point, the side through the circles' crossing or up to 8 zones off either side, at two angles, the circles by one input or two, either way round, in every frame, reordered, is one planar map labelled by its inputs (find kc's family)" {
+    talloc.begin();
+    defer talloc.end();
+    var edges: [7]overlay_mod.InputEdge = undefined;
+    for (KC_SIDE_DIRECTIONS) |direction| for (KC_OFFSETS) |zones| for ([_]f64{ -1, 1 }) |side| for ([_]bool{ false, true }) |apex_left| for ([_]bool{ false, true }) |one_input| for ([_]bool{ true, false }) |ccw| for ([_]bool{ false, true }) |cw| {
+        if (zones == 0 and side < 0) continue;
+        const all = kcInputs(direction, side * zones, apex_left, one_input, ccw, cw, &edges);
+        const inputs = if (one_input) all[0..2] else all[0..3];
+        var reference: ?[3]usize = null;
+        for ([_]bool{ false, true }) |mirrored| for (0..KC_TURNS + 1) |t| for (KC_SHIFTS) |at| {
+            const turn = if (t == KC_TURNS) KC_ODD_TURN else @as(f64, @floatFromInt(t)) * std.math.pi / 12;
+            errdefer std.debug.print("direction {any}, {d} zones, apex left {}, one input {}, ccw {}, cw {}, mirrored {}, turn {d}, at {any}\n", .{ direction, side * zones, apex_left, one_input, ccw, cw, mirrored, turn, at });
+            const counts = try iuCounts(inputs, .{ .mirrored = mirrored, .turn = .{ @cos(turn), @sin(turn) }, .at = at });
+            if (reference) |r| try testing.expectEqual(r, counts) else reference = counts;
+        };
+        var o = overlay_mod.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        for (inputs) |input| {
+            _ = try o.addInput();
+            for (input) |e| try o.addEdge(e);
+        }
+        try o.run();
+        for (KC_REORDER_SEEDS) |seed| {
+            errdefer std.debug.print("direction {any}, {d} zones, apex left {}, one input {}, ccw {}, cw {}, reorder seed {d}\n", .{ direction, side * zones, apex_left, one_input, ccw, cw, seed });
+            try oracle.expectReorderedArrangement(tol, 0, inputs, &o, null, seed);
+        }
+    };
+}
+
+/// One ring of the tangent-pieces family: from the vertex along the arc of `piece` tangent
+/// to +x, its centre on the side `up` says, then off it to the side `up` says, across, and
+/// back to the vertex along a line `KC_TANGENT_BACK` rad off −x to that side; reversed
+/// where `reversed`. Its four edges into `out`.
+fn kcTangentRing(piece: KcPiece, up: bool, reversed: bool, out: *[4]overlay_mod.InputEdge) void {
+    const v = KC_TANGENT_AT;
+    const side: f64 = if (up) 1 else -1;
+    const c: Vec2 = .{ v[0], v[1] + side * piece.r };
+    const turn = piece.length / piece.r;
+    // Leaving +x from the bottom (or top) of its circle: counter-clockwise when the centre is above
+    const p: Vec2 = .{ c[0] + piece.r * @sin(turn), c[1] - side * piece.r * @cos(turn) };
+    const arc: overlay_mod.Arc = .{ .c = c, .r = piece.r, .ccw = up };
+    const f: Vec2 = .{ p[0], p[1] + side * KC_TANGENT_OUT };
+    const back: Vec2 = .{ v[0] - @cos(KC_TANGENT_BACK), v[1] + side * @sin(KC_TANGENT_BACK) };
+    const g: Vec2 = .{ back[0], f[1] };
+    const ring = [4]overlay_mod.InputEdge{ .{ .a = v, .b = p, .arc = arc }, .{ .a = p, .b = f }, .{ .a = f, .b = g }, .{ .a = g, .b = v } };
+    if (!reversed) {
+        out.* = ring;
+        return;
+    }
+    for (out, 0..) |*e, i| {
+        const given = ring[3 - i];
+        e.* = .{ .a = given.b, .b = given.a };
+        if (given.arc) |a| e.arc = .{ .c = a.c, .r = a.r, .ccw = !a.ccw };
+    }
+}
+
+test "Fuzz overlay: two arcs tangent at a vertex, inside or outside, of radii 0.5 to 50 and pieces within the zone of their chords or past it, a third input's side through the vertex or none, either way round, in every frame, reordered, is one planar map labelled by its inputs (find kc's fix)" {
+    talloc.begin();
+    defer talloc.end();
+    var first: [4]overlay_mod.InputEdge = undefined;
+    var second: [4]overlay_mod.InputEdge = undefined;
+    const u: Vec2 = .{ @cos(KC_TANGENT_THIRD), @sin(KC_TANGENT_THIRD) };
+    const third = [3]overlay_mod.InputEdge{
+        .{ .a = vec.addScaled2(KC_TANGENT_AT, u, -KC_TANGENT_THIRD_HALF), .b = vec.addScaled2(KC_TANGENT_AT, u, KC_TANGENT_THIRD_HALF) },
+        .{ .a = vec.addScaled2(KC_TANGENT_AT, u, KC_TANGENT_THIRD_HALF), .b = .{ KC_TANGENT_AT[0] - 1, KC_TANGENT_AT[1] } },
+        .{ .a = .{ KC_TANGENT_AT[0] - 1, KC_TANGENT_AT[1] }, .b = vec.addScaled2(KC_TANGENT_AT, u, -KC_TANGENT_THIRD_HALF) },
+    };
+    for (KC_TANGENT_PIECES, 0..) |p1, i| for (KC_TANGENT_PIECES[i..]) |p2| for ([_]bool{ false, true }) |up1| for ([_]bool{ false, true }) |up2| for ([_]bool{ false, true }) |reversed| for ([_]bool{ false, true }) |with_third| {
+        kcTangentRing(p1, up1, reversed, &first);
+        kcTangentRing(p2, up2, reversed, &second);
+        const all = [3][]const overlay_mod.InputEdge{ &first, &second, &third };
+        const inputs = if (with_third) all[0..3] else all[0..2];
+        var reference: ?[3]usize = null;
+        for ([_]bool{ false, true }) |mirrored| for (0..KC_TURNS + 1) |t| for (KC_SHIFTS) |at| {
+            const turn = if (t == KC_TURNS) KC_ODD_TURN else @as(f64, @floatFromInt(t)) * std.math.pi / 12;
+            errdefer std.debug.print("pieces {any} up {} and {any} up {}, reversed {}, third {}, mirrored {}, turn {d}, at {any}\n", .{ p1, up1, p2, up2, reversed, with_third, mirrored, turn, at });
+            const counts = try iuCounts(inputs, .{ .mirrored = mirrored, .turn = .{ @cos(turn), @sin(turn) }, .at = at });
+            if (reference) |r| try testing.expectEqual(r, counts) else reference = counts;
+        };
+        var o = overlay_mod.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        for (inputs) |input| {
+            _ = try o.addInput();
+            for (input) |e| try o.addEdge(e);
+        }
+        try o.run();
+        for (KC_REORDER_SEEDS) |seed| {
+            errdefer std.debug.print("pieces {any} up {} and {any} up {}, reversed {}, third {}, reorder seed {d}\n", .{ p1, up1, p2, up2, reversed, with_third, seed });
+            try oracle.expectReorderedArrangement(tol, 0, inputs, &o, null, seed);
+        }
+    };
+}
+
+test "Fuzz overlay: two circles crossing at two points a few thousandths apart, each piece of their lens within the zone of its chord, the lens within the zone or past it, either way round, one input or two, in every frame, reordered, is one planar map labelled by its inputs (find kc's fix, a smoke session on its first commit)" {
+    talloc.begin();
+    defer talloc.end();
+    // Both pieces read as the one chord between the crossings, the order took the two as
+    // one curve by their index, a lens 1.4e-5 thick kept by the merge: a map of genus one
+    var edges: [4]overlay_mod.InputEdge = undefined;
+    for (KC_LENS_RADII) |r2| for (KC_LENS_HALVES) |h| for ([_]bool{ true, false }) |ccw| for ([_]bool{ false, true }) |one_input| {
+        const circles = [2]struct { c: Vec2, r: f64 }{
+            .{ .c = .{ KC_LENS_AT[0], KC_LENS_AT[1] - @sqrt(KC_LENS_RADIUS * KC_LENS_RADIUS - h * h) }, .r = KC_LENS_RADIUS },
+            .{ .c = .{ KC_LENS_AT[0], KC_LENS_AT[1] + @sqrt(r2 * r2 - h * h) }, .r = r2 },
+        };
+        for (circles, 0..) |circle, i| {
+            const east: Vec2 = .{ circle.c[0] + circle.r, circle.c[1] };
+            const west: Vec2 = .{ circle.c[0] - circle.r, circle.c[1] };
+            const arc: overlay_mod.Arc = .{ .c = circle.c, .r = circle.r, .ccw = ccw };
+            edges[2 * i] = if (ccw) .{ .a = east, .b = west, .arc = arc } else .{ .a = west, .b = east, .arc = arc };
+            edges[2 * i + 1] = if (ccw) .{ .a = west, .b = east, .arc = arc } else .{ .a = east, .b = west, .arc = arc };
+        }
+        const all = [2][]const overlay_mod.InputEdge{ edges[0..2], edges[2..4] };
+        const one = [1][]const overlay_mod.InputEdge{edges[0..4]};
+        const inputs: []const []const overlay_mod.InputEdge = if (one_input) &one else &all;
+        var reference: ?[3]usize = null;
+        for ([_]bool{ false, true }) |mirrored| for (0..KC_TURNS + 1) |t| for (KC_SHIFTS) |at| {
+            const turn = if (t == KC_TURNS) KC_ODD_TURN else @as(f64, @floatFromInt(t)) * std.math.pi / 12;
+            errdefer std.debug.print("radius {d}, half chord {d}, ccw {}, one input {}, mirrored {}, turn {d}, at {any}\n", .{ r2, h, ccw, one_input, mirrored, turn, at });
+            const counts = try iuCounts(inputs, .{ .mirrored = mirrored, .turn = .{ @cos(turn), @sin(turn) }, .at = at });
+            if (reference) |ref| try testing.expectEqual(ref, counts) else reference = counts;
+        };
+        var o = overlay_mod.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        for (inputs) |input| {
+            _ = try o.addInput();
+            for (input) |e| try o.addEdge(e);
+        }
+        try o.run();
+        for (KC_REORDER_SEEDS) |seed| {
+            errdefer std.debug.print("radius {d}, half chord {d}, ccw {}, one input {}, reorder seed {d}\n", .{ r2, h, ccw, one_input, seed });
+            try oracle.expectReorderedArrangement(tol, 0, inputs, &o, null, seed);
+        }
+    };
+}
+
+test "Fuzz overlay: two equal circles whose lens pieces each bow from their chord by the zone to rounding, one either side, are read the same on their circles and as their chords, never refused by the order they are given in, either way round, mirrored, reordered (find kc's fix, the review)" {
+    talloc.begin();
+    defer talloc.end();
+    // Read again as chords for want of their bulges, the two tied and took the order they
+    // were given in: refused or made as the inputs came
+    var edges: [4]overlay_mod.InputEdge = undefined;
+    for (KC_LENS_EQUAL_RADII) |r| for ([_]bool{ true, false }) |ccw| for ([_]bool{ false, true }) |one_input| {
+        const apart = r - tol.zone;
+        const centres = [2]Vec2{ .{ KC_LENS_AT[0] - apart, KC_LENS_AT[1] }, .{ KC_LENS_AT[0] + apart, KC_LENS_AT[1] } };
+        for (centres, 0..) |c, i| {
+            const north: Vec2 = .{ c[0], c[1] + r };
+            const south: Vec2 = .{ c[0], c[1] - r };
+            const arc: overlay_mod.Arc = .{ .c = c, .r = r, .ccw = ccw };
+            edges[2 * i] = if (ccw) .{ .a = north, .b = south, .arc = arc } else .{ .a = south, .b = north, .arc = arc };
+            edges[2 * i + 1] = if (ccw) .{ .a = south, .b = north, .arc = arc } else .{ .a = north, .b = south, .arc = arc };
+        }
+        const all = [2][]const overlay_mod.InputEdge{ edges[0..2], edges[2..4] };
+        const swapped = [2][]const overlay_mod.InputEdge{ edges[2..4], edges[0..2] };
+        const one = [1][]const overlay_mod.InputEdge{edges[0..4]};
+        const orders = [_][]const []const overlay_mod.InputEdge{ &all, &swapped };
+        for (if (one_input) &[_][]const []const overlay_mod.InputEdge{&one} else &orders) |inputs| for ([_]bool{ false, true }) |mirrored| {
+            errdefer std.debug.print("radius {d}, ccw {}, one input {}, mirrored {}\n", .{ r, ccw, one_input, mirrored });
+            _ = try iuCounts(inputs, .{ .mirrored = mirrored, .turn = .{ 1, 0 }, .at = .{ 0, 0 } });
+        };
+        // The lens at the zone to rounding in place, as the case is built to be
+        var o = overlay_mod.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        for (all) |input| {
+            _ = try o.addInput();
+            for (input) |e| try o.addEdge(e);
+        }
+        try o.run();
+        var at_zone: usize = 0;
+        for (o.edges.items) |e| {
+            const arc = e.arc orelse continue;
+            const verdict = overlay_mod.oneToZone(o.point(e.a), o.point(e.b), arc, null, tol.zone, 2 * r + vec.length2(KC_LENS_AT));
+            at_zone += @intFromBool(verdict == .at_tolerance);
+        }
+        errdefer std.debug.print("radius {d}, ccw {}\n", .{ r, ccw });
+        try testing.expectEqual(@as(usize, 2), at_zone);
+        for (KC_REORDER_SEEDS) |seed| try oracle.expectReorderedArrangement(tol, 0, &all, &o, null, seed);
+    };
 }

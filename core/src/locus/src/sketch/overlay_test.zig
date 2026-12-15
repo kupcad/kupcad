@@ -2822,8 +2822,8 @@ test "overlay: the nesting search keeps the hit the scan of every segment keeps,
                 v_at = .{ .arc = .{ .c = arc.c, .r = arc.r, .side = .west } };
             };
             // Refused alike where the crossings have no nearest (`nearestOf`)
-            const scan = overlay.nearestByScan(talloc.allocator(), segments[0..n], v, v_at, tol.zone);
-            const search = overlay.nearestBySearch(talloc.allocator(), segments[0..n], v, v_at, tol.zone);
+            const scan = overlay.nearestByScan(talloc.allocator(), segments[0..n], v, v_at, tol.zone, 0);
+            const search = overlay.nearestBySearch(talloc.allocator(), segments[0..n], v, v_at, tol.zone, 0);
             const scan_hit = scan catch |err| {
                 try testing.expectError(err, search);
                 refused += 1;
