@@ -373,9 +373,10 @@ pub const Overlay = struct {
         return self.inputs - 1;
     }
 
-    /// An edge of the last input opened, welded when the overlay runs (`weldInputs`). One
-    /// whose ends weld to one vertex is nothing (an arc that is a full circle is given as
-    /// two).
+    /// An edge of the last input opened, welded when the overlay runs (`weldInputs`). A
+    /// line whose ends weld to one vertex is nothing, and an arc so is nothing or a whole
+    /// circle by its own extent (`wholeAt`); an arc given with its two ends at one bits is
+    /// nothing (an arc that is a full circle is given as two).
     pub fn addEdge(self: *Overlay, edge: InputEdge) Error!void {
         try self.added.append(self.allocator, .{ .edge = edge, .input = self.inputs - 1 });
     }
@@ -434,13 +435,65 @@ pub const Overlay = struct {
             try self.joints.appendNTimes(allocator, .plain, self.points.items.len);
             break :of self.scratch_of.items;
         };
-        self.input_points = self.points.items.len;
         for (self.added.items, 0..) |added, k| {
             const a = of[2 * k];
             const b = of[2 * k + 1];
-            if (a == b) continue;
+            if (a == b) {
+                // Its ends one vertex: shorter than the zone it is nothing, else a whole
+                // circle from that vertex round to it (`wholeAt`)
+                if (try self.wholeAt(k, circles[k])) try self.wholeCircle(a, circles[k].?, added.input);
+                continue;
+            }
             try self.given.append(allocator, .{ .a = a, .b = b, .arc = circles[k], .input = added.input });
         }
+        // The inputs' own points: a whole circle's point opposite its vertex among them
+        self.input_points = self.points.items.len;
+    }
+
+    /// Whether added edge `k`, an arc on `circle` (the welded one) whose ends weld into one
+    /// vertex, is a whole circle and not nothing, by its own extent: its sweep from its
+    /// given start to its given end more than a half turn (`arcSweep`, exact on which side
+    /// of the start's radius the end lies), and its circle not within the zone of its
+    /// vertex (its diameter past the zone; at it to rounding refused, D27). An arc given
+    /// with its two ends at one bits is nothing (`addEdge`). Dropped because its ends
+    /// welded, an arc of 359.9999° with an arc of 2e-6 rad closing it was nothing, the
+    /// circle gone (the review of 2026-12-15).
+    fn wholeAt(self: *const Overlay, k: usize, circle: ?Arc) Error!bool {
+        const arc = circle orelse return false;
+        const e = self.added.items[k].edge;
+        if (sameBits(e.a, e.b)) return false;
+        if (arcSweep(e.a, e.b, arc) <= std.math.pi) return false;
+        const size = magnitude2(arc.c) + arc.r;
+        return switch (canonical.verdict(&.{canonical.Comparison.distance(2 * arc.r, self.tol.zone, self.sizeAt(size))})) {
+            .same => false,
+            .apart => true,
+            .at_tolerance => error.AtTolerance,
+        };
+    }
+
+    /// A whole circle of `input` from vertex `v` round to it, `arc` the way it runs: two
+    /// given arcs, through the point opposite `v`, a smooth vertex there, or the plain
+    /// vertex within the zone of it (`plainUnder`), as a circle's halves are.
+    fn wholeCircle(self: *Overlay, v: u32, arc: Arc, input: u32) Error!void {
+        const allocator = self.allocator;
+        const p = self.point(v);
+        const opposite = vec.sub2(vec.scale2(arc.c, 2), p);
+        const q: Vec3 = .{ opposite[0], opposite[1], 0 };
+        var plain: std.ArrayList(u32) = .empty;
+        defer plain.deinit(allocator);
+        for (self.joints.items, 0..) |joint, w| {
+            if (joint == .plain) try plain.append(allocator, @intCast(w));
+        }
+        std.mem.sort(u32, plain.items, self.points.items, byPointX);
+        var m = self.plainUnder(plain.items, q);
+        if (m == NO_VERTEX) {
+            m = @intCast(self.points.items.len);
+            try self.points.append(allocator, q);
+            try self.joints.append(allocator, .smooth);
+            try self.smooth.append(allocator, m);
+        }
+        try self.given.append(allocator, .{ .a = v, .b = m, .arc = arc, .input = input });
+        try self.given.append(allocator, .{ .a = m, .b = v, .arc = arc, .input = input });
     }
 
     /// `weldInputs` where some ends are smooth (`smooth`, by end): the smooth ends welded
@@ -604,10 +657,11 @@ pub const Overlay = struct {
         for (self.added.items, 0..) |added, k| {
             const a = 2 * k;
             const b = a + 1;
-            // An arc wholly at one vertex is not counted; one whose other end is plain is
-            // counted at its smooth end (left out, the smooth vertex's class there read
-            // short, plain in its turn, along the whole circle)
-            if (smooth[a] and smooth[b] and of[a] == of[b]) continue;
+            // An arc wholly at one vertex is not counted unless it is a whole circle by its
+            // own extent (`wholeAt`); one whose other end is plain is counted at its smooth
+            // end (left out, the smooth vertex's class there read short, plain in its turn,
+            // along the whole circle)
+            if (smooth[a] and smooth[b] and of[a] == of[b] and !try self.wholeAt(k, circles[k])) continue;
             for ([2]usize{ a, b }) |slot| {
                 if (smooth[slot]) try ends.append(allocator, .{ .key = ClassKey.of(of[slot], added.input, circles[k].?), .arriving = slot == b });
             }

@@ -1726,7 +1726,13 @@ and the sheet was not simple (find jw, a chain session on the redesign, 385173b3
 input's two seams 0.45 zones either side of its circles' crossing are its vertex, the
 crossing within the zone of it welded there. An arc lying wholly at the vertex, both its ends welded there,
 is not counted: shorter than the zone, it is nothing (`weldInputs` drops it), a point that
-decides nothing. Else it is plain, its ends welded with the plain ones as a set: an arc
+decides nothing. Whether an arc whose ends weld is nothing or a whole circle is its own
+extent's (`wholeAt`): more than a half turn from its given start to its given end (exact,
+`arcSweep`) and its circle's diameter past the zone (at it to rounding refused, D27), it is
+the whole circle, two arcs through the point opposite its vertex (`wholeCircle`); else
+nothing. Dropped because its ends welded, an arc of 359.9999° closed by one of 2e-6 rad was
+nothing as well as the short one, the circle gone, no edge (the review of 2026-12-15, older
+than the seam review). Else it is plain, its ends welded with the plain ones as a set: an arc
 going back the way it came, an arc with no other of its circle on (an outline's corner,
 its input going on along a line or another circle; OCCT keeps every vertex of a closed
 edge). A line's end near a smooth vertex is a plain
@@ -2790,8 +2796,16 @@ vertex lies inside: then a computed corner, which the fill does not weld back to
 the vertex lying under it and on no side of the hull where the hull turns on there by less
 than a quarter turn; a vertex inside by a rounding gives a corner a rounding from it), and an
 arc piece whose sagitta over its own
-chord (`2r·sin²(Δθ/4)`) is within the zone is that chord, at the zone to rounding refused;
-points against lines are left to the build's straight runs (D28's fourth exception), as the
+chord (`2r·sin²(Δθ/4)`) is within the zone is that chord, at the zone to rounding refused.
+The piece's turn `Δθ` is the walk's: each end's turn from the walk's start, its half turn
+exact (`position`), the first piece a whole turn more where it runs on past the start
+(`fromStart`); which lap an end is on is the walk's order, never the sign of a rounded
+angle. Read as the angle between the ends' normals and wrapped where it came out below 0,
+a piece of no turn whose normals rounded a hair the wrong way round (−5.6e-17) was a whole
+turn, its sagitta the diameter, and an arc went out with its end 8.9e-16 behind its start:
+by its own extent nearly the whole circle, which the overlay now reads as one (`wholeAt`;
+a ring of three arcs hulled twice, find ja's family, the review of 2026-12-15); points
+against lines are left to the build's straight runs (D28's fourth exception), as the
 hull of points always was. The walk before it (a gift wrap with windows to the rounding at
 the largest coordinate, an arc's own vertex taken now on its circle, now as its double, and
 arcs left off between their neighbours and the walk taken again) gave another hull in

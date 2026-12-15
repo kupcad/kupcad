@@ -505,6 +505,16 @@ const TOUCH_SECOND_RADIUS: f64 = 0.5;
 const TOUCH_ANGLE: f64 = PI / 2.0;
 const TOUCH_SEAM_OFF: f64 = 0.4;
 const TOUCH_FRAME_STEP: usize = 3;
+/// The whole-arc family: the gaps, in radians on the unit circle, of an arc closing the
+/// circle with one of nearly a whole turn (within the zone, welded; and past it), the
+/// angles the gap starts at, and how far a second input's circle crossing it is offset;
+/// the radii, in zones, of circles given so whose diameter is within the zone (nothing)
+/// and the zone exactly (refused, D27).
+const WHOLE_GAPS = [_]f64{ 2e-6, 5e-6, 8e-6, 2e-5 };
+const WHOLE_STARTS = [_]f64{ 0, 0.7, PI / 2.0 };
+const WHOLE_CROSSING: Vec2 = .{ 1.2, 0.3 };
+const WHOLE_SPECK_RADIUS: f64 = 0.4;
+const WHOLE_AT_ZONE_RADIUS: f64 = 0.5;
 
 /// A closed polygon as one input's edges, in the order given (counter-clockwise for a
 /// region, clockwise for a hole).
@@ -3924,5 +3934,70 @@ test "overlay: a circle touched outside by another given twice, a seam of either
         };
         try expectPlanar(&o);
         try s.expectWindings();
+    };
+}
+
+/// How a whole-arc family's circle is given: its near-whole arc alone (the gap left open,
+/// welded shut), or the short arc closing it given before or after it.
+const WholeClosing = enum { open, short_first, short_last };
+/// The whole-arc family's second input: none, a circle in halves crossing the first, or
+/// that circle given as the first is (a near-whole arc and the same closing).
+const WholeOther = enum { none, crossing, crossing_whole };
+
+/// A circle of input `input` about `c` given as one arc of a whole turn less `gap` from
+/// `start` (in the frame before the move), closed as `closing` says.
+fn wholeArcCircle(s: *CopyShape, input: u32, c: Vec2, r: f64, start: f64, gap: f64, closing: WholeClosing, ccw: bool) !void {
+    const added = s.o.added.items.len;
+    try s.circleAt(input, c, r, if (closing == .short_first) &.{ start, start + gap } else &.{ start + gap, start + 2 * PI }, ccw);
+    // Left open: the short arc taken back out
+    if (closing == .open) _ = s.o.added.orderedRemove(added + 1);
+}
+
+test "overlay: a circle given as an arc of nearly a whole turn, open or closed by an arc shorter than the zone, is the whole circle, the short arc first or last, either way round, alone, crossed or crossing one given so, in every frame (the review of 2026-12-15)" {
+    talloc.begin();
+    defer talloc.end();
+    // The two arcs' ends weld into one vertex, and each arc was dropped as nothing for
+    // that: the circle gone, no edge. An arc whose ends weld is nothing or a whole circle
+    // by its own extent (`Overlay.wholeAt`)
+    var frames: [COPY_FRAMES]CopyFrame = undefined;
+    copyFrames(&frames);
+    for (WHOLE_GAPS) |gap| for (WHOLE_STARTS) |start| for (std.enums.values(WholeClosing)) |closing| for ([_]bool{ true, false }) |ccw| for (std.enums.values(WholeOther)) |other| for (frames) |fr| {
+        // Left open past the zone, the arc is no closed boundary
+        if (closing == .open and gap > tol.zone) continue;
+        errdefer std.debug.print("gap {d} at {d}, {t}, ccw {}, {t}, frame {any}\n", .{ gap, start, closing, ccw, other, fr });
+        var o = Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        var s: CopyShape = .{ .o = &o, .frame = fr };
+        _ = try o.addInput();
+        try wholeArcCircle(&s, 0, .{ 0, 0 }, 1, start, gap, closing, ccw);
+        if (other != .none) {
+            _ = try o.addInput();
+            if (other == .crossing) try s.circleAt(1, WHOLE_CROSSING, 1, &.{ 0, PI }, true);
+            if (other == .crossing_whole) try wholeArcCircle(&s, 1, WHOLE_CROSSING, 1, start, gap, closing, ccw);
+        }
+        try o.run();
+        try expectPlanar(&o);
+        try s.expectWindings();
+        const counts = try copyCounts(&o);
+        if (other == .none) try testing.expectEqual(CopyCounts{ .v = 2, .e = 2, .f = 1 }, counts);
+        if (other != .none) try testing.expectEqual(@as(usize, 3), counts.f);
+    };
+    // A circle so whose diameter is within the zone is nothing, a point; at the zone to
+    // rounding it is refused (D27)
+    for ([_]f64{ WHOLE_SPECK_RADIUS, WHOLE_AT_ZONE_RADIUS }) |zones| for (std.enums.values(WholeClosing)) |closing| for ([_]bool{ true, false }) |ccw| for (frames) |fr| {
+        errdefer std.debug.print("radius {d} zones, {t}, ccw {}, frame {any}\n", .{ zones, closing, ccw, fr });
+        var o = Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        var s: CopyShape = .{ .o = &o, .frame = fr };
+        _ = try o.addInput();
+        const r = zones * tol.zone;
+        try wholeArcCircle(&s, 0, .{ 0.5, 0.25 }, r, WHOLE_STARTS[1], 0.01, closing, ccw);
+        if (zones == WHOLE_AT_ZONE_RADIUS) {
+            try testing.expectError(error.AtTolerance, o.run());
+            continue;
+        }
+        try o.run();
+        try expectPlanar(&o);
+        try testing.expectEqual(@as(usize, 0), o.edges.items.len);
     };
 }

@@ -818,7 +818,10 @@ const Walk = struct {
             const e = items[piece.elem];
             const entry_point = self.support(piece.elem, piece.from);
             const exit = self.support(piece.elem, piece.to);
-            if (e.run and !samePoint(entry_point, exit)) try self.arcOrChord(e, piece, entry_point, exit, edges);
+            // The first piece runs on past `START` where the walk set it from the lap's
+            // last event (`walk`)
+            const wraps = i == 0 and !isStart(piece.from);
+            if (e.run and !samePoint(entry_point, exit)) try self.arcOrChord(e, piece, wraps, entry_point, exit, edges);
             const next = pieces[(i + 1) % pieces.len];
             const landing = self.support(next.elem, piece.to);
             if (!samePoint(exit, landing)) try edges.append(self.allocator, .{ .a = exit, .b = landing });
@@ -826,12 +829,18 @@ const Walk = struct {
     }
 
     /// Run `e`'s piece from `a` to `b`: an arc, or its chord where its sagitta over it,
-    /// `2r·sin²(Δθ/4)` for the turn `Δθ` between its ends' normals, is within the zone.
-    fn arcOrChord(self: *const Walk, e: Element, piece: Piece, a: Vec2, b: Vec2, edges: *std.ArrayList(overlay.InputEdge)) Error!void {
-        const u = self.unit(piece.from.dir);
-        const v = self.unit(piece.to.dir);
-        var turn = trig.atan2(u[0] * v[1] - u[1] * v[0], vec.dot2(u, v));
-        if (turn < 0) turn += 2 * std.math.pi;
+    /// `2r·sin²(Δθ/4)` for the piece's turn `Δθ`, is within the zone. The turn is the
+    /// walk's, from `START` to the piece's end less from `START` to its start (`fromStart`),
+    /// a whole turn more where it runs on past `START` (`wraps`): which lap a direction is
+    /// on is the walk's order, exact, never the sign of a rounded angle. Read as the angle
+    /// between the ends' normals and wrapped where it came out below 0, a piece of no turn
+    /// whose normals rounded a hair the wrong way round (−5.6e-17) was a whole turn, its
+    /// sagitta the diameter, and an arc went out with its ends 8.9e-16 apart and its end
+    /// behind its start: nearly the whole circle, by the overlay's reading of its extent
+    /// (a ring of three arcs hulled twice, find ja's family, the review of 2026-12-15).
+    fn arcOrChord(self: *const Walk, e: Element, piece: Piece, wraps: bool, a: Vec2, b: Vec2, edges: *std.ArrayList(overlay.InputEdge)) Error!void {
+        const lap: f64 = if (wraps) 2 * std.math.pi else 0;
+        const turn = self.fromStart(piece.to, true) + lap - self.fromStart(piece.from, false);
         const quarter = @sin(turn / 4);
         const sagitta = 2 * e.r * quarter * quarter;
         const cmp = canonical.Comparison.distance(sagitta, self.tol.zone, scaleOf(&.{ e.c, a, b }, e.r));
@@ -840,6 +849,24 @@ const Walk = struct {
             .same => try edges.append(self.allocator, .{ .a = a, .b = b }),
             .at_tolerance => return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "an arc of the hull whose sagitta over its chord is the zone to rounding", .measured = sagitta, .threshold = self.tol.zone }),
         }
+    }
+
+    /// The turn counter-clockwise from `START` to event `ev`'s direction, in [0, 2π]: the
+    /// half turn it lies in exact (`position`), and within it the angle between the unit
+    /// vectors, as precise as they are. The start event is no turn, or a whole turn where
+    /// a piece ends there (`at_end`). Two directions a hair apart in one half turn differ
+    /// by a hair either way round, never by a whole turn.
+    fn fromStart(self: *const Walk, ev: Event, at_end: bool) f64 {
+        if (isStart(ev)) return if (at_end) 2 * std.math.pi else 0;
+        const s = unitOf(START);
+        const n = self.unit(ev.dir);
+        const between = trig.atan2(@abs(s[0] * n[1] - s[1] * n[0]), vec.dot2(s, n));
+        return switch (position(self.elements.items, .{ .arrow = START }, ev.dir)) {
+            1 => between,
+            2 => std.math.pi,
+            3 => 2 * std.math.pi - between,
+            else => 0,
+        };
     }
 
     /// Where element `k` supports the hull along event `ev`'s direction: a vertex itself;
@@ -861,6 +888,11 @@ const Walk = struct {
         };
     }
 };
+
+/// Whether `ev` is the walk's start (`walk`): the one event no element owns.
+fn isStart(ev: Event) bool {
+    return ev.owner == NONE;
+}
 
 fn withKind(e: Event, kind: Event.Kind) Event {
     var out = e;
