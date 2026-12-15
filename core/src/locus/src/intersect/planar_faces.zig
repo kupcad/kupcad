@@ -679,7 +679,7 @@ fn inBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceInd
 
 /// A vertex `at` inside face `f` of `body` by its distance from the face's boundary
 /// (`placedAt`), refused where its foot on the face's plane lies within its reach of that
-/// boundary (`footDistance`): the vertex and the boundary are features within the
+/// boundary (`footVerdict`): the vertex and the boundary are features within the
 /// intersection tolerance of each other away from where they meet, closer than twice it,
 /// and no reading of the tolerance holds them consistently (`below_feature_size`), as the
 /// paves refuse such a vertex of either operand (`boolean/pave.zig`'s `featureSize`; the
@@ -694,21 +694,32 @@ fn inBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceInd
 /// face is none of the face's.
 fn refuseFootAtBoundary(body: *const Body, f: types.FaceIndex, at: At, tol: Tolerance, diag: *Diagnostics) Error!void {
     if (at.vertex.body != body or at.vertex.v == .none) return;
-    const from_foot = try footDistance(body, f, at.p, null, diag);
     const reach = incidence.reach(tol, at.gap);
     const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{at.p}) };
-    switch (decide.within(from_foot, reach)) {
+    switch (try footVerdict(decide, body, f, at.p, at.gap, null, diag)) {
         .apart => {},
-        .same => return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = "a vertex inside a face of the body, and the face's boundary by the vertex's foot on its plane,", .measured = from_foot, .threshold = reach }),
+        .same => return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = "a vertex inside a face of the body, and the face's boundary by the vertex's foot on its plane,", .measured = try footDistance(body, f, at.p, null, diag), .threshold = reach }),
         .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(f)), .label = "a vertex inside a face of the body, its foot on the face's plane at the face's boundary or not", .measured = c.measured, .threshold = c.limit }),
     }
 }
 
-/// How far the foot of `p` on planar face `f`'s plane lies from the face's boundary: where
-/// the face's imprint in its plane puts a point within reach of the plane. The one measure
-/// of a vertex inside a face against the face's boundary by its foot (the paves'
-/// `featureSize`, the overlap rules' `refuseFootAtBoundary`). `index`: the face's edges in
-/// trees, when the caller keeps them, the distance then infinite past their reach.
+/// Whether the foot of `p`, reaching `gap`, on planar face `f`'s plane lies on the face's
+/// boundary, as the face's boundary is read for any point (`in_face.boundaryVerdict`: a
+/// straight edge as the paves read it, the segment with the edge's gap or the line). The
+/// one reading of a vertex inside a face against the face's boundary by its foot (the
+/// paves' `featureSize`, the overlap rules' `refuseFootAtBoundary`). By the edges' curves
+/// alone, with no edge gap, a foot the paves would put on a gapped edge was clear of the
+/// boundary here (the audit of 2026-12-14, O3-a's question for the foot). `index`: the
+/// face's edges in trees, when the caller keeps them.
+pub fn footVerdict(decide: incidence.Decider, body: *const Body, f: types.FaceIndex, p: Vec3, gap: f64, index: ?*const face_edges.FaceEdges, diag: *Diagnostics) Error!canonical.Verdict {
+    const plane = planeOf(frameOf(body, f) orelse return notPlanar(diag, f));
+    const foot = vec.addScaled(p, plane.n, -plane.height(p));
+    return if (index) |i| i.boundaryVerdict(decide, body, foot, gap) else in_face.boundaryVerdict(decide, body, f, foot, gap, diag);
+}
+
+/// How far the foot of `p` on planar face `f`'s plane lies from the face's boundary's
+/// curves: what a refusal by `footVerdict` reports. `index`: the face's edges in trees,
+/// when the caller keeps them, the distance then infinite past their reach.
 pub fn footDistance(body: *const Body, f: types.FaceIndex, p: Vec3, index: ?*const face_edges.FaceEdges, diag: *Diagnostics) Error!f64 {
     const plane = planeOf(frameOf(body, f) orelse return notPlanar(diag, f));
     const foot = vec.addScaled(p, plane.n, -plane.height(p));

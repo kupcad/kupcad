@@ -952,7 +952,12 @@ away from where they meet went unrefused, while the face pairs, reading the reco
 the wall's side, in one plane with the end, along the hull's face's section across the
 end, which the end's imprint did not (`imprint_unmatched`, find gb, 2026-11-29). The weld's
 check of a crossing's merged vertex against the face it crossed (`pave.beyondReach`) reads
-`faceVerdict` too, never the plane again (the audit of 2026-12-14, O3-e). A face of the other operand probes the same way where
+`faceVerdict` too, never the plane again (the audit of 2026-12-14, O3-e). A merged vertex inside a face
+is read against the face's boundary by its foot as any point is (`planar_faces.footVerdict`,
+`in_face.boundaryVerdict`: a straight edge by the segment with the edge's gap, or the line),
+not by the edges' curves alone: a foot 1.1 to 1.2 tolerances under an edge whose ends carry
+half a zone was clear of it, the union made, where the face's own reading puts it on the
+edge (the audit of 2026-12-14, O3-a's question for the foot). A face of the other operand probes the same way where
 no vertex does (research/consistent-tolerances.md, Segal and Séquin's restrictions R1 and
 R3): two faces of one operand both in a face's plane must be in one plane or share an edge
 (a wall 1.5 tolerances thick with a face inside it), and the pieces one operand leaves on a

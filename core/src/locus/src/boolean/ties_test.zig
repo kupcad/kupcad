@@ -417,6 +417,18 @@ const OVER_TOP_SIDE = [_]f64{ 0.5, 0.75, 0.95 };
 /// One operand's two box tops a hair apart (`pipeline.Provenance.middleOf`): the second
 /// box's top lifted by these, one plane to rounding at the largest band (3e-9) and below.
 const OWN_TOP_HAIRS = [_]f64{ 1e-12, 1e-10, 3e-9, -3e-9 };
+/// A box's top front edge whose ends carry half a zone (`incidence.edgeGap`), and a
+/// tetrahedron's apex in front of the box's front, `h` intersection tolerances off it and
+/// `d` under the edge: refused where the apex is inside the front by its own distance from
+/// the edge and its foot lies within the tolerance and the edge's gap of the edge (1.25
+/// tolerances; `planar_faces.footVerdict`), made on the edge or clear of it.
+const FOOT_UNDER_GAPPED = [_]struct { d: f64, h: f64, refused: bool }{
+    .{ .d = 0.9, .h = 0.5, .refused = false }, .{ .d = 0.9, .h = 0.9, .refused = true },
+    .{ .d = 1.1, .h = 0.5, .refused = false }, .{ .d = 1.1, .h = 0.9, .refused = true },
+    .{ .d = 1.2, .h = 0.5, .refused = true },  .{ .d = 1.2, .h = 0.9, .refused = true },
+    .{ .d = 1.3, .h = 0.5, .refused = false }, .{ .d = 1.3, .h = 0.9, .refused = false },
+    .{ .d = 1.4, .h = 0.5, .refused = false },
+};
 
 const Outcome = struct {
     code: ?diagnostics.Code = null,
@@ -1845,4 +1857,33 @@ test "ties: one operand's two box tops a hair apart under a third box's top over
         try expectAlikeSwappedAndMovedBy(&a, &b, &FAR_MOVES);
     };
     try testing.expectEqual(0, refused);
+}
+
+test "ties: a vertex inside a box's front, its foot under the front's top edge whose ends carry gaps, refused within the edge's reach as the paves read the edge, alike in every order" {
+    // The feature size at a merged vertex inside a face read its foot against the face's
+    // boundary by the edges' curves alone (`planar_faces.footDistance`), with no edge gap:
+    // a foot 1.1 or 1.2 tolerances under an edge whose ends carry half a zone, on the edge
+    // as the paves and the face's boundary read it (`in_face.boundaryVerdict`, the
+    // segment with the edge's gap), was clear of it, and the union made (the audit of
+    // 2026-12-14, O3-a's question for the foot)
+    talloc.begin();
+    defer talloc.end();
+    const t = Tolerance.fromZone(1e-5);
+    const x = t.xsect;
+    for (FOOT_UNDER_GAPPED) |case| {
+        errdefer std.debug.print("the apex {d} tolerances off the front, {d} under the edge\n", .{ case.h, case.d });
+        var a = try helpers.boxAt(t, vec.ZERO3, .{ 4, 4, 2 });
+        defer a.deinit();
+        for (a.vertices.items) |*v| {
+            const p = a.geometry.points.items[@backingInt(v.point)];
+            if (p[1] != 0 or p[2] != 2) continue;
+            v.gap = 0.5 * t.zone;
+        }
+        var b = try tetraFront(.{ 2, -case.h * x, 2 - case.d * x });
+        defer b.deinit();
+        var joined = try endOf(&a, &b, .@"union");
+        defer joined.deinit();
+        try testing.expectEqual(@as(?diagnostics.Code, if (case.refused) .below_feature_size else null), joined.code);
+        _ = try expectCodeWhateverOrder(&a, &b);
+    }
 }

@@ -2303,10 +2303,11 @@ const Filler = struct {
     fn clearOnFace(self: *Filler, k: usize, f: types.FaceIndex, v: u32, reach: f64) Error!bool {
         const place = try self.placeOnFace(k, f, planar_faces.planeOf(planar_faces.frameOf(self.body(k), f).?), v) orelse return false;
         if (place != .inside) return true;
-        // Infinite past the trees' reach, which is past this one's and its band, so decided
-        // alike
-        const from_foot = try planar_faces.footDistance(self.body(k), f, self.p.point(v), try self.edgesOf(k, f), self.diag);
-        if (try self.within(from_foot, reach, .of(.face, @backingInt(f)))) return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = if (k == 0) "a vertex inside a face of the first operand, and the face's boundary by the vertex's foot on its plane," else "a vertex inside a face of the second operand, and the face's boundary by the vertex's foot on its plane,", .measured = from_foot, .threshold = reach });
+        // The trees reach past the reading's widest limit and its band (`edgesOf`), so it
+        // is decided alike with them and without
+        const edges = try self.edgesOf(k, f);
+        const on = try planar_faces.footVerdict(self.p.decide, self.body(k), f, self.p.point(v), self.p.gaps.items[v], edges, self.diag);
+        if (try self.settle(on, .of(.face, @backingInt(f)))) return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = if (k == 0) "a vertex inside a face of the first operand, and the face's boundary by the vertex's foot on its plane," else "a vertex inside a face of the second operand, and the face's boundary by the vertex's foot on its plane,", .measured = try planar_faces.footDistance(self.body(k), f, self.p.point(v), edges, self.diag), .threshold = reach });
         return true;
     }
 
