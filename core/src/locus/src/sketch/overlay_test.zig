@@ -496,6 +496,15 @@ const COPY_GRID: usize = 24;
 const NEAR_TOUCH_ZONES = [_]f64{ 0, 1.5, 3, 10, 100, 300, 600, 2000 };
 const NEAR_CROSSING_ZONES = [_]f64{ 0, 0.2, 0.4, 0.45 };
 const FAR_FROM_CROSSING: f64 = 1;
+/// The touch-at-a-seam family (finds jv, jw): a circle and another touching it outside,
+/// given twice; the touch's angle about the first; how far a seam not at the touch is
+/// turned from it; every how many of the review's frames are taken.
+const TOUCH_FIRST: Vec2 = .{ 1.75, 2.5 };
+const TOUCH_FIRST_RADIUS: f64 = 1;
+const TOUCH_SECOND_RADIUS: f64 = 0.5;
+const TOUCH_ANGLE: f64 = PI / 2.0;
+const TOUCH_SEAM_OFF: f64 = 0.4;
+const TOUCH_FRAME_STEP: usize = 3;
 
 /// A closed polygon as one input's edges, in the order given (counter-clockwise for a
 /// region, clockwise for a hole).
@@ -3704,12 +3713,16 @@ test "overlay: a circle touched inside, the inner circle's seams a few zones to 
     };
 }
 
-test "overlay: two circles crossing, each split near the crossing or at it, by one input or two, cross at the crossing's own place, as with their seams far (the review of 2026-12-15)" {
+test "overlay: two circles crossing, each split near the crossing or at it, by two inputs cross at the crossing's own place, by one within the zone of it, as with their seams far (the review of 2026-12-15)" {
     talloc.begin();
     defer talloc.end();
-    // Welded together and read plain, the two circles' seams 0.45 zones either side of the
-    // crossing were one vertex at their middle, and the crossing welded onto it, 2.25e-6
-    // off its place. A smooth vertex is welded on its circle alone (`Overlay.weldByCircle`)
+    // Welded together and read plain, two inputs' seams of the two circles 0.45 zones
+    // either side of the crossing were one vertex at their middle, and the crossing welded
+    // onto it, 2.25e-6 off its place: two inputs' seams are welded circle by circle
+    // (`Overlay.weldByCircle`). One input's ends of its two circles welded are its
+    // boundary meeting itself, a vertex of its own the crossing within the zone welds onto
+    // (find jw: a sheet's two circles touching at a vertex of the sheet, which far out
+    // the touch alone read as two crossings)
     var frames: [COPY_FRAMES]CopyFrame = undefined;
     copyFrames(&frames);
     const crossing: Vec2 = .{ 0.5, @sqrt(3.0) / 2.0 };
@@ -3735,7 +3748,9 @@ test "overlay: two circles crossing, each split near the crossing or at it, by o
                 const p = o.point(v);
                 if (best == null or vec.distance2(p, x) < vec.distance2(best.?, x)) best = p;
             };
-            if (reference) |r| try testing.expectEqual(r, best.?) else reference = best.?;
+            if (reference) |r| {
+                if (two_inputs) try testing.expectEqual(r, best.?) else try testing.expect(vec.distance2(r, best.?) <= tol.zone);
+            } else reference = best.?;
         }
     };
 }
@@ -3847,4 +3862,57 @@ test "overlay: random circles given again and again in random arcs, by random in
             try testing.expectEqual(reference.?, c);
         }
     }
+}
+
+test "overlay: a circle touched outside by another given twice, a seam of either, of both or of none at the touch, the copies by one input or two or the first's, split in 2, 3 or 4, either way round, in place and in a sample of frames (finds jv, jw)" {
+    talloc.begin();
+    defer talloc.end();
+    // jv, in place: the touch a seam of the first circle and of one copy of the second;
+    // the copy's seam cut the other copy there in the pass it gave way to the first's seam
+    // at the touch, and the other copy's pieces ended at it 2.2e-16 off the touch, a face
+    // labelled 0 for 2 (a cut at a smooth vertex gone that pass moves to the vertex it
+    // went to, `Overlay.yieldSmooth`). jw, far out: one input's two circles' ends at the
+    // touch, welded circle by circle, read by the touch alone as two crossings 1.4e-5 apart
+    // (one input's ends of two circles are its own vertex, `Overlay.weldSmoothApart`)
+    var frames: [COPY_FRAMES]CopyFrame = undefined;
+    copyFrames(&frames);
+    const second: Vec2 = vec.add2(TOUCH_FIRST, vec.scale2(.{ @cos(TOUCH_ANGLE), @sin(TOUCH_ANGLE) }, TOUCH_FIRST_RADIUS + TOUCH_SECOND_RADIUS));
+    for (0..3) |layout| for (0..8) |seams| for ([_]usize{ 2, 3, 4 }) |parts| for ([_]bool{ true, false }) |first_ccw| for ([_]bool{ true, false }) |second_ccw| for (0..frames.len / TOUCH_FRAME_STEP + 1) |fi| {
+        const fr: CopyFrame = if (fi == 0) .{ .turn = 0, .mirrored = false, .shift = .{ 0, 0 } } else frames[(fi - 1) * TOUCH_FRAME_STEP];
+        errdefer std.debug.print("layout {d} seams {b:0>3} parts {d} first ccw {} second ccw {} frame {any}\n", .{ layout, seams, parts, first_ccw, second_ccw, fr });
+        var o = Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        var s: CopyShape = .{ .o = &o, .frame = fr };
+        // The inputs of the first circle, the second's first copy and its second copy
+        const inputs: [3]u32 = switch (layout) {
+            0 => .{ 0, 0, 1 },
+            1 => .{ 0, 1, 1 },
+            else => .{ 0, 0, 0 },
+        };
+        // Each input's circles after it is opened, the edges going to the last opened
+        for (0..inputs[2] + 1) |input| {
+            _ = try o.addInput();
+            for (inputs, 0..) |of, which| {
+                if (of != input) continue;
+                var angles: [4]f64 = undefined;
+                if (which == 0) {
+                    const start = if (seams & 1 != 0) TOUCH_ANGLE else TOUCH_ANGLE + TOUCH_SEAM_OFF;
+                    for (0..4) |i| angles[i] = start + 2 * PI * @as(f64, @floatFromInt(i)) / 4;
+                    try s.circleAt(@intCast(input), TOUCH_FIRST, TOUCH_FIRST_RADIUS, &angles, first_ccw);
+                    continue;
+                }
+                const at_touch = seams & (@as(usize, 1) << @intCast(which)) != 0;
+                const start = if (at_touch) TOUCH_ANGLE + PI else TOUCH_ANGLE + PI + TOUCH_SEAM_OFF * @as(f64, @floatFromInt(which));
+                for (0..parts) |i| angles[i] = start + 2 * PI * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(parts));
+                try s.circleAt(@intCast(input), second, TOUCH_SECOND_RADIUS, angles[0..parts], second_ccw);
+            }
+        }
+        o.run() catch |err| switch (err) {
+            // Far out, the touch is at the zone to rounding (D27)
+            error.AtTolerance => if (fr.shift[0] != 0) continue else return err,
+            else => return err,
+        };
+        try expectPlanar(&o);
+        try s.expectWindings();
+    };
 }

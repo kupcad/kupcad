@@ -3559,6 +3559,25 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // zone of each other, left a lens (cut once more after the merge, `mergeLenses`;
         // the vertex kept beside the touch placed opposite it, `Overlay.mergeSmooth`)
         "overlay 2 1 0 17 23 2 0 0 1 2 0 17 12 7 5 1 1 0 19 1 4 2 1 0 2 3",
+        // jv (a locus_overlay session on 385173b3, in place): a circle touched outside by
+        // another given twice, the touch a seam of the first and of one copy: that seam cut
+        // the other copy there in the pass it gave way to the first's seam at the touch,
+        // the other copy's pieces left ending at it 2.2e-16 off the touch, a face labelled
+        // 0 for 2 (a cut at a smooth vertex gone that pass moves to the vertex it went to,
+        // `Overlay.yieldSmooth`)
+        "overlay 2 2 0 7 10 8 2 1 0 0 7 16 6 1 0 0 2 0 18 6 5 1 0 0 0 7 16 1 1 1 0",
+        // jx (a session on 385173b3, jv's class): a circle touching another inside at a
+        // seam of both, given twice, moved 1e-9 rad
+        "overlay 3 2 0 7 4 2 4 1 0 0 7 0 8 2 0 1 1 0 7 0 8 2 1 0 2 2 3 21 0 6 23 13 3 7 16 5 1 1 1 2 0 0 3 2 0 0 6 14 8 5 0 0 8 0",
+        // jy (a smoke run on 385173b3, jv's class): one input's two circles touching
+        // outside at a seam of one, refused at_tolerance reordered and made as given
+        "overlay 3 2 0 7 11 6 0 1 0 0 7 9 7 0 0 0 2 1 6 24 12 5 11 15 6 20 13 8 10 5 1 13 19 4 6 6 7 2 2 1 4 1 0 1 1 1 1 3 1 4 3 1 3 2 1 0 23 11 3 5 0 1 1 0 7 11 6 0 0 0",
+        // jw (a locus chain session on 385173b3): an intersection of two sheets with arcs,
+        // turned 1e-9 and 3.6e6 out, one sheet's two circles touching at its vertex, their
+        // ends welded circle by circle and read by the touch alone as two crossings 1.4e-5
+        // apart, the sheet not simple (one input's ends of two circles welded are its own
+        // vertex, `Overlay.weldSmoothApart`)
+        "chain 3 8 2 5 3 4 5 5 0 0 0 2 0 5 1 0 4 2 2 4 4 4 1 3 1 1 2 1 3 4 6 4 2 0 0 2 2 2 3 4 2 6 1 2 4 1 0 0 3 1 3 0 2 8 6 1 0 1 1 5 2 5 4 4 4 4 2 5 3 5 1 2 1 4 1 0 1 1 0 0 4 1 3 0 3 1 2 1 3 0 1 6 2 6 4 4 6 4 5 6 1 5 3 5 2 1 0 0 3 3 1 2 1 1 1 0 2 4 2 0 4 1 5 8 3",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

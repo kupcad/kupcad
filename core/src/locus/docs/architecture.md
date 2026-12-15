@@ -1705,7 +1705,14 @@ whatever the input and either way round. Two circles' ends are never one smooth 
 where two circles meet is the meeting's to find (`cutPair`, `weldCrossings`), each seam
 near it giving way to it (`yieldSmooth`). Welded together and read plain, two circles'
 seams 0.45 zones either side of their crossing were one plain vertex at their middle, and
-the crossing welded onto it 2.25e-6 off its place (the review of 2026-12-15). An arc lying wholly at the vertex, both its ends welded there,
+the crossing welded onto it 2.25e-6 off its place (the review of 2026-12-15). One input's
+ends of two circles welded together are read first, every candidate welded as one set:
+there its boundary meets itself, a vertex of its own, plain, the meeting the given vertex
+(`weldSmoothApart`). Welded circle by circle too, a sheet's two circles touching at its
+vertex were read by the touch alone, which far out rounds to two crossings 1.4e-5 apart,
+and the sheet was not simple (find jw, a chain session on the redesign, 385173b3); one
+input's two seams 0.45 zones either side of its circles' crossing are its vertex, the
+crossing within the zone of it welded there. An arc lying wholly at the vertex, both its ends welded there,
 is not counted: shorter than the zone, it is nothing (`weldInputs` drops it), a point that
 decides nothing. Else it is plain, its ends welded with the plain ones as a set: an arc
 going back the way it came, an arc with no other of its circle on (an outline's corner,
@@ -1721,7 +1728,10 @@ another circle, a plain vertex there where the other circle was split there and 
 where it was split elsewhere (find jq, the reordered-inputs oracle).
 
 A smooth vertex cuts every arc of its own circle through it (`cutAt`, `smooth_circles`),
-and nothing else: there it is a vertex of that circle, which all of the circle's arcs end
+and nothing else (a cut made at one that gives way to a crossing in the same pass moves
+with it to the vertex it went to, `yieldSmooth`: left at the gone vertex, a copy of a
+circle touched at a seam of both circles ended 2.2e-16 off the touch, a face labelled 0
+for 2, find jv, a session on 385173b3): there it is a vertex of that circle, which all of the circle's arcs end
 at, as two overlapping curves are split at each other's ends (CGAL's overlap, OCCT's
 common block). So every input's and every copy's arcs of one circle share its vertices,
 and no arc is joined while the passes cut. Once the cuts have settled, the map's smooth

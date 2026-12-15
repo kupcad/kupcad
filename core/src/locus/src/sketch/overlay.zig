@@ -457,6 +457,13 @@ pub const Overlay = struct {
         defer slots.deinit(allocator);
         try slots.ensureTotalCapacity(allocator, smooth.len);
         try self.scratch_points.ensureTotalCapacity(allocator, smooth.len);
+        // Every candidate welded as one set first: where one input's ends of two circles
+        // weld, its boundary meets itself, plain (`plainWhereMore`); then the rest circle by
+        // circle, so that two inputs' seams of two circles are never one vertex
+        // (`weldByCircle`), read again
+        try self.weldStage(smooth, true, of, &slots, &smooth_points);
+        _ = try self.plainWhereMore(smooth, of, smooth_points.items.len, circles);
+        smooth_points.clearRetainingCapacity();
         try self.weldByCircle(smooth, of, circles, &slots, &smooth_points);
         // Welded again without the ends made plain: the rest's components are their own
         // (`weld_set`), so none of them is made plain in turn
@@ -489,12 +496,16 @@ pub const Overlay = struct {
 
     /// The candidates for smooth ends (`smooth`) welded circle by circle (`circles`, the
     /// welded ones), each circle's as a set (`weld_set`), the points appended to `out`,
-    /// each end's vertex into `of`. Two circles' ends are never one smooth vertex: where
-    /// two circles meet is the meeting's to find (`cutPair`, `weldCrossings`), each
-    /// circle's seam near it giving way to it (`yieldSmooth`). Welded together and read
-    /// plain, two circles' seams 0.45 zones either side of their crossing were one plain
-    /// vertex at their middle, and the crossing welded onto it 2.25e-6 off its place (the
-    /// review of 2026-12-15).
+    /// each end's vertex into `of`. Two inputs' seams of two circles are never one smooth
+    /// vertex: where two circles meet is the meeting's to find (`cutPair`,
+    /// `weldCrossings`), each seam near it giving way to it (`yieldSmooth`). Welded
+    /// together and read plain, two inputs' seams 0.45 zones either side of their
+    /// circles' crossing were one plain vertex at their middle, and the crossing welded
+    /// onto it 2.25e-6 off its place (the review of 2026-12-15). One input's ends of two
+    /// circles welded are read plain before (`weldSmoothApart`): its boundary meets itself
+    /// there, as its outline's corner does, the given vertex the meeting's (find jw: a
+    /// sheet's two circles touching at its vertex, welded circle by circle, read far out
+    /// by the touch alone as two crossings 1.4e-5 apart, the sheet not simple).
     fn weldByCircle(self: *Overlay, smooth: []const bool, of: []u32, circles: []const ?Arc, slots: *std.ArrayList(u32), out: *std.ArrayList(Vec3)) Error!void {
         const allocator = self.allocator;
         slots.clearRetainingCapacity();
@@ -556,8 +567,8 @@ pub const Overlay = struct {
     }
 
     /// The one reading of which vertices are smooth (`Joint`), made of the candidates
-    /// (`smooth`: every arc's ends, `arcEnds`) welded among themselves circle by circle
-    /// into `vertices` vertices (`weldByCircle`), each end's in `of`: a vertex is smooth
+    /// (`smooth`: every arc's ends, `arcEnds`) welded among themselves, as one set or
+    /// circle by circle (`weldByCircle`), into `vertices` vertices, each end's in `of`: a vertex is smooth
     /// where each class of the arcs ending there (`ClassKey`: input, welded circle, sense)
     /// has as many arriving as leaving, whatever the input and either way round; an arc
     /// lying wholly at the vertex, both its ends welded there, is not counted: shorter
@@ -567,8 +578,10 @@ pub const Overlay = struct {
     /// there and none where it was split elsewhere). Else it is plain, its ends welded
     /// with the plain ones as a set (`weldSmoothApart`): an arc going back the way it
     /// came, an arc with no other of its circle on (an outline's corner, where its input
-    /// goes on along a line or another circle). Another curve there, of any input, is no
-    /// part of this reading: a line's end near the vertex is a plain vertex it gives way
+    /// goes on along a line or another circle), one input's arcs of two circles (its
+    /// boundary meeting itself there, read where every candidate is welded as one set,
+    /// `weldSmoothApart`, find jw). Another input's curve there is no part of this
+    /// reading: a line's end near the vertex is a plain vertex it gives way
     /// to (`plainUnder`), and another circle's meeting with it is found by the meeting
     /// (`cutPair`, `weldCrossings`), the smooth vertex giving way to it (`yieldSmooth`):
     /// a smooth vertex never moves a plain one (W3). Read once, at the welded vertex,
@@ -591,8 +604,13 @@ pub const Overlay = struct {
         for (self.added.items, 0..) |added, k| {
             const a = 2 * k;
             const b = a + 1;
-            if (!smooth[a] or !smooth[b] or of[a] == of[b]) continue;
-            for ([2]usize{ a, b }) |slot| try ends.append(allocator, .{ .key = ClassKey.of(of[slot], added.input, circles[k].?), .arriving = slot == b });
+            // An arc wholly at one vertex is not counted; one whose other end is plain is
+            // counted at its smooth end (left out, the smooth vertex's class there read
+            // short, plain in its turn, along the whole circle)
+            if (smooth[a] and smooth[b] and of[a] == of[b]) continue;
+            for ([2]usize{ a, b }) |slot| {
+                if (smooth[slot]) try ends.append(allocator, .{ .key = ClassKey.of(of[slot], added.input, circles[k].?), .arriving = slot == b });
+            }
         }
         std.mem.sort(End, ends.items, {}, End.less);
         const plain = try allocator.alloc(bool, vertices);
@@ -611,6 +629,13 @@ pub const Overlay = struct {
                 var class_end = class + 1;
                 while (class_end < end and std.meta.eql(ends.items[class_end].key, ends.items[class].key)) class_end += 1;
                 defer class = class_end;
+                // One input's arcs of two circles: its boundary meeting itself (sorted by
+                // input, then circle)
+                if (class > start) {
+                    const before = ends.items[class - 1].key;
+                    const now = ends.items[class].key;
+                    if (before.input == now.input and !(before.c0 == now.c0 and before.c1 == now.c1 and before.r == now.r)) one = false;
+                }
                 var arriving: usize = 0;
                 while (class + arriving < class_end and ends.items[class + arriving].arriving) arriving += 1;
                 if (2 * arriving != class_end - class) one = false;
@@ -862,7 +887,7 @@ pub const Overlay = struct {
         try self.scratch_vertex.resize(allocator, places.items.len);
         const vertex_of = self.scratch_vertex.items;
         for (vertex_of, 0..) |*v, k| v.* = if (k < fixed) fixed_of.items[k] else NO_VERTEX;
-        try self.yieldSmooth(places.items, of[fixed..], vertex_of);
+        try self.yieldSmooth(places.items, of[fixed..], vertex_of, cuts);
         for (vertex_of[fixed..], places.items[fixed..]) |*v, q| {
             if (v.* != NO_VERTEX) continue;
             v.* = @intCast(self.points.items.len);
@@ -885,7 +910,7 @@ pub const Overlay = struct {
     /// way. The given edges are
     /// moved off the gone ones at the end, in one walk: a vertex they move onto is never
     /// one that goes.
-    fn yieldSmooth(self: *Overlay, places: []const Vec3, taken: []const u32, vertex_of: []u32) Error!void {
+    fn yieldSmooth(self: *Overlay, places: []const Vec3, taken: []const u32, vertex_of: []u32, cuts: *std.ArrayList(Cut)) Error!void {
         const smooth = try self.smoothVertices();
         if (smooth.len == 0) return;
         const allocator = self.allocator;
@@ -924,6 +949,14 @@ pub const Overlay = struct {
         for (self.given.items) |*g| {
             if (self.joints.items[g.a] == .gone) g.a = moved.get(g.a) orelse g.a;
             if (self.joints.items[g.b] == .gone) g.b = moved.get(g.b) orelse g.b;
+        }
+        // The pass's cuts already made at a smooth vertex that went, onto the vertex it
+        // went to: a smooth vertex cuts the arcs of its own circle (`cutAt`), so this pass
+        // may have cut there before it gave way (find jv: two circles touching at a seam
+        // of each, the one seam taking the touch and the other gone, the other circle's
+        // copy cut at the gone one 2.2e-16 off the touch and its pieces left ending there)
+        for (cuts.items) |*c| {
+            if (self.joints.items[c.vertex] == .gone) c.vertex = moved.get(c.vertex) orelse c.vertex;
         }
     }
 
