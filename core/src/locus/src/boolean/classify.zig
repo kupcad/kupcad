@@ -641,14 +641,18 @@ fn fragmentHolds(paves: *const Paves, fragments: *const Fragments, i: usize, q: 
 /// where its fragment's piece along the line beside it read inside: the solids chain
 /// moved whole in the nightly on ff515852, cz; a piece 5.4e-4 long at a tolerance of 2e-4,
 /// 87° off the line, the same in the local session on ff515852, de). Null when the piece
-/// runs across the line to rounding.
+/// runs across the line to rounding: to the largest band (`canonical.tieToRounding`), a
+/// choice that refuses nothing (the seam then reads nothing and the next reading decides),
+/// alike wherever the model lies; to this placement's rounding (`Paves.rounding`), which
+/// grows with the coordinates, one piece could read a way in place and none far out (the
+/// audit of 2026-12-14, the O3-c class).
 const Leave = struct { into: Vec3, clear: bool };
 
 fn sectionInto(paves: *const Paves, x: u32, y: u32, normal: Vec3, n_g: Vec3, into: Vec3) ?Leave {
     if (paves.tol.parallel(normal, n_g)) return .{ .into = into, .clear = true };
     const line = vec.normalized(vec.cross(normal, n_g)) orelse return .{ .into = into, .clear = true };
     const along = vec.dot(vec.sub(paves.point(y), paves.point(x)), line);
-    if (@abs(along) <= paves.rounding) return null;
+    if (canonical.tieToRounding(paves.tol, along, 0)) return null;
     const way = if (along > 0) line else vec.scale(line, -1);
     const reaches = incidence.reach(paves.tol, paves.gaps.items[x]) + incidence.reach(paves.tol, paves.gaps.items[y]);
     return .{ .into = vec.normalized(vec.cross(normal, way)) orelse return null, .clear = @abs(along) > reaches };
