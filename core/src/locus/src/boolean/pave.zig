@@ -4030,7 +4030,9 @@ const Filler = struct {
                 for (list[0 .. list.len - 1], list[1..]) |x, y| {
                     const mid = middle(p.point(x.vertex), p.point(y.vertex));
                     const place = try self.placeIn(other, g, mid, null);
-                    if (try self.lies(other, g, x.vertex, y.vertex, mid, place, .{ .operand = @intCast(k), .face = @backingInt(f) }) != .in) {
+                    const lie = try self.lies(other, g, x.vertex, y.vertex, mid, place, .{ .operand = @intCast(k), .face = @backingInt(f) });
+                    for ([2]u32{ x.vertex, y.vertex }) |v| try self.heldToPlane(k, f, other, g, plane, v, lie == .in);
+                    if (lie != .in) {
                         switch (try self.passesOut(other, g, x.vertex, y.vertex)) {
                             .no => {},
                             // From inside `g` to outside it in that plane, with no merged
@@ -4042,10 +4044,6 @@ const Filler = struct {
                             .from_boundary => if (try self.crossesInPlane(k, e, .{ x.vertex, y.vertex }, other, g, frame, f)) try self.apartInPlane(k, e, .{ x.vertex, y.vertex }, other, g, frame, f),
                         }
                         continue;
-                    }
-                    for ([2]u32{ x.vertex, y.vertex }) |v| {
-                        if (try self.onPlane(plane, v, .of(.face, @backingInt(g)))) continue;
-                        return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = if (k == 0) "a face of the first operand in one plane with a face of the second, its boundary inside that face beyond reach of its plane," else "a face of the second operand in one plane with a face of the first, its boundary inside that face beyond reach of its plane,", .measured = @abs(plane.height(p.point(v))), .threshold = p.tol.xsect + p.gaps.items[v] });
                     }
                     try self.apartInPlane(k, e, .{ x.vertex, y.vertex }, other, g, frame, f);
                     try p.sections[other][@backingInt(g)].append(self.allocator, .{ @min(x.vertex, y.vertex), @max(x.vertex, y.vertex) });
@@ -4061,6 +4059,44 @@ const Filler = struct {
             if (std.mem.indexOfScalar(u32, imprinted.items, inside) == null) continue;
             try self.apartInPlane(k, c.edge, c.block, other, g, frame, f);
         }
+    }
+
+    /// Merged vertex `v`, an end of a pave block of face `f` of operand `k` in one plane
+    /// with face `g` of operand `other` (`plane` `g`'s), held to that plane where `g`'s
+    /// imprint, in it, holds the vertex: an end of a block imprinted on `g` (`in_g`), or of
+    /// any block of `f`'s boundary, a vertex the paves did not put on `g`'s edges, whose
+    /// foot on the plane is in `g` or on its boundary (placed as `placeIn` places a point
+    /// of `g`'s plane, the vertex's gap its reach). Beyond its reach of the plane there it
+    /// is refused (`below_feature_size`, naming `f`): `f` is in `g`'s plane by the faces'
+    /// vertices (`facePair`, either face's in the other's), its boundary over `g` is not,
+    /// and within the tolerance is not transitive there; at the reach to rounding of the
+    /// plane, or at `g`'s boundary to rounding by the foot, where the other part holds,
+    /// refused `at_tolerance` (naming `g`). Asked only of the ends of blocks imprinted on
+    /// `g`, a vertex of `f`'s bottom edge 1.5e-5 off `f`'s plane and 3e-5 off `g`'s, its
+    /// foot exactly on `g`'s bottom edge in the plane, ended two blocks that ran along
+    /// that edge in the plane and were read beside `g` by its loops (the tie at its
+    /// boundary taken by the winding): `f`'s imprint bounded the region over `g` through
+    /// the vertex and `g`'s along its own edge without it, no fragment the other's twin
+    /// (`imprint_unmatched`; the locus_solids session on aef0aa4f, ka, 2026-12-15).
+    fn heldToPlane(self: *Filler, k: usize, f: types.FaceIndex, other: usize, g: types.FaceIndex, plane: Plane, v: u32, in_g: bool) Error!void {
+        const p = self.p;
+        const off: Verdict = switch (self.planeVerdict(plane, v)) {
+            .same => return,
+            .apart => .same,
+            .at_tolerance => |c| .{ .at_tolerance = c },
+        };
+        const over: Verdict = if (in_g) .same else over: {
+            // A pave of `g`'s edges is on `g` by the paves' record (`faceVerdict`, D28)
+            if (try self.paveOfFace(other, g, v)) return;
+            const q = p.point(v);
+            break :over switch (try self.placedIn(other, g, vec.addScaled(q, plane.n, -plane.height(q)), v)) {
+                .inside, .boundary => .same,
+                .outside => .apart,
+                .at_tolerance => |c| .{ .at_tolerance = c },
+            };
+        };
+        if (!try self.settle(canonical.both(off, over), .of(.face, @backingInt(g)))) return;
+        return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = if (k == 0) "a face of the first operand in one plane with a face of the second, its boundary over that face beyond reach of its plane," else "a face of the second operand in one plane with a face of the first, its boundary over that face beyond reach of its plane,", .measured = @abs(plane.height(p.point(v))), .threshold = p.tol.xsect + p.gaps.items[v] });
     }
 
     /// Whether the pave block from merged vertex `u` to `w` runs from strictly inside face

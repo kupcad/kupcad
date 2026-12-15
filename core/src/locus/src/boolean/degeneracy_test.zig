@@ -1778,7 +1778,7 @@ test "degeneracy: a union's top moved 7e-5 onto a box's plane, a hull's top 1.8e
                 errdefer std.debug.print("{s}: {s}, {f}\n", .{ @tagName(op), @errorName(e), refusal });
                 try testing.expectEqual(error.Degenerate, e);
                 try testing.expectEqual(diagnostics.Code.below_feature_size, refusal.first().?.code);
-                try testing.expect(std.mem.indexOf(u8, refusal.first().?.label, "its boundary inside that face beyond reach of its plane") != null);
+                try testing.expect(std.mem.indexOf(u8, refusal.first().?.label, "its boundary over that face beyond reach of its plane") != null);
             }
         }
     }

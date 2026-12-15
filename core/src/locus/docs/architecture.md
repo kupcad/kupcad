@@ -2149,7 +2149,17 @@ importing only those before it, which the layering test holds):**
   face's plane within the tolerance and their gaps (where in it is the imprint's), else
   refused `below_feature_size` (a chain's union top moved 7e-5
   onto a box's plane, D28, took a hull's top 1.8e-4 off within the tolerance of its plane
-  while its edges inside the hull's top were 2.5e-4 off, 2026-11-15), and refused
+  while its edges inside the hull's top were 2.5e-4 off, 2026-11-15); so is any vertex of
+  the face's boundary the paves did not put on the other face's edges whose foot on the
+  other's plane lies in it or on its boundary (the vertex's reach), beyond reach of that
+  plane: the other's imprint holds the face's boundary there in the plane, whichever way
+  its blocks were read (`pave.Filler.heldToPlane`, one rule for both: a hull's corner on a
+  union's bottom front edge, 1.5e-5 off the union's front and 3e-5 off a wall's front in
+  one plane with it, its foot exactly on the wall's bottom edge, ended two blocks along
+  that edge read beside the wall's front by its loops, the tie at its boundary taken by the
+  winding; the union's imprint bounded the region through the corner and the wall's
+  without it, no twin, `imprint_unmatched`, the locus_solids session on aef0aa4f, ka,
+  2026-12-15), and refused
   `below_feature_size` too where a block comes within the tolerance of the face's own
   pave blocks in its plane other than at a merged vertex they share (the pair's height
   apart is dropped there: a plate's edge 2.013e-4 from a corner under a hull's bottom was

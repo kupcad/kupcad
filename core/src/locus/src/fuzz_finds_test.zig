@@ -21,6 +21,7 @@ const transform = @import("construct/transform.zig");
 const section = @import("boolean/section.zig");
 const Affine = @import("math/mat.zig").Affine;
 const test_moves = @import("test_moves.zig");
+const test_renumber = @import("test_renumber.zig");
 const sketch_boolean = @import("sketch/boolean.zig");
 const sweep = @import("construct/sweep.zig");
 const solid_query = struct {
@@ -2214,6 +2215,38 @@ const JL_IN_PLACE = [JL_BOX_SHIFTS.len][3]?diagnostics.Code{
     .{ null, null, null },
     .{ null, null, null },
 };
+
+/// Find ka (the locus_solids session on aef0aa4f, run 306037), as the solids fuzzer drew
+/// its last step: the wall `KA_WALL` (a gap of `KA_GAP_XSECTS`) moved `KA_WALL_MOVE` and
+/// nudged `KA_WALL_NUDGE` ∪ the hull of `KA_HULL` moved `KA_HULL_MOVE` and nudged
+/// `KA_HULL_NUDGE`, then with the wall `KA_SECOND` turned `KA_SECOND_TURN` about z, moved
+/// `KA_SECOND_MOVE` and nudged `KA_SECOND_NUDGE`. The hull's corner (2.5, 2e-5, 0.5) merges
+/// onto the first wall's bottom front edge 1.5e-5 off it, a vertex of the union's front face
+/// (y = 5e-6) 1.5e-5 off that face's plane and 3e-5 off the second wall's front (y = -1e-5),
+/// its foot there exactly on the second wall's bottom edge.
+const KA_GAP_XSECTS: f64 = 2.1;
+const KA_WALL = [3]vec.Vec3{ .{ 3, 1, 1 }, .{ 0, 0, 1 }, .{ 3, 4, 3 } };
+const KA_WALL_MOVE: vec.Vec3 = .{ 0, 1e-15, -0.5 };
+const KA_WALL_NUDGE: vec.Vec3 = .{ 5e-6, 5e-6, 0 };
+const KA_HULL = [_]vec.Vec3{ .{ 3, 3, 0 }, .{ 2, 4, 4 }, .{ 3, 0, 1 }, .{ 1, 0, 1 }, .{ 3, 4, 1 }, .{ 2, 0, 1 }, .{ 2, 3, 2 }, .{ 1, 1, 1 } };
+const KA_HULL_MOVE: vec.Vec3 = .{ -0.5, 0, -0.5 };
+const KA_HULL_NUDGE: vec.Vec3 = .{ 0, 1.9999999943156583e-5, 0 };
+const KA_SECOND = [3]vec.Vec3{ .{ 3, 1, 4 }, .{ 0, 1, 1 }, .{ 2, 4, 3 } };
+const KA_SECOND_TURN: f64 = std.math.pi;
+const KA_SECOND_MOVE: vec.Vec3 = .{ 0, 0, -0.5 };
+const KA_SECOND_NUDGE: vec.Vec3 = .{ -2.0000000042632566e-5, -1e-5, 0 };
+/// The family's moves of the hull, added to its nudge: in y, the corner off the second
+/// wall's front by 3e-5 (the find), 2.5e-5 and 1.5e-5 (within its reach), its foot on the
+/// second wall's bottom edge; in z, the foot 5e-6 inside the second wall's front or 5e-6
+/// below it, outside.
+const KA_HULL_SHIFTS = [_]vec.Vec3{ .{ 0, 0, 0 }, .{ 0, -5e-6, 0 }, .{ 0, -1.5e-5, 0 }, .{ 0, 0, 5e-6 }, .{ 0, 0, -5e-6 }, .{ 0, -5e-6, 5e-6 } };
+/// `KA_HULL_SHIFTS`' outcomes in place, every operation alike: refused
+/// (`below_feature_size`) where the corner lies beyond reach of the second wall's front with
+/// its foot within reach of that front's region (on its edge, 5e-6 inside or outside it),
+/// made where it is within reach.
+const KA_REFUSED_IN_PLACE = [KA_HULL_SHIFTS.len]bool{ true, true, false, true, true, true };
+/// The renumberings' seeds (`test_renumber.renumberedChecked`) each case is asked again by.
+const KA_RENUMBER_SEEDS = [_]u64{ 1, 2, 3 };
 
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
     // overlay_test.zig's case: a region whose dents meet at a vertex a rounding above
@@ -9442,5 +9475,103 @@ test "Fuzz overlay: one input's two arcs on one circle to the zone, their bits a
             const counts = try iuCounts(&inputs, .{ .mirrored = mirrored, .turn = by, .at = at });
             if (reference) |ref| try testing.expectEqual(ref, counts) else reference = counts;
         };
+    }
+}
+
+/// Find ka's operands (`KA_WALL` …), the hull moved `shift` more, every solid moved by
+/// `move` first: the first wall ∪ the hull, made and sound, and the second wall. The caller
+/// frees both.
+fn kaOperands(shift: vec.Vec3, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    var wall_shape = try euWall(KA_WALL[0], KA_WALL[1], KA_WALL[2], KA_GAP_XSECTS, diag);
+    defer wall_shape.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &KA_HULL, diag);
+    defer hull_shape.deinit();
+    var second_shape = try euWall(KA_SECOND[0], KA_SECOND[1], KA_SECOND[2], KA_GAP_XSECTS, diag);
+    defer second_shape.deinit();
+    var placed = [3]Body{
+        try euPlaced(&wall_shape, 0, null, KA_WALL_MOVE, KA_WALL_NUDGE, diag),
+        try euPlaced(&hull_shape, 0, null, KA_HULL_MOVE, vec.add(KA_HULL_NUDGE, shift), diag),
+        try euPlaced(&second_shape, KA_SECOND_TURN, null, KA_SECOND_MOVE, KA_SECOND_NUDGE, diag),
+    };
+    defer for (&placed) |*body| body.deinit();
+    var moved: [3]Body = undefined;
+    var count: usize = 0;
+    defer for (moved[0..count]) |*body| body.deinit();
+    for (&placed, &moved) |*body, *out| {
+        out.* = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+        count += 1;
+    }
+    var joined = try solid_boolean.tests.sound(&moved[0], &moved[1], .@"union");
+    errdefer joined.deinit();
+    return .{ joined, try moved[2].clone(talloc.allocator()) };
+}
+
+/// The step of `a` and `b` either way round (`expectStepEitherWay`), and each operation
+/// again with both operands renumbered by each of `KA_RENUMBER_SEEDS`, decided alike.
+fn expectStepRenumbered(a: *const Body, b: *const Body, diag: *Diagnostics) ![oracle.OPS.len]BooleanOutcome {
+    const outcomes = try expectStepEitherWay(a, b, diag);
+    for (KA_RENUMBER_SEEDS) |seed| {
+        var renumbered_a = try test_renumber.renumberedChecked(a, seed, .geometric);
+        defer renumbered_a.deinit();
+        var renumbered_b = try test_renumber.renumberedChecked(b, seed +% 1, .geometric);
+        defer renumbered_b.deinit();
+        for (oracle.OPS, outcomes) |op, outcome| {
+            errdefer std.debug.print("renumbered by seed {d}, the {t}\n", .{ seed, op });
+            try testing.expectEqualDeep(outcome, try booleanOutcome(&renumbered_a, &renumbered_b, op));
+        }
+    }
+    return outcomes;
+}
+
+test "Fuzz solids: a face in one plane with another, a vertex of its boundary beyond reach of that plane with its foot on the other face's edge, is refused, either way round, renumbered and mirrored (find ka)" {
+    // (The first wall ∪ the hull) with the second wall: the union's front face and the
+    // second wall's front are in one plane (the second's vertices within reach of the
+    // union's), and the hull's corner on the union's bottom front edge lies 3e-5 off the
+    // second wall's front, its foot exactly on that wall's bottom edge. The two blocks of
+    // the union's edge on either side of the corner ran along that edge in the plane and
+    // were read beside the second wall's front by its loops (the tie at its boundary taken
+    // by the winding), so neither imprint had the other's piece: the union's front was
+    // bounded over the second wall's front through the corner, the second wall's front
+    // along its own edge, and no fragment was the other's twin (`imprint_unmatched`,
+    // IntersectionFailed). A vertex of a face's boundary over the face in its plane, beyond
+    // reach of that plane, is refused (`pave.Filler.heldToPlane`, below_feature_size), as
+    // an end of a block imprinted on it was: every operation, either way round, renumbered
+    // and mirrored
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var solids = try kaOperands(vec.ZERO3, &Affine.identity, &diag);
+    defer for (&solids) |*body| body.deinit();
+    const outcomes = try expectStepRenumbered(&solids[0], &solids[1], &diag);
+    const refused: BooleanOutcome = .{ .refused = .below_feature_size };
+    for (outcomes) |outcome| try testing.expectEqual(refused, outcome);
+    try testing.expectEqual(refused, try booleanOutcome(&solids[1], &solids[0], .difference));
+    for (oracle.OPS) |op| try oracle.expectMirroredRefused(&solids[0], &.{}, &solids[1], op, &diag);
+}
+
+test "Fuzz solids: a face in one plane with another, a vertex of its boundary near that plane's other face edge, off the plane or within reach, its foot on, inside or outside the edge, decided alike mirrored, turned, far, renumbered and either way round (find ka's family)" {
+    // Find ka's family: the hull moved by each of `KA_HULL_SHIFTS` more, every solid moved
+    // by each of the moves, the step either way round and renumbered through the solids
+    // oracles; mirrored and far as in place, turned made alike or refused; in place,
+    // refused where the corner lies beyond reach of the second wall's front with its foot
+    // on that front or its edge (`pave.Filler.heldToPlane`), never `imprint_unmatched`
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KA_HULL_SHIFTS, KA_REFUSED_IN_PLACE) |shift, refused| {
+        errdefer std.debug.print("the hull shifted {any}\n", .{shift});
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var solids = try kaOperands(shift, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            outcomes[m] = try expectStepRenumbered(&solids[0], &solids[1], &diag);
+        }
+        try expectMovedAlike(&outcomes);
+        for (outcomes[0]) |outcome| {
+            if (refused) try testing.expectEqual(BooleanOutcome{ .refused = .below_feature_size }, outcome) else try testing.expect(outcome == .made);
+        }
     }
 }

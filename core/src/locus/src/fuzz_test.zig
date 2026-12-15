@@ -3595,6 +3595,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // last, refused `edge_too_short` as given and `hole_outside_outer` reordered (no
         // nearest refused `at_tolerance`, `overlay.nearestOf`)
         "chain 3 7 0 4 4 6 0 0 4 2 1 2 5 6 0 6 3 4 2 4 1 0 0 1 2 1 2 5 3 2 1 3 3 3 1 1 4 6 1 1 0 2 4 3 1 1 1 4 1 5 5 2 3 1 6 4 2 1 1 1 1 1 0 4 3 1 1 10 0 5",
+        // ka (the locus_solids session on aef0aa4f, run 306037): a union's front face in one
+        // plane with a wall's, a hull's corner on its bottom edge 3e-5 off the wall's plane
+        // with its foot exactly on the wall's bottom edge; the edge's blocks either side read
+        // beside the wall's front by its loops, the imprints apart (a vertex over a face in
+        // its plane beyond reach of it refused, `pave.Filler.heldToPlane`)
+        "solids 1 6 2 1 0 2 0 0 4 2 4 4 3 1 1 2 3 2 2 3 1 0 0 0 1 11 10 6 2 3 2 3 1 3 3 0 3 1 0 4 1 1 3 1 3 3 -1 1 1 7 0 1 1 8 3 3 0 2 4 4 3 0 1 1 0 1 3 4 1 2 0 1 2 3 2 1 1 1 2 2 -1 9 -1 6 0 1 3 1 3 3 0 2 1 1 4 4 1 3 0 2 1 12 6 -1 6 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
