@@ -2628,7 +2628,8 @@ const Filler = struct {
     /// edge's crossing of the face's plane, inside the face or on its boundary.
     const Pierced = union(enum) {
         none,
-        pave: struct { vertex: u32, place: in_face.Place },
+        /// The pave nearest the crossing on the face, and one as near on it (`paveOnFace`).
+        pave: [2]?PaveOn,
         crossing: struct { q: Vec3, place: in_face.Place },
     };
 
@@ -2667,7 +2668,7 @@ const Filler = struct {
         const on1 = try self.faceVerdict(other, f, plane, v[1]);
         if (try self.settle(canonical.either(on0.on, on1.on), .of(.edge, @backingInt(e)))) return .none;
         const q = vec.lerp(p0, p1, h0 / (h0 - h1));
-        if (try self.paveOnFace(k, e, other, f, plane, q)) |at| return .{ .pave = .{ .vertex = at.vertex, .place = at.place } };
+        if (try self.paveOnFace(k, e, other, f, plane, q)) |at| return .{ .pave = at };
         const place = try self.placeIn(other, f, q, null);
         if (place == .outside) return .none;
         return .{ .crossing = .{ .q = q, .place = place } };
@@ -2683,7 +2684,10 @@ const Filler = struct {
         const f = c.f;
         const crossing = switch (made) {
             .none => return,
-            .pave => |at| return self.foundOn(other, f, at.vertex, at.place),
+            .pave => |at| {
+                for (at) |on| if (on) |x| try self.foundOn(other, f, x.vertex, x.place);
+                return;
+            },
             .crossing => |x| x,
         };
         const at_ball = ball orelse Ball{ .centre = crossing.q, .gap = 0 };
@@ -2744,22 +2748,58 @@ const Filler = struct {
         for (members.items, balls) |i, ball| out[i] = ball;
     }
 
+    /// A merged vertex on a face, and where in it.
+    const PaveOn = struct { vertex: u32, place: in_face.Place };
+
     /// Of edge `e`'s paves so far, the one nearest `q` lying on face `f` of operand
     /// `other` (within the tolerance and its gap of the face's plane, inside the face or on
-    /// its boundary), with where it lies in the face; null when none is.
-    fn paveOnFace(self: *Filler, k: usize, e: types.EdgeIndex, other: usize, f: types.FaceIndex, plane: Plane, q: Vec3) Error!?struct { vertex: u32, place: in_face.Place } {
-        var best: ?u32 = null;
-        var best_place: in_face.Place = .outside;
-        var best_distance = std.math.inf(f64);
-        for (self.p.edge_paves[k][@backingInt(e)].items) |pave| {
-            const distance = vec.distance(self.p.point(pave.vertex), q);
-            if (distance >= best_distance) continue;
-            const place = try self.placeOnFace(other, f, plane, pave.vertex) orelse continue;
-            best = pave.vertex;
-            best_place = place;
-            best_distance = distance;
+    /// its boundary), with where it lies in the face, and another as near on it; null when
+    /// none is. The paves are asked nearest first, those as near to rounding
+    /// (`canonical.tieToRounding`) as one set (`placeOnFace` each, its refusals gathered,
+    /// `diagnostics.Refusals`). Two of them on the face are both where the edge meets it
+    /// (each on the face by the face's own verdict), and both are found on it: no measure
+    /// orders them, and none is needed. Asked in the order the edge's paves were added, a
+    /// strict `<` kept the first of two as near, and a farther pave was asked (and could
+    /// refuse) only when added before the nearest (the audit of 2026-12-14, P7). Three as
+    /// near on the face, points of one edge each side of a point of it, are no meeting
+    /// the paves can place: refused (`at_tolerance`).
+    fn paveOnFace(self: *Filler, k: usize, e: types.EdgeIndex, other: usize, f: types.FaceIndex, plane: Plane, q: Vec3) Error!?[2]?PaveOn {
+        const paves = self.p.edge_paves[k][@backingInt(e)].items;
+        const Near = struct {
+            vertex: u32,
+            distance: f64,
+            fn nearer(_: void, x: @This(), y: @This()) bool {
+                return x.distance < y.distance;
+            }
+        };
+        const near = try self.allocator.alloc(Near, paves.len);
+        defer self.allocator.free(near);
+        for (near, paves) |*n, pave| n.* = .{ .vertex = pave.vertex, .distance = vec.distance(self.p.point(pave.vertex), q) };
+        std.mem.sort(Near, near, {}, Near.nearer);
+        var start: usize = 0;
+        while (start < near.len) {
+            var end = start + 1;
+            while (end < near.len and canonical.tieToRounding(self.p.tol, near[end].distance, near[start].distance)) end += 1;
+            var refusals: diagnostics.Refusals = .{};
+            var found: [2]?PaveOn = .{ null, null };
+            for (near[start..end]) |n| {
+                const mark = diagnostics.Refusals.mark(self.diag);
+                const place = (self.placeOnFace(other, f, plane, n.vertex) catch |err| {
+                    try refusals.caught(self.diag, mark, err);
+                    continue;
+                }) orelse continue;
+                const on: PaveOn = .{ .vertex = n.vertex, .place = place };
+                if (found[0] == null) {
+                    found[0] = on;
+                } else if (found[1] == null) {
+                    found[1] = on;
+                } else refusals.add(error.Degenerate, self.atFinding(n.distance, near[start].distance, .of(.vertex, n.vertex)));
+            }
+            try refusals.settle(self.diag);
+            if (found[0] != null) return found;
+            start = end;
         }
-        return if (best) |v| .{ .vertex = v, .place = best_place } else null;
+        return null;
     }
 
     // --- incidences ---

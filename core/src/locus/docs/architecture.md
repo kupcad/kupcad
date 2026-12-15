@@ -342,6 +342,11 @@ one asked first, S2, S3). "One line over a stretch" is `canonical.oneLineOver` f
 `hold` asks every record whose holding is at the tolerance to rounding, not the one that
 may lie nearest alone (S1), and the interner's set keeps the nearest member's record of
 records one to rounding, not the least member's (S16).
+Edge–face's pave on the face (`paveOnFace`) asks an edge's paves nearest first, those as near
+to rounding as one set: two on the face are both where the edge meets it and both are found
+on it, three are refused `at_tolerance`; asked in the order the paves were added, a strict
+`<` kept the first of two as near, and a farther pave could refuse only when added before
+the nearest (P7).
 
 `Options` is per operation and always has `tolerance: ?Tolerance` (null: the bodies'),
 `limits: Limits`, `cancel: ?*const std.atomic.Value(bool)`, `parallel: ?Parallel` and
