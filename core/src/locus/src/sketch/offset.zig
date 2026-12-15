@@ -70,7 +70,7 @@ pub fn offset(allocator: std.mem.Allocator, sheet: *const Body, delta: f64, join
             }
         }
     }
-    const next = try corners(allocator, pieces.items, delta, tol.zone);
+    const next = corners(allocator, pieces.items, delta, tol.zone) catch |e| return boolean.mapError(diag, e);
     defer allocator.free(next);
     for (pieces.items, next) |piece, after| {
         try options.checkCancel();
@@ -142,7 +142,7 @@ fn loopPieces(allocator: std.mem.Allocator, sheet: *const Body, l: anytype, piec
 /// complement's sectors the touch is the two tips the crossing makes, and the caps differ
 /// by where the tips are; where the touch ends, a line missing the circle past the zone
 /// (D27's band at the zone), the hole runs on through the gap untipped.
-fn corners(allocator: std.mem.Allocator, pieces: []const Piece, delta: f64, zone: f64) Error![]u32 {
+fn corners(allocator: std.mem.Allocator, pieces: []const Piece, delta: f64, zone: f64) overlay_mod.Error![]u32 {
     const next = try allocator.alloc(u32, pieces.len);
     errdefer allocator.free(next);
     for (next, pieces) |*n, piece| n.* = piece.after;
@@ -162,6 +162,12 @@ fn corners(allocator: std.mem.Allocator, pieces: []const Piece, delta: f64, zone
     std.mem.sort(u32, by_end, pieces, ByEnd.lessThan);
     var leaving = std.ArrayList(u32).empty;
     defer leaving.deinit(allocator);
+    var ls: std.ArrayList(overlay_mod.Leaving) = .empty;
+    defer ls.deinit(allocator);
+    var places: std.ArrayList(u32) = .empty;
+    defer places.deinit(allocator);
+    var sorted: std.ArrayList(u32) = .empty;
+    defer sorted.deinit(allocator);
     var start: usize = 0;
     while (start < by_end.len) {
         var end = start + 1;
@@ -175,23 +181,29 @@ fn corners(allocator: std.mem.Allocator, pieces: []const Piece, delta: f64, zone
         leaving.clearRetainingCapacity();
         for (by_end[start..end]) |i| try leaving.append(allocator, pieces[i].after);
         const v = pieces[by_end[start]].b;
-        const About = struct {
-            ps: []const Piece,
-            v: Vec2,
-            zone: f64,
-            fn lessThan(self: @This(), x: u32, y: u32) bool {
-                const px = self.ps[x];
-                const py = self.ps[y];
-                return overlay_mod.leavesBefore(self.v, overlay_mod.leaving(self.v, px.b, px.arc, self.zone), overlay_mod.leaving(self.v, py.b, py.arc, self.zone)) orelse (x < y);
-            }
-        };
-        std.mem.sort(u32, leaving.items, About{ .ps = pieces, .v = v, .zone = zone }, About.lessThan);
+        // Counter-clockwise by the overlay's one order predicate (`overlay.sortAbout`),
+        // cyclic: the pairing below reads each piece's successor round the vertex (two
+        // are one cyclic order whatever they read)
+        if (leaving.items.len > 2) try sortedAbout(allocator, v, pieces, zone, &leaving, &ls, &places, &sorted);
         for (by_end[start..end]) |i| {
             const k = std.mem.indexOfScalar(u32, leaving.items, pieces[i].after).?;
             next[i] = leaving.items[(k + 1) % leaving.items.len];
         }
     }
     return next;
+}
+
+/// The pieces `leaving` (indices into `pieces`) sorted counter-clockwise about `v` by the
+/// overlay's order predicate (`overlay.sortAbout`), with the scratch lists `ls`, `places`
+/// and `sorted`.
+fn sortedAbout(allocator: std.mem.Allocator, v: Vec2, pieces: []const Piece, zone: f64, leaving: *std.ArrayList(u32), ls: *std.ArrayList(overlay_mod.Leaving), places: *std.ArrayList(u32), sorted: *std.ArrayList(u32)) overlay_mod.Error!void {
+    try ls.resize(allocator, leaving.items.len);
+    for (leaving.items, ls.items) |k, *l| l.* = overlay_mod.leaving(v, pieces[k].b, pieces[k].arc, zone);
+    try places.resize(allocator, leaving.items.len);
+    try overlay_mod.sortAbout(allocator, v, ls.items, places.items);
+    try sorted.resize(allocator, leaving.items.len);
+    for (places.items, sorted.items) |k, *x| x.* = leaving.items[k];
+    @memcpy(leaving.items, sorted.items);
 }
 
 /// The band a boundary sweeps, as regions of the overlay's current input: every region a

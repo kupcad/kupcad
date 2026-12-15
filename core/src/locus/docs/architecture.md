@@ -1052,78 +1052,55 @@ and with `Parallel` serial and threaded and compares the serialized bodies byte 
 Arcs in the 2D overlay are where the exact tier is thinnest (an arc–arc or line–arc
 intersection is irrational). Arc endpoints and intersection points are constructed,
 welded and then treated as exact vertices; the order of half-edges about a vertex is
-decided by `orient2d` on points sampled a hundred zones along each curve (an arc's along
-the arc of its radius through its welded ends, as a line's is toward its far end: a cut
-moves an end up to the zone off the circle, and two pieces 1.3 zones long, each to a
-vertex on the other's circle, left their own circles' tangents 44° the other way round
-from their ends, a map of genus one; 2026-11-21, the locus target's overlay, cb), unless
-two samples lie within their own rounding of one line through the vertex: leaving it one
-way, the two are tangent to that rounding and the one bending further left is further
-round (a line bends none, an arc `1/r` to its side, radii compared exactly; two arcs of
-one radius about different centres by their tangents, the exact turn of the centres about
-the vertex, `tangentOrder`: round joins of radius 1.5 about corners 7.1e-5 apart crossed
-at 4.7e-5 rad, and moved 3.6e6 out read as one curve, the faces between walked into the
-outer boundary, an offset 1.5 short, the 2D chain fuzzer's find ey, 2026-11-28), and a sample
-within its rounding of the x axis is put in the half its bend takes it to (`leavingSide`;
-`Leaving.upperHalf` where the stored circle's height is within it, below; the bend a reach along, `s²/2r`, is under the rounding of a sample at
-the arc's coordinates for large radii or far out: a disc of radius 1e5 tangent inside a
-rectangle's side, and two discs of radii 10 and 10.001 tangent inside moved 3e5 out, had
-their unions empty; the audit of 2026-11-22, kind 6). Two samples within the zone of each
-other's line through the vertex (or an arc's within the zone of the x axis) have not
-parted: the welding moved the pieces' ends up to the zone and turned an arc's piece by
-that, so both are taken twice as far along, as far as the shorter reaches, until they part
-(`Leaving.farther`; OCCT's wire splitter refines near angles by points farther along
-the edges, `RefineAngles`): a line and two circles tangent at a vertex, crossed by a third
-circle where the two are within the zone, the smaller's piece to a vertex 8e-6 off it,
-lay 1.5e-7 left of the line 100 zones along and parted to the right, a map of genus one
-(2026-11-26, the overlay's session on 05c27278, ds). The half a curve is in is decided
-once, where it parts from the x axis, so two in one half leaving the opposite ways (their
-samples a quarter turn or more apart), one east of the vertex and one west, go in the
-half's order, the upper from east to west, the lower from west to east, not by the side
-between their samples, which would decide the half again (`leavesBefore`): an offset's
-arc leaving west under the axis within the zone, in the upper half where it parted from
-the axis above, was put before a round join's arc leaving east just over it, the order
-about the vertex the other way round and the band wound one short over half of it, 4.8
-of area lost moved whole (the 2D chain fuzzer's find ga, 2026-11-29). Two not parted as far as the shorter
-reaches are told by the shorter's far end against the longer as the cuts read it: an
-arc's stored circle (D26, the circle `paramOn` measures a vertex against), a line's own
-line, by the exact side where the end lies past the zone of it (`endSide`; within the
-zone the cuts read it as on the longer, and the samples decide). The stored circle is the
-one notion of where a piece runs, so the order and the cut agree: two circles tangent
-outside moved 2e6 out, their tangency welded 9.4e-6 off both, the shorter's piece ending
-1.5e-5 outside the longer's circle and so cut nowhere on it, had crossed the longer's
-circle through its ends before it ended, a map of genus one (Leo, 2026-11-27, the overlay's
-session on 9015ab26, eb; cutting against the circles through the ends instead never
-settles, every cut moving them). An arc that does not part from the x axis by its middle
-is put in its half as the cuts read it, as `endSide` reads it against a line along the axis
-as long as it, east or west as its far end lies: by its far end's side of the axis and by
-the line's far end's side of its stored circle, each where past the zone; where neither
-is, the cuts read it as on the axis and its samples decide, by the bend within their
-rounding, as they decide between two curves that have not parted. The half and the order
-within a half are one reading. The stored circle where it parts from the axis: an
-offset's join arc tangent to a side at a vertex, cut 0.006 on 9.1e-6 off its circle towards
-the side, ran under the side and back over it by its middle, within the zone all the way,
-while its circle rose 1.8e-5 over the side by its end; its middle's rounding put it under
-the side, the side's end read against the circle over it, and the lens between was walked
-twisted (the 2D chain fuzzer's find hy, 2026-12-06). Not its rise within the zone, which
-no cut reads: three circles crossing pairwise 1.06 to 1.18 zones apart (an offset's arc
-of the sheet, the offset of another and a round join), two of the crossings within the
-zone of the third circle and cut onto it, left the first crossing two pieces each ending
-on the other's circle, their tangents 54° the other way round from their chords; with the
-x axis between, each went in its half by its circle's rise over the reach (3.9e-6 and
-−1.1e-6), the opposite halves of their chords', which the order within a half reads, a
-map of genus one, and the band wound wrong kept 0.049 of area outside the sheet (find jf
-on ac081269; 48 of 192 frames of its circles turned, mirrored and far out, and 84 of 300K
-random triple points of lines and arcs a few zones apart, none since). Read against the
-axis through the vertex, not by the circle's rise from its point under it: that rise under a
-vertex welded 5.1e-6 over a circle of radius 29.9 was 1.5e-10 while the circle lay under
-the axis, its end past the zone under it, and an arc leaving west went into the upper half
-and a line along the axis into the lower, the side between them the other way, planar
-only mirrored (the audit of 2026-12-06, D1; a first sample within its rounding of the axis
-went by the bend at once and the same circle a rounding off it by the circle, D2: both by
-one reading since). An arranged-pieces search (five curves leaving one
-vertex nearly along the axis either way, 720K configurations) finds no intransitive
-triple and no configuration ordered other than its mirror image reversed. A crossing
+decided by one predicate between two curves alone, the exact `orient2d` on
+points sampled a hundred zones along each (`orderAbout`: counter-clockwise, clockwise, or
+along one line the same way or the opposite ways), and the curves are sorted by it
+cyclically (`sortAbout`, CGAL's `Is_between_cw_2` as a sort): a reference curve splits
+the others into those within a half turn counter-clockwise of it, those opposite it and
+those within a half turn clockwise, and each part is sorted by the predicate between its
+own members. No axis is read. A half test by the x axis, decided by readings of its own,
+put curves in halves their pairwise order did not, and each fix taught it one more case
+(ga, hy, the audit of 2026-12-06's D1 and D2, jf); the audit of 2026-12-14 (D1-1, O1-a)
+replaced it, and 17 of 20,000 random stars of lines and arcs leaving a vertex nearly along
+one line were ordered otherwise in some frame turned by 24ths or mirrored. Any reference
+gives the same cyclic order where the predicate is consistent: from every curve, the
+others along the list run counter-clockwise of it, then opposite, then clockwise. That is
+checked from each curve, and where it fails no cyclic order holds every pair's reading
+(curves within the zone of each other near the vertex, read apart farther along by one
+pair and not another), so the order taken would be the input's: refused `AtTolerance`
+(D27), as the welder refuses points no one vertex holds. The same stars give one order in
+every frame and from every first curve, or are refused in every frame (68 of the 20,000;
+`overlay_test.zig`). An arc is read on its stored circle throughout (D26): its samples
+lie on it from the angle of the vertex about it, as the cuts, the side of an end
+(`endSide`) and the tangents (`turnAt`) read it; sampled on the circle through its welded
+ends instead, the order and the cuts disagreed where the two circles crossed between the
+ends (cb, eb, jf; D1-2). A piece whose middle on its stored circle lies within the zone
+of the vertex is read as its chord, a line to its far end: the welding put the vertex up
+to the zone off the circle, so a point within the zone of it is the vertex and says
+nothing of the way the piece leaves, while its far end, another vertex, does (two pieces
+1.3 zones long, each to a vertex on the other's circle, left their own circles' tangents
+44° the other way round from their ends, a map of genus one; 2026-11-21, the locus
+target's overlay, cb). Two samples within their own rounding of one line through the
+vertex leaving it one way are tangent to that rounding, and the one bending further left
+is further round (a line bends none, an arc `1/r` to its side, radii compared exactly;
+two arcs of one radius about different centres by their tangents, the exact turn of the
+centres about the vertex, `tangentOrder`: round joins of radius 1.5 about corners 7.1e-5
+apart crossed at 4.7e-5 rad, and moved 3.6e6 out read as one curve, find ey, 2026-11-28;
+the bend a reach along, `s²/2r`, is under the rounding of a sample at the arc's
+coordinates for large radii or far out: the audit of 2026-11-22, kind 6). Two samples
+within the zone of each other's line through the vertex have not parted: the welding
+moved the pieces' ends up to the zone, so both are taken twice as far along, as far as the
+shorter reaches, until they part (`Leaving.farther`; OCCT's wire splitter refines near
+angles by points farther along the edges, `RefineAngles`; ds, 2026-11-26). Two not parted
+as far as the shorter reaches are told by the shorter's far end against the longer as the
+cuts read it, by the exact side where the end lies past the zone of it (`endSide`; within
+the zone the cuts read it as on the longer, and the samples decide): two circles tangent
+outside moved 2e6 out, the shorter's piece ending 1.5e-5 outside the longer's circle and
+so cut nowhere on it, were walked as a map of genus one where the samples decided (Leo,
+2026-11-27: the stored circle is the one notion of where a piece runs; eb). The offset's
+corners at a pinch sort by the same `sortAbout`, and a corner past a quarter turn reads
+the same predicate (`turnAt`); the nesting's ray reads two segments that share a vertex
+by it too (`orderAtSharedVertex`), the lists having no east to start from. A crossing
 of two curves that share a vertex is that
 vertex's own meeting only where they never part by more than the rounding between the two
 (`sameMeeting`), an arc's stretch measured along its stored circle from that circle's

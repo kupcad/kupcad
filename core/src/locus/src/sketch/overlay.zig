@@ -48,6 +48,9 @@ const MAX_CUT_PASSES: usize = 8;
 /// edges (the bench's 64 pegs make 12,854 passes of 5 edges on average, and the indexes
 /// built for each made the case 20% slower, 2026-12-07).
 const SCAN_MOST: usize = 32;
+/// The most curves at a vertex `sortAbout` keeps its table of their pairs' turns for on
+/// the stack; more are allocated.
+const SORT_ABOUT_ON_STACK: usize = 16;
 /// How far past an arc's end an angle may be and still count as on it, in radians.
 const SPAN_SLACK: f64 = 1e-9;
 /// How far along its curve a half-edge is sampled for the order about its origin, in
@@ -55,7 +58,7 @@ const SPAN_SLACK: f64 = 1e-9;
 /// the vertex is the order past the crossing, and the tangents at the vertex told the
 /// order before it, a rotation system of genus one), and far enough that most arcs' bend
 /// outweighs the arithmetic of their sample (a radius of 1000 bends 5e-10 in 1e-3; where
-/// it does not, the bends are compared, `leavingSide`); two curves not yet apart by the
+/// it does not, the bends are compared, `orderAbout`); two curves not yet apart by the
 /// zone there are compared farther along (`Leaving.farther`).
 const ORDER_REACH: f64 = 100;
 
@@ -2407,8 +2410,15 @@ pub const Overlay = struct {
 
     // --- the order about each vertex ---
 
-    /// The half-edges leaving each vertex in counter-clockwise order of their tangent's
-    /// angle, tangent arcs by their curvature (the one curving left is further round).
+    /// The half-edges leaving each vertex in counter-clockwise order (`sortAbout`): by the
+    /// directions to their samples a reach along them (`leaving`), as `orderAbout` reads
+    /// each two, by the exact predicate on the sample points or, where that is within the
+    /// samples' rounding, by their bend. Two lines a fraction of a degree apart have their
+    /// definite order (as near-tangent by an angle tolerance they had none, and the sort
+    /// put them anyhow). No angle is ever computed and no axis read, so no direction has
+    /// a seam to fall across. Each vertex's list starts where `sortAbout` starts it; every
+    /// reader reads it cyclically (`clockwiseOfTwin`, `nextOnBoundary`, the nesting's
+    /// `orderAtSharedVertex` by the slots' identity alone).
     fn order(self: *Overlay) Error!void {
         const allocator = self.allocator;
         const n_vertices = self.points.items.len;
@@ -2427,24 +2437,29 @@ pub const Overlay = struct {
             fill[v] += 1;
         }
         try self.slot.resize(allocator, n_halves);
+        var ls: std.ArrayList(Leaving) = .empty;
+        defer ls.deinit(allocator);
+        var places: std.ArrayList(u32) = .empty;
+        defer places.deinit(allocator);
+        var sorted: std.ArrayList(u32) = .empty;
+        defer sorted.deinit(allocator);
         for (0..n_vertices) |v| {
             if (self.out_start.items[v + 1] - self.out_start.items[v] > MAX_DEGREE) return error.TooMany;
             const halves = self.out.items[self.out_start.items[v]..self.out_start.items[v + 1]];
-            std.mem.sort(u32, halves, self, lessAbout);
+            // Two curves are one cyclic order whatever they read (`sortAbout`)
+            if (halves.len <= 2) {
+                for (halves, 0..) |h, k| self.slot.items[h] = @intCast(k);
+                continue;
+            }
+            try ls.resize(allocator, halves.len);
+            try places.resize(allocator, halves.len);
+            try sorted.resize(allocator, halves.len);
+            for (halves, ls.items) |h, *l| l.* = self.leavingOf(h);
+            try sortAbout(allocator, self.point(@intCast(v)), ls.items, places.items);
+            for (places.items, sorted.items) |k, *h| h.* = halves[k];
+            @memcpy(halves, sorted.items);
             for (halves, 0..) |h, k| self.slot.items[h] = @intCast(k);
         }
-    }
-
-    /// Whether `x` leaves its origin at a smaller angle than `y`, counter-clockwise from
-    /// the positive x axis: by the directions to their samples a reach along them
-    /// (`leaving`), by half-plane, then as `leavingSide` puts them, by the exact
-    /// predicate on the sample points or, where that is within the samples' rounding, by
-    /// their bend. Two lines a fraction of a degree apart have their definite order (as
-    /// near-tangent by an angle tolerance they had none, and the sort put them anyhow).
-    /// No angle is ever computed, so a direction along the negative x axis has no seam
-    /// to fall across.
-    fn lessAbout(self: *const Overlay, x: u32, y: u32) bool {
-        return leavesBefore(self.point(self.origin(x)), self.leavingOf(x), self.leavingOf(y)) orelse (x < y);
     }
 
     /// The half-edge as the order about its origin reads it (`leaving`).
@@ -2727,7 +2742,7 @@ const Span = struct {
 /// `next_arc`) with tangent `t2`: positive to the left, negative to the right. Within a
 /// quarter turn of straight on, the tangents' cross: the turn's size and side are the
 /// tangents' alone, however the curves bend. Past it, the side as the overlay orders the
-/// two curves about `v` (`leavingSide`), +1 or −1: at
+/// two curves about `v` (`orderAbout`), +1 or −1: at
 /// a cusp (an arc ending tangent to a line) the tangents oppose and their cross is 0 or a
 /// rounding either way, while the turn is a half turn to the side the face lies on, which
 /// only the curves' bend tells; elsewhere the two agree, the overlay having cut the curves
@@ -2739,11 +2754,17 @@ pub fn turnAt(v: Vec2, a: Vec2, arc: ?Arc, t1: Vec2, b: Vec2, next_arc: ?Arc, t2
     const back: ?Arc = if (arc) |circle| .{ .c = circle.c, .r = circle.r, .ccw = !circle.ccw } else null;
     // Left when the curve back lies within a half turn counter-clockwise of the one ahead:
     // the face, between them that way round, is the narrower side
-    return leavingSide(v, leaving(v, b, next_arc, zone), leaving(v, a, back, zone));
+    return switch (orderAbout(v, leaving(v, b, next_arc, zone), leaving(v, a, back, zone))) {
+        .ccw => 1,
+        .cw => -1,
+        .along_same, .along_opposite => 0,
+    };
 }
 
-/// A curve leaving a vertex as the order about the vertex reads it: its sample, how far
-/// that point's arithmetic may have put it off the curve, and how the curve bends.
+/// A curve leaving a vertex as the order about the vertex reads it (`orderAbout`): its
+/// sample, how far that point's arithmetic may have put it off the curve, and how the
+/// curve bends. An arc is read on its stored circle throughout (D26: the circle the cuts
+/// measure a vertex against, `paramOn`), its samples, its centre and its far end alike.
 pub const Leaving = struct {
     /// The point the curve is ordered by among the curves leaving the vertex:
     /// `ORDER_REACH` zones along it at first (`reach`), or its middle when it is shorter
@@ -2753,40 +2774,35 @@ pub const Leaving = struct {
     /// The sample's rounding: none for a line, whose sample is its far end; D27's band at
     /// the arc's coordinates for an arc, whose sample is computed.
     rounding: f64 = 0,
-    /// The arc's radius, null for a line.
-    radius: ?f64 = null,
     /// Whether the arc turns left as it leaves the vertex.
     left: bool = false,
-    /// The welding's zone: samples nearer than it to another curve's, or to the x axis,
-    /// have not parted from it (`farther`).
+    /// The welding's zone: samples nearer than it to another curve's line have not parted
+    /// from it (`farther`).
     zone: f64 = 0,
-    /// The arc's circle through its ends (`throughEnds`), the angle of the vertex about
-    /// it, how far along the sample is and how far it may go (the arc's middle).
-    circle: ?Arc = null,
+    /// The angle of the vertex about the arc's stored circle, how far along that circle
+    /// the sample is and how far it may go (the arc's middle).
     start: f64 = 0,
     reach: f64 = 0,
     limit: f64 = 0,
     /// The curve's far end, its length (an arc's along its stored circle) and the arc's
-    /// stored circle (D26), the curve as the cuts read it (`endSide`).
+    /// stored circle (D26), null for a line.
     end: Vec2,
     length: f64,
     stored: ?Arc = null,
 
     /// The arc sampled twice as far along, up to its middle and to `cap`; null for a
     /// line, whose sample is its far end, or an arc sampled as far as it may go. Two
-    /// curves leaving a vertex
-    /// within the zone of each other there have not parted: the welding moved their ends
-    /// up to the zone, and an arc's piece runs through its welded ends (`throughEnds`), so
-    /// its tangent may be turned by that over its length, and their side there says
-    /// nothing of the side they part to, which the faces between them take. A line tangent
-    /// to a circle at a vertex and an arc's piece of that circle to a vertex 8e-6 off it,
-    /// 0.025 along, the piece's tangent turned 3.2e-4 rad: 100 zones along it lay 1.5e-7
-    /// left of the line, and from 4e-3 along to its end on the right, a map of genus one
-    /// (the overlay's ReleaseSafe session on 05c27278, ds, 2026-11-26). OCCT's wire
-    /// splitter likewise refines the angles of edges that leave a vertex nearly together
-    /// by points farther along them (`BOPAlgo_WireSplitter`, `RefineAngles`).
+    /// curves leaving a vertex within the zone of each other there have not parted: the
+    /// welding moved their ends up to the zone, and their side there says nothing of the
+    /// side they part to, which the faces between them take. A line tangent to a circle
+    /// at a vertex and an arc's piece of that circle to a vertex 8e-6 off it, 0.025
+    /// along: 100 zones along it lay 1.5e-7 left of the line, and from 4e-3 along to its
+    /// end on the right, a map of genus one (the overlay's ReleaseSafe session on
+    /// 05c27278, ds, 2026-11-26). OCCT's wire splitter likewise refines the angles of
+    /// edges that leave a vertex nearly together by points farther along them
+    /// (`BOPAlgo_WireSplitter`, `RefineAngles`).
     fn farther(self: Leaving, cap: f64) ?Leaving {
-        const circle = self.circle orelse return null;
+        const circle = self.stored orelse return null;
         const reach = @min(2 * self.reach, self.limit, cap);
         if (reach <= self.reach) return null;
         var next = self;
@@ -2797,107 +2813,33 @@ pub const Leaving = struct {
 
     /// How far along the curve may be sampled: an arc to its middle, a line its length.
     fn extent(self: Leaving, v: Vec2) f64 {
-        return if (self.circle == null) vec.distance2(self.sample, v) else self.limit;
-    }
-
-    /// Whether the curve leaves `v` into the upper half-plane, the positive x axis
-    /// included: by its sample's side of `v` once it is past the zone of the x axis
-    /// through `v`, an arc's sample taken farther along until it parts from the axis
-    /// (`farther`), as two curves' samples are; a line within the zone by its far end's
-    /// side, exact. An arc that does not part from the axis by its middle is read as the
-    /// cuts read it (D26), as `endSide` reads it against a line along the axis as long as
-    /// it, east or west as its far end lies: by its far end's side of the axis, and by the
-    /// line's far end's side of its stored circle, each where past the zone (both, as two
-    /// curves of one length are, nothing where they disagree). Where neither is, the cuts
-    /// read the arc as on the axis and its samples decide, within their rounding by the
-    /// way it bends, as `leavingSide` reads two curves that have not parted: the half and
-    /// the order within a half are one reading. Read apart, they put two short pieces in
-    /// halves their order did not: from one crossing, an arc's piece 1.13 zones long to a
-    /// vertex on another circle 0.92 zones off its own, and that circle's piece 1.18 zones
-    /// long to a vertex on the first circle, their circles' tangents 54° the other way
-    /// round from their chords; with the x axis between, each went in its half by its
-    /// stored circle's rise over the reach (3.9e-6 and −1.1e-6, within the zone, which no
-    /// cut reads), and would have been ordered within one by its samples (`endSide`: each
-    /// end within the zone of the other's circle), a map of genus one; an offset's band
-    /// wound wrong kept 0.049 of area outside the sheet (the 2D chain fuzzer's find jf on
-    /// ac081269; since hy's rule, f51999af). Not by the samples where the stored
-    /// circle parts from the axis: an arc tangent to a side at a vertex, cut 0.006 on at a
-    /// vertex welded 9.1e-6 off its circle towards the side, left the vertex under the
-    /// side and crossed back over it by its middle, within the zone all the way, while its
-    /// circle rose 1.8e-5 over the side by its end; its middle sample's rounding put it
-    /// under the side, `endSide` over it at the side's end, and the lens between them was
-    /// walked twisted (find hy on 4756264c: an offset's windings wrong across 399 edges).
-    /// Nor by the circle's rise from its point under `v`: with `v` welded 5.1e-6 over a
-    /// circle of radius 29.9, that rose 1.5e-10 while the circle lay under the axis all
-    /// along the piece, its end 1.04e-5 under it; the arc leaving west went into the upper
-    /// half, a line on the axis west into the lower, and the side between them put the
-    /// line first: a map of genus one, planar mirrored (the audit of 2026-12-06, D1).
-    fn upperHalf(self: Leaving, v: Vec2) bool {
-        var x = self;
-        while (true) {
-            const d = vec.sub2(x.sample, v);
-            if (@abs(d[1]) > x.zone) return d[1] > 0;
-            if (x.farther(x.limit)) |f| {
-                x = f;
-                continue;
-            }
-            if (x.stored == null) return d[1] > 0 or (d[1] == 0 and d[0] > 0);
-            const east = x.end[0] > v[0];
-            var axis = leaving(v, .{ if (east) v[0] + x.length else v[0] - x.length, v[1] }, null, x.zone);
-            axis.length = x.length;
-            if (endSide(v, x, axis)) |side| return (side > 0) != east;
-            if (@abs(d[1]) <= x.rounding) return (d[0] > 0) == (bendSign(x) > 0);
-            return d[1] > 0;
-        }
+        return if (self.stored == null) vec.distance2(self.sample, v) else self.limit;
     }
 };
 
-/// Whether `x` leaves `o` at a smaller angle than `y`, counter-clockwise from the positive
-/// x axis (the order about a vertex, `Overlay.lessAbout`); null where nothing tells them
-/// apart. By half-plane, then as `leavingSide` puts them, except two leaving the opposite
-/// ways (their samples a quarter turn or more apart), one east of `o` and one west: those
-/// go in their half's order, the upper half running from east to west, the lower from
-/// west to east. The half a curve is in is decided once, where it parts from the x axis
-/// (`Leaving.upperHalf`), and the side between two leaving the opposite ways would decide
-/// it again by their samples: an arc leaving west with its sample under the axis within
-/// the zone, put in the upper half where it parted from the axis above, against an arc
-/// leaving east just over it, was more than a half turn round from it, and the side put
-/// it first in the upper half; the order about the vertex was the other way round, and an
-/// offset's band, wound one short over half of it, lost 4.8 of area moved whole (turned
-/// 0.3, 1000 out; the 2D chain fuzzer's find ga on 42ba0dd6). The offset orders the curves
-/// through a vertex its boundary passes more than once by it (offset.zig), so the two read
-/// the order alike.
-pub fn leavesBefore(o: Vec2, x: Leaving, y: Leaving) ?bool {
-    const ux = x.upperHalf(o);
-    const uy = y.upperHalf(o);
-    if (ux != uy) return ux;
-    const east_x = x.sample[0] > o[0];
-    const opposite = vec.dot2(vec.sub2(x.sample, o), vec.sub2(y.sample, o)) <= 0;
-    if (opposite and east_x != (y.sample[0] > o[0])) return east_x == ux;
-    const side = leavingSide(o, x, y);
-    if (side != 0) return side > 0;
-    return null;
-}
-
 /// The curve from `a` to `b` (straight, or along `arc`) as it leaves `a`. The overlay's
 /// order about a vertex goes by it, and so does the offset's turn at a cusp (offset.zig),
-/// so the two read curves leaving a vertex one way alike.
+/// so the two read curves leaving a vertex one way alike. An arc's samples lie on its
+/// stored circle from the angle of `a` about it (D26): the piece runs along that circle,
+/// its welded ends within the zone of it, and the one circle is what the cuts, the side
+/// of an end (`endSide`) and the tangents (`turnAt`) read too. Read on the circle through
+/// the welded ends instead, the samples and the cuts disagreed where the two circles
+/// crossed between the ends (cb, eb, jf; the audit of 2026-12-14, D1-2).
 pub fn leaving(a: Vec2, b: Vec2, arc: ?Arc, zone: f64) Leaving {
     const given = arc orelse return .{ .sample = b, .zone = zone, .end = b, .length = vec.distance2(a, b) };
-    const circle = throughEnds(a, b, given);
-    const span = arcSpan(a, b, circle);
-    const limit = circle.r * span.sweep / 2.0;
+    const span = arcSpan(a, b, given);
+    const limit = given.r * span.sweep / 2.0;
     const s = @min(ORDER_REACH * zone, limit);
+    const sample = arcPoint(given, span.start, s);
+    if (vec.distance2(sample, a) <= zone) return .{ .sample = b, .zone = zone, .end = b, .length = vec.distance2(a, b) };
     return .{
         .end = b,
-        .length = given.r * arcSpan(a, b, given).sweep,
+        .length = given.r * span.sweep,
         .stored = given,
-        .sample = arcPoint(circle, span.start, s),
-        .rounding = canonical.Comparison.distance(0, 0, magnitude2(circle.c) + circle.r).band,
-        .radius = circle.r,
-        .left = circle.ccw,
+        .sample = sample,
+        .rounding = canonical.Comparison.distance(0, 0, magnitude2(given.c) + given.r).band,
+        .left = given.ccw,
         .zone = zone,
-        .circle = circle,
         .start = span.start,
         .reach = s,
         .limit = limit,
@@ -2910,23 +2852,32 @@ fn arcPoint(circle: Arc, start: f64, s: f64) Vec2 {
     return vec.addScaled2(circle.c, .{ @cos(angle), @sin(angle) }, circle.r);
 }
 
-/// Which way round `q` leaves `v` from `p`: +1 counter-clockwise, −1 clockwise, 0 along
-/// one line. By the exact predicate on their samples, unless it is within what the
-/// samples' rounding can move it by: then the two leave `v` along one line to that
-/// rounding, the opposite ways (0) or one way, along one tangent, and the one bending
-/// further left is
-/// further round (a line bends none, an arc by `1/r` to the side it turns), compared
-/// exactly; equal bends are one circle, welded already. The bend a reach along is `s²/2r`,
-/// under the rounding of a sample at the arc's coordinates for large radii or far from
-/// the origin: a disc of radius 1e5 tangent inside a rectangle's side lost the order of
-/// its arc and the side about their touch, and the union was empty; two discs of radii 10
-/// and 10.001 tangent inside, moved 3e5 out, likewise (the audit of 2026-11-22, kind 6,
-/// item 6). Samples within the zone of each other's line through the vertex have not
-/// parted: both are taken farther along until they do, as far as the shorter curve
-/// reaches (`Leaving.farther`): a piece within the zone of the vertex has no farther
-/// point to part at. Two leaving one way that have not parted there are told by the
-/// shorter's end against the longer as the cuts read it (`endSide`).
-pub fn leavingSide(v: Vec2, p: Leaving, q: Leaving) f64 {
+/// Which way round one curve leaves a vertex from another (`orderAbout`): within a half
+/// turn counter-clockwise or clockwise, or along one line to the samples' rounding the
+/// same way (one curve, to every reading: the same tangent and bend, the same centre) or
+/// the opposite ways.
+pub const Turn = enum { ccw, cw, along_same, along_opposite };
+
+/// Which way round `q` leaves `v` from `p`: the one order predicate about a vertex, read
+/// between the two curves alone, never against an axis (CGAL's arrangements order the
+/// curves about a vertex by `Is_between_cw_2`, relative to the curves themselves). By the
+/// exact predicate on their samples, unless it is within what the samples' rounding can
+/// move it by: then the two leave `v` along one line to that rounding, the opposite ways
+/// or one way, along one tangent, and the one bending further left is further round (a
+/// line bends none, an arc by `1/r` to the side it turns), compared exactly; equal bends
+/// by the centres (`tangentOrder`). The bend a reach along is `s²/2r`, under the rounding
+/// of a sample at the arc's coordinates for large radii or far from the origin: a disc of
+/// radius 1e5 tangent inside a rectangle's side lost the order of its arc and the side
+/// about their touch, and the union was empty; two discs of radii 10 and 10.001 tangent
+/// inside, moved 3e5 out, likewise (the audit of 2026-11-22, kind 6, item 6). Samples
+/// within the zone of each other's line through the vertex have not parted: both are
+/// taken farther along until they do, as far as the shorter curve reaches
+/// (`Leaving.farther`): a piece within the zone of the vertex has no farther point to part
+/// at. Two leaving one way that have not parted there are told by the shorter's end
+/// against the longer as the cuts read it (`endSide`). Swapping `p` and `q` reverses the
+/// answer exactly (every reading is antisymmetric in the two), so a sort by it is
+/// defined (`sortAbout`).
+pub fn orderAbout(v: Vec2, p: Leaving, q: Leaving) Turn {
     var x = p;
     var y = q;
     while (true) {
@@ -2935,11 +2886,11 @@ pub fn leavingSide(v: Vec2, p: Leaving, q: Leaving) f64 {
         const to_y = vec.distance2(y.sample, v);
         const band = x.rounding * to_y + y.rounding * to_x;
         if (@abs(side) <= band) {
-            // Leaving the opposite ways along one line: neither side
-            if (vec.dot2(vec.sub2(x.sample, v), vec.sub2(y.sample, v)) <= 0) return 0;
+            if (vec.dot2(vec.sub2(x.sample, v), vec.sub2(y.sample, v)) <= 0) return .along_opposite;
             const bend = bendOrder(y, x);
-            if (bend != 0) return bend;
-            return tangentOrder(v, x, y);
+            if (bend != 0) return turnOf(bend);
+            const tangent = tangentOrder(v, x, y);
+            return if (tangent == 0) .along_same else turnOf(tangent);
         }
         // The nearer sample's distance from the farther one's line, against the zone
         if (@abs(side) <= @max(x.zone, y.zone) * @max(to_x, to_y)) {
@@ -2951,30 +2902,129 @@ pub fn leavingSide(v: Vec2, p: Leaving, q: Leaving) f64 {
                 y = fy orelse y;
                 continue;
             }
-            if (endSide(v, x, y)) |by_end| return by_end;
+            if (endSide(v, x, y)) |by_end| return turnOf(by_end);
         }
-        return if (side > 0) 1 else -1;
+        return turnOf(side);
     }
 }
 
+fn turnOf(side: f64) Turn {
+    return if (side > 0) .ccw else .cw;
+}
+
+/// `order`, the places of the curves `ls` leaving `v`, sorted counter-clockwise about it by
+/// `orderAbout` alone: the order every reading of the arrangement walks by (`Overlay.order`,
+/// the offset's corners). Cyclic, as CGAL inserts a curve into a vertex's list by
+/// `Is_between_cw_2`: a reference curve `r` (the first) splits the others into those
+/// within a half turn counter-clockwise of it, those leaving opposite it, and those within
+/// a half turn clockwise; each part is sorted by `orderAbout` between its own members, two
+/// curves less than a half turn apart. No axis is read: the half a curve is in and its
+/// place within the half are one predicate, so a turned frame moves nothing (a half test
+/// by the x axis decided by readings of its own put curves in halves their pairwise order
+/// did not, and each fix taught it one more case: ga, hy, D1, D2, jf; the audit of
+/// 2026-12-14, D1-1). Curves alike to every reading (`along_same`) keep their places'
+/// order. The list starts at `r`, and every reader of it reads it cyclically.
+///
+/// Any reference gives the same cyclic order where `orderAbout` is consistent: read from
+/// every curve, the others along the list run counter-clockwise of it, then opposite it,
+/// then clockwise of it, as from `r`. That is checked, from each curve; where it fails no
+/// cyclic order holds every pair's reading (curves within the zone of each other near the
+/// vertex, read apart farther along by one pair and not by another), so which order the
+/// map took would be the reference's, the input's order: refused `AtTolerance` (D27), as
+/// the welder refuses points no one vertex holds (`NotOnePoint`).
+pub fn sortAbout(allocator: std.mem.Allocator, v: Vec2, ls: []const Leaving, order: []u32) error{ OutOfMemory, AtTolerance }!void {
+    const n = ls.len;
+    for (order, 0..) |*o, k| o.* = @intCast(k);
+    // Two curves are one cyclic order whatever they read
+    if (n <= 2) return;
+    // Every pair read once (`turn[i·n + j]`, from `i` to `j`; a swap reverses it exactly)
+    var few: [SORT_ABOUT_ON_STACK * SORT_ABOUT_ON_STACK]Turn = undefined;
+    const turn = if (n <= SORT_ABOUT_ON_STACK) few[0 .. n * n] else try allocator.alloc(Turn, n * n);
+    defer if (n > SORT_ABOUT_ON_STACK) allocator.free(turn);
+    for (0..n) |i| {
+        turn[i * n + i] = .along_same;
+        for (i + 1..n) |j| {
+            const t = orderAbout(v, ls[i], ls[j]);
+            turn[i * n + j] = t;
+            turn[j * n + i] = switch (t) {
+                .ccw => .cw,
+                .cw => .ccw,
+                else => t,
+            };
+        }
+    }
+    const About = struct {
+        v: Vec2,
+        ls: []const Leaving,
+        turn: []const Turn,
+        n: usize,
+
+        /// The part of curve `i` about the reference, curve 0: along it, within a half
+        /// turn counter-clockwise, opposite, within a half turn clockwise.
+        fn part(self: @This(), i: u32) u2 {
+            return switch (self.turn[i]) {
+                .along_same => 0,
+                .ccw => 1,
+                .along_opposite => 2,
+                .cw => 3,
+            };
+        }
+
+        fn lessThan(self: @This(), i: u32, j: u32) bool {
+            const pi = self.part(i);
+            const pj = self.part(j);
+            if (pi != pj) return pi < pj;
+            return switch (self.turn[i * self.n + j]) {
+                .ccw => true,
+                .cw => false,
+                .along_same => i < j,
+                // Opposite to rounding within one half: one leaves along the reference to
+                // rounding, the other opposite it; counter-clockwise of the reference the
+                // one along it is first, clockwise of it last
+                .along_opposite => (vec.dot2(vec.sub2(self.ls[i].sample, self.v), vec.sub2(self.ls[0].sample, self.v)) > 0) == (pi == 1),
+            };
+        }
+    };
+    std.mem.sort(u32, order, About{ .v = v, .ls = ls, .turn = turn, .n = n }, About.lessThan);
+    if (!consistentAbout(turn, order)) return error.AtTolerance;
+}
+
+/// Whether the cyclic order `order` holds every pair's reading (`turn`, by `orderAbout`):
+/// from each curve, the others along the list counter-clockwise of it first, then those
+/// opposite it, then those clockwise of it, curves alike to it (`along_same`) anywhere.
+fn consistentAbout(turn: []const Turn, order: []const u32) bool {
+    const n = order.len;
+    for (0..n) |a| {
+        const x = order[a];
+        var stage: u2 = 0;
+        for (1..n) |step| {
+            const at: u2 = switch (turn[x * n + order[(a + step) % n]]) {
+                .along_same => continue,
+                .ccw => 0,
+                .along_opposite => 1,
+                .cw => 2,
+            };
+            if (at < stage) return false;
+            stage = at;
+        }
+    }
+    return true;
+}
+
 /// Which way round `y` leaves `v` from `x`, two curves leaving it one way that have not
-/// parted by the zone as far as their samples go (`leavingSide`), by the exact side of the
+/// parted by the zone as far as their samples go (`orderAbout`), by the exact side of the
 /// shorter's far end against the longer as the overlay runs it: an arc along its stored
 /// circle (D26), the circle the cuts measure a vertex against (`paramOn`), and a line
 /// along its own line; null where that end lies within the zone of it, which the cuts
 /// read as on it (a cut, or past the longer's piece: three curves crossing pairwise
 /// within the zone, each piece from one crossing ending on another's circle, cb), or, the
 /// two as long, where each end's side disagrees with the other's. Unparted, the samples
-/// say nothing of the side the curves part to, and the circles through the pieces' welded
-/// ends (`throughEnds`), which the samples follow, need not part where the stored circles
-/// do: two circles tangent outside at a vertex moved 2e6 out, welded 9.4e-6 off both, the
-/// shorter's piece 4.3e-3 long ending 1.5e-5 outside the longer's circle, past the zone
-/// and so cut nowhere on it; the circles through the ends had swapped sides before it
-/// ended, its sample at its middle on the longer's left, inside, and the faces between
-/// them were walked as a map of genus one (V − E + F short by 2; the overlay's ReleaseSafe
-/// session on 9015ab26, eb; Leo, 2026-11-27: the stored circle is the one notion of where
-/// a piece runs). Cutting against the circles through the ends instead moves the circles
-/// with every cut, a pass that never settles (`MAX_CUT_PASSES`).
+/// say nothing of the side the curves part to: two circles tangent outside at a vertex
+/// moved 2e6 out, welded 9.4e-6 off both, the shorter's piece 4.3e-3 long ending 1.5e-5
+/// outside the longer's circle, past the zone and so cut nowhere on it, were walked as a
+/// map of genus one where the samples decided (the overlay's ReleaseSafe session on
+/// 9015ab26, eb; Leo, 2026-11-27: the stored circle is the one notion of where a piece
+/// runs).
 fn endSide(v: Vec2, x: Leaving, y: Leaving) ?f64 {
     if (vec.dot2(vec.sub2(x.sample, v), vec.sub2(y.sample, v)) <= 0) return null;
     // `x`'s end on the left of `y` puts `y` clockwise of `x`; `y`'s on the left of `x`,
@@ -3092,7 +3142,7 @@ fn offLine(a: Vec2, b: Vec2, p: Vec2) f64 {
 }
 
 /// Which way round `y` leaves `v` from `x`, two arcs of one radius turning one way whose
-/// samples leave `v` along one line to their rounding (`leavingSide`): by their tangents
+/// samples leave `v` along one line to their rounding (`orderAbout`): by their tangents
 /// at `v`, square to the radii from their circles' centres, the exact turn of the centres
 /// about `v`; 0 for one circle. Equal bends are not one circle when the centres differ:
 /// two round joins of radius 1.5 about corners 7e-5 apart, their arcs crossing at 4.7e-5
@@ -3102,8 +3152,8 @@ fn offLine(a: Vec2, b: Vec2, p: Vec2) f64 {
 /// ey on 73d5d8ee, the chain moved whole). The turn of two tangents is first order, the
 /// bend second: the tangents tell the circles apart wherever their samples cannot.
 fn tangentOrder(v: Vec2, x: Leaving, y: Leaving) f64 {
-    const cx = (x.circle orelse return 0).c;
-    const cy = (y.circle orelse return 0).c;
+    const cx = (x.stored orelse return 0).c;
+    const cy = (y.stored orelse return 0).c;
     // A circle turning left leaves `v` square to `v − c`, ccw; turning right, cw: the
     // tangents' cross is the radii's, `orient2d(v, cx, cy)`, for either way alike
     const turn = predicates.orient2d(v, cx, cy);
@@ -3116,41 +3166,16 @@ fn bendOrder(x: Leaving, y: Leaving) f64 {
     const sx = bendSign(x);
     const sy = bendSign(y);
     if (sx != sy) return if (sx > sy) 1 else -1;
-    if (sx == 0 or x.radius.? == y.radius.?) return 0;
+    if (sx == 0 or x.stored.?.r == y.stored.?.r) return 0;
     // Both left: the smaller radius bends further left; both right, the larger
-    const tighter = x.radius.? < y.radius.?;
+    const tighter = x.stored.?.r < y.stored.?.r;
     return if (tighter == (sx > 0)) 1 else -1;
 }
 
 fn bendSign(x: Leaving) i2 {
-    const r = x.radius orelse return 0;
-    if (r == 0) return 0;
+    const arc = x.stored orelse return 0;
+    if (arc.r == 0) return 0;
     return if (x.left) 1 else -1;
-}
-
-/// The circle of `arc`'s radius through `a` and `b`, its centre on the side of their chord
-/// the arc's own centre is on: the piece of an arc as it runs once its ends are welded,
-/// which a line between welded ends is too (its direction from `a` is to `b`). Where the
-/// ends lie on the arc's circle it is that circle, to rounding; where a cut moved an end
-/// up to the zone off it, the piece runs to that end, and the circle's tangent at the
-/// other end, which the stored circle gives, may not be the way it leaves: two pieces from
-/// one vertex, each its far end a vertex on the other's circle 0.9 of the zone off its
-/// own, the pieces 1.3 zones long, left by their circles' tangents 44° the other way
-/// round from their ends, a rotation system of genus one (the overlay in the locus
-/// target's first ReleaseSafe session, 2026-11-21, cb). Ends farther apart than the
-/// diameter (moved apart, about a circle of the zone) take the half circle on their chord;
-/// an arc that closes on itself keeps its circle.
-fn throughEnds(a: Vec2, b: Vec2, arc: Arc) Arc {
-    const half = vec.scale2(vec.sub2(b, a), 0.5);
-    const h = vec.length2(half);
-    if (h == 0) return arc;
-    const r = @max(arc.r, h);
-    const rise = @sqrt(@max(r * r - h * h, 0));
-    const side = predicates.orient2d(a, b, arc.c);
-    const left = vec.scale2(vec.perp2(half), 1 / h);
-    const middle = vec.add2(a, half);
-    const c = if (side > 0) vec.addScaled2(middle, left, rise) else if (side < 0) vec.addScaled2(middle, left, -rise) else middle;
-    return .{ .c = c, .r = r, .ccw = arc.ccw };
 }
 
 /// Twice the signed area of the triangle `from`, `a`, `b`: a chord's share of its cycle's
@@ -3587,7 +3612,7 @@ const NestSearch = struct {
             }
         }.lessThan);
         var best: ?Hit = null;
-        for (self.hits.items) |kept| consider(&best, kept.hit, y);
+        for (self.hits.items) |kept| consider(&best, kept.hit, y, zone);
         return best;
     }
 
@@ -3622,7 +3647,7 @@ pub fn nearestByScan(allocator: std.mem.Allocator, segments: []const Segment, v:
     work.add(.overlay_nest, segments.len);
     for (segments, 0..) |s, index| try hitsOf(allocator, s, @intCast(index), v, v_at, zone, &hits);
     var best: ?Hit = null;
-    for (hits.items) |kept| consider(&best, kept.hit, v[1]);
+    for (hits.items) |kept| consider(&best, kept.hit, v[1], zone);
     return best;
 }
 
@@ -3667,7 +3692,7 @@ fn hitsOf(allocator: std.mem.Allocator, s: Segment, index: u32, v: Vec2, v_at: C
             if (up[1] < 0 or (up[1] == 0 and (up[0] > 0) != (piece.side == .east))) up = vec.scale2(up, -1);
             const up_ccw = if (descending) !arc.ccw else arc.ccw;
             const bend = if (up_ccw) -1 / arc.r else 1 / arc.r;
-            try out.append(allocator, .{ .segment = index, .hit = .{ .at = where, .up = up, .bend = bend, .top = top, .bottom = bottom, .slot_top = slot_top, .slot_bottom = slot_bottom, .past = past orelse bottom, .slot_past = if (past) |end| slotAt(s, end) else NO_SLOT, .cycle = if (descending) s.cycle else s.beyond } });
+            try out.append(allocator, .{ .segment = index, .hit = .{ .at = where, .up = up, .bend = bend, .top = top, .bottom = bottom, .slot_top = slot_top, .slot_bottom = slot_bottom, .past = past orelse bottom, .slot_past = if (past) |end| slotAt(s, end) else NO_SLOT, .cycle = if (descending) s.cycle else s.beyond, .a = s.a, .b = s.b, .arc = s.arc } });
         }
         return;
     }
@@ -3678,7 +3703,7 @@ fn hitsOf(allocator: std.mem.Allocator, s: Segment, index: u32, v: Vec2, v_at: C
     const up = if (descending) vec.sub2(s.a, s.b) else vec.sub2(s.b, s.a);
     const top = if (descending) s.a else s.b;
     const bottom = if (descending) s.b else s.a;
-    try out.append(allocator, .{ .segment = index, .hit = .{ .at = where, .up = up, .bend = 0, .top = top, .bottom = bottom, .slot_top = if (descending) s.slot_a else s.slot_b, .slot_bottom = if (descending) s.slot_b else s.slot_a, .cycle = if (descending) s.cycle else s.beyond } });
+    try out.append(allocator, .{ .segment = index, .hit = .{ .at = where, .up = up, .bend = 0, .top = top, .bottom = bottom, .slot_top = if (descending) s.slot_a else s.slot_b, .slot_bottom = if (descending) s.slot_b else s.slot_a, .cycle = if (descending) s.cycle else s.beyond, .a = s.a, .b = s.b } });
 }
 
 /// Where a segment crosses the ray's height, as the exact predicates compare it
@@ -3750,6 +3775,11 @@ pub const Hit = struct {
     slot_past: u32 = NO_SLOT,
     /// The cycle whose region is just east of the crossing.
     cycle: u32,
+    /// The whole segment the hit is of, from `a` to `b` (along `arc`): the curve that
+    /// leaves each of its vertices, as the overlay ordered it there (`orderAtSharedVertex`).
+    a: Vec2,
+    b: Vec2,
+    arc: ?Arc = null,
 
     /// A vertex the hit's segment leaves, with its slot there.
     const End = struct { at: Vec2, slot: u32 };
@@ -3761,6 +3791,13 @@ pub const Hit = struct {
         const own: End = if (above) .{ .at = self.top, .slot = self.slot_top } else .{ .at = self.bottom, .slot = self.slot_bottom };
         const beyond: End = .{ .at = self.past, .slot = if ((self.past[1] > y) == above) self.slot_past else NO_SLOT };
         return .{ own, beyond };
+    }
+
+    /// The segment as it leaves its vertex `at`, one of its ends (`leaving`).
+    fn leavingAt(self: Hit, at: Vec2, zone: f64) Leaving {
+        if (sameBits(at, self.a)) return leaving(self.a, self.b, self.arc, zone);
+        const back: ?Arc = if (self.arc) |c| .{ .c = c.c, .r = c.r, .ccw = !c.ccw } else null;
+        return leaving(self.b, self.a, back, zone);
     }
 };
 
@@ -3780,12 +3817,12 @@ pub const Hit = struct {
 /// opposite at their common lowest point, whose cross product is 0. A tie at an extreme
 /// on the ray fans up only: pieces from an extreme at the ray's height and down are not
 /// crossings, by the half-open rule.)
-fn consider(best: *?Hit, hit: Hit, y: f64) void {
+fn consider(best: *?Hit, hit: Hit, y: f64, zone: f64) void {
     const b = best.* orelse {
         best.* = hit;
         return;
     };
-    if (orderAtSharedVertex(hit, b, y)) |hit_nearer| {
+    if (orderAtSharedVertex(hit, b, y, zone)) |hit_nearer| {
         if (hit_nearer) best.* = hit;
         return;
     }
@@ -3807,13 +3844,16 @@ fn consider(best: *?Hit, hit: Hit, y: f64) void {
 }
 
 /// Two hits at height `y` that share a vertex, ordered as the overlay ordered their
-/// half-edges about it (the slots, counter-clockwise from east by the direction to a point
-/// a few zones along each, `order()`): fanning up from a vertex on or below the ray, the
-/// one leaving it further east (the lower slot) is the nearer just above; fanning down
+/// half-edges about it (`orderAbout`, the predicate its order is sorted by, `sortAbout`):
+/// fanning up from a vertex on or below the ray, the one leaving it further east (the more
+/// clockwise of two less than a half turn apart) is the nearer just above; fanning down
 /// from one above it (a rounding above, where their circles cross at its height), the one
-/// leaving it further east going down (the higher slot, the lower half running from west
-/// round to east) is the nearer. When they share both ends, the end nearer the ray. Null
-/// when they share no vertex the order knows: the lean and the bend decide.
+/// leaving it further east going down (the more counter-clockwise) is the nearer; two
+/// leaving it the opposite ways to rounding (along the ray), the one leaving east. When
+/// they share both ends, the end nearer the ray. Null when they share no vertex the order
+/// knows (a slot), or leave it as one curve: the lean and the bend decide. The overlay's
+/// lists are cyclic, with no east to start from (`sortAbout`), so the two are read by the
+/// predicate itself, between the two alone, as the sort read them.
 ///
 /// An arc's piece up from its lowest point on the ray shares its arc's end past that point
 /// too (`Hit.past`), as the arc's other piece there does: left to its own ends, the piece
@@ -3825,25 +3865,29 @@ fn consider(best: *?Hit, hit: Hit, y: f64) void {
 /// of the point, east of it about the vertex. The line beat the east piece, the west
 /// piece beat the line, the east piece the west: the hit kept was whichever came last,
 /// and an island east of the line was placed west of it).
-fn orderAtSharedVertex(p: Hit, q: Hit, y: f64) ?bool {
+fn orderAtSharedVertex(p: Hit, q: Hit, y: f64, zone: f64) ?bool {
     const top = sharedEnd(p.ends(true, y), q.ends(true, y));
     const bottom = sharedEnd(p.ends(false, y), q.ends(false, y));
     if (top == null and bottom == null) return null;
     const down = if (top != null and bottom != null) top.?.y - y < y - bottom.?.y else top != null;
-    if (down) {
-        if (top.?.p == top.?.q) return null;
-        return top.?.p > top.?.q;
-    }
-    if (bottom.?.p == bottom.?.q) return null;
-    return bottom.?.p < bottom.?.q;
+    const at = if (down) top.? else bottom.?;
+    if (at.p == at.q) return null;
+    const lp = p.leavingAt(at.at, zone);
+    const lq = q.leavingAt(at.at, zone);
+    return switch (orderAbout(at.at, lq, lp)) {
+        .ccw => down,
+        .cw => !down,
+        .along_opposite => lp.sample[0] > lq.sample[0],
+        .along_same => null,
+    };
 }
 
 /// The first vertex two hits' segments both leave, among `ps` of the one and `qs` of the
 /// other, with its height and the slot each leaves it by; null when they share none the
 /// overlay's order knows.
-fn sharedEnd(ps: [2]Hit.End, qs: [2]Hit.End) ?struct { y: f64, p: u32, q: u32 } {
+fn sharedEnd(ps: [2]Hit.End, qs: [2]Hit.End) ?struct { at: Vec2, y: f64, p: u32, q: u32 } {
     for (ps) |a| for (qs) |b| {
-        if (a.slot != NO_SLOT and b.slot != NO_SLOT and a.at[0] == b.at[0] and a.at[1] == b.at[1]) return .{ .y = a.at[1], .p = a.slot, .q = b.slot };
+        if (a.slot != NO_SLOT and b.slot != NO_SLOT and a.at[0] == b.at[0] and a.at[1] == b.at[1]) return .{ .at = a.at, .y = a.at[1], .p = a.slot, .q = b.slot };
     };
     return null;
 }

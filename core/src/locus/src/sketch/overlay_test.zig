@@ -2360,17 +2360,16 @@ fn axisWeighed(east: AxisEast, tilt: f64, mirrored: bool, angle: f64, shift: Vec
     return weighed;
 }
 
-/// The places in the order of `leavesBefore` about `v` of the curves `ls`, each before
-/// or after every other (none unordered).
+/// The places in the order about `v` (`overlay.sortAbout`) of the curves `ls`, every
+/// two of them told apart (`orderAbout` neither `along_same` nor `along_opposite`).
 fn ranksAbout(v: Vec2, ls: []const overlay.Leaving, ranks: []usize) !void {
-    for (ls, ranks) |x, *rank| {
-        rank.* = 0;
-        for (ls) |y| {
-            if (std.meta.eql(x.end, y.end)) continue;
-            const before = overlay.leavesBefore(v, y, x) orelse return error.TestUnexpectedResult;
-            if (before) rank.* += 1;
-        }
-    }
+    for (ls, 0..) |x, i| for (ls[i + 1 ..]) |y| {
+        const turn = overlay.orderAbout(v, x, y);
+        if (turn == .along_same or turn == .along_opposite) return error.TestUnexpectedResult;
+    };
+    var places: [8]u32 = undefined;
+    try overlay.sortAbout(testing.allocator, v, ls, places[0..ls.len]);
+    for (places[0..ls.len], 0..) |k, place| ranks[k] = place;
 }
 
 /// Whether the curves ranked `ranks` run counter-clockwise in the order of their indices
@@ -2502,33 +2501,17 @@ fn hyStoredEnd(rise: f64) Vec2 {
     return .{ HY_STORED_END, HY_STORED.c[1] - @sqrt(HY_STORED.r * HY_STORED.r - dx * dx) + rise };
 }
 
-test "overlay: an arc that never parts from the x axis is put in one half by its samples, the stored circle within the zone, its first sample on the axis to rounding or a rounding off it (the audit of 2026-12-06, D2)" {
-    // `Leaving.upperHalf` put an arc whose first sample (on the circle through its welded
-    // ends) lay within its rounding of the axis in its half by its bend, and one whose
-    // sample lay a rounding off it, by the same stored circle: the opposite halves. The
-    // far end raised so that the circle through the ends crosses the axis at the first
-    // sample, stepped by doubles until the sample is within its rounding of it, and 4e-7
-    // more. The stored circle lies under the axis by 1.1e-6 at most, within the zone, and
-    // the far end 8e-6 over it: the cuts read the arc as on the axis and its samples
-    // decide, as between two curves that have not parted (find jf: a sub-zone rise of the
-    // stored circle decides nothing). Both arcs leave in the upper half, before a line
-    // leaving 1° over east; mirrored in y, both in the lower half, after a line 1° under
-    // east
+test "overlay: an arc that never parts from the x axis, its far end raised through the zone, is ordered by its stored circle against a line 1° off the axis, mirrored the other way (the audit of 2026-12-06, D2)" {
+    // `Leaving.upperHalf` put an arc whose first sample (then on the circle through its
+    // welded ends) lay within its rounding of the axis in its half by its bend, and one
+    // whose sample lay a rounding off it, by the same stored circle: the opposite halves.
+    // The order about a vertex reads no axis now (`orderAbout`), and an arc's samples lie
+    // on its stored circle, which raising its far end within the zone does not move: the
+    // stored circle lies under the axis by 1.1e-6 at most, and the line leaving 1° over
+    // east is counter-clockwise of the arc for every rise; mirrored in y, clockwise
     const v: Vec2 = .{ 0, 0 };
-    const first = 100 * tol.zone;
-    var rise = HY_STORED_END * (HY_STORED_END - first) / (2 * HY_STORED.r) - hyStoredEnd(0)[1];
-    var on_axis = false;
-    for (0..4000) |_| {
-        const l = overlay.leaving(v, hyStoredEnd(rise), HY_STORED, tol.zone);
-        if (@abs(l.sample[1]) <= l.rounding) {
-            on_axis = true;
-            break;
-        }
-        rise = if (l.sample[1] > 0) rise - 1e-15 else rise + 1e-15;
-    }
-    try testing.expect(on_axis);
-    try testing.expect(@abs(rise) < 0.9 * tol.zone);
-    for ([_]f64{ rise, rise + 4e-7 }) |r| for ([_]bool{ false, true }) |mirrored| {
+    for ([_]f64{ -0.9, -0.5, 0, 0.5, 0.9 }) |zones| for ([_]bool{ false, true }) |mirrored| {
+        const r = zones * tol.zone;
         errdefer std.debug.print("rise {e}, mirrored in y {}\n", .{ r, mirrored });
         const end = hyStoredEnd(r);
         const flip: f64 = if (mirrored) -1 else 1;
@@ -2536,9 +2519,9 @@ test "overlay: an arc that never parts from the x axis is put in one half by its
         const a = overlay.leaving(v, .{ end[0], flip * end[1] }, arc, tol.zone);
         const line = overlay.leaving(v, .{ @cos(0.0175), flip * @sin(0.0175) }, null, tol.zone);
         if (mirrored) {
-            try testing.expectEqual(@as(?bool, true), overlay.leavesBefore(v, line, a));
+            try testing.expectEqual(overlay.Turn.ccw, overlay.orderAbout(v, line, a));
         } else {
-            try testing.expectEqual(@as(?bool, true), overlay.leavesBefore(v, a, line));
+            try testing.expectEqual(overlay.Turn.ccw, overlay.orderAbout(v, a, line));
         }
     };
 }
@@ -2778,4 +2761,238 @@ test "overlay: the broad phase's sweeps ask the pairs the scans along x asked, i
         total += near.items.len;
     }
     try testing.expect(total > BROAD_ROUNDS * 10);
+}
+
+/// Curves leaving one vertex nearly along a line through it, either way, each a dangling
+/// edge of its own input, lines and arcs whose centres lie up to 0.6 zones off the circle
+/// through the vertex and their far ends, ends up to 1.2 zones off the line (a search of
+/// 20,000 such stars, seed 4243, 2026-12-15): each a star the half test by the x axis
+/// ordered otherwise in some turned frame (the audit of 2026-12-14, D1-1).
+const AXIS_FREE = [_]struct { v: Vec2, curves: []const ArrangedCurve }{
+    .{ .v = .{ -4.967125392468182, -0.39787368777309595 }, .curves = &.{
+        .{ .b = .{ -4.971055497654601, -0.39787025969458406 } },
+        .{ .b = .{ -4.950074971630941, -0.3978699915971755 }, .arc = .{ .c = .{ -4.953141650898544, -25.57508782584375 }, .r = 25.177214435985356, .ccw = false } },
+        .{ .b = .{ -4.967148671990396, -0.3978814606059034 } },
+        .{ .b = .{ -4.9671482792623465, -0.39786429542642326 }, .arc = .{ .c = .{ -5.245920006073001, -1.0772044395275628 }, .r = 0.7343101775737828, .ccw = true } },
+        .{ .b = .{ -4.95858100031763, -0.39788380659530254 }, .arc = .{ .c = .{ -4.963674979270647, -1.0902929762429945 }, .r = 0.6924320816599739, .ccw = false } },
+    } },
+    .{ .v = .{ 0.42787504039746294, -8.794849424713698 }, .curves = &.{
+        .{ .b = .{ 0.401609997269219, -8.794856761286367 } },
+        .{ .b = .{ 0.4278984426029063, -8.794840450402317 } },
+        .{ .b = .{ 0.4900161369500859, -8.794859852531252 }, .arc = .{ .c = .{ 0.44474960080910003, -93.35887460229368 }, .r = 84.5640322071845, .ccw = false } },
+        .{ .b = .{ 0.44014695740867066, -8.7948492693698 } },
+        .{ .b = .{ 0.3967267668128834, -8.794852955569842 }, .arc = .{ .c = .{ 0.3592948916762161, 458.85208385673224 }, .r = 467.64693934169406, .ccw = false } },
+    } },
+    .{ .v = .{ 0.6161358410154327, -9.132269179301494 }, .curves = &.{
+        .{ .b = .{ 0.6115440529312796, -9.132257795946813 }, .arc = .{ .c = .{ 0.6143367245374196, -8.931935648845192 }, .r = 0.20034002378674498, .ccw = false } },
+        .{ .b = .{ 0.6161255223597841, -9.132264798579037 }, .arc = .{ .c = .{ 19.280087128985432, 34.83009448169522 }, .r = 47.760160450952526, .ccw = false } },
+        .{ .b = .{ 0.6149079803996749, -9.132269968190483 }, .arc = .{ .c = .{ 0.6151248428490046, -8.515777690429537 }, .r = 0.6164934741515764, .ccw = false } },
+    } },
+    .{ .v = .{ -2.598187370325531, -9.049839439152601 }, .curves = &.{
+        .{ .b = .{ -2.6153447943516936, -9.049844887264575 }, .arc = .{ .c = .{ -2.603202537055028, -20.28600852926485 }, .r = 11.23616421473642, .ccw = true } },
+        .{ .b = .{ -2.656943995906424, -9.049837306028968 }, .arc = .{ .c = .{ -2.6068369604024593, 561.8498296279743 }, .r = 570.8996734708439, .ccw = false } },
+        .{ .b = .{ -2.647541875167915, -9.049848899432881 } },
+    } },
+    .{ .v = .{ 6.71121801452728, 8.481921615942806 }, .curves = &.{
+        .{ .b = .{ 6.713031654279709, 8.481923784746993 } },
+        .{ .b = .{ 6.7112257869577725, 8.481930938447594 }, .arc = .{ .c = .{ 6.9742000487486475, 8.262670515884516 }, .r = 0.3423899342921805, .ccw = false } },
+        .{ .b = .{ 6.702115991826308, 8.481910528232683 }, .arc = .{ .c = .{ 6.708063993126222, 7.336337761465284 }, .r = 1.1455903484828722, .ccw = true } },
+        .{ .b = .{ 6.710063054179778, 8.481923643053975 }, .arc = .{ .c = .{ 6.416312239789023, -159.21130252935592 }, .r = 167.69347764798067, .ccw = true } },
+    } },
+    .{ .v = .{ 3.002537448102238, -1.48420389530732 }, .curves = &.{
+        .{ .b = .{ 3.008524939191854, -1.4842125044115249 }, .arc = .{ .c = .{ 3.0059765437245014, -1.1738500286120923 }, .r = 0.31037801890989775, .ccw = true } },
+        .{ .b = .{ 3.0025060417079907, -1.484213358632095 }, .arc = .{ .c = .{ 2.823873853726642, -0.8913104218049027 }, .r = 0.6192267956397818, .ccw = false } },
+        .{ .b = .{ 3.004428204161882, -1.4842083596614601 }, .arc = .{ .c = .{ 3.0029186826092538, -1.7239083833454432 }, .r = 0.23970761978399785, .ccw = false } },
+        .{ .b = .{ 3.0106060193338586, -1.4841963349744656 }, .arc = .{ .c = .{ 3.0043964288605305, 0.841711757658011 }, .r = 2.3259167900513904, .ccw = true } },
+        .{ .b = .{ 3.0025273607148564, -1.484210509018235 }, .arc = .{ .c = .{ 210.60578898718896, -318.12557648304386 }, .r = 378.63025571709085, .ccw = true } },
+    } },
+    .{ .v = .{ 5.4322942330205715, -7.810863728210576 }, .curves = &.{
+        .{ .b = .{ 5.432261839044289, -7.810858646735508 } },
+        .{ .b = .{ 5.4322859079986845, -7.810875430105404 } },
+        .{ .b = .{ 5.422218371626748, -7.810868977571428 } },
+        .{ .b = .{ 5.432262877599239, -7.810872547757523 }, .arc = .{ .c = .{ 55.67254395061966, -186.42602396465014 }, .r = 185.54638037930792, .ccw = true } },
+        .{ .b = .{ 5.426984750613287, -7.810856707272122 }, .arc = .{ .c = .{ 5.4303742979623, -7.251987671111416 }, .r = 0.5588751658526778, .ccw = false } },
+    } },
+    .{ .v = .{ -7.072366897746796, 2.5633819409405123 }, .curves = &.{
+        .{ .b = .{ -7.012938014451277, 2.563385092378756 } },
+        .{ .b = .{ -7.071815120353996, 2.5633927018839646 } },
+        .{ .b = .{ -7.070901759005127, 2.5633703460833925 }, .arc = .{ .c = .{ -7.057537205903811, 4.3448329629714015 }, .r = 1.7815172731342481, .ccw = true } },
+        .{ .b = .{ -7.064790546925079, 2.563373287534418 }, .arc = .{ .c = .{ -7.069335362425076, 1.902552859503103 }, .r = 0.6608340349452867, .ccw = false } },
+    } },
+    .{ .v = .{ 9.91445502982556, 7.37020723586369 }, .curves = &.{
+        .{ .b = .{ 10.006440049439945, 7.370216126932401 }, .arc = .{ .c = .{ 9.952362004134804, 91.01578482266791 }, .r = 83.64558378003034, .ccw = true } },
+        .{ .b = .{ 9.914440230851435, 7.37021463674102 } },
+        .{ .b = .{ 9.98186388483986, 7.370199546969861 }, .arc = .{ .c = .{ 9.895849183286368, -451.18468990976174 }, .r = 458.5548993995096, .ccw = false } },
+    } },
+    .{ .v = .{ -3.650878910507045, -9.739935816726833 }, .curves = &.{
+        .{ .b = .{ -3.650899804222047, -9.739938234213238 } },
+        .{ .b = .{ -3.5955850433181604, -9.739925256115423 }, .arc = .{ .c = .{ -3.6285271135223502, 17.96999652521076 }, .r = 27.709943939111632, .ccw = true } },
+        .{ .b = .{ -3.64276924421616, -9.739937549134366 } },
+    } },
+    .{ .v = .{ 5.468594804486935, 4.274607008788043 }, .curves = &.{
+        .{ .b = .{ 5.560969126344597, 4.274606614194476 }, .arc = .{ .c = .{ 5.5147266382787254, -8.302883177559119 }, .r = 12.577578988053162, .ccw = false } },
+        .{ .b = .{ 5.468624973789424, 4.274616043845446 }, .arc = .{ .c = .{ 6.635299851327352, 0.3788776305665683 }, .r = 4.0666836685400325, .ccw = false } },
+        .{ .b = .{ 5.4717454361942925, 4.274606290851912 }, .arc = .{ .c = .{ 5.47013575335923, 4.131271868737865 }, .r = 0.1433392051920923, .ccw = false } },
+        .{ .b = .{ 5.422481547960128, 4.27461633115852 } },
+        .{ .b = .{ 5.468761688026916, 4.274608073898935 } },
+    } },
+    .{ .v = .{ 5.339117944923768, 7.064914429344952 }, .curves = &.{
+        .{ .b = .{ 5.29472827072938, 7.064903608537669 }, .arc = .{ .c = .{ 5.3212028705024, -10.490573101869945 }, .r = 17.555494798223414, .ccw = true } },
+        .{ .b = .{ 5.340161190594616, 7.0649047913448895 } },
+        .{ .b = .{ 5.339103335439724, 7.0649041804921335 }, .arc = .{ .c = .{ -200.47413489450668, 300.44656623406246 }, .r = 358.3739513478532, .ccw = false } },
+        .{ .b = .{ 5.335726727506329, 7.064914601464056 } },
+    } },
+    .{ .v = .{ 6.527279239520983, -7.976303153407567 }, .curves = &.{
+        .{ .b = .{ 6.527262335009309, -7.976311189917224 } },
+        .{ .b = .{ 6.533372538974967, -7.9762994697067935 } },
+        .{ .b = .{ 6.526128328317827, -7.976306103725775 } },
+        .{ .b = .{ 6.527311652045121, -7.976306056166143 } },
+        .{ .b = .{ 6.535295552233743, -7.976314807698536 }, .arc = .{ .c = .{ 6.530184041840934, -8.733506710943525 }, .r = 0.7572089147725835, .ccw = false } },
+    } },
+    .{ .v = .{ 6.840576043060464, 6.743017737442781 }, .curves = &.{
+        .{ .b = .{ 6.843346088371158, 6.743017838425087 }, .arc = .{ .c = .{ 6.838959173273873, 89.25005327757273 }, .r = 82.50703113926924, .ccw = true } },
+        .{ .b = .{ 6.761432714626337, 6.743010315789436 }, .arc = .{ .c = .{ 6.801164631502071, 5.0350894850143275 }, .r = 1.7083865118608301, .ccw = true } },
+        .{ .b = .{ 6.851013835246954, 6.7430131549253804 }, .arc = .{ .c = .{ 6.841746985854111, -2.475295295806371 }, .r = 9.21831357899715, .ccw = false } },
+    } },
+    .{ .v = .{ -7.35677085522259, -7.436807796924607 }, .curves = &.{
+        .{ .b = .{ -7.3591247187299, -7.4368114268301095 }, .arc = .{ .c = .{ -7.533386492982306, 106.32843371888929 }, .r = 113.76537308496874, .ccw = false } },
+        .{ .b = .{ -7.363259783722735, -7.43681847268264 }, .arc = .{ .c = .{ -7.359352464531871, -7.838514920027866 }, .r = 0.4017211118678182, .ccw = true } },
+        .{ .b = .{ -7.357135887568427, -7.436807310867162 } },
+        .{ .b = .{ -7.430244481465344, -7.436813606791295 }, .arc = .{ .c = .{ -7.393480828784459, -7.7359212648472 }, .r = 0.3013553714569166, .ccw = true } },
+    } },
+    .{ .v = .{ -6.276829255204365, -4.181630161431105 }, .curves = &.{
+        .{ .b = .{ -6.274064547899393, -4.181619575442892 }, .arc = .{ .c = .{ -6.571649045742485, 73.17753710762899 }, .r = 77.35973463728487, .ccw = true } },
+        .{ .b = .{ -6.27355264359344, -4.181638860939433 }, .arc = .{ .c = .{ -6.275650721687141, -4.356512317841262 }, .r = 0.17488850426180508, .ccw = false } },
+        .{ .b = .{ -6.269531095824469, -4.181622059266071 }, .arc = .{ .c = .{ -6.313956184245008, 32.546093141970395 }, .r = 36.72774522537708, .ccw = true } },
+        .{ .b = .{ -6.266428464324852, -4.181622722022538 } },
+        .{ .b = .{ -6.264009357631959, -4.181629463407762 }, .arc = .{ .c = .{ -6.271065509328945, 7.644567713810036 }, .r = 11.826193820265456, .ccw = true } },
+    } },
+    .{ .v = .{ -4.470473689616345, -7.203575043767608 }, .curves = &.{
+        .{ .b = .{ -4.469906449893567, -7.203575223307837 } },
+        .{ .b = .{ -4.470495256646293, -7.20356515356381 } },
+        .{ .b = .{ -4.443307806892347, -7.203563188794796 }, .arc = .{ .c = .{ -4.46099155108418, 2.2022362440143612 }, .r = 9.405816607556432, .ccw = true } },
+        .{ .b = .{ -4.470323720908367, -7.203586208312765 } },
+        .{ .b = .{ -4.388816785685435, -7.20356671391194 }, .arc = .{ .c = .{ -4.431739376056258, 13.285971324317707 }, .r = 20.489581737034236, .ccw = true } },
+    } },
+};
+/// The turns of `AXIS_FREE`'s stars: by 24ths of a whole turn, about the origin.
+const AXIS_FREE_TURNS: usize = 24;
+
+/// The inputs of each half-edge leaving the vertex of `o` nearest `v` (a bit each), in the
+/// overlay's order about it, reversed when `reversed`, from the least: two rotations of one
+/// cyclic order alike; how many.
+fn orderAboutNearest(o: *const Overlay, v: Vec2, reversed: bool, out: []u32) usize {
+    var nearest: u32 = 0;
+    for (0..o.points.items.len) |k| {
+        if (vec.distance2(o.point(@intCast(k)), v) < vec.distance2(o.point(nearest), v)) nearest = @intCast(k);
+    }
+    const halves = o.out.items[o.out_start.items[nearest]..o.out_start.items[nearest + 1]];
+    for (halves, 0..) |h, k| {
+        const e = o.edges.items[h / 2];
+        out[k] = 0;
+        for (o.contributions.items[e.first_contribution..][0..e.contributions]) |c| out[k] |= @as(u32, 1) << @intCast(c.input);
+    }
+    if (reversed) std.mem.reverse(u32, out[0..halves.len]);
+    // From the least, so that two rotations of one order are equal
+    const least = std.mem.indexOfMin(u32, out[0..halves.len]);
+    std.mem.rotate(u32, out[0..halves.len], least);
+    return halves.len;
+}
+
+test "overlay: curves leaving a vertex nearly along one line are ordered alike turned by 24ths and mirrored, or refused alike (the audit of 2026-12-14, D1-1)" {
+    talloc.begin();
+    defer talloc.end();
+    for (AXIS_FREE, 0..) |case, c| {
+        var first: ?[8]u32 = null;
+        var first_n: usize = 0;
+        var first_err: ?anyerror = null;
+        var seen = false;
+        for (0..AXIS_FREE_TURNS) |k| for ([_]bool{ false, true }) |mirrored| {
+            errdefer std.debug.print("star {d}, turned {d}/{d}, mirrored {}\n", .{ c, k, AXIS_FREE_TURNS, mirrored });
+            const angle = 2 * PI * @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(AXIS_FREE_TURNS));
+            const turn: Vec2 = .{ @cos(angle), @sin(angle) };
+            var o = Overlay.init(talloc.allocator(), tol);
+            defer o.deinit();
+            for (case.curves) |curve| {
+                _ = try o.addInput();
+                const e: overlay.InputEdge = .{ .a = case.v, .b = curve.b, .arc = curve.arc };
+                try o.addEdge(movedEdge(if (mirrored) mirroredEdge(e) else e, turn, .{ 0, 0 }));
+            }
+            const moved_v = movedEdge(.{ .a = if (mirrored) Vec2{ -case.v[0], case.v[1] } else case.v, .b = .{ 0, 0 } }, turn, .{ 0, 0 }).a;
+            var order: [8]u32 = undefined;
+            var n: usize = 0;
+            var err: ?anyerror = null;
+            if (o.run()) {
+                n = orderAboutNearest(&o, moved_v, mirrored, &order);
+            } else |e| {
+                if (e == error.OutOfMemory) return e;
+                err = e;
+            }
+            if (!seen) {
+                seen = true;
+                first_err = err;
+                first_n = n;
+                first = order;
+                continue;
+            }
+            try testing.expectEqual(first_err, err);
+            if (err != null) continue;
+            try testing.expectEqual(first_n, n);
+            try testing.expectEqualSlices(u32, first.?[0..n], order[0..n]);
+        };
+    }
+}
+
+/// The places about `v` of the curves `ls` sorted from the curve `first` (`sortAbout` on
+/// the list rotated to start there), by each curve's own index; false where refused.
+fn sortedFrom(v: Vec2, ls: []const overlay.Leaving, first: usize, out: []u32) !bool {
+    const n = ls.len;
+    var rotated: [8]overlay.Leaving = undefined;
+    for (0..n) |k| rotated[k] = ls[(k + first) % n];
+    var places: [8]u32 = undefined;
+    overlay.sortAbout(testing.allocator, v, rotated[0..n], places[0..n]) catch |err| {
+        if (err == error.AtTolerance) return false;
+        return err;
+    };
+    for (places[0..n], out[0..n]) |p, *o| o.* = @intCast((p + first) % n);
+    return true;
+}
+
+/// `order` (`n` curves) rotated to start at curve 0, reversed first when `reversed`.
+fn fromCurveZero(order: []u32, reversed: bool) void {
+    if (reversed) std.mem.reverse(u32, order);
+    std.mem.rotate(u32, order, std.mem.indexOfScalar(u32, order, 0).?);
+}
+
+test "overlay: the order about a vertex of curves leaving it nearly along one line is one cyclic order from every first curve, turned by 24ths and mirrored, or refused in every frame (the audit of 2026-12-14, D1-1)" {
+    // The half test by the x axis (`Leaving.upperHalf`, the opposite-ways rule) ordered
+    // each of these stars otherwise in some turned frame: the half a curve was put in and
+    // its place within the half were two readings. One predicate between the curves alone
+    // (`orderAbout`), sorted from any of them (`sortAbout`), is one cyclic order in every
+    // frame, whichever curve the sort starts from; where no cyclic order holds every pair's
+    // reading, refused in every frame
+    for (AXIS_FREE, 0..) |case, c| {
+        const n = case.curves.len;
+        var in_place: ?[8]u32 = null;
+        var refused: ?bool = null;
+        for (0..AXIS_FREE_TURNS) |k| for ([_]bool{ false, true }) |mirrored| for (0..n) |first| {
+            errdefer std.debug.print("star {d}, turned {d}/{d}, mirrored {}, sorted from curve {d}\n", .{ c, k, AXIS_FREE_TURNS, mirrored, first });
+            const angle = 2 * PI * @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(AXIS_FREE_TURNS));
+            const turn: Vec2 = .{ @cos(angle), @sin(angle) };
+            var ls: [8]overlay.Leaving = undefined;
+            var v: Vec2 = undefined;
+            for (case.curves, ls[0..n]) |curve, *l| {
+                const e: overlay.InputEdge = .{ .a = case.v, .b = curve.b, .arc = curve.arc };
+                const m = movedEdge(if (mirrored) mirroredEdge(e) else e, turn, .{ 0, 0 });
+                v = m.a;
+                l.* = overlay.leaving(m.a, m.b, m.arc, tol.zone);
+            }
+            var order: [8]u32 = undefined;
+            const made = try sortedFrom(v, ls[0..n], first, &order);
+            if (refused) |r| try testing.expectEqual(r, !made) else refused = !made;
+            if (!made) continue;
+            fromCurveZero(order[0..n], mirrored);
+            if (in_place) |p| try testing.expectEqualSlices(u32, p[0..n], order[0..n]) else in_place = order;
+        };
+    }
 }
