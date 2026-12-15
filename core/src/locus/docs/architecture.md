@@ -327,7 +327,13 @@ consistent, refused `below_feature_size` as the 2D welder's `NotOnePoint` is; wh
 one with each other, the nearest by the exact measure (its reach less its distance), two
 as near to rounding (`canonical.tieToRounding`) refused `at_tolerance`. The least index
 took it before: the first operand's vertex before the second's, and one operand's vertices
-or crossings in storage order (P4).
+or crossings in storage order (P4). A tied set of crossings (edge–edge's pairs as near
+and as steep, edge–face's as steep, to rounding) is decided against the paves as they
+stood before the set: what each makes (`pierced`, `pairMeets`) is read once, for its ball
+(`tiedBalls`, `tiedCrossings`), and the crossing is made from that reading, never asked
+again after an earlier member of the set has paved; asked again, an earlier member's
+vertex put on a later one's edge made that one a pave of it in one order and its own
+vertex in the other (P5, P6).
 
 `Options` is per operation and always has `tolerance: ?Tolerance` (null: the bodies'),
 `limits: Limits`, `cancel: ?*const std.atomic.Value(bool)`, `parallel: ?Parallel` and

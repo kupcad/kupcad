@@ -1977,16 +1977,26 @@ const Filler = struct {
     /// `below_feature_size` wherever the operands are stored (Leo, 2026-12-14).
     fn crossTied(self: *Filler, tied: []const Crossing) Error!void {
         var refusals: diagnostics.Refusals = .{};
+        if (tied.len == 1) {
+            if (try self.pairMeets(tied[0])) try self.cross(tied[0], .{ .centre = tied[0].mid, .gap = tied[0].gap / 2 });
+            return;
+        }
         const balls = try self.allocator.alloc(?Ball, tied.len);
         defer self.allocator.free(balls);
         @memset(balls, null);
-        if (tied.len > 1) {
+        const met = try self.allocator.alloc(bool, tied.len);
+        defer self.allocator.free(met);
+        @memset(met, false);
+        {
             const mark = diagnostics.Refusals.mark(self.diag);
-            self.tiedCrossings(tied, balls, &refusals) catch |err| try refusals.caught(self.diag, mark, err);
+            self.tiedCrossings(tied, balls, met, &refusals) catch |err| try refusals.caught(self.diag, mark, err);
         }
-        for (tied, balls) |c, ball| {
+        // Each pair that met as the paves stood before the set crossed, at its ball: never
+        // asked again after another pair of the set has paved (the audit of 2026-12-14, P6)
+        for (tied, balls, met) |c, ball, m| {
+            if (!m) continue;
             const mark = diagnostics.Refusals.mark(self.diag);
-            self.crossOne(c, ball) catch |err| try refusals.caught(self.diag, mark, err);
+            self.cross(c, ball orelse .{ .centre = c.mid, .gap = c.gap / 2 }) catch |err| try refusals.caught(self.diag, mark, err);
         }
         return refusals.settle(self.diag);
     }
@@ -1994,8 +2004,9 @@ const Filler = struct {
     /// The balls of edge–edge's crossings in `tied` (`out[i]` for `tied[i]`; null for a
     /// pair whose edges do not meet as the paves stand before the set, or that refuses, its
     /// refusal gathered in `refusals`): `ballsOf` their crossings, as `tiedBalls` merges
-    /// edge–face's.
-    fn tiedCrossings(self: *Filler, tied: []const Crossing, out: []?Ball, refusals: *diagnostics.Refusals) Error!void {
+    /// edge–face's. `met[i]`: whether pair `i`'s edges meet as the paves stand before the
+    /// set (`pairMeets`), the one reading `crossTied` crosses by.
+    fn tiedCrossings(self: *Filler, tied: []const Crossing, out: []?Ball, met: []bool, refusals: *diagnostics.Refusals) Error!void {
         var points: std.ArrayList(Vec3) = .empty;
         defer points.deinit(self.allocator);
         var gaps: std.ArrayList(f64) = .empty;
@@ -2008,6 +2019,7 @@ const Filler = struct {
                 try refusals.caught(self.diag, mark, err);
                 continue;
             })) continue;
+            met[i] = true;
             try points.append(self.allocator, c.mid);
             try gaps.append(self.allocator, c.gap / 2);
             try members.append(self.allocator, i);
@@ -2017,12 +2029,6 @@ const Filler = struct {
         defer self.allocator.free(balls);
         try self.ballsOf(points.items, gaps.items, balls, .of(.edge, @backingInt(tied[members.items[0]].ea)));
         for (members.items, balls) |i, ball| out[i] = ball;
-    }
-
-    /// Pair `c` crossed where its edges meet as the paves stand (`pairMeets`), at `ball`
-    /// (its set's, `tiedCrossings`) or, for none, at its own crossing.
-    fn crossOne(self: *Filler, c: Crossing, ball: ?Ball) Error!void {
-        if (try self.pairMeets(c)) try self.cross(c, ball orelse .{ .centre = c.mid, .gap = c.gap / 2 });
     }
 
     /// Whether the edges of pair `c` meet where the paves stand: not at a pave both have
@@ -2582,6 +2588,9 @@ const Filler = struct {
         // Crossings as steep to rounding decided as a set (`tiedBalls`), never by numbering
         var balls: std.ArrayList(?Ball) = .empty;
         defer balls.deinit(self.allocator);
+        // What each crossing of a set makes as the paves stood before the set (`pierced`)
+        var decided: std.ArrayList(?Pierced) = .empty;
+        defer decided.deinit(self.allocator);
         var i: usize = 0;
         while (i < candidates.items.len) {
             var j = i + 1;
@@ -2589,16 +2598,25 @@ const Filler = struct {
             const tied = candidates.items[i..j];
             balls.clearRetainingCapacity();
             try balls.appendNTimes(self.allocator, null, tied.len);
+            decided.clearRetainingCapacity();
+            try decided.appendNTimes(self.allocator, null, tied.len);
             // Every refusal of the set gathered, the first by `Code.outranks` reported, as
             // edge–edge's (`crossTied`)
             var refusals: diagnostics.Refusals = .{};
-            if (tied.len > 1) {
-                const mark = diagnostics.Refusals.mark(self.diag);
-                self.tiedBalls(tied, balls.items, &refusals) catch |err| try refusals.caught(self.diag, mark, err);
+            if (tied.len == 1) {
+                try self.pierce(tied[0], null, try self.pierced(tied[0]));
+                i = j;
+                continue;
             }
-            for (tied, balls.items) |candidate, ball| {
+            {
                 const mark = diagnostics.Refusals.mark(self.diag);
-                self.pierce(candidate, ball) catch |err| try refusals.caught(self.diag, mark, err);
+                self.tiedBalls(tied, balls.items, decided.items, &refusals) catch |err| try refusals.caught(self.diag, mark, err);
+            }
+            // Each crossing made as the paves stood before the set: never asked again after
+            // another of the set has paved (the audit of 2026-12-14, P5)
+            for (tied, balls.items, decided.items) |candidate, ball, made| {
+                const mark = diagnostics.Refusals.mark(self.diag);
+                self.pierce(candidate, ball, made orelse continue) catch |err| try refusals.caught(self.diag, mark, err);
             }
             try refusals.settle(self.diag);
             i = j;
@@ -2655,15 +2673,15 @@ const Filler = struct {
         return .{ .crossing = .{ .q = q, .place = place } };
     }
 
-    /// Edge–face's crossing `c` made: its merged vertex welded at `ball` (its set's, as
-    /// steep to rounding), or at its own point for none, a pave of the edge and tried
-    /// against every other edge of both operands.
-    fn pierce(self: *Filler, c: Piercing, ball: ?Ball) Error!void {
+    /// Edge–face's crossing `c` made, as `pierced` decided it (`made`): its merged vertex
+    /// welded at `ball` (its set's, as steep to rounding), or at its own point for none, a
+    /// pave of the edge and tried against every other edge of both operands.
+    fn pierce(self: *Filler, c: Piercing, ball: ?Ball, made: Pierced) Error!void {
         const k = c.k;
         const other = 1 - k;
         const e = c.e;
         const f = c.f;
-        const crossing = switch (try self.pierced(c)) {
+        const crossing = switch (made) {
             .none => return,
             .pave => |at| return self.foundOn(other, f, at.vertex, at.place),
             .crossing => |x| x,
@@ -2686,7 +2704,8 @@ const Filler = struct {
     /// The balls of edge–face's crossings in `tied`, as steep as its first to rounding
     /// (`out[i]` for `tied[i]`; null for one that makes no crossing as the paves stand
     /// before the run, or refuses, its refusal gathered in `refusals`): `ballsOf` their
-    /// points. The steepest crossing's point is the least
+    /// points. `decided[i]`: what crossing `i` makes as the paves stand before the set
+    /// (`pierced`; null when refused), the one reading `pierce` makes it by. The steepest crossing's point is the least
     /// uncertain, so it stands for the crossings within the tolerance of it; crossings as
     /// steep in exact arithmetic were ordered by the last bits of their rounding, then by
     /// the operands' order and the edges' numbering, so the merged vertex was whichever
@@ -2695,17 +2714,19 @@ const Filler = struct {
     /// 1.08e-5 apart mirrored alone and in 48 cases of its quarter turns (the audit of
     /// 2026-12-06, A4). As a set, by what no move changes, as vertex–vertex places a
     /// merged vertex (OCCT's `BOPAlgo_PaveFiller::TreatNewVertices`).
-    fn tiedBalls(self: *Filler, tied: []const Piercing, out: []?Ball, refusals: *diagnostics.Refusals) Error!void {
+    fn tiedBalls(self: *Filler, tied: []const Piercing, out: []?Ball, decided: []?Pierced, refusals: *diagnostics.Refusals) Error!void {
         var points: std.ArrayList(Vec3) = .empty;
         defer points.deinit(self.allocator);
         var members: std.ArrayList(usize) = .empty;
         defer members.deinit(self.allocator);
         for (tied, 0..) |c, i| {
             const mark = diagnostics.Refusals.mark(self.diag);
-            switch (self.pierced(c) catch |err| {
+            const made = self.pierced(c) catch |err| {
                 try refusals.caught(self.diag, mark, err);
                 continue;
-            }) {
+            };
+            decided[i] = made;
+            switch (made) {
                 .crossing => |x| {
                     try points.append(self.allocator, x.q);
                     try members.append(self.allocator, i);
