@@ -275,7 +275,10 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
     half_starts[n_cycles] = starts.items[n_cycles];
     const owner = try allocator.alloc(u32, n_cycles);
     defer allocator.free(owner);
-    try overlay_mod.nestCycles(allocator, segments, half_starts, areas, tol.zone, owner);
+    overlay_mod.nestCycles(allocator, segments, half_starts, areas, tol.zone, owner) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.AtTolerance => diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "a hole's ray to its face, its crossings within the zone of vertices of the result and no one of them the nearest," }),
+    };
     var n_faces: usize = 0;
     for (0..n_cycles) |ci| {
         if (areas[ci] > 0) {

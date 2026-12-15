@@ -3490,6 +3490,10 @@ pub fn arcCrossings(a: Vec2, b: Vec2, arc: Arc, p: Vec2) bool {
     return odd;
 }
 
+/// What a nesting refuses: memory, and a ray whose crossings have no nearest
+/// (`nearestOf`), D27's `AtTolerance`.
+pub const NestError = error{ OutOfMemory, AtTolerance };
+
 /// A segment of a cycle for `nestCycles`: from `a` to `b`, straight or along `arc`, run
 /// by `cycle` with its region on the left; `beyond` is the cycle on its other side, when
 /// known (the overlay's twin half-edge), else `UNBOUNDED`.
@@ -3519,7 +3523,8 @@ pub const Segment = struct {
 /// the segments up from it tie at its x, and the most clockwise of them (the tangent,
 /// then the bend) bounds the region east of it. A clockwise cycle found that way lies in
 /// the same face and reaches further left, so the owners resolve in a bounded chain.
-pub fn nestCycles(allocator: std.mem.Allocator, segments: []const Segment, starts: []const u32, areas: []const f64, zone: f64, owner: []u32) error{OutOfMemory}!void {
+/// `AtTolerance` where a ray's crossings have no nearest (`nearestOf`).
+pub fn nestCycles(allocator: std.mem.Allocator, segments: []const Segment, starts: []const u32, areas: []const f64, zone: f64, owner: []u32) NestError!void {
     const n = areas.len;
     const parent = try allocator.alloc(u32, n);
     defer allocator.free(parent);
@@ -3626,7 +3631,7 @@ const NestSearch = struct {
 
     /// The hit `consider` keeps for the ray from `v` (`v_at` as the crossings compare it)
     /// to −x, or null when it crosses nothing.
-    fn nearest(self: *NestSearch, allocator: std.mem.Allocator, v: Vec2, v_at: Crossing, zone: f64) error{OutOfMemory}!?Hit {
+    fn nearest(self: *NestSearch, allocator: std.mem.Allocator, v: Vec2, v_at: Crossing, zone: f64) NestError!?Hit {
         self.queue.clearRetainingCapacity();
         self.hits.clearRetainingCapacity();
         // The search, and each node and segment it takes from the queue
@@ -3671,9 +3676,7 @@ const NestSearch = struct {
                 return a.segment < b.segment;
             }
         }.lessThan);
-        var best: ?Hit = null;
-        for (self.hits.items) |kept| consider(&best, kept.hit, y, zone);
-        return best;
+        return nearestOf(self.hits.items, y, zone);
     }
 
     /// Whether a box may hold a crossing of the ray from `v` to −x: across its height (one
@@ -3701,19 +3704,17 @@ const NestSearch = struct {
 /// The hit `consider` keeps over every segment the ray from `v` crosses, in their order:
 /// what `NestSearch.nearest` finds without the scan, taken for a few segments
 /// (`SCAN_MOST`), and by the tests that hold the two alike.
-pub fn nearestByScan(allocator: std.mem.Allocator, segments: []const Segment, v: Vec2, v_at: Crossing, zone: f64) error{OutOfMemory}!?Hit {
+pub fn nearestByScan(allocator: std.mem.Allocator, segments: []const Segment, v: Vec2, v_at: Crossing, zone: f64) NestError!?Hit {
     var hits: std.ArrayList(NestSearch.Kept) = .empty;
     defer hits.deinit(allocator);
     work.add(.overlay_nest, segments.len);
     for (segments, 0..) |s, index| try hitsOf(allocator, s, @intCast(index), v, v_at, zone, &hits);
-    var best: ?Hit = null;
-    for (hits.items) |kept| consider(&best, kept.hit, v[1], zone);
-    return best;
+    return nearestOf(hits.items, v[1], zone);
 }
 
 /// The hit the search finds for the ray from `v` (`v_at`) over `segments`, as
 /// `nestCycles` asks it.
-pub fn nearestBySearch(allocator: std.mem.Allocator, segments: []const Segment, v: Vec2, v_at: Crossing, zone: f64) error{OutOfMemory}!?Hit {
+pub fn nearestBySearch(allocator: std.mem.Allocator, segments: []const Segment, v: Vec2, v_at: Crossing, zone: f64) NestError!?Hit {
     var search = try NestSearch.init(allocator, segments);
     defer search.deinit(allocator);
     return search.nearest(allocator, v, v_at, zone);
@@ -3861,11 +3862,42 @@ pub const Hit = struct {
     }
 };
 
-/// Keeps the hit nearer the vertex. Two segments sharing a vertex are ordered as the
-/// overlay ordered them about it (`orderAtSharedVertex`), the order its cycles were walked
-/// by: the segments of an arrangement cross nowhere but at their ends, so along any height
-/// between their shared vertex and their other ends their order is the one they leave the
-/// vertex in, whatever the exact crossings say where an arc's welded end is a rounding off
+/// The hit of `hits` (a ray's crossings at height `y`) that none is nearer than
+/// (`nearer`): what `consider` keeps folded over them, then read against every one. The
+/// reading is not a total order: two segments sharing a vertex are ordered about it, two
+/// that do not by their exact crossings, and where the ray passes within the zone of the
+/// vertices of a cluster smaller than the zone the two disagree around a cycle of hits,
+/// so the hit kept was whichever the fold met last, the input's order: refused
+/// `AtTolerance` (D27), as `sortAbout` refuses an order about a vertex no cyclic order
+/// holds. An offset 2e-5 out of a sheet of three rings with arcs left an arc whose
+/// welded end lay 9.3e-6 off its stored circle, at a cluster of three vertices 1.1e-5
+/// across; a hole's ray passed 5.9e-6 below that end, where by the stored circle the arc
+/// crossed 1.9e-11 west of a line two vertices along the cluster, while about the end it
+/// leaves it was east of the line between: arc over line, line over line, line over arc.
+/// As stored the hole was nested by the arc, reordered by the line and refused
+/// `hole_outside_outer` (the 2D chain fuzzer's find jz on 385173b3). A hit nearer than
+/// every other is the fold's in every order: it takes it when it comes, and none is nearer
+/// after; where every hit has one nearer, every order is refused alike. The search's
+/// pruned segments lose to every hit it keeps (`NestSearch`), so the kept hits decide
+/// alone.
+fn nearestOf(hits: []const NestSearch.Kept, y: f64, zone: f64) error{AtTolerance}!?Hit {
+    var best: ?Hit = null;
+    for (hits) |kept| consider(&best, kept.hit, y, zone);
+    const b = best orelse return null;
+    for (hits) |kept| if (nearer(kept.hit, b, y, zone)) return error.AtTolerance;
+    return b;
+}
+
+/// Keeps the hit nearer the vertex (`nearer`).
+fn consider(best: *?Hit, hit: Hit, y: f64, zone: f64) void {
+    if (best.* == null or nearer(hit, best.*.?, y, zone)) best.* = hit;
+}
+
+/// Whether `hit` is nearer the vertex than `b`. Two segments sharing a vertex are ordered
+/// as the overlay ordered them about it (`orderAtSharedVertex`), the order its cycles were
+/// walked by: the segments of an arrangement cross nowhere but at their ends, so along
+/// any height between their shared vertex and their other ends their order is the one
+/// they leave the vertex in, whatever the exact crossings say where an arc's welded end is a rounding off
 /// its circle (the overlay fuzz target, 2026-11-12: a ray a rounding above a vertex an arc
 /// and a line leave upward found the arc west of the line, its radius rounded). Otherwise
 /// the greater x, exactly. A tie with no shared vertex the order knows takes the ray a
@@ -3877,30 +3909,14 @@ pub const Hit = struct {
 /// opposite at their common lowest point, whose cross product is 0. A tie at an extreme
 /// on the ray fans up only: pieces from an extreme at the ray's height and down are not
 /// crossings, by the half-open rule.)
-fn consider(best: *?Hit, hit: Hit, y: f64, zone: f64) void {
-    const b = best.* orelse {
-        best.* = hit;
-        return;
-    };
-    if (orderAtSharedVertex(hit, b, y, zone)) |hit_nearer| {
-        if (hit_nearer) best.* = hit;
-        return;
-    }
+fn nearer(hit: Hit, b: Hit, y: f64, zone: f64) bool {
+    if (orderAtSharedVertex(hit, b, y, zone)) |hit_nearer| return hit_nearer;
     const order = compareCrossings(hit.at, b.at, y);
-    if (order != 0) {
-        if (order > 0) best.* = hit;
-        return;
-    }
+    if (order != 0) return order > 0;
     const turn = vec.cross2(hit.up, b.up);
-    if (turn != 0) {
-        if (turn > 0) best.* = hit;
-        return;
-    }
-    if (vec.dot2(hit.up, b.up) < 0) {
-        if (hit.up[0] > 0) best.* = hit;
-        return;
-    }
-    if (hit.bend > b.bend) best.* = hit;
+    if (turn != 0) return turn > 0;
+    if (vec.dot2(hit.up, b.up) < 0) return hit.up[0] > 0;
+    return hit.bend > b.bend;
 }
 
 /// Two hits at height `y` that share a vertex, ordered as the overlay ordered their

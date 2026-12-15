@@ -11,6 +11,7 @@ const vec = @import("../math/vec.zig");
 const mat = @import("../math/mat.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
+const Code = @import("../diagnostics.zig").Code;
 const Body = @import("../topology/body.zig").Body;
 const primitives = @import("../construct/primitives.zig");
 const transform = @import("../construct/transform.zig");
@@ -206,6 +207,24 @@ const FIND_AREA_CLOSE: f64 = 1e-5;
 const TIE_TRIANGLE = [3]Vec2{ .{ 5, 3 }, .{ 2, 6 }, .{ 4, 2 } };
 const TIE_BEVEL: f64 = 2e-5;
 const TIE_GROWTHS = [_]f64{ 1.5e-5, 2e-5, 2.5e-5 };
+/// The no-nearest family (find jz): the 2D chain fuzzer's sheet of three rings (the
+/// fuzzer's points, `~bulge` an arc, `c` clockwise), grown by `NEAREST_GROWTHS` with
+/// `NEAREST_JOINS` (the find's 2e-5 round, which leaves an arc's end welded 9.3e-6 off its
+/// circle at a cluster of vertices a hole's ray passes); each reordered by
+/// `NEAREST_SEEDS` (the find's first) as well as its own seed, turned, mirrored and moved
+/// near and far.
+const NEAREST_RINGS = [_][]const RingPoint{
+    &.{ .{ .p = .{ 0, 4 } }, .{ .p = .{ 4, 6 } }, .{ .p = .{ 0, 0 } }, .{ .p = .{ 4, 2 } }, .{ .p = .{ 1, 2 }, .bulge = -1, .ccw = false }, .{ .p = .{ 5, 6 }, .bulge = 0.5 }, .{ .p = .{ 0, 6 } } },
+    &.{ .{ .p = .{ 3, 2 }, .bulge = -0.5, .ccw = false }, .{ .p = .{ 1, 3 } }, .{ .p = .{ 3, 3 } }, .{ .p = .{ 1, 1 } }, .{ .p = .{ 4, 6 }, .bulge = -0.5 } },
+    &.{ .{ .p = .{ 1, 5 } }, .{ .p = .{ 5, 2 }, .bulge = -0.5 }, .{ .p = .{ 3, 1 }, .bulge = -0.5, .ccw = false }, .{ .p = .{ 6, 4 } } },
+};
+const NEAREST_EDGES = 16;
+const NEAREST_GROWTHS = [_]f64{ 2e-5, 3e-5 };
+/// The shifts it is moved by (`FIND_SHIFTS`' nearest two: farther out the sheet's
+/// features are under the minimum feature size at its coordinates).
+const NEAREST_SHIFTS = FIND_SHIFTS[0..2];
+const NEAREST_JOINS = [_]offset.Join{ .round, .bevel };
+const NEAREST_SEEDS = [_]u64{ 2302457853240212298, 1, 2 };
 
 /// `sheet` offset by `delta` with `join` (a miter's limit 2), ending alike with the sheet
 /// reordered (`oracle.expectReorderedEnded`).
@@ -1299,4 +1318,58 @@ test "offset: two ways of merging a cap's pieces as near their lines to the roun
             if (want) |w| try testing.expectApproxEqAbs(w, area, FIND_AREA_CLOSE) else want = area;
         };
     }
+}
+
+test "offset: a hole's ray whose crossings have no nearest is refused at the tolerance, the sheet in any order, turned, mirrored and moved whole (the find jz)" {
+    talloc.begin();
+    defer talloc.end();
+    // The 2D chain fuzzer's find jz on 385173b3: grown 2e-5 round, an arc's end welded
+    // 9.3e-6 off its circle at a cluster of three vertices 1.1e-5 across; a hole's ray
+    // passed 5.9e-6 below that end, where by its circle the arc crossed 1.9e-11 west of a
+    // line two vertices along the cluster and about the end east of the line between. The
+    // three hits had no nearest, the hole was nested by whichever the fold met last:
+    // refused `edge_too_short` as stored, `hole_outside_outer` reordered. With no nearest
+    // every order is refused at the tolerance (`overlay.nearestOf`); elsewhere ended alike
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (NEAREST_GROWTHS) |growth| for (NEAREST_JOINS) |join| for (FIND_TURNS) |angle| for (test_moves.PLANE_MIRRORS, 0..) |mirror, side| for (NEAREST_SHIFTS) |shift| {
+        errdefer std.debug.print("grown {e} {t}, turned {d}, mirror {d}, shifted {any}: {f}\n", .{ growth, join, angle, side, shift, &diag });
+        var sheet = try nearestSheet(angle, mirror, side != 0, shift, &diag);
+        defer sheet.deinit();
+        const mark = diag.findings.items.len;
+        var ended = offset.offset(talloc.allocator(), &sheet, growth, join, 2, .{}, &diag);
+        defer if (ended) |*m| m.deinit() else |_| {};
+        const op: oracle.SheetOp = .{ .offset = .{ .delta = growth, .join = join, .limit = 2 } };
+        try oracle.expectReorderedEnded(&.{&sheet}, op, &ended, &diag, mark);
+        const made: ?*const Body = if (ended) |*m| m else |_| null;
+        const refused: ?Code = if (made == null) oracle.failureSince(&diag, mark) else null;
+        for (NEAREST_SEEDS) |seed| try oracle.expectReordered(&.{&sheet}, op, made, refused, seed);
+        if (made) |m| try expectSoundSheet(m, &diag);
+        if (growth == 2e-5 and join == .round and angle == 0 and side == 0 and shift[0] == 0 and shift[1] == 0) try testing.expectEqual(.at_tolerance, refused.?);
+    };
+}
+
+/// The no-nearest family's sheet, mirrored (`mirror`, which turns each arc the other way
+/// when `flips`), turned and shifted.
+fn nearestSheet(angle: f64, mirror: mat.Affine, flips: bool, shift: Vec2, diag: *Diagnostics) !Body {
+    const turn: Vec2 = .{ @cos(angle), @sin(angle) };
+    var edges: [NEAREST_EDGES]primitives.OutlineEdge = undefined;
+    var rings: [NEAREST_RINGS.len][]const primitives.OutlineEdge = undefined;
+    var at: usize = 0;
+    for (NEAREST_RINGS, &rings) |ring, *out| {
+        for (ring, 0..) |pt, k| {
+            const a = pt.p;
+            const b = ring[(k + 1) % ring.len].p;
+            const e = &edges[at + k];
+            e.* = .{ .a = placedPoint(a, turn, mirror, shift), .b = placedPoint(b, turn, mirror, shift) };
+            if (pt.bulge) |bulge| {
+                const half = vec.scale2(vec.sub2(b, a), 0.5);
+                const c = vec.add2(vec.add2(a, half), vec.scale2(vec.perp2(half), bulge));
+                e.arc = .{ .c = placedPoint(c, turn, mirror, shift), .r = vec.distance2(a, c), .ccw = pt.ccw != flips };
+            }
+        }
+        out.* = edges[at..][0..ring.len];
+        at += ring.len;
+    }
+    return primitives.outlines(talloc.allocator(), tol, &rings, diag);
 }

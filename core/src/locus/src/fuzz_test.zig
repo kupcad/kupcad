@@ -3587,6 +3587,14 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // renumbered, the area 7.3e-6 apart (one line over the stretch to rounding is one
         // place, `canonical.rankLines`)
         "solids 0 2 4 0 4 2 4 3 3 13 4 -2 7 3 2 0 1 4 3 4 3 4 3 0 1 1 0 13 4 0 7 1 2 1 8 4 4 0 3 3 4 4 4 4 2 2 2 2 1 4 4 2 2 0 2 4 3 2 1 0 2 4 1 10 6 10 9 0 2 3 1 5 4 1 2 2 2 3 2 0 3 2 13 2 6 15 0 0 2 0",
+        // jz (a locus session on 385173b3, the reordered-inputs oracle, run 32815): a sheet
+        // of three rings with arcs grown 2e-5 round: an arc's end welded 9.3e-6 off its
+        // circle at a cluster of three vertices 1.1e-5 across, a hole's ray 5.9e-6 below
+        // that end, the arc west of a line by its circle and east of the next by the end
+        // they share: no nearest crossing, and the hole nested by whichever the fold met
+        // last, refused `edge_too_short` as given and `hole_outside_outer` reordered (no
+        // nearest refused `at_tolerance`, `overlay.nearestOf`)
+        "chain 3 7 0 4 4 6 0 0 4 2 1 2 5 6 0 6 3 4 2 4 1 0 0 1 2 1 2 5 3 2 1 3 3 3 1 1 4 6 1 1 0 2 4 3 1 1 1 4 1 5 5 2 3 1 6 4 2 1 1 1 1 1 0 4 3 1 1 10 0 5",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

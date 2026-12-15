@@ -2727,12 +2727,13 @@ test "overlay: two pairs' crossings within the zone of each other weld at their 
 test "overlay: the nesting search keeps the hit the scan of every segment keeps, the same in every bit, on random lines and arcs sharing ends and slots, from vertices and arcs' extremes (the audit of 2026-12-07)" {
     // `nestCycles` takes a hole's ray's nearest crossing from a search of the segments
     // nearest the vertex first; `consider`'s order is not assumed a total order, so the
-    // search must keep what the scan in segment order keeps: random segments, crossing or
+    // search must keep what the scan in segment order keeps, or refuse where it does: random segments, crossing or
     // not, many sharing ends and slots, rays from their ends and from arcs' west extremes
     var prng = std.Random.DefaultPrng.init(20261207);
     const random = prng.random();
     var segments: [NEST_SEGMENTS_MOST]overlay.Segment = undefined;
     var found: usize = 0;
+    var refused: usize = 0;
     for (0..NEST_ROUNDS) |round| {
         const n = 1 + random.uintLessThan(usize, NEST_SEGMENTS_MOST);
         const coarse = round % 2 == 0;
@@ -2758,16 +2759,25 @@ test "overlay: the nesting search keeps the hit the scan of every segment keeps,
                 v = .{ arc.c[0] - arc.r, arc.c[1] };
                 v_at = .{ .arc = .{ .c = arc.c, .r = arc.r, .side = .west } };
             };
-            const scan = try overlay.nearestByScan(talloc.allocator(), segments[0..n], v, v_at, tol.zone);
-            const search = try overlay.nearestBySearch(talloc.allocator(), segments[0..n], v, v_at, tol.zone);
-            try testing.expectEqual(scan == null, search == null);
-            if (scan) |hit| {
+            // Refused alike where the crossings have no nearest (`nearestOf`)
+            const scan = overlay.nearestByScan(talloc.allocator(), segments[0..n], v, v_at, tol.zone);
+            const search = overlay.nearestBySearch(talloc.allocator(), segments[0..n], v, v_at, tol.zone);
+            const scan_hit = scan catch |err| {
+                try testing.expectError(err, search);
+                refused += 1;
+                continue;
+            };
+            const search_hit = try search;
+            try testing.expectEqual(scan_hit == null, search_hit == null);
+            if (scan_hit) |hit| {
                 found += 1;
-                try testing.expect(std.meta.eql(hit, search.?));
+                try testing.expect(std.meta.eql(hit, search_hit.?));
             }
         }
     }
     try testing.expect(found > NEST_ROUNDS);
+    // Random segments cross each other, as no arrangement's do: a few rays have no nearest
+    try testing.expect(refused < found);
 }
 
 fn randomPoint(random: std.Random, coarse: bool) Vec2 {
