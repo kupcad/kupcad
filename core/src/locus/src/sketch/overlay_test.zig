@@ -105,6 +105,22 @@ const SEAM_CROSS_SMALL: f64 = 0.5;
 const SEAM_CROSS_DEPTHS = [_]f64{ 1e-7, 1e-6 };
 const SEAM_CROSS_NEAR: f64 = 2e-3;
 const STUB_REST: f64 = 1;
+/// The crossing family (the audit of 2026-12-14, K4): segments crossing off the grid, each
+/// pair once inside both, and a circle each crosses once or twice, given as three arcs
+/// between points on it exactly (so no reorder splits it otherwise); the frames (four
+/// quarter turns, mirrored and not), the reorder seeds (whose low bits also flip the
+/// shapes), and room for the vertices.
+const K4_LINES = [_][2]Vec2{
+    .{ .{ 0.1, 0.3 }, .{ 2.7, 1.9 } },
+    .{ .{ 0.4, 2.2 }, .{ 2.3, 0.1 } },
+    .{ .{ -1.3, 0.35 }, .{ 2.9, 0.7 } },
+};
+const K4_CENTRE: Vec2 = .{ 1, 0.75 };
+const K4_RADIUS: f64 = 1.25;
+const K4_ARCS = [_]Vec2{ .{ 0.75, 1 }, .{ -1, 0.75 }, .{ 0, -1.25 } };
+const K4_FRAMES: usize = 2 * QUARTER_TURNS;
+const K4_SEEDS: u64 = 16;
+const K4_POINTS_MOST: usize = 24;
 
 /// The triple point family (the tests of three curves crossing pairwise within a zone or so
 /// of one another, the locus target's overlay find of 2026-11-21, cb): two arcs whose
@@ -1702,13 +1718,18 @@ test "overlay: an island's ray through a circle's lowest point, a line's vertex 
     // lowest point. About the vertex the side is east of the arc; by the exact crossings
     // it is west of the lowest point, and the arc's west piece, which does not end at the
     // vertex, was ordered that way: the side beat the east piece, the west piece beat the
-    // side, the east piece the west, and the island was placed outside the triangle
+    // side, the east piece the west, and the island was placed outside the triangle. The
+    // find's side ran from (6.000000000000001, 5.75) down to (3.5000000000000004, 0.75),
+    // its crossing with the circle built from the upper end; built from the lesser end
+    // (the audit of 2026-12-14, K4) it lands on the lowest point, so the side here runs
+    // on to (2.75, -0.75), the lesser end from which the crossing lands where the find's
+    // did, the side 4e-16 west of the lowest point on the ray
     var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     _ = try o.addInput();
     try circle(&o, .{ 6, 2.75 }, 0.25);
     _ = try o.addInput();
-    try polygon(&o, &.{ .{ 6.000000000000001, 5.75 }, .{ 3.5000000000000004, 0.75 }, .{ 9, 0.75 } });
+    try polygon(&o, &.{ .{ 6.000000000000001, 5.75 }, .{ 2.75, -0.75 }, .{ 9, -0.75 } });
     _ = try o.addInput();
     try circle(&o, LOWEST_CENTRE, LOWEST_RADIUS);
     try o.run();
@@ -3093,4 +3114,119 @@ fn usedVertices(o: *const Overlay) !usize {
         used[e.b] = true;
     }
     return std.mem.count(bool, used, &.{true});
+}
+
+/// Line `i` of `K4_LINES` (`K4_LINES.len`: the circle) in frame `frame` (`k4Moved`), run
+/// the other way when `flipped` (the circle's arcs each flipped, in the reverse order),
+/// into `out`: how many edges.
+fn k4Shape(i: usize, frame: usize, flipped: bool, out: *[K4_ARCS.len]overlay.InputEdge) usize {
+    if (i < K4_LINES.len) {
+        const l = K4_LINES[i];
+        const e: overlay.InputEdge = .{ .a = l[0], .b = l[1] };
+        out[0] = k4Moved(if (flipped) test_reorder.flipped(e) else e, frame);
+        return 1;
+    }
+    for (0..K4_ARCS.len) |k| {
+        const a = vec.add2(K4_CENTRE, K4_ARCS[k]);
+        const b = vec.add2(K4_CENTRE, K4_ARCS[(k + 1) % K4_ARCS.len]);
+        const e: overlay.InputEdge = .{ .a = a, .b = b, .arc = .{ .c = K4_CENTRE, .r = K4_RADIUS, .ccw = true } };
+        out[if (flipped) K4_ARCS.len - 1 - k else k] = k4Moved(if (flipped) test_reorder.flipped(e) else e, frame);
+    }
+    return K4_ARCS.len;
+}
+
+/// Edge `e` in frame `frame` of `K4_FRAMES`: mirrored in the y axis from the fourth on,
+/// then turned by quarters (exact moves).
+fn k4Moved(e: overlay.InputEdge, frame: usize) overlay.InputEdge {
+    const m = if (frame >= QUARTER_TURNS) mirroredEdge(e) else e;
+    return movedEdge(m, EXTREME_ENDS[frame % QUARTER_TURNS], .{ 0, 0 });
+}
+
+/// The vertices of `o` an edge ends at, sorted by x then y, into `out`; how many.
+fn usedPoints(o: *const Overlay, out: []Vec2) usize {
+    var n: usize = 0;
+    for (0..o.points.items.len) |v| {
+        const used = for (o.edges.items) |e| {
+            if (e.a == v or e.b == v) break true;
+        } else false;
+        if (!used) continue;
+        out[n] = o.point(@intCast(v));
+        n += 1;
+    }
+    std.mem.sort(Vec2, out[0..n], {}, struct {
+        fn less(_: void, p: Vec2, q: Vec2) bool {
+            return lefterOrLower(p, q);
+        }
+    }.less);
+    return n;
+}
+
+/// The overlay of `inputs` (open segments: no map to check, `expectPlanarMap`), run, its
+/// used vertices into `out` (`usedPoints`); how many.
+fn k4Points(inputs: []const []const overlay.InputEdge, out: []Vec2) !usize {
+    var o = Overlay.init(talloc.allocator(), tol);
+    defer o.deinit();
+    for (inputs) |edges| {
+        _ = try o.addInput();
+        for (edges) |e| try o.addEdge(e);
+    }
+    try o.run();
+    return usedPoints(&o, out);
+}
+
+test "overlay: where two lines, or a line and a circle, cross is the same point to the bit whichever is given first and whichever way each runs, turned by quarters and mirrored (the audit of 2026-12-14, K4)" {
+    talloc.begin();
+    defer talloc.end();
+    // A crossing was built from the first edge's ends, `a + (b − a)·t`: given the other
+    // first, or run the other way, its bits differed, and a decision at the band of a
+    // vertex built from it could go either way by the order the inputs came in. Built
+    // from each segment's lesser end by x then y, and the segments in the order of those
+    // ends, it is the one point in each frame
+    for (0..K4_FRAMES) |frame| for (0..K4_LINES.len) |i| for (i + 1..K4_LINES.len + 1) |j| {
+        var reference: [K4_POINTS_MOST]Vec2 = undefined;
+        var reference_n: ?usize = null;
+        for ([_]bool{ false, true }) |swapped| for ([_]bool{ false, true }) |flip_i| for ([_]bool{ false, true }) |flip_j| {
+            errdefer std.debug.print("frame {d}, shapes {d} and {d}, swapped {}, flipped {} {}\n", .{ frame, i, j, swapped, flip_i, flip_j });
+            var first: [K4_ARCS.len]overlay.InputEdge = undefined;
+            var second: [K4_ARCS.len]overlay.InputEdge = undefined;
+            const p = first[0..k4Shape(i, frame, flip_i, &first)];
+            const q = second[0..k4Shape(j, frame, flip_j, &second)];
+            const inputs = if (swapped) [2][]const overlay.InputEdge{ q, p } else [2][]const overlay.InputEdge{ p, q };
+            var points: [K4_POINTS_MOST]Vec2 = undefined;
+            const n = try k4Points(&inputs, &points);
+            if (reference_n) |rn| {
+                try testing.expectEqual(rn, n);
+                try testing.expectEqualSlices(Vec2, reference[0..rn], points[0..n]);
+            } else {
+                reference_n = n;
+                reference = points;
+            }
+        };
+    };
+}
+
+test "overlay: three lines and a circle crossing pairwise are the same vertices to the bit with the inputs reordered and run either way, turned by quarters and mirrored (the audit of 2026-12-14, K4)" {
+    talloc.begin();
+    defer talloc.end();
+    // The pairs above together, the inputs in seeded orders, the circle started at a
+    // seeded arc (`test_reorder.inputs`) and each shape run the other way by a bit of the
+    // seed: each crossing is built from the same segments' ends in the same order,
+    // whichever input came first and whichever way each runs
+    for (0..K4_FRAMES) |frame| {
+        var shapes: [K4_LINES.len + 1][K4_ARCS.len]overlay.InputEdge = undefined;
+        var given: [K4_LINES.len + 1][]const overlay.InputEdge = undefined;
+        for (&shapes, &given, 0..) |*s, *g, i| g.* = s[0..k4Shape(i, frame, false, s)];
+        var reference: [K4_POINTS_MOST]Vec2 = undefined;
+        const reference_n = try k4Points(&given, &reference);
+        for (0..K4_SEEDS) |seed| {
+            errdefer std.debug.print("frame {d}, seed {d}\n", .{ frame, seed });
+            for (&shapes, &given, 0..) |*s, *g, i| g.* = s[0..k4Shape(i, frame, (seed >> @intCast(i)) & 1 == 1, s)];
+            const reordered = try test_reorder.inputs(talloc.allocator(), &given, seed);
+            defer reordered.deinit(talloc.allocator());
+            try testing.expect(!reordered.resplit);
+            var points: [K4_POINTS_MOST]Vec2 = undefined;
+            const n = try k4Points(reordered.inputs, &points);
+            try testing.expectEqualSlices(Vec2, reference[0..reference_n], points[0..n]);
+        }
+    }
 }

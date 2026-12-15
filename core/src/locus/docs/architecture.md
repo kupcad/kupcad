@@ -1683,8 +1683,14 @@ crossing was lost: the vertex stayed smooth on the third circle, the map lost tw
 (Euler's count 0 for two components) and a face's winding read −1 for 1 (the overlay
 fuzzer's finds iu and iv on f546061a, turned π/4 and π/2; since fce66667, where the seam
 was a plain vertex that cut the third circle itself). A line meets a circle one way only
-(`lineArc`, line first). OCCT's analytic intersector likewise fixes one order for a pair of
-curve kinds and swaps its result (research/occt.md); two circles need no order.
+(`lineArc`, line first), built from the line's lesser end by x then y whichever way it
+runs; two lines' crossing from the segments in one order, each from its lesser end and
+the segment of the lesser ends first (`canonicalPair`): built from the first edge's ends
+as given, a crossing's bits were the input order's, the line given the other way round or
+second (the audit of 2026-12-14, K4; a crossing of two lines, or of a line and a circle,
+is now the same point to the bit whichever is given first and whichever way each runs).
+OCCT's analytic intersector likewise fixes one order for a pair of curve kinds and swaps
+its result (research/occt.md); two circles need no order.
 
 A whole circle with one vertex of its own (cut once, or welded onto another input's end)
 keeps one smooth vertex, its two arcs running from that vertex round to it. That vertex

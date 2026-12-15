@@ -2160,9 +2160,12 @@ pub const Overlay = struct {
             if (!try self.onCircle(arc, p)) return null;
             return arcParam(a, b, arc, p);
         }
-        const from_b = b[0] < a[0] or (b[0] == a[0] and b[1] < a[1]);
-        const lo = if (from_b) b else a;
-        const d = vec.sub2(if (from_b) a else b, lo);
+        // From the lesser end, as a crossing is built (`canonicalEnds`), the parameter
+        // read back from `a`
+        const ends = canonicalEnds(.{ a, b });
+        const from_b = !std.meta.eql(ends[0], a);
+        const lo = ends[0];
+        const d = vec.sub2(ends[1], lo);
         const len = vec.length2(d);
         const s = vec.dot2(vec.sub2(p, lo), d) / (len * len);
         if (s <= 0 or s >= 1) return null;
@@ -2202,12 +2205,16 @@ pub const Overlay = struct {
     /// first (D16): an end within the zone of the other segment's line is on it, a
     /// T-junction or an overlap for `cutAt`, never a crossing, whichever side the exact
     /// turn puts it: a crossing computed from two near-zero turns could land anywhere
-    /// along the segment.
+    /// along the segment. The crossing is built from the segments in one order, whichever
+    /// was given first and whichever way each runs (`canonicalPair`): built from the first
+    /// edge's ends as given, its bits were the input order's, and so was any decision at
+    /// the band of a vertex built from it (the audit of 2026-12-14, K4).
     fn lineLine(self: *const Overlay, gi: Given, gj: Given, out: *[4]Vec2) Error!usize {
-        const a = self.point(gi.a);
-        const b = self.point(gi.b);
-        const c = self.point(gj.a);
-        const d = self.point(gj.b);
+        const ends = canonicalPair(.{ self.point(gi.a), self.point(gi.b) }, .{ self.point(gj.a), self.point(gj.b) });
+        const a = ends[0][0];
+        const b = ends[0][1];
+        const c = ends[1][0];
+        const d = ends[1][1];
         // An end on the other's line decides, whatever another end's measure is at; an
         // end at the zone of it to rounding only where the turns put a crossing
         var at_tolerance = false;
@@ -2238,8 +2245,10 @@ pub const Overlay = struct {
     /// caller.
     fn lineArc(self: *const Overlay, line: Given, arc_edge: Given, out: *[4]Vec2) Error!usize {
         const arc = arc_edge.arc.?;
-        const a = self.point(line.a);
-        const b = self.point(line.b);
+        // From the line's lesser end by x then y, whichever way it runs (K4, `lineLine`)
+        const ends = canonicalEnds(.{ self.point(line.a), self.point(line.b) });
+        const a = ends[0];
+        const b = ends[1];
         const disc = predicates.lineCircleDiscriminant(a, b, arc.c, arc.r);
         if (disc < 0) {
             // Missing the circle by no more than the zone: a touch, midway between the
@@ -3403,6 +3412,22 @@ fn bendSign(x: Leaving) i2 {
     const arc = x.stored orelse return 0;
     if (arc.r == 0) return 0;
     return if (x.left) 1 else -1;
+}
+
+/// A segment's ends, the lesser by x then y first: the order a point built along it is
+/// built in, whichever way it runs (`lineArc`, `lineLine`), and a point's place along it
+/// measured (`paramOn`).
+fn canonicalEnds(ends: [2]Vec2) [2]Vec2 {
+    return if (lefter(ends[1], ends[0])) .{ ends[1], ends[0] } else ends;
+}
+
+/// Two segments' ends (`canonicalEnds`), the segments in the order of their ends by x
+/// then y: the order their crossing is built in, whichever is given first (`lineLine`).
+fn canonicalPair(p: [2]Vec2, q: [2]Vec2) [2][2]Vec2 {
+    const x = canonicalEnds(p);
+    const y = canonicalEnds(q);
+    const y_first = lefter(y[0], x[0]) or (y[0][0] == x[0][0] and y[0][1] == x[0][1] and lefter(y[1], x[1]));
+    return if (y_first) .{ y, x } else .{ x, y };
 }
 
 /// Twice the signed area of the triangle `from`, `a`, `b`: a chord's share of its cycle's
