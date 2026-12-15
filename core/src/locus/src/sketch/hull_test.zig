@@ -98,6 +98,17 @@ const BIND_DEPTHS = [_]f64{ 0, 0.5 };
 /// far the nearest lies from a neighbour that is no corner.
 const BIND_CORNER_CLOSE: f64 = 1e-12;
 const BIND_NO_CORNER: f64 = 1e-9;
+/// Find kd's family: two chains of arcs of one circle of radius `GAP_R` about the origin,
+/// the first from `GAP_ANGLES[0]` to `GAP_ANGLES[1]`, a line across the gap, the second on
+/// from `GAP_ALONG` zones further round to `GAP_ANGLES[2]`, and the chord back. The first
+/// chain's end lies each of `GAP_HEIGHTS` zones off the circle (outside positive), the
+/// second's start each of `GAP_DEPTHS` zones inside it (0.13 and 0.075 near find kd's), or
+/// the other way round.
+const GAP_R: f64 = 5;
+const GAP_ANGLES = [3]f64{ -0.6, 0.3, 2.2 };
+const GAP_HEIGHTS = [_]f64{ -0.5, 0, 0.13, 0.5, 0.9 };
+const GAP_DEPTHS = [_]f64{ 0, 0.075, 0.5 };
+const GAP_ALONG = [_]f64{ 3, 30, 1000 };
 
 /// A case's hull in place: its corners, straight edges, runs of arcs and area.
 const Expect = struct { corners: usize, lines: usize, arc_runs: usize, area: f64 };
@@ -1022,5 +1033,54 @@ test "hull: a vertex near an arc's end binds to the arc only within the zone of 
         };
         const corner = if (height > 0) height > 1 or along > 0 else along > 0;
         try expectBindCase(depth, neighbour, corner);
+    };
+}
+
+/// Find kd's family, one case: the chains' ends `first` and `second` zones off their
+/// circle (outside positive), `along` zones of the circle apart; the hull of the sheet is
+/// convex in every frame, holds both ends, and has a corner at an end outside the circle.
+fn expectGapCase(first: f64, second: f64, along: f64) !void {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    errdefer std.debug.print("the ends {d} and {d} zones off the circle, {d} zones apart\n", .{ first, second, along });
+    const start = vec.scale2(.{ @cos(GAP_ANGLES[0]), @sin(GAP_ANGLES[0]) }, GAP_R);
+    const end = vec.scale2(.{ @cos(GAP_ANGLES[2]), @sin(GAP_ANGLES[2]) }, GAP_R);
+    const at = [2]f64{ GAP_ANGLES[1], GAP_ANGLES[1] + along * ZONE / GAP_R };
+    const ends = [2]Vec2{
+        vec.scale2(.{ @cos(at[0]), @sin(at[0]) }, GAP_R + first * ZONE),
+        vec.scale2(.{ @cos(at[1]), @sin(at[1]) }, GAP_R + second * ZONE),
+    };
+    const ring = [_]primitives.OutlineEdge{
+        .{ .a = start, .b = ends[0], .arc = .{ .c = .{ 0, 0 }, .r = GAP_R, .ccw = true } },
+        .{ .a = ends[0], .b = ends[1] },
+        .{ .a = ends[1], .b = end, .arc = .{ .c = .{ 0, 0 }, .r = GAP_R, .ccw = true } },
+        .{ .a = end, .b = start },
+    };
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&ring}, &diag);
+    defer sheet.deinit();
+    try expectFamily(&.{&sheet}, null, 0);
+    var h = try hull.hull(talloc.allocator(), &.{&sheet}, .{}, &diag);
+    defer h.deinit();
+    for (ends, [2]f64{ first, second }) |p, height| {
+        try testing.expect(try query.contains(&h, p, 0, &diag));
+        if (height <= 0) continue;
+        var nearest: f64 = std.math.inf(f64);
+        for (h.vertices.items, 0..) |v, i| {
+            if (v.tombstone) continue;
+            const q = h.point(.of(@intCast(i)));
+            nearest = @min(nearest, vec.distance2(p, .{ q[0], q[1] }));
+        }
+        try testing.expect(nearest <= BIND_CORNER_CLOSE);
+    }
+}
+
+test "hull: a vertex ending one chain of a circle's arcs competes with the circle's next chain: outside the circle by a rounding to 0.9 of the zone, on it or inside, the next chain starting 3 to 1000 zones round, on the circle or inside it, either chain's end, convex turned, mirrored, far out, in either order and hulled again (find kd's family)" {
+    talloc.begin();
+    defer talloc.end();
+    // Less the whole circle, an end outside it stood above the gap alone, and where the
+    // next chain began the hull stepped down onto the circle, turning right
+    for (GAP_HEIGHTS) |height| for (GAP_DEPTHS) |depth| for (GAP_ALONG) |along| {
+        try expectGapCase(height, -depth, along);
+        try expectGapCase(-depth, height, along);
     };
 }

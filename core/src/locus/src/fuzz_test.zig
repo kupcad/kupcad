@@ -72,6 +72,7 @@ const edges = @import("mesh/edges.zig");
 const canonical = @import("geometry/canonical.zig");
 const geometry = @import("geometry/types.zig");
 const types = @import("topology/types.zig");
+const traverse = @import("topology/traverse.zig");
 const chords = @import("mesh/chords.zig");
 const curves = @import("geometry/curves.zig");
 const test_helpers = @import("test_helpers.zig");
@@ -1297,7 +1298,7 @@ fn runChain(smith: anytype, tally: ?*RefusalTally) !Outcome {
                 try expectSound(&result, &diag);
                 if (FUZZ_REORDER) try oracle.expectReordered(&.{&current}, .hull, &result, null, oracle.reorderSeed(&.{&current}, .hull));
                 // A hull holds its own vertices and is convex
-                try testing.expect(try query.isConvex(&result, &diag));
+                try expectConvex(&result, &diag);
                 try steps.append(talloc.allocator(), .hull);
                 current.deinit();
                 current = result;
@@ -1863,6 +1864,32 @@ fn expectWithin(inner: *const Body, outer: *const Body, diag: *Diagnostics) !voi
     const a_inner = (try mass.mass(inner, .{}, diag)).area;
     const a_both = (try mass.mass(&both, .{}, diag)).area;
     try testing.expectApproxEqAbs(a_inner, a_both, try weldingSlack(inner, diag) + try weldingSlack(outer, diag) + IDENTITY_CLOSE * @max(a_inner, 1));
+}
+
+/// A hull is convex (`query.isConvex`); one that is not is printed edge by edge, so the
+/// find says what failed (find kd's hull turned right where it stepped down onto an arc,
+/// and the check failed with no word).
+fn expectConvex(hull_sheet: *const Body, diag: *Diagnostics) !void {
+    if (try query.isConvex(hull_sheet, diag)) return;
+    std.debug.print("the hull is not convex, its loops:\n", .{});
+    var shells = traverse.Shells.init(hull_sheet);
+    while (try shells.next()) |s| {
+        var faces = traverse.Faces.init(hull_sheet, s);
+        while (try faces.next()) |f| {
+            var loops = traverse.Loops.init(hull_sheet, f);
+            while (try loops.next()) |l| {
+                std.debug.print("  loop\n", .{});
+                var it = traverse.Coedges.init(hull_sheet, l);
+                while (try it.next()) |c| {
+                    const e = try boolean.inputEdge(hull_sheet, c, diag);
+                    std.debug.print("    ({e}, {e}) to ({e}, {e})", .{ e.a[0], e.a[1], e.b[0], e.b[1] });
+                    if (e.arc) |arc| std.debug.print(" on the circle ({e}, {e}) r {e}, ccw {}", .{ arc.c[0], arc.c[1], arc.r, arc.ccw });
+                    std.debug.print("\n", .{});
+                }
+            }
+        }
+    }
+    return error.TestUnexpectedResult;
 }
 
 /// How much a sheet's area may move when an overlay welds its vertices and arcs: the zone
@@ -3609,6 +3636,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // where the loop was stored: refused in place, made mirrored (a turn folding back
         // exactly is refused, `triangulate.Rings.foldsBack`)
         "solids 1 8 3 2 0 2 2 0 2 4 4 4 2 4 2 4 1 4 2 2 1 1 3 3 2 2 2 1 12 13 10 13 3 1 3 1 5 3 3 4 3 1 3 3 0 3 0 1 0 7 14 0 12 0 1 3 1 5 2 3 4 3 0 3 2 1 4 0 1 8 3 1 10 4 0 1 3 1 3 2 3 4 3 3 4 1 2 4 1 -1 14 -2 14 1",
+        // kd (the locus session on 69e5705e, run 10884, the hull's convexity): a sheet of
+        // three rings with arcs grown 2e-5 with squares, then hulled; one circle's two
+        // chains of arcs 2.9e-5 apart, the first's end 1.34e-6 outside the circle, bound
+        // to the whole circle and standing above the gap alone, the hull stepping down onto
+        // the second chain, a right turn of 2.6° (a vertex competes with its circle's other
+        // chains, `hull.Walk.ownChain`)
+        "chain 3 3 3 6 6 5 1 1 3 1 0 1 2 5 3 6 4 4 3 1 6 0 0 6 3 1 3 0 3 2 4 8 5 5 6 0 3 3 6 0 5 3 3 6 5 4 6 1 3 2 4 2 3 2 3 3 4 1 1 10 3 9 3 1 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

@@ -2785,8 +2785,13 @@ one place. (1) The elements come from provenance, no number asked: one per circl
 a run of its convex arcs of outer loops (an arc whose face lies inside its circle; a
 concave arc's or a hole's interior is never on the hull), its domain of directions the union
 of their ranges, so a seam or a smooth vertex is no end of anything; each vertex a point
-whose domain is the circle less its runs' (it never competes with its own circle, whichever
-side of it its rounding put it), a vertex a run passes through no element; a run's end whose
+whose domain is the circle less the ranges of the chains of arcs it ends (it never competes
+with its own arcs, whichever side of their circle its rounding put it; with another chain of
+the same circle it competes as with any arc, `Walk.ownChain`: find kd, 2026-12-15, a square's
+corner 1.34e-6 outside its circle ending one chain, the circle's next chain 2.9e-5 on, the
+corner less the whole circle standing above the gap alone, and where the next chain began the
+hull stepped down onto it, a right turn of 2.6°; the walk now takes the corner's tangent to
+the next chain, 0.062° past its start), a vertex a run passes through no element; a run's end whose
 own vertex lies strictly inside its circle (the exact sign of `|v − c| − r`; a weld puts it
 up to the zone in) ends at the arc's own end instead, the circle's point along `v − c` (in
 floating point, as a tangent point), a point with the vertex's cone, beside the vertex
@@ -2828,7 +2833,11 @@ current on an arc of directions centred on its greatest lead, and two lines are 
 where each element lies on the other's arc (Rappaport's "a small disc passes and falls
 behind"). The walk closes within a bounded count of events (asserted: not closing is a bug,
 not an input). (4) Points last, then D27 on the output: tangent points in floating point, a
-run's end's point where its domain ends there (its own vertex, or the arc's own end where the
+run's end's point where its piece starts or ends along that end of its domain, whichever
+element's event it is (`Walk.support`; a vertex outside its circle whose domain ended where
+its own chain started handed over by its own event, the run started at the circle's point,
+and the fill welded the two halfway, where the frame mirrored ended the run at the vertex:
+find kd's family) (its own vertex, or the arc's own end where the
 vertex lies inside: then a computed corner, which the fill does not weld back to the vertex,
 the vertex lying under it and on no side of the hull where the hull turns on there by less
 than a quarter turn; a vertex inside by a rounding gives a corner a rounding from it), and an

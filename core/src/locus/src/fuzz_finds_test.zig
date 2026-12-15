@@ -2136,6 +2136,30 @@ const JK_TANGENT: Vec2 = .{ 0.9987747978347086, 5.998800141725732 };
 const JK_AREA: f64 = 6.142970527939615;
 /// How near the hull's corners lie to `JK_CORNER` and `JK_TANGENT`: the rounding at 6.
 const JK_CORNER_CLOSE: f64 = 1e-12;
+/// Find kd (the locus session on 69e5705e, run 10884), as the chain fuzzer drew it: a
+/// sheet of the three rings `KD_RINGS` grown `KD_GROW` with mitres limited to `KD_MITER`
+/// (squares), then hulled. The grown sheet's circle about `KD_CENTRE` holds two chains of
+/// arcs 2.9e-5 apart, a line across the gap: the first ends at `KD_CORNER`, 1.34e-6
+/// outside the circle, the second starts at `KD_START`, 7.5e-7 inside it. The corner lost
+/// the whole circle's directions, the second chain's too, and stood above the gap alone:
+/// where the second chain began the hull stepped down onto the circle, a right turn of
+/// 2.6°. Its tangent to the second chain lands 0.062° past the chain's start, at
+/// `KD_TANGENT`; the hull's area is `KD_AREA`.
+const KD_RINGS = [_][]const IgPoint{
+    &.{ .{ .p = .{ 3, 6 } }, .{ .p = .{ 6, 5 }, .bulge = -1, .ccw = true }, .{ .p = .{ 1, 1 } } },
+    &.{ .{ .p = .{ 3, 6 } }, .{ .p = .{ 4, 4 }, .bulge = 1 }, .{ .p = .{ 3, 1 } }, .{ .p = .{ 6, 0 } }, .{ .p = .{ 0, 6 } } },
+    &.{ .{ .p = .{ 5, 5 } }, .{ .p = .{ 6, 0 } }, .{ .p = .{ 3, 3 } }, .{ .p = .{ 6, 0 } }, .{ .p = .{ 5, 3 } }, .{ .p = .{ 3, 6 } }, .{ .p = .{ 5, 4 } }, .{ .p = .{ 6, 1 } } },
+};
+const KD_GROW: f64 = 2e-5;
+const KD_MITER: f64 = 1e-5;
+const KD_CENTRE: Vec2 = .{ 5, 2 };
+const KD_RADIUS: f64 = 2.23608797749979;
+const KD_CORNER: Vec2 = .{ 5.999997050209582, -2.5334480829463906e-5 };
+const KD_START: Vec2 = .{ 6.000022438024828, -1.0301861951020204e-5 };
+const KD_TANGENT: Vec2 = .{ 6.002185993373096, 0.00107211790773154 };
+const KD_AREA: f64 = 77.19159827462427;
+/// How near the hull's corners lie to `KD_CORNER` and `KD_TANGENT`: the rounding at 7.
+const KD_CORNER_CLOSE: f64 = 1e-12;
 
 /// Find ji (the locus_solids session on 66ff8931, run 107197), as the solids fuzzer drew
 /// it: ((wall ∪ hull) ∪ wall) with the box, either way round. The first wall with a gap
@@ -9238,6 +9262,36 @@ test "Fuzz chains: an arc whose vertex the weld put inside its circle ends at it
     defer again.deinit();
     try testing.expect(try query.isConvex(&again, &diag));
     try testing.expectApproxEqAbs(JJ_AREA, try areaOf(&again), IXY_AREA_CLOSE);
+}
+
+test "Fuzz chains: a vertex ending one chain of a circle's arcs, outside the circle by a rounding, takes its tangent to the circle's next chain, and the hull is convex (find kd)" {
+    // The corner ends the first chain and is no end of the second: less its own chain's
+    // directions alone, it competes with the second (`Walk.ownChain`), and the walk takes
+    // its tangent to it, exactly
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var sheet = try ringsSheet(&KD_RINGS, &diag);
+    defer sheet.deinit();
+    var grown = try offset.offset(talloc.allocator(), &sheet, KD_GROW, .square, KD_MITER, .{}, &diag);
+    defer grown.deinit();
+    try expectSound(&grown, &diag);
+    try testing.expect(nearestVertex(&grown, KD_CORNER) <= KD_CORNER_CLOSE);
+    try testing.expect(nearestVertex(&grown, KD_START) <= KD_CORNER_CLOSE);
+    var h = try sketch_hull.hull(talloc.allocator(), &.{&grown}, .{}, &diag);
+    defer h.deinit();
+    try expectSound(&h, &diag);
+    try testing.expect(try query.isConvex(&h, &diag));
+    try testing.expectApproxEqAbs(KD_AREA, try areaOf(&h), IXY_AREA_CLOSE);
+    try testing.expect(nearestVertex(&h, KD_CORNER) <= KD_CORNER_CLOSE);
+    try testing.expect(nearestVertex(&h, KD_TANGENT) <= KD_CORNER_CLOSE);
+    try testing.expectApproxEqAbs(KD_RADIUS, vec.distance2(KD_TANGENT, KD_CENTRE), KD_CORNER_CLOSE);
+    try testing.expect(try query.contains(&h, KD_START, 0, &diag));
+    var again = try sketch_hull.hull(talloc.allocator(), &.{&h}, .{}, &diag);
+    defer again.deinit();
+    try testing.expect(try query.isConvex(&again, &diag));
+    try testing.expectApproxEqAbs(KD_AREA, try areaOf(&again), IXY_AREA_CLOSE);
 }
 
 /// Find ji's operands (`JI_FIRST_AT` …), each moved by `move` once placed: the union of

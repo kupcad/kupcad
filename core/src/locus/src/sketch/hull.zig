@@ -11,8 +11,9 @@
 //!    the record's arcs), so a seam or a smooth vertex is no end of anything; only convex
 //!    arcs of outer loops (an arc whose face lies inside its circle; a concave arc's or a
 //!    hole's interior is never on the hull); each vertex a point whose domain of
-//!    directions is the circle less the domains of the runs it is a vertex of (it never
-//!    competes with its own circle, whichever side of it the rounding put it), a vertex a
+//!    directions is the circle less the domains of the runs' chains it ends (it never
+//!    competes with its own arcs, whichever side of their circle the rounding put it; with
+//!    another chain of the same circle it competes as with any arc, find kd), a vertex a
 //!    run passes through no element at all. A run's end whose own vertex lies strictly
 //!    inside its circle (an exact sign) ends at the arc's own end instead, the circle's
 //!    point along `v − c`, a point with the vertex's cone beside it (`Walk.addEnds`): the
@@ -114,6 +115,9 @@ const End = struct { at: Arrow, vertex: u32 = NONE };
 /// just past each direction from `from` on, and not past `to`.
 const Interval = struct { from: End, to: End };
 
+/// A chain of a run's arcs that a vertex ends: the run, and its chain's interval.
+const Own = struct { run: u32, interval: u32 };
+
 /// A convex arc of an outer loop: its sheet vertices, their points, and their elements
 /// (`NONE` for a smooth vertex).
 const Arc = struct { from: u32, to: u32, a: Vec2, b: Vec2, elem_a: u32, elem_b: u32 };
@@ -138,8 +142,8 @@ const Element = struct {
     full: bool = true,
     intervals: std.ArrayList(Interval) = .empty,
     pieces: std.ArrayList([2]Vec2) = .empty,
-    /// The runs this vertex is a vertex of (a vertex's own circles).
-    own: std.ArrayList(u32) = .empty,
+    /// The runs' chains this vertex ends (a vertex's own arcs).
+    own: std.ArrayList(Own) = .empty,
     /// Whether the walk asks it.
     candidate: bool = true,
     /// A vertex's point (`Walk.points`), and whether it is a point of some run's arcs
@@ -341,12 +345,13 @@ const Walk = struct {
                     run.full = true;
                     continue;
                 }
+                const own: Own = .{ .run = index, .interval = @intCast(run.intervals.items.len) };
                 try run.intervals.append(allocator, .{
                     .from = .{ .at = .{ .to = head.a, .from = c }, .vertex = head.elem_a },
                     .to = .{ .at = .{ .to = arcs[last].b, .from = c }, .vertex = arcs[last].elem_b },
                 });
                 for ([_]u32{ head.elem_a, arcs[last].elem_b }) |v| {
-                    if (v != NONE) try self.elements.items[v].own.append(allocator, index);
+                    if (v != NONE) try self.elements.items[v].own.append(allocator, own);
                 }
             }
         }
@@ -356,7 +361,8 @@ const Walk = struct {
 
     // Step 2: D27 before the walk
 
-    /// Each vertex's domain the circle less its own runs'; then D27 against each larger run
+    /// Each vertex's domain the circle less its own chains' (`ownChain`: not the run's other
+    /// chains, where the vertex is no end of the arcs, find kd); then D27 against each larger run
     /// (or an equal one listed first; by the runs' domains as collected, so the order binds
     /// nothing), at the zone to rounding refused. An element whose circle reaches past the
     /// run's circle by no more than the zone (`|c − c'| + r − R`, the bump's height, well
@@ -372,7 +378,11 @@ const Walk = struct {
         const items = self.elements.items;
         for (items) |*e| {
             if (e.run or !e.candidate) continue;
-            for (e.own.items) |own| try self.subtract(e, &items[own]);
+            for (e.own.items) |own| {
+                var chain = try self.ownChain(own);
+                defer chain.deinit(self.allocator);
+                try self.subtract(e, &chain);
+            }
         }
         // The runs' domains as collected
         var originals = std.ArrayList(Element).empty;
@@ -392,7 +402,7 @@ const Walk = struct {
             for (originals.items, 0..) |a, ai| {
                 if (ai == bi or !a.run or a.empty()) continue;
                 if (b.r > a.r or (b.r == a.r and bi < ai)) continue;
-                if (std.mem.indexOfScalar(u32, b.own.items, @intCast(ai)) != null) continue;
+                if (ownsRun(b, @intCast(ai))) continue;
                 const reach = vec.distance2(b.c, a.c) + b.r - a.r;
                 const cmp = canonical.Comparison.distance(reach, self.tol.zone, scaleOf(&.{ a.c, b.c }, a.r));
                 const verdict = canonical.verdict(&.{cmp});
@@ -420,6 +430,19 @@ const Walk = struct {
         for (items) |*e| {
             if (e.empty()) e.candidate = false;
         }
+    }
+
+    /// The chain `own` names as an element of its own: its run's circle, and that chain's
+    /// interval alone (the whole circle where the run closes on itself). A vertex ending
+    /// one chain of a circle is no end of its other chains: less the whole run, it stood
+    /// above the gap to the next chain alone, and where that chain began the hull stepped
+    /// down onto its circle, turning right (find kd: a vertex the rounding put outside its
+    /// circle, its tangent to the next chain left to the walk, exactly).
+    fn ownChain(self: *const Walk, own: Own) Error!Element {
+        const run = self.elements.items[own.run];
+        var chain: Element = .{ .c = run.c, .r = run.r, .run = true, .full = run.full };
+        if (!run.full) try chain.intervals.append(self.allocator, run.intervals.items[own.interval]);
+        return chain;
     }
 
     /// Whether point `p`, outside run `a`'s circle, lies within the zone of its arcs (OCCT's
@@ -816,14 +839,14 @@ const Walk = struct {
         }
         for (pieces, 0..) |piece, i| {
             const e = items[piece.elem];
-            const entry_point = self.support(piece.elem, piece.from);
-            const exit = self.support(piece.elem, piece.to);
+            const entry_point = self.support(piece.elem, piece.from, true);
+            const exit = self.support(piece.elem, piece.to, false);
             // The first piece runs on past `START` where the walk set it from the lap's
             // last event (`walk`)
             const wraps = i == 0 and !isStart(piece.from);
             if (e.run and !samePoint(entry_point, exit)) try self.arcOrChord(e, piece, wraps, entry_point, exit, edges);
             const next = pieces[(i + 1) % pieces.len];
-            const landing = self.support(next.elem, piece.to);
+            const landing = self.support(next.elem, piece.to, true);
             if (!samePoint(exit, landing)) try edges.append(self.allocator, .{ .a = exit, .b = landing });
         }
     }
@@ -869,14 +892,26 @@ const Walk = struct {
         };
     }
 
-    /// Where element `k` supports the hull along event `ev`'s direction: a vertex itself;
-    /// a run's end's point where the event is the end of its domain there (its own vertex,
-    /// or the arc's own end where that lies inside the circle); else the circle's point
-    /// along the direction's unit vector.
-    fn support(self: *const Walk, k: u32, ev: Event) Vec2 {
-        const e = self.elements.items[k];
+    /// Where element `k` supports the hull along event `ev`'s direction, its piece starting
+    /// there (`entering`) or ending: a vertex itself; a run's end's point where the
+    /// direction is that end of an interval of its domain (exact: its own vertex, or the
+    /// arc's own end where that lies inside the circle); else the circle's point along the
+    /// direction's unit vector. Which element's event it is decides nothing: a vertex
+    /// outside its circle whose domain ends where its own chain starts handed over by its
+    /// own event, and the run started at the circle's point, a step of the vertex's height
+    /// the build welded halfway, where the frame mirrored ended the run at the vertex
+    /// (find kd's family).
+    fn support(self: *const Walk, k: u32, ev: Event, entering: bool) Vec2 {
+        const items = self.elements.items;
+        const e = items[k];
         if (!e.run) return e.c;
-        if (ev.owner == k and ev.vertex != NONE) return self.elements.items[ev.vertex].c;
+        switch (ev.dir) {
+            .arrow => |w| for (e.intervals.items) |iv| {
+                const end = if (entering) iv.from else iv.to;
+                if (end.vertex != NONE and sameDirection(end.at, w)) return items[end.vertex].c;
+            },
+            .tangent => {},
+        }
         return vec.addScaled2(e.c, self.unit(ev.dir), e.r);
     }
 
@@ -986,6 +1021,12 @@ fn angleOrder(items: []const Element, centre: Arrow, a: Dir, b: Dir) Order {
     if (across > 0) return .before;
     if (across < 0) return .after;
     return .same;
+}
+
+/// Whether element `e` ends a chain of run `run`'s.
+fn ownsRun(e: *const Element, run: u32) bool {
+    for (e.own.items) |own| if (own.run == run) return true;
+    return false;
 }
 
 /// Whether two arrows point one way (exact).
