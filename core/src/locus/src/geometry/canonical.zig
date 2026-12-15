@@ -178,6 +178,49 @@ pub const LineOff = struct {
     }
 };
 
+/// How a line a run or a piece may take ranks against another for the stretch between
+/// `ends` (`rankLines`): nearer or farther the faces, one place, or tied.
+pub const LineRank = enum {
+    nearer,
+    farther,
+    /// Alike by every measure, and at the same feet at both ends: either is the one place.
+    same_place,
+    /// Alike by every measure at different feet: no measure orders them.
+    tied,
+};
+
+/// Line `x`, `x_off` off the faces along the stretch between `ends`, against line `y`,
+/// `y_off` off them: the one owner of "the nearest line" for a run's joined edge
+/// (`simplify.hold`) and a piece several edges hold (`pipeline.Provenance.sharedLine`).
+/// The nearer by the exact height (`LineOff`); as high exactly, the nearer the stretch's
+/// ends (the sum of the ends' distances from the line, a measure no frame or order
+/// changes); alike by both, one place when their feet at both ends are the same points,
+/// else tied, and the caller takes the line the tie names (through the ends), never the
+/// first in its order. By the height alone with a strict `<`, two records as high
+/// exactly kept the one asked first, the result's or the operands' storage order (the
+/// audit of 2026-12-14, S2, S3).
+pub fn rankLines(x: curves.Line, x_off: LineOff, y: curves.Line, y_off: LineOff, ends: [2]Vec3) LineRank {
+    if (x_off.height != y_off.height) return if (x_off.height < y_off.height) .nearer else .farther;
+    const kx = lineOffset(x, ends[0]) + lineOffset(x, ends[1]);
+    const ky = lineOffset(y, ends[0]) + lineOffset(y, ends[1]);
+    if (kx != ky) return if (kx < ky) .nearer else .farther;
+    for (ends) |end| {
+        if (!std.meta.eql(x.eval(x.project(end)), y.eval(y.project(end)))) return .tied;
+    }
+    return .same_place;
+}
+
+/// Whether line `b` is line `a` over the stretch between `ends` to rounding: through
+/// `a`'s feet at both ends within `largestBand` (`tieToRounding`). Two such records put
+/// an edge in one place whichever it takes, and are no tie of two lines (`simplify.hold`,
+/// `pipeline.Provenance`).
+pub fn oneLineOver(tol: Tolerance, a: curves.Line, b: curves.Line, ends: [2]Vec3) bool {
+    for (ends) |end| {
+        if (!tieToRounding(tol, lineOffset(b, a.eval(a.project(end))), 0)) return false;
+    }
+    return true;
+}
+
 fn oneMinusAbsCos(a: Vec3, b: Vec3) f64 {
     return 1.0 - @abs(vec.dot(a, b));
 }

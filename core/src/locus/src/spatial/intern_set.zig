@@ -19,8 +19,8 @@
 //! largest distance, as a run's line is chosen, `simplify.hold`); where two or more are as
 //! near to the rounding at the largest coordinate the tolerance takes
 //! (`canonical.tieToRounding`) and are one record to that rounding over the group (every
-//! exactly collinear or coplanar group), the least member's, the group in one place
-//! whichever it takes (as `simplify.hold` takes the least record); where they are two
+//! exactly collinear or coplanar group), the nearest member's, the group in one place
+//! whichever it takes (as `simplify.hold` takes the nearest record); where they are two
 //! records, a tie no measure breaks, the one record the tie names whatever the order: for
 //! lines the line through the group's two farthest ends (site 32's rule, D28; OCCT's
 //! `ShapeUpgrade_UnifySameDomain` `MergeSubSeq`), for planes the middle plane, the tied
@@ -753,10 +753,11 @@ fn Set(comptime Kind: type) type {
             }
             const second = other orelse return .{ .one = own[best.member] };
             // Records one to rounding put the group in one place whichever it takes: no tie
-            // of two, the least member's (as `simplify.hold` takes the least record)
+            // of two, the nearest member's (as `simplify.hold` takes the nearest record; the
+            // least member's before, the audit of 2026-12-14, S16)
             for (tied.items) |m| {
                 if (!Kind.same(tol, items, members, own[best.member], own[m])) break;
-            } else return .{ .one = own[tied.items[0]] };
+            } else return .{ .one = own[best.member] };
             // A tie no measure breaks: the record it names, which must hold the group as a
             // member's does
             const named = try Kind.tie(allocator, tol, items, members, tied.items, own[best.member]);

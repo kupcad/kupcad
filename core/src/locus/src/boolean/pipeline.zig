@@ -1309,22 +1309,33 @@ const Provenance = struct {
     /// line the tie names whatever the order or the frame, made at the tie as a tied
     /// block's line between its edges' lines is (D28's exceptions), refused `at_tolerance`
     /// where it does not hold the piece (`madeHolds`). Two records of one line keep the
-    /// nearest, the same line either way.
+    /// nearest, the same line either way: nearest by `canonical.rankLines`, the one owner
+    /// with `simplify.hold` (the exact height, then the ends' distances from the line; two
+    /// alike by both at other feet a tie, never the first edge's; the audit of 2026-12-14,
+    /// S3).
     fn sharedLine(self: *Provenance, vertices: [2]u32, further: []const Shared, diag: *Diagnostics) Error!void {
         const taken = self.line_of.getPtr(vertices).?;
         const first = taken.edge;
         const ends = [2]Vec3{ self.paves.point(vertices[0]), self.paves.point(vertices[1]) };
+        // The nearest (`canonical.rankLines`, the one owner with `simplify.hold`), and
+        // whether another is alike by every measure at other feet
         var nearest = first;
         var near = self.offFaces(first.operand, first.edge, vertices);
+        var alike = false;
         for (further) |s| {
             const off = self.offFaces(s.source.operand, s.source.edge, vertices);
-            if (off.height < near.height) {
-                nearest = s.source;
-                near = off;
+            switch (canonical.rankLines(self.edgeLine(s.source.operand, s.source.edge), off, self.edgeLine(nearest.operand, nearest.edge), near, ends)) {
+                .nearer => {
+                    nearest = s.source;
+                    near = off;
+                    alike = false;
+                },
+                .tied => alike = true,
+                .farther, .same_place => {},
             }
         }
         const nearest_line = self.edgeLine(nearest.operand, nearest.edge);
-        const tie = for (0..further.len + 1) |i| {
+        const tie = alike or for (0..further.len + 1) |i| {
             const other = if (i == 0) first else further[i - 1].source;
             if (other.edge == nearest.edge) continue;
             const off = self.offFaces(other.operand, other.edge, vertices);
@@ -1525,11 +1536,7 @@ const Provenance = struct {
     /// the first's points at the block's `ends` (as `simplify.sameLine`). Two records of
     /// one line put the edge in one place whichever it takes, and are no tie of two lines.
     fn oneLine(tol: Tolerance, lines: [2]curves.Line, ends: [2]Vec3) bool {
-        for (ends) |end| {
-            const on = lines[0].eval(lines[0].project(end));
-            if (!canonical.tieToRounding(tol, canonical.lineOffset(lines[1], on), 0)) return false;
-        }
-        return true;
+        return canonical.oneLineOver(tol, lines[0], lines[1], ends);
     }
 
     /// The line between tied common block `index`'s two edges' `lines`: through the middle

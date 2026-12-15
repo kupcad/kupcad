@@ -519,7 +519,10 @@ const Holding = struct { curve: CurveRef, off: Off, stray: Stray };
 /// the operands' storage order sets: a step's concave edge held by the floor's line in the
 /// faces' planes and a box's 1e-12 off them, the intersection's area 9.999999999996 as
 /// stored and 9.99999999999525 with the operands renumbered (the edge matrix's tied-run
-/// family under the renumbered move, 2026-12-13).
+/// family under the renumbered move, 2026-12-13). The nearest is `canonical.rankLines`'s,
+/// the one owner with `Provenance.sharedLine`: two records as high exactly by the ends'
+/// distances from their lines, and two alike by both at other feet are a tie, the line
+/// through the run's ends, never the record asked first (the audit of 2026-12-14, S2).
 fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, absorbed: *const Absorbed, lo: usize, hi: usize) Error!Hold {
     const edges = chain.edges.items[lo..hi];
     const first = body.edge(edges[0]).curve;
@@ -530,9 +533,9 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
     var holding: std.ArrayList(Holding) = .empty;
     defer holding.deinit(allocator);
     var at: ?canonical.Comparison = null;
-    // Of the records whose holding is at the tolerance to rounding, the one that may lie
-    // nearest the faces (its height less its comparison's band), and its comparison
-    var undecided: ?struct { curve: CurveRef, off: Off, at: canonical.Comparison } = null;
+    // The records whose holding is at the tolerance to rounding, each with its comparison
+    var undecided: std.ArrayList(Undecided) = .empty;
+    defer undecided.deinit(allocator);
     for (edges, 0..) |candidate, i| {
         const curve = body.edge(candidate).curve;
         const seen = for (edges[0..i]) |earlier| {
@@ -546,8 +549,7 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
             .apart => {},
             .at_tolerance => |c| {
                 at = at orelse c;
-                const off = offFaces(body, line, chain, lo, hi);
-                if (undecided == null or off.height - c.band < undecided.?.off.height - undecided.?.at.band) undecided = .{ .curve = curve, .off = off, .at = c };
+                try undecided.append(allocator, .{ .curve = curve, .off = offFaces(body, line, chain, lo, hi), .at = c });
             },
         }
     }
@@ -555,10 +557,17 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
         if (at) |c| return .{ .at_tolerance = c };
         return .apart;
     }
-    // The nearest, and any other as near to rounding: a tie
+    // The nearest (`canonical.rankLines`), and one alike by every measure at other feet
+    const ends = [2]vec.Vec3{ body.point(chain.vertices.items[lo]), body.point(chain.vertices.items[hi]) };
     var nearest = holding.items[0];
-    for (holding.items[1..]) |h| if (h.off.height < nearest.off.height) {
-        nearest = h;
+    var alike: ?Holding = null;
+    for (holding.items[1..]) |h| switch (canonical.rankLines(lineOf(body, h.curve), h.off, lineOf(body, nearest.curve), nearest.off, ends)) {
+        .nearer => {
+            nearest = h;
+            alike = null;
+        },
+        .tied => alike = h,
+        .farther, .same_place => {},
     };
     // A record whose holding is at the tolerance to rounding may be the nearest where its
     // height off the faces, known no better than that comparison's band, can be the
@@ -569,19 +578,25 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
     // there 9e-5 and 3e-4, its height read 1.75e-9 over the other's at the nearer), and
     // the run took that line in place and another moved whole; the next step's box edge
     // then met the run's edge 1.5e-5 from one line and passed 2.07e-5 from the other, one
-    // vertex in place and two far out (the locus session's find hl on 7221c762)
-    if (undecided) |u| {
+    // vertex in place and two far out (the locus session's find hl on 7221c762). Every such
+    // record asked, never the one that may lie nearest alone: kept by a strict `<`, of two
+    // as near the one asked first stood for both, and one of them one line with the
+    // nearest hid another that is not (the audit of 2026-12-14, S1)
+    for (undecided.items) |u| {
         const as_near = u.off.height - u.at.band <= nearest.off.height or canonical.tieToRounding(body.tol, u.off.height, nearest.off.height);
         if (as_near and !u.curve.eql(nearest.curve) and !sameLine(body, u.curve, nearest.curve, chain, lo, hi)) return .{ .at_tolerance = u.at };
     }
     const tie: ?Holding = for (holding.items) |h| {
         if (h.curve.eql(nearest.curve) or sameLine(body, h.curve, nearest.curve, chain, lo, hi)) continue;
         if (canonical.tieToRounding(body.tol, h.off.height, nearest.off.height)) break h;
-    } else null;
-    // Every record as near is one line with the nearest: the nearest, one place either way
+    } else alike;
+    // Every record as near is one line with the nearest, and none alike by every measure
+    // at other feet: the nearest, one place either way. Two alike by every measure (two
+    // lines one line to rounding, mirror images about the faces and the ends) take the line
+    // the tie names, as two lines tied do
     const other = tie orelse return .{ .held = .{ .line = .{ .record = nearest.curve }, .stray = nearest.stray } };
-    const ends = throughEnds(body, chain, lo, hi) orelse return .{ .at_tolerance = tieComparison(nearest, other) };
-    const holds = try lineHolds(body, ends, null, chain, absorbed, lo, hi);
+    const through = throughEnds(body, chain, lo, hi) orelse return .{ .at_tolerance = tieComparison(nearest, other) };
+    const holds = try lineHolds(body, through, null, chain, absorbed, lo, hi);
     return switch (holds.verdict) {
         .same => .{ .held = .{ .line = .ends, .stray = holds.stray } },
         .at_tolerance => |c| .{ .at_tolerance = c },
@@ -594,14 +609,16 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
 /// (two boxes' edges along each other exactly) put the joined edge in one place to
 /// rounding whichever it takes, so they are no tie of two lines (`hold` keeps the nearer).
 fn sameLine(body: *const Body, a: CurveRef, b: CurveRef, chain: *const Chain, lo: usize, hi: usize) bool {
-    const la = body.geometry.curve(a).line;
-    const lb = body.geometry.curve(b).line;
-    for ([2]types.VertexIndex{ chain.vertices.items[lo], chain.vertices.items[hi] }) |v| {
-        const on = la.eval(la.project(body.point(v)));
-        if (!canonical.tieToRounding(body.tol, canonical.lineOffset(lb, on), 0)) return false;
-    }
-    return true;
+    return canonical.oneLineOver(body.tol, lineOf(body, a), lineOf(body, b), .{ body.point(chain.vertices.items[lo]), body.point(chain.vertices.items[hi]) });
 }
+
+/// Record `curve`'s line.
+fn lineOf(body: *const Body, curve: CurveRef) Line {
+    return body.geometry.curve(curve).line;
+}
+
+/// A record whose holding of a run is at the tolerance to rounding (`hold`).
+const Undecided = struct { curve: CurveRef, off: Off, at: canonical.Comparison };
 
 /// The line through vertices `lo` and `hi` of `chain`, the run's ends: through their
 /// middle, so the same line whichever end the chain starts at (null when they coincide).

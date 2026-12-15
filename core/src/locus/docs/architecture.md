@@ -333,7 +333,15 @@ stood before the set: what each makes (`pierced`, `pairMeets`) is read once, for
 (`tiedBalls`, `tiedCrossings`), and the crossing is made from that reading, never asked
 again after an earlier member of the set has paved; asked again, an earlier member's
 vertex put on a later one's edge made that one a pave of it in one order and its own
-vertex in the other (P5, P6).
+vertex in the other (P5, P6). The nearest line has one owner, `canonical.rankLines`, for a run's
+joined edge (`simplify.hold`) and a piece several edges hold
+(`pipeline.Provenance.sharedLine`): the exact height off the faces, then the sum of the
+stretch's ends' distances from the line; two alike by both at the same feet are one place,
+at other feet a tie, the line through the ends as for two lines tied (a strict `<` kept the
+one asked first, S2, S3). "One line over a stretch" is `canonical.oneLineOver` for both.
+`hold` asks every record whose holding is at the tolerance to rounding, not the one that
+may lie nearest alone (S1), and the interner's set keeps the nearest member's record of
+records one to rounding, not the least member's (S16).
 
 `Options` is per operation and always has `tolerance: ?Tolerance` (null: the bodies'),
 `limits: Limits`, `cancel: ?*const std.atomic.Value(bool)`, `parallel: ?Parallel` and
