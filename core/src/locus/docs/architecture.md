@@ -318,6 +318,17 @@ lens's members (`mergeLenses`, `lensKeeper`); and a sketch boolean's build and i
 features of two sheets nearer than the minimum feature size are one set, no longer the
 build's band first.
 
+A choice among candidates no order ranks is a set decision too, never the first found
+(the audit of 2026-12-14, step 4). A point the paves weld (an operand's vertex in
+vertex–vertex, a crossing in `weld`) one with two or more merged vertices is decided over
+all of them (`pave.Filler.oneOf`): two of them not one with each other make the point one
+with both while they are apart, the non-transitive case no decision of the tolerance makes
+consistent, refused `below_feature_size` as the 2D welder's `NotOnePoint` is; when all are
+one with each other, the nearest by the exact measure (its reach less its distance), two
+as near to rounding (`canonical.tieToRounding`) refused `at_tolerance`. The least index
+took it before: the first operand's vertex before the second's, and one operand's vertices
+or crossings in storage order (P4).
+
 `Options` is per operation and always has `tolerance: ?Tolerance` (null: the bodies'),
 `limits: Limits`, `cancel: ?*const std.atomic.Value(bool)`, `parallel: ?Parallel` and
 `trace: ?Trace` (§12).

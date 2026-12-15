@@ -1023,42 +1023,95 @@ const Filler = struct {
         return self.firstMerged(&self.p.cells, q, gap);
     }
 
-    /// The first merged vertex in `near` (by index, whatever order the grid visits) that
-    /// point `q` with gap `gap` is one with (`decide.merged`: within the tolerance and both
-    /// gaps); one at that reach to rounding is refused (D27), naming it. The one search of
-    /// vertex–vertex (`mergedWith`) and the intersections' welds (`joinedVertex`). The grid
-    /// is searched as far as the decision reaches, so it answers what a scan of every
-    /// merged vertex would (index_scan_test.zig): the tolerance, `gap` and the largest gap
-    /// of a merged vertex, the zone (an operand's vertex is checked, `validAt`; a ball or
-    /// a crossing past it is refused before it is added), and that limit's band. Searched
-    /// within the tolerance and one zone, a vertex of `b` whose gap and the merged one's
-    /// together passed a zone was missed or found as the grid's cells fell, and a union of
-    /// two boxes with gapped corners was made or refused as they were moved along x by a
-    /// twentieth of a zone (the audit of 2026-12-04, A1).
+    /// The merged vertex in `near` that point `q` with gap `gap` is one with
+    /// (`decide.merged`: within the tolerance and both gaps); one at that reach to rounding
+    /// is refused (D27), naming it. The one search of vertex–vertex (`mergedWith`) and the
+    /// intersections' welds (`joinedVertex`). Of several, `oneOf` decides as a set, so no
+    /// index or visiting order picks one. The grid is searched as far as the decision
+    /// reaches, so it answers what a scan of every merged vertex would
+    /// (index_scan_test.zig): the tolerance, `gap` and the largest gap of a merged vertex,
+    /// the zone (an operand's vertex is checked, `validAt`; a ball or a crossing past it is
+    /// refused before it is added), and that limit's band. Searched within the tolerance and
+    /// one zone, a vertex of `b` whose gap and the merged one's together passed a zone was
+    /// missed or found as the grid's cells fell, and a union of two boxes with gapped
+    /// corners was made or refused as they were moved along x by a twentieth of a zone (the
+    /// audit of 2026-12-04, A1).
     fn firstMerged(self: *Filler, near: *const grid.Grid, q: Vec3, gap: f64) Error!?u32 {
         const p = self.p;
         const radius = p.decide.reachOf(incidence.jointReach(p.tol, p.tol.zone, gap));
         const Search = struct {
             p: *const Paves,
+            allocator: std.mem.Allocator,
             q: Vec3,
             gap: f64,
-            best: u32 = NONE,
+            same: std.ArrayList(u32) = .empty,
             at: u32 = NONE,
+            failed: bool = false,
             fn visit(s: *@This(), i: u32) bool {
                 work.add(.pave_pairs, 1);
                 switch (s.p.decide.merged(vec.distance(s.p.points.items[i], s.q), s.p.gaps.items[i], s.gap)) {
-                    .same => s.best = @min(s.best, i),
+                    .same => s.same.append(s.allocator, i) catch {
+                        s.failed = true;
+                        return false;
+                    },
                     .at_tolerance => s.at = @min(s.at, i),
                     .apart => {},
                 }
                 return true;
             }
         };
-        var search: Search = .{ .p = p, .q = q, .gap = gap };
+        var search: Search = .{ .p = p, .allocator = self.allocator, .q = q, .gap = gap };
+        defer search.same.deinit(self.allocator);
         work.add(.pave_merges, 1);
         near.query(q, radius, &search, Search.visit) catch |e| return gridError(self.diag, e);
+        if (search.failed) return error.OutOfMemory;
         if (search.at != NONE) return self.atTolerance(vec.distance(p.points.items[search.at], q), incidence.jointReach(p.tol, p.gaps.items[search.at], gap), .of(.vertex, search.at));
-        return if (search.best == NONE) null else search.best;
+        return switch (search.same.items.len) {
+            0 => null,
+            1 => search.same.items[0],
+            else => try self.oneOf(search.same.items, q, gap),
+        };
+    }
+
+    /// Of the merged vertices `same` (two or more) that point `q` with gap `gap` is one
+    /// with, the one it is: decided as a set, as `ballsOf` decides points that are one,
+    /// never by which was merged first (the audit of 2026-12-14, P4). Two of them not one
+    /// with each other make `q` one with both and they apart, the non-transitive case no
+    /// decision of the tolerance makes consistent (the minimum feature size, as the 2D
+    /// welder's `NotOnePoint`): refused (`below_feature_size`), and two at that reach to
+    /// rounding refused (D27). When all are one with each other (balls vertex–vertex
+    /// placed), the nearest by the exact measure, its reach less its distance; two as near
+    /// to rounding (`canonical.tieToRounding`) have no measure between them and are
+    /// refused (`at_tolerance`). Before, the least index was taken: the first operand's
+    /// before the second's, and one operand's vertices or crossings in storage order.
+    fn oneOf(self: *Filler, same: []u32, q: Vec3, gap: f64) Error!u32 {
+        const p = self.p;
+        std.mem.sort(u32, same, {}, std.sort.asc(u32));
+        var refusals: diagnostics.Refusals = .{};
+        for (same, 0..) |i, k| for (same[k + 1 ..]) |j| {
+            const d = vec.distance(p.points.items[i], p.points.items[j]);
+            switch (p.decide.merged(d, p.gaps.items[i], p.gaps.items[j])) {
+                .same => {},
+                .at_tolerance => refusals.add(error.Degenerate, self.atFinding(d, incidence.jointReach(p.tol, p.gaps.items[i], p.gaps.items[j]), .of(.vertex, j))),
+                .apart => refusals.add(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.vertex, j), .label = "a point one with two merged vertices that are not one with each other, apart by", .measured = d, .threshold = incidence.jointReach(p.tol, p.gaps.items[i], p.gaps.items[j]) }),
+            }
+        };
+        try refusals.settle(self.diag);
+        var best = same[0];
+        for (same[1..]) |i| {
+            if (margin(p, i, q, gap) > margin(p, best, q, gap)) best = i;
+        }
+        const best_margin = margin(p, best, q, gap);
+        for (same) |i| {
+            if (i != best and canonical.tieToRounding(p.tol, margin(p, i, q, gap), best_margin)) return self.atTolerance(vec.distance(p.points.items[i], q), vec.distance(p.points.items[best], q), .of(.vertex, i));
+        }
+        return best;
+    }
+
+    /// How far within its reach of merged vertex `i` point `q` with gap `gap` lies: the
+    /// reach (`incidence.jointReach`) less the distance, the exact measure of `oneOf`.
+    fn margin(p: *const Paves, i: u32, q: Vec3, gap: f64) f64 {
+        return incidence.jointReach(p.tol, p.gaps.items[i], gap) - vec.distance(p.points.items[i], q);
     }
 
     /// Of `points` (with `gaps`), each one's ball (`out[i]` for `points[i]`): the points
