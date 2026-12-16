@@ -1653,7 +1653,7 @@ fn expectSheet(body: *const Body, refusal: SheetRefusal, diag: *Diagnostics) !vo
 /// once each way), has no degenerate triangle, every face meshed, and whose volume is the
 /// exact one within the chords' share (the sides' quads run between the caps' chords); a
 /// refusal of the extrusion is clean.
-fn expectSolidMesh(sheet_body: *const Body, height: f64, diag: *Diagnostics) !void {
+pub fn expectSolidMesh(sheet_body: *const Body, height: f64, diag: *Diagnostics) !void {
     var solid = sweep.extrude(talloc.allocator(), sheet_body, .{ 0, 0, height }, .{}, diag) catch |err| {
         _ = try clean(err);
         return;
@@ -3701,6 +3701,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // triangle along both, refused in place, made mirrored (the feet on a side, not its
         // line, `pave.Filler.feetIn`)
         "solids 0 2 3 1 4 1 3 2 0 1 1 1 12 -2 4 1 1 6 3 1 3 1 5 3 2 3 4 3 4 4 3 4 3 5 14 3 7 0 1 1 8 0 2 4 3 0 0 1 3 2 0 4 3 4 1 3 0 4 1 2 0 4 2 2 1 3 2 7 2 14 12 0 1 0 0 3 1 4 0 3 3 2 6 13 3 2 1",
+        // kk (the locus session on d31792c1, run 14405): a sheet of two rings grown 2e-5 with
+        // bevels, shrunk 0.5 round and extruded; the shrunk sheet's arc ran up through its
+        // seam to its end on a line 2e-5 above the seam, and the overlap rules asked the
+        // seam onto the side's plane, the tolerance off it to rounding: refused
+        // `at_tolerance`, which the sweep's own rules, reading the run whole, had made (a
+        // run of arcs across smooth vertices is one edge, `planar_faces.crossings`)
+        "chain 2 8 4 1 5 4 5 4 2 3 2 0 2 6 4 0 3 1 4 4 2 1 3 0 2 4 4 3 6 4 4 3 5 3 5 6 2 0 2 1 1 2 1 4 4 3 4 4 1 1 10 2 9 3 6 1 16 -1 0 4 3 5",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

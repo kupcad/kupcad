@@ -22,6 +22,7 @@ const section = @import("boolean/section.zig");
 const Affine = @import("math/mat.zig").Affine;
 const test_moves = @import("test_moves.zig");
 const test_renumber = @import("test_renumber.zig");
+const test_reorder = @import("test_reorder.zig");
 const sketch_boolean = @import("sketch/boolean.zig");
 const sweep = @import("construct/sweep.zig");
 const solid_query = struct {
@@ -2449,6 +2450,48 @@ const KJ_CASES = [_]struct { shift: vec.Vec3, union_refused: ?diagnostics.Code }
     .{ .shift = .{ -3e-5, 0, 0 }, .union_refused = .edge_too_short },
     .{ .shift = .{ 0, 0, 1e-5 }, .union_refused = .edge_too_short },
 };
+/// Find kk (the locus session on d31792c1, run 14405): a sheet of two rings, the first's
+/// edge from (2, 3) to (2, 0) an arc of bulge 1 clockwise (`kkEdge`), grown `KK_GROW` with
+/// bevels (miter limit `KK_GROW_LIMIT`), shrunk `KK_SHRINK` with round joins (limit
+/// `KK_SHRINK_LIMIT`) and extruded `KK_HEIGHT`: the shrunk sheet's arc on the circle about
+/// (3.5, 1.5) runs up through its seam to its end on the line y = 1.50002, the
+/// intersection tolerance above the seam, the arc leaving the line square.
+const KK_RINGS = [2][]const Vec2{
+    &.{ .{ 4, 1 }, .{ 5, 4 }, .{ 5, 4 }, .{ 2, 3 }, .{ 2, 0 }, .{ 2, 6 }, .{ 4, 0 }, .{ 3, 1 } },
+    &.{ .{ 4, 4 }, .{ 3, 5 }, .{ 3, 5 }, .{ 6, 2 }, .{ 0, 2 }, .{ 1, 1 } },
+};
+/// The first ring's arc: the edge starting at this point, its bulge, clockwise.
+const KK_ARC_EDGE = 3;
+const KK_ARC_BULGE: f64 = 1;
+const KK_GROW: f64 = 2e-5;
+const KK_GROW_LIMIT: f64 = 1e-5;
+const KK_SHRINK: f64 = -0.5;
+const KK_SHRINK_LIMIT: f64 = 4;
+const KK_HEIGHT: f64 = 5;
+/// Find kk's family (`kkSheet`): a quarter disc about `KK_CENTRE` from its bottom up
+/// through its seam to a line across it, the line's height over the centre in intersection
+/// tolerances (the find's; within, past and either side of it to rounding and by a
+/// thousandth); of the find's radius and a small one; in each frame of `KK_TURNS`,
+/// `KK_SHIFTS` and mirrored or not, the seam at the line in place and mirrored in y alone;
+/// and reordered by each of `KK_REORDER_SEEDS`.
+const KK_CENTRE: Vec2 = .{ 3.5, 1.5 };
+const KK_RADII = [_]f64{ 1.6213403435596425, 0.5 };
+const KK_LINE_XSECTS = [_]f64{ 1, 0.75, 0.999, 1.001, 1.5, 3 };
+const KK_TURNS = [_]f64{ 0, std.math.pi / 2.0, std.math.pi / 4.0 };
+const KK_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
+const KK_REORDER_SEEDS = [_]u64{ 1, 2, 3 };
+/// The review of find kk's fix (`kkCrossingArc`): a unit disc's arc over a half turn from
+/// its start, in degrees, to its end, closed by its chord (the first clear of the seam at
+/// +x, the second through it), extruded `KK_HEIGHT`; a box's face through the arc's start
+/// across the disc, `KK_BOX` in size, meeting the arc again inside it.
+const KK_CROSSING_ARCS = [_][2]f64{ .{ 10, 350 }, .{ 200, 160 } };
+const KK_BOX: vec.Vec3 = .{ 4, 1, 3 };
+/// A unit disc's cap, its seams turned by each of `KK_SEAM_TURNS` about its centre, against
+/// a box's face across the circle's +x side `KK_CIRCLE_GAPS` intersection tolerances out
+/// (inside for a negative one), the box `KK_SIDE_BOX` in size.
+const KK_SEAM_TURNS = [_]f64{ 0, 0.3, std.math.pi / 2.0 };
+const KK_CIRCLE_GAPS = [_]f64{ 1, 0.5, 1.5, -0.5 };
+const KK_SIDE_BOX: vec.Vec3 = .{ 1, 4, 3 };
 
 /// Find kc (the locus_overlay session on 69e5705e, run 191437): three inputs of rings of
 /// lines and arcs (`KC_ARRANGEMENT`). Input 0's arcs about `KC_A_CENTRE` and `KC_B_CENTRE`
@@ -11095,4 +11138,194 @@ test "Fuzz solids: a box's edge along a sliver face's side, on it, a hair either
         defer for (&operands) |*body| body.deinit();
         try expectKjMirrored(&solids, &operands, &diag);
     }
+}
+
+/// An outline edge from `a` to `b`, an arc of `bulge` when given (the fuzzer's draw: the
+/// circle through both ends whose centre is that share of the half-chord off the chord's
+/// middle, to the left when positive), counter-clockwise when `ccw`.
+fn kkEdge(a: Vec2, b: Vec2, bulge: ?f64, ccw: bool) overlay_mod.InputEdge {
+    var e: overlay_mod.InputEdge = .{ .a = a, .b = b };
+    if (bulge) |share| {
+        const half = vec.scale2(vec.sub2(b, a), 0.5);
+        const c = vec.add2(vec.add2(a, half), vec.scale2(vec.perp2(half), share));
+        e.arc = .{ .c = c, .r = vec.distance2(a, c), .ccw = ccw };
+    }
+    return e;
+}
+
+/// Sheet `sheet_body` extruded `height`: made, its own rules passing it, and every check of
+/// the fuzzer's extrusion (`fuzz.expectSolidMesh`: the checker, the overlap rules, the mesh,
+/// the volume, the sections).
+fn expectKkSwept(sheet_body: *const Body, height: f64, diag: *Diagnostics) !void {
+    var solid = try sweep.extrude(talloc.allocator(), sheet_body, .{ 0, 0, height }, .{}, diag);
+    defer solid.deinit();
+    try solid_overlap.check(talloc.allocator(), &solid, .{}, diag);
+    try fuzz.expectSolidMesh(sheet_body, height, diag);
+}
+
+test "Fuzz chains: a sheet's arc through its seam to its end on a line the intersection tolerance above the seam, extruded, passes the overlap rules: the seam is no point of the cap asked onto the side's plane (find kk)" {
+    // The chain's sheet grown and shrunk as the find's, then its extrusion: refused
+    // `at_tolerance` by the plain rules (the seam 2e-5 under the line's side to rounding,
+    // and at its corner), while the sweep's own rules, which take the run across the seam
+    // whole, made it
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var first: [KK_RINGS[0].len]overlay_mod.InputEdge = undefined;
+    for (&first, 0..) |*e, k| e.* = kkEdge(KK_RINGS[0][k], KK_RINGS[0][(k + 1) % first.len], if (k == KK_ARC_EDGE) KK_ARC_BULGE else null, false);
+    var second: [KK_RINGS[1].len]overlay_mod.InputEdge = undefined;
+    for (&second, 0..) |*e, k| e.* = kkEdge(KK_RINGS[1][k], KK_RINGS[1][(k + 1) % second.len], null, false);
+    var given = try primitives.outlines(talloc.allocator(), tol, &.{ &first, &second }, &diag);
+    defer given.deinit();
+    var grown = try offset.offset(talloc.allocator(), &given, KK_GROW, .bevel, KK_GROW_LIMIT, .{}, &diag);
+    defer grown.deinit();
+    var shrunk = try offset.offset(talloc.allocator(), &grown, KK_SHRINK, .round, KK_SHRINK_LIMIT, .{}, &diag);
+    defer shrunk.deinit();
+    try expectSound(&shrunk, &diag);
+    try expectKkSwept(&shrunk, KK_HEIGHT, &diag);
+}
+
+/// Find kk's family's sheet (`KK_CENTRE` …): a quarter disc of radius `r`, from its bottom
+/// counter-clockwise up through the seam at +x to where it meets the line `line_xsects`
+/// intersection tolerances above the centre, back along the line to over the centre and
+/// down, each point turned `turn` about the origin after a mirror in x or y (`mirror`: 0
+/// none, 1 in x, 2 in y; an arc's sense with it) and shifted `shift`. Built in its frame,
+/// so its circle's seam is at +x there: at the line in place and mirrored in y.
+fn kkSheet(r: f64, line_xsects: f64, turn: f64, mirror: usize, shift: Vec2, diag: *Diagnostics) !Body {
+    const h = line_xsects * tol.xsect;
+    const c = KK_CENTRE;
+    const local = [3]Vec2{ .{ c[0], c[1] - r }, .{ c[0] + @sqrt(r * r - h * h), c[1] + h }, .{ c[0], c[1] + h } };
+    const Place = struct {
+        turn: f64,
+        mirror: usize,
+        shift: Vec2,
+        fn at(self: @This(), p: Vec2) Vec2 {
+            var q = p;
+            if (self.mirror == 1) q[0] = -q[0];
+            if (self.mirror == 2) q[1] = -q[1];
+            const cos = @cos(self.turn);
+            const sin = @sin(self.turn);
+            return vec.add2(.{ cos * q[0] - sin * q[1], sin * q[0] + cos * q[1] }, self.shift);
+        }
+    };
+    const place: Place = .{ .turn = turn, .mirror = mirror, .shift = shift };
+    const p = [3]Vec2{ place.at(local[0]), place.at(local[1]), place.at(local[2]) };
+    const centre = place.at(c);
+    const ring = [3]overlay_mod.InputEdge{
+        .{ .a = p[0], .b = p[1], .arc = .{ .c = centre, .r = r, .ccw = mirror == 0 } },
+        .{ .a = p[1], .b = p[2] },
+        .{ .a = p[2], .b = p[0] },
+    };
+    return primitives.outlines(talloc.allocator(), tol, &.{&ring}, diag);
+}
+
+test "Fuzz chains: a quarter disc's arc through its seam to a line within, at, either side of and past the intersection tolerance above the seam, extruded, is made and passes the overlap rules, turned, mirrored, far and reordered (find kk's family)" {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KK_RADII) |r| for (KK_LINE_XSECTS) |line| for (KK_TURNS) |turn| for (0..3) |mirror| for (KK_SHIFTS) |shift| {
+        errdefer std.debug.print("radius {d}, line {d} tolerances up, turned {d}, mirror {d}, shifted {any}\n", .{ r, line, turn, mirror, shift });
+        var sheet_body = try kkSheet(r, line, turn, mirror, shift, &diag);
+        defer sheet_body.deinit();
+        try expectSound(&sheet_body, &diag);
+        try expectKkSwept(&sheet_body, KK_HEIGHT, &diag);
+        // The seam at the line: the sheet reordered too
+        if (turn != 0 or mirror == 1) continue;
+        for (KK_REORDER_SEEDS) |seed| {
+            errdefer std.debug.print("reordered by seed {d}\n", .{seed});
+            var reordered = try test_reorder.sheet(talloc.allocator(), &sheet_body, seed);
+            defer reordered.deinit();
+            try expectKkSwept(&reordered, KK_HEIGHT, &diag);
+        }
+    };
+}
+
+/// The length of the pieces planar faces `fa` of `a` and `fb` of `b` share
+/// (`planar_faces.meet`, a point at a face's boundary to rounding taken for the boundary).
+fn kkShared(a: *const Body, fa: u32, b: *const Body, fb: u32, diag: *Diagnostics) !f64 {
+    const planar_faces = @import("intersect/planar_faces.zig");
+    const Smooth = @import("topology/smooth.zig").Smooth;
+    var smooth_a = try Smooth.init(talloc.allocator(), a);
+    defer smooth_a.deinit(talloc.allocator());
+    var smooth_b = try Smooth.init(talloc.allocator(), b);
+    defer smooth_b.deinit(talloc.allocator());
+    var pieces: std.ArrayList(planar_faces.Piece) = .empty;
+    defer pieces.deinit(talloc.allocator());
+    var band: planar_faces.Band = .{ .world = .boundary };
+    const relation = try planar_faces.meet(talloc.allocator(), a, &smooth_a, types.FaceIndex.of(fa), b, &smooth_b, types.FaceIndex.of(fb), tol, &band, &pieces, diag);
+    if (relation != .crossing) return 0;
+    var length: f64 = 0;
+    for (pieces.items) |piece| length += vec.distance(piece.a, piece.b);
+    return length;
+}
+
+/// A box `size` in size from corner `at`, moved by `move`.
+fn kkBox(size: vec.Vec3, at: vec.Vec3, move: *const Affine, diag: *Diagnostics) !Body {
+    var b = try primitives.box(talloc.allocator(), tol, size[0], size[1], size[2], false, diag);
+    defer b.deinit();
+    return transform.transform(talloc.allocator(), &b, &move.compose(&Affine.translate(at)), .{}, diag);
+}
+
+/// The unit disc's arc of `KK_CROSSING_ARCS` from `from` to `to` degrees closed by its
+/// chord, extruded `KK_HEIGHT` and moved by `move`.
+fn kkCrossingArc(from: f64, to: f64, move: *const Affine, diag: *Diagnostics) !Body {
+    const a: Vec2 = .{ @cos(std.math.degreesToRadians(from)), @sin(std.math.degreesToRadians(from)) };
+    const b: Vec2 = .{ @cos(std.math.degreesToRadians(to)), @sin(std.math.degreesToRadians(to)) };
+    const ring = [2]overlay_mod.InputEdge{ .{ .a = a, .b = b, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true } }, .{ .a = b, .b = a } };
+    var sheet_body = try primitives.outlines(talloc.allocator(), tol, &.{&ring}, diag);
+    defer sheet_body.deinit();
+    var solid = try sweep.extrude(talloc.allocator(), &sheet_body, .{ 0, 0, KK_HEIGHT }, .{}, diag);
+    defer solid.deinit();
+    return transform.transform(talloc.allocator(), &solid, move, .{}, diag);
+}
+
+test "Fuzz chains: a cap's arc over a half turn from a corner on a box's face across the disc meets the face again inside it, the run read across its seam or with none, in every frame (the review of find kk)" {
+    // An end of a curve on the plane was taken as where it meets the plane, the only place:
+    // right for a line, but a circle meets a plane twice, and the arc's second crossing,
+    // inside the box's face, was never asked. Before the fix the seam split one of these
+    // runs where the other had none; both met the face at their start alone
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KK_CROSSING_ARCS) |arc| for (MOVES, 0..) |move, m| {
+        errdefer std.debug.print("arc from {d}° to {d}°, move {d}\n", .{ arc[0], arc[1], m });
+        var disc = try kkCrossingArc(arc[0], arc[1], &move, &diag);
+        defer disc.deinit();
+        const start = std.math.degreesToRadians(arc[0]);
+        var box = try kkBox(KK_BOX, .{ -KK_BOX[0] / 2, @sin(start) - KK_BOX[1], -1 }, &move, &diag);
+        defer box.deinit();
+        const cap = solid_boolean.tests.facing(&disc, move.vector(.{ 0, 0, -1 }));
+        const face = solid_boolean.tests.facing(&box, move.vector(.{ 0, 1, 0 }));
+        // The chord across the disc from the arc's start to where it meets the face again
+        try testing.expectApproxEqAbs(2 * @abs(@cos(start)), try kkShared(&disc, cap, &box, face, &diag), 1e-6);
+    };
+}
+
+test "Fuzz chains: a disc's cap whose circle comes within, at, past or across the intersection tolerance of a box's face meets it alike wherever the circle's seams lie, one closed curve, in every frame (the review of find kk)" {
+    // Read piece by piece, the seam at +x a vertex asked onto the face's plane: refused at
+    // the tolerance to rounding, and a point piece within it, where the seams turned
+    // elsewhere met nothing; across the face, the two crossings either side of the seam
+    // were never asked, each half starting on the plane
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KK_CIRCLE_GAPS) |gap| for (MOVES, 0..) |move, m| {
+        var shared: ?f64 = null;
+        for (KK_SEAM_TURNS) |seam_turn| {
+            errdefer std.debug.print("{d} tolerances out, move {d}, seams turned {d}\n", .{ gap, m, seam_turn });
+            var disc0 = try primitives.circle(talloc.allocator(), tol, 1, &diag);
+            defer disc0.deinit();
+            var turned = try transform.transform(talloc.allocator(), &disc0, &Affine.rotate(vec.Z3, seam_turn), .{}, &diag);
+            defer turned.deinit();
+            var solid = try sweep.extrude(talloc.allocator(), &turned, .{ 0, 0, KK_HEIGHT }, .{}, &diag);
+            defer solid.deinit();
+            var disc = try transform.transform(talloc.allocator(), &solid, &move, .{}, &diag);
+            defer disc.deinit();
+            var box = try kkBox(KK_SIDE_BOX, .{ 1 + gap * tol.xsect, -KK_SIDE_BOX[1] / 2, -1 }, &move, &diag);
+            defer box.deinit();
+            const cap = solid_boolean.tests.facing(&disc, move.vector(.{ 0, 0, -1 }));
+            const face = solid_boolean.tests.facing(&box, move.vector(.{ -1, 0, 0 }));
+            const length = try kkShared(&disc, cap, &box, face, &diag);
+            if (shared) |want| try testing.expectApproxEqAbs(want, length, 1e-6) else shared = length;
+        }
+        // Across it, the chord between the two crossings; else nothing
+        const across = if (gap < 0) 2 * @sqrt(1 - (1 + gap * tol.xsect) * (1 + gap * tol.xsect)) else 0;
+        try testing.expectApproxEqAbs(across, shared.?, 1e-6);
+    };
 }

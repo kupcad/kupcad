@@ -100,17 +100,18 @@ fn rules(allocator: std.mem.Allocator, body: *const Body, index: *const index_mo
     const tol = options.tolerance orelse body.tol;
     var solids = try Solids.init(allocator, body, options, diag);
     defer solids.deinit(allocator);
+    // Runs of arcs taken whole by both rules (seams decide nothing)
+    var smooth = try Smooth.init(allocator, body);
+    defer smooth.deinit(allocator);
     // Curved edges lying on a face between its corners first: the faces' pairs read such
     // a face in the other's plane with no arc there for its own (`CurvedOnFace`)
     {
-        var smooth = try Smooth.init(allocator, body);
-        defer smooth.deinit(allocator);
         var faces: FacesAsked = .{ .allocator = allocator, .body = body, .reach = 2 * tol.xsect };
         defer faces.deinit();
         const rule: CurvedOnFace = .{ .body = body, .tol = tol, .diag = diag };
         try curvedBetweenCorners(allocator, body, index, &smooth, &faces, tol, &rule, diag);
     }
-    try facePairs(allocator, body, index, &solids, near, tol, options, diag);
+    try facePairs(allocator, body, index, &solids, &smooth, near, tol, options, diag);
     try shellCounts(allocator, body, options, diag);
 }
 
@@ -774,7 +775,7 @@ pub fn pointInside(allocator: std.mem.Allocator, body: *const Body, f: types.Fac
 
 /// The first rule over every pair of faces whose boxes overlap, in order of their items;
 /// `near` as `rules` takes it.
-fn facePairs(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, solids: *const Solids, near: bool, tol: Tolerance, options: diagnostics.Options, diag: *Diagnostics) Error!void {
+fn facePairs(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, solids: *const Solids, smooth: *const Smooth, near: bool, tol: Tolerance, options: diagnostics.Options, diag: *Diagnostics) Error!void {
     const Collect = struct {
         allocator: std.mem.Allocator,
         out: std.ArrayList([2]u32) = .empty,
@@ -820,7 +821,7 @@ fn facePairs(allocator: std.mem.Allocator, body: *const Body, index: *const inde
         const g = index.faces[pair[1]];
         if (planar_faces.frameOf(body, f) == null or planar_faces.frameOf(body, g) == null) continue;
         const mark = diagnostics.Refusals.mark(diag);
-        const finding = pairFinding(allocator, body, f, g, solids, near, tol, &pieces, diag) catch |err| {
+        const finding = pairFinding(allocator, body, f, g, solids, smooth, near, tol, &pieces, diag) catch |err| {
             try refusals.caught(diag, mark, err);
             continue;
         };
@@ -840,20 +841,20 @@ const Finding = enum { none, pinched, intersect };
 /// The finding of faces `f` and `g` (`pairIn`), a point at a face's boundary to rounding
 /// read in both worlds (`planar_faces.Band`): refused (`at_tolerance`) only where the two
 /// findings differ, the point then deciding the pair; where they agree, that finding.
-fn pairFinding(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g: types.FaceIndex, solids: *const Solids, near: bool, tol: Tolerance, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!Finding {
+fn pairFinding(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g: types.FaceIndex, solids: *const Solids, smooth: *const Smooth, near: bool, tol: Tolerance, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!Finding {
     var band: planar_faces.Band = .{ .world = .boundary };
-    const finding = try pairIn(allocator, body, f, g, solids, near, tol, &band, pieces, diag);
+    const finding = try pairIn(allocator, body, f, g, solids, smooth, near, tol, &band, pieces, diag);
     const met = band.met orelse return finding;
     var other: planar_faces.Band = .{ .world = .loops };
-    if (try pairIn(allocator, body, f, g, solids, near, tol, &other, pieces, diag) == finding) return finding;
+    if (try pairIn(allocator, body, f, g, solids, smooth, near, tol, &other, pieces, diag) == finding) return finding;
     return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(met.face)), .label = "a point on a face's boundary or not", .measured = met.comparison.measured, .threshold = met.comparison.limit });
 }
 
 /// The finding of faces `f` and `g` with a point at a face's boundary to rounding taken in
 /// `band`'s world; `pieces` scratch.
-fn pairIn(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g: types.FaceIndex, solids: *const Solids, near: bool, tol: Tolerance, band: *planar_faces.Band, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!Finding {
+fn pairIn(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g: types.FaceIndex, solids: *const Solids, smooth: *const Smooth, near: bool, tol: Tolerance, band: *planar_faces.Band, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!Finding {
     pieces.clearRetainingCapacity();
-    const relation = try planar_faces.meet(allocator, body, f, body, g, tol, band, pieces, diag);
+    const relation = try planar_faces.meet(allocator, body, smooth, f, body, smooth, g, tol, band, pieces, diag);
     const shell_f = body.face(f).shell;
     const shell_g = body.face(g).shell;
     switch (relation) {

@@ -83,13 +83,13 @@ pub const Smooth = struct {
         return self.arrivingAt(v) != NONE;
     }
 
-    /// The edge arriving at smooth vertex `v`, else `NONE`.
-    fn arrivingAt(self: *const Smooth, v: types.VertexIndex) u32 {
+    /// The edge arriving at smooth vertex `v`, else `NONE`: a run's previous edge.
+    pub fn arrivingAt(self: *const Smooth, v: types.VertexIndex) u32 {
         return if (self.arriving.len == 0) NONE else self.arriving[@backingInt(v)];
     }
 
-    /// The edge leaving smooth vertex `v`, else `NONE`.
-    fn leavingAt(self: *const Smooth, v: types.VertexIndex) u32 {
+    /// The edge leaving smooth vertex `v`, else `NONE`: a run's next edge.
+    pub fn leavingAt(self: *const Smooth, v: types.VertexIndex) u32 {
         return if (self.leaving.len == 0) NONE else self.leaving[@backingInt(v)];
     }
 

@@ -1743,7 +1743,22 @@ read; a curved operand the boolean refuses before, M5), and a smooth vertex none
 nearest or the vertices kept apart. The seam stays where D7 puts it. Taken for features,
 the extrusion and the revolution of that disc and triangle kept a short arc between the
 tip's upright or circle and the seam's, refused `edge_too_short` in place, mirrored in y
-and far out, and made mirrored in x and turned.
+and far out, and made mirrored in x and turned. The overlap rules' face pairs read the
+same run: where a face's boundary meets another face's plane (`planar_faces.crossings`,
+the owner) a run of arcs across smooth vertices bounding the face is one edge between
+its real vertices, asked once from its first edge (`Smooth.run`, as `overlap.nearest`
+takes it; a face split at a smooth vertex, a revolution's disc at its split angle, has
+a corner there, `runOn`), its real ends on the plane by `onPlaneOf` and the run's range
+lying in it or crossing it by `curvePlane`, a curve with an end on the plane asked for
+its other crossings too (a circle meets a plane twice; a root within the reach's step of
+that end is the end's); a whole circle, which has no real vertex, is one closed curve,
+lying in the plane by its reach (`liesIn`) or crossing it at its exact roots
+(`closedCrossings`); a smooth vertex is never asked onto a plane. Asked, a shrunk sheet's arc running up through its seam to its end on a line 2e-5
+above the seam, leaving the line square, extruded, put the seam the intersection
+tolerance under the side's plane to rounding and at the side's corner: the plain rules
+refused the extrusion `at_tolerance` where the sweep's own, which read the run whole,
+had made it, in place, mirrored in y and far out alone (find kk, the locus session on
+d31792c1; older, 91bd58a0 too).
 
 A run of arcs of one circle may lap itself: an arc given in two pieces, 270° and 127°
 about one centre, was joined at the smooth vertex between them into the arc from the

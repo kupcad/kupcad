@@ -2015,10 +2015,15 @@ test "degeneracy: a hull's edge across a box's floor, passing its corner within 
         .{ .world = .boundary, .starts = &.{ .{ 3, 3, 2 }, crossing } },
         .{ .world = .loops, .starts = &.{crossing} },
     };
+    const Smooth = @import("../topology/smooth.zig").Smooth;
+    var smooth_floor = try Smooth.init(talloc.allocator(), &floor);
+    defer smooth_floor.deinit(talloc.allocator());
+    var smooth_b = try Smooth.init(talloc.allocator(), &b);
+    defer smooth_b.deinit(talloc.allocator());
     for (worlds) |w| {
         var band: planar_faces.Band = .{ .world = w.world };
         pieces.clearRetainingCapacity();
-        try testing.expectEqual(planar_faces.Relation.crossing, try planar_faces.meet(talloc.allocator(), &floor, top, &b, side, tol, &band, &pieces, &diag));
+        try testing.expectEqual(planar_faces.Relation.crossing, try planar_faces.meet(talloc.allocator(), &floor, &smooth_floor, top, &b, &smooth_b, side, tol, &band, &pieces, &diag));
         try testing.expect(band.met != null);
         try testing.expectEqual(w.starts.len, pieces.items.len);
         for (pieces.items, w.starts, 0..) |piece, start, k| {

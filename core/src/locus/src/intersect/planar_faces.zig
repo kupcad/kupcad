@@ -28,6 +28,7 @@ const curve_surface = @import("curve_surface.zig");
 const incidence = @import("../geometry/incidence.zig");
 const canonical = @import("../geometry/canonical.zig");
 const overlay_mod = @import("../sketch/overlay.zig");
+const Smooth = @import("../topology/smooth.zig").Smooth;
 const Body = body_mod.Body;
 const Frame = geometry.Frame;
 const Plane = curve_surface.Plane;
@@ -459,15 +460,16 @@ pub const Along = struct {
 
 /// What planar faces `fa` of `a` and `fb` of `b` share, the pieces appended to `pieces`
 /// in order along the line, a point at a face's boundary to rounding taken in `band`'s
-/// world. Both faces must be planar.
-pub fn meet(allocator: std.mem.Allocator, a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceIndex, tol: Tolerance, band: *Band, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!Relation {
+/// world; `smooth_a` and `smooth_b` the bodies' smooth vertices (`crossings`). Both faces
+/// must be planar.
+pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smooth, fa: types.FaceIndex, b: *const Body, smooth_b: *const Smooth, fb: types.FaceIndex, tol: Tolerance, band: *Band, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!Relation {
     const frame_a = frameOf(a, fa) orelse return notPlanar(diag, fa);
     const frame_b = frameOf(b, fb) orelse return notPlanar(diag, fb);
     var marks: std.ArrayList(Mark) = .empty;
     defer marks.deinit(allocator);
     // Each face's boundary on the other's plane
-    const in_b = try crossings(allocator, a, fa, b, fb, planeOf(frame_b), tol, &marks, diag);
-    const in_a = try crossings(allocator, b, fb, a, fa, planeOf(frame_a), tol, &marks, diag);
+    const in_b = try crossings(allocator, a, smooth_a, fa, b, fb, planeOf(frame_b), tol, &marks, diag);
+    const in_a = try crossings(allocator, b, smooth_b, fb, a, fa, planeOf(frame_a), tol, &marks, diag);
     if (in_b or in_a) return .{ .coplanar = .{ .first = in_a, .second = in_b } };
     if (marks.items.len == 0) return .apart;
     const along = lineDirection(vec.normalized(vec.cross(frame_a.z, frame_b.z)) orelse return .apart);
@@ -598,17 +600,43 @@ pub fn outward(body: *const Body, f: types.FaceIndex) Vec3 {
 /// vertex's gap (`onPlaneOf`), as a boolean takes a vertex to lie on a face
 /// (`boolean/pave.zig`'s vertex–face): an edge leaving such a vertex at a shallow angle
 /// crosses the plane's exact line far from it, inside the other face, where the boolean,
-/// rightly, made no edge (the solids fuzzer, 2026-11-13).
-fn crossings(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, other: *const Body, g: types.FaceIndex, plane: Plane, tol: Tolerance, marks: *std.ArrayList(Mark), diag: *Diagnostics) Error!bool {
+/// rightly, made no edge (the solids fuzzer, 2026-11-13). A run of arcs across smooth
+/// vertices (`smooth`, `body`'s) bounding `f` is one edge between its real vertices
+/// (`runOn`, from its first edge; a whole circle, which has no real vertex, one closed
+/// curve, `closedCrossings`), as the nearest features take it (`query/overlap.zig`'s `arcItem`): a smooth
+/// vertex inside it is no feature and is never asked onto the plane (seams decide nothing). Asked, the seam a
+/// sweep split a cap's arc at, the arc's end 2e-5 along it on a side's plane and the arc
+/// leaving that plane square there, was the tolerance off the plane to rounding and refused
+/// `at_tolerance`, which the arc turned to put its seam elsewhere was not (find kk).
+fn crossings(allocator: std.mem.Allocator, body: *const Body, smooth: *const Smooth, f: types.FaceIndex, other: *const Body, g: types.FaceIndex, plane: Plane, tol: Tolerance, marks: *std.ArrayList(Mark), diag: *Diagnostics) Error!bool {
     var every_in = true;
     var any = false;
     var loops = traverse.Loops.init(body, f);
     while (loops.next() catch return corrupt(diag)) |l| {
         var it = traverse.Coedges.init(body, l);
         while (it.next() catch return corrupt(diag)) |c| {
-            const edge = body.edge(body.coedge(c).edge);
-            if (edge.flags.degenerate) continue;
+            const index = body.coedge(c).edge;
+            const own = body.edge(index);
+            if (own.flags.degenerate) continue;
             any = true;
+            // A whole circle bounding `f`, its pieces all joined at smooth vertices, is one
+            // closed curve with no real end, asked once, from its least piece
+            if (try wholeCircleOn(body, smooth, f, @backingInt(index))) |whole| {
+                if (whole.least != @backingInt(index)) continue;
+                if (try closedCrossings(allocator, body, own, whole.gap, plane, tol, marks, diag)) continue;
+                every_in = false;
+                continue;
+            }
+            // The run this edge is a piece of, asked once, from its first edge
+            const span: Smooth.Span = runOn(body, smooth, f, @backingInt(index)) orelse .{ .from = own.t0, .to = own.t1, .start = own.start, .end = own.end };
+            if (span.start != own.start) continue;
+            const edge: types.Edge = run: {
+                var whole = own.*;
+                whole.t0 = span.from;
+                whole.t1 = span.to;
+                whole.end = span.end;
+                break :run whole;
+            };
             const curve = body.geometry.curve(edge.curve);
             // Its ends on the plane by their own reach, as the paves put a vertex on a face:
             // the edge's reach is its larger end gap's, measured at its curve's ends, which
@@ -631,13 +659,26 @@ fn crossings(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex
             // 2.6e-5 off its other face's plane lay in it by its far end's gap of 7.4e-6,
             // and its two faces lay in one plane (the nightly, 2026-11-15: a hull's
             // ridge and a flat tetrahedron's intersection "lying on" its own face)
-            if (on[0] and on[1] and (curve == .line or (try curve_surface.curvePlane(curve, edge.t0, edge.t1, plane, edgeReach(body, edge, tol), on, diag)).lies_in)) continue;
+            if (curve == .line) {
+                if (on[0] and on[1]) continue;
+                every_in = false;
+                // An end on the plane is where the line meets it (once); else its crossing
+                if (on[0] or on[1]) continue;
+            }
+            // A curve with an end on the plane meets it there and may meet it again inside
+            // its range (a circle twice): its crossings by its reach, a root within the
+            // reach's step of an end on the plane that end's (`curvePlane`); with none on,
+            // its exact roots. An end on the plane said once, by its vertex. Left at the end,
+            // an arc over a half turn starting on a side's plane and crossing it again
+            // inside the side was read as meeting it at its start alone, and the seam the
+            // run is read across no longer split it there (the review of find kk)
+            const any_on = on[0] or on[1];
+            const crossed = try curve_surface.curvePlane(curve, edge.t0, edge.t1, plane, if (any_on) edgeReach(body, &edge, tol) else 0, on, diag);
+            if (crossed.lies_in and on[0] and on[1]) continue;
             every_in = false;
-            // An end on the plane is where the edge meets it (once); else its curve's
-            // crossings inside its range
-            if (on[0] or on[1]) continue;
-            const crossed = try curve_surface.curvePlane(curve, edge.t0, edge.t1, plane, 0, on, diag);
+            if (crossed.lies_in) continue;
             for (crossed.params()) |t| {
+                if ((on[0] and t == edge.t0) or (on[1] and t == edge.t1)) continue;
                 // A crossing within the zone of an end is that vertex, exactly
                 var mark: Mark = .{ .p = curve.eval(t), .gap = 0 };
                 for ([_]types.VertexIndex{ edge.start, edge.end }) |v| {
@@ -648,6 +689,71 @@ fn crossings(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex
         }
     }
     return any and every_in;
+}
+
+/// The run of arcs across smooth vertices edge `i` is a piece of (`Smooth.run`) where
+/// every edge of it bounds face `f`, else null. A face split at a smooth vertex (a
+/// revolution's disc at its split angle, the seam edge between its halves) turns there
+/// onto the split: that vertex is a corner of each half, and each half's arc its own.
+fn runOn(body: *const Body, smooth: *const Smooth, f: types.FaceIndex, i: u32) ?Smooth.Span {
+    const span = smooth.run(body, i) orelse return null;
+    var e = i;
+    while (body.edges.items[e].start != span.start) e = smooth.arrivingAt(body.edges.items[e].start);
+    while (true) {
+        const edge = body.edges.items[e];
+        if (!edgeBounds(body, &edge, f)) return null;
+        if (edge.end == span.end) return span;
+        e = smooth.leavingAt(edge.end);
+    }
+}
+
+/// A whole circle bounding face `f` (`wholeCircleOn`): its least piece, and the largest gap
+/// of its smooth vertices, the reach it lies in a plane by.
+const WholeCircle = struct { least: u32, gap: f64 };
+
+/// The whole circle edge `i` is a piece of, its pieces joined at smooth vertices around it
+/// (`Smooth.run` null for a run that closes), where every piece bounds face `f`; else null.
+fn wholeCircleOn(body: *const Body, smooth: *const Smooth, f: types.FaceIndex, i: u32) Error!?WholeCircle {
+    const first = body.edges.items[i];
+    if (first.curve.kind != .circle or !smooth.at(first.start) or smooth.run(body, i) != null) return null;
+    var whole: WholeCircle = .{ .least = i, .gap = 0 };
+    var e = i;
+    while (true) {
+        const edge = body.edges.items[e];
+        if (!edgeBounds(body, &edge, f)) return null;
+        whole.least = @min(whole.least, e);
+        whole.gap = @max(whole.gap, body.vertex(edge.start).gap);
+        e = smooth.leavingAt(edge.end);
+        if (e == i) return whole;
+        if (e == Smooth.NONE) return null;
+    }
+}
+
+/// Appends to `marks` where the whole circle `piece` is a piece of (`wholeCircleOn`, its
+/// smooth vertices reaching `gap`) meets `plane`: true when it lies in the plane within its
+/// reach (`curve_surface.liesIn`, at the reach to rounding refused, D27), else its exact
+/// crossings around the turn from the piece's start, none of them a vertex. Read piece by
+/// piece, a seam the intersection tolerance from the plane to rounding was refused onto it
+/// in the frame that put it there alone (the review of find kk).
+fn closedCrossings(allocator: std.mem.Allocator, body: *const Body, piece: *const types.Edge, gap: f64, plane: Plane, tol: Tolerance, marks: *std.ArrayList(Mark), diag: *Diagnostics) Error!bool {
+    const curve = body.geometry.curve(piece.curve);
+    const t0 = piece.t0;
+    const t1 = t0 + geometry.TWO_PI;
+    switch (try curve_surface.liesIn(curve, t0, t1, plane, incidence.reach(tol, gap), diag)) {
+        .same => return true,
+        .apart => {},
+        .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "a whole circle whose farthest point from a face's plane is the reach from it to within rounding: lying in it or crossing it, either could be computed", .measured = c.measured, .threshold = c.limit }),
+    }
+    const crossed = try curve_surface.curvePlane(curve, t0, t1, plane, 0, .{ false, false }, diag);
+    for (crossed.params()) |t| try marks.append(allocator, .{ .p = curve.eval(t), .gap = 0 });
+    return false;
+}
+
+/// Whether edge `edge` of `body` bounds face `f`: one of its coedges lies on a loop of it.
+fn edgeBounds(body: *const Body, edge: *const types.Edge, f: types.FaceIndex) bool {
+    if (edge.coedge == .none) return false;
+    const first = body.coedge(edge.coedge);
+    return body.loop(first.loop).face == f or (first.partner != .none and body.loop(body.coedge(first.partner).loop).face == f);
 }
 
 /// How near an edge a plane or a point with no gap must come to be on it: the
