@@ -2490,8 +2490,18 @@ importing only those before it, which the layering test holds):**
   result's faces about an edge where solids touch are ordered by what it decided
   (`pipeline.pairByWedges`): two neighbours about it parallel within the angular
   tolerance and on one side of it, each on the side of the other's operand its class
-  says (`pipeline.Sides`), two faces of one operand each on the side of the other its
-  corners lie on, the turn only where neither tells (ordered by the turn alone, a box's
+  says (`pipeline.Sides`), two faces of one operand along two copies of its edge there
+  (two of its solids touching along it) as the operand has them, each outside the other
+  (`pipeline.Sides.byOperandEdges`, the owner of that order; an operand is a valid solid,
+  and OCCT intersects no two sub-shapes of one argument; along one edge the edge does not
+  tell a knife's wedge of material from a crack's empty sliver, a V-notch's two sides,
+  and the corners decide), other faces of one operand each on the side of the
+  other its corners lie on, the turn only where neither tells (read by corners, a union's
+  edge from a hull's corner on a wall's top to the top's front edge, kept as a slit of the
+  top and as the hull's edge, the hull's bottom 0.0034 rad under the top about it, told
+  nothing, each face crossing the other's plane away from the edge, and the turn put the
+  bottom under the top in the union's next boolean, even with a box far from it: four
+  coedges, the session on 69e5705e, ki, 2026-12-16; ordered by the turn alone, a box's
   bottom 2e-5 over a hull's top, turned 1.8e-17 about their edge, came under it, and a
   hull's face at the angular tolerance to a box's top, turned 3.7e-3 against its corners,
   the other way: four coedges; the sessions on 4e969adf, ef, eg; read by corners alone, a

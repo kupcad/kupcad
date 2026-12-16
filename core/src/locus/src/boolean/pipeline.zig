@@ -612,6 +612,57 @@ pub const Sides = struct {
     classes: []const classify.Classified,
     keeps: []const select.Keep,
     face_fragment: []const u32,
+    /// Each vertex of the result as built: the merged vertex it is.
+    merged_of: []const u32,
+
+    /// The edge of its operand that use `u`'s piece runs along: the one edge of the
+    /// operand's face the use's fragment is a piece of with a pave block between the use's
+    /// merged ends; null where the face has none, or two (`pairByWedges`).
+    fn operandEdge(self: Sides, specs: []const sew.EdgeSpec, uses: []const Use, u: u32) ?types.EdgeIndex {
+        const fragment = self.fragments.items.items[self.face_fragment[uses[u].face]];
+        const body = self.paves.operands[fragment.operand];
+        const ends = [2]u32{ self.merged_of[@backingInt(specs[uses[u].spec].start)], self.merged_of[@backingInt(specs[uses[u].spec].end)] };
+        var found: ?types.EdgeIndex = null;
+        var loops = traverse.Loops.init(body, types.FaceIndex.of(fragment.face));
+        while (loops.next() catch return null) |l| {
+            var it = traverse.Coedges.init(body, l);
+            while (it.next() catch return null) |c| {
+                const e = body.coedge(c).edge;
+                if (found == e) continue;
+                const blocks = self.paves.edge_paves[fragment.operand][@backingInt(e)].items;
+                const holds = for (blocks[0 .. blocks.len - 1], blocks[1..]) |p, q| {
+                    if ((p.vertex == ends[0] and q.vertex == ends[1]) or (p.vertex == ends[1] and q.vertex == ends[0])) break true;
+                } else false;
+                if (!holds) continue;
+                if (found != null) return null;
+                found = e;
+            }
+        }
+        return found;
+    }
+
+    /// Whether the result's use `y` lies in front of its use `x`, two uses of faces of one
+    /// operand along two copies of one edge of it (two edges between the same two vertices
+    /// of it: two of its solids touching along the line), as the operand has them: each
+    /// face bounds its own solid and lies outside the other's, in front of it; flipped as
+    /// kept. Null for uses of two operands, not traced to such edges (`operandEdge`), or
+    /// along one edge: its two faces bound a knife's wedge of material between them, each
+    /// behind the other, or a crack's empty sliver, each in front, and the edge alone does
+    /// not tell which (their corners and classes do).
+    fn byOperandEdges(self: Sides, specs: []const sew.EdgeSpec, uses: []const Use, x: u32, y: u32) ?bool {
+        const i = self.face_fragment[uses[x].face];
+        const j = self.face_fragment[uses[y].face];
+        const operand = self.fragments.items.items[i].operand;
+        if (self.fragments.items.items[j].operand != operand) return null;
+        const ex = self.operandEdge(specs, uses, x) orelse return null;
+        const ey = self.operandEdge(specs, uses, y) orelse return null;
+        if (ex == ey) return null;
+        const body = self.paves.operands[operand];
+        const a = body.edge(ex);
+        const b = body.edge(ey);
+        if (!((a.start == b.start and a.end == b.end) or (a.start == b.end and a.end == b.start))) return null;
+        return self.keeps[i] != .flip;
+    }
 
     /// Whether the result's face `y` lies in front of its face `x` (on the side of `x`'s
     /// normal in the result), as the classification decided `y`'s fragment against `x`'s
@@ -743,7 +794,12 @@ fn assemble(allocator: std.mem.Allocator, paves: *const pave.Paves, fragments: *
     for (vertex_of, paves.reach.items) |v, reach| {
         if (v != .none) made.reach = @max(made.reach, reach);
     }
-    try pairTouching(allocator, &b.body, edge_specs.items, uses.items, normals.items, .{ .paves = paves, .fragments = fragments, .classes = classes, .keeps = keeps, .face_fragment = face_fragment.items }, diag);
+    const merged_of = try allocator.alloc(u32, b.body.vertices.items.len);
+    defer allocator.free(merged_of);
+    for (vertex_of, 0..) |v, m| {
+        if (v != .none) merged_of[@backingInt(v)] = @intCast(m);
+    }
+    try pairTouching(allocator, &b.body, edge_specs.items, uses.items, normals.items, .{ .paves = paves, .fragments = fragments, .classes = classes, .keeps = keeps, .face_fragment = face_fragment.items, .merged_of = merged_of }, diag);
 
     // The loops, now that the edges no longer move; each face's box in its plane record's frame
     const loop_specs = try allocator.alloc(sew.LoopSpec, loop_ranges.items.len);
@@ -2676,7 +2732,8 @@ fn pairEdge(allocator: std.mem.Allocator, body: *const Body, specs: []sew.EdgeSp
 /// leave the edge on one side of it are in the order the classification read them in
 /// (`sides`, null for the coverage test's bare uses): each on the side of the other's
 /// operand its class says, outside in front of the other's face and inside behind it
-/// (`Sides.inFront`), two faces of one operand by their corners (`classify.cornersSide`),
+/// (`Sides.inFront`), two faces of one operand along two copies of its edge there as the
+/// operand has them (`Sides.byOperandEdges`), else by their corners (`classify.cornersSide`),
 /// the turn between them only where neither tells a side. Their turn alone is noise: a
 /// box's bottom 2e-5 over a hull's top, tilted 1e-6 rad along the edge they touch along
 /// (the box's bottom edge, a chord of the top), turned about it by 1.8e-17, both read
@@ -2741,8 +2798,26 @@ fn pairByWedges(allocator: std.mem.Allocator, tol: Tolerance, specs: []sew.EdgeS
 
 /// Whether use `y` comes after use `x`, turning about `axis` (`pairByWedges`), where
 /// their faces are parallel within the angular tolerance and leave the edge on one side of
-/// it: by the side of `x` that `y`'s corners lie on, or of `y` that `x`'s do (the two
-/// agreeing where both tell one); null for faces not so, or whose corners tell no order.
+/// it: for two faces of one operand along two copies of its edge there, by those edges
+/// (`Sides.byOperandEdges`); else by the side of `x` that `y`'s corners lie on, or of `y`
+/// that `x`'s do (the two agreeing where both tell one); null for faces not so, or whose
+/// corners tell no order.
+///
+/// An operand's two faces along two copies of its edge (two edges between the same two of
+/// its vertices) are already ordered there by the operand, a valid solid: they bound two
+/// solids touching along it, each outside the other. Along one edge the edge does not
+/// tell a knife's wedge of material between the faces from a crack's empty sliver, and
+/// the corners decide as for any two faces (a V-notch 0.01 wide in a block, its two sides
+/// read behind each other as a wedge, took the notch's empty sliver for material in the
+/// block's intersection with a prism holding the notch: four coedges; the review of ki's
+/// first commit, 2026-12-16). Read again by their corners they tell nothing where each crosses
+/// the other's plane away from the edge, and their turn is noise: a union's edge from a
+/// hull's corner on a wall's top to the top's front edge, kept as a slit of the top and as
+/// the hull's edge, the hull's bottom 0.0034 rad under the top about it and crossing the
+/// top's plane past the wall's front, was ordered by that turn in the union's next
+/// boolean, even with a box far from it: four coedges, NotValid (the locus_solids session
+/// on 69e5705e, ki). OCCT intersects no two sub-shapes of one argument: an argument's
+/// edges where its own solids touch stay as it has them.
 fn parallelAfter(tol: Tolerance, sides: Sides, specs: []const sew.EdgeSpec, uses: []const Use, normals: []const Vec3, lo: u32, axis: Vec3, y: u32, x: u32) ?bool {
     const fx = uses[x].face;
     const fy = uses[y].face;
@@ -2753,6 +2828,10 @@ fn parallelAfter(tol: Tolerance, sides: Sides, specs: []const sew.EdgeSpec, uses
     // Turning on about the axis from a face turns toward its front
     const x_turns_front = vec.dot(vec.cross(axis, into_x), normals[fx]) > 0;
     const y_turns_front = vec.dot(vec.cross(axis, into_y), normals[fy]) > 0;
+    // Two faces of one operand along its own edges there, as the operand has them
+    if (sides.byOperandEdges(specs, uses, x, y)) |front| {
+        return if ((front == x_turns_front) == (front != y_turns_front)) front == x_turns_front else null;
+    }
     const by_y: ?bool = if (sides.inFront(fx, fy)) |front| front == x_turns_front else null;
     const by_x: ?bool = if (sides.inFront(fy, fx)) |front| front != y_turns_front else null;
     if (by_y != null and by_x != null and by_y.? != by_x.?) return null;

@@ -2258,6 +2258,66 @@ const KB_WALL_SHIFTS = [_]f64{ 0, -1e-6, 1e-6, -2e-5, 7e-5 };
 /// The renumbering seeds of find kb's family (`test_renumber.renumberedChecked`).
 const KB_SEEDS = [_]u64{ 1, 2, 3 };
 
+/// Find ki (the locus_solids session on 69e5705e, run 367014), its last step as the solids
+/// fuzzer drew it without the chain's first hull, which plays no part: the wall `KI_WALL`
+/// (at, from, to; a gap of `KI_GAP_XSECTS`) turned `KI_WALL_TURN` about z and nudged
+/// `KI_WALL_NUDGE` ∪ the hull of `KI_HULL` turned `KI_HULL_TURN` about `KI_HULL_AXIS`,
+/// scaled `KI_HULL_SCALE` and nudged `KI_HULL_NUDGE`, then that union with the plate
+/// `KI_PLATE` (a gap of `KI_GAP_XSECTS`) moved `KI_PLATE_MOVE` and nudged
+/// `KI_PLATE_NUDGE`. The hull's corner from (2, 2, 2) lies on the wall's top, 1.1e-4 in
+/// from its front edge, and the hull's edge from it down to that front edge lies in the
+/// top's plane: the union keeps it twice, as a slit of the top and as the hull's edge,
+/// the two solids touching along it. The hull's bottom face leaves it 0.0034 rad under
+/// the top's plane about it, within the angular tolerance, and crosses that plane past
+/// the wall's front.
+const KI_GAP_XSECTS: f64 = 2.1;
+const KI_WALL = [3]vec.Vec3{ .{ 3, 0, 0 }, .{ 1, 1, 0 }, .{ 2, 4, 2 } };
+const KI_WALL_TURN: f64 = TURN_AT_ANGLE;
+const KI_WALL_NUDGE: vec.Vec3 = .{ 2e-3, -2.0000000057041548e-5, 2e-5 };
+const KI_HULL = [_]vec.Vec3{ .{ 3, 1, 2 }, .{ 3, 1, 2 }, .{ 2, 2, 4 }, .{ 2, 2, 2 }, .{ 1, 2, 2 }, .{ 3, 4, 4 }, .{ 3, 0, 2 } };
+const KI_HULL_AXIS: vec.Vec3 = .{ 1, 2, 3 };
+const KI_HULL_TURN: f64 = TURN_AT_ANGLE;
+const KI_HULL_SCALE: vec.Vec3 = .{ 1, 0.5, 1 };
+const KI_HULL_NUDGE: vec.Vec3 = .{ 2e-3, -1e-5, 1.9999999943156075e-5 };
+const KI_PLATE = [3]vec.Vec3{ .{ 3, 2, 1 }, .{ 3, 1, 0 }, .{ 4, 4, 2 } };
+const KI_PLATE_MOVE: vec.Vec3 = .{ -0.5, 0, 0 };
+const KI_PLATE_NUDGE: vec.Vec3 = .{ 0, -1e-5, 1e-5 };
+/// A box far from find ki's union, which shares no point with it.
+const KI_FAR = [2]vec.Vec3{ .{ 10, 10, 10 }, .{ 11, 11, 11 } };
+/// Find ki's family: the hull's shift added to its nudge, with the step's outcome in place
+/// (null for every operation made). The corner on the top (the find), 5e-6 and 1e-5 over
+/// and under it (within the tolerance, the solids touching along the edge), 3e-5 over and
+/// under it (past the tolerance: a gap and an overlap under the minimum feature size,
+/// refused), 5e-5 nearer the top's front edge and 2e-4 farther in from it, 1e-5 past it
+/// (the edge's end on the front edge), and 1e-3 along it.
+const KI_CASES = [_]struct { shift: vec.Vec3, refused: ?diagnostics.Code }{
+    .{ .shift = .{ 0, 0, 0 }, .refused = null },
+    .{ .shift = .{ 0, 0, 5e-6 }, .refused = null },
+    .{ .shift = .{ 0, 0, -5e-6 }, .refused = null },
+    .{ .shift = .{ 0, 0, 1e-5 }, .refused = null },
+    .{ .shift = .{ 0, 0, -1e-5 }, .refused = null },
+    .{ .shift = .{ 0, 0, 3e-5 }, .refused = .below_feature_size },
+    .{ .shift = .{ 0, 0, -3e-5 }, .refused = .below_feature_size },
+    .{ .shift = .{ 0, -5e-5, 0 }, .refused = null },
+    .{ .shift = .{ 0, 2e-4, 0 }, .refused = null },
+    .{ .shift = .{ 0, -1.2e-4, 0 }, .refused = null },
+    .{ .shift = .{ 1e-3, 0, 0 }, .refused = null },
+};
+/// The review of find ki's first commit: the block `KI_BLOCK` (from, to) less the prism
+/// over the notch's bottom line `KI_NOTCH_LINE` (its ends) opening `KI_NOTCH_HALF` either
+/// side at `KI_NOTCH_TOP` over the line: a V-notch whose two sides, one edge of the
+/// block at its bottom, lie 0.005 rad off vertical, 0.01 apart, within the angular
+/// tolerance (a crack: the block's material outside both, the empty sliver between).
+/// With it, the prism on the same line whose faces fan out `KI_FAN` across and up (or
+/// down) from it, 45° to 135° about the line: up, holding the notch, the intersection is
+/// two lumps touching along the line; down, the difference leaves the notch's bottom a
+/// line the block touches itself along.
+const KI_BLOCK = [2]vec.Vec3{ .{ 0, 0, 0 }, .{ 4, 2, 2 } };
+const KI_NOTCH_LINE = [2]vec.Vec3{ .{ 2, -1, 1 }, .{ 2, 3, 1 } };
+const KI_NOTCH_TOP: f64 = 1.5;
+const KI_NOTCH_HALF: f64 = 0.005 * KI_NOTCH_TOP;
+const KI_FAN: f64 = 0.5;
+
 /// Find ka (the locus_solids session on aef0aa4f, run 306037), as the solids fuzzer drew
 /// its last step: the wall `KA_WALL` (a gap of `KA_GAP_XSECTS`) moved `KA_WALL_MOVE` and
 /// nudged `KA_WALL_NUDGE` ∪ the hull of `KA_HULL` moved `KA_HULL_MOVE` and nudged
@@ -9965,6 +10025,162 @@ test "Fuzz solids: a step under a union's face within, near and past the toleran
     }
 }
 
+/// `shape` placed as the solids fuzzer places a solid (`generatedBody`): turned `turn` about
+/// `axis` through the grid's middle, scaled by `scale`, moved by `move`, then nudged by
+/// `nudge`, one map composed in that order.
+fn kiPlaced(shape: *const Body, axis: vec.Vec3, turn: f64, scale: vec.Vec3, move: vec.Vec3, nudge: vec.Vec3, diag: *Diagnostics) !Body {
+    const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
+    var place = Affine.rotateAbout(middle, vec.normalized(axis).?, turn);
+    place = Affine.scaleBy(scale).compose(&place);
+    place = Affine.translate(move).compose(&place);
+    place = Affine.translate(nudge).compose(&place);
+    return transform.transform(talloc.allocator(), shape, &place, .{}, diag);
+}
+
+/// Find ki's operands (`KI_WALL` …), the hull moved `shift` more, every solid moved by
+/// `move` first: the wall ∪ the hull, made and sound, and the plate.
+fn kiOperands(shift: vec.Vec3, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    var wall_shape = try euWall(KI_WALL[0], KI_WALL[1], KI_WALL[2], KI_GAP_XSECTS, diag);
+    defer wall_shape.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &KI_HULL, diag);
+    defer hull_shape.deinit();
+    const gap: GapShape = .{ .kind = .plate, .at = KI_PLATE[0], .lo = KI_PLATE[1], .hi = KI_PLATE[2], .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, KI_GAP_XSECTS).? };
+    var plate_shape = try gap.build(tol, diag);
+    defer plate_shape.deinit();
+    var placed: [3]Body = undefined;
+    var count: usize = 0;
+    defer for (placed[0..count]) |*body| body.deinit();
+    placed[0] = try kiPlaced(&wall_shape, vec.Z3, KI_WALL_TURN, .{ 1, 1, 1 }, vec.ZERO3, KI_WALL_NUDGE, diag);
+    count += 1;
+    placed[1] = try kiPlaced(&hull_shape, KI_HULL_AXIS, KI_HULL_TURN, KI_HULL_SCALE, vec.ZERO3, vec.add(KI_HULL_NUDGE, shift), diag);
+    count += 1;
+    placed[2] = try euPlaced(&plate_shape, 0, null, KI_PLATE_MOVE, KI_PLATE_NUDGE, diag);
+    count += 1;
+    var moved: [3]Body = undefined;
+    var made: usize = 0;
+    defer for (moved[0..made]) |*body| body.deinit();
+    for (&placed, &moved) |*body, *out| {
+        out.* = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+        made += 1;
+    }
+    var joined = try solid_boolean.tests.sound(&moved[0], &moved[1], .@"union");
+    errdefer joined.deinit();
+    return .{ joined, try moved[2].clone(talloc.allocator()) };
+}
+
+test "Fuzz solids: a union's edge where its two solids touch, a slit of one's top and the other's edge, the other's face 0.0034 rad under the top about it, is one edge each in every boolean with a solid that does not reach it, either way round, renumbered and mirrored (find ki)" {
+    // (The wall ∪ the hull) with the plate, which lies far from the edge: the union keeps
+    // the hull's edge from its corner on the wall's top to the top's front edge twice, as a
+    // slit of the top and as the hull's edge between its bottom and its side (two solids
+    // touching along a line, an edge each). Every boolean of the union with another solid
+    // gathered the four uses of that edge again and ordered them about it: the top's and
+    // the hull's bottom, parallel within the angular tolerance, were two faces of one
+    // operand, read by their corners, which lie either side of the other's plane (the
+    // hull's bottom crosses the top's plane past the wall's front, the top runs on past
+    // the hull's), and left to their turn, the bottom 0.0034 rad under the top: four
+    // coedges (`edge_coedge_count`, NotValid), even against a box that shares no point
+    // with the union. Two faces of one operand along its own edges there are ordered as the
+    // operand has them (`pipeline.Sides.byOperandEdges`): along two copies, each outside the
+    // other's solid. Every operation made, against the plate and the far box, either way
+    // round, renumbered and mirrored
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var solids = try kiOperands(vec.ZERO3, &Affine.identity, &diag);
+    defer for (&solids) |*body| body.deinit();
+    for (try expectStepRenumbered(&solids[0], &solids[1], &diag)) |outcome| try testing.expect(outcome == .made);
+    try testing.expect(try booleanOutcome(&solids[1], &solids[0], .difference) == .made);
+    var far = try boxFrom(KI_FAR[0], KI_FAR[1], tol, &diag);
+    defer far.deinit();
+    for (try expectStepRenumbered(&solids[0], &far, &diag)) |outcome| try testing.expect(outcome == .made);
+    for ([_]*const Body{ &solids[1], &far }) |other| for (oracle.OPS) |op| {
+        errdefer std.debug.print("the {t}, mirrored\n", .{op});
+        var made = try solid_boolean.pipeline.boolean(talloc.allocator(), &solids[0], other, op, .{}, &diag, null);
+        defer made.deinit();
+        try oracle.expectMirrored(&solids[0], &.{.{ .other = other.*, .op = op }}, &made, SOLID_REACH, &diag);
+    };
+}
+
+test "Fuzz solids: a hull's corner on, over, under, beside and along a wall's top, its edge to the top's front edge in the top's plane, the union then with a plate that does not reach it, decided alike mirrored, turned, far, renumbered and either way round, never four coedges (find ki's family)" {
+    // Find ki's family: the hull shifted by each of `KI_CASES`, every solid moved by each
+    // of the moves, the step either way round and renumbered through the solids oracles (a
+    // boolean failing, not refused by design, fails them); mirrored and far as in place,
+    // turned made alike or refused; in place, as recorded
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KI_CASES) |case| {
+        errdefer std.debug.print("the hull shifted {any}\n", .{case.shift});
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var solids = try kiOperands(case.shift, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            outcomes[m] = try expectStepRenumbered(&solids[0], &solids[1], &diag);
+        }
+        try expectMovedAlike(&outcomes);
+        for (outcomes[0]) |outcome| {
+            if (case.refused) |code| try testing.expectEqual(BooleanOutcome{ .refused = code }, outcome) else try testing.expect(outcome == .made);
+        }
+    }
+}
+
+/// The review's notched block and prism (`KI_BLOCK` …), the prism fanning up from the
+/// notch's bottom line or down, both moved by `move`: the block made and sound, and the
+/// prism.
+fn kiNotchOperands(down: bool, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    var block = try boxFrom(KI_BLOCK[0], KI_BLOCK[1], tol, diag);
+    defer block.deinit();
+    var points: [2][6]vec.Vec3 = undefined;
+    const fan: f64 = if (down) -KI_FAN else KI_FAN;
+    for (KI_NOTCH_LINE, 0..) |p, k| {
+        points[0][3 * k ..][0..3].* = .{ p, vec.add(p, .{ -KI_NOTCH_HALF, 0, KI_NOTCH_TOP }), vec.add(p, .{ KI_NOTCH_HALF, 0, KI_NOTCH_TOP }) };
+        points[1][3 * k ..][0..3].* = .{ p, vec.add(p, .{ -KI_FAN, 0, fan }), vec.add(p, .{ KI_FAN, 0, fan }) };
+    }
+    var notch = try solid_hull.hull(talloc.allocator(), tol, &points[0], diag);
+    defer notch.deinit();
+    var prism = try solid_hull.hull(talloc.allocator(), tol, &points[1], diag);
+    defer prism.deinit();
+    var notched = try solid_boolean.tests.sound(&block, &notch, .difference);
+    defer notched.deinit();
+    var a = try transform.transform(talloc.allocator(), &notched, move, .{}, diag);
+    errdefer a.deinit();
+    return .{ a, try transform.transform(talloc.allocator(), &prism, move, .{}, diag) };
+}
+
+test "Fuzz solids: a V-notch's two sides, one edge of a block 0.01 rad apart about it, with a prism on the notch's bottom line holding the notch or under it, are ordered by their corners, the intersection made and the difference refused pinched, mirrored, turned, far, renumbered and either way round (the review of find ki's fix)" {
+    // The notch's sides are one edge of the block at the notch's bottom, within the
+    // angular tolerance of each other about it, the block's material outside both (a
+    // crack). Read as the two faces of one wedge of material, each behind the other, the
+    // two sides swapped about the line: the prism holding the notch, the intersection's
+    // two lumps touching along the line had four coedges there, and so had the difference
+    // with the prism under the line (`edge_coedge_count`, NotValid). One edge does not
+    // tell a knife's wedge from a crack's sliver: their corners do, the copies of an edge
+    // alone ordered by the operand (`pipeline.Sides.byOperandEdges`). Up: every operation
+    // made; down: the union and the intersection made, the difference refused `pinched`
+    // (the block touching itself along the line); every move, renumbered and either way
+    // round
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for ([_]bool{ false, true }) |down| {
+        errdefer std.debug.print("the prism {s}\n", .{if (down) "down" else "up"});
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var solids = try kiNotchOperands(down, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            outcomes[m] = try expectStepRenumbered(&solids[0], &solids[1], &diag);
+        }
+        try expectMovedAlike(&outcomes);
+        try testing.expect(outcomes[0][0] == .made);
+        try testing.expect(outcomes[0][1] == .made);
+        if (down) try testing.expectEqual(BooleanOutcome{ .refused = .pinched }, outcomes[0][2]) else try testing.expect(outcomes[0][2] == .made);
+    }
+}
 test "Fuzz overlay: two arcs and a line of one input crossing pairwise at three points a zone or two apart, each within the zone of the third curve, is one planar map labelled by its inputs (find kc)" {
     // Each piece from the arcs' crossing ends at the next crossing, on the other arc's
     // circle; read on their stored circles the two pieces, 2.3 zones long, left 0.44 rad

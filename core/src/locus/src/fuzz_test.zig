@@ -3681,6 +3681,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // the plate ran on into the tip (`unclassified`; a chord is in the face by its
         // loops through the merged vertices, `pave.Filler.ringHolds`)
         "solids 3 0 3 0 0 4 4 3 4 2 2 3 2 5 12 -2 13 3 3 1 8 2 0 4 1 2 2 2 3 2 2 1 0 0 2 3 4 0 1 2 3 1 0 2 2 3 0 2 2 0 10 6 3 9 0",
+        // ki (the locus_solids session on 69e5705e, run 367014): wall (a gap of 2.1
+        // tolerances) ∪ hull ∪ hull ∪ plate, the union's edge from the second hull's corner
+        // on the wall's top to the top's front edge kept twice (a slit of the top, the
+        // hull's edge), the hull's bottom 0.0034 rad under the top about it: the next
+        // boolean ordered the two faces of one operand by their turn, four coedges
+        // (`edge_coedge_count`; as the operand has them, `pipeline.Sides.byOperandEdges`)
+        "solids 3 1 3 3 1 2 0 1 4 0 0 2 0 2 5 13 12 7 7 3 3 1 8 1 0 0 3 3 4 2 0 1 1 4 4 3 3 1 3 1 2 2 1 0 3 3 0 0 3 8 2 7 1 7 10 0 3 1 7 3 1 2 3 1 2 2 2 4 2 2 2 1 2 2 3 4 4 3 0 2 0 3 5 0 1 0 1 13 6 9 7 0 2 3 0 3 3 3 4 2 1 4 1 0 2 2 -1 6 5 3 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
