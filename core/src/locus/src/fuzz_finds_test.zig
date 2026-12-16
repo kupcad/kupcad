@@ -2381,6 +2381,33 @@ const KG_CASES = [_]struct { xsects: f64, shift: vec.Vec3, union_refused: ?diagn
     .{ .xsects = 2.5, .shift = .{ 0, 0, 0 }, .union_refused = .edge_too_short },
     .{ .xsects = 2.1, .shift = .{ -2e-5, 5e-6, 0 }, .union_refused = null },
 };
+/// Find kg's narrow tips: the hull scaled `x_scale` in x (2 the find's), which narrows its
+/// faces' tips at the corner (their half-angle in plan atan(1 / `x_scale`), the corner
+/// itself unmoved), and shifted `shift` more, with each operation's outcome in place (null
+/// for made). Where the plate's corner edge crosses the tip, `past` from the corner (3e-5
+/// less the shift in x), the tip is 2·`past`/`x_scale` wide in plan: under twice the
+/// merged vertices' reach (2e-5), the merged vertices on its two edges may cross over and
+/// the loop through them fold. Such a tip is refused before any chord across it is read
+/// (`edge_too_short`, `below_feature_size`); a wider one has its chord read by
+/// `pave.Filler.ringHolds`. Probed 2026-12-16, the corner 2e-5 to 7e-5 past and shifted
+/// -1.5e-5 to 1e-5 across, x scale 3 to 8 under every move and 1.5 to 3.5 in place: none
+/// failed, and no loop `ringHolds` read was folded.
+const KG_TIP_CASES = [_]struct { x_scale: f64, shift: vec.Vec3, refused: [3]?diagnostics.Code }{
+    // 2e-5 wide (3e-5 past), 1.5e-5, 1e-5 (its middle on the corner) and 1.5e-5 6e-5
+    // past: refused
+    .{ .x_scale = 3, .shift = .{ 0, 0, 0 }, .refused = .{ .edge_too_short, .edge_too_short, .edge_too_short } },
+    .{ .x_scale = 4, .shift = .{ 0, 0, 0 }, .refused = .{ .edge_too_short, .edge_too_short, .edge_too_short } },
+    .{ .x_scale = 6, .shift = .{ 0, -1e-5, 0 }, .refused = .{ .below_feature_size, .below_feature_size, .below_feature_size } },
+    .{ .x_scale = 8, .shift = .{ -3e-5, 0, 0 }, .refused = .{ .edge_too_short, .edge_too_short, .edge_too_short } },
+    // 2.4e-5 to 4.7e-5 wide: the union's tip a sliver (twice the intersection's too),
+    // the widest made
+    .{ .x_scale = 2.5, .shift = .{ 0, 0, 0 }, .refused = .{ .sliver_face, null, null } },
+    .{ .x_scale = 2.75, .shift = .{ -5e-6, 0, 0 }, .refused = .{ .sliver_face, null, null } },
+    .{ .x_scale = 3, .shift = .{ -1e-5, 0, 0 }, .refused = .{ .sliver_face, null, null } },
+    .{ .x_scale = 3, .shift = .{ -3e-5, 5e-6, 0 }, .refused = .{ .sliver_face, .sliver_face, null } },
+    .{ .x_scale = 3.5, .shift = .{ -3e-5, 0, 0 }, .refused = .{ .sliver_face, .sliver_face, null } },
+    .{ .x_scale = 3, .shift = .{ -4e-5, 0, 0 }, .refused = .{ null, null, null } },
+};
 
 /// Find kc (the locus_overlay session on 69e5705e, run 191437): three inputs of rings of
 /// lines and arcs (`KC_ARRANGEMENT`). Input 0's arcs about `KC_A_CENTRE` and `KC_B_CENTRE`
@@ -10650,7 +10677,7 @@ test "Fuzz solids: a plate's corner edge across the tip of a hull's face, its en
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var solids = try kgOperands(KG_GAP_XSECTS, vec.ZERO3, &Affine.identity, &diag);
+    var solids = try kgOperands(KG_GAP_XSECTS, KG_HULL_SCALE, vec.ZERO3, &Affine.identity, &diag);
     defer for (&solids) |*body| body.deinit();
     const outcomes = try expectStepRenumbered(&solids[0], &solids[1], &diag);
     try testing.expectEqual(BooleanOutcome{ .refused = .sliver_face }, outcomes[0]);
@@ -10672,7 +10699,7 @@ test "Fuzz solids: a hull's corner past a plate's end near its corner edge, the 
         var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
         for (MOVES, 0..) |move, m| {
             errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
-            var solids = try kgOperands(case.xsects, case.shift, &move, &diag);
+            var solids = try kgOperands(case.xsects, KG_HULL_SCALE, case.shift, &move, &diag);
             defer for (&solids) |*body| body.deinit();
             outcomes[m] = try expectStepRenumbered(&solids[0], &solids[1], &diag);
         }
@@ -10682,8 +10709,9 @@ test "Fuzz solids: a hull's corner past a plate's end near its corner edge, the 
 }
 
 /// Find kg's operands (`KG_PLATE` …), the plate's gap `xsects` intersection tolerances and
-/// the hull moved `shift` more, both then moved by `move`: the plate and the hull.
-fn kgOperands(xsects: f64, shift: vec.Vec3, move: *const Affine, diag: *Diagnostics) ![2]Body {
+/// the hull scaled `hull_scale` (`KG_HULL_SCALE` the find's) and moved `shift` more, both
+/// then moved by `move`: the plate and the hull.
+fn kgOperands(xsects: f64, hull_scale: vec.Vec3, shift: vec.Vec3, move: *const Affine, diag: *Diagnostics) ![2]Body {
     const gap: GapShape = .{ .kind = .plate, .at = KG_PLATE[0], .lo = KG_PLATE[1], .hi = KG_PLATE[2], .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, xsects).? };
     var plate_shape = try gap.build(tol, diag);
     defer plate_shape.deinit();
@@ -10691,10 +10719,35 @@ fn kgOperands(xsects: f64, shift: vec.Vec3, move: *const Affine, diag: *Diagnost
     defer hull_shape.deinit();
     var placed = [2]Body{
         try euPlaced(&plate_shape, 0, null, KG_PLATE_MOVE, KG_PLATE_NUDGE, diag),
-        try euPlaced(&hull_shape, 0, KG_HULL_SCALE, vec.ZERO3, vec.add(KG_HULL_NUDGE, shift), diag),
+        try euPlaced(&hull_shape, 0, hull_scale, vec.ZERO3, vec.add(KG_HULL_NUDGE, shift), diag),
     };
     defer for (&placed) |*body| body.deinit();
     var plate = try transform.transform(talloc.allocator(), &placed[0], move, .{}, diag);
     errdefer plate.deinit();
     return .{ plate, try transform.transform(talloc.allocator(), &placed[1], move, .{}, diag) };
+}
+
+test "Fuzz solids: a hull's face's tip narrowed past a plate's corner edge, under and over twice the merged vertices' reach wide where the edge crosses it, refused or made alike mirrored, turned, far, renumbered and either way round, never unclassified (find kg's narrow tips)" {
+    // Find kg's narrow tips: the hull scaled and shifted each of `KG_TIP_CASES`, every solid
+    // moved by each of the moves, the step either way round and renumbered through the
+    // solids oracles; mirrored and far as in place, turned made alike or refused; in place,
+    // each operation as recorded
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KG_TIP_CASES) |case| {
+        errdefer std.debug.print("the hull scaled {d} in x, shifted {any}\n", .{ case.x_scale, case.shift });
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var solids = try kgOperands(KG_GAP_XSECTS, .{ case.x_scale, KG_HULL_SCALE[1], KG_HULL_SCALE[2] }, case.shift, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            outcomes[m] = try expectStepRenumbered(&solids[0], &solids[1], &diag);
+        }
+        try expectMovedAlike(&outcomes);
+        for (case.refused, outcomes[0]) |expected, outcome| {
+            if (expected) |code| try testing.expectEqual(BooleanOutcome{ .refused = code }, outcome) else try testing.expect(outcome == .made);
+        }
+    }
 }

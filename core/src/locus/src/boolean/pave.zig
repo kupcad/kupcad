@@ -2948,10 +2948,13 @@ const Filler = struct {
     /// the plate ran on past its end into the tip, inside by its seams on the plate's
     /// faces and outside by its component's (`unclassified`; the locus_solids smoke on
     /// 82c419e4, kg). A middle on the merged loops to rounding (`canonical.tieToRounding`,
-    /// alike in every placement) is on the face's boundary, no part of its inside: the piece
-    /// runs along the boundary there, not across the face, and is beside it, as the face's
-    /// own loops had it (a union's edge along another face's bottom edge in its plane, its
-    /// middle exactly on that edge, refused `below_feature_size` by `heldToPlane`, ka, kb).
+    /// alike in every placement) is on the face's boundary, no part of its inside, and the
+    /// piece is beside the face: both its ends and its middle on the merged loops, it runs
+    /// along the boundary there and cuts no fragment off the face, so it is no section
+    /// across it. Rounding decides "on", not the reach: the merged loops already carry the
+    /// vertices' reach, and a band about them would read a chord across a tip narrower
+    /// than it on the boundary (a union's edge along another face's bottom edge in its
+    /// plane stays refused `below_feature_size` by `heldToPlane`, ka, kb).
     fn ringHolds(self: *Filler, k: usize, f: types.FaceIndex, q: Vec3) Error!bool {
         const p = self.p;
         const operand = self.body(k);
