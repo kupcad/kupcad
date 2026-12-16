@@ -3673,6 +3673,14 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // given (each piece within the zone of its chord is read as its chord, kc's
         // `overlay.oneToZone`; the nesting's ray reads it so too, `overlay.readAsChord`)
         "chain 3 7 0 2 0 2 1 2 1 4 3 3 3 2 1 4 1 3 3 2 4 2 1 0 1 4 2 2 1 3 6 4 3 2 1 1 1 1 0 0 2 1 3 0 7 2 2 6 1 3 0 0 5 1 0 2 2 3 1 1 3 0 4 4 3 1 1 0 1 1 0 1 3 0 3 4 0 3 4 6 3 1 1 10 0 8",
+        // kg (a smoke session on 82c419e4, locus_solids, run 6822): plate (a gap of 2.1
+        // tolerances) ∪ hull, the tip of the hull's face 3e-5 past the plate's end across
+        // its corner edge, the edge's ends merged onto the tip's two edges, one 1.7e-5
+        // outside its edge in the face's plane: the chord's middle 1.4e-6 outside the
+        // face's own loops, the edge a section of neither face, and the hull's fragment over
+        // the plate ran on into the tip (`unclassified`; a chord is in the face by its
+        // loops through the merged vertices, `pave.Filler.ringHolds`)
+        "solids 3 0 3 0 0 4 4 3 4 2 2 3 2 5 12 -2 13 3 3 1 8 2 0 4 1 2 2 2 3 2 2 1 0 0 2 3 4 0 1 2 3 1 0 2 2 3 0 2 2 0 10 6 3 9 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

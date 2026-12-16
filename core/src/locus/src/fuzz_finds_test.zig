@@ -2290,6 +2290,38 @@ const KA_REFUSED_IN_PLACE = [KA_HULL_SHIFTS.len]bool{ true, true, false, true, t
 /// The renumberings' seeds (`test_renumber.renumberedChecked`) each case is asked again by.
 const KA_RENUMBER_SEEDS = [_]u64{ 1, 2, 3 };
 
+/// Find kg (the locus_solids smoke on 82c419e4, run 6822), as the solids fuzzer drew it: the
+/// plate `KG_PLATE` (a gap of `KG_GAP_XSECTS`) moved `KG_PLATE_MOVE` and nudged
+/// `KG_PLATE_NUDGE` ∪ the hull of `KG_HULL` scaled `KG_HULL_SCALE` and nudged
+/// `KG_HULL_NUDGE`. The hull's corner (-2e-5, 3.99999, 1.000005) lies 3e-5 past the plate's
+/// end (x = 1e-5) and 1e-5 inside its side (y = 3.99998), halfway up its 4.2e-5: the tip of
+/// the hull's face there crosses the plate's corner edge, whose ends merge onto the tip's
+/// two edges, one 1.7e-5 outside its edge in the face's plane.
+const KG_GAP_XSECTS: f64 = 2.1;
+const KG_PLATE = [3]vec.Vec3{ .{ 0, 4, 2 }, .{ 0, 3, 2 }, .{ 4, 4, 3 } };
+const KG_PLATE_MOVE: vec.Vec3 = .{ 0, 0, -1 };
+const KG_PLATE_NUDGE: vec.Vec3 = .{ 1e-5, -2.000000005684342e-5, 0 };
+const KG_HULL = [_]vec.Vec3{ .{ 2, 0, 4 }, .{ 1, 2, 2 }, .{ 2, 3, 2 }, .{ 2, 1, 0 }, .{ 0, 2, 3 }, .{ 4, 0, 1 }, .{ 2, 3, 1 }, .{ 0, 2, 2 } };
+const KG_HULL_SCALE: vec.Vec3 = .{ 2, 2, 0.5 };
+const KG_HULL_NUDGE: vec.Vec3 = .{ -1.9999999886313164e-5, -1e-5, 5e-6 };
+/// Find kg's family: the plate's gap (`GAP_XSECTS`, 2.1 the find's: 4.2e-5 thick, twice
+/// the tolerance and a tenth) and the hull's shift added to its nudge, with the union's
+/// outcome in place (null for made). The corner 3e-5 past the plate's end (the find), 2.5e-5
+/// (the find's neighbour, which failed alike), 3.5e-5 and 4e-5 (twice the tolerance) past
+/// it, 5e-6 across either way, and with the plate thinner (1.9, below twice the tolerance)
+/// and thicker (2.5); last, 5e-5 past the end and 5e-6 across, every operation made.
+const KG_CASES = [_]struct { xsects: f64, shift: vec.Vec3, union_refused: ?diagnostics.Code }{
+    .{ .xsects = 2.1, .shift = .{ 0, 0, 0 }, .union_refused = .sliver_face },
+    .{ .xsects = 2.1, .shift = .{ 5e-6, 0, 0 }, .union_refused = .sliver_face },
+    .{ .xsects = 2.1, .shift = .{ -5e-6, 0, 0 }, .union_refused = .edge_too_short },
+    .{ .xsects = 2.1, .shift = .{ -1e-5, 0, 0 }, .union_refused = .sliver_face },
+    .{ .xsects = 2.1, .shift = .{ 0, 5e-6, 0 }, .union_refused = .sliver_face },
+    .{ .xsects = 2.1, .shift = .{ 0, -5e-6, 0 }, .union_refused = .edge_too_short },
+    .{ .xsects = 1.9, .shift = .{ 0, 0, 0 }, .union_refused = .below_feature_size },
+    .{ .xsects = 2.5, .shift = .{ 0, 0, 0 }, .union_refused = .edge_too_short },
+    .{ .xsects = 2.1, .shift = .{ -2e-5, 5e-6, 0 }, .union_refused = null },
+};
+
 /// Find kc (the locus_overlay session on 69e5705e, run 191437): three inputs of rings of
 /// lines and arcs (`KC_ARRANGEMENT`). Input 0's arcs about `KC_A_CENTRE` and `KC_B_CENTRE`
 /// cross at `KC_CROSSING` (the overlay's vertex there), and its side from (1.5, 5.5) to
@@ -10384,4 +10416,69 @@ test "Fuzz overlay: a hole's ray passing between an arc bowing the zone from its
             try testing.expectError(error.ReadingsDiffer, nested);
         }
     };
+}
+
+test "Fuzz solids: a plate's corner edge across the tip of a hull's face, its ends merged onto the tip's two edges, one outside its edge in the face's plane, is in that face, either way round and renumbered (find kg)" {
+    // The plate ∪ the hull: the tip of the hull's face at its corner 3e-5 past the plate's
+    // end crosses the plate's corner edge, whose ends merge onto the tip's two edges, one
+    // 1.7e-5 outside its edge in the face's plane. The edge, a chord across the tip within
+    // reach of the face's boundary, was read beside the face by the face's own loops (its
+    // middle 1.4e-6 outside them), a section of neither face: the hull's fragment over the
+    // plate ran on past the plate's end into the tip, inside the plate by its seams on the
+    // plate's top, bottom and side and outside by its component's (`unclassified`,
+    // IntersectionFailed). A chord is in the face by the face's loops through the merged
+    // vertices the imprint cuts it along (`pave.Filler.ringHolds`): the union refused
+    // (`sliver_face`, the tip a sliver of the result), the intersection and the difference
+    // made, either way round and renumbered
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var solids = try kgOperands(KG_GAP_XSECTS, vec.ZERO3, &Affine.identity, &diag);
+    defer for (&solids) |*body| body.deinit();
+    const outcomes = try expectStepRenumbered(&solids[0], &solids[1], &diag);
+    try testing.expectEqual(BooleanOutcome{ .refused = .sliver_face }, outcomes[0]);
+    try testing.expect(outcomes[1] == .made);
+    try testing.expect(outcomes[2] == .made);
+}
+
+test "Fuzz solids: a hull's corner past a plate's end near its corner edge, the plate thinner and thicker than twice the tolerance and the corner moved along and across, decided alike mirrored, turned, far, renumbered and either way round, never unclassified (find kg's family)" {
+    // Find kg's family: the plate's gap and the hull's shift each of `KG_CASES`, every
+    // solid moved by each of the moves, the step either way round and renumbered through
+    // the solids oracles (a boolean failing, not refused by design, fails them); mirrored
+    // and far as in place, turned made alike or refused; in place, the union as recorded
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KG_CASES) |case| {
+        errdefer std.debug.print("the plate's gap {d}, the hull shifted {any}\n", .{ case.xsects, case.shift });
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var solids = try kgOperands(case.xsects, case.shift, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            outcomes[m] = try expectStepRenumbered(&solids[0], &solids[1], &diag);
+        }
+        try expectMovedAlike(&outcomes);
+        if (case.union_refused) |code| try testing.expectEqual(BooleanOutcome{ .refused = code }, outcomes[0][0]) else try testing.expect(outcomes[0][0] == .made);
+    }
+}
+
+/// Find kg's operands (`KG_PLATE` …), the plate's gap `xsects` intersection tolerances and
+/// the hull moved `shift` more, both then moved by `move`: the plate and the hull.
+fn kgOperands(xsects: f64, shift: vec.Vec3, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    const gap: GapShape = .{ .kind = .plate, .at = KG_PLATE[0], .lo = KG_PLATE[1], .hi = KG_PLATE[2], .xsects = std.mem.indexOfScalar(f64, &GAP_XSECTS, xsects).? };
+    var plate_shape = try gap.build(tol, diag);
+    defer plate_shape.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &KG_HULL, diag);
+    defer hull_shape.deinit();
+    var placed = [2]Body{
+        try euPlaced(&plate_shape, 0, null, KG_PLATE_MOVE, KG_PLATE_NUDGE, diag),
+        try euPlaced(&hull_shape, 0, KG_HULL_SCALE, vec.ZERO3, vec.add(KG_HULL_NUDGE, shift), diag),
+    };
+    defer for (&placed) |*body| body.deinit();
+    var plate = try transform.transform(talloc.allocator(), &placed[0], move, .{}, diag);
+    errdefer plate.deinit();
+    return .{ plate, try transform.transform(talloc.allocator(), &placed[1], move, .{}, diag) };
 }

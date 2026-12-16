@@ -2282,8 +2282,17 @@ importing only those before it, which the layering test holds):**
   reach of it that is no run of the boundary is a chord: across a sliver or a corner of
   the face, in it, or across a notch, beside it and no section of either face. The
   distance cannot tell which, so the face's loops do, by the chord's middle
-  (`pave.lies`, `in_face.byLoops`; OCCT's `IsValidBlockForFaces` classifies a block's
-  middle against each face, its band the edges' own tolerance). Every such chord was
+  (`pave.lies`; OCCT's `IsValidBlockForFaces` classifies a block's middle against each
+  face, its band the edges' own tolerance). The loops are the face's as the paves made
+  them, through the merged vertices on its edges, the ones the imprint cuts it along
+  (`pave.Filler.ringHolds`, the one owner of the reading; a middle on them to rounding is
+  on the boundary and the piece beside the face, `canonical.tieToRounding`), never the face's own edges, which a chord's merged ends lie up
+  to their reach off: a hull's face's tip 3e-5 past a plate's corner edge, the edge's
+  ends merged onto the tip's two edges, one 1.7e-5 outside its edge in the plane, had the
+  chord's middle 1.4e-6 outside the face's own loops; the edge was a section of neither
+  face, and the hull's fragment over the plate ran on into the tip, inside by its seams
+  on the plate and outside by its component's (`unclassified`; the locus_solids smoke on
+  82c419e4, kg, 2026-12-16). Every such chord was
   taken for one in the face: a hull's face 1.6 tolerances from the corner of a pocket's
   mouth cut the corner's three edges, the chord between its crossings of the mouth's two
   edges lay over the open mouth 1.5e-5 from one of them, and the piece of the hull's face

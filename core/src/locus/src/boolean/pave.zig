@@ -2871,9 +2871,11 @@ const Filler = struct {
     /// on no part of the face, within reach of the boundary at its middle: across a sliver
     /// or a corner of the face, in the face, or across a notch of it or out of the face,
     /// beside it. The distance cannot tell these apart, so the face's loops do, by the
-    /// piece's middle (`in_face.byLoops`, what places a point beyond reach of the boundary;
-    /// OCCT's `IsValidBlockForFaces` classifies a section block's middle against each face,
-    /// its band the edges' own tolerance).
+    /// piece's middle, the loops drawn through the merged vertices the imprint cuts the
+    /// face along (`ringHolds`; OCCT's `IsValidBlockForFaces` classifies a section block's
+    /// middle against each face, its band the edges' own tolerance). Not the face's own
+    /// edges, which the merged ends of a chord across a corner lie up to their reach off,
+    /// enough to put its middle outside them (kg, `ringHolds`).
     ///
     /// A piece with an end off the face was taken for one in it: a box's top edge, in one
     /// plane with a union's top, ran from the top's edge to where it crossed a hull's face
@@ -2918,7 +2920,7 @@ const Filler = struct {
                 if ((!on_boundary[0] and self.onFace(k, f, u)) or (!on_boundary[1] and self.onFace(k, f, w))) return .in;
                 const joined: Run = if (on_boundary[0] and on_boundary[1]) try self.alongBoundary(k, f, u, w, other) else .none;
                 if (joined == .along) return .along;
-                if (try in_face.byLoops(self.body(k), f, mid, try self.edgesOf(k, f), self.diag) != .outside) return .in;
+                if (try self.ringHolds(k, f, mid)) return .in;
                 // Beside the face, though its boundary keeps within reach of the piece all
                 // the way through a vertex off the other face: neither the piece nor the run
                 // is where the two meet, and the other face's section is left open there
@@ -2931,6 +2933,47 @@ const Filler = struct {
                 return .beside;
             },
         }
+    }
+
+    /// Whether point `q` of a chord's middle lies in face `f` of operand `k` as the paves
+    /// made it: inside the face's loops drawn through their merged vertices (each edge's
+    /// paves in order), in the face's plane, by their crossings. The imprint cuts the face
+    /// into fragments along those merged loops, so a chord is in the face, across a corner
+    /// or a sliver of it, or beside it, across a notch, by where they put it, never by the
+    /// face's own edges, which a merged vertex at an end of the chord lies up to its reach
+    /// off: a hull's face's tip 3.2e-5 past a plate's corner edge, the edge's ends merged
+    /// onto the tip's two edges, one of them 1.7e-5 outside its edge in the plane, had the
+    /// chord's middle 1.4e-6 outside the face's own loops; the chord, the face's section
+    /// with the plate's end, was imprinted on neither face and the hull's fragment over
+    /// the plate ran on past its end into the tip, inside by its seams on the plate's
+    /// faces and outside by its component's (`unclassified`; the locus_solids smoke on
+    /// 82c419e4, kg). A middle on the merged loops to rounding (`canonical.tieToRounding`,
+    /// alike in every placement) is on the face's boundary, no part of its inside: the piece
+    /// runs along the boundary there, not across the face, and is beside it, as the face's
+    /// own loops had it (a union's edge along another face's bottom edge in its plane, its
+    /// middle exactly on that edge, refused `below_feature_size` by `heldToPlane`, ka, kb).
+    fn ringHolds(self: *Filler, k: usize, f: types.FaceIndex, q: Vec3) Error!bool {
+        const p = self.p;
+        const operand = self.body(k);
+        const frame = planar_faces.frameOf(operand, f).?;
+        const at = planar_faces.flat(frame, q);
+        var inside = false;
+        var loops = traverse.Loops.init(operand, f);
+        while (loops.next() catch return corrupt(self.diag)) |l| {
+            var it = traverse.Coedges.init(operand, l);
+            while (it.next() catch return corrupt(self.diag)) |c| {
+                const list = p.edge_paves[k][@backingInt(operand.coedge(c).edge)].items;
+                for (list[0 .. list.len - 1], list[1..]) |x, y| {
+                    const a = planar_faces.flat(frame, p.point(x.vertex));
+                    const b = planar_faces.flat(frame, p.point(y.vertex));
+                    const d = incidence.segmentDistance2(a, b, at);
+                    if (canonical.tieToRounding(p.tol, d, 0)) return false;
+                    if ((a[1] > at[1]) == (b[1] > at[1])) continue;
+                    if (at[0] < a[0] + (at[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])) inside = !inside;
+                }
+            }
+        }
+        return inside;
     }
 
     /// How merged vertices `u` and `w` are joined along face `f`'s boundary (`Run`): by a
