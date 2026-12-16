@@ -587,7 +587,12 @@ hold the group; a group no member's record holds whole keeps each member's own, 
 shares a curve or a surface only by construction. A link at the tolerance to rounding
 between two groups, or a group's choice resting on a record that holds it only to rounding,
 is refused `at_tolerance` (D27), as the weld set refuses a pair at the radius that ends in
-two components. A set's records are kept as any other, and a later lookup of one at a time
+two components. That refusal is the placement's band (the member's own comparison); the
+tie rule's `largestBand` only says whether the choice rests on it, a record as near as the
+nearest to that band joining the tie were it taken (owner: `intern_set`'s `decideGroup`;
+two pieces, one's line holding the other's end at the zone exactly and 1e-8 farther than
+the nearest's: the tie's line clearly inside the zone, the nearest's clearly outside it,
+the inventory of 2026-12-16, item 4b). A set's records are kept as any other, and a later lookup of one at a time
 finds them; a set asks no record kept before it, so an extrusion asks its caps first, one at
 a time, as before (a strip swept askew, its rise 1.5 zones, had a side nearly in a cap's
 plane, which the cap took asked after it). Asked a piece at a time, a notch's two edges on
@@ -2604,7 +2609,16 @@ importing only those before it, which the layering test holds):**
   2026-12-10: a crossing on an edge with a pave on the group at its other end, its foot on
   the last box's side's top edge to rounding, was asked by none, and the tie's first
   operand's plane, 1e-9 rad off, took it the tolerance to rounding from the side, refused
-  by the result's overlap rules one way round and made the other); and a plane
+  by the result's overlap rules one way round and made the other), a foot measured placed
+  as the paves place a point in a face (owner: `in_face.placeWithin`, read by
+  `Provenance.brought` as by `pave.Filler.placedIn`: on the boundary within the
+  tolerance and the point's gap; against the face's own edges to rounding, a block's
+  corner in the strip a top's merged fragment reached 7e-7 past its own edge was apart,
+  the coplanar box's plane moved the top under it, and the union was refused
+  `below_feature_size` in every frame, the inventory of 2026-12-16, item 2; at the reach
+  to rounding refused only outside the loops, inside and on the boundary being one answer;
+  an operand's vertex read as its merged vertex, point and gap, as the paves read it: two
+  apexes merged near a top's edge each read outside it alone); and a plane
   taking a face the tolerance from a feature to within rounding (D27) is refused
   `at_tolerance` where, taken as keeping it apart, it would be chosen in place of the plane
   chosen (find gh, 2026-11-29: the crossing read outside the face in place and on its

@@ -222,4 +222,5 @@ test {
     _ = @import("fuzz_test.zig");
     _ = @import("fuzz_finds_test.zig");
     _ = @import("complexity_test.zig");
+    _ = @import("probes_inventory_test.zig");
 }

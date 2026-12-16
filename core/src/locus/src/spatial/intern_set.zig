@@ -858,7 +858,18 @@ fn Set(comptime Kind: type) type {
                 return .separate;
             };
             // A record holding the group only to rounding that may lie as near: which
-            // record the group takes hangs on that rounding
+            // record the group takes hangs on that rounding. The refusal is the
+            // placement's (D27): `at` is the member's own comparison, at this placement's
+            // band. `largestBand` (`tieToRounding`) only says whether the choice depends on
+            // it: taken as holding, the member would join the as-near set the D28 tie rule
+            // reads at that band (`canonical.nearestLine`, `PlaneKind.rank`) and the group
+            // would take the tie's record, kept apart the nearest's own. A line holding a
+            // piece's end at the zone exactly, its stray 1e-8 past the nearest's (which the
+            // placement tells apart clearly): clearly inside the zone the group took the
+            // tie's line through its ends, clearly outside the nearest member's, 3e-6
+            // apart in direction (the inventory of 2026-12-16, item 4b). Not to be decided
+            // at this placement's band alone: that would choose one of two records by a
+            // rounding.
             for (candidates.items) |c| switch (c.verdict) {
                 .at_tolerance => |at| if (c.stray - c.band <= best.stray or canonical.tieToRounding(tol, c.stray, best.stray)) return .{ .refused = at },
                 else => {},

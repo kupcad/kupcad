@@ -2254,7 +2254,10 @@ const Provenance = struct {
         }
         // The features that may come near: the vertices and edges within reach of the
         // plane or crossing it, found once, in order (a group of a faceted cap's every
-        // triangle, each a member, asks them all)
+        // triangle, each a member, asks them all). An operand's vertex is read as its merged
+        // vertex, its point and gap, as the paves place it (`pave.Filler.placedIn`): by its
+        // own, a vertex merged with the other operand's near a face's edge read outside the
+        // face where the paves put it on the boundary
         var near_vertices: [2]std.ArrayList(u32) = .{ .empty, .empty };
         var near_edges: [2]std.ArrayList(u32) = .{ .empty, .empty };
         defer for (&near_vertices, &near_edges) |*v, *e| {
@@ -2276,9 +2279,9 @@ const Provenance = struct {
             for (other.vertices.items, 0..) |v, vi| {
                 const m = p.vertex_of[k][vi];
                 if (v.tombstone or m == pave.NONE or on_group.isSet(m)) continue;
-                const q = other.point(types.VertexIndex.of(vi));
-                if (reachOf(target, q, target.height(q), incidence.reach(p.tol, v.gap)) == .apart) continue;
-                try near_vertices[k].append(p.allocator, @intCast(vi));
+                const q = p.point(m);
+                if (reachOf(target, q, target.height(q), incidence.reach(p.tol, p.gaps.items[m])) == .apart) continue;
+                try near_vertices[k].append(p.allocator, m);
             }
             edges: for (other.edges.items, 0..) |e, ei| {
                 if (e.flags.tombstone or e.flags.degenerate or e.coedge == .none or e.curve.kind != .line) continue;
@@ -2299,23 +2302,22 @@ const Provenance = struct {
             if (std.meta.eql(own.frame.origin, target.frame.origin) and std.meta.eql(own.frame.z, target.frame.z)) continue;
             const f = types.FaceIndex.of(g.face);
             for (near_crossings.items) |m| {
-                if (pressOf(g, try self.brought(body, f, own, target, p.point(m), incidence.reach(p.tol, p.gaps.items[m]), .measured, diag), &to_rounding)) |press| return press;
+                if (pressOf(g, try self.brought(body, f, own, target, p.point(m), p.gaps.items[m], .measured, diag), &to_rounding)) |press| return press;
             }
             for (p.operands, 0..) |other, k| {
-                for (near_vertices[k].items) |vi| {
-                    const v = other.vertices.items[vi];
-                    if (pressOf(g, try self.brought(body, f, own, target, other.point(types.VertexIndex.of(vi)), incidence.reach(p.tol, v.gap), .measured, diag), &to_rounding)) |press| return press;
+                for (near_vertices[k].items) |m| {
+                    if (pressOf(g, try self.brought(body, f, own, target, p.point(m), p.gaps.items[m], .measured, diag), &to_rounding)) |press| return press;
                 }
                 for (near_edges[k].items) |ei| {
                     const e = other.edges.items[ei];
                     const a = other.point(e.start);
                     const b = other.point(e.end);
-                    const reach = planar_faces.edgeReach(other, &e, p.tol);
+                    const gap = incidence.edgeGap(other.vertex(e.start).gap, other.vertex(e.end).gap);
                     const ha = target.height(a);
                     const hb = target.height(b);
                     // Where it crosses the plane, and where it crosses the face's boundary
                     if ((ha > 0) != (hb > 0)) {
-                        if (pressOf(g, try self.brought(body, f, own, target, vec.lerp(a, b, ha / (ha - hb)), reach, .measured, diag), &to_rounding)) |press| return press;
+                        if (pressOf(g, try self.brought(body, f, own, target, vec.lerp(a, b, ha / (ha - hb)), gap, .measured, diag), &to_rounding)) |press| return press;
                     }
                     var crossings = traverse.Loops.init(body, f);
                     while (crossings.next() catch return corrupt(diag)) |l| {
@@ -2323,7 +2325,7 @@ const Provenance = struct {
                         while (it.next() catch return corrupt(diag)) |c| {
                             const meets = crossingAlong(body.tol, own.frame, a, b, body.point(body.coedgeStart(c)), body.point(body.coedgeEnd(c)));
                             for (meets.at[0..meets.count]) |t| {
-                                if (pressOf(g, try self.brought(body, f, own, target, vec.lerp(a, b, t), reach, .boundary, diag), &to_rounding)) |press| return press;
+                                if (pressOf(g, try self.brought(body, f, own, target, vec.lerp(a, b, t), gap, .boundary, diag), &to_rounding)) |press| return press;
                             }
                         }
                     }
@@ -2368,31 +2370,52 @@ const Provenance = struct {
         return canonical.verdict(&.{canonical.Comparison.distance(@abs(height), reach, canonical.magnitude(&.{ q, target.frame.origin }))});
     }
 
-    /// Where `q`'s foot lies against a face, for `brought`: measured (`in_face.classify`),
+    /// Where `q`'s foot lies against a face, for `brought`: measured (`in_face.placeWithin`),
     /// or on its boundary by construction (where an edge crosses the face's boundary in
     /// its plane, `crossingAlong`).
     const Foot = enum { measured, boundary };
 
-    /// Whether `plane` brings point `q` within `reach` of face `f` (its foot in the face or
-    /// on its boundary) from farther than `reach` off the face's own plane `own`: the same,
-    /// apart, or at the tolerance where `q`'s height over `plane` is `reach` to rounding
-    /// (D27). A point where an edge crosses the face's boundary (`foot` `.boundary`) is on
-    /// it by construction: classified again, a corner edge of a plate crossing a hull's
-    /// edge exactly over the hull's face's boundary read outside the face in place and on
-    /// its boundary mirrored (find gh). A point's foot measured is over the face within
-    /// D27's band of its boundary, as a crossing on it is: a crossing on a box's top, its
-    /// foot on the side's top edge to rounding, read outside the side at no band, and the
-    /// tie's plane pressed the side to rounding one way round only (find iq).
-    fn brought(self: *Provenance, body: *const Body, f: types.FaceIndex, own: surfaces.Plane, target: surfaces.Plane, q: Vec3, reach: f64, foot: Foot, diag: *Diagnostics) Error!canonical.Verdict {
-        _ = self;
+    /// Whether `plane` brings point `q`, reaching `gap` beyond the intersection tolerance
+    /// (a vertex's gap, an edge's for a point on it; its reach `incidence.reach`), within
+    /// its reach of face `f` (its foot in the face or on its boundary) from farther than
+    /// its reach off the face's own plane `own`: the same, apart, or at the tolerance where
+    /// `q`'s height over `plane` is its reach to rounding, or its foot is the reach from the
+    /// face's boundary to rounding (D27). A point where an edge crosses the face's boundary
+    /// (`foot` `.boundary`) is on it by construction: classified again, a corner edge of a
+    /// plate crossing a hull's edge exactly over the hull's face's boundary read outside
+    /// the face in place and on its boundary mirrored (find gh).
+    ///
+    /// A foot measured is placed as the paves place a point in a face (`in_face.placeWithin`,
+    /// `pave.Filler.placedIn`: on the boundary within the tolerance and the point's gap of
+    /// an edge, the edge's gap with it, else by the loops), the one reading of a point in
+    /// a face the group's fragments were cut by. Read against the face's own edges to
+    /// rounding, a block's corner 1.5e-7 to 7e-7 outside a box's top, inside the strip
+    /// the top's merged fragment reaches past its own edge (its corner merged with a
+    /// coplanar box's 3e-6 away), was apart: the coplanar box's plane was taken unchecked,
+    /// the top moved under the block's corner, and the result's overlap rules refused it
+    /// below_feature_size in every frame (the inventory of 2026-12-16, item 2). Inside and
+    /// on the boundary are one answer here, so a foot at the reach to rounding is at the
+    /// tolerance only outside the loops (`in_face.byLoops`): taken whole, an apex inside a
+    /// top at the reach of its edge exactly refused a union made before. Before it,
+    /// at no band at all, a crossing on a box's top, its foot on the side's top edge to
+    /// rounding, read outside the side, and the tie's plane pressed the side to rounding
+    /// one way round only (find iq).
+    fn brought(self: *Provenance, body: *const Body, f: types.FaceIndex, own: surfaces.Plane, target: surfaces.Plane, q: Vec3, gap: f64, foot: Foot, diag: *Diagnostics) Error!canonical.Verdict {
+        const p = self.paves;
+        const reach = incidence.reach(p.tol, gap);
         const within = reachOf(target, q, target.height(q), reach);
         if (within == .apart or @abs(own.height(q)) <= reach) return .apart;
-        if (foot == .measured) {
-            const uv = in_face.uvOf(body, f, q);
-            const on_surface = body.geometry.surface(body.face(f).surface).eval(uv[0], uv[1]);
-            if (try in_face.classify(body, f, on_surface, uv, canonical.roundingAt(canonical.magnitude(&.{q})), diag) == .outside) return .apart;
-        }
-        return within;
+        if (foot == .boundary) return within;
+        const uv = in_face.uvOf(body, f, q);
+        const on_surface = body.geometry.surface(body.face(f).surface).eval(uv[0], uv[1]);
+        const in: canonical.Verdict = switch (try in_face.placeWithin(p.decide, body, f, on_surface, gap, null, diag)) {
+            .inside, .boundary => .same,
+            .outside => .apart,
+            // On the boundary or inside are one answer here: at the reach to rounding only
+            // a foot outside the loops hangs on the rounding
+            .at_tolerance => |c| if (try in_face.byLoops(body, f, on_surface, null, diag) == .inside) .same else .{ .at_tolerance = c },
+        };
+        return canonical.both(in, within);
     }
 
     /// Face `g`'s corners and the merged vertices on it, each its merged vertex with its gap
