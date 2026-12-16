@@ -3688,6 +3688,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // boolean ordered the two faces of one operand by their turn, four coedges
         // (`edge_coedge_count`; as the operand has them, `pipeline.Sides.byOperandEdges`)
         "solids 3 1 3 3 1 2 0 1 4 0 0 2 0 2 5 13 12 7 7 3 3 1 8 1 0 0 3 3 4 2 0 1 1 4 4 3 3 1 3 1 2 2 1 0 3 3 0 0 3 8 2 7 1 7 10 0 3 1 7 3 1 2 3 1 2 2 2 4 2 2 2 1 2 2 3 4 4 3 0 2 0 3 5 0 1 0 1 13 6 9 7 0 2 3 0 3 3 3 4 2 1 4 1 0 2 2 -1 6 5 3 0",
+        // kh (the locus_solids session on 69e5705e, run 238183): ((plate ∪ turned plate) −
+        // plate) ∪ plate, two bottoms 1.45e-12 apart one plane to rounding, the group given
+        // the first operand's plane; a turned plate's corner the tolerance under the group,
+        // on the result face's boundary by a merged edge's reach, clearly within one plane
+        // and at it to rounding of the other: made one way round, refused the other (a
+        // plane one to rounding but not exactly is the middle, `Provenance.middleOf`)
+        "solids 2 0 3 3 4 3 4 2 3 1 9 9 9 3 1 2 0 2 2 3 2 3 0 0 4 2 0 5 5 7 0 1 2 2 3 1 3 2 3 0 0 0 0 2 0 2 8 7 5 8 1 3 2 2 3 0 4 3 4 2 1 9 3 7 9 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

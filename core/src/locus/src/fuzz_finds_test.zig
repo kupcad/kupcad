@@ -8718,8 +8718,12 @@ test "Fuzz solids: a crossing apart from a coplanar group is asked when the tie 
     // edge has a pave on the group at the last box's bottom), and its foot lay on the
     // side's top edge to rounding, outside it at no band. A crossing apart from the group
     // is asked as a vertex, its foot over the face at D27's band: the first box's plane
-    // presses the side to rounding, and the tie takes the last box's plane either way
-    // round. The step either way round through the solids oracles, and the chain mirrored
+    // presses the side to rounding. The two sides are one plane to rounding but not
+    // exactly, so the group takes their middle (find kh, Leo 2026-12-16: a tie goes by
+    // geometry, never by the operands' order), which the first box's plane, pressing the
+    // side only to rounding, would move: refused `at_tolerance` either way round, where the
+    // first operand's plane had been kept apart and the last box's taken, made. The step
+    // either way round through the solids oracles, and the chain mirrored refused alike
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var solids = try iqSolids(IQ_LAST_TURN, 0, &Affine.identity, &diag);
@@ -8728,17 +8732,14 @@ test "Fuzz solids: a crossing apart from a coplanar group is asked when the tie 
     defer joined.deinit();
     const forward = try booleanOutcome(&joined, &solids[3], .@"union");
     const swapped = try booleanOutcome(&solids[3], &joined, .@"union");
-    try testing.expect(forward == .made);
+    try testing.expectEqual(BooleanOutcome{ .refused = .at_tolerance }, forward);
     try testing.expectEqualDeep(forward, swapped);
     _ = try expectStepEitherWay(&joined, &solids[3], &diag);
-    var result = try solid_boolean.tests.sound(&joined, &solids[3], .@"union");
-    defer result.deinit();
     const steps = [_]oracle.Step{
         .{ .other = solids[1], .op = .@"union" },
         .{ .other = solids[2], .op = .difference },
-        .{ .other = solids[3], .op = .@"union" },
     };
-    try oracle.expectMirrored(&solids[0], &steps, &result, SOLID_REACH, &diag);
+    try oracle.expectMirroredRefused(&solids[0], &steps, &solids[3], .@"union", &diag);
 }
 
 test "Fuzz solids: a crossing apart from a coplanar group the tie moves a face to, the group's planes turned less and more and the side shifted, decided alike turned, mirrored, far and either way round" {
@@ -10750,4 +10751,188 @@ test "Fuzz solids: a hull's face's tip narrowed past a plate's corner edge, unde
             if (expected) |code| try testing.expectEqual(BooleanOutcome{ .refused = code }, outcome) else try testing.expect(outcome == .made);
         }
     }
+}
+
+/// Find kh (the locus_solids session on 69e5705e, run 238183), as the solids fuzzer drew
+/// it, every plate at a zone of 1e-4 (`KH_ZONE`): ((A ∪ B) − C) ∪ E. A, the plate over
+/// `KH_A` moved `KH_A_MOVE` and nudged `KH_A_NUDGE`, its bottom 1.45e-12 under E's (the
+/// tolerance less D27's band at its size); B, over `KH_B` turned `KH_B_TURN` about x and
+/// nudged `KH_B_NUDGE`, its corner (2, 1.986, 3) under E's bottom by the tolerance; C, over
+/// `KH_C` turned a quarter about x, scaled `KH_C_SCALE` and nudged `KH_C_NUDGE`; E, over
+/// `KH_E` nudged `KH_E_NUDGE`, its side x = 2.0002 the tolerance from B's end.
+const KH_ZONE: f64 = 1e-4;
+const KH_A = [2]vec.Vec3{ .{ -98, 52, 3 }, .{ 52, 102, 4 } };
+const KH_A_MOVE: vec.Vec3 = .{ 0.5, 0, 0 };
+const KH_A_NUDGE: vec.Vec3 = .{ 0, 1.9999999855049283e-4, 1.9999999855049283e-4 };
+const KH_B = [2]vec.Vec3{ .{ -98, 2, 2 }, .{ 2, 52, 3 } };
+const KH_B_TURN: f64 = 0.014142253477512098;
+const KH_B_NUDGE: vec.Vec3 = .{ 0, 1e-4, 1e-4 };
+const KH_C = [2]vec.Vec3{ .{ 2, -48, 2 }, .{ 52, 52, 3 } };
+const KH_C_SCALE: vec.Vec3 = .{ 2, 0.5, 2 };
+const KH_C_NUDGE: vec.Vec3 = .{ -2e-4, 2e-4, 1e-4 };
+const KH_E = [2]vec.Vec3{ .{ 2, -98, 3 }, .{ 52, 102, 4 } };
+const KH_E_NUDGE: vec.Vec3 = .{ 1.9999999855049283e-4, 5e-5, 2e-4 };
+/// The family's z nudges of A (its bottom against E's at 3.0002): the find's, 1.45e-12
+/// under; 1e-11, 1e-9 and 1e-6 under (one plane to rounding, `canonical.largestBand`
+/// 1.4e-6); 1.45e-12 over; E's exactly; and null, no A at all ((B − C) ∪ E).
+const KH_A_LIFTS = [_]?f64{ KH_A_NUDGE[2], 2e-4 - 1e-11, 2e-4 - 1e-9, 2e-4 - 1e-6, 2e-4 + 1.45e-12, 2e-4, null };
+/// `KH_A_LIFTS`' union in place, either way round: made where the bottoms are one plane to
+/// rounding but not exactly (their middle plane, which holds B's corner clearly within
+/// the tolerance), refused `at_tolerance` where the group's plane is E's exactly (the
+/// corner the tolerance from it to rounding, on the result face's boundary).
+const KH_UNION_MADE = [KH_A_LIFTS.len]bool{ true, true, true, true, true, false, false };
+
+/// A plate over `box` at `KH_ZONE`, placed as the solids fuzzer places it: turned `turn`
+/// about x through the grid's middle, scaled by `scale`, moved by `move`, nudged by
+/// `nudge`.
+fn khPlate(box: [2]vec.Vec3, turn: f64, scale: ?vec.Vec3, move: vec.Vec3, nudge: vec.Vec3, diag: *Diagnostics) !Body {
+    var shape = try boxFrom(box[0], box[1], tolerance.Tolerance.fromZone(KH_ZONE), diag);
+    defer shape.deinit();
+    const middle: vec.Vec3 = @splat(@as(f64, @floatFromInt(SOLID_GRID)) / 2);
+    var place = Affine.translate(vec.ZERO3);
+    if (turn != 0) place = Affine.rotateAbout(middle, vec.X3, turn).compose(&place);
+    if (scale) |by| place = Affine.scaleBy(by).compose(&place);
+    place = Affine.translate(move).compose(&place);
+    place = Affine.translate(nudge).compose(&place);
+    return transform.transform(talloc.allocator(), &shape, &place, .{}, diag);
+}
+
+/// Find kh's last step, every plate moved by `move` once placed, A nudged `lift` in z (none
+/// without A): (A ∪ B) − C, made and sound, and E. The caller frees both.
+fn khOperands(lift: ?f64, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    var placed: [4]Body = undefined;
+    var count: usize = 0;
+    defer for (placed[0..count]) |*body| body.deinit();
+    placed[0] = try khPlate(KH_B, KH_B_TURN, null, vec.ZERO3, KH_B_NUDGE, diag);
+    count += 1;
+    placed[1] = try khPlate(KH_C, std.math.pi / 2.0, KH_C_SCALE, vec.ZERO3, KH_C_NUDGE, diag);
+    count += 1;
+    placed[2] = try khPlate(KH_E, 0, null, vec.ZERO3, KH_E_NUDGE, diag);
+    count += 1;
+    if (lift) |z| {
+        placed[3] = try khPlate(KH_A, 0, null, KH_A_MOVE, .{ KH_A_NUDGE[0], KH_A_NUDGE[1], z }, diag);
+        count += 1;
+    }
+    var moved: [4]Body = undefined;
+    var made: usize = 0;
+    defer for (moved[0..made]) |*body| body.deinit();
+    for (placed[0..count], moved[0..count]) |*body, *out| {
+        out.* = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+        made += 1;
+    }
+    var joined = if (lift != null) try solid_boolean.tests.sound(&moved[3], &moved[0], .@"union") else try moved[0].clone(talloc.allocator());
+    defer joined.deinit();
+    var cut = try solid_boolean.tests.sound(&joined, &moved[1], .difference);
+    errdefer cut.deinit();
+    return .{ cut, try moved[2].clone(talloc.allocator()) };
+}
+
+test "Fuzz solids: a coplanar group whose planes are one to rounding but not exactly takes their middle plane, not the first operand's, a corner the tolerance under the group made alike either way round (find kh)" {
+    // ((A ∪ B) − C) ∪ E: A's bottom and E's, 1.45e-12 apart, are one group the paves found
+    // in one plane, one plane to the rounding at the largest coordinate the tolerance takes
+    // (`canonical.largestBand`, 1.4e-6). The group took the first operand's plane: A's
+    // forward and E's the other way round. B's corner (2, 1.986, 3) lies the tolerance
+    // under E's bottom (2e-4 less 2.2e-17) and 1.45e-12 nearer A's, and on the result's
+    // bottom face's boundary within the reach of its edge to a merged crossing (gap 1e-4):
+    // the result's overlap rules found it clearly within the tolerance of A's plane, made,
+    // and at it to rounding of E's, refused (`at_tolerance`). A plane the operands' order
+    // chose moved the group past a reading decided at this placement's rounding. Planes
+    // one to rounding but not exactly take their middle (`Provenance.middleOf`; Leo,
+    // 2026-12-16): the corner 7.2e-13 within it, made either way round
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var solids = try khOperands(KH_A_NUDGE[2], &Affine.identity, &diag);
+    defer for (&solids) |*body| body.deinit();
+    const forward = try booleanOutcome(&solids[0], &solids[1], .@"union");
+    const swapped = try booleanOutcome(&solids[1], &solids[0], .@"union");
+    try testing.expect(forward == .made);
+    try testing.expectEqualDeep(forward, swapped);
+    const outcomes = try expectStepRenumbered(&solids[0], &solids[1], &diag);
+    for (outcomes) |outcome| try testing.expect(outcome == .made);
+    var result = try solid_boolean.tests.sound(&solids[0], &solids[1], .@"union");
+    defer result.deinit();
+    try oracle.expectMirrored(&solids[0], &.{.{ .other = solids[1], .op = .@"union" }}, &result, SOLID_REACH, &diag);
+}
+
+test "Fuzz solids: a coplanar group's bottoms nudged either side of the band, one plane to rounding, exactly and without the other, decided alike turned, mirrored, far, renumbered and either way round (find kh's family)" {
+    // Find kh's family: A's bottom nudged by each of `KH_A_LIFTS` (none: no A), every
+    // plate moved by each of the moves, the step either way round and renumbered through
+    // the solids oracles; mirrored as not, turned and far made alike or refused (D27); in
+    // place, the union made where the group's planes are one to rounding but not exactly
+    // (their middle) and refused `at_tolerance` where its plane is E's exactly
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KH_A_LIFTS, KH_UNION_MADE) |lift, made| {
+        errdefer std.debug.print("A's bottom nudged {?e}\n", .{lift});
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var solids = try khOperands(lift, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            outcomes[m] = try expectStepRenumbered(&solids[0], &solids[1], &diag);
+        }
+        try expectMovedAlike(&outcomes);
+        const union_outcome = outcomes[0][0];
+        if (made) try testing.expect(union_outcome == .made) else try testing.expectEqual(BooleanOutcome{ .refused = .at_tolerance }, union_outcome);
+    }
+}
+
+/// Find kh's review case: two boxes whose tops (and bottoms) are one plane, given by two
+/// records with one normal bitwise and origins at different corners, the plane tilted by
+/// a turn of `KH_TILTS` about `KH_TILT_AXIS`; the second box shifted by each of
+/// `KH_SHIFTS` along the plane. Whether the records are one plane exactly is the records'
+/// own (`Provenance.middleOf`), never a height read at the group's centroid, which is
+/// summed in the operands' order.
+const KH_FIRST = [2]vec.Vec3{ .{ 0, 0, 0 }, .{ 4, 4, 1 } };
+const KH_SECOND = [2]vec.Vec3{ .{ 0, 0, 0 }, .{ 4, 4, 1 } };
+const KH_TILT_AXIS: vec.Vec3 = .{ 1, 2, 3 };
+const KH_TILTS = [_]f64{ 0.3, std.math.pi / 4.0, 1e-6, TURN_AT_ANGLE };
+const KH_SHIFTS = [_]vec.Vec3{ .{ 2, 1, 0 }, .{ 1.5, 2.25, 0 }, .{ 3, 0.1, 0 }, .{ 0.7, 0.3, 0 } };
+
+/// The two boxes of the review case, the second shifted `shift`, both turned `tilt` about
+/// `KH_TILT_AXIS` through the grid's middle, then moved by `move`. The caller frees both.
+fn khTiltedOperands(tilt: f64, shift: vec.Vec3, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    var first_shape = try boxFrom(KH_FIRST[0], KH_FIRST[1], tol, diag);
+    defer first_shape.deinit();
+    var second_shape = try boxFrom(vec.add(KH_SECOND[0], shift), vec.add(KH_SECOND[1], shift), tol, diag);
+    defer second_shape.deinit();
+    const axis = vec.normalized(KH_TILT_AXIS).?;
+    var placed = [2]Body{
+        try placedAbout(&first_shape, axis, tilt, vec.ZERO3, vec.ZERO3, diag),
+        try placedAbout(&second_shape, axis, tilt, vec.ZERO3, vec.ZERO3, diag),
+    };
+    defer for (&placed) |*body| body.deinit();
+    var first = try transform.transform(talloc.allocator(), &placed[0], move, .{}, diag);
+    errdefer first.deinit();
+    return .{ first, try transform.transform(talloc.allocator(), &placed[1], move, .{}, diag) };
+}
+
+test "Fuzz solids: two records of one tilted plane with origins at different corners are one plane exactly or not alike either way round, two boxes' tops and bottoms, turned, mirrored, far and renumbered (find kh's review)" {
+    // Two boxes overlapping in one slab, their tops one group and their bottoms another,
+    // each pair two records of one plane (one normal bitwise, origins at the boxes' own
+    // corners). Exactness read as the height of the group's centroid over each record
+    // hung on the centroid's rounding, which the operands' order sums, so one order could
+    // take the first operand's plane and the other a middle plane, refused at a press in
+    // one order only (`Provenance.middleOf`). The step either way round and renumbered,
+    // every operation made alike in every frame
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KH_TILTS) |tilt| for (KH_SHIFTS) |shift| {
+        errdefer std.debug.print("tilted {e}, the second box shifted {any}\n", .{ tilt, shift });
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var solids = try khTiltedOperands(tilt, shift, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            outcomes[m] = try expectStepRenumbered(&solids[0], &solids[1], &diag);
+        }
+        try expectMovedAlike(&outcomes);
+        for (outcomes[0]) |outcome| try testing.expect(outcome == .made);
+    };
 }
