@@ -48,8 +48,11 @@ MODELS = {
         96 * 3,
     ),
     "drum": ("circle(r: 2).extrude(5)", 4, 1, PI * 4 * 5),
-    "ring": ("square(2, 3).translate(1, 0).revolve(segments: 64)", 8, 1, PI * (9 - 1) * 3),
-    "spun_cone": ("polygon([[0, 0], [2, 0], [0, 3]]).revolve(segments: 64)", 4, 1, PI * 4 * 3 / 3),
+    # A full turn's planar caps are one face each, bounded by whole circles, as the
+    # primitives' (2 cylinder halves + 2 annuli; Locus `sweep.planeWhole`)
+    "ring": ("square(2, 3).translate(1, 0).revolve(segments: 64)", 6, 1, PI * (9 - 1) * 3),
+    # 2 cone halves + 1 whole disc
+    "spun_cone": ("polygon([[0, 0], [2, 0], [0, 3]]).revolve(segments: 64)", 3, 1, PI * 4 * 3 / 3),
     "moved": ("cube(2, 3, 4).translate(1, 2, 3).rotate(30, 40, 50)", 6, 1, 24),
     # Two cubes overlapping at a corner: three faces of each notched, three of each whole
     "corner_union": ("cube(2, 2, 2) + cube(2, 2, 2).translate(1, 1, 1)", 12, 1, 8 + 8 - 1),
