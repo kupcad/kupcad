@@ -2425,8 +2425,9 @@ const Filler = struct {
     }
 
     /// The parameters in `band` of the segment from `a` to `b` whose feet on face `g`'s
-    /// plane lie in one of its triangles, as merged sorted spans, into `out`. A segment along
-    /// a triangle's side to rounding is in it: a box's edge along the side edge of a flat
+    /// plane lie in one of its triangles, as merged sorted spans, into `out`. A segment on a
+    /// triangle's side, on the side's line to rounding and between the side's ends, is in
+    /// it (past an end, outside: find kj): a box's edge along the side edge of a flat
     /// tetrahedron's bottom, within reach of its bottom and top over a third of its length,
     /// was refused in place and made in half the far moves, where the rounding put the edge
     /// outside the side (the audit of fixed numbers, 2026-11-22). A choice that refuses
@@ -2458,7 +2459,22 @@ const Filler = struct {
                 // coordinates' rounding of either sign moved whole, its span kept, cut or
                 // emptied by it. A segment leaving the side is cut where it leaves, exactly
                 const on = canonical.largestBand(p.tol) * vec.length(side);
-                if (@abs(at_a) <= on and @abs(at_b) <= on) continue;
+                if (@abs(at_a) <= on and @abs(at_b) <= on) {
+                    // On the side, not its line: between the side's ends, cut exactly where
+                    // the feet pass an end (OCCT's point on an edge within its parameter
+                    // range). Its line read whole, a box's edge leaving a sliver triangle's
+                    // corner along both sides 6e-5 rad apart, its feet past the corner 2e-3,
+                    // was in the triangle with the face's other diagonal and outside it
+                    // mirrored (find kj). Cut at the end, as a side crossing the segment
+                    // there cuts it: past the end by the band, the stretch ended 1.4e-7
+                    // past the corner with that diagonal and at it with the other, a
+                    // distance from where the faces meet that the triangulation chose
+                    const along_a = vec.dot(side, vec.sub(a, from));
+                    const along_b = vec.dot(side, vec.sub(b, from));
+                    span = clip(span, along_a, along_b - along_a);
+                    span = clip(span, vec.dot(side, side) - along_a, along_a - along_b);
+                    continue;
+                }
                 span = clip(span, at_a, at_b - at_a);
             }
             if (span[0] <= span[1]) try out.append(self.allocator, span);

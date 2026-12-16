@@ -1053,7 +1053,15 @@ tolerance and facing apart, away from where they meet (its stretch within reach 
 ending beyond that reach of their shared edge or vertex), is refused `below_feature_size`
 (`pave.knifeBlocks`; Leo, 2026-11-18: a hull's edge through a flat tetrahedron 2.1
 tolerances thick within the tolerance of its top and bottom 0.23 from its knife edge, no
-merged vertex there, the union pinched; find av). Two faces of the two operands parallel
+merged vertex there, the union pinched; find av). The block's stretch has its feet inside
+both faces, triangle by triangle: a segment on the line of a triangle's side to rounding
+(`canonical.largestBand`, wherever the model lies) is inside it between the side's ends,
+cut exactly where its feet pass an end, as a side crossing it there cuts it (find kj, the
+locus_solids session on 0a049116: a box's edge leaving a sliver face's corner along one
+long side, the diagonal 6e-5 rad from it, was read inside the sliver over its whole 2e-3
+past the corner, refused `below_feature_size`, and outside with the other diagonal
+mirrored, made; cut a band past the end, the stretch ended 1.4e-7 past the corner with one
+diagonal and at it with the other). Owner: `pave.Filler.feetIn`. Two faces of the two operands parallel
 within the angular tolerance and not in one plane meet along the line of the merged
 vertices both hold (their planes have no line of their own), which they do only within the
 tolerance of each other there (`pave.hingedWithin`, the difference of each vertex's heights

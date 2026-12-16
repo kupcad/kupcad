@@ -2409,6 +2409,47 @@ const KG_TIP_CASES = [_]struct { x_scale: f64, shift: vec.Vec3, refused: [3]?dia
     .{ .x_scale = 3, .shift = .{ -4e-5, 0, 0 }, .refused = .{ null, null, null } },
 };
 
+/// Find kj (the locus_solids session on 0a049116, run 191684), as the solids fuzzer drew
+/// it, at the zone of 1e-5: ((A ∪ W) ∪ H) with D. A, the box `KJ_A` moved `KJ_A_MOVE`
+/// and nudged `KJ_A_NUDGE`; W, the wall `KJ_WALL` (at, from, to; a gap of
+/// `KJ_GAP_XSECTS`) nudged `KJ_WALL_NUDGE`; H, the hull of `KJ_HULL` moved `KJ_HULL_MOVE`
+/// and nudged `KJ_HULL_NUDGE`; D, the box `KJ_D` nudged `KJ_D_NUDGE`. The union's face
+/// between A's top and W's side is a sliver 6e-5 wide from (2.99998, 2.998, 3) to
+/// (3.00004, 3.998, 3.000005), its two long sides 6e-5 rad apart, and D's top edge leaves
+/// the sliver's corner (2.99998, 3.998, 3) along one of them for 2e-3 past it, within the
+/// tolerance of the sliver's plane and of the face under it, which faces apart.
+const KJ_A = [2]vec.Vec3{ .{ 2, 1, 1 }, .{ 3, 4, 3 } };
+const KJ_A_MOVE: vec.Vec3 = .{ 0, -1e-15, 0 };
+const KJ_A_NUDGE: vec.Vec3 = .{ -2.000000005684342e-5, 0, -5e-6 };
+const KJ_GAP_XSECTS: f64 = 3;
+const KJ_WALL = [3]vec.Vec3{ .{ 3, 4, 4 }, .{ 2, 3, 3 }, .{ 3, 4, 4 } };
+const KJ_WALL_NUDGE: vec.Vec3 = .{ 1e-5, -2e-3, 5e-6 };
+const KJ_HULL = [_]vec.Vec3{ .{ 0, 2, 4 }, .{ 3, 0, 0 }, .{ 1, 3, 2 }, .{ 0, 4, 3 }, .{ 4, 1, 3 }, .{ 0, 4, 1 }, .{ 2, 0, 4 }, .{ 2, 2, 1 } };
+const KJ_HULL_MOVE: vec.Vec3 = .{ 0, 1, 0 };
+const KJ_HULL_NUDGE: vec.Vec3 = .{ 2e-5, 0, -2e-3 };
+const KJ_D = [2]vec.Vec3{ .{ 0, 1, 0 }, .{ 3, 4, 3 } };
+const KJ_D_NUDGE: vec.Vec3 = .{ -1e-5, 2e-3, 5e-6 };
+/// Find kj's family: D shifted by each, with the union's outcome in place (null for
+/// made). The find (D's side at x = 2.99999, merged onto the sliver's side at 2.99998);
+/// onto that side exactly; 1e-12 either side of the find; 5e-6 out (its top edge over
+/// the sliver); D's top 5e-6 lower (level with the sliver's corner) and 5e-4 and 1e-3
+/// back along y (its edge's block past the corner shorter), all made; 1e-5 out (the
+/// tolerance from A's side to rounding, `at_tolerance`); 3e-5 in (a piece of an edge
+/// shorter than the tolerance, `edge_too_short`) and D's top 1e-5 higher (likewise).
+const KJ_CASES = [_]struct { shift: vec.Vec3, union_refused: ?diagnostics.Code }{
+    .{ .shift = .{ 0, 0, 0 }, .union_refused = null },
+    .{ .shift = .{ -1e-5, 0, 0 }, .union_refused = null },
+    .{ .shift = .{ 1e-12, 0, 0 }, .union_refused = null },
+    .{ .shift = .{ -1e-12, 0, 0 }, .union_refused = null },
+    .{ .shift = .{ 5e-6, 0, 0 }, .union_refused = null },
+    .{ .shift = .{ 0, 0, -5e-6 }, .union_refused = null },
+    .{ .shift = .{ 0, -5e-4, 0 }, .union_refused = null },
+    .{ .shift = .{ 0, -1e-3, 0 }, .union_refused = null },
+    .{ .shift = .{ 1e-5, 0, 0 }, .union_refused = .at_tolerance },
+    .{ .shift = .{ -3e-5, 0, 0 }, .union_refused = .edge_too_short },
+    .{ .shift = .{ 0, 0, 1e-5 }, .union_refused = .edge_too_short },
+};
+
 /// Find kc (the locus_overlay session on 69e5705e, run 191437): three inputs of rings of
 /// lines and arcs (`KC_ARRANGEMENT`). Input 0's arcs about `KC_A_CENTRE` and `KC_B_CENTRE`
 /// cross at `KC_CROSSING` (the overlay's vertex there), and its side from (1.5, 5.5) to
@@ -10935,4 +10976,123 @@ test "Fuzz solids: two records of one tilted plane with origins at different cor
         try expectMovedAlike(&outcomes);
         for (outcomes[0]) |outcome| try testing.expect(outcome == .made);
     };
+}
+
+/// Find kj's chain, D shifted `shift`, every solid moved by `move` first: the box A, the
+/// wall W, the hull H and the box D. The caller frees all four.
+fn kjSolids(shift: vec.Vec3, move: *const Affine, diag: *Diagnostics) ![4]Body {
+    var a_shape = try boxFrom(KJ_A[0], KJ_A[1], tol, diag);
+    defer a_shape.deinit();
+    var wall_shape = try euWall(KJ_WALL[0], KJ_WALL[1], KJ_WALL[2], KJ_GAP_XSECTS, diag);
+    defer wall_shape.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &KJ_HULL, diag);
+    defer hull_shape.deinit();
+    var d_shape = try boxFrom(KJ_D[0], KJ_D[1], tol, diag);
+    defer d_shape.deinit();
+    var placed: [4]Body = undefined;
+    var count: usize = 0;
+    defer for (placed[0..count]) |*body| body.deinit();
+    placed[0] = try euPlaced(&a_shape, 0, .{ 1, 1, 1 }, KJ_A_MOVE, KJ_A_NUDGE, diag);
+    count += 1;
+    placed[1] = try euPlaced(&wall_shape, 0, null, vec.ZERO3, KJ_WALL_NUDGE, diag);
+    count += 1;
+    placed[2] = try euPlaced(&hull_shape, 0, null, KJ_HULL_MOVE, KJ_HULL_NUDGE, diag);
+    count += 1;
+    placed[3] = try euPlaced(&d_shape, 0, null, vec.ZERO3, vec.add(KJ_D_NUDGE, shift), diag);
+    count += 1;
+    var moved: [4]Body = undefined;
+    var made: usize = 0;
+    errdefer for (moved[0..made]) |*body| body.deinit();
+    for (&placed, &moved) |*body, *out| {
+        out.* = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+        made += 1;
+    }
+    return moved;
+}
+
+/// Find kj's last step from its chain (`kjSolids`): (A ∪ W) ∪ H, made and sound, and D.
+/// The caller frees both.
+fn kjOperands(solids: *const [4]Body) ![2]Body {
+    var joined = try solid_boolean.tests.sound(&solids[0], &solids[1], .@"union");
+    defer joined.deinit();
+    var first = try solid_boolean.tests.sound(&joined, &solids[2], .@"union");
+    errdefer first.deinit();
+    return .{ first, try solids[3].clone(talloc.allocator()) };
+}
+
+/// Find kj's chain as drawn, D shifted `shift`, mirrored in x = 0 as its last step is made
+/// or refused in place (`oracle.expectMirrored`, `oracle.expectMirroredRefused`).
+fn expectKjMirrored(solids: *const [4]Body, operands: *const [2]Body, diag: *Diagnostics) !void {
+    const steps = [_]oracle.Step{ .{ .other = solids[1], .op = .@"union" }, .{ .other = solids[2], .op = .@"union" } };
+    for (oracle.OPS) |op| {
+        errdefer std.debug.print("the {t} mirrored\n", .{op});
+        var made: ?Body = solid_boolean.pipeline.boolean(talloc.allocator(), &operands[0], &operands[1], op, .{}, diag, null) catch |err| blk: {
+            try oracle.clean(err);
+            break :blk null;
+        };
+        defer if (made) |*body| body.deinit();
+        const all = steps ++ [_]oracle.Step{.{ .other = solids[3], .op = op }};
+        if (made) |*result| {
+            try oracle.expectMirrored(&solids[0], &all, result, SOLID_REACH, diag);
+        } else try oracle.expectMirroredRefused(&solids[0], &steps, &solids[3], op, diag);
+        diag.clear();
+    }
+}
+
+test "Fuzz solids: a box's edge leaving a sliver face's corner along its side, 2e-3 past it within reach of the sliver and a face facing apart, is no stretch of the sliver, the union made alike mirrored, either way round and renumbered (find kj)" {
+    // ((A ∪ W) ∪ H) ∪ D: the knife pair's check (`pave.Filler.knifeBlocks`) asked where
+    // the block of D's top edge from the sliver's corner has its feet inside the sliver,
+    // triangle by triangle (`feetIn`). A segment along a triangle's side to rounding is
+    // inside it, and the block, on the line of the sliver's side past its end, was read
+    // inside the triangle whose other side at that corner, the diagonal, runs 6e-5 rad
+    // from it: its whole length, 2e-3 from where the two faces meet, refused
+    // (`below_feature_size`). Mirrored, the face's other diagonal left the corner a short
+    // side, which cut the block there, and the union was made (`MirrorMade`). On the side,
+    // not its line: the block's feet past the corner are outside, the union made in place,
+    // mirrored, either way round and renumbered
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var solids = try kjSolids(vec.ZERO3, &Affine.identity, &diag);
+    defer for (&solids) |*body| body.deinit();
+    var operands = try kjOperands(&solids);
+    defer for (&operands) |*body| body.deinit();
+    const outcomes = try expectStepRenumbered(&operands[0], &operands[1], &diag);
+    errdefer std.debug.print("in place: {any}\n", .{outcomes});
+    try testing.expect(outcomes[0] == .made);
+    try expectKjMirrored(&solids, &operands, &diag);
+}
+
+test "Fuzz solids: a box's edge along a sliver face's side, on it, a hair either side, over the sliver, clear of it, level with its top and above, and shorter past its corner, decided alike turned, mirrored, far, renumbered and either way round (find kj's family)" {
+    // Find kj's family: D shifted by each of `KJ_CASES`, every solid moved by each of the
+    // moves, the step either way round and renumbered through the solids oracles;
+    // mirrored as not, turned and far made alike or refused (D27); in place, the union as
+    // the case has it, and the chain mirrored as made or refused
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KJ_CASES) |case| {
+        errdefer std.debug.print("D shifted {any}\n", .{case.shift});
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var solids = try kjSolids(case.shift, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            var operands = try kjOperands(&solids);
+            defer for (&operands) |*body| body.deinit();
+            outcomes[m] = try expectStepRenumbered(&operands[0], &operands[1], &diag);
+        }
+        try expectMovedAlike(&outcomes);
+        errdefer std.debug.print("in place: {any}\n", .{outcomes[0]});
+        if (case.union_refused) |code| {
+            try testing.expectEqual(BooleanOutcome{ .refused = code }, outcomes[0][0]);
+        } else try testing.expect(outcomes[0][0] == .made);
+        var solids = try kjSolids(case.shift, &Affine.identity, &diag);
+        defer for (&solids) |*body| body.deinit();
+        var operands = try kjOperands(&solids);
+        defer for (&operands) |*body| body.deinit();
+        try expectKjMirrored(&solids, &operands, &diag);
+    }
 }

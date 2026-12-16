@@ -3695,6 +3695,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // and at it to rounding of the other: made one way round, refused the other (a
         // plane one to rounding but not exactly is the middle, `Provenance.middleOf`)
         "solids 2 0 3 3 4 3 4 2 3 1 9 9 9 3 1 2 0 2 2 3 2 3 0 0 4 2 0 5 5 7 0 1 2 2 3 1 3 2 3 0 0 0 0 2 0 2 8 7 5 8 1 3 2 2 3 0 4 3 4 2 1 9 3 7 9 1",
+        // kj (the locus_solids session on 0a049116, run 191684): ((box ∪ gapped wall) ∪
+        // hull) with a box whose top edge leaves a sliver face's corner along its side, the
+        // sliver's diagonal 6e-5 rad from it: read inside the sliver past the corner by the
+        // triangle along both, refused in place, made mirrored (the feet on a side, not its
+        // line, `pave.Filler.feetIn`)
+        "solids 0 2 3 1 4 1 3 2 0 1 1 1 12 -2 4 1 1 6 3 1 3 1 5 3 2 3 4 3 4 4 3 4 3 5 14 3 7 0 1 1 8 0 2 4 3 0 0 1 3 2 0 4 3 4 1 3 0 4 1 2 0 4 2 2 1 3 2 7 2 14 12 0 1 0 0 3 1 4 0 3 3 2 6 13 3 2 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
