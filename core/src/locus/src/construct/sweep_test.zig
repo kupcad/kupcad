@@ -93,10 +93,17 @@ const LOW_HEIGHT: f64 = 1.5e-5;
 const AXIS_ZONES = [_]f64{ 0.99, 1, 1.01 };
 /// What each decision gives within the zone and past it: a pole or a hole (the faces), a
 /// plane or a cone, a cylinder or a cone (the cone's faces, two spans), a full turn or a
-/// wedge refused.
-const AXIS_FACES_WITHIN = 6;
-const AXIS_FACES_PAST = 8;
+/// wedge refused. A full turn's plane is one face, bounded by whole circles
+/// (`sweep.planeWhole`), a curved face two spans: the side's pole a cylinder of two and two
+/// discs, its hole two cylinders of two each and two annuli.
+const AXIS_FACES_WITHIN = 4;
+const AXIS_FACES_PAST = 6;
 const AXIS_CONES_PAST = 2;
+/// The bottom across the axis: within the zone a plane, the solid two cylinders of two
+/// spans and two annuli; past it a cone of two spans in its place, the top the only plane,
+/// one face, so one face more than the side's hole, by the geometry, in every frame.
+const AXIS_ACROSS_FACES_WITHIN = 6;
+const AXIS_ACROSS_FACES_PAST = 7;
 /// How near a moved solid's volume comes to its base's (in place, or far out): the
 /// rounding of the moves, where a plane through the other end of a line 0.99 zones up
 /// changed it by 9e-6 of itself.
@@ -392,7 +399,8 @@ fn stoodUp(sketch: *const Body, diag: *Diagnostics) !Body {
 test "revolve: a square off the axis is a ring, on the axis a cylinder, a triangle a cone, a circle a torus" {
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    // A ring: two cylinders and two annuli, each in two halves
+    // A ring: two cylinders, each in two halves, and two annuli, each one face bounded by
+    // two whole circles (a plane has no period: `sweep.planeWhole`)
     var sq = try primitives.square(talloc.allocator(), tol, 2, 3, false, &diag);
     defer sq.deinit();
     const transform = @import("transform.zig");
@@ -403,7 +411,7 @@ test "revolve: a square off the axis is a ring, on the axis a cylinder, a triang
     defer profile.deinit();
     var ring = try revolved(&profile, 2.0 * std.math.pi, &diag);
     defer ring.deinit();
-    try expectCounts(&ring, 8, 16, 8, 8);
+    try expectCounts(&ring, 8, 12, 6, 8);
     try expectValid(&ring);
     const rb = try bbox.bodyBounds(&ring);
     try expectVec(.{ -3, -3, 0 }, rb.min, 1e-12);
@@ -411,12 +419,13 @@ test "revolve: a square off the axis is a ring, on the axis a cylinder, a triang
     try expectOutward(&ring, Solids.ring);
     try testing.expectEqual(@as(usize, 2), ring.geometry.cylinders.items.len);
 
-    // A cylinder: the edge on the axis sweeps nothing, its ends are the discs' centres
+    // A cylinder: the edge on the axis sweeps nothing, and its ends, the discs' centres, are
+    // no vertices: each disc is one face bounded by its whole circle
     var on_axis = try stoodUp(&sq, &diag);
     defer on_axis.deinit();
     var cyl = try revolved(&on_axis, 2.0 * std.math.pi, &diag);
     defer cyl.deinit();
-    try expectCounts(&cyl, 6, 10, 6, 6);
+    try expectCounts(&cyl, 4, 6, 4, 4);
     try expectValid(&cyl);
     const cb = try bbox.bodyBounds(&cyl);
     try expectVec(.{ -2, -2, 0 }, cb.min, 1e-12);
@@ -1129,8 +1138,9 @@ test "revolve: a turn short of a full one by an opening within the zone at the p
     var ring = try revolved(&profile, 2.0 * std.math.pi - TURN_SHORT, &diag);
     defer ring.deinit();
     try expectValid(&ring);
-    // A cylinder: three sides in two spans (the side on the axis sweeps nothing), no caps
-    try testing.expectEqual(@as(usize, 6), ring.counts().faces);
+    // A cylinder: its side in two spans, its two discs one face each (the side on the axis
+    // sweeps nothing), no caps
+    try testing.expectEqual(@as(usize, 4), ring.counts().faces);
     try testing.expectError(error.Degenerate, sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Z3, TURN_SHORT, .{}, &diag));
     try testing.expectEqual(@import("../diagnostics.zig").Code.below_feature_size, diag.findings.items[diag.findings.items.len - 1].code);
     // No angle at all is the argument's fault
@@ -1232,6 +1242,7 @@ test "revolve: a profile's point the zone from the axis, a line's ends the zone 
             if (case == .side) {
                 try testing.expectEqual(@as(usize, if (zones < 1) AXIS_FACES_WITHIN else AXIS_FACES_PAST), solid.counts().faces);
             } else {
+                if (case == .across) try testing.expectEqual(@as(usize, if (zones < 1) AXIS_ACROSS_FACES_WITHIN else AXIS_ACROSS_FACES_PAST), solid.counts().faces);
                 try testing.expectEqual(@as(usize, if (zones < 1) 0 else AXIS_CONES_PAST), conesOf(&solid));
             }
             // Mirrored, the coedges run the other way: the plane or the cylinder of a line

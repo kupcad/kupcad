@@ -2492,6 +2492,36 @@ const KK_BOX: vec.Vec3 = .{ 4, 1, 3 };
 const KK_SEAM_TURNS = [_]f64{ 0, 0.3, std.math.pi / 2.0 };
 const KK_CIRCLE_GAPS = [_]f64{ 1, 0.5, 1.5, -0.5 };
 const KK_SIDE_BOX: vec.Vec3 = .{ 1, 4, 3 };
+/// The revolve review of find kk (`kkRing`): the square `KK_RING_SQUARE` stood up in the xz
+/// plane, turned about the axis by each of `KK_RING_TURNS` (its split angles with it: the
+/// find's at 0, π and a hair off, others clear) and revolved a full turn; against a box's
+/// face across its rim at x = 2 or beside its caps' old split line y = 0, `KK_RING_GAPS`
+/// intersection tolerances out (inside for a negative one), the box `KK_SIDE_BOX` or
+/// `KK_LINE_BOX` in size.
+const KK_RING_SQUARE = [_]Vec2{ .{ 1, 0 }, .{ 2, 0 }, .{ 2, 1 }, .{ 1, 1 } };
+const KK_RING_TURNS = [_]f64{ 0, std.math.pi, 1e-9, 0.3, std.math.pi / 2.0 };
+const KK_RING_GAPS = [_]f64{ 1, -0.5, 0.5, 1.5, 3 };
+const KK_LINE_BOX: vec.Vec3 = .{ 0.6, 1, 3 };
+const KK_LINE_X: f64 = 1.2;
+/// Profiles touching the axis at a point (`kkTouching`): a triangle whose inner side runs
+/// down to the axis at its bottom's inner end (a cone's apex there), and a square's corner
+/// cut by an arc about a centre on the axis down to the bottom's inner end (a sphere's
+/// pole there); for the cone, its inner end some zones from the axis (within, at to
+/// rounding, past), the turn's angle, and what the revolve gives (null: made).
+const KK_APEX_CASES = [_]struct { zones: f64, angle: f64, refused: ?diagnostics.Code }{
+    .{ .zones = 0, .angle = 2 * std.math.pi, .refused = .pinched },
+    .{ .zones = 0.99, .angle = 2 * std.math.pi, .refused = .pinched },
+    .{ .zones = 1, .angle = 2 * std.math.pi, .refused = .at_tolerance },
+    .{ .zones = 1.01, .angle = 2 * std.math.pi, .refused = null },
+    .{ .zones = 0, .angle = std.math.pi / 2.0, .refused = null },
+    .{ .zones = 0.99, .angle = std.math.pi / 2.0, .refused = null },
+    .{ .zones = 1, .angle = std.math.pi / 2.0, .refused = .at_tolerance },
+    .{ .zones = 1.01, .angle = std.math.pi / 2.0, .refused = .edge_too_short },
+    .{ .zones = 0, .angle = 1.5 * std.math.pi, .refused = null },
+    .{ .zones = 0.99, .angle = 1.5 * std.math.pi, .refused = null },
+    .{ .zones = 1, .angle = 1.5 * std.math.pi, .refused = .at_tolerance },
+    .{ .zones = 1.01, .angle = 1.5 * std.math.pi, .refused = null },
+};
 
 /// Find kc (the locus_overlay session on 69e5705e, run 191437): three inputs of rings of
 /// lines and arcs (`KC_ARRANGEMENT`). Input 0's arcs about `KC_A_CENTRE` and `KC_B_CENTRE`
@@ -11327,5 +11357,128 @@ test "Fuzz chains: a disc's cap whose circle comes within, at, past or across th
         // Across it, the chord between the two crossings; else nothing
         const across = if (gap < 0) 2 * @sqrt(1 - (1 + gap * tol.xsect) * (1 + gap * tol.xsect)) else 0;
         try testing.expectApproxEqAbs(across, shared.?, 1e-6);
+    };
+}
+
+/// The ring `KK_RING_SQUARE` revolved a full turn, its profile turned `turn` about the axis
+/// first, moved by `move`.
+fn kkRing(turn: f64, move: *const Affine, diag: *Diagnostics) !Body {
+    var flat = try primitives.polygon(talloc.allocator(), tol, &KK_RING_SQUARE, diag);
+    defer flat.deinit();
+    var stood = try transform.transform(talloc.allocator(), &flat, &Affine.rotate(vec.Z3, turn).compose(&Affine.rotate(vec.X3, std.math.pi / 2.0)), .{}, diag);
+    defer stood.deinit();
+    var ring = try sweep.revolve(talloc.allocator(), &stood, vec.ZERO3, vec.Z3, 2 * std.math.pi, .{}, diag);
+    defer ring.deinit();
+    return transform.transform(talloc.allocator(), &ring, move, .{}, diag);
+}
+
+/// What the ring's planar faces share with face `face` of `box` (`kkShared`): their total
+/// length, or the first refusal's code.
+const KkRingOutcome = union(enum) { length: f64, refused: diagnostics.Code };
+
+fn kkRingOutcome(ring: *const Body, box: *const Body, face: u32, diag: *Diagnostics) !KkRingOutcome {
+    var total: f64 = 0;
+    for (ring.faces.items, 0..) |f, i| {
+        if (f.flags.tombstone or f.surface.kind != .plane) continue;
+        total += kkShared(ring, @intCast(i), box, face, diag) catch |err| {
+            if (err == error.OutOfMemory) return err;
+            const code = diag.first().?.code;
+            diag.clear();
+            return .{ .refused = code };
+        };
+    }
+    return .{ .length = total };
+}
+
+/// The ring's outcomes against `box`'s face facing `normal` (before the move), every turn of
+/// `KK_RING_TURNS` alike.
+fn expectKkRingAlike(gap: f64, box_size: vec.Vec3, box_at: vec.Vec3, normal: vec.Vec3, diag: *Diagnostics) !void {
+    for (MOVES, 0..) |move, m| {
+        var first: ?KkRingOutcome = null;
+        for (KK_RING_TURNS) |turn| {
+            errdefer std.debug.print("{d} tolerances out, move {d}, turned {d}: in the first turn {any}\n", .{ gap, m, turn, first });
+            var ring = try kkRing(turn, &move, diag);
+            defer ring.deinit();
+            var box = try kkBox(box_size, box_at, &move, diag);
+            defer box.deinit();
+            const outcome = try kkRingOutcome(&ring, &box, solid_boolean.tests.facing(&box, move.vector(normal)), diag);
+            if (first) |want| switch (want) {
+                .refused => |code| try testing.expectEqual(KkRingOutcome{ .refused = code }, outcome),
+                .length => |length| {
+                    try testing.expect(outcome == .length);
+                    try testing.expectApproxEqAbs(length, outcome.length, 1e-6);
+                },
+            } else first = outcome;
+        }
+    }
+}
+
+test "Fuzz chains: a full revolution's caps are whole planes whose rim meets a box's face across it alike wherever the turn's split angles lie, within, at, past and across the intersection tolerance, in every frame (the revolve review of find kk)" {
+    // Split at 0 and π, the caps' rim vertex at the split asked onto the face's plane was
+    // refused at the tolerance to rounding, and across it the crossings beside it lost,
+    // where the profile turned 0.3 met the face alike everywhere
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KK_RING_GAPS) |gap| try expectKkRingAlike(gap, KK_SIDE_BOX, .{ 2 + gap * tol.xsect, -KK_SIDE_BOX[1] / 2, -1 }, .{ -1, 0, 0 }, &diag);
+}
+
+test "Fuzz chains: a full revolution's caps meet a box's face beside where the turn's split line lay alike wherever its split angles lie, within, at and past the intersection tolerance of that line, in every frame (the revolve review of find kk)" {
+    // Split at 0, the line between the caps' halves under the face was their boundary, and
+    // the chord along it was claimed by both halves, twice the length
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KK_RING_GAPS) |gap| try expectKkRingAlike(gap, KK_LINE_BOX, .{ KK_LINE_X, gap * tol.xsect, -1 }, .{ 0, -1, 0 }, &diag);
+}
+
+/// The profile touching the axis (`KK_APEX_CASES`): `pole` the sphere's, else the cone's,
+/// its inner end `d` from the axis.
+fn kkTouching(pole: bool, d: f64, diag: *Diagnostics) !Body {
+    const cone = [3]overlay_mod.InputEdge{ .{ .a = .{ d, 0 }, .b = .{ 1, 0 } }, .{ .a = .{ 1, 0 }, .b = .{ 0.5, 1 } }, .{ .a = .{ 0.5, 1 }, .b = .{ d, 0 } } };
+    const sphere = [3]overlay_mod.InputEdge{ .{ .a = .{ d, 0 }, .b = .{ 1, 0 } }, .{ .a = .{ 1, 0 }, .b = .{ 1, 1 } }, .{ .a = .{ 1, 1 }, .b = .{ d, 0 }, .arc = .{ .c = .{ 0, 1 }, .r = 1, .ccw = false } } };
+    return primitives.outlines(talloc.allocator(), tol, &.{if (pole) &sphere else &cone}, diag);
+}
+
+/// `kkTouching`'s profile stood up in the xz plane, moved by `move` with the axis, and
+/// revolved by `angle`.
+fn kkTouchingRevolved(pole: bool, d: f64, angle: f64, move: test_moves.Move, diag: *Diagnostics) !Body {
+    var flat = try kkTouching(pole, d, diag);
+    defer flat.deinit();
+    var stood = try transform.transform(talloc.allocator(), &flat, &move.affine.compose(&Affine.rotate(vec.X3, std.math.pi / 2.0)), .{}, diag);
+    defer stood.deinit();
+    // A mirror turns the profile's normal against the axis: the axis turns too
+    const along = move.affine.vector(vec.Z3);
+    return sweep.revolve(talloc.allocator(), &stood, move.affine.point(vec.ZERO3), if (move.mirrored) vec.neg(along) else along, angle, .{}, diag);
+}
+
+test "Fuzz chains: a full revolution of a profile touching the axis at a point, a cone's apex or a sphere's pole in its disc's centre, is refused pinched in every frame (the review of the revolve review of find kk)" {
+    // Made with its disc whole, the apex inside the disc and nothing sharing it (and
+    // before, the sectors' corner at the apex, NotValid by the Euler characteristic)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for ([_]bool{ false, true }) |pole| for (test_moves.MOVES, 0..) |move, m| {
+        errdefer std.debug.print("pole {}, move {d}\n", .{ pole, m });
+        try testing.expectError(error.Degenerate, kkTouchingRevolved(pole, 0, 2 * std.math.pi, move, &diag));
+        try testing.expectEqual(diagnostics.Code.pinched, diag.findings.items[diag.findings.items.len - 1].code);
+        diag.clear();
+    };
+}
+
+test "Fuzz chains: a cone's apex within, at and past the zone from the axis, turned fully, a quarter and three quarters, is refused pinched, at the tolerance, too short, or made valid alike in every frame (the review of the revolve review of find kk)" {
+    // A partial turn's faces about the apex are one fan, its caps closing them: no touch
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KK_APEX_CASES) |case| for (test_moves.MOVES, 0..) |move, m| {
+        errdefer std.debug.print("{d} zones, angle {d}, move {d}: {any}\n", .{ case.zones, case.angle, m, diag.first() });
+        const swept = kkTouchingRevolved(false, case.zones * tol.zone, case.angle, move, &diag);
+        if (case.refused) |code| {
+            try testing.expectError(error.Degenerate, swept);
+            try testing.expectEqual(code, diag.findings.items[diag.findings.items.len - 1].code);
+        } else {
+            var solid = try swept;
+            defer solid.deinit();
+            try test_helpers.expectValidAt(&solid, .global);
+            try solid_overlap.check(talloc.allocator(), &solid, .{}, &diag);
+        }
+        diag.clear();
     };
 }

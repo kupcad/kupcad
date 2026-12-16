@@ -352,6 +352,8 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
         }
     }
 
+    if (turn.full) try refuseTouchingAxis(allocator, sheet, places, diag);
+
     // Every line the solid asks for, decided as a set (`Builder.decideLines`): the copies
     // of the profile's straight edges at each split angle, as the generators below ask
     try decideRevolved(&b, sheet, verts, turn.splits);
@@ -363,7 +365,7 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
     defer allocator.free(gens);
     const side_edges = try allocator.alloc(sew.EdgeSpec, SIDE_EDGES * sides);
     defer allocator.free(side_edges);
-    const side_loops = try allocator.alloc([1]sew.LoopSpec, sides);
+    const side_loops = try allocator.alloc(sew.LoopSpec, sides);
     defer allocator.free(side_loops);
     const cap_edges = try allocator.alloc(sew.EdgeSpec, 2 * counts.coedges);
     defer allocator.free(cap_edges);
@@ -429,6 +431,12 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
                     const t_mid = (edge.t0 + edge.t1) / 2.0;
                     const tangent = vec.scale(curve.d1(t_mid), if (coedge.same_sense) @as(f64, 1) else -1);
                     const outward = vec.normalized(vec.cross(tangent, frame.normal)) orelse return diag.fail(error.Degenerate, .{ .code = .edge_too_short, .entity = .of(.edge, @backingInt(coedge.edge)) });
+                    const first_side = si;
+                    const first_spec = fi;
+                    // Each span's edges kept: a full turn has exactly two spans, [0, π] and
+                    // [π, 2π] (`Turn.spans`), which `planeWhole` makes one plane of
+                    var kept: [2]usize = undefined;
+                    std.debug.assert(!turn.full or turn.spans() == kept.len);
                     for (0..turn.spans()) |k| {
                         const k_end = turn.endSplit(k);
                         const side = try revolvedFace(&b, curve, .{
@@ -443,12 +451,19 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
                             .place_a = places[ia],
                             .place_b = places[ib],
                         }, outward, side_edges[SIDE_EDGES * si ..][0..SIDE_EDGES]);
-                        side_loops[si] = .{.{ .edges = side_edges[SIDE_EDGES * si ..][0..side.edge_count] }};
+                        side_loops[si] = .{ .edges = side_edges[SIDE_EDGES * si ..][0..side.edge_count] };
                         specs[fi] = side.spec;
-                        specs[fi].loops = &side_loops[si];
+                        specs[fi].loops = side_loops[si..][0..1];
                         specs[fi].attribute = face.attribute;
+                        if (k < kept.len) kept[k] = side.edge_count;
                         si += 1;
                         fi += 1;
+                    }
+                    // A full turn's plane is one face, bounded by whole circles, never split
+                    // at the split angles (`planeWhole`)
+                    if (turn.full and specs[first_spec].surface.kind == .plane) {
+                        specs[first_spec] = planeWhole(g, specs[first_spec], specs[first_spec + 1], side_edges[SIDE_EDGES * first_side ..][0 .. 2 * SIDE_EDGES], kept, side_loops[first_side..][0..2]);
+                        fi = first_spec + 1;
                     }
                 }
                 if (caps != null) {
@@ -466,6 +481,9 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
             }
         }
     }
+    // A point of the profile on the axis that only a level line reached is no vertex of a
+    // full turn's whole plane (`planeWhole`, a disc bounded by its circle alone)
+    if (turn.full) try dropUnbounded(allocator, &b.body, specs[0..fi]);
     // The builder's body, which its errdefer frees on a refusal, through the rules of a
     // made solid (`Builder.finishWithVoids`)
     return b.finishWithVoids(specs[0..fi]);
@@ -902,6 +920,96 @@ fn planeSector(b: *Builder, r: RevolvedEdge, outward: Vec3, edges: []sew.EdgeSpe
     // record's way, clockwise about it when not
     if ((winding < 0) == facing.same_sense) reverseLoop(loop);
     return .{ .spec = .{ .surface = facing.surface, .same_sense = facing.same_sense, .loops = &.{}, .uv_box = box }, .edge_count = kept };
+}
+
+/// A full turn of a profile with a vertex on the axis (`places`, `ProfileFrame.decided`'s
+/// reading, its band refused there) whose edges all leave it, none on the axis as the
+/// generators read one (both ends on it, sweeping nothing): the profile touches the axis at
+/// that point alone, and turned about it the solid touches itself there, its faces about
+/// the point two fans (a cone's apex or a sphere's pole in a disc's centre), refused
+/// `pinched` as a body touching itself is (Leo, 2026-11-14). Asked of the profile, before
+/// any body is built, since the body would not record the touch: its disc, a plane bounded
+/// by its circle alone (`planeWhole`), has no vertex at its centre, and `overlap.pinchOf`,
+/// which judges a made body by the vertices and edges its faces share, finds no two fans
+/// there (made, the apex inside the disc; before the disc was whole, its sectors' corner at
+/// the apex left the body's Euler characteristic wrong, `NotValid`). The same touch, read
+/// where it can be read: no second decision of what `pinchOf` decides. A partial turn's
+/// faces about such a vertex are one fan (its caps close them), no touch.
+fn refuseTouchingAxis(allocator: std.mem.Allocator, sheet: *const Body, places: []const Place, diag: *Diagnostics) Error!void {
+    // Each vertex on the axis with an edge along it
+    const along = try allocator.alloc(bool, sheet.vertices.items.len);
+    defer allocator.free(along);
+    @memset(along, false);
+    for (sheet.edges.items) |e| {
+        if (e.flags.tombstone) continue;
+        const a = @backingInt(e.start);
+        const b = @backingInt(e.end);
+        if (!(places[a].on_axis and places[b].on_axis)) continue;
+        along[a] = true;
+        along[b] = true;
+    }
+    for (sheet.vertices.items, along, 0..) |v, on_line, i| {
+        if (v.tombstone or !places[i].on_axis or on_line) continue;
+        return diag.fail(error.Degenerate, .{ .code = .pinched, .entity = .of(.vertex, i), .label = "a solid (the profile touching the axis at a point, turned about it)" });
+    }
+}
+
+/// A full turn's two sectors of one plane (`planeSector`, a level line of the profile swept
+/// over the turn's two spans), `first` and `second`, whose edges (`kept[k]` of each, at
+/// `SIDE_EDGES` apart in `edges`) are written back as one face's loops into `edges` and
+/// `loops`: an annulus or a disc bounded by whole circles, each its two arcs joined at the
+/// split angles' vertices (smooth), the outer first, with no line between the sectors. A
+/// plane has no period to split, as OCCT bounds a planar face by circles alone: the lines
+/// at the split angles were seams of the plane, the face's boundary there, and the overlap
+/// rules asked the rim vertex at a split angle onto another face's plane and placed points
+/// against the line, so a ring revolved with its split there was refused `at_tolerance`
+/// where turned it was not (the review of find kk; Leo 2026-12-16, A2).
+fn planeWhole(g: anytype, first: sew.FaceSpec, second: sew.FaceSpec, edges: []sew.EdgeSpec, kept: [2]usize, loops: []sew.LoopSpec) sew.FaceSpec {
+    // The arcs of both sectors, the lines between them left out
+    var arcs: [2 * SIDE_EDGES]sew.EdgeSpec = undefined;
+    var n: usize = 0;
+    for (0..2) |k| for (edges[SIDE_EDGES * k ..][0..kept[k]]) |e| {
+        if (e.curve.kind != .circle) continue;
+        arcs[n] = e;
+        n += 1;
+    };
+    // Each circle's two arcs a loop, head to tail as the sectors ran them; the larger
+    // circle first
+    var circles: usize = 0;
+    var radii: [2]f64 = undefined;
+    for (arcs[0..n], 0..) |x, i| {
+        const seen = for (arcs[0..i]) |w| {
+            if (w.curve.eql(x.curve)) break true;
+        } else false;
+        if (seen) continue;
+        for (arcs[i + 1 .. n]) |y| {
+            if (!y.curve.eql(x.curve)) continue;
+            const loop = edges[SIDE_EDGES * circles ..][0..2];
+            loop.* = if (x.end == y.start) .{ x, y } else .{ y, x };
+            radii[circles] = g.curve(x.curve).circle.r;
+            circles += 1;
+        }
+    }
+    for (0..circles) |k| loops[k] = .{ .edges = edges[SIDE_EDGES * k ..][0..2] };
+    if (circles == 2 and radii[1] > radii[0]) std.mem.swap(sew.LoopSpec, &loops[0], &loops[1]);
+    var whole = first;
+    whole.loops = loops[0..circles];
+    whole.uv_box = first.uv_box.merge(second.uv_box);
+    return whole;
+}
+
+/// Each vertex of `body` no edge of `faces` starts or ends at, made gone.
+fn dropUnbounded(allocator: std.mem.Allocator, body: *Body, faces: []const sew.FaceSpec) Error!void {
+    const used = try allocator.alloc(bool, body.vertices.items.len);
+    defer allocator.free(used);
+    @memset(used, false);
+    for (faces) |face| for (face.loops) |loop| for (loop.edges) |e| {
+        used[@backingInt(e.start)] = true;
+        used[@backingInt(e.end)] = true;
+    };
+    for (body.vertices.items, used) |*v, u| {
+        if (!u) v.tombstone = true;
+    }
 }
 
 /// The circle a point of the profile sweeps about the axis, the angle its parameter; a

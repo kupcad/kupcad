@@ -1747,8 +1747,8 @@ and far out, and made mirrored in x and turned. The overlap rules' face pairs re
 same run: where a face's boundary meets another face's plane (`planar_faces.crossings`,
 the owner) a run of arcs across smooth vertices bounding the face is one edge between
 its real vertices, asked once from its first edge (`Smooth.run`, as `overlap.nearest`
-takes it; a face split at a smooth vertex, a revolution's disc at its split angle, has
-a corner there, `runOn`), its real ends on the plane by `onPlaneOf` and the run's range
+takes it; a face split at a smooth vertex, a partial revolution's plane at its middle
+split, has a corner there, `runOn`), its real ends on the plane by `onPlaneOf` and the run's range
 lying in it or crossing it by `curvePlane`, a curve with an end on the plane asked for
 its other crossings too (a circle meets a plane twice; a root within the reach's step of
 that end is the end's); a whole circle, which has no real vertex, is one closed curve,
@@ -1758,7 +1758,23 @@ above the seam, leaving the line square, extruded, put the seam the intersection
 tolerance under the side's plane to rounding and at the side's corner: the plain rules
 refused the extrusion `at_tolerance` where the sweep's own, which read the run whole,
 had made it, in place, mirrored in y and far out alone (find kk, the locus session on
-d31792c1; older, 91bd58a0 too).
+d31792c1; older, 91bd58a0 too). A full revolution's plane (a level line of the profile
+swept, an annulus or a disc) is one face bounded by whole circles, each its two arcs
+joined at the split angles' smooth vertices, with no line between halves
+(`sweep.planeWhole`, the owner; a centre on the axis no edge reaches then is no vertex):
+a plane has no period to split, as OCCT bounds a planar face by circles alone, and its
+curved faces keep their seams. Split into two halves at the split angles, the line between
+them was the halves' boundary and the rim vertex at a split their corner: the overlap
+rules asked that vertex onto a box's face across the rim and refused it `at_tolerance`,
+and claimed a chord along the line for both halves, where the profile turned 0.3 met the
+face alike everywhere (the revolve review of find kk; Leo 2026-12-16, A2, a freeze
+exception of kk's class). A partial turn's planes keep their split at its middle for now.
+A profile touching the axis at a point (a vertex on it, as `ProfileFrame.decided` reads
+one, none of whose edges lies along it) turned fully touches itself there, a cone's apex
+or a sphere's pole in the whole disc's centre, which records no vertex there: refused
+`pinched` from the profile, before the body is built (`sweep.refuseTouchingAxis`), as
+`overlap.pinchOf` refuses a made body whose faces about a vertex are two fans; a partial
+turn's faces about the point are one fan, made.
 
 A run of arcs of one circle may lap itself: an arc given in two pieces, 270° and 127°
 about one centre, was joined at the smooth vertex between them into the arc from the
