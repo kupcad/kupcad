@@ -345,7 +345,7 @@ const Builder = struct {
         // line, their chords fallen onto it) is a spike of no area in the polygon: pruned,
         // its area within the chords' error, and the face's arcs refined. A ring that is
         // all spike at this resolution is left out
-        if (pruneSpikes(self.body.tol, &self.ring_uv, &self.ring_id, ring_start)) self.spiked = true;
+        if (pruneSpikes(&self.ring_uv, &self.ring_id, ring_start)) self.spiked = true;
         if (self.ring_uv.items.len - ring_start < 3) {
             if (self.ring_uv.items.len > ring_start) self.spiked = true;
             self.ring_uv.shrinkRetainingCapacity(ring_start);
@@ -763,7 +763,7 @@ fn segmentDistanceSq(a: Vec2, b: Vec2, p: Vec2) f64 {
 /// neighbours lie along one ray from it to rounding (`foldsBack`) goes alone, the ring
 /// running on from the one neighbour to the other along that ray. Again until none is
 /// left (a spike of several steps shrinks from its tip). Whether any was.
-fn pruneSpikes(tol: tolerance.Tolerance, ring_uv: *std.ArrayList(Vec2), ring_id: *std.ArrayList(u32), start: usize) bool {
+fn pruneSpikes(ring_uv: *std.ArrayList(Vec2), ring_id: *std.ArrayList(u32), start: usize) bool {
     var any = false;
     var pruned = true;
     while (pruned) {
@@ -772,13 +772,15 @@ fn pruneSpikes(tol: tolerance.Tolerance, ring_uv: *std.ArrayList(Vec2), ring_id:
         const uvs = ring_uv.items[start..];
         const n = ids.len;
         if (n < 3) return any;
+        var size: f64 = 0;
+        for (uvs) |p| size = @max(size, @abs(p[0]), @abs(p[1]));
         var i: usize = 0;
         while (i < n) : (i += 1) {
             const before = (i + n - 1) % n;
             const after = (i + 1) % n;
             const tip = start + i;
             if (ids[before] != ids[after]) {
-                if (!foldsBack(uvs[before], uvs[i], uvs[after], tol)) continue;
+                if (!foldsBack(uvs[before], uvs[i], uvs[after], size)) continue;
                 _ = ring_uv.orderedRemove(tip);
                 _ = ring_id.orderedRemove(tip);
             } else {
@@ -800,23 +802,31 @@ fn pruneSpikes(tol: tolerance.Tolerance, ring_uv: *std.ArrayList(Vec2), ring_id:
 }
 
 /// Whether a ring turns back on itself at `tip`, from `before` to `after`: both lie on
-/// one side of it, the nearer within rounding of the line from the tip through the
-/// farther. A choice that refuses nothing, so to the rounding at the largest coordinate
-/// `tol` takes (`canonical.tieToRounding`), the same wherever the model lies, never to
-/// D27's band at the ring's coordinates, which grows with the model's distance from the
-/// origin (the audit of 2026-12-14, O3-c). A lens thinner than its chords
-/// with two different ends: the chords of two arcs leaving one vertex, each to a point
-/// of one line through it, fallen onto that line (a sheet's region between two such arcs
-/// and the line, extruded: its cap's polygon three points of one line, meshed as one
-/// triangle of no area, the 2D chain fuzzer's find cf, 2026-11-22).
-fn foldsBack(before: Vec2, tip: Vec2, after: Vec2, tol: tolerance.Tolerance) bool {
+/// one side of it, the nearer within the rounding of the ring's coordinates (`size`, the
+/// largest of them; D27's band there, `canonical.Comparison.distance`) of the line from
+/// the tip through the farther. The triangulator's own reading of a point touching an
+/// edge (`triangulate.crossingPair`, the band at the polygon's coordinates) at the
+/// ring's: a fold is a touch at this resolution, and as the triangulator's refusal of a
+/// touch it sends the face back to be refined, so it is a refusal of the resolution, not
+/// a choice that refuses nothing, and takes this placement's band, never the largest
+/// (`canonical.tieToRounding`). To the largest band (1.4e-7, the audit of 2026-12-14's
+/// O3-c) two arcs crossing at 7e-3 rad, the one's grid point 1.3e-5 from the vertex at
+/// every doubling, read as a fold however fine the grid (its distance off the other
+/// chord the short chord's length times the angle): the tip pruned from both caps of the
+/// extrusion while its sides ran through it, the mesh open there (the 2D chain fuzzer's
+/// find kl, 2026-12-16). A lens thinner than its chords with two different ends: the
+/// chords of two arcs leaving one vertex, each to a point of one line through it, fallen
+/// onto that line (a sheet's region between two such arcs and the line, extruded: its
+/// cap's polygon three points of one line, meshed as one triangle of no area, the 2D
+/// chain fuzzer's find cf, 2026-11-22).
+fn foldsBack(before: Vec2, tip: Vec2, after: Vec2, size: f64) bool {
     const u = vec.sub2(before, tip);
     const v = vec.sub2(after, tip);
     if (!(vec.dot2(u, v) > 0)) return false;
     const far = if (vec.length2(u) >= vec.length2(v)) u else v;
     const near = if (vec.length2(u) >= vec.length2(v)) v else u;
     const off = @abs(vec.cross2(far, near)) / vec.length2(far);
-    return canonical.tieToRounding(tol, off, 0);
+    return off <= canonical.Comparison.distance(0, 0, size).band;
 }
 
 fn corrupt(diag: *Diagnostics) Error {

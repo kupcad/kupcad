@@ -3708,6 +3708,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // `at_tolerance`, which the sweep's own rules, reading the run whole, had made (a
         // run of arcs across smooth vertices is one edge, `planar_faces.crossings`)
         "chain 2 8 4 1 5 4 5 4 2 3 2 0 2 6 4 0 3 1 4 4 2 1 3 0 2 4 4 3 6 4 4 3 5 3 5 6 2 0 2 1 1 2 1 4 4 3 4 4 1 1 10 2 9 3 6 1 16 -1 0 4 3 5",
+        // kl (the locus session on 22b27438, run 39534): a sheet of three rings extruded 3;
+        // two arcs crossing at 7e-3 rad, a lens 0.098 long, the tighter circle's grid point
+        // 1.3e-5 from each tip at every doubling, read as a fold to the largest band: the
+        // tips pruned from both caps, the sides through them, the mesh open
+        // (`tessellate.foldsBack`, back to the placement's band, as the triangulator's touch)
+        "chain 3 7 2 4 6 4 2 5 3 3 0 1 6 3 6 5 2 3 4 4 3 3 1 1 1 8 0 6 5 1 0 5 5 0 4 3 3 1 3 1 1 5 3 1 1 1 3 4 3 3 2 3 8 5 3 0 3 2 2 0 2 1 4 2 1 4 5 5 3 4 3 3 2 2 3 2 1 3 3 3",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

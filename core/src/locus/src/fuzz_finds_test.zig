@@ -2480,6 +2480,31 @@ const KK_LINE_XSECTS = [_]f64{ 1, 0.75, 0.999, 1.001, 1.5, 3 };
 const KK_TURNS = [_]f64{ 0, std.math.pi / 2.0, std.math.pi / 4.0 };
 const KK_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
 const KK_REORDER_SEEDS = [_]u64{ 1, 2, 3 };
+/// Find kl (the locus session on 22b27438, run 39534): two arcs of the sheet's rings,
+/// on the circles about `KL_CENTRES` through `KL_TIPS`, crossing there at 7e-3 rad, a
+/// lens 0.098 long between them (`klLens`), extruded `KL_HEIGHT`: the tighter circle's
+/// grid point 1.3e-5 from each tip at every doubling.
+const KL_CENTRES = [2]Vec2{ .{ 3.75, 5.5 }, .{ 3.5, 4.25 } };
+const KL_TIPS = [2]Vec2{ .{ 4.25, 7.75 }, .{ 54.0 / 13.0, 101.0 / 13.0 } };
+const KL_HEIGHT: f64 = 3;
+/// Find kl's family (`klFamilyLens`): a lens `KL_CHORD` long on a circle of radius
+/// `KL_RADIUS` about the origin and a flatter one crossing it at each of `KL_ANGLES`
+/// (rad), its tip on the first circle each of `KL_NEAR_ZONES` zones past the circle's grid
+/// point at angle 0 (the find's 1.3; at the zone, one more, a few), turned by each of
+/// `KL_TURNS` after a mirror (none, in x, in y), shifted by each of `KL_SHIFTS` (in place
+/// and far out, past 3e5), and in place unmirrored reordered by each of
+/// `KL_REORDER_SEEDS`. The shifts stop at 1e6: past about 2e6 the wedge at the tip (the
+/// zone times 3e-3 rad, 3e-8 across) lies within D27's band at its coordinates, a fold to
+/// that placement, pruned from the caps alone, the body valid and its mesh open (4e6:
+/// "expected 0, found -1"), a frame difference within the band left to M5 (the mesher's
+/// prune shared with the sides, or the tip kept by its exact turn; architecture §9.1).
+const KL_RADIUS: f64 = 2.3;
+const KL_CHORD: f64 = 0.1;
+const KL_ANGLES = [_]f64{ 3e-3, 7e-3, 1.4e-2 };
+const KL_NEAR_ZONES = [_]f64{ 1.01, 1.3, 2, 5 };
+const KL_TURNS = [_]f64{ 0, std.math.pi / 2.0, 0.3 };
+const KL_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 }, .{ 1e6, 1e6 } };
+const KL_REORDER_SEEDS = [_]u64{ 1, 2, 3 };
 /// The review of find kk's fix (`kkCrossingArc`): a unit disc's arc over a half turn from
 /// its start, in degrees, to its end, closed by its chord (the first clear of the seam at
 /// +x, the second through it), extruded `KK_HEIGHT`; a box's face through the arc's start
@@ -11480,5 +11505,99 @@ test "Fuzz chains: a cone's apex within, at and past the zone from the axis, tur
             try solid_overlap.check(talloc.allocator(), &solid, .{}, &diag);
         }
         diag.clear();
+    };
+}
+
+/// The extrusion of `sheet_body` by `KL_HEIGHT` meshed with no tip pruned from a cap (a
+/// tip both caps lose while the sides run through it opens the mesh) and held to the
+/// chains' oracle, closed (`expectSolidMesh`).
+fn expectKlMeshed(sheet_body: *const Body, diag: *Diagnostics) !void {
+    const tessellate = @import("mesh/tessellate.zig");
+    var solid = try sweep.extrude(talloc.allocator(), sheet_body, .{ 0, 0, KL_HEIGHT }, .{}, diag);
+    defer solid.deinit();
+    var mesh = try tessellate.tessellate(talloc.allocator(), &solid, .{}, .{}, diag);
+    defer mesh.deinit(talloc.allocator());
+    for (mesh.faces) |range| {
+        errdefer std.debug.print("face {d} pruned\n", .{@backingInt(range.face)});
+        try testing.expect(!range.spikes_pruned);
+    }
+    try fuzz.expectSolidMesh(sheet_body, KL_HEIGHT, diag);
+}
+
+test "Fuzz chains: a lens of two arcs crossing at 7e-3 rad, a grid point 1.3e-5 from its tips, extruded, keeps its tips in the caps and its mesh closed (find kl)" {
+    // The find's two arcs alone: the tighter circle's arc from one tip to the other
+    // counter-clockwise, the flatter's back. To the largest band (`canonical.largestBand`,
+    // 1.4e-7) the grid point 1.3e-5 along the one arc lay 9.3e-8 off the other's chord,
+    // read as a fold at every doubling: the tips pruned from both caps, the sides running
+    // through them, the mesh open (`tessellate.foldsBack`)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const c = KL_CENTRES;
+    const t = KL_TIPS;
+    const ring = [2]overlay_mod.InputEdge{
+        .{ .a = t[0], .b = t[1], .arc = .{ .c = c[0], .r = vec.distance2(t[0], c[0]), .ccw = true } },
+        .{ .a = t[1], .b = t[0], .arc = .{ .c = c[1], .r = vec.distance2(t[0], c[1]), .ccw = false } },
+    };
+    var sheet_body = try primitives.outlines(talloc.allocator(), tol, &.{&ring}, &diag);
+    defer sheet_body.deinit();
+    try expectSound(&sheet_body, &diag);
+    try expectKlMeshed(&sheet_body, &diag);
+}
+
+/// Find kl's family's lens (`KL_RADIUS` …): on the circle of radius `KL_RADIUS` about the
+/// origin, from the point `KL_CHORD` back clockwise to the tip `near_zones` zones
+/// counter-clockwise past the grid point at angle 0, counter-clockwise; back to it on the
+/// flatter circle through both, on the same side, crossing it at `angle`. Each point
+/// mirrored (`mirror`: 0 none, 1 in x, 2 in y; an arc's sense with it), turned `turn`
+/// about the origin and shifted `shift`.
+fn klFamilyLens(near_zones: f64, angle: f64, turn: f64, mirror: usize, shift: Vec2, diag: *Diagnostics) !Body {
+    const r = KL_RADIUS;
+    const tip_at = near_zones * tol.zone / r;
+    const sweep_angle = 2 * std.math.asin(KL_CHORD / (2 * r));
+    const tip: Vec2 = .{ r * @cos(tip_at), r * @sin(tip_at) };
+    const back: Vec2 = .{ r * @cos(tip_at - sweep_angle), r * @sin(tip_at - sweep_angle) };
+    // The flatter circle: its chord's angle to the arc's tangent `angle` less
+    const r2 = KL_CHORD / (2 * @sin(std.math.asin(KL_CHORD / (2 * r)) - angle));
+    const middle = vec.scale2(vec.add2(tip, back), 0.5);
+    const outward = vec.scale2(middle, 1 / vec.length2(middle));
+    const centre2 = vec.sub2(middle, vec.scale2(outward, @sqrt(r2 * r2 - KL_CHORD * KL_CHORD / 4)));
+    const Place = struct {
+        turn: f64,
+        mirror: usize,
+        shift: Vec2,
+        fn at(self: @This(), p: Vec2) Vec2 {
+            var q = p;
+            if (self.mirror == 1) q[0] = -q[0];
+            if (self.mirror == 2) q[1] = -q[1];
+            const cos = @cos(self.turn);
+            const sin = @sin(self.turn);
+            return vec.add2(.{ cos * q[0] - sin * q[1], sin * q[0] + cos * q[1] }, self.shift);
+        }
+    };
+    const place: Place = .{ .turn = turn, .mirror = mirror, .shift = shift };
+    const ccw = mirror == 0;
+    const ring = [2]overlay_mod.InputEdge{
+        .{ .a = place.at(back), .b = place.at(tip), .arc = .{ .c = place.at(.{ 0, 0 }), .r = r, .ccw = ccw } },
+        .{ .a = place.at(tip), .b = place.at(back), .arc = .{ .c = place.at(centre2), .r = r2, .ccw = !ccw } },
+    };
+    return primitives.outlines(talloc.allocator(), tol, &.{&ring}, diag);
+}
+
+test "Fuzz chains: a lens of two arcs crossing at a few thousandths of a radian, its tip at or a few zones past a grid point, extruded, keeps its tips in the caps and its mesh closed, turned, mirrored, far and reordered (find kl's family)" {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KL_NEAR_ZONES) |near| for (KL_ANGLES) |angle| for (KL_TURNS) |turn| for (0..3) |mirror| for (KL_SHIFTS) |shift| {
+        errdefer std.debug.print("tip {d} zones past the grid point, crossing at {d}, turned {d}, mirror {d}, shifted {any}\n", .{ near, angle, turn, mirror, shift });
+        var sheet_body = try klFamilyLens(near, angle, turn, mirror, shift, &diag);
+        defer sheet_body.deinit();
+        try expectSound(&sheet_body, &diag);
+        try expectKlMeshed(&sheet_body, &diag);
+        if (turn != 0 or mirror != 0 or shift[0] != 0) continue;
+        for (KL_REORDER_SEEDS) |seed| {
+            errdefer std.debug.print("reordered by seed {d}\n", .{seed});
+            var reordered = try test_reorder.sheet(talloc.allocator(), &sheet_body, seed);
+            defer reordered.deinit();
+            try expectKlMeshed(&reordered, &diag);
+        }
     };
 }
