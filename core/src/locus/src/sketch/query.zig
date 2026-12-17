@@ -180,6 +180,24 @@ pub fn contains(sheet: *const Body, p: Vec2, within: f64, diag: *Diagnostics) Er
     return inside;
 }
 
+/// The distance from `p` to the sketch's boundary: the least to any edge of its faces'
+/// loops, each edge's exact (a line's segment, an arc's), not its chords.
+pub fn boundaryDistance(sheet: *const Body, p: Vec2, diag: *Diagnostics) Error!f64 {
+    var least = std.math.inf(f64);
+    var shells = traverse.Shells.init(sheet);
+    while (shells.next() catch return corrupt(diag)) |s| {
+        var faces = traverse.Faces.init(sheet, s);
+        while (faces.next() catch return corrupt(diag)) |f| {
+            var loops = traverse.Loops.init(sheet, f);
+            while (loops.next() catch return corrupt(diag)) |l| {
+                var it = traverse.Coedges.init(sheet, l);
+                while (it.next() catch return corrupt(diag)) |c| least = @min(least, distanceTo(try boolean.inputEdge(sheet, c, diag), p));
+            }
+        }
+    }
+    return least;
+}
+
 /// Whether the sketch is one convex outline: one face of one loop, every corner turning
 /// left and every arc bulging outward (counter-clockwise), the arcs' tangents taken at
 /// their ends. A sketch with holes or several outlines is not.

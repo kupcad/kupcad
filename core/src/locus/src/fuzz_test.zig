@@ -1283,7 +1283,10 @@ fn runChain(smith: anytype, tally: ?*RefusalTally) !Outcome {
                 if (FUZZ_REORDER) try oracle.expectReordered(&.{&current}, sheet_op, &result, null, oracle.reorderSeed(&.{&current}, sheet_op));
                 // Shrunk, the sheet holds its result; grown, the result holds the sheet
                 if (delta < 0) try expectWithin(&result, &current, &diag) else try expectWithin(&current, &result, &diag);
-                if (join == .round) try expectMinkowski(&current, &result, delta, &diag);
+                if (join == .round) {
+                    try expectMinkowski(&current, &result, delta, &diag);
+                    try expectRoundOffset(&current, &result, delta, &diag);
+                }
                 try steps.append(talloc.allocator(), .{ .offset = .{ .delta = delta, .join = join, .limit = limit } });
                 current.deinit();
                 current = result;
@@ -1888,6 +1891,53 @@ pub fn expectMinkowski(before: *const Body, result: *const Body, delta: f64, dia
         const most = @max(@sqrt(a) - reach, 0);
         try testing.expect(a_result <= most * most + slack);
     }
+}
+
+/// A round offset's boundary lies `|delta|` from the sheet's, outside the sheet grown and
+/// inside it shrunk: every point of the offset sheet's boundary is that far from the
+/// sheet (the Minkowski sum's boundary from the sheet, its difference's from the
+/// complement), each read at its edges' ends and middles (an arc's on the arc) against
+/// the sheet's edges exactly (`query.boundaryDistance`). To two zones (a vertex the weld
+/// moved within the zone, a join left out where its ends lie within the zone) and the
+/// rounding where the sheets lie (`MOVE_ROUNDING_ULPS` at their reach); the side only past
+/// twice that, where the point is clear of the boundary. Brunn–Minkowski's bound
+/// (`expectMinkowski`) let pass a hole of two touching discs left unswept in a large
+/// square (19.75 grown 0.1 where 20.94 is exact; the review of find km's fix): its
+/// circles' points stay on the sheet's boundary, 0.1 from where the offset's lies.
+pub fn expectRoundOffset(before: *const Body, result: *const Body, delta: f64, diag: *Diagnostics) !void {
+    if (result.counts().faces == 0) return;
+    const box = try bbox.bodyBounds(result);
+    const reach = @max(vec.length(box.min), vec.length(box.max));
+    const slack = 2 * tol.zone + MOVE_ROUNDING_ULPS * std.math.floatEps(f64) * (reach + @abs(delta));
+    var shells = traverse.Shells.init(result);
+    while (try shells.next()) |s| {
+        var faces = traverse.Faces.init(result, s);
+        while (try faces.next()) |f| {
+            var loops = traverse.Loops.init(result, f);
+            while (try loops.next()) |l| {
+                var it = traverse.Coedges.init(result, l);
+                while (try it.next()) |c| {
+                    const edge = try boolean.inputEdge(result, c, diag);
+                    const middle = if (edge.arc) |arc| arcMiddle(edge.a, edge.b, arc) else vec.scale2(vec.add2(edge.a, edge.b), 0.5);
+                    for ([_]Vec2{ edge.a, middle, edge.b }) |p| {
+                        const distance = try query.boundaryDistance(before, p, diag);
+                        errdefer std.debug.print("offset {d}: a point of its boundary ({e}, {e}) lies {e} from the sheet's, slack {e}\n", .{ delta, p[0], p[1], distance, slack });
+                        try testing.expect(@abs(distance - @abs(delta)) <= slack);
+                        if (@abs(delta) <= 2 * slack) continue;
+                        try testing.expectEqual(delta < 0, try query.contains(before, p, 0, diag));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The middle of the arc from `a` to `b` about `arc`'s circle, the way it runs.
+fn arcMiddle(a: Vec2, b: Vec2, arc: overlay_mod.Arc) Vec2 {
+    const start = std.math.atan2(a[1] - arc.c[1], a[0] - arc.c[0]);
+    const half = overlay_mod.arcSweep(a, b, arc) / 2;
+    const angle = if (arc.ccw) start + half else start - half;
+    return .{ arc.c[0] + arc.r * @cos(angle), arc.c[1] + arc.r * @sin(angle) };
 }
 
 /// A hull is convex (`query.isConvex`); one that is not is printed edge by edge, so the

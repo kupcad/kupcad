@@ -2544,23 +2544,28 @@ const KM_GROWN_CLOSE: f64 = 1e-7;
 /// The review of find km's fix: sheets whose boundary is a whole circle through one real
 /// vertex, a pinch (`KmPinch`): two unit discs touching at (1, 0), a disc of radius 2 less
 /// a unit disc touching it inside at (-2, 0), a unit disc and a square tangent to it at
-/// (1, 0); each disc two half circles. Offset by each of `KM_PINCH_DELTAS` with each join
-/// (miter limit `KM_PINCH_LIMIT`), in each frame of `KM_TURNS` and `KM_SHIFTS`; the round
-/// joins' areas exact (`KM_PINCH_AREAS`: the union of the grown discs less their lens, the
-/// grown crescent's discs, the shrunk crescent's large disc less its overlap with the
-/// grown hole, the grown square's rounded rectangle and disc less the disc's segment past
-/// x = 0.9; shrunk, the parts apart).
+/// (1, 0); `KM_FRAME` less two unit discs touching at the origin, and `KM_FRAME` less a
+/// unit disc with a disc of radius 0.5 in the hole touching it at (1, 0); each disc two
+/// half circles. Offset by each of `KM_PINCH_DELTAS` with each join (miter limit
+/// `KM_PINCH_LIMIT`), in each frame of `KM_TURNS` and `KM_SHIFTS`; the round joins' areas
+/// exact (`KM_PINCH_AREAS`: unions of grown or shrunk discs, rounded rectangles, discs less
+/// their lenses and segments, worked out by hand).
 const KM_DISC = [_]IgPoint{ .{ .p = .{ 1, 0 }, .bulge = 0, .ccw = true }, .{ .p = .{ -1, 0 }, .bulge = 0, .ccw = true } };
 const KM_DISC_RIGHT = [_]IgPoint{ .{ .p = .{ 3, 0 }, .bulge = 0, .ccw = true }, .{ .p = .{ 1, 0 }, .bulge = 0, .ccw = true } };
 const KM_DISC_LARGE = [_]IgPoint{ .{ .p = .{ 2, 0 }, .bulge = 0, .ccw = true }, .{ .p = .{ -2, 0 }, .bulge = 0, .ccw = true } };
 const KM_DISC_LEFT = [_]IgPoint{ .{ .p = .{ 0, 0 }, .bulge = 0, .ccw = true }, .{ .p = .{ -2, 0 }, .bulge = 0, .ccw = true } };
+const KM_HOLE_RIGHT = [_]IgPoint{ .{ .p = .{ 2, 0 }, .bulge = 0, .ccw = true }, .{ .p = .{ 0, 0 }, .bulge = 0, .ccw = true } };
+const KM_DISC_SMALL = [_]IgPoint{ .{ .p = .{ 1, 0 }, .bulge = 0, .ccw = true }, .{ .p = .{ 0, 0 }, .bulge = 0, .ccw = true } };
+const KM_FRAME = [_]IgPoint{ .{ .p = .{ -3, -2 } }, .{ .p = .{ 3, -2 } }, .{ .p = .{ 3, 2 } }, .{ .p = .{ -3, 2 } } };
 const KM_SQUARE = [_]IgPoint{ .{ .p = .{ 1, -1 } }, .{ .p = .{ 3, -1 } }, .{ .p = .{ 3, 1 } }, .{ .p = .{ 1, 1 } } };
-const KM_PINCH_DELTAS = [_]f64{ 0.1, -0.1 };
+const KM_PINCH_DELTAS = [_]f64{ 0.1, -0.1, -0.5 };
 const KM_PINCH_LIMIT: f64 = 2;
-const KM_PINCH_AREAS = [3][2]f64{
-    .{ 7.47929616859202, 5.089380098815465 },
-    .{ 11.309733552923255, 7.783119742646042 },
-    .{ 8.460761782819256, 5.7846900494077325 },
+const KM_PINCH_AREAS = [5][3]f64{
+    .{ 7.47929616859202, 5.089380098815465, 1.5707963267948966 },
+    .{ 11.309733552923255, 7.783119742646042, 2.9434796549166435 },
+    .{ 8.460761782819256, 5.7846900494077325, 1.7853981633974483 },
+    .{ 20.942035827720435, 14.560703831407979, 2.411574098901827 },
+    .{ 24.44224692301887, 18.741327713730715, 7.9314165294229655 },
 };
 /// The round joins' areas exact to the chording of nothing (arcs are exact) but the
 /// rounding; a frame's area its own in place, by any join, to the far frames' rounding.
@@ -11731,26 +11736,35 @@ test "Fuzz chains: find km's chain grown 2 and 3 zones first, with each join at 
 }
 
 /// The sheets of find km's fix's review (`KM_PINCH_AREAS`' order).
-const KmPinch = enum { touching_discs, touching_hole, tangent_square };
+const KmPinch = enum { touching_discs, touching_hole, tangent_square, touching_holes, disc_in_hole };
 
-/// `pinch`'s sheet moved by `move`, the boolean of its two parts there.
+/// `pinch`'s sheet moved by `move`: its first part, then each next part by its boolean.
 fn kmPinchSheet(pinch: KmPinch, move: *const Affine, diag: *Diagnostics) !Body {
-    const parts: [2][]const IgPoint, const op: sketch_boolean.Op = switch (pinch) {
-        .touching_discs => .{ .{ &KM_DISC, &KM_DISC_RIGHT }, .@"union" },
-        .touching_hole => .{ .{ &KM_DISC_LARGE, &KM_DISC_LEFT }, .difference },
-        .tangent_square => .{ .{ &KM_DISC, &KM_SQUARE }, .@"union" },
+    const Step = struct { part: []const IgPoint, op: sketch_boolean.Op };
+    const first: []const IgPoint, const rest: []const Step = switch (pinch) {
+        .touching_discs => .{ &KM_DISC, &.{.{ .part = &KM_DISC_RIGHT, .op = .@"union" }} },
+        .touching_hole => .{ &KM_DISC_LARGE, &.{.{ .part = &KM_DISC_LEFT, .op = .difference }} },
+        .tangent_square => .{ &KM_DISC, &.{.{ .part = &KM_SQUARE, .op = .@"union" }} },
+        .touching_holes => .{ &KM_FRAME, &.{ .{ .part = &KM_DISC_LEFT, .op = .difference }, .{ .part = &KM_HOLE_RIGHT, .op = .difference } } },
+        .disc_in_hole => .{ &KM_FRAME, &.{ .{ .part = &KM_DISC, .op = .difference }, .{ .part = &KM_DISC_SMALL, .op = .@"union" } } },
     };
-    var bodies: [2]Body = undefined;
-    for (parts, &bodies) |part, *b| {
-        var placed = try ringsSheet(&.{part}, diag);
-        defer placed.deinit();
-        b.* = try transform.transform(talloc.allocator(), &placed, move, .{}, diag);
+    var placed = try ringsSheet(&.{first}, diag);
+    defer placed.deinit();
+    var sheet_body = try transform.transform(talloc.allocator(), &placed, move, .{}, diag);
+    errdefer sheet_body.deinit();
+    for (rest) |step| {
+        var part = try ringsSheet(&.{step.part}, diag);
+        defer part.deinit();
+        var moved = try transform.transform(talloc.allocator(), &part, move, .{}, diag);
+        defer moved.deinit();
+        const next = try sketch_boolean.boolean(talloc.allocator(), &.{ &sheet_body, &moved }, step.op, .{}, diag);
+        sheet_body.deinit();
+        sheet_body = next;
     }
-    defer for (&bodies) |*b| b.deinit();
-    return sketch_boolean.boolean(talloc.allocator(), &.{ &bodies[0], &bodies[1] }, op, .{}, diag);
+    return sheet_body;
 }
 
-test "Fuzz chains: a whole circle through one real vertex (touching discs, a hole touching its outer loop, a disc tangent to a square) is swept whole by an offset, grown and shrunk, each join, turned and far (the review of find km's fix)" {
+test "Fuzz chains: a whole circle through one real vertex (touching discs, a hole touching its outer loop, a disc tangent to a square, two holes touching, a disc touching its hole) is swept whole by an offset, grown and shrunk, each join, turned and far (the review of find km's fix)" {
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
@@ -11766,7 +11780,10 @@ test "Fuzz chains: a whole circle through one real vertex (touching discs, a hol
             defer moved.deinit();
             try expectSound(&moved, &diag);
             // The chain fuzzer's bound on a round offset, which an unswept loop fails
-            if (join == .round) try fuzz.expectMinkowski(&sheet_body, &moved, delta, &diag);
+            if (join == .round) {
+                try fuzz.expectMinkowski(&sheet_body, &moved, delta, &diag);
+                try fuzz.expectRoundOffset(&sheet_body, &moved, delta, &diag);
+            }
             const area = try areaOf(&moved);
             if (turn == 0 and shift[0] == 0) in_place_area = area;
             if (join == .round) try testing.expectApproxEqAbs(KM_PINCH_AREAS[@backingInt(pinch)][sign], area, KM_PINCH_CLOSE);
