@@ -312,7 +312,7 @@ test "kupcad test: --watch watches the test files, what they import and read, an
 test "kupcad test: a test's own skip: skips it, told in the report with its reason" {
     var tree = try Tree.init();
     defer tree.deinit();
-    try tree.tmp.dir.writeFile(testing.io, .{ .sub_path = "skip_test.kup", .data = 
+    try tree.tmp.dir.writeFile(testing.io, .{ .sub_path = "skip_test.kup", .data =
         \\wip = true
         \\test "runs" do
         \\  assert(true)
