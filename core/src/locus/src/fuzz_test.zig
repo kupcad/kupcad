@@ -3975,6 +3975,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // moved, 2.1e-4 of area apart moved whole (a run of arcs across smooth vertices is
         // one piece of the offset, `offset.loopPieces`)
         "chain 1 3 1 2 3 0 4 2 1 3 1 1 0 0 2 4 1 1 10 0 9 1 6 1 0 3 1 12 -1 0 3 1 2 2 2 4 6 3",
+        // kn (the locus_solids session on f1dd6bda, run 98798): ((turned gapped plate ∩
+        // box) ∩ hull) ∪ gapped plate, the piece's bottom corners 5e-6 beside the plate's
+        // side and 1.5e-5 under its top, the plate's top edge bent down through them on its
+        // own line; sliced 9.9e-6 under the corners, the top passed by its box, the bound
+        // along them lost and the outline open by 0.62 (a face's box takes in its
+        // vertices, `bbox.faceBounds`)
+        "solids 3 0 4 4 1 2 4 0 4 2 3 4 0 2 4 2 4 11 8 3 1 0 1 4 1 3 1 3 2 3 5 4 4 3 2 2 1 7 1 4 2 1 3 4 0 3 1 2 0 4 4 4 3 3 1 2 1 3 1 3 2 9 5 14 16 2 2 3 0 5 3 1 3 4 2 3 2 3 4 0 1 8 4 2 8 7 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
