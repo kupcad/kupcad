@@ -11791,3 +11791,89 @@ test "Fuzz chains: a whole circle through one real vertex (touching discs, a hol
         };
     };
 }
+
+/// The reviews' inputs for the chain fuzzer's round offset checks: a sheet, `delta`, the
+/// right result's area, and a wrong result each check must fail.
+const KmOracleCase = enum { hole_filled, disc_dropped, fan_hole_filled, fan_island_dropped, emptied, strip_emptied };
+const KM_HOLE_SMALL = [_]IgPoint{ .{ .p = .{ 2.5, 0 }, .bulge = 0 }, .{ .p = .{ 1.5, 0 }, .bulge = 0 } };
+const KM_HOLE_FILL = [_]IgPoint{ .{ .p = .{ 2.45, 0 }, .bulge = 0, .ccw = true }, .{ .p = .{ 1.55, 0 }, .bulge = 0, .ccw = true } };
+const KM_DISC_FAR = [_]IgPoint{ .{ .p = .{ 4, 0 }, .bulge = 0, .ccw = true }, .{ .p = .{ 2, 0 }, .bulge = 0, .ccw = true } };
+const KM_DISC_CENTRE = [_]IgPoint{ .{ .p = .{ 0.3, 0 }, .bulge = 0, .ccw = true }, .{ .p = .{ -0.3, 0 }, .bulge = 0, .ccw = true } };
+const KM_QUARTERS = [4][4]IgPoint{
+    .{ .{ .p = .{ 0.5, 0.5 } }, .{ .p = .{ 2.5, 0.5 } }, .{ .p = .{ 2.5, 2.5 } }, .{ .p = .{ 0.5, 2.5 } } },
+    .{ .{ .p = .{ -2.5, 0.5 } }, .{ .p = .{ -0.5, 0.5 } }, .{ .p = .{ -0.5, 2.5 } }, .{ .p = .{ -2.5, 2.5 } } },
+    .{ .{ .p = .{ -2.5, -2.5 } }, .{ .p = .{ -0.5, -2.5 } }, .{ .p = .{ -0.5, -0.5 } }, .{ .p = .{ -2.5, -0.5 } } },
+    .{ .{ .p = .{ 0.5, -2.5 } }, .{ .p = .{ 2.5, -2.5 } }, .{ .p = .{ 2.5, -0.5 } }, .{ .p = .{ 0.5, -0.5 } } },
+};
+const KM_CROSS = [3][4]IgPoint{
+    .{ .{ .p = .{ -3, -0.5 } }, .{ .p = .{ 3, -0.5 } }, .{ .p = .{ 3, 0.5 } }, .{ .p = .{ -3, 0.5 } } },
+    .{ .{ .p = .{ -0.5, -3 } }, .{ .p = .{ 0.5, -3 } }, .{ .p = .{ 0.5, 3 } }, .{ .p = .{ -0.5, 3 } } },
+    .{ .{ .p = .{ 5, -1.5 } }, .{ .p = .{ 8, -1.5 } }, .{ .p = .{ 8, 1.5 } }, .{ .p = .{ 5, 1.5 } } },
+};
+const KM_SMALL_SQUARE = [_]IgPoint{ .{ .p = .{ 0, 0 } }, .{ .p = .{ 2, 0 } }, .{ .p = .{ 2, 2 } }, .{ .p = .{ 0, 2 } } };
+/// A rectangle shrunk 0.3 to a strip 6e-5 wide (six zones, past the checks' margin of two).
+const KM_STRIP = [_]IgPoint{ .{ .p = .{ 0, 0 } }, .{ .p = .{ 0.60006, 0 } }, .{ .p = .{ 0.60006, 2 } }, .{ .p = .{ 0, 2 } } };
+const KM_ORACLE_DELTAS = [_]f64{ 0.3, -0.3, 0.6, -0.6, -0.3, -0.3 };
+/// The right results' areas (the frame's two holes grown, two discs of radius 0.7, the four
+/// squares grown about the hole their corners' arcs bound, the cross's island and the far
+/// square shrunk, the square shrunk), to the reviews' five places.
+const KM_ORACLE_AREAS = [_]f64{ 28.61769923242049, 3.0787608005179967, 37.76377, 3.28909, 1.96, 8.4e-5 };
+const KM_ORACLE_CLOSE: f64 = 1e-5;
+
+/// The union (or the boolean `op`) of `rings`' sheets, each a ring of its own.
+fn kmJoined(rings: []const []const IgPoint, op: sketch_boolean.Op, diag: *Diagnostics) !Body {
+    var out = try ringsSheet(&.{rings[0]}, diag);
+    errdefer out.deinit();
+    for (rings[1..]) |ring| {
+        var part = try ringsSheet(&.{ring}, diag);
+        defer part.deinit();
+        const next = try sketch_boolean.boolean(talloc.allocator(), &.{ &out, &part }, op, .{}, diag);
+        out.deinit();
+        out = next;
+    }
+    return out;
+}
+
+test "Fuzz chains: the chain fuzzer's round offset checks pass the reviews' right results and fail their wrong ones (a hole filled, a disc dropped, a hole of corner arcs filled, an island of corner arcs dropped, a sheet emptied, a strip of six zones emptied)" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (std.enums.values(KmOracleCase), KM_ORACLE_DELTAS, KM_ORACLE_AREAS) |case, delta, area| {
+        errdefer std.debug.print("{t}: {f}\n", .{ case, diag });
+        var sheet_body = switch (case) {
+            .hole_filled => try ringsSheet(&.{ &KM_FRAME, &KM_DISC, &KM_HOLE_SMALL }, &diag),
+            .disc_dropped => try kmJoined(&.{ &KM_DISC, &KM_DISC_FAR }, .@"union", &diag),
+            .fan_hole_filled => try kmJoined(&.{ &KM_QUARTERS[0], &KM_QUARTERS[1], &KM_QUARTERS[2], &KM_QUARTERS[3] }, .@"union", &diag),
+            .fan_island_dropped => try kmJoined(&.{ &KM_CROSS[0], &KM_CROSS[1], &KM_CROSS[2] }, .@"union", &diag),
+            .emptied => try ringsSheet(&.{&KM_SMALL_SQUARE}, &diag),
+            .strip_emptied => try ringsSheet(&.{&KM_STRIP}, &diag),
+        };
+        defer sheet_body.deinit();
+        var right = try offset.offset(talloc.allocator(), &sheet_body, delta, .round, KM_PINCH_LIMIT, .{}, &diag);
+        defer right.deinit();
+        try testing.expectApproxEqAbs(area, try areaOf(&right), KM_ORACLE_CLOSE);
+        try fuzz.expectMinkowski(&sheet_body, &right, delta, &diag);
+        try fuzz.expectRoundOffset(&sheet_body, &right, delta, &diag);
+        var wrong = switch (case) {
+            .hole_filled => fill: {
+                var fill = try ringsSheet(&.{&KM_HOLE_FILL}, &diag);
+                defer fill.deinit();
+                break :fill try sketch_boolean.boolean(talloc.allocator(), &.{ &right, &fill }, .@"union", .{}, &diag);
+            },
+            .disc_dropped => drop: {
+                var one = try ringsSheet(&.{&KM_DISC}, &diag);
+                defer one.deinit();
+                break :drop try offset.offset(talloc.allocator(), &one, delta, .round, KM_PINCH_LIMIT, .{}, &diag);
+            },
+            .fan_hole_filled, .fan_island_dropped => centre: {
+                var disc = try ringsSheet(&.{&KM_DISC_CENTRE}, &diag);
+                defer disc.deinit();
+                break :centre try sketch_boolean.boolean(talloc.allocator(), &.{ &right, &disc }, if (case == .fan_hole_filled) .@"union" else .difference, .{}, &diag);
+            },
+            .emptied, .strip_emptied => Body.empty(talloc.allocator(), sheet_body.tol),
+        };
+        defer wrong.deinit();
+        try testing.expectError(error.TestUnexpectedResult, fuzz.expectRoundOffset(&sheet_body, &wrong, delta, &diag));
+    }
+}

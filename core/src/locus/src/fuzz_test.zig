@@ -1872,13 +1872,16 @@ fn expectWithin(inner: *const Body, outer: *const Body, diag: *Diagnostics) !voi
 
 /// A round offset is the sheet's Minkowski sum with a disc of radius `delta` (its
 /// difference, shrunk), so its area keeps Brunn–Minkowski's bound, √A' ≥ √A + |δ|√π grown
-/// and √A' ≤ √A − |δ|√π shrunk to a non-empty sheet, to the welding's slack of both
-/// sheets (the identities' slack, in area). A loop the band left unswept keeps its area
+/// and √A' ≤ √A − |δ|√π shrunk, to the welding's slack of both sheets (the identities'
+/// slack, in area): an empty result of a sheet that is not fails it grown and keeps it
+/// shrunk (the bound is an upper one; `expectRoundOffset` asks whether the shrunk sheet
+/// should have been empty). A loop the band left unswept keeps its area
 /// and fails it: a whole circle through one real vertex, its run merged to one point,
 /// which the overlay took for no edge (two unit discs touching, grown 0.1, kept 2π, the
 /// bound 7.20; the review of find km's fix, f8d66b0b).
 pub fn expectMinkowski(before: *const Body, result: *const Body, delta: f64, diag: *Diagnostics) !void {
-    if (result.counts().faces == 0) return;
+    // The empty sheet's offset is empty, the bound for non-empty sets
+    if (before.counts().faces == 0) return;
     const a = (try mass.mass(before, .{}, diag)).area;
     const a_result = (try mass.mass(result, .{}, diag)).area;
     const slack = try weldingSlack(before, diag) + try weldingSlack(result, diag) + IDENTITY_CLOSE * @max(a, 1);
@@ -1901,58 +1904,106 @@ pub fn expectMinkowski(before: *const Body, result: *const Body, delta: f64, dia
 ///   of each edge nearest each vertex of the sheet (where the distance to the sheet's
 ///   edges dips between samples), against the sheet's edges exactly
 ///   (`query.boundaryDistance`), and on the offset side where clear of the boundary;
-/// - every point the sheet's boundary moves to along its normal by `delta`, read at as
-///   many points of each of its edges, lies on the result's boundary where it is a true
-///   point of the offset's boundary: on the offset side, that far from the sheet's, and
-///   its point a margin further out that far plus the margin, so it is no point a part
-///   of the sheet shrank to or a hole closed at. Read only the first way, a result that dropped a whole loop
-///   passed (a frame less two holes grown 0.3, one hole filled: 28.7434 against 28.6177;
-///   the review of a21545d0).
+/// - every point the sheet's boundary moves to by `delta`, along each edge's normal at as
+///   many points and about each vertex along its fan (`ROUND_OFFSET_FAN` directions
+///   between its edges' normals), lies on the result's boundary where it is a true point
+///   of the offset's boundary (`Reading.expectMoved`). Read only the first way, a result
+///   that dropped a whole loop passed (a frame less two holes grown 0.3, one hole filled:
+///   28.7434 against 28.6177; the review of a21545d0); read along the normals alone, a
+///   loop of vertex arcs alone (four squares about a hole their corners' arcs bound, the
+///   hole filled) passed, and an empty result passed everything (the review of 008574b1:
+///   an empty result's boundary is nowhere, every point infinitely far from it).
 /// To two zones of the sheets' tolerance (a vertex the weld moved within the zone, a
 /// join left out where its ends lie within the zone) and the rounding where the sheets
 /// lie (`MOVE_ROUNDING_ULPS` at their reach); the sides and the second way only past
-/// twice that. Brunn–Minkowski's bound (`expectMinkowski`) let pass a hole of two
+/// twice that. A part of the offset thinner than `ROUND_OFFSET_MARGIN_SLACKS` twice over
+/// is not asked for. Brunn–Minkowski's bound (`expectMinkowski`) let pass a hole of two
 /// touching discs left unswept in a large square (19.75 grown 0.1 where 20.94 is exact;
 /// the review of find km's fix).
 pub fn expectRoundOffset(before: *const Body, result: *const Body, delta: f64, diag: *Diagnostics) !void {
-    if (result.counts().faces == 0) return;
-    const box = try bbox.bodyBounds(result);
-    const reach = @max(vec.length(box.min), vec.length(box.max));
+    // The reach of the sheets, the empty result's none (its boundary is nowhere, every
+    // point infinitely far from it, so a sheet's moved point never lies on it)
+    var reach: f64 = 0;
+    for ([_]*const Body{ before, result }) |b| if (b.counts().faces > 0) {
+        const box = try bbox.bodyBounds(b);
+        reach = @max(reach, @max(vec.length(box.min), vec.length(box.max)));
+    };
     const zone = @max(before.tol.zone, result.tol.zone);
     const slack = 2 * zone + MOVE_ROUNDING_ULPS * std.math.floatEps(f64) * (reach + @abs(delta));
-    const sheet_edges = try edgesOf(before, diag);
-    defer talloc.allocator().free(sheet_edges);
-    const result_edges = try edgesOf(result, diag);
-    defer talloc.allocator().free(result_edges);
+    var sheet_edges = try edgesOf(before, diag);
+    defer sheet_edges.deinit();
+    var made = try edgesOf(result, diag);
+    defer made.deinit();
     const clear = @abs(delta) > 2 * slack;
     // The result's boundary from the sheet's
-    for (result_edges) |edge| {
-        var points: [ROUND_OFFSET_SAMPLES + 1]Vec2 = undefined;
-        for (&points, 0..) |*p, k| p.* = edgePoint(edge, @as(f64, @floatFromInt(k)) / ROUND_OFFSET_SAMPLES);
-        for (points) |p| try expectOffsetPoint(before, p, delta, slack, clear, diag);
-        for (sheet_edges) |sheet_edge| try expectOffsetPoint(before, nearestOn(edge, sheet_edge.a), delta, slack, clear, diag);
+    for (made.edges) |edge| {
+        for (0..ROUND_OFFSET_SAMPLES + 1) |k| try expectOffsetPoint(before, edgePoint(edge, @as(f64, @floatFromInt(k)) / ROUND_OFFSET_SAMPLES), delta, slack, clear, diag);
+        for (sheet_edges.edges) |sheet_edge| try expectOffsetPoint(before, nearestOn(edge, sheet_edge.a), delta, slack, clear, diag);
     }
     if (!clear) return;
-    // The sheet's boundary moved along its normal, a margin further to tell a true point
-    // of the offset's boundary
-    const margin = 4 * slack;
-    for (sheet_edges) |edge| for (0..ROUND_OFFSET_SAMPLES + 1) |k| {
-        const t = @as(f64, @floatFromInt(k)) / ROUND_OFFSET_SAMPLES;
-        const p = edgePoint(edge, t);
-        // The sheet lies to the left of its edges: out is to the right
-        const tangent = edgeTangent(edge, t);
-        const out: Vec2 = .{ tangent[1], -tangent[0] };
-        const q = vec.addScaled2(p, out, delta);
-        const further = vec.addScaled2(p, out, delta + std.math.sign(delta) * margin);
-        if (@abs(try query.boundaryDistance(before, q, diag) - @abs(delta)) > slack) continue;
-        if (@abs(try query.boundaryDistance(before, further, diag) - (@abs(delta) + margin)) > slack) continue;
-        // On the offset side (a pinch's point moved along one side's normal into the other)
-        if (try query.contains(before, q, 0, diag) != (delta < 0)) continue;
-        const distance = try query.boundaryDistance(result, q, diag);
-        errdefer std.debug.print("offset {d}: the sheet's point ({e}, {e}) moved to ({e}, {e}) lies {e} from the result's boundary, slack {e}\n", .{ delta, p[0], p[1], q[0], q[1], distance, slack });
-        try testing.expect(distance <= slack);
-    };
+    // The sheet's boundary moved by `delta`: along each edge's normal, and about each
+    // vertex along the directions between its two edges' normals (its fan, where the
+    // corner opens on the offset side); the sheet lies to the left of its edges, out is to
+    // the right
+    const reading: Reading = .{ .before = before, .result = result, .delta = delta, .slack = slack, .margin = ROUND_OFFSET_MARGIN_SLACKS * slack, .diag = diag };
+    for (sheet_edges.edges, 0..) |edge, i| {
+        for (0..ROUND_OFFSET_SAMPLES + 1) |k| {
+            const t = @as(f64, @floatFromInt(k)) / ROUND_OFFSET_SAMPLES;
+            try reading.expectMoved(edgePoint(edge, t), rightOf(edgeTangent(edge, t)));
+        }
+        const n1 = rightOf(edgeTangent(edge, 1));
+        const n2 = rightOf(edgeTangent(sheet_edges.edges[sheet_edges.next(i)], 0));
+        for (1..ROUND_OFFSET_FAN) |k| {
+            const s = @as(f64, @floatFromInt(k)) / ROUND_OFFSET_FAN;
+            const u = vec.normalized2(vec.add2(vec.scale2(n1, 1 - s), vec.scale2(n2, s))) orelse continue;
+            try reading.expectMoved(edge.b, u);
+        }
+    }
 }
+
+/// The right normal of a unit tangent (out of a sheet the edge has on its left).
+fn rightOf(tangent: Vec2) Vec2 {
+    return .{ tangent[1], -tangent[0] };
+}
+
+/// The second way of `expectRoundOffset`: a sheet's point moved onto the offset's boundary
+/// lies on the result's.
+const Reading = struct {
+    before: *const Body,
+    result: *const Body,
+    delta: f64,
+    slack: f64,
+    margin: f64,
+    diag: *Diagnostics,
+
+    /// `p` moved by `delta` along unit `out` (out of the sheet), where that is a true
+    /// point of the offset's boundary: on the offset side, `|delta|` from the sheet's
+    /// boundary, and the point a margin further that far plus the margin (no point a part
+    /// shrank to or a hole closed at, nor one moved past the offset's boundary, a fan's
+    /// direction where the corner does not open). Then it lies on the result's boundary.
+    fn expectMoved(self: Reading, p: Vec2, out: Vec2) !void {
+        const q = vec.addScaled2(p, out, self.delta);
+        const further = vec.addScaled2(p, out, self.delta + std.math.sign(self.delta) * self.margin);
+        if (@abs(try query.boundaryDistance(self.before, q, self.diag) - @abs(self.delta)) > self.slack) return;
+        if (@abs(try query.boundaryDistance(self.before, further, self.diag) - (@abs(self.delta) + self.margin)) > self.slack) return;
+        // On the offset side (a pinch's point moved along one side's normal into the other)
+        if (try query.contains(self.before, q, 0, self.diag) != (self.delta < 0)) return;
+        const distance = try query.boundaryDistance(self.result, q, self.diag);
+        errdefer std.debug.print("offset {d}: the sheet's point ({e}, {e}) moved to ({e}, {e}) lies {e} from the result's boundary, slack {e}\n", .{ self.delta, p[0], p[1], q[0], q[1], distance, self.slack });
+        try testing.expect(distance <= self.slack);
+    }
+};
+
+/// How many pieces a vertex's fan is read in by `expectRoundOffset` (the directions
+/// between, not its edges' normals, which the edges read).
+const ROUND_OFFSET_FAN = 4;
+/// How far past the offset `expectRoundOffset` reads a sheet's moved point to tell a true
+/// point of the offset's boundary, in slacks: one, the least that tells a point a part
+/// shrank to (its further point nearer the boundary by the margin, not farther, two
+/// slacks off). A part of the offset thinner than twice the margin (two slacks, four
+/// zones) is not asked for, the design's limit; at four slacks a strip 6e-5 wide dropped
+/// passed (the review of 008574b1).
+const ROUND_OFFSET_MARGIN_SLACKS = 1;
 
 /// How many pieces each edge is read in by `expectRoundOffset` (its ends and the points
 /// between).
@@ -1968,22 +2019,46 @@ fn expectOffsetPoint(before: *const Body, p: Vec2, delta: f64, slack: f64, clear
     try testing.expectEqual(delta < 0, try query.contains(before, p, 0, diag));
 }
 
-/// A sheet's edges as its loops run them (which `talloc` owns).
-fn edgesOf(body: *const Body, diag: *Diagnostics) ![]overlay_mod.InputEdge {
+/// A sheet's edges as its loops run them, and where each loop starts (which `talloc`
+/// owns).
+const Edges = struct {
+    edges: []overlay_mod.InputEdge,
+    starts: []usize,
+
+    fn deinit(self: *Edges) void {
+        talloc.allocator().free(self.edges);
+        talloc.allocator().free(self.starts);
+    }
+
+    /// The edge after edge `i` in its loop.
+    fn next(self: Edges, i: usize) usize {
+        var k: usize = 0;
+        while (k + 1 < self.starts.len and self.starts[k + 1] <= i) k += 1;
+        const end = if (k + 1 < self.starts.len) self.starts[k + 1] else self.edges.len;
+        return if (i + 1 < end) i + 1 else self.starts[k];
+    }
+};
+
+fn edgesOf(body: *const Body, diag: *Diagnostics) !Edges {
     var out: std.ArrayList(overlay_mod.InputEdge) = .empty;
     errdefer out.deinit(talloc.allocator());
+    var starts: std.ArrayList(usize) = .empty;
+    errdefer starts.deinit(talloc.allocator());
     var shells = traverse.Shells.init(body);
     while (try shells.next()) |s| {
         var faces = traverse.Faces.init(body, s);
         while (try faces.next()) |f| {
             var loops = traverse.Loops.init(body, f);
             while (try loops.next()) |l| {
+                try starts.append(talloc.allocator(), out.items.len);
                 var it = traverse.Coedges.init(body, l);
                 while (try it.next()) |c| try out.append(talloc.allocator(), try boolean.inputEdge(body, c, diag));
             }
         }
     }
-    return out.toOwnedSlice(talloc.allocator());
+    const owned = try out.toOwnedSlice(talloc.allocator());
+    errdefer talloc.allocator().free(owned);
+    return .{ .edges = owned, .starts = try starts.toOwnedSlice(talloc.allocator()) };
 }
 
 /// The point a share `t` along `edge` (an arc's on the arc, by angle).
