@@ -11934,3 +11934,126 @@ test "Fuzz chains: a round shrink to a strip twice the offset wide, or within th
         };
     }
 }
+
+/// Find ko's hull (`generatedBody`'s draw): a tetrahedron whose corner (3, 0, 2) has its
+/// three edges within 26 degrees of each other, nudged as drawn.
+const KO_HULL = [_]vec.Vec3{ .{ 3, 0, 2 }, .{ 1, 4, 3 }, .{ 3, 1, 3 }, .{ 3, 3, 3 } };
+const KO_HULL_NUDGE: vec.Vec3 = .{ 1.9999999943156583e-5, -1.9999999943156583e-5, -2e-5 };
+/// Find ko's box, turned a half about y through the grid's middle (onto (0, 0, 0) to
+/// (4, 3, 2)), then nudged: its front (y) 4e-5 past the hull's corner and its top 4e-5 over
+/// it.
+const KO_BOX = [2]vec.Vec3{ .{ 0, 0, 2 }, .{ 4, 3, 4 } };
+const KO_BOX_NUDGE: vec.Vec3 = .{ 2e-5, 2e-5, 1.9999999943156583e-5 };
+
+/// A case of find ko's family: the box turned `turn` about y (`KO_BOX` as drawn, or the
+/// half turn's place drawn unturned at `turn` 0), shifted `shift` past its nudge, and what
+/// the union, the intersection and the difference of the hull with it are (null: made).
+const KoCase = struct { turn: f64 = std.math.pi, shift: vec.Vec3 = vec.ZERO3, refused: [oracle.OPS.len]?diagnostics.Code };
+
+/// The find's outcome: the intersection a tetrahedron with an edge too short, refused.
+const KO_SHORT = [oracle.OPS.len]?diagnostics.Code{ null, .edge_too_short, null };
+const KO_MADE = [oracle.OPS.len]?diagnostics.Code{ null, null, null };
+const KO_NEAR = [oracle.OPS.len]?diagnostics.Code{ .below_feature_size, .below_feature_size, .below_feature_size };
+
+const KO_CASES = [_]KoCase{
+    .{ .refused = KO_SHORT },
+    .{ .turn = 0, .refused = KO_SHORT },
+    .{ .turn = std.math.pi + 1e-6, .refused = KO_SHORT },
+    .{ .turn = std.math.pi - 1e-6, .refused = KO_SHORT },
+    .{ .shift = .{ 0, 1e-6, 0 }, .refused = KO_SHORT },
+    .{ .shift = .{ 0, -1e-6, 0 }, .refused = KO_SHORT },
+    .{ .shift = .{ 0, 0, 1e-6 }, .refused = KO_SHORT },
+    .{ .shift = .{ 0, 0, -1e-6 }, .refused = KO_SHORT },
+    // The front 3e-5 past the corner: its crossing with the next edge 1.4e-5 from it
+    .{ .shift = .{ 0, -1e-5, 0 }, .refused = KO_MADE },
+    // The front 5e-5 to 8e-5 past it: its crossings within reach of the corner's faces,
+    // which do not meet there (`featureSize`)
+    .{ .shift = .{ 0, 1e-5, 0 }, .refused = KO_NEAR },
+    .{ .shift = .{ 0, 2e-5, 0 }, .refused = KO_NEAR },
+    .{ .shift = .{ 0, 4e-5, 0 }, .refused = KO_NEAR },
+    // Past them: no crossing near another edge
+    .{ .shift = .{ 0, 1e-4, 0 }, .refused = KO_MADE },
+    .{ .shift = .{ 0, 1e-3, 0 }, .refused = KO_MADE },
+    .{ .shift = .{ 0, 2e-4, 2e-4 }, .refused = KO_MADE },
+    // The top higher, no edge of the box crossing the corner's next edge: that edge meets
+    // the front once, at the crossing put on it
+    .{ .shift = .{ 0, 0, 2e-5 }, .refused = KO_MADE },
+    .{ .shift = .{ 0, 0, 1e-4 }, .refused = KO_MADE },
+};
+
+/// Find ko's operands: the hull as drawn and the box of `case`, both moved by `move`.
+fn koOperands(case: KoCase, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &KO_HULL, diag);
+    defer hull_shape.deinit();
+    const turned = case.turn != 0;
+    const lo: vec.Vec3 = if (turned) KO_BOX[0] else .{ 0, 0, 0 };
+    const hi: vec.Vec3 = if (turned) KO_BOX[1] else .{ 4, 3, 2 };
+    var box_shape = try boxFrom(lo, hi, tol, diag);
+    defer box_shape.deinit();
+    var hull_body = try placedAbout(&hull_shape, vec.Y3, 0, vec.ZERO3, KO_HULL_NUDGE, diag);
+    defer hull_body.deinit();
+    var box_body = try placedAbout(&box_shape, vec.Y3, case.turn, vec.ZERO3, vec.add(KO_BOX_NUDGE, case.shift), diag);
+    defer box_body.deinit();
+    var a = try transform.transform(talloc.allocator(), &hull_body, move, .{}, diag);
+    errdefer a.deinit();
+    return .{ a, try transform.transform(talloc.allocator(), &box_body, move, .{}, diag) };
+}
+
+test "Fuzz solids: a box's front crossing a hull's three edges 4e-5 from their corner, where they run within 26 degrees of each other, the intersection a tetrahedron with an edge too short that cannot collapse, is refused, never made invalid, either way round, renumbered, mirrored, turned and far (find ko)" {
+    // The hull ∩ the box (the box turned a half about y, as drawn): the box's front
+    // crossed the hull's edge (0, 3, 1) from its corner 4.2e-5 along it, 1.9e-5 from the
+    // corner's edge (0, 1, 1), and the crossing, tried against every edge
+    // (`pave.Filler.crossingOnEdges`), was put on that edge too (and the third: the
+    // corner's edges meet the front there, once each), beside where the box's bottom front
+    // edge crosses it: 2.7e-5 apart, and 1.9e-5 along its line. The intersection, a
+    // tetrahedron 1e-4 across, had the edge between the two on that line, 1.9e-5 long
+    // there, which collapsing would leave two of its triangles with two edges each:
+    // simplification left it for the checker (`edge_too_short`, NotValid: a result made
+    // invalid). Recorded once the passes settle (`simplify.recordSlivers`), the checker's
+    // finding on it refused by design after any fault (`pipeline.refuseInvalid`); the union
+    // and the difference made
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+    for (MOVES, 0..) |move, m| {
+        errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+        var solids = try koOperands(KO_CASES[0], &move, &diag);
+        defer for (&solids) |*body| body.deinit();
+        outcomes[m] = try expectStepRenumbered(&solids[0], &solids[1], &diag);
+    }
+    try expectMovedAlike(&outcomes);
+    try expectKoOutcomes(KO_SHORT, &outcomes[0]);
+}
+
+/// `outcomes` as `refused` has them: each refused with its code, or made.
+fn expectKoOutcomes(refused: [oracle.OPS.len]?diagnostics.Code, outcomes: *const [oracle.OPS.len]BooleanOutcome) !void {
+    errdefer std.debug.print("in place: {any}\n", .{outcomes.*});
+    for (refused, outcomes) |code, outcome| {
+        if (code) |c| try testing.expectEqual(BooleanOutcome{ .refused = c }, outcome) else try testing.expect(outcome == .made);
+    }
+}
+
+test "Fuzz solids: a box's front and top 1e-6 to 1e-3 past, at and short of where they cross a narrow corner's edges of a hull, the box turned a half, a hair off it or drawn there, decided alike mirrored, turned, far, renumbered and either way round (find ko's family)" {
+    // Find ko's family: the box of each of `KO_CASES`, both solids moved by each of the
+    // moves, the step either way round and renumbered through the solids oracles (a
+    // boolean failing, not refused by design, fails them); mirrored and far as in place,
+    // turned made alike or refused; in place, as recorded
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KO_CASES) |case| {
+        errdefer std.debug.print("the box turned {d}, shifted {any}\n", .{ case.turn, case.shift });
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var solids = try koOperands(case, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            outcomes[m] = try expectStepRenumbered(&solids[0], &solids[1], &diag);
+        }
+        try expectMovedAlike(&outcomes);
+        try expectKoOutcomes(case.refused, &outcomes[0]);
+    }
+}

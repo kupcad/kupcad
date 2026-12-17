@@ -1637,3 +1637,32 @@ fn c6Half(side: f64, right: bool, turn: f64, at: Vec3, normal: Vec3) !Body {
     defer diag.deinit();
     return transform.transform(talloc.allocator(), &m, &mat.Affine.translate(at).compose(&mat.Affine.mirror(normal).compose(&mat.Affine.translate(vec.neg(at)))), .{}, &diag);
 }
+
+test "refuseInvalid: an edge too short among simplification's slivers is refused by design only where the checker finds no fault, a fault never hidden behind it (find ko's review)" {
+    // A box's edge 0, its range cut to 1e-5: too short, and its end vertex off its curve,
+    // a fault. Recorded as a sliver (`simplify.recordSlivers`), the fault is still what is
+    // reported (`NotValid`), as it outranks every size; the find's own case, a sliver edge
+    // alone, refused `edge_too_short` (`TooSmallEdge`), is fuzz_finds_test's find ko
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var body = try primitives.box(talloc.allocator(), tol, 1, 1, 1, false, &diag);
+    defer body.deinit();
+    const e = body.edge(.of(0));
+    e.t1 = e.t0 + @as(f64, if (e.t1 > e.t0) 1e-5 else -1e-5);
+    var checked = try check.run(talloc.allocator(), &body, .geometric);
+    defer checked.deinit(talloc.allocator());
+    var short = false;
+    var fault = false;
+    for (checked.findings.items) |g| if (g.severity == .failure) {
+        if (g.code == .edge_too_short and g.entity.kind == .edge and g.entity.index == 0) short = true;
+        if (g.code != .edge_too_short and g.code != .sliver_face) fault = true;
+    };
+    try testing.expect(short and fault);
+    try testing.expectError(error.NotValid, pipeline.refuseInvalid(talloc.allocator(), &body, .geometric, &.{0}, &diag));
+    try testing.expect(diag.first().?.code != .edge_too_short);
+    diag.clear();
+    // Not recorded, the same
+    try testing.expectError(error.NotValid, pipeline.refuseInvalid(talloc.allocator(), &body, .geometric, &.{}, &diag));
+}

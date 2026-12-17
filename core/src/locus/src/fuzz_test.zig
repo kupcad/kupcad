@@ -3955,6 +3955,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // triangle along both, refused in place, made mirrored (the feet on a side, not its
         // line, `pave.Filler.feetIn`)
         "solids 0 2 3 1 4 1 3 2 0 1 1 1 12 -2 4 1 1 6 3 1 3 1 5 3 2 3 4 3 4 4 3 4 3 5 14 3 7 0 1 1 8 0 2 4 3 0 0 1 3 2 0 4 3 4 1 3 0 4 1 2 0 4 2 2 1 3 2 7 2 14 12 0 1 0 0 3 1 4 0 3 3 2 6 13 3 2 1",
+        // ko (the locus_solids session on f1dd6bda, run 60516): a hull with a box turned a
+        // half, its front crossing the hull's three edges 4e-5 from their corner, where
+        // they run within 26 degrees of each other: the intersection a tetrahedron whose
+        // edge too short could not collapse, left for the checker (`NotValid`; refused by
+        // design, `simplify.recordSlivers`, `pipeline.refuseInvalid`)
+        "solids 1 4 3 0 2 1 4 3 3 1 3 3 3 3 2 2 9 10 8 14 3 2 0 0 4 0 3 2 4 0 1 1 2 7 7 9 4 1",
         // kk (the locus session on d31792c1, run 14405): a sheet of two rings grown 2e-5 with
         // bevels, shrunk 0.5 round and extruded; the shrunk sheet's arc ran up through its
         // seam to its end on a line 2e-5 above the seam, and the overlap rules asked the

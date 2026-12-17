@@ -2731,10 +2731,14 @@ importing only those before it, which the layering test holds):**
   longer than `2·zone`, the checker's minimum, when neither face is left a sliver, with
   its copies where solids touch along it, every solid's fan at the vertex gone moved
   (`kevMergeCopies`; one copy alone left the other solid's edges at a vertex gone, find
-  em, 2026-11-27)),
-  `compact`, the checker, whose findings are faults (`NotValid`) but for a face narrower
-  than the zone, which alone is refused by design (`Degenerate`, `sliver_face`, as the
-  builder refuses one; 2026-11-14, the 10K fuzz session): the paves keep features past
+  em, 2026-11-27); once the passes settle, a short edge that stays because a face about
+  it would be left a sliver is recorded (`recordSlivers`), and the checker's
+  `edge_too_short` on it is refused by design (`TooSmallEdge`), after every fault, never
+  taken for one: an intersection a tetrahedron 1e-4 across, its edge from the paves'
+  crossing on two of a hull's edges 1.9e-5 along one's line, find ko, 2026-12-17)),
+  `compact`, the checker, whose findings are faults (`NotValid`) but for such a recorded
+  edge and a face narrower than the zone, which is refused by design (`Degenerate`,
+  `sliver_face`, as the builder refuses one; 2026-11-14, the 10K fuzz session): the paves keep features past
   the intersection tolerance distinct, and a cut a distance d from an edge of dihedral
   angle θ leaves end faces of inradius d·sin(θ/2)/(1 + sin(θ/2)), under the zone at a
   right angle until d is 1.2 tolerances. Such a face's sides keep their sources' lines

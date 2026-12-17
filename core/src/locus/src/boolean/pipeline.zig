@@ -303,14 +303,14 @@ pub fn boolean(allocator: std.mem.Allocator, a: *const Body, b: *const Body, op:
     // The Euler operators simplification runs take a structurally valid body: the assembly
     // is checked to that level first, a pinch refused there (the solids fuzzer, 2026-11-13:
     // a pinched difference reached `kef`, whose check in Debug stopped the process)
-    try refuseInvalid(allocator, &result, .structural, diag);
+    try refuseInvalid(allocator, &result, .structural, &.{}, diag);
     stage = .simplify;
     var log: simplify.Log = .{};
     defer log.deinit(allocator);
     try simplify.run(&result, diag, &log);
     try trace.phase(allocator, &common, &result, "boolean", "simplified");
     stage = .check;
-    try refuseInvalid(allocator, &result, .geometric, diag);
+    try refuseInvalid(allocator, &result, .geometric, log.slivers.items, diag);
     try faceMap(allocator, &result, &made, &log, options.tag_op, r, diag);
     // How far a vertex was moved to meet the other operand (its ball), or lies from the
     // edge, face or section it was put on
@@ -515,18 +515,29 @@ fn validAt(allocator: std.mem.Allocator, operand: *const Body, tol: Tolerance, k
 /// zone (`sliver_face`) is a result the model cannot hold, refused by design
 /// (`Degenerate`) as the builder refuses such a body: the paves keep features past the
 /// intersection tolerance distinct, and a cut just past it from an edge leaves faces of an
-/// inradius under the zone (0.41 of the distance at a right angle). Only when slivers are
-/// all the checker finds, so no fault is named as one. Of the checker's failures, which
-/// come in the result's storage order, the first by `Code.outranks` is reported
-/// (`diagnostics.Refusals`, architecture §4.1): a fault before a sliver, and of two faults
-/// one, whichever entity the result stores first.
-fn refuseInvalid(allocator: std.mem.Allocator, body: *const Body, level: check.Level, diag: *Diagnostics) Error!void {
+/// inradius under the zone (0.41 of the distance at a right angle). So is an edge too short
+/// (`edge_too_short`) among `slivers`, the edges simplification kept because collapsing
+/// them would leave a face a sliver (`simplify.recordSlivers`; `TooSmallEdge`, find ko).
+/// Only when such sizes are all the checker finds, so no fault is named as one. Of the
+/// checker's failures, which come in the result's storage order, the first by
+/// `Code.outranks` is reported (`diagnostics.Refusals`, architecture §4.1): a fault before
+/// a size, and of two faults one, whichever entity the result stores first. The faults go
+/// in first, so an edge too short that is a fault (not among `slivers`) is reported before
+/// one refused by design, whichever the result stores first. Public for its test
+/// (pipeline_test.zig).
+pub fn refuseInvalid(allocator: std.mem.Allocator, body: *const Body, level: check.Level, slivers: []const u32, diag: *Diagnostics) Error!void {
     var checked = try check.run(allocator, body, level);
     defer checked.deinit(allocator);
     var refusals: diagnostics.Refusals = .{};
-    for (checked.findings.items) |g| {
-        if (g.severity == .failure) refusals.add(if (g.code == .sliver_face) error.Degenerate else error.NotValid, g);
-    }
+    for ([_]bool{ false, true }) |by_design| for (checked.findings.items) |g| {
+        if (g.severity != .failure) continue;
+        const err: Error = switch (g.code) {
+            .sliver_face => error.Degenerate,
+            .edge_too_short => if (g.entity.kind == .edge and std.mem.indexOfScalar(u32, slivers, g.entity.index) != null) error.TooSmallEdge else error.NotValid,
+            else => error.NotValid,
+        };
+        if ((err != error.NotValid) == by_design) refusals.add(err, g);
+    };
     return refusals.settle(diag);
 }
 
