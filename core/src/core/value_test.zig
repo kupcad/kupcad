@@ -253,3 +253,24 @@ test "Value: every value reads as exactly one kind, and gives back what it was m
         try testing.expectEqual(Kind.deleted, try kindOf(.deletedKey(index)));
     }
 }
+
+test "flooredMod: whole numbers, taken in integers, give what the float remainder gives" {
+    const float = struct {
+        fn mod(a: f64, b: f64) f64 {
+            const r = @rem(a, b);
+            return if (r != 0 and (r < 0) != (b < 0)) r + b else r;
+        }
+    };
+    const max = value.MAX_EXACT_INT;
+    const numbers = [_]f64{ 0, 1, 2, 3, 6, 7, 1000, -1, -6, -7, -1000, max, -max, max - 1, -(max - 1), 0.5, -2.5, 7.25, 1e300, -1e300 };
+    for (numbers) |a| for (numbers) |b| {
+        if (b == 0) continue;
+        const got = value.flooredMod(a, b);
+        const want = float.mod(a, b);
+        // -0 and 0 are one Number to scripts (Value.initNumber)
+        try testing.expect(got == want);
+    };
+    try testing.expectEqual(@as(f64, 2), value.flooredMod(-7, 3));
+    try testing.expectEqual(@as(f64, -2), value.flooredMod(7, -3));
+    try testing.expectEqual(@as(f64, 1.5), value.flooredMod(7.5, 3));
+}

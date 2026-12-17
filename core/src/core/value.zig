@@ -524,6 +524,11 @@ pub fn fmtNumber(n: f64) NumberFormat {
 /// is 2). Shared by the VM and the compiler's constant folding. Zig's @mod on floats
 /// gave 7 % -3 = 1.
 pub fn flooredMod(a: f64, b: f64) f64 {
+    // Whole numbers, as most `%` are, in integers: a float remainder is a libm call. Within
+    // 2^53 both are exact as integers and give what the float remainder gives
+    if (b > 0 and b <= MAX_EXACT_INT and @abs(a) <= MAX_EXACT_INT and @trunc(a) == a and @trunc(b) == b) {
+        return @floatFromInt(@mod(@as(i64, @intFromFloat(a)), @as(i64, @intFromFloat(b))));
+    }
     const r = @rem(a, b);
     return if (r != 0 and (r < 0) != (b < 0)) r + b else r;
 }

@@ -2553,7 +2553,8 @@ pub const VM = struct {
             },
             .op_modulo => {
                 if (nums[1] == 0.0) return self.raiseError(.ZeroDivisionError, "Modulo by zero.", .{});
-                return self.pushArithmetic(op, nums[0], nums[1], value.flooredMod(nums[0], nums[1]));
+                // Out of line: inlined, its integer path slowed the loop's other instructions
+                return self.pushArithmetic(op, nums[0], nums[1], @call(.never_inline, value.flooredMod, .{ nums[0], nums[1] }));
             },
             .op_exponent => return self.pushArithmetic(op, nums[0], nums[1], std.math.pow(f64, nums[0], nums[1])),
             .op_less => self.push(value.Value.initBool(nums[0] < nums[1])),
