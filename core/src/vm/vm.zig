@@ -2261,6 +2261,7 @@ pub const VM = struct {
     /// chunk.CallFlags); a trailing lambda without it is an ordinary argument.
     /// `has_kwargs`: the argument before the block is the call's keyword Map.
     pub fn dispatchClosure(self: *VM, closure: *value.ObjClosure, arg_count: usize, base_slot: usize, is_constructor: bool, has_block: bool, has_kwargs: bool) InterpretResult {
+        if (self.plainFrame(closure, arg_count, base_slot, is_constructor, has_block, has_kwargs)) return .ok;
         if (self.frames.items.len >= self.max_call_frames) {
             self.runtimeError("Call stack overflow: deeper than {d} calls (a recursion that never ends?).", .{self.max_call_frames});
             return .runtime_error;
@@ -2305,6 +2306,34 @@ pub const VM = struct {
             .is_constructor = is_constructor,
         });
         return .ok;
+    }
+
+    /// The frame of the commonest call, made in one step: exactly the positional arguments
+    /// the closure declares, no block, no keywords given or taken, no splat, no profiler.
+    /// What dispatchClosure's checks and padClosureFrame would do comes to this: the block
+    /// slot, the locals as nil, and room for the frame reserved once. False when the call is
+    /// not one of these, or something would fail (too deep, out of memory), for
+    /// dispatchClosure to make and report.
+    inline fn plainFrame(self: *VM, closure: *value.ObjClosure, arg_count: usize, base_slot: usize, is_constructor: bool, has_block: bool, has_kwargs: bool) bool {
+        const func = closure.function;
+        if (has_block or has_kwargs or func.has_kwargs or func.splat_pos != null or arg_count != func.arity) return false;
+        if (self.profiler != null or self.frames.items.len >= self.max_call_frames or self.frames.items.len == self.frames.capacity) return false;
+        std.debug.assert(self.stack_top == base_slot + 1 + arg_count);
+        const exec_chunk: *chunk.Chunk = @ptrCast(@alignCast(func.chunk.?));
+        // Slot 0, the arguments and the block slot are there; the locals past them padded
+        const frame_size = arg_count + 2;
+        const locals_to_pad = if (func.local_count > frame_size) func.local_count - frame_size else 0;
+        self.ensureStackCapacity(self.stack_top + 1 + locals_to_pad + exec_chunk.max_stack_slots + NATIVE_STACK_RESERVE) catch return false;
+        // A loop, not @memset: for the slot or two a call pads, memset is a libc call
+        for (self.stack[self.stack_top..][0 .. 1 + locals_to_pad]) |*slot| slot.* = value.Value.initNil();
+        self.stack_top += 1 + locals_to_pad;
+        self.frames.appendAssumeCapacity(.{
+            .closure = closure,
+            .ip = 0,
+            .base_slot = base_slot,
+            .is_constructor = is_constructor,
+        });
+        return true;
     }
 
     pub fn callClosureSync(self: *VM, closure: *value.ObjClosure, args: []const value.Value) !value.Value {
@@ -3367,7 +3396,13 @@ pub const VM = struct {
     /// Applies a call site's CallFlags to the `arg_count` values above `base_slot`: spreads
     /// a packed positional Array onto the stack, and drops a nil block (`f(&nil)` passes
     /// none). Returns the final argument count and whether its last value is the block.
-    fn prepareCallArgs(self: *VM, base_slot: usize, arg_count: u8, flags: chunk.CallFlags) CallArgsError!PreparedCall {
+    inline fn prepareCallArgs(self: *VM, base_slot: usize, arg_count: u8, flags: chunk.CallFlags) CallArgsError!PreparedCall {
+        // Most calls give neither a block nor a spread: nothing to apply
+        if (!flags.has_block and !flags.spread) return .{ .count = arg_count, .has_block = false, .has_kwargs = flags.has_kwargs };
+        return self.applyCallFlags(base_slot, arg_count, flags);
+    }
+
+    fn applyCallFlags(self: *VM, base_slot: usize, arg_count: u8, flags: chunk.CallFlags) CallArgsError!PreparedCall {
         var count: usize = arg_count;
         var has_block = flags.has_block;
         if (has_block) {
@@ -3655,7 +3690,7 @@ pub const VM = struct {
 
     /// Leaves the top frame: its upvalues are closed, its slots dropped, and the handlers
     /// it set up forgotten.
-    fn popFrame(self: *VM) void {
+    inline fn popFrame(self: *VM) void {
         if (self.profiler) |p| p.exitFrame() catch |err| {
             log.err("Profiler error: {}", .{err});
         };
