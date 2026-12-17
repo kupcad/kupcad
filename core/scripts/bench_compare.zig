@@ -10,8 +10,11 @@
 //! 1 when a case is past its laptop budget, which is no failure here; a run that crashed,
 //! or printed no case, is.
 //!
-//! Arguments: the benchmark before, the benchmark after, and the run count. Run it as
-//! `zig run core/scripts/bench_compare.zig -- BEFORE AFTER RUNS`.
+//! Arguments: the benchmark before, the benchmark after, and the run count, then
+//! optionally a command each of the two is run by, given as its last argument: the
+//! language's benchmark (scripts/lang_bench.zig) times two `kupcad` binaries, so it is
+//! `... KUPCAD_BEFORE KUPCAD_AFTER RUNS LANG_BENCH SCRIPTS_DIR`. Run it as
+//! `zig run core/scripts/bench_compare.zig -- BEFORE AFTER RUNS [RUNNER ARG...]`.
 
 const std = @import("std");
 
@@ -26,16 +29,17 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const io = init.io;
     const args = try init.minimal.args.toSlice(arena);
-    if (args.len != 4) {
-        try std.Io.File.stderr().writeStreamingAll(io, "usage: bench_compare BEFORE AFTER RUNS\n");
+    if (args.len < 4) {
+        try std.Io.File.stderr().writeStreamingAll(io, "usage: bench_compare BEFORE AFTER RUNS [RUNNER ARG...]\n");
         std.process.exit(2);
     }
     const runs = try std.fmt.parseInt(usize, args[3], 10);
+    const runner = args[4..];
     var before: Samples = .{};
     var after: Samples = .{};
     for (0..runs) |_| {
-        try before.add(arena, try runBench(io, arena, args[1]));
-        try after.add(arena, try runBench(io, arena, args[2]));
+        try before.add(arena, try runBench(io, arena, runner, args[1]));
+        try after.add(arena, try runBench(io, arena, runner, args[2]));
     }
     const rows = try compare(arena, &before, &after);
     var out: std.ArrayList(u8) = .empty;
@@ -108,10 +112,12 @@ fn compare(allocator: std.mem.Allocator, before: *Samples, after: *Samples) ![]R
     return rows.toOwnedSlice(allocator);
 }
 
-/// The benchmark at `path` run once: what it reported. Its exit 1 for a case past its
-/// laptop budget is no failure here; a crash is.
-fn runBench(io: std.Io, allocator: std.mem.Allocator, path: []const u8) ![]const u8 {
-    var child = try std.process.spawn(io, .{ .argv = &.{path}, .stdout = .ignore, .stderr = .pipe });
+/// The benchmark at `path` run once, by `runner` when there is one (`path` its last
+/// argument): what it reported. Its exit 1 for a case past its laptop budget is no failure
+/// here; a crash is.
+fn runBench(io: std.Io, allocator: std.mem.Allocator, runner: []const []const u8, path: []const u8) ![]const u8 {
+    const argv = try std.mem.concat(allocator, []const u8, &.{ runner, &.{path} });
+    var child = try std.process.spawn(io, .{ .argv = argv, .stdout = .ignore, .stderr = .pipe });
     var report: std.ArrayList(u8) = .empty;
     const chunk = try allocator.alloc(u8, CHUNK);
     while (true) {

@@ -811,6 +811,28 @@ pub fn build(b: *std.Build) void {
             .target = b.graph.host,
             .optimize = .Debug,
         }) })).step);
+
+        // The language's benchmark (scripts/lang_bench.zig): the scripts in bench/language
+        // run by this build's kupcad and timed against their budgets, a laptop's in
+        // ReleaseSafe (`zig build bench-language -Doptimize=ReleaseSafe`). Its own tests run
+        // with the others
+        const lang_bench_exe = b.addExecutable(.{
+            .name = "lang_bench",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("scripts/lang_bench.zig"),
+                .target = b.graph.host,
+                .optimize = .Debug,
+            }),
+        });
+        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lang_bench_exe.root_module })).step);
+        const lang_bench = b.addRunArtifact(lang_bench_exe);
+        lang_bench.addDirectoryArg(b.path("bench/language"));
+        lang_bench.addArtifactArg(exe);
+        lang_bench.has_side_effects = true;
+        lang_bench.stdio = .inherit;
+        const lang_bench_step = b.step("bench-language", "Time the language's benchmark scripts (bench/language) on this build's kupcad");
+        lang_bench_step.dependOn(&lang_bench.step);
+
         const fuzz_run = b.addRunArtifact(fuzz_run_exe);
         fuzz_run.addFileArg(std.Build.LazyPath.zig_exe);
         fuzz_run.addDirectoryArg(std.Build.LazyPath.cache_root);

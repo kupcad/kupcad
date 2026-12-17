@@ -115,6 +115,7 @@ Run what covers your change before you open a pull request. CI
 | What the browser build reaches (`wasm.zig`, the VM, the exporters) | `pnpm test:wasm`, which needs [wasmtime](https://wasmtime.dev) |
 | `core/src/locus/` | `pnpm test:locus` (Locus alone), then `pnpm test:core` (KupCAD on it) |
 | The language: syntax, the formatter, the linter | `pnpm check:examples` too (the fuzz corpus stays formatted and lint-clean) |
+| The VM, the compiler or a built-in on a hot path | `cd core && zig build bench-language -Doptimize=ReleaseSafe` (the scripts in `core/bench/language` timed against their budgets). CI times them at the commit before and at yours and fails a script more than 20% slower. |
 | An exporter | The check for its format: `pnpm check:gltf`, `check:3mf`, `check:step` or `check:drawings`. They read the files with other tools (the Khronos validator, lib3mf, OpenCascade, ezdxf), installed from `core/scripts/requirements.txt`. |
 | A boolean in Locus | `pnpm check:locus-step` (its results read by OpenCascade) |
 | Anything in `packages/` or `scripts/` | `pnpm check` (lint, format, types), `pnpm test:packages`, `pnpm test:scripts`; `pnpm test:browser` for the viewer and the playground |

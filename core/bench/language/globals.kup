@@ -1,0 +1,9 @@
+# budget: 550 ms
+# The same loop at the top level: its variables are globals.
+i = 0
+s = 0
+while i < 10_000_000
+  s += i * 2 - 1
+  i += 1
+end
+puts s

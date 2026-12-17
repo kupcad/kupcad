@@ -1,0 +1,12 @@
+# budget: 480 ms
+# Arithmetic and comparison on locals, in a while loop: the dispatch loop's own cost.
+def run(n)
+  i = 0
+  s = 0
+  while i < n
+    s += i * 2 - 1
+    i += 1
+  end
+  s
+end
+puts run(10_000_000)

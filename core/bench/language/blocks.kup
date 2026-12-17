@@ -1,0 +1,6 @@
+# budget: 430 ms
+# Blocks given to built-ins: each, map, select and reduce.
+s = 0
+(1..6_000_000).each { |i| s += i }
+a = (1..2_000_000).to_a.map { |x| x * 2 }.filter { |x| x % 3 == 0 }
+puts s + a.reduce(0) { |m, x| m + x }

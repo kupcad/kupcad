@@ -282,6 +282,52 @@ jobs:
         if: steps.build.outputs.compare == 'true'
         run: zig run core/scripts/bench_compare.zig -- "$RUNNER_TEMP/bench-before" "$RUNNER_TEMP/bench-after" 7
 
+  # The language's benchmark (core/bench/language, core/scripts/lang_bench.zig), as Locus's
+  # above: the kupcad of the commit before and of this one, ReleaseSafe as releases are
+  # built, each running the scripts alternately on one runner; a script more than 20% slower
+  # than before fails. The scripts are this commit's, so a script new since is timed on both.
+  bench-language:
+    name: Benchmark the language against the commit before
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    concurrency:
+      group: bench-language-${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          submodules: true
+          persist-credentials: false
+
+      - name: Install Zig
+        uses: xyzzylabs/setup-zig@fb55ba04635dd082fd00079dc49c67e643292e40 # v1.0.8
+        with:
+          zig-version-file: .tool-versions
+          use-cache: ${{ env.ZIG_CACHE }}
+
+      - name: Build kupcad at the commit before and at this one
+        id: build
+        env:
+          BEFORE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BEFORE" ] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            echo "::notice::No commit before this one to compare the benchmark with"
+            echo "compare=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git worktree add --detach "$RUNNER_TEMP/before" "$BEFORE"
+          git -C "$RUNNER_TEMP/before" submodule update --init --recursive
+          (cd "$RUNNER_TEMP/before/core" && zig build -Doptimize=ReleaseSafe -p "$RUNNER_TEMP/kupcad-before")
+          (cd core && zig build -Doptimize=ReleaseSafe -p "$RUNNER_TEMP/kupcad-after")
+          zig build-exe -ODebug core/scripts/lang_bench.zig -femit-bin="$RUNNER_TEMP/lang_bench"
+          echo "compare=true" >> "$GITHUB_OUTPUT"
+
+      - name: Compare them
+        if: steps.build.outputs.compare == 'true'
+        run: zig run core/scripts/bench_compare.zig -- "$RUNNER_TEMP/kupcad-before/bin/kupcad" "$RUNNER_TEMP/kupcad-after/bin/kupcad" 5 "$RUNNER_TEMP/lang_bench" core/bench/language
+
   test:
     name: Tests (${{ matrix.name }})
     runs-on: ${{ matrix.os }}

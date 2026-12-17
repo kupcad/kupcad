@@ -1,0 +1,14 @@
+# budget: 360 ms
+# Arrays, Maps and strings built and read.
+m = {}
+a = []
+i = 0
+while i < 1_000_000
+  key = "k#{i % 1000}"
+  m[key] = (m[key] || 0) + i
+  a.push(i)
+  i += 1
+end
+total = 0
+a.each { |v| total += v }
+puts total + m.size + m["k7"]

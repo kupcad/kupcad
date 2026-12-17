@@ -1,0 +1,12 @@
+# budget: 480 ms
+# Floored modulo and integer division on whole numbers.
+def run(n)
+  i = 0
+  s = 0
+  while i < n
+    s += i % 7 + i % 3
+    i += 1
+  end
+  s
+end
+puts run(5_000_000)

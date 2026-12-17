@@ -1,0 +1,21 @@
+# budget: 530 ms
+# Methods of an instance, its attribute reader and an instance variable written.
+class Counter
+  attr_reader :x
+
+  def initialize(x)
+    @x = x
+  end
+
+  def step(d)
+    @x += d
+  end
+end
+
+c = Counter.new(0)
+i = 0
+while i < 3_000_000
+  c.step(1)
+  i += c.x - c.x + 1
+end
+puts c.x
