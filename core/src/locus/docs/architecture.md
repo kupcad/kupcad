@@ -3009,7 +3009,9 @@ Green's theorem on lines and arcs) are exact.
 ### 7.6 Measures and queries
 
 Bounding box from edge extremes (closed form for circles and ellipses, convex hull for
-NURBS) and surface extremes within each face's UV box. Volume and area by the divergence
+NURBS), the face's vertex points (a welded vertex lies off its edges' curves by up to its
+own gap, and the decisions read a face through its vertices, D28; find kn) and surface
+extremes within each face's UV box. Volume and area by the divergence
 theorem integrated over each face's UV domain with Gauss quadrature on the tessellation's
 UV triangles (independent of the viewer's resolution, with an error estimate); closed forms
 for planar-bounded analytic faces later. As built (`topology/integrals.zig`, the boxes in

@@ -1925,7 +1925,9 @@ test "slice: a plate's bottom past the angular tolerance falling from its edges 
 /// still on the plate's own line. Sliced each of `KN_DEPTHS` under the block's bottom (its
 /// corners on the plane by the zone; the plate's top edge's line two zones over the plane
 /// and more from 1.5e-5 + 6e-6 on), in each of `KN_MOVES` (the find's two turns, about z
-/// and about y, about the block's corner; mirrors; far out), either order.
+/// and about y, about the block's corner; mirrors, in z the plate's bottom edge bent up and
+/// sliced just over the corners, the block under the plane; far out), either order. The block 9e-6 from the plate
+/// and 1.8e-5 under its top (`KN_REFUSED`) is refused `edge_too_short` either order.
 const KN_PLATE = [2]Vec3{ .{ 1, 3, 1.99995 }, .{ 3, 4, 2.00001 } };
 const KN_BLOCK_X = [2]f64{ 1.98, 2.6 };
 const KN_BLOCK_TOP: f64 = 2.00005;
@@ -1933,7 +1935,9 @@ const KN_GAPS = [_]f64{ 0, 5e-6, 9e-6 };
 const KN_UNDER = [_]f64{ 1.2e-5, 1.5e-5, 1.8e-5 };
 const KN_DEPTHS = [_]f64{ 3e-6, 6e-6, 9.9e-6 };
 const KN_PIVOT = Vec3{ 1.98, 3, 2 };
-const KN_MOVES = [_]Affine{ Affine.identity, Affine.rotateAbout(KN_PIVOT, vec.Z3, 0.014142253477512098), Affine.rotateAbout(KN_PIVOT, vec.Y3, 1e-9), Affine.mirror(vec.X3), Affine.mirror(vec.Y3), Affine.translate(.{ 1e4, -2e4, 0 }) };
+/// The gap and the depth under the plate's top of the union refused (`KN_GAPS`, `KN_UNDER`).
+const KN_REFUSED = [2]f64{ 9e-6, 1.8e-5 };
+const KN_MOVES = [_]Affine{ Affine.identity, Affine.rotateAbout(KN_PIVOT, vec.Z3, 0.014142253477512098), Affine.rotateAbout(KN_PIVOT, vec.Y3, 1e-9), Affine.mirror(vec.X3), Affine.mirror(vec.Y3), Affine.mirror(vec.Z3), Affine.translate(.{ 1e4, -2e4, 0 }) };
 /// The section's area against the plate's and the block's: the strip of the gap and the
 /// plate's top edge bent down by the tolerance.
 const KN_AREA_SLACK = 1e-4;
@@ -1949,12 +1953,14 @@ test "slice: the family about kn, a plate's top edge bent down through a block's
     // by the block's width (before, 180 of the 288 left open, `loop_not_closed`). A face's
     // box takes in its vertices (`bbox.faceBounds`). The section is the plate and the
     // block. The union of the block 9e-6 from the plate and 1.8e-5 under its top is
-    // refused (`edge_too_short`), the plate's side's edge to the block's corner
+    // refused (`edge_too_short`), the plate's side's edge to the block's corner; every
+    // other union is made
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var plate = try helpers.boxAt(tol, KN_PLATE[0], KN_PLATE[1]);
     defer plate.deinit();
     const plate_area = (KN_PLATE[1][0] - KN_PLATE[0][0]) * (KN_PLATE[1][1] - KN_PLATE[0][1]);
+    var refused: usize = 0;
     for (KN_GAPS) |gap| for (KN_UNDER) |under| {
         const bottom = KN_PLATE[1][2] - under;
         var block = try helpers.boxAt(tol, .{ KN_BLOCK_X[0], 1, bottom }, .{ KN_BLOCK_X[1], KN_PLATE[0][1] - gap, KN_BLOCK_TOP });
@@ -1962,17 +1968,24 @@ test "slice: the family about kn, a plate's top edge bent down through a block's
         const want = plate_area + (KN_BLOCK_X[1] - KN_BLOCK_X[0]) * (KN_PLATE[0][1] - gap - 1);
         for ([_]bool{ false, true }) |swapped| {
             errdefer std.debug.print("gap {e}, under {e}, swapped {}\n", .{ gap, under, swapped });
-            var joined = pipeline.boolean(talloc.allocator(), if (swapped) &block else &plate, if (swapped) &plate else &block, .@"union", .{}, &diag, null) catch |err| {
-                try testing.expectEqual(error.TooSmallEdge, err);
-                try testing.expect(gap == KN_GAPS[2] and under == KN_UNDER[2]);
+            const operands = if (swapped) [2]*const Body{ &block, &plate } else [2]*const Body{ &plate, &block };
+            if (gap == KN_REFUSED[0] and under == KN_REFUSED[1]) {
+                try testing.expectError(error.TooSmallEdge, pipeline.boolean(talloc.allocator(), operands[0], operands[1], .@"union", .{}, &diag, null));
+                try testing.expectEqual(diagnostics.Code.edge_too_short, diag.first().?.code);
+                refused += 1;
                 diag.clear();
                 continue;
-            };
+            }
+            var joined = try pipeline.boolean(talloc.allocator(), operands[0], operands[1], .@"union", .{}, &diag, null);
             defer joined.deinit();
             for (KN_DEPTHS) |depth| for (KN_MOVES, 0..) |move, m| {
                 errdefer std.debug.print("sliced {e} under the block, move {d}\n", .{ depth, m });
-                try testing.expectApproxEqAbs(want, try placedArea(&joined, move, bottom - depth), KN_AREA_SLACK);
+                // Mirrored in z the block lies under the plane, its top on it: the solid
+                // just over the plane is the plate's alone
+                const flipped = move.point(.{ 0, 0, 1 })[2] < 0;
+                try testing.expectApproxEqAbs(if (flipped) plate_area else want, try placedArea(&joined, move, bottom - depth), KN_AREA_SLACK);
             };
         }
     };
+    try testing.expectEqual(@as(usize, 2), refused);
 }

@@ -232,7 +232,11 @@ const Section = struct {
         const prune = PRUNE_ZONES * self.tol.zone;
         if (box.max[2] < h - prune or box.min[2] > h + prune) return;
         // A plane face lying in the plane: its edges are the section's from the faces
-        // rising from them. A curved face no taller than the zone, the same
+        // rising from them. A curved face no taller than the zone, the same, its height
+        // its box's, its vertices taken in (`bbox.faceBounds`): one with a vertex beyond
+        // the zone of the rest is traced, as its vertices are read (none is built in M4:
+        // booleans of curved faces are refused, sweeps refuse edges and solids that thin
+        // and read a profile's edge within the zone of level as a plane)
         const planar = body.face(f).surface.kind == .plane;
         var sides: Sides = .{};
         if (planar) {

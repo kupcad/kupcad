@@ -16,8 +16,9 @@ const Box3 = geometry.Box3;
 pub const Error = traverse.Error;
 
 /// The box of a face: its edges' bounds and its vertices' points, and its surface's over
-/// its UV box when it has one. A vertex lies off its edges' curves by up to their gaps,
-/// where a boolean welded it, and the decisions read a face through its vertices (D28):
+/// its UV box when it has one. A vertex lies off its edges' curves by up to its own gap
+/// (`Vertex.gap`), where a boolean welded it, and the decisions read a face through its
+/// vertices (D28):
 /// a box of the curves alone left them out, and a plate's top whose edge the union bent
 /// down through another solid's corners 1.5e-5 under it, its curve still the plate's,
 /// was passed by the section 9.9e-6 under those corners, which lay on the plane, and the
