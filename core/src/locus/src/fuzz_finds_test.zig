@@ -11765,6 +11765,8 @@ test "Fuzz chains: a whole circle through one real vertex (touching discs, a hol
             var moved = try offset.offset(talloc.allocator(), &sheet_body, delta, join, KM_PINCH_LIMIT, .{}, &diag);
             defer moved.deinit();
             try expectSound(&moved, &diag);
+            // The chain fuzzer's bound on a round offset, which an unswept loop fails
+            if (join == .round) try fuzz.expectMinkowski(&sheet_body, &moved, delta, &diag);
             const area = try areaOf(&moved);
             if (turn == 0 and shift[0] == 0) in_place_area = area;
             if (join == .round) try testing.expectApproxEqAbs(KM_PINCH_AREAS[@backingInt(pinch)][sign], area, KM_PINCH_CLOSE);

@@ -1283,6 +1283,7 @@ fn runChain(smith: anytype, tally: ?*RefusalTally) !Outcome {
                 if (FUZZ_REORDER) try oracle.expectReordered(&.{&current}, sheet_op, &result, null, oracle.reorderSeed(&.{&current}, sheet_op));
                 // Shrunk, the sheet holds its result; grown, the result holds the sheet
                 if (delta < 0) try expectWithin(&result, &current, &diag) else try expectWithin(&current, &result, &diag);
+                if (join == .round) try expectMinkowski(&current, &result, delta, &diag);
                 try steps.append(talloc.allocator(), .{ .offset = .{ .delta = delta, .join = join, .limit = limit } });
                 current.deinit();
                 current = result;
@@ -1864,6 +1865,29 @@ fn expectWithin(inner: *const Body, outer: *const Body, diag: *Diagnostics) !voi
     const a_inner = (try mass.mass(inner, .{}, diag)).area;
     const a_both = (try mass.mass(&both, .{}, diag)).area;
     try testing.expectApproxEqAbs(a_inner, a_both, try weldingSlack(inner, diag) + try weldingSlack(outer, diag) + IDENTITY_CLOSE * @max(a_inner, 1));
+}
+
+/// A round offset is the sheet's Minkowski sum with a disc of radius `delta` (its
+/// difference, shrunk), so its area keeps Brunn–Minkowski's bound, √A' ≥ √A + |δ|√π grown
+/// and √A' ≤ √A − |δ|√π shrunk to a non-empty sheet, to the welding's slack of both
+/// sheets (the identities' slack, in area). A loop the band left unswept keeps its area
+/// and fails it: a whole circle through one real vertex, its run merged to one point,
+/// which the overlay took for no edge (two unit discs touching, grown 0.1, kept 2π, the
+/// bound 7.20; the review of find km's fix, f8d66b0b).
+pub fn expectMinkowski(before: *const Body, result: *const Body, delta: f64, diag: *Diagnostics) !void {
+    if (result.counts().faces == 0) return;
+    const a = (try mass.mass(before, .{}, diag)).area;
+    const a_result = (try mass.mass(result, .{}, diag)).area;
+    const slack = try weldingSlack(before, diag) + try weldingSlack(result, diag) + IDENTITY_CLOSE * @max(a, 1);
+    const reach = @abs(delta) * @sqrt(std.math.pi);
+    errdefer std.debug.print("offset {d}: area {d}, the sheet's {d}, slack {d}\n", .{ delta, a_result, a, slack });
+    if (delta > 0) {
+        const least = (@sqrt(a) + reach) * (@sqrt(a) + reach);
+        try testing.expect(a_result + slack >= least);
+    } else {
+        const most = @max(@sqrt(a) - reach, 0);
+        try testing.expect(a_result <= most * most + slack);
+    }
 }
 
 /// A hull is convex (`query.isConvex`); one that is not is printed edge by edge, so the
