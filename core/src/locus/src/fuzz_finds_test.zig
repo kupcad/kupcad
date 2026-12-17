@@ -11811,7 +11811,8 @@ const KM_CROSS = [3][4]IgPoint{
     .{ .{ .p = .{ 5, -1.5 } }, .{ .p = .{ 8, -1.5 } }, .{ .p = .{ 8, 1.5 } }, .{ .p = .{ 5, 1.5 } } },
 };
 const KM_SMALL_SQUARE = [_]IgPoint{ .{ .p = .{ 0, 0 } }, .{ .p = .{ 2, 0 } }, .{ .p = .{ 2, 2 } }, .{ .p = .{ 0, 2 } } };
-/// A rectangle shrunk 0.3 to a strip 6e-5 wide (six zones, past the checks' margin of two).
+/// A rectangle shrunk 0.3 to a strip 6e-5 wide (six zones, past the four the checks do
+/// not ask for, `ROUND_OFFSET_MARGIN_SLACKS`).
 const KM_STRIP = [_]IgPoint{ .{ .p = .{ 0, 0 } }, .{ .p = .{ 0.60006, 0 } }, .{ .p = .{ 0.60006, 2 } }, .{ .p = .{ 0, 2 } } };
 const KM_ORACLE_DELTAS = [_]f64{ 0.3, -0.3, 0.6, -0.6, -0.3, -0.3 };
 /// The right results' areas (the frame's two holes grown, two discs of radius 0.7, the four
@@ -11875,5 +11876,61 @@ test "Fuzz chains: the chain fuzzer's round offset checks pass the reviews' righ
         };
         defer wrong.deinit();
         try testing.expectError(error.TestUnexpectedResult, fuzz.expectRoundOffset(&sheet_body, &wrong, delta, &diag));
+    }
+}
+
+/// The review of c7cccb57: sheets whose round shrink by `d` leaves a strip `2|d|` wide or
+/// within the zone of it, its ridge the medial axis (`KmRidge`): rectangles 1 by 6, 2 by 3
+/// and 4 by 1, a stadium of half-width 0.5, a quadrilateral a unit wide at its narrow end;
+/// and rectangles and stadiums `2h` plus a few tenths of a zone wide shrunk `h`
+/// (`KM_RIDGE_HALVES`, `KM_RIDGE_ZONES`), in each frame of `KM_RIDGE_FRAMES`.
+const KM_RIDGE_RINGS = [_][]const IgPoint{
+    &.{ .{ .p = .{ 0, 0 } }, .{ .p = .{ 1, 0 } }, .{ .p = .{ 1, 6 } }, .{ .p = .{ 0, 6 } } },
+    &.{ .{ .p = .{ 0, 0 } }, .{ .p = .{ 2, 0 } }, .{ .p = .{ 2, 3 } }, .{ .p = .{ 0, 3 } } },
+    &.{ .{ .p = .{ 1, 2 } }, .{ .p = .{ 5, 2 } }, .{ .p = .{ 5, 3 } }, .{ .p = .{ 1, 3 } } },
+    &.{ .{ .p = .{ 0, -0.5 } }, .{ .p = .{ 3, -0.5 }, .bulge = 0, .ccw = true }, .{ .p = .{ 3, 0.5 } }, .{ .p = .{ 0, 0.5 }, .bulge = 0, .ccw = true } },
+    &.{ .{ .p = .{ 2, 1 } }, .{ .p = .{ 2, 6 } }, .{ .p = .{ 3, 6 } }, .{ .p = .{ 3, 3 } } },
+};
+const KM_RIDGE_DELTAS = [_]f64{ -0.5, -1, -0.5, -0.5, -0.5 };
+const KM_RIDGE_HALVES = [_]f64{ 0.3, 0.5, 1 };
+const KM_RIDGE_ZONES = [_]f64{ 0, 0.1, 0.5, 0.9 };
+const KM_RIDGE_FRAMES = [_]struct { turn: f64, shift: Vec2 }{ .{ .turn = 0, .shift = .{ 0, 0 } }, .{ .turn = 0.014, .shift = .{ 2e6, -3e6 } }, .{ .turn = 0.3, .shift = .{ -4e6, 3e6 } } };
+
+/// `ring`'s sheet moved into `frame`, shrunk round by `delta`: made or refused cleanly,
+/// and a made result passes the chain fuzzer's round offset checks.
+fn kmRidge(ring: []const IgPoint, delta: f64, frame: @TypeOf(KM_RIDGE_FRAMES[0]), diag: *Diagnostics) !void {
+    var placed = try ringsSheet(&.{ring}, diag);
+    defer placed.deinit();
+    const move = Affine.translate(.{ frame.shift[0], frame.shift[1], 0 }).compose(&Affine.rotate(vec.Z3, frame.turn));
+    var sheet_body = try transform.transform(talloc.allocator(), &placed, &move, .{}, diag);
+    defer sheet_body.deinit();
+    var result = offset.offset(talloc.allocator(), &sheet_body, delta, .round, KM_PINCH_LIMIT, .{}, diag) catch |err| {
+        _ = try clean(err);
+        return;
+    };
+    defer result.deinit();
+    try expectSound(&result, diag);
+    try fuzz.expectMinkowski(&sheet_body, &result, delta, diag);
+    try fuzz.expectRoundOffset(&sheet_body, &result, delta, diag);
+}
+
+test "Fuzz chains: a round shrink to a strip twice the offset wide, or within the zone of it, passes the chain fuzzer's round offset checks, its ridge not asked for, turned and far (the review of c7cccb57)" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KM_RIDGE_FRAMES) |frame| {
+        for (KM_RIDGE_RINGS, KM_RIDGE_DELTAS, 0..) |ring, delta, i| {
+            errdefer std.debug.print("ring {d}, offset {d}, turned {d}, shifted {any}: {f}\n", .{ i, delta, frame.turn, frame.shift, diag });
+            try kmRidge(ring, delta, frame, &diag);
+        }
+        for (KM_RIDGE_HALVES) |h| for (KM_RIDGE_ZONES) |k| {
+            const e = h + k * tol.zone / 2;
+            const strip = [_]IgPoint{ .{ .p = .{ 0, 0 } }, .{ .p = .{ 2 * e, 0 } }, .{ .p = .{ 2 * e, 3 } }, .{ .p = .{ 0, 3 } } };
+            const stadium = [_]IgPoint{ .{ .p = .{ 0, -e } }, .{ .p = .{ 3, -e }, .bulge = 0, .ccw = true }, .{ .p = .{ 3, e } }, .{ .p = .{ 0, e }, .bulge = 0, .ccw = true } };
+            errdefer std.debug.print("half {d}, {d} zones over, turned {d}, shifted {any}: {f}\n", .{ h, k, frame.turn, frame.shift, diag });
+            try kmRidge(&strip, -h, frame, &diag);
+            try kmRidge(&stadium, -h, frame, &diag);
+        };
     }
 }

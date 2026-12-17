@@ -687,6 +687,20 @@ test "Fuzz replay: the finds given with -Dfuzz-replay=FILE run clean" {
     try testing.expect(ran > 0);
 }
 
+test "Fuzz chains: chains whose round shrink left a strip twice the offset wide replay clean, the round offset check asking nothing along its ridge (the review of c7cccb57)" {
+    // With the check's margin one slack, a point of the ridge passed its filters and the
+    // kernel's right result, empty or the strip dropped, failed (a seeded run of 60K chains)
+    const lines = [_][]const u8{
+        "chain 3 5 1 2 6 1 0 1 6 5 5 2 1 0 1 3 4 4 2 4 2 3 0 5 5 3 0 2 1 3 0 4 3 1 0 1 7 4 1 2 6 6 6 4 0 6 0 4 1 3 0 2 2 1 3 1 1 0 1 1 3 0 4 2 4 1 5 -1 0 3",
+        "chain 1 8 5 6 5 0 0 6 4 4 6 4 4 5 4 2 6 4 2 2 4 3 1 2 0 4 2 2 2 1 11 1 0 2",
+        "chain 3 6 3 3 0 6 6 6 5 5 0 5 1 2 1 1 1 3 1 3 1 3 1 3 1 1 2 1 5 2 1 0 6 0 0 3 5 4 0 1 1 0 4 2 2 4 6 1 5 6 3 5 0 5 1 2 2 5 3 4 1 2 1 4 4 4 3 4 1 2 1 0 4",
+    };
+    for (lines) |line| {
+        errdefer std.debug.print("the replay that failed: {s}\n", .{line});
+        try replayLine(line);
+    }
+}
+
 test "Fuzz replay: a recorded run plays back draw for draw, a chain, a curve, an arrangement and a solid chain" {
     talloc.begin();
     defer talloc.end();
@@ -1916,8 +1930,8 @@ pub fn expectMinkowski(before: *const Body, result: *const Body, delta: f64, dia
 /// To two zones of the sheets' tolerance (a vertex the weld moved within the zone, a
 /// join left out where its ends lie within the zone) and the rounding where the sheets
 /// lie (`MOVE_ROUNDING_ULPS` at their reach); the sides and the second way only past
-/// twice that. A part of the offset thinner than `ROUND_OFFSET_MARGIN_SLACKS` twice over
-/// is not asked for. Brunn–Minkowski's bound (`expectMinkowski`) let pass a hole of two
+/// twice that. A part of the offset thinner than twice (margin − slack), across or along,
+/// is not asked for (`ROUND_OFFSET_MARGIN_SLACKS`). Brunn–Minkowski's bound (`expectMinkowski`) let pass a hole of two
 /// touching discs left unswept in a large square (19.75 grown 0.1 where 20.94 is exact;
 /// the review of find km's fix).
 pub fn expectRoundOffset(before: *const Body, result: *const Body, delta: f64, diag: *Diagnostics) !void {
@@ -1998,12 +2012,16 @@ const Reading = struct {
 /// between, not its edges' normals, which the edges read).
 const ROUND_OFFSET_FAN = 4;
 /// How far past the offset `expectRoundOffset` reads a sheet's moved point to tell a true
-/// point of the offset's boundary, in slacks: one, the least that tells a point a part
-/// shrank to (its further point nearer the boundary by the margin, not farther, two
-/// slacks off). A part of the offset thinner than twice the margin (two slacks, four
-/// zones) is not asked for, the design's limit; at four slacks a strip 6e-5 wide dropped
-/// passed (the review of 008574b1).
-const ROUND_OFFSET_MARGIN_SLACKS = 1;
+/// point of the offset's boundary, in slacks. The further point is asked to lie the
+/// margin farther from the sheet's boundary to within a slack, so a point on the medial
+/// axis passes when the margin is a slack: a strip exactly `2|d|` wide (or within the
+/// zone of it) shrunk by `d` was asked for along its ridge, and the kernel's right empty
+/// or dropped result failed (a 1 by 6 rectangle shrunk 0.5; the review of c7cccb57,
+/// three chains of 60K). The kernel drops a strip under a zone wide, refuses one of one to
+/// two and keeps one from about 2.05 zones, so two slacks (four zones) is safe. A part of
+/// the offset thinner than twice (margin − slack), two slacks, across or along (a ridge)
+/// is not asked for, the design's limit.
+const ROUND_OFFSET_MARGIN_SLACKS = 2;
 
 /// How many pieces each edge is read in by `expectRoundOffset` (its ends and the points
 /// between).
