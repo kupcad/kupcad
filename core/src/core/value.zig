@@ -729,7 +729,11 @@ pub const Value = packed struct {
 
     pub inline fn initObj(obj: *Obj) Value {
         // Embed the pointer (32-bit in WASM, 48-bit on Desktop) into the 52-bit mantissa space
-        return .{ .val = OBJ_PREFIX | @as(u64, @intFromPtr(obj)) };
+        const address: u64 = @intFromPtr(obj);
+        // An address reaching the prefix's bits (50 and up) would lose them in `asObj`: no
+        // target gives one out, and a tagged pointer (ARM's top byte) would
+        std.debug.assert(address & OBJ_PREFIX == 0);
+        return .{ .val = OBJ_PREFIX | address };
     }
 
     pub inline fn initGeometry(geom_obj: *ObjGeometry) Value {
