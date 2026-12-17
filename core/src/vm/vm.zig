@@ -705,6 +705,46 @@ pub const VM = struct {
         return self.runUntil(0);
     }
 
+    /// The instruction at the frame's ip, which it moves past: runUntil's next, fetched in
+    /// a `continue :dispatch`.
+    inline fn nextOp(frame: *CallFrame, exec_chunk: *chunk.Chunk) chunk.OpCode {
+        std.debug.assert(frame.ip < exec_chunk.code.items.len);
+        const instruction = exec_chunk.code.items[frame.ip];
+        frame.ip += 1;
+        return @fromBackingInt(instruction);
+    }
+
+    /// `op` (+, -, * or a comparison) on the two Numbers on top, when both are Numbers and
+    /// a sum, difference or product is finite: true when done. False leaves them for
+    /// executeBinaryArithmetic or executeNumericBinary, which take every other case (a
+    /// String's `+`, a shape's `-`) and raise the overflow.
+    inline fn numberStep(self: *VM, op: chunk.OpCode) bool {
+        const a = self.stack[self.stack_top - 2];
+        const b = self.stack[self.stack_top - 1];
+        if (!a.isNumber() or !b.isNumber()) return false;
+        const x = a.asNumber();
+        const y = b.asNumber();
+        const result: value.Value = switch (op) {
+            .op_less => value.Value.initBool(x < y),
+            .op_greater => value.Value.initBool(x > y),
+            .op_less_equal => value.Value.initBool(x <= y),
+            .op_greater_equal => value.Value.initBool(x >= y),
+            .op_add, .op_subtract, .op_multiply => number: {
+                const n = switch (op) {
+                    .op_add => x + y,
+                    .op_subtract => x - y,
+                    else => x * y,
+                };
+                if (!std.math.isFinite(n)) return false;
+                break :number value.Value.initNumber(n);
+            },
+            else => unreachable,
+        };
+        self.stack_top -= 1;
+        self.stack[self.stack_top - 1] = result;
+        return true;
+    }
+
     /// The instruction hooks that are on (see InstructionHooks): the budget, zealous GC and
     /// the debugger's stop at a new line. A result ends the run.
     fn beforeInstruction(self: *VM, frame: *const CallFrame, exec_chunk: *const chunk.Chunk, previous_line: *?u32) ?InterpretResult {
@@ -785,22 +825,55 @@ pub const VM = struct {
             const instruction = exec_chunk.code.items[frame.ip];
             frame.ip += 1;
 
-            const op: chunk.OpCode = @fromBackingInt(instruction);
+            // A var: a `continue :dispatch` sets it to the next instruction, which the arms read
+            var op: chunk.OpCode = @fromBackingInt(instruction);
+
+            // Without hooks, an instruction that can't fail, call or leave the frame goes on
+            // to the next one straight away (`continue :dispatch`), past the checks above:
+            // the frame and chunk are the same, and op_loop, a call and a return come back
+            // through them, so the cancel flag is still read once a loop iteration and a call.
+            const plain = !self.hooks.active;
 
             // The short, frequent instructions are written out here; the others are
             // `execute*` functions, whose .ok means the run goes on (an error they raised was
             // rescued, and the loop resumes at its handler) and anything else ends it.
-            switch (op) {
-                .op_nil => self.push(value.Value.initNil()),
-                .op_true => self.push(value.Value.initBool(true)),
-                .op_false => self.push(value.Value.initBool(false)),
+            dispatch: switch (op) {
+                .op_nil => {
+                    self.push(value.Value.initNil());
+                    if (plain) {
+                        op = nextOp(frame, exec_chunk);
+                        continue :dispatch op;
+                    }
+                },
+                .op_true => {
+                    self.push(value.Value.initBool(true));
+                    if (plain) {
+                        op = nextOp(frame, exec_chunk);
+                        continue :dispatch op;
+                    }
+                },
+                .op_false => {
+                    self.push(value.Value.initBool(false));
+                    if (plain) {
+                        op = nextOp(frame, exec_chunk);
+                        continue :dispatch op;
+                    }
+                },
                 .op_pop => {
                     _ = self.pop();
+                    if (plain) {
+                        op = nextOp(frame, exec_chunk);
+                        continue :dispatch op;
+                    }
                 },
                 .op_constant => {
                     const const_idx = exec_chunk.code.items[frame.ip];
                     frame.ip += 1;
                     self.push(exec_chunk.constants.items[const_idx]);
+                    if (plain) {
+                        op = nextOp(frame, exec_chunk);
+                        continue :dispatch op;
+                    }
                 },
                 .op_constant_wide => {
                     self.push(exec_chunk.constants.items[self.readOperand(exec_chunk, frame, true)]);
@@ -809,6 +882,10 @@ pub const VM = struct {
                     const slot = exec_chunk.code.items[frame.ip];
                     frame.ip += 1;
                     self.push(self.getLocal(frame, slot));
+                    if (plain) {
+                        op = nextOp(frame, exec_chunk);
+                        continue :dispatch op;
+                    }
                 },
                 .op_get_local_wide => {
                     self.push(self.getLocal(frame, self.readOperand(exec_chunk, frame, true)));
@@ -817,15 +894,37 @@ pub const VM = struct {
                     const slot = exec_chunk.code.items[frame.ip];
                     frame.ip += 1;
                     self.setLocal(frame, slot, self.stack[self.stack_top - 1]);
+                    if (plain) {
+                        op = nextOp(frame, exec_chunk);
+                        continue :dispatch op;
+                    }
                 },
                 .op_set_local_wide => {
                     self.setLocal(frame, self.readOperand(exec_chunk, frame, true), self.stack[self.stack_top - 1]);
                 },
-                .op_add, .op_subtract, .op_bitwise_and, .op_bitwise_or, .op_bitwise_xor, .op_shift_left, .op_shift_right => if (ended(self.executeBinaryArithmetic(op))) |res| return res,
-                .op_multiply, .op_divide, .op_modulo, .op_exponent, .op_less, .op_greater, .op_less_equal, .op_greater_equal => if (ended(self.executeNumericBinary(op))) |res| return res,
+                .op_add, .op_subtract => {
+                    if (plain and self.numberStep(op)) {
+                        op = nextOp(frame, exec_chunk);
+                        continue :dispatch op;
+                    }
+                    if (ended(self.executeBinaryArithmetic(op))) |res| return res;
+                },
+                .op_bitwise_and, .op_bitwise_or, .op_bitwise_xor, .op_shift_left, .op_shift_right => if (ended(self.executeBinaryArithmetic(op))) |res| return res,
+                .op_multiply, .op_less, .op_greater, .op_less_equal, .op_greater_equal => {
+                    if (plain and self.numberStep(op)) {
+                        op = nextOp(frame, exec_chunk);
+                        continue :dispatch op;
+                    }
+                    if (ended(self.executeNumericBinary(op))) |res| return res;
+                },
+                .op_divide, .op_modulo, .op_exponent => if (ended(self.executeNumericBinary(op))) |res| return res,
                 .op_negate, .op_positive, .op_bitwise_not => if (ended(self.executeUnary(op))) |res| return res,
                 .op_not => {
                     self.push(value.Value.initBool(self.pop().isFalsey()));
+                    if (plain) {
+                        op = nextOp(frame, exec_chunk);
+                        continue :dispatch op;
+                    }
                 },
                 .op_equal => {
                     const b = self.pop();
@@ -934,11 +1033,19 @@ pub const VM = struct {
                 .op_jump => {
                     const offset = self.readJumpOffset(exec_chunk, frame);
                     frame.ip += offset;
+                    if (plain) {
+                        op = nextOp(frame, exec_chunk);
+                        continue :dispatch op;
+                    }
                 },
                 .op_jump_if_false => {
                     const offset = self.readJumpOffset(exec_chunk, frame);
                     if (self.stack[self.stack_top - 1].isFalsey()) {
                         frame.ip += offset;
+                    }
+                    if (plain) {
+                        op = nextOp(frame, exec_chunk);
+                        continue :dispatch op;
                     }
                 },
                 .op_jump_if_nil => {
@@ -964,6 +1071,10 @@ pub const VM = struct {
                 .op_dup => {
                     const val = self.stack[self.stack_top - 1];
                     self.push(val);
+                    if (plain) {
+                        op = nextOp(frame, exec_chunk);
+                        continue :dispatch op;
+                    }
                 },
                 .op_dup_two => {
                     const b = self.stack[self.stack_top - 1];
