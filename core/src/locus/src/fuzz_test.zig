@@ -3714,6 +3714,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // tips pruned from both caps, the sides through them, the mesh open
         // (`tessellate.foldsBack`, back to the placement's band, as the triangulator's touch)
         "chain 3 7 2 4 6 4 2 5 3 3 0 1 6 3 6 5 2 3 4 4 3 3 1 1 1 8 0 6 5 1 0 5 5 0 4 3 3 1 3 1 1 5 3 1 1 1 3 4 3 3 2 3 8 5 3 0 3 2 2 0 2 1 4 2 1 4 5 5 3 4 3 3 2 2 3 2 1 3 3 3",
+        // km (the locus session on af5c0bcc, run 127212): a sheet grown 2e-5 round, closed
+        // by 0.5 and grown 1 with bevels; the closed sheet's small round join, tangent to a
+        // grown arc, swept as two arcs split at its seam, the ray between them ending 6e-6
+        // from the touch: welded halfway, a kink of 0.16 rad the seam decided, which a turn
+        // moved, 2.1e-4 of area apart moved whole (a run of arcs across smooth vertices is
+        // one piece of the offset, `offset.loopPieces`)
+        "chain 1 3 1 2 3 0 4 2 1 3 1 1 0 0 2 4 1 1 10 0 9 1 6 1 0 3 1 12 -1 0 3 1 2 2 2 4 6 3",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

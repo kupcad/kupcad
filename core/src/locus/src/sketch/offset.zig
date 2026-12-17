@@ -22,6 +22,7 @@ const traverse = @import("../topology/traverse.zig");
 const overlay_mod = @import("overlay.zig");
 const boolean = @import("boolean.zig");
 const canonical = @import("../geometry/canonical.zig");
+const smooth_mod = @import("../topology/smooth.zig");
 const Body = body_mod.Body;
 const VertexIndex = body_mod.VertexIndex;
 const Overlay = overlay_mod.Overlay;
@@ -59,6 +60,8 @@ pub fn offset(allocator: std.mem.Allocator, sheet: *const Body, delta: f64, join
     var band: Band = .{ .o = &o, .delta = delta, .join = join, .miter_limit = @max(miter_limit, LEAST_MITER_LIMIT), .zone = tol.zone, .angle = tol.angle, .diag = diag };
     var pieces = std.ArrayList(Piece).empty;
     defer pieces.deinit(allocator);
+    var smooth = smooth_mod.Smooth.init(allocator, sheet) catch return error.OutOfMemory;
+    defer smooth.deinit(allocator);
     var shells = traverse.Shells.init(sheet);
     while (shells.next() catch return corrupt(diag)) |s| {
         var faces = traverse.Faces.init(sheet, s);
@@ -66,7 +69,7 @@ pub fn offset(allocator: std.mem.Allocator, sheet: *const Body, delta: f64, join
             var loops = traverse.Loops.init(sheet, f);
             while (loops.next() catch return corrupt(diag)) |l| {
                 try options.checkCancel();
-                try loopPieces(allocator, sheet, l, &pieces, diag);
+                try loopPieces(allocator, sheet, &smooth, l, &pieces, diag);
             }
         }
     }
@@ -114,13 +117,43 @@ const Piece = struct {
 
 /// The loop's edges as pieces in its order, appended to `pieces` (which `allocator` owns),
 /// each knowing the one after it (by index: a piece is a coedge, which the sheet numbers
-/// in 32 bits).
-fn loopPieces(allocator: std.mem.Allocator, sheet: *const Body, l: anytype, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!void {
+/// in 32 bits). A run of arcs across smooth vertices (`topology/smooth.zig`: a seam the
+/// build split a circle at, D7, or a vertex the overlay kept on one circle) is one piece,
+/// from the real vertex before it to the real one after: a smooth vertex decides nothing
+/// (Leo, 2026-12-10), and swept on its own its ray from the circle to its moved circle
+/// put a vertex in the band where the seam lay, which a turn moves. A sheet's corner of
+/// a circle of radius 2e-5 touching another circle, its seam 6e-6 from the touch, welded
+/// the two (`weld_set`) halfway and left a kink of 0.16 rad between the circles; turned
+/// 0.014 rad the seam moved round and the kink with it, and a bevel 1 out took 2.1e-4 of
+/// area apart (the 2D chain fuzzer's find km). A loop of smooth vertices alone (a whole
+/// circle) has no real vertex to run from, and keeps its edges.
+fn loopPieces(allocator: std.mem.Allocator, sheet: *const Body, smooth: *const smooth_mod.Smooth, l: anytype, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!void {
     const first: u32 = @intCast(pieces.items.len);
+    // The loop's first coedge from a real vertex, if any
+    var start = sheet.loop(l).first;
     var it = traverse.Coedges.init(sheet, l);
-    while (it.next() catch return corrupt(diag)) |c| {
+    const real = while (it.next() catch return corrupt(diag)) |c| {
+        if (!smooth.at(sheet.coedgeStart(c))) {
+            start = c;
+            break true;
+        }
+    } else false;
+    var c = start;
+    var steps: usize = 0;
+    while (true) {
+        if (steps >= sheet.coedges.items.len) return corrupt(diag);
+        steps += 1;
         const edge = try boolean.inputEdge(sheet, c, diag);
-        try pieces.append(allocator, .{ .a = edge.a, .b = edge.b, .arc = edge.arc, .to = sheet.coedgeEnd(c), .after = @intCast(pieces.items.len + 1) });
+        const end = sheet.coedgeEnd(c);
+        const joined = real and pieces.items.len > first and smooth.at(sheet.coedgeStart(c));
+        if (joined) {
+            // The run goes on along its circle (one curve record, run the same way)
+            const run = &pieces.items[pieces.items.len - 1];
+            run.b = edge.b;
+            run.to = end;
+        } else try pieces.append(allocator, .{ .a = edge.a, .b = edge.b, .arc = edge.arc, .to = end, .after = @intCast(pieces.items.len + 1) });
+        c = sheet.coedge(c).next;
+        if (c == start) break;
     }
     if (pieces.items.len > first) pieces.items[pieces.items.len - 1].after = first;
 }

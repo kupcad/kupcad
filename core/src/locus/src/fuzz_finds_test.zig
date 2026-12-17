@@ -2505,6 +2505,42 @@ const KL_NEAR_ZONES = [_]f64{ 1.01, 1.3, 2, 5 };
 const KL_TURNS = [_]f64{ 0, std.math.pi / 2.0, 0.3 };
 const KL_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 }, .{ 1e6, 1e6 } };
 const KL_REORDER_SEEDS = [_]u64{ 1, 2, 3 };
+/// Find km (the locus session on af5c0bcc, run 127212): a sheet of one ring, arcs of
+/// bulge 1 counter-clockwise and -1 clockwise and a line (`KM_RING`), grown `KM_GROW`
+/// round (the round join at (3, 0) a circle of radius 2e-5 tangent to the second arc's
+/// grown circle), grown `KM_CLOSE` round and shrunk as much (its seam at +x of (3, 0)
+/// 6e-6 from that tangent point), then grown `KM_LAST` with bevels, miter limit
+/// `KM_LAST_LIMIT`; moved whole by `KM_TURN` and `KM_SHIFT`.
+const KM_RING = [_]IgPoint{ .{ .p = .{ 1, 2 }, .bulge = 1, .ccw = true }, .{ .p = .{ 3, 0 }, .bulge = -1 }, .{ .p = .{ 4, 2 } } };
+const KM_GROW: f64 = 2e-5;
+const KM_GROW_LIMIT: f64 = 1e-5;
+const KM_CLOSE: f64 = 0.5;
+const KM_CLOSE_LIMIT: f64 = 3;
+const KM_LAST: f64 = 1;
+const KM_LAST_LIMIT: f64 = 4;
+const KM_TURN: f64 = 0.014142253478516982;
+const KM_SHIFT: Vec2 = .{ 2000000, -3000000 };
+/// The find's area at the end, in place.
+const KM_AREA: f64 = 15.195227788481969;
+/// Find km's family: the first growth at the find's and past it (2 and 3 zones of 1e-5),
+/// each join at the end, in each frame of `KM_TURNS` and `KM_SHIFTS`, the areas within the
+/// moved chain's welding slack (the zone along the last sheet's perimeter, about 15.2; the
+/// find's frame was 2.1e-4 apart, the seam deciding its corner; 2.2e-3 at the most before
+/// the fix, 7.7e-5 after). Grown 1.5 zones, a round join's circle under twice the zone,
+/// the closed sheet's corners slide along it by the rounding that the far frames' growth
+/// by 0.5 scales up (sub-zone, each sheet sound), its tangents by as much over its radius,
+/// and a bevel, miter or square cap 1 out reads them (up to 7e-4 of area at 4e6 out, M5):
+/// round joins alone, which no tangent decides.
+const KM_GROWS = [_]f64{ 2e-5, 3e-5 };
+const KM_SMALL_GROW: f64 = 1.5e-5;
+const KM_TURNS = [_]f64{ 0, KM_TURN, 0.3, -std.math.pi / 2.0 };
+const KM_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 1e5, -2e5 }, KM_SHIFT, .{ -4e6, 4e6 } };
+const KM_AREA_CLOSE: f64 = 1.5e-4;
+/// The find in place and in its frame, the seam deciding nothing: 7.9e-6 apart.
+const KM_FIND_CLOSE: f64 = 2e-5;
+/// The closed sheet the grown one, to the rounding of the far frames (1.2e-9 at 4e6 out),
+/// and the find's area in place.
+const KM_GROWN_CLOSE: f64 = 1e-7;
 /// The review of find kk's fix (`kkCrossingArc`): a unit disc's arc over a half turn from
 /// its start, in degrees, to its end, closed by its chord (the first clear of the seam at
 /// +x, the second through it), extruded `KK_HEIGHT`; a box's face through the arc's start
@@ -11599,5 +11635,73 @@ test "Fuzz chains: a lens of two arcs crossing at a few thousandths of a radian,
             defer reordered.deinit();
             try expectKlMeshed(&reordered, &diag);
         }
+    };
+}
+
+/// Find km's chain grown `grow` first and `join` at the end, moved by `turn` about z and
+/// `shift`: each sheet sound and the closed sheet the grown one's area. The last sheet,
+/// which the caller frees.
+fn kmChain(grow: f64, join: offset.Join, turn: f64, shift: Vec2, diag: *Diagnostics) !Body {
+    var ring = try ringsSheet(&.{&KM_RING}, diag);
+    defer ring.deinit();
+    const move = Affine.translate(.{ shift[0], shift[1], 0 }).compose(&Affine.rotate(vec.Z3, turn));
+    var moved = try transform.transform(talloc.allocator(), &ring, &move, .{}, diag);
+    defer moved.deinit();
+    var grown = try offset.offset(talloc.allocator(), &moved, grow, .round, KM_GROW_LIMIT, .{}, diag);
+    defer grown.deinit();
+    try expectSound(&grown, diag);
+    var opened = try offset.offset(talloc.allocator(), &grown, KM_CLOSE, .round, KM_CLOSE_LIMIT, .{}, diag);
+    defer opened.deinit();
+    try expectSound(&opened, diag);
+    var closed = try offset.offset(talloc.allocator(), &opened, -KM_CLOSE, .round, KM_CLOSE_LIMIT, .{}, diag);
+    defer closed.deinit();
+    try expectSound(&closed, diag);
+    try testing.expectApproxEqAbs(try areaOf(&grown), try areaOf(&closed), KM_GROWN_CLOSE);
+    var last = try offset.offset(talloc.allocator(), &closed, KM_LAST, join, KM_LAST_LIMIT, .{}, diag);
+    errdefer last.deinit();
+    try expectSound(&last, diag);
+    return last;
+}
+
+test "Fuzz chains: a round join's small circle tangent to a grown arc, its seam the zone from the touch, closed and bevelled 1 out, is one area in place and moved whole (find km)" {
+    // Shrinking the closed sheet swept the small circle's two arcs, split at its seam, as
+    // two, and the ray between their sweeps ended on the small circle 6e-6 from where it
+    // touched the arc's circle: the weld put the corner halfway, a kink of 0.16 rad that
+    // the seam, which a turn moves round, had decided; the bevel 1 out took 2.1e-4 of area
+    // apart in the two frames. A run of arcs across smooth vertices is one piece of the
+    // offset (`offset.loopPieces`), and the closed sheet is the grown one again
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var in_place = try kmChain(KM_GROW, .bevel, 0, .{ 0, 0 }, &diag);
+    defer in_place.deinit();
+    try testing.expectApproxEqAbs(KM_AREA, try areaOf(&in_place), KM_GROWN_CLOSE);
+    var moved = try kmChain(KM_GROW, .bevel, KM_TURN, KM_SHIFT, &diag);
+    defer moved.deinit();
+    try testing.expectApproxEqAbs(KM_AREA, try areaOf(&moved), KM_FIND_CLOSE);
+}
+
+test "Fuzz chains: find km's chain grown 2 and 3 zones first, with each join at the end, and 1.5 zones with round joins, is one area turned and far, its closed sheet the grown one (find km's family)" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KM_GROWS ++ [_]f64{KM_SMALL_GROW}) |grow| for (std.enums.values(offset.Join)) |join| {
+        if (grow == KM_SMALL_GROW and join != .round) continue;
+        var in_place = try kmChain(grow, join, 0, .{ 0, 0 }, &diag);
+        defer in_place.deinit();
+        const area = try areaOf(&in_place);
+        for (KM_TURNS) |turn| for (KM_SHIFTS) |shift| {
+            errdefer std.debug.print("grown {d} first, {t} at the end, turned {d}, shifted {any}: {f}\n", .{ grow, join, turn, shift, diag });
+            // Grown 3 zones, turned 0.014 and 2e6 or 4e6 out, two curves are the zone apart
+            // to rounding: refused `at_tolerance` (D27), as before find km's fix
+            var moved = kmChain(grow, join, turn, shift, &diag) catch |err| {
+                try testing.expectEqual(error.Degenerate, err);
+                continue;
+            };
+            defer moved.deinit();
+            try testing.expectApproxEqAbs(area, try areaOf(&moved), KM_AREA_CLOSE);
+        };
     };
 }

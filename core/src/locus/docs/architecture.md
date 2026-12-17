@@ -2891,7 +2891,9 @@ pieces' lines are decided as a set, pieces whose lines may be one taking one lin
 its own whatever order the boundary is walked in (§5.1, `spatial/intern_set.zig`); offset is the sheet united with
 (grown) or less (shrunk)
 the band its boundary sweeps, each edge's sweep (a rectangle, an annular sector, the pies
-about a centre the offset passes) and each opening corner's join (round, miter, bevel,
+about a centre the offset passes; a run of arcs across smooth vertices one sweep, as a seam
+decides nothing: swept apart, the ray between two arcs at a seam welded the corner of a
+round join's circle to the seam, which a turn moves, find km, 2026-12-17) and each opening corner's join (round, miter, bevel,
 square) a simple region the overlay counts as a second input (D25), a miter whose reach is
 within the zone of the limit within it (a corner exactly at the limit was mitered or capped
 by a rounding a turn moved; the fuzzer, 2026-11-18), a corner whose tangents are opposite
