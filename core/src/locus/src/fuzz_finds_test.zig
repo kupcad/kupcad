@@ -2541,6 +2541,30 @@ const KM_FIND_CLOSE: f64 = 2e-5;
 /// The closed sheet the grown one, to the rounding of the far frames (1.2e-9 at 4e6 out),
 /// and the find's area in place.
 const KM_GROWN_CLOSE: f64 = 1e-7;
+/// The review of find km's fix: sheets whose boundary is a whole circle through one real
+/// vertex, a pinch (`KmPinch`): two unit discs touching at (1, 0), a disc of radius 2 less
+/// a unit disc touching it inside at (-2, 0), a unit disc and a square tangent to it at
+/// (1, 0); each disc two half circles. Offset by each of `KM_PINCH_DELTAS` with each join
+/// (miter limit `KM_PINCH_LIMIT`), in each frame of `KM_TURNS` and `KM_SHIFTS`; the round
+/// joins' areas exact (`KM_PINCH_AREAS`: the union of the grown discs less their lens, the
+/// grown crescent's discs, the shrunk crescent's large disc less its overlap with the
+/// grown hole, the grown square's rounded rectangle and disc less the disc's segment past
+/// x = 0.9; shrunk, the parts apart).
+const KM_DISC = [_]IgPoint{ .{ .p = .{ 1, 0 }, .bulge = 0, .ccw = true }, .{ .p = .{ -1, 0 }, .bulge = 0, .ccw = true } };
+const KM_DISC_RIGHT = [_]IgPoint{ .{ .p = .{ 3, 0 }, .bulge = 0, .ccw = true }, .{ .p = .{ 1, 0 }, .bulge = 0, .ccw = true } };
+const KM_DISC_LARGE = [_]IgPoint{ .{ .p = .{ 2, 0 }, .bulge = 0, .ccw = true }, .{ .p = .{ -2, 0 }, .bulge = 0, .ccw = true } };
+const KM_DISC_LEFT = [_]IgPoint{ .{ .p = .{ 0, 0 }, .bulge = 0, .ccw = true }, .{ .p = .{ -2, 0 }, .bulge = 0, .ccw = true } };
+const KM_SQUARE = [_]IgPoint{ .{ .p = .{ 1, -1 } }, .{ .p = .{ 3, -1 } }, .{ .p = .{ 3, 1 } }, .{ .p = .{ 1, 1 } } };
+const KM_PINCH_DELTAS = [_]f64{ 0.1, -0.1 };
+const KM_PINCH_LIMIT: f64 = 2;
+const KM_PINCH_AREAS = [3][2]f64{
+    .{ 7.47929616859202, 5.089380098815465 },
+    .{ 11.309733552923255, 7.783119742646042 },
+    .{ 8.460761782819256, 5.7846900494077325 },
+};
+/// The round joins' areas exact to the chording of nothing (arcs are exact) but the
+/// rounding; a frame's area its own in place, by any join, to the far frames' rounding.
+const KM_PINCH_CLOSE: f64 = 1e-6;
 /// The review of find kk's fix (`kkCrossingArc`): a unit disc's arc over a half turn from
 /// its start, in degrees, to its end, closed by its chord (the first clear of the seam at
 /// +x, the second through it), extruded `KK_HEIGHT`; a box's face through the arc's start
@@ -11702,6 +11726,49 @@ test "Fuzz chains: find km's chain grown 2 and 3 zones first, with each join at 
             };
             defer moved.deinit();
             try testing.expectApproxEqAbs(area, try areaOf(&moved), KM_AREA_CLOSE);
+        };
+    };
+}
+
+/// The sheets of find km's fix's review (`KM_PINCH_AREAS`' order).
+const KmPinch = enum { touching_discs, touching_hole, tangent_square };
+
+/// `pinch`'s sheet moved by `move`, the boolean of its two parts there.
+fn kmPinchSheet(pinch: KmPinch, move: *const Affine, diag: *Diagnostics) !Body {
+    const parts: [2][]const IgPoint, const op: sketch_boolean.Op = switch (pinch) {
+        .touching_discs => .{ .{ &KM_DISC, &KM_DISC_RIGHT }, .@"union" },
+        .touching_hole => .{ .{ &KM_DISC_LARGE, &KM_DISC_LEFT }, .difference },
+        .tangent_square => .{ .{ &KM_DISC, &KM_SQUARE }, .@"union" },
+    };
+    var bodies: [2]Body = undefined;
+    for (parts, &bodies) |part, *b| {
+        var placed = try ringsSheet(&.{part}, diag);
+        defer placed.deinit();
+        b.* = try transform.transform(talloc.allocator(), &placed, move, .{}, diag);
+    }
+    defer for (&bodies) |*b| b.deinit();
+    return sketch_boolean.boolean(talloc.allocator(), &.{ &bodies[0], &bodies[1] }, op, .{}, diag);
+}
+
+test "Fuzz chains: a whole circle through one real vertex (touching discs, a hole touching its outer loop, a disc tangent to a square) is swept whole by an offset, grown and shrunk, each join, turned and far (the review of find km's fix)" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (std.enums.values(KmPinch)) |pinch| for (KM_PINCH_DELTAS, 0..) |delta, sign| for (std.enums.values(offset.Join)) |join| {
+        var in_place_area: f64 = undefined;
+        for (KM_TURNS) |turn| for (KM_SHIFTS) |shift| {
+            errdefer std.debug.print("{t} offset {d} {t}, turned {d}, shifted {any}: {f}\n", .{ pinch, delta, join, turn, shift, diag });
+            const move = Affine.translate(.{ shift[0], shift[1], 0 }).compose(&Affine.rotate(vec.Z3, turn));
+            var sheet_body = try kmPinchSheet(pinch, &move, &diag);
+            defer sheet_body.deinit();
+            var moved = try offset.offset(talloc.allocator(), &sheet_body, delta, join, KM_PINCH_LIMIT, .{}, &diag);
+            defer moved.deinit();
+            try expectSound(&moved, &diag);
+            const area = try areaOf(&moved);
+            if (turn == 0 and shift[0] == 0) in_place_area = area;
+            if (join == .round) try testing.expectApproxEqAbs(KM_PINCH_AREAS[@backingInt(pinch)][sign], area, KM_PINCH_CLOSE);
+            try testing.expectApproxEqAbs(in_place_area, area, KM_PINCH_CLOSE);
         };
     };
 }

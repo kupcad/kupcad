@@ -140,6 +140,9 @@ fn loopPieces(allocator: std.mem.Allocator, sheet: *const Body, smooth: *const s
     } else false;
     var c = start;
     var steps: usize = 0;
+    // The current run's first vertex and the first smooth vertex it passed
+    var from: VertexIndex = sheet.coedgeStart(start);
+    var through: ?VertexIndex = null;
     while (true) {
         if (steps >= sheet.coedges.items.len) return corrupt(diag);
         steps += 1;
@@ -151,11 +154,40 @@ fn loopPieces(allocator: std.mem.Allocator, sheet: *const Body, smooth: *const s
             const run = &pieces.items[pieces.items.len - 1];
             run.b = edge.b;
             run.to = end;
-        } else try pieces.append(allocator, .{ .a = edge.a, .b = edge.b, .arc = edge.arc, .to = end, .after = @intCast(pieces.items.len + 1) });
+            if (through == null) through = sheet.coedgeStart(c);
+        } else {
+            try closeRun(allocator, pieces, first, from, through);
+            from = sheet.coedgeStart(c);
+            through = null;
+            try pieces.append(allocator, .{ .a = edge.a, .b = edge.b, .arc = edge.arc, .to = end, .after = @intCast(pieces.items.len + 1) });
+        }
         c = sheet.coedge(c).next;
         if (c == start) break;
     }
+    try closeRun(allocator, pieces, first, from, through);
     if (pieces.items.len > first) pieces.items[pieces.items.len - 1].after = first;
+}
+
+/// The last piece of `pieces` (past `first`), a run from vertex `from` that passed smooth
+/// vertex `through` first (null for a single edge), as the overlay takes it: a run back
+/// to the vertex it left is a whole circle through one real vertex (a pinch: two discs
+/// touching, a hole touching the outer loop, a line tangent to a circle), its ends one
+/// point, which the overlay takes for no edge (a whole circle is given as two). It is
+/// split at the point opposite that vertex, a place of the circle and the vertex alone,
+/// never the seam's, so the seam still decides nothing; the two halves meet straight on,
+/// no join between them (`Band.corner`). Merged whole, the circle lost its sweep: two
+/// unit discs touching, grown 0.1, kept the area 2π (the review of find km's fix).
+fn closeRun(allocator: std.mem.Allocator, pieces: *std.ArrayList(Piece), first: u32, from: VertexIndex, through: ?VertexIndex) Error!void {
+    if (pieces.items.len <= first) return;
+    const run = &pieces.items[pieces.items.len - 1];
+    const middle_vertex = through orelse return;
+    if (run.to != from) return;
+    const arc = run.arc orelse return;
+    const opposite = vec.sub2(vec.scale2(arc.c, 2), run.a);
+    const second: Piece = .{ .a = opposite, .b = run.b, .arc = arc, .to = run.to, .after = @intCast(pieces.items.len + 1) };
+    run.b = opposite;
+    run.to = middle_vertex;
+    try pieces.append(allocator, second);
 }
 
 /// The piece each piece's corner joins it to, by index (which `allocator` owns): where the
