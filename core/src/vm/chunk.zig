@@ -97,6 +97,12 @@ pub const OpCode = enum(u8) {
     op_get_local_wide,
     op_set_local,
     op_set_local_wide,
+    /// `x += n`, `x -= n` and `x *= n` on a local and a number literal: the local's slot
+    /// (1 byte) and the number's constant (1 byte). Stores the result in the local and
+    /// pushes it, as get_local, constant, the operator and set_local do.
+    op_add_local,
+    op_subtract_local,
+    op_multiply_local,
     op_get_global,
     op_get_global_wide,
     op_define_global,
@@ -173,6 +179,8 @@ pub const Operands = enum {
     /// A local slot, 1 byte or 2.
     local,
     local_wide,
+    /// A 1-byte local slot, then a 1-byte constant index.
+    local_constant,
     /// An upvalue index, 1 byte.
     upvalue,
     /// A count (items, interpolated parts, names to unpack), 1 byte or 2.
@@ -216,6 +224,7 @@ pub fn operandsOf(op: OpCode) Operands {
         .op_constant_wide, .op_class_wide, .op_module_wide, .op_set_member_wide, .op_method_wide, .op_class_method_wide, .op_defined_wide, .op_get_class_var_wide, .op_set_class_var_wide, .op_import_wide => .constant_wide,
         .op_get_local, .op_set_local, .op_keyword_rest => .local,
         .op_get_local_wide, .op_set_local_wide => .local_wide,
+        .op_add_local, .op_subtract_local, .op_multiply_local => .local_constant,
         .op_get_upvalue, .op_set_upvalue => .upvalue,
         .op_build_array, .op_build_map, .op_build_range, .op_interpolate, .op_unpack => .count,
         .op_build_array_wide, .op_build_map_wide => .count_wide,

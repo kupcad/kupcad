@@ -735,6 +735,8 @@ pub const Compiler = struct {
             try self.addLocal(name_id, slot);
         }
 
+        if (assign_payload.op) |op| if (try self.emitStepLocal(op, name_id, sym, assign_payload.value)) return;
+
         // Evaluate RHS (with Compound Operator getters if necessary)
         if (assign_payload.op) |op| {
             try self.emitVariableLoad(name_id, sym);
@@ -745,6 +747,28 @@ pub const Compiler = struct {
 
         // Set the Target Variable
         try self.emitVariableStore(name_id, sym);
+    }
+
+    /// `x += n`, `x -= n` or `x *= n`, a local and a number literal (a folded constant), as
+    /// op_add_local, op_subtract_local or op_multiply_local: one instruction for the
+    /// commonest steps of a loop. False, emitting nothing, for any other (another operator, a
+    /// global, an upvalue, a slot or constant past a byte), which the caller compiles.
+    fn emitStepLocal(self: *Compiler, op: ast.BinaryOp, name_id: ast.StringId, sym: resolver.ScopeKind, rhs: ast.NodeIndex) CompileError!bool {
+        const opcode: chunk.OpCode = switch (op) {
+            .add => .op_add_local,
+            .subtract => .op_subtract_local,
+            .multiply => .op_multiply_local,
+            else => return false,
+        };
+        const n = self.tryConstantFold(rhs) orelse return false;
+        const storage = try self.classifyStorage(name_id, sym);
+        if (storage.kind != .local or storage.index > std.math.maxInt(u8)) return false;
+        const constant = try self.makeConstant(value.Value.initNumber(n));
+        if (constant > std.math.maxInt(u8)) return false;
+        try self.emitOp(opcode);
+        try self.emitByte(@intCast(storage.index));
+        try self.emitByte(@intCast(constant));
+        return true;
     }
 
     /// The value a compound assignment stores, with the current value on the stack: for

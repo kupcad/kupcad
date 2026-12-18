@@ -1,0 +1,14 @@
+# budget: 160 ms
+# Locals stepped by a number: a countdown (-=), a product (*=) and a sum (+=).
+def run(n)
+  i = n
+  p = 1
+  s = 0
+  while i > 0
+    i -= 1
+    p *= -1
+    s += 2
+  end
+  s + p
+end
+puts run(8_000_000)

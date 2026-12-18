@@ -26,6 +26,14 @@ pub fn disassembleInstruction(c: *const chunk.Chunk, offset: usize, writer: anyt
         .local, .upvalue, .count => return byteInstruction(name, c, offset, writer),
         .local_wide, .count_wide => return wideOperandInstruction(name, c, offset, writer),
         .count_pair => return twoByteInstruction(name, c, offset, writer),
+        .local_constant => {
+            const slot = c.code.items[offset + 1];
+            const constant = c.code.items[offset + 2];
+            try writer.print("{s: <16} slot:{d} {d: >4} '", .{ name, slot, constant });
+            try printConstant(c, constant, writer);
+            try writer.writeAll("'\n");
+            return offset + 3;
+        },
         .call => return callInstruction(name, c, offset, writer),
         .kwarg, .kwarg_wide => |layout| {
             const map_slot = c.code.items[offset + 1];

@@ -123,6 +123,11 @@ const Walk = struct {
             .constant_wide => try checkConstant(c, chunk.readU16(code, try self.take(2))),
             .local => try self.scope.checkLocal(code[try self.take(1)]),
             .local_wide => try self.scope.checkLocal(chunk.readU16(code, try self.take(2))),
+            .local_constant => {
+                const at = try self.take(2);
+                try self.scope.checkLocal(code[at]);
+                try checkConstant(c, code[at + 1]);
+            },
             .upvalue => try self.scope.checkUpvalue(code[try self.take(1)]),
             .count => _ = try self.take(1),
             .count_wide, .count_pair, .call => _ = try self.take(2),

@@ -2438,3 +2438,55 @@ test "Compiler: a test block anywhere but the top level, or of another shape, is
     try expectCompileError("def test(name)\n  name\nend", error.ProtectedSymbol, 1, 1, "'test' is a built-in and can't be redefined");
     try expectCompileError("test = 1", error.ProtectedSymbol, 1, 1, "'test' is a built-in and can't be assigned");
 }
+
+/// The instructions of the first function `source` defines, in order.
+fn functionOps(allocator: std.mem.Allocator, source: []const u8, out: *std.ArrayList(chunk.OpCode)) !void {
+    var vm = try VM.init(allocator, std.testing.io);
+    defer vm.deinit();
+    var doc = try Document.parse(allocator, source);
+    defer doc.deinit();
+    var main_chunk = chunk.Chunk.init();
+    defer main_chunk.free(allocator);
+    var comp = Compiler.forDocument(allocator, &doc, &main_chunk, &vm);
+    defer comp.deinit();
+    try comp.compile(doc.tree.root);
+    for (main_chunk.constants.items) |c| if (c.isFunction()) {
+        const body: *const chunk.Chunk = @ptrCast(@alignCast(c.asFunction().chunk.?));
+        var n: usize = 0;
+        while (true) : (n += 1) {
+            const at = try instructionAt(body, n);
+            if (at >= body.code.items.len) return;
+            try out.append(allocator, @fromBackingInt(body.code.items[at]));
+        }
+    };
+    return error.NoFunction;
+}
+
+test "Compiler: a local stepped by a number literal is one instruction, anything else is not" {
+    // `+=`, `-=` and `*=` by a number (a folded one too) are op_add_local and its siblings;
+    // by a variable, `/=`, and on a global or an upvalue they stay the separate instructions.
+    var ops: std.ArrayList(chunk.OpCode) = .empty;
+    defer ops.deinit(std.testing.allocator);
+    try functionOps(std.testing.allocator,
+        \\def f(x)
+        \\  x += 1
+        \\  x -= 2
+        \\  x *= -3
+        \\  x += 1.5 * 2
+        \\  x += x
+        \\  x /= 2
+        \\  x
+        \\end
+    , &ops);
+    var stepped: [3]usize = .{ 0, 0, 0 };
+    for (ops.items) |op| switch (op) {
+        .op_add_local => stepped[0] += 1,
+        .op_subtract_local => stepped[1] += 1,
+        .op_multiply_local => stepped[2] += 1,
+        else => {},
+    };
+    try std.testing.expectEqual([3]usize{ 2, 1, 1 }, stepped);
+    // `x += x` and `x /= 2`: their own add and divide
+    try std.testing.expect(std.mem.indexOfScalar(chunk.OpCode, ops.items, .op_add) != null);
+    try std.testing.expect(std.mem.indexOfScalar(chunk.OpCode, ops.items, .op_divide) != null);
+}

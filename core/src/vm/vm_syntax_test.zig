@@ -876,3 +876,19 @@ test "VM: an element assigned in an argument list takes one value, and `i%w` is 
         .{ .src = "i = 7\nw = 3\nr = (i%w) + 1", .expected = .{ .num = 2 } },
     });
 }
+
+test "VM: a local stepped by a number (op_add_local and its siblings) is the operator and the store" {
+    // One instruction for `x += n`, `x -= n` and `x *= n` on a local: a Number in place, any
+    // other value through the operator's own instruction, and a raise that is rescued
+    // leaves the local as it was. Under GC stress the hooks are on: no `continue :dispatch`.
+    const support = @import("../test_support.zig");
+    try support.expectScripts(&.{
+        .{ .src = "def f\n  x = 10\n  x += 1\n  x -= 4\n  x *= -2\n  x += 0.5\n  x\nend\nr = f", .expected = .{ .num = -13.5 } },
+        .{ .src = "def f\n  x = 1\n  y = (x += 2) * 10\n  [x, y]\nend\nr = f", .expected = .{ .nums = &.{ 3, 30 } } },
+        .{ .src = "def f\n  i = 0\n  s = 0\n  while i < 5\n    s += i\n    i += 1\n  end\n  s\nend\nr = f", .expected = .{ .num = 10 }, .gc_stress = true },
+        .{ .src = "def f\n  s = \"a\"\n  s += \"b\"\n  s\nend\nr = f", .expected = .{ .str = "ab" } },
+        .{ .src = "def f\n  v = Vector.new(1, 2)\n  v *= 3\n  v.to_s\nend\nr = f", .expected = .{ .str = "Vector(3, 6)" } },
+        .{ .src = "def f\n  s = \"a\"\n  begin\n    s -= 1\n  rescue => e\n    return [e.message, s]\n  end\nend\nr = f.inspect", .expected = .{ .str = "[\"'-' can't combine String and Number\", \"a\"]" } },
+        .{ .src = "def f\n  x = 1e308\n  begin\n    x *= 10\n  rescue RangeError\n    return x\n  end\nend\nr = f", .expected = .{ .num = 1e308 } },
+    });
+}

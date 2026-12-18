@@ -254,6 +254,10 @@ pub fn getStaticStackEffect(op: chunk.OpCode) ?i32 {
         .op_false,
         .op_get_local,
         .op_get_local_wide,
+        // op_add_local and the others leave the result, the assignment's value
+        .op_add_local,
+        .op_subtract_local,
+        .op_multiply_local,
         .op_get_global,
         .op_get_global_wide,
         .op_constant,

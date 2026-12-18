@@ -705,6 +705,49 @@ pub const VM = struct {
         return self.runUntil(0);
     }
 
+    const StepLocal = union(enum) {
+        /// A Number stepped in place: nothing can have failed.
+        stepped,
+        /// The operator's own instruction ran: what it returned.
+        ran: InterpretResult,
+    };
+
+    /// op_add_local, op_subtract_local and op_multiply_local (`x += n` and the others on a
+    /// local and a number constant): a Number stepped in place, the result stored and
+    /// pushed; any other value (a String, a Vector) or an overflow through the operator's
+    /// own instruction, then the store, unless it raised (a rescue has moved the run to its
+    /// handler). Out of runUntil, whose frame every nested run takes (the Debug build keeps
+    /// a slot for each arm's locals).
+    fn executeStepLocal(self: *VM, frame: *CallFrame, exec_chunk: *chunk.Chunk, op: chunk.OpCode) StepLocal {
+        const slot = exec_chunk.code.items[frame.ip];
+        const operand = exec_chunk.constants.items[exec_chunk.code.items[frame.ip + 1]];
+        frame.ip += 2;
+        const current = self.getLocal(frame, slot);
+        if (current.isNumber()) {
+            const n = switch (op) {
+                .op_add_local => current.asNumber() + operand.asNumber(),
+                .op_subtract_local => current.asNumber() - operand.asNumber(),
+                else => current.asNumber() * operand.asNumber(),
+            };
+            if (std.math.isFinite(n)) {
+                const result = value.Value.initNumber(n);
+                self.setLocal(frame, slot, result);
+                self.push(result);
+                return .stepped;
+            }
+        }
+        self.push(current);
+        self.push(operand);
+        const throws = self.throw_seq;
+        const res = switch (op) {
+            .op_add_local => self.executeBinaryArithmetic(.op_add),
+            .op_subtract_local => self.executeBinaryArithmetic(.op_subtract),
+            else => self.executeNumericBinary(.op_multiply),
+        };
+        if (res == .ok and self.throw_seq == throws) self.setLocal(frame, slot, self.stack[self.stack_top - 1]);
+        return .{ .ran = res };
+    }
+
     /// The instruction at the frame's ip, which it moves past: runUntil's next, fetched in
     /// a `continue :dispatch`.
     inline fn nextOp(frame: *CallFrame, exec_chunk: *chunk.Chunk) chunk.OpCode {
@@ -901,6 +944,13 @@ pub const VM = struct {
                 },
                 .op_set_local_wide => {
                     self.setLocal(frame, self.readOperand(exec_chunk, frame, true), self.stack[self.stack_top - 1]);
+                },
+                .op_add_local, .op_subtract_local, .op_multiply_local => switch (self.executeStepLocal(frame, exec_chunk, op)) {
+                    .stepped => if (plain) {
+                        op = nextOp(frame, exec_chunk);
+                        continue :dispatch op;
+                    },
+                    .ran => |res| if (ended(res)) |out| return out,
                 },
                 .op_add, .op_subtract => {
                     if (plain and self.numberStep(op)) {
