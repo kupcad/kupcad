@@ -2979,7 +2979,7 @@ pub const VM = struct {
 
     /// `super(...)`: the running method of the class above the one that defines it, on the same receiver.
     /// Null to go on to the next instruction; a result is runUntil's to return.
-    inline fn executeSuperInvoke(self: *VM, frame: *CallFrame, exec_chunk: *chunk.Chunk, target_depth: usize) ?InterpretResult {
+    fn executeSuperInvoke(self: *VM, frame: *CallFrame, exec_chunk: *chunk.Chunk, target_depth: usize) ?InterpretResult {
         const raw_count = exec_chunk.code.items[frame.ip];
         const flags: chunk.CallFlags = @bitCast(exec_chunk.code.items[frame.ip + 1]);
         frame.ip += 2;
@@ -3036,7 +3036,7 @@ pub const VM = struct {
 
     /// `yield(...)`: calls the block of the method the code is in.
     /// Null to go on to the next instruction; a result is runUntil's to return.
-    inline fn executeYield(self: *VM, frame: *CallFrame, exec_chunk: *chunk.Chunk, target_depth: usize) ?InterpretResult {
+    fn executeYield(self: *VM, frame: *CallFrame, exec_chunk: *chunk.Chunk, target_depth: usize) ?InterpretResult {
         const raw_count = exec_chunk.code.items[frame.ip];
         const flags: chunk.CallFlags = @bitCast(exec_chunk.code.items[frame.ip + 1]);
         frame.ip += 2;
@@ -3194,7 +3194,7 @@ pub const VM = struct {
         return self.raiseError(.NoMethodError, "undefined method '{s}' for {s}", .{ method_name_str, type_name });
     }
 
-    inline fn executeUnpackSplat(self: *VM, frame: *CallFrame, exec_chunk: *chunk.Chunk) InterpretResult {
+    fn executeUnpackSplat(self: *VM, frame: *CallFrame, exec_chunk: *chunk.Chunk) InterpretResult {
         const pre_count = exec_chunk.code.items[frame.ip];
         const post_count = exec_chunk.code.items[frame.ip + 1];
         frame.ip += 2;
@@ -3262,7 +3262,7 @@ pub const VM = struct {
         return .ok;
     }
 
-    inline fn executeBuildRange(self: *VM, frame: *CallFrame, exec_chunk: *chunk.Chunk) InterpretResult {
+    fn executeBuildRange(self: *VM, frame: *CallFrame, exec_chunk: *chunk.Chunk) InterpretResult {
         const is_exclusive = exec_chunk.code.items[frame.ip] == 1;
         frame.ip += 1;
 
@@ -4327,7 +4327,7 @@ pub const VM = struct {
         return false;
     }
 
-    inline fn searchJumpTable(
+    fn searchJumpTable(
         exec_chunk: *chunk.Chunk,
         table_start: usize,
         case_count: usize,
