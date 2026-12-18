@@ -21,6 +21,12 @@ const imprint = @import("imprint.zig");
 const classify = @import("classify.zig");
 const planar_faces = @import("../intersect/planar_faces.zig");
 const helpers = @import("pipeline_test.zig");
+const pipeline = @import("pipeline.zig");
+const check = @import("../topology/check.zig");
+const cover = @import("../topology/cover.zig");
+const primitives = @import("../construct/primitives.zig");
+const hull_mod = @import("../construct/hull.zig");
+const test_moves = @import("../test_moves.zig");
 const box = helpers.box;
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
@@ -118,6 +124,30 @@ const BAND_CROSSINGS = [_]struct { way: Vec3, normal: Vec3 }{
     .{ .way = .{ 0, 0, -1 }, .normal = .{ 0.3, 0.3, 1 } },
     .{ .way = .{ 0, 1, 0 }, .normal = .{ -0.3, 1, 0.3 } },
 };
+/// A box 4×4×2 whose top's plane record lies `lift` over its edges, the gaps grown over it
+/// (`cover.coverBody`), and a tetrahedron's apex `LIFTED_APEX_UP` over that plane, inside
+/// the top (`LIFTED_APEX_AT`), its base well over the box: by the checker the plane may lie
+/// the tolerance and an edge's gap off the face's edges, 3e-5, so with the lift past 2.1e-5
+/// the apex lies past twice the tolerance from the edges' box. Lifts within it and
+/// past it; and the apex `LIFTED_APEX_PAST` over the plane, past the reach (its gap is
+/// none), never on the top: the box prunes, the reach decides.
+const LIFTS = [_]f64{ 0, 0.5e-5, 1.5e-5, 2.2e-5, 2.5e-5 };
+const LIFTED_APEX_UP: f64 = 1.9e-5;
+const LIFTED_APEX_PAST: f64 = 2.1e-5;
+const LIFTED_APEX_AT = [2]f64{ 2, 2 };
+const LIFTED_BASE = [_]Vec3{ .{ 1, 1, 3 }, .{ 3, 1, 3 }, .{ 2, 3, 3 } };
+/// The same box with its top's plane record turned about the line x + y = 4 on it, its
+/// corner at the origin `TILTED_CORNER` of the checker's limit over its edges (the
+/// tolerance, every gap none) and the far corner as far under: the checker samples an
+/// edge at the middles of seven equal parts, the nearest 1/14 of the edge from the corner,
+/// so it passes up to 14/13 of the limit, where the corner is past the limit and the
+/// limit's 7/6 bounds it (`bbox.Held.offSurface`). A tetrahedron's apex `TILTED_APEX_UP`
+/// over that plane near the corner (`TILTED_APEX_AT`), its base out past the corner over
+/// the box.
+const TILTED_CORNER: f64 = 1.07;
+const TILTED_APEX_UP: f64 = 1.9e-5;
+const TILTED_APEX_AT = [2]f64{ 0.01, 0.01 };
+const TILTED_BASE = [_]Vec3{ .{ -0.5, -0.5, 3 }, .{ 0.6, -0.3, 3 }, .{ -0.3, 0.6, 3 } };
 /// Where each run of the paves is; the refusal test reads it.
 var stage: pave.Stage = .vertex_vertex;
 
@@ -303,7 +333,6 @@ test "paves: two solids of an operand touching along a line meet there by their 
     // solids touching along a line, each with its own edge there; the next cut, its face
     // across the line's middle, was refused (`below_feature_size`): the faces of the two
     // solids on either side of the vertex there meet at it only through the edges' copies
-    const pipeline = @import("pipeline.zig");
     var p = try box(.{ 0, 0, 0 }, .{ 1, 1, 1 });
     defer p.deinit();
     var q = try box(.{ 1, 1, 0 }, .{ 2, 2, 1 });
@@ -641,4 +670,117 @@ fn nearParallel(offset: Vec3, flip: Vec3, theta: f64, x: f64, u: f64) [4]Vec3 {
 
 fn times(a: Vec3, b: Vec3) Vec3 {
     return .{ a[0] * b[0], a[1] * b[1], a[2] * b[2] };
+}
+
+/// `LIFTS`' box with its top's plane record `lift` over its edges, gaps grown to hold it.
+fn liftedBox(lift: f64, diag: *Diagnostics) !Body {
+    var a = try primitives.box(testing.allocator, tol, BAND_BOX[0], BAND_BOX[1], BAND_BOX[2], false, diag);
+    errdefer a.deinit();
+    for (a.faces.items) |f| {
+        if (f.flags.tombstone or f.surface.kind != .plane) continue;
+        const plane = &a.geometry.planes.items[f.surface.index];
+        if (plane.frame.origin[2] == BAND_BOX[2] and @abs(plane.frame.z[2]) == 1) plane.frame.origin[2] += lift;
+    }
+    try cover.coverBody(&a, diag);
+    return a;
+}
+
+/// A union's outcome as the paves found it: refused with its code, or made with its
+/// vertex–face interferences and contacts.
+const LiftedOutcome = union(enum) {
+    refused: diagnostics.Code,
+    made: struct { vertex_face: u32, contacts: usize },
+};
+
+/// `TILTED_CORNER`'s box moved by `move`, its top's plane then put through (2, 2, 2) at
+/// height `corner`·(4 − x − y)/4 over the edges, as moved, every gap none: moved after the
+/// plane was turned, `transform` would grow the gaps over the corner (`cover.coverBody`).
+fn tiltedBox(corner: f64, move: *const mat.Affine, diag: *Diagnostics) !Body {
+    const geometry = @import("../geometry/types.zig");
+    var plain = try primitives.box(testing.allocator, tol, BAND_BOX[0], BAND_BOX[1], BAND_BOX[2], false, diag);
+    defer plain.deinit();
+    var a = try transform.transform(testing.allocator, &plain, move, .{}, diag);
+    errdefer a.deinit();
+    for (plain.faces.items) |f| {
+        if (f.flags.tombstone or f.surface.kind != .plane) continue;
+        const given = plain.geometry.planes.items[f.surface.index].frame;
+        if (given.origin[2] != BAND_BOX[2] or @abs(given.z[2]) != 1) continue;
+        // The moved plane's own axes, its normal turned with the moved corner's lift
+        const moved = &a.geometry.planes.items[f.surface.index].frame;
+        const n = vec.normalized(move.vector(.{ corner / 4, corner / 4, 1 })).?;
+        const z = if (vec.dot(n, moved.z) < 0) vec.scale(n, -1) else n;
+        // Handed as the moved frame is: a mirror leaves its y the other way round
+        const handed: f64 = if (vec.dot(vec.cross(moved.z, moved.x), moved.y) < 0) -1 else 1;
+        const turned = geometry.Frame.init(move.point(.{ 2, 2, BAND_BOX[2] }), moved.x, z);
+        moved.* = .{ .origin = turned.origin, .x = turned.x, .y = vec.scale(turned.y, handed), .z = turned.z };
+    }
+    return a;
+}
+
+/// The union of `lifted`, moved by `move` already, and the tetrahedron of `points` moved
+/// by it, as the paves found it; both operands and the result pass the checker.
+fn apexUnion(lifted: *const Body, points: *const [4]Vec3, move: *const mat.Affine, apex_first: bool, diag: *Diagnostics) !LiftedOutcome {
+    var given = try check.run(testing.allocator, lifted, .geometric);
+    defer given.deinit(testing.allocator);
+    for (given.findings.items) |finding| try testing.expect(finding.severity != .failure);
+    var apex_in_place = try hull_mod.hull(testing.allocator, tol, points, diag);
+    defer apex_in_place.deinit();
+    var apex = try transform.transform(testing.allocator, &apex_in_place, move, .{}, diag);
+    defer apex.deinit();
+    const operands: [2]*const Body = if (apex_first) .{ &apex, lifted } else .{ lifted, &apex };
+    var report = pipeline.Report.init(testing.allocator);
+    defer report.deinit();
+    var run_diag = Diagnostics.init(testing.allocator);
+    defer run_diag.deinit();
+    var result = pipeline.boolean(testing.allocator, operands[0], operands[1], .@"union", .{}, &run_diag, &report) catch return .{ .refused = run_diag.first().?.code };
+    defer result.deinit();
+    var made = try check.run(testing.allocator, &result, .geometric);
+    defer made.deinit(testing.allocator);
+    for (made.findings.items) |finding| try testing.expect(finding.severity != .failure);
+    return .{ .made = .{ .vertex_face = report.interferences[3], .contacts = report.contacts.items.len } };
+}
+
+test "paves: a vertex over a face's plane within reach, the plane lying up to the tolerance and a gap off the face's edges, is found on the face, either way round, mirrored, turned and far (the audit of 2026-12-18, A1)" {
+    // The paves' face boxes were the face's edges and vertices grown by twice the
+    // tolerance: past a lift of the tolerance the apex, within reach of the top's plane,
+    // was never asked against the top, and the union kept no touch there (no vertex–face
+    // interference, no contact). Grown as the index grows its boxes (`bbox.Held`), every
+    // lift finds the apex on the top
+    try testing.expectEqual(@as(usize, 3), std.mem.indexOfScalar(pave.Stage, &pave.INTERFERENCES, .vertex_face).?);
+    for (LIFTS) |lift| for ([_]f64{ LIFTED_APEX_UP, LIFTED_APEX_PAST }) |up| for ([_]bool{ false, true }) |apex_first| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var placed = try liftedBox(lift, &diag);
+        defer placed.deinit();
+        var points: [4]Vec3 = undefined;
+        points[0] = .{ LIFTED_APEX_AT[0], LIFTED_APEX_AT[1], BAND_BOX[2] + lift + up };
+        @memcpy(points[1..], &LIFTED_BASE);
+        const found: u32 = if (up == LIFTED_APEX_UP) 1 else 0;
+        for (test_moves.MOVES, 0..) |move, m| {
+            errdefer std.debug.print("lift {e}, the apex {e} over, the apex first {}, move {d} ({s})\n", .{ lift, up, apex_first, m, move.name });
+            var lifted = try transform.transform(testing.allocator, &placed, &move.affine, .{}, &diag);
+            defer lifted.deinit();
+            try testing.expectEqualDeep(LiftedOutcome{ .made = .{ .vertex_face = found, .contacts = found } }, try apexUnion(&lifted, &points, &move.affine, apex_first, &diag));
+        }
+    };
+}
+
+test "paves: a vertex over a face's plane within reach by its corner, which the checker's samples let lie 7/6 of the limit off the face's edges, is found on the face, either way round, mirrored, turned and far (the review of the audit of 2026-12-18, A1)" {
+    // The checker reads a face's plane against its edges at the middles of seven parts, so
+    // a corner may lie past the limit the boxes were grown by: 1.07 of it at the box's
+    // top's corner, the apex 1.9e-5 over the plane there was past the box and never asked
+    try testing.expectEqual(7, check.EDGE_SAMPLES);
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const along = TILTED_CORNER * tol.xsect * (4 - TILTED_APEX_AT[0] - TILTED_APEX_AT[1]) / 4;
+    var points: [4]Vec3 = undefined;
+    points[0] = .{ TILTED_APEX_AT[0], TILTED_APEX_AT[1], BAND_BOX[2] + along + TILTED_APEX_UP };
+    @memcpy(points[1..], &TILTED_BASE);
+    for ([_]bool{ false, true }) |apex_first| for (test_moves.MOVES, 0..) |move, m| {
+        errdefer std.debug.print("the apex first {}, move {d} ({s})\n", .{ apex_first, m, move.name });
+        var tilted = try tiltedBox(TILTED_CORNER * tol.xsect, &move.affine, &diag);
+        defer tilted.deinit();
+        for (tilted.vertices.items) |v| try testing.expect(v.gap < 1e-9);
+        try testing.expectEqualDeep(LiftedOutcome{ .made = .{ .vertex_face = 1, .contacts = 1 } }, try apexUnion(&tilted, &points, &move.affine, apex_first, &diag));
+    };
 }

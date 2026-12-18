@@ -1427,7 +1427,19 @@ const Filler = struct {
                     try faces.append(self.allocator, f);
                     const box = bbox.faceBounds(body_k, f) catch return corrupt(self.diag);
                     try plain.append(self.allocator, box);
-                    try boxes.append(self.allocator, box.inflated(2 * xsect));
+                    // Where the face's surface lies by the checker (its vertices' gaps,
+                    // and its plane up to the tolerance and its largest edge gap off its
+                    // edges past the checker's samples, `bbox.Held`; the operand's tolerance or the boolean's, the
+                    // larger, so no box is smaller than twice the boolean's from the
+                    // edges), grown by the reach a vertex is read on it within (the
+                    // tolerance; the vertex's gap grows its query, `facesNear`) and D27's
+                    // band past it, as the index grows its boxes (`index.readBox`). Grown
+                    // by twice the tolerance from its edges alone, a box's top whose plane
+                    // record lay 2.2e-5 over its edges, within its gaps, was never asked
+                    // of a tetrahedron's apex 1.9e-5 over that plane, and the union kept
+                    // no touch there (the audit of 2026-12-18, A1)
+                    const held = bbox.Held.of(body_k, f, box) catch return corrupt(self.diag);
+                    try boxes.append(self.allocator, held.box.inflated(held.offSurface(@max(body_k.tol.xsect, xsect)) + xsect + p.rounding));
                 }
             }
             self.faces[k] = try faces.toOwnedSlice(self.allocator);
@@ -2222,7 +2234,8 @@ const Filler = struct {
         if (place == .inside) try self.p.touches.append(self.allocator, .{ .operand = @intCast(k), .face = @backingInt(f), .vertex = v });
     }
 
-    /// The faces of operand `k` whose boxes, grown by the tolerance, are within `gap` of
+    /// The faces of operand `k` whose boxes, grown as far as the face's surface may lie off
+    /// them and by the tolerance (`buildTrees`), are within `gap` of
     /// `q` (a vertex reaches by its gap beyond the tolerance: a box grown by the tolerance
     /// alone held a vertex or not by the face's turn, and a rigid move changed a decision).
     fn facesNear(self: *Filler, k: usize, q: Vec3, gap: f64) Error!NearFaces {

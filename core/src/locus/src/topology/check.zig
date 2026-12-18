@@ -37,8 +37,10 @@ const LoopIndex = types.LoopIndex;
 const FaceIndex = types.FaceIndex;
 const ShellIndex = types.ShellIndex;
 
-/// Samples along an edge for the geometric rules (OCCT uses 23).
-const EDGE_SAMPLES = 7;
+/// Samples along an edge for the geometric rules (OCCT uses 23), at the middles of equal
+/// parts: never at the ends, so a line's distance from a surface may be past the limit there
+/// by up to `EDGE_SAMPLES / (EDGE_SAMPLES - 1)` of it (`bbox.Held.offSurface`).
+pub const EDGE_SAMPLES = 7;
 
 /// Points per coedge of a loop's sampled polygon.
 const LOOP_SAMPLES: usize = 4;

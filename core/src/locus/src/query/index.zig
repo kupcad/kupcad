@@ -20,8 +20,9 @@ const Error = diagnostics.Error;
 
 /// The box a face is read within by the rules that pair faces through the index: its
 /// edges' bounds and its vertices' points, each grown by its gap; then by twice the zone
-/// and the largest edge gap, as far as the checker lets the face's surface lie off its
-/// edges (`edge_off_surface`), the rules reading a face by its surface; then by the zone
+/// and the largest edge gap, past the checker's samples to the edges' ends, as far as the
+/// checker lets the face's surface lie off its edges (`edge_off_surface`,
+/// `bbox.Held.offSurface`), the rules reading a face by its surface; then by the zone
 /// and D27's band at the face's size, half the reach of two faces read within twice the
 /// zone of each other. Grown by the zone alone from the edges, a face whose plane lay 1.6e-5
 /// off its corners, 1.5e-5 from a coplanar face of another solid that its corners kept 3.1e-5
@@ -29,23 +30,9 @@ const Error = diagnostics.Error;
 /// `faces_intersect` once the body was turned 0.014 rad and moved to 3e5 (the locus session
 /// on 86fb10ff, hh; audit 2026-12-04, A2 and A5).
 fn readBox(body: *const Body, f: types.FaceIndex, face_box: Box3, diag: *Diagnostics) Error!Box3 {
-    var held = face_box;
-    var reach: f64 = 0;
-    var loops = traverse.Loops.init(body, f);
-    while (loops.next() catch return corrupt(diag)) |l| {
-        var coedges = traverse.Coedges.init(body, l);
-        while (coedges.next() catch return corrupt(diag)) |c| {
-            const e = body.edge(body.coedge(c).edge);
-            reach = @max(reach, e.gap);
-            for ([_]types.VertexIndex{ e.start, e.end }) |v| {
-                var at = Box3.empty;
-                at.grow(body.point(v));
-                held = Box3.merge(held, at.inflated(body.vertex(v).gap));
-            }
-        }
-    }
-    const band = canonical.Comparison.distance(0, body.tol.zone, canonical.magnitude(&.{ held.min, held.max })).band;
-    return held.inflated(body.tol.xsect + reach + body.tol.zone + band);
+    const held = bbox.Held.of(body, f, face_box) catch return corrupt(diag);
+    const band = canonical.Comparison.distance(0, body.tol.zone, canonical.magnitude(&.{ held.box.min, held.box.max })).band;
+    return held.box.inflated(held.offSurface(body.tol.xsect) + body.tol.zone + band);
 }
 
 pub const FaceIndex = struct {
