@@ -3663,29 +3663,73 @@ const Filler = struct {
     /// corner, a plate hinged on it at 0.005 rad, put the far corner 3e-5 off the line from
     /// the middle one (one plane, refused) and the middle one 1.5e-5 off the line between
     /// the corners with the operands swapped (a line, made).
+    ///
+    /// Pairs as far apart to rounding (`canonical.tieToRounding`, closed over the pairs so
+    /// tied, as `Along.places` closes its places) are each the span: every other vertex is
+    /// held to each one's line and the verdicts combined (`canonical.both`), one clearly off
+    /// any of them deciding. Which pairs tie hangs on no placement, so neither does what
+    /// they decide, though a tied span's vertex at its reach to rounding refuses where the
+    /// longest alone might not have. Taken as the first of exact ties alone, a corner
+    /// 3.1e-3 from two others, these 2.5e-5 apart, one a crossing of gap 5e-6, was one
+    /// plane in place and a hinge mirrored in y: the crossing within its reach of the line
+    /// to the corner, the corner past its own of the line to the crossing (the audit of
+    /// 2026-12-18, B2).
+    ///
+    /// The direction of tied spans that hold is their middle (`middleWay`), as a tie of
+    /// planes takes the middle plane: theirs differ by as much as the vertices off them
+    /// over their length, not by rounding. A corner 1e-4 from two others 2e-5 apart across
+    /// it, each within the tolerance of the line to the other, took the line to the one
+    /// whose points came first, 0.1 rad off the other's, so the two were two places along
+    /// it in one order in place and the other mirrored (the review of B2).
     fn lineThrough(self: *Filler, vertices: []const u32, entity: diagnostics.EntityRef) Error!?Vec3 {
         const p = self.p;
-        // The pair farthest apart, a tie to the pair whose points come first (merged
-        // vertices are distinct points, so their order is the points')
-        var span: [2]u32 = undefined;
-        var longest: f64 = -1;
+        var longest: f64 = 0;
         for (vertices, 0..) |x, i| for (vertices[i + 1 ..]) |y| {
+            longest = @max(longest, vec.distance(p.point(x), p.point(y)));
+        };
+        // The least length tied to the longest through lengths each tied to the one before
+        var least = longest;
+        while (true) {
+            var next: f64 = -1;
+            for (vertices, 0..) |x, i| for (vertices[i + 1 ..]) |y| {
+                const length = vec.distance(p.point(x), p.point(y));
+                if (length < least and canonical.tieToRounding(p.tol, length, least)) next = @max(next, length);
+            };
+            if (next < 0) break;
+            least = next;
+        }
+        // Each tied span's direction, its points in order (merged vertices are distinct
+        // points, so their order is the points')
+        var ways: std.ArrayList(Vec3) = .empty;
+        defer ways.deinit(self.allocator);
+        var verdict: Verdict = .same;
+        for (vertices, 0..) |x, i| for (vertices[i + 1 ..]) |y| {
+            if (vec.distance(p.point(x), p.point(y)) < least) continue;
             const pair: [2]u32 = if (pointBefore(p.point(y), p.point(x))) .{ y, x } else .{ x, y };
-            const length = vec.lengthSq(vec.sub(p.point(pair[1]), p.point(pair[0])));
-            if (length > longest or (length == longest and pairBefore(p, pair, span))) {
-                span = pair;
-                longest = length;
+            const u = p.point(pair[0]);
+            const d = vec.normalized(vec.sub(p.point(pair[1]), u)).?;
+            try ways.append(self.allocator, d);
+            for (vertices) |v| {
+                if (v == pair[0] or v == pair[1]) continue;
+                verdict = canonical.both(verdict, p.decide.within(vec.length(vec.cross(vec.sub(p.point(v), u), d)), self.reachOf(v)));
+                if (verdict == .apart) return null;
             }
         };
-        const u = p.point(span[0]);
-        const d = vec.normalized(vec.sub(p.point(span[1]), u)).?;
-        var verdict: Verdict = .same;
-        for (vertices) |v| {
-            if (v == span[0] or v == span[1]) continue;
-            verdict = canonical.both(verdict, p.decide.within(vec.length(vec.cross(vec.sub(p.point(v), u), d)), self.reachOf(v)));
-            if (verdict == .apart) return null;
+        return if (try self.settle(verdict, entity)) middleWay(ways.items) else null;
+    }
+
+    /// The middle of unit directions `ways` (one span's own alone): their sum, each turned to
+    /// agree with the first (the sum's sign the first's, which `planar_faces.lineDirection`
+    /// settles), normalized. Summed in f128, so their order changes nothing but where
+    /// components 60 binary orders apart round the sum, below the result's own rounding.
+    fn middleWay(ways: []const Vec3) Vec3 {
+        if (ways.len == 1) return ways[0];
+        var sum: [3]f128 = @splat(0);
+        for (ways) |w| {
+            const sign: f64 = if (vec.dot(w, ways[0]) < 0) -1 else 1;
+            for (&sum, w) |*total, c| total.* += sign * c;
         }
-        return if (try self.settle(verdict, entity)) d else null;
+        return vec.normalized(.{ @floatCast(sum[0]), @floatCast(sum[1]), @floatCast(sum[2]) }).?;
     }
 
     /// A warning (`nearly_coplanar`, OCCT's BadPositioning) for each face of `a` parallel to
@@ -4353,12 +4397,6 @@ const Filler = struct {
     }
 };
 
-/// Pairs of merged vertices, each pair's points in order, in lexicographic order of them.
-fn pairBefore(p: *const Paves, x: [2]u32, y: [2]u32) bool {
-    if (x[0] != y[0]) return pointBefore(p.point(x[0]), p.point(y[0]));
-    return pointBefore(p.point(x[1]), p.point(y[1]));
-}
-
 /// What `Filler.sectionsApart` says of two pieces on a face of operand `k` too near each
 /// other: two the other operand leaves on it, one and a piece of the face's own boundary
 /// (`with_own`), or two of the face's own pieces, one ending at a vertex the other operand
@@ -4537,4 +4575,25 @@ fn mergedPoint(points: []const Vec3, v: u32) Vec3 {
 /// every one the paves have on both faces can (`Along.places`).
 fn onBoth(_: []const Vec3, _: u32) bool {
     return true;
+}
+
+/// `Filler.lineThrough` on merged vertices at `points` with gaps `gaps` (each more than the
+/// welding distance from the others), decided at `tol` and the coordinates' size `scale`:
+/// the direction of their line, null for one plane, or the refusal in `diag`. The paves'
+/// decision alone, for the tests that hold it to every frame and order of its vertices.
+pub fn lineThroughPoints(allocator: std.mem.Allocator, tol: Tolerance, scale: f64, points: []const Vec3, gaps: []const f64, diag: *Diagnostics) Error!?Vec3 {
+    const decide: incidence.Decider = .{ .tol = tol, .scale = scale };
+    const rounding = decide.band();
+    var p: Paves = .{ .allocator = allocator, .tol = tol, .operands = undefined, .decide = decide, .rounding = rounding, .cells = cellsFor(tol, rounding) };
+    defer p.points.deinit(allocator);
+    defer p.gaps.deinit(allocator);
+    defer p.cells.deinit(allocator);
+    try p.points.appendSlice(allocator, points);
+    try p.gaps.appendSlice(allocator, gaps);
+    const vertices = try allocator.alloc(u32, points.len);
+    defer allocator.free(vertices);
+    for (vertices, 0..) |*v, i| v.* = @intCast(i);
+    var stage: Stage = .face_face;
+    var filler: Filler = .{ .p = &p, .allocator = allocator, .options = .{}, .diag = diag, .stage = &stage };
+    return filler.lineThrough(vertices, .of(.face, 0));
 }

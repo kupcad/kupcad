@@ -148,6 +148,25 @@ const TILTED_CORNER: f64 = 1.07;
 const TILTED_APEX_UP: f64 = 1.9e-5;
 const TILTED_APEX_AT = [2]f64{ 0.01, 0.01 };
 const TILTED_BASE = [_]Vec3{ .{ -0.5, -0.5, 3 }, .{ 0.6, -0.3, 3 }, .{ -0.3, 0.6, 3 } };
+/// Three merged vertices whose farthest pairs tie (`pave.lineThroughPoints`): a corner at
+/// the origin, a vertex (gap 0) at (`TIED_ALONG`, `TIED_ACROSS`) and a crossing
+/// (`TIED_CROSSING_GAP`) at (`TIED_ALONG` + shift, −`TIED_ACROSS`), the two 2.5e-5(1 + 4e-6)
+/// apart, past the welding distance 2.5e-5. The crossing lies 2.5e-5(1 − 4e-6) off the
+/// line from the corner to the other, within its reach; the other as far off the line to
+/// the crossing, past its own reach 2e-5. The shifts: an exact tie, ulps of `TIED_ALONG`
+/// either way, 1e-9 either way, each the longest pair to rounding.
+const TIED_ALONG: f64 = 3.125e-3;
+const TIED_ACROSS: f64 = 1.25e-5 * (1 + 4e-6);
+const TIED_CROSSING_GAP: f64 = 5e-6;
+const TIED_ULPS = [_]f64{ 0, 1, -1, 4, -4 };
+const TIED_SHIFTS = [_]f64{ 1e-9, -1e-9 };
+/// Three merged vertices whose two farthest pairs tie and both hold (the review of B2): a
+/// corner at the origin, two vertices without gaps at (`MADE_ALONG` + shift,
+/// ±`MADE_ACROSS`), 2.0002e-5 apart, past the welding distance 2e-5, each 1.9903e-5 off
+/// the line from the corner to the other, within the tolerance: one line, the two spans
+/// 0.2 rad apart. The shifts of the second as `TIED_ULPS` and `TIED_SHIFTS`, of `MADE_ALONG`.
+const MADE_ALONG: f64 = 1e-4;
+const MADE_ACROSS: f64 = 1.0001e-5;
 /// Where each run of the paves is; the refusal test reads it.
 var stage: pave.Stage = .vertex_vertex;
 
@@ -783,4 +802,78 @@ test "paves: a vertex over a face's plane within reach by its corner, which the 
         for (tilted.vertices.items) |v| try testing.expect(v.gap < 1e-9);
         try testing.expectEqualDeep(LiftedOutcome{ .made = .{ .vertex_face = 1, .contacts = 1 } }, try apexUnion(&tilted, &points, &move.affine, apex_first, &diag));
     };
+}
+
+test "paves: of three vertices whose two farthest pairs tie to rounding, one past its reach of the other pair's line decides one plane in every frame and order, the tie broken no way (the audit of 2026-12-18, B2)" {
+    // The span was the farthest pair by `>`, an exact tie the pair whose points came first:
+    // in place the line to the crossing (the other vertex off it: one plane), mirrored in
+    // y the line to the other (the crossing within its reach: a line, a hinge)
+    const ulp = std.math.nextAfter(f64, TIED_ALONG, std.math.inf(f64)) - TIED_ALONG;
+    var shifts: [TIED_ULPS.len + TIED_SHIFTS.len]f64 = undefined;
+    for (TIED_ULPS, 0..) |n, i| shifts[i] = n * ulp;
+    @memcpy(shifts[TIED_ULPS.len..], &TIED_SHIFTS);
+    const orders = [_][3]usize{ .{ 0, 1, 2 }, .{ 0, 2, 1 }, .{ 1, 0, 2 }, .{ 1, 2, 0 }, .{ 2, 0, 1 }, .{ 2, 1, 0 } };
+    for (shifts) |shift| {
+        const given = [3]Vec3{ .{ 0, 0, 0 }, .{ TIED_ALONG, TIED_ACROSS, 0 }, .{ TIED_ALONG + shift, -TIED_ACROSS, 0 } };
+        const given_gaps = [3]f64{ 0, 0, TIED_CROSSING_GAP };
+        for (test_moves.MOVES) |move| for (orders) |order| {
+            errdefer std.debug.print("the crossing {e} along past the other, {s}, order {any}\n", .{ shift, move.name, order });
+            var points: [3]Vec3 = undefined;
+            var gaps: [3]f64 = undefined;
+            for (order, 0..) |o, i| {
+                points[i] = move.affine.point(given[o]);
+                gaps[i] = given_gaps[o];
+            }
+            var diag = Diagnostics.init(testing.allocator);
+            defer diag.deinit();
+            try testing.expectEqual(@as(?Vec3, null), try pave.lineThroughPoints(testing.allocator, tol, canonical.magnitude(&points), &points, &gaps, &diag));
+        };
+    }
+}
+
+test "paves: of three vertices whose two farthest pairs tie to rounding and both hold, the line runs between them in every frame and order, and the two across it are one place along it (the review of the audit of 2026-12-18, B2)" {
+    // The direction was the tied pair's whose points came first: 0.1 rad off the middle,
+    // so the two across were two places along it, in one order in place and the other
+    // mirrored
+    const ulp = std.math.nextAfter(f64, MADE_ALONG, std.math.inf(f64)) - MADE_ALONG;
+    var shifts: [TIED_ULPS.len + TIED_SHIFTS.len]f64 = undefined;
+    for (TIED_ULPS, 0..) |n, i| shifts[i] = n * ulp;
+    @memcpy(shifts[TIED_ULPS.len..], &TIED_SHIFTS);
+    const orders = [_][3]usize{ .{ 0, 1, 2 }, .{ 0, 2, 1 }, .{ 1, 0, 2 }, .{ 1, 2, 0 }, .{ 2, 0, 1 }, .{ 2, 1, 0 } };
+    const gaps = [3]f64{ 0, 0, 0 };
+    for (shifts) |shift| {
+        const given = [3]Vec3{ .{ 0, 0, 0 }, .{ MADE_ALONG, MADE_ACROSS, 0 }, .{ MADE_ALONG + shift, -MADE_ACROSS, 0 } };
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        const middle = (try pave.lineThroughPoints(testing.allocator, tol, canonical.magnitude(&given), &given, &gaps, &diag)).?;
+        // Between the two to rounding, whatever the shift: the shift turns the middle by
+        // half of it over the length
+        try testing.expect(vec.length(vec.cross(middle, vec.X3)) <= 1e-9 / MADE_ALONG);
+        for (test_moves.MOVES) |move| for (orders) |order| {
+            errdefer std.debug.print("the second {e} along past the first, {s}, order {any}\n", .{ shift, move.name, order });
+            var points: [3]Vec3 = undefined;
+            for (order, 0..) |o, i| points[i] = move.affine.point(given[o]);
+            const scale = canonical.magnitude(&points);
+            const line = (try pave.lineThroughPoints(testing.allocator, tol, scale, &points, &gaps, &diag)).?;
+            // The middle moved, up to its sign, to the points' rounding over the length
+            const expected = vec.normalized(move.affine.vector(middle)).?;
+            try testing.expect(vec.length(vec.cross(line, expected)) <= canonical.roundingAt(scale) / MADE_ALONG);
+            // The corner one place, the two across it another
+            const along = planar_faces.Along.init(line, move.affine.vector(vec.Z3), move.affine.vector(vec.Z3), 0, tol);
+            var items = [3]u32{ 0, 1, 2 };
+            var starts: [2 * items.len + 1]usize = undefined;
+            const places = along.places(u32, &items, @as([]const Vec3, &points), pointAt, anyPoint, tol.angleSine(), &starts);
+            try testing.expectEqual(@as(usize, 2), places.groups);
+        };
+    }
+}
+
+/// Point `i` of `points` (`Along.places`' accessor).
+fn pointAt(points: []const Vec3, i: u32) Vec3 {
+    return points[i];
+}
+
+/// Every point can end a piece (`Along.places`' candidates).
+fn anyPoint(_: []const Vec3, _: u32) bool {
+    return true;
 }
