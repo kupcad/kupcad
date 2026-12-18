@@ -75,6 +75,8 @@ You require a Commercial License if you plan to:
 * **Comply with Corporate Policy:** Use KupCAD within an enterprise environment whose legal policies strictly prohibit the use of AGPL-licensed software.
 * **Access Enterprise Support & SLAs:** Require dedicated technical support, guaranteed bug-fix turnarounds, or custom feature development.
 
+For a commercial license or support, see [kupcad.com](https://kupcad.com).
+
 ---
 
 ### 6. Why did KupCAD choose AGPLv3 instead of MIT or Apache 2.0?

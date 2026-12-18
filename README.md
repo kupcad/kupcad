@@ -140,7 +140,7 @@ publishing (from `release.yml`, in the `rubygems` and the `pypi` environment).
 KupCAD is dual-licensed:
 
 * **Open-Source:** Released under the [GNU Affero General Public License v3.0 (AGPLv3)](./LICENSE).
-* **Commercial:** For proprietary integrations, closed-source SaaS backends, or enterprise support, see our [Commercial Licensing Options](#).
+* **Commercial:** For proprietary integrations, closed-source SaaS backends, or enterprise support, see [kupcad.com](https://kupcad.com).
 
 Two parts are MIT-licensed instead, so anyone can use them freely, in closed-source projects too:
 [`@kupcad/protocol`](./packages/kupcad-protocol) (the shapes of what the core sends, for tools that
