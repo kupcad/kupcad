@@ -322,7 +322,16 @@ pub const Decider = struct {
 
     /// A vertex with gap `gap`, `height` from a plane, on it.
     pub fn onPlane(self: Decider, height: f64, gap: f64) Verdict {
-        return self.within(@abs(height), reach(self.tol, gap));
+        return canonical.verdict(&.{self.heightOnPlane(height, gap)});
+    }
+
+    /// The comparison `onPlane` decides: a point reaching `gap` beyond the tolerance
+    /// (`reach`), `height` from a plane, against that reach, banded at the scale here
+    /// (D27). For callers that fold several (a `Tally`) or name the farthest: a line's feet
+    /// (`lineOnPlane`) and a coplanar group's points against its planes
+    /// (`pipeline.Provenance.representative`, `middleHolds`).
+    pub fn heightOnPlane(self: Decider, height: f64, gap: f64) canonical.Comparison {
+        return canonical.Comparison.distance(@abs(height), reach(self.tol, gap), self.scale);
     }
 
     /// A vertex with gap `gap`, `distance` from a curve or a face's boundary (the edges'
@@ -364,14 +373,15 @@ pub const Decider = struct {
     /// `simplify.lineHolds`). Each read its own: by the edge's own gap, an edge with none
     /// between merged ends carrying gaps was refused `below_feature_size` by the paves
     /// where a line made at a tie between those ends held by their gaps, and the result
-    /// passed the checker. Held here, the edge's gap covers the height (`cover.coverEdge`,
+    /// passed the checker. A coplanar group's planes read the same feet of its kept pieces
+    /// (`pipeline.Provenance.facePoints`) by `heightOnPlane`, as here. Held here, the edge's gap covers the height (`cover.coverEdge`,
     /// with its band on the set side: within the limit less its band the gap stays within
     /// the ends' larger), and the checker holds the edge within the tolerance and that gap
     /// of the plane (`edge_off_surface`) at samples between the same feet.
     pub fn lineOnPlane(self: Decider, line: curves.Line, plane: anytype, ends: [2]Vec3, gaps: [2]f64) [2]canonical.Comparison {
-        const limit = reach(self.tol, edgeGap(gaps[0], gaps[1]));
+        const gap = edgeGap(gaps[0], gaps[1]);
         var out: [2]canonical.Comparison = undefined;
-        for (ends, &out) |end, *c| c.* = canonical.Comparison.distance(@abs(plane.height(line.eval(line.project(end)))), limit, self.scale);
+        for (ends, &out) |end, *c| c.* = self.heightOnPlane(plane.height(line.eval(line.project(end))), gap);
         return out;
     }
 

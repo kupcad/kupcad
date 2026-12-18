@@ -1895,7 +1895,8 @@ const Provenance = struct {
     /// read against (`tiedLines`).
     fn representative(self: *Provenance, group: []const u32, n_a: u32, diag: *Diagnostics) Error!Taken {
         const p = self.paves;
-        // Every face's points, measured against each candidate's plane
+        // Every face's points, measured against each candidate's plane at the operands'
+        // scale (`incidence.Decider.heightOnPlane`, as `middleHolds` and `madeHolds`)
         var points: std.ArrayList(Reaching) = .empty;
         defer points.deinit(self.allocator);
         for (group) |member| {
@@ -1909,7 +1910,8 @@ const Provenance = struct {
         defer undecided.deinit(self.allocator);
         // Of the planes clearly apart, the nearest to holding the group: the least, over
         // them, of the farthest point's excess past its reach, which a refusal names
-        var nearest_apart: ?canonical.Comparison = null;
+        const Nearest = struct { face: Face, comparison: canonical.Comparison };
+        var nearest_apart: ?Nearest = null;
         // One candidate per record and way it faces: the faces of one operand on one record
         // facing alike are one plane to the tie rule but for their indices, the lowest first
         var seen: std.AutoHashMapUnmanaged(struct { operand: u1, record: u32, same_sense: bool }, void) = .empty;
@@ -1922,7 +1924,7 @@ const Provenance = struct {
             var tally: canonical.Tally = .{};
             var farthest: ?canonical.Comparison = null;
             for (points.items) |pt| {
-                const held = canonical.Comparison.distance(@abs(candidate_plane.height(pt.at)), incidence.reach(p.tol, pt.gap), canonical.magnitude(&.{ pt.at, candidate_plane.frame.origin }));
+                const held = p.decide.heightOnPlane(candidate_plane.height(pt.at), pt.gap);
                 tally.add(held);
                 if (farthest == null or held.measured - held.limit > farthest.?.measured - farthest.?.limit) farthest = held;
             }
@@ -1931,7 +1933,7 @@ const Provenance = struct {
                 .same => try holding.append(self.allocator, taken),
                 .at_tolerance => |comparison| try undecided.append(self.allocator, .{ .candidate = taken, .comparison = comparison }),
                 .apart => if (farthest) |f| {
-                    if (nearest_apart == null or f.measured - f.limit < nearest_apart.?.measured - nearest_apart.?.limit) nearest_apart = f;
+                    if (nearest_apart == null or f.measured - f.limit < nearest_apart.?.comparison.measured - nearest_apart.?.comparison.limit) nearest_apart = .{ .face = c, .comparison = f };
                 },
             }
         }
@@ -2020,13 +2022,15 @@ const Provenance = struct {
         }
         // No plane of the group holds it (D28: `below_feature_size`, the faces one plane to
         // the paves by their points' reach and no plane of theirs within it of every point),
-        // naming the plane nearest to holding it, its farthest point and that point's reach.
+        // naming the face whose plane is nearest to holding it, its farthest point and that
+        // point's reach.
         // Reported `gap_too_large` with nothing measured, it read as a gap past the zone
-        // (the audit of 2026-12-14's O3-d review: the edge matrix's gapped solid turned 4e-5,
-        // reached here once the paves held the gapped edge's line by its ends' gaps)
-        const first = nodeFace(group[0], n_a);
-        const nearest = nearest_apart orelse canonical.Comparison.distance(0, p.tol.xsect, 0);
-        return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, first.face), .label = "faces the paves found in one plane, which no plane of theirs holds within the intersection tolerance and their points' gaps", .measured = nearest.measured, .threshold = nearest.limit });
+        // (the audit of 2026-12-14's O3-d review: the edge matrix's gapped solid at one
+        // zone, a box's bottom 1.1 and 1.25 tolerances into the top, turned 4e-5, reached
+        // here once the paves held the gapped edge's line by its ends' gaps; at -0.9 at
+        // two zones the fn rule above refuses it `at_tolerance`, D28)
+        const nearest = nearest_apart orelse Nearest{ .face = nodeFace(group[0], n_a), .comparison = canonical.Comparison.distance(0, p.tol.xsect, 0) };
+        return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, nearest.face.face), .label = "faces the paves found in one plane, which no plane of theirs holds within the intersection tolerance and their points' gaps", .measured = nearest.comparison.measured, .threshold = nearest.comparison.limit });
     }
 
     /// The planes `candidates` (each holding a group) give the group, appended to `out`:
@@ -2191,16 +2195,21 @@ const Provenance = struct {
 
     /// The middle plane `middle` of a group's planes alike (`middleOf`) holds it as a
     /// group's plane must: every one of its `points` within its reach, as `representative`
-    /// measures each candidate, and every face it moves kept apart from the features the
-    /// paves found apart from it (`keepsApart`). Else which plane the group takes hangs on
-    /// the rounding that made the tie: refused (`at_tolerance`).
+    /// measures each candidate (`incidence.Decider.heightOnPlane`, banded at the operands'
+    /// scale as `madeHolds` reads a line made at this plane, `lineOnPlane`), and every
+    /// face it moves kept apart from the features the paves found apart from it
+    /// (`keepsApart`). Else which plane the group takes hangs on the rounding that made the
+    /// tie: refused (`at_tolerance`). Banded at the point and the plane's origin, in a model
+    /// near the origin within a large one it could take a middle plane on its own narrow
+    /// band that `madeHolds` then refused a line made at it for, at the wider (the review of
+    /// O3-d).
     fn middleHolds(self: *Provenance, group: []const u32, n_a: u32, middle: surfaces.Plane, points: []const Reaching, diag: *Diagnostics) Error!void {
         const p = self.paves;
         const first = nodeFace(group[0], n_a);
         var worst: ?canonical.Comparison = null;
         var tally: canonical.Tally = .{};
         for (points) |pt| {
-            const held = canonical.Comparison.distance(@abs(middle.height(pt.at)), incidence.reach(p.tol, pt.gap), canonical.magnitude(&.{ pt.at, middle.frame.origin }));
+            const held = p.decide.heightOnPlane(middle.height(pt.at), pt.gap);
             tally.add(held);
             if (worst == null or held.measured - held.limit > worst.?.measured - worst.?.limit) worst = held;
         }
@@ -2468,7 +2477,9 @@ const Provenance = struct {
     /// Face `g`'s corners and the merged vertices on it, each its merged vertex with its gap
     /// (as the paves found the face in a plane, `Paves.onPlane`), and where its kept
     /// fragments' pieces end on their lines, each with the piece's merged ends' larger gap
-    /// (an edge's reach, `incidence.edgeGap`), into `points`.
+    /// (an edge's reach, `incidence.edgeGap`), into `points`: a piece's line on a plane as
+    /// `incidence.Decider.lineOnPlane` reads it, at its feet at its ends, each read by
+    /// `Decider.heightOnPlane` as there (`representative`, `middleHolds`).
     fn facePoints(self: *Provenance, g: Face, diag: *Diagnostics) Error!void {
         const p = self.paves;
         const body = p.operands[g.operand];

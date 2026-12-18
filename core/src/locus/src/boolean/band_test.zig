@@ -608,9 +608,11 @@ test "band: a face boundary's run on a plane by its ends' reach, its line the to
     };
 }
 
-/// `matrix.gapped`'s box with its top's front edge's line lifted `lift` (the edge with no
-/// gap between corners carrying gaps, its line within the tolerance of its faces); refused
-/// when the checker does not pass it.
+/// `matrix.gapped`'s box with the line of every edge at y = 0 with both ends under its top
+/// (`RUN_TOP`) lifted `lift` in z: the top's front edge (the edge with no gap between
+/// corners carrying gaps, its line within the tolerance of its faces), the bottom's front
+/// edge too, and the two front uprights, lifted along themselves; refused when the
+/// checker does not pass it.
 fn liftedGapped(zone: f64, miss: f64, lift: f64) !Body {
     var body = try matrix.gapped(zone, miss);
     errdefer body.deinit();
