@@ -60,8 +60,8 @@ flowchart TD
     lib --> python
 
     subgraph repos ["Repositories of their own"]
-        website["kupcad/website<br/>kupcad.org, the playground"]
-        pwa["kupcad/dev-pwa<br/>kupcad.dev, the browser IDE"]
+        website["kupcad/kupcad.org<br/>kupcad.org, the playground"]
+        pwa["kupcad/kupcad.dev<br/>kupcad.dev, the browser IDE"]
         docs["kupcad/docs<br/>docs.kupcad.org"]
         catalog["kupcad/catalog<br/>parts written in KupCAD"]
     end
