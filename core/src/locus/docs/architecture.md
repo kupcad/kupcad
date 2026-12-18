@@ -1003,6 +1003,17 @@ as `segmentDistance` in 3D since find A): `pave`'s gaps in a plane (`pointGap`,
 `hingedGap`), a sketch's runs (`onPieces`), the overlap rules' clearance, the sketch query
 and the tessellator; measured from the first end given or the lesser by x, three in four
 random points 2e-5 off a segment changed in their last bits reversed or mirrored (O3-b).
+An edge's line on a plane has one reading, `incidence.Decider.lineOnPlane`: its height at
+its feet at the piece's two merged ends, within the tolerance and the ends' larger gap
+(`edgeGap`), banded (D27), for the paves' run of a face's boundary on another face
+(`runOnPlane`), a line made at a tie (`pipeline.Provenance.madeHolds`) and a run's line over
+its edges' faces (`simplify.lineHolds`); the result's edge gap then covers the height
+(`cover.coverEdge`) and the checker holds it (`edge_off_surface`). Read four ways, by the
+operand edge's own gap in the paves and simplify, an edge with no gap between ends carrying
+gaps was refused `below_feature_size` where a line made at a tie between those ends held
+and the result passed the checker (the audit of 2026-12-14, S4 and O3-d; Leo, 2026-12-18:
+merged end gaps that cover the ends on the plane cover a line through them, reversing the
+refusal of find bx of 2026-11-24).
 The overlay's own `segmentDistance2` is left to the overlay's audit. A face of the other operand probes the same way where
 no vertex does (research/consistent-tolerances.md, Segal and Séquin's restrictions R1 and
 R3): two faces of one operand both in a face's plane must be in one plane or share an edge
@@ -2253,14 +2264,16 @@ importing only those before it, which the layering test holds):**
   block on a face, `BOPDS_FaceInfo::PaveBlocksIn`). A piece that is one face's own pave
   block lies on that face's boundary by the paves' record, not measured (`pave.ownBlock`,
   as OCCT places an edge's block on its own faces by topology), and its line is held to
-  the other face as any run of a face's boundary is (`runOnPlane`, refused
-  `below_feature_size` past it): a hull's base edge between ends merged onto a box's edge
+  the other face as any run of a face's boundary is (`runOnPlane`, by its ends' larger gap,
+  `incidence.Decider.lineOnPlane`, refused `below_feature_size` past it): a hull's base edge between ends merged onto a box's edge
   by their reach, 2.1e-5 off it, was outside the hull's faces by its middle measured with
   no gap, the box's side was not cut along it, and a difference's pocket met the side
   along that line, made (find dn, 2026-11-24); a plate's edge 2.12e-4 under a hull's
   sloped face at a tolerance of 2e-4, its ends merged onto the face, had left the plate's
-  own face the same way and its union was made, now refused (bx; Leo, 2026-11-24: one
-  decision on every path). The vertices on both lie within their
+  own face the same way and its union was made, then refused by the edge's own gap (bx;
+  Leo, 2026-11-24: one decision on every path), and is made since the line is held by its
+  ends' gaps, 3.4e-5 to 6.2e-5 where they were merged onto the face (Leo, 2026-12-18,
+  the audit of 2026-12-14's O3-d). The vertices on both lie within their
   reach of both planes, not of the planes' line, and at an angle the band of both is that
   reach over the angle's sine wide across the line, so three of them can span a region of
   both faces, which the gaps of one order only walk through. A hull's corner 1.5e-5 off a

@@ -426,13 +426,13 @@ const SLOPE_HULL_SCALE: Vec3 = .{ 2, 0.5, 2 };
 const SLOPE_HULL_NUDGE: Vec3 = .{ -5e-5, 5e-5, 5e-5 };
 /// The hull's nudges in z in the tests about that find (the fuzzer's 5e-5): the plate's
 /// edge from 1.84e-4 under the sloped face's plane (within the intersection tolerance) to
-/// 2.62e-4 under it (past it by 0.62 of the zone), in steps of about 7e-6.
+/// 2.62e-4 under it (past it by 0.62 of the zone), in steps of about 7e-6. Past the
+/// tolerance from 4e-5 on, every one within the tolerance and its ends' larger gap, the
+/// gaps the plate's corners carry merged onto the face, which grow with the lift (at 1.2e-4
+/// 6.2e-5, the line 7.7e-7 inside that reach): made (`incidence.Decider.lineOnPlane`; Leo,
+/// 2026-12-18, the audit of 2026-12-14's O3-d, reversing the refusal of 2026-11-24: merged
+/// end gaps that cover the ends on the plane cover a line through them).
 pub const SLOPE_LIFTS = [_]f64{ 1e-5, 2e-5, 3e-5, 4e-5, 5e-5, 6e-5, 7e-5, 8e-5, 1e-4, 1.2e-4 };
-/// The last of `SLOPE_LIFTS` with the plate's edge within the intersection tolerance of the
-/// hull's face's plane (1.98e-4 under it): from the next on the edge, its ends on the face
-/// by their reach, lies past it, and the union is refused `below_feature_size` either way
-/// round (`pave.runOnPlane`; Leo, 2026-11-24).
-pub const SLOPE_LIFT_WITHIN: f64 = 3e-5;
 /// How the three operands of those tests are turned together: in place and about three
 /// skew axes (`SLIVER_TURNS` but its far shift, where the box's side and the plate's, 2e-4
 /// apart in place, are the intersection tolerance to rounding and their union is refused
@@ -5141,18 +5141,21 @@ test "degeneracy: a hull's face by a corner of a pocket's mouth, from clear of t
     }
 }
 
-test "degeneracy: a plate's edge along a hull's sloped face, its height over the face's plane past the intersection tolerance and its ends on the face by their reach, is refused either way round" {
+test "degeneracy: a plate's edge along a hull's sloped face, its height over the face's plane past the intersection tolerance and its ends on the face by their reach and gaps, is made and sound either way round" {
     // The locus fuzzer's find (2026-11-21, bx), as it drew it: a box joined with a plate
     // (zone 1e-4), then with a hull whose sloped face the plate's edge runs along 2.12e-4
-    // below, past the intersection tolerance, 2e-4, its ends merged within it. The edge
-    // keeps the plate's line (D28) and its gap covers the line's height over the face's
-    // plane past the tolerance (`pipeline.coverFaces`), set to that height as the plane
-    // measures it; the checker measures it by projecting points of the edge onto the
-    // face, 5.5e-16 more, and refused the union (`edge_off_surface`). The edge between
-    // its ends is a pave block of the plate's own boundary with its line past the
-    // tolerance of the hull's face: the paves refuse it (`runOnPlane`), as they refuse a
-    // run of a face's boundary off the other's plane on every path (Leo, 2026-11-24; the
-    // union was made only because the block's middle, measured, had left the plate's face)
+    // below, past the intersection tolerance, 2e-4, its ends merged onto the face with
+    // gaps of 3.4e-5 to 6.2e-5. The edge keeps the plate's line (D28) and its gap covers the
+    // line's height over the face's plane past the tolerance (`pipeline.coverFaces`), set to
+    // that height as the plane measures it; the checker measures it by projecting points of
+    // the edge onto the face, 5.5e-16 more, and refused the union (`edge_off_surface`), until
+    // the gap took the height's rounding (D27's band on the set side). The edge between its
+    // ends is a pave block of the plate's own boundary on the hull's face, its line held to
+    // the face's plane as any run of a face's boundary (`runOnPlane`): refused by the edge's
+    // own gap (Leo, 2026-11-24), held by its ends' larger gap since the one reading of a
+    // line on a plane (`incidence.Decider.lineOnPlane`; Leo, 2026-12-18, the audit of
+    // 2026-12-14's O3-d: merged end gaps that cover the ends on the plane cover a line
+    // through them), and the union is made and sound either way round
     try expectSlopeJoined(SLOPE_HULL_NUDGE[2], SLOPE_TURNS[0]);
 }
 
@@ -5161,8 +5164,9 @@ test "degeneracy: a plate's edge along a hull's sloped face, from within the int
     defer talloc.end();
     // The cases about the find above (`SLOPE_LIFTS` × `SLOPE_TURNS`): the edge's height
     // over the face's plane from under the tolerance to 0.62 of the zone past it, the three
-    // operands in place and turned. Within the tolerance (`SLOPE_LIFT_WITHIN`) the union is
-    // made and sound; past it refused `below_feature_size`, either way round
+    // operands in place and turned, within the tolerance and its ends' larger gap
+    // throughout: the union made and sound either way round (refused past the tolerance
+    // until O3-d, Leo 2026-12-18)
     for (SLOPE_TURNS) |turn| for (SLOPE_LIFTS) |lift| {
         errdefer std.debug.print("the hull nudged {e} in z, turned {d} about {any}\n", .{ lift, turn.angle, turn.axis });
         try expectSlopeJoined(lift, turn);
@@ -5209,16 +5213,10 @@ fn expectSlopeAlike(a: *const Body, b: *const Body) !void {
 fn expectSlopeJoined(lift: f64, turn: @TypeOf(SLIVER_TURNS[0])) !void {
     var operands = try slopeOperands(lift, turn);
     defer for (&operands) |*body| body.deinit();
-    if (lift <= SLOPE_LIFT_WITHIN) {
-        var all = try helpers.sound(&operands[0], &operands[1], .@"union");
-        defer all.deinit();
-        var swapped = try helpers.sound(&operands[1], &operands[0], .@"union");
-        defer swapped.deinit();
-        return;
-    }
-    const refused: Outcome = .{ .refused = .below_feature_size };
-    try testing.expectEqual(refused, try outcomeOf(&operands[0], &operands[1], .@"union"));
-    try testing.expectEqual(refused, try outcomeOf(&operands[1], &operands[0], .@"union"));
+    var all = try helpers.sound(&operands[0], &operands[1], .@"union");
+    defer all.deinit();
+    var swapped = try helpers.sound(&operands[1], &operands[0], .@"union");
+    defer swapped.deinit();
 }
 
 /// Find bx's operands, `lift` the hull's nudge in z (the fuzzer's 5e-5) and all three

@@ -3297,15 +3297,15 @@ test "Fuzz overlay: a circle given twice by one input or two, the copies' ends a
     };
 }
 
-test "Fuzz solids: a union along a sloped face, its edge within the intersection tolerance of the face, stays sound moved by the chains' turns and shifts" {
+test "Fuzz solids: a union along a sloped face, its edge within the intersection tolerance and its ends' gaps of the face, stays sound moved by the chains' turns and shifts" {
     talloc.begin();
     defer talloc.end();
     // Audit 2's item 4: a result's gaps were set at its own size, and the checker after a
     // move far out measures them with the rounding there. The union of find bx's operands
-    // where it is made (the plate's edge within the tolerance of the hull's sloped face),
-    // in place and turned, moved by every turn and shift a chain is moved whole by
+    // at every lift (the plate's edge within the tolerance and its ends' larger gap of the
+    // hull's sloped face, made since O3-d, Leo 2026-12-18; within the tolerance alone
+    // before), in place and turned, moved by every turn and shift a chain is moved whole by
     for (degeneracy.SLOPE_TURNS) |turn| for (degeneracy.SLOPE_LIFTS) |lift| {
-        if (lift > degeneracy.SLOPE_LIFT_WITHIN) continue;
         var operands = try degeneracy.slopeOperands(lift, turn);
         defer for (&operands) |*body| body.deinit();
         var all = try solid_boolean.tests.sound(&operands[0], &operands[1], .@"union");
@@ -6984,7 +6984,10 @@ test "Fuzz solids: a face holding two runs of its boundary between the same two 
     // side's plane (`runOnPlane`): one passes 2.07e-4 from it at the vertex's foot, refused
     // against 2e-4 (`below_feature_size`), the other 1.47e-4. The first run found decided,
     // and the face's loop goes round the other way mirrored: refused in place, made
-    // mirrored (`MirrorMade`). Every run is held to the plane before any refusal. The box
+    // mirrored (`MirrorMade`). Every run is held to the plane before any refusal. Held by
+    // its ends' larger gap since O3-d (`incidence.Decider.lineOnPlane`; Leo, 2026-12-18),
+    // the merged vertex's 3.29e-5, the first run is within 2.33e-4 and the union is made
+    // in every move (refused by the edge's own gap before). The box
     // and the hull at each of `HE_ZONES`, the wall shifted by each of `HE_WALL_SHIFTS`, the
     // chain moved whole by each of the moves, the last step either way round through the
     // solids oracles; every operation of the chain in place mirrored as made or refused
@@ -7000,8 +7003,8 @@ test "Fuzz solids: a face holding two runs of its boundary between the same two 
         }
         errdefer std.debug.print("the box and hull at zone {e}, the wall shifted ({e}, {e}, {e}): {any}\n", .{ zone, shift[0], shift[1], shift[2], outcomes });
         try expectMovedAlike(&outcomes);
-        // The find: the union refused, the run off the side's plane
-        if (zone == HE_ZONES[0] and k == 0) try testing.expect(outcomes[0][0] == .refused and outcomes[0][0].refused == .below_feature_size);
+        // The find: the union made, the run on the side's plane by its ends' gaps
+        if (zone == HE_ZONES[0] and k == 0) try testing.expect(outcomes[0][0] == .made);
         // The chain as drawn, mirrored as made or refused
         var chain = try heChain(zone, shift, &MOVES[0], &diag);
         defer for (&chain) |*body| body.deinit();

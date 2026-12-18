@@ -670,8 +670,13 @@ fn offFaces(body: *const Body, line: Line, chain: *const Chain, lo: usize, hi: u
 /// just past it on the other's, turned 1e-9 rad, the group's plane the first operand's,
 /// and the union's run past the edge was refused `at_tolerance` one way round and joined
 /// the other (find io, the locus session on 38602144). Its faces are not measured again
-/// either; another edge of the run, off `curve`, is held to its faces on `line`. Every other point is measured on the line where it is known only
-/// to the rounding of those vertices (`Known`). `curve` null: the line through the run's
+/// either; another edge of the run, off `curve`, is held to its faces on `line` as an
+/// edge's line lies on a plane between its ends, by their gaps
+/// (`incidence.Decider.lineOnPlane`, the one reading, the paves' too; by the edge's own
+/// gap, which the checker orders under its ends', a line the paves took on a face between
+/// those ends was not held here, the audit of 2026-12-14, S4/O3-d). Every other point is
+/// measured on the line where it is known only to the rounding of those vertices
+/// (`Known`). `curve` null: the line through the run's
 /// ends (`throughEnds`), the two ends on it by construction.
 fn lineHolds(body: *const Body, line: Line, curve: ?CurveRef, chain: *const Chain, absorbed: *const Absorbed, lo: usize, hi: usize) Error!Holds {
     const tol = body.tol;
@@ -703,10 +708,13 @@ fn lineHolds(body: *const Body, line: Line, curve: ?CurveRef, chain: *const Chai
             if (face.surface.kind != .plane) return .{ .verdict = .apart };
             if (on_record) continue;
             const plane = body.geometry.planes.items[face.surface.index];
-            for ([2]types.VertexIndex{ edge.start, edge.end }) |v| {
-                const end = line.eval(line.project(body.point(v)));
-                tally.add(canonical.Comparison.distance(@abs(plane.height(end)), tol.xsect + edge.gap, known.scale(end, plane.frame.origin)));
-            }
+            // Its line's height over the plane is known to the rounding of the run's line
+            // at its feet (`Known`)
+            const ends = [2]vec.Vec3{ body.point(edge.start), body.point(edge.end) };
+            var scale: f64 = 0;
+            for (ends) |end| scale = @max(scale, known.scale(line.eval(line.project(end)), plane.frame.origin));
+            const at: incidence.Decider = .{ .tol = tol, .scale = scale };
+            for (at.lineOnPlane(line, plane, ends, .{ body.vertex(edge.start).gap, body.vertex(edge.end).gap })) |held| tally.add(held);
         }
     }
     return .{ .verdict = tally.verdict(), .stray = stray };

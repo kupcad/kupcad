@@ -87,10 +87,11 @@ const COPLANAR_BOX = [2]Vec3{ .{ 0, 0, 0 }, .{ 1, 1, 1 } };
 const COPLANAR_SQUARE = [4][2]f64{ .{ 1.001, 0.5 }, .{ 1.401, 0.1 }, .{ 1.801, 0.5 }, .{ 1.401, 0.9 } };
 const COPLANAR_BOTTOM: f64 = 0.5;
 
-/// The finer box of the test of a run of boundary blocks on a plane by its ends' reach and at
-/// it by its line (`pave.Filler.runOnPlane`; the edge matrix's "face along a gapped
-/// solid"): its bottom the tolerance under the gapped box's top, turned `RUN_TURN` about
-/// x through its front edge, which crosses the gapped top's front edge.
+/// The finer box of the test of two faces hinged on gapped merged vertices (the edge
+/// matrix's "face along a gapped solid"): its bottom the tolerance under the gapped box's
+/// top, turned about x through its front edge (`RUN_PIVOT`), which crosses the gapped top's
+/// front edge. `RUN_TURN`: the turn of the boxes of the family of a gapped edge's line on a
+/// plane (`LINE_BOX`).
 const RUN_BOX = [2]Vec3{ .{ 0.5, -0.5, 0 }, .{ 1.5, 1, 1 } };
 /// The gapped box's top (`matrix.gapped`).
 const RUN_TOP: f64 = 1;
@@ -100,6 +101,17 @@ const RUN_TURN: f64 = 1e-6;
 /// of its zone and carrying that gap), the finer box at the first.
 const RUN_ZONES = [_]f64{ 1e-5, 1e-4 };
 const RUN_MISSES = [_]f64{ 0.5, 0.9 };
+/// The wide box of the family of a gapped edge's line on a plane
+/// (`incidence.Decider.lineOnPlane`): across the gapped box's whole top in x, so the run
+/// along the top's front edge is that edge between its two gapped corners, its bottom
+/// `LINE_BOTTOM` tolerances under the top's plane, turned `RUN_TURN` about x through its
+/// front edge.
+const LINE_BOX = [2]Vec3{ .{ -0.5, -0.5, 0 }, .{ 2.5, 1, 1 } };
+const LINE_BOTTOM: f64 = 0.8;
+/// How far, in tolerances, the family's line heights lie either side of each limit: far
+/// past D27's band in every frame, and under the corners' gaps.
+const LINE_STEP: f64 = 0.01;
+
 /// The finer box turned farther, for the test of two faces hinged on merged vertices
 /// (`pave.Filler.hingedWithin`): at the finer zone the planes lie the tolerance apart at a
 /// gapped corner to rounding, while the front edge's line keeps clear of the run's limit.
@@ -571,22 +583,106 @@ test "band: two parallel faces the tolerance apart to rounding are not warned of
     }
 }
 
-test "band: a face boundary's run on a plane by its ends' reach, its line the tolerance off the plane to rounding, is refused wherever it lies and either way round" {
+test "band: a face boundary's run on a plane by its ends' reach, its line the tolerance and its ends' larger gap off the plane to rounding, is refused wherever it lies and either way round" {
     // `pave.Filler.runOnPlane`: a run of a face's boundary that a section takes, its ends on
     // the other face by their reach (a gap's), lies on that face's plane by its line within
-    // the tolerance and the edge's gap, or is refused (`below_feature_size`). The finer box's
-    // bottom the tolerance under the gapped top puts the gapped front edge's line there.
-    // Read exactly, at the coarser zone the run is held in place and refused far out
+    // the tolerance and its ends' larger gap (`incidence.Decider.lineOnPlane`), or is
+    // refused (`below_feature_size`). The gapped box's front edge, with no gap, its line
+    // lifted to the tolerance and its corners' gap over the wide box's bottom, nudged by
+    // `NUDGES`. Read exactly, the run is held or refused by the nudge in place and by the
+    // coordinates' rounding far out. Its line was the tolerance alone off the plane, held by
+    // the edge's own gap, until the audit of 2026-12-14's O3-d (Leo, 2026-12-18)
     talloc.begin();
     defer talloc.end();
     for (RUN_ZONES) |zone| for (RUN_MISSES) |miss| {
-        errdefer std.debug.print("the gapped box at the zone {e}, its corners {d} of it down\n", .{ zone, miss });
-        const under = RUN_TOP - Tolerance.fromZone(zone).xsect;
-        var gapped = try matrix.gapped(zone, miss);
-        defer gapped.deinit();
-        var box = try matrix.tiltedBox(RUN_ZONES[0], vec.add(RUN_BOX[0], .{ 0, 0, under }), vec.add(RUN_BOX[1], .{ 0, 0, under }), vec.add(RUN_PIVOT, .{ 0, 0, under }), vec.X3, RUN_TURN);
+        const t = Tolerance.fromZone(zone);
+        const under = RUN_TOP - LINE_BOTTOM * t.xsect;
+        var box = try matrix.tiltedBox(RUN_ZONES[0], vec.add(LINE_BOX[0], .{ 0, 0, under }), vec.add(LINE_BOX[1], .{ 0, 0, under }), vec.add(RUN_PIVOT, .{ 0, 0, under }), vec.X3, RUN_TURN);
         defer box.deinit();
-        try expectAtToleranceEverywhere(&gapped, &box, &OPS);
+        for (NUDGES) |nudge| {
+            errdefer std.debug.print("the gapped box at the zone {e}, its corners {d} of it down, the line nudged {e}\n", .{ zone, miss, nudge });
+            var gapped = try liftedGapped(zone, miss, t.xsect + miss * zone - LINE_BOTTOM * t.xsect + nudge);
+            defer gapped.deinit();
+            try expectAtToleranceEverywhere(&gapped, &box, &OPS);
+        }
+    };
+}
+
+/// `matrix.gapped`'s box with its top's front edge's line lifted `lift` (the edge with no
+/// gap between corners carrying gaps, its line within the tolerance of its faces); refused
+/// when the checker does not pass it.
+fn liftedGapped(zone: f64, miss: f64, lift: f64) !Body {
+    var body = try matrix.gapped(zone, miss);
+    errdefer body.deinit();
+    for (body.edges.items) |e| {
+        if (e.flags.tombstone or e.curve.kind != .line) continue;
+        const a = body.point(e.start);
+        const b = body.point(e.end);
+        if (a[1] != 0 or b[1] != 0 or a[2] >= RUN_TOP or b[2] >= RUN_TOP) continue;
+        body.geometry.lines.items[e.curve.index].o[2] += lift;
+    }
+    var report = try check.run(talloc.allocator(), &body, .global);
+    defer report.deinit(talloc.allocator());
+    if (report.first() != null) return error.NotBuilt;
+    return body;
+}
+
+test "band: a gapped edge's line over a plane its ends are on, either side of the tolerance and of its ends' reach, is decided by its ends' gaps wherever it lies and either way round, and what is made passes the checker" {
+    // `incidence.Decider.lineOnPlane`, the one reading of an edge's line on a plane (the
+    // audit of 2026-12-14, S4/O3-d): the gapped box's top front edge, with no gap, between
+    // corners carrying gaps of `RUN_MISSES` of the zone, its line lifted so it lies the
+    // tolerance and the ends' larger gap from the wide box's bottom, less and more a step,
+    // and a step either side of the tolerance alone. The corners are on the bottom by their
+    // reach. Read by the edge's own gap (the paves' runOnPlane), the line a step past the
+    // tolerance was refused `below_feature_size` where the edge's ends held it, a line made
+    // at a tie between them held it (`pipeline.Provenance.madeHolds`), and the result,
+    // its edge's gap grown to the height (`cover.coverEdge`), passed the checker. Made
+    // within the ends' reach and valid, refused past it, alike in every frame either way
+    // round
+    talloc.begin();
+    defer talloc.end();
+    for (RUN_ZONES) |zone| for (RUN_MISSES) |miss| {
+        const t = Tolerance.fromZone(zone);
+        const g = miss * zone;
+        const under = RUN_TOP - LINE_BOTTOM * t.xsect;
+        var box = try matrix.tiltedBox(RUN_ZONES[0], vec.add(LINE_BOX[0], .{ 0, 0, under }), vec.add(LINE_BOX[1], .{ 0, 0, under }), vec.add(RUN_PIVOT, .{ 0, 0, under }), vec.X3, RUN_TURN);
+        defer box.deinit();
+        const limit = t.xsect + g;
+        const step = LINE_STEP * t.xsect;
+        for ([_]f64{ t.xsect - step, t.xsect + step, limit - step, limit + step }) |height| {
+            errdefer std.debug.print("the gapped box at the zone {e}, its corners {d} of it down, its front line {e} over the bottom\n", .{ zone, miss, height });
+            var gapped = try liftedGapped(zone, miss, height - LINE_BOTTOM * t.xsect);
+            defer gapped.deinit();
+            const expected: ?diagnostics.Code = if (height < limit) null else .below_feature_size;
+            for (0..FRAMES.len) |m| {
+                var ma = try placed(&gapped, m);
+                defer ma.deinit();
+                var mb = try placed(&box, m);
+                defer mb.deinit();
+                for (OPS) |op| for ([2]bool{ false, true }) |swapped| {
+                    errdefer std.debug.print("{s}, {s}{s}\n", .{ @tagName(op), FRAMES[m].name, if (swapped) ", swapped" else "" });
+                    var diag = Diagnostics.init(talloc.allocator());
+                    defer diag.deinit();
+                    var made = pipeline.boolean(talloc.allocator(), if (swapped) &mb else &ma, if (swapped) &ma else &mb, op, .{}, &diag, null) catch |err| switch (err) {
+                        error.OutOfMemory => return err,
+                        else => {
+                            const f = diag.first().?;
+                            errdefer std.debug.print("refused {s}: {s} ({e} against {e})\n", .{ @tagName(f.code), f.label, f.measured, f.threshold });
+                            try testing.expectEqual(expected, @as(?diagnostics.Code, f.code));
+                            continue;
+                        },
+                    };
+                    defer made.deinit();
+                    try testing.expectEqual(expected, null);
+                    var report = try check.run(talloc.allocator(), &made, .global);
+                    defer report.deinit(talloc.allocator());
+                    if (report.first()) |f| {
+                        std.debug.print("made, the checker: {f}\n", .{f});
+                        return error.TestUnexpectedResult;
+                    }
+                };
+            }
+        }
     };
 }
 

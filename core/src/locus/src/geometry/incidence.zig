@@ -350,6 +350,31 @@ pub const Decider = struct {
         return canonical.either(self.within(chord, jointReach(self.tol, gap, edge_gap)), self.within(line, reach(self.tol, gap)));
     }
 
+    /// A straight edge's `line` on `plane`, between end vertices at `ends` with gaps
+    /// `gaps` (`plane` a face's, `surfaces.Plane`, or `n·p = d`, each read by its own
+    /// `height`): the line's height over the plane at its feet at the two ends (on a plane a
+    /// line's height is linear, so its ends bound it between them; the result keeps the
+    /// line, D28, its range from those feet), each within the tolerance and the edge's gap
+    /// (`edgeGap`, its ends' larger: the edge's reach, as `onEdge` reads it), at the
+    /// tolerance within rounding of it (D27). The two comparisons, the first end's first,
+    /// for the caller to fold (`canonical.verdict`, a `Tally`) and name. The one reading of
+    /// "an edge's line lies on a plane" (the audit of 2026-12-14, S4/O3-d: the paves' run
+    /// of a face's boundary on another's plane, `pave.Filler.runOnPlane`; a line made at a
+    /// tie, `pipeline.Provenance.madeHolds`; a run's line over its edges' faces,
+    /// `simplify.lineHolds`). Each read its own: by the edge's own gap, an edge with none
+    /// between merged ends carrying gaps was refused `below_feature_size` by the paves
+    /// where a line made at a tie between those ends held by their gaps, and the result
+    /// passed the checker. Held here, the edge's gap covers the height (`cover.coverEdge`,
+    /// with its band on the set side: within the limit less its band the gap stays within
+    /// the ends' larger), and the checker holds the edge within the tolerance and that gap
+    /// of the plane (`edge_off_surface`) at samples between the same feet.
+    pub fn lineOnPlane(self: Decider, line: curves.Line, plane: anytype, ends: [2]Vec3, gaps: [2]f64) [2]canonical.Comparison {
+        const limit = reach(self.tol, edgeGap(gaps[0], gaps[1]));
+        var out: [2]canonical.Comparison = undefined;
+        for (ends, &out) |end, *c| c.* = canonical.Comparison.distance(@abs(plane.height(line.eval(line.project(end)))), limit, self.scale);
+        return out;
+    }
+
     /// Two edges with gaps `gap_a` and `gap_b` (`edgeGap`), their nearest points
     /// `distance` apart, meeting there (`jointReach`: the same either way round).
     pub fn edgesMeet(self: Decider, distance: f64, gap_a: f64, gap_b: f64) Verdict {

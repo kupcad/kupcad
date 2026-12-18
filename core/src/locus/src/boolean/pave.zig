@@ -3158,9 +3158,15 @@ const Filler = struct {
 
     /// The run of face boundary blocks from ring position `from` to `to` (stepping by
     /// `step` round a ring of `ring.len`), which `alongBoundary` takes for a section with
-    /// face `other`, on that face's plane: each block's line, where its ends project on
-    /// it, within the intersection tolerance and the edge's gap of the plane, as the
-    /// checker holds an edge to its surfaces. The run's vertices are on the face by their
+    /// face `other`, on that face's plane: each block's line on it between the block's
+    /// merged ends, by their gaps (`incidence.Decider.lineOnPlane`, the one reading, as
+    /// the result's edge there is covered, `cover.coverEdge`, and the checker holds it to
+    /// its surfaces). Read by the operand edge's own gap, a box's top edge with none
+    /// between corners carrying gaps of half the zone, its line 1.01 tolerances over
+    /// another box's bottom, which the corners were on, was refused here where a line made
+    /// at a tie between those corners held (`pipeline.Provenance.madeHolds`), and the
+    /// result, its edge's gap grown to the height, passed the checker (the audit of
+    /// 2026-12-14, S4/O3-d). The run's vertices are on the face by their
     /// reach, which spends their gaps; a line beyond its own reach of the plane would put
     /// the edge on the face with the tolerance spent twice (the 10K session on 7a1bfb5e,
     /// 2026-11-16: a hull's edge between corners 2.1e-5 from a box's face, their gaps
@@ -3183,10 +3189,9 @@ const Filler = struct {
             const edge = operand.edge(e);
             if (operand.geometry.curve(edge.curve) == .line) {
                 const line = operand.geometry.curve(edge.curve).line;
-                const limit = p.tol.xsect + edge.gap;
-                for ([2]u32{ ring[i], ring[next] }) |v| {
-                    const height = @abs(plane.height(line.eval(line.project(p.point(v)))));
-                    held = held.both(.{ .verdict = p.decide.within(height, limit), .edge = e, .height = height, .limit = limit });
+                const block = [2]u32{ ring[i], ring[next] };
+                for (p.decide.lineOnPlane(line, plane, .{ p.point(block[0]), p.point(block[1]) }, .{ p.gaps.items[block[0]], p.gaps.items[block[1]] })) |c| {
+                    held = held.both(.{ .verdict = canonical.verdict(&.{c}), .edge = e, .height = c.measured, .limit = c.limit });
                 }
             }
             i = next;
@@ -3541,8 +3546,9 @@ const Filler = struct {
     /// (`BOPDS_FaceInfo::PaveBlocksOn`), never by a point of it. Measured, a plate's edge
     /// 2.12e-4 under a hull's sloped face at a tolerance of 2e-4, its ends merged onto the
     /// face, had left the plate's own face and the union was made; on its boundary, its line
-    /// off the hull's face is refused `below_feature_size` as any such run is (bx; Leo,
-    /// 2026-11-24: the same configuration refused on every path).
+    /// is held to the hull's face as any such run is (`runOnPlane`; bx, Leo 2026-11-24: the
+    /// same configuration decided on every path), by its ends' gaps since O3-d (Leo,
+    /// 2026-12-18), within which it lies, and the union is made on every path.
     /// Asked of the edges whose paves hold `u` (`paved`), looked up among the face's.
     fn ownBlock(self: *Filler, k: usize, f: types.FaceIndex, u: u32, w: u32) Error!bool {
         const rim = try self.rimOf(k, f);
