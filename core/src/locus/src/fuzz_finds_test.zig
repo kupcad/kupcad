@@ -2782,6 +2782,20 @@ const KE_NEST_ISLAND: f64 = 0.2;
 const KE_NEST_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
 const KE_NEST_STARTS = [_]usize{ 0, 1, 2 };
 
+/// Find kp's family (`kpFolded`): two faces of one body folded on their shared edges, the
+/// first in x = 0 over y 0.75 to 3.25, z 1.25 to 3, the second turned `KP_TILT` rad about
+/// its edge at y = 0.75 (within the angular tolerance of the first) and reaching on to
+/// z = 3.75, the two lying on each other. Their corners at y = 0.75 lie in both planes; the
+/// corner they share at y = 3.25 lies `KP_CORNER_X` off the first's plane, within the
+/// tolerance of both, at `KP_CORNER_Z` (at the height of the corner at y = 0.75, the find's
+/// tie, and a hair and further under and over it); the first's own corner there and the
+/// second's lie `KP_TILT · 2.5` = 3e-5 off the other's plane, past the tolerance.
+const KP_TILT: f64 = 1.2e-5;
+const KP_CORNER_X = [_]f64{ -1.2e-5, -1.5e-5, -1.8e-5 };
+const KP_CORNER_Z = [_]f64{ 1.25, 1.25 - 1e-9, 1.25 + 1e-9, 1.25 - 1e-3, 1.25 + 1e-3 };
+/// How near a piece's end lies to the corner it is, moved far out included.
+const KP_SAME_POINT: f64 = 1e-9;
+
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
     // overlay_test.zig's case: a region whose dents meet at a vertex a rounding above
     // y = −0.5, a sliver touching it there, and a second input whose leftmost vertex lies
@@ -12056,4 +12070,96 @@ test "Fuzz solids: a box's front and top 1e-6 to 1e-3 past, at and short of wher
         try expectMovedAlike(&outcomes);
         try expectKoOutcomes(case.refused, &outcomes[0]);
     }
+}
+
+/// Find kp's two folded faces (`KP_TILT`), the shared corner at (`x`, 3.25, `z`), every
+/// point moved by `move`: a sheet of the two, and the corners the gap across both runs
+/// between (the shared corner and the corner at y = 0.75, z = 3).
+fn kpFolded(x: f64, z: f64, move: *const Affine, diag: *Diagnostics) !struct { body: Body, ends: [2]vec.Vec3 } {
+    const geometry = @import("geometry/types.zig");
+    const sew = @import("construct/sew.zig");
+    var b = try primitives.Builder.init(talloc.allocator(), tol, .sheet, diag);
+    defer b.deinit();
+    errdefer b.body.deinit();
+    const drop = -KP_TILT * 2.5;
+    // The corners at y = 0.75 (both planes), the shared one, the first's own, the second's
+    const corners = [_]vec.Vec3{ .{ 0, 0.75, 1.25 }, .{ 0, 0.75, 3 }, .{ x, 3.25, z }, .{ 0, 3.25, 3 }, .{ 0, 0.75, 3.75 }, .{ drop, 3.25, 3.75 } };
+    var moved: [corners.len]vec.Vec3 = undefined;
+    var v: [corners.len]types.VertexIndex = undefined;
+    for (corners, &moved, &v) |p, *q, *vertex| {
+        q.* = move.point(p);
+        vertex.* = try b.vertex(q.*);
+    }
+    const loops_of = [2][]const usize{ &.{ 0, 2, 3, 1 }, &.{ 2, 0, 1, 4, 5 } };
+    const normals = [2]vec.Vec3{ .{ -1, 0, 0 }, vec.normalized(.{ -1, -KP_TILT, 0 }).? };
+    var edges: [2][5]sew.EdgeSpec = undefined;
+    var loops: [2][1]sew.LoopSpec = undefined;
+    var faces: [2]sew.FaceSpec = undefined;
+    for (loops_of, normals, 0..) |order, n, f| {
+        var holds: [5]vec.Vec3 = undefined;
+        for (order, 0..) |c, j| {
+            edges[f][j] = try b.straight(v[c], v[order[(j + 1) % order.len]]);
+            holds[j] = moved[c];
+        }
+        loops[f] = .{.{ .edges = edges[f][0..order.len] }};
+        const frame = geometry.Frame.init(moved[0], move.vector(.{ 0, 1, 0 }), move.vector(n));
+        const facing = try b.facingPlane(frame, holds[0..order.len]);
+        const kept = b.body.geometry.planes.items[facing.surface.index].frame;
+        var uv = geometry.Box2.empty;
+        for (holds[0..order.len]) |p| {
+            const l = kept.toLocal(p);
+            uv.grow(.{ l[0], l[1] });
+        }
+        faces[f] = .{ .surface = facing.surface, .same_sense = facing.same_sense, .loops = &loops[f], .uv_box = uv };
+    }
+    _ = try sew.sew(&b.body, &faces, .sheet);
+    return .{ .body = b.body, .ends = .{ moved[2], moved[1] } };
+}
+
+test "Fuzz solids: two faces 2e-5 apart at 1.2e-5 rad, folded on their shared edges and lying on each other, meet across both from a corner at, under and over another's height along their line alike in every frame and either way round (find kp's family)" {
+    // The overlap rules' pieces of two faces (`planar_faces.meet`): their planes parallel
+    // within the angular tolerance, their marks in the exact order along the noise of the
+    // planes' line, marks at one position exactly one place. The shared corner at the
+    // other corner's height or over it is paired with the corner at y = 0.75, z = 3, a gap
+    // inside both faces; under it, the corner between them is the shared corner's only
+    // neighbour upward, alike in every frame: a gap inside both faces missed, a known miss
+    // (every pair asked, M5's item from find kp). Paired by the points' own order, the shared corner at the other's
+    // height was joined across or not by its x (`pointBefore`), which a mirror in x turns
+    // over (find kp: a union refused in place and made mirrored)
+    const planar_faces = @import("intersect/planar_faces.zig");
+    const Smooth = @import("topology/smooth.zig").Smooth;
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KP_CORNER_X) |x| for (KP_CORNER_Z) |z| {
+        var first: ?bool = null;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("the shared corner at x {d}, z {d}; move {d} ({s})\n", .{ x, z, m, test_moves.MOVES[m].name });
+            var folded = try kpFolded(x, z, &move, &diag);
+            defer folded.body.deinit();
+            var smooth = try Smooth.init(talloc.allocator(), &folded.body);
+            defer smooth.deinit(talloc.allocator());
+            var pieces: std.ArrayList(planar_faces.Piece) = .empty;
+            defer pieces.deinit(talloc.allocator());
+            for ([2][2]u32{ .{ 0, 1 }, .{ 1, 0 } }) |order| {
+                pieces.clearRetainingCapacity();
+                var band: planar_faces.Band = .{ .world = .boundary };
+                const f = types.FaceIndex.of(order[0]);
+                const g = types.FaceIndex.of(order[1]);
+                try testing.expect(try planar_faces.meet(talloc.allocator(), &folded.body, &smooth, f, &folded.body, &smooth, g, tol, &band, &pieces, &diag) == .crossing);
+                const across = for (pieces.items) |piece| {
+                    const near = KP_SAME_POINT * @max(1, vec.length(piece.a));
+                    const forward = vec.distance(piece.a, folded.ends[0]) <= near and vec.distance(piece.b, folded.ends[1]) <= near;
+                    const back = vec.distance(piece.a, folded.ends[1]) <= near and vec.distance(piece.b, folded.ends[0]) <= near;
+                    if (forward or back) break true;
+                } else false;
+                errdefer std.debug.print("faces {any}: pieces {any}\n", .{ order, pieces.items });
+                if (first) |expected| try testing.expectEqual(expected, across) else first = across;
+            }
+        }
+        // Pinned both ways: under the tie the gap is missed (a known miss, M5's every-pair
+        // item), so a change there shows as a change of outcome
+        try testing.expectEqual(z >= KP_CORNER_Z[0], first.?);
+    };
 }
