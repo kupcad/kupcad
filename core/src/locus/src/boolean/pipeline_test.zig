@@ -47,6 +47,12 @@ const G1B_AT = [_]Vec3{ .{ 610000.123, 830000.456, 1 }, .{ 123456.789, 987654.32
 /// and a block turned 1e-6 whose side leaves a fin of the plate; the block's nudges along x
 /// (the find's, a fin 2e-5 across to a few roundings, 1e-10 thicker, and 5e-6 and 1e-5
 /// thicker) and whether the difference moved far is refused; and the find's move far.
+/// Find kq's family (`kqOperands`): the tilted box's turns about the fuzzer's grid middle,
+/// either way and half as far, their axes, and the mirrors of the whole chain (none, in
+/// x = 0, in z = 0).
+const KQ_TURNS = [_]f64{ 1e-6, -1e-6, 5e-7 };
+const KQ_AXES = [_]Vec3{ vec.X3, vec.Y3 };
+const KQ_MIRRORS = [_]Vec3{ .{ 0, 0, 0 }, vec.X3, vec.Z3 };
 const DR_PLATE = .{ .size = Vec3{ 50, 50, 1 }, .lo = Vec3{ 52, 52, 2 }, .nudge = Vec3{ -1e-5, -5e-6, -1e-5 } };
 const DR_BLOCK = .{ .size = Vec3{ 50, 50, 3 }, .lo = Vec3{ 52, 2, 1 }, .turn = 1e-6, .nudge = Vec3{ 0, -5e-6, -2e-3 } };
 const DR_FINS = [_]struct { nudge: f64, refused: bool }{
@@ -1706,4 +1712,55 @@ test "refuseInvalid: of two edges too short, the one not among simplification's 
     diag.clear();
     // Both recorded, by design
     try testing.expectError(error.TooSmallEdge, pipeline.refuseInvalid(talloc.allocator(), &body, .geometric, &short, &diag));
+}
+
+test "boolean: a plate's top given a box's top tilted a hair, then a flush box's flat top, the volume each moved reported, mirrored, turned either way and either operand first (find kq's family)" {
+    // Find kq (run 179671 of a locus_solids session on 89c84233): a box turned 1e-6 rad
+    // about x under a plate 200 wide (zone 1e-4), its top 2e-6 to 4e-6 above the plate's;
+    // both planes held the group and tied by what they move (D28), and the union gave the
+    // plate's top the box's plane, 1e-4 off its corners at either end, reported. A box
+    // flush with that top then gave the face back a flat plane 1e-7 from its corners: the
+    // face moved 0.04 in volume, and the report, reading its corners alone, said 0.004
+    // (`fragmentShift`). Each chain's steps hold the identities to what they report
+    talloc.begin();
+    defer talloc.end();
+    for (KQ_TURNS) |turn| for (KQ_AXES) |axis| for (KQ_MIRRORS) |normal| {
+        errdefer std.debug.print("turn {e} about {any}, mirror {any}\n", .{ turn, axis, normal });
+        var operands = try kqOperands(turn, axis, normal);
+        defer for (&operands) |*body| body.deinit();
+        try expectIdentitiesMerged(&operands[0], &operands[1]);
+        try expectIdentitiesMerged(&operands[1], &operands[0]);
+        // The second step from the first's result either way round
+        for ([2][2]usize{ .{ 0, 1 }, .{ 1, 0 } }) |order| {
+            var joined = try sound(&operands[order[0]], &operands[order[1]], .@"union");
+            defer joined.deinit();
+            try expectIdentitiesMerged(&joined, &operands[2]);
+            try expectIdentitiesMerged(&operands[2], &joined);
+        }
+    };
+}
+
+/// Find kq's operands as the fuzzer placed them: the box turned `turn` about `axis`, the
+/// plate (zone 1e-4) and the box flush with the plate's top, mirrored in the plane through
+/// the origin normal to `normal` (none when zero).
+fn kqOperands(turn: f64, axis: Vec3, normal: Vec3) ![3]Body {
+    const zone_4 = Tolerance.fromZone(1e-4);
+    var placed: [3]Body = undefined;
+    placed[0] = try fuzzPlaced(tol, .{ 2, 2, 4 }, .{ 2, 2, 0 }, axis, turn, .{ 0, 1, 0.5 }, .{ -2e-5, 0, 0 });
+    errdefer placed[0].deinit();
+    placed[1] = try fuzzPlaced(zone_4, .{ 200, 200, 3 }, .{ -98, -98, 1 }, vec.X3, 1e-9, .{ 0, 0, 0.5 }, .{ 5e-5, 0, 0 });
+    errdefer placed[1].deinit();
+    placed[2] = try fuzzPlaced(tol, .{ 2, 2, 1 }, .{ 2, 2, 3 }, vec.X3, 0, .{ 0, 0, 0.5 }, .{ -2.0000000006394886e-4, -5e-5, 0 });
+    if (vec.length(normal) == 0) return placed;
+    defer for (&placed) |*body| body.deinit();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var flipped: [3]Body = undefined;
+    var made: usize = 0;
+    errdefer for (flipped[0..made]) |*body| body.deinit();
+    for (&placed, &flipped) |*body, *out| {
+        out.* = try transform.transform(talloc.allocator(), body, &mat.Affine.mirror(normal), .{}, &diag);
+        made += 1;
+    }
+    return flipped;
 }

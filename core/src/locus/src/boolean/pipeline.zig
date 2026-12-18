@@ -204,9 +204,9 @@ pub const Report = struct {
     /// feature size, research/consistent-tolerances.md T3).
     near: ?overlap.Near = null,
     /// How much volume the result's faces may have moved from where their pieces lie,
-    /// at most: each kept fragment's area times its corners' largest distance from the
-    /// plane it was given (its own, or its coplanar group's: D28). The volume identities
-    /// hold to it.
+    /// at most: each kept fragment's area times the farthest the plane it was given (its
+    /// own, or its coplanar group's: D28) lies from its corners, or from its own face's
+    /// plane under them (`fragmentShift`). The volume identities hold to it.
     shift: f64 = 0,
 
     pub fn init(allocator: std.mem.Allocator) Report {
@@ -776,7 +776,7 @@ fn assemble(allocator: std.mem.Allocator, paves: *const pave.Paves, fragments: *
         var normal = in_face.outwardNormal(body, f, .{ 0, 0 });
         if (flip) normal = vec.neg(normal);
         const facing = try from.plane(&b, fragment.operand, fragment.face, normal);
-        made.shift += fragmentArea(paves, fragments, i) * fragments.farthest(paves, i, b.body.geometry.planes.items[facing.surface.index]);
+        made.shift += fragmentArea(paves, fragments, i) * fragmentShift(paves, fragments, i, Provenance.planeOf(body, fragment.face), b.body.geometry.planes.items[facing.surface.index]);
         const face_index: u32 = @intCast(faces.items.len);
         const first_loop: u32 = @intCast(loop_ranges.items.len);
         for (fragments.loopsOf(i)) |loop| {
@@ -858,6 +858,26 @@ fn coverFaces(body: *Body, diag: *Diagnostics) Error!void {
         if (edge.flags.tombstone) continue;
         try cover.coverEdge(body, types.EdgeIndex.of(i), diag);
     }
+}
+
+/// How far fragment `i` moved, given plane `given` in place of its face's plane `own`
+/// (`Report.shift`): the largest, over its corners, of a corner's distance from `given`
+/// (where the result's boundary puts it) and of `given`'s distance from `own` under it
+/// (where the operand's volume counted the face). A corner lies within its reach of its
+/// own plane, not on it: a face given a plane tilted from its own, its corners within the
+/// tolerance of both, moved its whole area by up to twice the tolerance, which its corners
+/// alone did not show. A plate's top 200 wide, given a box's top tilted 1e-6 rad (both
+/// planes holding the group, tied by what they move: D28), took that plane 1e-4 off its
+/// corners at either end; the next union gave it back a flat plane 1e-7 from its corners,
+/// and the face moved 0.04 in volume, reported 0.004 (find kq).
+fn fragmentShift(paves: *const pave.Paves, fragments: *const imprint.Fragments, i: usize, own: surfaces.Plane, given: surfaces.Plane) f64 {
+    var worst: f64 = 0;
+    for (fragments.loopsOf(i)) |loop| for (fragments.loopVertices(loop)) |m| {
+        const corner = paves.point(m);
+        const foot = vec.sub(corner, vec.scale(own.frame.z, own.height(corner)));
+        worst = @max(worst, @abs(given.height(corner)), @abs(given.height(foot)));
+    };
+    return worst;
 }
 
 /// Fragment `i`'s area: its loops' vector areas (a hole's runs the other way and takes its
@@ -1701,7 +1721,7 @@ const Provenance = struct {
     /// A ∪ B and 892 B ∪ A). Simplify merges faces of one record only (find br), so
     /// the record each face takes is decided here alone. Of
     /// those whose plane holds every face of the group within the intersection tolerance,
-    /// the one moving the group's kept fragments least (`moved`, the report's shift), a tie
+    /// the one moving the group's kept fragments least (`moved`), a tie
     /// by the boolean's tie rule (`planar_faces.TieFace.beforeAlong`); for one region
     /// that is the plane nearest its corners, as a twin's copy is chosen
     /// (`classify.represents`). Not the first operand's first: two planes 1.9e-4 apart at a
@@ -2498,8 +2518,10 @@ const Provenance = struct {
     /// plane) and its twin: by the kept copy alone it moved nothing on the first operand's
     /// plane, and a bottom in y = 0 sharing a region with one 1.5e-5 above took the first
     /// operand's plane either way round (the solids fuzzer's find ca, 2026-11-21: the section
-    /// across the face one edge A ∪ B and two B ∪ A). Not the report's shift (the farthest corner times the area), which a hole's corners
-    /// off the face's plane by their gaps charged to the face's own plane (a plate's side
+    /// across the face one edge A ∪ B and two B ∪ A). Not the report's shift (`fragmentShift`:
+    /// the farthest corner, off the given plane or the given plane off the face's own under
+    /// it, times the area, a bound and no measure), whose corner reading charges a hole's
+    /// corners, off the face's plane by their gaps, to the face's own plane (a plate's side
     /// with a peg's face in it, 1e-5 out, took the peg's plane).
     fn moved(self: *const Provenance, n_a: u32, target: surfaces.Plane) f64 {
         var volume: f64 = 0;

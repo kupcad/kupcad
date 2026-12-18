@@ -3997,6 +3997,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // angular tolerance at one position along the line exactly are one place, each pair
         // in it asked and each of its marks with each of the next place's, `planar_faces.meet`)
         "solids 0 1 4 0 4 0 3 3 1 -1 12 7 7 3 1 0 1 3 1 3 0 3 0 1 8 1 0 0 7 5 1 1 1 7 2 1 2 2 1 3 4 1 2 0 3 2 0 2 0 3 2 2 2 3 4 0 3 5 3 13 4 0 2 0 1 3 1 5 2 3 4 3 1 4 1 1 4 0 2 8 10 -1 9 7 0",
+        // kq (the locus_solids session on 89c84233, run 179671): (box ∪ box turned 1e-6) ∪
+        // plate 200 wide, the plate's top given the turned box's top plane, 1e-4 off its
+        // corners at either end; ∪ a box flush with it, the top given back a flat plane 1e-7
+        // from its corners: the face moved 0.04 in volume and the report said 0.004, its
+        // corners read and not its own plane under them (`pipeline.fragmentShift`)
+        "solids 0 3 4 0 3 3 4 2 1 1 8 4 2 3 1 0 2 4 2 4 0 4 0 0 7 1 8 2 1 4 0 3 2 0 4 0 4 1 4 0 0 8 1 3 0 1 2 0 1 0 2 4 2 4 3 4 2 1 12 4 1 10 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
