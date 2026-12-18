@@ -997,7 +997,8 @@ is read against the face's boundary by its foot as any point is (`planar_faces.f
 `in_face.boundaryVerdict`: a straight edge by the segment with the edge's gap, or the line),
 not by the edges' curves alone: a foot 1.1 to 1.2 tolerances under an edge whose ends carry
 half a zone was clear of it, the union made, where the face's own reading puts it on the
-edge (the audit of 2026-12-14, O3-a's question for the foot). A point's distance from a segment in
+edge (the audit of 2026-12-14, O3-a's question for the foot); in a boolean through the edges'
+merged ends, as the paves read them (`pave.Paves.boundaryOf`, the audit of 2026-12-18, A2). A point's distance from a segment in
 a plane has one reading too, `incidence.segmentDistance2` (from the end nearer the point,
 as `segmentDistance` in 3D since find A): `pave`'s gaps in a plane (`pointGap`,
 `hingedGap`), a sketch's runs (`onPieces`), the overlap rules' clearance, the sketch query
@@ -3063,7 +3064,10 @@ reach with `Decider.onCurve`, and a straight edge as the paves read a vertex on 
 point's gap and the edge's, or its line between their feet within the point's reach,
 `in_face.onBoundaryEdge`; by the line alone a point that is no vertex, a block's or a
 piece's middle, under an edge whose ends carry gaps, on it by the segment, read inside the
-face where the paves cut it onto the edge, the audit of 2026-12-14, O3-a), else inside when the face's loops wind about its UV, the winding being the angle each coedge's
+face where the paves cut it onto the edge, the audit of 2026-12-14, O3-a; within a boolean the
+edge is read through its merged ends, as the paves decide it, `in_face.Boundary`,
+`pave.Paves.boundaryOf`: by its own ends, up to a zone from the merged ones, an apex was on
+a box's top's boundary with no pave of the edge and no touch, the audit of 2026-12-18, A2), else inside when the face's loops wind about its UV, the winding being the angle each coedge's
 image sweeps about the point (its pcurve; on a plane its curve projected; on a curved face
 without one its curve projected onto the surface), a piece halved until its chord's angle
 is certified: the point lies outside a hull of the piece, exactly (`orient2d`), so the piece

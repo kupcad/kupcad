@@ -575,6 +575,41 @@ pub const Paves = struct {
         return self.decide.onEdgeOrLine(chord, line, gap, self.edgeGapOf(k, e));
     }
 
+    /// Operand `k`'s faces' boundaries as the paves read them (`in_face.Boundary`): a
+    /// straight edge by the segment between its merged ends and its line between their
+    /// feet, with their larger gap (`onEdgeVerdict` of `edgeDistance` and `lineDistance`,
+    /// the very readings vertex–edge decides a pave by), and a loop's lone vertex by its
+    /// merged point. The one reading of a point against a face's boundary while the
+    /// operands are filled and classified (`Filler.placedIn`, `Filler.clearOnFace`, the
+    /// seams' faces, a coplanar group's press): by the face's own vertices, up to a zone
+    /// from the merged ones, an apex was on a box's top's boundary there with no pave of
+    /// its edge (the audit of 2026-12-18, A2).
+    pub fn boundaryOf(self: *const Paves, k: usize) in_face.Boundary {
+        return switch (k) {
+            0 => BoundaryOf(0).of(self),
+            1 => BoundaryOf(1).of(self),
+            else => unreachable,
+        };
+    }
+
+    fn BoundaryOf(comptime k: usize) type {
+        return struct {
+            fn of(p: *const Paves) in_face.Boundary {
+                return .{ .context = p, .line = line, .vertex = vertex };
+            }
+
+            fn line(context: ?*const anyopaque, e: types.EdgeIndex, q: Vec3, gap: f64) Verdict {
+                const p: *const Paves = @ptrCast(@alignCast(context.?));
+                return p.onEdgeVerdict(k, e, p.edgeDistance(k, e, q), p.lineDistance(k, e, q), gap);
+            }
+
+            fn vertex(context: ?*const anyopaque, v: types.VertexIndex) Vec3 {
+                const p: *const Paves = @ptrCast(@alignCast(context.?));
+                return p.point(p.vertex_of[k][@backingInt(v)]);
+            }
+        };
+    }
+
     /// The paves' canary (docs/architecture.md §9.1): the first merged vertex that the one
     /// "on" of a vertex and an edge (`onEdgeVerdict`) puts on an edge of an operand none
     /// of whose vertices it holds, which the paves left without a pave there; null when
@@ -1473,7 +1508,7 @@ const Filler = struct {
     /// faces to settle together (`placeInBoth`).
     fn placedIn(self: *Filler, k: usize, f: types.FaceIndex, q: Vec3, v: ?u32) Error!in_face.Placed {
         if (v) |m| if (try self.paveOfFace(k, f, m)) return .boundary;
-        return in_face.placeWithin(self.p.decide, self.body(k), f, q, if (v) |m| self.p.gaps.items[m] else 0, try self.edgesOf(k, f), self.diag);
+        return in_face.placeWithin(self.p.decide, self.p.boundaryOf(k), self.body(k), f, q, if (v) |m| self.p.gaps.items[m] else 0, try self.edgesOf(k, f), self.diag);
     }
 
     /// Where `q` lies against face `fa` of the first operand and face `fb` of the second,
@@ -1541,7 +1576,8 @@ const Filler = struct {
 
     /// Face `f` of operand `k`'s edges in trees, when it has many; built on first asking.
     /// Their reach is the farthest `placeIn` asks: the tolerance, a point's gap and an
-    /// edge's (`in_face.onBoundaryEdge`, the zone at most each) and D27's band.
+    /// edge's (`Paves.boundaryOf`, the zone at most each), the zone the edge's merged ends
+    /// lie within of its own (the trees hold its own) and D27's band.
     fn edgesOf(self: *Filler, k: usize, f: types.FaceIndex) Error!?*const face_edges.FaceEdges {
         const entry = try self.indexed[k].getOrPut(self.allocator, @backingInt(f));
         if (!entry.found_existing) {
@@ -1554,7 +1590,7 @@ const Filler = struct {
             }
             if (count >= face_edges.INDEXED_AT_LEAST) {
                 const p = self.p;
-                entry.value_ptr.* = try face_edges.FaceEdges.build(self.allocator, self.body(k), f, p.tol.xsect + 2 * p.tol.zone + p.rounding, self.diag);
+                entry.value_ptr.* = try face_edges.FaceEdges.build(self.allocator, self.body(k), f, p.tol.xsect + 3 * p.tol.zone + p.rounding, self.diag);
             }
         }
         return if (entry.value_ptr.*) |*index| index else null;
@@ -2319,7 +2355,7 @@ const Filler = struct {
         // The trees reach past the reading's widest limit and its band (`edgesOf`), so it
         // is decided alike with them and without
         const edges = try self.edgesOf(k, f);
-        const on = try planar_faces.footVerdict(self.p.decide, self.body(k), f, self.p.point(v), self.p.gaps.items[v], edges, self.diag);
+        const on = try planar_faces.footVerdict(self.p.decide, self.p.boundaryOf(k), self.body(k), f, self.p.point(v), self.p.gaps.items[v], edges, self.diag);
         if (try self.settle(on, .of(.face, @backingInt(f)))) return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = if (k == 0) "a vertex inside a face of the first operand, and the face's boundary by the vertex's foot on its plane," else "a vertex inside a face of the second operand, and the face's boundary by the vertex's foot on its plane,", .measured = try planar_faces.footDistance(self.body(k), f, self.p.point(v), edges, self.diag), .threshold = reach });
         return true;
     }

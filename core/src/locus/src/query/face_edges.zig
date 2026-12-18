@@ -206,11 +206,13 @@ pub const FaceEdges = struct {
 
     /// `in_face.boundaryVerdict`'s answer, from the edges and lone vertices within the
     /// trees' reach, which must hold the farthest a point reaching `gap` is on an edge:
-    /// the tolerance, `gap`, the largest vertex gap of the body and the decider's band.
-    pub fn boundaryVerdict(self: *const FaceEdges, decide: incidence.Decider, body: *const Body, p: Vec3, gap: f64) canonical.Verdict {
+    /// the tolerance, `gap`, the largest vertex gap of the body and the decider's band (and,
+    /// read through a boolean's merged vertices, the zone they lie within of the body's
+    /// own). `read`: how the boundary is read (`in_face.Boundary`).
+    pub fn boundaryVerdict(self: *const FaceEdges, decide: incidence.Decider, read: in_face.Boundary, body: *const Body, p: Vec3, gap: f64) canonical.Verdict {
         var on: canonical.Verdict = .apart;
-        for (self.lone) |v| on = in_face.onEither(on, decide.onCurve(vec.distance(body.point(v), p), gap));
-        var search: VerdictSearch = .{ .self = self, .decide = decide, .body = body, .p = p, .gap = gap };
+        for (self.lone) |v| on = in_face.onEither(on, decide.onCurve(vec.distance(read.point(body, v), p), gap));
+        var search: VerdictSearch = .{ .self = self, .decide = decide, .read = read, .body = body, .p = p, .gap = gap };
         self.near.query(Box3.ofPoint(p), &search, VerdictSearch.visit);
         return in_face.onEither(on, search.on);
     }
@@ -218,12 +220,13 @@ pub const FaceEdges = struct {
     const VerdictSearch = struct {
         self: *const FaceEdges,
         decide: incidence.Decider,
+        read: in_face.Boundary,
         body: *const Body,
         p: Vec3,
         gap: f64,
         on: canonical.Verdict = .apart,
         fn visit(s: *@This(), item: u32) bool {
-            s.on = in_face.onEither(s.on, in_face.onBoundaryEdge(s.decide, s.body, s.self.edges[item], s.p, s.gap));
+            s.on = in_face.onEither(s.on, s.read.onEdge(s.decide, s.body, s.self.edges[item], s.p, s.gap));
             return true;
         }
     };

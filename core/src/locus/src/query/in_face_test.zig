@@ -163,7 +163,7 @@ test "in face: a point under an edge whose ends carry gaps, on it by the segment
     for (GAPPED_EDGE_DEPTHS) |depth| {
         errdefer std.debug.print("{d} tolerances under the segment\n", .{depth.under});
         const q: vec.Vec3 = .{ 1, 0, 1 - gap - depth.under * tol.xsect };
-        try testing.expectEqual(depth.place, try in_face.placeWithin(decide, &box, front, q, 0, null, &diag));
-        try testing.expectEqual(depth.place, try in_face.placeWithin(decide, &box, front, q, 0, &index, &diag));
+        try testing.expectEqual(depth.place, try in_face.placeWithin(decide, .own, &box, front, q, 0, null, &diag));
+        try testing.expectEqual(depth.place, try in_face.placeWithin(decide, .own, &box, front, q, 0, &index, &diag));
     }
 }

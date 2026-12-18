@@ -261,6 +261,39 @@ fn heightOver(body: *const Body, g: types.FaceIndex, p: Vec3) f64 {
 /// or at the tolerance (D27) when its distance from the boundary is its reach to rounding.
 pub const Placed = union(enum) { inside, outside, boundary, at_tolerance: canonical.Comparison };
 
+/// How a face's boundary is read where `placeWithin` and `boundaryVerdict` ask a point
+/// against it: a straight edge and a loop's lone vertex by the body's own vertices
+/// (`own`: `onBoundaryEdge`, the vertex's point), or, for a boolean's operand, through the
+/// merged vertices its paves decide an edge by (`pave.Paves.boundaryOf`: the segment
+/// between the edge's merged ends, its line between their feet, their larger gap, and a
+/// lone vertex's merged point). Read by its own vertices, a face's edge near a merged end
+/// lay up to a zone from the merged one: an apex 2.5e-5 under a box's top's back edge,
+/// whose corner had merged with another apex 9e-6 off, was on the top's boundary by the
+/// edge's own segment and 3.4e-5 from the merged one, beyond its reach, no pave of the
+/// edge and no touch of the top (the audit of 2026-12-18, A2). A curve keeps its own
+/// reading (`onCurve`) until curved booleans (M5).
+pub const Boundary = struct {
+    context: ?*const anyopaque = null,
+    /// A straight edge's verdict for a point reaching `gap`; null: `onBoundaryEdge`.
+    line: ?*const fn (context: ?*const anyopaque, e: types.EdgeIndex, p: Vec3, gap: f64) canonical.Verdict = null,
+    /// A loop's lone vertex's point; null: the body's own.
+    vertex: ?*const fn (context: ?*const anyopaque, v: types.VertexIndex) Vec3 = null,
+
+    /// The body's own vertices.
+    pub const own: Boundary = .{};
+
+    /// Whether `p`, reaching `gap`, lies on edge `e` of `body`, read this way.
+    pub fn onEdge(self: Boundary, decide: incidence.Decider, body: *const Body, e: types.EdgeIndex, p: Vec3, gap: f64) canonical.Verdict {
+        if (self.line) |read| if (body.edge(e).curve.kind == .line) return read(self.context, e, p, gap);
+        return onBoundaryEdge(decide, body, e, p, gap);
+    }
+
+    /// Lone vertex `v` of `body`'s point, read this way.
+    pub fn point(self: Boundary, body: *const Body, v: types.VertexIndex) Vec3 {
+        return if (self.vertex) |read| read(self.context, v) else body.point(v);
+    }
+};
+
 /// Where `p` (on face `f`'s surface), a point reaching `gap` beyond the intersection
 /// tolerance (a vertex's gap; 0 for a point that is none), lies against the face: on its
 /// boundary within that reach of it (`incidence.Decider.onCurve`), else inside or outside
@@ -276,9 +309,10 @@ pub const Placed = union(enum) { inside, outside, boundary, at_tolerance: canoni
 /// line alone, without the edge's gap, a point that is no vertex (a block's middle, a
 /// piece's) the paves would put on an edge whose ends carry gaps, its line off them, was
 /// clearly inside or outside here (the audit of 2026-12-14, O3-a, the jh pattern one level
-/// up). An arc keeps its curve's distance (`onCurve`) until curved booleans (M5).
-pub fn placeWithin(decide: incidence.Decider, body: *const Body, f: types.FaceIndex, p: Vec3, gap: f64, index: ?*const face_edges.FaceEdges, diag: *Diagnostics) Error!Placed {
-    const on = if (index) |i| i.boundaryVerdict(decide, body, p, gap) else try boundaryVerdict(decide, body, f, p, gap, diag);
+/// up). An arc keeps its curve's distance (`onCurve`) until curved booleans (M5). `read`:
+/// how the boundary is read (`Boundary`; a boolean's operand through its merged vertices).
+pub fn placeWithin(decide: incidence.Decider, read: Boundary, body: *const Body, f: types.FaceIndex, p: Vec3, gap: f64, index: ?*const face_edges.FaceEdges, diag: *Diagnostics) Error!Placed {
+    const on = if (index) |i| i.boundaryVerdict(decide, read, body, p, gap) else try boundaryVerdict(decide, read, body, f, p, gap, diag);
     switch (on) {
         .same => return .boundary,
         .at_tolerance => |c| return .{ .at_tolerance = c },
@@ -381,14 +415,15 @@ pub fn boundaryDistance(body: *const Body, f: types.FaceIndex, p: Vec3, diag: *D
 
 /// Whether `p`, reaching `gap` beyond the intersection tolerance, lies on face `f`'s
 /// boundary (`placeWithin`'s reading): on any edge (`onBoundaryEdge`) or lone vertex, every
-/// part's verdict combined (`onEither`), so no edge is asked first.
-pub fn boundaryVerdict(decide: incidence.Decider, body: *const Body, f: types.FaceIndex, p: Vec3, gap: f64, diag: *Diagnostics) Error!canonical.Verdict {
+/// part's verdict combined (`onEither`), so no edge is asked first. `read`: as
+/// `placeWithin`'s.
+pub fn boundaryVerdict(decide: incidence.Decider, read: Boundary, body: *const Body, f: types.FaceIndex, p: Vec3, gap: f64, diag: *Diagnostics) Error!canonical.Verdict {
     var on: canonical.Verdict = .apart;
     var loops = traverse.Loops.init(body, f);
     while (loops.next() catch return corrupt(diag)) |l| {
-        if (body.loop(l).vertex != .none) on = onEither(on, decide.onCurve(vec.distance(body.point(body.loop(l).vertex), p), gap));
+        if (body.loop(l).vertex != .none) on = onEither(on, decide.onCurve(vec.distance(read.point(body, body.loop(l).vertex), p), gap));
         var it = traverse.Coedges.init(body, l);
-        while (it.next() catch return corrupt(diag)) |c| on = onEither(on, onBoundaryEdge(decide, body, body.coedge(c).edge, p, gap));
+        while (it.next() catch return corrupt(diag)) |c| on = onEither(on, read.onEdge(decide, body, body.coedge(c).edge, p, gap));
     }
     return on;
 }

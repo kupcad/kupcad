@@ -476,11 +476,18 @@ fn item3Outcome(c: Item3) !?[3]usize {
 
 /// Item 2's family: the block's edge `s` from F's own edge, across the strip F's merged
 /// fragment reaches past it (to 7.3e-7 at the block) and on to past the reach of F's
-/// boundary (the intersection tolerance, 2e-5; the block's corner has no gap), with how
-/// the union comes out: made with F's plane (F's top kept at z = 1: pressed), refused at
-/// the reach to rounding (D27), or made with G's plane (F moved up by d: the block beside
-/// the face).
+/// boundary, with how the union comes out: made with F's plane (F's top kept at z = 1:
+/// pressed), refused at the reach to rounding (D27), or made with G's plane (F moved up by
+/// d: the block beside the face). F's boundary is read as the paves read it, through its
+/// edges' merged ends (`pave.Paves.boundaryOf`, the audit of 2026-12-18, A2): F's edge
+/// x = 4 runs from (4, 0, 1) to the corner merged with W, (4 + ε/2, 4 + ε/2, 1 + d/2), and
+/// carries that vertex's gap, 7.79e-6 (half the distance between F's corner and W), so its
+/// reach of the block's corner (no gap) is the tolerance and that gap, 2.78e-5, from the
+/// merged segment 7.1e-7 out and 3.6e-6 up at y = 1.9: `ITEM2_AT_REACH` from F's own edge,
+/// found by bisection (the band in place 2.82900913384232e-5 to 2.829009168214824e-5, its
+/// middle). Read by F's own edge, without the merged corner, the reach was 2e-5 exactly.
 const ITEM2_BASE: Item2 = .{ .eps = 3e-6, .d = 1.5e-5, .s = 0, .h = 3.3e-5, .y0 = 1.9 };
+const ITEM2_AT_REACH: f64 = 2.829009151e-5;
 const ITEM2_FAMILY = [_]struct { s: f64, union_is: enum { pressed, at_tolerance, moved } }{
     .{ .s = -3e-7, .union_is = .pressed },
     .{ .s = 0, .union_is = .pressed },
@@ -496,8 +503,12 @@ const ITEM2_FAMILY = [_]struct { s: f64, union_is: enum { pressed, at_tolerance,
     .{ .s = 3e-6, .union_is = .pressed },
     .{ .s = 1e-5, .union_is = .pressed },
     .{ .s = 1.9e-5, .union_is = .pressed },
-    .{ .s = 2e-5, .union_is = .at_tolerance },
-    .{ .s = 2.1e-5, .union_is = .moved },
+    .{ .s = 2e-5, .union_is = .pressed },
+    .{ .s = 2.1e-5, .union_is = .pressed },
+    .{ .s = 2.5e-5, .union_is = .pressed },
+    .{ .s = 2.8e-5, .union_is = .pressed },
+    .{ .s = ITEM2_AT_REACH, .union_is = .at_tolerance },
+    .{ .s = 2.9e-5, .union_is = .moved },
     .{ .s = 3e-5, .union_is = .moved },
     .{ .s = 1e-4, .union_is = .moved },
 };
@@ -631,17 +642,40 @@ test "Item 2 inside (pipeline.Provenance.brought): a feature whose foot lies ins
 
 /// Item 2 merged's family: the apexes 2.5e-5 outside F's edge, beyond the reach of either
 /// alone (2e-5, no gap), `y_apart` apart, with how B − A comes out: G's box lowered to
-/// F's plane (pressed), refused at the merged vertex's reach to rounding (gap 5e-6), or
-/// G's own plane (moved).
+/// F's plane (pressed). F's edge x = 4 is read through its merged ends as the paves read it
+/// (`pave.Paves.boundaryOf`, the audit of 2026-12-18, A2): its end merged with W carries a
+/// gap of 7.79e-6, so the merged apexes (2.43e-5 from the merged segment) are on F's
+/// boundary whatever their own gap, and G's plane, which would bring them within reach of
+/// F, is never taken. Read by F's own edge, 6e-6 apart (gap 3e-6) was G's own plane
+/// (moved) and 1e-5 apart (gap 5e-6) at the reach to rounding (refused).
+///
+/// 6e-6 apart (`pressed_beside`) G's side x = 4 + ε, in one group with A's side x = 4, takes
+/// A's plane: by the same reading the apexes' foot on A's side (3.3e-5 over its top edge,
+/// 2.9e-5 from the merged one) is on that side's boundary, within its reach (the tolerance,
+/// the apexes' gap 3e-6 and the edge's 7.79e-6), and G's side's plane, 2.2e-5 from them,
+/// would bring them within reach of A's side from 2.5e-5 off its own plane, past their
+/// reach of it (2.3e-5): pressed, so the group keeps A's plane, G's side x = 4 + ε is
+/// pressed onto x = 4 and G's box gains the strip ε wide along it (8·(8 − ε)·0.5, more than
+/// (8 − ε)²·0.5). With wider gaps the apexes are within reach of A's side's own plane
+/// already, and the group keeps G's side's.
+///
+/// No `y_apart` reaches G's plane for the top (moved) or the band between (at_tolerance):
+/// the apexes lie 2.43e-5 from F's merged edge, within the tolerance and the edge's gap
+/// (2.78e-5) whatever their own gap, which `y_apart` only grows; apart past the welding
+/// distance they do not merge, and each alone (no gap) is still within that reach. The
+/// band edge lies along the apexes' distance from the edge, which `Item 2`'s family pins
+/// (`ITEM2_AT_REACH`).
 const ITEM2_MERGED_S: f64 = 2.5e-5;
-const ITEM2_MERGED_FAMILY = [_]struct { y_apart: f64, is: enum { pressed, at_tolerance, moved } }{
-    .{ .y_apart = 6e-6, .is = .moved },
-    .{ .y_apart = 1e-5, .is = .at_tolerance },
+const ITEM2_MERGED_FAMILY = [_]struct { y_apart: f64, is: enum { pressed, pressed_beside } }{
+    .{ .y_apart = 6e-6, .is = .pressed_beside },
+    .{ .y_apart = 1e-5, .is = .pressed },
     .{ .y_apart = 1.6e-5, .is = .pressed },
     .{ .y_apart = 1.8e-5, .is = .pressed },
 };
 /// G's box's footprint, its corner merged with nothing in B − A.
 const ITEM2_G_AREA: f64 = (8 - ITEM2_BASE.eps) * (8 - ITEM2_BASE.eps);
+/// G's box's footprint with its side x = 4 + ε in A's side's plane x = 4 (`pressed_beside`).
+const ITEM2_G_BESIDE_AREA: f64 = 8 * (8 - ITEM2_BASE.eps);
 
 test "Item 2 merged (pipeline.Provenance.keepsApart): an operand's vertex is read as its merged vertex, point and gap, so two apexes merged near a coplanar face's edge press it as the paves place them, alike in every frame and order" {
     // `item2MergedOperands`, every operation in every move either way round and
@@ -662,9 +696,8 @@ test "Item 2 merged (pipeline.Provenance.keepsApart): an operand's vertex is rea
         try testing.expect(!t.frameDependent(ITEM2_VOLUME_CLOSE));
         const d = t.moved[0][5];
         switch (case.is) {
-            .at_tolerance => try testing.expectEqual(Outcome{ .refused = .at_tolerance }, d),
             .pressed => try testing.expectApproxEqAbs(ITEM2_G_AREA * 0.5, d.made.volume, ITEM2_VOLUME_CLOSE),
-            .moved => try testing.expectApproxEqAbs(ITEM2_G_AREA * (0.5 + c.d), d.made.volume, ITEM2_VOLUME_CLOSE),
+            .pressed_beside => try testing.expectApproxEqAbs(ITEM2_G_BESIDE_AREA * 0.5, d.made.volume, ITEM2_VOLUME_CLOSE),
         }
     }
 }

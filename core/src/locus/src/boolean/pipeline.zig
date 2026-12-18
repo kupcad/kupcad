@@ -1078,7 +1078,9 @@ fn lessPair(_: void, x: [2]u32, y: [2]u32) bool {
 /// the centroids of `i`'s triangulation, which a mirror changes: a strip's two samples
 /// farthest from its edges tied, and mirrored the first was the one the tolerance from
 /// `j`'s boundary to rounding, refusing the difference made in place, where the first lay
-/// clearly outside (eo).
+/// clearly outside (eo). `j`'s boundary is read through its edges' merged ends, as the
+/// paves read it (`Paves.boundaryOf`, as `sameDomain`'s; the review of the audit of
+/// 2026-12-18, A2).
 fn lyingOn(allocator: std.mem.Allocator, paves: *const pave.Paves, fragments: *const imprint.Fragments, i: u32, j: u32, samples: *std.ArrayList(Vec3), diag: *Diagnostics) Error!canonical.Verdict {
     const fj = fragments.items.items[j];
     const body = paves.operands[fj.operand];
@@ -1092,7 +1094,7 @@ fn lyingOn(allocator: std.mem.Allocator, paves: *const pave.Paves, fragments: *c
     };
     samples.clearRetainingCapacity();
     try classify.sample(allocator, paves, fragments, i, samples);
-    const over = for (samples.items) |p| switch (try planar_faces.placed(body, g, p, 0, paves.tol, diag)) {
+    const over = for (samples.items) |p| switch (try planar_faces.placed(body, paves.boundaryOf(fj.operand), g, p, 0, paves.tol, diag)) {
         .inside => break aroundPoint(paves, fragments, j, frame, planar_faces.flat(frame, p), std.math.maxInt(u32)),
         .outside, .boundary => break false,
         .at_tolerance => continue,
@@ -2358,11 +2360,11 @@ const Provenance = struct {
             if (std.meta.eql(own.frame.origin, target.frame.origin) and std.meta.eql(own.frame.z, target.frame.z)) continue;
             const f = types.FaceIndex.of(g.face);
             for (near_crossings.items) |m| {
-                if (pressOf(g, try self.brought(body, f, own, target, p.point(m), p.gaps.items[m], .measured, diag), &to_rounding)) |press| return press;
+                if (pressOf(g, try self.brought(g.operand, f, own, target, p.point(m), p.gaps.items[m], .measured, diag), &to_rounding)) |press| return press;
             }
             for (p.operands, 0..) |other, k| {
                 for (near_vertices[k].items) |m| {
-                    if (pressOf(g, try self.brought(body, f, own, target, p.point(m), p.gaps.items[m], .measured, diag), &to_rounding)) |press| return press;
+                    if (pressOf(g, try self.brought(g.operand, f, own, target, p.point(m), p.gaps.items[m], .measured, diag), &to_rounding)) |press| return press;
                 }
                 for (near_edges[k].items) |ei| {
                     const e = other.edges.items[ei];
@@ -2373,7 +2375,7 @@ const Provenance = struct {
                     const hb = target.height(b);
                     // Where it crosses the plane, and where it crosses the face's boundary
                     if ((ha > 0) != (hb > 0)) {
-                        if (pressOf(g, try self.brought(body, f, own, target, vec.lerp(a, b, ha / (ha - hb)), gap, .measured, diag), &to_rounding)) |press| return press;
+                        if (pressOf(g, try self.brought(g.operand, f, own, target, vec.lerp(a, b, ha / (ha - hb)), gap, .measured, diag), &to_rounding)) |press| return press;
                     }
                     var crossings = traverse.Loops.init(body, f);
                     while (crossings.next() catch return corrupt(diag)) |l| {
@@ -2381,7 +2383,7 @@ const Provenance = struct {
                         while (it.next() catch return corrupt(diag)) |c| {
                             const meets = crossingAlong(body.tol, own.frame, a, b, body.point(body.coedgeStart(c)), body.point(body.coedgeEnd(c)));
                             for (meets.at[0..meets.count]) |t| {
-                                if (pressOf(g, try self.brought(body, f, own, target, vec.lerp(a, b, t), gap, .boundary, diag), &to_rounding)) |press| return press;
+                                if (pressOf(g, try self.brought(g.operand, f, own, target, vec.lerp(a, b, t), gap, .boundary, diag), &to_rounding)) |press| return press;
                             }
                         }
                     }
@@ -2443,7 +2445,8 @@ const Provenance = struct {
     ///
     /// A foot measured is placed as the paves place a point in a face (`in_face.placeWithin`,
     /// `pave.Filler.placedIn`: on the boundary within the tolerance and the point's gap of
-    /// an edge, the edge's gap with it, else by the loops), the one reading of a point in
+    /// an edge, the edge's gap with it, read through the edge's merged ends as the paves
+    /// read it, `pave.Paves.boundaryOf`, else by the loops), the one reading of a point in
     /// a face the group's fragments were cut by. Read against the face's own edges to
     /// rounding, a block's corner 1.5e-7 to 7e-7 outside a box's top, inside the strip
     /// the top's merged fragment reaches past its own edge (its corner merged with a
@@ -2456,15 +2459,16 @@ const Provenance = struct {
     /// at no band at all, a crossing on a box's top, its foot on the side's top edge to
     /// rounding, read outside the side, and the tie's plane pressed the side to rounding
     /// one way round only (find iq).
-    fn brought(self: *Provenance, body: *const Body, f: types.FaceIndex, own: surfaces.Plane, target: surfaces.Plane, q: Vec3, gap: f64, foot: Foot, diag: *Diagnostics) Error!canonical.Verdict {
+    fn brought(self: *Provenance, k: u1, f: types.FaceIndex, own: surfaces.Plane, target: surfaces.Plane, q: Vec3, gap: f64, foot: Foot, diag: *Diagnostics) Error!canonical.Verdict {
         const p = self.paves;
+        const body = p.operands[k];
         const reach = incidence.reach(p.tol, gap);
         const within = reachOf(target, q, target.height(q), reach);
         if (within == .apart or @abs(own.height(q)) <= reach) return .apart;
         if (foot == .boundary) return within;
         const uv = in_face.uvOf(body, f, q);
         const on_surface = body.geometry.surface(body.face(f).surface).eval(uv[0], uv[1]);
-        const in: canonical.Verdict = switch (try in_face.placeWithin(p.decide, body, f, on_surface, gap, null, diag)) {
+        const in: canonical.Verdict = switch (try in_face.placeWithin(p.decide, p.boundaryOf(k), body, f, on_surface, gap, null, diag)) {
             .inside, .boundary => .same,
             .outside => .apart,
             // On the boundary or inside are one answer here: at the reach to rounding only

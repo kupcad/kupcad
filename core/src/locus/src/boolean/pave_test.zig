@@ -24,6 +24,7 @@ const helpers = @import("pipeline_test.zig");
 const pipeline = @import("pipeline.zig");
 const check = @import("../topology/check.zig");
 const cover = @import("../topology/cover.zig");
+const traverse = @import("../topology/traverse.zig");
 const primitives = @import("../construct/primitives.zig");
 const hull_mod = @import("../construct/hull.zig");
 const test_moves = @import("../test_moves.zig");
@@ -167,6 +168,32 @@ const TIED_SHIFTS = [_]f64{ 1e-9, -1e-9 };
 /// 0.2 rad apart. The shifts of the second as `TIED_ULPS` and `TIED_SHIFTS`, of `MADE_ALONG`.
 const MADE_ALONG: f64 = 1e-4;
 const MADE_ACROSS: f64 = 1.0001e-5;
+/// A face's boundary read through its edges' merged ends (the audit of 2026-12-18, A2): a
+/// box `MERGED_BOX` whose top's back edge runs from P0 at the origin to P1 =
+/// `MERGED_GAPPED`, P1 carrying a gap of 0 or `MERGED_GAP`; a tetrahedron's apex Q at
+/// `MERGED_Q` beside P0, outside the box (merged with P0 when there, the merged point
+/// 9e-6 off P0 with that gap), and another's apex R at (`MERGED_R_X`, y, 0) under the
+/// edge on the top, its body inside the box (`MERGED_VOID`, A − B a void touching the top
+/// from inside) or crossing the box's back (`MERGED_CROSSING`). By the edge's own segment R
+/// at y = −2.5e-5 and −2.9e-5 is within reach of it (the tolerance and P1's gap, 3e-5) and
+/// by the merged one 3.4e-5 and 3.8e-5 from it, beyond reach: the paves made no pave of
+/// the edge there while the face's placement put R on its boundary, neither pave nor
+/// touch. −1.5e-5 is on the edge both ways, −3.5e-5 off it both ways.
+const MERGED_BOX = [2]Vec3{ .{ 0, -10, -10 }, .{ 10, 0, 0 } };
+const MERGED_GAPPED: Vec3 = .{ 10, 0, 0 };
+const MERGED_GAPS = [_]f64{ 0, 1e-5 };
+const MERGED_Q: Vec3 = .{ 0, 1.8e-5, 0 };
+const MERGED_Q_BASE = [_]Vec3{ .{ -1, 1, 1 }, .{ -1.3, 0.8, 1.1 }, .{ -0.8, 1.2, 1.3 } };
+const MERGED_R_X: f64 = 1e-4;
+const MERGED_R_Y = [_]f64{ -1.5e-5, -2.5e-5, -2.9e-5, -3.5e-5 };
+const MERGED_VOID = [_]Vec3{ .{ 1, -1, -1 }, .{ 1.3, -0.8, -1.1 }, .{ 0.8, -1.2, -1.3 } };
+const MERGED_CROSSING = [_]Vec3{ .{ 2, -1, -1 }, .{ 2, -1.5, 1 }, .{ 1.5, -2.5, 0.2 } };
+/// A probe (a fragment's sample) against the box's top where Q merges with P0 from inside
+/// the top, at `MERGED_Q_INSIDE`: the merged corner moves the back edge 9e-6 into the top
+/// at P0, with that gap, so `MERGED_PROBE`, 2.5e-5 inside the edge's own segment (past the
+/// tolerance, P1's gap 0), is 1.6e-5 from the merged one, within its reach (2.9e-5).
+const MERGED_Q_INSIDE: Vec3 = .{ 0, -1.8e-5, 0 };
+const MERGED_PROBE: Vec3 = .{ 1e-4, -2.5e-5, 0 };
 /// Where each run of the paves is; the refusal test reads it.
 var stage: pave.Stage = .vertex_vertex;
 
@@ -405,7 +432,7 @@ test "paves: a fragment's sample the tolerance from a partner's boundary to roun
         var samples: [2]Vec3 = undefined;
         samples[0] = place.point(PROBE_AT);
         // The first sample is at the boundary to rounding
-        try testing.expect(try planar_faces.placed(&b, types.FaceIndex.of(top_b), samples[0], 0, tol, &diag) == .at_tolerance);
+        try testing.expect(try planar_faces.placed(&b, .own, types.FaceIndex.of(top_b), samples[0], 0, tol, &diag) == .at_tolerance);
         var n: usize = 1;
         if (case.next) |q| {
             samples[1] = place.point(q);
@@ -876,4 +903,185 @@ fn pointAt(points: []const Vec3, i: u32) Vec3 {
 /// Every point can end a piece (`Along.places`' candidates).
 fn anyPoint(_: []const Vec3, _: u32) bool {
     return true;
+}
+
+/// Box `MERGED_BOX`, its corner `MERGED_GAPPED` given `gap`, moved by `move`.
+fn gappedBox(gap: f64, move: *const mat.Affine, diag: *Diagnostics) !Body {
+    var placed = try box(MERGED_BOX[0], MERGED_BOX[1]);
+    defer placed.deinit();
+    for (placed.vertices.items) |*v| {
+        if (!v.tombstone and std.meta.eql(placed.geometry.point(v.point), MERGED_GAPPED)) v.gap = gap;
+    }
+    return transform.transform(testing.allocator, &placed, move, .{}, diag);
+}
+
+/// The tetrahedron with apex R at (`MERGED_R_X`, `r_y`, 0) and `base` about it, and with
+/// Q's beside the box's corner when `with_q` (their union), moved by `move`.
+fn apexes(r_y: f64, base: *const [3]Vec3, with_q: bool, move: *const mat.Affine, diag: *Diagnostics) !Body {
+    const r: Vec3 = .{ MERGED_R_X, r_y, 0 };
+    var t2 = try helpers.tetrahedron(r, vec.add(r, base[0]), vec.add(r, base[1]), vec.add(r, base[2]));
+    defer t2.deinit();
+    if (!with_q) return transform.transform(testing.allocator, &t2, move, .{}, diag);
+    const q = MERGED_Q;
+    var t1 = try helpers.tetrahedron(q, vec.add(q, MERGED_Q_BASE[0]), vec.add(q, MERGED_Q_BASE[1]), vec.add(q, MERGED_Q_BASE[2]));
+    defer t1.deinit();
+    var both = try pipeline.boolean(testing.allocator, &t1, &t2, .@"union", .{}, diag, null);
+    defer both.deinit();
+    return transform.transform(testing.allocator, &both, move, .{}, diag);
+}
+
+/// Whether merged vertex `m` is a pave of an edge, or a lone vertex, of face `f` of
+/// operand `k`.
+fn pavedOnFace(p: *const pave.Paves, k: usize, f: types.FaceIndex, m: u32) !bool {
+    const body = p.operands[k];
+    var loops = traverse.Loops.init(body, f);
+    while (try loops.next()) |l| {
+        if (body.loop(l).vertex != .none and p.vertex_of[k][@backingInt(body.loop(l).vertex)] == m) return true;
+        var it = traverse.Coedges.init(body, l);
+        while (try it.next()) |c| for (p.edge_paves[k][@backingInt(body.coedge(c).edge)].items) |at| if (at.vertex == m) return true;
+    }
+    return false;
+}
+
+/// Every merged vertex the paves found on a face is either on its boundary or inside it, a
+/// touch, never neither (the main assertion: a vertex the face's placement put on the
+/// boundary by the edge's own segment, with no pave of the edge, was neither, A2); and on
+/// the boundary as the paves record it (`Paves.boundary`, filled from the edges' paves, so
+/// that comparison is a consistency check of the record). One exception the family does
+/// not reach: the feature-size rule (`featureSizeAt`) asks every merged vertex against its
+/// own operand's faces too, where vertex–edge and the canary skip a vertex against its own
+/// operand's edges, so a merged vertex holding a vertex of an operand can read on the
+/// boundary of a face of that operand with no pave there; that ends refused
+/// (`below_feature_size`), never in a made result.
+fn boundaryIsPaved(p: *const pave.Paves) !void {
+    for (p.incidences.items) |on| {
+        const k = on.face.operand;
+        const f = types.FaceIndex.of(on.face.face);
+        var bounding = false;
+        for (p.boundary.items) |b| bounding = bounding or std.meta.eql(b, on);
+        var touching = false;
+        for (p.touches.items) |t| touching = touching or (t.operand == k and t.face == on.face.face and t.vertex == on.vertex);
+        errdefer std.debug.print("merged vertex {d} on face {d} of operand {d}: on the boundary {}, a touch {}\n", .{ on.vertex, on.face.face, k, bounding, touching });
+        try testing.expect(bounding != touching);
+        try testing.expectEqual(bounding, try pavedOnFace(p, k, f, on.vertex));
+    }
+}
+
+/// The merged vertex of operand `k`'s vertex nearest `at`.
+fn mergedNear(p: *const pave.Paves, k: usize, at: Vec3) u32 {
+    const body = p.operands[k];
+    var best: u32 = pave.NONE;
+    var nearest = std.math.inf(f64);
+    for (body.vertices.items, 0..) |v, i| {
+        if (v.tombstone) continue;
+        const d = vec.distance(body.geometry.point(v.point), at);
+        if (d < nearest) {
+            nearest = d;
+            best = p.vertex_of[k][i];
+        }
+    }
+    return best;
+}
+
+test "paves: a vertex is on a face's boundary exactly where it is a pave of the face's edge, the edge read through its merged ends, by a corner merged a zone off or not, gapped or not, either way round, mirrored, turned and far (the audit of 2026-12-18, A2)" {
+    // The face's placement read the top's back edge by its own ends, the paves by the
+    // merged ones: R within reach of the own segment and beyond it of the merged one was
+    // placed on the top's boundary with no pave of the edge, and no touch, and A − B's
+    // void was refused only later, by the solid's fans. Read through the merged ends, R is
+    // a touch of the top there, refused where it pinches A − B (`pinchedAtPoint`)
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for (MERGED_R_Y) |r_y| for (MERGED_GAPS) |gap| for ([_]bool{ false, true }) |with_q| for ([_]*const [3]Vec3{ &MERGED_VOID, &MERGED_CROSSING }) |base| for (test_moves.MOVES, 0..) |move, m| {
+        errdefer std.debug.print("R at y {e}, the corner's gap {e}, Q {}, crossing {}, move {d} ({s})\n", .{ r_y, gap, with_q, base == &MERGED_CROSSING, m, move.name });
+        // On the edge both ways, or by its own segment (within the gap's reach) where Q
+        // does not move its end
+        const on_edge = r_y == -1.5e-5 or (r_y != -3.5e-5 and gap != 0 and !with_q);
+        var a = try gappedBox(gap, &move.affine, &diag);
+        defer a.deinit();
+        var b = try apexes(r_y, base, with_q, &move.affine, &diag);
+        defer b.deinit();
+        for ([2][2]*const Body{ .{ &a, &b }, .{ &b, &a } }, [_]u1{ 0, 1 }) |operands, box_at| {
+            var reached: pave.Stage = .operands;
+            var run_diag = Diagnostics.init(testing.allocator);
+            defer run_diag.deinit();
+            var p = try pave.run(testing.allocator, operands[0], operands[1], tol, .{}, &run_diag, &reached);
+            defer p.deinit();
+            try boundaryIsPaved(&p);
+            // R on the box's top: on its boundary or a touch
+            const r = mergedNear(&p, 1 - box_at, move.affine.point(.{ MERGED_R_X, r_y, 0 }));
+            var bounding = false;
+            for (p.boundary.items) |on| bounding = bounding or (on.vertex == r and on.face.operand == box_at);
+            var touching = false;
+            for (p.touches.items) |t| touching = touching or (t.vertex == r and t.operand == box_at);
+            try testing.expectEqual(on_edge, bounding);
+            try testing.expectEqual(!on_edge, touching);
+        }
+        for ([_]pipeline.Op{ .difference, .@"union", .intersection }) |op| for ([2][2]*const Body{ .{ &a, &b }, .{ &b, &a } }) |operands| {
+            errdefer std.debug.print("{s}, the box first {}\n", .{ @tagName(op), operands[0] == &a });
+            var run_diag = Diagnostics.init(testing.allocator);
+            defer run_diag.deinit();
+            // A − B's void touches the top from inside: pinched; the rest made
+            const pinched = base == &MERGED_VOID and op == .difference and operands[0] == &a;
+            var result = pipeline.boolean(testing.allocator, operands[0], operands[1], op, .{}, &run_diag, null) catch {
+                try testing.expect(pinched);
+                try testing.expectEqual(diagnostics.Code.pinched, run_diag.first().?.code);
+                continue;
+            };
+            defer result.deinit();
+            try testing.expect(!pinched);
+            var made = try check.run(testing.allocator, &result, .geometric);
+            defer made.deinit(testing.allocator);
+            for (made.findings.items) |finding| try testing.expect(finding.severity != .failure);
+        };
+    };
+}
+
+test "paves: a probe against an operand's face reads the face's boundary through its merged ends while the paves are live, where a corner merged from inside the face moves its edge in, mirrored, turned and far (the review of the audit of 2026-12-18, A2)" {
+    // `classify.sameDomain` and `pipeline.lyingOn` place a fragment's sample against the
+    // other operand's face (`planar_faces.placed`): by the face's own vertices the probe was
+    // inside the top, by the merged ones the paves decide by on its boundary, where it says
+    // nothing and the next sample decides
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for (test_moves.MOVES, 0..) |move, m| {
+        errdefer std.debug.print("move {d} ({s})\n", .{ m, move.name });
+        var a = try gappedBox(0, &move.affine, &diag);
+        defer a.deinit();
+        const q = MERGED_Q_INSIDE;
+        var t_in_place = try helpers.tetrahedron(q, vec.add(q, MERGED_Q_BASE[0]), vec.add(q, MERGED_Q_BASE[1]), vec.add(q, MERGED_Q_BASE[2]));
+        defer t_in_place.deinit();
+        var t = try transform.transform(testing.allocator, &t_in_place, &move.affine, .{}, &diag);
+        defer t.deinit();
+        const n = move.affine.vector(.{ 0, 0, 1 });
+        var top: ?types.FaceIndex = null;
+        for (a.faces.items, 0..) |f, i| {
+            if (f.flags.tombstone) continue;
+            const frame = planar_faces.frameOf(&a, types.FaceIndex.of(@intCast(i))).?;
+            if (vec.dot(frame.z, n) > 0.99 and @abs(vec.dot(vec.sub(move.affine.point(.{ 5, -5, 0 }), frame.origin), frame.z)) < 1e-6) top = types.FaceIndex.of(@intCast(i));
+        }
+        const probe = move.affine.point(MERGED_PROBE);
+        var reached: pave.Stage = .operands;
+        var run_diag = Diagnostics.init(testing.allocator);
+        defer run_diag.deinit();
+        var p = try pave.run(testing.allocator, &a, &t, tol, .{}, &run_diag, &reached);
+        defer p.deinit();
+        try testing.expect(p.vertex_of[0][@backingInt(cornerOf(&a, move.affine.point(.{ 0, 0, 0 })))] == p.vertex_of[1][@backingInt(cornerOf(&t, move.affine.point(q)))]);
+        try testing.expectEqual(in_face.Placed.inside, try planar_faces.placed(&a, .own, top.?, probe, 0, tol, &diag));
+        try testing.expectEqual(in_face.Placed.boundary, try planar_faces.placed(&a, p.boundaryOf(0), top.?, probe, 0, tol, &diag));
+    }
+}
+
+/// `body`'s vertex nearest `at`.
+fn cornerOf(body: *const Body, at: Vec3) types.VertexIndex {
+    var best: usize = 0;
+    var nearest = std.math.inf(f64);
+    for (body.vertices.items, 0..) |v, i| {
+        if (v.tombstone) continue;
+        const d = vec.distance(body.geometry.point(v.point), at);
+        if (d < nearest) {
+            nearest = d;
+            best = i;
+        }
+    }
+    return types.VertexIndex.of(@intCast(best));
 }

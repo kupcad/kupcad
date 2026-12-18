@@ -1156,7 +1156,7 @@ fn placed(ring: []const Vec2, p: Vec2, diag: *Diagnostics) !in_face.Placed {
     var size: f64 = @max(@abs(p[0]), @abs(p[1]));
     for (ring) |q| size = @max(size, @max(@abs(q[0]), @abs(q[1])));
     const decide: incidence.Decider = .{ .tol = tol, .scale = size };
-    return in_face.placeWithin(decide, &sheet, types.FaceIndex.of(0), .{ p[0], p[1], 0 }, 0, null, diag);
+    return in_face.placeWithin(decide, .own, &sheet, types.FaceIndex.of(0), .{ p[0], p[1], 0 }, 0, null, diag);
 }
 
 fn samePlaced(a: in_face.Placed, b: in_face.Placed) bool {

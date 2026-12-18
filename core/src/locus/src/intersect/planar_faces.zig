@@ -830,7 +830,7 @@ fn refuseFootAtBoundary(body: *const Body, f: types.FaceIndex, at: At, tol: Tole
     if (at.vertex.body != body or at.vertex.v == .none) return;
     const reach = incidence.reach(tol, at.gap);
     const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{at.p}) };
-    switch (try footVerdict(decide, body, f, at.p, at.gap, null, diag)) {
+    switch (try footVerdict(decide, .own, body, f, at.p, at.gap, null, diag)) {
         .apart => {},
         .same => return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = "a vertex inside a face of the body, and the face's boundary by the vertex's foot on its plane,", .measured = try footDistance(body, f, at.p, null, diag), .threshold = reach }),
         .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(f)), .label = "a vertex inside a face of the body, its foot on the face's plane at the face's boundary or not", .measured = c.measured, .threshold = c.limit }),
@@ -844,11 +844,12 @@ fn refuseFootAtBoundary(body: *const Body, f: types.FaceIndex, at: At, tol: Tole
 /// paves' `featureSize`, the overlap rules' `refuseFootAtBoundary`). By the edges' curves
 /// alone, with no edge gap, a foot the paves would put on a gapped edge was clear of the
 /// boundary here (the audit of 2026-12-14, O3-a's question for the foot). `index`: the
-/// face's edges in trees, when the caller keeps them.
-pub fn footVerdict(decide: incidence.Decider, body: *const Body, f: types.FaceIndex, p: Vec3, gap: f64, index: ?*const face_edges.FaceEdges, diag: *Diagnostics) Error!canonical.Verdict {
+/// face's edges in trees, when the caller keeps them. `read`: how the boundary is read
+/// (`in_face.Boundary`: a boolean's operand through its merged vertices, as its paves).
+pub fn footVerdict(decide: incidence.Decider, read: in_face.Boundary, body: *const Body, f: types.FaceIndex, p: Vec3, gap: f64, index: ?*const face_edges.FaceEdges, diag: *Diagnostics) Error!canonical.Verdict {
     const plane = planeOf(frameOf(body, f) orelse return notPlanar(diag, f));
     const foot = vec.addScaled(p, plane.n, -plane.height(p));
-    return if (index) |i| i.boundaryVerdict(decide, body, foot, gap) else in_face.boundaryVerdict(decide, body, f, foot, gap, diag);
+    return if (index) |i| i.boundaryVerdict(decide, read, body, foot, gap) else in_face.boundaryVerdict(decide, read, body, f, foot, gap, diag);
 }
 
 /// How far the foot of `p` on planar face `f`'s plane lies from the face's boundary's
@@ -1053,7 +1054,7 @@ pub fn placeAt(body: *const Body, f: types.FaceIndex, at: At, tol: Tolerance, ba
 fn placedAt(body: *const Body, f: types.FaceIndex, at: At, tol: Tolerance, diag: *Diagnostics) Error!in_face.Placed {
     if (try at.vertex.bounds(body, f, diag)) return .boundary;
     if (try at.ends[0].endsAnEdgeOf(at.ends[1], body, f, diag)) return .boundary;
-    return placed(body, f, at.p, at.gap, tol, diag);
+    return placed(body, .own, f, at.p, at.gap, tol, diag);
 }
 
 /// A place in face `f` (`placed`'s), at its boundary to rounding refused (`at_tolerance`,
@@ -1075,7 +1076,7 @@ fn settled(at: in_face.Placed, f: types.FaceIndex, diag: *Diagnostics) Error!in_
 /// rounded into the band, read as overlapping itself where in place it did not, and was
 /// called invalid (the solids oracle's moved results on 9015ab26, dt and dy, 2026-11-26).
 pub fn place(body: *const Body, f: types.FaceIndex, p: Vec3, gap: f64, tol: Tolerance, diag: *Diagnostics) Error!in_face.Place {
-    return settled(try placed(body, f, p, gap, tol, diag), f, diag);
+    return settled(try placed(body, .own, f, p, gap, tol, diag), f, diag);
 }
 
 /// `place`'s decision, at the boundary to rounding answered (`at_tolerance`), not refused:
@@ -1086,10 +1087,14 @@ pub fn place(body: *const Body, f: types.FaceIndex, p: Vec3, gap: f64, tol: Tole
 /// refused a union in place that was made mirrored, where no sample lay there
 /// (`boolean/classify.zig`'s `sameDomain`; the nightly's locus_solids on 61054773, ec); and
 /// the fragment rule's sample over a face of its own operand (`boolean/pipeline.zig`'s
-/// `lyingOn`, eo).
-pub fn placed(body: *const Body, f: types.FaceIndex, p: Vec3, gap: f64, tol: Tolerance, diag: *Diagnostics) Error!in_face.Placed {
+/// `lyingOn`, eo). `read`: how the face's boundary is read (`in_face.Boundary`): a body
+/// that exists by its own vertices (`.own`, the overlap rules), a boolean's operand while
+/// its paves are live through their merged vertices (`pave.Paves.boundaryOf`: `sameDomain`
+/// and `lyingOn` ask a sample against the other operand's face as the paves would place
+/// it, the audit of 2026-12-18, A2).
+pub fn placed(body: *const Body, read: in_face.Boundary, f: types.FaceIndex, p: Vec3, gap: f64, tol: Tolerance, diag: *Diagnostics) Error!in_face.Placed {
     const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{p}) };
-    return in_face.placeWithin(decide, body, f, p, gap, null, diag);
+    return in_face.placeWithin(decide, read, body, f, p, gap, null, diag);
 }
 
 /// Whether `p`, reaching `gap` beyond the tolerance (its vertex's, 0 for a point that is

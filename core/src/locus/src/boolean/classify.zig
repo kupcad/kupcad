@@ -409,7 +409,9 @@ const Seams = struct {
     }
 
     /// Face `g` of operand `k`'s edges in trees when it has many, reaching as far as a
-    /// placement asks (the tolerance, a gap of the zone at most, D27's band).
+    /// placement asks (the tolerance, a point's gap and an edge's of the zone at most each,
+    /// the zone an edge's merged ends lie within of its own, `Paves.boundaryOf`, and D27's
+    /// band).
     fn edgesOf(self: *Seams, allocator: std.mem.Allocator, paves: *const Paves, k: u1, g: types.FaceIndex, diag: *Diagnostics) Error!?*const face_edges.FaceEdges {
         const entry = try self.indexed.getOrPut(allocator, .{ .operand = k, .face = @backingInt(g) });
         if (!entry.found_existing) {
@@ -421,7 +423,7 @@ const Seams = struct {
                 var it = traverse.Coedges.init(body, l);
                 while (it.next() catch return corrupt(diag)) |_| count += 1;
             }
-            if (count >= face_edges.INDEXED_AT_LEAST) entry.value_ptr.* = try face_edges.FaceEdges.build(allocator, body, g, paves.tol.xsect + 2 * paves.tol.zone + paves.decide.band(), diag);
+            if (count >= face_edges.INDEXED_AT_LEAST) entry.value_ptr.* = try face_edges.FaceEdges.build(allocator, body, g, paves.tol.xsect + 3 * paves.tol.zone + paves.decide.band(), diag);
         }
         return if (entry.value_ptr.*) |*index| index else null;
     }
@@ -557,7 +559,7 @@ fn pieceSide(allocator: std.mem.Allocator, paves: *const Paves, seams: *Seams, f
             if (@abs(across) <= SIDE_ROUNDING) return null;
             const at: Reading = .{ .middle = vec.lerp(paves.point(x), paves.point(y), 0.5), .gap = @max(paves.gaps.items[x], paves.gaps.items[y]), .into = leave.into };
             const edges = try seams.edgesOf(allocator, paves, other, g, diag);
-            const clear = leave.clear and try in_face.placeWithin(paves.decide, body, g, at.middle, at.gap, edges, diag) == .inside and
+            const clear = leave.clear and try in_face.placeWithin(paves.decide, paves.boundaryOf(other), body, g, at.middle, at.gap, edges, diag) == .inside and
                 try departs(allocator, paves, seams, fragments, i, other, g, n_g, at, across, diag);
             return .{ .class = faceSide(paves, fragments, i, body, g, n_g, across), .clear = clear };
         },
@@ -607,7 +609,7 @@ fn departs(allocator: std.mem.Allocator, paves: *const Paves, seams: *Seams, fra
     const origin = planar_faces.frameOf(body, g).?.origin;
     const foot = vec.addScaled(q, n_g, -vec.dot(vec.sub(q, origin), n_g));
     const edges = try seams.edgesOf(allocator, paves, other, g, diag);
-    return try in_face.placeWithin(paves.decide, body, g, foot, at.gap, edges, diag) == .inside and fragmentHolds(paves, fragments, i, q);
+    return try in_face.placeWithin(paves.decide, paves.boundaryOf(other), body, g, foot, at.gap, edges, diag) == .inside and fragmentHolds(paves, fragments, i, q);
 }
 
 /// Whether point `q`, on the plane of fragment `i`'s face, lies in the fragment: inside
@@ -1130,6 +1132,9 @@ pub fn piecesOf(allocator: std.mem.Allocator, fragments: *const Fragments, i: us
 /// box's plane, on its boundary, but 2.007e-5 from it where it was, past the tolerance, and
 /// inside by the loops' chord, so the strip, rightly outside the box's side in both
 /// imprints, was refused (`imprint_unmatched`; the locus_solids session on 86fb10ff, hg).
+/// The partner's boundary is read through its edges' merged ends, as the paves read it
+/// (`Paves.boundaryOf`; the review of the audit of 2026-12-18, A2): by its own vertices a
+/// sample the paves would put on the boundary, which says nothing, read inside and decided.
 pub fn sameDomain(paves: *const Paves, body: *const Body, f: types.FaceIndex, other: usize, samples: []const Vec3, partners: []const u32, diag: *Diagnostics) Error!?Classified {
     for (samples) |p| {
         var on_a_boundary = false;
@@ -1137,7 +1142,7 @@ pub fn sameDomain(paves: *const Paves, body: *const Body, f: types.FaceIndex, ot
             const face_g = types.FaceIndex.of(g);
             const frame = planar_faces.frameOf(paves.operands[other], face_g).?;
             const foot = vec.addScaled(p, frame.z, -vec.dot(vec.sub(p, frame.origin), frame.z));
-            switch (try planar_faces.placed(paves.operands[other], face_g, foot, 0, paves.tol, diag)) {
+            switch (try planar_faces.placed(paves.operands[other], paves.boundaryOf(other), face_g, foot, 0, paves.tol, diag)) {
                 .outside => continue,
                 .boundary, .at_tolerance => {
                     on_a_boundary = true;
