@@ -1666,3 +1666,44 @@ test "refuseInvalid: an edge too short among simplification's slivers is refused
     // Not recorded, the same
     try testing.expectError(error.NotValid, pipeline.refuseInvalid(talloc.allocator(), &body, .geometric, &.{}, &diag));
 }
+
+test "refuseInvalid: of two edges too short, the one not among simplification's slivers is refused NotValid though a recorded one is stored first (find ko's review)" {
+    // A unit square with its corner chamfered 1e-5 back along each side, extruded 1: the
+    // chamfer's edges, bottom and top, 1.4e-5 long, made at a zone of 1e-7 and read at
+    // 1e-5, are the checker's only failures, both `edge_too_short` (their vertices past
+    // the zone apart, the chamfer's face wider than a sliver). Only the first stored
+    // recorded, the second is the body's fault: refused first (`refuseInvalid`'s fault pass)
+    // and kept, as `Refusals.add` keeps the first of one code, never the sliver's
+    // `TooSmallEdge` in its place. Both recorded, the refusal is by design.
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const cut = 1e-5;
+    var outline = try primitives.polygon(talloc.allocator(), Tolerance.fromZone(1e-7), &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 - cut }, .{ 1 - cut, 1 }, .{ 0, 1 } }, &diag);
+    defer outline.deinit();
+    var body = try sweep.extrude(talloc.allocator(), &outline, .{ 0, 0, 1 }, .{}, &diag);
+    defer body.deinit();
+    body.tol = tol;
+    var checked = try check.run(talloc.allocator(), &body, .geometric);
+    defer checked.deinit(talloc.allocator());
+    var short: [2]u32 = undefined;
+    var n: usize = 0;
+    for (checked.findings.items) |g| if (g.severity == .failure) {
+        try testing.expectEqual(diagnostics.Code.edge_too_short, g.code);
+        try testing.expectEqual(diagnostics.EntityKind.edge, g.entity.kind);
+        try testing.expect(n < short.len);
+        short[n] = g.entity.index;
+        n += 1;
+    };
+    try testing.expectEqual(short.len, n);
+    std.mem.sort(u32, &short, {}, std.sort.asc(u32));
+    try testing.expectError(error.NotValid, pipeline.refuseInvalid(talloc.allocator(), &body, .geometric, short[0..1], &diag));
+    const found = diag.first().?;
+    try testing.expectEqual(diagnostics.Code.edge_too_short, found.code);
+    try testing.expectEqual(diagnostics.EntityKind.edge, found.entity.kind);
+    try testing.expectEqual(short[1], found.entity.index);
+    diag.clear();
+    // Both recorded, by design
+    try testing.expectError(error.TooSmallEdge, pipeline.refuseInvalid(talloc.allocator(), &body, .geometric, &short, &diag));
+}
