@@ -508,14 +508,22 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
     // cf0456b6, fo). Planes parallel within the angular tolerance have no line of their own
     // (their normals' cross product is noise), and what the rules find of such faces is
     // their distance (`nearest`), so their marks keep the exact order, each a place of its
-    // own but marks at one position along the line exactly, which are one place, each pair
+    // own but marks at one position along the line to rounding, which are one place with
+    // every mark at one position with any of them (`canonical.tieToRounding`'s band, the
+    // same wherever the model lies and wider than the positions' rounding there; a
+    // place's first anchoring it would group a run of marks closer than the band but
+    // longer than it from its one end, which a turn of the line's sign turns over), each pair
     // of its marks asked and each of its marks with each of the next place's: the points' own order (`pointBefore`, x
     // first) broke such a tie, and a mirror turns it over. Two faces 2e-5 apart at 1e-9
     // rad, folded on their shared edges and lying on each other, had two corners at one
     // height along the line, and the one put second was paired with the corner above, a
     // gap across both faces in place, along the shared edge mirrored (`faces_intersect` in
     // place, nothing mirrored: a union refused in place and made mirrored, the locus_solids
-    // session on 89c84233, kp). A pair at the angle to rounding is refused only where the
+    // session on 89c84233, kp). At one position exactly, the noise of the dot along the line
+    // under a general turn and a shift 3e5 out made or broke the tie, and the same model
+    // moved whole met across both in 107 frames of 180 and not in 73 (the audit of kp's
+    // fix, B1). Below about 1e-8 rad between the planes the noise of the line's direction
+    // outweighs the band, which only every pair asked removes (M5's item from kp). A pair at the angle to rounding is refused only where the
     // pieces hang on it, a pair of marks in both faces asked one way and not the other
     // (`Along.places`, fz)
     var starts: std.ArrayList(usize) = .empty;
@@ -524,9 +532,15 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
     var places: usize = points.len;
     if (tol.parallel(frame_a.z, frame_b.z)) {
         places = 0;
+        var before: f64 = undefined;
         for (points, 0..) |m, i| {
-            // Sorted by `alongBefore`, ties are neighbours
-            if (i > 0 and vec.dot(m.p, along) == vec.dot(points[i - 1].p, along)) continue;
+            // Sorted by `alongBefore`, the exact position first: a mark at the one before
+            // it to rounding is at its place, every pair at one position to rounding then
+            // in one place (their closure, as `Along.places`), the same with the line
+            // turned over
+            const at = vec.dot(m.p, along);
+            defer before = at;
+            if (i > 0 and canonical.tieToRounding(tol, at, before)) continue;
             starts.items[places] = i;
             places += 1;
         }
