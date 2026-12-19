@@ -408,20 +408,26 @@ pub const Quickhull = struct {
     /// roof's ridge the zone from its line was refused at the band as a corner and made
     /// without it as a point passed by: what the hull was hung on which points its first
     /// tetrahedron took, the model turned a quarter about z or not (2026-12-09). Of a
-    /// distance the zone to rounding, remembered (`shaped_at_band`). Points asked in
-    /// their order, the same in every placement.
+    /// distance the zone to rounding, remembered (`shaped_at_band`). The faces a point lies
+    /// over are those it is seen from (`seenFrom`, exact), as the round it starts has them,
+    /// its distance from the hull the least from those (the hull's nearest point lies on a
+    /// face it is over): by the sign of its rounded height, a point 6e-6 off the hull's
+    /// edge, 2.2e-16 over a face by rounding and exactly under it, was measured from that
+    /// face alone, more than the zone, an eye; the face, not seen from it, was replaced
+    /// all the same, and the triangle across the horizon from it faced inward, a face of
+    /// the hull wound backwards (find ks, 2026-12-19). Points asked in their order, the
+    /// same in every placement.
     fn passedOutside(self: *Quickhull) error{OutOfMemory}!?u32 {
         var it = self.near.iterator(.{});
         while (it.next()) |i| {
             if (self.corner.isSet(i)) continue;
             const p = self.points[i];
             var over: ?u32 = null;
-            var most: f64 = 0;
+            var most = -std.math.inf(f64);
             var nearest = std.math.inf(f64);
             for (self.faces.items, 0..) |f, fi| {
-                if (f.disabled) continue;
+                if (f.disabled or !self.seenFrom(@intCast(fi), p)) continue;
                 const h = self.heightCmp(@intCast(fi), p).measured;
-                if (h <= 0) continue;
                 const c = self.cornersOf(@intCast(fi));
                 nearest = @min(nearest, vec.distance(p, query_distance.closestOnTriangle(p, .{ self.points[c[0]], self.points[c[1]], self.points[c[2]] })));
                 if (h > most) {

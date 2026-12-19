@@ -535,3 +535,116 @@ fn nearHull(spacing: [2]f64, way: Vec3, order: [3]usize, leading: bool, move: *c
     for (made.vertices.items, 0..) |v, i| if (!v.tombstone) try points.append(talloc.allocator(), made.point(.of(i)));
     return .{ .points = try points.toOwnedSlice(talloc.allocator()) };
 }
+/// The union's 18 vertices and a point beyond them, of the edge matrix's "box at an edge off
+/// its top's plane" case 51948628d58d (zone 1e-4), whose hull was a face wound backwards
+/// (find ks, 2026-12-19): points 4 and 5 lie 6.3e-6 off the line of points 3 and 0, on an
+/// edge of the hull. Quickhull passed them by, then asked them again (`passedOutside`) by
+/// the sign of their rounded height over each face: 2.2e-16 over a face they lie exactly
+/// under, their distance from the hull measured from that face alone, more than the zone,
+/// they were eyes; the face, not seen from them, was replaced all the same, and the
+/// triangle of 5, the far point and 4 faced inward. They are passed by now, 13 corners.
+const KS_TOL = Tolerance.fromZone(1e-4);
+const KS = [_]Vec3{
+    .{ @bitCast(@as(u64, 0x4008000a7c5ac4f2)), @bitCast(@as(u64, 0x4010020c49ba5e35)), @bitCast(@as(u64, 0x3fffffeb074a771d)) }, // 3.000020000000057 4.002 1.99998 zone 1e-4
+    .{ @bitCast(@as(u64, 0x400bffdb4cc250f2)), @bitCast(@as(u64, 0x40080476f2a5a469)), @bitCast(@as(u64, 0x3ff000a7c5ac471b)) }, // 3.499930000000057 3.0021799999999996 1.00016 zone 1e-4
+    .{ @bitCast(@as(u64, 0x3ffffe9b7bf1e9e7)), @bitCast(@as(u64, 0x40040447c30d306a)), @bitCast(@as(u64, 0x3ff000a7c5ac471b)) }, // 1.999660000000057 2.50209 1.00016 zone 1e-4
+    .{ @bitCast(@as(u64, 0x3ef4f8b589e368f1)), @bitCast(@as(u64, 0x400804189374bc6a)), @bitCast(@as(u64, 0x3fffffeb074a771d)) }, // 0.00002000000005684342 3.002 1.99998 zone 1e-4
+    .{ @bitCast(@as(u64, 0x3ff0692db3da6e7e)), @bitCast(@as(u64, 0x400ac0475d5037d9)), @bitCast(@as(u64, 0x3fffffeb074a771d)) }, // 1.0256783509748 3.343886116991581 1.99998 zone 1e-4
+    .{ @bitCast(@as(u64, 0x3fff96fc3d90a548)), @bitCast(@as(u64, 0x400d47e9c99940fb)), @bitCast(@as(u64, 0x3fffffeb074a771d)) }, // 1.9743616490253135 3.660113883008419 1.99998 zone 1e-4
+    .{ @bitCast(@as(u64, 0x3ff00014f8b589e3)), @bitCast(@as(u64, 0x3ff0083126e978d5)), @bitCast(@as(u64, 0x3fefffd60e94ee39)) }, // 1.0000200000000568 1.002 0.99998 zone 1e-4
+    .{ @bitCast(@as(u64, 0x4009ffc3b4f616f2)), @bitCast(@as(u64, 0x3ff807d2c7b890d5)), @bitCast(@as(u64, 0x3ff000a7c5ac471c)) }, // 3.2498850000000568 1.5019099999999999 1.0001600000000002 zone 1e-4
+    .{ @bitCast(@as(u64, 0x4003ffc3b4f616f2)), @bitCast(@as(u64, 0x3ff007d2c7b890d4)), @bitCast(@as(u64, 0x40000053e2d6238e)) }, // 2.4998850000000568 1.0019099999999996 2.00016 zone 1e-4
+    .{ @bitCast(@as(u64, 0x3ff00014f8b589e3)), @bitCast(@as(u64, 0x3fe56539cee711aa)), @bitCast(@as(u64, 0x40000053e2d6238e)) }, // 1.0000200000000568 0.6686066666666666 2.00016 zone 1e-4
+    .{ @bitCast(@as(u64, 0x4007ffdb4cc250f2)), @bitCast(@as(u64, 0x3ff80801f75104d4)), @bitCast(@as(u64, 0x40000053e2d6238e)) }, // 2.999930000000057 1.5019549999999997 2.00016 zone 1e-4
+    .{ @bitCast(@as(u64, 0x400bffdb4cc250f2)), @bitCast(@as(u64, 0x3ffc0801f75104d4)), @bitCast(@as(u64, 0x3ff000a7c5ac471c)) }, // 3.499930000000057 1.7519549999999997 1.0001600000000002 zone 1e-4
+    .{ @bitCast(@as(u64, 0x400253208b115bc6)), @bitCast(@as(u64, 0x4005b10284be2596)), @bitCast(@as(u64, 0x3fffffeb074a771d)) }, // 2.2905894150421515 2.7114305849579052 1.99998 zone 1e-4
+    .{ @bitCast(@as(u64, 0x3ff578728c6c80c2)), @bitCast(@as(u64, 0x4003296018751c74)), @bitCast(@as(u64, 0x3fffffeb074a771d)) }, // 1.341906116991638 2.3952028189410672 1.99998 zone 1e-4
+    .{ @bitCast(@as(u64, 0x3ff578728c6c80c2)), @bitCast(@as(u64, 0x4003296018751c74)), @bitCast(@as(u64, 0x4008000000000000)) }, // 1.341906116991638 2.3952028189410672 3 zone 1e-4
+    .{ @bitCast(@as(u64, 0x400253208b115bc6)), @bitCast(@as(u64, 0x4005b10284be2596)), @bitCast(@as(u64, 0x4008000000000000)) }, // 2.2905894150421515 2.7114305849579052 3 zone 1e-4
+    .{ @bitCast(@as(u64, 0x3fff96fc3d90a548)), @bitCast(@as(u64, 0x400d47e9c99940fb)), @bitCast(@as(u64, 0x4008000000000000)) }, // 1.9743616490253135 3.660113883008419 3 zone 1e-4
+    .{ @bitCast(@as(u64, 0x3ff0692db3da6e7e)), @bitCast(@as(u64, 0x400ac0475d5037d9)), @bitCast(@as(u64, 0x4008000000000000)) }, // 1.0256783509748 3.343886116991581 3 zone 1e-4
+    .{ @bitCast(@as(u64, 0x40117fe7c06e19f9)), @bitCast(@as(u64, 0x4013820663c74fb5)), @bitCast(@as(u64, 0x400efff43419e300)) }, // 4.374907500000057 4.8769775 3.8749775 zone 1e-4
+};
+/// The points of `KS` on the edge of the hull, nudged by the family.
+const KS_ON_EDGE = [_]usize{ 4, 5 };
+/// How far the family nudges them, in ulps of each coordinate, toward +∞ or −∞.
+const KS_NUDGES = [_]i32{ -4, -1, 0, 1, 4 };
+/// The orders the family lists the points in: as given, reversed, the edge's points
+/// first, and every seventh point (19 is prime).
+const KS_ORDERS = 4;
+
+/// What a hull of `ksHull`'s gave: its refusal's code, or its counts.
+const KsOutcome = struct {
+    code: ?diagnostics.Code = null,
+    vertices: usize = 0,
+    edges: usize = 0,
+    faces: usize = 0,
+};
+
+/// The hull of `pts` at `KS_TOL`: refused cleanly (`Degenerate`, a code), or made valid
+/// and convex, holding every point.
+fn ksHull(pts: []const Vec3) !KsOutcome {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var made = hull.hull(talloc.allocator(), KS_TOL, pts, &diag) catch |err| switch (err) {
+        error.Degenerate => return .{ .code = diag.first().?.code },
+        else => return err,
+    };
+    defer made.deinit();
+    var report = try check.run(talloc.allocator(), &made, .geometric);
+    defer report.deinit(talloc.allocator());
+    try testing.expect(report.ok());
+    for (made.faces.items) |f| {
+        const plane = made.geometry.planes.items[f.surface.index];
+        const outward = plane.outward(f.same_sense);
+        for (pts) |p| try testing.expect(vec.dot(vec.sub(p, plane.frame.origin), outward) <= KS_TOL.zone);
+    }
+    const c = made.counts();
+    return .{ .vertices = c.vertices, .edges = c.edges, .faces = c.faces };
+}
+
+/// `KS` with the edge's points nudged `ulps` along every coordinate, the second the other
+/// way, moved by `move` and listed in order `order`.
+fn ksPoints(ulps: i32, move: *const Affine, order: usize) [KS.len]Vec3 {
+    var nudged = KS;
+    for (KS_ON_EDGE, 0..) |k, j| for (&nudged[k]) |*c| {
+        const n = if (j == 0) ulps else -ulps;
+        for (0..@abs(n)) |_| c.* = std.math.nextAfter(f64, c.*, if (n > 0) std.math.inf(f64) else -std.math.inf(f64));
+    };
+    var pts: [KS.len]Vec3 = undefined;
+    for (&pts, 0..) |*p, i| {
+        const from = switch (order) {
+            0 => i,
+            1 => KS.len - 1 - i,
+            2 => if (i < KS_ON_EDGE.len) KS_ON_EDGE[i] else blk: {
+                // The rest in their order, the edge's points passed over
+                var r = i - KS_ON_EDGE.len;
+                for (KS_ON_EDGE) |k| {
+                    if (r >= k) r += 1;
+                }
+                break :blk r;
+            },
+            else => (7 * i) % KS.len,
+        };
+        p.* = move.point(nudged[from]);
+    }
+    return pts;
+}
+
+test "hull: points on a hull's edge within the zone of its line, over a face by rounding and exactly under it, are passed by, not eyes replacing that face, nudged, mirrored, turned, far and in every order" {
+    talloc.begin();
+    defer talloc.end();
+    // The find itself: the hull made, the edge's points passed by
+    try testing.expectEqual(KsOutcome{ .vertices = 13, .edges = 29, .faces = 18 }, try ksHull(&KS));
+    for (KS_NUDGES) |ulps| {
+        var placed: [moves.MOVES.len]?KsOutcome = @splat(null);
+        for (moves.MOVES, 0..) |move, m| for (0..KS_ORDERS) |order| {
+            errdefer std.debug.print("{d} ulps, {s}, order {d}\n", .{ ulps, move.name, order });
+            const pts = ksPoints(ulps, &move.affine, order);
+            const got = try ksHull(&pts);
+            // One outcome in every order, and moved as in place
+            if (placed[m]) |o| try testing.expectEqual(o, got) else placed[m] = got;
+            try testing.expectEqual(placed[0].?, got);
+        };
+    }
+}
