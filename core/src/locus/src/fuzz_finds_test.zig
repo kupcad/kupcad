@@ -12296,3 +12296,148 @@ test "Fuzz solids: find kp's folded faces with a run of corners closer along the
         }
     }
 }
+
+/// Find kt's chain (the locus_solids session on 5b18f1fc, run 167733), as the solids fuzzer
+/// drew it: two boxes, nudged, and the hull of `KT_HULL` scaled (2, 1, 2), nudged, joined;
+/// then the box `KT_BOX` turned 1e-9 rad about x, moved 1 down and nudged.
+const KT_FIRST = [2]vec.Vec3{ .{ 0, 2, 3 }, .{ 4, 3, 4 } };
+const KT_FIRST_NUDGE: vec.Vec3 = .{ -1e-5, -5e-6, -1e-5 };
+const KT_SECOND = [2]vec.Vec3{ .{ 2, 3, 2 }, .{ 3, 4, 3 } };
+const KT_SECOND_NUDGE: vec.Vec3 = .{ 1.9999999943156583e-5, 0, -1.9999999943156583e-5 };
+const KT_HULL = [_]vec.Vec3{ .{ 3, 2, 4 }, .{ 1, 4, 0 }, .{ 2, 1, 2 }, .{ 1, 4, 3 }, .{ 3, 2, 2 }, .{ 1, 4, 1 }, .{ 0, 1, 1 }, .{ 0, 2, 2 } };
+const KT_HULL_SCALE: vec.Vec3 = .{ 2, 1, 2 };
+const KT_HULL_NUDGE: vec.Vec3 = .{ 5e-6, 2e-3, -2.000000011368684e-5 };
+const KT_BOX = [2]vec.Vec3{ .{ 0, 2, 0 }, .{ 4, 4, 4 } };
+const KT_BOX_TURN = 1e-9;
+const KT_BOX_MOVE: vec.Vec3 = .{ 0, 0, -1 };
+const KT_BOX_NUDGE: vec.Vec3 = .{ 1.9999999943156583e-5, -2.000000005684342e-5, 0 };
+/// The seeds find kt's last step is renumbered by: its operands stored in other orders.
+const KT_RENUMBER_SEEDS = [_]u64{ 1, 2, 3, 4, 5, 6, 7, 8 };
+/// What find kt's last union, intersection and difference are (null: made).
+const KT_MADE = [oracle.OPS.len]?diagnostics.Code{ null, null, null };
+const KT_NEAR = [oracle.OPS.len]?diagnostics.Code{ .below_feature_size, .below_feature_size, .below_feature_size };
+const KT_SHORT = [oracle.OPS.len]?diagnostics.Code{ .edge_too_short, .edge_too_short, .edge_too_short };
+/// A case of find kt's family: the last box shifted `shift` past its nudge, and what the
+/// step is in place.
+const KtCase = struct { shift: vec.Vec3, refused: [oracle.OPS.len]?diagnostics.Code };
+/// The last box's faces moved a few tenths of the tolerance about the find's: its side
+/// in y, where the vertex the two chains share lies, toward and away from the first box's
+/// side 5e-6 beside it; its top and its end in x a hair.
+const KT_CASES = [_]KtCase{
+    .{ .shift = .{ 0, 0, 0 }, .refused = KT_MADE },
+    .{ .shift = .{ 0, -5e-6, 0 }, .refused = KT_NEAR },
+    .{ .shift = .{ 0, -3e-6, 0 }, .refused = KT_SHORT },
+    .{ .shift = .{ 0, -1e-6, 0 }, .refused = KT_MADE },
+    .{ .shift = .{ 0, 3e-6, 0 }, .refused = KT_MADE },
+    .{ .shift = .{ 0, 5e-6, 0 }, .refused = KT_MADE },
+    .{ .shift = .{ 0, 0, 1e-6 }, .refused = KT_MADE },
+    .{ .shift = .{ 0, 0, -1e-6 }, .refused = KT_NEAR },
+    .{ .shift = .{ 1e-6, 0, 0 }, .refused = KT_MADE },
+};
+
+/// Find kt's chain, every solid moved by `move` first, the last box shifted `shift` past its
+/// nudge: the boxes ∪ the hull, made and sound, and the last box. The caller frees both.
+fn ktOperands(shift: vec.Vec3, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    var first_shape = try boxFrom(KT_FIRST[0], KT_FIRST[1], tol, diag);
+    defer first_shape.deinit();
+    var second_shape = try boxFrom(KT_SECOND[0], KT_SECOND[1], tol, diag);
+    defer second_shape.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &KT_HULL, diag);
+    defer hull_shape.deinit();
+    var box_shape = try boxFrom(KT_BOX[0], KT_BOX[1], tol, diag);
+    defer box_shape.deinit();
+    var placed: [4]Body = undefined;
+    var count: usize = 0;
+    defer for (placed[0..count]) |*body| body.deinit();
+    placed[0] = try placedAbout(&first_shape, vec.X3, 0, vec.ZERO3, KT_FIRST_NUDGE, diag);
+    count += 1;
+    placed[1] = try placedAbout(&second_shape, vec.X3, 0, vec.ZERO3, KT_SECOND_NUDGE, diag);
+    count += 1;
+    placed[2] = try placedScaled(&hull_shape, vec.X3, 0, KT_HULL_SCALE, vec.ZERO3, KT_HULL_NUDGE, diag);
+    count += 1;
+    placed[3] = try placedAbout(&box_shape, vec.X3, KT_BOX_TURN, KT_BOX_MOVE, vec.add(KT_BOX_NUDGE, shift), diag);
+    count += 1;
+    var moved: [4]Body = undefined;
+    var moved_count: usize = 0;
+    defer for (moved[0..moved_count]) |*body| body.deinit();
+    for (&placed, &moved) |*body, *out| {
+        out.* = try transform.transform(talloc.allocator(), body, move, .{}, diag);
+        moved_count += 1;
+    }
+    var boxes = try solid_boolean.tests.sound(&moved[0], &moved[1], .@"union");
+    defer boxes.deinit();
+    var joined = try solid_boolean.tests.sound(&boxes, &moved[2], .@"union");
+    errdefer joined.deinit();
+    return .{ joined, try moved[3].clone(talloc.allocator()) };
+}
+
+/// The step of `a` and `b`: its outcomes either way round and renumbered
+/// (`expectStepRenumbered`), and each result made again from the operands renumbered by
+/// each of `KT_RENUMBER_SEEDS` alike to its rounding (`oracle.expectRenumbered`: the same
+/// counts, vertices, area and volume).
+fn expectKtStep(a: *const Body, b: *const Body, diag: *Diagnostics) ![oracle.OPS.len]BooleanOutcome {
+    const outcomes = try expectStepRenumbered(a, b, diag);
+    var results: [oracle.OPS.len]Body = undefined;
+    var made: usize = 0;
+    defer for (results[0..made]) |*r| r.deinit();
+    var refused: ?diagnostics.Code = null;
+    for (oracle.OPS) |op| {
+        var op_diag = Diagnostics.init(talloc.allocator());
+        defer op_diag.deinit();
+        results[made] = solid_boolean.pipeline.boolean(talloc.allocator(), a, b, op, .{}, &op_diag, null) catch |err| {
+            try oracle.clean(err);
+            refused = op_diag.first().?.code;
+            break;
+        };
+        made += 1;
+    }
+    for (KT_RENUMBER_SEEDS) |seed| try oracle.expectRenumbered(a, b, results[0..made], refused, seed);
+    return outcomes;
+}
+
+test "Fuzz solids: two chains of edges ending at one vertex, one's join raising that vertex's gap, join alike renumbered (find kt)" {
+    // (box ∪ box) ∪ hull, then ∪ box turned 1e-9 rad: in the last union two chains of
+    // collinear edges ended at one vertex. Joining one covered its edge again and raised
+    // that vertex's gap to 4e-6; the other, a hull's piece 4.4e-3 long and a section 3.72
+    // long, decided after it, read the vertex's reach 2.4e-5 and the short piece's line,
+    // 2.01e-5 off it, held: two records, a tie, the line through the run's ends. Decided
+    // before it (renumbered), the reach was 2e-5, the short line apart, and the run took the
+    // section's line, 1.2e-8 from the other; the area moved 1.5e-8. Every chain of a pass is
+    // decided before any is joined (`simplify.joinEdges`): the same either way, in place
+    // and in every frame
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+    for (MOVES, 0..) |move, m| {
+        errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+        var solids = try ktOperands(vec.ZERO3, &move, &diag);
+        defer for (&solids) |*body| body.deinit();
+        outcomes[m] = try expectKtStep(&solids[0], &solids[1], &diag);
+    }
+    try expectMovedAlike(&outcomes);
+    try expectKoOutcomes(KT_MADE, &outcomes[0]);
+}
+
+test "Fuzz solids: find kt's last box a few tenths of the tolerance toward, away from and along the first box's side and the hull's edge, its step renumbered alike in every frame (find kt's family)" {
+    // Find kt's family: the last box of each of `KT_CASES`, every solid moved by each of
+    // the moves first, the step either way round and renumbered (`expectKtStep`); mirrored
+    // and far as in place, turned made alike or refused; in place, as recorded
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KT_CASES) |case| {
+        errdefer std.debug.print("the last box shifted {any}\n", .{case.shift});
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var solids = try ktOperands(case.shift, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            outcomes[m] = try expectKtStep(&solids[0], &solids[1], &diag);
+        }
+        try expectMovedAlike(&outcomes);
+        try expectKoOutcomes(case.refused, &outcomes[0]);
+    }
+}
