@@ -92,6 +92,24 @@ pub fn segmentFoot(p0: Vec3, p1: Vec3, q: Vec3) Vec3 {
     return vec.scale(vec.add(footFrom(p0, p1, q), footFrom(p1, p0, q)), 0.5);
 }
 
+/// Where the segment between `p0` and `p1` crosses a plane, `h0` and `h1` their signed
+/// heights over it (of opposite signs): interpolated from the end nearer the plane, and
+/// from both, their crossings' middle, where the two are as near (`segmentFoot`'s
+/// reference: the heights that choose it are the same to the last bit whichever end the
+/// segment starts at, mirrored or turned). From the end given first the point rounded with
+/// the edge's direction: a wall's upright edge 2.5 long crossing a hull's face put the
+/// crossing 2 ulps apart in z as the edge ran up or down, a section's line through it and
+/// a vertex 5e-5 across the wall carried that 1.8e-11 to a run 1.75 long, and the chain's
+/// area moved 9.4e-12 with its operands renumbered (find kr, the locus_solids session on
+/// 9b422198). From the nearer end the lever is at most a half.
+pub fn planeCrossing(p0: Vec3, h0: f64, p1: Vec3, h1: f64) Vec3 {
+    const a0 = @abs(h0);
+    const a1 = @abs(h1);
+    if (a0 < a1) return vec.lerp(p0, p1, h0 / (h0 - h1));
+    if (a1 < a0) return vec.lerp(p1, p0, h1 / (h1 - h0));
+    return vec.scale(vec.add(vec.lerp(p0, p1, h0 / (h0 - h1)), vec.lerp(p1, p0, h1 / (h1 - h0))), 0.5);
+}
+
 /// The foot of `q` on the segment from `from` to `to`, measured from `from`.
 fn footFrom(from: Vec3, to: Vec3, q: Vec3) Vec3 {
     const d = vec.sub(to, from);

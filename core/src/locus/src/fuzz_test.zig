@@ -4003,6 +4003,14 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // from its corners: the face moved 0.04 in volume and the report said 0.004, its
         // corners read and not its own plane under them (`pipeline.fragmentShift`)
         "solids 0 3 4 0 3 3 4 2 1 1 8 4 2 3 1 0 2 4 2 4 0 4 0 0 7 1 8 2 1 4 0 3 2 0 4 0 4 1 4 0 0 8 1 3 0 1 2 0 1 0 2 4 2 4 3 4 2 1 12 4 1 10 0",
+        // kr (the locus_solids session on 9b422198, run 95900, the renumbered oracle):
+        // (gapped wall turned 1e-9 ∩ gapped wall) ∪ hull turned 0.3 ∪ gapped wall; the
+        // first wall's upright edge, 2.5 long, crossing the hull's face 2 ulps apart in z as
+        // it ran up or down, the section through that crossing and a vertex 5e-5 across the
+        // wall the line of a run 1.75 long, its ends 1.8e-11 apart and the area 9.4e-12
+        // apart renumbered (an edge's crossing of a plane from its end nearer the plane,
+        // `incidence.planeCrossing`)
+        "solids 3 1 4 3 2 3 4 1 4 3 1 4 0 0 8 12 14 13 2 3 2 3 1 4 4 3 4 0 2 3 4 1 4 3 6 4 3 11 2 1 1 6 2 2 2 4 1 4 2 1 4 0 3 0 1 2 3 4 3 2 0 0 3 2 13 0 10 7 0 2 3 1 4 4 3 4 2 2 4 3 0 3 2 9 8 2 7 0 1 2 2",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

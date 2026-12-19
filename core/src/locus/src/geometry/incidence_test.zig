@@ -22,6 +22,19 @@ const H3_CASES = [_]struct { p0: Vec3, p1: Vec3, q: Vec3, scale: f64 }{
     .{ .p0 = .{ 479.7970361572942, 312.83147293157134, 100.14515979674188 }, .p1 = .{ 481.6967671878756, 312.5903095715555, 101.89994285612468 }, .q = .{ 479.92201452034743, 312.81560493783195, 100.26062961685277 }, .scale = 1500 },
 };
 
+/// Find kr's edge and plane: a wall's upright edge 2.5 long at x = 3 − 4.5e-5 and a hull's
+/// face turned 0.3 about x (its unit normal and its offset), the crossing 2 ulps apart in z
+/// interpolated from either end.
+const KR_ENDS = [2]Vec3{
+    .{ @bitCast(@as(u64, 0x4007ffe86833c580)), @bitCast(@as(u64, 0x3ffffffac1d29dc8)), @bitCast(@as(u64, 0x3ff4083126e99bed)) },
+    .{ @bitCast(@as(u64, 0x4007ffe86833c580)), @bitCast(@as(u64, 0x3ffffffac1d29dc7)), @bitCast(@as(u64, 0x400e04189374cdf6)) },
+};
+const KR_NORMAL: Vec3 = .{ 0, 4.6656056766778126e-1, 8.844892518835474e-1 };
+const KR_OFFSET = -3.409188730504217;
+/// The planes of the crossing test about find kr's: its own, and moved along the edge both
+/// ways, a quarter and a hair.
+const KR_SHIFTS = [_]f64{ 0, 0.25, -0.25, 1e-3, -1e-3 };
+
 test "incidence: within, beyond and at the reach" {
     const tol = Tolerance.fromZone(1e-5);
     const d: Decider = .{ .tol = tol, .scale = 10 };
@@ -130,4 +143,39 @@ test "incidence: a point's distance from a segment in a plane is the same to the
             try std.testing.expectEqual(d, incidence.segmentDistance2(f(m, b), f(m, a), f(m, q)));
         }
     }
+}
+
+test "incidence: an edge's crossing of a plane is the same to the last bit whichever end the edge starts at, along the edge, halfway, far out, mirrored and turned (find kr)" {
+    // Interpolated from the end given first, find kr's crossing was 2 ulps apart in z as
+    // the edge ran up or down (a section's line through it and a vertex 5e-5 away carried
+    // that 1.8e-11 along a run 1.75 long, and a chain's area moved with its operands
+    // renumbered)
+    const h = [2]f64{ vec.dot(KR_NORMAL, KR_ENDS[0]) + KR_OFFSET, vec.dot(KR_NORMAL, KR_ENDS[1]) + KR_OFFSET };
+    try std.testing.expect(!std.meta.eql(vec.lerp(KR_ENDS[0], KR_ENDS[1], h[0] / (h[0] - h[1])), vec.lerp(KR_ENDS[1], KR_ENDS[0], h[1] / (h[1] - h[0]))));
+    const places = [_]mat.Affine{
+        mat.Affine.identity,
+        mat.Affine.translate(.{ 1e5, -2e5, 3e5 }),
+        mat.Affine.mirror(vec.X3),
+        mat.Affine.mirror(vec.Y3),
+        mat.Affine.mirror(vec.Z3),
+        mat.Affine.rotateAbout(.{ 2, 2, 0 }, vec.Z3, std.math.pi / 2.0),
+    };
+    for (KR_SHIFTS) |shift| for (places) |place| {
+        const p0 = place.point(KR_ENDS[0]);
+        const p1 = place.point(KR_ENDS[1]);
+        const n = place.vector(KR_NORMAL);
+        const on = place.point(vec.scale(KR_NORMAL, shift - KR_OFFSET));
+        const h0 = vec.dot(n, vec.sub(p0, on));
+        const h1 = vec.dot(n, vec.sub(p1, on));
+        const q = incidence.planeCrossing(p0, h0, p1, h1);
+        try std.testing.expectEqual(q, incidence.planeCrossing(p1, h1, p0, h0));
+        // On the plane and the edge to their rounding where the edge lies
+        const size = vec.length(p0) + vec.length(p1);
+        try std.testing.expect(@abs(vec.dot(n, vec.sub(q, on))) <= 16 * std.math.floatEps(f64) * size);
+        try std.testing.expect(incidence.segmentDistance(p0, p1, q) <= 16 * std.math.floatEps(f64) * size);
+    };
+    // The ends as high either side: the middle of the two readings, alike either way round
+    const tie = incidence.planeCrossing(KR_ENDS[0], -0.75, KR_ENDS[1], 0.75);
+    try std.testing.expectEqual(tie, incidence.planeCrossing(KR_ENDS[1], 0.75, KR_ENDS[0], -0.75));
+    try std.testing.expect(vec.distance(tie, vec.lerp(KR_ENDS[0], KR_ENDS[1], 0.5)) <= 4 * std.math.floatEps(f64) * 4);
 }

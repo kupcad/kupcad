@@ -2739,7 +2739,9 @@ const Filler = struct {
         const on0 = try self.faceVerdict(other, f, plane, v[0]);
         const on1 = try self.faceVerdict(other, f, plane, v[1]);
         if (try self.settle(canonical.either(on0.on, on1.on), .of(.edge, @backingInt(e)))) return .none;
-        const q = vec.lerp(p0, p1, h0 / (h0 - h1));
+        // From the end nearer the plane, whichever end the edge starts at
+        // (`incidence.planeCrossing`; find kr)
+        const q = incidence.planeCrossing(p0, h0, p1, h1);
         if (try self.paveOnFace(k, e, other, f, plane, q)) |at| return .{ .pave = at };
         const place = try self.placeIn(other, f, q, null);
         if (place == .outside) return .none;
