@@ -2811,6 +2811,50 @@ const KP_TIE_TURNS: usize = 60;
 const KP_CHAIN_STEP: f64 = 1e-7;
 const KP_CHAIN_BETWEEN: vec.Vec3 = .{ -KP_TILT * 1.25 / 2.0, 2, 1.25 + KP_CHAIN_STEP };
 
+/// Find kv's chain (the locus_solids session on 5b18f1fc, run 291431), as the solids fuzzer
+/// drew it: a wall with a gap of 3 tolerances moved and nudged; ∪ a hull turned about x,
+/// moved and nudged; ∪ a second wall turned 0.3 about (1, 2, 3), moved and nudged; ∪ the
+/// box `KV_BOX` turned 1e-9 rad about x and nudged. Its section at `KV_HEIGHT` (the
+/// fuzzer's, `oracle.SLICE_AT` of the result's box) crosses a tunnel between the box's
+/// end and the walls, a triangle 1.2e-5 to 4.8e-5 across there.
+const KV_WALL_AT: vec.Vec3 = .{ 2, 0, 2 };
+const KV_WALL_XSECTS: f64 = 3;
+const KV_FIRST = [2]vec.Vec3{ .{ 3, 2, 2 }, .{ 4, 3, 4 } };
+const KV_FIRST_MOVE: vec.Vec3 = .{ 1, 0, -0.5 };
+const KV_FIRST_NUDGE: vec.Vec3 = .{ 0, -5e-6, 0 };
+const KV_HULL = [_]vec.Vec3{ .{ 3, 0, 0 }, .{ 1, 1, 2 }, .{ 3, 0, 0 }, .{ 2, 1, 0 }, .{ 0, 0, 1 }, .{ 1, 1, 3 }, .{ 4, 2, 3 }, .{ 0, 0, 4 } };
+const KV_HULL_TURN: f64 = 0.014142253476507214;
+const KV_HULL_MOVE: vec.Vec3 = .{ 0.5, 0, 0 };
+const KV_HULL_NUDGE: vec.Vec3 = .{ 0, -5e-6, -2e-3 };
+const KV_SECOND = [2]vec.Vec3{ .{ 1, 0, 0 }, .{ 3, 2, 3 } };
+const KV_SECOND_AXIS: vec.Vec3 = .{ 1, 2, 3 };
+const KV_SECOND_TURN: f64 = 0.3;
+const KV_SECOND_MOVE: vec.Vec3 = .{ 1, 0, 0.5 };
+const KV_SECOND_NUDGE: vec.Vec3 = .{ 0, -2.000000005320166e-5, 0 };
+const KV_BOX = [2]vec.Vec3{ .{ 1, 0, 0 }, .{ 3, 2, 2 } };
+const KV_BOX_TURN: f64 = 1e-9;
+const KV_BOX_NUDGE: vec.Vec3 = .{ 2.0000000042632566e-5, -5e-6, -5e-6 };
+const KV_HEIGHT: f64 = 1.4497684358701621;
+/// A case of find kv's family: the section's height `step` off the find's, and what the
+/// section is there (null: made), in place and in every frame.
+const KvCase = struct { step: f64, refused: ?diagnostics.Code };
+/// The section's height stepped about the find's by tenths of the tolerance and a few
+/// tolerances, the tunnel's triangle narrower and wider there: its short side under the
+/// minimum feature size up to a tolerance off and 3 tolerances up, made 3 down and 10 off.
+const KV_CASES = [_]KvCase{
+    .{ .step = 0, .refused = .edge_too_short },
+    .{ .step = -1e-6, .refused = .edge_too_short },
+    .{ .step = 1e-6, .refused = .edge_too_short },
+    .{ .step = -3e-6, .refused = .edge_too_short },
+    .{ .step = 3e-6, .refused = .edge_too_short },
+    .{ .step = -1e-5, .refused = .edge_too_short },
+    .{ .step = 1e-5, .refused = .edge_too_short },
+    .{ .step = -3e-5, .refused = null },
+    .{ .step = 3e-5, .refused = .edge_too_short },
+    .{ .step = -1e-4, .refused = null },
+    .{ .step = 1e-4, .refused = null },
+};
+
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
     // overlay_test.zig's case: a region whose dents meet at a vertex a rounding above
     // y = −0.5, a sliver touching it there, and a second input whose leftmost vertex lies
@@ -12463,5 +12507,71 @@ test "Fuzz solids: find kt's last box a few tenths of the tolerance toward, away
         }
         try expectMovedAlike(&outcomes);
         try expectKtPinned(case, &outcomes);
+    }
+}
+
+/// Find kv's chain made (`KV_FIRST` …): the four solids joined in the fuzzer's order.
+fn kvChain(diag: *Diagnostics) !Body {
+    var first_shape = try euWall(KV_WALL_AT, KV_FIRST[0], KV_FIRST[1], KV_WALL_XSECTS, diag);
+    defer first_shape.deinit();
+    var hull_shape = try solid_hull.hull(talloc.allocator(), tol, &KV_HULL, diag);
+    defer hull_shape.deinit();
+    var second_shape = try euWall(KV_WALL_AT, KV_SECOND[0], KV_SECOND[1], KV_WALL_XSECTS, diag);
+    defer second_shape.deinit();
+    var box_shape = try boxFrom(KV_BOX[0], KV_BOX[1], tol, diag);
+    defer box_shape.deinit();
+    var first = try placedAbout(&first_shape, vec.X3, 0, KV_FIRST_MOVE, KV_FIRST_NUDGE, diag);
+    defer first.deinit();
+    var kv_hull = try placedAbout(&hull_shape, vec.X3, KV_HULL_TURN, KV_HULL_MOVE, KV_HULL_NUDGE, diag);
+    defer kv_hull.deinit();
+    var second = try placedAbout(&second_shape, vec.normalized(KV_SECOND_AXIS).?, KV_SECOND_TURN, KV_SECOND_MOVE, KV_SECOND_NUDGE, diag);
+    defer second.deinit();
+    var box = try placedAbout(&box_shape, vec.X3, KV_BOX_TURN, vec.ZERO3, KV_BOX_NUDGE, diag);
+    defer box.deinit();
+    var with_hull = try solid_boolean.tests.sound(&first, &kv_hull, .@"union");
+    defer with_hull.deinit();
+    var walls = try solid_boolean.tests.sound(&with_hull, &second, .@"union");
+    defer walls.deinit();
+    return solid_boolean.tests.sound(&walls, &box, .@"union");
+}
+
+test "Fuzz solids: a section's hole narrower than the zone whose sides' lines cross inside it runs neither way, its short side refused as such (find kv's family)" {
+    talloc.begin();
+    defer talloc.end();
+    // The locus_solids session's find kv on 5b18f1fc (run 291431): wall ∪ hull ∪ wall
+    // turned 0.3 ∪ box turned 1e-9, sliced at the fuzzer's height. The plane crosses a
+    // tunnel between the box's end and the walls in a triangle 1.18e-5, 4.6e-5 and 4.8e-5
+    // on its sides, a hole of the section, each side on its face's trace (D28) within the
+    // tolerance of its corners. By its curves the hole measured +4.4e-11 (by its corners
+    // -2.7e-10, the sliver limit 5.3e-10): read as wound backwards (`loop_winding`, a
+    // fault) beside its short side (`edge_too_short`), `NotValid`. A loop within the
+    // sliver limit of no area runs neither way, a hole as an outer loop
+    // (`check.windings`): the short side refused as such (`Degenerate`). At heights
+    // stepping about the find's, the result moved by each of the families' moves: each
+    // section made and holding what the solid holds, or refused `edge_too_short`
+    // (`KV_CASES`, pinned: the same in every frame)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var result = try kvChain(&diag);
+    defer result.deinit();
+    for (MOVES, 0..) |move, m| {
+        var moved = try transform.transform(talloc.allocator(), &result, &move, .{}, &diag);
+        defer moved.deinit();
+        var index = try solid_query.FaceIndex.build(talloc.allocator(), &moved, &diag);
+        defer index.deinit(talloc.allocator());
+        for (KV_CASES) |case| {
+            const z = move.point(.{ 0, 0, KV_HEIGHT + case.step })[2];
+            errdefer std.debug.print("the families' move {d}, {e} off kv's height\n", .{ m, case.step });
+            var step_diag = Diagnostics.init(talloc.allocator());
+            defer step_diag.deinit();
+            if (case.refused) |code| {
+                try testing.expectError(error.Degenerate, section.slice(talloc.allocator(), &moved, z, .{}, &step_diag));
+                try testing.expectEqual(code, step_diag.first().?.code);
+                continue;
+            }
+            var cut = try section.slice(talloc.allocator(), &moved, z, .{}, &step_diag);
+            defer cut.deinit();
+            try oracle.expectSliceHolds(&moved, &index, &cut, z, &diag);
+        }
     }
 }

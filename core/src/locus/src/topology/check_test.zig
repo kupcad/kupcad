@@ -53,6 +53,37 @@ const GS_APEX_DEPTH: f64 = 1;
 const GS_BUILD_ZONE: f64 = 1e-6;
 /// Where the sliver is moved far out (`gsSliver`).
 const GS_FAR = Vec3{ 3e5, -3e5, 3e5 };
+/// The sheet the hole tests reshape (`holedSheet`): a square, built with a triangular
+/// hole, both reshaped after.
+const HOLED_OUTER = [_]vec.Vec2{ .{ -4, -4 }, .{ 4, -4 }, .{ 4, 4 }, .{ -4, 4 } };
+const HOLED_HOLE = [_]vec.Vec2{ .{ -1, -1 }, .{ 1, -1 }, .{ 0, 1 } };
+/// Find kv's hole (the locus_solids session on 5b18f1fc), from its first corner: a
+/// triangle 1.18e-5, 4.6e-5 and 4.8e-5 on its sides, area 2.7e-10 by its corners against
+/// a limit of 5.3e-10; its first side's line moved `KV_SIDE_SHIFT` across itself (to the
+/// loop's right, into the hole), within the zone of its corners: by its curves the hole
+/// measures +1.6e-10, by its corners -2.7e-10 (the find's +4.4e-11 and -2.7e-10).
+const KV_HOLE = [_]vec.Vec2{ .{ 0, 0 }, .{ 1.1316e-5, 3.227e-6 }, .{ 0, 4.7805e-5 } };
+const KV_SIDE_SHIFT: f64 = -9e-6;
+/// The review's needle: a hole of sides 1 and longer, its tip 1e-7 off the first side's
+/// line (area 5e-8 against a limit of 2e-5).
+const NEEDLE_HOLE = [_]vec.Vec2{ .{ 0, 0 }, .{ 1, 0 }, .{ 2, 1e-7 } };
+/// A strip narrower than the zone (6e-6 wide, area 1.2e-5 against a limit of 2e-5) and a
+/// hole in it within its own limit.
+const STRIP_OUTER = [_]vec.Vec2{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 6e-6 }, .{ 0, 6e-6 } };
+const STRIP_HOLE = [_]vec.Vec2{ .{ 0.5, 1e-6 }, .{ 1.5, 1e-6 }, .{ 1, 5e-6 } };
+/// A hole past its limit (area 1 against a limit of 3.2e-5).
+const WIDE_HOLE = [_]vec.Vec2{ .{ -1, -1 }, .{ 1, -1 }, .{ 0, 0 } };
+/// A hole whose corners lie on one line to rounding (area 5e-15 by them, within its
+/// rounding), wound backwards by them; its first side's line moved `FLAT_SIDE_SHIFT`
+/// across itself, so that by its curves it measures backwards past rounding, within its
+/// limit.
+const FLAT_HOLE = [_]vec.Vec2{ .{ 0, 0 }, .{ 1, 0 }, .{ 2, 1e-14 } };
+const FLAT_SIDE_SHIFT: f64 = -1e-6;
+/// A lens hole (`lensSheet`): the chord from (-1, 0) to (1, 0) and an arc over it, built
+/// `LENS_BUILT_SAGITTA` high, then made `LENS_SAGITTA` high (area 8e-6 against a limit of
+/// 2e-5, within it).
+const LENS_BUILT_SAGITTA: f64 = 0.5;
+const LENS_SAGITTA: f64 = 6e-6;
 
 pub const MALFORMED = [_]Malformed{
     // What the reader refuses
@@ -979,5 +1010,201 @@ test "check: an outer loop narrower than the zone whose sides' lines cross insid
             slivers += 1;
         }
         try testing.expectEqual(1, slivers);
+    };
+}
+
+/// The signed area of a polygon's corners about +z.
+fn cornersArea(points: []const Vec3) f64 {
+    var area: f64 = 0;
+    for (points, 0..) |p, i| {
+        const q = points[(i + 1) % points.len];
+        area += (p[0] * q[1] - q[0] * p[1]) / 2;
+    }
+    return area;
+}
+
+/// Loop `l`'s corners moved to `to` in its order, turned the way its corners ran (the
+/// other way when `backwards`), each side on the line through its corners; the first
+/// side's line then moved `shift` across itself toward the loop's left.
+fn reshapeLoop(b: *Body, l: types.LoopIndex, to: []const vec.Vec2, backwards: bool, shift: f64) !void {
+    var coedges: [4]types.CoedgeIndex = undefined;
+    var was: [4]Vec3 = undefined;
+    var n: usize = 0;
+    var it = traverse_mod.Coedges.init(b, l);
+    while (try it.next()) |c| : (n += 1) {
+        coedges[n] = c;
+        was[n] = b.point(b.coedgeStart(c));
+    }
+    try testing.expectEqual(to.len, n);
+    var points: [4]Vec3 = undefined;
+    for (to, 0..) |p, i| points[i] = .{ p[0], p[1], 0 };
+    if ((cornersArea(points[0..n]) > 0) != ((cornersArea(was[0..n]) > 0) != backwards)) std.mem.reverse(Vec3, points[1..n]);
+    for (coedges[0..n], points[0..n]) |c, p| b.geometry.points.items[@backingInt(b.vertex(b.coedgeStart(c)).point)] = p;
+    for (coedges[0..n], 0..) |c, i| {
+        const start = b.point(b.coedgeStart(c));
+        const end = b.point(b.coedgeEnd(c));
+        const d = vec.normalized(vec.sub(end, start)).?;
+        const left = Vec3{ -d[1], d[0], 0 };
+        const off: f64 = if (i == 0) shift else 0;
+        try putOnLine(b, start, end, vec.addScaled(start, left, off), d);
+    }
+}
+
+/// `HOLED_OUTER` with the hole `HOLED_HOLE`, a sheet, its outer loop reshaped to `outer`
+/// and its hole to `hole` (`reshapeLoop`).
+fn holedSheet(outer: []const vec.Vec2, hole: []const vec.Vec2, backwards: bool, shift: f64) !Body {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const primitives = @import("../construct/primitives.zig");
+    var b = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &HOLED_OUTER, &HOLED_HOLE }, &diag);
+    errdefer b.deinit();
+    try testing.expectEqual(1, b.faces.items.len);
+    var loops = traverse_mod.Loops.init(&b, types.FaceIndex.of(0));
+    const outer_loop = (try loops.next()).?;
+    const hole_loop = (try loops.next()).?;
+    try reshapeLoop(&b, outer_loop, outer, false, 0);
+    try reshapeLoop(&b, hole_loop, hole, backwards, shift);
+    return b;
+}
+
+/// How many failures of `rule` the checker finds in `b` at level 1.
+fn countRule(b: *const Body, rule: check.Rule) !usize {
+    var report = try check.run(testing.allocator, b, .geometric);
+    defer report.deinit(testing.allocator);
+    var n: usize = 0;
+    for (report.findings.items) |f| n += @intFromBool(f.severity == .failure and f.code == rule);
+    return n;
+}
+
+test "check: a hole wound backwards is wound backwards, past its limit and as a needle with long sides within it" {
+    // The review of find kv's fix: a hole within the sliver limit of no area is not
+    // passed for its size alone. A triangle 2 wide and 1 high, and the needle of sides 1
+    // and longer, its tip 1e-7 off the first side's line (5e-8 against a limit of 2e-5),
+    // each wound backwards by its corners and by its curves alike: `loop_winding`; the
+    // right way round, none
+    for ([_][]const vec.Vec2{ &WIDE_HOLE, &NEEDLE_HOLE }) |hole| {
+        for ([_]bool{ true, false }) |backwards| {
+            errdefer std.debug.print("hole {any}, backwards {}\n", .{ hole, backwards });
+            var b = try holedSheet(&HOLED_OUTER, hole, backwards, 0);
+            defer b.deinit();
+            try testing.expectEqual(@as(usize, @intFromBool(backwards)), try countRule(&b, .loop_winding));
+        }
+    }
+}
+
+test "check: a hole narrower than the zone whose side's line crosses it, its corners the right way round, is not wound backwards (find kv)" {
+    // Find kv's hole (the locus_solids session on 5b18f1fc): a section's triangle, each
+    // side on its face's trace within the tolerance of its corners (D28); its first side
+    // on a line `KV_SIDE_SHIFT` into the hole. By its corners it runs the
+    // right way round, by its curves the other: the lines' rounding, no fault. The hole
+    // counterpart of gs's outer loop; with the side on its corners' line, none either
+    var b = try holedSheet(&HOLED_OUTER, &KV_HOLE, false, KV_SIDE_SHIFT);
+    defer b.deinit();
+    try testing.expectEqual(0, try countRule(&b, .loop_winding));
+    var on_corners = try holedSheet(&HOLED_OUTER, &KV_HOLE, false, 0);
+    defer on_corners.deinit();
+    try testing.expectEqual(0, try countRule(&on_corners, .loop_winding));
+}
+
+test "check: a face narrower than the zone holding a hole wound backwards is a sliver still" {
+    // A strip 6e-6 wide with a hole within its own limit, wound backwards by its corners
+    // and its curves: the face's area counts the hole the wrong way, its limit the hole's
+    // perimeter, and the face is named a sliver either way round; backwards, the hole
+    // wound backwards too
+    for ([_]bool{ true, false }) |backwards| {
+        errdefer std.debug.print("backwards {}\n", .{backwards});
+        var b = try holedSheet(&STRIP_OUTER, &STRIP_HOLE, backwards, 0);
+        defer b.deinit();
+        try testing.expectEqual(1, try countRule(&b, .sliver_face));
+        try testing.expectEqual(@as(usize, @intFromBool(backwards)), try countRule(&b, .loop_winding));
+    }
+}
+
+test "check: a hole whose corners lie on one line to rounding, wound backwards by its curves within its limit, runs neither way" {
+    // Its corners measure nothing to rounding (`cornerMeasure`'s `none`), a sign of no
+    // sense: the hole is the lines' rounding, though its curves and its corners read it
+    // the same way round
+    var b = try holedSheet(&HOLED_OUTER, &FLAT_HOLE, true, FLAT_SIDE_SHIFT);
+    defer b.deinit();
+    try testing.expectEqual(0, try countRule(&b, .loop_winding));
+}
+
+/// `HOLED_OUTER` with a lens hole, a sheet: the chord from (-1, 0) to (1, 0) and an arc
+/// over it `LENS_BUILT_SAGITTA` high, then the arc's circle made the one through the
+/// chord's ends `sagitta` high, the same way round; given as an ellipse of equal axes when
+/// `as_ellipse`; its face turned over when `flipped` (every loop then wound backwards).
+/// The caller frees it; `hole` is its hole's loop.
+fn lensSheet(sagitta: f64, as_ellipse: bool, flipped: bool, hole: *types.LoopIndex) !Body {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const primitives = @import("../construct/primitives.zig");
+    const built_r = (1 + LENS_BUILT_SAGITTA * LENS_BUILT_SAGITTA) / (2 * LENS_BUILT_SAGITTA);
+    const outer = [_]primitives.OutlineEdge{
+        .{ .a = HOLED_OUTER[0], .b = HOLED_OUTER[1] },
+        .{ .a = HOLED_OUTER[1], .b = HOLED_OUTER[2] },
+        .{ .a = HOLED_OUTER[2], .b = HOLED_OUTER[3] },
+        .{ .a = HOLED_OUTER[3], .b = HOLED_OUTER[0] },
+    };
+    const lens = [_]primitives.OutlineEdge{
+        .{ .a = .{ -1, 0 }, .b = .{ 1, 0 } },
+        .{ .a = .{ 1, 0 }, .b = .{ -1, 0 }, .arc = .{ .c = .{ 0, LENS_BUILT_SAGITTA - built_r }, .r = built_r, .ccw = true } },
+    };
+    var b = try primitives.outlines(testing.allocator, tol, &.{ &outer, &lens }, &diag);
+    errdefer b.deinit();
+    try testing.expectEqual(1, b.faces.items.len);
+    var loops = traverse_mod.Loops.init(&b, types.FaceIndex.of(0));
+    _ = (try loops.next()).?;
+    hole.* = (try loops.next()).?;
+    const r = (1 + sagitta * sagitta) / (2 * sagitta);
+    var arcs: usize = 0;
+    var it = traverse_mod.Coedges.init(&b, hole.*);
+    while (try it.next()) |c| {
+        const e = b.edge(b.coedge(c).edge);
+        if (b.geometry.curve(e.curve) != .circle) continue;
+        arcs += 1;
+        const was = b.geometry.curve(e.curve).circle;
+        const circle: curves.Circle = .{ .c = .{ 0, sagitta - r, 0 }, .x = was.x, .y = was.y, .r = r };
+        const angle = struct {
+            fn of(k: curves.Circle, p: Vec3) f64 {
+                const d = vec.sub(p, k.c);
+                return std.math.atan2(vec.dot(d, k.y), vec.dot(d, k.x));
+            }
+        }.of;
+        e.t0 = angle(circle, b.point(e.start));
+        e.t1 = angle(circle, b.point(e.end));
+        while (e.t1 <= e.t0) e.t1 += 2 * std.math.pi;
+        try testing.expect(e.t1 - e.t0 < std.math.pi);
+        e.curve = if (as_ellipse)
+            try b.geometry.addEllipse(b.allocator, .{ .c = circle.c, .x = circle.x, .y = circle.y, .a = r, .b = r })
+        else
+            try b.geometry.addCircle(b.allocator, circle);
+    }
+    try testing.expectEqual(1, arcs);
+    if (flipped) b.face(types.FaceIndex.of(0)).same_sense = !b.face(types.FaceIndex.of(0)).same_sense;
+    return b;
+}
+
+/// How many times the checker finds loop `l` of `b` wound backwards, at level 1.
+fn windingsOf(b: *const Body, l: types.LoopIndex) !usize {
+    var report = try check.run(testing.allocator, b, .geometric);
+    defer report.deinit(testing.allocator);
+    var n: usize = 0;
+    for (report.findings.items) |f| n += @intFromBool(f.severity == .failure and f.code == .loop_winding and f.entity.kind == .loop and f.entity.index == @backingInt(l));
+    return n;
+}
+
+test "check: a lens hole within its limit is read by its arc's segment, wound backwards only when it is, and an ellipse's by its curve alone" {
+    // The review of find kv's fix: a lens of a chord and an arc 6e-6 high, within its
+    // limit. Its corners are the chord's two ends: by them it measures nothing but its
+    // arc's segment (`cornerMeasure`), which reads it the way its curves do, the right
+    // way round and, the face turned over, backwards (`loop_winding`). Its arc given as
+    // an ellipse of equal axes, whose bulge no chord reads, is judged by its curves alone:
+    // backwards turned over, and never passed for a corner polygon of no area
+    for ([_]bool{ false, true }) |as_ellipse| for ([_]bool{ false, true }) |flipped| {
+        errdefer std.debug.print("ellipse {}, turned over {}\n", .{ as_ellipse, flipped });
+        var hole: types.LoopIndex = undefined;
+        var b = try lensSheet(LENS_SAGITTA, as_ellipse, flipped, &hole);
+        defer b.deinit();
+        try testing.expectEqual(@as(usize, @intFromBool(flipped)), try windingsOf(&b, hole));
     };
 }

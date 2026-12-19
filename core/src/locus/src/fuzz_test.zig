@@ -4020,6 +4020,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // joins (`below_feature_size`), so the join order is pinned by simplify_test.zig's
         // two chains ending at one vertex, not by this replay
         "solids 0 0 4 2 3 3 4 3 2 6 4 6 5 3 3 0 2 3 3 4 2 3 2 2 9 0 10 14 0 1 1 8 3 2 4 1 4 0 2 1 2 1 4 3 3 2 2 1 4 1 0 1 1 0 2 2 1 0 2 1 2 3 13 12 7 0 1 0 0 4 2 4 0 4 0 0 8 2 9 12 -2 7 0 3 2 0",
+        // kv (the locus_solids session on 5b18f1fc, run 291431): wall ∪ hull ∪ wall turned
+        // 0.3 ∪ box turned 1e-9, sliced: a hole of the section, a tunnel's triangle 1.2e-5
+        // on its short side, its sides' lines crossing inside it, read as wound backwards
+        // beside the short side (a loop within the sliver limit of no area runs neither
+        // way, `check.windings`; refused `edge_too_short`)
+        "solids 3 1 5 2 3 4 0 2 3 2 2 4 1 2 4 -1 14 3 2 1 8 3 0 0 1 1 2 3 0 0 2 1 0 0 0 1 1 1 3 4 2 3 0 0 4 0 0 5 1 1 4 14 10 0 1 3 1 5 2 1 3 0 0 2 2 0 3 0 3 3 2 12 1 10 0 1 0 1 3 0 2 0 2 0 0 8 3 11 4 4 9 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

@@ -2779,8 +2779,20 @@ importing only those before it, which the layering test holds):**
   loop measured by its curves can go either way, and one within the sliver's limit of no
   area has no sense, its face the sliver rule's, not wound backwards (`check.windings`;
   a triangle 2.2e-5 across at its wide end, a side's line 1.3e-5 off the corner it left,
-  measured -5.1e-11, `NotValid` before: find gs, 2026-12-03); a warning (`solids_touch`) names each edge
-  where two of the result's solids touch along a line.
+  measured -5.1e-11, `NotValid` before: find gs, 2026-12-03). A hole within its own
+  limit, its sides lines and circles, is read by its corners too: where its corners'
+  polygon (an arc's segment added) and its curves part in sign, or its corners measure
+  nothing to rounding, and its corners' area is within their own limit, its way round is
+  the lines' rounding and it is passed (an ellipse's or a spline's side parts the
+  readings by its bulge, and corners may lie their gaps off their curves, so those holes
+  keep the winding test; a section's triangle 1.2e-5 on its short side, +4.4e-11 by its
+  curves and -2.7e-10 by its corners, `NotValid` beside its `edge_too_short` before:
+  find kv, 2026-12-19); where both read it backwards it is `loop_winding`, a needle with
+  long sides too. A hole so passed counts in its face's area by its curves, off its
+  corners' reading by the two areas together, so a face within that of the sliver limit
+  is named or passed by how the lines crossed; nothing names a sliver hole by its size
+  yet (M5). A warning (`solids_touch`) names each edge where two of the result's solids
+  touch along a line.
 - The containment table (§7.4 step 0, as built): when the paves find the operands met
   nowhere (no vertex merged or lying on the other, no crossing, no coplanar or cut face
   pair: `Paves.apart`), every face is one whole fragment and each shell is classified once,
