@@ -4676,12 +4676,13 @@ test "degeneracy: a hull's corner on a box's edge, within the tolerance of the p
     // from the side's plane and its foot 4e-6 to 6e-5 outside the footprint of the side's
     // edge (off the side: the edge from it crosses the side farther on, a vertex of its
     // own, each of these `unclassified` before; made, the difference `pinched`, before and
-    // after find ku); the corner 2.5e-4 from the plane (the edge crossed the side as any
-    // other, then and now); the foot on the footprint, on the side's loops to rounding:
-    // find ku supersedes find bp's earlier choice at that tie (off the side, made), read
-    // inside and refused (Leo, 2026-12-19); and the foot inside the footprint, the corner
-    // inside the side by its distance from the side's edge and on that edge by its foot
-    // (`below_feature_size`, the paves' feature-size rule, then and now)
+    // after find ku); the corner 2.5e-4 from the plane, its foot outside the footprint, on
+    // it or inside it (the edge crossed the side as any other, then and now, made, the
+    // difference `pinched`); the near corner's foot on the footprint, on the side's loops
+    // to rounding: find ku supersedes find bp's earlier choice at that tie (off the side,
+    // made), read inside and refused (Leo, 2026-12-19); and its foot inside the footprint,
+    // the corner inside the side by its distance from the side's edge and on that edge by
+    // its foot (`below_feature_size`, the paves' feature-size rule, then and now)
     for ([_]bool{ false, true }) |hollow| for ([_]bool{ false, true }) |mirrored| {
         var joined = try offsideBox(hollow, mirrored);
         defer joined.deinit();
@@ -4692,9 +4693,9 @@ test "degeneracy: a hull's corner on a box's edge, within the tolerance of the p
             defer hull.deinit();
             try expectThroughSide(&joined, &hull, voids);
         };
-        {
-            errdefer std.debug.print("hollow {}, mirrored {}, clear, its foot on the edge\n", .{ hollow, mirrored });
-            var hull = try offsideHull(OFFSIDE_CLEAR, OFFSIDE_ON, mirrored);
+        for ([_]f64{OFFSIDE_ON} ++ OFFSIDE_IN) |dy| {
+            errdefer std.debug.print("hollow {}, mirrored {}, clear, shifted {e} in y\n", .{ hollow, mirrored, dy });
+            var hull = try offsideHull(OFFSIDE_CLEAR, dy, mirrored);
             defer hull.deinit();
             try expectThroughSide(&joined, &hull, voids);
         }

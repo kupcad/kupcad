@@ -513,8 +513,11 @@ fn nearestAlongEdge(body: *const Body, e: types.EdgeIndex, p: Vec3) struct { poi
 /// a straight edge's segment between its vertices' points in the plane. There the loops'
 /// parity is a tie that the same point moved whole reads either way (find ku: a foot
 /// 1.5e-20 inside a chord in place, 6e-16 outside turned a half about z). False for a
-/// face with a curved edge: a boolean's operands are straight until M5, and the winding
-/// reads such a face's edges to rounding itself (`winds`).
+/// face with a curved edge, its loops' parity kept. A planar face with circles' arcs is
+/// read by `windsPlanar`'s exact parity as well (not by `winds`), so the same tie lies on
+/// an arc's image; it is not read here because a boolean refuses an operand with a curved
+/// face or edge (`not_implemented`, `boolean/pipeline.zig`), so the paves never ask it of
+/// such a face, and M5 will read arcs (an arc's image to rounding) when it takes them.
 pub fn onLoopsToRounding(tol: Tolerance, body: *const Body, f: types.FaceIndex, p: Vec3, diag: *Diagnostics) Error!bool {
     const face = body.face(f);
     if (face.surface.kind != .plane) return false;

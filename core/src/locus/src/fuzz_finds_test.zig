@@ -12425,7 +12425,10 @@ test "Fuzz solids: two chains of edges ending at one vertex, one's join raising 
     // union's bottom face's edge lies straight over that edge, beyond its reach, within
     // reach of the face's plane, its foot on the edge's chord to rounding, and reads inside
     // the face at that tie, refused `below_feature_size` (`pave.Filler.clearOnFace`, find
-    // ku; Leo, 2026-12-19): the same either way, renumbered, in place and in every frame
+    // ku; Leo, 2026-12-19): the same either way, renumbered, in place and in every frame.
+    // Refused before simplification, the step no longer reaches the join order: it is
+    // pinned by simplify_test.zig's two chains ending at one vertex, decided before either
+    // is joined, the same whichever is numbered first
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());

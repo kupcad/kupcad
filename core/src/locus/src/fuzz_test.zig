@@ -4016,7 +4016,9 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // at one vertex, one's join raising its gap to 4e-6, the other's short hull piece's
         // line 2.01e-5 off it held after that join and apart before it, the run's line
         // 1.2e-8 apart and the area 1.5e-8 apart renumbered (every chain of a pass decided
-        // before any is joined, `simplify.joinEdges`)
+        // before any is joined, `simplify.joinEdges`); refused since find ku, before the
+        // joins (`below_feature_size`), so the join order is pinned by simplify_test.zig's
+        // two chains ending at one vertex, not by this replay
         "solids 0 0 4 2 3 3 4 3 2 6 4 6 5 3 3 0 2 3 3 4 2 3 2 2 9 0 10 14 0 1 1 8 3 2 4 1 4 0 2 1 2 1 4 3 3 2 2 1 4 1 0 1 1 0 2 2 1 0 2 1 2 3 13 12 7 0 1 0 0 4 2 4 0 4 0 0 8 2 9 12 -2 7 0 3 2 0",
     };
     for (finds) |line| {

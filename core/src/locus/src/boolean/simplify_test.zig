@@ -23,6 +23,7 @@ const canonical = @import("../geometry/canonical.zig");
 const select = @import("select.zig");
 const Affine = @import("../math/mat.zig").Affine;
 const test_helpers = @import("../test_helpers.zig");
+const test_renumber = @import("../test_renumber.zig");
 const expectValidAt = test_helpers.expectValidAt;
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
@@ -111,6 +112,29 @@ const UNDECIDED_SPAN: f64 = 1e-10;
 /// with the first and not with the second, as near the faces to rounding.
 const UNDECIDED_TILT: f64 = 3e-8;
 const UNDECIDED_LIFT: f64 = 1e-7;
+
+/// The test of two chains ending at one vertex (`simplify.joinEdges`, find kt): a unit
+/// cube whose front top edge, from (1, 0, 1) back to (0, 0, 1), is split at x =
+/// `TWO_CHAINS_SPLIT_X`, lifted `TWO_CHAINS_LIFT` over the top, each piece on a line of its
+/// own, and whose front right edge is split at its middle on its own record, its far half
+/// and that half's ends given the gap `TWO_CHAINS_GAP` (as the cover leaves a line whose
+/// height over a face grows). Joining the upright chain raises the shared corner
+/// (1, 0, 1) to that gap. The long piece's line passes the far corner (0, 0, 1) 2.29e-5
+/// over the top, held by that corner's gap `TWO_CHAINS_FAR_GAP` (reach 2.5e-5); the short
+/// piece's passes the shared corner 2.115e-5 over it, apart at a gap of 0 (reach 2e-5) and
+/// held at 4e-6 (2.4e-5), and is then the nearer the faces. Decided before the upright
+/// join, the top chain takes the long piece's line; after it, the short piece's.
+const TWO_CHAINS_SPLIT_X: f64 = 0.52;
+const TWO_CHAINS_LIFT: f64 = 1.1e-5;
+const TWO_CHAINS_GAP: f64 = 4e-6;
+const TWO_CHAINS_FAR_GAP: f64 = 5e-6;
+/// The seeds the cube is renumbered by (`test_renumber.renumbered`): among them the
+/// upright chain's least edge both before the top chain's and after it.
+const TWO_CHAINS_SEEDS = [_]u64{ 1, 2, 3, 4, 5, 6, 7, 8 };
+/// How near the joined top edge's line lies to the shared corner (through it, on the long
+/// piece's record), and how near its height at the far corner is to the long piece's
+/// line's there, `TWO_CHAINS_LIFT / (1 - TWO_CHAINS_SPLIT_X)`.
+const TWO_CHAINS_SAME: f64 = 1e-12;
 
 /// A unit cube whose top is split along x = 0.5 into two faces on one plane, of
 /// attributes `left` and `right`; the front's top edge split there too, at a vertex of
@@ -1169,4 +1193,112 @@ test "simplify: a record at the tolerance one line with one of two records tied 
     const last: curves.Line = .{ .o = .{ 0, 0, 1 - UNDECIDED_TILT }, .d = down };
     const lifted: curves.Line = .{ .o = .{ 0, 0, 1 + UNDECIDED_TILT + UNDECIDED_LIFT }, .d = up, .known = .{ 0, UNDECIDED_SPAN } };
     try expectUndecidedRefused(.{ first, lifted, last });
+}
+
+/// The cube of `TWO_CHAINS_SPLIT_X` (see there): its corners, then the top split (8) and
+/// the upright split (9).
+fn twoChainsCube() !Body {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var b = try primitives.Builder.init(testing.allocator, tol, .solid, &diag);
+    defer b.deinit();
+    errdefer b.body.deinit();
+    const corners = [_]Vec3{
+        .{ 0, 0, 0 },                                    .{ 1, 0, 0 },   .{ 1, 1, 0 }, .{ 0, 1, 0 },
+        .{ 0, 0, 1 },                                    .{ 1, 0, 1 },   .{ 1, 1, 1 }, .{ 0, 1, 1 },
+        .{ TWO_CHAINS_SPLIT_X, 0, 1 + TWO_CHAINS_LIFT }, .{ 1, 0, 0.5 },
+    };
+    var v: [10]types.VertexIndex = undefined;
+    for (corners, 0..) |p, i| v[i] = try b.vertex(p);
+    // Faces as corner cycles counter-clockwise about their outward normals
+    const cycles = [_][]const u8{
+        &.{ 0, 1, 9, 5, 8, 4 }, // front
+        &.{ 4, 8, 5, 6, 7 }, // top
+        &.{ 0, 3, 2, 1 }, // bottom
+        &.{ 1, 2, 6, 5, 9 }, // right
+        &.{ 2, 3, 7, 6 }, // back
+        &.{ 3, 0, 4, 7 }, // left
+    };
+    const normals = [_]Vec3{ vec.neg(vec.Y3), vec.Z3, vec.neg(vec.Z3), vec.X3, vec.Y3, vec.neg(vec.X3) };
+    // Each edge on a line of its own (`ownLine`), the upright chain's two pieces on one
+    var own: std.AutoHashMapUnmanaged([2]u32, geometry.CurveRef) = .empty;
+    defer own.deinit(testing.allocator);
+    const upright = try b.body.geometry.addLine(b.body.allocator, curves.Line.through(corners[1], corners[5]).?);
+    try own.put(testing.allocator, .{ 1, 9 }, upright);
+    try own.put(testing.allocator, .{ 5, 9 }, upright);
+    var edges: [6][6]sew.EdgeSpec = undefined;
+    var loops: [6][1]sew.LoopSpec = undefined;
+    var faces: [6]sew.FaceSpec = undefined;
+    for (cycles, normals, 0..) |cycle, n, f| {
+        for (cycle, 0..) |c, k| edges[f][k] = try ownLine(&b, &own, v[c], v[cycle[(k + 1) % cycle.len]]);
+        loops[f] = .{.{ .edges = edges[f][0..cycle.len] }};
+        const x = vec.normalized(vec.sub(corners[cycle[1]], corners[cycle[0]])).?;
+        var holds: [6]Vec3 = undefined;
+        for (cycle, 0..) |c, k| holds[k] = corners[c];
+        const plane = try b.facingPlane(geometry.Frame.init(corners[cycle[0]], vec.normalized(vec.sub(x, vec.scale(n, vec.dot(x, n)))).?, n), holds[0..cycle.len]);
+        const frame = b.body.geometry.planes.items[plane.surface.index].frame;
+        var uv = geometry.Box2.empty;
+        for (cycle) |c| {
+            const l = frame.toLocal(corners[c]);
+            uv.grow(.{ l[0], l[1] });
+        }
+        faces[f] = .{ .surface = plane.surface, .same_sense = plane.same_sense, .loops = &loops[f], .uv_box = uv };
+    }
+    var body = try b.finish(&faces, .outer);
+    errdefer body.deinit();
+    // The upright chain's far half and its ends covered, the shared corner not; the far
+    // corner given the gap that holds it to the long piece's line
+    body.edge(edgeBetween(&body, corners[1], corners[9])).gap = TWO_CHAINS_GAP;
+    body.vertex(vertexAt(&body, corners[1])).gap = TWO_CHAINS_GAP;
+    body.vertex(vertexAt(&body, corners[9])).gap = TWO_CHAINS_GAP;
+    body.vertex(vertexAt(&body, corners[4])).gap = TWO_CHAINS_FAR_GAP;
+    return body;
+}
+
+/// The least index of an edge of `body` between consecutive points of `chain`.
+fn leastEdge(body: *const Body, chain: []const Vec3) u32 {
+    var least: u32 = std.math.maxInt(u32);
+    for (chain[0 .. chain.len - 1], chain[1..]) |p, q| least = @min(least, @backingInt(edgeBetween(body, p, q)));
+    return least;
+}
+
+test "simplify: two chains ending at one vertex, one's join raising that vertex's gap, are each decided before either is joined, the same whichever is numbered first (find kt)" {
+    // Find kt: two chains of a pass ended at one vertex, and joining one covered its edge
+    // again (`cover.coverEdge`) and raised that vertex's gap. Decided and joined chain by
+    // chain in the order of their least edges, the other chain, decided after the join,
+    // read the vertex's reach the larger and took another line than it took decided before
+    // it: the run's line hung on how the body numbered its edges. Every chain of a pass is
+    // now decided before any is joined (`simplify.joinEdges`). Here the top chain's short
+    // piece's line holds the shared corner only at the gap the upright chain's join gives
+    // it, and is then the nearer the faces: the top edge took that line where the upright
+    // chain came first, the long piece's where the top chain did. Now the long piece's,
+    // as stored and renumbered by each seed, both orders among them
+    var drawn = try twoChainsCube();
+    defer drawn.deinit();
+    try expectValidAt(&drawn, .global);
+    const shared: Vec3 = .{ 1, 0, 1 };
+    const far: Vec3 = .{ 0, 0, 1 };
+    const split: Vec3 = .{ TWO_CHAINS_SPLIT_X, 0, 1 + TWO_CHAINS_LIFT };
+    const upright = [_]Vec3{ .{ 1, 0, 0 }, .{ 1, 0, 0.5 }, shared };
+    const top = [_]Vec3{ shared, split, far };
+    const height = TWO_CHAINS_LIFT / (1 - TWO_CHAINS_SPLIT_X);
+    var orders = [2]bool{ false, false };
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for ([_]?u64{null} ++ TWO_CHAINS_SEEDS) |seed| {
+        errdefer std.debug.print("renumbered by seed {?d}\n", .{seed});
+        var body = if (seed) |s| try test_renumber.renumbered(testing.allocator, &drawn, s) else try drawn.clone(testing.allocator);
+        defer body.deinit();
+        const upright_first = leastEdge(&body, &upright) < leastEdge(&body, &top);
+        orders[@intFromBool(upright_first)] = true;
+        errdefer std.debug.print("the upright chain first: {}\n", .{upright_first});
+        try simplify.run(&body, &diag, null);
+        try expectValidAt(&body, .global);
+        try testing.expectEqual(@as(usize, 8), body.counts().vertices);
+        const line = body.geometry.curve(body.edge(edgeBetween(&body, shared, far)).curve).line;
+        errdefer std.debug.print("the top edge's line {e} off the shared corner and {e} off the far one\n", .{ canonical.lineOffset(line, shared), canonical.lineOffset(line, far) });
+        try testing.expect(canonical.lineOffset(line, shared) <= TWO_CHAINS_SAME);
+        try testing.expectApproxEqAbs(height, canonical.lineOffset(line, far), TWO_CHAINS_SAME);
+    }
+    try testing.expect(orders[0] and orders[1]);
 }
