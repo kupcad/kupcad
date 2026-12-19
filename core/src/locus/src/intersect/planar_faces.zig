@@ -801,14 +801,23 @@ pub fn edgeReach(body: *const Body, edge: *const types.Edge, tol: Tolerance) f64
 /// pieces (the audit of order and frame, 2026-11-27: the overlap rules take two faces of a
 /// body in their index order, which the operands' order sets for a boolean's result).
 fn inBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceIndex, at: At, tol: Tolerance, band: *Band, diag: *Diagnostics) Error!bool {
-    const in_a = try placedAt(a, fa, at, tol, diag);
-    const in_b = try placedAt(b, fb, at, tol, diag);
+    const in_a = try tiedInside(a, fa, at, try placedAt(a, fa, at, tol, diag), tol, diag);
+    const in_b = try tiedInside(b, fb, at, try placedAt(b, fb, at, tol, diag), tol, diag);
     if (in_a == .outside or in_b == .outside) return false;
     if (in_a == .inside) try refuseFootAtBoundary(a, fa, at, tol, diag);
     if (in_b == .inside) try refuseFootAtBoundary(b, fb, at, tol, diag);
     const taken_a = try band.take(a, fa, at.p, in_a, diag);
     const taken_b = try band.take(b, fb, at.p, in_b, diag);
     return taken_a != .outside and taken_b != .outside;
+}
+
+/// `placed`, a vertex `at` of `body` outside face `f` by its loops with its foot on their
+/// image to rounding (`in_face.onLoopsToRounding`) read inside, as the paves read an
+/// operand's (`boolean/pave.zig`'s `clearOnFace`; Leo, 2026-12-19): the loops' parity there
+/// is a tie a rigid move reads either way (find ku).
+fn tiedInside(body: *const Body, f: types.FaceIndex, at: At, placed_at: in_face.Placed, tol: Tolerance, diag: *Diagnostics) Error!in_face.Placed {
+    if (placed_at != .outside or at.vertex.body != body or at.vertex.v == .none) return placed_at;
+    return if (try in_face.onLoopsToRounding(tol, body, f, at.p, diag)) .inside else .outside;
 }
 
 /// A vertex `at` inside face `f` of `body` by its distance from the face's boundary

@@ -23,6 +23,7 @@ const incidence = @import("../geometry/incidence.zig");
 const face_edges = @import("face_edges.zig");
 const surfaces = @import("../geometry/surfaces.zig");
 const diagnostics = @import("../diagnostics.zig");
+const Tolerance = @import("../tolerance.zig").Tolerance;
 const types = @import("../topology/types.zig");
 const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
@@ -505,6 +506,33 @@ fn nearestAlongEdge(body: *const Body, e: types.EdgeIndex, p: Vec3) struct { poi
     const a = curve.eval(edge.t0);
     const b = curve.eval(edge.t1);
     return if (vec.distance(a, p) <= vec.distance(b, p)) .{ .point = a, .t = edge.t0, .end = .start } else .{ .point = b, .t = edge.t1, .end = .end };
+}
+
+/// Whether `p`, a point of planar face `f`'s plane, lies on the image of the face's loops
+/// that `windsPlanar` counts crossings of to rounding: within `canonical.tieToRounding` of
+/// a straight edge's segment between its vertices' points in the plane. There the loops'
+/// parity is a tie that the same point moved whole reads either way (find ku: a foot
+/// 1.5e-20 inside a chord in place, 6e-16 outside turned a half about z). False for a
+/// face with a curved edge: a boolean's operands are straight until M5, and the winding
+/// reads such a face's edges to rounding itself (`winds`).
+pub fn onLoopsToRounding(tol: Tolerance, body: *const Body, f: types.FaceIndex, p: Vec3, diag: *Diagnostics) Error!bool {
+    const face = body.face(f);
+    if (face.surface.kind != .plane) return false;
+    const frame = body.geometry.planes.items[face.surface.index].frame;
+    const q3 = frame.toLocal(p);
+    const q: Vec2 = .{ q3[0], q3[1] };
+    var tied = false;
+    var loops = traverse.Loops.init(body, f);
+    while (loops.next() catch return corrupt(diag)) |l| {
+        var it = traverse.Coedges.init(body, l);
+        while (it.next() catch return corrupt(diag)) |c| {
+            if (body.edge(body.coedge(c).edge).curve.kind != .line) return false;
+            const a3 = frame.toLocal(body.point(body.coedgeStart(c)));
+            const b3 = frame.toLocal(body.point(body.coedgeEnd(c)));
+            if (canonical.tieToRounding(tol, incidence.segmentDistance2(.{ a3[0], a3[1] }, .{ b3[0], b3[1] }, q), 0)) tied = true;
+        }
+    }
+    return tied;
 }
 
 /// Whether the loops of face `f` hold `uv`, for a planar face whose edges are lines and

@@ -2349,9 +2349,24 @@ const Filler = struct {
 
     /// Whether merged vertex `v` is on face `f` of operand `k` (`placeOnFace`); refused
     /// inside it within `reach` of its boundary by the vertex's foot on its plane.
+    ///
+    /// Outside by the face's loops with its foot on their image to rounding
+    /// (`in_face.onLoopsToRounding`), within reach of the plane, it is read inside (Leo,
+    /// 2026-12-19): its place by the loops is a tie there, and the rule refuses on one side
+    /// and not the other. A vertex on a wall standing on the face's edge, within reach of
+    /// the face's plane and beyond reach of the edge, has its foot on the edge's chord: a
+    /// box's top edge crossed a hull's wall 1.0002e-5 under a union's bottom face's plane
+    /// and 2.0002e-5 straight over its edge, its foot on the edge's chord to 1.5e-20, inside
+    /// by the loops in place and refused, 6e-16 outside turned a half about z and made
+    /// (find ku, from find kt's family). Its nearest point of the face, a closed set, is on
+    /// the boundary, the plane's reach from it.
     fn clearOnFace(self: *Filler, k: usize, f: types.FaceIndex, v: u32, reach: f64) Error!bool {
-        const place = try self.placeOnFace(k, f, planar_faces.planeOf(planar_faces.frameOf(self.body(k), f).?), v) orelse return false;
-        if (place != .inside) return true;
+        const plane = planar_faces.planeOf(planar_faces.frameOf(self.body(k), f).?);
+        const at = try self.faceVerdict(k, f, plane, v);
+        const height = self.planeVerdict(plane, v);
+        const tied = at.place == .outside and height != .apart and try in_face.onLoopsToRounding(self.p.tol, self.body(k), f, self.p.point(v), self.diag);
+        if (!try self.settle(if (tied) height else at.on, .of(.face, @backingInt(f)))) return false;
+        if (at.place == .boundary) return true;
         // The trees reach past the reading's widest limit and its band (`edgesOf`), so it
         // is decided alike with them and without
         const edges = try self.edgesOf(k, f);
