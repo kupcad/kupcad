@@ -2373,7 +2373,10 @@ const Provenance = struct {
                     const gap = incidence.edgeGap(other.vertex(e.start).gap, other.vertex(e.end).gap);
                     const ha = target.height(a);
                     const hb = target.height(b);
-                    // Where it crosses the plane, and where it crosses the face's boundary
+                    // Where it crosses the plane, and where it crosses the face's boundary.
+                    // The crossing from the edge's start, the reading kr replaced with
+                    // `incidence.planeCrossing`, left: a press only measured, never
+                    // geometry, and D27 bands it
                     if ((ha > 0) != (hb > 0)) {
                         if (pressOf(g, try self.brought(g.operand, f, own, target, vec.lerp(a, b, ha / (ha - hb)), gap, .measured, diag), &to_rounding)) |press| return press;
                     }

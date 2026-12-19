@@ -32,6 +32,7 @@ const sketch_query = @import("../sketch/query.zig");
 const point_in_body = @import("../query/point_in_body.zig");
 const FaceIndex = @import("../query/index.zig").FaceIndex;
 const test_helpers = @import("../test_helpers.zig");
+const test_renumber = @import("../test_renumber.zig");
 const areaOf = test_helpers.areaOf;
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
@@ -383,6 +384,17 @@ const APEX_AREA_SLACK: f64 = 1e-6;
 /// zone or about it, in each of `CROWN_MOVES`.
 const NARROW_GAPS = [_]f64{ 7e-6, 9e-6, 1e-5 };
 const NARROW_HEIGHTS = [_]f64{ 1e-4, 5e-4, 1e-3, 1.5e-3, 0.5 };
+/// A tetrahedron leaning off its base, its three slanted edges crossing `SKEW_HEIGHT`:
+/// interpolated from the edge's start, each crossing differs in its last bits in x or y as
+/// the edge runs up or down (find kr's class, an outline's vertex). Its triangles listed
+/// as `SKEW_TRIANGLES` and again in reverse order, each from its second corner, make the
+/// same solid with every edge running the other way.
+const SKEW_POINTS = [_]Vec3{ .{ 0.13, 0.27, 0.11 }, .{ 6.71, 0.53, 0.37 }, .{ 0.41, 5.93, 0.29 }, .{ 0.17, 0.61, 6.43 } };
+const SKEW_TRIANGLES = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 1, 2, 3 }, .{ 0, 3, 2 } };
+const SKEW_APEX: usize = 3;
+const SKEW_HEIGHT: f64 = 3.5;
+/// The seeds the family renumbers the tetrahedron by (`test_renumber`).
+const SKEW_SEEDS = 4;
 
 /// The section of `body` at `height`, checked as a sheet: valid, on `z = 0`.
 fn sliced(body: *const Body, height: f64) !Body {
@@ -1988,4 +2000,54 @@ test "slice: the family about kn, a plate's top edge bent down through a block's
         }
     };
     try testing.expectEqual(@as(usize, 2), refused);
+}
+
+test "slice: an edge's crossing of the plane is the same to the last bit whichever way the edge runs and however the solid is numbered (find kr's class)" {
+    talloc.begin();
+    defer talloc.end();
+    // Interpolated from the edge's start, the crossings differ in their last bits
+    var differ: usize = 0;
+    for (SKEW_POINTS[0..SKEW_APEX]) |p| {
+        const top = SKEW_POINTS[SKEW_APEX];
+        const h0 = p[2] - SKEW_HEIGHT;
+        const h1 = top[2] - SKEW_HEIGHT;
+        const up = vec.lerp(p, top, h0 / (h0 - h1));
+        const down = vec.lerp(top, p, h1 / (h1 - h0));
+        differ += @intFromBool(up[0] != down[0] or up[1] != down[1]);
+    }
+    try testing.expect(differ > 0);
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var reversed: [SKEW_TRIANGLES.len][3]u32 = undefined;
+    for (&reversed, 0..) |*r, i| {
+        const t = SKEW_TRIANGLES[SKEW_TRIANGLES.len - 1 - i];
+        r.* = .{ t[1], t[2], t[0] };
+    }
+    var tetra = try primitives.polyhedron(talloc.allocator(), tol, &SKEW_POINTS, &SKEW_TRIANGLES, &diag);
+    defer tetra.deinit();
+    var other = try primitives.polyhedron(talloc.allocator(), tol, &SKEW_POINTS, &reversed, &diag);
+    defer other.deinit();
+    // Every edge of the one runs the other way in the other
+    for (tetra.edges.items) |e| {
+        const ends = [2]Vec3{ tetra.point(e.start), tetra.point(e.end) };
+        for (other.edges.items) |o| {
+            if (std.meta.eql(other.point(o.start), ends[0])) try testing.expect(!std.meta.eql(other.point(o.end), ends[1]));
+        }
+    }
+    var sheet = try sliced(&tetra, SKEW_HEIGHT);
+    defer sheet.deinit();
+    const want = try test_renumber.sortedPoints(&sheet);
+    defer talloc.allocator().free(want);
+    try testing.expectEqual(@as(usize, SKEW_APEX), want.len);
+    var bodies: [1 + SKEW_SEEDS]Body = undefined;
+    bodies[0] = try other.clone(talloc.allocator());
+    for (bodies[1..], 0..) |*b, seed| b.* = try test_renumber.renumberedChecked(if (seed % 2 == 0) &tetra else &other, seed, .geometric);
+    defer for (&bodies) |*b| b.deinit();
+    for (&bodies) |*b| {
+        var got_sheet = try sliced(b, SKEW_HEIGHT);
+        defer got_sheet.deinit();
+        const got = try test_renumber.sortedPoints(&got_sheet);
+        defer talloc.allocator().free(got);
+        try testing.expectEqualSlices(Vec3, want, got);
+    }
 }

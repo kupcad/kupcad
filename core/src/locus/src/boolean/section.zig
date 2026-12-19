@@ -42,6 +42,7 @@ const surface_surface = @import("../intersect/surface_surface.zig");
 const overlay_mod = @import("../sketch/overlay.zig");
 const sketch_boolean = @import("../sketch/boolean.zig");
 const canonical = @import("../geometry/canonical.zig");
+const incidence = @import("../geometry/incidence.zig");
 const Body = body_mod.Body;
 const Overlay = overlay_mod.Overlay;
 const InputEdge = overlay_mod.InputEdge;
@@ -460,8 +461,10 @@ const Section = struct {
                 cut.crosses = true;
                 const p0 = body.point(edge.start);
                 const p1 = body.point(edge.end);
-                const h0 = self.plane.height(p0);
-                cut.points[0] = vec.lerp(p0, p1, h0 / (h0 - self.plane.height(p1)));
+                // From the end nearer the plane, whichever end the edge starts at: an
+                // outline's vertex, the same however the body numbers or runs its edges
+                // (`incidence.planeCrossing`; find kr's class)
+                cut.points[0] = incidence.planeCrossing(p0, self.plane.height(p0), p1, self.plane.height(p1));
                 cut.count = 1;
             }
         } else if (!edge.flags.degenerate) {

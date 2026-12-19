@@ -101,7 +101,10 @@ pub fn segmentFoot(p0: Vec3, p1: Vec3, q: Vec3) Vec3 {
 /// crossing 2 ulps apart in z as the edge ran up or down, a section's line through it and
 /// a vertex 5e-5 across the wall carried that 1.8e-11 to a run 1.75 long, and the chain's
 /// area moved 9.4e-12 with its operands renumbered (find kr, the locus_solids session on
-/// 9b422198). From the nearer end the lever is at most a half.
+/// 9b422198). From the nearer end the lever is at most a half. The heights must differ,
+/// of opposite signs or one of them zero: equal heights, both zero among them, divide by
+/// zero. Callers ask only for an edge whose ends lie either side of the plane (pave's
+/// `(h0 < 0) == (h1 < 0)` skipped, the slice's ends' sides, `Section.cutOf`).
 pub fn planeCrossing(p0: Vec3, h0: f64, p1: Vec3, h1: f64) Vec3 {
     const a0 = @abs(h0);
     const a1 = @abs(h1);
