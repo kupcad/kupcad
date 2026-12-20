@@ -102,6 +102,7 @@
     "atand",
     "bbox",
     "between?",
+    "blank?",
     "bom",
     "bytes_allocated",
     "cbrt",

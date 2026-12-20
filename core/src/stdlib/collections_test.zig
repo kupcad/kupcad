@@ -219,6 +219,24 @@ test "Map: filter, reject and transform_values make new Maps, the receiver as it
     });
 }
 
+test "String: trim takes the spaces off the ends, empty? is of nothing, blank? of nothing but spaces" {
+    try expectScripts(&.{
+        .{ .src = "r = [\" \\t a b \\r\\n\".trim, \"\".trim, \"  \".trim, \"a\".trim].inspect", .expected = .{ .str = "[\"a b\", \"\", \"\", \"a\"]" } },
+        // trim takes the ends alone, and neither a non-breaking space nor other Unicode spaces
+        .{ .src = "r = [\" a  b \".trim, \"\u{a0}a\u{a0}\".trim.length].inspect", .expected = .{ .str = "[\"a  b\", 3]" } },
+        .{ .src = "r = [\"\".empty?, \" \".empty?, \"a\".empty?, \"\\n\".empty?].inspect", .expected = .{ .str = "[true, false, false, false]" } },
+        .{ .src = "r = [\"\".blank?, \" \".blank?, \" \\t\\r\\n \".blank?, \"a\".blank?, \" a \".blank?, \"\u{a0}\".blank?].inspect", .expected = .{ .str = "[true, true, true, false, false, false]" } },
+        // An Array's or a Map's empty? is of its items, whatever they are; blank? says the same
+        .{ .src = "r = [[].empty?, [nil].empty?, [\"\"].empty?, {}.empty?, { a: nil }.empty?].inspect", .expected = .{ .str = "[true, false, false, true, false]" } },
+        .{ .src = "r = [[].blank?, [\" \"].blank?, [1].blank?, {}.blank?, { a: 1 }.blank?].inspect", .expected = .{ .str = "[true, false, false, true, false]" } },
+        // On anything else too, blank? is empty?
+        .{ .src = "r = [nil.blank?, 0.blank?, false.blank?, :a.blank?].inspect", .expected = .{ .str = "[true, false, false, false]" } },
+        .{ .src = "r = [(cube(1) - cube(2)).blank?, cube(1).blank?].inspect", .expected = .{ .str = "[true, false]" } },
+        // A label a parameter left out, however the editor gives it
+        .{ .src = "label = \"   \"\nr = label.blank? ? \"none\" : label", .expected = .{ .str = "none" } },
+    });
+}
+
 test "String: chars, reverse and include? by character, rjust and ljust pad to a width" {
     try expectScripts(&.{
         .{ .src = "r = \"héllo\".chars.inspect", .expected = .{ .str = "[\"h\", \"é\", \"l\", \"l\", \"o\"]" }, .gc_stress = true },

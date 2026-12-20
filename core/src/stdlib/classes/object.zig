@@ -70,6 +70,13 @@ fn objectEmptyQ(vm: *VM, receiver: value.Value) !value.Value {
     return value.Value.initBool(false);
 }
 
+/// Object#blank? -> empty, or a String of nothing but spaces, tabs and line ends (as Rails'):
+/// a text parameter left out, which an editor gives as "" or as a few spaces alike
+fn objectBlankQ(vm: *VM, receiver: value.Value) !value.Value {
+    if (receiver.isString()) return value.Value.initBool(std.mem.trim(u8, receiver.asString().chars, " \t\r\n").len == 0);
+    return objectEmptyQ(vm, receiver);
+}
+
 /// Object#tap { |obj| ... } -> yields the receiver to the block and returns the receiver
 fn objectTap(vm: *VM, receiver: value.Value, block: ?*value.ObjClosure) !value.Value {
     if (block) |b| _ = try vm.callClosureSync(b, &.{receiver});
@@ -151,6 +158,7 @@ pub const methods = [_]common.MethodDef{
     .{ .name = "respond_to?", .func = common.wrapMethod(objectRespondTo) },
     .{ .name = "nil?", .func = common.wrapMethod(objectNilQ) },
     .{ .name = "empty?", .func = common.wrapMethod(objectEmptyQ) },
+    .{ .name = "blank?", .func = common.wrapMethod(objectBlankQ) },
     .{ .name = "method", .func = common.wrapMethod(objectMethod) },
     .{ .name = "tap", .func = common.wrapMethod(objectTap) },
     .{ .name = "into", .func = common.wrapMethod(objectInto) },
