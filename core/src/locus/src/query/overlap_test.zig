@@ -73,6 +73,17 @@ const CORNER_BOXES = [_]BoxSpec{ .{ .lo = .{ 0, 0, 0 }, .hi = .{ 1, 1, 1 } }, .{
 const CORNER_TURN_AXIS: Vec3 = .{ 1, 2, 3 };
 const CORNER_TURN: f64 = 0.3;
 const CORNER_FAR: Vec3 = .{ 1e5, -2e5, 3e5 };
+/// The test of a vertex whose foot is on a face's loops to rounding (find ku): a unit box
+/// whose top's right edge, at x = 1, is lowered `TIED_EDGE_DROP` under the top's plane, and
+/// a tetrahedron whose apex stands `TIED_APEX_RISE` over that plane straight over the
+/// edge, `TIED_APEX_OUT` beyond it in x: within reach of the plane (2e-5), beyond reach of
+/// the edge (2.2e-5 from it), its foot outside the top by the loops and on them to rounding
+/// (`canonical.largestBand`, 1.4e-7 here).
+const TIED_EDGE_DROP: f64 = 1e-5;
+const TIED_APEX_RISE: f64 = 1.2e-5;
+const TIED_APEX_OUT: f64 = 1e-8;
+/// The tetrahedron's other corners, far from the box.
+const TIED_TETRA = [3]Vec3{ .{ 2, 0, 1.5 }, .{ 2, 1, 1.5 }, .{ 1.5, 0.5, 2.5 } };
 
 /// An axis-aligned box from `lo` to `hi`, a void's (faces wound into it) when `void`.
 const BoxSpec = struct { lo: Vec3, hi: Vec3, void: bool = false };
@@ -783,4 +794,73 @@ test "overlap: a small box's faces have a point inside each, their planes' origi
             }
         }
     };
+}
+
+/// The box and the tetrahedron of `TIED_EDGE_DROP` as two shells of one body, the apex at
+/// `TIED_APEX_OUT` beyond the edge in x (`out`).
+fn tiedApexBody(allocator: std.mem.Allocator, out: f64) !Body {
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var b = try primitives.Builder.init(allocator, tol, .solid, &diag);
+    defer b.deinit();
+    errdefer b.body.deinit();
+    const low = 1 - TIED_EDGE_DROP;
+    const points = [_]Vec3{
+        .{ 0, 0, 0 },                          .{ 1, 0, 0 },   .{ 1, 1, 0 },   .{ 0, 1, 0 },
+        .{ 0, 0, 1 },                          .{ 1, 0, low }, .{ 1, 1, low }, .{ 0, 1, 1 },
+        .{ 1 + out, 0.5, 1 + TIED_APEX_RISE }, TIED_TETRA[0],  TIED_TETRA[1],  TIED_TETRA[2],
+    };
+    var v: [points.len]types.VertexIndex = undefined;
+    for (points, 0..) |p, i| v[i] = try b.vertex(p);
+    // The box's faces counter-clockwise about their outward normals, its top's plane
+    // through (0, 0, 1); the tetrahedron's, their normals from their corners
+    const cycles = [_][]const u8{
+        &.{ 0, 3, 2, 1 }, &.{ 4, 5, 6, 7 }, &.{ 0, 1, 5, 4 }, &.{ 1, 2, 6, 5 }, &.{ 2, 3, 7, 6 }, &.{ 3, 0, 4, 7 },
+        &.{ 8, 10, 9 },   &.{ 8, 9, 11 },   &.{ 8, 11, 10 },  &.{ 9, 10, 11 },
+    };
+    var normals: [cycles.len]Vec3 = undefined;
+    normals[0..6].* = .{ vec.neg(vec.Z3), vec.Z3, vec.neg(vec.Y3), vec.X3, vec.Y3, vec.neg(vec.X3) };
+    for (cycles[6..], normals[6..]) |c, *n| n.* = vec.normalized(vec.cross(vec.sub(points[c[1]], points[c[0]]), vec.sub(points[c[2]], points[c[0]]))).?;
+    var edges: [cycles.len][4]sew.EdgeSpec = undefined;
+    var loops: [cycles.len][1]sew.LoopSpec = undefined;
+    var faces: [cycles.len]sew.FaceSpec = undefined;
+    for (cycles, normals, 0..) |cycle, n, f| {
+        for (cycle, 0..) |c, k| edges[f][k] = try b.straight(v[c], v[cycle[(k + 1) % cycle.len]]);
+        loops[f] = .{.{ .edges = edges[f][0..cycle.len] }};
+        const x = vec.normalized(vec.sub(points[cycle[1]], points[cycle[0]])).?;
+        var holds: [4]Vec3 = undefined;
+        for (cycle, 0..) |c, k| holds[k] = points[c];
+        const facing = try b.facingPlane(geometry.Frame.init(points[cycle[0]], vec.normalized(vec.sub(x, vec.scale(n, vec.dot(x, n)))).?, n), holds[0..cycle.len]);
+        const frame = b.body.geometry.planes.items[facing.surface.index].frame;
+        var uv = geometry.Box2.empty;
+        for (cycle) |c| {
+            const l = frame.toLocal(points[c]);
+            uv.grow(.{ l[0], l[1] });
+        }
+        faces[f] = .{ .surface = facing.surface, .same_sense = facing.same_sense, .loops = &loops[f], .uv_box = uv };
+    }
+    return b.finish(&faces, .outer);
+}
+
+test "overlap: a vertex within reach of a face's plane, beyond reach of its boundary, its foot on the face's loops to rounding, is read inside and refused below the feature size (find ku)" {
+    // Find ku: the loops' parity at a point on their image is a tie a rigid move reads
+    // either way, so a vertex of the body there is read inside the face (Leo, 2026-12-19;
+    // `planar_faces.inBoth`'s `tiedInside`, as the paves' `clearOnFace`), and its foot,
+    // within reach of the face's boundary, refused (`refuseFootAtBoundary`). Here a
+    // tetrahedron's apex 1.2e-5 over a box's top's plane, 2.2e-5 straight over the top's
+    // right edge lowered 1e-5 under it, its foot 1e-8 outside the top by the loops: read
+    // outside, the two solids passed as apart. 1e-6 beyond the edge, clear of the loops
+    // past rounding, they pass
+    {
+        var body = try tiedApexBody(testing.allocator, TIED_APEX_OUT);
+        defer body.deinit();
+        try expectChecked(&body);
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        try testing.expectError(error.Degenerate, overlap.check(testing.allocator, &body, .{}, &diag));
+        try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
+    }
+    var clear = try tiedApexBody(testing.allocator, 1e-6);
+    defer clear.deinit();
+    try expectSound(&clear);
 }

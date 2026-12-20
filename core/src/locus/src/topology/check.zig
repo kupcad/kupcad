@@ -273,6 +273,38 @@ fn measureLoop(b: *const Body, l: LoopIndex, outward: Vec3) LoopMeasure {
     return walk.close();
 }
 
+/// Loop `l`'s area about `outward` by its corners: the polygon of its coedges' start
+/// vertices, an arc's circular segment added on the side it turns as `measureLoop` adds
+/// it. The second reading of a planar hole's winding (`Checker.windings`): where a side's
+/// line passes its corners within their tolerance (D28) the two readings can part, and
+/// where they part in sign the hole's way round is the rounding's, not the topology's.
+/// Null for a loop with a side neither a line nor a circle: an ellipse's or a spline's
+/// bulge is no chord's, and the readings part by its curvature, not by rounding.
+fn cornerMeasure(b: *const Body, l: LoopIndex, outward: Vec3) ?LoopMeasure {
+    var walk: LoopWalk = .{ .outward = outward };
+    var it = traverse.Coedges.init(b, l);
+    while (it.next() catch return null) |c| {
+        const coedge = b.coedge(c);
+        const e = b.edge(coedge.edge);
+        const curve = b.geometry.curve(e.curve);
+        switch (curve) {
+            .line, .circle => {},
+            .ellipse, .nurbs => return null,
+        }
+        const arc = curve == .circle;
+        if (arc) {
+            const circle = curve.circle;
+            const sweep = @abs(e.t1 - e.t0);
+            const turn: f64 = if (circle.ccwAbout(outward, coedge.same_sense)) 1 else -1;
+            walk.area += turn * circle.r * circle.r / 2 * (sweep - @sin(sweep));
+            walk.size += circle.r * circle.r / 2 * (sweep + @abs(@sin(sweep)));
+            walk.perimeter += circle.r * sweep;
+        }
+        walk.step(b.point(b.coedgeStart(c)), arc);
+    }
+    return walk.close();
+}
+
 /// Whether a body of `body` kind holds a shell of `shell` kind (§5.2: a solid is outer and
 /// void shells, a sheet open sheets). The rules that need a closed shell (open edges, the
 /// Euler–Poincaré formula, the volume's sign) skip a shell by its own kind, and every
@@ -860,11 +892,33 @@ const Checker = struct {
                     // face is a sliver whichever way it runs, which `slivers` names: the
                     // face's area is at most its outer loop's, its holes taking theirs
                     // away (a hole wound backwards named here), and its perimeter at
-                    // least the loop's
+                    // least the loop's. A hole within its limit, its sides lines and
+                    // circles, is read by its corners too (`cornerMeasure`): where the two
+                    // readings part in sign, or its corners measure nothing to rounding,
+                    // and its corners' area is within their own limit, its way round is
+                    // the lines' rounding and it is passed (corners may lie their gaps off
+                    // their curves, which the zone does not bound, and an ellipse's or a
+                    // spline's side parts the readings by its bulge; the solids session
+                    // on 5b18f1fc, kv: a
+                    // section's hole 1.2e-5 to 4.8e-5 on its sides, +4.4e-11 by its
+                    // curves and -2.7e-10 by its corners, against a limit of 5.3e-10).
+                    // Where both read it backwards it is wound backwards, a needle with
+                    // long sides as well: a hole's limit is no size rule, and nothing
+                    // names a sliver hole by its size yet (M5). A hole so passed counts
+                    // in its face's area by its curves, off its corners' reading by the
+                    // two areas together: a face within that of the sliver limit is named
+                    // or passed by how the lines crossed
                     if (face.surface.kind == .plane) {
                         const n = b.geometry.surface(face.surface).normal(0, 0);
-                        const m = self.loopMeasure(l, if (face.same_sense) n else vec.neg(n));
-                        if (outer and @abs(m.area) <= m.sliverLimit(b.tol.zone)) continue;
+                        const outward = if (face.same_sense) n else vec.neg(n);
+                        const m = self.loopMeasure(l, outward);
+                        if (@abs(m.area) <= m.sliverLimit(b.tol.zone)) {
+                            if (outer) continue;
+                            if (cornerMeasure(b, l, outward)) |corners| {
+                                const parted = corners.none() or (corners.area > 0) != (m.area > 0);
+                                if (parted and @abs(corners.area) <= corners.sliverLimit(b.tol.zone)) continue;
+                            }
+                        }
                         if (!m.none() and (m.area > 0) != outer) try self.add(.loop_winding, .of(.loop, @backingInt(l)), m.area, 0);
                         continue;
                     }

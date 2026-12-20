@@ -296,6 +296,19 @@ fn outerFirst(body: *Body, f: types.FaceIndex, diag: *Diagnostics) Error!void {
 /// operands' order (the nightly solids fuzzer, run 43773180777, 2026-11-16: a hull's face
 /// crossing a box's top and a plate's bottom 3e-5 apart left a chain of four vertices on
 /// two lines 8.7e-5 apart, joined whole one way round and to two edges the other).
+///
+/// Every chain of a pass is decided before any is joined. Chains share no edge and no
+/// vertex inside them, but two may end at one vertex, and a join covers its edge again
+/// (`coverEdge`), raising its ends' gaps; a chain decided after it read that vertex's
+/// reach the larger, before it the smaller, so which lines held it hung on the order the
+/// edges are numbered in: a run of a section 3.72 long and a hull's piece 4.4e-3 long
+/// met at a vertex another chain's join raised to a gap of 4e-6, the short piece's line
+/// 2.01e-5 off it there, held within 2.4e-5 one way and apart against 2e-5 renumbered;
+/// as stored the run tied its two records and took the line through its ends, renumbered
+/// the section's, 1.2e-8 apart, and the area moved 1.5e-8 (find kt, the locus_solids
+/// session on 5b18f1fc). The joins of one pass touch other chains only through those
+/// gaps, which only grow, so joined after every decision each is the same whatever the
+/// order; the next pass decides the chains left with the gaps they raised.
 fn joinEdges(body: *Body, absorbed: *Absorbed, diag: *Diagnostics) Error!bool {
     const allocator = body.allocator;
     const uses = try edgeCounts(body);
@@ -327,13 +340,19 @@ fn joinEdges(body: *Body, absorbed: *Absorbed, diag: *Diagnostics) Error!bool {
         try chains.append(allocator, chain);
     }
 
-    var changed = false;
+    // Every chain decided on the body as the pass found it, its runs from `firsts[k]`
     var runs: std.ArrayList(Run) = .empty;
     defer runs.deinit(allocator);
-    for (chains.items) |*chain| {
-        runs.clearRetainingCapacity();
+    const firsts = try allocator.alloc(usize, chains.items.len + 1);
+    defer allocator.free(firsts);
+    for (chains.items, 0..) |*chain, k| {
+        firsts[k] = runs.items.len;
         try decide(allocator, body, chain, absorbed, &runs, diag);
-        for (runs.items) |run_| changed = try joinRun(body, chain, run_, absorbed, diag) or changed;
+    }
+    firsts[chains.items.len] = runs.items.len;
+    var changed = false;
+    for (chains.items, 0..) |*chain, k| {
+        for (runs.items[firsts[k]..firsts[k + 1]]) |run_| changed = try joinRun(body, chain, run_, absorbed, diag) or changed;
     }
     return changed;
 }

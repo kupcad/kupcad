@@ -4011,6 +4011,21 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // apart renumbered (an edge's crossing of a plane from its end nearer the plane,
         // `incidence.planeCrossing`)
         "solids 3 1 4 3 2 3 4 1 4 3 1 4 0 0 8 12 14 13 2 3 2 3 1 4 4 3 4 0 2 3 4 1 4 3 6 4 3 11 2 1 1 6 2 2 2 4 1 4 2 1 4 0 3 0 1 2 3 4 3 2 0 0 3 2 13 0 10 7 0 2 3 1 4 4 3 4 2 2 4 3 0 3 2 9 8 2 7 0 1 2 2",
+        // kt (the locus_solids session on 5b18f1fc, run 167733, the renumbered oracle):
+        // (box ∪ box) ∪ hull scaled (2, 1, 2) ∪ box turned 1e-9; two chains of edges ending
+        // at one vertex, one's join raising its gap to 4e-6, the other's short hull piece's
+        // line 2.01e-5 off it held after that join and apart before it, the run's line
+        // 1.2e-8 apart and the area 1.5e-8 apart renumbered (every chain of a pass decided
+        // before any is joined, `simplify.joinEdges`); refused since find ku, before the
+        // joins (`below_feature_size`), so the join order is pinned by simplify_test.zig's
+        // two chains ending at one vertex, not by this replay
+        "solids 0 0 4 2 3 3 4 3 2 6 4 6 5 3 3 0 2 3 3 4 2 3 2 2 9 0 10 14 0 1 1 8 3 2 4 1 4 0 2 1 2 1 4 3 3 2 2 1 4 1 0 1 1 0 2 2 1 0 2 1 2 3 13 12 7 0 1 0 0 4 2 4 0 4 0 0 8 2 9 12 -2 7 0 3 2 0",
+        // kv (the locus_solids session on 5b18f1fc, run 291431): wall ∪ hull ∪ wall turned
+        // 0.3 ∪ box turned 1e-9, sliced: a hole of the section, a tunnel's triangle 1.2e-5
+        // on its short side, its sides' lines crossing inside it, read as wound backwards
+        // beside the short side (a loop within the sliver limit of no area runs neither
+        // way, `check.windings`; refused `edge_too_short`)
+        "solids 3 1 5 2 3 4 0 2 3 2 2 4 1 2 4 -1 14 3 2 1 8 3 0 0 1 1 2 3 0 0 2 1 0 0 0 1 1 1 3 4 2 3 0 0 4 0 0 5 1 1 4 14 10 0 1 3 1 5 2 1 3 0 0 2 2 0 3 0 3 3 2 12 1 10 0 1 0 1 3 0 2 0 2 0 0 8 3 11 4 4 9 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

@@ -998,7 +998,17 @@ is read against the face's boundary by its foot as any point is (`planar_faces.f
 not by the edges' curves alone: a foot 1.1 to 1.2 tolerances under an edge whose ends carry
 half a zone was clear of it, the union made, where the face's own reading puts it on the
 edge (the audit of 2026-12-14, O3-a's question for the foot); in a boolean through the edges'
-merged ends, as the paves read them (`pave.Paves.boundaryOf`, the audit of 2026-12-18, A2). A point's distance from a segment in
+merged ends, as the paves read them (`pave.Paves.boundaryOf`, the audit of 2026-12-18, A2).
+Outside the face by its loops with its foot on their image to rounding
+(`in_face.onLoopsToRounding`, `canonical.tieToRounding` of a straight edge's segment between
+its vertices' points), within reach of the plane, a merged vertex is read inside, and refused
+where its foot is within reach of the boundary (`pave.Filler.clearOnFace`; Leo, 2026-12-19): a
+vertex on a wall standing on a face's edge, within reach of the face's plane and beyond reach
+of the edge, has its foot on the edge's chord, and the loops' parity there is a tie that a
+rigid move reads either way (a box's top edge crossing a hull's wall 2.0002e-5 over a union's
+bottom edge, 1.5e-20 inside the chord in place and refused, 6e-16 outside turned a half about
+z and made; find ku). Its nearest point of the face, a closed set, is on the boundary within
+the plane's reach of it. A point's distance from a segment in
 a plane has one reading too, `incidence.segmentDistance2` (from the end nearer the point,
 as `segmentDistance` in 3D since find A): `pave`'s gaps in a plane (`pointGap`,
 `hingedGap`), a sketch's runs (`onPieces`), the overlap rules' clearance, the sketch query
@@ -2010,7 +2020,9 @@ Hoffmann's once-only incidence rule and OCCT's "paves" vocabulary:
    the side's edge, which a union had left 1e-4 off that plane, D28, its foot on the edge's
    footprint; the hull's edge from the corner crossed the side 3.7e-4 on with no vertex,
    the hull's section of the side ended inside it and the side's fragment read both sides
-   of the hull from the spur, `unclassified`).
+   of the hull from the spur, `unclassified`). Find ku supersedes bp's own case, its foot on
+   the edge's footprint exactly: on the face's loops to rounding, read inside and refused
+   `below_feature_size` (Leo, 2026-12-19; feet clear of the footprint as before).
    Coincident vertices merge into one with the enclosing ball; a vertex on an edge or an
    edge crossing an edge splits the edge there (`mev` split form) on its shrunk range;
    collinear overlaps become *common blocks* (one edge record shared by both bodies).
@@ -2767,8 +2779,20 @@ importing only those before it, which the layering test holds):**
   loop measured by its curves can go either way, and one within the sliver's limit of no
   area has no sense, its face the sliver rule's, not wound backwards (`check.windings`;
   a triangle 2.2e-5 across at its wide end, a side's line 1.3e-5 off the corner it left,
-  measured -5.1e-11, `NotValid` before: find gs, 2026-12-03); a warning (`solids_touch`) names each edge
-  where two of the result's solids touch along a line.
+  measured -5.1e-11, `NotValid` before: find gs, 2026-12-03). A hole within its own
+  limit, its sides lines and circles, is read by its corners too: where its corners'
+  polygon (an arc's segment added) and its curves part in sign, or its corners measure
+  nothing to rounding, and its corners' area is within their own limit, its way round is
+  the lines' rounding and it is passed (an ellipse's or a spline's side parts the
+  readings by its bulge, and corners may lie their gaps off their curves, so those holes
+  keep the winding test; a section's triangle 1.2e-5 on its short side, +4.4e-11 by its
+  curves and -2.7e-10 by its corners, `NotValid` beside its `edge_too_short` before:
+  find kv, 2026-12-19); where both read it backwards it is `loop_winding`, a needle with
+  long sides too. A hole so passed counts in its face's area by its curves, off its
+  corners' reading by the two areas together, so a face within that of the sliver limit
+  is named or passed by how the lines crossed; nothing names a sliver hole by its size
+  yet (M5). A warning (`solids_touch`) names each edge where two of the result's solids
+  touch along a line.
 - The containment table (§7.4 step 0, as built): when the paves find the operands met
   nowhere (no vertex merged or lying on the other, no crossing, no coplanar or cut face
   pair: `Paves.apart`), every face is one whole fragment and each shell is classified once,

@@ -281,10 +281,11 @@ const OFFSIDE_HULL_NUDGE: Vec3 = .{ 5e-5, 0, -1.999999999431566e-4 };
 const OFFSIDE_MIRROR_Y: f64 = 5;
 /// How far the hull of those tests is shifted: in x, its corner 1.6e-4 to 1.9e-4 from the
 /// side's plane (within the tolerance of it) and 2.5e-4 (clear of it); in y, the corner's
-/// foot on the footprint of the side's edge or outside it, and inside it.
+/// foot on the footprint of the side's edge (`OFFSIDE_ON`), outside it, and inside it.
 const OFFSIDE_NEAR = [_]f64{ -1e-5, -3e-5, -4e-5 };
 const OFFSIDE_CLEAR: f64 = -1e-4;
-const OFFSIDE_OUT = [_]f64{ 0, -4e-6, -3e-5, -6e-5 };
+const OFFSIDE_ON: f64 = 0;
+const OFFSIDE_OUT = [_]f64{ -4e-6, -3e-5, -6e-5 };
 const OFFSIDE_IN = [_]f64{ 1e-5, 3e-5 };
 /// OCCT's bug33361 (research/occt-tests.md, O6): four convex hexahedra from a real model,
 /// their corners meant to meet 9.6e-5 to 1.7e-4 apart, coordinates near 128; its own
@@ -4640,7 +4641,7 @@ fn expectThroughSide(joined: *const Body, hull: *const Body, voids: usize) !void
     try testing.expectEqual(diagnostics.Code.pinched, diag.first().?.code);
 }
 
-test "degeneracy: a hull's corner within the tolerance of a side's plane and off the side, on the box's edge beside it, its edge crossing the side farther on, is cut by the side there" {
+test "degeneracy: a hull's corner within the tolerance of a side's plane, on the box's edge beside it, its foot on the side's edge's footprint, is refused below the feature size (find bp, superseded at the tie by find ku)" {
     talloc.begin();
     defer talloc.end();
     // The nightly's find (2026-11-20, locus_solids, bp), as it drew it: a box hollowed to
@@ -4653,41 +4654,59 @@ test "degeneracy: a hull's corner within the tolerance of a side's plane and off
     // vertex–face had the corner off the face: the edge crossed the side 3.7e-4 from the
     // corner, 3e-4 inside it, with no vertex there, the hull's section of the side ended
     // inside it, and the side's fragment read both sides of the hull from the spur
-    // (`unclassified`). The crossing is the corner's only where the corner is on the face
+    // (`unclassified`). The crossing is the corner's only where the corner is on the face.
+    // The corner stands on the box's top edge, the side's edge's line straight under it:
+    // its foot on the edge's footprint is on the side's loops to rounding, a tie a rigid
+    // move reads either way. Find ku supersedes this find's earlier choice at that tie (off
+    // the face: cut by the side, the difference `pinched`): read inside (Leo, 2026-12-19),
+    // within reach of the side's plane, its foot on the side's boundary, it is refused
+    // `below_feature_size` (`pave.Filler.clearOnFace`), every operation either way round
     var joined = try offsideBox(true, false);
     defer joined.deinit();
-    var hull = try offsideHull(0, 0, false);
+    var hull = try offsideHull(0, OFFSIDE_ON, false);
     defer hull.deinit();
-    try expectThroughSide(&joined, &hull, 3);
+    try expectRefused(&joined, &hull, .below_feature_size);
+    try expectRefused(&hull, &joined, .below_feature_size);
 }
 
-test "degeneracy: a hull's corner on a box's edge, within the tolerance of the plane of the side beside it or clear of it, its foot on the side's edge, outside it or inside it, mirrored or not: cut by the side where the corner is off it, refused where its foot is inside" {
+test "degeneracy: a hull's corner on a box's edge, within the tolerance of the plane of the side beside it or clear of it, its foot on the side's edge, outside it or inside it, the box hollow or solid, mirrored or not: cut by the side where the corner is off it, refused where its foot is on the edge or inside" {
     talloc.begin();
     defer talloc.end();
-    // The cases about the find above, the box solid: the corner 1.6e-4 to 1.9e-4 from the
-    // side's plane and its foot on the footprint of the side's edge or up to 6e-5 outside
-    // it (off the side: the edge from it crosses the side farther on, a vertex of its own,
-    // each of these `unclassified` before); the corner 2.5e-4 from the plane (the edge
-    // crossed the side as any other, then and now); and the foot inside the footprint,
+    // The cases about the find above, the box hollow or solid: the corner 1.6e-4 to 1.9e-4
+    // from the side's plane and its foot 4e-6 to 6e-5 outside the footprint of the side's
+    // edge (off the side: the edge from it crosses the side farther on, a vertex of its
+    // own, each of these `unclassified` before; made, the difference `pinched`, before and
+    // after find ku); the corner 2.5e-4 from the plane, its foot outside the footprint, on
+    // it or inside it (the edge crossed the side as any other, then and now, made, the
+    // difference `pinched`); the near corner's foot on the footprint, on the side's loops
+    // to rounding: find ku supersedes find bp's earlier choice at that tie (off the side,
+    // made), read inside and refused (Leo, 2026-12-19); and its foot inside the footprint,
     // the corner inside the side by its distance from the side's edge and on that edge by
     // its foot (`below_feature_size`, the paves' feature-size rule, then and now)
-    for ([_]bool{ false, true }) |mirrored| {
-        var joined = try offsideBox(false, mirrored);
+    for ([_]bool{ false, true }) |hollow| for ([_]bool{ false, true }) |mirrored| {
+        var joined = try offsideBox(hollow, mirrored);
         defer joined.deinit();
+        const voids: usize = if (hollow) 3 else 0;
         for (OFFSIDE_NEAR ++ [_]f64{OFFSIDE_CLEAR}) |dx| for (OFFSIDE_OUT) |dy| {
-            errdefer std.debug.print("mirrored {}, shifted {e} in x and {e} in y\n", .{ mirrored, dx, dy });
+            errdefer std.debug.print("hollow {}, mirrored {}, shifted {e} in x and {e} in y\n", .{ hollow, mirrored, dx, dy });
             var hull = try offsideHull(dx, dy, mirrored);
             defer hull.deinit();
-            try expectThroughSide(&joined, &hull, 0);
+            try expectThroughSide(&joined, &hull, voids);
         };
-        for (OFFSIDE_NEAR) |dx| for (OFFSIDE_IN) |dy| {
-            errdefer std.debug.print("mirrored {}, shifted {e} in x and {e} in y\n", .{ mirrored, dx, dy });
+        for ([_]f64{OFFSIDE_ON} ++ OFFSIDE_IN) |dy| {
+            errdefer std.debug.print("hollow {}, mirrored {}, clear, shifted {e} in y\n", .{ hollow, mirrored, dy });
+            var hull = try offsideHull(OFFSIDE_CLEAR, dy, mirrored);
+            defer hull.deinit();
+            try expectThroughSide(&joined, &hull, voids);
+        }
+        for (OFFSIDE_NEAR) |dx| for ([_]f64{OFFSIDE_ON} ++ OFFSIDE_IN) |dy| {
+            errdefer std.debug.print("hollow {}, mirrored {}, shifted {e} in x and {e} in y\n", .{ hollow, mirrored, dx, dy });
             var hull = try offsideHull(dx, dy, mirrored);
             defer hull.deinit();
             try expectRefused(&joined, &hull, .below_feature_size);
             try expectRefused(&hull, &joined, .below_feature_size);
         };
-    }
+    };
 }
 
 /// Each operation of `a` and `b`, either way round, made and sound, every face of it a
