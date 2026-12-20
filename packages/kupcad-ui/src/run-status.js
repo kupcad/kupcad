@@ -4,11 +4,13 @@
 /** @import { FrameHeader } from '@kupcad/protocol/types' */
 
 /**
- * The run of the script shown: running, done, or failed; how long it took (ms), and how many
- * warnings it gave.
+ * The run of the script shown: running, done, or failed; how long it took (ms): the script's run,
+ * then the model's build (its geometry is made as it is shown, so a slow boolean lands here, not
+ * in the run); and how many warnings it gave.
  * @typedef {object} RunStatus
  * @property {'running' | 'ready' | 'failed'} state
  * @property {number} [runMs]
+ * @property {number} [renderMs]
  * @property {number} [warnings]
  */
 
@@ -37,17 +39,30 @@ export function runStatusOf(header) {
   return {
     state: header.error ? 'failed' : 'ready',
     runMs: header.timing.runMs,
+    renderMs: header.timing.renderMs,
     warnings: header.warnings.length,
   };
 }
 
 /**
- * What the status line says of `run`: its state, then its time and its warnings.
+ * A time in ms said briefly: whole milliseconds under a second, else seconds to a tenth.
+ * @param {number} ms
+ */
+const timeOf = (ms) => (ms < 999.5 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
+
+/**
+ * What the status line says of `run`: its state, then its time (the run and the model's build
+ * together, and apart once the build took a second or more) and its warnings.
  * @param {RunStatus} run
  */
 export function describeRun(run) {
   const said = [STATES[run.state]];
-  if (run.runMs !== undefined) said.push(`${Math.round(run.runMs)} ms`);
+  if (run.runMs !== undefined) {
+    const renderMs = run.renderMs ?? 0;
+    let time = timeOf(run.runMs + renderMs);
+    if (renderMs >= 1000) time += ` (run ${timeOf(run.runMs)}, model ${timeOf(renderMs)})`;
+    said.push(time);
+  }
   if (run.warnings) said.push(`${run.warnings} warning${run.warnings === 1 ? '' : 's'}`);
   return said.join(' · ');
 }

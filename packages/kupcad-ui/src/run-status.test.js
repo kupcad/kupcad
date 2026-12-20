@@ -18,12 +18,17 @@ const headerOf = (header) =>
 describe('a run status', () => {
   it('is running while no frame came, then ready or failed with its time and warnings', () => {
     expect(runStatusOf(null)).toEqual({ state: 'running' });
-    expect(runStatusOf(headerOf({}))).toEqual({ state: 'ready', runMs: 42, warnings: 0 });
+    expect(runStatusOf(headerOf({}))).toEqual({
+      state: 'ready',
+      runMs: 42,
+      renderMs: 3,
+      warnings: 0,
+    });
     const failed = headerOf({
       error: { message: 'boom', line: 2, column: 1, param: null, path: [] },
       warnings: [{ message: 'mended', line: 1, column: 1 }],
     });
-    expect(runStatusOf(failed)).toEqual({ state: 'failed', runMs: 42, warnings: 1 });
+    expect(runStatusOf(failed)).toEqual({ state: 'failed', runMs: 42, renderMs: 3, warnings: 1 });
   });
 
   it('is said as its state, its time rounded, and its warnings counted', () => {
@@ -31,6 +36,18 @@ describe('a run status', () => {
     expect(describeRun({ state: 'ready', runMs: 41.6, warnings: 0 })).toBe('Ready · 42 ms');
     expect(describeRun({ state: 'failed', runMs: 3, warnings: 2 })).toBe(
       'Failed · 3 ms · 2 warnings',
+    );
+  });
+
+  it("counts the model's build in the time, and says it apart once it took a second", () => {
+    expect(describeRun({ state: 'ready', runMs: 20, renderMs: 30.4, warnings: 0 })).toBe(
+      'Ready · 50 ms',
+    );
+    expect(describeRun({ state: 'ready', runMs: 20, renderMs: 980, warnings: 0 })).toBe(
+      'Ready · 1.0 s',
+    );
+    expect(describeRun({ state: 'ready', runMs: 20, renderMs: 36_218, warnings: 1 })).toBe(
+      'Ready · 36.2 s (run 20 ms, model 36.2 s) · 1 warning',
     );
   });
 });
