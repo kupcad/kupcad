@@ -2885,13 +2885,13 @@ const KW_BAND: f64 = 5.684341886080802e-14;
 /// A case of find kw's family: the last wall's nudge in x, and whether its step is made
 /// in place (every operation) or refused with `refused`.
 const KwCase = struct { nudge_x: f64, refused: ?diagnostics.Code };
+/// How many renumberings of the whole chain find kw's family asks of each case in place
+/// (seeds 1 up): the section's merged vertices numbered either way round.
+const KW_RENUMBERINGS: u64 = 64;
 /// Find kw's family: the last wall's nudge in x stepped about the find's by D27's band and
 /// by tenths of the tolerance, the run's far vertex that far inside, at and past the
 /// section's line's reach: made a band or more inside it, at the tolerance within the band
 /// of it, made a tenth past it (the wall's edge then clear of the run).
-/// How many renumberings of the whole chain find kw's family asks of each case in place
-/// (seeds 1 up): the section's merged vertices numbered either way round.
-const KW_RENUMBERINGS: u64 = 64;
 const KW_CASES = [_]KwCase{
     .{ .nudge_x = KW_THIRD_NUDGE_X, .refused = null },
     .{ .nudge_x = KW_THIRD_NUDGE_X - KW_BAND, .refused = .at_tolerance },

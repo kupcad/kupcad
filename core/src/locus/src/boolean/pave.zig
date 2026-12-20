@@ -3523,11 +3523,12 @@ const Filler = struct {
                 // Merged vertices more than the welding distance apart: a line, known
                 // between them, through their middle (`Line.centred`): the same record
                 // whichever is numbered first. From the lesser-numbered one (its origin
-                // there, its direction from it) the run's band read the lever off that end
-                // (`simplify.Known`): a wall's edge 2e-5 less D27's band beside a
-                // section's line, read 1.75 out with the origin at one end and 2.25 out
-                // with it at the other, held the run as stored and was at the tolerance
-                // renumbered (the locus_solids session on 776a5a2a, kw)
+                // there, its direction from it) the run's band read the size at that end
+                // (`simplify.Known`, the magnitude at the origin): a wall's edge 2e-5
+                // less D27's band beside a section's line, read 1.75 out with the origin
+                // at one end and 2.25 out with it at the other, held the run as stored
+                // and was at the tolerance renumbered (the locus_solids session on
+                // 776a5a2a, kw)
                 try p.section_lines.append(self.allocator, curves.Line.centred(p.point(segment[0]), p.point(segment[1])).?);
                 entry.value_ptr.* = @intCast(p.section_lines.items.len - 1);
             }
