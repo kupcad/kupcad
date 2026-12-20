@@ -980,27 +980,35 @@ pub const Parser = struct {
     }
 
     /// What an import of `path` reads (import_kind.ofImport), reporting what is wrong with its
-    /// `with { }`: a key but `type`, or a type that names nothing it reads.
+    /// `with { }`: a key it doesn't take, a type that names nothing it reads, an option that
+    /// isn't a literal or isn't for this kind of file.
     fn importKind(self: *Parser, attributes: ast.NodeIndex, path: ast.StringId) import_kind.Kind {
         const tree = &self.b.tree;
-        switch (import_kind.readAttributes(tree, attributes)) {
-            .kind => |kind| return kind,
-            .none => {},
-            .invalid => |bad| {
-                const loc = self.getLoc(tree.getNode(bad.node).?.main_token);
-                const code: Code = .@"import-attribute";
-                switch (bad.problem) {
-                    .unknown_key => if (bad.name.len > 0)
-                        self.reportError(loc, code, "An import's `with {{ }}` takes only `type`, not `{s}`", .{bad.name})
-                    else
-                        self.reportError(loc, code, "An import's `with {{ }}` takes only `type`", .{}),
-                    .type_twice => self.reportError(loc, code, "An import's `type` is given twice", .{}),
-                    .not_a_name => self.reportError(loc, code, "An import's `type` is a string or a symbol, as in `type: \"json\"`", .{}),
-                    .unknown_type => self.reportError(loc, code, "An import's `type` is " ++ import_kind.TYPE_NAMES ++ ", not \"{s}\"", .{bad.name}),
-                }
+        const kind = switch (import_kind.readAttributes(tree, attributes)) {
+            .given => |given| given.kind orelse import_kind.ofPath(tree.getString(path)),
+            .invalid => import_kind.ofPath(tree.getString(path)),
+        };
+        const bad = import_kind.check(tree, attributes, kind) orelse return kind;
+        const loc = self.getLoc(tree.getNode(bad.node).?.main_token);
+        const code: Code = .@"import-attribute";
+        switch (bad.problem) {
+            .unknown_key => if (bad.name.len > 0)
+                self.reportError(loc, code, "An import's `with {{ }}` takes " ++ import_kind.KEY_NAMES ++ ", not `{s}`", .{bad.name})
+            else
+                self.reportError(loc, code, "An import's `with {{ }}` takes " ++ import_kind.KEY_NAMES, .{}),
+            .key_twice => self.reportError(loc, code, "An import's `{s}` is given twice", .{bad.name}),
+            .not_a_name => self.reportError(loc, code, "An import's `type` is a string or a symbol, as in `type: \"json\"`", .{}),
+            .unknown_type => self.reportError(loc, code, "An import's `type` is " ++ import_kind.TYPE_NAMES ++ ", not \"{s}\"", .{bad.name}),
+            .bad_value => {
+                const option = std.meta.stringToEnum(import_kind.Option, bad.name).?;
+                self.reportError(loc, code, "An import's `{s}` takes a literal, as in {s}: the file is read before the script runs", .{ bad.name, option.example() });
+            },
+            .not_for_kind => {
+                const option = std.meta.stringToEnum(import_kind.Option, bad.name).?;
+                self.reportError(loc, code, "An import's `{s}` is for {s}, not a file of type \"{s}\"", .{ bad.name, option.forWhat(), kind.typeName() });
             },
         }
-        return import_kind.ofPath(tree.getString(path));
+        return kind;
     }
 
     fn parseIfOrUnless(self: *Parser, is_unless: bool) ParseError!ast.NodeIndex {

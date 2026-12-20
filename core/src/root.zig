@@ -200,6 +200,7 @@ test {
     _ = @import("tools/lint/snapshot_test.zig");
     _ = @import("tools/lint/fixer_test.zig");
     _ = @import("tools/lint/rules/negative_dim_test.zig");
+    _ = @import("tools/lint/rules/prefer_import_test.zig");
     _ = @import("tools/lint/rules/unused_vars_test.zig");
     _ = @import("tools/lint/rules/unreachable_code_test.zig");
     _ = @import("tools/lint/rules/self_subtraction_test.zig");

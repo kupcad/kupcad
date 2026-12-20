@@ -22,4 +22,6 @@ pub const Config = struct {
     @"brep-unsupported": Level = .warning,
     /// A certain NoMethodError or TypeError when the script runs, so an error before it does.
     @"shape-mismatch": Level = .@"error",
+    /// A suggestion: the call works, and is the way for a path decided as the script runs.
+    @"prefer-import": Level = .info,
 };

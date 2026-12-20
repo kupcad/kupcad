@@ -100,6 +100,9 @@ test "import_stl and import_obj: a mesh that isn't closed is mended, or with rep
         // The open top filled: the whole cube's volume
         .{ .src = "r = import_stl(\"open.stl\").volume", .expected = .{ .num = 1000 }, .files = files },
         .{ .src = "import box from \"./open.stl\"\nr = (box - cube(5)).volume", .expected = .{ .num = 875 }, .files = files },
+        // The import's `with { repair: }` is the call's keyword
+        .{ .src = "import box from \"./open.stl\" with { repair: true }\nr = box.volume", .expected = .{ .num = 1000 }, .files = files },
+        .{ .src = "r = begin\n  import box from \"./open.stl\" with { repair: false }\n  \"read\"\nrescue ImportError => e\n  e.message.include?(\"isn't closed\") ? \"refused\" : e.message\nend", .expected = .{ .str = "refused" }, .files = files },
         .{ .src = "r = import_obj(\"open.obj\").volume", .expected = .{ .num = 1 }, .files = files },
         .{ .src = comptime rescued("import_stl(\"open.stl\", repair: false)"), .expected = .{ .str = "ImportError: could not read STL file 'open.stl': its mesh isn't closed: 4 edges are on one triangle only; the first from [0, 0, 10] to [0, 10, 10]; import_stl(path) mends what it can" }, .files = files },
         // A fin on an edge: three triangles there, and its own two edges run into it

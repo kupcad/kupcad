@@ -1,0 +1,13 @@
+# Read with the name written out: an import says it
+scan = import_stl("scan.stl")
+plate = import_dxf("plate.dxf", layers: ["cut"])
+bracket = import_obj("bracket.obj", repair: false)
+# Decided as the script runs: the calls' business
+size = 3
+sized = import_stl("part_#{size}.stl")
+loose = import_dxf("plate.dxf", tolerance: 0.1)
+lines = import_svg("logo.svg", paths: true)
+def load(name) = import_stl(name)
+fixed_in_method = -> { import_stl("scan.stl") }
+data = import_json("machine.json", [:teeth])
+[scan, plate, bracket, sized, loose, lines, load("a.stl"), fixed_in_method, data]

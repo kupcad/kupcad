@@ -21,6 +21,7 @@ const CASES = [_][]const u8{
     "fixes",
     "nonpositive_size",
     "param_order",
+    "prefer_import",
     "segments_as_sides",
     "self_subtraction",
     "shape_mismatch",

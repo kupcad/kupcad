@@ -846,7 +846,7 @@ pub const Compiler = struct {
     /// importing file's (core/import_path.zig): a file's value, from the built-in for its
     /// kind, or the module (op_import). With `keys` (a JSON file's, in braces), the values
     /// its object holds under their names, as an Array: `import_json(path, ["a", "b"])`.
-    fn emitReference(self: *Compiler, reference: import_kind.Reference, keys: []const ast.AliasPair) CompileError!void {
+    fn emitReference(self: *Compiler, reference: import_kind.Reference, keys: []const ast.AliasPair, attributes: ast.NodeIndex) CompileError!void {
         const path = std.mem.trimEnd(u8, reference.path, "/");
         const importer = self.rootCompiler().module_path;
         if (reference.kind.importer()) |func_name| {
@@ -860,8 +860,24 @@ pub const Compiler = struct {
                 self.simulatePop(keys.len);
                 self.simulatePush(1);
             }
-            const arg_count: u8 = if (keys.len > 0) 2 else 1;
-            try self.emitCall(.op_call, .{ .count = arg_count });
+            var arg_count: u8 = if (keys.len > 0) 2 else 1;
+            // `with { repair: false }`: the built-in's keywords, as its call would pass them
+            const options = import_kind.optionsOf(self.tree, attributes);
+            var option_count: usize = 0;
+            for (std.enums.values(import_kind.Option)) |option| {
+                const literal = options.get(option);
+                if (literal == .none) continue;
+                try self.emitOpWithOperand(.op_constant, .op_constant_wide, try self.makeSymbolConstant(@tagName(option)));
+                try self.compileNode(literal);
+                option_count += 1;
+            }
+            if (option_count > 0) {
+                try self.emitOpWithOperand(.op_build_map, .op_build_map_wide, option_count);
+                self.simulatePop(option_count * 2);
+                self.simulatePush(1);
+                arg_count += 1;
+            }
+            try self.emitCall(.op_call, .{ .count = arg_count, .flags = .{ .has_kwargs = option_count > 0 } });
             self.simulatePop(arg_count + 1);
             self.simulatePush(1);
             return;
@@ -892,7 +908,7 @@ pub const Compiler = struct {
         const reference = import_kind.referenceOf(self.tree, node).?;
         // `import { a, b } from "./m.json"`: those keys of its object, an Array of their values
         const keyed = stmt.braced and reference.kind == .json;
-        try self.emitReference(reference, if (keyed) symbols else &.{});
+        try self.emitReference(reference, if (keyed) symbols else &.{}, stmt.attributes);
 
         // --- A file (a mesh, data): its value, under the one name the parser allows ---
         if (reference.kind != .module and !keyed) {
@@ -979,7 +995,7 @@ pub const Compiler = struct {
             if (reexported) |reference| {
                 // A JSON file's key, in braces; a file's value, bare (the parser allows one)
                 const keyed = ex_stmt.braced and reference.kind == .json;
-                try self.emitReference(reference, if (keyed) &.{pair} else &.{});
+                try self.emitReference(reference, if (keyed) &.{pair} else &.{}, ex_stmt.attributes);
                 if (keyed) {
                     try self.emitTakeKey(0);
                 } else if (reference.kind == .module) {
