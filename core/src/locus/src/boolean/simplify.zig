@@ -758,7 +758,7 @@ fn onCurve(body: *const Body, maybe: ?CurveRef, chain: *const Chain, lo: usize, 
 /// (|t − t0| + |t − t1|) / (t1 − t0), the bound of a line through two points each known
 /// to it: within the span the lever is 1, and past it a short span carries its ends'
 /// rounding as far as the line reaches. A run's line is its edges' (D28), and a section's
-/// is the line through its two merged vertices (`Line.between`), so a line `hold` takes
+/// is the line through its two merged vertices (`Line.centred`), so a line `hold` takes
 /// for a run may be drawn over a short span, its direction known to its ends' rounding
 /// over that length: a section 4.2e-4 long down a plate's upright edge between a hull's
 /// two edges on another line 2e-4 less 7e-13 beside it, its line held the hull's far
