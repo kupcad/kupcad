@@ -2854,6 +2854,54 @@ const KV_CASES = [_]KvCase{
     .{ .step = -1e-4, .refused = null },
     .{ .step = 1e-4, .refused = null },
 };
+/// Find kw's chain (the locus_solids session on 776a5a2a, run 395510), as the solids
+/// fuzzer drew it: a wall with a gap of 3 tolerances moved; − a wall with a gap of 2.5
+/// moved and nudged down the tolerance; − a hull nudged; ∪ a wall turned a half about y,
+/// moved and nudged in x the tolerance less D27's band at the fuzzer's scale (4). The last
+/// wall's upright edge then lies that far beside a section's line down the first wall's
+/// end, 1.75 to 2.25 high, and a run of two edges down it, through a vertex at 1.5, is
+/// held by that line or at the tolerance by the band read at the line's origin.
+const KW_FIRST_AT: vec.Vec3 = .{ 4, 2, 3 };
+const KW_FIRST = [2]vec.Vec3{ .{ 1, 1, 1 }, .{ 3, 3, 2 } };
+const KW_FIRST_XSECTS: f64 = 3;
+const KW_FIRST_MOVE: vec.Vec3 = .{ -1, -1, 0.5 };
+const KW_SECOND_AT: vec.Vec3 = .{ 3, 2, 4 };
+const KW_SECOND = [2]vec.Vec3{ .{ 3, 0, 0 }, .{ 4, 2, 4 } };
+const KW_SECOND_XSECTS: f64 = 2.5;
+const KW_SECOND_MOVE: vec.Vec3 = .{ -1, -1, 0 };
+const KW_SECOND_NUDGE: vec.Vec3 = .{ 0, 0, -2e-5 };
+const KW_HULL = [_]vec.Vec3{ .{ 3, 4, 3 }, .{ 0, 1, 2 }, .{ 4, 0, 3 }, .{ 3, 3, 3 }, .{ 2, 4, 4 }, .{ 2, 2, 2 }, .{ 4, 1, 1 }, .{ 3, 4, 4 } };
+const KW_HULL_NUDGE: vec.Vec3 = .{ -2e-3, 5e-6, -5e-6 };
+const KW_THIRD_AT: vec.Vec3 = .{ 4, 1, 0 };
+const KW_THIRD = [2]vec.Vec3{ .{ 0, 0, 0 }, .{ 4, 4, 4 } };
+const KW_THIRD_XSECTS: f64 = 3;
+const KW_THIRD_TURN: f64 = std.math.pi;
+const KW_THIRD_MOVE: vec.Vec3 = .{ 0, -1, 1e-5 };
+/// The last wall's nudge in x: the tolerance less the band at the fuzzer's scale.
+const KW_THIRD_NUDGE_X: f64 = -1.999999994315644e-5;
+/// D27's band at the fuzzer's scale of the last wall (4): the find's nudge is the tolerance
+/// less one.
+const KW_BAND: f64 = 5.684341886080802e-14;
+/// A case of find kw's family: the last wall's nudge in x, and whether its step is made
+/// in place (every operation) or refused with `refused`.
+const KwCase = struct { nudge_x: f64, refused: ?diagnostics.Code };
+/// How many renumberings of the whole chain find kw's family asks of each case in place
+/// (seeds 1 up): the section's merged vertices numbered either way round.
+const KW_RENUMBERINGS: u64 = 64;
+/// Find kw's family: the last wall's nudge in x stepped about the find's by D27's band and
+/// by tenths of the tolerance, the run's far vertex that far inside, at and past the
+/// section's line's reach: made a band or more inside it, at the tolerance within the band
+/// of it, made a tenth past it (the wall's edge then clear of the run).
+const KW_CASES = [_]KwCase{
+    .{ .nudge_x = KW_THIRD_NUDGE_X, .refused = null },
+    .{ .nudge_x = KW_THIRD_NUDGE_X - KW_BAND, .refused = .at_tolerance },
+    .{ .nudge_x = KW_THIRD_NUDGE_X + KW_BAND, .refused = null },
+    .{ .nudge_x = KW_THIRD_NUDGE_X - 2 * KW_BAND, .refused = .at_tolerance },
+    .{ .nudge_x = KW_THIRD_NUDGE_X + 2 * KW_BAND, .refused = null },
+    .{ .nudge_x = -2e-5, .refused = .at_tolerance },
+    .{ .nudge_x = -1.9e-5, .refused = null },
+    .{ .nudge_x = -2.1e-5, .refused = null },
+};
 
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
     // overlay_test.zig's case: a region whose dents meet at a vertex a rounding above
@@ -12573,5 +12621,121 @@ test "Fuzz solids: a section's hole narrower than the zone whose sides' lines cr
             defer cut.deinit();
             try oracle.expectSliceHolds(&moved, &index, &cut, z, &diag);
         }
+    }
+}
+
+/// Find kw's four solids (`KW_FIRST` …), each placed as the fuzzer placed it, then moved by
+/// `move`, the last wall nudged `nudge_x` in x. The caller frees them.
+fn kwSolids(nudge_x: f64, move: *const Affine, diag: *Diagnostics) ![4]Body {
+    var shapes: [4]Body = undefined;
+    var count: usize = 0;
+    defer for (shapes[0..count]) |*body| body.deinit();
+    shapes[0] = try euWall(KW_FIRST_AT, KW_FIRST[0], KW_FIRST[1], KW_FIRST_XSECTS, diag);
+    count += 1;
+    shapes[1] = try euWall(KW_SECOND_AT, KW_SECOND[0], KW_SECOND[1], KW_SECOND_XSECTS, diag);
+    count += 1;
+    shapes[2] = try solid_hull.hull(talloc.allocator(), tol, &KW_HULL, diag);
+    count += 1;
+    shapes[3] = try euWall(KW_THIRD_AT, KW_THIRD[0], KW_THIRD[1], KW_THIRD_XSECTS, diag);
+    count += 1;
+    const axes = [4]vec.Vec3{ vec.X3, vec.X3, vec.X3, vec.Y3 };
+    const turns = [4]f64{ 0, 0, 0, KW_THIRD_TURN };
+    const moves = [4]vec.Vec3{ KW_FIRST_MOVE, KW_SECOND_MOVE, vec.ZERO3, KW_THIRD_MOVE };
+    const nudges = [4]vec.Vec3{ vec.ZERO3, KW_SECOND_NUDGE, KW_HULL_NUDGE, .{ nudge_x, 0, 0 } };
+    var out: [4]Body = undefined;
+    var made: usize = 0;
+    errdefer for (out[0..made]) |*body| body.deinit();
+    for (&shapes, &out, 0..) |*shape, *body, k| {
+        var placed = try placedAbout(shape, axes[k], turns[k], moves[k], nudges[k], diag);
+        defer placed.deinit();
+        body.* = try transform.transform(talloc.allocator(), &placed, move, .{}, diag);
+        made += 1;
+    }
+    return out;
+}
+
+/// Find kw's chain up to its last step from `solids` (`kwSolids`): the first wall − the
+/// second − the hull, made and sound. The caller frees it.
+fn kwCut(solids: *const [4]Body) !Body {
+    var walls = try solid_boolean.tests.sound(&solids[0], &solids[1], .difference);
+    defer walls.deinit();
+    return solid_boolean.tests.sound(&walls, &solids[2], .difference);
+}
+
+/// Find kw's last step, the cut of `solids` with the last wall, made again from the whole
+/// chain renumbered (each solid by the seed after the one before, as
+/// `oracle.expectRenumberedChain` renumbers a chain) by each seed up to
+/// `KW_RENUMBERINGS`: each operation alike to its rounding or refused alike
+/// (`oracle.expectRenumbered`). A section's line is a record the earlier steps made, so
+/// renumbering the last step's operands alone never reorders the vertices it was drawn
+/// through.
+fn expectKwRenumbered(solids: *const [4]Body) !void {
+    var cut = try kwCut(solids);
+    defer cut.deinit();
+    var results: [oracle.OPS.len]Body = undefined;
+    var made: usize = 0;
+    defer for (results[0..made]) |*r| r.deinit();
+    var refused: ?diagnostics.Code = null;
+    for (oracle.OPS) |op| {
+        var op_diag = Diagnostics.init(talloc.allocator());
+        defer op_diag.deinit();
+        results[made] = solid_boolean.pipeline.boolean(talloc.allocator(), &cut, &solids[3], op, .{}, &op_diag, null) catch |err| {
+            try oracle.clean(err);
+            refused = op_diag.first().?.code;
+            break;
+        };
+        made += 1;
+    }
+    for (1..KW_RENUMBERINGS + 1) |seed| {
+        errdefer std.debug.print("the chain renumbered by seed {d}\n", .{seed});
+        var renumbered: [4]Body = undefined;
+        var count: usize = 0;
+        defer for (renumbered[0..count]) |*body| body.deinit();
+        for (solids, &renumbered, 0..) |*body, *out, k| {
+            out.* = try test_renumber.renumberedChecked(body, seed +% k, .geometric);
+            count += 1;
+        }
+        var renumbered_cut = try kwCut(&renumbered);
+        defer renumbered_cut.deinit();
+        try oracle.expectRenumbered(&renumbered_cut, &renumbered[3], results[0..made], refused, seed +% 4);
+    }
+}
+
+test "Fuzz solids: a wall's edge the tolerance less D27's band beside a section's line, a run down it through a vertex past the line's span, decided alike renumbered and in every frame (find kw and its family)" {
+    // Find kw (the locus_solids session on 776a5a2a, run 395510, the renumbered oracle):
+    // in the last union a chain of two edges down the first wall's end, a section 1.75 to
+    // 2.25 high and the last wall's upright edge to 1.5, the far vertex 2e-5 less 5.69e-14
+    // beside the section's line. The line was drawn from the lesser-numbered of its two
+    // merged vertices (`Line.between`), and the run's band read the lever off that end
+    // (`simplify.Known`): 1.75 out as stored (band 4.97e-14, held) and 2.25 out renumbered
+    // (band 6.39e-14, at the tolerance, refused). A section's line is drawn through its
+    // two merged vertices' middle (`Line.centred`), the same record whichever comes
+    // first. The family steps the last wall's nudge by the band and by tenths of the
+    // tolerance: each step made or refused alike renumbered, either way round and in
+    // every frame (turned, made alike or refused at the band's edge)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KW_CASES) |case| {
+        errdefer std.debug.print("the last wall nudged {e} in x\n", .{case.nudge_x});
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var solids = try kwSolids(case.nudge_x, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            var cut = try kwCut(&solids);
+            defer cut.deinit();
+            outcomes[m] = try expectKtStep(&cut, &solids[3], &diag);
+        }
+        try expectMovedAlike(&outcomes);
+        var in_place = try kwSolids(case.nudge_x, &MOVES[0], &diag);
+        defer for (&in_place) |*body| body.deinit();
+        try expectKwRenumbered(&in_place);
+        errdefer std.debug.print("in place: {any}\n", .{outcomes[0]});
+        for (outcomes[0]) |outcome| switch (outcome) {
+            .made => try testing.expect(case.refused == null),
+            .refused => |code| try testing.expectEqual(case.refused, code),
+        };
     }
 }

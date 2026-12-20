@@ -2746,7 +2746,10 @@ importing only those before it, which the layering test holds):**
   round and joined the other, io, 2026-12-10; every other point
   measured on the candidate line where that line is known, the span its record carries
   (`Line.known`: a line drawn through two points found, a section's through its two
-  merged vertices or the line through a run's ends, `Line.between`, between those two;
+  merged vertices or the line through a run's ends, `Line.centred`, between those two,
+  its origin their middle whichever is numbered first: from the lesser-numbered one the
+  band's size at the origin read 2.25 out renumbered and 1.75 as stored, a run's far vertex the tolerance
+  less 5.69e-14 off held as stored and at the tolerance renumbered, find kw, 2026-12-20;
   a line given, a model's edge, copied or moved, everywhere), and off it to their
   rounding times the lever, (|t − t0| + |t − t1|) / (t1 − t0), the bound of a line
   through two points each known to its rounding (`simplify.Known`): a section 4.2e-4

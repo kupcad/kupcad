@@ -25,7 +25,7 @@ pub const Line = struct {
     o: Vec3,
     d: Vec3,
     /// Where along it the line is known (D28's lines by provenance; `simplify.Known`): the
-    /// parameters of the two points it was drawn through (`between`), its direction their
+    /// parameters of the two points it was drawn through (`centred`), its direction their
     /// difference, known to their rounding over that span alone and to it times the lever
     /// off it; null, everywhere, for a line given, a model's edge or a copy or a move of
     /// one, its direction one rounding off. Carried with the record wherever it is copied
@@ -39,14 +39,6 @@ pub const Line = struct {
         return .{ .o = a, .d = d };
     }
 
-    /// `through` for two points found, not given (merged vertices, a run's ends): known
-    /// between them alone, `[0, |b − a|]`.
-    pub fn between(a: Vec3, b: Vec3) ?Line {
-        var line = through(a, b) orelse return null;
-        line.known = .{ 0, line.project(b) };
-        return line;
-    }
-
     /// `through` the two points' middle, `t = 0` there: the same line whichever comes
     /// first, its direction negated exactly and `t` with it (the middle is one sum either
     /// way round), so a measure on it does not round by which end an edge starts at. A
@@ -57,8 +49,9 @@ pub const Line = struct {
         return .{ .o = vec.scale(vec.add(a, b), 0.5), .d = d };
     }
 
-    /// `between` through the two points' middle (`throughMiddle`) for two points found (a
-    /// run's ends, a common block's), known over `[−h, h]`, `h` half their distance.
+    /// `throughMiddle` for two points found, not given (a section's merged vertices, a
+    /// run's ends, a common block's): known between them alone, over `[−h, h]`, `h` half
+    /// their distance.
     pub fn centred(a: Vec3, b: Vec3) ?Line {
         var line = throughMiddle(a, b) orelse return null;
         const half = vec.distance(a, b) / 2;

@@ -40,11 +40,10 @@ test "Line: through two points, parameterized by length, projected by dot produc
     try expectVec(.{ 1, 2, 5 }, box.max, 0);
 }
 
-test "Line: drawn through two points found, known between them alone; centred alike either way" {
+test "Line: drawn through two given points, known everywhere; through two found, centred, known between them alone and alike either way" {
     const a: Vec3 = .{ 1, 2, 3 };
     const b: Vec3 = .{ 1, 2, 8 };
     try testing.expectEqual(@as(?[2]f64, null), curves.Line.through(a, b).?.known);
-    try testing.expectEqual(@as(?[2]f64, .{ 0, 5 }), curves.Line.between(a, b).?.known);
     const ab = curves.Line.centred(a, b).?;
     const ba = curves.Line.centred(b, a).?;
     try testing.expectEqual(@as(?[2]f64, .{ -2.5, 2.5 }), ab.known);

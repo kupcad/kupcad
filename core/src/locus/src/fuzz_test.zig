@@ -4026,6 +4026,14 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // beside the short side (a loop within the sliver limit of no area runs neither
         // way, `check.windings`; refused `edge_too_short`)
         "solids 3 1 5 2 3 4 0 2 3 2 2 4 1 2 4 -1 14 3 2 1 8 3 0 0 1 1 2 3 0 0 2 1 0 0 0 1 1 1 3 4 2 3 0 0 4 0 0 5 1 1 4 14 10 0 1 3 1 5 2 1 3 0 0 2 2 0 3 0 3 3 2 12 1 10 0 1 0 1 3 0 2 0 2 0 0 8 3 11 4 4 9 0",
+        // kw (the locus_solids session on 776a5a2a, run 395510, the renumbered oracle): wall
+        // − wall nudged down the tolerance − hull ∪ wall turned a half about y and nudged the
+        // tolerance less D27's band; a run of two edges down a section's line, its far
+        // vertex that far beside the line, held as stored and at the tolerance renumbered:
+        // the line was drawn from its lesser-numbered merged vertex and the run's band read
+        // the lever off that end (a section's line through its merged vertices' middle,
+        // `Line.centred`)
+        "solids 3 1 5 4 1 3 2 1 3 3 1 2 3 -2 -2 1 14 3 2 3 1 4 3 3 4 2 0 2 4 0 4 1 -2 -2 8 10 1 1 1 8 3 4 3 0 1 2 4 0 3 3 3 3 2 4 4 2 2 2 4 1 1 3 4 4 2 3 14 3 4 16 1 3 3 1 5 4 0 4 1 0 4 0 0 4 0 1 1 10 -2 0 1 2 9 0 3 1 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
