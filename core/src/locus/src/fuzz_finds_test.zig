@@ -7798,8 +7798,9 @@ fn booleanOutcome(a: *const Body, b: *const Body, op: solid_boolean.pipeline.Op)
 }
 
 /// The step of `a` and `b` as the solids chains take it: the three operations made, each
-/// sound and its report fitting it, then the identities, membership and the operands the
-/// other way round (`oracle.expectStep`); or one refused by design (`oracle.clean`).
+/// sound and its report fitting it, then the identities, membership, the material an
+/// empty intersection or difference must not lose and the operands the other way round
+/// (`oracle.expectStep`); or one refused by design (`oracle.clean`).
 fn expectStepWith(a: *const Body, b: *const Body, diag: *Diagnostics) !void {
     var results: [3]Body = undefined;
     var shifts: [3]f64 = undefined;

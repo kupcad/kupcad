@@ -20,7 +20,9 @@
 //! overlap rules and its report, its STEP text audited (io/step_audit_test.zig; the
 //! replays' results and moved copies not, an extruded sketch's too), the volume identities holding, membership in each
 //! boolean's results the operation on membership in its operands at points clear of
-//! their boundaries (Shapiro's set-membership classification), each kept result's plane
+//! their boundaries (Shapiro's set-membership classification), an empty intersection or
+//! difference losing no operand vertex or edge probe clear inside (or, for the difference,
+//! outside) the other (springrep's `material_lost`), each kept result's plane
 //! section holding what the result holds at its height, the chain moved whole by a drawn
 //! rigid move (near or far out) giving the same result, every result it made moved alone
 //! by that move still valid (the chain's result sound, a sketch chain's too), and the

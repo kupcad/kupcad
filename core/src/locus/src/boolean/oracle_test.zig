@@ -1,7 +1,8 @@
 //! The solid booleans' oracles, one set for every driver of them: the solids fuzzer's
 //! chains (`fuzz_test.zig`) and the edge-case matrix (`matrix_test.zig`). A step is the
 //! three operations of two operands, each result sound (`expectSolid`) and its report
-//! fitting it; then the volume identities, membership where it is clear and the operands
+//! fitting it; then the volume identities, membership where it is clear, the operands'
+//! features an empty intersection or difference lost (`expectMaterialKept`) and the operands
 //! the other way round (`expectStep`, or `expectSwappedUntilRefused` for a step that
 //! stopped at a refusal); a chain under one rigid move (`expectMovedWhole`) and mirrored
 //! (`expectMirrored`, `expectMirroredRefused`); a step scaled by a power of two
@@ -75,6 +76,11 @@ const MEMBERSHIP_POINTS = 24;
 /// the operands' (D28: a plane holds its group's faces within it, a merged vertex is within
 /// it and its gap of what it merged), and a point is classified within the zone.
 const MEMBERSHIP_CLEAR = 4;
+/// Where along its parameter span each edge of an operand is probed by
+/// `expectMaterialKept`: its quarter points and its middle.
+const EDGE_PROBES = [_]f64{ 0.25, 0.5, 0.75 };
+/// The tolerance of the material-kept tests' boxes (`BoxStep`).
+const BOX_STEP_TOL = tolerance.Tolerance.fromZone(1e-5);
 
 /// The operations of a step, in the order `expectStep` takes their results.
 pub const OPS = [3]Op{ .@"union", .intersection, .difference };
@@ -175,31 +181,49 @@ pub fn solidVolume(body: *const Body, diag: *Diagnostics) !f64 {
 /// the faces moved (D28); membership where it is clear; the operands' features an empty
 /// intersection or difference lost (`expectMaterialKept`); the operands the other way round.
 pub fn expectStep(a: *const Body, b: *const Body, results: *const [3]Body, shifts: [3]f64, gaps: [3]f64, diag: *Diagnostics) !void {
-    const close = try expectIdentities(a, b, results, shifts, diag);
+    const volumes = try stepVolumes(a, b, results, diag);
+    errdefer volumes.print();
+    try expectIdentities(&volumes, shifts);
     try expectMembership(a, b, results, @max(gaps[0], gaps[1], gaps[2]), diag);
     try expectMaterialKept(a, b, results, @max(gaps[0], gaps[1], gaps[2]), diag);
-    try expectSwapped(a, b, results[0..2], shifts[0..2], close, diag);
+    try expectSwapped(a, b, results[0..2], shifts[0..2], volumes.close, diag);
+}
+
+/// A step's volumes and the slack of its identities (`expectStep`).
+const StepVolumes = struct {
+    a: f64,
+    b: f64,
+    @"union": f64,
+    intersection: f64,
+    difference: f64,
+    /// The slab of faces closer than the intersection tolerance: at most the tolerance
+    /// times the smaller operand's area, it may count either way.
+    close: f64,
+
+    fn print(self: *const StepVolumes) void {
+        std.debug.print("volumes: a {d}, b {d}, union {d}, intersection {d}, difference {d}\n", .{ self.a, self.b, self.@"union", self.intersection, self.difference });
+    }
+};
+
+fn stepVolumes(a: *const Body, b: *const Body, results: *const [3]Body, diag: *Diagnostics) !StepVolumes {
+    const ma = try mass.mass(a, .{}, diag);
+    const mb = try mass.mass(b, .{}, diag);
+    return .{
+        .a = ma.volume,
+        .b = mb.volume,
+        .@"union" = try solidVolume(&results[0], diag),
+        .intersection = try solidVolume(&results[1], diag),
+        .difference = try solidVolume(&results[2], diag),
+        .close = IDENTITY_CLOSE * @max(ma.volume + mb.volume, 1) + tolerance.Tolerance.merge(a.tol, b.tol).xsect * @min(ma.area, mb.area),
+    };
 }
 
 /// The volume identities of a step (`expectStep`): a + b = union + intersection and
 /// a − intersection = difference, to the slab of faces closer than the intersection
-/// tolerance and what the reports say the faces moved (`shifts`). Returns that slab's
-/// slack (`close`).
-fn expectIdentities(a: *const Body, b: *const Body, results: *const [3]Body, shifts: [3]f64, diag: *Diagnostics) !f64 {
-    const ma = try mass.mass(a, .{}, diag);
-    const mb = try mass.mass(b, .{}, diag);
-    const va = ma.volume;
-    const vb = mb.volume;
-    const vu = try solidVolume(&results[0], diag);
-    const vi = try solidVolume(&results[1], diag);
-    const vd = try solidVolume(&results[2], diag);
-    // Faces closer than the intersection tolerance are one plane: the slab between them,
-    // at most the tolerance times the smaller operand's area, may count either way
-    const close = IDENTITY_CLOSE * @max(va + vb, 1) + tolerance.Tolerance.merge(a.tol, b.tol).xsect * @min(ma.area, mb.area);
-    errdefer std.debug.print("volumes: a {d}, b {d}, union {d}, intersection {d}, difference {d}\n", .{ va, vb, vu, vi, vd });
-    try testing.expectApproxEqAbs(va + vb, vu + vi, close + shifts[0] + shifts[1]);
-    try testing.expectApproxEqAbs(va - vi, vd, close + shifts[1] + shifts[2]);
-    return close;
+/// tolerance and what the reports say the faces moved (`shifts`).
+fn expectIdentities(v: *const StepVolumes, shifts: [3]f64) !void {
+    try testing.expectApproxEqAbs(v.a + v.b, v.@"union" + v.intersection, v.close + shifts[0] + shifts[1]);
+    try testing.expectApproxEqAbs(v.a - v.intersection, v.difference, v.close + shifts[1] + shifts[2]);
 }
 
 /// The operands the other way round (the research review's item 19): B ∪ A and B ∩ A have
@@ -300,14 +324,22 @@ fn membershipFault(a: *const Body, b: *const Body, results: *const [3]Body, gap:
 }
 
 /// Material kept where it is clear (springrep's `material_lost`, src/boolean/classify.rs):
-/// an empty intersection is wrong when a vertex or an edge's middle of either operand lies
-/// inside the other farther than membership's clear distance (`MEMBERSHIP_CLEAR`
-/// intersection tolerances and the step's largest gap) from its boundary, and an empty
-/// difference a − b when one of a's lies outside b that far. Membership samples points
-/// over the operands' boxes, which miss an overlap thinner than twice the clear distance
-/// or a corner poking in, and the volume identities pass an overlap smaller than their
-/// slab; the operands' own features reach both. Only on an empty intersection or
-/// difference, so it costs a made step nothing; a classification refused skips its point.
+/// an empty intersection is wrong when a vertex or an edge probe (its points at
+/// `EDGE_PROBES` of its parameter span) of either operand lies inside the other farther
+/// than membership's clear distance (`MEMBERSHIP_CLEAR` intersection tolerances and the
+/// step's largest gap) from its boundary, and an empty difference a − b when one of a's
+/// lies outside b that far. Membership samples points over the operands' boxes, which
+/// miss an overlap thinner than twice the clear distance or a corner poking in, and the
+/// volume identities pass an overlap smaller than their slab; the operands' own features
+/// reach both. What still escapes: an operand reaching into the other only by an edge
+/// clipping through it, with every probe of the edge outside or within the clear distance.
+/// The depth is read on the other operand's mesh, exact for planar faces only: against an
+/// operand with a face off a plane, or whose mesh failed or pruned a face (a chordal sag or
+/// a missing face would misread it), the check is skipped. It runs only on an empty
+/// intersection or difference (a made step costs nothing); there it meshes and indexes the
+/// other operand once a side and measures each probe that can fire against every triangle
+/// of that mesh, a probe outside the other's box by the clear distance passed over where
+/// only `.inside` fires. A classification refused skips its point.
 pub fn expectMaterialKept(a: *const Body, b: *const Body, results: *const [3]Body, gap: f64, diag: *Diagnostics) !void {
     const fault = (try materialLostFault(a, b, results, gap, diag)) orelse return;
     const p = fault.p;
@@ -333,23 +365,29 @@ fn materialLostFault(a: *const Body, b: *const Body, results: *const [3]Body, ga
         // An empty difference a − b speaks of a's features alone
         const outside_wrong = difference_empty and k == 0;
         if (!intersection_empty and !outside_wrong) continue;
+        if (!allPlanar(pair.other)) continue;
         var mesh = try tessellate.tessellate(talloc.allocator(), pair.other, .{}, .{}, diag);
         defer mesh.deinit(talloc.allocator());
+        if (!meshWhole(&mesh)) continue;
         var index = try FaceIndex.build(talloc.allocator(), pair.other, diag);
         defer index.deinit(talloc.allocator());
+        const reach = index.box.inflated(clear);
         const body = pair.operand;
-        for (0..body.vertices.items.len + body.edges.items.len) |i| {
-            const vertices = body.vertices.items.len;
+        const vertices = body.vertices.items.len;
+        for (0..vertices + EDGE_PROBES.len * body.edges.items.len) |i| {
             var p: vec.Vec3 = undefined;
             if (i < vertices) {
                 const v = body.vertices.items[i];
                 if (v.tombstone or v.coedge == .none) continue;
                 p = body.geometry.point(v.point);
             } else {
-                const e = body.edges.items[i - vertices];
+                const e = body.edges.items[(i - vertices) / EDGE_PROBES.len];
                 if (e.flags.tombstone) continue;
-                p = body.geometry.curve(e.curve).eval(0.5 * (e.t0 + e.t1));
+                const at = EDGE_PROBES[(i - vertices) % EDGE_PROBES.len];
+                p = body.geometry.curve(e.curve).eval(e.t0 + at * (e.t1 - e.t0));
             }
+            // Outside the other's box by the clear distance: never inside it that deep
+            if (!outside_wrong and !reach.contains(p)) continue;
             const depth = distanceToMesh(&mesh, p);
             if (depth <= clear) continue;
             const place = point_in_body.classify(talloc.allocator(), pair.other, &index, p, .{}, diag) catch |err| {
@@ -361,10 +399,28 @@ fn materialLostFault(a: *const Body, b: *const Body, results: *const [3]Body, ga
                 .outside => if (outside_wrong) .difference else continue,
                 .boundary => continue,
             };
-            return .{ .op = op, .operand = pair.names[0], .other = pair.names[1], .feature = if (i < vertices) "vertex" else "edge middle", .p = p, .place = place, .depth = depth, .clear = clear };
+            const feature = if (i < vertices) "vertex" else if (EDGE_PROBES[(i - vertices) % EDGE_PROBES.len] == 0.5) "edge middle" else "edge quarter point";
+            return .{ .op = op, .operand = pair.names[0], .other = pair.names[1], .feature = feature, .p = p, .place = place, .depth = depth, .clear = clear };
         }
     }
     return null;
+}
+
+/// Whether every live face of `body` lies on a plane (its mesh then exact).
+fn allPlanar(body: *const Body) bool {
+    for (body.faces.items) |f| {
+        if (f.flags.tombstone) continue;
+        if (body.geometry.surface(f.surface) != .plane) return false;
+    }
+    return true;
+}
+
+/// Whether `mesh` holds every face whole: none failed, no lens pruned from one.
+fn meshWhole(mesh: *const tessellate.Mesh) bool {
+    for (mesh.faces) |range| {
+        if (range.status == .failed or range.spikes_pruned) return false;
+    }
+    return true;
 }
 
 /// The distance from `p` to the nearest triangle of `mesh`.
@@ -1179,35 +1235,47 @@ test "Fuzz solids: membership finds a union of the right volume misplaced, which
     try testing.expectEqual(.outside, fault.places[2]);
 }
 
-/// Boxes `a` (2 by 2 by 2 at the origin, zone 1e-5) and `b` (`size` with its least corner
-/// at `at`), their three booleans made by the pipeline.
+/// Two operands and their three booleans made by the pipeline (the material-kept tests).
 const BoxStep = struct {
     a: Body,
     b: Body,
     results: [3]Body,
 
+    /// Box `a` (2 by 2 by 2 at the origin, zone 1e-5) and box `b` (`size`, its least
+    /// corner at `at`).
     fn make(size: Vec3, at: Vec3, diag: *Diagnostics) !BoxStep {
-        const tol = tolerance.Tolerance.fromZone(1e-5);
-        var a = try primitives.box(talloc.allocator(), tol, 2, 2, 2, false, diag);
-        errdefer a.deinit();
-        var unmoved = try primitives.box(talloc.allocator(), tol, size[0], size[1], size[2], false, diag);
-        defer unmoved.deinit();
-        var b = try transform.transform(talloc.allocator(), &unmoved, &Affine.translate(at), .{}, diag);
-        errdefer b.deinit();
-        var results: [3]Body = undefined;
+        var a = try primitives.box(talloc.allocator(), BOX_STEP_TOL, 2, 2, 2, false, diag);
+        const b = movedBox(size, at, diag) catch |err| {
+            a.deinit();
+            return err;
+        };
+        return of(a, b, diag);
+    }
+
+    /// Operands `a` and `b` (taken over, freed on an error too), their booleans made.
+    fn of(a: Body, b: Body, diag: *Diagnostics) !BoxStep {
+        var step: BoxStep = .{ .a = a, .b = b, .results = undefined };
+        errdefer step.b.deinit();
+        errdefer step.a.deinit();
         var made: usize = 0;
-        errdefer for (results[0..made]) |*r| r.deinit();
+        errdefer for (step.results[0..made]) |*r| r.deinit();
         for (OPS) |op| {
-            results[made] = try pipeline.boolean(talloc.allocator(), &a, &b, op, .{}, diag, null);
+            step.results[made] = try pipeline.boolean(talloc.allocator(), &step.a, &step.b, op, .{}, diag, null);
             made += 1;
         }
-        return .{ .a = a, .b = b, .results = results };
+        return step;
     }
 
     /// Result `i` replaced by `with` (taken over).
     fn replace(self: *BoxStep, i: usize, with: Body) void {
         self.results[i].deinit();
         self.results[i] = with;
+    }
+
+    /// Every oracle of a step on its own results, the intersection or the difference empty.
+    fn expectQuiet(self: *const BoxStep, diag: *Diagnostics) !void {
+        try testing.expect(self.results[1].isEmpty() or self.results[2].isEmpty());
+        try expectStep(&self.a, &self.b, &self.results, .{ 0, 0, 0 }, .{ 0, 0, 0 }, diag);
     }
 
     fn deinit(self: *BoxStep) void {
@@ -1217,27 +1285,36 @@ const BoxStep = struct {
     }
 };
 
+/// A box of `size`, its least corner at `at`, at `BOX_STEP_TOL`.
+fn movedBox(size: Vec3, at: Vec3, diag: *Diagnostics) !Body {
+    var unmoved = try primitives.box(talloc.allocator(), BOX_STEP_TOL, size[0], size[1], size[2], false, diag);
+    defer unmoved.deinit();
+    return transform.transform(talloc.allocator(), &unmoved, &Affine.translate(at), .{}, diag);
+}
+
 test "Fuzz solids: material kept finds an empty intersection that membership and the identities pass" {
-    // b's end, 1 by 1, 1e-4 into a's face x = 2: its vertices lie 5 zones inside a, past
-    // the clear distance (4 · xsect = 8e-5), but the slab is thinner than twice it, so no
-    // membership point is clear of both, and its volume (1e-4) is within the identities'
-    // slack (xsect times b's area, 2e-4). The intersection replaced by an empty body and
-    // the difference by a whole, as a kernel that lost the slab would make them
+    // b's end, 1 by 1, 1e-4 into a's face x = 2: its vertices lie 10 zones (5 intersection
+    // tolerances) inside a, past the clear distance (4 · xsect = 8e-5), but the slab is
+    // thinner than twice it, so no membership point is clear of both, and its volume (1e-4)
+    // is within the identities' slack (xsect times b's area, 2e-4). The intersection
+    // replaced by an empty body and the difference by a whole, as a kernel that lost the
+    // slab would make them
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var step = try BoxStep.make(.{ 2, 1, 1 }, .{ 2 - 1e-4, 0.5, 0.5 }, &diag);
     defer step.deinit();
     try testing.expect(!step.results[1].isEmpty());
-    try expectMaterialKept(&step.a, &step.b, &step.results, 0, &diag);
     step.replace(1, Body.init(talloc.allocator(), step.a.tol));
     step.replace(2, try step.a.clone(talloc.allocator()));
-    _ = try expectIdentities(&step.a, &step.b, &step.results, .{ 0, 0, 0 }, &diag);
+    try expectIdentities(&try stepVolumes(&step.a, &step.b, &step.results, &diag), .{ 0, 0, 0 });
     try testing.expectEqual(null, try membershipFault(&step.a, &step.b, &step.results, 0, &diag));
     const fault = (try materialLostFault(&step.a, &step.b, &step.results, 0, &diag)).?;
     try testing.expectEqual(.intersection, fault.op);
     try testing.expectEqualStrings("b", fault.operand);
     try testing.expectEqual(.inside, fault.place);
     try testing.expectApproxEqAbs(1e-4, fault.depth, 1e-9);
+    // The step's largest gap 3e-5 puts the clear distance past the slab: quiet
+    try testing.expectEqual(null, try materialLostFault(&step.a, &step.b, &step.results, 3e-5, &diag));
 }
 
 test "Fuzz solids: material kept finds an empty difference that membership and the identities pass" {
@@ -1249,10 +1326,9 @@ test "Fuzz solids: material kept finds an empty difference that membership and t
     var step = try BoxStep.make(.{ 3 - 1e-4, 4, 4 }, .{ -1, -1, -1 }, &diag);
     defer step.deinit();
     try testing.expect(!step.results[2].isEmpty());
-    try expectMaterialKept(&step.a, &step.b, &step.results, 0, &diag);
     step.replace(1, try step.a.clone(talloc.allocator()));
     step.replace(2, Body.init(talloc.allocator(), step.a.tol));
-    _ = try expectIdentities(&step.a, &step.b, &step.results, .{ 0, 0, 0 }, &diag);
+    try expectIdentities(&try stepVolumes(&step.a, &step.b, &step.results, &diag), .{ 0, 0, 0 });
     try testing.expectEqual(null, try membershipFault(&step.a, &step.b, &step.results, 0, &diag));
     const fault = (try materialLostFault(&step.a, &step.b, &step.results, 0, &diag)).?;
     try testing.expectEqual(.difference, fault.op);
@@ -1264,18 +1340,20 @@ test "Fuzz solids: material kept finds an empty difference that membership and t
 test "Fuzz solids: material kept stays quiet on right empty results" {
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    // Touching on a face, apart, and a inside b: each step's own results, every oracle of
-    // a step
+    // Touching on a face, apart, a inside b, a inside b sharing five faces, and b the same
+    // box as a (the empty difference's scan at depth 0): each step's own results, every
+    // oracle of a step
     const cases = [_][2]Vec3{
         .{ .{ 2, 1, 1 }, .{ 2, 0.5, 0.5 } },
         .{ .{ 2, 1, 1 }, .{ 3, 0.5, 0.5 } },
         .{ .{ 4, 4, 4 }, .{ -1, -1, -1 } },
+        .{ .{ 3, 2, 2 }, .{ 0, 0, 0 } },
+        .{ .{ 2, 2, 2 }, .{ 0, 0, 0 } },
     };
     for (cases) |c| {
         var step = try BoxStep.make(c[0], c[1], &diag);
         defer step.deinit();
-        try testing.expect(step.results[1].isEmpty() or step.results[2].isEmpty());
-        try expectStep(&step.a, &step.b, &step.results, .{ 0, 0, 0 }, .{ 0, 0, 0 }, &diag);
+        try step.expectQuiet(&diag);
     }
     // A sliver inside the band: b 5e-5 into a (within the clear distance), its intersection
     // left empty and its difference a whole
@@ -1284,6 +1362,25 @@ test "Fuzz solids: material kept stays quiet on right empty results" {
     sliver.replace(1, Body.init(talloc.allocator(), sliver.a.tol));
     sliver.replace(2, try sliver.a.clone(talloc.allocator()));
     try expectMaterialKept(&sliver.a, &sliver.b, &sliver.results, 0, &diag);
+}
+
+test "Fuzz solids: material kept stays quiet on a box in a void" {
+    // a is a 4-box with a 2-box void, b a 1-box in the void: every vertex and edge probe
+    // of b lies in a's box, deep from a's outer faces, but outside a
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var outer = try movedBox(.{ 4, 4, 4 }, .{ 0, 0, 0 }, &diag);
+    defer outer.deinit();
+    var hole = try movedBox(.{ 2, 2, 2 }, .{ 1, 1, 1 }, &diag);
+    defer hole.deinit();
+    var hollow = try pipeline.boolean(talloc.allocator(), &outer, &hole, .difference, .{}, &diag, null);
+    const inner = movedBox(.{ 1, 1, 1 }, .{ 1.5, 1.5, 1.5 }, &diag) catch |err| {
+        hollow.deinit();
+        return err;
+    };
+    var step = try BoxStep.of(hollow, inner, &diag);
+    defer step.deinit();
+    try step.expectQuiet(&diag);
 }
 
 /// A made result's plane section at a height off the grid (`SLICE_AT` of its box) holds a
