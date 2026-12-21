@@ -63,10 +63,10 @@ const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
 
 /// Every value of every ladder, not the fast tier's (`-Dedge-matrix=true`).
-const FULL: bool = @import("test_paths").edge_matrix_full;
+pub const FULL: bool = @import("test_paths").edge_matrix_full;
 /// Rewrite the outcome file from this run instead of comparing the run with it
 /// (`-Dedge-matrix-bless=true`, which runs the full tier).
-const BLESS: bool = @import("test_paths").edge_matrix_bless;
+pub const BLESS: bool = @import("test_paths").edge_matrix_bless;
 /// The full tier's outcome of every case, the baseline its run must equal (`Tally.finish`),
 /// in src/fixtures: a section per family, `# ` and its name, sections sorted by name; in
 /// it a line per case in the order the family draws them: its key (`keyOf`), a tab, how
@@ -76,7 +76,7 @@ const BLESS: bool = @import("test_paths").edge_matrix_bless;
 const OUTCOMES_FILE = "edge_matrix.txt";
 /// The file as it was built, read only to compare with (the bless reads it from disk,
 /// as each family rewrites its own section).
-const OUTCOMES: []const u8 = if (FULL and !BLESS) @embedFile("../fixtures/" ++ OUTCOMES_FILE) else "";
+pub const OUTCOMES: []const u8 = if (FULL and !BLESS) @embedFile("../fixtures/" ++ OUTCOMES_FILE) else "";
 /// The outcome file's first lines, which name its format and how it changes.
 const OUTCOMES_HEADER =
     \\; The edge matrix's full tier, case by case (src/boolean/matrix_test.zig, docs/architecture.md §9.2).
@@ -94,22 +94,22 @@ const KEY_BITS = 48;
 /// The changed cases a failing comparison lists per family (the bless lists all).
 const OUTCOME_CHANGES_SHOWN = 40;
 /// The first operand's zone; the second's is it or ten times it (`ZONES`).
-const ZONE = 1e-5;
+pub const ZONE = 1e-5;
 /// Distances in intersection tolerances (of the two operands' merged tolerance): the reach
 /// (1) and the minimum feature size (2) straddled, 1 itself (to rounding: refused or
 /// decided, never failed), and the values past them the finds sat at.
-const DISTANCES = [_]f64{ 0, 0.5, 0.9, 1, 1.1, 1.25, 1.5, 1.9, 2.1, 2.5, 3 };
+pub const DISTANCES = [_]f64{ 0, 0.5, 0.9, 1, 1.1, 1.25, 1.5, 1.9, 2.1, 2.5, 3 };
 const FAST_DISTANCES = [_]f64{ 0.9, 1.1, 2.1 };
 /// Angles between the features, in radians: none, a hair, the finds' 4e-5, the angular
 /// tolerance (1 − cos 0.01414 = 1e-4) straddled, the shallow 0.007 and a plain 0.3.
-const ANGLES = [_]f64{ 0, 1e-6, 4e-5, 1e-3, 0.007, 0.0141, 0.0143, 0.3 };
+pub const ANGLES = [_]f64{ 0, 1e-6, 4e-5, 1e-3, 0.007, 0.0141, 0.0143, 0.3 };
 const FAST_ANGLES = [_]f64{ 0, 4e-5 };
 /// The second operand's zone over the first's.
-const ZONES = [_]f64{ 1, 10 };
+pub const ZONES = [_]f64{ 1, 10 };
 const FAST_ZONES = [_]f64{10};
 /// Thicknesses of a thin feature in intersection tolerances: below the minimum feature
 /// size (refused as an operand) and past it.
-const THICKNESSES = [_]f64{ 1.5, 1.9, 2.1, 2.5, 3 };
+pub const THICKNESSES = [_]f64{ 1.5, 1.9, 2.1, 2.5, 3 };
 const FAST_THICKNESSES = [_]f64{ 1.9, 2.1 };
 /// The two rigid moves each case is run under again: a plain one, and one far out and
 /// turned about a skew axis.
@@ -157,7 +157,7 @@ const FAST_OFFSETS = [_]f64{ 0.15, 0.3 };
 const BA_ALONG = [_][3]f64{ .{ 0.9, 0.5, 0.5 }, .{ 0.97, 0.5, 0.3 }, .{ 0.97, 0.5, 0.5 }, .{ 0.97, 0.9, 0.3 }, .{ 1.03, 0.5, -0.5 }, .{ 1.03, 0.5, 0.15 }, .{ 1.03, 0.5, 0.3 }, .{ 1.03, 0.5, 0.5 }, .{ 1.03, 0.9, 0.15 }, .{ 1.03, 0.9, 0.3 }, .{ 1.03, 0.97, 0.15 } };
 /// Turns of a face about the line two solids touch along (find bb): along one solid's
 /// face, into each solid's wedge, across the gaps between them.
-const TURNS = [_]f64{ 0, 0.3, std.math.pi / 4.0, std.math.pi / 2.0 - 0.3, std.math.pi / 2.0, 2.0, 3 * std.math.pi / 4.0 };
+pub const TURNS = [_]f64{ 0, 0.3, std.math.pi / 4.0, std.math.pi / 2.0 - 0.3, std.math.pi / 2.0, 2.0, 3 * std.math.pi / 4.0 };
 const FAST_TURNS = [_]f64{ 0.3, std.math.pi / 4.0 };
 /// Widths in tolerances of a narrow face, and its tilt past the angular tolerance
 /// (step 2's probe, 2026-11-18): coplanar with another by distance, not by angle.
@@ -171,7 +171,7 @@ const FAST_SIDE_GAPS = [_]f64{0.5};
 const TOP_STEPS = [_]f64{ -0.9, 0, 0.5, 0.9, 1.1 };
 const FAST_TOP_STEPS = [_]f64{0.9};
 /// Mirrored or not; the fast tier's as drawn.
-const BOTH = [_]bool{ false, true };
+pub const BOTH = [_]bool{ false, true };
 const FAST_BOTH = [_]bool{false};
 /// Turns of a hull's top from a plate's top about a line in both (find bl), either way: a
 /// hair, plain shallow ones, the angular tolerance straddled with the solids fuzzer's own
@@ -193,9 +193,9 @@ const LIP_ZONE = 1e-4;
 /// How far that edge lies over its top's plane, in intersection tolerances (under it when
 /// negative), and the turns of the plate that cut the slab (bn's, either way, and none:
 /// the top 2.7e-7 rad off level).
-const LIPS = [_]f64{ 0.9, 0.5, -0.5, -0.9 };
+pub const LIPS = [_]f64{ 0.9, 0.5, -0.5, -0.9 };
 const FAST_LIPS = [_]f64{0.9};
-const LIP_TURNS = [_]f64{ 0, 1e-6, -1e-6 };
+pub const LIP_TURNS = [_]f64{ 0, 1e-6, -1e-6 };
 const FAST_LIP_TURNS = [_]f64{0};
 /// Heights in tolerances of a face over that slab's top's plane (or its bottom's): under
 /// it, in it, within the tolerance of it, between the tolerance and a merged vertex's
@@ -204,11 +204,11 @@ const FAST_LIP_TURNS = [_]f64{0};
 /// the plane is the window again).
 const LIP_LIFTS = [_]f64{ -1.1, -0.5, 0, 0.5, 0.9, 1.05, 1.1, 1.5 };
 const FAST_LIP_LIFTS = [_]f64{ 0.9, 1.1 };
-const LIP_OVER_EDGE = [_]f64{ -0.5, 0, 0.15, 0.6, 0.85, 1.1, 1.25 };
+pub const LIP_OVER_EDGE = [_]f64{ -0.5, 0, 0.15, 0.6, 0.85, 1.1, 1.25 };
 const FAST_LIP_OVER_EDGE = [_]f64{0.15};
 /// Offsets in tolerances across that edge, in the top's plane, of a box's side along it or
 /// an upright edge through it, and of a box's corner from its end.
-const LIP_ACROSS = [_]f64{ -1.5, -1.1, -0.5, 0, 0.5, 1.1, 1.5 };
+pub const LIP_ACROSS = [_]f64{ -1.5, -1.1, -0.5, 0, 0.5, 1.1, 1.5 };
 const FAST_LIP_ACROSS = [_]f64{0.5};
 const LIP_FROM_END = [_]f64{ -0.5, 0, 0.5 };
 const FAST_LIP_FROM_END = [_]f64{0};
@@ -218,7 +218,7 @@ const FAST_LIP_FROM_END = [_]f64{0};
 /// fuzzer's turn at it, and past it; the turns two prisms take together; and a strip's,
 /// 1e-3 wide, its far edge within the tolerance of the face (0.018 at a tolerance of
 /// 2e-5) or past it.
-const RIDGE_TURNS = [_]f64{ 1e-5, 1e-3, 0.005, 0.0141, drawn.TURN_AT_ANGLE, 0.0143, 0.02 };
+pub const RIDGE_TURNS = [_]f64{ 1e-5, 1e-3, 0.005, 0.0141, drawn.TURN_AT_ANGLE, 0.0143, 0.02 };
 const FAST_RIDGE_TURNS = [_]f64{drawn.TURN_AT_ANGLE};
 const RIDGE_PAIR_TURNS = [_]f64{ 0, 0.005, -0.005, drawn.TURN_AT_ANGLE, -drawn.TURN_AT_ANGLE, 0.02, -0.02 };
 const FAST_RIDGE_PAIR_TURNS = [_]f64{ drawn.TURN_AT_ANGLE, -drawn.TURN_AT_ANGLE };
@@ -226,27 +226,27 @@ const STRIP_TURNS = [_]f64{ 0.015, 0.018, 0.021, 0.03 };
 const FAST_STRIP_TURNS = [_]f64{0.018};
 /// How far the ridge is lifted off that face, in tolerances: on it, within reach either
 /// way, and past it.
-const RIDGE_LIFTS = [_]f64{ -1.1, -0.9, -0.5, 0, 0.5, 0.9, 1.1 };
+pub const RIDGE_LIFTS = [_]f64{ -1.1, -0.9, -0.5, 0, 0.5, 0.9, 1.1 };
 const FAST_RIDGE_LIFTS = [_]f64{0.5};
 /// The wall of find bp, the solids fuzzer's (`fuzz_test.GapShape`): a box from y and z 1
 /// to 4 less a cavity `WALL_INSET` in from its faces and `WALL_DEPTH` deep, which leaves a
 /// wall about the plane x = `WALL_AT`; its thicknesses in tolerances (past the minimum
 /// feature size, bp's 3 among them), and its zone and the plate's.
-const WALL_AT = 2;
-const WALL_DEPTH = 1.5;
-const WALL_INSET = 0.25;
-const WALL_ZONE = 1e-4;
-const WALL_GAPS = [_]f64{ 2.1, 2.5, 3, 4 };
+pub const WALL_AT = 2;
+pub const WALL_DEPTH = 1.5;
+pub const WALL_INSET = 0.25;
+pub const WALL_ZONE = 1e-4;
+pub const WALL_GAPS = [_]f64{ 2.1, 2.5, 3, 4 };
 const FAST_WALL_GAPS = [_]f64{3};
 /// Where the side of the plate joined to that wall lies from the wall's middle plane, in
 /// tolerances (bp's 1: inside a wall 3 thick, half a tolerance from its outer face); and
 /// how far the hull that meets the two is nudged along x and z, within the tolerance and
 /// clear of it (bp's 0.25 and -1).
-const WALL_PLATE_SIDES = [_]f64{ -2.5, -1.6, -1.1, -0.5, 0, 0.5, 1, 1.1, 1.6, 2.5 };
+pub const WALL_PLATE_SIDES = [_]f64{ -2.5, -1.6, -1.1, -0.5, 0, 0.5, 1, 1.1, 1.6, 2.5 };
 const FAST_WALL_PLATE_SIDES = [_]f64{1.1};
-const WALL_HULL_ALONG = [_]f64{ 0, 0.25, 1.1, 5 };
+pub const WALL_HULL_ALONG = [_]f64{ 0, 0.25, 1.1, 5 };
 const FAST_WALL_HULL_ALONG = [_]f64{1.1};
-const WALL_HULL_UP = [_]f64{ -1.1, -1, -0.5, 0, 0.5, 1.1, 5 };
+pub const WALL_HULL_UP = [_]f64{ -1.1, -1, -0.5, 0, 0.5, 1.1, 5 };
 const FAST_WALL_HULL_UP = [_]f64{-1.1};
 /// bp's hull, as the fuzzer drew it.
 const WALL_HULL = [_]Vec3{ .{ 3, 4, 2 }, .{ 2, 2, 4 }, .{ 0, 4, 4 }, .{ 3, 4, 3 }, .{ 0, 3, 0 }, .{ 1, 4, 3 }, .{ 3, 1, 2 } };
@@ -800,7 +800,7 @@ fn opLetter(op: pipeline.Op) u8 {
 }
 
 /// The key of the case `name` in the outcome file: `KEY_BITS` of its hash, in hex.
-fn keyOf(name: []const u8) [KEY_BITS / 4]u8 {
+pub fn keyOf(name: []const u8) [KEY_BITS / 4]u8 {
     const key: u64 = std.hash.Wyhash.hash(0, name) >> (64 - KEY_BITS);
     var text: [KEY_BITS / 4]u8 = undefined;
     _ = std.fmt.bufPrint(&text, "{x:0>12}", .{key}) catch unreachable;
@@ -815,7 +815,7 @@ fn outcomesAllocator() std.mem.Allocator {
 
 /// The section of `family` in the outcome file's `text`, its lines without the header;
 /// null when the file has none.
-fn sectionOf(text: []const u8, family: []const u8) ?[]const u8 {
+pub fn sectionOf(text: []const u8, family: []const u8) ?[]const u8 {
     var sections = Sections{ .text = text };
     while (sections.next()) |s| if (std.mem.eql(u8, s.family, family)) return s.lines;
     return null;
@@ -1018,7 +1018,7 @@ fn step(a: *const Body, b: *const Body, thin: bool, reach: f64, seed: u64, resul
 /// identities, membership and the operands the other way round;
 /// or the code of the first refused, null when all three are made. The results made are in
 /// `results`, `made` of them, for the caller to free.
-fn operate(a: *const Body, b: *const Body, thin: bool, results: *[3]Body, made: *usize, diag: *Diagnostics) !?diagnostics.Code {
+pub fn operate(a: *const Body, b: *const Body, thin: bool, results: *[3]Body, made: *usize, diag: *Diagnostics) !?diagnostics.Code {
     var shifts: [3]f64 = undefined;
     var gaps: [3]f64 = undefined;
     for (oracle.OPS) |op| {
@@ -1140,7 +1140,7 @@ fn nextOperand(body: *const Body, with: NextWith) !Body {
 }
 
 /// The intersection tolerance of operands at zones `ZONE` and `ZONE · ratio`.
-fn xsectOf(ratio: f64) f64 {
+pub fn xsectOf(ratio: f64) f64 {
     return Tolerance.merge(Tolerance.fromZone(ZONE), Tolerance.fromZone(ZONE * ratio)).xsect;
 }
 
@@ -1287,7 +1287,7 @@ test "edge matrix: a face at a hollow box's thin wall, inside it or past it" {
 }
 
 /// A box (0, 0, 0)–(4, 4, 4) with a void, its wall toward -x `wall` thick.
-fn hollow(wall: f64) !Body {
+pub fn hollow(wall: f64) !Body {
     var outer = try helpers.boxAt(Tolerance.fromZone(ZONE), .{ 0, 0, 0 }, .{ 4, 4, 4 });
     defer outer.deinit();
     var inner = try helpers.boxAt(Tolerance.fromZone(ZONE), .{ wall, 1, 1 }, .{ 3, 3, 3 });
@@ -1476,7 +1476,7 @@ test "edge matrix: two solids touching along a line, a face turned about that li
 /// A box whose top-in-y face lies on y = 1 + `off` from x = -2 to 4, z -0.5..2.5 (past the
 /// line's ends, so that a union joining the boxes leaves them touching nowhere else, no
 /// pinch to refuse first), turned by `phi` about the line x = y = 1.
-fn turnedCutter(zone: f64, phi: f64, off: f64) !Body {
+pub fn turnedCutter(zone: f64, phi: f64, off: f64) !Body {
     var b = try helpers.boxAt(Tolerance.fromZone(zone), .{ -2, -0.5 + off, -0.5 }, .{ 4, 1 + off, 2.5 });
     if (phi == 0) return b;
     defer b.deinit();
@@ -1806,7 +1806,7 @@ fn wallPlate(side: f64, mirrored: bool) !Body {
 }
 
 /// The union of that plate and that wall, the first operand of find bp's failing step.
-fn plateOnWall(gap: f64, side: f64, mirrored: bool) !Body {
+pub fn plateOnWall(gap: f64, side: f64, mirrored: bool) !Body {
     var plate = try wallPlate(side, mirrored);
     defer plate.deinit();
     var wall = try thinWall(gap, mirrored);
@@ -1817,7 +1817,7 @@ fn plateOnWall(gap: f64, side: f64, mirrored: bool) !Body {
 }
 
 /// Find bp's hull, nudged by `along` in x and `up` in z, mirrored as the wall is.
-fn wallHull(along: f64, up: f64, mirrored: bool) !Body {
+pub fn wallHull(along: f64, up: f64, mirrored: bool) !Body {
     var points = WALL_HULL;
     if (mirrored) for (&points) |*p| {
         p[1] = 5 - p[1];

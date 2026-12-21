@@ -1,0 +1,512 @@
+//! The edge matrix's `pinched` refusals, case by case, against the contact each case's
+//! construction builds (Leo, 2026-12-21, the springrep guard: a `pinched` refusal is by
+//! design only where the case really is pinched; a tolerance, rounding or classification
+//! bug refusing so must not hide behind the policy). For every case of the full tier's
+//! outcome file (`matrix_test.OUTCOMES`) refused `pinched` in the families below, a reading
+//! independent of the refusal path:
+//!
+//! - (a) the contact the case builds, computed from its parameters and the constructions'
+//!   own points (never from the paves or the classification), lies within the
+//!   intersection tolerance: two features of the operands, or of the two solids of one
+//!   operand, that the result keeps touching inside one solid;
+//! - (c) the clear-gap twin, the same case moved off that contact to the tolerance and
+//!   `TWIN_ZONES` zones more along the direction that parts it, is made, under the edge
+//!   matrix's own oracles (`matrix_test.operate`): a refusal there is a find.
+//!
+//! (b), the refusal lying at that contact, the refusal cannot show: it names only the shell
+//! (`pipeline.pinchedAtPoint`, `overlap.refusePinched`, `overlap.pairFinding`), and naming a
+//! place is a kernel change (the M4 freeze). Where a case can show it by itself it does:
+//! two solids touching along a line, the second moved along the line, keeps the contact
+//! and stays refused `pinched`, and moved off it is made. For the rest it was read once
+//! with the refusals instrumented to print where they found the pinch (2026-12-21, not
+//! kept), each at the contact named in its family's doc below:
+//!
+//! - a face along a thin plate: two edges along one line at the box's low bottom edge,
+//!   on the plate's bottom;
+//! - a face at a hollow box's wall: along the cutter's +x face's upper edge, on the
+//!   void's -x face;
+//! - a box at an edge off its top's plane: along the line the box's bottom meets the
+//!   slab's underside face, beside the pocket's bottom edge;
+//! - a ridge in a face: along the notched block's far top edge, on the plate's top;
+//! - solids touching along a line: a vertex of two fans at (1, 1, 0), the line's end;
+//! - a plate joined to a thin wall: a vertex of two fans at the middle of the common
+//!   perpendicular of the hull's edge and the wall's front bottom edge (568 of the
+//!   difference's 685 refusals, run alone), or on the hull's top ridge where it meets the
+//!   wall's outer face, the ridge along the wall's top (the other 117).
+//!
+//! The cases are the outcome file's, found by their names' keys; each family checks that
+//! it found every case of its section refused `pinched`, so a case renamed cannot drop
+//! out. Run with the full tier only (`-Dedge-matrix=true`), its outcome file the list.
+
+const std = @import("std");
+const talloc = @import("../test_alloc.zig");
+const vec = @import("../math/vec.zig");
+const Affine = @import("../math/mat.zig").Affine;
+const Tolerance = @import("../tolerance.zig").Tolerance;
+const diagnostics = @import("../diagnostics.zig");
+const Body = @import("../topology/body.zig").Body;
+const pipeline = @import("pipeline.zig");
+const helpers = @import("pipeline_test.zig");
+const drawn = @import("degeneracy_test.zig");
+const matrix = @import("matrix_test.zig");
+const Vec3 = vec.Vec3;
+const Diagnostics = diagnostics.Diagnostics;
+
+/// How many zones past the intersection tolerance a twin is moved off its case's contact.
+const TWIN_ZONES = 3;
+/// The box of "face along a thin plate" in x and y (from 1 to 3, turned about x through
+/// y = 2) and the plate's side (0 to 4 in x and y); the hollow box's void in y and z
+/// (`matrix_test.hollow`): where a contact must lie to be one.
+const PLATE_BOX = struct {
+    const lo: [2]f64 = .{ 1, 1 };
+    const hi: [2]f64 = .{ 3, 3 };
+    const pivot: [2]f64 = .{ 2, 2 };
+};
+const THIN_PLATE_SIDE = 4;
+const VOID_LO = 1;
+const VOID_HI = 3;
+/// The hollow-wall cutter's y and z extent (`matrix_test` draws it so).
+const CUTTER_LO: [2]f64 = .{ 1.5, 1.5 };
+const CUTTER_HI: [2]f64 = .{ 2.5, 2.5 };
+const CUTTER_PIVOT: [2]f64 = .{ 2, 2 };
+const CUTTER_BACK = -1;
+/// The notched block's shallow face runs from its ridge 3 along x (`drawn.RIDGE_NOTCHED`),
+/// over the plate of "ridge in a face" (x -5..5, y -2..0).
+const RIDGE_FACE_LENGTH = 3;
+/// The touching pair (`helpers.touchingPair`): a box (0, 0, 0)–(1, 1, 2) and one
+/// (1, 1, 0)–(2, 2, 2), touching along x = y = 1; and how far along that line the second
+/// is moved for the twin that keeps the contact.
+const PAIR_LEFT_LO: Vec3 = .{ 0, 0, 0 };
+const PAIR_LEFT_HI: Vec3 = .{ 1, 1, 2 };
+const PAIR_RIGHT_LO: Vec3 = .{ 1, 1, 0 };
+const PAIR_RIGHT_HI: Vec3 = .{ 2, 2, 2 };
+const PAIR_ALONG = 0.25;
+/// The touching pair's cutter before its turn (`matrix_test.turnedCutter`): x -2..4,
+/// y -0.5..1 and z -0.5..2.5 moved `off` in y, turned about the line.
+const PAIR_CUTTER_LO: Vec3 = .{ -2, -0.5, -0.5 };
+const PAIR_CUTTER_HI: Vec3 = .{ 4, 1, 2.5 };
+const PAIR_LINE: Vec3 = .{ 1, 1, 0 };
+/// The thin wall's front bottom edge (y = 1, mirrored y = 4; z = 1 moved by `WALL_SHIFT`,
+/// mirrored the other way) and the wall's z shift (`matrix_test.thinWall`); the hull's
+/// edge that crosses it, `matrix_test.WALL_HULL`'s points (0, 3, 0) and (3, 1, 2) moved
+/// −1 in y; mirrored, y goes to `WALL_MIRROR_Y` less it (the hull mirrored about 2.5 and
+/// moved +1).
+const WALL_FRONT_Y = 1;
+const WALL_BACK_Y = 4;
+const WALL_BOTTOM_Z = 1;
+const WALL_SHIFT: f64 = 5e-5;
+const WALL_HULL_EDGE = [2]Vec3{ .{ 0, 2, 0 }, .{ 3, 0, 2 } };
+/// The wall's top (z = 4, moved as its bottom is); the hull's face through its ridge's end
+/// (2, 2, 4) and (3, 4, 3), (3, 1, 2), and a point of the hull off that face, (0, 3, 0), as
+/// `matrix_test.WALL_HULL` draws them (before the move of −1 in y, or the mirror's).
+const WALL_TOP_Z = 4;
+const WALL_HULL_SIDE = [3]Vec3{ .{ 2, 2, 4 }, .{ 3, 4, 3 }, .{ 3, 1, 2 } };
+const WALL_HULL_INNER: Vec3 = .{ 0, 3, 0 };
+const WALL_MIRROR_Y = 5;
+
+test "edge matrix pinched: a face along a thin plate, its box's low bottom edge on the plate's bottom" {
+    // A plate t tolerances thick and a box whose bottom, tilted about x, lies inside it:
+    // the box's low bottom edge (y = 1) within the tolerance of the plate's bottom (z = 0)
+    // or under it by less, the plate left a floor of no thickness along it. The twin: the
+    // box lowered until its bottom's high edge is the tolerance and `TWIN_ZONES` zones under
+    // the plate's bottom, a hole through the plate
+    if (!matrix.FULL or matrix.BLESS) return error.SkipZigTest;
+    talloc.begin();
+    defer talloc.end();
+    var family: Family = try .init("face along a thin plate");
+    for (matrix.ZONES) |ratio| for (matrix.THICKNESSES) |t| for ([_]f64{ 0.5, 1.5, 2.5 }) |at| for (matrix.ANGLES) |angle| {
+        const x = matrix.xsectOf(ratio);
+        var name: [160]u8 = undefined;
+        const label = try std.fmt.bufPrint(&name, "zone ×{d}, {d} tolerances thick, bottom at {d} of it, {e} rad", .{ ratio, t, at / 2, angle });
+        if (!try family.pinched(label)) continue;
+        const h = at * t * x / 2;
+        const zone = @max(matrix.ZONE, matrix.ZONE * ratio);
+        // The bottom's two long edges, turned about x through (2, 2, h)
+        const turn = Affine.rotateAbout(.{ 2, PLATE_BOX.pivot[1], h }, vec.X3, angle);
+        const low = turn.point(.{ PLATE_BOX.lo[0], PLATE_BOX.lo[1], h });
+        const high = turn.point(.{ PLATE_BOX.lo[0], PLATE_BOX.hi[1], h });
+        const edge = if (low[2] < high[2]) low else high;
+        const top = @max(low[2], high[2]);
+        try family.contact(label, @abs(edge[2]), x, edge[1] > 0 and edge[1] < THIN_PLATE_SIDE);
+        const down = top + x + TWIN_ZONES * zone;
+        try family.twin(label, helpers.boxAt(Tolerance.fromZone(matrix.ZONE), .{ 0, 0, 0 }, .{ THIN_PLATE_SIDE, THIN_PLATE_SIDE, t * x }), matrix.tiltedBox(matrix.ZONE * ratio, .{ PLATE_BOX.lo[0], PLATE_BOX.lo[1], h - down }, .{ PLATE_BOX.hi[0], PLATE_BOX.hi[1], h - down + 1 }, .{ 2, PLATE_BOX.pivot[1], h - down }, vec.X3, angle));
+    };
+    try family.finish();
+}
+
+test "edge matrix pinched: a face at a hollow box's wall, the cutter's face edge on the void's side" {
+    // A box with a void, its wall toward -x w tolerances thick, and a box whose +x face, d
+    // tolerances from the void's side and tilted about y, has an edge within the tolerance
+    // of the void's -x face: the wall left between them no thicker along that edge. The
+    // twin: the cutter moved +x until its face is the tolerance and `TWIN_ZONES` zones
+    // inside the void everywhere, a hole into it
+    if (!matrix.FULL or matrix.BLESS) return error.SkipZigTest;
+    talloc.begin();
+    defer talloc.end();
+    var family: Family = try .init("face at a hollow box's wall");
+    for (matrix.ZONES) |ratio| for (matrix.THICKNESSES) |w| for ([_]f64{ -1.1, -0.5, 0, 0.5, 1.1 }) |d| for (matrix.ANGLES) |angle| {
+        const x = matrix.xsectOf(ratio);
+        var name: [160]u8 = undefined;
+        const label = try std.fmt.bufPrint(&name, "zone ×{d}, wall {d} tolerances, face {d} from the void, {e} rad", .{ ratio, w, d, angle });
+        if (!try family.pinched(label)) continue;
+        const wall = w * x;
+        const face = wall + d * x;
+        const zone = @max(matrix.ZONE, matrix.ZONE * ratio);
+        // The +x face's edges at z 1.5 and 2.5, turned about y through (face, 2, 2)
+        const turn = Affine.rotateAbout(.{ face, CUTTER_PIVOT[0], CUTTER_PIVOT[1] }, vec.Y3, angle);
+        var nearest: f64 = std.math.inf(f64);
+        var least: f64 = std.math.inf(f64);
+        var inside = true;
+        for ([_]f64{ CUTTER_LO[1], CUTTER_HI[1] }) |z| {
+            const p = turn.point(.{ face, CUTTER_PIVOT[0], z });
+            nearest = @min(nearest, @abs(p[0] - wall));
+            least = @min(least, p[0]);
+            inside = inside and p[1] > VOID_LO and p[1] < VOID_HI and p[2] > VOID_LO and p[2] < VOID_HI;
+        }
+        try family.contact(label, nearest, x, inside);
+        const shift = wall + x + TWIN_ZONES * zone - least;
+        try family.twin(label, matrix.hollow(wall), matrix.tiltedBox(matrix.ZONE * ratio, .{ CUTTER_BACK + shift, CUTTER_LO[0], CUTTER_LO[1] }, .{ face + shift, CUTTER_HI[0], CUTTER_HI[1] }, .{ face + shift, CUTTER_PIVOT[0], CUTTER_PIVOT[1] }, vec.Y3, angle));
+    };
+    try family.finish();
+}
+
+test "edge matrix pinched: a box in a slab's top by its edge off the top's plane, its bottom edge on the slab's underside" {
+    // The slab whose edge lies l tolerances off its top's plane (`drawn.lippedSlabTurned`)
+    // and a box inside its top, its side o tolerances in from the edge, its bottom h
+    // tolerances over it: the box's bottom edge within the tolerance of the slab's
+    // underside face, the hull's face under that edge (its corners (3, 0, 2), (4, 2, 0) and
+    // (0, 1, 2)), which leans in under the top: the rim between the pocket and the
+    // underside no thicker along it. The twin: the box moved in across the edge until its
+    // bottom edge is the tolerance and `TWIN_ZONES` zones inside the underside
+    if (!matrix.FULL or matrix.BLESS) return error.SkipZigTest;
+    talloc.begin();
+    defer talloc.end();
+    var family: Family = try .init("box at an edge off its top's plane");
+    const x = drawn.LIP_TOLERANCE.xsect;
+    const zone = drawn.LIP_TOLERANCE.zone;
+    for (matrix.LIPS) |lip| for (matrix.LIP_TURNS) |turn| for (matrix.BOTH) |mirrored| for (matrix.LIP_ACROSS) |o| for (matrix.BOTH) |outside| for (matrix.LIP_OVER_EDGE) |h| {
+        var name: [240]u8 = undefined;
+        const label = try std.fmt.bufPrint(&name, "edge {d} tolerances over, cut at {e}{s}: a box {s}, its bottom edge {d} tolerances in from the edge and {d} over it", .{ lip, turn, if (mirrored) ", mirrored" else "", if (outside) "outside" else "inside", o, h });
+        if (!try family.pinched(label)) continue;
+        const under = underside(mirrored);
+        const frame = drawn.lipFrame(mirrored, false);
+        const lo: f64 = if (outside) o * x - 1 else o * x;
+        const z = drawn.LIP_Z + h * x;
+        // The box's bottom edge across the edge from it, its ends along the edge
+        var depth: f64 = -std.math.inf(f64);
+        var nearest: f64 = std.math.inf(f64);
+        for ([_]f64{ -0.5, 0.5 }) |along| {
+            const p = vec.add(vec.addScaled(vec.addScaled(frame.origin, frame.along, along), frame.inward, lo), .{ 0, 0, z });
+            const s = vec.dot(under.normal, p) - under.offset;
+            depth = @max(depth, s);
+            nearest = @min(nearest, @abs(s));
+        }
+        try family.contact(label, nearest, x, !outside);
+        // Each tolerance across moves the edge `vec.dot(normal, inward)` off the plane
+        const across = (-(x + TWIN_ZONES * zone) - depth) / vec.dot(under.normal, frame.inward);
+        const shape: drawn.LipShape = .{ .by_edge = .{ .{ -0.5, lo + across, z }, .{ 0.5, lo + across + 1, 3 } } };
+        try family.twin(label, drawn.lippedSlabTurned(lip * x, turn, mirrored), drawn.lipOperand(shape, lip * x, mirrored));
+    };
+    try family.finish();
+}
+
+/// The slab's underside under its edge off the top's plane: the plane of the lipped hull's
+/// face through its corners (3, 0, 2), (4, 2, 0) and (0, 1, 2), nudged and mirrored as
+/// `drawn.lippedHull` places them, its unit normal out of the hull.
+fn underside(mirrored: bool) struct { normal: Vec3, offset: f64 } {
+    var points: [3]Vec3 = .{ drawn.LIPPED_HULL[3], drawn.LIPPED_HULL[5], drawn.LIPPED_HULL[6] };
+    var inner = drawn.LIPPED_HULL[1];
+    const nudge: Vec3 = .{ drawn.LIP_NUDGE[0], if (mirrored) -drawn.LIP_NUDGE[1] else drawn.LIP_NUDGE[1], drawn.LIP_NUDGE[2] };
+    for (&points) |*p| {
+        if (mirrored) p[1] = 4 - p[1];
+        p.* = vec.add(p.*, nudge);
+    }
+    if (mirrored) inner[1] = 4 - inner[1];
+    inner = vec.add(inner, nudge);
+    var normal = vec.normalized(vec.cross(vec.sub(points[1], points[0]), vec.sub(points[2], points[0]))).?;
+    if (vec.dot(normal, vec.sub(inner, points[0])) > 0) normal = vec.neg(normal);
+    return .{ .normal = normal, .offset = vec.dot(normal, points[0]) };
+}
+
+test "edge matrix pinched: a ridge in a face, the notched block's far top edge on the plate's top" {
+    // A notched block whose ridge lies l tolerances off a plate's face y = 0, its shallow
+    // face from the ridge turned by θ: an edge of that face (the ridge, or the far edge 3
+    // along) within the tolerance of the plate's top, or the face crossing it; the plate
+    // keeps a fin over the face no thicker there. The twin: the block lifted until its
+    // shallow face is the tolerance and `TWIN_ZONES` zones over the plate's top, the plate
+    // cut through
+    if (!matrix.FULL or matrix.BLESS) return error.SkipZigTest;
+    talloc.begin();
+    defer talloc.end();
+    var family: Family = try .init("ridge in a face, shallow to it");
+    for (matrix.ZONES) |ratio| for (matrix.RIDGE_TURNS) |turn| for ([_]f64{ 1, -1 }) |sign| for (matrix.RIDGE_LIFTS) |l| for (matrix.BOTH) |mirrored| {
+        const x = matrix.xsectOf(ratio);
+        var name: [240]u8 = undefined;
+        const label = try std.fmt.bufPrint(&name, "zone ×{d}, {s}, a {s} turned {e}, its ridge {d} tolerances off{s}", .{ ratio, "a plate", "notched block", sign * turn, l, if (mirrored) ", mirrored" else "" });
+        if (!try family.pinched(label)) continue;
+        const zone = @max(matrix.ZONE, matrix.ZONE * ratio);
+        // The ridge and the far edge, turned about the ridge and lifted (mirrored in x,
+        // the plate's own mirror, y as it is)
+        const ridge = l * x;
+        const far = ridge + RIDGE_FACE_LENGTH * @sin(sign * turn);
+        const crossing = (ridge < 0) != (far < 0);
+        try family.contact(label, if (crossing) 0 else @min(@abs(ridge), @abs(far)), x, true);
+        const lift = x + TWIN_ZONES * zone - @min(ridge, far);
+        try family.twin(label, helpers.boxAt(Tolerance.fromZone(matrix.ZONE * ratio), .{ -5, -2, -1 }, .{ 5, 0, 3 }), drawn.ridgePrism(&drawn.RIDGE_NOTCHED, sign * turn, if (mirrored) vec.X3 else null, ridge + lift));
+    };
+    try family.finish();
+}
+
+test "edge matrix pinched: two solids touching along a line, joined into one by a cutter" {
+    // Two boxes touching along x = y = 1 and a box whose face is turned by φ about that
+    // line and moved d tolerances off it: the cutter reaching into both boxes past the
+    // tolerance joins them into one solid, the line past the tolerance outside it, so the
+    // union keeps that solid touching itself along the line. The refusal at the line: the
+    // second box moved along it keeps the contact and is refused alike; moved off it, the
+    // tolerance and `TWIN_ZONES` zones along the cutter's face (its distance from the face
+    // kept), the twin, made
+    if (!matrix.FULL or matrix.BLESS) return error.SkipZigTest;
+    talloc.begin();
+    defer talloc.end();
+    var family: Family = try .init("solids touching along a line");
+    var buffer: [2 * matrix.DISTANCES.len]f64 = undefined;
+    for (matrix.ZONES) |ratio| for (matrix.TURNS) |phi| for (signedLadder(&buffer)) |d| {
+        const x = matrix.xsectOf(ratio);
+        var name: [160]u8 = undefined;
+        const label = try std.fmt.bufPrint(&name, "zone ×{d}, turned {d}, {d} tolerances off the line", .{ ratio, phi, d });
+        if (!try family.pinched(label)) continue;
+        const zone = @max(matrix.ZONE, matrix.ZONE * ratio);
+        // How deep each box's corners lie in the cutter, and how far the line lies out of it
+        const into_left = cutterDepth(.{ PAIR_LEFT_LO, PAIR_LEFT_HI }, phi, d * x);
+        const into_right = cutterDepth(.{ PAIR_RIGHT_LO, PAIR_RIGHT_HI }, phi, d * x);
+        const line_out = -cutterDepthAt(PAIR_LINE, phi, d * x);
+        try family.contact(label, 0, x, into_left > x and into_right > x and line_out > x);
+        const apart = vec.scale(.{ @cos(phi), @sin(phi), 0 }, x + TWIN_ZONES * zone);
+        try family.twin(label, pairMoved(apart), matrix.turnedCutter(matrix.ZONE * ratio, phi, d * x));
+        try family.refusedAlike(label, pairMoved(.{ 0, 0, PAIR_ALONG }), matrix.turnedCutter(matrix.ZONE * ratio, phi, d * x));
+    };
+    try family.finish();
+}
+
+/// The signed ladder of `matrix_test.DISTANCES`, the full tier's.
+fn signedLadder(buffer: []f64) []const f64 {
+    var n: usize = 0;
+    for (matrix.DISTANCES) |d| {
+        buffer[n] = d;
+        n += 1;
+        if (d == 0) continue;
+        buffer[n] = -d;
+        n += 1;
+    }
+    return buffer[0..n];
+}
+
+/// How deep the deepest corner (in x and y) of the box `box` lies in the touching pair's
+/// cutter moved `off` and turned by `phi`: negative when every corner lies out of it.
+fn cutterDepth(box: [2]Vec3, phi: f64, off: f64) f64 {
+    var deepest: f64 = -std.math.inf(f64);
+    for ([_]f64{ box[0][0], box[1][0] }) |cx| for ([_]f64{ box[0][1], box[1][1] }) |cy| {
+        deepest = @max(deepest, cutterDepthAt(.{ cx, cy, 0 }, phi, off));
+    };
+    return deepest;
+}
+
+/// How deep `p` (in x and y) lies in that cutter: its least distance in from the cutter's
+/// sides, negative outside.
+fn cutterDepthAt(p: Vec3, phi: f64, off: f64) f64 {
+    const back = Affine.rotateAbout(PAIR_LINE, vec.Z3, -phi).point(p);
+    const lo = PAIR_CUTTER_LO[1] + off;
+    const hi = PAIR_CUTTER_HI[1] + off;
+    return @min(@min(back[0] - PAIR_CUTTER_LO[0], PAIR_CUTTER_HI[0] - back[0]), @min(back[1] - lo, hi - back[1]));
+}
+
+/// The touching pair, its second box moved by `by`: one body of two solids.
+fn pairMoved(by: Vec3) !Body {
+    var left = try helpers.boxAt(Tolerance.fromZone(matrix.ZONE), PAIR_LEFT_LO, PAIR_LEFT_HI);
+    defer left.deinit();
+    var right = try helpers.boxAt(Tolerance.fromZone(matrix.ZONE), vec.add(PAIR_RIGHT_LO, by), vec.add(PAIR_RIGHT_HI, by));
+    defer right.deinit();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    return pipeline.boolean(talloc.allocator(), &left, &right, .@"union", .{}, &diag, null);
+}
+
+test "edge matrix pinched: a plate joined to a thin wall, a hull's edge across the wall's bottom edge" {
+    // The union of a plate and a thin wall (a box less a cavity) and a hull nudged along x
+    // and up: the hull's edge from (0, 2, 0) to (3, 0, 2) (nudged) crosses the plane of
+    // the wall's front face y = 1 at x = 1.5 + along, z = 1 + up, by the wall's front
+    // bottom edge (z = 1 less 5e-5; mirrored, the back edge y = 4 and z = 1 plus 5e-5):
+    // the two edges' distance |up ± 5e-5| / √2 within the tolerance at every nudge up the
+    // ladder takes short of its clear 5, the difference leaving the wall touching itself
+    // at the crossing. The hull's top ridge, from (along, 3) to (2 + along, 1) at
+    // z = 4 + up, lies along the wall's top as near (|up ± 5e-5|) where the ladder's
+    // cases are refused at it first (117 of the difference's 685 refusals run alone). The
+    // twin: the hull lifted until its edge is the tolerance and `TWIN_ZONES` zones over the
+    // wall's, and further where the lift brings the hull's face through the ridge's end
+    // (2, 1, 4) within as much of the wall's top corner by it (x = 2 + g / 2): under that
+    // face as far (bp's hull lifted 3.5 tolerances over a wall 2.1 thick, that face 0.9 of
+    // a tolerance from the corner, is refused `below_feature_size` by design)
+    if (!matrix.FULL or matrix.BLESS) return error.SkipZigTest;
+    talloc.begin();
+    defer talloc.end();
+    var family: Family = try .init("plate joined to a thin wall");
+    const x = Tolerance.fromZone(matrix.WALL_ZONE).xsect;
+    const zone = matrix.WALL_ZONE;
+    for (matrix.WALL_GAPS) |g| for (matrix.WALL_PLATE_SIDES) |p| for (matrix.BOTH) |mirrored| for (matrix.WALL_HULL_ALONG) |along| for (matrix.WALL_HULL_UP) |up| {
+        var name: [240]u8 = undefined;
+        const label = try std.fmt.bufPrint(&name, "wall {d} tolerances, plate's side {d} from its middle{s}: a hull nudged {d} along and {d} up", .{ g, p, if (mirrored) ", mirrored" else "", along, up });
+        if (!try family.pinched(label)) continue;
+        const crossing = wallCrossing(along * x, up * x, mirrored);
+        const wall_lo = matrix.WALL_AT - matrix.WALL_DEPTH - matrix.WALL_INSET;
+        const wall_hi = matrix.WALL_AT + g * x / 2;
+        try family.contact(label, @abs(crossing.over), x, crossing.at[0] > wall_lo and crossing.at[0] < wall_hi);
+        // Lifting the hull by u moves its edge u / √2 up from the wall's
+        const clear = x + TWIN_ZONES * zone;
+        var lift = (clear - crossing.over) * std.math.sqrt2;
+        // And the wall's top corner by the ridge's end clear of the hull's face through
+        // that end, which a lift sweeps past it: over it, or under it as far
+        const corner: Vec3 = .{ matrix.WALL_AT + g * x / 2, if (mirrored) WALL_BACK_Y else WALL_FRONT_Y, WALL_TOP_Z + (if (mirrored) WALL_SHIFT else -WALL_SHIFT) };
+        const side = wallSide(along * x, up * x + lift, mirrored);
+        const out = vec.dot(side.normal, corner) - side.offset;
+        if (@abs(out) < clear) lift += (out + clear) / side.normal[2];
+        try family.twin(label, matrix.plateOnWall(g * x, p * x, mirrored), matrix.wallHull(along * x, up * x + lift, mirrored));
+    };
+    try family.finish();
+}
+
+/// The plane of the hull's face through its ridge's end by the wall's top corner (the
+/// hull's points (2, 2, 4), (3, 4, 3) and (3, 1, 2), placed as `matrix_test.wallHull`
+/// places them, nudged `along` and `up`), its unit normal out of the hull.
+fn wallSide(along: f64, up: f64, mirrored: bool) struct { normal: Vec3, offset: f64 } {
+    var points = WALL_HULL_SIDE;
+    var inner = WALL_HULL_INNER;
+    for ([_]*Vec3{ &points[0], &points[1], &points[2], &inner }) |q| {
+        q[1] = if (mirrored) WALL_MIRROR_Y - (q[1] - 1) else q[1] - 1;
+        q.* = vec.add(q.*, .{ along, 0, up });
+    }
+    var normal = vec.normalized(vec.cross(vec.sub(points[1], points[0]), vec.sub(points[2], points[0]))).?;
+    if (vec.dot(normal, vec.sub(inner, points[0])) > 0) normal = vec.neg(normal);
+    return .{ .normal = normal, .offset = vec.dot(normal, points[0]) };
+}
+
+/// The hull's edge (`WALL_HULL_EDGE`, nudged `along` and `up`, mirrored) and the wall's
+/// front bottom edge (the back one mirrored) along x: their distance, signed positive
+/// with the hull's edge over the wall's (a skew pair), and where the hull's edge crosses
+/// the plane of the wall's front face.
+fn wallCrossing(along: f64, up: f64, mirrored: bool) struct { over: f64, at: Vec3 } {
+    var ends = WALL_HULL_EDGE;
+    for (&ends) |*e| {
+        if (mirrored) e[1] = WALL_MIRROR_Y - e[1];
+        e.* = vec.add(e.*, .{ along, 0, up });
+    }
+    const y: f64 = if (mirrored) WALL_BACK_Y else WALL_FRONT_Y;
+    const z: f64 = WALL_BOTTOM_Z + (if (mirrored) WALL_SHIFT else -WALL_SHIFT);
+    const dir = vec.sub(ends[1], ends[0]);
+    // Perpendicular to x and to the hull's edge, upward
+    var normal = vec.normalized(vec.cross(vec.X3, dir)).?;
+    if (normal[2] < 0) normal = vec.neg(normal);
+    const t = (y - ends[0][1]) / dir[1];
+    return .{ .over = vec.dot(vec.sub(ends[0], .{ 0, y, z }), normal), .at = vec.addScaled(ends[0], dir, t) };
+}
+
+/// A family's section of the outcome file and its checks' tally: every case refused
+/// `pinched` there met (`pinched`), its contact asserted (`contact`) and its twin run
+/// (`twin`); a failure printed with the case and counted, the family failing at `finish`.
+const Family = struct {
+    name: []const u8,
+    section: []const u8,
+    /// The cases of the section refused `pinched`, and those the family's walk met.
+    refused: usize,
+    met: usize = 0,
+    finds: usize = 0,
+
+    fn init(name: []const u8) !Family {
+        const section = matrix.sectionOf(matrix.OUTCOMES, name) orelse {
+            std.debug.print("pinched contact: no section \"{s}\" in the outcome file\n", .{name});
+            return error.PinchedSectionMissing;
+        };
+        var refused: usize = 0;
+        var lines = std.mem.splitScalar(u8, section, '\n');
+        while (lines.next()) |line| refused += @intFromBool(refusedPinched(line));
+        return .{ .name = name, .section = section, .refused = refused };
+    }
+
+    /// Whether the case `label` is one of the section's refused `pinched`.
+    fn pinched(self: *Family, label: []const u8) !bool {
+        const key = matrix.keyOf(label);
+        var lines = std.mem.splitScalar(u8, self.section, '\n');
+        while (lines.next()) |line| {
+            if (!std.mem.startsWith(u8, line, &key) or line.len <= key.len or line[key.len] != '\t') continue;
+            if (!refusedPinched(line)) return false;
+            self.met += 1;
+            return true;
+        }
+        return false;
+    }
+
+    /// The case's contact: `distance` within the tolerance `xsect`, and `holds` its other
+    /// conditions (where the contact lies, what it joins).
+    fn contact(self: *Family, label: []const u8, distance: f64, xsect: f64, holds: bool) !void {
+        if (distance <= xsect and holds) return;
+        self.finds += 1;
+        std.debug.print("pinched contact, {s}: {s}: refused pinched with no contact built (distance {e}, tolerance {e}, conditions {})\n", .{ self.name, label, distance, xsect, holds });
+    }
+
+    /// The twin `a`, `b`, made under the matrix's oracles.
+    fn twin(self: *Family, label: []const u8, a: anyerror!Body, b: anyerror!Body) !void {
+        const code = try self.run(label, a, b) orelse return;
+        self.finds += 1;
+        std.debug.print("pinched contact, {s}: {s}: the clear-gap twin refused {t}\n", .{ self.name, label, code });
+    }
+
+    /// The case moved keeping its contact, `a` and `b`, refused `pinched` as the case is.
+    fn refusedAlike(self: *Family, label: []const u8, a: anyerror!Body, b: anyerror!Body) !void {
+        const code = try self.run(label, a, b);
+        if (code == .pinched) return;
+        self.finds += 1;
+        std.debug.print("pinched contact, {s}: {s}: moved along its contact, {s}{t}\n", .{ self.name, label, if (code == null) "made" else "refused ", code orelse .pinched });
+    }
+
+    /// `a` and `b` under `matrix_test.operate`: null when made, else the code refused;
+    /// an oracle failing fails the test.
+    fn run(self: *Family, label: []const u8, a: anyerror!Body, b: anyerror!Body) !?diagnostics.Code {
+        var first = a catch |err| {
+            if (b) |built| {
+                var second = built;
+                second.deinit();
+            } else |_| {}
+            return self.unbuilt(label, err);
+        };
+        defer first.deinit();
+        var second = b catch |err| return self.unbuilt(label, err);
+        defer second.deinit();
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var results: [3]Body = undefined;
+        var made: usize = 0;
+        defer for (results[0..made]) |*r| r.deinit();
+        return matrix.operate(&first, &second, false, &results, &made, &diag) catch |err| {
+            std.debug.print("pinched contact, {s}: {s}: an oracle failed: {t}\n", .{ self.name, label, err });
+            return err;
+        };
+    }
+
+    fn unbuilt(self: *Family, label: []const u8, err: anyerror) anyerror {
+        std.debug.print("pinched contact, {s}: {s}: an operand not built: {t}\n", .{ self.name, label, err });
+        return err;
+    }
+
+    /// Fails on a find, or where the walk missed a case of the section refused `pinched`.
+    fn finish(self: *const Family) !void {
+        std.debug.print("pinched contact, {s}: {d} cases refused pinched, {d} checked, {d} finds\n", .{ self.name, self.refused, self.met, self.finds });
+        if (self.met != self.refused) return error.PinchedCaseMissed;
+        if (self.finds > 0) return error.PinchedWithoutContact;
+    }
+};
+
+/// Whether the outcome line `line` is a case's own refusal `pinched` (not a next step's).
+fn refusedPinched(line: []const u8) bool {
+    const tab = std.mem.indexOfScalar(u8, line, '\t') orelse return false;
+    const ended = line[tab + 1 ..];
+    return ended.len == 9 and std.mem.endsWith(u8, ended, ":pinched");
+}

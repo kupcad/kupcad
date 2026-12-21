@@ -210,6 +210,7 @@ test {
     _ = @import("boolean/parameters_test.zig");
     _ = @import("boolean/oracle_test.zig");
     _ = @import("boolean/matrix_test.zig");
+    _ = @import("boolean/pinched_contact_test.zig");
     _ = @import("boolean/tags_test.zig");
     _ = @import("boolean/ngon_test.zig");
     _ = @import("boolean/springrep_test.zig");

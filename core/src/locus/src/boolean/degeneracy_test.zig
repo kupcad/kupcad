@@ -126,7 +126,7 @@ const CARRIED_EACH_RUN: usize = 3;
 /// tolerance of the top's plane (2e-4; the top 2e-4 under z = 2, the edge 1.8e-4 over
 /// it), past that of the plane and within it of the edge (the find's 5e-5 among them),
 /// and past it of the edge too.
-const LIPPED_HULL = [_]Vec3{ .{ 1, 3, 1 }, .{ 1, 4, 4 }, .{ 2, 3, 4 }, .{ 3, 0, 2 }, .{ 2, 2, 4 }, .{ 4, 2, 0 }, .{ 0, 1, 2 } };
+pub const LIPPED_HULL = [_]Vec3{ .{ 1, 3, 1 }, .{ 1, 4, 4 }, .{ 2, 3, 4 }, .{ 3, 0, 2 }, .{ 2, 2, 4 }, .{ 4, 2, 0 }, .{ 0, 1, 2 } };
 const LIPPED_TURNS = [_]f64{ 0.000001, 0, -0.000001 };
 const LIPPED_LIFTS_IN_PLANE = [_]f64{ -1.5e-4, -5e-5, -1e-5 };
 const LIPPED_LIFTS_APART = [_]f64{ 1e-5, 5e-5, 1e-4, 1.5e-4 };
@@ -4206,7 +4206,7 @@ pub fn wedgeOver(dz: f64) [6]Vec3 {
 /// The frame of that slab's lifted edge, in x and y: its origin the edge's middle, or its
 /// end at the hull's corner (0, 1, 2) (`at_end`); `along` runs to the hull's corner
 /// (3, 0, 2), `inward` across the edge into the top. Mirrored as the slab is.
-fn lipFrame(mirrored: bool, at_end: bool) struct { origin: Vec3, along: Vec3, inward: Vec3 } {
+pub fn lipFrame(mirrored: bool, at_end: bool) struct { origin: Vec3, along: Vec3, inward: Vec3 } {
     const nudge_y = if (mirrored) -LIP_NUDGE[1] else LIP_NUDGE[1];
     const from: Vec3 = .{ LIP_NUDGE[0], (if (mirrored) @as(f64, 3) else 1) + nudge_y, 0 };
     const to: Vec3 = .{ 3 + LIP_NUDGE[0], (if (mirrored) @as(f64, 4) else 0) + nudge_y, 0 };
