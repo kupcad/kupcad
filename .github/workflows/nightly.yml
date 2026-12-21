@@ -85,7 +85,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Zig
-        uses: xyzzylabs/setup-zig@fb55ba04635dd082fd00079dc49c67e643292e40 # v1.0.8
+        uses: xyzzylabs/setup-zig@4bad1a72fe291648b03d4c09da3647ebd408641c # v1.0.9
         with:
           zig-version-file: .tool-versions
 
@@ -139,7 +139,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Zig
-        uses: xyzzylabs/setup-zig@fb55ba04635dd082fd00079dc49c67e643292e40 # v1.0.8
+        uses: xyzzylabs/setup-zig@4bad1a72fe291648b03d4c09da3647ebd408641c # v1.0.9
         with:
           zig-version-file: .tool-versions
 
@@ -197,7 +197,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Zig
-        uses: xyzzylabs/setup-zig@fb55ba04635dd082fd00079dc49c67e643292e40 # v1.0.8
+        uses: xyzzylabs/setup-zig@4bad1a72fe291648b03d4c09da3647ebd408641c # v1.0.9
         with:
           zig-version-file: .tool-versions
 
@@ -292,7 +292,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Zig
-        uses: xyzzylabs/setup-zig@fb55ba04635dd082fd00079dc49c67e643292e40 # v1.0.8
+        uses: xyzzylabs/setup-zig@4bad1a72fe291648b03d4c09da3647ebd408641c # v1.0.9
         with:
           zig-version-file: .tool-versions
 
