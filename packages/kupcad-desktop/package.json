@@ -29,7 +29,7 @@
   "devDependencies": {
     "@codemirror/view": "^6.44.3",
     "@sveltejs/vite-plugin-svelte": "catalog:",
-    "@tauri-apps/cli": "~2.13.0",
+    "@tauri-apps/cli": "~2.13.1",
     "@testing-library/svelte": "catalog:",
     "@types/node": "catalog:",
     "jsdom": "catalog:",
