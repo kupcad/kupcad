@@ -2736,7 +2736,11 @@ const KK_APEX_CASES = [_]struct { zones: f64, angle: f64, refused: ?diagnostics.
     .{ .zones = 0, .angle = 1.5 * std.math.pi, .refused = null },
     .{ .zones = 0.99, .angle = 1.5 * std.math.pi, .refused = null },
     .{ .zones = 1, .angle = 1.5 * std.math.pi, .refused = .at_tolerance },
-    .{ .zones = 1.01, .angle = 1.5 * std.math.pi, .refused = null },
+    // The apex 1.01e-5 off the axis, its caps a quarter turn apart there 1.59e-5 across:
+    // a slot within the intersection tolerance at the profile's smallest radius off the
+    // axis (`Turn.of`, find ky's review; Leo, 2026-12-22), made before; a quarter turn of
+    // it was already refused, its arc at the apex as short
+    .{ .zones = 1.01, .angle = 1.5 * std.math.pi, .refused = .below_feature_size },
 };
 
 /// Find kc (the locus_overlay session on 69e5705e, run 191437): three inputs of rings of
@@ -3059,6 +3063,33 @@ const KY_HALF_CASES = [_]struct { zones: f64, refused: ?diagnostics.Code }{
     .{ .zones = 0.8, .refused = null },
     .{ .zones = 1, .refused = .at_tolerance },
     .{ .zones = 1.2, .refused = null },
+};
+
+/// The slot rule of find ky's review (`Turn.of`): a partial turn's caps, a turn near 0
+/// opening a wedge measured at the profile's largest radius, a turn near 2π leaving a slot
+/// measured at its smallest off the axis. The ring `KK_RING_SQUARE` (1 to 2) and the disc
+/// `KK_DISC_SQUARE` (its smallest radius off the axis 2), and where each measures: near 0
+/// the largest radius, near 2π the smallest off the axis.
+const KY_SLOT_PROFILES = [_]struct { profile: []const Vec2, largest: f64, least: f64 }{
+    .{ .profile = &KK_RING_SQUARE, .largest = 2, .least = 1 },
+    .{ .profile = &KK_DISC_SQUARE, .largest = 2, .least = 2 },
+};
+/// The wedge or slot at its radius, in intersection tolerances, and what the revolve gives
+/// (null: made): within it below the feature size, at it to a nudge within D27's band at
+/// the tolerance, past it made, but for the ring turned near 0, whose inner rim's arcs
+/// are then shorter than the tolerance until the wedge at its largest radius is twice it
+/// (`edge_too_short`, the checker's). Clear of the zone a turn near 2π is the full one by
+/// (`KY_SLOT_PROFILES`' disc: 0.5 of the tolerance at its reach), and of the inner arcs'
+/// own band (2 tolerances for the ring near 0).
+const KY_SLOT_CASES = [_]struct { tolerances: f64, nudge: f64 = 0, refused: ?diagnostics.Code }{
+    .{ .tolerances = 0.75, .refused = .below_feature_size },
+    .{ .tolerances = 0.9, .refused = .below_feature_size },
+    .{ .tolerances = 1, .nudge = -5e-15, .refused = .at_tolerance },
+    .{ .tolerances = 1, .refused = .at_tolerance },
+    .{ .tolerances = 1, .nudge = 5e-15, .refused = .at_tolerance },
+    .{ .tolerances = 1.1, .refused = null },
+    .{ .tolerances = 1.5, .refused = null },
+    .{ .tolerances = 3, .refused = null },
 };
 
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
@@ -13524,6 +13555,35 @@ test "Fuzz chains: a turn a half turn off by the caps' distance within, at and p
                 try testing.expectError(error.Degenerate, kyRevolved(profile, angle, move, &diag));
                 try testing.expectEqual(code, diag.findings.items[diag.findings.items.len - 1].code);
             } else try expectKyMade(profile, angle, move, full, &diag);
+            diag.clear();
+        };
+    };
+}
+
+test "Fuzz chains: a turn near 0 or near the full turn whose wedge or slot is within, at or past the intersection tolerance is refused below the feature size, at the tolerance or made alike in every frame (find ky's review)" {
+    // Near 0 the wedge at the profile's largest radius, near 2π the slot at its smallest
+    // off the axis (`Turn.of`): a ring turned 1.5e-5 short of the full turn, its slot
+    // 1.5e-5 wide at its inner rim at an intersection tolerance of 2e-5, was made, while
+    // 8e-6 and 2e-5 short were refused
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KY_SLOT_PROFILES, 0..) |case_profile, p| for (test_moves.MOVES, 0..) |move, m| {
+        for (KY_SLOT_CASES) |case| for ([_]bool{ false, true }) |near_full| for (KK_SPLIT_SIGNS) |sign| {
+            const radius = if (near_full) case_profile.least else case_profile.largest;
+            const x = (case.tolerances * tol.xsect + case.nudge) / radius;
+            const angle = sign * (if (near_full) 2 * std.math.pi - x else x);
+            errdefer std.debug.print("profile {d}, move {d}, {d} tolerances nudged {e}, the turn {d}: {any}\n", .{ p, m, case.tolerances, case.nudge, angle, diag.first() });
+            const swept = kyRevolved(case_profile.profile, angle, move, &diag);
+            const short_arc = !near_full and x * case_profile.least < tol.xsect;
+            if (if (case.refused == null and short_arc) .edge_too_short else case.refused) |code| {
+                try testing.expectError(error.Degenerate, swept);
+                try testing.expectEqual(code, diag.findings.items[diag.findings.items.len - 1].code);
+            } else {
+                var solid = try swept;
+                defer solid.deinit();
+                try test_helpers.expectValidAt(&solid, .global);
+                try solid_overlap.check(talloc.allocator(), &solid, .{}, &diag);
+            }
             diag.clear();
         };
     };

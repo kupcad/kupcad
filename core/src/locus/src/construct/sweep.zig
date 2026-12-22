@@ -300,7 +300,7 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
     // of 2026-11-22)
     // Each a verdict (D27): at its limit to rounding refused, `at_tolerance`, never decided
     // by the placement's rounding of the reach
-    const reach = profileReach(input, frame);
+    const reach = profileReach(input, frame, tol);
     switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(angle) * reach.radius, tol.xsect, reach.scale)})) {
         .same => return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .{ .kind = .argument }, .label = "the wedge the angle opens at the profile's largest radius", .measured = @abs(angle) * reach.radius, .threshold = tol.xsect }),
         .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .{ .kind = .argument }, .label = "the wedge the angle opens at the profile's largest radius, the intersection tolerance to rounding", .measured = c.measured, .threshold = c.limit }),
@@ -514,16 +514,33 @@ const Turn = struct {
 
     /// `reach`: the profile's largest radius, at which a turn short of the full one by no
     /// more than the zone is the full one; short of it by the zone to rounding refused
-    /// (`at_tolerance`, D27). The split of a long turn in two is a construction's choice,
-    /// not a verdict: its slack is the parametric tolerance.
+    /// (`at_tolerance`, D27). A partial turn leaves a slot between its caps, narrowest at
+    /// the profile's smallest radius off the axis (`Reach.least`): no wider there than the
+    /// intersection tolerance it is below a solid's feature size (`below_feature_size`),
+    /// at it to rounding refused (`at_tolerance`), the counterpart of the wedge at the
+    /// largest radius (`revolve`). Its caps came within the tolerance of each other at the
+    /// inner rim and the turn was made, a ring from 1 to 3 turned 1.5e-5 short of the full
+    /// turn, a slot 1.5e-5 wide there at an intersection tolerance of 2e-5, while 8e-6 and
+    /// 2e-5 short were refused (find ky's review; Leo, 2026-12-22). The split of a long
+    /// turn in two is a construction's choice, not a verdict: its slack is the parametric
+    /// tolerance.
     fn of(angle: f64, reach: Reach, tol: Tolerance, diag: *Diagnostics) Error!Turn {
-        const short = (geometry.TWO_PI - @abs(angle)) * reach.radius;
+        const shortfall = geometry.TWO_PI - @abs(angle);
+        const short = shortfall * reach.radius;
         const full = switch (canonical.verdict(&.{canonical.Comparison.distance(short, tol.zone, reach.scale)})) {
             .same => true,
             .apart => false,
             .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .{ .kind = .argument }, .label = "a turn short of the full one by the zone at the profile's largest radius to rounding: full or not, either could be computed", .measured = c.measured, .threshold = c.limit }),
         };
         if (full) return .{ .start = 0, .end = geometry.TWO_PI, .full = true, .splits = 2, .middle = std.math.pi };
+        if (reach.least) |least| {
+            const slot = shortfall * least;
+            switch (canonical.verdict(&.{canonical.Comparison.distance(slot, tol.xsect, reach.scale)})) {
+                .same => return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .{ .kind = .argument }, .label = "the slot a turn short of the full one leaves at the profile's smallest radius off the axis", .measured = slot, .threshold = tol.xsect }),
+                .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .{ .kind = .argument }, .label = "the slot a turn short of the full one leaves at the profile's smallest radius off the axis, the intersection tolerance to rounding", .measured = c.measured, .threshold = c.limit }),
+                .apart => {},
+            }
+        }
         const start: f64 = if (angle > 0) 0 else geometry.TWO_PI + angle;
         const end: f64 = if (angle > 0) angle else geometry.TWO_PI;
         const halved = end - start > std.math.pi + tol.param;
@@ -598,6 +615,12 @@ const ProfileFrame = struct {
         return .{ .n = self.r_dir, .d = vec.dot(self.r_dir, self.origin) };
     }
 
+    /// Whether a point `radius` from the axis, measured among coordinates of size `scale`,
+    /// lies on it: within the zone (`decided`).
+    fn onAxisVerdict(radius: f64, scale: f64, tol: Tolerance) canonical.Verdict {
+        return canonical.verdict(&.{canonical.Comparison.distance(@abs(radius), tol.zone, scale)});
+    }
+
     /// `p`'s place, on the axis within the zone of it: a vertex there sweeps a degenerate
     /// edge (a pole, an apex), a circle centred there a sphere. The zone from the axis to
     /// rounding is refused (`at_tolerance`, D27; `entity` names what was asked): decided
@@ -607,7 +630,7 @@ const ProfileFrame = struct {
     fn decided(self: ProfileFrame, p: Vec3, tol: Tolerance, entity: diagnostics.EntityRef, diag: *Diagnostics) Error!Place {
         const at = self.place(p);
         const scale = canonical.magnitude(&.{ p, self.origin });
-        const on_axis = switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(at.radius), tol.zone, scale)})) {
+        const on_axis = switch (onAxisVerdict(at.radius, scale, tol)) {
             .same => true,
             .apart => false,
             .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = entity, .label = "a point of the profile the zone from the axis to rounding: on it or not, either could be computed", .measured = c.measured, .threshold = c.limit }),
@@ -688,9 +711,10 @@ fn profileFrame(sheet: *const Body, origin: Vec3, z: Vec3, tol: Tolerance, diag:
     return fr;
 }
 
-/// The profile's largest distance from the axis, and the size of the coordinates it was
-/// measured among (D27's band).
-const Reach = struct { radius: f64, scale: f64 };
+/// The profile's largest distance from the axis, its smallest off the axis (null when
+/// nothing of it is off the axis), and the size of the coordinates they were measured
+/// among (D27's band).
+const Reach = struct { radius: f64, least: ?f64 = null, scale: f64 };
 
 /// The profile's largest distance from the axis: over its vertices, and over its edges
 /// that are not lines, each by its greatest radius (`curve_surface.heights`: an arc's ends
@@ -699,14 +723,20 @@ const Reach = struct { radius: f64, scale: f64 };
 /// turned 45° about the profile's normal: a turn short of the full one by 0.95 zones at 3
 /// was closed into a torus in place and left open, refused, turned (the audit of curved
 /// edges, 2026-12-11). The size the reach is rounded at is the edges' boxes', the largest
-/// coordinate each reaches, which its box holds exactly.
-fn profileReach(sheet: *const Body, frame: ProfileFrame) Reach {
+/// coordinate each reaches, which its box holds exactly. The least off the axis, over the
+/// vertices `ProfileFrame.onAxisVerdict` puts apart from it and the arcs' nearest points
+/// it puts apart (a line is nearest at an end): where a partial turn's slot is narrowest
+/// (`Turn.of`). A vertex the zone from the axis to rounding is left out; `revolve`
+/// refuses it (`ProfileFrame.decided`).
+fn profileReach(sheet: *const Body, frame: ProfileFrame, tol: Tolerance) Reach {
     var reach: Reach = .{ .radius = 0, .scale = canonical.magnitude(&.{frame.origin}) };
     for (sheet.vertices.items) |v| {
         if (v.tombstone) continue;
         const p = sheet.geometry.point(v.point);
-        reach.radius = @max(reach.radius, @abs(frame.place(p).radius));
+        const radius = @abs(frame.place(p).radius);
+        reach.radius = @max(reach.radius, radius);
         reach.scale = @max(reach.scale, canonical.magnitude(&.{p}));
+        if (ProfileFrame.onAxisVerdict(radius, canonical.magnitude(&.{ p, frame.origin }), tol) == .apart) reach.least = @min(reach.least orelse radius, radius);
     }
     const radial = frame.radial();
     for (sheet.edges.items) |e| {
@@ -715,6 +745,8 @@ fn profileReach(sheet: *const Body, frame: ProfileFrame) Reach {
         reach.radius = @max(reach.radius, curveReach(curve, e.t0, e.t1, radial));
         const box = curve.bounds(e.t0, e.t1);
         reach.scale = @max(reach.scale, canonical.magnitude(&.{ box.min, box.max }));
+        const nearest = @max(curve_surface.heights(curve, e.t0, e.t1, radial).least, 0);
+        if (ProfileFrame.onAxisVerdict(nearest, canonical.magnitude(&.{ box.min, box.max, frame.origin }), tol) == .apart) reach.least = @min(reach.least orelse nearest, nearest);
     }
     return reach;
 }
