@@ -2409,6 +2409,49 @@ const KG_TIP_CASES = [_]struct { x_scale: f64, shift: vec.Vec3, refused: [3]?dia
     .{ .x_scale = 3.5, .shift = .{ -3e-5, 0, 0 }, .refused = .{ .sliver_face, .sliver_face, null } },
     .{ .x_scale = 3, .shift = .{ -4e-5, 0, 0 }, .refused = .{ null, null, null } },
 };
+/// The folded merged loops probe (the M5 entry gate, 2026-12-22): how kg's hull is
+/// reshaped about its corner before the moves (`kgShapedOperands`): sheared in plan (y by
+/// x, or x by y), turned about z, or tilted about x or y.
+const KgShape = enum { shear_y, shear_x, turn, tilt_x, tilt_y };
+/// The probe's kg tips beyond `KG_TIP_CASES`' one shape: the hull scaled `x_scale` in x,
+/// shifted `shift` and reshaped `shape` by `by` (the shear's factor, or the angle in rad)
+/// about its corner, each operation's outcome in place (null for made). Each has chords
+/// across the tip read by `pave.Filler.ringHolds`, its merged vertices off the face's
+/// own edges.
+const KG_SHAPED_TIPS = [_]struct { shape: KgShape, by: f64, x_scale: f64, shift: vec.Vec3, refused: [3]?diagnostics.Code }{
+    .{ .shape = .shear_y, .by = -0.6, .x_scale = 1.5, .shift = .{ -1e-5, -1e-5, 0 }, .refused = .{ null, null, null } },
+    .{ .shape = .shear_x, .by = -0.3, .x_scale = 3, .shift = .{ -3e-5, 0, 0 }, .refused = .{ .sliver_face, .sliver_face, null } },
+    .{ .shape = .turn, .by = -0.6, .x_scale = 2.5, .shift = .{ -1e-5, 0, 0 }, .refused = .{ null, null, .pinched } },
+    .{ .shape = .turn, .by = -0.3, .x_scale = 4, .shift = .{ -3e-5, -1e-5, 0 }, .refused = .{ .sliver_face, null, .pinched } },
+    .{ .shape = .tilt_x, .by = 0.15, .x_scale = 2, .shift = .{ -3e-5, 1e-5, 0 }, .refused = .{ null, null, null } },
+    .{ .shape = .tilt_y, .by = 0.3, .x_scale = 2.5, .shift = .{ 0, 1e-5, 0 }, .refused = .{ .sliver_face, .sliver_face, .sliver_face } },
+    .{ .shape = .shear_y, .by = 0.6, .x_scale = 2, .shift = .{ -1e-5, -1e-5, 0 }, .refused = .{ .at_tolerance, .at_tolerance, .at_tolerance } },
+    .{ .shape = .tilt_y, .by = -0.15, .x_scale = 2.5, .shift = .{ -3e-5, 1e-5, 0 }, .refused = .{ .below_feature_size, .below_feature_size, .below_feature_size } },
+};
+/// The probe's oblique tips (`foldTipOperands`): a wedge's face in the plane x = 0, its tip
+/// pointing into a plate through that plane, the plate's side y = `FOLD_PLATE_SIDE`
+/// crossing the tip on a chord `chord` long. The tip's axis is tilted `tilt` (rad) from
+/// -y toward +z, so the chord crosses it obliquely, and its two edges leave the axis at
+/// (1 ± `skew`) times the half-angle the chord sets; the tip lies `depth` along its axis
+/// past the plate's side. The plate is `thick` thick, its middle `lift` above the chord's,
+/// so the chord's ends (the tip's edges crossing the side) lie by the plate's corner edges
+/// along the side, within the merged vertices' reach. The wedge is turned `yaw` about the
+/// line x = 0, y = `FOLD_PLATE_SIDE` (its face off the plate's normal). At a tilt of
+/// 1.25 the tip is 0.32 of the chord wide across: a chord longer than the intersection
+/// tolerance across a tip narrower than twice the merged vertices' reach. Each
+/// operation's outcome in place (null for made).
+const FOLD_PLATE_SIDE: f64 = 2;
+const FoldTip = struct { tilt: f64, skew: f64, depth: f64, chord: f64, thick: f64, lift: f64, yaw: f64 };
+const FOLD_TIPS = [_]struct { tip: FoldTip, refused: [3]?diagnostics.Code }{
+    .{ .tip = .{ .tilt = 1.25, .skew = 0, .depth = 1e-3, .chord = 7.5e-5, .thick = 6e-5, .lift = 0, .yaw = 0 }, .refused = .{ null, .sliver_face, null } },
+    .{ .tip = .{ .tilt = 1.25, .skew = 0.6, .depth = 1e-4, .chord = 3.5e-5, .thick = 6e-5, .lift = 0, .yaw = 0.3 }, .refused = .{ null, .sliver_face, null } },
+    .{ .tip = .{ .tilt = 1, .skew = 0, .depth = 1e-3, .chord = 4.2e-5, .thick = 4.2e-5, .lift = 0, .yaw = 0.3 }, .refused = .{ null, .sliver_face, .sliver_face } },
+    .{ .tip = .{ .tilt = 1, .skew = 0.6, .depth = 1e-3, .chord = 4.7e-5, .thick = 4.2e-5, .lift = 0, .yaw = 0 }, .refused = .{ null, .sliver_face, null } },
+    .{ .tip = .{ .tilt = 0.5, .skew = 0, .depth = 1e-4, .chord = 3.7e-5, .thick = 4.2e-5, .lift = -1e-5, .yaw = 0.3 }, .refused = .{ null, null, null } },
+    .{ .tip = .{ .tilt = 0.5, .skew = 0, .depth = 1e-4, .chord = 2.7e-5, .thick = 4.2e-5, .lift = -1e-5, .yaw = 0.3 }, .refused = .{ .sliver_face, .sliver_face, .sliver_face } },
+    .{ .tip = .{ .tilt = 0, .skew = 0, .depth = 1e-3, .chord = 2.7e-5, .thick = 4.2e-5, .lift = -1e-5, .yaw = 0.3 }, .refused = .{ .below_feature_size, .below_feature_size, .below_feature_size } },
+    .{ .tip = .{ .tilt = 0, .skew = 0.6, .depth = 1e-4, .chord = 3.5e-5, .thick = 6e-5, .lift = -1e-5, .yaw = 0.3 }, .refused = .{ null, null, .pinched } },
+};
 
 /// Find kj (the locus_solids session on 0a049116, run 191684), as the solids fuzzer drew
 /// it, at the zone of 1e-5: ((A ∪ W) ∪ H) with D. A, the box `KJ_A` moved `KJ_A_MOVE`
@@ -11080,6 +11123,137 @@ test "Fuzz solids: a hull's face's tip narrowed past a plate's corner edge, unde
             if (expected) |code| try testing.expectEqual(BooleanOutcome{ .refused = code }, outcome) else try testing.expect(outcome == .made);
         }
     }
+}
+
+test "Fuzz solids: kg's hull's tip sheared, turned and tilted, and a wedge's tip crossed obliquely by a plate's side, a chord longer than the tolerance across a tip narrower than twice the reach, refused or made alike in every frame, either way round and renumbered (the folded merged loops probe)" {
+    // The M5 entry gate's folded merged loops probe: `pave.Filler.ringHolds` counts
+    // crossings of the merged loops even-odd, which a folded (bow-tie) loop would read
+    // wrong. Each case of `KG_SHAPED_TIPS` and `FOLD_TIPS` under every move, the step
+    // either way round and renumbered through the solids oracles; mirrored and far as in
+    // place, turned made alike or refused; in place, each operation as recorded.
+    //
+    // Counted with `ringHolds` instrumented locally (never committed; each read checks
+    // the face's merged loops for two blocks crossing, a block running against its
+    // edge's direction, and the loop's turn against the face's own), ReleaseSafe,
+    // 2026-12-22, every case under every move either way round and renumbered: kg's
+    // `KG_TIP_CASES` and `KG_CASES` 3456 reads; the hull sheared (y by x and x by y, by
+    // ±0.3 and ±0.6), turned about z (±0.3, ±0.6) and tilted about x and y (±0.15,
+    // ±0.3) about its corner, x scale 1.5 to 8, shifted -4e-5 to 1e-5 along and -1e-5 to
+    // 1e-5 across, 2520 cases, 168579 reads; the oblique tips at tilts 0, 0.5, 1 and
+    // 1.25, skews 0 and 0.6, depths 1e-4 and 1e-3, plates 2.1 and 3 tolerances thick,
+    // chords the plate's ±5e-6, ±1.5e-5 and ±2.5e-5, lifts 0, 5e-6 and -1e-5, yaws 0 and
+    // 0.3, 1344 cases, 198924 reads. In 343509 of the 370959 reads a merged vertex lay
+    // more than 1e-6 off its own edge; in none was a merged loop folded, and every case was
+    // decided alike in every frame. None is reachable: a merged vertex is a pave of every edge
+    // within its reach (`onEdges`, for an operand's vertex and for a crossing,
+    // `crossingOnEdges`) and is refused beyond reach of the features that made it
+    // (`weld`). Two merged vertices on a tip's two edges cross over only when one lies
+    // past the other's ray from the tip, which puts it within reach of both edges, so it
+    // is a pave of both and the loop runs out to it and back (no crossing), or in an
+    // edge's end strip (`edge_too_short`); a tip that thin is refused below the feature
+    // size first (`featureSize`, `below_feature_size`)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KG_SHAPED_TIPS) |case| {
+        errdefer std.debug.print("the hull {t} by {d}, scaled {d} in x, shifted {any}\n", .{ case.shape, case.by, case.x_scale, case.shift });
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var solids = try kgShapedOperands(case.shape, case.by, case.x_scale, case.shift, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            outcomes[m] = try expectStepRenumbered(&solids[0], &solids[1], &diag);
+        }
+        try expectMovedAlike(&outcomes);
+        for (case.refused, outcomes[0]) |expected, outcome| {
+            if (expected) |code| try testing.expectEqual(BooleanOutcome{ .refused = code }, outcome) else try testing.expect(outcome == .made);
+        }
+    }
+    for (FOLD_TIPS) |case| {
+        errdefer std.debug.print("the oblique tip {any}\n", .{case.tip});
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var solids = try foldTipOperands(case.tip, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            outcomes[m] = try expectStepRenumbered(&solids[0], &solids[1], &diag);
+        }
+        try expectMovedAlike(&outcomes);
+        for (case.refused, outcomes[0]) |expected, outcome| {
+            if (expected) |code| try testing.expectEqual(BooleanOutcome{ .refused = code }, outcome) else try testing.expect(outcome == .made);
+        }
+    }
+}
+
+/// Find kg's operands (`kgOperands`) with the hull scaled `x_scale` in x, shifted `shift`
+/// and reshaped by `shape` `by` about its corner, both then moved by `move`: the plate
+/// and the hull.
+fn kgShapedOperands(shape: KgShape, by: f64, x_scale: f64, shift: vec.Vec3, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    var solids = try kgOperands(KG_GAP_XSECTS, .{ x_scale, KG_HULL_SCALE[1], KG_HULL_SCALE[2] }, shift, &Affine.identity, diag);
+    defer for (&solids) |*body| body.deinit();
+    const linear: Affine = switch (shape) {
+        .shear_y => Affine.fromRows(.{ 1, 0, 0, 0, by, 1, 0, 0, 0, 0, 1, 0 }),
+        .shear_x => Affine.fromRows(.{ 1, by, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 }),
+        .turn => Affine.rotate(vec.Z3, by),
+        .tilt_x => Affine.rotate(vec.X3, by),
+        .tilt_y => Affine.rotate(vec.Y3, by),
+    };
+    // The hull's corner, `KG_HULL`'s (0, 2, 2) scaled, nudged and shifted
+    const corner = vec.add(vec.add(.{ 0, 2 * KG_HULL_SCALE[1], 2 * KG_HULL_SCALE[2] }, KG_HULL_NUDGE), shift);
+    const about = Affine.translate(corner).compose(&linear.compose(&Affine.translate(vec.neg(corner))));
+    var shaped = try transform.transform(talloc.allocator(), &solids[1], &about, .{}, diag);
+    defer shaped.deinit();
+    var plate = try transform.transform(talloc.allocator(), &solids[0], move, .{}, diag);
+    errdefer plate.deinit();
+    return .{ plate, try transform.transform(talloc.allocator(), &shaped, move, .{}, diag) };
+}
+
+/// The half-angle offsets of the edges of the oblique tip `tip` (`FOLD_TIPS`) for a
+/// half-angle `alpha`, their sides' tilts `tip.tilt` plus and minus them.
+fn foldTipEdges(tip: FoldTip, alpha: f64) [2]f64 {
+    return .{ alpha * (1 + tip.skew), alpha * (1 - tip.skew) };
+}
+
+/// The chord across the oblique tip `tip` at the plate's side for a half-angle `alpha`:
+/// its length and its middle's height above the axis's crossing, each edge crossing at
+/// `depth`·sin(a)/cos(tilt ± a) from it.
+fn foldTipChord(tip: FoldTip, alpha: f64) [2]f64 {
+    const a = foldTipEdges(tip, alpha);
+    const up = tip.depth * @sin(a[0]) / @cos(tip.tilt + a[0]);
+    const down = tip.depth * @sin(a[1]) / @cos(tip.tilt - a[1]);
+    return .{ up + down, (up - down) / 2 };
+}
+
+/// The oblique tip `tip`'s operands (`FOLD_TIPS`), both moved by `move`: the plate, a box
+/// from x = -0.5 to 0.5 ending at y = `FOLD_PLATE_SIDE`, and the wedge, the hull of the
+/// tip's face (its tip and two corners 1 along its edges) and that face moved 1 in -x.
+/// The tip's half-angle is the one whose chord is `tip.chord` long (by bisection).
+fn foldTipOperands(tip: FoldTip, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    var lo: f64 = 0;
+    var hi: f64 = 0.5;
+    for (0..100) |_| {
+        const mid = (lo + hi) / 2;
+        if (foldTipChord(tip, mid)[0] < tip.chord) lo = mid else hi = mid;
+    }
+    const alpha = (lo + hi) / 2;
+    const a = foldTipEdges(tip, alpha);
+    const at: vec.Vec3 = .{ 0, FOLD_PLATE_SIDE + tip.depth * @cos(tip.tilt), -tip.depth * @sin(tip.tilt) };
+    const first = vec.add(at, .{ 0, -@cos(tip.tilt + a[0]), @sin(tip.tilt + a[0]) });
+    const second = vec.add(at, .{ 0, -@cos(tip.tilt - a[1]), @sin(tip.tilt - a[1]) });
+    const back: vec.Vec3 = .{ -1, 0, 0 };
+    const points = [_]vec.Vec3{ at, first, second, vec.add(at, back), vec.add(first, back), vec.add(second, back) };
+    var wedge_shape = try solid_hull.hull(talloc.allocator(), tol, &points, diag);
+    defer wedge_shape.deinit();
+    const yaw = Affine.rotateAbout(.{ 0, FOLD_PLATE_SIDE, 0 }, vec.Z3, tip.yaw);
+    var wedge = try transform.transform(talloc.allocator(), &wedge_shape, &yaw, .{}, diag);
+    defer wedge.deinit();
+    const middle = foldTipChord(tip, alpha)[1] + tip.lift;
+    var plate_shape = try boxFrom(.{ -0.5, FOLD_PLATE_SIDE - 1, middle - tip.thick / 2 }, .{ 0.5, FOLD_PLATE_SIDE, middle + tip.thick / 2 }, tol, diag);
+    defer plate_shape.deinit();
+    var plate = try transform.transform(talloc.allocator(), &plate_shape, move, .{}, diag);
+    errdefer plate.deinit();
+    return .{ plate, try transform.transform(talloc.allocator(), &wedge, move, .{}, diag) };
 }
 
 /// Find kh (the locus_solids session on 69e5705e, run 238183), as the solids fuzzer drew
