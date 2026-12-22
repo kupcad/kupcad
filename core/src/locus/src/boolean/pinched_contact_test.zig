@@ -357,7 +357,9 @@ test "edge matrix pinched: a plate joined to a thin wall, a hull's edge across t
     // `below_feature_size` by design). Lifted, V stands clear over the wall's top. Lowered
     // instead (2026-12-22, all 615 run once), V lies in the wall's front face's plane 3.5
     // tolerances under the top, its edges to (3, 0, 2) and (0, 2, 0) passing the wall's
-    // upright front edge at x = 2 + g / 2 at |g / 2 − along| / √2 and / √5 tolerances:
+    // upright front edge at x = 2 + g / 2: the edge to (3, 0, 2) at |g / 2 − along| / √2
+    // tolerances, its nearest point inside the edge; the edge to (0, 2, 0) nearest at V
+    // itself, |g / 2 − along| off (its line's nearest point lies past V when g / 2 > along):
     // where |g / 2 − along| is 1.25 (wall 2.5 along 0, wall 3 along 0.25) the first is 0.88
     // of a tolerance, and 40 of those lowered twins are refused `pinched` at V; where it is
     // 1.5 or more none is, and the rest are made or refused otherwise
@@ -426,18 +428,25 @@ test "edge matrix pinched: every section's cases refused pinched are checked her
     // unchecked: a bless that adds one fails here until a family checks it
     if (!matrix.FULL or matrix.BLESS) return error.SkipZigTest;
     var unchecked: usize = 0;
+    // The covered sections met, so a file this cannot read (no section found) fails here
+    // too, not only in the families' tests
+    var covered_met: usize = 0;
     var sections = matrix.Sections{ .text = matrix.OUTCOMES };
     while (sections.next()) |section| {
         const covered = for (COVERED) |name| {
             if (std.mem.eql(u8, name, section.family)) break true;
         } else false;
-        if (covered) continue;
+        if (covered) {
+            covered_met += 1;
+            continue;
+        }
         var lines = std.mem.splitScalar(u8, section.lines, '\n');
         while (lines.next()) |line| if (refusedPinched(line)) {
             unchecked += 1;
             std.debug.print("pinched contact: the case {s} of \"{s}\" is refused pinched and no family of src/boolean/pinched_contact_test.zig checks its contact; add one\n", .{ line[0..std.mem.indexOfScalar(u8, line, '\t').?], section.family });
         };
     }
+    try std.testing.expectEqual(COVERED.len, covered_met);
     try std.testing.expectEqual(0, unchecked);
 }
 
