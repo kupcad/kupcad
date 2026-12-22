@@ -26,6 +26,7 @@ const section = @import("section.zig");
 const primitives = @import("../construct/primitives.zig");
 const check = @import("../topology/check.zig");
 const sweep = @import("../construct/sweep.zig");
+const canonical = @import("../geometry/canonical.zig");
 const Vec3 = vec.Vec3;
 const Affine = @import("../math/mat.zig").Affine;
 const Diagnostics = diagnostics.Diagnostics;
@@ -161,12 +162,14 @@ const KINK = [_]Vec3{
     .{ 4, 2, 2 },
 };
 /// How far under the zone across each thin face is sliced where its trace, rise and all,
-/// is within the zone (dropped): the open ends twice that under the intersection
-/// tolerance, 2e-14 to 5e-14, within D27's band at the section's size (64 ulps of 4:
-/// 5.7e-14).
-const KINK_UNDERS = [_]f64{ 1e-14, 1.5e-14, 2e-14, 2.5e-14 };
+/// is within the zone in every frame (dropped; in place the switch lies at 8e-15 to
+/// 9e-15, so the first is 6e-15 clear of it): the open ends twice that under the
+/// intersection tolerance, 3e-14 to 5e-14, within D27's band at the section's size (64
+/// ulps of 4: 5.7e-14).
+const KINK_UNDERS = [_]f64{ 1.5e-14, 2e-14, 2.5e-14 };
 /// How far under the zone across each thin face is sliced where its trace is past the zone
-/// by its rise (kept): the overlay's limit instead, the neighbours' curves the zone apart.
+/// by its rise in place (kept): the overlay's limit instead, the neighbours' curves the
+/// zone apart. Far out the coordinates' rounding drops the traces whatever these are.
 const KINK_KEPT = [_]f64{ 0, 5e-15 };
 
 /// The box and the regular tetrahedron of the test of crossings as steep merged as a set
@@ -397,6 +400,10 @@ const SHEET_LIFT_PAST: f64 = 1.2;
 /// every move, which keeps them in the xy plane but for a mirror in z).
 const SHEET_RISE: Vec3 = .{ 0, 0, 1 };
 
+/// Which band refusal of a section `expectKinkRefused` takes: the outline's alone, or either
+/// it or the overlay's, the overlay's in place.
+const KinkRefusal = enum { outline, either };
+
 /// One operation of a case in one frame: made (with how many warnings of the code a test
 /// watches), or refused with a code.
 const Outcome = struct {
@@ -433,6 +440,46 @@ fn placed(body: *const Body, m: usize) !Body {
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     return transform.transform(talloc.allocator(), body, &FRAMES[m].affine, .{}, &diag);
+}
+
+/// The kink hull `body` (`KINK`) sliced at `height` under every move of `FRAMES`: refused
+/// `at_tolerance` in every frame by one of the two band refusals it can reach, the
+/// outline's (`section.closedOutline`: threshold the frame's intersection tolerance, the
+/// ends' distance within its band at the section's size) or the overlay's (the neighbours'
+/// curves the zone apart, threshold 0); for `.outline` the outline's in every frame, for
+/// `.either` the overlay's in place. Every frame's outcome is printed before the test fails.
+fn expectKinkRefused(body: *const Body, height: f64, want: KinkRefusal) !void {
+    var outcomes: [FRAMES.len]Outcome = undefined;
+    var differing: usize = 0;
+    for (FRAMES, &outcomes, 0..) |move, *got, m| {
+        var moved = try placed(body, m);
+        defer moved.deinit();
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const z = move.affine.point(.{ 0, 0, height })[2];
+        got.* = if (section.slice(talloc.allocator(), &moved, z, .{}, &diag)) |made| blk: {
+            var sheet = made;
+            sheet.deinit();
+            break :blk .{ .code = null };
+        } else |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => .{ .code = diag.first().?.code, .label = diag.first().?.label, .measured = diag.first().?.measured, .threshold = diag.first().?.threshold },
+        };
+        // The section's size: the moved points' and the plane's largest coordinate
+        var scale = @abs(z);
+        for (KINK) |p| scale = @max(scale, canonical.magnitude(&.{move.affine.point(p)}));
+        const xsect = move.tolerance(tol).xsect;
+        const outline = got.threshold == xsect and @abs(got.measured - xsect) <= canonical.Comparison.distance(0, xsect, scale).band;
+        const overlay = got.threshold == 0;
+        const allowed = switch (want) {
+            .outline => outline,
+            .either => if (m == 0) overlay else outline or overlay,
+        };
+        if (got.code != .at_tolerance or !allowed) differing += 1;
+    }
+    if (differing == 0) return;
+    for (FRAMES, outcomes) |move, got| std.debug.print("{s}: {f}\n", .{ move.name, got });
+    return error.TestExpectedAtTolerance;
 }
 
 /// Each of `ops` of `a` and `b`, and of `b` and `a`, under every move of `FRAMES`:
@@ -852,10 +899,13 @@ test "band: a section's outline left open by two faces each within the zone acro
     // twice that apart, the outline's limit to rounding. Read exactly, the ends are nearer
     // than the tolerance in every frame but far out (`below_feature_size`); far out the
     // coordinates' rounding (8e-11 in the ends' distance) decides. Sliced where the faces'
-    // traces are the zone to rounding (`samePoint`'s limit), the traces are kept in every
-    // frame and the overlay refuses the neighbours' curves the zone apart (`at_tolerance`):
-    // the unbanded `samePoint` chooses only which of two refusals at the band reports, the
-    // same in every frame (the M4 closing band cases, 2026-12-22)
+    // traces are the zone to rounding (`samePoint`'s limit), the traces are kept in place,
+    // turned, mirrored and scaled, and the overlay refuses the neighbours' curves the zone
+    // apart; far out the coordinates' rounding (8e-11) drops them whatever the slice, and
+    // the outline refuses, its ends the tolerance less 8e-11 apart, within its band there
+    // (4e-9). Which comparison reports hangs on the frame there, through the unbanded
+    // `samePoint`; the outcome does not: `at_tolerance` by one of the two band refusals in
+    // every frame (the M4 closing band cases, 2026-12-22)
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
@@ -865,18 +915,20 @@ test "band: a section's outline left open by two faces each within the zone acro
     for (KINK_UNDERS) |under| {
         errdefer std.debug.print("each face {e} under the zone across, its trace dropped\n", .{under});
         const height = KINK_APEX - 2 * (tol.zone - under);
-        try expectSliceAtToleranceEverywhere(&kink, height);
-        // In place by the outline's own comparison: the open ends under the tolerance
-        try testing.expectError(error.Degenerate, section.slice(talloc.allocator(), &kink, height, .{}, &diag));
-        const refusal = diag.first().?;
-        try testing.expectEqual(diagnostics.Code.at_tolerance, refusal.code);
-        try testing.expectEqual(tol.xsect, refusal.threshold);
-        try testing.expect(refusal.measured < tol.xsect);
-        diag.clear();
+        // The outline's comparison in every frame; in place the open ends under the tolerance
+        try expectKinkRefused(&kink, height, .outline);
+        var sheet = section.slice(talloc.allocator(), &kink, height, .{}, &diag) catch |err| {
+            try testing.expectEqual(error.Degenerate, err);
+            try testing.expect(diag.first().?.measured < tol.xsect);
+            diag.clear();
+            continue;
+        };
+        sheet.deinit();
+        return error.TestExpectedError;
     }
     for (KINK_KEPT) |under| {
-        errdefer std.debug.print("each face {e} under the zone across, its trace kept\n", .{under});
-        try expectSliceAtToleranceEverywhere(&kink, KINK_APEX - 2 * (tol.zone - under));
+        errdefer std.debug.print("each face {e} under the zone across, its trace kept in place\n", .{under});
+        try expectKinkRefused(&kink, KINK_APEX - 2 * (tol.zone - under), .either);
     }
 }
 
