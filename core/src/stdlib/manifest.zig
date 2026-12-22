@@ -28,6 +28,7 @@ const path_mod = @import("../core/path.zig");
 const diagnostics_mod = @import("diagnostics.zig");
 const params_mod = @import("params.zig");
 const format = @import("format.zig");
+const array_class = @import("classes/array.zig");
 const vector_class = @import("classes/vector.zig");
 const transform_class = @import("classes/transform.zig");
 
@@ -456,6 +457,8 @@ pub fn cadBinaryHandler(vm: *VM, op: chunk.OpCode, a: value.Value, b: value.Valu
     // A Transform joined to another, or moving a point; then a Vector's arithmetic
     if (a.isTransform()) return transform_class.binary(vm, op, a, b);
     if (a.isVector() or b.isVector()) return vector_class.binary(vm, op, a, b);
+    // Two Arrays: the items of the first that aren't in the second
+    if (op == .op_subtract and a.isArray() and b.isArray()) return array_class.difference(vm, a.asArray(), b.asArray());
     const is_3d = a.isGeometry() and b.isGeometry();
     const is_2d = a.isCrossSection() and b.isCrossSection();
 

@@ -714,7 +714,10 @@ pub fn arrayFlatMap(vm: *VM, arr: *value.ObjArray, closure: *value.ObjClosure) !
 
 /// The items of an Array and the block's result for each (its key), rooted in two Arrays;
 /// `broke` is the value of a `break` in the block, which ends it there.
-const Keyed = struct { items: *value.ObjArray, keys: *value.ObjArray, broke: ?value.Value = null };
+/// Items and the keys a block gave them, in Arrays rooted in the caller's scope; `broke`, the
+/// value of a `break` in the block. Map's sort_by, min_by and max_by fill one with its
+/// `[key, value]` pairs.
+pub const Keyed = struct { items: *value.ObjArray, keys: *value.ObjArray, broke: ?value.Value = null };
 
 /// `arr`'s items and their keys (Keyed) in Arrays rooted in `scope`: the items as each was
 /// given, since the block may change the receiver.
@@ -739,10 +742,15 @@ fn keyed(vm: *VM, scope: HandleScope, arr: *value.ObjArray, closure: *value.ObjC
 pub fn arraySortBy(vm: *VM, arr: *value.ObjArray, closure: *value.ObjClosure) !value.Value {
     var scope = HandleScope.init(vm);
     defer scope.deinit();
-    const by = try keyed(vm, scope, arr, closure);
+    return sortedByKeys(vm, try keyed(vm, scope, arr, closure), "sort_by");
+}
+
+/// The items of `by` in the order of their keys (Numbers or Strings), equal keys keeping
+/// their order; the value of a `break` in the block instead when it broke.
+pub fn sortedByKeys(vm: *VM, by: Keyed, comptime method: []const u8) !value.Value {
     if (by.broke) |v| return v;
     const keys = by.keys.items.items;
-    try requireOrdered(vm, keys, "sort_by", .keys, "");
+    try requireOrdered(vm, keys, method, .keys, "");
     const order = try vm.allocator.alloc(usize, keys.len);
     defer vm.allocator.free(order);
     for (order, 0..) |*o, i| o.* = i;
@@ -778,7 +786,12 @@ pub fn arrayMaxBy(vm: *VM, arr: *value.ObjArray, closure: *value.ObjClosure) !va
 fn extremeBy(vm: *VM, arr: *value.ObjArray, closure: *value.ObjClosure, comptime wanted: std.math.Order, comptime method: []const u8) !value.Value {
     var scope = HandleScope.init(vm);
     defer scope.deinit();
-    const by = try keyed(vm, scope, arr, closure);
+    return extremeOfKeys(vm, try keyed(vm, scope, arr, closure), wanted, method);
+}
+
+/// The item of `by` with the least (`wanted` = .lt) or greatest key, the first of equal
+/// ones; nil when there is none, the value of a `break` in the block when it broke.
+pub fn extremeOfKeys(vm: *VM, by: Keyed, comptime wanted: std.math.Order, comptime method: []const u8) !value.Value {
     if (by.broke) |v| return v;
     const keys = by.keys.items.items;
     if (keys.len == 0) return value.Value.initNil();
@@ -815,6 +828,250 @@ pub fn arrayGroupBy(vm: *VM, arr: *value.ObjArray, closure: *value.ObjClosure) !
         try groups.table.put(vm.gc.trackingAllocator(), key, value.Value.initObj(&group.obj));
     }
     return value.Value.initObj(&groups.obj);
+}
+
+/// Array#index(x) / index { |x| ... }: the position of the first item equal to `x` (`==`),
+/// or that makes the block truthy; nil when none does. Ruby's find_index is this.
+pub fn arrayIndex(vm: *VM, arr: *value.ObjArray, given: []const value.Value, block: ?*value.ObjClosure) !value.Value {
+    // A rest parameter, not an optional one, so `index(nil)` looks for nil
+    if (given.len > 1) return vm.fail(.ArgumentError, "Array#index expects 0 to 1 arguments, got {d}", .{given.len});
+    if (given.len == 1 and block != null) return vm.fail(.ArgumentError, "Array#index takes a value or a block, not both", .{});
+    if (given.len == 0 and block == null) return vm.fail(.ArgumentError, "Array#index takes a value to find or a block", .{});
+    var i: usize = 0;
+    while (i < arr.items.items.len) : (i += 1) {
+        const item = arr.items.items[i];
+        if (given.len == 1) {
+            if (vm.valuesEqual(item, given[0])) return indexValue(i);
+            continue;
+        }
+        var step = HandleScope.init(vm);
+        defer step.deinit();
+        switch (try callBlockHolding(vm, step, item, block.?, &.{item})) {
+            .broke => |v| return v,
+            .value => |v| if (!v.isFalsey()) return indexValue(i),
+        }
+    }
+    return value.Value.initNil();
+}
+
+/// Array#partition { |x| ... }: `[yes, no]`, the items that make the block truthy and the
+/// rest, each in their order.
+pub fn arrayPartition(vm: *VM, arr: *value.ObjArray, closure: *value.ObjClosure) !value.Value {
+    var scope = HandleScope.init(vm);
+    defer scope.deinit();
+    const yes = try scope.array();
+    const no = try scope.array();
+    var i: usize = 0;
+    while (i < arr.items.items.len) : (i += 1) {
+        const item = arr.items.items[i];
+        var step = HandleScope.init(vm);
+        defer step.deinit();
+        const kept = switch (try callBlockHolding(vm, step, item, closure, &.{item})) {
+            .broke => |v| return v,
+            .value => |v| !v.isFalsey(),
+        };
+        try (if (kept) yes else no).items.append(vm.gc.trackingAllocator(), item);
+    }
+    return value.Value.initObj(&(try vm.gc.allocateArrayOf(vm, &.{ value.Value.initObj(&yes.obj), value.Value.initObj(&no.obj) })).obj);
+}
+
+/// Array#tally: a Map from each distinct item (`==`) to how many times it occurs, in the
+/// order each first occurs.
+pub fn arrayTally(vm: *VM, arr: *value.ObjArray) !value.Value {
+    var scope = HandleScope.init(vm);
+    defer scope.deinit();
+    const counts = try scope.map();
+    for (arr.items.items) |item| {
+        const entry = try counts.table.getOrPut(vm.gc.trackingAllocator(), item);
+        entry.value_ptr.* = value.Value.initNumber(if (entry.found_existing) entry.value_ptr.asNumber() + 1 else 1);
+    }
+    return value.Value.initObj(&counts.obj);
+}
+
+/// Array#minmax: `[min, max]` of an Array of Numbers or of Strings, as `min` and `max` give
+/// them; `[nil, nil]` for an empty one.
+pub fn arrayMinmax(vm: *VM, arr: *value.ObjArray) !value.Value {
+    const items = arr.items.items;
+    if (items.len == 0) return value.Value.initObj(&(try vm.gc.allocateArrayOf(vm, &.{ value.Value.initNil(), value.Value.initNil() })).obj);
+    try requireOrdered(vm, items, "minmax", .items, "");
+    var least = items[0];
+    var most = items[0];
+    for (items) |item| {
+        if (orderOf(item, least) == .lt) least = item;
+        if (orderOf(item, most) == .gt) most = item;
+    }
+    return value.Value.initObj(&(try vm.gc.allocateArrayOf(vm, &.{ least, most })).obj);
+}
+
+/// Array#take_while { |x| ... }: the items before the first that makes the block falsy.
+pub fn arrayTakeWhile(vm: *VM, arr: *value.ObjArray, closure: *value.ObjClosure) !value.Value {
+    const end = switch (try firstFalsy(vm, arr, closure)) {
+        .broke => |v| return v,
+        .at => |at| at,
+    };
+    return value.Value.initObj(&(try vm.gc.allocateArrayOf(vm, arr.items.items[0..@min(end, arr.items.items.len)])).obj);
+}
+
+/// Array#drop_while { |x| ... }: the items from the first that makes the block falsy on.
+pub fn arrayDropWhile(vm: *VM, arr: *value.ObjArray, closure: *value.ObjClosure) !value.Value {
+    const start = switch (try firstFalsy(vm, arr, closure)) {
+        .broke => |v| return v,
+        .at => |at| at,
+    };
+    return value.Value.initObj(&(try vm.gc.allocateArrayOf(vm, arr.items.items[@min(start, arr.items.items.len)..])).obj);
+}
+
+/// Where the first item that makes the block falsy is (the length when none is), or the
+/// value of a `break` in the block.
+fn firstFalsy(vm: *VM, arr: *value.ObjArray, closure: *value.ObjClosure) !union(enum) { at: usize, broke: value.Value } {
+    var i: usize = 0;
+    while (i < arr.items.items.len) : (i += 1) {
+        const item = arr.items.items[i];
+        var step = HandleScope.init(vm);
+        defer step.deinit();
+        switch (try callBlockHolding(vm, step, item, closure, &.{item})) {
+            .broke => |v| return .{ .broke = v },
+            .value => |v| if (v.isFalsey()) return .{ .at = i },
+        }
+    }
+    return .{ .at = arr.items.items.len };
+}
+
+/// Array#rotate(n = 1): the items with the first `n` moved to the end (the last `-n` to the
+/// front when negative), a new Array.
+pub fn arrayRotate(vm: *VM, arr: *value.ObjArray, n_opt: ?f64) !value.Value {
+    const n = n_opt orelse 1;
+    if (!std.math.isFinite(n) or @trunc(n) != n) return vm.fail(.ArgumentError, "rotate: the count is a whole number, got {f}", .{value.fmtNumber(n)});
+    const items = arr.items.items;
+    var scope = HandleScope.init(vm);
+    defer scope.deinit();
+    const out = try scope.array();
+    if (items.len == 0) return value.Value.initObj(&out.obj);
+    const len: f64 = @floatFromInt(items.len);
+    const k: usize = @intFromFloat(value.flooredMod(n, len));
+    try out.items.ensureTotalCapacity(vm.gc.trackingAllocator(), items.len);
+    out.items.appendSliceAssumeCapacity(items[k..]);
+    out.items.appendSliceAssumeCapacity(items[0..k]);
+    return value.Value.initObj(&out.obj);
+}
+
+/// Array#transpose: the rows of an Array of equal-length Arrays as columns.
+pub fn arrayTranspose(vm: *VM, arr: *value.ObjArray) !value.Value {
+    const rows = arr.items.items;
+    var scope = HandleScope.init(vm);
+    defer scope.deinit();
+    const out = try scope.array();
+    if (rows.len == 0) return value.Value.initObj(&out.obj);
+    for (rows, 0..) |row, i| {
+        if (!row.isArray()) return vm.fail(.TypeError, "transpose needs an Array of Arrays, got {s} at index {d}", .{ vm.typeName(row), i });
+    }
+    const width = rows[0].asArray().items.items.len;
+    for (rows, 0..) |row, i| {
+        const len = row.asArray().items.items.len;
+        if (len != width) return vm.fail(.IndexError, "transpose: row {d} has {d} items, row 0 has {d}", .{ i, len, width });
+    }
+    try out.items.ensureTotalCapacity(vm.gc.trackingAllocator(), width);
+    for (0..width) |col| {
+        const column = try vm.gc.allocateArray(vm);
+        out.items.appendAssumeCapacity(value.Value.initObj(&column.obj));
+        try column.items.ensureTotalCapacity(vm.gc.trackingAllocator(), rows.len);
+        for (rows) |row| column.items.appendAssumeCapacity(row.asArray().items.items[col]);
+    }
+    return value.Value.initObj(&out.obj);
+}
+
+/// Array#combination(n): every choice of `n` items, in order of their positions, each an
+/// Array (`[1, 2, 3].combination(2)` is `[[1, 2], [1, 3], [2, 3]]`).
+pub fn arrayCombination(vm: *VM, arr: *value.ObjArray, n_num: f64) !value.Value {
+    if (!(n_num >= 0) or @trunc(n_num) != n_num) return vm.fail(.ArgumentError, "combination: the size is a whole number of 0 or more, got {f}", .{value.fmtNumber(n_num)});
+    const items = arr.items.items;
+    var scope = HandleScope.init(vm);
+    defer scope.deinit();
+    const out = try scope.array();
+    if (n_num > @as(f64, @floatFromInt(items.len))) return value.Value.initObj(&out.obj);
+    const k: usize = @intFromFloat(n_num);
+    // C(len, k), stopped once it is past the cap
+    var count: f64 = 1;
+    for (0..k) |i| count = count * @as(f64, @floatFromInt(items.len - i)) / @as(f64, @floatFromInt(i + 1));
+    try requireBuildable(vm, @round(count), "combination");
+    try out.items.ensureTotalCapacity(vm.gc.trackingAllocator(), @intFromFloat(@round(count)));
+    const picks = try vm.gc.trackingAllocator().alloc(usize, k);
+    defer vm.gc.trackingAllocator().free(picks);
+    const chosen = try vm.gc.trackingAllocator().alloc(value.Value, k);
+    defer vm.gc.trackingAllocator().free(chosen);
+    for (picks, 0..) |*p, i| p.* = i;
+    while (true) {
+        for (picks, chosen) |p, *c| c.* = items[p];
+        out.items.appendAssumeCapacity(value.Value.initObj(&(try vm.gc.allocateArrayOf(vm, chosen)).obj));
+        // The last pick that can move on, then the ones after it right behind it
+        var i = k;
+        while (i > 0 and picks[i - 1] == items.len - k + i - 1) i -= 1;
+        if (i == 0) break;
+        picks[i - 1] += 1;
+        for (i..k) |j| picks[j] = picks[j - 1] + 1;
+    }
+    return value.Value.initObj(&out.obj);
+}
+
+/// Array#product(*others): every way of taking one item from it and one from each of
+/// `others`, in order, each an Array (`[1, 2].product([3, 4])` is
+/// `[[1, 3], [1, 4], [2, 3], [2, 4]]`).
+pub fn arrayProduct(vm: *VM, arr: *value.ObjArray, others: []const value.Value) !value.Value {
+    for (others, 0..) |other, i| {
+        if (!other.isArray()) return vm.fail(.TypeError, "Array#product expects Arrays, got {s} for argument {d}", .{ vm.typeName(other), i + 1 });
+    }
+    const lists = try vm.gc.trackingAllocator().alloc([]const value.Value, others.len + 1);
+    defer vm.gc.trackingAllocator().free(lists);
+    lists[0] = arr.items.items;
+    for (others, 1..) |other, i| lists[i] = other.asArray().items.items;
+    var count: f64 = 1;
+    for (lists) |list| count *= @floatFromInt(list.len);
+    try requireBuildable(vm, count, "product");
+
+    var scope = HandleScope.init(vm);
+    defer scope.deinit();
+    const out = try scope.array();
+    if (count == 0) return value.Value.initObj(&out.obj);
+    try out.items.ensureTotalCapacity(vm.gc.trackingAllocator(), @intFromFloat(count));
+    const at = try vm.gc.trackingAllocator().alloc(usize, lists.len);
+    defer vm.gc.trackingAllocator().free(at);
+    @memset(at, 0);
+    const chosen = try vm.gc.trackingAllocator().alloc(value.Value, lists.len);
+    defer vm.gc.trackingAllocator().free(chosen);
+    while (true) {
+        for (lists, at, chosen) |list, i, *c| c.* = list[i];
+        out.items.appendAssumeCapacity(value.Value.initObj(&(try vm.gc.allocateArrayOf(vm, chosen)).obj));
+        // The last list moves fastest, as Ruby's
+        var j = lists.len;
+        while (j > 0) {
+            j -= 1;
+            at[j] += 1;
+            if (at[j] < lists[j].len) break;
+            at[j] = 0;
+            if (j == 0) return value.Value.initObj(&out.obj);
+        }
+    }
+}
+
+/// A result of `count` Arrays is no more than MAX_RANGE_MATERIALIZE of them.
+fn requireBuildable(vm: *VM, count: f64, comptime method: []const u8) !void {
+    if (count > @as(f64, @floatFromInt(limits.MAX_RANGE_MATERIALIZE))) {
+        return vm.fail(.ValueError, method ++ " would build {d} Arrays (limit {d})", .{ count, limits.MAX_RANGE_MATERIALIZE });
+    }
+}
+
+/// `a - b`: the items of `a` equal (`==`) to none of `b`'s, in their order.
+pub fn difference(vm: *VM, a: *value.ObjArray, b: *value.ObjArray) !value.Value {
+    var scope = HandleScope.init(vm);
+    defer scope.deinit();
+    // b's items as a Map's keys, which compare as == does: one lookup an item
+    const taken = try scope.map();
+    for (b.items.items) |item| try taken.table.put(vm.gc.trackingAllocator(), item, value.Value.initBool(true));
+    const out = try scope.array();
+    for (a.items.items) |item| {
+        if (!taken.table.contains(item)) try out.items.append(vm.gc.trackingAllocator(), item);
+    }
+    return value.Value.initObj(&out.obj);
 }
 
 /// Array class method dispatch table
@@ -861,4 +1118,14 @@ pub const methods = [_]common.MethodDef{
     .{ .name = "min_by", .func = common.wrapMethod(arrayMinBy) },
     .{ .name = "max_by", .func = common.wrapMethod(arrayMaxBy) },
     .{ .name = "group_by", .func = common.wrapMethod(arrayGroupBy) },
+    .{ .name = "index", .func = common.wrapMethod(arrayIndex) },
+    .{ .name = "partition", .func = common.wrapMethod(arrayPartition) },
+    .{ .name = "tally", .func = common.wrapMethod(arrayTally) },
+    .{ .name = "minmax", .func = common.wrapMethod(arrayMinmax) },
+    .{ .name = "take_while", .func = common.wrapMethod(arrayTakeWhile) },
+    .{ .name = "drop_while", .func = common.wrapMethod(arrayDropWhile) },
+    .{ .name = "rotate", .func = common.wrapMethod(arrayRotate) },
+    .{ .name = "transpose", .func = common.wrapMethod(arrayTranspose) },
+    .{ .name = "combination", .func = common.wrapMethod(arrayCombination) },
+    .{ .name = "product", .func = common.wrapMethod(arrayProduct) },
 };

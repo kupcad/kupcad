@@ -30,6 +30,36 @@ pub fn numberRound(vm: *VM, receiver: value.Value, decimals_opt: ?f64) !value.Va
     return value.Value.initNumber(@round(scaled) / multiplier);
 }
 
+/// Number#truncate(decimals = 0): toward zero, to `decimals` places as `round` takes them.
+pub fn numberTruncate(vm: *VM, receiver: value.Value, decimals_opt: ?f64) !value.Value {
+    const num = receiver.asNumber();
+    const decimals = decimals_opt orelse 0.0;
+    if (!std.math.isFinite(decimals)) {
+        return vm.fail(.ValueError, "truncate: the number of decimals must be finite, got {f}", .{value.fmtNumber(decimals)});
+    }
+    if (decimals == 0.0) return value.Value.initNumber(@trunc(num));
+    const multiplier = std.math.pow(f64, 10.0, decimals);
+    // As round: past what a Number holds, nothing is left, or nothing changes
+    if (multiplier == 0.0) return value.Value.initNumber(0.0);
+    const scaled = num * multiplier;
+    if (!std.math.isFinite(multiplier) or !std.math.isFinite(scaled)) return receiver;
+    return value.Value.initNumber(@trunc(scaled) / multiplier);
+}
+
+/// Number#divmod(d): `[q, r]`, the quotient rounded down and the remainder `%` gives, so
+/// `q * d + r` is the number: `7.divmod(2)` is `[3, 1]`, `-7.divmod(2)` `[-4, 1]`.
+pub fn numberDivmod(vm: *VM, receiver: value.Value, divisor: f64) !value.Value {
+    const num = receiver.asNumber();
+    if (divisor == 0.0) return vm.fail(.ZeroDivisionError, "divmod by zero", .{});
+    const q = @floor(num / divisor);
+    const r = value.flooredMod(num, divisor);
+    if (!std.math.isFinite(q) or std.math.isNan(r)) {
+        return vm.fail(.RangeError, "divmod of {f} by {f} has no finite result", .{ value.fmtNumber(num), value.fmtNumber(divisor) });
+    }
+    const pair = try vm.gc.allocateArrayOf(vm, &.{ value.Value.initNumber(q), value.Value.initNumber(r) });
+    return value.Value.initObj(&pair.obj);
+}
+
 pub fn numberCeil(vm: *VM, receiver: value.Value) !value.Value {
     _ = vm;
     return value.Value.initNumber(@ceil(receiver.asNumber()));
@@ -176,6 +206,8 @@ pub const methods = [_]common.MethodDef{
     .{ .name = "to_f", .func = common.wrapMethod(numberToF) },
     .{ .name = "round", .func = common.wrapMethod(numberRound) },
     .{ .name = "ceil", .func = common.wrapMethod(numberCeil) },
+    .{ .name = "truncate", .func = common.wrapMethod(numberTruncate) },
+    .{ .name = "divmod", .func = common.wrapMethod(numberDivmod) },
     .{ .name = "floor", .func = common.wrapMethod(numberFloor) },
     .{ .name = "abs", .func = common.wrapMethod(numberAbs) },
     .{ .name = "mm", .func = lengthIn(1, "mm") },

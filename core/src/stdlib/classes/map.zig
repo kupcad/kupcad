@@ -9,7 +9,10 @@ const vm_mod = @import("../../vm/vm.zig");
 const VM = vm_mod.VM;
 const HandleScope = @import("../../vm/scope.zig").HandleScope;
 const common = @import("common.zig");
-const callBlockHolding = @import("iteration.zig").callBlockHolding;
+const iteration = @import("iteration.zig");
+const callBlockHolding = iteration.callBlockHolding;
+const callBlock = iteration.callBlock;
+const array_class = @import("array.zig");
 
 /// Map.new -> an empty Map
 pub fn mapNew(vm: *VM, class: value.Value) !value.Value {
@@ -319,6 +322,221 @@ pub fn mapTransformValues(vm: *VM, map: *value.ObjMap, closure: *value.ObjClosur
     return value.Value.initObj(&out.obj);
 }
 
+/// `[key, value]`, a Map entry as the methods that give entries give it.
+fn pairOf(vm: *VM, key: value.Value, val: value.Value) !value.Value {
+    return value.Value.initObj(&(try vm.gc.allocateArrayOf(vm, &.{ key, val })).obj);
+}
+
+/// What the block gives an entry, or the value of a `break` in it.
+fn blockOn(vm: *VM, step: HandleScope, closure: *value.ObjClosure, key: value.Value, val: value.Value) !iteration.BlockResult {
+    return callBlockHolding(vm, step, val, closure, &.{ key, val });
+}
+
+/// Map#count / count { |k, v| ... }: how many entries there are, or make the block truthy.
+pub fn mapCount(vm: *VM, map: *value.ObjMap, block: ?*value.ObjClosure) !value.Value {
+    const closure = block orelse return value.Value.initNumber(@floatFromInt(map.count()));
+    var scope = HandleScope.init(vm);
+    defer scope.deinit();
+    var walk = try Walk.init(vm, scope, map);
+    var count: usize = 0;
+    while (walk.next()) |entry| {
+        var step = HandleScope.init(vm);
+        defer step.deinit();
+        switch (try blockOn(vm, step, closure, entry[0], entry[1])) {
+            .broke => |v| return v,
+            .value => |v| if (!v.isFalsey()) {
+                count += 1;
+            },
+        }
+    }
+    return value.Value.initNumber(@floatFromInt(count));
+}
+
+const Quantifier = enum { any, all, none };
+
+/// Map#any?, all? and none?, with a block `{ |k, v| ... }` or without (any? and none? then
+/// ask whether it has entries, all? is true).
+fn quantified(vm: *VM, map: *value.ObjMap, block: ?*value.ObjClosure, comptime q: Quantifier) !value.Value {
+    const closure = block orelse return value.Value.initBool(switch (q) {
+        .any => map.count() > 0,
+        .all => true,
+        .none => map.count() == 0,
+    });
+    var scope = HandleScope.init(vm);
+    defer scope.deinit();
+    var walk = try Walk.init(vm, scope, map);
+    while (walk.next()) |entry| {
+        var step = HandleScope.init(vm);
+        defer step.deinit();
+        const truthy = switch (try blockOn(vm, step, closure, entry[0], entry[1])) {
+            .broke => |v| return v,
+            .value => |v| !v.isFalsey(),
+        };
+        switch (q) {
+            .any => if (truthy) return value.Value.initBool(true),
+            .all => if (!truthy) return value.Value.initBool(false),
+            .none => if (truthy) return value.Value.initBool(false),
+        }
+    }
+    return value.Value.initBool(q != .any);
+}
+
+pub fn mapAny(vm: *VM, map: *value.ObjMap, block: ?*value.ObjClosure) !value.Value {
+    return quantified(vm, map, block, .any);
+}
+
+pub fn mapAll(vm: *VM, map: *value.ObjMap, block: ?*value.ObjClosure) !value.Value {
+    return quantified(vm, map, block, .all);
+}
+
+pub fn mapNone(vm: *VM, map: *value.ObjMap, block: ?*value.ObjClosure) !value.Value {
+    return quantified(vm, map, block, .none);
+}
+
+/// Map#find { |k, v| ... }: the first entry the block is truthy for, as `[key, value]`, or nil.
+pub fn mapFind(vm: *VM, map: *value.ObjMap, closure: *value.ObjClosure) !value.Value {
+    var scope = HandleScope.init(vm);
+    defer scope.deinit();
+    var walk = try Walk.init(vm, scope, map);
+    while (walk.next()) |entry| {
+        var step = HandleScope.init(vm);
+        defer step.deinit();
+        switch (try blockOn(vm, step, closure, entry[0], entry[1])) {
+            .broke => |v| return v,
+            .value => |v| if (!v.isFalsey()) return pairOf(vm, entry[0], entry[1]),
+        }
+    }
+    return value.Value.initNil();
+}
+
+/// The entries as `[key, value]` pairs with what the block gives each (array_class.Keyed),
+/// for sort_by, min_by and max_by to order as Array's do.
+fn keyedEntries(vm: *VM, scope: HandleScope, map: *value.ObjMap, closure: *value.ObjClosure) !array_class.Keyed {
+    const items = try scope.array();
+    const keys = try scope.array();
+    var walk = try Walk.init(vm, scope, map);
+    while (walk.next()) |entry| {
+        try items.items.append(vm.gc.trackingAllocator(), try pairOf(vm, entry[0], entry[1]));
+        try keys.items.ensureUnusedCapacity(vm.gc.trackingAllocator(), 1);
+        switch (try callBlock(vm, closure, &.{ entry[0], entry[1] })) {
+            .broke => |v| return .{ .items = items, .keys = keys, .broke = v },
+            .value => |v| keys.items.appendAssumeCapacity(v),
+        }
+    }
+    return .{ .items = items, .keys = keys };
+}
+
+/// Map#sort_by { |k, v| key }: the entries as `[key, value]` pairs in the order of what the
+/// block gives (Numbers or Strings), as Array#sort_by orders.
+pub fn mapSortBy(vm: *VM, map: *value.ObjMap, closure: *value.ObjClosure) !value.Value {
+    var scope = HandleScope.init(vm);
+    defer scope.deinit();
+    return array_class.sortedByKeys(vm, try keyedEntries(vm, scope, map, closure), "sort_by");
+}
+
+/// Map#min_by { |k, v| key }: the entry, as `[key, value]`, the block gives the least for.
+pub fn mapMinBy(vm: *VM, map: *value.ObjMap, closure: *value.ObjClosure) !value.Value {
+    var scope = HandleScope.init(vm);
+    defer scope.deinit();
+    return array_class.extremeOfKeys(vm, try keyedEntries(vm, scope, map, closure), .lt, "min_by");
+}
+
+/// Map#max_by { |k, v| key }: the entry, as `[key, value]`, the block gives the most for.
+pub fn mapMaxBy(vm: *VM, map: *value.ObjMap, closure: *value.ObjClosure) !value.Value {
+    var scope = HandleScope.init(vm);
+    defer scope.deinit();
+    return array_class.extremeOfKeys(vm, try keyedEntries(vm, scope, map, closure), .gt, "max_by");
+}
+
+/// Map#sum { |k, v| ... }: what the block gives each entry added up, as Array#sum adds
+/// (0 for an empty Map).
+pub fn mapSum(vm: *VM, map: *value.ObjMap, closure: *value.ObjClosure) !value.Value {
+    var scope = HandleScope.init(vm);
+    defer scope.deinit();
+    const results = try scope.array();
+    var walk = try Walk.init(vm, scope, map);
+    while (walk.next()) |entry| {
+        try results.items.ensureUnusedCapacity(vm.gc.trackingAllocator(), 1);
+        switch (try callBlock(vm, closure, &.{ entry[0], entry[1] })) {
+            .broke => |v| return v,
+            .value => |v| results.items.appendAssumeCapacity(v),
+        }
+    }
+    return array_class.arraySum(vm, results, null);
+}
+
+/// Map#group_by { |k, v| group }: a Map from each group the block gives to its entries, as
+/// `[key, value]` pairs in their order.
+pub fn mapGroupBy(vm: *VM, map: *value.ObjMap, closure: *value.ObjClosure) !value.Value {
+    var scope = HandleScope.init(vm);
+    defer scope.deinit();
+    const groups = try scope.map();
+    var walk = try Walk.init(vm, scope, map);
+    while (walk.next()) |entry| {
+        var step = HandleScope.init(vm);
+        defer step.deinit();
+        const group_key = switch (try blockOn(vm, step, closure, entry[0], entry[1])) {
+            .broke => |v| return v,
+            .value => |v| v,
+        };
+        vm.push(group_key);
+        const pair = try pairOf(vm, entry[0], entry[1]);
+        vm.push(pair);
+        if (groups.table.get(group_key)) |group| {
+            try group.asArray().items.append(vm.gc.trackingAllocator(), pair);
+            continue;
+        }
+        const group = try vm.gc.allocateArrayOf(vm, &.{pair});
+        vm.push(value.Value.initObj(&group.obj));
+        try groups.table.put(vm.gc.trackingAllocator(), group_key, value.Value.initObj(&group.obj));
+    }
+    return value.Value.initObj(&groups.obj);
+}
+
+/// Map#slice(*keys): a new Map of the entries with those keys, in the order given; a key it
+/// hasn't is left out.
+pub fn mapSlice(vm: *VM, map: *value.ObjMap, keys: []const value.Value) !value.Value {
+    var scope = HandleScope.init(vm);
+    defer scope.deinit();
+    const out = try scope.map();
+    for (keys) |key| if (map.table.get(key)) |val| try out.table.put(vm.gc.trackingAllocator(), key, val);
+    return value.Value.initObj(&out.obj);
+}
+
+/// Map#except(*keys): a new Map of the entries without those keys.
+pub fn mapExcept(vm: *VM, map: *value.ObjMap, keys: []const value.Value) !value.Value {
+    var scope = HandleScope.init(vm);
+    defer scope.deinit();
+    const out = try scope.map();
+    var entries = map.entries();
+    next: while (entries.next()) |entry| {
+        for (keys) |key| if (vm.valuesEqual(entry.key, key)) continue :next;
+        try out.table.put(vm.gc.trackingAllocator(), entry.key, entry.value);
+    }
+    return value.Value.initObj(&out.obj);
+}
+
+/// Map#transform_keys { |k| ... }: a new Map of the same values, each under what the block
+/// gives for its key; a later entry wins a key two give.
+pub fn mapTransformKeys(vm: *VM, map: *value.ObjMap, closure: *value.ObjClosure) !value.Value {
+    var scope = HandleScope.init(vm);
+    defer scope.deinit();
+    const out = try scope.map();
+    var walk = try Walk.init(vm, scope, map);
+    while (walk.next()) |entry| {
+        const key, const val = entry;
+        var step = HandleScope.init(vm);
+        defer step.deinit();
+        const new_key = switch (try callBlockHolding(vm, step, val, closure, &.{key})) {
+            .broke => |v| return v,
+            .value => |v| v,
+        };
+        vm.push(new_key);
+        try out.table.put(vm.gc.trackingAllocator(), new_key, val);
+    }
+    return value.Value.initObj(&out.obj);
+}
+
 pub const methods = [_]common.MethodDef{
     .{ .name = "keys", .func = common.wrapMethod(mapKeys) },
     .{ .name = "values", .func = common.wrapMethod(mapValues) },
@@ -339,4 +557,17 @@ pub const methods = [_]common.MethodDef{
     .{ .name = "filter", .func = common.wrapMethod(mapFilter) },
     .{ .name = "reject", .func = common.wrapMethod(mapReject) },
     .{ .name = "transform_values", .func = common.wrapMethod(mapTransformValues) },
+    .{ .name = "transform_keys", .func = common.wrapMethod(mapTransformKeys) },
+    .{ .name = "count", .func = common.wrapMethod(mapCount) },
+    .{ .name = "any?", .func = common.wrapMethod(mapAny) },
+    .{ .name = "all?", .func = common.wrapMethod(mapAll) },
+    .{ .name = "none?", .func = common.wrapMethod(mapNone) },
+    .{ .name = "find", .func = common.wrapMethod(mapFind) },
+    .{ .name = "sort_by", .func = common.wrapMethod(mapSortBy) },
+    .{ .name = "min_by", .func = common.wrapMethod(mapMinBy) },
+    .{ .name = "max_by", .func = common.wrapMethod(mapMaxBy) },
+    .{ .name = "sum", .func = common.wrapMethod(mapSum) },
+    .{ .name = "group_by", .func = common.wrapMethod(mapGroupBy) },
+    .{ .name = "slice", .func = common.wrapMethod(mapSlice) },
+    .{ .name = "except", .func = common.wrapMethod(mapExcept) },
 };

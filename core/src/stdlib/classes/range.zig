@@ -103,6 +103,80 @@ pub fn rangeToS(vm: *VM, r: *value.ObjRange) !value.Value {
     return try vm.allocateString(str);
 }
 
+/// The Range's values as an Array (rooted by the caller), for the methods that are Array's
+/// over them; capped as to_a is.
+fn valuesOf(vm: *VM, r: *value.ObjRange, comptime method: []const u8) !value.Value {
+    return iteration.collect(vm, spanOf(r), null, "Range#" ++ method);
+}
+
+/// Range#sum / sum { |i| ... }: its values added up, or what the block gives each. Without
+/// a block it is worked out, not walked, so a range of any size sums at once.
+pub fn rangeSum(vm: *VM, r: *value.ObjRange, block: ?*value.ObjClosure) !value.Value {
+    if (block) |b| {
+        const all = try valuesOf(vm, r, "sum");
+        vm.push(all);
+        defer _ = vm.pop();
+        return array_mod.arraySum(vm, all.asArray(), b);
+    }
+    const span = spanOf(r);
+    const n = try iteration.validatedCount(vm, span, "Range#sum");
+    if (n == 0) return value.Value.initNumber(0);
+    // n terms from the first, `step` apart
+    const total = n * span.start + span.step * n * (n - 1) / 2;
+    if (!std.math.isFinite(total)) return vm.fail(.RangeError, "Range#sum: the total is beyond the largest number (1.8e308)", .{});
+    return value.Value.initNumber(total);
+}
+
+/// Range#min / Range#max: its least or greatest value, nil when it has none.
+pub fn rangeMin(vm: *VM, r: *value.ObjRange) !value.Value {
+    return extreme(vm, r, .min);
+}
+
+pub fn rangeMax(vm: *VM, r: *value.ObjRange) !value.Value {
+    return extreme(vm, r, .max);
+}
+
+fn extreme(vm: *VM, r: *value.ObjRange, comptime which: enum { min, max }) !value.Value {
+    const span = spanOf(r);
+    const n = try iteration.validatedCount(vm, span, if (which == .min) "Range#min" else "Range#max");
+    if (n == 0) return value.Value.initNil();
+    const first = span.at(0);
+    const last = span.at(@intFromFloat(n - 1));
+    return value.Value.initNumber(if (which == .min) @min(first, last) else @max(first, last));
+}
+
+/// Range#each_with_index, each_slice, zip and flat_map: Array's, over its values.
+pub fn rangeEachWithIndex(vm: *VM, r: *value.ObjRange, block: ?*value.ObjClosure) !value.Value {
+    const all = try valuesOf(vm, r, "each_with_index");
+    vm.push(all);
+    defer _ = vm.pop();
+    const res = try array_mod.arrayEachWithIndex(vm, all.asArray(), block);
+    // As Range#each, the receiver, not the Array of its values
+    return if (block != null and res.isArray() and res.asArray() == all.asArray()) value.Value.initObj(&r.obj) else res;
+}
+
+pub fn rangeEachSlice(vm: *VM, r: *value.ObjRange, n: f64, block: ?*value.ObjClosure) !value.Value {
+    const all = try valuesOf(vm, r, "each_slice");
+    vm.push(all);
+    defer _ = vm.pop();
+    const res = try array_mod.arrayEachSlice(vm, all.asArray(), n, block);
+    return if (block != null and res.isArray() and res.asArray() == all.asArray()) value.Value.initObj(&r.obj) else res;
+}
+
+pub fn rangeZip(vm: *VM, r: *value.ObjRange, others: []const value.Value) !value.Value {
+    const all = try valuesOf(vm, r, "zip");
+    vm.push(all);
+    defer _ = vm.pop();
+    return array_mod.arrayZip(vm, all.asArray(), others);
+}
+
+pub fn rangeFlatMap(vm: *VM, r: *value.ObjRange, closure: *value.ObjClosure) !value.Value {
+    const all = try valuesOf(vm, r, "flat_map");
+    vm.push(all);
+    defer _ = vm.pop();
+    return array_mod.arrayFlatMap(vm, all.asArray(), closure);
+}
+
 pub const methods = [_]common.MethodDef{
     .{ .name = "each", .func = common.wrapMethod(rangeEach) },
     .{ .name = "map", .func = common.wrapMethod(rangeMap) },
@@ -120,4 +194,11 @@ pub const methods = [_]common.MethodDef{
     .{ .name = "step", .func = common.wrapMethod(rangeStep) },
     .{ .name = "exclusive?", .func = common.wrapMethod(rangeExclusive) },
     .{ .name = "to_s", .func = common.wrapMethod(rangeToS) },
+    .{ .name = "sum", .func = common.wrapMethod(rangeSum) },
+    .{ .name = "min", .func = common.wrapMethod(rangeMin) },
+    .{ .name = "max", .func = common.wrapMethod(rangeMax) },
+    .{ .name = "each_with_index", .func = common.wrapMethod(rangeEachWithIndex) },
+    .{ .name = "each_slice", .func = common.wrapMethod(rangeEachSlice) },
+    .{ .name = "zip", .func = common.wrapMethod(rangeZip) },
+    .{ .name = "flat_map", .func = common.wrapMethod(rangeFlatMap) },
 };

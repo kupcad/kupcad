@@ -10,6 +10,9 @@ const HandleScope = @import("../../vm/scope.zig").HandleScope;
 const common = @import("common.zig");
 const limits = @import("../../core/limits.zig");
 
+/// What trim, lstrip and rstrip take off: spaces, tabs and line ends.
+const WHITESPACE = " \t\r\n";
+
 /// String.new(text = "") -> the text (Strings are immutable values)
 pub fn stringNew(vm: *VM, class: value.Value, text: ?*value.ObjString) !value.Value {
     _ = class;
@@ -113,7 +116,13 @@ pub fn stringLjust(vm: *VM, str: *value.ObjString, width: f64, pad: ?*value.ObjS
     return justify(vm, str, width, pad, .left, "ljust");
 }
 
-fn justify(vm: *VM, str: *value.ObjString, width_num: f64, pad_obj: ?*value.ObjString, comptime side: enum { left, right }, comptime method: []const u8) !value.Value {
+/// String#center(width, pad = " "): the String `width` characters long, `pad` repeated on
+/// both sides, the right taking the one left over; the String itself when it is that long.
+pub fn stringCenter(vm: *VM, str: *value.ObjString, width: f64, pad: ?*value.ObjString) !value.Value {
+    return justify(vm, str, width, pad, .center, "center");
+}
+
+fn justify(vm: *VM, str: *value.ObjString, width_num: f64, pad_obj: ?*value.ObjString, comptime side: enum { left, right, center }, comptime method: []const u8) !value.Value {
     if (!std.math.isFinite(width_num)) return vm.fail(.ArgumentError, method ++ ": the width is a finite number, got {f}", .{value.fmtNumber(width_num)});
     const pad = if (pad_obj) |p| p.chars else " ";
     if (pad.len == 0) return vm.fail(.ArgumentError, method ++ ": the padding is empty", .{});
@@ -126,19 +135,85 @@ fn justify(vm: *VM, str: *value.ObjString, width_num: f64, pad_obj: ?*value.ObjS
     }
     const missing: usize = @intFromFloat(width - @as(f64, @floatFromInt(len)));
 
+    // Centred, the left takes half (rounded down) and the right the rest, each side's padding
+    // starting at the pad's first character, as Ruby's
+    const before: usize = switch (side) {
+        .left => 0,
+        .right => missing,
+        .center => missing / 2,
+    };
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(vm.gc.trackingAllocator());
-    if (side == .left) try out.appendSlice(vm.gc.trackingAllocator(), str.chars);
+    try appendPad(vm, &out, pad_view, before);
+    try out.appendSlice(vm.gc.trackingAllocator(), str.chars);
+    try appendPad(vm, &out, pad_view, missing - before);
+    return vm.allocateStringTakeOwnership(try out.toOwnedSlice(vm.gc.trackingAllocator()));
+}
+
+/// `count` characters of `pad` repeated, from its first, onto `out`.
+fn appendPad(vm: *VM, out: *std.ArrayList(u8), pad_view: std.unicode.Utf8View, count: usize) !void {
     var pad_chars = pad_view.iterator();
-    for (0..missing) |_| {
+    for (0..count) |_| {
         const ch = pad_chars.nextCodepointSlice() orelse blk: {
             pad_chars = pad_view.iterator();
             break :blk pad_chars.nextCodepointSlice().?;
         };
         try out.appendSlice(vm.gc.trackingAllocator(), ch);
     }
-    if (side == .right) try out.appendSlice(vm.gc.trackingAllocator(), str.chars);
-    return vm.allocateStringTakeOwnership(try out.toOwnedSlice(vm.gc.trackingAllocator()));
+}
+
+/// String#sub(target, replacement): the first `target` replaced (`replace` replaces every
+/// one); the String itself when it has none. An empty target is found at the start.
+pub fn stringSub(vm: *VM, str: *value.ObjString, target_obj: *value.ObjString, replace_obj: *value.ObjString) !value.Value {
+    const at = std.mem.find(u8, str.chars, target_obj.chars) orelse return value.Value.initObj(&str.obj);
+    const parts = [_][]const u8{ str.chars[0..at], replace_obj.chars, str.chars[at + target_obj.chars.len ..] };
+    return vm.allocateStringTakeOwnership(try std.mem.concat(vm.gc.trackingAllocator(), u8, &parts));
+}
+
+/// String#index(target, start = 0): the character position of the first `target` at or
+/// after `start` (from the end when negative), nil when there is none.
+pub fn stringIndex(vm: *VM, str: *value.ObjString, target_obj: *value.ObjString, start_opt: ?f64) !value.Value {
+    const view = try utf8View(vm, str, "index");
+    const len = std.unicode.utf8CountCodepoints(str.chars) catch unreachable;
+    var start_num = start_opt orelse 0;
+    if (!std.math.isFinite(start_num) or @trunc(start_num) != start_num) {
+        return vm.fail(.ArgumentError, "index: the start is a whole number, got {f}", .{value.fmtNumber(start_num)});
+    }
+    if (start_num < 0) start_num += @floatFromInt(len);
+    if (start_num < 0 or start_num > @as(f64, @floatFromInt(len))) return value.Value.initNil();
+    const start: usize = @intFromFloat(start_num);
+    // The byte the start character begins at, then the find from there, back in characters
+    var chars = view.iterator();
+    for (0..start) |_| _ = chars.nextCodepointSlice();
+    const from = chars.i;
+    const found = std.mem.find(u8, str.chars[from..], target_obj.chars) orelse return value.Value.initNil();
+    const before = std.unicode.utf8CountCodepoints(str.chars[from..][0..found]) catch unreachable;
+    return value.Value.initNumber(@floatFromInt(start + before));
+}
+
+/// String#lines: its lines, without their line ends (`\n` or `\r\n`), where Ruby keeps them;
+/// a last line end starts no empty line.
+pub fn stringLines(vm: *VM, str: *value.ObjString) !value.Value {
+    var scope = HandleScope.init(vm);
+    defer scope.deinit();
+    const arr = try scope.array();
+    var rest = str.chars;
+    while (rest.len > 0) {
+        const end = std.mem.findScalar(u8, rest, '\n') orelse rest.len;
+        var line = rest[0..end];
+        if (line.len > 0 and line[line.len - 1] == '\r') line = line[0 .. line.len - 1];
+        try arr.items.append(vm.gc.trackingAllocator(), try vm.allocateString(line));
+        rest = if (end < rest.len) rest[end + 1 ..] else rest[rest.len..];
+    }
+    return value.Value.initObj(&arr.obj);
+}
+
+/// String#capitalize: its first letter upper case and the rest lower case (ASCII letters,
+/// as upcase and downcase change).
+pub fn stringCapitalize(vm: *VM, str: *value.ObjString) !value.Value {
+    const new_str = try vm.gc.trackingAllocator().alloc(u8, str.chars.len);
+    for (str.chars, 0..) |c, i| new_str[i] = if (i == 0) std.ascii.toUpper(c) else std.ascii.toLower(c);
+    return try vm.allocateStringTakeOwnership(new_str);
 }
 
 /// String#replace(target, replacement): every `target` replaced. An empty one is found before
@@ -212,8 +287,18 @@ fn skipDigits(text: []const u8, i: *usize) usize {
 
 /// String#trim
 pub fn stringTrim(vm: *VM, str: *value.ObjString) !value.Value {
-    const trimmed = std.mem.trim(u8, str.chars, " \t\r\n");
+    const trimmed = std.mem.trim(u8, str.chars, WHITESPACE);
     return try vm.allocateString(trimmed);
+}
+
+/// String#lstrip: the spaces, tabs and line ends taken off its start.
+pub fn stringLstrip(vm: *VM, str: *value.ObjString) !value.Value {
+    return try vm.allocateString(std.mem.trimStart(u8, str.chars, WHITESPACE));
+}
+
+/// String#rstrip: the spaces, tabs and line ends taken off its end.
+pub fn stringRstrip(vm: *VM, str: *value.ObjString) !value.Value {
+    return try vm.allocateString(std.mem.trimEnd(u8, str.chars, WHITESPACE));
 }
 
 /// String#starts_with?(prefix)
@@ -251,6 +336,13 @@ pub const methods = [_]common.MethodDef{
     .{ .name = "include?", .func = common.wrapMethod(stringInclude) },
     .{ .name = "rjust", .func = common.wrapMethod(stringRjust) },
     .{ .name = "ljust", .func = common.wrapMethod(stringLjust) },
+    .{ .name = "center", .func = common.wrapMethod(stringCenter) },
+    .{ .name = "sub", .func = common.wrapMethod(stringSub) },
+    .{ .name = "index", .func = common.wrapMethod(stringIndex) },
+    .{ .name = "lines", .func = common.wrapMethod(stringLines) },
+    .{ .name = "capitalize", .func = common.wrapMethod(stringCapitalize) },
+    .{ .name = "lstrip", .func = common.wrapMethod(stringLstrip) },
+    .{ .name = "rstrip", .func = common.wrapMethod(stringRstrip) },
     .{ .name = "replace", .func = common.wrapMethod(stringReplace) },
     .{ .name = "to_f", .func = common.wrapMethod(stringToF) },
     .{ .name = "to_i", .func = common.wrapMethod(stringToI) },

@@ -1114,6 +1114,19 @@ test "Stdlib: Number answers parity, sign and range questions" {
     });
 }
 
+test "Stdlib: Number#divmod gives the floored quotient and % 's remainder, truncate cuts toward zero" {
+    // As Ruby: q * d + r is the number, and r takes the divisor's sign
+    try expectScripts(&.{
+        .{ .src = "r = [7.divmod(2), (-7).divmod(2), 7.divmod(-2), 7.5.divmod(2), 6.divmod(3)].inspect", .expected = .{ .str = "[[3, 1], [-4, 1], [-4, -1], [3, 1.5], [2, 0]]" } },
+        .{ .src = "q, r = 100.divmod(7)\nr = q * 7 + r", .expected = .{ .num = 100 } },
+        .{ .src = comptime rescued("5.divmod(0)"), .expected = .{ .str = "ZeroDivisionError: divmod by zero" } },
+        .{ .src = comptime rescued("1e308.divmod(1e-308)"), .expected = .{ .str = "RangeError: divmod of 1e308 by 1e-308 has no finite result" } },
+        .{ .src = comptime rescued("5.divmod(\"2\")"), .expected = .{ .str = "TypeError: Number#divmod expects a number for argument 1, got String" } },
+        .{ .src = "r = [3.789.truncate, (-3.789).truncate, 3.789.truncate(2), (-3.789).truncate(1), 1234.truncate(-2), 5.truncate(400)].inspect", .expected = .{ .str = "[3, -3, 3.78, -3.7, 1200, 5]" } },
+        .{ .src = comptime rescued("1.5.truncate(Number::INFINITY)"), .expected = .{ .str = "ValueError: truncate: the number of decimals must be finite, got Infinity" } },
+    });
+}
+
 test "Stdlib: Math has degree trigonometry, exact at the angles CAD uses most" {
     // In radians, cos(90 degrees) is 6.1e-17, enough to leave a sliver between two parts.
     try expectScripts(&.{

@@ -249,3 +249,112 @@ test "String: chars, reverse and include? by character, rjust and ljust pad to a
         .{ .src = "r = [\"  a \".strip, \"abc\".start_with?(\"ab\"), \"abc\".end_with?(\"bc\"), \"abc\".end_with?(\"b\")].inspect", .expected = .{ .str = "[\"a\", true, true, false]" } },
     });
 }
+
+test "String: center pads both sides, sub replaces the first, index finds by character" {
+    try expectScripts(&.{
+        .{ .src = "r = [\"abc\".center(6, \"*\"), \"abc\".center(10, \"12\"), \"abc\".center(2), \"héé\".center(7, \"é\")].inspect", .expected = .{ .str = "[\"*abc**\", \"121abc1212\", \"abc\", \"ééhéééé\"]" } },
+        .{ .src = comptime rescued("\"a\".center(5, \"\")"), .expected = .{ .str = "ArgumentError: center: the padding is empty" } },
+        .{ .src = comptime rescued("\"a\".center(2_000_001)"), .expected = .{ .str = "RangeError: center: a width of 2000001 would add more than 1000000 characters" } },
+        // `replace` replaces every one: it is Ruby's gsub
+        .{ .src = "r = [\"a-b-c\".sub(\"-\", \"+\"), \"a-b-c\".replace(\"-\", \"+\"), \"abc\".sub(\"x\", \"y\"), \"abc\".sub(\"\", \"-\")].inspect", .expected = .{ .str = "[\"a+b-c\", \"a+b+c\", \"abc\", \"-abc\"]" } },
+        .{ .src = "r = [\"héllo wörld\".index(\"wö\"), \"abcabc\".index(\"b\", 2), \"abcabc\".index(\"b\", -2), \"abc\".index(\"z\"), \"abc\".index(\"\", 3), \"abc\".index(\"a\", 9)].inspect", .expected = .{ .str = "[6, 4, 4, nil, 3, nil]" } },
+        .{ .src = comptime rescued("\"abc\".index(\"a\", 1.5)"), .expected = .{ .str = "ArgumentError: index: the start is a whole number, got 1.5" } },
+    });
+}
+
+test "String: lines drops the line ends, capitalize, lstrip and rstrip" {
+    try expectScripts(&.{
+        // Without their ends, where Ruby keeps them; a last line end starts no line
+        .{ .src = "r = \"a\\nb\\r\\nc\\n\".lines.inspect", .expected = .{ .str = "[\"a\", \"b\", \"c\"]" }, .gc_stress = true },
+        .{ .src = "r = [\"\".lines, \"a\\n\\nb\".lines, \"x\".lines].inspect", .expected = .{ .str = "[[], [\"a\", \"\", \"b\"], [\"x\"]]" } },
+        .{ .src = "r = [\"hELLO world\".capitalize, \"\".capitalize, \"1st\".capitalize].inspect", .expected = .{ .str = "[\"Hello world\", \"\", \"1st\"]" } },
+        .{ .src = "r = [\" \\tx  \".lstrip, \"  x \\n\".rstrip, \"  x  \".strip].inspect", .expected = .{ .str = "[\"x  \", \"  x\", \"x\"]" } },
+    });
+}
+
+test "Array: index finds a value or what a block wants, partition splits by the block" {
+    try expectScripts(&.{
+        .{ .src = "a = [3, 1, 4, 1]\nr = [a.index(1), a.index { |x| x > 3 }, a.index(9), [1, nil].index(nil), [[1]].index([1])].inspect", .expected = .{ .str = "[1, 2, nil, 1, 0]" } },
+        .{ .src = "r = [1, 2, 3].index { |x| break 7 }", .expected = .{ .num = 7 } },
+        .{ .src = comptime rescued("[1].index"), .expected = .{ .str = "ArgumentError: Array#index takes a value to find or a block" } },
+        .{ .src = comptime rescued("[1].index(1) { |x| x }"), .expected = .{ .str = "ArgumentError: Array#index takes a value or a block, not both" } },
+        .{ .src = comptime rescued("[1].index(1, 2)"), .expected = .{ .str = "ArgumentError: Array#index expects 0 to 1 arguments, got 2" } },
+        .{ .src = "r = [3, 1, 4, 1, 5].partition { |x| x.odd? }.inspect", .expected = .{ .str = "[[3, 1, 1, 5], [4]]" }, .gc_stress = true },
+        .{ .src = "r = [].partition { |x| x }.inspect", .expected = .{ .str = "[[], []]" } },
+    });
+}
+
+test "Array: tally counts equal items, minmax gives both ends, take_while and drop_while split at the block" {
+    try expectScripts(&.{
+        .{ .src = "r = [:a, :b, :a, [1], [1]].tally.inspect", .expected = .{ .str = "{a: 2, b: 1, [1] => 2}" }, .gc_stress = true },
+        .{ .src = "r = [[3, 1, 4].minmax, [].minmax, [\"b\", \"a\"].minmax].inspect", .expected = .{ .str = "[[1, 4], [nil, nil], [\"a\", \"b\"]]" } },
+        .{ .src = comptime rescued("[1, \"a\"].minmax"), .expected = .{ .str = "TypeError: minmax can't compare Number with String" } },
+        .{ .src = "a = [3, 1, 4, 1, 5]\nr = [a.take_while { |x| x < 4 }, a.drop_while { |x| x < 4 }, a.take_while { |x| true }, a.drop_while { |x| true }].inspect", .expected = .{ .str = "[[3, 1], [4, 1, 5], [3, 1, 4, 1, 5], []]" } },
+        .{ .src = "r = [1, 2].take_while { |x| break \"stop\" }", .expected = .{ .str = "stop" } },
+    });
+}
+
+test "Array: rotate, transpose, combination and product make new Arrays" {
+    try expectScripts(&.{
+        .{ .src = "a = [1, 2, 3, 4, 5]\nr = [a.rotate, a.rotate(-1), a.rotate(12), [].rotate(3), a].inspect", .expected = .{ .str = "[[2, 3, 4, 5, 1], [5, 1, 2, 3, 4], [3, 4, 5, 1, 2], [], [1, 2, 3, 4, 5]]" } },
+        .{ .src = comptime rescued("[1].rotate(0.5)"), .expected = .{ .str = "ArgumentError: rotate: the count is a whole number, got 0.5" } },
+        .{ .src = "r = [[[1, 2], [3, 4], [5, 6]].transpose, [].transpose].inspect", .expected = .{ .str = "[[[1, 3, 5], [2, 4, 6]], []]" }, .gc_stress = true },
+        .{ .src = comptime rescued("[[1, 2], [3]].transpose"), .expected = .{ .str = "IndexError: transpose: row 1 has 1 items, row 0 has 2" } },
+        .{ .src = comptime rescued("[[1], 2].transpose"), .expected = .{ .str = "TypeError: transpose needs an Array of Arrays, got Number at index 1" } },
+        .{ .src = "r = [1, 2, 3, 4].combination(2).inspect", .expected = .{ .str = "[[1, 2], [1, 3], [1, 4], [2, 3], [2, 4], [3, 4]]" }, .gc_stress = true },
+        .{ .src = "r = [[1, 2, 3].combination(0), [1, 2, 3].combination(3), [1, 2, 3].combination(4)].inspect", .expected = .{ .str = "[[[]], [[1, 2, 3]], []]" } },
+        .{ .src = comptime rescued("[1].combination(-1)"), .expected = .{ .str = "ArgumentError: combination: the size is a whole number of 0 or more, got -1" } },
+        .{ .src = comptime rescued("(1..1000).map { |i| i }.combination(4)"), .expected = .{ .str = "ValueError: combination would build 41417124750 Arrays (limit 10000000)" } },
+        .{ .src = "r = [[1, 2].product([3, 4]), [1, 2].product([3], [5, 6]), [1, 2].product, [1].product([])].inspect", .expected = .{ .str = "[[[1, 3], [1, 4], [2, 3], [2, 4]], [[1, 3, 5], [1, 3, 6], [2, 3, 5], [2, 3, 6]], [[1], [2]], []]" }, .gc_stress = true },
+        .{ .src = comptime rescued("[1].product(2)"), .expected = .{ .str = "TypeError: Array#product expects Arrays, got Number for argument 1" } },
+    });
+}
+
+test "Array: `-` keeps the items equal to none of the other's" {
+    try expectScripts(&.{
+        .{ .src = "r = ([3, 1, 4, 1, 5] - [1, 5]).inspect", .expected = .{ .str = "[3, 4]" } },
+        .{ .src = "r = [[[1], [2], :a] - [[1]], [1] - [], [] - [1]].inspect", .expected = .{ .str = "[[[2], :a], [1], []]" }, .gc_stress = true },
+        .{ .src = comptime rescued("[1] - 1"), .expected = .{ .str = "TypeError: '-' can't combine Array and Number" } },
+    });
+}
+
+test "Map: count, any?, all?, none? and find ask about the entries, a block given each key and value" {
+    try expectScripts(&.{
+        .{ .src = "m = { bolt: 4, nut: 8, washer: 2 }\nr = [m.count, m.count { |k, v| v > 3 }, {}.count].inspect", .expected = .{ .str = "[3, 2, 0]" } },
+        .{ .src = "m = { a: 1, b: 2 }\nr = [m.any?, m.any? { |k, v| v > 1 }, m.all? { |k, v| v > 1 }, m.none? { |k, v| v > 5 }, {}.any?, {}.all?, {}.none?].inspect", .expected = .{ .str = "[true, true, false, true, false, true, true]" } },
+        .{ .src = "m = { a: 1, b: 2 }\nr = [m.find { |k, v| v > 1 }, m.find { |k, v| v > 5 }].inspect", .expected = .{ .str = "[[:b, 2], nil]" }, .gc_stress = true },
+        .{ .src = "r = { a: 1 }.count { |k, v| break 99 }", .expected = .{ .num = 99 } },
+    });
+}
+
+test "Map: sort_by, min_by, max_by and group_by give entries as [key, value], sum adds what the block gives" {
+    try expectScripts(&.{
+        .{ .src = "m = { bolt: 4, nut: 8, washer: 2 }\nr = [m.sort_by { |k, v| v }, m.min_by { |k, v| v }, m.max_by { |k, v| k.to_s }].inspect", .expected = .{ .str = "[[[:washer, 2], [:bolt, 4], [:nut, 8]], [:washer, 2], [:washer, 2]]" }, .gc_stress = true },
+        .{ .src = "e = {}\nr = [e.sort_by { |k, v| v }, e.min_by { |k, v| v }].inspect", .expected = .{ .str = "[[], nil]" } },
+        .{ .src = comptime rescued("{ a: 1, b: \"x\" }.sort_by { |k, v| v }"), .expected = .{ .str = "TypeError: sort_by: the block gave Number and String, which can't be compared" } },
+        .{ .src = "m = { bolt: 4, nut: 8 }\nr = [m.sum { |k, v| v * 2 }, {}.sum { |k, v| v }].inspect", .expected = .{ .str = "[24, 0]" } },
+        .{ .src = "r = { a: 1, b: 2, c: 3 }.group_by { |k, v| v.odd? }.inspect", .expected = .{ .str = "{true => [[:a, 1], [:c, 3]], false => [[:b, 2]]}" }, .gc_stress = true },
+    });
+}
+
+test "Map: slice and except pick entries by key, transform_keys renames them" {
+    try expectScripts(&.{
+        .{ .src = "m = { bolt: 4, nut: 8, washer: 2 }\nr = [m.slice(:nut, :screw, :bolt), m.except(:nut, :screw), m.slice, m].inspect", .expected = .{ .str = "[{nut: 8, bolt: 4}, {bolt: 4, washer: 2}, {}, {bolt: 4, nut: 8, washer: 2}]" } },
+        .{ .src = "r = { a: 1, b: 2 }.transform_keys { |k| k.to_s }.inspect", .expected = .{ .str = "{\"a\" => 1, \"b\" => 2}" }, .gc_stress = true },
+        // Two keys made one: the later entry's value
+        .{ .src = "r = { a: 1, b: 2 }.transform_keys { |k| :x }.inspect", .expected = .{ .str = "{x: 2}" } },
+    });
+}
+
+test "Range: sum and min/max are worked out, the other new methods are Array's over its values" {
+    try expectScripts(&.{
+        .{ .src = "r = [(1..100).sum, (1...1).sum, (1..4).sum { |i| i * i }, (0..10).step(2.5).sum].inspect", .expected = .{ .str = "[5050, 0, 30, 25]" } },
+        // Not walked: a billion values sum at once
+        .{ .src = "r = (1..1_000_000_000).sum", .expected = .{ .num = 500000000500000000 } },
+        .{ .src = comptime rescued("(1..1e300).sum"), .expected = .{ .str = "RangeError: Range#sum: the total is beyond the largest number (1.8e308)" } },
+        .{ .src = "r = [(1..5).min, (1..5).max, (5..1).min, (1...1).max, (0..10).step(3).max, (10..0).step(-3).min].inspect", .expected = .{ .str = "[1, 5, nil, nil, 9, 1]" } },
+        .{ .src = "s = []\nx = (1..3).each_with_index { |v, i| s.push(v * 10 + i) }\nr = [s, x].inspect", .expected = .{ .str = "[[10, 21, 32], 1..3]" } },
+        .{ .src = "r = [(1..5).each_slice(2), (1..3).zip([4, 5, 6]), (1..3).flat_map { |i| [i, -i] }].inspect", .expected = .{ .str = "[[[1, 2], [3, 4], [5]], [[1, 4], [2, 5], [3, 6]], [1, -1, 2, -2, 3, -3]]" }, .gc_stress = true },
+        .{ .src = comptime rescued("(1..20_000_000).flat_map { |i| [i] }"), .expected = .{ .str = "ValueError: Range#flat_map would build an array of 20000000 values (limit 10000000); iterate with each instead" } },
+    });
+}
