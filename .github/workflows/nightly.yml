@@ -60,7 +60,9 @@ jobs:
           # Locus, the B-Rep kernel: its body JSON reader on bytes and its 2D kernel on
           # generated sketch chains (src/locus/src/fuzz_test.zig); a chain builds up to four
           # sheets, offsets one in sixteen by an extreme, and runs its booleans twice over for
-          # the area identities.
+          # the area identities. Among its tests too, the same chains with whole circles,
+          # some placed touching a circle or a polygon's side (the `circles` kind; alone,
+          # -Dfuzz-target=locus_circles, which has no job of its own here).
           - target: locus
             runs: 10K
             optimize: safe

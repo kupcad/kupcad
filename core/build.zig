@@ -762,7 +762,7 @@ pub fn build(b: *std.Build) void {
             .locus => "fuzz:",
             .locus_overlay => "fuzz: the overlay",
             .locus_solids => "fuzz: booleans of solids",
-            .locus_circles => "fuzz: the 2D kernel takes any generated sketch chain with whole circles",
+            .locus_circles => "fuzz: whole circles, touching, through the 2D kernel",
         } else "fuzz:";
         const locus_target = fuzz_target == .locus or fuzz_target == .locus_overlay or fuzz_target == .locus_solids or fuzz_target == .locus_circles;
         const fuzz_step = b.step("fuzz", "Fuzz the front end, the runtime and Locus (with --fuzz; without it, replay the corpus)");

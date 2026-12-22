@@ -149,6 +149,15 @@ const PLAIN_RUN_CIRCLE_SEED = 0x2d_c4a2;
 /// One ring of a `circles` chain's sheet in this many is a whole circle (as one of an
 /// arrangement's rings is, `arrangementRing`).
 const CIRCLE_ONE_IN: u8 = 3;
+/// One circle of a `circles` chain in this many, once the chain has drawn a circle or a
+/// polygon's side, is placed touching one of them (`Touchable`): drawn freely, two circles
+/// touch in about one chain in three hundred (the review of 88967d3c).
+const TOUCH_ONE_IN: u8 = 2;
+/// The circles and polygon sides a `circles` chain keeps for a later circle to touch, at
+/// most (the rest are drawn but not kept).
+const TOUCHABLE_MOST = 16;
+/// The directions a circle is placed along from the circle it touches.
+const TOUCH_AXES = [_]Vec2{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } };
 /// Arrangements the overlay target's plain run checks.
 const PLAIN_RUN_ARRANGEMENTS = 300;
 /// The overlay target's arrangements: up to this many inputs of up to this many rings,
@@ -407,15 +416,17 @@ fn sketchChain(_: void, smith: *Smith) anyerror!void {
     _ = try runChain(&recording, null, .polygons);
 }
 
-// The name is `-Dfuzz-target`'s filter in build.zig: renaming it means changing that.
-test "fuzz: the 2D kernel takes any generated sketch chain with whole circles" {
+// The name is `-Dfuzz-target`'s filter in build.zig: renaming it means changing that. It
+// does not start with the chain test's name, which would be a filter matching both.
+test "fuzz: whole circles, touching, through the 2D kernel's generated sketch chains" {
     try testing.fuzz({}, circleChain, .{});
 }
 
 /// The chains of `sketchChain` with a ring of a sheet now and then a whole circle
-/// (`ChainRings.circles`): touching discs, a hole touching its outer loop, a circle
-/// tangent to a polygon's side, which the polygons' arcs practically never draw (find km's
-/// review, 2026-12-17).
+/// (`ChainRings.circles`), now and then placed touching an earlier circle or polygon side
+/// (`Touchable`): touching discs, a hole touching its outer loop, a circle tangent to a
+/// polygon's side, which the polygons' arcs practically never draw (find km's review,
+/// 2026-12-17).
 fn circleChain(_: void, smith: *Smith) anyerror!void {
     var recording: Recording(*Smith) = .init(smith, .circles, try fuzzRun(.circles));
     defer recording.deinit();
@@ -424,16 +435,22 @@ fn circleChain(_: void, smith: *Smith) anyerror!void {
 }
 
 test "Fuzz chains: generated sketch chains run clean on a plain test run, most of them checked" {
-    try expectPlainChains(PLAIN_RUN_SEED, PLAIN_RUN_CHAINS, PLAIN_RUN_CHECKED_AT_LEAST, .polygons, "the sketch chains");
+    _ = try expectPlainChains(PLAIN_RUN_SEED, PLAIN_RUN_CHAINS, PLAIN_RUN_CHECKED_AT_LEAST, .polygons, "the sketch chains");
 }
 
-test "Fuzz chains: generated sketch chains with whole circles run clean on a plain test run, most of them checked" {
-    try expectPlainChains(PLAIN_RUN_CIRCLE_SEED, PLAIN_RUN_CIRCLE_CHAINS, PLAIN_RUN_CIRCLE_CHECKED_AT_LEAST, .circles, "the sketch chains with whole circles");
+test "Fuzz chains: generated sketch chains with whole circles run clean on a plain test run, most of them checked, every kind of touch drawn" {
+    const tally = try expectPlainChains(PLAIN_RUN_CIRCLE_SEED, PLAIN_RUN_CIRCLE_CHAINS, PLAIN_RUN_CIRCLE_CHECKED_AT_LEAST, .circles, "the sketch chains with whole circles");
+    // The sweep reaches the pinch circles it is for
+    for (std.enums.values(Touch)) |touch| {
+        errdefer std.debug.print("no circle drawn touching by {t}\n", .{touch});
+        try testing.expect(tally.touches.get(touch) > 0);
+    }
 }
 
 /// `count` chains of `rings` from a stream seeded by `seed` run clean, at least
 /// `checked_at_least` of them to their checks, no refusal past its share (`RefusalTally`).
-fn expectPlainChains(seed: u64, count: usize, checked_at_least: usize, rings: ChainRings, what: []const u8) !void {
+/// Returns the run's tally.
+fn expectPlainChains(seed: u64, count: usize, checked_at_least: usize, rings: ChainRings, what: []const u8) !RefusalTally {
     talloc.begin();
     defer talloc.end();
     var prng = std.Random.DefaultPrng.init(seed);
@@ -448,6 +465,7 @@ fn expectPlainChains(seed: u64, count: usize, checked_at_least: usize, rings: Ch
     }
     try testing.expect(checked >= checked_at_least);
     try tally.expectSpread(what);
+    return tally;
 }
 
 /// A source of draws (the fuzzer's Smith, or `RandomSource`) that keeps every value it
@@ -695,19 +713,32 @@ const ReplayKind = enum { chain, chords, overlay, solids, circles };
 
 /// Runs one `replay:` line, after the `replay:`; `error.InvalidReplay` when it is not one.
 fn replayLine(line: []const u8) !void {
+    _ = try replayed(line);
+}
+
+/// What a `replay:` line did: how its run ended (a run with no outcome of its own, as
+/// checked) and how many of its draws it took.
+const Replayed = struct { outcome: Outcome, draws: usize };
+
+/// `replayLine`, saying what the line did.
+fn replayed(line: []const u8) !Replayed {
     var words = std.mem.tokenizeAny(u8, line, " \t\r");
     const kind = std.meta.stringToEnum(ReplayKind, words.next() orelse return error.InvalidReplay) orelse return error.InvalidReplay;
     var draws: std.ArrayList(i64) = .empty;
     defer draws.deinit(talloc.allocator());
     while (words.next()) |w| try draws.append(talloc.allocator(), std.fmt.parseInt(i64, w, 10) catch return error.InvalidReplay);
     var source: ScriptedSource = .{ .draws = draws.items };
-    switch (kind) {
-        .chain => _ = try runChain(&source, null, .polygons),
-        .circles => _ = try runChain(&source, null, .circles),
-        .chords => try checkFreeFormChords(&source),
-        .overlay => _ = try runArrangement(&source, null),
-        .solids => _ = try runSolids(&source, null),
-    }
+    const outcome: Outcome = switch (kind) {
+        .chain => try runChain(&source, null, .polygons),
+        .circles => try runChain(&source, null, .circles),
+        .chords => checked: {
+            try checkFreeFormChords(&source);
+            break :checked .checked;
+        },
+        .overlay => try runArrangement(&source, null),
+        .solids => try runSolids(&source, null),
+    };
+    return .{ .outcome = outcome, .draws = source.at };
 }
 
 test "Fuzz replay: the finds given with -Dfuzz-replay=FILE run clean" {
@@ -770,15 +801,20 @@ test "Fuzz replay: a recorded run plays back draw for draw, a chain, a curve, an
             try testing.expectEqualSlices(i64, first.draws.items, again.draws.items);
         }
     }
-    // A line read as the test reads a file's
-    var line: std.ArrayList(u8) = .empty;
-    defer line.deinit(talloc.allocator());
-    var recorded: Recording(*RandomSource) = .{ .inner = &source };
-    defer recorded.deinit();
-    _ = try runChain(&recorded, null, .polygons);
-    try line.appendSlice(talloc.allocator(), "chain");
-    for (recorded.draws.items) |v| try line.print(talloc.allocator(), " {d}", .{v});
-    try replayLine(line.items);
+    // A line read as the test reads a file's, each kind of chain ending as it did on all
+    // its draws (a line run as the other kind takes other draws)
+    for ([_]ChainRings{ .polygons, .circles }) |rings| {
+        var line: std.ArrayList(u8) = .empty;
+        defer line.deinit(talloc.allocator());
+        var recorded: Recording(*RandomSource) = .{ .inner = &source };
+        defer recorded.deinit();
+        const outcome = try runChain(&recorded, null, rings);
+        try line.appendSlice(talloc.allocator(), @tagName(rings.kind()));
+        for (recorded.draws.items) |v| try line.print(talloc.allocator(), " {d}", .{v});
+        const again = try replayed(line.items);
+        try testing.expectEqual(outcome, again.outcome);
+        try testing.expectEqual(recorded.draws.items.len, again.draws);
+    }
     try testing.expectError(error.InvalidReplay, replayLine("ball 1 2 3"));
     try testing.expectError(error.InvalidReplay, replayLine("chain 1 x"));
 }
@@ -1212,6 +1248,12 @@ fn arrangementRing(source: anytype, out: *[MAX_POINTS]overlay_mod.InputEdge) !us
 fn circleRing(source: anytype, out: *[4]overlay_mod.InputEdge) usize {
     const c = finePoint(source);
     const r = RADII[source.index(RADII.len)];
+    return circleAbout(source, c, r, out);
+}
+
+/// The circle about `c` of radius `r` into `out`, as two or four arcs (from +x), either way
+/// round. Returns how many arcs.
+fn circleAbout(source: anytype, c: Vec2, r: f64, out: *[4]overlay_mod.InputEdge) usize {
     const quarters: usize = if (source.valueRangeAtMost(u8, 0, 1) == 0) 2 else 4;
     const ccw = source.valueRangeAtMost(u8, 0, 1) == 1;
     var at: [4]Vec2 = undefined;
@@ -1279,8 +1321,8 @@ const Log = struct {
 const Op = enum { boolean, offset, hull, extrude, queries };
 
 /// The rings a chain's sheets are drawn from: polygons of grid points alone (the `chain`
-/// kind), or with one ring in `CIRCLE_ONE_IN` a whole circle (`circleRing`, the `circles`
-/// kind). A `chain` line draws nothing of the circles: its draws are as they were.
+/// kind), or with one ring in `CIRCLE_ONE_IN` a whole circle (`Touchable.ring`, the
+/// `circles` kind). A `chain` line draws nothing of the circles: its draws are as they were.
 const ChainRings = enum {
     polygons,
     circles,
@@ -1293,6 +1335,72 @@ const ChainRings = enum {
     }
 };
 
+/// The ways a `circles` chain's circle is placed touching what the chain drew before it.
+const Touch = enum {
+    /// Outside another circle: their centres the sum of their radii apart.
+    outside,
+    /// Inside or around another circle: their centres the difference apart (the same
+    /// circle again when their radii are equal).
+    inside,
+    /// A polygon's side, from either side of it, at its middle.
+    side,
+};
+
+/// What a `circles` chain has drawn so far for a later circle to touch: its circles and
+/// its polygons' straight sides, of every sheet (so the operands of a boolean touch too),
+/// and how many circles it placed touching them, by `Touch`.
+const Touchable = struct {
+    circles: [TOUCHABLE_MOST]struct { c: Vec2, r: f64 } = undefined,
+    circle_count: usize = 0,
+    sides: [TOUCHABLE_MOST][2]Vec2 = undefined,
+    side_count: usize = 0,
+    touches: std.EnumArray(Touch, usize) = .initFill(0),
+
+    /// A whole circle into `out`: one in `TOUCH_ONE_IN`, once there is something to touch,
+    /// placed touching it (`touching`), else `circleRing`'s. Returns how many arcs.
+    fn ring(self: *Touchable, source: anytype, out: *[4]overlay_mod.InputEdge) usize {
+        const targets = self.circle_count + self.side_count;
+        const n = if (targets > 0 and source.valueRangeAtMost(u8, 0, TOUCH_ONE_IN - 1) == 0) self.touching(source, targets, out) else circleRing(source, out);
+        const arc = out[0].arc.?;
+        if (self.circle_count < TOUCHABLE_MOST) {
+            self.circles[self.circle_count] = .{ .c = arc.c, .r = arc.r };
+            self.circle_count += 1;
+        }
+        return n;
+    }
+
+    /// A circle of one of `RADII` touching one of the `targets` kept: outside or inside a
+    /// circle, along one of `TOUCH_AXES`, or a side at its middle, from either side.
+    fn touching(self: *Touchable, source: anytype, targets: usize, out: *[4]overlay_mod.InputEdge) usize {
+        const target = source.index(targets);
+        const r = RADII[source.index(RADII.len)];
+        const outward = source.valueRangeAtMost(u8, 0, 1) == 0;
+        var c: Vec2 = undefined;
+        if (target < self.circle_count) {
+            const other = self.circles[target];
+            const axis = TOUCH_AXES[source.index(TOUCH_AXES.len)];
+            c = vec.add2(other.c, vec.scale2(axis, if (outward) other.r + r else @abs(other.r - r)));
+            self.touches.getPtr(if (outward) .outside else .inside).* += 1;
+        } else {
+            const side = self.sides[target - self.circle_count];
+            const along = vec.sub2(side[1], side[0]);
+            const normal = vec.scale2(vec.perp2(along), 1 / vec.length2(along));
+            const middle = vec.add2(side[0], vec.scale2(along, 0.5));
+            c = vec.add2(middle, vec.scale2(normal, if (outward) r else -r));
+            self.touches.getPtr(.side).* += 1;
+        }
+        return circleAbout(source, c, r, out);
+    }
+
+    /// A polygon's side, kept when it is straight and has a length.
+    fn addSide(self: *Touchable, edge: primitives.OutlineEdge) void {
+        if (edge.arc != null or (edge.a[0] == edge.b[0] and edge.a[1] == edge.b[1])) return;
+        if (self.side_count == TOUCHABLE_MOST) return;
+        self.sides[self.side_count] = .{ edge.a, edge.b };
+        self.side_count += 1;
+    }
+};
+
 fn runChain(smith: anytype, tally: ?*RefusalTally, rings: ChainRings) !Outcome {
     var log: Log = .{};
     defer log.text.deinit(talloc.allocator());
@@ -1300,8 +1408,13 @@ fn runChain(smith: anytype, tally: ?*RefusalTally, rings: ChainRings) !Outcome {
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     defer if (tally) |t| t.add(&diag);
+    var touchable: Touchable = .{};
+    const drawn: ?*Touchable = if (rings == .circles) &touchable else null;
+    defer if (tally) |t| for (std.enums.values(Touch)) |touch| {
+        t.touches.getPtr(touch).* += touchable.touches.get(touch);
+    };
 
-    var current = (try sheet(smith, &log, &diag, rings)) orelse return .refused;
+    var current = (try sheet(smith, &log, &diag, drawn)) orelse return .refused;
     defer current.deinit();
     try expectSound(&current, &diag);
     // The chain's first sheet and the steps that made the next, for the chain moved whole
@@ -1320,7 +1433,7 @@ fn runChain(smith: anytype, tally: ?*RefusalTally, rings: ChainRings) !Outcome {
     for (0..ops) |_| {
         switch (pick(Op, smith)) {
             .boolean => {
-                var other = (try sheet(smith, &log, &diag, rings)) orelse continue;
+                var other = (try sheet(smith, &log, &diag, drawn)) orelse continue;
                 defer other.deinit();
                 const op = pick(boolean.Op, smith);
                 try log.add("  {s}\n", .{@tagName(op)});
@@ -1531,6 +1644,9 @@ const RefusalTally = struct {
     runs: usize = 0,
     codes: [std.enums.values(diagnostics.Code).len]usize = @splat(0),
     errors: [TALLIED_ERRORS]struct { name: []const u8 = "", count: usize = 0 } = @splat(.{}),
+    /// The circles the `circles` chains placed touching what they drew before, by `Touch`:
+    /// no refusal, the sweep's reach.
+    touches: std.EnumArray(Touch, usize) = .initFill(0),
 
     /// A run ended refused as the generator drew it to be (a solid below the minimum
     /// feature size, refused as an operand): a run, its refusal no rule's spread.
@@ -1584,11 +1700,11 @@ const RefusalTally = struct {
 };
 
 /// A sheet from rings of grid points, some of their edges arcs, by the even-odd rule, or
-/// null when the rings make no region (a clean refusal); with `rings_drawn` `.circles`, a
-/// ring now and then a whole circle (`circleRing`). The rings are logged, an arc as its
-/// bulge after the point it leaves (`~0.5` or `~-1`, clockwise with a trailing `c`), a
-/// circle as its centre and radius.
-fn sheet(smith: anytype, log: *Log, diag: *Diagnostics, rings_drawn: ChainRings) !?Body {
+/// null when the rings make no region (a clean refusal); with `drawn` (a `circles`
+/// chain's), a ring now and then a whole circle (`Touchable.ring`), and the polygons' sides
+/// kept in it. The rings are logged, an arc as its bulge after the point it leaves (`~0.5`
+/// or `~-1`, clockwise with a trailing `c`), a circle as its centre and radius.
+fn sheet(smith: anytype, log: *Log, diag: *Diagnostics, drawn: ?*Touchable) !?Body {
     const ring_count = smith.valueRangeAtMost(u8, 1, MAX_RINGS);
     var points: [MAX_POINTS]Vec2 = undefined;
     var ring_edges: [MAX_RINGS * MAX_POINTS]primitives.OutlineEdge = undefined;
@@ -1596,8 +1712,8 @@ fn sheet(smith: anytype, log: *Log, diag: *Diagnostics, rings_drawn: ChainRings)
     var used: usize = 0;
     try log.add("sheet of {d} rings:", .{ring_count});
     for (0..ring_count) |r| {
-        if (rings_drawn == .circles and smith.valueRangeAtMost(u8, 0, CIRCLE_ONE_IN - 1) == 0) {
-            const n = circleRing(smith, ring_edges[used..][0..4]);
+        if (drawn != null and smith.valueRangeAtMost(u8, 0, CIRCLE_ONE_IN - 1) == 0) {
+            const n = drawn.?.ring(smith, ring_edges[used..][0..4]);
             const arc = ring_edges[used].arc.?;
             try log.add(" circle about ({d}, {d}) r {d} in {d} arcs{s};", .{ arc.c[0], arc.c[1], arc.r, n, if (arc.ccw) "" else " c" });
             rings[r] = ring_edges[used .. used + n];
@@ -1624,6 +1740,7 @@ fn sheet(smith: anytype, log: *Log, diag: *Diagnostics, rings_drawn: ChainRings)
                 try log.add("~{d}{s}", .{ bulge, if (ccw) "" else "c" });
             }
             ring_edges[used + k] = edge;
+            if (drawn) |t| t.addSide(edge);
         }
         rings[r] = ring_edges[used .. used + n];
         used += n;
