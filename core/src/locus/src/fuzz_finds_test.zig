@@ -3029,6 +3029,38 @@ const KW_CASES = [_]KwCase{
     .{ .nudge_x = -2.1e-5, .refused = null },
 };
 
+/// Find ky (the M5 entry gate's review): a partial turn's two caps, planes through the axis,
+/// were one record by the angle alone when the turn lay within the angular tolerance
+/// (0.0141 rad) of 0, π or 2π and the interner's keys lay on the axis (the profile's first
+/// vertex there), and the end cap's edges, 0.02 off the start cap's plane at a radius of 2,
+/// were refused `gap_too_large`. Its profiles, stood up in the xz plane (`kyRevolved`): the
+/// square `KK_DISC_SQUARE` with a side on the axis; a triangle with a side on the axis,
+/// listed from its top on the axis (the find's); a triangle touching the axis at its first
+/// vertex, a level line from it (a cone's apex); and the ring `KK_RING_SQUARE` (its caps
+/// apart by their keys before). Each reaches a radius of 2 (`KY_RADIUS`).
+const KY_PROFILES = [_][]const Vec2{
+    &KK_DISC_SQUARE,
+    &.{ .{ 0, 1 }, .{ 0, 0 }, .{ 2, 0 } },
+    &.{ .{ 0, 0 }, .{ 2, 0 }, .{ 1, 1 } },
+    &KK_RING_SQUARE,
+};
+const KY_RADIUS: f64 = 2;
+/// The turns' places (0, π and 2π) and their distances from them, in radians, either side
+/// (2π from below alone): within the angular tolerance's 0.0141 (the find's 0.01 and
+/// 0.0141), just past it, and down to 1e-4, whose caps are 2e-4 apart at the radius, past
+/// the intersection tolerance (from 0, the wedge past it; from 2π, the gap).
+const KY_PLACES = [_]f64{ 0, std.math.pi, 2 * std.math.pi };
+const KY_DISTANCES = [_]f64{ 0.01, 0.0141, 0.0142, 1e-3, 1e-4 };
+/// Turns off a half turn by the caps' distance at `KY_RADIUS`, in zones: within
+/// the zone the caps are one plane (two half-planes of it, back to back) and made; at it to
+/// rounding refused (`at_tolerance`); just past it two planes, made.
+const KY_HALF_CASES = [_]struct { zones: f64, refused: ?diagnostics.Code }{
+    .{ .zones = 0.4, .refused = null },
+    .{ .zones = 0.8, .refused = null },
+    .{ .zones = 1, .refused = .at_tolerance },
+    .{ .zones = 1.2, .refused = null },
+};
+
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
     // overlay_test.zig's case: a region whose dents meet at a vertex a rounding above
     // y = −0.5, a sliver touching it there, and a second input whose leftmost vertex lies
@@ -13421,4 +13453,78 @@ test "Fuzz solids: a wall's edge the tolerance less D27's band beside a section'
             .refused => |code| try testing.expectEqual(case.refused, code),
         };
     }
+}
+
+/// Find ky's profile `profile` stood up in the xz plane, moved by `move` with the axis, and
+/// revolved by `angle` (as `kkTouchingRevolved`).
+fn kyRevolved(profile: []const Vec2, angle: f64, move: test_moves.Move, diag: *Diagnostics) !Body {
+    var flat = try primitives.polygon(talloc.allocator(), tol, profile, diag);
+    defer flat.deinit();
+    var stood = try transform.transform(talloc.allocator(), &flat, &move.affine.compose(&Affine.rotate(vec.X3, std.math.pi / 2.0)), .{}, diag);
+    defer stood.deinit();
+    // A mirror turns the profile's normal against the axis: the axis turns too
+    const along = move.affine.vector(vec.Z3);
+    return sweep.revolve(talloc.allocator(), &stood, move.affine.point(vec.ZERO3), if (move.mirrored) vec.neg(along) else along, angle, .{}, diag);
+}
+
+/// The volume `profile` sweeps in a full turn about the y axis of its plane, by Pappus: its
+/// area times the length of its centroid's circle (the shoelace's sums).
+fn kyFullVolume(profile: []const Vec2) f64 {
+    var moment: f64 = 0;
+    for (profile, 0..) |a, i| {
+        const b = profile[(i + 1) % profile.len];
+        moment += (a[0] * b[1] - b[0] * a[1]) * (a[0] + b[0]);
+    }
+    // The area times the centroid's x: the sum over 6, and the circle's 2π
+    return @abs(moment) / 6.0 * 2.0 * std.math.pi;
+}
+
+/// `kyRevolved` made, a valid solid that touches nothing of itself, its volume the full
+/// turn's (`full`) by the turn's share, within what moving a cap by the zone at its reach
+/// moves (the zone times the cap's area, at most `KY_RADIUS` for profiles a unit high):
+/// caps within the zone of each other's plane are one plane.
+fn expectKyMade(profile: []const Vec2, angle: f64, move: test_moves.Move, full: f64, diag: *Diagnostics) !void {
+    var solid = try kyRevolved(profile, angle, move, diag);
+    defer solid.deinit();
+    try test_helpers.expectValidAt(&solid, .global);
+    try solid_overlap.check(talloc.allocator(), &solid, .{}, diag);
+    try testing.expectApproxEqAbs(full * @abs(angle) / (2 * std.math.pi), (try mass.mass(&solid, .{}, diag)).volume, KY_RADIUS * tol.zone);
+}
+
+test "Fuzz chains: a turn within the angular tolerance of 0, a half turn or a full turn, a profile on the axis or off it, either way, is a valid solid of its share of the full turn's volume in every frame (find ky)" {
+    // The caps are one plane only within the zone over the face (`sweep.faceRadius`), not
+    // by the angle between them: by the angle, the find's turns of 0.01, π ± 0.01 and
+    // 2π − 0.01 were refused `gap_too_large` with a gap of 0.02 at a radius of 2
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KY_PROFILES, 0..) |profile, p| for (test_moves.MOVES, 0..) |move, m| {
+        const full = kyFullVolume(profile);
+        for (KY_PLACES) |place| for (KY_DISTANCES) |d| for ([_]f64{ -1, 1 }) |side| for (KK_SPLIT_SIGNS) |sign| {
+            const turn = place + side * d;
+            if (turn <= 0 or turn >= 2 * std.math.pi) continue;
+            const angle = sign * turn;
+            errdefer std.debug.print("profile {d}, move {d}, the turn {d}: {any}\n", .{ p, m, angle, diag.first() });
+            try expectKyMade(profile, angle, move, full, &diag);
+            diag.clear();
+        };
+    };
+}
+
+test "Fuzz chains: a turn a half turn off by the caps' distance within, at and past the zone at the profile's reach is made or refused at the tolerance alike, a profile on the axis or off it, in every frame (find ky)" {
+    // Within the zone, the start and end caps are two half-planes of one plane, back to
+    // back, one record; at the zone to rounding, either could be computed (D27)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KY_PROFILES, 0..) |profile, p| for (test_moves.MOVES, 0..) |move, m| {
+        const full = kyFullVolume(profile);
+        for (KY_HALF_CASES) |case| for ([_]f64{ -1, 1 }) |side| for (KK_SPLIT_SIGNS) |sign| {
+            const angle = sign * (std.math.pi + side * std.math.asin(case.zones * tol.zone / KY_RADIUS));
+            errdefer std.debug.print("profile {d}, move {d}, {d} zones, the turn {d}: {any}\n", .{ p, m, case.zones, angle, diag.first() });
+            if (case.refused) |code| {
+                try testing.expectError(error.Degenerate, kyRevolved(profile, angle, move, &diag));
+                try testing.expectEqual(code, diag.findings.items[diag.findings.items.len - 1].code);
+            } else try expectKyMade(profile, angle, move, full, &diag);
+            diag.clear();
+        };
+    };
 }

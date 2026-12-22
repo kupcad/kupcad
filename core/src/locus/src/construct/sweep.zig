@@ -391,10 +391,18 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
             if (!turn.full) {
                 const start = Affine.rotate(z, turn.start);
                 const end = Affine.rotate(z, turn.end);
-                // The profile's plane turned to each end, a half-plane through the axis
-                // no other comes near
-                const start_cap = try b.facingPlane(Frame.init(origin, start.vector(frame.r_dir), start.vector(frame.normal)), &.{});
-                const end_cap = try b.facingPlane(Frame.init(origin, end.vector(frame.r_dir), vec.neg(end.vector(frame.normal))), &.{});
+                // The profile's plane turned to each end, a half-plane through the axis,
+                // asked with its reach there: the point of the half-plane at the face's
+                // largest radius, whose height over another plane through the axis is the
+                // most any point of the face has (the radius times the sine of the angle
+                // between them). Two caps are one plane only within the zone over the
+                // face, never by the angle alone: a turn within 0.0141 rad of 0, π or 2π
+                // had its caps within the angular tolerance, one record wherever the
+                // interner's keys lay on the axis, and its end cap's edges 0.02 off the
+                // start cap's plane at a radius of 2 were refused (find ky)
+                const radius = try faceRadius(sheet, f, frame, diag);
+                const start_cap = try b.facingPlane(Frame.init(origin, start.vector(frame.r_dir), start.vector(frame.normal)), &.{vec.addScaled(origin, start.vector(frame.r_dir), radius)});
+                const end_cap = try b.facingPlane(Frame.init(origin, end.vector(frame.r_dir), vec.neg(end.vector(frame.normal))), &.{vec.addScaled(origin, end.vector(frame.r_dir), radius)});
                 caps = .{ .start = start_cap.surface, .start_same = start_cap.same_sense, .end = end_cap.surface, .end_same = end_cap.same_sense };
             }
             var face_loops = traverse.Loops.init(sheet, f);
@@ -704,12 +712,36 @@ fn profileReach(sheet: *const Body, frame: ProfileFrame) Reach {
     for (sheet.edges.items) |e| {
         if (e.flags.tombstone or e.curve.kind == .line) continue;
         const curve = sheet.geometry.curve(e.curve);
-        const along = curve_surface.heights(curve, e.t0, e.t1, radial);
-        reach.radius = @max(reach.radius, -along.least, along.greatest);
+        reach.radius = @max(reach.radius, curveReach(curve, e.t0, e.t1, radial));
         const box = curve.bounds(e.t0, e.t1);
         reach.scale = @max(reach.scale, canonical.magnitude(&.{ box.min, box.max }));
     }
     return reach;
+}
+
+/// An edge's greatest distance from the axis, by `curve_surface.heights` over the plane
+/// through the axis square to the radial direction (`ProfileFrame.radial`): an arc's ends
+/// and turns, the frame's own measure (`profileReach`).
+fn curveReach(curve: curves.Curve, t0: f64, t1: f64, radial: curve_surface.Plane) f64 {
+    const along = curve_surface.heights(curve, t0, t1, radial);
+    return @max(-along.least, along.greatest);
+}
+
+/// Sheet face `f`'s largest distance from the axis, over its vertices and its edges that
+/// are not lines (`curveReach`), as `profileReach` measures the profile's.
+fn faceRadius(sheet: *const Body, f: types.FaceIndex, frame: ProfileFrame, diag: *Diagnostics) Error!f64 {
+    const radial = frame.radial();
+    var radius: f64 = 0;
+    var loops = traverse.Loops.init(sheet, f);
+    while (loops.next() catch return corrupt(diag)) |l| {
+        var it = traverse.Coedges.init(sheet, l);
+        while (it.next() catch return corrupt(diag)) |c| {
+            radius = @max(radius, @abs(frame.place(sheet.geometry.point(sheet.vertex(sheet.coedgeStart(c)).point)).radius));
+            const edge = sheet.edge(sheet.coedge(c).edge);
+            if (edge.curve.kind != .line) radius = @max(radius, curveReach(sheet.geometry.curve(edge.curve), edge.t0, edge.t1, radial));
+        }
+    }
+    return radius;
 }
 
 /// A face's outward normal: its plane's normal by its sense (the sheet's loops run
