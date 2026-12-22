@@ -154,11 +154,13 @@ const CIRCLE_ONE_IN: u8 = 3;
 /// touch in about one chain in three hundred (the review of 88967d3c).
 const TOUCH_ONE_IN: u8 = 2;
 /// The circles and polygon sides a `circles` chain keeps for a later circle to touch, at
-/// most (the rest are drawn but not kept), and the sides it keeps of one sheet at most (so
-/// a later operand's sides are kept too, the first sheet's not filling the list).
+/// most (the rest are drawn but not kept).
 const TOUCHABLE_MOST = 16;
+/// The polygon sides a `circles` chain keeps of one sheet, at most: a later operand's
+/// sides are kept too, the first sheet's not filling the list.
 const TOUCHABLE_SIDES_PER_SHEET = 4;
-/// Circles drawn in the playback test before one takes a touch of a circle, at most.
+/// Circles chains the playback test records before one takes a touch of a circle (outside
+/// or inside it) and reaches its checks, at most.
 const PLAYBACK_TOUCH_TRIES = 200;
 /// The directions a circle is placed along from the circle it touches.
 const TOUCH_AXES = [_]Vec2{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } };
@@ -808,30 +810,48 @@ test "Fuzz replay: a recorded run plays back draw for draw, a chain, a curve, an
             try testing.expectEqualSlices(i64, first.draws.items, again.draws.items);
         }
     }
-    // A line read as the test reads a file's, each kind of chain ending as it did on its
-    // draws exactly (a line run as the other kind takes other draws, fewer or more); the
-    // circles line one that placed a circle touching another, outside or inside it
-    for ([_]ChainRings{ .polygons, .circles }) |rings| {
+    // A line of every kind read as the test reads a file's (`replayed`), ending as its run
+    // did on its draws exactly, so a wrong arm of `replayed` fails (a chain line run as a
+    // circles chain takes other draws, fewer or more); the circles line one that placed a
+    // circle touching another, outside or inside it, in a chain that reached its checks
+    for (std.enums.values(ReplayKind)) |kind| {
         var line: std.ArrayList(u8) = .empty;
         defer line.deinit(talloc.allocator());
         var recorded: Recording(*RandomSource) = .{ .inner = &source };
         defer recorded.deinit();
-        var outcome = try runChain(&recorded, null, rings);
-        if (rings == .circles) for (0..PLAYBACK_TOUCH_TRIES + 1) |tries| {
-            try testing.expect(tries < PLAYBACK_TOUCH_TRIES);
+        const outcome = for (0..PLAYBACK_TOUCH_TRIES) |_| {
             var tally: RefusalTally = .{};
             recorded.draws.clearRetainingCapacity();
-            outcome = try runChain(&recorded, &tally, rings);
-            if (tally.touches.get(.outside) + tally.touches.get(.inside) > 0) break;
+            const ended = try recordKind(&recorded, kind, &tally);
+            if (kind != .circles or tally.touches.get(.outside) + tally.touches.get(.inside) > 0) break ended;
+        } else {
+            std.debug.print("no outside or inside touch in {d} circles chains\n", .{PLAYBACK_TOUCH_TRIES});
+            return error.TestUnexpectedResult;
         };
-        try line.appendSlice(talloc.allocator(), @tagName(rings.kind()));
+        try line.appendSlice(talloc.allocator(), @tagName(kind));
         for (recorded.draws.items) |v| try line.print(talloc.allocator(), " {d}", .{v});
+        errdefer std.debug.print("the line that played back otherwise: {s}\n", .{line.items});
         const again = try replayed(line.items);
         try testing.expectEqual(outcome, again.outcome);
         try testing.expectEqual(recorded.draws.items.len, again.draws);
     }
     try testing.expectError(error.InvalidReplay, replayLine("ball 1 2 3"));
     try testing.expectError(error.InvalidReplay, replayLine("chain 1 x"));
+}
+
+/// A run of `kind` from `source`, its refusals and touches into `tally`: the playback
+/// test's own calls, apart from `replayed`'s, so a wrong arm there differs from them.
+fn recordKind(source: anytype, kind: ReplayKind, tally: *RefusalTally) !Outcome {
+    return switch (kind) {
+        .chain => try runChain(source, tally, .polygons),
+        .circles => try runChain(source, tally, .circles),
+        .chords => checked: {
+            try checkFreeFormChords(source);
+            break :checked .checked;
+        },
+        .overlay => try runArrangement(source, tally),
+        .solids => try runSolids(source, tally),
+    };
 }
 
 test "fuzz: the overlay labels any generated arrangement by each input's own area" {
@@ -1377,18 +1397,27 @@ const Touchable = struct {
     sides: [TOUCHABLE_MOST][2]Vec2 = undefined,
     side_count: usize = 0,
     sheet_sides: usize = 0,
+    /// The circles and sides kept when the last sheet was made: a sheet refused leaves
+    /// none of its rings to touch.
+    made_circles: usize = 0,
+    made_sides: usize = 0,
     drawing: std.EnumArray(Touch, usize) = .initFill(0),
     touches: std.EnumArray(Touch, usize) = .initFill(0),
 
-    /// A sheet's rings begin.
+    /// A sheet's rings begin: the rings of a sheet before it that was refused are dropped,
+    /// so a circle touches only rings of sheets made.
     fn beginSheet(self: *Touchable) void {
+        self.circle_count = self.made_circles;
+        self.side_count = self.made_sides;
         self.sheet_sides = 0;
         self.drawing = .initFill(0);
     }
 
-    /// The sheet was made: its touches count.
+    /// The sheet was made: its touches count, and its rings stay to be touched.
     fn sheetMade(self: *Touchable) void {
         for (std.enums.values(Touch)) |touch| self.touches.getPtr(touch).* += self.drawing.get(touch);
+        self.made_circles = self.circle_count;
+        self.made_sides = self.side_count;
     }
 
     /// A whole circle into `out`: one in `TOUCH_ONE_IN`, once there is something to touch,
