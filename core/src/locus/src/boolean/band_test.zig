@@ -162,15 +162,19 @@ const KINK = [_]Vec3{
     .{ 4, 2, 2 },
 };
 /// How far under the zone across each thin face is sliced where its trace, rise and all,
-/// is within the zone in every frame (dropped; in place the switch lies at 8e-15 to
-/// 9e-15, so the first is 6e-15 clear of it): the open ends twice that under the
+/// is within the zone in every frame (dropped): the open ends twice that under the
 /// intersection tolerance, 3e-14 to 5e-14, within D27's band at the section's size (64
-/// ulps of 4: 5.7e-14).
+/// ulps of 4: 5.7e-14). In place the traces' switch (`samePoint`) lies at 8e-15 to
+/// 8.5e-15; these and `KINK_KEPT` keep at least 6e-15 clear of it on either side.
 const KINK_UNDERS = [_]f64{ 1.5e-14, 2e-14, 2.5e-14 };
 /// How far under the zone across each thin face is sliced where its trace is past the zone
 /// by its rise in place (kept): the overlay's limit instead, the neighbours' curves the
 /// zone apart. Far out the coordinates' rounding drops the traces whatever these are.
-const KINK_KEPT = [_]f64{ 0, 5e-15 };
+const KINK_KEPT = [_]f64{ 0, 2e-15 };
+/// The section's overlay refusal of two curves the zone apart to rounding, as
+/// `section.overlayError` labels it (a literal there): the overlay's band refusal, which
+/// reports no measure.
+const SECTION_OVERLAY_LABEL = "two curves of a section the zone apart to within rounding, touching or not,";
 
 /// The box and the regular tetrahedron of the test of crossings as steep merged as a set
 /// (`pave.Filler.ballsOf`): the apex `BALLS_LIFT` over the box's top, its base `BALLS_DEPTH`
@@ -445,13 +449,21 @@ fn placed(body: *const Body, m: usize) !Body {
 /// The kink hull `body` (`KINK`) sliced at `height` under every move of `FRAMES`: refused
 /// `at_tolerance` in every frame by one of the two band refusals it can reach, the
 /// outline's (`section.closedOutline`: threshold the frame's intersection tolerance, the
-/// ends' distance within its band at the section's size) or the overlay's (the neighbours'
-/// curves the zone apart, threshold 0); for `.outline` the outline's in every frame, for
-/// `.either` the overlay's in place. Every frame's outcome is printed before the test fails.
+/// ends' distance within its band at the section's size, and far out past the band in
+/// place, so the refusal there rests on the band growing with the size) or the overlay's
+/// (`SECTION_OVERLAY_LABEL`, threshold 0). For `.outline` the outline's in every frame; for
+/// `.either` the overlay's in place, and in an exact move (a mirror, a scale by a power of
+/// two) the same one as its base, only a turned or moved frame taking either. Every
+/// frame's outcome is printed before the test fails.
 fn expectKinkRefused(body: *const Body, height: f64, want: KinkRefusal) !void {
     var outcomes: [FRAMES.len]Outcome = undefined;
+    var outlines: [FRAMES.len]bool = undefined;
     var differing: usize = 0;
-    for (FRAMES, &outcomes, 0..) |move, *got, m| {
+    // The band in place: the section's size, the points' and the plane's largest coordinate
+    var in_place_scale = @abs(height);
+    for (KINK) |p| in_place_scale = @max(in_place_scale, canonical.magnitude(&.{p}));
+    const in_place_band = canonical.Comparison.distance(0, tol.xsect, in_place_scale).band;
+    for (FRAMES, &outcomes, &outlines, 0..) |move, *got, *outline, m| {
         var moved = try placed(body, m);
         defer moved.deinit();
         var diag = Diagnostics.init(talloc.allocator());
@@ -469,11 +481,13 @@ fn expectKinkRefused(body: *const Body, height: f64, want: KinkRefusal) !void {
         var scale = @abs(z);
         for (KINK) |p| scale = @max(scale, canonical.magnitude(&.{move.affine.point(p)}));
         const xsect = move.tolerance(tol).xsect;
-        const outline = got.threshold == xsect and @abs(got.measured - xsect) <= canonical.Comparison.distance(0, xsect, scale).band;
-        const overlay = got.threshold == 0;
+        const off = @abs(got.measured - xsect);
+        const far = move.base == test_moves.FAR_BASE;
+        outline.* = got.threshold == xsect and off <= canonical.Comparison.distance(0, xsect, scale).band and (!far or off > in_place_band);
+        const overlay = got.threshold == 0 and std.mem.eql(u8, got.label, SECTION_OVERLAY_LABEL);
         const allowed = switch (want) {
-            .outline => outline,
-            .either => if (m == 0) overlay else outline or overlay,
+            .outline => outline.*,
+            .either => if (m == 0) overlay else if (move.exact() and move.base != m) outline.* == outlines[move.base] and (outline.* or overlay) else outline.* or overlay,
         };
         if (got.code != .at_tolerance or !allowed) differing += 1;
     }
@@ -897,8 +911,8 @@ test "band: a section's outline left open by two faces each within the zone acro
     // piece (`Section.piece`, by `Tolerance.samePoint`: a plain limit at the zone with no
     // band of its own), so the hull's two thin faces leave their neighbours' pieces ending
     // twice that apart, the outline's limit to rounding. Read exactly, the ends are nearer
-    // than the tolerance in every frame but far out (`below_feature_size`); far out the
-    // coordinates' rounding (8e-11 in the ends' distance) decides. Sliced where the faces'
+    // than the tolerance in every frame near the origin (`below_feature_size`); far out
+    // the coordinates' rounding (8e-11 in the ends' distance) could put them either side. Sliced where the faces'
     // traces are the zone to rounding (`samePoint`'s limit), the traces are kept in place,
     // turned, mirrored and scaled, and the overlay refuses the neighbours' curves the zone
     // apart; far out the coordinates' rounding (8e-11) drops them whatever the slice, and
