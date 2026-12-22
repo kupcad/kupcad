@@ -55,9 +55,9 @@ const KQ_AXES = [_]Vec3{ vec.X3, vec.Y3 };
 const KQ_MIRRORS = [_]Vec3{ .{ 0, 0, 0 }, vec.X3, vec.Z3 };
 const DR_PLATE = .{ .size = Vec3{ 50, 50, 1 }, .lo = Vec3{ 52, 52, 2 }, .nudge = Vec3{ -1e-5, -5e-6, -1e-5 } };
 const DR_BLOCK = .{ .size = Vec3{ 50, 50, 3 }, .lo = Vec3{ 52, 2, 1 }, .turn = 1e-6, .nudge = Vec3{ 0, -5e-6, -2e-3 } };
-const DR_FINS = [_]struct { nudge: f64, refused: bool }{
+const DR_FINS = [_]struct { nudge: f64, refused: bool, by_transform: bool = false }{
     .{ .nudge = 1.999999855049282e-5, .refused = true },
-    .{ .nudge = 1.99999e-5, .refused = true },
+    .{ .nudge = 1.99999e-5, .refused = true, .by_transform = true },
     .{ .nudge = 1.5e-5, .refused = false },
     .{ .nudge = 1e-5, .refused = false },
 };
@@ -1542,8 +1542,11 @@ test "boolean: a fin the intersection tolerance thick, moved far, is refused at 
     // faces in one plane, back to back, covering a region, which the overlap rules called
     // invalid (`faces_intersect`), then a pinch (`overlap.backToBack`). The fin's far edge
     // is the tolerance from the side's plane to rounding there, and the rules refuse it,
-    // `at_tolerance` (`planar_faces.onPlaneOf`; finds dt, dy). The block nudged so the fin
-    // is thicker stays sound moved; mirrored alone the fin is as placed
+    // `at_tolerance` (`planar_faces.onPlaneOf`; finds dt, dy). The block nudged 1.99999e-5
+    // leaves a fin edge 2.0000045e-5 long, the minimum feature size to rounding far out:
+    // the transform's checker refuses it there first (`at_tolerance`, the edge-length rule a
+    // verdict since find ky's review; `by_transform`). The block nudged so the fin is
+    // thicker stays sound moved; mirrored alone the fin is as placed
     var plate = try fuzzPlaced(tol, DR_PLATE.size, DR_PLATE.lo, vec.Z3, 0, .{ 0, 0, 0 }, DR_PLATE.nudge);
     defer plate.deinit();
     const whole = mat.Affine.translate(DR_SHIFT).compose(&mat.Affine.rotate(vec.normalized(DR_AXIS).?, DR_TURN));
@@ -1557,6 +1560,11 @@ test "boolean: a fin the intersection tolerance thick, moved far, is refused at 
         for ([_]mat.Affine{ mirror, whole, whole.compose(&mirror) }, [_]bool{ false, fin.refused, fin.refused }) |move, refused| {
             var diag = Diagnostics.init(talloc.allocator());
             defer diag.deinit();
+            if (refused and fin.by_transform) {
+                try testing.expectError(error.Degenerate, transform.transform(talloc.allocator(), &d, &move, .{}, &diag));
+                try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
+                continue;
+            }
             var placed = try transform.transform(talloc.allocator(), &d, &move, .{}, &diag);
             defer placed.deinit();
             if (!refused) {

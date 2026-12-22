@@ -95,7 +95,7 @@ const RESULT_CHECKS = [_]Code{
     .gap_order,                 .gap_too_large,             .edge_off_surface,          .pcurve_off_edge,
     .pcurve_outside_box,        .pcurves_disjoint,          .uv_box_outside_domain,     .uv_box_wraps,
     .loop_winding,              .shell_inside_out,          .vertices_too_close,        .sliver_face,
-    .hole_outside_outer,
+    .hole_outside_outer,        .at_tolerance,
 };
 /// The checker's failures its malformed cases do not break, and the checker's test that
 /// does (topology/check_test.zig).

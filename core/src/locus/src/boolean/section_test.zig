@@ -787,9 +787,11 @@ test "slice: a side face two zones wide (a tab's end) bounds the section at ever
     // bottom (there the bottom edges bound it). A piece between two of the points where a
     // face's boundary meets the plane is in the face or out of it whole: decided by the
     // face's loops. A tab exactly the intersection tolerance wide (two zones) to rounding is
-    // refused when extruded, the rules the sweep runs on what it made asking whether its
-    // end face's middle is within reach of a wall's edge, at the reach to rounding
-    // (`at_tolerance`, Option A, D27); a tab a hair wider is made and sliced
+    // refused (`at_tolerance`, D27): as a sheet, its end edge the minimum feature size long
+    // to rounding (the checker's edge-length rule, a verdict since find ky's review), and
+    // when extruded, the rules the sweep runs on what it made asking whether its end face's
+    // middle is within reach of a wall's edge (Option A); a tab a hair wider is made and
+    // sliced
     var made: usize = 0;
     for (TAB_LINES) |lines| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("tab between {d} and {d}, quarter turns {d}, mirrored {}\n", .{ lines[0], lines[1], quarter, mirrored });
@@ -800,7 +802,11 @@ test "slice: a side face two zones wide (a tab's end) bounds the section at ever
         var points: [drawn.len]Vec2 = undefined;
         // Mirrored, the outline taken backwards, so it runs counter-clockwise still
         for (drawn, 0..) |p, i| points[if (mirrored) drawn.len - 1 - i else i] = quarterTurned(p, quarter, mirrored);
-        var sheet = try primitives.polygon(talloc.allocator(), tol, &points, &diag);
+        var sheet = primitives.polygon(talloc.allocator(), tol, &points, &diag) catch |e| {
+            if (e != error.Degenerate or diag.first().?.code != .at_tolerance) return e;
+            try testing.expect(@abs(@abs(lines[1] - lines[0]) - tol.xsect) < 1e-12);
+            continue;
+        };
         defer sheet.deinit();
         const want = try areaOf(&sheet);
         var solid = sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, TAB_EXTRUSION }, .{}, &diag) catch |e| {

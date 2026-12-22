@@ -517,7 +517,8 @@ fn validAt(allocator: std.mem.Allocator, operand: *const Body, tol: Tolerance, k
 /// intersection tolerance distinct, and a cut just past it from an edge leaves faces of an
 /// inradius under the zone (0.41 of the distance at a right angle). So is an edge too short
 /// (`edge_too_short`) among `slivers`, the edges simplification kept because collapsing
-/// them would leave a face a sliver (`simplify.recordSlivers`; `TooSmallEdge`, find ko).
+/// them would leave a face a sliver (`simplify.recordSlivers`; `TooSmallEdge`, find ko),
+/// or that long to rounding (`at_tolerance`, `Degenerate`).
 /// Only when such sizes are all the checker finds, so no fault is named as one. Of the
 /// checker's failures, which come in the result's storage order, the first by
 /// `Code.outranks` is reported (`diagnostics.Refusals`, architecture §4.1): a fault before
@@ -534,6 +535,8 @@ pub fn refuseInvalid(allocator: std.mem.Allocator, body: *const Body, level: che
         const err: Error = switch (g.code) {
             .sliver_face => error.Degenerate,
             .edge_too_short => if (g.entity.kind == .edge and std.mem.indexOfScalar(u32, slivers, g.entity.index) != null) error.TooSmallEdge else error.NotValid,
+            // Such an edge the minimum feature long to rounding (the rule's band, D27)
+            .at_tolerance => if (g.entity.kind == .edge and std.mem.indexOfScalar(u32, slivers, g.entity.index) != null) error.Degenerate else error.NotValid,
             else => error.NotValid,
         };
         if ((err != error.NotValid) == by_design) refusals.add(err, g);

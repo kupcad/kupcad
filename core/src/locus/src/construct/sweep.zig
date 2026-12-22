@@ -54,8 +54,22 @@ pub fn extrude(allocator: std.mem.Allocator, sheet: *const Body, direction: Vec3
     if (sheet.kind != .sheet or sheet.isEmpty()) return diag.fail(error.InvalidInput, .{ .code = .empty_input, .label = "the profile: a sheet" });
     const tol = options.tolerance orelse sheet.tol;
     const height = vec.length(direction);
-    // As long as the shortest edge the checker allows: an upright edge is the height long
-    if (!(height > check.shortest(tol))) return diag.fail(error.InvalidInput, .{ .code = .not_positive, .entity = .{ .kind = .argument }, .label = "the height", .measured = height, .threshold = check.shortest(tol) });
+    // As long as the shortest edge the checker allows (`check.lengthVerdict`): an upright
+    // edge is the height long, between a vertex of the sheet and its copy, and at the size
+    // of the largest such pair. By the plain comparison, a height the minimum feature long
+    // to rounding was refused `not_positive` below it and `at_tolerance` by the checker
+    // above it, by the placement's rounding (find ky's review)
+    var scale = canonical.magnitude(&.{direction});
+    for (sheet.vertices.items) |v| {
+        if (v.tombstone) continue;
+        const p = sheet.geometry.point(v.point);
+        scale = @max(scale, canonical.magnitude(&.{ p, vec.add(p, direction) }));
+    }
+    switch (check.lengthVerdict(height, scale, tol)) {
+        .same => return diag.fail(error.InvalidInput, .{ .code = .not_positive, .entity = .{ .kind = .argument }, .label = "the height", .measured = height, .threshold = check.shortest(tol) }),
+        .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .{ .kind = .argument }, .label = "the height, the minimum feature size to rounding: an edge that long too short or not, either could be computed", .measured = c.measured, .threshold = c.limit }),
+        .apart => {},
+    }
     const d_hat = vec.scale(direction, 1.0 / height);
 
     // Sized first: the sheet's loops and coedges, each a cap loop pair and a side face

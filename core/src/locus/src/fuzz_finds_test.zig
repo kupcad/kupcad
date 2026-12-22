@@ -2102,23 +2102,21 @@ const JG_REACH: f64 = 1;
 
 /// Find jj (the locus session on 66ff8931, run 83393), as the chain fuzzer drew it: a sheet
 /// of the two rings `JJ_RINGS` grown `JJ_GROW` with bevels (miter `JJ_MITER`), then hulled.
-/// The grown sheet's arc about (3, 3) ends at its vertex `JJ_VERTEX`, which the weld put
-/// 8.906e-6 inside the circle; the bevel's end `JJ_BEVEL` after it lies 4.571e-6 above that
-/// vertex along the arc's end direction and 4.335e-6 under the circle's point there,
-/// `JJ_END`. The hull ended the arc at the vertex, then ran to the bevel's end: a right turn
-/// of 10.4°, not convex. Its area is `JJ_AREA`, its corner the arc's own end.
+/// The grown sheet's arc about (3, 3) ended at its vertex (0, 5.00002), which the weld put
+/// 8.906e-6 inside the circle; the bevel's end after it lay 4.571e-6 above that vertex
+/// along the arc's end direction and 4.335e-6 under the circle's point there. The hull
+/// ended the arc at the vertex, then ran to the bevel's end: a right turn of 10.4°, not
+/// convex; fixed, its corner the arc's own end. Since find ky's review the sheet grown
+/// `JJ_GROW` is refused at the tolerance: an edge of it 2.9e-18 longer than the minimum
+/// feature size (the checker's edge-length rule, a verdict, D27). The hull is taken of the
+/// rings grown `JJ_NEAR_GROW`, clear of that band.
 const JJ_RINGS = [_][]const IgPoint{
     &.{ .{ .p = .{ 2, 5 } }, .{ .p = .{ 0, 5 }, .bulge = -1 }, .{ .p = .{ 5, 6 } }, .{ .p = .{ 0, 5 } }, .{ .p = .{ 2, 0 } } },
     &.{ .{ .p = .{ 2, 0 } }, .{ .p = .{ 3, 2 }, .bulge = -0.5, .ccw = true }, .{ .p = .{ 4, 2 }, .bulge = -0.5, .ccw = true }, .{ .p = .{ 0, 3 } }, .{ .p = .{ 2, 4 }, .bulge = -1 } },
 };
 const JJ_GROW: f64 = 2e-5;
+const JJ_NEAR_GROW: f64 = 2.1e-5;
 const JJ_MITER: f64 = 1e15;
-const JJ_VERTEX: Vec2 = .{ 0, 5.00002 };
-const JJ_BEVEL: Vec2 = .{ -1.760526985219e-5, 5.000001833095199 };
-const JJ_END: Vec2 = .{ -7.41018190231e-6, 5.00002494017067 };
-const JJ_AREA: f64 = 23.491391507952727;
-/// How near the hull's corner lies to `JJ_END`: the rounding of a point at 5.
-const JJ_CORNER_CLOSE: f64 = 1e-12;
 /// Find jk (the locus session), as the chain fuzzer drew it: the ring `JK_RING` grown
 /// `JK_GROW` with mitres limited to `JK_MITER` (bevels), then hulled. The grown sheet's
 /// corner `JK_CORNER` lies 2.084e-6 outside the circle of the arc about `JK_CENTRE` and
@@ -3090,6 +3088,24 @@ const KY_SLOT_CASES = [_]struct { tolerances: f64, nudge: f64 = 0, refused: ?dia
     .{ .tolerances = 1.1, .refused = null },
     .{ .tolerances = 1.5, .refused = null },
     .{ .tolerances = 3, .refused = null },
+};
+
+/// The checker's edge-length rule as a verdict (find ky's review): an edge the minimum
+/// feature size (the intersection tolerance) long, by a turn of the ring
+/// `KY_EDGE_RING`, whose inner arcs at radius 1 are the turn long, and by an extrusion of
+/// the unit square `KY_EDGE_SQUARE`, whose sides are its height long; the length in
+/// tolerances, a nudge within D27's band, and what the checker refuses (null: made; an
+/// extrusion's height within it is refused as its argument first, `not_positive`).
+const KY_EDGE_RING = [_]Vec2{ .{ 1, 0 }, .{ 3, 0 }, .{ 3, 1 }, .{ 1, 1 } };
+const KY_EDGE_SQUARE = [_]Vec2{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } };
+const KY_EDGE_CASES = [_]struct { tolerances: f64, nudge: f64 = 0, refused: ?diagnostics.Code }{
+    .{ .tolerances = 0.75, .refused = .edge_too_short },
+    .{ .tolerances = 0.9, .refused = .edge_too_short },
+    .{ .tolerances = 1, .nudge = -5e-15, .refused = .at_tolerance },
+    .{ .tolerances = 1, .refused = .at_tolerance },
+    .{ .tolerances = 1, .nudge = 5e-15, .refused = .at_tolerance },
+    .{ .tolerances = 1.5, .refused = null },
+    .{ .tolerances = 2, .refused = null },
 };
 
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
@@ -10036,39 +10052,35 @@ fn nearestVertex(body: *const Body, p: Vec2) f64 {
     return nearest;
 }
 
-test "Fuzz chains: an arc whose vertex the weld put inside its circle ends at its own end on the circle, so a bevel's end between them along the arc's end direction leaves the hull convex (find jj)" {
-    // The grown sheet's arc about (3, 3) ended at its vertex, 8.9e-6 inside the circle, and
-    // the bevel's end after it lay 4.6e-6 above that vertex along the arc's end direction,
-    // under the circle: the walk held the circle's height to the arc's end and took the
-    // bevel's end just past it, the outline ended the arc at the vertex, and the hull turned
-    // right there by 10.4°. The arc's own end is an element of the walk (`Walk.addEnds`):
-    // the hull's corner, the walk on from it to the bevel's end and the arc about
-    // (2.25, 3.5); the bevel's end is 9.3e-6 off the line between them, one straight run
-    // of the build (D28's fourth exception), within the zone of the hull
+test "Fuzz chains: an arc whose vertex the weld put inside its circle, grown by the find's distance, is refused at the tolerance, and grown a little more its hull is convex (find jj)" {
+    // The find: the grown sheet's arc about (3, 3) ended at its vertex, 8.9e-6 inside the
+    // circle at (0, 5.00002), and the bevel's end after it lay 4.6e-6 above that vertex along
+    // the arc's end direction, under the circle: the hull turned right there by 10.4°. The
+    // arc's own end is an element of the walk (`Walk.addEnds`), and the hull was convex.
+    // Grown by the find's distance, the sheet has an edge 2.000000000002868e-5 long, 2.9e-18
+    // over the minimum feature size: at it to rounding, refused (`at_tolerance`, D27; the
+    // checker's edge-length rule a verdict since find ky's review). Grown `JJ_NEAR_GROW`,
+    // clear of that band, the sheet is made and its hull convex, twice over
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var sheet = try ringsSheet(&JJ_RINGS, &diag);
     defer sheet.deinit();
-    var grown = try offset.offset(talloc.allocator(), &sheet, JJ_GROW, .bevel, JJ_MITER, .{}, &diag);
+    try testing.expectError(error.Degenerate, offset.offset(talloc.allocator(), &sheet, JJ_GROW, .bevel, JJ_MITER, .{}, &diag));
+    try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
+    diag.clear();
+    var grown = try offset.offset(talloc.allocator(), &sheet, JJ_NEAR_GROW, .bevel, JJ_MITER, .{}, &diag);
     defer grown.deinit();
     try expectSound(&grown, &diag);
-    try testing.expect(nearestVertex(&grown, JJ_VERTEX) <= JJ_CORNER_CLOSE);
-    try testing.expect(nearestVertex(&grown, JJ_BEVEL) <= JJ_CORNER_CLOSE);
     var h = try sketch_hull.hull(talloc.allocator(), &.{&grown}, .{}, &diag);
     defer h.deinit();
     try expectSound(&h, &diag);
     try testing.expect(try query.isConvex(&h, &diag));
-    try testing.expectApproxEqAbs(JJ_AREA, try areaOf(&h), IXY_AREA_CLOSE);
-    try testing.expect(nearestVertex(&h, JJ_END) <= JJ_CORNER_CLOSE);
-    try testing.expect(nearestVertex(&h, JJ_BEVEL) > tol.zone);
-    try testing.expect(try query.contains(&h, JJ_BEVEL, tol.zone, &diag));
-    try testing.expect(try query.contains(&h, JJ_VERTEX, 0, &diag));
     var again = try sketch_hull.hull(talloc.allocator(), &.{&h}, .{}, &diag);
     defer again.deinit();
     try testing.expect(try query.isConvex(&again, &diag));
-    try testing.expectApproxEqAbs(JJ_AREA, try areaOf(&again), IXY_AREA_CLOSE);
+    try testing.expectApproxEqAbs(try areaOf(&h), try areaOf(&again), IXY_AREA_CLOSE);
 }
 
 test "Fuzz chains: a vertex ending one chain of a circle's arcs, outside the circle by a rounding, takes its tangent to the circle's next chain, and the hull is convex (find kd)" {
@@ -13586,5 +13598,39 @@ test "Fuzz chains: a turn near 0 or near the full turn whose wedge or slot is wi
             }
             diag.clear();
         };
+    };
+}
+
+/// `KY_EDGE_SQUARE` moved by `move` and extruded by `height` along its moved normal.
+fn kyExtruded(height: f64, move: test_moves.Move, diag: *Diagnostics) !Body {
+    var flat = try primitives.polygon(talloc.allocator(), tol, &KY_EDGE_SQUARE, diag);
+    defer flat.deinit();
+    var moved = try transform.transform(talloc.allocator(), &flat, &move.affine, .{}, diag);
+    defer moved.deinit();
+    return sweep.extrude(talloc.allocator(), &moved, move.affine.vector(.{ 0, 0, height }), .{}, diag);
+}
+
+test "Fuzz chains: an edge within, at or past the minimum feature size, a turn's inner arc or an extrusion's side, is refused too short, at the tolerance or made alike in every frame (find ky's review)" {
+    // The checker's rule a plain comparison, a ring turned 2e-5 (its inner arcs 6.8e-18
+    // under the tolerance) was refused `edge_too_short` in place and `at_tolerance` by
+    // another rule 3e5 out, where the rounding made them longer
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (test_moves.MOVES, 0..) |move, m| for (KY_EDGE_CASES) |case| for ([_]bool{ false, true }) |by_turn| {
+        const length = case.tolerances * tol.xsect + case.nudge;
+        errdefer std.debug.print("move {d}, {d} tolerances nudged {e}, by turn {}: {any}\n", .{ m, case.tolerances, case.nudge, by_turn, diag.first() });
+        const made = if (by_turn) kyRevolved(&KY_EDGE_RING, length, move, &diag) else kyExtruded(length, move, &diag);
+        // An extrusion asks its height first: one too short is the argument's fault
+        const too_short_height = !by_turn and case.refused == .edge_too_short;
+        if (case.refused) |code| {
+            try testing.expectError(if (too_short_height) error.InvalidInput else error.Degenerate, made);
+            try testing.expectEqual(if (too_short_height) .not_positive else code, diag.findings.items[diag.findings.items.len - 1].code);
+        } else {
+            var solid = try made;
+            defer solid.deinit();
+            try test_helpers.expectValidAt(&solid, .global);
+            try solid_overlap.check(talloc.allocator(), &solid, .{}, &diag);
+        }
+        diag.clear();
     };
 }
