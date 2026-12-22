@@ -406,6 +406,7 @@ pub const GC = struct {
         ptr.included_modules = .empty;
         ptr.instance_layout = .empty;
         ptr.is_value_class = false;
+        ptr.is_data = false;
         return ptr;
     }
 

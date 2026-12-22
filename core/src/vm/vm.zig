@@ -99,6 +99,9 @@ pub const BuiltinClass = enum {
     workplane,
     vector,
     transform,
+    /// Data, the class `Data.define` makes record classes under. No value is of this kind:
+    /// a record is an instance of the class made.
+    data,
 
     /// The kind of `val`; null for an instance of a script's class, or a value no script
     /// holds (an upvalue).
@@ -160,6 +163,7 @@ pub const BuiltinClass = enum {
             .workplane => "Workplane",
             .vector => "Vector",
             .transform => "Transform",
+            .data => "Data",
         };
     }
 };
@@ -1013,6 +1017,7 @@ pub const VM = struct {
                         };
                         cache.* = .{ .generation = self.global_generation, .slot = slot };
                     }
+                    if (val.isClass()) self.nameAnonymousClass(val.asClass(), name_str);
                 },
                 .op_get_index => if (ended(self.executeGetIndex())) |res| return res,
                 .op_set_index => if (ended(self.executeSetIndex())) |res| return res,
@@ -1523,9 +1528,27 @@ pub const VM = struct {
         if (superclass.is_value_class) {
             return self.raiseError(.TypeError, "{s} can't be subclassed: its values come from literals, constructors and methods; a class of your own can hold one", .{superclass.name.chars});
         }
-        self.stack[self.stack_top - 1].asClass().superclass = superclass;
+        const class = self.stack[self.stack_top - 1].asClass();
+        class.superclass = superclass;
+        // A Data class's subclass is one too, with its members, which are its fields
+        if (superclass.is_data) {
+            class.is_data = true;
+            var members = superclass.instance_layout.iterator();
+            while (members.next()) |member| {
+                class.instance_layout.put(self.gc.trackingAllocator(), member.key_ptr.*, member.value_ptr.*) catch |err| return self.allocationFailed(err);
+            }
+        }
         self.method_epoch +%= 1;
         return .ok;
+    }
+
+    /// A class made with no name (`Data.define`) takes the name of the first constant it is
+    /// assigned to, as in Ruby: `Point = Data.define(:x, :y)` is Point. Out of runUntil, whose
+    /// frame every nested run takes. A name that can't be allocated leaves it nameless.
+    fn nameAnonymousClass(self: *VM, class: *value.ObjClass, name: []const u8) void {
+        if (class.name.chars.len > 0) return;
+        const named = self.allocateString(name) catch return;
+        class.name = named.asString();
     }
 
     /// `include M` in a class body.
@@ -1586,6 +1609,10 @@ pub const VM = struct {
         const receiver = self.stack[self.stack_top - 2];
         const val = self.stack[self.stack_top - 1];
 
+        if (value.isDataValue(receiver)) {
+            const name = receiver.asInstance().class.name.chars;
+            return self.raiseError(.FrozenError, "can't set {s} of {s}{s}: a Data value never changes; with({s}: ...) makes a changed copy", .{ name_val.asString().chars, if (name.len > 0) "a " else "a Data value", name, name_val.asString().chars });
+        }
         if (receiver.isInstance()) {
             self.setInstanceField(receiver.asInstance(), name_val, val, ic) catch |err| return self.allocationFailed(err);
         } else if (receiver.isClass()) {

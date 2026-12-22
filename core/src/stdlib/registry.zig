@@ -18,6 +18,7 @@ const string_class_mod = @import("classes/string.zig");
 const map_class_mod = @import("classes/map.zig");
 const random_class_mod = @import("classes/random.zig");
 const vector_class_mod = @import("classes/vector.zig");
+const data_class_mod = @import("classes/data.zig");
 const transform_class_mod = @import("classes/transform.zig");
 const kernel = @import("../kernel/kernel.zig");
 const module_compiler = @import("../compiler/module_compiler.zig");
@@ -132,6 +133,12 @@ pub fn registerStandardLibrary(vm: *VM) !void {
     const transform = vm.classes.get(.transform).?;
     try bindNew(vm, transform, "Transform.new", common.wrapMethod(transform_class_mod.transformNew));
     for (transform_class_mod.class_methods) |def| try bindNativeClassMethod(vm, transform, def.name, def.func);
+    // Data: Data.define(:x, :y) makes record classes under it, whose records its methods are
+    const data = try defineBuiltinClass(vm, "Data", object);
+    data.is_data = true;
+    vm.classes.set(.data, data);
+    for (data_class_mod.methods) |def| try bindNativeMethod(vm, data, def.name, def.func);
+    for (data_class_mod.class_methods) |def| try bindNativeClassMethod(vm, data, def.name, def.func);
 
     const kernel_class = try defineBuiltinClass(vm, "Kernel", object);
 

@@ -22,6 +22,8 @@ pub const ErrorKind = enum {
     IndexError,
     /// A key a JsonObject's `fetch` or `dig` doesn't find.
     KeyError,
+    /// A member of a Data value set: it is never changed once made.
+    FrozenError,
     RangeError,
     ZeroDivisionError,
     MathError,

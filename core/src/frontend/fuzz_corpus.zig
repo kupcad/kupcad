@@ -97,6 +97,8 @@ pub const CORPUS = [_][]const u8{
     "a = 1\nexport { a } from \"\"\nimport b from ''",
     // A do block after a paren-less call's arguments: the outer call's, braces the nearest's
     "def run(a)\n  yield(a)\nend\nwip = 2\nrun wip do |v|\n  v\nend\nrun [1].map { |v| v } do |w|\n  w\nend\ntest \"a\", skip: !wip do\n  run id 4 do |v| v end\nend",
+    // A record class and a superclass that is an expression: Data.define, `class X < Data.define(...)`
+    "Point = Data.define(:x, :y)\np = Point.new(x: 1, y: 2).with(y: 3)\nclass Bearing < Data.define(:d, :w)\n  def area = self.d * self.w\nend\nr = [p.to_h, Bearing.members, p == Point.new(1, 3)]",
     @embedFile("../tools/lint/snapshots/brep_unsupported.kup"),
     @embedFile("../tools/lint/snapshots/clean_model.kup"),
     @embedFile("../tools/lint/snapshots/compile_error.kup"),

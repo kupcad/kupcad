@@ -1282,7 +1282,8 @@ pub const Parser = struct {
         var super_class: ast.NodeIndex = .none;
         if (self.tag(0) == .less) {
             self.advance();
-            super_class = try self.parseClassPath();
+            // Any expression giving a class, as in Ruby: `class Bearing < Data.define(:d, :w)`
+            super_class = try self.parseExpression(.none);
         }
 
         self.skipIgnored();

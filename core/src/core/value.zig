@@ -170,7 +170,12 @@ pub const ValueContext = struct {
 /// Whether `==` compares `v` by content (an Array, a Map, a JsonObject, a Range, a Vector,
 /// a Transform); any other value equals only itself.
 pub fn comparesByContent(v: Value) bool {
-    return v.isArray() or v.isMap() or v.isJsonObject() or v.isRange() or v.isVector() or v.isTransform();
+    return v.isArray() or v.isMap() or v.isJsonObject() or v.isRange() or v.isVector() or v.isTransform() or isDataValue(v);
+}
+
+/// Whether `v` is an instance of a Data class (ObjClass.is_data).
+pub fn isDataValue(v: Value) bool {
+    return v.isInstance() and v.asInstance().class.is_data;
 }
 
 /// Whether `a` and `b` are equal as `==` has it: the same value, or containers holding equal
@@ -218,6 +223,12 @@ const Equality = struct {
             return x.size == y.size and numbersEqual(&x.c, &y.c);
         }
         if (a.isTransform() and b.isTransform()) return numbersEqual(&a.asTransform().m, &b.asTransform().m);
+        // Two Data values of one class, member by member
+        if (isDataValue(a) and isDataValue(b)) {
+            const x = a.asInstance();
+            const y = b.asInstance();
+            return x.class == y.class and self.itemsEqual(x.fields.items, y.fields.items, depth);
+        }
         const arrays = a.isArray() and b.isArray();
         if (!arrays and !(a.isMap() and b.isMap()) and !(a.isJsonObject() and b.isJsonObject())) return false;
 
@@ -272,6 +283,12 @@ fn contentHash(v: Value, depth: usize) u64 {
     }
     if (v.isVector()) return numbersHash(v.asVector().size, &v.asVector().c);
     if (v.isTransform()) return numbersHash(0, &v.asTransform().m);
+    if (isDataValue(v)) {
+        const inst = v.asInstance();
+        var h = mixed(@intFromPtr(inst.class));
+        for (inst.fields.items[0..@min(inst.fields.items.len, MAX_HASHED_ITEMS)]) |field| h = mixed(h ^ contentHash(field, depth - 1));
+        return h;
+    }
     var entries: Entries = .of(v);
     var h = mixed(entries.count);
     if (entries.count > MAX_HASHED_ITEMS) return h;
@@ -489,6 +506,10 @@ pub const ObjClass = struct {
     /// used to be: `Array.new` was an empty object, not an Array). Such a class may still
     /// define a `new` class method of its own.
     is_value_class: bool = false,
+    /// A record class `Data.define` made, or a subclass of one: its members are its
+    /// `instance_layout`, in order, its instances are compared and hashed by them (`==`, a
+    /// Map key) and never changed once made.
+    is_data: bool = false,
 };
 
 pub const ObjModule = struct {
@@ -1025,7 +1046,17 @@ pub const Value = packed struct {
                 .module => try writer.writeAll(obj.as(ObjModule).name.chars),
                 .instance => {
                     const inst = obj.as(ObjInstance);
-                    try writer.print("#<{s}>", .{inst.class.name.chars});
+                    if (!inst.class.is_data) return writer.print("#<{s}>", .{inst.class.name.chars});
+                    // As Ruby prints one: `#<data Point x=1, y=2>`, members inspected
+                    const here = Printing.enter(up, obj) orelse return writer.print("#<data {s} ...>", .{inst.class.name.chars});
+                    try writer.writeAll("#<data");
+                    if (inst.class.name.chars.len > 0) try writer.print(" {s}", .{inst.class.name.chars});
+                    for (inst.class.instance_layout.keys(), 0..) |member, i| {
+                        try writer.print("{s} {s}=", .{ if (i == 0) "" else ",", member.asString().chars });
+                        const field = if (i < inst.fields.items.len) inst.fields.items[i] else Value.initNil();
+                        try field.stringifyNested(true, writer, &here);
+                    }
+                    try writer.writeAll(">");
                 },
                 // By their classes, as an instance is (`#<Gear>`): they were <Function>
                 // and <Bound Method>, which named no class a script knows

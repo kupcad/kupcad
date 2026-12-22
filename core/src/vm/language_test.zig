@@ -542,6 +542,7 @@ test "Language: include and inheritance mistakes are TypeErrors, not silent stop
         .{ .src = rescued("class A\n  include 5\nend"), .expected = .{ .str = "TypeError: include needs a Module, got Number" } },
         .{ .src = rescued("X = 5\nclass A < X\nend"), .expected = .{ .str = "TypeError: a superclass must be a Class, got Number" } },
         .{ .src = rescued("S = \"s\"\nclass B < S\nend"), .expected = .{ .str = "TypeError: a superclass must be a Class, got String" } },
+        .{ .src = rescued("class C < 123\nend"), .expected = .{ .str = "TypeError: a superclass must be a Class, got Number" } },
     });
 }
 

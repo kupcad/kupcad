@@ -1334,15 +1334,28 @@ test "KupCAD Parser: a `# @tag` line is a comment, wherever it is" {
     }
 }
 
+test "KupCAD Parser: a superclass is any expression, a call on a class included" {
+    // As in Ruby: `class Bearing < Data.define(:d, :w)`. One that gives no class is the
+    // run's TypeError (VM test "a superclass must be a Class"), not the parser's.
+    const source = "class Bearing < Data.define(:d, :w)\nend";
+    var pt = try KTest.init(source);
+    defer pt.deinit();
+    const tree = &pt.parser.b.tree;
+
+    const cs = tree.classStmt(pt.getNode(try pt.parser.parseStatement()));
+    try testing.expectEqual(@as(usize, 0), pt.parser.diagnostics.list.items.len);
+    try testing.expectEqual(ast.Tag.method_call, pt.getNode(cs.super_class).tag);
+}
+
 test "KupCAD Parser: Diagnostics for Malformed Class Declaration" {
-    const source = "class Box < 123\nend";
+    // Nothing after `<`: the expression it wants is missing
+    const source = "class Box <\nend";
     var pt = try KTest.init(source);
     defer pt.deinit();
 
-    const result = pt.parser.parseStatement();
-    try testing.expectError(error.UnexpectedToken, result);
+    _ = pt.parser.parseStatement() catch {};
     try testing.expectEqual(@as(usize, 1), pt.parser.diagnostics.list.items.len);
-    try testing.expectEqualStrings("Expected a class name, but found '123'", pt.parser.diagnostics.list.items[0].message);
+    try testing.expectEqualStrings("Invalid expression starting with 'end'", pt.parser.diagnostics.list.items[0].message);
 }
 
 test "KupCAD Parser: CSG Math Chains with Mixed Arithmetic and Set Operators" {
