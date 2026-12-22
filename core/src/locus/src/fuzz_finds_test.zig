@@ -2497,22 +2497,47 @@ const KJ_CASES = [_]struct { shift: vec.Vec3, union_refused: ?diagnostics.Code }
     .{ .shift = .{ -3e-5, 0, 0 }, .union_refused = .edge_too_short },
     .{ .shift = .{ 0, 0, 1e-5 }, .union_refused = .edge_too_short },
 };
-/// Find kj's knife window probe (the M5 entry gate, `kjKnife`): a wedge whose top and
-/// bottom faces are a knife pair (`pave.Filler.knifePair`: `KJ_KNIFE_SLOPE` apart, facing
-/// apart) meeting at its tip `KJ_KNIFE_TIP` alone, its bottom a corner `d` from the tip
-/// along a side leaving it `KJ_KNIFE_SIDE` rad below the wedge's axis (under the top), and
-/// a box whose top edge runs along that side's line from before the tip to `KJ_KNIFE_PAST`
-/// past the corner, `KJ_KNIFE_LIFT` over the bottom's plane, the box on the side's far
-/// side: the knife's span along the side ends at the corner, `d` off the meeting vertex
-/// (`pave.Filler.feetIn` cutting at the side's end). The corner's distances
-/// `KJ_KNIFE_CORNERS` run across the window from the intersection tolerance (2e-5) to
-/// twice it, the merged reach (2e-5 and the gaps) among them, and past it.
-const KJ_KNIFE_TIP: vec.Vec3 = .{ 1, 2, 1 };
-const KJ_KNIFE_SLOPE: f64 = 5e-3;
-const KJ_KNIFE_SIDE: f64 = std.math.pi / 6.0;
-const KJ_KNIFE_PAST: f64 = 2e-3;
+/// Find kj's knife window probe (the M5 entry gate, `kjKnife`): a prism extruded 1 in z
+/// from a sheet whose outline runs from (1, 0) to its tip at the origin, on to a corner
+/// `d` from the tip `KJ_KNIFE_ANGLE` rad below the x axis, straight down to y = -0.5 and
+/// back by (1, -0.5). Its two sides through the tip are a knife pair
+/// (`pave.Filler.knifePair`: facing apart, `KJ_KNIFE_ANGLE` apart, within the angular
+/// tolerance) meeting along the tip's edge, the lower one ending at the corner's edge. A
+/// box's top edge runs along the lower side's bottom line from `KJ_KNIFE_SPAN[0]` to
+/// `KJ_KNIFE_SPAN[1]` (from before the tip to deep inside the prism, its end clear of
+/// every face), `KJ_KNIFE_LIFT` over the prism's bottom, the box outside the lower side.
+/// The knife's span along that line can end at the corner (`pave.Filler.feetIn` cutting
+/// at the side's end), `d` off the meeting edge.
+const KJ_KNIFE_ANGLE: f64 = 1e-2;
+const KJ_KNIFE_SPAN = [2]f64{ -0.5, 0.5 };
 const KJ_KNIFE_LIFT: f64 = 5e-6;
-const KJ_KNIFE_CORNERS = [_]f64{ 1.5e-5, 2e-5, 2.25e-5, 2.5e-5, 3e-5, 3.5e-5, 4e-5, 4.5e-5, 6e-5 };
+/// What a knife probe's corner comes to (`KJ_KNIFE_CASES`): the sheet keeps no vertex at
+/// the tip (the knife there thinner than the zone, the corner the tip); the extrusion
+/// refused (`below_feature_size`); the boolean refused by the operand's minimum feature
+/// size, naming the corner (`pipeline.featureSize`); or by the knife check, its span
+/// ending where the box's edge leaves the reach of the upper side's plane, before the
+/// corner (`pave.Filler.knifeBlocks`).
+const KjKnife = enum { tip_dropped, sweep_refused, corner_refused, span_refused };
+/// The corners' distances from the tip and what each comes to: the window from the
+/// intersection tolerance (2e-5) to the merged reach with a gap of the zone (3e-5), then
+/// out to where the corner is built (1.5e-3), the corner within twice the tolerance of
+/// the upper side's plane (3e-3, 3.5e-3: 3e-5 and 3.5e-5 from it) and past it.
+const KJ_KNIFE_CASES = [_]struct { d: f64, is: KjKnife }{
+    .{ .d = 2e-5, .is = .tip_dropped },
+    .{ .d = 2.5e-5, .is = .tip_dropped },
+    .{ .d = 3e-5, .is = .tip_dropped },
+    .{ .d = 1e-3, .is = .tip_dropped },
+    .{ .d = 1.5e-3, .is = .sweep_refused },
+    .{ .d = 2e-3, .is = .sweep_refused },
+    .{ .d = 3e-3, .is = .corner_refused },
+    .{ .d = 3.5e-3, .is = .corner_refused },
+    .{ .d = 4.5e-3, .is = .span_refused },
+    .{ .d = 1e-2, .is = .span_refused },
+};
+/// How near a knife probe's vertex lies to where it is built, and its refusal's distance
+/// to the one worked out, in every frame: past the far frames' rounding, far under the
+/// zone.
+const KJ_KNIFE_NEAR: f64 = 1e-8;
 /// Find kk (the locus session on d31792c1, run 14405): a sheet of two rings, the first's
 /// edge from (2, 3) to (2, 0) an arc of bulge 1 clockwise (`kkEdge`), grown `KK_GROW` with
 /// bevels (miter limit `KK_GROW_LIMIT`), shrunk `KK_SHRINK` with round joins (limit
@@ -11651,56 +11676,128 @@ test "Fuzz solids: a box's edge along a sliver face's side, on it, a hair either
     }
 }
 
-test "Fuzz solids: a box's edge along a knife's bottom side to a corner off the knife's meeting vertex, across the window from the tolerance to twice it, is refused below the feature size alike turned, mirrored, far, renumbered and either way round (find kj's knife window probe)" {
-    // The M5 entry gate's knife window probe: each corner of `KJ_KNIFE_CORNERS`, every
-    // solid moved by each of the moves, the step either way round and renumbered through
-    // the solids oracles; every operation refused `below_feature_size` in every frame, by
-    // the paves' `featureSize` (the corner within reach of the knife's top and bottom,
-    // which do not meet there), before the knife check is asked: with `knifeBlocks`
-    // instrumented locally (never committed, 2026-12-22) it read no span of these. None
-    // is reachable: a span ends at a side's end only where that end, a vertex of the face,
-    // has its foot inside the other face within reach of its plane, so the vertex is
-    // within reach of both; unless both faces meet at it, `featureSize` refuses it there,
-    // and where they do the span's end lies off the meeting by the vertex's merge alone
-    // (its gap, at most the zone, under the reach). So `feetIn`'s cut at a side's end
-    // never puts a span's end between the tolerance and the reach
+test "Fuzz solids: a knife's corner off its meeting edge, a box's edge along the knife's side to it, never ends the knife's span between the tolerance and the reach: the knife collapsed into the corner, refused at the corner, or its span ending before it, alike turned, mirrored, far, renumbered and either way round (find kj's knife window probe)" {
+    // The M5 entry gate's knife window probe. Each case of `KJ_KNIFE_CASES` is built, and
+    // where built asked under every move, the step either way round and renumbered through
+    // the solids oracles, with the corner a vertex of the prism in every frame and the
+    // union's refusal (or none) read in each.
+    //
+    // The window is empty, with or without gaps. The knife's two sides are within the
+    // angular tolerance (1e-4 as 1 - cos, 0.0141 rad), so a corner of one side `d` from
+    // where they meet lies within d·0.0141 of the other side's plane: 4.2e-7 at the window's
+    // far end, the merged reach with a gap of the zone (3e-5). A sheet or a hull keeps no
+    // such corner (the knife there thinner than the zone collapses into it: the
+    // `tip_dropped` cases), and an extrusion refuses one up to twice the tolerance from the
+    // other side. A corner built (here from 3e-3 out) ends the span only within the reach
+    // of the other side's plane (at most 3e-5, the zone's gap included), its foot inside
+    // that side; a vertex and a face it is not on that near are refused as the operand's
+    // minimum feature size (`pipeline.featureSize`: twice the tolerance and their gaps,
+    // 4e-5 or more), naming the corner, before the knife check is asked. Past that the
+    // span ends where the box's edge leaves the reach of the other side's plane, at
+    // xsect / sin(angle) from the tip, before the corner, and the knife check refuses it
+    // (`below_feature_size`, as kj's own chain is made where the span ends at the meeting
+    // vertex). A gap on the span's ends widens the reach by at most the zone, which leaves
+    // it under the minimum feature size's limit, so no gapped meeting vertex opens the
+    // window either. With `knifeBlocks` instrumented locally (never committed, 2026-12-22)
+    // no span of these ended at the corner.
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    for (KJ_KNIFE_CORNERS) |d| {
-        errdefer std.debug.print("the corner {e} from the tip\n", .{d});
+    for (KJ_KNIFE_CASES) |case| {
+        errdefer std.debug.print("the corner {e} from the tip, {t}\n", .{ case.d, case.is });
+        const corner = kjKnifeCorner(case.d);
+        if (case.is == .sweep_refused) {
+            try testing.expectError(error.Degenerate, kjKnifePrism(case.d, &diag));
+            try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
+            diag.clear();
+            continue;
+        }
         var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
         for (MOVES, 0..) |move, m| {
             errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
-            var solids = try kjKnife(d, &move, &diag);
+            var solids = try kjKnife(case.d, &move, &diag);
             defer for (&solids) |*body| body.deinit();
+            // The corner a vertex of the prism; the tip one where the knife is kept
+            try testing.expect(kjVertexAt(&solids[0], move.point(corner)) != null);
+            try testing.expectEqual(case.is != .tip_dropped, kjVertexAt(&solids[0], move.point(vec.ZERO3)) != null);
             outcomes[m] = try expectStepRenumbered(&solids[0], &solids[1], &diag);
+            const found = try kjKnifeFinding(&solids[0], &solids[1]);
+            errdefer std.debug.print("the union: {any}\n", .{found});
+            switch (case.is) {
+                .tip_dropped => try testing.expect(found == null),
+                .corner_refused => {
+                    const f = found.?;
+                    try testing.expectEqual(diagnostics.Code.below_feature_size, f.code);
+                    try testing.expectEqualStrings("two features of the first operand that do not meet,", f.label);
+                    try testing.expect(f.entity.kind == .vertex);
+                    const at = solids[0].point(types.VertexIndex.of(f.entity.index));
+                    const top = vec.add(corner, vec.Z3);
+                    try testing.expect(vec.distance(at, move.point(corner)) < KJ_KNIFE_NEAR or vec.distance(at, move.point(top)) < KJ_KNIFE_NEAR);
+                    try testing.expectApproxEqAbs(case.d * @sin(KJ_KNIFE_ANGLE), f.measured, KJ_KNIFE_NEAR);
+                },
+                .span_refused => {
+                    const f = found.?;
+                    try testing.expectEqual(diagnostics.Code.below_feature_size, f.code);
+                    try testing.expect(std.mem.startsWith(u8, f.label, "an edge of the second operand within reach of two faces of the first facing apart"));
+                    try testing.expectApproxEqAbs(tol.xsect / @sin(KJ_KNIFE_ANGLE), f.measured, KJ_KNIFE_NEAR);
+                    try testing.expect(f.measured < case.d);
+                },
+                .sweep_refused => unreachable,
+            }
         }
         try expectMovedAlike(&outcomes);
-        for (outcomes) |moved| for (moved) |outcome| try testing.expectEqual(BooleanOutcome{ .refused = .below_feature_size }, outcome);
     }
 }
 
-/// Find kj's knife window probe's operands (`KJ_KNIFE_TIP` …), the corner `d` from the
-/// tip, both moved by `move`: the wedge and the box.
+/// Find kj's knife window probe's corner `d` from the tip (`KJ_KNIFE_ANGLE` below the x
+/// axis), on the prism's bottom.
+fn kjKnifeCorner(d: f64) vec.Vec3 {
+    return .{ d * @cos(KJ_KNIFE_ANGLE), -d * @sin(KJ_KNIFE_ANGLE), 0 };
+}
+
+/// Find kj's knife window probe's prism (`KJ_KNIFE_ANGLE` …), its corner `d` from the tip.
+fn kjKnifePrism(d: f64, diag: *Diagnostics) !Body {
+    const corner = kjKnifeCorner(d);
+    const outline = [_]Vec2{ .{ 1, 0 }, .{ 0, 0 }, .{ corner[0], corner[1] }, .{ corner[0], -0.5 }, .{ 1, -0.5 } };
+    var sheet_body = try primitives.polygon(talloc.allocator(), tol, &outline, diag);
+    defer sheet_body.deinit();
+    return sweep.extrude(talloc.allocator(), &sheet_body, vec.Z3, .{}, diag);
+}
+
+/// Find kj's knife window probe's operands, the corner `d` from the tip, both moved by
+/// `move`: the prism and the box.
 fn kjKnife(d: f64, move: *const Affine, diag: *Diagnostics) ![2]Body {
-    const t = KJ_KNIFE_TIP;
-    const h = KJ_KNIFE_SLOPE;
-    const corner = vec.add(t, .{ d * @cos(KJ_KNIFE_SIDE), -d * @sin(KJ_KNIFE_SIDE), 0 });
-    const points = [_]vec.Vec3{ t, corner, vec.add(t, .{ 1, -0.1, 0 }), vec.add(t, .{ 1, 0.1, 0 }), vec.add(t, .{ 1, -1, h }), vec.add(t, .{ 1, 1, h }) };
-    var wedge_shape = try solid_hull.hull(talloc.allocator(), tol, &points, diag);
-    defer wedge_shape.deinit();
-    // The box in the side's frame: x along the side from the tip, y across it (the box at
-    // -y, away from the bottom), its top `KJ_KNIFE_LIFT` over the bottom's plane
-    var box_shape = try boxFrom(.{ -0.5, -1, -1 }, .{ d + KJ_KNIFE_PAST, 0, KJ_KNIFE_LIFT }, tol, diag);
+    var prism = try kjKnifePrism(d, diag);
+    defer prism.deinit();
+    // The box in the lower side's frame: x along its line from the tip, the box at -y
+    var box_shape = try boxFrom(.{ KJ_KNIFE_SPAN[0], -1, -1 }, .{ KJ_KNIFE_SPAN[1], 0, KJ_KNIFE_LIFT }, tol, diag);
     defer box_shape.deinit();
-    const along = Affine.translate(t).compose(&Affine.rotate(vec.Z3, -KJ_KNIFE_SIDE));
-    var box = try transform.transform(talloc.allocator(), &box_shape, &along, .{}, diag);
-    defer box.deinit();
-    var wedge = try transform.transform(talloc.allocator(), &wedge_shape, move, .{}, diag);
-    errdefer wedge.deinit();
-    return .{ wedge, try transform.transform(talloc.allocator(), &box, move, .{}, diag) };
+    const along = move.compose(&Affine.rotate(vec.Z3, -KJ_KNIFE_ANGLE));
+    var moved = try transform.transform(talloc.allocator(), &prism, move, .{}, diag);
+    errdefer moved.deinit();
+    return .{ moved, try transform.transform(talloc.allocator(), &box_shape, &along, .{}, diag) };
+}
+
+/// The vertex of `body` within `KJ_KNIFE_NEAR` of `p`, if any.
+fn kjVertexAt(body: *const Body, p: vec.Vec3) ?types.VertexIndex {
+    for (body.vertices.items, 0..) |v, i| {
+        if (v.tombstone) continue;
+        if (vec.distance(body.point(types.VertexIndex.of(i)), p) < KJ_KNIFE_NEAR) return types.VertexIndex.of(i);
+    }
+    return null;
+}
+
+/// The finding the union of `a` and `b` is refused with, or null when it is made.
+fn kjKnifeFinding(a: *const Body, b: *const Body) !?diagnostics.Finding {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var result = solid_boolean.pipeline.boolean(talloc.allocator(), a, b, .@"union", .{}, &diag, null) catch |err| {
+        try oracle.clean(err);
+        return diag.first().?;
+    };
+    result.deinit();
+    return null;
 }
 
 /// An outline edge from `a` to `b`, an arc of `bulge` when given (the fuzzer's draw: the
