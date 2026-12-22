@@ -1388,7 +1388,8 @@ const Touch = enum {
 
 /// What a `circles` chain has drawn so far for a later circle to touch: its circles and
 /// its polygons' straight sides as drawn (`TOUCHABLE_SIDES_PER_SHEET` of a sheet), of
-/// every sheet (so the operands of a boolean touch too). They are the rings drawn, not the
+/// every sheet made so far and of the sheet being drawn (so the operands of a boolean
+/// touch too; a refused sheet's rings are dropped). They are the rings drawn, not the
 /// chain's sheet after an offset or a hull moved its boundary. And how many circles it
 /// placed touching them, by `Touch`: of the sheet being drawn, and of the sheets made.
 const Touchable = struct {
