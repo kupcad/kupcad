@@ -120,7 +120,7 @@ const MOVES = [_]struct { axis: Vec3, angle: f64, shift: Vec3 }{
 /// The fast tier's move: the far, turned one.
 const FAST_MOVES = MOVES[1..];
 /// How far from the origin a case's solids reach, at most, before a move.
-const REACH = 10;
+pub const REACH = 10;
 /// The walls a difference of two plates leaves, in intersection tolerances: under the
 /// reach, at it, the finds' 1.25 and 2 (ar: 2.5e-4 and 4e-4 at 2e-4), and values off the
 /// ladder's multiples, which meet no limit exactly (sums and halves of these do: refused at
@@ -133,7 +133,7 @@ const LIDS = [_]f64{ -1.1, -0.5, 0, 0.5, 0.9, 1.1 };
 const FAST_LIDS = [_]f64{0.5};
 /// The plates' size (ar's: 100 by 150), and how far they reach from the origin.
 const PLATE: Vec3 = .{ 100, 150, 2 };
-const PLATE_REACH = 200;
+pub const PLATE_REACH = 200;
 /// How far a face's corner lies off its own plane, in its zone (a merged vertex's gap).
 const CORNER_GAPS = [_]f64{ 0, 0.5, 0.9 };
 const FAST_CORNER_GAPS = [_]f64{0.9};
@@ -823,13 +823,13 @@ pub fn sectionOf(text: []const u8, family: []const u8) ?[]const u8 {
 
 /// The sections of an outcome file, in its order (`OUTCOMES_FILE`); the lines before the
 /// first (the header) skipped.
-const Sections = struct {
+pub const Sections = struct {
     text: []const u8,
     at: usize = 0,
 
     const Section = struct { family: []const u8, lines: []const u8 };
 
-    fn next(self: *Sections) ?Section {
+    pub fn next(self: *Sections) ?Section {
         const start = headerAt(self.text, self.at) orelse return null;
         const name_end = std.mem.indexOfScalarPos(u8, self.text, start, '\n') orelse self.text.len;
         const lines_start = @min(name_end + 1, self.text.len);
@@ -994,7 +994,7 @@ fn runCase(tally: *Tally, name: []const u8, a: anyerror!Body, b: anyerror!Body, 
 /// ending as it did and its results scaled bit for bit (`oracle.expectScaled`), with its
 /// operands renumbered by `seed` (`oracle.expectRenumbered`), then the step under each of
 /// `MOVES`; the results made in `results`, `made` of them, for the caller to free.
-fn step(a: *const Body, b: *const Body, thin: bool, reach: f64, seed: u64, results: *[3]Body, made: *usize) !Outcome {
+pub fn step(a: *const Body, b: *const Body, thin: bool, reach: f64, seed: u64, results: *[3]Body, made: *usize) !Outcome {
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const refused = try operate(a, b, thin, results, made, &diag);
