@@ -61,9 +61,16 @@ jobs:
           # generated sketch chains (src/locus/src/fuzz_test.zig); a chain builds up to four
           # sheets, offsets one in sixteen by an extreme, and runs its booleans twice over for
           # the area identities. Among its tests too, the same chains with whole circles,
-          # some placed touching a circle or a polygon's side (the `circles` kind; alone,
-          # -Dfuzz-target=locus_circles, which has no job of its own here).
+          # some placed touching a circle or a polygon's side (the `circles` kind, also fuzzed
+          # alone below).
           - target: locus
+            runs: 10K
+            optimize: safe
+          # Locus's 2D kernel on sketch chains with whole circles alone: touching discs, a
+          # circle inside another touching it, a circle tangent to a polygon's side (find km's
+          # pinch class). A chain's cost, like `locus`'s chains; its count is a first guess
+          # (2026-12-22): check the job's time, and the 100-minute deadline bounds it.
+          - target: locus_circles
             runs: 10K
             optimize: safe
           # Locus's overlay on generated arrangements alone (near-tangent arcs, points a
