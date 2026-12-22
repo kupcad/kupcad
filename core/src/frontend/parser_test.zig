@@ -1347,6 +1347,23 @@ test "KupCAD Parser: a superclass is any expression, a call on a class included"
     try testing.expectEqual(ast.Tag.method_call, pt.getNode(cs.super_class).tag);
 }
 
+test "KupCAD Parser: <=> is the one operator a def may name" {
+    // For Comparable; the other operators stay the language's own
+    {
+        var pt = try KTest.init("def <=>(other) = 0");
+        defer pt.deinit();
+        const tree = &pt.parser.b.tree;
+        const ds = tree.defStmt(pt.getNode(try pt.parser.parseStatement()));
+        try testing.expectEqualStrings("<=>", tree.getString(ds.name));
+        try testing.expectEqual(@as(usize, 0), pt.parser.diagnostics.list.items.len);
+    }
+    for ([_][]const u8{ "def ==(other) = 0", "def <(other) = 0", "def +(other) = 0" }) |source| {
+        var pt = try KTest.init(source);
+        defer pt.deinit();
+        try testing.expectError(error.UnexpectedToken, pt.parser.parseStatement());
+    }
+}
+
 test "KupCAD Parser: Diagnostics for Malformed Class Declaration" {
     // Nothing after `<`: the expression it wants is missing
     const source = "class Box <\nend";

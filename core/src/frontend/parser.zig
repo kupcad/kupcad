@@ -1154,7 +1154,9 @@ pub const Parser = struct {
             name_idx = self.tok_idx;
             self.advance();
         } else {
-            if (self.tag(0) != .ident and self.tag(0) != .constant) return ParseError.UnexpectedToken;
+            // `<=>` is the one operator a class defines, for Comparable; the others stay the
+            // language's (a syntax error, as before)
+            if (self.tag(0) != .ident and self.tag(0) != .constant and self.tag(0) != .less_equal_greater) return ParseError.UnexpectedToken;
             name_idx = self.tok_idx;
             self.advance();
         }

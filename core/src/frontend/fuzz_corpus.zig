@@ -99,6 +99,8 @@ pub const CORPUS = [_][]const u8{
     "def run(a)\n  yield(a)\nend\nwip = 2\nrun wip do |v|\n  v\nend\nrun [1].map { |v| v } do |w|\n  w\nend\ntest \"a\", skip: !wip do\n  run id 4 do |v| v end\nend",
     // A record class and a superclass that is an expression: Data.define, `class X < Data.define(...)`
     "Point = Data.define(:x, :y)\np = Point.new(x: 1, y: 2).with(y: 3)\nclass Bearing < Data.define(:d, :w)\n  def area = self.d * self.w\nend\nr = [p.to_h, Bearing.members, p == Point.new(1, 3)]",
+    // Comparable: a class that defines <=>, the one operator a def names
+    "class Size\n  include Comparable\n  def <=>(other) = 0\nend\nr = [Size.new < Size.new, [Size.new].sort.size]",
     @embedFile("../tools/lint/snapshots/brep_unsupported.kup"),
     @embedFile("../tools/lint/snapshots/clean_model.kup"),
     @embedFile("../tools/lint/snapshots/compile_error.kup"),

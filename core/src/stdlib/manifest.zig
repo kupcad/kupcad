@@ -130,10 +130,10 @@ pub const MeshMethod = struct {
 };
 
 pub const core_namespaces = [_][]const u8{
-    "Object",   "Array",  "String", "Map",         "Number", "Range",    "Symbol",     "Boolean",
-    "Shape",    "Solid",  "Sketch", "BoundingBox", "Math",   "GC",       "Kernel",     "CAD",
-    "NilClass", "Proc",   "Method", "Class",       "Module", "Assembly", "JsonObject", "Font",
-    "Path",     "Random", "Vector", "Transform",   "Data",
+    "Object",   "Array",  "String", "Map",         "Number", "Range",      "Symbol",     "Boolean",
+    "Shape",    "Solid",  "Sketch", "BoundingBox", "Math",   "GC",         "Kernel",     "CAD",
+    "NilClass", "Proc",   "Method", "Class",       "Module", "Assembly",   "JsonObject", "Font",
+    "Path",     "Random", "Vector", "Transform",   "Data",   "Comparable",
     // "Workplane": hidden with on_face (see the method table)
 };
 

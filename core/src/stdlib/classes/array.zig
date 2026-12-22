@@ -299,6 +299,16 @@ pub fn arrayMin(vm: *VM, arr: *value.ObjArray) !value.Value {
 fn arrayExtreme(vm: *VM, arr: *value.ObjArray, comptime name: []const u8, comptime wanted: std.math.Order) !value.Value {
     const items = arr.items.items;
     if (items.len == 0) return value.Value.initNil();
+    if (try byMethod(vm, items)) {
+        // By index: `<=>` is a script's and may change the Array
+        var best = items[0];
+        var i: usize = 1;
+        while (i < arr.items.items.len) : (i += 1) {
+            const item = arr.items.items[i];
+            if (try methodOrder(vm, item, best) == wanted) best = item;
+        }
+        return best;
+    }
     try requireOrdered(vm, items, name, .items, "");
     var best = items[0];
     for (items) |item| if (orderOf(item, best) == wanted) {
@@ -333,6 +343,19 @@ fn requireOrdered(vm: *VM, values: []const value.Value, comptime method: []const
 }
 
 /// How two values `requireOrdered` passed order: Numbers by value, Strings bytewise.
+/// Whether `items` are ordered by their `<=>`: instances of a class that defines it
+/// (Comparable's), as sort, min and max compare them.
+fn byMethod(vm: *VM, items: []const value.Value) !bool {
+    if (items.len == 0 or !items[0].isInstance()) return false;
+    return vm.findMethod(items[0].asInstance().class, try vm.staticString("<=>")) != null;
+}
+
+/// `a`'s order against `b` by `a <=> b`; one it refuses (nil) is an ArgumentError, as in Ruby.
+fn methodOrder(vm: *VM, a: value.Value, b: value.Value) !std.math.Order {
+    const o = try vm.compareByMethod(a, b) orelse return vm.fail(.ArgumentError, "comparison of {s} with {s} failed", .{ vm.typeName(a), vm.typeName(b) });
+    return if (o < 0) .lt else if (o > 0) .gt else .eq;
+}
+
 fn orderOf(a: value.Value, b: value.Value) std.math.Order {
     if (a.isNumber()) return std.math.order(a.asNumber(), b.asNumber());
     return std.mem.order(u8, a.asString().chars, b.asString().chars);
@@ -376,6 +399,8 @@ pub fn arraySum(vm: *VM, arr: *value.ObjArray, block: ?*value.ObjClosure) !value
 const SortOrder = struct {
     vm: *VM,
     block: ?*value.ObjClosure,
+    /// Without a block, the items' own `<=>` (byMethod)
+    by_method: bool = false,
     failed: ?anyerror = null,
     broke: ?value.Value = null,
 
@@ -401,6 +426,7 @@ const SortOrder = struct {
             }
             return res.asNumber() < 0;
         }
+        if (self.by_method) return try methodOrder(self.vm, a, b) == .lt;
         return orderOf(a, b) == .lt;
     }
 };
@@ -413,13 +439,14 @@ pub fn arraySort(vm: *VM, arr: *value.ObjArray, block: ?*value.ObjClosure) !valu
     var scope = HandleScope.init(vm);
     defer scope.deinit();
 
-    if (block == null) try requireOrdered(vm, arr.items.items, "sort", .items, "; give it a block");
+    const by_method = block == null and try byMethod(vm, arr.items.items);
+    if (block == null and !by_method) try requireOrdered(vm, arr.items.items, "sort", .items, "; give it a block");
     const new_arr = try scope.array();
     try new_arr.items.appendSlice(vm.gc.trackingAllocator(), arr.items.items);
 
     // Without a block, Numbers or Strings (requireOrdered said which, and no NaN) compare
     // directly: through SortOrder each comparison checked for a block and a failure first
-    if (block == null) {
+    if (block == null and !by_method) {
         const items = new_arr.items.items;
         if (items.len > 0 and items[0].isNumber()) {
             std.sort.pdq(value.Value, items, {}, struct {
@@ -437,7 +464,7 @@ pub fn arraySort(vm: *VM, arr: *value.ObjArray, block: ?*value.ObjClosure) !valu
         return value.Value.initObj(&new_arr.obj);
     }
 
-    var sorting = SortOrder{ .vm = vm, .block = block };
+    var sorting = SortOrder{ .vm = vm, .block = block, .by_method = by_method };
     std.sort.pdq(value.Value, new_arr.items.items, &sorting, SortOrder.lessThan);
     if (sorting.failed) |err| return err;
     if (sorting.broke) |v| return v;
@@ -893,9 +920,18 @@ pub fn arrayTally(vm: *VM, arr: *value.ObjArray) !value.Value {
 pub fn arrayMinmax(vm: *VM, arr: *value.ObjArray) !value.Value {
     const items = arr.items.items;
     if (items.len == 0) return value.Value.initObj(&(try vm.gc.allocateArrayOf(vm, &.{ value.Value.initNil(), value.Value.initNil() })).obj);
-    try requireOrdered(vm, items, "minmax", .items, "");
     var least = items[0];
     var most = items[0];
+    if (try byMethod(vm, items)) {
+        var i: usize = 1;
+        while (i < arr.items.items.len) : (i += 1) {
+            const item = arr.items.items[i];
+            if (try methodOrder(vm, item, least) == .lt) least = item;
+            if (try methodOrder(vm, item, most) == .gt) most = item;
+        }
+        return value.Value.initObj(&(try vm.gc.allocateArrayOf(vm, &.{ least, most })).obj);
+    }
+    try requireOrdered(vm, items, "minmax", .items, "");
     for (items) |item| {
         if (orderOf(item, least) == .lt) least = item;
         if (orderOf(item, most) == .gt) most = item;

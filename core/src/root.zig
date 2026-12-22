@@ -86,6 +86,7 @@ test {
     _ = @import("stdlib/random_test.zig");
     _ = @import("stdlib/vector_test.zig");
     _ = @import("stdlib/data_test.zig");
+    _ = @import("stdlib/comparable_test.zig");
     _ = @import("stdlib/transform_test.zig");
     _ = @import("stdlib/json_test.zig");
     _ = @import("stdlib/json_fuzz_test.zig");

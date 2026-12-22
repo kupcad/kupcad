@@ -990,7 +990,7 @@ pub const VM = struct {
                     const test_val = self.pop();
                     self.push(value.Value.initBool(self.valuesCaseEqual(case_val, test_val)));
                 },
-                .op_cmp => self.executeCompare(),
+                .op_cmp => if (ended(self.executeCompare())) |res| return res,
                 .op_get_global, .op_get_global_wide => {
                     const name_str = self.readStringOperand(exec_chunk, frame, op == .op_get_global_wide);
                     const cache = readGlobalCache(exec_chunk, frame);
@@ -1271,7 +1271,20 @@ pub const VM = struct {
     }
 
     /// `a <=> b`: -1, 0 or 1 for two numbers or two strings, nil for anything else.
-    fn executeCompare(self: *VM) void {
+    fn executeCompare(self: *VM) InterpretResult {
+        // An instance whose class defines `<=>` is compared by it; anything else as before
+        if (self.stack[self.stack_top - 2].isInstance()) {
+            const depth = self.frames.items.len;
+            const throw_seq = self.throw_seq;
+            const a = self.stack[self.stack_top - 2];
+            const b = self.stack[self.stack_top - 1];
+            if (self.findMethod(a.asInstance().class, self.staticString("<=>") catch |err| return self.allocationFailed(err))) |_| {
+                const order = self.compareByMethod(a, b) catch |err| return self.nativeFailure("<=>", err, throw_seq, depth);
+                self.stack_top -= 2;
+                self.push(if (order) |o| value.Value.initNumber(o) else value.Value.initNil());
+                return .ok;
+            }
+        }
         const b = self.pop();
         const a = self.pop();
         const order: ?std.math.Order = if (a.isNumber() and b.isNumber())
@@ -1286,6 +1299,60 @@ pub const VM = struct {
             .eq => 0.0,
             .gt => 1.0,
         }) else value.Value.initNil());
+        return .ok;
+    }
+
+    /// What `a`'s `<=>` gives for `b`, a Number (its sign is the order), or null when it
+    /// gives nil (the two don't compare) or `a`'s class defines none. Comparable, the `<`
+    /// family on an instance and Array's sort, min and max compare by it.
+    pub fn compareByMethod(self: *VM, a: value.Value, b: value.Value) !?f64 {
+        if (!a.isInstance()) return null;
+        const method = self.findMethod(a.asInstance().class, try self.staticString("<=>")) orelse return null;
+        const result = if (method.isClosure()) try self.callMethodSync(a, method.asClosure(), &.{b}) else blk: {
+            const base = self.stack_top;
+            self.push(a);
+            self.push(b);
+            defer self.stack_top = base;
+            break :blk try self.runNative(method.asNative(), 1, base, false);
+        };
+        if (result.isNil()) return null;
+        if (!result.isNumber()) return self.fail(.TypeError, "{s}#<=> must give a Number (or nil when the two don't compare), got {s}", .{ a.asInstance().class.name.chars, self.typeName(result) });
+        return result.asNumber();
+    }
+
+    /// `a < b` (and `<=`, `>`, `>=`) where `a` is an instance whose class has that method,
+    /// Comparable's: by `a`'s `<=>`. Null when its class hasn't, for the operator's error.
+    fn instanceComparison(self: *VM, op: chunk.OpCode, a: value.Value, b: value.Value) ?InterpretResult {
+        const name = switch (op) {
+            .op_less => "<",
+            .op_less_equal => "<=",
+            .op_greater => ">",
+            .op_greater_equal => ">=",
+            else => return null,
+        };
+        const name_val = self.staticString(name) catch |err| return self.allocationFailed(err);
+        _ = self.findMethod(a.asInstance().class, name_val) orelse return null;
+        if (self.findMethod(a.asInstance().class, self.staticString("<=>") catch |err| return self.allocationFailed(err)) == null) {
+            return self.raiseError(.NoMethodError, "{s} includes Comparable but defines no <=>", .{self.typeName(a)});
+        }
+        const depth = self.frames.items.len;
+        const throw_seq = self.throw_seq;
+        // Rooted while `<=>` runs
+        self.push(a);
+        self.push(b);
+        const order = self.compareByMethod(a, b) catch |err| {
+            self.stack_top -= 2;
+            return self.nativeFailure(name, err, throw_seq, depth);
+        };
+        self.stack_top -= 2;
+        const o = order orelse return self.raiseError(.ArgumentError, "comparison of {s} with {s} failed", .{ self.typeName(a), self.typeName(b) });
+        self.push(value.Value.initBool(switch (op) {
+            .op_less => o < 0,
+            .op_less_equal => o <= 0,
+            .op_greater => o > 0,
+            else => o >= 0,
+        }));
+        return .ok;
     }
 
     fn executeSetIndex(self: *VM) InterpretResult {
@@ -2744,6 +2811,7 @@ pub const VM = struct {
     /// booleans of shapes, a Path join, a String's `%`), its result pushed; operands it
     /// doesn't combine, or no handler, are the operator's TypeError.
     fn binaryOnHost(self: *VM, op: chunk.OpCode, a_val: value.Value, b_val: value.Value) InterpretResult {
+        if (a_val.isInstance()) if (self.instanceComparison(op, a_val, b_val)) |res| return res;
         const handler = self.host.binary_handler orelse return self.operandError(op, a_val, b_val);
         // A handler may raise an error of its own (a join of paths that don't meet),
         // which has been thrown by the time it fails

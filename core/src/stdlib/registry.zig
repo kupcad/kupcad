@@ -19,6 +19,7 @@ const map_class_mod = @import("classes/map.zig");
 const random_class_mod = @import("classes/random.zig");
 const vector_class_mod = @import("classes/vector.zig");
 const data_class_mod = @import("classes/data.zig");
+const comparable_mod = @import("classes/comparable.zig");
 const transform_class_mod = @import("classes/transform.zig");
 const kernel = @import("../kernel/kernel.zig");
 const module_compiler = @import("../compiler/module_compiler.zig");
@@ -139,6 +140,13 @@ pub fn registerStandardLibrary(vm: *VM) !void {
     vm.classes.set(.data, data);
     for (data_class_mod.methods) |def| try bindNativeMethod(vm, data, def.name, def.func);
     for (data_class_mod.class_methods) |def| try bindNativeClassMethod(vm, data, def.name, def.func);
+    // Comparable: `include Comparable` in a class that defines `<=>`
+    const comparable = try vm.gc.allocateModule(vm, try vm.gc.internStatic(vm, "Comparable"));
+    try vm.setGlobal("Comparable", value.Value.initObj(&comparable.obj));
+    for (comparable_mod.methods) |def| {
+        const native = try vm.gc.allocateNative(def.name, def.func);
+        try comparable.methods.put(vm.gc.trackingAllocator(), try vm.staticString(def.name), value.Value.initObj(&native.obj));
+    }
 
     const kernel_class = try defineBuiltinClass(vm, "Kernel", object);
 
