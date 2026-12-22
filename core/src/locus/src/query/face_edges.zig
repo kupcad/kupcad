@@ -25,6 +25,7 @@ const bvh_mod = @import("../spatial/bvh.zig");
 const in_face = @import("in_face.zig");
 const canonical = @import("../geometry/canonical.zig");
 const incidence = @import("../geometry/incidence.zig");
+const bbox = @import("../topology/bbox.zig");
 const Body = body_mod.Body;
 const Box3 = geometry.Box3;
 const Bvh = bvh_mod.Bvh;
@@ -112,7 +113,7 @@ pub const FaceEdges = struct {
                 try before.append(allocator, if (coedges.items.len == first) first else @intCast(coedges.items.len - 1));
                 try coedges.append(allocator, c);
                 try edges.append(allocator, e);
-                try boxes.append(allocator, edgeBox(body, e).inflated(reach));
+                try boxes.append(allocator, bbox.edgeBounds(body, e).inflated(reach));
                 if (!planar) continue;
                 const a3 = frame.toLocal(body.point(body.coedgeStart(c)));
                 const b3 = frame.toLocal(body.point(body.coedgeEnd(c)));
@@ -195,6 +196,29 @@ pub const FaceEdges = struct {
         nearest = @min(nearest, search.nearest);
         return if (nearest <= within) nearest else std.math.inf(f64);
     }
+
+    /// The face's edges whose boxes (grown by the trees' reach) hold `p`, in `out`: those a
+    /// point at `p` may lie within the reach of, read as the caller reads an edge.
+    pub fn edgesAt(self: *const FaceEdges, allocator: std.mem.Allocator, p: Vec3, out: *std.ArrayList(types.EdgeIndex)) Error!void {
+        out.clearRetainingCapacity();
+        var collect: EdgesAt = .{ .allocator = allocator, .self = self, .out = out };
+        self.near.query(Box3.ofPoint(p), &collect, EdgesAt.visit);
+        if (collect.failed) return error.OutOfMemory;
+    }
+
+    const EdgesAt = struct {
+        allocator: std.mem.Allocator,
+        self: *const FaceEdges,
+        out: *std.ArrayList(types.EdgeIndex),
+        failed: bool = false,
+        fn visit(c: *@This(), item: u32) bool {
+            c.out.append(c.allocator, c.self.edges[item]) catch {
+                c.failed = true;
+                return false;
+            };
+            return true;
+        }
+    };
 
     /// `in_face.boundaryVerdict`'s answer, from the edges and lone vertices within the
     /// trees' reach, which must hold the farthest a point reaching `gap` is on an edge:
@@ -576,16 +600,6 @@ fn slabBox(rows: [3]Vec3, centres: [3]f64, widths: [3]f64, scale: f64) ?struct {
 
 fn orderU32(key: u32, item: u32) std.math.Order {
     return std.math.order(key, item);
-}
-
-/// Edge `e`'s box: its curve's bounds over its range, with its ends (a degenerate edge's
-/// range is a point).
-fn edgeBox(body: *const Body, e: types.EdgeIndex) Box3 {
-    const edge = body.edge(e);
-    var box = body.geometry.curve(edge.curve).bounds(edge.t0, edge.t1);
-    box.grow(body.point(edge.start));
-    box.grow(body.point(edge.end));
-    return box;
 }
 
 fn corrupt(diag: *Diagnostics) Error {

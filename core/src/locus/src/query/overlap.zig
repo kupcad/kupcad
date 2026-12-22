@@ -51,6 +51,7 @@ const planar_faces = @import("../intersect/planar_faces.zig");
 const curve_surface = @import("../intersect/curve_surface.zig");
 const curves = @import("../geometry/curves.zig");
 const incidence = @import("../geometry/incidence.zig");
+const bbox = @import("../topology/bbox.zig");
 const canonical = @import("../geometry/canonical.zig");
 const overlay_mod = @import("../sketch/overlay.zig");
 const sketch_overlap = @import("../sketch/overlap.zig");
@@ -220,9 +221,10 @@ pub const Near = struct { distance: f64, limit: f64, a: diagnostics.EntityRef, b
 /// The two features of `body` that do not meet nearest their limit, twice the
 /// intersection tolerance and their vertices' gaps (the minimum feature size a boolean
 /// reaching both needs, Hoffmann p.118 with ε the boolean's reach, architecture §3;
-/// research/consistent-tolerances.md, T3), when within it: a vertex and a face or an edge
-/// it is not on, or two edges sharing no vertex (two planar faces apart are nearest at one
-/// of those), or a curved edge and a planar face whose corners both its ends are
+/// research/consistent-tolerances.md, T3), when within it: a vertex and a face it is not
+/// on whose inside its foot lies in, or an edge it does not end (`vertexNear`, a face's
+/// boundary among them), or two edges sharing no vertex (two planar faces apart are
+/// nearest at one of those), or a curved edge and a planar face whose corners both its ends are
 /// (`CurvedNear`). Null when none is. A circle's arc is an edge of the pairs, a run across
 /// smooth vertices whole (`arcItem`): a vertex against it, and it against another edge in
 /// a parallel plane (`edgesApart`). `band`: how far past its limit a pair still
@@ -244,7 +246,7 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
     // vertices (`Smooth.run`), from its first edge; a whole circle's pieces, which have no
     // real vertex, each its own (`arcItem`). Each box holds what the pairs measure: the
     // arc, or the segment between the item's vertices and its line between their feet
-    // (`vertexNear`, `edgesApart`, `lineBox`)
+    // (`vertexNear`, `edgesApart`, `bbox.edgeBounds`)
     var edges: std.ArrayList(types.EdgeIndex) = .empty;
     defer edges.deinit(allocator);
     // Each tree edge's two ends, side by side, for the many candidates that end at the
@@ -267,7 +269,7 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
         try edges.append(allocator, types.EdgeIndex.of(i));
         try ends.append(allocator, first);
         try arcs.append(allocator, if (item) |a| a.arc else null);
-        var box = if (item) |a| a.arc.circle.bounds(a.arc.from, a.arc.to) else lineBox(body, @intCast(i));
+        var box = if (item) |a| a.arc.circle.bounds(a.arc.from, a.arc.to) else bbox.edgeBounds(body, .of(i));
         box.grow(body.point(first[0]));
         box.grow(body.point(first[1]));
         try boxes.append(allocator, box.inflated(reach / 2 + @max(body.vertex(first[0]).gap, body.vertex(first[1]).gap) + band / 2));
@@ -293,8 +295,13 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
     for (body.vertices.items) |v| {
         if (!v.tombstone) largest_gap = @max(largest_gap, v.gap);
     }
-    var faces: FacesAsked = .{ .allocator = allocator, .body = body, .reach = reach + largest_gap + band };
+    // The boundary's reach: a straight edge's segment within the reach, the vertex's gap
+    // and the edge's (`incidence.edgeLimits`), each at most the largest
+    var faces: FacesAsked = .{ .allocator = allocator, .body = body, .reach = reach + 2 * largest_gap + band };
     defer faces.deinit();
+    // The edges of a face's boundary a vertex is asked against (`boundaryNear`)
+    var boundary: std.ArrayList(types.EdgeIndex) = .empty;
+    defer boundary.deinit(allocator);
     for (body.vertices.items, 0..) |v, vi| {
         const vertex = types.VertexIndex.of(vi);
         if (v.tombstone or smooth.at(vertex)) continue;
@@ -326,9 +333,13 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
             const foot = vec.addScaled(p, plane.n, -h);
             const uv = in_face.uvOf(body, f, foot);
             const place = if (asked.edges) |*i| try i.classify(body, foot, uv, diag) else try in_face.classify(body, f, foot, uv, 0, diag);
-            // From the trees infinite past `within` and the band, which no pair is then
-            const d = if (place == .inside) @abs(h) else if (asked.edges) |*i| i.boundaryDistance(body, p, within + band) else try in_face.boundaryDistance(body, f, p, diag);
-            try closer(&best, d, within, band, .of(.vertex, vi), .of(.face, @backingInt(f)));
+            const pair: [2]diagnostics.EntityRef = .{ .of(.vertex, vi), .of(.face, @backingInt(f)) };
+            if (place == .inside) {
+                try closer(&best, @abs(h), within, band, pair[0], pair[1]);
+                continue;
+            }
+            // Its foot off the face's inside, the vertex is nearest the face's boundary
+            try boundaryNear(allocator, body, &best, asked, f, p, reach, v.gap, band, pair, &boundary, diag);
         }
     }
     // A curved edge and a planar face whose corners both its ends are
@@ -385,39 +396,66 @@ fn arcItem(body: *const Body, smooth: *const Smooth, i: u32) ?ArcItem {
 }
 
 /// A vertex at `p` with gap `gap` and one of `nearest`'s edges it does not end, `edge`,
-/// straight between its `ends` or a circle's arc, to `best` (`closer`) when near. A
-/// straight edge as the paves read a point on it (`incidence.edgeLimits`, the rule of
-/// `Decider.onEdgeOrLine`): the segment between its vertices' points within the reach and
-/// both gaps, or its line between their feet within the reach and the vertex's gap, either
-/// reading holding (`canonical.either`). Each reading goes to `closer` as a pair of its own,
-/// and `closer` keeps the one farther inside its limit, so the pair's verdict
-/// (`pipeline.featureSize`'s `within`, one band at the body's size) is the two readings'
-/// `either`. An arc by its nearest point, within the reach and its ends' larger gap. Read
-/// by the edge's curve over its range alone, while the tree boxed it by its vertices, find
-/// go's union, its edge's line ending 5e-6 from its vertex with both gaps 0, had a vertex
-/// 3.99999999612e-5 from that line against a limit of 4e-5 (4.03e-5 from the segment) that
-/// was no pair moved 2e3 out and `at_tolerance` in place (find kz); read by the segment
-/// alone, a corner 3.5e-5 from an edge's line and past the limit of its segment was no pair,
-/// where the paves put it within a boolean's reach of both (Leo, 2026-12-22: the paves'
-/// reading, one owner).
+/// straight between its `ends` or a circle's arc, to `best` (`closer`) when near: a straight
+/// edge as `straightNear` reads it, an arc by its nearest point within the reach and its
+/// ends' larger gap. Read by the edge's curve over its range alone, while the tree boxed it
+/// by its vertices, find go's union, its edge's line ending 5e-6 from its vertex with both
+/// gaps 0, had a vertex 3.99999999612e-5 from that line against a limit of 4e-5 (4.03e-5
+/// from the segment) that was no pair moved 2e3 out and `at_tolerance` in place (find kz);
+/// read by the segment alone, a corner 3.5e-5 from an edge's line and past the limit of its
+/// segment was no pair, where the paves put it within a boolean's reach of both (Leo,
+/// 2026-12-22: the paves' reading, one owner).
 fn vertexNear(body: *const Body, best: *?Near, arc: ?distance.Arc, edge: types.EdgeIndex, ends: [2]types.VertexIndex, p: Vec3, reach: f64, gap: f64, band: f64, a: diagnostics.EntityRef) Error!void {
     const b: diagnostics.EntityRef = .of(.edge, @backingInt(edge));
-    const edge_gap = incidence.edgeGap(body.vertex(ends[0]).gap, body.vertex(ends[1]).gap);
-    if (arc) |c| return closer(best, vec.distance(c.nearest(p), p), (reach + gap) + edge_gap, band, a, b);
-    const p0 = body.point(ends[0]);
-    const p1 = body.point(ends[1]);
-    const limits = incidence.edgeLimits(reach, gap, edge_gap);
-    try closer(best, incidence.segmentDistance(p0, p1, p), limits.chord, band, a, b);
-    try closer(best, incidence.lineDistance(body.geometry.curve(body.edge(edge).curve).line, p0, p1, p), limits.line, band, a, b);
+    if (arc) |c| return closer(best, vec.distance(c.nearest(p), p), (reach + gap) + incidence.edgeGap(body.vertex(ends[0]).gap, body.vertex(ends[1]).gap), band, a, b);
+    return straightNear(body, best, edge, p, reach, gap, band, .{ a, b });
 }
 
-/// Straight edge `i`'s line between its vertices' feet (`incidence.lineRange`), the range
-/// `vertexNear` reads it over; with the vertices, `nearest`'s box of the edge.
-fn lineBox(body: *const Body, i: u32) geometry.Box3 {
-    const e = body.edges.items[i];
-    const line = body.geometry.curve(e.curve).line;
-    const range = incidence.lineRange(line, body.point(e.start), body.point(e.end));
-    return line.bounds(range[0], range[1]);
+/// A vertex at `p` with gap `gap` and straight edge `edge`, the pair `pair`, to `best`
+/// (`closer`) when near, as the paves read a point on a straight edge
+/// (`incidence.edgeLimits`, the rule of `Decider.onEdgeOrLine`): the segment between its
+/// vertices' points within the reach and both gaps, or its line between their feet within
+/// the reach and the vertex's gap, either reading holding (`canonical.either`). Each
+/// reading goes to `closer` as the pair, which keeps the one farther inside its limit, so
+/// the pair's verdict (`pipeline.featureSize`'s `within`, one band at the body's size) is
+/// the two readings' `either`. The one reading of a vertex near a straight edge in
+/// `nearest`, the vertex–edge pairs' and a face's boundary's (`boundaryNear`).
+fn straightNear(body: *const Body, best: *?Near, edge: types.EdgeIndex, p: Vec3, reach: f64, gap: f64, band: f64, pair: [2]diagnostics.EntityRef) Error!void {
+    const e = body.edge(edge);
+    const p0 = body.point(e.start);
+    const p1 = body.point(e.end);
+    const limits = incidence.edgeLimits(reach, gap, incidence.edgeGap(body.vertex(e.start).gap, body.vertex(e.end).gap));
+    try closer(best, incidence.segmentDistance(p0, p1, p), limits.chord, band, pair[0], pair[1]);
+    try closer(best, incidence.lineDistance(body.geometry.curve(e.curve).line, p0, p1, p), limits.line, band, pair[0], pair[1]);
+}
+
+/// A vertex at `p` with gap `gap` and planar face `f` (`asked`), its foot off the face's
+/// inside, the pair `pair`, to `best` when near: the face's boundary, each straight edge as
+/// `straightNear` reads it, any other edge (a point's among them) by its curve over its range and its ends
+/// (`in_face.boundaryEdgeDistance`) and a loop's lone vertex by its point, within the reach
+/// and the vertex's gap. Read by every edge's curve, the boundary was a second reading of a
+/// vertex near a straight edge: a corner 3.7e-5 from a box's edge's line where its range
+/// ran 1.5e-5 past its vertex, past the edge's segment and its line between its vertices'
+/// feet, was a pair of the faces the edge bounds (find kz's review, 2026-12-22). The
+/// face's own edges, not `nearest`'s tree's: a sweep's profile copies are seams there, no
+/// features of their own, and a partial revolve's caps meet across them.
+fn boundaryNear(allocator: std.mem.Allocator, body: *const Body, best: *?Near, asked: *const FacesAsked.Asked, f: types.FaceIndex, p: Vec3, reach: f64, gap: f64, band: f64, pair: [2]diagnostics.EntityRef, edges: *std.ArrayList(types.EdgeIndex), diag: *Diagnostics) Error!void {
+    const within = reach + gap;
+    edges.clearRetainingCapacity();
+    if (asked.edges) |*trees| {
+        try trees.edgesAt(allocator, p, edges);
+        for (trees.lone) |v| try closer(best, vec.distance(body.point(v), p), within, band, pair[0], pair[1]);
+    } else {
+        var loops = traverse.Loops.init(body, f);
+        while (loops.next() catch return corrupt(diag)) |l| {
+            if (body.loop(l).vertex != .none) try closer(best, vec.distance(body.point(body.loop(l).vertex), p), within, band, pair[0], pair[1]);
+            var it = traverse.Coedges.init(body, l);
+            while (it.next() catch return corrupt(diag)) |c| try edges.append(allocator, body.coedge(c).edge);
+        }
+    }
+    for (edges.items) |e| {
+        if (body.edge(e).curve.kind == .line and !body.edge(e).flags.degenerate) try straightNear(body, best, e, p, reach, gap, band, pair) else try closer(best, in_face.boundaryEdgeDistance(body, e, p), within, band, pair[0], pair[1]);
+    }
 }
 
 /// How far apart two of `nearest`'s edges sharing no vertex lie, each straight between its

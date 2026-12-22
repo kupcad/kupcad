@@ -11,6 +11,7 @@ const types = @import("types.zig");
 const body_mod = @import("body.zig");
 const traverse = @import("traverse.zig");
 const check = @import("check.zig");
+const incidence = @import("../geometry/incidence.zig");
 const Body = body_mod.Body;
 const Box3 = geometry.Box3;
 
@@ -45,6 +46,31 @@ pub fn faceBounds(body: *const Body, f: types.FaceIndex) Error!Box3 {
     // (a sphere's equator, a cylinder's side), found over its UV box
     const face = body.face(f);
     if (face.surface.kind != .plane and !face.uv_box.isEmpty()) box = Box3.merge(box, body.geometry.surface(face.surface).bounds(face.uv_box));
+    return box;
+}
+
+/// Edge `e`'s box: its curve's bounds over its range, its vertices' points, and for a
+/// straight edge its line between their feet (`incidence.lineRange`), so every reading of a
+/// point against the edge lies in it: the curve over its range (`in_face.edgeDistance`),
+/// the segment between the vertices and the line between their feet, the paves' two
+/// (`incidence.Decider.onEdgeOrLine`). A curve's end lies off its vertex within the
+/// tolerance and the gaps (the checker's `vertex_off_curve`), so a foot can lie past the
+/// curve's range: a box of the range and the vertices alone missed what the line between
+/// the feet holds by up to the tolerance and twice the gaps (find kz's review, 2026-12-22).
+/// The one box of a single edge, for the trees that pair a point with edges
+/// (`face_edges.FaceEdges`, `overlap.nearest`). A degenerate edge's range is a point.
+pub fn edgeBounds(body: *const Body, e: types.EdgeIndex) Box3 {
+    const edge = body.edge(e);
+    const curve = body.geometry.curve(edge.curve);
+    const start = body.point(edge.start);
+    const end = body.point(edge.end);
+    var box = curve.bounds(edge.t0, edge.t1);
+    box.grow(start);
+    box.grow(end);
+    if (curve == .line) {
+        const range = incidence.lineRange(curve.line, start, end);
+        box = Box3.merge(box, curve.line.bounds(range[0], range[1]));
+    }
     return box;
 }
 
