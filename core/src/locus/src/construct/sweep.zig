@@ -10,9 +10,9 @@
 //! primitives are, with every loop counter-clockwise about its face's outward normal,
 //! which is the traversal's tangent turned about the sheet's normal; a hole of the sheet
 //! is a hole through the solid. A full turn is split at 0 and π (D7), a turn past π at
-//! its middle; a partial turn gets the sheet as its two end caps. Every record is
-//! addressed by index; the arrays the face specifications point into are sized first and
-//! never grow.
+//! its middle, its planes whole across the splits (`planeWhole`); a partial turn gets the
+//! sheet as its two end caps. Every record is addressed by index; the arrays the face
+//! specifications point into are sized first and never grow.
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
@@ -434,9 +434,10 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
                     const first_side = si;
                     const first_spec = fi;
                     // Each span's edges kept: a full turn has exactly two spans, [0, π] and
-                    // [π, 2π] (`Turn.spans`), which `planeWhole` makes one plane of
+                    // [π, 2π], a partial turn split at its middle two either side of it
+                    // (`Turn.spans`), which `planeWhole` makes one plane of
                     var kept: [2]usize = undefined;
-                    std.debug.assert(!turn.full or turn.spans() == kept.len);
+                    std.debug.assert(turn.middle == null or turn.spans() == kept.len);
                     for (0..turn.spans()) |k| {
                         const k_end = turn.endSplit(k);
                         const side = try revolvedFace(&b, curve, .{
@@ -459,9 +460,10 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
                         si += 1;
                         fi += 1;
                     }
-                    // A full turn's plane is one face, bounded by whole circles, never split
-                    // at the split angles (`planeWhole`)
-                    if (turn.full and specs[first_spec].surface.kind == .plane) {
+                    // A plane is one face, never split at the split angles: a full turn's
+                    // bounded by whole circles, a partial turn's across its middle
+                    // (`planeWhole`)
+                    if (turn.middle != null and specs[first_spec].surface.kind == .plane) {
                         specs[first_spec] = planeWhole(g, specs[first_spec], specs[first_spec + 1], side_edges[SIDE_EDGES * first_side ..][0 .. 2 * SIDE_EDGES], kept, side_loops[first_side..][0..2]);
                         fi = first_spec + 1;
                     }
@@ -491,8 +493,9 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
 
 /// The angular spans of a turn: a full turn is [0, π] and [π, 2π]; a partial one from 0
 /// to the angle, or the other way from 2π + angle to 2π (the same places, inside the
-/// periodic domain), split at its middle past a half turn. The split angles are where the
-/// generators are copied.
+/// periodic domain), split at its middle past a half turn, so no curved face spans more
+/// than a full turn's halves do (D7). The split angles are where the generators are
+/// copied; a plane, which has no period, is one face across them (`planeWhole`).
 const Turn = struct {
     start: f64,
     end: f64,
@@ -954,46 +957,63 @@ fn refuseTouchingAxis(allocator: std.mem.Allocator, sheet: *const Body, places: 
     }
 }
 
-/// A full turn's two sectors of one plane (`planeSector`, a level line of the profile swept
-/// over the turn's two spans), `first` and `second`, whose edges (`kept[k]` of each, at
-/// `SIDE_EDGES` apart in `edges`) are written back as one face's loops into `edges` and
-/// `loops`: an annulus or a disc bounded by whole circles, each its two arcs joined at the
-/// split angles' vertices (smooth), the outer first, with no line between the sectors. A
-/// plane has no period to split, as OCCT bounds a planar face by circles alone: the lines
-/// at the split angles were seams of the plane, the face's boundary there, and the overlap
-/// rules asked the rim vertex at a split angle onto another face's plane and placed points
-/// against the line, so a ring revolved with its split there was refused `at_tolerance`
-/// where turned it was not (the review of find kk; Leo 2026-12-16, A2).
+/// Two sectors of one plane (`planeSector`, a level line of the profile swept over the
+/// turn's two spans: a full turn's [0, π] and [π, 2π], a partial turn's halves either side
+/// of its middle), `first` and `second`, whose edges (`kept[k]` of each, at `SIDE_EDGES`
+/// apart in `edges`) are written back as one face's loops into `edges` and `loops`: the
+/// sectors' edges but the lines they share, head to tail, the loop reaching farthest from
+/// the axis first. A full turn shares both its lines: an annulus or a disc bounded by whole
+/// circles, each its two arcs joined at the split angles' vertices (smooth). A partial
+/// turn shares its middle line: one loop of its two lines at the turn's ends and each
+/// circle's two arcs joined at the middle's vertices (smooth). A plane has no period to
+/// split, as OCCT bounds a planar face swept by a line by its circles and its ends' lines
+/// alone, whatever the angle: the lines between the sectors were seams of the plane, the
+/// face's boundary there, and the overlap rules asked the rim vertex at a split angle onto
+/// another face's plane and placed points against the line, so a ring revolved with its
+/// split there was refused `at_tolerance` where turned it was not (the review of find kk;
+/// Leo 2026-12-16, A2), and a partial turn's middle vertex on the rim, a corner of either
+/// sector (`planar_faces.runOn`), took the crossings beside it into its reach (find kx).
+/// The arcs stay split at the middle, where the curved faces beside them are (D7).
 fn planeWhole(g: anytype, first: sew.FaceSpec, second: sew.FaceSpec, edges: []sew.EdgeSpec, kept: [2]usize, loops: []sew.LoopSpec) sew.FaceSpec {
-    // The arcs of both sectors, the lines between them left out
-    var arcs: [2 * SIDE_EDGES]sew.EdgeSpec = undefined;
+    // The edges of both sectors, those both run (the other way round: one curve, range
+    // and pair of vertices; a full turn's arcs of one circle share their vertices alone)
+    // left out
+    var own: [2 * SIDE_EDGES]sew.EdgeSpec = undefined;
     var n: usize = 0;
-    for (0..2) |k| for (edges[SIDE_EDGES * k ..][0..kept[k]]) |e| {
-        if (e.curve.kind != .circle) continue;
-        arcs[n] = e;
+    const sectors = [2][]const sew.EdgeSpec{ edges[0..kept[0]], edges[SIDE_EDGES..][0..kept[1]] };
+    for (sectors, 0..) |sector, k| for (sector) |e| {
+        const shared = for (sectors[1 - k]) |o| {
+            if (o.curve.eql(e.curve) and o.t0 == e.t0 and o.t1 == e.t1 and o.copy == e.copy and o.start == e.end and o.end == e.start) break true;
+        } else false;
+        if (shared) continue;
+        own[n] = e;
         n += 1;
     };
-    // Each circle's two arcs a loop, head to tail as the sectors ran them; the larger
-    // circle first
-    var circles: usize = 0;
-    var radii: [2]f64 = undefined;
-    for (arcs[0..n], 0..) |x, i| {
-        const seen = for (arcs[0..i]) |w| {
-            if (w.curve.eql(x.curve)) break true;
-        } else false;
-        if (seen) continue;
-        for (arcs[i + 1 .. n]) |y| {
-            if (!y.curve.eql(x.curve)) continue;
-            const loop = edges[SIDE_EDGES * circles ..][0..2];
-            loop.* = if (x.end == y.start) .{ x, y } else .{ y, x };
-            radii[circles] = g.curve(x.curve).circle.r;
-            circles += 1;
+    // Head to tail from the first edge not yet laid, each loop's reach its largest circle
+    var used: [2 * SIDE_EDGES]bool = @splat(false);
+    var reach: [2]f64 = .{ 0, 0 };
+    var laid: usize = 0;
+    var count: usize = 0;
+    for (0..n) |i| {
+        if (used[i]) continue;
+        const begin = laid;
+        var at = i;
+        chain: while (true) {
+            used[at] = true;
+            edges[laid] = own[at];
+            laid += 1;
+            if (own[at].curve.kind == .circle) reach[count] = @max(reach[count], g.curve(own[at].curve).circle.r);
+            const end = own[at].end;
+            at = for (own[0..n], 0..) |e, j| {
+                if (!used[j] and e.start == end) break j;
+            } else break :chain;
         }
+        loops[count] = .{ .edges = edges[begin..laid] };
+        count += 1;
     }
-    for (0..circles) |k| loops[k] = .{ .edges = edges[SIDE_EDGES * k ..][0..2] };
-    if (circles == 2 and radii[1] > radii[0]) std.mem.swap(sew.LoopSpec, &loops[0], &loops[1]);
+    if (count == 2 and reach[1] > reach[0]) std.mem.swap(sew.LoopSpec, &loops[0], &loops[1]);
     var whole = first;
-    whole.loops = loops[0..circles];
+    whole.loops = loops[0..count];
     whole.uv_box = first.uv_box.merge(second.uv_box);
     return whole;
 }

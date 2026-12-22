@@ -25,6 +25,7 @@ const test_renumber = @import("test_renumber.zig");
 const test_reorder = @import("test_reorder.zig");
 const sketch_boolean = @import("sketch/boolean.zig");
 const sweep = @import("construct/sweep.zig");
+const mass = @import("measure/mass.zig");
 const solid_query = struct {
     const FaceIndex = @import("query/index.zig").FaceIndex;
     const raycast = @import("query/raycast.zig");
@@ -2695,6 +2696,29 @@ const KK_RING_TURNS = [_]f64{ 0, std.math.pi, 1e-9, 0.3, std.math.pi / 2.0 };
 const KK_RING_GAPS = [_]f64{ 1, -0.5, 0.5, 1.5, 3 };
 const KK_LINE_BOX: vec.Vec3 = .{ 0.6, 1, 3 };
 const KK_LINE_X: f64 = 1.2;
+/// The middle split probe (the M5 entry gate, from find kk's review, A2): `KK_RING_SQUARE`
+/// stood up in the xz plane, turned about the axis from its place by an angle, then
+/// revolved by each of `KK_PARTIAL_TURNS` (`kkPartialRing`). Past a half turn a partial
+/// turn's planar sectors are split at its middle, half a turn on from its start: a turn
+/// from 0 has a vertex of its caps' rim at (-2, 0), where the rim's circle touches the
+/// plane x = -2. A box's face `KK_SIDE_BOX` in size lies on that plane's far side each of
+/// `KK_SPLIT_GAPS` intersection tolerances from it: clear within (0.5), just within, at
+/// and just past the tolerance by 1e-6 of it (2e-11: past the rounding at the model's size
+/// and within the fixed numbers' `largestBand`), clear past it (1.5) and across the rim
+/// (-0.5). The same turn from `KK_SPLIT_STARTS` puts the split 0.3 rad past the touching
+/// point or 0.15 before it (the shortest turn's end then 0.2 rad past it), and the full
+/// turn (`planeWhole`) has none: the caps' rim meets the face alike wherever the seam
+/// lies.
+const KK_PARTIAL_TURNS = [_]f64{ 1.1 * std.math.pi, 1.5 * std.math.pi, 1.9 * std.math.pi };
+const KK_SPLIT_GAPS = [_]f64{ 0.5, 1 - 1e-6, 1, 1 + 1e-6, 1.5, -0.5 };
+const KK_SPLIT_STARTS = [_]f64{ 0.3, -0.15 };
+/// Find kx's family (`kkPartialRing`): the ring `KK_RING_SQUARE` and the square
+/// `KK_DISC_SQUARE` with a side on the axis (its level lines sweep disc sectors, their
+/// corner on the axis), each turned by `KK_PARTIAL_TURNS` either way (`KK_SPLIT_SIGNS`),
+/// the middle split at the rim's touching point or `KK_SPLIT_STARTS` aside.
+const KK_DISC_SQUARE = [_]Vec2{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 1 }, .{ 0, 1 } };
+const KK_SPLIT_PROFILES = [_][]const Vec2{ &KK_RING_SQUARE, &KK_DISC_SQUARE };
+const KK_SPLIT_SIGNS = [_]f64{ 1, -1 };
 /// Profiles touching the axis at a point (`kkTouching`): a triangle whose inner side runs
 /// down to the axis at its bottom's inner end (a cone's apex there), and a square's corner
 /// cut by an arc about a centre on the axis down to the bottom's inner end (a sphere's
@@ -12185,6 +12209,121 @@ test "Fuzz chains: a full revolution's caps meet a box's face beside where the t
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (KK_RING_GAPS) |gap| try expectKkRingAlike(gap, KK_LINE_BOX, .{ KK_LINE_X, gap * tol.xsect, -1 }, .{ 0, -1, 0 }, &diag);
+}
+
+test "Fuzz chains: a partial turn past a half turn whose caps' middle split is a rim vertex within, at and past the intersection tolerance of a box's face meets the face alike with the split elsewhere or none, in every frame (the middle split probe, from the revolve review of find kk)" {
+    // The M5 entry gate's middle split probe: each turn of `KK_PARTIAL_TURNS` from 0 (the
+    // split at the rim's touching point), from each of `KK_SPLIT_STARTS` (the split 0.3 rad
+    // aside) and the full turn, against the box's face each of `KK_SPLIT_GAPS` out, every
+    // move: what the caps share with the face (`kkRingOutcome`: the planar faces' meets'
+    // length, or the refusal) alike in each. The booleans of curved bodies are not built
+    // (M5), so the planar faces' meet is the reading, as the revolve review's tests take it
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KK_SPLIT_GAPS) |gap| for (MOVES, 0..) |move, m| {
+        var box = try kkBox(KK_SIDE_BOX, .{ -2 - gap * tol.xsect - KK_SIDE_BOX[0], -KK_SIDE_BOX[1] / 2, -1 }, &move, &diag);
+        defer box.deinit();
+        const face = solid_boolean.tests.facing(&box, move.vector(vec.X3));
+        var whole = try kkRing(0, &move, &diag);
+        defer whole.deinit();
+        const want = try kkRingOutcome(&whole, &box, face, &diag);
+        for (KK_PARTIAL_TURNS) |angle| for ([_]f64{0} ++ KK_SPLIT_STARTS) |start| {
+            errdefer std.debug.print("{d} tolerances out, move {d}, the turn {d} from {d}: the full turn {any}\n", .{ gap, m, angle, start, want });
+            var ring = try kkPartialRing(&KK_RING_SQUARE, start, angle, &move, &diag);
+            defer ring.deinit();
+            const outcome = try kkRingOutcome(&ring, &box, face, &diag);
+            switch (want) {
+                .refused => |code| try testing.expectEqual(KkRingOutcome{ .refused = code }, outcome),
+                .length => |length| {
+                    try testing.expect(outcome == .length);
+                    try testing.expectApproxEqAbs(length, outcome.length, 1e-6);
+                },
+            }
+        };
+    };
+}
+
+/// `profile` (`KK_RING_SQUARE` or `KK_DISC_SQUARE`) stood up in the xz plane, turned
+/// `start` about the axis, revolved by `angle` and moved by `move`.
+fn kkPartialRing(profile: []const Vec2, start: f64, angle: f64, move: *const Affine, diag: *Diagnostics) !Body {
+    var flat = try primitives.polygon(talloc.allocator(), tol, profile, diag);
+    defer flat.deinit();
+    var stood = try transform.transform(talloc.allocator(), &flat, &Affine.rotate(vec.Z3, start).compose(&Affine.rotate(vec.X3, std.math.pi / 2.0)), .{}, diag);
+    defer stood.deinit();
+    var ring = try sweep.revolve(talloc.allocator(), &stood, vec.ZERO3, vec.Z3, angle, .{}, diag);
+    defer ring.deinit();
+    return transform.transform(talloc.allocator(), &ring, move, .{}, diag);
+}
+
+/// The turn of `KK_PARTIAL_TURNS` by `sign`'s way whose middle split lies half a turn from
+/// the profile's place, put `aside` past that (`kkPartialRing`'s start): a turn by a
+/// negative angle runs from start + angle to start, its middle at start + angle + π.
+fn kkSplitStart(angle: f64, aside: f64) f64 {
+    return (if (angle < 0) -angle else 0) + aside;
+}
+
+test "Fuzz chains: a partial turn past a half turn, a ring or a disc, either way, its middle split at a rim point or aside, is a valid solid whose every plane is one face, in every frame (find kx's family)" {
+    // The middle split is the curved faces' alone (D7): each level line of the profile
+    // sweeps one plane across it, so a ring's turn has the two caps and two level planes
+    // beside its two cylinders' two halves each, a disc's (its side on the axis sweeping
+    // nothing) the same planes beside its one cylinder's halves; its volume the full
+    // turn's by the turn's share
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KK_SPLIT_PROFILES, [_]usize{ 8, 6 }) |profile, faces| for (MOVES, 0..) |move, m| {
+        var whole = try kkPartialRing(profile, 0, 2 * std.math.pi, &move, &diag);
+        defer whole.deinit();
+        const full = (try mass.mass(&whole, .{}, &diag)).volume;
+        for (KK_PARTIAL_TURNS) |turn| for (KK_SPLIT_SIGNS) |sign| for ([_]f64{0} ++ KK_SPLIT_STARTS) |aside| {
+            const angle = sign * turn;
+            errdefer std.debug.print("profile {d} long, move {d}, the turn {d} put {d} aside\n", .{ profile.len, m, angle, aside });
+            var ring = try kkPartialRing(profile, kkSplitStart(angle, aside), angle, &move, &diag);
+            defer ring.deinit();
+            try test_helpers.expectValidAt(&ring, .global);
+            try solid_overlap.check(talloc.allocator(), &ring, .{}, &diag);
+            var planes: usize = 0;
+            var live: usize = 0;
+            for (ring.faces.items) |f| {
+                if (f.flags.tombstone) continue;
+                live += 1;
+                if (f.surface.kind == .plane) planes += 1;
+            }
+            try testing.expectEqual(@as(usize, 4), planes);
+            try testing.expectEqual(faces, live);
+            try testing.expectApproxEqRel(full * turn / (2 * std.math.pi), (try mass.mass(&ring, .{}, &diag)).volume, 1e-9);
+        };
+    };
+}
+
+test "Fuzz chains: a partial turn past a half turn, a ring or a disc, either way, its middle split a rim vertex within, at, past and across the intersection tolerance of a box's face, meets the face alike with the split aside or none, in every frame (find kx's family)" {
+    // The middle split probe's reading (`kkRingOutcome`) over both profiles and both ways
+    // of turning: a corner of each sector at the split, the rim vertex there took the
+    // crossings beside it into its reach, and at the tolerance was refused, where the
+    // full turn and the split aside met the face alike
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KK_SPLIT_PROFILES) |profile| for (KK_SPLIT_GAPS) |gap| for (MOVES, 0..) |move, m| {
+        var box = try kkBox(KK_SIDE_BOX, .{ -2 - gap * tol.xsect - KK_SIDE_BOX[0], -KK_SIDE_BOX[1] / 2, -1 }, &move, &diag);
+        defer box.deinit();
+        const face = solid_boolean.tests.facing(&box, move.vector(vec.X3));
+        var whole = try kkPartialRing(profile, 0, 2 * std.math.pi, &move, &diag);
+        defer whole.deinit();
+        const want = try kkRingOutcome(&whole, &box, face, &diag);
+        for (KK_PARTIAL_TURNS) |turn| for (KK_SPLIT_SIGNS) |sign| for ([_]f64{0} ++ KK_SPLIT_STARTS) |aside| {
+            const angle = sign * turn;
+            errdefer std.debug.print("profile {d} long, {d} tolerances out, move {d}, the turn {d} put {d} aside: the full turn {any}\n", .{ profile.len, gap, m, angle, aside, want });
+            var ring = try kkPartialRing(profile, kkSplitStart(angle, aside), angle, &move, &diag);
+            defer ring.deinit();
+            const outcome = try kkRingOutcome(&ring, &box, face, &diag);
+            switch (want) {
+                .refused => |code| try testing.expectEqual(KkRingOutcome{ .refused = code }, outcome),
+                .length => |length| {
+                    try testing.expect(outcome == .length);
+                    try testing.expectApproxEqAbs(length, outcome.length, 1e-6);
+                },
+            }
+        };
+    };
 }
 
 /// The profile touching the axis (`KK_APEX_CASES`): `pole` the sphere's, else the cone's,

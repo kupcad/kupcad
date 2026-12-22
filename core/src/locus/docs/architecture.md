@@ -1802,7 +1802,16 @@ them was the halves' boundary and the rim vertex at a split their corner: the ov
 rules asked that vertex onto a box's face across the rim and refused it `at_tolerance`,
 and claimed a chord along the line for both halves, where the profile turned 0.3 met the
 face alike everywhere (the revolve review of find kk; Leo 2026-12-16, A2, a freeze
-exception of kk's class). A partial turn's planes keep their split at its middle for now.
+exception of kk's class). A partial turn past a half turn is split at its middle for its
+curved faces alone (each within a full turn's halves, D7): its planes are one face across
+the split by the same owner, a loop of the two lines at the turn's ends and each circle's
+two arcs joined at the middle's smooth vertices (as OCCT's revolution makes one face per
+swept edge whatever the angle). Split there, the rim vertex at the middle was a corner of
+either sector (`planar_faces.runOn` reads a run of arcs only where one face holds it all):
+across a box's face it took the crossings beside it into its reach (met nothing where the
+full turn met a chord each cap), and at the intersection tolerance it was refused
+`at_tolerance` where the turn put aside was not (find kx, the M5 entry gate's middle split
+probe; Leo's A2 rule).
 A profile touching the axis at a point (a vertex on it, as `ProfileFrame.decided` reads
 one, none of whose edges lies along it) turned fully touches itself there, a cone's apex
 or a sphere's pole in the whole disc's centre, which records no vertex there: refused

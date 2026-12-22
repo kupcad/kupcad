@@ -487,7 +487,9 @@ test "revolve: a partial turn has caps, a long one is split, a negative one turn
 
     var most = try revolved(&profile, 1.5 * std.math.pi, &diag);
     defer most.deinit();
-    try expectCounts(&most, 12, 20, 10, 10);
+    // Split at its middle, the cylinders in halves (D7); each plane one face across the
+    // split, the middle's line no edge (`sweep.planeWhole`, find kx)
+    try expectCounts(&most, 12, 18, 8, 8);
     try expectValid(&most);
     const mb = try bbox.bodyBounds(&most);
     try expectVec(.{ -3, -3, 0 }, mb.min, 1e-12);
@@ -1117,8 +1119,9 @@ test "revolve: a turn short of a full one by an angle that opens past the featur
             var open = try revolved(&profile, most, &diag);
             defer open.deinit();
             try expectValid(&open);
-            // Four sides in three spans, and two caps
-            try testing.expectEqual(@as(usize, 10), open.counts().faces);
+            // Two cylinders in two spans each, two planes whole across the middle split
+            // (`sweep.planeWhole`, find kx), and two caps
+            try testing.expectEqual(@as(usize, 8), open.counts().faces);
             try testing.expectApproxEqRel(centroid * @abs(most), (try mass.mass(&open, .{}, &diag)).volume, 1e-9);
 
             var wedge = try revolved(&profile, way * TURN_SHORT, &diag);
