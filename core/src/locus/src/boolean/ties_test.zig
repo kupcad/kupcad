@@ -277,6 +277,14 @@ const FACING_LINE_ALIKE: f64 = 1e-9;
 /// second's. 4e-5 and the gap 1e-5 are the find's.
 const STAGGER_GAPS = [_]f64{ -1e-5, -5e-6, 5e-6, 1e-5, 1.5e-5 };
 const STAGGER_OVERLAPS = [_]f64{ 4e-5, 1e-4, 1 };
+/// The overlaps of the tests of find kz, the union of find go's boxes taken as an operand:
+/// the find's 4e-5, the second box's top corner then twice the intersection tolerance (at
+/// zone 1e-5) to rounding from the first's edge's line, which ends 5e-6 from the second's
+/// bottom corner, its vertex; and a zone either side, within that limit and clear past it.
+const KZ_OVERLAPS = [_]f64{ 3e-5, 4e-5, 5e-5 };
+/// The box beside find kz's union in the boolean that takes the union as an operand: far
+/// from it, so that only the operands' own minimum feature size decides.
+const KZ_FAR_BOX = [2]Vec3{ .{ 5, 5, 5 }, .{ 6, 6, 6 } };
 
 /// The boxes of the tests of two faces' planes tied by how far each moves the other's face
 /// (the audit of the ties, finding 4): side by side, their tops one group, the second's
@@ -1434,6 +1442,73 @@ test "ties: two boxes touching along part of a line, their sides there facing ap
     };
     errdefer std.debug.print("{d} of {d} cases differ\n", .{ differing, cases });
     try testing.expectEqual(0, differing);
+}
+
+test "ties: find go's union taken as an operand, an edge's line ending off its vertex within the tolerance, is decided by its minimum feature size alike swapped, mirrored and moved far (find kz)" {
+    // Find kz (2026-12-22): the union of find go's boxes, the second 5e-6 along x and
+    // overlapping the first by 4e-5, has an edge on the first box's line whose end lies
+    // 5e-6 from its vertex, the second's bottom corner, both gaps 0 (within the
+    // intersection tolerance, the checker's `vertex_off_curve`). The first box's top
+    // corner is twice the tolerance from that line to rounding: in place the union as an
+    // operand was refused `at_tolerance`, and moved by `FAR_MOVES[3]` the pair, 3.9e-14
+    // inside its limit, was missed by `overlap.nearest`, whose box for a straight edge held
+    // its vertices and not its curve, which it measured, so it was taken. The pair is read
+    // as the paves read a point on an edge since, by the segment or the line between its
+    // vertices' feet, either holding (Leo, 2026-12-22), the tree holding both. Each of
+    // `STAGGER_GAPS` along x or y and `KZ_OVERLAPS`, the union made either way round in
+    // place, mirrored in each axis plane and moved whole by `FAR_MOVES`, then joined with
+    // `KZ_FAR_BOX` either way round: refused with one code everywhere, or made everywhere
+    talloc.begin();
+    defer talloc.end();
+    var differing: usize = 0;
+    var cases: usize = 0;
+    var refused: usize = 0;
+    for (STAGGER_GAPS) |gap| for (KZ_OVERLAPS) |overlap| for ([_]Vec3{ vec.X3, vec.Y3 }) |across| {
+        var a = try helpers.box(FACING_A[0], FACING_A[1]);
+        defer a.deinit();
+        const shift = vec.add(vec.scale(across, gap), .{ 0, 0, FACING_A[1][2] - overlap });
+        var b = try helpers.box(vec.add(FACING_B[0], shift), vec.add(FACING_B[1], shift));
+        defer b.deinit();
+        var far = try helpers.box(KZ_FAR_BOX[0], KZ_FAR_BOX[1]);
+        defer far.deinit();
+        var want: ?End = null;
+        defer if (want) |*w| w.deinit();
+        for (0..MIRROR_NORMALS.len + FAR_MOVES.len) |k| for ([_]bool{ false, true }) |swapped| {
+            const place = if (k == 0) mat.Affine.identity else if (k <= MIRROR_NORMALS.len) mat.Affine.mirror(MIRROR_NORMALS[k - 1]) else affineOf(FAR_MOVES[k - MIRROR_NORMALS.len]);
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            var ma = try transform.transform(talloc.allocator(), &a, &place, .{}, &diag);
+            defer ma.deinit();
+            var mb = try transform.transform(talloc.allocator(), &b, &place, .{}, &diag);
+            defer mb.deinit();
+            var mf = try transform.transform(talloc.allocator(), &far, &place, .{}, &diag);
+            defer mf.deinit();
+            var joined = if (swapped) try endOf(&mb, &ma, .@"union") else try endOf(&ma, &mb, .@"union");
+            defer joined.deinit();
+            // The union itself is made in every case of the family, in every frame and order
+            const u = if (joined.made) |*m| m else {
+                std.debug.print("gap {e} along {any}, overlap {e}, placement {d}, swapped {}: the union refused {f}\n", .{ gap, across, overlap, k, swapped, joined });
+                return error.TestUnionRefused;
+            };
+            for ([_]bool{ false, true }) |second| {
+                var got = if (second) try endOf(&mf, u, .@"union") else try endOf(u, &mf, .@"union");
+                cases += 1;
+                if (want) |w| {
+                    defer got.deinit();
+                    if (w.code == got.code) continue;
+                    std.debug.print("gap {e} along {any}, overlap {e}, placement {d}, swapped {}, the union second {}: want {f}, got {f}\n", .{ gap, across, overlap, k, swapped, second, w, got });
+                    differing += 1;
+                } else {
+                    if (got.code != null) refused += 1;
+                    want = got;
+                }
+            }
+        };
+    };
+    errdefer std.debug.print("{d} of {d} cases differ\n", .{ differing, cases });
+    try testing.expectEqual(0, differing);
+    // The family reaches both sides of the limit
+    try testing.expect(refused > 0 and refused < STAGGER_GAPS.len * KZ_OVERLAPS.len * 2);
 }
 
 test "ties: a box's edge a hair off the side edge of a flat tetrahedron's bottom is on the side wherever it lies, refused alike swapped, mirrored and moved far" {

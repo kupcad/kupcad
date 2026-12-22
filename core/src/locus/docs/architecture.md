@@ -816,7 +816,15 @@ difference joined a hull's face's edge on the line of a box's side (holding the 
 on a top's side 3e-5 away, a reach of 4e-5) from a section piece the paves had drawn 5e-5
 from the hull's apex, apart; the line passes the apex 2e-5 off, 5e-5 from the joined
 edge's segment (2026-12-03). The paves never ask a vertex against its own operand's edges:
-that is the operand precondition's, which reads an edge's curve (`overlap.nearest`), and
+that is the operand precondition's, which reads a vertex against a straight edge as the
+paves read a point on it, the segment between its vertices' points within the reach and
+both gaps or its line between their feet within the reach and the vertex's gap, either
+reading holding (`overlap.vertexNear` over `incidence.edgeLimits`, the limits of
+`Decider.onEdgeOrLine`; Leo, 2026-12-22, find kz: read by the edge's curve over its
+range alone while the tree boxed the edge by its vertices, a union's vertex 3.9e-14
+inside its limit was refused `at_tolerance` in place and no pair moved 2e3 out; by the
+segment alone, a corner 3.5e-5 from an edge's line was no pair where the paves put it
+within a boolean's reach of both), and
 the result, nearer than its minimum feature size before the join as after (5e-5 and 2e-5
 against 8e-5), is refused by the next boolean (`below_feature_size`). So a vertex "on" an
 edge is judged where the paves decide it (§9.1's canary), never on a made body.

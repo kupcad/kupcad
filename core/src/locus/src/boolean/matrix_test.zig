@@ -59,6 +59,7 @@ const touchingPair = helpers.touchingPair;
 const oracle = @import("oracle_test.zig");
 const drawn = @import("degeneracy_test.zig");
 const test_moves = @import("../test_moves.zig");
+const transform = @import("../construct/transform.zig");
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
 
@@ -468,6 +469,30 @@ const FAST_OFF_PLANE_ATS = [_]OffPlaneAt{ OFF_PLANE_ATS[2], OFF_PLANE_ATS[5] };
 /// Cases left out until their fix: none.
 const OffPlaneCase = struct { step: []const u8, height: [2]f64, meet: []const u8, at: []const u8 };
 const OFF_PLANE_LEFT_OUT = [_]OffPlaneCase{};
+/// The off-plane family's cases whose union find kz decided by frame (the test of find kz
+/// below): the first step `beside` and `tilt` at `KZ_HEIGHTS` (0.9 tolerances under the
+/// plane, and one less the band), met by a ridge along the edge's strip
+/// (`OFF_PLANE_MEETS[6]`) past the outline (`OFF_PLANE_ATS[7]`). The union's vertex lies
+/// 4.37e-5 (4.52e-5) from an edge's line, which ends its end's gap, 6.7e-6, from its
+/// vertex, and 5.03e-5 (5.19e-5) from its segment.
+const KZ_STEPS = OFF_PLANE_STEPS[0..2];
+const KZ_HEIGHTS = [_][2]f64{ .{ -0.9, 0 }, .{ -1, 1 } };
+const KZ_MEET = OFF_PLANE_MEETS[6];
+const KZ_AT = OFF_PLANE_ATS[7];
+/// The box the union meets in the test of find kz's next step: clear of it, so that only the
+/// operands' own minimum feature size decides.
+const KZ_FAR_BOX = [2]Vec3{ .{ 20, 20, 20 }, .{ 21, 21, 21 } };
+/// Where the test of find kz places the case: in place, mirrored in each axis plane, turned
+/// with and without a shift, and turned 3e5 out.
+const KZ_PLACES = [_]Affine{
+    Affine.identity,
+    Affine.mirror(vec.X3),
+    Affine.mirror(vec.Y3),
+    Affine.mirror(vec.Z3),
+    Affine.translate(.{ 1e3, -2e3, 500 }).compose(&Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, 0.3)),
+    Affine.rotate(vec.normalized(.{ 3, -1, 2 }).?, 1.1),
+    Affine.translate(.{ 1e5, -2e5, 3e5 }).compose(&Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, std.math.pi / 4.0)),
+};
 
 /// The off-end family about the end of the edge's line (the line's foot of its far end,
 /// which no vertex holds where the line lies off its ends): what meets the edge nearest
@@ -2600,4 +2625,73 @@ fn gapCrossing(crossed: GapCrossed, from: Vec3) !Body {
         points[k + 1] = vec.add(q, vec.add(vec.scale(t1, GAP_SPREAD * @cos(turn)), vec.scale(t2, GAP_SPREAD * @sin(turn))));
     }
     return hullOf(ZONE, &points);
+}
+
+test "edge matrix: the off-plane family's union with a ridge past the outline, an edge's line ending off its vertex within its gap, is made as an operand in every frame (find kz)" {
+    // Find kz: `overlap.nearest` read a vertex against a straight edge's curve over its
+    // range, within the reach and both gaps, and boxed the edge by its vertices, so turned
+    // the boxes held the pair, the union was refused below its feature size as an
+    // operand, and in place and mirrored, its boxes flat, they did not and it was taken. A
+    // vertex and an edge are read as the paves read a point on an edge since (Leo,
+    // 2026-12-22): the segment within the reach and both gaps (5.03e-5 against 4.67e-5)
+    // or the line between the vertices' feet within the reach and the vertex's gap
+    // (4.37e-5 against 4e-5), neither holding. The union of each case (`KZ_STEPS`,
+    // `KZ_HEIGHTS`, `KZ_MEET`, `KZ_AT`) made in every one of `KZ_PLACES`, either way
+    // round, then joined with `KZ_FAR_BOX` either way round: made everywhere
+    talloc.begin();
+    defer talloc.end();
+    std.debug.assert(std.mem.eql(u8, KZ_MEET.name, "a ridge along the edge's strip"));
+    std.debug.assert(std.mem.eql(u8, KZ_AT.name, "past the outline"));
+    const x = xsectOf(1);
+    const t = Tolerance.fromZone(ZONE);
+    var differing: usize = 0;
+    for (KZ_STEPS) |config| for (KZ_HEIGHTS) |height| {
+        const h = height[0] * x + height[1] * OFF_PLANE_BAND;
+        var first = try offPlaneFirst(config.way, h);
+        defer first.deinit();
+        const face = OffPlaneFace.of(config.way, h);
+        const in = KZ_MEET.inward[0] * x + KZ_MEET.inward[1];
+        const off = face.offAt(in);
+        const s = KZ_AT.xsects * x + KZ_AT.height * @abs(off);
+        var other = try offPlaneMeeting(KZ_MEET, face, vec.addScaled(face.under(KZ_MEET.along, in), face.out, std.math.sign(off) * s));
+        defer other.deinit();
+        var far = try helpers.boxAt(t, KZ_FAR_BOX[0], KZ_FAR_BOX[1]);
+        defer far.deinit();
+        var want: ?diagnostics.Code = null;
+        for (KZ_PLACES, 0..) |place, k| for ([_]bool{ false, true }) |swapped| {
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            var ma = try transform.transform(talloc.allocator(), &first, &place, .{}, &diag);
+            defer ma.deinit();
+            var mb = try transform.transform(talloc.allocator(), &other, &place, .{}, &diag);
+            defer mb.deinit();
+            var mf = try transform.transform(talloc.allocator(), &far, &place, .{}, &diag);
+            defer mf.deinit();
+            // Every union of the cases is made, in every frame and order
+            var u = try (if (swapped) pipeline.boolean(talloc.allocator(), &mb, &ma, .@"union", .{}, &diag, null) else pipeline.boolean(talloc.allocator(), &ma, &mb, .@"union", .{}, &diag, null));
+            defer u.deinit();
+            for ([_]bool{ false, true }) |second| {
+                var next = Diagnostics.init(talloc.allocator());
+                defer next.deinit();
+                const code: ?diagnostics.Code = if (if (second) pipeline.boolean(talloc.allocator(), &mf, &u, .@"union", .{}, &next, null) else pipeline.boolean(talloc.allocator(), &u, &mf, .@"union", .{}, &next, null)) |made| blk: {
+                    var m = made;
+                    m.deinit();
+                    break :blk null;
+                } else |err| blk: {
+                    if (err == error.OutOfMemory) return err;
+                    break :blk next.first().?.code;
+                };
+                if (k == 0 and !swapped and !second) {
+                    want = code;
+                    // Made in place, so made everywhere
+                    try testing.expectEqual(null, want);
+                    continue;
+                }
+                if (code == want) continue;
+                std.debug.print("{s}, h {e}, placement {d}, swapped {}, the union second {}: want {?t}, got {?t}\n", .{ config.name, h, k, swapped, second, want, code });
+                differing += 1;
+            }
+        };
+    };
+    try testing.expectEqual(0, differing);
 }
