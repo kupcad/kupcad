@@ -134,6 +134,41 @@ const PAIR_FACING = [4][2]f64{ .{ 0, 0 }, .{ 1, 0 }, .{ 0, 1 }, .{ 1, 1 } };
 /// sliced the zone under its top.
 const SLICE_BOX = [2]Vec3{ .{ 0, 0, 0 }, .{ 2, 2, 1 } };
 
+/// The hull of the test of a section's outline left open by two faces each within the zone
+/// across (`section.closedOutline`): a block 4 by 2 by 2 whose front comes to an upright
+/// edge over (2, −2/3) from `KINK_APEX` up, and under it two faces narrowing to that edge's
+/// foot from three corners of the base, the middle one `KINK_OUT` out of the line of the
+/// other two (a corner of the hull, the faces two). At height z each face is
+/// (`KINK_APEX` − z) / 2 across along that line, its trace off the line by `KINK_OUT` times
+/// (`KINK_APEX` − z), a rise that lengthens the trace by 8e-15 at the zone across.
+const KINK_OUT: f64 = 2e-5;
+const KINK_APEX: f64 = 1;
+const KINK = [_]Vec3{
+    // The base, the front's three middle corners third to fifth
+    .{ 0, 2, 0 },
+    .{ 0, 0, 0 },
+    .{ 1.5, -0.5, 0 },
+    .{ 2, -0.5 - KINK_OUT, 0 },
+    .{ 2.5, -0.5, 0 },
+    .{ 4, 0, 0 },
+    .{ 4, 2, 0 },
+    // The upright edge's foot, and the top
+    .{ 2, -2.0 / 3.0, KINK_APEX },
+    .{ 0, 2, 2 },
+    .{ 0, 0, 2 },
+    .{ 2, -2.0 / 3.0, 2 },
+    .{ 4, 0, 2 },
+    .{ 4, 2, 2 },
+};
+/// How far under the zone across each thin face is sliced where its trace, rise and all,
+/// is within the zone (dropped): the open ends twice that under the intersection
+/// tolerance, 2e-14 to 5e-14, within D27's band at the section's size (64 ulps of 4:
+/// 5.7e-14).
+const KINK_UNDERS = [_]f64{ 1e-14, 1.5e-14, 2e-14, 2.5e-14 };
+/// How far under the zone across each thin face is sliced where its trace is past the zone
+/// by its rise (kept): the overlay's limit instead, the neighbours' curves the zone apart.
+const KINK_KEPT = [_]f64{ 0, 5e-15 };
+
 /// The box and the regular tetrahedron of the test of crossings as steep merged as a set
 /// (`pave.Filler.ballsOf`): the apex `BALLS_LIFT` over the box's top, its base `BALLS_DEPTH`
 /// under the apex and spread so the three edges cross the top the tolerance from one
@@ -805,6 +840,43 @@ test "band: a box's corners the zone from a slicing plane to rounding are refuse
     for (NUDGES) |nudge| {
         errdefer std.debug.print("the plane nudged {e}\n", .{nudge});
         try expectSliceAtToleranceEverywhere(&box, SLICE_BOX[1][2] - tol.zone - nudge);
+    }
+}
+
+test "band: a section's outline left open by two faces each within the zone across, its open ends the intersection tolerance apart to rounding, is refused wherever it lies" {
+    // `section.closedOutline`: the ends a section's pieces leave open within the
+    // intersection tolerance of one another are features below the minimum feature size,
+    // past it an outline left open. A face within the zone across at the plane traces no
+    // piece (`Section.piece`, by `Tolerance.samePoint`: a plain limit at the zone with no
+    // band of its own), so the hull's two thin faces leave their neighbours' pieces ending
+    // twice that apart, the outline's limit to rounding. Read exactly, the ends are nearer
+    // than the tolerance in every frame but far out (`below_feature_size`); far out the
+    // coordinates' rounding (8e-11 in the ends' distance) decides. Sliced where the faces'
+    // traces are the zone to rounding (`samePoint`'s limit), the traces are kept in every
+    // frame and the overlay refuses the neighbours' curves the zone apart (`at_tolerance`):
+    // the unbanded `samePoint` chooses only which of two refusals at the band reports, the
+    // same in every frame (the M4 closing band cases, 2026-12-22)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var kink = try hull_mod.hull(talloc.allocator(), tol, &KINK, &diag);
+    defer kink.deinit();
+    for (KINK_UNDERS) |under| {
+        errdefer std.debug.print("each face {e} under the zone across, its trace dropped\n", .{under});
+        const height = KINK_APEX - 2 * (tol.zone - under);
+        try expectSliceAtToleranceEverywhere(&kink, height);
+        // In place by the outline's own comparison: the open ends under the tolerance
+        try testing.expectError(error.Degenerate, section.slice(talloc.allocator(), &kink, height, .{}, &diag));
+        const refusal = diag.first().?;
+        try testing.expectEqual(diagnostics.Code.at_tolerance, refusal.code);
+        try testing.expectEqual(tol.xsect, refusal.threshold);
+        try testing.expect(refusal.measured < tol.xsect);
+        diag.clear();
+    }
+    for (KINK_KEPT) |under| {
+        errdefer std.debug.print("each face {e} under the zone across, its trace kept\n", .{under});
+        try expectSliceAtToleranceEverywhere(&kink, KINK_APEX - 2 * (tol.zone - under));
     }
 }
 
