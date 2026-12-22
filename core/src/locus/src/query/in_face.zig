@@ -578,9 +578,11 @@ pub const OnLoops = union(enum) {
 /// kg). Past that band the exact parity is the one any rounding of it gives: a point's
 /// distance from a piece along the ray is at least its distance across, past the band,
 /// and the band (the rounding at the largest coordinate a tolerance takes) is more than
-/// the rounding of the piece's abscissa at the point's height. An arc is counted exactly
-/// either way (`ray_crossing.arc`): only a face's own loops hold arcs, a boolean refusing
-/// curved operands (M5).
+/// the rounding of the piece's abscissa at the point's height. That holds for heights in
+/// the normal range: where a product underflows to a subnormal, a float count can be
+/// wrong past the band, and the exact count is right. An arc is counted exactly either
+/// way (`ray_crossing.arc`): only a face's own loops hold arcs, a boolean refusing curved
+/// operands (M5).
 pub const Crossings = struct {
     at: Vec2,
     read_on: OnLoops,
