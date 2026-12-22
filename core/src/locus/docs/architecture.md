@@ -876,7 +876,8 @@ a union's edge sloping 2e-9 over the other's, 4.0001e-5 apart at the nearer end 
 im, 2026-12-10). A body
 may be nearer: an operation's result is one (the overlap rules warn, `features_near`, and
 a boolean's report keeps its result's nearest pair), which the next boolean refuses
-(research/consistent-tolerances.md). Such a result may also touch itself within the
+(research/consistent-tolerances.md; the two limits, a producer's at the overlap rules and
+the boolean's at its operands, are kept on purpose, Leo 2026-12-22, §7.1). Such a result may also touch itself within the
 tolerance away from where its features meet, which the assembly's topological pinch test
 cannot see: the boolean runs the overlap rules on a result whose nearest pair is under
 the minimum, refusing what they find (a difference kept a spike whose root was a
@@ -1456,7 +1457,16 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   zones wide left by an offset and an intersection, its end face in its side's plane by
   its corners, `faces_intersect` from a sweep that asked only for a pinch); a sheet whose
   swept features keep the minimum, or come nearer where the rules find no fault, is swept
-  as it is. Planar faces and straight edges, as the rules are until M5, with one curved
+  as it is. So there are two limits, kept on purpose (Leo, 2026-12-22): every producer's
+  closing rule (`overlap.refuseMade`, `refuseNear`) refuses only what the overlap rules
+  find, faces meeting within about the intersection tolerance, so what a builder makes is
+  valid; a boolean's precondition on its operands (`pipeline.featureSize`) refuses
+  features within `2·xsect` and the gaps, so a valid body, a boolean's own result among
+  them, may still be refused as an operand below the minimum feature size, naming the
+  feature. A body is valid on its own; a boolean needs room for its reach about each
+  feature. One limit, the boolean's at every producer, was measured: it refused 12.2% of
+  the STEP corpus and dropped the edge matrix's first-step made rate from 61% to 33%.
+  Planar faces and straight edges, as the rules are until M5, with one curved
   pair: a curved edge between two corners of a planar face not in its plane, by how far
   it strays from that plane (`curve_surface.farthestHeight`, the measure `curvePlane`
   lies a curve in a plane by), is a pair of `nearest`, and lying in the plane over the

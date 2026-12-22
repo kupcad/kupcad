@@ -150,11 +150,17 @@ pub fn nearRules(allocator: std.mem.Allocator, body: *const Body, index: *const 
 /// boolean runs `refuseNear` after its own pinch test, before which its simplification
 /// needs a structurally valid body): a pinch refused (`refusePinched`), then the rules
 /// wherever features come nearer than the minimum feature size (`refuseNear`). One entry
-/// for every producer, so that a solid none of them would refuse as a result is all any
-/// consumer is given: the sweeps had it (bv, 2752b855), the hull, polyhedron and transform
-/// did not, and made a tetrahedron whose sides lay in its base's plane (audit of
-/// 2026-11-22). The nearest pair it found, or null. Planar faces and straight edges, as the
-/// rules are until M5.
+/// for every producer, so that what any of them makes is valid by one rule: the sweeps had
+/// it (bv, 2752b855), the hull, polyhedron and transform did not, and made a tetrahedron
+/// whose sides lay in its base's plane (audit of 2026-11-22). It refuses only what the
+/// overlap rules find, faces meeting within about the intersection tolerance; a valid
+/// body's features may still come nearer than a boolean's minimum feature size, twice the
+/// tolerance and the gaps, and the boolean then refuses it as an operand, naming the
+/// feature (`pipeline.featureSize`). Two limits, kept on purpose (Leo, 2026-12-22): a
+/// body is valid on its own, and a boolean needs room for its reach about each feature;
+/// one limit, the boolean's, at every producer refused 12.2% of the STEP corpus and
+/// dropped the edge matrix's first-step made rate from 61% to 33%. The nearest pair it
+/// found, or null. Planar faces and straight edges, as the rules are until M5.
 pub fn refuseMade(allocator: std.mem.Allocator, body: *const Body, label: []const u8, options: diagnostics.Options, diag: *Diagnostics) Error!?Near {
     if (body.kind != .solid or body.isEmpty()) return null;
     {
