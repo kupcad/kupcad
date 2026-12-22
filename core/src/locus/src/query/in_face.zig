@@ -538,16 +538,85 @@ pub fn onLoopsToRounding(tol: Tolerance, body: *const Body, f: types.FaceIndex, 
     return tied;
 }
 
+/// A piece of a planar face's loops in its plane, start to end, its coedge's way: a
+/// segment, or an arc about `arc.centre` (counter-clockwise when `arc.ccw`). What the
+/// crossing count (`Crossings`) reads, however the caller draws the loop.
+pub const Piece = struct {
+    a: Vec2,
+    b: Vec2,
+    arc: ?struct { centre: Vec2, r: f64, ccw: bool } = null,
+};
+
+/// When a point lies on a straight piece of the loops `Crossings` counts.
+pub const OnLoops = union(enum) {
+    /// Exactly on it, its ends included (`ray_crossing.onSegment`): a face's own loops.
+    exact,
+    /// Within `canonical.tieToRounding` of it: loops drawn through points a boolean has
+    /// moved (`boolean/pave.zig`'s `ringHolds`, through the merged vertices).
+    to_rounding: Tolerance,
+};
+
+/// The one crossing count of a planar face's loops about a point `at` of its plane: the
+/// parity of the crossings of the ray from `at` to +x with each piece (`Piece`), exact
+/// (`math/ray_crossing.zig`: `orient2d` and `inCircle`, the half-open rule at vertices);
+/// a point on a straight piece is no part of the inside (`on`, read by `read_on`). The
+/// caller reads the loop and gives its pieces (`add`): the face's own, through its
+/// vertices' points (`windsPlanar`), those the ray may cross from a tree of them
+/// (`face_edges.FaceEdges.winds`), or the boolean's, drawn through the merged vertices
+/// the imprint cuts the face along (`pave.Filler.ringHolds`). One count, so the readings
+/// of a face's loops and of its merged ones cannot drift apart (they were two: the merged
+/// one counted in floating point, M5 entry gate). OCCT's `BRepClass_FClassifier` is
+/// likewise one classifier over the loops an explorer gives it (`BRepClass_FaceExplorer`,
+/// or a caller's own), its "on" a band the caller sets.
+///
+/// How "on" is read is the caller's, not the count's: a face's own loops exactly (a point
+/// on a line's image, its ends included, outside: the parity's rules there read the
+/// loop's direction and the frame's axes, which a mirror turns; find dp, 2026-11-26). The
+/// merged loops to rounding: their vertices are rounded points the paves moved off their
+/// sources, so a point exactly on such a loop in one placement is a hair off it in
+/// another, and the tie is taken alike in every placement (`canonical.tieToRounding`,
+/// kg). Past that band the exact parity is the one any rounding of it gives: a point's
+/// distance from a piece along the ray is at least its distance across, past the band,
+/// and the band (the rounding at the largest coordinate a tolerance takes) is more than
+/// the rounding of the piece's abscissa at the point's height. An arc is counted exactly
+/// either way (`ray_crossing.arc`): only a face's own loops hold arcs, a boolean refusing
+/// curved operands (M5).
+pub const Crossings = struct {
+    at: Vec2,
+    read_on: OnLoops,
+    /// The parity of the crossings so far.
+    inside: bool = false,
+    /// Whether `at` lies on a straight piece added so far.
+    on: bool = false,
+
+    /// Count `piece`'s crossings of the ray from `at`.
+    pub fn add(self: *Crossings, piece: Piece) void {
+        const crosses = if (piece.arc) |arc| ray_crossing.arc(piece.a, piece.b, arc.centre, arc.r, arc.ccw, self.at) else line: {
+            const on = switch (self.read_on) {
+                .exact => ray_crossing.onSegment(piece.a, piece.b, self.at),
+                .to_rounding => |tol| canonical.tieToRounding(tol, incidence.segmentDistance2(piece.a, piece.b, self.at), 0),
+            };
+            if (on) {
+                self.on = true;
+                return;
+            }
+            break :line ray_crossing.line(piece.a, piece.b, self.at);
+        };
+        if (crosses) self.inside = !self.inside;
+    }
+
+    /// Whether the loops counted hold `at`: inside by their parity, on none of them.
+    pub fn holds(self: Crossings) bool {
+        return self.inside and !self.on;
+    }
+};
+
 /// Whether the loops of face `f` hold `uv`, for a planar face whose edges are lines and
-/// circles' arcs: the parity of the crossings of the ray from `uv` to +x with its edges,
-/// exact (`math/ray_crossing.zig`: `orient2d` and `inCircle`, the half-open rule at
-/// vertices, each edge from its coedge's start vertex to its end); a point exactly on a
-/// line's image, its ends included, outside (`ray_crossing.onSegment`: the parity's rules
-/// there read the loop's direction and the frame's axes, which a mirror turns; find dp,
-/// 2026-11-26). The same answer as
-/// the winding for a point off the boundary, without an angle per piece (a boolean's
-/// paves ask it of every vertex near a face; on a 1000-sided face the angles took most of
-/// a second, 2026-11-12), and with nothing to accept an arc's angle by: a cap of two arcs
+/// circles' arcs: the crossing count (`Crossings`) of its own loops, each edge from its
+/// coedge's start vertex to its end, a point exactly on a line's image outside. The same
+/// answer as the winding for a point off the boundary, without an angle per piece (a
+/// boolean's paves ask it of every vertex near a face; on a 1000-sided face the angles
+/// took most of a second, 2026-11-12), and with nothing to accept an arc's angle by: a cap of two arcs
 /// asked through its angles put a point 0.63 of the radius in outside it (find dg), and
 /// the rule that mended that is a circle's, not an ellipse's (the audit of 2026-11-22).
 /// Null for any other face (`winds`).
@@ -556,7 +625,7 @@ fn windsPlanar(body: *const Body, f: types.FaceIndex, uv: Vec2, diag: *Diagnosti
     if (face.surface.kind != .plane) return null;
     const frame = body.geometry.planes.items[face.surface.index].frame;
     const up = frame.turn();
-    var inside = false;
+    var count: Crossings = .{ .at = uv, .read_on = .exact };
     var loops = traverse.Loops.init(body, f);
     while (loops.next() catch return corrupt(diag)) |l| {
         var it = traverse.Coedges.init(body, l);
@@ -564,23 +633,22 @@ fn windsPlanar(body: *const Body, f: types.FaceIndex, uv: Vec2, diag: *Diagnosti
             const coedge = body.coedge(c);
             const a3 = frame.toLocal(body.point(body.coedgeStart(c)));
             const b3 = frame.toLocal(body.point(body.coedgeEnd(c)));
-            const a: Vec2 = .{ a3[0], a3[1] };
-            const b: Vec2 = .{ b3[0], b3[1] };
-            const crosses = switch (body.geometry.curve(body.edge(coedge.edge).curve)) {
-                .line => if (ray_crossing.onSegment(a, b, uv)) return false else ray_crossing.line(a, b, uv),
-                .circle => |circle| arc: {
+            var piece: Piece = .{ .a = .{ a3[0], a3[1] }, .b = .{ b3[0], b3[1] } };
+            switch (body.geometry.curve(body.edge(coedge.edge).curve)) {
+                .line => {},
+                .circle => |circle| {
                     const centre = frame.toLocal(circle.c);
                     // Counter-clockwise in UV when the circle turns the plane's way and
                     // the coedge runs the circle's way, or neither
-                    const ccw = circle.ccwAbout(up, coedge.same_sense);
-                    break :arc ray_crossing.arc(a, b, .{ centre[0], centre[1] }, circle.r, ccw, uv);
+                    piece.arc = .{ .centre = .{ centre[0], centre[1] }, .r = circle.r, .ccw = circle.ccwAbout(up, coedge.same_sense) };
                 },
                 .ellipse, .nurbs => return null,
-            };
-            if (crosses) inside = !inside;
+            }
+            count.add(piece);
+            if (count.on) return false;
         }
     }
-    return inside;
+    return count.holds();
 }
 
 /// Whether the loops of face `f` wind about `uv`: the angle they sweep about it, a whole

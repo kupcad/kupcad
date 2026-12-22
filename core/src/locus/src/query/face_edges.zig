@@ -16,7 +16,6 @@
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
-const ray_crossing = @import("../math/ray_crossing.zig");
 const geometry = @import("../geometry/types.zig");
 const diagnostics = @import("../diagnostics.zig");
 const types = @import("../topology/types.zig");
@@ -64,16 +63,9 @@ pub const FaceEdges = struct {
 
     const Flat = struct {
         frame: geometry.Frame,
-        segments: []Segment,
+        /// Each coedge's image in the plane, the coedge's way (`in_face.Piece`).
+        segments: []in_face.Piece,
         tree: Bvh,
-    };
-
-    /// A coedge's image in the plane, start to end, the coedge's way: a line's, or an arc's
-    /// about `centre` (counter-clockwise when `ccw`).
-    const Segment = struct {
-        a: Vec2,
-        b: Vec2,
-        arc: ?struct { centre: Vec2, r: f64, ccw: bool } = null,
     };
 
     /// Face `f` of `body`'s edges in trees, distances asked within `reach` at most.
@@ -99,7 +91,7 @@ pub const FaceEdges = struct {
         defer before.deinit(allocator);
         var boxes: std.ArrayList(Box3) = .empty;
         defer boxes.deinit(allocator);
-        var segments: std.ArrayList(Segment) = .empty;
+        var segments: std.ArrayList(in_face.Piece) = .empty;
         defer segments.deinit(allocator);
         var flat_boxes: std.ArrayList(Box3) = .empty;
         defer flat_boxes.deinit(allocator);
@@ -124,7 +116,7 @@ pub const FaceEdges = struct {
                 if (!planar) continue;
                 const a3 = frame.toLocal(body.point(body.coedgeStart(c)));
                 const b3 = frame.toLocal(body.point(body.coedgeEnd(c)));
-                var segment: Segment = .{ .a = .{ a3[0], a3[1] }, .b = .{ b3[0], b3[1] } };
+                var segment: in_face.Piece = .{ .a = .{ a3[0], a3[1] }, .b = .{ b3[0], b3[1] } };
                 var box = Box3.ofPoint(.{ segment.a[0], segment.a[1], 0 });
                 box.grow(.{ segment.b[0], segment.b[1], 0 });
                 switch (body.geometry.curve(body.edge(e).curve)) {
@@ -252,36 +244,26 @@ pub const FaceEdges = struct {
         return if (self.winds(uv).?) .inside else .outside;
     }
 
-    /// `in_face.windsPlanar`'s answer: whether the face's loops hold `uv` by the exact
-    /// crossing count over the images the ray from `uv` to +x may cross (each through `uv`
-    /// among them); null for a face the trees do not count.
+    /// `in_face.windsPlanar`'s answer: whether the face's loops hold `uv` by the one crossing
+    /// count (`in_face.Crossings`, exact) over the images the ray from `uv` to +x may cross
+    /// (each through `uv` among them); null for a face the trees do not count.
     pub fn winds(self: *const FaceEdges, uv: Vec2) ?bool {
         const fl = self.flat orelse return null;
-        var ray: Ray = .{ .segments = fl.segments, .uv = uv };
+        var ray: Ray = .{ .segments = fl.segments, .count = .{ .at = uv, .read_on = .exact } };
         var box = Box3.ofPoint(.{ uv[0], uv[1], 0 });
         box.grow(.{ EAST, uv[1], 0 });
         fl.tree.query(box, &ray, Ray.visit);
-        return ray.inside and !ray.on;
+        return ray.count.holds();
     }
 
-    /// `in_face`'s exact crossing count, over the images the tree gives, and whether `uv`
-    /// lies on a line's (outside, as `in_face` has it).
+    /// The images the tree gives, into the crossing count; the query stops at one `uv`
+    /// lies on (outside, as `in_face` has it).
     const Ray = struct {
-        segments: []Segment,
-        uv: Vec2,
-        inside: bool = false,
-        on: bool = false,
+        segments: []in_face.Piece,
+        count: in_face.Crossings,
         fn visit(r: *@This(), item: u32) bool {
-            const s = r.segments[item];
-            const crosses = if (s.arc) |arc| ray_crossing.arc(s.a, s.b, arc.centre, arc.r, arc.ccw, r.uv) else crossing: {
-                if (ray_crossing.onSegment(s.a, s.b, r.uv)) {
-                    r.on = true;
-                    return false;
-                }
-                break :crossing ray_crossing.line(s.a, s.b, r.uv);
-            };
-            if (crosses) r.inside = !r.inside;
-            return true;
+            r.count.add(r.segments[item]);
+            return !r.count.on;
         }
     };
 

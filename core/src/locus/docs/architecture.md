@@ -2372,8 +2372,9 @@ importing only those before it, which the layering test holds):**
   (`pave.lies`; OCCT's `IsValidBlockForFaces` classifies a block's middle against each
   face, its band the edges' own tolerance). The loops are the face's as the paves made
   them, through the merged vertices on its edges, the ones the imprint cuts it along
-  (`pave.Filler.ringHolds`, the one owner of the reading; a middle on them to rounding is
-  on the boundary and the piece beside the face, `canonical.tieToRounding`), never the face's own edges, which a chord's merged ends lie up
+  (`pave.Filler.ringHolds`, the one owner of the reading, counted by the face's one
+  crossing count, `in_face.Crossings`; a middle on them to rounding is on the boundary
+  and the piece beside the face, `in_face.OnLoops.to_rounding`), never the face's own edges, which a chord's merged ends lie up
   to their reach off: a hull's face's tip 3e-5 past a plate's corner edge, the edge's
   ends merged onto the tip's two edges, one 1.7e-5 outside its edge in the plane, had the
   chord's middle 1.4e-6 outside the face's own loops; the edge was a section of neither
@@ -3124,8 +3125,10 @@ Free-form images keep the sampled acceptance until their pieces get control-poly
 (M5). So no polyline of the boundary stands in for it and
 lines, circles, ellipses and NURBS are one case; periodic parameters are moved by whole
 periods into the face's box. A planar face whose edges are lines and circles' arcs takes
-the same answer from the exact crossing parity of a ray in its plane
-(`math/ray_crossing.zig`: `orient2d` and `inCircle`, half-open at vertices, an arc by its
+the same answer from the exact crossing parity of a ray in its plane, one count for
+every loop of it a caller reads (`in_face.Crossings`: the face's own, the trees' or a
+boolean's merged loops, only how a point on a loop is read the caller's, exactly or to
+rounding; M5 entry gate) (`math/ray_crossing.zig`: `orient2d` and `inCircle`, half-open at vertices, an arc by its
 sector and its two radii, a point on an edge answered as the point a hair east of it for
 every edge alike; a point exactly on a straight edge's image, its ends included, is outside
 by an exact test before the parity, whose rules at a vertex and along a level edge read

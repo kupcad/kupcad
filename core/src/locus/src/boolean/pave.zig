@@ -3019,9 +3019,10 @@ const Filler = struct {
 
     /// Whether point `q` of a chord's middle lies in face `f` of operand `k` as the paves
     /// made it: inside the face's loops drawn through their merged vertices (each edge's
-    /// paves in order), in the face's plane, by their crossings. The imprint cuts the face
-    /// into fragments along those merged loops, so a chord is in the face, across a corner
-    /// or a sliver of it, or beside it, across a notch, by where they put it, never by the
+    /// paves in order), in the face's plane, by the one crossing count of a face's loops
+    /// (`in_face.Crossings`), these loops its pieces. The imprint cuts the face into
+    /// fragments along those merged loops, so a chord is in the face, across a corner or a
+    /// sliver of it, or beside it, across a notch, by where they put it, never by the
     /// face's own edges, which a merged vertex at an end of the chord lies up to its reach
     /// off: a hull's face's tip 3.2e-5 past a plate's corner edge, the edge's ends merged
     /// onto the tip's two edges, one of them 1.7e-5 outside its edge in the plane, had the
@@ -3029,7 +3030,7 @@ const Filler = struct {
     /// with the plate's end, was imprinted on neither face and the hull's fragment over
     /// the plate ran on past its end into the tip, inside by its seams on the plate's
     /// faces and outside by its component's (`unclassified`; the locus_solids smoke on
-    /// 82c419e4, kg). A middle on the merged loops to rounding (`canonical.tieToRounding`,
+    /// 82c419e4, kg). A middle on the merged loops to rounding (`OnLoops.to_rounding`,
     /// alike in every placement) is on the face's boundary, no part of its inside, and the
     /// piece is beside the face: both its ends and its middle on the merged loops, it runs
     /// along the boundary there and cuts no fragment off the face, so it is no section
@@ -3041,24 +3042,19 @@ const Filler = struct {
         const p = self.p;
         const operand = self.body(k);
         const frame = planar_faces.frameOf(operand, f).?;
-        const at = planar_faces.flat(frame, q);
-        var inside = false;
+        var count: in_face.Crossings = .{ .at = planar_faces.flat(frame, q), .read_on = .{ .to_rounding = p.tol } };
         var loops = traverse.Loops.init(operand, f);
         while (loops.next() catch return corrupt(self.diag)) |l| {
             var it = traverse.Coedges.init(operand, l);
             while (it.next() catch return corrupt(self.diag)) |c| {
                 const list = p.edge_paves[k][@backingInt(operand.coedge(c).edge)].items;
                 for (list[0 .. list.len - 1], list[1..]) |x, y| {
-                    const a = planar_faces.flat(frame, p.point(x.vertex));
-                    const b = planar_faces.flat(frame, p.point(y.vertex));
-                    const d = incidence.segmentDistance2(a, b, at);
-                    if (canonical.tieToRounding(p.tol, d, 0)) return false;
-                    if ((a[1] > at[1]) == (b[1] > at[1])) continue;
-                    if (at[0] < a[0] + (at[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])) inside = !inside;
+                    count.add(.{ .a = planar_faces.flat(frame, p.point(x.vertex)), .b = planar_faces.flat(frame, p.point(y.vertex)) });
+                    if (count.on) return false;
                 }
             }
         }
-        return inside;
+        return count.holds();
     }
 
     /// How merged vertices `u` and `w` are joined along face `f`'s boundary (`Run`): by a
