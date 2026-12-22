@@ -2444,6 +2444,12 @@ const KG_SHAPED_TIPS = [_]struct { shape: KgShape, by: f64, x_scale: f64, shift:
 /// straight across. Each operation's outcome in place (null for made). The tip's
 /// half-angle is found for the chord (`foldTipOperands`), each edge's tilt kept under a
 /// right angle (`foldTipLimit`).
+/// A block of a face's merged loops in the face's plane (`mergedFold`): its merged
+/// vertices and their points.
+const MergedBlock = struct { ends: [2]u32, at: [2]Vec2 };
+/// The runs of the paves `expectLoopsUnfolded` checks the loops of: either way round and
+/// renumbered by each of `KA_RENUMBER_SEEDS`.
+const LOOP_RUNS = 2 + KA_RENUMBER_SEEDS.len;
 const FOLD_PLATE_SIDE: f64 = 2;
 const FoldTip = struct { tilt: f64, skew: f64, depth: f64, chord: f64, thick: f64, lift: f64, yaw: f64 };
 const FOLD_TIPS = [_]struct { tip: FoldTip, refused: [3]?diagnostics.Code }{
@@ -11176,8 +11182,11 @@ test "Fuzz solids: kg's hull's tip sheared, turned and tilted, and a wedge's tip
     // wrong. Each case of `KG_SHAPED_TIPS` and `FOLD_TIPS` is asked under every move, the
     // step either way round and renumbered through the solids oracles: mirrored and far as
     // in place, turned made alike or refused, and in place each operation as recorded.
-    // In each move the paves of the two are made again and every face's merged loops
-    // checked unfolded (`expectLoopsUnfolded`), so a fold fails the test.
+    // In each move the paves of the two are made again, either way round and renumbered,
+    // up to where each edge's paves are final (`pave.edgePaves`, before any class that
+    // can refuse after the loops are read), and every face's merged loops checked
+    // unfolded (`expectLoopsUnfolded`, `mergedFold`, its own control test beside it), so a
+    // fold fails the test; every face of both is checked in every run of every case.
     //
     // Counted with `ringHolds` instrumented locally (never committed: each read checked the
     // face's merged loops for two blocks crossing, a block running against its edge's
@@ -11191,8 +11200,10 @@ test "Fuzz solids: kg's hull's tip sheared, turned and tilted, and a wedge's tip
     // and ±2.5e-5, lifts 0, 5e-6 and -1e-5, yaws 0 and 0.3: 1344 cases, 196668
     // reads. In 339669 of the 368703 reads a merged vertex lay more than 1e-6 off
     // its own edge. In none was a merged loop folded, and every case was decided alike in
-    // every frame. The oblique sweep's faces checked as this test checks them
-    // (`expectLoopsUnfolded`): 68640, none folded.
+    // every frame. The oblique sweep's faces were also checked by the whole run's paves,
+    // one way round (68640 faces, none folded; runs refused after the faces are read
+    // left out, which `pave.edgePaves` now reads). This test's cases: 675 faces checked
+    // in each of `KG_SHAPED_TIPS` and 495 in each of `FOLD_TIPS`, none folded.
     //
     // None is reachable. A merged vertex is a pave of every edge within its reach
     // (`onEdges`, for an operand's vertex and for a crossing, `crossingOnEdges`), and is
@@ -11209,8 +11220,6 @@ test "Fuzz solids: kg's hull's tip sheared, turned and tilted, and a wedge's tip
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    // The faces whose merged loops were checked, over every case and move.
-    var faces_read: usize = 0;
     for (KG_SHAPED_TIPS) |case| {
         errdefer std.debug.print("the hull {t} by {d}, scaled {d} in x, shifted {any}\n", .{ case.shape, case.by, case.x_scale, case.shift });
         var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
@@ -11219,7 +11228,8 @@ test "Fuzz solids: kg's hull's tip sheared, turned and tilted, and a wedge's tip
             var solids = try kgShapedOperands(case.shape, case.by, case.x_scale, case.shift, &move, &diag);
             defer for (&solids) |*body| body.deinit();
             outcomes[m] = try expectStepRenumbered(&solids[0], &solids[1], &diag);
-            faces_read += try expectLoopsUnfolded(&solids[0], &solids[1]);
+            // Every face's loops checked in each run: the paves reach their edges' last
+            try testing.expectEqual(LOOP_RUNS * (planarFaces(&solids[0]) + planarFaces(&solids[1])), try expectLoopsUnfolded(&solids[0], &solids[1]));
         }
         try expectMovedAlike(&outcomes);
         for (case.refused, outcomes[0]) |expected, outcome| {
@@ -11234,14 +11244,14 @@ test "Fuzz solids: kg's hull's tip sheared, turned and tilted, and a wedge's tip
             var solids = try foldTipOperands(case.tip, &move, &diag);
             defer for (&solids) |*body| body.deinit();
             outcomes[m] = try expectStepRenumbered(&solids[0], &solids[1], &diag);
-            faces_read += try expectLoopsUnfolded(&solids[0], &solids[1]);
+            // Every face's loops checked in each run: the paves reach their edges' last
+            try testing.expectEqual(LOOP_RUNS * (planarFaces(&solids[0]) + planarFaces(&solids[1])), try expectLoopsUnfolded(&solids[0], &solids[1]));
         }
         try expectMovedAlike(&outcomes);
         for (case.refused, outcomes[0]) |expected, outcome| {
             if (expected) |code| try testing.expectEqual(BooleanOutcome{ .refused = code }, outcome) else try testing.expect(outcome == .made);
         }
     }
-    try testing.expect(faces_read > 0);
 }
 
 /// Find kg's operands (`kgOperands`) with the hull scaled `x_scale` in x, shifted `shift`
@@ -11323,24 +11333,47 @@ fn foldTipOperands(tip: FoldTip, move: *const Affine, diag: *Diagnostics) ![2]Bo
     return .{ plate, try transform.transform(talloc.allocator(), &wedge, move, .{}, diag) };
 }
 
-/// Every face's merged loops of the paves of `a` and `b` (`pave.run`; none when the paves
-/// refuse), each loop through its edges' paves in order in the face's plane, checked
-/// unfolded: no two of a face's blocks cross properly (each side of the other's line,
-/// exactly, `predicates.orient2d`). A block run twice, or two blocks meeting at an end,
-/// is no crossing. The number of faces checked.
+/// The planar faces of `body`.
+fn planarFaces(body: *const Body) usize {
+    var count: usize = 0;
+    for (body.faces.items) |face| {
+        if (!face.flags.tombstone and face.surface.kind == .plane) count += 1;
+    }
+    return count;
+}
+
+/// The faces' merged loops of `a` and `b` checked unfolded (`loopsUnfolded`), the two
+/// either way round and renumbered by each of `KA_RENUMBER_SEEDS` (`LOOP_RUNS` runs), as
+/// the step is asked. The number of faces checked over the runs.
 fn expectLoopsUnfolded(a: *const Body, b: *const Body) !usize {
+    var count = try loopsUnfolded(a, b) + try loopsUnfolded(b, a);
+    for (KA_RENUMBER_SEEDS) |seed| {
+        var renumbered_a = try test_renumber.renumberedChecked(a, seed, .geometric);
+        defer renumbered_a.deinit();
+        var renumbered_b = try test_renumber.renumberedChecked(b, seed +% 1, .geometric);
+        defer renumbered_b.deinit();
+        count += try loopsUnfolded(&renumbered_a, &renumbered_b);
+    }
+    return count;
+}
+
+/// Every planar face's merged loops of the paves of `a` and `b`, each loop through its
+/// edges' paves in order in the face's plane, checked unfolded (`mergedFold`). Read once
+/// each edge's paves are final (`pave.edgePaves`), so a class that refuses after the
+/// faces' loops are read (`ringHolds`) leaves them read; none where the paves refuse
+/// before. The number of faces checked.
+fn loopsUnfolded(a: *const Body, b: *const Body) !usize {
     const planar_faces = @import("intersect/planar_faces.zig");
     const traverse = @import("topology/traverse.zig");
-    const predicates = @import("math/predicates.zig");
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var stage: solid_boolean.pave.Stage = .operands;
-    var p = solid_boolean.pave.run(talloc.allocator(), a, b, tol, .{}, &diag, &stage) catch |err| {
+    var p = solid_boolean.pave.edgePaves(talloc.allocator(), a, b, tol, .{}, &diag, &stage) catch |err| {
         try oracle.clean(err);
         return 0;
     };
     defer p.deinit();
-    var blocks: std.ArrayList([2]Vec2) = .empty;
+    var blocks: std.ArrayList(MergedBlock) = .empty;
     defer blocks.deinit(talloc.allocator());
     var count: usize = 0;
     for ([2]*const Body{ a, b }, 0..) |body, k| for (body.faces.items, 0..) |face, fi| {
@@ -11358,19 +11391,83 @@ fn expectLoopsUnfolded(a: *const Body, b: *const Body) !usize {
                 for (0..list.len - 1) |i| {
                     const x = if (coedge.same_sense) list[i].vertex else list[list.len - 1 - i].vertex;
                     const y = if (coedge.same_sense) list[i + 1].vertex else list[list.len - 2 - i].vertex;
-                    try blocks.append(talloc.allocator(), .{ planar_faces.flat(frame, p.point(x)), planar_faces.flat(frame, p.point(y)) });
+                    try blocks.append(talloc.allocator(), .{ .ends = .{ x, y }, .at = .{ planar_faces.flat(frame, p.point(x)), planar_faces.flat(frame, p.point(y)) } });
                 }
             }
         }
-        for (blocks.items, 0..) |u, i| for (blocks.items[i + 1 ..], i + 1..) |w, j| {
-            const sides = [4]f64{ predicates.orient2d(u[0], u[1], w[0]), predicates.orient2d(u[0], u[1], w[1]), predicates.orient2d(w[0], w[1], u[0]), predicates.orient2d(w[0], w[1], u[1]) };
-            const crossed = sides[0] * sides[1] < 0 and sides[2] * sides[3] < 0;
-            errdefer std.debug.print("face {d} of operand {d}: blocks {d} and {d} cross, {any} and {any}\n", .{ fi, k, i, j, u, w });
-            try testing.expect(!crossed);
-        };
+        if (mergedFold(blocks.items)) |pair| {
+            std.debug.print("face {d} of operand {d}: blocks {any} and {any} fold its merged loops\n", .{ fi, k, blocks.items[pair[0]], blocks.items[pair[1]] });
+            return error.TestUnexpectedResult;
+        }
         count += 1;
     };
     return count;
+}
+
+/// The first two of a face's merged blocks `blocks` that fold its loops, or null: two
+/// blocks that meet anywhere but at a merged vertex both end at. Two blocks not on one
+/// line meet when each one's ends lie on both sides of the other's line or on it
+/// (`predicates.orient2d`'s signs, exact): at one point, which is the loops' own corner
+/// where they share an end, and a fold otherwise, a crossing through a merged vertex that
+/// is an end of one block alone (a block through another's end) included. Blocks on one
+/// line (a block run twice, the loop out to a vertex and back) fold nothing.
+fn mergedFold(blocks: []const MergedBlock) ?[2]usize {
+    const predicates = @import("math/predicates.zig");
+    for (blocks, 0..) |u, i| for (blocks[i + 1 ..], i + 1..) |w, j| {
+        const sides = [4]f64{
+            std.math.sign(predicates.orient2d(u.at[0], u.at[1], w.at[0])),
+            std.math.sign(predicates.orient2d(u.at[0], u.at[1], w.at[1])),
+            std.math.sign(predicates.orient2d(w.at[0], w.at[1], u.at[0])),
+            std.math.sign(predicates.orient2d(w.at[0], w.at[1], u.at[1])),
+        };
+        // On one line
+        if (sides[0] == 0 and sides[1] == 0) continue;
+        // Apart: both ends of one strictly on one side of the other's line
+        if ((sides[0] == sides[1] and sides[0] != 0) or (sides[2] == sides[3] and sides[2] != 0)) continue;
+        const shared = for (u.ends) |x| {
+            if (std.mem.indexOfScalar(u32, &w.ends, x) != null) break true;
+        } else false;
+        if (shared) continue;
+        return .{ i, j };
+    };
+    return null;
+}
+
+test "Fuzz solids: the folded merged loops check flags a bow-tie and a crossing through a merged vertex, and passes a block run twice, a loop out to a vertex and back, and a plain loop (the folded merged loops probe's control)" {
+    // Hand-made merged loops for `mergedFold`, each read from every start and either way
+    // round: a bow-tie in general position and one crossing at a merged vertex, flagged;
+    // the doubled block of two paves of both tip edges in opposite orders (P1 to P2, the
+    // tip, P1 to P2 again), a spike and a square, not.
+    const Loop = struct { points: []const Vec2, folded: bool };
+    const loops = [_]Loop{
+        .{ .points = &.{ .{ 0, 0 }, .{ 1, 1 }, .{ 1, 0 }, .{ 0, 1 } }, .folded = true },
+        .{ .points = &.{ .{ 0, 0 }, .{ 2, 2 }, .{ 2, 0 }, .{ 1, 1 } }, .folded = true },
+        .{ .points = &.{ .{ 0, 1 }, .{ 0, -1 }, .{ 2, 0 }, .{ 0, 1 }, .{ 0, -1 } }, .folded = false },
+        .{ .points = &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 2, 2 }, .{ 1, 1 }, .{ 0, 1 } }, .folded = false },
+        .{ .points = &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } }, .folded = false },
+    };
+    for (loops, 0..) |loop, n| for (0..loop.points.len) |start| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("loop {d} from {d}, reversed {}\n", .{ n, start, reversed });
+        // The loop's vertices by point: a point met twice is one merged vertex
+        var ids: [8]u32 = undefined;
+        for (loop.points, 0..) |q, i| {
+            ids[i] = @intCast(i);
+            for (loop.points[0..i], 0..) |r, h| {
+                if (r[0] == q[0] and r[1] == q[1]) ids[i] = ids[h];
+            }
+        }
+        var blocks: [8]MergedBlock = undefined;
+        const m = loop.points.len;
+        for (0..m) |i| {
+            const from = (start + i) % m;
+            const to = (from + 1) % m;
+            blocks[i] = if (reversed)
+                .{ .ends = .{ ids[to], ids[from] }, .at = .{ loop.points[to], loop.points[from] } }
+            else
+                .{ .ends = .{ ids[from], ids[to] }, .at = .{ loop.points[from], loop.points[to] } };
+        }
+        try testing.expectEqual(loop.folded, mergedFold(blocks[0..m]) != null);
+    };
 }
 
 /// Find kh (the locus_solids session on 69e5705e, run 238183), as the solids fuzzer drew

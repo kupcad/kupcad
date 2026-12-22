@@ -107,6 +107,9 @@ pub const Stage = enum {
     check,
 };
 
+/// How far `runThrough` goes: every class, or until each edge's paves are final.
+const Through = enum { all, edge_paves };
+
 /// The interference classes, in the order they run (OCCT's): what each pave, merge,
 /// incidence or section is found by.
 pub const INTERFERENCES = [_]Stage{ .vertex_vertex, .vertex_edge, .edge_edge, .vertex_face, .edge_face, .face_face };
@@ -739,6 +742,19 @@ pub const Paves = struct {
 /// The paves of `a` and `b` (solids with planar faces and straight edges) at `tol`;
 /// `stage` follows the interference classes as they are found, so a refusal's is there.
 pub fn run(allocator: std.mem.Allocator, a: *const Body, b: *const Body, tol: Tolerance, options: diagnostics.Options, diag: *Diagnostics, stage: *Stage) Error!Paves {
+    return runThrough(allocator, a, b, tol, options, diag, stage, .all);
+}
+
+/// `run` until each edge's paves are final and sorted (`Filler.collectIncidences`), before
+/// the minimum feature size, the knife pairs and the faces are asked: the merged vertices
+/// the faces' merged loops are drawn through (`Filler.ringHolds`). For the tests, which
+/// read those loops where a later class refuses; `run` is this and the rest.
+pub fn edgePaves(allocator: std.mem.Allocator, a: *const Body, b: *const Body, tol: Tolerance, options: diagnostics.Options, diag: *Diagnostics, stage: *Stage) Error!Paves {
+    return runThrough(allocator, a, b, tol, options, diag, stage, .edge_paves);
+}
+
+/// `run` through every class, or until each edge's paves are final (`through`).
+fn runThrough(allocator: std.mem.Allocator, a: *const Body, b: *const Body, tol: Tolerance, options: diagnostics.Options, diag: *Diagnostics, stage: *Stage, through: Through) Error!Paves {
     const decide: incidence.Decider = .{ .tol = tol, .scale = try scaleOf(a, b, diag) };
     const rounding = decide.band();
     var p: Paves = .{ .allocator = allocator, .tol = tol, .operands = .{ a, b }, .decide = decide, .rounding = rounding, .cells = cellsFor(tol, rounding) };
@@ -777,6 +793,7 @@ pub fn run(allocator: std.mem.Allocator, a: *const Body, b: *const Body, tol: To
     try options.checkCancel();
     stage.* = .face_face;
     try filler.collectIncidences();
+    if (through == .edge_paves) return p;
     try filler.featureSize();
     try filler.knifeBlocks();
     try filler.commonBlocks();
