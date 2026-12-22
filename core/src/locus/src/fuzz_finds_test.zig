@@ -12255,9 +12255,10 @@ fn kkPartialRing(profile: []const Vec2, start: f64, angle: f64, move: *const Aff
     return transform.transform(talloc.allocator(), &ring, move, .{}, diag);
 }
 
-/// The turn of `KK_PARTIAL_TURNS` by `sign`'s way whose middle split lies half a turn from
-/// the profile's place, put `aside` past that (`kkPartialRing`'s start): a turn by a
-/// negative angle runs from start + angle to start, its middle at start + angle + π.
+/// The start of a turn by `angle` (one of `KK_PARTIAL_TURNS`, either way) whose middle
+/// split lies half a turn from the profile's place, put `aside` past that
+/// (`kkPartialRing`'s start): a turn by a negative angle runs from start + angle to
+/// start, its middle at start + angle + π.
 fn kkSplitStart(angle: f64, aside: f64) f64 {
     return (if (angle < 0) -angle else 0) + aside;
 }

@@ -720,9 +720,10 @@ fn crossings(allocator: std.mem.Allocator, body: *const Body, smooth: *const Smo
 }
 
 /// The run of arcs across smooth vertices edge `i` is a piece of (`Smooth.run`) where
-/// every edge of it bounds face `f`, else null. A face split at a smooth vertex (a
-/// revolution's disc at its split angle, the seam edge between its halves) turns there
-/// onto the split: that vertex is a corner of each half, and each half's arc its own.
+/// every edge of it bounds face `f`, else null. A face split at a smooth vertex (the
+/// seam edge between its halves) turns there onto the split: that vertex is a corner of
+/// each half, and each half's arc its own. No producer makes such a face since a
+/// revolution's planes are whole across its splits (finds kk and kx).
 fn runOn(body: *const Body, smooth: *const Smooth, f: types.FaceIndex, i: u32) ?Smooth.Span {
     const span = smooth.run(body, i) orelse return null;
     var e = i;

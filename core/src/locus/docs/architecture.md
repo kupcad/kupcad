@@ -1781,8 +1781,8 @@ and far out, and made mirrored in x and turned. The overlap rules' face pairs re
 same run: where a face's boundary meets another face's plane (`planar_faces.crossings`,
 the owner) a run of arcs across smooth vertices bounding the face is one edge between
 its real vertices, asked once from its first edge (`Smooth.run`, as `overlap.nearest`
-takes it; a face split at a smooth vertex, a partial revolution's plane at its middle
-split, has a corner there, `runOn`), its real ends on the plane by `onPlaneOf` and the run's range
+takes it; a face split at a smooth vertex has a corner there, `runOn`, though no
+producer makes such a face since a revolution's planes are whole, kk and kx), its real ends on the plane by `onPlaneOf` and the run's range
 lying in it or crossing it by `curvePlane`, a curve with an end on the plane asked for
 its other crossings too (a circle meets a plane twice; a root within the reach's step of
 that end is the end's); a whole circle, which has no real vertex, is one closed curve,
