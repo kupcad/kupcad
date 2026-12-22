@@ -1729,7 +1729,8 @@ test "Stdlib: assert_equal and assert_near name what they compared" {
 test "Stdlib: a Range filters as an Array does, and an Array of shapes sums to their union" {
     try expectScripts(&.{
         .{ .src = "r = (0...6).filter { |i| i.even? }", .expected = .{ .nums = &.{ 0, 2, 4 } } },
-        .{ .src = "r = (0...6).select { |i| i.odd? }", .expected = .{ .nums = &.{ 1, 3, 5 } } },
+        // One name, as Array's: filter
+        .{ .src = comptime rescued("(0...6).select { |i| i.odd? }"), .expected = .{ .str = "NoMethodError: undefined method 'select' for Range" } },
         .{ .src = "r = (0...6).reject { |i| i.odd? }", .expected = .{ .nums = &.{ 0, 2, 4 } } },
         .{ .src = comptime rescued("(0..3).filter"), .expected = .{ .str = "ArgumentError: Range#filter requires a block" } },
         .{ .src = "r = [cube(1), cube(1).translate(5, 0, 0)].sum.volume", .expected = .{ .num = 2 } },

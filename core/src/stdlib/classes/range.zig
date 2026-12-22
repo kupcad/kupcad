@@ -30,7 +30,7 @@ pub fn rangeToA(vm: *VM, r: *value.ObjRange) !value.Value {
     return iteration.collect(vm, spanOf(r), null, "Range#to_a");
 }
 
-/// Range#filter { |i| ... } (also #select): the values the block is truthy for, as an
+/// Range#filter { |i| ... }: the values the block is truthy for, as an
 /// Array; Array#filter over the Range's values.
 pub fn rangeFilter(vm: *VM, r: *value.ObjRange, block: ?*value.ObjClosure) !value.Value {
     return keepWhere(vm, r, block, true, "Range#filter");
@@ -182,7 +182,6 @@ pub const methods = [_]common.MethodDef{
     .{ .name = "map", .func = common.wrapMethod(rangeMap) },
     .{ .name = "to_a", .func = common.wrapMethod(rangeToA) },
     .{ .name = "filter", .func = common.wrapMethod(rangeFilter) },
-    .{ .name = "select", .func = common.wrapMethod(rangeFilter) },
     .{ .name = "reject", .func = common.wrapMethod(rangeReject) },
     .{ .name = "size", .func = common.wrapMethod(rangeSize) },
     .{ .name = "length", .func = common.wrapMethod(rangeSize) },
