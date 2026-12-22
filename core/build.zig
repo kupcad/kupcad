@@ -312,7 +312,7 @@ pub fn build(b: *std.Build) void {
     // fuzz-run` (scripts/fuzz_run.zig) finds the line of a run that panicked.
     // Its 2D fuzz targets replay each case with its inputs reordered unless
     // `-Dfuzz-reorder=false` (about twice a case's cost: a throughput run turns it off).
-    const fuzz_reorder = b.option(bool, "fuzz-reorder", "Whether Locus's 2D fuzz targets (locus, locus_overlay) replay each case with its inputs reordered (on by default; about twice a case's cost)") orelse true;
+    const fuzz_reorder = b.option(bool, "fuzz-reorder", "Whether Locus's 2D fuzz targets (locus, locus_overlay, locus_circles) replay each case with its inputs reordered (on by default; about twice a case's cost)") orelse true;
     const locus = b.dependency("locus", .{ .target = active_target, .optimize = optimize, .@"fuzz-draws" = std.Build.LazyPath.cache_root.path(b, FUZZ_DIR), .@"fuzz-reorder" = fuzz_reorder });
 
     // --- list all deps ---
@@ -745,8 +745,8 @@ pub fn build(b: *std.Build) void {
         // Only those tests are built, with LLVM: Zig's own x86_64 backend, the debug
         // default on Linux, emits no coverage instrumentation, so the nightly job fuzzed
         // blind and its report failed on "pcs_len was zero".
-        const FuzzTarget = enum { frontend, frontend_programs, runtime, runtime_programs, importers, json, fonts, locus, locus_overlay, locus_solids };
-        const fuzz_target = b.option(FuzzTarget, "fuzz-target", "The fuzz tests `zig build fuzz` runs (all when unset): frontend or runtime on bytes, frontend_programs or runtime_programs on generated programs, importers for the file and network parsers, json for the JSON files scripts read, fonts for the font files they import, locus for every fuzz test of the B-Rep kernel, locus_overlay for the overlay's arrangements alone, locus_solids for its booleans of solids alone");
+        const FuzzTarget = enum { frontend, frontend_programs, runtime, runtime_programs, importers, json, fonts, locus, locus_overlay, locus_solids, locus_circles };
+        const fuzz_target = b.option(FuzzTarget, "fuzz-target", "The fuzz tests `zig build fuzz` runs (all when unset): frontend or runtime on bytes, frontend_programs or runtime_programs on generated programs, importers for the file and network parsers, json for the JSON files scripts read, fonts for the font files they import, locus for every fuzz test of the B-Rep kernel, locus_overlay for the overlay's arrangements alone, locus_solids for its booleans of solids alone, locus_circles for its sketch chains with whole circles alone");
         // The tests' full names: a filter that matched none would fuzz nothing.
         const fuzz_filter: []const u8 = if (fuzz_target) |t| switch (t) {
             .frontend => "frontend.fuzz_test.test.fuzz: the front end takes any input",
@@ -762,8 +762,9 @@ pub fn build(b: *std.Build) void {
             .locus => "fuzz:",
             .locus_overlay => "fuzz: the overlay",
             .locus_solids => "fuzz: booleans of solids",
+            .locus_circles => "fuzz: the 2D kernel takes any generated sketch chain with whole circles",
         } else "fuzz:";
-        const locus_target = fuzz_target == .locus or fuzz_target == .locus_overlay or fuzz_target == .locus_solids;
+        const locus_target = fuzz_target == .locus or fuzz_target == .locus_overlay or fuzz_target == .locus_solids or fuzz_target == .locus_circles;
         const fuzz_step = b.step("fuzz", "Fuzz the front end, the runtime and Locus (with --fuzz; without it, replay the corpus)");
         if (!locus_target) {
             const fuzz_tests = b.addTest(.{
@@ -778,7 +779,7 @@ pub fn build(b: *std.Build) void {
         if (fuzz_target == null or locus_target) {
             const locus_fuzz_tests = b.addTest(.{
                 .root_module = locus.module("locus"),
-                .filters = b.graph.dupeStrings(&.{if (fuzz_target == .locus_overlay or fuzz_target == .locus_solids) fuzz_filter else "fuzz:"}),
+                .filters = b.graph.dupeStrings(&.{fuzz_filter}),
                 .use_llvm = true,
             });
             fuzz_step.dependOn(&b.addRunArtifact(locus_fuzz_tests).step);
