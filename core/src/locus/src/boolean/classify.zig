@@ -314,10 +314,14 @@ fn byRay(allocator: std.mem.Allocator, paves: *const Paves, indexes: *const [2]i
 
 /// Whether fragment `i` lies beyond the other operand's box by `band`: every sample of it
 /// does (`sample` puts them in the fragment's plane within its loops, so within the box of
-/// its corners put on that plane), and `byRay` reads each outside with no ray
+/// its corners put on that plane), and `byRay` reads the first outside with no ray
 /// (`point_in_body.classifyWithin`'s first test), so the fragment is outside without its
 /// samples. The corners' box is grown by their farthest distance from the plane and the
-/// zone, which covers the rounding of a sample put back in space.
+/// zone, which covers the rounding of a sample put back in space. The one difference from
+/// sampling it: a fragment with no samples (no area, or rings the triangulator refuses) is
+/// not refused here as `samplesOf` refuses it; asking `sample` for that much triangulates
+/// every far fragment, 1.48× on 64 pegs joined to a plate (2026-12-23), so a far fragment
+/// of no area reads outside as any other far fragment does.
 fn beyondBox(paves: *const Paves, fragments: *const Fragments, indexes: *const [2]index_mod.FaceIndex, i: usize, band: f64) bool {
     const fragment = fragments.items.items[i];
     const other = &indexes[1 - fragment.operand];

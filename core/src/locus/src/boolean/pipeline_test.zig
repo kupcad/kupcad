@@ -892,12 +892,13 @@ test "containment: operands that meet nowhere are answered by the table as the g
     try testing.expect(none.isEmpty());
 }
 
-test "boolean: classification by seams, then contagion, agrees with each fragment decided alone, and casts fewer rays" {
+test "boolean: classification by seams, then contagion, agrees with each fragment decided alone" {
     talloc.begin();
     defer talloc.end();
     // research/truck.md §3: a component of fragments the other operand touches nowhere
-    // takes its seams' class, or one ray's, a second ray checking it; the general path
-    // alone (no table), with contagion and without, must give one result
+    // takes its seams' class, or its fragments' readings, every one of them reading and
+    // each past the first a check; the general path alone (no table), with contagion and
+    // without, must give one result
     var a = try box(.{ 0, 0, 0 }, .{ 2, 2, 2 });
     defer a.deinit();
     var b = try box(.{ 1, 1, 1 }, .{ 3, 3, 3 });
@@ -915,8 +916,8 @@ test "boolean: classification by seams, then contagion, agrees with each fragmen
     var coplanar = try box(.{ 1, 1, 0 }, .{ 3, 3, 2 });
     defer coplanar.deinit();
     // Two solids, one through a face of a box and one wholly inside it: the second's
-    // fragments touch the box nowhere, no seam decides them, and its component casts a ray
-    // and a second to check it
+    // fragments touch the box nowhere, no seam decides them, and every fragment of its
+    // component reads, each after the first checking it
     var through = try box(.{ -1, 4, 4 }, .{ 1, 6, 6 });
     defer through.deinit();
     var inner = try box(.{ 4, 4, 4 }, .{ 6, 6, 6 });

@@ -2484,9 +2484,11 @@ importing only those before it, which the layering test holds):**
   zone of the face bounding it), then to the centroids of each triangle's thirds, and the
   fragment is `unclassified` only when all are. By contagion (M4's exit, research/truck.md
   §3): fragments of one operand sharing an edge piece the other operand touches nowhere
-  but at its ends are one component, which one ray classifies and a second, from its
-  second fragment, checks (a disagreement is refused); the report counts rays, fragments by
-  contagion and checks, and `Options.contagion = false` casts a ray from every fragment.
+  but at its ends are one component, classified by its seams, else by every one of its
+  fragments' rays, all of which must agree (a disagreement is refused, whichever fragments
+  come first: S11; a fragment beyond the other operand's box reads outside with no ray);
+  the report counts rays, fragments by contagion and checks (each reading past a
+  component's first), and `Options.contagion = false` casts a ray from every fragment.
   The paves put every place where the other's boundary meets a piece on a merged vertex of
   it, and a piece lying on that boundary has both ends on one face of it (the face it lies
   in, or the two faces of the edge it runs along), so a piece whose ends the paves put on
