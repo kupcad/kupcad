@@ -189,9 +189,10 @@ pub const Report = struct {
     /// Each operand's fragments (`a`, `b`) by class (`classify.Class`): with `op`, the rows
     /// of the selection table (`select.keep`) that decided the result.
     fragments: [2][CLASSES]u32 = @splat(@splat(0)),
-    /// The rays classification cast, the fragments their component's ray decided without
-    /// one of their own (contagion), and the components a second ray checked (each agreed:
-    /// a disagreement is refused).
+    /// The fragments classification read by a ray (or beyond the other operand's box), the
+    /// fragments their component decided without a reading of their own (contagion), and
+    /// the readings that checked an earlier one of their component (each agreed: a
+    /// disagreement is refused).
     rays: u32 = 0,
     /// Fragments classified by their own seams (`classify.bySeam`), no ray.
     by_seam: u32 = 0,
