@@ -49,47 +49,78 @@ const Mark = struct { p: Vec3, gap: f64, vertex: Vertices = .{}, in_both: bool =
 /// several within the zone of each other, the kept one has the vertices of all, each
 /// face's in its slot, so no order along the line picks which vertex is read by record:
 /// keeping the first mark's alone, a mirror, which turns the order along the line over,
-/// kept the other face's vertex (the audit of 2026-12-06/07, C7). Two vertices of one
-/// face's boundary within the zone of each other (an edge shorter than it, which the
-/// checker refuses) leave that slot empty: neither is read by record, the point measured,
-/// as one that is no vertex.
+/// kept the other face's vertex (the audit of 2026-12-06/07, C7). Two different vertices
+/// of one face's boundary within the zone of each other (an edge shorter than it, which
+/// the checker refuses) put that slot in conflict, which no later mark undoes (`merged`
+/// is associative and commutative, so the marks' order decides nothing): that slot is
+/// read as none. The point is still read by record through the other slot's vertex where
+/// it has one (with one body, that vertex bounds every face whose loops pass through it,
+/// whatever the order), else measured, as one that is no vertex.
 pub const Vertices = struct {
-    of: [2]VertexOf = .{ .{}, .{} },
+    of: [2]Slot = .{ .none, .none },
 
-    /// Vertex `v` of the boundary of face `side` (0 the first, 1 the second).
+    /// A face's slot: no vertex, one, or two that differ (`conflict`, read as none).
+    pub const Slot = union(enum) {
+        none,
+        vertex: VertexOf,
+        conflict,
+
+        /// The vertex read by record, null for none and for a conflict.
+        pub fn read(self: Slot) ?VertexOf {
+            return switch (self) {
+                .vertex => |v| v,
+                .none, .conflict => null,
+            };
+        }
+
+        /// This slot and `other` as one: none gives the other; a conflict stays one; two
+        /// vertices the same are that vertex, two that differ a conflict.
+        fn merged(self: Slot, other: Slot) Slot {
+            return switch (self) {
+                .none => other,
+                .conflict => .conflict,
+                .vertex => |x| switch (other) {
+                    .none => self,
+                    .conflict => .conflict,
+                    .vertex => |y| if (x.body == y.body and x.v == y.v) self else .conflict,
+                },
+            };
+        }
+    };
+
+    /// Vertex `v` of the boundary of face `side` (0 the first, 1 the second); none where
+    /// `v` is none.
     pub fn one(side: u1, v: VertexOf) Vertices {
         var self: Vertices = .{};
-        self.of[side] = v;
+        if (v.body != null and v.v != .none) self.of[side] = .{ .vertex = v };
         return self;
     }
 
-    /// The vertices of both, slot by slot; a slot with two vertices that differ left empty.
-    fn merged(self: Vertices, other: Vertices) Vertices {
-        var out: Vertices = .{};
-        for (&out.of, self.of, other.of) |*o, x, y| {
-            const x_is = x.v != .none;
-            const y_is = y.v != .none;
-            o.* = if (!y_is) x else if (!x_is) y else if (x.body == y.body and x.v == y.v) x else .{};
-        }
-        return out;
+    /// The vertices of both, slot by slot (`Slot.merged`).
+    pub fn merged(self: Vertices, other: Vertices) Vertices {
+        return .{ .of = .{ self.of[0].merged(other.of[0]), self.of[1].merged(other.of[1]) } };
     }
 
     /// Whether one of them is a vertex of face `f` of `body` (`VertexOf.bounds`).
     pub fn bounds(self: Vertices, body: *const Body, f: types.FaceIndex, diag: *Diagnostics) Error!bool {
-        for (self.of) |v| if (try v.bounds(body, f, diag)) return true;
+        for (self.of) |slot| if (slot.read()) |v| if (try v.bounds(body, f, diag)) return true;
         return false;
     }
 
     /// Whether one of them is a vertex of `body`.
     pub fn isOf(self: Vertices, body: *const Body) bool {
-        for (self.of) |v| if (v.body == body and v.v != .none) return true;
+        for (self.of) |slot| if (slot.read()) |v| if (v.body == body) return true;
         return false;
     }
 
     /// Whether one of these and one of `other` are the two ends of one straight edge of
     /// face `f` of `body` (`VertexOf.endsAnEdgeOf`).
     pub fn endsAnEdgeOf(self: Vertices, other: Vertices, body: *const Body, f: types.FaceIndex, diag: *Diagnostics) Error!bool {
-        for (self.of) |x| for (other.of) |y| if (try x.endsAnEdgeOf(y, body, f, diag)) return true;
+        for (self.of) |xs| for (other.of) |ys| {
+            const x = xs.read() orelse continue;
+            const y = ys.read() orelse continue;
+            if (try x.endsAnEdgeOf(y, body, f, diag)) return true;
+        };
         return false;
     }
 };
