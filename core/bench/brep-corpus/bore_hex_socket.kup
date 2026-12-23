@@ -1,0 +1,4 @@
+# A 30 × 30 × 20 mm block with an M6 hex nut trap (10 mm across flats) 5 mm deep over a 6.4 mm square shaft hole
+block = cube(30, 30, 20)
+nut = regular_polygon(6, r: 10 / Math.sqrt(3)).extrude(6).translate(15, 15, 15)
+block - nut - cube(6.4, 6.4, 22).translate(11.8, 11.8, -1)

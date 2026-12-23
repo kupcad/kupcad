@@ -1,0 +1,7 @@
+# A cable comb 60 × 15 × 4 mm: eight 4 mm slots with a 3 mm mouth
+comb = cube(60, 15, 4)
+(0...8).each do |i|
+  x = 5 + i * 7
+  comb = comb - cube(4, 10, 6).translate(x - 2, 5, -1)
+end
+comb

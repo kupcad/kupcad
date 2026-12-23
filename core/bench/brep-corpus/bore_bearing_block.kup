@@ -1,0 +1,6 @@
+# A pillow block for a 608 bearing: a 40 × 30 × 22 mm block, a 22 mm bore 7 deep, a through 10 mm hole and two M4 holes
+block = cube(50, 22, 30)
+block = block - cylinder(d: 22, h: 8).rotate(x: -90).translate(25, -1, 18)
+block = block - cylinder(d: 10, h: 24).rotate(x: -90).translate(25, -1, 18)
+[6, 44].each { |x| block = block - cylinder(d: 4.5, h: 12).translate(x, 11, -1) }
+block

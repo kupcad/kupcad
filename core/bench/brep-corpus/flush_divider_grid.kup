@@ -1,0 +1,10 @@
+# A tray built up instead of cut: a floor, four walls and dividers joined face to face, every joint flush
+w = 1.6
+floor = cube(100, 60, w)
+walls = cube(100, w, 25) + cube(100, w, 25).translate(0, 60 - w, 0) + cube(w, 60, 25) + cube(
+  w,
+  60,
+  25,
+).translate(100 - w, 0, 0)
+dividers = (1...4).map { |i| cube(w, 60, 20).translate(i * 25 - w / 2, 0, 0) }
+dividers.reduce(floor + walls) { |a, d| a + d }

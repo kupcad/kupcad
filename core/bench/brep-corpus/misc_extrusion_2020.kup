@@ -1,0 +1,8 @@
+# A 2020 aluminium extrusion profile 100 mm long: four T slots and a centre bore, all in the sketch
+s = square(20, 20, center: true)
+slot = square(6.2, 4, center: true).translate(0, 8) + square(11, 2.5, center: true).translate(
+  0,
+  5.5,
+)
+(0...4).each { |i| s = s - slot.rotate(i * 90) }
+(s - circle(d: 4.2)).extrude(100)

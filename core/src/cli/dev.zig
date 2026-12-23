@@ -3,7 +3,8 @@
 //! it; `bench` times its phases (tools/bench.zig); `brep-readiness` builds scripts on the
 //! B-Rep engine and lists what each still lacks (tools/dev/brep_readiness.zig);
 //! `brep-trace` writes the body after each phase of a script's operations
-//! (tools/dev/brep_trace.zig). `execute` dispatches on the subcommand.
+//! (tools/dev/brep_trace.zig); `brep-corpus` sorts the realistic-parts corpus's outcomes on
+//! the B-Rep engine into buckets (tools/dev/brep_corpus.zig). `execute` dispatches on the subcommand.
 
 const std = @import("std");
 const api = @import("../api.zig");
@@ -26,6 +27,7 @@ const ScriptRoot = @import("script_root.zig").ScriptRoot;
 const NativeVfs = @import("../vfs/native.zig").NativeVfs;
 const limits = @import("../core/limits.zig");
 const brep_readiness = @import("../tools/dev/brep_readiness.zig");
+const brep_corpus = @import("../tools/dev/brep_corpus.zig");
 const case_rig = @import("../tools/dev/case_rig.zig");
 const brep_trace = @import("../tools/dev/brep_trace.zig");
 
@@ -52,13 +54,21 @@ pub const USAGE =
     \\                   still lacks there, then the case rig's ladder with its frontier
     \\  brep-trace <file>  Run the script on the B-Rep engine writing the body after each
     \\                   phase of each operation into <file>.trace/
+    \\  brep-corpus [path...] [--baseline <file>]  Build the realistic-parts corpus
+    \\                   (core/bench/brep-corpus and examples/ by default) on the B-Rep
+    \\                   engine and count each part made, refused in scope, pinched or out
+    \\                   of scope; with --baseline, fail on any difference from the file
     \\
 ;
 
-const Subcommand = enum { @"ast-dump", disasm, @"lex-dump", bench, crash, @"brep-readiness", @"brep-trace" };
+const Subcommand = enum { @"ast-dump", disasm, @"lex-dump", bench, crash, @"brep-readiness", @"brep-trace", @"brep-corpus" };
 
 /// Where `brep-readiness` looks without a path.
 const EXAMPLES_DIR = "examples";
+/// Where `brep-corpus` looks without a path: the corpus and the examples' parts.
+const CORPUS_DIRS = [_][]const u8{ "core/bench/brep-corpus", EXAMPLES_DIR };
+/// The largest baseline `brep-corpus --baseline` reads.
+const MAX_BASELINE_BYTES = 1 << 20;
 
 /// A dump subcommand: its name, the extension of the file it writes beside the script, what
 /// it dumps (for the log), and how it renders the script into `out`, false once a failure
@@ -88,6 +98,7 @@ pub fn execute(init: std.process.Init, allocator: std.mem.Allocator, args_iter: 
         .crash => executeCrash(init, args_iter),
         .@"brep-readiness" => executeReadiness(init, allocator, args_iter),
         .@"brep-trace" => executeTrace(init, allocator, args_iter),
+        .@"brep-corpus" => executeCorpus(init, allocator, args_iter),
     };
 }
 
@@ -114,7 +125,7 @@ fn executeReadiness(init: std.process.Init, allocator: std.mem.Allocator, args_i
         results.deinit(allocator);
     }
     for (scripts.items) |path| {
-        const outcome = try checkScript(init.io, allocator, path, reporter) orelse return .failure;
+        const outcome = try checkScript(init.io, allocator, path, reporter, null) orelse return .failure;
         try results.append(allocator, .{ .path = path, .outcome = outcome });
     }
     var out: std.Io.Writer.Allocating = .init(allocator);
@@ -164,7 +175,76 @@ fn lessThanBytes(_: void, a: []u8, b: []u8) bool {
 
 /// The script at `path`, read from its root, run on the B-Rep engine; null, reported, when
 /// it can't be read.
-fn checkScript(io: std.Io, allocator: std.mem.Allocator, path: []const u8, reporter: Reporter) !?brep_readiness.Outcome {
+fn executeCorpus(init: std.process.Init, allocator: std.mem.Allocator, args_iter: *Args) !Outcome {
+    const reporter: Reporter = .forProcess(init);
+    var scripts = std.ArrayList([]u8).empty;
+    defer {
+        for (scripts.items) |s| allocator.free(s);
+        scripts.deinit(allocator);
+    }
+    var baseline_path: ?[]const u8 = null;
+    var any = false;
+    while (args_iter.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--baseline")) {
+            baseline_path = args_iter.next() orelse {
+                reporter.err("Error: --baseline needs a file\n", .{});
+                return .failure;
+            };
+            continue;
+        }
+        any = true;
+        if (!try collectScripts(init.io, allocator, arg, &scripts, reporter)) return .failure;
+    }
+    if (!any) for (CORPUS_DIRS) |dir| {
+        if (!try collectScripts(init.io, allocator, dir, &scripts, reporter)) return .failure;
+    };
+
+    var results = std.ArrayList(brep_corpus.Result).empty;
+    defer {
+        for (results.items) |*r| r.verdict.deinit(allocator);
+        results.deinit(allocator);
+    }
+    for (scripts.items) |path| {
+        var swept = false;
+        var outcome = try checkScript(init.io, allocator, path, reporter, &swept) orelse return .failure;
+        defer outcome.deinit(allocator);
+        try results.append(allocator, .{ .path = path, .verdict = try brep_corpus.classify(allocator, outcome, swept) });
+    }
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try brep_corpus.writeReport(allocator, &out.writer, results.items);
+    reporter.out("{s}", .{out.written()});
+    const path = baseline_path orelse return .success;
+    const baseline = std.Io.Dir.cwd().readFileAlloc(init.io, path, allocator, .limited(MAX_BASELINE_BYTES)) catch |err| {
+        reporter.err("Error: Could not read '{s}': {s}\n", .{ path, @errorName(err) });
+        return .failure;
+    };
+    defer allocator.free(baseline);
+    if (std.mem.eql(u8, baseline, out.written())) return .success;
+    reporter.err("\nThe corpus's outcomes differ from {s} (- the baseline's line, + this run's):\n", .{path});
+    printMissing(reporter, baseline, out.written(), '-');
+    printMissing(reporter, out.written(), baseline, '+');
+    return .failure;
+}
+
+/// Each line of `text` that `other` lacks, marked.
+fn printMissing(reporter: Reporter, text: []const u8, other: []const u8, mark: u8) void {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0) continue;
+        var found = false;
+        var others = std.mem.splitScalar(u8, other, '\n');
+        while (others.next()) |o| if (std.mem.eql(u8, o, line)) {
+            found = true;
+            break;
+        };
+        if (!found) reporter.err("{c} {s}\n", .{ mark, line });
+    }
+}
+
+/// The script's outcome on the B-Rep engine; `swept`, when given, says whether it marks itself
+/// swept (brep_corpus.isSwept).
+fn checkScript(io: std.Io, allocator: std.mem.Allocator, path: []const u8, reporter: Reporter, swept: ?*bool) !?brep_readiness.Outcome {
     var root = try ScriptRoot.open(io, allocator, path, reporter) orelse return null;
     defer root.deinit(io, allocator);
     const source = root.dir.readFileAlloc(io, root.path, allocator, .limited(limits.MAX_READ_BYTES)) catch |err| {
@@ -172,6 +252,7 @@ fn checkScript(io: std.Io, allocator: std.mem.Allocator, path: []const u8, repor
         return null;
     };
     defer allocator.free(source);
+    if (swept) |s| s.* = brep_corpus.isSwept(source);
     var disk = NativeVfs.init(io, root.dir);
     return try brep_readiness.check(allocator, io, source, disk.vfs());
 }

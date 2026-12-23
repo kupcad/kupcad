@@ -1,0 +1,6 @@
+# A pipe flange: 70 mm across, 6 mm thick, a 26 mm bore and six 6.6 mm bolt holes on a 50 mm circle
+f = circle(d: 70) - circle(d: 26)
+(0...6).each do |i|
+  f = f - circle(d: 6.6).translate(25, 0).rotate(i * 60)
+end
+f.extrude(6)

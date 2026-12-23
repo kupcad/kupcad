@@ -1,0 +1,23 @@
+# A sprocket-like pinion of 10 teeth stacked on a larger 30-tooth gear as one solid (a compound gear)
+def gear_outline(teeth, m)
+  pitch_r = teeth * m / 2.0
+  tip_r = pitch_r + m
+  root_r = pitch_r - 1.25 * m
+  points = (0...teeth)
+    .to_a
+    .flat_map do |k|
+      a = k * 360.0 / teeth
+      s = 360.0 / teeth
+      [
+        [root_r * Math.cosd(a - 0.25 * s), root_r * Math.sind(a - 0.25 * s)],
+        [tip_r * Math.cosd(a - 0.12 * s), tip_r * Math.sind(a - 0.12 * s)],
+        [tip_r * Math.cosd(a + 0.12 * s), tip_r * Math.sind(a + 0.12 * s)],
+        [root_r * Math.cosd(a + 0.25 * s), root_r * Math.sind(a + 0.25 * s)],
+      ]
+    end
+  polygon(points)
+end
+
+big = (gear_outline(30, 1) - circle(d: 5)).extrude(5)
+small = (gear_outline(10, 1) - circle(d: 5)).extrude(8).translate(0, 0, 5)
+big + small

@@ -4152,7 +4152,12 @@ nothing of a shared runner's speed, so the gate is the commit before: the Benchm
 builds the suite at it and at the pushed commit, runs both alternately on one runner seven
 times, and fails a case whose median is more than 20% over its median before
 (`core/scripts/bench_compare.zig`; Leo, 2026-11-14, after the prism union went from 370 to
-870 ms unseen). Algorithmic choices in this plan (BVH culling,
+870 ms unseen). Beside it, the production-grade budgets (M5 entry gate): `zig build budgets`
+measures named workloads in ReleaseSafe, box ×1000, the 2,000-face polyhedron, 64 pegs on
+a plate and the edge matrix's full tier, each in processes of its own, and fails on one
+whose median wall clock or peak memory (bytes held at once through a counting allocator;
+the matrix's resident set) is past its budget in `test/bench/budgets.txt`, set from the
+measurements at M5's entry with the margins that file explains. Algorithmic choices in this plan (BVH culling,
 grid welding, edges-first meshing) are the ones that remove quadratic behaviour; constant
 factors wait for the profiler.
 

@@ -1,0 +1,8 @@
+# A rack of shelves whose heights are summed from 0.1 mm steps (so they carry rounding), each joined flush to a back plate
+back = cube(2, 40, 30)
+z = 0.0
+(0...5).each do |i|
+  (0...7).each { z = z + 0.1 }
+  back = back + cube(20, 40, 1.2).translate(2, 0, z + i * 5)
+end
+back

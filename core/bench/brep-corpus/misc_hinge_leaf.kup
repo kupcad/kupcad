@@ -1,0 +1,5 @@
+# A hinge leaf 40 × 30 × 3 mm with three countersink-free screw holes and a square knuckle block
+leaf = (square(40, 30) - [[8, 10], [20, 20], [32, 10]]
+  .map { |(x, y)| circle(d: 3.5).translate(x, y) }
+  .reduce { |a, b| a + b }).extrude(3)
+leaf + cube(40, 6, 6).translate(0, 30, 0)

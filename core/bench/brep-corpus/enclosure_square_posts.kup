@@ -1,0 +1,11 @@
+# A box 70 × 50 × 25 mm with four square corner posts and square pilot pockets
+wall = 2
+box = cube(70, 50, 25) - cube(66, 46, 25).translate(wall, wall, wall)
+[[2, 2], [61, 2], [2, 41], [61, 41]].each do |(x, y)|
+  box = box + cube(7, 7, 20).translate(x, y, 0) - cube(2.5, 2.5, 18).translate(
+    x + 2.25,
+    y + 2.25,
+    4,
+  )
+end
+box

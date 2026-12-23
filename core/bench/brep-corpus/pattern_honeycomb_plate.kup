@@ -1,0 +1,15 @@
+# A 100 × 60 × 4 mm plate lightened by a honeycomb of hexagonal prisms (8 mm across flats, 2 mm webs), cut as solids
+plate = cube(100, 60, 4)
+r = 8 / Math.sqrt(3)
+pitch = 10
+(0...9).each do |i|
+  (0...6).each do |j|
+    x = 10 + i * pitch * Math.sqrt(3) / 2 * 1.1547
+    y = 8 + j * pitch + (i.odd? ? pitch / 2.0 : 0)
+    if y > 54
+      next
+    end
+    plate = plate - regular_polygon(6, r: r).extrude(6).translate(x, y, -1)
+  end
+end
+plate

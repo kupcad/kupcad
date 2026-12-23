@@ -1,0 +1,12 @@
+# A 80 mm square vent plate 3 mm thick with twelve 3 × 20 mm slots turned 30° about their centres
+plate = cube(80, 80, 3)
+(0...4).each do |i|
+  (0...3).each do |j|
+    slot = cube(3, 20, 5)
+      .translate(-1.5, -10, -1)
+      .rotate(z: 30)
+      .translate(15 + i * 17, 18 + j * 22, 0)
+    plate = plate - slot
+  end
+end
+plate

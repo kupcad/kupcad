@@ -1,0 +1,21 @@
+# A ring gear of 48 teeth, module 1, 8 mm wide, rim 6 mm
+def gear_outline(teeth, m)
+  pitch_r = teeth * m / 2.0
+  tip_r = pitch_r + m
+  root_r = pitch_r - 1.25 * m
+  points = (0...teeth)
+    .to_a
+    .flat_map do |k|
+      a = k * 360.0 / teeth
+      s = 360.0 / teeth
+      [
+        [root_r * Math.cosd(a - 0.25 * s), root_r * Math.sind(a - 0.25 * s)],
+        [tip_r * Math.cosd(a - 0.12 * s), tip_r * Math.sind(a - 0.12 * s)],
+        [tip_r * Math.cosd(a + 0.12 * s), tip_r * Math.sind(a + 0.12 * s)],
+        [root_r * Math.cosd(a + 0.25 * s), root_r * Math.sind(a + 0.25 * s)],
+      ]
+    end
+  polygon(points)
+end
+
+(circle(r: 24 + 6) - gear_outline(48, 1).rotate(3.75)).extrude(8)

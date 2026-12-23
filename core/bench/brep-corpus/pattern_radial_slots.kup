@@ -1,0 +1,6 @@
+# A 60 mm hexagonal plate with eight radial 4 × 15 mm slots, cut as rotated boxes
+plate = regular_polygon(8, r: 35).extrude(5)
+(0...8).each do |i|
+  plate = plate - cube(15, 4, 7).translate(12, -2, -1).rotate(z: i * 45 + 22.5)
+end
+plate

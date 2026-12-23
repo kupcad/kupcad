@@ -1,0 +1,5 @@
+# A pegboard hook: a 3 mm back plate with two square pegs and a hook arm, all planar
+back = cube(30, 3, 40)
+pegs = cube(5, 6, 5).translate(4, -6, 30) + cube(5, 6, 5).translate(21, -6, 30)
+arm = cube(8, 50, 5).translate(11, 3, 0) + cube(8, 5, 15).translate(11, 48, 0)
+back + pegs + arm

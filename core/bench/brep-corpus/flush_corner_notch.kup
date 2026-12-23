@@ -1,0 +1,2 @@
+# A 20 mm block with a 10 mm corner notch cut flush, no overshoot (three faces coplanar), as users often write it
+cube(20) - cube(10).translate(10, 10, 10)

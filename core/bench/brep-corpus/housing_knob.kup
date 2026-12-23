@@ -1,0 +1,6 @@
+# A control knob: a revolved 30 mm body with twelve grip flutes and a D-shaft hole
+body = polygon([[0, 0], [15, 0], [15, 12], [12, 16], [0, 16]]).revolve
+(0...12).each do |i|
+  body = body - cube(3, 4, 14).translate(13.5, -2, -1).rotate(z: i * 30)
+end
+body - (circle(d: 6) - square(6, 6).translate(1.5, -3)).extrude(10).translate(0, 0, -1)

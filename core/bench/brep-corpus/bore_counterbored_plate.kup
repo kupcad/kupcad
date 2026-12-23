@@ -1,0 +1,10 @@
+# A 60 × 40 × 10 mm plate with four M5 counterbored holes (5.5 through, 10 mm counterbore 5 deep)
+plate = cube(60, 40, 10)
+[[8, 8], [52, 8], [8, 32], [52, 32]].each do |(x, y)|
+  plate = plate - cylinder(d: 5.5, h: 12).translate(x, y, -1) - cylinder(d: 10, h: 6).translate(
+    x,
+    y,
+    5,
+  )
+end
+plate

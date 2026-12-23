@@ -1,0 +1,12 @@
+# An L bracket 40 × 30 × 25 mm, 4 mm thick, with two M4 clearance holes in each leg
+t = 4
+width = 25
+profile = polygon([[0, 0], [40, 0], [40, t], [t, t], [t, 30], [0, 30]])
+bracket = profile.extrude(width).rotate(x: 90).translate(0, width, 0)
+[10, 30].each do |x|
+  bracket = bracket - cylinder(d: 4.5, h: t + 2).translate(x, width / 2, -1)
+end
+[12, 24].each do |z|
+  bracket = bracket - cylinder(d: 4.5, h: t + 2).rotate(y: 90).translate(-1, width / 2, z)
+end
+bracket

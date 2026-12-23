@@ -1,0 +1,21 @@
+# A spur gear of 15 teeth, module 2, with a hexagonal 8 mm bore for a nut-driven shaft
+def gear_outline(teeth, m)
+  pitch_r = teeth * m / 2.0
+  tip_r = pitch_r + m
+  root_r = pitch_r - 1.25 * m
+  points = (0...teeth)
+    .to_a
+    .flat_map do |k|
+      a = k * 360.0 / teeth
+      s = 360.0 / teeth
+      [
+        [root_r * Math.cosd(a - 0.25 * s), root_r * Math.sind(a - 0.25 * s)],
+        [tip_r * Math.cosd(a - 0.12 * s), tip_r * Math.sind(a - 0.12 * s)],
+        [tip_r * Math.cosd(a + 0.12 * s), tip_r * Math.sind(a + 0.12 * s)],
+        [root_r * Math.cosd(a + 0.25 * s), root_r * Math.sind(a + 0.25 * s)],
+      ]
+    end
+  polygon(points)
+end
+
+(gear_outline(15, 2) - regular_polygon(6, r: 4.6)).extrude(10)

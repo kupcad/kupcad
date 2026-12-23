@@ -1,0 +1,9 @@
+# A NEMA 17 motor plate 60 × 60 × 5 mm: a 22.5 mm pilot bore and four M3 holes 31 mm apart
+plate = square(60, 60, center: true)
+plate = plate - circle(d: 22.5)
+[-1, 1].each do |sx|
+  [-1, 1].each do |sy|
+    plate = plate - circle(d: 3.4).translate(sx * 15.5, sy * 15.5)
+  end
+end
+plate.extrude(5)

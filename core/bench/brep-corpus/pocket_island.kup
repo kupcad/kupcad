@@ -1,0 +1,4 @@
+# A 60 × 60 × 15 mm block with a 50 mm square pocket 8 deep leaving a 20 mm island in its middle
+block = cube(60, 60, 15)
+ring = cube(50, 50, 9) - cube(20, 20, 11).translate(15, 15, -1)
+block - ring.translate(5, 5, 7)

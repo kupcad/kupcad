@@ -1,0 +1,6 @@
+# A 40 × 30 × 20 mm block with its four top edges chamfered 3 mm by subtracting boxes turned 45°
+block = cube(40, 30, 20)
+c = cube(60, 3 * Math.sqrt(2), 3 * Math.sqrt(2)).translate(-10, 0, 0).rotate(x: 45)
+block = block - c.translate(0, 0, 20 - 3)
+block = block - c.translate(0, 30, 20 - 3).mirror([0, 1, 0]).translate(0, 60, 0)
+block

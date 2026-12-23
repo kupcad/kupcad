@@ -1,0 +1,4 @@
+# A tablet stand: a wedge 80 mm wide with a 12 mm ledge slot and a cable notch
+side = polygon([[0, 0], [90, 0], [90, 10], [30, 70], [20, 70], [20, 60], [70, 10], [0, 10]])
+stand = side.extrude(80).rotate(x: 90).translate(0, 80, 0)
+stand - cube(14, 12, 12).translate(20, 34, -1)

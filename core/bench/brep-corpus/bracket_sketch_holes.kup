@@ -1,0 +1,6 @@
+# A flat mounting bracket 80 × 30 × 3 mm: a rounded outline with four holes and a slot, cut in the sketch
+outline = square(80, 30, round_r: 4)
+holes = [[8, 8], [72, 8], [8, 22], [72, 22]].map { |(x, y)| circle(d: 4.4).translate(x, y) }
+slot = circle(d: 6).translate(30, 15).hull(circle(d: 6).translate(50, 15))
+plate = outline - holes.reduce { |a, b| a + b } - slot
+plate.extrude(3)

@@ -16,6 +16,7 @@
     "check:3mf": "cd core && zig build && python3 scripts/validate-3mf.py",
     "check:step": "cd core && zig build && python3 scripts/validate-step.py",
     "check:locus-step": "python3 core/scripts/validate-locus-step.py",
+    "check:brep-corpus": "cd core && zig build && cd .. && core/zig-out/bin/kupcad dev brep-corpus --baseline core/bench/brep-corpus/BASELINE.txt",
     "check:drawings": "cd core && zig build && python3 scripts/validate-drawings.py",
     "check:examples": "cd core && zig build && ./zig-out/bin/kupcad fmt --check src/frontend/fuzz_corpus/canonical && ./zig-out/bin/kupcad check --max-warnings 0 src/frontend/fuzz_corpus",
     "test:wasm": "cd core && zig build test-wasm -Dtarget=wasm32-wasi -Doptimize=debug --summary all",

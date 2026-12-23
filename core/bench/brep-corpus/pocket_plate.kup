@@ -1,0 +1,8 @@
+# A 120 × 80 × 12 mm fixture plate with six 30 × 20 mm pockets 6 mm deep and two through windows
+plate = cube(120, 80, 12)
+(0...3).each do |i|
+  (0...2).each do |j|
+    plate = plate - cube(30, 20, 7).translate(8 + i * 38, 10 + j * 40, 6)
+  end
+end
+plate - cube(10, 60, 14).translate(1, 10, -1) - cube(10, 60, 14).translate(109, 10, -1)

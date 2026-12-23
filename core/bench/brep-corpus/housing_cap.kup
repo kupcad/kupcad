@@ -1,0 +1,7 @@
+# A bottle-like cap: a revolved cup 34 mm across, 18 mm tall, 2 mm walls, with a 1 mm lip
+polygon([[0, 0], [17, 0], [17, 18], [15, 18], [15, 2], [0, 2]]).revolve + polygon([
+  [15, 16],
+  [16, 16],
+  [16, 17],
+  [15, 17],
+]).revolve

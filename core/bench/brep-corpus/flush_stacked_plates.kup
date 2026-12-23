@@ -1,0 +1,8 @@
+# A laminated block: five plates 0.3 mm thick stacked by summed offsets, each face to face with the next
+stack = cube(30, 20, 0.3)
+z = 0.0
+(1...5).each do |i|
+  z = z + 0.1 + 0.2
+  stack = stack + cube(30 - i * 2, 20, 0.3).translate(i, 0, z)
+end
+stack

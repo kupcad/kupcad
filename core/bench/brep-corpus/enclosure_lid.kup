@@ -1,0 +1,4 @@
+# The box's lid: a 100 × 60 × 2 mm plate with a 1.5 mm lip 3 mm deep fitting inside the walls
+lid = cube(100, 60, 2)
+lip = cube(95, 55, 3) - cube(92, 52, 4).translate(1.5, 1.5, -0.5)
+lid + lip.translate(2.5, 2.5, -3)

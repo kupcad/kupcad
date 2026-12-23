@@ -1,0 +1,12 @@
+# A gear rack 100 mm long, module 1.5, 10 mm tall, 8 mm thick, teeth as trapezoids on a bar
+m = 1.5
+pitch = Math::PI * m
+bar = square(100, 10 - 2.25 * m)
+teeth = (0...21).map do |k|
+  x = k * pitch
+  polygon([[x, 0], [x + pitch / 2, 0], [x + pitch / 2 - 0.8, 2.25 * m], [x + 0.8, 2.25 * m]]).translate(
+    0,
+    10 - 2.25 * m,
+  )
+end
+teeth.reduce(bar) { |a, t| a + t }.extrude(8) - cube(110, 10, 10).translate(100, 0, -1)
