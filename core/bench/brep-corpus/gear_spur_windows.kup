@@ -1,0 +1,25 @@
+# A spur gear of 32 teeth, module 1, 6 mm thick, with a keyed 8 mm bore and four lightening windows
+def gear_outline(teeth, m)
+  pitch_r = teeth * m / 2.0
+  tip_r = pitch_r + m
+  root_r = pitch_r - 1.25 * m
+  points = (0...teeth)
+    .to_a
+    .flat_map do |k|
+      a = k * 360.0 / teeth
+      s = 360.0 / teeth
+      [
+        [root_r * Math.cosd(a - 0.25 * s), root_r * Math.sind(a - 0.25 * s)],
+        [tip_r * Math.cosd(a - 0.12 * s), tip_r * Math.sind(a - 0.12 * s)],
+        [tip_r * Math.cosd(a + 0.12 * s), tip_r * Math.sind(a + 0.12 * s)],
+        [root_r * Math.cosd(a + 0.25 * s), root_r * Math.sind(a + 0.25 * s)],
+      ]
+    end
+  polygon(points)
+end
+
+g = gear_outline(32, 1) - (circle(d: 8) + square(2, 5).translate(-1, 2))
+(0...4).each do |i|
+  g = g - square(5, 5, center: true).translate(9, 0).rotate(i * 90 + 45)
+end
+g.extrude(6)

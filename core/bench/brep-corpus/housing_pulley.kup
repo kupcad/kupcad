@@ -1,0 +1,3 @@
+# A V-belt pulley: 50 mm across, a 40° groove 6 mm deep, an 8 mm bore, 16 mm wide
+profile = polygon([[4, 0], [25, 0], [25, 4], [19, 7], [19, 9], [25, 12], [25, 16], [4, 16]])
+profile.revolve

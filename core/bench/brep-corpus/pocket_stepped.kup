@@ -1,0 +1,5 @@
+# A 80 × 60 × 20 mm block with three nested pockets stepping 5 mm down each
+block = cube(80, 60, 20)
+block = block - cube(60, 40, 6).translate(10, 10, 15)
+block = block - cube(40, 25, 6).translate(20, 17.5, 10)
+block - cube(20, 10, 6).translate(30, 25, 5)

@@ -1,0 +1,2 @@
+# A spacer: 12 mm across, a 5.2 mm bore, 15 mm long
+(circle(d: 12) - circle(d: 5.2)).extrude(15)

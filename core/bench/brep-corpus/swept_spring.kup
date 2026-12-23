@@ -1,0 +1,3 @@
+# @corpus swept
+# A compression spring: a 2 mm wire on a 16 mm helix, 6 turns
+circle(d: 2).translate(8, 0).extrude(30, twist: 360 * 6)

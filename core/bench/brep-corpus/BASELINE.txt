@@ -1,0 +1,101 @@
+core/bench/brep-corpus/bore_bearing_block.kup: out of scope: curved_boolean
+core/bench/brep-corpus/bore_counterbored_plate.kup: out of scope: curved_boolean
+core/bench/brep-corpus/bore_cross_drilled.kup: out of scope: curved_boolean
+core/bench/brep-corpus/bore_flange.kup: made
+core/bench/brep-corpus/bore_hex_socket.kup: made
+core/bench/brep-corpus/bore_shaft_collar.kup: out of scope: curved_boolean
+core/bench/brep-corpus/bore_spacer.kup: made
+core/bench/brep-corpus/bore_square_counterbore.kup: made
+core/bench/brep-corpus/bracket_corner_chamfered.kup: made
+core/bench/brep-corpus/bracket_gusseted.kup: made
+core/bench/brep-corpus/bracket_l_drilled.kup: out of scope: curved_boolean
+core/bench/brep-corpus/bracket_l_slotted.kup: made
+core/bench/brep-corpus/bracket_motor_mount_l.kup: out of scope: curved_boolean
+core/bench/brep-corpus/bracket_motor_nema17.kup: made
+core/bench/brep-corpus/bracket_sketch_holes.kup: made
+core/bench/brep-corpus/enclosure_battery_holder.kup: made
+core/bench/brep-corpus/enclosure_bosses.kup: out of scope: curved_boolean
+core/bench/brep-corpus/enclosure_box.kup: made
+core/bench/brep-corpus/enclosure_chamfered.kup: made
+core/bench/brep-corpus/enclosure_lid.kup: made
+core/bench/brep-corpus/enclosure_rounded.kup: out of scope: curved_boolean
+core/bench/brep-corpus/enclosure_square_posts.kup: made
+core/bench/brep-corpus/flush_checkerboard.kup: pinched: pinched (union)
+core/bench/brep-corpus/flush_computed_shelves.kup: made
+core/bench/brep-corpus/flush_corner_notch.kup: made
+core/bench/brep-corpus/flush_divider_grid.kup: made
+core/bench/brep-corpus/flush_snap_lid.kup: made
+core/bench/brep-corpus/flush_stacked_plates.kup: made
+core/bench/brep-corpus/flush_through_slot.kup: made
+core/bench/brep-corpus/gear_compound.kup: out of scope: curved_boolean
+core/bench/brep-corpus/gear_hex_bore.kup: made
+core/bench/brep-corpus/gear_hub.kup: out of scope: curved_boolean
+core/bench/brep-corpus/gear_rack.kup: made
+core/bench/brep-corpus/gear_ring.kup: made
+core/bench/brep-corpus/gear_spur.kup: made
+core/bench/brep-corpus/gear_spur_windows.kup: made
+core/bench/brep-corpus/housing_cap.kup: out of scope: curved_boolean
+core/bench/brep-corpus/housing_flanged_bushing.kup: out of scope: curved_boolean
+core/bench/brep-corpus/housing_knob.kup: out of scope: curved_boolean
+core/bench/brep-corpus/housing_nozzle.kup: made
+core/bench/brep-corpus/housing_pulley.kup: made
+core/bench/brep-corpus/housing_quarter.kup: made
+core/bench/brep-corpus/housing_revolved.kup: made
+core/bench/brep-corpus/misc_cable_comb.kup: made
+core/bench/brep-corpus/misc_din_clip.kup: made
+core/bench/brep-corpus/misc_extrusion_2020.kup: made
+core/bench/brep-corpus/misc_far_from_origin.kup: made
+core/bench/brep-corpus/misc_heat_sink.kup: made
+core/bench/brep-corpus/misc_hinge_leaf.kup: out of scope: curved_boolean
+core/bench/brep-corpus/misc_keyed_shaft.kup: made
+core/bench/brep-corpus/misc_mirrored_pair.kup: made
+core/bench/brep-corpus/misc_offset_plate.kup: made
+core/bench/brep-corpus/misc_pegboard_hook.kup: made
+core/bench/brep-corpus/misc_stand_wedge.kup: made
+core/bench/brep-corpus/pattern_angled_slots.kup: made
+core/bench/brep-corpus/pattern_edge_chamfer_cut.kup: made
+core/bench/brep-corpus/pattern_honeycomb_plate.kup: made
+core/bench/brep-corpus/pattern_radial_slots.kup: made
+core/bench/brep-corpus/pocket_island.kup: made
+core/bench/brep-corpus/pocket_plate.kup: made
+core/bench/brep-corpus/pocket_rounded.kup: out of scope: curved_boolean
+core/bench/brep-corpus/pocket_sketch_frame.kup: made
+core/bench/brep-corpus/pocket_stepped.kup: made
+core/bench/brep-corpus/pocket_t_slot.kup: made
+core/bench/brep-corpus/pocket_tool_tray.kup: made
+core/bench/brep-corpus/swept_handle.kup: out of scope: swept (M6)
+core/bench/brep-corpus/swept_pipe_bend.kup: out of scope: swept (M6)
+core/bench/brep-corpus/swept_spring.kup: out of scope: swept (M6)
+examples/building_brick.kup: out of scope: curved_boolean
+examples/cable_clip.kup: out of scope: curved_boolean
+examples/coffee_mug.kup: out of scope: curved_boolean
+examples/cup.kup: other: TypeError: the model is a Sketch, which step (a 3D format) can't hold: extrude it (.extrude(h)) to a Solid
+examples/fan_wheel.kup: out of scope: curved_boolean
+examples/grid_organizer.kup: out of scope: curved_boolean
+examples/hex_bit_holder.kup: out of scope: curved_boolean
+examples/hinge.kup: out of scope: curved_boolean
+examples/honeycomb_wall.kup: out of scope: curved_boolean
+examples/name_tag.kup: out of scope: curved_boolean
+examples/parabolic_dish.kup: out of scope: curved_boolean
+examples/phone_stand.kup: made
+examples/planetary_gearbox.kup: made
+examples/project_box.kup: out of scope: curved_boolean
+examples/screw_top_jar.kup: out of scope: extrude_twist
+examples/spiral_staircase.kup: out of scope: curved_boolean
+examples/standoff.kup: out of scope: curved_solid_hull
+examples/text.kup: made
+examples/tiny_quad_frame.kup: out of scope: curved_boolean
+examples/twisted_vase.kup: out of scope: extrude_twist
+
+88 parts
+made: 52
+refused in scope: 0
+pinched: 1
+  pinched: 1
+out of scope: 34
+  curved_boolean: 28
+  swept (M6): 3
+  extrude_twist: 2
+  curved_solid_hull: 1
+other: 1
+  TypeError: the model is a Sketch, which step (a 3D format) can't hold: extrude it (.extrude(h)) to a Solid: 1

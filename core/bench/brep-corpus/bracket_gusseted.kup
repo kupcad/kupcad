@@ -1,0 +1,7 @@
+# A shelf bracket: an L of 5 mm plate 60 × 60 mm, 30 wide, with two triangular gussets
+t = 5
+width = 30
+l = polygon([[0, 0], [60, 0], [60, t], [t, t], [t, 60], [0, 60]]).extrude(width)
+gusset = polygon([[t, t], [45, t], [t, 45]]).extrude(4)
+part = l + gusset.translate(0, 0, 3) + gusset.translate(0, 0, width - 7)
+part.rotate(x: 90)

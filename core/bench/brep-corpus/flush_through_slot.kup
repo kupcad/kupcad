@@ -1,0 +1,2 @@
+# A 30 × 10 × 10 mm bar with a 5 mm slot cut exactly through its width (the cutter's faces on the bar's)
+cube(30, 10, 10) - cube(5, 10, 5).translate(12.5, 0, 5)

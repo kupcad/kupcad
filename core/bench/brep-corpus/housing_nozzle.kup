@@ -1,0 +1,3 @@
+# A tapered nozzle: a revolved cone with a 4 mm through bore and a 20 mm thread shank
+profile = polygon([[2, 0], [10, 0], [10, 12], [6, 30], [2, 30]])
+profile.revolve

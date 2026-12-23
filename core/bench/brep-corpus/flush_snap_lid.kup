@@ -1,0 +1,9 @@
+# A snap lid 60 × 40 mm: a plate with a lip and four snap ribs flush with the lip's outside
+lid = cube(60, 40, 2)
+lip = cube(56, 36, 4) - cube(53, 33, 4).translate(1.5, 1.5, 0)
+lid = lid + lip.translate(2, 2, -4)
+[[10, 2 - 0.6], [44, 2 - 0.6]].each do |(x, y)|
+  lid = lid + cube(6, 0.6, 1).translate(x, y, -3)
+  lid = lid + cube(6, 0.6, 1).translate(x, 40 - y - 0.6, -3)
+end
+lid

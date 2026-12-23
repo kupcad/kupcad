@@ -1,0 +1,3 @@
+# A shaft collar for an 8 mm shaft: 18 mm across, 8 mm long, with an M3 set-screw hole
+collar = cylinder(d: 18, h: 8) - cylinder(d: 8, h: 10).translate(0, 0, -1)
+collar - cylinder(d: 3, h: 10).rotate(x: 90).translate(0, 0, 4)

@@ -1,0 +1,6 @@
+# A holder for two AA cells: a block 60 × 33 × 16 mm with two 15 mm channels and a wire notch
+block = cube(60, 33, 16)
+[2, 17].each do |y|
+  block = block - cube(52, 14.5, 16).translate(4, y + 0.25, 2)
+end
+block - cube(4, 3, 16).translate(56, 15, 4)

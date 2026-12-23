@@ -1,0 +1,4 @@
+# A corner brace: two chamfered plates 50 × 20 × 4 mm joined at right angles, with square holes
+plate = cube(50, 20, 4, chamfer: 1)
+leg = plate - cube(6, 6, 6).translate(30, 7, -1)
+leg + leg.rotate(z: 90).translate(20, 0, 0)

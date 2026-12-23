@@ -1,0 +1,3 @@
+# A gasket: a rounded rectangle grown 3 mm, less the original, 1.5 mm thick
+s = square(60, 40, center: true)
+(s.offset(3) - s).extrude(1.5)

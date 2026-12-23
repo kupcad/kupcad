@@ -1,0 +1,4 @@
+# A chamfered enclosure 80 × 50 × 30 mm, walls 2.5 mm, with a rectangular display window
+outer = cube(80, 50, 30, chamfer: 3)
+inner = cube(75, 45, 30, chamfer: 1.5).translate(2.5, 2.5, 2.5)
+(outer - inner) - cube(40, 20, 4).translate(20, 15, -1)

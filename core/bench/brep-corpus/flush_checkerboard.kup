@@ -1,0 +1,11 @@
+# A checkerboard relief: 4 × 4 alternating 10 mm squares raised 2 mm on a 2 mm base, the raised squares meeting corner to corner
+base = cube(40, 40, 2)
+(0...4).each do |i|
+  (0...4).each do |j|
+    if (i + j).odd?
+      next
+    end
+    base = base + cube(10, 10, 2).translate(i * 10, j * 10, 2)
+  end
+end
+base

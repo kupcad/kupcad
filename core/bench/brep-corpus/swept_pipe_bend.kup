@@ -1,0 +1,3 @@
+# @corpus swept
+# A 90° pipe bend: a 20 mm tube of 2 mm wall swept around a 40 mm radius
+(circle(d: 20) - circle(d: 16)).sweep(arc(center: [40, 0], r: 40, start: 180, sweep: 90))

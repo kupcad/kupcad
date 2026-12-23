@@ -1,0 +1,11 @@
+# A T-slot table section 100 × 60 × 25 mm: three T slots along its length
+block = cube(100, 60, 25)
+(0...3).each do |i|
+  y = 10 + i * 20
+  block = block - cube(102, 8, 12).translate(-1, y - 4, 14) - cube(102, 16, 6).translate(
+    -1,
+    y - 8,
+    8,
+  )
+end
+block

@@ -1,0 +1,23 @@
+# A spur gear of 24 teeth with a hub: a 12 mm boss 10 mm long and an M3 set-screw hole
+def gear_outline(teeth, m)
+  pitch_r = teeth * m / 2.0
+  tip_r = pitch_r + m
+  root_r = pitch_r - 1.25 * m
+  points = (0...teeth)
+    .to_a
+    .flat_map do |k|
+      a = k * 360.0 / teeth
+      s = 360.0 / teeth
+      [
+        [root_r * Math.cosd(a - 0.25 * s), root_r * Math.sind(a - 0.25 * s)],
+        [tip_r * Math.cosd(a - 0.12 * s), tip_r * Math.sind(a - 0.12 * s)],
+        [tip_r * Math.cosd(a + 0.12 * s), tip_r * Math.sind(a + 0.12 * s)],
+        [root_r * Math.cosd(a + 0.25 * s), root_r * Math.sind(a + 0.25 * s)],
+      ]
+    end
+  polygon(points)
+end
+
+gear = (gear_outline(24, 1.25) - circle(d: 6)).extrude(6)
+hub = (circle(d: 12) - circle(d: 6)).extrude(10).translate(0, 0, 6)
+gear + hub - cylinder(d: 3, h: 8).rotate(x: 90).translate(0, 0, 11)

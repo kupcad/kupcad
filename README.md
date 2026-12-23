@@ -82,7 +82,7 @@ kupcad pkg install                                 # resolve, verify kupcad.pkg.
 kupcad pkg doctor                                  # check the local package store
 kupcad lsp                                         # language server over stdio (used by the extension)
 kupcad dev ast-dump|disasm|lex-dump|bench part.kup # compiler/VM tooling
-kupcad dev brep-readiness|brep-trace                # B-Rep engine readiness and trace
+kupcad dev brep-readiness|brep-trace|brep-corpus   # B-Rep engine readiness, trace, corpus
 ```
 
 Every command exits 0 on success and 1 on any failure (bad arguments, unreadable files, syntax or

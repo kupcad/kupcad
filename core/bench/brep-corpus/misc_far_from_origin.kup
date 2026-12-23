@@ -1,0 +1,3 @@
+# A 30 × 20 × 8 mm pocketed block modelled 500 mm from the origin, as in an assembly's frame
+block = cube(30, 20, 8) - cube(20, 10, 5).translate(5, 5, 4)
+block.translate(500, -350, 120)

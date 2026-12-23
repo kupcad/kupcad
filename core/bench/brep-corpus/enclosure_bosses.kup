@@ -1,0 +1,7 @@
+# A box 70 × 50 × 25 mm with four screw bosses of 6 mm and 2.5 mm pilot holes
+wall = 2
+box = cube(70, 50, 25) - cube(66, 46, 25).translate(wall, wall, wall)
+[[6, 6], [64, 6], [6, 44], [64, 44]].each do |(x, y)|
+  box = box + cylinder(d: 6, h: 20).translate(x, y, 0) - cylinder(d: 2.5, h: 18).translate(x, y, 4)
+end
+box

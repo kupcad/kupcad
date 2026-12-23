@@ -1,0 +1,4 @@
+# @corpus swept
+# A drawer handle: a 10 × 8 mm section swept along a straight line, its ends as posts
+grip = square(10, 8).sweep(line([0, 0], [96, 0]))
+grip + cube(10, 8, 20).translate(0, 0, -20) + cube(10, 8, 20).translate(86, 0, -20)

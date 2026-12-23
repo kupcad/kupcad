@@ -1,0 +1,7 @@
+# A NEMA 17 L mount: the motor plate with its bore stood on a base plate with two slots
+face = (square(60, 60) - circle(d: 22.5).translate(30, 35))
+  .extrude(5)
+  .rotate(x: 90)
+  .translate(0, 5, 0)
+base = (square(60, 40) - square(20, 5).translate(20, 15)).extrude(5)
+base + face

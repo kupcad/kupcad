@@ -1,0 +1,5 @@
+# A picture frame 120 × 90 × 10 mm: a rebate 5 mm deep and a window, both from sketches
+outer = square(120, 90).extrude(10)
+rebate = square(104, 74).translate(8, 8).extrude(6).translate(0, 0, 5)
+window = square(94, 64).translate(13, 13).extrude(12).translate(0, 0, -1)
+outer - rebate - window

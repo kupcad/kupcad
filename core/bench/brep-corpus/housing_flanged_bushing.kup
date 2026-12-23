@@ -1,0 +1,6 @@
+# A flanged bushing with four bolt holes in its flange, the holes drilled after turning
+bush = polygon([[5, 0], [20, 0], [20, 4], [9, 4], [9, 20], [5, 20]]).revolve
+(0...4).each do |i|
+  bush = bush - cylinder(d: 3.4, h: 6).translate(15, 0, -1).rotate(z: i * 90)
+end
+bush

@@ -1,0 +1,4 @@
+# A rounded enclosure 90 × 55 × 35 mm, 2 mm walls, vertical edges rounded to 5 mm
+outer = cube(90, 55, 35, round_r: 5)
+inner = cube(86, 51, 35, round_r: 3).translate(2, 2, 2)
+outer - inner

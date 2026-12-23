@@ -1,0 +1,3 @@
+# A left and right bracket pair from one: the bracket mirrored and joined by a 4 mm bridge
+one = polygon([[0, 0], [30, 0], [30, 4], [4, 4], [4, 20], [0, 20]]).extrude(15)
+one + one.mirror([1, 0, 0]).translate(-2, 0, 0) + cube(6, 4, 15).translate(-4, 0, 0)

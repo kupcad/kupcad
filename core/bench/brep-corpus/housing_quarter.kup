@@ -1,0 +1,2 @@
+# A quarter of a turned housing, as cut for a section view: the revolve of 90°
+polygon([[10, 0], [30, 0], [30, 8], [22, 8], [22, 30], [10, 30]]).revolve(deg: 90)

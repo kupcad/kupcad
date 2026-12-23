@@ -1,0 +1,6 @@
+# A heat sink 40 × 40 mm: a 4 mm base and nine 1.5 mm fins 18 mm tall, as a pattern of unions
+sink = cube(40, 40, 4)
+(0...9).each do |i|
+  sink = sink + cube(1.5, 40, 18).translate(1 + i * 4.5, 0, 4)
+end
+sink

@@ -1,0 +1,10 @@
+# A 60 × 40 × 10 mm plate with four square stepped pockets (6 mm through, 10 mm 5 deep), as a milled part
+plate = cube(60, 40, 10)
+[[8, 8], [52, 8], [8, 32], [52, 32]].each do |(x, y)|
+  plate = plate - cube(6, 6, 12).translate(x - 3, y - 3, -1) - cube(10, 10, 6).translate(
+    x - 5,
+    y - 5,
+    5,
+  )
+end
+plate

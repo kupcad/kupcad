@@ -1,0 +1,9 @@
+# A project box 100 × 60 × 40 mm with 2 mm walls, a USB-C cutout and eight vent slots in the lid side
+wall = 2
+outer = cube(100, 60, 40)
+box = outer - cube(100 - 2 * wall, 60 - 2 * wall, 40).translate(wall, wall, wall)
+box = box - cube(10, wall + 2, 4).translate(20, -1, 8)
+(0...8).each do |i|
+  box = box - cube(wall + 2, 3, 20).translate(100 - wall - 1, 8 + i * 6, 12)
+end
+box
