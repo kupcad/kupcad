@@ -43,6 +43,8 @@ const Error = diagnostics.Error;
 
 /// Edges per side face at most (three on a plane whose inner arc is a point).
 const SIDE_EDGES = 4;
+/// The points a face asks a partial turn's cap to hold (`capHolds`).
+const CAP_HOLDS = 2;
 
 /// The sheet swept along `direction` (its length the height): a solid whose bottom cap is
 /// the sheet and whose top cap is the sheet moved by `direction`. The sheet must be flat
@@ -368,33 +370,38 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
     // of the profile's straight edges at each split angle, as the generators below ask
     try decideRevolved(&b, sheet, verts, turn.splits);
 
-    // A partial turn's caps, every face's start and end (`capFace`), decided as one set
-    // (`Builder.decidePlanes`), linked by holding each other's points within the zone
+    // A partial turn's caps, decided as one set (`Builder.decidePlanes`): one item per
+    // end (`capFrame`), holding every face's points there (`capHolds`), so every face's
+    // cap at an end is one record; linked by holding each other's points within the zone
     // (`canonical.planeHolds`) and by the angle, never by a key or an origin alone. Asked
     // one at a time, two caps through the axis were one record by the angle alone when the
     // interner's key point lay on the axis (find ky: a turn within 0.0141 rad of 0, π or
     // 2π, the end cap's edges 0.02 off the start cap's plane at a radius of 2, refused),
     // and by the key alone, measured from the interner's first point, when it lay off it,
     // the outcome then hanging on which face asked first (two squares turned near a half
-    // turn, refused `at_tolerance` listed one way and made the other; find ky's review)
-    const cap_faces = try allocator.alloc(intern_set.Face, if (turn.full) 0 else 2 * counts.faces);
-    defer allocator.free(cap_faces);
-    const cap_holds = try allocator.alloc([2]Vec3, cap_faces.len);
+    // turn, refused `at_tolerance` listed one way and made the other). Asked face by face
+    // as a set, the start caps, all of one frame, fell into one group with the end caps,
+    // and where no member's plane held the whole group each kept its own record: the caps
+    // of two faces sharing an edge on two records of one plane (the two squares turned 1.5
+    // zones past a half turn at the far one's reach, six plane records for four planes;
+    // find ky's review)
+    var cap_faces: [2]intern_set.Face = undefined;
+    const cap_holds = try allocator.alloc(Vec3, if (turn.full) 0 else 2 * CAP_HOLDS * counts.faces);
     defer allocator.free(cap_holds);
     if (!turn.full) {
-        const start = Affine.rotate(z, turn.start);
-        const end = Affine.rotate(z, turn.end);
+        const maps = [2]Affine{ Affine.rotate(z, turn.start), Affine.rotate(z, turn.end) };
+        const per_end = CAP_HOLDS * counts.faces;
         var at: usize = 0;
         var cap_shells = traverse.Shells.init(sheet);
         while (cap_shells.next() catch return corrupt(diag)) |s| {
             var faces = traverse.Faces.init(sheet, s);
-            while (faces.next() catch return corrupt(diag)) |f| : (at += 2) {
+            while (faces.next() catch return corrupt(diag)) |f| : (at += CAP_HOLDS) {
                 const reach_f = try faceReach(sheet, f, frame, diag);
-                cap_faces[at] = capFace(frame, start, reach_f, false, &cap_holds[at]);
-                cap_faces[at + 1] = capFace(frame, end, reach_f, true, &cap_holds[at + 1]);
+                for (maps, 0..) |map, k| cap_holds[k * per_end + at ..][0..CAP_HOLDS].* = capHolds(frame, map, reach_f);
             }
         }
-        try b.decidePlanes(cap_faces);
+        for (maps, &cap_faces, 0..) |map, *cap, k| cap.* = .{ .frame = capFrame(frame, map, k == 1), .holds = cap_holds[k * per_end ..][0..per_end] };
+        try b.decidePlanes(&cap_faces);
     }
 
     // What the face specifications point into: the generator copies at each split angle
@@ -417,7 +424,6 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
     var li: usize = 0;
     var fi: usize = 0;
     var si: usize = 0;
-    var face_at: usize = 0;
     var shells = traverse.Shells.init(sheet);
     while (shells.next() catch return corrupt(diag)) |s| {
         var faces = traverse.Faces.init(sheet, s);
@@ -425,14 +431,14 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
             try options.checkCancel();
             const face = sheet.face(f);
             const first_loop = li;
-            // The caps of a partial turn, decided above (`capFace`)
+            // The caps of a partial turn, every face's at an end one record, decided above
+            // (`capFrame`, `capHolds`)
             var caps: ?Caps = null;
             if (!turn.full) {
-                const start_cap = try b.facingPlane(cap_faces[2 * face_at].frame, cap_faces[2 * face_at].holds);
-                const end_cap = try b.facingPlane(cap_faces[2 * face_at + 1].frame, cap_faces[2 * face_at + 1].holds);
+                const start_cap = try b.facingPlane(cap_faces[0].frame, cap_faces[0].holds);
+                const end_cap = try b.facingPlane(cap_faces[1].frame, cap_faces[1].holds);
                 caps = .{ .start = start_cap.surface, .start_same = start_cap.same_sense, .end = end_cap.surface, .end_same = end_cap.same_sense };
             }
-            face_at += 1;
             var face_loops = traverse.Loops.init(sheet, f);
             while (face_loops.next() catch return corrupt(diag)) |l| : (li += 1) {
                 const first = ci;
@@ -791,12 +797,13 @@ fn curveReach(curve: curves.Curve, t0: f64, t1: f64, radial: curve_surface.Plane
     return @max(-along.least, along.greatest);
 }
 
+/// A sheet face's reach about the axis (`faceReach`).
+const FaceReach = struct { radius: f64, axial_lo: f64, axial_hi: f64 };
+
 /// Sheet face `f`'s largest distance from the axis and its least and greatest place along
 /// it, over its vertices and its edges that are not lines (`curveReach`, and
 /// `curve_surface.heights` over the plane square to the axis), as `profileReach` measures
 /// the profile's.
-const FaceReach = struct { radius: f64, axial_lo: f64, axial_hi: f64 };
-
 fn faceReach(sheet: *const Body, f: types.FaceIndex, frame: ProfileFrame, diag: *Diagnostics) Error!FaceReach {
     const radial = frame.radial();
     const across: curve_surface.Plane = .{ .n = frame.z, .d = vec.dot(frame.z, frame.origin) };
@@ -821,18 +828,26 @@ fn faceReach(sheet: *const Body, f: types.FaceIndex, frame: ProfileFrame, diag: 
     return reach;
 }
 
-/// A partial turn's cap of sheet face `f` at the turn's start or end (`map`, the rotation
-/// there): the profile's plane turned there, a half-plane through the axis, facing against
-/// the turn at its start and with it at its end, asked with two points of it at the face's
-/// largest radius, at its least and greatest place along the axis (`faceReach`): a point's
-/// height over another plane through the axis is its radius times the sine of the angle
-/// between them, so these bound every point of the face, and the band they are read at is
-/// the face's own size, far along the axis too.
-fn capFace(frame: ProfileFrame, map: Affine, reach: FaceReach, at_end: bool, holds: *[2]Vec3) intern_set.Face {
-    const r_dir = map.vector(frame.r_dir);
+/// A partial turn's cap at its start or end (`map`, the rotation there): the profile's
+/// plane turned there, a half-plane through the axis, facing against the turn at its start
+/// and with it at its end (`at_end`).
+fn capFrame(frame: ProfileFrame, map: Affine, at_end: bool) Frame {
     const normal = map.vector(frame.normal);
-    holds.* = .{ vec.addScaled(frame.onAxis(reach.axial_lo), r_dir, reach.radius), vec.addScaled(frame.onAxis(reach.axial_hi), r_dir, reach.radius) };
-    return .{ .frame = Frame.init(frame.origin, r_dir, if (at_end) vec.neg(normal) else normal), .holds = holds };
+    return Frame.init(frame.origin, map.vector(frame.r_dir), if (at_end) vec.neg(normal) else normal);
+}
+
+/// What a face asks its cap at `map` to hold (`capFrame`): two points of the cap at the
+/// face's largest radius, at its least and greatest place along the axis (`faceReach`). A
+/// point's height over another plane through the axis is its radius times the sine of the
+/// angle between them, so over such a plane these are the highest of the face's points,
+/// and the band they are read at is the face's own size, far along the axis too. A record
+/// the set made through no axis (a tie's middle plane, `intern_set`) misses the axis by
+/// up to the mean radius times the sine of half the angle between the planes it stands
+/// for, at most half the zone: over it the face's points lie within that much of their
+/// height over a plane through the axis, not under these points' alone.
+fn capHolds(frame: ProfileFrame, map: Affine, reach: FaceReach) [CAP_HOLDS]Vec3 {
+    const r_dir = map.vector(frame.r_dir);
+    return .{ vec.addScaled(frame.onAxis(reach.axial_lo), r_dir, reach.radius), vec.addScaled(frame.onAxis(reach.axial_hi), r_dir, reach.radius) };
 }
 
 /// A face's outward normal: its plane's normal by its sense (the sheet's loops run

@@ -3105,7 +3105,7 @@ const KY_SLOT_CASES = [_]struct { tolerances: f64, nudge: f64 = 0, refused: ?dia
 /// (radius 0.5 to 1) and `KY_PAIR_FAR` (2 to 3), listed either way. Asked one at a time,
 /// the caps were decided by the interner's key alone, measured from its first point, a
 /// vertex of whichever face came first: far first, the turn π ± asin(zone / 2) refused
-/// `at_tolerance` in every frame, near first made. Decided as a set (`sweep.capFace`), by
+/// `at_tolerance` in every frame, near first made. Decided as a set (`sweep.capHolds`), by
 /// the far face's reach (3): the height there in zones (`KY_PAIR_CASES`) and what the
 /// revolve gives either way round (null: made); and the find's turn (`KY_PAIR_FIND`, the
 /// height the zone at a radius of 2), made.
@@ -13576,7 +13576,7 @@ fn expectKyMade(profile: []const Vec2, angle: f64, move: test_moves.Move, full: 
 }
 
 test "Fuzz chains: a turn within the angular tolerance of 0, a half turn or a full turn, a profile on the axis or off it, either way, is a valid solid of its share of the full turn's volume in every frame (find ky)" {
-    // The caps are one plane only within the zone over the face (`sweep.capFace`), not
+    // The caps are one plane only within the zone over the face (`sweep.capHolds`), not
     // by the angle between them: by the angle, the find's turns of 0.01, π ± 0.01 and
     // 2π − 0.01 were refused `gap_too_large` with a gap of 0.02 at a radius of 2
     var diag = Diagnostics.init(talloc.allocator());
@@ -13653,9 +13653,9 @@ fn kyExtruded(height: f64, move: test_moves.Move, diag: *Diagnostics) !Body {
 }
 
 test "Fuzz chains: an extrusion's side within, at or past the minimum feature size is refused too short, at the tolerance or made alike in every frame (find ky's review)" {
-    // The checker's rule a plain comparison, a ring turned 2e-5 (its inner arcs 6.8e-18
-    // under the tolerance) was refused `edge_too_short` in place and `at_tolerance` by
-    // another rule 3e5 out, where the rounding made them longer
+    // The checker's rule a verdict (`check.lengthVerdict`), as the extrusion's height asks
+    // it first: by the plain comparison an edge the minimum feature size long to rounding
+    // was refused `edge_too_short` by one placement's rounding and passed by another
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (KY_EDGE_CASES) |case| {
@@ -13702,9 +13702,29 @@ test "Fuzz chains: a box's side a hair past the minimum feature size is made in 
     }
 }
 
+/// The plane records `body`'s faces use, each once.
+fn kyPlaneRecords(body: *const Body) usize {
+    var seen: std.DynamicBitSetUnmanaged = std.DynamicBitSetUnmanaged.initEmpty(talloc.allocator(), body.geometry.planes.items.len) catch unreachable;
+    defer seen.deinit(talloc.allocator());
+    for (body.faces.items) |f| {
+        if (f.flags.tombstone or f.surface.kind != .plane) continue;
+        seen.set(f.surface.index);
+    }
+    return seen.count();
+}
+
+/// The plane records the pair's half turn uses, its caps `zones` apart at the far face's
+/// reach: the level sides' two planes square to the axis, and the caps, every face's at an
+/// end on one record, one plane within the zone and two past it.
+fn kyPairPlanes(zones: f64) usize {
+    return 2 + @as(usize, if (zones < 1) 1 else 2);
+}
+
 test "Fuzz chains: two faces turned near a half turn are made or refused at the tolerance by the far face's reach alike, listed either way, in every frame (find ky's review)" {
-    // The caps decided as a set (`sweep.capFace`), by holding each other's points at each
-    // face's reach: never by a key measured from whichever face the interner met first
+    // The caps decided as a set (`sweep.capFrame`), by holding each other's points at each
+    // face's reach: never by a key measured from whichever face the interner met first.
+    // Every face's cap at an end is one record: asked face by face, two squares turned 1.5
+    // zones past a half turn at the far one's reach had six plane records for four planes
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for ([_]bool{ false, true }) |far_first| {
@@ -13723,6 +13743,7 @@ test "Fuzz chains: two faces turned near a half turn are made or refused at the 
                     defer solid.deinit();
                     try test_helpers.expectValidAt(&solid, .global);
                     try solid_overlap.check(talloc.allocator(), &solid, .{}, &diag);
+                    try testing.expectEqual(kyPairPlanes(case.zones), kyPlaneRecords(&solid));
                 }
                 diag.clear();
             }
@@ -13731,6 +13752,7 @@ test "Fuzz chains: two faces turned near a half turn are made or refused at the 
             defer solid.deinit();
             try test_helpers.expectValidAt(&solid, .global);
             try solid_overlap.check(talloc.allocator(), &solid, .{}, &diag);
+            try testing.expectEqual(kyPairPlanes(KY_PAIR_REACH / KY_PAIR_FIND), kyPlaneRecords(&solid));
             diag.clear();
         };
     }

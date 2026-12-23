@@ -1414,16 +1414,22 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   legal edge) as a turn and a bit, and its extrusion was not manifold (2026-11-22, audit).
 - Revolve builds in one step from exact periodic surfaces, split at the seam per D7; a
   partial angle adds two planar end faces; a full turn is closed by exact face matching,
-  never by stepping around the circle (S p.142, 758). The angle is read by what it opens
-  at the profile's largest radius, a length: a turn short of the full one by no more than
-  the zone there is the full one, and a wedge no thicker there than the intersection
-  tolerance is refused (`below_feature_size`); against the parametric tolerance as
-  radians, a turn 8e-6 short at a radius of 100, a gap 8e-4 wide, was closed, and a wedge
-  8e-3 thick at 1000 was no angle (2026-11-22, audit). Each of revolve's decisions at the
-  zone is a verdict (D27): a point on the axis (a pole, an apex; a circle's centre, a
-  sphere), a line's ends level along the axis (a plane) or in their distance from it (a
-  cylinder), a turn the full one, and the wedge at the intersection tolerance, each at its
-  limit to rounding refused `at_tolerance` (`ProfileFrame.decided`, `level`, `Turn.of`).
+  never by stepping around the circle (S p.142, 758). The angle is read by what it opens,
+  a length: a turn short of the full one by no more than the zone at the profile's
+  largest radius is the full one, and a partial turn whose caps come within the
+  intersection tolerance of each other at the profile's smallest radius off the axis is
+  refused (`below_feature_size`), their gap the chord across the turn or its shortfall,
+  whichever is less, there: one rule for a wedge near 0 and a slot near 2π (find ky's
+  review); against the parametric tolerance as radians, a turn 8e-6 short at a radius of
+  100, a gap 8e-4 wide, was closed, and a wedge 8e-3 thick at 1000 was no angle
+  (2026-11-22, audit). A partial turn's caps are decided as one set, one item per end
+  holding two points of every face at its largest radius (`capFrame`, `capHolds`), linked
+  by holding each other's points within the zone and by the angle, never by a key or an
+  origin alone (find ky). Each of revolve's decisions at the zone is a verdict (D27): a
+  point on the axis (a pole, an apex; a circle's centre, a sphere), a line's ends level
+  along the axis (a plane) or in their distance from it (a cylinder), a turn the full one,
+  and the caps' gap at the intersection tolerance, each at its limit to rounding refused
+  `at_tolerance` (`ProfileFrame.decided`, `level`, `Turn.of`).
   By the plain comparisons a rectangle's side 1e-5 from the axis swept a pole in place
   and a hole 2e-5 across moved 3e5 out whole (the audit of tolerance semantics,
   2026-12-10). The profile's reach along the radius, least (on the axis's side) and

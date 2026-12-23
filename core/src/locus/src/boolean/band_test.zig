@@ -262,9 +262,9 @@ const POLYHEDRON_TRIANGLES: usize = 12;
 
 /// The profile of the test of a revolve's caps the zone apart at its reach: a square off
 /// the y axis, turned about it short of a half turn by the angle whose sine at the
-/// profile's largest radius is the zone. Its caps, through the axis, are asked with the
-/// point of each at that radius (`sweep.faceRadius`), which `canonical.planeHolds` holds
-/// within the zone or not. Before find ky they held no corners and `samePlane`'s key
+/// profile's largest radius is the zone. Its caps, through the axis, are decided as a set,
+/// each holding points of it at that radius (`sweep.capHolds`), which
+/// `canonical.planeHolds` holds within the zone or not. Before find ky they held no corners and `samePlane`'s key
 /// decided them alone, measured at the profile's first vertex, radius 1.
 const KEY_PROFILE = [_]vec.Vec2{ .{ 1, 0 }, .{ 2, 0 }, .{ 2, 1 }, .{ 1, 1 } };
 
@@ -1208,9 +1208,9 @@ test "band: a face's corner the zone off a coplanar face's plane to rounding is 
 }
 
 test "band: a revolve's caps the zone apart at the profile's reach to rounding are refused wherever they are built" {
-    // `canonical.planeHolds`: a partial turn's caps, through its axis, are asked with the
-    // point of each at the profile's largest radius (`sweep.faceRadius`), whose height over
-    // the other cap is the most any point of the face has. Turned short of a half turn by
+    // `canonical.planeHolds`: a partial turn's caps, through its axis, are decided as a
+    // set, each holding points of it at the profile's largest radius (`sweep.capHolds`),
+    // whose height over the other cap is the most any point of the face has. Turned short of a half turn by
     // the angle whose sine there is the zone and a nudge within the band: one record or two
     // by the nudge in every frame alike. Before find ky this test held `samePlane`'s key
     // alone, measured at the profile's first vertex (radius 1), the caps holding nothing;
