@@ -215,6 +215,7 @@ test {
     _ = @import("boolean/ngon_test.zig");
     _ = @import("boolean/springrep_test.zig");
     _ = @import("boolean/cadrs_test.zig");
+    _ = @import("boolean/classify_order_test.zig");
     _ = @import("construct/decompose_test.zig");
     _ = @import("construct/test_bodies.zig");
     _ = @import("determinism_test.zig");

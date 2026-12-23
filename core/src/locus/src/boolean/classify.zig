@@ -19,7 +19,8 @@
 //! component of fragments across pieces the other touches nowhere but at their ends
 //! (contagion, research/truck.md §3; the ends on no one face of the other) is one side, its
 //! seams agreeing, and only a component with no clear seam casts
-//! `query/point_in_body.zig`'s rays, one and a second that must agree. A
+//! `query/point_in_body.zig`'s rays, one from each fragment, all of which must agree (a
+//! fragment beyond the other's box outside with no ray). A
 //! fragment no sample of which is clear of the other's boundary takes its side from a ray
 //! from a corner of it the paves put on nothing of the other (`byCorner`; OCCT's
 //! `ComputeState` takes a face's state from an edge not on the other solid before a point
@@ -41,6 +42,7 @@ const canonical = @import("../geometry/canonical.zig");
 const traverse = @import("../topology/traverse.zig");
 const incidence = @import("../geometry/incidence.zig");
 const face_edges = @import("../query/face_edges.zig");
+const geometry = @import("../geometry/types.zig");
 const pave = @import("pave.zig");
 const imprint = @import("imprint.zig");
 const Body = @import("../topology/body.zig").Body;
@@ -87,9 +89,10 @@ pub const NONE: u32 = std.math.maxInt(u32);
 /// dot product of two unit vectors, to rounding (D27's ulps).
 const SIDE_ROUNDING: f64 = canonical.roundingAt(1);
 
-/// What classification did, for the result report: the rays it cast, the fragments a
-/// component's ray decided without one of their own, and the components whose second ray
-/// was cast to check the first's (each agreeing, or the boolean refused).
+/// What classification did, for the result report: the fragments read by a ray (or beyond
+/// the other's box), the fragments their component decided without a reading of their own,
+/// and the readings that checked an earlier one of their component (each agreeing, or the
+/// boolean refused).
 pub const Stats = struct {
     rays: u32 = 0,
     /// Fragments decided by their own seams, no ray.
@@ -104,12 +107,14 @@ pub const Stats = struct {
 /// other operand touches nowhere but at its ends (no face of the other holding both ends,
 /// as the paves decided: every place the other's boundary meets a piece is a merged vertex
 /// on it, `joinComponents`) lie on one side of the other, so a connected component of them
-/// takes its class from one ray, cast from its first fragment; a second ray, from its
-/// second fragment, must agree (the report counts these checks), and a component of one
-/// fragment is that fragment's ray. A fragment with no reading of its own (every sample
-/// and corner on the other's boundary, no seam deciding) takes its component's class,
-/// whichever fragment read it, and is refused only in a component none read. Without
-/// `contagion` every fragment is a component of its own (each its own ray).
+/// takes its class from its seams, else from its fragments' rays, every fragment of it
+/// reading and all agreeing (each reading past the first a check in the report): the class
+/// and the refusal are the component's, not those of whichever fragments come first (the
+/// structural audit's S11; a fragment beyond the other's box reads outside without a ray,
+/// `beyondBox`). A fragment with no reading of its own (every sample and corner on the
+/// other's boundary, no seam deciding) takes its component's class, and is refused only in
+/// a component none read. Without `contagion` every fragment is a component of its own
+/// (each its own ray).
 pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const Fragments, options: diagnostics.Options, contagion: bool, diag: *Diagnostics, stats: *Stats) Error![]Classified {
     var indexes: [2]index_mod.FaceIndex = undefined;
     indexes[0] = try index_mod.FaceIndex.build(allocator, paves.operands[0], diag);
@@ -196,9 +201,10 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const 
     const class_of = try allocator.alloc(u8, n);
     defer allocator.free(class_of);
     @memset(class_of, NO_CLASS);
-    const checked = try allocator.alloc(bool, n);
-    defer allocator.free(checked);
-    @memset(checked, false);
+    // The components their seams decided
+    const seamed = try allocator.alloc(bool, n);
+    defer allocator.free(seamed);
+    @memset(seamed, false);
     for (fragments.items.items, 0..) |fragment, i| {
         if (decided[i]) continue;
         try options.checkCancel();
@@ -207,17 +213,21 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const 
         const root = find(parent, @intCast(i));
         if (class_of[root] == NO_CLASS) {
             class_of[root] = @backingInt(class);
-            checked[root] = true;
+            seamed[root] = true;
         } else if (class_of[root] != @backingInt(class)) {
             return diag.fail(error.IntersectionFailed, .{ .code = .unclassified, .entity = .of(.face, fragment.face), .label = "a fragment whose seams put it on the other side of the other operand from a fragment it shares a piece with that the other touches nowhere" });
         }
     }
 
-    // The rest: by their component's seams, else one ray a component and a second to check
-    // it, the rest by contagion. A fragment with no reading of its own (every sample and
-    // corner on the other's boundary, its seams deciding nothing) waits for its component's
-    // class, whichever of its fragments reads it: contagion is what decides it, the order
-    // of the fragments nothing (gi, `joinComponents`)
+    // The rest: by their component's seams, else by every reading of the component, which
+    // must all agree. A fragment with no reading of its own (every sample and corner on the
+    // other's boundary, its seams deciding nothing) waits for its component's class: contagion
+    // is what decides it, the order of the fragments nothing (gi, `joinComponents`). Every
+    // fragment of a component no seam decides reads, so a component's class and its refusal
+    // are its fragments' readings as a set, not the first two in their order (the structural
+    // audit's S11, 2026-12-14): a fragment whose face lies beyond the other operand's box by
+    // the band reads outside with no sample and no ray (`beyondBox`), so a component far
+    // from the other reads at the cost of a box each
     var unread: std.ArrayList(u32) = .empty;
     defer unread.deinit(allocator);
     for (fragments.items.items, 0..) |fragment, i| {
@@ -229,12 +239,11 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const 
             stats.by_seam += 1;
             continue;
         }
-        if (class_of[root] != NO_CLASS and checked[root]) {
+        if (seamed[root]) {
             classes[i].class = @fromBackingInt(@intCast(class_of[root]));
             stats.by_contagion += 1;
             continue;
         }
-        try samplesOf(allocator, paves, fragments, i, &samples, diag);
         // A ray from a sample clear of the other operand by the intersection tolerance, the
         // band within which the paves put points on its faces; else from a corner the paves
         // put on nothing of it; else by every seam (a fragment within the tolerance of the
@@ -243,12 +252,15 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const 
         // clear by the zone (a sliver narrower than the tolerance beside a face of the
         // other, whose pieces say nothing)
         const zone = paves.operands[1 - fragment.operand].tol.zone;
-        const class = (try byRay(allocator, paves, &indexes, fragment, samples.items, paves.tol.xsect, options, diag)) orelse
-            (try byCorner(allocator, paves, &indexes, fragments, i, on, &corners, options, diag)) orelse
-            (try bySeam(allocator, paves, &seams, fragments, i, false, diag)) orelse
-            (try byRay(allocator, paves, &indexes, fragment, samples.items, zone, options, diag)) orelse {
-            try unread.append(allocator, @intCast(i));
-            continue;
+        const class = if (beyondBox(paves, fragments, &indexes, i, paves.tol.xsect)) .outside else read: {
+            try samplesOf(allocator, paves, fragments, i, &samples, diag);
+            break :read (try byRay(allocator, paves, &indexes, fragment, samples.items, paves.tol.xsect, options, diag)) orelse
+                (try byCorner(allocator, paves, &indexes, fragments, i, on, &corners, options, diag)) orelse
+                (try bySeam(allocator, paves, &seams, fragments, i, false, diag)) orelse
+                (try byRay(allocator, paves, &indexes, fragment, samples.items, zone, options, diag)) orelse {
+                try unread.append(allocator, @intCast(i));
+                continue;
+            };
         };
         stats.rays += 1;
         classes[i].class = class;
@@ -256,10 +268,9 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const 
             class_of[root] = @backingInt(class);
             continue;
         }
-        // The component's second ray: the consistency check
+        // Each further reading of the component checks the others
         stats.checks += 1;
-        checked[root] = true;
-        if (@backingInt(class) != class_of[root]) return diag.fail(error.IntersectionFailed, .{ .code = .unclassified, .entity = .of(.face, fragment.face), .label = "a fragment whose ray disagrees with the first ray of its component (fragments joined across pieces the other operand does not touch)" });
+        if (@backingInt(class) != class_of[root]) return diag.fail(error.IntersectionFailed, .{ .code = .unclassified, .entity = .of(.face, fragment.face), .label = "a fragment whose ray disagrees with another ray of its component (fragments joined across pieces the other operand does not touch)" });
     }
     for (unread.items) |i| {
         const fragment = fragments.items.items[i];
@@ -299,6 +310,32 @@ fn byRay(allocator: std.mem.Allocator, paves: *const Paves, indexes: *const [2]i
         }
     }
     return null;
+}
+
+/// Whether fragment `i` lies beyond the other operand's box by `band`: every sample of it
+/// does (`sample` puts them in the fragment's plane within its loops, so within the box of
+/// its corners put on that plane), and `byRay` reads the first outside with no ray
+/// (`point_in_body.classifyWithin`'s first test), so the fragment is outside without its
+/// samples. The corners' box is grown by their farthest distance from the plane and the
+/// zone, which covers the rounding of a sample put back in space. The one difference from
+/// sampling it: a fragment with no samples (no area, or rings the triangulator refuses) is
+/// not refused here as `samplesOf` refuses it; asking `sample` for that much triangulates
+/// every far fragment, 1.48× on 64 pegs joined to a plate (2026-12-23), so a far fragment
+/// of no area reads outside as any other far fragment does.
+fn beyondBox(paves: *const Paves, fragments: *const Fragments, indexes: *const [2]index_mod.FaceIndex, i: usize, band: f64) bool {
+    const fragment = fragments.items.items[i];
+    const other = &indexes[1 - fragment.operand];
+    if (other.box.isEmpty()) return true;
+    const frame = planar_faces.frameOf(paves.operands[fragment.operand], types.FaceIndex.of(fragment.face)).?;
+    var box = geometry.Box3.empty;
+    var off: f64 = 0;
+    for (fragments.loopsOf(i)) |loop| for (fragments.loopVertices(loop)) |v| {
+        const p = paves.point(v);
+        box.grow(p);
+        off = @max(off, @abs(frame.toLocal(p)[2]));
+    };
+    if (box.isEmpty()) return false;
+    return !box.inflated(off + paves.operands[fragment.operand].tol.zone).overlaps(other.box.inflated(band));
 }
 
 /// Inside or outside the other operand, by rays from the corners of fragment `i` the paves
@@ -462,6 +499,9 @@ fn bySeam(allocator: std.mem.Allocator, paves: *const Paves, seams: *Seams, frag
     const normal = in_face.outwardNormal(paves.operands[fragment.operand], types.FaceIndex.of(fragment.face), .{ 0, 0 });
     const other: u1 = 1 - fragment.operand;
     var found: ?Class = null;
+    // Every piece is read, a disagreement of the unclear ones answering null only once all
+    // are (each piece's refusals then raised whatever its place in the loops: S12)
+    var disagree = false;
     for (fragments.loopsOf(i)) |loop| {
         const vertices = fragments.loopVertices(loop);
         for (vertices, 0..) |x, k| {
@@ -476,12 +516,15 @@ fn bySeam(allocator: std.mem.Allocator, paves: *const Paves, seams: *Seams, frag
             if (found) |c| {
                 if (c == side.class) continue;
                 // Clear seams disagreeing contradict the paves; the rest only fail to decide
-                if (!clear_only) return null;
+                if (!clear_only) {
+                    disagree = true;
+                    continue;
+                }
                 return diag.fail(error.IntersectionFailed, .{ .code = .unclassified, .entity = .of(.face, fragment.face), .label = "a fragment whose seams on the other operand put it on both sides of it" });
             } else found = side.class;
         }
     }
-    return found;
+    return if (disagree) null else found;
 }
 
 /// A piece's side of the other operand, and whether the piece shows it clearly: where the
@@ -536,19 +579,22 @@ fn pieceSide(allocator: std.mem.Allocator, paves: *const Paves, seams: *Seams, f
             // overlap): a box's back face holding the line a hull's edge touched it along
             // read the fragment in front of it, outside, though inside the hull's wedge (the
             // nightly, 2026-11-18)
-            // Inside clearly by any; outside clearly only by every one, each clear
+            // Inside clearly by any; outside clearly only by every one, each clear. Every
+            // edge is read, whatever their order (S12)
             var read = false;
+            var inside_clear = false;
             var inside = false;
             var clear = true;
             const at: Reading = .{ .middle = vec.lerp(paves.point(x), paves.point(y), 0.5), .gap = @max(paves.gaps.items[x], paves.gaps.items[y]), .into = into };
             for (seams.edgesOfPiece(range)) |e| {
                 const side = (try wedgeSide(allocator, paves, seams, fragments, i, other, e, normal, at, diag)) orelse continue;
-                if (side.class == .inside and side.clear) return side;
                 read = true;
+                if (side.class == .inside and side.clear) inside_clear = true;
                 if (side.class == .inside) inside = true;
                 clear = clear and side.clear;
             }
             if (!read) return null;
+            if (inside_clear) return .{ .class = .inside, .clear = true };
             return .{ .class = if (inside) .inside else .outside, .clear = clear and !inside };
         },
         .section => |g| {
@@ -1043,7 +1089,7 @@ fn regionCentroid(paves: *const Paves, fragments: *const Fragments, region: usiz
 }
 
 /// The plane of fragment `i`'s face.
-fn planeOfFragment(paves: *const Paves, fragments: *const Fragments, i: usize) @import("../geometry/types.zig").Frame {
+fn planeOfFragment(paves: *const Paves, fragments: *const Fragments, i: usize) geometry.Frame {
     const fragment = fragments.items.items[i];
     return planar_faces.frameOf(paves.operands[fragment.operand], types.FaceIndex.of(fragment.face)).?;
 }
