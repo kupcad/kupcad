@@ -477,7 +477,8 @@ fn contacts(paves: *const pave.Paves, classes: []const classify.Classified, r: *
 /// a valid body, a boolean's own result among them, may be nearer than this and is
 /// refused here as an operand. A body is valid on its own; a boolean needs room for its
 /// reach about each feature. One limit, this one at every producer, refused 12.2% of the
-/// STEP corpus and dropped the edge matrix's first-step made rate from 61% to 33%.
+/// STEP corpus and dropped the edge matrix's first-step made rate from 61% to 33%
+/// (measured 2026-12-22, before find kz's fix of `overlap.nearest`).
 fn featureSize(allocator: std.mem.Allocator, operand: *const Body, decide: incidence.Decider, k: usize, diag: *Diagnostics) Error!void {
     var index = try index_mod.FaceIndex.build(allocator, operand, diag);
     defer index.deinit(allocator);

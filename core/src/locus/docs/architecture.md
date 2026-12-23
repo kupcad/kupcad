@@ -1478,8 +1478,9 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   features within `2·xsect` and the gaps, so a valid body, a boolean's own result among
   them, may still be refused as an operand below the minimum feature size, naming the
   feature. A body is valid on its own; a boolean needs room for its reach about each
-  feature. One limit, the boolean's at every producer, was measured: it refused 12.2% of
-  the STEP corpus and dropped the edge matrix's first-step made rate from 61% to 33%.
+  feature. One limit, the boolean's at every producer, was measured (2026-12-22, before
+  find kz's fix of `overlap.nearest`): it refused 12.2% of the STEP corpus and dropped the
+  edge matrix's first-step made rate from 61% to 33%.
   Planar faces and straight edges, as the rules are until M5, with one curved
   pair: a curved edge between two corners of a planar face not in its plane, by how far
   it strays from that plane (`curve_surface.farthestHeight`, the measure `curvePlane`

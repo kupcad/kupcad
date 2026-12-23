@@ -160,8 +160,8 @@ pub fn nearRules(allocator: std.mem.Allocator, body: *const Body, index: *const 
 /// feature (`pipeline.featureSize`). Two limits, kept on purpose (Leo, 2026-12-22): a
 /// body is valid on its own, and a boolean needs room for its reach about each feature;
 /// one limit, the boolean's, at every producer refused 12.2% of the STEP corpus and
-/// dropped the edge matrix's first-step made rate from 61% to 33%. The nearest pair it
-/// found, or null. Planar faces and straight edges, as the rules are until M5.
+/// dropped the edge matrix's first-step made rate from 61% to 33% (measured before find
+/// kz's fix of `nearest`). The nearest pair it found, or null. Planar faces and straight edges, as the rules are until M5.
 pub fn refuseMade(allocator: std.mem.Allocator, body: *const Body, label: []const u8, options: diagnostics.Options, diag: *Diagnostics) Error!?Near {
     if (body.kind != .solid or body.isEmpty()) return null;
     {
