@@ -224,12 +224,11 @@ pub const Near = struct { distance: f64, limit: f64, a: diagnostics.EntityRef, b
 /// reaching both needs, Hoffmann p.118 with ε the boolean's reach, architecture §3;
 /// research/consistent-tolerances.md, T3), when within it: a vertex and a face it is not
 /// on (its plane where its foot is inside and its height within reach, else its boundary,
-/// `boundaryNear`), or an edge
-/// it does not end (`vertexNear`), or two edges sharing no vertex (two planar faces apart
-/// are nearest at one of those), or a curved edge and a planar face whose corners both its
-/// ends are (`CurvedNear`). Null when none is. A circle's arc is an edge of the pairs, a run across
-/// smooth vertices whole (`arcItem`): a vertex against it, and it against another edge in
-/// a parallel plane (`edgesApart`). `band`: how far past its limit a pair still
+/// `boundaryNear`), or an edge it does not end (`vertexNear`), or two edges sharing no
+/// vertex (two planar faces apart are nearest at one of those), or a curved edge and a
+/// planar face whose corners both its ends are (`CurvedNear`). Null when none is. A
+/// circle's arc is an edge of the pairs, a run across smooth vertices whole (`arcItem`): a
+/// vertex against it, and it against another edge in a parallel plane (`edgesApart`). `band`: how far past its limit a pair still
 /// counts (D27's, for a caller that refuses a pair at its limit to rounding; the rules'
 /// rounding at both reaches for one that runs them, `refuseNear`; 0 for a plain report).
 /// Planar faces, lines and circles otherwise (curved faces, an arc and a curve askew to
@@ -344,7 +343,7 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
             const plane_near = @abs(h) < within + band;
             // The rise found only for a face whose plane is past reach: within it, the
             // boundary is read wherever the foot is not inside
-            const boundary_near = plane_near or @abs(h) - try faces.riseOf(f, plane, diag) < within + largest_gap + band;
+            const boundary_near = plane_near or @abs(h) - try faces.riseOf(f, diag) < within + largest_gap + band;
             if (!boundary_near) continue;
             const pair: [2]diagnostics.EntityRef = .{ .of(.vertex, vi), .of(.face, @backingInt(f)) };
             if (plane_near) {
@@ -357,7 +356,7 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
                 }
             }
             // Its foot off the face's inside, or the plane past reach, the face's boundary
-            if (boundary_near) try boundaryNear(allocator, body, &best, asked, f, p, reach, v.gap, band, pair, &boundary, diag);
+            try boundaryNear(allocator, body, &best, asked, f, p, reach, v.gap, band, pair, &boundary, diag);
         }
     }
     // A curved edge and a planar face whose corners both its ends are
@@ -449,9 +448,9 @@ fn straightNear(body: *const Body, best: *?Near, edge: types.EdgeIndex, p: Vec3,
 
 /// A vertex at `p` with gap `gap` and planar face `f` (`asked`), its foot off the face's
 /// inside or its plane past reach (the foot then anywhere), the pair `pair`, to `best`
-/// when near: the face's boundary, each straight edge as
-/// `straightNear` reads it, any other edge (a point's among them) by its curve over its range and its ends
-/// (`in_face.boundaryEdgeDistance`) and a loop's lone vertex by its point, within the reach
+/// when near: the face's boundary, each straight edge but a degenerate one as
+/// `straightNear` reads it, any other edge (a point's among them) by its curve over its
+/// range and its ends (`in_face.boundaryEdgeDistance`) and a loop's lone vertex by its point, within the reach
 /// and the vertex's gap. Read by every edge's curve, the boundary was a second reading of a
 /// vertex near a straight edge: a corner 3.7e-5 from a box's edge's line where its range
 /// ran 1.5e-5 past its vertex, past the edge's segment and its line between its vertices'
@@ -662,8 +661,9 @@ fn boundaryRise(body: *const Body, f: types.FaceIndex, plane: curve_surface.Plan
 /// The faces `nearest` asks vertices against, each found once on first asking: its
 /// corners, sorted, and its edges in trees when it has many (`face_edges.INDEXED_AT_LEAST`),
 /// reaching `reach`, and with `gaps` set the face's largest vertex gap further, and the
-/// boundary's `rise` off a planar face's plane (`riseOf`). A face of many edges was walked once for each vertex near it, every
-/// corner of a prism's cap (the complexity guards, 2026-12-07).
+/// boundary's `rise` off a planar face's plane (`riseOf`). A face of many edges was walked
+/// once for each vertex near it, every corner of a prism's cap (the complexity guards,
+/// 2026-12-07).
 const FacesAsked = struct {
     allocator: std.mem.Allocator,
     body: *const Body,
@@ -698,12 +698,14 @@ const FacesAsked = struct {
         return std.sort.binarySearch(u32, self.corners.items[asked.start..][0..asked.len], @backingInt(v), orderU32) != null;
     }
 
-    /// Planar face `f`'s boundary's `rise` off `plane`, its plane (`boundaryRise`), found
-    /// once; the face asked (`of`) before.
-    fn riseOf(self: *FacesAsked, f: types.FaceIndex, plane: curve_surface.Plane, diag: *Diagnostics) Error!f64 {
+    /// Planar face `f`'s boundary's `rise` off its own plane (`boundaryRise`), found once;
+    /// the face asked (`of`) before. The plane is the face's, found here, so the cached
+    /// rise is never one read off another plane.
+    fn riseOf(self: *FacesAsked, f: types.FaceIndex, diag: *Diagnostics) Error!f64 {
         const asked = &self.slots[@backingInt(f)].?;
         if (asked.rise) |r| return r;
-        const r = try boundaryRise(self.body, f, plane, diag);
+        const frame = planar_faces.frameOf(self.body, f).?;
+        const r = try boundaryRise(self.body, f, planar_faces.planeOf(frame), diag);
         asked.rise = r;
         return r;
     }
