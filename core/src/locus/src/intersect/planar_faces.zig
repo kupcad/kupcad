@@ -507,54 +507,39 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
     // difference made in place and refused mirrored (the solids oracle's mirrored replay on
     // cf0456b6, fo). Planes parallel within the angular tolerance have no line of their own
     // (their normals' cross product is noise), and what the rules find of such faces is
-    // their distance (`nearest`), so their marks keep the exact order, each a place of its
-    // own but marks at one position along the line to rounding, which are one place with
-    // every mark at one position with any of them (`canonical.tieToRounding`'s band, the
-    // same wherever the model lies and wider than the positions' rounding there; a
-    // place's first anchoring it would group a run of marks closer than the band but
-    // longer than it from its one end, which a turn of the line's sign turns over), each pair
-    // of its marks asked and each of its marks with each of the next place's: the points' own order (`pointBefore`, x
-    // first) broke such a tie, and a mirror turns it over. Two faces 2e-5 apart at 1e-9
-    // rad, folded on their shared edges and lying on each other, had two corners at one
-    // height along the line, and the one put second was paired with the corner above, a
-    // gap across both faces in place, along the shared edge mirrored (`faces_intersect` in
-    // place, nothing mirrored: a union refused in place and made mirrored, the locus_solids
-    // session on 89c84233, kp). At one position exactly, the noise of the dot along the line
-    // under a general turn and a shift 3e5 out made or broke the tie, and the same model
-    // moved whole met across both in 107 frames of 180 and not in 73 (the audit of kp's
-    // fix, B1). Below about 1e-8 rad between the planes the noise of the line's direction
-    // outweighs the band, which only every pair asked removes (M5's item from kp). A pair at the angle to rounding is refused only where the
-    // pieces hang on it, a pair of marks in both faces asked one way and not the other
-    // (`Along.places`, fz)
+    // their distance (`nearest`), so their marks are one place: every pair of them is
+    // asked, as the paves ask a place's (`Along.places`), whatever order the noise of the
+    // line puts them in, the same in every frame and either way round. Paired with their
+    // neighbours along that noise, marks at one position along it were ordered by the
+    // points themselves (`pointBefore`), which a mirror turns over (two faces 2e-5 apart at
+    // 1e-9 rad, folded on their shared edges and lying on each other, two corners at one
+    // height along the line, the one put second paired with the corner above, a gap across
+    // both faces in place and along the shared edge mirrored: a union refused in place and
+    // made mirrored, the locus_solids session on 89c84233, kp); at one position to
+    // rounding one place (`canonical.tieToRounding`, the audit of kp's fix, B1), a shared
+    // corner a hair under another corner's height was the next place's alone and the gap
+    // from it across both faces to the corner past that was never asked, in every frame
+    // (kp's family, a silent miss), and below about 1e-8 rad between the planes the noise
+    // of the line's direction outweighs any band. A pair at the angle to rounding is
+    // refused only where the pieces hang on it, a pair of marks in both faces asked one way
+    // and not the other (`Along.places`, fz)
     var starts: std.ArrayList(usize) = .empty;
     defer starts.deinit(allocator);
     try starts.resize(allocator, 2 * points.len + 1);
-    var places: usize = points.len;
-    if (tol.parallel(frame_a.z, frame_b.z)) {
-        places = 0;
-        var before: f64 = undefined;
-        for (points, 0..) |m, i| {
-            // Sorted by `alongBefore`, the exact position first: a mark at the one before
-            // it to rounding is at its place, every pair at one position to rounding then
-            // in one place (their closure, as `Along.places`), the same with the line
-            // turned over
-            const at = vec.dot(m.p, along);
-            defer before = at;
-            if (i > 0 and canonical.tieToRounding(tol, at, before)) continue;
-            starts.items[places] = i;
-            places += 1;
-        }
-        starts.items[places] = points.len;
-    } else {
+    const places: usize = if (tol.parallel(frame_a.z, frame_b.z)) one: {
+        starts.items[0] = 0;
+        starts.items[1] = points.len;
+        break :one 1;
+    } else places: {
         const order = Along.init(along, outward(a, fa), outward(b, fb), tol.zone, tol);
-        places = switch (order.places(Mark, points, {}, markPoint, markInBoth, tol.angleSine(), starts.items)) {
+        break :places switch (order.places(Mark, points, {}, markPoint, markInBoth, tol.angleSine(), starts.items)) {
             .groups => |n| n,
             .refused => |refusal| return switch (refusal) {
                 .at => |tie| diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(fb)), .label = "two points of two faces facing opposite ways, at one place along the faces' line to rounding", .measured = vec.distance(tie[0].p, tie[1].p), .threshold = tol.xsect }),
                 .steep => |at| diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(fb)), .label = "two points of two faces whose place along the faces' line hangs on the angular tolerance to rounding", .measured = at.comparison.measured, .threshold = at.comparison.limit }),
             },
         };
-    }
+    };
 
     // A piece is a gap between crossings, each end in both faces and the gap in both by its
     // middle, or along a face's boundary where it keeps within reach of it all along (`gapIn`),

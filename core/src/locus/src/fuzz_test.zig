@@ -4258,8 +4258,7 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // the planes' line: the one the points' own order put second paired with the corner
         // above, a gap across both faces in place, along their shared edge mirrored
         // (`below_feature_size` in place, made mirrored; marks of planes parallel within the
-        // angular tolerance at one position along the line exactly are one place, each pair
-        // in it asked and each of its marks with each of the next place's, `planar_faces.meet`)
+        // angular tolerance are one place, every pair of them asked, `planar_faces.meet`)
         "solids 0 1 4 0 4 0 3 3 1 -1 12 7 7 3 1 0 1 3 1 3 0 3 0 1 8 1 0 0 7 5 1 1 1 7 2 1 2 2 1 3 4 1 2 0 3 2 0 2 0 3 2 2 2 3 4 0 3 5 3 13 4 0 2 0 1 3 1 5 2 3 4 3 1 4 1 1 4 0 2 8 10 -1 9 7 0",
         // kq (the locus_solids session on 89c84233, run 179671): (box ∪ box turned 1e-6) ∪
         // plate 200 wide, the plate's top given the turned box's top plane, 1e-4 off its
