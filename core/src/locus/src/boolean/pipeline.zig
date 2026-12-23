@@ -471,7 +471,14 @@ fn contacts(paves: *const pave.Paves, classes: []const classify.Classified, r: *
 /// the other operand comes near (Leo, 2026-11-15: one precondition in place of the
 /// refusals the paves added find by find where the other operand reached such a pair).
 /// Decided by the pair farthest inside its limit (`overlap.nearest`), so at that distance
-/// to rounding only where no pair lies clearly within its own.
+/// to rounding only where no pair lies clearly within its own. The second of two limits,
+/// kept on purpose (Leo, 2026-12-22): what a producer makes is refused only where the
+/// overlap rules find a fault, about the intersection tolerance (`overlap.refuseMade`), so
+/// a valid body, a boolean's own result among them, may be nearer than this and is
+/// refused here as an operand. A body is valid on its own; a boolean needs room for its
+/// reach about each feature. One limit, this one at every producer, refused 12.2% of the
+/// STEP corpus and dropped the edge matrix's first-step made rate from 61% to 33%
+/// (measured 2026-12-22, before find kz's fix of `overlap.nearest`).
 fn featureSize(allocator: std.mem.Allocator, operand: *const Body, decide: incidence.Decider, k: usize, diag: *Diagnostics) Error!void {
     var index = try index_mod.FaceIndex.build(allocator, operand, diag);
     defer index.deinit(allocator);

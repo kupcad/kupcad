@@ -51,6 +51,7 @@ const planar_faces = @import("../intersect/planar_faces.zig");
 const curve_surface = @import("../intersect/curve_surface.zig");
 const curves = @import("../geometry/curves.zig");
 const incidence = @import("../geometry/incidence.zig");
+const bbox = @import("../topology/bbox.zig");
 const canonical = @import("../geometry/canonical.zig");
 const overlay_mod = @import("../sketch/overlay.zig");
 const sketch_overlap = @import("../sketch/overlap.zig");
@@ -150,11 +151,18 @@ pub fn nearRules(allocator: std.mem.Allocator, body: *const Body, index: *const 
 /// boolean runs `refuseNear` after its own pinch test, before which its simplification
 /// needs a structurally valid body): a pinch refused (`refusePinched`), then the rules
 /// wherever features come nearer than the minimum feature size (`refuseNear`). One entry
-/// for every producer, so that a solid none of them would refuse as a result is all any
-/// consumer is given: the sweeps had it (bv, 2752b855), the hull, polyhedron and transform
-/// did not, and made a tetrahedron whose sides lay in its base's plane (audit of
-/// 2026-11-22). The nearest pair it found, or null. Planar faces and straight edges, as the
-/// rules are until M5.
+/// for every producer, so that what any of them makes is valid by one rule: the sweeps had
+/// it (bv, 2752b855), the hull, polyhedron and transform did not, and made a tetrahedron
+/// whose sides lay in its base's plane (audit of 2026-11-22). It refuses only what the
+/// overlap rules find, faces meeting within about the intersection tolerance; a valid
+/// body's features may still come nearer than a boolean's minimum feature size, twice the
+/// tolerance and the gaps, and the boolean then refuses it as an operand, naming the
+/// feature (`pipeline.featureSize`). Two limits, kept on purpose (Leo, 2026-12-22): a
+/// body is valid on its own, and a boolean needs room for its reach about each feature;
+/// one limit, the boolean's, at every producer refused 12.2% of the STEP corpus and
+/// dropped the edge matrix's first-step made rate from 61% to 33% (measured before find
+/// kz's fix of `nearest`). The nearest pair it found, or null. Planar faces and straight
+/// edges, as the rules are until M5.
 pub fn refuseMade(allocator: std.mem.Allocator, body: *const Body, label: []const u8, options: diagnostics.Options, diag: *Diagnostics) Error!?Near {
     if (body.kind != .solid or body.isEmpty()) return null;
     {
@@ -214,12 +222,13 @@ pub const Near = struct { distance: f64, limit: f64, a: diagnostics.EntityRef, b
 /// The two features of `body` that do not meet nearest their limit, twice the
 /// intersection tolerance and their vertices' gaps (the minimum feature size a boolean
 /// reaching both needs, Hoffmann p.118 with ε the boolean's reach, architecture §3;
-/// research/consistent-tolerances.md, T3), when within it: a vertex and a face or an edge
-/// it is not on, or two edges sharing no vertex (two planar faces apart are nearest at one
-/// of those), or a curved edge and a planar face whose corners both its ends are
-/// (`CurvedNear`). Null when none is. A circle's arc is an edge of the pairs, a run across
-/// smooth vertices whole (`arcItem`): a vertex against it, and it against another edge in
-/// a parallel plane (`edgesApart`). `band`: how far past its limit a pair still
+/// research/consistent-tolerances.md, T3), when within it: a vertex and a face it is not
+/// on (its plane where its foot is inside and its height within reach, else its boundary,
+/// `boundaryNear`), or an edge it does not end (`vertexNear`), or two edges sharing no
+/// vertex (two planar faces apart are nearest at one of those), or a curved edge and a
+/// planar face whose corners both its ends are (`CurvedNear`). Null when none is. A
+/// circle's arc is an edge of the pairs, a run across smooth vertices whole (`arcItem`): a
+/// vertex against it, and it against another edge in a parallel plane (`edgesApart`). `band`: how far past its limit a pair still
 /// counts (D27's, for a caller that refuses a pair at its limit to rounding; the rules'
 /// rounding at both reaches for one that runs them, `refuseNear`; 0 for a plain report).
 /// Planar faces, lines and circles otherwise (curved faces, an arc and a curve askew to
@@ -236,7 +245,9 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
     // Straight edges and circles' arcs in a tree, each box grown by half the reach and its
     // ends' gaps: an arc a run across smooth vertices taken whole, between its real
     // vertices (`Smooth.run`), from its first edge; a whole circle's pieces, which have no
-    // real vertex, each its own (`arcItem`)
+    // real vertex, each its own (`arcItem`). Each box holds what the pairs measure: the
+    // arc, or the segment between the item's vertices and its line between their feet
+    // (`vertexNear`, `edgesApart`, `bbox.edgeBounds`)
     var edges: std.ArrayList(types.EdgeIndex) = .empty;
     defer edges.deinit(allocator);
     // Each tree edge's two ends, side by side, for the many candidates that end at the
@@ -259,7 +270,7 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
         try edges.append(allocator, types.EdgeIndex.of(i));
         try ends.append(allocator, first);
         try arcs.append(allocator, if (item) |a| a.arc else null);
-        var box = if (item) |a| a.arc.circle.bounds(a.arc.from, a.arc.to) else geometry.Box3.ofPoint(body.point(e.start));
+        var box = if (item) |a| a.arc.circle.bounds(a.arc.from, a.arc.to) else bbox.edgeBounds(body, .of(i));
         box.grow(body.point(first[0]));
         box.grow(body.point(first[1]));
         try boxes.append(allocator, box.inflated(reach / 2 + @max(body.vertex(first[0]).gap, body.vertex(first[1]).gap) + band / 2));
@@ -285,8 +296,13 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
     for (body.vertices.items) |v| {
         if (!v.tombstone) largest_gap = @max(largest_gap, v.gap);
     }
-    var faces: FacesAsked = .{ .allocator = allocator, .body = body, .reach = reach + largest_gap + band };
+    // The boundary's reach: a straight edge's segment within the reach, the vertex's gap
+    // (at most the largest) and the edge's (at most its face's largest, `FacesAsked.gaps`)
+    var faces: FacesAsked = .{ .allocator = allocator, .body = body, .reach = reach + largest_gap + band, .gaps = true };
     defer faces.deinit();
+    // The edges of a face's boundary a vertex is asked against (`boundaryNear`)
+    var boundary: std.ArrayList(types.EdgeIndex) = .empty;
+    defer boundary.deinit(allocator);
     for (body.vertices.items, 0..) |v, vi| {
         const vertex = types.VertexIndex.of(vi);
         if (v.tombstone or smooth.at(vertex)) continue;
@@ -299,29 +315,48 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
         for (near.out.items) |item| {
             const e = ends.items[item];
             if (e[0] == vertex or e[1] == vertex) continue;
-            const d = if (arcs.items[item]) |arc| vec.distance(arc.nearest(p), p) else in_face.edgeDistance(body, edges.items[item], p);
-            try closer(&best, d, within + incidence.edgeGap(body.vertex(e[0]).gap, body.vertex(e[1]).gap), band, .of(.vertex, vi), .of(.edge, @backingInt(edges.items[item])));
+            try vertexNear(body, &best, arcs.items[item], edges.items[item], e, p, reach, v.gap, band, .of(.vertex, vi));
         }
-        // A vertex and a face it is not on
+        // A vertex and a face it is not on, the faces whose boxes are within its reach of
+        // the plane's reading or the boundary's: a straight edge's segment reaches the
+        // edge's gap further (`incidence.edgeLimits`), at most the largest. The face's box
+        // grows each vertex by its own gap (`index.readBox`), which leaves a segment's
+        // point the difference of its ends' gaps short of its ends' larger. The one gate of
+        // the boundary's reading; the gates only filter, `closer` decides each reading
+        // against its own limit
         near.out.clearRetainingCapacity();
-        index.bvh.query(geometry.Box3.ofPoint(p).inflated(within + band), &near, Collect.visit);
+        index.bvh.query(geometry.Box3.ofPoint(p).inflated(within + largest_gap + band), &near, Collect.visit);
         if (near.failed) return error.OutOfMemory;
         for (near.out.items) |item| {
             const f = index.faces[item];
             const frame = planar_faces.frameOf(body, f) orelse continue;
             const plane = planar_faces.planeOf(frame);
             const h = plane.height(p);
-            // A point is no nearer a planar face than its plane: past the limit by its
-            // height, the face is no candidate, and needs no placing in it
-            if (!(@abs(h) < within + band)) continue;
             const asked = try faces.of(f, diag);
             if (faces.hasCorner(asked, vertex)) continue;
-            const foot = vec.addScaled(p, plane.n, -h);
-            const uv = in_face.uvOf(body, f, foot);
-            const place = if (asked.edges) |*i| try i.classify(body, foot, uv, diag) else try in_face.classify(body, f, foot, uv, 0, diag);
-            // From the trees infinite past `within` and the band, which no pair is then
-            const d = if (place == .inside) @abs(h) else if (asked.edges) |*i| i.boundaryDistance(body, p, within + band) else try in_face.boundaryDistance(body, f, p, diag);
-            try closer(&best, d, within, band, .of(.vertex, vi), .of(.face, @backingInt(f)));
+            // The plane's reading, where the foot is inside: a point is no nearer the plane
+            // than its height, so past the limit by it the foot needs no placing. The
+            // boundary's points may lie off the plane (their vertices by their gaps and
+            // `bbox.Held.offSurface`), at most the face's `rise`: a point is no nearer them
+            // than its height less that, so past every limit of the boundary's by it the
+            // boundary needs no reading
+            const plane_near = @abs(h) < within + band;
+            // The rise found only for a face whose plane is past reach: within it, the
+            // boundary is read wherever the foot is not inside
+            const boundary_near = plane_near or @abs(h) - try faces.riseOf(f, diag) < within + largest_gap + band;
+            if (!boundary_near) continue;
+            const pair: [2]diagnostics.EntityRef = .{ .of(.vertex, vi), .of(.face, @backingInt(f)) };
+            if (plane_near) {
+                const foot = vec.addScaled(p, plane.n, -h);
+                const uv = in_face.uvOf(body, f, foot);
+                const place = if (asked.edges) |*i| try i.classify(body, foot, uv, diag) else try in_face.classify(body, f, foot, uv, 0, diag);
+                if (place == .inside) {
+                    try closer(&best, @abs(h), within, band, pair[0], pair[1]);
+                    continue;
+                }
+            }
+            // Its foot off the face's inside, or the plane past reach, the face's boundary
+            try boundaryNear(allocator, body, &best, asked, f, p, reach, v.gap, band, pair, &boundary, diag);
         }
     }
     // A curved edge and a planar face whose corners both its ends are
@@ -375,6 +410,70 @@ fn arcItem(body: *const Body, smooth: *const Smooth, i: u32) ?ArcItem {
         return .{ .arc = .{ .circle = circle, .from = span.from, .to = span.to }, .start = span.start, .end = span.end };
     }
     return .{ .arc = .{ .circle = circle, .from = e.t0, .to = e.t1 }, .start = e.start, .end = e.end };
+}
+
+/// A vertex at `p` with gap `gap` and one of `nearest`'s edges it does not end, `edge`,
+/// straight between its `ends` or a circle's arc, to `best` (`closer`) when near: a straight
+/// edge as `straightNear` reads it, an arc by its nearest point within the reach and its
+/// ends' larger gap. Read by the edge's curve over its range alone, while the tree boxed it
+/// by its vertices, find go's union, its edge's line ending 5e-6 from its vertex with both
+/// gaps 0, had a vertex 3.99999999612e-5 from that line against a limit of 4e-5 (4.03e-5
+/// from the segment) that was no pair moved 2e3 out and `at_tolerance` in place (find kz);
+/// read by the segment alone, a corner 3.5e-5 from an edge's line and past the limit of its
+/// segment was no pair, where the paves put it within a boolean's reach of both (Leo,
+/// 2026-12-22: the paves' reading, one owner).
+fn vertexNear(body: *const Body, best: *?Near, arc: ?distance.Arc, edge: types.EdgeIndex, ends: [2]types.VertexIndex, p: Vec3, reach: f64, gap: f64, band: f64, a: diagnostics.EntityRef) Error!void {
+    const b: diagnostics.EntityRef = .of(.edge, @backingInt(edge));
+    if (arc) |c| return closer(best, vec.distance(c.nearest(p), p), (reach + gap) + incidence.edgeGap(body.vertex(ends[0]).gap, body.vertex(ends[1]).gap), band, a, b);
+    return straightNear(body, best, edge, p, reach, gap, band, .{ a, b });
+}
+
+/// A vertex at `p` with gap `gap` and straight edge `edge`, the pair `pair`, to `best`
+/// (`closer`) when near, as the paves read a point on a straight edge
+/// (`incidence.edgeLimits`, the rule of `Decider.onEdgeOrLine`): the segment between its
+/// vertices' points within the reach and both gaps, or its line between their feet within
+/// the reach and the vertex's gap, either reading holding (`canonical.either`). Each
+/// reading goes to `closer` as the pair, which keeps the one farther inside its limit, so
+/// the pair's verdict (`pipeline.featureSize`'s `within`, one band at the body's size) is
+/// the two readings' `either`. The one reading of a vertex near a straight edge in
+/// `nearest`, the vertex–edge pairs' and a face's boundary's (`boundaryNear`).
+fn straightNear(body: *const Body, best: *?Near, edge: types.EdgeIndex, p: Vec3, reach: f64, gap: f64, band: f64, pair: [2]diagnostics.EntityRef) Error!void {
+    const e = body.edge(edge);
+    const p0 = body.point(e.start);
+    const p1 = body.point(e.end);
+    const limits = incidence.edgeLimits(reach, gap, incidence.edgeGap(body.vertex(e.start).gap, body.vertex(e.end).gap));
+    try closer(best, incidence.segmentDistance(p0, p1, p), limits.chord, band, pair[0], pair[1]);
+    try closer(best, incidence.lineDistance(body.geometry.curve(e.curve).line, p0, p1, p), limits.line, band, pair[0], pair[1]);
+}
+
+/// A vertex at `p` with gap `gap` and planar face `f` (`asked`), its foot off the face's
+/// inside or its plane past reach (the foot then anywhere), the pair `pair`, to `best`
+/// when near: the face's boundary, each straight edge but a degenerate one as
+/// `straightNear` reads it, any other edge (a point's among them) by its curve over its
+/// range and its ends (`in_face.boundaryEdgeDistance`) and a loop's lone vertex by its point, within the reach
+/// and the vertex's gap. Read by every edge's curve, the boundary was a second reading of a
+/// vertex near a straight edge: a corner 3.7e-5 from a box's edge's line where its range
+/// ran 1.5e-5 past its vertex, past the edge's segment and its line between its vertices'
+/// feet, was a pair of the faces the edge bounds (find kz's review, 2026-12-22). The
+/// face's own edges, not `nearest`'s tree's: a sweep's profile copies are seams there, no
+/// features of their own, and a partial revolve's caps meet across them.
+fn boundaryNear(allocator: std.mem.Allocator, body: *const Body, best: *?Near, asked: *const FacesAsked.Asked, f: types.FaceIndex, p: Vec3, reach: f64, gap: f64, band: f64, pair: [2]diagnostics.EntityRef, edges: *std.ArrayList(types.EdgeIndex), diag: *Diagnostics) Error!void {
+    const within = reach + gap;
+    edges.clearRetainingCapacity();
+    if (asked.edges) |*trees| {
+        try trees.edgesAt(allocator, p, edges);
+        for (trees.lone) |v| try closer(best, vec.distance(body.point(v), p), within, band, pair[0], pair[1]);
+    } else {
+        var loops = traverse.Loops.init(body, f);
+        while (loops.next() catch return corrupt(diag)) |l| {
+            if (body.loop(l).vertex != .none) try closer(best, vec.distance(body.point(body.loop(l).vertex), p), within, band, pair[0], pair[1]);
+            var it = traverse.Coedges.init(body, l);
+            while (it.next() catch return corrupt(diag)) |c| try edges.append(allocator, body.coedge(c).edge);
+        }
+    }
+    for (edges.items) |e| {
+        if (body.edge(e).curve.kind == .line and !body.edge(e).flags.degenerate) try straightNear(body, best, e, p, reach, gap, band, pair) else try closer(best, in_face.boundaryEdgeDistance(body, e, p), within, band, pair[0], pair[1]);
+    }
 }
 
 /// How far apart two of `nearest`'s edges sharing no vertex lie, each straight between its
@@ -527,14 +626,51 @@ fn closer(best: *?Near, d: f64, within: f64, band: f64, a: diagnostics.EntityRef
     best.* = .{ .distance = d, .limit = within, .a = a, .b = b };
 }
 
+/// How far face `f`'s boundary as `boundaryNear` reads it lies off `plane`, its plane, at
+/// most: a loop's lone vertex by its point, a straight edge by its vertices' points and its
+/// line's ends between their feet (a height is affine along a segment, so its ends bound
+/// it), any other edge by its box's corners (`bbox.edgeBounds`, its curve's range and its
+/// ends). A vertex `h` from the plane is no nearer any of it than `|h|` less this.
+fn boundaryRise(body: *const Body, f: types.FaceIndex, plane: curve_surface.Plane, diag: *Diagnostics) Error!f64 {
+    var rise: f64 = 0;
+    var loops = traverse.Loops.init(body, f);
+    while (loops.next() catch return corrupt(diag)) |l| {
+        if (body.loop(l).vertex != .none) rise = @max(rise, @abs(plane.height(body.point(body.loop(l).vertex))));
+        var it = traverse.Coedges.init(body, l);
+        while (it.next() catch return corrupt(diag)) |c| {
+            const edge = body.coedge(c).edge;
+            const e = body.edge(edge);
+            const curve = body.geometry.curve(e.curve);
+            if (curve == .line and !e.flags.degenerate) {
+                const p0 = body.point(e.start);
+                const p1 = body.point(e.end);
+                const range = incidence.lineRange(curve.line, p0, p1);
+                for ([_]Vec3{ p0, p1, curve.line.eval(range[0]), curve.line.eval(range[1]) }) |q| rise = @max(rise, @abs(plane.height(q)));
+                continue;
+            }
+            const box = bbox.edgeBounds(body, edge);
+            for (0..8) |k| {
+                const q: Vec3 = .{ if (k & 1 == 0) box.min[0] else box.max[0], if (k & 2 == 0) box.min[1] else box.max[1], if (k & 4 == 0) box.min[2] else box.max[2] };
+                rise = @max(rise, @abs(plane.height(q)));
+            }
+        }
+    }
+    return rise;
+}
+
 /// The faces `nearest` asks vertices against, each found once on first asking: its
 /// corners, sorted, and its edges in trees when it has many (`face_edges.INDEXED_AT_LEAST`),
-/// reaching `reach`. A face of many edges was walked once for each vertex near it, every
-/// corner of a prism's cap (the complexity guards, 2026-12-07).
+/// reaching `reach`, and with `gaps` set the face's largest vertex gap further, and the
+/// boundary's `rise` off a planar face's plane (`riseOf`). A face of many edges was walked
+/// once for each vertex near it, every corner of a prism's cap (the complexity guards,
+/// 2026-12-07).
 const FacesAsked = struct {
     allocator: std.mem.Allocator,
     body: *const Body,
     reach: f64,
+    /// Whether each face's trees reach its largest vertex gap further (`nearest`: a
+    /// straight edge's segment reaches its ends' larger gap past the vertex's reach).
+    gaps: bool = false,
     slots: []?Asked = &.{},
     /// Every face's corners, each face's sorted, side by side (one list, not one a face:
     /// a polyhedron of 2,000 triangles took twice as long allocating each its own).
@@ -545,6 +681,9 @@ const FacesAsked = struct {
         start: u32,
         len: u32,
         edges: ?face_edges.FaceEdges,
+        /// How far the face's boundary as `boundaryNear` reads it lies off a planar face's
+        /// plane at most (`boundaryRise`), found on first asking (`riseOf`).
+        rise: ?f64 = null,
     };
 
     fn deinit(self: *FacesAsked) void {
@@ -559,6 +698,18 @@ const FacesAsked = struct {
         return std.sort.binarySearch(u32, self.corners.items[asked.start..][0..asked.len], @backingInt(v), orderU32) != null;
     }
 
+    /// Planar face `f`'s boundary's `rise` off its own plane (`boundaryRise`), found once;
+    /// the face asked (`of`) before. The plane is the face's, found here, so the cached
+    /// rise is never one read off another plane.
+    fn riseOf(self: *FacesAsked, f: types.FaceIndex, diag: *Diagnostics) Error!f64 {
+        const asked = &self.slots[@backingInt(f)].?;
+        if (asked.rise) |r| return r;
+        const frame = planar_faces.frameOf(self.body, f).?;
+        const r = try boundaryRise(self.body, f, planar_faces.planeOf(frame), diag);
+        asked.rise = r;
+        return r;
+    }
+
     fn of(self: *FacesAsked, f: types.FaceIndex, diag: *Diagnostics) Error!*const Asked {
         if (self.slots.len == 0) {
             self.slots = try self.allocator.alloc(?Asked, self.body.faces.items.len);
@@ -569,17 +720,20 @@ const FacesAsked = struct {
         const start = self.corners.items.len;
         errdefer self.corners.shrinkRetainingCapacity(start);
         var count: usize = 0;
+        var gap: f64 = 0;
         var loops = traverse.Loops.init(self.body, f);
         while (loops.next() catch return corrupt(diag)) |l| {
             if (self.body.loop(l).vertex != .none) try self.corners.append(self.allocator, @backingInt(self.body.loop(l).vertex));
             var it = traverse.Coedges.init(self.body, l);
             while (it.next() catch return corrupt(diag)) |c| {
                 try self.corners.append(self.allocator, @backingInt(self.body.coedgeStart(c)));
+                gap = @max(gap, self.body.vertex(self.body.coedgeStart(c)).gap);
                 count += 1;
             }
         }
         std.mem.sort(u32, self.corners.items[start..], {}, std.sort.asc(u32));
-        const edges: ?face_edges.FaceEdges = if (count >= face_edges.INDEXED_AT_LEAST) try face_edges.FaceEdges.build(self.allocator, self.body, f, self.reach, diag) else null;
+        const reach = if (self.gaps) self.reach + gap else self.reach;
+        const edges: ?face_edges.FaceEdges = if (count >= face_edges.INDEXED_AT_LEAST) try face_edges.FaceEdges.build(self.allocator, self.body, f, reach, diag) else null;
         slot.* = .{ .start = @intCast(start), .len = @intCast(self.corners.items.len - start), .edges = edges };
         return &slot.*.?;
     }

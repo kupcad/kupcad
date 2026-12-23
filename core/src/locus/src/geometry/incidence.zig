@@ -164,9 +164,31 @@ pub fn lesserFirst(a: Vec3, b: Vec3) [2]Vec3 {
 /// edge's end vertices' points (`segmentDistance`'s range on the record its pieces keep,
 /// D28).
 pub fn lineDistance(line: curves.Line, p0: Vec3, p1: Vec3, q: Vec3) f64 {
+    const range = lineRange(line, p0, p1);
+    return vec.distance(q, line.eval(std.math.clamp(line.project(q), range[0], range[1])));
+}
+
+/// The range of `line`, an edge's, that `lineDistance` reads: between the feet on it of
+/// `p0` and `p1`, the edge's end vertices' points, the lesser parameter first. What a
+/// search for the edge's pairs boxes besides the vertices (`overlap.nearest`).
+pub fn lineRange(line: curves.Line, p0: Vec3, p1: Vec3) [2]f64 {
     const t0 = line.project(p0);
     const t1 = line.project(p1);
-    return vec.distance(q, line.eval(std.math.clamp(line.project(q), @min(t0, t1), @max(t0, t1))));
+    return .{ @min(t0, t1), @max(t0, t1) };
+}
+
+/// The limits of the two readings of a point with gap `gap` against a straight edge with
+/// gap `edge_gap` (`edgeGap`), at the reach `base` (the tolerance for the paves'
+/// `Decider.onEdgeOrLine`, twice it for a minimum feature size, `overlap.nearest`): the
+/// segment between the edge's vertices' points (`segmentDistance`) within `base`, the
+/// point's gap and the edge's (`jointReach`'s sum), and the edge's line between their feet
+/// (`lineDistance`) within `base` and the point's gap (`reach`'s). Either reading within
+/// its limit holds (`canonical.either`): the one rule of a point near a straight edge,
+/// Leo, 2026-12-22 (find kz).
+pub const EdgeLimits = struct { chord: f64, line: f64 };
+
+pub fn edgeLimits(base: f64, gap: f64, edge_gap: f64) EdgeLimits {
+    return .{ .chord = base + (gap + edge_gap), .line = base + gap };
 }
 
 /// The parameters along two lines `p + s·d` and `q + u·e` of their closest points; null
@@ -377,7 +399,8 @@ pub const Decider = struct {
     /// straight edge that the paves decide a pave by (`pave.Filler.onEdgeVerdict`, which
     /// says why both readings).
     pub fn onEdgeOrLine(self: Decider, chord: f64, line: f64, gap: f64, edge_gap: f64) Verdict {
-        return canonical.either(self.within(chord, jointReach(self.tol, gap, edge_gap)), self.within(line, reach(self.tol, gap)));
+        const limits = edgeLimits(self.tol.xsect, gap, edge_gap);
+        return canonical.either(self.within(chord, limits.chord), self.within(line, limits.line));
     }
 
     /// A straight edge's `line` on `plane`, between end vertices at `ends` with gaps

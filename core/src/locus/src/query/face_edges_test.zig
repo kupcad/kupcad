@@ -8,6 +8,9 @@ const sweep = @import("../construct/sweep.zig");
 const types = @import("../topology/types.zig");
 const in_face = @import("in_face.zig");
 const face_edges = @import("face_edges.zig");
+const bbox = @import("../topology/bbox.zig");
+const transform = @import("../construct/transform.zig");
+const mat = @import("../math/mat.zig");
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 
@@ -17,6 +20,10 @@ const SIDES = 64;
 const GRID = 41;
 /// How far from the boundary distances are asked: some points well within, some beyond.
 const REACH = 0.05;
+/// How far the test of an edge's box moves its end vertex off its line, and how far short
+/// of that vertex's foot its curve's range ends: within the tolerance together (zone 1e-5).
+const KZ_OFF: f64 = 1.2e-5;
+const KZ_SHORT: f64 = 1.2e-5;
 
 test "face edges: a 64-gon with a hole answers as in_face's scans, distances within the reach and where points lie" {
     var diag = Diagnostics.init(testing.allocator);
@@ -64,4 +71,46 @@ test "face edges: a 64-gon with a hole answers as in_face's scans, distances wit
     try testing.expect(inside > 0 and inside < GRID * GRID and near > 0);
     // And a ring's corners, exactly on the boundary
     for (outer[0..4]) |c| try testing.expectEqual(in_face.Place.boundary, try index.classify(&solid, .{ c[0], c[1], 0 }, in_face.uvOf(&solid, f, .{ c[0], c[1], 0 }), &diag));
+}
+
+test "face edges: a straight edge's box holds its line between its vertices' feet where its curve's range stops short of a foot (find kz's review)" {
+    // The trees that pair a point with a face's edges read a straight edge as the paves do,
+    // by the segment between its vertices' points or its line between their feet
+    // (`FaceEdges.boundaryVerdict`); their box was the curve's range and the vertices. A
+    // curve's end may lie off its vertex within the tolerance and the gaps, and the
+    // vertex off the line, so a foot can lie past the range and outside that box: a box's
+    // bottom edge turned a quarter of a right angle, its end vertex moved off the line
+    // `KZ_OFF` and its range ending `KZ_SHORT` before that vertex's foot. The edge's box
+    // (`bbox.edgeBounds`) holds the feet, the vertices and the curve's range
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var plain = try primitives.box(testing.allocator, tol, 1, 1, 1, false, &diag);
+    defer plain.deinit();
+    const turn = mat.Affine.rotate(vec.Z3, std.math.pi / 4.0);
+    var body = try transform.transform(testing.allocator, &plain, &turn, .{}, &diag);
+    defer body.deinit();
+    var asked: usize = 0;
+    for (body.edges.items, 0..) |*e, i| {
+        if (e.flags.tombstone or body.geometry.curve(e.curve) != .line) continue;
+        const line = body.geometry.curve(e.curve).line;
+        const a = body.point(e.start);
+        const b = body.point(e.end);
+        // A bottom edge, not along an axis
+        if (a[2] != 0 or b[2] != 0) continue;
+        const across = vec.normalized(vec.cross(line.d, vec.Z3)).?;
+        body.geometry.points.items[@backingInt(body.vertex(e.end).point)] = vec.addScaled(b, across, KZ_OFF);
+        e.t1 = line.project(b) - KZ_SHORT;
+        const end = body.point(e.end);
+        const foot = line.eval(line.project(end));
+        var short = line.bounds(e.t0, e.t1);
+        short.grow(a);
+        short.grow(end);
+        // The curve's range and the vertices miss the foot by up to the smaller offset
+        try testing.expect(!short.contains(foot));
+        const box = bbox.edgeBounds(&body, .of(i));
+        for ([_]Vec3{ a, end, foot, line.eval(e.t0), line.eval(e.t1) }) |p| try testing.expect(box.contains(p));
+        asked += 1;
+        break;
+    }
+    try testing.expectEqual(1, asked);
 }

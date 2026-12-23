@@ -816,7 +816,20 @@ difference joined a hull's face's edge on the line of a box's side (holding the 
 on a top's side 3e-5 away, a reach of 4e-5) from a section piece the paves had drawn 5e-5
 from the hull's apex, apart; the line passes the apex 2e-5 off, 5e-5 from the joined
 edge's segment (2026-12-03). The paves never ask a vertex against its own operand's edges:
-that is the operand precondition's, which reads an edge's curve (`overlap.nearest`), and
+that is the operand precondition's, which reads a vertex against a straight edge as the
+paves read a point on it, the segment between its vertices' points within the reach and
+both gaps or its line between their feet within the reach and the vertex's gap, either
+reading holding (`overlap.vertexNear` over `incidence.edgeLimits`, the limits of
+`Decider.onEdgeOrLine`; Leo, 2026-12-22, find kz: read by the edge's curve over its
+range alone while the tree boxed the edge by its vertices, a union's vertex 3.9e-14
+inside its limit was refused `at_tolerance` in place and no pair moved 2e3 out; by the
+segment alone, a corner 3.5e-5 from an edge's line was no pair where the paves put it
+within a boolean's reach of both; one reading wherever it is asked: a vertex whose foot
+lies off a face's inside reads the face's straight edges the same way (`overlap.straightNear`,
+from `boundaryNear` as from the vertex–edge pairs), where read by their curves over their
+ranges a corner 3.7e-5 from a line running past its vertex was a pair, find kz's review;
+and each edge boxed by `bbox.edgeBounds`, its curve's range, its vertices and its line
+between their feet, the one box of an edge the trees share with `face_edges`), and
 the result, nearer than its minimum feature size before the join as after (5e-5 and 2e-5
 against 8e-5), is refused by the next boolean (`below_feature_size`). So a vertex "on" an
 edge is judged where the paves decide it (§9.1's canary), never on a made body.
@@ -876,7 +889,8 @@ a union's edge sloping 2e-9 over the other's, 4.0001e-5 apart at the nearer end 
 im, 2026-12-10). A body
 may be nearer: an operation's result is one (the overlap rules warn, `features_near`, and
 a boolean's report keeps its result's nearest pair), which the next boolean refuses
-(research/consistent-tolerances.md). Such a result may also touch itself within the
+(research/consistent-tolerances.md; the two limits, a producer's at the overlap rules and
+the boolean's at its operands, are kept on purpose, Leo 2026-12-22, §7.1). Such a result may also touch itself within the
 tolerance away from where its features meet, which the assembly's topological pinch test
 cannot see: the boolean runs the overlap rules on a result whose nearest pair is under
 the minimum, refusing what they find (a difference kept a spike whose root was a
@@ -1456,7 +1470,17 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   zones wide left by an offset and an intersection, its end face in its side's plane by
   its corners, `faces_intersect` from a sweep that asked only for a pinch); a sheet whose
   swept features keep the minimum, or come nearer where the rules find no fault, is swept
-  as it is. Planar faces and straight edges, as the rules are until M5, with one curved
+  as it is. So there are two limits, kept on purpose (Leo, 2026-12-22): every producer's
+  closing rule (`overlap.refuseMade`, `refuseNear`) refuses only what the overlap rules
+  find, faces meeting within about the intersection tolerance, so what a builder makes is
+  valid; a boolean's precondition on its operands (`pipeline.featureSize`) refuses
+  features within `2·xsect` and the gaps, so a valid body, a boolean's own result among
+  them, may still be refused as an operand below the minimum feature size, naming the
+  feature. A body is valid on its own; a boolean needs room for its reach about each
+  feature. One limit, the boolean's at every producer, was measured (2026-12-22, before
+  find kz's fix of `overlap.nearest`): it refused 12.2% of the STEP corpus and dropped the
+  edge matrix's first-step made rate from 61% to 33%.
+  Planar faces and straight edges, as the rules are until M5, with one curved
   pair: a curved edge between two corners of a planar face not in its plane, by how far
   it strays from that plane (`curve_surface.farthestHeight`, the measure `curvePlane`
   lies a curve in a plane by), is a pair of `nearest`, and lying in the plane over the
