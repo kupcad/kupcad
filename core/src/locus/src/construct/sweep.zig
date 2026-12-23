@@ -839,14 +839,14 @@ fn capFrame(frame: ProfileFrame, map: Affine, at_end: bool) Frame {
 /// What a face asks its cap at `map` to hold (`capFrame`): two points of the cap at the
 /// face's largest radius, at its least and greatest place along the axis (`faceReach`). A
 /// point's height over another plane through the axis is its radius times the sine of the
-/// angle between them, so over such a plane these are the highest of the face's points;
-/// each is read at its own size, the face's reach along the axis and out from it, so a
-/// face far along the axis is held at its own rounding, whatever the other faces' points
-/// in its end's item (`capFrame`) are. A record
-/// the set made through no axis (a tie's middle plane, `intern_set`) misses the axis by
-/// up to the mean radius times the sine of half the angle between the planes it stands
-/// for, at most half the zone: over it the face's points lie within that much of their
-/// height over a plane through the axis, not under these points' alone.
+/// angle between them, so over such a plane these are the highest of the face's points.
+/// Each is read at the size of the point and the kept plane's origin
+/// (`canonical.planeHolds`), so a face far along the axis is held at its own rounding,
+/// whatever the other faces' points in its end's item (`capFrame`) are. A record the set
+/// made through no axis (a tie's middle plane, `intern_set`) misses the axis by up to the
+/// mean radius times the sine of half the angle between the planes it stands for, at
+/// most half the zone: over it the face's points lie within that much of their height
+/// over a plane through the axis, not under these points' alone.
 fn capHolds(frame: ProfileFrame, map: Affine, reach: FaceReach) [CAP_HOLDS]Vec3 {
     const r_dir = map.vector(frame.r_dir);
     return .{ vec.addScaled(frame.onAxis(reach.axial_lo), r_dir, reach.radius), vec.addScaled(frame.onAxis(reach.axial_hi), r_dir, reach.radius) };

@@ -2525,16 +2525,17 @@ const KJ_KNIFE_LIFT: f64 = 5e-6;
 /// (`pave.Filler.knifeBlocks`).
 const KjKnife = enum { tip_dropped, sweep_refused, corner_refused, span_refused };
 /// The corners' distances from the tip and what each comes to, with every operation's
-/// outcome in every frame (null for made; none where the extrusion refuses, no operands). The corner lies `d`·sin(`KJ_KNIFE_ANGLE`) from
-/// the upper side's plane. From the intersection tolerance (2e-5) to the merged reach
-/// with a gap of the zone (3e-5), and out to 1e-3, 1e-5 from it, the knife is thinner
-/// than the zone at the corner and the sheet drops the tip. At 1.5e-3 and 2e-3 (1.5e-5
-/// and 2e-5 from the plane) the extrusion refuses; at 3e-3 and 3.5e-3 (3e-5 and 3.5e-5)
-/// it builds the corner, within twice the tolerance of the plane, and the boolean refuses
-/// it; past that the knife check refuses the span. 1e-3 and 2e-3 lie 1.7e-5 (relative)
-/// under the zone and the tolerance from the plane (9.99983e-6, 1.99997e-5): their pins
-/// stand on that side of each limit, and M5's rule for clusters under the zone (refused,
-/// not merged; MILESTONES) would turn `tip_dropped`'s made results into refusals.
+/// outcome in every frame (null for made; none where the extrusion refuses, no operands).
+/// The corner lies `d`·sin(`KJ_KNIFE_ANGLE`) from the upper side's plane. From the
+/// intersection tolerance (2e-5) to the merged reach with a gap of the zone (3e-5), and
+/// out to 1e-3, 1e-5 from it, the knife is thinner than the zone at the corner and the
+/// sheet drops the tip. At 1.5e-3 and 2e-3 (1.5e-5 and 2e-5 from the plane) the extrusion
+/// refuses; at 3e-3 and 3.5e-3 (3e-5 and 3.5e-5) it builds the corner, within twice the
+/// tolerance of the plane, and the boolean refuses it; past that the knife check refuses
+/// the span. 1e-3 and 2e-3 lie 1.7e-5 (relative) under the zone and the tolerance from
+/// the plane (9.99983e-6, 1.99997e-5): their pins stand on that side of each limit, and
+/// M5's rule for clusters under the zone (refused, not merged; MILESTONES) would turn
+/// `tip_dropped`'s made results into refusals.
 const KJ_KNIFE_CASES = [_]struct { d: f64, is: KjKnife, refused: ?[3]?diagnostics.Code }{
     .{ .d = 2e-5, .is = .tip_dropped, .refused = .{ null, null, null } },
     .{ .d = 2.5e-5, .is = .tip_dropped, .refused = .{ null, null, null } },
@@ -11330,21 +11331,23 @@ test "Fuzz solids: kg's hull's tip sheared, turned and tilted, and a wedge's tip
     // unfolded (`expectLoopsUnfolded`, `mergedFold`, its own control test beside it), so a
     // fold fails the test; every face of both is checked in every run of every case.
     //
-    // Counted with `ringHolds` instrumented locally (never committed: each read checked the
-    // face's merged loops for two blocks crossing, a block running against its edge's
+    // Counted with `ringHolds` instrumented locally (never committed: each read checked
+    // the face's merged loops for two blocks crossing, a block running against its edge's
     // direction, and the loop's turn against the face's own), ReleaseSafe, 2026-12-22,
-    // every case under every move either way round and renumbered. Find kg's `KG_TIP_CASES`
-    // and `KG_CASES`: 3456 reads. The hull sheared (y by x and x by y, by ±0.3 and ±0.6),
-    // turned about z (±0.3, ±0.6) and tilted about x and y (±0.15, ±0.3) about its corner,
-    // x scale 1.5 to 8, shifted -4e-5 to 1e-5 along and -1e-5 to 1e-5 across: 2520 cases,
-    // 168579 reads. The oblique tips at tilts 0, 0.5, 1 and 1.25, skews 0 and 0.6, depths
-    // 1e-4 and 1e-3, plates 2.1 and 3 tolerances thick, chords the plate's ±5e-6, ±1.5e-5
-    // and ±2.5e-5, lifts 0, 5e-6 and -1e-5, yaws 0 and 0.3: 1344 cases, 196668 reads.
-    // In 339669 of the 368703 reads a merged vertex lay more than 1e-6 off its own edge.
-    // In none was a merged loop folded, and every case was decided alike in every frame. The oblique sweep's faces were also checked by the whole run's paves,
-    // one way round (68640 faces, none folded; runs refused after the faces are read
-    // left out, which `pave.edgePaves` now reads). This test's cases: 675 faces checked
-    // in each of `KG_SHAPED_TIPS` and 495 in each of `FOLD_TIPS`, none folded.
+    // every case under every move either way round and renumbered. Find kg's
+    // `KG_TIP_CASES` and `KG_CASES`: 3456 reads. The hull sheared (y by x and x by y, by
+    // ±0.3 and ±0.6), turned about z (±0.3, ±0.6) and tilted about x and y (±0.15, ±0.3)
+    // about its corner, x scale 1.5 to 8, shifted -4e-5 to 1e-5 along and -1e-5 to 1e-5
+    // across: 2520 cases, 168579 reads. The oblique tips at tilts 0, 0.5, 1 and 1.25,
+    // skews 0 and 0.6, depths 1e-4 and 1e-3, plates 2.1 and 3 tolerances thick, chords
+    // the plate's ±5e-6, ±1.5e-5 and ±2.5e-5, lifts 0, 5e-6 and -1e-5, yaws 0 and 0.3:
+    // 1344 cases, 196668 reads. In 339669 of the 368703 reads a merged vertex lay more
+    // than 1e-6 off its own edge. In none was a merged loop folded, and every case was
+    // decided alike in every frame. The oblique sweep's faces were also checked by the
+    // whole run's paves, one way round (68640 faces, none folded; runs refused after the
+    // faces are read left out, which `pave.edgePaves` now reads). This test's cases: 675
+    // faces checked in each of `KG_SHAPED_TIPS` and 495 in each of `FOLD_TIPS`, none
+    // folded.
     //
     // None is reachable. A merged vertex is a pave of every edge within its reach
     // (`onEdges`, for an operand's vertex and for a crossing, `crossingOnEdges`), and is
@@ -11578,8 +11581,9 @@ test "Fuzz solids: the folded merged loops check flags a bow-tie and a crossing 
     // Hand-made merged loops for `mergedFold`, each read from every start and either way
     // round: a bow-tie in general position and one crossing at a merged vertex, flagged;
     // the doubled block of two paves of both tip edges in opposite orders (P1 to P2, the
-    // tip, P1 to P2 again), a spike, a square and a square with a pave mid-side (two
-    // blocks on one line meeting at it), not.
+    // tip, P1 to P2 again), a spike, a square and a notched square whose bottom blocks
+    // either side of the notch lie on one line, sharing no vertex (read by the collinear
+    // branch alone: its orient2d signs are all 0), not.
     const Loop = struct { points: []const Vec2, folded: bool };
     const loops = [_]Loop{
         .{ .points = &.{ .{ 0, 0 }, .{ 1, 1 }, .{ 1, 0 }, .{ 0, 1 } }, .folded = true },
@@ -11587,7 +11591,7 @@ test "Fuzz solids: the folded merged loops check flags a bow-tie and a crossing 
         .{ .points = &.{ .{ 0, 1 }, .{ 0, -1 }, .{ 2, 0 }, .{ 0, 1 }, .{ 0, -1 } }, .folded = false },
         .{ .points = &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 2, 2 }, .{ 1, 1 }, .{ 0, 1 } }, .folded = false },
         .{ .points = &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } }, .folded = false },
-        .{ .points = &.{ .{ 0, 0 }, .{ 0.5, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } }, .folded = false },
+        .{ .points = &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 2, 1 }, .{ 2, 0 }, .{ 3, 0 }, .{ 3, 2 }, .{ 0, 2 } }, .folded = false },
     };
     for (loops, 0..) |loop, n| for (0..loop.points.len) |start| for ([_]bool{ false, true }) |reversed| {
         errdefer std.debug.print("loop {d} from {d}, reversed {}\n", .{ n, start, reversed });
@@ -11923,26 +11927,26 @@ test "Fuzz solids: a knife's corner off its meeting edge, a box's edge along the
     // of the prism and the union's refusal read in each: the corner's vertex named, or the
     // box's edge along the side and where its span ends.
     //
-    // The window is empty. The knife's two sides are within the angular tolerance (1e-4 as
-    // 1 - cos, 0.0141 rad), so a corner of one side `d` from where they meet lies within
-    // d·0.0141 of the other side's plane. A span is the stretch of the box's edge within
-    // the reach of both planes (its height above each within the reach either way,
+    // The window is empty. The knife's two sides are within the angular tolerance (1e-4
+    // as 1 - cos, 0.0141 rad), so a corner of one side `d` from where they meet lies
+    // within d·0.0141 of the other side's plane. A span is the stretch of the box's edge
+    // within the reach of both planes (its height above each within the reach either way,
     // `stretchIn`), its feet inside both faces; what matters is where it ends, and its
     // distance from the meeting edge there (`fromMeeting`). To end at the corner between
     // the tolerance and the reach (at most 3e-5 with a gap of the zone), the corner is at
     // most 3e-5 from the meeting edge, so at most 4.2e-7 from the other plane: far under
     // the zone, which no sheet or hull keeps (`tip_dropped`), and far under the operand's
-    // minimum feature size (`pipeline.featureSize`, twice the tolerance and the gaps, 4e-5
-    // or more). A corner built is at least 2e-5 from the other plane (the extrusion's limit,
-    // below),
-    // so `d` is at least 2e-5 / 0.0141 = 1.4e-3 from the meeting edge, past any reach:
-    // where such a corner ends the span the knife check refuses, and where it lies within
-    // 4e-5 of the plane the boolean refuses the operand first (`corner_refused`). Past
-    // that the span ends where the box's edge leaves the reach of the other side's plane,
-    // at xsect / sin(angle) from the tip, before the corner (`span_refused`). This probe
-    // runs with gaps of 0 only (every span read had a reach of 2e-5); the bound above
-    // holds for any gap up to the zone. With `knifeBlocks` instrumented locally (never
-    // committed, 2026-12-22) no span of these ended at the corner.
+    // minimum feature size (`pipeline.featureSize`, twice the tolerance and the gaps,
+    // 4e-5 or more). A corner built is at least 2e-5 from the other plane (the
+    // extrusion's limit, below), so `d` is at least 2e-5 / 0.0141 = 1.4e-3 from the
+    // meeting edge, past any reach: where such a corner ends the span the knife check
+    // refuses, and where it lies within 4e-5 of the plane the boolean refuses the operand
+    // first (`corner_refused`). Past that the span ends where the box's edge leaves the
+    // reach of the other side's plane, at xsect / sin(angle) from the tip, before the
+    // corner (`span_refused`). This probe runs with gaps of 0 only (every span read had a
+    // reach of 2e-5); the bound above holds for any gap up to the zone. With
+    // `knifeBlocks` instrumented locally (never committed, 2026-12-22) no span of these
+    // ended at the corner.
     //
     // The extrusion and the boolean hold different limits. The producers' closing rule
     // (`overlap.refuseMade`, `refuseNear`) runs the overlap rules wherever a pair comes
@@ -13715,30 +13719,77 @@ fn kyPlaneRecords(body: *const Body) !usize {
     return seen.count();
 }
 
-/// That `body`'s caps (its planar faces through the axis along `axis`, the pair's two at
-/// each end) share their ends' records: `records` of them, each the record of as many cap
-/// faces, so a split of one end's caps over two records fails even where the total
-/// matches.
-fn expectKyCapsShared(body: *const Body, axis: vec.Vec3, records: usize) !void {
-    var indices: [8]u32 = undefined;
-    var uses: [8]usize = undefined;
+/// A cap face of the pair's half turn (`expectKyCapsShared`): its plane record and which
+/// end it lies at.
+const KyCap = struct { record: u32, at_profile: bool };
+
+/// Whether the pair's four caps `caps` share their ends' records: on `records` of them,
+/// one holding all four, or two each holding exactly the caps of one end. A split by face
+/// (each face's start and end on one record) or crossed (one face's start with the other's
+/// end) fails, though the total matches.
+fn kyCapsByEnd(caps: []const KyCap, records: usize) bool {
+    if (caps.len != 4) return false;
+    var seen: [4]u32 = undefined;
     var n: usize = 0;
-    var caps: usize = 0;
-    for (body.faces.items) |f| {
+    for (caps) |c| {
+        if (std.mem.indexOfScalar(u32, seen[0..n], c.record) == null) {
+            seen[n] = c.record;
+            n += 1;
+        }
+    }
+    if (n != records) return false;
+    if (records == 1) return true;
+    if (records != 2) return false;
+    // Each record's caps at one end, the two records' at different ends
+    for (seen[0..n]) |record| {
+        var count: usize = 0;
+        var at: ?bool = null;
+        for (caps) |c| {
+            if (c.record != record) continue;
+            count += 1;
+            if (at) |end| {
+                if (end != c.at_profile) return false;
+            } else at = c.at_profile;
+        }
+        if (count != 2) return false;
+    }
+    return true;
+}
+
+/// That `body`'s caps (its planar faces through the axis along `axis`) share their ends'
+/// records (`kyCapsByEnd`). The turn is near a half: a cap's points lie along the
+/// profile's own radial direction `radial` from `origin` at one end and against it at the
+/// other, which tells the ends apart. More than four caps fail.
+fn expectKyCapsShared(body: *const Body, origin: vec.Vec3, axis: vec.Vec3, radial: vec.Vec3, records: usize) !void {
+    const traverse = @import("topology/traverse.zig");
+    var caps: [4]KyCap = undefined;
+    var n: usize = 0;
+    for (body.faces.items, 0..) |f, fi| {
         if (f.flags.tombstone or f.surface.kind != .plane) continue;
         if (@abs(vec.dot(body.geometry.planes.items[f.surface.index].frame.z, axis)) > 0.5) continue;
-        caps += 1;
-        const k = std.mem.indexOfScalar(u32, indices[0..n], f.surface.index) orelse blk: {
-            indices[n] = f.surface.index;
-            uses[n] = 0;
-            n += 1;
-            break :blk n - 1;
-        };
-        uses[k] += 1;
+        if (n == caps.len) return error.TestUnexpectedResult;
+        var loops = traverse.Loops.init(body, types.FaceIndex.of(fi));
+        var coedges = traverse.Coedges.init(body, (try loops.next()).?);
+        const p = body.point(body.coedgeStart((try coedges.next()).?));
+        caps[n] = .{ .record = f.surface.index, .at_profile = vec.dot(vec.sub(p, origin), radial) > 0 };
+        n += 1;
     }
-    try testing.expectEqual(@as(usize, 4), caps);
-    try testing.expectEqual(records, n);
-    for (uses[0..n]) |u| try testing.expectEqual(caps / records, u);
+    try testing.expect(kyCapsByEnd(caps[0..n], records));
+}
+
+test "Fuzz chains: the pair's caps check passes caps shared by end and fails a split by face or crossed (find ky's review, its control)" {
+    // Records 0 and 1; the near and far faces' caps at the profile (true) and opposite
+    const by_end = [_]KyCap{ .{ .record = 0, .at_profile = true }, .{ .record = 0, .at_profile = true }, .{ .record = 1, .at_profile = false }, .{ .record = 1, .at_profile = false } };
+    const by_face = [_]KyCap{ .{ .record = 0, .at_profile = true }, .{ .record = 0, .at_profile = false }, .{ .record = 1, .at_profile = true }, .{ .record = 1, .at_profile = false } };
+    const crossed = [_]KyCap{ .{ .record = 0, .at_profile = true }, .{ .record = 1, .at_profile = false }, .{ .record = 1, .at_profile = true }, .{ .record = 0, .at_profile = false } };
+    const one = [_]KyCap{ .{ .record = 3, .at_profile = true }, .{ .record = 3, .at_profile = false }, .{ .record = 3, .at_profile = true }, .{ .record = 3, .at_profile = false } };
+    try testing.expect(kyCapsByEnd(&by_end, 2));
+    try testing.expect(!kyCapsByEnd(&by_face, 2));
+    try testing.expect(!kyCapsByEnd(&crossed, 2));
+    try testing.expect(kyCapsByEnd(&one, 1));
+    try testing.expect(!kyCapsByEnd(&one, 2));
+    try testing.expect(!kyCapsByEnd(&by_end, 1));
+    try testing.expect(!kyCapsByEnd(by_end[0..3], 2));
 }
 
 /// The plane records the pair's half turn uses, its caps `zones` apart at the far face's
@@ -13772,7 +13823,7 @@ test "Fuzz chains: two faces turned near a half turn are made or refused at the 
                     try test_helpers.expectValidAt(&solid, .global);
                     try solid_overlap.check(talloc.allocator(), &solid, .{}, &diag);
                     try testing.expectEqual(kyPairPlanes(case.zones), try kyPlaneRecords(&solid));
-                    try expectKyCapsShared(&solid, move.affine.vector(vec.Z3), kyPairPlanes(case.zones) - 2);
+                    try expectKyCapsShared(&solid, move.affine.point(vec.ZERO3), move.affine.vector(vec.Z3), move.affine.vector(vec.X3), kyPairPlanes(case.zones) - 2);
                 }
                 diag.clear();
             }
@@ -13782,7 +13833,7 @@ test "Fuzz chains: two faces turned near a half turn are made or refused at the 
             try test_helpers.expectValidAt(&solid, .global);
             try solid_overlap.check(talloc.allocator(), &solid, .{}, &diag);
             try testing.expectEqual(kyPairPlanes(KY_PAIR_REACH / KY_PAIR_FIND), try kyPlaneRecords(&solid));
-            try expectKyCapsShared(&solid, move.affine.vector(vec.Z3), kyPairPlanes(KY_PAIR_REACH / KY_PAIR_FIND) - 2);
+            try expectKyCapsShared(&solid, move.affine.point(vec.ZERO3), move.affine.vector(vec.Z3), move.affine.vector(vec.X3), kyPairPlanes(KY_PAIR_REACH / KY_PAIR_FIND) - 2);
             diag.clear();
         };
     }

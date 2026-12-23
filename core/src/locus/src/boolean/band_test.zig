@@ -1216,8 +1216,7 @@ test "band: a revolve's caps the zone apart at the profile's reach to rounding a
     // band: one record or two by the nudge in every frame alike. Before find ky this test
     // held `samePlane`'s key alone, measured at the profile's first vertex (radius 1),
     // the caps holding nothing; that key is a kept guard now (canonical_test.zig holds
-    // it), and the caps the zone apart at radius 1 are two zones apart at their reach,
-    // apart
+    // it), and caps the zone apart at radius 1 are two zones apart at their reach
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
