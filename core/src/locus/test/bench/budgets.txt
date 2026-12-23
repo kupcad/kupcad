@@ -1,0 +1,32 @@
+# The production-grade budgets (budgets.zig; MILESTONES.md "Performance", M5 entry gate),
+# measured at M5's entry (main ccda6dfe, 2026-12-23) in ReleaseSafe on an Apple M-series
+# laptop (16 cores) with other agents' builds and suites running beside it, as they usually
+# are. A budget line is `<workload>\t<wall ms>\t<peak bytes>`; the rest is comment.
+#
+# The measurements (`zig build budgets -- --record`), each a median of processes:
+#   box ×1000                  wall ms, medians of 7 runs per batch: 16.29 (3 runs, quiet),
+#                              17.50, 17.66, 17.91 (load ~11), 19.00 (load ~58); within a
+#                              batch 16.95–21.94. Heap 18,496 bytes, every run.
+#   polyhedron of 2,000 faces  14.88 (quiet), 16.44, 16.50, 16.85 (load ~11), 21.16 (load
+#                              ~58); within a batch 16.00–28.69. Heap 15,208,540 bytes.
+#   64 pegs joined to a plate  267.63 (quiet), 298.34, 308.83, 308.08 (load ~11), 386.96
+#                              (load ~58); within a batch 290.79–649.19. Heap 2,842,842.
+#   edge matrix, full tier     3 runs: 960.1, 987.8, 1116.2 s (load ~10–58), and 935.5 s
+#                              alone (quiet). Resident set 17,530,880 bytes, every run.
+#
+# The reference is the median of the load-~11 batches' medians (the matrix's: its 3-run
+# median). The margins:
+#   wall clock × 1.5: a batch's median holds within 3% at a steady load, but the machine's
+#     load moves the medians by up to 1.30× (the pegs, 298 → 387 ms; the polyhedron 1.28×)
+#     and the matrix's runs by 1.13×; 1.5 covers the worst seen with room, so the gate
+#     fails on a real slowdown (half again), never on a busy laptop. Finer regressions are
+#     bench_compare.zig's (1.2 against the commit before, on one runner).
+#   peak heap × 1.1: bytes held at once through the counting allocator are the same on
+#     every run (single-threaded, deterministic); the 10% is room for a deliberate change,
+#     and anything past it is an allocation regression to explain.
+#   matrix resident set × 1.25: the same on every run here, but a resident set follows the
+#     page allocator and the operating system, so it gets more room than the heap count.
+box ×1000	26.5	20346
+polyhedron of 2,000 faces	24.75	16729394
+64 pegs joined to a plate	462.1	3127127
+edge matrix, full tier	1481753	21913600

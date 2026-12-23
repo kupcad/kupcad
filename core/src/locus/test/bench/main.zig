@@ -16,7 +16,7 @@ const locus = @import("locus");
 /// How much slower than its budget a case may run before the step fails.
 const MARGIN: f64 = 1.2;
 
-const Case = struct {
+pub const Case = struct {
     name: []const u8,
     run: *const fn (std.mem.Allocator) anyerror!void,
     /// The budget in milliseconds a repetition, from the first measurement.
@@ -26,7 +26,7 @@ const Case = struct {
     repeat: u32 = 1,
 };
 
-const CASES = [_]Case{
+pub const CASES = [_]Case{
     .{ .name = "box ×1000", .run = boxCase, .budget_ms = 40, .repeat = 3 },
     .{ .name = "cylinder ×1000", .run = cylinders, .budget_ms = 30, .repeat = 4 },
     .{ .name = "hull of 10,000 points", .run = hullOfPoints, .budget_ms = 20, .repeat = 6 },
