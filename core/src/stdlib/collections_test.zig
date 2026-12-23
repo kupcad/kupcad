@@ -362,3 +362,18 @@ test "Range: sum and min/max are worked out, the other new methods are Array's o
         .{ .src = comptime rescued("(1..20_000_000).flat_map { |i| [i] }"), .expected = .{ .str = "ValueError: Range#flat_map would build an array of 20000000 values (limit 10000000); iterate with each instead" } },
     });
 }
+
+test "Map: symbolize_keys and stringify_keys change the Map's own keys, or with deep: true every level's" {
+    try expectScripts(&.{
+        .{ .src = "m = { \"a\" => { \"b\" => 1 } }\nr = [m.symbolize_keys, m.symbolize_keys(deep: false)].inspect", .expected = .{ .str = "[{a: {\"b\" => 1}}, {a: {\"b\" => 1}}]" } },
+        // Into Maps in Maps and in Arrays, at every level; anything else as it is
+        .{ .src = "m = { \"a\" => [{ \"b\" => 1 }, 2, \"s\"], \"c\" => { \"d\" => { \"e\" => 3 } } }\nr = m.symbolize_keys(deep: true).inspect", .expected = .{ .str = "{a: [{b: 1}, 2, \"s\"], c: {d: {e: 3}}}" }, .gc_stress = true },
+        .{ .src = "s = { a: [{ b: 1 }], c: { d: 2 } }\nr = [s.stringify_keys(deep: true), s].inspect", .expected = .{ .str = "[{\"a\" => [{\"b\" => 1}], \"c\" => {\"d\" => 2}}, {a: [{b: 1}], c: {d: 2}}]" }, .gc_stress = true },
+        // Two keys made one: the later entry's value
+        .{ .src = "r = { \"a\" => 1, a: 2 }.symbolize_keys(deep: true).inspect", .expected = .{ .str = "{a: 2}" } },
+        .{ .src = comptime rescued("m = {}\nm[:self] = m\nm.symbolize_keys(deep: true)"), .expected = .{ .str = "ValueError: symbolize_keys(deep: true): the Maps and Arrays nest deeper than 256 levels (does one hold itself?)" } },
+        .{ .src = comptime rescued("{}.symbolize_keys(deeper: true)"), .expected = .{ .str = "ArgumentError: Map#symbolize_keys does not take a keyword 'deeper' (it accepts: deep)" } },
+        .{ .src = comptime rescued("{}.stringify_keys(1)"), .expected = .{ .str = "ArgumentError: Map#stringify_keys takes no positional arguments, only deep:" } },
+        .{ .src = comptime rescued("{}.symbolize_keys(deep: 1)"), .expected = .{ .str = "TypeError: Map#symbolize_keys expects true or false for deep, got Number" } },
+    });
+}

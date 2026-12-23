@@ -13,6 +13,8 @@ const iteration = @import("iteration.zig");
 const callBlockHolding = iteration.callBlockHolding;
 const callBlock = iteration.callBlock;
 const array_class = @import("array.zig");
+const arguments = @import("../arguments.zig");
+const limits = @import("../../core/limits.zig");
 
 /// Map.new -> an empty Map
 pub fn mapNew(vm: *VM, class: value.Value) !value.Value {
@@ -169,42 +171,64 @@ pub fn mapMerge(vm: *VM, map: *value.ObjMap, other_map: *value.ObjMap) !value.Va
     return value.Value.initObj(&new_map.obj);
 }
 
-/// Map#symbolize_keys
-pub fn mapSymbolizeKeys(vm: *VM, map: *value.ObjMap) !value.Value {
-    var scope = HandleScope.init(vm);
-    defer scope.deinit();
-    const new_map = try scope.map();
-
-    var entries = map.entries();
-    while (entries.next()) |entry| {
-        const k = entry.key;
-        var new_k = k;
-        if (k.isString()) {
-            const str = k.asString();
-            new_k = try vm.allocateSymbol(str.chars);
-        }
-        try new_map.table.put(vm.gc.trackingAllocator(), new_k, entry.value);
-    }
-    return value.Value.initObj(&new_map.obj);
+/// Map#symbolize_keys(deep: false): a new Map whose String keys are Symbols. `deep: true`
+/// does the same to the Maps in it, and to those in its Arrays, at every level: data read
+/// from a JSON file, whose keys are Strings.
+pub fn mapSymbolizeKeys(vm: *VM, map: *value.ObjMap, given: []const value.Value) !value.Value {
+    return rekeyedMap(vm, map, .symbol, try deepOf(vm, given, "Map#symbolize_keys"), "symbolize_keys");
 }
 
-/// Map#stringify_keys
-pub fn mapStringifyKeys(vm: *VM, map: *value.ObjMap) !value.Value {
+/// Map#stringify_keys(deep: false): a new Map whose Symbol keys are Strings; `deep: true`,
+/// at every level, as symbolize_keys.
+pub fn mapStringifyKeys(vm: *VM, map: *value.ObjMap, given: []const value.Value) !value.Value {
+    return rekeyedMap(vm, map, .string, try deepOf(vm, given, "Map#stringify_keys"), "stringify_keys");
+}
+
+const KeyKind = enum { symbol, string };
+
+/// The `deep:` a call gives (false without it); anything else it is given is an
+/// ArgumentError.
+fn deepOf(vm: *VM, given: []const value.Value, comptime method: []const u8) !bool {
+    const parsed = try arguments.parseKwargs(struct { deep: bool = false }, vm, given, method);
+    if (parsed.positional.len > 0) return vm.fail(.ArgumentError, method ++ " takes no positional arguments, only deep:", .{});
+    return parsed.opts.deep;
+}
+
+fn rekeyedMap(vm: *VM, map: *value.ObjMap, kind: KeyKind, deep: bool, comptime method: []const u8) !value.Value {
+    return rekeyed(vm, value.Value.initObj(&map.obj), kind, deep, limits.MAX_JSON_DEPTH, method);
+}
+
+/// `v` with its keys made `kind`: a Map's own (and, `deep`, the Maps and Arrays it holds, new
+/// ones at every level); anything else as it is. A Map holding itself would go on forever:
+/// past `depth` levels it is a ValueError.
+fn rekeyed(vm: *VM, v: value.Value, kind: KeyKind, deep: bool, depth: usize, comptime method: []const u8) !value.Value {
+    if (!v.isMap() and !(deep and v.isArray())) return v;
+    if (depth == 0) return vm.fail(.ValueError, method ++ "(deep: true): the Maps and Arrays nest deeper than {d} levels (does one hold itself?)", .{limits.MAX_JSON_DEPTH});
     var scope = HandleScope.init(vm);
     defer scope.deinit();
-    const new_map = try scope.map();
-
-    var entries = map.entries();
-    while (entries.next()) |entry| {
-        const k = entry.key;
-        var new_k = k;
-        if (k.isSymbol()) {
-            const sym = k.asSymbol();
-            new_k = try vm.allocateString(sym.chars);
+    if (v.isArray()) {
+        const out = try scope.array();
+        var i: usize = 0;
+        while (i < v.asArray().items.items.len) : (i += 1) {
+            const item = try rekeyed(vm, v.asArray().items.items[i], kind, deep, depth - 1, method);
+            try out.items.append(vm.gc.trackingAllocator(), item);
         }
-        try new_map.table.put(vm.gc.trackingAllocator(), new_k, entry.value);
+        return value.Value.initObj(&out.obj);
     }
-    return value.Value.initObj(&new_map.obj);
+    const out = try scope.map();
+    var entries = v.asMap().entries();
+    while (entries.next()) |entry| {
+        const val = if (deep) try rekeyed(vm, entry.value, kind, deep, depth - 1, method) else entry.value;
+        // Rooted while the key is made
+        vm.push(val);
+        defer _ = vm.pop();
+        const key = switch (kind) {
+            .symbol => if (entry.key.isString()) try vm.allocateSymbol(entry.key.asString().chars) else entry.key,
+            .string => if (entry.key.isSymbol()) try vm.allocateString(entry.key.asSymbol().chars) else entry.key,
+        };
+        try out.table.put(vm.gc.trackingAllocator(), key, val);
+    }
+    return value.Value.initObj(&out.obj);
 }
 
 /// Map#size / Map#length: how many entries it holds.
