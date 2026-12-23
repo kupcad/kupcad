@@ -321,7 +321,14 @@ fn byRay(allocator: std.mem.Allocator, paves: *const Paves, indexes: *const [2]i
 /// sampling it: a fragment with no samples (no area, or rings the triangulator refuses) is
 /// not refused here as `samplesOf` refuses it; asking `sample` for that much triangulates
 /// every far fragment, 1.48× on 64 pegs joined to a plate (2026-12-23), so a far fragment
-/// of no area reads outside as any other far fragment does.
+/// of no area reads outside as any other far fragment does. Its refusal moves, it is not
+/// dropped (Leo, 2026-12-23): a far fragment is a whole face the other operand never
+/// touched, so it reaches the result as it is, and the checker every result is read by
+/// (`pipeline.refuseInvalid`) refuses a face of no area as `sliver_face` (`Degenerate`,
+/// stage check) where this refused it `unclassified`. Rings the triangulator refuses are
+/// left to the checker's loop rules (`loop_winding` and the rest), which need not refuse
+/// every such ring; a face that passed the operand's checks is not expected to bring one.
+/// The exact refusal here is kept aside (handoff s11-degenerate.patch).
 fn beyondBox(paves: *const Paves, fragments: *const Fragments, indexes: *const [2]index_mod.FaceIndex, i: usize, band: f64) bool {
     const fragment = fragments.items.items[i];
     const other = &indexes[1 - fragment.operand];
