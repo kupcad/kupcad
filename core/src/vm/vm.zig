@@ -2808,8 +2808,8 @@ pub const VM = struct {
     }
 
     /// `a op b` (both off the stack) by the host's binary handler (Host.binary_handler:
-    /// booleans of shapes, a Path join, a String's `%`), its result pushed; operands it
-    /// doesn't combine, or no handler, are the operator's TypeError.
+    /// booleans of shapes, a Path join, a String's `%`, an Array's `-`), its result pushed;
+    /// operands it doesn't combine, or no handler, are the operator's TypeError.
     fn binaryOnHost(self: *VM, op: chunk.OpCode, a_val: value.Value, b_val: value.Value) InterpretResult {
         if (a_val.isInstance()) if (self.instanceComparison(op, a_val, b_val)) |res| return res;
         const handler = self.host.binary_handler orelse return self.operandError(op, a_val, b_val);
@@ -2817,10 +2817,18 @@ pub const VM = struct {
         // which has been thrown by the time it fails
         const depth = self.frames.items.len;
         const throw_seq = self.throw_seq;
+        // The operands back on the stack while the handler runs, as a native's arguments
+        // are: an allocation in it may collect, and nothing else roots them
+        self.push(a_val);
+        self.push(b_val);
         const result = handler(self, op, a_val, b_val) catch |err| {
-            if (err == error.UnsupportedOperands) return self.operandError(op, a_val, b_val);
+            if (err == error.UnsupportedOperands) {
+                self.stack_top -= 2;
+                return self.operandError(op, a_val, b_val);
+            }
             return self.nativeFailure(operatorSymbol(op), err, throw_seq, depth);
         };
+        self.stack_top -= 2;
         self.push(result);
         return .ok;
     }
