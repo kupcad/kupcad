@@ -161,7 +161,8 @@ pub fn nearRules(allocator: std.mem.Allocator, body: *const Body, index: *const 
 /// body is valid on its own, and a boolean needs room for its reach about each feature;
 /// one limit, the boolean's, at every producer refused 12.2% of the STEP corpus and
 /// dropped the edge matrix's first-step made rate from 61% to 33% (measured before find
-/// kz's fix of `nearest`). The nearest pair it found, or null. Planar faces and straight edges, as the rules are until M5.
+/// kz's fix of `nearest`). The nearest pair it found, or null. Planar faces and straight
+/// edges, as the rules are until M5.
 pub fn refuseMade(allocator: std.mem.Allocator, body: *const Body, label: []const u8, options: diagnostics.Options, diag: *Diagnostics) Error!?Near {
     if (body.kind != .solid or body.isEmpty()) return null;
     {
@@ -222,10 +223,10 @@ pub const Near = struct { distance: f64, limit: f64, a: diagnostics.EntityRef, b
 /// intersection tolerance and their vertices' gaps (the minimum feature size a boolean
 /// reaching both needs, Hoffmann p.118 with ε the boolean's reach, architecture §3;
 /// research/consistent-tolerances.md, T3), when within it: a vertex and a face it is not
-/// on whose inside its foot lies in, or an edge it does not end (`vertexNear`, a face's
-/// boundary among them), or two edges sharing no vertex (two planar faces apart are
-/// nearest at one of those), or a curved edge and a planar face whose corners both its ends are
-/// (`CurvedNear`). Null when none is. A circle's arc is an edge of the pairs, a run across
+/// on (its plane where its foot is inside, else its boundary, `boundaryNear`), or an edge
+/// it does not end (`vertexNear`), or two edges sharing no vertex (two planar faces apart
+/// are nearest at one of those), or a curved edge and a planar face whose corners both its
+/// ends are (`CurvedNear`). Null when none is. A circle's arc is an edge of the pairs, a run across
 /// smooth vertices whole (`arcItem`): a vertex against it, and it against another edge in
 /// a parallel plane (`edgesApart`). `band`: how far past its limit a pair still
 /// counts (D27's, for a caller that refuses a pair at its limit to rounding; the rules'
@@ -316,18 +317,22 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
             if (e[0] == vertex or e[1] == vertex) continue;
             try vertexNear(body, &best, arcs.items[item], edges.items[item], e, p, reach, v.gap, band, .of(.vertex, vi));
         }
-        // A vertex and a face it is not on
+        // A vertex and a face it is not on, within its plane's reach of the vertex or its
+        // boundary's: a straight edge's segment reaches the edge's gap further
+        // (`incidence.edgeLimits`), at most the largest. The filters only filter: `closer`
+        // decides each reading against its own limit
+        const face_reach = within + largest_gap + band;
         near.out.clearRetainingCapacity();
-        index.bvh.query(geometry.Box3.ofPoint(p).inflated(within + band), &near, Collect.visit);
+        index.bvh.query(geometry.Box3.ofPoint(p).inflated(face_reach), &near, Collect.visit);
         if (near.failed) return error.OutOfMemory;
         for (near.out.items) |item| {
             const f = index.faces[item];
             const frame = planar_faces.frameOf(body, f) orelse continue;
             const plane = planar_faces.planeOf(frame);
             const h = plane.height(p);
-            // A point is no nearer a planar face than its plane: past the limit by its
+            // A point is no nearer a planar face than its plane: past every limit by its
             // height, the face is no candidate, and needs no placing in it
-            if (!(@abs(h) < within + band)) continue;
+            if (!(@abs(h) < face_reach)) continue;
             const asked = try faces.of(f, diag);
             if (faces.hasCorner(asked, vertex)) continue;
             const foot = vec.addScaled(p, plane.n, -h);

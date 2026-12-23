@@ -828,9 +828,8 @@ within a boolean's reach of both; one reading wherever it is asked: a vertex who
 lies off a face's inside reads the face's straight edges the same way (`overlap.straightNear`,
 from `boundaryNear` as from the vertex–edge pairs), where read by their curves over their
 ranges a corner 3.7e-5 from a line running past its vertex was a pair, find kz's review;
-and each
-edge boxed by `bbox.edgeBounds`, its curve's range, its vertices and its line between
-their feet, the one box of an edge the trees share with `face_edges`), and
+and each edge boxed by `bbox.edgeBounds`, its curve's range, its vertices and its line
+between their feet, the one box of an edge the trees share with `face_edges`), and
 the result, nearer than its minimum feature size before the join as after (5e-5 and 2e-5
 against 8e-5), is refused by the next boolean (`below_feature_size`). So a vertex "on" an
 edge is judged where the paves decide it (§9.1's canary), never on a made body.

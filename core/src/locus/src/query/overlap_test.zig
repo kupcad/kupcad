@@ -94,6 +94,20 @@ const TIED_APEX_OUT: f64 = 1e-8;
 /// as far from every other feature of the first box.
 const KZ_OVERRUN: f64 = 1.5e-5;
 const KZ_BOXES = [_]BoxSpec{ .{ .lo = .{ 0, 0, 0 }, .hi = .{ 1, 1, 1 } }, .{ .lo = .{ 1.000026, -1, -1 }, .hi = .{ 2, -2.5e-5, -2.5e-5 } } };
+/// The profile of the test of a gapped seam on an indexed face (find kz's review): a
+/// regular polygon of `KZ_SIDES` sides (at least `face_edges.INDEXED_AT_LEAST`, so its
+/// cap's edges are in trees) about `KZ_CENTRE`, its side nearest +x parallel to the axis
+/// it turns about, and a triangle whose corner points at that side's middle from
+/// `KZ_SEAM_APART` past it, turned `KZ_TURN` together. That side's cap edge is a seam (a
+/// sweep's profile copy) between the cap and a cylinder: no edge of `nearest`'s tree and of
+/// no other planar face, so only the cap's boundary reads it. Its two vertices and the
+/// corner given a gap of `KZ_SEAM_GAP` (the zone): 5.5e-5 apart, past the reach and the
+/// corner's gap (5e-5) and within it and both gaps (6e-5), the segment's limit.
+const KZ_SIDES = 40;
+const KZ_CENTRE: vec.Vec2 = .{ 3, 0 };
+const KZ_SEAM_APART: f64 = 5.5e-5;
+const KZ_SEAM_GAP: f64 = 1e-5;
+const KZ_TURN: f64 = 1.5 * std.math.pi;
 /// The tetrahedron's other corners, far from the box.
 const TIED_TETRA = [3]Vec3{ .{ 2, 0, 1.5 }, .{ 2, 1, 1.5 }, .{ 1.5, 0.5, 2.5 } };
 
@@ -915,5 +929,58 @@ test "overlap: a vertex near a straight edge's line past its end vertex, and pas
             std.debug.print("near {e} limit {e}, {any} and {any}\n", .{ near.distance, near.limit, near.a, near.b });
             return error.TestUnexpectedPair;
         }
+    }
+}
+
+test "overlap: a vertex within a gapped seam's segment limit of an indexed face's boundary is a nearest pair, past the reach and its own gap (find kz's review)" {
+    // `boundaryNear` reads a straight edge of a face's boundary by its segment within the
+    // reach and both gaps (`incidence.edgeLimits`): the face's trees must reach that far
+    // (`FacesAsked`, twice the largest gap) and the face index's and plane's prefilters
+    // too, past the reach and the vertex's gap alone. Through the trees alone here: the
+    // edge a seam no other planar face holds. In place, mirrored and moved far
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var ngon: [KZ_SIDES]vec.Vec2 = undefined;
+    for (&ngon, 0..) |*q, k| {
+        const t = (@as(f64, @floatFromInt(k)) + 0.5) * 2 * std.math.pi / KZ_SIDES;
+        q.* = .{ KZ_CENTRE[0] + @cos(t), KZ_CENTRE[1] + @sin(t) };
+    }
+    const side = KZ_CENTRE[0] + @cos(std.math.pi / @as(f64, KZ_SIDES));
+    const corner = side + KZ_SEAM_APART;
+    const triangle = [_]vec.Vec2{ .{ corner, 0 }, .{ corner + 0.5, -0.3 }, .{ corner + 0.5, 0.3 } };
+    var flat = try primitives.polygonsEvenOdd(testing.allocator, tol, &.{ &ngon, &triangle }, &diag);
+    defer flat.deinit();
+    const up = mat.Affine.rotate(vec.X3, std.math.pi / 2.0);
+    var profile = try transform.transform(testing.allocator, &flat, &up, .{}, &diag);
+    defer profile.deinit();
+    var body = try sweep.revolve(testing.allocator, &profile, vec.ZERO3, vec.Z3, KZ_TURN, .{}, &diag);
+    defer body.deinit();
+    // The seam's two vertices, on the cap y = 0 at x = side, and the corner
+    var gapped: usize = 0;
+    for (body.vertices.items, 0..) |*v, i| {
+        const p = body.point(.of(i));
+        if (v.tombstone or @abs(p[1]) > 1e-9) continue;
+        const on_side = @abs(p[0] - side) < 1e-9 and @abs(p[2]) < 0.1;
+        const at_corner = @abs(p[0] - corner) < 1e-9 and @abs(p[2]) < 1e-9;
+        if (!on_side and !at_corner) continue;
+        v.gap = KZ_SEAM_GAP;
+        gapped += 1;
+    }
+    try testing.expectEqual(3, gapped);
+    try expectChecked(&body);
+    const far = mat.Affine.translate(CORNER_FAR).compose(&mat.Affine.rotate(vec.normalized(CORNER_TURN_AXIS).?, CORNER_TURN));
+    const places = [_]mat.Affine{ mat.Affine.identity, mat.Affine.mirror(vec.X3), mat.Affine.mirror(vec.Y3), mat.Affine.mirror(vec.Z3), far };
+    for (places, 0..) |place, k| {
+        errdefer std.debug.print("placement {d}\n", .{k});
+        var moved = try transform.transform(testing.allocator, &body, &place, .{}, &diag);
+        defer moved.deinit();
+        var index = try index_mod.FaceIndex.build(testing.allocator, &moved, &diag);
+        defer index.deinit(testing.allocator);
+        const decide: incidence.Decider = .{ .tol = moved.tol, .scale = canonical.magnitude(&.{ index.box.min, index.box.max }) };
+        const near = try overlap.nearest(testing.allocator, &moved, &index, moved.tol, decide.band(), &diag) orelse return error.TestNoNearPair;
+        try testing.expectEqual(.vertex, near.a.kind);
+        try testing.expectEqual(.face, near.b.kind);
+        try testing.expectApproxEqAbs(KZ_SEAM_APART, near.distance, 1e-9);
+        try testing.expectApproxEqAbs(tol.xsect * 2 + 2 * KZ_SEAM_GAP, near.limit, 1e-12);
     }
 }
