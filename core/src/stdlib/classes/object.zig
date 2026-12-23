@@ -104,8 +104,7 @@ fn objectMethod(vm: *VM, receiver: value.Value, name_val: value.Value) !value.Va
     return value.Value.initObj(&bound.obj);
 }
 
-/// Object#dup / Object#clone -> values are immutable or shared, so the receiver itself
-/// Object#dup / #clone -> a shallow copy of an Array, Map or instance: its own elements,
+/// Object#dup -> a shallow copy of an Array, Map or instance: its own elements,
 /// entries or fields, holding the same values. Everything else is immutable (or a
 /// handle, like a Solid) and is returned as it is. It used to return the receiver
 /// itself, so `copy = parts.dup; copy.push(x)` changed `parts`.
@@ -163,5 +162,4 @@ pub const methods = [_]common.MethodDef{
     .{ .name = "tap", .func = common.wrapMethod(objectTap) },
     .{ .name = "into", .func = common.wrapMethod(objectInto) },
     .{ .name = "dup", .func = common.wrapMethod(objectDup) },
-    .{ .name = "clone", .func = common.wrapMethod(objectDup) },
 };

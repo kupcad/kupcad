@@ -1,7 +1,7 @@
 # Strings, symbols, booleans and what every object answers.
 
 label = "  Bracket Plate  "
-name = label.trim
+name = label.strip
 parts = "a,b,,c".split(",")
 words = [
   name.upcase,
@@ -9,8 +9,8 @@ words = [
   name.length,
   name.size,
   name.replace("Plate", "Arm"),
-  name.starts_with?("Bra"),
-  name.ends_with?("ate"),
+  name.start_with?("Bra"),
+  name.end_with?("ate"),
   "42".to_i,
   "2.5".to_f,
   name.to_sym,
@@ -32,7 +32,7 @@ end
 
 box = Box.new(2)
 copy = box.dup
-clone = box.clone
+clone = box.dup
 copy.size = 3
 tapped = [1, 2].tap { |list| puts(list.length) }
 checks = [

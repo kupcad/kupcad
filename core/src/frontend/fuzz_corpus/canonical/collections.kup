@@ -46,7 +46,7 @@ open_span = 1...10
 ranges = [
   span.include?(10),
   open_span.include?(10),
-  span.cover?(5),
+  span.include?(5),
   open_span.exclusive?,
   span.step(3).to_a,
   span.count,

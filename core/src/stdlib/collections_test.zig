@@ -219,11 +219,11 @@ test "Map: filter, reject and transform_values make new Maps, the receiver as it
     });
 }
 
-test "String: trim takes the spaces off the ends, empty? is of nothing, blank? of nothing but spaces" {
+test "String: strip takes the spaces off the ends, empty? is of nothing, blank? of nothing but spaces" {
     try expectScripts(&.{
-        .{ .src = "r = [\" \\t a b \\r\\n\".trim, \"\".trim, \"  \".trim, \"a\".trim].inspect", .expected = .{ .str = "[\"a b\", \"\", \"\", \"a\"]" } },
-        // trim takes the ends alone, and neither a non-breaking space nor other Unicode spaces
-        .{ .src = "r = [\" a  b \".trim, \"\u{a0}a\u{a0}\".trim.length].inspect", .expected = .{ .str = "[\"a  b\", 3]" } },
+        .{ .src = "r = [\" \\t a b \\r\\n\".strip, \"\".strip, \"  \".strip, \"a\".strip].inspect", .expected = .{ .str = "[\"a b\", \"\", \"\", \"a\"]" } },
+        // strip takes the ends alone, and neither a non-breaking space nor other Unicode spaces
+        .{ .src = "r = [\" a  b \".strip, \"\u{a0}a\u{a0}\".strip.length].inspect", .expected = .{ .str = "[\"a  b\", 3]" } },
         .{ .src = "r = [\"\".empty?, \" \".empty?, \"a\".empty?, \"\\n\".empty?].inspect", .expected = .{ .str = "[true, false, false, false]" } },
         .{ .src = "r = [\"\".blank?, \" \".blank?, \" \\t\\r\\n \".blank?, \"a\".blank?, \" a \".blank?, \"\u{a0}\".blank?].inspect", .expected = .{ .str = "[true, true, true, false, false, false]" } },
         // An Array's or a Map's empty? is of its items, whatever they are; blank? says the same
@@ -245,8 +245,12 @@ test "String: chars, reverse and include? by character, rjust and ljust pad to a
         .{ .src = "r = [\"7\".rjust(3, \"0\"), \"ab\".ljust(5, \"xy\"), \"abc\".rjust(2), \"é\".rjust(3), \"a\".ljust(2.9), \"x\".rjust(4, \"ab\")].join(\"|\")", .expected = .{ .str = "007|abxyx|abc|  é|a |abax" } },
         .{ .src = comptime rescued("\"a\".rjust(3, \"\")"), .expected = .{ .str = "ArgumentError: rjust: the padding is empty" } },
         .{ .src = comptime rescued("\"a\".ljust(Number::INFINITY)"), .expected = .{ .str = "ArgumentError: ljust: the width is a finite number, got Infinity" } },
-        // Ruby's names for trim, starts_with? and ends_with?
+        // One name each, Ruby's: strip, start_with? and end_with? (no trim, starts_with?, ends_with?)
         .{ .src = "r = [\"  a \".strip, \"abc\".start_with?(\"ab\"), \"abc\".end_with?(\"bc\"), \"abc\".end_with?(\"b\")].inspect", .expected = .{ .str = "[\"a\", true, true, false]" } },
+        .{ .src = comptime rescued("\"abc\".starts_with?(\"a\")"), .expected = .{ .str = "NoMethodError: undefined method 'starts_with?' for String" } },
+        .{ .src = comptime rescued("\"abc\".trim"), .expected = .{ .str = "NoMethodError: undefined method 'trim' for String" } },
+        .{ .src = comptime rescued("(1..2).cover?(1)"), .expected = .{ .str = "NoMethodError: undefined method 'cover?' for Range" } },
+        .{ .src = comptime rescued("[1].clone"), .expected = .{ .str = "NoMethodError: undefined method 'clone' for Array" } },
     });
 }
 

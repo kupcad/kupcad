@@ -635,7 +635,7 @@ test "Stdlib: Range query methods" {
         .{ .src = "r = (5..1).count", .expected = .{ .num = 0 } },
         .{ .src = "r = (0..3).include?(3)", .expected = .{ .boolean = true } },
         .{ .src = "r = (0...3).include?(3)", .expected = .{ .boolean = false } },
-        .{ .src = "r = (0..3).cover?(1.5)", .expected = .{ .boolean = true } },
+        .{ .src = "r = (0..3).include?(1.5)", .expected = .{ .boolean = true } },
         .{ .src = "r = (0..3).include?(-1)", .expected = .{ .boolean = false } },
         .{ .src = "r = (0..3).include?(\"1\")", .expected = .{ .boolean = false } },
         .{ .src = "r = (2..5).first", .expected = .{ .num = 2 } },
@@ -1597,7 +1597,7 @@ test "Stdlib: sum, Range#count and to_h take a block, as in Ruby (it was ignored
 test "Stdlib: the natives and keywords no other test calls do what they say" {
     try expectScripts(&.{
         .{ .src = "r = [5.7.to_i, -5.7.to_i, 5.to_f, true.to_i, false.to_f, Math.abs(-3), Math.round(2.5), Math.round(-2.5)]", .expected = .{ .nums = &.{ 5, -5, 5, 1, 0, 3, 3, -3 } } },
-        .{ .src = "a = [1, 2, 3]\nr = [a.pop, a.size, [].pop.inspect, \"  a b \\n\".trim].inspect", .expected = .{ .str = "[3, 2, \"nil\", \"a b\"]" } },
+        .{ .src = "a = [1, 2, 3]\nr = [a.pop, a.size, [].pop.inspect, \"  a b \\n\".strip].inspect", .expected = .{ .str = "[3, 2, \"nil\", \"a b\"]" } },
         // Each keyword means what its other spelling does
         .{ .src = "r = arc(center: [0, 0], radius: 5, start: 0, sweep: 90).length - arc(center: [0, 0], r: 5, start: 0, sweep: 90).length", .expected = .{ .num = 0 } },
         .{ .src = "r = regular_polygon(6, d: 10).area - regular_polygon(6, r: 5).area", .expected = .{ .num = 0 } },
@@ -2105,10 +2105,10 @@ test "Stdlib: the class methods no script had called answer as documented" {
         .{ .src = "r = { a: 1, b: 2 }.merge({ b: 3, c: 4 }).inspect", .expected = .{ .str = "{a: 1, b: 3, c: 4}" } },
         .{ .src = "r = { \"a\" => 1 }.symbolize_keys.inspect + \" \" + { a: 1 }.stringify_keys.inspect", .expected = .{ .str = "{a: 1} {\"a\" => 1}" } },
         // String, Boolean, Number, Range, Object
-        .{ .src = "r = [\"hello\".starts_with?(\"he\"), \"hello\".starts_with?(\"lo\"), \"hello\".ends_with?(\"lo\"), \"hello\".ends_with?(\"\")].inspect", .expected = .{ .str = "[true, false, true, true]" } },
+        .{ .src = "r = [\"hello\".start_with?(\"he\"), \"hello\".start_with?(\"lo\"), \"hello\".end_with?(\"lo\"), \"hello\".end_with?(\"\")].inspect", .expected = .{ .str = "[true, false, true, true]" } },
         .{ .src = "r = true.invert == false && false.invert == true", .expected = .{ .boolean = true } },
         .{ .src = "r = Number::INFINITY.infinite? && !1.infinite?", .expected = .{ .boolean = true } },
-        .{ .src = "r = (1..5).cover?(3) && !(1...5).cover?(5)", .expected = .{ .boolean = true } },
+        .{ .src = "r = (1..5).include?(3) && !(1...5).include?(5)", .expected = .{ .boolean = true } },
         .{ .src = "r = 5.into { |x| x * 2 }", .expected = .{ .num = 10 } },
         // Math
         .{ .src = "r = [Math.cos(0), Math.acos(1), Math.atan2(0, -1), Math.floor(1.7), Math.ceil(1.2), Math.log2(8), Math.log10(1000)]", .expected = .{ .nums = &.{ 1, 0, std.math.pi, 1, 2, 3, 3 } } },

@@ -1,6 +1,6 @@
 //! The String class's methods (`methods`): `length`, case changes, `split`, `chars`,
 //! `replace`, `reverse`, padding (`rjust`, `ljust`), conversions such as `to_f` and
-//! `to_sym`, `trim` (`strip`) and substring, prefix and suffix tests. Each returns a new
+//! `to_sym`, `strip` and substring, prefix and suffix tests. Each returns a new
 //! String, as Strings are immutable values.
 
 const std = @import("std");
@@ -10,7 +10,7 @@ const HandleScope = @import("../../vm/scope.zig").HandleScope;
 const common = @import("common.zig");
 const limits = @import("../../core/limits.zig");
 
-/// What trim, lstrip and rstrip take off: spaces, tabs and line ends.
+/// What strip, lstrip and rstrip take off: spaces, tabs and line ends.
 const WHITESPACE = " \t\r\n";
 
 /// String.new(text = "") -> the text (Strings are immutable values)
@@ -285,8 +285,8 @@ fn skipDigits(text: []const u8, i: *usize) usize {
     return i.* - start;
 }
 
-/// String#trim
-pub fn stringTrim(vm: *VM, str: *value.ObjString) !value.Value {
+/// String#strip: the spaces, tabs and line ends taken off both ends.
+pub fn stringStrip(vm: *VM, str: *value.ObjString) !value.Value {
     const trimmed = std.mem.trim(u8, str.chars, WHITESPACE);
     return try vm.allocateString(trimmed);
 }
@@ -301,13 +301,13 @@ pub fn stringRstrip(vm: *VM, str: *value.ObjString) !value.Value {
     return try vm.allocateString(std.mem.trimEnd(u8, str.chars, WHITESPACE));
 }
 
-/// String#starts_with?(prefix)
+/// String#start_with?(prefix)
 pub fn stringStartsWith(vm: *VM, str: *value.ObjString, prefix_obj: *value.ObjString) !value.Value {
     _ = vm;
     return value.Value.initBool(std.mem.startsWith(u8, str.chars, prefix_obj.chars));
 }
 
-/// String#ends_with?(suffix)
+/// String#end_with?(suffix)
 pub fn stringEndsWith(vm: *VM, str: *value.ObjString, suffix_obj: *value.ObjString) !value.Value {
     _ = vm;
     return value.Value.initBool(std.mem.endsWith(u8, str.chars, suffix_obj.chars));
@@ -346,11 +346,8 @@ pub const methods = [_]common.MethodDef{
     .{ .name = "replace", .func = common.wrapMethod(stringReplace) },
     .{ .name = "to_f", .func = common.wrapMethod(stringToF) },
     .{ .name = "to_i", .func = common.wrapMethod(stringToI) },
-    .{ .name = "trim", .func = common.wrapMethod(stringTrim) },
-    .{ .name = "strip", .func = common.wrapMethod(stringTrim) },
-    .{ .name = "starts_with?", .func = common.wrapMethod(stringStartsWith) },
+    .{ .name = "strip", .func = common.wrapMethod(stringStrip) },
     .{ .name = "start_with?", .func = common.wrapMethod(stringStartsWith) },
-    .{ .name = "ends_with?", .func = common.wrapMethod(stringEndsWith) },
     .{ .name = "end_with?", .func = common.wrapMethod(stringEndsWith) },
     .{ .name = "to_sym", .func = common.wrapMethod(stringToSym) },
     .{ .name = "to_s", .func = common.wrapMethod(stringToS) },

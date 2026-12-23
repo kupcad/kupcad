@@ -62,7 +62,7 @@ pub fn rangeCount(vm: *VM, r: *value.ObjRange, block: ?*value.ObjClosure) !value
     return iteration.countWhere(vm, spanOf(r), b, "Range#count");
 }
 
-/// Range#include?(x) / #cover?(x): whether x lies between its ends (ObjRange.covers), as
+/// Range#include?(x): whether x lies between its ends (ObjRange.covers), as
 /// `case`/`when` matches it.
 pub fn rangeInclude(vm: *VM, r: *value.ObjRange, x: value.Value) !value.Value {
     _ = vm;
@@ -187,7 +187,6 @@ pub const methods = [_]common.MethodDef{
     .{ .name = "length", .func = common.wrapMethod(rangeSize) },
     .{ .name = "count", .func = common.wrapMethod(rangeCount) },
     .{ .name = "include?", .func = common.wrapMethod(rangeInclude) },
-    .{ .name = "cover?", .func = common.wrapMethod(rangeInclude) },
     .{ .name = "first", .func = common.wrapMethod(rangeFirst) },
     .{ .name = "last", .func = common.wrapMethod(rangeLast) },
     .{ .name = "step", .func = common.wrapMethod(rangeStep) },
