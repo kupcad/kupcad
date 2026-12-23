@@ -1428,16 +1428,22 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   legal edge) as a turn and a bit, and its extrusion was not manifold (2026-11-22, audit).
 - Revolve builds in one step from exact periodic surfaces, split at the seam per D7; a
   partial angle adds two planar end faces; a full turn is closed by exact face matching,
-  never by stepping around the circle (S p.142, 758). The angle is read by what it opens
-  at the profile's largest radius, a length: a turn short of the full one by no more than
-  the zone there is the full one, and a wedge no thicker there than the intersection
-  tolerance is refused (`below_feature_size`); against the parametric tolerance as
-  radians, a turn 8e-6 short at a radius of 100, a gap 8e-4 wide, was closed, and a wedge
-  8e-3 thick at 1000 was no angle (2026-11-22, audit). Each of revolve's decisions at the
-  zone is a verdict (D27): a point on the axis (a pole, an apex; a circle's centre, a
-  sphere), a line's ends level along the axis (a plane) or in their distance from it (a
-  cylinder), a turn the full one, and the wedge at the intersection tolerance, each at its
-  limit to rounding refused `at_tolerance` (`ProfileFrame.decided`, `level`, `Turn.of`).
+  never by stepping around the circle (S p.142, 758). The angle is read by what it opens,
+  a length: a turn short of the full one by no more than the zone at the profile's
+  largest radius is the full one, and a partial turn whose caps come within the
+  intersection tolerance of each other at the profile's smallest radius off the axis is
+  refused (`below_feature_size`), their gap the chord across the turn or its shortfall,
+  whichever is less, there: one rule for a wedge near 0 and a slot near 2π (find ky's
+  review); against the parametric tolerance as radians, a turn 8e-6 short at a radius of
+  100, a gap 8e-4 wide, was closed, and a wedge 8e-3 thick at 1000 was no angle
+  (2026-11-22, audit). A partial turn's caps are decided as one set, one item per end
+  holding two points of every face at its largest radius (`capFrame`, `capHolds`), linked
+  by holding each other's points within the zone and by the angle, never by a key or an
+  origin alone (find ky). Each of revolve's decisions at the zone is a verdict (D27): a
+  point on the axis (a pole, an apex; a circle's centre, a sphere), a line's ends level
+  along the axis (a plane) or in their distance from it (a cylinder), a turn the full one,
+  and the caps' gap at the intersection tolerance, each at its limit to rounding refused
+  `at_tolerance` (`ProfileFrame.decided`, `level`, `Turn.of`).
   By the plain comparisons a rectangle's side 1e-5 from the axis swept a pole in place
   and a hole 2e-5 across moved 3e5 out whole (the audit of tolerance semantics,
   2026-12-10). The profile's reach along the radius, least (on the axis's side) and
@@ -1805,8 +1811,8 @@ and far out, and made mirrored in x and turned. The overlap rules' face pairs re
 same run: where a face's boundary meets another face's plane (`planar_faces.crossings`,
 the owner) a run of arcs across smooth vertices bounding the face is one edge between
 its real vertices, asked once from its first edge (`Smooth.run`, as `overlap.nearest`
-takes it; a face split at a smooth vertex, a partial revolution's plane at its middle
-split, has a corner there, `runOn`), its real ends on the plane by `onPlaneOf` and the run's range
+takes it; a face split at a smooth vertex has a corner there, `runOn`, though no
+producer makes such a face since a revolution's planes are whole, kk and kx), its real ends on the plane by `onPlaneOf` and the run's range
 lying in it or crossing it by `curvePlane`, a curve with an end on the plane asked for
 its other crossings too (a circle meets a plane twice; a root within the reach's step of
 that end is the end's); a whole circle, which has no real vertex, is one closed curve,
@@ -1826,7 +1832,16 @@ them was the halves' boundary and the rim vertex at a split their corner: the ov
 rules asked that vertex onto a box's face across the rim and refused it `at_tolerance`,
 and claimed a chord along the line for both halves, where the profile turned 0.3 met the
 face alike everywhere (the revolve review of find kk; Leo 2026-12-16, A2, a freeze
-exception of kk's class). A partial turn's planes keep their split at its middle for now.
+exception of kk's class). A partial turn past a half turn is split at its middle for its
+curved faces alone (each within a full turn's halves, D7): its planes are one face across
+the split by the same owner, a loop of the two lines at the turn's ends and each circle's
+two arcs joined at the middle's smooth vertices (as OCCT's revolution makes one face per
+swept edge whatever the angle). Split there, the rim vertex at the middle was a corner of
+either sector (`planar_faces.runOn` reads a run of arcs only where one face holds it all):
+across a box's face it took the crossings beside it into its reach (met nothing where the
+full turn met a chord each cap), and at the intersection tolerance it was refused
+`at_tolerance` where the turn put aside was not (find kx, the M5 entry gate's middle split
+probe; Leo's A2 rule).
 A profile touching the axis at a point (a vertex on it, as `ProfileFrame.decided` reads
 one, none of whose edges lies along it) turned fully touches itself there, a cone's apex
 or a sphere's pole in the whole disc's centre, which records no vertex there: refused

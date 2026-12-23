@@ -374,19 +374,27 @@ pub fn planeKey(plane: surfaces.Plane, at: Vec3) Vec3 {
 /// fuzzer's find of 2026-11-13: an edge 0.0039 off the plane its face was given).
 pub fn samePlane(a: surfaces.Plane, b: surfaces.Plane, at: Vec3, tol: Tolerance) [3]Comparison {
     const scale = magnitude(&.{ a.frame.origin, b.frame.origin, at });
+    // All three are kept guards, which no construction puts at its band alone: the
+    // origin since 2026-12-09, the angle and the key since find ky (Leo, 2026-12-22).
+    // Faces asking with their corners are decided as a set (a polyhedron's, a hull's, an
+    // extrusion's sides, a partial turn's caps), linked by `planeHolds` and the angle,
+    // with no key or origin; a plane still asked one at a time (an extrusion's cap, a
+    // revolution's sector, a primitive's face, a box's with its corners) is parallel to a
+    // kept one exactly by its construction, where its origin's height is the keys'
+    // distance and the angle is 0, or apart from it by the angle. A partial turn's caps,
+    // asked one at a time, were one record by the angle alone when the interner's key
+    // point lay on the axis (a turn within 0.0141 rad of 0, π or 2π, their edges 0.02 off
+    // it at a radius of 2 refused: find ky), and decided by the key alone when it lay off
+    // it, measured from whichever face came first (two faces near a half turn refused
+    // `at_tolerance` listed one way and made the other: find ky's review). Kept for a
+    // caller to come, plain D27
+    // comparisons on their fixed limits: canonical_test.zig's "a plane whose origin
+    // alone…", "… whose angle alone…" and "… whose key alone…" hold their bands, and
+    // source_test.zig's "Guards" lists every caller with why it reaches them alone nowhere
+    // (`GUARD_CALLERS`).
     return .{
         Comparison.angle(oneMinusAbsCos(a.frame.z, b.frame.z), tol.angle),
         Comparison.distance(vec.distance(planeKey(a, at), planeKey(b, at)), tol.zone, scale),
-        // `b`'s origin on `a`: a kept guard, which no construction puts at its band alone
-        // (2026-12-09). Faces asking with their corners are decided as a set, linked by
-        // `planeHolds`, which has no origin; a plane still asked one at a time (a cap, a
-        // revolution's sector, a primitive's face) is apart from the kept one by the angle,
-        // parallel to it, where its origin's height is the keys' distance and the key is at
-        // the band with it, or through the revolution's axis that holds the kept one's
-        // origin and its own, at height 0. Kept for a caller to come (Leo, 2026-12-09), a
-        // plain D27 comparison on its fixed limit: canonical_test.zig's "a plane whose
-        // origin alone is the zone…" holds its band, and source_test.zig's "Guards" lists
-        // every caller with why it reaches the origin alone nowhere (`GUARD_CALLERS`).
         Comparison.distance(@abs(a.height(b.frame.origin)), tol.zone, scale),
     };
 }

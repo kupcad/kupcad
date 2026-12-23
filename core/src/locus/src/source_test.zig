@@ -93,12 +93,13 @@ const ELSE_ARMS = [_]struct { path: []const u8, subject: []const u8, reason: []c
     .{ .path = "sketch/boolean.zig", .subject = "sheet.geometry.curve(e.curve)", .reason = "`inputEdge`: a sketch's edges are lines and arcs; any other is refused (not_implemented)" },
 };
 
-/// The kept guards (Leo, 2026-12-09): `canonical.sameLine`'s key and
-/// `canonical.samePlane`'s origin, which no construction puts at their band alone since the
-/// interner's set calls (geometry/canonical.zig says why at each), kept as plain D27
-/// comparisons for a caller to come and held by cases of their own
-/// (geometry/canonical_test.zig): the functions that ask them, found by their calls through
-/// `canonical.`, the name every file imports it by.
+/// The kept guards (Leo, 2026-12-09; 2026-12-22, find ky): `canonical.sameLine`'s key and
+/// `canonical.samePlane`'s origin, angle and key, which no construction puts at their band
+/// alone since the interner's set calls, a partial turn's caps among them
+/// (geometry/canonical.zig says why at each), kept as plain D27 comparisons for a caller
+/// to come and held by cases of their own (geometry/canonical_test.zig): the functions
+/// that ask them, found by their calls through `canonical.`, the name every file imports
+/// it by.
 const GUARDED = [_][]const u8{ "sameLine", "samePlane" };
 /// Every call of a `GUARDED` function outside canonical.zig and the tests, one entry each,
 /// with why it puts the kept guard at its band alone nowhere. A new call is listed once a
@@ -106,7 +107,7 @@ const GUARDED = [_][]const u8{ "sameLine", "samePlane" };
 /// it, or once it is shown never to reach it alone.
 const GUARD_CALLERS = [_]struct { path: []const u8, callee: []const u8, reason: []const u8 }{
     .{ .path = "spatial/intern.zig", .callee = "sameLine", .reason = "`Interner.line`, a line asked one at a time: the primitives' (none near another) and the hull's edges, never parallel within the zone of a kept line; what a construction knows together goes through `lineSet`, linked by `holdsPiece`, which has no key" },
-    .{ .path = "spatial/intern.zig", .callee = "samePlane", .reason = "`Interner.plane`, a plane asked one at a time (a cap, a revolution's sector, a primitive's face): apart from the kept one by the angle, parallel to it, its origin's height the keys' distance, or through the revolution's axis holding both origins; faces asking with corners go through `planeSet`, linked by `planeHolds`" },
+    .{ .path = "spatial/intern.zig", .callee = "samePlane", .reason = "`Interner.plane`, a plane asked one at a time: an extrusion's cap, a revolution's sector, a primitive's face, a box's face with its corners, each parallel to a kept plane exactly by its construction (its origin's height the keys' distance, the angle 0) or apart from it by the angle; faces asking with corners (a polyhedron's, a hull's, an extrusion's sides, a partial turn's caps since find ky's review) go through `planeSet`, linked by `planeHolds` and the angle" },
     .{ .path = "construct/hull.zig", .callee = "sameLine", .reason = "`straightThrough`: a point against its neighbours' line, the key measured from the neighbour both lines pass through" },
 };
 
@@ -1012,7 +1013,7 @@ fn checkGuardCalls(path: []const u8, source: []const u8) !void {
             } else false;
             if (!listed) {
                 const line = std.mem.count(u8, code[0..i], "\n") + 1;
-                std.debug.print("src/{s}:{d} calls canonical.{s}, whose kept guard (sameLine's key, samePlane's origin) no construction reaches alone: add a band case reaching it from this caller (boolean/band_test.zig), or show it cannot, and list the call in GUARD_CALLERS with why\n", .{ path, line, callee });
+                std.debug.print("src/{s}:{d} calls canonical.{s}, whose kept guards (sameLine's key, samePlane's origin, angle and key) no construction reaches alone: add a band case reaching it from this caller (boolean/band_test.zig), or show it cannot, and list the call in GUARD_CALLERS with why\n", .{ path, line, callee });
                 violations += 1;
             }
         }

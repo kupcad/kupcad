@@ -25,6 +25,7 @@ const test_renumber = @import("test_renumber.zig");
 const test_reorder = @import("test_reorder.zig");
 const sketch_boolean = @import("sketch/boolean.zig");
 const sweep = @import("construct/sweep.zig");
+const mass = @import("measure/mass.zig");
 const solid_query = struct {
     const FaceIndex = @import("query/index.zig").FaceIndex;
     const raycast = @import("query/raycast.zig");
@@ -42,6 +43,7 @@ const Diagnostics = diagnostics.Diagnostics;
 const MOVES = test_moves.AFFINES;
 const solid_boolean = struct {
     const pipeline = @import("boolean/pipeline.zig");
+    const pave = @import("boolean/pave.zig");
     const trim = @import("boolean/trim.zig");
     const tests = @import("boolean/pipeline_test.zig");
     const step_corpus = @import("boolean/step_corpus.zig");
@@ -2100,23 +2102,21 @@ const JG_REACH: f64 = 1;
 
 /// Find jj (the locus session on 66ff8931, run 83393), as the chain fuzzer drew it: a sheet
 /// of the two rings `JJ_RINGS` grown `JJ_GROW` with bevels (miter `JJ_MITER`), then hulled.
-/// The grown sheet's arc about (3, 3) ends at its vertex `JJ_VERTEX`, which the weld put
-/// 8.906e-6 inside the circle; the bevel's end `JJ_BEVEL` after it lies 4.571e-6 above that
-/// vertex along the arc's end direction and 4.335e-6 under the circle's point there,
-/// `JJ_END`. The hull ended the arc at the vertex, then ran to the bevel's end: a right turn
-/// of 10.4°, not convex. Its area is `JJ_AREA`, its corner the arc's own end.
+/// The grown sheet's arc about (3, 3) ended at its vertex (0, 5.00002), which the weld put
+/// 8.906e-6 inside the circle; the bevel's end after it lay 4.571e-6 above that vertex
+/// along the arc's end direction and 4.335e-6 under the circle's point there. The hull
+/// ended the arc at the vertex, then ran to the bevel's end: a right turn of 10.4°, not
+/// convex; fixed, its corner the arc's own end. Since find ky's review the sheet grown
+/// `JJ_GROW` is refused at the tolerance: an edge of it 2.9e-18 longer than the minimum
+/// feature size (the checker's edge-length rule, a verdict, D27). The hull is taken of the
+/// rings grown `JJ_NEAR_GROW`, clear of that band.
 const JJ_RINGS = [_][]const IgPoint{
     &.{ .{ .p = .{ 2, 5 } }, .{ .p = .{ 0, 5 }, .bulge = -1 }, .{ .p = .{ 5, 6 } }, .{ .p = .{ 0, 5 } }, .{ .p = .{ 2, 0 } } },
     &.{ .{ .p = .{ 2, 0 } }, .{ .p = .{ 3, 2 }, .bulge = -0.5, .ccw = true }, .{ .p = .{ 4, 2 }, .bulge = -0.5, .ccw = true }, .{ .p = .{ 0, 3 } }, .{ .p = .{ 2, 4 }, .bulge = -1 } },
 };
 const JJ_GROW: f64 = 2e-5;
+const JJ_NEAR_GROW: f64 = 2.1e-5;
 const JJ_MITER: f64 = 1e15;
-const JJ_VERTEX: Vec2 = .{ 0, 5.00002 };
-const JJ_BEVEL: Vec2 = .{ -1.760526985219e-5, 5.000001833095199 };
-const JJ_END: Vec2 = .{ -7.41018190231e-6, 5.00002494017067 };
-const JJ_AREA: f64 = 23.491391507952727;
-/// How near the hull's corner lies to `JJ_END`: the rounding of a point at 5.
-const JJ_CORNER_CLOSE: f64 = 1e-12;
 /// Find jk (the locus session), as the chain fuzzer drew it: the ring `JK_RING` grown
 /// `JK_GROW` with mitres limited to `JK_MITER` (bevels), then hulled. The grown sheet's
 /// corner `JK_CORNER` lies 2.084e-6 outside the circle of the arc about `JK_CENTRE` and
@@ -2409,6 +2409,58 @@ const KG_TIP_CASES = [_]struct { x_scale: f64, shift: vec.Vec3, refused: [3]?dia
     .{ .x_scale = 3.5, .shift = .{ -3e-5, 0, 0 }, .refused = .{ .sliver_face, .sliver_face, null } },
     .{ .x_scale = 3, .shift = .{ -4e-5, 0, 0 }, .refused = .{ null, null, null } },
 };
+/// The folded merged loops probe (the M5 entry gate, 2026-12-22): how kg's hull is
+/// reshaped about its corner before the moves (`kgShapedOperands`): sheared in plan (y by
+/// x, or x by y), turned about z, or tilted about x or y.
+const KgShape = enum { shear_y, shear_x, turn, tilt_x, tilt_y };
+/// The probe's kg tips beyond `KG_TIP_CASES`' one shape: the hull scaled `x_scale` in x,
+/// shifted `shift` and reshaped `shape` by `by` (the shear's factor, or the angle in rad)
+/// about its corner, each operation's outcome in place (null for made). Each has chords
+/// across the tip read by `pave.Filler.ringHolds`, its merged vertices off the face's
+/// own edges.
+const KG_SHAPED_TIPS = [_]struct { shape: KgShape, by: f64, x_scale: f64, shift: vec.Vec3, refused: [3]?diagnostics.Code }{
+    .{ .shape = .shear_y, .by = -0.6, .x_scale = 1.5, .shift = .{ -1e-5, -1e-5, 0 }, .refused = .{ null, null, null } },
+    .{ .shape = .shear_x, .by = -0.3, .x_scale = 3, .shift = .{ -3e-5, 0, 0 }, .refused = .{ .sliver_face, .sliver_face, null } },
+    .{ .shape = .turn, .by = -0.6, .x_scale = 2.5, .shift = .{ -1e-5, 0, 0 }, .refused = .{ null, null, .pinched } },
+    .{ .shape = .turn, .by = -0.3, .x_scale = 4, .shift = .{ -3e-5, -1e-5, 0 }, .refused = .{ .sliver_face, null, .pinched } },
+    .{ .shape = .tilt_x, .by = 0.15, .x_scale = 2, .shift = .{ -3e-5, 1e-5, 0 }, .refused = .{ null, null, null } },
+    .{ .shape = .tilt_y, .by = 0.3, .x_scale = 2.5, .shift = .{ 0, 1e-5, 0 }, .refused = .{ .sliver_face, .sliver_face, .sliver_face } },
+    .{ .shape = .shear_y, .by = 0.6, .x_scale = 2, .shift = .{ -1e-5, -1e-5, 0 }, .refused = .{ .at_tolerance, .at_tolerance, .at_tolerance } },
+    .{ .shape = .tilt_y, .by = -0.15, .x_scale = 2.5, .shift = .{ -3e-5, 1e-5, 0 }, .refused = .{ .below_feature_size, .below_feature_size, .below_feature_size } },
+};
+/// A block of a face's merged loops in the face's plane (`mergedFold`): its merged
+/// vertices and their points.
+const MergedBlock = struct { ends: [2]u32, at: [2]Vec2 };
+/// The runs of the paves `expectLoopsUnfolded` checks the loops of: either way round and
+/// renumbered by each of `KA_RENUMBER_SEEDS`.
+const LOOP_RUNS = 2 + KA_RENUMBER_SEEDS.len;
+const FOLD_PLATE_SIDE: f64 = 2;
+const FoldTip = struct { tilt: f64, skew: f64, depth: f64, chord: f64, thick: f64, lift: f64, yaw: f64 };
+/// The probe's oblique tips (`foldTipOperands`): a wedge's face in the plane x = 0, its tip
+/// pointing into a plate through that plane, the plate's side y = `FOLD_PLATE_SIDE`
+/// crossing the tip on a chord `chord` long. The tip's axis is tilted `tilt` (rad) from
+/// -y toward +z, so the chord crosses it obliquely, and its two edges leave the axis at
+/// (1 ± `skew`) times the half-angle the chord sets; the tip lies `depth` along its axis
+/// past the plate's side. The plate is `thick` thick, its middle `lift` above the chord's,
+/// so each of the chord's ends (the tip's edges crossing the side) lies within the merged
+/// vertices' reach (2e-5) of a corner edge of the plate along the side: from on it to
+/// 1.75e-5 from it. The wedge is turned `yaw` about the line x = 0, y = `FOLD_PLATE_SIDE`
+/// (its face off the plate's normal). At a tilt of 1.25 the tip is 0.32 of the chord wide
+/// across: a chord longer than the intersection tolerance across a tip narrower than
+/// twice the merged vertices' reach. The cases at a tilt of 0 are controls, crossed
+/// straight across. Each operation's outcome in place (null for made). The tip's
+/// half-angle is found for the chord (`foldTipOperands`), each edge's tilt kept under a
+/// right angle (`foldTipLimit`).
+const FOLD_TIPS = [_]struct { tip: FoldTip, refused: [3]?diagnostics.Code }{
+    .{ .tip = .{ .tilt = 1.25, .skew = 0, .depth = 1e-3, .chord = 7.5e-5, .thick = 6e-5, .lift = 0, .yaw = 0 }, .refused = .{ null, .sliver_face, null } },
+    .{ .tip = .{ .tilt = 1.25, .skew = 0.6, .depth = 1e-3, .chord = 8.5e-5, .thick = 6e-5, .lift = 0, .yaw = 0.3 }, .refused = .{ null, null, null } },
+    .{ .tip = .{ .tilt = 1, .skew = 0, .depth = 1e-3, .chord = 4.2e-5, .thick = 4.2e-5, .lift = 0, .yaw = 0.3 }, .refused = .{ null, .sliver_face, .sliver_face } },
+    .{ .tip = .{ .tilt = 1, .skew = 0.6, .depth = 1e-3, .chord = 4.7e-5, .thick = 4.2e-5, .lift = 0, .yaw = 0 }, .refused = .{ null, .sliver_face, null } },
+    .{ .tip = .{ .tilt = 0.5, .skew = 0, .depth = 1e-4, .chord = 3.7e-5, .thick = 4.2e-5, .lift = -1e-5, .yaw = 0.3 }, .refused = .{ null, null, null } },
+    .{ .tip = .{ .tilt = 0.5, .skew = 0, .depth = 1e-4, .chord = 2.7e-5, .thick = 4.2e-5, .lift = -1e-5, .yaw = 0.3 }, .refused = .{ .sliver_face, .sliver_face, .sliver_face } },
+    .{ .tip = .{ .tilt = 0, .skew = 0, .depth = 1e-3, .chord = 2.7e-5, .thick = 4.2e-5, .lift = -1e-5, .yaw = 0.3 }, .refused = .{ .below_feature_size, .below_feature_size, .below_feature_size } },
+    .{ .tip = .{ .tilt = 0, .skew = 0.6, .depth = 1e-4, .chord = 3.5e-5, .thick = 6e-5, .lift = -5e-6, .yaw = 0.3 }, .refused = .{ .below_feature_size, .below_feature_size, .below_feature_size } },
+};
 
 /// Find kj (the locus_solids session on 0a049116, run 191684), as the solids fuzzer drew
 /// it, at the zone of 1e-5: ((A ∪ W) ∪ H) with D. A, the box `KJ_A` moved `KJ_A_MOVE`
@@ -2450,6 +2502,56 @@ const KJ_CASES = [_]struct { shift: vec.Vec3, union_refused: ?diagnostics.Code }
     .{ .shift = .{ -3e-5, 0, 0 }, .union_refused = .edge_too_short },
     .{ .shift = .{ 0, 0, 1e-5 }, .union_refused = .edge_too_short },
 };
+/// Find kj's knife window probe (the M5 entry gate, `kjKnife`): a prism extruded 1 in z
+/// from a sheet whose outline runs from (1, 0) to its tip at the origin, on to a corner
+/// `d` from the tip `KJ_KNIFE_ANGLE` rad below the x axis, straight down to y = -0.5 and
+/// back by (1, -0.5). Its two sides through the tip are a knife pair
+/// (`pave.Filler.knifePair`: facing apart, `KJ_KNIFE_ANGLE` apart, within the angular
+/// tolerance) meeting along the tip's edge, the lower one ending at the corner's edge. A
+/// box's top edge runs along the lower side's bottom line from `KJ_KNIFE_SPAN[0]` to
+/// `KJ_KNIFE_SPAN[1]` (from before the tip to deep inside the prism, its end clear of
+/// every face), `KJ_KNIFE_LIFT` over the prism's bottom, the box outside the lower side.
+/// The knife's span along that line can end at the corner (`pave.Filler.feetIn` cutting
+/// at the side's end), `d` off the meeting edge.
+const KJ_KNIFE_ANGLE: f64 = 1e-2;
+const KJ_KNIFE_SPAN = [2]f64{ -0.5, 0.5 };
+const KJ_KNIFE_LIFT: f64 = 5e-6;
+/// What a knife probe's corner comes to (`KJ_KNIFE_CASES`): the sheet keeps no vertex at
+/// the tip (the knife there thinner than the zone, the corner the tip); the extrusion
+/// refused (`below_feature_size`, by the overlap rules its producer runs); the boolean
+/// refused by the operand's minimum feature size, naming the corner
+/// (`pipeline.featureSize`); or by the knife check, its span ending where the box's edge
+/// leaves the reach of the upper side's plane, before the corner
+/// (`pave.Filler.knifeBlocks`).
+const KjKnife = enum { tip_dropped, sweep_refused, corner_refused, span_refused };
+/// The corners' distances from the tip and what each comes to, with every operation's
+/// outcome in every frame (null for made; none where the extrusion refuses, no operands).
+/// The corner lies `d`·sin(`KJ_KNIFE_ANGLE`) from the upper side's plane. From the
+/// intersection tolerance (2e-5) to the merged reach with a gap of the zone (3e-5), and
+/// out to 1e-3, 1e-5 from it, the knife is thinner than the zone at the corner and the
+/// sheet drops the tip. At 1.5e-3 and 2e-3 (1.5e-5 and 2e-5 from the plane) the extrusion
+/// refuses; at 3e-3 and 3.5e-3 (3e-5 and 3.5e-5) it builds the corner, within twice the
+/// tolerance of the plane, and the boolean refuses it; past that the knife check refuses
+/// the span. 1e-3 and 2e-3 lie 1.7e-5 (relative) under the zone and the tolerance from
+/// the plane (9.99983e-6, 1.99997e-5): their pins stand on that side of each limit, and
+/// M5's rule for clusters under the zone (refused, not merged; MILESTONES) would turn
+/// `tip_dropped`'s made results into refusals.
+const KJ_KNIFE_CASES = [_]struct { d: f64, is: KjKnife, refused: ?[3]?diagnostics.Code }{
+    .{ .d = 2e-5, .is = .tip_dropped, .refused = .{ null, null, null } },
+    .{ .d = 2.5e-5, .is = .tip_dropped, .refused = .{ null, null, null } },
+    .{ .d = 3e-5, .is = .tip_dropped, .refused = .{ null, null, null } },
+    .{ .d = 1e-3, .is = .tip_dropped, .refused = .{ null, null, null } },
+    .{ .d = 1.5e-3, .is = .sweep_refused, .refused = null },
+    .{ .d = 2e-3, .is = .sweep_refused, .refused = null },
+    .{ .d = 3e-3, .is = .corner_refused, .refused = .{ .below_feature_size, .below_feature_size, .below_feature_size } },
+    .{ .d = 3.5e-3, .is = .corner_refused, .refused = .{ .below_feature_size, .below_feature_size, .below_feature_size } },
+    .{ .d = 4.5e-3, .is = .span_refused, .refused = .{ .below_feature_size, .below_feature_size, .below_feature_size } },
+    .{ .d = 1e-2, .is = .span_refused, .refused = .{ .below_feature_size, .below_feature_size, .below_feature_size } },
+};
+/// How near a knife probe's vertex lies to where it is built, and its refusal's distance
+/// to the one worked out, in every frame: past the far frames' rounding, far under the
+/// zone.
+const KJ_KNIFE_NEAR: f64 = 1e-8;
 /// Find kk (the locus session on d31792c1, run 14405): a sheet of two rings, the first's
 /// edge from (2, 3) to (2, 0) an arc of bulge 1 clockwise (`kkEdge`), grown `KK_GROW` with
 /// bevels (miter limit `KK_GROW_LIMIT`), shrunk `KK_SHRINK` with round joins (limit
@@ -2593,6 +2695,29 @@ const KK_RING_TURNS = [_]f64{ 0, std.math.pi, 1e-9, 0.3, std.math.pi / 2.0 };
 const KK_RING_GAPS = [_]f64{ 1, -0.5, 0.5, 1.5, 3 };
 const KK_LINE_BOX: vec.Vec3 = .{ 0.6, 1, 3 };
 const KK_LINE_X: f64 = 1.2;
+/// The middle split probe (the M5 entry gate, from find kk's review, A2): `KK_RING_SQUARE`
+/// stood up in the xz plane, turned about the axis from its place by an angle, then
+/// revolved by each of `KK_PARTIAL_TURNS` (`kkPartialRing`). Past a half turn a partial
+/// turn's planar sectors are split at its middle, half a turn on from its start: a turn
+/// from 0 has a vertex of its caps' rim at (-2, 0), where the rim's circle touches the
+/// plane x = -2. A box's face `KK_SIDE_BOX` in size lies on that plane's far side each of
+/// `KK_SPLIT_GAPS` intersection tolerances from it: clear within (0.5), just within, at
+/// and just past the tolerance by 1e-6 of it (2e-11: past the rounding at the model's size
+/// and within the fixed numbers' `largestBand`), clear past it (1.5) and across the rim
+/// (-0.5). The same turn from `KK_SPLIT_STARTS` puts the split 0.3 rad past the touching
+/// point or 0.15 before it (the shortest turn's end then 0.2 rad past it), and the full
+/// turn (`planeWhole`) has none: the caps' rim meets the face alike wherever the seam
+/// lies.
+const KK_PARTIAL_TURNS = [_]f64{ 1.1 * std.math.pi, 1.5 * std.math.pi, 1.9 * std.math.pi };
+const KK_SPLIT_GAPS = [_]f64{ 0.5, 1 - 1e-6, 1, 1 + 1e-6, 1.5, -0.5 };
+const KK_SPLIT_STARTS = [_]f64{ 0.3, -0.15 };
+/// Find kx's family (`kkPartialRing`): the ring `KK_RING_SQUARE` and the square
+/// `KK_DISC_SQUARE` with a side on the axis (its level lines sweep disc sectors, their
+/// corner on the axis), each turned by `KK_PARTIAL_TURNS` either way (`KK_SPLIT_SIGNS`),
+/// the middle split at the rim's touching point or `KK_SPLIT_STARTS` aside.
+const KK_DISC_SQUARE = [_]Vec2{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 1 }, .{ 0, 1 } };
+const KK_SPLIT_PROFILES = [_][]const Vec2{ &KK_RING_SQUARE, &KK_DISC_SQUARE };
+const KK_SPLIT_SIGNS = [_]f64{ 1, -1 };
 /// Profiles touching the axis at a point (`kkTouching`): a triangle whose inner side runs
 /// down to the axis at its bottom's inner end (a cone's apex there), and a square's corner
 /// cut by an arc about a centre on the axis down to the bottom's inner end (a sphere's
@@ -2606,11 +2731,22 @@ const KK_APEX_CASES = [_]struct { zones: f64, angle: f64, refused: ?diagnostics.
     .{ .zones = 0, .angle = std.math.pi / 2.0, .refused = null },
     .{ .zones = 0.99, .angle = std.math.pi / 2.0, .refused = null },
     .{ .zones = 1, .angle = std.math.pi / 2.0, .refused = .at_tolerance },
-    .{ .zones = 1.01, .angle = std.math.pi / 2.0, .refused = .edge_too_short },
+    // The apex 1.01e-5 off the axis, its caps a quarter turn apart there 1.43e-5 across
+    // (the chord): within the intersection tolerance (`Turn.of`, find ky's review), refused
+    // as that before its arc at the apex, as short, is made (`edge_too_short` before)
+    .{ .zones = 1.01, .angle = std.math.pi / 2.0, .refused = .below_feature_size },
+    .{ .zones = 1.3, .angle = std.math.pi / 2.0, .refused = .below_feature_size },
+    .{ .zones = 1.5, .angle = std.math.pi / 2.0, .refused = null },
     .{ .zones = 0, .angle = 1.5 * std.math.pi, .refused = null },
     .{ .zones = 0.99, .angle = 1.5 * std.math.pi, .refused = null },
     .{ .zones = 1, .angle = 1.5 * std.math.pi, .refused = .at_tolerance },
-    .{ .zones = 1.01, .angle = 1.5 * std.math.pi, .refused = null },
+    // The apex 1.01e-5 off the axis, its caps a quarter turn apart there 1.43e-5 across
+    // (the chord): within the intersection tolerance at the profile's smallest radius off
+    // the axis (`Turn.of`, find ky's review; Leo, 2026-12-22), made before; 1.3e-5 off,
+    // 1.84e-5 across, as near (by the arc, 2.04e-5, it was past); 1.5e-5 off, 2.12e-5
+    .{ .zones = 1.01, .angle = 1.5 * std.math.pi, .refused = .below_feature_size },
+    .{ .zones = 1.3, .angle = 1.5 * std.math.pi, .refused = .below_feature_size },
+    .{ .zones = 1.5, .angle = 1.5 * std.math.pi, .refused = null },
 };
 
 /// Find kc (the locus_overlay session on 69e5705e, run 191437): three inputs of rings of
@@ -2901,6 +3037,111 @@ const KW_CASES = [_]KwCase{
     .{ .nudge_x = -2e-5, .refused = .at_tolerance },
     .{ .nudge_x = -1.9e-5, .refused = null },
     .{ .nudge_x = -2.1e-5, .refused = null },
+};
+
+/// Find ky (the M5 entry gate's review): a partial turn's two caps, planes through the axis,
+/// were one record by the angle alone when the turn lay within the angular tolerance
+/// (0.0141 rad) of 0, π or 2π and the interner's keys lay on the axis (the profile's first
+/// vertex there), and the end cap's edges, 0.02 off the start cap's plane at a radius of 2,
+/// were refused `gap_too_large`. Its profiles, stood up in the xz plane (`kyRevolved`): the
+/// square `KK_DISC_SQUARE` with a side on the axis; a triangle with a side on the axis,
+/// listed from its top on the axis (the find's); a triangle touching the axis at its first
+/// vertex, a level line from it (a cone's apex); and the ring `KK_RING_SQUARE` (its caps
+/// apart by their keys before). Each reaches a radius of 2 (`KY_RADIUS`).
+const KY_PROFILES = [_][]const Vec2{
+    &KK_DISC_SQUARE,
+    &.{ .{ 0, 1 }, .{ 0, 0 }, .{ 2, 0 } },
+    &.{ .{ 0, 0 }, .{ 2, 0 }, .{ 1, 1 } },
+    &KK_RING_SQUARE,
+};
+const KY_RADIUS: f64 = 2;
+/// The turns' places (0, π and 2π) and their distances from them, in radians, either side
+/// (2π from below alone): within the angular tolerance's 0.0141 (the find's 0.01 and
+/// 0.0141), just past it, and down to 1e-4, whose caps are 2e-4 apart at the radius, past
+/// the intersection tolerance (from 0, the wedge past it; from 2π, the gap).
+const KY_PLACES = [_]f64{ 0, std.math.pi, 2 * std.math.pi };
+const KY_DISTANCES = [_]f64{ 0.01, 0.0141, 0.0142, 1e-3, 1e-4 };
+/// Turns off a half turn by the caps' distance at `KY_RADIUS`, in zones: within
+/// the zone the caps are one plane (two half-planes of it, back to back) and made; at it to
+/// rounding refused (`at_tolerance`); just past it two planes, made.
+const KY_HALF_CASES = [_]struct { zones: f64, refused: ?diagnostics.Code }{
+    .{ .zones = 0.4, .refused = null },
+    .{ .zones = 0.8, .refused = null },
+    .{ .zones = 1, .refused = .at_tolerance },
+    .{ .zones = 1.2, .refused = null },
+};
+
+/// The gap rule of find ky's review (`Turn.of`): a partial turn's caps, the chord across
+/// the turn or its shortfall, whichever is less, at the profile's smallest radius off the
+/// axis, for a wedge near 0 and a slot near 2π alike. The ring `KY_SLOT_RING` (1 to 2,
+/// its least radius under its largest), the disc `KY_SLOT_DISC` (a side on the axis, its
+/// least radius off the axis its largest, 2) and the lens `KY_SLOT_LENS` (a half disc of
+/// radius 0.5 about (2, 0) facing the axis, nearest it at 1.5 inside its arc, no vertex
+/// there: its wedge near 0 was made under the tolerance there, measured at 2 alone), each
+/// with its least radius.
+const KY_SLOT_RING = [_]primitives.OutlineEdge{ .{ .a = .{ 1, 0 }, .b = .{ 2, 0 } }, .{ .a = .{ 2, 0 }, .b = .{ 2, 1 } }, .{ .a = .{ 2, 1 }, .b = .{ 1, 1 } }, .{ .a = .{ 1, 1 }, .b = .{ 1, 0 } } };
+const KY_SLOT_DISC = [_]primitives.OutlineEdge{ .{ .a = .{ 0, 0 }, .b = .{ 2, 0 } }, .{ .a = .{ 2, 0 }, .b = .{ 2, 1 } }, .{ .a = .{ 2, 1 }, .b = .{ 0, 1 } }, .{ .a = .{ 0, 1 }, .b = .{ 0, 0 } } };
+const KY_SLOT_LENS = [_]primitives.OutlineEdge{ .{ .a = .{ 2, -0.5 }, .b = .{ 2, 0.5 } }, .{ .a = .{ 2, 0.5 }, .b = .{ 2, -0.5 }, .arc = .{ .c = .{ 2, 0 }, .r = 0.5, .ccw = true } } };
+const KY_SLOT_PROFILES = [_]struct { edges: []const primitives.OutlineEdge, least: f64 }{
+    .{ .edges = &KY_SLOT_RING, .least = 1 },
+    .{ .edges = &KY_SLOT_DISC, .least = 2 },
+    .{ .edges = &KY_SLOT_LENS, .least = 1.5 },
+};
+/// The gap at the least radius, in intersection tolerances, and what the revolve gives
+/// (null: made): within it below the feature size, at it to a nudge within D27's band at
+/// the tolerance, past it made. Clear of the zone a turn near 2π is the full one by (the
+/// disc's 0.5 of the tolerance at its reach).
+const KY_SLOT_CASES = [_]struct { tolerances: f64, nudge: f64 = 0, refused: ?diagnostics.Code }{
+    .{ .tolerances = 0.75, .refused = .below_feature_size },
+    .{ .tolerances = 0.9, .refused = .below_feature_size },
+    .{ .tolerances = 1, .nudge = -5e-15, .refused = .at_tolerance },
+    .{ .tolerances = 1, .refused = .at_tolerance },
+    .{ .tolerances = 1, .nudge = 5e-15, .refused = .at_tolerance },
+    .{ .tolerances = 1.1, .refused = null },
+    .{ .tolerances = 1.5, .refused = null },
+    .{ .tolerances = 3, .refused = null },
+};
+
+/// Two faces turned near a half turn (find ky's review): the squares `KY_PAIR_NEAR`
+/// (radius 0.5 to 1) and `KY_PAIR_FAR` (2 to 3), listed either way. Asked one at a time,
+/// the caps were decided by the interner's key alone, measured from its first point, a
+/// vertex of whichever face came first: far first, the turn π ± asin(zone / 2) refused
+/// `at_tolerance` in every frame, near first made. Decided as a set (`sweep.capHolds`), by
+/// the far face's reach (3): the height there in zones (`KY_PAIR_CASES`) and what the
+/// revolve gives either way round (null: made); and the find's turn (`KY_PAIR_FIND`, the
+/// height the zone at a radius of 2), made.
+const KY_PAIR_NEAR = [_]primitives.OutlineEdge{ .{ .a = .{ 0.5, 0 }, .b = .{ 1, 0 } }, .{ .a = .{ 1, 0 }, .b = .{ 1, 1 } }, .{ .a = .{ 1, 1 }, .b = .{ 0.5, 1 } }, .{ .a = .{ 0.5, 1 }, .b = .{ 0.5, 0 } } };
+const KY_PAIR_FAR = [_]primitives.OutlineEdge{ .{ .a = .{ 2, 0 }, .b = .{ 3, 0 } }, .{ .a = .{ 3, 0 }, .b = .{ 3, 1 } }, .{ .a = .{ 3, 1 }, .b = .{ 2, 1 } }, .{ .a = .{ 2, 1 }, .b = .{ 2, 0 } } };
+const KY_PAIR_REACH: f64 = 3;
+const KY_PAIR_FIND: f64 = 2;
+const KY_PAIR_CASES = [_]struct { zones: f64, nudge: f64 = 0, refused: ?diagnostics.Code }{
+    .{ .zones = 0.5, .refused = null },
+    .{ .zones = 1, .nudge = -5e-15, .refused = .at_tolerance },
+    .{ .zones = 1, .refused = .at_tolerance },
+    .{ .zones = 1, .nudge = 5e-15, .refused = .at_tolerance },
+    .{ .zones = 1.5, .refused = null },
+};
+
+/// The checker's edge-length rule as a verdict (find ky's review): an edge the minimum
+/// feature size (the intersection tolerance) long, by an extrusion of the unit square
+/// `KY_EDGE_SQUARE`, whose sides are its height long; the length in tolerances, a nudge
+/// within D27's band, and what the checker refuses (null: made; a height within it is
+/// refused as the argument first, `not_positive`). A turn's arc that short is refused
+/// before it is made, its caps as near (`Turn.of`); a rectangle that narrow is decided by
+/// the sketch's overlay before the checker, by its placement (kept upright, dropped as no
+/// area turned a quarter or a half), a find of its own.
+/// How far past the minimum feature size the box of the far-out case is high: past D27's
+/// band of its coordinates in place (64 ulps of 1, 1.4e-14), within it 3e5 out (3.7e-9).
+const KY_EDGE_HAIR: f64 = 1e-12;
+const KY_EDGE_SQUARE = [_]Vec2{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } };
+const KY_EDGE_CASES = [_]struct { tolerances: f64, nudge: f64 = 0, refused: ?diagnostics.Code }{
+    .{ .tolerances = 0.75, .refused = .edge_too_short },
+    .{ .tolerances = 0.9, .refused = .edge_too_short },
+    .{ .tolerances = 1, .nudge = -5e-15, .refused = .at_tolerance },
+    .{ .tolerances = 1, .refused = .at_tolerance },
+    .{ .tolerances = 1, .nudge = 5e-15, .refused = .at_tolerance },
+    .{ .tolerances = 1.5, .refused = null },
+    .{ .tolerances = 2, .refused = null },
 };
 
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
@@ -9847,39 +10088,35 @@ fn nearestVertex(body: *const Body, p: Vec2) f64 {
     return nearest;
 }
 
-test "Fuzz chains: an arc whose vertex the weld put inside its circle ends at its own end on the circle, so a bevel's end between them along the arc's end direction leaves the hull convex (find jj)" {
-    // The grown sheet's arc about (3, 3) ended at its vertex, 8.9e-6 inside the circle, and
-    // the bevel's end after it lay 4.6e-6 above that vertex along the arc's end direction,
-    // under the circle: the walk held the circle's height to the arc's end and took the
-    // bevel's end just past it, the outline ended the arc at the vertex, and the hull turned
-    // right there by 10.4°. The arc's own end is an element of the walk (`Walk.addEnds`):
-    // the hull's corner, the walk on from it to the bevel's end and the arc about
-    // (2.25, 3.5); the bevel's end is 9.3e-6 off the line between them, one straight run
-    // of the build (D28's fourth exception), within the zone of the hull
+test "Fuzz chains: an arc whose vertex the weld put inside its circle, grown by the find's distance, is refused at the tolerance, and grown a little more its hull is convex (find jj)" {
+    // The find: the grown sheet's arc about (3, 3) ended at its vertex, 8.9e-6 inside the
+    // circle at (0, 5.00002), and the bevel's end after it lay 4.6e-6 above that vertex along
+    // the arc's end direction, under the circle: the hull turned right there by 10.4°. The
+    // arc's own end is an element of the walk (`Walk.addEnds`), and the hull was convex.
+    // Grown by the find's distance, the sheet has an edge 2.000000000002868e-5 long, 2.9e-18
+    // over the minimum feature size: at it to rounding, refused (`at_tolerance`, D27; the
+    // checker's edge-length rule a verdict since find ky's review). Grown `JJ_NEAR_GROW`,
+    // clear of that band, the sheet is made and its hull convex, twice over
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var sheet = try ringsSheet(&JJ_RINGS, &diag);
     defer sheet.deinit();
-    var grown = try offset.offset(talloc.allocator(), &sheet, JJ_GROW, .bevel, JJ_MITER, .{}, &diag);
+    try testing.expectError(error.Degenerate, offset.offset(talloc.allocator(), &sheet, JJ_GROW, .bevel, JJ_MITER, .{}, &diag));
+    try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
+    diag.clear();
+    var grown = try offset.offset(talloc.allocator(), &sheet, JJ_NEAR_GROW, .bevel, JJ_MITER, .{}, &diag);
     defer grown.deinit();
     try expectSound(&grown, &diag);
-    try testing.expect(nearestVertex(&grown, JJ_VERTEX) <= JJ_CORNER_CLOSE);
-    try testing.expect(nearestVertex(&grown, JJ_BEVEL) <= JJ_CORNER_CLOSE);
     var h = try sketch_hull.hull(talloc.allocator(), &.{&grown}, .{}, &diag);
     defer h.deinit();
     try expectSound(&h, &diag);
     try testing.expect(try query.isConvex(&h, &diag));
-    try testing.expectApproxEqAbs(JJ_AREA, try areaOf(&h), IXY_AREA_CLOSE);
-    try testing.expect(nearestVertex(&h, JJ_END) <= JJ_CORNER_CLOSE);
-    try testing.expect(nearestVertex(&h, JJ_BEVEL) > tol.zone);
-    try testing.expect(try query.contains(&h, JJ_BEVEL, tol.zone, &diag));
-    try testing.expect(try query.contains(&h, JJ_VERTEX, 0, &diag));
     var again = try sketch_hull.hull(talloc.allocator(), &.{&h}, .{}, &diag);
     defer again.deinit();
     try testing.expect(try query.isConvex(&again, &diag));
-    try testing.expectApproxEqAbs(JJ_AREA, try areaOf(&again), IXY_AREA_CLOSE);
+    try testing.expectApproxEqAbs(try areaOf(&h), try areaOf(&again), IXY_AREA_CLOSE);
 }
 
 test "Fuzz chains: a vertex ending one chain of a circle's arcs, outside the circle by a rounding, takes its tangent to the circle's next chain, and the hull is convex (find kd)" {
@@ -11082,6 +11319,304 @@ test "Fuzz solids: a hull's face's tip narrowed past a plate's corner edge, unde
     }
 }
 
+test "Fuzz solids: kg's hull's tip sheared, turned and tilted, and a wedge's tip crossed obliquely by a plate's side, a chord longer than the tolerance across a tip narrower than twice the reach, refused or made alike in every frame, either way round and renumbered (the folded merged loops probe)" {
+    // The M5 entry gate's folded merged loops probe. `pave.Filler.ringHolds` counts
+    // crossings of the merged loops even-odd, which a folded (bow-tie) loop would read
+    // wrong. Each case of `KG_SHAPED_TIPS` and `FOLD_TIPS` is asked under every move, the
+    // step either way round and renumbered through the solids oracles: mirrored and far as
+    // in place, turned made alike or refused, and in place each operation as recorded.
+    // In each move the paves of the two are made again, either way round and renumbered,
+    // up to where each edge's paves are final (`pave.edgePaves`, before any class that
+    // can refuse after the loops are read), and every face's merged loops checked
+    // unfolded (`expectLoopsUnfolded`, `mergedFold`, its own control test beside it), so a
+    // fold fails the test; every face of both is checked in every run of every case.
+    //
+    // Counted with `ringHolds` instrumented locally (never committed: each read checked
+    // the face's merged loops for two blocks crossing, a block running against its edge's
+    // direction, and the loop's turn against the face's own), ReleaseSafe, 2026-12-22,
+    // every case under every move either way round and renumbered. Find kg's
+    // `KG_TIP_CASES` and `KG_CASES`: 3456 reads. The hull sheared (y by x and x by y, by
+    // ±0.3 and ±0.6), turned about z (±0.3, ±0.6) and tilted about x and y (±0.15, ±0.3)
+    // about its corner, x scale 1.5 to 8, shifted -4e-5 to 1e-5 along and -1e-5 to 1e-5
+    // across: 2520 cases, 168579 reads. The oblique tips at tilts 0, 0.5, 1 and 1.25,
+    // skews 0 and 0.6, depths 1e-4 and 1e-3, plates 2.1 and 3 tolerances thick, chords
+    // the plate's ±5e-6, ±1.5e-5 and ±2.5e-5, lifts 0, 5e-6 and -1e-5, yaws 0 and 0.3:
+    // 1344 cases, 196668 reads. In 339669 of the 368703 reads a merged vertex lay more
+    // than 1e-6 off its own edge. In none was a merged loop folded, and every case was
+    // decided alike in every frame. The oblique sweep's faces were also checked by the
+    // whole run's paves, one way round (68640 faces, none folded; runs refused after the
+    // faces are read left out, which `pave.edgePaves` now reads). This test's cases: 675
+    // faces checked in each of `KG_SHAPED_TIPS` and 495 in each of `FOLD_TIPS`, none
+    // folded.
+    //
+    // None is reachable. A merged vertex is a pave of every edge within its reach
+    // (`onEdges`, for an operand's vertex and for a crossing, `crossingOnEdges`), and is
+    // refused beyond reach of the features that made it (`weld`). Two merged vertices on a
+    // tip's two edges cross over only when one lies past the other's ray from the tip,
+    // which puts it within reach of both edges. It is then a pave of both, and the loop
+    // runs through it on each edge: out to it and back, or, two such vertices nearly
+    // straight across the tip sorting in opposite orders along the two edges, the same
+    // block twice (P1 to P2, the tip, P1 to P2 again), which the even-odd count cancels.
+    // Neither is a crossing. Or the vertex lies in an edge's end strip (`edge_too_short`),
+    // and a tip that thin is refused below the feature size first (`featureSize`,
+    // `below_feature_size`).
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KG_SHAPED_TIPS) |case| {
+        errdefer std.debug.print("the hull {t} by {d}, scaled {d} in x, shifted {any}\n", .{ case.shape, case.by, case.x_scale, case.shift });
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var solids = try kgShapedOperands(case.shape, case.by, case.x_scale, case.shift, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            outcomes[m] = try expectStepRenumbered(&solids[0], &solids[1], &diag);
+            // Every face's loops checked in each run: the paves reach their edges' last pave
+            try testing.expectEqual(LOOP_RUNS * (planarFaces(&solids[0]) + planarFaces(&solids[1])), try expectLoopsUnfolded(&solids[0], &solids[1]));
+        }
+        try expectMovedAlike(&outcomes);
+        for (case.refused, outcomes[0]) |expected, outcome| {
+            if (expected) |code| try testing.expectEqual(BooleanOutcome{ .refused = code }, outcome) else try testing.expect(outcome == .made);
+        }
+    }
+    for (FOLD_TIPS) |case| {
+        errdefer std.debug.print("the oblique tip {any}\n", .{case.tip});
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var solids = try foldTipOperands(case.tip, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            outcomes[m] = try expectStepRenumbered(&solids[0], &solids[1], &diag);
+            // Every face's loops checked in each run: the paves reach their edges' last pave
+            try testing.expectEqual(LOOP_RUNS * (planarFaces(&solids[0]) + planarFaces(&solids[1])), try expectLoopsUnfolded(&solids[0], &solids[1]));
+        }
+        try expectMovedAlike(&outcomes);
+        for (case.refused, outcomes[0]) |expected, outcome| {
+            if (expected) |code| try testing.expectEqual(BooleanOutcome{ .refused = code }, outcome) else try testing.expect(outcome == .made);
+        }
+    }
+}
+
+/// Find kg's operands (`kgOperands`) with the hull scaled `x_scale` in x, shifted `shift`
+/// and reshaped by `shape` `by` about its corner, both then moved by `move`: the plate
+/// and the hull.
+fn kgShapedOperands(shape: KgShape, by: f64, x_scale: f64, shift: vec.Vec3, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    var solids = try kgOperands(KG_GAP_XSECTS, .{ x_scale, KG_HULL_SCALE[1], KG_HULL_SCALE[2] }, shift, &Affine.identity, diag);
+    defer for (&solids) |*body| body.deinit();
+    const linear: Affine = switch (shape) {
+        .shear_y => Affine.fromRows(.{ 1, 0, 0, 0, by, 1, 0, 0, 0, 0, 1, 0 }),
+        .shear_x => Affine.fromRows(.{ 1, by, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 }),
+        .turn => Affine.rotate(vec.Z3, by),
+        .tilt_x => Affine.rotate(vec.X3, by),
+        .tilt_y => Affine.rotate(vec.Y3, by),
+    };
+    // The hull's corner, `KG_HULL`'s (0, 2, 2) scaled, nudged and shifted
+    const corner = vec.add(vec.add(.{ 0, 2 * KG_HULL_SCALE[1], 2 * KG_HULL_SCALE[2] }, KG_HULL_NUDGE), shift);
+    const about = Affine.translate(corner).compose(&linear.compose(&Affine.translate(vec.neg(corner))));
+    var shaped = try transform.transform(talloc.allocator(), &solids[1], &about, .{}, diag);
+    defer shaped.deinit();
+    var plate = try transform.transform(talloc.allocator(), &solids[0], move, .{}, diag);
+    errdefer plate.deinit();
+    return .{ plate, try transform.transform(talloc.allocator(), &shaped, move, .{}, diag) };
+}
+
+/// The half-angle offsets of the edges of the oblique tip `tip` (`FOLD_TIPS`) for a
+/// half-angle `alpha`, their sides' tilts `tip.tilt` plus and minus them.
+fn foldTipEdges(tip: FoldTip, alpha: f64) [2]f64 {
+    return .{ alpha * (1 + tip.skew), alpha * (1 - tip.skew) };
+}
+
+/// The largest half-angle of the oblique tip `tip` (`FOLD_TIPS`): its upper edge's tilt
+/// under a right angle (by a hundredth), where the edge still crosses the plate's side
+/// and the chord grows with the half-angle. Past it the chord's formula turns negative
+/// and the bisection would leave the tip pointing away.
+fn foldTipLimit(tip: FoldTip) f64 {
+    return @min(0.5, 0.99 * (std.math.pi / 2.0 - tip.tilt) / (1 + tip.skew));
+}
+
+/// The chord across the oblique tip `tip` at the plate's side for a half-angle `alpha`:
+/// its length and its middle's height above the axis's crossing, each edge crossing at
+/// `depth`·sin(a)/cos(tilt ± a) from it.
+fn foldTipChord(tip: FoldTip, alpha: f64) [2]f64 {
+    const a = foldTipEdges(tip, alpha);
+    const up = tip.depth * @sin(a[0]) / @cos(tip.tilt + a[0]);
+    const down = tip.depth * @sin(a[1]) / @cos(tip.tilt - a[1]);
+    return .{ up + down, (up - down) / 2 };
+}
+
+/// The oblique tip `tip`'s operands (`FOLD_TIPS`), both moved by `move`: the plate, a box
+/// from x = -0.5 to 0.5 ending at y = `FOLD_PLATE_SIDE`, and the wedge, the hull of the
+/// tip's face (its tip and two corners 1 along its edges) and that face moved 1 in -x.
+/// The tip's half-angle is the one whose chord is `tip.chord` long (by bisection).
+fn foldTipOperands(tip: FoldTip, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    var lo: f64 = 0;
+    var hi: f64 = foldTipLimit(tip);
+    for (0..200) |_| {
+        const mid = (lo + hi) / 2;
+        if (foldTipChord(tip, mid)[0] < tip.chord) lo = mid else hi = mid;
+    }
+    const alpha = (lo + hi) / 2;
+    try testing.expectApproxEqRel(tip.chord, foldTipChord(tip, alpha)[0], 1e-9);
+    const a = foldTipEdges(tip, alpha);
+    const at: vec.Vec3 = .{ 0, FOLD_PLATE_SIDE + tip.depth * @cos(tip.tilt), -tip.depth * @sin(tip.tilt) };
+    const first = vec.add(at, .{ 0, -@cos(tip.tilt + a[0]), @sin(tip.tilt + a[0]) });
+    const second = vec.add(at, .{ 0, -@cos(tip.tilt - a[1]), @sin(tip.tilt - a[1]) });
+    const back: vec.Vec3 = .{ -1, 0, 0 };
+    const points = [_]vec.Vec3{ at, first, second, vec.add(at, back), vec.add(first, back), vec.add(second, back) };
+    var wedge_shape = try solid_hull.hull(talloc.allocator(), tol, &points, diag);
+    defer wedge_shape.deinit();
+    const yaw = Affine.rotateAbout(.{ 0, FOLD_PLATE_SIDE, 0 }, vec.Z3, tip.yaw);
+    var wedge = try transform.transform(talloc.allocator(), &wedge_shape, &yaw, .{}, diag);
+    defer wedge.deinit();
+    const middle = foldTipChord(tip, alpha)[1] + tip.lift;
+    var plate_shape = try boxFrom(.{ -0.5, FOLD_PLATE_SIDE - 1, middle - tip.thick / 2 }, .{ 0.5, FOLD_PLATE_SIDE, middle + tip.thick / 2 }, tol, diag);
+    defer plate_shape.deinit();
+    var plate = try transform.transform(talloc.allocator(), &plate_shape, move, .{}, diag);
+    errdefer plate.deinit();
+    return .{ plate, try transform.transform(talloc.allocator(), &wedge, move, .{}, diag) };
+}
+
+/// The planar faces of `body`.
+fn planarFaces(body: *const Body) usize {
+    var count: usize = 0;
+    for (body.faces.items) |face| {
+        if (!face.flags.tombstone and face.surface.kind == .plane) count += 1;
+    }
+    return count;
+}
+
+/// The faces' merged loops of `a` and `b` checked unfolded (`loopsUnfolded`), the two
+/// either way round and renumbered by each of `KA_RENUMBER_SEEDS` (`LOOP_RUNS` runs), as
+/// the step is asked. The number of faces checked over the runs.
+fn expectLoopsUnfolded(a: *const Body, b: *const Body) !usize {
+    var count = try loopsUnfolded(a, b) + try loopsUnfolded(b, a);
+    for (KA_RENUMBER_SEEDS) |seed| {
+        var renumbered_a = try test_renumber.renumberedChecked(a, seed, .geometric);
+        defer renumbered_a.deinit();
+        var renumbered_b = try test_renumber.renumberedChecked(b, seed +% 1, .geometric);
+        defer renumbered_b.deinit();
+        count += try loopsUnfolded(&renumbered_a, &renumbered_b);
+    }
+    return count;
+}
+
+/// Every planar face's merged loops of the paves of `a` and `b`, each loop through its
+/// edges' paves in order in the face's plane, checked unfolded (`mergedFold`). Read once
+/// each edge's paves are final (`pave.edgePaves`), so a class that refuses after the
+/// faces' loops are read (`ringHolds`) leaves them read; none where the paves refuse
+/// before. The number of faces checked.
+fn loopsUnfolded(a: *const Body, b: *const Body) !usize {
+    const planar_faces = @import("intersect/planar_faces.zig");
+    const traverse = @import("topology/traverse.zig");
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var stage: solid_boolean.pave.Stage = .operands;
+    var p = solid_boolean.pave.edgePaves(talloc.allocator(), a, b, tol, .{}, &diag, &stage) catch |err| {
+        try oracle.clean(err);
+        return 0;
+    };
+    defer p.deinit();
+    var blocks: std.ArrayList(MergedBlock) = .empty;
+    defer blocks.deinit(talloc.allocator());
+    var count: usize = 0;
+    for ([2]*const Body{ a, b }, 0..) |body, k| for (body.faces.items, 0..) |face, fi| {
+        if (face.flags.tombstone or face.surface.kind != .plane) continue;
+        const f = types.FaceIndex.of(fi);
+        const frame = planar_faces.frameOf(body, f).?;
+        blocks.clearRetainingCapacity();
+        var loops = traverse.Loops.init(body, f);
+        while (try loops.next()) |l| {
+            var it = traverse.Coedges.init(body, l);
+            while (try it.next()) |c| {
+                const coedge = body.coedge(c);
+                const list = p.edge_paves[k][@backingInt(coedge.edge)].items;
+                if (list.len < 2) continue;
+                for (0..list.len - 1) |i| {
+                    const x = if (coedge.same_sense) list[i].vertex else list[list.len - 1 - i].vertex;
+                    const y = if (coedge.same_sense) list[i + 1].vertex else list[list.len - 2 - i].vertex;
+                    try blocks.append(talloc.allocator(), .{ .ends = .{ x, y }, .at = .{ planar_faces.flat(frame, p.point(x)), planar_faces.flat(frame, p.point(y)) } });
+                }
+            }
+        }
+        if (mergedFold(blocks.items)) |pair| {
+            std.debug.print("face {d} of operand {d}: blocks {any} and {any} fold its merged loops\n", .{ fi, k, blocks.items[pair[0]], blocks.items[pair[1]] });
+            return error.TestUnexpectedResult;
+        }
+        count += 1;
+    };
+    return count;
+}
+
+/// The first two of a face's merged blocks `blocks` that fold its loops, or null: two
+/// blocks that meet anywhere but at a merged vertex both end at. Two blocks not on one
+/// line meet when each one's ends lie on both sides of the other's line or on it
+/// (`predicates.orient2d`'s signs, exact): at one point, which is the loops' own corner
+/// where they share an end, and a fold otherwise, a crossing through a merged vertex that
+/// is an end of one block alone (a block through another's end) included. Blocks on one
+/// line (a block run twice, the loop out to a vertex and back) fold nothing.
+fn mergedFold(blocks: []const MergedBlock) ?[2]usize {
+    const predicates = @import("math/predicates.zig");
+    for (blocks, 0..) |u, i| for (blocks[i + 1 ..], i + 1..) |w, j| {
+        const sides = [4]f64{
+            std.math.sign(predicates.orient2d(u.at[0], u.at[1], w.at[0])),
+            std.math.sign(predicates.orient2d(u.at[0], u.at[1], w.at[1])),
+            std.math.sign(predicates.orient2d(w.at[0], w.at[1], u.at[0])),
+            std.math.sign(predicates.orient2d(w.at[0], w.at[1], u.at[1])),
+        };
+        // On one line
+        if (sides[0] == 0 and sides[1] == 0) continue;
+        // Apart: both ends of one strictly on one side of the other's line
+        if ((sides[0] == sides[1] and sides[0] != 0) or (sides[2] == sides[3] and sides[2] != 0)) continue;
+        const shared = for (u.ends) |x| {
+            if (std.mem.indexOfScalar(u32, &w.ends, x) != null) break true;
+        } else false;
+        if (shared) continue;
+        return .{ i, j };
+    };
+    return null;
+}
+
+test "Fuzz solids: the folded merged loops check flags a bow-tie and a crossing through a merged vertex, and passes a block run twice, a loop out to a vertex and back, and a plain loop (the folded merged loops probe's control)" {
+    // Hand-made merged loops for `mergedFold`, each read from every start and either way
+    // round: a bow-tie in general position and one crossing at a merged vertex, flagged;
+    // the doubled block of two paves of both tip edges in opposite orders (P1 to P2, the
+    // tip, P1 to P2 again), a spike, a square and a notched square whose bottom blocks
+    // either side of the notch lie on one line, sharing no vertex (read by the collinear
+    // branch alone: its orient2d signs are all 0), not.
+    const Loop = struct { points: []const Vec2, folded: bool };
+    const loops = [_]Loop{
+        .{ .points = &.{ .{ 0, 0 }, .{ 1, 1 }, .{ 1, 0 }, .{ 0, 1 } }, .folded = true },
+        .{ .points = &.{ .{ 0, 0 }, .{ 2, 2 }, .{ 2, 0 }, .{ 1, 1 } }, .folded = true },
+        .{ .points = &.{ .{ 0, 1 }, .{ 0, -1 }, .{ 2, 0 }, .{ 0, 1 }, .{ 0, -1 } }, .folded = false },
+        .{ .points = &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 2, 2 }, .{ 1, 1 }, .{ 0, 1 } }, .folded = false },
+        .{ .points = &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } }, .folded = false },
+        .{ .points = &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 2, 1 }, .{ 2, 0 }, .{ 3, 0 }, .{ 3, 2 }, .{ 0, 2 } }, .folded = false },
+    };
+    for (loops, 0..) |loop, n| for (0..loop.points.len) |start| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("loop {d} from {d}, reversed {}\n", .{ n, start, reversed });
+        // The loop's vertices by point: a point met twice is one merged vertex
+        var ids: [8]u32 = undefined;
+        for (loop.points, 0..) |q, i| {
+            ids[i] = @intCast(i);
+            for (loop.points[0..i], 0..) |r, h| {
+                if (r[0] == q[0] and r[1] == q[1]) ids[i] = ids[h];
+            }
+        }
+        var blocks: [8]MergedBlock = undefined;
+        const m = loop.points.len;
+        for (0..m) |i| {
+            const from = (start + i) % m;
+            const to = (from + 1) % m;
+            blocks[i] = if (reversed)
+                .{ .ends = .{ ids[to], ids[from] }, .at = .{ loop.points[to], loop.points[from] } }
+            else
+                .{ .ends = .{ ids[from], ids[to] }, .at = .{ loop.points[from], loop.points[to] } };
+        }
+        try testing.expectEqual(loop.folded, mergedFold(blocks[0..m]) != null);
+    };
+}
+
 /// Find kh (the locus_solids session on 69e5705e, run 238183), as the solids fuzzer drew
 /// it, every plate at a zone of 1e-4 (`KH_ZONE`): ((A ∪ B) − C) ∪ E. A, the plate over
 /// `KH_A` moved `KH_A_MOVE` and nudged `KH_A_NUDGE`, its bottom 1.45e-12 under E's (the
@@ -11385,6 +11920,153 @@ test "Fuzz solids: a box's edge along a sliver face's side, on it, a hair either
     }
 }
 
+test "Fuzz solids: a knife's corner off its meeting edge, a box's edge along the knife's side to it, never ends the knife's span between the tolerance and the reach: the knife collapsed into the corner, refused at the corner, or its span ending before it, alike turned, mirrored, far, renumbered and either way round (find kj's knife window probe)" {
+    // The M5 entry gate's knife window probe. Each case of `KJ_KNIFE_CASES` is built, and
+    // where built asked under every move, the step either way round and renumbered through
+    // the solids oracles, every operation pinned in every frame, with the corner a vertex
+    // of the prism and the union's refusal read in each: the corner's vertex named, or the
+    // box's edge along the side and where its span ends.
+    //
+    // The window is empty. The knife's two sides are within the angular tolerance (1e-4
+    // as 1 - cos, 0.0141 rad), so a corner of one side `d` from where they meet lies
+    // within d·0.0141 of the other side's plane. A span is the stretch of the box's edge
+    // within the reach of both planes (its height above each within the reach either way,
+    // `stretchIn`), its feet inside both faces; what matters is where it ends, and its
+    // distance from the meeting edge there (`fromMeeting`). To end at the corner between
+    // the tolerance and the reach (at most 3e-5 with a gap of the zone), the corner is at
+    // most 3e-5 from the meeting edge, so at most 4.2e-7 from the other plane: far under
+    // the zone, which no sheet or hull keeps (`tip_dropped`), and far under the operand's
+    // minimum feature size (`pipeline.featureSize`, twice the tolerance and the gaps,
+    // 4e-5 or more). A corner built is at least 2e-5 from the other plane (the
+    // extrusion's limit, below), so `d` is at least 2e-5 / 0.0141 = 1.4e-3 from the
+    // meeting edge, past any reach: where such a corner ends the span the knife check
+    // refuses, and where it lies within 4e-5 of the plane the boolean refuses the operand
+    // first (`corner_refused`). Past that the span ends where the box's edge leaves the
+    // reach of the other side's plane, at xsect / sin(angle) from the tip, before the
+    // corner (`span_refused`). This probe runs with gaps of 0 only (every span read had a
+    // reach of 2e-5); the bound above holds for any gap up to the zone. With
+    // `knifeBlocks` instrumented locally (never committed, 2026-12-22) no span of these
+    // ended at the corner.
+    //
+    // The extrusion and the boolean hold different limits. The producers' closing rule
+    // (`overlap.refuseMade`, `refuseNear`) runs the overlap rules wherever a pair comes
+    // within the minimum feature size (4e-5) and refuses only what the rules find, here a
+    // corner within the tolerance (2e-5) of the other plane, reporting the pair's 4e-5 as
+    // its threshold; a corner 2e-5 to 4e-5 from it is built, as architecture.md says ("come
+    // nearer where the rules find no fault, is swept as it is"), and every boolean refuses
+    // that solid as an operand.
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KJ_KNIFE_CASES) |case| {
+        errdefer std.debug.print("the corner {e} from the tip, {t}\n", .{ case.d, case.is });
+        const corner = kjKnifeCorner(case.d);
+        if (case.is == .sweep_refused) {
+            try testing.expect(case.refused == null);
+            try testing.expectError(error.Degenerate, kjKnifePrism(case.d, &diag));
+            try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
+            diag.clear();
+            continue;
+        }
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var solids = try kjKnife(case.d, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            // The corner is a vertex of the prism, and the tip one where the knife is kept.
+            try testing.expect(kjVertexAt(&solids[0], move.point(corner)) != null);
+            try testing.expectEqual(case.is != .tip_dropped, kjVertexAt(&solids[0], move.point(vec.ZERO3)) != null);
+            outcomes[m] = try expectStepRenumbered(&solids[0], &solids[1], &diag);
+            const found = try kjKnifeFinding(&solids[0], &solids[1]);
+            errdefer std.debug.print("the union: {any}\n", .{found});
+            switch (case.is) {
+                .tip_dropped => try testing.expect(found == null),
+                .corner_refused => {
+                    const f = found.?;
+                    try testing.expectEqualStrings("two features of the first operand that do not meet,", f.label);
+                    try testing.expect(f.entity.kind == .vertex);
+                    const at = solids[0].point(types.VertexIndex.of(f.entity.index));
+                    const top = vec.add(corner, vec.Z3);
+                    try testing.expect(vec.distance(at, move.point(corner)) < KJ_KNIFE_NEAR or vec.distance(at, move.point(top)) < KJ_KNIFE_NEAR);
+                    try testing.expectApproxEqAbs(case.d * @sin(KJ_KNIFE_ANGLE), f.measured, KJ_KNIFE_NEAR);
+                },
+                .span_refused => {
+                    const f = found.?;
+                    try testing.expect(std.mem.startsWith(u8, f.label, "an edge of the second operand within reach of two faces of the first facing apart"));
+                    // The box's edge along the side's bottom line, from end to end.
+                    try testing.expect(f.entity.kind == .edge);
+                    const edge = solids[1].edge(types.EdgeIndex.of(f.entity.index));
+                    const ends = [2]vec.Vec3{ solids[1].point(edge.start), solids[1].point(edge.end) };
+                    const along = move.compose(&Affine.rotate(vec.Z3, -KJ_KNIFE_ANGLE));
+                    const want = [2]vec.Vec3{ along.point(.{ KJ_KNIFE_SPAN[0], 0, KJ_KNIFE_LIFT }), along.point(.{ KJ_KNIFE_SPAN[1], 0, KJ_KNIFE_LIFT }) };
+                    const forward = vec.distance(ends[0], want[0]) < KJ_KNIFE_NEAR and vec.distance(ends[1], want[1]) < KJ_KNIFE_NEAR;
+                    const back = vec.distance(ends[0], want[1]) < KJ_KNIFE_NEAR and vec.distance(ends[1], want[0]) < KJ_KNIFE_NEAR;
+                    try testing.expect(forward or back);
+                    try testing.expectApproxEqAbs(tol.xsect / @sin(KJ_KNIFE_ANGLE), f.measured, KJ_KNIFE_NEAR);
+                    try testing.expect(f.measured < case.d);
+                },
+                .sweep_refused => unreachable,
+            }
+            // Every operation as pinned, in every frame.
+            for (case.refused.?, outcomes[m]) |expected, outcome| {
+                if (expected) |code| try testing.expectEqual(BooleanOutcome{ .refused = code }, outcome) else try testing.expect(outcome == .made);
+            }
+        }
+        try expectMovedAlike(&outcomes);
+    }
+}
+
+/// Find kj's knife window probe's corner `d` from the tip (`KJ_KNIFE_ANGLE` below the x
+/// axis), on the prism's bottom.
+fn kjKnifeCorner(d: f64) vec.Vec3 {
+    return .{ d * @cos(KJ_KNIFE_ANGLE), -d * @sin(KJ_KNIFE_ANGLE), 0 };
+}
+
+/// Find kj's knife window probe's prism (`KJ_KNIFE_ANGLE` …), its corner `d` from the tip.
+fn kjKnifePrism(d: f64, diag: *Diagnostics) !Body {
+    const corner = kjKnifeCorner(d);
+    const outline = [_]Vec2{ .{ 1, 0 }, .{ 0, 0 }, .{ corner[0], corner[1] }, .{ corner[0], -0.5 }, .{ 1, -0.5 } };
+    var sheet_body = try primitives.polygon(talloc.allocator(), tol, &outline, diag);
+    defer sheet_body.deinit();
+    return sweep.extrude(talloc.allocator(), &sheet_body, vec.Z3, .{}, diag);
+}
+
+/// Find kj's knife window probe's operands, the corner `d` from the tip, both moved by
+/// `move`: the prism and the box.
+fn kjKnife(d: f64, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    var prism = try kjKnifePrism(d, diag);
+    defer prism.deinit();
+    // The box in the lower side's frame: x along its line from the tip, the box at -y.
+    var box_shape = try boxFrom(.{ KJ_KNIFE_SPAN[0], -1, -1 }, .{ KJ_KNIFE_SPAN[1], 0, KJ_KNIFE_LIFT }, tol, diag);
+    defer box_shape.deinit();
+    const along = move.compose(&Affine.rotate(vec.Z3, -KJ_KNIFE_ANGLE));
+    var moved = try transform.transform(talloc.allocator(), &prism, move, .{}, diag);
+    errdefer moved.deinit();
+    return .{ moved, try transform.transform(talloc.allocator(), &box_shape, &along, .{}, diag) };
+}
+
+/// The vertex of `body` within `KJ_KNIFE_NEAR` of `p`, if any.
+fn kjVertexAt(body: *const Body, p: vec.Vec3) ?types.VertexIndex {
+    for (body.vertices.items, 0..) |v, i| {
+        if (v.tombstone) continue;
+        if (vec.distance(body.point(types.VertexIndex.of(i)), p) < KJ_KNIFE_NEAR) return types.VertexIndex.of(i);
+    }
+    return null;
+}
+
+/// The finding the union of `a` and `b` is refused with, or null when it is made.
+fn kjKnifeFinding(a: *const Body, b: *const Body) !?diagnostics.Finding {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var result = solid_boolean.pipeline.boolean(talloc.allocator(), a, b, .@"union", .{}, &diag, null) catch |err| {
+        try oracle.clean(err);
+        return diag.first().?;
+    };
+    result.deinit();
+    return null;
+}
+
 /// An outline edge from `a` to `b`, an arc of `bulge` when given (the fuzzer's draw: the
 /// circle through both ends whose centre is that share of the half-chord off the chord's
 /// middle, to the left when positive), counter-clockwise when `ccw`.
@@ -11645,6 +12327,122 @@ test "Fuzz chains: a full revolution's caps meet a box's face beside where the t
     for (KK_RING_GAPS) |gap| try expectKkRingAlike(gap, KK_LINE_BOX, .{ KK_LINE_X, gap * tol.xsect, -1 }, .{ 0, -1, 0 }, &diag);
 }
 
+test "Fuzz chains: a partial turn past a half turn whose caps' middle split is a rim vertex within, at and past the intersection tolerance of a box's face meets the face alike with the split elsewhere or none, in every frame (the middle split probe, from the revolve review of find kk)" {
+    // The M5 entry gate's middle split probe: each turn of `KK_PARTIAL_TURNS` from 0 (the
+    // split at the rim's touching point), from each of `KK_SPLIT_STARTS` (the split 0.3 rad
+    // aside) and the full turn, against the box's face each of `KK_SPLIT_GAPS` out, every
+    // move: what the caps share with the face (`kkRingOutcome`: the planar faces' meets'
+    // length, or the refusal) alike in each. The booleans of curved bodies are not built
+    // (M5), so the planar faces' meet is the reading, as the revolve review's tests take it
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KK_SPLIT_GAPS) |gap| for (MOVES, 0..) |move, m| {
+        var box = try kkBox(KK_SIDE_BOX, .{ -2 - gap * tol.xsect - KK_SIDE_BOX[0], -KK_SIDE_BOX[1] / 2, -1 }, &move, &diag);
+        defer box.deinit();
+        const face = solid_boolean.tests.facing(&box, move.vector(vec.X3));
+        var whole = try kkRing(0, &move, &diag);
+        defer whole.deinit();
+        const want = try kkRingOutcome(&whole, &box, face, &diag);
+        for (KK_PARTIAL_TURNS) |angle| for ([_]f64{0} ++ KK_SPLIT_STARTS) |start| {
+            errdefer std.debug.print("{d} tolerances out, move {d}, the turn {d} from {d}: the full turn {any}\n", .{ gap, m, angle, start, want });
+            var ring = try kkPartialRing(&KK_RING_SQUARE, start, angle, &move, &diag);
+            defer ring.deinit();
+            const outcome = try kkRingOutcome(&ring, &box, face, &diag);
+            switch (want) {
+                .refused => |code| try testing.expectEqual(KkRingOutcome{ .refused = code }, outcome),
+                .length => |length| {
+                    try testing.expect(outcome == .length);
+                    try testing.expectApproxEqAbs(length, outcome.length, 1e-6);
+                },
+            }
+        };
+    };
+}
+
+/// `profile` (`KK_RING_SQUARE` or `KK_DISC_SQUARE`) stood up in the xz plane, turned
+/// `start` about the axis, revolved by `angle` and moved by `move`.
+fn kkPartialRing(profile: []const Vec2, start: f64, angle: f64, move: *const Affine, diag: *Diagnostics) !Body {
+    var flat = try primitives.polygon(talloc.allocator(), tol, profile, diag);
+    defer flat.deinit();
+    var stood = try transform.transform(talloc.allocator(), &flat, &Affine.rotate(vec.Z3, start).compose(&Affine.rotate(vec.X3, std.math.pi / 2.0)), .{}, diag);
+    defer stood.deinit();
+    var ring = try sweep.revolve(talloc.allocator(), &stood, vec.ZERO3, vec.Z3, angle, .{}, diag);
+    defer ring.deinit();
+    return transform.transform(talloc.allocator(), &ring, move, .{}, diag);
+}
+
+/// The start of a turn by `angle` (one of `KK_PARTIAL_TURNS`, either way) whose middle
+/// split lies half a turn from the profile's place, put `aside` past that
+/// (`kkPartialRing`'s start): a turn by a negative angle runs from start + angle to
+/// start, its middle at start + angle + π.
+fn kkSplitStart(angle: f64, aside: f64) f64 {
+    return (if (angle < 0) -angle else 0) + aside;
+}
+
+test "Fuzz chains: a partial turn past a half turn, a ring or a disc, either way, its middle split at a rim point or aside, is a valid solid whose every plane is one face, in every frame (find kx's family)" {
+    // The middle split is the curved faces' alone (D7): each level line of the profile
+    // sweeps one plane across it, so a ring's turn has the two caps and two level planes
+    // beside its two cylinders' two halves each, a disc's (its side on the axis sweeping
+    // nothing) the same planes beside its one cylinder's halves; its volume the full
+    // turn's by the turn's share
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KK_SPLIT_PROFILES, [_]usize{ 8, 6 }) |profile, faces| for (MOVES, 0..) |move, m| {
+        var whole = try kkPartialRing(profile, 0, 2 * std.math.pi, &move, &diag);
+        defer whole.deinit();
+        const full = (try mass.mass(&whole, .{}, &diag)).volume;
+        for (KK_PARTIAL_TURNS) |turn| for (KK_SPLIT_SIGNS) |sign| for ([_]f64{0} ++ KK_SPLIT_STARTS) |aside| {
+            const angle = sign * turn;
+            errdefer std.debug.print("profile {d} long, move {d}, the turn {d} put {d} aside\n", .{ profile.len, m, angle, aside });
+            var ring = try kkPartialRing(profile, kkSplitStart(angle, aside), angle, &move, &diag);
+            defer ring.deinit();
+            try test_helpers.expectValidAt(&ring, .global);
+            try solid_overlap.check(talloc.allocator(), &ring, .{}, &diag);
+            var planes: usize = 0;
+            var live: usize = 0;
+            for (ring.faces.items) |f| {
+                if (f.flags.tombstone) continue;
+                live += 1;
+                if (f.surface.kind == .plane) planes += 1;
+            }
+            try testing.expectEqual(@as(usize, 4), planes);
+            try testing.expectEqual(faces, live);
+            try testing.expectApproxEqRel(full * turn / (2 * std.math.pi), (try mass.mass(&ring, .{}, &diag)).volume, 1e-9);
+        };
+    };
+}
+
+test "Fuzz chains: a partial turn past a half turn, a ring or a disc, either way, its middle split a rim vertex within, at, past and across the intersection tolerance of a box's face, meets the face alike with the split aside or none, in every frame (find kx's family)" {
+    // The middle split probe's reading (`kkRingOutcome`) over both profiles and both ways
+    // of turning: a corner of each sector at the split, the rim vertex there took the
+    // crossings beside it into its reach, and at the tolerance was refused, where the
+    // full turn and the split aside met the face alike
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KK_SPLIT_PROFILES) |profile| for (KK_SPLIT_GAPS) |gap| for (MOVES, 0..) |move, m| {
+        var box = try kkBox(KK_SIDE_BOX, .{ -2 - gap * tol.xsect - KK_SIDE_BOX[0], -KK_SIDE_BOX[1] / 2, -1 }, &move, &diag);
+        defer box.deinit();
+        const face = solid_boolean.tests.facing(&box, move.vector(vec.X3));
+        var whole = try kkPartialRing(profile, 0, 2 * std.math.pi, &move, &diag);
+        defer whole.deinit();
+        const want = try kkRingOutcome(&whole, &box, face, &diag);
+        for (KK_PARTIAL_TURNS) |turn| for (KK_SPLIT_SIGNS) |sign| for ([_]f64{0} ++ KK_SPLIT_STARTS) |aside| {
+            const angle = sign * turn;
+            errdefer std.debug.print("profile {d} long, {d} tolerances out, move {d}, the turn {d} put {d} aside: the full turn {any}\n", .{ profile.len, gap, m, angle, aside, want });
+            var ring = try kkPartialRing(profile, kkSplitStart(angle, aside), angle, &move, &diag);
+            defer ring.deinit();
+            const outcome = try kkRingOutcome(&ring, &box, face, &diag);
+            switch (want) {
+                .refused => |code| try testing.expectEqual(KkRingOutcome{ .refused = code }, outcome),
+                .length => |length| {
+                    try testing.expect(outcome == .length);
+                    try testing.expectApproxEqAbs(length, outcome.length, 1e-6);
+                },
+            }
+        };
+    };
+}
+
 /// The profile touching the axis (`KK_APEX_CASES`): `pole` the sphere's, else the cone's,
 /// its inner end `d` from the axis.
 fn kkTouching(pole: bool, d: f64, diag: *Diagnostics) !Body {
@@ -11678,7 +12476,7 @@ test "Fuzz chains: a full revolution of a profile touching the axis at a point, 
     };
 }
 
-test "Fuzz chains: a cone's apex within, at and past the zone from the axis, turned fully, a quarter and three quarters, is refused pinched, at the tolerance, too short, or made valid alike in every frame (the review of the revolve review of find kk)" {
+test "Fuzz chains: a cone's apex within, at and past the zone from the axis, turned fully, a quarter and three quarters, is refused pinched, at the tolerance, below the feature size, or made valid alike in every frame (the review of the revolve review of find kk)" {
     // A partial turn's faces about the apex are one fan, its caps closing them: no touch
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
@@ -12737,6 +13535,306 @@ test "Fuzz solids: a wall's edge the tolerance less D27's band beside a section'
         for (outcomes[0]) |outcome| switch (outcome) {
             .made => try testing.expect(case.refused == null),
             .refused => |code| try testing.expectEqual(case.refused, code),
+        };
+    }
+}
+
+/// Find ky's profile `profile` stood up in the xz plane, moved by `move` with the axis, and
+/// revolved by `angle` (as `kkTouchingRevolved`).
+fn kyRevolved(profile: []const Vec2, angle: f64, move: test_moves.Move, diag: *Diagnostics) !Body {
+    var flat = try primitives.polygon(talloc.allocator(), tol, profile, diag);
+    defer flat.deinit();
+    return kyRevolvedSheet(&flat, angle, move, diag);
+}
+
+/// The sheet `flat`, in the xy plane, stood up in the xz plane, moved by `move` with the
+/// axis, and revolved by `angle` (`kyRevolved`).
+fn kyRevolvedSheet(flat: *const Body, angle: f64, move: test_moves.Move, diag: *Diagnostics) !Body {
+    var stood = try transform.transform(talloc.allocator(), flat, &move.affine.compose(&Affine.rotate(vec.X3, std.math.pi / 2.0)), .{}, diag);
+    defer stood.deinit();
+    // A mirror turns the profile's normal against the axis: the axis turns too
+    const along = move.affine.vector(vec.Z3);
+    return sweep.revolve(talloc.allocator(), &stood, move.affine.point(vec.ZERO3), if (move.mirrored) vec.neg(along) else along, angle, .{}, diag);
+}
+
+/// The volume `profile` sweeps in a full turn about the y axis of its plane, by Pappus: its
+/// area times the length of its centroid's circle (the shoelace's sums).
+fn kyFullVolume(profile: []const Vec2) f64 {
+    var moment: f64 = 0;
+    for (profile, 0..) |a, i| {
+        const b = profile[(i + 1) % profile.len];
+        moment += (a[0] * b[1] - b[0] * a[1]) * (a[0] + b[0]);
+    }
+    // The area times the centroid's x: the sum over 6, and the circle's 2π
+    return @abs(moment) / 6.0 * 2.0 * std.math.pi;
+}
+
+/// `kyRevolved` made, a valid solid that touches nothing of itself, its volume the full
+/// turn's (`full`) by the turn's share, within what moving a cap by the zone at its reach
+/// moves (the zone times the cap's area, at most `KY_RADIUS` for profiles a unit high):
+/// caps within the zone of each other's plane are one plane.
+fn expectKyMade(profile: []const Vec2, angle: f64, move: test_moves.Move, full: f64, diag: *Diagnostics) !void {
+    var solid = try kyRevolved(profile, angle, move, diag);
+    defer solid.deinit();
+    try test_helpers.expectValidAt(&solid, .global);
+    try solid_overlap.check(talloc.allocator(), &solid, .{}, diag);
+    try testing.expectApproxEqAbs(full * @abs(angle) / (2 * std.math.pi), (try mass.mass(&solid, .{}, diag)).volume, KY_RADIUS * tol.zone);
+}
+
+test "Fuzz chains: a turn within the angular tolerance of 0, a half turn or a full turn, a profile on the axis or off it, either way, is a valid solid of its share of the full turn's volume in every frame (find ky)" {
+    // The caps are one plane only within the zone over the face (`sweep.capHolds`), not
+    // by the angle between them: by the angle, the find's turns of 0.01, π ± 0.01 and
+    // 2π − 0.01 were refused `gap_too_large` with a gap of 0.02 at a radius of 2
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KY_PROFILES, 0..) |profile, p| for (test_moves.MOVES, 0..) |move, m| {
+        const full = kyFullVolume(profile);
+        for (KY_PLACES) |place| for (KY_DISTANCES) |d| for ([_]f64{ -1, 1 }) |side| for (KK_SPLIT_SIGNS) |sign| {
+            const turn = place + side * d;
+            if (turn <= 0 or turn >= 2 * std.math.pi) continue;
+            const angle = sign * turn;
+            errdefer std.debug.print("profile {d}, move {d}, the turn {d}: {any}\n", .{ p, m, angle, diag.first() });
+            try expectKyMade(profile, angle, move, full, &diag);
+            diag.clear();
+        };
+    };
+}
+
+test "Fuzz chains: a turn a half turn off by the caps' distance within, at and past the zone at the profile's reach is made or refused at the tolerance alike, a profile on the axis or off it, in every frame (find ky)" {
+    // Within the zone, the start and end caps are two half-planes of one plane, back to
+    // back, one record; at the zone to rounding, either could be computed (D27)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KY_PROFILES, 0..) |profile, p| for (test_moves.MOVES, 0..) |move, m| {
+        const full = kyFullVolume(profile);
+        for (KY_HALF_CASES) |case| for ([_]f64{ -1, 1 }) |side| for (KK_SPLIT_SIGNS) |sign| {
+            const angle = sign * (std.math.pi + side * std.math.asin(case.zones * tol.zone / KY_RADIUS));
+            errdefer std.debug.print("profile {d}, move {d}, {d} zones, the turn {d}: {any}\n", .{ p, m, case.zones, angle, diag.first() });
+            if (case.refused) |code| {
+                try testing.expectError(error.Degenerate, kyRevolved(profile, angle, move, &diag));
+                try testing.expectEqual(code, diag.findings.items[diag.findings.items.len - 1].code);
+            } else try expectKyMade(profile, angle, move, full, &diag);
+            diag.clear();
+        };
+    };
+}
+
+test "Fuzz chains: a turn near 0 or near the full turn whose caps come within, at or past the intersection tolerance at the profile's smallest radius is refused below the feature size, at the tolerance or made alike in every frame (find ky's review)" {
+    // One rule near 0 and near 2π (`Turn.of`): a ring turned 1.5e-5 short of the full
+    // turn, its slot 1.5e-5 wide at its inner rim, was made, while 8e-6 and 2e-5 short were
+    // refused; and the lens turned to a wedge under the tolerance at 1.5 was made, its
+    // wedge measured at its largest radius alone
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KY_SLOT_PROFILES, 0..) |case_profile, p| {
+        var flat = try primitives.outlines(talloc.allocator(), tol, &.{case_profile.edges}, &diag);
+        defer flat.deinit();
+        for (test_moves.MOVES, 0..) |move, m| for (KY_SLOT_CASES) |case| for ([_]bool{ false, true }) |near_full| for (KK_SPLIT_SIGNS) |sign| {
+            // The angle whose chord at the least radius is the gap
+            const x = 2 * std.math.asin((case.tolerances * tol.xsect + case.nudge) / (2 * case_profile.least));
+            const angle = sign * (if (near_full) 2 * std.math.pi - x else x);
+            errdefer std.debug.print("profile {d}, move {d}, {d} tolerances nudged {e}, the turn {d}: {any}\n", .{ p, m, case.tolerances, case.nudge, angle, diag.first() });
+            const swept = kyRevolvedSheet(&flat, angle, move, &diag);
+            if (case.refused) |code| {
+                try testing.expectError(error.Degenerate, swept);
+                try testing.expectEqual(code, diag.findings.items[diag.findings.items.len - 1].code);
+            } else {
+                var solid = try swept;
+                defer solid.deinit();
+                try test_helpers.expectValidAt(&solid, .global);
+                try solid_overlap.check(talloc.allocator(), &solid, .{}, &diag);
+            }
+            diag.clear();
+        };
+    }
+}
+
+/// `KY_EDGE_SQUARE` moved by `move` and extruded by `height` along its moved normal.
+fn kyExtruded(height: f64, move: test_moves.Move, diag: *Diagnostics) !Body {
+    var flat = try primitives.polygon(talloc.allocator(), tol, &KY_EDGE_SQUARE, diag);
+    defer flat.deinit();
+    var moved = try transform.transform(talloc.allocator(), &flat, &move.affine, .{}, diag);
+    defer moved.deinit();
+    return sweep.extrude(talloc.allocator(), &moved, move.affine.vector(.{ 0, 0, height }), .{}, diag);
+}
+
+test "Fuzz chains: an extrusion's side within, at or past the minimum feature size is refused too short, at the tolerance or made alike in every frame (find ky's review)" {
+    // The checker's rule a verdict (`check.lengthVerdict`), as the extrusion's height asks
+    // it first: by the plain comparison an edge the minimum feature size long to rounding
+    // was refused `edge_too_short` by one placement's rounding and passed by another
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (KY_EDGE_CASES) |case| {
+        const length = case.tolerances * tol.xsect + case.nudge;
+        for (test_moves.MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d}, {d} tolerances nudged {e}: {any}\n", .{ m, case.tolerances, case.nudge, diag.first() });
+            const made = kyExtruded(length, move, &diag);
+            // An extrusion asks its height first: one too short is the argument's fault
+            if (case.refused) |code| {
+                const too_short = code == .edge_too_short;
+                try testing.expectError(if (too_short) error.InvalidInput else error.Degenerate, made);
+                try testing.expectEqual(if (too_short) .not_positive else code, diag.findings.items[diag.findings.items.len - 1].code);
+            } else {
+                var solid = try made;
+                defer solid.deinit();
+                try test_helpers.expectValidAt(&solid, .global);
+                try solid_overlap.check(talloc.allocator(), &solid, .{}, &diag);
+            }
+            diag.clear();
+        }
+    }
+}
+
+test "Fuzz chains: a box's side a hair past the minimum feature size is made in place and turned, and moved far, where that hair is within the rounding, refused at the tolerance by the transform's checker (find ky's review)" {
+    // The checker's edge-length rule a verdict at the size of the edge's ends (D27): in
+    // place the hair is past the band and the box is made; 3e5 out the band holds it, and
+    // the transform refuses the moved box `at_tolerance`, never `edge_too_short` by one
+    // rounding and made by another
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var box = try kyExtruded(tol.xsect + KY_EDGE_HAIR, test_moves.MOVES[0], &diag);
+    defer box.deinit();
+    for (test_moves.MOVES, 0..) |move, m| {
+        errdefer std.debug.print("move {d}: {any}\n", .{ m, diag.first() });
+        const moved = transform.transform(talloc.allocator(), &box, &move.affine, .{}, &diag);
+        if (m >= test_moves.FAR_BASE) {
+            try testing.expectError(error.Degenerate, moved);
+            try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
+        } else {
+            var solid = try moved;
+            solid.deinit();
+        }
+        diag.clear();
+    }
+}
+
+/// The plane records `body`'s faces use, each once.
+fn kyPlaneRecords(body: *const Body) !usize {
+    var seen = try std.DynamicBitSetUnmanaged.initEmpty(talloc.allocator(), body.geometry.planes.items.len);
+    defer seen.deinit(talloc.allocator());
+    for (body.faces.items) |f| {
+        if (f.flags.tombstone or f.surface.kind != .plane) continue;
+        seen.set(f.surface.index);
+    }
+    return seen.count();
+}
+
+/// A cap face of the pair's half turn (`expectKyCapsShared`): its plane record and which
+/// end it lies at.
+const KyCap = struct { record: u32, at_profile: bool };
+
+/// Whether the pair's four caps `caps` share their ends' records: on `records` of them,
+/// one holding all four, or two each holding exactly the caps of one end. A split by face
+/// (each face's start and end on one record) or crossed (one face's start with the other's
+/// end) fails, though the total matches.
+fn kyCapsByEnd(caps: []const KyCap, records: usize) bool {
+    if (caps.len != 4) return false;
+    var seen: [4]u32 = undefined;
+    var n: usize = 0;
+    for (caps) |c| {
+        if (std.mem.indexOfScalar(u32, seen[0..n], c.record) == null) {
+            seen[n] = c.record;
+            n += 1;
+        }
+    }
+    if (n != records) return false;
+    if (records == 1) return true;
+    if (records != 2) return false;
+    // Each record's caps at one end, the two records' at different ends
+    for (seen[0..n]) |record| {
+        var count: usize = 0;
+        var at: ?bool = null;
+        for (caps) |c| {
+            if (c.record != record) continue;
+            count += 1;
+            if (at) |end| {
+                if (end != c.at_profile) return false;
+            } else at = c.at_profile;
+        }
+        if (count != 2) return false;
+    }
+    return true;
+}
+
+/// That `body`'s caps (its planar faces through the axis along `axis`) share their ends'
+/// records (`kyCapsByEnd`). The turn is near a half: a cap's points lie along the
+/// profile's own radial direction `radial` from `origin` at one end and against it at the
+/// other, which tells the ends apart. More than four caps fail.
+fn expectKyCapsShared(body: *const Body, origin: vec.Vec3, axis: vec.Vec3, radial: vec.Vec3, records: usize) !void {
+    const traverse = @import("topology/traverse.zig");
+    var caps: [4]KyCap = undefined;
+    var n: usize = 0;
+    for (body.faces.items, 0..) |f, fi| {
+        if (f.flags.tombstone or f.surface.kind != .plane) continue;
+        if (@abs(vec.dot(body.geometry.planes.items[f.surface.index].frame.z, axis)) > 0.5) continue;
+        if (n == caps.len) return error.TestUnexpectedResult;
+        var loops = traverse.Loops.init(body, types.FaceIndex.of(fi));
+        var coedges = traverse.Coedges.init(body, (try loops.next()).?);
+        const p = body.point(body.coedgeStart((try coedges.next()).?));
+        caps[n] = .{ .record = f.surface.index, .at_profile = vec.dot(vec.sub(p, origin), radial) > 0 };
+        n += 1;
+    }
+    try testing.expect(kyCapsByEnd(caps[0..n], records));
+}
+
+test "Fuzz chains: the pair's caps check passes caps shared by end and fails a split by face or crossed (find ky's review, its control)" {
+    // Records 0 and 1; the near and far faces' caps at the profile (true) and opposite
+    const by_end = [_]KyCap{ .{ .record = 0, .at_profile = true }, .{ .record = 0, .at_profile = true }, .{ .record = 1, .at_profile = false }, .{ .record = 1, .at_profile = false } };
+    const by_face = [_]KyCap{ .{ .record = 0, .at_profile = true }, .{ .record = 0, .at_profile = false }, .{ .record = 1, .at_profile = true }, .{ .record = 1, .at_profile = false } };
+    const crossed = [_]KyCap{ .{ .record = 0, .at_profile = true }, .{ .record = 1, .at_profile = false }, .{ .record = 1, .at_profile = true }, .{ .record = 0, .at_profile = false } };
+    const one = [_]KyCap{ .{ .record = 3, .at_profile = true }, .{ .record = 3, .at_profile = false }, .{ .record = 3, .at_profile = true }, .{ .record = 3, .at_profile = false } };
+    try testing.expect(kyCapsByEnd(&by_end, 2));
+    try testing.expect(!kyCapsByEnd(&by_face, 2));
+    try testing.expect(!kyCapsByEnd(&crossed, 2));
+    try testing.expect(kyCapsByEnd(&one, 1));
+    try testing.expect(!kyCapsByEnd(&one, 2));
+    try testing.expect(!kyCapsByEnd(&by_end, 1));
+    try testing.expect(!kyCapsByEnd(by_end[0..3], 2));
+}
+
+/// The plane records the pair's half turn uses, its caps `zones` apart at the far face's
+/// reach: the level sides' two planes square to the axis, and the caps, every face's at an
+/// end on one record, one plane within the zone and two past it.
+fn kyPairPlanes(zones: f64) usize {
+    return 2 + @as(usize, if (zones < 1) 1 else 2);
+}
+
+test "Fuzz chains: two faces turned near a half turn are made or refused at the tolerance by the far face's reach alike, listed either way, in every frame (find ky's review)" {
+    // The caps decided as a set (`sweep.capFrame`), by holding each other's points at each
+    // face's reach: never by a key measured from whichever face the interner met first.
+    // Every face's cap at an end is one record: asked face by face, two squares turned 1.5
+    // zones past a half turn at the far one's reach had six plane records for four planes
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for ([_]bool{ false, true }) |far_first| {
+        var flat = try primitives.outlines(talloc.allocator(), tol, if (far_first) &.{ &KY_PAIR_FAR, &KY_PAIR_NEAR } else &.{ &KY_PAIR_NEAR, &KY_PAIR_FAR }, &diag);
+        defer flat.deinit();
+        for (test_moves.MOVES, 0..) |move, m| for ([_]f64{ -1, 1 }) |side| for (KK_SPLIT_SIGNS) |sign| {
+            for (KY_PAIR_CASES) |case| {
+                const angle = sign * (std.math.pi + side * std.math.asin((case.zones * tol.zone + case.nudge) / KY_PAIR_REACH));
+                errdefer std.debug.print("far first {}, move {d}, {d} zones nudged {e}, the turn {d}: {any}\n", .{ far_first, m, case.zones, case.nudge, angle, diag.first() });
+                const swept = kyRevolvedSheet(&flat, angle, move, &diag);
+                if (case.refused) |code| {
+                    try testing.expectError(error.Degenerate, swept);
+                    try testing.expectEqual(code, diag.findings.items[diag.findings.items.len - 1].code);
+                } else {
+                    var solid = try swept;
+                    defer solid.deinit();
+                    try test_helpers.expectValidAt(&solid, .global);
+                    try solid_overlap.check(talloc.allocator(), &solid, .{}, &diag);
+                    try testing.expectEqual(kyPairPlanes(case.zones), try kyPlaneRecords(&solid));
+                    try expectKyCapsShared(&solid, move.affine.point(vec.ZERO3), move.affine.vector(vec.Z3), move.affine.vector(vec.X3), kyPairPlanes(case.zones) - 2);
+                }
+                diag.clear();
+            }
+            errdefer std.debug.print("far first {}, move {d}, the find's turn: {any}\n", .{ far_first, m, diag.first() });
+            var solid = try kyRevolvedSheet(&flat, sign * (std.math.pi + side * std.math.asin(tol.zone / KY_PAIR_FIND)), move, &diag);
+            defer solid.deinit();
+            try test_helpers.expectValidAt(&solid, .global);
+            try solid_overlap.check(talloc.allocator(), &solid, .{}, &diag);
+            try testing.expectEqual(kyPairPlanes(KY_PAIR_REACH / KY_PAIR_FIND), try kyPlaneRecords(&solid));
+            try expectKyCapsShared(&solid, move.affine.point(vec.ZERO3), move.affine.vector(vec.Z3), move.affine.vector(vec.X3), kyPairPlanes(KY_PAIR_REACH / KY_PAIR_FIND) - 2);
+            diag.clear();
         };
     }
 }

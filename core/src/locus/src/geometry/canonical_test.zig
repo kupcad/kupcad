@@ -14,7 +14,7 @@ const Affine = @import("../math/mat.zig").Affine;
 
 const ZONES = [_]f64{ 1e-6, 1e-5, 1e-4, 1e-3 };
 
-/// The kept guards' cases (`sameLine`'s key, `samePlane`'s origin: comparisons no
+/// The kept guards' cases (`sameLine`'s key, `samePlane`'s origin, angle and key: comparisons no
 /// construction puts at their band alone, so these cases hold them): the zone they are
 /// built at.
 const GUARD_ZONE: f64 = 1e-5;
@@ -40,9 +40,15 @@ const LINE_ORIGIN_ALONG: f64 = 0.5;
 /// Where the plane case's key point is along the planes' shared line from the crossing: on
 /// both planes, so their keys are one.
 const PLANE_KEY_ALONG: f64 = 0.75;
-/// The comparisons each case puts at its limit: `sameLine`'s key, `samePlane`'s origin.
+/// The comparisons each case puts at its limit: `sameLine`'s key, `samePlane`'s angle,
+/// key and origin.
 const LINE_KEY = 1;
+const PLANE_ANGLE = 0;
+const PLANE_KEY = 1;
 const PLANE_ORIGIN = 2;
+/// `samePlane`'s angle's nudges about its limit, `1 − cos` (band_test.zig's
+/// `ANGLE_NUDGES`): within `Comparison.angle`'s band, the rounding at 1, in every frame.
+const ANGLE_NUDGES = [_]f64{ -5e-15, 0, 5e-15 };
 /// Find ju's run (the locus_solids session on aef0aa4f): its two ends, the lower on the
 /// wall's face at y = 4 and the upper on the box's at y = 3.999995, and the box's vertical
 /// line through the upper, which its records gave from several origins.
@@ -210,6 +216,73 @@ test "canonical: a plane whose origin alone is the zone off a kept plane to roun
         }
         try expectByTerm(&planeCase(INSIDE * tol.zone, move, tol), PLANE_ORIGIN, .same);
         try expectByTerm(&planeCase(OUTSIDE * tol.zone, move, tol), PLANE_ORIGIN, .apart);
+    }
+}
+
+/// Kept plane `a` through `CROSSING` facing z and plane `b` through the line along y there,
+/// turned about it by the angle whose sine is `sine`, its origin `CROSSING` (on `a`), both
+/// placed by `move`, compared with their keys measured from `at`.
+fn tiltedPlanes(sine: f64, at: Vec3, move: test_moves.Move, tol: Tolerance) [3]canonical.Comparison {
+    const cosine = @sqrt(1 - sine * sine);
+    const a: surfaces.Plane = .{ .frame = Frame.init(CROSSING, vec.X3, vec.Z3) };
+    const b: surfaces.Plane = .{ .frame = Frame.init(CROSSING, .{ cosine, 0, sine }, .{ -sine, 0, cosine }) };
+    const m = &move.affine;
+    return canonical.samePlane(
+        .{ .frame = transform.frame(a.frame, m, 1) },
+        .{ .frame = transform.frame(b.frame, m, 1) },
+        m.point(at),
+        tol,
+    );
+}
+
+/// The angle case placed by `move`: the planes of `tiltedPlanes` with `1 − cos` of their
+/// tilt `one_minus_cos`, their keys from a point of their shared line, both 0, and `b`'s
+/// origin on `a`: the angle alone measures them.
+fn planeAngleCase(one_minus_cos: f64, move: test_moves.Move, tol: Tolerance) [3]canonical.Comparison {
+    const cosine = 1 - one_minus_cos;
+    return tiltedPlanes(@sqrt(1 - cosine * cosine), vec.addScaled(CROSSING, vec.Y3, PLANE_KEY_ALONG), move, tol);
+}
+
+/// The key case placed by `move`: the planes of `tiltedPlanes` turned so that `LEVER`
+/// times the sine is `off`, their keys from a point of `a` `LEVER` across the shared line,
+/// `off` over `b`: the keys `off` apart; the angle (`1 − cos` 1.25e-11 at the zone) and
+/// `b`'s origin, on `a`, far within their limits.
+fn planeKeyCase(off: f64, move: test_moves.Move, tol: Tolerance) [3]canonical.Comparison {
+    return tiltedPlanes(off / LEVER, vec.addScaled(CROSSING, vec.X3, LEVER), move, tol);
+}
+
+test "canonical: a plane whose angle alone is the angular tolerance from a kept plane's to rounding is at the tolerance in every frame" {
+    // `samePlane`'s angle, a kept guard since find ky: the revolve's caps, through its
+    // axis, were the construction that put it at its band alone, and are asked with their
+    // reach now, so this case holds it. At `1 − cos` the angular tolerance to a nudge
+    // within the band it is refused in every frame of `test_moves`. Clearly within, the
+    // same; clearly past, apart by the angle alone
+    const tol = Tolerance.fromZone(GUARD_ZONE);
+    for (test_moves.MOVES) |move| {
+        errdefer std.debug.print("{s}\n", .{move.name});
+        for (ANGLE_NUDGES) |nudge| {
+            errdefer std.debug.print("1 - cos nudged {e}\n", .{nudge});
+            try expectByTerm(&planeAngleCase(tol.angle + nudge, move, tol), PLANE_ANGLE, .at_tolerance);
+        }
+        try expectByTerm(&planeAngleCase(INSIDE * tol.angle, move, tol), PLANE_ANGLE, .same);
+        try expectByTerm(&planeAngleCase(OUTSIDE * tol.angle, move, tol), PLANE_ANGLE, .apart);
+    }
+}
+
+test "canonical: a plane whose key alone is the zone from a kept plane's to rounding is at the tolerance in every frame" {
+    // `samePlane`'s key, a kept guard since find ky (band_test.zig's revolve reached it
+    // through caps asked with no corners, its key point a vertex off the axis). At the zone
+    // to a nudge within the band it is refused in every frame of `test_moves`. Clearly
+    // within, the same; clearly past, apart by the key alone
+    const tol = Tolerance.fromZone(GUARD_ZONE);
+    for (test_moves.MOVES) |move| {
+        errdefer std.debug.print("{s}\n", .{move.name});
+        for (NUDGES) |nudge| {
+            errdefer std.debug.print("the key nudged {e}\n", .{nudge});
+            try expectByTerm(&planeKeyCase(tol.zone + nudge, move, tol), PLANE_KEY, .at_tolerance);
+        }
+        try expectByTerm(&planeKeyCase(INSIDE * tol.zone, move, tol), PLANE_KEY, .same);
+        try expectByTerm(&planeKeyCase(OUTSIDE * tol.zone, move, tol), PLANE_KEY, .apart);
     }
 }
 

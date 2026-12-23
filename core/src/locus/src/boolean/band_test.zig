@@ -260,12 +260,13 @@ const RAISED: usize = 1;
 const POLYHEDRON_POINTS: usize = 8;
 const POLYHEDRON_TRIANGLES: usize = 12;
 
-/// The profile of the test of a plane whose key alone is the zone from a kept plane's
-/// (`canonical.samePlane`'s second comparison): a square off the y axis, turned about it
-/// short of a half turn by the angle whose sine at the key point's radius is the zone. Its
-/// caps, through the axis, hold no corners and share the axis's origin; the key point, the
-/// first point the revolve asks for, is the profile's first vertex, off the axis, and its
-/// feet on the two caps lie its radius times that sine apart.
+/// The profile of the test of a revolve's caps the zone apart at its reach: a square off
+/// the y axis, turned about it short of a half turn by the angle whose sine at the
+/// profile's largest radius is the zone. Its caps, through the axis, are decided as a
+/// set, each holding points of it at that radius (`sweep.capHolds`), which
+/// `canonical.planeHolds` holds within the zone or not. Before find ky they held no
+/// corners and `samePlane`'s key decided them alone, measured at the profile's first
+/// vertex, radius 1.
 const KEY_PROFILE = [_]vec.Vec2{ .{ 1, 0 }, .{ 2, 0 }, .{ 2, 1 }, .{ 1, 1 } };
 
 /// The spike of the test of a plane set's link at the zone (`intern_set.planes`, which
@@ -279,11 +280,11 @@ const SPIKE = [_]Vec3{ .{ 64, 0, 1 }, .{ 0, 0, 0 }, .{ 2, 0, 0 }, .{ 1, -2, 0 },
 const SPIKE_TRIANGLES = [_][3]u32{ .{ 1, 2, 3 }, .{ 4, 2, 1 }, .{ 3, 2, 0 }, .{ 1, 3, 0 }, .{ 4, 1, 0 }, .{ 2, 4, 0 } };
 const SPIKE_RAISED: usize = 4;
 
-/// The profile, axis and turn of the test of two planes at the angular tolerance alone
-/// (`canonical.samePlane`'s first comparison): a right triangle with an edge on the y
+/// The profile, axis and turn of the test of two caps at the angular tolerance (once
+/// `canonical.samePlane`'s first comparison alone): a right triangle with an edge on the y
 /// axis, turned about it short of a half turn so its caps, through the axis, are the
-/// angular tolerance from one plane. The caps have no corners to hold, share the axis's
-/// origin, and the key point, the profile's first corner, is on the axis.
+/// angular tolerance from one plane, their reach 1 then lying 0.014 off each other's
+/// plane. The key point, the profile's first corner, is on the axis.
 const HALF_TURN_PROFILE = [_]vec.Vec2{ .{ 0, 0 }, .{ 1, 0 }, .{ 0, 1 } };
 const HALF_TURN_AXIS: Vec3 = .{ 0, 1, 0 };
 
@@ -1207,29 +1208,31 @@ test "band: a face's corner the zone off a coplanar face's plane to rounding is 
     }
 }
 
-test "band: a plane whose key alone is the zone from a kept plane's to rounding is refused wherever it is built" {
-    // `canonical.samePlane`'s key: two planes through one line, tilted 1e-5 rad, are one
-    // plane unless the key point, a point of the model, is the zone off one of them. A
-    // revolve's caps, which it asks for one at a time with no corners to hold: through the
-    // axis, so the second's origin is on the first, and tilted so little that `1 − cos`
-    // (5e-11) is far within the angular tolerance; the key point, the profile's first
-    // vertex, the zone off the second at its radius. The caps' normals are the profile's
-    // turned, the same in every frame to a turn's few ulps; read exactly, one record or two
-    // by the nudge in every frame alike
+test "band: a revolve's caps the zone apart at the profile's reach to rounding are refused wherever they are built" {
+    // `canonical.planeHolds`: a partial turn's caps, through its axis, are decided as a
+    // set, each holding points of it at the profile's largest radius (`sweep.capHolds`),
+    // whose height over the other cap is the most any point of the face has. Turned short
+    // of a half turn by the angle whose sine there is the zone and a nudge within the
+    // band: one record or two by the nudge in every frame alike. Before find ky this test
+    // held `samePlane`'s key alone, measured at the profile's first vertex (radius 1),
+    // the caps holding nothing; that key is a kept guard now (canonical_test.zig holds
+    // it), and caps the zone apart at radius 1 are two zones apart at their reach
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var profile = try primitives.polygon(talloc.allocator(), tol, &KEY_PROFILE, &diag);
     defer profile.deinit();
-    // The key point's radius: its distance from the y axis, the profile lying in z = 0
-    const radius = for (profile.vertices.items) |v| {
-        if (!v.tombstone) break @abs(profile.geometry.point(v.point)[0]);
-    } else unreachable;
+    // The profile's reach: its vertices' largest distance from the y axis, the profile
+    // lying in z = 0 with straight edges alone
+    var reach: f64 = 0;
+    for (profile.vertices.items) |v| {
+        if (!v.tombstone) reach = @max(reach, @abs(profile.geometry.point(v.point)[0]));
+    }
     for (NUDGES) |nudge| {
-        errdefer std.debug.print("the key nudged {e}\n", .{nudge});
-        const tilt = std.math.asin((tol.zone + nudge) / radius);
-        try expectRevolveAtToleranceEverywhere(&profile, vec.ZERO3, HALF_TURN_AXIS, std.math.pi - tilt);
+        errdefer std.debug.print("the reach's height nudged {e}\n", .{nudge});
+        const tilt = std.math.asin((tol.zone + nudge) / reach);
+        try expectRevolveEverywhere(&profile, vec.ZERO3, HALF_TURN_AXIS, std.math.pi - tilt, .at_tolerance);
     }
 }
 
@@ -1255,9 +1258,9 @@ test "band: a plane set's link, a face's corner the zone off another's plane to 
 /// The revolve of `profile` about the axis through `origin` along `axis` by `angle`,
 /// placed by every move of `FRAMES` (a mirror's axis reversed, so the turn is
 /// the unmoved one's mirrored and the profile on the side of the axis it turns from):
-/// refused `at_tolerance` in every frame. Every frame's outcome is printed before the test
-/// fails.
-fn expectRevolveAtToleranceEverywhere(profile: *const Body, origin: Vec3, axis: Vec3, angle: f64) !void {
+/// refused `expected` in every frame, or made for null. Every frame's outcome is printed
+/// before the test fails.
+fn expectRevolveEverywhere(profile: *const Body, origin: Vec3, axis: Vec3, angle: f64, expected: ?diagnostics.Code) !void {
     var outcomes: [FRAMES.len]Outcome = undefined;
     var differing: usize = 0;
     for (FRAMES, &outcomes, 0..) |move, *got, m| {
@@ -1274,20 +1277,21 @@ fn expectRevolveAtToleranceEverywhere(profile: *const Body, origin: Vec3, axis: 
             error.OutOfMemory => return err,
             else => .{ .code = diag.first().?.code, .label = diag.first().?.label, .measured = diag.first().?.measured, .threshold = diag.first().?.threshold },
         };
-        if (got.code != .at_tolerance) differing += 1;
+        if (got.code != expected) differing += 1;
     }
     if (differing == 0) return;
     for (FRAMES, outcomes) |move, got| std.debug.print("{s}: {f}\n", .{ move.name, got });
-    return error.TestExpectedAtTolerance;
+    return error.TestExpectedOutcome;
 }
 
-test "band: two planes at the angular tolerance alone to rounding are refused wherever they are built" {
-    // `canonical.samePlane`'s angle: a revolve's caps, through its axis, short of a half
-    // turn by the angle whose `1 − cos` is the angular tolerance and a nudge within the
-    // band. Neither cap holds a corner, both have the axis's origin, and the key point is on
-    // the axis, so the angle alone decides. The caps' normals are the profile's turned, the
-    // same in every frame to a turn's few ulps; read exactly, one record or two by the
-    // nudge in every frame alike
+test "band: a revolve's caps at the angular tolerance from one plane to rounding are made wherever they are built" {
+    // A revolve's caps, through its axis, short of a half turn by the angle whose `1 − cos`
+    // is the angular tolerance and a nudge within the band. Before find ky the caps held no
+    // corners and `canonical.samePlane`'s angle decided them alone, refused `at_tolerance`
+    // here; one record within it left the end cap's edges 0.02 off at a radius of 2
+    // (`gap_too_large`). They are asked with their reach now (`canonical.planeHolds`):
+    // 0.014 off each other's plane at a reach of 1, far past the zone, two planes in every
+    // frame. The angle alone is a kept guard, which canonical_test.zig holds
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
@@ -1297,7 +1301,7 @@ test "band: two planes at the angular tolerance alone to rounding are refused wh
     for (ANGLE_NUDGES) |nudge| {
         errdefer std.debug.print("1 - cos nudged {e}\n", .{nudge});
         const short = std.math.acos(1 - (tol.angle + nudge));
-        try expectRevolveAtToleranceEverywhere(&profile, vec.ZERO3, HALF_TURN_AXIS, std.math.pi - short);
+        try expectRevolveEverywhere(&profile, vec.ZERO3, HALF_TURN_AXIS, std.math.pi - short, null);
     }
 }
 

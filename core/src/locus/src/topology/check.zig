@@ -14,6 +14,7 @@ const vec = @import("../math/vec.zig");
 const ray_crossing = @import("../math/ray_crossing.zig");
 const geometry = @import("../geometry/types.zig");
 const diagnostics = @import("../diagnostics.zig");
+const canonical = @import("../geometry/canonical.zig");
 const types = @import("types.zig");
 const body_mod = @import("body.zig");
 const traverse = @import("traverse.zig");
@@ -89,8 +90,9 @@ pub const Report = struct {
     }
 
     /// Whether every failure is of a size (two vertices within the zone, an edge no longer
-    /// than twice it, a face narrower than it): what an operation's input brings about
-    /// when its features are too small for the tolerance, refused as such
+    /// than twice it or that long to rounding, a face narrower than it): what an
+    /// operation's input brings about when its features are too small for the tolerance,
+    /// refused as such
     /// (`Degenerate`) by the builders and `transform`, where any other failure is the body's
     /// fault (`NotValid`). The boolean's own rule differs: its simplification collapses
     /// short edges, so only slivers are by design there, sliver faces and the short edges
@@ -100,6 +102,8 @@ pub const Report = struct {
             if (f.severity != .failure) continue;
             switch (f.code) {
                 .vertices_too_close, .edge_too_short, .sliver_face => {},
+                // The edge-length rule's band (D27), the one verdict the checker gives
+                .at_tolerance => if (f.entity.kind != .edge) return false,
                 else => return false,
             }
         }
@@ -745,13 +749,22 @@ const Checker = struct {
             if (!(d1 <= allowed1)) try self.add(.vertex_off_curve, .of(.edge, i), d1, allowed1);
             // A degenerate edge is a point; a seam (D7) is no feature (`topology/smooth.zig`):
             // a sweep's seam is a copy of the profile's run, which its own rule measured;
-            // any other edge is longer than the minimum feature
+            // any other edge is longer than the minimum feature, a verdict (D27): at it to
+            // rounding `at_tolerance`, at the size of the edge's ends. By the plain
+            // comparison, a ring from 1 to 3 turned 2e-5 had its inner arcs, the minimum
+            // feature long, refused `edge_too_short` in place and turned (6.8e-18 under)
+            // and passed 3e5 out, where its rounding made them longer, to be refused there
+            // by another rule (find ky's review, 2026-12-22)
             if (e.flags.degenerate) {
                 const d = vec.distance(p0, p1);
                 if (!(d <= tol.xsect)) try self.add(.degenerate_edge_not_point, .of(.edge, i), d, tol.xsect);
             } else if (!e.flags.seam) {
                 const len = if (smooth.run(b, @intCast(i))) |span| chordLength(curve, span.from, span.to) else chordLength(curve, e.t0, e.t1);
-                if (len <= shortest(tol)) try self.add(.edge_too_short, .of(.edge, i), len, shortest(tol));
+                switch (lengthVerdict(len, canonical.magnitude(&.{ b.point(e.start), b.point(e.end) }), tol)) {
+                    .same => try self.add(.edge_too_short, .of(.edge, i), len, shortest(tol)),
+                    .at_tolerance => |c| try self.add(.at_tolerance, .of(.edge, i), c.measured, c.limit),
+                    .apart => {},
+                }
             }
             // The gaps are ordered: vertex ≥ edge
             for ([_]VertexIndex{ e.start, e.end }) |v| {
@@ -1498,6 +1511,14 @@ const Holes = struct {
 /// `simplify.recordSlivers`, refused by design by `pipeline.refuseInvalid`).
 pub fn shortest(tol: Tolerance) f64 {
     return 2.0 * tol.zone;
+}
+
+/// Whether an edge `len` long, its ends' coordinates of size `scale`, is too short: no
+/// longer than the minimum feature size (`shortest`), at it to rounding `at_tolerance`
+/// (D27). The checker's rule and what a construction asks of an edge it will make before
+/// it makes it (`sweep.extrude`'s height).
+pub fn lengthVerdict(len: f64, scale: f64, tol: Tolerance) canonical.Verdict {
+    return canonical.verdict(&.{canonical.Comparison.distance(len, shortest(tol), scale)});
 }
 
 /// An edge's length as the rule measures it: its curve's chord over its range (not the

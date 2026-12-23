@@ -13,88 +13,71 @@
     {
       "point": 0,
       "gap": 0,
-      "coedge": 0,
+      "coedge": 2,
       "tag": 0
     },
     {
       "point": 1,
       "gap": 0,
-      "coedge": 2,
+      "coedge": 1,
       "tag": 0
     },
     {
       "point": 2,
       "gap": 0,
-      "coedge": 1,
+      "coedge": 0,
       "tag": 0
     },
     {
       "point": 3,
       "gap": 0,
-      "coedge": 4,
+      "coedge": 3,
       "tag": 0
     },
     {
       "point": 4,
       "gap": 0,
-      "coedge": 9,
+      "coedge": 7,
       "tag": 0
     },
     {
       "point": 5,
       "gap": 0,
-      "coedge": 8,
+      "coedge": 6,
       "tag": 0
     },
     {
       "point": 6,
       "gap": 0,
-      "coedge": 12,
+      "coedge": 10,
       "tag": 0
     },
     {
       "point": 7,
       "gap": 0,
-      "coedge": 17,
+      "coedge": 15,
       "tag": 0
     },
     {
       "point": 8,
       "gap": 0,
-      "coedge": 16,
+      "coedge": 14,
       "tag": 0
     },
     {
       "point": 9,
       "gap": 0,
-      "coedge": 20,
+      "coedge": 18,
       "tag": 0
     },
     {
       "point": 10,
       "gap": 0,
-      "coedge": 24,
+      "coedge": 23,
       "tag": 0
     }
   ],
   "edges": [
-    {
-      "curve": {
-        "kind": "line",
-        "index": 0
-      },
-      "t0": -4,
-      "t1": 0.000000000000000000000000000000014997597826618576,
-      "start": 2,
-      "end": 0,
-      "gap": 0,
-      "coedge": 0,
-      "degenerate": false,
-      "seam": true,
-      "approx": false,
-      "regularity": "g1",
-      "tag": 0
-    },
     {
       "curve": {
         "kind": "circle",
@@ -105,7 +88,7 @@
       "start": 1,
       "end": 2,
       "gap": 0,
-      "coedge": 1,
+      "coedge": 0,
       "degenerate": false,
       "seam": false,
       "approx": false,
@@ -122,7 +105,7 @@
       "start": 0,
       "end": 1,
       "gap": 0,
-      "coedge": 2,
+      "coedge": 1,
       "degenerate": false,
       "seam": true,
       "approx": false,
@@ -139,7 +122,7 @@
       "start": 0,
       "end": 3,
       "gap": 0,
-      "coedge": 3,
+      "coedge": 2,
       "degenerate": false,
       "seam": true,
       "approx": false,
@@ -156,7 +139,7 @@
       "start": 2,
       "end": 3,
       "gap": 0,
-      "coedge": 4,
+      "coedge": 3,
       "degenerate": false,
       "seam": false,
       "approx": false,
@@ -173,7 +156,7 @@
       "start": 2,
       "end": 5,
       "gap": 0,
-      "coedge": 7,
+      "coedge": 5,
       "degenerate": false,
       "seam": true,
       "approx": false,
@@ -190,7 +173,7 @@
       "start": 4,
       "end": 5,
       "gap": 0,
-      "coedge": 8,
+      "coedge": 6,
       "degenerate": false,
       "seam": false,
       "approx": false,
@@ -207,7 +190,7 @@
       "start": 1,
       "end": 4,
       "gap": 0,
-      "coedge": 9,
+      "coedge": 7,
       "degenerate": false,
       "seam": true,
       "approx": false,
@@ -224,7 +207,7 @@
       "start": 3,
       "end": 6,
       "gap": 0,
-      "coedge": 11,
+      "coedge": 9,
       "degenerate": false,
       "seam": true,
       "approx": false,
@@ -241,7 +224,7 @@
       "start": 5,
       "end": 6,
       "gap": 0,
-      "coedge": 12,
+      "coedge": 10,
       "degenerate": false,
       "seam": false,
       "approx": false,
@@ -258,7 +241,7 @@
       "start": 5,
       "end": 8,
       "gap": 0,
-      "coedge": 15,
+      "coedge": 13,
       "degenerate": false,
       "seam": true,
       "approx": false,
@@ -275,7 +258,7 @@
       "start": 7,
       "end": 8,
       "gap": 0,
-      "coedge": 16,
+      "coedge": 14,
       "degenerate": false,
       "seam": false,
       "approx": false,
@@ -292,7 +275,7 @@
       "start": 4,
       "end": 7,
       "gap": 0,
-      "coedge": 17,
+      "coedge": 15,
       "degenerate": false,
       "seam": true,
       "approx": false,
@@ -309,7 +292,7 @@
       "start": 6,
       "end": 9,
       "gap": 0,
-      "coedge": 19,
+      "coedge": 17,
       "degenerate": false,
       "seam": true,
       "approx": false,
@@ -326,7 +309,7 @@
       "start": 8,
       "end": 9,
       "gap": 0,
-      "coedge": 20,
+      "coedge": 18,
       "degenerate": false,
       "seam": false,
       "approx": false,
@@ -336,14 +319,14 @@
     {
       "curve": {
         "kind": "line",
-        "index": 8
+        "index": 9
       },
-      "t0": -1,
-      "t1": -0.000000000000000000000000000000014997597826618576,
-      "start": 8,
+      "t0": -0.5,
+      "t1": 0.5,
+      "start": 9,
       "end": 10,
       "gap": 0,
-      "coedge": 23,
+      "coedge": 22,
       "degenerate": false,
       "seam": true,
       "approx": false,
@@ -360,24 +343,7 @@
       "start": 10,
       "end": 7,
       "gap": 0,
-      "coedge": 24,
-      "degenerate": false,
-      "seam": true,
-      "approx": false,
-      "regularity": "g1",
-      "tag": 0
-    },
-    {
-      "curve": {
-        "kind": "line",
-        "index": 9
-      },
-      "t0": -0.5,
-      "t1": 0.5,
-      "start": 9,
-      "end": 10,
-      "gap": 0,
-      "coedge": 26,
+      "coedge": 23,
       "degenerate": false,
       "seam": true,
       "approx": false,
@@ -394,7 +360,7 @@
       "start": 10,
       "end": 0,
       "gap": 0,
-      "coedge": 32,
+      "coedge": 28,
       "degenerate": false,
       "seam": false,
       "approx": false,
@@ -406,16 +372,16 @@
     {
       "edge": 0,
       "same_sense": false,
-      "partner": 5,
+      "partner": 4,
       "next": 1,
-      "prev": 2,
+      "prev": 3,
       "loop": 0,
       "pcurve": null
     },
     {
       "edge": 1,
       "same_sense": false,
-      "partner": 6,
+      "partner": 24,
       "next": 2,
       "prev": 0,
       "loop": 0,
@@ -423,374 +389,338 @@
     },
     {
       "edge": 2,
-      "same_sense": false,
-      "partner": 28,
-      "next": 0,
+      "same_sense": true,
+      "partner": 33,
+      "next": 3,
       "prev": 1,
       "loop": 0,
       "pcurve": null
     },
     {
       "edge": 3,
-      "same_sense": true,
-      "partner": 37,
-      "next": 4,
-      "prev": 5,
-      "loop": 1,
-      "pcurve": null
-    },
-    {
-      "edge": 4,
       "same_sense": false,
-      "partner": 10,
-      "next": 5,
-      "prev": 3,
-      "loop": 1,
+      "partner": 8,
+      "next": 0,
+      "prev": 2,
+      "loop": 0,
       "pcurve": null
     },
     {
       "edge": 0,
       "same_sense": true,
       "partner": 0,
-      "next": 3,
-      "prev": 4,
+      "next": 5,
+      "prev": 7,
       "loop": 1,
-      "pcurve": null
-    },
-    {
-      "edge": 1,
-      "same_sense": true,
-      "partner": 1,
-      "next": 7,
-      "prev": 9,
-      "loop": 2,
       "pcurve": {
         "kind": "line2",
         "index": 3
       }
     },
     {
-      "edge": 5,
+      "edge": 4,
       "same_sense": true,
-      "partner": 13,
-      "next": 8,
-      "prev": 6,
-      "loop": 2,
+      "partner": 11,
+      "next": 6,
+      "prev": 4,
+      "loop": 1,
       "pcurve": {
         "kind": "line2",
         "index": 1
       }
     },
     {
-      "edge": 6,
+      "edge": 5,
       "same_sense": false,
-      "partner": 14,
-      "next": 9,
-      "prev": 7,
-      "loop": 2,
+      "partner": 12,
+      "next": 7,
+      "prev": 5,
+      "loop": 1,
       "pcurve": {
         "kind": "line2",
         "index": 2
       }
     },
     {
-      "edge": 7,
+      "edge": 6,
       "same_sense": false,
-      "partner": 29,
-      "next": 6,
-      "prev": 8,
-      "loop": 2,
+      "partner": 25,
+      "next": 4,
+      "prev": 6,
+      "loop": 1,
       "pcurve": {
         "kind": "line2",
         "index": 0
       }
     },
     {
-      "edge": 4,
+      "edge": 3,
       "same_sense": true,
-      "partner": 4,
-      "next": 11,
-      "prev": 13,
-      "loop": 3,
+      "partner": 3,
+      "next": 9,
+      "prev": 11,
+      "loop": 2,
       "pcurve": {
         "kind": "line2",
         "index": 7
       }
     },
     {
-      "edge": 8,
+      "edge": 7,
       "same_sense": true,
-      "partner": 36,
-      "next": 12,
-      "prev": 10,
-      "loop": 3,
+      "partner": 32,
+      "next": 10,
+      "prev": 8,
+      "loop": 2,
       "pcurve": {
         "kind": "line2",
         "index": 5
       }
     },
     {
-      "edge": 9,
+      "edge": 8,
       "same_sense": false,
-      "partner": 18,
-      "next": 13,
-      "prev": 11,
-      "loop": 3,
+      "partner": 16,
+      "next": 11,
+      "prev": 9,
+      "loop": 2,
       "pcurve": {
         "kind": "line2",
         "index": 6
       }
     },
     {
-      "edge": 5,
+      "edge": 4,
       "same_sense": false,
-      "partner": 7,
-      "next": 10,
-      "prev": 12,
-      "loop": 3,
+      "partner": 5,
+      "next": 8,
+      "prev": 10,
+      "loop": 2,
       "pcurve": {
         "kind": "line2",
         "index": 4
       }
     },
     {
-      "edge": 6,
+      "edge": 5,
       "same_sense": true,
-      "partner": 8,
-      "next": 15,
-      "prev": 17,
-      "loop": 4,
+      "partner": 6,
+      "next": 13,
+      "prev": 15,
+      "loop": 3,
       "pcurve": {
         "kind": "line2",
         "index": 11
       }
     },
     {
-      "edge": 10,
+      "edge": 9,
       "same_sense": true,
-      "partner": 21,
-      "next": 16,
-      "prev": 14,
-      "loop": 4,
+      "partner": 19,
+      "next": 14,
+      "prev": 12,
+      "loop": 3,
       "pcurve": {
         "kind": "line2",
         "index": 9
       }
     },
     {
-      "edge": 11,
+      "edge": 10,
       "same_sense": false,
-      "partner": 22,
-      "next": 17,
-      "prev": 15,
-      "loop": 4,
+      "partner": 20,
+      "next": 15,
+      "prev": 13,
+      "loop": 3,
       "pcurve": {
         "kind": "line2",
         "index": 10
       }
     },
     {
-      "edge": 12,
+      "edge": 11,
       "same_sense": false,
-      "partner": 30,
-      "next": 14,
-      "prev": 16,
-      "loop": 4,
+      "partner": 26,
+      "next": 12,
+      "prev": 14,
+      "loop": 3,
       "pcurve": {
         "kind": "line2",
         "index": 8
       }
     },
     {
-      "edge": 9,
+      "edge": 8,
       "same_sense": true,
-      "partner": 12,
-      "next": 19,
-      "prev": 21,
-      "loop": 5,
+      "partner": 10,
+      "next": 17,
+      "prev": 19,
+      "loop": 4,
       "pcurve": {
         "kind": "line2",
         "index": 15
       }
     },
     {
-      "edge": 13,
+      "edge": 12,
       "same_sense": true,
-      "partner": 35,
-      "next": 20,
-      "prev": 18,
-      "loop": 5,
+      "partner": 31,
+      "next": 18,
+      "prev": 16,
+      "loop": 4,
       "pcurve": {
         "kind": "line2",
         "index": 13
       }
     },
     {
-      "edge": 14,
+      "edge": 13,
       "same_sense": false,
-      "partner": 25,
-      "next": 21,
-      "prev": 19,
-      "loop": 5,
+      "partner": 21,
+      "next": 19,
+      "prev": 17,
+      "loop": 4,
       "pcurve": {
         "kind": "line2",
         "index": 14
       }
     },
     {
-      "edge": 10,
+      "edge": 9,
       "same_sense": false,
-      "partner": 15,
-      "next": 18,
-      "prev": 20,
-      "loop": 5,
+      "partner": 13,
+      "next": 16,
+      "prev": 18,
+      "loop": 4,
       "pcurve": {
         "kind": "line2",
         "index": 12
       }
     },
     {
-      "edge": 11,
+      "edge": 10,
       "same_sense": true,
-      "partner": 16,
+      "partner": 14,
+      "next": 21,
+      "prev": 23,
+      "loop": 5,
+      "pcurve": null
+    },
+    {
+      "edge": 13,
+      "same_sense": true,
+      "partner": 18,
+      "next": 22,
+      "prev": 20,
+      "loop": 5,
+      "pcurve": null
+    },
+    {
+      "edge": 14,
+      "same_sense": true,
+      "partner": 30,
       "next": 23,
-      "prev": 24,
-      "loop": 6,
+      "prev": 21,
+      "loop": 5,
       "pcurve": null
     },
     {
       "edge": 15,
       "same_sense": true,
       "partner": 27,
-      "next": 24,
+      "next": 20,
       "prev": 22,
+      "loop": 5,
+      "pcurve": null
+    },
+    {
+      "edge": 1,
+      "same_sense": true,
+      "partner": 1,
+      "next": 25,
+      "prev": 28,
       "loop": 6,
       "pcurve": null
     },
     {
-      "edge": 16,
+      "edge": 6,
       "same_sense": true,
-      "partner": 31,
-      "next": 22,
-      "prev": 23,
-      "loop": 6,
-      "pcurve": null
-    },
-    {
-      "edge": 14,
-      "same_sense": true,
-      "partner": 20,
+      "partner": 7,
       "next": 26,
-      "prev": 27,
-      "loop": 7,
+      "prev": 24,
+      "loop": 6,
       "pcurve": null
     },
     {
-      "edge": 17,
+      "edge": 11,
       "same_sense": true,
-      "partner": 34,
+      "partner": 15,
       "next": 27,
       "prev": 25,
-      "loop": 7,
+      "loop": 6,
       "pcurve": null
     },
     {
       "edge": 15,
       "same_sense": false,
       "partner": 23,
-      "next": 25,
+      "next": 28,
       "prev": 26,
-      "loop": 7,
+      "loop": 6,
       "pcurve": null
     },
     {
-      "edge": 2,
+      "edge": 16,
       "same_sense": true,
-      "partner": 2,
-      "next": 29,
-      "prev": 32,
-      "loop": 8,
-      "pcurve": null
-    },
-    {
-      "edge": 7,
-      "same_sense": true,
-      "partner": 9,
-      "next": 30,
-      "prev": 28,
-      "loop": 8,
-      "pcurve": null
-    },
-    {
-      "edge": 12,
-      "same_sense": true,
-      "partner": 17,
-      "next": 31,
-      "prev": 29,
-      "loop": 8,
+      "partner": 29,
+      "next": 24,
+      "prev": 27,
+      "loop": 6,
       "pcurve": null
     },
     {
       "edge": 16,
       "same_sense": false,
-      "partner": 24,
+      "partner": 28,
+      "next": 30,
+      "prev": 33,
+      "loop": 7,
+      "pcurve": null
+    },
+    {
+      "edge": 14,
+      "same_sense": false,
+      "partner": 22,
+      "next": 31,
+      "prev": 29,
+      "loop": 7,
+      "pcurve": null
+    },
+    {
+      "edge": 12,
+      "same_sense": false,
+      "partner": 17,
       "next": 32,
       "prev": 30,
-      "loop": 8,
+      "loop": 7,
       "pcurve": null
     },
     {
-      "edge": 18,
-      "same_sense": true,
-      "partner": 33,
-      "next": 28,
-      "prev": 31,
-      "loop": 8,
-      "pcurve": null
-    },
-    {
-      "edge": 18,
+      "edge": 7,
       "same_sense": false,
-      "partner": 32,
-      "next": 34,
-      "prev": 37,
-      "loop": 9,
-      "pcurve": null
-    },
-    {
-      "edge": 17,
-      "same_sense": false,
-      "partner": 26,
-      "next": 35,
-      "prev": 33,
-      "loop": 9,
-      "pcurve": null
-    },
-    {
-      "edge": 13,
-      "same_sense": false,
-      "partner": 19,
-      "next": 36,
-      "prev": 34,
-      "loop": 9,
-      "pcurve": null
-    },
-    {
-      "edge": 8,
-      "same_sense": false,
-      "partner": 11,
-      "next": 37,
-      "prev": 35,
-      "loop": 9,
-      "pcurve": null
-    },
-    {
-      "edge": 3,
-      "same_sense": false,
-      "partner": 3,
+      "partner": 9,
       "next": 33,
-      "prev": 36,
-      "loop": 9,
+      "prev": 31,
+      "loop": 7,
+      "pcurve": null
+    },
+    {
+      "edge": 2,
+      "same_sense": false,
+      "partner": 2,
+      "next": 29,
+      "prev": 32,
+      "loop": 7,
       "pcurve": null
     }
   ],
@@ -803,55 +733,43 @@
     },
     {
       "face": 1,
-      "first": 3,
+      "first": 4,
       "vertex": null,
       "next_in_face": null
     },
     {
       "face": 2,
-      "first": 6,
+      "first": 8,
       "vertex": null,
       "next_in_face": null
     },
     {
       "face": 3,
-      "first": 10,
+      "first": 12,
       "vertex": null,
       "next_in_face": null
     },
     {
       "face": 4,
-      "first": 14,
+      "first": 16,
       "vertex": null,
       "next_in_face": null
     },
     {
       "face": 5,
-      "first": 18,
+      "first": 20,
       "vertex": null,
       "next_in_face": null
     },
     {
       "face": 6,
-      "first": 22,
+      "first": 24,
       "vertex": null,
       "next_in_face": null
     },
     {
       "face": 7,
-      "first": 25,
-      "vertex": null,
-      "next_in_face": null
-    },
-    {
-      "face": 8,
-      "first": 28,
-      "vertex": null,
-      "next_in_face": null
-    },
-    {
-      "face": 9,
-      "first": 33,
+      "first": 29,
       "vertex": null,
       "next_in_face": null
     }
@@ -870,7 +788,7 @@
         -4,
         -4,
         4,
-        0
+        4
       ],
       "approx": false,
       "tag": 0,
@@ -878,18 +796,18 @@
     },
     {
       "surface": {
-        "kind": "plane",
-        "index": 2
+        "kind": "cylinder",
+        "index": 0
       },
       "same_sense": true,
       "first_loop": 1,
       "shell": 0,
       "next_in_shell": 2,
       "uv_box": [
-        -4,
-        -0.0000000000000004898587196589413,
-        0.000000000000000000000000000000014997597826618576,
-        4
+        0,
+        0,
+        3.141592653589793,
+        2
       ],
       "approx": false,
       "tag": 0,
@@ -905,9 +823,9 @@
       "shell": 0,
       "next_in_shell": 3,
       "uv_box": [
-        0,
-        0,
         3.141592653589793,
+        0,
+        4.71238898038469,
         2
       ],
       "approx": false,
@@ -916,7 +834,7 @@
     },
     {
       "surface": {
-        "kind": "cylinder",
+        "kind": "cone",
         "index": 0
       },
       "same_sense": true,
@@ -924,10 +842,10 @@
       "shell": 0,
       "next_in_shell": 4,
       "uv_box": [
-        3.141592653589793,
         0,
-        4.71238898038469,
-        2
+        0,
+        3.141592653589793,
+        4.242640687119285
       ],
       "approx": false,
       "tag": 0,
@@ -943,25 +861,6 @@
       "shell": 0,
       "next_in_shell": 5,
       "uv_box": [
-        0,
-        0,
-        3.141592653589793,
-        4.242640687119285
-      ],
-      "approx": false,
-      "tag": 0,
-      "attribute": 0
-    },
-    {
-      "surface": {
-        "kind": "cone",
-        "index": 0
-      },
-      "same_sense": true,
-      "first_loop": 5,
-      "shell": 0,
-      "next_in_shell": 6,
-      "uv_box": [
         3.141592653589793,
         0,
         4.71238898038469,
@@ -977,33 +876,14 @@
         "index": 3
       },
       "same_sense": true,
-      "first_loop": 6,
+      "first_loop": 5,
       "shell": 0,
-      "next_in_shell": 7,
+      "next_in_shell": 6,
       "uv_box": [
         -1,
-        -0.00000000000000018369701987210297,
+        -1,
         1,
         1
-      ],
-      "approx": false,
-      "tag": 0,
-      "attribute": 0
-    },
-    {
-      "surface": {
-        "kind": "plane",
-        "index": 3
-      },
-      "same_sense": true,
-      "first_loop": 7,
-      "shell": 0,
-      "next_in_shell": 8,
-      "uv_box": [
-        -1,
-        -1,
-        0.00000000000000012246467991473535,
-        0.00000000000000012246467991473532
       ],
       "approx": false,
       "tag": 0,
@@ -1015,9 +895,9 @@
         "index": 0
       },
       "same_sense": true,
-      "first_loop": 8,
+      "first_loop": 6,
       "shell": 0,
-      "next_in_shell": 9,
+      "next_in_shell": 7,
       "uv_box": [
         -0.000000000000000000000000000000014997597826618576,
         0,
@@ -1034,7 +914,7 @@
         "index": 1
       },
       "same_sense": true,
-      "first_loop": 9,
+      "first_loop": 7,
       "shell": 0,
       "next_in_shell": null,
       "uv_box": [

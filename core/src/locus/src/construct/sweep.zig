@@ -10,9 +10,9 @@
 //! primitives are, with every loop counter-clockwise about its face's outward normal,
 //! which is the traversal's tangent turned about the sheet's normal; a hole of the sheet
 //! is a hole through the solid. A full turn is split at 0 and π (D7), a turn past π at
-//! its middle; a partial turn gets the sheet as its two end caps. Every record is
-//! addressed by index; the arrays the face specifications point into are sized first and
-//! never grow.
+//! its middle, its planes whole across the splits (`planeWhole`); a partial turn gets the
+//! sheet as its two end caps. Every record is addressed by index; the arrays the face
+//! specifications point into are sized first and never grow.
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
@@ -43,6 +43,8 @@ const Error = diagnostics.Error;
 
 /// Edges per side face at most (three on a plane whose inner arc is a point).
 const SIDE_EDGES = 4;
+/// The points a face asks a partial turn's cap to hold (`capHolds`).
+const CAP_HOLDS = 2;
 
 /// The sheet swept along `direction` (its length the height): a solid whose bottom cap is
 /// the sheet and whose top cap is the sheet moved by `direction`. The sheet must be flat
@@ -54,8 +56,22 @@ pub fn extrude(allocator: std.mem.Allocator, sheet: *const Body, direction: Vec3
     if (sheet.kind != .sheet or sheet.isEmpty()) return diag.fail(error.InvalidInput, .{ .code = .empty_input, .label = "the profile: a sheet" });
     const tol = options.tolerance orelse sheet.tol;
     const height = vec.length(direction);
-    // As long as the shortest edge the checker allows: an upright edge is the height long
-    if (!(height > check.shortest(tol))) return diag.fail(error.InvalidInput, .{ .code = .not_positive, .entity = .{ .kind = .argument }, .label = "the height", .measured = height, .threshold = check.shortest(tol) });
+    // As long as the shortest edge the checker allows (`check.lengthVerdict`): an upright
+    // edge is the height long, between a vertex of the sheet and its copy, and at the size
+    // of the largest such pair. By the plain comparison, a height the minimum feature long
+    // to rounding was refused `not_positive` below it and `at_tolerance` by the checker
+    // above it, by the placement's rounding (find ky's review)
+    var scale = canonical.magnitude(&.{direction});
+    for (sheet.vertices.items) |v| {
+        if (v.tombstone) continue;
+        const p = sheet.geometry.point(v.point);
+        scale = @max(scale, canonical.magnitude(&.{ p, vec.add(p, direction) }));
+    }
+    switch (check.lengthVerdict(height, scale, tol)) {
+        .same => return diag.fail(error.InvalidInput, .{ .code = .not_positive, .entity = .{ .kind = .argument }, .label = "the height", .measured = height, .threshold = check.shortest(tol) }),
+        .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .{ .kind = .argument }, .label = "the height, the minimum feature size to rounding: an edge that long too short or not, either could be computed", .measured = c.measured, .threshold = c.limit }),
+        .apart => {},
+    }
     const d_hat = vec.scale(direction, 1.0 / height);
 
     // Sized first: the sheet's loops and coedges, each a cap loop pair and a side face
@@ -276,8 +292,9 @@ fn decideRevolved(b: *Builder, sheet: *const Body, verts: []const types.VertexIn
 /// The sheet turned about the axis through `origin` along `axis`, which must lie in the
 /// sheet's plane, by `angle` radians (counter-clockwise seen from the axis's tip; negative
 /// the other way; a full turn at ±2π, or short of it by no more than the zone at the
-/// profile's largest radius): a solid. A wedge no thicker than the intersection tolerance
-/// at that radius is refused (`below_feature_size`). The sheet must lie on one side of
+/// profile's largest radius): a solid. A partial turn whose caps come within the
+/// intersection tolerance of each other at the profile's smallest radius off the axis is
+/// refused (`below_feature_size`, `Turn.of`). The sheet must lie on one side of
 /// the axis; a point on it is allowed (an apex, a pole), an edge along it too (it sweeps
 /// nothing). The input is untouched.
 pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, axis: Vec3, angle: f64, options: diagnostics.Options, diag: *Diagnostics) Error!Body {
@@ -291,21 +308,16 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
     const z = vec.normalized(axis) orelse return diag.fail(error.InvalidInput, .{ .code = .not_positive, .entity = .{ .kind = .argument }, .label = "the axis's length" });
     if (!(@abs(angle) > 0)) return diag.fail(error.InvalidInput, .{ .code = .not_positive, .entity = .{ .kind = .argument }, .label = "the angle", .measured = @abs(angle) });
     const frame = try profileFrame(input, origin, z, tol, diag);
-    // The angle by what it opens at the profile's largest radius, a length: a wedge no
-    // thicker there than the intersection tolerance is below a solid's feature size (its
-    // caps would lie on each other), and a turn short of the full one by no more than the
-    // zone there is the full one. Not by the angle against the parametric tolerance, 1e-5
-    // taken as radians whatever the radius: at a radius of 100 a turn 8e-6 short leaves a
-    // gap 8e-4 wide and was closed, and at 1000 a wedge 8e-3 thick was no angle (the audit
-    // of 2026-11-22)
-    // Each a verdict (D27): at its limit to rounding refused, `at_tolerance`, never decided
-    // by the placement's rounding of the reach
-    const reach = profileReach(input, frame);
-    switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(angle) * reach.radius, tol.xsect, reach.scale)})) {
-        .same => return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .{ .kind = .argument }, .label = "the wedge the angle opens at the profile's largest radius", .measured = @abs(angle) * reach.radius, .threshold = tol.xsect }),
-        .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .{ .kind = .argument }, .label = "the wedge the angle opens at the profile's largest radius, the intersection tolerance to rounding", .measured = c.measured, .threshold = c.limit }),
-        .apart => {},
-    }
+    // The angle by what it opens across the profile, a length (`Turn.of`): a turn short of
+    // the full one by no more than the zone at the largest radius is the full one, and a
+    // partial turn whose caps lie within the intersection tolerance of each other at the
+    // smallest radius off the axis is below a solid's feature size. Not by the angle
+    // against the parametric tolerance, 1e-5 taken as radians whatever the radius: at a
+    // radius of 100 a turn 8e-6 short leaves a gap 8e-4 wide and was closed, and at 1000 a
+    // wedge 8e-3 thick was no angle (the audit of 2026-11-22). Each a verdict (D27): at its
+    // limit to rounding refused, `at_tolerance`, never decided by the placement's rounding
+    // of the reach
+    const reach = profileReach(input, frame, tol);
     const turn = try Turn.of(angle, reach, tol, diag);
 
     // The profile with every arc across its torus's seam split there (D7)
@@ -358,6 +370,40 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
     // of the profile's straight edges at each split angle, as the generators below ask
     try decideRevolved(&b, sheet, verts, turn.splits);
 
+    // A partial turn's caps, decided as one set (`Builder.decidePlanes`): one item per
+    // end (`capFrame`), holding every face's points there (`capHolds`), so every face's
+    // cap at an end is one record; linked by holding each other's points within the zone
+    // (`canonical.planeHolds`) and by the angle, never by a key or an origin alone. Asked
+    // one at a time, two caps through the axis were one record by the angle alone when the
+    // interner's key point lay on the axis (find ky: a turn within 0.0141 rad of 0, π or
+    // 2π, the end cap's edges 0.02 off the start cap's plane at a radius of 2, refused),
+    // and by the key alone, measured from the interner's first point, when it lay off it,
+    // the outcome then hanging on which face asked first (two squares turned near a half
+    // turn, refused `at_tolerance` listed one way and made the other). Asked face by face
+    // as a set, the start caps, all of one frame, fell into one group with the end caps,
+    // and where no member's plane held the whole group each kept its own record: the caps
+    // of two faces sharing an edge on two records of one plane (the two squares turned 1.5
+    // zones past a half turn at the far one's reach, six plane records for four planes;
+    // find ky's review)
+    var cap_faces: [2]intern_set.Face = undefined;
+    const cap_holds = try allocator.alloc(Vec3, if (turn.full) 0 else 2 * CAP_HOLDS * counts.faces);
+    defer allocator.free(cap_holds);
+    if (!turn.full) {
+        const maps = [2]Affine{ Affine.rotate(z, turn.start), Affine.rotate(z, turn.end) };
+        const per_end = CAP_HOLDS * counts.faces;
+        var at: usize = 0;
+        var cap_shells = traverse.Shells.init(sheet);
+        while (cap_shells.next() catch return corrupt(diag)) |s| {
+            var faces = traverse.Faces.init(sheet, s);
+            while (faces.next() catch return corrupt(diag)) |f| : (at += CAP_HOLDS) {
+                const reach_f = try faceReach(sheet, f, frame, diag);
+                for (maps, 0..) |map, k| cap_holds[k * per_end + at ..][0..CAP_HOLDS].* = capHolds(frame, map, reach_f);
+            }
+        }
+        for (maps, &cap_faces, 0..) |map, *cap, k| cap.* = .{ .frame = capFrame(frame, map, k == 1), .holds = cap_holds[k * per_end ..][0..per_end] };
+        try b.decidePlanes(&cap_faces);
+    }
+
     // What the face specifications point into: the generator copies at each split angle
     // per coedge, each side's edges (four, or three on a plane) and loop, the caps' edges
     // (start, then end, in coedge order) and loops (start, then end, in loop order)
@@ -385,16 +431,12 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
             try options.checkCancel();
             const face = sheet.face(f);
             const first_loop = li;
-            // The caps of a partial turn: the sheet's own plane turned to the start, facing
-            // against the turn, and to the end, facing with it
+            // The caps of a partial turn, every face's at an end one record, decided above
+            // (`capFrame`, `capHolds`)
             var caps: ?Caps = null;
             if (!turn.full) {
-                const start = Affine.rotate(z, turn.start);
-                const end = Affine.rotate(z, turn.end);
-                // The profile's plane turned to each end, a half-plane through the axis
-                // no other comes near
-                const start_cap = try b.facingPlane(Frame.init(origin, start.vector(frame.r_dir), start.vector(frame.normal)), &.{});
-                const end_cap = try b.facingPlane(Frame.init(origin, end.vector(frame.r_dir), vec.neg(end.vector(frame.normal))), &.{});
+                const start_cap = try b.facingPlane(cap_faces[0].frame, cap_faces[0].holds);
+                const end_cap = try b.facingPlane(cap_faces[1].frame, cap_faces[1].holds);
                 caps = .{ .start = start_cap.surface, .start_same = start_cap.same_sense, .end = end_cap.surface, .end_same = end_cap.same_sense };
             }
             var face_loops = traverse.Loops.init(sheet, f);
@@ -434,9 +476,10 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
                     const first_side = si;
                     const first_spec = fi;
                     // Each span's edges kept: a full turn has exactly two spans, [0, π] and
-                    // [π, 2π] (`Turn.spans`), which `planeWhole` makes one plane of
+                    // [π, 2π], a partial turn split at its middle two either side of it
+                    // (`Turn.spans`), which `planeWhole` makes one plane of
                     var kept: [2]usize = undefined;
-                    std.debug.assert(!turn.full or turn.spans() == kept.len);
+                    std.debug.assert(turn.middle == null or turn.spans() == kept.len);
                     for (0..turn.spans()) |k| {
                         const k_end = turn.endSplit(k);
                         const side = try revolvedFace(&b, curve, .{
@@ -459,9 +502,10 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
                         si += 1;
                         fi += 1;
                     }
-                    // A full turn's plane is one face, bounded by whole circles, never split
-                    // at the split angles (`planeWhole`)
-                    if (turn.full and specs[first_spec].surface.kind == .plane) {
+                    // A plane is one face, never split at the split angles: a full turn's
+                    // bounded by whole circles, a partial turn's across its middle
+                    // (`planeWhole`)
+                    if (turn.middle != null and specs[first_spec].surface.kind == .plane) {
                         specs[first_spec] = planeWhole(g, specs[first_spec], specs[first_spec + 1], side_edges[SIDE_EDGES * first_side ..][0 .. 2 * SIDE_EDGES], kept, side_loops[first_side..][0..2]);
                         fi = first_spec + 1;
                     }
@@ -491,8 +535,9 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
 
 /// The angular spans of a turn: a full turn is [0, π] and [π, 2π]; a partial one from 0
 /// to the angle, or the other way from 2π + angle to 2π (the same places, inside the
-/// periodic domain), split at its middle past a half turn. The split angles are where the
-/// generators are copied.
+/// periodic domain), split at its middle past a half turn, so no curved face spans more
+/// than a full turn's halves do (D7). The split angles are where the generators are
+/// copied; a plane, which has no period, is one face across them (`planeWhole`).
 const Turn = struct {
     start: f64,
     end: f64,
@@ -503,16 +548,34 @@ const Turn = struct {
 
     /// `reach`: the profile's largest radius, at which a turn short of the full one by no
     /// more than the zone is the full one; short of it by the zone to rounding refused
-    /// (`at_tolerance`, D27). The split of a long turn in two is a construction's choice,
-    /// not a verdict: its slack is the parametric tolerance.
+    /// (`at_tolerance`, D27). A partial turn's caps, at an angle the turn or its shortfall,
+    /// whichever is less, come nearest at the profile's smallest radius off the axis
+    /// (`Reach.least`), the chord across that angle there: no farther apart than the
+    /// intersection tolerance the turn is below a solid's feature size
+    /// (`below_feature_size`), at it to rounding refused (`at_tolerance`). One rule for a
+    /// wedge near 0 and a slot near 2π: the wedge was measured at the largest radius alone,
+    /// so a disc nearest the axis inside an arc was made with its wedge under the tolerance
+    /// at its inner rim, while the slot 2π less the same turn was refused; and a ring from
+    /// 1 to 3 turned 1.5e-5 short of the full turn, its slot 1.5e-5 wide at the inner rim,
+    /// was made while 8e-6 and 2e-5 short were refused (find ky's review; Leo,
+    /// 2026-12-22). The split of a long turn in two is a construction's choice, not a
+    /// verdict: its slack is the parametric tolerance.
     fn of(angle: f64, reach: Reach, tol: Tolerance, diag: *Diagnostics) Error!Turn {
-        const short = (geometry.TWO_PI - @abs(angle)) * reach.radius;
+        const shortfall = geometry.TWO_PI - @abs(angle);
+        const short = shortfall * reach.radius;
         const full = switch (canonical.verdict(&.{canonical.Comparison.distance(short, tol.zone, reach.scale)})) {
             .same => true,
             .apart => false,
             .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .{ .kind = .argument }, .label = "a turn short of the full one by the zone at the profile's largest radius to rounding: full or not, either could be computed", .measured = c.measured, .threshold = c.limit }),
         };
         if (full) return .{ .start = 0, .end = geometry.TWO_PI, .full = true, .splits = 2, .middle = std.math.pi };
+        const opening = @min(@abs(angle), shortfall);
+        const gap = 2 * (reach.least orelse reach.radius) * @sin(opening / 2);
+        switch (canonical.verdict(&.{canonical.Comparison.distance(gap, tol.xsect, reach.scale)})) {
+            .same => return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .{ .kind = .argument }, .label = "the gap between a partial turn's caps at the profile's smallest radius off the axis", .measured = gap, .threshold = tol.xsect }),
+            .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .{ .kind = .argument }, .label = "the gap between a partial turn's caps at the profile's smallest radius off the axis, the intersection tolerance to rounding", .measured = c.measured, .threshold = c.limit }),
+            .apart => {},
+        }
         const start: f64 = if (angle > 0) 0 else geometry.TWO_PI + angle;
         const end: f64 = if (angle > 0) angle else geometry.TWO_PI;
         const halved = end - start > std.math.pi + tol.param;
@@ -587,6 +650,12 @@ const ProfileFrame = struct {
         return .{ .n = self.r_dir, .d = vec.dot(self.r_dir, self.origin) };
     }
 
+    /// Whether a point `radius` from the axis, measured among coordinates of size `scale`,
+    /// lies on it: within the zone (`decided`).
+    fn onAxisVerdict(radius: f64, scale: f64, tol: Tolerance) canonical.Verdict {
+        return canonical.verdict(&.{canonical.Comparison.distance(@abs(radius), tol.zone, scale)});
+    }
+
     /// `p`'s place, on the axis within the zone of it: a vertex there sweeps a degenerate
     /// edge (a pole, an apex), a circle centred there a sphere. The zone from the axis to
     /// rounding is refused (`at_tolerance`, D27; `entity` names what was asked): decided
@@ -596,7 +665,7 @@ const ProfileFrame = struct {
     fn decided(self: ProfileFrame, p: Vec3, tol: Tolerance, entity: diagnostics.EntityRef, diag: *Diagnostics) Error!Place {
         const at = self.place(p);
         const scale = canonical.magnitude(&.{ p, self.origin });
-        const on_axis = switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(at.radius), tol.zone, scale)})) {
+        const on_axis = switch (onAxisVerdict(at.radius, scale, tol)) {
             .same => true,
             .apart => false,
             .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = entity, .label = "a point of the profile the zone from the axis to rounding: on it or not, either could be computed", .measured = c.measured, .threshold = c.limit }),
@@ -677,9 +746,10 @@ fn profileFrame(sheet: *const Body, origin: Vec3, z: Vec3, tol: Tolerance, diag:
     return fr;
 }
 
-/// The profile's largest distance from the axis, and the size of the coordinates it was
-/// measured among (D27's band).
-const Reach = struct { radius: f64, scale: f64 };
+/// The profile's largest distance from the axis, its smallest off the axis (null when
+/// nothing of it is off the axis), and the size of the coordinates they were measured
+/// among (D27's band).
+const Reach = struct { radius: f64, least: ?f64 = null, scale: f64 };
 
 /// The profile's largest distance from the axis: over its vertices, and over its edges
 /// that are not lines, each by its greatest radius (`curve_surface.heights`: an arc's ends
@@ -688,25 +758,98 @@ const Reach = struct { radius: f64, scale: f64 };
 /// turned 45° about the profile's normal: a turn short of the full one by 0.95 zones at 3
 /// was closed into a torus in place and left open, refused, turned (the audit of curved
 /// edges, 2026-12-11). The size the reach is rounded at is the edges' boxes', the largest
-/// coordinate each reaches, which its box holds exactly.
-fn profileReach(sheet: *const Body, frame: ProfileFrame) Reach {
+/// coordinate each reaches, which its box holds exactly. The least off the axis, over the
+/// vertices `ProfileFrame.onAxisVerdict` puts apart from it and the arcs' nearest points
+/// it puts apart (a line is nearest at an end): where a partial turn's slot is narrowest
+/// (`Turn.of`). A vertex the zone from the axis to rounding is left out; `revolve`
+/// refuses it (`ProfileFrame.decided`).
+fn profileReach(sheet: *const Body, frame: ProfileFrame, tol: Tolerance) Reach {
     var reach: Reach = .{ .radius = 0, .scale = canonical.magnitude(&.{frame.origin}) };
     for (sheet.vertices.items) |v| {
         if (v.tombstone) continue;
         const p = sheet.geometry.point(v.point);
-        reach.radius = @max(reach.radius, @abs(frame.place(p).radius));
+        const radius = @abs(frame.place(p).radius);
+        reach.radius = @max(reach.radius, radius);
         reach.scale = @max(reach.scale, canonical.magnitude(&.{p}));
+        if (ProfileFrame.onAxisVerdict(radius, canonical.magnitude(&.{ p, frame.origin }), tol) == .apart) reach.least = @min(reach.least orelse radius, radius);
     }
     const radial = frame.radial();
     for (sheet.edges.items) |e| {
         if (e.flags.tombstone or e.curve.kind == .line) continue;
         const curve = sheet.geometry.curve(e.curve);
-        const along = curve_surface.heights(curve, e.t0, e.t1, radial);
-        reach.radius = @max(reach.radius, -along.least, along.greatest);
+        reach.radius = @max(reach.radius, curveReach(curve, e.t0, e.t1, radial));
         const box = curve.bounds(e.t0, e.t1);
         reach.scale = @max(reach.scale, canonical.magnitude(&.{ box.min, box.max }));
+        // A spline's least is its control hull's (`curve_surface.heights`), a bound under
+        // its nearest point: the gap read there errs toward refusing. Only lines and arcs
+        // reach a revolve's profile today
+        const nearest = @max(curve_surface.heights(curve, e.t0, e.t1, radial).least, 0);
+        if (ProfileFrame.onAxisVerdict(nearest, canonical.magnitude(&.{ box.min, box.max, frame.origin }), tol) == .apart) reach.least = @min(reach.least orelse nearest, nearest);
     }
     return reach;
+}
+
+/// An edge's greatest distance from the axis, by `curve_surface.heights` over the plane
+/// through the axis square to the radial direction (`ProfileFrame.radial`): an arc's ends
+/// and turns, the frame's own measure (`profileReach`).
+fn curveReach(curve: curves.Curve, t0: f64, t1: f64, radial: curve_surface.Plane) f64 {
+    const along = curve_surface.heights(curve, t0, t1, radial);
+    return @max(-along.least, along.greatest);
+}
+
+/// A sheet face's reach about the axis (`faceReach`).
+const FaceReach = struct { radius: f64, axial_lo: f64, axial_hi: f64 };
+
+/// Sheet face `f`'s largest distance from the axis and its least and greatest place along
+/// it, over its vertices and its edges that are not lines (`curveReach`, and
+/// `curve_surface.heights` over the plane square to the axis), as `profileReach` measures
+/// the profile's.
+fn faceReach(sheet: *const Body, f: types.FaceIndex, frame: ProfileFrame, diag: *Diagnostics) Error!FaceReach {
+    const radial = frame.radial();
+    const across: curve_surface.Plane = .{ .n = frame.z, .d = vec.dot(frame.z, frame.origin) };
+    var reach: FaceReach = .{ .radius = 0, .axial_lo = std.math.inf(f64), .axial_hi = -std.math.inf(f64) };
+    var loops = traverse.Loops.init(sheet, f);
+    while (loops.next() catch return corrupt(diag)) |l| {
+        var it = traverse.Coedges.init(sheet, l);
+        while (it.next() catch return corrupt(diag)) |c| {
+            const at = frame.place(sheet.geometry.point(sheet.vertex(sheet.coedgeStart(c)).point));
+            reach.radius = @max(reach.radius, @abs(at.radius));
+            reach.axial_lo = @min(reach.axial_lo, at.axial);
+            reach.axial_hi = @max(reach.axial_hi, at.axial);
+            const edge = sheet.edge(sheet.coedge(c).edge);
+            if (edge.curve.kind == .line) continue;
+            const curve = sheet.geometry.curve(edge.curve);
+            reach.radius = @max(reach.radius, curveReach(curve, edge.t0, edge.t1, radial));
+            const along = curve_surface.heights(curve, edge.t0, edge.t1, across);
+            reach.axial_lo = @min(reach.axial_lo, along.least);
+            reach.axial_hi = @max(reach.axial_hi, along.greatest);
+        }
+    }
+    return reach;
+}
+
+/// A partial turn's cap at its start or end (`map`, the rotation there): the profile's
+/// plane turned there, a half-plane through the axis, facing against the turn at its start
+/// and with it at its end (`at_end`).
+fn capFrame(frame: ProfileFrame, map: Affine, at_end: bool) Frame {
+    const normal = map.vector(frame.normal);
+    return Frame.init(frame.origin, map.vector(frame.r_dir), if (at_end) vec.neg(normal) else normal);
+}
+
+/// What a face asks its cap at `map` to hold (`capFrame`): two points of the cap at the
+/// face's largest radius, at its least and greatest place along the axis (`faceReach`). A
+/// point's height over another plane through the axis is its radius times the sine of the
+/// angle between them, so over such a plane these are the highest of the face's points.
+/// Each is read at the size of the point and the kept plane's origin
+/// (`canonical.planeHolds`), so a face far along the axis is held at its own rounding,
+/// whatever the other faces' points in its end's item (`capFrame`) are. A record the set
+/// made through no axis (a tie's middle plane, `intern_set`) misses the axis by up to the
+/// mean radius times the sine of half the angle between the planes it stands for, at
+/// most half the zone: over it the face's points lie within that much of their height
+/// over a plane through the axis, not under these points' alone.
+fn capHolds(frame: ProfileFrame, map: Affine, reach: FaceReach) [CAP_HOLDS]Vec3 {
+    const r_dir = map.vector(frame.r_dir);
+    return .{ vec.addScaled(frame.onAxis(reach.axial_lo), r_dir, reach.radius), vec.addScaled(frame.onAxis(reach.axial_hi), r_dir, reach.radius) };
 }
 
 /// A face's outward normal: its plane's normal by its sense (the sheet's loops run
@@ -954,46 +1097,63 @@ fn refuseTouchingAxis(allocator: std.mem.Allocator, sheet: *const Body, places: 
     }
 }
 
-/// A full turn's two sectors of one plane (`planeSector`, a level line of the profile swept
-/// over the turn's two spans), `first` and `second`, whose edges (`kept[k]` of each, at
-/// `SIDE_EDGES` apart in `edges`) are written back as one face's loops into `edges` and
-/// `loops`: an annulus or a disc bounded by whole circles, each its two arcs joined at the
-/// split angles' vertices (smooth), the outer first, with no line between the sectors. A
-/// plane has no period to split, as OCCT bounds a planar face by circles alone: the lines
-/// at the split angles were seams of the plane, the face's boundary there, and the overlap
-/// rules asked the rim vertex at a split angle onto another face's plane and placed points
-/// against the line, so a ring revolved with its split there was refused `at_tolerance`
-/// where turned it was not (the review of find kk; Leo 2026-12-16, A2).
+/// Two sectors of one plane (`planeSector`, a level line of the profile swept over the
+/// turn's two spans: a full turn's [0, π] and [π, 2π], a partial turn's halves either side
+/// of its middle), `first` and `second`, whose edges (`kept[k]` of each, at `SIDE_EDGES`
+/// apart in `edges`) are written back as one face's loops into `edges` and `loops`: the
+/// sectors' edges but the lines they share, head to tail, the loop reaching farthest from
+/// the axis first. A full turn shares both its lines: an annulus or a disc bounded by whole
+/// circles, each its two arcs joined at the split angles' vertices (smooth). A partial
+/// turn shares its middle line: one loop of its two lines at the turn's ends and each
+/// circle's two arcs joined at the middle's vertices (smooth). A plane has no period to
+/// split, as OCCT bounds a planar face swept by a line by its circles and its ends' lines
+/// alone, whatever the angle: the lines between the sectors were seams of the plane, the
+/// face's boundary there, and the overlap rules asked the rim vertex at a split angle onto
+/// another face's plane and placed points against the line, so a ring revolved with its
+/// split there was refused `at_tolerance` where turned it was not (the review of find kk;
+/// Leo 2026-12-16, A2), and a partial turn's middle vertex on the rim, a corner of either
+/// sector (`planar_faces.runOn`), took the crossings beside it into its reach (find kx).
+/// The arcs stay split at the middle, where the curved faces beside them are (D7).
 fn planeWhole(g: anytype, first: sew.FaceSpec, second: sew.FaceSpec, edges: []sew.EdgeSpec, kept: [2]usize, loops: []sew.LoopSpec) sew.FaceSpec {
-    // The arcs of both sectors, the lines between them left out
-    var arcs: [2 * SIDE_EDGES]sew.EdgeSpec = undefined;
+    // The edges of both sectors, those both run (the other way round: one curve, range
+    // and pair of vertices; a full turn's arcs of one circle share their vertices alone)
+    // left out
+    var own: [2 * SIDE_EDGES]sew.EdgeSpec = undefined;
     var n: usize = 0;
-    for (0..2) |k| for (edges[SIDE_EDGES * k ..][0..kept[k]]) |e| {
-        if (e.curve.kind != .circle) continue;
-        arcs[n] = e;
+    const sectors = [2][]const sew.EdgeSpec{ edges[0..kept[0]], edges[SIDE_EDGES..][0..kept[1]] };
+    for (sectors, 0..) |sector, k| for (sector) |e| {
+        const shared = for (sectors[1 - k]) |o| {
+            if (o.curve.eql(e.curve) and o.t0 == e.t0 and o.t1 == e.t1 and o.copy == e.copy and o.start == e.end and o.end == e.start) break true;
+        } else false;
+        if (shared) continue;
+        own[n] = e;
         n += 1;
     };
-    // Each circle's two arcs a loop, head to tail as the sectors ran them; the larger
-    // circle first
-    var circles: usize = 0;
-    var radii: [2]f64 = undefined;
-    for (arcs[0..n], 0..) |x, i| {
-        const seen = for (arcs[0..i]) |w| {
-            if (w.curve.eql(x.curve)) break true;
-        } else false;
-        if (seen) continue;
-        for (arcs[i + 1 .. n]) |y| {
-            if (!y.curve.eql(x.curve)) continue;
-            const loop = edges[SIDE_EDGES * circles ..][0..2];
-            loop.* = if (x.end == y.start) .{ x, y } else .{ y, x };
-            radii[circles] = g.curve(x.curve).circle.r;
-            circles += 1;
+    // Head to tail from the first edge not yet laid, each loop's reach its largest circle
+    var used: [2 * SIDE_EDGES]bool = @splat(false);
+    var reach: [2]f64 = .{ 0, 0 };
+    var laid: usize = 0;
+    var count: usize = 0;
+    for (0..n) |i| {
+        if (used[i]) continue;
+        const begin = laid;
+        var at = i;
+        chain: while (true) {
+            used[at] = true;
+            edges[laid] = own[at];
+            laid += 1;
+            if (own[at].curve.kind == .circle) reach[count] = @max(reach[count], g.curve(own[at].curve).circle.r);
+            const end = own[at].end;
+            at = for (own[0..n], 0..) |e, j| {
+                if (!used[j] and e.start == end) break j;
+            } else break :chain;
         }
+        loops[count] = .{ .edges = edges[begin..laid] };
+        count += 1;
     }
-    for (0..circles) |k| loops[k] = .{ .edges = edges[SIDE_EDGES * k ..][0..2] };
-    if (circles == 2 and radii[1] > radii[0]) std.mem.swap(sew.LoopSpec, &loops[0], &loops[1]);
+    if (count == 2 and reach[1] > reach[0]) std.mem.swap(sew.LoopSpec, &loops[0], &loops[1]);
     var whole = first;
-    whole.loops = loops[0..circles];
+    whole.loops = loops[0..count];
     whole.uv_box = first.uv_box.merge(second.uv_box);
     return whole;
 }
