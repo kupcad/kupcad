@@ -262,10 +262,11 @@ const POLYHEDRON_TRIANGLES: usize = 12;
 
 /// The profile of the test of a revolve's caps the zone apart at its reach: a square off
 /// the y axis, turned about it short of a half turn by the angle whose sine at the
-/// profile's largest radius is the zone. Its caps, through the axis, are decided as a set,
-/// each holding points of it at that radius (`sweep.capHolds`), which
-/// `canonical.planeHolds` holds within the zone or not. Before find ky they held no corners and `samePlane`'s key
-/// decided them alone, measured at the profile's first vertex, radius 1.
+/// profile's largest radius is the zone. Its caps, through the axis, are decided as a
+/// set, each holding points of it at that radius (`sweep.capHolds`), which
+/// `canonical.planeHolds` holds within the zone or not. Before find ky they held no
+/// corners and `samePlane`'s key decided them alone, measured at the profile's first
+/// vertex, radius 1.
 const KEY_PROFILE = [_]vec.Vec2{ .{ 1, 0 }, .{ 2, 0 }, .{ 2, 1 }, .{ 1, 1 } };
 
 /// The spike of the test of a plane set's link at the zone (`intern_set.planes`, which
@@ -1210,12 +1211,13 @@ test "band: a face's corner the zone off a coplanar face's plane to rounding is 
 test "band: a revolve's caps the zone apart at the profile's reach to rounding are refused wherever they are built" {
     // `canonical.planeHolds`: a partial turn's caps, through its axis, are decided as a
     // set, each holding points of it at the profile's largest radius (`sweep.capHolds`),
-    // whose height over the other cap is the most any point of the face has. Turned short of a half turn by
-    // the angle whose sine there is the zone and a nudge within the band: one record or two
-    // by the nudge in every frame alike. Before find ky this test held `samePlane`'s key
-    // alone, measured at the profile's first vertex (radius 1), the caps holding nothing;
-    // that key is a kept guard now (canonical_test.zig holds it), and the caps the zone
-    // apart at radius 1 are two zones apart at their reach, apart
+    // whose height over the other cap is the most any point of the face has. Turned short
+    // of a half turn by the angle whose sine there is the zone and a nudge within the
+    // band: one record or two by the nudge in every frame alike. Before find ky this test
+    // held `samePlane`'s key alone, measured at the profile's first vertex (radius 1),
+    // the caps holding nothing; that key is a kept guard now (canonical_test.zig holds
+    // it), and the caps the zone apart at radius 1 are two zones apart at their reach,
+    // apart
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());

@@ -839,8 +839,10 @@ fn capFrame(frame: ProfileFrame, map: Affine, at_end: bool) Frame {
 /// What a face asks its cap at `map` to hold (`capFrame`): two points of the cap at the
 /// face's largest radius, at its least and greatest place along the axis (`faceReach`). A
 /// point's height over another plane through the axis is its radius times the sine of the
-/// angle between them, so over such a plane these are the highest of the face's points,
-/// and the band they are read at is the face's own size, far along the axis too. A record
+/// angle between them, so over such a plane these are the highest of the face's points;
+/// each is read at its own size, the face's reach along the axis and out from it, so a
+/// face far along the axis is held at its own rounding, whatever the other faces' points
+/// in its end's item (`capFrame`) are. A record
 /// the set made through no axis (a tie's middle plane, `intern_set`) misses the axis by
 /// up to the mean radius times the sine of half the angle between the planes it stands
 /// for, at most half the zone: over it the face's points lie within that much of their
