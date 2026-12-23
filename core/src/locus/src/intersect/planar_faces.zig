@@ -38,9 +38,61 @@ const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
 
 /// A point where a face's boundary meets the other's plane, and its reach beyond the
-/// tolerance: the gap of the vertex it is, 0 for an edge's crossing; the vertex itself;
-/// whether it lies in both faces (`inBoth`, once the marks are kept).
-const Mark = struct { p: Vec3, gap: f64, vertex: VertexOf = .{}, in_both: bool = false };
+/// tolerance: the gap of the vertex it is, 0 for an edge's crossing; the vertices it is,
+/// one of each face's boundary (`Vertices`); whether it lies in both faces (`inBoth`, once
+/// the marks are kept).
+const Mark = struct { p: Vec3, gap: f64, vertex: Vertices = .{}, in_both: bool = false };
+
+/// The vertices a point is, at most one of each of the two faces' boundaries (`of[0]`
+/// for the first face's, `of[1]` for the second's, by which face's boundary the mark came
+/// from: the faces may be of one body, the overlap rules'). Where `meet` keeps one mark of
+/// several within the zone of each other, the kept one has the vertices of all, each
+/// face's in its slot, so no order along the line picks which vertex is read by record:
+/// keeping the first mark's alone, a mirror, which turns the order along the line over,
+/// kept the other face's vertex (the audit of 2026-12-06/07, C7). Two vertices of one
+/// face's boundary within the zone of each other (an edge shorter than it, which the
+/// checker refuses) leave that slot empty: neither is read by record, the point measured,
+/// as one that is no vertex.
+pub const Vertices = struct {
+    of: [2]VertexOf = .{ .{}, .{} },
+
+    /// Vertex `v` of the boundary of face `side` (0 the first, 1 the second).
+    pub fn one(side: u1, v: VertexOf) Vertices {
+        var self: Vertices = .{};
+        self.of[side] = v;
+        return self;
+    }
+
+    /// The vertices of both, slot by slot; a slot with two vertices that differ left empty.
+    fn merged(self: Vertices, other: Vertices) Vertices {
+        var out: Vertices = .{};
+        for (&out.of, self.of, other.of) |*o, x, y| {
+            const x_is = x.v != .none;
+            const y_is = y.v != .none;
+            o.* = if (!y_is) x else if (!x_is) y else if (x.body == y.body and x.v == y.v) x else .{};
+        }
+        return out;
+    }
+
+    /// Whether one of them is a vertex of face `f` of `body` (`VertexOf.bounds`).
+    pub fn bounds(self: Vertices, body: *const Body, f: types.FaceIndex, diag: *Diagnostics) Error!bool {
+        for (self.of) |v| if (try v.bounds(body, f, diag)) return true;
+        return false;
+    }
+
+    /// Whether one of them is a vertex of `body`.
+    pub fn isOf(self: Vertices, body: *const Body) bool {
+        for (self.of) |v| if (v.body == body and v.v != .none) return true;
+        return false;
+    }
+
+    /// Whether one of these and one of `other` are the two ends of one straight edge of
+    /// face `f` of `body` (`VertexOf.endsAnEdgeOf`).
+    pub fn endsAnEdgeOf(self: Vertices, other: Vertices, body: *const Body, f: types.FaceIndex, diag: *Diagnostics) Error!bool {
+        for (self.of) |x| for (other.of) |y| if (try x.endsAnEdgeOf(y, body, f, diag)) return true;
+        return false;
+    }
+};
 
 /// The vertex of a body a point is, when it is one (`body` null when it is none): on every
 /// face its loops pass through by record (`bounds`), never measured against such a face,
@@ -94,7 +146,7 @@ pub const VertexOf = struct {
 /// A point placed in a face by record where one holds (`placeAt`): `p`, reaching `gap`
 /// beyond the tolerance; the vertex it is, when it is one; for the middle of a segment, the
 /// vertices its ends are (`VertexOf.endsAnEdgeOf`).
-pub const At = struct { p: Vec3, gap: f64, vertex: VertexOf = .{}, ends: [2]VertexOf = .{ .{}, .{} } };
+pub const At = struct { p: Vec3, gap: f64, vertex: Vertices = .{}, ends: [2]Vertices = .{ .{}, .{} } };
 
 /// How a reading of two faces (`meet` and the overlap rules' pieces, `query/overlap.zig`)
 /// takes a point at a face's boundary to rounding (D27): in one world on the boundary, in
@@ -173,9 +225,9 @@ pub const Piece = struct {
     b: Vec3,
     gap_a: f64 = 0,
     gap_b: f64 = 0,
-    /// The vertices the ends are, when they are vertices (`VertexOf`).
-    vertex_a: VertexOf = .{},
-    vertex_b: VertexOf = .{},
+    /// The vertices the ends are, when they are vertices (`Vertices`).
+    vertex_a: Vertices = .{},
+    vertex_b: Vertices = .{},
 
     /// The reach beyond the tolerance of a point between the ends: the larger end's, the
     /// segment between two vertices lying within it of whatever both lie on.
@@ -468,14 +520,15 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
     var marks: std.ArrayList(Mark) = .empty;
     defer marks.deinit(allocator);
     // Each face's boundary on the other's plane
-    const in_b = try crossings(allocator, a, smooth_a, fa, b, fb, planeOf(frame_b), tol, &marks, diag);
-    const in_a = try crossings(allocator, b, smooth_b, fb, a, fa, planeOf(frame_a), tol, &marks, diag);
+    const in_b = try crossings(allocator, a, smooth_a, fa, 0, b, fb, planeOf(frame_b), tol, &marks, diag);
+    const in_a = try crossings(allocator, b, smooth_b, fb, 1, a, fa, planeOf(frame_a), tol, &marks, diag);
     if (in_b or in_a) return .{ .coplanar = .{ .first = in_a, .second = in_b } };
     if (marks.items.len == 0) return .apart;
     const along = lineDirection(vec.normalized(vec.cross(frame_a.z, frame_b.z)) orelse return .apart);
 
     // In the exact order along the line, a mark within the zone of the one before it being
-    // that one: each face's corner on the other's plane comes once from each face
+    // that one, the vertices of both kept (`Vertices`): each face's corner on the other's
+    // plane comes once from each face
     const Exact = struct {
         fn lessThan(line: Vec3, p: Mark, q: Mark) bool {
             return alongBefore(line, p.p, q.p);
@@ -486,6 +539,7 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
     for (marks.items) |m| {
         if (kept > 0 and tol.samePoint(m.p, marks.items[kept - 1].p)) {
             marks.items[kept - 1].gap = @max(marks.items[kept - 1].gap, m.gap);
+            marks.items[kept - 1].vertex = marks.items[kept - 1].vertex.merged(m.vertex);
             continue;
         }
         marks.items[kept] = m;
@@ -608,8 +662,9 @@ pub fn outward(body: *const Body, f: types.FaceIndex) Vec3 {
 }
 
 /// Appends to `marks` where face `f`'s edges meet `plane`, face `g` of `other`'s (an edge
-/// lying in it gives those of its ends on it); true when every edge lies in it, the face
-/// then lying in the plane. An end on the plane is within the intersection tolerance and its
+/// lying in it gives those of its ends on it), a mark at a vertex of `f` that vertex in
+/// slot `side` (`Vertices`); true when every edge lies in it, the face then lying in the
+/// plane. An end on the plane is within the intersection tolerance and its
 /// vertex's gap (`onPlaneOf`), as a boolean takes a vertex to lie on a face
 /// (`boolean/pave.zig`'s vertex–face): an edge leaving such a vertex at a shallow angle
 /// crosses the plane's exact line far from it, inside the other face, where the boolean,
@@ -621,7 +676,7 @@ pub fn outward(body: *const Body, f: types.FaceIndex) Vec3 {
 /// sweep split a cap's arc at, the arc's end 2e-5 along it on a side's plane and the arc
 /// leaving that plane square there, was the tolerance off the plane to rounding and refused
 /// `at_tolerance`, which the arc turned to put its seam elsewhere was not (find kk).
-fn crossings(allocator: std.mem.Allocator, body: *const Body, smooth: *const Smooth, f: types.FaceIndex, other: *const Body, g: types.FaceIndex, plane: Plane, tol: Tolerance, marks: *std.ArrayList(Mark), diag: *Diagnostics) Error!bool {
+fn crossings(allocator: std.mem.Allocator, body: *const Body, smooth: *const Smooth, f: types.FaceIndex, side: u1, other: *const Body, g: types.FaceIndex, plane: Plane, tol: Tolerance, marks: *std.ArrayList(Mark), diag: *Diagnostics) Error!bool {
     var every_in = true;
     var any = false;
     var loops = traverse.Loops.init(body, f);
@@ -664,7 +719,7 @@ fn crossings(allocator: std.mem.Allocator, body: *const Body, smooth: *const Smo
                 const p = body.point(v);
                 const vertex: VertexOf = .{ .body = body, .v = v };
                 end_on.* = try vertex.bounds(other, g, diag) or try onPlaneOf(other, g, plane, p, body.vertex(v).gap, tol, diag);
-                if (end_on.*) try marks.append(allocator, .{ .p = p, .gap = body.vertex(v).gap, .vertex = vertex });
+                if (end_on.*) try marks.append(allocator, .{ .p = p, .gap = body.vertex(v).gap, .vertex = .one(side, vertex) });
             }
             // The edge lies in the plane when both its ends do, as a section takes a line
             // to (`boolean/section.zig`), a curved one's curve between them within its
@@ -695,7 +750,7 @@ fn crossings(allocator: std.mem.Allocator, body: *const Body, smooth: *const Smo
                 // A crossing within the zone of an end is that vertex, exactly
                 var mark: Mark = .{ .p = curve.eval(t), .gap = 0 };
                 for ([_]types.VertexIndex{ edge.start, edge.end }) |v| {
-                    if (tol.samePoint(mark.p, body.point(v))) mark = .{ .p = body.point(v), .gap = body.vertex(v).gap, .vertex = .{ .body = body, .v = v } };
+                    if (tol.samePoint(mark.p, body.point(v))) mark = .{ .p = body.point(v), .gap = body.vertex(v).gap, .vertex = .one(side, .{ .body = body, .v = v }) };
                 }
                 try marks.append(allocator, mark);
             }
@@ -802,7 +857,7 @@ fn inBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceInd
 /// operand's (`boolean/pave.zig`'s `clearOnFace`; Leo, 2026-12-19): the loops' parity there
 /// is a tie a rigid move reads either way (find ku).
 fn tiedInside(body: *const Body, f: types.FaceIndex, at: At, placed_at: in_face.Placed, tol: Tolerance, diag: *Diagnostics) Error!in_face.Placed {
-    if (placed_at != .outside or at.vertex.body != body or at.vertex.v == .none) return placed_at;
+    if (placed_at != .outside or !at.vertex.isOf(body)) return placed_at;
     return if (try in_face.onLoopsToRounding(tol, body, f, at.p, diag)) .inside else .outside;
 }
 
@@ -822,7 +877,7 @@ fn tiedInside(body: *const Body, f: types.FaceIndex, at: At, placed_at: in_face.
 /// vertex (a crossing, a gap's middle) is no feature of the body, and a vertex outside the
 /// face is none of the face's.
 fn refuseFootAtBoundary(body: *const Body, f: types.FaceIndex, at: At, tol: Tolerance, diag: *Diagnostics) Error!void {
-    if (at.vertex.body != body or at.vertex.v == .none) return;
+    if (!at.vertex.isOf(body)) return;
     const reach = incidence.reach(tol, at.gap);
     const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{at.p}) };
     switch (try footVerdict(decide, .own, body, f, at.p, at.gap, null, diag)) {

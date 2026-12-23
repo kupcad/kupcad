@@ -3686,7 +3686,10 @@ being its crossing there, as the boolean's vertex–face has it (a vertex of the
 on it, plane and boundary, by record, `planar_faces.VertexOf`, never measured: a result's
 vertex whose gap covered its edges' lines to D27's band, `cover.coverLine`, lay on its own
 face's boundary at its reach to rounding by construction and was refused `at_tolerance`,
-the session on 4e969adf, eh; and a segment between the two ends of one of its straight
+the session on 4e969adf, eh; a mark kept for several within the zone of each other
+along the line with each face's vertex among them, `planar_faces.Vertices`, so no order
+along the line, which a mirror turns over, picks the one read by record, the audit of
+2026-12-06/07's C7; and a segment between the two ends of one of its straight
 edges, that edge, on its boundary by record, `planar_faces.placeAt`, as the paves' own
 block: a piece's middle, find es, and the middle of a gap the pieces are cut from, a
 result's edge on its source's line the tolerance less 2.8e-14 off its ends' chord, at the
