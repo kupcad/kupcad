@@ -935,8 +935,7 @@ test "overlap: a vertex near a straight edge's line past its end vertex, and pas
 test "overlap: a vertex within a gapped seam's segment limit of an indexed face's boundary is a nearest pair, past the reach and its own gap (find kz's review)" {
     // `boundaryNear` reads a straight edge of a face's boundary by its segment within the
     // reach and both gaps (`incidence.edgeLimits`): the face's trees must reach that far
-    // (`FacesAsked`, twice the largest gap) and the face index's and plane's prefilters
-    // too, past the reach and the vertex's gap alone. Through the trees alone here: the
+    // (`FacesAsked`, the largest gap and the face's). Through the trees alone here: the
     // edge a seam no other planar face holds. In place, mirrored and moved far
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();

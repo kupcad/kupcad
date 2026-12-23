@@ -297,8 +297,8 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
         if (!v.tombstone) largest_gap = @max(largest_gap, v.gap);
     }
     // The boundary's reach: a straight edge's segment within the reach, the vertex's gap
-    // and the edge's (`incidence.edgeLimits`), each at most the largest
-    var faces: FacesAsked = .{ .allocator = allocator, .body = body, .reach = reach + 2 * largest_gap + band };
+    // (at most the largest) and the edge's (at most its face's largest, `FacesAsked.gaps`)
+    var faces: FacesAsked = .{ .allocator = allocator, .body = body, .reach = reach + largest_gap + band, .gaps = true };
     defer faces.deinit();
     // The edges of a face's boundary a vertex is asked against (`boundaryNear`)
     var boundary: std.ArrayList(types.EdgeIndex) = .empty;
@@ -317,33 +317,38 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
             if (e[0] == vertex or e[1] == vertex) continue;
             try vertexNear(body, &best, arcs.items[item], edges.items[item], e, p, reach, v.gap, band, .of(.vertex, vi));
         }
-        // A vertex and a face it is not on, within its plane's reach of the vertex or its
-        // boundary's: a straight edge's segment reaches the edge's gap further
-        // (`incidence.edgeLimits`), at most the largest. The filters only filter: `closer`
-        // decides each reading against its own limit
-        const face_reach = within + largest_gap + band;
+        // A vertex and a face it is not on, the faces whose boxes are within its reach of
+        // the plane's reading or the boundary's: a straight edge's segment reaches the
+        // edge's gap further (`incidence.edgeLimits`), at most the largest. The face's box
+        // grows each vertex by its own gap (`index.readBox`), which leaves a segment's
+        // point the difference of its ends' gaps short of its ends' larger. The one gate of
+        // the boundary's reading; the gates only filter, `closer` decides each reading
+        // against its own limit
         near.out.clearRetainingCapacity();
-        index.bvh.query(geometry.Box3.ofPoint(p).inflated(face_reach), &near, Collect.visit);
+        index.bvh.query(geometry.Box3.ofPoint(p).inflated(within + largest_gap + band), &near, Collect.visit);
         if (near.failed) return error.OutOfMemory;
         for (near.out.items) |item| {
             const f = index.faces[item];
             const frame = planar_faces.frameOf(body, f) orelse continue;
             const plane = planar_faces.planeOf(frame);
             const h = plane.height(p);
-            // A point is no nearer a planar face than its plane: past every limit by its
-            // height, the face is no candidate, and needs no placing in it
-            if (!(@abs(h) < face_reach)) continue;
             const asked = try faces.of(f, diag);
             if (faces.hasCorner(asked, vertex)) continue;
-            const foot = vec.addScaled(p, plane.n, -h);
-            const uv = in_face.uvOf(body, f, foot);
-            const place = if (asked.edges) |*i| try i.classify(body, foot, uv, diag) else try in_face.classify(body, f, foot, uv, 0, diag);
             const pair: [2]diagnostics.EntityRef = .{ .of(.vertex, vi), .of(.face, @backingInt(f)) };
-            if (place == .inside) {
-                try closer(&best, @abs(h), within, band, pair[0], pair[1]);
-                continue;
+            // The plane's reading, where the foot is inside: a point is no nearer the plane
+            // than its height, so past the limit by it the foot needs no placing. The
+            // boundary's segments are not the plane's: their vertices may lie off it (by
+            // their gaps and `bbox.Held.offSurface`), so the height gates the plane alone
+            if (@abs(h) < within + band) {
+                const foot = vec.addScaled(p, plane.n, -h);
+                const uv = in_face.uvOf(body, f, foot);
+                const place = if (asked.edges) |*i| try i.classify(body, foot, uv, diag) else try in_face.classify(body, f, foot, uv, 0, diag);
+                if (place == .inside) {
+                    try closer(&best, @abs(h), within, band, pair[0], pair[1]);
+                    continue;
+                }
             }
-            // Its foot off the face's inside, the vertex is nearest the face's boundary
+            // Its foot off the face's inside, or the plane past reach, the face's boundary
             try boundaryNear(allocator, body, &best, asked, f, p, reach, v.gap, band, pair, &boundary, diag);
         }
     }
@@ -621,6 +626,9 @@ const FacesAsked = struct {
     allocator: std.mem.Allocator,
     body: *const Body,
     reach: f64,
+    /// Whether each face's trees reach its largest vertex gap further (`nearest`: a
+    /// straight edge's segment reaches its ends' larger gap past the vertex's reach).
+    gaps: bool = false,
     slots: []?Asked = &.{},
     /// Every face's corners, each face's sorted, side by side (one list, not one a face:
     /// a polyhedron of 2,000 triangles took twice as long allocating each its own).
@@ -655,17 +663,20 @@ const FacesAsked = struct {
         const start = self.corners.items.len;
         errdefer self.corners.shrinkRetainingCapacity(start);
         var count: usize = 0;
+        var gap: f64 = 0;
         var loops = traverse.Loops.init(self.body, f);
         while (loops.next() catch return corrupt(diag)) |l| {
             if (self.body.loop(l).vertex != .none) try self.corners.append(self.allocator, @backingInt(self.body.loop(l).vertex));
             var it = traverse.Coedges.init(self.body, l);
             while (it.next() catch return corrupt(diag)) |c| {
                 try self.corners.append(self.allocator, @backingInt(self.body.coedgeStart(c)));
+                gap = @max(gap, self.body.vertex(self.body.coedgeStart(c)).gap);
                 count += 1;
             }
         }
         std.mem.sort(u32, self.corners.items[start..], {}, std.sort.asc(u32));
-        const edges: ?face_edges.FaceEdges = if (count >= face_edges.INDEXED_AT_LEAST) try face_edges.FaceEdges.build(self.allocator, self.body, f, self.reach, diag) else null;
+        const reach = if (self.gaps) self.reach + gap else self.reach;
+        const edges: ?face_edges.FaceEdges = if (count >= face_edges.INDEXED_AT_LEAST) try face_edges.FaceEdges.build(self.allocator, self.body, f, reach, diag) else null;
         slot.* = .{ .start = @intCast(start), .len = @intCast(self.corners.items.len - start), .edges = edges };
         return &slot.*.?;
     }
