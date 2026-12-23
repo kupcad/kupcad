@@ -131,6 +131,20 @@ const PAIR_OTHER = [2]Vec3{ .{ 0, 2, 0 }, .{ 1, 3, 1 } };
 /// the test of pairs at one distance with different limits.
 const PAIR_FACING = [4][2]f64{ .{ 0, 0 }, .{ 1, 0 }, .{ 0, 1 }, .{ 1, 1 } };
 
+/// The operands of the test of a point within reach of two merged vertices that are apart
+/// (`pave.Filler.oneOf`, the audit of 2026-12-06/07's W8): a unit box whose edge along x
+/// at y = z = 0 is cut by a strip at 45°, its ends `CUT_WIDTHS` across (each under twice
+/// the tolerance, so a point by the middle of an end is within the tolerance of both its
+/// corners, and over the tolerance, so the corners are apart), and a tetrahedron outside
+/// it whose apex lies `CUT_APEX_OFF` off the middle of the strip's end at x = 0, away
+/// from the box, its base `CUT_BASE` past it.
+const CUT_WIDTHS = [_]f64{ 3e-5, 3.4e-5, 3.8e-5 };
+const CUT_APEX_OFF: f64 = 3e-6;
+const CUT_BASE = [3]Vec3{ .{ -1, -0.5, -0.5 }, .{ -1, 0.8, -0.3 }, .{ -1, -0.3, 0.8 } };
+/// The cut box's corners (`cutBox`, the strip's four first, its width `d` along y and z)
+/// and its triangles, each counter-clockwise seen from outside.
+const CUT_TRIANGLES = [_][3]u32{ .{ 0, 2, 3 }, .{ 0, 3, 1 }, .{ 1, 5, 6 }, .{ 1, 6, 4 }, .{ 1, 4, 0 }, .{ 3, 2, 7 }, .{ 3, 7, 9 }, .{ 3, 9, 8 }, .{ 0, 4, 7 }, .{ 0, 7, 2 }, .{ 1, 3, 8 }, .{ 1, 8, 5 }, .{ 4, 6, 9 }, .{ 4, 9, 7 }, .{ 5, 8, 9 }, .{ 5, 9, 6 } };
+
 /// The box of the test of a vertex the zone from a slicing plane (`section.Section.sideOf`),
 /// sliced the zone under its top.
 const SLICE_BOX = [2]Vec3{ .{ 0, 0, 0 }, .{ 2, 2, 1 } };
@@ -501,6 +515,13 @@ fn expectKinkRefused(body: *const Body, height: f64, want: KinkRefusal) !void {
 /// refused `at_tolerance` in every frame. Every frame's outcome is printed before the test
 /// fails, so a band read otherwise shows the frames it is made in.
 fn expectAtToleranceEverywhere(a: *const Body, b: *const Body, ops: []const pipeline.Op) !void {
+    return expectRefusedEverywhere(a, b, ops, .at_tolerance);
+}
+
+/// Each of `ops` of `a` and `b`, and of `b` and `a`, under every move of `FRAMES`:
+/// refused with `code` in every frame. Every frame's outcome is printed before the test
+/// fails.
+fn expectRefusedEverywhere(a: *const Body, b: *const Body, ops: []const pipeline.Op, code: diagnostics.Code) !void {
     var outcomes: [OPS.len][FRAMES.len][2]Outcome = undefined;
     var differing: usize = 0;
     for (ops, 0..) |op, i| for (0..FRAMES.len) |m| {
@@ -511,14 +532,14 @@ fn expectAtToleranceEverywhere(a: *const Body, b: *const Body, ops: []const pipe
         for ([2]bool{ false, true }, 0..) |swapped, s| {
             const got = if (swapped) try outcomeOf(&mb, &ma, op, null) else try outcomeOf(&ma, &mb, op, null);
             outcomes[i][m][s] = got;
-            if (got.code != .at_tolerance) differing += 1;
+            if (got.code != code) differing += 1;
         }
     };
     if (differing == 0) return;
     for (ops, 0..) |op, i| for (FRAMES, 0..) |move, m| for (0..2) |s| {
         std.debug.print("{s}, {s}{s}: {f}\n", .{ @tagName(op), move.name, if (s == 1) ", swapped" else "", outcomes[i][m][s] });
     };
-    return error.TestExpectedAtTolerance;
+    return if (code == .at_tolerance) error.TestExpectedAtTolerance else error.TestExpectedRefusal;
 }
 
 /// `body` sliced at `height` under every move of `FRAMES` (each keeps the planes
@@ -820,6 +841,46 @@ test "band: two vertices the tolerance apart to rounding are refused wherever th
         var second = try helpers.tetrahedron(apex, base[0], base[1], base[2]);
         defer second.deinit();
         try expectAtToleranceEverywhere(&first, &second, &OPS);
+    }
+}
+
+/// The unit box with its edge along x at y = z = 0 cut by a strip at 45° whose ends are
+/// `width` across (`CUT_TRIANGLES`).
+fn cutBox(width: f64) !Body {
+    const d = width / @sqrt(2.0);
+    const corners = [_]Vec3{ .{ 0, d, 0 }, .{ 0, 0, d }, .{ 1, d, 0 }, .{ 1, 0, d }, .{ 0, 1, 0 }, .{ 0, 0, 1 }, .{ 0, 1, 1 }, .{ 1, 1, 0 }, .{ 1, 0, 1 }, .{ 1, 1, 1 } };
+    return helpers.polyhedron(&corners, &CUT_TRIANGLES);
+}
+
+test "band: a point within the tolerance of two vertices of an operand that are apart never reaches the merge, the operand refused below its feature size wherever it lies and either way round (W8)" {
+    // `pave.Filler.oneOf` decides a point one with two or more merged vertices as a set
+    // (P4, ebf96049): two apart, the point one with both, are refused below_feature_size;
+    // before, the least index was taken (the audit of 2026-12-06/07, W8). For an operand's
+    // own vertices (vertex–vertex, no gaps) the case cannot be reached: the two must be
+    // under twice the tolerance apart for a point to lie within the tolerance of both,
+    // and a straight edge between them puts each within that of a face at the other it is
+    // not on (a vertex has three faces, two of them along the edge), which the operand's
+    // minimum feature size refuses first (`pipeline.featureSize`, twice the tolerance),
+    // whatever the frame. Merged vertices one with each other (`oneOf`'s nearest) would
+    // need balls placed apart and then joined by a crossing, which the edge–edge rule
+    // refuses first (a fair try: two tetrahedra with short edges 4.02e-5 to 4.4e-5 long,
+    // their ends merged pairwise, turned 40° to 70° about each other, 1440 booleans, all
+    // refused `edge_too_short` before any weld; with `oneOf` counted, 2026-12-23, the edge
+    // matrix's full tier enters it in 90 cases of six families, every one refused by its
+    // pair rule, never the nearest, the cases pinned by its outcome file; the solids finds
+    // and the fast tier never). Pinned here: a box cut along an edge by
+    // a strip whose ends are 3e-5 to 3.8e-5 across, a tetrahedron's apex by the middle of
+    // an end, is refused `below_feature_size` in every frame and either way round
+    talloc.begin();
+    defer talloc.end();
+    for (CUT_WIDTHS) |width| {
+        errdefer std.debug.print("the strip {e} across\n", .{width});
+        var cut = try cutBox(width);
+        defer cut.deinit();
+        const d = width / @sqrt(2.0);
+        var tetrahedron = try helpers.tetrahedron(.{ -CUT_APEX_OFF, d / 2, d / 2 }, CUT_BASE[0], CUT_BASE[1], CUT_BASE[2]);
+        defer tetrahedron.deinit();
+        try expectRefusedEverywhere(&cut, &tetrahedron, &OPS, .below_feature_size);
     }
 }
 

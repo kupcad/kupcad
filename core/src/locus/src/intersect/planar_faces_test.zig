@@ -1,0 +1,257 @@
+//! Where two planar faces meet (`planar_faces.meet`): the marks of the two faces' boundaries
+//! within the zone of each other along the faces' line kept as one, with the vertices of
+//! both (the audit of 2026-12-06/07, C7), whatever order a mirror or a move puts them in
+//! along the line and either way round: two faces' corners, two corners of one face (a
+//! slot in conflict), and two faces of one body (the overlap rules').
+
+const std = @import("std");
+const testing = std.testing;
+const talloc = @import("../test_alloc.zig");
+const vec = @import("../math/vec.zig");
+const tolerance = @import("../tolerance.zig");
+const types = @import("../topology/types.zig");
+const traverse = @import("../topology/traverse.zig");
+const Body = @import("../topology/body.zig").Body;
+const Smooth = @import("../topology/smooth.zig").Smooth;
+const Affine = @import("../math/mat.zig").Affine;
+const transform = @import("../construct/transform.zig");
+const helpers = @import("../boolean/pipeline_test.zig");
+const primitives = @import("../construct/primitives.zig");
+const overlap = @import("../query/overlap.zig");
+const test_moves = @import("../test_moves.zig");
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
+const planar_faces = @import("planar_faces.zig");
+const Vec3 = vec.Vec3;
+const Vertices = planar_faces.Vertices;
+
+const tol = tolerance.Tolerance.fromZone(1e-5);
+/// The first tetrahedron: its face `MEET_FIRST_FACE` in z = 0, its apex under it.
+const MEET_FIRST_APEX: Vec3 = .{ 0, 0, -1 };
+const MEET_FIRST_FACE = [3]Vec3{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 } };
+/// How far along x the second face's corner lies from the first's: within the zone, so
+/// the two corners' marks along the faces' line (the x axis) are one.
+const MEET_CORNER_OFF: f64 = 4e-6;
+/// The second tetrahedron: its face `MEET_SECOND_FACE` in y = z, two corners on the x axis
+/// (the first `MEET_CORNER_OFF` from the first face's corner), its apex off that plane.
+const MEET_SECOND_APEX: Vec3 = .{ 0.3, -0.5, 0.5 };
+const MEET_SECOND_FACE = [3]Vec3{ .{ MEET_CORNER_OFF, 0, 0 }, .{ 0.6, 0, 0 }, .{ 0.3, 0.5, 0.5 } };
+/// How near a moved corner must lie to a body's vertex to be it, relative past 1: past the
+/// moves' rounding far out, under the short edge's length there.
+const MEET_NEAR: f64 = 1e-12;
+/// The test of two vertices of one face within the zone along the line: a tetrahedron built
+/// at `SHORT_TOL` (fine enough to hold it) on the triangle `SHORT_FACE` in z = 0, its
+/// first two corners on the x axis `SHORT_EDGE` apart, under the zone of `tol` its faces
+/// are met at; its apex `SHORT_APEX`. The other face is `MEET_SECOND_FACE`'s plane's,
+/// `SHORT_OTHER_FACE`, its corners on the x axis far from the short edge.
+const SHORT_TOL = tolerance.Tolerance.fromZone(1e-7);
+const SHORT_EDGE: f64 = 5e-6;
+const SHORT_FACE = [3]Vec3{ .{ 0, 0, 0 }, .{ SHORT_EDGE, 0, 0 }, .{ 0, 1, 0 } };
+const SHORT_APEX: Vec3 = .{ 0.1, 0.3, -1 };
+const SHORT_TRIANGLES = [_][3]u32{ .{ 0, 1, 2 }, .{ 1, 0, 3 }, .{ 2, 1, 3 }, .{ 0, 2, 3 } };
+/// Where its far moves take it: 1e3 out, as far as a model held to `SHORT_TOL` reaches (at
+/// 3e5 the move refuses its tolerance as finer than the coordinates' rounding).
+const SHORT_FAR: Vec3 = .{ 1e3, -1e3, 1e3 };
+const SHORT_OTHER_APEX: Vec3 = .{ 0.3, -0.5, 0.5 };
+const SHORT_OTHER_FACE = [3]Vec3{ .{ -0.5, 0, 0 }, .{ 0.6, 0, 0 }, .{ 0, 0.5, 0.5 } };
+/// The square pyramid of the test of one body's faces (the overlap rules'): its base
+/// corners and apex, the two side faces over `PYRAMID_BASE[0..2]` and `PYRAMID_BASE[2..4]`
+/// sharing the apex alone.
+const PYRAMID_BASE = [4]Vec3{ .{ -1, -1, 0 }, .{ 1, -1, 0 }, .{ 1, 1, 0 }, .{ -1, 1, 0 } };
+const PYRAMID_APEX: Vec3 = .{ 0, 0, 1 };
+
+/// The face of `body` whose vertices are `corners` (to `MEET_NEAR`, each moved by `move`).
+fn faceWith(body: *const Body, corners: []const Vec3, move: *const Affine) !types.FaceIndex {
+    for (0..body.faces.items.len) |f| {
+        const face: types.FaceIndex = .of(f);
+        var found: usize = 0;
+        var loops = traverse.Loops.init(body, face);
+        while (try loops.next()) |l| {
+            var it = traverse.Coedges.init(body, l);
+            while (try it.next()) |c| {
+                const p = body.point(body.coedgeStart(c));
+                for (corners) |q| {
+                    if (vec.distance(p, move.point(q)) <= MEET_NEAR * @max(1, vec.length(p))) found += 1;
+                }
+            }
+        }
+        if (found == corners.len) return face;
+    }
+    return error.NoSuchFace;
+}
+
+/// The pieces faces `fa` of `a` and `fb` of `b` share; the caller frees them.
+fn pieces(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceIndex, diag: *Diagnostics) !std.ArrayList(planar_faces.Piece) {
+    var smooth_a = try Smooth.init(talloc.allocator(), a);
+    defer smooth_a.deinit(talloc.allocator());
+    var smooth_b = try Smooth.init(talloc.allocator(), b);
+    defer smooth_b.deinit(talloc.allocator());
+    var out: std.ArrayList(planar_faces.Piece) = .empty;
+    errdefer out.deinit(talloc.allocator());
+    var band: planar_faces.Band = .{ .world = .boundary };
+    try testing.expectEqual(planar_faces.Relation.crossing, try planar_faces.meet(talloc.allocator(), a, &smooth_a, fa, b, &smooth_b, fb, tol, &band, &out, diag));
+    return out;
+}
+
+test "planar faces: two faces' corners within the zone along their line are one mark with both vertices, mirrored, moved and either way round (C7)" {
+    // `meet` keeps one mark of the first face's corner and the second's 4e-6 along the
+    // x axis. Keeping the first mark's vertex alone, the order along the line picked which
+    // face's corner was read by record, and a mirror in x, which turns that order over,
+    // picked the other: the kept mark carries both (`planar_faces.Vertices`), the first
+    // face's in its first slot. In place, mirrored in each axis and under each of the
+    // moves, with the faces either way round, the piece's end at the corners has both
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var first = try helpers.tetrahedron(MEET_FIRST_APEX, MEET_FIRST_FACE[0], MEET_FIRST_FACE[1], MEET_FIRST_FACE[2]);
+    defer first.deinit();
+    var second = try helpers.tetrahedron(MEET_SECOND_APEX, MEET_SECOND_FACE[0], MEET_SECOND_FACE[1], MEET_SECOND_FACE[2]);
+    defer second.deinit();
+    for (frames(test_moves.FAR), 0..) |frame, k| {
+        errdefer std.debug.print("frame {d}\n", .{k});
+        var a = try transform.transform(talloc.allocator(), &first, &frame, .{}, &diag);
+        defer a.deinit();
+        var b = try transform.transform(talloc.allocator(), &second, &frame, .{}, &diag);
+        defer b.deinit();
+        const fa = try faceWith(&a, &MEET_FIRST_FACE, &frame);
+        const fb = try faceWith(&b, &MEET_SECOND_FACE, &frame);
+        const corner = frame.point(MEET_FIRST_FACE[0]);
+        for ([2]bool{ false, true }) |swapped| {
+            errdefer std.debug.print("swapped {}\n", .{swapped});
+            const x: *const Body = if (swapped) &b else &a;
+            const y: *const Body = if (swapped) &a else &b;
+            var got = try pieces(x, if (swapped) fb else fa, y, if (swapped) fa else fb, &diag);
+            defer got.deinit(talloc.allocator());
+            var ends: usize = 0;
+            for (got.items) |piece| {
+                for ([2]Vec3{ piece.a, piece.b }, [2]planar_faces.Vertices{ piece.vertex_a, piece.vertex_b }) |p, vertices| {
+                    if (vec.distance(p, corner) > 2 * MEET_CORNER_OFF) continue;
+                    ends += 1;
+                    try testing.expect(vertices.of[0].read().?.body == x);
+                    try testing.expect(vertices.of[1].read().?.body == y);
+                }
+            }
+            try testing.expect(ends > 0);
+        }
+    }
+}
+
+test "planar faces: merged marks' vertices are the same in any order, a slot with two vertices in conflict whatever comes after (C7)" {
+    // `Vertices.merged` folds the marks `meet` keeps as one: with an empty slot standing
+    // both for none and for two that differ, three different vertices folded one way kept
+    // the last and the other way the first. A conflict now stays one: the three in all six
+    // orders give a conflict, and none with a vertex gives the vertex
+    talloc.begin();
+    defer talloc.end();
+    var body = try helpers.tetrahedron(MEET_FIRST_APEX, MEET_FIRST_FACE[0], MEET_FIRST_FACE[1], MEET_FIRST_FACE[2]);
+    defer body.deinit();
+    var marks: [3]Vertices = undefined;
+    for (&marks, 0..) |*m, i| m.* = .one(0, .{ .body = &body, .v = .of(i) });
+    const orders = [6][3]usize{ .{ 0, 1, 2 }, .{ 0, 2, 1 }, .{ 1, 0, 2 }, .{ 1, 2, 0 }, .{ 2, 0, 1 }, .{ 2, 1, 0 } };
+    for (orders) |order| {
+        const left = marks[order[0]].merged(marks[order[1]]).merged(marks[order[2]]);
+        const right = marks[order[0]].merged(marks[order[1]].merged(marks[order[2]]));
+        for ([2]Vertices{ left, right }) |got| {
+            try testing.expect(got.of[0] == .conflict);
+            try testing.expect(got.of[1] == .none);
+        }
+    }
+    const none: Vertices = .{};
+    for (marks) |m| {
+        try testing.expectEqual(m.of[0].read().?.v, none.merged(m).of[0].read().?.v);
+        try testing.expectEqual(m.of[0].read().?.v, m.merged(none).of[0].read().?.v);
+        try testing.expectEqual(m.of[0].read().?.v, m.merged(m).of[0].read().?.v);
+    }
+}
+
+test "planar faces: two vertices of one face within the zone along the line put its slot in conflict, mirrored, moved and either way round (C7)" {
+    // A face's two corners `SHORT_EDGE` apart on the faces' line, under the zone `meet` is
+    // asked at: one mark, its slot for that face in conflict (neither corner read by
+    // record), the other face's none, in every frame and either way round
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const corners = SHORT_FACE ++ [1]Vec3{SHORT_APEX};
+    var first = try primitives.polyhedron(talloc.allocator(), SHORT_TOL, &corners, &SHORT_TRIANGLES, &diag);
+    defer first.deinit();
+    var second = try helpers.tetrahedron(SHORT_OTHER_APEX, SHORT_OTHER_FACE[0], SHORT_OTHER_FACE[1], SHORT_OTHER_FACE[2]);
+    defer second.deinit();
+    for (frames(SHORT_FAR), 0..) |frame, k| {
+        errdefer std.debug.print("frame {d}\n", .{k});
+        var a = try transform.transform(talloc.allocator(), &first, &frame, .{}, &diag);
+        defer a.deinit();
+        var b = try transform.transform(talloc.allocator(), &second, &frame, .{}, &diag);
+        defer b.deinit();
+        const fa = try faceWith(&a, &SHORT_FACE, &frame);
+        const fb = try faceWith(&b, &SHORT_OTHER_FACE, &frame);
+        const corner = frame.point(SHORT_FACE[0]);
+        for ([2]bool{ false, true }) |swapped| {
+            errdefer std.debug.print("swapped {}\n", .{swapped});
+            const x: *const Body = if (swapped) &b else &a;
+            const y: *const Body = if (swapped) &a else &b;
+            var got = try pieces(x, if (swapped) fb else fa, y, if (swapped) fa else fb, &diag);
+            defer got.deinit(talloc.allocator());
+            var ends: usize = 0;
+            for (got.items) |piece| {
+                for ([2]Vec3{ piece.a, piece.b }, [2]Vertices{ piece.vertex_a, piece.vertex_b }) |p, vertices| {
+                    if (vec.distance(p, corner) > 2 * SHORT_EDGE) continue;
+                    ends += 1;
+                    const short: u1 = @intFromBool(swapped);
+                    try testing.expect(vertices.of[short] == .conflict);
+                    try testing.expect(vertices.of[1 - short] == .none);
+                }
+            }
+            try testing.expect(ends > 0);
+        }
+    }
+}
+
+test "planar faces: two faces of one body sharing a vertex alone meet there, its vertex in both slots, mirrored, moved and either way round; the body passes the overlap rules (C7)" {
+    // The overlap rules' path (`meet` with one body): a square pyramid's opposite side
+    // faces share the apex alone, a mark from each face's boundary, one vertex: the piece
+    // at the apex has it in both slots, in every frame and either way round, and the
+    // pyramid passes the overlap rules (`overlap.check`)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const corners = PYRAMID_BASE ++ [1]Vec3{PYRAMID_APEX};
+    const triangles = [_][3]u32{ .{ 0, 3, 2 }, .{ 0, 2, 1 }, .{ 0, 1, 4 }, .{ 1, 2, 4 }, .{ 2, 3, 4 }, .{ 3, 0, 4 } };
+    var pyramid = try helpers.polyhedron(&corners, &triangles);
+    defer pyramid.deinit();
+    for (frames(test_moves.FAR), 0..) |frame, k| {
+        errdefer std.debug.print("frame {d}\n", .{k});
+        var body = try transform.transform(talloc.allocator(), &pyramid, &frame, .{}, &diag);
+        defer body.deinit();
+        try overlap.check(talloc.allocator(), &body, .{}, &diag);
+        const f = try faceWith(&body, &.{ PYRAMID_BASE[0], PYRAMID_BASE[1], PYRAMID_APEX }, &frame);
+        const g = try faceWith(&body, &.{ PYRAMID_BASE[2], PYRAMID_BASE[3], PYRAMID_APEX }, &frame);
+        const apex = frame.point(PYRAMID_APEX);
+        for ([2][2]types.FaceIndex{ .{ f, g }, .{ g, f } }) |pair| {
+            var got = try pieces(&body, pair[0], &body, pair[1], &diag);
+            defer got.deinit(talloc.allocator());
+            var ends: usize = 0;
+            for (got.items) |piece| {
+                for ([2]Vec3{ piece.a, piece.b }, [2]Vertices{ piece.vertex_a, piece.vertex_b }) |p, vertices| {
+                    if (vec.distance(p, apex) > MEET_NEAR * @max(1, vec.length(apex))) continue;
+                    ends += 1;
+                    const x = vertices.of[0].read().?;
+                    const y = vertices.of[1].read().?;
+                    try testing.expect(x.body == &body and y.body == &body and x.v == y.v);
+                    try testing.expect(vec.distance(body.point(x.v), apex) <= MEET_NEAR * @max(1, vec.length(apex)));
+                }
+            }
+            try testing.expect(ends > 0);
+        }
+    }
+}
+
+/// The frames the tests meet faces in: in place and mirrored in each axis, and each of the
+/// moves, its far ones to `far`.
+fn frames(far: Vec3) [test_moves.MIRRORS.len + test_moves.MOVES.len]Affine {
+    var out: [test_moves.MIRRORS.len + test_moves.MOVES.len]Affine = undefined;
+    for (test_moves.MIRRORS, 0..) |m, i| out[i] = m;
+    for (test_moves.affinesAt(far), 0..) |m, i| out[test_moves.MIRRORS.len + i] = m;
+    return out;
+}
