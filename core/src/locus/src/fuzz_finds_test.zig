@@ -2730,15 +2730,22 @@ const KK_APEX_CASES = [_]struct { zones: f64, angle: f64, refused: ?diagnostics.
     .{ .zones = 0, .angle = std.math.pi / 2.0, .refused = null },
     .{ .zones = 0.99, .angle = std.math.pi / 2.0, .refused = null },
     .{ .zones = 1, .angle = std.math.pi / 2.0, .refused = .at_tolerance },
-    .{ .zones = 1.01, .angle = std.math.pi / 2.0, .refused = .edge_too_short },
+    // The apex 1.01e-5 off the axis, its caps a quarter turn apart there 1.43e-5 across
+    // (the chord): within the intersection tolerance (`Turn.of`, find ky's review), refused
+    // as that before its arc at the apex, as short, is made (`edge_too_short` before)
+    .{ .zones = 1.01, .angle = std.math.pi / 2.0, .refused = .below_feature_size },
+    .{ .zones = 1.3, .angle = std.math.pi / 2.0, .refused = .below_feature_size },
+    .{ .zones = 1.5, .angle = std.math.pi / 2.0, .refused = null },
     .{ .zones = 0, .angle = 1.5 * std.math.pi, .refused = null },
     .{ .zones = 0.99, .angle = 1.5 * std.math.pi, .refused = null },
     .{ .zones = 1, .angle = 1.5 * std.math.pi, .refused = .at_tolerance },
-    // The apex 1.01e-5 off the axis, its caps a quarter turn apart there 1.59e-5 across:
-    // a slot within the intersection tolerance at the profile's smallest radius off the
-    // axis (`Turn.of`, find ky's review; Leo, 2026-12-22), made before; a quarter turn of
-    // it was already refused, its arc at the apex as short
+    // The apex 1.01e-5 off the axis, its caps a quarter turn apart there 1.43e-5 across
+    // (the chord): within the intersection tolerance at the profile's smallest radius off
+    // the axis (`Turn.of`, find ky's review; Leo, 2026-12-22), made before; 1.3e-5 off,
+    // 1.84e-5 across, as near (by the arc, 2.04e-5, it was past); 1.5e-5 off, 2.12e-5
     .{ .zones = 1.01, .angle = 1.5 * std.math.pi, .refused = .below_feature_size },
+    .{ .zones = 1.3, .angle = 1.5 * std.math.pi, .refused = .below_feature_size },
+    .{ .zones = 1.5, .angle = 1.5 * std.math.pi, .refused = null },
 };
 
 /// Find kc (the locus_overlay session on 69e5705e, run 191437): three inputs of rings of
@@ -3063,22 +3070,26 @@ const KY_HALF_CASES = [_]struct { zones: f64, refused: ?diagnostics.Code }{
     .{ .zones = 1.2, .refused = null },
 };
 
-/// The slot rule of find ky's review (`Turn.of`): a partial turn's caps, a turn near 0
-/// opening a wedge measured at the profile's largest radius, a turn near 2π leaving a slot
-/// measured at its smallest off the axis. The ring `KK_RING_SQUARE` (1 to 2) and the disc
-/// `KK_DISC_SQUARE` (its smallest radius off the axis 2), and where each measures: near 0
-/// the largest radius, near 2π the smallest off the axis.
-const KY_SLOT_PROFILES = [_]struct { profile: []const Vec2, largest: f64, least: f64 }{
-    .{ .profile = &KK_RING_SQUARE, .largest = 2, .least = 1 },
-    .{ .profile = &KK_DISC_SQUARE, .largest = 2, .least = 2 },
+/// The gap rule of find ky's review (`Turn.of`): a partial turn's caps, the chord across
+/// the turn or its shortfall, whichever is less, at the profile's smallest radius off the
+/// axis, for a wedge near 0 and a slot near 2π alike. The ring `KY_SLOT_RING` (1 to 2,
+/// its least radius under its largest), the disc `KY_SLOT_DISC` (a side on the axis, its
+/// least radius off the axis its largest, 2) and the lens `KY_SLOT_LENS` (a half disc of
+/// radius 0.5 about (2, 0) facing the axis, nearest it at 1.5 inside its arc, no vertex
+/// there: its wedge near 0 was made under the tolerance there, measured at 2 alone), each
+/// with its least radius.
+const KY_SLOT_RING = [_]primitives.OutlineEdge{ .{ .a = .{ 1, 0 }, .b = .{ 2, 0 } }, .{ .a = .{ 2, 0 }, .b = .{ 2, 1 } }, .{ .a = .{ 2, 1 }, .b = .{ 1, 1 } }, .{ .a = .{ 1, 1 }, .b = .{ 1, 0 } } };
+const KY_SLOT_DISC = [_]primitives.OutlineEdge{ .{ .a = .{ 0, 0 }, .b = .{ 2, 0 } }, .{ .a = .{ 2, 0 }, .b = .{ 2, 1 } }, .{ .a = .{ 2, 1 }, .b = .{ 0, 1 } }, .{ .a = .{ 0, 1 }, .b = .{ 0, 0 } } };
+const KY_SLOT_LENS = [_]primitives.OutlineEdge{ .{ .a = .{ 2, -0.5 }, .b = .{ 2, 0.5 } }, .{ .a = .{ 2, 0.5 }, .b = .{ 2, -0.5 }, .arc = .{ .c = .{ 2, 0 }, .r = 0.5, .ccw = true } } };
+const KY_SLOT_PROFILES = [_]struct { edges: []const primitives.OutlineEdge, least: f64 }{
+    .{ .edges = &KY_SLOT_RING, .least = 1 },
+    .{ .edges = &KY_SLOT_DISC, .least = 2 },
+    .{ .edges = &KY_SLOT_LENS, .least = 1.5 },
 };
-/// The wedge or slot at its radius, in intersection tolerances, and what the revolve gives
+/// The gap at the least radius, in intersection tolerances, and what the revolve gives
 /// (null: made): within it below the feature size, at it to a nudge within D27's band at
-/// the tolerance, past it made, but for the ring turned near 0, whose inner rim's arcs
-/// are then shorter than the tolerance until the wedge at its largest radius is twice it
-/// (`edge_too_short`, the checker's). Clear of the zone a turn near 2π is the full one by
-/// (`KY_SLOT_PROFILES`' disc: 0.5 of the tolerance at its reach), and of the inner arcs'
-/// own band (2 tolerances for the ring near 0).
+/// the tolerance, past it made. Clear of the zone a turn near 2π is the full one by (the
+/// disc's 0.5 of the tolerance at its reach).
 const KY_SLOT_CASES = [_]struct { tolerances: f64, nudge: f64 = 0, refused: ?diagnostics.Code }{
     .{ .tolerances = 0.75, .refused = .below_feature_size },
     .{ .tolerances = 0.9, .refused = .below_feature_size },
@@ -3090,13 +3101,37 @@ const KY_SLOT_CASES = [_]struct { tolerances: f64, nudge: f64 = 0, refused: ?dia
     .{ .tolerances = 3, .refused = null },
 };
 
+/// Two faces turned near a half turn (find ky's review): the squares `KY_PAIR_NEAR`
+/// (radius 0.5 to 1) and `KY_PAIR_FAR` (2 to 3), listed either way. Asked one at a time,
+/// the caps were decided by the interner's key alone, measured from its first point, a
+/// vertex of whichever face came first: far first, the turn π ± asin(zone / 2) refused
+/// `at_tolerance` in every frame, near first made. Decided as a set (`sweep.capFace`), by
+/// the far face's reach (3): the height there in zones (`KY_PAIR_CASES`) and what the
+/// revolve gives either way round (null: made); and the find's turn (`KY_PAIR_FIND`, the
+/// height the zone at a radius of 2), made.
+const KY_PAIR_NEAR = [_]primitives.OutlineEdge{ .{ .a = .{ 0.5, 0 }, .b = .{ 1, 0 } }, .{ .a = .{ 1, 0 }, .b = .{ 1, 1 } }, .{ .a = .{ 1, 1 }, .b = .{ 0.5, 1 } }, .{ .a = .{ 0.5, 1 }, .b = .{ 0.5, 0 } } };
+const KY_PAIR_FAR = [_]primitives.OutlineEdge{ .{ .a = .{ 2, 0 }, .b = .{ 3, 0 } }, .{ .a = .{ 3, 0 }, .b = .{ 3, 1 } }, .{ .a = .{ 3, 1 }, .b = .{ 2, 1 } }, .{ .a = .{ 2, 1 }, .b = .{ 2, 0 } } };
+const KY_PAIR_REACH: f64 = 3;
+const KY_PAIR_FIND: f64 = 2;
+const KY_PAIR_CASES = [_]struct { zones: f64, nudge: f64 = 0, refused: ?diagnostics.Code }{
+    .{ .zones = 0.5, .refused = null },
+    .{ .zones = 1, .nudge = -5e-15, .refused = .at_tolerance },
+    .{ .zones = 1, .refused = .at_tolerance },
+    .{ .zones = 1, .nudge = 5e-15, .refused = .at_tolerance },
+    .{ .zones = 1.5, .refused = null },
+};
+
 /// The checker's edge-length rule as a verdict (find ky's review): an edge the minimum
-/// feature size (the intersection tolerance) long, by a turn of the ring
-/// `KY_EDGE_RING`, whose inner arcs at radius 1 are the turn long, and by an extrusion of
-/// the unit square `KY_EDGE_SQUARE`, whose sides are its height long; the length in
-/// tolerances, a nudge within D27's band, and what the checker refuses (null: made; an
-/// extrusion's height within it is refused as its argument first, `not_positive`).
-const KY_EDGE_RING = [_]Vec2{ .{ 1, 0 }, .{ 3, 0 }, .{ 3, 1 }, .{ 1, 1 } };
+/// feature size (the intersection tolerance) long, by an extrusion of the unit square
+/// `KY_EDGE_SQUARE`, whose sides are its height long; the length in tolerances, a nudge
+/// within D27's band, and what the checker refuses (null: made; a height within it is
+/// refused as the argument first, `not_positive`). A turn's arc that short is refused
+/// before it is made, its caps as near (`Turn.of`); a rectangle that narrow is decided by
+/// the sketch's overlay before the checker, by its placement (kept upright, dropped as no
+/// area turned a quarter or a half), a find of its own.
+/// How far past the minimum feature size the box of the far-out case is high: past D27's
+/// band of its coordinates in place (64 ulps of 1, 1.4e-14), within it 3e5 out (3.7e-9).
+const KY_EDGE_HAIR: f64 = 1e-12;
 const KY_EDGE_SQUARE = [_]Vec2{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } };
 const KY_EDGE_CASES = [_]struct { tolerances: f64, nudge: f64 = 0, refused: ?diagnostics.Code }{
     .{ .tolerances = 0.75, .refused = .edge_too_short },
@@ -12435,7 +12470,7 @@ test "Fuzz chains: a full revolution of a profile touching the axis at a point, 
     };
 }
 
-test "Fuzz chains: a cone's apex within, at and past the zone from the axis, turned fully, a quarter and three quarters, is refused pinched, at the tolerance, too short, or made valid alike in every frame (the review of the revolve review of find kk)" {
+test "Fuzz chains: a cone's apex within, at and past the zone from the axis, turned fully, a quarter and three quarters, is refused pinched, at the tolerance, below the feature size, or made valid alike in every frame (the review of the revolve review of find kk)" {
     // A partial turn's faces about the apex are one fan, its caps closing them: no touch
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
@@ -13503,7 +13538,13 @@ test "Fuzz solids: a wall's edge the tolerance less D27's band beside a section'
 fn kyRevolved(profile: []const Vec2, angle: f64, move: test_moves.Move, diag: *Diagnostics) !Body {
     var flat = try primitives.polygon(talloc.allocator(), tol, profile, diag);
     defer flat.deinit();
-    var stood = try transform.transform(talloc.allocator(), &flat, &move.affine.compose(&Affine.rotate(vec.X3, std.math.pi / 2.0)), .{}, diag);
+    return kyRevolvedSheet(&flat, angle, move, diag);
+}
+
+/// The sheet `flat`, in the xy plane, stood up in the xz plane, moved by `move` with the
+/// axis, and revolved by `angle` (`kyRevolved`).
+fn kyRevolvedSheet(flat: *const Body, angle: f64, move: test_moves.Move, diag: *Diagnostics) !Body {
+    var stood = try transform.transform(talloc.allocator(), flat, &move.affine.compose(&Affine.rotate(vec.X3, std.math.pi / 2.0)), .{}, diag);
     defer stood.deinit();
     // A mirror turns the profile's normal against the axis: the axis turns too
     const along = move.affine.vector(vec.Z3);
@@ -13535,7 +13576,7 @@ fn expectKyMade(profile: []const Vec2, angle: f64, move: test_moves.Move, full: 
 }
 
 test "Fuzz chains: a turn within the angular tolerance of 0, a half turn or a full turn, a profile on the axis or off it, either way, is a valid solid of its share of the full turn's volume in every frame (find ky)" {
-    // The caps are one plane only within the zone over the face (`sweep.faceRadius`), not
+    // The caps are one plane only within the zone over the face (`sweep.capFace`), not
     // by the angle between them: by the angle, the find's turns of 0.01, π ± 0.01 and
     // 2π − 0.01 were refused `gap_too_large` with a gap of 0.02 at a radius of 2
     var diag = Diagnostics.init(talloc.allocator());
@@ -13572,22 +13613,23 @@ test "Fuzz chains: a turn a half turn off by the caps' distance within, at and p
     };
 }
 
-test "Fuzz chains: a turn near 0 or near the full turn whose wedge or slot is within, at or past the intersection tolerance is refused below the feature size, at the tolerance or made alike in every frame (find ky's review)" {
-    // Near 0 the wedge at the profile's largest radius, near 2π the slot at its smallest
-    // off the axis (`Turn.of`): a ring turned 1.5e-5 short of the full turn, its slot
-    // 1.5e-5 wide at its inner rim at an intersection tolerance of 2e-5, was made, while
-    // 8e-6 and 2e-5 short were refused
+test "Fuzz chains: a turn near 0 or near the full turn whose caps come within, at or past the intersection tolerance at the profile's smallest radius is refused below the feature size, at the tolerance or made alike in every frame (find ky's review)" {
+    // One rule near 0 and near 2π (`Turn.of`): a ring turned 1.5e-5 short of the full
+    // turn, its slot 1.5e-5 wide at its inner rim, was made, while 8e-6 and 2e-5 short were
+    // refused; and the lens turned to a wedge under the tolerance at 1.5 was made, its
+    // wedge measured at its largest radius alone
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    for (KY_SLOT_PROFILES, 0..) |case_profile, p| for (test_moves.MOVES, 0..) |move, m| {
-        for (KY_SLOT_CASES) |case| for ([_]bool{ false, true }) |near_full| for (KK_SPLIT_SIGNS) |sign| {
-            const radius = if (near_full) case_profile.least else case_profile.largest;
-            const x = (case.tolerances * tol.xsect + case.nudge) / radius;
+    for (KY_SLOT_PROFILES, 0..) |case_profile, p| {
+        var flat = try primitives.outlines(talloc.allocator(), tol, &.{case_profile.edges}, &diag);
+        defer flat.deinit();
+        for (test_moves.MOVES, 0..) |move, m| for (KY_SLOT_CASES) |case| for ([_]bool{ false, true }) |near_full| for (KK_SPLIT_SIGNS) |sign| {
+            // The angle whose chord at the least radius is the gap
+            const x = 2 * std.math.asin((case.tolerances * tol.xsect + case.nudge) / (2 * case_profile.least));
             const angle = sign * (if (near_full) 2 * std.math.pi - x else x);
             errdefer std.debug.print("profile {d}, move {d}, {d} tolerances nudged {e}, the turn {d}: {any}\n", .{ p, m, case.tolerances, case.nudge, angle, diag.first() });
-            const swept = kyRevolved(case_profile.profile, angle, move, &diag);
-            const short_arc = !near_full and x * case_profile.least < tol.xsect;
-            if (if (case.refused == null and short_arc) .edge_too_short else case.refused) |code| {
+            const swept = kyRevolvedSheet(&flat, angle, move, &diag);
+            if (case.refused) |code| {
                 try testing.expectError(error.Degenerate, swept);
                 try testing.expectEqual(code, diag.findings.items[diag.findings.items.len - 1].code);
             } else {
@@ -13598,7 +13640,7 @@ test "Fuzz chains: a turn near 0 or near the full turn whose wedge or slot is wi
             }
             diag.clear();
         };
-    };
+    }
 }
 
 /// `KY_EDGE_SQUARE` moved by `move` and extruded by `height` along its moved normal.
@@ -13610,27 +13652,86 @@ fn kyExtruded(height: f64, move: test_moves.Move, diag: *Diagnostics) !Body {
     return sweep.extrude(talloc.allocator(), &moved, move.affine.vector(.{ 0, 0, height }), .{}, diag);
 }
 
-test "Fuzz chains: an edge within, at or past the minimum feature size, a turn's inner arc or an extrusion's side, is refused too short, at the tolerance or made alike in every frame (find ky's review)" {
+test "Fuzz chains: an extrusion's side within, at or past the minimum feature size is refused too short, at the tolerance or made alike in every frame (find ky's review)" {
     // The checker's rule a plain comparison, a ring turned 2e-5 (its inner arcs 6.8e-18
     // under the tolerance) was refused `edge_too_short` in place and `at_tolerance` by
     // another rule 3e5 out, where the rounding made them longer
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    for (test_moves.MOVES, 0..) |move, m| for (KY_EDGE_CASES) |case| for ([_]bool{ false, true }) |by_turn| {
+    for (KY_EDGE_CASES) |case| {
         const length = case.tolerances * tol.xsect + case.nudge;
-        errdefer std.debug.print("move {d}, {d} tolerances nudged {e}, by turn {}: {any}\n", .{ m, case.tolerances, case.nudge, by_turn, diag.first() });
-        const made = if (by_turn) kyRevolved(&KY_EDGE_RING, length, move, &diag) else kyExtruded(length, move, &diag);
-        // An extrusion asks its height first: one too short is the argument's fault
-        const too_short_height = !by_turn and case.refused == .edge_too_short;
-        if (case.refused) |code| {
-            try testing.expectError(if (too_short_height) error.InvalidInput else error.Degenerate, made);
-            try testing.expectEqual(if (too_short_height) .not_positive else code, diag.findings.items[diag.findings.items.len - 1].code);
+        for (test_moves.MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d}, {d} tolerances nudged {e}: {any}\n", .{ m, case.tolerances, case.nudge, diag.first() });
+            const made = kyExtruded(length, move, &diag);
+            // An extrusion asks its height first: one too short is the argument's fault
+            if (case.refused) |code| {
+                const too_short = code == .edge_too_short;
+                try testing.expectError(if (too_short) error.InvalidInput else error.Degenerate, made);
+                try testing.expectEqual(if (too_short) .not_positive else code, diag.findings.items[diag.findings.items.len - 1].code);
+            } else {
+                var solid = try made;
+                defer solid.deinit();
+                try test_helpers.expectValidAt(&solid, .global);
+                try solid_overlap.check(talloc.allocator(), &solid, .{}, &diag);
+            }
+            diag.clear();
+        }
+    }
+}
+
+test "Fuzz chains: a box's side a hair past the minimum feature size is made in place and turned, and moved far, where that hair is within the rounding, refused at the tolerance by the transform's checker (find ky's review)" {
+    // The checker's edge-length rule a verdict at the size of the edge's ends (D27): in
+    // place the hair is past the band and the box is made; 3e5 out the band holds it, and
+    // the transform refuses the moved box `at_tolerance`, never `edge_too_short` by one
+    // rounding and made by another
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var box = try kyExtruded(tol.xsect + KY_EDGE_HAIR, test_moves.MOVES[0], &diag);
+    defer box.deinit();
+    for (test_moves.MOVES, 0..) |move, m| {
+        errdefer std.debug.print("move {d}: {any}\n", .{ m, diag.first() });
+        const moved = transform.transform(talloc.allocator(), &box, &move.affine, .{}, &diag);
+        if (m >= test_moves.FAR_BASE) {
+            try testing.expectError(error.Degenerate, moved);
+            try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
         } else {
-            var solid = try made;
+            var solid = try moved;
+            solid.deinit();
+        }
+        diag.clear();
+    }
+}
+
+test "Fuzz chains: two faces turned near a half turn are made or refused at the tolerance by the far face's reach alike, listed either way, in every frame (find ky's review)" {
+    // The caps decided as a set (`sweep.capFace`), by holding each other's points at each
+    // face's reach: never by a key measured from whichever face the interner met first
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for ([_]bool{ false, true }) |far_first| {
+        var flat = try primitives.outlines(talloc.allocator(), tol, if (far_first) &.{ &KY_PAIR_FAR, &KY_PAIR_NEAR } else &.{ &KY_PAIR_NEAR, &KY_PAIR_FAR }, &diag);
+        defer flat.deinit();
+        for (test_moves.MOVES, 0..) |move, m| for ([_]f64{ -1, 1 }) |side| for (KK_SPLIT_SIGNS) |sign| {
+            for (KY_PAIR_CASES) |case| {
+                const angle = sign * (std.math.pi + side * std.math.asin((case.zones * tol.zone + case.nudge) / KY_PAIR_REACH));
+                errdefer std.debug.print("far first {}, move {d}, {d} zones nudged {e}, the turn {d}: {any}\n", .{ far_first, m, case.zones, case.nudge, angle, diag.first() });
+                const swept = kyRevolvedSheet(&flat, angle, move, &diag);
+                if (case.refused) |code| {
+                    try testing.expectError(error.Degenerate, swept);
+                    try testing.expectEqual(code, diag.findings.items[diag.findings.items.len - 1].code);
+                } else {
+                    var solid = try swept;
+                    defer solid.deinit();
+                    try test_helpers.expectValidAt(&solid, .global);
+                    try solid_overlap.check(talloc.allocator(), &solid, .{}, &diag);
+                }
+                diag.clear();
+            }
+            errdefer std.debug.print("far first {}, move {d}, the find's turn: {any}\n", .{ far_first, m, diag.first() });
+            var solid = try kyRevolvedSheet(&flat, sign * (std.math.pi + side * std.math.asin(tol.zone / KY_PAIR_FIND)), move, &diag);
             defer solid.deinit();
             try test_helpers.expectValidAt(&solid, .global);
             try solid_overlap.check(talloc.allocator(), &solid, .{}, &diag);
-        }
-        diag.clear();
-    };
+            diag.clear();
+        };
+    }
 }

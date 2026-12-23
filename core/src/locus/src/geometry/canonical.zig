@@ -376,14 +376,18 @@ pub fn samePlane(a: surfaces.Plane, b: surfaces.Plane, at: Vec3, tol: Tolerance)
     const scale = magnitude(&.{ a.frame.origin, b.frame.origin, at });
     // All three are kept guards, which no construction puts at its band alone: the
     // origin since 2026-12-09, the angle and the key since find ky (Leo, 2026-12-22).
-    // Faces asking with their corners are decided as a set, linked by `planeHolds`, which
-    // has neither; a plane still asked one at a time without corners (an extrusion's cap,
-    // a revolution's sector, a primitive's face) is parallel to the kept one, exactly by
-    // its construction, where its origin's height is the keys' distance and the angle is
-    // 0; and a partial turn's caps, through the axis, are asked with their reach, which
-    // `planeHolds` decides (by the angle alone, or by keys measured from a vertex off the
-    // axis, two caps a turn within 0.0141 rad of 0, π or 2π were one, and their edges 0.02
-    // off it at a radius of 2 refused: find ky). Kept for a caller to come, plain D27
+    // Faces asking with their corners are decided as a set (a polyhedron's, a hull's, an
+    // extrusion's sides, a partial turn's caps), linked by `planeHolds` and the angle,
+    // with no key or origin; a plane still asked one at a time (an extrusion's cap, a
+    // revolution's sector, a primitive's face, a box's with its corners) is parallel to a
+    // kept one exactly by its construction, where its origin's height is the keys'
+    // distance and the angle is 0, or apart from it by the angle. A partial turn's caps,
+    // asked one at a time, were one record by the angle alone when the interner's key
+    // point lay on the axis (a turn within 0.0141 rad of 0, π or 2π, their edges 0.02 off
+    // it at a radius of 2 refused: find ky), and decided by the key alone when it lay off
+    // it, measured from whichever face came first (two faces near a half turn refused
+    // `at_tolerance` listed one way and made the other: find ky's review). Kept for a
+    // caller to come, plain D27
     // comparisons on their fixed limits: canonical_test.zig's "a plane whose origin
     // alone…", "… whose angle alone…" and "… whose key alone…" hold their bands, and
     // source_test.zig's "Guards" lists every caller with why it reaches them alone nowhere

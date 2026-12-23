@@ -95,7 +95,7 @@ const ELSE_ARMS = [_]struct { path: []const u8, subject: []const u8, reason: []c
 
 /// The kept guards (Leo, 2026-12-09; 2026-12-22, find ky): `canonical.sameLine`'s key and
 /// `canonical.samePlane`'s origin, angle and key, which no construction puts at their band
-/// alone since the interner's set calls and the revolve's caps asked with their reach
+/// alone since the interner's set calls, a partial turn's caps among them
 /// (geometry/canonical.zig says why at each), kept as plain D27 comparisons for a caller
 /// to come and held by cases of their own (geometry/canonical_test.zig): the functions
 /// that ask them, found by their calls through `canonical.`, the name every file imports
@@ -107,7 +107,7 @@ const GUARDED = [_][]const u8{ "sameLine", "samePlane" };
 /// it, or once it is shown never to reach it alone.
 const GUARD_CALLERS = [_]struct { path: []const u8, callee: []const u8, reason: []const u8 }{
     .{ .path = "spatial/intern.zig", .callee = "sameLine", .reason = "`Interner.line`, a line asked one at a time: the primitives' (none near another) and the hull's edges, never parallel within the zone of a kept line; what a construction knows together goes through `lineSet`, linked by `holdsPiece`, which has no key" },
-    .{ .path = "spatial/intern.zig", .callee = "samePlane", .reason = "`Interner.plane`, a plane asked one at a time: without corners (an extrusion's cap, a revolution's sector, a primitive's face) exactly parallel to the kept one by its construction, its origin's height the keys' distance and the angle 0; a partial turn's caps, through the axis, asked with their reach and decided by `planeHolds` (by the angle or the keys alone two caps a turn within 0.0141 rad of 0, π or 2π were one, find ky); faces asking with corners go through `planeSet`, linked by `planeHolds`" },
+    .{ .path = "spatial/intern.zig", .callee = "samePlane", .reason = "`Interner.plane`, a plane asked one at a time: an extrusion's cap, a revolution's sector, a primitive's face, a box's face with its corners, each parallel to a kept plane exactly by its construction (its origin's height the keys' distance, the angle 0) or apart from it by the angle; faces asking with corners (a polyhedron's, a hull's, an extrusion's sides, a partial turn's caps since find ky's review) go through `planeSet`, linked by `planeHolds` and the angle" },
     .{ .path = "construct/hull.zig", .callee = "sameLine", .reason = "`straightThrough`: a point against its neighbours' line, the key measured from the neighbour both lines pass through" },
 };
 

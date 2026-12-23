@@ -153,8 +153,8 @@ const ACROSS_PART: f64 = 1.5;
 /// The profiles of the tests of an arc turned about an axis through its centre or past it:
 /// a half disc and a quarter disc of radius 1 whose straight sides lie on the axis or
 /// along it, their arc's centre on it or `ROUND_CENTRES` (zones; just past the zone, and
-/// well off) from it; turned by each of `ROUND_ANGLES` (by 1 just past the zone, the side
-/// along the axis sweeps an arc shorter than a solid's least edge, refused).
+/// well off) from it; turned by each of `ROUND_ANGLES` (by 1 just past the zone, the caps
+/// at the side along the axis lie within the intersection tolerance, refused).
 const ROUND_CENTRES = [_]f64{ 0, 1.5, 2e5 };
 const ROUND_ANGLES = [_]f64{ 2 * std.math.pi, std.math.pi, 1 };
 
@@ -1500,11 +1500,13 @@ test "revolve: a half or a quarter disc whose arc is centred on the axis is a sp
             errdefer std.debug.print("centre {d} zones off, quarter {}, angle {d}, frame {d}: {f}\n", .{ zones, quarter, angle, k, diag });
             diag.clear();
             const swept = revolvedInFrame(&profile, k, angle, &diag);
-            // Just past the zone from the axis, the side along it sweeps an arc of its
-            // distance times the angle: by 1, shorter than a solid's least edge
-            if (zones > 0 and d * angle <= check.shortest(tol)) {
+            // Just past the zone from the axis, the side along it is the profile's nearest
+            // point off the axis, where the caps turned by 1 lie the chord across the angle
+            // apart, within the intersection tolerance: refused as near (`Turn.of`, find
+            // ky's review; `edge_too_short` before, for the arc it sweeps, as short)
+            if (zones > 0 and angle < 2 * std.math.pi and 2 * d * @sin(@min(angle, 2 * std.math.pi - angle) / 2) <= check.shortest(tol)) {
                 try testing.expectError(error.Degenerate, swept);
-                try testing.expectEqual(@import("../diagnostics.zig").Code.edge_too_short, diag.first().?.code);
+                try testing.expectEqual(@import("../diagnostics.zig").Code.below_feature_size, diag.first().?.code);
                 continue;
             }
             var solid = try swept;

@@ -90,8 +90,9 @@ pub const Report = struct {
     }
 
     /// Whether every failure is of a size (two vertices within the zone, an edge no longer
-    /// than twice it or that long to rounding, a face narrower than it): what an operation's input brings about
-    /// when its features are too small for the tolerance, refused as such
+    /// than twice it or that long to rounding, a face narrower than it): what an
+    /// operation's input brings about when its features are too small for the tolerance,
+    /// refused as such
     /// (`Degenerate`) by the builders and `transform`, where any other failure is the body's
     /// fault (`NotValid`). The boolean's own rule differs: its simplification collapses
     /// short edges, so only slivers are by design there, sliver faces and the short edges
