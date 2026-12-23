@@ -9,7 +9,8 @@
 //! apart, since it is a policy (Leo 2026-12-13); out of scope (what the engine does not have
 //! yet, `curved_boolean` and the like, Locus's `not_implemented`, and every swept part until
 //! M6 joins, marked `# @corpus swept` in its script); and other (a script that fails for a
-//! reason of its own, such as a model that is a sketch).
+//! reason of its own, such as a model that is a sketch). The summary names each part of
+//! `other` known to be there (KNOWN_OTHER, with its note) and counts the rest as unowned.
 
 const std = @import("std");
 const locus = @import("locus");
@@ -24,6 +25,12 @@ const LOCUS_PREFIX = "GeometryError: ";
 const MISSING_PREFIX = "NotImplementedError: ";
 /// The reason given every swept part.
 const SWEPT_REASON = "swept (M6)";
+/// Parts known to land in `other` for a reason that is no kernel failure, each with its
+/// owner's note, so the summary tells them from an unowned failure. A part not listed
+/// here in `other` is unowned and counted as such.
+const KNOWN_OTHER = [_]struct { path: []const u8, note: []const u8 }{
+    .{ .path = "examples/cup.kup", .note = "a 2D example: its model is a Sketch, which STEP (solids only) can't hold; not a kernel failure" },
+};
 
 pub const Bucket = enum {
     made,
@@ -161,5 +168,27 @@ pub fn writeReport(allocator: std.mem.Allocator, out: *std.Io.Writer, results: [
             entry.value_ptr.* += 1;
         }
         for (reasons.keys(), reasons.values()) |reason, n| try out.print("  {s}: {d}\n", .{ reason, n });
+        if (bucket == .other) try writeOwners(out, results);
     }
+}
+
+/// The `other` bucket's parts that are known (KNOWN_OTHER), each with its note, then the
+/// count of those that are not: an unowned failure to triage.
+fn writeOwners(out: *std.Io.Writer, results: []const Result) !void {
+    var unowned: usize = 0;
+    for (results) |r| {
+        if (r.verdict.bucket != .other) continue;
+        if (knownNote(r.path)) |note| {
+            try out.print("  known: {s}: {s}\n", .{ r.path, note });
+        } else unowned += 1;
+    }
+    try out.print("  unowned: {d}\n", .{unowned});
+}
+
+/// The note of a part known to land in `other`, if it is one.
+fn knownNote(path: []const u8) ?[]const u8 {
+    for (KNOWN_OTHER) |known| {
+        if (std.mem.eql(u8, known.path, path)) return known.note;
+    }
+    return null;
 }

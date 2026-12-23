@@ -57,6 +57,20 @@ test "B-Rep corpus: the report lists each part, then each bucket's count and its
         \\out of scope: 1
         \\  curved_boolean: 1
         \\other: 0
+        \\  unowned: 0
         \\
     , out.written());
+}
+
+test "B-Rep corpus: the report names each known part of other with its note and counts the rest unowned" {
+    var results = [_]corpus.Result{
+        .{ .path = "examples/cup.kup", .verdict = .{ .bucket = .other, .reason = try testing.allocator.dupe(u8, "TypeError: a sketch") } },
+        .{ .path = "e.kup", .verdict = .{ .bucket = .other, .reason = try testing.allocator.dupe(u8, "OutOfMemory") } },
+    };
+    defer for (&results) |*r| r.verdict.deinit(testing.allocator);
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try corpus.writeReport(testing.allocator, &out.writer, &results);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "\n  known: examples/cup.kup: a 2D example: its model is a Sketch") != null);
+    try testing.expect(std.mem.endsWith(u8, out.written(), "\n  unowned: 1\n"));
 }

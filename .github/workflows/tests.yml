@@ -420,6 +420,14 @@ jobs:
         if: matrix.core_task == 'test:core'
         run: pnpm check:examples
 
+      # The realistic-parts corpus on the B-Rep engine (core/bench/brep-corpus): a part
+      # whose outcome (made, or its refusal's bucket and code) differs from BASELINE.txt
+      # fails, either way. A change lands with its own bless commit rewriting the baseline;
+      # the in-scope refusal ceiling is 0 (Leo, 2026-12-23).
+      - name: Check the B-Rep parts corpus against its baseline
+        if: matrix.name == 'linux debug'
+        run: pnpm check:brep-corpus
+
       - name: Validate exported glTF with the Khronos validator
         if: matrix.name == 'linux debug'
         run: |

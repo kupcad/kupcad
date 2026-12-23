@@ -99,3 +99,5 @@ out of scope: 34
   curved_solid_hull: 1
 other: 1
   TypeError: the model is a Sketch, which step (a 3D format) can't hold: extrude it (.extrude(h)) to a Solid: 1
+  known: examples/cup.kup: a 2D example: its model is a Sketch, which STEP (solids only) can't hold; not a kernel failure
+  unowned: 0
