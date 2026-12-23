@@ -154,8 +154,14 @@ const OFFSETS = [_]f64{ -0.5, 0.15, 0.3, 0.5, 0.97 };
 const FAST_OFFSETS = [_]f64{ 0.15, 0.3 };
 /// The family of find ba's cases (inner and outer heights, edge offset, in tolerances)
 /// whose plate edge runs from the notch's outer corner along its wall's top edge and out
-/// past the inner corner within the tolerance of it in the plane.
-const BA_ALONG = [_][3]f64{ .{ 0.9, 0.5, 0.5 }, .{ 0.97, 0.5, 0.3 }, .{ 0.97, 0.5, 0.5 }, .{ 0.97, 0.9, 0.3 }, .{ 1.03, 0.5, -0.5 }, .{ 1.03, 0.5, 0.15 }, .{ 1.03, 0.5, 0.3 }, .{ 1.03, 0.5, 0.5 }, .{ 1.03, 0.9, 0.15 }, .{ 1.03, 0.9, 0.3 }, .{ 1.03, 0.97, 0.15 } };
+/// past the inner corner within the tolerance of it in the plane. Under the inner corner's
+/// tolerance (0.9 and 0.97 over it) the union keeps the plate's bottom within the tolerance
+/// of the slab's top over an area away from their boundaries, refused `below_feature_size`
+/// by the overlap rules on the result since every pair of marks of parallel faces is asked
+/// (M5's item from find kp); those cases are the family "faces in one plane, a corner
+/// across"'s alone.
+/// still made: find ld (the band's contour bounds the near region; MILESTONES)
+const BA_ALONG = [_][3]f64{ .{ 1.03, 0.5, -0.5 }, .{ 1.03, 0.5, 0.15 }, .{ 1.03, 0.5, 0.3 }, .{ 1.03, 0.5, 0.5 }, .{ 1.03, 0.9, 0.15 }, .{ 1.03, 0.9, 0.3 }, .{ 1.03, 0.97, 0.15 } };
 /// Turns of a face about the line two solids touch along (find bb): along one solid's
 /// face, into each solid's wedge, across the gaps between them.
 pub const TURNS = [_]f64{ 0, 0.3, std.math.pi / 4.0, std.math.pi / 2.0 - 0.3, std.math.pi / 2.0, 2.0, 3 * std.math.pi / 4.0 };
