@@ -97,6 +97,11 @@ const MIRROR_NORMAL = vec.Vec3{ 1, 0, 0 };
 /// is ten thousand times this.
 const MIRROR_SAME_POINT = 1e-9;
 
+/// How many seeds the renumbered move stores a step's or a chain's operands by
+/// (`expectRenumbered`, `expectRenumberedChain`; `-Drenumber-seeds=N`, 1 by default): the
+/// given seed first, then seeds drawn from it (`renumberSeed`).
+const RENUMBER_SEEDS: u32 = @import("test_paths").renumber_seeds;
+
 /// The tags the reordered move's seeds of an outline fill and of an overlay take
 /// (`test_reorder.edgesSeed`), so the two never share a seed.
 pub const OUTLINES_SEED_TAG: u64 = 1;
@@ -692,7 +697,21 @@ fn expectEntities(comptime T: type, result: []const T, scaled: []const T, scale:
 /// made up to renumbering (`expectRenumberedAlike`), and the one refused refused with the
 /// same code. A difference is a find: a decision resting on the order the operands store
 /// their entities in (springrep's `edges_meetings_are_placed_whatever_order_they_were_found_in`).
+/// By each of `RENUMBER_SEEDS` seeds, `seed` the first.
 pub fn expectRenumbered(a: *const Body, b: *const Body, made: []const Body, refused: ?diagnostics.Code, seed: u64) !void {
+    for (0..RENUMBER_SEEDS) |k| try expectRenumberedBy(a, b, made, refused, renumberSeed(seed, k));
+}
+
+/// The `k`-th seed the renumbered move takes from `seed`: `seed` itself first, then seeds
+/// drawn from it (`RENUMBER_SEEDS`), far from `seed` and its neighbours, which a step's two
+/// operands and a chain's solids take.
+fn renumberSeed(seed: u64, k: usize) u64 {
+    if (k == 0) return seed;
+    return std.hash.Wyhash.hash(k, std.mem.asBytes(&seed));
+}
+
+/// `expectRenumbered` by one seed.
+fn expectRenumberedBy(a: *const Body, b: *const Body, made: []const Body, refused: ?diagnostics.Code, seed: u64) !void {
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var renumbered_a = try test_renumber.renumberedChecked(a, seed, .geometric);
@@ -725,8 +744,14 @@ pub fn expectRenumbered(a: *const Body, b: *const Body, made: []const Body, refu
 /// The chain again with its first solid and every other operand renumbered
 /// (`test_renumber.renumbered`, by `seed` and the seeds after it): every step made again
 /// and sound, the result the chain's up to renumbering (`expectRenumberedAlike`). A step
-/// refused is a find, as a mirrored chain's is (`expectMirrored`): nothing moved.
+/// refused is a find, as a mirrored chain's is (`expectMirrored`): nothing moved. By each
+/// of `RENUMBER_SEEDS` seeds, `seed` the first.
 pub fn expectRenumberedChain(first: *const Body, steps: []const Step, result: *const Body, seed: u64, diag: *Diagnostics) !void {
+    for (0..RENUMBER_SEEDS) |k| try expectRenumberedChainBy(first, steps, result, renumberSeed(seed, k), diag);
+}
+
+/// `expectRenumberedChain` by one seed.
+fn expectRenumberedChainBy(first: *const Body, steps: []const Step, result: *const Body, seed: u64, diag: *Diagnostics) !void {
     var current = try test_renumber.renumberedChecked(first, seed, .geometric);
     defer current.deinit();
     for (steps, 1..) |step, i| {
