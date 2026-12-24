@@ -1214,7 +1214,12 @@ end and the band's welded the band's piece (2.3 zones, ending a zone above its c
 the pie's were read on their circles, the other way round from their ends, a map of genus
 one labelled by the inputs' order (not a vertex left uncut: the pieces cross nowhere read
 as their chords). Two samples within their own rounding of one line through the
-vertex leaving it one way are tangent to that rounding, and the one bending further left
+vertex leaving it one way are taken farther along first, as two within the zone are
+(below): a shallow arc leaves its chord on the side it bows to and bends back towards it,
+so under its sample's rounding its bend tells the wrong side, and a cap of radius 5e5 or
+more, a few zones high, was ordered inside out about its ends and swallowed a box beside
+it in a union (find lh, 2026-12-24). Within it as far as the shorter reaches, the two are
+tangent to that rounding, and the one bending further left
 is further round (a line bends none, an arc `1/r` to its side, radii compared exactly;
 two arcs of one radius about different centres by their tangents, the exact turn of the
 centres about the vertex, `tangentOrder`: round joins of radius 1.5 about corners 7.1e-5
@@ -4122,10 +4127,14 @@ on different machines must hash alike.
 **Scale guard.** `f64` carries about 16 significant digits; a `zone` of 1e-5 mm on a model
 whose coordinates reach 1e9 mm is below their representable spacing and every predicate
 of tier 2 degrades. The rule is a ratio, `zone ≥ magnitude · 1e-12` with the magnitude the
-largest coordinate of the body's vertices (about 64 ulp, with a digit of margin): a part a
+largest coordinate of the body's vertices or the largest reach of its circles and
+ellipses, the centre's length and the radius, which their points are computed at
+(`Circle.reach`, find lh; about 64 ulp, with a digit of margin): a part a
 kilometre from the origin passes at `zone = 1e-5` and fails at `1e-8`. The checker applies
 it at its geometric level, so every built, moved or loaded body is caught with both numbers
-in the finding (`too_large_for_tolerance`, 2026-11-09, research/opengeometry.md §1), and
+in the finding (`too_large_for_tolerance`, 2026-11-09, research/opengeometry.md §1), the
+interner refuses a point or circle past it as a body is built (a sketch's circles, welded
+by the overlay, at their records), and
 `input.scale` applies it to sizes before anything is built; the fix is the host's (scale
 the model or raise the tolerance), as SMLib's decade table implies.
 

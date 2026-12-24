@@ -721,11 +721,21 @@ const Checker = struct {
         try self.orthonormal();
         // The scale guard (architecture §12): the zone must stay above the spacing of the
         // coordinates, measured by the largest one of the vertices (the surfaces pass
-        // through them)
+        // through them) and the largest reach of the edges' circles and ellipses
+        // (`Circle.reach`), whose points are computed at that size wherever their ends
+        // lie (find lh)
         var magnitude: f64 = 0;
         for (b.vertices.items) |v| {
             if (v.tombstone) continue;
             for (b.geometry.point(v.point)) |x| magnitude = @max(magnitude, @abs(x));
+        }
+        for (b.edges.items) |e| {
+            if (e.flags.tombstone) continue;
+            switch (b.geometry.curve(e.curve)) {
+                .circle => |c| magnitude = @max(magnitude, c.reach()),
+                .ellipse => |el| magnitude = @max(magnitude, el.reach()),
+                .line, .nurbs => {},
+            }
         }
         if (!(tol.zone >= magnitude * diagnostics.SCALE_GUARD)) try self.add(.too_large_for_tolerance, .{ .kind = .body }, magnitude, tol.zone / diagnostics.SCALE_GUARD);
         // The smooth vertices decide nothing: a circle's edge ending at one is as long as

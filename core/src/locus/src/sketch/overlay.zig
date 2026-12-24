@@ -3094,7 +3094,15 @@ pub const Turn = enum { ccw, cw, along_same, along_opposite };
 /// curves about a vertex by `Is_between_cw_2`, relative to the curves themselves). By the
 /// exact predicate on their samples, unless it is within what the samples' rounding can
 /// move it by: then the two leave `v` along one line to that rounding, the opposite ways
-/// or one way, along one tangent, and the one bending further left is further round (a
+/// or one way. One way, they are first taken farther along, as two within the zone of each
+/// other are (below): a sample's rounding hides a difference of their tangents as well as
+/// of their bends, and the two may point to opposite sides. A shallow arc leaves its own
+/// chord on the side it bows to and bends back towards it: at 100 zones along, a cap of
+/// radius 1e6 and half width 10 stands 1e-8 off its chord, under the rounding there, and
+/// ordered by its bend it lay on the chord's other side, so a box beside the cap was
+/// nested in it and lost from their union in up to 44 of 100 placements, from a radius of
+/// 5e5 up (find lh). Alike to rounding as far as they go, they leave along one tangent,
+/// and the one bending further left is further round (a
 /// line bends none, an arc by `1/r` to the side it turns), compared exactly; equal bends
 /// by the centres (`tangentOrder`). The bend a reach along is `s²/2r`, under the rounding
 /// of a sample at the arc's coordinates for large radii or far from the origin: a disc of
@@ -3116,8 +3124,21 @@ pub fn orderAbout(v: Vec2, p: Leaving, q: Leaving) Turn {
         const to_x = vec.distance2(x.sample, v);
         const to_y = vec.distance2(y.sample, v);
         const band = x.rounding * to_y + y.rounding * to_x;
-        if (@abs(side) <= band) {
-            if (vec.dot2(vec.sub2(x.sample, v), vec.sub2(y.sample, v)) <= 0) return .along_opposite;
+        const told = @abs(side) > band;
+        if (!told and vec.dot2(vec.sub2(x.sample, v), vec.sub2(y.sample, v)) <= 0) return .along_opposite;
+        // The nearer sample's distance from the farther one's line, against the zone
+        const parted = @abs(side) > @max(x.zone, y.zone) * @max(to_x, to_y);
+        if (!told or !parted) {
+            const cap = @min(x.extent(v), y.extent(v));
+            const fx = x.farther(cap);
+            const fy = y.farther(cap);
+            if (fx != null or fy != null) {
+                x = fx orelse x;
+                y = fy orelse y;
+                continue;
+            }
+        }
+        if (!told) {
             // Two read as chords to one end, each within the zone of it: a lens the merge
             // kept apart, its bulges more than the zone apart, the one bowing further
             // left further round (`oneToZone`)
@@ -3127,16 +3148,7 @@ pub fn orderAbout(v: Vec2, p: Leaving, q: Leaving) Turn {
             const tangent = tangentOrder(v, x, y);
             return if (tangent == 0) .along_same else turnOf(tangent);
         }
-        // The nearer sample's distance from the farther one's line, against the zone
-        if (@abs(side) <= @max(x.zone, y.zone) * @max(to_x, to_y)) {
-            const cap = @min(x.extent(v), y.extent(v));
-            const fx = x.farther(cap);
-            const fy = y.farther(cap);
-            if (fx != null or fy != null) {
-                x = fx orelse x;
-                y = fy orelse y;
-                continue;
-            }
+        if (!parted) {
             if (endSide(v, x, y)) |by_end| return turnOf(by_end);
         }
         return turnOf(side);

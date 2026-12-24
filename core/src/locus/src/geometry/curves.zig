@@ -101,6 +101,16 @@ pub const Circle = struct {
         return vec.cross(self.x, self.y);
     }
 
+    /// How far from the origin the circle's points are computed: its centre's length and
+    /// its radius, which a turn about the origin keeps to rounding. The scale guard reads
+    /// it (`too_large_for_tolerance`; the interner, a sketch's circle records and the
+    /// checker): a shallow arc whose ends lie near the origin is computed at this size, and
+    /// read at its vertices alone, a cap of radius 6e6 about (0, −6e6) passed the guard at
+    /// 1e7 (find lh).
+    pub fn reach(self: Circle) f64 {
+        return vec.length(self.c) + self.r;
+    }
+
     /// Whether the circle, run its own way (`forward`, its parameter increasing) or
     /// against it, turns counter-clockwise seen from the side `up` points to: how an arc of
     /// it runs in the coordinates of a plane whose axes turn about `up` (`Frame.turn`, the
@@ -162,6 +172,12 @@ pub const Ellipse = struct {
 
     pub fn normal(self: Ellipse) Vec3 {
         return vec.cross(self.x, self.y);
+    }
+
+    /// How far from the origin the ellipse's points are computed: its centre's length and
+    /// its larger semi-axis (`Circle.reach`).
+    pub fn reach(self: Ellipse) f64 {
+        return vec.length(self.c) + @max(self.a, self.b);
     }
 
     pub fn domain(_: Ellipse) Domain {
