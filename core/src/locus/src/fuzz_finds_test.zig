@@ -3118,15 +3118,28 @@ const LC_TURNS = [_]f64{ std.math.pi / 2.0, 0.3 };
 /// axis, the caps' chord there under the intersection tolerance (`sweep.Turn.of`); far out
 /// the zone to rounding (`at_tolerance`). Past it, the chord decides alike everywhere: a
 /// quarter turn 3e-5 off, its chord 4.2e-5, made; 0.3 turns 2e-5 and 3e-5 off, chords of
-/// 6e-6 and 9e-6, below the feature size. (The quarter turn 2e-5 off, its chord 2.8e-5, is
-/// refused `at_tolerance` in place by the overlap rules and made far out: left out here.)
+/// 6e-6 and 9e-6, below the feature size; and a quarter turn 2e-5 off, its chord 2.8e-5,
+/// made (find le: refused `at_tolerance` in place by the overlap rules before, its crown
+/// asked again at the vertex there, `LE_PASTS`).
 const LC_NEIGHBOURS = [_]struct { past: f64, turn: f64, in_place: ?diagnostics.Code, far: ?diagnostics.Code }{
     .{ .past = 1e-5, .turn = std.math.pi / 2.0, .in_place = .below_feature_size, .far = .at_tolerance },
     .{ .past = 1e-5, .turn = 0.3, .in_place = .below_feature_size, .far = .at_tolerance },
+    .{ .past = 2e-5, .turn = std.math.pi / 2.0, .in_place = null, .far = null },
     .{ .past = 2e-5, .turn = 0.3, .in_place = .below_feature_size, .far = .below_feature_size },
     .{ .past = 3e-5, .turn = std.math.pi / 2.0, .in_place = null, .far = null },
     .{ .past = 3e-5, .turn = 0.3, .in_place = .below_feature_size, .far = .below_feature_size },
 };
+
+/// Find le: find lc's disc (`lcRevolved`) about the intersection tolerance off the axis,
+/// turned by `LE_TURNS` either way. Its caps' chord at the smallest radius off the axis,
+/// `2·past·sin(turn / 2)`, decides alike in every frame (`sweep.Turn.of`): past the
+/// intersection tolerance made, within it below the feature size. The quarter turn 2e-5
+/// off (chord 2.83e-5) was refused `at_tolerance` in place by the overlap rules and made far
+/// out: the arc's vertex at its crown, the tolerance from the end cap's plane, was put on
+/// the plane by its own magnitude and its crown asked again at the circle's
+/// (`curve_surface.conicPlane`).
+const LE_PASTS = [_]f64{ 1.9e-5, 2e-5, 2.1e-5, 2.5e-5, 3e-5 };
+const LE_TURNS = [_]f64{ std.math.pi / 2.0, 0.3, 1.2 };
 
 /// Find lf: profiles whose one face passes a point on the axis twice, two fans of the face
 /// meeting there (`lfRevolved`): an outer triangle from (0, 1) with a hole from (0, 1)
@@ -13779,6 +13792,39 @@ test "Fuzz chains: find lc's disc at and past the zone and the intersection tole
         }
         diag.clear();
     };
+}
+
+test "Fuzz chains: find lc's disc about the intersection tolerance off the axis, turned partway, is made or refused below the feature size by its caps' chord alone, alike either way in every frame (find le)" {
+    // Every outcome first, then one verdict per disc and turn: the caps' chord at the
+    // smallest radius against the intersection tolerance (`Turn.of`)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var wrong: usize = 0;
+    for (LE_PASTS) |past| for (LE_TURNS) |turn| {
+        const chord = 2 * past * @sin(turn / 2);
+        const want: []const u8 = if (chord > tol.xsect) "made" else @tagName(diagnostics.Code.below_feature_size);
+        for (KK_SPLIT_SIGNS) |sign| for (test_moves.MOVES, 0..) |move, m| {
+            const angle = sign * turn;
+            const got: []const u8 = if (lcRevolved(past, angle, move, &diag)) |made| ok: {
+                var solid = made;
+                defer solid.deinit();
+                test_helpers.expectValidAt(&solid, .global) catch break :ok "not valid";
+                solid_overlap.check(talloc.allocator(), &solid, .{}, &diag) catch break :ok @tagName(diag.findings.items[diag.findings.items.len - 1].code);
+                const volume = (try mass.mass(&solid, .{}, &diag)).volume;
+                if (@abs(volume - std.math.pi * (1 + past) * turn) > KY_RADIUS * tol.zone) break :ok "the wrong volume";
+                break :ok "made";
+            } else |err| switch (err) {
+                error.Degenerate => @tagName(diag.findings.items[diag.findings.items.len - 1].code),
+                else => return err,
+            };
+            if (!std.mem.eql(u8, got, want)) {
+                wrong += 1;
+                std.debug.print("{e} off, the turn {d} (chord {e}), move {d} ({s}): want {s}, got {s}\n", .{ past, angle, chord, m, move.name, want, got });
+            }
+            diag.clear();
+        };
+    };
+    try testing.expectEqual(@as(usize, 0), wrong);
 }
 
 /// `KY_EDGE_SQUARE` moved by `move` and extruded by `height` along its moved normal.

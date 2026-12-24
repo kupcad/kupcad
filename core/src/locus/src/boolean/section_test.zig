@@ -290,6 +290,16 @@ const OFF_CORNER_FIND = .{ .slope = 20, .off = -6e-6, .height = 1.4e-5 };
 /// the crown within the zone of the plane, the corner past it.
 const CROWN_CORNER_OFF: f64 = 3e-6;
 const CROWN_CORNER_HEIGHTS = [_]f64{ -1.1e-5, -1.2e-5 };
+/// The other way about: the corner `CROWN_INSIDE_OFF` from the crown, inside the circle,
+/// sliced `CROWN_INSIDE_HEIGHTS` under the corner: the corner within the zone of the plane,
+/// the crown past it.
+const CROWN_INSIDE_OFF: f64 = -6e-6;
+const CROWN_INSIDE_HEIGHTS = [_]f64{ -5e-6, -8e-6 };
+/// An arc of radius `FAR_CROWN_RADIUS` leaving its corner level, at its crown, sliced the
+/// zone less `FAR_CROWN_SHORT` under the corner: on the plane by the solid's coordinates,
+/// the zone from it to rounding by the circle centre's.
+const FAR_CROWN_RADIUS: f64 = 1e4;
+const FAR_CROWN_SHORT: f64 = 1e-12;
 
 /// A keel: a prism whose bottom is an edge along x, its sides rising `KEEL_SLOPES` across
 /// y a unit of height, sliced over the edge where its section is a strip the zone wide
@@ -1453,8 +1463,8 @@ test "slice: the family about fv, a sheet's corner where an arc leaves it, alone
 }
 
 /// `solid` placed by `place` and sliced `height` over the corner (the sheet's y, stood
-/// up): made, valid, and holding what the solid holds (`oracle.expectSliceHolds`).
-fn expectCornerSlice(solid: *const Body, place: Affine, height: f64) !void {
+/// up): made, valid, and holding what the solid holds (`oracle.expectSliceHolds`). Its area.
+fn cornerSliceArea(solid: *const Body, place: Affine, height: f64) !f64 {
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var moved = try turned(solid, place);
@@ -1465,6 +1475,12 @@ fn expectCornerSlice(solid: *const Body, place: Affine, height: f64) !void {
     var index = try FaceIndex.build(talloc.allocator(), &moved, &diag);
     defer index.deinit(talloc.allocator());
     try oracle.expectSliceHolds(&moved, &index, &cut, z, &diag);
+    return areaOf(&cut);
+}
+
+/// `cornerSliceArea`, the area said by the oracle alone.
+fn expectCornerSlice(solid: *const Body, place: Affine, height: f64) !void {
+    _ = try cornerSliceArea(solid, place, height);
 }
 
 test "slice: an arc ending off its circle by the corner, the corner past the zone from the plane and the arc's end within it, crosses where its vertex says (the one-question audit)" {
@@ -1539,6 +1555,58 @@ test "slice: the family about an arc leaving the corner at its crown, alone or t
             try expectCornerSlice(&solid, placement(quarter, mirrored, shift).compose(&up), height);
         };
     }
+}
+
+test "slice: an arc leaving the corner at its crown, the corner within the zone of the plane and the crown past it, closes its outline, turned, mirrored and moved far (find le's review)" {
+    // The corner 6e-6 inside the arc's circle on the plane 5e-6 under it, the crown 1.1e-5
+    // over it: the arc and the cylinder it swept cross the plane 6.6e-3 from the corner,
+    // the corner on the plane besides (`curve_surface.crownBeside`; that crossing itself is
+    // `curve_surface_test`'s)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const up = Affine.rotate(vec.X3, PI / 2.0);
+    for ([_]bool{ false, true }) |touching| {
+        var sheet = try offCornerSheet(0, CROWN_INSIDE_OFF, touching);
+        defer sheet.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, CORNER_DEPTH }, .{}, &diag);
+        defer solid.deinit();
+        for (CROWN_INSIDE_HEIGHTS) |height| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| for (RIDGE_SHIFTS) |shift| {
+            errdefer std.debug.print("touching {}, sliced {e} from the corner, quarter turns {d}, mirrored {}, shifted {any}\n", .{ touching, height, quarter, mirrored, shift });
+            // The arc's region only touches the plane at the corner; the other's is as wide
+            // as at any height by it
+            const want = if (touching) (cornerWidth(true, height) + CORNER_LEFT) * CORNER_DEPTH else 0;
+            try testing.expectApproxEqAbs(want, try cornerSliceArea(&solid, placement(quarter, mirrored, shift).compose(&up), height), CORNER_AREA_SLACK);
+        };
+    }
+}
+
+test "slice: a lying cylinder and its end arcs touch the plane at a corner their crown is at, the corner on the plane and the crown the zone from it to rounding at the far centre (find le's class)" {
+    // The corner is on the plane by the solid's own coordinates (`Section.sideOf`); asked
+    // again at the circle centre's, 1e4 off, the crown was the zone from the plane to
+    // rounding, and the slice refused `at_tolerance`, by the arc and by the cylinder
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const centre: Vec2 = .{ 0, -FAR_CROWN_RADIUS };
+    const top: Vec2 = .{ CORNER_LEFT, @sqrt(FAR_CROWN_RADIUS * FAR_CROWN_RADIUS - CORNER_LEFT * CORNER_LEFT) - FAR_CROWN_RADIUS };
+    const outline = [_]primitives.OutlineEdge{
+        .{ .a = .{ 0, 0 }, .b = top, .arc = .{ .c = centre, .r = FAR_CROWN_RADIUS, .ccw = true } },
+        .{ .a = top, .b = CORNER_FOOT },
+        .{ .a = CORNER_FOOT, .b = .{ 0, 0 } },
+    };
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+    defer sheet.deinit();
+    var solid = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, CORNER_DEPTH }, .{}, &diag);
+    defer solid.deinit();
+    const up = Affine.rotate(vec.X3, PI / 2.0);
+    for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| {
+        errdefer std.debug.print("quarter turns {d}, mirrored {}\n", .{ quarter, mirrored });
+        // Touched there: nothing over the plane but within the zone of it
+        try testing.expectApproxEqAbs(0, try cornerSliceArea(&solid, placement(quarter, mirrored, vec.ZERO3).compose(&up), -(tol.zone - FAR_CROWN_SHORT)), CORNER_AREA_SLACK);
+    };
 }
 
 test "slice: the family about a step whose bottom leaves its edge on the plane at the angular tolerance to rounding, read both ways, turned, mirrored and moved far" {

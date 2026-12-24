@@ -17,6 +17,10 @@ const Curve = curves.Curve;
 const tol = tolerance.Tolerance.fromZone(1e-5);
 const PI = std.math.pi;
 const CLOSE = 1e-12;
+/// How far past its crown an arc starts, and how near its roots by the crown come: a root
+/// `√(2·gap/r)` from the crown is the gap's rounding over that angle off.
+const PAST_CROWN = 5e-4;
+const PAST_CLOSE = 1e-9;
 
 fn crossings(curve: Curve, t0: f64, t1: f64, height: f64) !curve_surface.Crossings {
     var diag = Diagnostics.init(testing.allocator);
@@ -151,7 +155,80 @@ test "curvePlane: a touch at an end whose vertex is off the plane is read by the
     try expectParams(&.{}, try curve_surface.curvePlane(standing, PI / 2.0, PI, Plane.level(7 + 0.5e-5), tol.zone, .{ false, false }, &diag));
     // Away from an end the touch stands
     try expectParams(&.{PI / 2.0}, try curve_surface.curvePlane(standing, 0, PI, under, tol.zone, .{ false, false }, &diag));
-    try testing.expectEqual(curve_surface.Crown.cross, try curve_surface.crownBeside(-0.5e-5, tol.zone, 7, true, &diag));
-    try testing.expectEqual(curve_surface.Crown.miss, try curve_surface.crownBeside(0.5e-5, tol.zone, 7, true, &diag));
-    try testing.expectEqual(curve_surface.Crown.touch, try curve_surface.crownBeside(-0.5e-5, tol.zone, 7, false, &diag));
+    try testing.expectEqual(curve_surface.Crown.cross, try curve_surface.crownBeside(-0.5e-5, tol.zone, 7, .off, &diag));
+    try testing.expectEqual(curve_surface.Crown.miss, try curve_surface.crownBeside(0.5e-5, tol.zone, 7, .off, &diag));
+    try testing.expectEqual(curve_surface.Crown.touch, try curve_surface.crownBeside(-0.5e-5, tol.zone, 7, .inside, &diag));
+}
+
+test "curvePlane: a touch at an end whose vertex is on the plane is the vertex's, the crown not asked again at the circle's scale (crownBeside, find le)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    // The circle about (0, 0, 5) of radius 2 from its top at π/2, a plane the zone under the
+    // top: the crown at the reach to rounding at the circle's scale
+    const standing: Curve = .{ .circle = .{ .c = .{ 0, 0, 5 }, .x = vec.X3, .y = vec.Z3, .r = 2 } };
+    const at_reach = Plane.level(7 - tol.zone);
+    // Away from an end, the crown asked: refused
+    try testing.expectError(error.Degenerate, curve_surface.curvePlane(standing, 0, PI, at_reach, tol.zone, .{ false, false }, &diag));
+    diag.clear();
+    // The start's vertex on the plane: the start alone, the vertex's touch
+    try expectParams(&.{PI / 2.0}, try curve_surface.curvePlane(standing, PI / 2.0, PI, at_reach, tol.zone, .{ true, false }, &diag));
+    // Off it: crossed where it does, read by the gap's sign
+    const crossed = try curve_surface.curvePlane(standing, PI / 2.0, PI, at_reach, tol.zone, .{ false, false }, &diag);
+    try testing.expectEqual(@as(u8, 1), crossed.count);
+    try testing.expect(crossed.t[0] > PI / 2.0);
+    try testing.expectEqual(curve_surface.Crown.touch, try curve_surface.crownBeside(-tol.zone, tol.zone, 7, .on, &diag));
+    try testing.expectEqual(curve_surface.Crown.cross, try curve_surface.crownBeside(-tol.zone, tol.zone, 7, .off, &diag));
+    try testing.expectEqual(curve_surface.Crown.miss, try curve_surface.crownBeside(tol.zone, tol.zone, 7, .off, &diag));
+    // The curve's end off its vertex, the vertex on the plane and the crown past the reach of
+    // it: the end, and the arc's own crossing 7.5e-3 on, which the cylinder it sweeps has too
+    const past = Plane.level(7 - 1.4e-5);
+    try expectParams(&.{ PI / 2.0, PI - std.math.asin(@as(f64, 1 - 0.7e-5)) }, try curve_surface.curvePlane(standing, PI / 2.0, PI, past, tol.zone, .{ true, false }, &diag));
+    try testing.expectEqual(curve_surface.Crown.cross, try curve_surface.crownBeside(-1.4e-5, tol.zone, 7, .on, &diag));
+    // An arc 1.5 zones long about its top, within the zone's step of both ends, which
+    // disagree: the end on the plane alone, whichever it is
+    const half = 0.75 * tol.zone / 2.0;
+    try expectParams(&.{PI / 2.0 - half}, try curve_surface.curvePlane(standing, PI / 2.0 - half, PI / 2.0 + half, Plane.level(7 - 1.4e-5), tol.zone, .{ true, false }, &diag));
+    try expectParams(&.{PI / 2.0 + half}, try curve_surface.curvePlane(standing, PI / 2.0 - half, PI / 2.0 + half, Plane.level(7 - 1.4e-5), tol.zone, .{ false, true }, &diag));
+}
+
+test "curvePlane: a crown past the range is no point of it: the range has its own roots, whichever way it runs (le's review)" {
+    // The circle about (0, 0, 5) of radius 2 from `PAST_CROWN` past its top round to the
+    // plane's far root, the start off the plane, the end on it: the crown, moved by a whole
+    // turn past the end, was the end's touch at the reach to rounding and a touch 9e-6 under
+    // the top, and the root by the start was lost
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const standing: Curve = .{ .circle = .{ .c = .{ 0, 0, 5 }, .x = vec.X3, .y = vec.Z3, .r = 2 } };
+    for ([_]f64{ 0.9 * tol.zone, tol.zone, 1.1 * tol.zone }) |under| {
+        const plane = Plane.level(7 - under);
+        const spread = std.math.acos(1 - under / 2.0);
+        const top = PI / 2.0;
+        const ahead = try curve_surface.curvePlane(standing, top + PAST_CROWN, top + 2 * PI - spread, plane, tol.zone, .{ false, true }, &diag);
+        try testing.expectEqual(@as(usize, 2), ahead.params().len);
+        try testing.expectApproxEqAbs(top + spread, ahead.t[0], PAST_CLOSE);
+        try testing.expectApproxEqAbs(top + 2 * PI - spread, ahead.t[1], PAST_CLOSE);
+        // Mirrored: the same arc run from its far root
+        const back = try curve_surface.curvePlane(standing, top + spread, top + 2 * PI - PAST_CROWN, plane, tol.zone, .{ true, false }, &diag);
+        try testing.expectEqual(@as(usize, 2), back.params().len);
+        try testing.expectApproxEqAbs(top + spread, back.t[0], PAST_CLOSE);
+        try testing.expectApproxEqAbs(top + 2 * PI - spread, back.t[1], PAST_CLOSE);
+    }
+}
+
+test "curvePlane: a whole circle's seam reads the crown alike a step and a half before it and after it (le's review)" {
+    // The seam's window is the step either side; it reached two steps before the seam
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const standing: Curve = .{ .circle = .{ .c = .{ 0, 0, 5 }, .x = vec.X3, .y = vec.Z3, .r = 2 } };
+    const step = tol.zone / 2.0;
+    for ([_]f64{ -1.5, 1.5 }) |steps| for ([_]bool{ false, true }) |on| {
+        errdefer std.debug.print("seam {d} steps past the crown, on the plane {}\n", .{ steps, on });
+        const t0 = PI / 2.0 + steps * step;
+        // The crown within the reach: its touch, whatever the seam
+        const touched = try curve_surface.curvePlane(standing, t0, t0 + 2 * PI, Plane.level(7 - 0.5 * tol.zone), tol.zone, .{ on, on }, &diag);
+        try testing.expectEqual(@as(usize, if (on) 2 else 1), touched.params().len);
+        // At the reach to rounding: refused
+        try testing.expectError(error.Degenerate, curve_surface.curvePlane(standing, t0, t0 + 2 * PI, Plane.level(7 - tol.zone), tol.zone, .{ on, on }, &diag));
+        diag.clear();
+    };
 }

@@ -277,20 +277,20 @@ const Section = struct {
         for (traces, 0..) |curve, k| try self.tracePieces(f, curve, traces, k);
     }
 
-    /// Whether curved face `f`'s boundary at each end of its UV box's u range lies on the
-    /// plane: every vertex of the face there on it (`sideOf`), true where it has none. A
-    /// lying cylinder's: a vertex within the zone's step of the end (`zone / r`, the reach
-    /// a touch there is read in, `surface_surface.planeFace`); the other kinds' ends
-    /// decide nothing there, true.
-    fn uEndsOn(self: *Section, f: types.FaceIndex, surface: surfaces.Surface, uv: geometry.Box2) Error![2]bool {
+    /// Whether curved face `f`'s vertices at each end of its UV box's u range lie on the
+    /// plane: `on` with every one there on it (`sideOf`), `off` with one off it, `inside`
+    /// where it has none. A lying cylinder's: a vertex within the zone's step of the end
+    /// (`zone / r`, the reach a touch there is read in, `surface_surface.planeFace`); the
+    /// other kinds' ends decide nothing there, `inside`.
+    fn uEndsOn(self: *Section, f: types.FaceIndex, surface: surfaces.Surface, uv: geometry.Box2) Error![2]curve_surface.End {
         const cyl = switch (surface) {
             .cylinder => |c| c,
-            .plane, .cone, .sphere, .torus, .extrusion, .revolution, .nurbs => return .{ true, true },
+            .plane, .cone, .sphere, .torus, .extrusion, .revolution, .nurbs => return .{ .inside, .inside },
         };
-        if (uv.isEmpty()) return .{ true, true };
+        if (uv.isEmpty()) return .{ .inside, .inside };
         const body = self.body;
         const step = self.tol.zone / cyl.r;
-        var on: [2]bool = .{ true, true };
+        var on: [2]curve_surface.End = .{ .inside, .inside };
         var loops = traverse.Loops.init(body, f);
         while (loops.next() catch return corrupt(self.diag)) |l| {
             var it = traverse.Coedges.init(body, l);
@@ -298,7 +298,7 @@ const Section = struct {
                 const v = body.coedgeStart(c);
                 const u = cyl.project(body.point(v))[0];
                 for ([_]f64{ uv.min[0], uv.max[0] }, &on) |end, *end_on| {
-                    if (curve_surface.withinTurn(u, end, step) and try self.sideOf(v) != .on) end_on.* = false;
+                    if (end_on.* != .off and curve_surface.withinTurn(u, end, step)) end_on.* = if (try self.sideOf(v) == .on) .on else .off;
                 }
             }
         }
