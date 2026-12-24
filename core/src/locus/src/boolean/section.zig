@@ -266,6 +266,9 @@ const Step = struct { c: types.CoedgeIndex, lies_in: bool, nothing: bool, first:
 /// A circle of the plane's trace on a face, and the way the section runs round it.
 const Round = struct { c: Vec3, r: f64, ccw: bool };
 
+/// A torus's crowns: circles of radius `r` about its axis, through its centre `c`.
+const Crown = struct { c: Vec3, r: f64 };
+
 const Section = struct {
     allocator: std.mem.Allocator,
     body: *const Body,
@@ -321,7 +324,7 @@ const Section = struct {
                 try self.steepEnough(f, sides);
                 if (!sides.above) return;
                 if (!sides.below) return self.risingEdges(f);
-                return self.crossing(f, null, 0);
+                return self.crossing(f, null, null);
             },
             .sphere => |sphere| try self.sphereSides(f, sphere, &sides),
             .cylinder, .cone, .torus, .extrusion, .revolution, .nurbs => {},
@@ -333,7 +336,7 @@ const Section = struct {
         const traced = surface_surface.planeSurface(self.plane, surface, near, extent, self.tol, self.diag) catch |e| return self.refused(e, f);
         if (!sides.above) return;
         if (!sides.below) return self.risingEdges(f);
-        return self.crossing(f, &traced, if (surface == .torus) surface.torus.major else 0);
+        return self.crossing(f, &traced, if (surface == .torus) .{ .c = surface.torus.frame.origin, .r = surface.torus.major } else null);
     }
 
     /// The sides of the plane face `f`'s boundary has stations on.
@@ -604,9 +607,13 @@ const Section = struct {
     /// (`chain`). Round a circle they fix it but for whole turns (`circleChain`). The
     /// trace runs through the marks, which lie off the surface's exact one where they are
     /// vertices on the plane within the zone; where a circle's marks are not all as far from
-    /// its axis, no circle holds them, and the face is cut `exactly`. `crown`: how far from its
-    /// axis a torus's tube has its crowns, between its two circles.
-    fn crossing(self: *Section, f: types.FaceIndex, traced: ?*const surface_surface.Trace, crown: f64) Error!void {
+    /// its axis, nor from the centre a leaning surface's own circle has
+    /// (`surface_surface.Lean`), no circle holds them, and the face is cut `exactly`. About
+    /// the axis where that holds them, so that the circles of faces about one axis keep one
+    /// centre: a lean moves each by its own slope, and centres in a row within the zone of
+    /// each other are neither one centre to the overlay nor several (`below_feature_size`).
+    /// `crown`: a torus's, between its two circles.
+    fn crossing(self: *Section, f: types.FaceIndex, traced: ?*const surface_surface.Trace, crown: ?Crown) Error!void {
         self.marks.clearRetainingCapacity();
         self.risen.clearRetainingCapacity();
         const lines = if (traced) |t| t.curves[0] == .line else true;
@@ -631,19 +638,19 @@ const Section = struct {
             .circle => {
                 var rounds: [2]Round = undefined;
                 const circles = trace_of.slice();
-                for (circles, 0..) |curve, k| {
-                    self.takeRound(curve.circle.c, crown, if (circles.len > 1) k else null);
-                    rounds[k] = self.sharedRound(curve.circle) orelse return self.exactly(f, circles, crown);
+                for (circles, trace_of.axial[0..circles.len], 0..) |own, axial, k| {
+                    self.takeRound(crown, k);
+                    rounds[k] = self.sharedRound(axial.circle) orelse self.sharedRound(own.circle) orelse return self.exactly(f, trace_of, crown);
                 }
                 try self.riseEdges();
-                for (circles, 0..) |curve, k| {
-                    self.takeRound(curve.circle.c, crown, if (circles.len > 1) k else null);
+                for (0..circles.len) |k| {
+                    self.takeRound(crown, k);
                     // No mark is a whole circle in the face, or none in it: one circle
                     // stands between the face's stations over the plane and under it, and
                     // of a tube's two the seam crosses those the face holds
                     if (self.traced.items.len == 0) {
                         if (self.risen.items.len > 0 or circles.len > 1) continue;
-                        return self.exactly(f, circles, crown);
+                        return self.exactly(f, trace_of, crown);
                     }
                     try self.circleChain(f, rounds[k], circles.len == 1);
                 }
@@ -788,16 +795,23 @@ const Section = struct {
         return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = "a round face lying in the plane within the zone, crossing it past the zone of its crown along part of its length and not along the rest,", .measured = 0, .threshold = self.tol.zone });
     }
 
-    /// The marks on one circle of a face's trace about `c` into `traced`: every mark, or of
-    /// a torus's two circles (`which`: 0 the outer, 1 the inner) those whose crossing's
-    /// stretch lies on its side of the tube's crown, `crown` from the axis.
-    fn takeRound(self: *Section, c: Vec3, crown: f64, which: ?usize) void {
+    /// The marks on circle `k` of a face's trace into `traced`: every mark, or of a torus's
+    /// two circles (0 the outer, 1 the inner) those whose crossing's stretch lies on its
+    /// side of the tube's `crown`, by the distance from the torus's own axis, not from the
+    /// circle's centre, which leans off it.
+    fn takeRound(self: *Section, crown: ?Crown, k: usize) void {
         self.traced.clearRetainingCapacity();
         for (self.marks.items) |mark| {
             if (mark.taken) continue;
-            if (which) |k| if ((self.fromAxis(c, mark.at) < crown) != (k == 1)) continue;
+            if (crown) |tube| if ((self.fromAxis(tube.c, mark.at) < tube.r) != (k == 1)) continue;
             self.traced.appendAssumeCapacity(mark);
         }
+    }
+
+    /// Whether every mark of `traced` lies on `circle` within the zone.
+    fn holds(self: *const Section, circle: curves.Circle) bool {
+        for (self.traced.items) |m| if (@abs(self.fromAxis(circle.c, m.p) - circle.r) > self.tol.zone) return false;
+        return true;
     }
 
     /// How far `p` lies from the plane's normal through `c`.
@@ -890,7 +904,7 @@ const Section = struct {
         return true;
     }
 
-    /// Face `f`, its trace `circles`, cut along them exactly: between its edges' exact
+    /// Face `f`, its trace circles, cut along them exactly: between its edges' exact
     /// crossings (`Reading.exact`), and along each edge between its exact crossing and the
     /// one its faces share, where the edge is over the plane by one reading and not by the
     /// other. That stretch lies within the zone of the plane; the face runs it as its coedge
@@ -901,7 +915,7 @@ const Section = struct {
     /// the pole and at the circle; and for a sphere whose crown is over the plane and
     /// whose edges' turns are within the zone of it, no mark at all, the circle passing over
     /// them, where the whole of it would reach past the wedge's walls.
-    fn exactly(self: *Section, f: types.FaceIndex, circles: []const Curve, crown: f64) Error!void {
+    fn exactly(self: *Section, f: types.FaceIndex, traced: *const surface_surface.Trace, crown: ?Crown) Error!void {
         const body = self.body;
         self.marks.clearRetainingCapacity();
         var loops = traverse.Loops.init(body, f);
@@ -910,14 +924,14 @@ const Section = struct {
             for (self.steps.items) |step| if (!step.nothing and !self.isSeam(f, step.c)) try self.between(step.c);
         }
         try self.traced.ensureTotalCapacity(self.allocator, self.marks.items.len);
-        for (circles, 0..) |curve, k| {
-            const circle = curve.circle;
-            self.takeRound(circle.c, crown, if (circles.len > 1) k else null);
+        for (traced.slice(), traced.axial[0..traced.count], 0..) |own, axial, k| {
+            self.takeRound(crown, k);
+            const circle = if (self.holds(axial.circle)) axial.circle else own.circle;
             const at = circle.eval(0);
             const way = vec.cross(self.plane.n, in_face.outwardNormal(body, f, in_face.uvOf(body, f, at)));
             const marks = self.traced.items;
             const ccw = if (marks.len > 0) self.runsCcw(circle.c, marks[0].at, marks[0].way) else self.runsCcw(circle.c, at, way);
-            try self.circleChain(f, .{ .c = circle.c, .r = circle.r, .ccw = ccw }, circles.len == 1);
+            try self.circleChain(f, .{ .c = circle.c, .r = circle.r, .ccw = ccw }, traced.count == 1);
         }
     }
 

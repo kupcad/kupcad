@@ -1682,6 +1682,18 @@ flowchart LR
   point of the outline is moved by more than √2 times the minimum feature size. Moved only
   where the vertex lay within the zone of the circle too, the rim of a capped ball sliced
   7.35e-6 under its vertex was drawn 1.6e-5 long, `edge_too_short` (find lo).
+- **A surface of revolution leaning within the zone** is cut exactly in a circle that is not
+  about its axis: its centre is moved the way the plane leans by the lean over the surface's
+  slope there, times its radius (`surface_surface.Lean`): 4e-4 for a cone 0.01 steep, radius 2,
+  tilted 2e-6 rad, which moves none of it by the zone. The centre and the radius are read from
+  the exact trace towards the lean, away from it and across it; an ellipse's two axes differ by
+  half the square of the lean over the slope, in height over the cone less than the lean moves
+  it by. Taken where the circle about the axis doesn't hold the marks (a part of such a cone
+  was refused `vertex_off_curve`, find lo), which it is within the zone in height of too: the
+  circles of faces about one axis so keep one centre, where their own ones, each moved by its
+  slope, may stand in a row within the zone of each other that the overlay can't weld. Where
+  the trace is no circle within what an arc may be bent by (a torus sliced within a few zones
+  of its crown, a cone hardly steeper than its lean), it still is, until a sketch has conics.
 
 What the section leaves out is bounded in height, not in width. A strip whose every station
 is within the zone of the plane is dropped, or a gap as deep filled: it is up to `2√(2·r·zone)`

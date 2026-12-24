@@ -4,8 +4,8 @@
 //! a hole; a stepped solid of revolution at its step; a groove's floor (two faces rising
 //! from one edge, which cancel); a tetrahedron by its corners; turned solids whose slices'
 //! areas integrate to their volumes; two parts; a tab two zones wide, its end face a
-//! side face no point of which is past the zone; a capped ball beside its rim's vertex;
-//! and the refusals (a tilted cylinder's
+//! side face no point of which is past the zone; a capped ball beside its rim's vertex; cones
+//! and tori tilted within the zone; and the refusals (a tilted cylinder's
 //! ellipse, a free-form face, a sheet, a height that is not a number). Every section is
 //! checked.
 
@@ -2550,4 +2550,168 @@ test "slice: a capped ball beside its rim's vertex, in many orientations, planes
             }
         };
     };
+}
+
+/// The shallow cones (find lo): their slopes, radius 2 at the rim, how much of a turn they
+/// are, their tilts and the ways they are tilted (`LO_WAYS` round the turn), and the heights
+/// they are sliced at, in heights of the cone; and beside the rim, in zones (`LO_PLANES`).
+const LO_SLOPES = [_]f64{ 0.003, 0.01, 0.1, 1 };
+const LO_RIM: f64 = 2;
+const LO_TURNS = [_]f64{ 2.2, 4.4, 2 * PI };
+const LO_TILTS = [_]f64{ 5.3e-7, 1.43e-6, 1.71e-6 };
+const LO_WAYS = 5;
+const LO_HEIGHTS = [_]f64{ 0.15, 0.5, 0.85 };
+/// How many strips of its angle a cone's section is measured in.
+const LO_STRIPS = 2000;
+
+/// The area over the turn `angle` of the section of a cone, `slope` steep and `LO_RIM` wide
+/// at y = 0 under its apex, by the plane `n·p = d`, `n` near y: `ρ²/2` summed over the angle,
+/// `ρ` where the plane meets each generator, none past the rim.
+fn loConeArea(slope: f64, angle: f64, n: Vec3, d: f64) f64 {
+    var sum: f64 = 0;
+    for (0..LO_STRIPS) |k| {
+        const u = angle * (@as(f64, @floatFromInt(k)) + 0.5) / LO_STRIPS;
+        // From +x about +y, as `sweep.revolve` turns
+        const level = n[0] * @cos(u) - n[2] * @sin(u);
+        const rho = std.math.clamp((slope * LO_RIM * n[1] - d) / (slope * n[1] - level), 0, LO_RIM);
+        sum += rho * rho / 2 * angle / LO_STRIPS;
+    }
+    return sum / @abs(n[1]);
+}
+
+test "slice: a shallow cone tilted within the zone is cut, on its generators by no more than the tilt lifts it, whole and in part, whichever way it leans (find lo)" {
+    // Its circle about its axis is off its edges' crossings by the tilt over the slope times
+    // the radius, 4e-4 at a slope of 0.01: refused `vertex_off_curve` in part. Its own
+    // circle, where that one doesn't hold the crossings (`surface_surface.Lean`)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var case: usize = 0;
+    for (LO_SLOPES) |slope| for (LO_TURNS) |angle| {
+        const top = slope * LO_RIM;
+        const outline = [_]primitives.OutlineEdge{ .{ .a = .{ 0, 0 }, .b = .{ LO_RIM, 0 } }, .{ .a = .{ LO_RIM, 0 }, .b = .{ 0, top } }, .{ .a = .{ 0, top }, .b = .{ 0, 0 } } };
+        var half = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+        defer half.deinit();
+        var cone = try sweep.revolve(talloc.allocator(), &half, vec.ZERO3, vec.Y3, angle, .{}, &diag);
+        defer cone.deinit();
+        for (LO_TILTS) |tilt| for (0..LO_WAYS) |way| {
+            case += 1;
+            const shift = LK_MOVES[case % LK_MOVES.len];
+            const lean = Affine.rotate(vec.Z3, @as(f64, @floatFromInt(way)) * 2 * PI / LO_WAYS).compose(&Affine.rotate(vec.X3, tilt)).compose(&Affine.rotate(vec.Z3, 0.7));
+            const turn = placement(0, case % 2 == 0, vec.ZERO3).compose(&lean).compose(&Affine.rotate(vec.X3, PI / 2.0));
+            var moved = try turned(&cone, Affine.translate(shift).compose(&turn));
+            defer moved.deinit();
+            const back = turn.inverse().?;
+            // The slicing plane in the cone's own frame
+            const n = back.vector(vec.Z3);
+            for (LO_HEIGHTS) |share| {
+                errdefer std.debug.print("slope {d}, turned {d}, tilt {e}, way {d}, {d} of the height, case {d}\n", .{ slope, angle, tilt, way, share, case });
+                const h = turn.point(.{ 0, share * top, 0 })[2];
+                var cut = try sliced(&moved, h);
+                defer cut.deinit();
+                const want = loConeArea(slope, angle, n, h);
+                // What the tilt lifts the rim by, along the slope, and an arc's end's half zone
+                const aside = tilt * LO_RIM / slope + tol.zone / 2.0;
+                try testing.expectApproxEqAbs(want, try areaOf(&cut), LO_RIM * angle * aside);
+                for (cut.edges.items) |e| {
+                    if (e.flags.tombstone or e.curve.kind != .circle) continue;
+                    const curve = cut.geometry.curve(e.curve);
+                    for ([_]f64{ 0, 0.25, 0.5, 0.75, 1 }) |u| {
+                        const p = back.point(vec.add(curve.eval(e.t0 + (e.t1 - e.t0) * u), .{ -shift[0], -shift[1], h }));
+                        const off = @sqrt(p[0] * p[0] + p[2] * p[2]) - (top - p[1]) / slope;
+                        errdefer std.debug.print("a point {e} off its generator\n", .{off});
+                        try testing.expect(@abs(off) <= aside);
+                    }
+                }
+            }
+        };
+    };
+}
+
+test "slice: two shallow frustums on one rim, its vertex beside the plane, planes 3 zones either side, tilted within the zone: within the zone in height of the exact section (find lo)" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var case: usize = 0;
+    for ([_]f64{ 0.01, 0.1, 1 }) |slope| for (LO_TURNS) |angle| {
+        // Steep under the rim and shallow over it, the rim at y = 0
+        const inner = LO_RIM / 2.0;
+        const outline = [_]primitives.OutlineEdge{ .{ .a = .{ 0, -1 }, .b = .{ inner, -1 } }, .{ .a = .{ inner, -1 }, .b = .{ LO_RIM, 0 } }, .{ .a = .{ LO_RIM, 0 }, .b = .{ inner, slope * inner } }, .{ .a = .{ inner, slope * inner }, .b = .{ 0, slope * inner } }, .{ .a = .{ 0, slope * inner }, .b = .{ 0, -1 } } };
+        var half = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+        defer half.deinit();
+        var solid = try sweep.revolve(talloc.allocator(), &half, vec.ZERO3, vec.Y3, angle, .{}, &diag);
+        defer solid.deinit();
+        for (LO_TILTS) |tilt| for (0..LO_WAYS) |way| for (LO_PLANES) |zones| for ([_]bool{ false, true }) |over| {
+            case += 1;
+            const lean = Affine.rotate(vec.Z3, @as(f64, @floatFromInt(way)) * 2 * PI / LO_WAYS).compose(&Affine.rotate(vec.X3, tilt));
+            var turn = placement(case % 4, case % 3 == 0, LK_MOVES[case % LK_MOVES.len]).compose(&lean);
+            if (over) turn = turn.compose(&Affine.mirror(vec.Z3));
+            turn = turn.compose(&Affine.rotate(vec.X3, PI / 2.0));
+            errdefer std.debug.print("slope {d}, turned {d}, tilt {e}, way {d}, {d} zones off the vertex, over {}, case {d}\n", .{ slope, angle, tilt, way, zones, over, case });
+            var moved = try turned(&solid, turn);
+            defer moved.deinit();
+            const z = turn.point(.{ LO_RIM, 0, 0 })[2] + zones * tol.zone;
+            errdefer std.debug.print("refused {any}\n", .{tiltOutcome(&moved, z)});
+            var cut = try sliced(&moved, z);
+            defer cut.deinit();
+            // The rim's height changes by the tilt over its width, the section by the zone
+            const reach = (@abs(zones) + 1.01) * tol.zone + 2 * LO_RIM * tilt;
+            const least = LO_RIM - reach / @min(slope, 1);
+            const got = try areaOf(&cut);
+            errdefer std.debug.print("area {d}\n", .{got});
+            try testing.expect(got <= angle * LO_RIM * (LO_RIM + tol.zone) / 2.0);
+            try testing.expect(got >= angle * least * least / 2.0 - LO_MOVED * 2 * LO_RIM);
+        };
+    };
+}
+
+/// The leaning tori (find lo): a tube of radius 1 about 3, a whole one and parts of it, cut
+/// at these heights off its middle, in tubes.
+const LO_TUBES = [_]f64{ -0.998, -0.5, 0.1, 0.6, 0.9, 0.998 };
+
+test "slice: a torus tilted within the zone is cut, on its tube by no more than the tilt lifts it, whole and in part, whichever way it leans (find lo's class)" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const major = 3;
+    const outline = [_]primitives.OutlineEdge{
+        .{ .a = .{ major + 1, 0 }, .b = .{ major - 1, 0 }, .arc = .{ .c = .{ major, 0 }, .r = 1, .ccw = true } },
+        .{ .a = .{ major - 1, 0 }, .b = .{ major + 1, 0 }, .arc = .{ .c = .{ major, 0 }, .r = 1, .ccw = true } },
+    };
+    var disc = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+    defer disc.deinit();
+    var case: usize = 0;
+    for (LO_TURNS) |angle| {
+        var ring = try sweep.revolve(talloc.allocator(), &disc, vec.ZERO3, vec.Y3, angle, .{}, &diag);
+        defer ring.deinit();
+        for ([_]f64{ 3e-7, 9e-7 }) |tilt| for (0..LO_WAYS) |way| for (LO_TUBES) |height| {
+            case += 1;
+            errdefer std.debug.print("turned {d}, tilt {e}, way {d}, {d} tubes up, case {d}\n", .{ angle, tilt, way, height, case });
+            const shift = LK_MOVES[case % LK_MOVES.len];
+            const lean = Affine.rotate(vec.Z3, @as(f64, @floatFromInt(way)) * 2 * PI / LO_WAYS).compose(&Affine.rotate(vec.X3, tilt));
+            const turn = placement(0, case % 2 == 0, vec.ZERO3).compose(&lean).compose(&Affine.rotate(vec.X3, PI / 2.0));
+            var moved = try turned(&ring, Affine.translate(shift).compose(&turn));
+            defer moved.deinit();
+            var cut = try sliced(&moved, height);
+            defer cut.deinit();
+            const half = @sqrt(1 - height * height);
+            const aside = tilt * (major + 1) * @abs(height) / half + tol.zone / 2.0;
+            // Twice the major radius times the chord, the tilt changing it by its square
+            try testing.expectApproxEqAbs(angle * major * 2 * half, try areaOf(&cut), angle * major * tol.zone / half);
+            const back = turn.inverse().?;
+            for (cut.edges.items) |e| {
+                if (e.flags.tombstone or e.curve.kind != .circle) continue;
+                const curve = cut.geometry.curve(e.curve);
+                for ([_]f64{ 0, 0.25, 0.5, 0.75, 1 }) |u| {
+                    const p = back.point(vec.add(curve.eval(e.t0 + (e.t1 - e.t0) * u), .{ -shift[0], -shift[1], height }));
+                    const off = @abs(@sqrt(p[0] * p[0] + p[2] * p[2]) - major) - @sqrt(1 - p[1] * p[1]);
+                    errdefer std.debug.print("a point {e} off its circle\n", .{off});
+                    try testing.expect(@abs(off) <= aside);
+                }
+            }
+        };
+    }
 }
