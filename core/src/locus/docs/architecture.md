@@ -1613,117 +1613,93 @@ split, and it serves:
 - plane sections (the plane's trace imprinted, then the section faces built; S p.187–192),
 - projection (silhouette and boundary edges imprinted on a plane; S p.192–194).
 
-As built for plane sections (`boolean/section.zig`, KupCAD's `slice`, 2026-11-12). The
-plane's trace on each face's surface comes in closed form from `intersect/surface_surface.zig`
-(a plane cuts a plane in a line, a cylinder in a circle, two lines or an ellipse, a cone along
-its axis, a sphere and a torus along its axis in circles; a plane only touching a surface is
-`tangent`; the rest waits for M5), and each edge's crossings with the plane from
-`intersect/curve_surface.zig`, computed once per edge so both faces of an edge split their
-traces at the same points: an end on the plane by its vertex's side (`sideOf`, one decision
-per vertex) is the edge's crossing there, for a curved edge as for a straight one, never by
-the curve's own end, which lies off the vertex by up to the tolerance and the gaps, and a
-root just past an end off the plane is no crossing (`curve_surface.curvePlane` takes the
-ends' verdicts from the caller; by the curve's end, an arc whose corner lay 6e-6 inside its
-circle, stood up and sliced 1.4e-5 over the corner, crossed the plane at the corner while
-the corner's other edge crossed 1.4e-5 from it, and the outline was left open: the audit of
-one question answered in two places, 2026-12-11), and a root
-of a curved edge's height in that end's contact (the curve turning no farther than the zone
-from the plane between them, `farthestTurn`, D27's band refused) is that end, not another
-mark (an arc leaving a corner 9.8e-6 under the plane at 35° crossed it 1.7e-5 on, past the
-zone: a second mark split the arc's cylinder into a sliver whose trace piece bounded the
-section beside the bound of its ruling through the corner, lying in the plane, and where
-two regions of an extruded sheet touched at that corner the material from it to their far
-sides was lost, find fv, 2026-11-29; the boolean's planar faces take an edge from a vertex
-on a face as meeting it there only, `planar_faces.crossings`); a curved edge whose turn comes within the zone of the plane touches it once, at the turn, as the surface is touched there and a vertex there lies on the plane (its two roots, 9.5e-3 apart on a lying cylinder's end arcs 5.65e-6 inside its lowest generator, left the section open beside the cylinder touched, find ho, 2026-12-05), and the touch is one decision for the surface and its edges with D27's band (`curve_surface.crown`: at the zone to rounding refused; decided apart, without the band, a lying cylinder 1e-5 less three roundings under its top was touched by its surface and crossed by its end arcs, the section-path audit, 2026-12-05), except at an end its vertex
-decided off the plane, where the vertex overrules the touch and the crown is crossed or
-missed by its sign (`curve_surface.crownBeside`, for an arc's turn within its reach of the
-end and a lying cylinder's generator within the zone's step of its face's u end; taken as
-a touch, an arc leaving a corner at its crown, the corner 3e-6 outside the circle and
-1.1e-5 over the plane, and the cylinder it swept were touched at the corner while the
-corner's other edge crossed 1.1e-5 from it, and the outline was left open: the one-question
-audit's crown case, Leo 2026-12-11), and at an end its vertex decided on the plane, where a
-crown the zone from it to rounding is a touch, the vertex having settled that tie at its own
-magnitude (asked again at the circle centre's, a disc 2e-5 off the axis turned a quarter was
-refused `at_tolerance` in place and made far out, find le, 2026-12-24); a cylinder lying in the plane within the zone over the face's region (`inPlane`, its crown's gap changing along it by up to the zone) is decided at the region's two ends along its axis, between which every end arc's own decision lies, and crossed at one end and not the other is refused `below_feature_size`, as a planar face crossing the plane parallel to it within the angle is (decided at its frame's origin, a cylinder tilted 8e-7 over its length 10 was touched there while its far end arc crossed, the outline open: the audit of 2026-12-06, C2; OCCT's `IntPatch_ImpImpIntersection`, through `IntAna_QuadQuadGeo`, decides a near-parallel plane and cylinder once, by the angle and then the axis's distance at one point, unbounded, and leaves the edges' crossings to the pave filler: the same two decisions, which the section here cannot leave apart); the face's region is its box in its surface's own frame, over its UV box, and its two ends along the axis its UV box's (`surface_surface.ownExtent`, `planeFace`): the face's box in the world's axes grows as the body is turned, and a cylinder tilted 8e-7 lay in the plane in place and was refused as an ellipse turned 0.3 about z (the audit of 2026-12-06, batch 4's open item). A cone's apex is touched where it lies within the zone of the plane by its height with D27's band, as its vertex does (`sideOf`), and past it the trace is the circle however small (by the trace's radius, the two differing by the half-angle's tangent, a flat cone sliced 5e-6 under its apex had its apex vertex on the plane and a circle 5e-5 across as its trace, the section empty, open or its arcs off their circle by the cone's turn about its axis: the audit of 2026-12-06, C4); a torus crossed gives both circles, the inner however small, which its tube's edges cross the plane on (dropped within the zone, a torus whose hole was 9e-6 each side of its axis was left open: C10). The imprint on a face is the trace split at the face's boundary
-points, every point the cuts put on the plane a mark of the trace nearest it, not measured
-again (a vertex on the plane within the zone lies its height over the sine of the face's
-slope from the trace, past the intersection tolerance under 30°, and was dropped, the
-outline left open at it; the audit of decisions made twice, 2026-11-22), and each piece kept when its middle is inside the face by the face's loops (the middle of the piece as the section gives it, from mark to mark, not of the trace: the marks are the face's edges' crossings, by vertices a boolean leaves off the face's surface within their gaps, D28, so they lie off the trace by that height over the sine of the face's slope, while the loops run through the same vertices; a hull's face sloping 19.5°, a corner of it put on a plate's bottom edge 7.4e-5 off its plane, sliced where the face was 1.6e-4 across: its crossings lay 1.6e-4 from its trace, the trace's middle fell outside the face and the section was left empty, find ff, 2026-11-28; or by the trace's own middle, either: a side 4.2e-5 tall whose bottom edge dipped 1e-5 between corners on the plane within the zone put the marks' middle on that edge's boundary and the piece was dropped, the outline open by 4, find hv, 2026-12-06), not by the
-zone about its boundary (a piece between two boundary points is in the face or out of it
-whole, and a face narrower than two zones has no point past the zone: a strip 2e-5 wide
-extruded, the trace across its end face was dropped and the section left open, find cc,
-2026-11-22), a piece between the two ends of the face's own edge lying in the plane, or of a run of its edges lying in it one after another along a loop, being
-that edge or run by the face's record (a plate's bottom 1e-6 rad off the plane, a run of three edges in it at its low end, kept a piece 50 long between the run's ends that cancelled a side's, find hp, 2026-12-05), not by its middle's distance from the edge (two walls
-falling from a ridge 7.8e-6 over the plane traced pieces 1.0e-5 and 1.05e-5 from it, one
-taken for the ridge and the other a bound, the material beyond it lost, find ed,
-2026-11-27); the face itself is not split,
-since a section needs only the pieces (M4's `trim_by_plane` splits it with the same pieces).
-Each kept piece runs along `n_plane × n_face`, the material on its left, its way decided
-once, at the piece's middle where that direction is taken, and an arc of more than half a
-turn run in two halves both that way (`Section.forward`; each half's way decided at its own
-middle, a quarter turn from there, was a rounding, and a sphere turned 0.4 rad about x,
-sliced over its seam, ran its whole-circle trace's halves against each other, the outline
-open: the audit of 2026-12-06, C1), and the pieces are
-one input of the overlay, whose faces wound once are the section, a sheet on `z = 0`. Its
-outline must close: at every vertex the pieces' contributions balance (`closedOutline`), and
-ends left open within the minimum feature size of one another are the section's features
-below it, refused `below_feature_size`, farther apart a failure, never a section built open,
-empty or short where the solid holds material (ff, cc and ea were each open at one site; the
-tip of a notch 1.6e-5 wide, the hull's edge filling it within the zone of both sides and the
-sides past it of each other, find hm, 2026-12-05). On the
-plane the section is the solid just above it, as Manifold slices (a triangle counts when its
-lowest corner is at or below the height and its highest above): a face lying in the plane
-gives nothing and an edge lying in it is taken from each face that rises from it, so two
-faces rising from one edge (a groove's floor) cancel; a face only touching the plane gives
-nothing. A face rising from such an edge bounds the section along `n_plane × n_face`, the
-material on the side its outward normal leans away from (a wall's side, a top's own, a
-bottom's other), so two faces rising from one edge cancel and a falling one gives nothing.
-A planar face parallel to the plane within the angular tolerance rises or falls from its
-edges on the plane by its vertices' sides (`sideOf`), not by its normal's tilt, which is
-noise, and leans as a face rising from the edge facing its way does: one rule with the
-steep faces, so a parallel face's bound and a steep one's cancel as two steep ones' do (a
-lower plate's top 5e-6 over an upper plate's bottom where they overlap, sliced 6.2e-6
-under it, took no part by its tilt and the upper's walls cut the lower plate out of the
-section, find ee, 2026-11-27; a box's top turned within the angular tolerance from its
-edge on a plate's side, a bottom rising from it, gave nothing against the side's bound,
-which closed the notch out of the plate, and a bottom falling from such an edge gave a
-second bound beside its wall's, find ez, 2026-11-28). A face parallel to the plane to
-rounding (at the angular tolerance's band) is read both ways, by its slope and by its
-vertices, and refused `at_tolerance` only where the two give different bounds: a step's
-bottom leaving its edge at the angular tolerance's own angle, sliced through the edge,
-bounds alike either way (rising, the left half; falling, nothing), and was refused in
-every frame (the structural sweep's class C, 2026-11-30). A planar face bounded by straight
-edges is traced only where it crosses the plane, an edge of it crossing between its ends or
-its vertices on both sides; otherwise it lies on one side of the plane by its vertices, its
-height along the polygon they bound a linear one, and meets the plane only at its vertices
-and along its edges on it, which bound the section by the rule above (a curved edge's
-heights between its ends are not theirs, a lying cylinder's end disc with both vertices on
-the plane crossing it by its arcs, and a face with one is traced). Its trace lies the vertices' heights
-within the zone over its slope's sine from them, as far off as the face is long when it is
-parallel within the angle, and the gaps between its marks whose middles its loops held were
-pieces: a sliver's bottom 1e-6 rad off the plane at a zone of 1e-4, its front edge and a
-hole's floor on the plane and its back under it, was traced 85 behind its front, two pieces
-along the front between the hole's corners and the front's ends bounded nothing, and the
-outline was left open by 99 (the locus_solids session's find it on 21e4f795, 2026-12-10;
-the face's side was its vertices' decision, its trace the tilt's against the face's size in
-`planeFace`, two decisions). Such a face's edges on the plane bound the section by its
-vertices at any angle too (`polygonBound`): it rises from an edge exactly where a vertex of
-it is over the plane, and covers the side a face rising from the edge covers, leaning by its
-facing when nearer level than upright and by its normal when upright (the two agree on its
-level lines at 45°). By its slope alone, past the angular tolerance, its vertices on the
-plane spread across the zone over the slope's sine and it rose from edges it only touched (a
-plate's bottom at 0.02 rad, a hole 2e-4 behind its front edge, sliced 5e-6 under that edge:
-the bottom rose by its slope from the hole's front floor edge, 1e-6 over the plane, though
-its vertices lay on and under it, and cancelled the hole's wall there, the outline open by
-2; find it's open case, 2026-12-10). OCCT widens a near-parallel plane–plane tolerance to
-`tol / sin a` for the same band; here the vertices, decided once with D27's band, settle the
-side and no tolerance grows. A face with a curved edge keeps the reading by its slope. A
-planar face crossing the plane parallel to it within the angular tolerance is refused below
-the feature size (find ea's rule), its crossing read where its heights are extreme: at its
-vertices and where its arcs turn (`curvedSides`, decided as a vertex's side): by its
-vertices alone, a sphere's wedge's half disc tilted 1e-3 rad about a line across its arc's
-bulge, its corners under the plane and its bulge over it, was traced (the audit of curved
-edges, 2026-12-11). A trace that is an ellipse has no sketch edge and is refused naming the face.
+As built for plane sections (`boolean/section.zig`, KupCAD's `slice`, 2026-11-12, its outline
+closed by construction since find lk, 2026-12-24). The section is the solid just above the
+plane, as Manifold slices (a triangle counts when its lowest corner is at or below the height
+and its highest above): a face lying in the plane gives nothing, an edge lying in it is taken
+from each face that rises from it, and a face only touching the plane gives nothing. One
+question has one owner and one answer, which every face reads:
+
+```mermaid
+flowchart LR
+  V["vertex: below, on, over (sideOf)"] --> E["edge: its crossings, each up or down (cutOf)"]
+  T["a curve's turns, each by its own height (turnSide)"] --> E
+  E --> M["face: a mark for each crossing, a start or an end by the coedge (loopMarks)"]
+  C["a sphere's own highest and lowest points (sphereSides)"] --> M
+  M --> P["the pieces: the chain from the starts to the ends (crossing)"]
+  P --> O["overlay: the faces wound once"]
+```
+
+- **A vertex's side** (`sideOf`) is decided once, on the plane within the zone with D27's
+  band.
+- **An edge's crossings** (`cutOf`) are read from its stations: its ends, by their vertices'
+  sides (never the curve's own ends, which lie off them by up to the tolerance: an arc whose
+  corner lay 6e-6 inside its circle crossed at the corner while the corner's other edge
+  crossed 1.4e-5 from it, the one-question audit, 2026-12-11), and its curve's turns
+  (`curve_surface.turns`), each by its own height. A turn at an end's vertex is that vertex's
+  point; a turn on the plane is a touch and passed over. The stations left are over the plane
+  or not, a vertex on it not, and between two that differ the edge crosses once: at the vertex
+  where it is on the plane, else at the curve's root there (`curve_surface.crossingBetween`).
+  So a curve leaving a vertex on the plane at a shallow angle meets it there once, however far
+  on its own root lies (find fv), until it turns past the zone; then the turn is a station and
+  the far crossing a second one. A turn at the zone to rounding is refused `at_tolerance`, but
+  where it decides nothing, or a vertex as high to rounding was decided (find le).
+- **A face's stations** are its edges'. A height over a plane is linear along the rulings of a
+  plane, a cylinder and a cone and turns only on their boundary, and a torus cut along its axis
+  turns where its profile's arcs do; a sphere alone has a highest and a lowest point of its
+  own, a station where the face holds them, a pole vertex there being the point
+  (`sphereSides`). No station over the plane: no section. None under it: its edges in the
+  plane, each run as its coedge runs, the face and so the material on its left; two faces
+  rising from one edge run it opposite ways and cancel (a groove's floor). No slope is read, so
+  the noise in the normal of a face parallel to the plane within the angular tolerance, or of a
+  cylinder beside its lowest generator, decides nothing (finds ee, ez, it and it's open case).
+- **A face that crosses the plane** has a mark at each crossing of its boundary: a start where
+  its coedge goes under the plane, an end where it comes over it, the section running along
+  `n_plane × n_face`. Along a loop they alternate, so they are as many, and the face across the
+  edge has the same point as the other kind. The pieces are the chain from the starts to the
+  ends, so every end of every piece is met: the outline closes whatever the distances are.
+  Along a straight trace (a planar face's; a lying cylinder's two, each with the marks the
+  section runs its way at) the marks' order fixes the chain (`chain`). Round a circle they fix
+  it but for whole turns, which each stretch being in the face or out of it settles
+  (`circleChain`). A run of the face's edges in the plane that it rises from is itself its
+  piece (`runs`: a plate's bottom with three edges in the plane at its low end, find hp).
+  Before, a mark went to the trace nearest it, a gap between two marks was kept by a point of
+  it inside the face, and an edge in the plane by the face's slope: three metric tests, each
+  able to contradict the crossings (finds cc, ed, ff, hm, hv, lk).
+- **The trace runs through the marks**, not along the surface's exact one: a vertex on the
+  plane lies off that by its height over the sine of the face's slope, and beside a crown by as
+  much as `√(2·r·zone)`. A line is drawn from mark to mark, a circle at the marks' own radius
+  about the axis. Where a circle's marks are not all as far from the axis (a ball's wedge with
+  its pole on the plane beside the ball's highest point), and on a sphere whose highest point
+  is past the zone and its edges' within it, no circle holds the outline, and the face is cut
+  exactly (`exactly`): along the exact circle between its edges' exact crossings, and along
+  each edge from its exact crossing to the one its faces share.
+
+What the section leaves out is bounded in height, not in width. A strip whose every station
+is within the zone of the plane is dropped, or a gap as deep filled: it is up to `2√(2·r·zone)`
+wide under a crown of radius `r` (0.9 for 1e4 at a zone of 1e-5), and every point of it is
+within the zone of the solid's surface. A crown past the zone is kept, at its whole width. A
+corner off its arc's circle adds its distance from it to the bound. OCCT's pave filler
+settles the same questions in the same order (vertices on the face first, then each edge with
+the face once, `BOPAlgo_PaveFiller::PerformEF`; read in its source, 2026-12-24), and a crossing
+beside a vertex already on the face makes no new vertex there either. It grows that vertex's
+tolerance to cover the crossing instead, by up to 1e4 times or to 0.1 (`UpdateVertex`), where
+Locus's tolerance is the body's and the strip is the zone's.
+
+Refused: a vertex, a turn or a sphere's highest point at the zone to rounding (`at_tolerance`,
+D27); a planar face crossing the plane parallel to it within the angular tolerance, by its
+vertices and its arcs' turns (`steepEnough`, find ea and the audit of curved edges), and a
+cylinder lying in the plane within the zone over its length and crossing it past its crown at
+one end only, its two lines with a start and no end each (`balanced`; the audit of 2026-12-06,
+C2), both `below_feature_size`; a trace that is an ellipse, which has no sketch edge, naming
+the face. The traces come in closed form from `surface_surface.planeSurface` (a cylinder in a
+circle, two lines or an ellipse, a cone along its axis, a sphere and a torus along its axis in
+circles, a torus's inner one however small, C10), which says what is parallel at the face's
+size in its surface's own frame (`ownExtent`, the same however the body is turned) and leaves
+crossing or touching to the section. The face itself is not split, since a section needs only
+the pieces (M4's `trim_by_plane` splits it with the same pieces). The pieces are one input of
+the overlay, whose faces wound once are the section, a sheet on `z = 0`; `closedOutline`
+checks what the chains promise.
 
 Three of the overlay's decisions are made once, by geometry, not by the order its inputs
 came in (audit 2026-12-04). Two circles are the same when their rims lie within the zone of

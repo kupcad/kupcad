@@ -88,7 +88,6 @@ const KIND_ENUMS = .{ geometry_types.CurveKind, geometry_types.SurfaceKind, geom
 /// written, each with why. An arm that refuses every kind it was not written for
 /// (`not_implemented`) decides a new kind rightly too.
 const ELSE_ARMS = [_]struct { path: []const u8, subject: []const u8, reason: []const u8 }{
-    .{ .path = "boolean/section.zig", .subject = "curve", .reason = "`edgeInPlane`: a section along an edge takes lines and arcs and refuses any other curve (not_implemented)" },
     .{ .path = "intersect/planar_faces.zig", .subject = "body.geometry.curve(e.curve)", .reason = "`addFace`: the overlay takes lines and arcs; any other edge of a planar face is refused (not_implemented, M5)" },
     .{ .path = "sketch/boolean.zig", .subject = "sheet.geometry.curve(e.curve)", .reason = "`inputEdge`: a sketch's edges are lines and arcs; any other is refused (not_implemented)" },
 };

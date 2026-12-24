@@ -2,9 +2,9 @@
 //! (`planeSurface`), what a plane section needs, exact in closed form: a plane cuts a
 //! plane in a line; a cylinder in a circle (its axis along the plane's normal), two lines
 //! (its axis in the plane) or an ellipse; a cone along its axis in a circle; a sphere in a
-//! circle; a torus along its axis in two circles. A plane that only touches a surface (a
-//! sphere's pole, a cylinder's side, a torus's crown, a cone's apex) is `tangent`: no
-//! crossing, so a section takes nothing from it. The other cases (a cone or a torus cut
+//! circle; a torus along its axis in two circles. Whether the plane crosses a face, or only
+//! touches it at its crown or misses it, is the caller's to say, from the face's own vertices
+//! and edges (`boolean/section.zig`). The other cases (a cone or a torus cut
 //! across its axis, the swept and NURBS kinds) wait for M5's surface intersections.
 //!
 //! "Along" and "across" are decided at the size of what is cut (`extent`): an axis is the
@@ -19,7 +19,6 @@ const surfaces = @import("../geometry/surfaces.zig");
 const diagnostics = @import("../diagnostics.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const curve_surface = @import("curve_surface.zig");
-const canonical = @import("../geometry/canonical.zig");
 const geometry = @import("../geometry/types.zig");
 const Vec3 = vec.Vec3;
 const Box2 = geometry.Box2;
@@ -41,13 +40,11 @@ pub const Trace = struct {
     curves: [2]Curve = undefined,
 
     pub const Kind = enum {
-        /// The plane misses the surface.
+        /// A plane parallel to this one and apart from it.
         none,
         /// The surface is the plane.
         coincident,
-        /// The plane touches the surface without crossing it.
-        tangent,
-        /// The plane crosses the surface along `curves`.
+        /// The plane meets the surface along `curves`.
         curves,
     };
 
@@ -64,23 +61,19 @@ pub const Trace = struct {
 
 /// The trace of `plane` on `surface` about the region of size `extent` around `near`
 /// (a face's box: its diagonal and centre), which decides what is parallel and where a
-/// line's origin is put.
+/// line's origin is put. Whether the plane crosses a round face, touches it at its crown or
+/// misses it is the caller's, who has the face's vertices and edges to read it by
+/// (`boolean/section.zig`): asked again here, by the crown alone and at the surface's own
+/// scale, the face and its edges could answer apart, and a section was left open or filled
+/// (find lk). At the crown or past it the trace is the crown's own: a lying cylinder's
+/// generator twice, a sphere's pole, a torus's circle twice.
 pub fn planeSurface(plane: Plane, surface: Surface, near: Vec3, extent: f64, tol: Tolerance, diag: *Diagnostics) Error!Trace {
-    return planeFace(plane, surface, near, extent, Box2.empty, .{ .inside, .inside }, tol, diag);
-}
-
-/// `planeSurface` on a face whose UV box is `uv` (empty when it has none): a lying
-/// cylinder's region along its axis is the box's, not `extent` about `near`. `u_ends`:
-/// whether the face's vertices at each end of the box's u range lie on the plane or off it,
-/// as the caller decided them (`boolean/section.zig`'s `sideOf`; `inside` where it has
-/// none), which a lying cylinder's touch at that end is read by (`curve_surface.crownBeside`).
-pub fn planeFace(plane: Plane, surface: Surface, near: Vec3, extent: f64, uv: Box2, u_ends: [2]curve_surface.End, tol: Tolerance, diag: *Diagnostics) Error!Trace {
     return switch (surface) {
         .plane => |p| planePlane(plane, p.frame.origin, p.frame.z, near, extent, tol),
-        .cylinder => |c| try planeCylinder(plane, c, near, extent, uv, u_ends, tol, canonical.magnitude(&.{ near, c.frame.origin }), diag),
-        .cone => |c| try planeCone(plane, c, extent, tol, canonical.magnitude(&.{ near, c.frame.origin }), diag),
-        .sphere => |s| try planeSphere(plane, s, tol, canonical.magnitude(&.{ near, s.frame.origin }), diag),
-        .torus => |t| try planeTorus(plane, t, extent, tol, canonical.magnitude(&.{ near, t.frame.origin }), diag),
+        .cylinder => |c| planeCylinder(plane, c, near, extent, tol),
+        .cone => |c| try planeCone(plane, c, extent, tol, diag),
+        .sphere => |s| planeSphere(plane, s),
+        .torus => |t| try planeTorus(plane, t, extent, tol, diag),
         .extrusion, .revolution, .nurbs => diagnostics.notImplemented(diag, "a plane's section of a swept or free-form surface", SURFACE_INTERSECTIONS),
     };
 }
@@ -143,7 +136,7 @@ fn circleIn(plane: Plane, c: Vec3, r: f64) Curve {
     return .{ .circle = curves.Circle.inPlane(c, plane.n, r) };
 }
 
-fn planeCylinder(plane: Plane, cyl: surfaces.Cylinder, near: Vec3, extent: f64, uv: Box2, u_ends: [2]curve_surface.End, tol: Tolerance, scale: f64, diag: *Diagnostics) Error!Trace {
+fn planeCylinder(plane: Plane, cyl: surfaces.Cylinder, near: Vec3, extent: f64, tol: Tolerance) Trace {
     const f = cyl.frame;
     if (alongNormal(plane, f.z, extent, tol)) {
         return Trace.of(&.{circleIn(plane, vec.addScaled(f.origin, f.z, axisCrossing(plane, f.origin, f.z)), cyl.r)});
@@ -154,38 +147,10 @@ fn planeCylinder(plane: Plane, cyl: surfaces.Cylinder, near: Vec3, extent: f64, 
         const nx = vec.dot(plane.n, f.x);
         const ny = vec.dot(plane.n, f.y);
         const m = cyl.r * @sqrt(nx * nx + ny * ny);
-        // The region along the axis: the face's UV box's, else `extent` about `near`
-        const mid = if (uv.isEmpty()) vec.dot(f.z, vec.sub(near, f.origin)) else (uv.min[1] + uv.max[1]) / 2;
-        const length = if (uv.isEmpty()) extent else uv.max[1] - uv.min[1];
-        // Within the zone of a generator a touch, decided as its end arcs' crossings are
-        // (`curve_surface.crown`), at the region's two ends along the axis: tilted within
-        // the zone over the region, the crown's gap changes along it by up to the zone,
-        // and an end arc decides at its own height, which lies between the two (the gap
-        // is linear along the axis). Decided at one point of the axis (the frame's
-        // origin), a cylinder of radius 2 and length 10 tilted 8e-7 was touched there while
-        // its far end arc, 1.2e-5 under its top, crossed, and the outline was left open (the
-        // audit of 2026-12-06, C2). Crossed at one end and not the other, the plane
-        // crosses the face along part of it, its trace not a generator's line: refused,
-        // as a planar face crossing the plane parallel to it within the angle is
-        // The touch at a generator the face ends at is read by its vertices there, on the
-        // plane or off it (`curve_surface.crownBeside`): within the zone's step of that
-        // end, and off either where the face has both ends there
-        const phi = trig.atan2(ny, nx);
-        var crowns: [2]curve_surface.Crown = undefined;
-        for ([_]f64{ -0.5, 0.5 }, &crowns) |end, *c| {
-            const k = -plane.height(vec.addScaled(f.origin, f.z, mid + end * length));
-            const touched = if (k > 0) phi else phi + std.math.pi;
-            var at: curve_surface.End = .inside;
-            if (!uv.isEmpty()) for (u_ends, [_]f64{ uv.min[0], uv.max[0] }) |side, u| {
-                if (at != .off and side != .inside and curve_surface.withinTurn(touched, u, tol.zone / cyl.r)) at = side;
-            };
-            c.* = try curve_surface.crownBeside(@abs(k) - m, tol.zone, scale, at, diag);
-        }
-        if ((crowns[0] == .cross) != (crowns[1] == .cross)) return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .label = "a cylinder lying in the plane within the zone, crossing it past the zone of its crown along part of its length and not along the rest,", .measured = @abs(vec.dot(plane.n, f.z)) * length, .threshold = tol.zone });
-        if (crowns[0] == .miss and crowns[1] == .miss) return .{ .kind = .none };
-        if (crowns[0] != .cross) return .{ .kind = .tangent };
+        const mid = vec.dot(f.z, vec.sub(near, f.origin));
         const k = -plane.height(vec.addScaled(f.origin, f.z, mid));
-        const spread = std.math.acos(k / m);
+        const phi = trig.atan2(ny, nx);
+        const spread = std.math.acos(std.math.clamp(k / m, -1, 1));
         var lines: [2]Curve = undefined;
         for ([_]f64{ phi - spread, phi + spread }, &lines) |u, *line| {
             const on = cyl.eval(u, mid);
@@ -202,52 +167,34 @@ fn planeCylinder(plane: Plane, cyl: surfaces.Cylinder, near: Vec3, extent: f64, 
     return Trace.of(&.{.{ .ellipse = .{ .c = centre, .x = major, .y = vec.neg(across), .a = cyl.r / @abs(ca), .b = cyl.r } }});
 }
 
-fn planeCone(plane: Plane, cone: surfaces.Cone, extent: f64, tol: Tolerance, scale: f64, diag: *Diagnostics) Error!Trace {
+fn planeCone(plane: Plane, cone: surfaces.Cone, extent: f64, tol: Tolerance, diag: *Diagnostics) Error!Trace {
     const f = cone.frame;
     if (!alongNormal(plane, f.z, extent, tol)) return diagnostics.notImplemented(diag, "a plane's section of a cone across its axis (a conic)", SURFACE_INTERSECTIONS);
-    // The apex on the plane a touch, decided by its height as a vertex there is
-    // (`boolean/section.zig`'s `sideOf`, D27's band), not by the trace's radius: the two
-    // differ by the half-angle's tangent, and a flat cone (radius 10 under an apex 1 up)
-    // sliced 5e-6 under its apex had its apex vertex on the plane and its trace a circle
-    // of radius 5e-5, the face's only marks the apex, and the section came out empty,
-    // open or with arcs off their circle by the cone's turn about its axis (the audit of
-    // 2026-12-06, C4). Off the plane, the circle, however small
-    const apex = cone.eval(0, cone.apexV());
-    switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(plane.height(apex)), tol.zone, scale)})) {
-        .same => return .{ .kind = .tangent },
-        .apart => {},
-        .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "a cone's apex the zone from the plane to within rounding: a touch or a crossing, either could be computed", .measured = c.measured, .threshold = c.limit }),
-    }
     // The height along the axis is `v·cos α` at the generators' parameter `v`
     const t = axisCrossing(plane, f.origin, f.z);
     return Trace.of(&.{circleIn(plane, vec.addScaled(f.origin, f.z, t), @abs(cone.radiusAt(t / @cos(cone.half_angle))))});
 }
 
-fn planeSphere(plane: Plane, sphere: surfaces.Sphere, tol: Tolerance, scale: f64, diag: *Diagnostics) Error!Trace {
+fn planeSphere(plane: Plane, sphere: surfaces.Sphere) Trace {
     const h = plane.height(sphere.frame.origin);
-    switch (try curve_surface.crown(@abs(h) - sphere.r, tol.zone, scale, diag)) {
-        .miss => return .{ .kind = .none },
-        .touch => return .{ .kind = .tangent },
-        .cross => {},
-    }
-    return Trace.of(&.{circleIn(plane, vec.addScaled(sphere.frame.origin, plane.n, -h), @sqrt(sphere.r * sphere.r - h * h))});
+    return Trace.of(&.{circleIn(plane, vec.addScaled(sphere.frame.origin, plane.n, -h), halfChord(sphere.r, h))});
 }
 
-fn planeTorus(plane: Plane, torus: surfaces.Torus, extent: f64, tol: Tolerance, scale: f64, diag: *Diagnostics) Error!Trace {
+fn planeTorus(plane: Plane, torus: surfaces.Torus, extent: f64, tol: Tolerance, diag: *Diagnostics) Error!Trace {
     const f = torus.frame;
     if (!alongNormal(plane, f.z, extent, tol)) return diagnostics.notImplemented(diag, "a plane's section of a torus across its axis", SURFACE_INTERSECTIONS);
-    // The tube's points at height `minor·sin v` along the axis lie at `major ± minor·cos v`
+    // The tube's points at height `minor·sin v` along the axis lie at `major ± minor·cos v`:
+    // the outer circle, then the inner, however small it is: the tube's edges cross the
+    // plane on it, and dropped within the zone, a torus of radius 1 + 9e-6 and tube 1 sliced
+    // 1e-3 off its middle was left open (the audit of 2026-12-06, C10)
     const t = axisCrossing(plane, f.origin, f.z);
-    switch (try curve_surface.crown(@abs(t) - torus.minor, tol.zone, scale, diag)) {
-        .miss => return .{ .kind = .none },
-        .touch => return .{ .kind = .tangent },
-        .cross => {},
-    }
-    // Crossed, the tube's two circles, the inner however small: the tube's edges cross the
-    // plane on it, and dropped within the zone (by its radius, without D27's band), a torus
-    // of radius 1 + 9e-6 and tube 1 sliced 1e-3 off its middle gave its inner marks to the
-    // outer circle and was left open (the audit of 2026-12-06, C10)
-    const s = @sqrt(torus.minor * torus.minor - t * t);
+    const s = halfChord(torus.minor, t);
     const centre = vec.addScaled(f.origin, f.z, t);
     return Trace.of(&.{ circleIn(plane, centre, torus.major + s), circleIn(plane, centre, @abs(torus.major - s)) });
+}
+
+/// Half the chord of a circle of radius `r` at `h` from its centre, 0 past it: by the
+/// product, which keeps the digits beside the crown the difference of squares loses.
+fn halfChord(r: f64, h: f64) f64 {
+    return @sqrt(@max((r - @abs(h)) * (r + @abs(h)), 0));
 }

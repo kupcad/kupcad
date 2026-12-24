@@ -532,7 +532,7 @@ test "slice: within the zone of a round face's crown the plane touches it, the f
     // lying cylinder of radius 2 sliced 5.65e-6 inside its lowest generator had its end
     // arcs cross the plane 9.5e-3 apart while the cylinder between them was touched, and
     // the section was left open (the locus session's find ho on 44d304b3). A turn within
-    // the zone is one touch (`curve_surface.conicPlane`). At depths `CROWN_DEPTHS` under
+    // the zone is one touch (`Section.cutBy`). At depths `CROWN_DEPTHS` under
     // each crown, the solid moved by each of `CROWN_MOVES`: nothing within the zone, the
     // exact band, disc or ring past it
     var diag = Diagnostics.init(talloc.allocator());
@@ -575,7 +575,7 @@ test "slice: a plane the zone from a round face's crown is a touch or a crossing
     // edges' crossings (`conicPlane`) each decided a touch at the zone, without D27's band
     // and from different origins: a lying cylinder 1e-5 less three to seven roundings under
     // its top was touched by its surface and crossed by its end arcs 0.0126 apart, and the
-    // section was left open (`loop_not_closed`). One decision (`curve_surface.crown`). At
+    // section was left open (`loop_not_closed`). One decision (`Section.turnSide`). At
     // the zone to rounding (`CROWN_ROUNDINGS` of it) refused `at_tolerance`; a ten-thousandth
     // of it either way decided: under it nothing, over it a section
     var diag = Diagnostics.init(talloc.allocator());
@@ -940,7 +940,7 @@ test "slice: a planar face crossing the plane parallel to it within the angular 
     // extreme where the arc turns too: a sphere's wedge's half disc tilted 1e-3 rad about a
     // line across its bulge, its poles and seam vertex under the plane and the bulge over
     // it beyond the zone, crosses the plane within the angle and was traced (made), where
-    // find ea's rule refuses a face of straight edges so (`Section.curvedSides`). Past the
+    // find ea's rule refuses a face of straight edges so (`Section.steepEnough`). Past the
     // angular tolerance it is traced and made
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
@@ -975,9 +975,9 @@ test "slice: a plate's bottom parallel to the plane within the angle, a notched 
     // Find hp: a plate's bottom 1e-6 rad off the slicing plane, four corners at its low end
     // within the zone of the plane (2.8e-5 under it at a zone of 1e-4) along three edges in
     // the plane and its far end beyond the zone over it. The bottom rises from its edges in
-    // the plane (`edgeInPlane`, find ez's rule), but its trace's piece between the run's two
+    // the plane (`Section.risingEdges`, find ez's rule), but its trace's piece between the run's two
     // ends, not one edge, was kept: 50 long, it cancelled the side's piece and left the
-    // outline open. The piece between a run's ends is the run (`ownEdgeInPlane`). Here a
+    // outline open. The piece between a run's ends is the run (`Section.runs`). Here a
     // plate 100 long with a notch in its low end (a run of five edges in the plane), its
     // bottom tilted `HP_TILTS` about that end, sliced `HP_OVER` zones over it: made, the
     // section holding what the solid holds, turned, mirrored and moved far
@@ -1029,7 +1029,7 @@ test "slice: a groove's walls falling from a ridge on the plane within the zone 
     // lay within the zone of it in 3D: 1.0e-5 from one wall's, 1.05e-5 from the other's,
     // so one wall bounded the section and its other side was lost, the plate's point beside
     // the groove inside the solid and outside the section. A piece between the two ends of
-    // the face's edge on the plane is that edge, by record (`Section.ownEdgeInPlane`)
+    // the face's edge on the plane is that edge, by record (`Section.cutOf`)
     const t = tolerance.Tolerance.fromZone(1e-5);
     var drawn = try helpers.boxAt(t, ED_PLATE[0], ED_PLATE[1]);
     defer drawn.deinit();
@@ -1081,7 +1081,7 @@ test "slice: a plate's top a hair over the plane, under another plate's walls on
     // from the same edges facing up, the lower plate under it: its side holds material
     // too. Decided by its normal's tilt, it took no part, the upper's walls bounded the
     // section across the lower plate, which was lost. A face parallel to the plane bounds
-    // the section by its vertices' sides of the plane (`Section.edgeInPlane`)
+    // the section by its vertices' sides of the plane (`Section.risingEdges`)
     const t = tolerance.Tolerance.fromZone(1e-5);
     var drawn_upper = try helpers.boxAt(t, EE_UPPER[0], EE_UPPER[1]);
     defer drawn_upper.deinit();
@@ -1153,7 +1153,7 @@ test "slice: a plate less a box whose top is turned within the angular tolerance
     // is a sliver just above the plane); the parallel top, rising facing down, took no part,
     // and the side's bound closed the notch out of the plate across the edge. A face
     // parallel to the plane leans as a face rising from the edge facing its way does
-    // (`Section.edgeInPlane`)
+    // (`Section.risingEdges`)
     const t = tolerance.Tolerance.fromZone(1e-5);
     var drawn_plate = try helpers.boxAt(t, EZ_PLATE[0], EZ_PLATE[1]);
     defer drawn_plate.deinit();
@@ -1360,7 +1360,7 @@ test "slice: a sheet's regions touching at a corner just under the plane, an arc
     // another mark on the arc's cylinder and its cap, and the cylinder's sliver between
     // the crossing and the ruling a third bound, the material from the corner to the
     // regions' far sides lost. A curved edge's root in its on-plane end's contact is that
-    // end (`Section.joins`), as a straight edge's is
+    // end (`Section.cutBy`), as a straight edge's is
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var sheet = try test_bodies.ringSheet(talloc.allocator(), tol, &FV_RINGS, &diag);
@@ -1488,7 +1488,7 @@ test "slice: an arc ending off its circle by the corner, the corner past the zon
     // 1.4e-5 over the corner: by the curve's end the arc crossed the plane at the corner,
     // while the corner, off the plane, made its other edge cross 1.4e-5 from it, and the
     // section's outline was left open (`loop_not_closed`). An end is on the plane by its
-    // vertex alone (`Section.sideOf`, `curve_surface.curvePlane`)
+    // vertex alone (`Section.sideOf`, `Section.cutBy`)
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
@@ -1526,7 +1526,7 @@ test "slice: an arc leaving the corner at its crown, the crown within the zone o
     // corner: the crown 8e-6 over the plane was a touch of the arc and of the cylinder it
     // swept, along their edge at the corner, while the corner was off the plane and its
     // other edge crossed it 1.1e-5 from it, and the outline was left open. The corner's
-    // verdict overrules the touch at its end (`curve_surface.crownBeside`): the arc and
+    // verdict overrules the touch at its end (`Section.cutBy`): the arc and
     // the cylinder cross the plane where they do, 5.7e-3 from the corner (Leo, 2026-12-11)
     talloc.begin();
     defer talloc.end();
@@ -1560,7 +1560,7 @@ test "slice: the family about an arc leaving the corner at its crown, alone or t
 test "slice: an arc leaving the corner at its crown, the corner within the zone of the plane and the crown past it, closes its outline, turned, mirrored and moved far (find le's review)" {
     // The corner 6e-6 inside the arc's circle on the plane 5e-6 under it, the crown 1.1e-5
     // over it: the arc and the cylinder it swept cross the plane 6.6e-3 from the corner,
-    // the corner on the plane besides (`curve_surface.crownBeside`; that crossing itself is
+    // the corner on the plane besides (`Section.cutBy`; that crossing itself is
     // `curve_surface_test`'s)
     talloc.begin();
     defer talloc.end();
@@ -1688,7 +1688,7 @@ test "slice: a face whose trace is a whole circle, with no mark or one, is cut i
     // decided at its own middle, a quarter turn from where the face's direction was taken,
     // the dot product a rounding, and the halves ran against each other: a sphere turned
     // 0.4, 0.5, 1 or 2 rad about x, sliced at ±4.9, was refused `loop_not_closed`. One way
-    // for the whole piece (`Section.forward`)
+    // for the whole piece (`Section.circleChain`)
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var ball = try primitives.sphere(talloc.allocator(), tol, WHOLE_RADIUS, &diag);
@@ -1940,7 +1940,7 @@ test "slice: a plate's bottom on one side of the plane, its front edge and a hol
     // outline was left open by 99. A planar face is traced only where its boundary crosses
     // the plane (`Section.face`). Here the bottom turned 1e-4 to 0.05 rad, the hole 2e-4
     // behind the front (before, left open: `loop_not_closed`), and past the angular
-    // tolerance its edges on the plane bound by its vertices (`Section.polygonBound`);
+    // tolerance its edges on the plane bound by its vertices (`Section.risingEdges`);
     // flipped over, a top rising from them. The section is the plate less the hole, 1/cos
     // wide, to the strip the zone over the slope's sine the front's vertices move it
     var diag = Diagnostics.init(talloc.allocator());
@@ -1973,12 +1973,12 @@ test "slice: a plate's bottom past the angular tolerance falling from its edges 
     // turned 0.02 rad about that edge (past the angular tolerance, 1 − cos 2e-4 against
     // 1e-4), sliced 5e-6 under the edge. The front edge, 5e-6 over the plane, and the hole's
     // corners, 1e-6 over it and 7e-6 under it, lie on it by the zone; the bottom's back,
-    // 0.02 under, under it. By its slope (`steepBound`) the bottom rose from the hole's
+    // 0.02 under, under it. By its slope the bottom rose from the hole's
     // front floor edge toward the front, within the zone of the plane all the way, and its
     // bound cancelled the hole's front wall's: the outline was left open by 2 (by 6 before
     // find it's rule). Its zone over the slope's sine, 5e-4, spans the hole's floor: there
     // the slope says nothing (OCCT's near-parallel planes widen the tolerance to tol/sin a
-    // for the same reason). The face's side is its vertices' (`Section.polygonBound`), on
+    // for the same reason). The face's side is its vertices' (`Section.risingEdges`), on
     // and under: it falls from every edge on the plane, and the section is the plate less
     // the hole
     var diag = Diagnostics.init(talloc.allocator());
@@ -2124,4 +2124,341 @@ test "slice: an edge's crossing of the plane is the same to the last bit whichev
         defer talloc.allocator().free(got);
         try testing.expectEqualSlices(Vec3, want, got);
     }
+}
+
+/// Find lk's family: planes within a few zones of a curve's crown and of the corners beside
+/// it. The radii, the arc's two ends in reaches of the crown (`√(2·r·zone)` along it, where
+/// the arc is the zone under it), how far outside the circle the first corner is, the
+/// plane's height over the crown of an arc bulging up (under it of one bulging down), and
+/// the moves each case takes one after another.
+const LK_RADII = [_]f64{ 0.05, 2, 100, 1e4 };
+const LK_ARCS = [_][2]f64{ .{ -1.2, 6 }, .{ -0.9, 6 }, .{ -1e-6, 6 }, .{ 0, 1.7 }, .{ 0.5, 6 }, .{ -0.95, 0.95 }, .{ -1.3, 1.1 } };
+const LK_OFFS = [_]f64{ 0, -6e-6, 3e-6 };
+const LK_PLANES = [_]f64{ -3e-5, -1.35e-5, -1.1e-5, -8e-6, 5e-6, 1.2e-5 };
+const LK_MOVES = [_]Vec3{ .{ 0, 0, 0 }, .{ 3e5, -3e5, 0 } };
+/// How far a section's area may lie from its bounds, per unit of depth: its four corners
+/// each welded within the zone.
+const LK_WELD: f64 = 4 * 1e-5;
+/// How near its exact width a section comes where no corner and no crown is within the zone
+/// of the plane: the rounding of a height 3e5 out over the slope beside a crown.
+const LK_EXACT: f64 = 1e-5;
+/// The turned solids' profile: how far its crown lies from the axis, and the part of a turn.
+const LK_MAJOR: f64 = 5;
+const LK_TURN: f64 = 1.5;
+
+/// A sheet's top bounded by one arc of radius `r`, its crown at the origin, from `from` to
+/// `to` along it from the crown, to the left; the first corner `off` outside the circle. Its
+/// widths are worked out from the circle alone.
+const LkTop = struct {
+    r: f64,
+    from: f64,
+    to: f64,
+    off: f64 = 0,
+    /// Bulging up, the sheet under its crown; else down, the sheet under a hollow.
+    convex: bool = true,
+
+    /// How far the arc is from its crown's height `past` along it.
+    fn drop(self: LkTop, past: f64) f64 {
+        const s = @sin(past / self.r / 2);
+        return 2 * self.r * s * s;
+    }
+
+    fn corner(self: LkTop, past: f64, off: f64) Vec2 {
+        const way: f64 = if (self.convex) -1 else 1;
+        return .{ -(self.r - way * off) * @sin(past / self.r), way * self.drop(past) + off * @cos(past / self.r) };
+    }
+
+    fn sheet(self: LkTop) !Body {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const a = self.corner(self.from, self.off);
+        const b = self.corner(self.to, 0);
+        const outline = [_]primitives.OutlineEdge{
+            .{ .a = a, .b = b, .arc = .{ .c = .{ 0, if (self.convex) -self.r else self.r }, .r = self.r, .ccw = self.convex } },
+            .{ .a = b, .b = .{ b[0], -1 } },
+            .{ .a = .{ b[0], -1 }, .b = .{ a[0], -1 } },
+            .{ .a = .{ a[0], -1 }, .b = a },
+        };
+        return primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+    }
+
+    /// `∫ (x + at) dx` over where the top is over height `h` (`at` 0 and `moment` false: its
+    /// width), the arc's chord at that height cut to its ends.
+    fn over(self: LkTop, h: f64, moment: bool) f64 {
+        const lo = -self.r * @sin(self.to / self.r);
+        const hi = -self.r * @sin(self.from / self.r);
+        const deep = if (self.convex) -h else h;
+        const chord = if (deep <= 0) 0 else @sqrt(deep * (2 * self.r - deep));
+        const l = std.math.clamp(-chord, lo, hi);
+        const g = std.math.clamp(chord, lo, hi);
+        const all = part(lo, hi, moment);
+        // Where nothing of the arc is as deep, a hollow's top is over the plane throughout
+        if (self.convex) return if (deep <= 0) 0 else part(l, g, moment);
+        return if (deep <= 0) all else all - part(l, g, moment);
+    }
+
+    fn part(a: f64, b: f64, moment: bool) f64 {
+        return if (moment) (b - a) * ((a + b) / 2 + LK_MAJOR) else b - a;
+    }
+
+    /// Whether a corner or the crown is within the zone of height `h`, or beside it to
+    /// rounding.
+    fn near(self: LkTop, h: f64) bool {
+        const reach = 1.001 * tol.zone;
+        if (@abs(self.corner(self.from, self.off)[1] - h) <= reach or @abs(self.corner(self.to, 0)[1] - h) <= reach) return true;
+        return self.from < 0 and self.to > 0 and @abs(h) <= reach;
+    }
+
+    /// `got`, the section of this top's solid at `h` (its depth 1, or turned about an axis
+    /// `LK_MAJOR` from the crown by `angle`), is the solid's within the zone in height: no
+    /// less than the exact section the zone higher and no more than the one the zone lower,
+    /// the corner's offset added; and the exact one where nothing is within the zone.
+    fn expect(self: LkTop, got: f64, h: f64, angle: ?f64) !void {
+        const moment = angle != null;
+        const by = angle orelse 1;
+        const reach: f64 = if (moment) LK_MAJOR + 1 else 1;
+        const slack = tol.zone + @abs(self.off);
+        errdefer std.debug.print("area {e}, exact {e}, the zone higher {e} and lower {e}\n", .{ got, by * self.over(h, moment), by * self.over(h + slack, moment), by * self.over(h - slack, moment) });
+        try testing.expect(got >= by * (self.over(h + slack, moment) - LK_WELD * reach));
+        try testing.expect(got <= by * (self.over(h - slack, moment) + LK_WELD * reach));
+        // A corner off the circle ends its edges there, and the arc on the circle
+        if (self.off == 0 and !self.near(h)) try testing.expectApproxEqAbs(by * self.over(h, moment), got, LK_EXACT * by * reach);
+    }
+};
+
+/// The area of `solid`, its sheet's y stood up, moved by `move` and turned over or not,
+/// sliced at the sheet's height `h`.
+fn lkArea(solid: *const Body, move: Affine, over: bool, h: f64) !f64 {
+    var place = move;
+    if (over) place = place.compose(&Affine.mirror(vec.Z3));
+    place = place.compose(&Affine.rotate(vec.X3, PI / 2.0));
+    var moved = try turned(solid, place);
+    defer moved.deinit();
+    var cut = try sliced(&moved, place.point(.{ 0, h, 0 })[2]);
+    defer cut.deinit();
+    return areaOf(&cut);
+}
+
+/// The family's arc of radius `r`, ends in reaches.
+fn lkTop(r: f64, ends: [2]f64, off: f64, convex: bool) LkTop {
+    const reach = @sqrt(2 * r * tol.zone);
+    return .{ .r = r, .from = ends[0] * reach, .to = ends[1] * reach, .off = off, .convex = convex };
+}
+
+test "slice: the family about lk, planes beside the crown of an arc bulging up or down and its corners, over and under the solid, turned, mirrored and far: closed, within the zone in height of the exact section" {
+    // Each face decided again where its edges cross the plane and which side of it a crown
+    // lies, the arc by its circle's scale, the cylinder by its own, a piece by a point of it:
+    // the outline was left open, or the strip lost. One cut an edge, read by both faces, and
+    // the pieces the chain between them (`Section.cutOf`, `Section.crossing`)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var case: usize = 0;
+    for (LK_RADII) |r| for (LK_ARCS) |ends| for (LK_OFFS) |off| for ([_]bool{ true, false }) |convex| {
+        const top = lkTop(r, ends, off, convex);
+        var sheet = try top.sheet();
+        defer sheet.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, 1 }, .{}, &diag);
+        defer solid.deinit();
+        for (LK_PLANES) |under| for ([_]bool{ false, true }) |over| {
+            const h = if (convex) under else -under;
+            case += 1;
+            const move = placement(case % 4, case % 3 == 0, LK_MOVES[case % LK_MOVES.len]);
+            errdefer std.debug.print("radius {d}, ends {any} reaches, corner {e} outside, convex {}, plane {e}, over {}, case {d}\n", .{ r, ends, off, convex, h, over, case });
+            try top.expect(try lkArea(&solid, move, over, h), h, null);
+        };
+    };
+}
+
+test "slice: the family about lk turned about an axis, whole and in part: a torus's crown and its profile's corner beside the plane, the ring no more than the zone in height off" {
+    // A torus asked its crown with no word of its vertices while its profile's arc had
+    // them: its section came out the whole disc, 78.5 for 6.4e-2 of ring, nothing said
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var case: usize = 0;
+    for ([_]f64{ 0.05, 2, 100 }) |r| for (LK_ARCS) |ends| for ([_]bool{ true, false }) |convex| {
+        const top = lkTop(r, ends, if (case % 2 == 0) 0 else -6e-6, convex);
+        var sheet = try top.sheet();
+        defer sheet.deinit();
+        for ([_]f64{ LK_TURN, 2 * PI }) |angle| {
+            var solid = try sweep.revolve(talloc.allocator(), &sheet, .{ -LK_MAJOR, 0, 0 }, vec.Y3, angle, .{}, &diag);
+            defer solid.deinit();
+            for (LK_PLANES) |under| {
+                const h = if (convex) under else -under;
+                case += 1;
+                errdefer std.debug.print("radius {d}, ends {any} reaches, convex {}, turned {d}, plane {e}, case {d}\n", .{ r, ends, convex, angle, h, case });
+                try top.expect(try lkArea(&solid, placement(case % 4, case % 3 == 0, LK_MOVES[case % LK_MOVES.len]), case % 2 == 0, h), h, angle);
+            }
+        }
+    };
+}
+
+test "slice: a crown past the zone over the plane is kept at its whole width, one within it is a touch, at every radius (lk's thin strip)" {
+    // The strip under a crown `d` over the plane is `2√(2·r·d)` wide: 0.9 for a circle of
+    // radius 1e4 at the zone. It is dropped to the zone in height and no farther: a first
+    // fix gave the crown the side of a corner beside it and lost one 2.87e-5 high and 1.2
+    // wide
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (LK_RADII) |r| for ([_][2]f64{ .{ -6, 6 }, .{ -0.99, 6 } }) |ends| {
+        const top = lkTop(r, ends, 0, true);
+        var sheet = try top.sheet();
+        defer sheet.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, 1 }, .{}, &diag);
+        defer solid.deinit();
+        for ([_]f64{ 0.9, 0.99, 1.01, 1.1, 2.87 }) |zones| {
+            const h = -zones * tol.zone;
+            errdefer std.debug.print("radius {d}, ends {any} reaches, the crown {d} zones over the plane\n", .{ r, ends, zones });
+            const got = try lkArea(&solid, Affine.identity, false, h);
+            if (zones < 1) {
+                try testing.expectEqual(@as(f64, 0), got);
+            } else if (ends[0] == -6 or zones > 2) {
+                try testing.expectApproxEqAbs(top.over(h, false), got, LK_EXACT);
+            } else {
+                // The corner within the zone of the plane, the strip from it
+                try testing.expect(got >= top.over(h, false) - LK_EXACT);
+            }
+        }
+    };
+}
+
+test "slice: a short arc standing on the plane, all of it within the zone, bounds the section straight, never by its circle; a round face no taller than the zone with its corners either side of it is cut (lk's review)" {
+    // Drawn as an arc of the plane, the arc 0.3 wide at the crown of a circle of radius 1e4
+    // gave 3.14e8 for 0.3, 3e5 out. The round face no taller than the zone was passed over,
+    // a corner of it on the plane and one under it
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for ([_]f64{ 2, 100, 1e4 }) |r| for ([_]struct { ends: [2]f64, h: f64, under: f64, over: f64 }{
+        // All on the plane: the solid under it nothing, the one over it the whole width
+        .{ .ends = .{ 0, 0.67 }, .h = -2e-6, .under = 0, .over = 1 },
+        .{ .ends = .{ -0.67, 0.67 }, .h = -2e-6, .under = 0, .over = 1 },
+        .{ .ends = .{ 0.72, 1.38 }, .h = -1.105e-5, .under = 0, .over = 1 },
+        // Its corners on the plane and its crown past the zone over it, and its first corner
+        // over the plane by 1.2 zones
+        .{ .ends = .{ -0.89, 0.89 }, .h = -1.5e-5, .under = 1, .over = 1 },
+        .{ .ends = .{ 0, 0.67 }, .h = -1.2e-5, .under = 1, .over = 1 },
+    }) |case| for (LK_MOVES) |shift| {
+        errdefer std.debug.print("radius {d}, ends {any} reaches, plane {e}, shift {any}\n", .{ r, case.ends, case.h, shift });
+        const top = lkTop(r, case.ends, 0, true);
+        var sheet = try top.sheet();
+        defer sheet.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, 1 }, .{}, &diag);
+        defer solid.deinit();
+        const width = top.r * (@sin(top.to / top.r) - @sin(top.from / top.r));
+        try testing.expectApproxEqAbs(case.under * width, try lkArea(&solid, Affine.translate(shift), false, case.h), LK_EXACT);
+        try testing.expectApproxEqAbs(case.over * width, try lkArea(&solid, Affine.translate(shift), true, case.h), LK_EXACT);
+    };
+}
+
+/// The poles of the wedges of a ball sliced beside its highest point: how far the pole is
+/// from it, in reaches, and how high it is over the plane; and the wedges' angles, one a hair
+/// over the half turn, its second round face 5e-6 across at the plane.
+const LK_POLES = [_]f64{ 0, 0.5, 0.8, 1.2 };
+const LK_CROWNS = [_]f64{ 5e-6, 1.2e-5, 1.5e-5, 3e-5 };
+const LK_WEDGES = [_]f64{ 1.5, PI + 3e-3, 4.5 };
+/// How many strips a wedge's disc is measured in, and how far that comes from its area.
+const LK_STRIPS = 2000;
+const LK_STRIPS_CLOSE: f64 = 2e-3;
+
+/// The area of the disc of radius `rho` where both of `n·p ≥ d` hold, or either.
+fn lkDisc(rho: f64, n: [2]Vec2, d: [2]f64, both: bool) f64 {
+    var sum: f64 = 0;
+    for (0..LK_STRIPS) |k| {
+        const t = -PI / 2.0 + PI * (@as(f64, @floatFromInt(k)) + 0.5) / LK_STRIPS;
+        const y = rho * @cos(t);
+        // The strip at x, from −y to y, cut by each side
+        var ends: [2][2]f64 = undefined;
+        for (n, d, &ends) |side, least, *e| {
+            const rest = least - side[0] * rho * @sin(t);
+            e.* = .{ -y, y };
+            if (side[1] > 0) e[0] = std.math.clamp(rest / side[1], -y, y) else if (side[1] < 0) e[1] = std.math.clamp(rest / side[1], -y, y) else if (rest > 0) e[0] = y;
+        }
+        const shared = @max(0, @min(ends[0][1], ends[1][1]) - @max(ends[0][0], ends[1][0]));
+        sum += y * if (both) shared else ends[0][1] - ends[0][0] + ends[1][1] - ends[1][0] - shared;
+    }
+    return sum * PI / LK_STRIPS;
+}
+
+test "slice: a wedge of a ball, its pole beside the ball's highest point and the plane within a few zones of both, holds the wedge's own sector, turned and far (find lk)" {
+    // The ball asked its crown with no word of the pole, on the plane beside it: the arcs of
+    // the wedge's walls ended at the pole and the ball's circle did not
+    // (`vertex_off_curve`), or the whole disc was filled
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for ([_]f64{ 0.05, 2, 1e4 }) |r| {
+        const outline = [_]primitives.OutlineEdge{
+            .{ .a = .{ 0, -r }, .b = .{ 0, r }, .arc = .{ .c = .{ 0, 0 }, .r = r, .ccw = true } },
+            .{ .a = .{ 0, r }, .b = .{ 0, -r } },
+        };
+        var half = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+        defer half.deinit();
+        for (LK_WEDGES) |angle| {
+            var wedge = try sweep.revolve(talloc.allocator(), &half, vec.ZERO3, vec.Y3, angle, .{}, &diag);
+            defer wedge.deinit();
+            for (LK_POLES, 0..) |pole, i| for (LK_CROWNS, 0..) |crown, j| for (0..4) |turn| {
+                const lean = pole * @sqrt(2 * tol.zone / r);
+                const spin = 0.4 + @as(f64, @floatFromInt(turn)) * PI / 2.0;
+                const turned_by = Affine.rotate(vec.X3, lean).compose(&Affine.rotate(vec.Z3, spin)).compose(&Affine.rotate(vec.X3, PI / 2.0));
+                errdefer std.debug.print("radius {d}, wedge {d}, pole {d} reaches off, crown {e} over, spun {d}\n", .{ r, angle, pole, crown, spin });
+                var moved = try turned(&wedge, Affine.translate(LK_MOVES[(i + j + turn) % LK_MOVES.len]).compose(&turned_by));
+                defer moved.deinit();
+                var cut = try sliced(&moved, r - crown);
+                defer cut.deinit();
+                // The wedge's walls hold its axis: its first wall's inward side and its last's
+                const walls = [2]Vec3{ turned_by.vector(.{ 0, 0, -1 }), turned_by.vector(.{ @sin(angle), 0, @cos(angle) }) };
+                var areas: [2]f64 = undefined;
+                for ([_]f64{ tol.zone, -tol.zone }, &areas) |up, *area| {
+                    const deep = @max(crown - up, 0);
+                    const h = r - deep;
+                    area.* = lkDisc(@sqrt(deep * (2 * r - deep)), .{ .{ walls[0][0], walls[0][1] }, .{ walls[1][0], walls[1][1] } }, .{ -walls[0][2] * h, -walls[1][2] * h }, angle <= PI);
+                }
+                const rho = @sqrt(2 * r * (crown + tol.zone));
+                const slack = LK_WELD * rho + LK_STRIPS_CLOSE * areas[1];
+                const got = try areaOf(&cut);
+                errdefer std.debug.print("area {e}, between {e} and {e}\n", .{ got, areas[0], areas[1] });
+                try testing.expect(got >= areas[0] - slack and got <= areas[1] + slack);
+            };
+        }
+    }
+}
+
+test "slice: a round face tilted within the zone, a corner beside its crown on the plane at one end and over it at the other, is cut from the one to where the other end's arc comes down (find lk)" {
+    // The generator through the corners crosses the plane at the end on it, and its normal
+    // beside the crown says neither side of it: taken for the other of the cylinder's two
+    // lines, neither line had as many starts as ends (`Section.settleRulings`)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const tilt = 3e-6;
+    for (LK_RADII) |r| for ([_]f64{ -0.1, 0.1 }) |from| {
+        errdefer std.debug.print("radius {d}, the corner {d} reaches past the crown\n", .{ r, from });
+        const top = lkTop(r, .{ from, 6 }, 0, true);
+        var sheet = try top.sheet();
+        defer sheet.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, 1 }, .{}, &diag);
+        defer solid.deinit();
+        var tilted = try turned(&solid, Affine.rotate(vec.X3, tilt));
+        defer tilted.deinit();
+        // The corner 0.85 zones over the plane at one end and 1.15 at the other
+        const h = -top.drop(top.from) - tol.zone;
+        const got = lkArea(&tilted, Affine.identity, false, h - tilt / 2.0) catch |err| {
+            // The crown between them is over the plane at one end alone, with both of its
+            // sides: crossed along part of its length
+            try testing.expect(from < 0);
+            try testing.expectEqual(error.Degenerate, err);
+            continue;
+        };
+        const slack = tol.zone + tilt;
+        try testing.expect(got >= top.over(h + slack, false) - LK_WELD and got <= top.over(h - slack, false) + LK_WELD);
+    };
 }
