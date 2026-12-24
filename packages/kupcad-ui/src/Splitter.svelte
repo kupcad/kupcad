@@ -88,8 +88,7 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (a focusable separator is ARIA's splitter, a widget) -->
 <div
-  class="kc-splitter {between}"
-  class:dragging={drag !== null}
+  class={['kc-splitter', between, { dragging: drag !== null }]}
   role="separator"
   tabindex="0"
   aria-label={label}

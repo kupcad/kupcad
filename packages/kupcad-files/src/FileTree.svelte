@@ -278,8 +278,7 @@
   </div>
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions: its rows are the buttons the keys move between, and their menu is the keys' too -->
   <ul
-    class="tree"
-    class:dropping={dropping !== null && dropping === root}
+    class={['tree', { dropping: dropping !== null && dropping === root }]}
     bind:this={list}
     onkeydown={keydown}
     oncontextmenu={(event) => menu(event, null)}
@@ -291,14 +290,13 @@
       {:else}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions: a row's menu is its keys' too -->
         <li
-          class={entry.kind}
-          class:dropping={entry.kind === 'folder' && entry.path === dropping}
+          class={[entry.kind, { dropping: entry.kind === 'folder' && entry.path === dropping }]}
           data-path={entry.path}
           style:padding-left="{entry.depth * 12 + 8}px"
           oncontextmenu={(event) => menu(event, entry)}
         >
           {#if entry.kind === 'folder'}
-            {@const open = !collapsed.has(entry.path)}
+            {const open = $derived(!collapsed.has(entry.path))}
             <button
               type="button"
               data-path={entry.path}
@@ -313,7 +311,7 @@
             <button
               type="button"
               data-path={entry.path}
-              class:selected={entry.path === selected}
+              class={{ selected: entry.path === selected }}
               aria-current={entry.path === selected ? 'true' : undefined}
               aria-label={unsaved.has(entry.path) ? `${entry.name}, unsaved` : entry.name}
               title={entry.path}

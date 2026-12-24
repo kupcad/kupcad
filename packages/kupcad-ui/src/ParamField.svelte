@@ -123,9 +123,9 @@
   /** @type {PathStep[]} */ path,
   /** @type {{ id?: string, 'aria-label'?: string }} */ named,
 )}
-  {@const kind = controlOf(rule)}
-  {@const chosen = (rule.in ?? []).findIndex((choice) => String(choice) === String(shown))}
-  {@const give = (/** @type {Value} */ input) => commit(withPart(value, path, input))}
+  {const kind = $derived(controlOf(rule))}
+  {const chosen = $derived((rule.in ?? []).findIndex((choice) => String(choice) === String(shown)))}
+  {const give = (/** @type {Value} */ input) => commit(withPart(value, path, input))}
   {#if kind === 'slider'}
     <input
       class="kc-range"
@@ -197,9 +197,9 @@
 )}
   <div class="parts">
     {#each partsOf(rule) as part (part.step)}
-      {@const at = [...path, part.step]}
+      {const at = $derived([...path, part.step])}
       <!-- Of a separator the field's own ids don't have: a field may be named `label` -->
-      {@const partId = `${id}/${at.join('/')}`}
+      {const partId = $derived(`${id}/${at.join('/')}`)}
       <div class="part">
         <label for={partId}>{part.label}</label>
         <div class="control">
@@ -210,7 +210,7 @@
   </div>
 {/snippet}
 
-<div class="field" class:overridden>
+<div class={['field', { overridden }]}>
   <div class="head">
     <!-- The name the script reads it by, where the title hides it -->
     <label
