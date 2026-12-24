@@ -26,6 +26,7 @@ const Interner = @import("../spatial/intern.zig").Interner;
 const Geometry = @import("../geometry/arena.zig").Geometry;
 const Affine = @import("../math/mat.zig").Affine;
 const check = @import("../topology/check.zig");
+const ray_crossing = @import("../math/ray_crossing.zig");
 const test_helpers = @import("../test_helpers.zig");
 const areaOf = test_helpers.areaOf;
 const Vec2 = vec.Vec2;
@@ -68,6 +69,16 @@ const LH_SHORT_REACHES = [_]f64{ 0.01910597070901022, 0.5 };
 const LH_VERTEX_TURNS: usize = 8;
 const LH_VERTEX_TURN: f64 = 0.7;
 const LH_VERTEX_HEIGHT: f64 = 2;
+/// The caps on a box's top turned by quarters: their radii and half widths, how far the
+/// box goes past the cap's end (short of it, the box's side cuts the arc under the zone
+/// off its chord, near it, or well over), and the placements' offsets.
+const LN_RADII = [_]f64{ 8576.35816322898, 1e5, 1e6 };
+const LN_HALVES = [_]f64{ 1.083064150935577, 3, 10 };
+const LN_OVERHANGS = [_]f64{ -0.5, -0.05, -0.02, -0.002, 0, 0.002, 0.05, 1.5 };
+const LN_AT = [_]Vec2{ .{ 0, 0 }, .{ 3, -7 }, .{ -40.1, 13.7 } };
+/// How far the box goes past the cap's other end, and its height.
+const LN_PAST: f64 = 2.7265873983008213;
+const LN_DEEP: f64 = 1.6837887575874917;
 /// Where the small shapes of the guard's one rule stand: each coordinate within it, the
 /// distance from the origin past it.
 const LH_CORNER: Vec2 = .{ 8e6, 8e6 };
@@ -78,11 +89,11 @@ const LH_BOX_AT: Vec2 = .{ 3, 10 };
 const LH_BOX_W: f64 = 0.2;
 const LH_BOX_H: f64 = 1;
 
-const LhFrame = struct { turn: f64, mirrored: bool };
+const LhFrame = struct { turn: f64, mirrored: bool, at: Vec2 = .{ 0, 0 } };
 
 fn lhPlace(frame: LhFrame, p: Vec2) Vec2 {
     const x = if (frame.mirrored) -p[0] else p[0];
-    return .{ @cos(frame.turn) * x - @sin(frame.turn) * p[1], @sin(frame.turn) * x + @cos(frame.turn) * p[1] };
+    return .{ frame.at[0] + @cos(frame.turn) * x - @sin(frame.turn) * p[1], frame.at[1] + @sin(frame.turn) * x + @cos(frame.turn) * p[1] };
 }
 
 fn lhCap(r: f64, frame: LhFrame, diag: *Diagnostics) !Body {
@@ -387,6 +398,101 @@ test "order about a vertex: curves leaving the opposite ways along one line are 
         try overlay.sortAbout(testing.allocator, v, &ls, &order);
         try testing.expectEqual([ls.len]u32{ 0, 2, 5, 3, 1, 4 }, order);
     }
+}
+
+/// The height over its chord, at `x` from the chord's middle, of the arc of radius `r` over
+/// a chord of half width `half`.
+fn lnHeight(r: f64, half: f64, x: f64) f64 {
+    return (half - x) * (half + x) / (@sqrt(r * r - x * x) + @sqrt(r * r - half * half));
+}
+
+/// The area between the chord of a cap of radius `r` and half width `half`, centred on
+/// x = 0, and its arc from x = `from` to `to`: the trapezium of the arc's heights there and
+/// the segment past it.
+fn lnUnder(r: f64, half: f64, from: f64, to: f64) f64 {
+    if (to <= from) return 0;
+    const swept = std.math.asin(to / r) - std.math.asin(from / r);
+    return (lnHeight(r, half, from) + lnHeight(r, half, to)) / 2 * (to - from) + r * r / 2 * curves.segmentTerm(swept);
+}
+
+test "sketch booleans: a shallow cap on a box's top, turned by quarters whose computed sines leave the top level to a rounding, joins it, bites it and meets it with exact areas (find ln)" {
+    // The box ending short of the cap leaves the cap's tip past it, one piece with its
+    // chord; a hole's ray from the tip met the arc, whose welded end is off its circle,
+    // on the circle west of the tip
+    talloc.begin();
+    defer talloc.end();
+    var failed: usize = 0;
+    for (LN_RADII) |r| for (LN_HALVES) |half| for (LN_OVERHANGS) |over| for (LN_AT) |at| for ([_]bool{ false, true }) |up| for ([_]bool{ false, true }) |mirrored| for (0..5) |quarter| {
+        const frame: LhFrame = .{ .turn = @as(f64, @floatFromInt(quarter)) * std.math.pi / 2.0, .mirrored = mirrored, .at = at };
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const right = half + over;
+        var box = try lhBoxOf(.{ -half - LN_PAST, -LN_DEEP }, right + half + LN_PAST, LN_DEEP, frame, &diag);
+        defer box.deinit();
+        // A cap no higher than the least feature is refused, and is no case here
+        if (lhSagitta(r, half) <= tol.xsect) continue;
+        var cap = try lhCapOn(r, half, .{ .chord = 0, .up = up }, frame, &diag);
+        defer cap.deinit();
+        const area_box = (right + half + LN_PAST) * LN_DEEP;
+        const area_cap = lnUnder(r, half, -half, half);
+        const both = if (up) 0 else lnUnder(r, half, -half, @min(right, half));
+        const cases = [_]struct { op: boolean.Op, a: *const Body, b: *const Body, want: f64 }{
+            .{ .op = .@"union", .a = &box, .b = &cap, .want = area_box + area_cap - both },
+            .{ .op = .@"union", .a = &cap, .b = &box, .want = area_box + area_cap - both },
+            .{ .op = .difference, .a = &box, .b = &cap, .want = area_box - both },
+            .{ .op = .difference, .a = &cap, .b = &box, .want = area_cap - both },
+            .{ .op = .intersection, .a = &box, .b = &cap, .want = both },
+        };
+        for (cases) |case| {
+            var made = boolean.boolean(talloc.allocator(), &.{ case.a, case.b }, case.op, .{}, &diag) catch |e| {
+                if (e == error.OutOfMemory) return e;
+                // The box's side cut within the least feature's length of its corner: too
+                // short an edge, refused in every frame alike
+                const rise = lnHeight(r, half, right);
+                if (case.op != .@"union" and !up and right < half and rise > tol.zone and rise <= tol.xsect and diag.first().?.code == .edge_too_short) {
+                    diag.clear();
+                    continue;
+                }
+                std.debug.print("{s} r {d} half {d} over {d} up {} {any}: {s} {s}\n", .{ @tagName(case.op), r, half, over, up, frame, @errorName(e), @tagName(diag.first().?.code) });
+                diag.clear();
+                failed += 1;
+                continue;
+            };
+            defer made.deinit();
+            const got = if (made.isEmpty()) 0 else try areaOf(&made);
+            // The tip within the zone of its chord is left out: the zone along the cap
+            if (!try lhChecked(&made) or @abs(got - case.want) > tol.zone * 2 * half) {
+                std.debug.print("{s} r {d} half {d} over {d} up {} {any}: {d} for {d}\n", .{ @tagName(case.op), r, half, over, up, frame, got, case.want });
+                failed += 1;
+            }
+        }
+    };
+    try testing.expectEqual(0, failed);
+}
+
+test "nesting: a ray level with an arc's end that stands off its circle meets the arc at that end, never on the circle past it (find ln)" {
+    // A box's side meets a cap's arc 6e-6 off the chord's line, welded to the box's corner
+    // on the line: the arc from the corner, 0.05 along the chord, to the chord's other end.
+    // On its circle it would cross the line at the chord's first end
+    const r: f64 = 8576.35816322898;
+    const half: f64 = 1.083064150935577;
+    const short: f64 = 1.033064150935577;
+    const depth = @sqrt((r - half) * (r + half));
+    for ([_]f64{ 6e-18, 1e-12 }) |hair| for ([_]f64{ 1, -1 }) |east| for ([_]f64{ 1, -1 }) |up| for ([_]bool{ false, true }) |back| {
+        const corner: Vec2 = .{ short * east, 0 };
+        const far: Vec2 = .{ -half * east, 0 };
+        const arc: overlay.Arc = .{ .c = .{ 0, -depth * up }, .r = r, .ccw = ((east > 0) == (up > 0)) != back };
+        const a = if (back) far else corner;
+        const b = if (back) corner else far;
+        // A hair to the side the arc bows to: both ends met, or neither, from past them
+        // either way, and one from between them; the containment queries' count, by the
+        // arc's radii to its ends, alike
+        for ([_]f64{ -5, -1.09, 1.04, 1.08, 5, -1.08, 0, 1.03 }, 0..) |x, i| {
+            const p: Vec2 = .{ x * east, hair * up };
+            try testing.expectEqual(i >= 5, overlay.arcCrossings(a, b, arc, p));
+            try testing.expectEqual(i >= 5, ray_crossing.arc(a, b, arc.c, arc.r, arc.ccw, p));
+        }
+    };
 }
 
 /// A curve leaving (0, 0) along the x axis, east or west, rising by `bend·x²/2` to nothing

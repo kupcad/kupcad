@@ -1370,7 +1370,12 @@ ray crosses, by its point and its place in the order about the vertex (`weldedEn
 lowest points, welded 4.4e-16 off the smaller's, which was stored a rounding below the
 larger's; a ray a rounding above the vertex took the smaller circle's crossing for the
 nearer by the circles exactly, and one at the vertex's height crossed the smaller's top
-8.9e-16 above it, and an island beside them was nested inside the larger circle).
+8.9e-16 above it, and an island beside them was nested inside the larger circle). An arc's
+piece crosses the ray between its ends: where its stored circle crosses past one, a welded
+end off the circle where that runs nearly level, the crossing is the end (`pieceCrossing`,
+find ln, 2026-12-24: a cap's end 6e-6 off its circle, sloping 1.3e-4, crossed 0.05 west of
+itself, past the vertex a ray level with it to 6e-18 left from, and a union was empty at
+one half turn).
 The nearest is the hit no other is nearer than, read against every hit after the fold
 (`nearestOf`); where none is, the two orders (about a shared vertex, by the exact
 crossings) disagree around a cycle of hits, and the ray is refused `at_tolerance` (D27),
@@ -1379,7 +1384,9 @@ kept was whichever the fold met last, the input's order (2026-12-15, the 2D chai
 jz: grown 2e-5 round, an arc's end welded 9.3e-6 off its circle at a cluster of three
 vertices 1.1e-5 across; a hole's ray 5.9e-6 below that end crossed the arc 1.9e-11 west
 of a line two vertices along by the circle and east of the line between by the end they
-share, and the hole was nested as stored and left outside every face reordered).
+share, and the hole was nested as stored and left outside every face reordered; the arc
+has met the ray at its end since ln, and jz's hits have an order: refused `edge_too_short`
+in every frame, where 3 of 15 were `at_tolerance`).
 `orient2d`, which tells an arc's turn, is exact for every finite input: where its products
 or their tails near the underflow it computes in integers (2026-11-22, db: an arc from a
 circle's highest point to the least double east of its lowest point, whose turn's two

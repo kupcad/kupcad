@@ -3718,13 +3718,16 @@ const ArcPieces = struct {
 
 /// Whether the ray from `p` to +x crosses the arc an odd number of times: each y-monotone
 /// piece counted on the half-open rule as a straight edge would be, the piece's x at the
-/// height against `p`'s by the exact predicate (`p` as a circle of no radius).
+/// height (`pieceCrossing`) against `p`'s by the exact predicate.
 pub fn arcCrossings(a: Vec2, b: Vec2, arc: Arc, p: Vec2) bool {
     var pieces = ArcPieces.init(a, b, arc);
     var odd = false;
     while (pieces.next()) |piece| {
         if ((piece.y0 > p[1]) == (piece.y1 > p[1])) continue;
-        if (predicates.compareArcX(arc.c, arc.r, piece.side, p, 0, .east, p[1]) > 0) odd = !odd;
+        const up = piece.y1 > piece.y0;
+        const top: Vec2 = if (up) .{ piece.x1, piece.y1 } else .{ piece.x0, piece.y0 };
+        const bottom: Vec2 = if (up) .{ piece.x0, piece.y0 } else .{ piece.x1, piece.y1 };
+        if (compareCrossings(pieceCrossing(a, b, arc, piece.side, top, bottom, p[1]), .{ .point = p[0] }, p[1]) > 0) odd = !odd;
     }
     return odd;
 }
@@ -4029,7 +4032,7 @@ fn hitsOf(allocator: std.mem.Allocator, s: Segment, index: u32, v: Vec2, v_at: C
             const top = weldedEnd(s, cut_top, zone);
             const bottom = weldedEnd(s, cut_bottom, zone);
             if ((top[1] > v[1]) == (bottom[1] > v[1])) continue;
-            const where: Crossing = if (v[1] == bottom[1]) .{ .point = bottom[0] } else .{ .arc = .{ .c = arc.c, .r = arc.r, .side = piece.side } };
+            const where = pieceCrossing(s.a, s.b, arc, piece.side, top, bottom, v[1]);
             if (compareCrossings(where, v_at, v[1]) >= 0) continue;
             // The tangent up from the crossing, and which way the arc bends
             // going up: a counter-clockwise arc turns left (west)
@@ -4069,6 +4072,37 @@ pub const Crossing = union(enum) {
     line: struct { a: Vec2, b: Vec2 },
     arc: struct { c: Vec2, r: f64, side: predicates.Side },
 };
+
+/// Where a y-monotone piece of the arc from `a` to `b` on `side` of its circle, from
+/// `bottom` up to `top`, crosses height `y` (`bottom` on or below it, `top` above): the
+/// circle's crossing there, or the piece's end where that crossing lies past it, before
+/// the piece starts. The welding leaves an end of the arc up to the zone off its stored
+/// circle, and where the circle runs nearly level that is a long way along it: the half
+/// zone between a cap's end and its arc's circle, sloping 1.3e-4, was 0.05 west of the end.
+/// A hole's ray level with the end to rounding, from a vertex 0.05 west of it (the tip of
+/// the cap past the box it lies on, within the zone of its chord there), met the arc west
+/// of the vertex, on a stretch the arc does not have, and nested the outer boundary in a
+/// face of its own: the union of the box and the cap was empty at the half turn whose
+/// computed sine put the end 6e-18 under the vertex, and right at the others (find ln).
+/// Going away from the centre's height a circle's side comes nearer the centre's x and
+/// going to it leaves it, so past an end on the same half the crossing lies the one way
+/// from the end or the other, exactly compared.
+fn pieceCrossing(a: Vec2, b: Vec2, arc: Arc, side: predicates.Side, top: Vec2, bottom: Vec2, y: f64) Crossing {
+    if (y == bottom[1]) return .{ .point = bottom[0] };
+    const on_circle: Crossing = .{ .arc = .{ .c = arc.c, .r = arc.r, .side = side } };
+    const outward: f64 = if (side == .east) 1 else -1;
+    for ([_]Vec2{ bottom, top }) |end| {
+        // An extreme of the circle is on it
+        if (!sameBits(end, a) and !sameBits(end, b)) continue;
+        const upper = y >= arc.c[1] and end[1] >= arc.c[1];
+        const lower = y <= arc.c[1] and end[1] <= arc.c[1];
+        if (!upper and !lower) continue;
+        const farther_out = compareCrossings(on_circle, .{ .point = end[0] }, y) * outward;
+        const away = if (upper) y > end[1] else y < end[1];
+        if (if (away) farther_out > 0 else farther_out < 0) return .{ .point = end[0] };
+    }
+    return on_circle;
+}
 
 /// The sign of `p − q` in x at height `y`, exact. A point is the crossing of a circle of
 /// no radius through it, which the predicates take as it is.
@@ -4178,7 +4212,8 @@ pub const Hit = struct {
 /// crossed 1.9e-11 west of a line two vertices along the cluster, while about the end it
 /// leaves it was east of the line between: arc over line, line over line, line over arc.
 /// As stored the hole was nested by the arc, reordered by the line and refused
-/// `hole_outside_outer` (the 2D chain fuzzer's find jz on 385173b3). A hit nearer than
+/// `hole_outside_outer` (the 2D chain fuzzer's find jz on 385173b3; its arc has met the
+/// ray at its end since find ln, `pieceCrossing`, and its hits have an order). A hit nearer than
 /// every other is the fold's in every order: it takes it when it comes, and none is nearer
 /// after; where every hit has one nearer, every order is refused alike. The search's
 /// pruned segments lose to every hit it keeps (`NestSearch`), so the kept hits decide
