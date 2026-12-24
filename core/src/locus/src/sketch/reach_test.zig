@@ -84,6 +84,9 @@ const LN_DEEP: f64 = 1.6837887575874917;
 const LH_CORNER: Vec2 = .{ 8e6, 8e6 };
 /// How far under and over the guard a circle's reach is put.
 const LH_HAIR: f64 = 1e-9;
+/// A cylinder's radius and height, wide enough that the two add past the guard high up.
+const LH_WIDE: f64 = 2e5;
+const LH_TALL: f64 = 10;
 /// The box beside the cap: its corner, width and height.
 const LH_BOX_AT: Vec2 = .{ 3, 10 };
 const LH_BOX_W: f64 = 0.2;
@@ -738,5 +741,44 @@ test "scale guard: a disc, a cylinder and a square whose coordinates are each wi
     for (shapes) |shape| {
         try testing.expectError(error.InvalidInput, transform.transform(allocator, &shape.origin, &past, .{}, &diag));
         try testing.expectEqual(.too_large_for_tolerance, diag.first().?.code);
+    }
+}
+
+test "scale guard: a cylinder high up its own axis is made where a box as wide is, its radius no part of its height, and refused where a point of it passes the guard (find lh)" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    const frame: LhFrame = .{ .turn = 0, .mirrored = false };
+    var wide = try primitives.cylinder(allocator, tol, LH_WIDE, LH_TALL, false, &diag);
+    defer wide.deinit();
+    var square = try lhBoxOf(.{ -LH_WIDE, -LH_WIDE }, 2 * LH_WIDE, 2 * LH_WIDE, frame, &diag);
+    defer square.deinit();
+    var box = try sweep.extrude(allocator, &square, .{ 0, 0, LH_TALL }, .{}, &diag);
+    defer box.deinit();
+    var thin = try primitives.cylinder(allocator, tol, 1, LH_TALL, false, &diag);
+    defer thin.deinit();
+    const Case = struct { what: []const u8, body: *const Body, by: Vec3, made: bool };
+    for ([_]Case{
+        .{ .what = "cylinder", .body = &wide, .by = .{ 0, 0, 9.9e6 }, .made = true },
+        .{ .what = "box", .body = &box, .by = .{ 0, 0, 9.9e6 }, .made = true },
+        .{ .what = "thin cylinder", .body = &thin, .by = .{ 0, 0, 9999989.5 }, .made = true },
+        // Past it up the axis, and across it by the radius
+        .{ .what = "thin cylinder over", .body = &thin, .by = .{ 0, 0, 9999990.5 }, .made = false },
+        .{ .what = "cylinder aside", .body = &wide, .by = .{ 9.9e6, 0, 0 }, .made = false },
+        .{ .what = "box aside", .body = &box, .by = .{ 9.9e6, 0, 0 }, .made = false },
+    }) |case| {
+        var moved = transform.transform(allocator, case.body, &Affine.translate(case.by), .{}, &diag) catch |e| {
+            if (e == error.OutOfMemory) return e;
+            if (case.made) std.debug.print("{s}: {s}\n", .{ case.what, @errorName(e) });
+            try testing.expect(!case.made);
+            try testing.expectEqual(error.InvalidInput, e);
+            try testing.expectEqual(.too_large_for_tolerance, diag.first().?.code);
+            diag.clear();
+            continue;
+        };
+        defer moved.deinit();
+        try testing.expect(case.made and try lhChecked(&moved));
     }
 }
