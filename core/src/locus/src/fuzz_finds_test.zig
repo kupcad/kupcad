@@ -1512,6 +1512,15 @@ const IH_WALLS = [2]IhWall{
     .{ .at = .{ 1, 1, 1 }, .lo = .{ 2, 0, 3 }, .hi = .{ 3, 4, 4 }, .xsects = 2.5, .nudge = .{ -2e-3, 2.000000011368684e-5, 1.999999988631316e-5 } },
     .{ .at = .{ 1, 0, 1 }, .lo = .{ 1, 2, 0 }, .hi = .{ 2, 4, 2 }, .xsects = 3, .nudge = .{ -2e-5, -1.999999988631316e-5, -1.999999988631316e-5 } },
 };
+/// A tetrahedron's tip beside the lower end of the cut's upright edge (`IH_CORNER`, no gap
+/// there and 5e-6 at the other end): `IH_TIP_OFF` from it, past the reach of the corner
+/// (2e-5) and within the edge's (2.5e-5), its foot before, at and past the end by
+/// `IH_TIP_PASTS`, down; its other corners from the tip, away under the cavity's floor, so
+/// that none of its edges is nearer the upright edge than the tip.
+const IH_CORNER: vec.Vec3 = .{ 2.999979999999886, 2, 0.99999 };
+const IH_TIP_OFF: f64 = 2.4e-5;
+const IH_TIP_PASTS = [_]f64{ -1e-6, -1e-12, 0, 1e-12, 1e-6 };
+const IH_TIP_BACK = [3]vec.Vec3{ .{ -1.5, 0.3, -0.8 }, .{ -1.5, -0.3, -0.8 }, .{ -1.5, 0, -0.3 } };
 const IH_WALL_SHIFTS = [_]vec.Vec3{ vec.ZERO3, .{ -5e-6, 0, 0 }, .{ -2.5e-6, 0, 0 }, .{ 2.5e-6, 0, 0 }, .{ 5e-6, 0, 0 }, .{ 0, 0, -2e-6 }, .{ 0, 0, -1e-12 }, .{ 0, 0, 1e-12 }, .{ 0, 0, 2e-6 } };
 /// Find ii (the locus_solids session on 764f85d7, run 28321): box ∪ box as the solids
 /// fuzzer drew them, the first (`II_FIRST`) turned `II_TURN` about x through the grid's
@@ -6523,7 +6532,22 @@ fn expectIaMoved(result: *const Body, diag: *Diagnostics) !void {
         errdefer std.debug.print("moved: turned {e} about x, shifted ({d}, {d}, {d})\n", .{ angle, shift[0], shift[1], shift[2] });
         var moved = (try resultMoved(result, &Affine.translate(shift).compose(&Affine.rotate(vec.X3, angle)), diag)) orelse continue;
         defer moved.deinit();
-        try oracle.expectMovedSolid(&moved, diag);
+        try expectIaRules(&moved);
+    };
+}
+
+/// `moved`, which a move made, valid and by the overlap rules sound or at the tolerance to
+/// rounding, which a move leaves to the reader (D27). Never below the feature size: that the
+/// move refuses itself (`transform.refuseMovedNear`), and a body it gave out so is find ia,
+/// whichever refusal the rules read it as since.
+fn expectIaRules(moved: *const Body) !void {
+    try test_helpers.expectValidAt(moved, .global);
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    solid_overlap.check(talloc.allocator(), moved, .{}, &diag) catch |err| {
+        try oracle.clean(err);
+        errdefer std.debug.print("a move gave out a solid the rules refuse: {f}\n", .{diag.first().?});
+        try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
     };
 }
 
@@ -6549,10 +6573,15 @@ test "Fuzz solids: a moved solid whose gaps the move grew takes the rules of a m
     var result = (try iaChain(&solids)).?;
     defer result.deinit();
     const far = Affine.translate(IA_FAR).compose(&Affine.rotate(vec.X3, IA_FAR_TURN));
-    if (try resultMoved(&result, &far, &diag)) |moved| {
+    var refusal = Diagnostics.init(talloc.allocator());
+    defer refusal.deinit();
+    if (transform.transform(talloc.allocator(), &result, &far, .{}, &refusal)) |moved| {
         var held = moved;
-        defer held.deinit();
-        try oracle.expectMovedSolid(&held, &diag);
+        held.deinit();
+        return error.TestExpectedRefusal;
+    } else |err| {
+        try testing.expectEqual(error.Degenerate, err);
+        try testing.expectEqual(diagnostics.Code.below_feature_size, refusal.first().?.code);
     }
     try expectIaMoved(&result, &diag);
     const steps = [_]oracle.Step{ .{ .other = solids[1], .op = .@"union" }, .{ .other = solids[2], .op = .difference }, .{ .other = solids[3], .op = .difference } };
@@ -8866,6 +8895,37 @@ test "Fuzz solids: a crossing beside an edge's end with no gap, nearer, farther,
         }
         errdefer std.debug.print("the wall shifted {any}\n", .{shift});
         try expectMovedAlike(&outcomes);
+    }
+}
+
+test "Fuzz solids: a solid's tip beside an edge's end with no gap, within the edge's reach and past the corner's, is refused in the end's strip whichever side of the end its foot falls, in every frame (find ih)" {
+    talloc.begin();
+    defer talloc.end();
+    // Find ih's rule at vertex–edge, where it still decides alone: the find's own crossing is
+    // since read edge to edge as well (`crossingOf`'s nearest points, clamped to the
+    // segments), which refuses it with the segment's end open (the old rule) too, so neither
+    // the find's test nor its family's shows it any more. The tip's edges all lead away from
+    // the upright edge past its end: with the end open, the union was refused with the tip's
+    // foot at the end or before it and made with it 1e-12 past
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (MOVES, 0..) |move, m| {
+        var solids = try ihSolids(vec.ZERO3, &move, &diag);
+        defer for (&solids) |*body| body.deinit();
+        var cut = try ihCut(&solids);
+        defer cut.deinit();
+        for (IH_TIP_PASTS) |past| {
+            errdefer std.debug.print("the tip {e} past the end, move {d}\n", .{ past, m });
+            const tip = vec.add(IH_CORNER, .{ IH_TIP_OFF, 0, -past });
+            var points = [4]vec.Vec3{ tip, undefined, undefined, undefined };
+            for (points[1..], IH_TIP_BACK) |*p, back| p.* = vec.add(tip, back);
+            var still = try solid_hull.hull(talloc.allocator(), tol, &points, &diag);
+            defer still.deinit();
+            var spike = try transform.transform(talloc.allocator(), &still, &move, .{}, &diag);
+            defer spike.deinit();
+            try testing.expectEqual(BooleanOutcome{ .refused = .edge_too_short }, try booleanOutcome(&cut, &spike, .@"union"));
+            try testing.expectEqual(BooleanOutcome{ .refused = .edge_too_short }, try booleanOutcome(&spike, &cut, .@"union"));
+        }
     }
 }
 
@@ -14108,7 +14168,13 @@ fn lbCheckFrame(turn: f64, mirrored: bool) Affine {
 
 test "Fuzz solids: a union's edge the minimum feature size long to within a few bands is refused by design or made, never the boolean's fault, alike turned and mirrored (find lb's check)" {
     // The merge of the edge's cluster is refused, so simplification left it, and the
-    // checker read it at the tolerance at the body's extent: `NotValid` on 13ca768f
+    // checker read it at the tolerance at the body's extent: `NotValid` on 13ca768f. The
+    // paves refuse such an edge first now, reading it at the checker's own size (find lg):
+    // this holds the two sizes together, and fails with the paves' back at the largest
+    // coordinate, but no longer asks `simplify.recordSlivers`' rule for the edges
+    // simplification leaves. The next test does. Nothing else found reaches that rule
+    // through a whole boolean: not this scene nudged at random nor a corner cut by near
+    // planes (36,000 and 107,000 booleans), nor 8 minutes of the solids fuzzer
     talloc.begin();
     defer talloc.end();
     var failed: usize = 0;

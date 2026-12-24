@@ -25,6 +25,7 @@ const decompose = @import("../construct/decompose.zig");
 const check = @import("../topology/check.zig");
 const pipeline = @import("pipeline.zig");
 const point_in_body = @import("../query/point_in_body.zig");
+const raycast = @import("../query/raycast.zig");
 const FaceIndex = @import("../query/index.zig").FaceIndex;
 const trim = @import("trim.zig");
 const helpers = @import("pipeline_test.zig");
@@ -3792,6 +3793,27 @@ test "degeneracy: a plate's top 0.8° off a box's top, its edge the tolerance un
         errdefer std.debug.print("at ({d}, {d}, {d})\n", .{ p[0], p[1], p[2] });
         try testing.expectEqual(point_in_body.Place.inside, try point_in_body.classify(talloc.allocator(), &pocketed, &index, p, .{}, &diag));
     }
+    // The rule itself (`raycast.onePlace`): the ray's meetings with the plate's top and the
+    // roof, more than the zone apart, are one place where they are within the faces' reach,
+    // either side of the planes' line, and two where they are not. The points above no longer
+    // show it: since 2026-11-21 a meeting between an edge and the planes' line is at the edge
+    // (`in_face.inSliver`), which passes over the ray up from the pocket first, and with this
+    // rule cut back to the zone every point is read alike (120,000 about the band, over 400
+    // plates and cutters). It decides a segment's crossings past a lifted edge ("points clear
+    // of a slab by its lifted edge", below)
+    for ([_]struct { y: f64, one: bool }{ .{ .y = 1.9746873372535072, .one = true }, .{ .y = 1.996, .one = true }, .{ .y = 2.05, .one = false } }) |case| {
+        errdefer std.debug.print("up at y = {d}\n", .{case.y});
+        const from: Vec3 = .{ 2.5, case.y, 3.9 };
+        var found: std.ArrayList(raycast.Candidate) = .empty;
+        defer found.deinit(talloc.allocator());
+        try raycast.candidates(talloc.allocator(), &pocketed, &index, from, vec.Z3, 0, 0.2, &found, &diag);
+        try testing.expectEqual(2, found.items.len);
+        const near: usize = if (found.items[0].t <= found.items[1].t) 0 else 1;
+        const first = found.items[near];
+        const other = found.items[1 - near];
+        try testing.expect(other.t - first.t > pocketed.tol.zone);
+        try testing.expectEqual(case.one, try raycast.onePlace(&pocketed, from, vec.Z3, first, other, &diag));
+    }
 }
 
 /// The plate of the tests of a hull's top shallow to it, as the solids fuzzer placed it:
@@ -4541,7 +4563,6 @@ test "degeneracy: points clear of a slab by its lifted edge are inside or outsid
     // solid's boundary nowhere: points 2 to 3 tolerances outside were inside, in place
     // too). A segment from each point outside to a point well inside goes in once
     const in_face = @import("../query/in_face.zig");
-    const raycast = @import("../query/raycast.zig");
     const x = LIP_TOLERANCE.xsect;
     for ([_]f64{ LIP_OVER, LIP_UNDER }) |lip| for ([_]bool{ false, true }) |mirrored| {
         var slab = try lippedSlabAt(lip, mirrored);
