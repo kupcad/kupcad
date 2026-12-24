@@ -13,6 +13,7 @@ const builtin = @import("builtin");
 const vec = @import("../math/vec.zig");
 const ray_crossing = @import("../math/ray_crossing.zig");
 const geometry = @import("../geometry/types.zig");
+const curves = @import("../geometry/curves.zig");
 const diagnostics = @import("../diagnostics.zig");
 const canonical = @import("../geometry/canonical.zig");
 const types = @import("types.zig");
@@ -261,7 +262,7 @@ fn measureLoop(b: *const Body, l: LoopIndex, outward: Vec3) LoopMeasure {
             .circle => |circle| {
                 const sweep = @abs(to - from);
                 const turn: f64 = if (circle.ccwAbout(outward, to > from)) 1 else -1;
-                walk.area += turn * circle.r * circle.r / 2 * (sweep - @sin(sweep));
+                walk.area += turn * circle.r * circle.r / 2 * curves.segmentTerm(sweep);
                 walk.size += circle.r * circle.r / 2 * (sweep + @abs(@sin(sweep)));
                 walk.perimeter += circle.r * sweep;
                 walk.step(curve.eval(from), true);
@@ -300,7 +301,7 @@ fn cornerMeasure(b: *const Body, l: LoopIndex, outward: Vec3) ?LoopMeasure {
             const circle = curve.circle;
             const sweep = @abs(e.t1 - e.t0);
             const turn: f64 = if (circle.ccwAbout(outward, coedge.same_sense)) 1 else -1;
-            walk.area += turn * circle.r * circle.r / 2 * (sweep - @sin(sweep));
+            walk.area += turn * circle.r * circle.r / 2 * curves.segmentTerm(sweep);
             walk.size += circle.r * circle.r / 2 * (sweep + @abs(@sin(sweep)));
             walk.perimeter += circle.r * sweep;
         }

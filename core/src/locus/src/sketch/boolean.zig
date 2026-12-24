@@ -769,7 +769,7 @@ fn areaTerm(pts: *const Points, piece: Piece, from: Vec2) f64 {
     if (piece.arc) |arc| {
         const range = rangeOf(pts, piece);
         const theta = range[1] - range[0];
-        const segment = arc.r * arc.r * (theta - @sin(theta));
+        const segment = arc.r * arc.r * curves.segmentTerm(theta);
         twice += if (arc.ccw) segment else -segment;
     }
     return twice;

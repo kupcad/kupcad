@@ -14,6 +14,8 @@ const Curve = curves.Curve;
 const H: f64 = 1e-6;
 const H2: f64 = 1e-4;
 const DERIV_TOL: f64 = 1e-6;
+/// How many roundings `segmentTerm` may be off by, relative.
+const SEGMENT_ROUNDINGS: f128 = 16;
 
 /// Checks a curve's derivatives against central differences at `t`.
 fn expectDerivatives(curve: Curve, t: f64) !void {
@@ -223,4 +225,31 @@ test "curves: an ellipse's nearest point is its nearest, inside or outside, thin
             try testing.expectApproxEqAbs(want, vec.distance(curve.eval(t), p), 1e-9 * reach);
         };
     }
+}
+
+test "segment term: an arc's sweep less its sine, exact to a few roundings from 1e-7 of a radian to a whole turn, either way round (find ll)" {
+    // Against its own series in f128, summed until it adds nothing
+    const Exact = struct {
+        fn of(sweep: f64) f128 {
+            const x: f128 = sweep;
+            var term: f128 = x * x * x / 6;
+            var sum: f128 = 0;
+            var n: f128 = 4;
+            while (sum + term != sum) : (n += 2) {
+                sum += term;
+                term = -term * x * x / (n * (n + 1));
+            }
+            return sum;
+        }
+    };
+    var exponent: f64 = -7;
+    while (exponent <= 0.75) : (exponent += 0.01) {
+        const sweep = std.math.pow(f64, 10, exponent);
+        for ([_]f64{ sweep, -sweep }) |x| {
+            const want = Exact.of(x);
+            const off = @abs(@as(f128, curves.segmentTerm(x)) - want) / @abs(want);
+            try testing.expect(off <= SEGMENT_ROUNDINGS * std.math.floatEps(f64));
+        }
+    }
+    try testing.expectEqual(2 * std.math.pi, curves.segmentTerm(2 * std.math.pi) + @sin(@as(f64, 2 * std.math.pi)));
 }

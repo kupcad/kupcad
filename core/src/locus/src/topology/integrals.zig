@@ -257,13 +257,12 @@ fn gaussRibbon(curve: curves.Curve, t0: f64, t1: f64, frame: geometry.Frame, cen
 }
 
 /// `∫ (p − centre) × p' dt` over `[t0, t1]` of a curve: closed for a line, a circle and an
-/// ellipse (`(c − centre) × (p(t1) − p(t0))` plus the swept sector's `ab (t1 − t0) x × y`),
-/// by composite Gauss quadrature for a free-form curve.
+/// ellipse (`arcIntegral`), by composite Gauss quadrature for a free-form curve.
 fn crossIntegral(curve: curves.Curve, t0: f64, t1: f64, centre: Vec3) Vec3 {
     switch (curve) {
         .line => |l| return vec.scale(vec.cross(vec.sub(l.o, centre), l.d), t1 - t0),
-        .circle => |c| return vec.add(vec.cross(vec.sub(c.c, centre), vec.sub(c.eval(t1), c.eval(t0))), vec.scale(vec.cross(c.x, c.y), c.r * c.r * (t1 - t0))),
-        .ellipse => |e| return vec.add(vec.cross(vec.sub(e.c, centre), vec.sub(e.eval(t1), e.eval(t0))), vec.scale(vec.cross(e.x, e.y), e.a * e.b * (t1 - t0))),
+        .circle => |c| return arcIntegral(c.eval(t0), c.eval(t1), vec.scale(c.normal(), c.r * c.r), t1 - t0, centre),
+        .ellipse => |e| return arcIntegral(e.eval(t0), e.eval(t1), vec.scale(e.normal(), e.a * e.b), t1 - t0, centre),
         .nurbs => {
             var sum = vec.ZERO3;
             const step = (t1 - t0) / @as(f64, @floatFromInt(EDGE_SPANS));
@@ -277,6 +276,16 @@ fn crossIntegral(curve: curves.Curve, t0: f64, t1: f64, centre: Vec3) Vec3 {
             return sum;
         },
     }
+}
+
+/// `crossIntegral` of a circle's or an ellipse's arc from `a` to `b`: its chord's, and
+/// twice the area between the two (`curves.segmentTerm`), `square` its plane's normal by its
+/// semi-axes' product. By the arc's centre instead, `(c − centre) × (b − a)` and the swept
+/// sector's `square·sweep`, each term is the radius squared times the sweep and a shallow
+/// arc's cancel down to its cube: a cap of radius 4.9e6 and height 2.5e-5 measured
+/// 1.089e-3 for 5.217e-4 (find ll).
+fn arcIntegral(a: Vec3, b: Vec3, square: Vec3, sweep: f64, centre: Vec3) Vec3 {
+    return vec.addScaled(stepIntegral(a, b, centre), square, curves.segmentTerm(sweep));
 }
 
 /// A curved face: the integrals of `|N|` and `p · N` over its UV region, as signed fans

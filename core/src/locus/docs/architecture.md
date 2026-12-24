@@ -3121,7 +3121,10 @@ curves a gap apart, with the ribbons from its loops down to that region where an
 lies off the plane within the tolerance (D28: each face on its source's plane, each edge
 on its source's line), so a shell's faces close but for the gaps squared and its volume
 is the same about any point (2026-11-14: open, about a centre 50 units from a gapped
-corner, a union measured 0.0084 over itself; the 10K fuzz session). Genus from
+corner, a union measured 0.0084 over itself; the 10K fuzz session). An arc adds its chord's
+share and twice the area between the two, `r²(θ − sin θ)` by its series where θ is small
+(`curves.segmentTerm`, which the overlay's cycles and the checker's loops take too): by its
+centre, the terms are of size r² and cancel down to θ³ (find ll). Genus from
 `V − E + F − (L − F) = 2(S − G)` per shell. `contains?` is the point-in-body classifier; `ray_cast` intersects the ray with
 each face's surface (closed form for quadrics) and keeps hits inside the face's loops;
 `min_gap` is a BVH-guided closest-point search over face pairs; `faces(direction, tol)`

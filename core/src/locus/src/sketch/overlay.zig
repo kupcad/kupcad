@@ -2693,7 +2693,7 @@ pub const Overlay = struct {
         var twice = chordTerm(a, b, from);
         if (self.arcOf(half)) |arc| {
             const theta = arcSpan(a, b, arc).sweep;
-            const segment = arc.r * arc.r * (theta - @sin(theta));
+            const segment = arc.r * arc.r * curves.segmentTerm(theta);
             twice += if (arc.ccw) segment else -segment;
         }
         return twice;

@@ -13,6 +13,11 @@ const Domain = types.Domain;
 const Box3 = types.Box3;
 const TWO_PI = types.TWO_PI;
 
+/// The sweep below which `segmentTerm` takes its series, and the terms past the first that
+/// carry it to a double's last digit there.
+const SEGMENT_SERIES_BELOW: f64 = 0.5;
+const SEGMENT_TERMS: usize = 7;
+
 /// The most halvings of the bracket of an ellipse's nearest point (`Ellipse.project`):
 /// enough to reach any double's ulp from any start, the double's digits and exponents.
 const MAX_BISECTIONS: usize = 1100;
@@ -161,6 +166,24 @@ pub const Circle = struct {
         return box;
     }
 };
+
+/// `θ − sin θ`, the one measure of what an arc swept by `θ` bows past its chord: twice the
+/// area between the two over the radius squared (an ellipse's over its semi-axes'
+/// product). Below `SEGMENT_SERIES_BELOW` by its series, each term smaller than the last:
+/// the difference of `θ` and its sine loses the digits they share, all of them by an angle
+/// of 1e-8, and an area taken from terms of the size `r²` lost them at larger ones: a cap
+/// of radius 4.9e6 and half width 15.65 measured 1.089e-3 for 5.217e-4 (find ll).
+pub fn segmentTerm(sweep: f64) f64 {
+    if (@abs(sweep) >= SEGMENT_SERIES_BELOW) return sweep - @sin(sweep);
+    const square = sweep * sweep;
+    var rest: f64 = 1;
+    var k: usize = SEGMENT_TERMS;
+    while (k > 0) : (k -= 1) {
+        const n: f64 = @floatFromInt(2 * k + 2);
+        rest = 1 - square / (n * (n + 1)) * rest;
+    }
+    return sweep * square / 6 * rest;
+}
 
 /// `c + a cos θ·x + b sin θ·y`, periodic, `x`, `y` unit and orthogonal, `a` along `x`.
 pub const Ellipse = struct {

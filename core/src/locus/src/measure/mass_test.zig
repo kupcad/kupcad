@@ -3,17 +3,22 @@
 
 const std = @import("std");
 const testing = std.testing;
+const talloc = @import("../test_alloc.zig");
 const vec = @import("../math/vec.zig");
+const geometry = @import("../geometry/types.zig");
+const curves = @import("../geometry/curves.zig");
 const mat = @import("../math/mat.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const Body = @import("../topology/body.zig").Body;
 const primitives = @import("../construct/primitives.zig");
 const sweep = @import("../construct/sweep.zig");
+const sew = @import("../construct/sew.zig");
 const transform = @import("../construct/transform.zig");
 const mass = @import("mass.zig");
 const integrals = @import("../topology/integrals.zig");
 const traverse = @import("../topology/traverse.zig");
+const Vec2 = vec.Vec2;
 
 const tol = Tolerance.fromZone(1e-5);
 const PI = std.math.pi;
@@ -281,4 +286,77 @@ test "integrals: a shell's sense is its measure's sign, the coarse rules' where 
         }
     }
     try testing.expectEqual(1, voids);
+}
+
+/// The cap of radius `r` and half angle `half`, its chord's middle at `at` and its arc
+/// bowing up, turned by `turn`.
+fn capSheet(r: f64, half: f64, turn: f64, at: Vec2, diag: *Diagnostics) !Body {
+    const x: Vec2 = .{ @cos(turn), @sin(turn) };
+    const y: Vec2 = .{ -x[1], x[0] };
+    const a = vec.addScaled2(at, x, r * @sin(half));
+    const b = vec.addScaled2(at, x, -r * @sin(half));
+    const edges = [_]primitives.OutlineEdge{
+        .{ .a = a, .b = b, .arc = .{ .c = vec.addScaled2(at, y, -r * @cos(half)), .r = r, .ccw = true } },
+        .{ .a = b, .b = a },
+    };
+    return primitives.outlines(talloc.allocator(), tol, &.{&edges}, diag);
+}
+
+/// The cap an ellipse's chord cuts off about its shorter axis' end, its semi-axes `r` and
+/// `r/2`, from `half` before that end to `half` past it, turned by `turn`.
+fn ellipseCapSheet(r: f64, half: f64, turn: f64, diag: *Diagnostics) !Body {
+    var b = try primitives.Builder.init(talloc.allocator(), tol, .sheet, diag);
+    defer b.deinit();
+    errdefer b.body.deinit();
+    // About the cap's own arc's middle, so its corners stay near the origin
+    const x: vec.Vec3 = .{ @cos(turn), @sin(turn), 0 };
+    const y: vec.Vec3 = .{ -x[1], x[0], 0 };
+    const e: curves.Ellipse = .{ .c = vec.scale(y, -r / 2), .x = x, .y = y, .a = r, .b = r / 2 };
+    const ref = try b.body.geometry.addEllipse(talloc.allocator(), e);
+    const t0 = PI / 2.0 - half;
+    const t1 = PI / 2.0 + half;
+    const v0 = try b.vertex(e.eval(t0));
+    const v1 = try b.vertex(e.eval(t1));
+    const edges = [_]sew.EdgeSpec{ .{ .start = v0, .end = v1, .curve = ref, .t0 = t0, .t1 = t1, .forward = true }, try b.straight(v1, v0) };
+    const plane = try b.plane(geometry.Frame.world, &.{});
+    return b.finish(&.{.{ .surface = plane, .loops = &.{.{ .edges = &edges }}, .uv_box = .{ .min = .{ -2 * r, -2 * r }, .max = .{ 2 * r, 2 * r } } }}, .sheet);
+}
+
+test "mass: a cap's area and its prism's volume are exact at every radius and half angle, however shallow, in every turn (find ll)" {
+    // Read from the arc's centre, a cap of radius 4.9e6 and height 2.5e-5 measured
+    // 1.089e-3 for 5.217e-4: the terms were of size r² times the sweep
+    talloc.begin();
+    defer talloc.end();
+    var worst: f64 = 0;
+    for ([_]f64{ 1, 30, 1e3, 1e5, 1e6, 4.9e6, 9e6 }) |r| {
+        var exponent: f64 = -7;
+        while (exponent < 0.49) : (exponent += 0.25) for (0..7) |k| {
+            const half = std.math.pow(f64, 10, exponent);
+            // Under the minimum feature size it is no sheet
+            if (r * (1 - @cos(half)) < 5e-5) continue;
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            // Its chord at the origin, or past half the scale guard its circle about it
+            const turn = 0.9 * @as(f64, @floatFromInt(k));
+            const out: f64 = if (r > 4.9e6) r * @cos(half) else 0;
+            var sheet = try capSheet(r, half, turn, .{ -out * @sin(turn), out * @cos(turn) }, &diag);
+            defer sheet.deinit();
+            const area = r * r / 2 * curves.segmentTerm(2 * half);
+            // The arc's points are computed at its reach, the cap's area with them by its
+            // boundary's length
+            const rounding = std.math.floatEps(f64) * 2 * r * 4 * r * half;
+            const off = @abs((try mass.mass(&sheet, .{}, &diag)).area - area);
+            worst = @max(worst, off / rounding);
+            var prism = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, 2 }, .{}, &diag);
+            defer prism.deinit();
+            const m = try mass.mass(&prism, .{}, &diag);
+            worst = @max(worst, @abs(m.volume - 2 * area) / 2 / rounding);
+            // The ellipse's centre is half its longer axis out
+            if (r > 4.9e6) continue;
+            var bowl = try ellipseCapSheet(r, half, turn, &diag);
+            defer bowl.deinit();
+            worst = @max(worst, @abs((try mass.mass(&bowl, .{}, &diag)).area - area / 2) / rounding);
+        };
+    }
+    try testing.expect(worst <= 1);
 }
