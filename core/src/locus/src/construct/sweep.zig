@@ -364,7 +364,7 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
         }
     }
 
-    if (turn.full) try refuseTouchingAxis(allocator, sheet, places, diag);
+    try refuseTouchingAxis(allocator, sheet, places, turn.full, diag);
 
     // Every line the solid asks for, decided as a set (`Builder.decideLines`): the copies
     // of the profile's straight edges at each split angle, as the generators below ask
@@ -1065,22 +1065,30 @@ fn planeSector(b: *Builder, r: RevolvedEdge, outward: Vec3, edges: []sew.EdgeSpe
     return .{ .spec = .{ .surface = facing.surface, .same_sense = facing.same_sense, .loops = &.{}, .uv_box = box }, .edge_count = kept };
 }
 
-/// A full turn of a profile with a vertex on the axis (`places`, `ProfileFrame.decided`'s
-/// reading, its band refused there) whose edges all leave it, none on the axis as the
-/// generators read one (both ends on it, sweeping nothing): the profile touches the axis at
-/// that point alone, and turned about it the solid touches itself there, its faces about
-/// the point two fans (a cone's apex or a sphere's pole in a disc's centre), refused
-/// `pinched` as a body touching itself is (Leo, 2026-11-14). Asked of the profile, before
-/// any body is built, since the body would not record the touch: its disc, a plane bounded
-/// by its circle alone (`planeWhole`), has no vertex at its centre, and `overlap.pinchOf`,
-/// which judges a made body by the vertices and edges its faces share, finds no two fans
-/// there (made, the apex inside the disc; before the disc was whole, its sectors' corner at
-/// the apex left the body's Euler characteristic wrong, `NotValid`). The same touch, read
-/// where it can be read: no second decision of what `pinchOf` decides. A partial turn's
-/// faces about such a vertex are one fan (its caps close them), no touch.
-fn refuseTouchingAxis(allocator: std.mem.Allocator, sheet: *const Body, places: []const Place, diag: *Diagnostics) Error!void {
+/// A profile with a vertex on the axis (`places`, `ProfileFrame.decided`'s reading, its band
+/// refused there) where the solid touches itself, refused `pinched` as a body touching
+/// itself is (Leo, 2026-11-14), for both kinds of turn. Turned fully, a vertex whose edges
+/// all leave the axis, none on it as the generators read one (both ends on it, sweeping
+/// nothing): the profile touches the axis at that point alone, and the solid's faces about
+/// it are two fans (a cone's apex or a sphere's pole in a disc's centre). Turned either way,
+/// a vertex one face's loops pass more than once (a hole touching the outer loop there, one
+/// loop through it twice): each passage sweeps a fan of its own, and two fans of one face
+/// meet at the point (find lf: turned partway, `NotValid` by the Euler characteristic, and
+/// so turned fully where edges along the axis met there). A partial turn's faces about a
+/// vertex each face passes once are one fan, its caps closing them, no touch (a cone's
+/// apex, a disc tangent to the axis, find lc); two faces meeting only there are two solids
+/// touching at a point, each its own shell, as the boolean passes them. Asked of the
+/// profile, before any body is built, since the body would not record the touch: a full
+/// turn's disc, a plane bounded by its circle alone (`planeWhole`), has no vertex at its
+/// centre, and `overlap.pinchOf`, which judges a made body by the vertices and edges its
+/// faces share, finds no two fans there (made, the apex inside the disc; before the disc
+/// was whole, its sectors' corner at the apex left the body's Euler characteristic wrong,
+/// `NotValid`). The same touch, read where it can be read: no second decision of what
+/// `pinchOf` decides.
+fn refuseTouchingAxis(allocator: std.mem.Allocator, sheet: *const Body, places: []const Place, full: bool, diag: *Diagnostics) Error!void {
+    const n = sheet.vertices.items.len;
     // Each vertex on the axis with an edge along it
-    const along = try allocator.alloc(bool, sheet.vertices.items.len);
+    const along = try allocator.alloc(bool, n);
     defer allocator.free(along);
     @memset(along, false);
     for (sheet.edges.items) |e| {
@@ -1091,10 +1099,31 @@ fn refuseTouchingAxis(allocator: std.mem.Allocator, sheet: *const Body, places: 
         along[a] = true;
         along[b] = true;
     }
-    for (sheet.vertices.items, along, 0..) |v, on_line, i| {
+    if (full) for (sheet.vertices.items, along, 0..) |v, on_line, i| {
         if (v.tombstone or !places[i].on_axis or on_line) continue;
-        return diag.fail(error.Degenerate, .{ .code = .pinched, .entity = .of(.vertex, i), .label = "a solid (the profile touching the axis at a point, turned about it)" });
+        return pinchedAt(i, diag);
+    };
+    // Each face's passages through each vertex on the axis: the coedges leaving it
+    const passages = try allocator.alloc(u32, n);
+    defer allocator.free(passages);
+    for (sheet.faces.items, 0..) |face, fi| {
+        if (face.flags.tombstone) continue;
+        @memset(passages, 0);
+        var loops = traverse.Loops.init(sheet, types.FaceIndex.of(fi));
+        while (loops.next() catch return corrupt(diag)) |l| {
+            var it = traverse.Coedges.init(sheet, l);
+            while (it.next() catch return corrupt(diag)) |c| {
+                const i = @backingInt(sheet.coedgeStart(c));
+                if (!places[i].on_axis) continue;
+                passages[i] += 1;
+                if (passages[i] > 1) return pinchedAt(i, diag);
+            }
+        }
     }
+}
+
+fn pinchedAt(vertex: usize, diag: *Diagnostics) Error {
+    return diag.fail(error.Degenerate, .{ .code = .pinched, .entity = .of(.vertex, vertex), .label = "a solid (the profile touching the axis at a point, turned about it)" });
 }
 
 /// Two sectors of one plane (`planeSector`, a level line of the profile swept over the

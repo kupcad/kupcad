@@ -25,7 +25,8 @@ pub const Error = error{
 
 /// One edge of a loop, in the loop's direction: from `start` to `end` along `curve`, whose
 /// parameter at `start` is `t0` and at `end` is `t1` when `forward`, the reverse otherwise.
-/// Two specifications with the same curve and vertices are one edge.
+/// Two specifications with the same curve and vertices are one edge, but for a degenerate
+/// one, which belongs to one face.
 pub const EdgeSpec = struct {
     start: VertexIndex,
     end: VertexIndex,
@@ -95,18 +96,22 @@ pub fn sew(body: *Body, faces: []const FaceSpec, kind: types.ShellKind) Error!ty
             var first: CoedgeIndex = .none;
             var prev: CoedgeIndex = .none;
             for (loop_spec.edges) |e| {
-                // The edge, made the first time its curve and vertices are seen
+                // The edge, made the first time its curve and vertices are seen. A degenerate
+                // edge (a pole, an apex) belongs to one face (`check`'s rule), never shared:
+                // two faces each with one at a vertex (two tori turned partway about a point
+                // of the profile on the axis, find lc) have one each
                 const key = EdgeKey{ .curve = @bitCast(e.curve), .a = @min(@backingInt(e.start), @backingInt(e.end)), .b = @max(@backingInt(e.start), @backingInt(e.end)), .t0 = @bitCast(e.t0), .t1 = @bitCast(e.t1), .copy = e.copy };
-                const entry = edges.getOrPutAssumeCapacity(key);
                 var edge: EdgeIndex = undefined;
                 var same_sense: bool = undefined;
-                if (!entry.found_existing) {
+                const found = if (e.flags.degenerate) null else edges.getOrPutAssumeCapacity(key);
+                const existing = if (found) |entry| entry.found_existing else false;
+                if (!existing) {
                     const start = if (e.forward) e.start else e.end;
                     const end = if (e.forward) e.end else e.start;
                     edge = try body.addEdge(.{ .curve = e.curve, .t0 = e.t0, .t1 = e.t1, .start = start, .end = end, .flags = e.flags, .regularity = e.regularity, .gap = e.gap });
-                    entry.value_ptr.* = edge;
+                    if (found) |entry| entry.value_ptr.* = edge;
                 } else {
-                    edge = entry.value_ptr.*;
+                    edge = found.?.value_ptr.*;
                     const rec = body.edge(edge);
                     if (rec.coedge == .none or body.coedge(rec.coedge).partner != .none) return error.NotManifold;
                     rec.gap = @max(rec.gap, e.gap);
@@ -116,7 +121,7 @@ pub fn sew(body: *Body, faces: []const FaceSpec, kind: types.ShellKind) Error!ty
                 const rec = body.edge(edge);
                 same_sense = if (rec.start != rec.end) e.start == rec.start else e.forward;
                 // The second use runs the other way
-                if (entry.found_existing and same_sense == body.coedge(rec.coedge).same_sense) return error.NotManifold;
+                if (existing and same_sense == body.coedge(rec.coedge).same_sense) return error.NotManifold;
                 const coedge = try body.addCoedge(.{ .edge = edge, .same_sense = same_sense, .loop = loop, .pcurve = e.pcurve });
                 if (rec.coedge == .none) {
                     rec.coedge = coedge;
@@ -140,12 +145,12 @@ pub fn sew(body: *Body, faces: []const FaceSpec, kind: types.ShellKind) Error!ty
     }
     if (kind != .sheet) {
         // Every edge of a closed shell has both coedges, but a degenerate one (a pole, an
-        // apex), which belongs to one face
+        // apex), which belongs to one face and is never in `edges`
         var it = edges.valueIterator();
         while (it.next()) |edge| {
             const rec = body.edge(edge.*);
             if (rec.coedge == .none) return error.NotManifold;
-            if (body.coedge(rec.coedge).partner == .none and !rec.flags.degenerate) return error.NotManifold;
+            if (body.coedge(rec.coedge).partner == .none) return error.NotManifold;
         }
     }
     try splitComponents(body, shell, kind);
