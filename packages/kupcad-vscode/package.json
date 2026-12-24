@@ -1,7 +1,7 @@
 {
   "name": "kupcad-vscode",
   "displayName": "KupCAD",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "private": true,
   "description": "KupCAD - code to CAD language",
   "categories": [
