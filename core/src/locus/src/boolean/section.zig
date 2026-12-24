@@ -361,7 +361,7 @@ const Section = struct {
     /// pole vertex there is the point.
     fn sphereSides(self: *Section, f: types.FaceIndex, sphere: surfaces.Sphere, sides: *Sides) Error!void {
         const origin = sphere.frame.origin;
-        const scale = @max(self.scale, canonical.magnitude(&.{origin}));
+        const scale = @max(self.scale, vec.length(origin) + sphere.r);
         for ([_]f64{ 1, -1 }) |way| {
             if (if (way > 0) sides.above else sides.below) continue;
             const height = self.plane.height(origin) + way * sphere.r;
@@ -507,7 +507,7 @@ const Section = struct {
     }
 
     /// The side of turn `i` of `stations`, a point inside edge `e`: its own height's, rounded at
-    /// its circle's centre. At the zone to rounding it is asked only
+    /// its circle's reach (`curve_surface.curveScale`). At the zone to rounding it is asked only
     /// where it decides: a highest point beside a station over the plane adds no crossing
     /// whichever side it is on, nor does a lowest one between two not over it, and one as
     /// high as an end to rounding is on that end's side, as its vertex was decided (find

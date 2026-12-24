@@ -2715,3 +2715,50 @@ test "slice: a torus tilted within the zone is cut, on its tube by no more than 
         };
     }
 }
+
+/// How many turns about z a crown the zone from the plane is sliced at, where the solid
+/// stands, a coordinate of its own size changing by √2 as it turns, and how far from the
+/// zone the crown is, in the band read at its curve's reach (`curve_surface.curveScale`):
+/// inside the band, and past it.
+const LM_TURNS = 48;
+const LM_AT: Vec3 = .{ 700, 0, 0 };
+const LM_INSIDE = [_]f64{ -0.9, 0, 0.9 };
+const LM_PAST = [_]f64{ -1.1, 1.1 };
+
+test "slice: a crown the zone from the plane to rounding is refused, and past the band decided, alike at every turn: a ball, a lying cylinder and a torus far from the axis turned about (find lm)" {
+    // The band was read at the largest coordinate of the crown's centre, which a turn moves,
+    // and its circle's radius left out: refused at some turns and made at others
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const r = 300;
+    // Its poles off its highest point, which is then the sphere's own (`Section.sphereSides`)
+    var poled = try primitives.sphere(talloc.allocator(), tol, r, &diag);
+    defer poled.deinit();
+    var ball = try turned(&poled, Affine.rotate(vec.X3, 1));
+    defer ball.deinit();
+    var upright = try primitives.cylinder(talloc.allocator(), tol, r, 4, false, &diag);
+    defer upright.deinit();
+    // Its generators' ends off the crown, which is then its end arcs' turn
+    var lying = try turned(&upright, Affine.rotate(vec.X3, PI / 2.0).compose(&Affine.rotate(vec.Z3, 0.4)));
+    defer lying.deinit();
+    var ring = try primitives.torus(talloc.allocator(), tol, 2 * r, r, &diag);
+    defer ring.deinit();
+    for ([_]*const Body{ &ball, &lying, &ring }, [_]f64{ 0, 0, 2 * r }, 0..) |solid, major, s| {
+        // How far the crown's circle reaches: the ring's seam points outward
+        const reach = LM_AT[0] + major + r;
+        for ([_][]const f64{ &LM_INSIDE, &LM_PAST }, 0..) |shares, past| for (shares) |share| for (0..LM_TURNS) |k| {
+            const turn = Affine.rotate(vec.Z3, @as(f64, @floatFromInt(k)) * 2 * PI / LM_TURNS + 0.01).compose(&Affine.translate(LM_AT));
+            errdefer std.debug.print("solid {d}, {d} bands off the zone, turn {d}\n", .{ s, share, k });
+            var moved = try turned(solid, turn);
+            defer moved.deinit();
+            const band = 64 * std.math.floatEps(f64) * reach;
+            const got = try tiltOutcome(&moved, r - tol.zone - share * band);
+            const refused_at = got.code == .at_tolerance;
+            try testing.expect(got.code == null or refused_at);
+            try testing.expectEqual(past == 0, refused_at);
+            if (past == 1) try testing.expectEqual(share > 0, got.area > 0);
+        };
+    }
+}

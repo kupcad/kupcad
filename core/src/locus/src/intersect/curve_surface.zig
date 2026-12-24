@@ -14,6 +14,7 @@ const curves = @import("../geometry/curves.zig");
 const geometry = @import("../geometry/types.zig");
 const diagnostics = @import("../diagnostics.zig");
 const canonical = @import("../geometry/canonical.zig");
+const check = @import("../topology/check.zig");
 const Vec3 = vec.Vec3;
 const Curve = curves.Curve;
 const Diagnostics = diagnostics.Diagnostics;
@@ -183,16 +184,21 @@ pub fn liesIn(curve: Curve, t0: f64, t1: f64, plane: Plane, reach: f64, diag: *D
     return canonical.verdict(&.{canonical.Comparison.distance(far, reach, curveScale(curve, plane))});
 }
 
-/// The size a curve's heights over `plane` are rounded at: its centre's (a line's origin)
-/// and the plane's offset, as `crown` reads a conic's.
+/// The size a curve's heights over `plane` are rounded at: its reach, a conic's centre's
+/// length and its largest radius (`check.curveReach`; a line's origin's length), and the
+/// plane's offset. Lengths, which a turn about the origin keeps, and the radius with them,
+/// which a crown's height is computed from as much as from its centre's: at the centre's
+/// largest coordinate alone, a crown the zone and a hair from the plane was refused or read
+/// by the turn (find lm). The one size of a crown's band, a curve lying in a plane
+/// (`liesIn`), touching it (`conicPlane`) and turning over it (`boolean/section.zig`'s
+/// `turnSide`).
 pub fn curveScale(curve: Curve, plane: Plane) f64 {
-    const at: Vec3 = switch (curve) {
-        .line => |line| line.o,
-        .circle => |circle| circle.c,
-        .ellipse => |ellipse| ellipse.c,
-        .nurbs => vec.ZERO3,
+    const reach = switch (curve) {
+        .line => |line| vec.length(line.o),
+        .circle, .ellipse => check.curveReach(curve, vec.ZERO3),
+        .nurbs => 0,
     };
-    return canonical.magnitude(&.{ at, vec.scale(plane.n, plane.d) });
+    return @max(reach, @abs(plane.d));
 }
 
 /// A line's height is linear in `t`: its ends decide, on the plane as the caller put them
@@ -361,7 +367,7 @@ fn conicPlane(curve: Curve, c: Vec3, x: Vec3, y: Vec3, radius: f64, t0: f64, t1:
     const near_end = !whole and turn >= last - same and turn <= last + same;
     const beyond = !whole and turn > last + same;
     const end: End = if (beyond or (near_start and !ends[0]) or (near_end and !end_on)) .off else if (near_start or near_end) .on else .inside;
-    switch (try crownBeside(@abs(height.b) - m, reach, canonical.magnitude(&.{ c, vec.scale(plane.n, plane.d) }), end, diag)) {
+    switch (try crownBeside(@abs(height.b) - m, reach, curveScale(curve, plane), end, diag)) {
         .miss => return out,
         .touch => {
             if (inRange(turn, t0, last, same, .{ ends[0], end_on })) out.add(std.math.clamp(turn, t0, last), same);
