@@ -3102,6 +3102,32 @@ const KY_SLOT_CASES = [_]struct { tolerances: f64, nudge: f64 = 0, refused: ?dia
     .{ .tolerances = 3, .refused = null },
 };
 
+/// Find lc: a disc of radius 1 about (1 + `past`, 0), its two arcs from (1 + `past`, -1)
+/// to (1 + `past`, 1) and back, touching the axis at its middle (0 and 0.5e-5, within the
+/// zone, a vertex on the axis where the outline splits its arcs at their turns), turned by
+/// `LC_TURNS` either way: a partial turn's faces about that vertex are one fan, its caps
+/// closing them (as a cone's apex, `KK_APEX_CASES`), a valid solid. Before, the two tori
+/// either side of the vertex shared their degenerate director edge there, two coedges on
+/// one degenerate edge, `NotValid` (`edge_coedge_count`).
+const LC_OFFSETS = [_]f64{ 0, 0.5e-5 };
+const LC_TURNS = [_]f64{ std.math.pi / 2.0, 0.3 };
+/// Find lc's disc's neighbours (`lcRevolved`): its centre `past` beyond touching the axis
+/// at and past the zone and the intersection tolerance, turned by `turn` either way, and
+/// what the revolve gives in place and far out (`test_moves.FAR_BASE`; null: made). At the
+/// zone, 1 + 1e-5 less 1 is 1e-5 and 6.6e-17: in place past the zone by its band, off the
+/// axis, the caps' chord there under the intersection tolerance (`sweep.Turn.of`); far out
+/// the zone to rounding (`at_tolerance`). Past it, the chord decides alike everywhere: a
+/// quarter turn 3e-5 off, its chord 4.2e-5, made; 0.3 turns 2e-5 and 3e-5 off, chords of
+/// 6e-6 and 9e-6, below the feature size. (The quarter turn 2e-5 off, its chord 2.8e-5, is
+/// refused `at_tolerance` in place by the overlap rules and made far out: left out here.)
+const LC_NEIGHBOURS = [_]struct { past: f64, turn: f64, in_place: ?diagnostics.Code, far: ?diagnostics.Code }{
+    .{ .past = 1e-5, .turn = std.math.pi / 2.0, .in_place = .below_feature_size, .far = .at_tolerance },
+    .{ .past = 1e-5, .turn = 0.3, .in_place = .below_feature_size, .far = .at_tolerance },
+    .{ .past = 2e-5, .turn = 0.3, .in_place = .below_feature_size, .far = .below_feature_size },
+    .{ .past = 3e-5, .turn = std.math.pi / 2.0, .in_place = null, .far = null },
+    .{ .past = 3e-5, .turn = 0.3, .in_place = .below_feature_size, .far = .below_feature_size },
+};
+
 /// Two faces turned near a half turn (find ky's review): the squares `KY_PAIR_NEAR`
 /// (radius 0.5 to 1) and `KY_PAIR_FAR` (2 to 3), listed either way. Asked one at a time,
 /// the caps were decided by the interner's key alone, measured from its first point, a
@@ -13644,6 +13670,59 @@ test "Fuzz chains: a turn near 0 or near the full turn whose caps come within, a
             diag.clear();
         };
     }
+}
+
+/// Find lc's disc (`LC_OFFSETS`), its centre `past` beyond touching the axis, stood up and
+/// turned by `angle` (`kyRevolvedSheet`).
+fn lcRevolved(past: f64, angle: f64, move: test_moves.Move, diag: *Diagnostics) !Body {
+    const cx = 1 + past;
+    const edges = [_]primitives.OutlineEdge{
+        .{ .a = .{ cx, -1 }, .b = .{ cx, 1 }, .arc = .{ .c = .{ cx, 0 }, .r = 1, .ccw = true } },
+        .{ .a = .{ cx, 1 }, .b = .{ cx, -1 }, .arc = .{ .c = .{ cx, 0 }, .r = 1, .ccw = true } },
+    };
+    var flat = try primitives.outlines(talloc.allocator(), tol, &.{&edges}, diag);
+    defer flat.deinit();
+    return kyRevolvedSheet(&flat, angle, move, diag);
+}
+
+test "Fuzz chains: a disc touching the axis at a point, turned partway, is a valid solid of its share of the full turn's volume either way in every frame (find lc)" {
+    // The full turn is refused `pinched` (`sweep.refuseTouchingAxis`); a partial turn's
+    // faces about the point are one fan, the caps closing them. Each torus beside the
+    // point has a degenerate edge of its own there, as a cone's apex has
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (LC_OFFSETS) |past| for (LC_TURNS) |turn| for (KK_SPLIT_SIGNS) |sign| for (test_moves.MOVES, 0..) |move, m| {
+        const angle = sign * turn;
+        errdefer std.debug.print("past {e}, the turn {d}, move {d} ({s}): {any}\n", .{ past, angle, m, move.name, diag.first() });
+        var solid = try lcRevolved(past, angle, move, &diag);
+        defer solid.deinit();
+        try test_helpers.expectValidAt(&solid, .global);
+        try solid_overlap.check(talloc.allocator(), &solid, .{}, &diag);
+        // Pappus: the disc's area π about its centre's circle, by the turn's share
+        try testing.expectApproxEqAbs(std.math.pi * (1 + past) * turn, (try mass.mass(&solid, .{}, &diag)).volume, KY_RADIUS * tol.zone);
+        diag.clear();
+    };
+}
+
+test "Fuzz chains: find lc's disc at and past the zone and the intersection tolerance off the axis, turned partway, is made or refused alike either way in every frame of a placement (find lc)" {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (LC_NEIGHBOURS) |case| for (KK_SPLIT_SIGNS) |sign| for (test_moves.MOVES, 0..) |move, m| {
+        const angle = sign * case.turn;
+        errdefer std.debug.print("{e} off, the turn {d}, move {d} ({s}): {any}\n", .{ case.past, angle, m, move.name, diag.first() });
+        const swept = lcRevolved(case.past, angle, move, &diag);
+        if (if (move.base == test_moves.FAR_BASE) case.far else case.in_place) |code| {
+            try testing.expectError(error.Degenerate, swept);
+            try testing.expectEqual(code, diag.findings.items[diag.findings.items.len - 1].code);
+        } else {
+            var solid = try swept;
+            defer solid.deinit();
+            try test_helpers.expectValidAt(&solid, .global);
+            try solid_overlap.check(talloc.allocator(), &solid, .{}, &diag);
+            try testing.expectApproxEqAbs(std.math.pi * (1 + case.past) * case.turn, (try mass.mass(&solid, .{}, &diag)).volume, KY_RADIUS * tol.zone);
+        }
+        diag.clear();
+    };
 }
 
 /// `KY_EDGE_SQUARE` moved by `move` and extruded by `height` along its moved normal.
