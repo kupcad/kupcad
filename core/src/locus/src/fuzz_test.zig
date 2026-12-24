@@ -4297,6 +4297,11 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // the lever off that end (a section's line through its merged vertices' middle,
         // `Line.centred`)
         "solids 3 1 5 4 1 3 2 1 3 3 1 2 3 -2 -2 1 14 3 2 3 1 4 3 3 4 2 0 2 4 0 4 1 -2 -2 8 10 1 1 1 8 3 4 3 0 1 2 4 0 3 3 3 3 2 4 4 2 2 2 4 1 1 3 4 4 2 3 14 3 4 16 1 3 3 1 5 4 0 4 1 0 4 0 0 4 0 1 1 10 -2 0 1 2 9 0 3 1 0",
+        // lb's check (the locus_solids smoke on 13ca768f): a box nudged the tolerance and
+        // trimmed, united with a hull; simplification left an edge 2e-5 and 5.7e-14 long,
+        // its cluster not collapsed, which the checker, reading it at the body's extent,
+        // found at the tolerance: `NotValid`, now refused by design (`TooSmallEdge`)
+        "solids 0 2 4 1 3 2 3 1 0 0 1 1 11 2 2 9 3 0 1 -1 -1 5 0 2 1 6 4 4 2 1 3 0 2 4 3 2 1 0 2 4 3 3 4 4 3 3 9 12 5 5 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

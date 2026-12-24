@@ -60,12 +60,22 @@ pub fn extrude(allocator: std.mem.Allocator, sheet: *const Body, direction: Vec3
     // edge is the height long, between a vertex of the sheet and its copy, and at the size
     // of the largest such pair. By the plain comparison, a height the minimum feature long
     // to rounding was refused `not_positive` below it and `at_tolerance` by the checker
-    // above it, by the placement's rounding (find ky's review)
-    var scale = canonical.magnitude(&.{direction});
+    // above it, by the placement's rounding (find ky's review). Read at the size the
+    // checker reads the extruded solid's edges at, its largest vertex's length and curve's
+    // reach (`extent`):
+    // at the largest coordinate, which a turn about z grows by up to √2, a square turned
+    // was refused `not_positive` here or `at_tolerance` by the checker by the turn, its
+    // height 2e-5 and 1.7e-14 short (the review of 86459232, find lb)
+    var scale: f64 = 0;
     for (sheet.vertices.items) |v| {
         if (v.tombstone) continue;
         const p = sheet.geometry.point(v.point);
-        scale = @max(scale, canonical.magnitude(&.{ p, vec.add(p, direction) }));
+        scale = @max(scale, vec.length(p), vec.length(vec.add(p, direction)));
+    }
+    for (sheet.edges.items) |e| {
+        if (e.flags.tombstone) continue;
+        const curve = sheet.geometry.curve(e.curve);
+        scale = @max(scale, check.curveReach(curve, vec.ZERO3), check.curveReach(curve, direction));
     }
     switch (check.lengthVerdict(height, scale, tol)) {
         .same => return diag.fail(error.InvalidInput, .{ .code = .not_positive, .entity = .{ .kind = .argument }, .label = "the height", .measured = height, .threshold = check.shortest(tol) }),

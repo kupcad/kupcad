@@ -13,6 +13,7 @@ const builtin = @import("builtin");
 const vec = @import("../math/vec.zig");
 const ray_crossing = @import("../math/ray_crossing.zig");
 const geometry = @import("../geometry/types.zig");
+const curves = @import("../geometry/curves.zig");
 const diagnostics = @import("../diagnostics.zig");
 const canonical = @import("../geometry/canonical.zig");
 const types = @import("types.zig");
@@ -108,6 +109,23 @@ pub const Report = struct {
             }
         }
         return true;
+    }
+
+    /// The failure a producer refuses its checked body with (`Degenerate` where
+    /// `onlySizes`, else `NotValid`): of sizes alone, the one whose code outranks the
+    /// others' (`Code.outranks`; of one code the first found), so a clear edge too short
+    /// holds whatever edge at the minimum feature size to rounding the checker met first
+    /// (D27). Taken as the first found, a strip's short sides, one clearly short and one
+    /// at the limit to rounding, were refused `edge_too_short` or `at_tolerance` by where
+    /// its outline's points started and which way a mirror sorted them (find lb). Any
+    /// other failure is the body's fault, the first found.
+    pub fn refusal(self: *const Report) ?Finding {
+        var kept = self.first() orelse return null;
+        if (!self.onlySizes()) return kept;
+        for (self.findings.items) |f| {
+            if (f.severity == .failure and f.code.outranks(kept.code)) kept = f;
+        }
+        return kept;
     }
 
     pub fn warnings(self: *const Report) usize {
@@ -728,6 +746,7 @@ const Checker = struct {
             for (b.geometry.point(v.point)) |x| magnitude = @max(magnitude, @abs(x));
         }
         if (!(tol.zone >= magnitude * diagnostics.SCALE_GUARD)) try self.add(.too_large_for_tolerance, .{ .kind = .body }, magnitude, tol.zone / diagnostics.SCALE_GUARD);
+        const extent = extentOf(b);
         // The smooth vertices decide nothing: a circle's edge ending at one is as long as
         // its run between real vertices (`topology/smooth.zig`)
         var smooth_stack: [SMOOTH_STACK_BYTES]u8 = undefined;
@@ -750,17 +769,22 @@ const Checker = struct {
             // A degenerate edge is a point; a seam (D7) is no feature (`topology/smooth.zig`):
             // a sweep's seam is a copy of the profile's run, which its own rule measured;
             // any other edge is longer than the minimum feature, a verdict (D27): at it to
-            // rounding `at_tolerance`, at the size of the edge's ends. By the plain
+            // rounding `at_tolerance`, at the body's largest vertex's length or curve's
+            // reach (`extent`), the size its vertices were computed at. By the plain
             // comparison, a ring from 1 to 3 turned 2e-5 had its inner arcs, the minimum
             // feature long, refused `edge_too_short` in place and turned (6.8e-18 under)
             // and passed 3e5 out, where its rounding made them longer, to be refused there
-            // by another rule (find ky's review, 2026-12-22)
+            // by another rule (find ky's review, 2026-12-22). At the size of the edge's
+            // ends, a strip's short side at the origin, its far end cut from sides of size
+            // 1.5, was read clearly short or at the limit to rounding by how a turn rounded
+            // the cut, and the strip refused `edge_too_short` in one frame and
+            // `at_tolerance` in another (find lb)
             if (e.flags.degenerate) {
                 const d = vec.distance(p0, p1);
                 if (!(d <= tol.xsect)) try self.add(.degenerate_edge_not_point, .of(.edge, i), d, tol.xsect);
             } else if (!e.flags.seam) {
                 const len = if (smooth.run(b, @intCast(i))) |span| chordLength(curve, span.from, span.to) else chordLength(curve, e.t0, e.t1);
-                switch (lengthVerdict(len, canonical.magnitude(&.{ b.point(e.start), b.point(e.end) }), tol)) {
+                switch (lengthVerdict(len, extent, tol)) {
                     .same => try self.add(.edge_too_short, .of(.edge, i), len, shortest(tol)),
                     .at_tolerance => |c| try self.add(.at_tolerance, .of(.edge, i), c.measured, c.limit),
                     .apart => {},
@@ -1513,12 +1537,49 @@ pub fn shortest(tol: Tolerance) f64 {
     return 2.0 * tol.zone;
 }
 
-/// Whether an edge `len` long, its ends' coordinates of size `scale`, is too short: no
-/// longer than the minimum feature size (`shortest`), at it to rounding `at_tolerance`
-/// (D27). The checker's rule and what a construction asks of an edge it will make before
+/// Whether an edge `len` long, measured from coordinates of size `scale` (its body's
+/// largest vertex's length, or the largest pair of an extrusion's upright edges), is too
+/// short: no longer than the minimum feature size (`shortest`), at it to rounding
+/// `at_tolerance` (D27). The checker's rule and what a construction asks of an edge it will make before
 /// it makes it (`sweep.extrude`'s height).
 pub fn lengthVerdict(len: f64, scale: f64, tol: Tolerance) canonical.Verdict {
     return canonical.verdict(&.{canonical.Comparison.distance(len, shortest(tol), scale)});
+}
+
+/// The size the edge-length rule reads D27's band at (`lengthVerdict`): the largest
+/// vertex's length from the origin, which a turn about it keeps (the largest coordinate
+/// grows by up to √3 under a turn, and a strip 3e-14 past the minimum feature size was made
+/// or refused at the tolerance by the turn; find lb's review), and the largest reach of its
+/// curves (`curveReach`), which its vertices on them and its curved edges' lengths are
+/// computed from: at the vertices' alone, a cap of radius 1e4 cut to a strip 2e-5 and a
+/// hair wide had its arc piece made or refused too short by the turn, and a box's side cut
+/// by that arc, as short, made or refused alike (the review of 86459232). The checker's,
+/// and the boolean's simplification's, which decides the short edges before it
+/// (`simplify.shortEdges`): one reading of an edge's length.
+pub fn extentOf(b: *const Body) f64 {
+    var extent: f64 = 0;
+    for (b.vertices.items) |v| {
+        if (v.tombstone) continue;
+        extent = @max(extent, vec.length(b.geometry.point(v.point)));
+    }
+    for (b.edges.items) |e| {
+        if (e.flags.tombstone) continue;
+        extent = @max(extent, curveReach(b.geometry.curve(e.curve), vec.ZERO3));
+    }
+    return extent;
+}
+
+/// How far from the origin a curve the edge-length rule evaluates reaches, moved by `by`:
+/// a circle's or an ellipse's centre's length and its largest radius, the size its points
+/// are computed at; a line's and a spline's points are their ends' and their control
+/// points', 0 here (the vertices' `extent` holds a line's; splines' edges are M5's). The
+/// checker's size, and an extrusion's, whose side edges are its profile's curves moved.
+pub fn curveReach(curve: curves.Curve, by: Vec3) f64 {
+    return switch (curve) {
+        .circle => |c| vec.length(vec.add(c.c, by)) + c.r,
+        .ellipse => |el| vec.length(vec.add(el.c, by)) + @max(el.a, el.b),
+        .line, .nurbs => 0,
+    };
 }
 
 /// An edge's length as the rule measures it: its curve's chord over its range (not the
