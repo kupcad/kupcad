@@ -545,7 +545,7 @@ const CycleRuns = struct {
 
     /// The size D27's band is taken at for points `a` and `b`.
     fn scaleOf(self: CycleRuns, a: Vec2, b: Vec2) f64 {
-        return self.o.sizeAt(@max(@max(@abs(a[0]), @abs(a[1])), @max(@abs(b[0]), @abs(b[1]))));
+        return self.o.sizeAt(@max(overlay_mod.magnitude2(a), overlay_mod.magnitude2(b)));
     }
 
     /// A middle point `m` of a span from vertex `first` to `last` stays on the boundary: within
@@ -611,7 +611,7 @@ const CycleRuns = struct {
         const length = vec.distance2(a, c);
         if (length == 0) return .apart_beyond;
         const along = vec.sub2(c, a);
-        const scale = self.o.sizeAt(@max(@max(@abs(a[0]), @abs(a[1])), @max(@abs(c[0]), @abs(c[1]))));
+        const scale = self.scaleOf(a, c);
         var tally: canonical.Tally = .{};
         var stray: chain_runs.Stray = .{};
         var forward = true;

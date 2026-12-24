@@ -166,6 +166,13 @@ pub const Box3 = struct {
         return @max(s[0], @max(s[1], s[2]));
     }
 
+    /// How far from the origin a point of the box may lie, 0 when it is empty: a bound for a
+    /// search. Not a band's size (`canonical.magnitude`): a turn of what it holds changes it.
+    pub fn reach(self: Box3) f64 {
+        if (self.isEmpty()) return 0;
+        return vec.length(vec.max(vec.neg(self.min), self.max));
+    }
+
     /// The box of `a` plus `b` for every pair (Minkowski sum).
     pub fn sum(a: Box3, b: Box3) Box3 {
         return .{ .min = vec.add(a.min, b.min), .max = vec.add(a.max, b.max) };

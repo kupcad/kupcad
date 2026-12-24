@@ -38,6 +38,7 @@ const trig = @import("../math/trig.zig");
 const geometry = @import("../geometry/types.zig");
 const diagnostics = @import("../diagnostics.zig");
 const types = @import("../topology/types.zig");
+const checker = @import("../topology/check.zig");
 const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
@@ -201,7 +202,7 @@ pub fn warnTouching(allocator: std.mem.Allocator, body: *const Body, diag: *Diag
 
 /// The rules on `body`, whose faces `index` holds, when its nearest features come closer
 /// than its minimum feature size, or past it by no more than the rules' rounding at the
-/// two reaches it adds (`NEAR_RULES_BANDS` of D27's band at the body's largest coordinate;
+/// two reaches it adds (`NEAR_RULES_BANDS` of D27's band at the body's size, `check.extentOf`;
 /// `nearest`, `nearRules`): the pair, or null when none does. Skipped for a pair past the
 /// limit by any distance, a union's bottom face with two corners across a mouth 4.0001e-5
 /// wide against a limit of 4.00005e-5, its middle the tolerance from both to within
@@ -209,7 +210,7 @@ pub fn warnTouching(allocator: std.mem.Allocator, body: *const Body, diag: *Diag
 /// the rules on it refused it (`at_tolerance`), and in place too, the corners of no gap
 /// and the mouth 4e-5 and a rounding wide (the locus session on 35e1aa5e, hb).
 pub fn refuseNear(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, label: []const u8, options: diagnostics.Options, diag: *Diagnostics) Error!?Near {
-    const decide: incidence.Decider = .{ .tol = options.tolerance orelse body.tol, .scale = if (index.box.isEmpty()) 0 else canonical.magnitude(&.{ index.box.min, index.box.max }) };
+    const decide: incidence.Decider = .{ .tol = options.tolerance orelse body.tol, .scale = checker.extentOf(body) };
     const near = try nearest(allocator, body, index, decide.tol, NEAR_RULES_BANDS * decide.band(), diag) orelse return null;
     try nearRules(allocator, body, index, near, label, options, diag);
     return near;

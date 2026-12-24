@@ -98,6 +98,11 @@ pub const Quickhull = struct {
     /// a point 1e-10 over its top, 2e-5 from an edge, was a sliver face refused in place
     /// and the box moved (the audit of 2026-11-22, kind 8, C4).
     epsilon: f64,
+    /// The points' size (`canonical.magnitude`), which every height's band is read at: at the
+    /// point's and the face's first corner's, a point the zone and most of a band over a box's
+    /// top was refused or made by which corner the face began at, which a turn changes (find
+    /// lg).
+    size: f64,
     /// The tolerance whose zone `epsilon` is, for ties (`canonical.tieToRounding`).
     tol: Tolerance,
     /// The points found over a face they were tested against by no more than the zone and
@@ -128,7 +133,7 @@ pub const Quickhull = struct {
     shaped_at_band: ?canonical.Comparison = null,
 
     pub fn init(allocator: std.mem.Allocator, points: []const Vec3, tol: Tolerance) Quickhull {
-        return .{ .allocator = allocator, .points = points, .epsilon = tol.zone, .tol = tol };
+        return .{ .allocator = allocator, .points = points, .epsilon = tol.zone, .size = canonical.magnitude(points), .tol = tol };
     }
 
     pub fn deinit(self: *Quickhull) void {
@@ -227,13 +232,12 @@ pub const Quickhull = struct {
         return std.math.order(x, y);
     }
 
-    /// Point `p`'s height over face `face` against the zone, at the size of the point and
-    /// the face's first corner (the rounding of both).
+    /// Point `p`'s height over face `face` against the zone, at the points' size
+    /// (`size`).
     fn heightCmp(self: *const Quickhull, face: u32, p: Vec3) canonical.Comparison {
         work.add(.hull_steps, 1);
         const f = self.faces.items[face];
-        const corner = self.points[self.half_edges.items[f.first].end];
-        return canonical.Comparison.distance(height(f.normal, f.distance, p), self.epsilon, canonical.magnitude(&.{ corner, p }));
+        return canonical.Comparison.distance(height(f.normal, f.distance, p), self.epsilon, self.size);
     }
 
     fn atBand(cmp: canonical.Comparison) bool {
@@ -436,7 +440,7 @@ pub const Quickhull = struct {
                 }
             }
             const face = over orelse continue;
-            const cmp = canonical.Comparison.distance(nearest, self.epsilon, canonical.magnitude(&.{p}));
+            const cmp = canonical.Comparison.distance(nearest, self.epsilon, self.size);
             if (atBand(cmp)) {
                 self.noteBand(cmp);
                 continue;

@@ -683,6 +683,13 @@ const ProfileFrame = struct {
         return .{ .radius = at.radius, .axial = at.axial, .scale = scale, .on_axis = on_axis };
     }
 
+    /// How far from the origin the circle `p` sweeps about the axis reaches: the size every
+    /// copy of `p` is computed at.
+    fn sweptReach(self: ProfileFrame, p: Vec3) f64 {
+        const at = self.place(p);
+        return vec.length(self.onAxis(at.axial)) + @abs(at.radius);
+    }
+
     fn onAxis(self: ProfileFrame, axial: f64) Vec3 {
         return vec.addScaled(self.origin, self.z, axial);
     }
@@ -767,20 +774,24 @@ const Reach = struct { radius: f64, least: ?f64 = null, scale: f64 };
 /// as the frame turns, a disc of radius 1 about 2 from the axis reached 3 in place and 3.41
 /// turned 45° about the profile's normal: a turn short of the full one by 0.95 zones at 3
 /// was closed into a torus in place and left open, refused, turned (the audit of curved
-/// edges, 2026-12-11). The size the reach is rounded at is the edges' boxes', the largest
-/// coordinate each reaches, which its box holds exactly. The least off the axis, over the
+/// edges, 2026-12-11). The size it is rounded at is the farthest from the origin a point of
+/// the profile reaches as it is swept (`sweptReach`), which is no less than the size the
+/// checker reads the solid's edges at (`check.extentOf`): at the largest coordinate, a gap
+/// between a partial turn's caps the feature size and 3.5e-14 less was refused
+/// `below_feature_size` or `at_tolerance` by how the ring lay, and 3.5e-14 past it here or
+/// by the checker (find li). The least off the axis, over the
 /// vertices `ProfileFrame.onAxisVerdict` puts apart from it and the arcs' nearest points
 /// it puts apart (a line is nearest at an end): where a partial turn's slot is narrowest
 /// (`Turn.of`). A vertex the zone from the axis to rounding is left out; `revolve`
 /// refuses it (`ProfileFrame.decided`).
 fn profileReach(sheet: *const Body, frame: ProfileFrame, tol: Tolerance) Reach {
-    var reach: Reach = .{ .radius = 0, .scale = canonical.magnitude(&.{frame.origin}) };
+    var reach: Reach = .{ .radius = 0, .scale = 0 };
     for (sheet.vertices.items) |v| {
         if (v.tombstone) continue;
         const p = sheet.geometry.point(v.point);
         const radius = @abs(frame.place(p).radius);
         reach.radius = @max(reach.radius, radius);
-        reach.scale = @max(reach.scale, canonical.magnitude(&.{p}));
+        reach.scale = @max(reach.scale, frame.sweptReach(p));
         if (ProfileFrame.onAxisVerdict(radius, canonical.magnitude(&.{ p, frame.origin }), tol) == .apart) reach.least = @min(reach.least orelse radius, radius);
     }
     const radial = frame.radial();
@@ -788,13 +799,18 @@ fn profileReach(sheet: *const Body, frame: ProfileFrame, tol: Tolerance) Reach {
         if (e.flags.tombstone or e.curve.kind == .line) continue;
         const curve = sheet.geometry.curve(e.curve);
         reach.radius = @max(reach.radius, curveReach(curve, e.t0, e.t1, radial));
-        const box = curve.bounds(e.t0, e.t1);
-        reach.scale = @max(reach.scale, canonical.magnitude(&.{ box.min, box.max }));
+        // An arc's copies, its centre swept and its radius (a spline's reach is M5's, as
+        // `check.curveReach` has it: its ends' until then)
+        switch (curve) {
+            .circle => |c| reach.scale = @max(reach.scale, frame.sweptReach(c.c) + c.r),
+            .ellipse => |c| reach.scale = @max(reach.scale, frame.sweptReach(c.c) + @max(c.a, c.b)),
+            .line, .nurbs => {},
+        }
         // A spline's least is its control hull's (`curve_surface.heights`), a bound under
         // its nearest point: the gap read there errs toward refusing. Only lines and arcs
         // reach a revolve's profile today
         const nearest = @max(curve_surface.heights(curve, e.t0, e.t1, radial).least, 0);
-        if (ProfileFrame.onAxisVerdict(nearest, canonical.magnitude(&.{ box.min, box.max, frame.origin }), tol) == .apart) reach.least = @min(reach.least orelse nearest, nearest);
+        if (ProfileFrame.onAxisVerdict(nearest, @max(check.curveReach(curve, vec.ZERO3), canonical.magnitude(&.{frame.origin})), tol) == .apart) reach.least = @min(reach.least orelse nearest, nearest);
     }
     return reach;
 }

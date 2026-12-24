@@ -53,11 +53,11 @@ const Frame = geometry.Frame;
 const Box3 = geometry.Box3;
 
 /// How far from the least and the greatest of a group's ends along its line, in reaches
-/// (the zone and the largest band), its two farthest ends lie: every end lies within a
+/// (the zone and the widest band), its two farthest ends lie: every end lies within a
 /// reach of the line, so a pair with an end farther in is shorter than the extremes'
 /// (`farthest`).
 const EXTREME_REACHES: f64 = 4;
-/// How far past the zone the search for an item a record may hold reaches, in the largest
+/// How far past the zone the search for an item a record may hold reaches, in the widest
 /// bands: one for the comparison's band, one for the search's own rounding.
 const SEARCH_BANDS: f64 = 2;
 /// How far the chord about a record's direction the search takes is widened past the
@@ -256,7 +256,7 @@ const LineKind = struct {
             lo = @min(lo, vec.dot(p, d));
             hi = @max(hi, vec.dot(p, d));
         };
-        const margin = EXTREME_REACHES * (tol.zone + canonical.largestBand(tol));
+        const margin = EXTREME_REACHES * (tol.zone + canonical.widestBand(tol));
         const every = hi - lo <= 2 * margin;
         // The longest, exactly
         var longest: f64 = -1;
@@ -756,7 +756,7 @@ fn Set(comptime Kind: type) type {
         /// search's reach, it passes through: an item it holds has such a box.
         fn link(allocator: std.mem.Allocator, tol: Tolerance, items: []const Item, own: []const Record, root: []u32, at_band: *std.ArrayList(AtBand)) Error!void {
             const n = items.len;
-            const reach = tol.zone + SEARCH_BANDS * canonical.largestBand(tol);
+            const reach = tol.zone + SEARCH_BANDS * canonical.widestBand(tol);
             const boxes = try allocator.alloc(Box3, n);
             defer allocator.free(boxes);
             var all = Box3.empty;

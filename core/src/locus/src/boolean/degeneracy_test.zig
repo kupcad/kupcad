@@ -420,7 +420,12 @@ const SLOPE_BOX = [2]Vec3{ .{ 2, 3, 2 }, .{ 3, 4, 4 } };
 const SLOPE_BOX_MOVE: Vec3 = .{ -1, 1, 0 };
 const SLOPE_PLATE = [2]Vec3{ .{ -98, -48, 2 }, .{ 2, 102, 3 } };
 const SLOPE_PLATE_SCALE: Vec3 = .{ 1, 2, 2 };
-const SLOPE_PLATE_NUDGE: Vec3 = .{ 1.9999999710098565e-4, 5e-5, -1e-15 };
+/// The plate's nudge: its side 4e-12 inside the intersection tolerance of the box's, past
+/// D27's band there (3.2e-12 at the plate's far corner, 226 from the origin). The fuzzer drew
+/// it 2.9e-12 inside, one band at the largest coordinate (204), which a turn moved that band
+/// across: refused `at_tolerance` since bands are read at lengths (find lg), before the hull
+/// these tests are about.
+const SLOPE_PLATE_NUDGE: Vec3 = .{ 1.99999996e-4, 5e-5, -1e-15 };
 const SLOPE_HULL = [_]Vec3{ .{ 2, 1, 1 }, .{ 1, 3, 0 }, .{ 1, 3, 4 }, .{ 0, 4, 1 }, .{ 1, 4, 0 }, .{ 4, 2, 3 }, .{ 0, 2, 4 } };
 const SLOPE_HULL_AXIS: Vec3 = .{ 0, 1, 0 };
 const SLOPE_HULL_SCALE: Vec3 = .{ 2, 0.5, 2 };
@@ -3764,8 +3769,10 @@ test "degeneracy: a plate's top 0.8° off a box's top, its edge the tolerance un
     // up to 2e-4, more than the zone. A ray up from the pocket met the plate's top first
     // there, leaving, and the point read inside the difference, which the membership
     // oracle found. Two meetings within the faces' reach of each other are one place,
-    // whose order says nothing: another ray decides
-    var plate = try helpers.fuzzPlaced(Tolerance.fromZone(1e-4), .{ 100, 100, 4 }, .{ 2, 2, 0 }, vec.X3, 0.014142253476507214, .{ 0, 0, 0 }, .{ 2.0000000144976702e-4, -2.0000000144976702e-4, 2.0000000144976702e-4 });
+    // whose order says nothing: another ray decides. The plate's nudge in z is 2.6e-12 past
+    // the fuzzer's: there the edge lay 1.5e-12 inside the tolerance, past D27's band at the
+    // largest coordinate (102) and within it at the plate's length (144, find lg)
+    var plate = try helpers.fuzzPlaced(Tolerance.fromZone(1e-4), .{ 100, 100, 4 }, .{ 2, 2, 0 }, vec.X3, 0.014142253476507214, .{ 0, 0, 0 }, .{ 2.0000000144976702e-4, -2.0000000144976702e-4, 2.00000004e-4 });
     defer plate.deinit();
     var cutter = try helpers.fuzzPlaced(tol, .{ 3, 3, 2 }, .{ 0, 1, 1 }, vec.X3, 1.5707963267948966, .{ 0, -0.5, 0 }, .{ 2.0000000005684343e-4, 0, 1.999999999431566e-4 });
     defer cutter.deinit();

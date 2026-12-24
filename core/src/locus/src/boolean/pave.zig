@@ -49,6 +49,7 @@ const vec = @import("../math/vec.zig");
 const geometry = @import("../geometry/types.zig");
 const diagnostics = @import("../diagnostics.zig");
 const types = @import("../topology/types.zig");
+const check = @import("../topology/check.zig");
 const canonical = @import("../geometry/canonical.zig");
 const scan = @import("../spatial/scan.zig");
 const curves = @import("../geometry/curves.zig");
@@ -755,7 +756,7 @@ pub fn edgePaves(allocator: std.mem.Allocator, a: *const Body, b: *const Body, t
 
 /// `run` through every class, or until each edge's paves are final (`through`).
 fn runThrough(allocator: std.mem.Allocator, a: *const Body, b: *const Body, tol: Tolerance, options: diagnostics.Options, diag: *Diagnostics, stage: *Stage, through: Through) Error!Paves {
-    const decide: incidence.Decider = .{ .tol = tol, .scale = try scaleOf(a, b, diag) };
+    const decide: incidence.Decider = .{ .tol = tol, .scale = @max(check.extentOf(a), check.extentOf(b)) };
     const rounding = decide.band();
     var p: Paves = .{ .allocator = allocator, .tol = tol, .operands = .{ a, b }, .decide = decide, .rounding = rounding, .cells = cellsFor(tol, rounding) };
     errdefer p.deinit();
@@ -4577,18 +4578,6 @@ fn stageLabel(stage: Stage) []const u8 {
         .edge_face => "an edge's end on a face's plane of the other operand or not (edge–face)",
         else => "a face in a face's plane of the other operand or not (face–face)",
     };
-}
-
-/// The largest coordinate of `a` and `b`: what a distance between their points is rounded
-/// at.
-fn scaleOf(a: *const Body, b: *const Body, diag: *Diagnostics) Error!f64 {
-    var scale: f64 = 0;
-    for ([_]*const Body{ a, b }) |body| {
-        const box = bbox.bodyBounds(body) catch return corrupt(diag);
-        if (box.isEmpty()) continue;
-        for (0..3) |k| scale = @max(scale, @max(@abs(box.min[k]), @abs(box.max[k])));
-    }
-    return scale;
 }
 
 /// What a pave would split an edge at, for a refusal's label (`tooSmallLabel`): what the

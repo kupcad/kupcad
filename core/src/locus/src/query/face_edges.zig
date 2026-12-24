@@ -404,7 +404,7 @@ const Regions = struct {
     /// The largest row sum of a region's inverse matrix: what the query's width grows its
     /// box by, times the width.
     spread: f64,
-    /// The largest coordinate of the face's and its neighbours' planes' origins and its
+    /// The size (`canonical.magnitude`) of the face's and its neighbours' planes' origins and its
     /// edges' points: the rounding of a query's measures is taken at it and the point's.
     scale: f64,
 

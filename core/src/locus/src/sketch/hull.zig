@@ -404,7 +404,7 @@ const Walk = struct {
                 if (b.r > a.r or (b.r == a.r and bi < ai)) continue;
                 if (ownsRun(b, @intCast(ai))) continue;
                 const reach = vec.distance2(b.c, a.c) + b.r - a.r;
-                const cmp = canonical.Comparison.distance(reach, self.tol.zone, scaleOf(&.{ a.c, b.c }, a.r));
+                const cmp = canonical.Comparison.distance(reach, self.tol.zone, @max(circleReach(a), circleReach(b.*)));
                 const verdict = canonical.verdict(&.{cmp});
                 if (verdict == .apart) continue;
                 if (crossesEnd(self.tol, &a, b)) {
@@ -459,7 +459,7 @@ const Walk = struct {
         } else for (a.intervals.items) |iv| for ([_]Arrow{ iv.from.at, iv.to.at }) |end| {
             distance = @min(distance, vec.distance2(p, vec.addScaled2(a.c, unitOf(end), a.r)));
         };
-        return canonical.verdict(&.{canonical.Comparison.distance(distance, self.tol.zone, scaleOf(&.{ a.c, p }, a.r))});
+        return canonical.verdict(&.{canonical.Comparison.distance(distance, self.tol.zone, @max(circleReach(a.*), overlay.magnitude2(p)))});
     }
 
     /// Element `b`'s domain less element `a`'s: cut at every end of either, each piece kept
@@ -866,7 +866,7 @@ const Walk = struct {
         const turn = self.fromStart(piece.to, true) + lap - self.fromStart(piece.from, false);
         const quarter = @sin(turn / 4);
         const sagitta = 2 * e.r * quarter * quarter;
-        const cmp = canonical.Comparison.distance(sagitta, self.tol.zone, scaleOf(&.{ e.c, a, b }, e.r));
+        const cmp = canonical.Comparison.distance(sagitta, self.tol.zone, @max(circleReach(e), overlay.magnitude2(a), overlay.magnitude2(b)));
         switch (canonical.verdict(&.{cmp})) {
             .apart => try edges.append(self.allocator, .{ .a = a, .b = b, .arc = .{ .c = e.c, .r = e.r, .ccw = true } }),
             .same => try edges.append(self.allocator, .{ .a = a, .b = b }),
@@ -1114,11 +1114,9 @@ fn normal(a: Element, b: Element) Vec2 {
     return .{ (k * d[0] + root * d[1]) / dd, (k * d[1] - root * d[0]) / dd };
 }
 
-/// The size distances among these points and a radius are rounded at.
-fn scaleOf(points: []const Vec2, r: f64) f64 {
-    var m = r;
-    for (points) |p| m = @max(m, @max(@abs(p[0]), @abs(p[1])));
-    return m;
+/// The size an element's points are rounded at (`overlay.circleReach`).
+fn circleReach(e: Element) f64 {
+    return overlay.magnitude2(e.c) + e.r;
 }
 
 /// Whether the circle about `c` of radius `r` lies strictly inside the counter-clockwise
