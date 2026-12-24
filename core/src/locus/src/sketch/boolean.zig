@@ -698,13 +698,13 @@ fn arcSpecs(b: *Builder, pts: *const Points, piece: Piece, start: types.VertexIn
 }
 
 /// The sheet's record of the overlay's welded circle `arc`, one per circle (`arcSpecs`);
-/// one reaching past the scale guard (`Circle.reach`) refused as the interner refuses the
+/// one reaching past the scale guard (`Circle.coordinateReach`) refused as the interner refuses the
 /// solids' (find lh): the overlay welded these circles, so they never pass through it.
 fn circleRecord(b: *Builder, arc: overlay_mod.Arc, circles: *Circles) Error!geometry.CurveRef {
     const kept = try circles.getOrPut(b.allocator, .{ @bitCast(arc.c[0]), @bitCast(arc.c[1]), @bitCast(arc.r) });
     if (!kept.found_existing) {
         const circle = curves.Circle{ .c = .{ arc.c[0], arc.c[1], 0 }, .x = vec.X3, .y = vec.Y3, .r = arc.r };
-        try diagnostics.input.scale(b.diag, circle.reach(), b.body.tol);
+        try diagnostics.input.scale(b.diag, circle.coordinateReach(), b.body.tol);
         kept.value_ptr.* = b.body.geometry.addCircle(b.allocator, circle) catch |e| return b.fail(e);
     }
     return kept.value_ptr.*;

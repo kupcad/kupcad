@@ -111,6 +111,16 @@ pub const Report = struct {
         return true;
     }
 
+    /// The error a producer refuses its checked body's finding `f` with: `Degenerate` where
+    /// every failure is of a size the input brought (`onlySizes`), `InvalidInput` where `f`
+    /// is the scale guard's, as `diagnostics.input.scale` and the interner pair them (a
+    /// body moved or scaled past it is the argument's fault: refused `NotValid`, a cap
+    /// moved 3e6 out read as a fault of the kernel's), else `NotValid`, the body's fault.
+    pub fn refusedAs(self: *const Report, f: Finding) diagnostics.Error {
+        if (self.onlySizes()) return error.Degenerate;
+        return if (f.code == .too_large_for_tolerance) error.InvalidInput else error.NotValid;
+    }
+
     pub fn warnings(self: *const Report) usize {
         var n: usize = 0;
         for (self.findings.items) |f| n += @intFromBool(f.severity == .warning);
@@ -723,7 +733,7 @@ const Checker = struct {
         // The scale guard (architecture §12): the zone must stay above the spacing of the
         // coordinates, measured by the largest one of the vertices (the surfaces pass
         // through them) and the largest reach of the edges' circles and ellipses
-        // (`Circle.reach`), whose points are computed at that size wherever their ends
+        // (`Circle.coordinateReach`), whose points are computed at that size wherever their ends
         // lie (find lh)
         var magnitude: f64 = 0;
         for (b.vertices.items) |v| {
@@ -733,8 +743,8 @@ const Checker = struct {
         for (b.edges.items) |e| {
             if (e.flags.tombstone) continue;
             switch (b.geometry.curve(e.curve)) {
-                .circle => |c| magnitude = @max(magnitude, c.reach()),
-                .ellipse => |el| magnitude = @max(magnitude, el.reach()),
+                .circle => |c| magnitude = @max(magnitude, c.coordinateReach()),
+                .ellipse => |el| magnitude = @max(magnitude, el.coordinateReach()),
                 .line, .nurbs => {},
             }
         }

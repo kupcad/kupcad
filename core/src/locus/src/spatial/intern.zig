@@ -294,11 +294,11 @@ pub const Interner = struct {
     }
 
     /// The circle `item`: a kept circle that is the same, else `item` added. One whose
-    /// reach (`Circle.reach`, its centre's length and its radius) is past the scale guard
-    /// is refused (`OutOfRange`): checked for its centre and its radius apart, a circle of
-    /// radius 6e6 about a centre 6e6 out passed, its points computed at 1.2e7 (find lh).
+    /// points' coordinates may pass the scale guard (`Circle.coordinateReach`) is refused
+    /// (`OutOfRange`): checked for its centre and its radius apart, a circle of radius 6e6
+    /// about a centre 6e6 out passed, its points computed at 1.2e7 (find lh).
     pub fn circle(self: *Interner, allocator: std.mem.Allocator, g: *Geometry, item: curves.Circle) Error!CurveRef {
-        try self.circles.candidates(allocator, item.c, try self.reach(&.{item.c}, item.reach()), &self.scratch);
+        try self.circles.candidates(allocator, item.c, try self.reach(&.{item.c}, item.coordinateReach()), &self.scratch);
         if (try self.first(Records(curves.Circle, canonical.sameCircle){ .kept = g.circles.items, .item = item, .tol = self.tol })) |i| return CurveRef.of(.circle, i);
         const ref = try g.addCircle(allocator, item);
         errdefer _ = g.circles.pop();

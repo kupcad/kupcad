@@ -8,6 +8,7 @@ const vec = @import("../math/vec.zig");
 const trig = @import("../math/trig.zig");
 const types = @import("types.zig");
 const nurbs = @import("nurbs.zig");
+const canonical = @import("canonical.zig");
 const Vec3 = vec.Vec3;
 const Domain = types.Domain;
 const Box3 = types.Box3;
@@ -106,13 +107,23 @@ pub const Circle = struct {
         return vec.cross(self.x, self.y);
     }
 
-    /// How far from the origin the circle's points are computed: its centre's length and
-    /// its radius, which a turn about the origin keeps to rounding. The scale guard reads
-    /// it (`too_large_for_tolerance`; the interner, a sketch's circle records and the
-    /// checker): a shallow arc whose ends lie near the origin is computed at this size, and
-    /// read at its vertices alone, a cap of radius 6e6 about (0, −6e6) passed the guard at
-    /// 1e7 (find lh).
-    pub fn reach(self: Circle) f64 {
+    /// The most any coordinate of the circle's points comes to: its centre's largest and
+    /// its radius, as a vertex is read by its largest coordinate (`canonical.magnitude`).
+    /// What the scale guard reads (`too_large_for_tolerance`; the interner, a sketch's
+    /// circle records and the checker): a shallow arc whose ends lie near the origin is
+    /// computed at its centre and radius, and read at its vertices alone, a cap of radius
+    /// 6e6 about (0, −6e6) passed the guard at 1e7 (find lh). By the centre's length
+    /// (`lengthReach`), a disc of radius 1 at (8e6, 8e6) was refused where a unit square
+    /// there is made: the guard is one rule on coordinates, whatever a body is made of.
+    pub fn coordinateReach(self: Circle) f64 {
+        return canonical.magnitude(&.{self.c}) + self.r;
+    }
+
+    /// How far from the origin the circle's points lie: its centre's length and its radius,
+    /// which a turn about the origin keeps to rounding, where `coordinateReach` grows by up
+    /// to √3. The size of a band (D27) that is to read alike in every turn; never the scale
+    /// guard's.
+    pub fn lengthReach(self: Circle) f64 {
         return vec.length(self.c) + self.r;
     }
 
@@ -197,9 +208,15 @@ pub const Ellipse = struct {
         return vec.cross(self.x, self.y);
     }
 
-    /// How far from the origin the ellipse's points are computed: its centre's length and
-    /// its larger semi-axis (`Circle.reach`).
-    pub fn reach(self: Ellipse) f64 {
+    /// The most any coordinate of the ellipse's points comes to, by its larger semi-axis:
+    /// what the scale guard reads (`Circle.coordinateReach`).
+    pub fn coordinateReach(self: Ellipse) f64 {
+        return canonical.magnitude(&.{self.c}) + @max(self.a, self.b);
+    }
+
+    /// How far from the origin the ellipse's points lie, by its larger semi-axis: the size
+    /// of a band (`Circle.lengthReach`).
+    pub fn lengthReach(self: Ellipse) f64 {
         return vec.length(self.c) + @max(self.a, self.b);
     }
 

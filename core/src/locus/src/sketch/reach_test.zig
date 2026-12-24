@@ -1,15 +1,17 @@
-//! A circle whose reach (its centre's length and its radius) passes the scale guard while
+//! A circle whose reach (`Circle.coordinateReach`) passes the scale guard while
 //! its vertices stay near the origin (find lh): a shallow cap of a huge radius, in a sketch
 //! union, an extrusion of it and a revolve about a far axis. Each ends as the correct
 //! result, both operands kept, or refused `too_large_for_tolerance`; never one operand
 //! silently lost, and no solid made holding such a circle. The operand was lost by the
 //! order of the cap's arc and its chord about their shared end (`overlay.orderAbout`), not
-//! by the guard: the small caps under it are here too.
+//! by the guard: the small caps under it are here too, through every boolean, with exact
+//! areas.
 
 const std = @import("std");
 const testing = std.testing;
 const talloc = @import("../test_alloc.zig");
 const vec = @import("../math/vec.zig");
+const curves = @import("../geometry/curves.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const diagnostics = @import("../diagnostics.zig");
 const Diagnostics = diagnostics.Diagnostics;
@@ -44,18 +46,22 @@ const LH_HALF: f64 = 1e3;
 const LH_SMALL_RADII = [_]f64{ 1e5, 3e5, 5e5, 1e6, 3e6, 4.9e6 };
 /// The small caps' heights: from just past the minimum feature size (2e-5) up.
 const LH_SAGITTAS = [_]f64{ 2.5e-5, 1e-4, 2e-3, 1e-2 };
+/// The small caps' turns, fewer: each runs every boolean.
+const LH_SMALL_TURNS: usize = 20;
 /// The boxes beside a small cap, their corners in its half widths, and their side.
 const LH_SMALL_AT = [_]Vec2{ .{ 0.1, -0.3 }, .{ 0.3, 0.1 }, .{ -0.5, 0.05 } };
 const LH_SMALL_SIDE: f64 = 0.1;
+/// How many roundings of the coordinates, by the boundary's length, an area may be off by.
+const LH_ROUNDINGS: f64 = 4;
+/// Where the small shapes of the guard's one rule stand: each coordinate within it, the
+/// distance from the origin past it.
+const LH_CORNER: Vec2 = .{ 8e6, 8e6 };
 /// How far under and over the guard a circle's reach is put.
 const LH_HAIR: f64 = 1e-9;
 /// The box beside the cap: its corner, width and height.
 const LH_BOX_AT: Vec2 = .{ 3, 10 };
 const LH_BOX_W: f64 = 0.2;
 const LH_BOX_H: f64 = 1;
-/// How close a made union's area (or volume) is to the sum of its operands': well under
-/// the box's (its loss would be 0.2).
-const LH_CLOSE: f64 = 0.02;
 
 const LhFrame = struct { turn: f64, mirrored: bool };
 
@@ -71,15 +77,42 @@ fn lhCap(r: f64, frame: LhFrame, diag: *Diagnostics) !Body {
 /// The cap of radius `r`, centre (0, −r), top at the origin, ends at x = ±`half`, placed
 /// by `frame`.
 fn lhCapOf(r: f64, half: f64, frame: LhFrame, diag: *Diagnostics) !Body {
-    const y = -half * half / (r + @sqrt(r * r - half * half));
-    const a = lhPlace(frame, .{ half, y });
-    const b = lhPlace(frame, .{ -half, y });
-    // A mirror turns a counter-clockwise arc clockwise
+    return lhCapOn(r, half, .{ .chord = -lhSagitta(r, half), .up = true }, frame, diag);
+}
+
+/// How high the arc of radius `r` over a chord of half width `half` bows.
+fn lhSagitta(r: f64, half: f64) f64 {
+    return half * half / (r + @sqrt(r * r - half * half));
+}
+
+/// The cap of radius `r` on the chord from (−`half`, `on.chord`) to (`half`, `on.chord`),
+/// bowing up or down, placed by `frame`.
+fn lhCapOn(r: f64, half: f64, on: struct { chord: f64, up: bool }, frame: LhFrame, diag: *Diagnostics) !Body {
+    const a = lhPlace(frame, .{ half, on.chord });
+    const b = lhPlace(frame, .{ -half, on.chord });
+    const depth = r - lhSagitta(r, half);
+    // A mirror turns a counter-clockwise arc clockwise, and so does bowing down
     const cap = [_]primitives.OutlineEdge{
-        .{ .a = a, .b = b, .arc = .{ .c = lhPlace(frame, .{ 0, -r }), .r = r, .ccw = !frame.mirrored } },
+        .{ .a = a, .b = b, .arc = .{ .c = lhPlace(frame, .{ 0, if (on.up) on.chord - depth else on.chord + depth }), .r = r, .ccw = on.up != frame.mirrored } },
         .{ .a = b, .b = a },
     };
     return primitives.outlines(talloc.allocator(), tol, &.{&cap}, diag);
+}
+
+/// The exact area of a cap of radius `r` and half width `half`.
+fn lhCapArea(r: f64, half: f64) f64 {
+    return r * r / 2 * curves.segmentTerm(2 * std.math.asin(half / r));
+}
+
+/// Whether `body` passes the checker and its area is `want`, to the rounding of
+/// coordinates of size `size` along a boundary `around` long; else printed.
+fn lhExact(body: *const Body, want: f64, size: f64, around: f64, what: []const u8, r: f64, half: f64, frame: LhFrame) !bool {
+    const got = if (body.isEmpty()) 0 else try areaOf(body);
+    const ok = try lhChecked(body);
+    const off = @abs(got - want) / (std.math.floatEps(f64) * size * around);
+    if (ok and off <= LH_ROUNDINGS) return true;
+    std.debug.print("{s} r {e} half {d} {any}: area {e}, want {e}, {d} roundings off, checked {}\n", .{ what, r, half, frame, got, want, off, ok });
+    return false;
 }
 
 fn lhBox(frame: LhFrame, diag: *Diagnostics) !Body {
@@ -127,31 +160,22 @@ test "sketch union: a shallow cap whose circle reaches past the scale guard and 
         defer cap.deinit();
         var box = try lhBox(frame, &diag);
         defer box.deinit();
-        var made = boolean.boolean(talloc.allocator(), &.{ &cap, &box }, .@"union", .{}, &diag) catch |e| {
-            if (e == error.OutOfMemory or e == error.NotValid) return e;
-            if (!lhTooLarge(&diag, "union", r, frame)) failed += 1;
-            continue;
-        };
+        // A cap within the guard, its union with a box beside it is too
+        var made = try boolean.boolean(talloc.allocator(), &.{ &cap, &box }, .@"union", .{}, &diag);
         defer made.deinit();
-        const want = (try areaOf(&cap)) + LH_BOX_W * LH_BOX_H;
-        const got = try areaOf(&made);
-        const ok = try lhChecked(&made);
-        if (ok and @abs(got - want) <= LH_CLOSE) continue;
-        std.debug.print("union r {e} {any}: area {d}, want {d}, checked {}\n", .{ r, frame, got, want, ok });
-        failed += 1;
+        if (!try lhExact(&made, lhCapArea(r, LH_HALF) + LH_BOX_W * LH_BOX_H, 2 * r, 4 * LH_HALF, "union", r, LH_HALF, frame)) failed += 1;
     };
     try testing.expectEqual(0, failed);
 }
 
 /// A made body is valid only where each of its circles reaches no further than the scale
-/// guard allows (zone / `SCALE_GUARD`): its centre's length and its radius, how far from
-/// the origin its points are computed. A body past it, or failing the checker, is printed.
+/// guard allows (zone / `SCALE_GUARD`). A body past it, or failing the checker, is printed.
 fn lhSolidMade(body: *const Body, what: []const u8, r: f64, frame: LhFrame) !bool {
     var reach: f64 = 0;
     for (body.edges.items) |e| {
         if (e.flags.tombstone) continue;
         switch (body.geometry.curve(e.curve)) {
-            .circle => |c| reach = @max(reach, vec.length(c.c) + c.r),
+            .circle => |c| reach = @max(reach, c.coordinateReach()),
             .line, .ellipse, .nurbs => {},
         }
     }
@@ -178,7 +202,7 @@ test "extrusion: the cap whose circle reaches past the scale guard is refused to
         };
         defer sheet.deinit();
         var solid = sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, 1 }, .{}, &diag) catch |e| {
-            if (e == error.OutOfMemory) return e;
+            if (e != error.InvalidInput) return e;
             if (!lhTooLarge(&diag, "extrude", r, frame)) failed += 1;
             continue;
         };
@@ -213,32 +237,55 @@ test "revolve about a far axis by a small angle: circles whose reach passes the 
     try testing.expectEqual(0, failed);
 }
 
-test "sketch union: a small cap of a large radius within the scale guard and a box beside it keep both, in every turn and mirror (find lh)" {
+test "sketch booleans: a small cap of a large radius within the scale guard with a box beside it, its twin across the chord and a cap of half the radius on the chord have exact areas, in every turn and mirror (find lh)" {
     // The arc stands off its chord at the order's sample by less than the sample's
     // rounding: ordered by its bend, which points back to the chord, the cap was walked
-    // inside out by the ray from the box and the box was lost, 44 of 100 at radius 1e6
+    // inside out by the ray from the box and the box was lost, 44 of 100 at radius 1e6;
+    // the twins' and the two radii's arcs, sharing both ends, were ordered so too
     talloc.begin();
     defer talloc.end();
+    const Pair = struct { what: []const u8, a: *const Body, b: *const Body, op: boolean.Op, want: f64 };
     var failed: usize = 0;
-    for (LH_SMALL_RADII) |r| for (LH_SAGITTAS) |sagitta| for ([_]bool{ false, true }) |mirrored| for (0..LH_TURNS) |k| {
-        const frame: LhFrame = .{ .turn = LH_STEP * @as(f64, @floatFromInt(k)), .mirrored = mirrored };
+    for (LH_SMALL_RADII) |r| for (LH_SAGITTAS) |sagitta| for ([_]bool{ false, true }) |mirrored| for (0..LH_SMALL_TURNS) |k| {
+        const frame: LhFrame = .{ .turn = 2 * LH_STEP * @as(f64, @floatFromInt(k)), .mirrored = mirrored };
         const half = @sqrt(2 * r * sagitta);
+        const box_area = LH_SMALL_SIDE * LH_SMALL_SIDE;
+        const area = lhCapArea(r, half);
+        const taller = lhCapArea(r / 2, half);
         var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
-        var cap = try lhCapOf(r, half, frame, &diag);
+        var cap = try lhCapOn(r, half, .{ .chord = 0, .up = true }, frame, &diag);
         defer cap.deinit();
-        for (LH_SMALL_AT) |at| {
-            var box = try lhBoxOf(.{ at[0] * half, at[1] * half }, LH_SMALL_SIDE, LH_SMALL_SIDE, frame, &diag);
-            defer box.deinit();
-            var made = try boolean.boolean(talloc.allocator(), &.{ &cap, &box }, .@"union", .{}, &diag);
+        var twin = try lhCapOn(r, half, .{ .chord = 0, .up = false }, frame, &diag);
+        defer twin.deinit();
+        var tall = try lhCapOn(r / 2, half, .{ .chord = 0, .up = true }, frame, &diag);
+        defer tall.deinit();
+        var boxes: [LH_SMALL_AT.len]Body = undefined;
+        for (LH_SMALL_AT, &boxes) |at, *box| box.* = try lhBoxOf(.{ at[0] * half, at[1] * half }, LH_SMALL_SIDE, LH_SMALL_SIDE, frame, &diag);
+        defer for (&boxes) |*box| box.deinit();
+        const pairs = [_]Pair{
+            .{ .what = "twins' union", .a = &cap, .b = &twin, .op = .@"union", .want = 2 * area },
+            .{ .what = "twins' difference", .a = &cap, .b = &twin, .op = .difference, .want = area },
+            .{ .what = "twins' intersection", .a = &cap, .b = &twin, .op = .intersection, .want = 0 },
+            .{ .what = "two radii's union", .a = &cap, .b = &tall, .op = .@"union", .want = taller },
+            .{ .what = "two radii's difference", .a = &tall, .b = &cap, .op = .difference, .want = taller - area },
+            .{ .what = "two radii's intersection", .a = &cap, .b = &tall, .op = .intersection, .want = area },
+            .{ .what = "box's union 0", .a = &cap, .b = &boxes[0], .op = .@"union", .want = area + box_area },
+            .{ .what = "box's union 1", .a = &cap, .b = &boxes[1], .op = .@"union", .want = area + box_area },
+            .{ .what = "box's union 2", .a = &cap, .b = &boxes[2], .op = .@"union", .want = area + box_area },
+            .{ .what = "box's difference", .a = &cap, .b = &boxes[0], .op = .difference, .want = area },
+            .{ .what = "box's less the cap", .a = &boxes[1], .b = &cap, .op = .difference, .want = box_area },
+            .{ .what = "box's intersection", .a = &cap, .b = &boxes[2], .op = .intersection, .want = 0 },
+        };
+        for (pairs) |pair| {
+            var made = boolean.boolean(talloc.allocator(), &.{ pair.a, pair.b }, pair.op, .{}, &diag) catch |e| {
+                if (e == error.OutOfMemory) return e;
+                std.debug.print("{s} r {e} half {d} {any}: {s} {s}\n", .{ pair.what, r, half, frame, @errorName(e), @tagName(diag.first().?.code) });
+                failed += 1;
+                continue;
+            };
             defer made.deinit();
-            const area = LH_SMALL_SIDE * LH_SMALL_SIDE;
-            const want = (try areaOf(&cap)) + area;
-            const got = try areaOf(&made);
-            const ok = try lhChecked(&made);
-            if (ok and @abs(got - want) <= area / 10) continue;
-            std.debug.print("small cap r {e} sagitta {e} box {any} {any}: area {d}, want {d}, checked {}\n", .{ r, sagitta, at, frame, got, want, ok });
-            failed += 1;
+            if (!try lhExact(&made, pair.want, 2 * r, 8 * half, pair.what, r, half, frame)) failed += 1;
         }
     };
     try testing.expectEqual(0, failed);
@@ -263,10 +310,10 @@ test "interner: a circle is kept with its reach a hair under the scale guard and
     defer talloc.end();
     const allocator = talloc.allocator();
     const guard = tol.zone / diagnostics.SCALE_GUARD;
-    // The centre's share of the reach: none, some, half, most
+    // The centre's share of the reach, its largest coordinate's: none, some, half, most
     for ([_]f64{ 0, 0.3, 0.5, 0.9 }) |share| for ([_]f64{ -LH_HAIR, LH_HAIR }) |hair| {
         const reach = guard * (1 + hair);
-        const at = vec.scale(vec.normalized(Vec3{ 1, -2, 2 }).?, share * reach);
+        const at = vec.scale(Vec3{ 0.5, -1, 1 }, share * reach);
         var g: Geometry = .{};
         defer g.deinit(allocator);
         var interner = Interner.init(tol);
@@ -285,11 +332,7 @@ test "move: a cap within the scale guard moved until its circle reaches past it 
     var cap = try lhCap(4e6, frame, &diag);
     defer cap.deinit();
     const place = Affine.translate(.{ 0, -3e6, 0 });
-    if (transform.transform(talloc.allocator(), &cap, &place, .{}, &diag)) |made| {
-        var body = made;
-        body.deinit();
-        return error.TestUnexpectedResult;
-    } else |e| if (e == error.OutOfMemory) return e;
+    try testing.expectError(error.InvalidInput, transform.transform(talloc.allocator(), &cap, &place, .{}, &diag));
     try testing.expectEqual(.too_large_for_tolerance, diag.first().?.code);
 }
 
@@ -304,4 +347,55 @@ test "offset: a cap within the scale guard grown until its circle reaches past i
     defer cap.deinit();
     try testing.expectError(error.InvalidInput, offset.offset(talloc.allocator(), &cap, 2e4, .round, 2, .{}, &diag));
     try testing.expectEqual(.too_large_for_tolerance, diag.first().?.code);
+}
+
+/// The circle of radius 1 about `at`, two half arcs.
+fn lhDisc(at: Vec2, diag: *Diagnostics) !Body {
+    const a: Vec2 = .{ at[0] + 1, at[1] };
+    const b: Vec2 = .{ at[0] - 1, at[1] };
+    const arc: primitives.OutlineArc = .{ .c = at, .r = 1, .ccw = true };
+    return primitives.outlines(talloc.allocator(), tol, &.{&.{ .{ .a = a, .b = b, .arc = arc }, .{ .a = b, .b = a, .arc = arc } }}, diag);
+}
+
+test "scale guard: a disc, a cylinder and a square whose coordinates are each within it are made and moved alike, their distance from the origin past it (find lh)" {
+    // The guard reads a vertex by its largest coordinate; a circle read by its centre's
+    // length was refused where the square was made
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    const frame: LhFrame = .{ .turn = 0, .mirrored = false };
+    const there = Affine.translate(.{ LH_CORNER[0], LH_CORNER[1], 0 });
+    const shapes = [2]struct { built: Body, origin: Body, area: f64 }{
+        .{ .built = try lhDisc(LH_CORNER, &diag), .origin = try primitives.circle(allocator, tol, 1, &diag), .area = std.math.pi },
+        .{ .built = try lhBoxOf(LH_CORNER, 1, 1, frame, &diag), .origin = try lhBoxOf(.{ 0, 0 }, 1, 1, frame, &diag), .area = 1 },
+    };
+    defer for (shapes) |shape| {
+        var built = shape.built;
+        built.deinit();
+        var origin = shape.origin;
+        origin.deinit();
+    };
+    for (shapes, [_][]const u8{ "disc", "square" }) |shape, what| {
+        try testing.expect(try lhExact(&shape.built, shape.area, LH_CORNER[0], 8, what, 1, 1, frame));
+        var moved = try transform.transform(allocator, &shape.origin, &there, .{}, &diag);
+        defer moved.deinit();
+        try testing.expect(try lhExact(&moved, shape.area, LH_CORNER[0], 8, what, 1, 1, frame));
+        // The prism over it: the disc's a cylinder
+        var prism = try sweep.extrude(allocator, &shape.built, .{ 0, 0, 1 }, .{}, &diag);
+        defer prism.deinit();
+        try testing.expect(try lhSolidMade(&prism, what, 1, frame));
+    }
+    var cylinder = try primitives.cylinder(allocator, tol, 1, 1, false, &diag);
+    defer cylinder.deinit();
+    var moved = try transform.transform(allocator, &cylinder, &there, .{}, &diag);
+    defer moved.deinit();
+    try testing.expect(try lhSolidMade(&moved, "cylinder", 1, frame));
+    // One rule: past it by a coordinate, each is refused as the other
+    const past = Affine.translate(.{ 1e7, 0, 0 });
+    for (shapes) |shape| {
+        try testing.expectError(error.InvalidInput, transform.transform(allocator, &shape.origin, &past, .{}, &diag));
+        try testing.expectEqual(.too_large_for_tolerance, diag.first().?.code);
+    }
 }

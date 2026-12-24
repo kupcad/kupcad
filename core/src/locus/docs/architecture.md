@@ -4130,9 +4130,9 @@ on different machines must hash alike.
 **Scale guard.** `f64` carries about 16 significant digits; a `zone` of 1e-5 mm on a model
 whose coordinates reach 1e9 mm is below their representable spacing and every predicate
 of tier 2 degrades. The rule is a ratio, `zone ≥ magnitude · 1e-12` with the magnitude the
-largest coordinate of the body's vertices or the largest reach of its circles and
-ellipses, the centre's length and the radius, which their points are computed at
-(`Circle.reach`, find lh; about 64 ulp, with a digit of margin): a part a
+largest coordinate of the body's vertices or of its circles and ellipses, the centre's
+largest and the radius, which their points are computed at (`Circle.coordinateReach`, find
+lh; about 64 ulp, with a digit of margin): a part a
 kilometre from the origin passes at `zone = 1e-5` and fails at `1e-8`. The checker applies
 it at its geometric level, so every built, moved or loaded body is caught with both numbers
 in the finding (`too_large_for_tolerance`, 2026-11-09, research/opengeometry.md §1), the

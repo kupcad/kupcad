@@ -190,7 +190,7 @@ pub fn transform(allocator: std.mem.Allocator, body: *const Body, input: *const 
 
     var report = check.run(allocator, &out, if (out.kind == .sheet) .global else .geometric) catch return error.OutOfMemory;
     defer report.deinit(allocator);
-    if (report.first()) |f| return diag.fail(if (report.onlySizes()) error.Degenerate else error.NotValid, f);
+    if (report.first()) |f| return diag.fail(report.refusedAs(f), f);
     if (shape == .general) {
         try refuseStretched(allocator, &out, options, diag);
     } else if (out.kind == .solid and reachGrew(body, &out, factor)) {
