@@ -5944,7 +5944,7 @@ test "Fuzz solids: a run whose nearest source line holds it only to rounding tak
     try oracle.expectMirrored(&first, &steps, &result, SOLID_REACH, &diag);
 }
 
-test "Fuzz solids: a section under the tip of a notch narrower than the minimum feature size is refused, not left open and empty, at heights through the notch, turned, mirrored and far" {
+test "Fuzz solids: a section under the tip of a notch narrower than the minimum feature size is made, not left open and empty, at heights through the notch, turned, mirrored and far" {
     talloc.begin();
     defer talloc.end();
     // The locus session's find hm on 871cf560 (run 234802): box ∪ tetrahedron ∪ hull. The
@@ -5953,8 +5953,8 @@ test "Fuzz solids: a section under the tip of a notch narrower than the minimum 
     // plane crossed the sides and that edge at three points, the edge's within the zone of
     // each side's and the sides' 1.6e-5 apart. Each face's pieces drop marks within the
     // zone of each other: the hull's two faces kept none, the front kept both sides', the
-    // overlay welded neither, and the section came out empty with the solid inside. An
-    // outline left open is refused (`section.closedOutline`): `below_feature_size` there.
+    // overlay welded neither, and the section came out empty with the solid inside. No face
+    // drops a piece since find lk (`Section.chain`).
     // At heights stepping through the notch under its tip, the solid moved by each of the
     // families' moves: each section made and holding what the solid holds, or refused clean
     var diag = Diagnostics.init(talloc.allocator());
@@ -5976,9 +5976,16 @@ test "Fuzz solids: a section under the tip of a notch narrower than the minimum 
     defer joined.deinit();
     var result = try solid_boolean.tests.sound(&joined, &hm_hull, .@"union");
     defer result.deinit();
-    // In place at hm's height: refused, the notch's features below the minimum size
-    try testing.expectError(error.Degenerate, section.slice(talloc.allocator(), &result, HM_HEIGHT, .{}, &diag));
-    try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
+    // In place at hm's height: made, the notch filled across, its three crossings ends of
+    // pieces that meet (refused `below_feature_size` while the outline was left open)
+    {
+        var cut = try section.slice(talloc.allocator(), &result, HM_HEIGHT, .{}, &diag);
+        defer cut.deinit();
+        try testing.expectEqual(@as(usize, 1), cut.counts().faces);
+        var index = try solid_query.FaceIndex.build(talloc.allocator(), &result, &diag);
+        defer index.deinit(talloc.allocator());
+        try oracle.expectSliceHolds(&result, &index, &cut, HM_HEIGHT, &diag);
+    }
     for (MOVES, 0..) |move, m| {
         var moved = try transform.transform(talloc.allocator(), &result, &move, .{}, &diag);
         defer moved.deinit();
@@ -9665,8 +9672,8 @@ test "Fuzz solids: a sliver's bottom parallel to the slicing plane within the an
     // turned 1e-6 rad about x, and the hull cuts a hole through it. Sliced at 0.37 of its
     // height, 8.5e-5 over its bottom's front edge (a zone of 1e-4): the front edge and the
     // hole's floor on the plane, the bottom's back corners 1.85e-4 under it. The bottom is parallel to the plane within the angular tolerance,
-    // falling from its edges on the plane by its vertices (`flatBound`), but its plane's
-    // trace, tilted by 1e-6 against a face 224 across (`planeFace`'s own rule), lay 85
+    // falling from its edges on the plane by its vertices, but its plane's
+    // trace, tilted by 1e-6 against a face 224 across (a rule of its own then), lay 85
     // behind its front, and the gaps along it between the hole's corners and the front's
     // ends, their middles in the bottom by its loops, were pieces of the section: the
     // outline open by 99 (`loop_not_closed`, IntersectionFailed). A face parallel to the

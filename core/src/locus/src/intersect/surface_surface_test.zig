@@ -1,10 +1,10 @@
 //! A plane against each surface kind: a plane across, along and beside another; a cylinder
-//! along the normal (a circle), lying in the plane (two lines, a touch, a miss) and tilted
-//! (an ellipse), and lying tilted within the zone over the region (decided at the region's
-//! two ends); a cone along its axis and across it (refused), and near its apex (touched by
-//! the apex's height); a sphere cut, touched and missed; a torus cut through its tube (its
-//! inner circle however small), touched at its crown and across its axis (refused); an
-//! axis a rounding off the normal cut as the normal.
+//! along the normal (a circle), lying in the plane (two lines, one at its crown) and tilted
+//! (an ellipse), and lying tilted within the zone over the region; a cone along its axis and
+//! across it (refused), and beside its apex; a sphere cut, and at its poles; a torus cut
+//! through its tube (its inner circle however small), at its crown and across its axis
+//! (refused); an axis a rounding off the normal cut as the normal. Whether a plane at a crown
+//! crosses a face is `boolean/section_test.zig`'s.
 
 const std = @import("std");
 const testing = std.testing;
@@ -27,6 +27,9 @@ const Vec3 = vec.Vec3;
 const tol = tolerance.Tolerance.fromZone(1e-5);
 const PI = std.math.pi;
 const CLOSE = 1e-9;
+/// How near its size a circle 1e-9 under a crown comes: the plane's height's rounding, 9e-16,
+/// over that depth.
+const CROWN_CLOSE = 1e-6;
 /// The size of the region every case is cut over.
 const EXTENT = 20;
 /// A lying cylinder's tilt out of the plane: within the zone over `EXTENT`.
@@ -89,9 +92,11 @@ test "planeSurface: a cylinder is a circle along the normal, two lines lying in 
     std.mem.sort(f64, &ys, {}, std.sort.asc(f64));
     try testing.expectApproxEqAbs(-@sqrt(0.75), ys[0], CLOSE);
     try testing.expectApproxEqAbs(@sqrt(0.75), ys[1], CLOSE);
-    try testing.expectEqual(.tangent, (try traceAt(lying, 3)).kind);
-    try testing.expectEqual(.tangent, (try traceAt(lying, 1)).kind);
-    try testing.expectEqual(.none, (try traceAt(lying, 3.5)).kind);
+    // At its crown and past it, the crown's own generator twice: whether the face is
+    // crossed there is the section's to say (`boolean/section.zig`)
+    for ([_]f64{ 3, 3.5, 1 }) |height| for ((try traceAt(lying, height)).slice()) |curve| {
+        try testing.expectApproxEqAbs(@as(f64, 0), curve.line.o[1], CLOSE);
+    };
     // Tilted a sixth of a turn from the normal: an ellipse of semi-axes r / cos 60° and r
     const tilted: Surface = .{ .cylinder = .{ .frame = Frame.fromAxis(.{ 0, 0, 0 }, .{ 0, @sin(PI / 3.0), @cos(PI / 3.0) }), .r = 1 } };
     const ellipse = (try traceAt(tilted, 0)).curves[0].ellipse;
@@ -107,20 +112,9 @@ test "planeSurface: a cylinder is a circle along the normal, two lines lying in 
     }
 }
 
-test "planeSurface: a cylinder lying in the plane within the zone over the region is decided at the region's two ends: crossed at both two lines, at neither a touch or a miss, at one refused (audit C2)" {
-    // Its axis along x through height 2, tilted `TILT` up: over the region (20 about the
-    // origin) the crown rises from 3 − 4e-6 to 3 + 4e-6
+test "planeSurface: a cylinder tilted within the zone over the region lies in the plane: two lines along its axis" {
     const lying: Surface = .{ .cylinder = .{ .frame = Frame.fromAxis(.{ 0, 0, 2 }, .{ @cos(TILT), 0, @sin(TILT) }), .r = 1 } };
     try testing.expectEqual(@as(u8, 2), (try traceAt(lying, 3 - 3e-5)).count);
-    try testing.expectEqual(.tangent, (try traceAt(lying, 3 - 1e-6)).kind);
-    try testing.expectEqual(.none, (try traceAt(lying, 3 + 2e-5)).kind);
-    // 1.2e-5 under the crown at the origin: 8e-6 at one end, a touch, 1.6e-5 at the other
-    for ([_]f64{ 3 - 1.2e-5, 1 + 1.2e-5 }) |height| {
-        var diag = Diagnostics.init(testing.allocator);
-        defer diag.deinit();
-        try testing.expectError(error.Degenerate, surface_surface.planeSurface(Plane.level(height), lying, .{ 0, 0, height }, EXTENT, tol, &diag));
-        try testing.expectEqual(.below_feature_size, diag.first().?.code);
-    }
 }
 
 test "planeSurface: an axis a rounding off the normal (a solid turned a right angle) is cut as the normal" {
@@ -132,33 +126,25 @@ test "planeSurface: an axis a rounding off the normal (a solid turned a right an
     try testing.expectEqual(@as(u8, 2), (try traceAt(lying, 1)).count);
 }
 
-test "planeSurface: a cone along its axis is a circle, its apex a touch; across its axis it waits for M5" {
+test "planeSurface: a cone along its axis is a circle, a point at its apex; across its axis it waits for M5" {
     // Radius 2 at its frame's origin, widening upward by tan 30° per unit of height
     const cone: Surface = .{ .cone = .{ .frame = Frame.fromAxis(.{ 0, 0, 1 }, vec.Z3), .r = 2, .half_angle = PI / 6.0 } };
     const cut = try traceAt(cone, 4);
     try expectCircle(.{ 0, 0, 4 }, 2 + 3 * @tan(PI / 6.0), cut.curves[0]);
-    try testing.expectEqual(.tangent, (try traceAt(cone, 1.0 - 2.0 / @tan(PI / 6.0))).kind);
+    const apex = 1.0 - 2.0 / @tan(PI / 6.0);
+    try expectCircle(.{ 0, 0, apex }, 0, (try traceAt(cone, apex)).curves[0]);
     const tilted: Surface = .{ .cone = .{ .frame = Frame.fromAxis(.{ 0, 0, 1 }, vec.X3), .r = 2, .half_angle = PI / 6.0 } };
     try expectRefused(tilted, 1);
 }
 
-test "planeSurface: a cone's apex is touched within the zone of its height, whatever the trace's radius; past it the circle, however small (audit C4)" {
+test "planeSurface: a cone beside its apex is cut in its circle, however small (audit C4)" {
     // Radius 2 at height 1, a flat cone (half-angle `FLAT_HALF_ANGLE`, the trace widening
     // tenfold its height over the apex) and a steep one (`STEEP_HALF_ANGLE`, a
     // thousandth)
     for ([_]f64{ FLAT_HALF_ANGLE, STEEP_HALF_ANGLE }) |half_angle| {
         const cone: Surface = .{ .cone = .{ .frame = Frame.fromAxis(.{ 0, 0, 1 }, vec.Z3), .r = 2, .half_angle = half_angle } };
         const apex = 1 - 2 / @tan(half_angle);
-        for ([_]f64{ 3e-6, 9e-6 }) |over| try testing.expectEqual(.tangent, (try traceAt(cone, apex + over)).kind);
-        for ([_]f64{ 1.1e-5, 2e-5 }) |over| try expectCircle(.{ 0, 0, apex + over }, over * @tan(half_angle), (try traceAt(cone, apex + over)).curves[0]);
-        // The apex the zone from the plane to rounding
-        var diag = Diagnostics.init(testing.allocator);
-        defer diag.deinit();
-        const height = apex + tol.zone;
-        if (surface_surface.planeSurface(Plane.level(height), cone, .{ 0, 0, height }, EXTENT, tol, &diag)) |_| {} else |e| {
-            try testing.expectEqual(error.Degenerate, e);
-            try testing.expectEqual(.at_tolerance, diag.first().?.code);
-        }
+        for ([_]f64{ 3e-6, 9e-6, 1.1e-5, 2e-5 }) |over| try expectCircle(.{ 0, 0, apex + over }, over * @tan(half_angle), (try traceAt(cone, apex + over)).curves[0]);
     }
 }
 
@@ -171,16 +157,17 @@ test "planeSurface: a torus's inner circle is cut however small its radius (audi
     try expectCircle(.{ 0, 0, 1e-3 }, 1 + 9e-6 - @sqrt(1 - 1e-6), cut.curves[1]);
 }
 
-test "planeSurface: a sphere is cut in a circle, touched at its poles, missed beyond" {
+test "planeSurface: a sphere is cut in a circle, a point at its poles and beyond" {
     const ball: Surface = .{ .sphere = .{ .frame = Frame.fromAxis(.{ 1, -1, 2 }, vec.Z3), .r = 5 } };
     try expectCircle(.{ 1, -1, 5 }, 4, (try traceAt(ball, 5)).curves[0]);
     try expectCircle(.{ 1, -1, -1 }, 4, (try traceAt(ball, -1)).curves[0]);
-    try testing.expectEqual(.tangent, (try traceAt(ball, 7)).kind);
-    try testing.expectEqual(.tangent, (try traceAt(ball, -3)).kind);
-    try testing.expectEqual(.none, (try traceAt(ball, 7.1)).kind);
+    for ([_]f64{ 7, -3, 7.1 }) |height| try expectCircle(.{ 1, -1, height }, 0, (try traceAt(ball, height)).curves[0]);
+    // A shallow cap's circle to all its digits, by the product of the chord's two parts
+    const deep = 1e-9;
+    try testing.expectApproxEqRel(@sqrt(deep * (10 - deep)), (try traceAt(ball, 7 - deep)).curves[0].circle.r, CROWN_CLOSE);
 }
 
-test "planeSurface: a torus along its axis is two circles, touched at its crown; across it waits for M5" {
+test "planeSurface: a torus along its axis is two circles, one at its crown; across it waits for M5" {
     const ring: Surface = .{ .torus = .{ .frame = Frame.fromAxis(.{ 0, 0, 1 }, vec.Z3), .major = 5, .minor = 1 } };
     const middle = try traceAt(ring, 1);
     try testing.expectEqual(@as(u8, 2), middle.count);
@@ -189,8 +176,7 @@ test "planeSurface: a torus along its axis is two circles, touched at its crown;
     const upper = try traceAt(ring, 1.5);
     try expectCircle(.{ 0, 0, 1.5 }, 5 + @sqrt(0.75), upper.curves[0]);
     try expectCircle(.{ 0, 0, 1.5 }, 5 - @sqrt(0.75), upper.curves[1]);
-    try testing.expectEqual(.tangent, (try traceAt(ring, 2)).kind);
-    try testing.expectEqual(.none, (try traceAt(ring, 2.5)).kind);
+    for ((try traceAt(ring, 2)).slice()) |curve| try expectCircle(.{ 0, 0, 2 }, 5, curve);
     const standing: Surface = .{ .torus = .{ .frame = Frame.fromAxis(.{ 0, 0, 1 }, vec.X3), .major = 5, .minor = 1 } };
     try expectRefused(standing, 1);
 }

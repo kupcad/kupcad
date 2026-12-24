@@ -154,7 +154,7 @@ pub const VertexOf = struct {
     /// `body`: a segment between their points is that edge's chord, on the face's boundary
     /// by record, as a vertex of the face is (`bounds`; eh) and a section's trace between
     /// the ends of the face's own edge is that edge (`boolean/section.zig`'s
-    /// `ownEdgeInPlane`; ed). Measured, the middle of a copy of the face's edge (two
+    /// `runs`; ed). Measured, the middle of a copy of the face's edge (two
     /// solids of a body touching along it, one edge for each) stood from the edge's line
     /// as its ends do, the tolerance and their gaps less a band by construction, and the
     /// overlap rules refused it at the tolerance to rounding (the locus session's find es on

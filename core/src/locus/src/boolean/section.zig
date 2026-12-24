@@ -1,14 +1,12 @@
 //! The plane section of a solid (docs/architecture.md §7.3; Stroud p.187–192): KupCAD's
 //! `slice`, the solid cut by the plane `z = height`, returned as a sketch (a sheet on
-//! `z = 0`). The plane's trace on each face (`intersect/surface_surface.zig`) is imprinted
-//! on the face: the trace is split where the face's edges cross the plane
-//! (`intersect/curve_surface.zig`, each edge's crossings computed once, so the faces on
-//! either side of an edge split at the same points), and each piece is kept when its middle
-//! (the middle of the piece the section gives, between its two boundary points) lies inside
-//! the face by its loops (`query/in_face.zig`'s `byLoops`), however near the boundary: a
-//! piece between two boundary points is in the face or out of it whole. Each
-//! kept piece bounds the section with the material on its left, running along `n_plane ×
-//! n_face`. The pieces are one input of the overlay (§7.3), and the faces it winds about
+//! `z = 0`). Each vertex's side of the plane is decided once, each edge's crossings once from
+//! its vertices' sides and its curve's turns, and every face of the edge reads that answer. A
+//! face's section is the chain between the crossings of its boundary: it starts where the
+//! boundary goes under the plane and ends where it comes over it. Along each loop the
+//! two alternate, and the face across an edge has the same crossing as the other kind, so the
+//! outline closes by construction. Each piece runs along `n_plane × n_face`, the material on
+//! its left. The pieces are one input of the overlay (§7.3), and the faces it winds about
 //! once are the section's faces.
 //!
 //! On the plane itself the section is the solid just above it, as the mesh engine slices
@@ -60,18 +58,12 @@ const NO_MILESTONE = 0;
 /// How far beyond the zone a face's box may reach and the face still be passed by
 /// without a look, in zones: a pruning, which decides nothing near the zone itself.
 const PRUNE_ZONES = 2;
-/// The most points an edge's cut holds (`Cut`): its two ends, each on the plane, and the
-/// crossings its curve's height has (`curve_surface.Crossings`, bounded). A conic meets a
-/// plane at most twice, so its two ends and two crossings fill four; the slots hold every
-/// count the producers can give, whether or not the side of an end and its curve's root
-/// agree about it (the audit of 2026-12-06, C8).
-const CUT_POINTS = 2 + curve_surface.MAX_CROSSINGS;
-/// A face nearer level than upright, its normal within 45° of the plane's (the cosine):
-/// the side it covers across an edge in the plane is its inward direction's, leaning by its
-/// facing (`Section.flatBound`), well conditioned there; an upright face's by its normal's
-/// lean (`Section.steepBound`). The two agree on every edge a face rising from it can
-/// hold at 45° (its level lines).
-const LEVEL_FACING: f64 = std.math.sqrt1_2;
+/// The most crossings an edge's cut holds: one between each two of its stations, its two
+/// ends and its curve's turns.
+const MAX_CUTS = 1 + curve_surface.MAX_TURNS;
+/// How far apart the distances of a circle's marks from its axis may lie, in zones, and one
+/// circle be run through them all: under the half zone an arc's end may lie off its circle.
+const SAME_RADIUS: f64 = 0.5;
 
 /// The section of `body` (a solid) by the plane `z = height`, as a sheet on `z = 0`: the
 /// solid just above the plane (see the file's comment). A plane that misses the solid gives
@@ -116,7 +108,7 @@ pub fn slice(allocator: std.mem.Allocator, body: *const Body, height: f64, optio
     }
     try refusals.settle(diag);
     o.run() catch |e| return overlayError(diag, e);
-    try closedOutline(allocator, &o, tol, section.scale, diag);
+    try closedOutline(allocator, &o, diag);
     const keep = try allocator.alloc(bool, o.faces.items.len);
     defer allocator.free(keep);
     for (keep, 0..) |*k, f| k.* = o.windingOf(@intCast(f), 0) > 0;
@@ -126,48 +118,89 @@ pub fn slice(allocator: std.mem.Allocator, body: *const Body, height: f64, optio
     return sheet;
 }
 
-/// Where an edge meets the plane: the whole edge, or its crossing points (an end on the
-/// plane, `sideOf`, is its vertex, exactly, and stands for a curved edge's root in its
-/// contact, `Section.joins`; another crossing within the zone of an end is that end's
-/// vertex too), and whether a straight edge crosses the plane between its ends, which lie
-/// either side of it.
-const Cut = struct {
-    lies_in: bool = false,
-    crosses: bool = false,
-    count: u8 = 0,
-    points: [CUT_POINTS]Vec3 = undefined,
-
-    /// Adds `p` unless a point the same as it (`tol`) is there already.
-    fn add(self: *Cut, tol: Tolerance, p: Vec3) void {
-        for (self.points[0..self.count]) |q| if (tol.samePoint(p, q)) return;
-        self.points[self.count] = p;
-        self.count += 1;
-    }
-};
-
-/// A point where a face's boundary meets the plane, at parameter `t` of the trace curve it
-/// lies on.
-const Mark = struct {
-    t: f64,
-    p: Vec3,
-
-    fn before(_: void, a: Mark, b: Mark) bool {
-        return a.t < b.t;
-    }
-};
-
 /// Where a vertex lies against the plane, decided once (`Section.sideOf`).
 const Side = enum { below, on, above };
 
-/// Whether some vertex of a face lies under the plane, and some over it
-/// (`Section.vertexSides`).
-const Sides = struct { below: bool = false, above: bool = false };
+/// Whether some station of a face or an edge (a vertex of it, a turn of an edge, a sphere's
+/// own highest or lowest point) lies under the plane beyond the zone, and some over it.
+const Sides = struct {
+    below: bool = false,
+    above: bool = false,
 
-/// Whether edge `e` of `body` is a straight one (a line, or a degenerate edge, a point).
-fn isStraight(body: *const Body, e: types.EdgeIndex) bool {
-    const edge = body.edge(e);
-    return edge.flags.degenerate or body.geometry.curve(edge.curve) == .line;
-}
+    fn add(self: *Sides, side: Side) void {
+        switch (side) {
+            .below => self.below = true,
+            .above => self.above = true,
+            .on => {},
+        }
+    }
+
+    fn merge(self: *Sides, other: Sides) void {
+        self.below = self.below or other.below;
+        self.above = self.above or other.above;
+    }
+};
+
+/// How an edge's stations are read against the plane (`Section.cutBy`): by the zone, the
+/// reading every face of the edge shares, or by the sign of their heights, the edge's exact
+/// crossings, which a face cut along its surface's exact trace starts from (`exactly`).
+const Reading = enum { shared, exact };
+
+/// A place on an edge its crossings are read from: an end, on its vertex's side, or a turn
+/// of its curve's height.
+const Station = struct { t: f64, side: Side, height: f64, vertex: bool };
+
+/// Where an edge crosses the plane: from a station not over it to one over it (`up`), or
+/// back, as its parameter grows. `within` is a parameter inside the stretch that crosses,
+/// off the curve's turns, where the face's normal tells which of its traces it is on.
+const Crossing = struct { t: f64, p: Vec3, up: bool, within: f64 };
+
+/// Where an edge meets the plane, one answer for every face that has the edge.
+const Cut = struct {
+    /// The edge lies in the plane: its ends on it, and no turn of it beyond the zone.
+    lies_in: bool = false,
+    /// Its first end is over the plane: with the crossings, which stretches of it are.
+    starts_above: bool = false,
+    sides: Sides = .{},
+    count: u8 = 0,
+    items: [MAX_CUTS]Crossing = undefined,
+
+    fn crossings(self: *const Cut) []const Crossing {
+        return self.items[0..self.count];
+    }
+};
+
+/// A crossing of a face's boundary with the plane as the face's section has it: the
+/// section's piece starts there where the boundary goes under the plane and ends where it
+/// comes over it (the piece runs with the material on its left, `n_plane × n_face`, the
+/// boundary with the face on its left).
+const Mark = struct {
+    p: Vec3,
+    start: bool,
+    /// A point of the face's boundary beside `p` and the way the section runs there.
+    at: Vec3,
+    way: Vec3,
+    /// Whether the edge bounds the face from both its sides (a seam).
+    seam: bool,
+    /// Whether the edge is straight: on a lying cylinder a generator, which either of the
+    /// trace's two lines may end on (`Section.settleRulings`).
+    ruling: bool,
+    /// Taken by a run of the face's edges in the plane (`Section.runs`).
+    taken: bool = false,
+    /// Along the trace it lies on, in the section's way (`chain`, `circleChain`).
+    s: f64 = 0,
+
+    fn before(_: void, a: Mark, b: Mark) bool {
+        return a.s < b.s;
+    }
+};
+
+/// A coedge of a loop as the runs in the plane walk it: whether its edge lies in the plane,
+/// and its first and last marks where they stand at its two ends.
+const Step = struct { c: types.CoedgeIndex, lies_in: bool, nothing: bool, first: ?usize = null, last: ?usize = null };
+
+/// A circle of the plane's trace on a face, and the way the section runs round it.
+const Round = struct { c: Vec3, r: f64, ccw: bool };
 
 const Section = struct {
     allocator: std.mem.Allocator,
@@ -182,130 +215,106 @@ const Section = struct {
     sides: []?Side = &.{},
     /// The size of the coordinates the heights are taken among, for D27's band.
     scale: f64 = 0,
-    /// The current face's boundary points on the plane, and those of one trace curve.
-    points: std.ArrayList(Vec3) = .empty,
+    /// The current face's marks, those of one trace of it, and a loop's coedges.
     marks: std.ArrayList(Mark) = .empty,
-    /// A loop's coedges, as `ownEdgeInPlane` walks them.
-    run: std.ArrayList(Step) = .empty,
+    traced: std.ArrayList(Mark) = .empty,
+    steps: std.ArrayList(Step) = .empty,
+    /// The current face's edges in the plane its runs take (`runs`).
+    risen: std.ArrayList(types.CoedgeIndex) = .empty,
 
     fn deinit(self: *Section) void {
         self.allocator.free(self.cuts);
         self.allocator.free(self.sides);
-        self.points.deinit(self.allocator);
         self.marks.deinit(self.allocator);
-        self.run.deinit(self.allocator);
+        self.traced.deinit(self.allocator);
+        self.steps.deinit(self.allocator);
+        self.risen.deinit(self.allocator);
     }
 
-    /// Face `f`'s share of the section: its trace's pieces inside it, and its edges lying
-    /// in the plane when it rises from them. On the plane is decided once per vertex
-    /// (`sideOf`): a straight edge lies in it when its ends do and crosses it between ends
-    /// on either side, and a planar face lies in it when its edges do. Its box only prunes,
-    /// `PRUNE_ZONES` from the plane: a face's box under a zone tall had it lying in the
-    /// plane while edges of it with their ends either side of the zone crossed it (a box's
-    /// bottom tilted 0.9e-5 each way across, sliced at its bottom, gave nothing).
+    /// Face `f`'s share of the section, by its stations (`Sides`): nothing where none is
+    /// over the plane; where none is under it, its edges lying in the plane, each run as
+    /// its coedge runs (the face, on the coedge's left, rises from it); and where it
+    /// crosses the plane, the pieces between its marks (`crossing`). On the plane is
+    /// decided once per vertex and per turn, so a face within the zone of the plane, and
+    /// a planar one nearly parallel to it, is read by where its stations are, never by its
+    /// slope or by the distance of a trace: a sliver's bottom 1e-6 rad off the plane, its
+    /// back edge under it and its front and a hole's floor on it, has no piece (find it).
     ///
-    /// A planar face bounded by straight edges is traced only where it crosses the plane:
-    /// an edge of it crosses between its ends (`Cut.crosses`), or its vertices lie on both
-    /// sides (`sideOf`). Otherwise it lies on one side of the plane by its vertices, the
-    /// polygon they bound, its height along it a linear one, and meets the plane only at
-    /// its vertices on it and along its edges lying in it, which bound the section where it
-    /// rises from them (`edgeInPlane`); a piece of its trace between two of those vertices
-    /// is no part of it, only rounding. A curved edge's heights between its ends are not
-    /// theirs (a lying cylinder's end disc, its two arcs from vertices on the plane, one
-    /// over it and one under it), and a face with one is traced. A face's plane's trace lies
-    /// its vertices' heights within the zone over the sine of its slope from them, as far off
-    /// as the face is long when it is parallel to the plane within the angle, and every gap
-    /// between two of its marks whose middle the face's loops held was a piece: a sliver's
-    /// bottom 1e-6 rad off the plane, its front edge and a hole's floor within the zone
-    /// over it (a zone of 1e-4) and its back beyond it under, traced its tilted plane's
-    /// line 85 behind its front, two pieces along the front between the hole's corners and
-    /// the front's ends bounding nothing, and the outline was left open by 99 (the
-    /// locus_solids session's find it on 21e4f795; the vertices decide the side,
-    /// `steepEnough` and `flatBound`, the tilt against the face's size decided the trace,
-    /// `surface_surface.planeFace`). A face steeper than the angle spreads its vertices on
-    /// the plane over the zone over its slope's sine too, and is not traced either where it
-    /// does not cross.
+    /// Its box only prunes, `PRUNE_ZONES` from the plane.
     fn face(self: *Section, f: types.FaceIndex) Error!void {
         const body = self.body;
         const box = bbox.faceBounds(body, f) catch return corrupt(self.diag);
         if (box.isEmpty()) return;
-        const h = self.plane.d;
         const prune = PRUNE_ZONES * self.tol.zone;
-        if (box.max[2] < h - prune or box.min[2] > h + prune) return;
-        // A plane face lying in the plane: its edges are the section's from the faces
-        // rising from them. A curved face no taller than the zone, the same, its height
-        // its box's, its vertices taken in (`bbox.faceBounds`): one with a vertex beyond
-        // the zone of the rest is traced, as its vertices are read (none is built in M4:
-        // booleans of curved faces are refused, sweeps refuse edges and solids that thin
-        // and read a profile's edge within the zone of level as a plane)
-        const planar = body.face(f).surface.kind == .plane;
+        if (box.max[2] < self.plane.d - prune or box.min[2] > self.plane.d + prune) return;
+        var sides = try self.boundarySides(f);
+        const surface = body.geometry.surface(body.face(f).surface);
+        switch (surface) {
+            .plane => {
+                try self.steepEnough(f, sides);
+                if (!sides.above) return;
+                if (!sides.below) return self.risingEdges(f);
+                return self.crossing(f, null, 0);
+            },
+            .sphere => |sphere| try self.sphereSides(f, sphere, &sides),
+            .cylinder, .cone, .torus, .extrusion, .revolution, .nurbs => {},
+        }
+        const near = vec.scale(vec.add(box.min, box.max), 0.5);
+        // The face's size in its surface's own frame, the same however the body is turned
+        // (`surface_surface.ownExtent`), else its box's in the world's axes
+        const extent = surface_surface.ownExtent(surface, body.face(f).uv_box) orelse vec.distance(box.min, box.max);
+        const traced = surface_surface.planeSurface(self.plane, surface, near, extent, self.tol, self.diag) catch |e| return self.refused(e, f);
+        if (!sides.above) return;
+        if (!sides.below) return self.risingEdges(f);
+        return self.crossing(f, &traced, if (surface == .torus) surface.torus.major else 0);
+    }
+
+    /// The sides of the plane face `f`'s boundary has stations on.
+    fn boundarySides(self: *Section, f: types.FaceIndex) Error!Sides {
+        const body = self.body;
         var sides: Sides = .{};
-        if (planar) {
-            if (try self.liesIn(f)) return;
-            sides = try self.vertexSides(f);
-            try self.steepEnough(f, sides);
-        } else if (box.max[2] - box.min[2] <= self.tol.zone) return;
-        var crossed = sides.below and sides.above;
-        self.points.clearRetainingCapacity();
         var loops = traverse.Loops.init(body, f);
         while (loops.next() catch return corrupt(self.diag)) |l| {
             const lone = body.loop(l).vertex;
-            if (lone != .none and try self.sideOf(lone) == .on) try self.addPoint(body.point(lone));
+            if (lone != .none) sides.add(try self.sideOf(lone));
             var it = traverse.Coedges.init(body, l);
-            while (it.next() catch return corrupt(self.diag)) |c| {
-                const e = body.coedge(c).edge;
-                const cut = try self.cutOf(e);
-                // A curved edge's heights between its ends are not its ends'
-                crossed = crossed or cut.crosses or !isStraight(body, e);
-                if (cut.lies_in) {
-                    try self.addPoint(body.point(body.edge(e).start));
-                    try self.addPoint(body.point(body.edge(e).end));
-                    try self.edgeInPlane(f, c);
-                } else for (cut.points[0..cut.count]) |p| try self.addPoint(p);
-            }
+            while (it.next() catch return corrupt(self.diag)) |c| sides.merge((try self.cutOf(body.coedge(c).edge)).sides);
         }
-        if (planar and !crossed) return;
-        const near = vec.scale(vec.add(box.min, box.max), 0.5);
-        const surface = body.geometry.surface(body.face(f).surface);
-        // The face's size in its surface's own frame, the same however the body is turned
-        // (`surface_surface.ownExtent`), else its box's in the world's axes
-        const uv = body.face(f).uv_box;
-        const extent = surface_surface.ownExtent(surface, uv) orelse vec.distance(box.min, box.max);
-        const traced = surface_surface.planeFace(self.plane, surface, near, extent, uv, try self.uEndsOn(f, surface, uv), self.tol, self.diag) catch |e| return self.refused(e, f);
-        if (traced.kind != .curves) return;
-        const traces = traced.slice();
-        for (traces, 0..) |curve, k| try self.tracePieces(f, curve, traces, k);
+        return sides;
     }
 
-    /// Whether curved face `f`'s vertices at each end of its UV box's u range lie on the
-    /// plane: `on` with every one there on it (`sideOf`), `off` with one off it, `inside`
-    /// where it has none. A lying cylinder's: a vertex within the zone's step of the end
-    /// (`zone / r`, the reach a touch there is read in, `surface_surface.planeFace`); the
-    /// other kinds' ends decide nothing there, `inside`.
-    fn uEndsOn(self: *Section, f: types.FaceIndex, surface: surfaces.Surface, uv: geometry.Box2) Error![2]curve_surface.End {
-        const cyl = switch (surface) {
-            .cylinder => |c| c,
-            .plane, .cone, .sphere, .torus, .extrusion, .revolution, .nurbs => return .{ .inside, .inside },
-        };
-        if (uv.isEmpty()) return .{ .inside, .inside };
+    /// Adds a sphere's highest and lowest points to its face `f`'s sides, where the face
+    /// holds them. A sphere is the one surface of a section whose height turns inside a
+    /// face: along a plane, a cylinder or a cone it is linear on each ruling and turns only
+    /// on the boundary, and a torus cut along its axis turns on the circles its profile's
+    /// arcs cross at their own turns. Asked only where the boundary leaves it open, and a
+    /// pole vertex there is the point.
+    fn sphereSides(self: *Section, f: types.FaceIndex, sphere: surfaces.Sphere, sides: *Sides) Error!void {
+        const origin = sphere.frame.origin;
+        const scale = @max(self.scale, canonical.magnitude(&.{origin}));
+        for ([_]f64{ 1, -1 }) |way| {
+            if (if (way > 0) sides.above else sides.below) continue;
+            const height = self.plane.height(origin) + way * sphere.r;
+            if (way * height <= 0) continue;
+            const p = vec.addScaled(origin, self.plane.n, way * sphere.r);
+            if (try self.vertexAt(f, p)) continue;
+            if (try in_face.byLoops(self.body, f, p, null, self.diag) != .inside) continue;
+            sides.add(try self.sideAt(height, scale, .of(.face, @backingInt(f)), "a sphere's highest or lowest point the zone from the slicing plane to within rounding: a touch or a crossing, either could be computed"));
+        }
+    }
+
+    /// Whether a vertex of face `f` is the point `p`.
+    fn vertexAt(self: *Section, f: types.FaceIndex, p: Vec3) Error!bool {
         const body = self.body;
-        const step = self.tol.zone / cyl.r;
-        var on: [2]curve_surface.End = .{ .inside, .inside };
         var loops = traverse.Loops.init(body, f);
         while (loops.next() catch return corrupt(self.diag)) |l| {
             var it = traverse.Coedges.init(body, l);
-            while (it.next() catch return corrupt(self.diag)) |c| {
-                const v = body.coedgeStart(c);
-                const u = cyl.project(body.point(v))[0];
-                for ([_]f64{ uv.min[0], uv.max[0] }, &on) |end, *end_on| {
-                    if (end_on.* != .off and curve_surface.withinTurn(u, end, step)) end_on.* = if (try self.sideOf(v) == .on) .on else .off;
-                }
-            }
+            while (it.next() catch return corrupt(self.diag)) |c| if (self.tol.samePoint(body.point(body.coedgeStart(c)), p)) return true;
         }
-        return on;
+        return false;
     }
 
-    /// Refuses planar face `f` when it crosses the plane, a vertex of it beyond the zone on
+    /// Refuses planar face `f` when it crosses the plane, a station of it beyond the zone on
     /// each side, parallel to it within the angular tolerance: the faces about a vertex on
     /// the plane within the zone, as far as `2 zone / sin θ` from the face's trace, put the
     /// section's boundary there while the face puts it on its trace, and no outline holds
@@ -314,65 +323,14 @@ const Section = struct {
     /// all of it). A wedge 6e-5 thick, its bottom 6.3e-5
     /// rad off the plane, a vertex 6.5e-6 under the plane and 0.12 from the bottom's trace:
     /// the section was left open, no area, where the solid holds material (the solids
-    /// oracle's slice on 9015ab26, ea).
+    /// oracle's slice on 9015ab26, ea). A curved edge's turns are stations as its vertices
+    /// are: a sphere's wedge's half disc tilted 1e-3 rad, its corners under the plane and
+    /// its bulge over it, crosses the plane too (the audit of curved edges, 2026-12-11).
     fn steepEnough(self: *Section, f: types.FaceIndex, sides: Sides) Error!void {
         const n = planar_faces.frameOf(self.body, f).?.z;
         const parallel = planar_faces.parallelPlanes(n, self.plane.n, self.tol);
-        if (parallel == .apart) return;
-        const all = try self.curvedSides(f, sides);
-        const crossing: canonical.Verdict = if (all.below and all.above) .same else .apart;
-        return planar_faces.refuseCrossingParallel(parallel, crossing, n, self.plane.n, self.tol, .of(.face, @backingInt(f)), self.diag);
-    }
-
-    /// Face `f`'s `sides` (its vertices', `vertexSides`) with its curved edges' turns: a
-    /// planar face's heights over the plane are greatest and least on its boundary, at a
-    /// vertex or where an arc turns (`curve_surface.heights`), each decided as a vertex's
-    /// side is (`sideAt`). By its vertices alone, a sphere's wedge's half disc tilted 1e-3
-    /// rad off the plane about a line across its arc's bulge, its corners and its seam's
-    /// vertex under the plane and the bulge over it beyond the zone, crossed the plane
-    /// parallel within the angle and was traced, where a polygon's face would have a corner
-    /// there and be refused (the audit of curved edges, 2026-12-11). A free-form edge's cut
-    /// refuses it (`cutOf`, M5).
-    fn curvedSides(self: *Section, f: types.FaceIndex, sides: Sides) Error!Sides {
-        const body = self.body;
-        var out = sides;
-        var loops = traverse.Loops.init(body, f);
-        while (loops.next() catch return corrupt(self.diag)) |l| {
-            var it = traverse.Coedges.init(body, l);
-            while (it.next() catch return corrupt(self.diag)) |c| {
-                const e = body.coedge(c).edge;
-                const edge = body.edge(e);
-                if (edge.flags.degenerate) continue;
-                const curve = body.geometry.curve(edge.curve);
-                switch (curve) {
-                    .line, .nurbs => continue,
-                    .circle, .ellipse => {},
-                }
-                const h = curve_surface.heights(curve, edge.t0, edge.t1, self.plane);
-                for ([_]f64{ h.least, h.greatest }) |height| switch (try self.sideAt(height, .of(.edge, @backingInt(e)), "a curved edge turning the zone from the slicing plane to within rounding: on it or not, either could be computed")) {
-                    .below => out.below = true,
-                    .above => out.above = true,
-                    .on => {},
-                };
-            }
-        }
-        return out;
-    }
-
-    /// Whether face `f` has a vertex under the plane and one over it (`sideOf`).
-    fn vertexSides(self: *Section, f: types.FaceIndex) Error!Sides {
-        const body = self.body;
-        var sides: Sides = .{};
-        var loops = traverse.Loops.init(body, f);
-        while (loops.next() catch return corrupt(self.diag)) |l| {
-            var it = traverse.Coedges.init(body, l);
-            while (it.next() catch return corrupt(self.diag)) |c| switch (try self.sideOf(body.coedgeStart(c))) {
-                .below => sides.below = true,
-                .above => sides.above = true,
-                .on => {},
-            };
-        }
-        return sides;
+        const crosses: canonical.Verdict = if (sides.below and sides.above) .same else .apart;
+        return planar_faces.refuseCrossingParallel(parallel, crosses, n, self.plane.n, self.tol, .of(.face, @backingInt(f)), self.diag);
     }
 
     /// A refusal of `planeSurface`'s, its finding naming face `f`.
@@ -381,492 +339,630 @@ const Section = struct {
         return err;
     }
 
-    fn addPoint(self: *Section, p: Vec3) Error!void {
-        for (self.points.items) |q| if (self.tol.samePoint(p, q)) return;
-        try self.points.append(self.allocator, p);
-    }
-
-    /// Whether every edge of planar face `f` lies in the plane (a face of no edges does not).
-    fn liesIn(self: *Section, f: types.FaceIndex) Error!bool {
-        const body = self.body;
-        var any = false;
-        var loops = traverse.Loops.init(body, f);
-        while (loops.next() catch return corrupt(self.diag)) |l| {
-            var it = traverse.Coedges.init(body, l);
-            while (it.next() catch return corrupt(self.diag)) |c| {
-                const e = body.coedge(c).edge;
-                if (body.edge(e).flags.degenerate) continue;
-                if (!(try self.cutOf(e)).lies_in) return false;
-                any = true;
-            }
-        }
-        return any;
-    }
-
     /// Vertex `v`'s side of the plane, decided once: on it within the zone, D27's band
     /// about the zone refused (`at_tolerance`), else below or above.
     fn sideOf(self: *Section, v: types.VertexIndex) Error!Side {
         const i = @backingInt(v);
         if (self.sides[i]) |side| return side;
-        const side = try self.sideAt(self.plane.height(self.body.point(v)), .of(.vertex, i), "a vertex the zone from the slicing plane to within rounding: on it or not, either could be computed");
+        const side = try self.sideAt(self.plane.height(self.body.point(v)), self.scale, .of(.vertex, i), "a vertex the zone from the slicing plane to within rounding: on it or not, either could be computed");
         self.sides[i] = side;
         return side;
     }
 
-    /// The side of the plane a point `height` over it lies on: on it within the zone, D27's
-    /// band about the zone refused (`at_tolerance`, naming `entity` with `label`), else
-    /// below or above. The one decision for a vertex (`sideOf`) and an arc's turn
-    /// (`curvedSides`).
-    fn sideAt(self: *Section, height: f64, entity: diagnostics.EntityRef, label: []const u8) Error!Side {
-        return switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(height), self.tol.zone, self.scale)})) {
+    /// The side of the plane a point `height` over it lies on, its height rounded at
+    /// `scale`: on it within the zone, D27's band about the zone refused (`at_tolerance`,
+    /// naming `entity` with `label`), else below or above: a vertex's (`sideOf`) and a
+    /// sphere's highest or lowest point's (`sphereSides`); a curve's turn is read by the same
+    /// comparison, its band asked only where it decides (`turnSide`).
+    fn sideAt(self: *Section, height: f64, scale: f64, entity: diagnostics.EntityRef, label: []const u8) Error!Side {
+        return switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(height), self.tol.zone, scale)})) {
             .same => .on,
-            .apart => if (height < 0) .below else .above,
+            .apart => signOf(height),
             .at_tolerance => |c| self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = entity, .label = label, .measured = c.measured, .threshold = c.limit }),
         };
     }
 
-    /// Whether face `f`, lying in the plane along some of its edges, rises from it: a
-    /// vertex of it over the plane, none under it (`sideOf`; with both, `steepEnough`
-    /// refused it).
-    fn rises(self: *Section, f: types.FaceIndex) Error!bool {
-        const body = self.body;
-        var loops = traverse.Loops.init(body, f);
-        while (loops.next() catch return corrupt(self.diag)) |l| {
-            var it = traverse.Coedges.init(body, l);
-            while (it.next() catch return corrupt(self.diag)) |c| {
-                if (try self.sideOf(body.coedgeStart(c)) == .above) return true;
-            }
-        }
-        return false;
-    }
-
-    /// Edge `e`'s cut, computed on the first ask: a straight edge's by its ends' sides, a
-    /// curved one's by its ends' sides and its own crossings beyond their contacts
-    /// (`joins`).
+    /// Edge `e`'s cut by the zone, computed on the first ask and read by every face of the
+    /// edge.
     fn cutOf(self: *Section, e: types.EdgeIndex) Error!Cut {
         const i = @backingInt(e);
         if (self.cuts[i]) |cut| return cut;
-        const body = self.body;
-        const edge = body.edge(e);
-        var cut: Cut = .{};
-        if (!edge.flags.degenerate and body.geometry.curve(edge.curve) == .line) {
-            const ends = [2]types.VertexIndex{ edge.start, edge.end };
-            const sides = [2]Side{ try self.sideOf(edge.start), try self.sideOf(edge.end) };
-            if (sides[0] == .on and sides[1] == .on) {
-                cut.lies_in = true;
-            } else if (sides[0] == .on or sides[1] == .on) {
-                cut.points[0] = body.point(ends[if (sides[0] == .on) 0 else 1]);
-                cut.count = 1;
-            } else if (sides[0] != sides[1]) {
-                cut.crosses = true;
-                const p0 = body.point(edge.start);
-                const p1 = body.point(edge.end);
-                // From the end nearer the plane, whichever end the edge starts at: an
-                // outline's vertex, the same however the body numbers or runs its edges
-                // (`incidence.planeCrossing`; find kr's class)
-                cut.points[0] = incidence.planeCrossing(p0, self.plane.height(p0), p1, self.plane.height(p1));
-                cut.count = 1;
-            }
-        } else if (!edge.flags.degenerate) {
-            const curve = body.geometry.curve(edge.curve);
-            const ends = [2]Vec3{ body.point(edge.start), body.point(edge.end) };
-            // Its ends on the plane by their vertices (`sideOf`), the curve's own ends
-            // deciding nothing (`curve_surface.curvePlane`)
-            const on = [2]bool{ try self.sideOf(edge.start) == .on, try self.sideOf(edge.end) == .on };
-            const crossings = try curve_surface.curvePlane(curve, edge.t0, edge.t1, self.plane, self.tol.zone, on, self.diag);
-            cut.lies_in = crossings.lies_in;
-            // An end on the plane is its edge's crossing there, and a root of the curve's
-            // height in that contact is the end's (`joins`)
-            if (!cut.lies_in) for (ends, on) |end, end_on| if (end_on) cut.add(self.tol, end);
-            for (crossings.params()) |t| {
-                if (on[0] and try self.joins(curve, edge.t0, t, edge.start)) continue;
-                if (on[1] and try self.joins(curve, t, edge.t1, edge.end)) continue;
-                var p = curve.eval(t);
-                for (ends) |end| if (self.tol.samePoint(p, end)) {
-                    p = end;
-                };
-                cut.add(self.tol, p);
-            }
-        }
+        const cut = try self.cutBy(e, .shared);
         self.cuts[i] = cut;
         return cut;
     }
 
-    /// Whether the root of `curve`'s height at one end of `[ta, tb]` is the contact of
-    /// vertex `v`, on the plane (`sideOf`), at the other: the curve turns no farther from
-    /// the plane than the zone between them (`curve_surface.farthestTurn`), D27's band
-    /// refused. A straight edge from a vertex on the plane meets it there alone, its ends'
-    /// sides deciding (`cutOf`); a curved one leaving such a vertex at a shallow angle
-    /// crosses the plane's height a little beyond the zone from it, and that crossing was
-    /// another mark of the faces of the edge: a cylinder's face split there into a sliver
-    /// whose trace piece bounded the section beside the bound its ruling through the
-    /// vertex, lying in the plane, gave, and the material between the two solids
-    /// touching along that ruling was lost (a sheet's arc and line meeting at a corner
-    /// 9.8e-6 under the slicing plane, extruded and turned: the 2D chain fuzzer's find fv,
-    /// 2026-11-29). An edge meets the plane once in each contact, as a boolean's
-    /// planar faces take an edge from a vertex on a face (`planar_faces.crossings`).
-    fn joins(self: *Section, curve: Curve, ta: f64, tb: f64, v: types.VertexIndex) Error!bool {
-        const far = try curve_surface.farthestTurn(curve, ta, tb, self.plane, self.diag);
-        return switch (canonical.verdict(&.{canonical.Comparison.distance(far, self.tol.zone, self.scale)})) {
-            .same => true,
-            .apart => false,
-            .at_tolerance => |c| self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.vertex, @backingInt(v)), .label = "a curved edge from a vertex on the slicing plane turning the zone from it to within rounding: one crossing or two, either could be computed", .measured = c.measured, .threshold = c.limit }),
-        };
-    }
-
-    /// The pieces of `curve` (the plane's trace on face `f`'s surface, `traces[which]` of its
-    /// traces) inside the face, between the face's boundary points on it: every point the
-    /// cuts put on the plane (`sideOf`, `cutOf`), each a mark of the trace nearest it, not
-    /// measured again. A vertex on the plane within the zone lies its height over the sine
-    /// of the face's slope from the trace, so on a face under 30° to the plane farther than
-    /// the intersection tolerance: dropped by that distance, the face's trace kept one
-    /// mark and the outline was left open at the vertex (the audit of decisions made twice,
-    /// 2026-11-22), where OCCT's section takes its vertices from the pave filler's
-    /// vertex–face and edge–face results as they are.
-    fn tracePieces(self: *Section, f: types.FaceIndex, curve: Curve, traces: []const Curve, which: usize) Error!void {
-        const periodic = switch (curve) {
-            .line => false,
-            .circle => true,
-            .ellipse, .nurbs => return self.diag.fail(error.NotImplemented, .{ .code = .not_implemented, .entity = .of(.face, @backingInt(f)), .label = "a section whose trace on a face is an ellipse (a sketch's edges are lines and arcs)", .threshold = NO_MILESTONE }),
-        };
-        self.marks.clearRetainingCapacity();
-        for (self.points.items) |p| {
-            const t = projectOnto(curve, p);
-            if (nearestTrace(traces, p) == which) try self.marks.append(self.allocator, .{ .t = t, .p = p });
-        }
-        std.mem.sort(Mark, self.marks.items, {}, Mark.before);
-        const marks = self.marks.items;
-        if (!periodic) {
-            if (marks.len < 2) return;
-            for (marks[0 .. marks.len - 1], marks[1..]) |a, b| try self.piece(f, curve, a, b);
-            return;
-        }
-        if (marks.len == 0) {
-            // A whole circle, inside the face or not
-            const start: Mark = .{ .t = 0, .p = curve.eval(0) };
-            return self.piece(f, curve, start, .{ .t = TWO_PI, .p = start.p });
-        }
-        for (marks, 0..) |a, k| {
-            const b: Mark = if (k + 1 < marks.len) marks[k + 1] else .{ .t = marks[0].t + TWO_PI, .p = marks[0].p };
-            try self.piece(f, curve, a, b);
-        }
-    }
-
-    /// The parameter of `p`'s foot on trace `curve` (a line or a circle).
-    fn projectOnto(curve: Curve, p: Vec3) f64 {
-        return switch (curve) {
-            .line => |line| line.project(p),
-            .circle => |circle| circle.project(p),
-            .ellipse, .nurbs => unreachable,
-        };
-    }
-
-    /// Which of a face's traces `p` lies nearest (the first of two as near): a lying
-    /// cylinder's two lines each take the points of their own side.
-    fn nearestTrace(traces: []const Curve, p: Vec3) usize {
-        var best: usize = 0;
-        var nearest = std.math.inf(f64);
-        for (traces, 0..) |curve, k| {
-            const d = switch (curve) {
-                .line, .circle => vec.distance(curve.eval(projectOnto(curve, p)), p),
-                .ellipse, .nurbs => continue,
-            };
-            if (d < nearest) {
-                nearest = d;
-                best = k;
-            }
-        }
-        return best;
-    }
-
-    /// The piece of `curve` from `a` to `b`, kept when its middle is inside face `f` by the
-    /// face's loops (`in_face.byLoops`): the piece runs between two of the points where
-    /// the face's boundary meets the plane, so it lies in the face or out of it whole, however
-    /// near the boundary its middle is. The middle of the piece as the section gives it,
-    /// between the two marks (`middle`), not of the trace: the marks are where the face's
-    /// edges cross the plane, by their vertices (D28), which a boolean leaves off the face's
-    /// surface by up to their gaps, so they lie off the trace by that height over the sine
-    /// of the face's slope, while the loops the middle is tested against run through the
-    /// same vertices. A plate less a hull whose corner the paves put on the plate's bottom
-    /// edge 7.4e-5 off the plane of the hull's face sloping 19.5° beside it: sliced where
-    /// the face is 1.6e-4 across, its edges' crossings lay 1.6e-4 from its trace, the
-    /// trace's middle outside the face by its loops, and the piece between the crossings
-    /// was dropped, the outline left open and the section empty (the solids oracle's slice
-    /// on 3b5e72da, ff). A piece between the two ends of an edge of the face
-    /// lying in the plane is that edge, which `edgeInPlane` gives (`ownEdgeInPlane`). Not by
-    /// the zone about the boundary:
-    /// a face narrower than two zones has no point beyond it, and the piece across it was
-    /// dropped and the section's outline left open (a sheet with a strip 2e-5 wide,
-    /// extruded: a side face that wide, and the section at 1.11 lost a face of 0.58; the
-    /// 2D chain fuzzer's find cc, 2026-11-22).
-    fn piece(self: *Section, f: types.FaceIndex, curve: Curve, a: Mark, b: Mark) Error!void {
-        if (self.tol.samePoint(a.p, b.p) and b.t - a.t < std.math.pi) return;
-        if (try self.ownEdgeInPlane(f, a.p, b.p)) return;
-        // Inside by the middle between the marks (`middle`) or by the trace's own middle,
-        // either: a face's marks are its vertices on the plane within the zone, and by the
-        // marks alone a side 4.2e-5 tall whose bottom edge dipped 1e-5 between its corners,
-        // the corners 9.9e-6 under the plane, put the marks' middle within the zone of that
-        // edge, on the boundary, and the piece was dropped, where the trace, 8.9e-6 over the
-        // corners, ran inside the face (the outline open by 4: the locus_solids session's
-        // find hv on 6b2acd45); by the trace alone a face sloping off the trace kept none
-        // (ff)
-        const mid = middle(curve, a, b);
-        const inside = try in_face.byLoops(self.body, f, mid, null, self.diag) == .inside or switch (curve) {
-            .line => try in_face.byLoops(self.body, f, curve.eval((a.t + b.t) / 2), null, self.diag) == .inside,
-            .circle, .ellipse, .nurbs => false,
-        };
-        if (!inside) return;
-        const uv = in_face.uvOf(self.body, f, mid);
-        const dir = vec.cross(self.plane.n, in_face.outwardNormal(self.body, f, uv));
-        try self.add(curve, a, b, dir);
-    }
-
-    /// The middle of the piece of `curve` from `a` to `b` as `add` gives it: a line's
-    /// halfway between the two marks themselves (the piece runs from mark to mark), an
-    /// arc's at the middle parameter on its circle.
-    fn middle(curve: Curve, a: Mark, b: Mark) Vec3 {
-        return switch (curve) {
-            .line => vec.lerp(a.p, b.p, 0.5),
-            .circle, .ellipse, .nurbs => curve.eval((a.t + b.t) / 2),
-        };
-    }
-
-    /// Whether `p` and `q`, two of the points where face `f`'s boundary meets the plane,
-    /// are the two ends of an edge of the face lying in the plane (`cutOf`): a trace piece
-    /// between them is that edge, by the face's own record, which `edgeInPlane` gives when
-    /// the face rises from it and nothing gives when it falls from it (the solid just above
-    /// the plane). Not by measuring the trace's middle against the edge: the plane within
-    /// the zone of a ridge, the two faces falling from it at about 45° each traced a piece
-    /// 7e-6 across from it and 7.8e-6 under it, in 3D 1.0e-5 from the ridge on one side and
-    /// 1.05e-5 on the other, so one face's piece was the ridge and the other's a bound of
-    /// the section, which lost the material beyond it (a plate's mid-plane on a hull's
-    /// ridge, less the hull, sliced 7.8e-6 under the ridge: the solids oracle's slice on
-    /// 42feb869, ed). OCCT's section likewise takes an edge lying on the plane as the
-    /// common block it is (`BOPAlgo_PaveFiller`'s edge–face common part of type edge),
-    /// never by a point of a curve near it.
+    /// Edge `e`'s cut, read by `reading`. Its stations are its ends, each on its vertex's
+    /// side (`sideOf`: never the curve's own end, which lies off the vertex by up to the
+    /// tolerance), and its curve's turns, each on the side of its own height. A turn at an
+    /// end's vertex is that vertex's point and has no side of its own; a turn on the plane
+    /// decides nothing, the strip between it and the plane within the zone, and is passed
+    /// over. The stations left are read as over the plane or not, a vertex on it not (the
+    /// section is the solid just above): between two that differ the edge crosses once, at
+    /// the vertex where the one not over the plane is a vertex on it, else at the curve's
+    /// root between them.
     ///
-    /// Or the two ends of a run of the face's edges lying in the plane, one after another
-    /// along a loop: the piece between them is that run, which `edgeInPlane` gives edge by
-    /// edge. For a face crossing the plane its edges in the plane lie along its trace, the
-    /// run and the piece one; for a face parallel to the plane within the angle the trace
-    /// says nothing, and its edges in the plane are its bound. A plate's bottom 1e-6 rad off
-    /// the plane, four of its corners within the zone of it (a zone of 1e-4) along three
-    /// edges in the plane, gave a trace piece 50 long between the run's two ends that
-    /// cancelled a side's piece, the outline open (the locus session's find hp on fa3db463).
-    /// A face of straight edges that does not cross the plane is no longer traced at all
-    /// (`face`, find it), so the run stands for a crossing face's edges in the plane.
-    fn ownEdgeInPlane(self: *Section, f: types.FaceIndex, p: Vec3, q: Vec3) Error!bool {
+    /// So a vertex on the plane is one crossing however shallow the curve leaves it, the
+    /// curve's own root beside it the same crossing until it turns past the zone; past it,
+    /// the turn is a station and the far crossing the edge's second. OCCT's pave filler does
+    /// the same with a vertex it put on the face: a common point of the edge and the face
+    /// beside it makes no new vertex, the vertex's tolerance grown to cover it
+    /// (`BOPAlgo_PaveFiller::PerformEF`), and the pair is intersected once for both faces.
+    fn cutBy(self: *Section, e: types.EdgeIndex, reading: Reading) Error!Cut {
         const body = self.body;
-        var loops = traverse.Loops.init(body, f);
-        while (loops.next() catch return corrupt(self.diag)) |l| {
-            // The loop's coedges in order, each its ends and whether its edge lies in the plane
-            self.run.clearRetainingCapacity();
-            var it = traverse.Coedges.init(body, l);
-            while (it.next() catch return corrupt(self.diag)) |c| {
-                const e = body.coedge(c).edge;
-                try self.run.append(self.allocator, .{ .start = body.point(body.coedgeStart(c)), .end = body.point(body.coedgeEnd(c)), .lies_in = (try self.cutOf(e)).lies_in });
-            }
-            const n = self.run.items.len;
-            // From each coedge in the plane, along the run it starts, either way
-            for (0..n) |i| {
-                if (!self.run.items[i].lies_in) continue;
-                const from = self.run.items[i].start;
-                for (0..n) |k| {
-                    const step = self.run.items[(i + k) % n];
-                    if (!step.lies_in) break;
-                    const to = step.end;
-                    if ((self.tol.samePoint(p, from) and self.tol.samePoint(q, to)) or (self.tol.samePoint(p, to) and self.tol.samePoint(q, from))) return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    /// A coedge of a loop as `ownEdgeInPlane` walks it.
-    const Step = struct { start: Vec3, end: Vec3, lies_in: bool };
-
-    /// Edge `e` of face `f` (by coedge `c`), lying in the plane: a bound of the section
-    /// when the face rises from it, running along `n_plane × n_face`: the material on its
-    /// left is on the side the face's outward normal leans away from (a wall's inner side,
-    /// a top's own side, a bottom's other side). The two faces rising from one edge then give two
-    /// bounds that cancel (a groove's floor, a ridge's underside: the solid just above the
-    /// plane is a sliver there), and a face falling from it gives none. A planar face
-    /// parallel to the plane within the angular tolerance has no slope to rise by (its
-    /// normal's tilt is noise): it rises or falls by its vertices' sides of the plane,
-    /// decided once (`sideOf`; its in-plane edges on the plane, the rest over it or under
-    /// it, both refused by `steepEnough`), and leans as a face rising from the edge does
-    /// facing the way it faces: a top away from its side, a bottom towards it. One rule for
-    /// both, so the bounds of a steep face and a parallel one along an edge cancel as two
-    /// steep faces' do. Two plates united, the upper's bottom 5e-6 under the lower's top,
-    /// sliced 6.2e-6 under that bottom: the lower's top, rising from the upper's walls' edges
-    /// on the plane, took no part by the sign of its normal's tilt, and the upper's walls
-    /// bounded the section across the lower plate's material, which was lost (the solids
-    /// oracle's slice on 4aaaef51, ee). A box's top turned within the angular tolerance,
-    /// its edge on the plate's side 7.8e-6 over the plane, a bottom rising from it, gave
-    /// nothing against the plate's side rising from it too, and the section closed the box's
-    /// notch out of the plate across that edge; a bottom falling from such an edge gave a
-    /// second bound where its wall gave one (the solids oracle's slice on 73d5d8ee, ez).
-    /// Parallel to rounding, the face is read both ways, by its slope (`steepBound`) and by
-    /// its vertices (`flatBound`), and refused only where the two give different pieces, as
-    /// the paves settle a decision of two parts: a step's bottom leaving its edge at the
-    /// angular tolerance's own angle, sliced through the edge, gave the left half rising
-    /// and nothing falling either way, and was refused in every frame (the structural
-    /// sweep's class C, 2026-11-30).
-    ///
-    /// A planar face of straight edges is decided by its vertices at any angle
-    /// (`polygonBound`): its height is linear along the polygon they bound, so it rises
-    /// from an edge on the plane exactly where a vertex of it is over the plane, and a face
-    /// with vertices on both sides holds an edge on the plane only along its trace. By its
-    /// slope alone a face past the angle, its vertices on the plane spread across the zone
-    /// over its slope's sine, rose from an edge it only touched: a plate's bottom turned 0.02
-    /// rad, a hole 2e-4 behind its front edge, sliced 5e-6 under that edge, rose from the
-    /// hole's front floor edge toward the front, within the zone of the plane all the way,
-    /// its vertices on and under it, and its bound cancelled the hole's wall's, the outline
-    /// open by 2 (find it's open case, 2026-12-10). OCCT's near-parallel planes take the
-    /// same band as a tolerance grown to `tol / sin a` about their line; here the vertices,
-    /// each decided once with D27's band (`sideOf`), say which side the face is on, and no
-    /// tolerance grows. A face with a curved edge, whose heights between its vertices are
-    /// not theirs, keeps the reading by its slope and, parallel within the angle, by its
-    /// vertices as above.
-    fn edgeInPlane(self: *Section, f: types.FaceIndex, c: types.CoedgeIndex) Error!void {
-        const body = self.body;
-        const coedge = body.coedge(c);
-        const edge = body.edge(coedge.edge);
-        if (edge.flags.degenerate) return;
+        const edge = body.edge(e);
         const curve = body.geometry.curve(edge.curve);
-        const tm = (edge.t0 + edge.t1) / 2;
-        const sample = curve.sample(tm);
-        const along = vec.normalized(if (coedge.same_sense) sample.d1 else vec.neg(sample.d1)) orelse return;
-        const uv = in_face.uvOf(body, f, sample.p);
-        const n = in_face.outwardNormal(body, f, uv);
-        // A curved face tangent to the plane along the edge (a lying cylinder split at its
-        // side) leaves a sliver of no area above it
-        if (body.face(f).surface.kind != .plane and self.tol.parallel(n, self.plane.n)) return;
-        // Into the face, across the edge: the face lies left of its coedge seen from outside
-        const inward = vec.cross(n, along);
-        const start: Mark = .{ .t = edge.t0, .p = body.point(edge.start) };
-        const end: Mark = .{ .t = edge.t1, .p = body.point(edge.end) };
-        const planar = body.face(f).surface.kind == .plane;
-        if (planar and try self.straightEdged(f)) {
-            const dir = (try self.polygonBound(f, n, inward)) orelse return;
-            return self.add(curve, start, end, dir);
+        const ends = [2]Vec3{ body.point(edge.start), body.point(edge.end) };
+        var stations: [2 + curve_surface.MAX_TURNS]Station = undefined;
+        for ([_]types.VertexIndex{ edge.start, edge.end }, ends, [_]f64{ edge.t0, edge.t1 }, [_]usize{ 0, 1 }) |v, p, t, i| {
+            const height = self.plane.height(p);
+            stations[i] = .{ .t = t, .height = height, .vertex = true, .side = switch (reading) {
+                .shared => try self.sideOf(v),
+                .exact => signOf(height),
+            } };
         }
-        const parallel: canonical.Verdict = if (planar) planar_faces.parallelPlanes(n, self.plane.n, self.tol) else .apart;
-        const dir = switch (parallel) {
-            .apart => steepBound(n, inward, self.plane.n) orelse return,
-            .same => (try self.flatBound(f, n, inward)) orelse return,
-            // Parallel to rounding, read both ways: the bound is decided where the two
-            // readings give the same pieces, none or alike
-            .at_tolerance => |cmp| dir: {
-                const steep = steepBound(n, inward, self.plane.n);
-                const level = try self.flatBound(f, n, inward);
-                if (steep == null and level == null) return;
-                if (steep != null and level != null) if (forward(curve, start, end, steep.?)) |ways| {
-                    if (forward(curve, start, end, level.?) == ways) break :dir steep.?;
-                };
-                return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(f)), .label = "a face on the slicing plane along an edge, parallel to it or not, the angle between them the angular tolerance to rounding, bounding the section one way and not the other", .measured = cmp.measured, .threshold = cmp.limit });
-            },
+        var count: usize = 2;
+        if (!edge.flags.degenerate) {
+            const last = stations[1];
+            const turns = try curve_surface.turns(curve, edge.t0, edge.t1, self.plane, self.diag);
+            count = 1;
+            for (turns.slice()) |turn| {
+                const p = curve.eval(turn.t);
+                if (self.tol.samePoint(p, ends[0]) or self.tol.samePoint(p, ends[1])) continue;
+                stations[count] = .{ .t = turn.t, .height = turn.height, .vertex = false, .side = switch (reading) {
+                    .shared => .on,
+                    .exact => signOf(turn.height),
+                } };
+                count += 1;
+            }
+            stations[count] = last;
+            count += 1;
+            if (reading == .shared) for (1..count - 1) |i| {
+                stations[i].side = try self.turnSide(e, curve, stations[0..count], i);
+            };
+        }
+        var cut: Cut = .{ .starts_above = stations[0].side == .above };
+        for (stations[0..count]) |s| cut.sides.add(s.side);
+        cut.lies_in = !edge.flags.degenerate and !cut.sides.below and !cut.sides.above;
+        if (edge.flags.degenerate) return cut;
+        var from = stations[0];
+        for (stations[1..count]) |to| {
+            if (!to.vertex and to.side == .on) continue;
+            defer from = to;
+            if ((from.side == .above) == (to.side == .above)) continue;
+            cut.items[cut.count] = try self.crossingOf(curve, ends, .{ edge.t0, edge.t1 }, from, to);
+            cut.count += 1;
+        }
+        return cut;
+    }
+
+    /// The side of turn `i` of `stations`, a point inside edge `e`: its own height's, rounded at its circle's centre. At the zone to rounding it is asked only
+    /// where it decides: a highest point beside a station over the plane adds no crossing
+    /// whichever side it is on, nor does a lowest one between two not over it, and one as
+    /// high as an end to rounding is on that end's side, as its vertex was decided (find
+    /// le: a crown at a corner on the plane, the zone from it, refused at the scale of a
+    /// circle's centre 1e4 off).
+    fn turnSide(self: *Section, e: types.EdgeIndex, curve: Curve, stations: []const Station, i: usize) Error!Side {
+        const turn = stations[i];
+        const scale = @max(self.scale, curve_surface.curveScale(curve, self.plane));
+        const near = canonical.Comparison.distance(@abs(turn.height), self.tol.zone, scale);
+        switch (canonical.verdict(&.{near})) {
+            .same => return .on,
+            .apart => return signOf(turn.height),
+            .at_tolerance => {},
+        }
+        for ([_]Station{ stations[0], stations[stations.len - 1] }) |end| {
+            if (@abs(end.height - turn.height) <= near.band) return end.side;
+        }
+        var beside: usize = 0;
+        for ([_]Station{ stations[i - 1], stations[i + 1] }) |s| {
+            const over = if (s.vertex) s.side == .above else s.height > self.tol.zone;
+            beside += @intFromBool(over);
+        }
+        if (turn.height > 0 and beside > 0) return .above;
+        if (turn.height < 0 and beside == 0) return .below;
+        return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, @backingInt(e)), .measured = near.measured, .threshold = near.limit, .label = "a curved edge turning the zone from the slicing plane to within rounding: a touch or a crossing, either could be computed" });
+    }
+
+    /// The crossing of `curve` between neighbouring stations `from` and `to` on either side
+    /// of the plane, `ends` its edge's vertices at parameters `range`.
+    fn crossingOf(self: *Section, curve: Curve, ends: [2]Vec3, range: [2]f64, from: Station, to: Station) Error!Crossing {
+        const up = to.side == .above;
+        const under = if (up) from else to;
+        // The stretch the curve crosses on, between two of its turns: of those that run the
+        // crossing's way, the longest
+        var stretch = [2]f64{ from.t, to.t };
+        const turns = try curve_surface.turns(curve, from.t, to.t, self.plane, self.diag);
+        if (turns.count > 0) {
+            var a = from.t;
+            var longest: f64 = 0;
+            for (0..turns.count + 1) |i| {
+                const b = if (i < turns.count) turns.items[i].t else to.t;
+                const rises = if (i < turns.count) turns.items[i].highest else !turns.items[i - 1].highest;
+                if (rises == up and b - a > longest) {
+                    longest = b - a;
+                    stretch = .{ a, b };
+                }
+                a = b;
+            }
+        }
+        var out: Crossing = .{ .t = under.t, .p = undefined, .up = up, .within = (stretch[0] + stretch[1]) / 2 };
+        if (under.vertex and under.side == .on) {
+            out.p = ends[if (under.t == range[0]) 0 else 1];
+            return out;
+        }
+        if (curve == .line) {
+            // From the end nearer the plane, whichever end the edge starts at: an outline's
+            // vertex, the same however the body numbers or runs its edges
+            // (`incidence.planeCrossing`; find kr's class)
+            out.p = incidence.planeCrossing(ends[0], from.height, ends[1], to.height);
+            out.t = from.t + (to.t - from.t) * from.height / (from.height - to.height);
+            return out;
+        }
+        // The root, or where the curve's end lies off its vertex and has none, the end of
+        // the stretch the curve comes nearest the plane at
+        out.t = try curve_surface.crossingBetween(curve, from.t, to.t, self.plane, up, self.diag) orelse
+            if (@abs(self.plane.height(curve.eval(from.t))) <= @abs(self.plane.height(curve.eval(to.t)))) from.t else to.t;
+        out.p = curve.eval(out.t);
+        for (ends) |end| if (self.tol.samePoint(out.p, end)) {
+            out.p = end;
         };
-        switch (curve) {
-            .line, .circle => try self.add(curve, start, end, dir),
-            else => return self.diag.fail(error.NotImplemented, .{ .code = .not_implemented, .entity = .of(.edge, @backingInt(coedge.edge)), .label = "a section along an edge that is neither a line nor an arc", .threshold = NO_MILESTONE }),
-        }
+        return out;
     }
 
-    /// `edgeInPlane`'s bound of a face across the plane (its normal `n`, `inward` into it
-    /// across the edge): the direction the section runs along the edge where the face rises
-    /// from it, by its slope (the material on the left of `plane_n × n`); null where it
-    /// falls.
-    fn steepBound(n: Vec3, inward: Vec3, plane_n: Vec3) ?Vec3 {
-        if (vec.dot(inward, plane_n) <= 0) return null;
-        return vec.cross(plane_n, n);
-    }
-
-    /// `edgeInPlane`'s bound of planar face `f` of straight edges (its normal `n`, `inward`
-    /// into it across the edge), by its vertices at any angle (`vertexSides`): a face with
-    /// vertices on both sides crosses the plane, and its edge in it lies along its trace,
-    /// its slope deciding (`steepBound`); otherwise it rises from the edge where a vertex of
-    /// it is over the plane and falls where none is, and covers the side a face rising from
-    /// the edge covers, leaning by its facing when nearer level than upright (`flatBound`'s
-    /// lean, `LEVEL_FACING`) and by its normal when upright (`steepBound`'s).
-    fn polygonBound(self: *Section, f: types.FaceIndex, n: Vec3, inward: Vec3) Error!?Vec3 {
-        const sides = try self.vertexSides(f);
-        if (sides.below and sides.above) return steepBound(n, inward, self.plane.n);
-        if (!sides.above) return null;
-        if (@abs(vec.dot(n, self.plane.n)) >= LEVEL_FACING) return levelLean(n, inward, self.plane.n);
-        return vec.cross(self.plane.n, n);
-    }
-
-    /// Whether every edge of face `f` is straight (`isStraight`).
-    fn straightEdged(self: *Section, f: types.FaceIndex) Error!bool {
+    /// Every edge of face `f` lying in the plane, the face rising from it: a bound of the
+    /// section, running as the coedge does, the face and so the material on its left. The
+    /// two faces rising from one edge give two bounds that cancel (a groove's floor, a
+    /// ridge's underside: the solid just above the plane is a sliver there), and a face
+    /// falling from it gives none. By the coedge, never by the face's slope: the slope
+    /// of a face within the angular tolerance of the plane, or of a cylinder beside its
+    /// lowest generator, is noise (finds ee, ez, it).
+    fn risingEdges(self: *Section, f: types.FaceIndex) Error!void {
         const body = self.body;
         var loops = traverse.Loops.init(body, f);
         while (loops.next() catch return corrupt(self.diag)) |l| {
             var it = traverse.Coedges.init(body, l);
-            while (it.next() catch return corrupt(self.diag)) |c| if (!isStraight(body, body.coedge(c).edge)) return false;
+            while (it.next() catch return corrupt(self.diag)) |c| if ((try self.cutOf(body.coedge(c).edge)).lies_in) try self.wholeEdge(c);
+        }
+    }
+
+    /// Face `f`'s pieces where it crosses the plane: what its marks bound along its trace.
+    /// Along a loop the crossings alternate, over the plane and back, so the starts and the
+    /// ends are as many; the pieces are the chain from the starts to the ends, and the face
+    /// across each edge has the same point the other way: every end of every piece is met,
+    /// by construction and not by measuring.
+    ///
+    /// Along a line (a planar face's trace, a lying cylinder's two) the marks fix the chain
+    /// (`chain`). Round a circle they fix it but for whole turns (`circleChain`). The
+    /// trace runs through the marks, which lie off the surface's exact one where they are
+    /// vertices on the plane within the zone; where a circle's marks are not all as far from
+    /// its axis, no circle holds them, and the face is cut `exactly`. `crown`: how far from its
+    /// axis a torus's tube has its crowns, between its two circles.
+    fn crossing(self: *Section, f: types.FaceIndex, traced: ?*const surface_surface.Trace, crown: f64) Error!void {
+        self.marks.clearRetainingCapacity();
+        self.risen.clearRetainingCapacity();
+        const lines = if (traced) |t| t.curves[0] == .line else true;
+        var loops = traverse.Loops.init(self.body, f);
+        while (loops.next() catch return corrupt(self.diag)) |l| {
+            try self.loopMarks(f, l, null);
+            try self.runs(lines);
+        }
+        try self.traced.ensureTotalCapacity(self.allocator, self.marks.items.len);
+        const trace_of = traced orelse {
+            try self.riseEdges();
+            const n = in_face.outwardNormal(self.body, f, .{ 0, 0 });
+            return self.chain(f, vec.normalized(vec.cross(self.plane.n, n)).?, false);
+        };
+        switch (trace_of.curves[0]) {
+            .line => |line| {
+                try self.riseEdges();
+                self.settleRulings(line.d);
+                try self.chain(f, line.d, true);
+                try self.chain(f, vec.neg(line.d), true);
+            },
+            .circle => {
+                var rounds: [2]Round = undefined;
+                const circles = trace_of.slice();
+                for (circles, 0..) |curve, k| {
+                    self.takeRound(curve.circle.c, crown, if (circles.len > 1) k else null);
+                    rounds[k] = self.sharedRound(curve.circle) orelse return self.exactly(f, circles, crown);
+                }
+                try self.riseEdges();
+                for (circles, 0..) |curve, k| {
+                    self.takeRound(curve.circle.c, crown, if (circles.len > 1) k else null);
+                    // No mark is a whole circle in the face, or none in it: one circle
+                    // stands between the face's stations over the plane and under it, and
+                    // of a tube's two the seam crosses those the face holds
+                    if (self.traced.items.len == 0) {
+                        if (self.risen.items.len > 0 or circles.len > 1) continue;
+                        return self.exactly(f, circles, crown);
+                    }
+                    try self.circleChain(f, rounds[k], circles.len == 1);
+                }
+            },
+            .ellipse, .nurbs => return self.diag.fail(error.NotImplemented, .{ .code = .not_implemented, .entity = .of(.face, @backingInt(f)), .label = "a section whose trace on a face is an ellipse (a sketch's edges are lines and arcs)", .threshold = NO_MILESTONE }),
+        }
+    }
+
+    /// Loop `l` of face `f`: its edges' shared crossings appended to `marks`, or their exact
+    /// ones on the circles `exact`, and its coedges to `steps`.
+    fn loopMarks(self: *Section, f: types.FaceIndex, l: types.LoopIndex, exact: ?[]const Curve) Error!void {
+        const body = self.body;
+        self.steps.clearRetainingCapacity();
+        var it = traverse.Coedges.init(body, l);
+        while (it.next() catch return corrupt(self.diag)) |c| {
+            const coedge = body.coedge(c);
+            const edge = body.edge(coedge.edge);
+            const cut = if (exact) |circles| try self.exactCut(coedge.edge, circles) else try self.cutOf(coedge.edge);
+            var step: Step = .{ .c = c, .lies_in = cut.lies_in, .nothing = edge.flags.degenerate };
+            const curve = body.geometry.curve(edge.curve);
+            for (0..cut.count) |i| {
+                const x = cut.items[if (coedge.same_sense) i else cut.count - 1 - i];
+                const at = curve.eval(x.within);
+                const n = in_face.outwardNormal(body, f, in_face.uvOf(body, f, at));
+                if (i == 0 and x.t == (if (coedge.same_sense) edge.t0 else edge.t1)) step.first = self.marks.items.len;
+                if (i + 1 == cut.count and x.t == (if (coedge.same_sense) edge.t1 else edge.t0)) step.last = self.marks.items.len;
+                try self.marks.append(self.allocator, .{ .p = x.p, .start = x.up != coedge.same_sense, .at = at, .way = vec.cross(self.plane.n, n), .seam = self.isSeam(f, c), .ruling = curve == .line });
+            }
+            try self.steps.append(self.allocator, step);
+        }
+    }
+
+    /// Whether coedge `c` of face `f` and its partner both bound it.
+    fn isSeam(self: *const Section, f: types.FaceIndex, c: types.CoedgeIndex) bool {
+        const partner = self.body.coedge(c).partner;
+        return partner != .none and self.body.loop(self.body.coedge(partner).loop).face == f;
+    }
+
+    /// The runs of the loop's edges (`steps`) lying in the plane that the face, crossing the
+    /// plane elsewhere, rises from: reached from over the plane and left to over it, and
+    /// running the section's way. Each is the face's piece between its two marks, edge by
+    /// edge as the coedges run, and takes them: the faces across those edges have the same
+    /// edges. Run against the section's way it is a notch's floor, the face under it, and
+    /// its marks end the pieces either side. The edges go to `risen`, drawn (`riseEdges`) once
+    /// the face is known to be cut through its marks, not `exactly`, which draws them itself. OCCT's section likewise
+    /// takes an edge on the plane as the common block it is, never a curve near it. A
+    /// plate's bottom, four of its corners on the plane along three edges, was given a
+    /// trace between the run's two ends 50 long (find hp).
+    fn runs(self: *Section, lines: bool) Error!void {
+        const steps = self.steps.items;
+        const n = steps.len;
+        for (steps, 0..) |step, i| {
+            if (!step.lies_in and !step.nothing) continue;
+            const before = steps[(i + n - 1) % n];
+            if (before.lies_in or before.nothing) continue;
+            const start = before.last orelse continue;
+            var k: usize = 0;
+            while (k < n and (steps[(i + k) % n].lies_in or steps[(i + k) % n].nothing)) k += 1;
+            const end = steps[(i + k) % n].first orelse continue;
+            const marks = self.marks.items;
+            if (!marks[start].start or marks[end].start) continue;
+            var along = vec.sub(marks[end].p, marks[start].p);
+            if (!lines) for (0..k) |j| {
+                const c = steps[(i + j) % n].c;
+                if (steps[(i + j) % n].nothing) continue;
+                along = self.leaving(c);
+                break;
+            };
+            if (vec.dot(along, marks[start].way) <= 0) continue;
+            for (0..k) |j| if (!steps[(i + j) % n].nothing) try self.risen.append(self.allocator, steps[(i + j) % n].c);
+            marks[start].taken = true;
+            marks[end].taken = true;
+        }
+    }
+
+    /// Draws the edges of the face's runs in the plane (`runs`).
+    fn riseEdges(self: *Section) Error!void {
+        for (self.risen.items) |c| try self.wholeEdge(c);
+    }
+
+    /// The direction coedge `c` leaves its start by.
+    fn leaving(self: *const Section, c: types.CoedgeIndex) Vec3 {
+        const coedge = self.body.coedge(c);
+        const edge = self.body.edge(coedge.edge);
+        const curve = self.body.geometry.curve(edge.curve);
+        return if (coedge.same_sense) curve.sample(edge.t0).d1 else vec.neg(curve.sample(edge.t1).d1);
+    }
+
+    /// Gives a lying cylinder's marks on its generators to the line of its trace, running
+    /// `dir` or back, that they balance. A generator crosses the plane only where the
+    /// cylinder is tilted within the zone, one end of it on the plane and one over it, and
+    /// beside the crown neither side of it is told from its normal: the line from there ends
+    /// where the end arc comes down on either side.
+    fn settleRulings(self: *Section, dir: Vec3) void {
+        var open: i32 = 0;
+        for (self.marks.items) |m| {
+            if (!m.taken and vec.dot(m.way, dir) > 0) open += if (m.start) 1 else -1;
+        }
+        for (self.marks.items) |*m| {
+            if (open == 0) return;
+            if (m.taken or !m.ruling) continue;
+            // What moving it to the other line adds to this one's
+            const ahead = vec.dot(m.way, dir) > 0;
+            const change: i32 = if (ahead == m.start) -1 else 1;
+            if ((open > 0) != (change < 0)) continue;
+            m.way = vec.neg(m.way);
+            open += change;
+        }
+    }
+
+    /// The pieces of face `f` along a straight trace running `dir`: the marks in order along
+    /// it, each stretch between neighbours as many times as the starts before it outnumber
+    /// the ends (once in the face, not at all outside it; the other way round where two
+    /// marks within the zone stand in the other order, so their ends still meet). `two`: a
+    /// lying cylinder's trace is two lines run opposite ways, each with the marks the
+    /// section runs its way at. Starts and ends not as many on one of them, the plane passes
+    /// over the crown at one end of the cylinder and under it at the other, crossing it along
+    /// part of its length: refused, as a planar face crossing the plane parallel to it is.
+    fn chain(self: *Section, f: types.FaceIndex, dir: Vec3, two: bool) Error!void {
+        self.traced.clearRetainingCapacity();
+        for (self.marks.items) |mark| {
+            if (mark.taken or (two and vec.dot(mark.way, dir) <= 0)) continue;
+            var m = mark;
+            m.s = vec.dot(dir, mark.p);
+            try self.traced.append(self.allocator, m);
+        }
+        std.mem.sort(Mark, self.traced.items, {}, Mark.before);
+        const marks = self.traced.items;
+        try self.balanced(f, marks);
+        var open: i32 = 0;
+        for (marks, 0..) |m, i| {
+            if (open != 0) try self.straight(marks[i - 1].p, m.p, open);
+            open += if (m.start) 1 else -1;
+        }
+    }
+
+    /// Refuses face `f` where a trace of it has not as many starts as ends (`chain`).
+    fn balanced(self: *Section, f: types.FaceIndex, marks: []const Mark) Error!void {
+        var open: i32 = 0;
+        for (marks) |m| open += if (m.start) 1 else -1;
+        if (open == 0) return;
+        return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = "a round face lying in the plane within the zone, crossing it past the zone of its crown along part of its length and not along the rest,", .measured = 0, .threshold = self.tol.zone });
+    }
+
+    /// The marks on one circle of a face's trace about `c` into `traced`: every mark, or of
+    /// a torus's two circles (`which`: 0 the outer, 1 the inner) those whose crossing's
+    /// stretch lies on its side of the tube's crown, `crown` from the axis.
+    fn takeRound(self: *Section, c: Vec3, crown: f64, which: ?usize) void {
+        self.traced.clearRetainingCapacity();
+        for (self.marks.items) |mark| {
+            if (mark.taken) continue;
+            if (which) |k| if ((self.fromAxis(c, mark.at) < crown) != (k == 1)) continue;
+            self.traced.appendAssumeCapacity(mark);
+        }
+    }
+
+    /// How far `p` lies from the plane's normal through `c`.
+    fn fromAxis(self: *const Section, c: Vec3, p: Vec3) f64 {
+        const d = vec.sub(p, c);
+        return vec.length(vec.addScaled(d, self.plane.n, -vec.dot(d, self.plane.n)));
+    }
+
+    /// The circle through `traced`'s marks about `circle`'s centre, where they are all as
+    /// far from it (their radii within `SAME_RADIUS` zones); `circle` with no mark; null
+    /// where they are not.
+    fn sharedRound(self: *const Section, circle: curves.Circle) ?Round {
+        const marks = self.traced.items;
+        if (marks.len == 0) return .{ .c = circle.c, .r = circle.r, .ccw = true };
+        var least = std.math.inf(f64);
+        var most: f64 = 0;
+        for (marks) |m| {
+            const r = self.fromAxis(circle.c, m.p);
+            least = @min(least, r);
+            most = @max(most, r);
+        }
+        if (most - least > SAME_RADIUS * self.tol.zone) return null;
+        const r = (least + most) / 2;
+        // A circle the marks are on to rounding is the surface's own
+        const own = @abs(r - circle.r) <= canonical.largestBand(self.tol);
+        return .{ .c = circle.c, .r = if (own) circle.r else r, .ccw = self.runsCcw(circle.c, marks[0].at, marks[0].way) };
+    }
+
+    /// Whether `way` at `p` turns counter-clockwise about the plane's normal through `c`.
+    fn runsCcw(self: *const Section, c: Vec3, p: Vec3, way: Vec3) bool {
+        return vec.dot(vec.cross(self.plane.n, vec.sub(p, c)), way) > 0;
+    }
+
+    /// The pieces of face `f` round `round`, between `traced`'s marks, as `chain` along a
+    /// line. The starts and the ends say how often each stretch is run but for whole turns:
+    /// the turns that leave each stretch in the face or out of it. Where no stretch is told
+    /// from another (no mark, or each start at an end), the circle is whole: the one circle
+    /// between the face's sides (`only`), or crossed by a seam, which the face lies on both
+    /// sides of; else a point the face touches the plane at, nothing.
+    fn circleChain(self: *Section, f: types.FaceIndex, along: Round, only: bool) Error!void {
+        const circle = curves.Circle.inPlane(along.c, self.plane.n, along.r);
+        const marks = self.traced.items;
+        var whole = only;
+        for (marks) |*m| {
+            const t = circle.project(m.p);
+            m.s = if (along.ccw) t else TWO_PI - t;
+            whole = whole or m.seam;
+        }
+        std.mem.sort(Mark, marks, {}, Mark.before);
+        try self.balanced(f, marks);
+        if (marks.len == 0) return if (whole) self.round(circle, null, null, along.ccw, 0, TWO_PI, 1);
+        // The times a stretch before the first mark is run: the fewest out of step
+        var before: i32 = @intFromBool(whole);
+        if (!alike(marks)) {
+            var least = std.math.inf(f64);
+            for (0..marks.len) |i| for ([_]i32{ 0, 1 }) |in| {
+                const candidate = in - runBefore(marks, i);
+                var off: f64 = 0;
+                for (marks, 0..) |_, j| {
+                    const times = candidate + runBefore(marks, j);
+                    const out: f64 = @floatFromInt(@max(-times, times - 1, 0));
+                    off += out * gapBefore(marks, j);
+                }
+                if (off < least) {
+                    least = off;
+                    before = candidate;
+                }
+            };
+        }
+        for (marks, 0..) |m, i| {
+            const times = before + runBefore(marks, i);
+            const from = marks[if (i == 0) marks.len - 1 else i - 1];
+            if (times != 0) try self.round(circle, from.p, m.p, along.ccw, m.s - gapBefore(marks, i), m.s, times);
+        }
+    }
+
+    /// Whether every stretch between `marks` round their circle is run as often as every
+    /// other, one between two marks at the same place aside (a seam's two, a corner's). Not
+    /// one within the zone aside: a wedge of a sphere 5e-6 across at the plane was given the
+    /// whole circle, its other face the half beside it, and the section came out twice what it
+    /// is.
+    fn alike(marks: []const Mark) bool {
+        var times: ?i32 = null;
+        for (marks, 0..) |_, i| {
+            if (gapBefore(marks, i) == 0) continue;
+            const here = runBefore(marks, i);
+            if (times) |t| if (t != here) return false;
+            times = here;
         }
         return true;
     }
 
-    /// The direction a bound runs along an edge of a face rising from it by its vertices,
-    /// the face nearer level than upright (its normal `n`, `inward` into it across the
-    /// edge): leaning as a face rising from the edge does facing the way it faces, a top
-    /// away from its side, a bottom towards it.
-    fn levelLean(n: Vec3, inward: Vec3, plane_n: Vec3) Vec3 {
-        return vec.cross(plane_n, if (vec.dot(n, plane_n) > 0) vec.neg(inward) else inward);
-    }
-
-    /// `edgeInPlane`'s bound of face `f` parallel to the plane within the angular tolerance:
-    /// where it rises from the plane by its vertices (`rises`), leaning as a face rising from
-    /// the edge does facing the way it faces; null where it does not rise.
-    fn flatBound(self: *Section, f: types.FaceIndex, n: Vec3, inward: Vec3) Error!?Vec3 {
-        if (!try self.rises(f)) return null;
-        return levelLean(n, inward, self.plane.n);
-    }
-
-    /// The piece of `curve` from `a` to `b` (increasing parameter) as an overlay edge on
-    /// `z = 0` running along `dir` (any length): a line's ends swapped when it runs against
-    /// it, an arc run clockwise from `b` when the circle's turn is against it, and an arc
-    /// of more than half a turn in two halves (an arc from a point to itself has no
-    /// direction), both run the piece's way (`forward`).
-    fn add(self: *Section, curve: Curve, a: Mark, b: Mark, dir: Vec3) Error!void {
-        const ahead = forward(curve, a, b, dir) orelse unreachable;
-        switch (curve) {
-            .line => try self.emit(if (ahead) .{ .a = flat(a.p), .b = flat(b.p) } else .{ .a = flat(b.p), .b = flat(a.p) }),
-            .circle => |circle| {
-                if (b.t - a.t <= std.math.pi) return self.arc(circle, a, b, ahead);
-                const mid: Mark = .{ .t = (a.t + b.t) / 2, .p = circle.eval((a.t + b.t) / 2) };
-                try self.arc(circle, a, mid, ahead);
-                try self.arc(circle, mid, b, ahead);
-            },
-            .ellipse, .nurbs => unreachable,
+    /// Face `f`, its trace `circles`, cut along them exactly: between its edges' exact
+    /// crossings (`Reading.exact`), and along each edge between its exact crossing and the
+    /// one its faces share, where the edge is over the plane by one reading and not by the
+    /// other. That stretch lies within the zone of the plane; the face runs it as its coedge
+    /// does where it is over the plane by its height (the face rises from it, as from an
+    /// edge in the plane), and back where it is not. So its marks are still the shared ones,
+    /// and the plane's circle its own. For a face no circle holds the marks of: a sphere's
+    /// wedge with its pole on the plane beside its crown, whose half discs' chords end at
+    /// the pole and at the circle; and for a sphere whose crown is over the plane and
+    /// whose edges' turns are within the zone of it, no mark at all, the circle passing over
+    /// them, where the whole of it would reach past the wedge's walls.
+    fn exactly(self: *Section, f: types.FaceIndex, circles: []const Curve, crown: f64) Error!void {
+        const body = self.body;
+        self.marks.clearRetainingCapacity();
+        var loops = traverse.Loops.init(body, f);
+        while (loops.next() catch return corrupt(self.diag)) |l| {
+            try self.loopMarks(f, l, circles);
+            for (self.steps.items) |step| if (!step.nothing and !self.isSeam(f, step.c)) try self.between(step.c, circles);
+        }
+        try self.traced.ensureTotalCapacity(self.allocator, self.marks.items.len);
+        for (circles, 0..) |curve, k| {
+            const circle = curve.circle;
+            self.takeRound(circle.c, crown, if (circles.len > 1) k else null);
+            const at = circle.eval(0);
+            const way = vec.cross(self.plane.n, in_face.outwardNormal(body, f, in_face.uvOf(body, f, at)));
+            const marks = self.traced.items;
+            const ccw = if (marks.len > 0) self.runsCcw(circle.c, marks[0].at, marks[0].way) else self.runsCcw(circle.c, at, way);
+            try self.circleChain(f, .{ .c = circle.c, .r = circle.r, .ccw = ccw }, circles.len == 1);
         }
     }
 
-    /// The arc of `circle` from `a` to `b`, at most half a turn, run forward (increasing
-    /// parameter) or against it, as an overlay edge on `z = 0`.
-    fn arc(self: *Section, circle: curves.Circle, a: Mark, b: Mark, ahead: bool) Error!void {
-        const shape: overlay_mod.Arc = .{ .c = flat(circle.c), .r = circle.r, .ccw = circle.ccwAbout(self.plane.n, ahead) };
-        try self.emit(if (ahead) .{ .a = flat(a.p), .b = flat(b.p), .arc = shape } else .{ .a = flat(b.p), .b = flat(a.p), .arc = shape });
+    /// Edge `e`'s exact cut (`Reading.exact`) on a face whose trace is `circles`: a crossing
+    /// not distinct from a vertex of the edge (`Tolerance.xsect`) that lies on the circle
+    /// within the zone, as an arc's end may, is at the vertex. Kept beside it, the two were
+    /// an edge of the section under the minimum feature size.
+    fn exactCut(self: *Section, e: types.EdgeIndex, circles: []const Curve) Error!Cut {
+        var cut = try self.cutBy(e, .exact);
+        const edge = self.body.edge(e);
+        for (cut.items[0..cut.count]) |*x| for ([_]types.VertexIndex{ edge.start, edge.end }) |v| {
+            const p = self.body.point(v);
+            if (vec.distance(x.p, p) > self.tol.xsect) continue;
+            for (circles) |curve| {
+                if (@abs(self.fromAxis(curve.circle.c, p) - curve.circle.r) <= self.tol.zone) x.p = p;
+            }
+        };
+        return cut;
     }
 
-    /// Whether the piece of `curve` from `a` to `b` runs forward (increasing parameter)
-    /// along `dir`, decided once for the whole piece at its middle, where `dir` is taken
-    /// (`piece`, `edgeInPlane`): a line by `dir · (b − a)`, an arc by `dir` against its
-    /// tangent there. Not at each half's own middle when `add` splits an arc: a quarter
-    /// turn from where `dir` was taken, the tangent there is square to it and the dot
-    /// product a rounding, and a whole circle's halves ran against each other (a sphere
-    /// turned 0.4 rad about x, sliced at 4.9 over its seam's highest point: its face's trace
-    /// had no marks, the outline was left open, the audit of 2026-12-06's C1); both
-    /// negative, the circle would have run clockwise, a hole. Null for a curve `add` takes
-    /// none of. Also how two bounds along one edge are compared (`edgeInPlane`): the same
-    /// way, the same pieces.
-    fn forward(curve: Curve, a: Mark, b: Mark, dir: Vec3) ?bool {
-        return switch (curve) {
-            .line => vec.dot(dir, vec.sub(b.p, a.p)) >= 0,
-            .circle => |circle| vec.dot(dir, circle.sample((a.t + b.t) / 2).d1) >= 0,
-            .ellipse, .nurbs => null,
-        };
+    /// The stretches of coedge `c` over the plane by one reading and not by the other
+    /// (`exactly`).
+    fn between(self: *Section, c: types.CoedgeIndex, circles: []const Curve) Error!void {
+        const body = self.body;
+        const coedge = body.coedge(c);
+        const edge = body.edge(coedge.edge);
+        const shared = try self.cutOf(coedge.edge);
+        const exact = try self.exactCut(coedge.edge, circles);
+        var i: usize = 0;
+        var j: usize = 0;
+        var over = [2]bool{ shared.starts_above, exact.starts_above };
+        var t = edge.t0;
+        var p = body.point(edge.start);
+        while (true) {
+            const ti = if (i < shared.count) shared.items[i].t else std.math.inf(f64);
+            const tj = if (j < exact.count) exact.items[j].t else std.math.inf(f64);
+            const last = i == shared.count and j == exact.count;
+            const q = if (last) body.point(edge.end) else if (ti <= tj) shared.items[i].p else exact.items[j].p;
+            const u = if (last) edge.t1 else @min(ti, tj);
+            if (over[0] != over[1]) try self.edgePiece(coedge.edge, .{ t, u }, .{ p, q }, over[1] == coedge.same_sense);
+            if (last) return;
+            if (ti <= tj) {
+                over[0] = !over[0];
+                i += 1;
+            } else {
+                over[1] = !over[1];
+                j += 1;
+            }
+            t = u;
+            p = q;
+        }
+    }
+
+    /// The whole edge of coedge `c`, in the plane, run as the coedge runs.
+    fn wholeEdge(self: *Section, c: types.CoedgeIndex) Error!void {
+        const body = self.body;
+        const coedge = body.coedge(c);
+        const edge = body.edge(coedge.edge);
+        return self.edgePiece(coedge.edge, .{ edge.t0, edge.t1 }, .{ body.point(edge.start), body.point(edge.end) }, coedge.same_sense);
+    }
+
+    /// The stretch of edge `e` between parameters `t`, at points `p`, all of it within the
+    /// zone of the plane, run its way (`ahead`) or back: a circle's own arc where the circle
+    /// lies in the plane within the zone, else straight, where it bends no more than that
+    /// seen from over the plane. An arc standing on the plane, short enough to lie within the
+    /// zone of it, is no arc of the plane: drawn as one, 0.3 wide at the crown of a circle of
+    /// radius 1e4, it gave a section of 3.14e8 for 0.3 (find lk's review).
+    fn edgePiece(self: *Section, e: types.EdgeIndex, t: [2]f64, p: [2]Vec3, ahead: bool) Error!void {
+        const curve = self.body.geometry.curve(self.body.edge(e).curve);
+        switch (curve) {
+            .line => return self.straight(p[0], p[1], if (ahead) 1 else -1),
+            .circle => |circle| if (circle.r * vec.length(vec.cross(circle.normal(), self.plane.n)) <= self.tol.zone) {
+                const ccw = circle.ccwAbout(self.plane.n, true);
+                const level = curves.Circle.inPlane(circle.c, self.plane.n, circle.r);
+                return self.round(level, p[0], p[1], ccw, t[0], t[1], if (ahead) 1 else -1);
+            },
+            .ellipse, .nurbs => {},
+        }
+        const bow = vec.sub(curve.eval((t[0] + t[1]) / 2), vec.lerp(p[0], p[1], 0.5));
+        const chord = vec.sub(p[1], p[0]);
+        const across = vec.cross(chord, self.plane.n);
+        const length = vec.length(across);
+        if (@abs(vec.dot(bow, across)) <= self.tol.zone * length) return self.straight(p[0], p[1], if (ahead) 1 else -1);
+        return self.diag.fail(error.NotImplemented, .{ .code = .not_implemented, .entity = .of(.edge, @backingInt(e)), .label = "a section along an edge that is neither a line nor an arc", .threshold = NO_MILESTONE });
+    }
+
+    /// The straight piece from `a` to `b` as overlay edges on `z = 0`, `times` over, the
+    /// other way where it is negative. Points at the same bits bound nothing.
+    fn straight(self: *Section, a: Vec3, b: Vec3, times: i32) Error!void {
+        if (std.meta.eql(flat(a), flat(b))) return;
+        for (0..@abs(times)) |_| try self.emit(if (times > 0) .{ .a = flat(a), .b = flat(b) } else .{ .a = flat(b), .b = flat(a) });
+    }
+
+    /// The arc of `circle`, level, from `a` to `b` (null: a whole turn from its parameter
+    /// 0), through the angles `from` to `to` of its run, counter-clockwise or not (`ccw`), as
+    /// overlay edges on `z = 0`, `times` over, the other way where it is negative: in two
+    /// halves where it is more than half a turn (an arc from a point to itself has no
+    /// direction), straight where it is no longer than the zone (its ends weld).
+    fn round(self: *Section, circle: curves.Circle, a: ?Vec3, b: ?Vec3, ccw: bool, from: f64, to: f64, times: i32) Error!void {
+        const p = a orelse circle.eval(0);
+        const q = b orelse p;
+        const span = to - from;
+        if (span > std.math.pi) {
+            // Half way round from `p`
+            const turned = circle.project(p) + (if (ccw) span else -span) / 2;
+            const m = circle.eval(turned);
+            try self.round(circle, p, m, ccw, 0, span / 2, times);
+            return self.round(circle, m, q, ccw, 0, span / 2, times);
+        }
+        if (vec.distance(p, q) <= self.tol.zone) return self.straight(p, q, times);
+        const ahead = times > 0;
+        const shape: overlay_mod.Arc = .{ .c = flat(circle.c), .r = circle.r, .ccw = ccw == ahead };
+        for (0..@abs(times)) |_| try self.emit(if (ahead) .{ .a = flat(p), .b = flat(q), .arc = shape } else .{ .a = flat(q), .b = flat(p), .arc = shape });
     }
 
     fn emit(self: *Section, e: InputEdge) Error!void {
@@ -874,20 +970,30 @@ const Section = struct {
     }
 };
 
-/// The section's outline closed: at every vertex of the arrangement as much of the pieces
-/// arrives as leaves (each edge's contributions summed, along less against). Where it does
-/// not, the faces' pieces left an end open and the outline bounds nothing there: built,
-/// the section came out empty or short where the solid holds material, with nothing said.
-/// The ends left open within the minimum feature size of one another are features of the
-/// section below it, refused as the booleans refuse them (`below_feature_size`; at it to
-/// rounding, `at_tolerance`): the plane under the tip of a notch 1.6e-5 wide crossed the
-/// notch's two sides and the hull's edge between the faces filling it at three points,
-/// the middle within the zone of each side's and the sides' 1.6e-5 apart; each face's
-/// pieces drop marks within the zone of each other, so the faces filling the notch kept
-/// none, the notch's own face kept both ends, and the overlay welded neither (the locus
-/// session's find hm on 871cf560; ff, cc and ea before it, each open at one site). Farther
-/// apart the section failed (`loop_not_closed`).
-fn closedOutline(allocator: std.mem.Allocator, o: *const Overlay, tol: Tolerance, scale: f64, diag: *Diagnostics) Error!void {
+/// The side of the plane a height's sign says: on it at 0 alone.
+fn signOf(height: f64) Side {
+    return if (height > 0) .above else if (height < 0) .below else .on;
+}
+
+/// How many starts more than ends come before mark `i` of `marks`, in their order.
+fn runBefore(marks: []const Mark, i: usize) i32 {
+    var out: i32 = 0;
+    for (marks[0..i]) |m| out += if (m.start) 1 else -1;
+    return out;
+}
+
+/// The angle from the mark before mark `i` to it, round the circle the marks are ordered
+/// on.
+fn gapBefore(marks: []const Mark, i: usize) f64 {
+    return if (i == 0) marks[0].s + TWO_PI - marks[marks.len - 1].s else marks[i].s - marks[i - 1].s;
+}
+
+/// Checks the section's outline closed: at every vertex of the arrangement as much of the
+/// pieces arrives as leaves (each edge's contributions summed, along less against). The faces'
+/// chains promise it (`Section.crossing`) and the overlay's welds keep it; were an end left
+/// open, the section would come out empty or short where the solid holds material, with
+/// nothing said (finds cc, ea, ff and hm, before the chains), so it fails here instead.
+fn closedOutline(allocator: std.mem.Allocator, o: *const Overlay, diag: *Diagnostics) Error!void {
     const balance = try allocator.alloc(i32, o.points.items.len);
     defer allocator.free(balance);
     @memset(balance, 0);
@@ -897,24 +1003,8 @@ fn closedOutline(allocator: std.mem.Allocator, o: *const Overlay, tol: Tolerance
         balance[e.a] -= net;
         balance[e.b] += net;
     }
-    var nearest: ?canonical.Comparison = null;
-    for (balance, 0..) |b, i| {
-        if (b == 0) continue;
-        // The nearest other open end, how far
-        var d = std.math.inf(f64);
-        for (balance, 0..) |other, j| {
-            if (other == 0 or j == i) continue;
-            d = @min(d, vec.distance(o.points.items[i], o.points.items[j]));
-        }
-        const c = canonical.Comparison.distance(d, tol.xsect, scale);
-        if (nearest == null or c.measured > nearest.?.measured) nearest = c;
-    }
-    const c = nearest orelse return;
-    return switch (canonical.verdict(&.{c})) {
-        .same => diag.fail(error.Degenerate, .{ .code = .below_feature_size, .label = "the section's outline, left open by its features nearer than the minimum feature size,", .measured = c.measured, .threshold = c.limit }),
-        .at_tolerance => diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "the section's outline, left open by its features at the minimum feature size to within rounding,", .measured = c.measured, .threshold = c.limit }),
-        .apart => diag.fail(error.IntersectionFailed, .{ .code = .loop_not_closed, .label = "the section's outline, left open,", .measured = c.measured, .threshold = c.limit }),
-    };
+    if (std.mem.allEqual(i32, balance, 0)) return;
+    return diag.fail(error.IntersectionFailed, .{ .code = .loop_not_closed, .label = "the section's outline, left open," });
 }
 
 fn flat(p: Vec3) Vec2 {

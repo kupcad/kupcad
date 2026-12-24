@@ -2,7 +2,8 @@
 //! standing across it (two crossings, a touch at its highest and at its lowest point, a
 //! miss, part of its turn), one lying in it
 //! and one level above it; an ellipse; and the zone at the ends. Where a circle's height
-//! turns inside a range (`farthestTurn`).
+//! turns inside a range (`turns`), and its one crossing between two turns
+//! (`crossingBetween`).
 
 const std = @import("std");
 const testing = std.testing;
@@ -85,22 +86,63 @@ test "curvePlane: a level circle lies in its plane and misses the others; an ell
     try expectParams(&.{ PI / 6.0, PI - PI / 6.0 }, try crossings(ellipse, 0, 2 * PI, 0.5));
 }
 
-test "farthestTurn: a circle's height turns inside a range or not; a line's never does" {
+fn turnsOf(curve: Curve, t0: f64, t1: f64, plane: Plane) !curve_surface.Turns {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
+    return curve_surface.turns(curve, t0, t1, plane, &diag);
+}
+
+fn expectTurns(want: []const curve_surface.Turn, got: curve_surface.Turns) !void {
+    try testing.expectEqual(want.len, got.slice().len);
+    for (want, got.slice()) |w, g| {
+        try testing.expectApproxEqAbs(w.t, g.t, CLOSE);
+        try testing.expectApproxEqAbs(w.height, g.height, CLOSE);
+        try testing.expectEqual(w.highest, g.highest);
+    }
+}
+
+test "turns: where a circle's height turns strictly inside a range, in order; a line's never does" {
     // In the xz-plane about (0, 0, 5): its height over z = 4 is 1 + 2 sin t, turning at
     // π/2 (3) and 3π/2 (−1)
     const standing: Curve = .{ .circle = .{ .c = .{ 0, 0, 5 }, .x = vec.X3, .y = vec.Z3, .r = 2 } };
     const plane = Plane.level(4);
-    try testing.expectApproxEqAbs(@as(f64, 3), try curve_surface.farthestTurn(standing, 0, PI, plane, &diag), CLOSE);
-    try testing.expectApproxEqAbs(@as(f64, 1), try curve_surface.farthestTurn(standing, PI, 2 * PI, plane, &diag), CLOSE);
-    try testing.expectApproxEqAbs(@as(f64, 3), try curve_surface.farthestTurn(standing, PI, 3 * PI, plane, &diag), CLOSE);
-    // No turn strictly inside: from a point to a root with none between, the curve stays
-    // as near the plane as that point (a turn at an end is the end's own height)
-    try testing.expectEqual(@as(f64, 0), try curve_surface.farthestTurn(standing, 0, PI / 3.0, plane, &diag));
-    try testing.expectEqual(@as(f64, 0), try curve_surface.farthestTurn(standing, PI / 2.0, PI, plane, &diag));
+    const top: curve_surface.Turn = .{ .t = PI / 2.0, .height = 3, .highest = true };
+    const low: curve_surface.Turn = .{ .t = 3 * PI / 2.0, .height = -1, .highest = false };
+    const again: curve_surface.Turn = .{ .t = 5 * PI / 2.0, .height = 3, .highest = true };
+    try expectTurns(&.{top}, try turnsOf(standing, 0, PI, plane));
+    try expectTurns(&.{low}, try turnsOf(standing, PI, 2 * PI, plane));
+    try expectTurns(&.{ low, again }, try turnsOf(standing, PI, 3 * PI, plane));
+    try expectTurns(&.{ top, low }, try turnsOf(standing, 0, 2 * PI, plane));
+    // None strictly inside, a turn at an end the end's own
+    try expectTurns(&.{}, try turnsOf(standing, 0, PI / 3.0, plane));
+    try expectTurns(&.{}, try turnsOf(standing, PI / 2.0, PI, plane));
     const slope: Curve = .{ .line = .{ .o = .{ 0, 0, 0 }, .d = vec.normalized(.{ 1, 0, 1 }).? } };
-    try testing.expectEqual(@as(f64, 0), try curve_surface.farthestTurn(slope, -4, 4, plane, &diag));
+    try expectTurns(&.{}, try turnsOf(slope, -4, 4, plane));
+}
+
+test "crossingBetween: a curve's one crossing going up, its one going down, beside a turn to its digits" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const standing: Curve = .{ .circle = .{ .c = .{ 0, 0, 5 }, .x = vec.X3, .y = vec.Z3, .r = 2 } };
+    const at = Plane.level(6);
+    try testing.expectApproxEqAbs(@as(f64, PI / 6.0), (try curve_surface.crossingBetween(standing, 0, PI, at, true, &diag)).?, CLOSE);
+    try testing.expectApproxEqAbs(@as(f64, 5 * PI / 6.0), (try curve_surface.crossingBetween(standing, 0, PI, at, false, &diag)).?, CLOSE);
+    // The other lies past the range, or the plane past the circle
+    try testing.expectEqual(null, try curve_surface.crossingBetween(standing, 0, PI / 2.0, at, false, &diag));
+    try testing.expectEqual(null, try curve_surface.crossingBetween(standing, 0, PI, Plane.level(7.5), true, &diag));
+    // 1e-10 under the top and over the lowest point, 1e-5 of a turn from each: half a chord
+    // of √(2 r d) at depth d over the radius
+    const near = Plane.level(5);
+    const small: Curve = .{ .circle = .{ .c = .{ 0, 0, 0 }, .x = vec.X3, .y = vec.Z3, .r = 1 } };
+    for ([_]f64{ 1, -1 }) |way| {
+        const plane: Plane = .{ .n = near.n, .d = way * (1 - 1e-10) };
+        const turn = way * PI / 2.0;
+        const past = (try curve_surface.crossingBetween(small, turn, turn + 1, plane, way < 0, &diag)).? - turn;
+        try testing.expectApproxEqRel(std.math.acos(@as(f64, 1) - 1e-10), past, 1e-6);
+    }
+    const slope: Curve = .{ .line = .{ .o = .{ 0, 0, 0 }, .d = vec.normalized(.{ 1, 0, 1 }).? } };
+    try testing.expectApproxEqAbs(@sqrt(2.0), (try curve_surface.crossingBetween(slope, 0, 4, Plane.level(1), true, &diag)).?, CLOSE);
+    try testing.expectEqual(null, try curve_surface.crossingBetween(slope, 0, 4, Plane.level(1), false, &diag));
 }
 
 test "curvePlane: a range whose farthest point is the reach from the plane to rounding is refused, within it lies in it, past it crosses (D27)" {

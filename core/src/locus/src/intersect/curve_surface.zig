@@ -1,11 +1,11 @@
 //! Where a curve meets a surface (docs/architecture.md §7.2). So far a curve against a
-//! plane (`curvePlane`), which a plane section reads off a body's edges: the parameters
+//! plane (`curvePlane`), which the overlap rules read off planar faces' edges: the parameters
 //! where an edge's range crosses or touches the plane, in closed form for lines, circles
-//! and ellipses; an edge that lies in the plane over its whole range (within the caller's
-//! reach) is
-//! told apart, since all of it is on the section; and how far a curve's height turns from
-//! the plane inside a range (`farthestTurn`), which tells a root in an end's contact with
-//! the plane from another crossing. A NURBS edge waits for M5's subdivision and Newton.
+//! and ellipses, an edge that lies in the plane over its whole range (within the caller's
+//! reach) told apart; and where a curve's height turns inside a
+//! range (`turns`) and crosses the plane between two of its turns (`crossingBetween`),
+//! which a plane section reads an edge by (`boolean/section.zig`'s `cutOf`). A NURBS edge
+//! waits for M5's subdivision and Newton.
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
@@ -23,6 +23,9 @@ const TWO_PI = geometry.TWO_PI;
 /// The most crossings a line, circle or ellipse has with a plane over one range: two
 /// roots, and the range's ends when they lie on the plane.
 pub const MAX_CROSSINGS = 4;
+/// The most turns a conic's height has over one range of a turn or less: two, and the
+/// first again a whole turn on.
+pub const MAX_TURNS = 3;
 
 /// The plane `n·p = d`, `n` unit.
 pub const Plane = struct {
@@ -62,30 +65,19 @@ pub const Crossings = struct {
     }
 };
 
-/// How a plane meets a round curve's or surface's crown (a circle's turn, a lying
-/// cylinder's generator, a sphere's pole, a torus's tube), from `gap`, the plane's signed
-/// distance past the crown (`|k| − m`: negative inside the reach `m`): within `reach` a
-/// touch, beyond it outside a miss, inside a crossing; at `reach` to rounding (D27) refused
-/// `at_tolerance`. One decision for the surface's trace (`surface_surface`) and its
-/// boundary's crossings (`conicPlane`): decided apart, each without the band, a lying
-/// cylinder 1e-5 less three roundings under its top was touched by its surface and crossed
-/// by its end arcs 0.0126 apart, and the section was left open (the section-path audit of
-/// 2026-12-05). A `reach` of 0 (exact crossings, `planar_faces`) compares exactly.
-pub fn crown(gap: f64, reach: f64, scale: f64, diag: *Diagnostics) Error!Crown {
-    return crownBeside(gap, reach, scale, .inside, diag);
-}
-
-/// What `crown` decides.
+/// What `crownBeside` decides.
 pub const Crown = enum { miss, touch, cross };
 
 /// Where a crown's touch falls (`crownBeside`): clear of every vertex the caller decided,
 /// or within the reach's step of an end whose vertex it decided on the plane or off it.
 pub const End = enum { inside, on, off };
 
-/// `crown` where the touch may fall at an end (`end`: the touch within the end's reach of
-/// it, the reach's step along the curve or the surface): the end's vertex decides that
-/// point (`curvePlane`), and the crown never overrules it. The one rule for a curve's crown
-/// (`conicPlane`) and a lying cylinder's (`surface_surface.planeFace`).
+/// How a plane meets a conic's crown (its height's turn, `conicPlane`), from `gap`, the
+/// plane's signed distance past the crown (`|k| − m`: negative inside the reach `m`): within
+/// `reach` a touch, beyond it outside a miss, inside a crossing; at `reach` to rounding (D27)
+/// refused `at_tolerance`. A `reach` of 0 (exact crossings, `planar_faces`) compares exactly.
+/// Where the touch may fall at an end (`end`: within the reach's step of it along the
+/// curve), the end's vertex decides that point, and the crown never overrules it.
 ///
 /// Off the plane, the crown is read by its gap's sign alone, a crossing inside it and a
 /// miss outside it. Taken as a touch, an arc leaving a corner at its crown, the corner
@@ -115,20 +107,14 @@ pub fn crownBeside(gap: f64, reach: f64, scale: f64, end: End, diag: *Diagnostic
     };
 }
 
-/// Whether angles `a` and `b` lie within `step` of each other, by whole turns.
-pub fn withinTurn(a: f64, b: f64, step: f64) bool {
-    return @abs(@mod(a - b + std.math.pi, TWO_PI) - std.math.pi) <= step;
-}
-
 /// Where `curve` over `[t0, t1]` meets `plane`: each end the caller puts on it (`ends`),
 /// and each root of the curve's height above it inside the range (a root where the curve
 /// only touches the plane is one crossing); or `lies_in` when every point of the range is
-/// within `reach`. `reach` is the caller's "on the plane": the zone for a section, the
-/// intersection tolerance and the ends' gaps for faces a boolean made, whose vertex lies
-/// on a face that far off its plane (an end on it is the crossing: an edge meets a plane
-/// once). An end is on the plane by its vertex, as the caller decided it (D27's band,
-/// `boolean/section.zig`'s `sideOf`, `planar_faces.onPlaneOf`), never by the curve's own
-/// end, which lies off the vertex by up to the tolerance and the gaps: a sheet's corner 6e-6
+/// within `reach`. `reach` is the caller's "on the plane": the intersection
+/// tolerance and the ends' gaps for faces a boolean made, whose vertex lies on a face that
+/// far off its plane (an end on it is the crossing: an edge meets a plane once). An end is
+/// on the plane by its vertex, as the caller decided it (D27's band,
+/// `planar_faces.onPlaneOf`), never by the curve's own end, which lies off the vertex by up to the tolerance and the gaps: a sheet's corner 6e-6
 /// inside its arc's circle, extruded and stood up, sliced 1.4e-5 over the corner, was off
 /// the plane while the arc's end on its circle was on it, the arc crossing at the corner
 /// while the corner's other edge crossed 1.4e-5 from it, and the section's outline was left
@@ -199,7 +185,7 @@ pub fn liesIn(curve: Curve, t0: f64, t1: f64, plane: Plane, reach: f64, diag: *D
 
 /// The size a curve's heights over `plane` are rounded at: its centre's (a line's origin)
 /// and the plane's offset, as `crown` reads a conic's.
-fn curveScale(curve: Curve, plane: Plane) f64 {
+pub fn curveScale(curve: Curve, plane: Plane) f64 {
     const at: Vec3 = switch (curve) {
         .line => |line| line.o,
         .circle => |circle| circle.c,
@@ -223,18 +209,72 @@ fn linePlane(line: curves.Line, t0: f64, t1: f64, plane: Plane, ends: [2]bool) C
     return out;
 }
 
-/// The farthest the height of `curve` above `plane` reaches at a turn strictly inside
-/// `(ta, tb)`, 0 when it turns nowhere there: a line's height is linear, a conic's turns
-/// half a turn apart (`ConicHeight`). From a point of the range to a root of its height,
-/// the curve stays as near the plane as that point unless it turns farther between them:
-/// within the reach, the root is that point's contact with the plane, not another
-/// (`boolean/section.zig`'s `cutOf`, a curved edge from a vertex on the plane). A NURBS
-/// curve is `NotImplemented` (M5).
-pub fn farthestTurn(curve: Curve, ta: f64, tb: f64, plane: Plane, diag: *Diagnostics) Error!f64 {
+/// A point where a curve's height over a plane turns.
+pub const Turn = struct { t: f64, height: f64, highest: bool };
+
+/// The turns of a curve's height over a plane inside a range, in increasing order.
+pub const Turns = struct {
+    count: u8 = 0,
+    items: [MAX_TURNS]Turn = undefined,
+
+    pub fn slice(self: *const Turns) []const Turn {
+        return self.items[0..self.count];
+    }
+};
+
+/// Where the height of `curve` over `plane` turns strictly inside `(t0, t1)`: nowhere on
+/// a line, half a turn apart on a conic. The pieces between them are monotone, so a curve
+/// crosses the plane once between two of them on either side of it (`crossingBetween`),
+/// and not between two on one side (`boolean/section.zig`'s `cutOf`). A NURBS curve is
+/// `NotImplemented` (M5).
+pub fn turns(curve: Curve, t0: f64, t1: f64, plane: Plane, diag: *Diagnostics) Error!Turns {
+    var out: Turns = .{};
+    const height = (try conicHeight(curve, plane, diag)) orelse return out;
+    if (height.m == 0) return out;
+    // The highest at φ, the lowest half a turn on
+    var t = into(height.phi, t0);
+    var highest = true;
+    if (t - std.math.pi > t0) {
+        t -= std.math.pi;
+        highest = false;
+    }
+    while (t < t1 and out.count < MAX_TURNS) : (t += std.math.pi) {
+        if (t > t0) {
+            out.items[out.count] = .{ .t = t, .height = if (highest) height.b + height.m else height.b - height.m, .highest = highest };
+            out.count += 1;
+        }
+        highest = !highest;
+    }
+    return out;
+}
+
+/// Where `curve` crosses `plane` going up (or down) inside `[ta, tb]`; null where it does
+/// not. By the half angle from the turn, `2 asin √((m + b) / 2m)`, which keeps its digits
+/// beside a turn where `acos` of a number near 1 loses half of them. A NURBS curve is
+/// `NotImplemented` (M5).
+pub fn crossingBetween(curve: Curve, ta: f64, tb: f64, plane: Plane, up: bool, diag: *Diagnostics) Error!?f64 {
+    const height = (try conicHeight(curve, plane, diag)) orelse {
+        const h0 = plane.height(curve.eval(ta));
+        const h1 = plane.height(curve.eval(tb));
+        if ((h0 > 0) == (h1 > 0) or (h1 > 0) != up) return null;
+        return ta + (tb - ta) * h0 / (h0 - h1);
+    };
+    if (height.m == 0 or @abs(height.b) > height.m) return null;
+    // How far from the highest turn the height is zero
+    const spread = if (height.b < 0)
+        2 * std.math.asin(@sqrt((height.m + height.b) / (2 * height.m)))
+    else
+        std.math.pi - 2 * std.math.asin(@sqrt((height.m - height.b) / (2 * height.m)));
+    const t = into(if (up) height.phi - spread else height.phi + spread, ta);
+    return if (t <= tb) t else null;
+}
+
+/// A conic's height over `plane`; null for a line, whose height is linear.
+fn conicHeight(curve: Curve, plane: Plane, diag: *Diagnostics) Error!?ConicHeight {
     return switch (curve) {
-        .line => 0,
-        .circle => |circle| ConicHeight.of(circle.c, vec.scale(circle.x, circle.r), vec.scale(circle.y, circle.r), plane).farthestTurn(ta, tb),
-        .ellipse => |ellipse| ConicHeight.of(ellipse.c, vec.scale(ellipse.x, ellipse.a), vec.scale(ellipse.y, ellipse.b), plane).farthestTurn(ta, tb),
+        .line => null,
+        .circle => |circle| ConicHeight.of(circle.c, vec.scale(circle.x, circle.r), vec.scale(circle.y, circle.r), plane),
+        .ellipse => |ellipse| ConicHeight.of(ellipse.c, vec.scale(ellipse.x, ellipse.a), vec.scale(ellipse.y, ellipse.b), plane),
         .nurbs => diagnostics.notImplemented(diag, "a plane's crossings with a free-form edge", 5),
     };
 }
@@ -273,17 +313,6 @@ const ConicHeight = struct {
         }
         return out;
     }
-
-    /// The farthest the height reaches at a turn strictly inside `(ta, tb)`, 0 when it
-    /// turns nowhere there.
-    fn farthestTurn(self: ConicHeight, ta: f64, tb: f64) f64 {
-        var far: f64 = 0;
-        for ([_]f64{ self.phi, self.phi + std.math.pi }) |turn| {
-            const t = into(turn, ta);
-            if (t > ta and t < tb) far = @max(far, @abs(self.at(t)));
-        }
-        return far;
-    }
 };
 
 /// A circle's or an ellipse's height (`ConicHeight`): `lies_in` when no point of the
@@ -313,7 +342,7 @@ fn conicPlane(curve: Curve, c: Vec3, x: Vec3, y: Vec3, radius: f64, t0: f64, t1:
     // The turn within the reach of the plane, on either side of it: a touch, one crossing
     // at the turn, as a surface the plane comes within the zone of is touched
     // (`surface_surface`, a lying cylinder's generator, a sphere's pole) and a vertex
-    // within it lies on the plane (`section.sideOf`), by one decision (`crown`). Taken as
+    // within it lies on the plane (`section.sideOf`), by one decision (`crownBeside`). Taken as
     // its two roots, `√(2·r·reach)` apart along the curve, a lying cylinder's end arcs
     // crossed the plane 9.5e-3 apart 5.65e-6 inside its lowest generator while the cylinder
     // between them was touched, and the section was left open (the locus session's find

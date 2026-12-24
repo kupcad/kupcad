@@ -3012,7 +3012,7 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // 2e-5 and intersected with another, extruded 3; the sheet kept a strip 2e-5 wide,
         // the solid a side face that wide, and the section at 1.11 dropped the trace across
         // it (its middle the zone from both the face's edges, to rounding) and lost a face
-        // of 0.58 (section.Section.piece: a piece in the face by its loops)
+        // of 0.58 (section.Section.chain: the pieces between the marks, by their order)
         "chain 1 3 5 5 3 0 0 5 1 0 1 3 3 4 4 2 5 1 1 10 1 6 0 2 8 6 2 3 3 1 4 2 1 0 6 3 4 0 4 2 6 4 4 3 2 3 1 2 0 2 1 0 0 8 3 2 3 5 2 5 4 3 2 5 4 5 4 6 6 1 4 4 1 3 1 1 0 1 1 1 1 4 1 2 1 1 2 1 2 3 3",
         // The first ReleaseSafe session (a1444371, 2026-11-22, locus_solids, cd): a hull
         // less a box, cut by a plate whose top crosses the hull's face 9e-5 under the box's
@@ -3279,12 +3279,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // The nightly's locus_solids on 42feb869 (ed): a plate less a hull whose ridge lies
         // in the plate's mid-plane, sliced 7.8e-6 under the ridge; one wall's trace taken for
         // the ridge by its distance, the other's not, the plate beyond it lost from the
-        // section (section.ownEdgeInPlane: such a piece is the ridge by record)
+        // section (section.Section.cutOf: neither wall crosses at the ridge)
         "solids 3 0 5 4 1 3 4 2 3 4 2 3 2 0 0 1 16 3 0 -1 1 -1 7 8 3 1 6 1 1 1 3 1 0 1 3 3 2 3 4 4 0 0 1 1 4 1 2 4 1 1 13 1",
         // The nightly's locus_solids on 4aaaef51 (ee): two plates united, the upper's bottom
         // 5e-6 under the lower's top, sliced 6.15e-6 under that bottom; the lower's top,
         // parallel to the plane, took no part by its normal's tilt, and the upper's walls
-        // cut the lower plate out (section.edgeInPlane: by its vertices' sides)
+        // cut the lower plate out (section.Section.risingEdges: by its vertices' sides)
         "solids 3 0 5 4 2 3 4 2 3 1 0 3 2 7 13 7 1 2 9 1 2 3 0 4 1 0 4 4 3 4 1 1 2 3 0 9 12 3 0",
         // The locus_solids session on 4e969adf (ef): a box's bottom 2e-5 over a hull's top,
         // turned 1e-6 along the edge they touch along, ordered about it by a turn of 1.8e-17,
@@ -3384,8 +3384,8 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // The locus session on 73d5d8ee (ez, run 269674): (plate - plate) - box, the box's top
         // turned within the angular tolerance from its edge on the plate's side, sliced 7.8e-6
         // under that edge: the top, a bottom rising from it, gave no bound against the side's,
-        // and the section closed the notch out of the plate (section.edgeInPlane: a parallel
-        // face leans as it faces)
+        // and the section closed the notch out of the plate (section.Section.risingEdges: the
+        // edge runs as its coedge does)
         "solids 3 0 5 0 1 4 4 2 4 1 0 4 0 2 0 2 2 2 16 2 1 3 0 3 0 2 3 1 0 2 4 3 4 2 0 2 12 3 1 2 0 1 2 3 4 1 2 0 1 5 2 2 9 0 7 1",
         // The locus_solids session on 419c261b (fe, run 302081): plate ∩ plate turned 1e-9, in
         // one plane by three merged corners of their overlap, the fourth past the tolerance:
@@ -3758,7 +3758,7 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // 3.6e-4 under the tip of a notch in the box's front that the hull's two faces fill:
         // their edge's crossing within the zone of each side's and the sides' 1.6e-5 apart,
         // the faces' marks dropped, the outline open and the section empty with the solid
-        // inside (an open outline refused, `section.closedOutline`: below_feature_size)
+        // inside (no face drops a piece now, `section.Section.chain`)
         "solids 0 2 3 0 4 0 4 1 0 1 0 0 3 5 4 3 3 3 3 2 4 4 2 4 1 2 3 4 1 4 2 12 7 5 12 0 1 1 7 3 1 0 4 4 1 1 0 0 3 0 3 1 1 4 3 3 3 3 3 3 0 2 6 2 6 4 8 10 0",
         // The locus session on a6c2690d (hn, run 159730): box ∪ hull ∩ box ∪ wall; a top edge
         // on the line of a side of the first box's top, 6.6e-5 past its end, crossed it at
@@ -3770,13 +3770,13 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // arcs in each, extruded 1 and turned about x; sliced 5.65e-6 inside a lying
         // cylinder's lowest generator: the cylinder touched, its end arcs crossing 9.5e-3
         // apart, the section open (a turn within the zone touches once,
-        // `curve_surface.conicPlane`)
+        // `section.Section.cutBy`)
         "chain 2 4 4 0 2 4 4 0 3 2 1 3 1 1 0 0 2 3 8 2 6 3 6 6 5 1 6 3 4 5 3 1 3 1 1 3 3 4 3 1 0 1 2 2 3 2 0 1 4 1 3 2 2 1 2 4 5 3 3 1 2 0 1 1 0 1 3 1",
         // The locus session on fa3db463 (hp, run 133417): plate ∪ hull ∪ plate ∪ plate at
         // zones 1e-5 and 1e-4; sliced over the last plate's bottom, 1e-6 rad off the plane,
         // four corners within the zone along three edges in the plane: a piece 50 long
         // between the run's ends cancelled a side's, the outline open (the piece between
-        // a run's ends is the run, `section.ownEdgeInPlane`)
+        // a run's ends is the run, `section.Section.runs`)
         "solids 2 1 4 2 3 0 3 0 3 5 3 11 13 9 1 0 4 3 3 1 8 3 4 4 4 3 0 4 0 1 2 1 3 1 2 3 3 1 0 0 4 0 3 0 1 0 1 5 0 1 0 1 0 5 5 11 0 2 2 3 4 2 3 0 3 3 3 0 7 4 11 0 3 2 1 4 2 4 1 3 0 1 7 2 5 4 5 11 0",
         // The locus session on c642f546 (hq, run 69993): two rings offset 2e-5 with square
         // joins, extruded 2; the section's build merged an edge with a cut 2.9e-5 beside it
