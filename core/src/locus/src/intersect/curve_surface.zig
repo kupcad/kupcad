@@ -72,35 +72,47 @@ pub const Crossings = struct {
 /// by its end arcs 0.0126 apart, and the section was left open (the section-path audit of
 /// 2026-12-05). A `reach` of 0 (exact crossings, `planar_faces`) compares exactly.
 pub fn crown(gap: f64, reach: f64, scale: f64, diag: *Diagnostics) Error!Crown {
+    return crownBeside(gap, reach, scale, .inside, diag);
+}
+
+/// What `crown` decides.
+pub const Crown = enum { miss, touch, cross };
+
+/// Where a crown's touch falls (`crownBeside`): clear of every vertex the caller decided,
+/// or within the reach's step of an end whose vertex it decided on the plane or off it.
+pub const End = enum { inside, on, off };
+
+/// `crown` where the touch may fall at an end (`end`: the touch within the end's reach of
+/// it, the reach's step along the curve or the surface): the end's vertex decides that
+/// point (`curvePlane`), and the crown never overrules it. The one rule for a curve's crown
+/// (`conicPlane`) and a lying cylinder's (`surface_surface.planeFace`).
+///
+/// Off the plane, the crown is read by its gap's sign alone, a crossing inside it and a
+/// miss outside it. Taken as a touch, an arc leaving a corner at its crown, the corner
+/// 3e-6 outside the circle and 1.1e-5 over the plane, touched the plane at the corner, and
+/// the cylinder it swept was touched along its edge there, while the corner was off the
+/// plane and its other edge crossed it 1.1e-5 from it: the outline was left open (the
+/// audit of one question answered in two places, 2026-12-11; Leo: the vertex decides at an
+/// end).
+///
+/// On it, a crown at the reach to rounding is a touch: the vertex settled that tie, at its
+/// own magnitude. Asked again at the circle centre's (1), find lc's disc 2e-5 off the axis
+/// turned a quarter, its vertex at its crown on the end cap's plane by its own (2e-5), was
+/// refused `at_tolerance` in place and made far out (find le). A crown past the reach by
+/// more is a crossing still: a vertex off its curve by up to the tolerance and the gaps
+/// may lie on the plane while the curve passes it and crosses it `√(2·r·gap)` on.
+pub fn crownBeside(gap: f64, reach: f64, scale: f64, end: End, diag: *Diagnostics) Error!Crown {
+    const by_sign: Crown = if (gap < 0) .cross else .miss;
+    if (end == .off) return by_sign;
     const verdict: canonical.Verdict = if (reach == 0)
         (if (gap == 0) .same else .apart)
     else
         canonical.verdict(&.{canonical.Comparison.distance(@abs(gap), reach, scale)});
     return switch (verdict) {
         .same => .touch,
-        .apart => if (gap > 0) .miss else .cross,
-        .at_tolerance => |c| diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "a plane the zone from a round face's crown to within rounding: a touch or a crossing, either could be computed", .measured = c.measured, .threshold = c.limit }),
+        .apart => by_sign,
+        .at_tolerance => |c| if (end == .on) .touch else diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "a plane the zone from a round face's crown to within rounding: a touch or a crossing, either could be computed", .measured = c.measured, .threshold = c.limit }),
     };
-}
-
-/// What `crown` decides.
-pub const Crown = enum { miss, touch, cross };
-
-/// `crown` where the touch may fall at an end its vertex decided off the plane
-/// (`off_end`: the touch within the end's reach of it, the reach's step along the curve or
-/// the surface): the vertex overrules the touch there, as it decides that end
-/// (`curvePlane`), and the crown is read by its gap's sign alone, a crossing inside the
-/// crown and a miss outside it. Taken as a touch, an arc leaving a corner at its crown, the
-/// corner 3e-6 outside the circle and 1.1e-5 over the plane, touched the plane at the
-/// corner, and the cylinder it swept was touched along its edge there, while the corner
-/// was off the plane and its other edge crossed it 1.1e-5 from it: the outline was left
-/// open (the audit of one question answered in two places, 2026-12-11; Leo: the vertex
-/// decides at an end). The one rule for a curve's crown (`conicPlane`) and a lying
-/// cylinder's (`surface_surface.planeFace`).
-pub fn crownBeside(gap: f64, reach: f64, scale: f64, off_end: bool, diag: *Diagnostics) Error!Crown {
-    const c = try crown(gap, reach, scale, diag);
-    if (c != .touch or !off_end) return c;
-    return if (gap < 0) .cross else .miss;
 }
 
 /// Whether angles `a` and `b` lie within `step` of each other, by whole turns.
@@ -306,11 +318,21 @@ fn conicPlane(curve: Curve, c: Vec3, x: Vec3, y: Vec3, radius: f64, t0: f64, t1:
     // crossed the plane 9.5e-3 apart 5.65e-6 inside its lowest generator while the cylinder
     // between them was touched, and the section was left open (the locus session's find
     // ho on 44d304b3). Beyond the extreme by more than the reach: no root
-    // At an end its vertex decided off the plane, the touch is read by the vertex
-    // (`crownBeside`)
+    // At an end, on the plane or off it, the touch is the vertex's (`crownBeside`). Within
+    // the step of both ends of a short arc, off either is off: the end on the plane is a
+    // crossing already, and off only adds the roots the arc has past it. A turn past the
+    // step of either end is no point of the range (`into` takes one before the start past
+    // the end): nothing there to touch, the range has the roots it holds. Read as the far
+    // end's, or as a touch, an arc from 5e-4 past the crown round to its far root lost its
+    // root by the start, and the same arc run the other way kept it (le's review,
+    // 2026-12-24). A whole turn ends a step before its start: its seam's window is the step
+    // either side of it
     const turn = into(if (k > 0) phi else phi + std.math.pi, t0 - same);
-    const off_end = (turn <= t0 + same and !ends[0]) or (turn >= last - same and !end_on);
-    switch (try crownBeside(@abs(height.b) - m, reach, canonical.magnitude(&.{ c, vec.scale(plane.n, plane.d) }), off_end, diag)) {
+    const near_start = turn <= t0 + same;
+    const near_end = !whole and turn >= last - same and turn <= last + same;
+    const beyond = !whole and turn > last + same;
+    const end: End = if (beyond or (near_start and !ends[0]) or (near_end and !end_on)) .off else if (near_start or near_end) .on else .inside;
+    switch (try crownBeside(@abs(height.b) - m, reach, canonical.magnitude(&.{ c, vec.scale(plane.n, plane.d) }), end, diag)) {
         .miss => return out,
         .touch => {
             if (inRange(turn, t0, last, same, .{ ends[0], end_on })) out.add(std.math.clamp(turn, t0, last), same);
