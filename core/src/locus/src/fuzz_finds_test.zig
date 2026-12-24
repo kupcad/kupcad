@@ -3128,6 +3128,25 @@ const LC_NEIGHBOURS = [_]struct { past: f64, turn: f64, in_place: ?diagnostics.C
     .{ .past = 3e-5, .turn = 0.3, .in_place = .below_feature_size, .far = .below_feature_size },
 };
 
+/// Find lf: profiles whose one face passes a point on the axis twice, two fans of the face
+/// meeting there (`lfRevolved`): an outer triangle from (0, 1) with a hole from (0, 1)
+/// touching it there, the same as one loop through (0, 1) twice (the overlay makes both one
+/// loop), and a square on the axis with a notch from (0, 1), where two of its edges run
+/// along the axis. Turned partway (`LF_TURNS`) or fully, the solid touches itself at the
+/// point, refused `pinched`; turned partway it was `NotValid` (`euler_poincare`, and
+/// `edge_coedge_count` before find lc's fix), the notch turned fully too.
+const LF_OUTER = [_]Vec2{ .{ 0, 1 }, .{ 2, -1 }, .{ 2, 3 } };
+const LF_HOLE = [_]Vec2{ .{ 0, 1 }, .{ 1.5, 0.5 }, .{ 1.5, 1.5 } };
+const LF_ONE_LOOP = [_]Vec2{ .{ 0, 1 }, .{ 2, -1 }, .{ 2, 3 }, .{ 0, 1 }, .{ 1.5, 1.5 }, .{ 1.5, 0.5 } };
+const LF_SQUARE = [_]Vec2{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 2 }, .{ 0, 2 } };
+const LF_NOTCH = [_]Vec2{ .{ 0, 1 }, .{ 1, 0.8 }, .{ 1, 1.2 } };
+const LF_PINCHED = [_][]const []const Vec2{ &.{ &LF_OUTER, &LF_HOLE }, &.{&LF_ONE_LOOP}, &.{ &LF_SQUARE, &LF_NOTCH } };
+const LF_TURNS = [_]f64{ std.math.pi / 2.0, 0.3, 4, 2 * std.math.pi };
+/// Two faces meeting only at a point on the axis, each one fan there (`lfRevolved`): turned
+/// partway, two solids touching at the point, each its own shell, made (as the boolean
+/// passes two solids touching, `boolean/pipeline.zig`); turned fully, pinched.
+const LF_APART = [_][]const Vec2{ &.{ .{ 0, 1 }, .{ 1, 0 }, .{ 1, 0.8 } }, &.{ .{ 0, 1 }, .{ 1, 1.2 }, .{ 1, 2 } } };
+
 /// Two faces turned near a half turn (find ky's review): the squares `KY_PAIR_NEAR`
 /// (radius 0.5 to 1) and `KY_PAIR_FAR` (2 to 3), listed either way. Asked one at a time,
 /// the caps were decided by the interner's key alone, measured from its first point, a
@@ -13700,6 +13719,43 @@ test "Fuzz chains: a disc touching the axis at a point, turned partway, is a val
         try solid_overlap.check(talloc.allocator(), &solid, .{}, &diag);
         // Pappus: the disc's area π about its centre's circle, by the turn's share
         try testing.expectApproxEqAbs(std.math.pi * (1 + past) * turn, (try mass.mass(&solid, .{}, &diag)).volume, KY_RADIUS * tol.zone);
+        diag.clear();
+    };
+}
+
+/// The even-odd region of `contours`, stood up and turned by `angle` (`kyRevolvedSheet`).
+fn lfRevolved(contours: []const []const Vec2, angle: f64, move: test_moves.Move, diag: *Diagnostics) !Body {
+    var flat = try primitives.polygonsEvenOdd(talloc.allocator(), tol, contours, diag);
+    defer flat.deinit();
+    return kyRevolvedSheet(&flat, angle, move, diag);
+}
+
+test "Fuzz chains: a profile whose face passes a point on the axis twice is refused pinched turned partway or fully, two faces meeting there made turned partway, either way in every frame (find lf)" {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (LF_PINCHED, 0..) |contours, p| for (LF_TURNS) |turn| for (KK_SPLIT_SIGNS) |sign| for (test_moves.MOVES, 0..) |move, m| {
+        const angle = sign * turn;
+        errdefer std.debug.print("profile {d}, the turn {d}, move {d} ({s}): {any}\n", .{ p, angle, m, move.name, diag.first() });
+        try testing.expectError(error.Degenerate, lfRevolved(contours, angle, move, &diag));
+        try testing.expectEqual(diagnostics.Code.pinched, diag.findings.items[diag.findings.items.len - 1].code);
+        diag.clear();
+    };
+    for (LF_TURNS) |turn| for (KK_SPLIT_SIGNS) |sign| for (test_moves.MOVES, 0..) |move, m| {
+        const angle = sign * turn;
+        errdefer std.debug.print("two faces, the turn {d}, move {d} ({s}): {any}\n", .{ angle, m, move.name, diag.first() });
+        const swept = lfRevolved(&LF_APART, angle, move, &diag);
+        if (turn == 2 * std.math.pi) {
+            try testing.expectError(error.Degenerate, swept);
+            try testing.expectEqual(diagnostics.Code.pinched, diag.findings.items[diag.findings.items.len - 1].code);
+        } else {
+            var solid = try swept;
+            defer solid.deinit();
+            try test_helpers.expectValidAt(&solid, .global);
+            try solid_overlap.check(talloc.allocator(), &solid, .{}, &diag);
+            var outer: usize = 0;
+            for (solid.shells.items) |s| outer += @intFromBool(!s.tombstone and s.kind == .outer);
+            try testing.expectEqual(@as(usize, 2), outer);
+        }
         diag.clear();
     };
 }
