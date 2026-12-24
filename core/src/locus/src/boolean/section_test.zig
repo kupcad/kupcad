@@ -4,7 +4,8 @@
 //! a hole; a stepped solid of revolution at its step; a groove's floor (two faces rising
 //! from one edge, which cancel); a tetrahedron by its corners; turned solids whose slices'
 //! areas integrate to their volumes; two parts; a tab two zones wide, its end face a
-//! side face no point of which is past the zone; and the refusals (a tilted cylinder's
+//! side face no point of which is past the zone; a capped ball beside its rim's vertex;
+//! and the refusals (a tilted cylinder's
 //! ellipse, a free-form face, a sheet, a height that is not a number). Every section is
 //! checked.
 
@@ -2460,5 +2461,93 @@ test "slice: a round face tilted within the zone, a corner beside its crown on t
         };
         const slack = tol.zone + tilt;
         try testing.expect(got >= top.over(h + slack, false) - LK_WELD and got <= top.over(h - slack, false) + LK_WELD);
+    };
+}
+
+/// The capped balls (find lo): the ball's radii, how high over its centre each is cut flat,
+/// in radii, the leans and spins that carry the rim's vertex round (`LO_LEANS` by
+/// `LO_SPINS`), and how far from the vertex it is sliced, in zones. With each lean and spin
+/// one of `LK_MOVES` and of the four quarter turns, mirrored or not.
+const LO_RADII = [_]f64{ 0.05, 2, 100 };
+const LO_CAPS = [_]f64{ -0.6, 0.25, 0.9 };
+const LO_LEANS = 7;
+const LO_SPINS = 8;
+const LO_PLANES = [_]f64{ -3, -1.5, -0.9, -0.735, -0.6, -0.3, 0, 0.3, 0.6, 0.735, 0.9, 1.5, 3 };
+/// How far from its place the section's outline may be drawn: a crossing moved to the rim's
+/// vertex moves by the minimum feature size at most, and an arc it ends by √2 times that
+/// (`Section.exactCut`, `Section.bent`).
+const LO_MOVED: f64 = 1.01 * @sqrt(2.0) * 2e-5;
+
+/// The area of the disc of radius `rho` less what lies past the line `d` from its centre.
+fn loSegment(rho: f64, d: f64) f64 {
+    const at = std.math.clamp(d, -rho, rho);
+    return rho * rho * (PI - std.math.acos(at / rho)) + at * @sqrt(rho * rho - at * at);
+}
+
+/// The area at height `h` over its centre of the ball of radius `r` cut flat `cap` from its
+/// centre along `n`.
+fn loArea(r: f64, cap: f64, n: Vec3, h: f64) f64 {
+    if (@abs(h) >= r) return 0;
+    return loSegment(@sqrt((r - h) * (r + h)), (cap - n[2] * h) / @sqrt(n[0] * n[0] + n[1] * n[1]));
+}
+
+/// A ball of radius `r` cut flat at y = `cap`, revolved about y.
+fn loBall(r: f64, cap: f64) !Body {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const x = @sqrt(r * r - cap * cap);
+    const outline = [_]primitives.OutlineEdge{
+        .{ .a = .{ 0, -r }, .b = .{ x, cap }, .arc = .{ .c = .{ 0, 0 }, .r = r, .ccw = true } },
+        .{ .a = .{ x, cap }, .b = .{ 0, cap } },
+        .{ .a = .{ 0, cap }, .b = .{ 0, -r } },
+    };
+    var half = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+    defer half.deinit();
+    return sweep.revolve(talloc.allocator(), &half, vec.ZERO3, vec.Y3, 2 * PI, .{}, &diag);
+}
+
+test "slice: a capped ball beside its rim's vertex, in many orientations, planes 3 zones either side: made, the ball's segment, its outline within the bound of the ball's surface (find lo)" {
+    // The sphere's circle starts from the rim's exact crossing and the cap's chord from the
+    // rim's vertex. The rim between them was drawn unless the vertex was within the zone of
+    // the circle too: under the minimum feature size, refused `edge_too_short`. The drawn
+    // piece and the moved crossing are one measure now (`Section.exactCut`)
+    talloc.begin();
+    defer talloc.end();
+    var case: usize = 0;
+    for (LO_RADII) |r| for (LO_CAPS) |share| {
+        const cap = share * r;
+        const rim: Vec3 = .{ @sqrt(r * r - cap * cap), cap, 0 };
+        var ball = try loBall(r, cap);
+        defer ball.deinit();
+        for (0..LO_LEANS) |i| for (0..LO_SPINS) |j| {
+            const lean = 0.13 + 0.41 * @as(f64, @floatFromInt(i));
+            const spin = 0.21 + 0.5 * @as(f64, @floatFromInt(j));
+            case += 1;
+            const shift = LK_MOVES[case % LK_MOVES.len];
+            const turn = placement(case % 4, case % 3 == 0, vec.ZERO3).compose(&Affine.rotate(vec.X3, lean)).compose(&Affine.rotate(vec.Y3, spin));
+            var moved = try turned(&ball, Affine.translate(shift).compose(&turn));
+            defer moved.deinit();
+            const n = turn.vector(vec.Y3);
+            for (LO_PLANES) |zones| {
+                errdefer std.debug.print("radius {d}, cap {d}, lean {d}, spin {d}, {d} zones off the vertex, case {d}\n", .{ r, cap, lean, spin, zones, case });
+                const h = turn.point(rim)[2] + zones * tol.zone;
+                var cut = try sliced(&moved, h);
+                defer cut.deinit();
+                const want = loArea(r, cap, n, h);
+                // The section the zone higher or lower, and the outline moved by its bound
+                const slack = @abs(loArea(r, cap, n, h + tol.zone) - want) + @abs(loArea(r, cap, n, h - tol.zone) - want) + 2 * PI * r * LO_MOVED;
+                try testing.expectApproxEqAbs(want, try areaOf(&cut), slack);
+                for (cut.edges.items) |e| {
+                    if (e.flags.tombstone) continue;
+                    const curve = cut.geometry.curve(e.curve);
+                    for ([_]f64{ 0, 0.25, 0.5, 0.75, 1 }) |u| {
+                        const p = vec.add(curve.eval(e.t0 + (e.t1 - e.t0) * u), .{ -shift[0], -shift[1], h });
+                        const off = @max(vec.length(p) - r, vec.dot(n, p) - cap);
+                        errdefer std.debug.print("a point {e} off the ball's surface\n", .{off});
+                        try testing.expect(@abs(off) <= LO_MOVED);
+                    }
+                }
+            }
+        };
     };
 }

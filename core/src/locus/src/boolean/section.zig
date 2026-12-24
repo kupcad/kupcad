@@ -29,6 +29,7 @@ const curves = @import("../geometry/curves.zig");
 const surfaces = @import("../geometry/surfaces.zig");
 const diagnostics = @import("../diagnostics.zig");
 const types = @import("../topology/types.zig");
+const check = @import("../topology/check.zig");
 const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
 const planar_faces = @import("../intersect/planar_faces.zig");
@@ -64,6 +65,10 @@ const MAX_CUTS = 1 + curve_surface.MAX_TURNS;
 /// How far apart the distances of a circle's marks from its axis may lie, in zones, and one
 /// circle be run through them all: under the half zone an arc's end may lie off its circle.
 const SAME_RADIUS: f64 = 0.5;
+/// How far a piece may stand off the circle it runs round, in minimum feature sizes, and
+/// still be bent to its ends (`Section.bent`): what a crossing moves by to its vertex
+/// (`Section.exactCut`), and the half zone an arc's end may lie off its circle.
+const BENT: f64 = 1.25;
 
 /// The section of `body` (a solid) by the plane `z = height`, as a sheet on `z = 0`: the
 /// solid just above the plane (see the file's comment). A plane that misses the solid gives
@@ -81,6 +86,8 @@ pub fn slice(allocator: std.mem.Allocator, body: *const Body, height: f64, optio
     defer section.deinit();
     section.cuts = try allocator.alloc(?Cut, body.edges.items.len);
     @memset(section.cuts, null);
+    section.exact_cuts = try allocator.alloc(?Cut, body.edges.items.len);
+    @memset(section.exact_cuts, null);
     section.sides = try allocator.alloc(?Side, body.vertices.items.len);
     @memset(section.sides, null);
     const box = bbox.bodyBounds(body) catch return corrupt(diag);
@@ -153,7 +160,23 @@ const Station = struct { t: f64, side: Side, height: f64, vertex: bool };
 /// Where an edge crosses the plane: from a station not over it to one over it (`up`), or
 /// back, as its parameter grows. `within` is a parameter inside the stretch that crosses,
 /// off the curve's turns, where the face's normal tells which of its traces it is on.
-const Crossing = struct { t: f64, p: Vec3, up: bool, within: f64 };
+const Crossing = struct {
+    t: f64,
+    p: Vec3,
+    up: bool,
+    within: f64,
+    /// No crossing after all (`Section.exactCut`).
+    dropped: bool = false,
+
+    fn moveTo(self: *Crossing, place: Place) void {
+        self.t = place.t;
+        self.p = place.p;
+    }
+};
+
+/// A place on an edge: an end of it, or a crossing of one of its two cuts, the exact one's
+/// number `exact`.
+const Place = struct { t: f64, p: Vec3, exact: ?usize = null };
 
 /// Where an edge meets the plane, one answer for every face that has the edge.
 const Cut = struct {
@@ -167,6 +190,47 @@ const Cut = struct {
 
     fn crossings(self: *const Cut) []const Crossing {
         return self.items[0..self.count];
+    }
+};
+
+/// An edge walked along its two cuts (`Reading`) together: its stretches between
+/// neighbouring crossings of either, and whether each is over the plane by the shared cut
+/// and by the exact one.
+const Walk = struct {
+    from: Place,
+    over: [2]bool,
+    shared: usize = 0,
+    exact: usize = 0,
+    done: bool = false,
+
+    const Stretch = struct { from: Place, to: Place, over: [2]bool };
+
+    /// The walk from the edge's start, at parameter `t` and point `p`.
+    fn of(shared: *const Cut, exact: *const Cut, t: f64, p: Vec3) Walk {
+        return .{ .from = .{ .t = t, .p = p }, .over = .{ shared.starts_above, exact.starts_above } };
+    }
+
+    /// The next stretch, the last one to the edge's end, at parameter `t` and point `p`.
+    /// Of two crossings at one place the shared comes first.
+    fn next(self: *Walk, shared: *const Cut, exact: *const Cut, t: f64, p: Vec3) ?Stretch {
+        if (self.done) return null;
+        const over = self.over;
+        const from = self.from;
+        const ti = if (self.shared < shared.count) shared.items[self.shared].t else std.math.inf(f64);
+        const tj = if (self.exact < exact.count) exact.items[self.exact].t else std.math.inf(f64);
+        if (self.shared == shared.count and self.exact == exact.count) {
+            self.done = true;
+            self.from = .{ .t = t, .p = p };
+        } else if (ti <= tj) {
+            self.from = .{ .t = ti, .p = shared.items[self.shared].p };
+            self.shared += 1;
+            self.over[0] = !self.over[0];
+        } else {
+            self.from = .{ .t = tj, .p = exact.items[self.exact].p, .exact = self.exact };
+            self.exact += 1;
+            self.over[1] = !self.over[1];
+        }
+        return .{ .from = from, .to = self.from, .over = over };
     }
 };
 
@@ -211,6 +275,8 @@ const Section = struct {
     diag: *Diagnostics,
     /// Each edge's cut, once computed.
     cuts: []?Cut = &.{},
+    /// Each edge's exact cut, once a face is cut by it (`exactCut`).
+    exact_cuts: []?Cut = &.{},
     /// Each vertex's side of the plane, once decided.
     sides: []?Side = &.{},
     /// The size of the coordinates the heights are taken among, for D27's band.
@@ -224,6 +290,7 @@ const Section = struct {
 
     fn deinit(self: *Section) void {
         self.allocator.free(self.cuts);
+        self.allocator.free(self.exact_cuts);
         self.allocator.free(self.sides);
         self.marks.deinit(self.allocator);
         self.traced.deinit(self.allocator);
@@ -436,7 +503,8 @@ const Section = struct {
         return cut;
     }
 
-    /// The side of turn `i` of `stations`, a point inside edge `e`: its own height's, rounded at its circle's centre. At the zone to rounding it is asked only
+    /// The side of turn `i` of `stations`, a point inside edge `e`: its own height's, rounded at
+    /// its circle's centre. At the zone to rounding it is asked only
     /// where it decides: a highest point beside a station over the plane adds no crossing
     /// whichever side it is on, nor does a lowest one between two not over it, and one as
     /// high as an end to rounding is on that end's side, as its vertex was decided (find
@@ -544,7 +612,7 @@ const Section = struct {
         const lines = if (traced) |t| t.curves[0] == .line else true;
         var loops = traverse.Loops.init(self.body, f);
         while (loops.next() catch return corrupt(self.diag)) |l| {
-            try self.loopMarks(f, l, null);
+            try self.loopMarks(f, l, .shared);
             try self.runs(lines);
         }
         try self.traced.ensureTotalCapacity(self.allocator, self.marks.items.len);
@@ -585,15 +653,15 @@ const Section = struct {
     }
 
     /// Loop `l` of face `f`: its edges' shared crossings appended to `marks`, or their exact
-    /// ones on the circles `exact`, and its coedges to `steps`.
-    fn loopMarks(self: *Section, f: types.FaceIndex, l: types.LoopIndex, exact: ?[]const Curve) Error!void {
+    /// ones (`reading`), and its coedges to `steps`.
+    fn loopMarks(self: *Section, f: types.FaceIndex, l: types.LoopIndex, reading: Reading) Error!void {
         const body = self.body;
         self.steps.clearRetainingCapacity();
         var it = traverse.Coedges.init(body, l);
         while (it.next() catch return corrupt(self.diag)) |c| {
             const coedge = body.coedge(c);
             const edge = body.edge(coedge.edge);
-            const cut = if (exact) |circles| try self.exactCut(coedge.edge, circles) else try self.cutOf(coedge.edge);
+            const cut = if (reading == .exact) try self.exactCut(coedge.edge) else try self.cutOf(coedge.edge);
             var step: Step = .{ .c = c, .lies_in = cut.lies_in, .nothing = edge.flags.degenerate };
             const curve = body.geometry.curve(edge.curve);
             for (0..cut.count) |i| {
@@ -838,8 +906,8 @@ const Section = struct {
         self.marks.clearRetainingCapacity();
         var loops = traverse.Loops.init(body, f);
         while (loops.next() catch return corrupt(self.diag)) |l| {
-            try self.loopMarks(f, l, circles);
-            for (self.steps.items) |step| if (!step.nothing and !self.isSeam(f, step.c)) try self.between(step.c, circles);
+            try self.loopMarks(f, l, .exact);
+            for (self.steps.items) |step| if (!step.nothing and !self.isSeam(f, step.c)) try self.between(step.c);
         }
         try self.traced.ensureTotalCapacity(self.allocator, self.marks.items.len);
         for (circles, 0..) |curve, k| {
@@ -853,53 +921,63 @@ const Section = struct {
         }
     }
 
-    /// Edge `e`'s exact cut (`Reading.exact`) on a face whose trace is `circles`: a crossing
-    /// not distinct from a vertex of the edge (`Tolerance.xsect`) that lies on the circle
-    /// within the zone, as an arc's end may, is at the vertex. Kept beside it, the two were
-    /// an edge of the section under the minimum feature size.
-    fn exactCut(self: *Section, e: types.EdgeIndex, circles: []const Curve) Error!Cut {
-        var cut = try self.cutBy(e, .exact);
-        const edge = self.body.edge(e);
-        for (cut.items[0..cut.count]) |*x| for ([_]types.VertexIndex{ edge.start, edge.end }) |v| {
-            const p = self.body.point(v);
-            if (vec.distance(x.p, p) > self.tol.xsect) continue;
-            for (circles) |curve| {
-                if (@abs(self.fromAxis(curve.circle.c, p) - curve.circle.r) <= self.tol.zone) x.p = p;
+    /// Edge `e`'s exact cut (`Reading.exact`), computed on the first ask, and where it parts
+    /// from the shared one by a stretch no longer than the minimum feature size, seen from
+    /// over the plane (`tooShort`), the shared one there: the crossing at the shared crossing
+    /// or the vertex the stretch ends at, and both crossings gone where it lies between two
+    /// of them (a bump as short over the plane, or a dip under it). What a crossing is moved
+    /// by and what `between` draws are so one measure: a stretch is drawn, over the minimum
+    /// feature size, or its crossing is moved by no more than that. Moved only where the
+    /// vertex lay within the zone of the face's circle too, a capped ball sliced 7.35e-6
+    /// under its rim's vertex had the rim's 1.6e-5 from the vertex to the circle drawn, an
+    /// edge too short (find lo). By the edge alone, so its two faces read one answer.
+    fn exactCut(self: *Section, e: types.EdgeIndex) Error!Cut {
+        const i = @backingInt(e);
+        if (self.exact_cuts[i]) |cut| return cut;
+        const body = self.body;
+        const edge = body.edge(e);
+        const shared = try self.cutOf(e);
+        var exact = try self.cutBy(e, .exact);
+        var walk: Walk = .of(&shared, &exact, edge.t0, body.point(edge.start));
+        var settled: Cut = exact;
+        settled.count = 0;
+        while (walk.next(&shared, &exact, edge.t1, body.point(edge.end))) |s| {
+            if (s.over[0] != s.over[1] and s.to.t - s.from.t < std.math.pi and self.tooShort(s.from.p, s.to.p)) {
+                if (s.from.exact) |j| {
+                    if (s.to.exact) |k| {
+                        exact.items[j].dropped = true;
+                        exact.items[k].dropped = true;
+                    } else exact.items[j].moveTo(s.to);
+                } else if (s.to.exact) |k| exact.items[k].moveTo(s.from);
             }
-        };
-        return cut;
+        }
+        for (exact.crossings()) |x| {
+            if (x.dropped) continue;
+            settled.items[settled.count] = x;
+            settled.count += 1;
+        }
+        self.exact_cuts[i] = settled;
+        return settled;
+    }
+
+    /// Whether a piece from `a` to `b` is no longer than the minimum feature size, seen from
+    /// over the plane as the section draws it, or past it by the largest rounding: no edge a
+    /// sheet can hold in every placement (`check.lengthVerdict`).
+    fn tooShort(self: *const Section, a: Vec3, b: Vec3) bool {
+        return vec.distance2(flat(a), flat(b)) <= check.shortest(self.tol) + canonical.largestBand(self.tol);
     }
 
     /// The stretches of coedge `c` over the plane by one reading and not by the other
     /// (`exactly`).
-    fn between(self: *Section, c: types.CoedgeIndex, circles: []const Curve) Error!void {
+    fn between(self: *Section, c: types.CoedgeIndex) Error!void {
         const body = self.body;
         const coedge = body.coedge(c);
         const edge = body.edge(coedge.edge);
         const shared = try self.cutOf(coedge.edge);
-        const exact = try self.exactCut(coedge.edge, circles);
-        var i: usize = 0;
-        var j: usize = 0;
-        var over = [2]bool{ shared.starts_above, exact.starts_above };
-        var t = edge.t0;
-        var p = body.point(edge.start);
-        while (true) {
-            const ti = if (i < shared.count) shared.items[i].t else std.math.inf(f64);
-            const tj = if (j < exact.count) exact.items[j].t else std.math.inf(f64);
-            const last = i == shared.count and j == exact.count;
-            const q = if (last) body.point(edge.end) else if (ti <= tj) shared.items[i].p else exact.items[j].p;
-            const u = if (last) edge.t1 else @min(ti, tj);
-            if (over[0] != over[1]) try self.edgePiece(coedge.edge, .{ t, u }, .{ p, q }, over[1] == coedge.same_sense);
-            if (last) return;
-            if (ti <= tj) {
-                over[0] = !over[0];
-                i += 1;
-            } else {
-                over[1] = !over[1];
-                j += 1;
-            }
-            t = u;
-            p = q;
+        const exact = try self.exactCut(coedge.edge);
+        var walk: Walk = .of(&shared, &exact, edge.t0, body.point(edge.start));
+        while (walk.next(&shared, &exact, edge.t1, body.point(edge.end))) |s| {
+            if (s.over[0] != s.over[1]) try self.edgePiece(coedge.edge, .{ s.from.t, s.to.t }, .{ s.from.p, s.to.p }, s.over[1] == coedge.same_sense);
         }
     }
 
@@ -960,9 +1038,37 @@ const Section = struct {
             return self.round(circle, m, q, ccw, 0, span / 2, times);
         }
         if (vec.distance(p, q) <= self.tol.zone) return self.straight(p, q, times);
+        const run = self.bent(circle, p, q) orelse return self.straight(p, q, times);
         const ahead = times > 0;
-        const shape: overlay_mod.Arc = .{ .c = flat(circle.c), .r = circle.r, .ccw = ccw == ahead };
+        const shape: overlay_mod.Arc = .{ .c = flat(run.c), .r = run.r, .ccw = ccw == ahead };
         for (0..@abs(times)) |_| try self.emit(if (ahead) .{ .a = flat(p), .b = flat(q), .arc = shape } else .{ .a = flat(q), .b = flat(p), .arc = shape });
+    }
+
+    /// The circle an arc of `circle`, of half a turn or less, from `p` to `q` runs on: its
+    /// own where they lie on it within the half zone an arc's end may; else the one through
+    /// both the arc is carried to by the turn and scaling of the plane that take the circle's
+    /// points beside them to them, null (straight) where it bends by no more than the half
+    /// zone. A crossing moved to its vertex (`exactCut`) lies off the circle by up to the
+    /// minimum feature size. The arc's point at `λ` between the ends, a complex number, moves
+    /// by `(1 - λ) dp + λ dq`, and `|λ|² + |1 - λ|²` is no more than 1 along half a turn or
+    /// less: by no more than √2 times the farther end's distance off the circle. Ends farther
+    /// off than a crossing is moved (`BENT`) are no arc's of this circle: left, for the sheet
+    /// to refuse.
+    fn bent(self: *const Section, circle: curves.Circle, p: Vec3, q: Vec3) ?curves.Circle {
+        const c = flat(circle.c);
+        const out = [2]Vec2{ vec.sub2(flat(p), c), vec.sub2(flat(q), c) };
+        const off = @max(@abs(vec.length2(out[0]) - circle.r), @abs(vec.length2(out[1]) - circle.r));
+        if (off <= SAME_RADIUS * self.tol.zone or off > BENT * check.shortest(self.tol)) return circle;
+        const from = vec.scale2(out[0], circle.r / vec.length2(out[0]));
+        const to = vec.scale2(out[1], circle.r / vec.length2(out[1]));
+        const chord = vec.sub2(to, from);
+        const along = vec.dot2(chord, chord);
+        // The bow, `r - √(r² - |chord|²/4)`, by its larger bound `|chord|²/4r`
+        if (along <= 4 * circle.r * SAME_RADIUS * self.tol.zone) return null;
+        const moved = vec.sub2(out[1], out[0]);
+        const k = Vec2{ vec.dot2(moved, chord) / along, vec.cross2(chord, moved) / along };
+        const at = Vec2{ out[0][0] - (k[0] * from[0] - k[1] * from[1]), out[0][1] - (k[1] * from[0] + k[0] * from[1]) };
+        return curves.Circle.inPlane(.{ c[0] + at[0], c[1] + at[1], circle.c[2] }, self.plane.n, circle.r * vec.length2(k));
     }
 
     fn emit(self: *Section, e: InputEdge) Error!void {

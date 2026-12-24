@@ -1673,7 +1673,15 @@ flowchart LR
   its pole on the plane beside the ball's highest point), and on a sphere whose highest point
   is past the zone and its edges' within it, no circle holds the outline, and the face is cut
   exactly (`exactly`): along the exact circle between its edges' exact crossings, and along
-  each edge from its exact crossing to the one its faces share.
+  each edge from its exact crossing to the one its faces share. Whether that stretch of the
+  edge is drawn and where the crossing is are one decision, an edge's, by one measure
+  (`exactCut`): a stretch longer than the minimum feature size seen from over the plane is
+  drawn; at it or under it the exact crossing is moved to the stretch's other end, the shared
+  crossing or a vertex, and where the stretch lies between two exact crossings both go. The
+  circle's arc is then bent to the moved end by a turn and scaling of the plane (`bent`): no
+  point of the outline is moved by more than √2 times the minimum feature size. Moved only
+  where the vertex lay within the zone of the circle too, the rim of a capped ball sliced
+  7.35e-6 under its vertex was drawn 1.6e-5 long, `edge_too_short` (find lo).
 
 What the section leaves out is bounded in height, not in width. A strip whose every station
 is within the zone of the plane is dropped, or a gap as deep filled: it is up to `2√(2·r·zone)`
