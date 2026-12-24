@@ -2027,7 +2027,18 @@ and clear of its plain ends, past the zone of the edge (within it the two meet) 
 twice it: nearest there, or farthest between two crossings, a lens (`NearTurns`; find is,
 a sketch intersection's lens of an arc and a grown side 1.85e-5 across, extruded with its
 cap in its side's plane; Leo, 2026-12-10). Refused `below_feature_size`, or `at_tolerance`
-where no pair is clearly near and one is at a limit to rounding. It is asked once the result
+where no pair is clearly near and one is at a limit to rounding; against twice the zone
+every pair is read with D27's band at one size for the whole overlay: the largest of its
+points' lengths from the origin and its circles' reaches (`|c| + r`, which points on an
+arc are computed from), a length, which a turn about the origin keeps. Like the 3D
+booleans it reads the whole model's size, not the pair's (`overlap.refuseNear` takes the
+operands' largest coordinate, which a turn can grow by up to √3). Read at the vertex's
+size, a strip's corner at the origin the minimum feature size from a side cut at 1.5 was
+refused `below_feature_size` or `at_tolerance` by how a turn rounded the cut; read at the
+points alone, a shallow arc's turn under a box, and a vertex cut from an arc read against
+a third sheet's line, the same (find lb and its reviews). The checker's edge-length rule
+reads a body's one size the same way, its largest vertex's length and its circles' and
+ellipses' reach; an extrusion reads its height at its vertices' lengths. It is asked once the result
 is otherwise made, so a refusal of the build stands (Leo, 2026-12-04). A disc dipping 1.01
 zones under a square's top, its lens of the two taken away by a difference, is refused
 since (Leo approved, 2026-12-10).

@@ -1201,9 +1201,35 @@ pub const Overlay = struct {
         // apart where the comparison read it at the tolerance: a triangle's tip a third of a
         // rounding past twice the zone under a square's side was made in place and refused
         // `at_tolerance` moved 3e5 across the side (2026-12-09)
-        var size: f64 = 0;
-        for (self.points.items) |q| size = @max(size, magnitude2(.{ q[0], q[1] }));
-        const reach = self.reachPast(limit, size);
+        //
+        // Every pair's distance against the limit is read with D27's band at the largest
+        // point's length from the origin (`band_size`), the size the cut points the pairs
+        // are measured from were computed at, as the 3D booleans read the minimum feature
+        // size at the operands' largest coordinate (`overlap.refuseNear`); a length, not
+        // the largest coordinate, so that a turn about the origin moves no band (the
+        // largest coordinate grows by up to √2). A pair with an arc reads it at least at
+        // the arc's circle's reach (`circleReach`), which its points on the arc are
+        // computed from: a shallow arc's centre lies far past every point. Every pair reads
+        // the one size, the largest of these over the overlay (`band_size`): a vertex cut
+        // from one input's arc and another's side, read against a third input's line at
+        // the points' size and its twin pair against the arc at the circle's, read one gap
+        // at two bands, at_tolerance or below_feature_size by the turn (the review of
+        // 86459232); the circles' reach widens the band by D27's rounding at the
+        // interner's largest circle, under 2% of the limit. At the vertex's
+        // size alone, or at the pair's own points, a vertex at the origin the minimum
+        // feature size from a side cut at 1.5 was refused `below_feature_size` or
+        // `at_tolerance` by how a turn rounded and sized the cut piece's ends; at the
+        // largest coordinate, a strip 3e-14 past the minimum was made or refused at the
+        // tolerance by the turn; and at the points alone, a shallow arc's turn (radius
+        // 1e4) 5e-14 past the minimum under a box was made or refused below the feature
+        // size by the turn (find lb and its review)
+        var band_size: f64 = 0;
+        for (self.points.items) |q| band_size = @max(band_size, vec.length2(.{ q[0], q[1] }));
+        for (self.edges.items) |e| if (e.arc) |arc| {
+            band_size = @max(band_size, circleReach(arc));
+        };
+        band_size = self.sizeAt(band_size);
+        const reach = self.reachPast(limit, band_size);
         var nearest: ?Near = null;
         var at_band = false;
         for (self.edges.items) |e| {
@@ -1232,7 +1258,7 @@ pub const Overlay = struct {
                 else
                     segmentDistance2(pa, pb, p);
                 // On the edge or not the cutting decided (`cutAt`); past it, near or not
-                switch (canonical.verdict(&.{canonical.Comparison.distance(d, limit, self.sizeAt(magnitude2(p)))})) {
+                switch (canonical.verdict(&.{canonical.Comparison.distance(d, limit, band_size)})) {
                     .apart => {},
                     .at_tolerance => at_band = true,
                     .same => if (nearest == null or d < nearest.?.distance) {
@@ -1243,7 +1269,7 @@ pub const Overlay = struct {
         }
         // An arc and an edge of another input where the arc turns nearest the edge's
         // curve, or farthest from it between where the two cross
-        var turns: NearTurns = .{ .overlay = self, .limit = limit, .nearest = &nearest, .at_band = &at_band };
+        var turns: NearTurns = .{ .overlay = self, .limit = limit, .band_size = band_size, .nearest = &nearest, .at_band = &at_band };
         try turns.ask(reach);
         // A pair clearly near refuses whatever a pair at the band reads (D27: the outcome
         // hangs on no rounding); at the band alone, refused at the tolerance
@@ -1268,6 +1294,8 @@ pub const Overlay = struct {
     const NearTurns = struct {
         overlay: *const Overlay,
         limit: f64,
+        /// The size the distance against `limit` is read at (`nearAcrossInputs`'s).
+        band_size: f64,
         nearest: *?Near,
         at_band: *bool,
 
@@ -1350,8 +1378,10 @@ pub const Overlay = struct {
                 const p = vec.addScaled2(arc.c, dir, arc.r);
                 if (!o.onArcBetween(x.a, x.b, arc, p)) continue;
                 // The turn is computed from the circle, and the edge measured from its ends
-                // and its circle: their size is the rounding (`lensSize`'s), not the
-                // turn's own, which lies near the origin where a lens's bottom is
+                // and its circle: their size is the rounding of where the two meet
+                // (`lensSize`'s, the cutting's), not the turn's own, which lies near the
+                // origin where a lens's bottom is; against the minimum feature size, the
+                // overlay's (`band_size`), as a vertex's pair reads it
                 const size = o.sizeAt(@max(magnitude2(p), magnitude2(pa), magnitude2(pb), magnitude2(arc.c) + arc.r, if (e.arc) |circle| magnitude2(circle.c) + circle.r else 0));
                 // Within the zone of a plain end it is that vertex
                 var end: canonical.Verdict = .apart;
@@ -1375,7 +1405,7 @@ pub const Overlay = struct {
                     },
                     .apart => {},
                 }
-                switch (canonical.verdict(&.{canonical.Comparison.distance(d, self.limit, size)})) {
+                switch (canonical.verdict(&.{canonical.Comparison.distance(d, self.limit, self.band_size)})) {
                     .apart => {},
                     .at_tolerance => self.at_band.* = true,
                     .same => if (end == .at_tolerance) {
@@ -4314,6 +4344,12 @@ fn segmentDistance2(a: Vec2, b: Vec2, p: Vec2) f64 {
 /// The size of a point's larger coordinate: what its distances are rounded at.
 fn magnitude2(p: Vec2) f64 {
     return @max(@abs(p[0]), @abs(p[1]));
+}
+
+/// How far from the origin `arc`'s circle reaches: the size its points are computed at,
+/// as lengths (`nearAcrossInputs`' band).
+fn circleReach(arc: Arc) f64 {
+    return vec.length2(arc.c) + arc.r;
 }
 
 /// Whether `p` is left of `q`: by x, then by y.

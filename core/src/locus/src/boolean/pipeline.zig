@@ -524,8 +524,9 @@ fn validAt(allocator: std.mem.Allocator, operand: *const Body, tol: Tolerance, k
 /// (`Degenerate`) as the builder refuses such a body: the paves keep features past the
 /// intersection tolerance distinct, and a cut just past it from an edge leaves faces of an
 /// inradius under the zone (0.41 of the distance at a right angle). So is an edge too short
-/// (`edge_too_short`) among `slivers`, the edges simplification kept because collapsing
-/// them would leave a face a sliver (`simplify.recordSlivers`; `TooSmallEdge`, find ko),
+/// (`edge_too_short`) among `slivers`, the short edges simplification left, as a
+/// collapse would leave a face a sliver (find ko) or was refused (find lb's check)
+/// (`simplify.recordSlivers`; `TooSmallEdge`),
 /// or the minimum feature size long to rounding (`at_tolerance`, `TooSmallEdge` alike).
 /// Only when such sizes are all the checker finds, so no fault is named as one. Of the
 /// checker's failures, which come in the result's storage order, the first by

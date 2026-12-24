@@ -74,6 +74,115 @@ const DIAMOND_OUT_ZONES = [_]f64{ 0.3, 0.6, 0.9 };
 /// How near the union of three discs, two of one radius to rounding, comes to the union
 /// of two (the radii's middle, which a copy does not move; their mean was 5.2e-6 off).
 const W3_COPY_CLOSE: f64 = 1e-9;
+/// Find lb's family: a strip `w` wide and `LB_LENGTH` long from its corner (`LB_STRIPS`:
+/// the find's (1, 1), and the origin, its width along x or y, where one short side's ends
+/// are of the strip's width and the other's of its length, so D27's band reads them at
+/// two sizes), made by
+/// `primitives.polygon` and as what a difference leaves of a square (`LbPath`). Its
+/// widths in intersection tolerances (twice the zone), a nudge, and the outcome in every
+/// frame from the corner (1, 1) by each path: under the zone the corners weld and the strip
+/// has no area (`empty_input`, the difference's sheet empty); at the zone to rounding the
+/// weld's band; between it and the minimum feature size refused (the polygon's short sides
+/// `edge_too_short`, the difference's sides `below_feature_size`); at it to rounding
+/// `at_tolerance`; past it made.
+const LB_LENGTH: f64 = 1;
+const LbStrip = struct { corner: Vec2, across_y: bool = false };
+const LB_STRIPS = [_]LbStrip{ .{ .corner = .{ 1, 1 } }, .{ .corner = .{ 0, 0 } }, .{ .corner = .{ 0, 0 }, .across_y = true } };
+/// The nudges within D27's band at the strip's size in place (64 ulps of 1 to 2: 1.4e-14
+/// to 2.8e-14), and a few ulps of its coordinates.
+const LB_BAND_NUDGE: f64 = 5e-15;
+const LB_ULPS_NUDGE: f64 = 4.4e-16;
+/// How a case of find lb's families ends (an extrusion's height refused as its argument
+/// `not_positive` or `height_at_tolerance`).
+const LbWant = enum { made, made_empty, empty_input, edge_too_short, below_feature_size, at_tolerance, not_positive, height_at_tolerance };
+/// The nudges past the minimum feature size between D27's band at the largest coordinate
+/// of the strip's sheets and at √2 times it, which a turn moved the largest coordinate
+/// between, and the band with it (find lb's review): one verdict in every frame, whichever.
+const LB_TURN_NUDGES = [_]f64{ 2.6e-14, 3.0e-14, 3.3e-14, 3.8e-14 };
+/// A case's width and what each path ends as (null: the same in every frame, whichever).
+const LbCase = struct { tolerances: f64, nudge: f64 = 0, polygon: ?LbWant = null, difference: ?LbWant = null };
+const LB_CASES = [_]LbCase{
+    .{ .tolerances = 0.25, .polygon = .empty_input, .difference = .made_empty },
+    .{ .tolerances = 0.5, .nudge = -LB_BAND_NUDGE, .polygon = .at_tolerance, .difference = .at_tolerance },
+    .{ .tolerances = 0.5, .polygon = .at_tolerance, .difference = .at_tolerance },
+    .{ .tolerances = 0.5, .nudge = LB_BAND_NUDGE, .polygon = .at_tolerance, .difference = .at_tolerance },
+    .{ .tolerances = 0.6, .polygon = .edge_too_short, .difference = .below_feature_size },
+    .{ .tolerances = 0.75, .polygon = .edge_too_short, .difference = .below_feature_size },
+    .{ .tolerances = 0.9, .polygon = .edge_too_short, .difference = .below_feature_size },
+    .{ .tolerances = 1, .nudge = -LB_BAND_NUDGE, .polygon = .at_tolerance, .difference = .at_tolerance },
+    .{ .tolerances = 1, .nudge = -LB_ULPS_NUDGE, .polygon = .at_tolerance, .difference = .at_tolerance },
+    .{ .tolerances = 1, .polygon = .at_tolerance, .difference = .at_tolerance },
+    .{ .tolerances = 1, .nudge = LB_ULPS_NUDGE, .polygon = .at_tolerance, .difference = .at_tolerance },
+    .{ .tolerances = 1, .nudge = LB_BAND_NUDGE, .polygon = .at_tolerance, .difference = .at_tolerance },
+    .{ .tolerances = 1.01, .polygon = .made, .difference = .made },
+    .{ .tolerances = 1.5, .polygon = .made, .difference = .made },
+    .{ .tolerances = 2, .polygon = .made, .difference = .made },
+    .{ .tolerances = 2.5, .polygon = .made, .difference = .made },
+} ++ turn_cases: {
+    var out: [LB_TURN_NUDGES.len]LbCase = undefined;
+    for (LB_TURN_NUDGES, &out) |nudge, *c| c.* = .{ .tolerances = 1, .nudge = nudge };
+    break :turn_cases out;
+};
+/// The turns about the origin (a general angle, then `LB_EVEN_TURNS` more spread over the
+/// circle), each mirrored in x or not, in place or moved by `LB_FAR`.
+const LB_EVEN_TURNS = 18;
+const LB_TURNS = [_]f64{ 0, PI / 7.0, PI / 4.0, PI / 2.0, PI, 2.3 } ++ even_turns: {
+    var out: [LB_EVEN_TURNS]f64 = undefined;
+    for (&out, 1..) |*t, k| t.* = 2 * PI * @as(f64, @floatFromInt(k)) / (LB_EVEN_TURNS + 1);
+    break :even_turns out;
+};
+const LB_FAR: Vec2 = .{ 3e5, -3e5 };
+/// The polygon's listings: from each of its four corners, either way round.
+const LB_LISTINGS = 8;
+/// How near a made strip's area comes to `w` times its length: its corners rounded 3e5
+/// out (6e-11 over a length of 1).
+const LB_AREA_CLOSE: f64 = 1e-9;
+/// Find lb's reviews: a shallow cap, under an arc of radius `LB_ARC_RADII` from (1, y) to
+/// (−1, y) over its top at the origin (its centre that far under it), against another
+/// feature the minimum feature size and a nudge apart (`LB_ARC_CASES`): a box's bottom
+/// over the top, a triangle's tip over the arc at x = 0.5, a cap of radius `LB_ARC_FACING`
+/// facing it, a box over the arc's tangent at x = 0.5 with a third box cut by the arc there
+/// (`LbArcScene`), and the arc cut to a strip by a box the minimum feature size and the
+/// nudge wide. Each in `LB_ARC_TURNS` turns of `LB_ARC_STEP`, mirrored or not, in place
+/// and moved 3e5 out: one verdict in each, and in place the case's. The band at the
+/// circle's reach (2e2 to 2e4: 2.8e-12 to 2.8e-10) holds every small nudge; past
+/// `LB_ARC_CLEAR` either way the case is clear.
+const LB_ARC_RADII = [_]f64{ 1e2, 1e3, 1e4 };
+const LB_ARC_FACING: f64 = 3e3;
+const LB_ARC_CLEAR: f64 = 1e-8;
+const LB_ARC_TURNS = 40;
+const LB_ARC_STEP: f64 = 0.157;
+/// Where the triangle's tip and the third box's cut lie along the arc, and the strip's
+/// left side.
+const LB_ARC_AT: f64 = 0.5;
+const LB_ARC_STRIP_AT: f64 = 0.3;
+const LbArcCase = struct { nudge: f64, near: LbWant, short: LbWant };
+const LB_ARC_CASES = [_]LbArcCase{
+    .{ .nudge = -LB_ARC_CLEAR, .near = .below_feature_size, .short = .edge_too_short },
+    // The strip's box is refused first, its straight short sides clearly short at its
+    // own size (D27's band there 3e-14)
+    .{ .nudge = -1e-12, .near = .at_tolerance, .short = .edge_too_short },
+    .{ .nudge = 0, .near = .at_tolerance, .short = .at_tolerance },
+    .{ .nudge = 5e-14, .near = .at_tolerance, .short = .at_tolerance },
+    .{ .nudge = 1e-13, .near = .at_tolerance, .short = .at_tolerance },
+    .{ .nudge = 3e-13, .near = .at_tolerance, .short = .at_tolerance },
+    .{ .nudge = 1e-12, .near = .at_tolerance, .short = .at_tolerance },
+    .{ .nudge = LB_ARC_CLEAR, .near = .made, .short = .made },
+};
+/// Find lb's second review: a square [0.5, 1]² extruded the minimum feature size and a
+/// nudge high (`LB_HEIGHT_CASES`), in every turn about z: its largest vertex √2 from the
+/// axis, D27's band there 2.0e-14, which the nudges of 1.2e-14 and 1.7e-14 lie within and
+/// 2.5e-14 past.
+const LB_HEIGHT_SQUARE = [_]Vec2{ .{ 0.5, 0.5 }, .{ 1, 0.5 }, .{ 1, 1 }, .{ 0.5, 1 } };
+const LB_HEIGHT_CASES = [_]struct { nudge: f64, want: LbWant }{
+    .{ .nudge = -2.5e-14, .want = .not_positive },
+    .{ .nudge = -1.7e-14, .want = .height_at_tolerance },
+    .{ .nudge = -1.2e-14, .want = .height_at_tolerance },
+    .{ .nudge = 0, .want = .height_at_tolerance },
+    .{ .nudge = 1.2e-14, .want = .height_at_tolerance },
+    .{ .nudge = 1.7e-14, .want = .height_at_tolerance },
+    .{ .nudge = 2.5e-14, .want = .made },
+};
 
 /// A placement of a family: mirrored in x or y (`mirror` the axis), turned a quarter
 /// (exactly, `(x, y) → (−y, x)`), then moved by `at`.
@@ -694,4 +803,275 @@ test "sketch booleans: a circle the same as another to rounding counts once in t
             try testing.expectApproxEqAbs(two.area, got.area, W3_COPY_CLOSE);
         }
     }
+}
+
+const LbPath = enum { polygon, difference };
+/// A frame of the family, and where the polygon's corners start and which way they run
+/// (a polygon's points listed from each corner, either way round, are one polygon).
+const LbFrame = struct { turn: f64, mirrored: bool, far: bool, start: usize = 0, reversed: bool = false };
+
+fn lbPlace(frame: LbFrame, p: Vec2) Vec2 {
+    const x = if (frame.mirrored) -p[0] else p[0];
+    const t: Vec2 = if (frame.turn == 0) .{ x, p[1] } else .{ @cos(frame.turn) * x - @sin(frame.turn) * p[1], @sin(frame.turn) * x + @cos(frame.turn) * p[1] };
+    return if (frame.far) vec.add2(t, LB_FAR) else t;
+}
+
+/// The rectangle from `lo` to `hi` (across and along the strip; swapped to y and x where
+/// the strip is across y), placed by `frame`.
+fn lbPolygon(strip: LbStrip, lo: Vec2, hi: Vec2, frame: LbFrame, diag: *Diagnostics) !Body {
+    const corners = [4]Vec2{ lo, .{ hi[0], lo[1] }, hi, .{ lo[0], hi[1] } };
+    var placed: [4]Vec2 = undefined;
+    for (&placed, 0..) |*q, i| {
+        const c = corners[(if (frame.reversed) 4 - i else i + frame.start) % 4];
+        q.* = lbPlace(frame, if (strip.across_y) .{ strip.corner[0] + c[1], strip.corner[1] + c[0] } else vec.add2(strip.corner, c));
+    }
+    return primitives.polygon(talloc.allocator(), tol, &placed, diag);
+}
+
+/// Find lb's `strip` `w` wide, placed by `frame`, by `path`: what it ended as, and the
+/// made sheet's area.
+fn lbOutcome(strip: LbStrip, w: f64, path: LbPath, frame: LbFrame) !struct { want: LbWant, area: f64 = 0 } {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const ended = switch (path) {
+        .polygon => lbPolygon(strip, .{ 0, 0 }, .{ w, LB_LENGTH }, frame, &diag),
+        .difference => ended: {
+            // A unit square less a box over all of it but the strip
+            var square = try lbPolygon(strip, .{ 0, 0 }, .{ 1, LB_LENGTH }, frame, &diag);
+            defer square.deinit();
+            var box = try lbPolygon(strip, .{ w, -0.5 }, .{ 2, LB_LENGTH + 0.5 }, frame, &diag);
+            defer box.deinit();
+            break :ended boolean.boolean(talloc.allocator(), &.{ &square, &box }, .difference, .{}, &diag);
+        },
+    };
+    var made = ended catch |e| {
+        if (e == error.OutOfMemory or e == error.NotValid) return e;
+        return .{ .want = switch (diag.first().?.code) {
+            .empty_input => .empty_input,
+            .edge_too_short => .edge_too_short,
+            .below_feature_size => .below_feature_size,
+            .at_tolerance => .at_tolerance,
+            else => |c| {
+                std.debug.print("refused {s}\n", .{@tagName(c)});
+                return error.TestUnexpectedResult;
+            },
+        } };
+    };
+    defer made.deinit();
+    if (made.isEmpty()) return .{ .want = .made_empty };
+    var report = try check.run(talloc.allocator(), &made, .global);
+    defer report.deinit(talloc.allocator());
+    try testing.expect(report.ok());
+    try testing.expectEqual(null, try sheetRule(&made));
+    return .{ .want = .made, .area = try areaOf(&made) };
+}
+
+test "sketch booleans and polygons: a strip at, under or past the minimum feature size ends alike however it lies, turned by any angle, mirrored and moved 3e5 out, drawn or left by a difference (find lb)" {
+    // The verdict on a strip's width is one in every frame: refused under the minimum
+    // feature size, `at_tolerance` at it to rounding, made past it. From the corner (1, 1)
+    // the frames' roundings stay within D27's band at the strip's size, so every frame
+    // ends as the table says; from the origin a short side's ends are of the strip's
+    // width, the band there far under the nudge, so in place the strip ends as its clear
+    // side says (`Code.outranks`: a clear refusal holds whatever a band reads), in every
+    // turn and mirror alike, and 3e5 out, where the band holds both, alike again
+    talloc.begin();
+    defer talloc.end();
+    var failed: usize = 0;
+    for (LB_STRIPS, 0..) |strip, k| for (LB_CASES) |case| for ([_]LbPath{ .polygon, .difference }) |path| {
+        const w = case.tolerances * tol.xsect + case.nudge;
+        const want = if (path == .polygon) case.polygon else case.difference;
+        const band = case.nudge != 0 or case.tolerances == 0.5 or case.tolerances == 1;
+        const pinned = want != null;
+        var first: [2]?LbWant = @splat(null);
+        for ([_]bool{ false, true }) |far| for (LB_TURNS) |turn| for ([_]bool{ false, true }) |mirrored| for (0..if (path == .polygon) LB_LISTINGS else 1) |listing| {
+            const frame: LbFrame = .{ .turn = turn, .mirrored = mirrored, .far = far, .start = listing % 4, .reversed = listing >= 4 };
+            const got = try lbOutcome(strip, w, path, frame);
+            if (got.want == .made) try testing.expectApproxEqAbs(w * LB_LENGTH, got.area, LB_AREA_CLOSE);
+            // In place and far out, each frame as the first; from (1, 1) every frame as the
+            // table, from the origin where no band reads
+            const as_first = if (first[@intFromBool(far)]) |f| f == got.want else as_first: {
+                first[@intFromBool(far)] = got.want;
+                break :as_first true;
+            };
+            if (as_first and (!pinned or got.want == want.? or (k != 0 and band))) continue;
+            std.debug.print("strip {any}, {d} tolerances nudged {e}, {s}, {any}: {s}, want {any}, the first {any}\n", .{ strip, case.tolerances, case.nudge, @tagName(path), frame, @tagName(got.want), want, first[@intFromBool(far)] });
+            failed += 1;
+        };
+    };
+    try testing.expectEqual(0, failed);
+}
+
+/// The refusal `diag` holds, as find lb's families tell it.
+fn lbRefused(diag: *const Diagnostics) !LbWant {
+    const f = diag.first().?;
+    return switch (f.code) {
+        .empty_input => .empty_input,
+        .edge_too_short => .edge_too_short,
+        .below_feature_size => .below_feature_size,
+        .at_tolerance => if (f.entity.kind == .argument) .height_at_tolerance else .at_tolerance,
+        .not_positive => .not_positive,
+        else => |c| {
+            std.debug.print("refused {s}\n", .{@tagName(c)});
+            return error.TestUnexpectedResult;
+        },
+    };
+}
+
+/// The cap of find lb's arc families, of radius `r`, placed by `frame`.
+fn lbCap(r: f64, frame: LbFrame, diag: *Diagnostics) !Body {
+    const y = -r + @sqrt(r * r - 1);
+    const a = lbPlace(frame, .{ 1, y });
+    const b = lbPlace(frame, .{ -1, y });
+    // A mirror turns a counter-clockwise arc clockwise
+    const cap = [_]primitives.OutlineEdge{
+        .{ .a = a, .b = b, .arc = .{ .c = lbPlace(frame, .{ 0, -r }), .r = r, .ccw = !frame.mirrored } },
+        .{ .a = b, .b = a },
+    };
+    return primitives.outlines(talloc.allocator(), tol, &.{&cap}, diag);
+}
+
+/// The polygon of `points` placed by `frame`.
+fn lbPlaced(points: []const Vec2, frame: LbFrame, diag: *Diagnostics) !Body {
+    var placed: [4]Vec2 = undefined;
+    for (points, placed[0..points.len]) |c, *q| q.* = lbPlace(frame, c);
+    return primitives.polygon(talloc.allocator(), tol, placed[0..points.len], diag);
+}
+
+const LbArcScene = enum { box_over_top, tip_over_arc, facing_cap, cut_on_arc, arc_strip };
+
+/// Find lb's arc family `scene` with the cap of radius `r` and the gap `h` (the strip's
+/// width for `arc_strip`), placed by `frame`: how it ended.
+fn lbArcOutcome(scene: LbArcScene, r: f64, h: f64, frame: LbFrame) !LbWant {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var cap = try lbCap(r, frame, &diag);
+    defer cap.deinit();
+    var others: [2]Body = undefined;
+    var count: usize = 0;
+    defer for (others[0..count]) |*o| o.deinit();
+    switch (scene) {
+        .box_over_top => {
+            others[0] = try lbPlaced(&.{ .{ -2, h }, .{ 2, h }, .{ 2, 1 }, .{ -2, 1 } }, frame, &diag);
+            count = 1;
+        },
+        .tip_over_arc => {
+            // `h` out along the arc's normal there
+            const at = LB_ARC_AT;
+            const y = -r + @sqrt(r * r - at * at);
+            const tip: Vec2 = .{ at + h * at / r, y + h * (y + r) / r };
+            others[0] = try lbPlaced(&.{ tip, .{ 0.7, 1 }, .{ 0.3, 1 } }, frame, &diag);
+            count = 1;
+        },
+        .facing_cap => {
+            // A cap of radius `LB_ARC_FACING` upside down, its bottom `h` over the top
+            const f = LB_ARC_FACING;
+            const y = h + f - @sqrt(f * f - 1);
+            const a = lbPlace(frame, .{ -1, y });
+            const b = lbPlace(frame, .{ 1, y });
+            const facing = [_]primitives.OutlineEdge{
+                .{ .a = a, .b = b, .arc = .{ .c = lbPlace(frame, .{ 0, h + f }), .r = f, .ccw = !frame.mirrored } },
+                .{ .a = b, .b = a },
+            };
+            others[0] = try primitives.outlines(talloc.allocator(), tol, &.{&facing}, &diag);
+            count = 1;
+        },
+        .cut_on_arc => {
+            // A box whose bottom runs along the arc's tangent at x = 0.5, `h` over it, and
+            // a box whose left side cuts the arc there: the cut vertex against the bottom
+            const at = LB_ARC_AT;
+            const y = -r + @sqrt(r * r - at * at);
+            const slope = -at / @sqrt(r * r - at * at);
+            const up = h * @sqrt(1 + slope * slope);
+            others[0] = try lbPlaced(&.{ .{ at - 0.1, y + up - 0.1 * slope }, .{ at + 0.1, y + up + 0.1 * slope }, .{ at + 0.1, 0.8 }, .{ at - 0.1, 0.8 } }, frame, &diag);
+            count = 1;
+            others[1] = try lbPlaced(&.{ .{ at, -1 }, .{ 0.9, -1 }, .{ 0.9, 1 }, .{ at, 1 } }, frame, &diag);
+            count = 2;
+        },
+        .arc_strip => {
+            const x = LB_ARC_STRIP_AT;
+            // The box that narrow is refused alike, its short sides read at its own size
+            others[0] = lbPlaced(&.{ .{ x, -1 }, .{ x + h, -1 }, .{ x + h, 1 }, .{ x, 1 } }, frame, &diag) catch |e| {
+                if (e == error.OutOfMemory or e == error.NotValid) return e;
+                return lbRefused(&diag);
+            };
+            count = 1;
+        },
+    }
+    var operands: [3]*const Body = undefined;
+    operands[0] = &cap;
+    for (others[0..count], operands[1 .. count + 1]) |*o, *q| q.* = o;
+    const op: boolean.Op = if (scene == .arc_strip) .intersection else .@"union";
+    var made = boolean.boolean(talloc.allocator(), operands[0 .. count + 1], op, .{}, &diag) catch |e| {
+        if (e == error.OutOfMemory or e == error.NotValid) return e;
+        return lbRefused(&diag);
+    };
+    defer made.deinit();
+    var report = try check.run(talloc.allocator(), &made, .global);
+    defer report.deinit(talloc.allocator());
+    try testing.expect(report.ok());
+    return .made;
+}
+
+/// The square `LB_HEIGHT_SQUARE` placed by `frame` and extruded `h` along z: how it ended.
+fn lbHeightOutcome(h: f64, frame: LbFrame) !LbWant {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var sheet = try lbPlaced(&LB_HEIGHT_SQUARE, frame, &diag);
+    defer sheet.deinit();
+    var made = sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, h }, .{}, &diag) catch |e| {
+        if (e == error.OutOfMemory or e == error.NotValid) return e;
+        return lbRefused(&diag);
+    };
+    made.deinit();
+    return .made;
+}
+
+/// Find lb's reviews' frames: `LB_ARC_TURNS` turns, mirrored or not, in place and 3e5 out.
+/// The frames where `outcome` (of `ctx` and the frame) ends otherwise than the first in place
+/// or far out, or in place otherwise than `in_place`, each printed with `label`.
+fn lbEveryFrame(label: []const u8, ctx: anytype, comptime outcome: anytype, in_place: LbWant) !usize {
+    var failed: usize = 0;
+    var first: [2]?LbWant = @splat(null);
+    for ([_]bool{ false, true }) |far| for (0..LB_ARC_TURNS) |k| for ([_]bool{ false, true }) |mirrored| {
+        const frame: LbFrame = .{ .turn = LB_ARC_STEP * @as(f64, @floatFromInt(k)), .mirrored = mirrored, .far = far };
+        const got = try @call(.auto, outcome, ctx ++ .{frame});
+        const slot = &first[@intFromBool(far)];
+        const as_first = if (slot.*) |f| f == got else as_first: {
+            slot.* = got;
+            break :as_first true;
+        };
+        if (as_first and (far or got == in_place)) continue;
+        std.debug.print("{s} {any}, {any}: {s}, want {s} in place, the first {any}\n", .{ label, ctx, frame, @tagName(got), @tagName(in_place), slot.* });
+        failed += 1;
+    };
+    return failed;
+}
+
+test "sketch booleans: a shallow arc the minimum feature size and a nudge from a box's side, a triangle's tip, a facing arc or a third sheet's cut, or cut to a strip that wide, ends alike in every turn, mirrored or not, in place and 3e5 out (find lb's reviews)" {
+    // Read at the overlay's points alone, the band fell under the rounding of the points
+    // computed from a circle 1e4 away: a box over the cap's top made in 34 turns and
+    // refused `below_feature_size` in 6, a vertex cut from the arc and a box's side against
+    // a third box `at_tolerance` or `below_feature_size` by the turn; and the checker read
+    // a strip's arc piece at its vertices' size, made or `edge_too_short` by the turn
+    talloc.begin();
+    defer talloc.end();
+    var failed: usize = 0;
+    for ([_]LbArcScene{ .box_over_top, .tip_over_arc, .facing_cap, .cut_on_arc, .arc_strip }) |scene| for (LB_ARC_RADII) |r| for (LB_ARC_CASES) |case| {
+        if (scene == .facing_cap and r < 1e3) continue;
+        const want = if (scene == .arc_strip) case.short else case.near;
+        failed += try lbEveryFrame(@tagName(scene), .{ scene, r, tol.xsect + case.nudge }, lbArcOutcome, want);
+    };
+    try testing.expectEqual(0, failed);
+}
+
+test "sweeps: an extrusion's height the minimum feature size and a nudge is decided alike in every turn about z, mirrored or not, by its own rule at the checker's size (find lb's second review)" {
+    // Read at the largest coordinate, which a turn grows by up to √2, a height 1.7e-14
+    // short of the minimum was refused `not_positive` in 12 of 48 turns and at the
+    // tolerance in the rest, and 1.7e-14 past it at the tolerance by the height's rule or
+    // by the checker's
+    talloc.begin();
+    defer talloc.end();
+    var failed: usize = 0;
+    for (LB_HEIGHT_CASES) |case| failed += try lbEveryFrame("height", .{tol.xsect + case.nudge}, lbHeightOutcome, case.want);
+    try testing.expectEqual(0, failed);
 }

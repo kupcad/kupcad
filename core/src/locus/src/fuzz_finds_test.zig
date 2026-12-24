@@ -19,6 +19,7 @@ const offset = @import("sketch/offset.zig");
 const solid_overlap = @import("query/overlap.zig");
 const transform = @import("construct/transform.zig");
 const section = @import("boolean/section.zig");
+const simplify = @import("boolean/simplify.zig");
 const Affine = @import("math/mat.zig").Affine;
 const test_moves = @import("test_moves.zig");
 const test_renumber = @import("test_renumber.zig");
@@ -3200,6 +3201,47 @@ const KY_EDGE_CASES = [_]struct { tolerances: f64, nudge: f64 = 0, refused: ?dia
     .{ .tolerances = 1, .nudge = 5e-15, .refused = .at_tolerance },
     .{ .tolerances = 1.5, .refused = null },
     .{ .tolerances = 2, .refused = null },
+};
+
+/// Find lb's check (the locus_solids smoke on 13ca768f): the box from (2, 1, 2) to (4, 3, 3)
+/// scaled (0.5, 1, 1), moved (0, 1, 1) and nudged `LB_BOX_NUDGE` along x, united with the
+/// hull of `LB_HULL_POINTS` nudged `LB_HULL_NUDGE_X` along x, down y by the edge's length
+/// and up z by `LB_HULL_UP`, turned about z (`LB_HULL_TURNS`) and mirrored or not. The hull
+/// up by half the edge's length or more, the union keeps the edge: its cluster's merge is
+/// refused. The length is the minimum feature size and `bands` of D27's bands at the
+/// union's extent (`LB_EXTENT`, its corner (4, 4, 4)).
+const LB_BOX_NUDGE: f64 = 2.000000005684342e-5;
+const LB_HULL_POINTS = [_]vec.Vec3{ .{ 4, 4, 2 }, .{ 1, 3, 0 }, .{ 2, 4, 3 }, .{ 2, 1, 0 }, .{ 2, 4, 3 }, .{ 3, 4, 4 } };
+const LB_HULL_NUDGE_X: f64 = 1.9999999943156583e-5;
+const LB_HULL_UP: f64 = 1.1e-5;
+const LB_EXTENT: f64 = 6.928;
+const LB_HULL_TURNS = [_]f64{ 0, 0.3, std.math.pi / 2.0, 2.3 };
+const LbHullWant = struct { err: ?anyerror = null, code: ?diagnostics.Code = null };
+const LbHullCase = struct { bands: f64, want: LbHullWant };
+/// The whole boolean: the paves refuse the edge themselves where it is clearly short, and
+/// at the tolerance to their own band (at the largest coordinate, 0.58 of the checker's in
+/// place and up to 0.82 turned); past it and within the checker's, the edge is left for the
+/// checker and refused by design, where it was `NotValid`.
+const LB_BOOLEAN_CASES = [_]LbHullCase{
+    .{ .bands = -2, .want = .{ .err = error.TooSmallEdge, .code = .edge_too_short } },
+    .{ .bands = -0.9, .want = .{ .err = error.TooSmallEdge, .code = .edge_too_short } },
+    .{ .bands = -0.5, .want = .{ .err = error.Degenerate, .code = .at_tolerance } },
+    .{ .bands = 0.5, .want = .{ .err = error.Degenerate, .code = .at_tolerance } },
+    .{ .bands = 0.9, .want = .{ .err = error.TooSmallEdge, .code = .at_tolerance } },
+    .{ .bands = 2, .want = .{} },
+};
+/// Simplification alone: the union made at a zone of `LB_FINE_ZONE`, whose minimum feature
+/// size is past `LB_HULL_UP` and under the edge's length, then simplified and checked at
+/// the default zone, so that no pave decides the edge first; `LB_CLEARLY_SHORT` bands is
+/// 5e-6 under the minimum.
+const LB_FINE_ZONE: f64 = 6e-6;
+const LB_CLEARLY_SHORT: f64 = -5e-6 / canonical.roundingAt(LB_EXTENT);
+const LB_SIMPLIFY_CASES = [_]LbHullCase{
+    .{ .bands = LB_CLEARLY_SHORT, .want = .{ .err = error.TooSmallEdge, .code = .edge_too_short } },
+    .{ .bands = -2, .want = .{ .err = error.TooSmallEdge, .code = .edge_too_short } },
+    .{ .bands = -0.5, .want = .{ .err = error.TooSmallEdge, .code = .at_tolerance } },
+    .{ .bands = 0.5, .want = .{ .err = error.TooSmallEdge, .code = .at_tolerance } },
+    .{ .bands = 2, .want = .{} },
 };
 
 test "Fuzz overlay: the oracle on a nesting find of 2026-11-12, two arcs meeting a rounding above the ray" {
@@ -14015,4 +14057,77 @@ test "Fuzz chains: two faces turned near a half turn are made or refused at the 
             diag.clear();
         };
     }
+}
+
+/// Find lb's check's union, made at `made_at`: the edge the minimum feature size of `tol`
+/// and `bands` bands long, the box and the hull moved by `m`.
+fn lbCheckUnion(made_at: tolerance.Tolerance, bands: f64, m: *const Affine, diag: *Diagnostics) !Body {
+    const allocator = talloc.allocator();
+    var box = try fuzz.boxFrom(.{ 2, 1, 2 }, .{ 4, 3, 3 }, made_at, diag);
+    defer box.deinit();
+    const box_at = Affine.translate(.{ LB_BOX_NUDGE, 0, 0 }).compose(&Affine.translate(.{ 0, 1, 1 }).compose(&Affine.scaleBy(.{ 0.5, 1, 1 })));
+    var a = try transform.transform(allocator, &box, &m.compose(&box_at), .{}, diag);
+    defer a.deinit();
+    var hull = try solid_hull.hull(allocator, made_at, &LB_HULL_POINTS, diag);
+    defer hull.deinit();
+    const length = check.shortest(tol) + bands * canonical.roundingAt(LB_EXTENT);
+    var b = try transform.transform(allocator, &hull, &m.compose(&Affine.translate(.{ LB_HULL_NUDGE_X, -length, LB_HULL_UP })), .{}, diag);
+    defer b.deinit();
+    return solid_boolean.pipeline.boolean(allocator, &a, &b, .@"union", .{}, diag, null);
+}
+
+/// The frames find lb's check is moved to: each of `LB_HULL_TURNS`, mirrored in x or not.
+fn lbCheckFrame(turn: f64, mirrored: bool) Affine {
+    const turned = Affine.rotate(vec.Z3, turn);
+    return if (mirrored) turned.compose(&Affine.mirror(vec.X3)) else turned;
+}
+
+test "Fuzz solids: a union's edge the minimum feature size long to within a few bands is refused by design or made, never the boolean's fault, alike turned and mirrored (find lb's check)" {
+    // The merge of the edge's cluster is refused, so simplification left it, and the
+    // checker read it at the tolerance at the body's extent: `NotValid` on 13ca768f
+    talloc.begin();
+    defer talloc.end();
+    var failed: usize = 0;
+    for (LB_BOOLEAN_CASES) |case| for (LB_HULL_TURNS) |turn| for ([_]bool{ false, true }) |mirrored| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const got: LbHullWant = if (lbCheckUnion(tol, case.bands, &lbCheckFrame(turn, mirrored), &diag)) |made| made: {
+            var u = made;
+            defer u.deinit();
+            try expectSolid(&u, &diag);
+            break :made .{};
+        } else |e| .{ .err = e, .code = if (diag.first()) |f| f.code else null };
+        if (std.meta.eql(got, case.want)) continue;
+        std.debug.print("{d} bands, turned {d}, mirrored {}: {any}, want {any}\n", .{ case.bands, turn, mirrored, got, case.want });
+        failed += 1;
+    };
+    try testing.expectEqual(0, failed);
+}
+
+test "Fuzz solids: an edge simplification leaves because its cluster's merge is refused is refused by design where it is clearly too short too, not only at the tolerance (find lb's check)" {
+    // The paves refuse a clearly short edge of this union first, so simplification is given
+    // it: the union made at a finer zone, simplified and checked at the default one. Only an
+    // edge at the tolerance was recorded on 1996cf26, a clearly short one `NotValid`
+    talloc.begin();
+    defer talloc.end();
+    var failed: usize = 0;
+    for (LB_SIMPLIFY_CASES) |case| for (LB_HULL_TURNS) |turn| for ([_]bool{ false, true }) |mirrored| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var u = try lbCheckUnion(tolerance.Tolerance.fromZone(LB_FINE_ZONE), case.bands, &lbCheckFrame(turn, mirrored), &diag);
+        defer u.deinit();
+        const edges = u.edges.items.len;
+        u.tol = tol;
+        var log: simplify.Log = .{};
+        defer log.deinit(talloc.allocator());
+        try simplify.run(&u, &diag, &log);
+        // Left, not collapsed: what the checker's reading of it is asked of
+        try testing.expectEqual(edges, u.edges.items.len);
+        try testing.expect(log.collapsed == null);
+        const got: LbHullWant = if (solid_boolean.pipeline.refuseInvalid(talloc.allocator(), &u, .global, log.slivers.items, &diag)) |_| .{} else |e| .{ .err = e, .code = if (diag.first()) |f| f.code else null };
+        if (std.meta.eql(got, case.want)) continue;
+        std.debug.print("{d} bands, turned {d}, mirrored {}: {any}, want {any}\n", .{ case.bands, turn, mirrored, got, case.want });
+        failed += 1;
+    };
+    try testing.expectEqual(0, failed);
 }
