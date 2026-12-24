@@ -1214,12 +1214,20 @@ end and the band's welded the band's piece (2.3 zones, ending a zone above its c
 the pie's were read on their circles, the other way round from their ends, a map of genus
 one labelled by the inputs' order (not a vertex left uncut: the pieces cross nowhere read
 as their chords). Two samples within their own rounding of one line through the
-vertex leaving it one way are taken farther along first, as two within the zone are
-(below): a shallow arc leaves its chord on the side it bows to and bends back towards it,
+vertex, leaving it one way or the opposite ways, are taken farther along first, as two
+within the zone are (below): a shallow arc leaves its chord on the side it bows to and bends back towards it,
 so under its sample's rounding its bend tells the wrong side, and a cap of radius 5e5 or
 more, a few zones high, was ordered inside out about its ends and swallowed a box beside
-it in a union (find lh, 2026-12-24). Within it as far as the shorter reaches, the two are
-tangent to that rounding, and the one bending further left
+it in a union (find lh, 2026-12-24); read straight on from the rest of a longer side its
+chord lies on, it left the side's end with no one order, refused. Two leaving the opposite
+ways have a side only where they part by the zone, no nearer sample told on the other side;
+else they are opposite, which binds nothing between them (three definite sides are always
+some cyclic order, so a false one among them is not seen: below the zone the sides were of
+pieces read as their chords, which may cross where the pieces do not, and a union lost an
+operand, find lh's second review; parted so, two on one side and the other of a third stand
+the zone apart at one sample, as their own reading has them). Within it as far as the
+shorter reaches, two leaving one way are tangent to that rounding, and the one bending
+further left
 is further round (a line bends none, an arc `1/r` to its side, radii compared exactly;
 two arcs of one radius about different centres by their tangents, the exact turn of the
 centres about the vertex, `tangentOrder`: round joins of radius 1.5 about corners 7.1e-5

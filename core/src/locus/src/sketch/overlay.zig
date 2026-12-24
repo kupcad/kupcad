@@ -3084,9 +3084,9 @@ fn arcPoint(circle: Arc, start: f64, s: f64) Vec2 {
 }
 
 /// Which way round one curve leaves a vertex from another (`orderAbout`): within a half
-/// turn counter-clockwise or clockwise, or along one line to the samples' rounding the
-/// same way (one curve, to every reading: the same tangent and bend, the same centre) or
-/// the opposite ways.
+/// turn counter-clockwise or clockwise, along one line the same way (one curve, to every
+/// reading: the same tangent and bend, the same centre), or the opposite ways, within the
+/// zone of one line as far as the shorter goes or crossing from one side of it to the other.
 pub const Turn = enum { ccw, cw, along_same, along_opposite };
 
 /// Which way round `q` leaves `v` from `p`: the one order predicate about a vertex, read
@@ -3094,15 +3094,19 @@ pub const Turn = enum { ccw, cw, along_same, along_opposite };
 /// curves about a vertex by `Is_between_cw_2`, relative to the curves themselves). By the
 /// exact predicate on their samples, unless it is within what the samples' rounding can
 /// move it by: then the two leave `v` along one line to that rounding, the opposite ways
-/// or one way. One way, they are first taken farther along, as two within the zone of each
-/// other are (below): a sample's rounding hides a difference of their tangents as well as
+/// or one way. Either way they are first taken farther along, as two within the zone of
+/// each other are (below): a sample's rounding hides a difference of their tangents as well as
 /// of their bends, and the two may point to opposite sides. A shallow arc leaves its own
 /// chord on the side it bows to and bends back towards it: at 100 zones along, a cap of
 /// radius 1e6 and half width 10 stands 1e-8 off its chord, under the rounding there, and
 /// ordered by its bend it lay on the chord's other side, so a box beside the cap was
 /// nested in it and lost from their union in up to 44 of 100 placements, from a radius of
-/// 5e5 up (find lh). Alike to rounding as far as they go, they leave along one tangent,
-/// and the one bending further left is further round (a
+/// 5e5 up (find lh). Opposite ways, the cap's arc against the rest of a longer side its
+/// chord lies on was read straight on where the chord, the arc's other neighbour there,
+/// was read apart from both: no one order held the three, and the side's union with the
+/// cap was refused `at_tolerance` in 9 turns of 10 (find lh's review). Alike to rounding
+/// as far as they go, two leaving one way do so along one tangent, the one bending further
+/// left further round (a
 /// line bends none, an arc by `1/r` to the side it turns), compared exactly; equal bends
 /// by the centres (`tangentOrder`). The bend a reach along is `s²/2r`, under the rounding
 /// of a sample at the arc's coordinates for large radii or far from the origin: a disc of
@@ -3113,19 +3117,44 @@ pub const Turn = enum { ccw, cw, along_same, along_opposite };
 /// taken farther along until they do, as far as the shorter curve reaches
 /// (`Leaving.farther`): a piece within the zone of the vertex has no farther point to part
 /// at. Two leaving one way that have not parted there are told by the shorter's end
-/// against the longer as the cuts read it (`endSide`). Swapping `p` and `q` reverses the
+/// against the longer as the cuts read it (`endSide`).
+///
+/// Two leaving the opposite ways have a side only where they part by the zone, and only
+/// where no sample nearer the vertex was told the other side; else they are opposite. Two
+/// leaving one way that never part by the zone are one piece to the cuts, but two leaving
+/// opposite ways end anywhere, and nothing holds the side between them to the order of
+/// others beside them. Three definite sides are always some cyclic order of three
+/// directions, so `sortAbout` cannot see a false one among them. What makes the order true:
+/// say `c` leaves one way, `a` and `b` the other, `a` within a half turn counter-clockwise of
+/// `c` and `b` within one clockwise, which puts `a` before `b`. At the sample `a` parted
+/// from `c` at, by more than the zone, `b` was not yet told on `a`'s side of `c`'s line, so
+/// `a` and `b` stand more than the zone apart there, and two leaving one way that stand so
+/// cross nowhere after (a crossing is a vertex): their own reading is `a` before `b` too. An
+/// opposite pair binds nothing but that each lies among the other's bundle, which the
+/// order's check holds (`consistentAbout`). Below the zone the sides were of pieces read as
+/// their chords, which may cross where the pieces do not: an arc of radius 5.5e4, another
+/// bowing 3.2e-6 from its chord and a side 0.019 long the opposite way had each pair's side,
+/// the three no true order, and a union lost an operand in every turn (find lh's second
+/// review); and one told first the one side, then the other, crosses the line between.
+/// Swapping `p` and `q` reverses the
 /// answer exactly (every reading is antisymmetric in the two), so a sort by it is
 /// defined (`sortAbout`).
 pub fn orderAbout(v: Vec2, p: Leaving, q: Leaving) Turn {
     var x = p;
     var y = q;
+    // The side two leaving the opposite ways were told at a sample nearer the vertex
+    var leant: ?Turn = null;
     while (true) {
         const side = predicates.orient2d(v, x.sample, y.sample);
         const to_x = vec.distance2(x.sample, v);
         const to_y = vec.distance2(y.sample, v);
         const band = x.rounding * to_y + y.rounding * to_x;
         const told = @abs(side) > band;
-        if (!told and vec.dot2(vec.sub2(x.sample, v), vec.sub2(y.sample, v)) <= 0) return .along_opposite;
+        const opposite = vec.dot2(vec.sub2(x.sample, v), vec.sub2(y.sample, v)) <= 0;
+        if (opposite and told) {
+            if (leant) |before| if (before != turnOf(side)) return .along_opposite;
+            leant = turnOf(side);
+        }
         // The nearer sample's distance from the farther one's line, against the zone
         const parted = @abs(side) > @max(x.zone, y.zone) * @max(to_x, to_y);
         if (!told or !parted) {
@@ -3138,6 +3167,9 @@ pub fn orderAbout(v: Vec2, p: Leaving, q: Leaving) Turn {
                 continue;
             }
         }
+        // Never the zone apart as far as the shorter goes: no side of theirs is held to the
+        // others'
+        if (opposite and !(told and parted)) return .along_opposite;
         if (!told) {
             // Two read as chords to one end, each within the zone of it: a lens the merge
             // kept apart, its bulges more than the zone apart, the one bowing further

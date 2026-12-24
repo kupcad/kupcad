@@ -53,6 +53,21 @@ const LH_SMALL_AT = [_]Vec2{ .{ 0.1, -0.3 }, .{ 0.3, 0.1 }, .{ -0.5, 0.05 } };
 const LH_SMALL_SIDE: f64 = 0.1;
 /// How many roundings of the coordinates, by the boundary's length, an area may be off by.
 const LH_ROUNDINGS: f64 = 4;
+/// The sweep of the arcs leaving a vertex the opposite ways.
+const LH_ARC_SWEEP: f64 = 0.01;
+/// The three curves about one vertex, each leaving it along one line: two long ones the one
+/// way (their bends and lengths; the second within the zone of its chord), and a short side
+/// the other way.
+const LH_LONG_BENDS = [_]f64{ 1.8307879935944682e-5, 1e-4 };
+const LH_LONG_REACHES = [_]f64{ 311.19777128336466, 60 };
+const LH_MIDDLE_BENDS = [_]f64{ 0, 8.13042560756501e-7, -8.13042560756501e-7 };
+const LH_MIDDLE_REACHES = [_]f64{ 5.5911230810960415, 9 };
+const LH_SHORT_BENDS = [_]f64{ 0, -1.2083485276931274e-4, 1.2083485276931274e-4 };
+const LH_SHORT_REACHES = [_]f64{ 0.01910597070901022, 0.5 };
+/// Their turns, and how far over their line the two operands reach.
+const LH_VERTEX_TURNS: usize = 8;
+const LH_VERTEX_TURN: f64 = 0.7;
+const LH_VERTEX_HEIGHT: f64 = 2;
 /// Where the small shapes of the guard's one rule stand: each coordinate within it, the
 /// distance from the origin past it.
 const LH_CORNER: Vec2 = .{ 8e6, 8e6 };
@@ -289,6 +304,226 @@ test "sketch booleans: a small cap of a large radius within the scale guard with
         }
     };
     try testing.expectEqual(0, failed);
+}
+
+test "sketch booleans: a small cap of a large radius whose chord lies on a longer side joins it, bites it and fills its own bite with exact areas, in every turn and mirror (find lh)" {
+    // At the chord's ends the arc leaves the side's rest the opposite way to within its
+    // sample's rounding, and the chord apart from both: read straight on from the rest,
+    // the three had no one order and 9 turns of 10 were refused at the tolerance
+    talloc.begin();
+    defer talloc.end();
+    const Pair = struct { what: []const u8, a: *const Body, b: *const Body, op: boolean.Op, want: f64 };
+    var failed: usize = 0;
+    for (LH_SMALL_RADII) |r| for (LH_SAGITTAS) |sagitta| for ([_]bool{ false, true }) |mirrored| for (0..LH_SMALL_TURNS) |k| {
+        const frame: LhFrame = .{ .turn = 2 * LH_STEP * @as(f64, @floatFromInt(k)), .mirrored = mirrored };
+        const half = @sqrt(2 * r * sagitta);
+        const area = lhCapArea(r, half);
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var cap = try lhCapOn(r, half, .{ .chord = 0, .up = true }, frame, &diag);
+        defer cap.deinit();
+        // The chord on the lower box's top and on the upper one's bottom, half of it
+        // longer either side
+        var under = try lhBoxOf(.{ -1.5 * half, -half }, 3 * half, half, frame, &diag);
+        defer under.deinit();
+        var over = try lhBoxOf(.{ -1.5 * half, 0 }, 3 * half, half, frame, &diag);
+        defer over.deinit();
+        const box = 3 * half * half;
+        const pairs = [_]Pair{
+            .{ .what = "side's union", .a = &under, .b = &cap, .op = .@"union", .want = box + area },
+            .{ .what = "side's union, the cap first", .a = &cap, .b = &under, .op = .@"union", .want = box + area },
+            .{ .what = "side's bite", .a = &over, .b = &cap, .op = .difference, .want = box - area },
+            .{ .what = "side's intersection", .a = &over, .b = &cap, .op = .intersection, .want = area },
+            .{ .what = "side's touch", .a = &under, .b = &cap, .op = .intersection, .want = 0 },
+            .{ .what = "side's own part", .a = &over, .b = &cap, .op = .@"union", .want = box },
+        };
+        for (pairs) |pair| {
+            var made = boolean.boolean(talloc.allocator(), &.{ pair.a, pair.b }, pair.op, .{}, &diag) catch |e| {
+                if (e == error.OutOfMemory) return e;
+                std.debug.print("{s} r {e} half {d} {any}: {s} {s}\n", .{ pair.what, r, half, frame, @errorName(e), @tagName(diag.first().?.code) });
+                failed += 1;
+                continue;
+            };
+            defer made.deinit();
+            if (!try lhExact(&made, pair.want, 2 * r, 16 * half, pair.what, r, half, frame)) failed += 1;
+        }
+    };
+    try testing.expectEqual(0, failed);
+}
+
+test "order about a vertex: curves leaving the opposite ways along one line are opposite, and where one bends off it told by its bend (find lh)" {
+    // Two arcs of `r` leaving (0, 0) to the east and to the west, each bending up or down,
+    // and lines either way
+    const Leaves = struct {
+        fn arc(r: f64, east: bool, up: bool) overlay.Leaving {
+            const x: f64 = if (east) LH_ARC_SWEEP else -LH_ARC_SWEEP;
+            const y: f64 = if (up) 1 else -1;
+            const end: Vec2 = .{ r * @sin(x), y * r * (1 - @cos(x)) };
+            return overlay.leaving(.{ 0, 0 }, end, .{ .c = .{ 0, y * r }, .r = r, .ccw = east == up }, tol.zone);
+        }
+        fn line(east: bool, length: f64) overlay.Leaving {
+            return overlay.leaving(.{ 0, 0 }, .{ if (east) length else -length, 0 }, null, tol.zone);
+        }
+    };
+    const v: Vec2 = .{ 0, 0 };
+    // A straight continuation
+    try testing.expectEqual(overlay.Turn.along_opposite, overlay.orderAbout(v, Leaves.line(true, 70), Leaves.line(false, 50)));
+    for ([_]f64{ 1e3, 1e5, 1e6, 4.9e6 }) |r| {
+        // An S of two arcs turns nowhere: opposite as far as they go
+        try testing.expectEqual(overlay.Turn.along_opposite, overlay.orderAbout(v, Leaves.arc(r, true, true), Leaves.arc(r, false, false)));
+        // Both bending up, the west one is under a half turn counter-clockwise of the east
+        // one; both down, over it; and a line against either alike
+        try testing.expectEqual(overlay.Turn.ccw, overlay.orderAbout(v, Leaves.arc(r, true, true), Leaves.arc(r, false, true)));
+        try testing.expectEqual(overlay.Turn.cw, overlay.orderAbout(v, Leaves.arc(r, true, false), Leaves.arc(r, false, false)));
+        try testing.expectEqual(overlay.Turn.ccw, overlay.orderAbout(v, Leaves.line(true, 70), Leaves.arc(r, false, true)));
+        try testing.expectEqual(overlay.Turn.cw, overlay.orderAbout(v, Leaves.line(true, 70), Leaves.arc(r, false, false)));
+        // A line as far as which the arc stays within the zone of it (0.6 of it) says no side
+        const near = @sqrt(1.2 * r * tol.zone);
+        try testing.expectEqual(overlay.Turn.along_opposite, overlay.orderAbout(v, Leaves.line(true, near), Leaves.arc(r, false, true)));
+        try testing.expectEqual(overlay.Turn.along_opposite, overlay.orderAbout(v, Leaves.arc(r, false, true), Leaves.line(true, near)));
+        // All six about one vertex have one order, from the east line round
+        const ls = [_]overlay.Leaving{ Leaves.line(true, 70), Leaves.arc(r, false, false), Leaves.arc(r, true, true), Leaves.line(false, 50), Leaves.arc(r, true, false), Leaves.arc(r, false, true) };
+        var order: [ls.len]u32 = undefined;
+        try overlay.sortAbout(testing.allocator, v, &ls, &order);
+        try testing.expectEqual([ls.len]u32{ 0, 2, 5, 3, 1, 4 }, order);
+    }
+}
+
+/// A curve leaving (0, 0) along the x axis, east or west, rising by `bend·x²/2` to nothing
+/// of the second order: an arc of radius `1/|bend|`, or a line; its end at x = ±`reach`.
+const LhRising = struct {
+    bend: f64,
+    reach: f64,
+    east: bool,
+
+    fn end(self: LhRising) Vec2 {
+        const x = if (self.east) self.reach else -self.reach;
+        if (self.bend == 0) return .{ x, 0 };
+        const r = 1 / @abs(self.bend);
+        const rise = lhSagitta(r, self.reach);
+        return .{ x, if (self.bend > 0) rise else -rise };
+    }
+
+    /// Its arc from (0, 0), or to it where `back`, placed by `frame`; null for a line.
+    fn arc(self: LhRising, back: bool, frame: LhFrame) ?overlay.Arc {
+        if (self.bend == 0) return null;
+        const ccw = (self.bend > 0) == self.east;
+        return .{ .c = lhPlace(frame, .{ 0, 1 / self.bend }), .r = 1 / @abs(self.bend), .ccw = (ccw != back) != frame.mirrored };
+    }
+
+    /// The area under it, over the x axis, from (0, 0) as far as `reach`: the triangle to
+    /// its point there less the segment past that chord.
+    fn under(self: LhRising, reach: f64) f64 {
+        if (self.bend == 0) return 0;
+        const r = 1 / @abs(self.bend);
+        const area = reach * lhSagitta(r, reach) / 2 - r * r / 2 * curves.segmentTerm(std.math.asin(reach / r));
+        return if (self.bend > 0) area else -area;
+    }
+};
+
+/// The sheet over `west` and `east`, two curves leaving (0, 0), and under
+/// y = `LH_VERTEX_HEIGHT`, placed by `frame`.
+fn lhOver(west: LhRising, east: LhRising, frame: LhFrame, diag: *Diagnostics) !Body {
+    const v = lhPlace(frame, .{ 0, 0 });
+    const a = lhPlace(frame, east.end());
+    const b = lhPlace(frame, .{ east.end()[0], LH_VERTEX_HEIGHT });
+    const c = lhPlace(frame, .{ west.end()[0], LH_VERTEX_HEIGHT });
+    const d = lhPlace(frame, west.end());
+    const outline = [_]primitives.OutlineEdge{
+        .{ .a = v, .b = a, .arc = east.arc(false, frame) },
+        .{ .a = a, .b = b },
+        .{ .a = b, .b = c },
+        .{ .a = c, .b = d },
+        .{ .a = d, .b = v, .arc = west.arc(true, frame) },
+    };
+    return primitives.outlines(talloc.allocator(), tol, &.{&outline}, diag);
+}
+
+test "sketch booleans: two sheets on one short side, their longer curves leaving its end the opposite way one over the other, keep both operands in every turn and mirror (find lh)" {
+    // The short side's sample stands under the zone off both curves' lines, and one of the
+    // two is read as its chord: with a side for each pair there the three had an order no
+    // reading denied and that was false, and the union lost an operand (790.17 for 806.37)
+    talloc.begin();
+    defer talloc.end();
+    var failed: usize = 0;
+    for (LH_LONG_BENDS, LH_LONG_REACHES) |long_bend, long_reach| for (LH_MIDDLE_BENDS) |middle_bend| for (LH_MIDDLE_REACHES) |middle_reach| for (LH_SHORT_BENDS) |short_bend| for (LH_SHORT_REACHES) |short_reach| for ([_]bool{ false, true }) |mirrored| for (0..LH_VERTEX_TURNS) |k| {
+        const frame: LhFrame = .{ .turn = LH_VERTEX_TURN * @as(f64, @floatFromInt(k)), .mirrored = mirrored };
+        const long: LhRising = .{ .bend = long_bend, .reach = long_reach, .east = false };
+        const middle: LhRising = .{ .bend = middle_bend, .reach = middle_reach, .east = false };
+        const short: LhRising = .{ .bend = short_bend, .reach = short_reach, .east = true };
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var a = try lhOver(long, short, frame, &diag);
+        defer a.deinit();
+        var b = try lhOver(middle, short, frame, &diag);
+        defer b.deinit();
+        // The long curve is the higher as far as the middle one goes
+        const east = short_reach * LH_VERTEX_HEIGHT - short.under(short_reach);
+        const area_a = long_reach * LH_VERTEX_HEIGHT - long.under(long_reach) + east;
+        const area_b = middle_reach * LH_VERTEX_HEIGHT - middle.under(middle_reach) + east;
+        const both = middle_reach * LH_VERTEX_HEIGHT - long.under(middle_reach) + east;
+        const cases = [_]struct { op: boolean.Op, a: *const Body, b: *const Body, want: f64 }{
+            .{ .op = .@"union", .a = &a, .b = &b, .want = area_a + area_b - both },
+            .{ .op = .difference, .a = &a, .b = &b, .want = area_a - both },
+            .{ .op = .difference, .a = &b, .b = &a, .want = area_b - both },
+            .{ .op = .intersection, .a = &a, .b = &b, .want = both },
+        };
+        for (cases) |case| {
+            var made = boolean.boolean(talloc.allocator(), &.{ case.a, case.b }, case.op, .{}, &diag) catch |e| {
+                if (e == error.OutOfMemory) return e;
+                std.debug.print("{s} {any} {any} {any} {any}: {s} {s}\n", .{ @tagName(case.op), long, middle, short, frame, @errorName(e), @tagName(diag.first().?.code) });
+                failed += 1;
+                continue;
+            };
+            defer made.deinit();
+            const got = if (made.isEmpty()) 0 else try areaOf(&made);
+            // Curves within the zone of each other are one: the zone along what they share
+            const slack = tol.zone * (middle_reach + short_reach);
+            if (!try lhChecked(&made) or @abs(got - case.want) > slack) {
+                std.debug.print("{s} {any} {any} {any} {any}: {d} for {d}\n", .{ @tagName(case.op), long, middle, short, frame, got, case.want });
+                failed += 1;
+            }
+        }
+    };
+    try testing.expectEqual(0, failed);
+}
+
+test "order about a vertex: a curve leaving the opposite way of two others, over their line first and then under it, is opposite both, and the three are refused or in their true order (find lh)" {
+    // `c` bows up to the zone to one side of the line it leaves by and ends past the zone to
+    // the other; `a` and `b` leave the other way, `a` under `b` as far as they go, one read as
+    // its chord. Told by the first side past the zone alone, `c` parted from `a` on the one
+    // side and from `b` on the other, and the order was `a` past `b`
+    const Leaves = struct {
+        /// Leaving (0, 0) at `angle` off the x axis, bending by `bend` to the left
+        fn at(turn: f64, west: bool, angle: f64, bend: f64, length: f64) overlay.Leaving {
+            const way = turn + angle + if (west) @as(f64, std.math.pi) else 0;
+            if (bend == 0) return overlay.leaving(.{ 0, 0 }, .{ length * @cos(way), length * @sin(way) }, null, tol.zone);
+            const r = 1 / @abs(bend);
+            const left: f64 = if (bend > 0) 1 else -1;
+            const c: Vec2 = .{ -left * r * @sin(way), left * r * @cos(way) };
+            const chord = 2 * r * @sin(length / (2 * r));
+            const along = way + bend * length / 2;
+            return overlay.leaving(.{ 0, 0 }, .{ chord * @cos(along), chord * @sin(along) }, .{ .c = c, .r = r, .ccw = bend > 0 }, tol.zone);
+        }
+    };
+    const Triple = struct { c: [3]f64, a: [3]f64, b: [3]f64 };
+    const triples = [_]Triple{
+        .{ .c = .{ 4.422527767779575e-6, -1.1784295370886836e-6, 37.04484764315515 }, .a = .{ -1.4593752542225424e-6, 7.789336681110664e-8, 27.63681963162818 }, .b = .{ -1.1519991487595027e-6, 1.2530894669453826e-7, 28.140159271156204 } },
+        .{ .c = .{ -1.473679450677356e-4, 9.733336414044233e-4, 1.0134744973008114 }, .a = .{ 1.4132401760758092e-6, -1.2859151025904913e-4, 0.8350288312570847 }, .b = .{ 3.657137126549567e-5, -1.2608489667211437e-4, 0.7032130579196488 } },
+        .{ .c = .{ 1.8863522890619105e-3, -0.1263539478393857, 0.08141586405286932 }, .a = .{ -3.9111106068968475e-4, 0.028268852491346353, 0.05064889755079107 }, .b = .{ -3.5552317610496476e-4, 0.06359056932309412, 0.04260376243637702 } },
+    };
+    for (triples) |triple| for ([_]f64{ 1, -1 }) |mirror| for (0..LH_TURNS) |k| {
+        const turn = LH_STEP * @as(f64, @floatFromInt(k));
+        const c = Leaves.at(turn, false, mirror * triple.c[0], mirror * triple.c[1], triple.c[2]);
+        const a = Leaves.at(turn, true, mirror * triple.a[0], mirror * triple.a[1], triple.a[2]);
+        const b = Leaves.at(turn, true, mirror * triple.b[0], mirror * triple.b[1], triple.b[2]);
+        var order: [3]u32 = undefined;
+        overlay.sortAbout(testing.allocator, .{ 0, 0 }, &.{ c, a, b }, &order) catch |e| {
+            try testing.expectEqual(error.AtTolerance, e);
+            continue;
+        };
+        try testing.expectEqual(if (mirror > 0) [3]u32{ 0, 1, 2 } else .{ 0, 2, 1 }, order);
+    };
 }
 
 test "order about a vertex: a shallow arc leaves its chord on the side it bows to, either way round, wherever its bend is under its sample's rounding (find lh)" {
