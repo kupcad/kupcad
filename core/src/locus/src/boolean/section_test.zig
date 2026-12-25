@@ -3582,3 +3582,84 @@ test "slice: a torus's face with a hole in it, its bounds round the tube too, is
         try testing.expectEqual(diagnostics.Code.not_implemented, finding.code);
     }
 }
+
+/// The plates with a tooth `width` wide over their edge and a slot `gap` wide beside it, whose far
+/// corner, the origin, is beside the plane (`tangled`'s find): the widths, the tilts, and how the
+/// plan is turned about the corner.
+const SLOT_GAPS = [_]f64{ 6e-5, 2.5e-4, 5e-4 };
+const SLOT_TEETH = [_]f64{ 2e-4, 1e-2 };
+const SLOT_TILTS = [_]f64{ 0.01416, 0.02, 0.0526 };
+const SLOT_TWISTS = [_]f64{ 1.36, 1.62, 2.4, 3.19, 4.5 };
+
+test "slice: a plate with a slot narrower than the zone over its tilt, a corner of its mouth beside the plane, keeps the slot, in every frame (the audit of 2026-12-25)" {
+    // The corner on the plane lies as far from the plate's trace as the zone over its slope, past
+    // the slot's other wall, and the trace drawn through it filled the slot: a point of the
+    // outline 3.9e-4 from the solid
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (SLOT_GAPS) |gap| for (SLOT_TEETH) |width| {
+        const far = -gap - width;
+        const plan = [_]Vec2{ .{ -1, -1 }, .{ 1, -1 }, .{ 1, 0 }, .{ 0, 0 }, .{ 0, -0.6 }, .{ -gap, -0.6 }, .{ -gap, 0.3 }, .{ far, 0.3 }, .{ far, -0.6 }, .{ -1, -0.4 } };
+        const loops = [_][]const Vec2{&plan};
+        var sheet = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &loops, &diag);
+        defer sheet.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, LY_THICK }, .{}, &diag);
+        defer solid.deinit();
+        const plate: LyPlate = .{ .loops = &loops };
+        for (SLOT_TILTS) |tilt| for (SLOT_TWISTS) |twist| for (LY_BESIDE) |beside| {
+            errdefer std.debug.print("gap {d}, tooth {d}, tilt {d}, twist {d}, {d} zones past the plane\n", .{ gap, width, tilt, twist, beside });
+            const stand = Affine.rotate(vec.X3, tilt).compose(&Affine.rotate(vec.Z3, twist));
+            const h = -beside * tol.zone;
+            const want = plate.area(stand.inverse().?.vector(vec.Z3), h);
+            const slack = 8 * tol.zone / @sin(tilt) + 40 * LO_MOVED;
+            try lrFrames(&solid, stand, h, plate, want - slack, want + slack);
+        };
+    };
+}
+
+/// The plates with a row of teeth over a slot, their tips beside the plane, whose other wall the
+/// plate's trace crosses: how many teeth, how far apart, how far each is over the wall and how
+/// much farther than the one before, less than the zone.
+const ROW_TEETH = [_]usize{ 1, 2, 3, 6 };
+const ROW_STEPS = [_]f64{ 1e-4, 1e-3 };
+const ROW_GAP: f64 = 4e-4;
+const ROW_DRIFTS = [_]f64{ 0, 9e-6, -9e-6 };
+const ROW_WALL: f64 = 0.01;
+
+test "slice: a plate with a row of teeth beside a slot, each tip on the plane and within the zone of the line between its neighbours, keeps the slot, in every frame (the review of 2026-12-25)" {
+    // Each tip was asked for only against its two neighbours: a line that ran out to the row over
+    // 40 zones, along it and back, bent by less than the zone at each tip, and filled the slot
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (ROW_TEETH) |teeth| for (ROW_STEPS) |step| for (ROW_DRIFTS) |drift| {
+        var plan: std.ArrayList(Vec2) = .empty;
+        defer plan.deinit(talloc.allocator());
+        try plan.appendSlice(talloc.allocator(), &.{ .{ -1, -1 }, .{ 1, -1 }, .{ 1, 1 }, .{ -1, 1 }, .{ -1, 0.3 }, .{ -0.1, 0.3 } });
+        for (0..teeth) |k| {
+            // From the row's far end to the one beside where the wall goes under the plane
+            const i: f64 = @floatFromInt(teeth - 1 - k);
+            const x = -0.01 - i * step;
+            if (k > 0) try plan.append(talloc.allocator(), .{ x - step / 2, 1.5e-3 });
+            try plan.append(talloc.allocator(), .{ x, -ROW_WALL * x + ROW_GAP + i * drift });
+        }
+        try plan.appendSlice(talloc.allocator(), &.{ .{ 0.25, 0.3 }, .{ 0.25, -0.25 * ROW_WALL }, .{ -1, ROW_WALL } });
+        const loops = [_][]const Vec2{plan.items};
+        var sheet = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &loops, &diag);
+        defer sheet.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, LY_THICK }, .{}, &diag);
+        defer solid.deinit();
+        const plate: LyPlate = .{ .loops = &loops };
+        for ([_]f64{ SLOT_TILTS[0], -SLOT_TILTS[0] }) |tilt| for ([_]f64{ 0, 0.5 }) |over| {
+            errdefer std.debug.print("{d} teeth {d} apart, drifting {d}, tilt {d}, {d} zones over\n", .{ teeth, step, drift, tilt, over });
+            const stand = Affine.rotate(vec.X3, tilt);
+            const h = std.math.sign(tilt) * over * tol.zone;
+            const want = plate.area(stand.inverse().?.vector(vec.Z3), h);
+            const slack = 8 * tol.zone / @sin(@abs(tilt)) + 40 * LO_MOVED;
+            try lrFrames(&solid, stand, h, plate, want - slack, want + slack);
+        };
+    };
+}

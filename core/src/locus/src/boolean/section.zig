@@ -1308,6 +1308,7 @@ const Section = struct {
             // Not as many starts as ends, the trace is refused (`chain`)
             .line => if (openAt(self.traced.items) != 0) return false else 0,
         };
+        if (before) |first| if (self.tangled(along, first)) return true;
         // The height the trace runs at, its marks' mean
         var level: f64 = 0;
         for (self.traced.items) |m| level += self.plane.height(m.p) / @as(f64, @floatFromInt(self.traced.items.len));
@@ -1321,6 +1322,50 @@ const Section = struct {
                 };
                 if (outside) return true;
             }
+        }
+        return false;
+    }
+
+    /// Whether the trace through `traced`'s marks is no trace of the face: a stretch longer than
+    /// the zone run twice or backwards, `first` the times it is before the first mark, or a line
+    /// that bends by more than the zone from one piece on into the next (`bends`). A corner on the plane
+    /// lies up to the zone over the face's slope from where the plane cuts the face beside it,
+    /// 7e-4 just past the angular tolerance: past the other wall of a slot as narrow, its mark
+    /// comes in the wrong order, and where the face only touches the plane at it, both its edges
+    /// over the plane, the line ran aside to it. A slot 5e-4 wide was filled so, a point of it
+    /// 3.9e-4 from the solid (the audit of 2026-12-25).
+    fn tangled(self: *const Section, along: Along, first: i32) bool {
+        const marks = self.traced.items;
+        for (marks, 0..) |m, i| {
+            const times = first + m.open;
+            if (times == 0) continue;
+            const long = switch (along) {
+                .round => |r| gapBefore(marks, i) * r.along.r,
+                .line => if (i > 0) m.s - marks[i - 1].s else 0,
+            };
+            if (times != 1 and long > self.tol.zone) return true;
+        }
+        return along == .line and self.bends();
+    }
+
+    /// Whether the line through `traced`'s marks, where one piece ends at the place the next starts,
+    /// leaves the straight line between the two ends of such a run by more than the zone. Asked of
+    /// each mark against its two neighbours alone, a run that went out to a row of teeth 50 zones
+    /// aside, along their tips and back bent by less than the zone at each of them.
+    fn bends(self: *const Section) bool {
+        const marks = self.traced.items;
+        var i: usize = 1;
+        while (i < marks.len) : (i += 1) {
+            if (marks[i].open == 0) continue;
+            const from = marks[i - 1].p;
+            var end = i + 1;
+            while (end < marks.len and (marks[end].open != 0 or vec.distance(marks[end].p, marks[end - 1].p) == 0)) end += 1;
+            const way = vec.normalized(vec.sub(marks[end - 1].p, from)) orelse vec.ZERO3;
+            for (marks[i .. end - 1]) |m| {
+                const off = vec.sub(m.p, from);
+                if (vec.length(vec.addScaled(off, way, -vec.dot(off, way))) > self.tol.zone) return true;
+            }
+            i = end - 1;
         }
         return false;
     }

@@ -1719,7 +1719,12 @@ flowchart LR
   (`exactly`, `straightTrace`). Drawn, the trace bounded what no solid holds: a ball's wedge of
   radius 40 sliced 1.1 zones over its lowest point, a corner on the plane, had the whole circle
   through that corner, 2e-2 past its flat side (find lr); a plate tilted 0.0145 rad, a
-  notch's tip 0.9 zones over the plane, was sliced straight over the tip (find ly).
+  notch's tip 0.9 zones over the plane, was sliced straight over the tip (find ly). So it is where
+  the marks themselves are no trace (`tangled`): a stretch run twice or backwards, or a line
+  through pieces that meet end to end farther than the zone from the straight one between the first's
+  start and the last's end (`bends`). A corner on the plane lies
+  up to the zone over the slope from the face's trace, past the other wall of a slot as
+  narrow, and the slot was filled: 5e-4 wide on a plate tilted 0.0145 rad (the audit of 2026-12-25).
   An edge's stretch, seen from over the plane, is drawn straight where it bends by no more than
   the zone, and an arc of a circle leaning, an ellipse from there, as the arc through its ends
   and its middle where the ellipse stays within half a zone of that all along (`seenArc`);
