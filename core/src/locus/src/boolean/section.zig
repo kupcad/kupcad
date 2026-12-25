@@ -415,7 +415,7 @@ const Section = struct {
         // The face's size in its surface's own frame, the same however the body is turned
         // (`surface_surface.ownExtent`), else its box's in the world's axes
         const extent = surface_surface.ownExtent(surface, body.face(f).uv_box) orelse vec.distance(box.min, box.max);
-        const traced = surface_surface.planeSurface(self.plane, surface, near, extent, self.tol, self.diag) catch |e| return self.refused(e, f);
+        const traced = surface_surface.planeSurface(self.plane, surface, .{ .near = near, .extent = extent, .scale = self.scale }, self.tol, self.diag) catch |e| return self.refused(e, f);
         if (!sides.above) return;
         if (!sides.below) return self.risingEdges(f);
         return self.crossing(f, &traced, if (surface == .torus) .{ .c = surface.torus.frame.origin, .r = surface.torus.major } else null);

@@ -1734,8 +1734,9 @@ beside a vertex already on the face makes no new vertex there either. It grows t
 tolerance to cover the crossing instead, by up to 1e4 times or to 0.1 (`UpdateVertex`), where
 Locus's tolerance is the body's and the strip is the zone's.
 
-Refused: a vertex, a turn or a sphere's highest point at the zone to rounding (`at_tolerance`,
-D27); a planar face crossing the plane parallel to it within the angular tolerance, by its
+Refused: a vertex, a turn or a sphere's highest point at the zone to rounding, or a round
+face's axis tilted from the plane or its normal by the zone over the face to rounding
+(`at_tolerance`, D27); a planar face crossing the plane parallel to it within the angular tolerance, by its
 vertices and its arcs' turns (`steepEnough`, find ea and the audit of curved edges), and a
 cylinder lying in the plane within the zone over its length and crossing it past its crown at
 one end only, its two lines with a start and no end each (`unbalanced`; the audit of 2026-12-06,

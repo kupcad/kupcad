@@ -22,12 +22,14 @@ const diagnostics = @import("../diagnostics.zig");
 const Diagnostics = diagnostics.Diagnostics;
 const Body = @import("../topology/body.zig").Body;
 const check = @import("../topology/check.zig");
+const canonical = @import("../geometry/canonical.zig");
 const primitives = @import("../construct/primitives.zig");
 const sweep = @import("../construct/sweep.zig");
 const transform = @import("../construct/transform.zig");
 const test_bodies = @import("../construct/test_bodies.zig");
 const hull = @import("../construct/hull.zig");
 const section = @import("section.zig");
+const surface_surface = @import("../intersect/surface_surface.zig");
 const pipeline = @import("pipeline.zig");
 const helpers = @import("pipeline_test.zig");
 const degeneracy = @import("degeneracy_test.zig");
@@ -1881,6 +1883,42 @@ test "slice: a lying cylinder tilted within the zone over its length has the sam
             };
         };
     }
+}
+
+test "slice: a face's axis tilted by the zone over the face, from the plane or its normal, to rounding, is refused, and past the band cut or not, alike in every frame (find lq)" {
+    // Compared with the zone alone, a tilt at it was within it or past it by how the frame's sines
+    // rounded: a cylinder was cut in lines in one frame and in an ellipse, refused
+    // `not_implemented`, in another
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var cylinder = try primitives.cylinder(talloc.allocator(), tol, TILT_RADIUS, TILT_LENGTH, false, &diag);
+    defer cylinder.deinit();
+    var cone = try primitives.cone(talloc.allocator(), tol, TILT_RADIUS, 1, TILT_LENGTH, false, &diag);
+    defer cone.deinit();
+    var torus = try primitives.torus(talloc.allocator(), tol, TILT_LENGTH, TILT_RADIUS, &diag);
+    defer torus.deinit();
+    const Case = struct { solid: *const Body, z: f64, lying: bool = false };
+    for ([_]Case{
+        .{ .solid = &cylinder, .z = 0.5 * TILT_LENGTH },
+        .{ .solid = &cylinder, .z = 0.5 * TILT_RADIUS, .lying = true },
+        .{ .solid = &cone, .z = 0.5 * TILT_LENGTH },
+        .{ .solid = &torus, .z = 0.5 * TILT_RADIUS },
+    }, 0..) |case, which| for ([_]f64{ -3, 0, 3 }) |share| for (TILT_TURNS) |turn| for ([_]bool{ false, true }) |mirror| {
+        errdefer std.debug.print("case {d}, {d} bands past the zone, turned {d}, mirrored {}\n", .{ which, share, turn, mirror });
+        // The round faces are halves alike, one size in their surface's own frame
+        var extent: f64 = 0;
+        for (case.solid.faces.items) |f| extent = @max(extent, surface_surface.ownExtent(case.solid.geometry.surface(f.surface), f.uv_box) orelse 0);
+        const angle = (tol.zone + share * canonical.roundingAt(extent)) / extent;
+        const stand = Affine.rotate(vec.X3, if (case.lying) angle + PI / 2.0 else angle);
+        const move = if (mirror) Affine.rotate(vec.Z3, turn).compose(&Affine.mirror(vec.Y3)) else Affine.rotate(vec.Z3, turn);
+        var moved = try turned(case.solid, move.compose(&stand));
+        defer moved.deinit();
+        const got = try tiltOutcome(&moved, case.z);
+        const want: ?diagnostics.Code = if (share < 0) null else if (share > 0) .not_implemented else .at_tolerance;
+        try testing.expectEqual(want, got.code);
+    };
 }
 
 /// A slice's outcome: the section's area, or the code it was refused with.
