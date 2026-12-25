@@ -1144,7 +1144,7 @@ Arcs in the 2D overlay are where the exact tier is thinnest (an arc–arc or lin
 intersection is irrational). Arc endpoints and intersection points are constructed,
 welded and then treated as exact vertices; the order of half-edges about a vertex is
 decided by one predicate between two curves alone, the exact `orient2d` on
-points sampled a hundred zones along each (`orderAbout`: counter-clockwise, clockwise, or
+points sampled up to a hundred zones along each (`orderAbout`: counter-clockwise, clockwise, or
 along one line the same way or the opposite ways), and the curves are sorted by it
 cyclically (`sortAbout`, CGAL's `Is_between_cw_2` as a sort): a reference curve splits
 the others into those counter-clockwise of it, those leaving the opposite way to an eighth
@@ -1154,14 +1154,17 @@ put curves in halves their pairwise order did not, and each fix taught it one mo
 (ga, hy, the audit of 2026-12-06's D1 and D2, jf); the audit of 2026-12-14 (D1-1, O1-a)
 replaced it, and 17 of 20,000 random stars of lines and arcs leaving a vertex nearly along
 one line were ordered otherwise in some frame turned by 24ths or mirrored. Any reference
-gives the same cyclic order where the predicate is consistent, and the first whose order
+sorts true readings to the one true order (they are sides of points about one circle, and
+the sort compares no two near a half turn apart), and the first whose order
 holds is taken: from every curve, the
 others along the list run counter-clockwise of it first and clockwise of it after. That is
 checked from each curve, and where it fails no cyclic order holds every pair's reading
 (curves within the zone of each other near the vertex, read apart farther along by one
 pair and not another), so the order taken would be the input's: refused `AtTolerance`
-(D27), as the welder refuses points no one vertex holds. The same stars give one order in
-every frame and from every first curve, or are refused in every frame (68 of the 20,000 then;
+(D27), as the welder refuses points no one vertex holds. The check refuses contradictions
+and proves nothing more: two orders or more pass it at 2 to 6 sound vertices in a hundred
+(lines at 0, 60 and 210 degrees), so what is taken is right by the readings and the sort.
+The same stars give one order in every frame and from every first curve, or are refused in every frame (68 of the 20,000 then;
 `overlay_test.zig`). An arc is read on its stored circle throughout (D26): its samples
 lie on it from the angle of the vertex about it, as the cuts, the side of an end
 (`endSide`) and the tangents (`turnAt`) read it; sampled on the circle through its welded
@@ -1221,16 +1224,28 @@ so under its sample's rounding its bend tells the wrong side, and a cap of radiu
 more, a few zones high, was ordered inside out about its ends and swallowed a box beside
 it in a union (find lh, 2026-12-24); read straight on from the rest of a longer side its
 chord lies on, it left the side's end with no one order, refused. Two curves are
-read at one distance from the vertex, a hundred zones or as far as the nearer goes where
-that is less: two leaving one way cross nowhere but at the vertex (a crossing is a
+read at one distance from the vertex, a hundred zones, or as far as the nearer goes or an
+arc's radius where that is less: two leaving one way cross nowhere but at the vertex (a crossing is a
 vertex), so they stand the same way round on every circle about it that both reach, and
 nothing between two samples can turn them. Read each at its own first sample, an arc was
 read past the end of a line 59 zones long, where it had bent under the line's direction,
-and the union of two sheets came back empty (find ls, 2026-12-25). A piece read as its
+and the union of two sheets came back empty (find ls, 2026-12-25). The side of any other
+pair changes with that distance, a tight arc turning up to a quarter turn within a hundred
+zones: every pair about a vertex is therefore parted, into those leaving one way, the
+opposite ways or across, at one distance they all reach, where the curves are points about
+one circle and their sides one order's, and only two leaving one way there are told
+farther along (`readingOf`; each pair told at its own distance, two orders held every
+reading and the union of two sheets was empty, find lz, 2026-12-25). An arc past a half
+turn is asked by its circle's far side, the farthest it goes; where that is within the zone
+of the other the samples' side is taken, and the vertex is refused only where the other is
+read as its chord and its circle says the other side. Farther along is nearer than twice
+the last distance where either curve's direction would turn more than an eighth turn, so
+that two an eighth turn apart are three eighths apart at most at the next, never past a
+half turn. A piece read as its
 chord has parted from another only by more than its circle may stray from the chord, and
 the side of an end is taken against that circle. Two leaving the opposite ways, to an
 eighth turn, have no such order, and the side between them binds nothing: the cyclic order
-is held to every other pair's side, which one order alone satisfies (`sortAbout`). (While
+is held to every other pair's side (`sortAbout`). (While
 the sides near a half turn were held too, a false one among three was not seen, three
 definite sides always being some cyclic order, and a union lost an operand, find lh's
 second review; a side taken only where no nearer sample was told the other refused triples
