@@ -39,11 +39,18 @@ pub const Smooth = struct {
     pub const Span = struct { from: f64, to: f64, start: types.VertexIndex, end: types.VertexIndex };
 
     pub fn init(allocator: std.mem.Allocator, b: *const Body) Error!Smooth {
+        return without(allocator, b, null);
+    }
+
+    /// The smooth vertices of a body read without the edges `seams` marks, one flag an edge:
+    /// its flagged seams (null), or every edge a reader takes for none (`boolean/section.zig`,
+    /// whose faces are joined across them).
+    pub fn without(allocator: std.mem.Allocator, b: *const Body, seams: ?[]const bool) Error!Smooth {
         // Only an arc makes a vertex smooth: a body with none (a box, a polyhedron, a
         // boolean of planar solids) pays nothing for the tables (the bench's box ×1000 ran
         // 5-10% slower for them, every check of a solid building three, 2026-12-10)
-        for (b.edges.items) |e| {
-            if (isArc(e)) break;
+        for (b.edges.items, 0..) |e, i| {
+            if (isArc(e, isSeam(b, seams, i))) break;
         } else return .{ .arriving = &.{}, .leaving = &.{} };
         work.add(.smooth_steps, b.edges.items.len);
         const n = b.vertices.items.len;
@@ -57,10 +64,11 @@ pub const Smooth = struct {
         @memset(leaving, NONE);
         @memset(count, 0);
         for (b.edges.items, 0..) |e, i| {
-            if (e.flags.tombstone or e.flags.seam) continue;
+            const seam = isSeam(b, seams, i);
+            if (e.flags.tombstone or seam) continue;
             count[@backingInt(e.start)] += 1;
             count[@backingInt(e.end)] += 1;
-            if (!isArc(e)) continue;
+            if (!isArc(e, seam)) continue;
             arriving[@backingInt(e.end)] = @intCast(i);
             leaving[@backingInt(e.start)] = @intCast(i);
         }
@@ -95,8 +103,12 @@ pub const Smooth = struct {
 
     /// Whether edge `e` is an arc between two vertices that may join another at a smooth
     /// vertex: a live circle edge, not a seam, a point or a whole circle.
-    fn isArc(e: types.Edge) bool {
-        return !e.flags.tombstone and !e.flags.seam and !e.flags.degenerate and e.curve.kind == .circle and e.start != e.end;
+    fn isArc(e: types.Edge, seam: bool) bool {
+        return !e.flags.tombstone and !seam and !e.flags.degenerate and e.curve.kind == .circle and e.start != e.end;
+    }
+
+    fn isSeam(b: *const Body, seams: ?[]const bool, i: usize) bool {
+        return if (seams) |list| list[i] else b.edges.items[i].flags.seam;
     }
 
     /// The span of the run of edges across smooth vertices circle edge `i` is a piece of,

@@ -3350,3 +3350,235 @@ test "slice: a ball cut flat with a dimple or a dome, the rim turning beside the
         };
     };
 }
+
+/// The whole solids sliced beside a crown with a seam close by (find ma): their crown's radius,
+/// how far the plane is under the crown, in zones, and how far over the plane the seam is, on
+/// either side of the crown.
+const MA_RADII = [_]f64{ 0.7, 30 };
+const MA_PLANES = [_]f64{ 0.9, 1.01, 1.6, 4 };
+const MA_SEAMS = [_]f64{ -3, -0.95, 0.3, 0.99, 1.05 };
+const MA_LENGTH: f64 = 10;
+/// The ring's own radius, in its tube's, and the part turned of the one that ends.
+const MA_RING: f64 = 3;
+const MA_PART: f64 = 1.3;
+/// How much a slice's area may be off, over the crown's radius squared: its rounding over the
+/// slope, `√(zone / r)` at the least.
+const MA_SLACK: f64 = 1e-6;
+
+/// The width a plane `over` zones under the crown of a circle of radius `r` cuts from it.
+fn maWidth(r: f64, over: f64) f64 {
+    const deep = over * tol.zone;
+    return if (over <= 1) 0 else 2 * @sqrt(deep * (2 * r - deep));
+}
+
+/// The slice of `solid`, placed by `stand`, at `height`, turned, mirrored, from under and far
+/// out: made, of area `want` within `slack`, in each.
+fn maFrames(solid: *const Body, stand: Affine, height: f64, want: f64, slack: f64) !void {
+    for (0..4) |k| {
+        errdefer std.debug.print("frame {d}\n", .{k});
+        const under = k % 2 == 1;
+        var place = placement(k, k >= 2, LK_MOVES[k / 3]).compose(&stand);
+        if (under) place = Affine.mirror(vec.Z3).compose(&place);
+        const z = if (under) -height else height;
+        var moved = try turned(solid, place);
+        defer moved.deinit();
+        errdefer std.debug.print("ended {any}, wanted {e}\n", .{ tiltOutcome(&moved, z), want });
+        var cut = try sliced(&moved, z);
+        defer cut.deinit();
+        try testing.expectApproxEqAbs(want, if (cut.isEmpty()) 0 else try areaOf(&cut), slack);
+    }
+}
+
+test "slice: a whole cylinder, tube, ball or ring beside its crown is the one area wherever its seam is, in every frame (find ma)" {
+    // A seam's end within the zone of the plane was a corner on it, the crossing where the slice
+    // ended: a lying cylinder of radius 1 sliced 1.01 zones under its crown, its seam 0.99 over
+    // the plane, was 5.05e-3 wide for 8.94e-3, a ball lost all but 0.01 of its circle and a
+    // tube's bore as much. A seam decides nothing (D7)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (MA_RADII) |r| {
+        const slack = MA_SLACK * r * r * @max(1, 1 / r);
+        var rod = try primitives.cylinder(talloc.allocator(), tol, r, MA_LENGTH, false, &diag);
+        defer rod.deinit();
+        var ball = try primitives.sphere(talloc.allocator(), tol, r, &diag);
+        defer ball.deinit();
+        const outline = [_]primitives.OutlineEdge{
+            .{ .a = .{ 2 * r, 0 }, .b = .{ -2 * r, 0 }, .arc = .{ .c = .{ 0, 0 }, .r = 2 * r, .ccw = true } },
+            .{ .a = .{ -2 * r, 0 }, .b = .{ 2 * r, 0 }, .arc = .{ .c = .{ 0, 0 }, .r = 2 * r, .ccw = true } },
+        };
+        const bore = [_]primitives.OutlineEdge{
+            .{ .a = .{ r, 0 }, .b = .{ -r, 0 }, .arc = .{ .c = .{ 0, 0 }, .r = r, .ccw = false } },
+            .{ .a = .{ -r, 0 }, .b = .{ r, 0 }, .arc = .{ .c = .{ 0, 0 }, .r = r, .ccw = false } },
+        };
+        var annulus = try primitives.outlines(talloc.allocator(), tol, &.{ &outline, &bore }, &diag);
+        defer annulus.deinit();
+        var tube = try sweep.extrude(talloc.allocator(), &annulus, .{ 0, 0, MA_LENGTH }, .{}, &diag);
+        defer tube.deinit();
+        var disc = try primitives.circle(talloc.allocator(), tol, r, &diag);
+        defer disc.deinit();
+        for (MA_PLANES) |over| for (MA_SEAMS) |seam| for ([_]f64{ -1, 1 }) |way| {
+            errdefer std.debug.print("radius {d}, the plane {d} zones under the crown, the seam {d} over it on side {d}\n", .{ r, over, seam, way });
+            if (seam > over) continue;
+            const h = r - over * tol.zone;
+            const width = maWidth(r, over);
+            // The seam's angle from the crown, and from +x, where the primitives have it
+            const beside = way * std.math.acos(1 - (over - seam) * tol.zone / r);
+            const lying = Affine.rotate(vec.X3, PI / 2.0).compose(&Affine.rotate(vec.Z3, PI / 2.0 + beside));
+            {
+                errdefer std.debug.print("a cylinder\n", .{});
+                try maFrames(&rod, lying, h, MA_LENGTH * width, slack * MA_LENGTH);
+                errdefer std.debug.print("a tube, at its bore's crown\n", .{});
+                try maFrames(&tube, lying, h, MA_LENGTH * (2 * @sqrt((2 * r - h) * (2 * r + h)) - width), slack * MA_LENGTH);
+            }
+            // The ball's crown beside its pole, and beside its seam's meridian
+            for ([_]Affine{ Affine.rotate(vec.X3, beside), Affine.rotate(vec.X3, beside).compose(&Affine.rotate(vec.Y3, 0.5 - PI / 2.0)) }) |stand| {
+                errdefer std.debug.print("a ball\n", .{});
+                try maFrames(&ball, stand, h, PI * width * width / 4, slack);
+            }
+            // The ring's crown a circle beside the one its profile's seam sweeps
+            var placed = try turned(&disc, Affine.translate(.{ MA_RING * r, 0, 0 }).compose(&Affine.rotate(vec.Z3, PI / 2.0 + beside)));
+            defer placed.deinit();
+            for ([_]f64{ 2 * PI, MA_PART }) |part| {
+                errdefer std.debug.print("a ring turned {d}\n", .{part});
+                var ring = try sweep.revolve(talloc.allocator(), &placed, vec.ZERO3, vec.Y3, part, .{}, &diag);
+                defer ring.deinit();
+                try maFrames(&ring, Affine.rotate(vec.X3, PI / 2.0), h, part * MA_RING * r * width, slack * MA_RING);
+            }
+        };
+    }
+}
+
+/// The balls and lens- and apple-shaped solids turned whole from an arc that ends on the axis: how
+/// far the arc's centre is off the axis, a hair of rounding among them, where the arc is split
+/// (null: not), by its angle about its centre, and the heights they are sliced at, in radii.
+const POLE_OFFS = [_]f64{ -0.5, 0.5, -0.02, 0, 1e-16, -1e-16, 1e-13, -1e-13, 1e-9, -1e-9 };
+const POLE_SPLITS = [_]?f64{ null, 0, 0.4 };
+const POLE_RADII = [_]f64{ 1, 30 };
+const POLE_HEIGHTS = [_]f64{ -0.7, -0.3, 0, 0.3, 0.7 };
+
+test "slice: a solid turned whole from an arc that ends on the axis, its centre on it, off it or a hair off it, is cut in its disc or ring, in every frame (the review of 2026-12-25)" {
+    // The pole of a lens's or an apple's tube has no circle about the axis and was taken for an
+    // end of a part turned, so neither circle was in the patch; and a ball whose faces end 1e-13
+    // short of its pole held no highest point. Each slice was empty, with nothing said
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (POLE_RADII) |r| for (POLE_OFFS) |share| for (POLE_SPLITS) |split| {
+        // A hair off the axis is one, whatever the size
+        const off = if (@abs(share) < 1e-3) share else share * r;
+        // A half disc of one arc about the axis is no solid of `revolve`'s yet (find mh)
+        if (split == null and @abs(share) < 1e-3) continue;
+        errdefer std.debug.print("radius {d}, the centre {e} off the axis, split at {any}\n", .{ r, off, split });
+        const end = @sqrt((r - off) * (r + off));
+        const arc: primitives.OutlineArc = .{ .c = .{ off, 0 }, .r = r, .ccw = true };
+        const wall: primitives.OutlineEdge = .{ .a = .{ 0, end }, .b = .{ 0, -end } };
+        const at = if (split) |t| Vec2{ off + r * @cos(t), r * @sin(t) } else vec.ZERO2;
+        const two = [_]primitives.OutlineEdge{ .{ .a = .{ 0, -end }, .b = at, .arc = arc }, .{ .a = at, .b = .{ 0, end }, .arc = arc }, wall };
+        const one = [_]primitives.OutlineEdge{ .{ .a = .{ 0, -end }, .b = .{ 0, end }, .arc = arc }, wall };
+        const outline: []const primitives.OutlineEdge = if (split == null) &one else &two;
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &.{outline}, &diag);
+        defer sheet.deinit();
+        var solid = try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, 2 * PI, .{}, &diag);
+        defer solid.deinit();
+        for (POLE_HEIGHTS) |height| {
+            errdefer std.debug.print("at {d} radii\n", .{height});
+            const h = height * r;
+            const half = @sqrt((r - h) * (r + h));
+            const inner = @max(0, off - half);
+            const want = if (off + half <= 0) 0 else PI * ((off + half) * (off + half) - inner * inner);
+            try maFrames(&solid, Affine.rotate(vec.X3, PI / 2.0), h, want, 1e-6 * r * r);
+        }
+    };
+}
+
+/// The balls stood on the circle their profile's split sweeps: where the arc's centre is off the
+/// axis, by rounding, where round the circle the crown is, and how far past the circle, both of
+/// them roundings.
+const CROWN_OFFS = [_]f64{ 0, 1e-16, -1e-16, 1e-13 };
+const CROWN_SPINS = 5;
+const CROWN_PAST = [_]f64{ 0, 1.1e-16, -1.1e-16, 3e-16, -3e-16 };
+
+test "slice: a ball stood with its highest point on a seam between two faces, by rounding past the ends of both, is cut in its disc, in every frame (the review of 2026-12-25)" {
+    // In the loops of neither face the point was not the patch's, and with no bound of it over
+    // the plane the slice was empty
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (POLE_RADII) |r| for (CROWN_OFFS) |off| {
+        const end = @sqrt((r - off) * (r + off));
+        const at = Vec2{ off + r, 0 };
+        const arc: primitives.OutlineArc = .{ .c = .{ off, 0 }, .r = r, .ccw = true };
+        const outline = [_]primitives.OutlineEdge{ .{ .a = .{ 0, -end }, .b = at, .arc = arc }, .{ .a = at, .b = .{ 0, end }, .arc = arc }, .{ .a = .{ 0, end }, .b = .{ 0, -end } } };
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+        defer sheet.deinit();
+        var ball = try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, 2 * PI, .{}, &diag);
+        defer ball.deinit();
+        for (0..CROWN_SPINS) |k| for (CROWN_PAST) |past| {
+            const spin = @as(f64, @floatFromInt(k)) * 2 * PI / CROWN_SPINS;
+            errdefer std.debug.print("radius {d}, the centre {e} off the axis, the crown {d} round and {e} past the seam\n", .{ r, off, spin, past });
+            const stand = Affine.rotate(vec.X3, past).compose(&Affine.rotate(vec.Y3, spin));
+            try maFrames(&ball, stand, 0.6 * r, PI * 0.64 * r * r, 1e-6 * r * r);
+        };
+    };
+}
+
+/// The rings squared off over and outside their tube: their radii, how far they lean, in zones
+/// over the outer rim's radius, and how far under the rim's highest point the plane is, of the lean.
+const RIM_RINGS = [_]Vec2{ .{ 5, 1 }, .{ 3.07, 2.53 } };
+const RIM_LEANS = [_]f64{ 0, 0.05, 0.23, -0.23 };
+const RIM_UNDER = [_]f64{ 0, 1e-14, 1e-13, 3e-13, 1e-12, 1e-10 };
+
+test "slice: a ring's rim leaning within the zone, the plane through its highest point, runs round the hole and the outside once each, wherever the rim starts, in every frame (the review of 2026-12-25)" {
+    // The rim is one closed strand, whose start is no place of the solid's: the bump over the plane
+    // it started in was two, neither dropped, and the outer circle was drawn twice and the hole filled
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (RIM_RINGS) |radii| {
+        const major, const minor = radii;
+        const outline = [_]primitives.OutlineEdge{
+            .{ .a = .{ major, minor }, .b = .{ major + minor, 0 }, .arc = .{ .c = .{ major, 0 }, .r = minor, .ccw = true } },
+            .{ .a = .{ major + minor, 0 }, .b = .{ major + minor, minor } },
+            .{ .a = .{ major + minor, minor }, .b = .{ major, minor } },
+        };
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+        defer sheet.deinit();
+        var ring = try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, 2 * PI, .{}, &diag);
+        defer ring.deinit();
+        const far = major + minor;
+        for (RIM_LEANS) |zones| for (0..LO_WAYS) |way| for (RIM_UNDER) |under| {
+            errdefer std.debug.print("radii {any}, leaning {d} zones, way {d}, {e} of it under\n", .{ radii, zones, way, under });
+            const lean = zones * tol.zone;
+            const spin = Affine.rotate(vec.Y3, @as(f64, @floatFromInt(way)) * 2 * PI / LO_WAYS);
+            const stand = Affine.rotate(vec.X3, PI / 2.0).compose(&Affine.rotate(vec.Z3, lean / far)).compose(&spin);
+            const h = @abs(lean) * (1 - under);
+            try maFrames(&ring, stand, h, PI * 4 * major * minor, 40 * tol.zone * far);
+        };
+    }
+}
+
+test "slice: a torus's face with a hole in it, its bounds round the tube too, is refused, never left out" {
+    // No operation makes one before the curved booleans (M5): one of a ring's four faces given a
+    // torus of its own, a hair thinner, is a hole in the face the other three are
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var ring = try primitives.torus(talloc.allocator(), tol, 5, 1, &diag);
+    defer ring.deinit();
+    const faces = ring.faces.items;
+    var own = ring.geometry.surface(faces[0].surface).torus;
+    own.minor -= tol.approx / 100;
+    faces[0].surface = try ring.geometry.addTorus(ring.allocator, own);
+    try test_helpers.expectValid(&ring);
+    for ([_]f64{ -0.5, 0.5, -0.95, 0.95 }) |h| {
+        errdefer std.debug.print("at {d}\n", .{h});
+        const finding = try expectRefused(&ring, h, error.NotImplemented);
+        try testing.expectEqual(diagnostics.Code.not_implemented, finding.code);
+    }
+}

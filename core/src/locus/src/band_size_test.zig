@@ -548,9 +548,9 @@ test "band size: a crest a corner stands beside, as high as it to rounding, is o
     // the crest, read at its circle's, is not, and the crest is on its side (`cornerSide`).
     // Asked by an arc's turn alone, the slice was made with no seam near and refused with one on
     // the crest or 2e-5 beside it, and refused beside a crest the arc stopped short of. The
-    // plane over the zone past a highest or lowest crest gives nothing. A lowest crest within the
-    // zone is left out: the strip between a seam and the corner lies in the plane, a sliver of
-    // the section with a seam there and none without
+    // plane over the zone past a highest or lowest crest gives nothing. Nor does a lowest crest
+    // within the zone: the strip between a seam and the corner, in the plane, was a sliver of the
+    // section with a seam there and none without (find ma's audit)
     talloc.begin();
     defer talloc.end();
     const still: Frame = .{ .turn = 0, .mirrored = false, .far = false, .swapped = false };
@@ -571,7 +571,6 @@ test "band size: a crest a corner stands beside, as high as it to rounding, is o
             defer solid.deinit();
             for ([_]f64{ -0.6, 0.6 }) |share| for ([_]bool{ false, true }) |past| {
                 errdefer std.debug.print("corner {e} past the crest, {d} bands past the zone, turned {d}, up {d}, mirrored {}, the plane past the crest {}\n", .{ corner, share, turn, up, mirrored, past });
-                if (share < 0 and up < 0) continue;
                 const h = tol.zone + share * canonical.roundingAt(CREST_RADIUS);
                 const want = if (past or share < 0) "empty" else "made";
                 try testing.expectEqualStrings(want, try endedOf(section.slice(talloc.allocator(), &solid, if (past) up * h else -up * h, .{}, &diag), &diag));
