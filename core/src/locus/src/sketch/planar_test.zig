@@ -15,6 +15,7 @@ const Tolerance = @import("../tolerance.zig").Tolerance;
 const diagnostics = @import("../diagnostics.zig");
 const Diagnostics = diagnostics.Diagnostics;
 const primitives = @import("../construct/primitives.zig");
+const overlay = @import("overlay.zig");
 const Vec2 = vec.Vec2;
 const Outline = []const primitives.OutlineEdge;
 
@@ -78,6 +79,12 @@ const STALE_CUTS = [_]Case{
         },
     } },
 };
+/// Two vertices this far apart, each this far from a corner a line runs from to either, in
+/// zones: the zone and a hundredth, the second within the zone of the first's line.
+const SPREAD_ZONES: f64 = 1.01;
+const REACH_ZONES = [_]f64{ 2.02, 2.2, 3 };
+/// Where the two lines' outlines run on to from there, and back to the corner.
+const SPREAD_FAR = [2]Vec2{ .{ 1, -1 }, .{ 1, 1 } };
 
 /// `p` in frame `f`: a quarter turn, mirrored in x past the fourth, moved out past the
 /// eighth.
@@ -146,5 +153,29 @@ test "planar: a cut is where its vertex stands, a smooth vertex moved beside it 
     for (STALE_CUTS) |case| for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |reversed| {
         const made = try madeRight(case, f, reversed);
         if (f == 0 and !reversed) try testing.expectEqual(case.made, made);
+    };
+}
+
+test "planar: two lines from one corner to vertices as far from it, within the zone of each other's line, are cut into each other in no pass, in every frame and order (the overlay's audit of 2026-12-25)" {
+    // Each vertex cut the other's line, the cut line the first's again: refused
+    // `limit_exceeded`, as offsets by two zones about such a corner were
+    talloc.begin();
+    defer talloc.end();
+    for (REACH_ZONES) |reach| for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |swapped| {
+        errdefer std.debug.print("reach {d}, frame {d}, swapped {}\n", .{ reach, f, swapped });
+        const frame = Frame.of(f);
+        const half = SPREAD_ZONES / 2 / reach;
+        const along = reach * @sqrt(1 - half * half) * tol.zone;
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        for ([2]usize{ 0, 1 }) |turn| {
+            const k = if (swapped) 1 - turn else turn;
+            const side: f64 = if (k == 0) -1 else 1;
+            const near: Vec2 = .{ along, side * SPREAD_ZONES / 2 * tol.zone };
+            const ring = [_]Vec2{ .{ 0, 0 }, near, SPREAD_FAR[k] };
+            _ = try o.addInput();
+            for (ring, 0..) |p, i| try o.addEdge(frame.edge(.{ .a = p, .b = ring[(i + 1) % ring.len] }));
+        }
+        try o.run();
     };
 }

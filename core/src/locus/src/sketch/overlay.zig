@@ -2059,7 +2059,30 @@ pub const Overlay = struct {
                 if (!self.smooth_circles.contains(CircleAt.of(v, arc))) return;
             },
         }
-        if (try self.paramOn(g, self.point(v))) |t| try cuts.append(self.allocator, .{ .given = i, .t = t, .vertex = v });
+        const t = try self.paramOn(g, self.point(v)) orelse return;
+        if (g.arc == null and !self.between(g, v)) return;
+        try cuts.append(self.allocator, .{ .given = i, .t = t, .vertex = v });
+    }
+
+    /// Whether vertex `v` is nearer to each end of the given line than they are to each
+    /// other, by more than the rounding: what a vertex within the zone of a line must be to
+    /// cut it. Cut at one as far from an end as the other end is, the line is replaced by one
+    /// as long, which that other end is within the zone of in turn, and the passes cut the
+    /// two into each other for ever: two vertices 1.01 zones apart, both 2.2 zones from a
+    /// corner, were refused `limit_exceeded` by a round offset of 2.2 zones (the
+    /// overlay's audit, 2026-12-25). Nearer to both, every piece of a line is shorter than
+    /// it, and the cutting ends. A line's ends lie on it, so one left uncut beside such a
+    /// vertex still meets another edge only where they cross.
+    fn between(self: *const Overlay, g: Given, v: u32) bool {
+        const a = self.point(g.a);
+        const b = self.point(g.b);
+        const p = self.point(v);
+        const size = self.sizeAt(@max(magnitude2(a), magnitude2(b), magnitude2(p)));
+        const whole = vec.distance2(a, b);
+        for ([2]Vec2{ a, b }) |end| {
+            if (canonical.verdict(&.{canonical.Comparison.distance(vec.distance2(end, p), whole, size)}) != .same) return false;
+        }
+        return true;
     }
 
     /// The parameter of `p` along a given edge when `p` lies inside it within the zone (a

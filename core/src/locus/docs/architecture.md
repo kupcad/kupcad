@@ -1652,6 +1652,14 @@ at every vertex on it (`cutAt`, the one owner of cuts: an edge's end on another 
 crossing's vertex and a vertex another pair made are one question). The passes end once
 one changes nothing.
 
+They do end: a vertex cuts a line only when it is nearer to each of its ends than they
+are to each other, past the rounding (`between`), so a piece is always shorter than the
+line it is of. Two vertices as far from a corner as each other, each within the zone of
+the line from the corner to the other, cut the two lines into each other for ever, and
+offsets by two zones about such a corner were refused `limit_exceeded` (find jj's rings,
+shrunk by 2.1). A line's ends lie on it, so one left uncut there meets the other only at
+the corner.
+
 As built for plane sections (`boolean/section.zig`, KupCAD's `slice`, 2026-11-12, its outline
 closed by construction since find lk, 2026-12-24). The section is the solid just above the
 plane, as Manifold slices (a triangle counts when its lowest corner is at or below the height
