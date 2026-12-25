@@ -1175,7 +1175,12 @@ zone the circle says nothing of the way the piece leaves, while its far end, ano
 vertex, does. Whether it is within the zone of its chord is the lens merge's equality of
 two curves between the same ends (`oneToZone`, its one owner: bulges across the chord the
 zone apart at most, a major arc apart from every other curve, the zone apart to rounding
-`at_tolerance`). A piece at that rounding is read both ways, on its circle and as its chord,
+`at_tolerance`). An arc's bulge is its own shape's, between its ends' feet on its circle
+(`Overlay.bulge`, `r·(1 − cos(turn/2))`): half the welded ends' distance as the circle's chord is far
+off near a half turn (0.66 zones for 2.32, find mb, 2026-12-25), and the centre's distance to
+the welded chord counts the welding's move as the arc's bow. An arc bowing over the zone by it
+has its middle farther than the zone from its vertex, wherever the welding put that, so what is
+read on its circle is read past what the welding moved. A piece at that rounding is read both ways, on its circle and as its chord,
 and the vertex refused only where the two orders differ (`sortAbout`): refused outright,
 pieces whose bulge was within 0.4% of the zone 2e6 out failed the hull's family of finds
 ix to jb. Two pieces read as chords to one end, each within the zone of it, are a lens the
@@ -1249,7 +1254,9 @@ the last distance where either curve's direction would turn more than an eighth 
 that two an eighth turn apart are three eighths apart at most at the next, never past a
 half turn. A piece read as its
 chord has parted from another only by more than its circle may stray from the chord, and
-the side of an end is taken against that circle. Two leaving the opposite ways, to an
+the side of an end is taken against that circle: first of an end the other curve runs beside,
+its foot within the other's turn and no farther from the vertex than the other goes by more
+than the welding moved the two ends (`runsBeside`), then of the end nearer the vertex. Two leaving the opposite ways, to an
 eighth turn, have no such order, and the side between them binds nothing: the cyclic order
 is held to every other pair's side (`sortAbout`). (While
 the sides near a half turn were held too, a false one among three was not seen, three
@@ -1307,7 +1314,10 @@ segment's span or the arc's, or where the exact turns put a crossing. Two edges 
 one pair of vertices are one edge by their bulges over the chord within the zone alike, a
 pair at it to rounding refused where the edges merged hang on it (`withinZone`, by `oneToZone`, the equality a piece is read as its chord by too): by the
 plain comparison a square's top and a disc dipping the zone under it were one edge in
-place and a lens of 6e-8 3e5 out (the same audit). Every band the overlay takes is the rounding of the
+place and a lens of 6e-8 3e5 out (the same audit). Pieces merged are the arc of their
+mean bulge, and a line where that bows by no more than a circle of its radius rounds,
+wherever the sketch lies (`arcOfBulge`): two pieces a zone long that bow by nothing were an arc of radius 1e9, all
+measured against it rounding by nearly the zone (find mb's lenses). Every band the overlay takes is the rounding of the
 coordinates its points came from: a face flattened into its frame keeps its model
 coordinates' size (`Overlay.source_size`, `planar_faces.flatInto`, for the overlap rules'
 coplanar faces and the boolean's imprint), which its coordinates in the frame, small near

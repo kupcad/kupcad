@@ -2536,7 +2536,13 @@ pub const Overlay = struct {
     }
 
     /// The minor arc from `a` to `b` bowing `s` from its chord (positive to its left, as
-    /// `bulge`), null for none: a line.
+    /// `bulge`), null for a line: where it bows by nothing, or by no more than a circle of
+    /// its radius rounds, which the line is nearer to than any circle stored for it: by the
+    /// radius, not by where the circle lies, so the same wherever the sketch does. A
+    /// piece a zone long, its ends welded off its circle on its two sides, has them at one
+    /// place round it and bows by 1e-15 zones: the mean of two was a circle of radius 1e9, all
+    /// measured against it rounding by nearly the zone, and two sheets over one chord of 1.3,
+    /// their tops 3.3 zones apart, had no union (find mb's lenses).
     fn arcOfBulge(a: Vec2, b: Vec2, s: f64) ?Arc {
         if (s == 0) return null;
         const half = vec.distance2(a, b) / 2;
@@ -2544,7 +2550,8 @@ pub const Overlay = struct {
         const left = vec.perp2(vec.scale2(vec.sub2(b, a), 1 / (2 * half)));
         const mid = vec.lerp2(a, b, 0.5);
         // Bowing left, the centre is to the right and the arc runs clockwise about it
-        return .{ .c = vec.addScaled2(mid, left, if (s > 0) s - r else s + r), .r = r, .ccw = s < 0 };
+        const arc: Arc = .{ .c = vec.addScaled2(mid, left, if (s > 0) s - r else s + r), .r = r, .ccw = s < 0 };
+        return if (@abs(s) <= canonical.roundingAt(r)) null else arc;
     }
 
     /// The first member of `k`'s component: roots point at a smaller member.
@@ -2578,7 +2585,22 @@ pub const Overlay = struct {
 
     /// How far a line or a minor arc from `a` to `b` bows from its chord, positive to the
     /// chord's left: nothing for a line; null for a major arc (its centre on the side it
-    /// bows to).
+    /// bows to). An arc's is that of its own run, between its ends' feet on its circle:
+    /// `r·(1 − cos(turn/2))`, by the directions of the ends from the centre and by no angle.
+    /// The welding moves both ends off the circle, the chord with them, and that says nothing
+    /// of the arc's shape. Taken from half the welded ends' distance as though they lay on the
+    /// circle, `r − √(r² − half²)`, near a half turn it hung on the ends' last bit: radius 2.5
+    /// zones, a turn of 3.0, ends 0.8 zones inside, 0.66 zones for 2.32, and an arc of nearly
+    /// half a circle was read as its chord (find mb). Taken from the centre's distance to the
+    /// chord, the ends' own places come in: a shallow piece a zone or two long, its ends 0.98
+    /// zones inside, bowed over a zone and was read on its circle, whose middle was under a
+    /// zone from the vertex, where that circle's points say nothing of the way it leaves.
+    ///
+    /// An arc bowing over the zone by this measure has its middle farther than the zone from
+    /// its vertex, wherever the welding put that: `o` off the circle, it stands
+    /// `√(o² + 2·(r + o)·bow)` away, over `√(1 + (1 + o)²)` zones where `o` is over −1 zone,
+    /// and over `|o|` where it is not. So an arc read on its circle is always read past
+    /// what the welding moved.
     fn bulge(a: Vec2, b: Vec2, curve: ?Arc) ?f64 {
         const arc = curve orelse return 0;
         const side = predicates.orient2d(a, b, arc.c);
@@ -2587,8 +2609,14 @@ pub const Overlay = struct {
         // clockwise
         const minor = (side > 0) == arc.ccw;
         if (!minor) return null;
-        const half = vec.distance2(a, b) / 2;
-        const sagitta = arc.r - @sqrt(@max(arc.r * arc.r - half * half, 0));
+        const to_a = vec.sub2(a, arc.c);
+        const to_b = vec.sub2(b, arc.c);
+        const ray_a = vec.scale2(to_a, 1 / vec.length2(to_a));
+        const ray_b = vec.scale2(to_b, 1 / vec.length2(to_b));
+        // The sine and the cosine of half the turn
+        const sine = vec.distance2(ray_a, ray_b) / 2;
+        const cosine = vec.length2(vec.add2(ray_a, ray_b)) / 2;
+        const sagitta = arc.r * sine * sine / (1 + cosine);
         return if (side < 0) sagitta else -sagitta;
     }
 
@@ -3618,6 +3646,14 @@ fn consistentAbout(readings: []const Reading, order: []const u32) bool {
 /// 9015ab26, eb; Leo, 2026-11-27: the stored circle is the one notion of where a piece
 /// runs).
 ///
+/// An end the other curve runs beside is asked first (`runsBeside`): more than the zone off
+/// it there, it has the other on one side, whatever either does farther on. An end past
+/// where the other stops is held against a circle nothing runs along: of two arcs of 158 and
+/// 180 degrees, the inner half circle ended nearer the vertex, past the outer one's end and
+/// within the zone of its circle, and told nothing, while the outer's end, moved 0.98 zones
+/// out, stood 1.3 zones off the half circle (find mb). Where no such end tells, the
+/// shorter's does.
+///
 /// The shorter is the one whose end is nearer the vertex, as the samples are read, never
 /// the one of less length along itself: an arc 8.60 zones long and one read as its chord,
 /// 8.31, end 8.20 and 8.31 zones off, and the farther end, held against the nearer arc's
@@ -3632,12 +3668,37 @@ fn consistentAbout(readings: []const Reading, order: []const u32) bool {
 fn endSide(v: Vec2, x: Leaving, y: Leaving) ?f64 {
     // `x`'s end on the left of `y` puts `y` clockwise of `x`; `y`'s on the left of `x`,
     // counter-clockwise
-    const asked = nearerEnds(x, y);
-    const x_end = if (asked[0]) -sideOf(v, y, x.end) else 0;
-    const y_end = if (asked[1]) sideOf(v, x, y.end) else 0;
+    const x_side = -sideOf(v, y, x.end);
+    const y_side = sideOf(v, x, y.end);
+    return sideOfEnds(.{ runsBeside(v, y, x.end), runsBeside(v, x, y.end) }, x_side, y_side) orelse
+        sideOfEnds(nearerEnds(x, y), x_side, y_side);
+}
+
+/// The side the ends `asked` tell, null where they tell none or not the same (`endSide`).
+fn sideOfEnds(asked: [2]bool, x_side: f64, y_side: f64) ?f64 {
+    const x_end = if (asked[0]) x_side else 0;
+    const y_end = if (asked[1]) y_side else 0;
     if (x_end == 0 and y_end == 0) return null;
     if (x_end != 0 and y_end != 0 and x_end != y_end) return null;
     return if (x_end != 0) x_end else y_end;
+}
+
+/// Whether curve `c` leaving `v` runs beside `p`, the other's end: the foot of `p` on its
+/// circle within its turn, as the cuts ask (`onArcStrictly`), or on its line between its
+/// ends; and `p` no farther from `v` than `c` goes, by more than the welding moved the two
+/// ends, a zone each. As far as both go, they cross every circle about `v` and the side of one
+/// is their order; a zone or two past `c`'s end the other has not come round it, or the cuts
+/// had made that end a vertex of it. Past that it may have: a line 1.1 zones long had the far
+/// side of an arc of 1,075 zones beside it, 2,084 off, and was put on the arc's other side
+/// (find mb's stars). A curve past a half turn has come back past where it goes, and has no
+/// side there.
+fn runsBeside(v: Vec2, c: Leaving, p: Vec2) bool {
+    const welded = if (c.returns) 0 else 2 * c.zone;
+    if (vec.distance2(p, v) > c.goes + welded) return false;
+    if (c.circle) |arc| return onArcStrictly(v, c.last, arc, p);
+    const along = vec.sub2(c.last, v);
+    const foot = vec.dot2(vec.sub2(p, v), along);
+    return foot > 0 and foot < vec.dot2(along, along);
 }
 
 /// Whether the far side of an arc past a half turn, the shorter of the two (`endSide`), lies

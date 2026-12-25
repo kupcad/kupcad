@@ -1004,6 +1004,81 @@ test "order about a vertex: two pieces of one circle leaving it one way are told
     try testing.expectEqual(0, failed);
 }
 
+test "order about a vertex: an arc near half a circle, its ends welded inside it, is read on its circle, and a shallow one whose ends are is read as its chord (find mb)" {
+    const zone = tol.zone;
+    // By half its ends' distance, as though they lay on the circle, the first bows 0.66 zones
+    // for 2.32; by the centre's distance to the chord the last bows 1.11 for 0.03
+    const Case = struct { arc: Spoke, on_circle: bool };
+    const cases = [_]Case{
+        .{ .arc = .{ .angle = 0, .radius = 2.5 * zone, .along = 3, .off = -0.8 * zone, .end_off = -0.8 * zone }, .on_circle = true },
+        .{ .arc = .{ .angle = 0, .radius = 1.5 * zone, .along = 3.1, .off = -0.9 * zone, .end_off = 0.5 * zone }, .on_circle = true },
+        .{ .arc = .{ .angle = 0, .radius = 1.5 * zone, .along = 2, .off = 0.9 * zone, .end_off = 0.9 * zone }, .on_circle = false },
+        .{ .arc = .{ .angle = 0, .radius = 10 * zone, .along = 0.15, .off = -0.98 * zone, .end_off = -1.2 * zone }, .on_circle = false },
+    };
+    for (cases) |case| for ([_]bool{ false, true }) |mirrored| for (0..TURNS) |k| {
+        const l = case.arc.leaving(.{ .turn = TURN * @as(f64, @floatFromInt(k)), .mirrored = mirrored });
+        try testing.expectEqual(case.on_circle, l.stored != null);
+        // What is read on its circle is read past what the welding moved
+        if (case.on_circle) try testing.expect(l.reach > zone);
+    };
+}
+
+test "order about a vertex: arcs near half a circle, their ends off it, are in their one order with others beside them (find mb)" {
+    const zone = tol.zone;
+    const stars = [_][3]Spoke{
+        // A half circle's end 0.98 zones inside: read as its chord, a turn over straight on
+        // from a line it stood 140 degrees from
+        .{
+            .{ .angle = 1.630018, .radius = 2.01049 * zone, .along = 3.141529, .off = -0.98 * zone, .end_off = -0.0412 * zone },
+            .{ .angle = 2.431068, .radius = 1.23458 * zone, .along = 3.141508, .off = -0.7174 * zone, .end_off = 0.98 * zone },
+            .{ .angle = 5.418321, .along = 3730.752 * zone },
+        },
+        .{
+            .{ .angle = 3.198082, .radius = 1.39017 * zone, .along = 2.907753 },
+            .{ .angle = 3.010442, .radius = -0.96899 * zone, .along = 3.668079, .off = 0.98 * zone },
+            .{ .angle = 3.920856, .radius = 3.30959 * zone, .along = 1.990531, .off = -0.98 * zone, .end_off = -0.7142 * zone },
+        },
+        // The outer of two one way, of 158 degrees, its end moved out past the inner half
+        // circle's: that end is beside the half circle, whose own is past the arc's
+        .{
+            .{ .angle = 4.926952, .along = 1126.4318 * zone },
+            .{ .angle = 0.873505, .radius = -1.04222 * zone, .along = 3.141262 },
+            .{ .angle = 0.876578, .radius = -1.14365 * zone, .along = 2.760643, .end_off = 0.98 * zone },
+        },
+        // A shallow piece 1.6 zones long, its ends outside its circle, beside a long arc
+        .{
+            .{ .angle = 0.850259, .along = 50.422042 * zone },
+            .{ .angle = 1.264333, .radius = -102946.56416 * zone, .along = 3.312489, .off = -0.98 * zone, .end_off = -0.3324 * zone },
+            .{ .angle = 3.296061, .radius = -130.63865 * zone, .along = 0.011745, .off = 0.4907 * zone, .end_off = 0.9552 * zone },
+        },
+    };
+    try testing.expectEqual(0, listedWrong(&stars));
+}
+
+test "order about a vertex: the far side of an arc past a half turn, out of a short line's reach, tells nothing of the side it left the line on (find mb's stars)" {
+    const zone = tol.zone;
+    // The far sides stand 2,084, 1,014 and 1,611 zones off lines just over a zone long,
+    // their feet on them or behind the vertex
+    const stars = [_][3]Spoke{
+        .{
+            .{ .angle = 5.562892, .radius = -1075.49839 * zone, .along = 3.637985, .off = -0.98 * zone, .end_off = -0.98 * zone },
+            .{ .angle = 1.031082, .along = 1.100414 * zone },
+            .{ .angle = 3.142414, .radius = -0.92809 * zone, .along = 3.176642, .off = 0.3121 * zone, .end_off = 0.98 * zone },
+        },
+        .{
+            .{ .angle = 1.188889, .along = 359.66819 * zone },
+            .{ .angle = 2.375136, .radius = -506.38808 * zone, .along = 3.141711, .off = -0.98 * zone, .end_off = 0.7788 * zone },
+            .{ .angle = 4.19536, .along = 1.101878 * zone },
+        },
+        .{
+            .{ .angle = 3.646247, .along = 15.34985 * zone },
+            .{ .angle = 5.322762, .along = 1.230413 * zone },
+            .{ .angle = 0.735995, .radius = 1383.82734 * zone, .along = 5.041451, .off = -0.98 * zone, .end_off = 0.98 * zone },
+        },
+    };
+    try testing.expectEqual(0, listedWrong(&stars));
+}
+
 /// In how many frames about the origin `sortAbout` does not put `stars` in the order they
 /// are listed in.
 fn listedWrong(stars: []const [3]Spoke) usize {
@@ -1053,6 +1128,134 @@ test "sketch booleans: two sheets side by side about a vertex a tight arc leaves
 test "sketch booleans: two sheets side by side about a vertex two pieces of one welded circle leave keep both operands, in every turn, mirror and order (find mf)" {
     // A few frames refuse them, the shapes a zone or two in size
     try keepsBoth(&ONE_CIRCLE_STARS, &.{0}, 18);
+}
+
+/// A sheet over the chord from (-`half`, 0) to (`half`, 0), a box under it and its top an
+/// arc bowing `bow` over it, the arc's two ends moved off its circle by `off`, east first.
+const Capped = struct {
+    half: f64,
+    bow: f64,
+    off: [2]f64,
+
+    fn radius(self: Capped) f64 {
+        return (self.half * self.half + self.bow * self.bow) / (2 * self.bow);
+    }
+
+    /// The area over the chord.
+    fn cap(self: Capped) f64 {
+        return self.radius() * self.radius() / 2 * curves.segmentTerm(4 * std.math.atan(self.bow / self.half));
+    }
+
+    fn sheet(self: Capped, frame: Frame, diag: *Diagnostics) !Body {
+        const r = self.radius();
+        const c: Vec2 = .{ 0, self.bow - r };
+        const out: Vec2 = .{ self.half / r, (r - self.bow) / r };
+        const east = frame.place(.{ self.half + self.off[0] * out[0], self.off[0] * out[1] });
+        const west = frame.place(.{ -self.half - self.off[1] * out[0], self.off[1] * out[1] });
+        const d = frame.place(.{ -self.half, -2 * self.half });
+        const e = frame.place(.{ self.half, -2 * self.half });
+        return primitives.outlines(talloc.allocator(), tol, &.{&.{
+            .{ .a = east, .b = west, .arc = .{ .c = frame.place(c), .r = r, .ccw = !frame.mirrored } },
+            .{ .a = west, .b = d },
+            .{ .a = d, .b = e },
+            .{ .a = e, .b = east },
+        }}, diag);
+    }
+};
+
+test "sketch booleans: two sheets over one chord, their tops' arcs over the least feature apart and their ends off their circles, are two arcs in every turn, mirror and order (find mb)" {
+    talloc.begin();
+    defer talloc.end();
+    // In zones: half the chord, the higher top's bow, how far under it the lower's is, and
+    // the ends' places off the two circles
+    const Lens = struct { half: f64, bow: f64, apart: f64, high: [2]f64, low: [2]f64 };
+    const lenses = [_]Lens{
+        // Near half a circle: read as one arc, by half their ends' distance
+        .{ .half = 1362.7, .bow = 1361.7, .apart = 2.7942, .high = .{ 0.04, -0.676 }, .low = .{ -0.511, -0.654 } },
+        .{ .half = 4340.5, .bow = 4339.4, .apart = 3.4973, .high = .{ -0.534, -0.583 }, .low = .{ -0.062, -0.313 } },
+        .{ .half = 8060.9, .bow = 8048.2, .apart = 2.3199, .high = .{ -0.208, -0.465 }, .low = .{ -0.222, -0.082 } },
+        .{ .half = 38807, .bow = 38797.5, .apart = 3.2871, .high = .{ 0.234, -0.564 }, .low = .{ -0.64, -0.103 } },
+        // Their ends a zone apart along the arcs' own radius, joined by two pieces that bow
+        // by nothing: merged into an arc of radius 1e9, and refused
+        .{ .half = 64235.2, .bow = 48183.1, .apart = 3.2758, .high = .{ -0.607, -0.683 }, .low = .{ 0.517, 0.399 } },
+        .{ .half = 57529.8, .bow = 55300.6, .apart = 3.733, .high = .{ 0.568, -0.657 }, .low = .{ 0.566, 0.512 } },
+        .{ .half = 79695.7, .bow = 70930.9, .apart = 2.8881, .high = .{ -0.572, -0.677 }, .low = .{ -0.39, 0.584 } },
+        .{ .half = 8350.4, .bow = 8158.9, .apart = 3.3179, .high = .{ -0.581, -0.611 }, .low = .{ -0.134, 0.608 } },
+    };
+    var failed: usize = 0;
+    for (lenses, 0..) |lens, which| for ([_]bool{ false, true }) |mirrored| for (0..TURNS) |k| {
+        const frame: Frame = .{ .turn = TURN * @as(f64, @floatFromInt(k)), .mirrored = mirrored };
+        const zone = tol.zone;
+        const high: Capped = .{ .half = lens.half * zone, .bow = lens.bow * zone, .off = .{ lens.high[0] * zone, lens.high[1] * zone } };
+        const low: Capped = .{ .half = high.half, .bow = (lens.bow - lens.apart) * zone, .off = .{ lens.low[0] * zone, lens.low[1] * zone } };
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var a = try high.sheet(frame, &diag);
+        defer a.deinit();
+        var b = try low.sheet(frame, &diag);
+        defer b.deinit();
+        const box = 4 * high.half * high.half;
+        const cases = [_]struct { op: boolean.Op, a: *const Body, b: *const Body, want: f64 }{
+            .{ .op = .@"union", .a = &a, .b = &b, .want = box + high.cap() },
+            .{ .op = .@"union", .a = &b, .b = &a, .want = box + high.cap() },
+            .{ .op = .difference, .a = &a, .b = &b, .want = high.cap() - low.cap() },
+            .{ .op = .difference, .a = &b, .b = &a, .want = 0 },
+            .{ .op = .intersection, .a = &a, .b = &b, .want = box + low.cap() },
+        };
+        for (cases) |case| {
+            var made = boolean.boolean(talloc.allocator(), &.{ case.a, case.b }, case.op, .{}, &diag) catch |e| {
+                if (e == error.OutOfMemory) return e;
+                // The lens alone may have an edge a zone long at its ends
+                if (case.op != .difference or diag.first().?.code != .edge_too_short) {
+                    failed += 1;
+                    std.debug.print("{d} {s} {any}: {s} {s}\n", .{ which, @tagName(case.op), frame, @errorName(e), @tagName(diag.first().?.code) });
+                }
+                diag.clear();
+                continue;
+            };
+            defer made.deinit();
+            const got = if (made.isEmpty()) 0 else try areaOf(&made);
+            var report = try check.run(talloc.allocator(), &made, .global);
+            defer report.deinit(talloc.allocator());
+            // The ends' move along the arcs and the sides, half the narrowest lens
+            const slack = 2 * zone * high.half;
+            if (!report.ok() or @abs(got - case.want) > slack) {
+                failed += 1;
+                std.debug.print("{d} {s} {any}: {e} for {e}\n", .{ which, @tagName(case.op), frame, got, case.want });
+            }
+        }
+    };
+    try testing.expectEqual(0, failed);
+}
+
+test "sketch booleans: two shallow arcs over one chord merge into an arc wherever the sketch lies, and two that bow by less than their circle rounds into a line (find mb)" {
+    // The bows of the two over a chord a hundred zones long, and whether their mean is an arc
+    const Case = struct { bows: [2]f64, arc: bool };
+    const cases = [_]Case{
+        .{ .bows = .{ 1e-9, 2e-9 }, .arc = true },
+        .{ .bows = .{ 1e-12, 2e-12 }, .arc = false },
+    };
+    const half = 50 * tol.zone;
+    for (cases) |case| for ([_]Vec2{ .{ 0, 0 }, .{ 3e5, -1.1e5 } }) |at| {
+        const frame: Frame = .{ .at = at };
+        const a = frame.place(.{ half, 0 });
+        const b = frame.place(.{ -half, 0 });
+        const c = frame.place(.{ 0, -half });
+        var o = overlay.Overlay.init(testing.allocator, tol);
+        defer o.deinit();
+        for (case.bows) |bow| {
+            const r = (half * half + bow * bow) / (2 * bow);
+            _ = try o.addInput();
+            try o.addEdge(.{ .a = a, .b = b, .arc = .{ .c = frame.place(.{ 0, bow - r }), .r = r, .ccw = true } });
+            try o.addEdge(.{ .a = b, .b = c });
+            try o.addEdge(.{ .a = c, .b = a });
+        }
+        try o.run();
+        try testing.expectEqual(3, o.edges.items.len);
+        var arcs: usize = 0;
+        for (o.edges.items) |e| arcs += @intFromBool(e.arc != null);
+        try testing.expectEqual(@as(usize, @intFromBool(case.arc)), arcs);
+    };
 }
 
 /// The sheets of each star counter-clockwise from each of its spokes `ats`, and from the
