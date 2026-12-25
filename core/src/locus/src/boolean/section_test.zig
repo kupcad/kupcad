@@ -6,7 +6,8 @@
 //! areas integrate to their volumes; two parts; a tab two zones wide, its end face a
 //! side face no point of which is past the zone; a capped ball beside its rim's vertex; balls
 //! cut flat just over their lowest point, a corner or the flat side's rim beside the plane; plates
-//! and lying cylinders with a notch, a step or a hole beside the plane; cones
+//! and lying cylinders with a notch, a step or a hole beside the plane, and a round rim of a
+//! dimple or a dome; cones
 //! and tori tilted within the zone; and the refusals (a tilted cylinder's
 //! ellipse, a free-form face, a sheet, a height that is not a number). Every section is
 //! checked.
@@ -3233,5 +3234,79 @@ test "slice: a block under a lying cylinder, a step or a slot cut into it with a
             const most = roof.area(height - (1 + lean) * tol.zone);
             try lrFrames(&solid, stand, height, roof, least - 20 * LO_MOVED, most + 20 * LO_MOVED);
         }
+    };
+}
+
+/// The balls cut flat with a dimple in the flat side, or a dome on it: the rim's radii, how deep
+/// the dimple is, in rims, the tilts of the flat side, the first just past the angular tolerance,
+/// and the profile's outer radius, in rims.
+const LY_RIMS = [_]f64{ 0.02, 1, 30 };
+const LY_DEEP: f64 = 0.3;
+const LY_RIM_TILTS = [_]f64{ 0.01416, 0.1, 1 };
+const LY_OUTER: f64 = 1.5;
+
+const LyDimple = struct {
+    /// The ball's radius and its flat side's height; the small ball's centre's and radius.
+    r: f64,
+    cap: f64,
+    y: f64,
+    small: f64,
+    dome: bool,
+
+    fn of(rim: f64, dome: bool) LyDimple {
+        const deep = LY_DEEP * rim;
+        const cap = 2.5 * deep;
+        const small = (rim * rim + deep * deep) / (2 * deep);
+        return .{ .r = std.math.hypot(LY_OUTER * rim, cap), .cap = cap, .y = if (dome) cap + deep - small else cap - deep + small, .small = small, .dome = dome };
+    }
+
+    /// How far outside the solid's surface `p` is, inside it negative. The dome's ball counts
+    /// from half its height under the flat side, inside the other there: the two overlap.
+    fn off(self: LyDimple, p: Vec3) f64 {
+        const ball = @max(vec.length(p) - self.r, p[1] - self.cap);
+        const other = vec.length(.{ p[0], p[1] - self.y, p[2] }) - self.small;
+        if (!self.dome) return @max(ball, -other);
+        return @min(ball, @max(other, self.cap - (self.y + self.small - self.cap) / 2 - p[1]));
+    }
+
+    /// The area of its section at `h` over the ball's centre, `n` its axis there.
+    fn area(self: LyDimple, n: Vec3, h: f64) f64 {
+        const at = h - n[2] * self.y;
+        const inner = if (self.dome) loArea(self.small, self.y - self.cap, vec.neg(n), at) else -loArea(self.small, self.cap - self.y, n, at);
+        return loArea(self.r, self.cap, n, h) + inner;
+    }
+};
+
+test "slice: a ball cut flat with a dimple or a dome, the rim turning beside the plane, is cut along the rim there, whatever its size and tilt, in every frame (find ly)" {
+    // The rim's stretch within the zone of the plane is an ellipse seen from over the plane, and
+    // was refused `not_implemented` where it bends by more than the zone; it is an arc to
+    // under half a zone (`Section.seenArc`)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (LY_RIMS) |rim| for ([_]bool{ false, true }) |dome| {
+        const shape: LyDimple = .of(rim, dome);
+        const tip = Vec2{ 0, if (dome) shape.y + shape.small else shape.y - shape.small };
+        const outline = [_]primitives.OutlineEdge{
+            .{ .a = .{ 0, -shape.r }, .b = .{ LY_OUTER * rim, shape.cap }, .arc = .{ .c = .{ 0, 0 }, .r = shape.r, .ccw = true } },
+            .{ .a = .{ LY_OUTER * rim, shape.cap }, .b = .{ rim, shape.cap } },
+            .{ .a = .{ rim, shape.cap }, .b = tip, .arc = .{ .c = .{ 0, shape.y }, .r = shape.small, .ccw = dome } },
+            .{ .a = tip, .b = .{ 0, -shape.r } },
+        };
+        var half = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+        defer half.deinit();
+        var solid = try sweep.revolve(talloc.allocator(), &half, vec.ZERO3, vec.Y3, 2 * PI, .{}, &diag);
+        defer solid.deinit();
+        for (LY_RIM_TILTS) |tilt| for ([_]f64{ -1, 1 }) |way| for (LY_BESIDE) |beside| {
+            errdefer std.debug.print("rim {d}, dome {}, tilt {d}, way {d}, {d} zones past the plane\n", .{ rim, dome, tilt, way, beside });
+            const stand = Affine.rotate(vec.X3, PI / 2.0 - tilt).compose(&Affine.rotate(vec.Y3, 0.4));
+            const h = shape.cap * @cos(tilt) + way * rim * @sin(tilt) - beside * tol.zone;
+            const n = stand.vector(vec.Y3);
+            const want = shape.area(n, h);
+            // The flat side's trace by the zone, over the slope, and the outline by a crossing's move
+            const slack = 4 * LY_OUTER * rim * tol.zone / @sin(tilt) + 20 * rim * LO_MOVED;
+            try lrFrames(&solid, stand, h, shape, want - slack, want + slack);
+        };
     };
 }

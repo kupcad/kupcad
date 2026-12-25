@@ -1702,8 +1702,10 @@ flowchart LR
   radius 40 sliced 1.1 zones over its lowest point, a corner on the plane, had the whole circle
   through that corner, 2e-2 past its flat side (find lr); a plate tilted 0.0145 rad, a
   notch's tip 0.9 zones over the plane, was sliced straight over the tip (find ly).
-  Refused where the edge's stretch, seen from over the plane, is neither straight nor an arc
-  (`not_implemented`: a flat side nearly level). OCCT asks the same of a section edge's piece,
+  An edge's stretch, seen from over the plane, is drawn straight where it bends by no more than
+  the zone, and an arc of a circle leaning, an ellipse from there, as the arc through its ends
+  and its middle where the ellipse stays within half a zone of that all along (`seenArc`);
+  else it is refused, `not_implemented`. OCCT asks the same of a section edge's piece,
   a point of it in both faces, before it keeps it (`IntTools_Context::IsValidBlockForFaces`).
 - **A surface of revolution leaning within the zone** is cut exactly in a circle that is not
   about its axis: its centre is moved the way the plane leans by the lean over the surface's
