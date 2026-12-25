@@ -1154,14 +1154,17 @@ put curves in halves their pairwise order did not, and each fix taught it one mo
 (ga, hy, the audit of 2026-12-06's D1 and D2, jf); the audit of 2026-12-14 (D1-1, O1-a)
 replaced it, and 17 of 20,000 random stars of lines and arcs leaving a vertex nearly along
 one line were ordered otherwise in some frame turned by 24ths or mirrored. Any reference
-gives the same cyclic order where the predicate is consistent, and the first whose order
+sorts true readings to the one true order (they are sides of points about one circle, and
+the sort compares no two near a half turn apart), and the first whose order
 holds is taken: from every curve, the
 others along the list run counter-clockwise of it first and clockwise of it after. That is
 checked from each curve, and where it fails no cyclic order holds every pair's reading
 (curves within the zone of each other near the vertex, read apart farther along by one
 pair and not another), so the order taken would be the input's: refused `AtTolerance`
-(D27), as the welder refuses points no one vertex holds. The same stars give one order in
-every frame and from every first curve, or are refused in every frame (68 of the 20,000 then;
+(D27), as the welder refuses points no one vertex holds. The check refuses contradictions
+and proves nothing more: two orders or more pass it at 2 to 6 sound vertices in a hundred
+(lines at 0, 60 and 210 degrees), so what is taken is right by the readings and the sort.
+The same stars give one order in every frame and from every first curve, or are refused in every frame (68 of the 20,000 then;
 `overlay_test.zig`). An arc is read on its stored circle throughout (D26): its samples
 lie on it from the angle of the vertex about it, as the cuts, the side of an end
 (`endSide`) and the tangents (`turnAt`) read it; sampled on the circle through its welded
@@ -1242,7 +1245,7 @@ half turn. A piece read as its
 chord has parted from another only by more than its circle may stray from the chord, and
 the side of an end is taken against that circle. Two leaving the opposite ways, to an
 eighth turn, have no such order, and the side between them binds nothing: the cyclic order
-is held to every other pair's side, which one order alone satisfies (`sortAbout`). (While
+is held to every other pair's side (`sortAbout`). (While
 the sides near a half turn were held too, a false one among three was not seen, three
 definite sides always being some cyclic order, and a union lost an operand, find lh's
 second review; a side taken only where no nearer sample was told the other refused triples

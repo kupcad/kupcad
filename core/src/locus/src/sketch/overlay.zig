@@ -3395,28 +3395,34 @@ fn turnOf(side: f64) Turn {
 /// order. The list starts at `r`, the first curve whose order holds, and every reader of it
 /// reads it cyclically.
 ///
-/// The side of a pair leaving the opposite ways, near a half turn apart, may be told
-/// wrong (`orderAbout`), and is held to nothing. Every other side is the order the two have
-/// all along, and the order is held to each: read from every curve, the others along the
-/// list run counter-clockwise of it first and then clockwise of it, those opposite it past
-/// any within an eighth turn of it on the one side and before any on the other. Take a
-/// curve and the one truly next after it, less than three eighths of a turn on: a third
-/// listed between them would be clockwise of the first and counter-clockwise of the
-/// second told from the second, or opposite the first and before one near it, both
-/// refused, unless it leaves opposite both of them; then its two sides are not both near a
-/// half turn, and the side that is not places it. So a false side changes no order that is
-/// taken. (Sides near a half turn were held to the others' while a false one among three was
-/// not seen, three definite sides always being some cyclic order: a union lost an operand,
-/// find lh's second review; a side was then taken only where no nearer sample was told the
-/// other, which left one triple in 1.5 million falsely ordered, the samples of two pairs
-/// not being at the same distances, and refused a few that have an order, find ls. The
-/// parts are an eighth turn wide of a right angle on purpose: two arcs' angle differs
-/// between the distances two pairs are told at, and parted at a quarter turn, a square
-/// join's sides and an arc between them had no order in some frames, refused.) Where the check
-/// fails no cyclic order holds every pair's reading (curves within the zone of each other,
-/// read apart by one pair and not by another), so which order the
-/// map took would be the reference's, the input's order: refused `AtTolerance` (D27), as
-/// the welder refuses points no one vertex holds (`NotOnePoint`).
+/// That the order is the true one rests on the readings and the sort, not on the check
+/// after it. The readings are the sides of points about one circle (`readingOf`): from a
+/// reference, those of one part are less than a half turn apart, and so ordered by the
+/// side between them; of two in different parts, the one in the later part is the further
+/// round, where neither is opposite the reference or they are opposite each other, and
+/// where one is and they are not, the side between them says the same. So any reference
+/// sorts true readings to the one true order. The side of a pair leaving the opposite ways,
+/// near a half turn apart, changes with the distance and orders nothing: two such are parted
+/// by the reference, never compared. (Sides near a half turn were held to the others' while
+/// a false one among three was not seen, three definite sides always being some cyclic
+/// order: a union lost an operand, find lh's second review; a side was then taken only where
+/// no nearer sample was told the other, which left one triple in 1.5 million falsely
+/// ordered, the samples of two pairs not being at the same distances, and refused a few
+/// that have an order, find ls. The parts are an eighth turn wide of a right angle on
+/// purpose: a square join's sides stand at one, and were in one part or another by the
+/// frame.)
+///
+/// The check (`consistentAbout`) refuses readings no cyclic order holds: curves within the
+/// zone of each other, read apart by one pair and not by another, whose order would be the
+/// reference's, the input's. Refused `AtTolerance` (D27), as the welder refuses points no
+/// one vertex holds (`NotOnePoint`). It does not single out the true order: two orders or
+/// more hold every reading of 2 to 6 random stars in a hundred (of lines at 0, 60 and 210
+/// degrees both, the third opposite the other two and the one side told true in any order
+/// of three), so refusing those would refuse sound vertices, and an order that passes is
+/// no proof of the readings (find lz's two passed it). One case is left where a reading
+/// may be untrue: a piece read as its chord stands off its circle's point by what it
+/// strays (`Leaving.strays`), which may turn its side about a vertex where a curve goes
+/// under three zones from it.
 ///
 /// A piece whose bulge from its chord is the zone to rounding (`Leaving.at_tolerance`) is
 /// read both ways, on its circle and as its chord: the vertex is refused `AtTolerance`
@@ -3460,9 +3466,9 @@ fn sortRead(allocator: std.mem.Allocator, v: Vec2, ls: []const Leaving, order: [
             readings[j * n + i] = reading.reversed();
         }
     }
-    // From the first reference whose order holds every reading: the one order there is,
-    // whichever it is read from (parts told at other distances can cross about one curve
-    // and not about another)
+    // From the first reference whose order holds every reading. True readings sort to the
+    // true order from any; those a pair told farther along breaks may hold about one curve
+    // and not about another
     for (0..n) |r| {
         const about: About = .{ .readings = readings, .n = n, .r = r };
         if (!about.sortable()) continue;
@@ -3518,7 +3524,8 @@ pub const About = struct {
 /// Whether the cyclic order `order` holds every pair's reading: from each curve, along the
 /// list, none counter-clockwise of it after one clockwise, and none opposite it before one
 /// within an eighth turn counter-clockwise or after one within an eighth turn clockwise;
-/// curves alike to it (`along_same`) anywhere.
+/// curves alike to it (`along_same`) anywhere. Every true order passes, and others may
+/// (`sortAbout`).
 fn consistentAbout(readings: []const Reading, order: []const u32) bool {
     const n = order.len;
     for (0..n) |a| {
@@ -4545,7 +4552,11 @@ fn nearer(hit: Hit, b: Hit, y: f64, zone: f64, source_size: f64) bool {
 /// they share both ends, the end nearer the ray. Null when they share no vertex the order
 /// knows (a slot), or leave it as one curve: the lean and the bend decide. The overlay's
 /// lists are cyclic, with no east to start from (`sortAbout`), so the two are read by the
-/// predicate itself, between the two alone, as the sort read them.
+/// predicate itself, between the two alone and at their own distance. The sort read them at
+/// the least distance of every curve about the vertex, which a hit does not hold; two
+/// leaving one way there are told alike at both, and the side of two across each other may
+/// differ only between arcs of a few zones in radius, which turn that much between the two
+/// distances (`readingOf`).
 ///
 /// An arc's piece up from its lowest point on the ray shares its arc's end past that point
 /// too (`Hit.past`), as the arc's other piece there does: left to its own ends, the piece
