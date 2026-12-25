@@ -595,7 +595,9 @@ const Section = struct {
     /// or by the distance of a trace: a sliver's bottom 1e-6 rad off the plane, its back edge
     /// under it and its front and a hole's floor on it, has no piece (find it).
     ///
-    /// Its box only prunes, `PRUNE_ZONES` from the plane.
+    /// Its box only prunes, `PRUNE_ZONES` from the plane. Its trace is asked for only where it
+    /// crosses, but on a surface whose extremes the bounds do not tell (`planeSurface` refuses
+    /// it): a cone across the plane, only touching it, has no trace to refuse.
     fn face(self: *Section, f: types.FaceIndex) Error!void {
         const body = self.body;
         var box = geometry.Box3.empty;
@@ -610,15 +612,20 @@ const Section = struct {
         var extent: f64 = 0;
         for (self.faces.items) |g| extent = @max(extent, surface_surface.ownExtent(surface, body.face(g).uv_box) orelse vec.distance(box.min, box.max));
         const region: surface_surface.Region = .{ .near = vec.scale(vec.add(box.min, box.max), 0.5), .extent = extent, .scale = self.scale };
-        const traced: ?surface_surface.Trace = if (surface == .plane) null else surface_surface.planeSurface(self.plane, surface, region, self.tol, self.diag) catch |e| return self.refused(e, f);
+        var traced: ?surface_surface.Trace = null;
         switch (surface) {
             .plane => try self.steepEnough(f, sides),
             .sphere => |sphere| try self.sphereSides(sphere, &sides),
-            .torus => |torus| try self.tubeSides(torus, &sides),
-            .cylinder, .cone, .extrusion, .revolution, .nurbs => {},
+            .cylinder, .cone => {},
+            .torus => |torus| {
+                traced = surface_surface.planeSurface(self.plane, surface, region, self.tol, self.diag) catch |e| return self.refused(e, f);
+                try self.tubeSides(torus, &sides);
+            },
+            .extrusion, .revolution, .nurbs => traced = surface_surface.planeSurface(self.plane, surface, region, self.tol, self.diag) catch |e| return self.refused(e, f),
         }
         if (!sides.above) return;
         if (!sides.below) return self.risingEdges();
+        if (surface != .plane and traced == null) traced = surface_surface.planeSurface(self.plane, surface, region, self.tol, self.diag) catch |e| return self.refused(e, f);
         return self.crossing(f, if (traced) |*t| t else null, if (surface == .torus) surface.torus else null);
     }
 

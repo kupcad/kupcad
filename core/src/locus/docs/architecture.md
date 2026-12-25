@@ -1762,7 +1762,10 @@ vertices and its arcs' turns (`steepEnough`, find ea and the audit of curved edg
 cylinder lying in the plane within the zone over its length and crossing it past its crown at
 one end only, its two lines with a start and no end each (`unbalanced`; the audit of 2026-12-06,
 C2), both `below_feature_size`; a trace that is an ellipse, which has no sketch edge, naming
-the face. The traces come in closed form from `surface_surface.planeSurface` (a cylinder in a
+the face. A trace is asked for only of a patch that crosses the plane, so a cone touching it
+across its axis is none to refuse; a torus's is asked first, its highest points known only along
+its axis. The traces come in closed form from
+`surface_surface.planeSurface` (a cylinder in a
 circle, two lines or an ellipse, a cone along its axis, a sphere and a torus along its axis in
 circles, a torus's inner one however small, C10), which says what is parallel at the face's
 size in its surface's own frame (`ownExtent`, the same however the body is turned) and leaves

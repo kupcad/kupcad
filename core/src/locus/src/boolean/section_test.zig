@@ -3663,3 +3663,36 @@ test "slice: a plate with a row of teeth beside a slot, each tip on the plane an
         };
     };
 }
+
+/// The cones a plane only touches: their radii at the bottom and the top, how they are tipped from
+/// upright, past where the zone lets a plane cut one along its axis, and how far past their
+/// highest point the plane is, in zones.
+const TOUCH_CONES = [_][2]f64{ .{ 2, 0 }, .{ 2, 0.7 }, .{ 0.7, 2 } };
+const TOUCH_HEIGHT: f64 = 3;
+const TOUCH_TIPS = [_]f64{ 0.02, 0.3, 1, PI / 2.0, 2.5 };
+const TOUCH_PLANES = [_]f64{ -0.9, 0, 0.9, 1.5 };
+
+test "slice: a cone the plane touches or passes within the zone of has no section, whichever way it is tipped, in every frame (the audit of 2026-12-25)" {
+    // The plane's trace on a cone was asked for before whether it crosses the cone's face, and one
+    // across its axis is a conic: refused `not_implemented` where the slice has nothing of it
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (TOUCH_CONES) |ends| {
+        var cone = try primitives.cone(talloc.allocator(), tol, ends[0], ends[1], TOUCH_HEIGHT, false, &diag);
+        defer cone.deinit();
+        for (TOUCH_TIPS) |tip| for (TOUCH_PLANES) |past| for (0..8) |k| {
+            errdefer std.debug.print("radii {any}, tipped {d}, {d} zones past, frame {d}\n", .{ ends, tip, past, k });
+            const under = k % 2 == 1;
+            var stand = placement(k % 4, k >= 4, LK_MOVES[k / 6]).compose(&Affine.rotate(vec.X3, tip)).compose(&Affine.rotate(vec.Z3, 0.3));
+            // Its highest point: a rim's, or the apex
+            const top = @max(ends[0] * @sin(tip), ends[1] * @sin(tip) + TOUCH_HEIGHT * @cos(tip));
+            if (under) stand = Affine.mirror(vec.Z3).compose(&stand);
+            const z = top + past * tol.zone;
+            var moved = try turned(&cone, stand);
+            defer moved.deinit();
+            try expectSection(&moved, if (under) -z else z, 0, 0);
+        };
+    }
+}
