@@ -483,31 +483,62 @@ const Section = struct {
         return @max(self.scale, curve_surface.curveScale(curve, self.plane));
     }
 
-    /// The size vertex `v`'s height is rounded at: the solid's, and where a smooth vertex
-    /// stands on a crown of its circle, the size the crown is read at without one
-    /// (`turnSide`): a seam there is the parameterization's choice. A corner is read at the
-    /// solid's own size however far its arcs' centres are (find le), and a smooth vertex
-    /// elsewhere is any point of the arc.
-    fn vertexScale(self: *const Section, v: types.VertexIndex) Error!f64 {
+    /// The crown of its circle that vertex `v` stands on, or is as high as to rounding, a
+    /// smooth vertex: a seam there is the parameterization's choice, and the vertex is read
+    /// as the crown is without one (`turnSide`), by its height at its circle's reach. As
+    /// high as the crown, the seam is up to `√(2 r band)` beside it, 1.7e-3 on a circle of radius
+    /// 1e4, the crown a station still that the vertex must not contradict. A corner is read
+    /// at the solid's own size however far its arcs' centres are (find le), and a smooth
+    /// vertex elsewhere is any point of the arc: null.
+    fn crownAt(self: *const Section, v: types.VertexIndex) Error!?struct { turn: curve_surface.Turn, scale: f64 } {
         const arc = self.smooth.arrivingAt(v);
-        if (arc == Smooth.NONE) return self.scale;
+        if (arc == Smooth.NONE) return null;
+        const p = self.body.point(v);
         const edge = self.body.edges.items[arc];
         const curve = self.body.geometry.curve(edge.curve);
+        const scale = self.crownScale(curve);
         const beside = try curve_surface.turns(curve, edge.t1 - 1, edge.t1 + 1, self.plane, self.diag);
         for (beside.slice()) |turn| {
-            if (self.tol.samePoint(curve.eval(turn.t), self.body.point(v))) return self.crownScale(curve);
+            const level = @abs(turn.height - self.plane.height(p)) <= canonical.roundingAt(scale);
+            if (level or self.tol.samePoint(curve.eval(turn.t), p)) return .{ .turn = turn, .scale = scale };
         }
-        return self.scale;
+        return null;
     }
 
     /// Vertex `v`'s side of the plane, decided once: on it within the zone, D27's band
-    /// about the zone refused (`at_tolerance`), else below or above.
+    /// about the zone refused (`at_tolerance`), else below or above. On a crown at the zone to
+    /// rounding it is refused only where a crown is (`crownDecided`).
     fn sideOf(self: *Section, v: types.VertexIndex) Error!Side {
         const i = @backingInt(v);
         if (self.sides[i]) |side| return side;
-        const side = try self.sideAt(self.plane.height(self.body.point(v)), try self.vertexScale(v), .of(.vertex, i), "a vertex the zone from the slicing plane to within rounding: on it or not, either could be computed");
+        const crown = try self.crownAt(v);
+        const height = if (crown) |c| c.turn.height else self.plane.height(self.body.point(v));
+        const scale = if (crown) |c| c.scale else self.scale;
+        const near = canonical.Comparison.distance(@abs(height), self.tol.zone, scale);
+        const settled = if (crown != null and canonical.verdict(&.{near}) == .at_tolerance) crownDecided(height, try self.overBeside(v, crown.?.turn)) else null;
+        const side = settled orelse try self.sideAt(height, scale, .of(.vertex, i), "a vertex the zone from the slicing plane to within rounding: on it or not, either could be computed");
         self.sides[i] = side;
         return side;
+    }
+
+    /// Whether smooth vertex `v`, on crown `turn` of its circle, has a station over the plane
+    /// next to it on either of its two arcs: the arc's next turn or its other end. None is
+    /// beside a highest point at the zone.
+    fn overBeside(self: *Section, v: types.VertexIndex, turn: curve_surface.Turn) Error!bool {
+        if (turn.highest) return false;
+        for ([_]u32{ self.smooth.arrivingAt(v), self.smooth.leavingAt(v) }) |arc| {
+            const edge = self.body.edges.items[arc];
+            const turns = try curve_surface.turns(self.body.geometry.curve(edge.curve), edge.t0, edge.t1, self.plane, self.diag);
+            const far = if (edge.start == v) edge.end else edge.start;
+            // The next turn of a circle's lowest point is its highest
+            for (turns.slice()) |next| {
+                if (next.highest and next.height > self.tol.zone) return true;
+            }
+            // Another seam by its own height: its side may ask for this one's
+            const over = if (self.smooth.at(far)) self.plane.height(self.body.point(far)) > self.tol.zone else try self.sideOf(far) == .above;
+            if (over) return true;
+        }
+        return false;
     }
 
     /// The side of the plane a point `height` over it lies on, its height rounded at
@@ -627,8 +658,7 @@ const Section = struct {
             const over = if (s.vertex) s.side == .above else s.height > self.tol.zone;
             beside += @intFromBool(over);
         }
-        if (turn.height > 0 and beside > 0) return .above;
-        if (turn.height < 0 and beside == 0) return .below;
+        if (crownDecided(turn.height, beside > 0)) |side| return side;
         return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, @backingInt(e)), .measured = near.measured, .threshold = near.limit, .label = "a curved edge turning the zone from the slicing plane to within rounding: a touch or a crossing, either could be computed" });
     }
 
@@ -1252,6 +1282,15 @@ fn farthestOf(surface: surfaces.Surface) ?Vec3 {
         // Free-form surfaces are M5's: no section takes one yet
         .plane, .cylinder, .cone, .extrusion, .revolution, .nurbs => return null,
     }
+}
+
+/// The side of a crown `height` over the plane, the zone from it to rounding, where either
+/// answer adds no crossing (`Section.turnSide`), `beside`: a station next to it over the plane;
+/// null where it decides.
+fn crownDecided(height: f64, beside: bool) ?Side {
+    if (height > 0 and beside) return .above;
+    if (height < 0 and !beside) return .below;
+    return null;
 }
 
 /// The side of the plane a height's sign says: on it at 0 alone.

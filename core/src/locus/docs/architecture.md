@@ -1639,7 +1639,9 @@ flowchart LR
   (`|c| + r`) where it has a seam vertex, an arc between two corners would be, having one or
   not by the turn; with every circle whole, a corner of an arc of radius 1e4 is read at 1e4
   (find le). A smooth vertex on a crown of its circle is read as the crown is
-  without one (`curve_surface.curveScale`), alike wherever the seam falls.
+  without one (`curve_surface.curveScale`), alike wherever the seam falls: a
+  seam vertex on a crown, or as high as it to rounding, is the crown (`Section.crownAt`), refused
+  at the zone only where the crown is.
 - **An edge's crossings** (`cutOf`) are read from its stations: its ends, by their vertices'
   sides (never the curve's own ends, which lie off them by up to the tolerance: an arc whose
   corner lay 6e-6 inside its circle crossed at the corner while the corner's other edge
