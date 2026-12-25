@@ -73,8 +73,7 @@
     {#each answers as choice (choice.value)}
       <button
         type="button"
-        class="kc-control"
-        class:kc-primary={choice.primary}
+        class={['kc-control', { 'kc-primary': choice.primary }]}
         onclick={() => answer(choice.value)}
       >
         {choice.text}
