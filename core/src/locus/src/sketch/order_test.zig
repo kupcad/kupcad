@@ -1079,6 +1079,48 @@ test "order about a vertex: the far side of an arc past a half turn, out of a sh
     try testing.expectEqual(0, listedWrong(&stars));
 }
 
+test "order about a vertex: a loop under a zone in radius is read no nearer than the zone, past where its circle passes the vertex (find lz's review)" {
+    const zone = tol.zone;
+    // From 0.95 zones off, the loop's circle is first met at 0.95 zones, 140 degrees round
+    // from the line; a zone along, 127
+    const loop: Spoke = .{ .angle = (140.0 / 180.0 - 0.5) * std.math.pi, .radius = 0.9 * zone, .along = 4.5, .off = 0.95 * zone };
+    const line: Spoke = .{ .angle = 0, .along = 1.03 * zone };
+    for ([_]bool{ false, true }) |mirrored| for (0..TURNS) |k| {
+        const frame: Frame = .{ .turn = TURN * @as(f64, @floatFromInt(k)), .mirrored = mirrored };
+        const v = frame.place(.{ 0, 0 });
+        try testing.expectEqual(@as(overlay.Turn, if (mirrored) .cw else .ccw), overlay.orderAbout(v, line.leaving(frame), loop.leaving(frame)));
+        try testing.expectEqual(@as(overlay.Turn, if (mirrored) .ccw else .cw), overlay.orderAbout(v, loop.leaving(frame), line.leaving(frame)));
+    };
+}
+
+test "order about a vertex: two loops leaving it one way are told where they have first turned apart, though still within the zone, not past a half turn from each other (find lz's review)" {
+    // Radii and how far inside its circle the vertex is, in zones; the angle between the two
+    // in degrees at the distance the third curve ends at. Under an eighth turn apart there,
+    // over one at the next distance and within the zone of each other's line, and past a
+    // half turn where they part by it
+    const Pair = struct { radius: [2]f64, off: [2]f64, apart: f64, across: f64 };
+    const pairs = [_]Pair{
+        .{ .radius = .{ 1.2578, 1.2714 }, .off = .{ -0.9792, -0.98 }, .apart = 40.91, .across = 1.0031 },
+        .{ .radius = .{ 1.079, 1.4958 }, .off = .{ -0.9564, -0.9227 }, .apart = 17.25, .across = 1.1839 },
+        .{ .radius = .{ 1.4663, 1.0397 }, .off = .{ -0.8112, -0.8786 }, .apart = 17.2, .across = 1.177 },
+    };
+    var failed: usize = 0;
+    for (pairs, 0..) |pair, which| for ([_]bool{ false, true }) |mirrored| for (0..TURNS) |k| {
+        const frame: Frame = .{ .turn = TURN * @as(f64, @floatFromInt(k)), .mirrored = mirrored };
+        var spokes: [3]Spoke = undefined;
+        for (spokes[0..2], pair.radius, pair.off, [2]f64{ -1, 1 }) |*s, radius, off, side| {
+            // How far its direction at that distance is round from its tangent
+            const round = std.math.asin((pair.across * pair.across + off * (2 * radius + off)) / (2 * pair.across * (radius + off)));
+            s.* = .{ .angle = side * (pair.apart * std.math.pi / 360.0 - round), .radius = side * radius * tol.zone, .along = 3.6, .off = off * tol.zone };
+        }
+        spokes[2] = .{ .angle = std.math.pi, .along = pair.across * tol.zone };
+        if (listedOrder(spokes, frame)) continue;
+        failed += 1;
+        if (failed <= 5) std.debug.print("pair {d} {any}\n", .{ which, frame });
+    };
+    try testing.expectEqual(0, failed);
+}
+
 /// In how many frames about the origin `sortAbout` does not put `stars` in the order they
 /// are listed in.
 fn listedWrong(stars: []const [3]Spoke) usize {
