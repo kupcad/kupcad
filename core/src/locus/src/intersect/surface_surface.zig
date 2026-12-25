@@ -43,6 +43,9 @@ pub const Trace = struct {
     /// The circles about the surface's axis, as if it stood along the normal: `curves` but
     /// where a cone or a torus leans within the zone (`Lean`).
     axial: [2]Curve = undefined,
+    /// How far the surface's trace lies from each of `curves`: 0 but where a cone or a torus
+    /// leans, its trace no circle.
+    aside: [2]f64 = .{ 0, 0 },
 
     pub const Kind = enum {
         /// A plane parallel to this one and apart from it.
@@ -247,8 +250,8 @@ const Lean = struct {
     /// across the lean.
     fn trace(self: Lean, plane: Plane, f: geometry.Frame, list: []const [3]Vec2) Trace {
         var out: Trace = .{ .kind = .curves, .count = @intCast(list.len) };
-        for (list, out.curves[0..list.len], out.axial[0..list.len]) |at, *own, *axial| {
-            own.* = self.circle(plane, f, at);
+        for (list, out.curves[0..list.len], out.axial[0..list.len], out.aside[0..list.len]) |at, *own, *axial, *aside| {
+            own.*, aside.* = self.circle(plane, f, at);
             axial.* = circleIn(plane, vec.addScaled(f.origin, f.z, at[2][1]), @abs(at[2][0]));
         }
         return out;
@@ -258,15 +261,15 @@ const Lean = struct {
     /// its distance from the axis and its place along it: half way between the two along the
     /// lean, of the middle of its radii there and across. A cone's trace is an ellipse, its
     /// axes apart by half the square of its eccentricity (the lean over the slope): in height
-    /// over the cone, less than the tilt moves the face by. Its marks say whether a circle
-    /// holds them (`boolean/section.zig`).
-    fn circle(self: Lean, plane: Plane, f: geometry.Frame, at: [3]Vec2) Curve {
+    /// over the cone, less than the tilt moves the face by. With it how far the trace lies
+    /// from the circle, half what its radii are apart by.
+    fn circle(self: Lean, plane: Plane, f: geometry.Frame, at: [3]Vec2) struct { Curve, f64 } {
         const towards = (at[0][0] - at[1][0]) / 2;
         const up = (at[0][1] + at[1][1]) / 2;
         const long = std.math.hypot(at[0][0] + at[1][0], at[0][1] - at[1][1]) / 2;
         const across = std.math.hypot(at[2][0], std.math.hypot(towards, up - at[2][1]));
         const c = vec.addScaled(vec.addScaled(f.origin, f.z, up), self.e, towards);
-        return circleIn(plane, c, (long + across) / 2);
+        return .{ circleIn(plane, c, (long + across) / 2), @abs(long - across) / 2 };
     }
 };
 

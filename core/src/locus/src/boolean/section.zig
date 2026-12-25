@@ -280,8 +280,9 @@ const Mark = struct {
 /// and its first and last marks where they stand at its two ends.
 const Step = struct { c: types.CoedgeIndex, lies_in: bool, nothing: bool, first: ?usize = null, last: ?usize = null };
 
-/// A circle of the plane's trace on a face, and the way the section runs round it.
-const Round = struct { c: Vec3, r: f64, ccw: bool };
+/// A circle of the plane's trace on a face, the way the section runs round it, and how far
+/// the surface's own trace lies from it (`surface_surface.Trace.aside`).
+const Round = struct { c: Vec3, r: f64, ccw: bool, aside: f64 = 0 };
 
 /// A torus's crowns: circles of radius `r` about its axis, through its centre `c`.
 const Crown = struct { c: Vec3, r: f64 };
@@ -729,6 +730,7 @@ const Section = struct {
                 for (circles, trace_of.axial[0..circles.len], 0..) |own, axial, k| {
                     self.takeRound(crown, k);
                     rounds[k] = self.sharedRound(axial.circle) orelse self.sharedRound(own.circle) orelse return self.exactly(f, trace_of, crown);
+                    rounds[k].aside = trace_of.aside[k];
                     if (try self.strays(f, rounds[k], crown, k, circles.len == 1)) return self.exactly(f, trace_of, crown);
                 }
                 try self.riseEdges();
@@ -983,11 +985,11 @@ const Section = struct {
         const circle = curves.Circle.inPlane(along.c, self.plane.n, along.r);
         const before = self.wound(circle, along.ccw, only) orelse return self.unbalanced(f);
         const marks = self.traced.items;
-        if (marks.len == 0) return if (before != 0) self.round(circle, null, null, along.ccw, 0, TWO_PI, 1);
+        if (marks.len == 0) return if (before != 0) self.round(circle, along.aside, null, null, along.ccw, 0, TWO_PI, 1);
         for (marks, 0..) |m, i| {
             const times = before + runBefore(marks, i);
             const from = marks[if (i == 0) marks.len - 1 else i - 1];
-            if (times != 0) try self.round(circle, from.p, m.p, along.ccw, m.s - gapBefore(marks, i), m.s, times);
+            if (times != 0) try self.round(circle, along.aside, from.p, m.p, along.ccw, m.s - gapBefore(marks, i), m.s, times);
         }
     }
 
@@ -1068,7 +1070,7 @@ const Section = struct {
             const way = vec.cross(self.plane.n, in_face.outwardNormal(body, f, in_face.uvOf(body, f, at)));
             const marks = self.traced.items;
             const ccw = if (marks.len > 0) self.runsCcw(circle.c, marks[0].at, marks[0].way) else self.runsCcw(circle.c, at, way);
-            try self.circleChain(f, .{ .c = circle.c, .r = circle.r, .ccw = ccw }, traced.count == 1);
+            try self.circleChain(f, .{ .c = circle.c, .r = circle.r, .ccw = ccw, .aside = traced.aside[k] }, traced.count == 1);
         }
     }
 
@@ -1153,7 +1155,7 @@ const Section = struct {
             .circle => |circle| if (circle.r * vec.length(vec.cross(circle.normal(), self.plane.n)) <= self.tol.zone) {
                 const ccw = circle.ccwAbout(self.plane.n, true);
                 const level = curves.Circle.inPlane(circle.c, self.plane.n, circle.r);
-                return self.round(level, p[0], p[1], ccw, t[0], t[1], if (ahead) 1 else -1);
+                return self.round(level, 0, p[0], p[1], ccw, t[0], t[1], if (ahead) 1 else -1);
             },
             .ellipse, .nurbs => {},
         }
@@ -1177,7 +1179,7 @@ const Section = struct {
     /// overlay edges on `z = 0`, `times` over, the other way where it is negative: in two
     /// halves where it is more than half a turn (an arc from a point to itself has no
     /// direction), straight where it is no longer than the zone (its ends weld).
-    fn round(self: *Section, circle: curves.Circle, a: ?Vec3, b: ?Vec3, ccw: bool, from: f64, to: f64, times: i32) Error!void {
+    fn round(self: *Section, circle: curves.Circle, aside: f64, a: ?Vec3, b: ?Vec3, ccw: bool, from: f64, to: f64, times: i32) Error!void {
         const p = a orelse circle.eval(0);
         const q = b orelse p;
         const span = to - from;
@@ -1185,11 +1187,11 @@ const Section = struct {
             // Half way round from `p`
             const turned = circle.project(p) + (if (ccw) span else -span) / 2;
             const m = circle.eval(turned);
-            try self.round(circle, p, m, ccw, 0, span / 2, times);
-            return self.round(circle, m, q, ccw, 0, span / 2, times);
+            try self.round(circle, aside, p, m, ccw, 0, span / 2, times);
+            return self.round(circle, aside, m, q, ccw, 0, span / 2, times);
         }
         if (vec.distance(p, q) <= self.tol.zone) return self.straight(p, q, times);
-        const run = self.bent(circle, p, q) orelse return self.straight(p, q, times);
+        const run = self.bent(circle, aside, p, q) orelse return self.straight(p, q, times);
         const ahead = times > 0;
         const shape: overlay_mod.Arc = .{ .c = flat(run.c), .r = run.r, .ccw = ccw == ahead };
         for (0..@abs(times)) |_| try self.emit(if (ahead) .{ .a = flat(p), .b = flat(q), .arc = shape } else .{ .a = flat(q), .b = flat(p), .arc = shape });
@@ -1202,14 +1204,18 @@ const Section = struct {
     /// zone. A crossing moved to its vertex (`exactCut`) lies off the circle by up to the
     /// minimum feature size. The arc's point at `λ` between the ends, a complex number, moves
     /// by `(1 - λ) dp + λ dq`, and `|λ|² + |1 - λ|²` is no more than 1 along half a turn or
-    /// less: by no more than √2 times the farther end's distance off the circle. Ends farther
-    /// off than a crossing is moved (`BENT`) are no arc's of this circle: left, for the sheet
-    /// to refuse.
-    fn bent(self: *const Section, circle: curves.Circle, p: Vec3, q: Vec3) ?curves.Circle {
+    /// less: by no more than √2 times the farther end's distance off the circle. An end lies off
+    /// it by what a crossing is moved (`BENT`) and by what the surface's own trace, where its
+    /// crossings are, lies `aside`: a leaning cone's or torus's, which is no circle, within the
+    /// zone of it in height. A shallow cone with vertices of its rim on the plane had an
+    /// end 2.7e-5 off, 7e-6 of it by that, and was refused `vertex_off_curve` (find lr's
+    /// leaning slices). Ends farther off are no arc's of this circle: left, for the sheet to
+    /// refuse.
+    fn bent(self: *const Section, circle: curves.Circle, aside: f64, p: Vec3, q: Vec3) ?curves.Circle {
         const c = flat(circle.c);
         const out = [2]Vec2{ vec.sub2(flat(p), c), vec.sub2(flat(q), c) };
         const off = @max(@abs(vec.length2(out[0]) - circle.r), @abs(vec.length2(out[1]) - circle.r));
-        if (off <= SAME_RADIUS * self.tol.zone or off > BENT * check.shortest(self.tol)) return circle;
+        if (off <= SAME_RADIUS * self.tol.zone or off > BENT * check.shortest(self.tol) + aside) return circle;
         const from = vec.scale2(out[0], circle.r / vec.length2(out[0]));
         const to = vec.scale2(out[1], circle.r / vec.length2(out[1]));
         const chord = vec.sub2(to, from);

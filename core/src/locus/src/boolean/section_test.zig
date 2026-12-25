@@ -2902,3 +2902,90 @@ test "slice: a wedge of a ball cut flat just over its lowest point, a corner bes
         };
     }
 }
+
+/// The leaning solids whose trace is farther from a circle than an arc is bent by for a crossing
+/// moved to its vertex (find lr's leaning slices): cones a tenth wide, their slopes, and tori
+/// of a tube of 11 about 57, sliced this many zones under their crown; tilted by these shares
+/// of what the zone lets them be, `LO_WAYS` ways.
+const LR_SHALLOW = [_]f64{ 8e-4, 1.2e-3, 3e-3 };
+const LR_WIDE: f64 = 0.11;
+const LR_CROWNS = [_]f64{ 1.7, 2.5, 4, 8, 40 };
+const LR_TUBE: f64 = 11;
+const LR_MAJOR: f64 = 57;
+const LR_LEANS = [_]f64{ 0.35, 0.6, 0.95 };
+/// How far in height the outline may lie from a leaning face, in zones: the zone, and the
+/// trace's own circle.
+const LR_HEIGHT: f64 = 1.3;
+
+/// Slices `solid`, turned about y, at each of `heights` along y, leaning each way by `tilt`, in
+/// frames; made, every point of its outline as near the solid's surface as `LR_HEIGHT`, by `off`.
+fn lrLeaning(solid: *const Body, tilt: f64, heights: []const f64, comptime off: fn (Vec3) f64) !void {
+    for (0..LO_WAYS) |way| for (heights, 0..) |height, k| {
+        errdefer std.debug.print("tilt {e}, way {d}, at {d}\n", .{ tilt, way, height });
+        const shift = LK_MOVES[(way + k) % 2];
+        const lean = Affine.rotate(vec.Z3, @as(f64, @floatFromInt(way)) * 2 * PI / LO_WAYS).compose(&Affine.rotate(vec.X3, tilt));
+        const turn = placement(k % 4, k % 3 == 0, vec.ZERO3).compose(&lean).compose(&Affine.rotate(vec.X3, PI / 2.0));
+        const z = turn.point(.{ 0, height, 0 })[2];
+        var moved = try turned(solid, Affine.translate(shift).compose(&turn));
+        defer moved.deinit();
+        errdefer std.debug.print("refused {any}\n", .{tiltOutcome(&moved, z)});
+        var cut = try sliced(&moved, z);
+        defer cut.deinit();
+        try testing.expect(!cut.isEmpty());
+        const back = turn.inverse().?;
+        for (cut.edges.items) |e| {
+            if (e.flags.tombstone or e.curve.kind != .circle) continue;
+            const curve = cut.geometry.curve(e.curve);
+            for (0..9) |i| {
+                const p = back.point(vec.add(curve.eval(e.t0 + (e.t1 - e.t0) * @as(f64, @floatFromInt(i)) / 8), .{ -shift[0], -shift[1], z }));
+                errdefer std.debug.print("a point {e} off its face\n", .{off(p)});
+                try testing.expect(@abs(off(p)) <= LR_HEIGHT * tol.zone);
+            }
+        }
+    };
+}
+
+test "slice: a shallow cone and a torus beside its crown, leaning within the zone, are cut where their trace is farther from a circle than a crossing is moved (find lr's leaning slices)" {
+    // An end on the surface's own trace, or a vertex beside it, lay farther off the circle
+    // than an arc was bent by, 2.7e-5 for 2.5e-5: refused `vertex_off_curve`
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    inline for (LR_SHALLOW) |slope| for (LO_TURNS) |angle| {
+        errdefer std.debug.print("slope {d}, turned {d}\n", .{ slope, angle });
+        const top = slope * LR_WIDE;
+        const outline = [_]primitives.OutlineEdge{ .{ .a = .{ 0, -0.1 }, .b = .{ LR_WIDE, -0.1 } }, .{ .a = .{ LR_WIDE, -0.1 }, .b = .{ LR_WIDE, 0 } }, .{ .a = .{ LR_WIDE, 0 }, .b = .{ 0, top } }, .{ .a = .{ 0, top }, .b = .{ 0, -0.1 } } };
+        var half = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+        defer half.deinit();
+        var cone = try sweep.revolve(talloc.allocator(), &half, vec.ZERO3, vec.Y3, angle, .{}, &diag);
+        defer cone.deinit();
+        const Off = struct {
+            fn sloped(p: Vec3) f64 {
+                const rho = @sqrt(p[0] * p[0] + p[2] * p[2]);
+                // The rim's wall, and the cone over it
+                return if (rho > LR_WIDE) rho - LR_WIDE else slope * (LR_WIDE - rho) - p[1];
+            }
+        };
+        for (LR_LEANS) |share| try lrLeaning(&cone, share * tol.zone / (3 * LR_WIDE), &.{ 0.1 * top, 0.25 * top, 0.4 * top, 0.6 * top }, Off.sloped);
+    };
+    const tube = [_]primitives.OutlineEdge{
+        .{ .a = .{ LR_MAJOR + LR_TUBE, 0 }, .b = .{ LR_MAJOR - LR_TUBE, 0 }, .arc = .{ .c = .{ LR_MAJOR, 0 }, .r = LR_TUBE, .ccw = true } },
+        .{ .a = .{ LR_MAJOR - LR_TUBE, 0 }, .b = .{ LR_MAJOR + LR_TUBE, 0 }, .arc = .{ .c = .{ LR_MAJOR, 0 }, .r = LR_TUBE, .ccw = true } },
+    };
+    var disc = try primitives.outlines(talloc.allocator(), tol, &.{&tube}, &diag);
+    defer disc.deinit();
+    const Off = struct {
+        fn torus(p: Vec3) f64 {
+            return std.math.hypot(@sqrt(p[0] * p[0] + p[2] * p[2]) - LR_MAJOR, p[1]) - LR_TUBE;
+        }
+    };
+    for (LO_TURNS) |angle| {
+        errdefer std.debug.print("torus turned {d}\n", .{angle});
+        var ring = try sweep.revolve(talloc.allocator(), &disc, vec.ZERO3, vec.Y3, angle, .{}, &diag);
+        defer ring.deinit();
+        var heights: [LR_CROWNS.len]f64 = undefined;
+        for (LR_CROWNS, &heights) |under, *h| h.* = LR_TUBE - under * tol.zone;
+        for (LR_LEANS) |share| try lrLeaning(&ring, share * tol.zone / (3 * (LR_MAJOR + LR_TUBE)), &heights, Off.torus);
+    }
+}
