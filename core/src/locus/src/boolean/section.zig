@@ -36,6 +36,7 @@ const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
 const planar_faces = @import("../intersect/planar_faces.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
+const work = @import("../work.zig");
 const bbox = @import("../topology/bbox.zig");
 const in_face = @import("../query/in_face.zig");
 const curve_surface = @import("../intersect/curve_surface.zig");
@@ -273,8 +274,10 @@ const Mark = struct {
     ruling: bool,
     /// Taken by a run of the face's edges in the plane (`Section.runs`).
     taken: bool = false,
-    /// Along the trace it lies on, in the section's way (`chain`, `circleChain`).
+    /// Along the trace it lies on, in the section's way (`chain`, `circleChain`), and how many
+    /// starts more than ends come before it there (`inOrder`).
     s: f64 = 0,
+    open: i32 = 0,
 
     fn before(_: void, a: Mark, b: Mark) bool {
         return a.s < b.s;
@@ -959,7 +962,7 @@ const Section = struct {
             m.s = vec.dot(dir, mark.p);
             self.traced.appendAssumeCapacity(m);
         }
-        std.mem.sort(Mark, self.traced.items, {}, Mark.before);
+        inOrder(self.traced.items);
     }
 
     /// The pieces of face `f` along the straight trace `traced`'s marks are on (`takeLine`):
@@ -972,11 +975,7 @@ const Section = struct {
     fn chain(self: *Section, f: types.FaceIndex) Error!void {
         const marks = self.traced.items;
         if (openAt(marks) != 0) return self.unbalanced(f);
-        var open: i32 = 0;
-        for (marks, 0..) |m, i| {
-            if (open != 0) try self.straight(marks[i - 1].p, m.p, open);
-            open += if (m.start) 1 else -1;
-        }
+        for (marks, 0..) |m, i| if (m.open != 0) try self.straight(marks[i - 1].p, m.p, m.open);
     }
 
     /// The refusal of face `f`, a trace of which has not as many starts as ends (`chain`).
@@ -1050,6 +1049,9 @@ const Section = struct {
             // Not as many starts as ends, the trace is refused (`chain`)
             .line => if (openAt(self.traced.items) != 0) return false else 0,
         };
+        // The height the trace runs at, its marks' mean
+        var level: f64 = 0;
+        for (self.traced.items) |m| level += self.plane.height(m.p) / @as(f64, @floatFromInt(self.traced.items.len));
         var loops = traverse.Loops.init(body, f);
         while (loops.next() catch return corrupt(self.diag)) |l| {
             var it = traverse.Coedges.init(body, l);
@@ -1058,7 +1060,7 @@ const Section = struct {
                 const cut = try self.cutOf(body.coedge(c).edge);
                 for (cut.passed[0..cut.passed_count]) |s| {
                     const outside = switch (along) {
-                        .round => |r| self.outsideRound(r, before, s),
+                        .round => |r| self.outsideRound(r, before, level, s),
                         .line => |line| self.outsideLine(f, line, s),
                     };
                     if (outside) return true;
@@ -1069,12 +1071,10 @@ const Section = struct {
     }
 
     /// Whether passed station `s` lies on the wrong side of `traced`'s circle beside a stretch
-    /// of it that is run, `first` the times it is before the first mark (`strays`).
-    fn outsideRound(self: *const Section, on: Along.OnRound, first: ?i32, s: Passed) bool {
+    /// of it that is run, `first` the times it is before the first mark, `level` the circle's
+    /// height over the plane (`strays`).
+    fn outsideRound(self: *const Section, on: Along.OnRound, first: ?i32, level: f64, s: Passed) bool {
         if (on.crown) |tube| if ((self.fromAxis(tube.c, s.p) < tube.r) != (on.k == 1)) return false;
-        const marks = self.traced.items;
-        var level: f64 = 0;
-        for (marks) |m| level += self.plane.height(m.p) / @as(f64, @floatFromInt(marks.len));
         const along = on.along;
         if ((s.height > level) == s.over or @abs(self.fromAxis(along.c, s.p) - along.r) <= self.tol.zone) return false;
         // Starts and ends not as many, no stretch is known to be run or not: the face is cut by
@@ -1082,7 +1082,7 @@ const Section = struct {
         // marks at one place not telling a start from an end among them
         const before = first orelse return true;
         const t = curves.Circle.inPlane(along.c, self.plane.n, along.r).project(s.p);
-        return runBeside(marks, before, if (along.ccw) t else TWO_PI - t, self.tol.zone / along.r);
+        return runBeside(self.traced.items, before, if (along.ccw) t else TWO_PI - t, self.tol.zone / along.r);
     }
 
     /// Whether passed station `s` of face `f` lies on the wrong side of a piece between two of
@@ -1097,8 +1097,12 @@ const Section = struct {
         const over_left = vec.dot(n, self.plane.n) > 0;
         const at = vec.dot(on.dir, s.p);
         const marks = self.traced.items;
-        for (1..marks.len) |i| {
-            if (runBefore(marks, i) == 0 or at < marks[i - 1].s - self.tol.zone or at > marks[i].s + self.tol.zone) continue;
+        // The pieces `s` is within the zone of along the line, few of a comb's many: asked of
+        // every piece, 1600 teeth took 120 times what the rest of their slice does
+        for (@max(firstPast(marks, at, self.tol.zone), 1)..marks.len) |i| {
+            work.add(.section_steps, 1);
+            if (at < marks[i - 1].s - self.tol.zone) break;
+            if (marks[i].open == 0) continue;
             const left = vec.normalized(vec.cross(self.plane.n, vec.sub(marks[i].p, marks[i - 1].p))) orelse continue;
             const aside = vec.dot(left, vec.sub(s.p, marks[i - 1].p));
             if ((if (s.over == over_left) -aside else aside) > self.tol.zone) return true;
@@ -1123,7 +1127,7 @@ const Section = struct {
         const marks = self.traced.items;
         if (marks.len == 0) return if (before != 0) self.round(circle, along.aside, null, null, along.ccw, 0, TWO_PI, 1);
         for (marks, 0..) |m, i| {
-            const times = before + runBefore(marks, i);
+            const times = before + m.open;
             const from = marks[if (i == 0) marks.len - 1 else i - 1];
             if (times != 0) try self.round(circle, along.aside, from.p, m.p, along.ccw, m.s - gapBefore(marks, i), m.s, times);
         }
@@ -1140,17 +1144,23 @@ const Section = struct {
             m.s = if (ccw) t else TWO_PI - t;
             whole = whole or m.seam;
         }
-        std.mem.sort(Mark, marks, {}, Mark.before);
+        inOrder(marks);
         if (openAt(marks) != 0) return null;
         // The times a stretch before the first mark is run: the fewest out of step
         var before: i32 = @intFromBool(whole);
         if (!alike(marks)) {
             var least = std.math.inf(f64);
-            for (0..marks.len) |i| for ([_]i32{ 0, 1 }) |in| {
-                const candidate = in - runBefore(marks, i);
+            // From one mark to the next the count changes by one, so those tried are all
+            // between the lowest and the highest of them: two or three, however many marks
+            var tried: ?[2]i32 = null;
+            for (marks) |m| for ([_]i32{ 0, 1 }) |in| {
+                const candidate = in - m.open;
+                if (tried) |t| if (candidate >= t[0] and candidate <= t[1]) continue;
+                tried = if (tried) |t| .{ @min(t[0], candidate), @max(t[1], candidate) } else .{ candidate, candidate };
                 var off: f64 = 0;
-                for (marks, 0..) |_, j| {
-                    const times = candidate + runBefore(marks, j);
+                work.add(.section_steps, marks.len);
+                for (marks, 0..) |n, j| {
+                    const times = candidate + n.open;
                     const out: f64 = @floatFromInt(@max(-times, times - 1, 0));
                     off += out * gapBefore(marks, j);
                 }
@@ -1170,11 +1180,10 @@ const Section = struct {
     /// is.
     fn alike(marks: []const Mark) bool {
         var times: ?i32 = null;
-        for (marks, 0..) |_, i| {
+        for (marks, 0..) |m, i| {
             if (gapBefore(marks, i) == 0) continue;
-            const here = runBefore(marks, i);
-            if (times) |t| if (t != here) return false;
-            times = here;
+            if (times) |t| if (t != m.open) return false;
+            times = m.open;
         }
         return true;
     }
@@ -1461,28 +1470,57 @@ fn signOf(height: f64) Side {
     return if (height > 0) .above else if (height < 0) .below else .on;
 }
 
-/// How many starts more than ends come before mark `i` of `marks`, in their order.
-fn runBefore(marks: []const Mark, i: usize) i32 {
-    var out: i32 = 0;
-    for (marks[0..i]) |m| out += if (m.start) 1 else -1;
-    return out;
+/// Sorts `marks` by their places along their trace, and counts the starts and ends before each.
+fn inOrder(marks: []Mark) void {
+    std.mem.sort(Mark, marks, {}, Mark.before);
+    var open: i32 = 0;
+    for (marks) |*m| {
+        m.open = open;
+        open += if (m.start) 1 else -1;
+    }
 }
 
-/// How many starts more than ends `marks` have.
+/// How many starts more than ends `marks`, in order (`inOrder`), have.
 fn openAt(marks: []const Mark) i32 {
-    return runBefore(marks, marks.len);
+    if (marks.len == 0) return 0;
+    const last = marks[marks.len - 1];
+    return last.open + @as(i32, if (last.start) 1 else -1);
+}
+
+/// The first of `marks`, in order, that `s` is not past by more than `slack`.
+fn firstPast(marks: []const Mark, s: f64, slack: f64) usize {
+    var low: usize = 0;
+    var high = marks.len;
+    while (low < high) {
+        const middle = low + (high - low) / 2;
+        if (s > marks[middle].s + slack) low = middle + 1 else high = middle;
+    }
+    return low;
 }
 
 /// Whether the circle `marks` are ordered on is run at `s`, or within `aside` of it, `first` the
 /// times it is before the first mark (`Section.wound`).
 fn runBeside(marks: []const Mark, first: i32, s: f64, aside: f64) bool {
-    for (marks, 0..) |m, i| {
-        if (first + runBefore(marks, i) == 0) continue;
-        // How far past the stretch's start `s` is, and how far the stretch goes
-        const gap = gapBefore(marks, i);
-        if (@mod(s - (m.s - gap) + aside, TWO_PI) <= gap + 2 * aside) return true;
+    if (stretchRunAt(marks, 0, first, s, aside)) return true;
+    // The stretches beside `s`, and beside it a turn on and a turn back, where the one through
+    // the circle's own start is near; to twice `aside`, that rounding leaves none out
+    for ([_]f64{ s, s + TWO_PI, s - TWO_PI }) |at| {
+        for (@max(firstPast(marks, at, 2 * aside), 1)..marks.len) |i| {
+            if (at < marks[i - 1].s - 2 * aside) break;
+            if (stretchRunAt(marks, i, first, s, aside)) return true;
+        }
     }
     return false;
+}
+
+/// Whether the stretch before mark `i` is run, and holds `s` or has it within `aside`
+/// (`runBeside`).
+fn stretchRunAt(marks: []const Mark, i: usize, first: i32, s: f64, aside: f64) bool {
+    work.add(.section_steps, 1);
+    if (first + marks[i].open == 0) return false;
+    // How far past the stretch's start `s` is, and how far the stretch goes
+    const gap = gapBefore(marks, i);
+    return @mod(s - (marks[i].s - gap) + aside, TWO_PI) <= gap + 2 * aside;
 }
 
 /// The angle from the mark before mark `i` to it, round the circle the marks are ordered
