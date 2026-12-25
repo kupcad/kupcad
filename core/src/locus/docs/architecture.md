@@ -1147,20 +1147,21 @@ decided by one predicate between two curves alone, the exact `orient2d` on
 points sampled a hundred zones along each (`orderAbout`: counter-clockwise, clockwise, or
 along one line the same way or the opposite ways), and the curves are sorted by it
 cyclically (`sortAbout`, CGAL's `Is_between_cw_2` as a sort): a reference curve splits
-the others into those within a half turn counter-clockwise of it, those opposite it and
-those within a half turn clockwise, and each part is sorted by the predicate between its
+the others into those counter-clockwise of it, those leaving the opposite way to an eighth
+turn and those clockwise of it, and each part is sorted by the predicate between its
 own members. No axis is read. A half test by the x axis, decided by readings of its own,
 put curves in halves their pairwise order did not, and each fix taught it one more case
 (ga, hy, the audit of 2026-12-06's D1 and D2, jf); the audit of 2026-12-14 (D1-1, O1-a)
 replaced it, and 17 of 20,000 random stars of lines and arcs leaving a vertex nearly along
 one line were ordered otherwise in some frame turned by 24ths or mirrored. Any reference
-gives the same cyclic order where the predicate is consistent: from every curve, the
-others along the list run counter-clockwise of it, then opposite, then clockwise. That is
+gives the same cyclic order where the predicate is consistent, and the first whose order
+holds is taken: from every curve, the
+others along the list run counter-clockwise of it first and clockwise of it after. That is
 checked from each curve, and where it fails no cyclic order holds every pair's reading
 (curves within the zone of each other near the vertex, read apart farther along by one
 pair and not another), so the order taken would be the input's: refused `AtTolerance`
 (D27), as the welder refuses points no one vertex holds. The same stars give one order in
-every frame and from every first curve, or are refused in every frame (68 of the 20,000;
+every frame and from every first curve, or are refused in every frame (68 of the 20,000 then;
 `overlay_test.zig`). An arc is read on its stored circle throughout (D26): its samples
 lie on it from the angle of the vertex about it, as the cuts, the side of an end
 (`endSide`) and the tangents (`turnAt`) read it; sampled on the circle through its welded
@@ -1214,7 +1215,30 @@ end and the band's welded the band's piece (2.3 zones, ending a zone above its c
 the pie's were read on their circles, the other way round from their ends, a map of genus
 one labelled by the inputs' order (not a vertex left uncut: the pieces cross nowhere read
 as their chords). Two samples within their own rounding of one line through the
-vertex leaving it one way are tangent to that rounding, and the one bending further left
+vertex, leaving it one way or the opposite ways, are taken farther along first, as two
+within the zone are (below): a shallow arc leaves its chord on the side it bows to and bends back towards it,
+so under its sample's rounding its bend tells the wrong side, and a cap of radius 5e5 or
+more, a few zones high, was ordered inside out about its ends and swallowed a box beside
+it in a union (find lh, 2026-12-24); read straight on from the rest of a longer side its
+chord lies on, it left the side's end with no one order, refused. Two curves are
+read at one distance from the vertex, a hundred zones or as far as the nearer goes where
+that is less: two leaving one way cross nowhere but at the vertex (a crossing is a
+vertex), so they stand the same way round on every circle about it that both reach, and
+nothing between two samples can turn them. Read each at its own first sample, an arc was
+read past the end of a line 59 zones long, where it had bent under the line's direction,
+and the union of two sheets came back empty (find ls, 2026-12-25). A piece read as its
+chord has parted from another only by more than its circle may stray from the chord, and
+the side of an end is taken against that circle. Two leaving the opposite ways, to an
+eighth turn, have no such order, and the side between them binds nothing: the cyclic order
+is held to every other pair's side, which one order alone satisfies (`sortAbout`). (While
+the sides near a half turn were held too, a false one among three was not seen, three
+definite sides always being some cyclic order, and a union lost an operand, find lh's
+second review; a side taken only where no nearer sample was told the other refused triples
+that have an order and falsely ordered one in 1.5 million. The eighth turn keeps clear of
+the right angle, where a square join's sides stand.)
+Within it as far as the
+shorter reaches, two leaving one way are tangent to that rounding, and the one bending
+further left
 is further round (a line bends none, an arc `1/r` to its side, radii compared exactly;
 two arcs of one radius about different centres by their tangents, the exact turn of the
 centres about the vertex, `tangentOrder`: round joins of radius 1.5 about corners 7.1e-5
@@ -1223,7 +1247,7 @@ the bend a reach along, `s²/2r`, is under the rounding of a sample at the arc's
 coordinates for large radii or far out: the audit of 2026-11-22, kind 6). Two samples
 within the zone of each other's line through the vertex have not parted: the welding
 moved the pieces' ends up to the zone, so both are taken twice as far along, as far as the
-shorter reaches, until they part (`Leaving.farther`; OCCT's wire splitter refines near
+shorter reaches, until they part (`Leaving.at`; OCCT's wire splitter refines near
 angles by points farther along the edges, `RefineAngles`; ds, 2026-11-26). Two not parted
 as far as the shorter reaches are told by the shorter's far end against the longer as the
 cuts read it, by the exact side where the end lies past the zone of it (`endSide`; within
@@ -1357,7 +1381,12 @@ ray crosses, by its point and its place in the order about the vertex (`weldedEn
 lowest points, welded 4.4e-16 off the smaller's, which was stored a rounding below the
 larger's; a ray a rounding above the vertex took the smaller circle's crossing for the
 nearer by the circles exactly, and one at the vertex's height crossed the smaller's top
-8.9e-16 above it, and an island beside them was nested inside the larger circle).
+8.9e-16 above it, and an island beside them was nested inside the larger circle). An arc's
+piece crosses the ray between its ends: where its stored circle crosses past one, a welded
+end off the circle where that runs nearly level, the crossing is the end (`pieceCrossing`,
+find ln, 2026-12-24: a cap's end 6e-6 off its circle, sloping 1.3e-4, crossed 0.05 west of
+itself, past the vertex a ray level with it to 6e-18 left from, and a union was empty at
+one half turn).
 The nearest is the hit no other is nearer than, read against every hit after the fold
 (`nearestOf`); where none is, the two orders (about a shared vertex, by the exact
 crossings) disagree around a cycle of hits, and the ray is refused `at_tolerance` (D27),
@@ -1366,7 +1395,9 @@ kept was whichever the fold met last, the input's order (2026-12-15, the 2D chai
 jz: grown 2e-5 round, an arc's end welded 9.3e-6 off its circle at a cluster of three
 vertices 1.1e-5 across; a hole's ray 5.9e-6 below that end crossed the arc 1.9e-11 west
 of a line two vertices along by the circle and east of the line between by the end they
-share, and the hole was nested as stored and left outside every face reordered).
+share, and the hole was nested as stored and left outside every face reordered; the arc
+has met the ray at its end since ln, and jz's hits have an order: refused `edge_too_short`
+in every frame, where 3 of 15 were `at_tolerance`).
 `orient2d`, which tells an arc's turn, is exact for every finite input: where its products
 or their tails near the underflow it computes in integers (2026-11-22, db: an arc from a
 circle's highest point to the least double east of its lowest point, whose turn's two
@@ -1639,7 +1670,9 @@ flowchart LR
   (`|c| + r`) where it has a seam vertex, an arc between two corners would be, having one or
   not by the turn; with every circle whole, a corner of an arc of radius 1e4 is read at 1e4
   (find le). A smooth vertex on a crown of its circle is read as the crown is
-  without one (`curve_surface.curveScale`), alike wherever the seam falls.
+  without one (`curve_surface.curveScale`), alike wherever the seam falls: a
+  seam vertex on a crown, or as high as it to rounding, is the crown (`Section.crownAt`), refused
+  at the zone only where the crown is.
 - **An edge's crossings** (`cutOf`) are read from its stations: its ends, by their vertices'
   sides (never the curve's own ends, which lie off them by up to the tolerance: an arc whose
   corner lay 6e-6 inside its circle crossed at the corner while the corner's other edge
@@ -1681,7 +1714,39 @@ flowchart LR
   its pole on the plane beside the ball's highest point), and on a sphere whose highest point
   is past the zone and its edges' within it, no circle holds the outline, and the face is cut
   exactly (`exactly`): along the exact circle between its edges' exact crossings, and along
-  each edge from its exact crossing to the one its faces share.
+  each edge from its exact crossing to the one its faces share. Whether that stretch of the
+  edge is drawn and where the crossing is are one decision, an edge's, by one measure
+  (`exactCut`): a stretch longer than the minimum feature size seen from over the plane is
+  drawn; at it or under it the exact crossing is moved to the stretch's other end, the shared
+  crossing or a vertex, and where the stretch lies between two exact crossings both go. The
+  circle's arc is then bent to the moved end by a turn and scaling of the plane (`bent`): no
+  point of the outline is moved by more than √2 times the minimum feature size. Moved only
+  where the vertex lay within the zone of the circle too, the rim of a capped ball sliced
+  7.35e-6 under its vertex was drawn 1.6e-5 long, `edge_too_short` (find lo).
+- **A circle through the marks stays in the face** (`strays`). It runs at one height, the
+  marks', and the face's edges may cross that height where the zone's reading has no
+  crossing: a turn of an edge or a corner on the plane, passed over, lies up to `√(2·r·zone)`
+  from the circle beside a sphere's lowest point. Where one lies past the circle by more than
+  the zone, beside a stretch that is run, the face is cut exactly instead. Drawn, the circle
+  bounded what no solid holds: a ball's wedge of radius 40 sliced 1.1 zones over its lowest
+  point, a corner on the plane, had the whole circle through that corner, 2e-2 past its flat
+  side (find lr). Refused where the edge's stretch, seen from over the plane, is neither
+  straight nor an arc (`not_implemented`: a flat side nearly level). OCCT asks the same of a
+  section edge's piece, a point of it in both faces, before it keeps it
+  (`IntTools_Context::IsValidBlockForFaces`).
+- **A surface of revolution leaning within the zone** is cut exactly in a circle that is not
+  about its axis: its centre is moved the way the plane leans by the lean over the surface's
+  slope there, times its radius (`surface_surface.Lean`): 4e-4 for a cone 0.01 steep, radius 2,
+  tilted 2e-6 rad, which moves none of it by the zone. The centre and the radius are read from
+  the exact trace towards the lean, away from it and across it; an ellipse's two axes differ by
+  half the square of the lean over the slope, in height over the cone less than the lean moves
+  it by. An arc's end on the surface's own trace is off the circle by that much, and is bent
+  to by that much more (`Trace.aside`); drawn about the axis, a part of such a cone was refused
+  `vertex_off_curve` (find lo). Where its centre is the axis's within the zone, the circle about
+  the axis is taken instead: the circles of faces about one axis so keep one centre, where
+  their own ones, each moved by its slope, may stand in a row within the zone of each other
+  that the overlay can't weld. The trace alone decides (`Lean.trace`), not where a face's
+  edges cross it: by the marks, of two faces moved alike one was about the axis and one not.
 
 What the section leaves out is bounded in height, not in width. A strip whose every station
 is within the zone of the plane is dropped, or a gap as deep filled: it is up to `2√(2·r·zone)`
@@ -1698,7 +1763,7 @@ Refused: a vertex, a turn or a sphere's highest point at the zone to rounding (`
 D27); a planar face crossing the plane parallel to it within the angular tolerance, by its
 vertices and its arcs' turns (`steepEnough`, find ea and the audit of curved edges), and a
 cylinder lying in the plane within the zone over its length and crossing it past its crown at
-one end only, its two lines with a start and no end each (`balanced`; the audit of 2026-12-06,
+one end only, its two lines with a start and no end each (`unbalanced`; the audit of 2026-12-06,
 C2), both `below_feature_size`; a trace that is an ellipse, which has no sketch edge, naming
 the face. The traces come in closed form from `surface_surface.planeSurface` (a cylinder in a
 circle, two lines or an ellipse, a cone along its axis, a sphere and a torus along its axis in
@@ -3120,7 +3185,10 @@ curves a gap apart, with the ribbons from its loops down to that region where an
 lies off the plane within the tolerance (D28: each face on its source's plane, each edge
 on its source's line), so a shell's faces close but for the gaps squared and its volume
 is the same about any point (2026-11-14: open, about a centre 50 units from a gapped
-corner, a union measured 0.0084 over itself; the 10K fuzz session). Genus from
+corner, a union measured 0.0084 over itself; the 10K fuzz session). An arc adds its chord's
+share and twice the area between the two, `r²(θ − sin θ)` by its series where θ is small
+(`curves.segmentTerm`, which the overlay's cycles and the checker's loops take too): by its
+centre, the terms are of size r² and cancel down to θ³ (find ll). Genus from
 `V − E + F − (L − F) = 2(S − G)` per shell. `contains?` is the point-in-body classifier; `ray_cast` intersects the ray with
 each face's surface (closed form for quadrics) and keeps hits inside the face's loops;
 `min_gap` is a BVH-guided closest-point search over face pairs; `faces(direction, tol)`
@@ -4145,10 +4213,15 @@ on different machines must hash alike.
 **Scale guard.** `f64` carries about 16 significant digits; a `zone` of 1e-5 mm on a model
 whose coordinates reach 1e9 mm is below their representable spacing and every predicate
 of tier 2 degrades. The rule is a ratio, `zone ≥ magnitude · 1e-12` with the magnitude the
-largest coordinate of the body's vertices (about 64 ulp, with a digit of margin): a part a
+largest coordinate of the body's vertices or of its circles' and ellipses' points, which
+are computed at that size (`Circle.coordinateReach`: along each axis the centre's and the
+radius by the axis's share of the circle's plane, so a cylinder's height is not added to by
+its radius; find lh; about 64 ulp, with a digit of margin): a part a
 kilometre from the origin passes at `zone = 1e-5` and fails at `1e-8`. The checker applies
 it at its geometric level, so every built, moved or loaded body is caught with both numbers
-in the finding (`too_large_for_tolerance`, 2026-11-09, research/opengeometry.md §1), and
+in the finding (`too_large_for_tolerance`, 2026-11-09, research/opengeometry.md §1), the
+interner refuses a point or circle past it as a body is built (a sketch's circles, welded
+by the overlay, at their records), and
 `input.scale` applies it to sizes before anything is built; the fix is the host's (scale
 the model or raise the tolerance), as SMLib's decade table implies.
 

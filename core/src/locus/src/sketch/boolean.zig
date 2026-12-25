@@ -697,11 +697,14 @@ fn arcSpecs(b: *Builder, pts: *const Points, piece: Piece, start: types.VertexIn
     return 2;
 }
 
-/// The sheet's record of the overlay's welded circle `arc`, one per circle (`arcSpecs`).
+/// The sheet's record of the overlay's welded circle `arc`, one per circle (`arcSpecs`);
+/// one reaching past the scale guard (`Circle.coordinateReach`) refused as the interner refuses the
+/// solids' (find lh): the overlay welded these circles, so they never pass through it.
 fn circleRecord(b: *Builder, arc: overlay_mod.Arc, circles: *Circles) Error!geometry.CurveRef {
     const kept = try circles.getOrPut(b.allocator, .{ @bitCast(arc.c[0]), @bitCast(arc.c[1]), @bitCast(arc.r) });
     if (!kept.found_existing) {
         const circle = curves.Circle{ .c = .{ arc.c[0], arc.c[1], 0 }, .x = vec.X3, .y = vec.Y3, .r = arc.r };
+        try diagnostics.input.scale(b.diag, circle.coordinateReach(), b.body.tol);
         kept.value_ptr.* = b.body.geometry.addCircle(b.allocator, circle) catch |e| return b.fail(e);
     }
     return kept.value_ptr.*;
@@ -766,7 +769,7 @@ fn areaTerm(pts: *const Points, piece: Piece, from: Vec2) f64 {
     if (piece.arc) |arc| {
         const range = rangeOf(pts, piece);
         const theta = range[1] - range[0];
-        const segment = arc.r * arc.r * (theta - @sin(theta));
+        const segment = arc.r * arc.r * curves.segmentTerm(theta);
         twice += if (arc.ccw) segment else -segment;
     }
     return twice;

@@ -126,6 +126,16 @@ const TOUCH_MOVES = [_]struct { angle: f64, shift: Vec2 }{
     .{ .angle = 2.1, .shift = .{ -2.5e6, -2.5e6 } },
 };
 const TOUCH_AREA_CLOSE: f64 = 1e-4;
+/// The face-down family (find la): a square plate of side `DOWN_SIDE` with a round hole of
+/// `DOWN_HOLE` at its middle, and a disc of `DOWN_SIDE`'s half, each moved whole and offset
+/// by each of `DOWN_OFFSETS`; how near each area is to its closed form (3e5 out a
+/// coordinate rounds by 6e-11).
+const DOWN_SIDE: f64 = 10;
+const DOWN_HOLE: f64 = 2;
+const DOWN_OFFSETS = [_]f64{ 1, 1e-2, 5e-5, -5e-5, -1e-2, -1 };
+const DOWN_JOINS = [_]offset.Join{ .round, .miter, .bevel, .square };
+const DOWN_MITER: f64 = 2;
+const DOWN_AREA_CLOSE: f64 = 1e-8;
 /// The end-touch family (the test of a segment of a disc touching another sheet's side where
 /// an arc is tangent to it, united and grown, find fs): the circle, about
 /// `END_TOUCH_CENTRE` through `END_TOUCH_POINT`, at 45° from it, the touch; the segment's
@@ -207,7 +217,7 @@ const FIND_AREA_CLOSE: f64 = 1e-5;
 const TIE_TRIANGLE = [3]Vec2{ .{ 5, 3 }, .{ 2, 6 }, .{ 4, 2 } };
 const TIE_BEVEL: f64 = 2e-5;
 const TIE_GROWTHS = [_]f64{ 1.5e-5, 2e-5, 2.5e-5 };
-/// The no-nearest family (find jz): the 2D chain fuzzer's sheet of three rings (the
+/// The family of a hole's ray under an arc's end off its circle (find jz): the 2D chain fuzzer's sheet of three rings (the
 /// fuzzer's points, `~bulge` an arc, `c` clockwise), grown by `NEAREST_GROWTHS` with
 /// `NEAREST_JOINS` (the find's 2e-5 round, which leaves an arc's end welded 9.3e-6 off its
 /// circle at a cluster of vertices a hole's ray passes); each reordered by
@@ -1320,7 +1330,7 @@ test "offset: two ways of merging a cap's pieces as near their lines to the roun
     }
 }
 
-test "offset: a hole's ray whose crossings have no nearest is refused at the tolerance, the sheet in any order, turned, mirrored and moved whole (the find jz)" {
+test "offset: a hole's ray passing under an arc's end that stands off its circle ends alike, the sheet in any order, turned, mirrored and moved whole (the find jz)" {
     talloc.begin();
     defer talloc.end();
     // The 2D chain fuzzer's find jz on 385173b3: grown 2e-5 round, an arc's end welded
@@ -1329,7 +1339,11 @@ test "offset: a hole's ray whose crossings have no nearest is refused at the tol
     // line two vertices along the cluster and about the end east of the line between. The
     // three hits had no nearest, the hole was nested by whichever the fold met last:
     // refused `edge_too_short` as stored, `hole_outside_outer` reordered. With no nearest
-    // every order is refused at the tolerance (`overlay.nearestOf`); elsewhere ended alike
+    // every order was refused at the tolerance (`overlay.nearestOf`), in 3 of the 15 frames
+    // near the origin. The arc's piece meets the ray no farther than its end
+    // (`overlay.pieceCrossing`, find ln), so the hits have one order, the hole one face, and
+    // every frame is refused for the edge the offset leaves, 1.09e-5 long in the 5
+    // unmirrored frames and 1.19e-5 in the 10 mirrored ones
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (NEAREST_GROWTHS) |growth| for (NEAREST_JOINS) |join| for (FIND_TURNS) |angle| for (test_moves.PLANE_MIRRORS, 0..) |mirror, side| for (NEAREST_SHIFTS) |shift| {
@@ -1345,7 +1359,7 @@ test "offset: a hole's ray whose crossings have no nearest is refused at the tol
         const refused: ?Code = if (made == null) oracle.failureSince(&diag, mark) else null;
         for (NEAREST_SEEDS) |seed| try oracle.expectReordered(&.{&sheet}, op, made, refused, seed);
         if (made) |m| try expectSoundSheet(m, &diag);
-        if (growth == 2e-5 and join == .round and angle == 0 and side == 0 and shift[0] == 0 and shift[1] == 0) try testing.expectEqual(.at_tolerance, refused.?);
+        if (growth == 2e-5 and join == .round and shift[0] == 0 and shift[1] == 0) try testing.expectEqual(.edge_too_short, refused.?);
     };
 }
 
@@ -1372,4 +1386,47 @@ fn nearestSheet(angle: f64, mirror: mat.Affine, flips: bool, shift: Vec2, diag: 
         at += ring.len;
     }
     return primitives.outlines(talloc.allocator(), tol, &rings, diag);
+}
+
+test "offset: a sheet that faces down (mirrored in z, turned over) grows outward and shrinks inward as one that faces up, with each join, its hole and a disc too (find la)" {
+    // The band's rules have the sheet on its loops' left, seen from above; a sheet mirrored
+    // in z has it on their right. Grown, such a plate kept its area; shrunk by 1e-2, too
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const half = DOWN_SIDE / 2;
+    const hole = circleOutline(.{ 0, 0 }, DOWN_HOLE);
+    var plate = try primitives.outlines(talloc.allocator(), tol, &.{ &boxOutline(.{ -half, -half }, .{ half, half }), &hole }, &diag);
+    defer plate.deinit();
+    var disc = try primitives.circle(talloc.allocator(), tol, half, &diag);
+    defer disc.deinit();
+    const over = [_]mat.Affine{ mat.Affine.rotate(vec.X3, PI), mat.Affine.rotate(vec.Y3, PI).compose(&mat.Affine.rotate(vec.Z3, 0.3)) };
+    for (test_moves.AFFINES ++ over, 0..) |affine, m| {
+        var plate_moved = try transform.transform(talloc.allocator(), &plate, &affine, .{}, &diag);
+        defer plate_moved.deinit();
+        var disc_moved = try transform.transform(talloc.allocator(), &disc, &affine, .{}, &diag);
+        defer disc_moved.deinit();
+        for (DOWN_OFFSETS) |delta| for (DOWN_JOINS) |join| {
+            errdefer std.debug.print("move {d}, offset {e} {t}: {f}\n", .{ m, delta, join, &diag });
+            // The plate's corners by the join, none where it shrinks; its hole the other way
+            const corners: f64 = if (delta < 0) 4 else switch (join) {
+                .round => PI,
+                .miter => 4,
+                .bevel => 2,
+                // Cut square at δ from the corner: the two legs' ends to the cap's, δ·tan(π/8)
+                .square => 8 * @tan(PI / 8.0),
+            };
+            const square = DOWN_SIDE * DOWN_SIDE + 4 * DOWN_SIDE * delta + corners * delta * delta;
+            const hole_area = PI * (DOWN_HOLE - delta) * (DOWN_HOLE - delta);
+            var plate_offset = try offset.offset(talloc.allocator(), &plate_moved, delta, join, DOWN_MITER, .{}, &diag);
+            defer plate_offset.deinit();
+            try expectSoundSheet(&plate_offset, &diag);
+            try testing.expectApproxEqAbs(square - hole_area, try areaOf(&plate_offset), DOWN_AREA_CLOSE);
+            var disc_offset = try offset.offset(talloc.allocator(), &disc_moved, delta, join, DOWN_MITER, .{}, &diag);
+            defer disc_offset.deinit();
+            try expectSoundSheet(&disc_offset, &diag);
+            try testing.expectApproxEqAbs(PI * (half + delta) * (half + delta), try areaOf(&disc_offset), DOWN_AREA_CLOSE);
+        };
+    }
 }

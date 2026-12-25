@@ -354,7 +354,7 @@ pub const Builder = struct {
         defer report.deinit(self.body.allocator);
         // A size the input brought (two points past the zone but too near, a hull's edge
         // between them; audit of 2026-11-22) refused as such, any other fault as the body's
-        if (report.refusal()) |f| return self.diag.fail(if (report.onlySizes()) error.Degenerate else error.NotValid, f);
+        if (report.refusal()) |f| return self.diag.fail(report.refusedAs(f), f);
         return self.body;
     }
 };

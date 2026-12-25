@@ -70,7 +70,7 @@ test "weld_set: a chain of points each within the zone of the next, its ends pas
     };
 }
 
-test "weld_set: an earlier stage's nearest point within the zone stands for a new one, two as near refused; a new one within the zone of none welds only with others of none" {
+test "weld_set: an earlier stage's nearest point within the zone stands for a new one, either of two as near, and one at the zone from a second is no refusal (find la); a new one within the zone of none welds only with others of none" {
     for ([_]Vec3{ vec.ZERO3, FAR }) |at| {
         const fixed = [_]Vec3{ at, vec.add(at, .{ 1.5 * ZONE, 0, 0 }) };
         // A new point 0.4 zones from the first: the first, unmoved
@@ -81,10 +81,22 @@ test "weld_set: an earlier stage's nearest point within the zone stands for a ne
             try testing.expectEqual(fixed[0], places[2]);
             try testing.expectEqual(fixed[1], places[1]);
         }
-        // One as near both: no one of them holds it
+        // One as near both to rounding (a crossing midway between two corners): one of them,
+        // unmoved. Which decides nothing: the overlay cuts the crossing's edges at both
         {
             const points = [_]Vec3{ fixed[0], fixed[1], vec.add(at, .{ 0.75 * ZONE, 0, 0 }) };
-            try testing.expectError(error.NotOnePoint, placesOf(&points, 2));
+            const places = try placesOf(&points, 2);
+            defer talloc.allocator().free(places);
+            try testing.expect(std.meta.eql(places[2], fixed[0]) or std.meta.eql(places[2], fixed[1]));
+            try testing.expectEqual(fixed[0], places[0]);
+            try testing.expectEqual(fixed[1], places[1]);
+        }
+        // One 0.5 zones from the first and at the zone from the second to rounding: the first
+        {
+            const points = [_]Vec3{ fixed[0], fixed[1], vec.add(at, .{ 0.5 * ZONE, 0, 0 }) };
+            const places = try placesOf(&points, 2);
+            defer talloc.allocator().free(places);
+            try testing.expectEqual(fixed[0], places[2]);
         }
         // Two new ones in a chain from the first, the farther 1.6 zones from it: the nearer
         // is the fixed point, the farther its own, never chained onto it

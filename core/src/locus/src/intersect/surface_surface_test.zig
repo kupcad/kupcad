@@ -3,7 +3,8 @@
 //! (an ellipse), and lying tilted within the zone over the region; a cone along its axis and
 //! across it (refused), and beside its apex; a sphere cut, and at its poles; a torus cut
 //! through its tube (its inner circle however small), at its crown and across its axis
-//! (refused); an axis a rounding off the normal cut as the normal. Whether a plane at a crown
+//! (refused); an axis a rounding off the normal cut as the normal, and a cone or a torus
+//! leaning within the zone in the circle it has there. Whether a plane at a crown
 //! crosses a face is `boolean/section_test.zig`'s.
 
 const std = @import("std");
@@ -179,4 +180,47 @@ test "planeSurface: a torus along its axis is two circles, one at its crown; acr
     for ((try traceAt(ring, 2)).slice()) |curve| try expectCircle(.{ 0, 0, 2 }, 5, curve);
     const standing: Surface = .{ .torus = .{ .frame = Frame.fromAxis(.{ 0, 0, 1 }, vec.X3), .major = 5, .minor = 1 } };
     try expectRefused(standing, 1);
+}
+
+/// How the leaning surfaces lean: the planes' tilts, within the zone over `EXTENT`, and the
+/// ways round the axis they are tilted.
+const LEANS = [_]f64{ 1e-7, 4.9e-7 };
+const LEAN_WAYS = 7;
+/// Shallow cones' slopes, radius 2 at the origin, and how far a point of the circle may be
+/// from the cone's own trace, relative to the radius: the square of the lean over the slope.
+const LEAN_SLOPES = [_]f64{ 0.001, -0.01, 0.3, -5 };
+
+test "planeSurface: a cone or a torus leaning within the zone is cut in the circle its surface has there, off the axis by the lean over the slope (find lo)" {
+    for (LEANS) |lean| for (0..LEAN_WAYS) |i| for ([_]f64{ 1, -1 }) |over| {
+        const way = @as(f64, @floatFromInt(i)) * 2 * PI / LEAN_WAYS;
+        const axis: Vec3 = .{ @sin(lean) * @cos(way), @sin(lean) * @sin(way), over * @cos(lean) };
+        const frame = Frame.fromAxis(.{ 1, -2, 3 }, axis);
+        for (LEAN_SLOPES) |slope| {
+            const cone: Surface = .{ .cone = .{ .frame = frame, .r = 2, .half_angle = std.math.atan(1 / slope) } };
+            const cut = try traceAt(cone, 3 + 0.2 * slope);
+            errdefer std.debug.print("lean {e}, way {d}, over {d}, slope {d}: {any}\n", .{ lean, way, over, slope, cut.curves[0] });
+            const square = lean / slope * lean / slope;
+            // About the axis where its own centre is there within the zone
+            const middle = frame.toLocal(cut.curves[0].circle.c);
+            const aside = std.math.hypot(middle[0], middle[1]);
+            const own = @abs(2.2 * lean / slope);
+            try testing.expect(if (own > tol.zone) aside > tol.zone else aside <= CLOSE);
+            for (0..8) |k| {
+                const p = frame.toLocal(cut.curves[0].circle.eval(@as(f64, @floatFromInt(k)) * PI / 4.0));
+                try testing.expectApproxEqAbs(@abs(2 + p[2] / slope), std.math.hypot(p[0], p[1]), 4 * square + CLOSE + if (own > tol.zone) 0 else own);
+            }
+        }
+        const ring: Surface = .{ .torus = .{ .frame = frame, .major = 5, .minor = 1 } };
+        for ([_]f64{ -0.99, 0.3, 0.9 }) |height| {
+            const cut = try traceAt(ring, 3 + height);
+            for (cut.slice()) |curve| for (0..8) |k| {
+                const p = frame.toLocal(curve.circle.eval(@as(f64, @floatFromInt(k)) * PI / 4.0));
+                errdefer std.debug.print("lean {e}, way {d}, over {d}, height {d}, point {any}\n", .{ lean, way, over, height, p });
+                // The square of the lean's lift over the crown's depth to 3/2
+                const centre = frame.toLocal(curve.circle.c);
+                const axis_own = if (std.math.hypot(centre[0], centre[1]) > CLOSE) 0 else 6 * lean;
+                try testing.expectApproxEqAbs(@as(f64, 1), std.math.hypot(std.math.hypot(p[0], p[1]) - 5, p[2]), CLOSE + axis_own);
+            };
+        }
+    };
 }

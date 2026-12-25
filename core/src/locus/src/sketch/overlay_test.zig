@@ -2115,7 +2115,7 @@ test "overlay: a line tangent to two circles tangent inside at a vertex, crossed
     // lay 1.5e-7 left of the line, from 4e-3 on to its end on the right: the order about
     // the tangency put it left, and the map had genus one (V - E + F short by 2). Curves
     // within the zone of each other where sampled are ordered where they part
-    // (`Leaving.farther`)
+    // (`Leaving.at`)
     var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     try tangentCluster(&o, CLUSTER_RISES[0], 0, false, .{ 0, 0 });
