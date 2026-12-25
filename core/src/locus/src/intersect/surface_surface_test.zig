@@ -25,6 +25,7 @@ const Plane = curve_surface.Plane;
 const Frame = geometry.Frame;
 const Surface = surfaces.Surface;
 const Trace = surface_surface.Trace;
+const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 
 const tol = tolerance.Tolerance.fromZone(1e-5);
@@ -230,6 +231,49 @@ test "planeSurface: a cone or a torus leaning within the zone is cut in the circ
             };
         }
     };
+}
+
+test "planeSurface: a leaning cone's or torus's trace lies no farther from its circle than it says, however near the crown (find lr's review)" {
+    // Half what the circle's radii are apart by was given for how far the trace lies from it: a
+    // torus's is farthest between the ways measured, 1.2 times as far half a zone under its crown
+    for ([_]f64{ 0.1, 0.5, 1 }) |lean| for ([_][2]f64{ .{ 9, 0.5 }, .{ 7, 3 }, .{ 5.001, 4.999 } }) |size| for ([_]f64{ 0.51, 0.7, 1, 2, 10, 1e4 }) |under| {
+        errdefer std.debug.print("leaning {d} zones, radii {any}, {d} zones under the crown\n", .{ lean, size, under });
+        const sin = lean * 0.999 * tol.zone / EXTENT;
+        const cos = @sqrt((1 - sin) * (1 + sin));
+        const surface: Surface = .{ .torus = .{ .frame = Frame.fromAxis(vec.ZERO3, .{ -sin, 0, cos }), .major = size[0], .minor = size[1] } };
+        const height = size[1] - under * tol.zone;
+        const cut = try traceAt(surface, height);
+        for (cut.slice(), cut.aside[0..2], [_]f64{ 1, -1 }) |curve, aside, way| for (0..64) |i| {
+            // Where the plane's line in the half plane of the axis at this angle meets the tube:
+            // `w cos + ρ sin cos t = height`
+            const t = 2 * PI * @as(f64, @floatFromInt(i)) / 64;
+            const line = Vec2{ sin * @cos(t), cos };
+            const len = vec.length2(line);
+            const h = (height - size[0] * line[0]) / len;
+            const half = @sqrt((size[1] - h) * (size[1] + h));
+            const rho = size[0] + (h * line[0] + way * half * line[1]) / len;
+            const w = (h * line[1] - way * half * line[0]) / len;
+            const p = vec.add(vec.scale(.{ cos, 0, sin }, rho * @cos(t)), vec.add(.{ 0, rho * @sin(t), 0 }, vec.scale(.{ -sin, 0, cos }, w)));
+            try testing.expectApproxEqAbs(height, p[2], CLOSE);
+            const off = @abs(vec.distance(p, curve.circle.c) - curve.circle.r);
+            errdefer std.debug.print("{e} off, {e} said\n", .{ off, aside });
+            try testing.expect(off <= aside + CLOSE);
+        };
+    };
+    for ([_]f64{ STEEP_HALF_ANGLE, PI / 6.0, FLAT_HALF_ANGLE }) |half_angle| {
+        const sin = 0.999 * tol.zone / EXTENT;
+        const cos = @sqrt((1 - sin) * (1 + sin));
+        const cut = try traceAt(.{ .cone = .{ .frame = Frame.fromAxis(vec.ZERO3, .{ -sin, 0, cos }), .r = 3, .half_angle = half_angle } }, 0);
+        const circle = cut.curves[0].circle;
+        for (0..64) |i| {
+            const t = 2 * PI * @as(f64, @floatFromInt(i)) / 64;
+            const w = -3 * sin * @cos(t) / (cos + @tan(half_angle) * sin * @cos(t));
+            const rho = 3 + w * @tan(half_angle);
+            const p = vec.add(vec.scale(.{ cos, 0, sin }, rho * @cos(t)), vec.add(.{ 0, rho * @sin(t), 0 }, vec.scale(.{ -sin, 0, cos }, w)));
+            try testing.expectApproxEqAbs(@as(f64, 0), p[2], CLOSE);
+            try testing.expect(@abs(vec.distance(p, circle.c) - circle.r) <= cut.aside[0] + CLOSE);
+        }
+    }
 }
 
 test "planeSurface: an axis tilted from the normal or the plane by the zone over the region, to rounding, is refused, at the solid's size (find lq)" {

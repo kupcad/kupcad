@@ -3095,7 +3095,9 @@ const LR_SPINS = 24;
 test "slice: whole coaxial cones leaning within the zone end alike at every turn about the plane's normal (find lr)" {
     // Between the two seams each half of a circle is half a turn, to rounding: at some turns it
     // was cut in two and each half bent to a centre of its own, and the section refused
-    // `below_feature_size`, made at the others
+    // `below_feature_size`, made at the others. It guards that tie alone (`Section.round`'s
+    // half a turn to rounding): the circles' shared centre is the test's above, and before that
+    // was shared these passed
     talloc.begin();
     defer talloc.end();
     var saw = try lrSaw(2 * PI);

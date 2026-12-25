@@ -34,6 +34,17 @@ const Error = diagnostics.Error;
 
 /// The milestone of the surface intersections the closed forms here do not cover.
 const SURFACE_INTERSECTIONS = 5;
+/// How far a leaning cone's trace lies from its circle at the most, over what `Lean.circle`
+/// measures: an ellipse is farthest from it at its axes, where that is measured.
+const CONE_BEND: f64 = 1;
+/// The same of a torus's. Half its chord is `√(r² - h²)`, the height `h` over the tube's centre
+/// running evenly with the cosine of the angle round the axis: a circle's arc over its chord,
+/// the ends the two ways of the lean. Its trace stands off the even run between them by at
+/// most the arc's height at the place it is highest, which is no more than `(1 + √2)/2` times
+/// its height over the chord's middle, measured across the lean: most beside the crown, where
+/// the arc is a parabola's and one end on the crown (`(√2 - 1)` of its rise there, for `1/2`
+/// of it). The circle takes half the middle's off: `(1 + √2) - 1` of that half is left.
+const TORUS_BEND: f64 = @sqrt(2.0);
 
 /// What a plane cuts from a surface.
 pub const Trace = struct {
@@ -43,8 +54,8 @@ pub const Trace = struct {
     /// ellipses turning counter-clockwise about the plane's normal. The circles of a surface
     /// leaning within the zone are its own or about its axis (`Lean.trace`).
     curves: [2]Curve = undefined,
-    /// How far the surface's trace lies from each of `curves`: 0 but where a cone or a torus
-    /// leans, its trace no circle.
+    /// How far the surface's trace lies from each of `curves` at the most: 0 but where a cone
+    /// or a torus leans, its trace no circle (`CONE_BEND`, `TORUS_BEND`).
     aside: [2]f64 = .{ 0, 0 },
 
     pub const Kind = enum {
@@ -72,12 +83,12 @@ pub const Trace = struct {
 /// it is on, which its axis's directions and its points are rounded at (D27).
 pub const Region = struct { near: Vec3, extent: f64, scale: f64 };
 
-/// The trace of `plane` on `surface` about `region`. Whether the plane crosses a round face, touches it at its crown or
-/// misses it is the caller's, who has the face's vertices and edges to read it by
-/// (`boolean/section.zig`): asked again here, by the crown alone and at the surface's own
-/// scale, the face and its edges could answer apart, and a section was left open or filled
-/// (find lk). At the crown or past it the trace is the crown's own: a lying cylinder's
-/// generator twice, a sphere's pole, a torus's circle twice.
+/// The trace of `plane` on `surface` about `region`. Whether the plane crosses a round face,
+/// touches it at its crown or misses it is the caller's, who has the face's vertices and
+/// edges to read it by (`boolean/section.zig`): asked again here, by the crown alone and at
+/// the surface's own scale, the face and its edges could answer apart, and a section was left
+/// open or filled (find lk). At the crown or past it the trace is the crown's own: a lying
+/// cylinder's generator twice, a sphere's pole, a torus's circle twice.
 pub fn planeSurface(plane: Plane, surface: Surface, region: Region, tol: Tolerance, diag: *Diagnostics) Error!Trace {
     return switch (surface) {
         .plane => |p| try planePlane(plane, p.frame.origin, p.frame.z, region, tol, diag),
@@ -203,7 +214,7 @@ fn planeCone(plane: Plane, cone: surfaces.Cone, region: Region, tol: Tolerance, 
         const w = (lean.d - cone.r * way * lean.sin) / (lean.cos + slope * way * lean.sin);
         end.* = .{ cone.radiusAt(w / @cos(cone.half_angle)), w };
     }
-    return lean.trace(plane, f, &.{ends}, tol);
+    return lean.trace(plane, f, &.{ends}, CONE_BEND, tol);
 }
 
 fn planeSphere(plane: Plane, sphere: surfaces.Sphere) Trace {
@@ -231,7 +242,7 @@ fn planeTorus(plane: Plane, torus: surfaces.Torus, region: Region, tol: Toleranc
         far.* = vec.add2(foot, along);
         near.* = vec.sub2(foot, along);
     }
-    return lean.trace(plane, f, &.{ outer, inner }, tol);
+    return lean.trace(plane, f, &.{ outer, inner }, TORUS_BEND, tol);
 }
 
 /// How a plane leans over a surface of revolution's axis, within the zone over the face
@@ -265,10 +276,14 @@ const Lean = struct {
     /// cross, so faces about one axis cut at one height share a centre as far as they can:
     /// each lean moves its circle by its own slope, and centres in a row within the zone of
     /// each other are neither one centre to the overlay nor several (`below_feature_size`).
-    fn trace(self: Lean, plane: Plane, f: geometry.Frame, list: []const [3]Vec2, tol: Tolerance) Trace {
+    /// No band about the zone there: either circle is right, the trace within `aside` of
+    /// both, so a centre the zone off to rounding is refused for nothing. `bend` is how far the
+    /// surface's trace may lie from its own circle, over what `circle` measures.
+    fn trace(self: Lean, plane: Plane, f: geometry.Frame, list: []const [3]Vec2, bend: f64, tol: Tolerance) Trace {
         var out: Trace = .{ .kind = .curves, .count = @intCast(list.len) };
         for (list, out.curves[0..list.len], out.aside[0..list.len]) |at, *curve, *aside| {
-            const own, const unround = self.circle(plane, f, at);
+            const own, const apart = self.circle(plane, f, at);
+            const unround = bend * apart;
             const axial = circleIn(plane, vec.addScaled(f.origin, f.z, at[2][1]), @abs(at[2][0]));
             const shift = vec.distance(own.circle.c, axial.circle.c);
             const one = shift <= tol.zone;
@@ -282,8 +297,8 @@ const Lean = struct {
     /// its distance from the axis and its place along it: half way between the two along the
     /// lean, of the middle of its radii there and across. A cone's trace is an ellipse, its
     /// axes apart by half the square of its eccentricity (the lean over the slope): in height
-    /// over the cone, less than the tilt moves the face by. With it how far the trace lies
-    /// from the circle, half what its radii are apart by.
+    /// over the cone, less than the tilt moves the face by. With it half what its
+    /// radii are apart by, how far the trace lies from the circle in those half planes.
     fn circle(self: Lean, plane: Plane, f: geometry.Frame, at: [3]Vec2) struct { Curve, f64 } {
         const towards = (at[0][0] - at[1][0]) / 2;
         const up = (at[0][1] + at[1][1]) / 2;

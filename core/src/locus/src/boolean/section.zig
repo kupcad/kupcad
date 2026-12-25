@@ -1077,7 +1077,9 @@ const Section = struct {
         for (marks) |m| level += self.plane.height(m.p) / @as(f64, @floatFromInt(marks.len));
         const along = on.along;
         if ((s.height > level) == s.over or @abs(self.fromAxis(along.c, s.p) - along.r) <= self.tol.zone) return false;
-        // Starts and ends not as many, no stretch is known to be run or not
+        // Starts and ends not as many, no stretch is known to be run or not: the face is cut by
+        // its exact crossings, which are as many. No solid is known to come here, a corner's two
+        // marks at one place not telling a start from an end among them
         const before = first orelse return true;
         const t = curves.Circle.inPlane(along.c, self.plane.n, along.r).project(s.p);
         return runBeside(marks, before, if (along.ccw) t else TWO_PI - t, self.tol.zone / along.r);
