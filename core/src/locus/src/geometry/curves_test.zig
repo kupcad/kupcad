@@ -14,6 +14,14 @@ const Curve = curves.Curve;
 const H: f64 = 1e-6;
 const H2: f64 = 1e-4;
 const DERIV_TOL: f64 = 1e-6;
+/// How many roundings `segmentTerm` may be off by, relative.
+const SEGMENT_ROUNDINGS: f128 = 16;
+/// How many points of a circle its largest coordinate is sought at, and by how much of its
+/// size the greatest found may fall short of the greatest there is (`1 − cos(π/N)`) or
+/// pass it (a rounding).
+const REACH_SAMPLES: usize = 4096;
+const REACH_SHORT: f64 = 1e-6;
+const REACH_ROUNDING: f64 = 1e-15;
 
 /// Checks a curve's derivatives against central differences at `t`.
 fn expectDerivatives(curve: Curve, t: f64) !void {
@@ -223,4 +231,58 @@ test "curves: an ellipse's nearest point is its nearest, inside or outside, thin
             try testing.expectApproxEqAbs(want, vec.distance(curve.eval(t), p), 1e-9 * reach);
         };
     }
+}
+
+test "segment term: an arc's sweep less its sine, exact to a few roundings from 1e-7 of a radian to a whole turn, either way round (find ll)" {
+    // Against its own series in f128, summed until it adds nothing
+    const Exact = struct {
+        fn of(sweep: f64) f128 {
+            const x: f128 = sweep;
+            var term: f128 = x * x * x / 6;
+            var sum: f128 = 0;
+            var n: f128 = 4;
+            while (sum + term != sum) : (n += 2) {
+                sum += term;
+                term = -term * x * x / (n * (n + 1));
+            }
+            return sum;
+        }
+    };
+    var exponent: f64 = -7;
+    while (exponent <= 0.75) : (exponent += 0.01) {
+        const sweep = std.math.pow(f64, 10, exponent);
+        for ([_]f64{ sweep, -sweep }) |x| {
+            const want = Exact.of(x);
+            const off = @abs(@as(f128, curves.segmentTerm(x)) - want) / @abs(want);
+            try testing.expect(off <= SEGMENT_ROUNDINGS * std.math.floatEps(f64));
+        }
+    }
+    try testing.expectEqual(2 * std.math.pi, curves.segmentTerm(2 * std.math.pi) + @sin(@as(f64, 2 * std.math.pi)));
+}
+
+test "Circle and Ellipse: the coordinate reach is the largest coordinate of their points, however their plane lies, and adds nothing along their own axis" {
+    const frames = [_][2]Vec3{
+        .{ vec.X3, vec.Y3 },
+        .{ vec.Y3, vec.Z3 },
+        .{ .{ 0.6, 0, 0.8 }, .{ 0, -1, 0 } },
+        .{ .{ 1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0 }, .{ 2.0 / 3.0, 1.0 / 3.0, -2.0 / 3.0 } },
+    };
+    for (frames) |f| for ([_]Vec3{ .{ 0, 0, 0 }, .{ 3, -40, 7 }, .{ -5, 2, 900 } }) |c| for ([_][2]f64{ .{ 2, 2 }, .{ 50, 50 }, .{ 50, 3 }, .{ 3, 50 } }) |semi| {
+        const ellipse: curves.Ellipse = .{ .c = c, .x = f[0], .y = f[1], .a = semi[0], .b = semi[1] };
+        var most: f64 = 0;
+        for (0..REACH_SAMPLES) |i| for (ellipse.eval(2 * std.math.pi * @as(f64, @floatFromInt(i)) / @as(f64, REACH_SAMPLES))) |x| {
+            most = @max(most, @abs(x));
+        };
+        const reach = ellipse.coordinateReach();
+        try testing.expect(reach >= most * (1 - REACH_ROUNDING) and reach <= most * (1 + REACH_SHORT));
+        if (semi[0] != semi[1]) continue;
+        const circle: curves.Circle = .{ .c = c, .x = f[0], .y = f[1], .r = semi[0] };
+        try testing.expectEqual(reach, circle.coordinateReach());
+    };
+    // Along its own axis a circle never moves
+    const high: curves.Circle = .{ .c = .{ 0, 0, 9.9e6 }, .x = vec.X3, .y = vec.Y3, .r = 2e5 };
+    try testing.expectEqual(@as(f64, 9.9e6), high.coordinateReach());
+    // A radius that is no number is no reach within the guard
+    const none: curves.Circle = .{ .c = .{ 1, 2, 3 }, .x = vec.X3, .y = vec.Y3, .r = std.math.nan(f64) };
+    try testing.expect(std.math.isNan(none.coordinateReach()));
 }

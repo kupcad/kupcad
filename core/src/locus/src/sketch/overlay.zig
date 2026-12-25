@@ -2729,7 +2729,7 @@ pub const Overlay = struct {
         var twice = chordTerm(a, b, from);
         if (self.arcOf(half)) |arc| {
             const theta = arcSpan(a, b, arc).sweep;
-            const segment = arc.r * arc.r * (theta - @sin(theta));
+            const segment = arc.r * arc.r * curves.segmentTerm(theta);
             twice += if (arc.ccw) segment else -segment;
         }
         return twice;
@@ -3120,9 +3120,9 @@ fn arcPoint(circle: Arc, start: f64, s: f64) Vec2 {
 }
 
 /// Which way round one curve leaves a vertex from another (`orderAbout`): within a half
-/// turn counter-clockwise or clockwise, or along one line to the samples' rounding the
-/// same way (one curve, to every reading: the same tangent and bend, the same centre) or
-/// the opposite ways.
+/// turn counter-clockwise or clockwise, along one line the same way (one curve, to every
+/// reading: the same tangent and bend, the same centre), or the opposite ways, within the
+/// zone of one line as far as the shorter goes or crossing from one side of it to the other.
 pub const Turn = enum { ccw, cw, along_same, along_opposite };
 
 /// Which way round `q` leaves `v` from `p`: the one order predicate about a vertex, read
@@ -3130,7 +3130,19 @@ pub const Turn = enum { ccw, cw, along_same, along_opposite };
 /// curves about a vertex by `Is_between_cw_2`, relative to the curves themselves). By the
 /// exact predicate on their samples, unless it is within what the samples' rounding can
 /// move it by: then the two leave `v` along one line to that rounding, the opposite ways
-/// or one way, along one tangent, and the one bending further left is further round (a
+/// or one way. Either way they are first taken farther along, as two within the zone of
+/// each other are (below): a sample's rounding hides a difference of their tangents as well as
+/// of their bends, and the two may point to opposite sides. A shallow arc leaves its own
+/// chord on the side it bows to and bends back towards it: at 100 zones along, a cap of
+/// radius 1e6 and half width 10 stands 1e-8 off its chord, under the rounding there, and
+/// ordered by its bend it lay on the chord's other side, so a box beside the cap was
+/// nested in it and lost from their union in up to 44 of 100 placements, from a radius of
+/// 5e5 up (find lh). Opposite ways, the cap's arc against the rest of a longer side its
+/// chord lies on was read straight on where the chord, the arc's other neighbour there,
+/// was read apart from both: no one order held the three, and the side's union with the
+/// cap was refused `at_tolerance` in 9 turns of 10 (find lh's review). Alike to rounding
+/// as far as they go, two leaving one way do so along one tangent, the one bending further
+/// left further round (a
 /// line bends none, an arc by `1/r` to the side it turns), compared exactly; equal bends
 /// by the centres (`tangentOrder`). The bend a reach along is `s²/2r`, under the rounding
 /// of a sample at the arc's coordinates for large radii or far from the origin: a disc of
@@ -3141,19 +3153,60 @@ pub const Turn = enum { ccw, cw, along_same, along_opposite };
 /// taken farther along until they do, as far as the shorter curve reaches
 /// (`Leaving.farther`): a piece within the zone of the vertex has no farther point to part
 /// at. Two leaving one way that have not parted there are told by the shorter's end
-/// against the longer as the cuts read it (`endSide`). Swapping `p` and `q` reverses the
+/// against the longer as the cuts read it (`endSide`).
+///
+/// Two leaving the opposite ways have a side only where they part by the zone, and only
+/// where no sample nearer the vertex was told the other side; else they are opposite. Two
+/// leaving one way that never part by the zone are one piece to the cuts, but two leaving
+/// opposite ways end anywhere, and nothing holds the side between them to the order of
+/// others beside them. Three definite sides are always some cyclic order of three
+/// directions, so `sortAbout` cannot see a false one among them. What makes the order true:
+/// say `c` leaves one way, `a` and `b` the other, `a` within a half turn counter-clockwise of
+/// `c` and `b` within one clockwise, which puts `a` before `b`. At the sample `a` parted
+/// from `c` at, by more than the zone, `b` was not yet told on `a`'s side of `c`'s line, so
+/// `a` and `b` stand more than the zone apart there, and two leaving one way that stand so
+/// cross nowhere after (a crossing is a vertex): their own reading is `a` before `b` too. An
+/// opposite pair binds nothing but that each lies among the other's bundle, which the
+/// order's check holds (`consistentAbout`). Below the zone the sides were of pieces read as
+/// their chords, which may cross where the pieces do not: an arc of radius 5.5e4, another
+/// bowing 3.2e-6 from its chord and a side 0.019 long the opposite way had each pair's side,
+/// the three no true order, and a union lost an operand in every turn (find lh's second
+/// review); and one told first the one side, then the other, crosses the line between.
+/// Swapping `p` and `q` reverses the
 /// answer exactly (every reading is antisymmetric in the two), so a sort by it is
 /// defined (`sortAbout`).
 pub fn orderAbout(v: Vec2, p: Leaving, q: Leaving) Turn {
     var x = p;
     var y = q;
+    // The side two leaving the opposite ways were told at a sample nearer the vertex
+    var leant: ?Turn = null;
     while (true) {
         const side = predicates.orient2d(v, x.sample, y.sample);
         const to_x = vec.distance2(x.sample, v);
         const to_y = vec.distance2(y.sample, v);
         const band = x.rounding * to_y + y.rounding * to_x;
-        if (@abs(side) <= band) {
-            if (vec.dot2(vec.sub2(x.sample, v), vec.sub2(y.sample, v)) <= 0) return .along_opposite;
+        const told = @abs(side) > band;
+        const opposite = vec.dot2(vec.sub2(x.sample, v), vec.sub2(y.sample, v)) <= 0;
+        if (opposite and told) {
+            if (leant) |before| if (before != turnOf(side)) return .along_opposite;
+            leant = turnOf(side);
+        }
+        // The nearer sample's distance from the farther one's line, against the zone
+        const parted = @abs(side) > @max(x.zone, y.zone) * @max(to_x, to_y);
+        if (!told or !parted) {
+            const cap = @min(x.extent(v), y.extent(v));
+            const fx = x.farther(cap);
+            const fy = y.farther(cap);
+            if (fx != null or fy != null) {
+                x = fx orelse x;
+                y = fy orelse y;
+                continue;
+            }
+        }
+        // Never the zone apart as far as the shorter goes: no side of theirs is held to the
+        // others'
+        if (opposite and !(told and parted)) return .along_opposite;
+        if (!told) {
             // Two read as chords to one end, each within the zone of it: a lens the merge
             // kept apart, its bulges more than the zone apart, the one bowing further
             // left further round (`oneToZone`)
@@ -3163,16 +3216,7 @@ pub fn orderAbout(v: Vec2, p: Leaving, q: Leaving) Turn {
             const tangent = tangentOrder(v, x, y);
             return if (tangent == 0) .along_same else turnOf(tangent);
         }
-        // The nearer sample's distance from the farther one's line, against the zone
-        if (@abs(side) <= @max(x.zone, y.zone) * @max(to_x, to_y)) {
-            const cap = @min(x.extent(v), y.extent(v));
-            const fx = x.farther(cap);
-            const fy = y.farther(cap);
-            if (fx != null or fy != null) {
-                x = fx orelse x;
-                y = fy orelse y;
-                continue;
-            }
+        if (!parted) {
             if (endSide(v, x, y)) |by_end| return turnOf(by_end);
         }
         return turnOf(side);
@@ -3710,13 +3754,16 @@ const ArcPieces = struct {
 
 /// Whether the ray from `p` to +x crosses the arc an odd number of times: each y-monotone
 /// piece counted on the half-open rule as a straight edge would be, the piece's x at the
-/// height against `p`'s by the exact predicate (`p` as a circle of no radius).
+/// height (`pieceCrossing`) against `p`'s by the exact predicate.
 pub fn arcCrossings(a: Vec2, b: Vec2, arc: Arc, p: Vec2) bool {
     var pieces = ArcPieces.init(a, b, arc);
     var odd = false;
     while (pieces.next()) |piece| {
         if ((piece.y0 > p[1]) == (piece.y1 > p[1])) continue;
-        if (predicates.compareArcX(arc.c, arc.r, piece.side, p, 0, .east, p[1]) > 0) odd = !odd;
+        const up = piece.y1 > piece.y0;
+        const top: Vec2 = if (up) .{ piece.x1, piece.y1 } else .{ piece.x0, piece.y0 };
+        const bottom: Vec2 = if (up) .{ piece.x0, piece.y0 } else .{ piece.x1, piece.y1 };
+        if (compareCrossings(pieceCrossing(a, b, arc, piece.side, top, bottom, p[1]), .{ .point = p[0] }, p[1]) > 0) odd = !odd;
     }
     return odd;
 }
@@ -4021,7 +4068,7 @@ fn hitsOf(allocator: std.mem.Allocator, s: Segment, index: u32, v: Vec2, v_at: C
             const top = weldedEnd(s, cut_top, zone);
             const bottom = weldedEnd(s, cut_bottom, zone);
             if ((top[1] > v[1]) == (bottom[1] > v[1])) continue;
-            const where: Crossing = if (v[1] == bottom[1]) .{ .point = bottom[0] } else .{ .arc = .{ .c = arc.c, .r = arc.r, .side = piece.side } };
+            const where = pieceCrossing(s.a, s.b, arc, piece.side, top, bottom, v[1]);
             if (compareCrossings(where, v_at, v[1]) >= 0) continue;
             // The tangent up from the crossing, and which way the arc bends
             // going up: a counter-clockwise arc turns left (west)
@@ -4061,6 +4108,37 @@ pub const Crossing = union(enum) {
     line: struct { a: Vec2, b: Vec2 },
     arc: struct { c: Vec2, r: f64, side: predicates.Side },
 };
+
+/// Where a y-monotone piece of the arc from `a` to `b` on `side` of its circle, from
+/// `bottom` up to `top`, crosses height `y` (`bottom` on or below it, `top` above): the
+/// circle's crossing there, or the piece's end where that crossing lies past it, before
+/// the piece starts. The welding leaves an end of the arc up to the zone off its stored
+/// circle, and where the circle runs nearly level that is a long way along it: the half
+/// zone between a cap's end and its arc's circle, sloping 1.3e-4, was 0.05 west of the end.
+/// A hole's ray level with the end to rounding, from a vertex 0.05 west of it (the tip of
+/// the cap past the box it lies on, within the zone of its chord there), met the arc west
+/// of the vertex, on a stretch the arc does not have, and nested the outer boundary in a
+/// face of its own: the union of the box and the cap was empty at the half turn whose
+/// computed sine put the end 6e-18 under the vertex, and right at the others (find ln).
+/// Going away from the centre's height a circle's side comes nearer the centre's x and
+/// going to it leaves it, so past an end on the same half the crossing lies the one way
+/// from the end or the other, exactly compared.
+fn pieceCrossing(a: Vec2, b: Vec2, arc: Arc, side: predicates.Side, top: Vec2, bottom: Vec2, y: f64) Crossing {
+    if (y == bottom[1]) return .{ .point = bottom[0] };
+    const on_circle: Crossing = .{ .arc = .{ .c = arc.c, .r = arc.r, .side = side } };
+    const outward: f64 = if (side == .east) 1 else -1;
+    for ([_]Vec2{ bottom, top }) |end| {
+        // An extreme of the circle is on it
+        if (!sameBits(end, a) and !sameBits(end, b)) continue;
+        const upper = y >= arc.c[1] and end[1] >= arc.c[1];
+        const lower = y <= arc.c[1] and end[1] <= arc.c[1];
+        if (!upper and !lower) continue;
+        const farther_out = compareCrossings(on_circle, .{ .point = end[0] }, y) * outward;
+        const away = if (upper) y > end[1] else y < end[1];
+        if (if (away) farther_out > 0 else farther_out < 0) return .{ .point = end[0] };
+    }
+    return on_circle;
+}
 
 /// The sign of `p − q` in x at height `y`, exact. A point is the crossing of a circle of
 /// no radius through it, which the predicates take as it is.
@@ -4170,7 +4248,8 @@ pub const Hit = struct {
 /// crossed 1.9e-11 west of a line two vertices along the cluster, while about the end it
 /// leaves it was east of the line between: arc over line, line over line, line over arc.
 /// As stored the hole was nested by the arc, reordered by the line and refused
-/// `hole_outside_outer` (the 2D chain fuzzer's find jz on 385173b3). A hit nearer than
+/// `hole_outside_outer` (the 2D chain fuzzer's find jz on 385173b3; its arc has met the
+/// ray at its end since find ln, `pieceCrossing`, and its hits have an order). A hit nearer than
 /// every other is the fold's in every order: it takes it when it comes, and none is nearer
 /// after; where every hit has one nearer, every order is refused alike. The search's
 /// pruned segments lose to every hit it keeps (`NestSearch`), so the kept hits decide

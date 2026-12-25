@@ -111,8 +111,7 @@ pub const Report = struct {
         return true;
     }
 
-    /// The failure a producer refuses its checked body with (`Degenerate` where
-    /// `onlySizes`, else `NotValid`): of sizes alone, the one whose code outranks the
+    /// The failure a producer refuses its checked body with (its error `refusedAs`): of sizes alone, the one whose code outranks the
     /// others' (`Code.outranks`; of one code the first found), so a clear edge too short
     /// holds whatever edge at the minimum feature size to rounding the checker met first
     /// (D27). Taken as the first found, a strip's short sides, one clearly short and one
@@ -126,6 +125,16 @@ pub const Report = struct {
             if (f.severity == .failure and f.code.outranks(kept.code)) kept = f;
         }
         return kept;
+    }
+
+    /// The error a producer refuses its checked body's finding `f` with: `Degenerate` where
+    /// every failure is of a size the input brought (`onlySizes`), `InvalidInput` where `f`
+    /// is the scale guard's, as `diagnostics.input.scale` and the interner pair them (a
+    /// body moved or scaled past it is the argument's fault: refused `NotValid`, a cap
+    /// moved 3e6 out read as a fault of the kernel's), else `NotValid`, the body's fault.
+    pub fn refusedAs(self: *const Report, f: Finding) diagnostics.Error {
+        if (self.onlySizes()) return error.Degenerate;
+        return if (f.code == .too_large_for_tolerance) error.InvalidInput else error.NotValid;
     }
 
     pub fn warnings(self: *const Report) usize {
@@ -279,7 +288,7 @@ fn measureLoop(b: *const Body, l: LoopIndex, outward: Vec3) LoopMeasure {
             .circle => |circle| {
                 const sweep = @abs(to - from);
                 const turn: f64 = if (circle.ccwAbout(outward, to > from)) 1 else -1;
-                walk.area += turn * circle.r * circle.r / 2 * (sweep - @sin(sweep));
+                walk.area += turn * circle.r * circle.r / 2 * curves.segmentTerm(sweep);
                 walk.size += circle.r * circle.r / 2 * (sweep + @abs(@sin(sweep)));
                 walk.perimeter += circle.r * sweep;
                 walk.step(curve.eval(from), true);
@@ -318,7 +327,7 @@ fn cornerMeasure(b: *const Body, l: LoopIndex, outward: Vec3) ?LoopMeasure {
             const circle = curve.circle;
             const sweep = @abs(e.t1 - e.t0);
             const turn: f64 = if (circle.ccwAbout(outward, coedge.same_sense)) 1 else -1;
-            walk.area += turn * circle.r * circle.r / 2 * (sweep - @sin(sweep));
+            walk.area += turn * circle.r * circle.r / 2 * curves.segmentTerm(sweep);
             walk.size += circle.r * circle.r / 2 * (sweep + @abs(@sin(sweep)));
             walk.perimeter += circle.r * sweep;
         }
@@ -739,11 +748,21 @@ const Checker = struct {
         try self.orthonormal();
         // The scale guard (architecture §12): the zone must stay above the spacing of the
         // coordinates, measured by the largest one of the vertices (the surfaces pass
-        // through them)
+        // through them) and the largest reach of the edges' circles and ellipses
+        // (`Circle.coordinateReach`), whose points are computed at that size wherever their ends
+        // lie (find lh)
         var magnitude: f64 = 0;
         for (b.vertices.items) |v| {
             if (v.tombstone) continue;
             for (b.geometry.point(v.point)) |x| magnitude = @max(magnitude, @abs(x));
+        }
+        for (b.edges.items) |e| {
+            if (e.flags.tombstone) continue;
+            switch (b.geometry.curve(e.curve)) {
+                .circle => |c| magnitude = @max(magnitude, c.coordinateReach()),
+                .ellipse => |el| magnitude = @max(magnitude, el.coordinateReach()),
+                .line, .nurbs => {},
+            }
         }
         if (!(tol.zone >= magnitude * diagnostics.SCALE_GUARD)) try self.add(.too_large_for_tolerance, .{ .kind = .body }, magnitude, tol.zone / diagnostics.SCALE_GUARD);
         const extent = extentOf(b);
@@ -1576,8 +1595,11 @@ pub fn extentOf(b: *const Body) f64 {
 /// checker's size, and an extrusion's, whose side edges are its profile's curves moved.
 pub fn curveReach(curve: curves.Curve, by: Vec3) f64 {
     return switch (curve) {
-        .circle => |c| vec.length(vec.add(c.c, by)) + c.r,
-        .ellipse => |el| vec.length(vec.add(el.c, by)) + @max(el.a, el.b),
+        inline .circle, .ellipse => |given| {
+            var moved = given;
+            moved.c = vec.add(given.c, by);
+            return moved.lengthReach();
+        },
         .line, .nurbs => 0,
     };
 }

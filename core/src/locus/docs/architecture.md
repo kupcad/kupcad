@@ -1214,7 +1214,20 @@ end and the band's welded the band's piece (2.3 zones, ending a zone above its c
 the pie's were read on their circles, the other way round from their ends, a map of genus
 one labelled by the inputs' order (not a vertex left uncut: the pieces cross nowhere read
 as their chords). Two samples within their own rounding of one line through the
-vertex leaving it one way are tangent to that rounding, and the one bending further left
+vertex, leaving it one way or the opposite ways, are taken farther along first, as two
+within the zone are (below): a shallow arc leaves its chord on the side it bows to and bends back towards it,
+so under its sample's rounding its bend tells the wrong side, and a cap of radius 5e5 or
+more, a few zones high, was ordered inside out about its ends and swallowed a box beside
+it in a union (find lh, 2026-12-24); read straight on from the rest of a longer side its
+chord lies on, it left the side's end with no one order, refused. Two leaving the opposite
+ways have a side only where they part by the zone, no nearer sample told on the other side;
+else they are opposite, which binds nothing between them (three definite sides are always
+some cyclic order, so a false one among them is not seen: below the zone the sides were of
+pieces read as their chords, which may cross where the pieces do not, and a union lost an
+operand, find lh's second review; parted so, two on one side and the other of a third stand
+the zone apart at one sample, as their own reading has them). Within it as far as the
+shorter reaches, two leaving one way are tangent to that rounding, and the one bending
+further left
 is further round (a line bends none, an arc `1/r` to its side, radii compared exactly;
 two arcs of one radius about different centres by their tangents, the exact turn of the
 centres about the vertex, `tangentOrder`: round joins of radius 1.5 about corners 7.1e-5
@@ -1357,7 +1370,12 @@ ray crosses, by its point and its place in the order about the vertex (`weldedEn
 lowest points, welded 4.4e-16 off the smaller's, which was stored a rounding below the
 larger's; a ray a rounding above the vertex took the smaller circle's crossing for the
 nearer by the circles exactly, and one at the vertex's height crossed the smaller's top
-8.9e-16 above it, and an island beside them was nested inside the larger circle).
+8.9e-16 above it, and an island beside them was nested inside the larger circle). An arc's
+piece crosses the ray between its ends: where its stored circle crosses past one, a welded
+end off the circle where that runs nearly level, the crossing is the end (`pieceCrossing`,
+find ln, 2026-12-24: a cap's end 6e-6 off its circle, sloping 1.3e-4, crossed 0.05 west of
+itself, past the vertex a ray level with it to 6e-18 left from, and a union was empty at
+one half turn).
 The nearest is the hit no other is nearer than, read against every hit after the fold
 (`nearestOf`); where none is, the two orders (about a shared vertex, by the exact
 crossings) disagree around a cycle of hits, and the ray is refused `at_tolerance` (D27),
@@ -1366,7 +1384,9 @@ kept was whichever the fold met last, the input's order (2026-12-15, the 2D chai
 jz: grown 2e-5 round, an arc's end welded 9.3e-6 off its circle at a cluster of three
 vertices 1.1e-5 across; a hole's ray 5.9e-6 below that end crossed the arc 1.9e-11 west
 of a line two vertices along by the circle and east of the line between by the end they
-share, and the hole was nested as stored and left outside every face reordered).
+share, and the hole was nested as stored and left outside every face reordered; the arc
+has met the ray at its end since ln, and jz's hits have an order: refused `edge_too_short`
+in every frame, where 3 of 15 were `at_tolerance`).
 `orient2d`, which tells an arc's turn, is exact for every finite input: where its products
 or their tails near the underflow it computes in integers (2026-11-22, db: an arc from a
 circle's highest point to the least double east of its lowest point, whose turn's two
@@ -3140,7 +3160,10 @@ curves a gap apart, with the ribbons from its loops down to that region where an
 lies off the plane within the tolerance (D28: each face on its source's plane, each edge
 on its source's line), so a shell's faces close but for the gaps squared and its volume
 is the same about any point (2026-11-14: open, about a centre 50 units from a gapped
-corner, a union measured 0.0084 over itself; the 10K fuzz session). Genus from
+corner, a union measured 0.0084 over itself; the 10K fuzz session). An arc adds its chord's
+share and twice the area between the two, `r²(θ − sin θ)` by its series where θ is small
+(`curves.segmentTerm`, which the overlay's cycles and the checker's loops take too): by its
+centre, the terms are of size r² and cancel down to θ³ (find ll). Genus from
 `V − E + F − (L − F) = 2(S − G)` per shell. `contains?` is the point-in-body classifier; `ray_cast` intersects the ray with
 each face's surface (closed form for quadrics) and keeps hits inside the face's loops;
 `min_gap` is a BVH-guided closest-point search over face pairs; `faces(direction, tol)`
@@ -4165,10 +4188,15 @@ on different machines must hash alike.
 **Scale guard.** `f64` carries about 16 significant digits; a `zone` of 1e-5 mm on a model
 whose coordinates reach 1e9 mm is below their representable spacing and every predicate
 of tier 2 degrades. The rule is a ratio, `zone ≥ magnitude · 1e-12` with the magnitude the
-largest coordinate of the body's vertices (about 64 ulp, with a digit of margin): a part a
+largest coordinate of the body's vertices or of its circles' and ellipses' points, which
+are computed at that size (`Circle.coordinateReach`: along each axis the centre's and the
+radius by the axis's share of the circle's plane, so a cylinder's height is not added to by
+its radius; find lh; about 64 ulp, with a digit of margin): a part a
 kilometre from the origin passes at `zone = 1e-5` and fails at `1e-8`. The checker applies
 it at its geometric level, so every built, moved or loaded body is caught with both numbers
-in the finding (`too_large_for_tolerance`, 2026-11-09, research/opengeometry.md §1), and
+in the finding (`too_large_for_tolerance`, 2026-11-09, research/opengeometry.md §1), the
+interner refuses a point or circle past it as a body is built (a sketch's circles, welded
+by the overlay, at their records), and
 `input.scale` applies it to sizes before anything is built; the fix is the host's (scale
 the model or raise the tolerance), as SMLib's decade table implies.
 

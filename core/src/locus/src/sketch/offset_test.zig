@@ -207,7 +207,7 @@ const FIND_AREA_CLOSE: f64 = 1e-5;
 const TIE_TRIANGLE = [3]Vec2{ .{ 5, 3 }, .{ 2, 6 }, .{ 4, 2 } };
 const TIE_BEVEL: f64 = 2e-5;
 const TIE_GROWTHS = [_]f64{ 1.5e-5, 2e-5, 2.5e-5 };
-/// The no-nearest family (find jz): the 2D chain fuzzer's sheet of three rings (the
+/// The family of a hole's ray under an arc's end off its circle (find jz): the 2D chain fuzzer's sheet of three rings (the
 /// fuzzer's points, `~bulge` an arc, `c` clockwise), grown by `NEAREST_GROWTHS` with
 /// `NEAREST_JOINS` (the find's 2e-5 round, which leaves an arc's end welded 9.3e-6 off its
 /// circle at a cluster of vertices a hole's ray passes); each reordered by
@@ -1320,7 +1320,7 @@ test "offset: two ways of merging a cap's pieces as near their lines to the roun
     }
 }
 
-test "offset: a hole's ray whose crossings have no nearest is refused at the tolerance, the sheet in any order, turned, mirrored and moved whole (the find jz)" {
+test "offset: a hole's ray passing under an arc's end that stands off its circle ends alike, the sheet in any order, turned, mirrored and moved whole (the find jz)" {
     talloc.begin();
     defer talloc.end();
     // The 2D chain fuzzer's find jz on 385173b3: grown 2e-5 round, an arc's end welded
@@ -1329,7 +1329,10 @@ test "offset: a hole's ray whose crossings have no nearest is refused at the tol
     // line two vertices along the cluster and about the end east of the line between. The
     // three hits had no nearest, the hole was nested by whichever the fold met last:
     // refused `edge_too_short` as stored, `hole_outside_outer` reordered. With no nearest
-    // every order is refused at the tolerance (`overlay.nearestOf`); elsewhere ended alike
+    // every order was refused at the tolerance (`overlay.nearestOf`), in 3 of the 15 frames
+    // near the origin. The arc's piece meets the ray no farther than its end
+    // (`overlay.pieceCrossing`, find ln), so the hits have one order, the hole one face, and
+    // every frame is refused for the edge the offset leaves 1.09e-5 long
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (NEAREST_GROWTHS) |growth| for (NEAREST_JOINS) |join| for (FIND_TURNS) |angle| for (test_moves.PLANE_MIRRORS, 0..) |mirror, side| for (NEAREST_SHIFTS) |shift| {
@@ -1345,7 +1348,7 @@ test "offset: a hole's ray whose crossings have no nearest is refused at the tol
         const refused: ?Code = if (made == null) oracle.failureSince(&diag, mark) else null;
         for (NEAREST_SEEDS) |seed| try oracle.expectReordered(&.{&sheet}, op, made, refused, seed);
         if (made) |m| try expectSoundSheet(m, &diag);
-        if (growth == 2e-5 and join == .round and angle == 0 and side == 0 and shift[0] == 0 and shift[1] == 0) try testing.expectEqual(.at_tolerance, refused.?);
+        if (growth == 2e-5 and join == .round and shift[0] == 0 and shift[1] == 0) try testing.expectEqual(.edge_too_short, refused.?);
     };
 }
 

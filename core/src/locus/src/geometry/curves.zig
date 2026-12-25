@@ -13,6 +13,11 @@ const Domain = types.Domain;
 const Box3 = types.Box3;
 const TWO_PI = types.TWO_PI;
 
+/// The sweep below which `segmentTerm` takes its series, and the terms past the first that
+/// carry it to a double's last digit there.
+const SEGMENT_SERIES_BELOW: f64 = 0.5;
+const SEGMENT_TERMS: usize = 7;
+
 /// The most halvings of the bracket of an ellipse's nearest point (`Ellipse.project`):
 /// enough to reach any double's ulp from any start, the double's digits and exponents.
 const MAX_BISECTIONS: usize = 1100;
@@ -101,6 +106,29 @@ pub const Circle = struct {
         return vec.cross(self.x, self.y);
     }
 
+    /// The most any coordinate of the circle's points comes to, as a vertex is read by its
+    /// largest coordinate (`canonical.largestCoordinate`): along each axis its centre's and the
+    /// radius times the share of the axis in the circle's plane, `√(xᵢ² + yᵢ²)`, nothing
+    /// along its own axis (with the radius added there too, a cylinder of radius 2e5 and
+    /// height 10 at z = 9.9e6 was refused where a box is made).
+    /// What the scale guard reads (`too_large_for_tolerance`; the interner, a sketch's
+    /// circle records and the checker): a shallow arc whose ends lie near the origin is
+    /// computed at its centre and radius, and read at its vertices alone, a cap of radius
+    /// 6e6 about (0, −6e6) passed the guard at 1e7 (find lh). By the centre's length
+    /// (`lengthReach`), a disc of radius 1 at (8e6, 8e6) was refused where a unit square
+    /// there is made: the guard is one rule on coordinates, whatever a body is made of.
+    pub fn coordinateReach(self: Circle) f64 {
+        return reachAlongAxes(self.c, vec.scale(self.x, self.r), vec.scale(self.y, self.r));
+    }
+
+    /// How far from the origin the circle's points lie: its centre's length and its radius,
+    /// which a turn about the origin keeps to rounding, where `coordinateReach` grows by up
+    /// to √3. The size of a band (D27) that is to read alike in every turn; never the scale
+    /// guard's.
+    pub fn lengthReach(self: Circle) f64 {
+        return vec.length(self.c) + self.r;
+    }
+
     /// Whether the circle, run its own way (`forward`, its parameter increasing) or
     /// against it, turns counter-clockwise seen from the side `up` points to: how an arc of
     /// it runs in the coordinates of a plane whose axes turn about `up` (`Frame.turn`, the
@@ -152,6 +180,36 @@ pub const Circle = struct {
     }
 };
 
+/// The most any coordinate of `c + cos θ·u + sin θ·v` comes to over a turn: along axis
+/// `i`, `|cᵢ| + √(uᵢ² + vᵢ²)`. A radius that is no number gives none, which the guard
+/// refuses, never the largest of the rest.
+fn reachAlongAxes(c: Vec3, u: Vec3, v: Vec3) f64 {
+    var reach: f64 = 0;
+    for (c, u, v) |ci, ui, vi| {
+        const along = @abs(ci) + std.math.hypot(ui, vi);
+        if (!(along <= reach)) reach = along;
+    }
+    return reach;
+}
+
+/// `θ − sin θ`, the one measure of what an arc swept by `θ` bows past its chord: twice the
+/// area between the two over the radius squared (an ellipse's over its semi-axes'
+/// product). Below `SEGMENT_SERIES_BELOW` by its series, each term smaller than the last:
+/// the difference of `θ` and its sine loses the digits they share, all of them by an angle
+/// of 1e-8, and an area taken from terms of the size `r²` lost them at larger ones: a cap
+/// of radius 4.9e6 and half width 15.65 measured 1.089e-3 for 5.217e-4 (find ll).
+pub fn segmentTerm(sweep: f64) f64 {
+    if (@abs(sweep) >= SEGMENT_SERIES_BELOW) return sweep - @sin(sweep);
+    const square = sweep * sweep;
+    var rest: f64 = 1;
+    var k: usize = SEGMENT_TERMS;
+    while (k > 0) : (k -= 1) {
+        const n: f64 = @floatFromInt(2 * k + 2);
+        rest = 1 - square / (n * (n + 1)) * rest;
+    }
+    return sweep * square / 6 * rest;
+}
+
 /// `c + a cos θ·x + b sin θ·y`, periodic, `x`, `y` unit and orthogonal, `a` along `x`.
 pub const Ellipse = struct {
     c: Vec3,
@@ -162,6 +220,19 @@ pub const Ellipse = struct {
 
     pub fn normal(self: Ellipse) Vec3 {
         return vec.cross(self.x, self.y);
+    }
+
+    /// The most any coordinate of the ellipse's points comes to, along each axis its
+    /// centre's and `√((a·xᵢ)² + (b·yᵢ)²)`: what the scale guard reads
+    /// (`Circle.coordinateReach`).
+    pub fn coordinateReach(self: Ellipse) f64 {
+        return reachAlongAxes(self.c, vec.scale(self.x, self.a), vec.scale(self.y, self.b));
+    }
+
+    /// How far from the origin the ellipse's points lie, by its larger semi-axis: the size
+    /// of a band (`Circle.lengthReach`).
+    pub fn lengthReach(self: Ellipse) f64 {
+        return vec.length(self.c) + @max(self.a, self.b);
     }
 
     pub fn domain(_: Ellipse) Domain {

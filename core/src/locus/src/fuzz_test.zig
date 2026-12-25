@@ -1315,6 +1315,23 @@ fn finePoint(source: anytype) Vec2 {
     return p;
 }
 
+/// `θ − sin θ` for the oracles, on its own terms and not the kernel's (`curves.segmentTerm`):
+/// the difference of the two in f64 has none of its digits for a shallow arc (`θ³/6` under
+/// the rounding of `θ`), so the sine's series past its first term, in f128, for an angle
+/// under a radian, and the difference where the two are apart.
+fn sweepLessSine(theta: f64) f64 {
+    if (theta >= 1) return theta - @sin(theta);
+    const t: f128 = theta;
+    var term: f128 = t * t * t / 6;
+    var sum: f128 = 0;
+    var n: f128 = 4;
+    while (sum + term != sum) : (n += 2) {
+        sum += term;
+        term = -term * t * t / (n * (n + 1));
+    }
+    return @floatCast(sum);
+}
+
 /// Twice the edge's share of the area its cycles enclose (the overlay's `areaTerm` on an
 /// input edge): the chord's cross product about `from`, a point of its input (summed over
 /// closed rings, the same about any point; about a near one, rounded as little), plus an
@@ -1323,7 +1340,7 @@ pub fn greenTerm(e: overlay_mod.InputEdge, from: Vec2) f64 {
     var twice = overlay_mod.chordTerm(e.a, e.b, from);
     if (e.arc) |arc| {
         const theta = overlay_mod.arcSweep(e.a, e.b, arc);
-        const segment = arc.r * arc.r * (theta - @sin(theta));
+        const segment = arc.r * arc.r * sweepLessSine(theta);
         twice += if (arc.ccw) segment else -segment;
     }
     return twice;
@@ -2134,7 +2151,7 @@ fn chordBound(body: *const Body, diag: *Diagnostics) !f64 {
         };
         const theta = 2 * std.math.pi / @as(f64, @floatFromInt(resolution.segmentsFor(circle.r)));
         const segments: f64 = @floatFromInt(edge_points.of(.of(i)).len - 1);
-        bound += segments * 0.5 * circle.r * circle.r * (theta - @sin(theta));
+        bound += segments * 0.5 * circle.r * circle.r * sweepLessSine(theta);
     }
     return bound;
 }
