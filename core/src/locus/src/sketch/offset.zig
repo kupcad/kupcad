@@ -66,10 +66,13 @@ pub fn offset(allocator: std.mem.Allocator, sheet: *const Body, delta: f64, join
     while (shells.next() catch return corrupt(diag)) |s| {
         var faces = traverse.Faces.init(sheet, s);
         while (faces.next() catch return corrupt(diag)) |f| {
+            const face_down = try facesDown(sheet, f, diag);
             var loops = traverse.Loops.init(sheet, f);
             while (loops.next() catch return corrupt(diag)) |l| {
                 try options.checkCancel();
+                const first = pieces.items.len;
                 try loopPieces(allocator, sheet, &smooth, l, &pieces, diag);
+                if (face_down) turnAround(pieces.items[first..], @intCast(first));
             }
         }
     }
@@ -114,6 +117,37 @@ const Piece = struct {
         return self.edge().endTangent();
     }
 };
+
+/// Whether face `f` of `sheet` faces down, its loops running counter-clockwise about −z: a
+/// sheet mirrored in z or turned over, its region on its loops' right as the offset's plane
+/// is seen from above.
+fn facesDown(sheet: *const Body, f: body_mod.FaceIndex, diag: *Diagnostics) Error!bool {
+    const face = sheet.face(f);
+    return switch (sheet.geometry.surface(face.surface)) {
+        .plane => |plane| plane.outward(face.same_sense)[2] < 0,
+        .cylinder, .cone, .sphere, .torus, .extrusion, .revolution, .nurbs => corrupt(diag),
+    };
+}
+
+/// The loop's `pieces` (the first of them piece `first`) run the other way, the last piece
+/// first: every rule of the band has the sheet on the pieces' left, and a loop of a face
+/// that faces down (`facesDown`) has it on the right. Taken as they ran, a sheet mirrored
+/// in z was grown into itself, its area unchanged, and shrunk by nothing, or refused for
+/// the features of a band on the wrong side (find la).
+fn turnAround(pieces: []Piece, first: u32) void {
+    if (pieces.len == 0) return;
+    std.mem.reverse(Piece, pieces);
+    // A piece now ends where it started, at the end of the one before it in its old order:
+    // the next in this one
+    const last_to = pieces[0].to;
+    for (pieces, 0..) |*piece, i| {
+        std.mem.swap(Vec2, &piece.a, &piece.b);
+        if (piece.arc) |*arc| arc.ccw = !arc.ccw;
+        const next = (i + 1) % pieces.len;
+        piece.to = if (next == 0) last_to else pieces[next].to;
+        piece.after = first + @as(u32, @intCast(next));
+    }
+}
 
 /// The loop's edges as pieces in its order, appended to `pieces` (which `allocator` owns),
 /// each knowing the one after it (by index: a piece is a coedge, which the sheet numbers

@@ -2134,6 +2134,15 @@ const JJ_RINGS = [_][]const IgPoint{
 const JJ_GROW: f64 = 2e-5;
 const JJ_NEAR_GROW: f64 = 2.1e-5;
 const JJ_MITER: f64 = 1e15;
+/// The family round find la: `JJ_RINGS` offset by these, with each join, whole under every
+/// move. The first is the find's (`JJ_NEAR_GROW`): a bevel's crossing midway between its two
+/// corners to within 1.8e-11, a tie to rounding 3e5 out alone. How near each area is to the
+/// one in place: a line three edges share (one of them 3 zones long, a miter's) stands up to
+/// 0.4 zones off their vertices 3e5 out and 0.2 in place, the vertices the same, and the
+/// area is the lines', 6.1e-6 apart at most; the zone along one unit.
+const LA_OFFSETS = [_]f64{ JJ_NEAR_GROW, 1.9e-5, 2.05e-5, 2.2e-5, 2.5e-5, 3e-5, 1e-4, -2.1e-5, -2.5e-5, -3e-5, -1e-4 };
+const LA_JOINS = [_]offset.Join{ .round, .miter, .bevel, .square };
+const LA_AREA_CLOSE: f64 = 1e-5;
 /// Find jk (the locus session), as the chain fuzzer drew it: the ring `JK_RING` grown
 /// `JK_GROW` with mitres limited to `JK_MITER` (bevels), then hulled. The grown sheet's
 /// corner `JK_CORNER` lies 2.084e-6 outside the circle of the arc about `JK_CENTRE` and
@@ -10279,7 +10288,8 @@ test "Fuzz chains: an arc whose vertex the weld put inside its circle, grown by 
     // Grown by the find's distance, the sheet has an edge 2.000000000002868e-5 long, 2.9e-18
     // over the minimum feature size: at it to rounding, refused (`at_tolerance`, D27; the
     // checker's edge-length rule a verdict since find ky's review). Grown `JJ_NEAR_GROW`,
-    // clear of that band, the sheet is made and its hull convex, twice over
+    // clear of that band, the sheet is made and its hull convex, twice over, in every frame
+    // (find la)
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
@@ -10289,17 +10299,61 @@ test "Fuzz chains: an arc whose vertex the weld put inside its circle, grown by 
     try testing.expectError(error.Degenerate, offset.offset(talloc.allocator(), &sheet, JJ_GROW, .bevel, JJ_MITER, .{}, &diag));
     try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
     diag.clear();
-    var grown = try offset.offset(talloc.allocator(), &sheet, JJ_NEAR_GROW, .bevel, JJ_MITER, .{}, &diag);
-    defer grown.deinit();
-    try expectSound(&grown, &diag);
-    var h = try sketch_hull.hull(talloc.allocator(), &.{&grown}, .{}, &diag);
-    defer h.deinit();
-    try expectSound(&h, &diag);
-    try testing.expect(try query.isConvex(&h, &diag));
-    var again = try sketch_hull.hull(talloc.allocator(), &.{&h}, .{}, &diag);
-    defer again.deinit();
-    try testing.expect(try query.isConvex(&again, &diag));
-    try testing.expectApproxEqAbs(try areaOf(&h), try areaOf(&again), IXY_AREA_CLOSE);
+    for (test_moves.MOVES) |move| {
+        errdefer std.debug.print("{s}: {f}\n", .{ move.name, &diag });
+        var moved = try transform.transform(talloc.allocator(), &sheet, &move.affine, .{}, &diag);
+        defer moved.deinit();
+        var grown = try offset.offset(talloc.allocator(), &moved, JJ_NEAR_GROW, .bevel, JJ_MITER, .{}, &diag);
+        defer grown.deinit();
+        try expectMovedStep(&grown, &diag);
+        var h = try sketch_hull.hull(talloc.allocator(), &.{&grown}, .{}, &diag);
+        defer h.deinit();
+        try expectMovedStep(&h, &diag);
+        try testing.expect(try query.isConvex(&h, &diag));
+        var again = try sketch_hull.hull(talloc.allocator(), &.{&h}, .{}, &diag);
+        defer again.deinit();
+        try testing.expect(try query.isConvex(&again, &diag));
+        try testing.expectApproxEqAbs(try areaOf(&h), try areaOf(&again), IXY_AREA_CLOSE);
+    }
+}
+
+test "Fuzz chains: the rings of find jj offset by about the zone with each join are made or refused alike in every frame, the sheet turned over too (find la)" {
+    // Grown 2.1e-5 with bevels: made in place, refused `limit_exceeded` mirrored in z (the
+    // sheet's other side offset, `offset.facesDown`) and `below_feature_size` 3e5 out (two
+    // corners as near a crossing, `weld_set`). Alike but for a distance at its band's edge,
+    // refused at the tolerance where another frame's rounding clears it (D27)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var sheet = try ringsSheet(&JJ_RINGS, &diag);
+    defer sheet.deinit();
+    for (LA_OFFSETS) |delta| for (LA_JOINS) |join| {
+        var made: ?f64 = null;
+        var refused: ?diagnostics.Code = null;
+        for (test_moves.MOVES) |move| {
+            errdefer std.debug.print("offset {e} {t}, {s}: {f}\n", .{ delta, join, move.name, &diag });
+            var moved = try transform.transform(talloc.allocator(), &sheet, &move.affine, .{}, &diag);
+            defer moved.deinit();
+            diag.clear();
+            var out = offset.offset(talloc.allocator(), &moved, delta, join, JJ_MITER, .{}, &diag) catch |err| {
+                _ = try clean(err);
+                const code = diag.first().?.code;
+                diag.clear();
+                if (code == .at_tolerance) continue;
+                try testing.expectEqual(null, made);
+                if (refused) |r| try testing.expectEqual(r, code) else refused = code;
+                continue;
+            };
+            defer out.deinit();
+            try expectMovedStep(&out, &diag);
+            const area = try areaOf(&out);
+            try testing.expectEqual(null, refused);
+            if (made) |a| try testing.expectApproxEqAbs(a, area, LA_AREA_CLOSE) else made = area;
+        }
+        // The find's own offset is made, in every frame
+        if (delta == JJ_NEAR_GROW and join == .bevel) try testing.expect(made != null);
+    };
 }
 
 test "Fuzz chains: a vertex ending one chain of a circle's arcs, outside the circle by a rounding, takes its tangent to the circle's next chain, and the hull is convex (find kd)" {

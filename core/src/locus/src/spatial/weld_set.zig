@@ -9,11 +9,17 @@
 //! (research/consistent-tolerances.md). The points lie in one plane of z (the overlay's
 //! points, z 0), and the circle is in it. Points of an earlier stage are
 //! fixed and never move (OCCT's `TreatNewVertices` welds only the new ones): a new point
-//! takes the nearest within the radius of it, two as near to rounding refused, and the
-//! new points within the radius of none are welded among themselves. A component whose points are not all within the
-//! radius of where it stands is refused (Leo's rule for sub-zone clusters: refuse, never
-//! chain-merge). Components standing within the radius of each other, or of a fixed
-//! point, are joined in turn, until none are: what is welded is the radius apart.
+//! takes the nearest within the radius of it, and the new points within the radius of none
+//! are welded among themselves. Two fixed points as near one new point, or a second at the
+//! radius to rounding, are no refusal: a new point is a crossing of two edges, and a fixed
+//! vertex within the radius of it is within the radius of both edges, so each is cut at
+//! every such vertex by the vertex's own distance (`Overlay.cutPass`), whichever of them
+//! the crossing takes. Refused, a bevel's crossing midway between its two corners to within
+//! 1.8e-11 was made in place and `below_feature_size` 3e5 out, where a coordinate's rounding
+//! is more than that (find la). A component whose points are not all within the radius of
+//! where it stands is refused (Leo's rule for sub-zone clusters: refuse, never
+//! chain-merge). Components standing within the radius of each other, or of a fixed point, are
+//! joined in turn, until none are: what is welded is the radius apart.
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
@@ -137,26 +143,23 @@ pub const Welder = struct {
                 copy_of[i] = j;
                 continue;
             }
-            // The nearest fixed point within the radius takes it, two as near to rounding
-            // refused; else the new points within the radius not taken by a fixed point
-            // join it
+            // The nearest fixed point within the radius takes it, whichever others are as
+            // near, or at the radius, to rounding (the file's notes); else the new points
+            // within the radius not taken by a fixed point join it
             var taken: ?u32 = null;
+            const at_band = self.at_band.items.len;
             for (self.near.items) |j| {
                 if (j >= fixed) break;
                 switch (decide(points[i], points[j], radius, size)) {
-                    .same => {
-                        if (taken) |t| {
-                            const dt = vec.distance(points[i], points[t]);
-                            const dj = vec.distance(points[i], points[j]);
-                            if (canonical.sameToRounding(dt, dj, @max(canonical.magnitude(&.{ points[i], points[t], points[j] }), size))) return error.NotOnePoint;
-                            if (dj < dt) taken = j;
-                        } else taken = j;
+                    .same => if (taken == null or vec.distance(points[i], points[j]) < vec.distance(points[i], points[taken.?])) {
+                        taken = j;
                     },
                     .at_tolerance => try self.at_band.append(allocator, .{ @intCast(i), j }),
                     .apart => {},
                 }
             }
             if (taken) |j| {
+                self.at_band.shrinkRetainingCapacity(at_band);
                 unite(root, @intCast(i), j);
                 joins = true;
             } else for (self.near.items) |j| {

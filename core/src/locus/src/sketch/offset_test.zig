@@ -126,6 +126,16 @@ const TOUCH_MOVES = [_]struct { angle: f64, shift: Vec2 }{
     .{ .angle = 2.1, .shift = .{ -2.5e6, -2.5e6 } },
 };
 const TOUCH_AREA_CLOSE: f64 = 1e-4;
+/// The face-down family (find la): a square plate of side `DOWN_SIDE` with a round hole of
+/// `DOWN_HOLE` at its middle, and a disc of `DOWN_SIDE`'s half, each moved whole and offset
+/// by each of `DOWN_OFFSETS`; how near each area is to its closed form (3e5 out a
+/// coordinate rounds by 6e-11).
+const DOWN_SIDE: f64 = 10;
+const DOWN_HOLE: f64 = 2;
+const DOWN_OFFSETS = [_]f64{ 1, 1e-2, 5e-5, -5e-5, -1e-2, -1 };
+const DOWN_JOINS = [_]offset.Join{ .round, .miter, .bevel, .square };
+const DOWN_MITER: f64 = 2;
+const DOWN_AREA_CLOSE: f64 = 1e-8;
 /// The end-touch family (the test of a segment of a disc touching another sheet's side where
 /// an arc is tangent to it, united and grown, find fs): the circle, about
 /// `END_TOUCH_CENTRE` through `END_TOUCH_POINT`, at 45° from it, the touch; the segment's
@@ -1375,4 +1385,47 @@ fn nearestSheet(angle: f64, mirror: mat.Affine, flips: bool, shift: Vec2, diag: 
         at += ring.len;
     }
     return primitives.outlines(talloc.allocator(), tol, &rings, diag);
+}
+
+test "offset: a sheet that faces down (mirrored in z, turned over) grows outward and shrinks inward as one that faces up, with each join, its hole and a disc too (find la)" {
+    // The band's rules have the sheet on its loops' left, seen from above; a sheet mirrored
+    // in z has it on their right. Grown, such a plate kept its area; shrunk by 1e-2, too
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const half = DOWN_SIDE / 2;
+    const hole = circleOutline(.{ 0, 0 }, DOWN_HOLE);
+    var plate = try primitives.outlines(talloc.allocator(), tol, &.{ &boxOutline(.{ -half, -half }, .{ half, half }), &hole }, &diag);
+    defer plate.deinit();
+    var disc = try primitives.circle(talloc.allocator(), tol, half, &diag);
+    defer disc.deinit();
+    const over = [_]mat.Affine{ mat.Affine.rotate(vec.X3, PI), mat.Affine.rotate(vec.Y3, PI).compose(&mat.Affine.rotate(vec.Z3, 0.3)) };
+    for (test_moves.AFFINES ++ over, 0..) |affine, m| {
+        var plate_moved = try transform.transform(talloc.allocator(), &plate, &affine, .{}, &diag);
+        defer plate_moved.deinit();
+        var disc_moved = try transform.transform(talloc.allocator(), &disc, &affine, .{}, &diag);
+        defer disc_moved.deinit();
+        for (DOWN_OFFSETS) |delta| for (DOWN_JOINS) |join| {
+            errdefer std.debug.print("move {d}, offset {e} {t}: {f}\n", .{ m, delta, join, &diag });
+            // The plate's corners by the join, none where it shrinks; its hole the other way
+            const corners: f64 = if (delta < 0) 4 else switch (join) {
+                .round => PI,
+                .miter => 4,
+                .bevel => 2,
+                // Cut square at δ from the corner: the two legs' ends to the cap's, δ·tan(π/8)
+                .square => 8 * @tan(PI / 8.0),
+            };
+            const square = DOWN_SIDE * DOWN_SIDE + 4 * DOWN_SIDE * delta + corners * delta * delta;
+            const hole_area = PI * (DOWN_HOLE - delta) * (DOWN_HOLE - delta);
+            var plate_offset = try offset.offset(talloc.allocator(), &plate_moved, delta, join, DOWN_MITER, .{}, &diag);
+            defer plate_offset.deinit();
+            try expectSoundSheet(&plate_offset, &diag);
+            try testing.expectApproxEqAbs(square - hole_area, try areaOf(&plate_offset), DOWN_AREA_CLOSE);
+            var disc_offset = try offset.offset(talloc.allocator(), &disc_moved, delta, join, DOWN_MITER, .{}, &diag);
+            defer disc_offset.deinit();
+            try expectSoundSheet(&disc_offset, &diag);
+            try testing.expectApproxEqAbs(PI * (half + delta) * (half + delta), try areaOf(&disc_offset), DOWN_AREA_CLOSE);
+        };
+    }
 }
