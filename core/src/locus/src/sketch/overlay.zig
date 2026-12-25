@@ -3172,19 +3172,20 @@ pub fn orderAbout(v: Vec2, p: Leaving, q: Leaving) Turn {
 }
 
 /// How one curve leaves a vertex from another (`readingOf`): which way round, and how the
-/// two lie to each other at the distance they were told at.
-const Reading = struct {
+/// two lie to each other at the distance they were told at. Public, as `About` is, for the
+/// tests of the sort (order_test.zig).
+pub const Reading = struct {
     turn: Turn,
     way: Way = .same,
 
     /// Within an eighth turn of each other, within one of a straight line, or between.
-    const Way = enum { same, across, opposite };
+    pub const Way = enum { same, across, opposite };
 
     /// The part of the turn about this curve the other is in, as `sortAbout` sorts by it.
     const Part = enum(u2) { ccw, opposite, cw };
 
     /// The other's reading from this one: every reading is antisymmetric in the two.
-    fn reversed(self: Reading) Reading {
+    pub fn reversed(self: Reading) Reading {
         return .{ .way = self.way, .turn = switch (self.turn) {
             .ccw => .cw,
             .cw => .ccw,
@@ -3332,7 +3333,7 @@ fn sortRead(allocator: std.mem.Allocator, v: Vec2, ls: []const Leaving, order: [
 }
 
 /// The curves about a vertex as they lie about one of them (`sortRead`).
-const About = struct {
+pub const About = struct {
     /// The pairs' readings, `n` to a curve, and the reference.
     readings: []const Reading,
     n: usize,
@@ -3352,8 +3353,12 @@ const About = struct {
         return true;
     }
 
-    /// The reference first, then the others counter-clockwise from it.
-    fn lessThan(self: About, i: u32, j: u32) bool {
+    /// The reference first, then the others counter-clockwise from it. Never true both ways,
+    /// whatever the readings, consistent or not: the parts, the way and the turn between the
+    /// two are each antisymmetric in them, and the rest go by their places. (Two of one part
+    /// read as opposite were each put first by a test of the one alone, and the sort's own
+    /// check of it stopped a Debug build, find ls.)
+    pub fn lessThan(self: About, i: u32, j: u32) bool {
         if (i == self.r or j == self.r) return i == self.r and j != self.r;
         const pi = self.from(i).part();
         const pj = self.from(j).part();

@@ -1161,7 +1161,7 @@ checked from each curve, and where it fails no cyclic order holds every pair's r
 (curves within the zone of each other near the vertex, read apart farther along by one
 pair and not another), so the order taken would be the input's: refused `AtTolerance`
 (D27), as the welder refuses points no one vertex holds. The same stars give one order in
-every frame and from every first curve, or are refused in every frame (68 of the 20,000;
+every frame and from every first curve, or are refused in every frame (68 of the 20,000 then;
 `overlay_test.zig`). An arc is read on its stored circle throughout (D26): its samples
 lie on it from the angle of the vertex about it, as the cuts, the side of an end
 (`endSide`) and the tangents (`turnAt`) read it; sampled on the circle through its welded

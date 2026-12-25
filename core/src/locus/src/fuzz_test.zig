@@ -1314,8 +1314,11 @@ fn finePoint(source: anytype) Vec2 {
 /// `θ − sin θ` for the oracles, on its own terms and not the kernel's (`curves.segmentTerm`):
 /// the difference of the two in f64 has none of its digits for a shallow arc (`θ³/6` under
 /// the rounding of `θ`), so the sine's series past its first term, in f128, for an angle
-/// under a radian, and the difference where the two are apart.
+/// under a radian, and the difference where the two are apart. An angle that is no number is
+/// a failure here: the series would never end on it, and an area read from it would pass
+/// every comparison with a slack.
 fn sweepLessSine(theta: f64) f64 {
+    if (std.math.isNan(theta)) @panic("an arc's sweep is not a number");
     if (theta >= 1) return theta - @sin(theta);
     const t: f128 = theta;
     var term: f128 = t * t * t / 6;
@@ -4162,7 +4165,9 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // that end, the arc west of a line by its circle and east of the next by the end
         // they share: no nearest crossing, and the hole nested by whichever the fold met
         // last, refused `edge_too_short` as given and `hole_outside_outer` reordered (no
-        // nearest refused `at_tolerance`, `overlay.nearestOf`)
+        // nearest was refused `at_tolerance`, `overlay.nearestOf`; the arc meets the ray no
+        // farther than its end since find ln, `overlay.pieceCrossing`, and every order is
+        // refused `edge_too_short`, for an edge 1.09e-5 long, 1.19e-5 mirrored)
         "chain 3 7 0 4 4 6 0 0 4 2 1 2 5 6 0 6 3 4 2 4 1 0 0 1 2 1 2 5 3 2 1 3 3 3 1 1 4 6 1 1 0 2 4 3 1 1 1 4 1 5 5 2 3 1 6 4 2 1 1 1 1 1 0 4 3 1 1 10 0 5",
         // ka (the locus_solids session on aef0aa4f, run 306037): a union's front face in one
         // plane with a wall's, a hull's corner on its bottom edge 3e-5 off the wall's plane

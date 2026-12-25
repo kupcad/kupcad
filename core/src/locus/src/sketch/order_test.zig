@@ -46,6 +46,17 @@ const SHORT_STARS = [_][3][2]f64{
     .{ .{ 0, 1.2 }, .{ 1.9, 1.05 }, .{ 4.1, 1.05 } },
     .{ .{ 0, 1.02 }, .{ 2.094, 1.02 }, .{ 4.189, 1.02 } },
 };
+/// A piece about a zone long, its length in zones; another over it, its angles and
+/// lengths; and an arc between the two, its angles, its radii in zones and its sweep.
+const NUB_LEVEL: f64 = 1.2;
+const NUB_ANGLES = [_]f64{ 1.4, 1.45 };
+const NUB_LENGTHS = [_]f64{ 0.95, 1.01 };
+const NUB_ARC_ANGLES = [_]f64{ 1.05, 1.1 };
+const NUB_ARC_RADII = [_]f64{ 5, 30 };
+const NUB_ARC_SWEEP: f64 = 6;
+/// Random tables of readings, and the most curves of one: past those a sort inserts.
+const TABLES: usize = 2000;
+const TABLE_CURVES: usize = 72;
 /// A triangle's corners, one cut off by a nick from one point to another, the nick's sweeps,
 /// and the growths.
 const NICK_FROM: Vec2 = .{ -3.541985947, -4.368718864 };
@@ -300,6 +311,86 @@ test "order about a vertex: a square corner's two sides and an arc leaving betwe
         if (!std.mem.eql(usize, &got, &want)) failed += 1;
     };
     try testing.expectEqual(0, failed);
+}
+
+test "order about a vertex: two pieces about a zone long and an arc past a half turn, on one side of the first piece both and opposite each other at their first samples, are in their one order, from every curve (find ls)" {
+    // Told on the first piece's one side by its end and read opposite each other farther
+    // on, each of the two came before the other to the sort, whose own check of that
+    // stops a Debug build
+    var failed: usize = 0;
+    for (NUB_ANGLES) |nub_angle| for (NUB_LENGTHS) |length| for (NUB_ARC_ANGLES) |arc_angle| for (NUB_ARC_RADII) |radius| for (VERTICES) |at| for ([_]bool{ false, true }) |mirrored| for (0..TURNS) |k| {
+        const frame: Frame = .{ .turn = TURN * @as(f64, @floatFromInt(k)), .mirrored = mirrored, .at = at };
+        const v = frame.place(.{ 0, 0 });
+        const zone = tol.zone;
+        const level: Rising = .{ .angle = 0, .bend = 0, .reach = NUB_LEVEL * zone, .east = true };
+        const nub: Rising = .{ .angle = nub_angle, .bend = 0, .reach = length * zone, .east = true };
+        // Leaving at its angle, clockwise about its centre
+        const r = radius * zone;
+        const c: Vec2 = .{ r * @sin(arc_angle), -r * @cos(arc_angle) };
+        const last = arc_angle + std.math.pi / 2.0 - NUB_ARC_SWEEP;
+        const end: Vec2 = .{ c[0] + r * @cos(last), c[1] + r * @sin(last) };
+        const arc = overlay.leaving(v, frame.place(end), .{ .c = frame.place(c), .r = r, .ccw = mirrored }, zone);
+        const given = [_]overlay.Leaving{ level.leaving(frame, zone), arc, nub.leaving(frame, zone) };
+        for (0..3) |first| for ([_]usize{ 1, 2 }) |step| {
+            const placed = [_]usize{ first, (first + step) % 3, (first + 2 * step) % 3 };
+            const ls = [_]overlay.Leaving{ given[placed[0]], given[placed[1]], given[placed[2]] };
+            var order: [3]u32 = undefined;
+            overlay.sortAbout(testing.allocator, v, &ls, &order) catch {
+                failed += 1;
+                continue;
+            };
+            var place: usize = 0;
+            while (placed[order[place]] != 0) place += 1;
+            if (placed[order[(place + 1) % 3]] != @as(usize, if (mirrored) 2 else 1)) failed += 1;
+        };
+    };
+    try testing.expectEqual(0, failed);
+}
+
+test "order about a vertex: the sort's comparison never puts two curves each before the other, for every combination of readings, and sorts any table of them to an order of all its curves (find ls)" {
+    const Reading = overlay.Reading;
+    var all: [std.enums.values(overlay.Turn).len * std.enums.values(Reading.Way).len]Reading = undefined;
+    for (std.enums.values(overlay.Turn), 0..) |turn, i| for (std.enums.values(Reading.Way), 0..) |way, j| {
+        all[i * std.enums.values(Reading.Way).len + j] = .{ .turn = turn, .way = way };
+    };
+    // Three curves: the reference's readings of the other two, and theirs of each other;
+    // and each of the three as the reference
+    for (all) |ab| for (all) |ac| for (all) |bc| {
+        const self: Reading = .{ .turn = .along_same };
+        const readings = [_]Reading{
+            self,          ab,            ac,
+            ab.reversed(), self,          bc,
+            ac.reversed(), bc.reversed(), self,
+        };
+        for (0..3) |r| {
+            const about: overlay.About = .{ .readings = &readings, .n = 3, .r = r };
+            for (0..3) |i| for (0..3) |j| {
+                try testing.expect(!(about.lessThan(@intCast(i), @intCast(j)) and about.lessThan(@intCast(j), @intCast(i))));
+            };
+        }
+    };
+    // Tables that hold no order at all: the sort ends, and loses no curve
+    var prng = std.Random.DefaultPrng.init(1);
+    const random = prng.random();
+    var readings: [TABLE_CURVES * TABLE_CURVES]Reading = undefined;
+    for (0..TABLES) |_| {
+        const n = random.intRangeAtMost(usize, 3, TABLE_CURVES);
+        for (0..n) |i| {
+            readings[i * n + i] = .{ .turn = .along_same };
+            for (i + 1..n) |j| {
+                const reading = all[random.uintLessThan(usize, all.len)];
+                readings[i * n + j] = reading;
+                readings[j * n + i] = reading.reversed();
+            }
+        }
+        const about: overlay.About = .{ .readings = readings[0 .. n * n], .n = n, .r = random.uintLessThan(usize, n) };
+        var order: [TABLE_CURVES]u32 = undefined;
+        for (order[0..n], 0..) |*o, k| o.* = @intCast(k);
+        std.mem.sort(u32, order[0..n], about, overlay.About.lessThan);
+        var seen: [TABLE_CURVES]bool = @splat(false);
+        for (order[0..n]) |o| seen[o] = true;
+        try testing.expect(std.mem.allEqual(bool, seen[0..n], true));
+    }
 }
 
 /// The sheet between `west` and `east`, two curves leaving (0, 0), and y = `height`, over
