@@ -724,6 +724,29 @@ const ONE_CIRCLE_STARS = [_]Star{
     },
 };
 
+/// Loops under a zone in radius, all of each within the zone of the vertex but its end, welded
+/// past it, between two lines: unions and a difference of the first two sheets came back empty.
+const LOOP_AT_VERTEX_STARS = [_]Star{
+    .{
+        .spokes = .{
+            .{ .angle = -3.163464420986165, .along = 6e-4 },
+            .{ .angle = 7.839317015516325e-1, .radius = 6.7429051760858345e-6, .along = 5.670585550825706, .off = -5.438014669761492e-6, .end_off = 9.422038626472662e-6 },
+            .{ .angle = 1.3585619343508915e-1, .along = 8e-4 },
+        },
+        .exits = .{ -3.163464420986165, -1.4491215096939793, 1.3585619343508915e-1 },
+        .ring = 1e-2,
+    },
+    .{
+        .spokes = .{
+            .{ .angle = 4.4648752062129254e-1, .along = 6e-4 },
+            .{ .angle = 4.229045657604796, .radius = 7.4738616386480815e-6, .along = 5.455222261973695, .off = -5.888827194750658e-6, .end_off = 6.741558953843181e-6 },
+            .{ .angle = 3.063277995671892, .along = 8e-4 },
+        },
+        .exits = .{ 4.4648752062129254e-1, 1.7416931732778946, 3.063277995671892 },
+        .ring = 1e-2,
+    },
+};
+
 /// Whether `sortAbout` puts `spokes` in the order they are listed in, given in every order,
 /// in `frame`.
 fn listedOrder(spokes: [3]Spoke, frame: Frame) bool {
@@ -1121,6 +1144,26 @@ test "order about a vertex: two loops leaving it one way are told where they hav
     try testing.expectEqual(0, failed);
 }
 
+test "order about a vertex: a loop all within the zone of its vertex leaves it as the line to its end, whichever is given first, in every frame (find mf's audit)" {
+    var failed: usize = 0;
+    for (LOOP_AT_VERTEX_STARS, 0..) |star, which| for ([_]bool{ false, true }) |mirrored| for (0..TURNS) |k| {
+        const frame: Frame = .{ .turn = TURN * @as(f64, @floatFromInt(k)), .mirrored = mirrored };
+        const loop = star.spokes[1].leaving(frame);
+        // The line, bowing nowhere, from either end
+        try testing.expect(loop.stored == null and loop.circle == null);
+        const back = overlay.leaving(frame.place(star.spokes[1].end()), frame.place(.{ 0, 0 }), star.spokes[1].arc(true, frame), tol.zone);
+        try testing.expect(back.stored == null and back.circle == null);
+        if (listedOrder(star.spokes, frame)) continue;
+        failed += 1;
+        if (failed <= 5) std.debug.print("star {d} {any}\n", .{ which, frame });
+    };
+    try testing.expectEqual(0, failed);
+    // Half a zone wider its far side stands past the zone: read on its circle
+    var wide = LOOP_AT_VERTEX_STARS[0].spokes[1];
+    wide.radius += 0.5 * tol.zone;
+    try testing.expect(wide.leaving(.{}).stored != null);
+}
+
 /// In how many frames about the origin `sortAbout` does not put `stars` in the order they
 /// are listed in.
 fn listedWrong(stars: []const [3]Spoke) usize {
@@ -1170,6 +1213,11 @@ test "sketch booleans: two sheets side by side about a vertex a tight arc leaves
 test "sketch booleans: two sheets side by side about a vertex two pieces of one welded circle leave keep both operands, in every turn, mirror and order (find mf)" {
     // A few frames refuse them, the shapes a zone or two in size
     try keepsBoth(&ONE_CIRCLE_STARS, &.{0}, 18);
+}
+
+test "sketch booleans: two sheets side by side about a vertex a loop lies at all round keep both operands, in every turn, mirror and order (find mf's audit)" {
+    // The rest `edge_too_short` by the frame, the loop's end hardly past the least feature
+    try keepsBoth(&LOOP_AT_VERTEX_STARS, &.{0}, 24);
 }
 
 /// A sheet over the chord from (-`half`, 0) to (`half`, 0), a box under it and its top an

@@ -1180,7 +1180,9 @@ zone apart at most, a major arc apart from every other curve, the zone apart to 
 off near a half turn (0.66 zones for 2.32, find mb, 2026-12-25), and the centre's distance to
 the welded chord counts the welding's move as the arc's bow. An arc bowing over the zone by it
 has its middle farther than the zone from its vertex, wherever the welding put that, so what is
-read on its circle is read past what the welding moved. A piece at that rounding is read both ways, on its circle and as its chord,
+read on its circle is read past what the welding moved. An arc past a half turn lying within the
+zone of one of its ends all round is at that vertex to the welding, all but its other end, and is
+read as the line between them (`chordOf`). A piece at that rounding is read both ways, on its circle and as its chord,
 and the vertex refused only where the two orders differ (`sortAbout`): refused outright,
 pieces whose bulge was within 0.4% of the zone 2e6 out failed the hull's family of finds
 ix to jb. Two pieces read as chords to one end, each within the zone of it, are a lens the

@@ -3106,7 +3106,7 @@ pub fn leaving(a: Vec2, b: Vec2, arc: ?Arc, zone: f64) Leaving {
 /// `leaving`, the band of its chord's equality taken at `size` (the overlay's `sizeAt`).
 pub fn leavingAt(a: Vec2, b: Vec2, arc: ?Arc, zone: f64, size: f64) Leaving {
     const given = arc orelse return asChord(a, b, null, zone);
-    const verdict = oneToZone(a, b, given, null, zone, size);
+    const verdict = chordOf(a, b, given, zone, size);
     if (verdict == .same) return asChord(a, b, given, zone);
     const span = arcSpan(a, b, given);
     const off = vec.distance2(a, given.c) - given.r;
@@ -3145,14 +3145,30 @@ pub fn oneToZone(a: Vec2, b: Vec2, x: ?Arc, y: ?Arc, zone: f64, size: f64) canon
     return canonical.verdict(&.{canonical.Comparison.distance(@abs(bx - by), zone, size)});
 }
 
-/// The curve from `a` to `b` (straight, or along a minor `arc`) read as its chord, a line to
+/// Whether the piece from `a` to `b` along `arc` is read as its chord: within the zone of it
+/// (`oneToZone`), or an arc past a half turn that lies within the zone of one of its ends all
+/// round, its far side the farthest. The welding put that vertex anywhere within the zone, so
+/// all of such a loop is at the vertex and nothing but its other end leaves it. Read on its
+/// circle, the whole star was read nearer than the zone, by points that say nothing of the
+/// way anything leaves: a loop 0.67 zones in radius, the vertex 0.54 inside it, turned round
+/// the two lines beside it, and the union of the sheets between them was empty (find mf's
+/// audit). An arc under a half turn that is not its chord has its middle past the zone
+/// (`Overlay.bulge`). The order about a vertex and the nesting both ask it.
+fn chordOf(a: Vec2, b: Vec2, arc: Arc, zone: f64, size: f64) canonical.Verdict {
+    if (Overlay.bulge(a, b, arc) != null) return oneToZone(a, b, arc, null, zone, size);
+    const inner = @min(vec.distance2(a, arc.c), vec.distance2(b, arc.c));
+    return canonical.verdict(&.{canonical.Comparison.distance(arc.r + inner, zone, size)});
+}
+
+/// The curve from `a` to `b` (straight, or along `arc`) read as its chord, a line to
 /// its far end, with how far it bows from it (`Leaving.bulge`) and how far from it its
 /// circle may run (`Leaving.strays`): the one reading of a piece
 /// as its chord, by `leavingAt` and by `sortAbout`'s second reading of a piece at the zone
-/// to rounding.
+/// to rounding. A loop at one of its ends all round (`chordOf`) is that line and no more: its
+/// circle lies at the vertex and has no side.
 fn asChord(a: Vec2, b: Vec2, arc: ?Arc, zone: f64) Leaving {
     const length = vec.distance2(a, b);
-    const bulge = Overlay.bulge(a, b, arc).?;
+    const bulge = Overlay.bulge(a, b, arc) orelse return asChord(a, b, null, zone);
     return .{
         .sample = b,
         .reach = @min(ORDER_REACH * zone, length),
@@ -3512,7 +3528,7 @@ pub fn sortAbout(allocator: std.mem.Allocator, v: Vec2, ls: []const Leaving, ord
     if (!at_tolerance) return;
     const chords = try allocator.alloc(Leaving, ls.len);
     defer allocator.free(chords);
-    for (ls, chords) |l, *c| c.* = if (l.at_tolerance) asChord(v, l.end, l.stored, l.zone) else l;
+    for (ls, chords) |l, *c| c.* = if (l.at_tolerance) asChord(v, l.last, l.stored, l.zone) else l;
     const again = try allocator.alloc(u32, ls.len);
     defer allocator.free(again);
     try sortRead(allocator, v, chords, again);
@@ -4243,10 +4259,10 @@ fn holeParent(allocator: std.mem.Allocator, search: *NestSearch, segments: []con
     return if (nearest) |hit| hit.cycle else UNBOUNDED;
 }
 
-/// How a piece of the nesting stands to its chord: `oneToZone`, the equality the map's order
+/// How a piece of the nesting stands to its chord: `chordOf`, as the map's order
 /// reads a piece as its chord by (`leavingAt`), at the overlay's size (`pieceSize`).
 fn chordVerdict(s: Segment, zone: f64, source_size: f64) canonical.Verdict {
-    return oneToZone(s.a, s.b, s.arc, null, zone, pieceSize(s.a, s.b, s.arc, source_size));
+    return chordOf(s.a, s.b, s.arc.?, zone, pieceSize(s.a, s.b, s.arc, source_size));
 }
 
 /// Whether the nesting reads segment `s` as its chord, a line between its ends, as the
