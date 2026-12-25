@@ -2997,12 +2997,18 @@ pub const Leaving = struct {
     start: f64 = 0,
     off: f64 = 0,
     /// How far from the vertex the curve may be sampled: a line's length, the distance of
-    /// an arc's middle, up to which an arc only draws away from its vertex.
+    /// an arc's middle, where it stands farthest off another curve to its end, or of its
+    /// circle's far side for an arc past a half turn, up to which it only draws away from
+    /// its vertex. (Cut off at its middle, a tight loop had parted from nothing within two
+    /// zones of its vertex, find lz.)
     extent: f64,
-    /// The curve's far end and how far from the vertex it is, none (NaN) for an arc past a
-    /// half turn, which comes back towards the vertex (`endSide`).
+    /// The curve's far end and how far from the vertex it is; for an arc past a half turn,
+    /// which comes back towards the vertex (`returns`), the far side of its circle, the
+    /// farthest it goes (`endSide`).
     end: Vec2,
     goes: f64,
+    /// Whether the curve is an arc past a half turn, coming back towards its vertex.
+    returns: bool = false,
     /// The arc's stored circle (D26), null for a line and for an arc read as its chord.
     stored: ?Arc = null,
     /// The circle an arc runs along however it is read, null for a line: what the cuts
@@ -3018,6 +3024,14 @@ pub const Leaving = struct {
     /// How far the chord a piece is read as may lie from the circle it runs along: its
     /// bulge and its ends' distance off the circle; none for a curve read as it runs.
     strays: f64 = 0,
+
+    /// How far from the vertex the curve still leaves it much as at first: an arc's radius,
+    /// where the direction of its point has turned a twelfth of a turn from the arc's
+    /// tangent (`asin(d/2r)`), and no less than the zone, up to which its vertex may lie
+    /// off its circle; anywhere along a line.
+    fn turned(self: Leaving) f64 {
+        return if (self.stored) |circle| @max(circle.r, self.zone) else std.math.inf(f64);
+    }
 
     /// The curve's point at the distance `d` from the vertex, `d` no more than `extent`; a
     /// line's far end, in the direction of all its points. Two curves leaving a vertex
@@ -3065,12 +3079,15 @@ pub fn leavingAt(a: Vec2, b: Vec2, arc: ?Arc, zone: f64, size: f64) Leaving {
     if (verdict == .same) return asChord(a, b, given, zone);
     const span = arcSpan(a, b, given);
     const off = vec.distance2(a, given.c) - given.r;
-    const middle = vec.distance2(a, arcPoint(given, span.start, given.r * span.sweep / 2.0));
-    const reach = @min(ORDER_REACH * zone, middle);
+    const returns = span.sweep > std.math.pi;
+    const farthest = arcPoint(given, span.start, given.r * (if (returns) std.math.pi else span.sweep / 2.0));
+    const extent = vec.distance2(a, farthest);
+    const reach = @min(ORDER_REACH * zone, extent);
     return .{
         .at_tolerance = verdict == .at_tolerance,
-        .end = b,
-        .goes = if (span.sweep <= std.math.pi) vec.distance2(a, b) else std.math.nan(f64),
+        .end = if (returns) farthest else b,
+        .goes = if (returns) extent else vec.distance2(a, b),
+        .returns = returns,
         .stored = given,
         .circle = given,
         .sample = circlePoint(given, span.start, off, reach),
@@ -3080,7 +3097,7 @@ pub fn leavingAt(a: Vec2, b: Vec2, arc: ?Arc, zone: f64, size: f64) Leaving {
         .zone = zone,
         .start = span.start,
         .off = off,
-        .extent = middle,
+        .extent = extent,
     };
 }
 
@@ -3106,6 +3123,7 @@ fn asChord(a: Vec2, b: Vec2, arc: ?Arc, zone: f64) Leaving {
     const bulge = Overlay.bulge(a, b, arc).?;
     return .{
         .sample = b,
+        .reach = @min(ORDER_REACH * zone, length),
         .zone = zone,
         .extent = length,
         .end = b,
@@ -3185,14 +3203,15 @@ pub const Turn = enum { ccw, cw, along_same, along_opposite };
 /// against the longer as the cuts read it (`endSide`).
 ///
 /// The two are always read at one distance from the vertex, first at the least of
-/// `ORDER_REACH` zones and their extents. Two leaving one way cross nowhere but at the
-/// vertex, a crossing being a vertex, so on every circle about it that both reach, one
-/// stands the same way round from the other: where they stand apart at one distance is
-/// their order, and nothing between two samples can turn it. At two distances the angle
-/// between them says nothing: each arc read at 100 zones or its own middle, one bending
-/// 1/3e-3 was read 100 zones along, past the end of a line 59 zones long beside it, where
-/// it had bent over to the other side of the line's direction; the pair came out turned
-/// round, and the union of two sheets that shared the vertex was empty (find ls).
+/// `ORDER_REACH` zones, their extents and their radii (`Leaving.turned`). Two leaving one
+/// way cross nowhere but at the vertex, a crossing being a vertex, so on every circle
+/// about it that both reach, one stands the same way round from the other: where they
+/// stand apart at one distance is their order, and nothing between two samples can turn
+/// it. At two distances the angle between them says nothing: each arc read at 100 zones or
+/// its own middle, one bending 1/3e-3 was read 100 zones along, past the end of a line 59
+/// zones long beside it, where it had bent over to the other side of the line's direction;
+/// the pair came out turned round, and the union of two sheets that shared the vertex was
+/// empty (find ls).
 ///
 /// Two leaving the opposite ways have no such order: they end anywhere, may pass from one
 /// side of each other's line to the other as they go, and nothing holds the side between
@@ -3204,15 +3223,20 @@ pub const Turn = enum { ccw, cw, along_same, along_opposite };
 /// answer exactly (every reading is antisymmetric in the two), so a sort by it is
 /// defined (`sortAbout`).
 pub fn orderAbout(v: Vec2, p: Leaving, q: Leaving) Turn {
-    return readingOf(v, p, q).turn;
+    return readingOf(v, p, q, null).turn;
 }
 
 /// How one curve leaves a vertex from another (`readingOf`): which way round, and how the
-/// two lie to each other at the distance they were told at. Public, as `About` is, for the
-/// tests of the sort (order_test.zig).
+/// two lie to each other at the one distance every pair about the vertex is parted by.
+/// Public, as `About` is, for the tests of the sort (order_test.zig).
 pub const Reading = struct {
     turn: Turn,
     way: Way = .same,
+    /// Whether two readings of the two disagree: leaving one way, never the zone apart as
+    /// far as both go, and one an arc past a half turn whose far side lies on one side of
+    /// the other's chord and on the other side of its circle (`farSideDiffers`). The turn is
+    /// the chord's, and an order of three curves or more is refused (`sortRead`).
+    untold: bool = false,
 
     /// Within an eighth turn of each other, within one of a straight line, or between.
     pub const Way = enum { same, across, opposite };
@@ -3222,7 +3246,7 @@ pub const Reading = struct {
 
     /// The other's reading from this one: every reading is antisymmetric in the two.
     pub fn reversed(self: Reading) Reading {
-        return .{ .way = self.way, .turn = switch (self.turn) {
+        return .{ .way = self.way, .untold = self.untold, .turn = switch (self.turn) {
             .ccw => .cw,
             .cw => .ccw,
             .along_same, .along_opposite => self.turn,
@@ -3235,13 +3259,48 @@ pub const Reading = struct {
     }
 };
 
-/// `orderAbout`, with the way the two leave.
-fn readingOf(v: Vec2, x: Leaving, y: Leaving) Reading {
+/// `orderAbout`, with the way the two leave at the distance `star` from `v`, one for every
+/// pair about the vertex and no more than any curve's `reach`; for two curves alone (null),
+/// the distance they are first read at.
+///
+/// The angle between two curves changes with the distance it is read at, a tight arc's by
+/// up to a quarter turn along a hundred zones, and only the side of two leaving one way
+/// holds at every distance (`orderAbout`): they never pass through one direction. So any
+/// other pair is told at the distance of the star, where the curves are points about one
+/// circle and every pair's side is one order's. Two leaving one way there are told farther
+/// along, past what the welding moved, from the farthest distance at which they still leave
+/// one way. That side is the one they have at the star's: to have come round to the other
+/// without passing through one direction, the angle between them, an eighth turn at most at
+/// both distances, would have turned three quarters of a turn, and up to its radius an
+/// arc's direction turns a twelfth by its bend and less than a quarter by its vertex's
+/// distance off its circle, two arcs' two thirds at most. (Every pair read a hundred zones
+/// along or as far as it goes, two arcs of 29 and 3 zones and a line passed two orders,
+/// one false, and the union of the sheets between them was empty, find lz.)
+///
+/// A piece read as its chord may stand off its circle by what it strays, up to two zones,
+/// and beside a curve little longer than one zone the star's distance is as short: two long
+/// curves leaving one way then read across each other. Two across by no more than they
+/// stray that leave one way at their own distance are told there.
+fn readingOf(v: Vec2, x: Leaving, y: Leaving, star: ?f64) Reading {
+    const near = @min(x.reach, y.reach, x.turned(), y.turned());
+    const common = star orelse near;
+    var way = wayAt(v, x, y, common);
+    if (way == .across) {
+        const px = x.at(common);
+        const py = y.at(common);
+        const side = predicates.orient2d(v, px, py);
+        const strayed = @abs(side) <= (x.strays + y.strays) * @max(vec.distance2(px, v), vec.distance2(py, v));
+        if (!strayed or wayAt(v, x, y, near) != .same) return .{ .turn = turnOf(side), .way = way };
+        way = .same;
+    }
     const zone = @max(x.zone, y.zone);
     // As far as both go
     const cap = @min(x.extent, y.extent);
-    var d = @min(ORDER_REACH * zone, cap);
-    while (true) : (d = @min(2 * d, cap)) {
+    var d = @max(near, common);
+    if (way == .same) while (d > common and wayAt(v, x, y, d) != .same) {
+        d = @max(d / 2, common);
+    };
+    while (true) : (d = farther(v, x, y, way, d, cap)) {
         const px = x.at(d);
         const py = y.at(d);
         const side = predicates.orient2d(v, px, py);
@@ -3249,32 +3308,74 @@ fn readingOf(v: Vec2, x: Leaving, y: Leaving) Reading {
         const to_y = vec.distance2(py, v);
         const band = x.rounding * to_y + y.rounding * to_x;
         const told = @abs(side) > band;
-        const along = vec.dot2(vec.sub2(px, v), vec.sub2(py, v));
         // The nearer sample's distance from the farther one's line, against the zone and
         // how far the two may run from what they are read as
         const parted = @abs(side) > @max(zone, x.strays + y.strays) * @max(to_x, to_y);
-        if (!(told and parted) and d < cap) continue;
-        if (along <= 0) {
-            // Near a half turn apart and never the zone off one line as far as the shorter
-            // goes, no side; nearer a right angle, a side however short they are
-            const straight = -along >= @abs(side);
-            if (!told or (straight and !parted)) return .{ .turn = .along_opposite, .way = .opposite };
-            return .{ .turn = turnOf(side), .way = if (straight) .opposite else .across };
-        }
+        if (told and parted) return .{ .turn = turnOf(side), .way = way };
+        // Two that leave one way no longer have turned apart, however near the vertex
+        if (way == .same and wayAt(v, x, y, d) != .same) return .{ .turn = turnOf(side), .way = way };
+        if (d < cap) continue;
+        if (way == .opposite) return .{ .turn = .along_opposite, .way = way };
         // Unparted: by the shorter's end, exact where it stands past the zone
-        if (!(told and parted)) if (endSide(v, x, y)) |by_end| return .{ .turn = turnOf(by_end) };
-        if (!told) {
-            // Two read as chords to one end, each within the zone of it: a lens the merge
-            // kept apart, its bulges more than the zone apart, the one bowing further
-            // left further round (`oneToZone`)
-            if (x.stored == null and y.stored == null and sameBits(x.end, y.end) and x.bulge != y.bulge) return .{ .turn = turnOf(y.bulge - x.bulge) };
-            const bend = bendOrder(y, x);
-            if (bend != 0) return .{ .turn = turnOf(bend) };
-            const tangent = tangentOrder(v, x, y);
-            return .{ .turn = if (tangent == 0) .along_same else turnOf(tangent) };
-        }
-        return .{ .turn = turnOf(side), .way = if (along >= @abs(side)) .same else .across };
+        if (endSide(v, x, y)) |by_end| return .{ .turn = turnOf(by_end) };
+        if (told) return .{ .turn = turnOf(side), .untold = farSideDiffers(v, x, y, side) };
+        // Two read as chords to one end, each within the zone of it: a lens the
+        // merge kept apart, its bulges more than the zone apart, the one bowing further
+        // left further round (`oneToZone`)
+        if (x.stored == null and y.stored == null and sameBits(x.end, y.end) and x.bulge != y.bulge) return .{ .turn = turnOf(y.bulge - x.bulge) };
+        const bend = bendOrder(y, x);
+        if (bend != 0) return .{ .turn = turnOf(bend) };
+        const tangent = tangentOrder(v, x, y);
+        return .{ .turn = if (tangent == 0) .along_same else turnOf(tangent) };
     }
+}
+
+/// Where two curves are read next past `d`: twice as far along, as far as both go (`cap`);
+/// two leaving one way at `d` nearer, where the direction of either from `v` turns more than
+/// an eighth turn by then (`turnsPast`).
+///
+/// So the side of two leaving one way is their order at every distance they are read at.
+/// They are an eighth turn apart at most at `d`; each turns by an eighth at most, and so
+/// they are three eighths apart at most at the next, short of the half turn past which
+/// their side is the false one. Where they are an eighth apart at most there too the same
+/// holds of the step after it, and where they are more, their side there is taken
+/// (`readingOf`). Neither radius nor the vertex's place off the circles is asked. (The angle
+/// between the two at the next distance alone says nothing: two loops of 1.2 to 2.5 zones,
+/// the vertex 0.6 to 0.98 of a zone inside both, turned up to 264 degrees from each other in
+/// one doubling and stood across each other after it, the wrong way round, find lz's
+/// review.)
+///
+/// A curve's direction has no jump and turns a half turn at most in all as far as it goes,
+/// so halving ends, and shortens few steps.
+fn farther(v: Vec2, x: Leaving, y: Leaving, way: Reading.Way, d: f64, cap: f64) f64 {
+    var next = @min(2 * d, cap);
+    if (way == .same) while (turnsPast(v, x, d, next) or turnsPast(v, y, d, next)) {
+        const nearer_by_half = d + (next - d) / 2;
+        // Not to be told between two neighbouring numbers
+        if (nearer_by_half <= d or nearer_by_half >= next) break;
+        next = nearer_by_half;
+    };
+    return next;
+}
+
+/// Whether the direction of `x` from `v` turns more than an eighth turn from the distance
+/// `d` to `next`. The two directions tell it: between any two distances it turns a half turn
+/// at most, as `d` is reached at the angle `asin((d² + o·(2r + o)) / 2d(r + o))` from the
+/// tangent of a circle `o` from the vertex, and an arcsine spans a half turn.
+fn turnsPast(v: Vec2, x: Leaving, d: f64, next: f64) bool {
+    const p = vec.sub2(x.at(d), v);
+    const q = vec.sub2(x.at(next), v);
+    return vec.dot2(p, q) < @abs(vec.cross2(p, q));
+}
+
+/// How two curves lie to each other about `v` at the distance `d` from it.
+fn wayAt(v: Vec2, x: Leaving, y: Leaving, d: f64) Reading.Way {
+    const px = x.at(d);
+    const py = y.at(d);
+    const side = @abs(predicates.orient2d(v, px, py));
+    const along = vec.dot2(vec.sub2(px, v), vec.sub2(py, v));
+    if (along >= side) return .same;
+    return if (-along >= side) .opposite else .across;
 }
 
 fn turnOf(side: f64) Turn {
@@ -3347,10 +3448,14 @@ fn sortRead(allocator: std.mem.Allocator, v: Vec2, ls: []const Leaving, order: [
     var few: [SORT_ABOUT_ON_STACK * SORT_ABOUT_ON_STACK]Reading = undefined;
     const readings = if (n <= SORT_ABOUT_ON_STACK) few[0 .. n * n] else try allocator.alloc(Reading, n * n);
     defer if (n > SORT_ABOUT_ON_STACK) allocator.free(readings);
+    // The one distance the pairs' ways are read at (`readingOf`), which every curve reaches
+    var common = std.math.inf(f64);
+    for (ls) |l| common = @min(common, l.reach);
     for (0..n) |i| {
         readings[i * n + i] = .{ .turn = .along_same };
         for (i + 1..n) |j| {
-            const reading = readingOf(v, ls[i], ls[j]);
+            const reading = readingOf(v, ls[i], ls[j], common);
+            if (reading.untold) return error.AtTolerance;
             readings[i * n + j] = reading;
             readings[j * n + i] = reading.reversed();
         }
@@ -3463,34 +3568,68 @@ fn consistentAbout(readings: []const Reading, order: []const u32) bool {
 /// circle past that arc, was within the zone of it (find ls). Two as far off to rounding
 /// are both the shorter: of two 7.54 long, 1e-10 apart by the frame, the end of the one lay
 /// within the zone of the other's circle and the other's 2.3 zones from its, and which was
-/// asked, so the order, went by the frame. An arc past a half turn comes back, its end no
-/// farther along the other's way than others of its points, and says nothing.
+/// asked, so the order, went by the frame. An arc past a half turn comes back, and its end
+/// says nothing of the side it went out on: its circle's far side is asked in its place,
+/// the farthest it goes (`Leaving.end`), and it is the shorter where that is nearer the
+/// vertex. Neither end was asked of a pair with such an arc, and the sample decided, by a
+/// chord up to two zones off the other's circle (find lz).
 fn endSide(v: Vec2, x: Leaving, y: Leaving) ?f64 {
     // `x`'s end on the left of `y` puts `y` clockwise of `x`; `y`'s on the left of `x`,
     // counter-clockwise
-    const tied = canonical.tieToRounding(.fromZone(@max(x.zone, y.zone)), x.goes, y.goes);
-    const x_end = if (tied or x.goes < y.goes) -sideOf(v, y, x.end) else 0;
-    const y_end = if (tied or y.goes < x.goes) sideOf(v, x, y.end) else 0;
+    const asked = nearerEnds(x, y);
+    const x_end = if (asked[0]) -sideOf(v, y, x.end) else 0;
+    const y_end = if (asked[1]) sideOf(v, x, y.end) else 0;
     if (x_end == 0 and y_end == 0) return null;
     if (x_end != 0 and y_end != 0 and x_end != y_end) return null;
     return if (x_end != 0) x_end else y_end;
+}
+
+/// Whether the far side of an arc past a half turn, the shorter of the two (`endSide`), lies
+/// on the other side of the other curve's circle than their samples' `side` says. The two
+/// are one point of the arc, held against the other as it is read and as the cuts read it,
+/// and differ only where the other is read as its chord, which strays from its circle
+/// (`Leaving.strays`), and the arc's far side lies between the two.
+fn farSideDiffers(v: Vec2, x: Leaving, y: Leaving, side: f64) bool {
+    const asked = nearerEnds(x, y);
+    if (asked[0] and x.returns and (leftOf(v, y, x.end) < 0) != (side > 0)) return true;
+    return asked[1] and y.returns and (leftOf(v, x, y.end) > 0) != (side > 0);
+}
+
+/// Which of two curves' ends are asked (`endSide`): the one nearer the vertex, both where
+/// they are as far off to rounding.
+fn nearerEnds(x: Leaving, y: Leaving) [2]bool {
+    const tied = canonical.tieToRounding(.fromZone(@max(x.zone, y.zone)), x.goes, y.goes);
+    return .{ tied or x.goes < y.goes, tied or y.goes < x.goes };
 }
 
 /// The side of `p` from curve `c` leaving `v`, as it runs: +1 left, −1 right, 0 within
 /// the zone of it (as `paramOn` measures a vertex against a given edge: an arc's distance
 /// from its stored circle, a line's from its line by the turn). Past the zone, exact: an
 /// arc's by the point against its stored circle, the centre on its left when it turns
-/// left; a line's by `orient2d`.
+/// left, and outside it by its own at the point's distance, or its last, at its end or its
+/// far side (`Leaving.end`), where that is nearer: a piece read as its chord goes as far as
+/// its end was moved off its circle, past where the piece itself reaches; a line's by
+/// `orient2d`. (Every point outside was taken for the side the arc turns from: of a loop
+/// 1.1 zones in radius, one 2.5 zones off lay on its left, past where it comes back, find
+/// lz.)
 fn sideOf(v: Vec2, c: Leaving, p: Vec2) f64 {
-    const left = if (c.circle) |arc| blk: {
-        if (offCircle(arc, p) <= c.zone) return 0;
-        const inside = predicates.inCircle(arc.c, arc.r, p);
-        break :blk if (arc.ccw) inside else -inside;
-    } else blk: {
-        if (offLine(v, c.end, p) <= c.zone) return 0;
-        break :blk predicates.orient2d(v, c.end, p);
-    };
-    return if (left > 0) 1 else -1;
+    const off = if (c.circle) |arc| offCircle(arc, p) else offLine(v, c.end, p);
+    if (off <= c.zone) return 0;
+    return if (leftOf(v, c, p) > 0) 1 else -1;
+}
+
+/// More than 0 where `p` lies on the left of curve `c` leaving `v`, as it runs, and less
+/// where on its right, however near it (`sideOf`).
+fn leftOf(v: Vec2, c: Leaving, p: Vec2) f64 {
+    const arc = c.circle orelse return predicates.orient2d(v, c.end, p);
+    const inside = predicates.inCircle(arc.c, arc.r, p);
+    if (inside > 0) return if (arc.ccw) inside else -inside;
+    const from = vec.sub2(v, arc.c);
+    const out = vec.sub2(c.end, arc.c);
+    const last = vec.addScaled2(arc.c, out, arc.r / vec.length2(out));
+    const d = vec.distance2(p, v);
+    const beside = if (vec.distance2(last, v) <= d) last else circlePoint(arc, trig.atan2(from[1], from[0]), vec.length2(from) - arc.r, d);
+    return predicates.orient2d(v, beside, p);
 }
 
 /// How a curve and a circle meet (`Overlay.contact`): not at all, at one touch, or at two
@@ -4427,7 +4566,7 @@ fn orderAtSharedVertex(p: Hit, q: Hit, y: f64, zone: f64, source_size: f64) ?boo
     if (at.p == at.q) return null;
     const lp = p.leavingFrom(at.at, zone, source_size);
     const lq = q.leavingFrom(at.at, zone, source_size);
-    const reading = readingOf(at.at, lq, lp);
+    const reading = readingOf(at.at, lq, lp, null);
     // Both going up or both down and near a half turn apart: one leaves east of the vertex
     // and the other west, whichever side of a straight line they are told on
     if (reading.way == .opposite) return lp.sample[0] > lq.sample[0];

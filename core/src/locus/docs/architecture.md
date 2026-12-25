@@ -1144,7 +1144,7 @@ Arcs in the 2D overlay are where the exact tier is thinnest (an arc–arc or lin
 intersection is irrational). Arc endpoints and intersection points are constructed,
 welded and then treated as exact vertices; the order of half-edges about a vertex is
 decided by one predicate between two curves alone, the exact `orient2d` on
-points sampled a hundred zones along each (`orderAbout`: counter-clockwise, clockwise, or
+points sampled up to a hundred zones along each (`orderAbout`: counter-clockwise, clockwise, or
 along one line the same way or the opposite ways), and the curves are sorted by it
 cyclically (`sortAbout`, CGAL's `Is_between_cw_2` as a sort): a reference curve splits
 the others into those counter-clockwise of it, those leaving the opposite way to an eighth
@@ -1221,12 +1221,24 @@ so under its sample's rounding its bend tells the wrong side, and a cap of radiu
 more, a few zones high, was ordered inside out about its ends and swallowed a box beside
 it in a union (find lh, 2026-12-24); read straight on from the rest of a longer side its
 chord lies on, it left the side's end with no one order, refused. Two curves are
-read at one distance from the vertex, a hundred zones or as far as the nearer goes where
-that is less: two leaving one way cross nowhere but at the vertex (a crossing is a
+read at one distance from the vertex, a hundred zones, or as far as the nearer goes or an
+arc's radius where that is less: two leaving one way cross nowhere but at the vertex (a crossing is a
 vertex), so they stand the same way round on every circle about it that both reach, and
 nothing between two samples can turn them. Read each at its own first sample, an arc was
 read past the end of a line 59 zones long, where it had bent under the line's direction,
-and the union of two sheets came back empty (find ls, 2026-12-25). A piece read as its
+and the union of two sheets came back empty (find ls, 2026-12-25). The side of any other
+pair changes with that distance, a tight arc turning up to a quarter turn within a hundred
+zones: every pair about a vertex is therefore parted, into those leaving one way, the
+opposite ways or across, at one distance they all reach, where the curves are points about
+one circle and their sides one order's, and only two leaving one way there are told
+farther along (`readingOf`; each pair told at its own distance, two orders held every
+reading and the union of two sheets was empty, find lz, 2026-12-25). An arc past a half
+turn is asked by its circle's far side, the farthest it goes; where that is within the zone
+of the other the samples' side is taken, and the vertex is refused only where the other is
+read as its chord and its circle says the other side. Farther along is nearer than twice
+the last distance where either curve's direction would turn more than an eighth turn, so
+that two an eighth turn apart are three eighths apart at most at the next, never past a
+half turn. A piece read as its
 chord has parted from another only by more than its circle may stray from the chord, and
 the side of an end is taken against that circle. Two leaving the opposite ways, to an
 eighth turn, have no such order, and the side between them binds nothing: the cyclic order
