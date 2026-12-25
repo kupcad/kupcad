@@ -894,7 +894,7 @@ pub const Overlay = struct {
 
     /// Welds the pass's crossings (`weld_set`), each then a cut on its two edges. A
     /// crossing takes the nearest vertex within the zone of it, the earlier stage (the
-    /// inputs' ends, then each pass's welds), two as near to rounding refused; the rest
+    /// inputs' ends, then each pass's welds), either of two as near (`weld_set`); the rest
     /// within the zone of each other are one vertex at their smallest circle's centre, whichever pairs
     /// made them. Two roots of one pair within the zone are one touch at their middle, the
     /// foot the roots lie either side of (D16, as a pair missing by no more than the zone
