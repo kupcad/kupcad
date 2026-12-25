@@ -611,7 +611,7 @@ const Section = struct {
         // body is turned (`surface_surface.ownExtent`), else its box's in the world's axes
         var extent: f64 = 0;
         for (self.faces.items) |g| extent = @max(extent, surface_surface.ownExtent(surface, body.face(g).uv_box) orelse vec.distance(box.min, box.max));
-        const region: surface_surface.Region = .{ .near = vec.scale(vec.add(box.min, box.max), 0.5), .extent = extent, .scale = self.scale };
+        const region: surface_surface.Region = .{ .near = vec.scale(vec.add(box.min, box.max), 0.5), .extent = extent, .scale = self.scale, .round = self.roundOf(surface) };
         var traced: ?surface_surface.Trace = null;
         switch (surface) {
             .plane => try self.steepEnough(f, sides),

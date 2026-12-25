@@ -1734,7 +1734,10 @@ flowchart LR
   about its axis: its centre is moved the way the plane leans by the lean over the surface's
   slope there, times its radius (`surface_surface.Lean`): 4e-4 for a cone 0.01 steep, radius 2,
   tilted 2e-6 rad, which moves none of it by the zone. The centre and the radius are read from
-  the exact trace towards the lean, away from it and across it; an ellipse's two axes differ by
+  the exact trace towards the lean, away from it and across it, or on a part of a turn where its
+  own angles are nearest those (`Region.round`): a short sector may lean by the zone over its own
+  extent, many zones over the ring it is of, whose other side the plane passes over (the audit
+  of 2026-12-25). An ellipse's two axes differ by
   half the square of the lean over the slope, in height over the cone less than the lean moves
   it by. An arc's end on the surface's own trace is off the circle by that much, and is bent
   to by that much more (`Trace.aside`); drawn about the axis, a part of such a cone was refused

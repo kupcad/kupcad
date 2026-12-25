@@ -3696,3 +3696,54 @@ test "slice: a cone the plane touches or passes within the zone of has no sectio
         };
     }
 }
+
+/// The short sectors of rings: their radii, how much of a turn they are, and how far under the crown
+/// they are sliced, in zones; leaning by nearly all the zone lets a face as short, many times what
+/// it lets the ring.
+const SECTOR_RINGS = [_][3]f64{ .{ 13, 0.8, 0.0366 }, .{ 91, 3.7, 0.0621 }, .{ 257, 34, 0.03 } };
+const SECTOR_PLANES = [_]f64{ 1.2, 2, 5, 40, 1e3 };
+const SECTOR_LEAN: f64 = 0.9;
+
+test "slice: a ring's short sector, leaning as far as the zone lets it, is cut on its surface beside its crown, whichever way it leans, in every frame (the audit of 2026-12-25)" {
+    // Its circle was read from the whole ring's trace, whose other side the plane, leaning 17 zones
+    // over the ring, passed over: 4.8e-3 off for 1.1e-3 said, and refused `vertex_off_curve`
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (SECTOR_RINGS) |ring| {
+        const major, const minor, const angle = ring;
+        // The top of the tube, `0.3` of its angle either side of the crown, and a block under it
+        const at = Vec2{ minor * @sin(0.3), minor * @cos(0.3) };
+        const outline = [_]primitives.OutlineEdge{
+            .{ .a = .{ major + at[0], at[1] }, .b = .{ major - at[0], at[1] }, .arc = .{ .c = .{ major, 0 }, .r = minor, .ccw = true } },
+            .{ .a = .{ major - at[0], at[1] }, .b = .{ major - at[0], 0 } },
+            .{ .a = .{ major - at[0], 0 }, .b = .{ major + at[0], 0 } },
+            .{ .a = .{ major + at[0], 0 }, .b = .{ major + at[0], at[1] } },
+        };
+        var half = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+        defer half.deinit();
+        var sector = try sweep.revolve(talloc.allocator(), &half, vec.ZERO3, vec.Y3, angle, .{}, &diag);
+        defer sector.deinit();
+        const Off = struct {
+            ring: [3]f64,
+            at: Vec2,
+            fn off(self: @This(), p: Vec3) f64 {
+                const rho = @sqrt(p[0] * p[0] + p[2] * p[2]);
+                const u = std.math.atan2(-p[2], p[0]);
+                const tube = std.math.hypot(rho - self.ring[0], p[1]) - self.ring[1];
+                const walls = @max(@abs(rho - self.ring[0]) - self.at[0], @max(-u, u - self.ring[2]) * rho);
+                return @max(tube, walls);
+            }
+        };
+        const wide = std.math.hypot(2 * at[0], (major + at[0]) * angle);
+        const tilt = SECTOR_LEAN * tol.zone / std.math.hypot(wide, minor - at[1]);
+        for (0..LO_WAYS) |way| for (SECTOR_PLANES) |under| {
+            errdefer std.debug.print("ring {any}, way {d}, {d} zones under the crown\n", .{ ring, way, under });
+            const lean = Affine.rotate(vec.Z3, @as(f64, @floatFromInt(way)) * 2 * PI / LO_WAYS).compose(&Affine.rotate(vec.X3, tilt));
+            const stand = lean.compose(&Affine.rotate(vec.X3, PI / 2.0));
+            const h = stand.point(.{ major * @cos(angle / 2), minor - under * tol.zone, -major * @sin(angle / 2) })[2];
+            try lrFrames(&sector, stand, h, Off{ .ring = ring, .at = at }, 0, std.math.inf(f64));
+        };
+    }
+}
