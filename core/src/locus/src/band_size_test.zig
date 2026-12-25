@@ -52,10 +52,10 @@ const TUBE_RADIUS: f64 = 5;
 const SPIN: f64 = 0.31;
 /// The radius of a circle far larger than the arc of it a sketch has (`tipOverCrest`).
 const CREST_RADIUS: f64 = 1e4;
-/// The turns a crest is sliced at in its sketch: none, a quarter either way (the circle's
-/// seam or the point across it on the crest), a hair past one (half a unit beside it), and
-/// one with no seam near.
-const CREST_TURNS = [_]f64{ 0, std.math.pi / 2.0, -std.math.pi / 2.0, std.math.pi / 2.0 + 5e-5, 0.3 };
+/// The turns a crest is sliced at in its sketch: none, a quarter one way (the circle's seam
+/// on the crest) and the other, a hair past the first (the seam 2e-5, 1e-4 and 1e-3 beside the
+/// crest, as high as it to rounding, and half a unit beside it), and one with no seam near.
+const CREST_TURNS = [_]f64{ 0, -std.math.pi / 2.0, std.math.pi / 2.0, -std.math.pi / 2.0 + 2e-9, -std.math.pi / 2.0 - 1e-8, -std.math.pi / 2.0 + 1e-7, -std.math.pi / 2.0 + 5e-5, 0.3 };
 /// How far under a crest it is sliced, in bands at its centre past the zone, and how that
 /// ends: inside the band at the centre's length and at the circle's reach, twice it, alike.
 const CREST_SHARES = [_]struct { share: f64, want: Ended }{
@@ -506,12 +506,14 @@ test "band size: a slice reads a crown at its circle's size whether a seam verte
     // its sketch the arc's seam falls on the crest, a vertex; turned a hair more, beside it; in
     // the other frames the crest is a turn of the arc. Read at the solid's own size where a
     // vertex and at the circle's where a turn, the slice was made in the first and refused in
-    // the others
+    // the others. From under the plane and over it, the crest its highest point or its lowest:
+    // a crest the zone past the plane decides nothing and is empty, not refused, with a
+    // seam on it as without
     talloc.begin();
     defer talloc.end();
     const still: Frame = .{ .turn = 0, .mirrored = false, .far = false, .swapped = false };
-    for (CREST_SHARES) |case| for (CREST_TURNS) |turn| {
-        errdefer std.debug.print("{d} bands past, turned {d}\n", .{ case.share, turn });
+    for (CREST_SHARES) |case| for (CREST_TURNS) |turn| for ([_]f64{ 1, -1 }) |up| for ([_]bool{ false, true }) |past| {
+        errdefer std.debug.print("{d} bands past, turned {d}, up {d}, the plane past the crest {}\n", .{ case.share, turn, up, past });
         var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
         var flat = try crest(still, turn, &diag);
@@ -520,11 +522,13 @@ test "band size: a slice reads a crown at its circle's size whether a seam verte
         defer swept.deinit();
         const stood: Affine = .fromRows(.{ 1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0 });
         const back: Affine = .rotate(vec.Z3, -turn);
-        const placed = stood.compose(&back);
+        var placed = stood.compose(&back);
+        if (up < 0) placed = Affine.mirror(vec.Z3).compose(&placed);
         var solid = try transform.transform(talloc.allocator(), &swept, &placed, .{}, &diag);
         defer solid.deinit();
         const h = tol.zone + case.share * canonical.roundingAt(CREST_RADIUS);
-        try testing.expectEqualStrings(case.want, try endedOf(section.slice(talloc.allocator(), &solid, -h, .{}, &diag), &diag));
+        const want = if (past) "empty" else case.want;
+        try testing.expectEqualStrings(want, try endedOf(section.slice(talloc.allocator(), &solid, if (past) up * h else -up * h, .{}, &diag), &diag));
     };
 }
 

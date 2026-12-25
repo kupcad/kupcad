@@ -4730,7 +4730,9 @@ fn generatedBody(source: anytype, log: *Log, with: ?tolerance.Tolerance, diag: *
     var nudge = vec.ZERO3;
     if (near[0] != null or near[1] != null or near[2] != null) {
         const merged = if (with) |w| own.merge(w) else own;
-        const scale = canonical.magnitude(&.{ box.min, box.max });
+        // Its largest coordinate, not its length: one band there lies inside the band at the
+        // length, and a replay line recorded at it draws its own move
+        const scale = canonical.largestCoordinate(&.{ box.min, box.max });
         for (near, &nudge) |n, *c| if (n) |k| {
             const d = NEAR_MOVES[k / 2].distance(merged, scale);
             c.* = if (k % 2 == 0) d else -d;

@@ -1670,7 +1670,9 @@ flowchart LR
   (`|c| + r`) where it has a seam vertex, an arc between two corners would be, having one or
   not by the turn; with every circle whole, a corner of an arc of radius 1e4 is read at 1e4
   (find le). A smooth vertex on a crown of its circle is read as the crown is
-  without one (`curve_surface.curveScale`), alike wherever the seam falls.
+  without one (`curve_surface.curveScale`), alike wherever the seam falls: a
+  seam vertex on a crown, or as high as it to rounding, is the crown (`Section.crownAt`), refused
+  at the zone only where the crown is.
 - **An edge's crossings** (`cutOf`) are read from its stations: its ends, by their vertices'
   sides (never the curve's own ends, which lie off them by up to the tolerance: an arc whose
   corner lay 6e-6 inside its circle crossed at the corner while the corner's other edge
@@ -1721,18 +1723,30 @@ flowchart LR
   point of the outline is moved by more than √2 times the minimum feature size. Moved only
   where the vertex lay within the zone of the circle too, the rim of a capped ball sliced
   7.35e-6 under its vertex was drawn 1.6e-5 long, `edge_too_short` (find lo).
+- **A circle through the marks stays in the face** (`strays`). It runs at one height, the
+  marks', and the face's edges may cross that height where the zone's reading has no
+  crossing: a turn of an edge or a corner on the plane, passed over, lies up to `√(2·r·zone)`
+  from the circle beside a sphere's lowest point. Where one lies past the circle by more than
+  the zone, beside a stretch that is run, the face is cut exactly instead. Drawn, the circle
+  bounded what no solid holds: a ball's wedge of radius 40 sliced 1.1 zones over its lowest
+  point, a corner on the plane, had the whole circle through that corner, 2e-2 past its flat
+  side (find lr). Refused where the edge's stretch, seen from over the plane, is neither
+  straight nor an arc (`not_implemented`: a flat side nearly level). OCCT asks the same of a
+  section edge's piece, a point of it in both faces, before it keeps it
+  (`IntTools_Context::IsValidBlockForFaces`).
 - **A surface of revolution leaning within the zone** is cut exactly in a circle that is not
   about its axis: its centre is moved the way the plane leans by the lean over the surface's
   slope there, times its radius (`surface_surface.Lean`): 4e-4 for a cone 0.01 steep, radius 2,
   tilted 2e-6 rad, which moves none of it by the zone. The centre and the radius are read from
   the exact trace towards the lean, away from it and across it; an ellipse's two axes differ by
   half the square of the lean over the slope, in height over the cone less than the lean moves
-  it by. Taken where the circle about the axis doesn't hold the marks (a part of such a cone
-  was refused `vertex_off_curve`, find lo), which it is within the zone in height of too: the
-  circles of faces about one axis so keep one centre, where their own ones, each moved by its
-  slope, may stand in a row within the zone of each other that the overlay can't weld. Where
-  the trace is no circle within what an arc may be bent by (a torus sliced within a few zones
-  of its crown, a cone hardly steeper than its lean), it still is, until a sketch has conics.
+  it by. An arc's end on the surface's own trace is off the circle by that much, and is bent
+  to by that much more (`Trace.aside`); drawn about the axis, a part of such a cone was refused
+  `vertex_off_curve` (find lo). Where its centre is the axis's within the zone, the circle about
+  the axis is taken instead: the circles of faces about one axis so keep one centre, where
+  their own ones, each moved by its slope, may stand in a row within the zone of each other
+  that the overlay can't weld. The trace alone decides (`Lean.trace`), not where a face's
+  edges cross it: by the marks, of two faces moved alike one was about the axis and one not.
 
 What the section leaves out is bounded in height, not in width. A strip whose every station
 is within the zone of the plane is dropped, or a gap as deep filled: it is up to `2√(2·r·zone)`
@@ -1749,7 +1763,7 @@ Refused: a vertex, a turn or a sphere's highest point at the zone to rounding (`
 D27); a planar face crossing the plane parallel to it within the angular tolerance, by its
 vertices and its arcs' turns (`steepEnough`, find ea and the audit of curved edges), and a
 cylinder lying in the plane within the zone over its length and crossing it past its crown at
-one end only, its two lines with a start and no end each (`balanced`; the audit of 2026-12-06,
+one end only, its two lines with a start and no end each (`unbalanced`; the audit of 2026-12-06,
 C2), both `below_feature_size`; a trace that is an ellipse, which has no sketch edge, naming
 the face. The traces come in closed form from `surface_surface.planeSurface` (a cylinder in a
 circle, two lines or an ellipse, a cone along its axis, a sphere and a torus along its axis in

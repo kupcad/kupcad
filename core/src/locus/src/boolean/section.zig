@@ -160,6 +160,10 @@ const Reading = enum { shared, exact };
 /// of its curve's height.
 const Station = struct { t: f64, side: Side, height: f64, vertex: bool };
 
+/// A station on the plane that is no crossing of its edge, `height` over the plane by its own
+/// numbers, and whether the edge's cut reads it as over the plane (`Section.strays`).
+const Passed = struct { p: Vec3, height: f64, over: bool };
+
 /// Where an edge crosses the plane: from a station not over it to one over it (`up`), or
 /// back, as its parameter grows. `within` is a parameter inside the stretch that crosses,
 /// off the curve's turns, where the face's normal tells which of its traces it is on.
@@ -190,9 +194,19 @@ const Cut = struct {
     sides: Sides = .{},
     count: u8 = 0,
     items: [MAX_CUTS]Crossing = undefined,
+    /// The stations the shared reading passes over, on the plane within the zone.
+    passed_count: u8 = 0,
+    passed: [2 + curve_surface.MAX_TURNS]Passed = undefined,
 
     fn crossings(self: *const Cut) []const Crossing {
         return self.items[0..self.count];
+    }
+
+    /// Whether the cut has the edge over the plane at parameter `t`, no crossing's.
+    fn overAt(self: *const Cut, t: f64) bool {
+        var over = self.starts_above;
+        for (self.crossings()) |x| over = over != (x.t < t);
+        return over;
     }
 };
 
@@ -266,8 +280,9 @@ const Mark = struct {
 /// and its first and last marks where they stand at its two ends.
 const Step = struct { c: types.CoedgeIndex, lies_in: bool, nothing: bool, first: ?usize = null, last: ?usize = null };
 
-/// A circle of the plane's trace on a face, and the way the section runs round it.
-const Round = struct { c: Vec3, r: f64, ccw: bool };
+/// A circle of the plane's trace on a face, the way the section runs round it, and how far
+/// the surface's own trace lies from it (`surface_surface.Trace.aside`).
+const Round = struct { c: Vec3, r: f64, ccw: bool, aside: f64 = 0 };
 
 /// A torus's crowns: circles of radius `r` about its axis, through its centre `c`.
 const Crown = struct { c: Vec3, r: f64 };
@@ -412,7 +427,8 @@ const Section = struct {
     /// pole vertex there is the point.
     fn sphereSides(self: *Section, f: types.FaceIndex, sphere: surfaces.Sphere, sides: *Sides) Error!void {
         const origin = sphere.frame.origin;
-        const scale = @max(self.scale, vec.length(origin) + sphere.r);
+        // The two points are the crowns of a circle of the sphere's standing on the plane
+        const scale = self.crownScale(.{ .circle = curves.Circle.inPlane(origin, vec.X3, sphere.r) });
         for ([_]f64{ 1, -1 }) |way| {
             if (if (way > 0) sides.above else sides.below) continue;
             const height = self.plane.height(origin) + way * sphere.r;
@@ -460,31 +476,69 @@ const Section = struct {
         return err;
     }
 
-    /// The size vertex `v`'s height is rounded at: the solid's, and where a smooth vertex
-    /// stands on a crown of its circle, the size the crown is read at without one
-    /// (`turnSide`): a seam there is the parameterization's choice. A corner is read at the
-    /// solid's own size however far its arcs' centres are (find le), and a smooth vertex
-    /// elsewhere is any point of the arc.
-    fn vertexScale(self: *const Section, v: types.VertexIndex) Error!f64 {
+    /// The size the height of a crown of `curve` is rounded at, an edge's own turn, a smooth
+    /// vertex on it or a sphere's highest or lowest point: the curve's reach, from which it is
+    /// computed (`curve_surface.curveScale`), and the solid's.
+    fn crownScale(self: *const Section, curve: Curve) f64 {
+        return @max(self.scale, curve_surface.curveScale(curve, self.plane));
+    }
+
+    /// The crown of its circle that vertex `v` stands on, or is as high as to rounding, a
+    /// smooth vertex: a seam there is the parameterization's choice, and the vertex is read
+    /// as the crown is without one (`turnSide`), by its height at its circle's reach. As
+    /// high as the crown, the seam is up to `√(2 r band)` beside it, 1.7e-3 on a circle of radius
+    /// 1e4, the crown a station still that the vertex must not contradict. A corner is read
+    /// at the solid's own size however far its arcs' centres are (find le), and a smooth
+    /// vertex elsewhere is any point of the arc: null.
+    fn crownAt(self: *const Section, v: types.VertexIndex) Error!?struct { turn: curve_surface.Turn, scale: f64 } {
         const arc = self.smooth.arrivingAt(v);
-        if (arc == Smooth.NONE) return self.scale;
+        if (arc == Smooth.NONE) return null;
+        const p = self.body.point(v);
         const edge = self.body.edges.items[arc];
         const curve = self.body.geometry.curve(edge.curve);
+        const scale = self.crownScale(curve);
         const beside = try curve_surface.turns(curve, edge.t1 - 1, edge.t1 + 1, self.plane, self.diag);
         for (beside.slice()) |turn| {
-            if (self.tol.samePoint(curve.eval(turn.t), self.body.point(v))) return @max(self.scale, curve_surface.curveScale(curve, self.plane));
+            const level = @abs(turn.height - self.plane.height(p)) <= canonical.roundingAt(scale);
+            if (level or self.tol.samePoint(curve.eval(turn.t), p)) return .{ .turn = turn, .scale = scale };
         }
-        return self.scale;
+        return null;
     }
 
     /// Vertex `v`'s side of the plane, decided once: on it within the zone, D27's band
-    /// about the zone refused (`at_tolerance`), else below or above.
+    /// about the zone refused (`at_tolerance`), else below or above. On a crown at the zone to
+    /// rounding it is refused only where a crown is (`crownDecided`).
     fn sideOf(self: *Section, v: types.VertexIndex) Error!Side {
         const i = @backingInt(v);
         if (self.sides[i]) |side| return side;
-        const side = try self.sideAt(self.plane.height(self.body.point(v)), try self.vertexScale(v), .of(.vertex, i), "a vertex the zone from the slicing plane to within rounding: on it or not, either could be computed");
+        const crown = try self.crownAt(v);
+        const height = if (crown) |c| c.turn.height else self.plane.height(self.body.point(v));
+        const scale = if (crown) |c| c.scale else self.scale;
+        const near = canonical.Comparison.distance(@abs(height), self.tol.zone, scale);
+        const settled = if (crown != null and canonical.verdict(&.{near}) == .at_tolerance) crownDecided(height, try self.overBeside(v, crown.?.turn)) else null;
+        const side = settled orelse try self.sideAt(height, scale, .of(.vertex, i), "a vertex the zone from the slicing plane to within rounding: on it or not, either could be computed");
         self.sides[i] = side;
         return side;
+    }
+
+    /// Whether smooth vertex `v`, on crown `turn` of its circle, has a station over the plane
+    /// next to it on either of its two arcs: the arc's next turn or its other end. None is
+    /// beside a highest point at the zone.
+    fn overBeside(self: *Section, v: types.VertexIndex, turn: curve_surface.Turn) Error!bool {
+        if (turn.highest) return false;
+        for ([_]u32{ self.smooth.arrivingAt(v), self.smooth.leavingAt(v) }) |arc| {
+            const edge = self.body.edges.items[arc];
+            const turns = try curve_surface.turns(self.body.geometry.curve(edge.curve), edge.t0, edge.t1, self.plane, self.diag);
+            const far = if (edge.start == v) edge.end else edge.start;
+            // The next turn of a circle's lowest point is its highest
+            for (turns.slice()) |next| {
+                if (next.highest and next.height > self.tol.zone) return true;
+            }
+            // Another seam by its own height: its side may ask for this one's
+            const over = if (self.smooth.at(far)) self.plane.height(self.body.point(far)) > self.tol.zone else try self.sideOf(far) == .above;
+            if (over) return true;
+        }
+        return false;
     }
 
     /// The side of the plane a point `height` over it lies on, its height rounded at
@@ -571,11 +625,17 @@ const Section = struct {
             cut.items[cut.count] = try self.crossingOf(curve, ends, .{ edge.t0, edge.t1 }, from, to);
             cut.count += 1;
         }
+        if (reading == .shared) for (stations[0..count], 0..) |s, i| {
+            if (s.side != .on) continue;
+            const p = if (s.vertex) ends[@intFromBool(i > 0)] else curve.eval(s.t);
+            cut.passed[cut.passed_count] = .{ .p = p, .height = s.height, .over = !s.vertex and cut.overAt(s.t) };
+            cut.passed_count += 1;
+        };
         return cut;
     }
 
     /// The side of turn `i` of `stations`, a point inside edge `e`: its own height's, rounded at
-    /// its circle's reach (`curve_surface.curveScale`). At the zone to rounding it is asked only
+    /// its circle's reach (`crownScale`). At the zone to rounding it is asked only
     /// where it decides: a highest point beside a station over the plane adds no crossing
     /// whichever side it is on, nor does a lowest one between two not over it, and one as
     /// high as an end to rounding is on that end's side, as its vertex was decided (find
@@ -583,7 +643,7 @@ const Section = struct {
     /// circle's centre 1e4 off).
     fn turnSide(self: *Section, e: types.EdgeIndex, curve: Curve, stations: []const Station, i: usize) Error!Side {
         const turn = stations[i];
-        const scale = @max(self.scale, curve_surface.curveScale(curve, self.plane));
+        const scale = self.crownScale(curve);
         const near = canonical.Comparison.distance(@abs(turn.height), self.tol.zone, scale);
         switch (canonical.verdict(&.{near})) {
             .same => return .on,
@@ -598,8 +658,7 @@ const Section = struct {
             const over = if (s.vertex) s.side == .above else s.height > self.tol.zone;
             beside += @intFromBool(over);
         }
-        if (turn.height > 0 and beside > 0) return .above;
-        if (turn.height < 0 and beside == 0) return .below;
+        if (crownDecided(turn.height, beside > 0)) |side| return side;
         return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, @backingInt(e)), .measured = near.measured, .threshold = near.limit, .label = "a curved edge turning the zone from the slicing plane to within rounding: a touch or a crossing, either could be computed" });
     }
 
@@ -675,11 +734,8 @@ const Section = struct {
     /// (`chain`). Round a circle they fix it but for whole turns (`circleChain`). The
     /// trace runs through the marks, which lie off the surface's exact one where they are
     /// vertices on the plane within the zone; where a circle's marks are not all as far from
-    /// its axis, nor from the centre a leaning surface's own circle has
-    /// (`surface_surface.Lean`), no circle holds them, and the face is cut `exactly`. About
-    /// the axis where that holds them, so that the circles of faces about one axis keep one
-    /// centre: a lean moves each by its own slope, and centres in a row within the zone of
-    /// each other are neither one centre to the overlay nor several (`below_feature_size`).
+    /// the trace's centre (`sharedRound`), or it leaves the face between them (`strays`), no
+    /// circle through them is the face's, and it is cut `exactly`.
     /// `crown`: a torus's, between its two circles.
     fn crossing(self: *Section, f: types.FaceIndex, traced: ?*const surface_surface.Trace, crown: ?Crown) Error!void {
         self.marks.clearRetainingCapacity();
@@ -706,9 +762,11 @@ const Section = struct {
             .circle => {
                 var rounds: [2]Round = undefined;
                 const circles = trace_of.slice();
-                for (circles, trace_of.axial[0..circles.len], 0..) |own, axial, k| {
+                for (circles, 0..) |curve, k| {
                     self.takeRound(crown, k);
-                    rounds[k] = self.sharedRound(axial.circle) orelse self.sharedRound(own.circle) orelse return self.exactly(f, trace_of, crown);
+                    rounds[k] = self.sharedRound(curve.circle) orelse return self.exactly(f, trace_of, crown);
+                    rounds[k].aside = trace_of.aside[k];
+                    if (try self.strays(f, rounds[k], crown, k, circles.len == 1)) return self.exactly(f, trace_of, crown);
                 }
                 try self.riseEdges();
                 for (0..circles.len) |k| {
@@ -847,7 +905,7 @@ const Section = struct {
         }
         std.mem.sort(Mark, self.traced.items, {}, Mark.before);
         const marks = self.traced.items;
-        try self.balanced(f, marks);
+        if (openAt(marks) != 0) return self.unbalanced(f);
         var open: i32 = 0;
         for (marks, 0..) |m, i| {
             if (open != 0) try self.straight(marks[i - 1].p, m.p, open);
@@ -855,11 +913,8 @@ const Section = struct {
         }
     }
 
-    /// Refuses face `f` where a trace of it has not as many starts as ends (`chain`).
-    fn balanced(self: *Section, f: types.FaceIndex, marks: []const Mark) Error!void {
-        var open: i32 = 0;
-        for (marks) |m| open += if (m.start) 1 else -1;
-        if (open == 0) return;
+    /// The refusal of face `f`, a trace of which has not as many starts as ends (`chain`).
+    fn unbalanced(self: *Section, f: types.FaceIndex) Error {
         return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = "a round face lying in the plane within the zone, crossing it past the zone of its crown along part of its length and not along the rest,", .measured = 0, .threshold = self.tol.zone });
     }
 
@@ -876,12 +931,6 @@ const Section = struct {
         }
     }
 
-    /// Whether every mark of `traced` lies on `circle` within the zone.
-    fn holds(self: *const Section, circle: curves.Circle) bool {
-        for (self.traced.items) |m| if (@abs(self.fromAxis(circle.c, m.p) - circle.r) > self.tol.zone) return false;
-        return true;
-    }
-
     /// How far `p` lies from the plane's normal through `c`.
     fn fromAxis(self: *const Section, c: Vec3, p: Vec3) f64 {
         const d = vec.sub(p, c);
@@ -890,7 +939,7 @@ const Section = struct {
 
     /// The circle through `traced`'s marks about `circle`'s centre, where they are all as
     /// far from it (their radii within `SAME_RADIUS` zones); `circle` with no mark; null
-    /// where they are not.
+    /// where they are not, and no circle about it holds them.
     fn sharedRound(self: *const Section, circle: curves.Circle) ?Round {
         const marks = self.traced.items;
         if (marks.len == 0) return .{ .c = circle.c, .r = circle.r, .ccw = true };
@@ -908,6 +957,48 @@ const Section = struct {
         return .{ .c = circle.c, .r = if (own) circle.r else r, .ccw = self.runsCcw(circle.c, marks[0].at, marks[0].way) };
     }
 
+    /// Whether `along`, circle `k` of face `f`'s trace, run between `traced`'s marks, leaves the
+    /// face where the edges' shared cuts say it does not: some station of an edge, passed over
+    /// as on the plane, lies on the circle's other side than its cut has it, by more than the
+    /// zone, beside a stretch of the circle that is run. The circle runs at one height, the
+    /// marks' where they are vertices beside the plane, and there the edges cross it at more
+    /// places than the marks: a station within the zone of the plane in height is up to
+    /// `√(2 r zone)` from the circle beside a sphere's lowest point. What the circle bounds
+    /// past the edge is no strip within the zone of the solid: the solid ends at the face
+    /// across the edge. A ball's wedge of radius 40, sliced 1.1 zones over its lowest point
+    /// and a corner of it 0.8 zones over the plane, had the whole circle through that
+    /// corner, 4.78e-3 for 2.22e-3, 2e-2 past its flat side; and where a ball's flat side
+    /// ended under the plane by less than the zone, the circle passed it from one of the
+    /// seam's marks to the other (find lr). Beside a stretch that is not run the face
+    /// rises over the plane, or falls under it, by less than the zone: a strip left out. A
+    /// seam bounds nothing, and the edges `runs` took are drawn themselves.
+    fn strays(self: *Section, f: types.FaceIndex, along: Round, crown: ?Crown, k: usize, only: bool) Error!bool {
+        const body = self.body;
+        if (self.traced.items.len == 0) return false;
+        const circle = curves.Circle.inPlane(along.c, self.plane.n, along.r);
+        const before = self.wound(circle, along.ccw, only);
+        const marks = self.traced.items;
+        var level: f64 = 0;
+        for (marks) |m| level += self.plane.height(m.p) / @as(f64, @floatFromInt(marks.len));
+        var loops = traverse.Loops.init(body, f);
+        while (loops.next() catch return corrupt(self.diag)) |l| {
+            var it = traverse.Coedges.init(body, l);
+            while (it.next() catch return corrupt(self.diag)) |c| {
+                if (self.isSeam(f, c) or std.mem.findScalar(types.CoedgeIndex, self.risen.items, c) != null) continue;
+                const cut = try self.cutOf(body.coedge(c).edge);
+                for (cut.passed[0..cut.passed_count]) |s| {
+                    if (crown) |tube| if ((self.fromAxis(tube.c, s.p) < tube.r) != (k == 1)) continue;
+                    if ((s.height > level) == s.over or @abs(self.fromAxis(along.c, s.p) - along.r) <= self.tol.zone) continue;
+                    // Starts and ends not as many, no stretch is known to be run or not
+                    const first = before orelse return true;
+                    const t = circle.project(s.p);
+                    if (runBeside(marks, first, if (along.ccw) t else TWO_PI - t, self.tol.zone / along.r)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /// Whether `way` at `p` turns counter-clockwise about the plane's normal through `c`.
     fn runsCcw(self: *const Section, c: Vec3, p: Vec3, way: Vec3) bool {
         return vec.dot(vec.cross(self.plane.n, vec.sub(p, c)), way) > 0;
@@ -921,16 +1012,29 @@ const Section = struct {
     /// sides of; else a point the face touches the plane at, nothing.
     fn circleChain(self: *Section, f: types.FaceIndex, along: Round, only: bool) Error!void {
         const circle = curves.Circle.inPlane(along.c, self.plane.n, along.r);
+        const before = self.wound(circle, along.ccw, only) orelse return self.unbalanced(f);
+        const marks = self.traced.items;
+        if (marks.len == 0) return if (before != 0) self.round(circle, along.aside, null, null, along.ccw, 0, TWO_PI, 1);
+        for (marks, 0..) |m, i| {
+            const times = before + runBefore(marks, i);
+            const from = marks[if (i == 0) marks.len - 1 else i - 1];
+            if (times != 0) try self.round(circle, along.aside, from.p, m.p, along.ccw, m.s - gapBefore(marks, i), m.s, times);
+        }
+    }
+
+    /// Puts `traced`'s marks in their order round `circle`, run counter-clockwise or not, and
+    /// how many times the stretch before the first of them is run (`circleChain`); null
+    /// where there are not as many starts as ends.
+    fn wound(self: *Section, circle: curves.Circle, ccw: bool, only: bool) ?i32 {
         const marks = self.traced.items;
         var whole = only;
         for (marks) |*m| {
             const t = circle.project(m.p);
-            m.s = if (along.ccw) t else TWO_PI - t;
+            m.s = if (ccw) t else TWO_PI - t;
             whole = whole or m.seam;
         }
         std.mem.sort(Mark, marks, {}, Mark.before);
-        try self.balanced(f, marks);
-        if (marks.len == 0) return if (whole) self.round(circle, null, null, along.ccw, 0, TWO_PI, 1);
+        if (openAt(marks) != 0) return null;
         // The times a stretch before the first mark is run: the fewest out of step
         var before: i32 = @intFromBool(whole);
         if (!alike(marks)) {
@@ -949,11 +1053,7 @@ const Section = struct {
                 }
             };
         }
-        for (marks, 0..) |m, i| {
-            const times = before + runBefore(marks, i);
-            const from = marks[if (i == 0) marks.len - 1 else i - 1];
-            if (times != 0) try self.round(circle, from.p, m.p, along.ccw, m.s - gapBefore(marks, i), m.s, times);
-        }
+        return before;
     }
 
     /// Whether every stretch between `marks` round their circle is run as often as every
@@ -992,14 +1092,14 @@ const Section = struct {
             for (self.steps.items) |step| if (!step.nothing and !self.isSeam(f, step.c)) try self.between(step.c);
         }
         try self.traced.ensureTotalCapacity(self.allocator, self.marks.items.len);
-        for (traced.slice(), traced.axial[0..traced.count], 0..) |own, axial, k| {
+        for (traced.slice(), 0..) |curve, k| {
             self.takeRound(crown, k);
-            const circle = if (self.holds(axial.circle)) axial.circle else own.circle;
+            const circle = curve.circle;
             const at = circle.eval(0);
             const way = vec.cross(self.plane.n, in_face.outwardNormal(body, f, in_face.uvOf(body, f, at)));
             const marks = self.traced.items;
             const ccw = if (marks.len > 0) self.runsCcw(circle.c, marks[0].at, marks[0].way) else self.runsCcw(circle.c, at, way);
-            try self.circleChain(f, .{ .c = circle.c, .r = circle.r, .ccw = ccw }, traced.count == 1);
+            try self.circleChain(f, .{ .c = circle.c, .r = circle.r, .ccw = ccw, .aside = traced.aside[k] }, traced.count == 1);
         }
     }
 
@@ -1084,7 +1184,7 @@ const Section = struct {
             .circle => |circle| if (circle.r * vec.length(vec.cross(circle.normal(), self.plane.n)) <= self.tol.zone) {
                 const ccw = circle.ccwAbout(self.plane.n, true);
                 const level = curves.Circle.inPlane(circle.c, self.plane.n, circle.r);
-                return self.round(level, p[0], p[1], ccw, t[0], t[1], if (ahead) 1 else -1);
+                return self.round(level, 0, p[0], p[1], ccw, t[0], t[1], if (ahead) 1 else -1);
             },
             .ellipse, .nurbs => {},
         }
@@ -1107,20 +1207,22 @@ const Section = struct {
     /// 0), through the angles `from` to `to` of its run, counter-clockwise or not (`ccw`), as
     /// overlay edges on `z = 0`, `times` over, the other way where it is negative: in two
     /// halves where it is more than half a turn (an arc from a point to itself has no
-    /// direction), straight where it is no longer than the zone (its ends weld).
-    fn round(self: *Section, circle: curves.Circle, a: ?Vec3, b: ?Vec3, ccw: bool, from: f64, to: f64, times: i32) Error!void {
+    /// direction), straight where it is no longer than the zone (its ends weld). Half a turn
+    /// to rounding is one: between two seams it was in halves at some turns of the solid and
+    /// whole at others, and each bent to its own centre (`bent`).
+    fn round(self: *Section, circle: curves.Circle, aside: f64, a: ?Vec3, b: ?Vec3, ccw: bool, from: f64, to: f64, times: i32) Error!void {
         const p = a orelse circle.eval(0);
         const q = b orelse p;
         const span = to - from;
-        if (span > std.math.pi) {
+        if (span > std.math.pi and !canonical.tieToRounding(self.tol, span * circle.r, std.math.pi * circle.r)) {
             // Half way round from `p`
             const turned = circle.project(p) + (if (ccw) span else -span) / 2;
             const m = circle.eval(turned);
-            try self.round(circle, p, m, ccw, 0, span / 2, times);
-            return self.round(circle, m, q, ccw, 0, span / 2, times);
+            try self.round(circle, aside, p, m, ccw, 0, span / 2, times);
+            return self.round(circle, aside, m, q, ccw, 0, span / 2, times);
         }
         if (vec.distance(p, q) <= self.tol.zone) return self.straight(p, q, times);
-        const run = self.bent(circle, p, q) orelse return self.straight(p, q, times);
+        const run = self.bent(circle, aside, p, q) orelse return self.straight(p, q, times);
         const ahead = times > 0;
         const shape: overlay_mod.Arc = .{ .c = flat(run.c), .r = run.r, .ccw = ccw == ahead };
         for (0..@abs(times)) |_| try self.emit(if (ahead) .{ .a = flat(p), .b = flat(q), .arc = shape } else .{ .a = flat(q), .b = flat(p), .arc = shape });
@@ -1133,14 +1235,18 @@ const Section = struct {
     /// zone. A crossing moved to its vertex (`exactCut`) lies off the circle by up to the
     /// minimum feature size. The arc's point at `λ` between the ends, a complex number, moves
     /// by `(1 - λ) dp + λ dq`, and `|λ|² + |1 - λ|²` is no more than 1 along half a turn or
-    /// less: by no more than √2 times the farther end's distance off the circle. Ends farther
-    /// off than a crossing is moved (`BENT`) are no arc's of this circle: left, for the sheet
-    /// to refuse.
-    fn bent(self: *const Section, circle: curves.Circle, p: Vec3, q: Vec3) ?curves.Circle {
+    /// less: by no more than √2 times the farther end's distance off the circle. An end lies off
+    /// it by what a crossing is moved (`BENT`) and by what the surface's own trace, where its
+    /// crossings are, lies `aside`: a leaning cone's or torus's, which is no circle, within the
+    /// zone of it in height. A shallow cone with vertices of its rim on the plane had an
+    /// end 2.7e-5 off, 7e-6 of it by that, and was refused `vertex_off_curve` (find lr's
+    /// leaning slices). Ends farther off are no arc's of this circle: left, for the sheet to
+    /// refuse.
+    fn bent(self: *const Section, circle: curves.Circle, aside: f64, p: Vec3, q: Vec3) ?curves.Circle {
         const c = flat(circle.c);
         const out = [2]Vec2{ vec.sub2(flat(p), c), vec.sub2(flat(q), c) };
         const off = @max(@abs(vec.length2(out[0]) - circle.r), @abs(vec.length2(out[1]) - circle.r));
-        if (off <= SAME_RADIUS * self.tol.zone or off > BENT * check.shortest(self.tol)) return circle;
+        if (off <= SAME_RADIUS * self.tol.zone or off > BENT * check.shortest(self.tol) + aside) return circle;
         const from = vec.scale2(out[0], circle.r / vec.length2(out[0]));
         const to = vec.scale2(out[1], circle.r / vec.length2(out[1]));
         const chord = vec.sub2(to, from);
@@ -1178,6 +1284,15 @@ fn farthestOf(surface: surfaces.Surface) ?Vec3 {
     }
 }
 
+/// The side of a crown `height` over the plane, the zone from it to rounding, where either
+/// answer adds no crossing (`Section.turnSide`), `beside`: a station next to it over the plane;
+/// null where it decides.
+fn crownDecided(height: f64, beside: bool) ?Side {
+    if (height > 0 and beside) return .above;
+    if (height < 0 and !beside) return .below;
+    return null;
+}
+
 /// The side of the plane a height's sign says: on it at 0 alone.
 fn signOf(height: f64) Side {
     return if (height > 0) .above else if (height < 0) .below else .on;
@@ -1188,6 +1303,23 @@ fn runBefore(marks: []const Mark, i: usize) i32 {
     var out: i32 = 0;
     for (marks[0..i]) |m| out += if (m.start) 1 else -1;
     return out;
+}
+
+/// How many starts more than ends `marks` have.
+fn openAt(marks: []const Mark) i32 {
+    return runBefore(marks, marks.len);
+}
+
+/// Whether the circle `marks` are ordered on is run at `s`, or within `aside` of it, `first` the
+/// times it is before the first mark (`Section.wound`).
+fn runBeside(marks: []const Mark, first: i32, s: f64, aside: f64) bool {
+    for (marks, 0..) |m, i| {
+        if (first + runBefore(marks, i) == 0) continue;
+        // How far past the stretch's start `s` is, and how far the stretch goes
+        const gap = gapBefore(marks, i);
+        if (@mod(s - (m.s - gap) + aside, TWO_PI) <= gap + 2 * aside) return true;
+    }
+    return false;
 }
 
 /// The angle from the mark before mark `i` to it, round the circle the marks are ordered
