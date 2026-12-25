@@ -30,6 +30,7 @@ pub fn build(b: *std.Build) void {
         .fingerprint = b.option(bool, "fingerprint", "Print the fingerprint's lines (src/fingerprint_test.zig), compared across platforms by the nightly") orelse false,
         .fuzz_replay = if (replay_path) |path| std.Io.Dir.cwd().readFileAlloc(b.graph.io, path, b.allocator, .limited(MAX_REPLAY_BYTES)) catch |err| std.debug.panic("-Dfuzz-replay={s}: {t}", .{ path, err }) else "",
         .renumber_seeds = b.option(u32, "renumber-seeds", "How many seeds the renumbered move (oracle_test.zig's expectRenumbered and expectRenumberedChain) stores each step's operands by: 1 by default, more for the storage-order probe") orelse 1,
+        .slice_seeds = b.option(u32, "slice-seeds", "How many random solids of each kind the slice's oracle draws (boolean/section_csg_test.zig): 3 by default, 60 about a minute in ReleaseSafe") orelse 3,
         .fuzz_reorder = b.option(bool, "fuzz-reorder", "Whether the 2D fuzz targets (the sketch chains, the overlay's arrangements) replay each case with its inputs reordered (test_reorder.zig; on by default, about twice a case's cost: a throughput run turns it off). The test families run it always") orelse true,
         .fuzz_draws = b.option(std.Build.LazyPath, "fuzz-draws", "The directory a fuzz worker writes each run's draws in (core's `zig build fuzz-run` reads them after a crash)"),
         .step_corpus = b.option(std.Build.LazyPath, "step-corpus", "The directory the tests write their boolean results to as STEP files, with a manifest"),
@@ -130,6 +131,9 @@ const TestPaths = struct {
     /// more, a decision resting on the order the operands store their entities in showing
     /// under some seed where one seed may miss it.
     renumber_seeds: u32 = 1,
+    /// How many random solids of each kind are drawn, sliced and judged by their own distance
+    /// (src/boolean/section_csg_test.zig).
+    slice_seeds: u32 = 3,
     /// Where a fuzz worker writes each run's draws as it draws them (src/fuzz_test.zig's
     /// `DrawLog`): a panic ends the worker before the run's `replay:` line is printed, and
     /// `zig build fuzz-run` (core) prints the file instead. Core passes its cache's `f/`;
@@ -150,6 +154,7 @@ fn addTestPaths(b: *std.Build, paths: TestPaths) *std.Build.Step.Options {
     options.addOption([]const u8, "fuzz_replay", paths.fuzz_replay);
     options.addOption(bool, "fuzz_reorder", paths.fuzz_reorder);
     options.addOption(u32, "renumber_seeds", paths.renumber_seeds);
+    options.addOption(u32, "slice_seeds", paths.slice_seeds);
     if (paths.fuzz_draws) |dir| options.addOptionPathUntracked("fuzz_draws", dir) else options.addOption([]const u8, "fuzz_draws", "");
     if (paths.step_corpus) |dir| options.addOptionPathUntracked("step_corpus", dir) else options.addOption([]const u8, "step_corpus", "");
     return options;
