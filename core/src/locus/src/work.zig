@@ -25,7 +25,7 @@ pub const Counter = enum {
     /// The overlay's broad phase: pairs of given edges, and vertex–edge pairs, asked.
     overlay_pairs,
     /// The overlay's faces: edges a label's seed is looked for among, cycles a face's
-    /// holes are gathered from.
+    /// holes are gathered from, edges asked whether their input closes.
     overlay_faces,
     /// The overlay's nesting: segments a hole cycle's ray is tested against.
     overlay_nest,

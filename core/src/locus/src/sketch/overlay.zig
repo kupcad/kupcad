@@ -14,7 +14,8 @@
 //! the left and told outer from hole by their signed area (exact for lines and arcs, so a
 //! cycle whose leftmost point is inside an arc needs no special case); holes are nested in
 //! the innermost outer cycle containing a point of them; and the windings are propagated
-//! from the unbounded face across each edge's contributions, never by point tests.
+//! from the unbounded face across each edge's contributions, never by point tests, and held
+//! to every edge's (`consistent`).
 //! Everything is index-addressed in flat arrays.
 
 const std = @import("std");
@@ -3257,6 +3258,86 @@ pub const Overlay = struct {
                 for (self.holesOf(face)) |hole| for (self.halvesOf(hole)) |h| try self.spread(h, known, &queue, &pending);
             }
         }
+        try self.consistent();
+    }
+
+    /// Whether the windings are a plane's: either side of every edge they differ by what the
+    /// inputs contributed to it, whichever way round each face was reached. Each face is
+    /// labelled across one edge; in a map of the plane its others say the same, so one that
+    /// does not is no plane's, refused and never read. The backstop of what comes before it:
+    /// a vertex whose edges were ordered by readings no order holds (`sortAbout` refuses
+    /// those it sees), or a crossing `settle` was not shown. It says no more than that: a
+    /// map may hold here and two of its edges still cross. An input whose edges do not close
+    /// (`closedInputs`) has no windings for any map to hold, which its caller answers for (a
+    /// section left open).
+    pub fn consistent(self: *const Overlay) Error!void {
+        const inputs = self.inputs;
+        const net = try self.allocator.alloc(i32, inputs);
+        defer self.allocator.free(net);
+        // Which inputs close, asked once, by the first edge that does not hold
+        var closed: ?[]const bool = null;
+        defer if (closed) |c| self.allocator.free(c);
+        for (self.edges.items, 0..) |e, i| {
+            const left = self.leftOf(@intCast(2 * i));
+            const right = self.leftOf(@intCast(2 * i + 1));
+            if (right == UNBOUNDED) @memset(net, 0) else @memcpy(net, self.windings.items[right * inputs ..][0..inputs]);
+            for (self.contributions.items[e.first_contribution..][0..e.contributions]) |c| net[c.input] += if (c.along) 1 else -1;
+            for (net, 0..) |winding, input| {
+                const held = if (left == UNBOUNDED) 0 else self.windingOf(left, @intCast(input));
+                if (winding == held) continue;
+                if (closed == null) closed = try self.closedInputs();
+                if (closed.?[input]) return error.AtTolerance;
+            }
+        }
+    }
+
+    /// Whether each input's edges close: as many of them arrive at every vertex as leave it.
+    /// One walk over the contributions, input by input, for all.
+    fn closedInputs(self: *const Overlay) Error![]const bool {
+        const allocator = self.allocator;
+        const closed = try allocator.alloc(bool, self.inputs);
+        errdefer allocator.free(closed);
+        // The contributions by input
+        const starts = try allocator.alloc(u32, self.inputs + 1);
+        defer allocator.free(starts);
+        @memset(starts, 0);
+        for (self.contributions.items) |c| starts[c.input + 1] += 1;
+        for (starts[1..], starts[0..self.inputs]) |*x, before| x.* += before;
+        const by_input = try allocator.alloc(u32, self.contributions.items.len);
+        defer allocator.free(by_input);
+        const at = try allocator.dupe(u32, starts[0..self.inputs]);
+        defer allocator.free(at);
+        for (self.contributions.items, 0..) |c, i| {
+            by_input[at[c.input]] = @intCast(i);
+            at[c.input] += 1;
+        }
+        const balance = try allocator.alloc(i32, self.points.items.len);
+        defer allocator.free(balance);
+        @memset(balance, 0);
+        for (closed, starts[0..self.inputs], starts[1..]) |*is, from, to| {
+            work.add(.overlay_faces, to - from);
+            for (by_input[from..to]) |i| {
+                const c = self.contributions.items[i];
+                const e = self.edges.items[c.edge];
+                const step: i32 = if (c.along) 1 else -1;
+                balance[e.a] += step;
+                balance[e.b] -= step;
+            }
+            // Every end read, then left at 0 for the next input
+            is.* = true;
+            for (by_input[from..to]) |i| {
+                const e = self.edges.items[self.contributions.items[i].edge];
+                for ([2]u32{ e.a, e.b }) |v| {
+                    is.* = is.* and balance[v] == 0;
+                }
+            }
+            for (by_input[from..to]) |i| {
+                const e = self.edges.items[self.contributions.items[i].edge];
+                balance[e.a] = 0;
+                balance[e.b] = 0;
+            }
+        }
+        return closed;
     }
 
     /// From the face left of `half`, across to the face right of it, when unknown.

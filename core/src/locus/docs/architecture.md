@@ -1685,6 +1685,12 @@ is read past. Where no vertex can be taken by
 both, the sketch is refused `below_feature_size` (`NotPlanar`): features under the
 minimum size, which no map holds.
 
+The windings are held to every edge (`consistent`): the faces are labelled across one
+edge each, and every other edge must then say the same, for each input whose edges close.
+It is the backstop, not a proof of the map: one that does not hold (a vertex whose edges
+have no one order, or a crossing nobody saw) is refused `at_tolerance`, and one that
+holds may still have edges that cross where the windings agree.
+
 The rule outlives the map: a boundary's pieces merged into one line (`mergePieces`) lie
 within the zone of it, so no vertex and no line comes to its other side, but an arc that
 ends off its circle may cross it beside its vertex. A merge asks the same owner

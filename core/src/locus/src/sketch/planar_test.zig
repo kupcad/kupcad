@@ -17,6 +17,7 @@ const Diagnostics = diagnostics.Diagnostics;
 const primitives = @import("../construct/primitives.zig");
 const overlay = @import("overlay.zig");
 const overlap = @import("overlap.zig");
+const query = @import("query.zig");
 const Vec2 = vec.Vec2;
 const Outline = []const primitives.OutlineEdge;
 
@@ -32,8 +33,9 @@ const MOST_EDGES: usize = 24;
 /// tolerance to rounding (D27).
 const REFUSED = [_]diagnostics.Code{ .below_feature_size, .edge_too_short, .at_tolerance };
 
-/// Outlines, the area the even-odd rule fills of them, and whether they are made as given.
-const Case = struct { name: []const u8, area: f64, made: bool = false, outlines: []const Outline };
+/// Outlines, the area the even-odd rule fills of them, whether they are made as given, and a
+/// point the sheet holds where the area can't tell.
+const Case = struct { name: []const u8, area: f64, made: bool = false, inside: ?Vec2 = null, outlines: []const Outline };
 
 /// A smooth vertex giving way to a crossing after an arc was cut beside it: the arc's two
 /// cuts in the order of where they no longer stood (find lt's cause), in outlines drawn at
@@ -249,6 +251,22 @@ const PAST_ENDS = [_]Case{
             .{ .a = .{ -0.000005250896292844683, 0.0000053041591210492315 }, .b = .{ 0.5173270668988231, 0.20672045903028313 }, .arc = .{ .c = .{ 0.4380221046230235, -0.3455124978068321 }, .r = 0.5578983022546574, .ccw = false } },
             .{ .a = .{ 0.5173270668988231, 0.20672045903028313 }, .b = .{ 0.3199204247497118, 0.4560880207261084 } },
             .{ .a = .{ 0.3199204247497118, 0.4560880207261084 }, .b = .{ -0.000005250896292844683, 0.0000053041591210492315 }, .arc = .{ .c = .{ 0.33821674724891715, 0.10300425185656151 }, .r = 0.35355749639361134, .ccw = true } },
+        },
+    } },
+};
+/// Outlines whose map came out with a false winding in every frame, a cap 50 zones across
+/// taken out of the sheet or left in as it ought not be: only the windings' own check says so.
+const FALSE_WINDING = [_]Case{
+    .{ .name = "a cap and a sliver", .area = 0.0158, .inside = .{ -0.00008, 0.00024 }, .outlines = &.{
+        &.{
+            .{ .a = .{ 0.0001431000640401644, 0.00012029364887394162 }, .b = .{ -0.0000861536607480077, 0.0004841473551825525 }, .arc = .{ .c = .{ -0.0000765623159953815, 0.00023604065216865924 }, .r = 0.0002482920255960468, .ccw = true } },
+            .{ .a = .{ -0.0000861536607480077, 0.0004841473551825525 }, .b = .{ -0.0002866333512783012, 0.0001036809524494839 }, .arc = .{ .c = .{ -0.0000765623159953815, 0.00023604065216865924 }, .r = 0.0002482920255960468, .ccw = true } },
+            .{ .a = .{ -0.0002866333512783012, 0.0001036809524494839 }, .b = .{ 0.0001431000640401644, 0.00012029364887394162 }, .arc = .{ .c = .{ -0.0000765623159953815, 0.00023604065216865924 }, .r = 0.0002482920255960468, .ccw = true } },
+        },
+        &.{
+            .{ .a = .{ -0.000020924057242839725, 0.0000003812130465404754 }, .b = .{ -0.16483508321029472, -0.1322429978970386 } },
+            .{ .a = .{ -0.16483508321029472, -0.1322429978970386 }, .b = .{ 0.18817955163014574, -0.16060603245328364 } },
+            .{ .a = .{ 0.18817955163014574, -0.16060603245328364 }, .b = .{ -0.000020924057242839725, 0.0000003812130465404754 }, .arc = .{ .c = .{ 0.15381587622964593, -0.01030282243783294 }, .r = 0.15418144222953553, .ccw = false } },
         },
     } },
 };
@@ -512,6 +530,7 @@ fn madeRight(case: Case, f: usize, reversed: bool) !bool {
     defer sheet.deinit();
     try test_helpers.expectValid(&sheet);
     try testing.expectApproxEqAbs(case.area, try test_helpers.areaOf(&sheet), AREA_CLOSE);
+    if (case.inside) |p| try testing.expect(try query.contains(&sheet, frame.point(p), 0, &diag));
     try overlap.check(talloc.allocator(), &sheet, &diag);
     return true;
 }
@@ -707,4 +726,39 @@ test "planar: a side's pieces stay apart where the line through its ends would c
         const under = @abs(vec.cross2(edges[6].a, BELOW)) / 2 - cap;
         try expectAlike(&.{.{ .name = "a bent side", .area = 3 + under + 0.25, .made = true, .outlines = &outlines }});
     };
+}
+
+test "planar: a map whose windings two of its edges tell apart is refused, never read as it came, in every frame and order" {
+    talloc.begin();
+    defer talloc.end();
+    for (FALSE_WINDING) |case| for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |reversed| {
+        _ = try madeRight(case, f, reversed);
+    };
+}
+
+test "planar: a map whose windings either side of an edge are not what the edge carries is refused, but for an input that does not close" {
+    // A square, its face's winding then one more than its edges give it. Given an
+    // edge that leads nowhere, no map has windings for it, which its caller answers for
+    talloc.begin();
+    defer talloc.end();
+    const square = [_]Vec2{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } };
+    var o = overlay.Overlay.init(talloc.allocator(), tol);
+    defer o.deinit();
+    _ = try o.addInput();
+    for (square, 0..) |p, i| try o.addEdge(.{ .a = p, .b = square[(i + 1) % square.len] });
+    try o.run();
+    try o.consistent();
+    const outer = o.windings.items[0];
+    o.windings.items[0] = outer + 1;
+    try testing.expectError(error.AtTolerance, o.consistent());
+    o.windings.items[0] = outer;
+    try o.consistent();
+
+    var open = overlay.Overlay.init(talloc.allocator(), tol);
+    defer open.deinit();
+    _ = try open.addInput();
+    for (square[0..2], 0..) |p, i| try open.addEdge(.{ .a = p, .b = square[i + 1] });
+    try open.addEdge(.{ .a = square[2], .b = square[0] });
+    try open.addEdge(.{ .a = square[2], .b = square[3] });
+    try open.run();
 }
