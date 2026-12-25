@@ -1685,6 +1685,11 @@ is read past. Where no vertex can be taken by
 both, the sketch is refused `below_feature_size` (`NotPlanar`): features under the
 minimum size, which no map holds.
 
+The rule outlives the map: a boundary's pieces merged into one line (`mergePieces`) lie
+within the zone of it, so no vertex and no line comes to its other side, but an arc that
+ends off its circle may cross it beside its vertex. A merge asks the same owner
+(`Overlay.lineClearOf`), and the pieces stay apart where it says no (find mc).
+
 As built for plane sections (`boolean/section.zig`, KupCAD's `slice`, 2026-11-12, its outline
 closed by construction since find lk, 2026-12-24). The section is the solid just above the
 plane, as Manifold slices (a triangle counts when its lowest corner is at or below the height

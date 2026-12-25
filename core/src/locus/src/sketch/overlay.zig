@@ -1224,7 +1224,7 @@ pub const Overlay = struct {
     /// `limit` decides, the points of size at most `size`: the limit and that comparison's
     /// band there (`canonical.Comparison.distance`), so it skips only what the comparison
     /// reads clearly apart, never a pair at the limit to rounding (D27).
-    fn reachPast(self: *const Overlay, limit: f64, size: f64) f64 {
+    pub fn reachPast(self: *const Overlay, limit: f64, size: f64) f64 {
         return limit + canonical.Comparison.distance(0, limit, self.sizeAt(size)).band;
     }
 
@@ -2366,6 +2366,51 @@ pub const Overlay = struct {
     fn isAt(self: *const Overlay, v: u32, p: Vec2) canonical.Verdict {
         const at = self.point(v);
         return canonical.verdict(&.{canonical.Comparison.distance(vec.distance2(at, p), self.tol.zone, self.sizeAt(@max(magnitude2(at), magnitude2(p))))});
+    }
+
+    /// Whether a line from vertex `a` to vertex `b`, drawn in place of a run of the map's
+    /// lines from one to the other (`boolean.mergePieces`), meets the arc of edge `e` only
+    /// where the map's edges may meet (`settle`): crossing it, or a link of it, at a vertex
+    /// both end at, or touching it at an end of either. The run itself did. Its line lies
+    /// within the zone of it, no vertex between the two, so another line never crosses it;
+    /// an arc may, its ends off its circle: the vertex on one side, and the arc leaving it
+    /// from the other. The zone from the arc to rounding is neither (D27).
+    pub fn lineClearOf(self: *const Overlay, a: u32, b: u32, e: u32) canonical.Verdict {
+        const zone = self.tol.zone;
+        return self.lineMeetsAtEnds(a, b, e) catch .{ .at_tolerance = .{ .measured = zone, .limit = zone, .band = 0 } };
+    }
+
+    fn lineMeetsAtEnds(self: *const Overlay, a: u32, b: u32, e: u32) Error!canonical.Verdict {
+        const edge = self.edges.items[e];
+        const line: Given = .{ .a = a, .b = b, .arc = null, .input = 0 };
+        const arc: Given = .{ .a = edge.a, .b = edge.b, .arc = edge.arc, .input = 0, .at_a = edge.at_a, .at_b = edge.at_b };
+        var clear: canonical.Verdict = .same;
+        const found = try self.lineArc(line, arc);
+        for (found.points()) |p| {
+            if (try self.sameMeeting(line, arc, p)) continue;
+            if (!found.touch) {
+                clear = canonical.both(clear, self.atSharedVertex(line, arc, p));
+                continue;
+            }
+            var at_end: canonical.Verdict = .apart;
+            for ([4]u32{ a, b, edge.a, edge.b }) |v| switch (self.isAt(v, p)) {
+                .same => at_end = .same,
+                .apart => {},
+                .at_tolerance => |c| {
+                    if (at_end != .same) at_end = .{ .at_tolerance = c };
+                },
+            };
+            clear = canonical.both(clear, at_end);
+        }
+        var past: [MOST_LINK_MEETINGS]LinkMeeting = undefined;
+        for (self.linkMeetings(.{ line, arc }, &past)) |m| clear = canonical.both(clear, self.atSharedVertex(line, arc, m.p));
+        return clear;
+    }
+
+    /// The box of edge `e`, its arc's links in it (`lineClearOf`'s broad phase).
+    pub fn edgeBox(self: *const Overlay, e: u32) Box {
+        const edge = self.edges.items[e];
+        return self.boxOf(.{ .a = edge.a, .b = edge.b, .arc = edge.arc, .input = 0, .at_a = edge.at_a, .at_b = edge.at_b });
     }
 
     /// Where given arc `g` is cut at vertex `w` for a crossing at `p` (`settle`): at the

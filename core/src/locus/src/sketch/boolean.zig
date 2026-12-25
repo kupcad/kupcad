@@ -23,11 +23,13 @@ const overlay_mod = @import("overlay.zig");
 const canonical = @import("../geometry/canonical.zig");
 const incidence = @import("../geometry/incidence.zig");
 const chain_runs = @import("../geometry/runs.zig");
+const bvh_mod = @import("../spatial/bvh.zig");
 const Body = body_mod.Body;
 const Builder = primitives.Builder;
 const Overlay = overlay_mod.Overlay;
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
+const Box3 = geometry.Box3;
 const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
 
@@ -202,10 +204,12 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
     defer allocator.free(piece_starts);
     var pts: Points = .{ .o = o };
     defer pts.middles.deinit(allocator);
+    var arcs: BoundaryArcs = .{ .allocator = allocator, .o = o, .halves = halves.items };
+    defer arcs.deinit();
     var n_pieces: u32 = 0;
     for (0..n_cycles) |ci| {
         piece_starts[ci] = n_pieces;
-        n_pieces += try cyclePieces(allocator, &pts, halves.items[starts.items[ci]..starts.items[ci + 1]], pieces[n_pieces..], uses, tol, diag);
+        n_pieces += try cyclePieces(allocator, &pts, halves.items[starts.items[ci]..starts.items[ci + 1]], pieces[n_pieces..], uses, &arcs, tol, diag);
     }
     piece_starts[n_cycles] = n_pieces;
     const vertex_of = try allocator.alloc(types.VertexIndex, o.points.items.len + pts.middles.items.len);
@@ -345,11 +349,11 @@ const Points = struct {
 /// made it, the strip is a face narrower than the zone, refused by design (`sliver_face`,
 /// `Degenerate`). One reading for every cycle: a hole merged to no area, a slit, is a hole
 /// still.
-fn cyclePieces(allocator: std.mem.Allocator, pts: *Points, halves: []const u32, out: []Piece, uses: []const u32, tol: Tolerance, diag: *Diagnostics) Error!u32 {
+fn cyclePieces(allocator: std.mem.Allocator, pts: *Points, halves: []const u32, out: []Piece, uses: []const u32, arcs: *BoundaryArcs, tol: Tolerance, diag: *Diagnostics) Error!u32 {
     const o = pts.o;
     for (halves, 0..) |h, i| out[i] = halfPiece(o, h);
     const outer = cycleArea(pts, out[0..halves.len]) > 0;
-    const n = try mergePieces(allocator, pts, halves, out, uses, tol, diag);
+    const n = try mergePieces(allocator, pts, halves, out, uses, arcs, tol, diag);
     if ((cycleArea(pts, out[0..n]) > 0) == outer) return n;
     for (halves, 0..) |h, i| out[i] = halfPiece(o, h);
     return @intCast(halves.len);
@@ -400,10 +404,10 @@ fn cycleArea(pts: *const Points, pieces: []const Piece) f64 {
 /// A whole circle, every piece an arc of it through vertices the boundary passes once, is
 /// one piece, made two halves by `wholeCircle` (D7). Returns how many pieces `out` got,
 /// round the cycle in its order.
-fn mergePieces(allocator: std.mem.Allocator, pts: *Points, halves: []const u32, out: []Piece, uses: []const u32, tol: Tolerance, diag: *Diagnostics) Error!u32 {
+fn mergePieces(allocator: std.mem.Allocator, pts: *Points, halves: []const u32, out: []Piece, uses: []const u32, arcs: *BoundaryArcs, tol: Tolerance, diag: *Diagnostics) Error!u32 {
     const o = pts.o;
     const n = halves.len;
-    var ctx: CycleRuns = .{ .o = o, .halves = halves, .tol = tol, .from = 0, .stops = &.{}, .straight_from = &.{} };
+    var ctx: CycleRuns = .{ .o = o, .halves = halves, .arcs = arcs, .tol = tol, .from = 0, .stops = &.{}, .straight_from = &.{} };
     // The first vertex no run passes, the chain's start then
     var fixed: ?usize = null;
     for (0..n) |k| if (!ctx.joins(uses, k)) {
@@ -459,6 +463,64 @@ fn mergePieces(allocator: std.mem.Allocator, pts: *Points, halves: []const u32, 
     return count;
 }
 
+/// The arcs of a boundary, its cycles' all, asked whether a line drawn in place of a run of
+/// its lines meets one where they did not (`Overlay.lineClearOf`): an index of their boxes,
+/// built the first time a run is asked for (a boundary with nothing to merge pays nothing).
+const BoundaryArcs = struct {
+    allocator: std.mem.Allocator,
+    o: *const Overlay,
+    halves: []const u32,
+    /// The arc edges, and their boxes' index; null until asked.
+    edges: std.ArrayList(u32) = .empty,
+    tree: ?bvh_mod.Bvh = null,
+
+    fn deinit(self: *BoundaryArcs) void {
+        if (self.tree) |*t| t.deinit(self.allocator);
+        self.edges.deinit(self.allocator);
+    }
+
+    fn build(self: *BoundaryArcs) error{OutOfMemory}!void {
+        var boxes: std.ArrayList(Box3) = .empty;
+        defer boxes.deinit(self.allocator);
+        for (self.halves) |h| {
+            if (self.o.arcOf(h) == null) continue;
+            const box = self.o.edgeBox(h / 2);
+            try self.edges.append(self.allocator, h / 2);
+            try boxes.append(self.allocator, .{ .min = .{ box.min[0], box.min[1], 0 }, .max = .{ box.max[0], box.max[1], 0 } });
+        }
+        self.tree = try bvh_mod.Bvh.build(self.allocator, boxes.items);
+    }
+
+    /// Whether the line from vertex `a` to `b`, at `p` and `q`, meets the boundary's arcs
+    /// only where its edges may meet.
+    fn clearOf(self: *BoundaryArcs, a: u32, b: u32, p: Vec2, q: Vec2) error{OutOfMemory}!canonical.Verdict {
+        if (self.tree == null) try self.build();
+        const tree = &self.tree.?;
+        if (tree.boxes.len == 0) return .same;
+        const root = tree.nodes[0].box;
+        var size = @max(overlay_mod.magnitude2(p), overlay_mod.magnitude2(q));
+        for ([2]Vec3{ root.min, root.max }) |corner| size = @max(size, overlay_mod.magnitude2(.{ corner[0], corner[1] }));
+        const reach = self.o.reachPast(self.o.tol.zone, size);
+        const Ask = struct {
+            arcs: *const BoundaryArcs,
+            a: u32,
+            b: u32,
+            clear: canonical.Verdict = .same,
+
+            fn visit(ask: *@This(), item: u32) bool {
+                ask.clear = canonical.both(ask.clear, ask.arcs.o.lineClearOf(ask.a, ask.b, ask.arcs.edges.items[item]));
+                return ask.clear != .apart;
+            }
+        };
+        var ask: Ask = .{ .arcs = self, .a = a, .b = b };
+        tree.query(.{
+            .min = .{ @min(p[0], q[0]) - reach, @min(p[1], q[1]) - reach, 0 },
+            .max = .{ @max(p[0], q[0]) + reach, @max(p[1], q[1]) + reach, 0 },
+        }, &ask, Ask.visit);
+        return ask.clear;
+    }
+};
+
 /// Whether a run of a cycle's half-edges is one piece (`chain_runs`' question), the cycle
 /// numbered from its half-edge `from`, round it twice (vertex `k` the origin of half-edge
 /// `from + k`). A run of arcs is one piece when it passes only vertices the boundary passes
@@ -478,7 +540,14 @@ fn mergePieces(allocator: std.mem.Allocator, pts: *Points, halves: []const u32, 
 /// off, through another vertex of its cycle (the nightly of 2026-11-19, bi: an offset's
 /// bevel 2e-5 across, cut by a line through the corner it bevelled). The pieces between
 /// lie within the zone of the merged line then, so no vertex of the map, more than the
-/// zone from them, is left on its other side. How far the vertices lie off the line is
+/// zone from them, is left on its other side, and no line crosses it. An arc may: its ends'
+/// vertices lie up to the zone off its circle, so it starts beside its vertex and not at
+/// it, on the pieces' one side and the merged line's other. So the arcs of the boundary are
+/// asked, by the overlay's own rule (`BoundaryArcs`, `Overlay.lineClearOf`): a run whose
+/// line would cross one away from a vertex of both is no piece. Unasked, two sides of an
+/// outline became one line through another's arc, a sheet no check holds (find mc). A run
+/// exactly straight moves nothing and asks nothing; a tie's middle line lies between the
+/// lines of two ways each asked. How far the vertices lie off the line is
 /// the run's stray, which picks among ways as few.
 ///
 /// Of a run held, every run inside it lies in a strip of two zones about its own ends'
@@ -489,6 +558,7 @@ fn mergePieces(allocator: std.mem.Allocator, pts: *Points, halves: []const u32, 
 const CycleRuns = struct {
     o: *const Overlay,
     halves: []const u32,
+    arcs: *BoundaryArcs,
     tol: Tolerance,
     from: usize,
     /// How many vertices below `k` no run passes (`joins`), round the cycle twice.
@@ -602,7 +672,7 @@ const CycleRuns = struct {
         return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "the middle of two ways of merging a sketch's pieces, whose pieces it does not hold,", .measured = c.measured, .threshold = c.limit });
     }
 
-    pub fn holdRun(self: CycleRuns, lo: usize, hi: usize) error{}!chain_runs.Hold(void) {
+    pub fn holdRun(self: CycleRuns, lo: usize, hi: usize) error{OutOfMemory}!chain_runs.Hold(void) {
         // A vertex no run passes, inside
         if (self.stops[hi] - self.stops[lo + 1] > 0) return .apart_beyond;
         if (self.o.arcOf(self.half(lo)) != null or lo >= self.straight_from[hi]) return .{ .held = .{ .line = {} } };
@@ -627,7 +697,9 @@ const CycleRuns = struct {
             stray.add(off);
         }
         if (!forward) return .apart;
-        return switch (tally.verdict()) {
+        const verdict = tally.verdict();
+        if (verdict == .apart) return .apart;
+        return switch (canonical.both(verdict, try self.arcs.clearOf(self.o.origin(self.half(lo)), self.o.origin(self.half(hi)), a, c))) {
             .same => .{ .held = .{ .line = {}, .stray = stray } },
             .apart => .apart,
             .at_tolerance => |c2| .{ .at_tolerance = c2 },

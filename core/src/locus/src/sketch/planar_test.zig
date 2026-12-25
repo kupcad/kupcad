@@ -342,6 +342,28 @@ const AT_SEAMS = [_]Case{
         },
     } },
 };
+/// Outlines whose sides joined into one line would cross an arc that ends off its circle at
+/// the line's end (find mc).
+const MERGED_ACROSS = [_]Case{
+    .{ .name = "a disc, a cap and two slivers", .area = 3.3288, .outlines = &.{
+        &.{
+            .{ .a = .{ -0.000019803213048515034, -0.000013013619565821933 }, .b = .{ -0.15642585879212254, -0.83429641701784 } },
+            .{ .a = .{ -0.15642585879212254, -0.83429641701784 }, .b = .{ -0.000019803213048515034, -0.000013013619565821933 } },
+        },
+        &.{
+            .{ .a = .{ -0.00002751462619154932, -0.000004193181521033873 }, .b = .{ 1.152075202008926, 0.13918835366915094 }, .arc = .{ .c = .{ 0.5760238436913673, 0.06959208024381486 }, .r = 0.5802403025421439, .ccw = true } },
+            .{ .a = .{ 1.152075202008926, 0.13918835366915094 }, .b = .{ -0.00002751462619154932, -0.000004193181521033873 }, .arc = .{ .c = .{ 0.5760238436913673, 0.06959208024381486 }, .r = 0.5802403025421439, .ccw = true } },
+        },
+        &.{
+            .{ .a = .{ -0.00002740374693810388, 0.000010882007788204362 }, .b = .{ 2.837943100412964, 1.1049018888545523 }, .arc = .{ .c = .{ 1.4189578483330128, 0.5524563854311704 }, .r = 1.5227327998940312, .ccw = true } },
+            .{ .a = .{ 2.837943100412964, 1.1049018888545523 }, .b = .{ -0.00002740374693810388, 0.000010882007788204362 } },
+        },
+        &.{
+            .{ .a = .{ -0.000010100012243459547, -0.000010175389615298949 }, .b = .{ -0.7987614984035017, -0.06235706675620651 } },
+            .{ .a = .{ -0.7987614984035017, -0.06235706675620651 }, .b = .{ -0.000010100012243459547, -0.000010175389615298949 } },
+        },
+    } },
+};
 /// Outlines of several inputs, whose map has arcs redrawn between two vertices
 /// (`mergeLenses`): over an edge the pass had already asked about, or about centres within
 /// the zone of each other, circles the inputs never had.
@@ -415,6 +437,16 @@ const REDRAWN = [_]Arrangement{
 const ALONG_SINE: f64 = 1e-3;
 /// How far past the zone from a shared vertex a crossing is one the map missed, in zones.
 const CROSSING_CLOSE: f64 = 1.001;
+/// The merge across an arc (`mergedAcross`): the side's bend, this far from its end and off
+/// the line through its ends, in zones; the arc's end from the corner, along the side's last
+/// piece from it and this far under it; the arc's radius; and the point its outline goes on
+/// to, below the corner.
+const BEND_AT = [_]f64{ 2.3, 2.5, 2.7 };
+const BEND_OFF = [_]f64{ 0.9, 0.95 };
+const ARC_OUT = [_]f64{ 0.97, 0.98 };
+const ARC_UNDER: f64 = 0.002;
+const ACROSS_RADIUS: f64 = 0.5;
+const BELOW: Vec2 = .{ 0, -2 };
 /// Two vertices this far apart, each this far from a corner a line runs from to either, in
 /// zones: the zone and a hundredth, the second within the zone of the first's line.
 const SPREAD_ZONES: f64 = 1.01;
@@ -558,6 +590,32 @@ fn wayAt(o: *const overlay.Overlay, e: overlay.Edge, p: Vec2) Vec2 {
     return vec.scale2(d, 1 / vec.length2(d));
 }
 
+/// Three outlines at a corner at the origin: a region over a side that ends there, bent
+/// `off` zones out of the line through its ends, `at` zones from the corner; a region under
+/// the side whose arc ends `out` zones from the corner, just under the side's last piece,
+/// and leaves it square to that piece, so that it passes between the bend and the line
+/// through the side's ends more than the zone from the corner; and a triangle as far on the
+/// other side, which keeps the welded corner at the origin.
+fn mergedAcross(at: f64, off: f64, out: f64, edges: *[11]primitives.OutlineEdge) [3]Outline {
+    const zone = tol.zone;
+    const bend: Vec2 = .{ -at * zone, off * zone };
+    const way = vec.scale2(bend, 1 / vec.length2(bend));
+    const side = [_]Vec2{ .{ 0, 0 }, .{ 0, 1 }, .{ -3, 1 }, .{ -3, 0 }, bend };
+    for (side, 0..) |p, i| edges[i] = .{ .a = p, .b = side[(i + 1) % side.len] };
+    const end = vec.addScaled2(vec.scale2(way, out * zone), vec.perp2(way), ARC_UNDER * zone);
+    const c = vec.addScaled2(end, way, ACROSS_RADIUS);
+    // A third of a turn on, counter-clockwise from the corner's side to under the side
+    const from = vec.sub2(end, c);
+    const far = vec.add2(c, test_helpers.movedPoint(from, .{ -0.5, -@sqrt(3.0) / 2.0 }, .{ 0, 0 }));
+    edges[5] = .{ .a = end, .b = far, .arc = .{ .c = c, .r = ACROSS_RADIUS, .ccw = false } };
+    edges[6] = .{ .a = far, .b = BELOW };
+    edges[7] = .{ .a = BELOW, .b = end };
+    const back = vec.scale2(way, -out * zone);
+    const last = [_]Vec2{ back, .{ 1, -1 }, .{ 1, -0.5 } };
+    for (last, 0..) |p, i| edges[8 + i] = .{ .a = p, .b = last[(i + 1) % last.len] };
+    return .{ edges[0..5], edges[5..8], edges[8..11] };
+}
+
 test "planar: a cut is where its vertex stands, a smooth vertex moved beside it or not: outlines about one point enclose their area or are refused, in every frame and order (find lt)" {
     talloc.begin();
     defer talloc.end();
@@ -633,5 +691,20 @@ test "planar: arcs a lens merge redraws are asked for their crossings as any oth
         }
         try o.run();
         try expectNoCrossing(&o);
+    };
+}
+
+test "planar: a side's pieces stay apart where the line through its ends would cross an arc ending off its circle at one of them, in every frame and order (find mc)" {
+    talloc.begin();
+    defer talloc.end();
+    try expectAlike(&MERGED_ACROSS);
+    // A family of the same: the area is the three outlines' own, which share only the corner
+    const cap = ACROSS_RADIUS * ACROSS_RADIUS * (std.math.pi / 3.0 - @sqrt(3.0) / 4.0);
+    for (BEND_AT) |at| for (BEND_OFF) |off| for (ARC_OUT) |out| {
+        errdefer std.debug.print("bend {d} zones off {d}, arc {d}\n", .{ at, off, out });
+        var edges: [11]primitives.OutlineEdge = undefined;
+        const outlines = mergedAcross(at, off, out, &edges);
+        const under = @abs(vec.cross2(edges[6].a, BELOW)) / 2 - cap;
+        try expectAlike(&.{.{ .name = "a bent side", .area = 3 + under + 0.25, .made = true, .outlines = &outlines }});
     };
 }
