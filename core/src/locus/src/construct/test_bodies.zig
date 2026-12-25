@@ -1,8 +1,9 @@
 //! Bodies with free-form geometry for tests (a sketch has only lines and arcs, so these
 //! are built by hand): a sheet with a B-spline side, one with an elliptic side, a quarter
 //! disc whose arc is a rational B-spline, a box whose top is a bilinear patch, flat or a
-//! saddle. Shared by the STEP writer's and the tessellator's tests. And the sheets of the
-//! fuzzer's rings (`ringSheet`), for its finds replayed as tests.
+//! saddle. Shared by the STEP writer's and the tessellator's tests. The sheets of the
+//! fuzzer's rings (`ringSheet`), for its finds replayed as tests. And a block under a lying
+//! cylinder with holes and steps in it (`roofBlock`), which no boolean makes yet.
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
@@ -203,4 +204,78 @@ fn ringEdges(ring: []const RingPoint, out: []primitives.OutlineEdge) []primitive
         }
     }
     return out[0..ring.len];
+}
+
+/// A block under a cylinder lying along z, its crown at the origin and of radius `r`: `loops`
+/// its plan, points (x, z) of sides along x and z in turn, each counter-clockwise about y but
+/// for the holes, upright from y = `low`. No boolean cuts a round face yet: sewn by hand.
+pub fn roofBlock(allocator: std.mem.Allocator, tol: Tolerance, r: f64, low: f64, loops: []const []const Vec2, diag: *Diagnostics) !Body {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    var b = try primitives.Builder.init(allocator, tol, .solid, diag);
+    defer b.deinit();
+    errdefer b.body.deinit();
+    const g = &b.body.geometry;
+    const side = try b.interner.cylinder(allocator, g, .{ .frame = geometry.Frame.init(.{ 0, -r, 0 }, vec.X3, vec.Z3), .r = r });
+    var specs: std.ArrayList(sew.FaceSpec) = .empty;
+    const tops = try mem.alloc(sew.LoopSpec, loops.len);
+    const bottoms = try mem.alloc(sew.LoopSpec, loops.len);
+    var uv = geometry.Box2.empty;
+    for (loops, tops, bottoms) |loop, *top_loop, *bottom_loop| {
+        const n = loop.len;
+        const up = try mem.alloc(types.VertexIndex, n);
+        const down = try mem.alloc(types.VertexIndex, n);
+        for (loop, up, down) |p, *u, *d| {
+            u.* = try b.vertex(.{ p[0], -p[0] * p[0] / (r + @sqrt((r - p[0]) * (r + p[0]))), p[1] });
+            d.* = try b.vertex(.{ p[0], low, p[1] });
+        }
+        const top = try mem.alloc(sew.EdgeSpec, n);
+        const bottom = try mem.alloc(sew.EdgeSpec, n);
+        for (loop, 0..) |p, i| {
+            const j = (i + 1) % n;
+            const q = loop[j];
+            const ua = std.math.acos(p[0] / r);
+            const ub = std.math.acos(q[0] / r);
+            uv.grow(.{ ua, p[1] });
+            if (p[1] == q[1]) {
+                const circle = try b.interner.circle(allocator, g, .{ .c = .{ 0, -r, p[1] }, .x = vec.X3, .y = vec.Y3, .r = r });
+                top[i] = .{ .start = up[i], .end = up[j], .curve = circle, .t0 = @min(ua, ub), .t1 = @max(ua, ub), .forward = ub > ua, .pcurve = try b.pcurveLine(.{ 0, p[1] }, .{ 1, 0 }) };
+            } else {
+                top[i] = try b.straight(up[i], up[j]);
+                const l = g.curve(top[i].curve).line;
+                top[i].pcurve = try b.pcurveLine(.{ ua, l.o[2] }, .{ 0, l.d[2] });
+            }
+            var under = try b.straight(down[i], down[j]);
+            const rise = try b.straight(down[j], up[j]);
+            var fall = try b.straight(down[i], up[i]);
+            fall.forward = !fall.forward;
+            std.mem.swap(types.VertexIndex, &fall.start, &fall.end);
+            var back = top[i];
+            back.forward = !back.forward;
+            std.mem.swap(types.VertexIndex, &back.start, &back.end);
+            back.pcurve = geometry.PCurveRef.none;
+            const d = vec.normalized(Vec3{ q[0] - p[0], 0, q[1] - p[1] }).?;
+            const facing = try b.facingPlane(geometry.Frame.init(.{ p[0], low, p[1] }, d, vec.cross(d, vec.Y3)), &.{ b.body.point(up[i]), b.body.point(up[j]), b.body.point(down[i]), b.body.point(down[j]) });
+            const wall = try mem.alloc(sew.EdgeSpec, 4);
+            wall[0..4].* = .{ under, rise, back, fall };
+            const loop_of = try mem.alloc(sew.LoopSpec, 1);
+            loop_of[0] = .{ .edges = wall };
+            const plane = g.surface(facing.surface).plane;
+            var box = geometry.Box2.empty;
+            for ([_]Vec3{ b.body.point(up[i]), b.body.point(up[j]), b.body.point(down[i]), b.body.point(down[j]), .{ p[0], 0, p[1] } }) |c| box.grow(plane.project(c));
+            try specs.append(mem, .{ .surface = facing.surface, .same_sense = facing.same_sense, .loops = loop_of, .uv_box = box });
+            under.forward = !under.forward;
+            std.mem.swap(types.VertexIndex, &under.start, &under.end);
+            bottom[n - 1 - i] = under;
+        }
+        top_loop.* = .{ .edges = top };
+        bottom_loop.* = .{ .edges = bottom };
+    }
+    try specs.append(mem, .{ .surface = side, .loops = tops, .uv_box = uv });
+    const floor = try b.facingPlane(geometry.Frame.init(.{ 0, low, 0 }, vec.X3, vec.neg(vec.Y3)), &.{});
+    var box = geometry.Box2.empty;
+    for (loops[0]) |p| box.grow(g.surface(floor.surface).plane.project(.{ p[0], low, p[1] }));
+    try specs.append(mem, .{ .surface = floor.surface, .same_sense = floor.same_sense, .loops = bottoms, .uv_box = box });
+    return b.finish(specs.items, .outer);
 }

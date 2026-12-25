@@ -5,7 +5,9 @@
 //! from one edge, which cancel); a tetrahedron by its corners; turned solids whose slices'
 //! areas integrate to their volumes; two parts; a tab two zones wide, its end face a
 //! side face no point of which is past the zone; a capped ball beside its rim's vertex; balls
-//! cut flat just over their lowest point, a corner or the flat side's rim beside the plane; cones
+//! cut flat just over their lowest point, a corner or the flat side's rim beside the plane; plates
+//! and lying cylinders with a notch, a step or a hole beside the plane, and a round rim of a
+//! dimple or a dome; cones
 //! and tori tilted within the zone; and the refusals (a tilted cylinder's
 //! ellipse, a free-form face, a sheet, a height that is not a number). Every section is
 //! checked.
@@ -20,12 +22,14 @@ const diagnostics = @import("../diagnostics.zig");
 const Diagnostics = diagnostics.Diagnostics;
 const Body = @import("../topology/body.zig").Body;
 const check = @import("../topology/check.zig");
+const canonical = @import("../geometry/canonical.zig");
 const primitives = @import("../construct/primitives.zig");
 const sweep = @import("../construct/sweep.zig");
 const transform = @import("../construct/transform.zig");
 const test_bodies = @import("../construct/test_bodies.zig");
 const hull = @import("../construct/hull.zig");
 const section = @import("section.zig");
+const surface_surface = @import("../intersect/surface_surface.zig");
 const pipeline = @import("pipeline.zig");
 const helpers = @import("pipeline_test.zig");
 const degeneracy = @import("degeneracy_test.zig");
@@ -1881,6 +1885,42 @@ test "slice: a lying cylinder tilted within the zone over its length has the sam
     }
 }
 
+test "slice: a face's axis tilted by the zone over the face, from the plane or its normal, to rounding, is refused, and past the band cut or not, alike in every frame (find lq)" {
+    // Compared with the zone alone, a tilt at it was within it or past it by how the frame's sines
+    // rounded: a cylinder was cut in lines in one frame and in an ellipse, refused
+    // `not_implemented`, in another
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var cylinder = try primitives.cylinder(talloc.allocator(), tol, TILT_RADIUS, TILT_LENGTH, false, &diag);
+    defer cylinder.deinit();
+    var cone = try primitives.cone(talloc.allocator(), tol, TILT_RADIUS, 1, TILT_LENGTH, false, &diag);
+    defer cone.deinit();
+    var torus = try primitives.torus(talloc.allocator(), tol, TILT_LENGTH, TILT_RADIUS, &diag);
+    defer torus.deinit();
+    const Case = struct { solid: *const Body, z: f64, lying: bool = false };
+    for ([_]Case{
+        .{ .solid = &cylinder, .z = 0.5 * TILT_LENGTH },
+        .{ .solid = &cylinder, .z = 0.5 * TILT_RADIUS, .lying = true },
+        .{ .solid = &cone, .z = 0.5 * TILT_LENGTH },
+        .{ .solid = &torus, .z = 0.5 * TILT_RADIUS },
+    }, 0..) |case, which| for ([_]f64{ -3, 0, 3 }) |share| for (TILT_TURNS) |turn| for ([_]bool{ false, true }) |mirror| {
+        errdefer std.debug.print("case {d}, {d} bands past the zone, turned {d}, mirrored {}\n", .{ which, share, turn, mirror });
+        // The round faces are halves alike, one size in their surface's own frame
+        var extent: f64 = 0;
+        for (case.solid.faces.items) |f| extent = @max(extent, surface_surface.ownExtent(case.solid.geometry.surface(f.surface), f.uv_box) orelse 0);
+        const angle = (tol.zone + share * canonical.roundingAt(extent)) / extent;
+        const stand = Affine.rotate(vec.X3, if (case.lying) angle + PI / 2.0 else angle);
+        const move = if (mirror) Affine.rotate(vec.Z3, turn).compose(&Affine.mirror(vec.Y3)) else Affine.rotate(vec.Z3, turn);
+        var moved = try turned(case.solid, move.compose(&stand));
+        defer moved.deinit();
+        const got = try tiltOutcome(&moved, case.z);
+        const want: ?diagnostics.Code = if (share < 0) null else if (share > 0) .not_implemented else .at_tolerance;
+        try testing.expectEqual(want, got.code);
+    };
+}
+
 /// A slice's outcome: the section's area, or the code it was refused with.
 fn tiltOutcome(body: *const Body, z: f64) !struct { area: f64 = 0, code: ?diagnostics.Code = null } {
     var d2 = Diagnostics.init(talloc.allocator());
@@ -3055,7 +3095,9 @@ const LR_SPINS = 24;
 test "slice: whole coaxial cones leaning within the zone end alike at every turn about the plane's normal (find lr)" {
     // Between the two seams each half of a circle is half a turn, to rounding: at some turns it
     // was cut in two and each half bent to a centre of its own, and the section refused
-    // `below_feature_size`, made at the others
+    // `below_feature_size`, made at the others. It guards that tie alone (`Section.round`'s
+    // half a turn to rounding): the circles' shared centre is the test's above, and before that
+    // was shared these passed
     talloc.begin();
     defer talloc.end();
     var saw = try lrSaw(2 * PI);
@@ -3074,5 +3116,237 @@ test "slice: whole coaxial cones leaning within the zone end alike at every turn
             try testing.expectEqual(want.code, got.code);
             try testing.expectApproxEqAbs(want.area, got.area, EXACT);
         }
+    };
+}
+
+/// The plates sliced beside a notch's tip, a slot's floor or a hole's corner (find ly): their
+/// plans, the outer side first, the tip at the origin; how thick they are; their tilts, the first
+/// just past the angular tolerance; how the plan is turned about the tip first; and how far
+/// past the plane the tip lies, in zones.
+const LY_NOTCHED = [_]Vec2{ .{ -2, -2 }, .{ -0.7, -2 }, .{ 0, 0 }, .{ 0.4, -2 }, .{ 2, -2 }, .{ 2, 2 }, .{ -2, 2 } };
+const LY_SLOTTED = [_]Vec2{ .{ -2, -2 }, .{ -0.1, -2 }, .{ -0.1, 0.0004 }, .{ 0, 0 }, .{ 0, -2 }, .{ 2, -2 }, .{ 2, 2 }, .{ -2, 2 } };
+const LY_SQUARE = [_]Vec2{ .{ -2, -2 }, .{ 2, -2 }, .{ 2, 2 }, .{ -2, 2 } };
+const LY_HOLE = [_]Vec2{ .{ 0, 0 }, .{ 0.5, -0.8 }, .{ -0.3, -0.9 } };
+const LY_PLANS = [_][]const []const Vec2{ &.{&LY_NOTCHED}, &.{&LY_SLOTTED}, &.{ &LY_SQUARE, &LY_HOLE } };
+const LY_THICK: f64 = 0.4;
+const LY_TILTS = [_]f64{ 0.01416, 0.02, 0.2 };
+const LY_TWISTS = [_]f64{ 0, 0.4 };
+const LY_BESIDE = [_]f64{ -0.93, -0.5, 0.5, 0.93 };
+
+/// A plate of plan `loops`, from z = 0 to `LY_THICK`.
+const LyPlate = struct {
+    loops: []const []const Vec2,
+
+    /// How far outside the solid's surface `p` is, inside it negative.
+    fn off(self: LyPlate, p: Vec3) f64 {
+        var near = std.math.inf(f64);
+        var in = false;
+        for (self.loops) |loop| for (loop, 0..) |a, i| {
+            const b = loop[(i + 1) % loop.len];
+            const w = vec.sub2(b, a);
+            const d = Vec2{ p[0] - a[0], p[1] - a[1] };
+            const u = std.math.clamp(vec.dot2(d, w) / vec.dot2(w, w), 0, 1);
+            near = @min(near, vec.length2(vec.sub2(d, vec.scale2(w, u))));
+            if ((a[1] > p[1]) != (b[1] > p[1]) and p[0] < a[0] + w[0] * (p[1] - a[1]) / w[1]) in = !in;
+        };
+        return @max(if (in) -near else near, @max(-p[2], p[2] - LY_THICK));
+    }
+
+    /// The area of its section by the plane `n·p = d`: the plan between the lines the plane
+    /// meets its top and bottom in, over the plane's slope.
+    fn area(self: LyPlate, n: Vec3, d: f64) f64 {
+        var sum: f64 = 0;
+        for (self.loops) |loop| {
+            var points: [32]Vec2 = undefined;
+            @memcpy(points[0..loop.len], loop);
+            var count = loop.len;
+            for ([_]f64{ 1, -1 }, [_]f64{ 0, LY_THICK }) |way, z| {
+                // Where the plane is over the bottom, then under the top
+                var cut: [32]Vec2 = undefined;
+                var kept: usize = 0;
+                for (0..count) |i| {
+                    const a = points[i];
+                    const b = points[(i + 1) % count];
+                    const ha = way * ((d - n[0] * a[0] - n[1] * a[1]) / n[2] - z);
+                    const hb = way * ((d - n[0] * b[0] - n[1] * b[1]) / n[2] - z);
+                    if (ha >= 0) {
+                        cut[kept] = a;
+                        kept += 1;
+                    }
+                    if ((ha >= 0) != (hb >= 0)) {
+                        cut[kept] = vec.add2(a, vec.scale2(vec.sub2(b, a), ha / (ha - hb)));
+                        kept += 1;
+                    }
+                }
+                points = cut;
+                count = kept;
+            }
+            for (0..count) |i| sum += vec.cross2(points[i], points[(i + 1) % count]) / 2;
+        }
+        return sum / @abs(n[2]);
+    }
+};
+
+test "slice: a plate tilted from just past the angular tolerance, a notch's tip, a slot's floor or a hole's corner beside the plane, keeps the bite, in every frame (find ly)" {
+    // A tip over the plane by less than the zone adds no crossing, and the plate's trace was drawn
+    // straight across the notch, up to 7e-4 past its tip
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (LY_PLANS, 0..) |loops, which| {
+        var sheet = try primitives.polygonsEvenOdd(talloc.allocator(), tol, loops, &diag);
+        defer sheet.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, LY_THICK }, .{}, &diag);
+        defer solid.deinit();
+        const plate: LyPlate = .{ .loops = loops };
+        for (LY_TILTS) |tilt| for (LY_TWISTS) |twist| for ([_]f64{ 0, LY_THICK }) |z| for ([_]f64{ -1, 1 }) |way| for (LY_BESIDE) |beside| {
+            errdefer std.debug.print("plan {d}, tilt {d}, twist {d}, tip at {d}, way {d}, {d} zones past the plane\n", .{ which, tilt, twist, z, way, beside });
+            const stand = Affine.rotate(vec.X3, way * tilt).compose(&Affine.rotate(vec.Z3, twist));
+            const h = stand.point(.{ 0, 0, z })[2] - beside * tol.zone;
+            const n = stand.inverse().?.vector(vec.Z3);
+            const want = plate.area(n, h);
+            // A vertex on the plane within the zone puts the trace this far aside, along the plate
+            const slack = 8 * tol.zone / @sin(tilt) + 40 * LO_MOVED;
+            try lrFrames(&solid, stand, h, plate, want - slack, want + slack);
+        };
+    }
+}
+
+/// The blocks under a lying cylinder with a step cut out of an end, or a slot through (find ly):
+/// the radii, how far under the crown the plane is, in zones, how far past the plane the cut's
+/// side is, in zones, and what the block leans by over its length, in zones.
+const LY_RADII = [_]f64{ 1, 40, 300 };
+const LY_PLANES = [_]f64{ 1.5, 4, 60 };
+const LY_LEANS = [_]f64{ 0, 0.4 };
+const LY_LONG: f64 = 3;
+const LY_CUT = [2]f64{ 1, 2 };
+const LY_LOW: f64 = -2;
+const LY_HALF: f64 = 0.8;
+
+const LyRoof = struct {
+    r: f64,
+    /// The sides of what is cut out, and where along the block it starts.
+    x: [2]f64,
+    z: f64,
+
+    fn off(self: LyRoof, p: Vec3) f64 {
+        const round = vec.length(.{ p[0], p[1] + self.r, 0 }) - self.r;
+        const block = @max(@max(round, LY_LOW - p[1]), @max(@abs(p[0]) - LY_HALF, @max(-p[2], p[2] - LY_LONG)));
+        const cut = @min(@min(p[0] - self.x[0], self.x[1] - p[0]), @min(p[2] - self.z, LY_CUT[1] - p[2]));
+        return @max(block, cut);
+    }
+
+    /// The area of its section at `y`, level.
+    fn area(self: LyRoof, y: f64) f64 {
+        if (y >= 0) return 0;
+        const half = @min(@sqrt(-y * (2 * self.r + y)), LY_HALF);
+        const taken = @max(0, @min(self.x[1], half) - @max(self.x[0], -half));
+        return 2 * half * LY_LONG - taken * (LY_CUT[1] - @max(self.z, 0));
+    }
+};
+
+test "slice: a block under a lying cylinder, a step or a slot cut into it with a side beside the plane, keeps what is cut out, in every frame (find ly)" {
+    // The side, over the plane by less than the zone and beside the crown, adds no crossing, and
+    // the cylinder's trace was drawn from the end's crossing straight to a corner of the cut or past
+    // the slot, 1.5e-2 aside for a radius of 200
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (LY_RADII) |r| for (LY_PLANES) |under| for (LY_BESIDE) |beside| for ([_]f64{ -1, 1 }) |hand| for ([_]f64{ -0.3, 0.3 }) |wide| for ([_]bool{ false, true }) |step| {
+        const height = -under * tol.zone;
+        // The side `beside` zones over the plane, and the other over it or under it
+        const y = @min(height + beside * tol.zone, 0);
+        const side = hand * @sqrt(-y * (2 * r + y));
+        const x = [2]f64{ @min(side, side + wide), @max(side, side + wide) };
+        const roof: LyRoof = .{ .r = r, .x = x, .z = if (step) -1 else LY_CUT[0] };
+        const w = LY_HALF;
+        const plan = [_]Vec2{ .{ -w, 0 }, .{ -w, LY_LONG }, .{ w, LY_LONG }, .{ w, 0 } };
+        const stepped = [_]Vec2{ .{ -w, 0 }, .{ -w, LY_LONG }, .{ w, LY_LONG }, .{ w, 0 }, .{ x[1], 0 }, .{ x[1], LY_CUT[1] }, .{ x[0], LY_CUT[1] }, .{ x[0], 0 } };
+        const slot = [_]Vec2{ .{ x[0], LY_CUT[0] }, .{ x[1], LY_CUT[0] }, .{ x[1], LY_CUT[1] }, .{ x[0], LY_CUT[1] } };
+        var solid = try test_bodies.roofBlock(talloc.allocator(), tol, r, LY_LOW, if (step) &.{&stepped} else &.{ &plan, &slot }, &diag);
+        defer solid.deinit();
+        for (LY_LEANS) |lean| {
+            errdefer std.debug.print("radius {d}, plane {d} zones under the crown, side {d} past it at {d}, wide {d}, step {}, leaning {d}\n", .{ r, under, beside, side, wide, step, lean });
+            const stand = Affine.rotate(vec.X3, lean * tol.zone / LY_LONG).compose(&Affine.rotate(vec.X3, PI / 2.0));
+            const least = roof.area(height + (1 + lean) * tol.zone);
+            const most = roof.area(height - (1 + lean) * tol.zone);
+            try lrFrames(&solid, stand, height, roof, least - 20 * LO_MOVED, most + 20 * LO_MOVED);
+        }
+    };
+}
+
+/// The balls cut flat with a dimple in the flat side, or a dome on it: the rim's radii, how deep
+/// the dimple is, in rims, the tilts of the flat side, the first just past the angular tolerance,
+/// and the profile's outer radius, in rims.
+const LY_RIMS = [_]f64{ 0.02, 1, 30 };
+const LY_DEEP: f64 = 0.3;
+const LY_RIM_TILTS = [_]f64{ 0.01416, 0.1, 1 };
+const LY_OUTER: f64 = 1.5;
+
+const LyDimple = struct {
+    /// The ball's radius and its flat side's height; the small ball's centre's and radius.
+    r: f64,
+    cap: f64,
+    y: f64,
+    small: f64,
+    dome: bool,
+
+    fn of(rim: f64, dome: bool) LyDimple {
+        const deep = LY_DEEP * rim;
+        const cap = 2.5 * deep;
+        const small = (rim * rim + deep * deep) / (2 * deep);
+        return .{ .r = std.math.hypot(LY_OUTER * rim, cap), .cap = cap, .y = if (dome) cap + deep - small else cap - deep + small, .small = small, .dome = dome };
+    }
+
+    /// How far outside the solid's surface `p` is, inside it negative. The dome's ball counts
+    /// from half its height under the flat side, inside the other there: the two overlap.
+    fn off(self: LyDimple, p: Vec3) f64 {
+        const ball = @max(vec.length(p) - self.r, p[1] - self.cap);
+        const other = vec.length(.{ p[0], p[1] - self.y, p[2] }) - self.small;
+        if (!self.dome) return @max(ball, -other);
+        return @min(ball, @max(other, self.cap - (self.y + self.small - self.cap) / 2 - p[1]));
+    }
+
+    /// The area of its section at `h` over the ball's centre, `n` its axis there.
+    fn area(self: LyDimple, n: Vec3, h: f64) f64 {
+        const at = h - n[2] * self.y;
+        const inner = if (self.dome) loArea(self.small, self.y - self.cap, vec.neg(n), at) else -loArea(self.small, self.cap - self.y, n, at);
+        return loArea(self.r, self.cap, n, h) + inner;
+    }
+};
+
+test "slice: a ball cut flat with a dimple or a dome, the rim turning beside the plane, is cut along the rim there, whatever its size and tilt, in every frame (find ly)" {
+    // The rim's stretch within the zone of the plane is an ellipse seen from over the plane, and
+    // was refused `not_implemented` where it bends by more than the zone; it is an arc to
+    // under half a zone (`Section.seenArc`)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (LY_RIMS) |rim| for ([_]bool{ false, true }) |dome| {
+        const shape: LyDimple = .of(rim, dome);
+        const tip = Vec2{ 0, if (dome) shape.y + shape.small else shape.y - shape.small };
+        const outline = [_]primitives.OutlineEdge{
+            .{ .a = .{ 0, -shape.r }, .b = .{ LY_OUTER * rim, shape.cap }, .arc = .{ .c = .{ 0, 0 }, .r = shape.r, .ccw = true } },
+            .{ .a = .{ LY_OUTER * rim, shape.cap }, .b = .{ rim, shape.cap } },
+            .{ .a = .{ rim, shape.cap }, .b = tip, .arc = .{ .c = .{ 0, shape.y }, .r = shape.small, .ccw = dome } },
+            .{ .a = tip, .b = .{ 0, -shape.r } },
+        };
+        var half = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+        defer half.deinit();
+        var solid = try sweep.revolve(talloc.allocator(), &half, vec.ZERO3, vec.Y3, 2 * PI, .{}, &diag);
+        defer solid.deinit();
+        for (LY_RIM_TILTS) |tilt| for ([_]f64{ -1, 1 }) |way| for (LY_BESIDE) |beside| {
+            errdefer std.debug.print("rim {d}, dome {}, tilt {d}, way {d}, {d} zones past the plane\n", .{ rim, dome, tilt, way, beside });
+            const stand = Affine.rotate(vec.X3, PI / 2.0 - tilt).compose(&Affine.rotate(vec.Y3, 0.4));
+            const h = shape.cap * @cos(tilt) + way * rim * @sin(tilt) - beside * tol.zone;
+            const n = stand.vector(vec.Y3);
+            const want = shape.area(n, h);
+            // The flat side's trace by the zone, over the slope, and the outline by a crossing's move
+            const slack = 4 * LY_OUTER * rim * tol.zone / @sin(tilt) + 20 * rim * LO_MOVED;
+            try lrFrames(&solid, stand, h, shape, want - slack, want + slack);
+        };
     };
 }

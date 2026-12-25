@@ -4,7 +4,8 @@
 //! across it (refused), and beside its apex; a sphere cut, and at its poles; a torus cut
 //! through its tube (its inner circle however small), at its crown and across its axis
 //! (refused); an axis a rounding off the normal cut as the normal, and a cone or a torus
-//! leaning within the zone in the circle it has there. Whether a plane at a crown
+//! leaning within the zone in the circle it has there; every axis the zone off along or
+//! across to rounding refused. Whether a plane at a crown
 //! crosses a face is `boolean/section_test.zig`'s.
 
 const std = @import("std");
@@ -14,6 +15,7 @@ const tolerance = @import("../tolerance.zig");
 const geometry = @import("../geometry/types.zig");
 const surfaces = @import("../geometry/surfaces.zig");
 const curves = @import("../geometry/curves.zig");
+const canonical = @import("../geometry/canonical.zig");
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const curve_surface = @import("curve_surface.zig");
 const surface_surface = @import("surface_surface.zig");
@@ -23,6 +25,7 @@ const Plane = curve_surface.Plane;
 const Frame = geometry.Frame;
 const Surface = surfaces.Surface;
 const Trace = surface_surface.Trace;
+const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 
 const tol = tolerance.Tolerance.fromZone(1e-5);
@@ -39,16 +42,21 @@ const TILT: f64 = 4e-7;
 const FLAT_HALF_ANGLE: f64 = 1.4711276743037347;
 const STEEP_HALF_ANGLE: f64 = 1e-3;
 
+/// The region every case is cut over, on a solid of its own size.
+fn regionAt(height: f64) surface_surface.Region {
+    return .{ .near = .{ 0, 0, height }, .extent = EXTENT, .scale = EXTENT };
+}
+
 fn traceAt(surface: Surface, height: f64) !Trace {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
-    return surface_surface.planeSurface(Plane.level(height), surface, .{ 0, 0, height }, EXTENT, tol, &diag);
+    return surface_surface.planeSurface(Plane.level(height), surface, regionAt(height), tol, &diag);
 }
 
 fn expectRefused(surface: Surface, height: f64) !void {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
-    try testing.expectError(error.NotImplemented, surface_surface.planeSurface(Plane.level(height), surface, .{ 0, 0, height }, EXTENT, tol, &diag));
+    try testing.expectError(error.NotImplemented, surface_surface.planeSurface(Plane.level(height), surface, regionAt(height), tol, &diag));
     try testing.expectEqual(.not_implemented, diag.first().?.code);
 }
 
@@ -221,6 +229,88 @@ test "planeSurface: a cone or a torus leaning within the zone is cut in the circ
                 const axis_own = if (std.math.hypot(centre[0], centre[1]) > CLOSE) 0 else 6 * lean;
                 try testing.expectApproxEqAbs(@as(f64, 1), std.math.hypot(std.math.hypot(p[0], p[1]) - 5, p[2]), CLOSE + axis_own);
             };
+        }
+    };
+}
+
+test "planeSurface: a leaning cone's or torus's trace lies no farther from its circle than it says, however near the crown (find lr's review)" {
+    // Half what the circle's radii are apart by was given for how far the trace lies from it: a
+    // torus's is farthest between the ways measured, 1.2 times as far half a zone under its crown
+    for ([_]f64{ 0.1, 0.5, 1 }) |lean| for ([_][2]f64{ .{ 9, 0.5 }, .{ 7, 3 }, .{ 5.001, 4.999 } }) |size| for ([_]f64{ 0.51, 0.7, 1, 2, 10, 1e4 }) |under| {
+        errdefer std.debug.print("leaning {d} zones, radii {any}, {d} zones under the crown\n", .{ lean, size, under });
+        const sin = lean * 0.999 * tol.zone / EXTENT;
+        const cos = @sqrt((1 - sin) * (1 + sin));
+        const surface: Surface = .{ .torus = .{ .frame = Frame.fromAxis(vec.ZERO3, .{ -sin, 0, cos }), .major = size[0], .minor = size[1] } };
+        const height = size[1] - under * tol.zone;
+        const cut = try traceAt(surface, height);
+        for (cut.slice(), cut.aside[0..2], [_]f64{ 1, -1 }) |curve, aside, way| for (0..64) |i| {
+            // Where the plane's line in the half plane of the axis at this angle meets the tube:
+            // `w cos + ρ sin cos t = height`
+            const t = 2 * PI * @as(f64, @floatFromInt(i)) / 64;
+            const line = Vec2{ sin * @cos(t), cos };
+            const len = vec.length2(line);
+            const h = (height - size[0] * line[0]) / len;
+            const half = @sqrt((size[1] - h) * (size[1] + h));
+            const rho = size[0] + (h * line[0] + way * half * line[1]) / len;
+            const w = (h * line[1] - way * half * line[0]) / len;
+            const p = vec.add(vec.scale(.{ cos, 0, sin }, rho * @cos(t)), vec.add(.{ 0, rho * @sin(t), 0 }, vec.scale(.{ -sin, 0, cos }, w)));
+            try testing.expectApproxEqAbs(height, p[2], CLOSE);
+            const off = @abs(vec.distance(p, curve.circle.c) - curve.circle.r);
+            errdefer std.debug.print("{e} off, {e} said\n", .{ off, aside });
+            try testing.expect(off <= aside + CLOSE);
+        };
+    };
+    for ([_]f64{ STEEP_HALF_ANGLE, PI / 6.0, FLAT_HALF_ANGLE }) |half_angle| {
+        const sin = 0.999 * tol.zone / EXTENT;
+        const cos = @sqrt((1 - sin) * (1 + sin));
+        const cut = try traceAt(.{ .cone = .{ .frame = Frame.fromAxis(vec.ZERO3, .{ -sin, 0, cos }), .r = 3, .half_angle = half_angle } }, 0);
+        const circle = cut.curves[0].circle;
+        for (0..64) |i| {
+            const t = 2 * PI * @as(f64, @floatFromInt(i)) / 64;
+            const w = -3 * sin * @cos(t) / (cos + @tan(half_angle) * sin * @cos(t));
+            const rho = 3 + w * @tan(half_angle);
+            const p = vec.add(vec.scale(.{ cos, 0, sin }, rho * @cos(t)), vec.add(.{ 0, rho * @sin(t), 0 }, vec.scale(.{ -sin, 0, cos }, w)));
+            try testing.expectApproxEqAbs(@as(f64, 0), p[2], CLOSE);
+            try testing.expect(@abs(vec.distance(p, circle.c) - circle.r) <= cut.aside[0] + CLOSE);
+        }
+    }
+}
+
+test "planeSurface: an axis tilted from the normal or the plane by the zone over the region, to rounding, is refused, at the solid's size (find lq)" {
+    // Compared with the zone alone, the tilt was within it or past it by how the frame's sines
+    // rounded: a circle or two lines in one frame, an ellipse or a conic refused in another
+    const Kind = enum { standing, lying, cone, torus, plane };
+    for ([_]f64{ 1, 1e4 }) |out| for (std.enums.values(Kind)) |kind| for ([_]f64{ 0, 0.7, 2.9 }) |turn| for ([_]f64{ -2.5, -0.5, 0, 0.5, 2.5 }) |share| {
+        errdefer std.debug.print("{t} turned {d}, {d} bands past the zone at a solid {d} times the region\n", .{ kind, turn, share, out });
+        const scale = EXTENT * out;
+        const sin = (tol.zone + share * canonical.roundingAt(scale)) / EXTENT;
+        const cos = @sqrt((1 - sin) * (1 + sin));
+        const level: Vec3 = .{ @cos(turn), @sin(turn), 0 };
+        const upright = vec.add(vec.scale(level, sin), vec.scale(vec.Z3, cos));
+        const flat = vec.add(vec.scale(level, cos), vec.scale(vec.Z3, sin));
+        const surface: Surface = switch (kind) {
+            .standing => .{ .cylinder = .{ .frame = Frame.fromAxis(vec.ZERO3, upright), .r = 2 } },
+            .lying => .{ .cylinder = .{ .frame = Frame.fromAxis(vec.ZERO3, flat), .r = 2 } },
+            .cone => .{ .cone = .{ .frame = Frame.fromAxis(vec.ZERO3, upright), .r = 2, .half_angle = PI / 6.0 } },
+            .torus => .{ .torus = .{ .frame = Frame.fromAxis(vec.ZERO3, upright), .major = 4, .minor = 1 } },
+            .plane => .{ .plane = .{ .frame = Frame.fromAxis(vec.ZERO3, upright) } },
+        };
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        const cut = surface_surface.planeSurface(Plane.level(0.5), surface, .{ .near = .{ 0, 0, 0.5 }, .extent = EXTENT, .scale = scale }, tol, &diag);
+        if (@abs(share) < 1) {
+            try testing.expectError(error.Degenerate, cut);
+            try testing.expectEqual(.at_tolerance, diag.first().?.code);
+        } else if (share > 0 and (kind == .cone or kind == .torus)) {
+            try testing.expectError(error.NotImplemented, cut);
+        } else {
+            const made = try cut;
+            switch (kind) {
+                .plane => try testing.expectEqual(if (share < 0) Trace.Kind.none else .curves, made.kind),
+                .standing => try testing.expect((made.curves[0] == .circle) == (share < 0)),
+                .lying => try testing.expect((made.curves[0] == .line) == (share < 0)),
+                .cone, .torus => try testing.expect(made.curves[0] == .circle),
+            }
         }
     };
 }

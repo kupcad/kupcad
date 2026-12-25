@@ -1672,7 +1672,9 @@ flowchart LR
   (find le). A smooth vertex on a crown of its circle is read as the crown is
   without one (`curve_surface.curveScale`), alike wherever the seam falls: a
   seam vertex on a crown, or as high as it to rounding, is the crown (`Section.crownAt`), refused
-  at the zone only where the crown is.
+  at the zone only where the crown is. A crown at the zone to rounding is on the side of a
+  corner its run of arcs ends at as high as it to rounding, whether a turn of an edge or a seam
+  vertex (`cornerSide`), and one past those corners is no crown of the solid.
 - **An edge's crossings** (`cutOf`) are read from its stations: its ends, by their vertices'
   sides (never the curve's own ends, which lie off them by up to the tolerance: an arc whose
   corner lay 6e-6 inside its circle crossed at the corner while the corner's other edge
@@ -1723,17 +1725,21 @@ flowchart LR
   point of the outline is moved by more than √2 times the minimum feature size. Moved only
   where the vertex lay within the zone of the circle too, the rim of a capped ball sliced
   7.35e-6 under its vertex was drawn 1.6e-5 long, `edge_too_short` (find lo).
-- **A circle through the marks stays in the face** (`strays`). It runs at one height, the
-  marks', and the face's edges may cross that height where the zone's reading has no
-  crossing: a turn of an edge or a corner on the plane, passed over, lies up to `√(2·r·zone)`
-  from the circle beside a sphere's lowest point. Where one lies past the circle by more than
-  the zone, beside a stretch that is run, the face is cut exactly instead. Drawn, the circle
-  bounded what no solid holds: a ball's wedge of radius 40 sliced 1.1 zones over its lowest
-  point, a corner on the plane, had the whole circle through that corner, 2e-2 past its flat
-  side (find lr). Refused where the edge's stretch, seen from over the plane, is neither
-  straight nor an arc (`not_implemented`: a flat side nearly level). OCCT asks the same of a
-  section edge's piece, a point of it in both faces, before it keeps it
-  (`IntTools_Context::IsValidBlockForFaces`).
+- **A trace through the marks stays in the face** (`strays`). It runs beside the plane's
+  exact cut, and the face's edges may cross it where the zone's reading has no crossing: a turn
+  of an edge or a corner on the plane, passed over, lies up to `√(2·r·zone)` from the trace
+  beside a sphere's lowest point or a cylinder's crown, and up to 7e-4 on a plane just past the
+  angular tolerance. Where one lies past the trace by more than the zone, on the side its edge's
+  reading does not have it, beside a stretch that is run, the face is cut exactly instead
+  (`exactly`, `straightTrace`). Drawn, the trace bounded what no solid holds: a ball's wedge of
+  radius 40 sliced 1.1 zones over its lowest point, a corner on the plane, had the whole circle
+  through that corner, 2e-2 past its flat side (find lr); a plate tilted 0.0145 rad, a
+  notch's tip 0.9 zones over the plane, was sliced straight over the tip (find ly).
+  An edge's stretch, seen from over the plane, is drawn straight where it bends by no more than
+  the zone, and an arc of a circle leaning, an ellipse from there, as the arc through its ends
+  and its middle where the ellipse stays within half a zone of that all along (`seenArc`);
+  else it is refused, `not_implemented`. OCCT asks the same of a section edge's piece,
+  a point of it in both faces, before it keeps it (`IntTools_Context::IsValidBlockForFaces`).
 - **A surface of revolution leaning within the zone** is cut exactly in a circle that is not
   about its axis: its centre is moved the way the plane leans by the lean over the surface's
   slope there, times its radius (`surface_surface.Lean`): 4e-4 for a cone 0.01 steep, radius 2,
@@ -1759,8 +1765,9 @@ beside a vertex already on the face makes no new vertex there either. It grows t
 tolerance to cover the crossing instead, by up to 1e4 times or to 0.1 (`UpdateVertex`), where
 Locus's tolerance is the body's and the strip is the zone's.
 
-Refused: a vertex, a turn or a sphere's highest point at the zone to rounding (`at_tolerance`,
-D27); a planar face crossing the plane parallel to it within the angular tolerance, by its
+Refused: a vertex, a turn or a sphere's highest point at the zone to rounding, or a round
+face's axis tilted from the plane or its normal by the zone over the face to rounding
+(`at_tolerance`, D27); a planar face crossing the plane parallel to it within the angular tolerance, by its
 vertices and its arcs' turns (`steepEnough`, find ea and the audit of curved edges), and a
 cylinder lying in the plane within the zone over its length and crossing it past its crown at
 one end only, its two lines with a start and no end each (`unbalanced`; the audit of 2026-12-06,

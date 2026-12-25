@@ -23,6 +23,7 @@ const sweep = @import("construct/sweep.zig");
 const transform = @import("construct/transform.zig");
 const hull = @import("construct/hull.zig");
 const pipeline = @import("boolean/pipeline.zig");
+const section = @import("boolean/section.zig");
 const sketch_boolean = @import("sketch/boolean.zig");
 const overlay = @import("sketch/overlay.zig");
 const triangulate = @import("mesh/triangulate.zig");
@@ -133,6 +134,35 @@ fn prismUnion(n: usize) !void {
     work.reset();
     var u = try pipeline.boolean(allocator, &p, &q, .@"union", .{}, &diag, null);
     u.deinit();
+}
+
+/// A comb standing up, `n` notches a unit apart down to the slicing plane, sliced: each tip is a
+/// station on the plane, asked about beside the trace the face's marks are along.
+fn combSliced(n: usize) !void {
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    const points = try allocator.alloc(Vec2, 2 * n + 3);
+    defer allocator.free(points);
+    const width: f64 = @floatFromInt(n);
+    points[0] = .{ 0, 0 };
+    points[1] = .{ width, 0 };
+    for (0..n) |i| {
+        const x = width - @as(f64, @floatFromInt(i));
+        points[2 + 2 * i] = .{ x, 1.5 };
+        points[3 + 2 * i] = .{ x - 0.5, 1 };
+    }
+    points[2 * n + 2] = .{ 0, 1.5 };
+    var sheet = try primitives.polygon(allocator, tol, points, &diag);
+    defer sheet.deinit();
+    var flat = try sweep.extrude(allocator, &sheet, .{ 0, 0, 1 }, .{}, &diag);
+    defer flat.deinit();
+    const up = mat.Affine.rotate(vec.X3, std.math.pi / 2.0);
+    var comb = try transform.transform(allocator, &flat, &up, .{}, &diag);
+    defer comb.deinit();
+    work.reset();
+    var cut = try section.slice(allocator, &comb, 1, .{}, &diag);
+    cut.deinit();
 }
 
 /// Squares of side 1 at every 2 along a grid of `side` by `side`, from (0.5, 0.5).
@@ -396,6 +426,10 @@ test "Complexity: the union of two prisms" {
     talloc.begin();
     defer talloc.end();
     try expectGrowth(prismUnion, PRISM_SIDES, 4 * PRISM_SIDES, &.{ .pave_pairs, .pave_merges, .overlay_passes, .overlay_pairs, .overlay_faces, .overlay_nest, .weld_near, .bvh_visits, .walk_steps, .check_pairs }, &.{.mesh_steps});
+}
+
+test "Complexity: a comb's slice at its notches' tips asks each tip of the trace beside it alone" {
+    try expectGrowth(combSliced, PRISM_SIDES, 4 * PRISM_SIDES, &.{.section_steps}, &.{});
 }
 
 test "Complexity: a plate joined to a sheet of pegs" {

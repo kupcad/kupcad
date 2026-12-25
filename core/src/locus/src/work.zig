@@ -61,6 +61,9 @@ pub const Counter = enum {
     /// A body's smooth vertices (topology/smooth.zig): edges tallied into the tables of
     /// the vertices joining arcs. None where the body has no arc between two vertices.
     smooth_steps,
+    /// The plane section (boolean/section.zig): stretches of a face's trace asked about a
+    /// station the trace may pass on its wrong side, and gone over for how often it is run.
+    section_steps,
 };
 
 const COUNTERS = std.enums.values(Counter).len;

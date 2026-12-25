@@ -64,6 +64,10 @@ const CREST_SHARES = [_]struct { share: f64, want: Ended }{
     .{ .share = 0.6, .want = "at_tolerance" },
     .{ .share = 2.5, .want = "made" },
 };
+/// Where the crest's arc ends on its near side, past the crest: on it, and 5e-5 and 5e-4 past
+/// it, as high as it to rounding, a corner whose own height is read at the solid's size; and
+/// short of it by 2e-4, the crest on no edge.
+const CREST_CORNERS = [_]f64{ 0, 5e-5, 5e-4, -2e-4 };
 /// How far past its limit each case's measure is, in bands at the length it is read at.
 const SHARES = [_]f64{ -1.6, -1.15, -0.9, -0.7, -0.3, 0, 0.3, 0.7, 0.9, 1.15, 1.6 };
 
@@ -402,8 +406,14 @@ fn spunSliced(made: *const Body, height: f64, frame: Frame, diag: *Diagnostics) 
 
 /// The region under an arc of radius 1e4 2 wide, its crest at the origin.
 fn crest(frame: Frame, turn: f64, diag: *Diagnostics) !Body {
+    return crestTo(1, frame, turn, diag);
+}
+
+/// The region under that arc from 1 before its crest to `past` after it.
+fn crestTo(past: f64, frame: Frame, turn: f64, diag: *Diagnostics) !Body {
     const drop = 1 / (CREST_RADIUS + @sqrt(CREST_RADIUS * CREST_RADIUS - 1));
-    var placed = [_]Vec2{ .{ 1, -drop }, .{ -1, -drop }, .{ 0, -1 }, .{ 0, -CREST_RADIUS } };
+    const end = past * past / (CREST_RADIUS + @sqrt(CREST_RADIUS * CREST_RADIUS - past * past));
+    var placed = [_]Vec2{ .{ past, -end }, .{ -1, -drop }, .{ 0, -1 }, .{ 0, -CREST_RADIUS } };
     for (&placed) |*p| {
         const at = frame.flat(p.*);
         p.* = if (turn == 0) at else .{ @cos(turn) * at[0] - @sin(turn) * at[1], @sin(turn) * at[0] + @cos(turn) * at[1] };
@@ -529,6 +539,44 @@ test "band size: a slice reads a crown at its circle's size whether a seam verte
         const h = tol.zone + case.share * canonical.roundingAt(CREST_RADIUS);
         const want = if (past) "empty" else case.want;
         try testing.expectEqualStrings(want, try endedOf(section.slice(talloc.allocator(), &solid, if (past) up * h else -up * h, .{}, &diag), &diag));
+    };
+}
+
+test "band size: a crest a corner stands beside, as high as it to rounding, is on the corner's side whether a seam is on the crest or not (find lr's review)" {
+    // The region under half the crest's arc, its near corner on the crest, just past it or just
+    // short of it. The corner's height is read at the solid's own size, so it is decided where
+    // the crest, read at its circle's, is not, and the crest is on its side (`cornerSide`).
+    // Asked by an arc's turn alone, the slice was made with no seam near and refused with one on
+    // the crest or 2e-5 beside it, and refused beside a crest the arc stopped short of. The
+    // plane over the zone past a highest or lowest crest gives nothing. A lowest crest within the
+    // zone is left out: the strip between a seam and the corner lies in the plane, a sliver of
+    // the section with a seam there and none without
+    talloc.begin();
+    defer talloc.end();
+    const still: Frame = .{ .turn = 0, .mirrored = false, .far = false, .swapped = false };
+    const stood: Affine = .fromRows(.{ 1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0 });
+    for (CREST_CORNERS) |corner| for (CREST_TURNS) |turn| for ([_]bool{ false, true }) |mirrored| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var flat = try crestTo(corner, still, turn, &diag);
+        defer flat.deinit();
+        var swept = try sweep.extrude(talloc.allocator(), &flat, .{ 0, 0, 1 }, .{}, &diag);
+        defer swept.deinit();
+        const back: Affine = .rotate(vec.Z3, -turn);
+        const upright = stood.compose(&back);
+        for ([_]f64{ 1, -1 }) |up| {
+            var placed = if (up < 0) Affine.mirror(vec.Z3).compose(&upright) else upright;
+            if (mirrored) placed = Affine.mirror(vec.X3).compose(&placed);
+            var solid = try transform.transform(talloc.allocator(), &swept, &placed, .{}, &diag);
+            defer solid.deinit();
+            for ([_]f64{ -0.6, 0.6 }) |share| for ([_]bool{ false, true }) |past| {
+                errdefer std.debug.print("corner {e} past the crest, {d} bands past the zone, turned {d}, up {d}, mirrored {}, the plane past the crest {}\n", .{ corner, share, turn, up, mirrored, past });
+                if (share < 0 and up < 0) continue;
+                const h = tol.zone + share * canonical.roundingAt(CREST_RADIUS);
+                const want = if (past or share < 0) "empty" else "made";
+                try testing.expectEqualStrings(want, try endedOf(section.slice(talloc.allocator(), &solid, if (past) up * h else -up * h, .{}, &diag), &diag));
+            };
+        }
     };
 }
 
