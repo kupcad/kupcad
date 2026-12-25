@@ -351,10 +351,10 @@ const Band = struct {
         const v = piece.b;
         const end1 = vec.addScaled2(v, vec.scale2(vec.perp2(t1), -1), delta);
         const start2 = vec.addScaled2(v, vec.scale2(vec.perp2(t2), -1), delta);
-        // Each decision below at its limit to rounding (D27's band at the corner's
-        // coordinates, which the tangents are rounded at) is refused, `at_tolerance`: no
-        // join or one, a cusp or not, a miter or a cap, each changes the sheet past the zone
-        const scale = @max(@abs(v[0]), @abs(v[1]));
+        // Each decision below at its limit to rounding (D27's band at the corner's size,
+        // `cornerSize`) is refused, `at_tolerance`: no join or one, a cusp or not, a miter
+        // or a cap, each changes the sheet past the zone
+        const scale = self.cornerSize(piece, next);
         if (try self.decide(.distance(vec.distance2(end1, start2), self.zone, scale), piece, "a corner whose offsets' ends lie the zone apart") == .same) return;
         // Each loop below runs from the corner out to the end of the first sweep, across
         // to the start of the next and back: counter-clockwise when the gap is on the
@@ -405,9 +405,9 @@ const Band = struct {
                         return;
                     }
                 }
-                try self.squareCap(piece, end1, t1, start2, t2, turn > 0, forward);
+                try self.squareCap(piece, scale, end1, t1, start2, t2, turn > 0, forward);
             },
-            .square => try self.squareCap(piece, end1, t1, start2, t2, turn > 0, forward),
+            .square => try self.squareCap(piece, scale, end1, t1, start2, t2, turn > 0, forward),
         }
     }
 
@@ -417,6 +417,15 @@ const Band = struct {
         const verdict = canonical.verdict(&.{c});
         if (verdict == .at_tolerance) return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.vertex, @backingInt(piece.to)), .label = label, .measured = c.measured, .threshold = c.limit });
         return verdict;
+    }
+
+    /// The size the points about the corner `piece` and `next` share are rounded at: the
+    /// corner's own and its arcs' circles' (`overlay.circleReach`), which the tangents are
+    /// computed from, moved out by the offset. Lengths, which a turn keeps (find lj).
+    fn cornerSize(self: *const Band, piece: Piece, next: Piece) f64 {
+        var size = overlay_mod.magnitude2(piece.b);
+        for ([_]?Arc{ piece.arc, next.arc }) |arc| size = @max(size, if (arc) |a| overlay_mod.circleReach(a) else 0);
+        return size + @abs(self.delta);
     }
 
     /// Which way the boundary turns where `piece` meets `next` (only the sign counts): the
@@ -440,23 +449,22 @@ const Band = struct {
     /// sweep came after it and the offset's where it came before, as the loop's first
     /// vertex fell; the edge between, 3 zones long, turned 16° by that, and a bevel 1.5
     /// out took 0.07 of area apart moved (the 2D chain fuzzer's find if, 2026-12-07).
-    fn squareCap(self: *Band, piece: Piece, end1: Vec2, t1: Vec2, start2: Vec2, t2: Vec2, left: bool, forward: bool) Error!void {
+    fn squareCap(self: *Band, piece: Piece, scale: f64, end1: Vec2, t1: Vec2, start2: Vec2, t2: Vec2, left: bool, forward: bool) Error!void {
         const v = piece.b;
         const across = vec.perp2(vec.sub2(start2, end1));
         // `corner` keeps the two ends more than the zone apart
         const bisector = vec.normalized2(if (left) vec.scale2(across, -1) else across) orelse return;
         const on_cap = vec.addScaled2(v, bisector, @abs(self.delta));
         const along_cap = vec.perp2(bisector);
-        const c1 = try self.capEnd(piece, end1, linesMeet(end1, t1, on_cap, along_cap));
-        const c2 = try self.capEnd(piece, start2, linesMeet(start2, t2, on_cap, along_cap));
+        const c1 = try self.capEnd(piece, scale, end1, linesMeet(end1, t1, on_cap, along_cap));
+        const c2 = try self.capEnd(piece, scale, start2, linesMeet(start2, t2, on_cap, along_cap));
         try self.region(&.{ .{ .a = v, .b = end1 }, .{ .a = end1, .b = c1 }, .{ .a = c1, .b = c2 }, .{ .a = c2, .b = start2 }, .{ .a = start2, .b = v } }, forward);
     }
 
     /// Where a cap meets the offset line through `end` (`meet`): `end` itself when parallel
     /// or within the zone of it, refused `at_tolerance` at the zone to rounding (D27).
-    fn capEnd(self: *Band, piece: Piece, end: Vec2, meet: ?Vec2) Error!Vec2 {
+    fn capEnd(self: *Band, piece: Piece, scale: f64, end: Vec2, meet: ?Vec2) Error!Vec2 {
         const at = meet orelse return end;
-        const scale = @max(@abs(piece.b[0]), @abs(piece.b[1]));
         if (try self.decide(.distance(vec.distance2(end, at), self.zone, scale), piece, "a square cap whose end lies the zone past its offset's") == .same) return end;
         return at;
     }

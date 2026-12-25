@@ -224,8 +224,12 @@ pub const TURN_BAND: f64 = canonical.AT_TOLERANCE_ULPS * std.math.floatEps(f64) 
 /// The moves at the tolerance a placement draws past its half-steps, either way, in the
 /// merged tolerance of the solid and the chain's (the research review's item 16): a
 /// quarter and a half of the intersection tolerance (within the zone), the intersection
-/// tolerance itself, it less and more D27's band, and a hundred times it.
-const NEAR_MOVES = [_]NearMove{ .{ .xsect = 0.25 }, .{ .xsect = 0.5 }, .{ .xsect = 1 }, .{ .xsect = 1, .bands = -1 }, .{ .xsect = 1, .bands = 1 }, .{ .xsect = 100 } };
+/// tolerance itself, it less and more one of D27's bands at the largest coordinate, a
+/// hundred times it, and it less and more two of those bands. One lies within the band at the
+/// solids' length, up to √3 of it, where a decision that reads another size than its owner
+/// shows (find kw's); two lie past it (find lg). The two stand last, so a value a replay line
+/// recorded before them draws the move it drew.
+const NEAR_MOVES = [_]NearMove{ .{ .xsect = 0.25 }, .{ .xsect = 0.5 }, .{ .xsect = 1 }, .{ .xsect = 1, .bands = -1 }, .{ .xsect = 1, .bands = 1 }, .{ .xsect = 100 }, .{ .xsect = 1, .bands = -2 }, .{ .xsect = 1, .bands = 2 } };
 /// The half-steps a placement moves by, either way.
 const HALF_STEPS = 2;
 pub const TURN_AXES = [_]vec.Vec3{ vec.X3, vec.Y3, vec.Z3, .{ 1, 2, 3 } };

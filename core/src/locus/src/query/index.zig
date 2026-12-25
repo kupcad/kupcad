@@ -31,7 +31,7 @@ const Error = diagnostics.Error;
 /// on 86fb10ff, hh; audit 2026-12-04, A2 and A5).
 fn readBox(body: *const Body, f: types.FaceIndex, face_box: Box3, diag: *Diagnostics) Error!Box3 {
     const held = bbox.Held.of(body, f, face_box) catch return corrupt(diag);
-    const band = canonical.Comparison.distance(0, body.tol.zone, canonical.magnitude(&.{ held.box.min, held.box.max })).band;
+    const band = canonical.Comparison.distance(0, body.tol.zone, held.box.reach()).band;
     return held.box.inflated(held.offSurface(body.tol.xsect) + body.tol.zone + band);
 }
 

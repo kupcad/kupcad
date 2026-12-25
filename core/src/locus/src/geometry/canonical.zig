@@ -141,6 +141,14 @@ pub fn largestBand(tol: Tolerance) f64 {
     return Comparison.distance(0, tol.zone, tol.zone / SCALE_GUARD).band;
 }
 
+/// The widest band a comparison of points the scale guard takes has: at a point whose three
+/// coordinates are each the largest it allows, √3 times that from the origin
+/// (`magnitude`). What a search's cells allow for, never a choice's tie (`largestBand`: the
+/// points round by their coordinates' spacing, whatever their length).
+pub fn widestBand(tol: Tolerance) f64 {
+    return Comparison.distance(0, tol.zone, @sqrt(3.0) * tol.zone / SCALE_GUARD).band;
+}
+
 /// Whether two measures are a tie for a choice that refuses nothing (which of two lines,
 /// planes, ends or copies; a sign; whether a measure is zero, `b` = 0): within
 /// `largestBand(tol)`, the rounding at the largest coordinate the tolerance takes, so the
@@ -153,8 +161,24 @@ pub fn tieToRounding(tol: Tolerance, a: f64, b: f64) bool {
     return @abs(a - b) <= largestBand(tol);
 }
 
-/// The size of the largest coordinate of `points`: what their distances are rounded at.
+/// The size of `points`, their largest length from the origin: what their distances are
+/// rounded at, the one size a band of D27's is read at. A length, which a turn about the
+/// origin keeps to rounding and which is no less than any coordinate, so it covers what
+/// they round by: at the largest coordinate, which a turn changes by up to √3, a gap past
+/// its limit by between the two bands was made in one frame and refused in another (find
+/// lg). Points computed from a circle round at its reach, `|c| + r` (`check.curveReach`),
+/// which the caller adds. Never of a box's corners, which a turn moves: a body's size is
+/// `check.extentOf`. Not the scale guard's measure, which holds coordinates
+/// (`largestCoordinate`).
 pub fn magnitude(points: []const Vec3) f64 {
+    var most: f64 = 0;
+    for (points) |p| most = @max(most, vec.lengthSq(p));
+    return @sqrt(most);
+}
+
+/// The largest coordinate of `points`, what the scale guard holds to `zone / SCALE_GUARD`.
+/// Never a band's size (`magnitude`).
+pub fn largestCoordinate(points: []const Vec3) f64 {
     var m: f64 = 0;
     for (points) |p| for (p) |c| {
         m = @max(m, @abs(c));

@@ -265,7 +265,7 @@ pub fn boolean(allocator: std.mem.Allocator, a: *const Body, b: *const Body, op:
         return result;
     }
     for ([2]*const Body{ a, b }, 0..) |operand, k| try validAt(allocator, operand, tol, k, common, diag);
-    const decide: incidence.Decider = .{ .tol = tol, .scale = @max(try magnitudeOf(a, diag), try magnitudeOf(b, diag)) };
+    const decide: incidence.Decider = .{ .tol = tol, .scale = @max(check.extentOf(a), check.extentOf(b)) };
     for ([2]*const Body{ a, b }, 0..) |operand, k| try featureSize(allocator, operand, decide, k, diag);
 
     var paves = try pave.run(allocator, a, b, tol, common, diag, &stage);
@@ -2701,7 +2701,8 @@ fn findRoot(parent: []u32, i: u32) u32 {
     return r;
 }
 
-/// The largest absolute coordinate of `body`'s points: what the scale guard measures.
+/// The largest absolute coordinate of `body`'s points: what the scale guard measures (a
+/// band's size is `check.extentOf`).
 fn magnitudeOf(body: *const Body, diag: *Diagnostics) Error!f64 {
     const box = bbox.bodyBounds(body) catch return corrupt(diag);
     if (box.isEmpty()) return 0;

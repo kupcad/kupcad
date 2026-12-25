@@ -29,6 +29,8 @@ const curves = @import("../geometry/curves.zig");
 const surfaces = @import("../geometry/surfaces.zig");
 const diagnostics = @import("../diagnostics.zig");
 const types = @import("../topology/types.zig");
+const check = @import("../topology/check.zig");
+const Smooth = @import("../topology/smooth.zig").Smooth;
 const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
 const planar_faces = @import("../intersect/planar_faces.zig");
@@ -83,8 +85,10 @@ pub fn slice(allocator: std.mem.Allocator, body: *const Body, height: f64, optio
     @memset(section.cuts, null);
     section.sides = try allocator.alloc(?Side, body.vertices.items.len);
     @memset(section.sides, null);
-    const box = bbox.bodyBounds(body) catch return corrupt(diag);
-    section.scale = if (box.isEmpty()) 0 else canonical.magnitude(&.{ box.min, box.max, .{ 0, 0, height } });
+    section.smooth = try Smooth.init(allocator, body);
+    // The solid's farthest point from the origin, not its box's corners, which a turn moves
+    // (find lj), nor its farthest vertex, which the seams move (`Section.farthest`)
+    section.scale = @max(try section.farthest(), @abs(height));
     // The pieces' points are the solid's, computed among its coordinates, the height
     // included, and flattened by dropping z: their rounding is that size, which their
     // (x, y) understate for a solid far up the z axis, so the overlay's bands are taken at
@@ -215,6 +219,8 @@ const Section = struct {
     sides: []?Side = &.{},
     /// The size of the coordinates the heights are taken among, for D27's band.
     scale: f64 = 0,
+    /// The solid's smooth vertices, which lie on their circle where D7 puts a seam.
+    smooth: Smooth = .{ .arriving = &.{}, .leaving = &.{} },
     /// The current face's marks, those of one trace of it, and a loop's coedges.
     marks: std.ArrayList(Mark) = .empty,
     traced: std.ArrayList(Mark) = .empty,
@@ -225,10 +231,56 @@ const Section = struct {
     fn deinit(self: *Section) void {
         self.allocator.free(self.cuts);
         self.allocator.free(self.sides);
+        self.smooth.deinit(self.allocator);
         self.marks.deinit(self.allocator);
         self.traced.deinit(self.allocator);
         self.steps.deinit(self.allocator);
         self.risen.deinit(self.allocator);
+    }
+
+    /// How far from the origin the solid reaches: its farthest point, a length of the shape
+    /// alone, which neither a turn about the origin nor the seams' places change (D7: a seam
+    /// decides nothing). It is a vertex, or a point of an edge or a face curved outward from
+    /// the origin: along a plane, a cylinder and a cone the farthest is on the boundary.
+    ///
+    /// At the vertices alone, a disc's extrusion had the size its seams gave it, which lie at
+    /// ±x of the centre however the disc is turned about the origin: a radius of 19 about a
+    /// point 20 out, sliced the zone and half a band at 39 under its top, was made in 18 turns
+    /// of 40 and refused `at_tolerance` in 22. At every circle's reach (`check.extentOf`), an
+    /// arc of radius 1e4 a unit long read its corners' heights at 1e4 (find le); nor does only
+    /// a circle with a seam vertex count whole, for an arc between two corners has one in
+    /// the frames that put its seam between them and none in the others.
+    fn farthest(self: *Section) Error!f64 {
+        const body = self.body;
+        const g = &body.geometry;
+        var size: f64 = 0;
+        for (body.vertices.items) |v| {
+            if (!v.tombstone) size = @max(size, vec.length(g.point(v.point)));
+        }
+        for (body.edges.items) |e| {
+            if (e.flags.tombstone or e.flags.degenerate) continue;
+            switch (g.curve(e.curve)) {
+                .circle => |circle| {
+                    // The end of the diameter through the origin's foot, the far one
+                    const t = circle.project(vec.ZERO3) + std.math.pi;
+                    const turns = @ceil((e.t0 - t) / TWO_PI);
+                    if (t + turns * TWO_PI <= e.t1) size = @max(size, vec.length(circle.eval(t)));
+                },
+                // No solid has one yet (M5): its curve's reach, which holds every point of it
+                .ellipse => |ellipse| size = @max(size, check.curveReach(.{ .ellipse = ellipse }, vec.ZERO3)),
+                .line, .nurbs => {},
+            }
+        }
+        var shells = traverse.Shells.init(body);
+        while (shells.next() catch return corrupt(self.diag)) |s| {
+            var faces = traverse.Faces.init(body, s);
+            while (faces.next() catch return corrupt(self.diag)) |f| {
+                const p = farthestOf(g.surface(body.face(f).surface)) orelse continue;
+                const far = vec.length(p);
+                if (far > size and try in_face.byLoops(body, f, p, null, self.diag) != .outside) size = far;
+            }
+        }
+        return size;
     }
 
     /// Face `f`'s share of the section, by its stations (`Sides`): nothing where none is
@@ -339,12 +391,29 @@ const Section = struct {
         return err;
     }
 
+    /// The size vertex `v`'s height is rounded at: the solid's, and where a smooth vertex
+    /// stands on a crown of its circle, the size the crown is read at without one
+    /// (`turnSide`): a seam there is the parameterization's choice. A corner is read at the
+    /// solid's own size however far its arcs' centres are (find le), and a smooth vertex
+    /// elsewhere is any point of the arc.
+    fn vertexScale(self: *const Section, v: types.VertexIndex) Error!f64 {
+        const arc = self.smooth.arrivingAt(v);
+        if (arc == Smooth.NONE) return self.scale;
+        const edge = self.body.edges.items[arc];
+        const curve = self.body.geometry.curve(edge.curve);
+        const beside = try curve_surface.turns(curve, edge.t1 - 1, edge.t1 + 1, self.plane, self.diag);
+        for (beside.slice()) |turn| {
+            if (self.tol.samePoint(curve.eval(turn.t), self.body.point(v))) return @max(self.scale, curve_surface.curveScale(curve, self.plane));
+        }
+        return self.scale;
+    }
+
     /// Vertex `v`'s side of the plane, decided once: on it within the zone, D27's band
     /// about the zone refused (`at_tolerance`), else below or above.
     fn sideOf(self: *Section, v: types.VertexIndex) Error!Side {
         const i = @backingInt(v);
         if (self.sides[i]) |side| return side;
-        const side = try self.sideAt(self.plane.height(self.body.point(v)), self.scale, .of(.vertex, i), "a vertex the zone from the slicing plane to within rounding: on it or not, either could be computed");
+        const side = try self.sideAt(self.plane.height(self.body.point(v)), try self.vertexScale(v), .of(.vertex, i), "a vertex the zone from the slicing plane to within rounding: on it or not, either could be computed");
         self.sides[i] = side;
         return side;
     }
@@ -969,6 +1038,26 @@ const Section = struct {
         self.o.addEdge(e) catch |err| return overlayError(self.diag, err);
     }
 };
+
+/// The point of a sphere or a torus farthest from the origin; null for a surface no point
+/// inside a face of which is farthest (the farthest is on the face's edges), and where many
+/// points are as far, one of which the face's edges hold.
+fn farthestOf(surface: surfaces.Surface) ?Vec3 {
+    switch (surface) {
+        .sphere => |sphere| {
+            const away = vec.normalized(sphere.frame.origin) orelse return null;
+            return vec.addScaled(sphere.frame.origin, away, sphere.r);
+        },
+        .torus => |torus| {
+            const c = torus.frame.origin;
+            const out = vec.normalized(vec.addScaled(c, torus.frame.z, -vec.dot(c, torus.frame.z))) orelse return null;
+            const tube = vec.addScaled(c, out, torus.major);
+            return vec.addScaled(tube, vec.normalized(tube) orelse out, torus.minor);
+        },
+        // Free-form surfaces are M5's: no section takes one yet
+        .plane, .cylinder, .cone, .extrusion, .revolution, .nurbs => return null,
+    }
+}
 
 /// The side of the plane a height's sign says: on it at 0 alone.
 fn signOf(height: f64) Side {

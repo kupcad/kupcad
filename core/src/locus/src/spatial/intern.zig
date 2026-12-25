@@ -102,8 +102,9 @@ pub const Interner = struct {
     /// the first point given, so it moves with the model and the keys are the model's size
     /// from it, whatever its distance from the origin.
     at: ?Vec3 = null,
-    /// The largest coordinate of any record given: what a comparison's rounding is at most,
-    /// so a lookup that reaches the zone and that rounding misses no candidate.
+    /// The largest size of any record given (`canonical.magnitude`): what a comparison's
+    /// rounding is at most, so a lookup that reaches the zone and that rounding misses no
+    /// candidate.
     largest: f64 = 0,
     /// What the last `AtTolerance` measured.
     refused: ?canonical.Comparison = null,
@@ -112,7 +113,7 @@ pub const Interner = struct {
     /// looked up within `zone` of their key.
     pub fn init(tol: Tolerance) Interner {
         // How far past the zone a lookup may have to reach
-        const margin = canonical.largestBand(tol);
+        const margin = canonical.widestBand(tol);
         return .{
             .tol = tol,
             .points = grid.PointWelder.initWithMargin(tol.zone, margin),
@@ -141,15 +142,14 @@ pub const Interner = struct {
     }
 
     /// How far a lookup reaches for a record of `points` (and lengths up to `size`): the
-    /// zone and the rounding of the largest coordinate seen, these included, at most the
-    /// rounding at the largest coordinate the tolerance takes (`largestBand`, what the
-    /// grids' cells allow for). A coordinate or length past that is refused (`OutOfRange`,
+    /// zone and the rounding at the largest size seen, these included (`canonical.magnitude`,
+    /// as the comparisons read theirs), at most the widest a point the tolerance takes has
+    /// (`widestBand`, what the grids' cells allow for). A coordinate or length past that is refused (`OutOfRange`,
     /// the scale guard's `too_large_for_tolerance`): its rounding is past what the zone can
     /// decide (keys taken from the model's own point never reach the grid's own limit).
     fn reach(self: *Interner, points: []const Vec3, size: f64) Error!f64 {
-        const magnitude = @max(canonical.magnitude(points), size);
-        if (!(magnitude <= self.tol.zone / SCALE_GUARD)) return error.OutOfRange;
-        self.largest = @max(self.largest, magnitude);
+        if (!(@max(canonical.largestCoordinate(points), size) <= self.tol.zone / SCALE_GUARD)) return error.OutOfRange;
+        self.largest = @max(self.largest, canonical.magnitude(points), size);
         return self.tol.zone + canonical.Comparison.distance(0, self.tol.zone, self.largest).band;
     }
 

@@ -83,18 +83,18 @@ const MOVED_FINDS = [_]MovedFind{
     // dt: the first box's bottom over the second's top, turned 1e-9 about y
     .{
         .first = .{ .size = .{ 2, 3, 2 }, .lo = .{ 2, 1, 1 }, .move = .{ 0, 0, 0 }, .nudge = .{ -2e-5, -1.9999999943156583e-5, 0 } },
-        .second = .{ .size = .{ 4, 2, 1 }, .lo = .{ 0, 2, 0 }, .axis = .{ 0, 1, 0 }, .turn = 1e-9, .move = .{ 0, 1, 0 }, .nudge = .{ 2e-3, 0, -1.9999999928945728e-5 } },
+        .second = .{ .size = .{ 4, 2, 1 }, .lo = .{ 0, 2, 0 }, .axis = .{ 0, 1, 0 }, .turn = 1e-9, .move = .{ 0, 1, 0 }, .nudge = .{ 2e-3, 0, -1.9999999857891456e-5 } },
         .across = 2,
-        .nudges = .{ -1.9999999928945728e-5, -1.5e-5, -3e-5 },
+        .nudges = .{ -1.9999999857891456e-5, -1.5e-5, -3e-5 },
         .axis = .{ 1, 0, 0 },
         .turn = 0.014142253477512098,
     },
     // dy: the second box beside the first along y
     .{
         .first = .{ .size = .{ 2, 2, 3 }, .lo = .{ 2, 2, 1 }, .move = .{ 0, -1, 0 }, .nudge = .{ 1.9999999943156583e-5, 0, -2e-3 } },
-        .second = .{ .size = .{ 3, 1, 1 }, .lo = .{ 1, 3, 2 }, .axis = .{ 0, 0, 1 }, .turn = 0, .move = .{ 0, 0, 0 }, .nudge = .{ 5e-6, 2.000000005684342e-5, 2e-3 } },
+        .second = .{ .size = .{ 3, 1, 1 }, .lo = .{ 1, 3, 2 }, .axis = .{ 0, 0, 1 }, .turn = 0, .move = .{ 0, 0, 0 }, .nudge = .{ 5e-6, 2.000000011368684e-5, 2e-3 } },
         .across = 1,
-        .nudges = .{ 2.000000005684342e-5, 0, 3e-5 },
+        .nudges = .{ 2.000000011368684e-5, 0, 3e-5 },
         .axis = .{ 0, 0, 1 },
         .turn = 0.014142253476507214,
     },

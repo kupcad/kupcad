@@ -189,7 +189,7 @@ const WELD_RING = [8]Vec2{ .{ 2, 4 }, .{ 5, 6 }, .{ 3, 4 }, .{ 0, 2 }, .{ 5, 0 }
 /// half-chord off the chord's middle (the fuzzer's `BULGES`), clockwise.
 const WELD_ARC = 3;
 const WELD_BULGE: f64 = -1;
-const WELD_GROWTHS = [_]f64{ 1.5e-5, 2e-5, 2.5e-5, 3e-5 };
+const WELD_GROWTHS = [_]f64{ 1.52e-5, 2e-5, 2.5e-5, 3e-5 };
 const WELD_BEVEL: f64 = 1.5;
 const WELD_LIMIT: f64 = 4;
 const WELD_STARTS = [_]usize{ 0, 3, 4, 7 };

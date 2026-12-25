@@ -463,7 +463,7 @@ pub const Overlay = struct {
         const e = self.added.items[k].edge;
         if (sameBits(e.a, e.b)) return false;
         if (arcSweep(e.a, e.b, arc) <= std.math.pi) return false;
-        const size = magnitude2(arc.c) + arc.r;
+        const size = circleReach(arc);
         return switch (canonical.verdict(&.{canonical.Comparison.distance(2 * arc.r, self.tol.zone, self.sizeAt(size))})) {
             .same => false,
             .apart => true,
@@ -1205,7 +1205,7 @@ pub const Overlay = struct {
         // Every pair's distance against the limit is read with D27's band at the largest
         // point's length from the origin (`band_size`), the size the cut points the pairs
         // are measured from were computed at, as the 3D booleans read the minimum feature
-        // size at the operands' largest coordinate (`overlap.refuseNear`); a length, not
+        // size at the operands' extent (`check.extentOf`); a length, not
         // the largest coordinate, so that a turn about the origin moves no band (the
         // largest coordinate grows by up to √2). A pair with an arc reads it at least at
         // the arc's circle's reach (`circleReach`), which its points on the arc are
@@ -1382,7 +1382,7 @@ pub const Overlay = struct {
                 // (`lensSize`'s, the cutting's), not the turn's own, which lies near the
                 // origin where a lens's bottom is; against the minimum feature size, the
                 // overlay's (`band_size`), as a vertex's pair reads it
-                const size = o.sizeAt(@max(magnitude2(p), magnitude2(pa), magnitude2(pb), magnitude2(arc.c) + arc.r, if (e.arc) |circle| magnitude2(circle.c) + circle.r else 0));
+                const size = o.sizeAt(@max(magnitude2(p), magnitude2(pa), magnitude2(pb), circleReach(arc), if (e.arc) |circle| circleReach(circle) else 0));
                 // Within the zone of a plain end it is that vertex
                 var end: canonical.Verdict = .apart;
                 for ([_]u32{ x.a, x.b }) |v| {
@@ -1705,7 +1705,13 @@ pub const Overlay = struct {
             order_by_x[k_first] = @intCast(i);
             k_first += 1;
             boxes[i] = self.boxOf(g);
-            size = @max(size, magnitude2(boxes[i].min), magnitude2(boxes[i].max));
+            // No point of the box lies farther out than its largest coordinates together
+            const far: Vec2 = .{ @max(-boxes[i].min[0], boxes[i].max[0]), @max(-boxes[i].min[1], boxes[i].max[1]) };
+            size = @max(size, magnitude2(far));
+            // An arc is measured at its whole circle's reach (`onCircle`), however short it is
+            // and near the origin: at its box's alone, a tip over a crest of a circle of radius
+            // 1e4 at the tolerance to rounding was skipped where a turn left the box clear of it
+            if (g.arc) |arc| size = @max(size, circleReach(arc));
         }
         const reach = self.reachPast(self.tol.zone, size);
         std.mem.sort(u32, order_by_x, boxes, byMinX);
@@ -2018,14 +2024,14 @@ pub const Overlay = struct {
                 const apart = if (gi.arc != null and gj.arc != null) blk: {
                     const on = g.arc.?;
                     const off = other.arc.?;
-                    scale = @max(scale, magnitude2(on.c) + on.r, magnitude2(off.c) + off.r);
+                    scale = @max(scale, circleReach(on), circleReach(off));
                     // The stretch of `g`'s arc from its vertex to `p`, run as the arc runs
                     const ends: [2]Vec2 = if (v == g.a) .{ from, p } else .{ p, from };
                     break :blk arcStretchApart(ends[0], ends[1], on, off);
                 } else blk: {
                     const line = if (g.arc == null) g else other;
                     const arc = (gi.arc orelse gj.arc).?;
-                    scale = @max(scale, magnitude2(arc.c) + arc.r);
+                    scale = @max(scale, circleReach(arc));
                     // The line's stretch from the vertex, or from its foot on the line when
                     // the vertex is the arc's
                     const start = if (v == line.a or v == line.b) from else footOn(self.point(line.a), self.point(line.b), from);
@@ -2115,7 +2121,7 @@ pub const Overlay = struct {
     /// out, 2.5e-12 farther there, was a vertex near the circle not meeting it, refused
     /// below the feature size (the audit of tolerance semantics, 2026-12-10).
     fn onCircle(self: *const Overlay, arc: Arc, p: Vec2) Error!bool {
-        return self.touch(offCircle(arc, p), @max(magnitude2(p), magnitude2(arc.c) + arc.r));
+        return self.touch(offCircle(arc, p), @max(magnitude2(p), circleReach(arc)));
     }
 
     /// The crossing of two line segments inside both (an end on the other is a cut of its
@@ -2174,7 +2180,7 @@ pub const Overlay = struct {
         const s = vec.dot2(vec.sub2(arc.c, a), d) / vec.dot2(d, d);
         const foot = vec.addScaled2(a, d, s);
         const off = vec.distance2(foot, arc.c);
-        const scale = @max(magnitude2(a), magnitude2(b), magnitude2(arc.c) + arc.r);
+        const scale = @max(magnitude2(a), magnitude2(b), circleReach(arc));
         const crossing = predicates.lineCircleDiscriminant(a, b, arc.c, arc.r) > 0;
         switch (try self.contact(crossing, if (crossing) arc.r - off else off - arc.r, scale)) {
             .apart => return 0,
@@ -2235,7 +2241,7 @@ pub const Overlay = struct {
         // Concentric within the zone: one circle, welded (`addEdge`), overlapping
         if (dist <= self.tol.zone) return 0;
         const pair = predicates.circlePair(ai.c, ai.r, aj.c, aj.r);
-        const scale = @max(magnitude2(ai.c) + ai.r, magnitude2(aj.c) + aj.r);
+        const scale = @max(circleReach(ai), circleReach(aj));
         const crossing = pair == .crossing;
         // Missing, the gap outside or inside; crossing, the nearer depth, outside or
         // inside: the exact sign read on centres and radii already rounded
@@ -2564,7 +2570,7 @@ pub const Overlay = struct {
     fn lensSize(self: *const Overlay, x: Edge, y: Edge) f64 {
         var size = @max(magnitude2(self.point(x.a)), magnitude2(self.point(x.b)));
         for ([2]?Arc{ x.arc, y.arc }) |arc| if (arc) |c| {
-            size = @max(size, magnitude2(c.c) + c.r);
+            size = @max(size, circleReach(c));
         };
         return self.sizeAt(size);
     }
@@ -3065,7 +3071,7 @@ pub fn leavingAt(a: Vec2, b: Vec2, arc: ?Arc, zone: f64, size: f64) Leaving {
         .length = given.r * span.sweep,
         .stored = given,
         .sample = sample,
-        .rounding = canonical.Comparison.distance(0, 0, magnitude2(given.c) + given.r).band,
+        .rounding = canonical.Comparison.distance(0, 0, circleReach(given)).band,
         .left = given.ccw,
         .zone = zone,
         .start = span.start,
@@ -3103,7 +3109,7 @@ fn pieceSize(a: Vec2, b: Vec2, arc: ?Arc, source_size: f64) f64 {
 /// The size a curve from `a` to `b` is measured at: its ends' and its circle's.
 fn curveSize(a: Vec2, b: Vec2, arc: ?Arc) f64 {
     var size = @max(magnitude2(a), magnitude2(b));
-    if (arc) |c| size = @max(size, magnitude2(c.c) + c.r);
+    if (arc) |c| size = @max(size, circleReach(c));
     return size;
 }
 
@@ -4341,14 +4347,16 @@ fn segmentDistance2(a: Vec2, b: Vec2, p: Vec2) f64 {
     return vec.distance2(p, vec.addScaled2(a, d, t));
 }
 
-/// The size of a point's larger coordinate: what its distances are rounded at.
-fn magnitude2(p: Vec2) f64 {
-    return @max(@abs(p[0]), @abs(p[1]));
+/// The size of a point, its length from the origin: what its distances are rounded at, as
+/// `canonical.magnitude` in space. At its larger coordinate, which a turn changes by up to
+/// √2, a triangle's tip the zone and 1.7e-14 over a square was cut onto it in one frame and
+/// refused at the tolerance in another (find lj).
+pub fn magnitude2(p: Vec2) f64 {
+    return vec.length2(p);
 }
 
-/// How far from the origin `arc`'s circle reaches: the size its points are computed at,
-/// as lengths (`nearAcrossInputs`' band).
-fn circleReach(arc: Arc) f64 {
+/// How far from the origin `arc`'s circle reaches: the size its points are computed at.
+pub fn circleReach(arc: Arc) f64 {
     return vec.length2(arc.c) + arc.r;
 }
 

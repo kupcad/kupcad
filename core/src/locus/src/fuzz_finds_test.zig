@@ -1127,6 +1127,10 @@ const IA_HULL = [_]vec.Vec3{ .{ 1, 2, 1 }, .{ 4, 2, 1 }, .{ 4, 2, 1 }, .{ 1, 0, 
 const IA_CUTTER = [_]vec.Vec3{ .{ 3, 4, 2 }, .{ 0, 2, 3 }, .{ 4, 4, 3 }, .{ 1, 0, 4 }, .{ 1, 0, 4 }, .{ 2, 0, 1 }, .{ 4, 0, 1 }, .{ 2, 2, 0 } };
 const IA_FAR_TURN = 1e-9;
 const IA_FAR: vec.Vec3 = .{ 1e5, -2e5, 3e5 };
+/// The wall's nudge: in x 6.3e-14 past the fuzzer's 2.000000005684342e-5, which left two of
+/// the chain's features 5.7e-14 past the minimum feature size, D27's band at the largest
+/// coordinate (4) and within it at the solids' length (find lg): refused `at_tolerance`.
+const IA_WALL_NUDGE: vec.Vec3 = .{ 2.000000012e-5, 2e-5, 0 };
 const IA_CUTTER_NUDGE = 1.9999999943156583e-5;
 const IA_CUTTER_NUDGES = [_]f64{ IA_CUTTER_NUDGE, IA_CUTTER_NUDGE - 6e-14, IA_CUTTER_NUDGE + 6e-14, IA_CUTTER_NUDGE - 1e-13, IA_CUTTER_NUDGE + 1e-13, IA_CUTTER_NUDGE - 1e-12, IA_CUTTER_NUDGE + 1e-12, IA_CUTTER_NUDGE - 1e-9 };
 /// Find ib (the locus_solids session on b2ca647d, run 10266), as the fuzzer drew it, all at
@@ -1137,7 +1141,7 @@ const IA_CUTTER_NUDGES = [_]f64{ IA_CUTTER_NUDGE, IA_CUTTER_NUDGE - 6e-14, IA_CU
 /// `IB_HULL_SHIFTS` more in y (the corner from the tolerance to 3e-5 inside the side) and
 /// the plate each of `IB_PLATE_LIFTS` more in z (the corner 2e-5 to 3e-5 under the top).
 const IB_HULL = [_]vec.Vec3{ .{ 2, 2, 3 }, .{ 1, 4, 3 }, .{ 3, 3, 1 }, .{ 2, 4, 4 } };
-const IB_HULL_NUDGE: vec.Vec3 = .{ 5e-6, 2.000000005684342e-5, 2e-3 };
+const IB_HULL_NUDGE: vec.Vec3 = .{ 5e-6, 2.000000011368684e-5, 2e-3 };
 const IB_PLATE_XSECTS: f64 = 2.5;
 const IB_PLATE_AT: vec.Vec3 = .{ 4, 3, 1 };
 const IB_PLATE_LO: vec.Vec3 = .{ 1, 3, 1 };
@@ -1176,8 +1180,8 @@ const ID_BOX_SHIFTS = [_]f64{ 0, -5e-6, 5e-6 };
 /// long (`hcOperands`). Then the hull lifted the tolerance exactly, 5.7e-14 less, and 1e-12
 /// more, inside the band where the find's move takes it.
 const HC_HULL = [_]vec.Vec3{ .{ 4, 3, 1 }, .{ 2, 3, 2 }, .{ 4, 2, 1 }, .{ 4, 3, 4 }, .{ 2, 3, 2 }, .{ 0, 2, 2 } };
-const HC_HULL_NUDGE: vec.Vec3 = .{ -1e-5, 0, 2.000000005684342e-5 };
-const HC_HULL_LIFTS = [_]f64{ 2.000000005684342e-5, 2e-5, 1.999999994315658e-5, 2.000000100000000e-5 };
+const HC_HULL_NUDGE: vec.Vec3 = .{ -1e-5, 0, 2.000000011368684e-5 };
+const HC_HULL_LIFTS = [_]f64{ 2.000000011368684e-5, 2e-5, 1.999999994315658e-5, 2.000000100000000e-5 };
 const HC_BOX = [2]vec.Vec3{ .{ 3, 3, 0 }, .{ 4, 4, 4 } };
 const HC_BOX_SCALE: vec.Vec3 = .{ 1, 0.5, 1 };
 const HC_BOX_NUDGE: vec.Vec3 = .{ -2e-5, 0, -1.9999999943156583e-5 };
@@ -1430,9 +1434,10 @@ const FM_CUT = [2]vec.Vec3{ .{ 0, 2, 0 }, .{ 1, 3, 3 } };
 const FM_CUT_MOVE: vec.Vec3 = .{ 0, 0, -1 };
 const FM_CUT_NUDGE: vec.Vec3 = .{ 5e-6, 2e-5, 0 };
 /// The pieces of the cut's edge from its top corner to the first box's corner's foot: the
-/// find's (the intersection tolerance less 5.7e-14), then about it by more and less than
+/// find's (the intersection tolerance less 1.1e-13, two bands at the largest coordinate; the
+/// fuzzer's 5.7e-14, one, lies within the band at the solids' length, find lg), then about it by more and less than
 /// the 4e-11 the segment between the edge's ends measured it longer.
-const FM_PIECES = [_]f64{ 1.9999999943156583e-5, 2e-5, 2e-5 - 1e-11, 2e-5 - 3e-11, 2e-5 - 1e-10, 2e-5 + 1e-11, 2e-5 + 1e-10 };
+const FM_PIECES = [_]f64{ 1.999999988631316e-5, 2e-5, 2e-5 - 1e-11, 2e-5 - 3e-11, 2e-5 - 1e-10, 2e-5 + 1e-11, 2e-5 + 1e-10 };
 /// Find fj (the locus session on 3b5e72da, session 1, run 238596), as the fuzzer drew it,
 /// all at the tests' zone: the box over `FJ_BOX` turned `FJ_BOX_TURN` about z, moved
 /// `FJ_BOX_MOVE` and nudged `FJ_BOX_NUDGE`, each of `FJ_BOX_SHIFTS` more in x; joined with
@@ -1496,15 +1501,26 @@ const IG_AREA_CLOSE: f64 = 3e-7;
 /// family shifts the last wall by `IH_WALL_SHIFTS`: in x, the crossing nearer the corner and
 /// farther; in z, its foot on the upright edge before the corner and past it.
 const IhBox = struct { lo: vec.Vec3, hi: vec.Vec3, move: vec.Vec3, nudge: vec.Vec3 };
+// Nudged two bands at the largest coordinate past the tolerance or within it: the fuzzer's
+// one lies within the band at the solids' length (find lg).
 const IH_BOXES = [2]IhBox{
-    .{ .lo = .{ 1, 1, 0 }, .hi = .{ 3, 4, 3 }, .move = vec.ZERO3, .nudge = .{ -2.000000005684342e-5, -2.000000005684342e-5, -2e-5 } },
-    .{ .lo = .{ 0, 1, 1 }, .hi = .{ 4, 3, 3 }, .move = .{ 0, -1, 0 }, .nudge = .{ 1.9999999943156583e-5, 0, -1e-5 } },
+    .{ .lo = .{ 1, 1, 0 }, .hi = .{ 3, 4, 3 }, .move = vec.ZERO3, .nudge = .{ -2.000000011368684e-5, -2.000000011368684e-5, -2e-5 } },
+    .{ .lo = .{ 0, 1, 1 }, .hi = .{ 4, 3, 3 }, .move = .{ 0, -1, 0 }, .nudge = .{ 1.999999988631316e-5, 0, -1e-5 } },
 };
 const IhWall = struct { at: vec.Vec3, lo: vec.Vec3, hi: vec.Vec3, xsects: f64, nudge: vec.Vec3 };
 const IH_WALLS = [2]IhWall{
-    .{ .at = .{ 1, 1, 1 }, .lo = .{ 2, 0, 3 }, .hi = .{ 3, 4, 4 }, .xsects = 2.5, .nudge = .{ -2e-3, 2.000000005684342e-5, 1.9999999943156583e-5 } },
-    .{ .at = .{ 1, 0, 1 }, .lo = .{ 1, 2, 0 }, .hi = .{ 2, 4, 2 }, .xsects = 3, .nudge = .{ -2e-5, -1.9999999943156583e-5, -1.9999999943156583e-5 } },
+    .{ .at = .{ 1, 1, 1 }, .lo = .{ 2, 0, 3 }, .hi = .{ 3, 4, 4 }, .xsects = 2.5, .nudge = .{ -2e-3, 2.000000011368684e-5, 1.999999988631316e-5 } },
+    .{ .at = .{ 1, 0, 1 }, .lo = .{ 1, 2, 0 }, .hi = .{ 2, 4, 2 }, .xsects = 3, .nudge = .{ -2e-5, -1.999999988631316e-5, -1.999999988631316e-5 } },
 };
+/// A tetrahedron's tip beside the lower end of the cut's upright edge (`IH_CORNER`, no gap
+/// there and 5e-6 at the other end): `IH_TIP_OFF` from it, past the reach of the corner
+/// (2e-5) and within the edge's (2.5e-5), its foot before, at and past the end by
+/// `IH_TIP_PASTS`, down; its other corners from the tip, away under the cavity's floor, so
+/// that none of its edges is nearer the upright edge than the tip.
+const IH_CORNER: vec.Vec3 = .{ 2.999979999999886, 2, 0.99999 };
+const IH_TIP_OFF: f64 = 2.4e-5;
+const IH_TIP_PASTS = [_]f64{ -1e-6, -1e-12, 0, 1e-12, 1e-6 };
+const IH_TIP_BACK = [3]vec.Vec3{ .{ -1.5, 0.3, -0.8 }, .{ -1.5, -0.3, -0.8 }, .{ -1.5, 0, -0.3 } };
 const IH_WALL_SHIFTS = [_]vec.Vec3{ vec.ZERO3, .{ -5e-6, 0, 0 }, .{ -2.5e-6, 0, 0 }, .{ 2.5e-6, 0, 0 }, .{ 5e-6, 0, 0 }, .{ 0, 0, -2e-6 }, .{ 0, 0, -1e-12 }, .{ 0, 0, 1e-12 }, .{ 0, 0, 2e-6 } };
 /// Find ii (the locus_solids session on 764f85d7, run 28321): box ∪ box as the solids
 /// fuzzer drew them, the first (`II_FIRST`) turned `II_TURN` about x through the grid's
@@ -1525,7 +1541,7 @@ const II_FIRST_MOVE: vec.Vec3 = .{ 1, 0.5, 0 };
 const II_FIRST_NUDGE: f64 = 2e-5;
 const II_SECOND = [2]vec.Vec3{ .{ 2, 1, 0 }, .{ 3, 4, 1 } };
 const II_SECOND_MOVE: vec.Vec3 = .{ 0, 0.5, 1 };
-const II_SECOND_NUDGE: f64 = 2.0000000063948848e-5;
+const II_SECOND_NUDGE: f64 = 2.0000000127897696e-5;
 const II_WHOLE_TURN: f64 = 0.014142253477512098;
 const II_WHOLE_SHIFT: vec.Vec3 = .{ 0.5, -1, 2 };
 const II_MARGIN_HAIR: f64 = 1e-9;
@@ -2419,10 +2435,13 @@ const KgShape = enum { shear_y, shear_x, turn, tilt_x, tilt_y };
 /// about its corner, each operation's outcome in place (null for made). Each has chords
 /// across the tip read by `pave.Filler.ringHolds`, its merged vertices off the face's
 /// own edges.
+/// The third shifted 5e-8 across from where its probe drew it: there two edges lay 6.2e-9
+/// inside the tolerance, past D27's band 3e5 out at the largest coordinate (4.3e-9) and
+/// within it at the length (7.4e-9, find lg), refused there before the loops were read.
 const KG_SHAPED_TIPS = [_]struct { shape: KgShape, by: f64, x_scale: f64, shift: vec.Vec3, refused: [3]?diagnostics.Code }{
     .{ .shape = .shear_y, .by = -0.6, .x_scale = 1.5, .shift = .{ -1e-5, -1e-5, 0 }, .refused = .{ null, null, null } },
     .{ .shape = .shear_x, .by = -0.3, .x_scale = 3, .shift = .{ -3e-5, 0, 0 }, .refused = .{ .sliver_face, .sliver_face, null } },
-    .{ .shape = .turn, .by = -0.6, .x_scale = 2.5, .shift = .{ -1e-5, 0, 0 }, .refused = .{ null, null, .pinched } },
+    .{ .shape = .turn, .by = -0.6, .x_scale = 2.5, .shift = .{ -1e-5, 5e-8, 0 }, .refused = .{ null, null, .pinched } },
     .{ .shape = .turn, .by = -0.3, .x_scale = 4, .shift = .{ -3e-5, -1e-5, 0 }, .refused = .{ .sliver_face, null, .pinched } },
     .{ .shape = .tilt_x, .by = 0.15, .x_scale = 2, .shift = .{ -3e-5, 1e-5, 0 }, .refused = .{ null, null, null } },
     .{ .shape = .tilt_y, .by = 0.3, .x_scale = 2.5, .shift = .{ 0, 1e-5, 0 }, .refused = .{ .sliver_face, .sliver_face, .sliver_face } },
@@ -3030,8 +3049,14 @@ const KW_RENUMBERINGS: u64 = 64;
 /// section's line's reach: made a band or more inside it, at the tolerance within the band
 /// of it, made a tenth past it (the wall's edge then clear of the run).
 const KW_CASES = [_]KwCase{
-    .{ .nudge_x = KW_THIRD_NUDGE_X, .refused = null },
+    // The find's own: within the band at the solids' length since find lg, made before
+    .{ .nudge_x = KW_THIRD_NUDGE_X, .refused = .at_tolerance },
     .{ .nudge_x = KW_THIRD_NUDGE_X - KW_BAND, .refused = .at_tolerance },
+    // Between the band read at the section's line's middle and the one its ends would give:
+    // with the line drawn from its first vertex, the lever the greater of the two ways, the
+    // step is refused renumbered and made as stored (the find itself, since find lg the one
+    // case here that shows it)
+    .{ .nudge_x = KW_THIRD_NUDGE_X + 0.4 * KW_BAND, .refused = null },
     .{ .nudge_x = KW_THIRD_NUDGE_X + KW_BAND, .refused = null },
     .{ .nudge_x = KW_THIRD_NUDGE_X - 2 * KW_BAND, .refused = .at_tolerance },
     .{ .nudge_x = KW_THIRD_NUDGE_X + 2 * KW_BAND, .refused = null },
@@ -3219,15 +3244,15 @@ const LB_HULL_TURNS = [_]f64{ 0, 0.3, std.math.pi / 2.0, 2.3 };
 const LbHullWant = struct { err: ?anyerror = null, code: ?diagnostics.Code = null };
 const LbHullCase = struct { bands: f64, want: LbHullWant };
 /// The whole boolean: the paves refuse the edge themselves where it is clearly short, and
-/// at the tolerance to their own band (at the largest coordinate, 0.58 of the checker's in
-/// place and up to 0.82 turned); past it and within the checker's, the edge is left for the
-/// checker and refused by design, where it was `NotValid`.
+/// at the tolerance to their band, the checker's own (`check.extentOf`, find lg; at the
+/// largest coordinate, 0.58 of it in place and up to 0.82 turned, an edge past it was left
+/// for the checker and refused by design, where it was `NotValid`).
 const LB_BOOLEAN_CASES = [_]LbHullCase{
     .{ .bands = -2, .want = .{ .err = error.TooSmallEdge, .code = .edge_too_short } },
-    .{ .bands = -0.9, .want = .{ .err = error.TooSmallEdge, .code = .edge_too_short } },
+    .{ .bands = -0.9, .want = .{ .err = error.Degenerate, .code = .at_tolerance } },
     .{ .bands = -0.5, .want = .{ .err = error.Degenerate, .code = .at_tolerance } },
     .{ .bands = 0.5, .want = .{ .err = error.Degenerate, .code = .at_tolerance } },
-    .{ .bands = 0.9, .want = .{ .err = error.TooSmallEdge, .code = .at_tolerance } },
+    .{ .bands = 0.9, .want = .{ .err = error.Degenerate, .code = .at_tolerance } },
     .{ .bands = 2, .want = .{} },
 };
 /// Simplification alone: the union made at a zone of `LB_FINE_ZONE`, whose minimum feature
@@ -6460,7 +6485,7 @@ fn iaSolids(nudge: f64, move: *const Affine, diag: *Diagnostics) ![4]Body {
     var placed: [4]Body = undefined;
     var count: usize = 0;
     defer for (placed[0..count]) |*body| body.deinit();
-    placed[0] = try placedAbout(&wall_shape, vec.Z3, 0, vec.ZERO3, .{ 2.000000005684342e-5, 2e-5, 0 }, diag);
+    placed[0] = try placedAbout(&wall_shape, vec.Z3, 0, vec.ZERO3, IA_WALL_NUDGE, diag);
     count += 1;
     placed[1] = try placedAbout(&hull_shape, vec.Z3, 0, .{ -0.5, 0, 0 }, .{ 0, 1e-5, -1e-5 }, diag);
     count += 1;
@@ -6507,7 +6532,22 @@ fn expectIaMoved(result: *const Body, diag: *Diagnostics) !void {
         errdefer std.debug.print("moved: turned {e} about x, shifted ({d}, {d}, {d})\n", .{ angle, shift[0], shift[1], shift[2] });
         var moved = (try resultMoved(result, &Affine.translate(shift).compose(&Affine.rotate(vec.X3, angle)), diag)) orelse continue;
         defer moved.deinit();
-        try oracle.expectMovedSolid(&moved, diag);
+        try expectIaRules(&moved);
+    };
+}
+
+/// `moved`, which a move made, valid and by the overlap rules sound or at the tolerance to
+/// rounding, which a move leaves to the reader (D27). Never below the feature size: that the
+/// move refuses itself (`transform.refuseMovedNear`), and a body it gave out so is find ia,
+/// whichever refusal the rules read it as since.
+fn expectIaRules(moved: *const Body) !void {
+    try test_helpers.expectValidAt(moved, .global);
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    solid_overlap.check(talloc.allocator(), moved, .{}, &diag) catch |err| {
+        try oracle.clean(err);
+        errdefer std.debug.print("a move gave out a solid the rules refuse: {f}\n", .{diag.first().?});
+        try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
     };
 }
 
@@ -6533,10 +6573,15 @@ test "Fuzz solids: a moved solid whose gaps the move grew takes the rules of a m
     var result = (try iaChain(&solids)).?;
     defer result.deinit();
     const far = Affine.translate(IA_FAR).compose(&Affine.rotate(vec.X3, IA_FAR_TURN));
-    if (try resultMoved(&result, &far, &diag)) |moved| {
+    var refusal = Diagnostics.init(talloc.allocator());
+    defer refusal.deinit();
+    if (transform.transform(talloc.allocator(), &result, &far, .{}, &refusal)) |moved| {
         var held = moved;
-        defer held.deinit();
-        try oracle.expectMovedSolid(&held, &diag);
+        held.deinit();
+        return error.TestExpectedRefusal;
+    } else |err| {
+        try testing.expectEqual(error.Degenerate, err);
+        try testing.expectEqual(diagnostics.Code.below_feature_size, refusal.first().?.code);
     }
     try expectIaMoved(&result, &diag);
     const steps = [_]oracle.Step{ .{ .other = solids[1], .op = .@"union" }, .{ .other = solids[2], .op = .difference }, .{ .other = solids[3], .op = .difference } };
@@ -8850,6 +8895,37 @@ test "Fuzz solids: a crossing beside an edge's end with no gap, nearer, farther,
         }
         errdefer std.debug.print("the wall shifted {any}\n", .{shift});
         try expectMovedAlike(&outcomes);
+    }
+}
+
+test "Fuzz solids: a solid's tip beside an edge's end with no gap, within the edge's reach and past the corner's, is refused in the end's strip whichever side of the end its foot falls, in every frame (find ih)" {
+    talloc.begin();
+    defer talloc.end();
+    // Find ih's rule at vertex–edge, where it still decides alone: the find's own crossing is
+    // since read edge to edge as well (`crossingOf`'s nearest points, clamped to the
+    // segments), which refuses it with the segment's end open (the old rule) too, so neither
+    // the find's test nor its family's shows it any more. The tip's edges all lead away from
+    // the upright edge past its end: with the end open, the union was refused with the tip's
+    // foot at the end or before it and made with it 1e-12 past
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (MOVES, 0..) |move, m| {
+        var solids = try ihSolids(vec.ZERO3, &move, &diag);
+        defer for (&solids) |*body| body.deinit();
+        var cut = try ihCut(&solids);
+        defer cut.deinit();
+        for (IH_TIP_PASTS) |past| {
+            errdefer std.debug.print("the tip {e} past the end, move {d}\n", .{ past, m });
+            const tip = vec.add(IH_CORNER, .{ IH_TIP_OFF, 0, -past });
+            var points = [4]vec.Vec3{ tip, undefined, undefined, undefined };
+            for (points[1..], IH_TIP_BACK) |*p, back| p.* = vec.add(tip, back);
+            var still = try solid_hull.hull(talloc.allocator(), tol, &points, &diag);
+            defer still.deinit();
+            var spike = try transform.transform(talloc.allocator(), &still, &move, .{}, &diag);
+            defer spike.deinit();
+            try testing.expectEqual(BooleanOutcome{ .refused = .edge_too_short }, try booleanOutcome(&cut, &spike, .@"union"));
+            try testing.expectEqual(BooleanOutcome{ .refused = .edge_too_short }, try booleanOutcome(&spike, &cut, .@"union"));
+        }
     }
 }
 
@@ -11726,15 +11802,16 @@ test "Fuzz solids: the folded merged loops check flags a bow-tie and a crossing 
 
 /// Find kh (the locus_solids session on 69e5705e, run 238183), as the solids fuzzer drew
 /// it, every plate at a zone of 1e-4 (`KH_ZONE`): ((A ∪ B) − C) ∪ E. A, the plate over
-/// `KH_A` moved `KH_A_MOVE` and nudged `KH_A_NUDGE`, its bottom 1.45e-12 under E's (the
-/// tolerance less D27's band at its size); B, over `KH_B` turned `KH_B_TURN` about x and
+/// `KH_A` moved `KH_A_MOVE` and nudged `KH_A_NUDGE`, its bottom 6e-12 under E's (the
+/// fuzzer drew 1.45e-12, one band at the largest coordinate, whose middle plane then held
+/// B's corner within the band at the plates' length, refused `at_tolerance`, find lg); B, over `KH_B` turned `KH_B_TURN` about x and
 /// nudged `KH_B_NUDGE`, its corner (2, 1.986, 3) under E's bottom by the tolerance; C, over
 /// `KH_C` turned a quarter about x, scaled `KH_C_SCALE` and nudged `KH_C_NUDGE`; E, over
 /// `KH_E` nudged `KH_E_NUDGE`, its side x = 2.0002 the tolerance from B's end.
 const KH_ZONE: f64 = 1e-4;
 const KH_A = [2]vec.Vec3{ .{ -98, 52, 3 }, .{ 52, 102, 4 } };
 const KH_A_MOVE: vec.Vec3 = .{ 0.5, 0, 0 };
-const KH_A_NUDGE: vec.Vec3 = .{ 0, 1.9999999855049283e-4, 1.9999999855049283e-4 };
+const KH_A_NUDGE: vec.Vec3 = .{ 0, 1.9999999855049283e-4, 2e-4 - 6e-12 };
 const KH_B = [2]vec.Vec3{ .{ -98, 2, 2 }, .{ 2, 52, 3 } };
 const KH_B_TURN: f64 = 0.014142253477512098;
 const KH_B_NUDGE: vec.Vec3 = .{ 0, 1e-4, 1e-4 };
@@ -11742,11 +11819,11 @@ const KH_C = [2]vec.Vec3{ .{ 2, -48, 2 }, .{ 52, 52, 3 } };
 const KH_C_SCALE: vec.Vec3 = .{ 2, 0.5, 2 };
 const KH_C_NUDGE: vec.Vec3 = .{ -2e-4, 2e-4, 1e-4 };
 const KH_E = [2]vec.Vec3{ .{ 2, -98, 3 }, .{ 52, 102, 4 } };
-const KH_E_NUDGE: vec.Vec3 = .{ 1.9999999855049283e-4, 5e-5, 2e-4 };
-/// The family's z nudges of A (its bottom against E's at 3.0002): the find's, 1.45e-12
+const KH_E_NUDGE: vec.Vec3 = .{ 2e-4 - 6e-12, 5e-5, 2e-4 };
+/// The family's z nudges of A (its bottom against E's at 3.0002): the find's, 6e-12
 /// under; 1e-11, 1e-9 and 1e-6 under (one plane to rounding, `canonical.largestBand`
-/// 1.4e-6); 1.45e-12 over; E's exactly; and null, no A at all ((B − C) ∪ E).
-const KH_A_LIFTS = [_]?f64{ KH_A_NUDGE[2], 2e-4 - 1e-11, 2e-4 - 1e-9, 2e-4 - 1e-6, 2e-4 + 1.45e-12, 2e-4, null };
+/// 1.4e-6); 6e-12 over; E's exactly; and null, no A at all ((B − C) ∪ E).
+const KH_A_LIFTS = [_]?f64{ KH_A_NUDGE[2], 2e-4 - 1e-11, 2e-4 - 1e-9, 2e-4 - 1e-6, 2e-4 + 6e-12, 2e-4, null };
 /// `KH_A_LIFTS`' union in place, either way round: made where the bottoms are one plane to
 /// rounding but not exactly (their middle plane, which holds B's corner clearly within
 /// the tolerance), refused `at_tolerance` where the group's plane is E's exactly (the
@@ -14091,7 +14168,13 @@ fn lbCheckFrame(turn: f64, mirrored: bool) Affine {
 
 test "Fuzz solids: a union's edge the minimum feature size long to within a few bands is refused by design or made, never the boolean's fault, alike turned and mirrored (find lb's check)" {
     // The merge of the edge's cluster is refused, so simplification left it, and the
-    // checker read it at the tolerance at the body's extent: `NotValid` on 13ca768f
+    // checker read it at the tolerance at the body's extent: `NotValid` on 13ca768f. The
+    // paves refuse such an edge first now, reading it at the checker's own size (find lg):
+    // this holds the two sizes together, and fails with the paves' back at the largest
+    // coordinate, but no longer asks `simplify.recordSlivers`' rule for the edges
+    // simplification leaves. The next test does. Nothing else found reaches that rule
+    // through a whole boolean: not this scene nudged at random nor a corner cut by near
+    // planes (36,000 and 107,000 booleans), nor 8 minutes of the solids fuzzer
     talloc.begin();
     defer talloc.end();
     var failed: usize = 0;

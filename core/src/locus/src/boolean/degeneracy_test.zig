@@ -25,6 +25,7 @@ const decompose = @import("../construct/decompose.zig");
 const check = @import("../topology/check.zig");
 const pipeline = @import("pipeline.zig");
 const point_in_body = @import("../query/point_in_body.zig");
+const raycast = @import("../query/raycast.zig");
 const FaceIndex = @import("../query/index.zig").FaceIndex;
 const trim = @import("trim.zig");
 const helpers = @import("pipeline_test.zig");
@@ -420,7 +421,12 @@ const SLOPE_BOX = [2]Vec3{ .{ 2, 3, 2 }, .{ 3, 4, 4 } };
 const SLOPE_BOX_MOVE: Vec3 = .{ -1, 1, 0 };
 const SLOPE_PLATE = [2]Vec3{ .{ -98, -48, 2 }, .{ 2, 102, 3 } };
 const SLOPE_PLATE_SCALE: Vec3 = .{ 1, 2, 2 };
-const SLOPE_PLATE_NUDGE: Vec3 = .{ 1.9999999710098565e-4, 5e-5, -1e-15 };
+/// The plate's nudge: its side 4e-12 inside the intersection tolerance of the box's, past
+/// D27's band there (3.2e-12 at the plate's far corner, 226 from the origin). The fuzzer drew
+/// it 2.9e-12 inside, one band at the largest coordinate (204), which a turn moved that band
+/// across: refused `at_tolerance` since bands are read at lengths (find lg), before the hull
+/// these tests are about.
+const SLOPE_PLATE_NUDGE: Vec3 = .{ 1.99999996e-4, 5e-5, -1e-15 };
 const SLOPE_HULL = [_]Vec3{ .{ 2, 1, 1 }, .{ 1, 3, 0 }, .{ 1, 3, 4 }, .{ 0, 4, 1 }, .{ 1, 4, 0 }, .{ 4, 2, 3 }, .{ 0, 2, 4 } };
 const SLOPE_HULL_AXIS: Vec3 = .{ 0, 1, 0 };
 const SLOPE_HULL_SCALE: Vec3 = .{ 2, 0.5, 2 };
@@ -3764,8 +3770,10 @@ test "degeneracy: a plate's top 0.8° off a box's top, its edge the tolerance un
     // up to 2e-4, more than the zone. A ray up from the pocket met the plate's top first
     // there, leaving, and the point read inside the difference, which the membership
     // oracle found. Two meetings within the faces' reach of each other are one place,
-    // whose order says nothing: another ray decides
-    var plate = try helpers.fuzzPlaced(Tolerance.fromZone(1e-4), .{ 100, 100, 4 }, .{ 2, 2, 0 }, vec.X3, 0.014142253476507214, .{ 0, 0, 0 }, .{ 2.0000000144976702e-4, -2.0000000144976702e-4, 2.0000000144976702e-4 });
+    // whose order says nothing: another ray decides. The plate's nudge in z is 2.6e-12 past
+    // the fuzzer's: there the edge lay 1.5e-12 inside the tolerance, past D27's band at the
+    // largest coordinate (102) and within it at the plate's length (144, find lg)
+    var plate = try helpers.fuzzPlaced(Tolerance.fromZone(1e-4), .{ 100, 100, 4 }, .{ 2, 2, 0 }, vec.X3, 0.014142253476507214, .{ 0, 0, 0 }, .{ 2.0000000144976702e-4, -2.0000000144976702e-4, 2.00000004e-4 });
     defer plate.deinit();
     var cutter = try helpers.fuzzPlaced(tol, .{ 3, 3, 2 }, .{ 0, 1, 1 }, vec.X3, 1.5707963267948966, .{ 0, -0.5, 0 }, .{ 2.0000000005684343e-4, 0, 1.999999999431566e-4 });
     defer cutter.deinit();
@@ -3784,6 +3792,27 @@ test "degeneracy: a plate's top 0.8° off a box's top, its edge the tolerance un
     for ([_]Vec3{ .{ 3.5, 2.2, 3 }, .{ 2.5, 2.4, 4.0035 } }) |p| {
         errdefer std.debug.print("at ({d}, {d}, {d})\n", .{ p[0], p[1], p[2] });
         try testing.expectEqual(point_in_body.Place.inside, try point_in_body.classify(talloc.allocator(), &pocketed, &index, p, .{}, &diag));
+    }
+    // The rule itself (`raycast.onePlace`): the ray's meetings with the plate's top and the
+    // roof, more than the zone apart, are one place where they are within the faces' reach,
+    // either side of the planes' line, and two where they are not. The points above no longer
+    // show it: since 2026-11-21 a meeting between an edge and the planes' line is at the edge
+    // (`in_face.inSliver`), which passes over the ray up from the pocket first, and with this
+    // rule cut back to the zone every point is read alike (120,000 about the band, over 400
+    // plates and cutters). It decides a segment's crossings past a lifted edge ("points clear
+    // of a slab by its lifted edge", below)
+    for ([_]struct { y: f64, one: bool }{ .{ .y = 1.9746873372535072, .one = true }, .{ .y = 1.996, .one = true }, .{ .y = 2.05, .one = false } }) |case| {
+        errdefer std.debug.print("up at y = {d}\n", .{case.y});
+        const from: Vec3 = .{ 2.5, case.y, 3.9 };
+        var found: std.ArrayList(raycast.Candidate) = .empty;
+        defer found.deinit(talloc.allocator());
+        try raycast.candidates(talloc.allocator(), &pocketed, &index, from, vec.Z3, 0, 0.2, &found, &diag);
+        try testing.expectEqual(2, found.items.len);
+        const near: usize = if (found.items[0].t <= found.items[1].t) 0 else 1;
+        const first = found.items[near];
+        const other = found.items[1 - near];
+        try testing.expect(other.t - first.t > pocketed.tol.zone);
+        try testing.expectEqual(case.one, try raycast.onePlace(&pocketed, from, vec.Z3, first, other, &diag));
     }
 }
 
@@ -4534,7 +4563,6 @@ test "degeneracy: points clear of a slab by its lifted edge are inside or outsid
     // solid's boundary nowhere: points 2 to 3 tolerances outside were inside, in place
     // too). A segment from each point outside to a point well inside goes in once
     const in_face = @import("../query/in_face.zig");
-    const raycast = @import("../query/raycast.zig");
     const x = LIP_TOLERANCE.xsect;
     for ([_]f64{ LIP_OVER, LIP_UNDER }) |lip| for ([_]bool{ false, true }) |mirrored| {
         var slab = try lippedSlabAt(lip, mirrored);
