@@ -1633,7 +1633,8 @@ with the given pcurves in the face's UV box by map overlay (BKOS §2.3–2.4): s
 intersections and at every vertex within the zone of an edge, then split the pieces again
 until a pass splits nothing (a split at a vertex moves an edge's piece within the zone,
 which near a tangency moves its crossings by up to `√(2·r·zone)`; the nightly fuzzer
-2026-11-10), splice the half-edges into the cyclic order around each vertex with
+2026-11-10; what makes the map planar is below), splice the half-edges into the cyclic
+order around each vertex with
 `orient2d`, collect cycles, classify each by its leftmost-lowest vertex, link holes to
 containers, label the resulting regions. The output is new loops and faces on the same
 surface sharing edges exactly where the input curves lay. It is the only place faces are
@@ -1643,6 +1644,13 @@ split, and it serves:
 - 3D booleans (intersection curves imprinted on both faces),
 - plane sections (the plane's trace imprinted, then the section faces built; S p.187–192),
 - projection (silhouette and boundary edges imprinted on a plane; S p.192–194).
+
+**What makes the map planar** (`cutAll`; the overlay's audit of 2026-12-25). A pass runs
+in one order: the crossings of every pair, their welding, the smooth vertices beside
+them giving way, and only then, no vertex moving any more, one loop that cuts each edge
+at every vertex on it (`cutAt`, the one owner of cuts: an edge's end on another edge, a
+crossing's vertex and a vertex another pair made are one question). The passes end once
+one changes nothing.
 
 As built for plane sections (`boolean/section.zig`, KupCAD's `slice`, 2026-11-12, its outline
 closed by construction since find lk, 2026-12-24). The section is the solid just above the
@@ -2011,10 +2019,12 @@ another circle, a plain vertex there where the other circle was split there and 
 where it was split elsewhere (find jq, the reordered-inputs oracle).
 
 A smooth vertex cuts every arc of its own circle through it (`cutAt`, `smooth_circles`),
-and nothing else (a cut made at one that gives way to a crossing in the same pass moves
-with it to the vertex it went to, `yieldSmooth`: left at the gone vertex, a copy of a
-circle touched at a seam of both circles ended 2.2e-16 off the touch, a face labelled 0
-for 2, find jv, a session on 385173b3): there it is a vertex of that circle, which all of the circle's arcs end
+and nothing else (a pass cuts only once every smooth vertex beside its crossings has given
+way, `yieldSmooth`, each cut where its vertex then stands. Cut before, a copy of a circle
+touched at a seam of both circles ended at the gone vertex, 2.2e-16 off the touch, a face
+labelled 0 for 2, find jv; and two cuts of one arc kept the order they had before one
+moved past the other, its pieces run back over each other, find lt, 2026-12-25): there it is a vertex of that circle,
+which all of the circle's arcs end
 at, as two overlapping curves are split at each other's ends (CGAL's overlap, OCCT's
 common block). So every input's and every copy's arcs of one circle share its vertices,
 and no arc is joined while the passes cut. Once the cuts have settled, the map's smooth

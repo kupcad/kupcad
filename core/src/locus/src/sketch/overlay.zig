@@ -5,8 +5,9 @@
 //!
 //! The steps (BKOS §2.3, with the degeneracies the book leaves out handled first):
 //! endpoints and intersection points are welded within the zone as sets, each at the
-//! centre of its smallest circle, so coincident vertices across inputs are one vertex whatever their order; edges are split at every vertex on them, collinear
-//! overlaps included, and sub-edges between one vertex pair on one curve become one edge
+//! centre of its smallest circle, so coincident vertices across inputs are one vertex
+//! whatever their order; edges are split at every vertex on them, collinear overlaps
+//! included, and sub-edges between one vertex pair on one curve become one edge
 //! carrying every input's contribution; the half-edges about each vertex are ordered by
 //! their tangent's angle, tangent arcs by curvature; cycles are walked with the face to
 //! the left and told outer from hole by their signed area (exact for lines and arcs, so a
@@ -909,8 +910,9 @@ pub const Overlay = struct {
     /// crossings the same: welded onto the pair the broad phase met first, by the boxes'
     /// least x, which a mirror reverses, the triangle of find ic moved 0.5 zones off the
     /// circle had 16 vertices one way and 18 the other (the audit of 2026-12-07, W5).
-    fn weldCrossings(self: *Overlay, crossings: []const Meeting, cuts: *std.ArrayList(Cut)) Error!void {
-        if (crossings.len == 0) return;
+    /// Nothing is cut here, a smooth vertex still moving. Whether any did (`yieldSmooth`).
+    fn weldCrossings(self: *Overlay, crossings: []const Meeting) Error!bool {
+        if (crossings.len == 0) return false;
         const allocator = self.allocator;
         if (self.allPlain()) {
             // Every vertex is one a crossing may take, so the places are the vertices, as
@@ -924,11 +926,7 @@ pub const Overlay = struct {
             const of = self.scratch_of.items;
             try weldError(self.welder.weld(allocator, all, fixed, self.source_size, of, &self.points));
             try self.joints.appendNTimes(allocator, .plain, self.points.items.len - fixed);
-            for (crossings, of[fixed..]) |c, v| {
-                try self.cutAt(c.i, v, cuts);
-                try self.cutAt(c.j, v, cuts);
-            }
-            return;
+            return false;
         }
         // The vertices a crossing may take: every one but the smooth and the gone
         work.add(.overlay_smooth, self.joints.items.len);
@@ -955,17 +953,14 @@ pub const Overlay = struct {
         try self.scratch_vertex.resize(allocator, places.items.len);
         const vertex_of = self.scratch_vertex.items;
         for (vertex_of, 0..) |*v, k| v.* = if (k < fixed) fixed_of.items[k] else NO_VERTEX;
-        try self.yieldSmooth(places.items, of[fixed..], vertex_of, cuts);
+        const yielded = try self.yieldSmooth(places.items, of[fixed..], vertex_of);
         for (vertex_of[fixed..], places.items[fixed..]) |*v, q| {
             if (v.* != NO_VERTEX) continue;
             v.* = @intCast(self.points.items.len);
             try self.points.append(allocator, q);
             try self.joints.append(allocator, .plain);
         }
-        for (crossings, of[fixed..]) |c, k| {
-            try self.cutAt(c.i, vertex_of[k], cuts);
-            try self.cutAt(c.j, vertex_of[k], cuts);
-        }
+        return yielded;
     }
 
     /// The smooth vertices within the zone of a place the pass's crossings took (`taken`,
@@ -979,10 +974,14 @@ pub const Overlay = struct {
     /// again once the cuts have settled (`mergeSmooth`), the map the same as where it gave
     /// way. The given edges are
     /// moved off the gone ones at the end, in one walk: a vertex they move onto is never
-    /// one that goes.
-    fn yieldSmooth(self: *Overlay, places: []const Vec3, taken: []const u32, vertex_of: []u32, cuts: *std.ArrayList(Cut)) Error!void {
+    /// one that goes. Whether any gave way: a cut is decided only once they all have, where
+    /// each vertex then stands (`cutPass`). Recorded before, it kept its parameter as its
+    /// vertex moved: two cuts on one arc 0.05 rad apart in its order, and the other way round
+    /// where they stood, ran its pieces back over each other (find lt); and a cut recorded at
+    /// a vertex that then went had to be moved after it (find jv).
+    fn yieldSmooth(self: *Overlay, places: []const Vec3, taken: []const u32, vertex_of: []u32) Error!bool {
         const smooth = try self.smoothVertices();
-        if (smooth.len == 0) return;
+        if (smooth.len == 0) return false;
         const allocator = self.allocator;
         work.add(.overlay_smooth, smooth.len + taken.len + places.len);
         // The places taken, each once in the order first taken, then by x (a stable sort)
@@ -1009,10 +1008,12 @@ pub const Overlay = struct {
                 if (self.joints.items[v] == .smooth) try circle_of.put(allocator, v, arc);
             }
         }
+        var yielded = false;
         for (smooth) |v| {
             const arc = circle_of.get(v) orelse continue;
             const place = try self.nearestOnCircle(places, used.items, self.points.items[v], arc);
             if (place == NO_VERTEX) continue;
+            yielded = true;
             if (vertex_of[place] == NO_VERTEX) {
                 vertex_of[place] = v;
                 self.points.items[v] = places[place];
@@ -1024,20 +1025,13 @@ pub const Overlay = struct {
             self.gone += 1;
         }
         self.keepSmooth();
-        if (moved.count() == 0) return;
+        if (moved.count() == 0) return yielded;
         work.add(.overlay_smooth, self.given.items.len);
         for (self.given.items) |*g| {
             if (self.joints.items[g.a] == .gone) g.a = moved.get(g.a) orelse g.a;
             if (self.joints.items[g.b] == .gone) g.b = moved.get(g.b) orelse g.b;
         }
-        // The pass's cuts already made at a smooth vertex that went, onto the vertex it
-        // went to: a smooth vertex cuts the arcs of its own circle (`cutAt`), so this pass
-        // may have cut there before it gave way (find jv: two circles touching at a seam
-        // of each, the one seam taking the touch and the other gone, the other circle's
-        // copy cut at the gone one 2.2e-16 off the touch and its pieces left ending there)
-        for (cuts.items) |*c| {
-            if (self.joints.items[c.vertex] == .gone) c.vertex = moved.get(c.vertex) orelse c.vertex;
-        }
+        return yielded;
     }
 
     /// The smooth vertices by index (`smooth`); under the reference scan
@@ -1646,7 +1640,9 @@ pub const Overlay = struct {
         try out.append(allocator, edge);
     }
 
-    /// One pass of `cutAll` over the given edges; how many cuts it made.
+    /// One pass of `cutAll` over the given edges: their crossings found and welded, the
+    /// smooth vertices beside them given way, and only then, no vertex moving any more, each
+    /// edge cut at the vertices on it. How much it changed: none, and the map has settled.
     fn cutPass(self: *Overlay) Error!usize {
         const allocator = self.allocator;
         work.add(.overlay_passes, 1);
@@ -1732,18 +1728,18 @@ pub const Overlay = struct {
             }
             var pairs = try boxPairs(allocator, order_by_x, boxes, lo, hi, reach);
             defer pairs.deinit(allocator);
-            for (pairs.items) |pair| try self.cutPair(order_by_x[pair[0]], order_by_x[pair[1]], &cuts, &crossings);
+            for (pairs.items) |pair| try self.cutPair(order_by_x[pair[0]], order_by_x[pair[1]], &crossings);
         } else {
             for (order_by_x, 0..) |i, k| {
                 for (order_by_x[k + 1 ..]) |j| {
                     work.add(.overlay_pairs, 1);
                     if (!scan.scanning() and boxes[j].min[0] > boxes[i].max[0] + reach) break;
                     if (!scan.scanning() and (boxes[j].min[1] > boxes[i].max[1] + reach or boxes[j].max[1] < boxes[i].min[1] - reach)) continue;
-                    try self.cutPair(i, j, &cuts, &crossings);
+                    try self.cutPair(i, j, &crossings);
                 }
             }
         }
-        try self.weldCrossings(crossings.items, &cuts);
+        const yielded = try self.weldCrossings(crossings.items);
         // Every vertex within the zone of a given edge is a cut on it, whichever pair
         // made the vertex: a crossing computed from one of two coincident edges and not
         // from the other (a tangency, its discriminant a rounding either side of zero
@@ -1829,7 +1825,8 @@ pub const Overlay = struct {
             if (e.contributions == 0) e.first_contribution = @intCast(i);
             e.contributions += 1;
         }
-        return cuts.items.len;
+        // The edges' boxes were read before a smooth vertex moved: asked again after one
+        return cuts.items.len + @intFromBool(yielded);
     }
 
     /// The pairs `(k, l)`, `k < l`, of positions in `by_min_x` (edges by their box's least x)
@@ -1967,10 +1964,10 @@ pub const Overlay = struct {
         return box;
     }
 
-    /// Where two given edges meet: crossings, a vertex of one on the other, the overlap
-    /// of collinear or cocircular pieces; each becomes a cut on the edges it lies inside,
-    /// a crossing once the pass's are welded (`weldCrossings`).
-    fn cutPair(self: *Overlay, i: u32, j: u32, cuts: *std.ArrayList(Cut), crossings: *std.ArrayList(Meeting)) Error!void {
+    /// Where two given edges cross, for the pass's to be welded (`weldCrossings`). A vertex of
+    /// one on the other, and so the overlap of collinear or cocircular pieces, is cut with
+    /// every other vertex near an edge (`cutAt`).
+    fn cutPair(self: *Overlay, i: u32, j: u32, crossings: *std.ArrayList(Meeting)) Error!void {
         const gi = self.given.items[i];
         const gj = self.given.items[j];
         var candidates: [4]Vec2 = undefined;
@@ -1986,9 +1983,6 @@ pub const Overlay = struct {
             if (try self.sameMeeting(gi, gj, p)) continue;
             try crossings.append(self.allocator, .{ .i = i, .j = j, .p = p });
         }
-        // Each end of one on the other: a T-junction, or the end of an overlap
-        for ([_]u32{ gj.a, gj.b }) |v| try self.cutAt(i, v, cuts);
-        for ([_]u32{ gi.a, gi.b }) |v| try self.cutAt(j, v, cuts);
     }
 
     /// Whether `p`, where given edges `gi` and `gj` meet, is the meeting at a vertex of
