@@ -1629,7 +1629,7 @@ flowchart LR
   T["a curve's turns, each by its own height (turnSide)"] --> E
   E --> M["patch: a mark for each crossing, a start or an end by the coedge (loopMarks)"]
   G --> M
-  C["a sphere's highest and lowest points, a ring's highest and lowest circles (sphereSides, tubeSides)"] --> M
+  C["a sphere's and a torus's own highest and lowest points (crownSides)"] --> M
   M --> P["the pieces: the chain from the starts to the ends (crossing)"]
   P --> O["overlay: the faces wound once"]
 ```
@@ -1667,15 +1667,15 @@ flowchart LR
   the far crossing a second one. A turn at the zone to rounding is refused `at_tolerance`, but
   where it decides nothing, or a vertex as high to rounding was decided (find le).
 - **A patch's stations** are its strands'. A height over a plane is linear along the rulings of a
-  plane, a cylinder and a cone and turns only on their boundary. A sphere has a highest and a
-  lowest point of its own, stations where the patch holds them, a corner there being the point
-  (`sphereSides`); beside a seam or a pole a face holds what is within the zone of it (`holding`),
-  for between two faces' own ends rounding leaves a gap. A torus cut along its axis has two circles,
-  stations of a patch that goes whole round the axis (`tubeSides`); of a part turned the end arcs
-  have them for turns. Whether each of the two circles the plane cuts from such a ring is in it
-  where no strand crosses it is read from the order of its rims and those two circles round the
-  tube (`tubeWhole`), a pole a rim of no radius; a ring with a hole in it has no such order and is
-  refused, `not_implemented`.
+  plane, a cylinder and a cone and turns only on their boundary. A sphere and a
+  torus have a highest and a lowest point of their own, stations where the patch holds them, a
+  corner there being the point (`crownSides`): a torus's on the half plane of its axis it leans over
+  the plane to, a level one's any point of two circles, which a part turned's end arcs have for
+  turns. Beside a seam or a pole a face holds what is within the zone of it (`holding`), for
+  between two faces' own ends rounding leaves a gap. Whether each of the two circles the plane cuts
+  from a ring whole round its axis is in it where no strand crosses it is read from the order round
+  the tube of its rims and the circles it is highest and lowest on (`tubeWhole`), a pole a rim of
+  no radius; a ring with a hole in it has no such order and is refused, `not_implemented`.
   No station over the plane: no section. None under it: its edges in the
   plane, each run as its coedge runs, the face and so the material on its left; two faces
   rising from one edge run it opposite ways and cancel (a groove's floor). No slope is read, so
@@ -1766,8 +1766,7 @@ cylinder lying in the plane within the zone over its length and crossing it past
 one end only, its two lines with a start and no end each (`unbalanced`; the audit of 2026-12-06,
 C2), both `below_feature_size`; a trace that is an ellipse, which has no sketch edge, naming
 the face. A trace is asked for only of a patch that crosses the plane, so a cone touching it
-across its axis is none to refuse; a torus's is asked first, its highest points known only along
-its axis. The traces come in closed form from
+across its axis is none to refuse. The traces come in closed form from
 `surface_surface.planeSurface` (a cylinder in a
 circle, two lines or an ellipse, a cone along its axis, a sphere and a torus along its axis in
 circles, a torus's inner one however small, C10), which says what is parallel at the face's

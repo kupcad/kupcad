@@ -152,8 +152,8 @@ pub fn slice(allocator: std.mem.Allocator, body: *const Body, height: f64, optio
 /// Where a vertex lies against the plane, decided once (`Section.sideOf`).
 const Side = enum { below, on, above };
 
-/// Whether some station of a face or an edge (a vertex of it, a turn of an edge, a sphere's own
-/// highest or lowest point, a torus's highest or lowest circle) lies under the plane beyond the
+/// Whether some station of a face or an edge (a vertex of it, a turn of an edge, a sphere's or
+/// a torus's own highest or lowest point) lies under the plane beyond the
 /// zone, and some over it.
 const Sides = struct {
     below: bool = false,
@@ -596,8 +596,8 @@ const Section = struct {
     /// under it and its front and a hole's floor on it, has no piece (find it).
     ///
     /// Its box only prunes, `PRUNE_ZONES` from the plane. Its trace is asked for only where it
-    /// crosses, but on a surface whose extremes the bounds do not tell (`planeSurface` refuses
-    /// it): a cone across the plane, only touching it, has no trace to refuse.
+    /// crosses, but on a free-form surface, whose extremes nothing here tells (`planeSurface`
+    /// refuses it): a cone across the plane, only touching it, has no trace to refuse.
     fn face(self: *Section, f: types.FaceIndex) Error!void {
         const body = self.body;
         var box = geometry.Box3.empty;
@@ -615,12 +615,9 @@ const Section = struct {
         var traced: ?surface_surface.Trace = null;
         switch (surface) {
             .plane => try self.steepEnough(f, sides),
-            .sphere => |sphere| try self.sphereSides(sphere, &sides),
+            .sphere => |sphere| try self.crownSides(sphere.frame, 0, sphere.r, &sides),
+            .torus => |torus| try self.crownSides(torus.frame, torus.major, torus.minor, &sides),
             .cylinder, .cone => {},
-            .torus => |torus| {
-                traced = surface_surface.planeSurface(self.plane, surface, region, self.tol, self.diag) catch |e| return self.refused(e, f);
-                try self.tubeSides(torus, &sides);
-            },
             .extrusion, .revolution, .nurbs => traced = surface_surface.planeSurface(self.plane, surface, region, self.tol, self.diag) catch |e| return self.refused(e, f),
         }
         if (!sides.above) return;
@@ -655,24 +652,39 @@ const Section = struct {
         return sides;
     }
 
-    /// Adds a sphere's highest and lowest points to its patch's sides, where the patch
-    /// holds them. A sphere is the one surface of a section whose height turns at points inside
-    /// a patch: along a plane, a cylinder or a cone it is linear on each ruling and turns only
-    /// on the boundary, and a torus's cut along its axis on two circles (`tubeSides`). Asked only
-    /// where the boundary leaves it open, and on the boundary the strand there has the
-    /// point's own turn or corner.
-    fn sphereSides(self: *Section, sphere: surfaces.Sphere, sides: *Sides) Error!void {
-        const origin = sphere.frame.origin;
-        // The two points are the crowns of a circle of the sphere's standing on the plane
-        const scale = self.crownScale(.{ .circle = curves.Circle.inPlane(origin, vec.X3, sphere.r) });
+    /// Adds the highest and lowest points of a torus to its patch's sides, where the patch holds
+    /// them, `major` and `minor` its radii about its axis `frame.z` and of its tube; a sphere is the
+    /// one whose tube is centred on the axis (`major` 0). They are the only heights that turn inside
+    /// a patch: along a plane, a cylinder or a cone the height is linear on each ruling and turns
+    /// only on the boundary. Asked only where the boundary leaves it open, and on the boundary the
+    /// strand there has the point's own turn or corner.
+    ///
+    /// They stand `minor` over and under the tube's centre, on the half plane of the axis the
+    /// surface leans over the plane to and the one it leans from, where that centre is `major` times
+    /// the lean over or under the axis's. Of a level torus every point of two circles is as high:
+    /// one is read, and where a part turned about the axis has it not, its end arcs have others.
+    /// Read at the axis, the crown of a ring leaning within the zone was a touch where one side of it
+    /// stood 1.35 zones over the plane, and its trace had to be asked for first, to refuse a
+    /// ring that leans past it, crossing the plane or not.
+    fn crownSides(self: *Section, frame: geometry.Frame, major: f64, minor: f64, sides: *Sides) Error!void {
+        const n = self.plane.n;
+        // Across the axis by its frame: `n` less its part along the axis is, of an axis along `n` to
+        // rounding, a rounding any way, along the axis too
+        const off = vec.add(vec.scale(frame.x, vec.dot(n, frame.x)), vec.scale(frame.y, vec.dot(n, frame.y)));
+        const lean = vec.length(off);
+        const to = if (lean > 0) vec.scale(off, 1 / lean) else frame.x;
+        // How far from the axis they are; past it is no point of a lens, whose tube is centred there
+        if (major + minor * lean < 0) return;
+        // The points are the crowns of a circle about the centre through or round them
+        const scale = self.crownScale(.{ .circle = curves.Circle.inPlane(frame.origin, frame.z, @abs(major) + minor) });
         for ([_]f64{ 1, -1 }) |way| {
             if (if (way > 0) sides.above else sides.below) continue;
-            const height = self.plane.height(origin) + way * sphere.r;
+            const height = self.plane.height(frame.origin) + way * (major * lean + minor);
             if (way * height <= 0) continue;
-            const p = vec.addScaled(origin, self.plane.n, way * sphere.r);
+            const p = vec.addScaled(vec.addScaled(frame.origin, to, way * major), n, way * minor);
             if (try self.onBounds(p)) continue;
             const inside = try self.holding(p) orelse continue;
-            sides.add(try self.sideAt(height, scale, .of(.face, @backingInt(inside)), "a sphere's highest or lowest point the zone from the slicing plane to within rounding: a touch or a crossing, either could be computed"));
+            sides.add(try self.sideAt(height, scale, .of(.face, @backingInt(inside)), "a sphere's or a torus's highest or lowest point the zone from the slicing plane to within rounding: a touch or a crossing, either could be computed"));
         }
     }
 
@@ -689,7 +701,7 @@ const Section = struct {
         return null;
     }
 
-    /// Whether point `p` of a sphere is a point of the patch's bounds.
+    /// Whether point `p` of a sphere or a torus is a point of the patch's bounds.
     fn onBounds(self: *Section, p: Vec3) Error!bool {
         for (self.bounds.items) |b| {
             const s = try self.strandOf(b.strand);
@@ -724,21 +736,6 @@ const Section = struct {
             if (v + turns * TWO_PI <= box.max[1] + slack) return true;
         }
         return false;
-    }
-
-    /// Adds a torus's highest and lowest circles, cut along its axis, to its patch's sides, where
-    /// the patch goes whole round the axis and holds them: once, at the axis, whichever way the
-    /// torus leans within the zone, not at each seam's own height. Of a part turned about the axis
-    /// the end arcs have the crowns for turns.
-    fn tubeSides(self: *Section, torus: surfaces.Torus, sides: *Sides) Error!void {
-        if (self.roundOf(.{ .torus = torus }) != null) return;
-        const up = std.math.sign(vec.dot(self.plane.n, torus.frame.z));
-        const scale = self.crownScale(.{ .circle = curves.Circle.inPlane(torus.frame.origin, torus.frame.z, torus.major + torus.minor) });
-        for ([_]f64{ 1, -1 }) |way| {
-            if (if (way > 0) sides.above else sides.below) continue;
-            if (!try self.crownInside(torus, way * up)) continue;
-            sides.add(try self.sideAt(self.plane.height(torus.frame.origin) + way * torus.minor, scale, .of(.face, @backingInt(self.faces.items[0])), "a torus's highest or lowest circle the zone from the slicing plane to within rounding: a touch or a crossing, either could be computed"));
-        }
     }
 
     /// Whether the patch holds the torus's crown circle at `way` along its axis, no rim there.
@@ -856,8 +853,7 @@ const Section = struct {
     /// The side of the plane a point `height` over it lies on, its height rounded at
     /// `scale`: on it within the zone, D27's band about the zone refused (`at_tolerance`,
     /// naming `entity` with `label`), else below or above: a vertex's (`sideOf`), a
-    /// sphere's highest or lowest point's (`sphereSides`) and a torus's circle's (`tubeSides`); a
-    /// curve's turn is read by the same comparison, its band asked only where it decides
+    /// sphere's or a torus's highest or lowest point's (`crownSides`); a curve's turn is read by the same comparison, its band asked only where it decides
     /// (`turnSide`).
     fn sideAt(self: *Section, height: f64, scale: f64, entity: diagnostics.EntityRef, label: []const u8) Error!Side {
         return switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(height), self.tol.zone, scale)})) {

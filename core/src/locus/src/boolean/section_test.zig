@@ -2774,7 +2774,7 @@ test "slice: a crown the zone from the plane to rounding is refused, and past th
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const r = 300;
-    // Its poles off its highest point, which is then the sphere's own (`Section.sphereSides`)
+    // Its poles off its highest point, which is then the sphere's own (`Section.crownSides`)
     var poled = try primitives.sphere(talloc.allocator(), tol, r, &diag);
     defer poled.deinit();
     var ball = try turned(&poled, Affine.rotate(vec.X3, 1));
@@ -3747,3 +3747,138 @@ test "slice: a ring's short sector, leaning as far as the zone lets it, is cut o
         };
     }
 }
+
+/// The solids turned from a disc, or what of it is on one side of the axis: how far its centre is
+/// off the axis, its radius, and how much of a turn they are; how they are tipped from upright,
+/// within the zone or by any angle; and how far past their highest point the plane is, in zones.
+const TOP_RINGS = [_][3]f64{ .{ 5, 1, 2 * PI }, .{ 5, 1, 4.65 }, .{ 0.5, 1, 2 * PI }, .{ -0.5, 1, 2 * PI }, .{ 57, 11, 2 * PI } };
+const TOP_TIPS = [_]f64{ 1e-6, 1e-5, 0.02, 0.3, 1, PI / 2.0, 2.5 };
+
+test "slice: a ring, an apple or a lens the plane touches or passes within the zone of has no section, whichever way it is tipped, in every frame (the review of 2026-12-25)" {
+    // Its highest point was known only along its axis, and tipped past that it was refused
+    // `not_implemented`, for its trace, by a plane a zone and a half over it (the probes' `ring 90 8`)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (TOP_RINGS) |ring| {
+        const major, const minor, const turn = ring;
+        var solid = try topRing(major, minor, turn, &diag);
+        defer solid.deinit();
+        for (TOP_TIPS) |tip| for (TOUCH_PLANES) |past| for (0..8) |k| {
+            errdefer std.debug.print("radii {d} and {d}, turned {d}, tipped {d}, {d} zones past, frame {d}\n", .{ major, minor, turn, tip, past, k });
+            // The middle of the turn is what is tipped up
+            const upright = Affine.rotate(vec.Z3, (PI - turn) / 2).compose(&Affine.rotate(vec.X3, PI / 2.0));
+            var stand = placement(k % 4, k >= 4, LK_MOVES[k / 6]).compose(&Affine.rotate(vec.X3, tip)).compose(&upright);
+            // Its highest point: the tube's own, or of a lens tipped too little for that a pole
+            const lean = @sin(tip);
+            const top = if (major + minor * lean >= 0) major * lean + minor else @sqrt((minor - major) * (minor + major)) * @abs(@cos(tip));
+            const under = k % 2 == 1;
+            if (under) stand = Affine.mirror(vec.Z3).compose(&stand);
+            const z = top + past * tol.zone;
+            var moved = try turned(&solid, stand);
+            defer moved.deinit();
+            try expectSection(&moved, if (under) -z else z, 0, 0);
+        };
+    }
+}
+
+/// What of the disc of radius `minor` about `major` is on the side x > 0, turned about y by `turn`.
+fn topRing(major: f64, minor: f64, turn: f64, diag: *Diagnostics) !Body {
+    const arc: primitives.OutlineArc = .{ .c = .{ major, 0 }, .r = minor, .ccw = true };
+    const far = Vec2{ major + minor, 0 };
+    const whole = [_]primitives.OutlineEdge{ .{ .a = far, .b = .{ major - minor, 0 }, .arc = arc }, .{ .a = .{ major - minor, 0 }, .b = far, .arc = arc } };
+    const end = if (major < minor) @sqrt((minor - major) * (minor + major)) else 0;
+    const part = [_]primitives.OutlineEdge{ .{ .a = .{ 0, -end }, .b = far, .arc = arc }, .{ .a = far, .b = .{ 0, end }, .arc = arc }, .{ .a = .{ 0, end }, .b = .{ 0, -end } } };
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{if (major < minor) &part else &whole}, diag);
+    defer sheet.deinit();
+    return sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, turn, .{}, diag);
+}
+
+/// How far the rings lean, in zones over the box of a face, half of the ring, past one of which
+/// no plane cuts them along their axis, and how far under their highest point they are sliced, in zones.
+const TOP_LEANS = [_]f64{ 0.3, 0.7, 0.95 };
+const TOP_UNDER = [_]f64{ 0.9, 1.1, 1.3, 1.7, 2.6 };
+const TOP_STRIPS = 2000;
+
+/// The area of a ring's section `over` under its highest point, leaning by `lean` over its radius:
+/// the tube's width where it is over the plane, round the ring.
+fn topArea(major: f64, minor: f64, lean: f64, over: f64) f64 {
+    var sum: f64 = 0;
+    for (0..TOP_STRIPS) |i| {
+        const u = (@as(f64, @floatFromInt(i)) + 0.5) * 2 * PI / TOP_STRIPS;
+        const deep = over - lean * (1 - @cos(u));
+        if (deep > 0) sum += major * 2 * @sqrt(deep * (2 * minor - deep));
+    }
+    return sum * 2 * PI / TOP_STRIPS;
+}
+
+test "slice: a ring leaning within the zone is cut where its highest point is past the zone of the plane, not where its crown at the axis is, in every frame (the review of 2026-12-25)" {
+    // Read at the axis, a ring whose one side stood 1.13 zones over the plane was only touched
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for ([_][2]f64{ .{ 5, 1 }, .{ 12, 11.5 }, .{ 57, 11 } }) |radii| {
+        const major, const minor = radii;
+        var solid = try topRing(major, minor, 2 * PI, &diag);
+        defer solid.deinit();
+        for (TOP_LEANS) |zones| for (TOP_UNDER) |under| for (0..LO_WAYS) |way| {
+            errdefer std.debug.print("radii {any}, leaning {d} zones, {d} zones under its highest point, way {d}\n", .{ radii, zones, under, way });
+            const lean = zones * tol.zone * major / vec.length(.{ 2 * (major + minor), major + minor, 2 * minor });
+            const turn = Affine.rotate(vec.Z3, @as(f64, @floatFromInt(way)) * 2 * PI / LO_WAYS).compose(&Affine.rotate(vec.X3, lean / major));
+            const stand = turn.compose(&Affine.rotate(vec.X3, PI / 2.0));
+            const h = lean + minor - under * tol.zone;
+            const least = topArea(major, minor, lean, (under - 1) * tol.zone);
+            const most = if (under < 1) 0 else topArea(major, minor, lean, (under + 1) * tol.zone);
+            try lrFrames(&solid, stand, h, LrRing{ .major = major, .minor = minor }, least, most);
+        };
+    }
+}
+
+/// How often a ring is turned and turned back, its axis along the plane's normal but for rounding,
+/// and how much of its tube's angle, either side of its crown, is its face.
+const LEVEL_TURNS = 40;
+const LEVEL_CAP: f64 = 0.3;
+
+test "slice: a ring rounded on top, its axis along the plane's normal to rounding, is cut beside its crown, in every frame (the random solids' find)" {
+    // The way across the axis to its highest point was the normal less its part along the axis:
+    // of two unit vectors alike to rounding a rounding along the axis too. The point was then none of
+    // the face's, and the slice empty
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for ([_]Vec2{ .{ 5, 1 }, .{ 13, 0.8 } }) |radii| {
+        const major, const minor = radii;
+        const at = Vec2{ minor * @sin(LEVEL_CAP), minor * @cos(LEVEL_CAP) };
+        const outline = [_]primitives.OutlineEdge{
+            .{ .a = .{ major + at[0], at[1] }, .b = .{ major - at[0], at[1] }, .arc = .{ .c = .{ major, 0 }, .r = minor, .ccw = true } },
+            .{ .a = .{ major - at[0], at[1] }, .b = .{ major - at[0], 0 } },
+            .{ .a = .{ major - at[0], 0 }, .b = .{ major + at[0], 0 } },
+            .{ .a = .{ major + at[0], 0 }, .b = .{ major + at[0], at[1] } },
+        };
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+        defer sheet.deinit();
+        var ring = try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, 2 * PI, .{}, &diag);
+        defer ring.deinit();
+        for (0..LEVEL_TURNS) |i| {
+            errdefer std.debug.print("radii {any}, turn {d}\n", .{ radii, i });
+            const by = 0.1 + @as(f64, @floatFromInt(i)) * 0.37;
+            const there = Affine.rotate(vec.X3, by).compose(&Affine.rotate(vec.Y3, 2 * by));
+            const back = Affine.rotate(vec.Y3, -2 * by).compose(&Affine.rotate(vec.X3, -by));
+            const stand = back.compose(&there).compose(&Affine.rotate(vec.X3, PI / 2.0));
+            const half = LEVEL_CAP / 2;
+            try maFrames(&ring, stand, minor * @cos(half), 4 * PI * major * minor * @sin(half), 1e-6);
+        }
+    }
+}
+
+const LrRing = struct {
+    major: f64,
+    minor: f64,
+
+    fn off(self: LrRing, p: Vec3) f64 {
+        return std.math.hypot(std.math.hypot(p[0], p[2]) - self.major, p[1]) - self.minor;
+    }
+};
