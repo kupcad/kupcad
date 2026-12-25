@@ -2989,3 +2989,90 @@ test "slice: a shallow cone and a torus beside its crown, leaning within the zon
         for (LR_LEANS) |share| try lrLeaning(&ring, share * tol.zone / (3 * (LR_MAJOR + LR_TUBE)), &heights, Off.torus);
     }
 }
+
+/// Coaxial cones cut at one height (find lr's item (c)): the slopes of a saw's teeth, from its
+/// axis out, up and down in turn, and its tilts, the middle one of which moves the circles
+/// of those facing in 0.1, 0.5, 1.2 and 1.8 zones off the axis, one way.
+const LR_TEETH = [_]f64{ 0.3, 2, 0.13, 2, 0.11, 2, 0.11 };
+const LR_TILTS = [_]f64{ 4e-6, 7e-6, 9e-6 };
+const LR_TOOTH: f64 = 0.01;
+
+/// The saw of `LR_TEETH`, turned by `angle` about y.
+fn lrSaw(angle: f64) !Body {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var outline: [LR_TEETH.len + 4]primitives.OutlineEdge = undefined;
+    var points: [LR_TEETH.len + 4]Vec2 = undefined;
+    var x: f64 = 0.02;
+    points[0] = .{ x, 0 };
+    for (LR_TEETH, 1..) |slope, i| {
+        x += LR_TOOTH / slope;
+        points[i] = .{ x, if (i % 2 == 1) LR_TOOTH else 0 };
+    }
+    points[LR_TEETH.len + 1] = .{ x, -0.05 };
+    points[LR_TEETH.len + 2] = .{ 0, -0.05 };
+    points[LR_TEETH.len + 3] = .{ 0, 0 };
+    std.mem.reverse(Vec2, &points);
+    for (&outline, points, 0..) |*e, a, i| e.* = .{ .a = a, .b = points[(i + 1) % points.len] };
+    var half = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+    defer half.deinit();
+    return sweep.revolve(talloc.allocator(), &half, vec.ZERO3, vec.Y3, angle, .{}, &diag);
+}
+
+test "slice: coaxial cones of many slopes cut at one height, leaning within the zone, keep the axis's centre where theirs is within the zone of it, whichever way they lean (find lr)" {
+    // Each circle was about the axis where that held its own marks and about the surface's own
+    // centre where not: centres in a row within the zone of each other, refused
+    // `below_feature_size`, by where the edges crossed. The trace alone says now (`Lean.trace`)
+    talloc.begin();
+    defer talloc.end();
+    for (LO_TURNS) |angle| {
+        var saw = try lrSaw(angle);
+        defer saw.deinit();
+        const Off = struct {
+            fn flank(p: Vec3) f64 {
+                const rho = @sqrt(p[0] * p[0] + p[2] * p[2]);
+                var from: f64 = 0.02;
+                for (LR_TEETH, 1..) |slope, i| {
+                    const to = from + LR_TOOTH / slope;
+                    // The wall outside the last
+                    if (i == LR_TEETH.len and @abs(rho - to) <= tol.zone) return rho - to;
+                    if (rho <= to) return p[1] - if (i % 2 == 1) (rho - from) * slope else (to - rho) * slope;
+                    from = to;
+                }
+                return std.math.inf(f64);
+            }
+        };
+        for (LR_TILTS) |tilt| {
+            errdefer std.debug.print("turned {d}\n", .{angle});
+            try lrLeaning(&saw, tilt, &.{ 0.3 * LR_TOOTH, 0.4 * LR_TOOTH, 0.5 * LR_TOOTH }, Off.flank);
+        }
+    }
+}
+
+/// How many turns about z the whole saw is sliced at.
+const LR_SPINS = 24;
+
+test "slice: whole coaxial cones leaning within the zone end alike at every turn about the plane's normal (find lr)" {
+    // Between the two seams each half of a circle is half a turn, to rounding: at some turns it
+    // was cut in two and each half bent to a centre of its own, and the section refused
+    // `below_feature_size`, made at the others
+    talloc.begin();
+    defer talloc.end();
+    var saw = try lrSaw(2 * PI);
+    defer saw.deinit();
+    for (LR_TILTS) |tilt| for ([_]f64{ 0.3, 0.5, 0.7, 0.85 }) |share| for (0..LO_WAYS) |way| {
+        const lean = Affine.rotate(vec.X3, tilt).compose(&Affine.rotate(vec.Z3, 0.3 + 1.1 * @as(f64, @floatFromInt(way)))).compose(&Affine.rotate(vec.X3, PI / 2.0));
+        const z = lean.point(.{ 0, share * LR_TOOTH, 0 })[2];
+        var first: ?@typeInfo(@typeInfo(@TypeOf(tiltOutcome)).@"fn".return_type.?).error_union.payload = null;
+        for (0..LR_SPINS) |k| {
+            errdefer std.debug.print("tilt {e}, at {d}, way {d}, spin {d}\n", .{ tilt, share, way, k });
+            var moved = try turned(&saw, Affine.rotate(vec.Z3, 0.26 * @as(f64, @floatFromInt(k))).compose(&lean));
+            defer moved.deinit();
+            const got = try tiltOutcome(&moved, z);
+            const want = first orelse got;
+            first = want;
+            try testing.expectEqual(want.code, got.code);
+            try testing.expectApproxEqAbs(want.area, got.area, EXACT);
+        }
+    };
+}

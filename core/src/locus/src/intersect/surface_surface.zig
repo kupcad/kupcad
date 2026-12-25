@@ -38,11 +38,9 @@ pub const Trace = struct {
     kind: Kind,
     count: u8 = 0,
     /// The curves, in the plane: lines (the point nearest the region given), circles and
-    /// ellipses turning counter-clockwise about the plane's normal.
+    /// ellipses turning counter-clockwise about the plane's normal. The circles of a surface
+    /// leaning within the zone are its own or about its axis (`Lean.trace`).
     curves: [2]Curve = undefined,
-    /// The circles about the surface's axis, as if it stood along the normal: `curves` but
-    /// where a cone or a torus leans within the zone (`Lean`).
-    axial: [2]Curve = undefined,
     /// How far the surface's trace lies from each of `curves`: 0 but where a cone or a torus
     /// leans, its trace no circle.
     aside: [2]f64 = .{ 0, 0 },
@@ -63,7 +61,6 @@ pub const Trace = struct {
     fn of(list: []const Curve) Trace {
         var out: Trace = .{ .kind = .curves, .count = @intCast(list.len) };
         @memcpy(out.curves[0..list.len], list);
-        @memcpy(out.axial[0..list.len], list);
         return out;
     }
 };
@@ -190,7 +187,7 @@ fn planeCone(plane: Plane, cone: surfaces.Cone, extent: f64, tol: Tolerance, dia
         const w = (lean.d - cone.r * way * lean.sin) / (lean.cos + slope * way * lean.sin);
         end.* = .{ cone.radiusAt(w / @cos(cone.half_angle)), w };
     }
-    return lean.trace(plane, f, &.{ends});
+    return lean.trace(plane, f, &.{ends}, tol);
 }
 
 fn planeSphere(plane: Plane, sphere: surfaces.Sphere) Trace {
@@ -218,7 +215,7 @@ fn planeTorus(plane: Plane, torus: surfaces.Torus, extent: f64, tol: Tolerance, 
         far.* = vec.add2(foot, along);
         near.* = vec.sub2(foot, along);
     }
-    return lean.trace(plane, f, &.{ outer, inner });
+    return lean.trace(plane, f, &.{ outer, inner }, tol);
 }
 
 /// How a plane leans over a surface of revolution's axis, within the zone over the face
@@ -246,13 +243,21 @@ const Lean = struct {
         return .{ .cos = cos, .sin = sin, .e = if (sin > 0) vec.scale(off, 1 / sin) else f.x, .d = -plane.height(f.origin) };
     }
 
-    /// The trace of circles through `list`'s points, and about the axis at their places
-    /// across the lean.
-    fn trace(self: Lean, plane: Plane, f: geometry.Frame, list: []const [3]Vec2) Trace {
+    /// The trace of circles through `list`'s points: each the leaning surface's own, or the
+    /// one about the axis where its centre is the axis's within the zone, one point to a sketch.
+    /// Decided here alone, by the surfaces and the plane and not by where a face's edges
+    /// cross, so faces about one axis cut at one height share a centre as far as they can:
+    /// each lean moves its circle by its own slope, and centres in a row within the zone of
+    /// each other are neither one centre to the overlay nor several (`below_feature_size`).
+    fn trace(self: Lean, plane: Plane, f: geometry.Frame, list: []const [3]Vec2, tol: Tolerance) Trace {
         var out: Trace = .{ .kind = .curves, .count = @intCast(list.len) };
-        for (list, out.curves[0..list.len], out.axial[0..list.len], out.aside[0..list.len]) |at, *own, *axial, *aside| {
-            own.*, aside.* = self.circle(plane, f, at);
-            axial.* = circleIn(plane, vec.addScaled(f.origin, f.z, at[2][1]), @abs(at[2][0]));
+        for (list, out.curves[0..list.len], out.aside[0..list.len]) |at, *curve, *aside| {
+            const own, const unround = self.circle(plane, f, at);
+            const axial = circleIn(plane, vec.addScaled(f.origin, f.z, at[2][1]), @abs(at[2][0]));
+            const shift = vec.distance(own.circle.c, axial.circle.c);
+            const one = shift <= tol.zone;
+            curve.* = if (one) axial else own;
+            aside.* = if (one) shift + @abs(own.circle.r - axial.circle.r) + unround else unround;
         }
         return out;
     }

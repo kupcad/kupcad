@@ -1708,10 +1708,12 @@ flowchart LR
   the exact trace towards the lean, away from it and across it; an ellipse's two axes differ by
   half the square of the lean over the slope, in height over the cone less than the lean moves
   it by. An arc's end on the surface's own trace is off the circle by that much, and is bent
-  to by that much more (`Trace.aside`). Taken where the circle about the axis doesn't hold the marks (a part of such a cone
-  was refused `vertex_off_curve`, find lo), which it is within the zone in height of too: the
-  circles of faces about one axis so keep one centre, where their own ones, each moved by its
-  slope, may stand in a row within the zone of each other that the overlay can't weld.
+  to by that much more (`Trace.aside`); drawn about the axis, a part of such a cone was refused
+  `vertex_off_curve` (find lo). Where its centre is the axis's within the zone, the circle about
+  the axis is taken instead: the circles of faces about one axis so keep one centre, where
+  their own ones, each moved by its slope, may stand in a row within the zone of each other
+  that the overlay can't weld. The trace alone decides (`Lean.trace`), not where a face's
+  edges cross it: by the marks, of two faces moved alike one was about the axis and one not.
 
 What the section leaves out is bounded in height, not in width. A strip whose every station
 is within the zone of the plane is dropped, or a gap as deep filled: it is up to `2√(2·r·zone)`

@@ -200,13 +200,15 @@ test "planeSurface: a cone or a torus leaning within the zone is cut in the circ
             const cut = try traceAt(cone, 3 + 0.2 * slope);
             errdefer std.debug.print("lean {e}, way {d}, over {d}, slope {d}: {any}\n", .{ lean, way, over, slope, cut.curves[0] });
             const square = lean / slope * lean / slope;
+            // About the axis where its own centre is there within the zone
+            const middle = frame.toLocal(cut.curves[0].circle.c);
+            const aside = std.math.hypot(middle[0], middle[1]);
+            const own = @abs(2.2 * lean / slope);
+            try testing.expect(if (own > tol.zone) aside > tol.zone else aside <= CLOSE);
             for (0..8) |k| {
                 const p = frame.toLocal(cut.curves[0].circle.eval(@as(f64, @floatFromInt(k)) * PI / 4.0));
-                try testing.expectApproxEqAbs(@abs(2 + p[2] / slope), std.math.hypot(p[0], p[1]), 4 * square + CLOSE);
+                try testing.expectApproxEqAbs(@abs(2 + p[2] / slope), std.math.hypot(p[0], p[1]), 4 * square + CLOSE + if (own > tol.zone) 0 else own);
             }
-            // About the axis as if it stood on the normal
-            const middle = frame.toLocal(cut.axial[0].circle.c);
-            try testing.expect(std.math.hypot(middle[0], middle[1]) <= CLOSE);
         }
         const ring: Surface = .{ .torus = .{ .frame = frame, .major = 5, .minor = 1 } };
         for ([_]f64{ -0.99, 0.3, 0.9 }) |height| {
@@ -215,7 +217,9 @@ test "planeSurface: a cone or a torus leaning within the zone is cut in the circ
                 const p = frame.toLocal(curve.circle.eval(@as(f64, @floatFromInt(k)) * PI / 4.0));
                 errdefer std.debug.print("lean {e}, way {d}, over {d}, height {d}, point {any}\n", .{ lean, way, over, height, p });
                 // The square of the lean's lift over the crown's depth to 3/2
-                try testing.expectApproxEqAbs(@as(f64, 1), std.math.hypot(std.math.hypot(p[0], p[1]) - 5, p[2]), CLOSE);
+                const centre = frame.toLocal(curve.circle.c);
+                const axis_own = if (std.math.hypot(centre[0], centre[1]) > CLOSE) 0 else 6 * lean;
+                try testing.expectApproxEqAbs(@as(f64, 1), std.math.hypot(std.math.hypot(p[0], p[1]) - 5, p[2]), CLOSE + axis_own);
             };
         }
     };
