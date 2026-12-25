@@ -452,10 +452,6 @@ const HY_STORED_END: f64 = 0.4;
 const JF_CENTRES = [3]Vec2{ .{ -2, 4 }, .{ 1, 4 }, .{ 0, 1.2679491924311228 } };
 const JF_RADII = [3]f64{ 3.605551275463989, 2.6622776601683795, 0.5 };
 const JF_JOIN_STEPS = [_]f64{ -3, -2.5, -2, -1.5, -1, -0.5, 0, 0.5, 1 };
-/// The step at which every crossing lies within the zone of the third circle and none of
-/// another: the cut passes never settle, refused `TooMany` in every frame (find hk's class,
-/// a cluster below the feature size; Leo 2026-12-05, M5).
-const JF_UNSETTLED: f64 = -2;
 const JF_TURNS: usize = 24;
 const JF_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
 /// The seam family (finds jn, jo): one circle given twice, by two inputs or by one, each
@@ -1979,7 +1975,13 @@ test "overlay: three circles crossing pairwise near one point, the third's radiu
     // within the zone of the other's circle), a map of genus one in 48 of the 192 frames. A
     // piece within the zone of the axis goes in its half as `endSide` reads it against a
     // line along the axis as long as it, the samples deciding where that does not. Each
-    // step's frames are alike: the same faces, or refused alike where the cuts never settle
+    // step's frames are alike: the same faces. At the step of -2 every crossing lies within
+    // the zone of the third circle and none of another: the three short pieces between them,
+    // 1.0 to 1.1 zones long, were cut at each other's ends in every pass and redrawn from
+    // their copies, bowing by a millionth of a zone, to one side and then to the other, and
+    // the passes never settled (`TooMany`). The first mean of one of the three bows by less
+    // than its circle rounds, so it is a line (`arcOfBulge`), and the vertex beside it is not
+    // between its ends (`between`): both are needed, and the third pass has nothing to cut
     for (JF_JOIN_STEPS) |step| {
         var first: ?usize = null;
         for (0..JF_TURNS) |k| for ([_]bool{ false, true }) |mirrored| for (JF_SHIFTS) |shift| for ([_]bool{ false, true }) |reversed| {
@@ -1988,10 +1990,6 @@ test "overlay: three circles crossing pairwise near one point, the third's radiu
             var o = Overlay.init(talloc.allocator(), tol);
             defer o.deinit();
             try jfCircles(&o, step, .{ @cos(angle), @sin(angle) }, shift, mirrored, reversed);
-            if (step == JF_UNSETTLED) {
-                try testing.expectError(error.TooMany, o.run());
-                continue;
-            }
             try o.run();
             try expectPlanar(&o);
             if (first) |faces| try testing.expectEqual(faces, o.faces.items.len) else first = o.faces.items.len;

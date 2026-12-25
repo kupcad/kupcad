@@ -450,6 +450,70 @@ const REDRAWN = [_]Arrangement{
         },
     } },
 };
+/// Sheets whose map comes out with a false winding, in every frame or in half of them: only
+/// the windings' own check says so (`Overlay.consistent`), and every one is refused by it.
+const TOLD_APART = [_]Arrangement{
+    .{ .name = "five caps of two sheets about one point", .inputs = &.{ 0, 1, 0, 1, 0 }, .outlines = &.{
+        &.{
+            .{ .a = .{ 0.32059751864509617, 0.32294733998208336 }, .b = .{ 0.038777172580093666, -0.14259922653953366 }, .arc = .{ .c = .{ 0.31407906336337577, 0.00881953038940346 }, .r = 0.31419543443333914, .ccw = true } },
+            .{ .a = .{ 0.038777172580093666, -0.14259922653953366 }, .b = .{ 0.32059751864509617, 0.32294733998208336 } },
+        },
+        &.{
+            .{ .a = .{ -0.000004504730159782255, 0.000011501804175972907 }, .b = .{ 0.17054429721796047, 0.07209963659962643 }, .arc = .{ .c = .{ 0.08526989624390034, 0.03605556920190119 }, .r = 0.09257914590260889, .ccw = true } },
+            .{ .a = .{ 0.17054429721796047, 0.07209963659962643 }, .b = .{ -0.000004504730159782255, 0.000011501804175972907 } },
+        },
+        &.{
+            .{ .a = .{ 0.000018033148409729582, -0.000006645477361632429 }, .b = .{ -0.09112113950040746, -0.038515596282271206 } },
+            .{ .a = .{ -0.09112113950040746, -0.038515596282271206 }, .b = .{ 0.000018033148409729582, -0.000006645477361632429 }, .arc = .{ .c = .{ -0.04555155317599886, -0.019261120879816417 }, .r = 0.04947041561177208, .ccw = true } },
+        },
+        &.{
+            .{ .a = .{ 0.0000012010710357390764, -0.000005932087094762117 }, .b = .{ -2.520812163593084, -1.0657967784691829 } },
+            .{ .a = .{ -2.520812163593084, -1.0657967784691829 }, .b = .{ 0.0000012010710357390764, -0.000005932087094762117 }, .arc = .{ .c = .{ -1.2604054812610241, -0.5329013552781388 }, .r = 1.3684306840045906, .ccw = true } },
+        },
+        &.{
+            .{ .a = .{ -0.00000006824232465876843, -0.000015731022698112703 }, .b = .{ -0.22558627198126507, -0.29876365657254433 } },
+            .{ .a = .{ -0.22558627198126507, -0.29876365657254433 }, .b = .{ 0.000016761869491797522, -0.00006606694483379085 } },
+            .{ .a = .{ 0.000016761869491797522, -0.00006606694483379085 }, .b = .{ -0.00000006824232465876843, -0.000015731022698112703 }, .arc = .{ .c = .{ 0.00032557723526689783, 0.00006516887477294432 }, .r = 0.00033554399187984355, .ccw = false } },
+        },
+    } },
+    .{ .name = "four outlines", .inputs = &.{ 0, 1, 1, 0 }, .outlines = &.{
+        &.{
+            .{ .a = .{ -0.000011778288956933545, -0.0000005313735805031489 }, .b = .{ -0.0457420262758352, 0.11513508315364732 } },
+            .{ .a = .{ -0.0457420262758352, 0.11513508315364732 }, .b = .{ -0.000011778288956933545, -0.0000005313735805031489 } },
+        },
+        &.{
+            .{ .a = .{ -0.018392156880898458, 0.0015424586320617346 }, .b = .{ 0.005453249556787939, 0.007878134525647026 }, .arc = .{ .c = .{ -0.008298405753385106, 0.011593872491721521 }, .r = 0.01424481422842495, .ccw = true } },
+            .{ .a = .{ 0.005453249556787939, 0.007878134525647026 }, .b = .{ -0.018392156880898458, 0.0015424586320617346 } },
+        },
+        &.{
+            .{ .a = .{ -0.0000022250108989278863, -0.0000014526909140867228 }, .b = .{ 0.00015464187510484735, 0.00338084239827367 }, .arc = .{ .c = .{ 0.001210878078500487, 0.0016370702040321677 }, .r = 0.00203871929965198, .ccw = false } },
+            .{ .a = .{ 0.00015464187510484735, 0.00338084239827367 }, .b = .{ -0.0003236577513657619, 0.00018154873872978428 } },
+            .{ .a = .{ -0.0003236577513657619, 0.00018154873872978428 }, .b = .{ -0.0000022250108989278863, -0.0000014526909140867228 }, .arc = .{ .c = .{ -0.0002447093300527572, -0.000053573236073496347 }, .r = 0.00024802257208409524, .ccw = false } },
+        },
+        &.{
+            .{ .a = .{ 0.4332058776385054, -3.209230100694005 }, .b = .{ -0.8381085487643162, -0.11312994585152358 }, .arc = .{ .c = .{ -0.20245133556290548, -1.6611800232727645 }, .r = 1.673475167099558, .ccw = true } },
+            .{ .a = .{ -0.8381085487643162, -0.11312994585152358 }, .b = .{ 0.4332058776385054, -3.209230100694005 } },
+        },
+    } },
+    .{ .name = "four caps", .inputs = &.{ 0, 2, 0, 1 }, .outlines = &.{
+        &.{
+            .{ .a = .{ 0.004040223416628168, 0.004060160609002955 }, .b = .{ -0.006789732272236969, 0.009514273233673622 } },
+            .{ .a = .{ -0.006789732272236969, 0.009514273233673622 }, .b = .{ 0.004040223416628168, 0.004060160609002955 } },
+        },
+        &.{
+            .{ .a = .{ -0.000017351101184726048, 0.000024512570830248492 }, .b = .{ 4.155679289031796, 1.756969280184594 } },
+            .{ .a = .{ 4.155679289031796, 1.756969280184594 }, .b = .{ -0.000017351101184726048, 0.000024512570830248492 }, .arc = .{ .c = .{ 2.077830968965306, 0.8784968963777118 }, .r = 2.2559182986789397, .ccw = true } },
+        },
+        &.{
+            .{ .a = .{ -0.000013054318255711905, 0.00002043852344790764 }, .b = .{ 33.3273399341639, 14.090566191441603 } },
+            .{ .a = .{ 33.3273399341639, 14.090566191441603 }, .b = .{ -0.000013054318255711905, 0.00002043852344790764 }, .arc = .{ .c = .{ 16.66366343992282, 7.04529331498253 }, .r = 18.09182092019741, .ccw = true } },
+        },
+        &.{
+            .{ .a = .{ -0.3756820626234133, 0.25302358693048765 }, .b = .{ 0.03056019560737827, -0.1566098236561944 } },
+            .{ .a = .{ 0.03056019560737827, -0.1566098236561944 }, .b = .{ -0.3756820626234133, 0.25302358693048765 }, .arc = .{ .c = .{ -0.3773776388013586, -0.15491424747824922 }, .r = 0.4079413581884843, .ccw = true } },
+        },
+    } },
+};
 /// Two edges crossing at less than this angle's sine lie along each other there (a touch, or
 /// a lens merged): no crossing a vertex must stand at.
 const ALONG_SINE: f64 = 1e-3;
@@ -541,6 +605,22 @@ fn expectAlike(cases: []const Case) !void {
         errdefer std.debug.print("{s}, frame {d}, reversed {}\n", .{ case.name, f, reversed });
         try testing.expectEqual(case.made, try madeRight(case, f, reversed));
     };
+}
+
+/// `case`'s inputs into `o` in `frame`, their outlines in the order given or, `reversed`, the
+/// last first and each run the other way.
+fn addArrangement(o: *overlay.Overlay, case: Arrangement, frame: Frame, reversed: bool) !void {
+    for (0..std.mem.max(u32, case.inputs) + 1) |input| {
+        _ = try o.addInput();
+        for (0..case.outlines.len) |n| {
+            const k = if (reversed) case.outlines.len - 1 - n else n;
+            if (case.inputs[k] != input) continue;
+            for (0..case.outlines[k].len) |i| {
+                const e = frame.edge(case.outlines[k][if (reversed) case.outlines[k].len - 1 - i else i]);
+                try o.addEdge(if (reversed) test_reorder.flipped(e) else e);
+            }
+        }
+    }
 }
 
 /// No two edges of the map cross but within the zone of a vertex both end at, by the test's
@@ -694,20 +774,9 @@ test "planar: arcs a lens merge redraws are asked for their crossings as any oth
     defer talloc.end();
     for (REDRAWN) |case| for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |reversed| {
         errdefer std.debug.print("{s}, frame {d}, reversed {}\n", .{ case.name, f, reversed });
-        const frame = Frame.of(f);
         var o = overlay.Overlay.init(talloc.allocator(), tol);
         defer o.deinit();
-        for (0..std.mem.max(u32, case.inputs) + 1) |input| {
-            _ = try o.addInput();
-            for (0..case.outlines.len) |n| {
-                const k = if (reversed) case.outlines.len - 1 - n else n;
-                if (case.inputs[k] != input) continue;
-                for (0..case.outlines[k].len) |i| {
-                    const e = frame.edge(case.outlines[k][if (reversed) case.outlines[k].len - 1 - i else i]);
-                    try o.addEdge(if (reversed) test_reorder.flipped(e) else e);
-                }
-            }
-        }
+        try addArrangement(&o, case, Frame.of(f), reversed);
         try o.run();
         try expectNoCrossing(&o);
     };
@@ -733,6 +802,23 @@ test "planar: a map whose windings two of its edges tell apart is refused, never
     defer talloc.end();
     for (FALSE_WINDING) |case| for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |reversed| {
         _ = try madeRight(case, f, reversed);
+    };
+}
+
+test "planar: a map of several sheets whose windings two of its edges tell apart is refused too, in every frame and order" {
+    talloc.begin();
+    defer talloc.end();
+    for (TOLD_APART) |case| for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("{s}, frame {d}, reversed {}\n", .{ case.name, f, reversed });
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        try addArrangement(&o, case, Frame.of(f), reversed);
+        // Made, its windings hold; one that came without the check does not say so
+        o.run() catch |err| {
+            try testing.expectEqual(error.AtTolerance, err);
+            continue;
+        };
+        try o.consistent();
     };
 }
 

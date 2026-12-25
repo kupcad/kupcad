@@ -692,6 +692,61 @@ const TIGHT_STARS = [_]Star{
     },
 };
 
+/// Find mf's stars, two pieces of one welded circle in each, whose unions of the first two
+/// sheets came back empty: three of its reviews' oracle, which had them right in some frames.
+const ONE_CIRCLE_STARS = [_]Star{
+    .{
+        .spokes = .{
+            .{ .angle = 3.444392605454866, .radius = -2.6270775938098324e-5, .along = 4.506055730557649, .off = 9.8e-6, .end_off = 9.38717648235675e-6 },
+            .{ .angle = 6.633422265076749e-1, .radius = -1.6214682425577898e-5, .along = 5.55887759612165, .off = 1.2607852266000875e-6, .end_off = 3.523880147668277e-6 },
+            .{ .angle = 4.9326234717017486e-1, .radius = -2.462809653112732e-5, .along = 3.2779145472184616, .off = -2.9534661642629015e-6, .end_off = 9.417326706438592e-6 },
+        },
+        .exits = .{ 1.1960401109808008, 2.7525736403268946, -1.1608501263002633 },
+        .ring = 1.0220674517880026e-2,
+    },
+    .{
+        .spokes = .{
+            .{ .angle = 1.6460593790520224, .radius = 1.7986252381793843e-5, .along = 3.4722595009657775, .off = -8.292973800858076e-6, .end_off = 9.536964194510776e-6 },
+            .{ .angle = 2.443382492223061, .radius = 1.3598891298374715e-5, .along = 2.7970152372375097, .off = -2.263138944082269e-6, .end_off = 9.606730389561341e-6 },
+            .{ .angle = 1.6915815584200822e-1, .radius = -1.5255953138317416e-5, .along = 3.3482458033165914, .off = -7.547704297135477e-6, .end_off = 1.795292776079658e-6 },
+        },
+        .exits = .{ -2.821227003338693, -2.5010225688464014, -1.544074437077049 },
+        .ring = 1.0151084520007068e-2,
+    },
+    .{
+        .spokes = .{
+            .{ .angle = 9.46146983533171, .radius = -1.0464269073407188e-5, .along = 2.7307956512049776, .off = -7.3203923937314274e-6, .end_off = 8.543416420896217e-6 },
+            .{ .angle = 4.270393426837649, .radius = -1.7867104076097655e-5, .along = 3.6245401907816537, .off = -8.077730806806114e-6, .end_off = 4.964171692766619e-6 },
+            .{ .angle = 5.4437014339538505, .radius = 1.8957119854579103e-5, .along = 3.8203782814373057, .off = -6.1003088537964885e-6, .end_off = 8.286905388494508e-6 },
+        },
+        .exits = .{ 1.9609941007646665, 2.3599759756547494, 1.1967014966597058 },
+        .ring = 1.0159239806778464e-2,
+    },
+};
+
+/// Loops under a zone in radius, all of each within the zone of the vertex but its end, welded
+/// past it, between two lines: unions and a difference of the first two sheets came back empty.
+const LOOP_AT_VERTEX_STARS = [_]Star{
+    .{
+        .spokes = .{
+            .{ .angle = -3.163464420986165, .along = 6e-4 },
+            .{ .angle = 7.839317015516325e-1, .radius = 6.7429051760858345e-6, .along = 5.670585550825706, .off = -5.438014669761492e-6, .end_off = 9.422038626472662e-6 },
+            .{ .angle = 1.3585619343508915e-1, .along = 8e-4 },
+        },
+        .exits = .{ -3.163464420986165, -1.4491215096939793, 1.3585619343508915e-1 },
+        .ring = 1e-2,
+    },
+    .{
+        .spokes = .{
+            .{ .angle = 4.4648752062129254e-1, .along = 6e-4 },
+            .{ .angle = 4.229045657604796, .radius = 7.4738616386480815e-6, .along = 5.455222261973695, .off = -5.888827194750658e-6, .end_off = 6.741558953843181e-6 },
+            .{ .angle = 3.063277995671892, .along = 8e-4 },
+        },
+        .exits = .{ 4.4648752062129254e-1, 1.7416931732778946, 3.063277995671892 },
+        .ring = 1e-2,
+    },
+};
+
 /// Whether `sortAbout` puts `spokes` in the order they are listed in, given in every order,
 /// in `frame`.
 fn listedOrder(spokes: [3]Spoke, frame: Frame) bool {
@@ -913,6 +968,202 @@ test "order about a vertex: a loop whose far side lies within the zone of an arc
     };
 }
 
+/// The radii in zones, to the left, of the circle two pieces leave a vertex along: loops,
+/// and one along which the shorter piece is read as its chord.
+const ONE_CIRCLE_RADII = [_]f64{ 1.6, 20, 2000 };
+
+test "order about a vertex: two pieces of one circle leaving it one way are told by where the shorter turns off the circle, whichever is given first, in every frame (find mf)" {
+    // The first two of each listed counter-clockwise, their turns in half turns (or, on the
+    // largest circle, in hundredths of a radian) and how far outside the circle their ends
+    // are, in zones
+    const Piece = struct { turn: f64, out: f64 };
+    const told = [_][2]Piece{
+        // Both past a half turn: asked by their circle's far side, a point of both
+        .{ .{ .turn = 1.1, .out = 1.3 }, .{ .turn = 1.5, .out = 0 } },
+        .{ .{ .turn = 1.5, .out = 0 }, .{ .turn = 1.1, .out = -1.3 } },
+        // The shorter moved out, farther from the vertex than the longer goes
+        .{ .{ .turn = 0.95, .out = 1.5 }, .{ .turn = 1.5, .out = 0 } },
+        .{ .{ .turn = 1.5, .out = 0 }, .{ .turn = 0.95, .out = -1.5 } },
+        // Both neither past a half turn nor on the circle, on one side of it both
+        .{ .{ .turn = 0.6, .out = 1.2 }, .{ .turn = 0.9, .out = 1.9 } },
+        .{ .{ .turn = 1.4, .out = -1.5 }, .{ .turn = 1.1, .out = -1.2 } },
+        // The longer's end off the circle the other way
+        .{ .{ .turn = 1.1, .out = 1.3 }, .{ .turn = 1.5, .out = -1.3 } },
+        // At one place round it, on its two sides, or one of them on it
+        .{ .{ .turn = 1.2, .out = 1.3 }, .{ .turn = 1.2, .out = -1.3 } },
+        .{ .{ .turn = 1.2, .out = 1.3 }, .{ .turn = 1.2, .out = 0 } },
+        .{ .{ .turn = 0.8, .out = 0 }, .{ .turn = 0.8, .out = -1.3 } },
+    };
+    // Nothing tells these apart
+    const untold = [_][2]Piece{
+        // At one place, on one side
+        .{ .{ .turn = 1.2, .out = 1.2 }, .{ .turn = 1.2, .out = 2.4 } },
+        // The shorter ends on the longer to the zone, which the cuts would have cut there
+        .{ .{ .turn = 1.1, .out = 0.5 }, .{ .turn = 1.5, .out = 1.3 } },
+    };
+    var failed: usize = 0;
+    for (ONE_CIRCLE_RADII) |radius| for (0..told.len + untold.len) |i| for (VERTICES) |at| for ([_]bool{ false, true }) |mirrored| for (0..TURNS) |k| {
+        const frame: Frame = .{ .turn = TURN * @as(f64, @floatFromInt(k)), .mirrored = mirrored, .at = at };
+        const pair = if (i < told.len) told[i] else untold[i - told.len];
+        var spokes: [3]Spoke = undefined;
+        for (pair, 0..) |piece, n| spokes[n] = .{
+            .angle = 0,
+            .radius = radius * tol.zone,
+            .along = piece.turn * @as(f64, if (radius > 1000) 0.01 else std.math.pi),
+            .end_off = piece.out * tol.zone,
+        };
+        spokes[2] = .{ .angle = -std.math.pi / 2.0, .along = LOOP_LINE * tol.zone };
+        if (i < told.len) {
+            if (listedOrder(spokes, frame)) continue;
+        } else {
+            var ls: [3]overlay.Leaving = undefined;
+            for (&ls, spokes) |*l, spoke| l.* = spoke.leaving(frame);
+            var order: [3]u32 = undefined;
+            if (overlay.sortAbout(testing.allocator, frame.place(.{ 0, 0 }), &ls, &order)) |_| {} else |_| continue;
+        }
+        failed += 1;
+        if (failed <= 5) std.debug.print("radius {d} pair {d} {any}\n", .{ radius, i, frame });
+    };
+    try testing.expectEqual(0, failed);
+}
+
+test "order about a vertex: an arc near half a circle, its ends welded inside it, is read on its circle, and a shallow one whose ends are is read as its chord (find mb)" {
+    const zone = tol.zone;
+    // By half its ends' distance, as though they lay on the circle, the first bows 0.66 zones
+    // for 2.32; by the centre's distance to the chord the last bows 1.11 for 0.03
+    const Case = struct { arc: Spoke, on_circle: bool };
+    const cases = [_]Case{
+        .{ .arc = .{ .angle = 0, .radius = 2.5 * zone, .along = 3, .off = -0.8 * zone, .end_off = -0.8 * zone }, .on_circle = true },
+        .{ .arc = .{ .angle = 0, .radius = 1.5 * zone, .along = 3.1, .off = -0.9 * zone, .end_off = 0.5 * zone }, .on_circle = true },
+        .{ .arc = .{ .angle = 0, .radius = 1.5 * zone, .along = 2, .off = 0.9 * zone, .end_off = 0.9 * zone }, .on_circle = false },
+        .{ .arc = .{ .angle = 0, .radius = 10 * zone, .along = 0.15, .off = -0.98 * zone, .end_off = -1.2 * zone }, .on_circle = false },
+    };
+    for (cases) |case| for ([_]bool{ false, true }) |mirrored| for (0..TURNS) |k| {
+        const l = case.arc.leaving(.{ .turn = TURN * @as(f64, @floatFromInt(k)), .mirrored = mirrored });
+        try testing.expectEqual(case.on_circle, l.stored != null);
+        // What is read on its circle is read past what the welding moved
+        if (case.on_circle) try testing.expect(l.reach > zone);
+    };
+}
+
+test "order about a vertex: arcs near half a circle, their ends off it, are in their one order with others beside them (find mb)" {
+    const zone = tol.zone;
+    const stars = [_][3]Spoke{
+        // A half circle's end 0.98 zones inside: read as its chord, a turn over straight on
+        // from a line it stood 140 degrees from
+        .{
+            .{ .angle = 1.630018, .radius = 2.01049 * zone, .along = 3.141529, .off = -0.98 * zone, .end_off = -0.0412 * zone },
+            .{ .angle = 2.431068, .radius = 1.23458 * zone, .along = 3.141508, .off = -0.7174 * zone, .end_off = 0.98 * zone },
+            .{ .angle = 5.418321, .along = 3730.752 * zone },
+        },
+        .{
+            .{ .angle = 3.198082, .radius = 1.39017 * zone, .along = 2.907753 },
+            .{ .angle = 3.010442, .radius = -0.96899 * zone, .along = 3.668079, .off = 0.98 * zone },
+            .{ .angle = 3.920856, .radius = 3.30959 * zone, .along = 1.990531, .off = -0.98 * zone, .end_off = -0.7142 * zone },
+        },
+        // The outer of two one way, of 158 degrees, its end moved out past the inner half
+        // circle's: that end is beside the half circle, whose own is past the arc's
+        .{
+            .{ .angle = 4.926952, .along = 1126.4318 * zone },
+            .{ .angle = 0.873505, .radius = -1.04222 * zone, .along = 3.141262 },
+            .{ .angle = 0.876578, .radius = -1.14365 * zone, .along = 2.760643, .end_off = 0.98 * zone },
+        },
+        // A shallow piece 1.6 zones long, its ends outside its circle, beside a long arc
+        .{
+            .{ .angle = 0.850259, .along = 50.422042 * zone },
+            .{ .angle = 1.264333, .radius = -102946.56416 * zone, .along = 3.312489, .off = -0.98 * zone, .end_off = -0.3324 * zone },
+            .{ .angle = 3.296061, .radius = -130.63865 * zone, .along = 0.011745, .off = 0.4907 * zone, .end_off = 0.9552 * zone },
+        },
+    };
+    try testing.expectEqual(0, listedWrong(&stars));
+}
+
+test "order about a vertex: the far side of an arc past a half turn, out of a short line's reach, tells nothing of the side it left the line on (find mb's stars)" {
+    const zone = tol.zone;
+    // The far sides stand 2,084, 1,014 and 1,611 zones off lines just over a zone long,
+    // their feet on them or behind the vertex
+    const stars = [_][3]Spoke{
+        .{
+            .{ .angle = 5.562892, .radius = -1075.49839 * zone, .along = 3.637985, .off = -0.98 * zone, .end_off = -0.98 * zone },
+            .{ .angle = 1.031082, .along = 1.100414 * zone },
+            .{ .angle = 3.142414, .radius = -0.92809 * zone, .along = 3.176642, .off = 0.3121 * zone, .end_off = 0.98 * zone },
+        },
+        .{
+            .{ .angle = 1.188889, .along = 359.66819 * zone },
+            .{ .angle = 2.375136, .radius = -506.38808 * zone, .along = 3.141711, .off = -0.98 * zone, .end_off = 0.7788 * zone },
+            .{ .angle = 4.19536, .along = 1.101878 * zone },
+        },
+        .{
+            .{ .angle = 3.646247, .along = 15.34985 * zone },
+            .{ .angle = 5.322762, .along = 1.230413 * zone },
+            .{ .angle = 0.735995, .radius = 1383.82734 * zone, .along = 5.041451, .off = -0.98 * zone, .end_off = 0.98 * zone },
+        },
+    };
+    try testing.expectEqual(0, listedWrong(&stars));
+}
+
+test "order about a vertex: a loop under a zone in radius is read no nearer than the zone, past where its circle passes the vertex (find lz's review)" {
+    const zone = tol.zone;
+    // From 0.95 zones off, the loop's circle is first met at 0.95 zones, 140 degrees round
+    // from the line; a zone along, 127
+    const loop: Spoke = .{ .angle = (140.0 / 180.0 - 0.5) * std.math.pi, .radius = 0.9 * zone, .along = 4.5, .off = 0.95 * zone };
+    const line: Spoke = .{ .angle = 0, .along = 1.03 * zone };
+    for ([_]bool{ false, true }) |mirrored| for (0..TURNS) |k| {
+        const frame: Frame = .{ .turn = TURN * @as(f64, @floatFromInt(k)), .mirrored = mirrored };
+        const v = frame.place(.{ 0, 0 });
+        try testing.expectEqual(@as(overlay.Turn, if (mirrored) .cw else .ccw), overlay.orderAbout(v, line.leaving(frame), loop.leaving(frame)));
+        try testing.expectEqual(@as(overlay.Turn, if (mirrored) .ccw else .cw), overlay.orderAbout(v, loop.leaving(frame), line.leaving(frame)));
+    };
+}
+
+test "order about a vertex: two loops leaving it one way are told where they have first turned apart, though still within the zone, not past a half turn from each other (find lz's review)" {
+    // Radii and how far inside its circle the vertex is, in zones; the angle between the two
+    // in degrees at the distance the third curve ends at. Under an eighth turn apart there,
+    // over one at the next distance and within the zone of each other's line, and past a
+    // half turn where they part by it
+    const Pair = struct { radius: [2]f64, off: [2]f64, apart: f64, across: f64 };
+    const pairs = [_]Pair{
+        .{ .radius = .{ 1.2578, 1.2714 }, .off = .{ -0.9792, -0.98 }, .apart = 40.91, .across = 1.0031 },
+        .{ .radius = .{ 1.079, 1.4958 }, .off = .{ -0.9564, -0.9227 }, .apart = 17.25, .across = 1.1839 },
+        .{ .radius = .{ 1.4663, 1.0397 }, .off = .{ -0.8112, -0.8786 }, .apart = 17.2, .across = 1.177 },
+    };
+    var failed: usize = 0;
+    for (pairs, 0..) |pair, which| for ([_]bool{ false, true }) |mirrored| for (0..TURNS) |k| {
+        const frame: Frame = .{ .turn = TURN * @as(f64, @floatFromInt(k)), .mirrored = mirrored };
+        var spokes: [3]Spoke = undefined;
+        for (spokes[0..2], pair.radius, pair.off, [2]f64{ -1, 1 }) |*s, radius, off, side| {
+            // How far its direction at that distance is round from its tangent
+            const round = std.math.asin((pair.across * pair.across + off * (2 * radius + off)) / (2 * pair.across * (radius + off)));
+            s.* = .{ .angle = side * (pair.apart * std.math.pi / 360.0 - round), .radius = side * radius * tol.zone, .along = 3.6, .off = off * tol.zone };
+        }
+        spokes[2] = .{ .angle = std.math.pi, .along = pair.across * tol.zone };
+        if (listedOrder(spokes, frame)) continue;
+        failed += 1;
+        if (failed <= 5) std.debug.print("pair {d} {any}\n", .{ which, frame });
+    };
+    try testing.expectEqual(0, failed);
+}
+
+test "order about a vertex: a loop all within the zone of its vertex leaves it as the line to its end, whichever is given first, in every frame (find mf's audit)" {
+    var failed: usize = 0;
+    for (LOOP_AT_VERTEX_STARS, 0..) |star, which| for ([_]bool{ false, true }) |mirrored| for (0..TURNS) |k| {
+        const frame: Frame = .{ .turn = TURN * @as(f64, @floatFromInt(k)), .mirrored = mirrored };
+        const loop = star.spokes[1].leaving(frame);
+        // The line, bowing nowhere, from either end
+        try testing.expect(loop.stored == null and loop.circle == null);
+        const back = overlay.leaving(frame.place(star.spokes[1].end()), frame.place(.{ 0, 0 }), star.spokes[1].arc(true, frame), tol.zone);
+        try testing.expect(back.stored == null and back.circle == null);
+        if (listedOrder(star.spokes, frame)) continue;
+        failed += 1;
+        if (failed <= 5) std.debug.print("star {d} {any}\n", .{ which, frame });
+    };
+    try testing.expectEqual(0, failed);
+    // Half a zone wider its far side stands past the zone: read on its circle
+    var wide = LOOP_AT_VERTEX_STARS[0].spokes[1];
+    wide.radius += 0.5 * tol.zone;
+    try testing.expect(wide.leaving(.{}).stored != null);
+}
+
 /// In how many frames about the origin `sortAbout` does not put `stars` in the order they
 /// are listed in.
 fn listedWrong(stars: []const [3]Spoke) usize {
@@ -956,11 +1207,156 @@ fn wedge(star: Star, at: usize, frame: Frame, area: *f64, diag: *Diagnostics) !B
 }
 
 test "sketch booleans: two sheets side by side about a vertex a tight arc leaves keep both operands, in every turn, mirror and order (find lz)" {
+    try keepsBoth(&TIGHT_STARS, &.{ 0, 1, 2 }, 0);
+}
+
+test "sketch booleans: two sheets side by side about a vertex two pieces of one welded circle leave keep both operands, in every turn, mirror and order (find mf)" {
+    // A few frames refuse them, the shapes a zone or two in size
+    try keepsBoth(&ONE_CIRCLE_STARS, &.{0}, 18);
+}
+
+test "sketch booleans: two sheets side by side about a vertex a loop lies at all round keep both operands, in every turn, mirror and order (find mf's audit)" {
+    // The rest `edge_too_short` by the frame, the loop's end hardly past the least feature
+    try keepsBoth(&LOOP_AT_VERTEX_STARS, &.{0}, 24);
+}
+
+/// A sheet over the chord from (-`half`, 0) to (`half`, 0), a box under it and its top an
+/// arc bowing `bow` over it, the arc's two ends moved off its circle by `off`, east first.
+const Capped = struct {
+    half: f64,
+    bow: f64,
+    off: [2]f64,
+
+    fn radius(self: Capped) f64 {
+        return (self.half * self.half + self.bow * self.bow) / (2 * self.bow);
+    }
+
+    /// The area over the chord.
+    fn cap(self: Capped) f64 {
+        return self.radius() * self.radius() / 2 * curves.segmentTerm(4 * std.math.atan(self.bow / self.half));
+    }
+
+    fn sheet(self: Capped, frame: Frame, diag: *Diagnostics) !Body {
+        const r = self.radius();
+        const c: Vec2 = .{ 0, self.bow - r };
+        const out: Vec2 = .{ self.half / r, (r - self.bow) / r };
+        const east = frame.place(.{ self.half + self.off[0] * out[0], self.off[0] * out[1] });
+        const west = frame.place(.{ -self.half - self.off[1] * out[0], self.off[1] * out[1] });
+        const d = frame.place(.{ -self.half, -2 * self.half });
+        const e = frame.place(.{ self.half, -2 * self.half });
+        return primitives.outlines(talloc.allocator(), tol, &.{&.{
+            .{ .a = east, .b = west, .arc = .{ .c = frame.place(c), .r = r, .ccw = !frame.mirrored } },
+            .{ .a = west, .b = d },
+            .{ .a = d, .b = e },
+            .{ .a = e, .b = east },
+        }}, diag);
+    }
+};
+
+test "sketch booleans: two sheets over one chord, their tops' arcs over the least feature apart and their ends off their circles, are two arcs in every turn, mirror and order (find mb)" {
+    talloc.begin();
+    defer talloc.end();
+    // In zones: half the chord, the higher top's bow, how far under it the lower's is, and
+    // the ends' places off the two circles
+    const Lens = struct { half: f64, bow: f64, apart: f64, high: [2]f64, low: [2]f64 };
+    const lenses = [_]Lens{
+        // Near half a circle: read as one arc, by half their ends' distance
+        .{ .half = 1362.7, .bow = 1361.7, .apart = 2.7942, .high = .{ 0.04, -0.676 }, .low = .{ -0.511, -0.654 } },
+        .{ .half = 4340.5, .bow = 4339.4, .apart = 3.4973, .high = .{ -0.534, -0.583 }, .low = .{ -0.062, -0.313 } },
+        .{ .half = 8060.9, .bow = 8048.2, .apart = 2.3199, .high = .{ -0.208, -0.465 }, .low = .{ -0.222, -0.082 } },
+        .{ .half = 38807, .bow = 38797.5, .apart = 3.2871, .high = .{ 0.234, -0.564 }, .low = .{ -0.64, -0.103 } },
+        // Their ends a zone apart along the arcs' own radius, joined by two pieces that bow
+        // by nothing: merged into an arc of radius 1e9, and refused
+        .{ .half = 64235.2, .bow = 48183.1, .apart = 3.2758, .high = .{ -0.607, -0.683 }, .low = .{ 0.517, 0.399 } },
+        .{ .half = 57529.8, .bow = 55300.6, .apart = 3.733, .high = .{ 0.568, -0.657 }, .low = .{ 0.566, 0.512 } },
+        .{ .half = 79695.7, .bow = 70930.9, .apart = 2.8881, .high = .{ -0.572, -0.677 }, .low = .{ -0.39, 0.584 } },
+        .{ .half = 8350.4, .bow = 8158.9, .apart = 3.3179, .high = .{ -0.581, -0.611 }, .low = .{ -0.134, 0.608 } },
+    };
+    var failed: usize = 0;
+    for (lenses, 0..) |lens, which| for ([_]bool{ false, true }) |mirrored| for (0..TURNS) |k| {
+        const frame: Frame = .{ .turn = TURN * @as(f64, @floatFromInt(k)), .mirrored = mirrored };
+        const zone = tol.zone;
+        const high: Capped = .{ .half = lens.half * zone, .bow = lens.bow * zone, .off = .{ lens.high[0] * zone, lens.high[1] * zone } };
+        const low: Capped = .{ .half = high.half, .bow = (lens.bow - lens.apart) * zone, .off = .{ lens.low[0] * zone, lens.low[1] * zone } };
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var a = try high.sheet(frame, &diag);
+        defer a.deinit();
+        var b = try low.sheet(frame, &diag);
+        defer b.deinit();
+        const box = 4 * high.half * high.half;
+        const cases = [_]struct { op: boolean.Op, a: *const Body, b: *const Body, want: f64 }{
+            .{ .op = .@"union", .a = &a, .b = &b, .want = box + high.cap() },
+            .{ .op = .@"union", .a = &b, .b = &a, .want = box + high.cap() },
+            .{ .op = .difference, .a = &a, .b = &b, .want = high.cap() - low.cap() },
+            .{ .op = .difference, .a = &b, .b = &a, .want = 0 },
+            .{ .op = .intersection, .a = &a, .b = &b, .want = box + low.cap() },
+        };
+        for (cases) |case| {
+            var made = boolean.boolean(talloc.allocator(), &.{ case.a, case.b }, case.op, .{}, &diag) catch |e| {
+                if (e == error.OutOfMemory) return e;
+                // The lens alone may have an edge a zone long at its ends
+                if (case.op != .difference or diag.first().?.code != .edge_too_short) {
+                    failed += 1;
+                    std.debug.print("{d} {s} {any}: {s} {s}\n", .{ which, @tagName(case.op), frame, @errorName(e), @tagName(diag.first().?.code) });
+                }
+                diag.clear();
+                continue;
+            };
+            defer made.deinit();
+            const got = if (made.isEmpty()) 0 else try areaOf(&made);
+            var report = try check.run(talloc.allocator(), &made, .global);
+            defer report.deinit(talloc.allocator());
+            // The ends' move along the arcs and the sides, half the narrowest lens
+            const slack = 2 * zone * high.half;
+            if (!report.ok() or @abs(got - case.want) > slack) {
+                failed += 1;
+                std.debug.print("{d} {s} {any}: {e} for {e}\n", .{ which, @tagName(case.op), frame, got, case.want });
+            }
+        }
+    };
+    try testing.expectEqual(0, failed);
+}
+
+test "sketch booleans: two shallow arcs over one chord merge into an arc wherever the sketch lies, and two that bow by less than their circle rounds into a line (find mb)" {
+    // The bows of the two over a chord a hundred zones long, and whether their mean is an arc
+    const Case = struct { bows: [2]f64, arc: bool };
+    const cases = [_]Case{
+        .{ .bows = .{ 1e-9, 2e-9 }, .arc = true },
+        .{ .bows = .{ 1e-12, 2e-12 }, .arc = false },
+    };
+    const half = 50 * tol.zone;
+    for (cases) |case| for ([_]Vec2{ .{ 0, 0 }, .{ 3e5, -1.1e5 } }) |at| {
+        const frame: Frame = .{ .at = at };
+        const a = frame.place(.{ half, 0 });
+        const b = frame.place(.{ -half, 0 });
+        const c = frame.place(.{ 0, -half });
+        var o = overlay.Overlay.init(testing.allocator, tol);
+        defer o.deinit();
+        for (case.bows) |bow| {
+            const r = (half * half + bow * bow) / (2 * bow);
+            _ = try o.addInput();
+            try o.addEdge(.{ .a = a, .b = b, .arc = .{ .c = frame.place(.{ 0, bow - r }), .r = r, .ccw = true } });
+            try o.addEdge(.{ .a = b, .b = c });
+            try o.addEdge(.{ .a = c, .b = a });
+        }
+        try o.run();
+        try testing.expectEqual(3, o.edges.items.len);
+        var arcs: usize = 0;
+        for (o.edges.items) |e| arcs += @intFromBool(e.arc != null);
+        try testing.expectEqual(@as(usize, @intFromBool(case.arc)), arcs);
+    };
+}
+
+/// The sheets of each star counter-clockwise from each of its spokes `ats`, and from the
+/// next, by every boolean: right in every frame, whichever comes first, and all but
+/// `refused_most` made.
+fn keepsBoth(stars: []const Star, ats: []const usize, refused_most: usize) !void {
     talloc.begin();
     defer talloc.end();
     var failed: usize = 0;
     var made_count: usize = 0;
-    for (TIGHT_STARS, 0..) |star, which| for (0..3) |at| for ([_]bool{ false, true }) |mirrored| for (0..TURNS) |k| {
+    for (stars, 0..) |star, which| for (ats) |at| for ([_]bool{ false, true }) |mirrored| for (0..TURNS) |k| {
         const frame: Frame = .{ .turn = TURN * @as(f64, @floatFromInt(k)), .mirrored = mirrored };
         var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
@@ -981,8 +1377,8 @@ test "sketch booleans: two sheets side by side about a vertex a tight arc leaves
         };
         for (cases) |case| {
             var made = boolean.boolean(talloc.allocator(), &.{ case.a, case.b }, case.op, .{}, &diag) catch |e| {
-                failed += 1;
-                std.debug.print("{d} at {d} {s} {any}: {s}\n", .{ which, at, @tagName(case.op), frame, @errorName(e) });
+                if (e == error.OutOfMemory) return e;
+                if (refused_most == 0) std.debug.print("{d} at {d} {s} {any}: {s}\n", .{ which, at, @tagName(case.op), frame, @errorName(e) });
                 diag.clear();
                 continue;
             };
@@ -998,5 +1394,5 @@ test "sketch booleans: two sheets side by side about a vertex a tight arc leaves
         }
     };
     try testing.expectEqual(0, failed);
-    try testing.expectEqual(TIGHT_STARS.len * 3 * 2 * TURNS * 5, made_count);
+    try testing.expect(made_count + refused_most >= stars.len * ats.len * 2 * TURNS * 5);
 }

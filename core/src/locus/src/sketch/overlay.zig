@@ -2945,7 +2945,13 @@ pub const Overlay = struct {
     }
 
     /// The minor arc from `a` to `b` bowing `s` from its chord (positive to its left, as
-    /// `bulge`), null for none: a line.
+    /// `bulge`), null for a line: where it bows by nothing, or by no more than a circle of
+    /// its radius rounds, which the line is nearer to than any circle stored for it: by the
+    /// radius, not by where the circle lies, so the same wherever the sketch does. A
+    /// piece a zone long, its ends welded off its circle on its two sides, has them at one
+    /// place round it and bows by 1e-15 zones: the mean of two was a circle of radius 1e9, all
+    /// measured against it rounding by nearly the zone, and two sheets over one chord of 1.3,
+    /// their tops 3.3 zones apart, had no union (find mb's lenses).
     fn arcOfBulge(a: Vec2, b: Vec2, s: f64) ?Arc {
         if (s == 0) return null;
         const half = vec.distance2(a, b) / 2;
@@ -2953,7 +2959,8 @@ pub const Overlay = struct {
         const left = vec.perp2(vec.scale2(vec.sub2(b, a), 1 / (2 * half)));
         const mid = vec.lerp2(a, b, 0.5);
         // Bowing left, the centre is to the right and the arc runs clockwise about it
-        return .{ .c = vec.addScaled2(mid, left, if (s > 0) s - r else s + r), .r = r, .ccw = s < 0 };
+        const arc: Arc = .{ .c = vec.addScaled2(mid, left, if (s > 0) s - r else s + r), .r = r, .ccw = s < 0 };
+        return if (@abs(s) <= canonical.roundingAt(r)) null else arc;
     }
 
     /// The first member of `k`'s component: roots point at a smaller member.
@@ -2987,7 +2994,22 @@ pub const Overlay = struct {
 
     /// How far a line or a minor arc from `a` to `b` bows from its chord, positive to the
     /// chord's left: nothing for a line; null for a major arc (its centre on the side it
-    /// bows to).
+    /// bows to). An arc's is that of its own run, between its ends' feet on its circle:
+    /// `r·(1 − cos(turn/2))`, by the directions of the ends from the centre and by no angle.
+    /// The welding moves both ends off the circle, the chord with them, and that says nothing
+    /// of the arc's shape. Taken from half the welded ends' distance as though they lay on the
+    /// circle, `r − √(r² − half²)`, near a half turn it hung on the ends' last bit: radius 2.5
+    /// zones, a turn of 3.0, ends 0.8 zones inside, 0.66 zones for 2.32, and an arc of nearly
+    /// half a circle was read as its chord (find mb). Taken from the centre's distance to the
+    /// chord, the ends' own places come in: a shallow piece a zone or two long, its ends 0.98
+    /// zones inside, bowed over a zone and was read on its circle, whose middle was under a
+    /// zone from the vertex, where that circle's points say nothing of the way it leaves.
+    ///
+    /// An arc bowing over the zone by this measure has its middle farther than the zone from
+    /// its vertex, wherever the welding put that: `o` off the circle, it stands
+    /// `√(o² + 2·(r + o)·bow)` away, over `√(1 + (1 + o)²)` zones where `o` is over −1 zone,
+    /// and over `|o|` where it is not. So an arc read on its circle is always read past
+    /// what the welding moved.
     fn bulge(a: Vec2, b: Vec2, curve: ?Arc) ?f64 {
         const arc = curve orelse return 0;
         const side = predicates.orient2d(a, b, arc.c);
@@ -2996,8 +3018,14 @@ pub const Overlay = struct {
         // clockwise
         const minor = (side > 0) == arc.ccw;
         if (!minor) return null;
-        const half = vec.distance2(a, b) / 2;
-        const sagitta = arc.r - @sqrt(@max(arc.r * arc.r - half * half, 0));
+        const to_a = vec.sub2(a, arc.c);
+        const to_b = vec.sub2(b, arc.c);
+        const ray_a = vec.scale2(to_a, 1 / vec.length2(to_a));
+        const ray_b = vec.scale2(to_b, 1 / vec.length2(to_b));
+        // The sine and the cosine of half the turn
+        const sine = vec.distance2(ray_a, ray_b) / 2;
+        const cosine = vec.length2(vec.add2(ray_a, ray_b)) / 2;
+        const sagitta = arc.r * sine * sine / (1 + cosine);
         return if (side < 0) sagitta else -sagitta;
     }
 
@@ -3496,6 +3524,9 @@ pub const Leaving = struct {
     /// farthest it goes (`endSide`).
     end: Vec2,
     goes: f64,
+    /// The curve's own far end, an arc's past a half turn too: where a piece of one circle
+    /// leaves it (`sharedCircleReading`).
+    last: Vec2,
     /// Whether the curve is an arc past a half turn, coming back towards its vertex.
     returns: bool = false,
     /// The arc's stored circle (D26), null for a line and for an arc read as its chord.
@@ -3564,7 +3595,7 @@ pub fn leaving(a: Vec2, b: Vec2, arc: ?Arc, zone: f64) Leaving {
 /// `leaving`, the band of its chord's equality taken at `size` (the overlay's `sizeAt`).
 pub fn leavingAt(a: Vec2, b: Vec2, arc: ?Arc, zone: f64, size: f64) Leaving {
     const given = arc orelse return asChord(a, b, null, zone);
-    const verdict = oneToZone(a, b, given, null, zone, size);
+    const verdict = chordOf(a, b, given, zone, size);
     if (verdict == .same) return asChord(a, b, given, zone);
     const span = arcSpan(a, b, given);
     const off = vec.distance2(a, given.c) - given.r;
@@ -3575,6 +3606,7 @@ pub fn leavingAt(a: Vec2, b: Vec2, arc: ?Arc, zone: f64, size: f64) Leaving {
     return .{
         .at_tolerance = verdict == .at_tolerance,
         .end = if (returns) farthest else b,
+        .last = b,
         .goes = if (returns) extent else vec.distance2(a, b),
         .returns = returns,
         .stored = given,
@@ -3602,20 +3634,37 @@ pub fn oneToZone(a: Vec2, b: Vec2, x: ?Arc, y: ?Arc, zone: f64, size: f64) canon
     return canonical.verdict(&.{canonical.Comparison.distance(@abs(bx - by), zone, size)});
 }
 
-/// The curve from `a` to `b` (straight, or along a minor `arc`) read as its chord, a line to
+/// Whether the piece from `a` to `b` along `arc` is read as its chord: within the zone of it
+/// (`oneToZone`), or an arc past a half turn that lies within the zone of one of its ends all
+/// round, its far side the farthest. The welding put that vertex anywhere within the zone, so
+/// all of such a loop is at the vertex and nothing but its other end leaves it. Read on its
+/// circle, the whole star was read nearer than the zone, by points that say nothing of the
+/// way anything leaves: a loop 0.67 zones in radius, the vertex 0.54 inside it, turned round
+/// the two lines beside it, and the union of the sheets between them was empty (find mf's
+/// audit). An arc under a half turn that is not its chord has its middle past the zone
+/// (`Overlay.bulge`). The order about a vertex and the nesting both ask it.
+fn chordOf(a: Vec2, b: Vec2, arc: Arc, zone: f64, size: f64) canonical.Verdict {
+    if (Overlay.bulge(a, b, arc) != null) return oneToZone(a, b, arc, null, zone, size);
+    const inner = @min(vec.distance2(a, arc.c), vec.distance2(b, arc.c));
+    return canonical.verdict(&.{canonical.Comparison.distance(arc.r + inner, zone, size)});
+}
+
+/// The curve from `a` to `b` (straight, or along `arc`) read as its chord, a line to
 /// its far end, with how far it bows from it (`Leaving.bulge`) and how far from it its
 /// circle may run (`Leaving.strays`): the one reading of a piece
 /// as its chord, by `leavingAt` and by `sortAbout`'s second reading of a piece at the zone
-/// to rounding.
+/// to rounding. A loop at one of its ends all round (`chordOf`) is that line and no more: its
+/// circle lies at the vertex and has no side.
 fn asChord(a: Vec2, b: Vec2, arc: ?Arc, zone: f64) Leaving {
     const length = vec.distance2(a, b);
-    const bulge = Overlay.bulge(a, b, arc).?;
+    const bulge = Overlay.bulge(a, b, arc) orelse return asChord(a, b, null, zone);
     return .{
         .sample = b,
         .reach = @min(ORDER_REACH * zone, length),
         .zone = zone,
         .extent = length,
         .end = b,
+        .last = b,
         .goes = length,
         .circle = arc,
         .bulge = bulge,
@@ -3771,6 +3820,7 @@ pub const Reading = struct {
 /// curves leaving one way then read across each other. Two across by no more than they
 /// stray that leave one way at their own distance are told there.
 fn readingOf(v: Vec2, x: Leaving, y: Leaving, star: ?f64) Reading {
+    if (sharedCircleReading(v, x, y)) |reading| return reading;
     const near = @min(x.reach, y.reach, x.turned(), y.turned());
     const common = star orelse near;
     var way = wayAt(v, x, y, common);
@@ -3817,6 +3867,48 @@ fn readingOf(v: Vec2, x: Leaving, y: Leaving, star: ?f64) Reading {
         const tangent = tangentOrder(v, x, y);
         return .{ .turn = if (tangent == 0) .along_same else turnOf(tangent) };
     }
+}
+
+/// Which way round `y` leaves `v` from `x` where the two are pieces of one stored circle
+/// running the same way round it, null for any other two. The shorter lies on the longer
+/// all along, so no point of either tells them apart, only where the shorter leaves the
+/// circle: its end, welded more than the zone off it, or the cuts had made it a vertex of
+/// the longer (`paramOn`). It turns off there to the side its end is on, and the longer goes
+/// on. The shorter is the one whose end's foot is within the other's turn, by the exact
+/// predicate the cuts ask (`onArcStrictly`). Both feet at one place to rounding
+/// (`atOnePlace`), the two turn off there together: told where one end is off the circle and
+/// the other is on it or on its other side. Nothing else tells them apart (`along_same`),
+/// and an order of three curves or more is refused (`sortRead`).
+///
+/// Asked before any sample: the nearer end alone was asked, by its distance from the
+/// vertex, which of two pieces past a half turn is a point on the circle itself, and of a
+/// shorter piece with its end moved out is the longer's; the two were then ordered by their
+/// places in the list, and a difference took the other sheet's area in the frames where that
+/// was the false order (find mf).
+fn sharedCircleReading(v: Vec2, x: Leaving, y: Leaving) ?Reading {
+    const circle = x.circle orelse return null;
+    const other = y.circle orelse return null;
+    if (!sameBits(circle.c, other.c) or circle.r != other.r or circle.ccw != other.ccw) return null;
+    // To the left where more than 0: inside a circle that turns left
+    const x_off = turnsOff(circle, x.last, x.zone);
+    const y_off = turnsOff(circle, y.last, y.zone);
+    const side = if (atOnePlace(circle, x.last, y.last)) y_off - x_off else if (onArcStrictly(v, y.last, circle, x.last)) -x_off else y_off;
+    return .{ .turn = if (side == 0) .along_same else turnOf(side) };
+}
+
+/// Whether the feet of `p` and `q` on `circle` are at one place round it to rounding (D27's
+/// band at their size).
+fn atOnePlace(circle: Arc, p: Vec2, q: Vec2) bool {
+    if (vec.dot2(vec.sub2(p, circle.c), vec.sub2(q, circle.c)) <= 0) return false;
+    const size = @max(magnitude2(p), magnitude2(q), circleReach(circle));
+    return offLine(circle.c, q, p) <= canonical.Comparison.distance(0, 0, size).band;
+}
+
+/// The side of `circle`, as it runs, a piece's end `p` turns off it to: +1 left, −1 right, 0
+/// within the zone of it.
+fn turnsOff(circle: Arc, p: Vec2, zone: f64) f64 {
+    if (offCircle(circle, p) <= zone) return 0;
+    return if ((predicates.inCircle(circle.c, circle.r, p) > 0) == circle.ccw) 1 else -1;
 }
 
 /// Where two curves are read next past `d`: twice as far along, as far as both go (`cap`);
@@ -3880,8 +3972,9 @@ fn turnOf(side: f64) Turn {
 /// `orderAbout` between the two. No axis is read: a turned frame moves nothing (a half test
 /// by the x axis decided by readings of its own put curves in halves their pairwise order
 /// did not, and each fix taught it one more case: ga, hy, D1, D2, jf; the audit of
-/// 2026-12-14, D1-1). Curves alike to every reading (`along_same`) keep their places'
-/// order. The list starts at `r`, the first curve whose order holds, and every reader of it
+/// 2026-12-14, D1-1). Two curves alike to every reading (`along_same`) are refused
+/// `AtTolerance`: ordered by their places, they were ordered by the input (find mf). The
+/// list starts at `r`, the first curve whose order holds, and every reader of it
 /// reads it cyclically.
 ///
 /// That the order is the true one rests on the readings and the sort, not on the check
@@ -3908,10 +4001,17 @@ fn turnOf(side: f64) Turn {
 /// more hold every reading of 2 to 6 random stars in a hundred (of lines at 0, 60 and 210
 /// degrees both, the third opposite the other two and the one side told true in any order
 /// of three), so refusing those would refuse sound vertices, and an order that passes is
-/// no proof of the readings (find lz's two passed it). One case is left where a reading
-/// may be untrue: a piece read as its chord stands off its circle's point by what it
-/// strays (`Leaving.strays`), which may turn its side about a vertex where a curve goes
-/// under three zones from it.
+/// no proof of the readings (find lz's two passed it).
+///
+/// The readings are true of curves that meet nowhere but at the vertex, and that is the
+/// cuts' to see to, not the order's. A piece whose welded end lies on the other side of a
+/// neighbour from its circle crosses that neighbour between the two, one to three zones from
+/// the vertex: no order is then the true one, and which is told says nothing (all 14 falsely
+/// ordered of 328,000 random stars are such). One side rests on measure and not on proof: two
+/// curves across each other by no more than a piece's chord strays from its circle
+/// (`Leaving.strays`), under three zones from the vertex, are told by the chord. Of 72,000
+/// random stars of such pieces and none so crossed, no order came out false and 11 were
+/// refused.
 ///
 /// A piece whose bulge from its chord is the zone to rounding (`Leaving.at_tolerance`) is
 /// read both ways, on its circle and as its chord: the vertex is refused `AtTolerance`
@@ -3924,7 +4024,7 @@ pub fn sortAbout(allocator: std.mem.Allocator, v: Vec2, ls: []const Leaving, ord
     if (!at_tolerance) return;
     const chords = try allocator.alloc(Leaving, ls.len);
     defer allocator.free(chords);
-    for (ls, chords) |l, *c| c.* = if (l.at_tolerance) asChord(v, l.end, l.stored, l.zone) else l;
+    for (ls, chords) |l, *c| c.* = if (l.at_tolerance) asChord(v, l.last, l.stored, l.zone) else l;
     const again = try allocator.alloc(u32, ls.len);
     defer allocator.free(again);
     try sortRead(allocator, v, chords, again);
@@ -3950,7 +4050,9 @@ fn sortRead(allocator: std.mem.Allocator, v: Vec2, ls: []const Leaving, order: [
         readings[i * n + i] = .{ .turn = .along_same };
         for (i + 1..n) |j| {
             const reading = readingOf(v, ls[i], ls[j], common);
-            if (reading.untold) return error.AtTolerance;
+            // One curve to every reading, or two readings of it that disagree: either order
+            // would be the input's
+            if (reading.untold or reading.turn == .along_same) return error.AtTolerance;
             readings[i * n + j] = reading;
             readings[j * n + i] = reading.reversed();
         }
@@ -4012,9 +4114,8 @@ pub const About = struct {
 
 /// Whether the cyclic order `order` holds every pair's reading: from each curve, along the
 /// list, none counter-clockwise of it after one clockwise, and none opposite it before one
-/// within an eighth turn counter-clockwise or after one within an eighth turn clockwise;
-/// curves alike to it (`along_same`) anywhere. Every true order passes, and others may
-/// (`sortAbout`).
+/// within an eighth turn counter-clockwise or after one within an eighth turn clockwise.
+/// Every true order passes, and others may (`sortAbout`).
 fn consistentAbout(readings: []const Reading, order: []const u32) bool {
     const n = order.len;
     for (0..n) |a| {
@@ -4024,7 +4125,6 @@ fn consistentAbout(readings: []const Reading, order: []const u32) bool {
         var past_near_cw = false;
         for (1..n) |step| {
             const reading = readings[x * n + order[(a + step) % n]];
-            if (reading.turn == .along_same) continue;
             switch (reading.part()) {
                 .ccw => if (past_cw or (past_opposite and reading.way == .same)) return false,
                 .opposite => {
@@ -4058,6 +4158,14 @@ fn consistentAbout(readings: []const Reading, order: []const u32) bool {
 /// 9015ab26, eb; Leo, 2026-11-27: the stored circle is the one notion of where a piece
 /// runs).
 ///
+/// An end the other curve runs beside is asked first (`runsBeside`): more than the zone off
+/// it there, it has the other on one side, whatever either does farther on. An end past
+/// where the other stops is held against a circle nothing runs along: of two arcs of 158 and
+/// 180 degrees, the inner half circle ended nearer the vertex, past the outer one's end and
+/// within the zone of its circle, and told nothing, while the outer's end, moved 0.98 zones
+/// out, stood 1.3 zones off the half circle (find mb). Where no such end tells, the
+/// shorter's does.
+///
 /// The shorter is the one whose end is nearer the vertex, as the samples are read, never
 /// the one of less length along itself: an arc 8.60 zones long and one read as its chord,
 /// 8.31, end 8.20 and 8.31 zones off, and the farther end, held against the nearer arc's
@@ -4072,12 +4180,37 @@ fn consistentAbout(readings: []const Reading, order: []const u32) bool {
 fn endSide(v: Vec2, x: Leaving, y: Leaving) ?f64 {
     // `x`'s end on the left of `y` puts `y` clockwise of `x`; `y`'s on the left of `x`,
     // counter-clockwise
-    const asked = nearerEnds(x, y);
-    const x_end = if (asked[0]) -sideOf(v, y, x.end) else 0;
-    const y_end = if (asked[1]) sideOf(v, x, y.end) else 0;
+    const x_side = -sideOf(v, y, x.end);
+    const y_side = sideOf(v, x, y.end);
+    return sideOfEnds(.{ runsBeside(v, y, x.end), runsBeside(v, x, y.end) }, x_side, y_side) orelse
+        sideOfEnds(nearerEnds(x, y), x_side, y_side);
+}
+
+/// The side the ends `asked` tell, null where they tell none or not the same (`endSide`).
+fn sideOfEnds(asked: [2]bool, x_side: f64, y_side: f64) ?f64 {
+    const x_end = if (asked[0]) x_side else 0;
+    const y_end = if (asked[1]) y_side else 0;
     if (x_end == 0 and y_end == 0) return null;
     if (x_end != 0 and y_end != 0 and x_end != y_end) return null;
     return if (x_end != 0) x_end else y_end;
+}
+
+/// Whether curve `c` leaving `v` runs beside `p`, the other's end: the foot of `p` on its
+/// circle within its turn, as the cuts ask (`onArcStrictly`), or on its line between its
+/// ends; and `p` no farther from `v` than `c` goes, by more than the welding moved the two
+/// ends, a zone each. As far as both go, they cross every circle about `v` and the side of one
+/// is their order; a zone or two past `c`'s end the other has not come round it, or the cuts
+/// had made that end a vertex of it. Past that it may have: a line 1.1 zones long had the far
+/// side of an arc of 1,075 zones beside it, 2,084 off, and was put on the arc's other side
+/// (find mb's stars). A curve past a half turn has come back past where it goes, and has no
+/// side there.
+fn runsBeside(v: Vec2, c: Leaving, p: Vec2) bool {
+    const welded = if (c.returns) 0 else 2 * c.zone;
+    if (vec.distance2(p, v) > c.goes + welded) return false;
+    if (c.circle) |arc| return onArcStrictly(v, c.last, arc, p);
+    const along = vec.sub2(c.last, v);
+    const foot = vec.dot2(vec.sub2(p, v), along);
+    return foot > 0 and foot < vec.dot2(along, along);
 }
 
 /// Whether the far side of an arc past a half turn, the shorter of the two (`endSide`), lies
@@ -4644,10 +4777,10 @@ fn holeParent(allocator: std.mem.Allocator, search: *NestSearch, segments: []con
     return if (nearest) |hit| hit.cycle else UNBOUNDED;
 }
 
-/// How a piece of the nesting stands to its chord: `oneToZone`, the equality the map's order
+/// How a piece of the nesting stands to its chord: `chordOf`, as the map's order
 /// reads a piece as its chord by (`leavingAt`), at the overlay's size (`pieceSize`).
 fn chordVerdict(s: Segment, zone: f64, source_size: f64) canonical.Verdict {
-    return oneToZone(s.a, s.b, s.arc, null, zone, pieceSize(s.a, s.b, s.arc, source_size));
+    return chordOf(s.a, s.b, s.arc.?, zone, pieceSize(s.a, s.b, s.arc, source_size));
 }
 
 /// Whether the nesting reads segment `s` as its chord, a line between its ends, as the
