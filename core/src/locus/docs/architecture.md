@@ -1650,7 +1650,8 @@ in one order: the crossings of every pair, their welding, the smooth vertices be
 them giving way, and only then, no vertex moving any more, one loop that cuts each edge
 at every vertex on it (`cutAt`, the one owner of cuts: an edge's end on another edge, a
 crossing's vertex and a vertex another pair made are one question). The passes end once
-one changes nothing.
+one changes nothing: neither cuts an edge nor redraws one, as a lens of arcs merged onto
+the mean of them does (`mergeLenses`), whose crossings no pass had asked.
 
 They do end: a vertex cuts a line only when it is nearer to each of its ends than they
 are to each other, past the rounding (`between`), so a piece is always shorter than the
@@ -1659,6 +1660,30 @@ the line from the corner to the other, cut the two lines into each other for eve
 offsets by two zones about such a corner were refused `limit_exceeded` (find jj's rings,
 shrunk by 2.1). A line's ends lie on it, so one left uncut there meets the other only at
 the corner.
+
+That every crossing is then at a vertex holds of lines by itself, their ends being on
+them. An arc's ends' vertices lie up to the zone off its circle (D26: the circle is
+stored once), and two things were owned by nobody. A crossing takes a vertex within the
+zone of it whose foot on the arc lies before the arc's own start, so no foot cuts the
+arc there; and the stretch from an end's vertex to the circle, its link, belonged to
+neither curve, so two arcs as short as the zone or two ended either side of each other
+with circles that never crossed. An even-odd fill of a disc and three outlines lost the
+disc so, 0.419 for 15.682 (find lv). `settle` is the one owner of the rule, asked when a
+pass has nothing to cut: every crossing the pass found, and every crossing with a link,
+is at a vertex both edges end at, within the zone of it. A touch (D16: within the zone,
+neither passing to the other's far side) needs no vertex. Nor has every end a link: a
+smooth vertex has none, its curve going on along the circle and never to the vertex, and
+an arc's link is not asked against another arc of its circle, which it ends on. Where it is not, the arc is cut
+at that vertex at the crossing's own place along it (kept with the piece, `places`: such
+a piece starts there and not at its vertex's foot, so no vertex behind it cuts it
+again), as snap rounding routes a segment through every hot pixel it crosses, wherever
+its ends lie (Hobby 1999; Guibas and Marimont 1998). A link is not
+asked against an edge that ends at its own vertex, where the two meet; so where a vertex's
+weld and its circle's add up to a link longer than the zone (1.24 zones, of a fuzz's map),
+it may cross such an edge as far out, a loop within the reach the order about the vertex
+is read past. Where no vertex can be taken by
+both, the sketch is refused `below_feature_size` (`NotPlanar`): features under the
+minimum size, which no map holds.
 
 As built for plane sections (`boolean/section.zig`, KupCAD's `slice`, 2026-11-12, its outline
 closed by construction since find lk, 2026-12-24). The section is the solid just above the
