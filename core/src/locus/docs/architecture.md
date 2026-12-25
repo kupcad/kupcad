@@ -1692,17 +1692,19 @@ flowchart LR
   point of the outline is moved by more than √2 times the minimum feature size. Moved only
   where the vertex lay within the zone of the circle too, the rim of a capped ball sliced
   7.35e-6 under its vertex was drawn 1.6e-5 long, `edge_too_short` (find lo).
-- **A circle through the marks stays in the face** (`strays`). It runs at one height, the
-  marks', and the face's edges may cross that height where the zone's reading has no
-  crossing: a turn of an edge or a corner on the plane, passed over, lies up to `√(2·r·zone)`
-  from the circle beside a sphere's lowest point. Where one lies past the circle by more than
-  the zone, beside a stretch that is run, the face is cut exactly instead. Drawn, the circle
-  bounded what no solid holds: a ball's wedge of radius 40 sliced 1.1 zones over its lowest
-  point, a corner on the plane, had the whole circle through that corner, 2e-2 past its flat
-  side (find lr). Refused where the edge's stretch, seen from over the plane, is neither
-  straight nor an arc (`not_implemented`: a flat side nearly level). OCCT asks the same of a
-  section edge's piece, a point of it in both faces, before it keeps it
-  (`IntTools_Context::IsValidBlockForFaces`).
+- **A trace through the marks stays in the face** (`strays`). It runs beside the plane's
+  exact cut, and the face's edges may cross it where the zone's reading has no crossing: a turn
+  of an edge or a corner on the plane, passed over, lies up to `√(2·r·zone)` from the trace
+  beside a sphere's lowest point or a cylinder's crown, and up to 7e-4 on a plane just past the
+  angular tolerance. Where one lies past the trace by more than the zone, on the side its edge's
+  reading does not have it, beside a stretch that is run, the face is cut exactly instead
+  (`exactly`, `straightTrace`). Drawn, the trace bounded what no solid holds: a ball's wedge of
+  radius 40 sliced 1.1 zones over its lowest point, a corner on the plane, had the whole circle
+  through that corner, 2e-2 past its flat side (find lr); a plate tilted 0.0145 rad, a
+  notch's tip 0.9 zones over the plane, was sliced straight over the tip (find ly).
+  Refused where the edge's stretch, seen from over the plane, is neither straight nor an arc
+  (`not_implemented`: a flat side nearly level). OCCT asks the same of a section edge's piece,
+  a point of it in both faces, before it keeps it (`IntTools_Context::IsValidBlockForFaces`).
 - **A surface of revolution leaning within the zone** is cut exactly in a circle that is not
   about its axis: its centre is moved the way the plane leans by the lean over the surface's
   slope there, times its radius (`surface_surface.Lean`): 4e-4 for a cone 0.01 steep, radius 2,
