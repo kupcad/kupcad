@@ -1147,20 +1147,21 @@ decided by one predicate between two curves alone, the exact `orient2d` on
 points sampled a hundred zones along each (`orderAbout`: counter-clockwise, clockwise, or
 along one line the same way or the opposite ways), and the curves are sorted by it
 cyclically (`sortAbout`, CGAL's `Is_between_cw_2` as a sort): a reference curve splits
-the others into those within a half turn counter-clockwise of it, those opposite it and
-those within a half turn clockwise, and each part is sorted by the predicate between its
+the others into those counter-clockwise of it, those leaving the opposite way to an eighth
+turn and those clockwise of it, and each part is sorted by the predicate between its
 own members. No axis is read. A half test by the x axis, decided by readings of its own,
 put curves in halves their pairwise order did not, and each fix taught it one more case
 (ga, hy, the audit of 2026-12-06's D1 and D2, jf); the audit of 2026-12-14 (D1-1, O1-a)
 replaced it, and 17 of 20,000 random stars of lines and arcs leaving a vertex nearly along
 one line were ordered otherwise in some frame turned by 24ths or mirrored. Any reference
-gives the same cyclic order where the predicate is consistent: from every curve, the
-others along the list run counter-clockwise of it, then opposite, then clockwise. That is
+gives the same cyclic order where the predicate is consistent, and the first whose order
+holds is taken: from every curve, the
+others along the list run counter-clockwise of it first and clockwise of it after. That is
 checked from each curve, and where it fails no cyclic order holds every pair's reading
 (curves within the zone of each other near the vertex, read apart farther along by one
 pair and not another), so the order taken would be the input's: refused `AtTolerance`
 (D27), as the welder refuses points no one vertex holds. The same stars give one order in
-every frame and from every first curve, or are refused in every frame (68 of the 20,000;
+every frame and from every first curve, or are refused in every frame (68 of the 20,000 then;
 `overlay_test.zig`). An arc is read on its stored circle throughout (D26): its samples
 lie on it from the angle of the vertex about it, as the cuts, the side of an end
 (`endSide`) and the tangents (`turnAt`) read it; sampled on the circle through its welded
@@ -1219,13 +1220,23 @@ within the zone are (below): a shallow arc leaves its chord on the side it bows 
 so under its sample's rounding its bend tells the wrong side, and a cap of radius 5e5 or
 more, a few zones high, was ordered inside out about its ends and swallowed a box beside
 it in a union (find lh, 2026-12-24); read straight on from the rest of a longer side its
-chord lies on, it left the side's end with no one order, refused. Two leaving the opposite
-ways have a side only where they part by the zone, no nearer sample told on the other side;
-else they are opposite, which binds nothing between them (three definite sides are always
-some cyclic order, so a false one among them is not seen: below the zone the sides were of
-pieces read as their chords, which may cross where the pieces do not, and a union lost an
-operand, find lh's second review; parted so, two on one side and the other of a third stand
-the zone apart at one sample, as their own reading has them). Within it as far as the
+chord lies on, it left the side's end with no one order, refused. Two curves are
+read at one distance from the vertex, a hundred zones or as far as the nearer goes where
+that is less: two leaving one way cross nowhere but at the vertex (a crossing is a
+vertex), so they stand the same way round on every circle about it that both reach, and
+nothing between two samples can turn them. Read each at its own first sample, an arc was
+read past the end of a line 59 zones long, where it had bent under the line's direction,
+and the union of two sheets came back empty (find ls, 2026-12-25). A piece read as its
+chord has parted from another only by more than its circle may stray from the chord, and
+the side of an end is taken against that circle. Two leaving the opposite ways, to an
+eighth turn, have no such order, and the side between them binds nothing: the cyclic order
+is held to every other pair's side, which one order alone satisfies (`sortAbout`). (While
+the sides near a half turn were held too, a false one among three was not seen, three
+definite sides always being some cyclic order, and a union lost an operand, find lh's
+second review; a side taken only where no nearer sample was told the other refused triples
+that have an order and falsely ordered one in 1.5 million. The eighth turn keeps clear of
+the right angle, where a square join's sides stand.)
+Within it as far as the
 shorter reaches, two leaving one way are tangent to that rounding, and the one bending
 further left
 is further round (a line bends none, an arc `1/r` to its side, radii compared exactly;
@@ -1236,7 +1247,7 @@ the bend a reach along, `s²/2r`, is under the rounding of a sample at the arc's
 coordinates for large radii or far out: the audit of 2026-11-22, kind 6). Two samples
 within the zone of each other's line through the vertex have not parted: the welding
 moved the pieces' ends up to the zone, so both are taken twice as far along, as far as the
-shorter reaches, until they part (`Leaving.farther`; OCCT's wire splitter refines near
+shorter reaches, until they part (`Leaving.at`; OCCT's wire splitter refines near
 angles by points farther along the edges, `RefineAngles`; ds, 2026-11-26). Two not parted
 as far as the shorter reaches are told by the shorter's far end against the longer as the
 cuts read it, by the exact side where the end lies past the zone of it (`endSide`; within

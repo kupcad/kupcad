@@ -1342,7 +1342,8 @@ test "offset: a hole's ray passing under an arc's end that stands off its circle
     // every order was refused at the tolerance (`overlay.nearestOf`), in 3 of the 15 frames
     // near the origin. The arc's piece meets the ray no farther than its end
     // (`overlay.pieceCrossing`, find ln), so the hits have one order, the hole one face, and
-    // every frame is refused for the edge the offset leaves 1.09e-5 long
+    // every frame is refused for the edge the offset leaves, 1.09e-5 long in the 5
+    // unmirrored frames and 1.19e-5 in the 10 mirrored ones
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (NEAREST_GROWTHS) |growth| for (NEAREST_JOINS) |join| for (FIND_TURNS) |angle| for (test_moves.PLANE_MIRRORS, 0..) |mirror, side| for (NEAREST_SHIFTS) |shift| {
