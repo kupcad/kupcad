@@ -161,6 +161,10 @@ const Reading = enum { shared, exact };
 /// of its curve's height.
 const Station = struct { t: f64, side: Side, height: f64, vertex: bool };
 
+/// The crown a smooth vertex stands on (`Section.crownAt`): the turn of its circle, the size
+/// its height is rounded at, and the corners its run of arcs ends at, none on a whole circle.
+const SmoothCrown = struct { turn: curve_surface.Turn, scale: f64, corners: [2]?types.VertexIndex };
+
 /// A station on the plane that is no crossing of its edge, `height` over the plane by its own
 /// numbers, and whether the edge's cut reads it as over the plane (`Section.strays`).
 const Passed = struct { p: Vec3, height: f64, over: bool };
@@ -501,25 +505,38 @@ const Section = struct {
     /// high as the crown, the seam is up to `√(2 r band)` beside it, 1.7e-3 on a circle of radius
     /// 1e4, the crown a station still that the vertex must not contradict. A corner is read
     /// at the solid's own size however far its arcs' centres are (find le), and a smooth
-    /// vertex elsewhere is any point of the arc: null.
-    fn crownAt(self: *const Section, v: types.VertexIndex) Error!?struct { turn: curve_surface.Turn, scale: f64 } {
+    /// vertex elsewhere is any point of the arc: null. So is one beside a crown the circle has
+    /// past the corners its run of arcs ends at (`Smooth.run`), the zone past them let in: no
+    /// edge of the solid has that crown.
+    fn crownAt(self: *const Section, v: types.VertexIndex) Error!?SmoothCrown {
         const arc = self.smooth.arrivingAt(v);
         if (arc == Smooth.NONE) return null;
         const p = self.body.point(v);
         const edge = self.body.edges.items[arc];
         const curve = self.body.geometry.curve(edge.curve);
         const scale = self.crownScale(curve);
-        const beside = try curve_surface.turns(curve, edge.t1 - 1, edge.t1 + 1, self.plane, self.diag);
+        // A radian each way holds one crown at the most
+        var before: f64 = 1;
+        var after: f64 = 1;
+        const run = self.smooth.run(self.body, arc);
+        if (run) |span| {
+            const at = curve.circle.project(p);
+            const slack = self.tol.zone / curve.circle.r;
+            before = @min(before, @mod(at - span.from, TWO_PI) + slack);
+            after = @min(after, @mod(span.to - at, TWO_PI) + slack);
+        }
+        const corners: [2]?types.VertexIndex = if (run) |span| .{ span.start, span.end } else .{ null, null };
+        const beside = try curve_surface.turns(curve, edge.t1 - before, edge.t1 + after, self.plane, self.diag);
         for (beside.slice()) |turn| {
             const level = @abs(turn.height - self.plane.height(p)) <= canonical.roundingAt(scale);
-            if (level or self.tol.samePoint(curve.eval(turn.t), p)) return .{ .turn = turn, .scale = scale };
+            if (level or self.tol.samePoint(curve.eval(turn.t), p)) return .{ .turn = turn, .scale = scale, .corners = corners };
         }
         return null;
     }
 
     /// Vertex `v`'s side of the plane, decided once: on it within the zone, D27's band
     /// about the zone refused (`at_tolerance`), else below or above. On a crown at the zone to
-    /// rounding it is refused only where a crown is (`crownDecided`).
+    /// rounding it is refused only where a crown is (`cornerSide`, `crownDecided`).
     fn sideOf(self: *Section, v: types.VertexIndex) Error!Side {
         const i = @backingInt(v);
         if (self.sides[i]) |side| return side;
@@ -527,10 +544,26 @@ const Section = struct {
         const height = if (crown) |c| c.turn.height else self.plane.height(self.body.point(v));
         const scale = if (crown) |c| c.scale else self.scale;
         const near = canonical.Comparison.distance(@abs(height), self.tol.zone, scale);
-        const settled = if (crown != null and canonical.verdict(&.{near}) == .at_tolerance) crownDecided(height, try self.overBeside(v, crown.?.turn)) else null;
+        var settled: ?Side = null;
+        if (crown) |c| if (canonical.verdict(&.{near}) == .at_tolerance) {
+            settled = try self.cornerSide(height, near.band, c.corners) orelse crownDecided(height, try self.overBeside(v, c.turn));
+        };
         const side = settled orelse try self.sideAt(height, scale, .of(.vertex, i), "a vertex the zone from the slicing plane to within rounding: on it or not, either could be computed");
         self.sides[i] = side;
         return side;
+    }
+
+    /// The side of an end in `ends` as high as a crown `height` over the plane to rounding, its
+    /// `band`, as its vertex was decided: a crown the zone from the plane to rounding is on it.
+    /// One answer for an edge's own turn (`turnSide`) and a smooth vertex on it (`sideOf`):
+    /// asked for the turn alone, a crest a corner stood beside was made with no seam near and
+    /// refused with one on it (find lr's review). Null where no end is so high.
+    fn cornerSide(self: *Section, height: f64, band: f64, ends: [2]?types.VertexIndex) Error!?Side {
+        for (ends) |end| {
+            const v = end orelse continue;
+            if (@abs(self.plane.height(self.body.point(v)) - height) <= band) return try self.sideOf(v);
+        }
+        return null;
     }
 
     /// Whether smooth vertex `v`, on crown `turn` of its circle, has a station over the plane
@@ -650,9 +683,8 @@ const Section = struct {
     /// its circle's reach (`crownScale`). At the zone to rounding it is asked only
     /// where it decides: a highest point beside a station over the plane adds no crossing
     /// whichever side it is on, nor does a lowest one between two not over it, and one as
-    /// high as an end to rounding is on that end's side, as its vertex was decided (find
-    /// le: a crown at a corner on the plane, the zone from it, refused at the scale of a
-    /// circle's centre 1e4 off).
+    /// high as an end to rounding is on that end's side (`cornerSide`; find le: a crown at a corner
+    /// on the plane, the zone from it, refused at the scale of a circle's centre 1e4 off).
     fn turnSide(self: *Section, e: types.EdgeIndex, curve: Curve, stations: []const Station, i: usize) Error!Side {
         const turn = stations[i];
         const scale = self.crownScale(curve);
@@ -662,9 +694,8 @@ const Section = struct {
             .apart => return signOf(turn.height),
             .at_tolerance => {},
         }
-        for ([_]Station{ stations[0], stations[stations.len - 1] }) |end| {
-            if (@abs(end.height - turn.height) <= near.band) return end.side;
-        }
+        const edge = self.body.edge(e);
+        if (try self.cornerSide(turn.height, near.band, .{ edge.start, edge.end })) |side| return side;
         var beside: usize = 0;
         for ([_]Station{ stations[i - 1], stations[i + 1] }) |s| {
             const over = if (s.vertex) s.side == .above else s.height > self.tol.zone;
