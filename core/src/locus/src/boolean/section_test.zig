@@ -4,7 +4,8 @@
 //! a hole; a stepped solid of revolution at its step; a groove's floor (two faces rising
 //! from one edge, which cancel); a tetrahedron by its corners; turned solids whose slices'
 //! areas integrate to their volumes; two parts; a tab two zones wide, its end face a
-//! side face no point of which is past the zone; a capped ball beside its rim's vertex; cones
+//! side face no point of which is past the zone; a capped ball beside its rim's vertex; balls
+//! cut flat just over their lowest point, a corner or the flat side's rim beside the plane; cones
 //! and tori tilted within the zone; and the refusals (a tilted cylinder's
 //! ellipse, a free-form face, a sheet, a height that is not a number). Every section is
 //! checked.
@@ -2759,6 +2760,145 @@ test "slice: a crown the zone from the plane to rounding is refused, and past th
             try testing.expect(got.code == null or refused_at);
             try testing.expectEqual(past == 0, refused_at);
             if (past == 1) try testing.expectEqual(share > 0, got.area > 0);
+        };
+    }
+}
+
+/// The balls sliced just over their lowest point (find lr): their radii, how high they are cut
+/// flat, in radii, how far over the lowest point the plane is, in zones, and how far past
+/// the plane a corner of a wedge of one lies, or the lowest point of the flat side's rim, in
+/// zones. Each in the four quarter turns, mirrored or not, in place and far out, from under and
+/// from over.
+const LR_RADII = [_]f64{ 1, 40, 300 };
+const LR_CAPS = [_]f64{ -0.6, 0.2, 0.7 };
+const LR_PLANES = [_]f64{ 1.1, 1.6, 5 };
+const LR_BESIDE = [_]f64{ -0.93, -0.8, -0.3, 0.3, 0.8, 0.93 };
+/// How far beside a whole ball's lowest point its seam passes, in radii of the plane's circle.
+const LR_SEAMS = [_]f64{ -0.7, 0.1, 0.5 };
+/// How far inside the flat side a wedge's lowest point is, in radii of the plane's circle.
+const LR_INSIDE = [_]f64{ -0.3, 0.1, 0.5, 0.7 };
+/// The turn a wedge of a ball is.
+const LR_TURN: f64 = 1.5;
+
+/// The section of `ball` placed by `stand`, `height` over its centre, in each frame: made, every
+/// point of its outline on the solid's surface (`off`, in the ball's own frame) within what a
+/// crossing is moved by, and its area between `least` and `most`.
+fn lrFrames(ball: *const Body, stand: Affine, height: f64, solid: anytype, least: f64, most: f64) !void {
+    for (0..16) |k| {
+        errdefer std.debug.print("frame {d}\n", .{k});
+        const shift = LK_MOVES[k / 8];
+        var turn = placement(k % 4, k % 8 >= 4, vec.ZERO3).compose(&stand);
+        const over = k % 3 == 0;
+        if (over) turn = Affine.mirror(vec.Z3).compose(&turn);
+        // Stood on its head the ball's lowest point is its highest
+        const h = if (over) -height else height;
+        var moved = try turned(ball, Affine.translate(shift).compose(&turn));
+        defer moved.deinit();
+        errdefer std.debug.print("refused {any}\n", .{tiltOutcome(&moved, h)});
+        var cut = try sliced(&moved, h);
+        defer cut.deinit();
+        const back = turn.inverse().?;
+        for (cut.edges.items) |e| {
+            if (e.flags.tombstone) continue;
+            const curve = cut.geometry.curve(e.curve);
+            for (0..17) |i| {
+                const u = @as(f64, @floatFromInt(i)) / 16;
+                const p = back.point(vec.add(curve.eval(e.t0 + (e.t1 - e.t0) * u), .{ -shift[0], -shift[1], h }));
+                errdefer std.debug.print("a point {e} off the solid's surface\n", .{solid.off(p)});
+                try testing.expect(@abs(solid.off(p)) <= LO_MOVED);
+            }
+        }
+        const got = try areaOf(&cut);
+        errdefer std.debug.print("area {e}, between {e} and {e}\n", .{ got, least, most });
+        try testing.expect(got >= least and got <= most);
+    }
+}
+
+/// A ball of radius `r` cut flat at y = `cap`, whole or a wedge of it from the wall z = 0 round to
+/// the one `LR_TURN` from it.
+const LrBall = struct {
+    r: f64,
+    cap: f64,
+    wedge: bool = false,
+
+    /// How far outside the solid's surface `p` is, inside it negative: the farthest of its faces'.
+    fn off(self: LrBall, p: Vec3) f64 {
+        const ball = @max(vec.length(p) - self.r, p[1] - self.cap);
+        return if (self.wedge) @max(ball, @max(p[2], -p[0] * @sin(LR_TURN) - p[2] * @cos(LR_TURN))) else ball;
+    }
+};
+
+test "slice: a ball cut flat just over its lowest point, the flat side's rim turning beside the plane, ends at the flat side, in every frame (find lr)" {
+    // The rim, under the plane by less than the zone between its crossings, or over it by less
+    // than the zone, crosses it nowhere, and the ball's circle was drawn between the seam's marks
+    // past the flat side, 3e-3 for a radius of 26
+    talloc.begin();
+    defer talloc.end();
+    for (LR_RADII) |r| for (LR_CAPS) |share| {
+        const cap = share * r;
+        var ball = try loBall(r, cap);
+        defer ball.deinit();
+        for (LR_PLANES) |planes| for (LR_BESIDE) |beside| for (LR_SEAMS) |seam| {
+            errdefer std.debug.print("radius {d}, cap {d}, plane {d} zones over the lowest point, rim {d} over the plane, seam {d}\n", .{ r, share, planes, beside, seam });
+            const h = planes * tol.zone - r;
+            // The flat side's normal leans so that its rim's lowest point is `beside` zones over
+            // the plane: at angle `t` from the vertical, `cap cos t - √(r² - cap²) sin t`
+            const at = std.math.acos((h + beside * tol.zone) / r) - std.math.acos(share);
+            // The seam beside the lowest point, between the ball's two faces: each has marks
+            const spin = PI / 2.0 + seam * @sqrt(2 * planes * tol.zone / r);
+            const stand = Affine.rotate(vec.X3, PI / 2.0 - at).compose(&Affine.rotate(vec.Y3, spin));
+            const n = stand.vector(vec.Y3);
+            const areas = [2]f64{ loArea(r, cap, n, h - tol.zone), loArea(r, cap, n, h + tol.zone) };
+            const slack = 2 * PI * @sqrt(2 * r * (planes + 1) * tol.zone) * LO_MOVED;
+            try lrFrames(&ball, stand, h, LrBall{ .r = r, .cap = cap }, @min(areas[0], areas[1]) - slack, @max(areas[0], areas[1]) + slack);
+        };
+    };
+}
+
+test "slice: a wedge of a ball cut flat just over its lowest point, a corner beside the plane, ends at its flat side and its wall, in every frame (find lr)" {
+    // The marks of both edges at the corner lie at it, and the circle through them all was the
+    // whole one through the corner, past the flat side: 4.78e-3 for 2.22e-3 at a radius of 40
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (LR_RADII) |r| {
+        const cap = 0.2 * r;
+        const x = @sqrt(r * r - cap * cap);
+        const outline = [_]primitives.OutlineEdge{
+            .{ .a = .{ r, 0 }, .b = .{ x, cap }, .arc = .{ .c = .{ 0, 0 }, .r = r, .ccw = true } },
+            .{ .a = .{ x, cap }, .b = .{ 0, cap } },
+            .{ .a = .{ 0, cap }, .b = .{ 0, 0 } },
+            .{ .a = .{ 0, 0 }, .b = .{ r, 0 } },
+        };
+        var half = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+        defer half.deinit();
+        var wedge = try sweep.revolve(talloc.allocator(), &half, vec.ZERO3, vec.Y3, LR_TURN, .{}, &diag);
+        defer wedge.deinit();
+        for (LR_PLANES) |planes| for (LR_BESIDE) |beside| for (LR_INSIDE) |share| {
+            errdefer std.debug.print("radius {d}, plane {d} zones over the lowest point, corner {d} over the plane, {d} inside the flat side\n", .{ r, planes, beside, share });
+            const h = planes * tol.zone - r;
+            const rho = @sqrt(2 * r * planes * tol.zone);
+            const inside = share * rho;
+            // How far along the flat side the corner is from the lowest point
+            const along = 2 * r * (planes + beside) * tol.zone - inside * inside;
+            if (along <= 0) continue;
+            const y = cap - inside * x / r;
+            const turn = @sqrt(along) / x;
+            const k = @sqrt(r * r - y * y);
+            const low = Vec3{ k * @cos(turn) / r, y / r, -k * @sin(turn) / r };
+            const down = vec.neg(vec.Z3);
+            const stand = Affine.rotate(vec.normalized(vec.cross(low, down)).?, std.math.acos(vec.dot(low, down)));
+            // The flat side and the wall, by the normals into the solid
+            const flat_side = stand.vector(.{ 0, -1, 0 });
+            const wall = stand.vector(.{ 0, 0, -1 });
+            var areas: [2]f64 = undefined;
+            for ([_]f64{ -1, 1 }, &areas) |up, *area| {
+                const z = h + up * tol.zone;
+                area.* = lkDisc(@sqrt((r - z) * (r + z)), .{ .{ flat_side[0], flat_side[1] }, .{ wall[0], wall[1] } }, .{ -cap - flat_side[2] * z, -wall[2] * z }, true);
+            }
+            const slack = 2 * PI * rho * LO_MOVED + LK_STRIPS_CLOSE * @max(areas[0], areas[1]);
+            try lrFrames(&wedge, stand, h, LrBall{ .r = r, .cap = cap, .wedge = true }, @min(areas[0], areas[1]) - slack, @max(areas[0], areas[1]) + slack);
         };
     }
 }
