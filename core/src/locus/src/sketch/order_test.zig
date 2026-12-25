@@ -692,6 +692,38 @@ const TIGHT_STARS = [_]Star{
     },
 };
 
+/// Find mf's stars, two pieces of one welded circle in each, whose unions of the first two
+/// sheets came back empty: three of its reviews' oracle, which had them right in some frames.
+const ONE_CIRCLE_STARS = [_]Star{
+    .{
+        .spokes = .{
+            .{ .angle = 3.444392605454866, .radius = -2.6270775938098324e-5, .along = 4.506055730557649, .off = 9.8e-6, .end_off = 9.38717648235675e-6 },
+            .{ .angle = 6.633422265076749e-1, .radius = -1.6214682425577898e-5, .along = 5.55887759612165, .off = 1.2607852266000875e-6, .end_off = 3.523880147668277e-6 },
+            .{ .angle = 4.9326234717017486e-1, .radius = -2.462809653112732e-5, .along = 3.2779145472184616, .off = -2.9534661642629015e-6, .end_off = 9.417326706438592e-6 },
+        },
+        .exits = .{ 1.1960401109808008, 2.7525736403268946, -1.1608501263002633 },
+        .ring = 1.0220674517880026e-2,
+    },
+    .{
+        .spokes = .{
+            .{ .angle = 1.6460593790520224, .radius = 1.7986252381793843e-5, .along = 3.4722595009657775, .off = -8.292973800858076e-6, .end_off = 9.536964194510776e-6 },
+            .{ .angle = 2.443382492223061, .radius = 1.3598891298374715e-5, .along = 2.7970152372375097, .off = -2.263138944082269e-6, .end_off = 9.606730389561341e-6 },
+            .{ .angle = 1.6915815584200822e-1, .radius = -1.5255953138317416e-5, .along = 3.3482458033165914, .off = -7.547704297135477e-6, .end_off = 1.795292776079658e-6 },
+        },
+        .exits = .{ -2.821227003338693, -2.5010225688464014, -1.544074437077049 },
+        .ring = 1.0151084520007068e-2,
+    },
+    .{
+        .spokes = .{
+            .{ .angle = 9.46146983533171, .radius = -1.0464269073407188e-5, .along = 2.7307956512049776, .off = -7.3203923937314274e-6, .end_off = 8.543416420896217e-6 },
+            .{ .angle = 4.270393426837649, .radius = -1.7867104076097655e-5, .along = 3.6245401907816537, .off = -8.077730806806114e-6, .end_off = 4.964171692766619e-6 },
+            .{ .angle = 5.4437014339538505, .radius = 1.8957119854579103e-5, .along = 3.8203782814373057, .off = -6.1003088537964885e-6, .end_off = 8.286905388494508e-6 },
+        },
+        .exits = .{ 1.9609941007646665, 2.3599759756547494, 1.1967014966597058 },
+        .ring = 1.0159239806778464e-2,
+    },
+};
+
 /// Whether `sortAbout` puts `spokes` in the order they are listed in, given in every order,
 /// in `frame`.
 fn listedOrder(spokes: [3]Spoke, frame: Frame) bool {
@@ -913,6 +945,65 @@ test "order about a vertex: a loop whose far side lies within the zone of an arc
     };
 }
 
+/// The radii in zones, to the left, of the circle two pieces leave a vertex along: loops,
+/// and one along which the shorter piece is read as its chord.
+const ONE_CIRCLE_RADII = [_]f64{ 1.6, 20, 2000 };
+
+test "order about a vertex: two pieces of one circle leaving it one way are told by where the shorter turns off the circle, whichever is given first, in every frame (find mf)" {
+    // The first two of each listed counter-clockwise, their turns in half turns (or, on the
+    // largest circle, in hundredths of a radian) and how far outside the circle their ends
+    // are, in zones
+    const Piece = struct { turn: f64, out: f64 };
+    const told = [_][2]Piece{
+        // Both past a half turn: asked by their circle's far side, a point of both
+        .{ .{ .turn = 1.1, .out = 1.3 }, .{ .turn = 1.5, .out = 0 } },
+        .{ .{ .turn = 1.5, .out = 0 }, .{ .turn = 1.1, .out = -1.3 } },
+        // The shorter moved out, farther from the vertex than the longer goes
+        .{ .{ .turn = 0.95, .out = 1.5 }, .{ .turn = 1.5, .out = 0 } },
+        .{ .{ .turn = 1.5, .out = 0 }, .{ .turn = 0.95, .out = -1.5 } },
+        // Both neither past a half turn nor on the circle, on one side of it both
+        .{ .{ .turn = 0.6, .out = 1.2 }, .{ .turn = 0.9, .out = 1.9 } },
+        .{ .{ .turn = 1.4, .out = -1.5 }, .{ .turn = 1.1, .out = -1.2 } },
+        // The longer's end off the circle the other way
+        .{ .{ .turn = 1.1, .out = 1.3 }, .{ .turn = 1.5, .out = -1.3 } },
+        // At one place round it, on its two sides, or one of them on it
+        .{ .{ .turn = 1.2, .out = 1.3 }, .{ .turn = 1.2, .out = -1.3 } },
+        .{ .{ .turn = 1.2, .out = 1.3 }, .{ .turn = 1.2, .out = 0 } },
+        .{ .{ .turn = 0.8, .out = 0 }, .{ .turn = 0.8, .out = -1.3 } },
+    };
+    // Nothing tells these apart
+    const untold = [_][2]Piece{
+        // At one place, on one side
+        .{ .{ .turn = 1.2, .out = 1.2 }, .{ .turn = 1.2, .out = 2.4 } },
+        // The shorter ends on the longer to the zone, which the cuts would have cut there
+        .{ .{ .turn = 1.1, .out = 0.5 }, .{ .turn = 1.5, .out = 1.3 } },
+    };
+    var failed: usize = 0;
+    for (ONE_CIRCLE_RADII) |radius| for (0..told.len + untold.len) |i| for (VERTICES) |at| for ([_]bool{ false, true }) |mirrored| for (0..TURNS) |k| {
+        const frame: Frame = .{ .turn = TURN * @as(f64, @floatFromInt(k)), .mirrored = mirrored, .at = at };
+        const pair = if (i < told.len) told[i] else untold[i - told.len];
+        var spokes: [3]Spoke = undefined;
+        for (pair, 0..) |piece, n| spokes[n] = .{
+            .angle = 0,
+            .radius = radius * tol.zone,
+            .along = piece.turn * @as(f64, if (radius > 1000) 0.01 else std.math.pi),
+            .end_off = piece.out * tol.zone,
+        };
+        spokes[2] = .{ .angle = -std.math.pi / 2.0, .along = LOOP_LINE * tol.zone };
+        if (i < told.len) {
+            if (listedOrder(spokes, frame)) continue;
+        } else {
+            var ls: [3]overlay.Leaving = undefined;
+            for (&ls, spokes) |*l, spoke| l.* = spoke.leaving(frame);
+            var order: [3]u32 = undefined;
+            if (overlay.sortAbout(testing.allocator, frame.place(.{ 0, 0 }), &ls, &order)) |_| {} else |_| continue;
+        }
+        failed += 1;
+        if (failed <= 5) std.debug.print("radius {d} pair {d} {any}\n", .{ radius, i, frame });
+    };
+    try testing.expectEqual(0, failed);
+}
+
 /// In how many frames about the origin `sortAbout` does not put `stars` in the order they
 /// are listed in.
 fn listedWrong(stars: []const [3]Spoke) usize {
@@ -956,11 +1047,23 @@ fn wedge(star: Star, at: usize, frame: Frame, area: *f64, diag: *Diagnostics) !B
 }
 
 test "sketch booleans: two sheets side by side about a vertex a tight arc leaves keep both operands, in every turn, mirror and order (find lz)" {
+    try keepsBoth(&TIGHT_STARS, &.{ 0, 1, 2 }, 0);
+}
+
+test "sketch booleans: two sheets side by side about a vertex two pieces of one welded circle leave keep both operands, in every turn, mirror and order (find mf)" {
+    // A few frames refuse them, the shapes a zone or two in size
+    try keepsBoth(&ONE_CIRCLE_STARS, &.{0}, 18);
+}
+
+/// The sheets of each star counter-clockwise from each of its spokes `ats`, and from the
+/// next, by every boolean: right in every frame, whichever comes first, and all but
+/// `refused_most` made.
+fn keepsBoth(stars: []const Star, ats: []const usize, refused_most: usize) !void {
     talloc.begin();
     defer talloc.end();
     var failed: usize = 0;
     var made_count: usize = 0;
-    for (TIGHT_STARS, 0..) |star, which| for (0..3) |at| for ([_]bool{ false, true }) |mirrored| for (0..TURNS) |k| {
+    for (stars, 0..) |star, which| for (ats) |at| for ([_]bool{ false, true }) |mirrored| for (0..TURNS) |k| {
         const frame: Frame = .{ .turn = TURN * @as(f64, @floatFromInt(k)), .mirrored = mirrored };
         var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
@@ -981,8 +1084,8 @@ test "sketch booleans: two sheets side by side about a vertex a tight arc leaves
         };
         for (cases) |case| {
             var made = boolean.boolean(talloc.allocator(), &.{ case.a, case.b }, case.op, .{}, &diag) catch |e| {
-                failed += 1;
-                std.debug.print("{d} at {d} {s} {any}: {s}\n", .{ which, at, @tagName(case.op), frame, @errorName(e) });
+                if (e == error.OutOfMemory) return e;
+                if (refused_most == 0) std.debug.print("{d} at {d} {s} {any}: {s}\n", .{ which, at, @tagName(case.op), frame, @errorName(e) });
                 diag.clear();
                 continue;
             };
@@ -998,5 +1101,5 @@ test "sketch booleans: two sheets side by side about a vertex a tight arc leaves
         }
     };
     try testing.expectEqual(0, failed);
-    try testing.expectEqual(TIGHT_STARS.len * 3 * 2 * TURNS * 5, made_count);
+    try testing.expect(made_count + refused_most >= stars.len * ats.len * 2 * TURNS * 5);
 }

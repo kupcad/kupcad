@@ -1238,7 +1238,13 @@ farther along (`readingOf`; each pair told at its own distance, two orders held 
 reading and the union of two sheets was empty, find lz, 2026-12-25). An arc past a half
 turn is asked by its circle's far side, the farthest it goes; where that is within the zone
 of the other the samples' side is taken, and the vertex is refused only where the other is
-read as its chord and its circle says the other side. Farther along is nearer than twice
+read as its chord and its circle says the other side. Two pieces of one stored circle running
+one way have no point that tells them apart: the shorter, by the exact turn of the ends' feet
+about the centre, turns off the circle at its end, which is more than the zone off it (the cuts
+had made it a vertex of the longer otherwise), and the side it turns to is the order
+(`oneCircle`; ordered by their places in the list, a difference took the other sheet's area in
+some frames, find mf, 2026-12-25). Two curves nothing tells apart are refused `at_tolerance`.
+Farther along is nearer than twice
 the last distance where either curve's direction would turn more than an eighth turn, so
 that two an eighth turn apart are three eighths apart at most at the next, never past a
 half turn. A piece read as its

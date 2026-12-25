@@ -3007,6 +3007,9 @@ pub const Leaving = struct {
     /// farthest it goes (`endSide`).
     end: Vec2,
     goes: f64,
+    /// The curve's own far end, an arc's past a half turn too: where a piece of one circle
+    /// leaves it (`oneCircle`).
+    last: Vec2,
     /// Whether the curve is an arc past a half turn, coming back towards its vertex.
     returns: bool = false,
     /// The arc's stored circle (D26), null for a line and for an arc read as its chord.
@@ -3086,6 +3089,7 @@ pub fn leavingAt(a: Vec2, b: Vec2, arc: ?Arc, zone: f64, size: f64) Leaving {
     return .{
         .at_tolerance = verdict == .at_tolerance,
         .end = if (returns) farthest else b,
+        .last = b,
         .goes = if (returns) extent else vec.distance2(a, b),
         .returns = returns,
         .stored = given,
@@ -3127,6 +3131,7 @@ fn asChord(a: Vec2, b: Vec2, arc: ?Arc, zone: f64) Leaving {
         .zone = zone,
         .extent = length,
         .end = b,
+        .last = b,
         .goes = length,
         .circle = arc,
         .bulge = bulge,
@@ -3282,6 +3287,7 @@ pub const Reading = struct {
 /// curves leaving one way then read across each other. Two across by no more than they
 /// stray that leave one way at their own distance are told there.
 fn readingOf(v: Vec2, x: Leaving, y: Leaving, star: ?f64) Reading {
+    if (oneCircle(v, x, y)) |reading| return reading;
     const near = @min(x.reach, y.reach, x.turned(), y.turned());
     const common = star orelse near;
     var way = wayAt(v, x, y, common);
@@ -3328,6 +3334,48 @@ fn readingOf(v: Vec2, x: Leaving, y: Leaving, star: ?f64) Reading {
         const tangent = tangentOrder(v, x, y);
         return .{ .turn = if (tangent == 0) .along_same else turnOf(tangent) };
     }
+}
+
+/// Which way round `y` leaves `v` from `x` where the two are pieces of one stored circle
+/// running the same way round it, null for any other two. The shorter lies on the longer
+/// all along, so no point of either tells them apart, only where the shorter leaves the
+/// circle: its end, welded more than the zone off it, or the cuts had made it a vertex of
+/// the longer (`paramOn`). It turns off there to the side its end is on, and the longer goes
+/// on. The shorter is the one whose end's foot is within the other's turn, by the exact
+/// predicate the cuts ask (`onArcStrictly`). Both feet at one place to rounding
+/// (`atOnePlace`), the two turn off there together: told where one end is off the circle and
+/// the other is on it or on its other side. Nothing else tells them apart (`along_same`),
+/// and an order of three curves or more is refused (`sortRead`).
+///
+/// Asked before any sample: the nearer end alone was asked, by its distance from the
+/// vertex, which of two pieces past a half turn is a point on the circle itself, and of a
+/// shorter piece with its end moved out is the longer's; the two were then ordered by their
+/// places in the list, and a difference took the other sheet's area in the frames where that
+/// was the false order (find mf).
+fn oneCircle(v: Vec2, x: Leaving, y: Leaving) ?Reading {
+    const circle = x.circle orelse return null;
+    const other = y.circle orelse return null;
+    if (!sameBits(circle.c, other.c) or circle.r != other.r or circle.ccw != other.ccw) return null;
+    // To the left where more than 0: inside a circle that turns left
+    const x_off = turnsOff(circle, x.last, x.zone);
+    const y_off = turnsOff(circle, y.last, y.zone);
+    const side = if (atOnePlace(circle, x.last, y.last)) y_off - x_off else if (onArcStrictly(v, y.last, circle, x.last)) -x_off else y_off;
+    return .{ .turn = if (side == 0) .along_same else turnOf(side) };
+}
+
+/// Whether the feet of `p` and `q` on `circle` are at one place round it to rounding (D27's
+/// band at their size).
+fn atOnePlace(circle: Arc, p: Vec2, q: Vec2) bool {
+    if (vec.dot2(vec.sub2(p, circle.c), vec.sub2(q, circle.c)) <= 0) return false;
+    const size = @max(magnitude2(p), magnitude2(q), circleReach(circle));
+    return offLine(circle.c, q, p) <= canonical.Comparison.distance(0, 0, size).band;
+}
+
+/// The side of `circle`, as it runs, a piece's end `p` turns off it to: +1 left, −1 right, 0
+/// within the zone of it.
+fn turnsOff(circle: Arc, p: Vec2, zone: f64) f64 {
+    if (offCircle(circle, p) <= zone) return 0;
+    return if ((predicates.inCircle(circle.c, circle.r, p) > 0) == circle.ccw) 1 else -1;
 }
 
 /// Where two curves are read next past `d`: twice as far along, as far as both go (`cap`);
@@ -3391,8 +3439,9 @@ fn turnOf(side: f64) Turn {
 /// `orderAbout` between the two. No axis is read: a turned frame moves nothing (a half test
 /// by the x axis decided by readings of its own put curves in halves their pairwise order
 /// did not, and each fix taught it one more case: ga, hy, D1, D2, jf; the audit of
-/// 2026-12-14, D1-1). Curves alike to every reading (`along_same`) keep their places'
-/// order. The list starts at `r`, the first curve whose order holds, and every reader of it
+/// 2026-12-14, D1-1). Two curves alike to every reading (`along_same`) are refused
+/// `AtTolerance`: ordered by their places, they were ordered by the input (find mf). The
+/// list starts at `r`, the first curve whose order holds, and every reader of it
 /// reads it cyclically.
 ///
 /// That the order is the true one rests on the readings and the sort, not on the check
@@ -3461,7 +3510,9 @@ fn sortRead(allocator: std.mem.Allocator, v: Vec2, ls: []const Leaving, order: [
         readings[i * n + i] = .{ .turn = .along_same };
         for (i + 1..n) |j| {
             const reading = readingOf(v, ls[i], ls[j], common);
-            if (reading.untold) return error.AtTolerance;
+            // One curve to every reading, or two readings of it that disagree: either order
+            // would be the input's
+            if (reading.untold or reading.turn == .along_same) return error.AtTolerance;
             readings[i * n + j] = reading;
             readings[j * n + i] = reading.reversed();
         }
@@ -3523,9 +3574,8 @@ pub const About = struct {
 
 /// Whether the cyclic order `order` holds every pair's reading: from each curve, along the
 /// list, none counter-clockwise of it after one clockwise, and none opposite it before one
-/// within an eighth turn counter-clockwise or after one within an eighth turn clockwise;
-/// curves alike to it (`along_same`) anywhere. Every true order passes, and others may
-/// (`sortAbout`).
+/// within an eighth turn counter-clockwise or after one within an eighth turn clockwise.
+/// Every true order passes, and others may (`sortAbout`).
 fn consistentAbout(readings: []const Reading, order: []const u32) bool {
     const n = order.len;
     for (0..n) |a| {
@@ -3535,7 +3585,6 @@ fn consistentAbout(readings: []const Reading, order: []const u32) bool {
         var past_near_cw = false;
         for (1..n) |step| {
             const reading = readings[x * n + order[(a + step) % n]];
-            if (reading.turn == .along_same) continue;
             switch (reading.part()) {
                 .ccw => if (past_cw or (past_opposite and reading.way == .same)) return false,
                 .opposite => {
