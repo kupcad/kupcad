@@ -1648,7 +1648,8 @@ with the given pcurves in the face's UV box by map overlay (BKOS §2.3–2.4): s
 intersections and at every vertex within the zone of an edge, then split the pieces again
 until a pass splits nothing (a split at a vertex moves an edge's piece within the zone,
 which near a tangency moves its crossings by up to `√(2·r·zone)`; the nightly fuzzer
-2026-11-10), splice the half-edges into the cyclic order around each vertex with
+2026-11-10; what makes the map planar is below), splice the half-edges into the cyclic
+order around each vertex with
 `orient2d`, collect cycles, classify each by its leftmost-lowest vertex, link holes to
 containers, label the resulting regions. The output is new loops and faces on the same
 surface sharing edges exactly where the input curves lay. It is the only place faces are
@@ -1658,6 +1659,57 @@ split, and it serves:
 - 3D booleans (intersection curves imprinted on both faces),
 - plane sections (the plane's trace imprinted, then the section faces built; S p.187–192),
 - projection (silhouette and boundary edges imprinted on a plane; S p.192–194).
+
+**What makes the map planar** (`cutAll`; the overlay's audit of 2026-12-25). A pass runs
+in one order: the crossings of every pair, their welding, the smooth vertices beside
+them giving way, and only then, no vertex moving any more, one loop that cuts each edge
+at every vertex on it (`cutAt`, the one owner of cuts: an edge's end on another edge, a
+crossing's vertex and a vertex another pair made are one question). The passes end once
+one changes nothing: neither cuts an edge nor redraws one, as a lens of arcs merged onto
+the mean of them does (`mergeLenses`), whose crossings no pass had asked.
+
+They do end: a vertex cuts a line only when it is nearer to each of its ends than they
+are to each other, past the rounding (`between`), so a piece is always shorter than the
+line it is of. Two vertices as far from a corner as each other, each within the zone of
+the line from the corner to the other, cut the two lines into each other for ever, and
+offsets by two zones about such a corner were refused `limit_exceeded` (find jj's rings,
+shrunk by 2.1). A line's ends lie on it, so one left uncut there meets the other only at
+the corner.
+
+That every crossing is then at a vertex holds of lines by itself, their ends being on
+them. An arc's ends' vertices lie up to the zone off its circle (D26: the circle is
+stored once), and two things were owned by nobody. A crossing takes a vertex within the
+zone of it whose foot on the arc lies before the arc's own start, so no foot cuts the
+arc there; and the stretch from an end's vertex to the circle, its link, belonged to
+neither curve, so two arcs as short as the zone or two ended either side of each other
+with circles that never crossed. An even-odd fill of a disc and three outlines lost the
+disc so, 0.419 for 15.682 (find lv). `settle` is the one owner of the rule, asked when a
+pass has nothing to cut: every crossing the pass found, and every crossing with a link,
+is at a vertex both edges end at, within the zone of it. A touch (D16: within the zone,
+neither passing to the other's far side) needs no vertex. Nor has every end a link: a
+smooth vertex has none, its curve going on along the circle and never to the vertex, and
+an arc's link is not asked against another arc of its circle, which it ends on. Where it is not, the arc is cut
+at that vertex at the crossing's own place along it (kept with the piece, `places`: such
+a piece starts there and not at its vertex's foot, so no vertex behind it cuts it
+again), as snap rounding routes a segment through every hot pixel it crosses, wherever
+its ends lie (Hobby 1999; Guibas and Marimont 1998). A link is not
+asked against an edge that ends at its own vertex, where the two meet; so where a vertex's
+weld and its circle's add up to a link longer than the zone (1.24 zones, of a fuzz's map),
+it may cross such an edge as far out, a loop within the reach the order about the vertex
+is read past. Where no vertex can be taken by
+both, the sketch is refused `below_feature_size` (`NotPlanar`): features under the
+minimum size, which no map holds.
+
+The windings are held to every edge (`consistent`): the faces are labelled across one
+edge each, and every other edge must then say the same, for each input whose edges close.
+It is the backstop, not a proof of the map: one that does not hold (a vertex whose edges
+have no one order, or a crossing nobody saw) is refused `at_tolerance`, and one that
+holds may still have edges that cross where the windings agree.
+
+The rule outlives the map: a boundary's pieces merged into one line (`mergePieces`) lie
+within the zone of it, so no vertex and no line comes to its other side, but an arc that
+ends off its circle may cross it beside its vertex. A merge asks the same owner
+(`Overlay.lineClearOf`), and the pieces stay apart where it says no (find mc).
 
 As built for plane sections (`boolean/section.zig`, KupCAD's `slice`, 2026-11-12, its outline
 closed by construction since find lk, 2026-12-24). The section is the solid just above the
@@ -2033,10 +2085,12 @@ another circle, a plain vertex there where the other circle was split there and 
 where it was split elsewhere (find jq, the reordered-inputs oracle).
 
 A smooth vertex cuts every arc of its own circle through it (`cutAt`, `smooth_circles`),
-and nothing else (a cut made at one that gives way to a crossing in the same pass moves
-with it to the vertex it went to, `yieldSmooth`: left at the gone vertex, a copy of a
-circle touched at a seam of both circles ended 2.2e-16 off the touch, a face labelled 0
-for 2, find jv, a session on 385173b3): there it is a vertex of that circle, which all of the circle's arcs end
+and nothing else (a pass cuts only once every smooth vertex beside its crossings has given
+way, `yieldSmooth`, each cut where its vertex then stands. Cut before, a copy of a circle
+touched at a seam of both circles ended at the gone vertex, 2.2e-16 off the touch, a face
+labelled 0 for 2, find jv; and two cuts of one arc kept the order they had before one
+moved past the other, its pieces run back over each other, find lt, 2026-12-25): there it is a vertex of that circle,
+which all of the circle's arcs end
 at, as two overlapping curves are split at each other's ends (CGAL's overlap, OCCT's
 common block). So every input's and every copy's arcs of one circle share its vertices,
 and no arc is joined while the passes cut. Once the cuts have settled, the map's smooth

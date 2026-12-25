@@ -57,6 +57,7 @@ const RINGS_SIDE = 8;
 /// four beside it and keeps clear of those across a diagonal.
 const DISCS_SIDE = 6;
 const DISC_RADIUS: f64 = 0.7;
+const OPEN_POINTS = 200;
 const HULL_POINTS = 250;
 const POLYGON_POINTS = 500;
 const TREE_BOXES = 1000;
@@ -274,6 +275,21 @@ fn discsSketch(side: usize) !void {
     sheet.deinit();
 }
 
+/// A zigzag of `n` lines that does not close: every edge's windings are asked for, and no
+/// face has any.
+fn openZigzag(n: usize) !void {
+    var o = overlay.Overlay.init(talloc.allocator(), tol);
+    defer o.deinit();
+    _ = try o.addInput();
+    for (0..n) |k| {
+        const x: f64 = @floatFromInt(k);
+        const up: f64 = @floatFromInt(k % 2);
+        try o.addEdge(.{ .a = .{ x, up }, .b = .{ x + 1, 1 - up } });
+    }
+    work.reset();
+    try o.run();
+}
+
 fn holedPlateChecked(side: usize) !void {
     const allocator = talloc.allocator();
     var body = try plate(side, true);
@@ -454,6 +470,12 @@ test "Complexity: a sketch of many overlapping discs, their halves joined at smo
     talloc.begin();
     defer talloc.end();
     try expectGrowth(discsSketch, DISCS_SIDE, 2 * DISCS_SIDE, &.{ .overlay_passes, .overlay_pairs, .overlay_smooth, .weld_near }, &.{});
+}
+
+test "Complexity: whether an open outline closes is worked out once, not for each of its edges" {
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(openZigzag, OPEN_POINTS, 4 * OPEN_POINTS, &.{ .overlay_pairs, .overlay_faces, .weld_near }, &.{});
 }
 
 test "Complexity: an overlay of lines alone does no work for smooth vertices" {
