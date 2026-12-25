@@ -1164,6 +1164,13 @@ pair and not another), so the order taken would be the input's: refused `AtToler
 (D27), as the welder refuses points no one vertex holds. The check refuses contradictions
 and proves nothing more: two orders or more pass it at 2 to 6 sound vertices in a hundred
 (lines at 0, 60 and 210 degrees), so what is taken is right by the readings and the sort.
+The readings are true of curves that meet nowhere but at the vertex, which is the cuts' to see
+to: a piece whose welded end lies on the other side of a neighbour from its circle crosses it
+one to three zones from the vertex, and no order is then the true one (all 14 falsely ordered of
+328,000 random stars, 2026-12-25). One side rests on measure and not on proof: two curves
+across each other by no more than a piece's chord strays from its circle, under three zones
+from the vertex, are told by the chord; of 72,000 random stars of such pieces, none so
+crossed, no order came out false.
 The same stars give one order in every frame and from every first curve, or are refused in every frame (68 of the 20,000 then;
 `overlay_test.zig`). An arc is read on its stored circle throughout (D26): its samples
 lie on it from the angle of the vertex about it, as the cuts, the side of an end

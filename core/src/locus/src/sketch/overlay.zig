@@ -3512,10 +3512,17 @@ fn turnOf(side: f64) Turn {
 /// more hold every reading of 2 to 6 random stars in a hundred (of lines at 0, 60 and 210
 /// degrees both, the third opposite the other two and the one side told true in any order
 /// of three), so refusing those would refuse sound vertices, and an order that passes is
-/// no proof of the readings (find lz's two passed it). One case is left where a reading
-/// may be untrue: a piece read as its chord stands off its circle's point by what it
-/// strays (`Leaving.strays`), which may turn its side about a vertex where a curve goes
-/// under three zones from it.
+/// no proof of the readings (find lz's two passed it).
+///
+/// The readings are true of curves that meet nowhere but at the vertex, and that is the
+/// cuts' to see to, not the order's. A piece whose welded end lies on the other side of a
+/// neighbour from its circle crosses that neighbour between the two, one to three zones from
+/// the vertex: no order is then the true one, and which is told says nothing (all 14 falsely
+/// ordered of 328,000 random stars are such). One side rests on measure and not on proof: two
+/// curves across each other by no more than a piece's chord strays from its circle
+/// (`Leaving.strays`), under three zones from the vertex, are told by the chord. Of 72,000
+/// random stars of such pieces and none so crossed, no order came out false and 11 were
+/// refused.
 ///
 /// A piece whose bulge from its chord is the zone to rounding (`Leaving.at_tolerance`) is
 /// read both ways, on its circle and as its chord: the vertex is refused `AtTolerance`
