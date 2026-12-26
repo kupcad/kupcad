@@ -2904,18 +2904,17 @@ pub const Overlay = struct {
             while (end < m and self.edges.items[by_ends[end]].a == first.a and self.edges.items[by_ends[end]].b == first.b) end += 1;
             defer start = end;
             if (end - start == 1 and merged.get(.{ .a = first.a, .b = first.b, .arc = 0 }) == null) continue;
-            // The group's edges, the line first where there is one, joined by within the
-            // zone of each other into components; each component one edge: the line where
-            // it is within the zone of every other, else one arc for them all (`lensKeeper`),
-            // each within the zone of it. Within the zone is not transitive: the first arc
-            // absorbing those within the zone of it left what was not, so which absorbed
-            // which followed their order (three arcs over one chord, each 0.95 zones from
-            // the next: a lens and the region over the middle arc intersected to a face
-            // lens first and to nothing the other way round, audit 2026-12-04, B4); a
-            // component not within the zone of one edge has none for them, and is refused,
-            // as the paves refuse such a merge. The first arc kept, whichever came first
-            // decided the circle every later decision reads (D26; the audit of 2026-12-07,
-            // W3, as `weldCircles`)
+            // The group's edges, the line first where there is one, joined by within the zone of
+            // each other into components; each component one edge: the line where it is within
+            // the zone of every other, else one arc for them all, each bowing within the zone of
+            // as far as it does (`lensKeeper`). Within the zone is not transitive: the first arc
+            // absorbing those within the zone of it left what was not, so which absorbed which
+            // followed their order (three arcs over one chord, each 0.95 zones from the next: a
+            // lens and the region over the middle arc intersected to a face lens first and to
+            // nothing the other way round, audit 2026-12-04, B4); a component not within the
+            // zone of one edge has none for them, and is refused, as the paves refuse such a
+            // merge. The first arc kept, whichever came first decided the circle every later
+            // decision reads (D26; the audit of 2026-12-07, W3, as `weldCircles`)
             var group: std.ArrayList(u32) = .empty;
             defer group.deinit(allocator);
             const line_first = merged.get(.{ .a = first.a, .b = first.b, .arc = 0 }) != null;
@@ -2990,10 +2989,10 @@ pub const Overlay = struct {
 
     /// The edge component `k` of a lens group (`group`, its line first when `line_first`)
     /// merges into: the line, where it is within the zone of every other; else the
-    /// component's first edge on one member's own circle (`keptCircle`), or where none holds
-    /// them all on the arc of their mean bulge through the two vertices (`arcOfBulge`); every
-    /// member's bulge within the zone of the mean one, summed in order of size, else refused
-    /// (`NotTransitive`).
+    /// component's first edge on one member's own circle, where every member is within the
+    /// zone of it (`keptCircle`), else on the arc of their mean bulge through the two vertices
+    /// (`arcOfBulge`); every member's bulge within the zone of the mean one, summed in order
+    /// of size, else refused (`NotTransitive`).
     fn lensKeeper(self: *Overlay, group: []const u32, root: []u32, k: u32, line_first: bool) Error!Keeper {
         const first = self.edges.items[group[k]];
         const pa = self.point(first.a);
@@ -3077,25 +3076,28 @@ pub const Overlay = struct {
     }
 
     /// The circle component `k` of a lens group is kept on (`lensKeeper`): its member's
-    /// nearest their mean, centre and radius together, the first by size where two are as
-    /// near to rounding (then by their centres, so which of two of one radius is kept is a
-    /// frame's; either is within the zone of the other). A member's own bits, as the welding
-    /// left them (`weldCircles`): so every piece the same curves part into lies on one
-    /// circle, and the map has no circle the welding did not see. Drawn through its two
-    /// vertices by the mean bulge, each piece of three copies of one rounding had a circle
-    /// of its own, radii 0.4 zones apart, and the sheet was refused by the next step given
-    /// it: circles within the zone of each other, and not all of one (the review of
-    /// 2026-12-26). On the members' mean circle the pieces of one group of copies agreed,
-    /// and those of a chain of them did not: the round joins of an offset, each a zone from
-    /// the next, met in pairs, the pairs' means half as far apart, and 84 offsets of the
-    /// body oracle were refused by the next step.
+    /// nearest their mean, centre and radius together, of two as near, as two alone always
+    /// are, the one `Candidate.before` says. A member's own bits, as the welding left them
+    /// (`weldCircles`): so every piece the same curves part into lies on their circles, and
+    /// the map has none the welding did not see. Drawn through its two vertices by the mean
+    /// bulge, each piece of three copies of one rounding had a circle of its own, radii 0.4
+    /// zones apart, and the sheet was refused by the next step given it: circles within the
+    /// zone of each other, and not all of one (the review of 2026-12-26). On the members'
+    /// mean circle the pieces of one group of copies agreed, and those of a chain of them did
+    /// not: the round joins of an offset, each a zone from the next, met in pairs, the pairs'
+    /// means half as far apart, and 84 offsets of the body oracle were refused by the next
+    /// step.
     ///
-    /// Null where there is none: a member a line, two turning opposite ways, or the kept
-    /// one farther than the zone, at either vertex, from it or from a member there. Between
-    /// the vertices the members' bulges, judged first (`lensKeeper`), keep them together.
+    /// Null where there is none: a member a line, two turning opposite ways, or the kept one
+    /// not within the zone of both vertices and of every member, at the vertices and as far
+    /// as they bow between them. Within the zone of their mean bulge alone (`lensKeeper`),
+    /// one was 1.4 zones from the arc it was kept on. At the zone to rounding there is none
+    /// either, and nothing is refused: the arc of the mean bulge holds them all.
     fn keptCircle(self: *Overlay, group: []const u32, root: []u32, k: u32) Error!?Arc {
         const allocator = self.allocator;
         const first = self.edges.items[group[k]];
+        const pa = self.point(first.a);
+        const pb = self.point(first.b);
         var circles: std.ArrayList(Arc) = .empty;
         defer circles.deinit(allocator);
         for (group, 0..) |y, o| {
@@ -3122,27 +3124,41 @@ pub const Overlay = struct {
         const each = 1 / @as(f64, @floatFromInt(circles.items.len));
         c = vec.scale2(c, each);
         r *= each;
-        var kept = circles.items[0];
-        var nearest = std.math.inf(f64);
+        var kept: ?Candidate = null;
         for (circles.items) |arc| {
-            const off = vec.distance2(arc.c, c) + @abs(arc.r - r);
-            if (off >= nearest or canonical.tieToRounding(.fromZone(self.tol.zone), off, nearest)) continue;
-            nearest = off;
-            kept = arc;
+            const x: Candidate = .{ .arc = arc, .off = vec.distance2(arc.c, c) + @abs(arc.r - r), .bow = @abs(bulge(pa, pb, arc).?) };
+            if (kept == null or x.before(kept.?, self.tol)) kept = x;
         }
-        // Within the zone of both vertices, and there of every member
+        const own = kept.?;
         var holds: canonical.Verdict = .same;
-        for ([2]Vec2{ self.point(first.a), self.point(first.b) }) |p| {
-            const off = vec.distance2(p, kept.c) - kept.r;
-            holds = canonical.both(holds, self.withinAt(off, kept, p));
+        for (circles.items) |arc| holds = canonical.both(holds, self.withinAt(own.bow - @abs(bulge(pa, pb, arc).?), arc, pa));
+        for ([2]Vec2{ pa, pb }) |p| {
+            const off = vec.distance2(p, own.arc.c) - own.arc.r;
+            holds = canonical.both(holds, self.withinAt(off, own.arc, p));
             for (circles.items) |arc| holds = canonical.both(holds, self.withinAt(off - (vec.distance2(p, arc.c) - arc.r), arc, p));
         }
-        return switch (holds) {
-            .same => kept,
-            .apart => null,
-            .at_tolerance => error.AtTolerance,
-        };
+        return if (holds == .same) own.arc else null;
     }
+
+    /// A member's circle as the one a lens group may be kept on (`keptCircle`): how far it is
+    /// from their mean, and how far its arc bows from the chord.
+    const Candidate = struct {
+        arc: Arc,
+        off: f64,
+        bow: f64,
+
+        /// Whether it is kept before `y`: the nearer the mean, of two as near the smaller, of
+        /// two of one radius the one bowing farther out, the first two asked to rounding
+        /// (`canonical.tieToRounding`), so no frame picks. The size before the bow, so the
+        /// pieces two circles part into on either side of where they cross are on one. Two
+        /// that bow alike as well are each other's mirror image in the chord's middle, and
+        /// rounding picks: there is no more to tell them by.
+        fn before(x: Candidate, y: Candidate, tol: Tolerance) bool {
+            if (!canonical.tieToRounding(tol, x.off, y.off)) return x.off < y.off;
+            if (!canonical.tieToRounding(tol, x.arc.r, y.arc.r)) return x.arc.r < y.arc.r;
+            return x.bow > y.bow;
+        }
+    };
 
     /// Whether a length `d` measured from `arc`'s circle at `p` is within the zone.
     fn withinAt(self: *const Overlay, d: f64, arc: Arc, p: Vec2) canonical.Verdict {

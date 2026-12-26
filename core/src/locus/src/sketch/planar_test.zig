@@ -586,6 +586,43 @@ const SEAMS_CLOSE: f64 = 5000;
 /// A corner of an outline, and the unit circle's centre its next edge runs about (`addRound`).
 const RoundCorner = struct { p: Vec2, about: ?Vec2 = null };
 const NOTCHES = [_]f64{ 1.05, 1.2, 1.9 };
+/// Caps of one chord, whose arcs merge (`mergedCaps`): each on its circle, `at` from the
+/// unmoved one's centre in zones and its radius so much larger; the chord's ends pulled in
+/// off the circles by the corners of two triangles, one `pulled` zones inside them and one
+/// half as far. The
+/// arcs' circle in the map is then one cap's, by its bits, or no cap's.
+const Cap = struct { at: Vec2 = .{ 0, 0 }, larger: f64 = 0 };
+const Kept = union(enum) { cap: usize, none };
+const Caps = struct { name: []const u8, half: f64, caps: []const Cap, pulled: f64 = 0, kept: Kept };
+const CAP_RADIUS: f64 = 0.5;
+const CAP_APEX: Vec2 = .{ 0, -1 };
+const MERGED_CAPS = [_]Caps{
+    .{ .name = "the nearest their mean", .half = 0.3, .caps = &.{ .{ .at = .{ -1.2, 0 } }, .{}, .{ .at = .{ 1.2, 0 } } }, .kept = .{ .cap = 1 } },
+    .{ .name = "of two, the smaller", .half = 0.15, .caps = &.{ .{ .at = .{ -0.55, 0.3 }, .larger = 0.3 }, .{ .at = .{ 0.55, 0 } } }, .kept = .{ .cap = 1 } },
+    .{ .name = "of two of one radius, the farther out", .half = 0.15, .caps = &.{ .{ .at = .{ -0.371, -0.367 } }, .{ .at = .{ 0.362, 0.377 } } }, .kept = .{ .cap = 1 } },
+    .{ .name = "one radius to rounding", .half = 0.15, .caps = &.{ .{ .at = .{ -0.371, -0.367 } }, .{ .at = .{ 0.362, 0.377 }, .larger = 1e-9 } }, .kept = .{ .cap = 1 } },
+    .{ .name = "none where a cap is over the zone from it at a corner", .half = 0.4, .caps = &.{ .{ .at = .{ -0.65, 0 } }, .{ .at = .{ 0.65, 0 } } }, .kept = .none },
+    .{ .name = "none where the corner is over the zone from it", .half = 0.15, .caps = &.{ .{ .at = .{ -0.55, 0.3 } }, .{ .at = .{ 0.55, 0.3 } } }, .pulled = 1.9, .kept = .none },
+};
+/// How far the caps are slid along and across the chord, in zones: 3e5 out the middle of two
+/// centres rounds to one of them or to neither, as they fall.
+const CAP_SLIDES = [_]f64{ 0, 0.013, 0.027, 0.041, 0.055 };
+/// Caps of one chord by how far each bows past `CAP_BOW`, in zones: one bowing 1.4 past
+/// another two away from their mean, and one the zone past another.
+const CAP_BOW: f64 = 0.1;
+const CAP_BOWS = [_][]const f64{ &.{ 0, 0.55, 1.45, 1.95 }, &.{ 0, 0.7, 1, 1.3, 1.6 } };
+/// Two caps bowing to the two sides of one chord, in zones: the line where one bows as far as
+/// the other, else the arc of their mean bow.
+const CAP_SIDES = [_][2]f64{ .{ 0.4, 0.4 }, .{ 0.7, 0.2 } };
+/// How near the merged arc's radius is to the one of their mean bow, of its own: a bow of a
+/// quarter of a zone, 3e5 out.
+const CAP_MEAN_CLOSE: f64 = 1e-4;
+/// Arcs nearly along a ray of their circle: its radius, how far their ends lie off it, in
+/// zones, how far apart along it, and how far aside the second one's centre is.
+const RAY_RADIUS: f64 = 27;
+const RAY_ENDS: f64 = 0.6;
+const RAY_ALONG: f64 = 0.5;
+const RAY_ASIDE = [_]f64{ -4e-4, 4e-4 };
 /// Two edges crossing at less than this angle's sine lie along each other there (a touch, or
 /// a lens merged): no crossing a vertex must stand at.
 const ALONG_SINE: f64 = 1e-3;
@@ -1028,4 +1065,130 @@ test "planar: an input given closed whose ends no weld can close is refused, nev
         }, turn);
         try testing.expectError(error.NotOnePoint, o.run());
     }
+}
+
+/// The caps over the chord from `(half, 0)` to `(-half, 0)`, each its own input, on `arcs`,
+/// its ends pulled in off them (`Caps`).
+fn mergedCaps(o: *overlay.Overlay, half: f64, arcs: []const overlay.Arc, pulled: f64, frame: Frame, reversed: bool) !void {
+    const ends = [2]Vec2{ .{ half, 0 }, .{ -half, 0 } };
+    for (0..arcs.len) |k| {
+        _ = try o.addInput();
+        try o.addEdge(frame.edge(.{ .a = ends[0], .b = ends[1], .arc = arcs[if (reversed) arcs.len - 1 - k else k] }));
+        try o.addEdge(frame.edge(.{ .a = ends[1], .b = CAP_APEX }));
+        try o.addEdge(frame.edge(.{ .a = CAP_APEX, .b = ends[0] }));
+    }
+    if (pulled > 0) for ([_]f64{ pulled / 2, pulled }) |off| {
+        // Straight in from the chord's ends, along the circles' radii there
+        const c = arcs[0].c;
+        var in: [2]Vec2 = undefined;
+        for (&in, ends) |*q, p| q.* = vec.add2(p, vec.scale2(vec.sub2(c, p), off * tol.zone / vec.distance2(c, p)));
+        _ = try o.addInput();
+        for ([_][2]Vec2{ .{ in[0], in[1] }, .{ in[1], CAP_APEX }, .{ CAP_APEX, in[0] } }) |e| try o.addEdge(frame.edge(.{ .a = e[0], .b = e[1] }));
+    };
+    try o.run();
+}
+
+test "planar: arcs merged are one of their own circles, one alike in every frame and order, or their mean's where none is within the zone of all" {
+    talloc.begin();
+    defer talloc.end();
+    for (MERGED_CAPS) |case| for (CAP_SLIDES) |slide| for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("{s}, slid {d}, frame {d}, reversed {}\n", .{ case.name, slide, f, reversed });
+        const frame = Frame.of(f);
+        var arcs: [3]overlay.Arc = undefined;
+        for (case.caps, arcs[0..case.caps.len]) |cap, *arc| {
+            const down = @sqrt(CAP_RADIUS * CAP_RADIUS - case.half * case.half);
+            arc.* = .{ .c = .{ (cap.at[0] + slide) * tol.zone, (cap.at[1] + slide) * tol.zone - down }, .r = CAP_RADIUS + cap.larger * tol.zone, .ccw = true };
+        }
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        try mergedCaps(&o, case.half, arcs[0..case.caps.len], case.pulled, frame, reversed);
+        var count: usize = 0;
+        for (o.edges.items) |e| {
+            const arc = e.arc orelse continue;
+            count += 1;
+            var own: ?usize = null;
+            for (arcs[0..case.caps.len], 0..) |given, k| {
+                const moved = frame.edge(.{ .a = given.c, .b = given.c, .arc = given }).arc.?;
+                if (std.meta.eql(moved.c, arc.c) and moved.r == arc.r) own = k;
+            }
+            try testing.expectEqual(if (case.kept == .none) null else case.kept.cap, own);
+        }
+        try testing.expect(count > 0);
+    };
+}
+
+test "planar: arcs merged stay within the zone of each, however far apart they bow, and none is refused for the zone to rounding from the one nearest their mean" {
+    talloc.begin();
+    defer talloc.end();
+    const half = 0.3;
+    for (CAP_BOWS) |bows| for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("{any}, frame {d}, reversed {}\n", .{ bows, f, reversed });
+        var arcs: [5]overlay.Arc = undefined;
+        for (bows, arcs[0..bows.len]) |past, *arc| {
+            const bow = CAP_BOW + past * tol.zone;
+            const r = (half * half + bow * bow) / (2 * bow);
+            arc.* = .{ .c = .{ 0, bow - r }, .r = r, .ccw = true };
+        }
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        try mergedCaps(&o, half, arcs[0..bows.len], 0, Frame.of(f), reversed);
+        var count: usize = 0;
+        for (o.edges.items) |e| {
+            const arc = e.arc orelse continue;
+            count += 1;
+            const bow = arc.r - @sqrt(arc.r * arc.r - half * half);
+            for (bows) |past| try testing.expect(@abs(bow - CAP_BOW - past * tol.zone) < 1.0001 * tol.zone);
+        }
+        try testing.expectEqual(1, count);
+    };
+}
+
+test "planar: arcs over one chord bowing to its two sides merge into the arc of their mean bow, the line where that is none" {
+    talloc.begin();
+    defer talloc.end();
+    const half = 0.3;
+    for (CAP_SIDES) |sides| for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("{any}, frame {d}, reversed {}\n", .{ sides, f, reversed });
+        var arcs: [2]overlay.Arc = undefined;
+        for (sides, &arcs, [_]f64{ 1, -1 }) |past, *arc, side| {
+            const bow = past * tol.zone;
+            const r = (half * half + bow * bow) / (2 * bow);
+            arc.* = .{ .c = .{ 0, side * (bow - r) }, .r = r, .ccw = side > 0 };
+        }
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        try mergedCaps(&o, half, &arcs, 0, Frame.of(f), reversed);
+        const mean = (sides[0] - sides[1]) / 2;
+        for (o.edges.items) |e| {
+            const arc = e.arc orelse continue;
+            try testing.expectApproxEqRel(half * half / (2 * mean * tol.zone), arc.r, CAP_MEAN_CLOSE);
+        }
+        var count: usize = 0;
+        for (o.edges.items) |e| count += @intFromBool(e.arc != null);
+        try testing.expectEqual(@intFromBool(mean > 0), count);
+    };
+}
+
+test "planar: arcs merged that bow by less than their circle rounds are the line" {
+    // From 0.6 zones outside to 0.6 inside and half a zone along, a bow of 1e-13
+    talloc.begin();
+    defer talloc.end();
+    const out: Vec2 = .{ 0, RAY_ENDS * tol.zone };
+    const in: Vec2 = .{ RAY_ALONG * tol.zone, -RAY_ENDS * tol.zone };
+    const around = [_]Vec2{ in, .{ 1, 0 }, .{ 0, -1 }, .{ -1, 0 }, out };
+    for (RAY_ASIDE) |aside| for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("{d} aside, frame {d}, reversed {}\n", .{ aside, f, reversed });
+        const frame = Frame.of(f);
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        for (0..2) |k| {
+            const x: f64 = if ((k == 0) == reversed) aside else 0;
+            _ = try o.addInput();
+            try o.addEdge(frame.edge(.{ .a = out, .b = in, .arc = .{ .c = .{ x, -RAY_RADIUS }, .r = RAY_RADIUS, .ccw = false } }));
+            for (around[0 .. around.len - 1], around[1..]) |a, b| try o.addEdge(frame.edge(.{ .a = a, .b = b }));
+        }
+        try o.run();
+        try testing.expectEqual(around.len, o.edges.items.len);
+        for (o.edges.items) |e| try testing.expectEqual(null, e.arc);
+    };
 }

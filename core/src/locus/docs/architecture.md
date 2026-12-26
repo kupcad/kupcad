@@ -1325,15 +1325,19 @@ pair at it to rounding refused where the edges merged hang on it (`withinZone`, 
 plain comparison a square's top and a disc dipping the zone under it were one edge in
 place and a lens of 6e-8 3e5 out (the same audit). Pieces merged keep one
 piece's own circle, the one nearest the mean of theirs, where it is within the zone of
-both vertices and there of each piece's circle (`keptCircle`): so all the pieces the same
-curves part into are on one circle by its bits, and the map has no circle the welding of
-the circles did not see. Drawn through each piece's own two vertices, the pieces of three
-copies of a rounding had circles within the zone of each other and not all of one, and the
-sheet made was refused by the next step; on the mean of their circles, so were an offset's
-round joins a zone apart. Elsewhere they are the arc of their mean bulge through the
-vertices (`arcOfBulge`). Either is a line where it bows by no more than a circle of its
-radius rounds, wherever the sketch lies (`bowsPastRounding`):
-two pieces a zone long that bow by nothing were an arc of radius 1e9, all
+both vertices and of every piece, at the vertices and as far as they bow between them
+(`keptCircle`): so all the pieces the same curves part into are on their circles by the
+bits, and the map has no circle the welding of the circles did not see. Of two as near the
+mean it is the smaller, of two of one radius the one bowing farther out, each tie taken to
+rounding (`Candidate.before`), so no frame picks. Drawn through each piece's own two
+vertices, the pieces of three copies of a rounding had circles within the zone of each
+other and not all of one, and the sheet made was refused by the next step; on the mean of
+their circles, so were an offset's round joins a zone apart; and kept where they were
+within the zone of the pieces' mean bulge alone, a piece was 1.4 zones from the arc kept.
+Elsewhere, the zone to rounding included, they are the arc of their mean bulge through the
+vertices (`arcOfBulge`), which every piece's is within the zone of. Either is a line where
+it bows by no more than a circle of its radius rounds, wherever the sketch lies
+(`bowsPastRounding`): two pieces a zone long that bow by nothing were an arc of radius 1e9, all
 measured against it rounding by nearly the zone (find mb's lenses). Every band the overlay takes is the rounding of the
 coordinates its points came from: a face flattened into its frame keeps its model
 coordinates' size (`Overlay.source_size`, `planar_faces.flatInto`, for the overlap rules'
