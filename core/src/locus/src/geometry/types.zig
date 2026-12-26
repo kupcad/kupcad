@@ -319,3 +319,14 @@ pub fn angleOf(x: f64, y: f64) f64 {
     const a = trig.atan2(y, x);
     return if (a < 0.0) a + TWO_PI else a;
 }
+
+/// The range `from` to `to` (`from < to`, no longer than a turn) of a periodic parameter
+/// moved by whole turns to where its middle is in `[0, 2π)`: the turn that holds it, for a
+/// range that crosses no seam. The one decision of the turn a range is in. By its start, as
+/// `angleOf` wraps one parameter, a range starting at the seam to rounding is in the turn
+/// before as often as not, and all but its start is past the turn's end (find nd); its middle
+/// is nowhere near the seam.
+pub fn inTurn(from: f64, to: f64) [2]f64 {
+    const turns = @floor((from + (to - from) / 2) / TWO_PI);
+    return .{ from - turns * TWO_PI, to - turns * TWO_PI };
+}

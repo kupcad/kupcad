@@ -187,8 +187,8 @@ pub fn extrude(allocator: std.mem.Allocator, sheet: *const Body, direction: Vec3
                     const pa = sheet.geometry.point(sheet.vertex(va).point);
                     const pb = sheet.geometry.point(sheet.vertex(vb).point);
                     const curve = sheet.geometry.curve(edge.curve);
-                    const low = try copyCurve(&b, curve, edge.t1 - edge.t0, &Affine.identity, pa, pb, coedge.same_sense);
-                    const high = try copyCurve(&b, curve, edge.t1 - edge.t0, &Affine.translate(direction), vec.add(pa, direction), vec.add(pb, direction), coedge.same_sense);
+                    const low = try copyCurve(&b, curve, .{ edge.t0, edge.t1 }, &Affine.identity, pa, pb, coedge.same_sense);
+                    const high = try copyCurve(&b, curve, .{ edge.t0, edge.t1 }, &Affine.translate(direction), vec.add(pa, direction), vec.add(pb, direction), coedge.same_sense);
                     const ends = Ends{ .bottom_a = bottom[@backingInt(va)], .bottom_b = bottom[@backingInt(vb)], .top_a = top[@backingInt(va)], .top_b = top[@backingInt(vb)], .passage_a = passageAt(c), .passage_b = passageAt(coedge.next), .seam_a = smooth.at(va), .seam_b = smooth.at(vb) };
                     cap_edges[ci] = .{ .start = ends.bottom_a, .end = ends.bottom_b, .curve = low.curve, .t0 = low.t0, .t1 = low.t1, .forward = low.forward };
                     cap_edges[counts.coedges + ci] = .{ .start = ends.top_a, .end = ends.top_b, .curve = high.curve, .t0 = high.t0, .t1 = high.t1, .forward = high.forward };
@@ -482,7 +482,7 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
                     for (0..turn.splits) |k| {
                         const qa = b.body.point(verts[k * n_vertices + ia]);
                         const qb = b.body.point(verts[k * n_vertices + ib]);
-                        gens[k * counts.coedges + ci] = if (on_axis) try copyLine(&b, qa, qb) else try copyCurve(&b, curve, edge.t1 - edge.t0, &Affine.rotateAbout(origin, z, turn.placeOf(k)), qa, qb, coedge.same_sense);
+                        gens[k * counts.coedges + ci] = if (on_axis) try copyLine(&b, qa, qb) else try copyCurve(&b, curve, .{ edge.t0, edge.t1 }, &Affine.rotateAbout(origin, z, turn.placeOf(k)), qa, qb, coedge.same_sense);
                     }
                     if (caps) |*cap| {
                         const last = turn.splits - 1;
@@ -1052,8 +1052,11 @@ fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3
         },
         .circle => |c| {
             // Centred on the axis a sphere, off it a torus; v is the angle about the
-            // circle's centre from the radial direction toward the axis, at `a` by its
-            // place, at `b` by the arc's extent the way the edge runs it
+            // circle's centre from the radial direction toward the axis, at `a` where the
+            // generator's own range puts it (`copyCurve`), at `b` by the arc's extent the way
+            // the edge runs it. Not by `a`'s vertex, which lies off that by up to the zone: on
+            // a radius of 0.1 half a zone before the torus's seam is past the parametric
+            // tolerance, and an arc from the seam the start its vertex read (find nd)
             const centre = try frame.decided(c.c, tol, .none, b.diag);
             const base = Frame.init(frame.onAxis(centre.axial), frame.r_dir, frame.z);
             if (centre.on_axis) {
@@ -1061,23 +1064,29 @@ fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3
             } else {
                 surface = b.interner.torus(b.allocator, g, .{ .frame = base, .major = centre.radius, .minor = c.r }) catch |e| return b.fail(e);
             }
-            v_a = trig.atan2(r.place_a.axial - centre.axial, r.place_a.radius - centre.radius);
+            const base_curve = g.curve(r.base.curve);
+            const t_a = if (r.base.forward) r.base.t0 else r.base.t1;
+            const out = vec.sub(base_curve.eval(t_a), base_curve.circle.c);
+            v_a = trig.atan2(vec.dot(out, frame.z), vec.dot(out, frame.r_dir));
             // Which way v runs along the arc, from the generator at the profile's own
             // place (angle 0), where the direction of growing v lies in the profile's
             // frame; a copy at another angle has its tangent turned out of it, and the
             // sign of the dot with it depended on the span (the two spans of one arc then
             // disagreed and the sewing refused the edge they share)
-            const t_a = if (r.base.forward) r.base.t0 else r.base.t1;
             const along_v = vec.add(vec.scale(frame.r_dir, -@sin(v_a)), vec.scale(frame.z, @cos(v_a)));
-            const base_curve = g.curve(r.base.curve);
             const direction: f64 = if (vec.dot(base_curve.d1(t_a), along_v) > 0) 1 else -1;
             const extent = r.base.t1 - r.base.t0;
             v_b = v_a + direction * (if (r.base.forward) extent else -extent);
-            // A torus's v runs from 0 at the seam: an arc ending there from below is a
-            // turn further on (its seam crossings were split, so it is all on one side)
-            if (!centre.on_axis and @min(v_a, v_b) < -tol.param) {
-                v_a += geometry.TWO_PI;
-                v_b += geometry.TWO_PI;
+            if (centre.on_axis) {
+                // A sphere's v ends at its poles: an arc whose centre is off the axis by part
+                // of the zone runs that far past one, to an end on the axis all the same
+                v_a = std.math.clamp(v_a, -std.math.pi / 2.0, std.math.pi / 2.0);
+                v_b = std.math.clamp(v_b, -std.math.pi / 2.0, std.math.pi / 2.0);
+            } else {
+                // A torus's v runs from 0 at the seam; its seam crossings were split, so the
+                // arc is all on one side of it, in one turn
+                const in = geometry.inTurn(@min(v_a, v_b), @max(v_a, v_b));
+                v_a, v_b = if (v_a < v_b) in else .{ in[1], in[0] };
             }
         },
         .ellipse, .nurbs => {
@@ -1565,8 +1574,8 @@ fn passageAt(c: types.CoedgeIndex) u32 {
 /// A curve of the sheet in the new body under `map` (a move, a turn), as the edge from
 /// `pa` to `pb` (already mapped) runs it: `t0 < t1` its range, `forward` whether the edge
 /// runs from `t0` to `t1` (`pa` at `t0`). A line is the one through the mapped ends; a
-/// circle, an ellipse and a free-form curve are the records mapped. `sweep` is the
-/// sheet's edge's own range, `t1 − t0`, which a closed curve's copy keeps (`arcOn`).
+/// circle, an ellipse and a free-form curve are the records mapped, over the sheet's edge's
+/// own range (`copyCurve`).
 const Copied = struct { curve: geometry.CurveRef, t0: f64, t1: f64, forward: bool };
 
 /// A straight generator from `pa` to `pb` (`Copied`): the line through them.
@@ -1578,21 +1587,32 @@ fn copyLine(b: *Builder, pa: Vec3, pb: Vec3) Error!Copied {
     return .{ .curve = ref, .t0 = @min(ta, tb), .t1 = @max(ta, tb), .forward = ta < tb };
 }
 
-fn copyCurve(b: *Builder, curve: curves.Curve, sweep: f64, map: *const Affine, pa: Vec3, pb: Vec3, same_sense: bool) Error!Copied {
+/// The copy of `curve` over the sheet's edge's `range` under the rigid `map`, for the edge
+/// from `pa` to `pb`, the ends mapped. A rigid map keeps a curve's parameter, so the range is
+/// the sheet's, carried over: its two ends and how far it runs were decided where the sheet
+/// was made (`sketch/boolean.zig`'s `arcSpecs`: an end within the zone of its circle's seam
+/// is on it, an arc across the seam two edges), as OCCT's sweep moves an edge with its
+/// curve's range and asks neither again. Asked again, an arc starting at the seam read there
+/// a rounding, or the zone the sheet let its vertex lie off, before it: at a whole turn less
+/// that, its side's range past the turn by the arc's own length, and a D turned about z and
+/// extruded was refused `uv_box_outside_domain` in one frame in three (find nd). How far it
+/// runs, asked of the ends' angles, read an arc piece 2.5e-5 long on a radius of 2.5, a legal
+/// edge, as the rest of its circle, an end within the parametric tolerance past the start
+/// taken for the start (the audit of 2026-11-22).
+fn copyCurve(b: *Builder, curve: curves.Curve, range: [2]f64, map: *const Affine, pa: Vec3, pb: Vec3, same_sense: bool) Error!Copied {
     const g = &b.body.geometry;
     switch (curve) {
         .line => return copyLine(b, pa, pb),
         .circle => |c| {
             const asked: curves.Circle = .{ .c = map.point(c.c), .x = map.vector(c.x), .y = map.vector(c.y), .r = c.r };
             const ref = b.interner.circle(b.allocator, g, asked) catch |e| return b.fail(e);
-            // A circle is the same either way round (`canonical.sameCircle`): a kept one
-            // turning against the copy runs the edge the other way
-            const reversed = vec.dot(asked.normal(), g.curve(ref).circle.normal()) < 0;
-            return arcOn(ref, g.curve(ref), sweep, pa, pb, same_sense != reversed, b.body.tol);
+            const kept = keptRange(asked, g.curve(ref).circle, range);
+            return .{ .curve = ref, .t0 = kept.range[0], .t1 = kept.range[1], .forward = same_sense != kept.reversed };
         },
         .ellipse => |e| {
             const ref = g.addEllipse(b.allocator, .{ .c = map.point(e.c), .x = map.vector(e.x), .y = map.vector(e.y), .a = e.a, .b = e.b }) catch |err| return b.fail(err);
-            return arcOn(ref, g.curve(ref), sweep, pa, pb, same_sense, b.body.tol);
+            const kept = geometry.inTurn(range[0], range[1]);
+            return .{ .curve = ref, .t0 = kept[0], .t1 = kept[1], .forward = same_sense };
         },
         .nurbs => |n| {
             // The control points under the map, the knots as they are
@@ -1600,33 +1620,23 @@ fn copyCurve(b: *Builder, curve: curves.Curve, sweep: f64, map: *const Affine, p
             defer b.allocator.free(points);
             for (n.points, points) |q, *mapped| mapped.* = vec.weighted(map.point(vec.project4(q)), q[3]);
             const ref = g.addNurbsCurve(b.allocator, .{ .degree = n.degree, .knots = n.knots, .points = points }) catch |e| return b.fail(e);
-            const copy = g.curve(ref);
-            const ta = copy.project(pa, b.body.tol.approx, geometry.PROJECT_STEPS);
-            const tb = copy.project(pb, b.body.tol.approx, geometry.PROJECT_STEPS);
-            return .{ .curve = ref, .t0 = @min(ta, tb), .t1 = @max(ta, tb), .forward = ta < tb };
+            return .{ .curve = ref, .t0 = range[0], .t1 = range[1], .forward = same_sense };
         },
     }
 }
 
-/// The arc of a closed curve the edge from `pa` to `pb` covers: from the parameter of the
-/// end it starts at (`pa` when the edge runs the curve forward, `pb` otherwise), found on
-/// the copy (an interned circle may be an equal one with its own start, or turning the
-/// other way, the caller's `same_sense` then flipped), over `sweep`, the sheet's edge's own
-/// range. Taken the copy's way round on a kept circle turning against it, a profile's arc
-/// centred on the axis turned by π, which lies on the profile's own circle the other way
-/// round, ran from its start the wrong way: the quarter below the axis's foot on the far
-/// side read as the near side's, a sphere's seam edge 2 off its faces (`gap_too_large`),
-/// and no full or half sphere was made (the audit of curved edges, 2026-12-11). A rigid map keeps a curve's parameter lengths, so the sweep
-/// is the sheet's decision carried over, a full turn where the sheet's edge was one. Not
-/// re-derived from the two ends' angles: that read an end within the parametric tolerance
-/// (1e-5, taken as radians) past the start as the start again, a turn further on, and an
-/// arc piece 2.5e-5 long on a radius of 2.5, a legal edge, ran the long way round its
-/// circle between its two vertices (the sew found the side faces not manifold; the audit
-/// of 2026-11-22). OCCT's edge is closed when its vertices are one, never by a small
-/// parameter difference.
-fn arcOn(ref: geometry.CurveRef, curve: curves.Curve, sweep: f64, pa: Vec3, pb: Vec3, same_sense: bool, tol: Tolerance) Copied {
-    const start = curve.project(if (same_sense) pa else pb, tol.approx, geometry.PROJECT_STEPS);
-    return .{ .curve = ref, .t0 = start, .t1 = start + sweep, .forward = same_sense };
+/// `range` of circle `asked` as `kept`, the record the interner gave for it, runs it, and
+/// whether the other way round. The two are one circle (`canonical.sameCircle`), but a kept
+/// one may start elsewhere, or turn against `asked` (a circle is the same either way round: a
+/// profile's arc centred on the axis, turned by π, lies on the profile's own circle the other
+/// way round; taken the copy's way there, no half or full ball was made, the audit of curved
+/// edges, 2026-12-11): the angle of `asked`'s start on it carries the range over, in the turn
+/// that holds it (`geometry.inTurn`).
+fn keptRange(asked: curves.Circle, kept: curves.Circle, range: [2]f64) struct { range: [2]f64, reversed: bool } {
+    const reversed = vec.dot(asked.normal(), kept.normal()) < 0;
+    const start = trig.atan2(vec.dot(asked.x, kept.y), vec.dot(asked.x, kept.x));
+    const from = if (reversed) start - range[1] else start + range[0];
+    return .{ .range = geometry.inTurn(from, from + (range[1] - range[0])), .reversed = reversed };
 }
 
 /// An upright's flags: a seam (D7) where it is swept from a smooth vertex of the profile.
