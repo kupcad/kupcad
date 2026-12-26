@@ -50,6 +50,8 @@ const NEAR_SPHERES = [_]struct { r: f64, off: f64, zone: f64, out: f64 }{
     .{ .r = 50, .off = 2, .zone = 1e-5, .out = 1e4 },
     .{ .r = 1000, .off = 2, .zone = 1e-4, .out = 1e4 },
     .{ .r = 5000, .off = 1.5, .zone = 1e-4, .out = 0 },
+    // A rule by the radius a root reads, allowed the rounding, passes the others and fails here
+    .{ .r = 3000, .off = 1.2, .zone = 1e-5, .out = 0 },
 };
 
 /// A body with its face index, for the queries.

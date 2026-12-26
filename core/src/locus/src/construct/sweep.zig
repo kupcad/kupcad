@@ -49,7 +49,10 @@ const SIDE_EDGES = 4;
 /// The points a face asks a partial turn's cap to hold (`capHolds`).
 const CAP_HOLDS = 2;
 /// How near a touch of the axis an end of its arc on the axis stands for it (`splitArcs`), in
-/// shortest edges: past it both pieces are edges clear of the shortest.
+/// shortest edges: past it both pieces are edges clear of the shortest. Less than one is too
+/// few (tested); how many more decides next to nothing: at 50, 500 and with no limit every test
+/// holds, and of 13,258 random discs with a vertex or two beside the touch only some with one
+/// about a zone off the axis differ, made here or refused.
 const TOUCH_CLEAR: f64 = 2;
 
 /// The sheet swept along `direction` (its length the height): a solid whose bottom cap is

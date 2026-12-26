@@ -3607,8 +3607,9 @@ Variable-radius and vertex blends are therefore a roadmap entry, not a non-goal.
 STEP AP214 writer for every geometry kind (the current writer plus cones, tori, ellipses,
 B-spline curves and surfaces, extrusion and revolution surfaces, pcurves optional; a torus's
 radii positive, a spindle's a `DEGENERATE_TOROIDAL_SURFACE`, an apple its outer sheet and a
-lemon its inner, find mn: OpenCascade reads no `select_outer`, and a lemon in place comes out
-of it inside out, against the standard's normal), one
+lemon its inner, find mn: OpenCascade reads no `select_outer` and takes the normal against the
+standard's, so where its shape healing does not turn it back, as for a disc centred half its
+radius past the axis, a lemon comes out of it inside out), one
 `MANIFOLD_SOLID_BREP` per outer shell, a `BREP_WITH_VOIDS` for a body of one outer shell
 and voids (each void written as the cavity's own shell reversed under an
 `ORIENTED_CLOSED_SHELL` of orientation `.F.`, 2026-11-13; a body of several outer shells

@@ -291,6 +291,60 @@ test "step: a torus is written with positive radii, a spindle's as a degenerate 
     try testing.expectEqual(@as(usize, 0), count(text, "DEGENERATE_"));
 }
 
+/// The senses written of the faces on degenerate toruses, in the order written, a letter each.
+fn spindleSenses(text: []const u8, out: *std.ArrayList(u8)) !void {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.indexOf(u8, line, "=ADVANCED_FACE(") == null) continue;
+        // "…),#surface,.T.);"
+        const sense_at = std.mem.lastIndexOfScalar(u8, line, ',').?;
+        const surface_at = std.mem.lastIndexOfScalar(u8, line[0..sense_at], '#').?;
+        var room: [64]u8 = undefined;
+        const entity = try std.fmt.bufPrint(&room, "\n{s}=DEGENERATE_TOROIDAL_SURFACE(", .{line[surface_at..sense_at]});
+        if (std.mem.indexOf(u8, text, entity) != null) try out.append(testing.allocator, line[sense_at + 2]);
+    }
+}
+
+test "step: a lemon's faces, and an apple's, are written facing by the standard's normal, out of the sheet: with it alone, against it as a bite, and with it as a void, written reversed (find mn)" {
+    // Of a lemon the standard's normal is against its parametrization's (ISO 10303-42, 4.5.64),
+    // which OpenCascade takes; `check:step` measures one's volume by its size alone, so only
+    // this holds the sense
+    const sweep = @import("../construct/sweep.zig");
+    const transform = @import("../construct/transform.zig");
+    const mat = @import("../math/mat.zig");
+    const whole = 2 * std.math.pi;
+    const cases = [_]struct { bite: bool, angle: f64, sense: u8 }{
+        .{ .bite = false, .angle = whole, .sense = 'T' },
+        .{ .bite = false, .angle = 2, .sense = 'T' },
+        .{ .bite = true, .angle = 2, .sense = 'F' },
+        .{ .bite = true, .angle = whole, .sense = 'T' },
+    };
+    for ([_]f64{ 0.5, -0.5, -0.9 }) |major| for (cases) |case| for ([_]bool{ false, true }) |mirrored| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("centre {d}, bite {}, angle {d}, mirrored {}: {f}\n", .{ major, case.bite, case.angle, mirrored, diag });
+        const h = @sqrt((1 - major) * (1 + major));
+        const arc: primitives.OutlineArc = .{ .c = .{ major, 0 }, .r = 1, .ccw = !case.bite };
+        const alone = [_]primitives.OutlineEdge{ .{ .a = .{ 0, -h }, .b = .{ 0, h }, .arc = arc }, .{ .a = .{ 0, h }, .b = .{ 0, -h } } };
+        const bitten = [_]primitives.OutlineEdge{ .{ .a = .{ 0, -2 }, .b = .{ 3, -2 } }, .{ .a = .{ 3, -2 }, .b = .{ 3, 2 } }, .{ .a = .{ 3, 2 }, .b = .{ 0, 2 } }, .{ .a = .{ 0, 2 }, .b = .{ 0, h } }, .{ .a = .{ 0, h }, .b = .{ 0, -h }, .arc = arc }, .{ .a = .{ 0, -h }, .b = .{ 0, -2 } } };
+        var profile = try primitives.outlines(testing.allocator, tol, &.{if (case.bite) &bitten else &alone}, &diag);
+        defer profile.deinit();
+        var turned = try sweep.revolve(testing.allocator, &profile, vec.ZERO3, vec.Y3, case.angle, .{}, &diag);
+        defer turned.deinit();
+        const map = if (mirrored) mat.Affine.mirror(vec.X3) else mat.Affine.translate(.{ 1, 2, 3 });
+        var solid = try transform.transform(testing.allocator, &turned, &map, .{}, &diag);
+        defer solid.deinit();
+        const text = try step_write.write(testing.allocator, &.{&solid});
+        defer testing.allocator.free(text);
+        try testing.expectEqual(@as(usize, if (case.bite and case.angle == whole) 1 else 0), count(text, "=BREP_WITH_VOIDS("));
+        var senses: std.ArrayList(u8) = .empty;
+        defer senses.deinit(testing.allocator);
+        try spindleSenses(text, &senses);
+        try testing.expect(senses.items.len > 0);
+        for (senses.items) |sense| try testing.expectEqual(case.sense, sense);
+    };
+}
+
 test "step: a free-form edge is a B-spline curve; swept, a surface of linear extrusion or of revolution" {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();

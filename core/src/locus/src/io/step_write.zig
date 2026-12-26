@@ -594,8 +594,9 @@ fn writeSurface(w: *Writer, s: surfaces.Surface) Error!WrittenSurface {
             // apple, or the inner, a lemon: ours of a negative major radius, half a turn round.
             // The normal of either sheet points out of what it encloses, as ours (4.5.64, NOTE
             // 1: the inner one's against its parametrization), so the sense is the frame's.
-            // OpenCascade takes the parametrization's and reads a lemon in place inside out, as
-            // it read the negative radius
+            // OpenCascade takes the parametrization's; its shape healing turns most lemons
+            // right again, but one of a disc centred half its radius past the axis it reads
+            // inside out in most places, as it read the negative radius
             const pl = try w.placement(t.frame.origin, t.frame.z, t.frame.x);
             const major = @abs(t.major);
             const id = if (major < t.minor)

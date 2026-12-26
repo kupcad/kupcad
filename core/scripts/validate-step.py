@@ -105,8 +105,10 @@ MODELS = {
 # The models whose volume OpenCascade may read negative, its size alone checked: it takes a
 # DEGENERATE_TOROIDAL_SURFACE for a plain torus, its normal the parametrization's, where ISO
 # 10303-42 (4.5.64, NOTE 1) has the inner sheet's point out of the volume, against the
-# parametrization's; a lemon's faces, written to the standard, come out facing in, but where
-# its shape healing turns the solid.
+# parametrization's. A lemon's faces, written to the standard, come out facing in where its
+# shape healing does not turn the solid: of a disc centred at -0.5 in most places, at the
+# other centres tried in none. The sense written is held by Locus's own test ("step: a
+# lemon's faces ...").
 EITHER_WAY_OUT = {"lemon", "lemon_mirrored"}
 VOLUME_TOLERANCE = 1e-6
 # The chordal deflection a shape is triangulated to when its volume is measured on its
