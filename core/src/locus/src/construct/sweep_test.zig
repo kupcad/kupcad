@@ -240,6 +240,9 @@ const WHOLE_SEAMS = [_]f64{ 0, 4e-6, 1e-5, 1.1e-5, 1.5e-5, 2.1e-5 };
 const WHOLE_SEAM_ANGLES = [_]f64{ 0.3, 0.25 * std.math.pi, 0.5 * std.math.pi - 0.1, 2.5 };
 const WHOLE_TURNS = [_]f64{ 1.3, 3.1, std.math.pi, 3.2, 4, -4, 2 * std.math.pi };
 const WHOLE_SMALL_HOLE: f64 = 6e-6;
+/// How far a block's floor lies over a ball's pole on the axis: past the intersection
+/// tolerance and within the nearest features' reach, twice it.
+const POLE_GAPS = [_]f64{ 2.1e-5, 3e-5 };
 /// The test of a seam's point: a segment of a disc of radius `r`, its corner `delta` along
 /// the arc from the seam at `place`, within the zone of it or the zone from it to rounding
 /// (a hair past, where the sheet's build still splits the arc there).
@@ -2500,7 +2503,8 @@ fn seamCount(body: *const Body) usize {
 test "sew: two uses of an edge that say different things of it are refused, a builder's fault (find mz: the first kept, the other dropped)" {
     const sew = @import("sew.zig");
     const geometry = @import("../geometry/types.zig");
-    for ([_]bool{ false, true }) |differ| {
+    for ([_]enum { agree, flags, regularity }{ .agree, .flags, .regularity }) |differ| {
+        errdefer std.debug.print("{t}\n", .{differ});
         var diag = Diagnostics.init(testing.allocator);
         defer diag.deinit();
         var b = try primitives.Builder.init(testing.allocator, tol, .sheet, &diag);
@@ -2511,10 +2515,14 @@ test "sew: two uses of an edge that say different things of it are refused, a bu
         const plane = try b.plane(geometry.Frame.world, &.{});
         const low = [3]sew.EdgeSpec{ try b.straight(v[0], v[1]), try b.straight(v[1], v[2]), try b.straight(v[2], v[0]) };
         var high = [3]sew.EdgeSpec{ try b.straight(v[0], v[2]), try b.straight(v[2], v[3]), try b.straight(v[3], v[0]) };
-        if (differ) high[0].regularity = .g1;
+        switch (differ) {
+            .agree => {},
+            .flags => high[0].flags.approx = true,
+            .regularity => high[0].regularity = .g1,
+        }
         const faces = [2]sew.FaceSpec{ .{ .surface = plane, .loops = &.{.{ .edges = &low }} }, .{ .surface = plane, .loops = &.{.{ .edges = &high }} } };
         const sewn = sew.sew(&b.body, &faces, .sheet);
-        if (differ) try testing.expectError(error.UsesDisagree, sewn) else _ = try sewn;
+        if (differ != .agree) try testing.expectError(error.UsesDisagree, sewn) else _ = try sewn;
     }
 }
 
@@ -2620,4 +2628,46 @@ test "outlines: a hole 1.2 zones across is refused too short an edge, by the len
         } else |e| try testing.expectEqual(error.Degenerate, e);
         try testing.expectEqual(Code.edge_too_short, diag.first().?.code);
     }
+}
+
+test "revolve: a ball's pole is a feature, though seams end at it: turned fully under a block's floor it is near it, at every frame (the review of find mz)" {
+    talloc.begin();
+    defer talloc.end();
+    // Every edge at a pole is a seam but the degenerate one, the pole itself: a vertex where
+    // seams alone meet decides nothing, and this is none
+    const overlap = @import("../query/overlap.zig");
+    const Outline = primitives.OutlineEdge;
+    for (POLE_GAPS) |gap| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("gap {e}: {f}\n", .{ gap, diag });
+        const ball = [_]Outline{ .{ .a = .{ 0, -1 }, .b = .{ 0, 1 }, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true } }, .{ .a = .{ 0, 1 }, .b = .{ 0, -1 } } };
+        const floor = 1 + gap;
+        const block = [_]Outline{ .{ .a = .{ 0, floor }, .b = .{ 1, floor } }, .{ .a = .{ 1, floor }, .b = .{ 1, 2 } }, .{ .a = .{ 1, 2 }, .b = .{ 0, 2 } }, .{ .a = .{ 0, 2 }, .b = .{ 0, floor } } };
+        var profile = try primitives.outlines(talloc.allocator(), tol, &.{ &ball, &block }, &diag);
+        defer profile.deinit();
+        var k: usize = 0;
+        while (k < OFF_AXIS_FRAMES) : (k += MG_FRAME_STEP) {
+            errdefer std.debug.print("frame {d}\n", .{k});
+            var solid = try revolvedInFrame(&profile, k, 2 * std.math.pi, &diag);
+            defer solid.deinit();
+            diag.clear();
+            try overlap.check(talloc.allocator(), &solid, .{}, &diag);
+            try testing.expectEqual(@as(usize, 1), warned(&diag, .features_near));
+        }
+    }
+}
+
+test "extrude: a ring's two circles swept askew are two surfaces, one for each circle's arcs, its volume the ring's (the review of find mz: a sweep's record is its generator's too)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    errdefer std.debug.print("{f}\n", .{diag});
+    var profile = try primitives.outlines(testing.allocator, tol, &.{ &circleHalves(.{ 0, 0 }, 1, 0, true), &circleHalves(.{ 0, 0 }, 0.5, 0, false) }, &diag);
+    defer profile.deinit();
+    var ring = try sweep.extrude(testing.allocator, &profile, .{ 1, 0, 1 }, .{}, &diag);
+    defer ring.deinit();
+    try test_helpers.expectValidAt(&ring, .global);
+    try testing.expectEqual(@as(usize, 2), ring.geometry.extrusions.items.len);
+    try testing.expectEqual(@as(usize, 4), seamCount(&ring));
+    try testing.expectApproxEqRel(0.75 * std.math.pi, (try mass.mass(&ring, .{}, &diag)).volume, 1e-9);
 }

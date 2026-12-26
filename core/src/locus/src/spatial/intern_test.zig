@@ -340,3 +340,26 @@ test "Interner: a seam's circle is no circle another is the same as, asked befor
     // The records' places in the arena and in the lookup stay one count
     try testing.expect(kept.eql(try interner.circle(testing.allocator, &g, near)));
 }
+
+test "Interner: a swept surface is one record for one generator and one direction or axis, another for any other of either" {
+    var g: Geometry = .empty;
+    defer g.deinit(testing.allocator);
+    var interner = Interner.init(Tolerance.fromZone(1e-5));
+    defer interner.deinit(testing.allocator);
+    const large = try interner.circle(testing.allocator, &g, .{ .c = vec.ZERO3, .x = vec.X3, .y = vec.Y3, .r = 1 });
+    const small = try interner.circle(testing.allocator, &g, .{ .c = vec.ZERO3, .x = vec.X3, .y = vec.Y3, .r = 0.5 });
+    const askew = vec.normalized(.{ 1, 0, 1 }).?;
+    const aside: Vec3 = .{ 3, 0, 0 };
+    for (0..2) |_| {
+        _ = try interner.extrusion(testing.allocator, &g, large, askew);
+        _ = try interner.extrusion(testing.allocator, &g, small, askew);
+        _ = try interner.extrusion(testing.allocator, &g, large, vec.Z3);
+        _ = try interner.revolution(testing.allocator, &g, large, aside, vec.Y3);
+        _ = try interner.revolution(testing.allocator, &g, small, aside, vec.Y3);
+        _ = try interner.revolution(testing.allocator, &g, large, vec.neg(aside), vec.Y3);
+        _ = try interner.revolution(testing.allocator, &g, large, aside, vec.X3);
+        // Asked again, the records kept: three extrusions and four revolutions
+        try testing.expectEqual(@as(usize, 3), g.extrusions.items.len);
+        try testing.expectEqual(@as(usize, 4), g.revolutions.items.len);
+    }
+}
