@@ -157,6 +157,19 @@ const SeamSweep = enum { up, leaning, turned, back, full };
 /// are the zone apart.
 const POLE_RADII = [_]f64{ 0.1, 1 };
 const POLE_CENTRES = [_]f64{ 0.3, -0.3, 0.9, -0.9 };
+/// The pies of the test of a cone's apex: their radii, and from what angle up to the axis
+/// they are cut of a ball about a point of it, `APEX_PIE_HEIGHTS` radii along it, their
+/// corner there off it by each of `APEX_PIE_ZONES` zones.
+const APEX_PIE_RADII = [_]f64{ 1, 7 };
+const APEX_PIE_FROM: f64 = 0.3;
+const APEX_PIE_HEIGHTS = [_]f64{ 0, 1, 0.37 };
+const APEX_PIE_ZONES = [_]f64{ 0, 0.5, -0.5 };
+/// The needles of the test of a slanted line from the axis: how far off it in zones the line
+/// starts, all of them on it, and how far off it ends, `NEEDLE_RISE` zones up, with the turn
+/// it is revolved by and whether it is made.
+const NEEDLE_STARTS = [_]f64{ 0, -0.95, -0.5, 0.5, 0.95 };
+const NEEDLE_RISE: f64 = 1000;
+const NEEDLES = [_]struct { end: f64, angle: f64, made: bool }{ .{ .end = 1.5, .angle = 3, .made = true }, .{ .end = 2.1, .angle = -1, .made = false }, .{ .end = 9, .angle = -1, .made = true } };
 /// The disc of the tests of a turn short of the full one by an arc's reach: radius
 /// `REACH_DISC_RADIUS` about `REACH_DISC_CENTRE` from the axis, so farthest from it at
 /// their sum; the turn short there by each of `REACH_SHORT_ZONES` zones (within the zone,
@@ -2056,6 +2069,12 @@ test "revolve: flanks touching the axis at a point are pinched wherever vertices
         // edge under it a line of the profile within the zone of the axis
         const off: vec.Vec2 = .{ near[1][0] + MH_CORNER * tol.zone, near[1][1] };
         const bent = right ++ [_]E{ .{ .a = top, .b = off }, .{ .a = off, .b = .{ 0, 0 } } } ++ down;
+        // Both corners by the origin are within the zone of the axis, so on it, and the flanks
+        // are cones from there: as drawn, the lower one's 0.67 zones off, the volume is 1.5e-4
+        // less (find nm)
+        const at_off: vec.Vec2 = .{ 0, off[1] };
+        const at_low: vec.Vec2 = .{ 0, low[1] };
+        const swept = right ++ [_]E{ .{ .a = top, .b = at_off }, .{ .a = at_off, .b = at_low }, .{ .a = at_low, .b = foot } };
         for ([_]usize{ 0, 4 }) |k| {
             var diag = Diagnostics.init(talloc.allocator());
             defer diag.deinit();
@@ -2064,7 +2083,7 @@ test "revolve: flanks touching the axis at a point are pinched wherever vertices
             var solid = try revolvedInFrame(&profile, k, 2 * std.math.pi, &diag);
             defer solid.deinit();
             try test_helpers.expectValidAt(&solid, .global);
-            try testing.expectApproxEqAbs(turnedVolume(&bent), (try mass.mass(&solid, .{}, &diag)).volume, tol.zone);
+            try testing.expectApproxEqAbs(turnedVolume(&swept), (try mass.mass(&solid, .{}, &diag)).volume, tol.zone);
         }
     };
 }
@@ -2401,5 +2420,64 @@ test "extrude: a disc, a half disc and a segment turned about z in steps of 15 d
             try expectValid(&solid);
             try testing.expectApproxEqRel(areas[shape], (try mass.mass(&solid, .{}, &diag)).volume, 1e-9);
         };
+    };
+}
+
+test "revolve: a cone from its apex on the axis has radius 0 there, exactly, in every frame, the apex drawn on the axis or part of the zone off it (find nm: a rounding below 0, written to STEP, where OpenCASCADE dropped the face)" {
+    talloc.begin();
+    defer talloc.end();
+    const Edge = primitives.OutlineEdge;
+    for (APEX_PIE_RADII) |r| for (APEX_PIE_HEIGHTS) |height| for (APEX_PIE_ZONES) |zones| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const y = height * r;
+        const apex: vec.Vec2 = .{ zones * tol.zone, y };
+        const side: vec.Vec2 = .{ r * @cos(APEX_PIE_FROM), y + r * @sin(APEX_PIE_FROM) };
+        const top: vec.Vec2 = .{ 0, y + r };
+        var pie = try primitives.outlines(talloc.allocator(), tol, &.{&[_]Edge{
+            .{ .a = apex, .b = side },
+            .{ .a = side, .b = top, .arc = .{ .c = .{ 0, y }, .r = r, .ccw = true } },
+            .{ .a = top, .b = apex },
+        }}, &diag);
+        defer pie.deinit();
+        for ([_]f64{ -1, 1, 2 * std.math.pi }) |angle| for (0..OFF_AXIS_FRAMES) |k| {
+            errdefer std.debug.print("radius {d}, height {d}, apex {d} zones off, angle {d}, frame {d}: {f}\n", .{ r, height, zones, angle, k, diag });
+            diag.clear();
+            var solid = try revolvedInFrame(&pie, k, angle, &diag);
+            defer solid.deinit();
+            try expectValid(&solid);
+            try testing.expect(solid.geometry.cones.items.len > 0);
+            // Widening along the axis it begins at its apex; in a mirrored frame the axis runs
+            // down, and it begins at its rim
+            for (solid.geometry.cones.items) |cone| {
+                if (cone.half_angle > 0) try testing.expectEqual(@as(f64, 0), cone.r) else try testing.expect(cone.r > r / 2);
+            }
+            const want = @abs(angle) * r * r * r * (1 - @sin(APEX_PIE_FROM)) / 3;
+            try testing.expectApproxEqRel(want, (try mass.mass(&solid, .{}, &diag)).volume, 10 * tol.zone / r);
+        };
+    };
+}
+
+test "revolve: a slanted line from the axis is made or refused alike wherever within the zone of the axis its end is drawn, the vertex being on it (find nm: its slope read from the end as measured, a needle was made or refused by it)" {
+    for (NEEDLES) |needle| for (NEEDLE_STARTS) |start| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("from {d} zones to {d}, angle {d}: {f}\n", .{ start, needle.end, needle.angle, diag });
+        const rise = NEEDLE_RISE * tol.zone;
+        const a: vec.Vec2 = .{ start * tol.zone, 0 };
+        const b: vec.Vec2 = .{ needle.end * tol.zone, rise };
+        const c: vec.Vec2 = .{ 1, rise + 2 };
+        const d: vec.Vec2 = .{ 0, rise + 3 };
+        var sheet = try primitives.outlines(testing.allocator, tol, &.{&[_]primitives.OutlineEdge{ .{ .a = a, .b = b }, .{ .a = b, .b = c }, .{ .a = c, .b = d }, .{ .a = d, .b = a } }}, &diag);
+        defer sheet.deinit();
+        if (sweep.revolve(testing.allocator, &sheet, vec.ZERO3, vec.Y3, needle.angle, .{}, &diag)) |made| {
+            var solid = made;
+            defer solid.deinit();
+            try testing.expect(needle.made);
+            try expectValid(&solid);
+        } else |_| {
+            try testing.expect(!needle.made);
+            try testing.expectEqual(check.Rule.below_feature_size, diag.first().?.code);
+        }
     };
 }

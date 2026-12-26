@@ -653,7 +653,19 @@ const Turn = struct {
 /// Where a point of the profile is about the axis: its distance from it along the radial
 /// direction, its coordinate along the axis, the size of the coordinates both were
 /// measured among (D27's band), and whether it is on the axis (`ProfileFrame.decided`).
-const Place = struct { radius: f64, axial: f64, scale: f64, on_axis: bool };
+const Place = struct {
+    radius: f64,
+    axial: f64,
+    scale: f64,
+    on_axis: bool,
+
+    /// The radius of the circle a vertex here sweeps: none on the axis, where the vertex is
+    /// put (`revolve`). `radius` is as measured, there a rounding or part of the zone either
+    /// side of it.
+    fn swept(self: Place) f64 {
+        return if (self.on_axis) 0 else self.radius;
+    }
+};
 
 /// The profile's plane about the axis: the axis's direction, the radial direction in the
 /// plane (the side the profile lies on) and the plane's outward normal.
@@ -1019,7 +1031,7 @@ fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3
     edges[2].regularity = seam_regularity;
 
     const d_axial = r.place_b.axial - r.place_a.axial;
-    const d_radial = r.place_b.radius - r.place_a.radius;
+    const d_radial = r.place_b.swept() - r.place_a.swept();
     if (curve == .line and try level(d_axial, r, tol, b.diag, "a line of the profile across the axis or oblique, its ends the zone apart along the axis to rounding")) return planeSector(b, r, outward, edges);
 
     // The parametric surfaces: u the angle, v along the generator as each kind has it,
@@ -1039,11 +1051,13 @@ fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3
             v_a = vec.dot(vec.sub(frame.onAxis(r.place_a.axial), record.origin), record.z);
             v_b = vec.dot(vec.sub(frame.onAxis(r.place_b.axial), record.origin), record.z);
         } else {
-            // Oblique: a cone from the lower end, v the distance along the generator
+            // Oblique: a cone from the lower end, v the distance along the generator, its
+            // radius there none where that is its apex. As measured, a rounding below 0 in
+            // some frames, it was written to STEP so, and OpenCASCADE dropped the face (find nm)
             const low_is_a = r.place_a.axial < r.place_b.axial;
             const low_place = if (low_is_a) r.place_a else r.place_b;
             const half_angle = trig.atan2(if (low_is_a) d_radial else -d_radial, @abs(d_axial));
-            surface = b.interner.cone(b.allocator, g, .{ .frame = Frame.init(frame.onAxis(low_place.axial), frame.r_dir, frame.z), .r = low_place.radius, .half_angle = half_angle }) catch |e| return b.fail(e);
+            surface = b.interner.cone(b.allocator, g, .{ .frame = Frame.init(frame.onAxis(low_place.axial), frame.r_dir, frame.z), .r = low_place.swept(), .half_angle = half_angle }) catch |e| return b.fail(e);
             // The height along the axis is v·cos α from the record's origin
             const record = g.surface(surface).cone;
             const cos_a = @cos(record.half_angle);
