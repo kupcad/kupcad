@@ -2040,8 +2040,11 @@ a solid of its own and asked by itself: solids may touch at a point, and another
 along the axis there closes nothing of this one's (asked of the sheet's faces together, a pit
 whose apex is in the disc under it was made beside a face whose line along the axis ended
 there; find my, 2026-12-26). A face through the point twice, its outer loop or a hole, is two
-fans either way it is turned. The checker does not see such a body: its overlap rules meet
-planar faces alone until M5, and no vertex or edge the faces share is at the touch.
+fans either way it is turned. The overlap rules did not see such a body: they meet planar
+faces alone until M5, and no vertex or edge the faces share is at the touch. They now ask each
+corner of a curved face against the planar faces of its solid too (`overlap.cornersOnFaces`,
+`pinched`, within the intersection tolerance and the corner's gap); a curved face touching
+another away from any corner is M5's still.
 
 A run of arcs of one circle may lap itself: an arc given in two pieces, 270° and 127°
 about one centre, was joined at the smooth vertex between them into the arc from the

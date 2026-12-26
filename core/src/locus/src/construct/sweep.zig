@@ -1228,8 +1228,8 @@ fn refuseSweepingNothing(sheet: *const Body, along: []const bool, frame: Profile
 /// solids meeting at a point touch, each its own shell, as the boolean passes them: so each
 /// face is asked by itself, and what another has at the vertex, a line along the axis among
 /// it, says nothing (find my: a pit whose apex is in the disc under it was made because a
-/// second face's line along the axis ended there, a valid body by the checker, which reads no
-/// curved face against another before M5).
+/// second face's line along the axis ended there, a valid body by the overlap rules, which read
+/// no curved face's corner then, `overlap.cornersOnFaces`).
 ///
 /// About a vertex on the axis a face is a sector of the profile's half plane per passage of
 /// its outlines through it, outer and holes alike, each sweeping a fan of faces of its own.

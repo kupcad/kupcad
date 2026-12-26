@@ -2306,3 +2306,30 @@ test "revolve: a face of a profile touching the axis at a point is pinched turne
         try testing.expectApproxEqRel(@abs(angle) * volume, (try mass.mass(&solid, .{}, &diag)).volume, 1e-9);
     };
 }
+
+test "revolve: a pit whose apex stops within the intersection tolerance of the disc under it is a solid touching itself, refused pinched as the overlap rules read it; past the tolerance made (find my: the rules read no curved face's corner)" {
+    const overlap = @import("../query/overlap.zig");
+    // Drawn finer than the zone it is turned at: its line along the axis is that short
+    const fine = Tolerance.fromZone(MH_FINE_ZONE);
+    for ([_]f64{ 1.1, 1.5, 1.9, 2.1, 3 }) |zones| for ([_]f64{ 0, 0.3 }) |lean| for ([_]f64{ 1, -1 }) |way| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{d} zones, leaning {d}, {d}: {f}\n", .{ zones, lean, way, diag });
+        const depth = zones * tol.zone;
+        var drawn = try primitives.polygonsEvenOdd(talloc.allocator(), fine, &.{&.{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, way }, .{ 0, way * depth } }}, &diag);
+        defer drawn.deinit();
+        const turn = @import("../math/mat.zig").Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, lean);
+        var profile = try @import("transform.zig").transform(talloc.allocator(), &drawn, &turn, .{}, &diag);
+        defer profile.deinit();
+        const swept = sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, turn.vector(vec.Y3), 2 * std.math.pi, .{ .tolerance = tol }, &diag);
+        if (depth < tol.xsect) {
+            try testing.expectError(error.Degenerate, swept);
+            try testing.expectEqual(@import("../diagnostics.zig").Code.pinched, diag.first().?.code);
+            continue;
+        }
+        var solid = try swept;
+        defer solid.deinit();
+        try test_helpers.expectValidAt(&solid, .global);
+        try overlap.check(talloc.allocator(), &solid, .{}, &diag);
+    };
+}
