@@ -184,6 +184,10 @@ const MH_FLAT_BULGE: f64 = 5e-5;
 /// under the shortest edge from it, on the axis still (within the zone of it, to √(2·r·zone),
 /// 4.5e-3 on a disc of radius 1 and ten times that on one of 100) and off it.
 const MH_BESIDE = [_]f64{ 0, 0.5e-5, 0.9e-5, 1.1e-5, 1.5e-5, 1.99e-5, 2.01e-5, 3e-5, 4.1e-5, 1e-4, 1e-3, 3e-3, 4.4e-3, 1e-2, 0.044, 0.1, 1 };
+/// How steeply a flank leaves the axis, and how far under its corner a line along the axis has
+/// a vertex: on the flank's line carried on, within the zone, and past it.
+const MH_FLANKS = [_]f64{ 1e-3, 1e-2, 0.1 };
+const MH_UNDER = [_]f64{ 5e-5, 5e-4, 5e-3, 0.02, 0.5 };
 /// The zone a sketch is drawn at whose outline lies within the zone it is revolved at.
 const MH_FINE_ZONE: f64 = 1e-8;
 const MH_SLIVER_HALF: f64 = 0.01;
@@ -1867,6 +1871,69 @@ test "revolve: a vertex within the zone of the axis on a curve leaving it decide
         }
         // A vertex put on the axis moves its faces within the zone
         try testing.expectApproxEqAbs(volumes[0], volumes[1], tol.zone);
+    };
+}
+
+/// A profile's code turned fully, or null where it is made, a valid solid of `volume`.
+fn expectTurned(loop: []const primitives.OutlineEdge, code: ?@import("../diagnostics.zig").Code, volume: f64) !void {
+    for ([_]usize{ 0, 4, 20 }) |k| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{d} edges, frame {d}: {f}\n", .{ loop.len, k, diag });
+        var profile = try drawnSheet(tol, &.{loop}, &diag);
+        defer profile.deinit();
+        const swept = revolvedInFrame(&profile, k, 2 * std.math.pi, &diag);
+        if (code) |c| {
+            try testing.expectError(error.Degenerate, swept);
+            try testing.expectEqual(c, diag.first().?.code);
+            continue;
+        }
+        var solid = try swept;
+        defer solid.deinit();
+        try test_helpers.expectValidAt(&solid, .global);
+        try testing.expectApproxEqRel(volume, (try mass.mass(&solid, .{}, &diag)).volume, 1e-9);
+    }
+}
+
+test "revolve: a vertex on a line along the axis decides nothing, however near the corner a shallow flank leaves it at (find mh's second review: refused pinched, the line read as the flank's through the piece between)" {
+    const E = primitives.OutlineEdge;
+    const foot: vec.Vec2 = .{ 0, -1 };
+    const out: vec.Vec2 = .{ 1, -1 };
+    for (MH_FLANKS) |slope| {
+        const top: vec.Vec2 = .{ slope, 1 };
+        // The frustum from the foot to the top less the cone over the corner
+        const volume = std.math.pi * (2.0 / 3.0 * (1 + slope + slope * slope) - slope * slope / 3.0);
+        const flank = [_]E{ .{ .a = foot, .b = out }, .{ .a = out, .b = top }, .{ .a = top, .b = .{ 0, 0 } } };
+        try expectTurned(&(flank ++ [_]E{.{ .a = .{ 0, 0 }, .b = foot }}), null, volume);
+        for (MH_UNDER) |under| {
+            const at: vec.Vec2 = .{ 0, -under };
+            try expectTurned(&(flank ++ [_]E{ .{ .a = .{ 0, 0 }, .b = at }, .{ .a = at, .b = foot } }), null, volume);
+            // Two of them, and the outline begun at one, so the run passes its first edge
+            const between: vec.Vec2 = .{ 0, -(under + 1) / 2 };
+            try expectTurned(&([_]E{ .{ .a = at, .b = between }, .{ .a = between, .b = foot } } ++ flank ++ [_]E{.{ .a = .{ 0, 0 }, .b = at }}), null, volume);
+        }
+    }
+}
+
+test "revolve: a piece of the axis on a shallow flank's line carried on is the flank's: pinched where the profile leaves the axis at its other end, with more of the axis under a bite or none; past the zone of that line made (find mh)" {
+    // The piece is kept on a line of its own, not on the flank's record: only the reading by
+    // distance (`runsOn`, `canonical.holdsPiece`) tells it is the flank's
+    const E = primitives.OutlineEdge;
+    const slope = MH_FLANKS[0];
+    const top: vec.Vec2 = .{ slope, 1 };
+    // Far under the zone over the slope, and ten times past it
+    for ([_]f64{ 0.05, 10 }) |share| for ([_]bool{ false, true }) |more| {
+        const under = share * tol.zone / slope;
+        const at: vec.Vec2 = .{ 0, -under };
+        const tip: vec.Vec2 = .{ 0.5, -0.3 };
+        const back: vec.Vec2 = .{ if (more) 0 else 0.1, -0.5 };
+        const low: vec.Vec2 = .{ back[0], -1 };
+        const loop = [_]E{ .{ .a = low, .b = .{ 1, -1 } }, .{ .a = .{ 1, -1 }, .b = top }, .{ .a = top, .b = .{ 0, 0 } }, .{ .a = .{ 0, 0 }, .b = at }, .{ .a = at, .b = tip }, .{ .a = tip, .b = back }, .{ .a = back, .b = low } };
+        // The moment about the axis, each edge's (a² + ab + b²)/6 of its rise
+        var moment: f64 = 0;
+        for (loop) |e| moment += (e.b[1] - e.a[1]) * (e.a[0] * e.a[0] + e.a[0] * e.b[0] + e.b[0] * e.b[0]) / 6;
+        errdefer std.debug.print("{d} under the corner, more of the axis {}\n", .{ under, more });
+        try expectTurned(&loop, if (share < 1) .pinched else null, 2 * std.math.pi * moment);
     };
 }
 

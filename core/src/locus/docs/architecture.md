@@ -1519,9 +1519,11 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   itself was made). A vertex near the touch is on the axis too, up to √(2·r·zone) along the
   arc, and the arc between the two is along the axis and sweeps nothing; that is no line of
   the profile along the axis for the touch (`linesOnAxis`): an edge within the zone of the
-  axis on a curve the outline follows on away from it is a piece of that curve, whose vertices
-  decide nothing, the same for a line leaving the axis at a shallow angle. An arc about a
-  centre on the axis runs from pole to pole and stays whole, as the sphere primitive's
+  axis that lies on the circle or line of the edge by which the outline leaves the axis is a
+  piece of that curve, over any number of vertices, the same for a line leaving at a shallow
+  angle. Each piece is asked of the edge that leaves, not of the piece before it, so a vertex
+  on a line along the axis beside a shallow flank does not make the line the flank's. An arc
+  about a centre on the axis runs from pole to pole and stays whole, as the sphere primitive's
   meridian. A spindle's profile (an apple, a lemon, a bite of either) is sound where it stays
   on its side of the axis; across it, refused.
 - A profile's regions may touch at a vertex (an outline crossing itself): the line or

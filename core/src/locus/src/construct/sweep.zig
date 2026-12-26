@@ -1258,11 +1258,15 @@ fn refuseTouchingAxis(allocator: std.mem.Allocator, sheet: *const Body, places: 
 /// Which vertices of the profile a line of it along the axis reaches, by vertex: the ends of
 /// the edges along the axis (`along`) that are no piece of a curve leaving it, and every vertex
 /// edges along the axis join to one of those. An edge within the zone of the axis is a piece of
-/// such a curve when the outline runs on from it along the same circle or line (`runsOn`), over
-/// any number of vertices, to an edge that is not: a disc touching the axis is within the zone
-/// of it √(2·r·zone) either side of the touch, and with a vertex or two there, on the axis by
-/// their distance, it was made where the same disc with none was refused `pinched`. Where a
-/// profile's vertices lie on its curves decides nothing.
+/// such a curve when the outline runs on to it from an edge that leaves the axis, over any
+/// number of vertices, and every piece on the way lies on that edge's own circle or line
+/// (`runsOn`): a disc touching the axis is within the zone of it √(2·r·zone) either side of the
+/// touch, and with a vertex or two there, on the axis by their distance, it was made where the
+/// same disc with none was refused `pinched`. Asked of the edge that leaves, never of the piece
+/// before: a shallow flank's line holds a short piece of the axis past its corner, that piece's
+/// line the rest of the axis, and a cone standing on a line along the axis was refused `pinched`
+/// for a vertex on that line. So where a vertex splits a circle or a line of the profile does
+/// not decide whether it touches the axis.
 fn linesOnAxis(allocator: std.mem.Allocator, sheet: *const Body, along: []const bool, tol: Tolerance, diag: *Diagnostics) Error![]bool {
     const n = sheet.vertices.items.len;
     const on_line_at = try allocator.alloc(bool, n);
@@ -1291,15 +1295,18 @@ fn linesOnAxis(allocator: std.mem.Allocator, sheet: *const Body, along: []const 
             // From every edge off the axis on along its curve, one way round and the other;
             // twice round, since a run may pass the outline's first edge
             const m = outline.items.len;
-            for (0..2 * m) |k| {
-                const from = k % m;
-                const to = (k + 1) % m;
-                if (leaves.items[from] and !leaves.items[to] and runsOn(sheet, outline.items[from], outline.items[to], tol)) leaves.items[to] = true;
-            }
-            for (0..2 * m) |k| {
-                const from = (2 * m - k) % m;
-                const to = (from + m - 1) % m;
-                if (leaves.items[from] and !leaves.items[to] and runsOn(sheet, outline.items[from], outline.items[to], tol)) leaves.items[to] = true;
+            for ([_]bool{ false, true }) |back| {
+                var source: ?types.EdgeIndex = null;
+                for (0..2 * m) |k| {
+                    const i = if (back) m - 1 - k % m else k % m;
+                    const e = outline.items[i];
+                    if (!along[@backingInt(e)]) {
+                        source = e;
+                        continue;
+                    }
+                    const from = source orelse continue;
+                    if (runsOn(sheet, from, e, tol)) leaves.items[i] = true else source = null;
+                }
             }
             for (outline.items, leaves.items) |e, off| {
                 if (!along[@backingInt(e)]) continue;
@@ -1321,7 +1328,8 @@ fn rootOf(parent: []const u32, i: u32) u32 {
     return root;
 }
 
-/// Whether edge `piece` of the profile, next to `edge`, lies on `edge`'s curve carried on:
+/// Whether edge `piece` of the profile, which the outline runs on to from `edge`, lies on
+/// `edge`'s curve carried on:
 /// one circle (`canonical.sameCircle`) or one line over the piece (`canonical.holdsPiece`).
 /// At the tolerance to rounding it does: the answer only refuses.
 fn runsOn(sheet: *const Body, edge: types.EdgeIndex, piece: types.EdgeIndex, tol: Tolerance) bool {
