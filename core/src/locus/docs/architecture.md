@@ -2020,7 +2020,11 @@ side; an arc 2.05e-5 long with its ends 0.9 zones before the seam and 1.15 after
 zone to rounding from an end was refused `at_tolerance` by the interner there alone.
 The solids swept from such a sheet read the same rule, one definition for every body
 (Leo, 2026-12-10): an extrusion's upright from a smooth vertex of the profile is a seam
-of its side faces (`flags.seam`, G1), as a revolution's generators at its split angles, the
+of its side faces (`flags.seam`, G1), as a revolution's generators at its split angles are
+(a full turn's both, a partial turn's middle one, never those at its ends, the caps' own
+edges: find mz, every edge of both caps flagged past a half turn, so a lens 1.9e-5 across
+was made turned by 3.2 and refused by 3.1; the sewing now refuses two uses of an edge that
+flag it differently), the
 latitude it sweeps from such a vertex (between two faces of one torus or sphere, find mg:
 no seam, it made the vertex a corner of a part turn's cap, and an arc's corner 1.05e-5 to 2e-5
 from it was refused `edge_too_short` where the extrusion and the full turn were made) and

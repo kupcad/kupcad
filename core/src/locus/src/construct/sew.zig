@@ -21,6 +21,8 @@ pub const Error = error{
     TooMany,
     /// An edge used three times, or twice in the same direction, or a loop of no edges.
     NotManifold,
+    /// An edge whose two uses say different things of it (`EdgeSpec.flags`, `regularity`).
+    UsesDisagree,
 };
 
 /// One edge of a loop, in the loop's direction: from `start` to `end` along `curve`, whose
@@ -114,6 +116,10 @@ pub fn sew(body: *Body, faces: []const FaceSpec, kind: types.ShellKind) Error!ty
                     edge = found.?.value_ptr.*;
                     const rec = body.edge(edge);
                     if (rec.coedge == .none or body.coedge(rec.coedge).partner != .none) return error.NotManifold;
+                    // One edge, one answer whether it is a seam: the first use's kept and the
+                    // other's dropped, a revolve past a half turn had its caps' edges seams
+                    // for as long as its sides said so (find mz)
+                    if (rec.flags != e.flags or rec.regularity != e.regularity) return error.UsesDisagree;
                     rec.gap = @max(rec.gap, e.gap);
                 }
                 // Whether this use runs the edge from its start to its end: told by the

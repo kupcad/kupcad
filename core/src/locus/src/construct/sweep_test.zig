@@ -216,6 +216,17 @@ const MgPlace = enum { built_farthest, built_nearest, split_farthest };
 /// vertices where seams alone meet: past the intersection tolerance, within the nearest
 /// features' reach, twice it.
 const MG_CROWN_GAP: f64 = 2e-5 + 1e-6;
+/// The tests of a cap's edges past a half turn (find mz), `MG_CENTRE` from the axis: a lens of
+/// an arc and its chord `2 * MZ_LENS_HALF` long, level across the radius, `MZ_LENS_THIN`
+/// across (its arc within the intersection tolerance of the chord's plane) or `MZ_LENS_WIDE`;
+/// and a triangle's tip `MZ_TIP_GAP` from a square's side, past the tolerance and within the
+/// nearest features' reach. Turned by each of `MZ_ANGLES`, either side of a half turn, in
+/// every `MG_FRAME_STEP`th of `OFF_AXIS_FRAMES`.
+const MZ_LENS_HALF: f64 = 0.01;
+const MZ_LENS_THIN: f64 = 1.9e-5;
+const MZ_LENS_WIDE: f64 = 2.5e-5;
+const MZ_TIP_GAP: f64 = 2.5e-5;
+const MZ_ANGLES = [_]f64{ 1.3, 3.1, 3.2, 4, 1.5 * std.math.pi, -4 };
 
 /// How far into a face from its first edge the probe point sits, and how far off the face
 /// the two probes are placed (the first small against any curvature).
@@ -2251,6 +2262,20 @@ test "revolve: an outline of the profile lying along the axis sweeps nothing and
     };
 }
 
+/// Every edge of `body` flagged a seam, smooth across, exactly where its two faces lie on one
+/// curved surface record, one way out.
+fn expectSeamsByFaces(body: *const Body) !void {
+    for (body.edges.items, 0..) |e, i| {
+        if (e.flags.tombstone or e.flags.degenerate) continue;
+        const f = body.face(body.loop(body.coedge(e.coedge).loop).face);
+        const g = body.face(body.loop(body.coedge(body.coedge(e.coedge).partner).loop).face);
+        const one = f.surface.kind != .plane and f.surface.eql(g.surface) and f.same_sense == g.same_sense;
+        errdefer std.debug.print("edge {d}: one surface {}, flagged {}, {t}\n", .{ i, one, e.flags.seam, e.regularity });
+        try testing.expectEqual(one, e.flags.seam);
+        try testing.expectEqual(one, e.regularity == .g1);
+    }
+}
+
 /// How many of `body`'s edges lie between two faces of one torus record, one way out, and
 /// how many of those are flagged seams, smooth across.
 fn torusSeams(body: *const Body) [2]usize {
@@ -2347,5 +2372,97 @@ test "revolve: a disc's vertices nearest the axis, where seams alone meet once t
         diag.clear();
         try overlap.check(talloc.allocator(), &solid, .{}, &diag);
         try testing.expectEqual(@as(usize, 0), warned(&diag, .features_near));
+    }
+}
+
+test "revolve: past a half turn a cap's edges are edges, not seams: a thin lens is refused below the feature size and a tip by a side is near, at every part turn and frame (find mz: made and not seen past a half turn)" {
+    talloc.begin();
+    defer talloc.end();
+    // One answer for a span's two sides flagged the generators at the turn's start and end,
+    // the caps' own edges, seams: the length rule and the nearest features left them out
+    const Code = @import("../diagnostics.zig").Code;
+    const overlap = @import("../query/overlap.zig");
+    const Outline = primitives.OutlineEdge;
+    const Case = enum { thin, wide, tip };
+    for (std.enums.values(Case)) |case| {
+        const x = MG_CENTRE;
+        const across: f64 = if (case == .thin) MZ_LENS_THIN else MZ_LENS_WIDE;
+        const lens = [_]Outline{ .{ .a = .{ x - MZ_LENS_HALF, 0 }, .b = .{ x + MZ_LENS_HALF, 0 } }, bulgingArc(.{ x + MZ_LENS_HALF, 0 }, .{ x - MZ_LENS_HALF, 0 }, across) };
+        const square = [_]Outline{ .{ .a = .{ x - 1, 0 }, .b = .{ x, 0 } }, .{ .a = .{ x, 0 }, .b = .{ x, 1 } }, .{ .a = .{ x, 1 }, .b = .{ x - 1, 1 } }, .{ .a = .{ x - 1, 1 }, .b = .{ x - 1, 0 } } };
+        const tip = vec.Vec2{ x + MZ_TIP_GAP, 0.5 };
+        const triangle = [_]Outline{ .{ .a = tip, .b = .{ x + 1, 0.2 } }, .{ .a = .{ x + 1, 0.2 }, .b = .{ x + 1, 0.8 } }, .{ .a = .{ x + 1, 0.8 }, .b = tip } };
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{t}: {f}\n", .{ case, diag });
+        var profile = try primitives.outlines(talloc.allocator(), tol, if (case == .tip) &.{ &square, &triangle } else &.{&lens}, &diag);
+        defer profile.deinit();
+        for (MZ_ANGLES) |angle| {
+            var k: usize = 0;
+            while (k < OFF_AXIS_FRAMES) : (k += MG_FRAME_STEP) {
+                errdefer std.debug.print("angle {d}, frame {d}\n", .{ angle, k });
+                diag.clear();
+                if (case == .thin) {
+                    if (revolvedInFrame(&profile, k, angle, &diag)) |made| {
+                        var body = made;
+                        body.deinit();
+                        return error.TestMadeThin;
+                    } else |e| try testing.expectEqual(error.Degenerate, e);
+                    try testing.expectEqual(Code.below_feature_size, diag.first().?.code);
+                    continue;
+                }
+                var solid = try revolvedInFrame(&profile, k, angle, &diag);
+                defer solid.deinit();
+                try test_helpers.expectValidAt(&solid, .global);
+                try expectSeamsByFaces(&solid);
+                diag.clear();
+                try overlap.check(talloc.allocator(), &solid, .{}, &diag);
+                try testing.expectEqual(@as(usize, 1), warned(&diag, .features_near));
+            }
+        }
+    }
+}
+
+test "revolve: an edge is flagged a seam exactly between two faces of one curved surface, below a half turn, past it and turned fully, a disc, a square, a ball's quarter (find mz, find mg)" {
+    const Outline = primitives.OutlineEdge;
+    const x = MG_CENTRE;
+    const round: primitives.OutlineArc = .{ .c = .{ x, 0 }, .r = 1, .ccw = true };
+    const disc = [_]Outline{ .{ .a = .{ x + 1, 0 }, .b = .{ x - 1, 0 }, .arc = round }, .{ .a = .{ x - 1, 0 }, .b = .{ x + 1, 0 }, .arc = round } };
+    const square = [_]Outline{ .{ .a = .{ x, 0 }, .b = .{ x + 1, 0 } }, .{ .a = .{ x + 1, 0 }, .b = .{ x + 1, 1 } }, .{ .a = .{ x + 1, 1 }, .b = .{ x, 1 } }, .{ .a = .{ x, 1 }, .b = .{ x, 0 } } };
+    const quarter = [_]Outline{ .{ .a = .{ 0, 0 }, .b = .{ 1, 0 } }, .{ .a = .{ 1, 0 }, .b = .{ 0, 1 }, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true } }, .{ .a = .{ 0, 1 }, .b = .{ 0, 0 } } };
+    for ([_][]const Outline{ &disc, &square, &quarter }, 0..) |outline, i| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var profile = try primitives.outlines(testing.allocator, tol, &.{outline}, &diag);
+        defer profile.deinit();
+        var extruded = try sweep.extrude(testing.allocator, &profile, vec.Z3, .{}, &diag);
+        defer extruded.deinit();
+        try expectSeamsByFaces(&extruded);
+        for (MZ_ANGLES ++ [_]f64{ std.math.pi, 2 * std.math.pi }) |angle| {
+            errdefer std.debug.print("outline {d}, angle {d}: {f}\n", .{ i, angle, diag });
+            var solid = try sweep.revolve(testing.allocator, &profile, vec.ZERO3, vec.Y3, angle, .{}, &diag);
+            defer solid.deinit();
+            try expectSeamsByFaces(&solid);
+        }
+    }
+}
+
+test "sew: two uses of an edge that say different things of it are refused, a builder's fault (find mz: the first kept, the other dropped)" {
+    const sew = @import("sew.zig");
+    const geometry = @import("../geometry/types.zig");
+    for ([_]bool{ false, true }) |differ| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var b = try primitives.Builder.init(testing.allocator, tol, .sheet, &diag);
+        defer b.deinit();
+        defer b.body.deinit();
+        // Two triangles of the unit square, sharing its diagonal
+        const v = [4]@import("../topology/types.zig").VertexIndex{ try b.vertex(.{ 0, 0, 0 }), try b.vertex(.{ 1, 0, 0 }), try b.vertex(.{ 1, 1, 0 }), try b.vertex(.{ 0, 1, 0 }) };
+        const plane = try b.plane(geometry.Frame.world, &.{});
+        const low = [3]sew.EdgeSpec{ try b.straight(v[0], v[1]), try b.straight(v[1], v[2]), try b.straight(v[2], v[0]) };
+        var high = [3]sew.EdgeSpec{ try b.straight(v[0], v[2]), try b.straight(v[2], v[3]), try b.straight(v[3], v[0]) };
+        if (differ) high[0].flags = primitives.SEAM;
+        const faces = [2]sew.FaceSpec{ .{ .surface = plane, .loops = &.{.{ .edges = &low }} }, .{ .surface = plane, .loops = &.{.{ .edges = &high }} } };
+        const sewn = sew.sew(&b.body, &faces, .sheet);
+        if (differ) try testing.expectError(error.UsesDisagree, sewn) else _ = try sewn;
     }
 }

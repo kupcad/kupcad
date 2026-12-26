@@ -518,7 +518,8 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
                             .frame = frame,
                             .u0 = turn.at(k),
                             .u1 = turn.spanEnd(k),
-                            .seam = turn.isSeam(k),
+                            .seam_low = turn.isSeam(k),
+                            .seam_high = turn.isSeam(k_end),
                             .low = gens[k * counts.coedges + ci],
                             .high = gens[k_end * counts.coedges + ci],
                             .base = gens[turn.zeroSplit() * counts.coedges + ci],
@@ -648,11 +649,13 @@ const Turn = struct {
         return if (self.full and k == 1) geometry.TWO_PI else self.at(k + 1);
     }
 
-    /// Whether span `k`'s generators are seams: the splits of a periodic surface, never a
-    /// cap's edge (each span's edges are flagged where they are not an end of the turn).
+    /// Whether the generators at split `k` are seams (D7), between two faces of one swept
+    /// surface: a full turn's every split, a partial turn's middle, never a cap's edge at
+    /// its start or its end. Asked of each of a span's two sides: one answer for both
+    /// flagged every edge of both caps past a half turn, which the length rule and the
+    /// nearest features then left out (find mz).
     fn isSeam(self: Turn, k: usize) bool {
-        _ = k;
-        return self.full or self.middle != null;
+        return self.full or (k > 0 and k < self.splits - 1);
     }
 };
 
@@ -989,7 +992,9 @@ const RevolvedEdge = struct {
     frame: ProfileFrame,
     u0: f64,
     u1: f64,
-    seam: bool,
+    /// Whether the generator at `u0`, and at `u1`, is a seam (`Turn.isSeam`).
+    seam_low: bool,
+    seam_high: bool,
     /// The generator at `u0`, at `u1`, and at the profile's own place (angle 0), which a
     /// surface of revolution measures its angle from.
     low: Copied,
@@ -1013,17 +1018,15 @@ fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3
     const g = &b.body.geometry;
     const tol = b.body.tol;
     const frame = r.frame;
-    const seam_flags: types.EdgeFlags = if (r.seam) primitives.SEAM else .{};
-    const seam_regularity: types.Regularity = if (r.seam) .g1 else .c0;
     edges[0] = specOf(r.low, r.ends.bottom_a, r.ends.bottom_b);
     edges[1] = .{ .start = r.ends.bottom_b, .end = r.ends.top_b, .curve = try directorArc(b, frame, r.place_b), .t0 = r.u0, .t1 = r.u1, .flags = directorFlags(r.place_b, r.ends.seam_b), .regularity = seamRegularity(r.ends.seam_b and !r.place_b.on_axis), .copy = r.ends.passage_b };
     edges[2] = specOf(r.high, r.ends.top_b, r.ends.top_a);
     edges[2].forward = !r.high.forward;
     edges[3] = .{ .start = r.ends.top_a, .end = r.ends.bottom_a, .curve = try directorArc(b, frame, r.place_a), .t0 = r.u0, .t1 = r.u1, .forward = false, .flags = directorFlags(r.place_a, r.ends.seam_a), .regularity = seamRegularity(r.ends.seam_a and !r.place_a.on_axis), .copy = r.ends.passage_a };
-    edges[0].flags = seam_flags;
-    edges[2].flags = seam_flags;
-    edges[0].regularity = seam_regularity;
-    edges[2].regularity = seam_regularity;
+    edges[0].flags = seamFlags(r.seam_low);
+    edges[2].flags = seamFlags(r.seam_high);
+    edges[0].regularity = seamRegularity(r.seam_low);
+    edges[2].regularity = seamRegularity(r.seam_high);
 
     const d_axial = r.place_b.axial - r.place_a.axial;
     const d_radial = r.place_b.radius - r.place_a.radius;
@@ -1644,7 +1647,7 @@ fn directorFlags(place: Place, seam: bool) types.EdgeFlags {
     return if (place.on_axis) primitives.DEGENERATE else seamFlags(seam);
 }
 
-/// An edge's flags: a seam (D7) where it is swept from a smooth vertex of the profile.
+/// A swept edge's flags: a seam (D7) where it lies between two faces of one swept surface.
 fn seamFlags(seam: bool) types.EdgeFlags {
     return if (seam) primitives.SEAM else .{};
 }
