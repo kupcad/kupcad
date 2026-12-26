@@ -188,6 +188,10 @@ const MH_BESIDE = [_]f64{ 0, 0.5e-5, 0.9e-5, 1.1e-5, 1.5e-5, 1.99e-5, 2.01e-5, 3
 /// a vertex: on the flank's line carried on, within the zone, and past it.
 const MH_FLANKS = [_]f64{ 1e-3, 1e-2, 0.1 };
 const MH_UNDER = [_]f64{ 5e-5, 5e-4, 5e-3, 0.02, 0.5 };
+/// An edge just past the shortest a sheet takes (two zones), and how far off a flank's line, in
+/// zones, a vertex is a corner of it: far under the zone, far past the rounding in place.
+const MH_SHORT: f64 = 2.5e-5;
+const MH_CORNER: f64 = 1e-4;
 /// The zone a sketch is drawn at whose outline lies within the zone it is revolved at.
 const MH_FINE_ZONE: f64 = 1e-8;
 const MH_SLIVER_HALF: f64 = 0.01;
@@ -1915,26 +1919,162 @@ test "revolve: a vertex on a line along the axis decides nothing, however near t
     }
 }
 
-test "revolve: a piece of the axis on a shallow flank's line carried on is the flank's: pinched where the profile leaves the axis at its other end, with more of the axis under a bite or none; past the zone of that line made (find mh)" {
-    // The piece is kept on a line of its own, not on the flank's record: only the reading by
-    // distance (`runsOn`, `canonical.holdsPiece`) tells it is the flank's
-    const E = primitives.OutlineEdge;
-    const slope = MH_FLANKS[0];
-    const top: vec.Vec2 = .{ slope, 1 };
-    // Far under the zone over the slope, and ten times past it
-    for ([_]f64{ 0.05, 10 }) |share| for ([_]bool{ false, true }) |more| {
-        const under = share * tol.zone / slope;
-        const at: vec.Vec2 = .{ 0, -under };
-        const tip: vec.Vec2 = .{ 0.5, -0.3 };
-        const back: vec.Vec2 = .{ if (more) 0 else 0.1, -0.5 };
-        const low: vec.Vec2 = .{ back[0], -1 };
-        const loop = [_]E{ .{ .a = low, .b = .{ 1, -1 } }, .{ .a = .{ 1, -1 }, .b = top }, .{ .a = top, .b = .{ 0, 0 } }, .{ .a = .{ 0, 0 }, .b = at }, .{ .a = at, .b = tip }, .{ .a = tip, .b = back }, .{ .a = back, .b = low } };
-        // The moment about the axis, each edge's (a² + ab + b²)/6 of its rise
-        var moment: f64 = 0;
-        for (loop) |e| moment += (e.b[1] - e.a[1]) * (e.a[0] * e.a[0] + e.a[0] * e.b[0] + e.b[0] * e.b[0]) / 6;
-        errdefer std.debug.print("{d} under the corner, more of the axis {}\n", .{ under, more });
-        try expectTurned(&loop, if (share < 1) .pinched else null, 2 * std.math.pi * moment);
+/// Twice a profile of lines' moment about the axis over the turn's angle: its volume turned
+/// fully over π.
+fn turnedVolume(loop: []const primitives.OutlineEdge) f64 {
+    var moment: f64 = 0;
+    for (loop) |e| moment += (e.b[1] - e.a[1]) * (e.a[0] * e.a[0] + e.a[0] * e.b[0] + e.b[0] * e.b[0]) / 6;
+    return 2 * std.math.pi * moment;
+}
+
+/// `loop` turned fully as `expectTurned` has it, begun at each of its edges and run either way
+/// (mirrored across the radius, so still counter-clockwise).
+fn expectTurnedAnyway(loop: []const primitives.OutlineEdge, code: ?@import("../diagnostics.zig").Code, volume: f64) !void {
+    var room: [16]primitives.OutlineEdge = undefined;
+    const n = loop.len;
+    for (0..n) |from| for ([_]bool{ false, true }) |mirrored| {
+        errdefer std.debug.print("begun at edge {d}, mirrored {}\n", .{ from, mirrored });
+        for (room[0..n], 0..) |*to, i| {
+            const e = loop[if (mirrored) (from + n - i) % n else (from + i) % n];
+            to.* = if (mirrored) .{ .a = .{ e.b[0], -e.b[1] }, .b = .{ e.a[0], -e.a[1] } } else e;
+        }
+        try expectTurned(room[0..n], code, volume);
     };
+}
+
+/// A profile between two flanks leaving the axis at `slope`, the lower from `under` the origin,
+/// which the upper leaves; the line of the axis between them split at `at`.
+fn betweenFlanks(slope: f64, under: f64, at: []const f64, out: *[16]primitives.OutlineEdge) []const primitives.OutlineEdge {
+    const h = MH_BLOCK_HIGH;
+    const w = MH_BLOCK_WIDE;
+    out[0..4].* = .{
+        .{ .a = .{ slope * h, -under - h }, .b = .{ w, -under - 2 * h } },
+        .{ .a = .{ w, -under - 2 * h }, .b = .{ w, 2 * h } },
+        .{ .a = .{ w, 2 * h }, .b = .{ slope * h, h } },
+        .{ .a = .{ slope * h, h }, .b = .{ 0, 0 } },
+    };
+    var n: usize = 4;
+    var from: f64 = 0;
+    for (at) |s| {
+        out[n] = .{ .a = .{ 0, -from }, .b = .{ 0, -s } };
+        from = s;
+        n += 1;
+    }
+    out[n] = .{ .a = .{ 0, -from }, .b = .{ 0, -under } };
+    out[n + 1] = .{ .a = .{ 0, -under }, .b = .{ slope * h, -under - h } };
+    return out[0 .. n + 2];
+}
+
+test "revolve: a line along the axis beside a shallow flank is a line of its own, however short: made, with more of the axis under a bite or none (find mh's third review: refused pinched, the first zone over the slope of it read as the flank's)" {
+    const E = primitives.OutlineEdge;
+    // The least an edge may be, half and ten times the stretch the flank's line holds within
+    // the zone
+    for (MH_FLANKS) |slope| for ([_]f64{ 0, 0.5, 10 }) |share| for ([_]bool{ false, true }) |more| {
+        const under = @max(share * tol.zone / slope, MH_SHORT);
+        const top: vec.Vec2 = .{ slope, 1 };
+        const at: vec.Vec2 = .{ 0, -under };
+        const tip: vec.Vec2 = .{ 0.5, -under - 0.3 };
+        const back: vec.Vec2 = .{ if (more) 0 else 0.1, -under - 0.5 };
+        const low: vec.Vec2 = .{ back[0], -under - 1 };
+        const loop = [_]E{ .{ .a = low, .b = .{ 1, low[1] } }, .{ .a = .{ 1, low[1] }, .b = top }, .{ .a = top, .b = .{ 0, 0 } }, .{ .a = .{ 0, 0 }, .b = at }, .{ .a = at, .b = tip }, .{ .a = tip, .b = back }, .{ .a = back, .b = low } };
+        errdefer std.debug.print("slope {e}, {e} under the corner, more of the axis {}\n", .{ slope, under, more });
+        try expectTurned(&loop, null, turnedVolume(&loop));
+    };
+}
+
+test "revolve: a line along the axis between two shallow flanks is made, whole or split at a vertex or two, begun at any edge and either way, whichever of the three lines' records the sheet shares (find mh's third review: made whole, refused pinched with a vertex in its middle)" {
+    var shared: usize = 0;
+    for ([_]f64{ 1e-3, 1e-2 }) |slope| for ([_]f64{ 0.5, 1.5 }) |share| {
+        const under = share * tol.zone / slope;
+        for ([_][]const f64{ &.{}, &.{under / 2}, &.{ under / 3, 2 * under / 3 } }) |at| {
+            var room: [16]primitives.OutlineEdge = undefined;
+            const loop = betweenFlanks(slope, under, at, &room);
+            errdefer std.debug.print("slope {e}, {e} long, {d} vertices on it\n", .{ slope, under, at.len });
+            try expectTurnedAnyway(loop, null, turnedVolume(loop));
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            // Begun at the lower flank, from its corner: its record holds the line's edges, asked
+            // after it
+            std.mem.rotate(primitives.OutlineEdge, room[0..loop.len], loop.len - 1);
+            var profile = try drawnSheet(tol, &.{room[0..loop.len]}, &diag);
+            defer profile.deinit();
+            for (profile.edges.items) |a| for (profile.edges.items) |b| {
+                const along = profile.point(a.start)[0] == 0 and profile.point(a.end)[0] == 0;
+                shared += @intFromBool(a.curve.eql(b.curve) and along and profile.point(b.end)[0] + profile.point(b.start)[0] > 0);
+            };
+        }
+    };
+    // The case the sheet's records would answer wrong is among them
+    try testing.expect(shared > 0);
+}
+
+test "revolve: flanks touching the axis at a point are pinched wherever vertices split them, near the touch or not, steep or shallow, begun at any edge and either way; a corner off a flank's line is no such vertex, told by the rounding (find mh)" {
+    const E = primitives.OutlineEdge;
+    const h = 9.01510448019361;
+    for ([_]f64{ 1e-3, 0.267 }) |slope| for ([_]f64{ 1e-3, 0.267 }) |lower| {
+        // On the flank by the way from its far end, as a vertex of a drawing is: rounded at that
+        // end's size, not at its own beside the origin
+        const split = struct {
+            fn at(s: f64, y: f64) vec.Vec2 {
+                const k = (h - y) / h;
+                return .{ s * h - s * h * k, h - h * k };
+            }
+        }.at;
+        const near = [2]vec.Vec2{ split(slope, 0.7 * tol.zone / slope), split(slope, @max(0.3 * tol.zone / slope, MH_SHORT)) };
+        const below = split(lower, @max(0.5 * tol.zone / lower, MH_SHORT));
+        const top: vec.Vec2 = .{ slope * h, h };
+        const foot: vec.Vec2 = .{ lower * h, -h };
+        const right = [_]E{ .{ .a = foot, .b = .{ 4, -h - 1 } }, .{ .a = .{ 4, -h - 1 }, .b = .{ 4, h + 1 } }, .{ .a = .{ 4, h + 1 }, .b = top } };
+        const low: vec.Vec2 = .{ below[0], -below[1] };
+        errdefer std.debug.print("slopes {e} and {e}\n", .{ slope, lower });
+        const down = [_]E{ .{ .a = .{ 0, 0 }, .b = low }, .{ .a = low, .b = foot } };
+        try expectTurnedAnyway(&(right ++ [_]E{.{ .a = top, .b = .{ 0, 0 } }} ++ down), .pinched, 0);
+        try expectTurnedAnyway(&(right ++ [_]E{ .{ .a = top, .b = near[1] }, .{ .a = near[1], .b = .{ 0, 0 } } } ++ down), .pinched, 0);
+        if (slope > 0.1) continue;
+        try expectTurnedAnyway(&(right ++ [_]E{ .{ .a = top, .b = near[0] }, .{ .a = near[0], .b = near[1] }, .{ .a = near[1], .b = .{ 0, 0 } } } ++ down), .pinched, 0);
+        // Off the line by a ten thousandth of the zone, far past the rounding: a corner, and the
+        // edge under it a line of the profile within the zone of the axis
+        const off: vec.Vec2 = .{ near[1][0] + MH_CORNER * tol.zone, near[1][1] };
+        const bent = right ++ [_]E{ .{ .a = top, .b = off }, .{ .a = off, .b = .{ 0, 0 } } } ++ down;
+        for ([_]usize{ 0, 4 }) |k| {
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            var profile = try drawnSheet(tol, &.{&bent}, &diag);
+            defer profile.deinit();
+            var solid = try revolvedInFrame(&profile, k, 2 * std.math.pi, &diag);
+            defer solid.deinit();
+            try test_helpers.expectValidAt(&solid, .global);
+            try testing.expectApproxEqAbs(turnedVolume(&bent), (try mass.mass(&solid, .{}, &diag)).volume, tol.zone);
+        }
+    };
+}
+
+test "revolve: far out, where the corner between a flank and a line along the axis is within the rounding of the flank's line, the turn is refused with a vertex on that line as without, and made in place (find mh, D27)" {
+    const Code = @import("../diagnostics.zig").Code;
+    // 1.2e-8 off the line of either flank at the other's corner: past the band 5.2e5 out,
+    // 7.4e-9; half of it, at a vertex in the middle, within
+    const under = 1.2e-4;
+    for ([_][]const f64{ &.{}, &.{under / 2.0} }) |at| {
+        var room: [16]primitives.OutlineEdge = undefined;
+        const loop = betweenFlanks(1e-4, under, at, &room);
+        for ([_]usize{ 0, 4, 20 }) |k| {
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            errdefer std.debug.print("{d} vertices, frame {d}: {f}\n", .{ at.len, k, diag });
+            var profile = try drawnSheet(tol, &.{loop}, &diag);
+            defer profile.deinit();
+            const swept = revolvedInFrame(&profile, k, 2 * std.math.pi, &diag);
+            if (k == 20) {
+                try testing.expectError(error.Degenerate, swept);
+                try testing.expectEqual(Code.pinched, diag.first().?.code);
+                continue;
+            }
+            var solid = try swept;
+            defer solid.deinit();
+            try test_helpers.expectValidAt(&solid, .global);
+            try testing.expectApproxEqRel(turnedVolume(loop), (try mass.mass(&solid, .{}, &diag)).volume, 1e-9);
+        }
+    }
 }
 
 test "revolve: an arc from the axis to the axis within the zone of it all along lies along it, to rounding is refused, past it sweeps its lens, whole as split; and a flat one of radius 1e6 (find mh)" {

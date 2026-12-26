@@ -390,7 +390,7 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
     const along = try edgesAlongAxis(allocator, sheet, frame, places, tol, diag);
     defer allocator.free(along);
     try refuseSweepingNothing(sheet, along, frame, tol, diag);
-    try refuseTouchingAxis(allocator, sheet, places, along, turn.full, tol, diag);
+    try refuseTouchingAxis(allocator, sheet, places, along, turn.full, reach.scale, tol, diag);
 
     // Every line the solid asks for, decided as a set (`Builder.decideLines`): the copies
     // of the profile's straight edges at each split angle, as the generators below ask
@@ -1213,8 +1213,9 @@ fn refuseSweepingNothing(sheet: *const Body, along: []const bool, frame: Profile
 /// A profile with a vertex on the axis (`places`, `ProfileFrame.decided`'s reading, its band
 /// refused there) where the solid touches itself, refused `pinched` as a body touching
 /// itself is (Leo, 2026-11-14), for both kinds of turn. Turned fully, a vertex whose edges
-/// all leave the axis, on no line of the profile along it (`linesOnAxis`): the profile touches
-/// the axis at that point alone, and the solid's faces about it are two fans (a cone's apex or a sphere's pole in a disc's centre). Turned either way,
+/// all leave the axis, on no line of the profile along it (`linesOnAxis`, told at the profile's
+/// size, `scale`): the profile touches the axis at that point alone, and the solid's faces about
+/// it are two fans (a cone's apex or a sphere's pole in a disc's centre). Turned either way,
 /// a vertex one face's loops pass more than once (a hole touching the outer loop there, one
 /// loop through it twice): each passage sweeps a fan of its own, and two fans of one face
 /// meet at the point (find lf: turned partway, `NotValid` by the Euler characteristic, and
@@ -1229,10 +1230,10 @@ fn refuseSweepingNothing(sheet: *const Body, along: []const bool, frame: Profile
 /// was whole, its sectors' corner at the apex left the body's Euler characteristic wrong,
 /// `NotValid`). The same touch, read where it can be read: no second decision of what
 /// `pinchOf` decides.
-fn refuseTouchingAxis(allocator: std.mem.Allocator, sheet: *const Body, places: []const Place, along: []const bool, full: bool, tol: Tolerance, diag: *Diagnostics) Error!void {
+fn refuseTouchingAxis(allocator: std.mem.Allocator, sheet: *const Body, places: []const Place, along: []const bool, full: bool, scale: f64, tol: Tolerance, diag: *Diagnostics) Error!void {
     const n = sheet.vertices.items.len;
     if (full) {
-        const on_line_at = try linesOnAxis(allocator, sheet, along, tol, diag);
+        const on_line_at = try linesOnAxis(allocator, sheet, places, along, scale, tol, diag);
         defer allocator.free(on_line_at);
         for (sheet.vertices.items, on_line_at, 0..) |v, on_line, i| {
             if (v.tombstone or !places[i].on_axis or on_line) continue;
@@ -1258,19 +1259,20 @@ fn refuseTouchingAxis(allocator: std.mem.Allocator, sheet: *const Body, places: 
     }
 }
 
-/// Which vertices of the profile a line of it along the axis reaches, by vertex: the ends of
-/// the edges along the axis (`along`) that are no piece of a curve leaving it, and every vertex
-/// edges along the axis join to one of those. An edge within the zone of the axis is a piece of
-/// such a curve when the outline runs on to it from an edge that leaves the axis, over any
-/// number of vertices, and every piece on the way lies on that edge's own circle or line
-/// (`runsOn`): a disc touching the axis is within the zone of it √(2·r·zone) either side of the
-/// touch, and with a vertex or two there, on the axis by their distance, it was made where the
-/// same disc with none was refused `pinched`. Asked of the edge that leaves, never of the piece
-/// before: a shallow flank's line holds a short piece of the axis past its corner, that piece's
-/// line the rest of the axis, and a cone standing on a line along the axis was refused `pinched`
-/// for a vertex on that line. So where a vertex splits a circle or a line of the profile does
-/// not decide whether it touches the axis.
-fn linesOnAxis(allocator: std.mem.Allocator, sheet: *const Body, along: []const bool, tol: Tolerance, diag: *Diagnostics) Error![]bool {
+/// Which vertices of the profile a line of it along the axis reaches, by vertex: those of every
+/// run of edges along the axis (`along`) that is more than the ends of the two curves the
+/// outline comes to the axis and leaves it by, and every vertex edges along the axis join to one
+/// of those. A vertex that splits one line or one circle decides nothing, so what lies along the
+/// axis is asked of the whole line or circle, its pieces joined: a disc touching the axis is
+/// within the zone of it √(2·r·zone) either side of the touch, a flank leaving it at 1 in 1000
+/// the first hundredth, and a piece of either between two vertices there is along the axis by its
+/// distance and no line of the profile. So of a run between two edges that leave the axis, the
+/// stretch that carries the first edge's curve on from one side and the last's from the other is
+/// theirs (`carriedOn`): where nothing is left between, the profile touches the axis at a point.
+/// A line along the axis is one however short it is and however shallow the flank beside it: the
+/// corner between them is a corner of the profile, told by the rounding, not by the zone, within
+/// which the flank's line holds the first of the axis's.
+fn linesOnAxis(allocator: std.mem.Allocator, sheet: *const Body, places: []const Place, along: []const bool, scale: f64, tol: Tolerance, diag: *Diagnostics) Error![]bool {
     const n = sheet.vertices.items.len;
     const on_line_at = try allocator.alloc(bool, n);
     errdefer allocator.free(on_line_at);
@@ -1279,45 +1281,35 @@ fn linesOnAxis(allocator: std.mem.Allocator, sheet: *const Body, along: []const 
     const parent = try allocator.alloc(u32, n);
     defer allocator.free(parent);
     for (parent, 0..) |*p, i| p.* = @intCast(i);
-    var outline: std.ArrayList(types.EdgeIndex) = .empty;
+    var outline: std.ArrayList(types.CoedgeIndex) = .empty;
     defer outline.deinit(allocator);
-    var leaves: std.ArrayList(bool) = .empty;
-    defer leaves.deinit(allocator);
     for (sheet.faces.items, 0..) |face, fi| {
         if (face.flags.tombstone) continue;
         var loops = traverse.Loops.init(sheet, types.FaceIndex.of(fi));
         while (loops.next() catch return corrupt(diag)) |l| {
             outline.clearRetainingCapacity();
-            leaves.clearRetainingCapacity();
             var it = traverse.Coedges.init(sheet, l);
-            while (it.next() catch return corrupt(diag)) |c| {
-                const e = sheet.coedge(c).edge;
-                try outline.append(allocator, e);
-                try leaves.append(allocator, !along[@backingInt(e)]);
-            }
-            // From every edge off the axis on along its curve, one way round and the other;
-            // twice round, since a run may pass the outline's first edge
+            while (it.next() catch return corrupt(diag)) |c| try outline.append(allocator, c);
             const m = outline.items.len;
-            for ([_]bool{ false, true }) |back| {
-                var source: ?types.EdgeIndex = null;
-                for (0..2 * m) |k| {
-                    const i = if (back) m - 1 - k % m else k % m;
-                    const e = outline.items[i];
-                    if (!along[@backingInt(e)]) {
-                        source = e;
-                        continue;
-                    }
-                    const from = source orelse continue;
-                    if (runsOn(sheet, from, e, tol)) leaves.items[i] = true else source = null;
+            for (outline.items, 0..) |c, i| {
+                if (along[@backingInt(sheet.coedge(c).edge)]) continue;
+                // The run along the axis after this edge, up to the next that leaves the axis:
+                // this one again where it is the outline's only one
+                var count: usize = 0;
+                while (along[@backingInt(sheet.coedge(outline.items[(i + 1 + count) % m]).edge)]) count += 1;
+                if (count == 0) continue;
+                var length: f64 = 0;
+                for (0..count) |k| length += axialLength(sheet, places, outline.items[(i + 1 + k) % m]);
+                const theirs = carriedOn(sheet, places, outline.items, i, count, false, scale, tol) + carriedOn(sheet, places, outline.items, (i + 1 + count) % m, count, true, scale, tol);
+                const touch = theirs >= length - canonical.roundingAt(scale);
+                for (0..count) |k| {
+                    const e = sheet.edge(sheet.coedge(outline.items[(i + 1 + k) % m]).edge);
+                    const a = rootOf(parent, @backingInt(e.start));
+                    const b = rootOf(parent, @backingInt(e.end));
+                    const line = !touch or on_line_at[a] or on_line_at[b];
+                    parent[@max(a, b)] = @min(a, b);
+                    on_line_at[@min(a, b)] = line;
                 }
-            }
-            for (outline.items, leaves.items) |e, off| {
-                if (!along[@backingInt(e)]) continue;
-                const a = rootOf(parent, @backingInt(sheet.edge(e).start));
-                const b = rootOf(parent, @backingInt(sheet.edge(e).end));
-                const line = !off or on_line_at[a] or on_line_at[b];
-                parent[@max(a, b)] = @min(a, b);
-                on_line_at[@min(a, b)] = line;
             }
         }
     }
@@ -1331,27 +1323,91 @@ fn rootOf(parent: []const u32, i: u32) u32 {
     return root;
 }
 
-/// Whether edge `piece` of the profile, which the outline runs on to from `edge`, lies on
-/// `edge`'s curve carried on:
-/// one circle (`canonical.sameCircle`) or one line over the piece (`canonical.holdsPiece`).
-/// At the tolerance to rounding it does: the answer only refuses.
-fn runsOn(sheet: *const Body, edge: types.EdgeIndex, piece: types.EdgeIndex, tol: Tolerance) bool {
-    const a = sheet.edge(edge);
-    const b = sheet.edge(piece);
-    if (a.curve.eql(b.curve)) return true;
-    const p = sheet.point(b.start);
-    const q = sheet.point(b.end);
-    return switch (sheet.geometry.curve(a.curve)) {
-        .circle => |c| switch (sheet.geometry.curve(b.curve)) {
-            .circle => |d| canonical.verdict(&canonical.sameCircle(c, d, tol)) != .apart,
-            .line, .ellipse, .nurbs => false,
-        },
-        .line => |c| switch (sheet.geometry.curve(b.curve)) {
-            .line => |d| canonical.verdict(&canonical.holdsPiece(c, d.d, p, q, canonical.magnitude(&.{ c.o, d.o, p, q }), tol)) != .apart,
-            .circle, .ellipse, .nurbs => false,
-        },
-        .ellipse, .nurbs => false,
-    };
+/// How far along the axis the `count` edges along it next to edge `leaving` of an outline, after
+/// it or before it (`back`), carry its curve on: the one line or circle it is a piece of.
+///
+/// A line's stretch is told by the vertices alone, each within the rounding of the straight way
+/// from the leaving edge's far end to the stretch's (never carried on past the points it is
+/// drawn through, which would magnify the rounding), the band of this placement at the profile's
+/// size (`scale`, D27; not at the vertex's own, since a vertex near the origin that splits a line
+/// was computed from its far ends). A vertex that splits a line lies on it to rounding, and where
+/// a corner cannot be told from one the answer only refuses: a line along the axis whose corner
+/// is within the band of the flank's line is as far as that the flank's, to a point inside an
+/// edge, so a vertex on it decides nothing there either. Not by the zone: a flank at 1 in 1000
+/// holds the first hundredth of a line along the axis within it, and a sound cone standing on
+/// that line was refused `pinched`. Nor by the curve's record, which the two share within the
+/// zone too, by which was asked first.
+///
+/// A circle's is told by the circle, the same record or one within the zone all round
+/// (`canonical.sameCircle`, at the zone to rounding too, since the answer only refuses): it
+/// touches the axis where the other does, not over a piece alone as two lines are within the
+/// zone, and a sheet's arcs within the zone of one circle may or may not share its record.
+fn carriedOn(sheet: *const Body, places: []const Place, outline: []const types.CoedgeIndex, leaving: usize, count: usize, back: bool, scale: f64, tol: Tolerance) f64 {
+    const first = outline[leaving];
+    const source = sheet.edge(sheet.coedge(first).edge);
+    var carried: f64 = 0;
+    if (source.curve.kind != .line) {
+        for (1..count + 1) |k| {
+            const c = pieceAt(outline, leaving, k, back);
+            if (!oneCircle(sheet, source.curve, sheet.edge(sheet.coedge(c).edge).curve, tol)) break;
+            carried += axialLength(sheet, places, c);
+        }
+        return carried;
+    }
+    // The way along the axis from the far end, and the slopes that pass every vertex so far
+    // within the rounding
+    const far = places[@backingInt(if (back) sheet.coedgeEnd(first) else sheet.coedgeStart(first))];
+    var last = places[@backingInt(if (back) sheet.coedgeStart(first) else sheet.coedgeEnd(first))];
+    const way: f64 = if (last.axial < far.axial) -1 else 1;
+    const band = canonical.roundingAt(scale);
+    var run = way * (last.axial - far.axial);
+    // Square to the axis, the line carries nothing along it
+    if (!(run > 0)) return 0;
+    var least = (last.radius - far.radius - band) / run;
+    var greatest = (last.radius - far.radius + band) / run;
+    for (1..count + 1) |k| {
+        const c = pieceAt(outline, leaving, k, back);
+        if (sheet.edge(sheet.coedge(c).edge).curve.kind != .line) break;
+        const next = places[@backingInt(if (back) sheet.coedgeStart(c) else sheet.coedgeEnd(c))];
+        const on = way * (next.axial - last.axial);
+        // Turned back along the axis
+        if (!(on > 0)) break;
+        const rise = next.radius - far.radius;
+        const bound = if (rise > greatest * (run + on)) greatest else if (rise < least * (run + on)) least else {
+            carried += on;
+            run += on;
+            least = @max(least, (rise - band) / run);
+            greatest = @min(greatest, (rise + band) / run);
+            last = next;
+            continue;
+        };
+        // The piece leaves the line: where along it the way from the far end meets the bound
+        const room = bound * run - (last.radius - far.radius);
+        const lost = (next.radius - last.radius) / on - bound;
+        carried += std.math.clamp(room / lost, 0, on);
+        break;
+    }
+    return carried;
+}
+
+/// How long an edge of the profile is along the axis.
+fn axialLength(sheet: *const Body, places: []const Place, c: types.CoedgeIndex) f64 {
+    return @abs(places[@backingInt(sheet.coedgeEnd(c))].axial - places[@backingInt(sheet.coedgeStart(c))].axial);
+}
+
+/// The edge `k` on from edge `from` of an outline, or `k` before it (`back`).
+fn pieceAt(outline: []const types.CoedgeIndex, from: usize, k: usize, back: bool) types.CoedgeIndex {
+    const m = outline.len;
+    return outline[if (back) (from + m - k) % m else (from + k) % m];
+}
+
+/// Whether two curves of the profile, the first no line, are one: a record, or two circles the
+/// same within the zone.
+fn oneCircle(sheet: *const Body, a: geometry.CurveRef, b: geometry.CurveRef, tol: Tolerance) bool {
+    if (a.eql(b)) return true;
+    const c = sheet.geometry.curve(a);
+    const d = sheet.geometry.curve(b);
+    return c == .circle and d == .circle and canonical.verdict(&canonical.sameCircle(c.circle, d.circle, tol)) != .apart;
 }
 
 fn pinchedAt(vertex: usize, diag: *Diagnostics) Error {
