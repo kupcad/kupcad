@@ -3619,6 +3619,43 @@ test "slice: a plate with a slot narrower than the zone over its tilt, a corner 
     };
 }
 
+/// Two plates with teeth beside where the plane, half a zone past the origin, cuts them, and their tilts.
+const TURNED_PLANS = [_][]const Vec2{
+    &.{ .{ -1, -1 }, .{ 1, -1 }, .{ 1, 0.5 }, .{ 0.00741, 4.24e-4 }, .{ 0.0066, -2.55e-4 }, .{ 0.005744, 2.956e-4 }, .{ 0.006407, -1.661e-4 }, .{ 0.006354, -0.2136 }, .{ -1, 0.5 } },
+    &.{ .{ -1, -1 }, .{ 1, -1 }, .{ 1, 0.5 }, .{ 0.0169, -0.1544 }, .{ 0.006375, -1.54e-5 }, .{ 0.006404, 1.501e-4 }, .{ 0.006184, -2.796e-4 }, .{ 0.00584, 4.44e-4 }, .{ -1, 0.5 } },
+};
+const TURNED_TILT: f64 = -0.02;
+
+test "slice: a plate whose corners beside the plane stand along its trace in another order than its edges cross it is cut where the plane cuts it, however it is turned (the review of 2026-12-26)" {
+    // Between two such corners the trace was run backwards, a stretch 3e-5 long: a wedge of the
+    // plate, all of it within the zone of the plane, taken out or put in, 8.6e-5 of 0.424
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (TURNED_PLANS, 0..) |plan, i| {
+        errdefer std.debug.print("plan {d}\n", .{i});
+        const loops = [_][]const Vec2{plan};
+        var sheet = try primitives.polygonsEvenOdd(talloc.allocator(), tol, &loops, &diag);
+        defer sheet.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, LY_THICK }, .{}, &diag);
+        defer solid.deinit();
+        const plate: LyPlate = .{ .loops = &loops };
+        const stand = Affine.rotate(vec.X3, TURNED_TILT);
+        const h = -0.5 * tol.zone;
+        const want = plate.area(stand.inverse().?.vector(vec.Z3), h);
+        // Never from under: there other corners are the ones on the plane and not over it
+        for (0..8) |k| {
+            errdefer std.debug.print("frame {d}\n", .{k});
+            var moved = try turned(&solid, placement(k % 4, k % 2 == 1, LK_MOVES[k / 4]).compose(&stand));
+            defer moved.deinit();
+            var cut = try sliced(&moved, h);
+            defer cut.deinit();
+            try testing.expectApproxEqAbs(want, try areaOf(&cut), 1e-6);
+        }
+    }
+}
+
 /// The plates with a row of teeth over a slot, their tips beside the plane, whose other wall the
 /// plate's trace crosses: how many teeth, how far apart, how far each is over the wall and how
 /// much farther than the one before, less than the zone.
