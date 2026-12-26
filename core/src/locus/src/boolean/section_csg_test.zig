@@ -3,9 +3,12 @@
 //! turned about an axis, whose distance is worked out from the numbers it was drawn by. Each solid is
 //! built four times, its seams in four places, and stood, turned, mirrored and moved far, sliced
 //! beside its corners, its arcs' turns and its crowns, by up to a few zones and by many. Every
-//! slice is a valid sheet or a refusal, no point of it more than `WRONG` zones off the solid, and
-//! the four end alike with one area (D7: a seam decides nothing; the review of 2026-12-25, which
-//! found three ways the slices of turned solids came out empty that no other test asked).
+//! slice is a valid sheet or a refusal known to be one (`mayRefuse`), no point of it more than
+//! `WRONG` zones off the solid, and the four end alike with one area (D7: a seam decides nothing;
+//! the review of 2026-12-25, which found three ways the slices of turned solids came out empty that
+//! no other test asked, and the one of 2026-12-26, which found two more: a ring's rim with a corner
+//! on it, and a hole a hair wide). More stands lean past where every face is known to be cut along
+//! its axis or across it; there one place's slice may be made and another's `not_implemented`.
 //!
 //! `-Dslice-seeds=N` draws N solids of each kind; the ones that caught something (`CAUGHT`) are
 //! asked in every run.
@@ -52,9 +55,23 @@ const CAUGHT = [_]struct { Kind, u64 }{
     .{ .ring, 381 },
     // An open strand's last stretch read as a closed one's: refused
     .{ .turned_lying, 248 },
+    // A ring's other circle taken for drawn, its rim half in the plane: its hole filled
+    .{ .pinched, 1100 },
+    .{ .pinched, 1120 },
+    // The way round a hole a hair wide told about its trace's centre: the rest of the turn
+    .{ .hair, 24 },
+    .{ .hair, 36 },
 };
-/// How often each solid is stood and sliced.
+/// How often each solid is stood and sliced, and how often more leaning by up to `FAR_LEAN` zones
+/// over its size, where it is the zone over some face or not.
 const STANDS = 4;
+const FAR_STANDS = 2;
+const FAR_LEAN: f64 = 1.1;
+/// Up to how many zones over its size a solid leans and is known to be cut along its axis or across
+/// it: no face of it is three times its size.
+const NEAR_LEAN: f64 = 1.0 / 3.0;
+/// The least radius of a hair wide hole: past the minimum feature size.
+const LEAST_HOLE: f64 = 3e-5;
 /// How many places each solid's seams are in, a build of it for each.
 const PLACES = 4;
 /// The most shapes a sheet is made of.
@@ -80,7 +97,9 @@ const FAR: Vec3 = .{ 3e3, -1e3, 0 };
 /// A solid's kind: a sheet extruded and lying or standing, or a plate tilted; turned about its axis
 /// and standing or lying, a ball or block about it, a ring beside it, or a disc across it, a lens's
 /// or an apple's.
-const Kind = enum { lying, standing, plate, turned, turned_lying, ring, lens };
+/// A ring squared off with a rectangle only touching its rim's corner, and one whose hole is a hair
+/// wide.
+const Kind = enum { lying, standing, plate, turned, turned_lying, ring, lens, pinched, hair };
 
 /// A disc of radius `s[0]`, or a rectangle of half sides `s` turned by `t`, about `c`.
 const Shape = struct {
@@ -176,6 +195,19 @@ const Model = struct {
     }
 };
 
+/// Whether a slice of `kind`, leaning past `NEAR_LEAN` or not (`far`), may be refused with `code`:
+/// for features, or the slice's own strips, nearer than the minimum feature size, and for a
+/// distance at the zone to rounding; where the 2D overlay's cuts do not settle, a strip between two
+/// curves the zone apart; and for a trace that is neither a line nor a circle, a tilted plate's
+/// holes' alone and of what leans too far.
+fn mayRefuse(kind: Kind, far: bool, code: diagnostics.Code) bool {
+    return switch (code) {
+        .below_feature_size, .at_tolerance, .limit_exceeded => true,
+        .not_implemented => far or kind == .plate,
+        else => false,
+    };
+}
+
 /// How a slice ended: refused, or its area and its outline's length.
 const Ended = struct {
     code: ?diagnostics.Code = null,
@@ -226,7 +258,14 @@ fn drawn(kind: Kind, rnd: std.Random) Model {
         .ring => .{ .disc = true, .c = .{ r * (1 + sized(rnd, 1e-3, 20)), 0 }, .s = .{ r, r } },
         .lens => .{ .disc = true, .c = .{ r * between(rnd, -0.8, 0.98), 0 }, .s = .{ r, r } },
         .plate => .{ .disc = false, .c = .{ 0, 0 }, .s = .{ r, r * between(rnd, 0.1, 1) } },
+        .pinched => .{ .disc = true, .c = .{ r * between(rnd, 1.1, 4), 0 }, .s = .{ r, r } },
+        .hair => .{ .disc = true, .c = .{ r + @max(r * sized(rnd, 1e-5, 1e-2), LEAST_HOLE), 0 }, .s = .{ r, r } },
     });
+    if (kind == .pinched) touched(&m, rnd);
+    if (kind == .pinched or kind == .hair) {
+        m.turn = if (rnd.boolean()) 2 * PI else between(rnd, 0.3, 6.2);
+        return m;
+    }
     for (0..1 + rnd.uintLessThan(usize, MAX_SHAPES - 1)) |_| {
         const on = m.shapes[rnd.uintLessThan(usize, m.n)];
         const at = rimPoint(rnd, &on);
@@ -251,21 +290,40 @@ fn drawn(kind: Kind, rnd: std.Random) Model {
     }
     switch (kind) {
         .lying, .standing, .plate => m.high = m.reach * sized(rnd, 1e-2, 2),
+        .pinched, .hair => unreachable,
         .turned, .turned_lying, .ring, .lens => m.turn = if (rnd.boolean()) 2 * PI else if (rnd.uintLessThan(u8, 3) == 0) sized(rnd, 0.02, 0.5) else between(rnd, 0.3, 6.2),
     }
     return m;
 }
 
-/// How the solid stands: its axis along the plane or across it, exactly or leaning within the zone,
-/// where its faces' traces are lines and circles; a plate by any slope.
-fn stood(kind: Kind, m: *const Model, rnd: std.Random) Affine {
-    const small = if (rnd.boolean()) 0 else tol.zone / (3 * m.size()) * rnd.float(f64);
+/// `m`'s disc cut off along a chord, and a rectangle outside it with a corner at one of the chord's
+/// ends, the two touching there alone.
+fn touched(m: *Model, rnd: std.Random) void {
+    const c = m.shapes[0].c;
+    const r = m.shapes[0].s[0];
+    const from = between(rnd, 0, 2 * PI);
+    // Half the angle at the centre of the part the chord takes off, which goes from `from` round
+    const half = between(rnd, 0.3, 2.2);
+    const middle = from + half;
+    m.add(false, .{ .disc = false, .c = vec.add2(c, turn2(.{ r * @cos(half) + 3 * r, 0 }, middle)), .s = .{ 3 * r, 3 * r }, .t = middle });
+    // What is left lies at the corner between the chord, back along the turn, and the rim: the
+    // rectangle's diagonal the other way from its middle
+    const inward = middle + PI / 2.0 + (PI - half) / 2;
+    const s = r * sized(rnd, 0.05, 0.8);
+    m.add(true, .{ .disc = false, .c = vec.add2(vec.add2(c, turn2(.{ r, 0 }, from)), turn2(.{ -s * @sqrt(2.0), 0 }, inward)), .s = .{ s, s }, .t = inward + PI / 4.0 });
+}
+
+/// How the solid stands: its axis along the plane or across it, exactly or leaning by `most` zones
+/// over its size at the most, where within `NEAR_LEAN` its faces' traces are lines and circles; a
+/// plate by any slope.
+fn stood(kind: Kind, m: *const Model, most: f64, rnd: std.Random) Affine {
+    const small = if (rnd.boolean()) 0 else tol.zone * most / m.size() * rnd.float(f64);
     const lean = Affine.rotate(vec.Z3, between(rnd, 0, 6)).compose(&Affine.rotate(vec.X3, small)).compose(&Affine.rotate(vec.Z3, between(rnd, 0, 6)));
     const over = lean.compose(&if (rnd.boolean()) Affine.rotate(vec.X3, PI) else Affine.identity);
     const up = Affine.rotate(vec.X3, PI / 2.0);
     return switch (kind) {
         .standing => over,
-        .turned, .ring, .lens => over.compose(&up),
+        .turned, .ring, .lens, .pinched, .hair => over.compose(&up),
         .turned_lying => over.compose(&Affine.rotate(vec.Y3, between(rnd, 0, 6))),
         .lying => lean.compose(&up).compose(&Affine.rotate(vec.Z3, if (rnd.boolean()) pick(rnd, &.{ 0, PI / 2.0, PI, -PI / 2.0 }) else between(rnd, 0, 2 * PI))),
         .plate => Affine.rotate(vec.Z3, between(rnd, 0, 6)).compose(&Affine.rotate(vec.X3, pick(rnd, &.{ 0.011, 0.0145, 0.03, 0.2, 1, PI / 2.0 }))).compose(&Affine.rotate(vec.Z3, between(rnd, 0, 6))),
@@ -319,7 +377,7 @@ const Judge = struct {
 };
 
 /// The slice of `solid`, `model` placed by `place`, at `z`: valid and judged (`Judge`), or refused.
-fn judged(kind: Kind, model: *const Model, solid: *const Body, place: Affine, z: f64, rnd: std.Random) !Ended {
+fn judged(kind: Kind, model: *const Model, solid: *const Body, place: Affine, z: f64, far: bool, rnd: std.Random) !Ended {
     const a = talloc.allocator();
     var diag = Diagnostics.init(a);
     defer diag.deinit();
@@ -327,8 +385,8 @@ fn judged(kind: Kind, model: *const Model, solid: *const Body, place: Affine, z:
     defer moved.deinit();
     var cut = section.slice(a, &moved, z, .{}, &diag) catch |err| {
         const code = (diag.first() orelse return err).code;
-        // Every face's trace is a line or a circle, but a tilted plate's holes'
-        if (kind != .plate) try testing.expect(code != .not_implemented);
+        errdefer std.debug.print("refused {t}\n", .{code});
+        try testing.expect(mayRefuse(kind, far, code));
         return .{ .code = code };
     };
     defer cut.deinit();
@@ -404,8 +462,9 @@ fn oracle(kind: Kind, seed: u64) !usize {
         if (solid.*) |*s| break s;
     } else return 0;
     var held: usize = 0;
-    for (0..STANDS) |stand| {
-        const base = stood(kind, &model, rnd);
+    for (0..STANDS + FAR_STANDS) |stand| {
+        const far = stand >= STANDS;
+        const base = stood(kind, &model, if (far) FAR_LEAN else NEAR_LEAN, rnd);
         const z = z: {
             var placed = try transform.transform(talloc.allocator(), first, &base, .{}, &diag);
             defer placed.deinit();
@@ -422,9 +481,11 @@ fn oracle(kind: Kind, seed: u64) !usize {
                 2 => Affine.mirror(vec.X3),
                 else => Affine.translate(FAR).compose(&Affine.rotate(vec.Z3, 0.7)),
             };
-            const ended = try judged(kind, &model, s, frame.compose(&base), z, rnd);
+            const ended = try judged(kind, &model, s, frame.compose(&base), z, far, rnd);
             if (ended.area > 0) held += 1;
             errdefer std.debug.print("ended {any}, with its seams in the first place {any}\n", .{ ended, want });
+            // Leaning by the zone over one face and not another, how large they are is their seams' (find ms)
+            if (far and ended.code == .not_implemented) continue;
             if (want) |w| try testing.expect(ended.like(w, model.size())) else want = ended;
         }
     }
