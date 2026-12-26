@@ -240,7 +240,8 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
     if (body.kind != .solid) return null;
     const reach = 2 * tol.xsect;
     var best: ?Near = null;
-    // A seam edge and a smooth vertex are no features (`topology/smooth.zig`)
+    // A seam edge, a smooth vertex and one where seams alone meet are no features
+    // (`topology/smooth.zig`)
     var smooth = try Smooth.init(allocator, body);
     defer smooth.deinit(allocator);
     // Straight edges and circles' arcs in a tree, each box grown by half the reach and its
@@ -306,7 +307,7 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
     defer boundary.deinit(allocator);
     for (body.vertices.items, 0..) |v, vi| {
         const vertex = types.VertexIndex.of(vi);
-        if (v.tombstone or smooth.at(vertex)) continue;
+        if (v.tombstone or smooth.decidesNothing(vertex)) continue;
         const p = body.point(vertex);
         const within = reach + v.gap;
         // A vertex and an edge it does not end

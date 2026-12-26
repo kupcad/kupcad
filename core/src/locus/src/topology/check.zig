@@ -1212,9 +1212,10 @@ const Checker = struct {
         const b = self.body;
         var order = std.ArrayList(u32).empty;
         defer order.deinit(self.allocator);
-        // A smooth vertex is no feature (`topology/smooth.zig`): asked of no other
+        // A smooth vertex, or one where seams alone meet, is no feature
+        // (`topology/smooth.zig`): asked of no other
         for (b.vertices.items, 0..) |v, i| {
-            if (v.tombstone or smooth.at(VertexIndex.of(i))) continue;
+            if (v.tombstone or smooth.decidesNothing(VertexIndex.of(i))) continue;
             try order.append(self.allocator, @intCast(i));
         }
         const Ctx = struct {

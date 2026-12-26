@@ -4,7 +4,9 @@
 //! D7 seam edges (`flags.seam`): a seam the sheet build splits a circle at
 //! (`sketch/boolean.arcSpecs`), the point opposite it where a whole circle's halves meet, a
 //! vertex the overlay kept on a run of arcs back where it started, and in a solid the ends
-//! of a seam a sweep or a primitive splits a periodic face at. It carries no geometry: where
+//! of a seam a sweep or a primitive splits a periodic face at; and a vertex where seam edges
+//! alone meet, inside a face split both ways (a torus's, where its latitude crosses a split
+//! angle), which is on no run at all (`decidesNothing`, not `at`). It carries no geometry: where
 //! it lies is the parameterization's choice. So it is no feature of the length rule, which
 //! measures an arc across it as the run between two real vertices (`check.zig`), of the
 //! vertices kept apart (`check.verticesApart`), or of the nearest features
@@ -24,12 +26,15 @@ const Body = body_mod.Body;
 
 pub const Error = error{OutOfMemory};
 
-/// A body's smooth vertices: each vertex's edge arriving and edge leaving (by the edges'
-/// parameter) when smooth, else `NONE`. A body with no arc between two vertices has no
-/// smooth vertex and no tables (empty, read as `NONE` throughout).
+/// A body's vertices that decide nothing: each vertex's edge arriving and edge leaving (by
+/// the edges' parameter) when smooth, inside a run of arcs, else `NONE`; and whether seams
+/// alone meet at it, on no run. A body with no arc between two vertices and no seam has
+/// neither and no tables (empty, read as `NONE` throughout).
 pub const Smooth = struct {
     arriving: []u32,
     leaving: []u32,
+    /// Whether seam edges alone end at each vertex.
+    on_seams: []bool = &.{},
 
     pub const NONE = std.math.maxInt(u32);
 
@@ -46,47 +51,66 @@ pub const Smooth = struct {
     /// its flagged seams (null), or every edge a reader takes for none (`boolean/section.zig`,
     /// whose faces are joined across them).
     pub fn without(allocator: std.mem.Allocator, b: *const Body, seams: ?[]const bool) Error!Smooth {
-        // Only an arc makes a vertex smooth: a body with none (a box, a polyhedron, a
-        // boolean of planar solids) pays nothing for the tables (the bench's box ×1000 ran
-        // 5-10% slower for them, every check of a solid building three, 2026-12-10)
+        // Only an arc or a seam makes a vertex decide nothing: a body with none (a box, a
+        // polyhedron, a boolean of planar solids) pays nothing for the tables (the bench's
+        // box ×1000 ran 5-10% slower for them, every check of a solid building three,
+        // 2026-12-10)
         for (b.edges.items, 0..) |e, i| {
-            if (isArc(e, isSeam(b, seams, i))) break;
-        } else return .{ .arriving = &.{}, .leaving = &.{} };
+            const seam = isSeam(b, seams, i);
+            if ((seam and !e.flags.tombstone) or isArc(e, seam)) break;
+        } else return .{ .arriving = &.{}, .leaving = &.{}, .on_seams = &.{} };
         work.add(.smooth_steps, b.edges.items.len);
         const n = b.vertices.items.len;
         const arriving = try allocator.alloc(u32, n);
         errdefer allocator.free(arriving);
         const leaving = try allocator.alloc(u32, n);
         errdefer allocator.free(leaving);
+        const on_seams = try allocator.alloc(bool, n);
+        errdefer allocator.free(on_seams);
         const count = try allocator.alloc(u32, n);
         defer allocator.free(count);
         @memset(arriving, NONE);
         @memset(leaving, NONE);
+        @memset(on_seams, false);
         @memset(count, 0);
         for (b.edges.items, 0..) |e, i| {
             const seam = isSeam(b, seams, i);
-            if (e.flags.tombstone or seam) continue;
+            if (e.flags.tombstone) continue;
+            if (seam) {
+                on_seams[@backingInt(e.start)] = true;
+                on_seams[@backingInt(e.end)] = true;
+                continue;
+            }
             count[@backingInt(e.start)] += 1;
             count[@backingInt(e.end)] += 1;
             if (!isArc(e, seam)) continue;
             arriving[@backingInt(e.end)] = @intCast(i);
             leaving[@backingInt(e.start)] = @intCast(i);
         }
-        for (arriving, leaving, count) |*in, *out, c| {
+        for (arriving, leaving, on_seams, count) |*in, *out, *alone, c| {
+            alone.* = alone.* and c == 0;
             const smooth = c == 2 and in.* != NONE and out.* != NONE and in.* != out.* and b.edges.items[in.*].curve.eql(b.edges.items[out.*].curve);
             if (smooth) continue;
             in.* = NONE;
             out.* = NONE;
         }
-        return .{ .arriving = arriving, .leaving = leaving };
+        return .{ .arriving = arriving, .leaving = leaving, .on_seams = on_seams };
     }
 
     pub fn deinit(self: *Smooth, allocator: std.mem.Allocator) void {
         allocator.free(self.arriving);
         allocator.free(self.leaving);
+        allocator.free(self.on_seams);
     }
 
-    /// Whether vertex `v` is smooth.
+    /// Whether vertex `v` is no feature: smooth, or a vertex where seams alone meet (the
+    /// latitude a smooth vertex of a profile sweeps, crossing a generator at a split angle).
+    /// The second is on no run of arcs, so a reader of runs asks `at`.
+    pub fn decidesNothing(self: *const Smooth, v: types.VertexIndex) bool {
+        return self.at(v) or (self.on_seams.len != 0 and self.on_seams[@backingInt(v)]);
+    }
+
+    /// Whether vertex `v` is smooth, inside a run of arcs of one circle.
     pub fn at(self: *const Smooth, v: types.VertexIndex) bool {
         return self.arrivingAt(v) != NONE;
     }

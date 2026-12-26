@@ -2020,9 +2020,13 @@ side; an arc 2.05e-5 long with its ends 0.9 zones before the seam and 1.15 after
 zone to rounding from an end was refused `at_tolerance` by the interner there alone.
 The solids swept from such a sheet read the same rule, one definition for every body
 (Leo, 2026-12-10): an extrusion's upright from a smooth vertex of the profile is a seam
-of its side faces (`flags.seam`, G1), as a revolution's generators at its split angles and
+of its side faces (`flags.seam`, G1), as a revolution's generators at its split angles, the
+latitude it sweeps from such a vertex (between two faces of one torus or sphere, find mg:
+no seam, it made the vertex a corner of a part turn's cap, and an arc's corner 1.05e-5 to 2e-5
+from it was refused `edge_too_short` where the extrusion and the full turn were made) and
 a primitive's seams are; a vertex joining two edges of one circle record and nothing else
-but seams is smooth; a seam edge takes no part in the length rule (it copies a profile's
+but seams is smooth, and one where seams alone meet, inside a torus split both ways, is on
+no run and no feature either (`Smooth.decidesNothing`); a seam edge takes no part in the length rule (it copies a profile's
 run, which the sheet's rule measured) and none in the nearest features
 (`overlap.nearest`, which the made solid's rules and the boolean's operands' feature size
 read; a curved operand the boolean refuses before, M5), and a smooth vertex none in the

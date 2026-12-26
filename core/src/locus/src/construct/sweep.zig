@@ -392,6 +392,12 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
     try refuseSweepingNothing(sheet, along, frame, tol, diag);
     try refuseTouchingAxis(allocator, sheet, places, along, turn.full, drawnReach(sheet, frame), tol, diag);
 
+    // The profile's smooth vertices (a seam the build split a circle at, the point
+    // `splitArcs` split an arc at): each sweeps a latitude between two faces of one torus or
+    // sphere, a seam (D7) as an extrusion's upright from one is, no feature (find mg)
+    var smooth = Smooth.init(allocator, sheet) catch return diag.fail(error.OutOfMemory, .{ .code = .limit_exceeded, .label = "the profile's smooth vertices" });
+    defer smooth.deinit(allocator);
+
     // Every line the solid asks for, decided as a set (`Builder.decideLines`): the copies
     // of the profile's straight edges at each split angle, as the generators below ask
     try decideRevolved(&b, sheet, along, verts, turn.splits);
@@ -516,7 +522,7 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
                             .low = gens[k * counts.coedges + ci],
                             .high = gens[k_end * counts.coedges + ci],
                             .base = gens[turn.zeroSplit() * counts.coedges + ci],
-                            .ends = .{ .bottom_a = verts[k * n_vertices + ia], .bottom_b = verts[k * n_vertices + ib], .top_a = verts[k_end * n_vertices + ia], .top_b = verts[k_end * n_vertices + ib], .passage_a = passageAt(c), .passage_b = passageAt(coedge.next) },
+                            .ends = .{ .bottom_a = verts[k * n_vertices + ia], .bottom_b = verts[k * n_vertices + ib], .top_a = verts[k_end * n_vertices + ia], .top_b = verts[k_end * n_vertices + ib], .passage_a = passageAt(c), .passage_b = passageAt(coedge.next), .seam_a = smooth.at(sheet.coedgeStart(c)), .seam_b = smooth.at(sheet.coedgeEnd(c)) },
                             .place_a = places[ia],
                             .place_b = places[ib],
                         }, outward, side_edges[SIDE_EDGES * si ..][0..SIDE_EDGES]);
@@ -1001,7 +1007,8 @@ const SideFace = struct { spec: sew.FaceSpec, edge_count: usize };
 /// about `outward`. The edges go to `edges` in the natural order (the generator at `u0`,
 /// the director arc at `b`, the generator at `u1` back, the director arc at `a` back),
 /// reversed when the surface's own orientation asks; a director arc of a point on the
-/// axis is a degenerate edge, left out on a plane (which has no singularity there).
+/// axis is a degenerate edge, left out on a plane (which has no singularity there); that of
+/// a smooth vertex of the profile a seam (`directorFlags`).
 fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3, edges: []sew.EdgeSpec) Error!SideFace {
     const g = &b.body.geometry;
     const tol = b.body.tol;
@@ -1009,10 +1016,10 @@ fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3
     const seam_flags: types.EdgeFlags = if (r.seam) primitives.SEAM else .{};
     const seam_regularity: types.Regularity = if (r.seam) .g1 else .c0;
     edges[0] = specOf(r.low, r.ends.bottom_a, r.ends.bottom_b);
-    edges[1] = .{ .start = r.ends.bottom_b, .end = r.ends.top_b, .curve = try directorArc(b, frame, r.place_b), .t0 = r.u0, .t1 = r.u1, .flags = if (r.place_b.on_axis) primitives.DEGENERATE else .{}, .copy = r.ends.passage_b };
+    edges[1] = .{ .start = r.ends.bottom_b, .end = r.ends.top_b, .curve = try directorArc(b, frame, r.place_b), .t0 = r.u0, .t1 = r.u1, .flags = directorFlags(r.place_b, r.ends.seam_b), .regularity = seamRegularity(r.ends.seam_b and !r.place_b.on_axis), .copy = r.ends.passage_b };
     edges[2] = specOf(r.high, r.ends.top_b, r.ends.top_a);
     edges[2].forward = !r.high.forward;
-    edges[3] = .{ .start = r.ends.top_a, .end = r.ends.bottom_a, .curve = try directorArc(b, frame, r.place_a), .t0 = r.u0, .t1 = r.u1, .forward = false, .flags = if (r.place_a.on_axis) primitives.DEGENERATE else .{}, .copy = r.ends.passage_a };
+    edges[3] = .{ .start = r.ends.top_a, .end = r.ends.bottom_a, .curve = try directorArc(b, frame, r.place_a), .t0 = r.u0, .t1 = r.u1, .forward = false, .flags = directorFlags(r.place_a, r.ends.seam_a), .regularity = seamRegularity(r.ends.seam_a and !r.place_a.on_axis), .copy = r.ends.passage_a };
     edges[0].flags = seam_flags;
     edges[2].flags = seam_flags;
     edges[0].regularity = seam_regularity;
@@ -1548,10 +1555,11 @@ const Ends = struct {
     top_b: types.VertexIndex,
     passage_a: u32,
     passage_b: u32,
-    /// Whether the profile's vertex at each end is smooth (`topology/smooth.zig`): the
-    /// upright an extrusion sweeps from it is a seam (D7), its ends no features.
-    seam_a: bool = false,
-    seam_b: bool = false,
+    /// Whether the profile's vertex at each end is smooth (`topology/smooth.zig`): the edge
+    /// swept from it, an extrusion's upright or a turn's latitude, is a seam (D7), its ends
+    /// no features.
+    seam_a: bool,
+    seam_b: bool,
 };
 
 /// The passage of the profile through the vertex coedge `c` leaves, as an edge copy
@@ -1629,12 +1637,19 @@ fn arcOn(ref: geometry.CurveRef, curve: curves.Curve, sweep: f64, pa: Vec3, pb: 
     return .{ .curve = ref, .t0 = start, .t1 = start + sweep, .forward = same_sense };
 }
 
-/// An upright's flags: a seam (D7) where it is swept from a smooth vertex of the profile.
+/// The flags of the arc a point of the profile at `place` sweeps about the axis: on the axis
+/// a degenerate edge, from a smooth vertex (`seam`) a seam between two faces of one torus or
+/// sphere.
+fn directorFlags(place: Place, seam: bool) types.EdgeFlags {
+    return if (place.on_axis) primitives.DEGENERATE else seamFlags(seam);
+}
+
+/// An edge's flags: a seam (D7) where it is swept from a smooth vertex of the profile.
 fn seamFlags(seam: bool) types.EdgeFlags {
     return if (seam) primitives.SEAM else .{};
 }
 
-/// An upright's regularity: a seam's two faces are one surface across it.
+/// A swept edge's regularity: a seam's two faces are one surface across it.
 fn seamRegularity(seam: bool) types.Regularity {
     return if (seam) .g1 else .c0;
 }
