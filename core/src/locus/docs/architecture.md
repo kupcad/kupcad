@@ -1746,6 +1746,10 @@ flowchart LR
   their own ones, each moved by its slope, may stand in a row within the zone of each other
   that the overlay can't weld. The trace alone decides (`Lean.trace`), not where a face's
   edges cross it: by the marks, of two faces moved alike one was about the axis and one not.
+  The way the section runs round such a circle, and which of a torus's two a mark is on, are asked
+  of the surface's own axis (`section.Axis`), never of the circle's centre, further from it than
+  a narrow hole's rim is: part of a ring with a hole 1e-4 wide had the rest of the turn for its
+  section (the review of 2026-12-26).
 
 What the section leaves out is bounded in height, not in width. A strip whose every station
 is within the zone of the plane is dropped, or a gap as deep filled: it is up to `2√(2·r·zone)`

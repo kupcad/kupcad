@@ -3874,6 +3874,46 @@ test "slice: a ring rounded on top, its axis along the plane's normal to roundin
     }
 }
 
+/// The rings whose hole is a hair wide: the holes' radii about a tube of `HAIR_TUBE`, how much of a
+/// turn they are, where round the tube the two arcs of its circle meet, how far they lean, in
+/// zones over the tube's radius, and how far under their crown the plane is, in zones.
+const HAIR_TUBE: f64 = 17.6;
+const HAIR_HOLES = [_]f64{ 1e-4, 1e-3 };
+const HAIR_TURNS = [_]f64{ 0.3, 2.334, 4.7, 2 * PI };
+const HAIR_SEAMS = [_]f64{ 0, 0.7, 2.6 };
+const HAIR_LEANS = [_]f64{ 0.1, 0.2 };
+const HAIR_UNDER = [_]f64{ 1.5, 10 };
+
+test "slice: a ring with a hole a hair wide, whole and in part, leaning within the zone, is its own turn's strip under its crown and not the rest's, wherever its seam is, in every frame (the review of 2026-12-26)" {
+    // Its trace's inner circle, moved by the lean, had its centre further from the axis than the hole's rim
+    // is, and which way the section runs round it was told about that centre: 972.5 for 1.89
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (HAIR_HOLES) |hole| for (HAIR_SEAMS) |seam| {
+        const major = HAIR_TUBE + hole;
+        const at = Vec2{ HAIR_TUBE * @cos(seam), HAIR_TUBE * @sin(seam) };
+        const a = Vec2{ major + at[0], at[1] };
+        const b = Vec2{ major - at[0], -at[1] };
+        const arc: primitives.OutlineArc = .{ .c = .{ major, 0 }, .r = HAIR_TUBE, .ccw = true };
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&.{ .{ .a = a, .b = b, .arc = arc }, .{ .a = b, .b = a, .arc = arc } }}, &diag);
+        defer sheet.deinit();
+        for (HAIR_TURNS) |turn| {
+            var ring = try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, turn, .{}, &diag);
+            defer ring.deinit();
+            for (HAIR_LEANS) |lean| for (HAIR_UNDER) |under| for (0..LO_WAYS) |way| {
+                errdefer std.debug.print("hole {d}, seam {d}, turned {d}, leaning {d} zones, {d} under, way {d}\n", .{ hole, seam, turn, lean, under, way });
+                const spin = Affine.rotate(vec.Y3, @as(f64, @floatFromInt(way)) * PI / LO_WAYS);
+                const stand = Affine.rotate(vec.X3, PI / 2.0 + lean * tol.zone / HAIR_TUBE).compose(&spin);
+                // Over it all the plane is as deep as its lean is there, twice the tube's radius out
+                const slack = maWidth(HAIR_TUBE, under + 2 * lean) - maWidth(HAIR_TUBE, under - 2 * lean);
+                try maFrames(&ring, stand, HAIR_TUBE - under * tol.zone, turn * major * maWidth(HAIR_TUBE, under), turn * major * slack);
+            };
+        }
+    };
+}
+
 const LrRing = struct {
     major: f64,
     minor: f64,
