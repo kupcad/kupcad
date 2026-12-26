@@ -727,6 +727,7 @@ fn freeFormRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfa
         }
     };
     const ctx: Ctx = .{ .surface = surface, .origin = origin, .dir = dir };
+    const computed_at = surface.computedAt();
     for (0..FREE_FORM_GRID) |i| {
         for (0..FREE_FORM_GRID) |j| {
             const cell_u = box.min[0] + du * @as(f64, @floatFromInt(i));
@@ -746,10 +747,13 @@ fn freeFormRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfa
             var known = false;
             for (out.items) |m| known = known or @abs(m.t - x[2]) <= tol.zone;
             if (known) continue;
-            // No root to the last bits: the least distance found, a tangency
+            // No root to the last bits: the least distance found, a tangency. The last bits
+            // are the larger numbers', the ray's or those the surface's points come from: by
+            // the ray's alone, square crossings of a wall of radius 1000 passing the origin
+            // were tangencies, and a point between two such had no ray to say its side
             const p = vec.addScaled(origin, dir, x[2]);
             const off = vec.distance(surface.eval(x[0], x[1]), p);
-            try out.append(allocator, .{ .t = x[2], .tangent = off > canonical.roundingAt(canonical.magnitude(&.{ origin, p })) });
+            try out.append(allocator, .{ .t = x[2], .tangent = off > canonical.roundingAt(@max(canonical.magnitude(&.{ origin, p }), computed_at)) });
         }
     }
 }

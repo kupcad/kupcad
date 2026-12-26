@@ -380,6 +380,18 @@ pub const Curve = union(types.CurveKind) {
         };
     }
 
+    /// The size of the largest numbers the curve's points are computed from
+    /// (`Surface.computedAt`): a line's point, a circle's or an ellipse's reach, a free-form
+    /// curve's control points.
+    pub fn computedAt(self: Curve) f64 {
+        return switch (self) {
+            .line => |c| vec.length(c.o),
+            .circle => |c| c.lengthReach(),
+            .ellipse => |c| c.lengthReach(),
+            .nurbs => |c| nurbs.largestPoint(c.points),
+        };
+    }
+
     pub fn d1(self: Curve, t: f64) Vec3 {
         return self.sample(t).d1;
     }

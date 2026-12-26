@@ -77,6 +77,15 @@ const GRAZED_FROM = [_]struct { major: f64, r: f64, rho: f64, y: f64, turn: f64 
     .{ .major = -9.99, .r = 10, .rho = 0.00011542095424993093, .y = 0.44680730709908895, .turn = 2.4924930342186613 },
 };
 
+/// The thin lenses of the test of a point between two leaning walls: their arcs' radii, and
+/// the point inside each no ray of which was left to ask.
+const LENS_RADII = [_]f64{ 50, 500, 5000 };
+const LENS_INSIDE = [_]Vec3{
+    .{ -0.00029979579381355487, -0.0008071839290645275, 0.0006129953055233876 },
+    .{ -0.0004959294247177029, -0.0000056857255190710715, -0.00017110150254989672 },
+    .{ 0.00012328876208161032, 0.0000029631136623277957, -0.0007698176726032496 },
+};
+
 /// A body with its face index, for the queries.
 const Indexed = struct {
     body: Body,
@@ -892,6 +901,103 @@ test "ray cast: a ray grazing a free-form side goes in as often as out, also whe
         errdefer std.debug.print("at {d} leaning {d}, {d} zones off: hits {any}\n", .{ at, lean, zones, hits });
         try testing.expectEqual(@as(i32, 0), inside);
     };
+}
+
+/// A free-form surface computed from numbers of about `size` and passing near the origin, as
+/// `CrossedFar`'s test crosses it: an arc swept leaning, an arc of an ellipse turned about an
+/// axis that far off, a NURBS patch with corners that far off.
+const CrossedFar = enum {
+    extrusion,
+    revolution,
+    patch,
+
+    fn made(kind: CrossedFar, size: f64, diag: *Diagnostics) !Body {
+        const a = testing.allocator;
+        switch (kind) {
+            .extrusion => {
+                // A tube's wall, the origin halfway up its inner side
+                var disc = try primitives.circle(a, tol, size, diag);
+                defer disc.deinit();
+                var low = try transform.transform(a, &disc, &mat.Affine.translate(.{ size - 0.3, -0.2, -1 }), .{}, diag);
+                defer low.deinit();
+                return sweep.extrude(a, &low, .{ 0.6, 0.4, 2 }, .{}, diag);
+            },
+            .revolution => {
+                // The ellipse sheet's side, at (2.8, 1.5) of it, turned about an axis `size` off
+                var sheet = try test_bodies.ellipseSheet(a, tol, diag);
+                defer sheet.deinit();
+                var turned = try sweep.revolve(a, &sheet, .{ 2.8 - size, 0, 0 }, vec.Y3, 0.5 / size * 4, .{}, diag);
+                defer turned.deinit();
+                return transform.transform(a, &turned, &mat.Affine.translate(.{ -2.8, -1.5, 1 }), .{}, diag);
+            },
+            .patch => {
+                var box = try test_bodies.patchTopBox(a, tol, 1, diag);
+                defer box.deinit();
+                // The patch's middle, 4.25 up, to the origin
+                const grown = mat.Affine.scaleBy(@splat(size));
+                return transform.transform(a, &box, &mat.Affine.translate(.{ -size, -1.5 * size, -4.25 * size }).compose(&grown), .{}, diag);
+            },
+        }
+    }
+
+    /// The way across the surface at the origin.
+    fn across(kind: CrossedFar) Vec3 {
+        return if (kind == .patch) vec.Z3 else vec.X3;
+    }
+};
+
+test "ray cast: a square crossing of a free-form face near the origin is a crossing, however far off the numbers the face is computed from (find mm's rule read the rounding by the ray's own points: a wall of radius 1000 past the origin was only ever touched)" {
+    for (std.enums.values(CrossedFar)) |kind| for ([_]f64{ 50, 1000, 20000 }) |size| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("{s} of size {d}: {f}\n", .{ @tagName(kind), size, diag });
+        var made = try kind.made(size, &diag);
+        defer made.deinit();
+        // Off the world's axes, along which the rounding of a wall far off is a step along the ray
+        const turn = mat.Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, 0.7);
+        var solid = try Indexed.of(try transform.transform(testing.allocator, &made, &turn, .{}, &diag));
+        defer solid.deinit();
+        for (0..25) |i| {
+            // Through a place near the origin, square to the surface or leaning
+            const x: f64 = @as(f64, @floatFromInt(i % 5)) / 20 - 0.1;
+            const y: f64 = @as(f64, @floatFromInt(i / 5)) / 20 - 0.1;
+            const side = kind.across();
+            const q = vec.add(vec.scale(.{ side[1], side[2], side[0] }, x), vec.scale(.{ side[2], side[0], side[1] }, y));
+            const dir = vec.normalized(vec.add(side, .{ y, x, 2 * x })).?;
+            var found: std.ArrayList(raycast.Candidate) = .empty;
+            defer found.deinit(testing.allocator);
+            try raycast.candidates(testing.allocator, &solid.body, &solid.index, turn.point(q), turn.vector(dir), -0.5, 0.5, &found, &diag);
+            var crossed: usize = 0;
+            for (found.items) |c| {
+                if (solid.body.geometry.surface(solid.body.face(c.face).surface) == .plane) continue;
+                crossed += 1;
+                errdefer std.debug.print("ray {d} at {d}, the cosine {d}\n", .{ i, c.t, c.cosine });
+                try testing.expect(!c.tangent);
+            }
+            try testing.expect(crossed > 0);
+        }
+    };
+}
+
+test "containment: a point between two leaning walls of large radius near the origin is inside, as anywhere (find mm's rule: every ray met a wall it took for touched, and none was left to ask, limit_exceeded)" {
+    for (LENS_RADII, LENS_INSIDE) |radius, p| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("radius {d}: {f}\n", .{ radius, diag });
+        // A lens of two arcs over a chord of 1, swept leaning through the origin's height
+        const y = @sqrt(radius * radius - 0.25);
+        const fine = tolerance.Tolerance.fromZone(1e-6);
+        var lens = try primitives.outlines(testing.allocator, fine, &.{&.{
+            .{ .a = .{ -0.5, 0 }, .b = .{ 0.5, 0 }, .arc = .{ .c = .{ 0, y }, .r = radius, .ccw = true } },
+            .{ .a = .{ 0.5, 0 }, .b = .{ -0.5, 0 }, .arc = .{ .c = .{ 0, -y }, .r = radius, .ccw = true } },
+        }}, &diag);
+        defer lens.deinit();
+        var low = try transform.transform(testing.allocator, &lens, &mat.Affine.translate(.{ -15, 0, -50 }), .{}, &diag);
+        defer low.deinit();
+        var solid = try Indexed.of(try sweep.extrude(testing.allocator, &low, .{ 30, 0, 100 }, .{}, &diag));
+        defer solid.deinit();
+        try testing.expectEqual(point_in_body.Place.inside, try solid.place(p));
+    }
 }
 
 test "containment: a point beside a needle lemon's pole whose ray grazes the lemon is outside it (find mm)" {
