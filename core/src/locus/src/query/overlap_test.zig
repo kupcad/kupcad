@@ -999,14 +999,19 @@ test "overlap: a vertex within a gapped edge's segment limit of an indexed face'
     }
 }
 
-/// A can about the y axis, radius 4 and 4 high, with a cavity in it: `cavity`'s outline, its
-/// ends on the axis, turned about it, then the cavity alone moved by `map`, the records of its
-/// faces, edges and vertices with it (none of them the can's).
+/// A can about the y axis, radius 4 and 4 high, with a cavity in it (`solidWithCavity`).
 fn canWithCavity(cavity: []const vec.Vec2, map: *const mat.Affine, diag: *Diagnostics) !Body {
+    return solidWithCavity(&.{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 4 }, .{ 0, 4 } }, cavity, map, diag);
+}
+
+/// The solid `outer`, an outline whose ends are on the y axis, sweeps about it, with a cavity in
+/// it: `cavity`'s outline, its ends on the axis as well, turned about it, then the cavity alone
+/// moved by `map`, the records of its faces, edges and vertices with it (none of them `outer`'s).
+fn solidWithCavity(outer: []const vec.Vec2, cavity: []const vec.Vec2, map: *const mat.Affine, diag: *Diagnostics) !Body {
     const a = testing.allocator;
     var outline: std.ArrayList(vec.Vec2) = .empty;
     defer outline.deinit(a);
-    try outline.appendSlice(a, &.{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 4 }, .{ 0, 4 } });
+    try outline.appendSlice(a, outer);
     try outline.appendSlice(a, cavity);
     var sheet = try primitives.polygonsEvenOdd(a, fine, &.{outline.items}, diag);
     defer sheet.deinit();
@@ -1139,7 +1144,7 @@ test "overlap: a curved face's vertex alone in its loop, within the tolerance of
     try testing.expectEqual(diagnostics.Code.pinched, try codeAt(&solid, &diag));
 }
 
-test "overlap: where a round cavity's seam meets its rim says nothing of a face near by: the rules read a rim the same there as between (find my)" {
+test "overlap: where a round cavity's seam meets its rim says nothing of a face near by: the rules read a rim the same there as between, and leaning over the face it touches it at its lowest point (finds my and nc)" {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
     errdefer std.debug.print("{f}\n", .{diag});
@@ -1147,15 +1152,12 @@ test "overlap: where a round cavity's seam meets its rim says nothing of a face 
     const lean = 0.3;
     const down = mat.Affine.rotate(vec.Z3, -lean);
     const over = mat.Affine.translate(.{ 0, @sin(lean) + CORNER_OVER, 0 });
-    var at_seam: ?diagnostics.Code = null;
     for ([_]f64{ 0, 0.5, 1, 2 }) |turn| {
         errdefer std.debug.print("the seam turned {d}\n", .{turn});
         const map = over.compose(&down).compose(&mat.Affine.rotate(vec.Y3, turn)).compose(&mat.Affine.translate(.{ 0, -1, 0 }));
         var solid = try canWithCavity(&.{ .{ 0, 2 }, .{ 1, 2 }, .{ 1, 1 }, .{ 0, 1 } }, &map, &diag);
         defer solid.deinit();
-        const code = try codeAt(&solid, &diag);
-        if (turn == 0) at_seam = code;
-        try testing.expectEqual(at_seam, code);
+        try testing.expectEqual(diagnostics.Code.pinched, try codeAt(&solid, &diag));
     }
 }
 
@@ -1209,5 +1211,83 @@ test "overlap: a curved face's vertex whose foot is the tolerance from a planar 
         } else return error.TestUnexpectedResult;
         _ = try euler.mvh(&solid, side, try solid.geometry.addPoint(a, map.point(.{ c[0], 3 - CORNER_OVER, 2 })));
         try testing.expectEqual(case.code, try codeAt(&solid, &diag));
+    };
+}
+
+test "overlap: a cavity's sharp ring level with a floor and within the tolerance of it is pinched wherever a part of it is over the floor, however its seam is turned, and beside the floor or past the tolerance is not (find nc)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    errdefer std.debug.print("{f}\n", .{diag});
+    // The bottom steps down past radius 2: the floor over the step is a disc
+    const stepped = [_]vec.Vec2{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, -1 }, .{ 4, -1 }, .{ 4, 4 }, .{ 0, 4 } };
+    const Case = struct { aside: f64, over: f64, code: ?diagnostics.Code };
+    for ([_]Case{
+        .{ .aside = 0, .over = CORNER_OVER, .code = .pinched },
+        .{ .aside = 1, .over = CORNER_OVER, .code = .pinched },
+        .{ .aside = 1.8, .over = CORNER_OVER, .code = .pinched },
+        // Over the floor by 4e-5 at most, at one place
+        .{ .aside = 2.5 - 4e-5, .over = CORNER_OVER, .code = .pinched },
+        .{ .aside = 2.51, .over = CORNER_OVER, .code = null },
+        .{ .aside = 3, .over = CORNER_OVER, .code = null },
+        .{ .aside = 0, .over = 2.5e-5, .code = null },
+        .{ .aside = 1.8, .over = 2.5e-5, .code = null },
+        .{ .aside = 0, .over = tol.xsect, .code = .at_tolerance },
+    }) |case| for ([_]f64{ 0, 0.5, 1, 2, 3 }) |turn| for ([_]f64{ 0, 0.8 }) |about| {
+        errdefer std.debug.print("{d} aside, {e} over, the seam turned {d}, set {d} about the axis\n", .{ case.aside, case.over, turn, about });
+        // The cavity's ring, of radius 0.5, at the height of its outline's second corner, 1
+        const map = mat.Affine.rotate(vec.Y3, about).compose(&mat.Affine.translate(.{ case.aside, case.over - 1, 0 })).compose(&mat.Affine.rotate(vec.Y3, turn));
+        var solid = try solidWithCavity(&stepped, &.{ .{ 0, 2 }, .{ 0.5, 1 }, .{ 0, 1.5 } }, &map, &diag);
+        defer solid.deinit();
+        try testing.expectEqual(case.code, try codeAt(&solid, &diag));
+    };
+}
+
+test "overlap: an arc lying along a face is cut where it crosses the face's boundary, straight or round, a middle in each piece, and a whole circle nowhere else (find nc)" {
+    const a = testing.allocator;
+    var diag = Diagnostics.init(a);
+    defer diag.deinit();
+    // A square with a round hole, its front face the caps'
+    const hole: primitives.OutlineArc = .{ .c = .{ 2, 2 }, .r = 1, .ccw = true };
+    var sheet = try primitives.outlines(a, tol, &.{
+        &.{ .{ .a = .{ 0, 0 }, .b = .{ 4, 0 } }, .{ .a = .{ 4, 0 }, .b = .{ 4, 4 } }, .{ .a = .{ 4, 4 }, .b = .{ 0, 4 } }, .{ .a = .{ 0, 4 }, .b = .{ 0, 0 } } },
+        &.{ .{ .a = .{ 3, 2 }, .b = .{ 1, 2 }, .arc = hole }, .{ .a = .{ 1, 2 }, .b = .{ 3, 2 }, .arc = hole } },
+    }, &diag);
+    defer sheet.deinit();
+    var solid = try sweep.extrude(a, &sheet, .{ 0, 0, 1 }, .{}, &diag);
+    defer solid.deinit();
+    const f = for (0..solid.faces.items.len) |i| {
+        const f: types.FaceIndex = @fromBackingInt(@intCast(i));
+        const frame = @import("../intersect/planar_faces.zig").frameOf(&solid, f) orelse continue;
+        if (@abs(frame.z[2]) > 0.5 and @abs(frame.origin[2]) < 0.5) break f;
+    } else return error.TestUnexpectedResult;
+    const plane = @import("../intersect/planar_faces.zig").planeOf(@import("../intersect/planar_faces.zig").frameOf(&solid, f).?);
+    const Case = struct { c: vec.Vec2, r: f64, cuts: usize };
+    for ([_]Case{
+        .{ .c = .{ 0.5, 0.5 }, .r = 0.2, .cuts = 0 },
+        .{ .c = .{ 2, 2 }, .r = 0.5, .cuts = 0 },
+        .{ .c = .{ 2, 2 }, .r = 1.5, .cuts = 0 },
+        .{ .c = .{ 0, 2 }, .r = 0.5, .cuts = 2 },
+        .{ .c = .{ 0, 0 }, .r = 0.5, .cuts = 2 },
+        .{ .c = .{ 3, 2 }, .r = 0.5, .cuts = 2 },
+        .{ .c = .{ 3.4, 2 }, .r = 0.7, .cuts = 4 },
+        .{ .c = .{ 2, 2 }, .r = 2.2, .cuts = 8 },
+        .{ .c = .{ 9, 2 }, .r = 1, .cuts = 0 },
+    }) |case| for ([_]f64{ 0, 0.4, 1.9, 4 }) |seam| {
+        errdefer std.debug.print("a circle of {d} about {any}, split at {d}\n", .{ case.r, case.c, seam });
+        const circle: @import("../geometry/curves.zig").Circle = .{ .c = .{ case.c[0], case.c[1], 1e-5 }, .x = .{ @cos(seam), @sin(seam), 0 }, .y = .{ -@sin(seam), @cos(seam), 0 }, .r = case.r };
+        var middles: std.ArrayList(Vec3) = .empty;
+        defer middles.deinit(a);
+        try overlap.pieceMiddles(a, &solid, f, plane, .{ .circle = circle, .from = 0, .to = 2 * std.math.pi }, true, tol.xsect, &middles, &diag);
+        try testing.expectEqual(@max(case.cuts, 1), middles.items.len);
+        // The pieces inside and outside take turns
+        var inside: usize = 0;
+        for (middles.items) |p| {
+            if (try in_face.classify(&solid, f, p, in_face.uvOf(&solid, f, p), 0, &diag) == .inside) inside += 1;
+        }
+        if (case.cuts > 0) try testing.expectEqual(case.cuts / 2, inside);
+        // An arc of it, from the split a turn less a bit: a piece more, but where a cut is in the bit
+        middles.clearRetainingCapacity();
+        try overlap.pieceMiddles(a, &solid, f, plane, .{ .circle = circle, .from = 0, .to = 2 * std.math.pi - 1e-3 }, false, tol.xsect, &middles, &diag);
+        try testing.expect(middles.items.len <= case.cuts + 1 and middles.items.len >= @max(case.cuts, 1));
     };
 }

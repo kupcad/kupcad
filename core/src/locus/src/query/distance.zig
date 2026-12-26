@@ -17,6 +17,7 @@
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
+const trig = @import("../math/trig.zig");
 const geometry = @import("../geometry/types.zig");
 const tolerance = @import("../tolerance.zig");
 const diagnostics = @import("../diagnostics.zig");
@@ -28,6 +29,7 @@ const tessellate = @import("../mesh/tessellate.zig");
 const in_face = @import("in_face.zig");
 const incidence = @import("../geometry/incidence.zig");
 const predicates = @import("../math/predicates.zig");
+const poly = @import("../math/poly.zig");
 const curves = @import("../geometry/curves.zig");
 const canonical = @import("../geometry/canonical.zig");
 const Vec3 = vec.Vec3;
@@ -36,6 +38,8 @@ const Box3 = geometry.Box3;
 const Mesh = tessellate.Mesh;
 const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
+/// The polynomials of two circles' nearest points (`Stationary`).
+const octics = poly.UpTo(8);
 
 /// Face pairs polished at most: the nearest ones, past which the meshes say nothing new.
 const MAX_PAIRS: usize = 64;
@@ -418,24 +422,105 @@ pub const Arc = struct {
     }
 };
 
-/// The least distance between arc `a` and the segment `p q`, when the segment lies in a
-/// plane parallel to the arc's (its ends' heights over the arc's plane the same to
-/// rounding at the coordinates' size); null otherwise (M5). In such planes the distance is
-/// the plane's height and the distance of the two in the arc's plane, least at an end of
-/// either, at the arc's point nearest the segment's line where it misses the circle (its
-/// radius square to the line), or where the line crosses the circle.
-pub fn arcSegment(a: Arc, p: Vec3, q: Vec3) ?f64 {
+/// Where the distance of a moving point `P(u)` from a circle, by the circle's nearest point,
+/// is stationary. With `P` from the circle's centre, `ρ` its distance from the circle's axis
+/// and `r` the radius, the distance's square is `|P|² − 2rρ + r²`, stationary where
+/// `ρ·(|P|²)′ = r·(ρ²)′`: a polynomial, once squared, of degree 4 for a segment and 8 for
+/// another circle (by the half angle's tangent), whose roots are these and those of
+/// `ρ·(|P|²)′ = −r·(ρ²)′`. Only the first are looked for, each by the sign of the two sides'
+/// difference (`poly.UpTo`'s `changes`), which a least place changes: where the two circles
+/// mirror themselves, as the caps' of a part turn do across the plane through their centres,
+/// both sides are zero at once and the squared polynomial has a double root there, which
+/// rounding loses.
+const Stationary = struct {
+    const Poly = octics.Polynomial;
+
+    /// `(|P|²)′`, `ρ²` and `r·(ρ²)′`, each times a positive power of the parameter's `1 + u²`.
+    slope: Poly,
+    across: Poly,
+    pull: Poly,
+
+    /// `p + u d` over `[0, 1]`.
+    fn ofSegment(circle: curves.Circle, p: Vec3, d: Vec3) Stationary {
+        const from = vec.sub(p, circle.c);
+        const x = Poly.of(&.{ vec.dot(from, circle.x), vec.dot(d, circle.x) });
+        const y = Poly.of(&.{ vec.dot(from, circle.y), vec.dot(d, circle.y) });
+        const across = x.mul(x).add(y.mul(y));
+        return .{ .slope = .of(&.{ 2 * vec.dot(from, d), 2 * vec.dot(d, d) }), .across = across, .pull = across.derivative().scale(circle.r) };
+    }
+
+    /// `other`'s point at the angle `middle + 2 atan u`: half its turn over `[−1, 1]`.
+    fn ofCircle(circle: curves.Circle, other: curves.Circle, middle: f64) Stationary {
+        const c = @cos(middle);
+        const s = @sin(middle);
+        const centre = vec.sub(other.c, circle.c);
+        // The point `centre + cos θ e + sin θ f`, θ from the middle
+        const e = vec.scale(vec.add(vec.scale(other.x, c), vec.scale(other.y, s)), other.r);
+        const f = vec.scale(vec.sub(vec.scale(other.y, c), vec.scale(other.x, s)), other.r);
+        const x: Wave = .{ .c = vec.dot(centre, circle.x), .cos = vec.dot(e, circle.x), .sin = vec.dot(f, circle.x) };
+        const y: Wave = .{ .c = vec.dot(centre, circle.y), .cos = vec.dot(e, circle.y), .sin = vec.dot(f, circle.y) };
+        const length2: Wave = .{ .c = 0, .cos = 2 * vec.dot(centre, e), .sin = 2 * vec.dot(centre, f) };
+        return .{
+            .slope = length2.turned().poly(),
+            .across = x.poly().mul(x.poly()).add(y.poly().mul(y.poly())),
+            .pull = x.poly().mul(x.turned().poly()).add(y.poly().mul(y.turned().poly())).scale(2 * circle.r),
+        };
+    }
+
+    /// `c + cos·cos θ + sin·sin θ`.
+    const Wave = struct {
+        c: f64,
+        cos: f64,
+        sin: f64,
+
+        /// Its derivative in θ.
+        fn turned(self: Wave) Wave {
+            return .{ .c = 0, .cos = self.sin, .sin = -self.cos };
+        }
+
+        /// It times `1 + u²`, `u = tan θ/2`.
+        fn poly(self: Wave) Poly {
+            return .of(&.{ self.c + self.cos, 2 * self.sin, self.c - self.cos });
+        }
+    };
+
+    fn value(self: *const Stationary, u: f64) f64 {
+        return self.slope.eval(u) * @sqrt(@max(self.across.eval(u), 0)) - self.pull.eval(u);
+    }
+
+    fn params(self: *const Stationary, lo: f64, hi: f64) octics.Zeros {
+        const squared = self.slope.mul(self.slope).mul(self.across).add(self.pull.mul(self.pull).scale(-1));
+        return octics.changes(self, value, squared, lo, hi);
+    }
+};
+
+/// The least distance between arc `a` and the segment `p q`. In a plane parallel to the
+/// arc's (its ends' heights over the arc's plane the same to rounding at the coordinates'
+/// size) it is the plane's height and the distance of the two in the arc's plane, least at
+/// an end of either, at the arc's point nearest the segment's line where it misses the circle
+/// (its radius square to the line), or where the line crosses the circle; askew to it, at an
+/// end of either or where the distance to the circle is stationary along the segment
+/// (`Stationary`).
+pub fn arcSegment(a: Arc, p: Vec3, q: Vec3) f64 {
     const c = a.circle.c;
     const n = a.circle.normal();
-    const hp = vec.dot(n, vec.sub(p, c));
-    const hq = vec.dot(n, vec.sub(q, c));
-    if (!(@abs(hp - hq) <= canonical.roundingAt(canonical.magnitude(&.{ c, p, q }) + a.circle.r))) return null;
     var least = std.math.inf(f64);
     for (a.ends()) |e| least = @min(least, vec.distance(e, incidence.segmentFoot(p, q, e)));
     for ([_]Vec3{ p, q }) |e| least = @min(least, vec.distance(e, a.nearest(e)));
     const d = vec.sub(q, p);
     const length2 = vec.dot(d, d);
     if (!(length2 > 0)) return least;
+    const hp = vec.dot(n, vec.sub(p, c));
+    const hq = vec.dot(n, vec.sub(q, c));
+    if (!(@abs(hp - hq) <= canonical.roundingAt(canonical.magnitude(&.{ c, p, q }) + a.circle.r))) {
+        const stationary = Stationary.ofSegment(a.circle, p, d);
+        const at = stationary.params(0, 1);
+        for (at.slice()) |s| {
+            const x = vec.addScaled(p, d, s);
+            if (a.at(x)) |on| least = @min(least, vec.distance(on, x));
+        }
+        return least;
+    }
     // The centre's foot on the line, and how far from the centre it lies across
     const s = vec.dot(vec.sub(c, p), d) / length2;
     const foot = vec.addScaled(p, d, s);
@@ -456,20 +541,33 @@ pub fn arcSegment(a: Arc, p: Vec3, q: Vec3) ?f64 {
     return least;
 }
 
-/// The least distance between arcs `a` and `b`, when their circles lie in parallel planes
+/// The least distance between arcs `a` and `b`. Where their circles lie in parallel planes
 /// (their normals' cross product, over the larger radius, within rounding at the
-/// coordinates' size: a revolve's circles about one axis, an extrusion's caps' arcs); null
-/// otherwise (M5). In such planes it is the planes' height and the distance of the two in
-/// one plane, least at an end of either, at a point of each on the line of the two
-/// centres, or where the two circles cross; circles about one centre are as near
-/// everywhere, and an end of one on the other decides it.
-pub fn arcArc(a: Arc, b: Arc) ?f64 {
+/// coordinates' size: a revolve's circles about one axis, an extrusion's caps' arcs) it is
+/// the planes' height and the distance of the two in one plane, least at an end of either,
+/// at a point of each on the line of the two centres, or where the two circles cross;
+/// circles about one centre are as near everywhere, and an end of one on the other decides
+/// it. In planes at an angle (the arcs of a part turn's two caps), at an end of either or
+/// where the distance to the one circle is stationary along the other (`Stationary`), at
+/// most eight places, in two halves of the turn.
+pub fn arcArc(a: Arc, b: Arc) f64 {
     const n = a.circle.normal();
     const scale = canonical.magnitude(&.{ a.circle.c, b.circle.c }) + @max(a.circle.r, b.circle.r);
-    if (!(vec.length(vec.cross(n, b.circle.normal())) * @max(a.circle.r, b.circle.r) <= canonical.roundingAt(scale))) return null;
     var least = std.math.inf(f64);
     for (a.ends()) |e| least = @min(least, vec.distance(e, b.nearest(e)));
     for (b.ends()) |e| least = @min(least, vec.distance(e, a.nearest(e)));
+    if (!(vec.length(vec.cross(n, b.circle.normal())) * @max(a.circle.r, b.circle.r) <= canonical.roundingAt(scale))) {
+        for ([_]f64{ 0, std.math.pi }) |middle| {
+            const at = Stationary.ofCircle(b.circle, a.circle, middle).params(-1, 1);
+            for (at.slice()) |u| {
+                const t = middle + 2 * trig.atan(u);
+                if (!a.holds(t)) continue;
+                const pa = a.circle.eval(t);
+                if (b.at(pa)) |pb| least = @min(least, vec.distance(pa, pb));
+            }
+        }
+        return least;
+    }
     const between = vec.sub(b.circle.c, a.circle.c);
     const w = vec.sub(between, vec.scale(n, vec.dot(n, between)));
     const apart = vec.length(w);

@@ -40,6 +40,14 @@ const SEGMENT_CLOSE: f64 = 1e-12;
 const ARC_PAIRS: usize = 150;
 const ARC_SAMPLES: usize = 4000;
 const ARC_SLACK: f64 = 2e-3;
+/// The arcs askew: pairs of whole circles and of arcs, in planes at an angle from
+/// `ASKEW_LEAST` of a radian up, the sizes and distances from a few zones up; and how near the
+/// least of `ASKEW_SAMPLES` places of the one, each polished along it, the answer is.
+const ASKEW_PAIRS: usize = 400;
+const ASKEW_SAMPLES: usize = 256;
+const ASKEW_POLISH: usize = 60;
+const ASKEW_LEAST: f64 = 1e-7;
+const ASKEW_CLOSE: f64 = 1e-11;
 
 /// A body moved by `offset`, with its mesh at `resolution`.
 const Meshed = struct {
@@ -227,7 +235,7 @@ fn arcSample(a: distance.Arc, k: usize) Vec3 {
     return a.circle.eval(a.from + (a.to - a.from) * @as(f64, @floatFromInt(k)) / ARC_SAMPLES);
 }
 
-test "distance: an arc and a segment or another arc in parallel planes, against brute force; askew, unmeasured" {
+test "distance: an arc and a segment or another arc in parallel planes, against brute force" {
     talloc.begin();
     defer talloc.end();
     // `overlap.nearest`'s closed forms (the audit of curved edges): never above the samples'
@@ -250,16 +258,82 @@ test "distance: an arc and a segment or another arc in parallel planes, against 
         }
         // The second arc's every sample against the first's nearest point too
         for (0..ARC_SAMPLES + 1) |j| arcs = @min(arcs, vec.distance(arcSample(b, j), a.nearest(arcSample(b, j))));
-        const exact_arcs = distance.arcArc(a, b).?;
-        const exact_segment = distance.arcSegment(a, p, q).?;
+        const exact_arcs = distance.arcArc(a, b);
+        const exact_segment = distance.arcSegment(a, p, q);
         try testing.expect(exact_arcs <= arcs + SEGMENT_CLOSE and exact_arcs >= arcs - ARC_SLACK);
         try testing.expect(exact_segment <= segment + SEGMENT_CLOSE and exact_segment >= segment - ARC_SLACK);
     }
-    // Askew: a segment rising off the arc's plane, an arc in a plane at an angle
-    const flat = randomArc(random, 0);
-    try testing.expectEqual(@as(?f64, null), distance.arcSegment(flat, .{ 0, 0, 0 }, .{ 1, 0, 1e-3 }));
-    var tilted = flat;
-    tilted.circle.y = vec.normalized(.{ flat.circle.y[0], flat.circle.y[1], 1e-3 }).?;
-    tilted.circle.x = vec.normalized(vec.cross(tilted.circle.y, vec.cross(flat.circle.x, flat.circle.y))).?;
-    try testing.expectEqual(@as(?f64, null), distance.arcArc(flat, tilted));
+}
+
+/// The least distance from `at(t)`, over `[from, to]`, to `a`: sampled, each sample's
+/// neighbourhood searched by thirds.
+fn sampledLeast(a: distance.Arc, context: anytype, comptime at: fn (@TypeOf(context), f64) Vec3, from: f64, to: f64) f64 {
+    var least = std.math.inf(f64);
+    const step = (to - from) / ASKEW_SAMPLES;
+    for (0..ASKEW_SAMPLES + 1) |k| {
+        const t = from + step * @as(f64, @floatFromInt(k));
+        var lo = @max(from, t - step);
+        var hi = @min(to, t + step);
+        for (0..ASKEW_POLISH) |_| {
+            const m = lo + (hi - lo) / 3;
+            const n = hi - (hi - lo) / 3;
+            if (vec.distance(a.nearest(at(context, m)), at(context, m)) <= vec.distance(a.nearest(at(context, n)), at(context, n))) hi = n else lo = m;
+        }
+        for ([_]f64{ t, lo, hi }) |x| least = @min(least, vec.distance(a.nearest(at(context, x)), at(context, x)));
+    }
+    return least;
+}
+
+test "distance: an arc and a segment or another arc in planes at any angle, against a search along the one (find nc)" {
+    talloc.begin();
+    defer talloc.end();
+    var prng = std.Random.DefaultPrng.init(0x6e63);
+    const random = prng.random();
+    const Along = struct {
+        fn segment(ends: [2]Vec3, s: f64) Vec3 {
+            return vec.lerp(ends[0], ends[1], s);
+        }
+        fn arc(b: distance.Arc, t: f64) Vec3 {
+            return b.circle.eval(t);
+        }
+    };
+    for (0..ASKEW_PAIRS) |k| {
+        errdefer std.debug.print("pair {d}\n", .{k});
+        const size = std.math.pow(f64, 10, -5 * random.float(f64));
+        var a = randomArc(random, 0);
+        var b = randomArc(random, 0);
+        for ([_]*distance.Arc{ &a, &b }) |c| {
+            c.circle.c = vec.scale(c.circle.c, size);
+            c.circle.r *= size;
+        }
+        // Leant about a line in the plane, from square to it down to all but level
+        const lean = if (k % 4 == 0) std.math.pi / 2.0 else ASKEW_LEAST * std.math.pow(f64, 10, 7 * random.float(f64));
+        const turn = mat.Affine.rotate(vec.normalized(.{ random.float(f64) - 0.5, random.float(f64) - 0.5, 0 }).?, lean);
+        b.circle.c = vec.add(b.circle.c, .{ 0, 0, size * 0.1 * random.float(f64) });
+        b.circle.x = turn.vector(b.circle.x);
+        b.circle.y = turn.vector(b.circle.y);
+        const ends = [2]Vec3{ b.circle.eval(b.from), vec.scale(.{ random.float(f64) - 0.5, random.float(f64) - 0.5, random.float(f64) - 0.5 }, 4 * size) };
+        const near = distance.arcArc(a, b);
+        const close = ASKEW_CLOSE * size;
+        const reach = @min(sampledLeast(a, b, Along.arc, b.from, b.to), sampledLeast(b, a, Along.arc, a.from, a.to));
+        try testing.expectApproxEqAbs(reach, near, close);
+        try testing.expectApproxEqAbs(near, distance.arcArc(b, a), close);
+        try testing.expectApproxEqAbs(sampledLeast(a, ends, Along.segment, 0, 1), distance.arcSegment(a, ends[0], ends[1]), close);
+    }
+}
+
+test "distance: two circles that are each other's mirror image, as a part turn's caps' are, are nearest where they face each other (find nc)" {
+    // Discs of radius `r`, their centres `off` and `r` from the axis, the caps `turn` apart: the
+    // nearest places are the ones nearest the axis, on the mirror plane of both circles, where a
+    // squared equation has a double root
+    for ([_]f64{ 1e-5, 4e-5, 1 }) |r| for ([_]f64{ 1.2e-5, 3e-5, 0.5 }) |off| for ([_]f64{ 0.3, 1, 2, 3 }) |turn| for ([_]f64{ 0, 0.7, 2.5 }) |seam| {
+        errdefer std.debug.print("radius {e}, {e} off the axis, turned {d}, the seam at {d}\n", .{ r, off, turn, seam });
+        const x: Vec3 = .{ @cos(seam), @sin(seam), 0 };
+        const y: Vec3 = .{ -@sin(seam), @cos(seam), 0 };
+        const map = mat.Affine.rotate(vec.Y3, turn);
+        const c: Vec3 = .{ off + r, 0, 0 };
+        const a: distance.Arc = .{ .circle = .{ .c = c, .x = x, .y = y, .r = r }, .from = 0, .to = 2 * std.math.pi };
+        const b: distance.Arc = .{ .circle = .{ .c = map.point(c), .x = map.vector(x), .y = map.vector(y), .r = r }, .from = 0, .to = 2 * std.math.pi };
+        try testing.expectApproxEqAbs(2 * off * @sin(turn / 2), distance.arcArc(a, b), 1e-14 * (r + off) + 1e-19);
+    };
 }

@@ -1616,11 +1616,23 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   circle's pieces each their own: a vertex against it by its foot, and it against a
   segment or another arc in a parallel plane by closed forms (`distance.arcSegment`,
   `distance.arcArc`: ends, the points on the line of the centres or square to the line,
-  crossings), which take a revolve's circles about one axis and an extrusion's caps'; an
-  arc against a curve askew to its plane is M5's. A full turn's profile has no real vertex
+  crossings), which take a revolve's circles about one axis and an extrusion's caps', and
+  askew to its plane, as a part turn's two caps' arcs are to each other, where the distance
+  to the circle is stationary along the other (`distance.Stationary`, a polynomial of degree
+  4 or 8). A full turn's profile has no real vertex
   off the axis and no straight edge but its seams, and `nearest` had found no pair at all:
   a strip 1.5 zones wide across the axis swept two annuli lying on each other, made, its
-  check refusing it `pinched` (the audit of curved edges, 2026-12-11). One entry for
+  check refusing it `pinched` (the audit of curved edges, 2026-12-11). Edges alone were
+  not enough: a strip, a slot or a pit whose level sides end at different radii has no
+  circle of one near a circle of the other, only near the other's inside, and a level face
+  of a full turn has no vertex that is a feature to be asked against it, so each was made
+  that every part turn refused (finds na and nc, 2026-12-27). An arc is asked against a
+  planar face as a vertex is, at the places its height over the plane turns or is zero and
+  at the middle of a level one (`overlap.arcPlaces`). And what a part turn's caps show of a
+  revolved face, the arc it is swept from, a full turn has on no cap: its generators, the
+  seams it is split at, are read for it between two circles of a planar face
+  (`overlap.generators`; every generator reads alike against a plane square to the axis, so
+  where the seams are decides nothing). One entry for
   every operation that makes a solid, `overlap.refuseMade` (the pinch test, then
   `refuseNear`: `nearest` and `nearRules`), run by `Builder.finish` on every solid an
   operation made of its input (`Builder.made`: the sweeps, the hull, polyhedron; not the
@@ -2096,9 +2108,11 @@ whose apex is in the disc under it was made beside a face whose line along the a
 there; find my, 2026-12-26). A face through the point twice, its outer loop or a hole, is two
 fans either way it is turned. The overlap rules did not see such a body: they meet planar
 faces alone until M5, and no vertex or edge the faces share is at the touch. They now ask each
-corner of a curved face against the planar faces of its solid too (`overlap.CornersOnFaces`,
-`pinched`, within the intersection tolerance and the corner's gap); a curved face touching
-another away from any corner is M5's still.
+corner and each arc of a curved face against the planar faces of its solid too
+(`overlap.CornersOnFaces`, `pinched`, within the intersection tolerance and the corner's gap;
+an arc level with the face cut where it crosses the face's boundary, `pieceMiddles`, so that
+where its seam lies says nothing); a curved face touching another away from any corner and
+edge is M5's still.
 
 A run of arcs of one circle may lap itself: an arc given in two pieces, 270° and 127°
 about one centre, was joined at the smooth vertex between them into the arc from the
