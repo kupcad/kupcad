@@ -1522,7 +1522,7 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   circle decides nothing: a run of edges along the axis is asked of the two curves the outline
   comes to the axis and leaves it by, their pieces joined, and where they carry on over all of
   it (`carriedOn`) the profile touches the axis at a point. A line's pieces are told by their
-  vertices, on the straight way from its far end to the rounding at the profile's size, never
+  vertices, on the straight way from its far end to the rounding at the size of the profile's vertices, never
   by the zone nor by the sheet's curve record, which two lines share within the zone by which
   was asked first: a flank at 1 in 1000 holds the first hundredth of a line along the axis
   within the zone, and a sound cone standing on that line was refused `pinched` (find mh's third
@@ -1530,8 +1530,12 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   it, also where the sheet holds both on one record, since a line is swept from its vertices. A
   circle's pieces are told by the circle, one within the zone all round
   (`canonical.sameCircle`), which touches the axis where the other does. A corner within the
-  rounding of a flank's line is no corner (D27: 5.2e5 from the origin, where the band is 7.4e-9,
-  a line along the axis 1e-4 long under a flank at 5e-5), and the turn is refused. An arc
+  rounding of a flank's line cannot be told from a vertex on it, and the turn is refused (D27):
+  5.2e5 from the origin, where the band is 7.4e-9, a line along the axis 1e-4 long under a flank
+  at 5e-5. At a zone of 1e-5 no line whose corners are on the axis is refused so within about 59
+  of the origin; one drawn within the zone but off the axis is sooner, its flank rising less to
+  leave the zone (within 50, at 0.9 zones off a line up to 4e-5 long under the shallowest
+  flanks, at 0.99 up to 1e-4). An arc
   about a centre on the axis runs from pole to pole and stays whole, as the sphere primitive's
   meridian. A spindle's profile (an apple, a lemon, a bite of either) is sound where it stays
   on its side of the axis; across it, refused.

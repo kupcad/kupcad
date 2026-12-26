@@ -390,7 +390,7 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
     const along = try edgesAlongAxis(allocator, sheet, frame, places, tol, diag);
     defer allocator.free(along);
     try refuseSweepingNothing(sheet, along, frame, tol, diag);
-    try refuseTouchingAxis(allocator, sheet, places, along, turn.full, reach.scale, tol, diag);
+    try refuseTouchingAxis(allocator, sheet, places, along, turn.full, drawnReach(sheet, frame), tol, diag);
 
     // Every line the solid asks for, decided as a set (`Builder.decideLines`): the copies
     // of the profile's straight edges at each split angle, as the generators below ask
@@ -879,6 +879,18 @@ fn profileReach(sheet: *const Body, frame: ProfileFrame, tol: Tolerance) Reach {
     return reach;
 }
 
+/// The profile's size by its vertices alone: the farthest from the origin one of them reaches as
+/// it is swept (`ProfileFrame.sweptReach`), what they are rounded at. Not `Reach.scale`, which an
+/// arc's centre and radius go into: a part of size 5 with a wall of radius 1e6 would be read as
+/// one far out.
+fn drawnReach(sheet: *const Body, frame: ProfileFrame) f64 {
+    var most: f64 = 0;
+    for (sheet.vertices.items) |v| {
+        if (!v.tombstone) most = @max(most, frame.sweptReach(sheet.geometry.point(v.point)));
+    }
+    return most;
+}
+
 /// An edge's greatest distance from the axis, by `curve_surface.heights` over the plane
 /// through the axis square to the radial direction (`ProfileFrame.radial`): an arc's ends
 /// and turns, the frame's own measure (`profileReach`).
@@ -1213,7 +1225,7 @@ fn refuseSweepingNothing(sheet: *const Body, along: []const bool, frame: Profile
 /// A profile with a vertex on the axis (`places`, `ProfileFrame.decided`'s reading, its band
 /// refused there) where the solid touches itself, refused `pinched` as a body touching
 /// itself is (Leo, 2026-11-14), for both kinds of turn. Turned fully, a vertex whose edges
-/// all leave the axis, on no line of the profile along it (`linesOnAxis`, told at the profile's
+/// all leave the axis, on no line of the profile along it (`linesOnAxis`, told at the vertices'
 /// size, `scale`): the profile touches the axis at that point alone, and the solid's faces about
 /// it are two fans (a cone's apex or a sphere's pole in a disc's centre). Turned either way,
 /// a vertex one face's loops pass more than once (a hole touching the outer loop there, one
@@ -1328,9 +1340,12 @@ fn rootOf(parent: []const u32, i: u32) u32 {
 ///
 /// A line's stretch is told by the vertices alone, each within the rounding of the straight way
 /// from the leaving edge's far end to the stretch's (never carried on past the points it is
-/// drawn through, which would magnify the rounding), the band of this placement at the profile's
-/// size (`scale`, D27; not at the vertex's own, since a vertex near the origin that splits a line
-/// was computed from its far ends). A vertex that splits a line lies on it to rounding, and where
+/// drawn through, which would magnify the rounding), the band of this placement at the size of
+/// the profile's vertices (`scale`, `drawnReach`, D27; not at the vertex's own, since a vertex
+/// near the origin that splits a line was computed from its far ends). A vertex computed from a
+/// circle far larger than the profile may lie off the line by that circle's rounding (1e-10 at a
+/// radius of 1e6): it is a corner then, and the edge past it, within the zone of the axis, a line
+/// along it, a sound body within the zone of the other. A vertex that splits a line lies on it to rounding, and where
 /// a corner cannot be told from one the answer only refuses: a line along the axis whose corner
 /// is within the band of the flank's line is as far as that the flank's, to a point inside an
 /// edge, so a vertex on it decides nothing there either. Not by the zone: a flank at 1 in 1000
@@ -1361,8 +1376,9 @@ fn carriedOn(sheet: *const Body, places: []const Place, outline: []const types.C
     const way: f64 = if (last.axial < far.axial) -1 else 1;
     const band = canonical.roundingAt(scale);
     var run = way * (last.axial - far.axial);
-    // Square to the axis, the line carries nothing along it
-    if (!(run > 0)) return 0;
+    // Square to the axis to rounding, the line carries nothing along it (nor has it a slope: a
+    // rise over 1e-308 is none)
+    if (!(run > band)) return 0;
     var least = (last.radius - far.radius - band) / run;
     var greatest = (last.radius - far.radius + band) / run;
     for (1..count + 1) |k| {
@@ -1383,8 +1399,8 @@ fn carriedOn(sheet: *const Body, places: []const Place, outline: []const types.C
         };
         // The piece leaves the line: where along it the way from the far end meets the bound
         const room = bound * run - (last.radius - far.radius);
-        const lost = (next.radius - last.radius) / on - bound;
-        carried += std.math.clamp(room / lost, 0, on);
+        const past = rise - bound * (run + on);
+        carried += on * std.math.clamp(room / (room + past), 0, 1);
         break;
     }
     return carried;

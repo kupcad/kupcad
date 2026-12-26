@@ -1936,7 +1936,7 @@ fn expectTurnedAnyway(loop: []const primitives.OutlineEdge, code: ?@import("../d
         errdefer std.debug.print("begun at edge {d}, mirrored {}\n", .{ from, mirrored });
         for (room[0..n], 0..) |*to, i| {
             const e = loop[if (mirrored) (from + n - i) % n else (from + i) % n];
-            to.* = if (mirrored) .{ .a = .{ e.b[0], -e.b[1] }, .b = .{ e.a[0], -e.a[1] } } else e;
+            to.* = if (mirrored) .{ .a = .{ e.b[0], -e.b[1] }, .b = .{ e.a[0], -e.a[1] }, .arc = if (e.arc) |c| .{ .c = .{ c.c[0], -c.c[1] }, .r = c.r, .ccw = c.ccw } else null } else e;
         }
         try expectTurned(room[0..n], code, volume);
     };
@@ -2047,6 +2047,92 @@ test "revolve: flanks touching the axis at a point are pinched wherever vertices
             try testing.expectApproxEqAbs(turnedVolume(&bent), (try mass.mass(&solid, .{}, &diag)).volume, tol.zone);
         }
     };
+}
+
+test "revolve: how large the circles of a profile are does not decide what its lines are: a line along the axis beside a shallow flank is made with a nearly flat outer wall (find mh's fourth review: refused pinched, the rounding read at the wall's radius)" {
+    const E = primitives.OutlineEdge;
+    for ([_]f64{ 1e3, 1e5, 1e6 }) |r| for ([_]f64{ 1e-4, 1e-3 }) |slope| for ([_]f64{ MH_SHORT, 1e-4 }) |under| {
+        const c: vec.Vec2 = .{ 5 - @sqrt(r * r - 4), 0 };
+        const loop = [_]E{ .{ .a = .{ 0, -under }, .b = .{ 1, -2 } }, .{ .a = .{ 1, -2 }, .b = .{ 5, -2 } }, .{ .a = .{ 5, -2 }, .b = .{ 5, 2 }, .arc = .{ .c = c, .r = r, .ccw = true } }, .{ .a = .{ 5, 2 }, .b = .{ 2 * slope, 2 } }, .{ .a = .{ 2 * slope, 2 }, .b = .{ 0, 0 } }, .{ .a = .{ 0, 0 }, .b = .{ 0, -under } } };
+        for ([_]usize{ 0, 4 }) |k| {
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            errdefer std.debug.print("radius {e}, slope {e}, {e} under, frame {d}: {f}\n", .{ r, slope, under, k, diag });
+            var profile = try drawnSheet(tol, &.{&loop}, &diag);
+            defer profile.deinit();
+            var solid = try revolvedInFrame(&profile, k, 2 * std.math.pi, &diag);
+            defer solid.deinit();
+            try test_helpers.expectValidAt(&solid, .global);
+            // The wall bulges 2/r at its middle: 2π·5 times its segment's 16/(3r), and past that
+            const wall = 2 * std.math.pi * 5 * 16.0 / (3 * r);
+            try testing.expectApproxEqAbs(turnedVolume(&loop) + wall, (try mass.mass(&solid, .{}, &diag)).volume, 1e-3 * wall + 1e-6);
+        }
+    };
+}
+
+test "revolve: an edge leaving the axis square to it but for a denormal is square to it: a cylinder, whichever way it leans (find mh's fourth review: refused pinched, its slope no number)" {
+    for ([_]f64{ 0, 1e-300, 1e-308, 1e-310, 5e-324 }) |h| for ([_]f64{ 1, -1 }) |way| {
+        const lip: vec.Vec2 = .{ 5, way * h };
+        try expectTurned(&.{ .{ .a = .{ 0, 0 }, .b = .{ 0, -1 } }, .{ .a = .{ 0, -1 }, .b = .{ 5, -1 } }, .{ .a = .{ 5, -1 }, .b = lip }, .{ .a = lip, .b = .{ 0, 0 } } }, null, 25 * std.math.pi);
+    };
+}
+
+test "revolve: far out, a flank split either side of the zone holds no more of the axis than it does whole: every vertex on the way is asked, not the nearest (find mh)" {
+    const E = primitives.OutlineEdge;
+    // The corner 9e-9 off the way to the line's end, past the band of 7.4e-9; the vertex 0.9
+    // zones off the axis 6.3e-9, within it
+    const slope = 3e-4;
+    const under = 3e-5;
+    const top: vec.Vec2 = .{ 2 * slope, 2 };
+    const out: vec.Vec2 = .{ 3 * tol.zone, 3 * tol.zone / slope };
+    const in: vec.Vec2 = .{ 0.9 * tol.zone, 0.9 * tol.zone / slope };
+    const rest = [_]E{ .{ .a = .{ 0, 0 }, .b = .{ 0, -under } }, .{ .a = .{ 0, -under }, .b = .{ 1, -2 } }, .{ .a = .{ 1, -2 }, .b = .{ 1, 3 } }, .{ .a = .{ 1, 3 }, .b = top } };
+    const whole = rest ++ [_]E{.{ .a = top, .b = .{ 0, 0 } }};
+    const split = rest ++ [_]E{ .{ .a = top, .b = out }, .{ .a = out, .b = in }, .{ .a = in, .b = .{ 0, 0 } } };
+    for ([_][]const E{ &whole, &split }) |loop| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{d} edges: {f}\n", .{ loop.len, diag });
+        var profile = try drawnSheet(tol, &.{loop}, &diag);
+        defer profile.deinit();
+        var solid = try revolvedInFrame(&profile, 20, 2 * std.math.pi, &diag);
+        defer solid.deinit();
+        try test_helpers.expectValidAt(&solid, .global);
+        try testing.expectApproxEqAbs(turnedVolume(&whole), (try mass.mass(&solid, .{}, &diag)).volume, tol.zone);
+    }
+}
+
+test "revolve: an arc and a flank touching the axis at a point are pinched however vertices split both beside it: the two stretches add up to the run to rounding (find mh)" {
+    const E = primitives.OutlineEdge;
+    const slope = 1e-3;
+    const arc: primitives.OutlineArc = .{ .c = .{ 1, 0 }, .r = 1, .ccw = true };
+    const on = struct {
+        fn at(y: f64) vec.Vec2 {
+            const half = @sin(std.math.asin(y) / 2);
+            return .{ 2 * half * half, y };
+        }
+    }.at;
+    const foot: vec.Vec2 = .{ slope, -1 };
+    for (1..12) |i| {
+        const step = 1e-4 * (1 + 0.137 * @as(f64, @floatFromInt(i)));
+        const a = on(3 * step);
+        const b = on(1.3 * step);
+        const p: vec.Vec2 = .{ slope * 1.7 * step, -1.7 * step };
+        const q: vec.Vec2 = .{ slope * 4.1 * step, -4.1 * step };
+        const loop = [_]E{ .{ .a = .{ 1, 1 }, .b = a, .arc = arc }, .{ .a = a, .b = b, .arc = arc }, .{ .a = b, .b = .{ 0, 0 }, .arc = arc }, .{ .a = .{ 0, 0 }, .b = p }, .{ .a = p, .b = q }, .{ .a = q, .b = foot }, .{ .a = foot, .b = .{ 1, -1 } }, .{ .a = .{ 1, -1 }, .b = .{ 1, 1 } } };
+        errdefer std.debug.print("step {e}\n", .{step});
+        try expectTurnedAnyway(&loop, .pinched, 0);
+    }
+}
+
+test "revolve: a disc whose arc over the touch is on a circle the zone to rounding from the rest's is pinched as on theirs (find mh)" {
+    const arc: primitives.OutlineArc = .{ .c = .{ 1, 0 }, .r = 1, .ccw = true };
+    const beside: primitives.OutlineArc = .{ .c = .{ 1, tol.zone }, .r = 1, .ccw = true };
+    const half = @sin(@as(f64, 1e-3) / 2);
+    const a: vec.Vec2 = .{ 2 * half * half, @sin(@as(f64, 1e-3)) };
+    const b: vec.Vec2 = .{ a[0], -a[1] };
+    const far: vec.Vec2 = .{ 2, 0 };
+    try expectTurnedAnyway(&.{ .{ .a = b, .b = far, .arc = arc }, .{ .a = far, .b = a, .arc = arc }, .{ .a = a, .b = b, .arc = beside } }, .pinched, 0);
 }
 
 test "revolve: far out, where the corner between a flank and a line along the axis is within the rounding of the flank's line, the turn is refused with a vertex on that line as without, and made in place (find mh, D27)" {
