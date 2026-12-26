@@ -48,9 +48,9 @@
       "gap": 0,
       "coedge": 0,
       "degenerate": false,
-      "seam": false,
+      "seam": true,
       "approx": false,
-      "regularity": "c0",
+      "regularity": "g1",
       "tag": 0
     },
     {
@@ -65,9 +65,9 @@
       "gap": 0,
       "coedge": 1,
       "degenerate": false,
-      "seam": false,
+      "seam": true,
       "approx": false,
-      "regularity": "c0",
+      "regularity": "g1",
       "tag": 0
     },
     {
@@ -82,9 +82,9 @@
       "gap": 0,
       "coedge": 2,
       "degenerate": false,
-      "seam": false,
+      "seam": true,
       "approx": false,
-      "regularity": "c0",
+      "regularity": "g1",
       "tag": 0
     },
     {
@@ -99,9 +99,9 @@
       "gap": 0,
       "coedge": 3,
       "degenerate": false,
-      "seam": false,
+      "seam": true,
       "approx": false,
-      "regularity": "c0",
+      "regularity": "g1",
       "tag": 0
     },
     {
@@ -116,9 +116,9 @@
       "gap": 0,
       "coedge": 5,
       "degenerate": false,
-      "seam": false,
+      "seam": true,
       "approx": false,
-      "regularity": "c0",
+      "regularity": "g1",
       "tag": 0
     },
     {
@@ -133,9 +133,9 @@
       "gap": 0,
       "coedge": 7,
       "degenerate": false,
-      "seam": false,
+      "seam": true,
       "approx": false,
-      "regularity": "c0",
+      "regularity": "g1",
       "tag": 0
     },
     {
@@ -150,9 +150,9 @@
       "gap": 0,
       "coedge": 8,
       "degenerate": false,
-      "seam": false,
+      "seam": true,
       "approx": false,
-      "regularity": "c0",
+      "regularity": "g1",
       "tag": 0
     },
     {
@@ -167,9 +167,9 @@
       "gap": 0,
       "coedge": 10,
       "degenerate": false,
-      "seam": false,
+      "seam": true,
       "approx": false,
-      "regularity": "c0",
+      "regularity": "g1",
       "tag": 0
     }
   ],

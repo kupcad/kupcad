@@ -1795,8 +1795,8 @@ flowchart LR
 ```
 
 - **Seams are gone before anything is asked** (D7; the audit of 2026-12-25). An edge with one
-  curved surface on both its sides, the same way out, bounds nothing (`seamsOf`), whether a
-  sweep flagged it a seam or a profile's smooth vertex swept it. The faces it joins are one
+  curved surface on both its sides, the same way out, bounds nothing (`smooth.seamsOf`, the
+  rule the sewing flags seams by). The faces it joins are one
   *patch*, whose loops step across it (`gather`, `bindLoop`), and a vertex where only two arcs of
   one circle and such edges end (`Smooth.without`) is a point of one *strand* and no station; a
   strand that closes starts at its highest point. Read edge by edge, a seam's vertex within the
@@ -2009,9 +2009,15 @@ seam `arcSpecs` splits an arc at, D7, the point a whole circle's halves meet at,
 the overlay kept on a run back where it started) is no feature: the length rule measures
 an arc as the run of edges across such vertices between two real ones, over the sweep
 between those vertices' own places on the circle, not the parameters the build took from
-the seam for an end within the zone of it; the vertices kept apart ask none
+the seam for an end within the zone of it; a run that closes on itself, a whole circle no
+real vertex lies on, is an answer of its own (`Smooth.Run`), measured by half its turn, what
+each of its halves is long, whatever pieces it is in (each measured alone, a disc turned
+1.1e-5 rad in its plane, its seam that far from its torus's, was refused `edge_too_short`
+at every part turn); the vertices kept apart ask none
 (`topology/smooth.zig`); and the seam's point is no point another is welded onto or refused
-against (`Interner.seam`, `Builder.seamVertex`). The seam stays where D7 puts it. By each
+against (`Interner.seam`, `Builder.seamVertex`), in the sheet and in the solid swept from it
+alike, nor the line it is extruded along or the circle it is turned along (`sweptVertex`,
+`Builder.seamLines`, `Place.latitude`). The seam stays where D7 puts it. By each
 edge's own length, a disc united with a triangle whose tip lay 1.01e-5 above the seam, the
 build's edge from the tip to the seam was refused `edge_too_short` in place, mirrored in y
 and far out, and made mirrored in x and turned, where the seam lay by the circle's other
@@ -2020,9 +2026,23 @@ side; an arc 2.05e-5 long with its ends 0.9 zones before the seam and 1.15 after
 zone to rounding from an end was refused `at_tolerance` by the interner there alone.
 The solids swept from such a sheet read the same rule, one definition for every body
 (Leo, 2026-12-10): an extrusion's upright from a smooth vertex of the profile is a seam
-of its side faces (`flags.seam`, G1), as a revolution's generators at its split angles and
+of its side faces (`flags.seam`, G1), as a revolution's generators at its split angles are
+(a full turn's both, a partial turn's middle one, never those at its ends, the caps' own
+edges: find mz, every edge of both caps flagged past a half turn, so a lens 1.9e-5 across
+was made turned by 3.2 and refused by 3.1), the
+latitude it sweeps from such a vertex (between two faces of one torus or sphere, find mg:
+no seam, it made the vertex a corner of a part turn's cap, and an arc's corner 1.05e-5 to 2e-5
+from it was refused `edge_too_short` where the extrusion and the full turn were made) and
 a primitive's seams are; a vertex joining two edges of one circle record and nothing else
-but seams is smooth; a seam edge takes no part in the length rule (it copies a profile's
+but seams is smooth, and one where seams alone meet, inside a torus split both ways, is on
+no run and no feature either (`Smooth.decidesNothing`);
+which edges are seams is one rule, by geometry (`smooth.isSeam`: two faces of one curved
+surface record, one way out), and no builder's claim: the sewing sets the flag by it, the
+checker holds the flag to it (`seam_flag`), and the slice asks it (above), so finds mz and mg
+and the torus primitive, which flagged none of its eight edges, are one fault that cannot
+come back in a new builder. For it a swept surface is one record for one generator record
+and one direction or axis (`Interner.extrusion`, `revolution`: a circle's two arcs swept
+askew had a surface each); a seam edge takes no part in the length rule (it copies a profile's
 run, which the sheet's rule measured) and none in the nearest features
 (`overlap.nearest`, which the made solid's rules and the boolean's operands' feature size
 read; a curved operand the boolean refuses before, M5), and a smooth vertex none in the
@@ -3870,7 +3890,9 @@ whose planes had no normal put every vertex on them, loaded, passed and measured
 0, the audit of 2026-12-06, G3; `Frame.init` takes a reference direction square to the
 axis itself, as OCCT's `gp_Ax2` does, its part along the axis removed, so every producer's
 frame keeps the rule: a hull's thin triangle's edge against the normal crossed from it was
-375 ulps off); vertex points on their edges' curves within `xsect`; edge curves on both
+375 ulps off); an edge flagged a seam, smooth across, exactly where its two faces lie on one
+curved surface record, one way out (`seam_flag`, `smooth.isSeam`: the rules below leave a
+seam out); vertex points on their edges' curves within `xsect`; edge curves on both
 adjacent surfaces within `xsect`; pcurves lift onto their edges within `approx`, tested at
 a fixed number of samples along the edge (OCCT uses 23); `t0 < t1` inside the curve's
 domain; edge length > `δ`; a planar face's area more than `zone` times half its

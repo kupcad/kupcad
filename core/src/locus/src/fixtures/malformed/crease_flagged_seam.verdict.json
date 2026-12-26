@@ -1,0 +1,5 @@
+{
+  "what": "an edge between two planes flagged a seam: the length rule and the nearest features would leave it out",
+  "level": "geometric",
+  "first": "seam_flag"
+}

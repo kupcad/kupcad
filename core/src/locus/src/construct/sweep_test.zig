@@ -218,6 +218,61 @@ const MH_SLIVER_HALF: f64 = 0.01;
 /// The user's disc (find mh), and the bigger square that takes half of it off.
 const MH_DISC: f64 = 5;
 const MH_SQUARE: f64 = 20;
+/// The tests of a seam deciding nothing in what a turn sweeps (find mg): a segment of a unit
+/// disc, its arc from `delta` before a seam of its circle round to `MG_FAR_CORNER` (radians
+/// on), the corner nearer the seam than the shortest edge, between the zone and twice it,
+/// or past that; the seam one the sheet's build put at the circle's +x point, the farthest
+/// from the axis or the nearest to it, or the one `splitArcs` puts at the farthest
+/// (`MgPlace`). The disc's centre is `MG_CENTRE` from the y axis, about which the profile is
+/// turned by each of `MG_ANGLES`, below a half turn and past it, either way, and fully, in
+/// every `MG_FRAME_STEP`th of `OFF_AXIS_FRAMES`, the profile extruded as well.
+const MG_DELTAS = [_]f64{ 1.05e-5, 1.5e-5, 1.9e-5, 2.5e-5 };
+const MG_FAR_CORNER: f64 = 2;
+const MG_CENTRE: f64 = 3;
+const MG_ANGLES = [_]f64{ 1.3, 3.1, 3.2, 4, -4, 2 * std.math.pi };
+const MG_FRAME_STEP = 4;
+const MgPlace = enum { built_farthest, built_nearest, split_farthest };
+/// How far the corner of a block lies from a disc's point nearest the axis in the test of the
+/// vertices where seams alone meet: past the intersection tolerance, within the nearest
+/// features' reach, twice it.
+const MG_CROWN_GAP: f64 = 2e-5 + 1e-6;
+/// The tests of a cap's edges past a half turn (find mz), `MG_CENTRE` from the axis: a lens of
+/// an arc and its chord `2 * MZ_LENS_HALF` long, level across the radius, `MZ_LENS_THIN`
+/// across (its arc within the intersection tolerance of the chord's plane) or `MZ_LENS_WIDE`;
+/// and a triangle's tip `MZ_TIP_GAP` from a square's side, past the tolerance and within the
+/// nearest features' reach. Turned by each of `MZ_ANGLES`, either side of a half turn, in
+/// every `MG_FRAME_STEP`th of `OFF_AXIS_FRAMES`.
+const MZ_LENS_HALF: f64 = 0.01;
+const MZ_LENS_THIN: f64 = 1.9e-5;
+const MZ_LENS_WIDE: f64 = 2.5e-5;
+const MZ_TIP_GAP: f64 = 2.5e-5;
+const MZ_ANGLES = [_]f64{ 1.3, 3.1, 3.2, 4, 1.5 * std.math.pi, -4 };
+/// The tests of a whole circle's seam (the review of find mz): a disc of each radius, its
+/// centre `MG_CENTRE` from the axis, its halves meeting `WHOLE_SEAMS` along the circle from
+/// its point farthest from the axis, where the turn splits it, or `WHOLE_SEAM_ANGLES` round,
+/// so two of its pieces are as short as that (none the parametric tolerance from the split to
+/// rounding, which the UV box's rule refuses, whatever the vertex: 1e-5 on a radius of 1);
+/// turned by each of `WHOLE_TURNS`, in every
+/// `MG_FRAME_STEP`th of `OFF_AXIS_FRAMES`. And a hole of radius `WHOLE_SMALL_HOLE`, 1.2 zones
+/// across, each half of it under the shortest edge and its whole turn over it.
+const WHOLE_RADII = [_]f64{ 1.02e-5, 1.1e-5, 1.3e-5, 1.5e-5, 0.3, 0.9 };
+const WHOLE_SEAMS = [_]f64{ 0, 4e-6, 1e-5, 1.1e-5, 1.5e-5, 2.1e-5 };
+const WHOLE_SEAM_ANGLES = [_]f64{ 0.3, 0.25 * std.math.pi, 0.5 * std.math.pi - 0.1, 2.5 };
+const WHOLE_TURNS = [_]f64{ 1.3, 3.1, std.math.pi, 3.2, 4, -4, 2 * std.math.pi };
+const WHOLE_SMALL_HOLE: f64 = 6e-6;
+/// How far a block's floor lies over a ball's pole on the axis: past the intersection
+/// tolerance and within the nearest features' reach, twice it.
+const POLE_GAPS = [_]f64{ 2.1e-5, 3e-5 };
+/// The test of a seam's point: a segment of a disc of radius `r`, its corner `delta` along
+/// the arc from the seam at `place`, within the zone of it or the zone from it to rounding
+/// (a hair past, where the sheet's build still splits the arc there).
+const SEAM_POINT_CASES = [_]struct { place: MgPlace, r: f64, delta: f64 }{
+    .{ .place = .split_farthest, .r = 0.3, .delta = 5e-6 },
+    .{ .place = .split_farthest, .r = 0.3, .delta = 1e-5 },
+    .{ .place = .split_farthest, .r = 0.9, .delta = 1e-5 + 1e-14 },
+    .{ .place = .built_farthest, .r = 0.9, .delta = 1e-5 + 1e-14 },
+    .{ .place = .built_nearest, .r = 0.9, .delta = 1e-5 + 1e-14 },
+};
 
 /// How far into a face from its first edge the probe point sits, and how far off the face
 /// the two probes are placed (the first small against any curvature).
@@ -371,15 +426,15 @@ test "extrude: a plate with a hole has the hole through it; downward and askew s
     try expectVec(.{ 10, 10, 0 }, db.max, 1e-12);
     try expectOutward(&down, Solids.plateDown);
 
-    // Askew: a circle's side is an extrusion surface (a polygon's, planes: the askew tests
-    // below)
+    // Askew: a circle's side is an extrusion surface, one for its two arcs (a polygon's,
+    // planes: the askew tests below)
     var ci = try primitives.circle(talloc.allocator(), tol, 2, &diag);
     defer ci.deinit();
     var skew = try sweep.extrude(talloc.allocator(), &ci, .{ 1, 0, 4 }, .{}, &diag);
     defer skew.deinit();
     try expectCounts(&skew, 4, 6, 4, 4);
     try expectValid(&skew);
-    try testing.expectEqual(@as(usize, 2), skew.geometry.extrusions.items.len);
+    try testing.expectEqual(@as(usize, 1), skew.geometry.extrusions.items.len);
     try expectOutward(&skew, Solids.skew);
 
     // Refusals: no rise, a solid as a profile
@@ -2402,4 +2457,388 @@ test "extrude: a disc, a half disc and a segment turned about z in steps of 15 d
             try testing.expectApproxEqRel(areas[shape], (try mass.mass(&solid, .{}, &diag)).volume, 1e-9);
         };
     };
+}
+
+/// Every edge of `body` flagged a seam, smooth across, exactly where its two faces lie on one
+/// curved surface record, one way out.
+fn expectSeamsByFaces(body: *const Body) !void {
+    for (body.edges.items, 0..) |e, i| {
+        if (e.flags.tombstone or e.flags.degenerate) continue;
+        const f = body.face(body.loop(body.coedge(e.coedge).loop).face);
+        const g = body.face(body.loop(body.coedge(body.coedge(e.coedge).partner).loop).face);
+        const one = f.surface.kind != .plane and f.surface.eql(g.surface) and f.same_sense == g.same_sense;
+        errdefer std.debug.print("edge {d}: one surface {}, flagged {}, {t}\n", .{ i, one, e.flags.seam, e.regularity });
+        try testing.expectEqual(one, e.flags.seam);
+        try testing.expectEqual(one, e.regularity == .g1);
+    }
+}
+
+/// How many of `body`'s edges lie between two faces of one torus record, one way out, and
+/// how many of those are flagged seams, smooth across.
+fn torusSeams(body: *const Body) [2]usize {
+    var found: [2]usize = .{ 0, 0 };
+    for (body.edges.items) |e| {
+        if (e.flags.tombstone or e.flags.degenerate) continue;
+        const f = body.face(body.loop(body.coedge(e.coedge).loop).face);
+        const g = body.face(body.loop(body.coedge(body.coedge(e.coedge).partner).loop).face);
+        if (f.surface.kind != .torus or !f.surface.eql(g.surface) or f.same_sense != g.same_sense) continue;
+        found[0] += 1;
+        found[1] += @intFromBool(e.flags.seam and e.regularity == .g1);
+    }
+    return found;
+}
+
+test "revolve: a corner of the profile near a seam of its arc is made at every turn, as extruded, wherever the seam lies: the latitude a smooth vertex sweeps is a seam (find mg: refused edge_too_short by a half turn or less)" {
+    talloc.begin();
+    defer talloc.end();
+    // The latitude was no seam, so on a cap the vertex between the arc's two pieces had
+    // three edges, read as a corner, and the piece from the profile's corner to it was
+    // measured alone. An extrusion's upright from it is a seam, and a full turn has no cap
+    const transform = @import("transform.zig");
+    for (std.enums.values(MgPlace)) |place| for (MG_DELTAS) |delta| {
+        const x: f64 = if (place == .built_farthest) MG_CENTRE else -MG_CENTRE;
+        const from = @as(f64, if (place == .split_farthest) std.math.pi else 0) - delta;
+        const p = vec.Vec2{ x + @cos(from), @sin(from) };
+        const q = vec.Vec2{ x + @cos(from + MG_FAR_CORNER), @sin(from + MG_FAR_CORNER) };
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("seam {t}, delta {e}: {f}\n", .{ place, delta, diag });
+        var profile = try primitives.outlines(talloc.allocator(), tol, &.{&.{ .{ .a = p, .b = q, .arc = .{ .c = .{ x, 0 }, .r = 1, .ccw = true } }, .{ .a = q, .b = p } }}, &diag);
+        defer profile.deinit();
+        var extruded = try sweep.extrude(talloc.allocator(), &profile, vec.Z3, .{}, &diag);
+        defer extruded.deinit();
+        try test_helpers.expectValidAt(&extruded, .global);
+        // A turn's volume is the angle times one number, the area's moment about the axis
+        var moment: ?f64 = null;
+        for (MG_ANGLES) |angle| {
+            var k: usize = 0;
+            while (k < OFF_AXIS_FRAMES) : (k += MG_FRAME_STEP) {
+                errdefer std.debug.print("angle {d}, frame {d}\n", .{ angle, k });
+                const frame = offAxisFrame(k);
+                var moved = try transform.transform(talloc.allocator(), &profile, &frame.map, .{}, &diag);
+                defer moved.deinit();
+                // The axis the way that keeps the profile on its radial side
+                const along = vec.scale(frame.map.vector(vec.Y3), if (frame.mirrored == (x > 0)) -1 else 1);
+                var solid = try sweep.revolve(talloc.allocator(), &moved, frame.map.point(vec.ZERO3), along, angle, .{}, &diag);
+                defer solid.deinit();
+                try test_helpers.expectValidAt(&solid, .global);
+                const seams = torusSeams(&solid);
+                try testing.expect(seams[0] > 0);
+                try testing.expectEqual(seams[0], seams[1]);
+                const volume = (try mass.mass(&solid, .{}, &diag)).volume;
+                if (moment) |m| try testing.expectApproxEqRel(m * @abs(angle), volume, 1e-9) else moment = volume / @abs(angle);
+            }
+        }
+    };
+}
+
+test "revolve: a disc's vertices nearest the axis, where seams alone meet once turned, are no features beside a block's corner, as a disc without them there (find mg)" {
+    talloc.begin();
+    defer talloc.end();
+    // Turned fully the disc is a torus, every edge of it a seam and no vertex on a run of
+    // arcs. Read as corners, the points its halves meet at came within reach of the block's
+    // edge, and those of a disc drawn a quarter turn round, above and below, did not
+    const Outline = primitives.OutlineEdge;
+    const overlap = @import("../query/overlap.zig");
+    const transform = @import("transform.zig");
+    const mat = @import("../math/mat.zig");
+    const edge = MG_CENTRE - 1 - MG_CROWN_GAP;
+    const block = [_]vec.Vec2{ .{ 1, 0 }, .{ edge, 0 }, .{ edge, 1 }, .{ 1, 1 } };
+    for ([_]bool{ false, true }) |turned| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("drawn a quarter turn round {}: {f}\n", .{ turned, diag });
+        // Drawn a quarter turn round and turned back: a sheet's circle is split at its ±x
+        const c: vec.Vec2 = if (turned) .{ 0, MG_CENTRE } else .{ MG_CENTRE, 0 };
+        const right = vec.Vec2{ c[0] + 1, c[1] };
+        const left = vec.Vec2{ c[0] - 1, c[1] };
+        const round: primitives.OutlineArc = .{ .c = c, .r = 1, .ccw = true };
+        var beside: [block.len]Outline = undefined;
+        for (&beside, 0..) |*e, i| {
+            const a = block[i];
+            const b = block[(i + 1) % block.len];
+            e.* = if (turned) .{ .a = .{ -a[1], a[0] }, .b = .{ -b[1], b[0] } } else .{ .a = a, .b = b };
+        }
+        var drawn = try primitives.outlines(talloc.allocator(), tol, &.{ &.{ .{ .a = right, .b = left, .arc = round }, .{ .a = left, .b = right, .arc = round } }, &beside }, &diag);
+        defer drawn.deinit();
+        var profile = try transform.transform(talloc.allocator(), &drawn, &mat.Affine.rotate(vec.Z3, if (turned) @as(f64, -std.math.pi / 2.0) else 0), .{}, &diag);
+        defer profile.deinit();
+        var solid = try sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Y3, 2 * std.math.pi, .{}, &diag);
+        defer solid.deinit();
+        try test_helpers.expectValidAt(&solid, .global);
+        diag.clear();
+        try overlap.check(talloc.allocator(), &solid, .{}, &diag);
+        try testing.expectEqual(@as(usize, 0), warned(&diag, .features_near));
+    }
+}
+
+test "revolve: past a half turn a cap's edges are edges, not seams: a thin lens is refused below the feature size and a tip by a side is near, at every part turn and frame (find mz: made and not seen past a half turn)" {
+    talloc.begin();
+    defer talloc.end();
+    // One answer for a span's two sides flagged the generators at the turn's start and end,
+    // the caps' own edges, seams: the length rule and the nearest features left them out
+    const Code = @import("../diagnostics.zig").Code;
+    const overlap = @import("../query/overlap.zig");
+    const Outline = primitives.OutlineEdge;
+    const Case = enum { thin, wide, tip };
+    for (std.enums.values(Case)) |case| {
+        const x = MG_CENTRE;
+        const across: f64 = if (case == .thin) MZ_LENS_THIN else MZ_LENS_WIDE;
+        const lens = [_]Outline{ .{ .a = .{ x - MZ_LENS_HALF, 0 }, .b = .{ x + MZ_LENS_HALF, 0 } }, bulgingArc(.{ x + MZ_LENS_HALF, 0 }, .{ x - MZ_LENS_HALF, 0 }, across) };
+        const square = [_]Outline{ .{ .a = .{ x - 1, 0 }, .b = .{ x, 0 } }, .{ .a = .{ x, 0 }, .b = .{ x, 1 } }, .{ .a = .{ x, 1 }, .b = .{ x - 1, 1 } }, .{ .a = .{ x - 1, 1 }, .b = .{ x - 1, 0 } } };
+        const tip = vec.Vec2{ x + MZ_TIP_GAP, 0.5 };
+        const triangle = [_]Outline{ .{ .a = tip, .b = .{ x + 1, 0.2 } }, .{ .a = .{ x + 1, 0.2 }, .b = .{ x + 1, 0.8 } }, .{ .a = .{ x + 1, 0.8 }, .b = tip } };
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{t}: {f}\n", .{ case, diag });
+        var profile = try primitives.outlines(talloc.allocator(), tol, if (case == .tip) &.{ &square, &triangle } else &.{&lens}, &diag);
+        defer profile.deinit();
+        for (MZ_ANGLES) |angle| {
+            var k: usize = 0;
+            while (k < OFF_AXIS_FRAMES) : (k += MG_FRAME_STEP) {
+                errdefer std.debug.print("angle {d}, frame {d}\n", .{ angle, k });
+                diag.clear();
+                if (case == .thin) {
+                    if (revolvedInFrame(&profile, k, angle, &diag)) |made| {
+                        var body = made;
+                        body.deinit();
+                        return error.TestMadeThin;
+                    } else |e| try testing.expectEqual(error.Degenerate, e);
+                    try testing.expectEqual(Code.below_feature_size, diag.first().?.code);
+                    continue;
+                }
+                var solid = try revolvedInFrame(&profile, k, angle, &diag);
+                defer solid.deinit();
+                try test_helpers.expectValidAt(&solid, .global);
+                try expectSeamsByFaces(&solid);
+                diag.clear();
+                try overlap.check(talloc.allocator(), &solid, .{}, &diag);
+                try testing.expectEqual(@as(usize, 1), warned(&diag, .features_near));
+            }
+        }
+    }
+}
+
+test "sweeps and primitives: an edge is flagged a seam exactly between two faces of one curved surface: a disc, a square and a ball's quarter turned below a half turn, past it and fully, extruded straight and askew; the round primitives (find mz, find mg)" {
+    const Outline = primitives.OutlineEdge;
+    const x = MG_CENTRE;
+    const round: primitives.OutlineArc = .{ .c = .{ x, 0 }, .r = 1, .ccw = true };
+    const disc = [_]Outline{ .{ .a = .{ x + 1, 0 }, .b = .{ x - 1, 0 }, .arc = round }, .{ .a = .{ x - 1, 0 }, .b = .{ x + 1, 0 }, .arc = round } };
+    const square = [_]Outline{ .{ .a = .{ x, 0 }, .b = .{ x + 1, 0 } }, .{ .a = .{ x + 1, 0 }, .b = .{ x + 1, 1 } }, .{ .a = .{ x + 1, 1 }, .b = .{ x, 1 } }, .{ .a = .{ x, 1 }, .b = .{ x, 0 } } };
+    const quarter = [_]Outline{ .{ .a = .{ 0, 0 }, .b = .{ 1, 0 } }, .{ .a = .{ 1, 0 }, .b = .{ 0, 1 }, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true } }, .{ .a = .{ 0, 1 }, .b = .{ 0, 0 } } };
+    for ([_][]const Outline{ &disc, &square, &quarter }, 0..) |outline, i| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var profile = try primitives.outlines(testing.allocator, tol, &.{outline}, &diag);
+        defer profile.deinit();
+        var extruded = try sweep.extrude(testing.allocator, &profile, vec.Z3, .{}, &diag);
+        defer extruded.deinit();
+        try expectSeamsByFaces(&extruded);
+        // Askew a circle sweeps no cylinder, its two arcs' faces one extrusion's record
+        for (SKEW_DISC_DIRECTIONS) |direction| {
+            var askew = try sweep.extrude(testing.allocator, &profile, direction, .{}, &diag);
+            defer askew.deinit();
+            try expectSeamsByFaces(&askew);
+            if (outline.len == disc.len) try testing.expectEqual(@as(usize, 2), seamCount(&askew));
+        }
+        for (MZ_ANGLES ++ [_]f64{ std.math.pi, 2 * std.math.pi }) |angle| {
+            errdefer std.debug.print("outline {d}, angle {d}: {f}\n", .{ i, angle, diag });
+            var solid = try sweep.revolve(testing.allocator, &profile, vec.ZERO3, vec.Y3, angle, .{}, &diag);
+            defer solid.deinit();
+            try expectSeamsByFaces(&solid);
+        }
+    }
+    // The primitives' builders say nothing of seams (the torus's never did, and none of its
+    // eight edges was flagged): the sewing tells them
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var solids = [_]Body{
+        try primitives.torus(testing.allocator, tol, 3, 1, &diag),
+        try primitives.sphere(testing.allocator, tol, 1, &diag),
+        try primitives.cylinder(testing.allocator, tol, 1, 2, false, &diag),
+        try primitives.cone(testing.allocator, tol, 2, 1, 2, false, &diag),
+    };
+    defer for (&solids) |*solid| solid.deinit();
+    for (&solids, [_]usize{ 8, 2, 2, 2 }) |*solid, seams| {
+        try expectSeamsByFaces(solid);
+        try testing.expectEqual(seams, seamCount(solid));
+    }
+}
+
+fn seamCount(body: *const Body) usize {
+    var n: usize = 0;
+    for (body.edges.items) |e| n += @intFromBool(!e.flags.tombstone and e.flags.seam);
+    return n;
+}
+
+test "sew: two uses of an edge that say different things of it are refused, a builder's fault (find mz: the first kept, the other dropped)" {
+    const sew = @import("sew.zig");
+    const geometry = @import("../geometry/types.zig");
+    for ([_]enum { agree, flags, regularity }{ .agree, .flags, .regularity }) |differ| {
+        errdefer std.debug.print("{t}\n", .{differ});
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var b = try primitives.Builder.init(testing.allocator, tol, .sheet, &diag);
+        defer b.deinit();
+        defer b.body.deinit();
+        // Two triangles of the unit square, sharing its diagonal
+        const v = [4]@import("../topology/types.zig").VertexIndex{ try b.vertex(.{ 0, 0, 0 }), try b.vertex(.{ 1, 0, 0 }), try b.vertex(.{ 1, 1, 0 }), try b.vertex(.{ 0, 1, 0 }) };
+        const plane = try b.plane(geometry.Frame.world, &.{});
+        const low = [3]sew.EdgeSpec{ try b.straight(v[0], v[1]), try b.straight(v[1], v[2]), try b.straight(v[2], v[0]) };
+        var high = [3]sew.EdgeSpec{ try b.straight(v[0], v[2]), try b.straight(v[2], v[3]), try b.straight(v[3], v[0]) };
+        switch (differ) {
+            .agree => {},
+            .flags => high[0].flags.approx = true,
+            .regularity => high[0].regularity = .g1,
+        }
+        const faces = [2]sew.FaceSpec{ .{ .surface = plane, .loops = &.{.{ .edges = &low }} }, .{ .surface = plane, .loops = &.{.{ .edges = &high }} } };
+        const sewn = sew.sew(&b.body, &faces, .sheet);
+        if (differ != .agree) try testing.expectError(error.UsesDisagree, sewn) else _ = try sewn;
+    }
+}
+
+/// The circle of radius `r` about `c` in halves from its point `at` round, counter-clockwise
+/// or, a hole, clockwise.
+fn circleHalves(c: vec.Vec2, r: f64, at: f64, ccw: bool) [2]primitives.OutlineEdge {
+    const a = vec.Vec2{ c[0] + r * @cos(at), c[1] + r * @sin(at) };
+    const b = vec.Vec2{ c[0] - r * @cos(at), c[1] - r * @sin(at) };
+    const round: primitives.OutlineArc = .{ .c = c, .r = r, .ccw = ccw };
+    return .{ .{ .a = a, .b = b, .arc = round }, .{ .a = b, .b = a, .arc = round } };
+}
+
+/// The disc of radius `r` about (`MG_CENTRE`, 0), its halves meeting `at` round from its
+/// point farthest from the y axis: a sheet's circle is split at its +x point, so it is made
+/// about the origin and turned in its plane there.
+fn discSplitAt(r: f64, at: f64, diag: *Diagnostics) !Body {
+    const transform = @import("transform.zig");
+    const mat = @import("../math/mat.zig");
+    var made = try primitives.outlines(talloc.allocator(), tol, &.{&circleHalves(.{ 0, 0 }, r, 0, true)}, diag);
+    defer made.deinit();
+    return transform.transform(talloc.allocator(), &made, &mat.Affine.translate(.{ MG_CENTRE, 0, 0 }).compose(&mat.Affine.rotate(vec.Z3, at)), .{}, diag);
+}
+
+test "revolve: a disc is made at every turn, whatever its radius, wherever its circle is split (the review of find mz: refused edge_too_short but turned fully, two of its pieces shorter than the shortest edge)" {
+    talloc.begin();
+    defer talloc.end();
+    // No real vertex lies on a cap's circle. Its run closes on itself, which was no run, so
+    // each piece between two seams was measured alone
+    for (WHOLE_RADII) |r| for (0..WHOLE_SEAMS.len + WHOLE_SEAM_ANGLES.len) |i| {
+        const at = if (i < WHOLE_SEAMS.len) WHOLE_SEAMS[i] / r else WHOLE_SEAM_ANGLES[i - WHOLE_SEAMS.len];
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("radius {e}, split at {e}: {f}\n", .{ r, at, diag });
+        var profile = try discSplitAt(r, at, &diag);
+        defer profile.deinit();
+        for (WHOLE_TURNS) |angle| {
+            var k: usize = 0;
+            while (k < OFF_AXIS_FRAMES) : (k += MG_FRAME_STEP) {
+                errdefer std.debug.print("angle {d}, frame {d}\n", .{ angle, k });
+                var solid = try revolvedInFrame(&profile, k, angle, &diag);
+                defer solid.deinit();
+                try test_helpers.expectValidAt(&solid, .global);
+            }
+        }
+    };
+}
+
+test "sweeps: a seam's point and its upright are their own: a corner of the profile within the zone of a seam, or the zone from it to rounding, is made at every turn and extruded (the review of find mz: one point, or refused at_tolerance)" {
+    talloc.begin();
+    defer talloc.end();
+    const transform = @import("transform.zig");
+    for (SEAM_POINT_CASES) |case| {
+        const x: f64 = if (case.place == .built_farthest) MG_CENTRE else -MG_CENTRE;
+        const from = @as(f64, if (case.place == .split_farthest) std.math.pi else 0) - case.delta / case.r;
+        const p = vec.Vec2{ x + case.r * @cos(from), case.r * @sin(from) };
+        const q = vec.Vec2{ x + case.r * @cos(from + MG_FAR_CORNER), case.r * @sin(from + MG_FAR_CORNER) };
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("seam {t}, radius {d}, delta {e}: {f}\n", .{ case.place, case.r, case.delta, diag });
+        var profile = try primitives.outlines(talloc.allocator(), tol, &.{&.{ .{ .a = p, .b = q, .arc = .{ .c = .{ x, 0 }, .r = case.r, .ccw = true } }, .{ .a = q, .b = p } }}, &diag);
+        defer profile.deinit();
+        var extruded = try sweep.extrude(talloc.allocator(), &profile, vec.Z3, .{}, &diag);
+        defer extruded.deinit();
+        try test_helpers.expectValidAt(&extruded, .global);
+        for (MG_ANGLES) |angle| {
+            var k: usize = 0;
+            while (k < OFF_AXIS_FRAMES) : (k += MG_FRAME_STEP) {
+                errdefer std.debug.print("angle {d}, frame {d}\n", .{ angle, k });
+                const frame = offAxisFrame(k);
+                var moved = try transform.transform(talloc.allocator(), &profile, &frame.map, .{}, &diag);
+                defer moved.deinit();
+                const along = vec.scale(frame.map.vector(vec.Y3), if (frame.mirrored == (x > 0)) -1 else 1);
+                var solid = try sweep.revolve(talloc.allocator(), &moved, frame.map.point(vec.ZERO3), along, angle, .{}, &diag);
+                defer solid.deinit();
+                try test_helpers.expectValidAt(&solid, .global);
+                try expectVerticesOnCurves(&solid);
+            }
+        }
+    }
+}
+
+/// Every vertex of `body` on its edges' curves to well within the zone.
+fn expectVerticesOnCurves(body: *const Body) !void {
+    for (body.edges.items) |e| {
+        if (e.flags.tombstone or e.flags.degenerate) continue;
+        const curve = body.geometry.curve(e.curve);
+        try testing.expect(vec.distance(curve.eval(e.t0), body.point(e.start)) <= tol.zone / 100);
+        try testing.expect(vec.distance(curve.eval(e.t1), body.point(e.end)) <= tol.zone / 100);
+    }
+}
+
+test "outlines: a hole 1.2 zones across is refused too short an edge, by the length of its circle's halves (its whole turn is long enough)" {
+    const Code = @import("../diagnostics.zig").Code;
+    for ([_]f64{ 0, 0.4 }) |at| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        const rim = circleHalves(.{ 0, 0 }, 1, 0, true);
+        const hole = circleHalves(.{ 0.2, 0.1 }, WHOLE_SMALL_HOLE, at, false);
+        if (primitives.outlines(testing.allocator, tol, &.{ &rim, &hole }, &diag)) |made| {
+            var body = made;
+            body.deinit();
+            return error.TestMadeSmallHole;
+        } else |e| try testing.expectEqual(error.Degenerate, e);
+        try testing.expectEqual(Code.edge_too_short, diag.first().?.code);
+    }
+}
+
+test "revolve: a ball's pole is a feature, though seams end at it: turned fully under a block's floor it is near it, at every frame (the review of find mz)" {
+    talloc.begin();
+    defer talloc.end();
+    // Every edge at a pole is a seam but the degenerate one, the pole itself: a vertex where
+    // seams alone meet decides nothing, and this is none
+    const overlap = @import("../query/overlap.zig");
+    const Outline = primitives.OutlineEdge;
+    for (POLE_GAPS) |gap| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("gap {e}: {f}\n", .{ gap, diag });
+        const ball = [_]Outline{ .{ .a = .{ 0, -1 }, .b = .{ 0, 1 }, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true } }, .{ .a = .{ 0, 1 }, .b = .{ 0, -1 } } };
+        const floor = 1 + gap;
+        const block = [_]Outline{ .{ .a = .{ 0, floor }, .b = .{ 1, floor } }, .{ .a = .{ 1, floor }, .b = .{ 1, 2 } }, .{ .a = .{ 1, 2 }, .b = .{ 0, 2 } }, .{ .a = .{ 0, 2 }, .b = .{ 0, floor } } };
+        var profile = try primitives.outlines(talloc.allocator(), tol, &.{ &ball, &block }, &diag);
+        defer profile.deinit();
+        var k: usize = 0;
+        while (k < OFF_AXIS_FRAMES) : (k += MG_FRAME_STEP) {
+            errdefer std.debug.print("frame {d}\n", .{k});
+            var solid = try revolvedInFrame(&profile, k, 2 * std.math.pi, &diag);
+            defer solid.deinit();
+            diag.clear();
+            try overlap.check(talloc.allocator(), &solid, .{}, &diag);
+            try testing.expectEqual(@as(usize, 1), warned(&diag, .features_near));
+        }
+    }
+}
+
+test "extrude: a ring's two circles swept askew are two surfaces, one for each circle's arcs, its volume the ring's (the review of find mz: a sweep's record is its generator's too)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    errdefer std.debug.print("{f}\n", .{diag});
+    var profile = try primitives.outlines(testing.allocator, tol, &.{ &circleHalves(.{ 0, 0 }, 1, 0, true), &circleHalves(.{ 0, 0 }, 0.5, 0, false) }, &diag);
+    defer profile.deinit();
+    var ring = try sweep.extrude(testing.allocator, &profile, .{ 1, 0, 1 }, .{}, &diag);
+    defer ring.deinit();
+    try test_helpers.expectValidAt(&ring, .global);
+    try testing.expectEqual(@as(usize, 2), ring.geometry.extrusions.items.len);
+    try testing.expectEqual(@as(usize, 4), seamCount(&ring));
+    try testing.expectApproxEqRel(0.75 * std.math.pi, (try mass.mass(&ring, .{}, &diag)).volume, 1e-9);
 }

@@ -97,7 +97,6 @@ pub const Generator = struct { curve: geometry.CurveRef, t0: f64, t1: f64, forwa
 
 const HALF_PI = std.math.pi / 2.0;
 pub const DEGENERATE: types.EdgeFlags = .{ .degenerate = true };
-pub const SEAM: types.EdgeFlags = .{ .seam = true };
 
 /// Where a body is built (the sweeps build with it too): the body, its interner, and the
 /// diagnostics.
@@ -166,6 +165,19 @@ pub const Builder = struct {
         self.decided_lines = table;
     }
 
+    /// The lines of `pieces`, edges that decide nothing (a seam's upright), each its own
+    /// record, after `decideLines`: none asked against another, nor any against it, as a
+    /// seam's point is (`seamVertex`).
+    pub fn seamLines(self: *Builder, pieces: []const intern_set.Piece) Error!void {
+        const table = &self.decided_lines.?;
+        for (pieces) |piece| {
+            const entry = try table.getOrPut(self.allocator, endsKey(piece[0], piece[1]));
+            if (entry.found_existing) continue;
+            errdefer table.removeByPtr(entry.key_ptr);
+            self.interner.lineSet(self.body.allocator, &self.body.geometry, &.{piece}, entry.value_ptr[0..1]) catch |e| return self.fail(e);
+        }
+    }
+
     /// Every plane the construction will ask for with its corners (`facingPlane`), decided
     /// as one set (`Interner.planeSet`), as `decideLines`. A plane asked with no corners
     /// (one of exact geometry) is asked one at a time still. Once.
@@ -201,6 +213,8 @@ pub const Builder = struct {
         return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             error.TooMany => self.diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "entities" }),
+            // The builder's fault, never an input's
+            error.UsesDisagree => self.diag.fail(error.NotValid, .{ .code = .list_corrupt, .label = "an edge its two faces give different flags" }),
             error.OutOfRange => self.diag.fail(error.InvalidInput, .{ .code = .too_large_for_tolerance, .label = "a coordinate" }),
             error.NotManifold => self.diag.fail(error.NotValid, .{ .code = .edge_coedge_count, .label = "an edge" }),
             error.AtTolerance => self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "a point, curve or surface the zone from a kept one to within rounding: the same record or not, either could be computed", .measured = self.interner.refused.?.measured, .threshold = self.interner.refused.?.limit }),
@@ -438,20 +452,19 @@ pub fn cylinder(allocator: std.mem.Allocator, tol: Tolerance, r: f64, height: f6
     const pc_seam0 = g.addLine2(allocator, .{ .o = .{ 0, 0 }, .d = .{ 0, 1 } }) catch |e| return b.fail(e);
     const pc_seam_pi = g.addLine2(allocator, .{ .o = .{ PI, 0 }, .d = .{ 0, 1 } }) catch |e| return b.fail(e);
     const pc_seam_2pi = g.addLine2(allocator, .{ .o = .{ TWO_PI, 0 }, .d = .{ 0, 1 } }) catch |e| return b.fail(e);
-    const seam_flags: types.EdgeFlags = .{ .seam = true };
     // Face A: u in [0, π]; counter-clockwise in UV (the normal is outward)
     const a_edges = [4]sew.EdgeSpec{
         .{ .start = v0, .end = v1, .curve = bottom_circle, .t0 = 0, .t1 = PI, .pcurve = pc_bottom },
-        .{ .start = v1, .end = v3, .curve = seam1, .t0 = 0, .t1 = height, .pcurve = pc_seam_pi, .flags = seam_flags, .regularity = .g1 },
+        .{ .start = v1, .end = v3, .curve = seam1, .t0 = 0, .t1 = height, .pcurve = pc_seam_pi },
         .{ .start = v3, .end = v2, .curve = top_circle, .t0 = 0, .t1 = PI, .forward = false, .pcurve = pc_top },
-        .{ .start = v2, .end = v0, .curve = seam0, .t0 = 0, .t1 = height, .forward = false, .pcurve = pc_seam0, .flags = seam_flags, .regularity = .g1 },
+        .{ .start = v2, .end = v0, .curve = seam0, .t0 = 0, .t1 = height, .forward = false, .pcurve = pc_seam0 },
     };
     // Face B: u in [π, 2π]
     const b_edges = [4]sew.EdgeSpec{
         .{ .start = v1, .end = v0, .curve = bottom_circle, .t0 = PI, .t1 = TWO_PI, .pcurve = pc_bottom },
-        .{ .start = v0, .end = v2, .curve = seam0, .t0 = 0, .t1 = height, .pcurve = pc_seam_2pi, .flags = seam_flags, .regularity = .g1 },
+        .{ .start = v0, .end = v2, .curve = seam0, .t0 = 0, .t1 = height, .pcurve = pc_seam_2pi },
         .{ .start = v2, .end = v3, .curve = top_circle, .t0 = PI, .t1 = TWO_PI, .forward = false, .pcurve = pc_top },
-        .{ .start = v3, .end = v1, .curve = seam1, .t0 = 0, .t1 = height, .forward = false, .pcurve = pc_seam_pi, .flags = seam_flags, .regularity = .g1 },
+        .{ .start = v3, .end = v1, .curve = seam1, .t0 = 0, .t1 = height, .forward = false, .pcurve = pc_seam_pi },
     };
     // The bottom cap, normal −z: clockwise seen from above, so the arcs run backwards
     const bottom_edges = [2]sew.EdgeSpec{
@@ -502,16 +515,16 @@ pub fn sphere(allocator: std.mem.Allocator, tol: Tolerance, r: f64, diag: *Diagn
     // the north pole backwards, down the seam at u = 0
     const a_edges = [4]sew.EdgeSpec{
         .{ .start = south, .end = south, .curve = pole_s, .t0 = 0, .t1 = PI, .pcurve = pc_south, .flags = DEGENERATE },
-        .{ .start = south, .end = north, .curve = meridian, .t0 = HALF_PI, .t1 = 3.0 * HALF_PI, .forward = false, .pcurve = pc_mpi, .flags = SEAM, .regularity = .g1 },
+        .{ .start = south, .end = north, .curve = meridian, .t0 = HALF_PI, .t1 = 3.0 * HALF_PI, .forward = false, .pcurve = pc_mpi },
         .{ .start = north, .end = north, .curve = pole_n, .t0 = 0, .t1 = PI, .forward = false, .pcurve = pc_north, .flags = DEGENERATE },
-        .{ .start = north, .end = south, .curve = meridian, .t0 = -HALF_PI, .t1 = HALF_PI, .forward = false, .pcurve = pc_m0, .flags = SEAM, .regularity = .g1 },
+        .{ .start = north, .end = south, .curve = meridian, .t0 = -HALF_PI, .t1 = HALF_PI, .forward = false, .pcurve = pc_m0 },
     };
     // Face B: u in [π, 2π]
     const b_edges = [4]sew.EdgeSpec{
         .{ .start = south, .end = south, .curve = pole_s, .t0 = PI, .t1 = TWO_PI, .pcurve = pc_south, .flags = DEGENERATE },
-        .{ .start = south, .end = north, .curve = meridian, .t0 = -HALF_PI, .t1 = HALF_PI, .pcurve = pc_m2pi, .flags = SEAM, .regularity = .g1 },
+        .{ .start = south, .end = north, .curve = meridian, .t0 = -HALF_PI, .t1 = HALF_PI, .pcurve = pc_m2pi },
         .{ .start = north, .end = north, .curve = pole_n, .t0 = PI, .t1 = TWO_PI, .forward = false, .pcurve = pc_north, .flags = DEGENERATE },
-        .{ .start = north, .end = south, .curve = meridian, .t0 = HALF_PI, .t1 = 3.0 * HALF_PI, .pcurve = pc_mpi, .flags = SEAM, .regularity = .g1 },
+        .{ .start = north, .end = south, .curve = meridian, .t0 = HALF_PI, .t1 = 3.0 * HALF_PI, .pcurve = pc_mpi },
     };
     const specs = [2]sew.FaceSpec{
         .{ .surface = surface, .loops = &.{.{ .edges = &a_edges }}, .uv_box = .{ .min = .{ 0, -HALF_PI }, .max = .{ PI, HALF_PI } } },
@@ -562,16 +575,16 @@ pub fn cone(allocator: std.mem.Allocator, tol: Tolerance, r1: f64, r2: f64, heig
     // Face A: u in [0, π], counter-clockwise in UV
     const a_edges = [4]sew.EdgeSpec{
         .{ .start = bottom_0, .end = bottom_pi, .curve = bottom_curve, .t0 = 0, .t1 = PI, .pcurve = pc_bottom, .flags = bottom_flags },
-        .{ .start = bottom_pi, .end = top_pi, .curve = gen_pi.curve, .t0 = gen_pi.t0, .t1 = gen_pi.t1, .forward = gen_pi.forward, .pcurve = gen_pi.pcurve, .flags = SEAM, .regularity = .g1 },
+        .{ .start = bottom_pi, .end = top_pi, .curve = gen_pi.curve, .t0 = gen_pi.t0, .t1 = gen_pi.t1, .forward = gen_pi.forward, .pcurve = gen_pi.pcurve },
         .{ .start = top_pi, .end = top_0, .curve = top_curve, .t0 = 0, .t1 = PI, .forward = false, .pcurve = pc_top, .flags = top_flags },
-        .{ .start = top_0, .end = bottom_0, .curve = gen_0.curve, .t0 = gen_0.t0, .t1 = gen_0.t1, .forward = !gen_0.forward, .pcurve = gen_0.pcurve, .flags = SEAM, .regularity = .g1 },
+        .{ .start = top_0, .end = bottom_0, .curve = gen_0.curve, .t0 = gen_0.t0, .t1 = gen_0.t1, .forward = !gen_0.forward, .pcurve = gen_0.pcurve },
     };
     // Face B: u in [π, 2π]
     const b_edges = [4]sew.EdgeSpec{
         .{ .start = bottom_pi, .end = bottom_0, .curve = bottom_curve, .t0 = PI, .t1 = TWO_PI, .pcurve = pc_bottom, .flags = bottom_flags },
-        .{ .start = bottom_0, .end = top_0, .curve = gen_2pi.curve, .t0 = gen_2pi.t0, .t1 = gen_2pi.t1, .forward = gen_2pi.forward, .pcurve = gen_2pi.pcurve, .flags = SEAM, .regularity = .g1 },
+        .{ .start = bottom_0, .end = top_0, .curve = gen_2pi.curve, .t0 = gen_2pi.t0, .t1 = gen_2pi.t1, .forward = gen_2pi.forward, .pcurve = gen_2pi.pcurve },
         .{ .start = top_0, .end = top_pi, .curve = top_curve, .t0 = PI, .t1 = TWO_PI, .forward = false, .pcurve = pc_top, .flags = top_flags },
-        .{ .start = top_pi, .end = bottom_pi, .curve = gen_pi.curve, .t0 = gen_pi.t0, .t1 = gen_pi.t1, .forward = !gen_pi.forward, .pcurve = gen_pi.pcurve, .flags = SEAM, .regularity = .g1 },
+        .{ .start = top_pi, .end = bottom_pi, .curve = gen_pi.curve, .t0 = gen_pi.t0, .t1 = gen_pi.t1, .forward = !gen_pi.forward, .pcurve = gen_pi.pcurve },
     };
     // The caps, as the cylinder's: the bottom clockwise seen from above, the top counter-
     // clockwise

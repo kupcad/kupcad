@@ -2,8 +2,10 @@
 //! kept point within `zone` through a hashed grid, and lines, circles, planes, cylinders,
 //! cones, spheres and tori to the first kept record that is the same geometry
 //! (geometry/canonical.zig), each kind through a grid over its key point. "These two
-//! faces lie on the same surface" is then an index compare. Ellipses, NURBS and the swept
-//! kinds are added as they come: they are made once each, by construction.
+//! faces lie on the same surface" is then an index compare. The swept kinds are one record
+//! for one generator record and one direction or axis, bit for bit (a circle's arcs swept
+//! askew; a curve's spans about an axis). Ellipses and NURBS are added as they come: they
+//! are made once each, by construction.
 //!
 //! Every lookup visits a fixed set of cells and takes the least index, so the result is
 //! the same whatever the hash map does; the post-condition "no two kept points within
@@ -85,6 +87,10 @@ const KeyGrid = struct {
     }
 };
 
+/// What a swept surface is made of: its generator's record, and the direction it is swept
+/// along (`b` then zero) or the axis it is turned about, its origin and direction.
+const SweptKey = struct { turned: bool, curve: u32, a: [3]u64, b: [3]u64 };
+
 pub const Interner = struct {
     tol: Tolerance,
     points: grid.PointWelder,
@@ -95,9 +101,12 @@ pub const Interner = struct {
     cones: KeyGrid,
     spheres: KeyGrid,
     tori: KeyGrid,
+    swept: std.AutoHashMapUnmanaged(SweptKey, SurfaceRef) = .empty,
     scratch: std.ArrayList(u32) = .empty,
     /// The points no other is welded onto or refused against (`seam`), by index.
     seams: std.ArrayList(u32) = .empty,
+    /// The circles seams' points are turned along, as `seams` (`seamCircle`).
+    seam_circles: std.ArrayList(u32) = .empty,
     /// The point the lines', planes' and axes' keys are taken from (`canonical.lineKey`):
     /// the first point given, so it moves with the model and the keys are the model's size
     /// from it, whatever its distance from the origin.
@@ -130,8 +139,10 @@ pub const Interner = struct {
     pub fn deinit(self: *Interner, allocator: std.mem.Allocator) void {
         self.points.deinit(allocator);
         inline for (.{ "lines", "circles", "planes", "cylinders", "cones", "spheres", "tori" }) |name| @field(self, name).deinit(allocator);
+        self.swept.deinit(allocator);
         self.scratch.deinit(allocator);
         self.seams.deinit(allocator);
+        self.seam_circles.deinit(allocator);
         self.* = undefined;
     }
 
@@ -167,20 +178,24 @@ pub const Interner = struct {
         return null;
     }
 
+    /// The lookup's candidates without those of `own`, records of seams.
+    fn leaveOut(self: *Interner, own: []const u32) void {
+        if (own.len == 0) return;
+        var kept: usize = 0;
+        for (self.scratch.items) |i| {
+            if (std.mem.indexOfScalar(u32, own, i) != null) continue;
+            self.scratch.items[kept] = i;
+            kept += 1;
+        }
+        self.scratch.shrinkRetainingCapacity(kept);
+    }
+
     /// The index of `p` in the arena: the first kept point within `zone`, else `p` added.
     pub fn point(self: *Interner, allocator: std.mem.Allocator, g: *Geometry, p: Vec3) Error!PointIndex {
         _ = self.keyOrigin(p);
         try self.points.near(allocator, g.points.items, p, try self.reach(&.{p}, 0), &self.scratch);
         // A seam is no point another is the same as (`seam`)
-        if (self.seams.items.len > 0) {
-            var kept: usize = 0;
-            for (self.scratch.items) |i| {
-                if (std.mem.indexOfScalar(u32, self.seams.items, i) != null) continue;
-                self.scratch.items[kept] = i;
-                kept += 1;
-            }
-            self.scratch.shrinkRetainingCapacity(kept);
-        }
+        self.leaveOut(self.seams.items);
         const Points = struct {
             kept: []const Vec3,
             p: Vec3,
@@ -299,10 +314,23 @@ pub const Interner = struct {
     /// about a centre 6e6 out passed, its points computed at 1.2e7 (find lh).
     pub fn circle(self: *Interner, allocator: std.mem.Allocator, g: *Geometry, item: curves.Circle) Error!CurveRef {
         try self.circles.candidates(allocator, item.c, try self.reach(&.{item.c}, item.coordinateReach()), &self.scratch);
+        self.leaveOut(self.seam_circles.items);
         if (try self.first(Records(curves.Circle, canonical.sameCircle){ .kept = g.circles.items, .item = item, .tol = self.tol })) |i| return CurveRef.of(.circle, i);
         const ref = try g.addCircle(allocator, item);
         errdefer _ = g.circles.pop();
         try self.circles.add(allocator, item.c);
+        return ref;
+    }
+
+    /// The circle `item` a seam's point sweeps, added as it is, no kept circle taken for it
+    /// and none asked later taken for it, as the point (`seam`).
+    pub fn seamCircle(self: *Interner, allocator: std.mem.Allocator, g: *Geometry, item: curves.Circle) Error!CurveRef {
+        _ = try self.reach(&.{item.c}, item.coordinateReach());
+        try self.seam_circles.ensureUnusedCapacity(allocator, 1);
+        const ref = try g.addCircle(allocator, item);
+        errdefer _ = g.circles.pop();
+        try self.circles.add(allocator, item.c);
+        self.seam_circles.appendAssumeCapacity(ref.index);
         return ref;
     }
 
@@ -370,6 +398,25 @@ pub const Interner = struct {
         errdefer _ = g.tori.pop();
         try self.tori.add(allocator, item.frame.origin);
         return ref;
+    }
+
+    /// The extrusion of the arena's curve `generator` along unit `d`.
+    pub fn extrusion(self: *Interner, allocator: std.mem.Allocator, g: *Geometry, generator: CurveRef, d: Vec3) Error!SurfaceRef {
+        const entry = try self.swept.getOrPut(allocator, .{ .turned = false, .curve = @bitCast(generator), .a = @bitCast(d), .b = @splat(0) });
+        if (entry.found_existing) return entry.value_ptr.*;
+        errdefer self.swept.removeByPtr(entry.key_ptr);
+        entry.value_ptr.* = try g.addExtrusion(allocator, generator, d);
+        return entry.value_ptr.*;
+    }
+
+    /// The revolution of the arena's curve `generator` about the axis through `origin`
+    /// along unit `axis`.
+    pub fn revolution(self: *Interner, allocator: std.mem.Allocator, g: *Geometry, generator: CurveRef, origin: Vec3, axis: Vec3) Error!SurfaceRef {
+        const entry = try self.swept.getOrPut(allocator, .{ .turned = true, .curve = @bitCast(generator), .a = @bitCast(origin), .b = @bitCast(axis) });
+        if (entry.found_existing) return entry.value_ptr.*;
+        errdefer self.swept.removeByPtr(entry.key_ptr);
+        entry.value_ptr.* = try g.addRevolution(allocator, generator, origin, axis);
+        return entry.value_ptr.*;
     }
 };
 

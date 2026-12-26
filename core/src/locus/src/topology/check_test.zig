@@ -124,6 +124,9 @@ pub const MALFORMED = [_]Malformed{
     .{ .name = "too_large_far_out", .what = "the tetrahedron moved a thousand kilometres out at a zone of 1e-5", .breaks = tooLargeFarOut, .level = .geometric, .rule = .too_large_for_tolerance },
     .{ .name = "gap_too_large", .what = "a vertex's gap a hundred times the zone", .breaks = gapTooLarge, .level = .geometric, .rule = .gap_too_large },
     .{ .name = "gap_order", .what = "an edge's gap half the zone, its start vertex's as large and its end vertex's none", .breaks = gapOrder, .level = .geometric, .rule = .gap_order },
+    .{ .name = "seam_not_flagged", .what = "a cylinder's seam edge not flagged one", .base = .cylinder, .breaks = seamNotFlagged, .level = .geometric, .rule = .seam_flag },
+    .{ .name = "crease_flagged_seam", .what = "an edge between two planes flagged a seam: the length rule and the nearest features would leave it out", .breaks = creaseFlaggedSeam, .level = .geometric, .rule = .seam_flag },
+    .{ .name = "seam_a_crease", .what = "a cylinder's seam edge flagged one, but a crease", .base = .cylinder, .breaks = seamACrease, .level = .geometric, .rule = .seam_flag },
     .{ .name = "edge_off_surface", .what = "a face's plane moved a hundredth off its edges", .breaks = edgeOffSurface, .level = .geometric, .rule = .edge_off_surface },
     .{ .name = "pcurve_off_edge", .what = "a cylinder's bottom circle's pcurve moved a tenth up its side", .base = .cylinder, .breaks = pcurveOffEdge, .level = .geometric, .rule = .pcurve_off_edge },
     .{ .name = "loop_winding", .what = "a face flipped alone: its loop runs the wrong way for its sense", .breaks = loopWinding, .level = .geometric, .rule = .loop_winding },
@@ -476,6 +479,26 @@ fn gapOrder(b: *Body) !void {
     const e = b.edge(types.EdgeIndex.of(0));
     e.gap = tol.zone / 2;
     b.vertex(e.start).gap = tol.zone / 2;
+}
+
+fn firstSeam(b: *Body) *types.Edge {
+    return for (b.edges.items) |*e| {
+        if (e.flags.seam) break e;
+    } else unreachable;
+}
+
+fn seamNotFlagged(b: *Body) !void {
+    firstSeam(b).flags.seam = false;
+}
+
+fn creaseFlaggedSeam(b: *Body) !void {
+    const e = b.edge(types.EdgeIndex.of(0));
+    e.flags.seam = true;
+    e.regularity = .g1;
+}
+
+fn seamACrease(b: *Body) !void {
+    firstSeam(b).regularity = .c0;
 }
 
 fn edgeOffSurface(b: *Body) !void {
