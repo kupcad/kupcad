@@ -118,8 +118,10 @@ fn rules(allocator: std.mem.Allocator, body: *const Body, index: *const index_mo
     {
         var faces: FacesAsked = .{ .allocator = allocator, .body = body, .reach = 2 * tol.xsect };
         defer faces.deinit();
-        const rule: CurvedOnFace = .{ .body = body, .tol = tol, .diag = diag };
+        var refusals: diagnostics.Refusals = .{};
+        const rule: CurvedOnFace = .{ .body = body, .tol = tol, .diag = diag, .refusals = &refusals };
         try curvedBetweenCorners(allocator, body, index, &smooth, &faces, tol, &rule, diag);
+        try refusals.settle(diag);
     }
     try facePairs(allocator, body, index, &solids, &smooth, near, tol, options, diag);
     var asked: FacesAsked = .{ .allocator = allocator, .body = body, .reach = 2 * tol.xsect };
@@ -732,13 +734,19 @@ const CurvedNear = struct {
 /// own): find is, a lens of an arc and a line 1.85e-5 across extruded, its cap read in its
 /// flat side's plane with the arc's circle flattened into the side's plane as it stood,
 /// whose reading of the two faces' overlap then differed by their order with the circle's
-/// seam inside the lens.
+/// seam inside the lens. Every pair is asked and its refusal gathered, as `facePairs` does.
 const CurvedOnFace = struct {
     body: *const Body,
     tol: Tolerance,
     diag: *Diagnostics,
+    refusals: *diagnostics.Refusals,
 
     fn visit(self: *const CurvedOnFace, pair: CurvedPair) Error!void {
+        const mark = diagnostics.Refusals.mark(self.diag);
+        self.ask(pair) catch |err| try self.refusals.caught(self.diag, mark, err);
+    }
+
+    fn ask(self: *const CurvedOnFace, pair: CurvedPair) Error!void {
         const b = self.body;
         const gap = incidence.edgeGap(b.vertex(pair.span.start).gap, b.vertex(pair.span.end).gap);
         // The verdict `crossings` lies the curve in the plane by, one decision for both
@@ -774,7 +782,10 @@ const CurvedOnFace = struct {
 /// anywhere along its edge: the arcs across them are asked themselves, whole (`arc`). A corner
 /// of the planar face itself is on its boundary, known from
 /// the face's corners without a walk of its edges (`FacesAsked.hasCorner`): a plate's every
-/// slot has corners on its top.
+/// slot has corners on its top. Every corner and arc is asked and the refusals gathered as
+/// `facePairs` gathers its pairs', the first by `Code.outranks` reported: a cavity 1.5 zones
+/// under the roof and the tolerance over the floor was `pinched` or `at_tolerance` by which the
+/// body's numbering asked first, a mirror's outcome not the body's (my's review).
 const CornersOnFaces = struct {
     allocator: std.mem.Allocator,
     body: *const Body,
@@ -787,6 +798,7 @@ const CornersOnFaces = struct {
     /// The faces about the corner or arc asked, as the index holds them.
     near: std.ArrayList(u32) = .empty,
     failed: bool = false,
+    refusals: diagnostics.Refusals = .{},
 
     /// A corner or an arc of a curved face, as a refusal and a planar face's corners know it.
     const Asked = struct { shell: types.ShellIndex, gap: f64, ends: [2]types.VertexIndex, entity: diagnostics.EntityRef, label: []const u8 };
@@ -820,6 +832,7 @@ const CornersOnFaces = struct {
             if (e.flags.tombstone or e.flags.degenerate or e.flags.seam or e.coedge == .none or e.curve.kind != .circle) continue;
             try self.arc(smooth, @intCast(i));
         }
+        return self.refusals.settle(self.diag);
     }
 
     /// Asks corner `v` of a curved face of `shell` against the planar faces about it.
@@ -830,7 +843,7 @@ const CornersOnFaces = struct {
         for (self.near.items) |item| {
             const f = self.index.faces[item];
             const plane = self.planeOf(asked, f) orelse continue;
-            try self.ask(asked, f, plane, p, false);
+            try self.gather(asked, f, plane, p, false);
         }
     }
 
@@ -874,11 +887,11 @@ const CornersOnFaces = struct {
                 var places: std.ArrayList(Vec3) = .empty;
                 defer places.deinit(self.allocator);
                 try pieceMiddles(self.allocator, b, f, plane, run, closed, self.decide.tol.xsect, &places, self.diag);
-                for (places.items) |p| try self.ask(asked, f, plane, p, false);
+                for (places.items) |p| try self.gather(asked, f, plane, p, false);
             }
             if (level != .same) {
                 const places = try arcPlaces(run, closed, plane, self.diag);
-                for (places.slice()) |p| try self.ask(asked, f, plane, p, through);
+                for (places.slice()) |p| try self.gather(asked, f, plane, p, through);
             }
         }
     }
@@ -898,8 +911,13 @@ const CornersOnFaces = struct {
         return planar_faces.planeOf(frame);
     }
 
-    /// `p` of what is asked against face `f` in `plane`: `through`, the arc passes from one side of
-    /// the face to the other there.
+    /// `p` of what is asked against face `f` in `plane`, its refusal gathered: `through`, the arc
+    /// passes from one side of the face to the other there.
+    fn gather(self: *CornersOnFaces, asked: Asked, f: types.FaceIndex, plane: curve_surface.Plane, p: Vec3, through: bool) Error!void {
+        const mark = diagnostics.Refusals.mark(self.diag);
+        self.ask(asked, f, plane, p, through) catch |err| try self.refusals.caught(self.diag, mark, err);
+    }
+
     fn ask(self: *CornersOnFaces, asked: Asked, f: types.FaceIndex, plane: curve_surface.Plane, p: Vec3, through: bool) Error!void {
         const b = self.body;
         const verdict = self.decide.onPlane(plane.height(p), asked.gap);
