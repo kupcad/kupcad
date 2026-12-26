@@ -3927,7 +3927,12 @@ them from its end down, so an edge's two coedges walk one polygon and a slit, a 
 an edge there and back where two solids touch along a line, bounds no area but its sum's
 rounding: each coedge stepping from its own start, a slit 3.7e5 out read as a hole of 7e-15
 wound backwards, find fr, 2026-11-29); no two vertices within `zone` of each
-other; UV boxes inside the surface domain without wrap; gaps ordered vertex ≥ edge ≥ face.
+other; UV boxes inside the surface domain without wrap; every pcurve inside its face's UV
+box and joining the one before it (OpenGeometry's rules, below; of level 2 until find nd,
+2026-12-26: a leaning disc whose side's pcurves ran a turn past their box was made and
+measured 4.18879 for 3.14159, and level 1 is what a made solid is held to; asked last, of a
+body the level's other rules find nothing in but sizes, so what they name comes first); gaps
+ordered vertex ≥ edge ≥ face.
 *Global* (slow, level 2): faces of a shell do not intersect except along shared edges
 (the intersector run over face pairs; for a sheet, since 2026-11-12, `sketch/overlap.zig`:
 the sheet overlaid with itself winds once about every region of it, and makes no point
@@ -4034,10 +4039,11 @@ samples a coedge, which answered for all once: a half circle is half an octagon,
 round hole 0.3 inside a disc's rim between two samples was outside its outer loop,
 `hole_outside_outer`; the audit of 2026-11-22); the point at infinity is
 outside every outer shell; void shells inside the outer shell and not inside each other; singular vertices of a solid (its faces about a
-vertex not one fan, a solid touching itself at a point) as warnings; and OpenGeometry's two pcurve rules
+vertex not one fan, a solid touching itself at a point) as warnings; and the pcurves' lift at
+their ends too. OpenGeometry's two pcurve rules
 (research/opengeometry.md §6, 2026-11-11): every coedge's pcurve, at nine parameters from
-the edge's start to its end, lifts onto the edge's curve within `approx` and lies in its
-face's UV box within the zone over the surface's metric there (`pcurve_outside_box`; no
+the edge's start to its end, lifts onto the edge's curve within `approx` (level 2; level 1
+asks it at seven between the ends) and, at level 1, lies in its face's UV box within the zone over the surface's metric there (`pcurve_outside_box`; no
 slack limit where the metric vanishes, at a pole), and consecutive coedges of a loop join
 in UV within that slack, a period apart counting as joined (`pcurves_disjoint`). The first
 run of these rules over the primitives and a revolved stadium found `revolve` giving a

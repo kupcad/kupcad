@@ -32,7 +32,9 @@ const Tolerance = tolerance.Tolerance;
 const END_SLACK: f64 = 1e-9;
 const TWO_PI = geometry.TWO_PI;
 /// How far past its vertex a circle edge's end may lie, in zones: one its seam's snap to a
-/// vertex, one its circle's, the interner's for the edge's own.
+/// vertex, one its circle's, the interner's for the edge's own. What else moves a vertex, a
+/// sweep putting it on the axis, moves the tighter arc's points with it, so none of them lies
+/// farther before the flatter arc's end.
 const ARC_END_PAST: f64 = 2;
 /// How often a circle's grid may be doubled: 2^8 times the resolution's count at most.
 pub const MAX_DOUBLINGS: u8 = 8;

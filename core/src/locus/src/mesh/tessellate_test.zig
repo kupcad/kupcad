@@ -142,8 +142,25 @@ const POLE_TIGHT_R: f64 = 300;
 const POLE_SPANS = [_]f64{ 0.4, 2.5 };
 const POLE_OFFS = [_][2]f64{ .{ -0.49, 0.49 }, .{ 0.49, -0.49 }, .{ -0.3, 0.3 }, .{ 0, 0 } };
 const POLE_BESIDE = [_]f64{ -1.8, -1.4, -1.2, -1.02, 1.02, 1.2, 1.4, 1.8 };
-const POLE_ANGLES = [_]f64{ PI, -3.3 };
+const POLE_ANGLES = [_]f64{ PI, 3.3 };
 const POLE_SEGMENTS = 8;
+/// The crescent of the test of an arc's end as far past its vertex as it may lie, in zones
+/// but for `PAST_R` and `PAST_SPAN`: as above, of radii `PAST_R` and `PAST_TIGHT_R` and
+/// `PAST_SPAN` wide, both its centres `PAST_CENTRES` off the axis. The cusp is drawn
+/// `PAST_BESIDE` from the world's axis, so the flatter arc's end is on its circle's seam,
+/// nearly the zone past the cusp, and the half turn's copy of that arc is taken for the
+/// profile's own circle, its end as much farther: `PAST_LEAST` at least. The copy of the
+/// tighter arc is taken for the circle of a sliver beside the profile, its centre
+/// `PAST_TWIN` off the axis, and ends nearly the zone short of the cusp, so its points,
+/// `PAST_STEP` apart and the zone clear of its end, begin right at the cusp.
+const PAST_R: f64 = 0.03;
+const PAST_TIGHT_R: f64 = 360;
+const PAST_CENTRES: f64 = -0.49;
+const PAST_BESIDE: f64 = 1.48;
+const PAST_TWIN: f64 = 1.45;
+const PAST_STEP: f64 = 0.1;
+const PAST_SPAN: f64 = 0.25;
+const PAST_LEAST: f64 = 1.9;
 
 fn meshOf(body: *const Body, resolution: tolerance.Resolution) !Mesh {
     var diag = Diagnostics.init(talloc.allocator());
@@ -1261,4 +1278,64 @@ test "tessellate: a crescent whose cusp is on the axis is meshed, no point of an
     };
     // All of the turns past a half are made
     try testing.expect(made > POLE_SPANS.len * 2 * POLE_OFFS.len * POLE_BESIDE.len);
+}
+
+test "tessellate: a cusp's point is its vertex's as far as an arc's end may lie past it, nearly twice the zone" {
+    // The flatter arc's end lies past the cusp by the zone twice: on its circle's seam, and
+    // on another record of its circle. A point the tighter arc has between them is the
+    // vertex's; taken as the edge's, it is a whole turn on, and the mesh is refused
+    talloc.begin();
+    defer talloc.end();
+    const Edge = primitives.OutlineEdge;
+    const z = tol.zone;
+    const rho = PAST_TIGHT_R * z;
+    const psi = PAST_BESIDE * z / PAST_R - PI / 2.0;
+    const at = struct {
+        fn at(c: Vec2, r: f64, t: f64, turn: f64) Vec2 {
+            const p: Vec2 = .{ c[0] + r * @cos(t), c[1] + r * @sin(t) };
+            return .{ @cos(turn) * p[0] - @sin(turn) * p[1], @sin(turn) * p[0] + @cos(turn) * p[1] };
+        }
+    }.at;
+    const flat: Vec2 = .{ PAST_CENTRES * z, 0 };
+    const tight: Vec2 = .{ PAST_CENTRES * z, PAST_R - rho };
+    const twin: Vec2 = .{ PAST_TWIN * z, PAST_R - rho };
+    const end = PI / 2.0 - PAST_SPAN;
+    const tip = at(.{ 0, PAST_R }, 0, 0, psi);
+    const a = at(flat, PAST_R, end, psi);
+    const b = at(tight, rho, end, psi);
+    const c = at(twin, rho, -PAST_SPAN, psi);
+    const d = at(twin, rho, 0, psi);
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    errdefer std.debug.print("{f}\n", .{diag});
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{
+        &[_]Edge{ .{ .a = c, .b = d, .arc = .{ .c = at(twin, 0, 0, psi), .r = rho, .ccw = true } }, .{ .a = d, .b = c } },
+        &[_]Edge{
+            .{ .a = tip, .b = a, .arc = .{ .c = at(flat, 0, 0, psi), .r = PAST_R, .ccw = false } },
+            .{ .a = a, .b = b },
+            .{ .a = b, .b = tip, .arc = .{ .c = at(tight, 0, 0, psi), .r = rho, .ccw = true } },
+        },
+    }, &diag);
+    defer sheet.deinit();
+    var profile = try transform.transform(talloc.allocator(), &sheet, &mat.Affine.rotate(vec.Z3, -psi), .{}, &diag);
+    defer profile.deinit();
+    var solid = try sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Y3, PI, .{}, &diag);
+    defer solid.deinit();
+    // How far past the vertex at the cusp an arc's end lies, and short of it
+    var past: f64 = 0;
+    var short: f64 = 0;
+    for (solid.edges.items) |e| {
+        if (e.flags.tombstone or e.flags.degenerate or e.curve.kind != .circle) continue;
+        const circle = solid.geometry.curve(e.curve).circle;
+        for ([_]f64{ e.t0, e.t1 }, [_]@TypeOf(e.start){ e.start, e.end }, [_]f64{ 1, -1 }) |t, v, way| {
+            const into = way * vec.dot(vec.sub(circle.eval(t), solid.point(v)), vec.normalized(circle.sample(t).d1).?) / z;
+            past = @max(past, into);
+            short = @max(short, -into);
+        }
+    }
+    try testing.expect(past > PAST_LEAST and short > PAST_LEAST / 2);
+    const resolution: tolerance.Resolution = .{ .segments = @intFromFloat(2 * PI * PAST_TIGHT_R / PAST_STEP) };
+    var points = try edges.discretize(talloc.allocator(), &solid, resolution, &diag);
+    defer points.deinit(talloc.allocator());
+    try expectPointsInOrder(&solid, points);
 }
