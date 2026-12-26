@@ -450,6 +450,24 @@ const REDRAWN = [_]Arrangement{
         },
     } },
 };
+/// Copies of one rounding a zone or five apart, each piece of them merged to one arc: made as
+/// given, and given to the next step the sheet is one it holds (`overlap.check`).
+const COPIES = [_]Case{
+    .{ .name = "three copies of a rounding", .area = 0.000011, .made = true, .outlines = &.{
+        &.{
+            .{ .a = .{ 0.8187048941385735, 0.08330105065175879 }, .b = .{ 0.8154520872830017, 0.09242691962424737 }, .arc = .{ .c = .{ 0.8110064814497618, 0.08569969005433457 }, .r = 0.008063437784893334, .ccw = true } },
+            .{ .a = .{ 0.8154520872830017, 0.09242691962424737 }, .b = .{ 0.8187048941385735, 0.08330105065175879 } },
+        },
+        &.{
+            .{ .a = .{ 0.8186992998852897, 0.0833211436091801 }, .b = .{ 0.8154728135762399, 0.09241650424528641 }, .arc = .{ .c = .{ 0.8110343465669111, 0.08572204154320125 }, .r = 0.008032174068240165, .ccw = true } },
+            .{ .a = .{ 0.8154728135762399, 0.09241650424528641 }, .b = .{ 0.8186992998852897, 0.0833211436091801 } },
+        },
+        &.{
+            .{ .a = .{ 0.8187078938919915, 0.0833247924064052 }, .b = .{ 0.8154512745896784, 0.09242887745777169 }, .arc = .{ .c = .{ 0.8110220691798896, 0.0857100031900491 }, .r = 0.008047430148039011, .ccw = true } },
+            .{ .a = .{ 0.8154512745896784, 0.09242887745777169 }, .b = .{ 0.8187078938919915, 0.0833247924064052 } },
+        },
+    } },
+};
 /// Sheets whose map comes out with a false winding, in every frame or in half of them: only
 /// the windings' own check says so (`Overlay.consistent`), and every one is refused by it.
 const TOLD_APART = [_]Arrangement{
@@ -834,6 +852,14 @@ test "planar: arcs a lens merge redraws are asked for their crossings as any oth
         try o.run();
         try expectNoCrossing(&o);
     };
+}
+
+test "planar: every piece of copies of one arc merges onto one circle, and the sheet can be given to the next step, in every frame and order" {
+    // Each piece on a circle of its own through its two vertices, their circles were within
+    // the zone of each other and not all of one: the sheet was made, and refused when used
+    talloc.begin();
+    defer talloc.end();
+    try expectAlike(&COPIES);
 }
 
 test "planar: a side's pieces stay apart where the line through its ends would cross an arc ending off its circle at one of them, in every frame and order (find mc)" {

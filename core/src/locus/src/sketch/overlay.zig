@@ -2906,8 +2906,8 @@ pub const Overlay = struct {
             if (end - start == 1 and merged.get(.{ .a = first.a, .b = first.b, .arc = 0 }) == null) continue;
             // The group's edges, the line first where there is one, joined by within the
             // zone of each other into components; each component one edge: the line where
-            // it is within the zone of every other, else the arc of their mean bulge, all
-            // within the zone of it. Within the zone is not transitive: the first arc
+            // it is within the zone of every other, else one arc for them all (`lensKeeper`),
+            // each within the zone of it. Within the zone is not transitive: the first arc
             // absorbing those within the zone of it left what was not, so which absorbed
             // which followed their order (three arcs over one chord, each 0.95 zones from
             // the next: a lens and the region over the middle arc intersected to a face
@@ -2990,8 +2990,10 @@ pub const Overlay = struct {
 
     /// The edge component `k` of a lens group (`group`, its line first when `line_first`)
     /// merges into: the line, where it is within the zone of every other; else the
-    /// component's first edge on the arc of the members' mean bulge (summed in order of
-    /// size), every member within the zone of it, else refused (`NotTransitive`).
+    /// component's first edge on one member's own circle (`keptCircle`), or where none holds
+    /// them all on the arc of their mean bulge through the two vertices (`arcOfBulge`); every
+    /// member's bulge within the zone of the mean one, summed in order of size, else refused
+    /// (`NotTransitive`).
     fn lensKeeper(self: *Overlay, group: []const u32, root: []u32, k: u32, line_first: bool) Error!Keeper {
         const first = self.edges.items[group[k]];
         const pa = self.point(first.a);
@@ -3039,8 +3041,11 @@ pub const Overlay = struct {
         };
         try refused.settle();
         const keeper = group[k];
-        self.edges.items[keeper].arc = arcOfBulge(pa, pb, mean);
-        // Its circle through both vertices
+        self.edges.items[keeper].arc = if (try self.keptCircle(group, root, k)) |arc|
+            (if (bowsPastRounding(mean, arc.r)) arc else null)
+        else
+            arcOfBulge(pa, pb, mean);
+        // From one vertex to the other, by their feet on it
         self.edges.items[keeper].at_a = AT_VERTEX;
         self.edges.items[keeper].at_b = AT_VERTEX;
         return .{ .edge = keeper, .redrawn = true };
@@ -3062,7 +3067,87 @@ pub const Overlay = struct {
         const mid = vec.lerp2(a, b, 0.5);
         // Bowing left, the centre is to the right and the arc runs clockwise about it
         const arc: Arc = .{ .c = vec.addScaled2(mid, left, if (s > 0) s - r else s + r), .r = r, .ccw = s < 0 };
-        return if (@abs(s) <= canonical.roundingAt(r)) null else arc;
+        return if (bowsPastRounding(s, r)) arc else null;
+    }
+
+    /// Whether an arc bowing `s` on a circle of radius `r` bows by more than the circle
+    /// rounds: not, the line is nearer to it than any circle stored for it.
+    fn bowsPastRounding(s: f64, r: f64) bool {
+        return @abs(s) > canonical.roundingAt(r);
+    }
+
+    /// The circle component `k` of a lens group is kept on (`lensKeeper`): its member's
+    /// nearest their mean, centre and radius together, the first by size where two are as
+    /// near to rounding (then by their centres, so which of two of one radius is kept is a
+    /// frame's; either is within the zone of the other). A member's own bits, as the welding
+    /// left them (`weldCircles`): so every piece the same curves part into lies on one
+    /// circle, and the map has no circle the welding did not see. Drawn through its two
+    /// vertices by the mean bulge, each piece of three copies of one rounding had a circle
+    /// of its own, radii 0.4 zones apart, and the sheet was refused by the next step given
+    /// it: circles within the zone of each other, and not all of one (the review of
+    /// 2026-12-26). On the members' mean circle the pieces of one group of copies agreed,
+    /// and those of a chain of them did not: the round joins of an offset, each a zone from
+    /// the next, met in pairs, the pairs' means half as far apart, and 84 offsets of the
+    /// body oracle were refused by the next step.
+    ///
+    /// Null where there is none: a member a line, two turning opposite ways, or the kept
+    /// one farther than the zone, at either vertex, from it or from a member there. Between
+    /// the vertices the members' bulges, judged first (`lensKeeper`), keep them together.
+    fn keptCircle(self: *Overlay, group: []const u32, root: []u32, k: u32) Error!?Arc {
+        const allocator = self.allocator;
+        const first = self.edges.items[group[k]];
+        var circles: std.ArrayList(Arc) = .empty;
+        defer circles.deinit(allocator);
+        for (group, 0..) |y, o| {
+            if (componentOf(root, @intCast(o)) != k) continue;
+            const arc = self.edges.items[y].arc orelse return null;
+            if (circles.items.len > 0 and arc.ccw != circles.items[0].ccw) return null;
+            try circles.append(allocator, arc);
+        }
+        // Summed and asked in one order, whichever piece asks
+        const BySize = struct {
+            fn lessThan(_: void, x: Arc, y: Arc) bool {
+                if (x.r != y.r) return x.r < y.r;
+                if (x.c[0] != y.c[0]) return x.c[0] < y.c[0];
+                return x.c[1] < y.c[1];
+            }
+        };
+        std.mem.sort(Arc, circles.items, {}, BySize.lessThan);
+        var c: Vec2 = .{ 0, 0 };
+        var r: f64 = 0;
+        for (circles.items) |arc| {
+            c = vec.add2(c, arc.c);
+            r += arc.r;
+        }
+        const each = 1 / @as(f64, @floatFromInt(circles.items.len));
+        c = vec.scale2(c, each);
+        r *= each;
+        var kept = circles.items[0];
+        var nearest = std.math.inf(f64);
+        for (circles.items) |arc| {
+            const off = vec.distance2(arc.c, c) + @abs(arc.r - r);
+            if (off >= nearest or canonical.tieToRounding(.fromZone(self.tol.zone), off, nearest)) continue;
+            nearest = off;
+            kept = arc;
+        }
+        // Within the zone of both vertices, and there of every member
+        var holds: canonical.Verdict = .same;
+        for ([2]Vec2{ self.point(first.a), self.point(first.b) }) |p| {
+            const off = vec.distance2(p, kept.c) - kept.r;
+            holds = canonical.both(holds, self.withinAt(off, kept, p));
+            for (circles.items) |arc| holds = canonical.both(holds, self.withinAt(off - (vec.distance2(p, arc.c) - arc.r), arc, p));
+        }
+        return switch (holds) {
+            .same => kept,
+            .apart => null,
+            .at_tolerance => error.AtTolerance,
+        };
+    }
+
+    /// Whether a length `d` measured from `arc`'s circle at `p` is within the zone.
+    fn withinAt(self: *const Overlay, d: f64, arc: Arc, p: Vec2) canonical.Verdict {
+        const size = self.sizeAt(@max(circleReach(arc), magnitude2(p)));
+        return canonical.verdict(&.{canonical.Comparison.distance(@abs(d), self.tol.zone, size)});
     }
 
     /// The first member of `k`'s component: roots point at a smaller member.

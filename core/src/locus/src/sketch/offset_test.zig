@@ -47,6 +47,15 @@ const SEAM_OFFSETS = [2]f64{ 1, 1.5 };
 const SEAM_PLATE: f64 = 40;
 /// How near a twice-offset sheet's area is to its closed form, and to the control's.
 const SEAM_AREA_CLOSE: f64 = 1e-9;
+/// The comb whose joins merge (the review of 2026-12-26, a body oracle's sheet): how many
+/// teeth, each as tall as the slot beside it, their ends' rounding, where the slots end, the
+/// offsets, and how near the area is to the box's about the teeth.
+const COMB_TEETH = 9;
+const COMB_TOOTH: f64 = 1.144e-4;
+const COMB_ROUNDING: f64 = 4e-5;
+const COMB_ROOT: f64 = 0.7;
+const COMB_OFFSETS = [_]f64{ 0.0518, 0.114, 0.197 };
+const COMB_AREA_CLOSE: f64 = 1e-8;
 /// The cusp family (the spandrel's cusps grown with miters, turned and moved out): the
 /// offsets (the find's 2e-5 leaves the spandrel's bands under the sheet's size rules and is
 /// refused; the miter's reach, δ over the tangents' cross, goes by the cross at any δ);
@@ -234,6 +243,9 @@ const NEAREST_GROWTHS = [_]f64{ 2e-5, 3e-5 };
 /// features are under the minimum feature size at its coordinates).
 const NEAREST_SHIFTS = FIND_SHIFTS[0..2];
 const NEAREST_JOINS = [_]offset.Join{ .round, .bevel };
+/// The sheet's area and the length of its loops, by which it grows.
+const NEAREST_AREA: f64 = 14.2046037735;
+const NEAREST_PERIMETER: f64 = 76.8700800622;
 const NEAREST_SEEDS = [_]u64{ 2302457853240212298, 1, 2 };
 
 /// `sheet` offset by `delta` with `join` (a miter's limit 2), ending alike with the sheet
@@ -1341,9 +1353,11 @@ test "offset: a hole's ray passing under an arc's end that stands off its circle
     // refused `edge_too_short` as stored, `hole_outside_outer` reordered. With no nearest
     // every order was refused at the tolerance (`overlay.nearestOf`), in 3 of the 15 frames
     // near the origin. The arc's piece meets the ray no farther than its end
-    // (`overlay.pieceCrossing`, find ln), so the hits have one order, the hole one face, and
-    // every frame is refused for the edge the offset leaves, 1.09e-5 long in the 5
-    // unmirrored frames and 1.19e-5 in the 10 mirrored ones
+    // (`overlay.pieceCrossing`, find ln), so the hits have one order and the hole one face.
+    // Every frame near the origin was then refused for an edge the offset left, 1.09e-5 long
+    // in the 5 unmirrored frames and 1.19e-5 in the 10 mirrored ones, while arcs merged
+    // were redrawn through their own two vertices. They keep one arc's circle now
+    // (`overlay.keptCircle`), and every such frame is made, its area the sheet's grown
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (NEAREST_GROWTHS) |growth| for (NEAREST_JOINS) |join| for (FIND_TURNS) |angle| for (test_moves.PLANE_MIRRORS, 0..) |mirror, side| for (NEAREST_SHIFTS) |shift| {
@@ -1359,7 +1373,10 @@ test "offset: a hole's ray passing under an arc's end that stands off its circle
         const refused: ?Code = if (made == null) oracle.failureSince(&diag, mark) else null;
         for (NEAREST_SEEDS) |seed| try oracle.expectReordered(&.{&sheet}, op, made, refused, seed);
         if (made) |m| try expectSoundSheet(m, &diag);
-        if (growth == 2e-5 and join == .round and shift[0] == 0 and shift[1] == 0) try testing.expectEqual(.edge_too_short, refused.?);
+        if (growth == 2e-5 and join == .round and shift[0] == 0 and shift[1] == 0) {
+            try testing.expectEqual(null, refused);
+            try testing.expectApproxEqAbs(NEAREST_AREA + growth * NEAREST_PERIMETER, try areaOf(made.?), FIND_AREA_CLOSE);
+        }
     };
 }
 
@@ -1429,4 +1446,46 @@ test "offset: a sheet that faces down (mirrored in z, turned over) grows outward
             try testing.expectApproxEqAbs(PI * (half + delta) * (half + delta), try areaOf(&disc_offset), DOWN_AREA_CLOSE);
         };
     }
+}
+
+test "offset: a comb of teeth with rounded ends, its joins' arcs each a zone or a few from the next, grows to a sheet the next step takes" {
+    // The joins of the teeth's ends run within the zone of each other in pairs and merge.
+    // Merged onto the pairs' mean circles, these came half as near each other as the joins,
+    // within the zone and not all of one, and the sheet was refused when used
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const step = 2 * COMB_TOOTH;
+    const tall = COMB_TEETH * step - COMB_TOOTH;
+    var edges: std.ArrayList(primitives.OutlineEdge) = .empty;
+    defer edges.deinit(talloc.allocator());
+    for (0..COMB_TEETH) |k| {
+        const low = step * @as(f64, @floatFromInt(k));
+        const high = low + COMB_TOOTH;
+        const r = COMB_ROUNDING;
+        const root: Vec2 = .{ if (k == 0) 0 else COMB_ROOT, low };
+        const back: Vec2 = .{ if (k + 1 == COMB_TEETH) 0 else COMB_ROOT, high };
+        try edges.appendSlice(talloc.allocator(), &.{
+            .{ .a = root, .b = .{ 1 - r, low } },
+            .{ .a = .{ 1 - r, low }, .b = .{ 1, low + r }, .arc = .{ .c = .{ 1 - r, low + r }, .r = r, .ccw = true } },
+            .{ .a = .{ 1, low + r }, .b = .{ 1, high - r } },
+            .{ .a = .{ 1, high - r }, .b = .{ 1 - r, high }, .arc = .{ .c = .{ 1 - r, high - r }, .r = r, .ccw = true } },
+            .{ .a = .{ 1 - r, high }, .b = back },
+            .{ .a = back, .b = if (k + 1 == COMB_TEETH) .{ 0, 0 } else .{ COMB_ROOT, high + COMB_TOOTH } },
+        });
+    }
+    for (test_moves.AFFINES, 0..) |affine, m| for (COMB_OFFSETS) |delta| {
+        errdefer std.debug.print("move {d}, offset {d}: {f}\n", .{ m, delta, &diag });
+        var comb = try primitives.outlines(talloc.allocator(), tol, &.{edges.items}, &diag);
+        defer comb.deinit();
+        var moved = try transform.transform(talloc.allocator(), &comb, &affine, .{}, &diag);
+        defer moved.deinit();
+        var wide = try offset.offset(talloc.allocator(), &moved, delta, .round, DOWN_MITER, .{}, &diag);
+        defer wide.deinit();
+        try expectSoundSheet(&wide, &diag);
+        // The slots shut: the box about the teeth, two of its corners rounded, grown
+        const around = 2 * (1 + tall) - (4 - PI) * COMB_ROUNDING;
+        try testing.expectApproxEqAbs(tall + around * delta + PI * delta * delta, try areaOf(&wide), COMB_AREA_CLOSE);
+    };
 }

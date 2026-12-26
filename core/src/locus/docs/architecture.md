@@ -1323,9 +1323,17 @@ segment's span or the arc's, or where the exact turns put a crossing. Two edges 
 one pair of vertices are one edge by their bulges over the chord within the zone alike, a
 pair at it to rounding refused where the edges merged hang on it (`withinZone`, by `oneToZone`, the equality a piece is read as its chord by too): by the
 plain comparison a square's top and a disc dipping the zone under it were one edge in
-place and a lens of 6e-8 3e5 out (the same audit). Pieces merged are the arc of their
-mean bulge, and a line where that bows by no more than a circle of its radius rounds,
-wherever the sketch lies (`arcOfBulge`): two pieces a zone long that bow by nothing were an arc of radius 1e9, all
+place and a lens of 6e-8 3e5 out (the same audit). Pieces merged keep one
+piece's own circle, the one nearest the mean of theirs, where it is within the zone of
+both vertices and there of each piece's circle (`keptCircle`): so all the pieces the same
+curves part into are on one circle by its bits, and the map has no circle the welding of
+the circles did not see. Drawn through each piece's own two vertices, the pieces of three
+copies of a rounding had circles within the zone of each other and not all of one, and the
+sheet made was refused by the next step; on the mean of their circles, so were an offset's
+round joins a zone apart. Elsewhere they are the arc of their mean bulge through the
+vertices (`arcOfBulge`). Either is a line where it bows by no more than a circle of its
+radius rounds, wherever the sketch lies (`bowsPastRounding`):
+two pieces a zone long that bow by nothing were an arc of radius 1e9, all
 measured against it rounding by nearly the zone (find mb's lenses). Every band the overlay takes is the rounding of the
 coordinates its points came from: a face flattened into its frame keeps its model
 coordinates' size (`Overlay.source_size`, `planar_faces.flatInto`, for the overlap rules'
@@ -1436,8 +1444,8 @@ jz: grown 2e-5 round, an arc's end welded 9.3e-6 off its circle at a cluster of 
 vertices 1.1e-5 across; a hole's ray 5.9e-6 below that end crossed the arc 1.9e-11 west
 of a line two vertices along by the circle and east of the line between by the end they
 share, and the hole was nested as stored and left outside every face reordered; the arc
-has met the ray at its end since ln, and jz's hits have an order: refused `edge_too_short`
-in every frame, where 3 of 15 were `at_tolerance`).
+has met the ray at its end since ln, and jz's hits have an order: made alike in every
+frame since merged pieces keep one circle, where 3 of 15 were `at_tolerance`).
 `orient2d`, which tells an arc's turn, is exact for every finite input: where its products
 or their tails near the underflow it computes in integers (2026-11-22, db: an arc from a
 circle's highest point to the least double east of its lowest point, whose turn's two
