@@ -158,6 +158,39 @@ const ACROSS_PART: f64 = 1.5;
 const ROUND_CENTRES = [_]f64{ 0, 1.5, 2e5 };
 const ROUND_ANGLES = [_]f64{ 2 * std.math.pi, std.math.pi, 1 };
 
+/// Profiles touching the axis with an arc (find mh): an arc of radius 1 whose centre lies
+/// so far off the axis (a ball, a lens, an apple), its ends on the axis, drawn whole or
+/// split at `MH_SPLIT` from its middle; alone, or a bite off the axis side of a block
+/// `MH_BLOCK_WIDE` out and `MH_BLOCK_HIGH` up and down.
+const MH_CENTRES = [_]f64{ 0, 4e-6, -4e-6, 0.5, -0.5, 0.9, -0.9 };
+const MH_ANGLES = [_]f64{ 2 * std.math.pi, -2 * std.math.pi, std.math.pi, 2, -4 };
+const MH_SPLIT: f64 = 0.3;
+const MH_BLOCK_WIDE: f64 = 3;
+const MH_BLOCK_HIGH: f64 = 2;
+/// Every how many of `OFF_AXIS_FRAMES` a case is made in (every turn, in place, mirrored
+/// and far between them).
+const MH_FRAME_STEP = 4;
+/// How far a centre within the zone of the axis leaves the volume from the sphere's.
+const MH_WITHIN_RELATIVE = 1e-5;
+/// How far, in zones, an arc reaches the axis's side of the line between its ends on it, or
+/// a disc of radius 1 passes the axis: along the axis or touching it, at the zone to
+/// rounding, or apart.
+const MH_ZONES = [_]f64{ 0.5, 1, 1.5, 10 };
+/// An arc between two points of the axis 20 apart bulging 5 zones: its radius 1e6, its seam
+/// the parametric tolerance (as radians) from both ends.
+const MH_FLAT_HALF: f64 = 10;
+const MH_FLAT_BULGE: f64 = 5e-5;
+/// How far along its arc from where a disc touches the axis a vertex of it lies: on the touch,
+/// under the shortest edge from it, on the axis still (within the zone of it, to √(2·r·zone),
+/// 4.5e-3 on a disc of radius 1 and ten times that on one of 100) and off it.
+const MH_BESIDE = [_]f64{ 0, 0.5e-5, 0.9e-5, 1.1e-5, 1.5e-5, 1.99e-5, 2.01e-5, 3e-5, 4.1e-5, 1e-4, 1e-3, 3e-3, 4.4e-3, 1e-2, 0.044, 0.1, 1 };
+/// The zone a sketch is drawn at whose outline lies within the zone it is revolved at.
+const MH_FINE_ZONE: f64 = 1e-8;
+const MH_SLIVER_HALF: f64 = 0.01;
+/// The user's disc (find mh), and the bigger square that takes half of it off.
+const MH_DISC: f64 = 5;
+const MH_SQUARE: f64 = 20;
+
 /// How far into a face from its first edge the probe point sits, and how far off the face
 /// the two probes are placed (the first small against any curvature).
 const INTO_FACE = 5e-3;
@@ -1514,5 +1547,395 @@ test "revolve: a half or a quarter disc whose arc is centred on the axis is a sp
             try test_helpers.expectValidAt(&solid, .global);
             try testing.expectApproxEqRel(want, (try mass.mass(&solid, .{}, &diag)).volume, 1e-9);
         }
+    };
+}
+
+/// The sheet of `loops` (the outer counter-clockwise, holes clockwise, each edge's end the
+/// next one's start), its edges as drawn: `primitives.outlines` splits an arc at its circle's
+/// seams, where a sketch boolean may leave one whole.
+fn drawnSheet(t: Tolerance, loops: []const []const primitives.OutlineEdge, diag: *Diagnostics) !Body {
+    const sew = @import("sew.zig");
+    const geometry = @import("../geometry/types.zig");
+    const allocator = talloc.allocator();
+    var b = try primitives.Builder.init(allocator, t, .sheet, diag);
+    defer b.deinit();
+    errdefer b.body.deinit();
+    var box = geometry.Box2.empty;
+    var specs: std.ArrayList(sew.EdgeSpec) = .empty;
+    defer specs.deinit(allocator);
+    var laid: std.ArrayList(sew.LoopSpec) = .empty;
+    defer laid.deinit(allocator);
+    var count: usize = 0;
+    for (loops) |l| count += l.len;
+    try specs.ensureTotalCapacity(allocator, count);
+    for (loops) |l| {
+        const first = specs.items.len;
+        const starts = try allocator.alloc(@import("../topology/types.zig").VertexIndex, l.len);
+        defer allocator.free(starts);
+        for (l, starts) |e, *v| v.* = try b.vertex(.{ e.a[0], e.a[1], 0 });
+        for (l, 0..) |e, i| {
+            const va = starts[i];
+            const vb = starts[(i + 1) % l.len];
+            if (e.arc) |arc| {
+                // A record of its own, its angle 0 at the arc's counter-clockwise start: a
+                // sheet's arc stays within one turn of its record
+                const from = if (arc.ccw) e.a else e.b;
+                const to = if (arc.ccw) e.b else e.a;
+                const x = vec.normalized(.{ from[0] - arc.c[0], from[1] - arc.c[1], 0 }).?;
+                const ref = try b.body.geometry.addCircle(allocator, .{ .c = .{ arc.c[0], arc.c[1], 0 }, .x = x, .y = vec.cross(vec.Z3, x), .r = arc.r });
+                specs.appendAssumeCapacity(.{ .start = va, .end = vb, .curve = ref, .t0 = 0, .t1 = b.body.geometry.curve(ref).circle.project(.{ to[0], to[1], 0 }), .forward = arc.ccw });
+                box.grow(.{ arc.c[0] - arc.r, arc.c[1] - arc.r });
+                box.grow(.{ arc.c[0] + arc.r, arc.c[1] + arc.r });
+            } else specs.appendAssumeCapacity(try b.straight(va, vb));
+            box.grow(e.a);
+        }
+        try laid.append(allocator, .{ .edges = specs.items[first..] });
+    }
+    const plane = try b.plane(geometry.Frame.world, &.{});
+    return b.finish(&.{.{ .surface = plane, .loops = laid.items, .uv_box = box }}, .sheet);
+}
+
+/// The arc from `a` to `b` bulging `bulge` to the right of the way from one to the other
+/// (to the left when negative).
+fn bulgingArc(a: vec.Vec2, b: vec.Vec2, bulge: f64) primitives.OutlineEdge {
+    const along = vec.sub2(b, a);
+    const half = vec.distance2(a, b) / 2;
+    const off = (bulge * bulge - half * half) / (2 * bulge);
+    const c: vec.Vec2 = .{ (a[0] + b[0]) / 2 + along[1] / (2 * half) * off, (a[1] + b[1]) / 2 - along[0] / (2 * half) * off };
+    return .{ .a = a, .b = b, .arc = .{ .c = c, .r = vec.distance2(c, a), .ccw = bulge > 0 } };
+}
+
+/// A block from the axis whose axis side has `edges` (from (0, `from`) down to (0, −`from`))
+/// between its two pieces along the axis.
+fn bittenBlock(from: f64, edges: []const primitives.OutlineEdge, out: *[8]primitives.OutlineEdge) []const primitives.OutlineEdge {
+    const w = MH_BLOCK_WIDE;
+    const h = from + MH_BLOCK_HIGH - 1;
+    out[0..4].* = .{
+        .{ .a = .{ 0, -h }, .b = .{ w, -h } },
+        .{ .a = .{ w, -h }, .b = .{ w, h } },
+        .{ .a = .{ w, h }, .b = .{ 0, h } },
+        .{ .a = .{ 0, h }, .b = .{ 0, from } },
+    };
+    @memcpy(out[4..][0..edges.len], edges);
+    out[4 + edges.len] = .{ .a = .{ 0, -from }, .b = .{ 0, -h } };
+    return out[0 .. 5 + edges.len];
+}
+
+test "revolve: an arc from the axis to the axis sweeps its ball, lens or apple, alone and as a bite off a block, whole as split, every turn, in every frame (find mh: it was read as lying along the axis, the ball nothing at all and the bite not taken, with no finding)" {
+    talloc.begin();
+    defer talloc.end();
+    // An edge was along the axis by its two ends: a half disc whose arc was one edge turned
+    // into an empty solid, a block with such a bite into the block whole, and turned partway
+    // both were refused `edge_off_surface`. Only a sphere's arc came so far: one whose centre
+    // is off the axis is split at its torus's seam first
+    for (MH_CENTRES) |c| for ([_]bool{ false, true }) |bite| for ([_]bool{ false, true }) |split| for (MH_ANGLES) |angle| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        // The arc spans `half` either side of its middle; its segment past the axis has area
+        // `area`, moment `moment` about the axis, and the arc itself `side`
+        const half = std.math.acos(-c);
+        const y = @sin(half);
+        const area = half - @sin(half) * @cos(half);
+        const moment = c * area + 2.0 / 3.0 * y * y * y;
+        const side = 2 * (c * half + y);
+        const part = @abs(angle) < 2 * std.math.pi;
+        const w = MH_BLOCK_WIDE;
+        const h = y + MH_BLOCK_HIGH - 1;
+        const profile_area = if (bite) 2 * w * h - area else area;
+        const volume = @abs(angle) * if (bite) w * w * h - moment else moment;
+        const surface = @abs(angle) * (side + if (bite) 2 * w * h + w * w else 0) + if (part) 2 * profile_area else 0;
+        const m: vec.Vec2 = .{ c + @cos(MH_SPLIT), @sin(MH_SPLIT) };
+        const arc: primitives.OutlineArc = .{ .c = .{ c, 0 }, .r = 1, .ccw = !bite };
+        const low: vec.Vec2 = .{ 0, if (bite) y else -y };
+        const high: vec.Vec2 = .{ 0, -low[1] };
+        const pieces = if (split)
+            &[_]primitives.OutlineEdge{ .{ .a = low, .b = m, .arc = arc }, .{ .a = m, .b = high, .arc = arc } }
+        else
+            &[_]primitives.OutlineEdge{.{ .a = low, .b = high, .arc = arc }};
+        var room: [8]primitives.OutlineEdge = undefined;
+        const loop = if (bite) bittenBlock(y, pieces, &room) else alone: {
+            @memcpy(room[0..pieces.len], pieces);
+            room[pieces.len] = .{ .a = high, .b = low };
+            break :alone room[0 .. pieces.len + 1];
+        };
+        var profile = try drawnSheet(tol, &.{loop}, &diag);
+        defer profile.deinit();
+        try testing.expectEqual(loop.len, profile.counts().edges);
+        const relative: f64 = if (c != 0 and @abs(c) < tol.zone) MH_WITHIN_RELATIVE else 1e-9;
+        var k: usize = 0;
+        while (k < OFF_AXIS_FRAMES) : (k += MH_FRAME_STEP) {
+            errdefer std.debug.print("centre {d}, bite {}, split {}, angle {d}, frame {d}: {f}\n", .{ c, bite, split, angle, k, diag });
+            diag.clear();
+            var solid = try revolvedInFrame(&profile, k, angle, &diag);
+            defer solid.deinit();
+            try test_helpers.expectValidAt(&solid, .global);
+            const got = try mass.mass(&solid, .{}, &diag);
+            try testing.expectApproxEqRel(volume, got.volume, relative);
+            try testing.expectApproxEqRel(surface, got.area, relative);
+        }
+    };
+}
+
+test "revolve: a disc cut in half through its two vertices, its arc one edge, is a ball, and written to STEP whole (find mh, as a user has it)" {
+    const transform = @import("transform.zig");
+    const mat = @import("../math/mat.zig");
+    const step_write = @import("../io/step_write.zig");
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var disc = try primitives.circle(talloc.allocator(), tol, MH_DISC, &diag);
+    defer disc.deinit();
+    var square = try primitives.square(talloc.allocator(), tol, MH_SQUARE, MH_SQUARE / 2, false, &diag);
+    defer square.deinit();
+    var above = try transform.transform(talloc.allocator(), &square, &mat.Affine.translate(.{ -MH_SQUARE / 2, 0, 0 }), .{}, &diag);
+    defer above.deinit();
+    var below = try @import("../sketch/boolean.zig").boolean(talloc.allocator(), &.{ &disc, &above }, .difference, .{}, &diag);
+    defer below.deinit();
+    var half = try transform.transform(talloc.allocator(), &below, &mat.Affine.rotate(vec.Z3, std.math.pi / 2.0), .{}, &diag);
+    defer half.deinit();
+    // The arc and the diameter
+    try testing.expectEqual(@as(usize, 2), half.counts().edges);
+    var ball = try sweep.revolve(talloc.allocator(), &half, vec.ZERO3, vec.Y3, 2 * std.math.pi, .{}, &diag);
+    defer ball.deinit();
+    try test_helpers.expectValidAt(&ball, .global);
+    // The sphere the primitive makes: two hemispheres, two meridians, two poles in each
+    var sphere = try primitives.sphere(talloc.allocator(), tol, MH_DISC, &diag);
+    defer sphere.deinit();
+    try testing.expectEqual(sphere.counts(), ball.counts());
+    const got = try mass.mass(&ball, .{}, &diag);
+    try testing.expectApproxEqRel(4.0 / 3.0 * std.math.pi * MH_DISC * MH_DISC * MH_DISC, got.volume, 1e-12);
+    try testing.expectApproxEqRel(4 * std.math.pi * MH_DISC * MH_DISC, got.area, 1e-12);
+    try testing.expect(step_write.writesWhole(&ball));
+    const text = try step_write.write(talloc.allocator(), &.{&ball});
+    defer talloc.allocator().free(text);
+    try testing.expect(std.mem.indexOf(u8, text, "SPHERICAL_SURFACE") != null);
+}
+
+test "revolve: a profile between two arcs from the axis to the axis touches it at two points: turned fully refused, pinched, turned partway made, the arcs whole or split (find mh: their ends read as along the axis)" {
+    const Code = @import("../diagnostics.zig").Code;
+    const inner: vec.Vec2 = .{ 0.5, 0 };
+    for ([_]bool{ false, true }) |split| for (MH_ANGLES) |angle| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        // The unit half disc less a shallower lens (its chord the same) bulging to `inner`
+        const back = bulgingArc(.{ 0, 1 }, .{ 0, -1 }, -inner[0]);
+        const out: primitives.OutlineArc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true };
+        const whole = [_]primitives.OutlineEdge{ .{ .a = .{ 0, -1 }, .b = .{ 0, 1 }, .arc = out }, back };
+        const halves = [_]primitives.OutlineEdge{
+            .{ .a = .{ 0, -1 }, .b = .{ 1, 0 }, .arc = out },
+            .{ .a = .{ 1, 0 }, .b = .{ 0, 1 }, .arc = out },
+            .{ .a = .{ 0, 1 }, .b = inner, .arc = back.arc },
+            .{ .a = inner, .b = .{ 0, -1 }, .arc = back.arc },
+        };
+        var profile = try drawnSheet(tol, &.{if (split) &halves else &whole}, &diag);
+        defer profile.deinit();
+        const r = back.arc.?.r;
+        const c = back.arc.?.c[0];
+        const half = std.math.acos(-c / r);
+        const moment = 2.0 / 3.0 - (c * r * r * (half - @sin(half) * @cos(half)) + 2.0 / 3.0);
+        var k: usize = 0;
+        while (k < OFF_AXIS_FRAMES) : (k += MH_FRAME_STEP) {
+            errdefer std.debug.print("split {}, angle {d}, frame {d}: {f}\n", .{ split, angle, k, diag });
+            diag.clear();
+            const swept = revolvedInFrame(&profile, k, angle, &diag);
+            if (@abs(angle) == 2 * std.math.pi) {
+                try testing.expectError(error.Degenerate, swept);
+                try testing.expectEqual(Code.pinched, diag.first().?.code);
+                continue;
+            }
+            var solid = try swept;
+            defer solid.deinit();
+            try test_helpers.expectValidAt(&solid, .global);
+            try testing.expectApproxEqRel(@abs(angle) * moment, (try mass.mass(&solid, .{}, &diag)).volume, 1e-9);
+        }
+    };
+}
+
+test "revolve: a disc touching the axis inside an edge is what it is touching it at a vertex: turned fully refused, pinched, turned partway made, at the zone from it to rounding refused (find mh: made, a horn torus touching itself at its centre)" {
+    const Code = @import("../diagnostics.zig").Code;
+    for ([_]bool{ false, true }) |at_vertex| for ([_]f64{ -1, 1 }) |way| for ([_]f64{0} ++ MH_ZONES) |zones| for ([_]f64{ 2 * std.math.pi, 2 }) |angle| {
+        // Past the axis by more than the zone is a crossing, another refusal
+        if (way < 0 and zones >= 1) continue;
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const c: vec.Vec2 = .{ 1 + way * zones * tol.zone, 0 };
+        const arc: primitives.OutlineArc = .{ .c = c, .r = 1, .ccw = true };
+        const a: vec.Vec2 = if (at_vertex) .{ way * zones * tol.zone, 0 } else .{ c[0], -1 };
+        const b: vec.Vec2 = if (at_vertex) .{ c[0] + 1, 0 } else .{ c[0], 1 };
+        var profile = try drawnSheet(tol, &.{&.{ .{ .a = a, .b = b, .arc = arc }, .{ .a = b, .b = a, .arc = arc } }}, &diag);
+        defer profile.deinit();
+        var k: usize = 0;
+        while (k < OFF_AXIS_FRAMES) : (k += MH_FRAME_STEP) {
+            errdefer std.debug.print("at a vertex {}, {d} zones, angle {d}, frame {d}: {f}\n", .{ at_vertex, way * zones, angle, k, diag });
+            diag.clear();
+            const swept = revolvedInFrame(&profile, k, angle, &diag);
+            const refused: ?Code = if (zones == 1) .at_tolerance else if (zones < 1 and angle != 2) .pinched else null;
+            if (refused) |code| {
+                try testing.expectError(error.Degenerate, swept);
+                try testing.expectEqual(code, diag.first().?.code);
+                continue;
+            }
+            var solid = try swept;
+            defer solid.deinit();
+            try test_helpers.expectValidAt(&solid, .global);
+            try testing.expectApproxEqRel(angle * std.math.pi * c[0], (try mass.mass(&solid, .{}, &diag)).volume, 1e-9);
+        }
+    };
+}
+
+test "revolve: where a disc touching the axis has its vertices decides nothing: turned fully refused, pinched, turned partway made, a vertex beside the touch, on the axis or off it, or one on either side (find mh: made fully or refused edge_too_short partway, by the vertex)" {
+    const Code = @import("../diagnostics.zig").Code;
+    // A vertex within the zone of the axis is on it, and the arc between two such, or between
+    // one and the touch, along it: read as a line of the profile there, the touch was none
+    for ([_]f64{ 1, 100 }) |r| for (MH_BESIDE) |before| for ([_]?f64{ null, 0, 1, 0.3, 7 }) |ratio| for ([_]f64{ 2 * std.math.pi, 2 }) |angle| {
+        // The second vertex so many times as far the other side, not too near the first
+        const after = (ratio orelse 0) * before;
+        if (ratio != null and (before + after <= 1.05 * 2 * tol.zone or before + after > r)) continue;
+        // A vertex between one zone and two and a half off the axis sweeps an edge too short
+        var short = false;
+        for ([_]f64{ before, after }) |along| {
+            const off = along * along / (2 * r) / tol.zone;
+            short = short or (off > 0.99 and off < 2.5);
+        }
+        if (short) continue;
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const arc: primitives.OutlineArc = .{ .c = .{ r, 0 }, .r = r, .ccw = true };
+        const place = struct {
+            fn at(radius: f64, along: f64) vec.Vec2 {
+                const half = @sin(along / radius / 2);
+                return .{ 2 * radius * half * half, -radius * @sin(along / radius) };
+            }
+        }.at;
+        const a = place(r, before);
+        const far: vec.Vec2 = .{ 2 * r, 0 };
+        const b = place(r, -after);
+        const edges = [_]primitives.OutlineEdge{ .{ .a = a, .b = far, .arc = arc }, .{ .a = far, .b = if (ratio != null) b else a, .arc = arc }, .{ .a = b, .b = a, .arc = arc } };
+        var profile = try drawnSheet(tol, &.{edges[0..if (ratio != null) 3 else 2]}, &diag);
+        defer profile.deinit();
+        for ([_]usize{ 0, 4, 20 }) |k| {
+            errdefer std.debug.print("radius {d}, vertex {d} from the touch, the other {?d} times, angle {d}, frame {d}: {f}\n", .{ r, before, ratio, angle, k, diag });
+            diag.clear();
+            const swept = revolvedInFrame(&profile, k, angle, &diag);
+            if (angle != 2) {
+                try testing.expectError(error.Degenerate, swept);
+                try testing.expectEqual(Code.pinched, diag.first().?.code);
+                continue;
+            }
+            var solid = try swept;
+            defer solid.deinit();
+            try test_helpers.expectValidAt(&solid, .global);
+            try testing.expectApproxEqRel(angle * std.math.pi * r * r * r, (try mass.mass(&solid, .{}, &diag)).volume, 1e-9);
+        }
+    };
+}
+
+test "revolve: a vertex within the zone of the axis on a curve leaving it decides nothing: a point touching the axis is pinched with it as without, a bite or a cone beside a line along the axis made (find mh)" {
+    const Code = @import("../diagnostics.zig").Code;
+    const E = primitives.OutlineEdge;
+    // A side leaving the axis at 1e-3 has a vertex 5e-3 up it, half a zone off
+    const near: vec.Vec2 = .{ 5e-6, 5e-3 };
+    const top: vec.Vec2 = .{ 1e-3, 1 };
+    const spike = [_]E{ .{ .a = .{ 0, 0 }, .b = .{ 1, 0 } }, .{ .a = .{ 1, 0 }, .b = top }, .{ .a = top, .b = .{ 0, 0 } } };
+    const spike_split = [_]E{ spike[0], spike[1], .{ .a = top, .b = near }, .{ .a = near, .b = .{ 0, 0 } } };
+    // The same beside a line along the axis under it: a cone's flank from a cylinder's foot
+    const foot: vec.Vec2 = .{ 0, -1 };
+    const cone = [_]E{ .{ .a = foot, .b = .{ 1, -1 } }, .{ .a = .{ 1, -1 }, .b = top }, .{ .a = top, .b = .{ 0, 0 } }, .{ .a = .{ 0, 0 }, .b = foot } };
+    const cone_split = [_]E{ cone[0], cone[1], .{ .a = top, .b = near }, .{ .a = near, .b = .{ 0, 0 } }, cone[3] };
+    const cases = [_]struct { whole: []const E, split: []const E, pinched: bool }{
+        .{ .whole = &spike, .split = &spike_split, .pinched = true },
+        .{ .whole = &cone, .split = &cone_split, .pinched = false },
+    };
+    for (cases) |case| for ([_]f64{ 2 * std.math.pi, 2 }) |angle| for ([_]usize{ 0, 4, 20 }) |k| {
+        var volumes: [2]f64 = undefined;
+        for ([_][]const E{ case.whole, case.split }, &volumes) |loop, *volume| {
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            errdefer std.debug.print("{d} edges, angle {d}, frame {d}: {f}\n", .{ loop.len, angle, k, diag });
+            var profile = try drawnSheet(tol, &.{loop}, &diag);
+            defer profile.deinit();
+            const swept = revolvedInFrame(&profile, k, angle, &diag);
+            if (case.pinched and angle != 2) {
+                try testing.expectError(error.Degenerate, swept);
+                try testing.expectEqual(Code.pinched, diag.first().?.code);
+                volume.* = 0;
+                continue;
+            }
+            var solid = try swept;
+            defer solid.deinit();
+            try test_helpers.expectValidAt(&solid, .global);
+            volume.* = (try mass.mass(&solid, .{}, &diag)).volume;
+        }
+        // A vertex put on the axis moves its faces within the zone
+        try testing.expectApproxEqAbs(volumes[0], volumes[1], tol.zone);
+    };
+}
+
+test "revolve: an arc from the axis to the axis within the zone of it all along lies along it, to rounding is refused, past it sweeps its lens, whole as split; and a flat one of radius 1e6 (find mh)" {
+    const Code = @import("../diagnostics.zig").Code;
+    for (MH_ZONES) |zones| for ([_]bool{ false, true }) |split| for ([_]f64{ 2 * std.math.pi, 2 }) |angle| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const bulge = zones * tol.zone;
+        const back = bulgingArc(.{ 0, 1 }, .{ 0, -1 }, -bulge);
+        const m: vec.Vec2 = .{ bulge, 0 };
+        const halves = [_]primitives.OutlineEdge{ .{ .a = back.a, .b = m, .arc = back.arc }, .{ .a = m, .b = back.b, .arc = back.arc } };
+        var room: [8]primitives.OutlineEdge = undefined;
+        var profile = try drawnSheet(tol, &.{bittenBlock(1, if (split) &halves else &.{back}, &room)}, &diag);
+        defer profile.deinit();
+        var k: usize = 0;
+        while (k < OFF_AXIS_FRAMES) : (k += MH_FRAME_STEP) {
+            errdefer std.debug.print("{d} zones, split {}, angle {d}, frame {d}: {f}\n", .{ zones, split, angle, k, diag });
+            diag.clear();
+            const swept = revolvedInFrame(&profile, k, angle, &diag);
+            if (zones == 1) {
+                try testing.expectError(error.Degenerate, swept);
+                try testing.expectEqual(Code.at_tolerance, diag.first().?.code);
+                continue;
+            }
+            var solid = try swept;
+            defer solid.deinit();
+            try test_helpers.expectValidAt(&solid, .global);
+            // Along the axis nothing is swept: no torus
+            try testing.expectEqual(zones > 1, solid.geometry.tori.items.len > 0);
+            try testing.expectApproxEqRel(angle * MH_BLOCK_WIDE * MH_BLOCK_WIDE * MH_BLOCK_HIGH, (try mass.mass(&solid, .{}, &diag)).volume, 1e-8);
+        }
+    };
+    // The seam 10 from both ends of an arc of radius 1e6, the parametric tolerance off them
+    // as radians: not split there, the arc was read as along the axis by its ends
+    const h = MH_FLAT_HALF;
+    const flat = bulgingArc(.{ 0, -h }, .{ 0, h }, MH_FLAT_BULGE);
+    for ([_]f64{ 2 * std.math.pi, 2 }) |angle| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var profile = try drawnSheet(tol, &.{&.{ flat, .{ .a = .{ 0, h }, .b = .{ 0, -h } } }}, &diag);
+        defer profile.deinit();
+        var solid = try revolvedInFrame(&profile, 0, angle, &diag);
+        defer solid.deinit();
+        try test_helpers.expectValidAt(&solid, .global);
+        // Split at its seam: a face for each half and each of the turn's spans, the caps
+        try testing.expectEqual(@as(usize, 4), solid.counts().faces);
+        // A parabola to the bulge's square over the chord's: ∫ x²/2 dy = 8/15 s²h
+        try testing.expectApproxEqRel(angle * 8.0 / 15.0 * MH_FLAT_BULGE * MH_FLAT_BULGE * h, (try mass.mass(&solid, .{}, &diag)).volume, 1e-6);
+    }
+}
+
+test "revolve: an outline of the profile lying along the axis sweeps nothing and is refused below the feature size, a region alone or a hole (find mh: an empty solid, a hole lost, with no finding)" {
+    const Code = @import("../diagnostics.zig").Code;
+    // Drawn at a finer zone than the one it is revolved at, the only way a sound sheet has one
+    const fine = Tolerance.fromZone(MH_FINE_ZONE);
+    const E = primitives.OutlineEdge;
+    const sliver = [_]E{ bulgingArc(.{ 0, -MH_SLIVER_HALF }, .{ 0, MH_SLIVER_HALF }, tol.zone / 2), .{ .a = .{ 0, MH_SLIVER_HALF }, .b = .{ 0, -MH_SLIVER_HALF } } };
+    const block = [_]E{ .{ .a = .{ 0, -2 }, .b = .{ 2, -2 } }, .{ .a = .{ 2, -2 }, .b = .{ 2, 2 } }, .{ .a = .{ 2, 2 }, .b = .{ 0, 2 } }, .{ .a = .{ 0, 2 }, .b = .{ 0, -2 } } };
+    const near = tol.zone / 4;
+    const hole = [_]E{ .{ .a = .{ near, 1 }, .b = .{ 2 * near, 1 } }, .{ .a = .{ 2 * near, 1 }, .b = .{ 2 * near, -1 } }, .{ .a = .{ 2 * near, -1 }, .b = .{ near, -1 } }, .{ .a = .{ near, -1 }, .b = .{ near, 1 } } };
+    const profiles = [_][]const []const E{ &.{&sliver}, &.{ &block, &hole } };
+    for (profiles) |loops| for ([_]f64{ 2 * std.math.pi, 2 }) |angle| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{d} outlines, angle {d}: {f}\n", .{ loops.len, angle, diag });
+        var profile = try drawnSheet(fine, loops, &diag);
+        defer profile.deinit();
+        try testing.expectError(error.Degenerate, sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Y3, angle, .{ .tolerance = tol }, &diag));
+        try testing.expectEqual(Code.below_feature_size, diag.first().?.code);
     };
 }

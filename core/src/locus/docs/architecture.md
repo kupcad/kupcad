@@ -1466,6 +1466,15 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   cylinder, any other curve a linear-extrusion surface; around an axis a line parallel to
   it gives a cylinder, oblique a cone, an arc a torus or sphere, any other curve a
   revolution surface; a generator vertex on the axis gives a degenerate edge and no face.
+  An edge along the axis gives no face either: one whose ends are on the axis and whose
+  farthest point from it is within the zone too, the axis between its ends (a line at every
+  angle). One reading, decided once a revolve (`edgesAlongAxis`, a verdict, D27) and taken
+  by the faces, the caps, the lines asked as a set and the touches of the axis. By its ends
+  alone an arc from the axis to the axis was one, and a half disc whose arc was one edge
+  turned into an empty solid, a block with such a bite into the block whole, with no finding
+  (find mh, 2026-12-26). An outline every edge of which lies along the axis would sweep
+  nothing and is refused, `below_feature_size` (`refuseSweepingNothing`): a revolve never
+  returns nothing, nor drops a region or a hole, silently.
   The topology is the Euler sequence `mev; (mev, mef)*; mef` (S p.144). The copy of a
   sheet's arc keeps the sheet's edge's own sweep, from its start's parameter on the copy
   (`arcOn`): whether an edge is a full turn is the sheet's decision (its two vertices are
@@ -1502,6 +1511,19 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   round): the edge then runs it the other way (`copyCurve`, `arcOn`). Read its own way, an
   arc centred on the axis turned by π, on the profile's own circle reversed, ran from the
   wrong end, and no full or half sphere was made (`gap_too_large`, 2 off; the same audit).
+  An arc about a centre off the axis is split before the sweep at the point of its circle
+  farthest from the axis, its torus's seam (D7), and at the nearest where that is on the axis
+  and no end of the arc on the axis is within two shortest edges of it (`splitArcs`). So a
+  profile touching the axis has a vertex there wherever its own vertices lie: turned fully
+  `pinched`, turned partway made (find mh: touching it inside an edge, a horn torus touching
+  itself was made). A vertex near the touch is on the axis too, up to √(2·r·zone) along the
+  arc, and the arc between the two is along the axis and sweeps nothing; that is no line of
+  the profile along the axis for the touch (`linesOnAxis`): an edge within the zone of the
+  axis on a curve the outline follows on away from it is a piece of that curve, whose vertices
+  decide nothing, the same for a line leaving the axis at a shallow angle. An arc about a
+  centre on the axis runs from pole to pole and stays whole, as the sphere primitive's
+  meridian. A spindle's profile (an apple, a lemon, a bite of either) is sound where it stays
+  on its side of the axis; across it, refused.
 - A profile's regions may touch at a vertex (an outline crossing itself): the line or
   circle swept from it bounds two solids, each with an edge of its own there, one per
   passage of the profile through the vertex (`sew.EdgeSpec.copy`), never one edge of
