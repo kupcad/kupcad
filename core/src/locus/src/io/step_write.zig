@@ -6,7 +6,7 @@
 //! is a query, `decompose`'s, which an io module does not make, so its parts are written
 //! instead), its vertices and edges written once, every curve and surface as its own
 //! STEP entity (a plane as `PLANE`, a circle as `CIRCLE`, …) in Part 42's parameterization,
-//! which is Locus's own, and every number at full `f64` precision (the shortest text that
+//! which is Locus's own but for a lemon's torus (`writeSurface`), and every number at full `f64` precision (the shortest text that
 //! reads back to the same double, never rounded). The file's uncertainty is the checker's
 //! allowance, what a vertex may lie off its edge's curve by and the body still be valid:
 //! the largest intersection tolerance of the bodies and the exchange error bound (their
@@ -589,8 +589,20 @@ fn writeSurface(w: *Writer, s: surfaces.Surface) Error!WrittenSurface {
             return .{ .id = try w.emit("SPHERICAL_SURFACE('',#{d},{f})", .{ pl, real(sp.r) }), .flipped = sp.frame.sign() < 0 };
         },
         .torus => |t| {
+            // STEP's radii are positive (ISO 10303-42), and a tube reaching past the axis is a
+            // `degenerate_toroidal_surface`, of whose two sheets a face is on the outer, an
+            // apple, or the inner, a lemon: ours of a negative major radius, half a turn round.
+            // The normal of either sheet points out of what it encloses, as ours (4.5.64, NOTE
+            // 1: the inner one's against its parametrization), so the sense is the frame's.
+            // OpenCascade takes the parametrization's and reads a lemon in place inside out, as
+            // it read the negative radius
             const pl = try w.placement(t.frame.origin, t.frame.z, t.frame.x);
-            return .{ .id = try w.emit("TOROIDAL_SURFACE('',#{d},{f},{f})", .{ pl, real(t.major), real(t.minor) }), .flipped = t.frame.sign() < 0 };
+            const major = @abs(t.major);
+            const id = if (major < t.minor)
+                try w.emit("DEGENERATE_TOROIDAL_SURFACE('',#{d},{f},{f},{s})", .{ pl, real(major), real(t.minor), if (t.major > 0) ".T." else ".F." })
+            else
+                try w.emit("TOROIDAL_SURFACE('',#{d},{f},{f})", .{ pl, real(major), real(t.minor) });
+            return .{ .id = id, .flipped = t.frame.sign() < 0 };
         },
         .extrusion => |e| {
             // The generator curve swept along a unit vector
