@@ -216,6 +216,135 @@ test "step: a cone narrowing along its axis is written widening along the axis r
     try testing.expectEqual(@as(usize, 2), count(up, ",1.,0.3217505543966422)"));
 }
 
+/// A torus entity's two radii and, of a degenerate one, whether it is the outer sheet.
+const WrittenTorus = struct { major: f64, minor: f64, outer: ?bool };
+
+/// The torus entities of STEP text, in the order written.
+fn toriOf(text: []const u8, out: *std.ArrayList(WrittenTorus)) !void {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const at = std.mem.indexOf(u8, line, "TOROIDAL_SURFACE('',#") orelse continue;
+        const degenerate = std.mem.indexOf(u8, line, "=DEGENERATE_") != null;
+        var fields = std.mem.splitScalar(u8, line[at..std.mem.lastIndexOfScalar(u8, line, ')').?], ',');
+        _ = fields.next();
+        _ = fields.next();
+        const major = try std.fmt.parseFloat(f64, fields.next().?);
+        const minor = try std.fmt.parseFloat(f64, fields.next().?);
+        const outer: ?bool = if (fields.next()) |flag| std.mem.eql(u8, flag, ".T.") else null;
+        try testing.expectEqual(degenerate, outer != null);
+        try out.append(testing.allocator, .{ .major = major, .minor = minor, .outer = outer });
+    }
+}
+
+test "step: a torus is written with positive radii, a spindle's as a degenerate one, an apple its outer sheet and a lemon its inner, in place and mirrored (find mn)" {
+    // ISO 10303-42 takes both radii positive and a tube reaching past its axis as a
+    // `degenerate_toroidal_surface`; a lemon, a disc's lesser part turned, was written with
+    // its major radius negative
+    const sweep = @import("../construct/sweep.zig");
+    const transform = @import("../construct/transform.zig");
+    const mat = @import("../math/mat.zig");
+    const PI = std.math.pi;
+    for ([_]f64{ 0.5, 0.999, -0.5, -0.05 }) |major| for ([_]f64{ 2 * PI, 2 }) |angle| for ([_]bool{ false, true }) |mirrored| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        const h = @sqrt((1 - major) * (1 + major));
+        const arc: primitives.OutlineArc = .{ .c = .{ major, 0 }, .r = 1, .ccw = true };
+        var profile = try primitives.outlines(testing.allocator, tol, &.{&.{ .{ .a = .{ 0, -h }, .b = .{ 0, h }, .arc = arc }, .{ .a = .{ 0, h }, .b = .{ 0, -h } } }}, &diag);
+        defer profile.deinit();
+        var turned = try sweep.revolve(testing.allocator, &profile, vec.ZERO3, vec.Y3, angle, .{}, &diag);
+        defer turned.deinit();
+        const map = if (mirrored) mat.Affine.mirror(vec.X3) else mat.Affine.translate(.{ 1, 2, 3 });
+        var spindle = try transform.transform(testing.allocator, &turned, &map, .{}, &diag);
+        defer spindle.deinit();
+        const text = try step_write.write(testing.allocator, &.{&spindle});
+        defer testing.allocator.free(text);
+        try step_audit.expectKept(text, &.{&spindle});
+        var tori: std.ArrayList(WrittenTorus) = .empty;
+        defer tori.deinit(testing.allocator);
+        try toriOf(text, &tori);
+        try testing.expect(tori.items.len > 0);
+        for (tori.items) |t| {
+            try testing.expectEqual(@abs(major), t.major);
+            try testing.expectEqual(@as(f64, 1), t.minor);
+            try testing.expectEqual(@as(?bool, major > 0), t.outer);
+        }
+        // The sheet chosen holds the faces: of the standard's two, `R + r cos v` from the axis,
+        // the outer where that is positive and the inner where negative
+        for (spindle.faces.items) |face| {
+            const torus = switch (spindle.geometry.surface(face.surface)) {
+                .torus => |t| t,
+                .plane, .cylinder, .cone, .sphere, .extrusion, .revolution, .nurbs => continue,
+            };
+            const local = torus.frame.toLocal(torus.eval((face.uv_box.min[0] + face.uv_box.max[0]) / 2, (face.uv_box.min[1] + face.uv_box.max[1]) / 2));
+            const rho = std.math.hypot(local[0], local[1]) * @as(f64, if (tori.items[0].outer.?) 1 else -1);
+            try testing.expectApproxEqAbs(@as(f64, 1), std.math.hypot(rho - tori.items[0].major, local[2]), 1e-12);
+        }
+    };
+    // A ring's is the plain one
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var ring = try primitives.torus(testing.allocator, tol, 5, 1, &diag);
+    defer ring.deinit();
+    const text = try step_write.write(testing.allocator, &.{&ring});
+    defer testing.allocator.free(text);
+    try testing.expectEqual(@as(usize, 4), count(text, "=TOROIDAL_SURFACE("));
+    try testing.expectEqual(@as(usize, 0), count(text, "DEGENERATE_"));
+}
+
+/// The senses written of the faces on degenerate toruses, in the order written, a letter each.
+fn spindleSenses(text: []const u8, out: *std.ArrayList(u8)) !void {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.indexOf(u8, line, "=ADVANCED_FACE(") == null) continue;
+        // "…),#surface,.T.);"
+        const sense_at = std.mem.lastIndexOfScalar(u8, line, ',').?;
+        const surface_at = std.mem.lastIndexOfScalar(u8, line[0..sense_at], '#').?;
+        var room: [64]u8 = undefined;
+        const entity = try std.fmt.bufPrint(&room, "\n{s}=DEGENERATE_TOROIDAL_SURFACE(", .{line[surface_at..sense_at]});
+        if (std.mem.indexOf(u8, text, entity) != null) try out.append(testing.allocator, line[sense_at + 2]);
+    }
+}
+
+test "step: a lemon's faces, and an apple's, are written facing by the standard's normal, out of the sheet: with it alone, against it as a bite, and with it as a void, written reversed (find mn)" {
+    // Of a lemon the standard's normal is against its parametrization's (ISO 10303-42, 4.5.64),
+    // which OpenCascade takes; `check:step` measures one's volume by its size alone, so only
+    // this holds the sense
+    const sweep = @import("../construct/sweep.zig");
+    const transform = @import("../construct/transform.zig");
+    const mat = @import("../math/mat.zig");
+    const whole = 2 * std.math.pi;
+    const cases = [_]struct { bite: bool, angle: f64, sense: u8 }{
+        .{ .bite = false, .angle = whole, .sense = 'T' },
+        .{ .bite = false, .angle = 2, .sense = 'T' },
+        .{ .bite = true, .angle = 2, .sense = 'F' },
+        .{ .bite = true, .angle = whole, .sense = 'T' },
+    };
+    for ([_]f64{ 0.5, -0.5, -0.9 }) |major| for (cases) |case| for ([_]bool{ false, true }) |mirrored| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("centre {d}, bite {}, angle {d}, mirrored {}: {f}\n", .{ major, case.bite, case.angle, mirrored, diag });
+        const h = @sqrt((1 - major) * (1 + major));
+        const arc: primitives.OutlineArc = .{ .c = .{ major, 0 }, .r = 1, .ccw = !case.bite };
+        const alone = [_]primitives.OutlineEdge{ .{ .a = .{ 0, -h }, .b = .{ 0, h }, .arc = arc }, .{ .a = .{ 0, h }, .b = .{ 0, -h } } };
+        const bitten = [_]primitives.OutlineEdge{ .{ .a = .{ 0, -2 }, .b = .{ 3, -2 } }, .{ .a = .{ 3, -2 }, .b = .{ 3, 2 } }, .{ .a = .{ 3, 2 }, .b = .{ 0, 2 } }, .{ .a = .{ 0, 2 }, .b = .{ 0, h } }, .{ .a = .{ 0, h }, .b = .{ 0, -h }, .arc = arc }, .{ .a = .{ 0, -h }, .b = .{ 0, -2 } } };
+        var profile = try primitives.outlines(testing.allocator, tol, &.{if (case.bite) &bitten else &alone}, &diag);
+        defer profile.deinit();
+        var turned = try sweep.revolve(testing.allocator, &profile, vec.ZERO3, vec.Y3, case.angle, .{}, &diag);
+        defer turned.deinit();
+        const map = if (mirrored) mat.Affine.mirror(vec.X3) else mat.Affine.translate(.{ 1, 2, 3 });
+        var solid = try transform.transform(testing.allocator, &turned, &map, .{}, &diag);
+        defer solid.deinit();
+        const text = try step_write.write(testing.allocator, &.{&solid});
+        defer testing.allocator.free(text);
+        try testing.expectEqual(@as(usize, if (case.bite and case.angle == whole) 1 else 0), count(text, "=BREP_WITH_VOIDS("));
+        var senses: std.ArrayList(u8) = .empty;
+        defer senses.deinit(testing.allocator);
+        try spindleSenses(text, &senses);
+        try testing.expect(senses.items.len > 0);
+        for (senses.items) |sense| try testing.expectEqual(case.sense, sense);
+    };
+}
+
 test "step: a free-form edge is a B-spline curve; swept, a surface of linear extrusion or of revolution" {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();

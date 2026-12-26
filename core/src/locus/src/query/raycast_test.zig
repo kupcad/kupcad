@@ -27,6 +27,32 @@ const Vec3 = vec.Vec3;
 const tol = tolerance.Tolerance.fromZone(1e-5);
 const PI = std.math.pi;
 const CLOSE = 1e-9;
+/// The spindles of the tests of find ml, by the centre of a disc of radius 1 off the axis:
+/// apples (the disc's larger part turned), nearly a sphere to nearly a horn torus, and
+/// lemons (its smaller part).
+const SPINDLES = [_]f64{ 0.5, 0.05, 0.95, -0.5, -0.05, -0.9 };
+/// The angles they are turned by: whole, less than half and more.
+const SPINDLE_ANGLES = [_]f64{ 2 * PI, 1.9, 4.2 };
+/// Steps a closed form is sampled in along a ray before each crossing, and each turn between two, is
+/// found by halving.
+const SPINDLE_STEPS: usize = 200;
+/// How near where the answer changes points are asked, and how far from it they and a ray's
+/// touches are kept, in zones.
+const SPINDLE_NEAR: f64 = 100;
+const SPINDLE_CLEAR: f64 = 10;
+/// Spindles nearly spheres: the disc's radius, its centre off the axis in zones, the zone, and
+/// how far out the solid lies. By their poles the torus's two sheets are one to its quartic's
+/// rounding.
+const NEAR_SPHERES = [_]struct { r: f64, off: f64, zone: f64, out: f64 }{
+    .{ .r = 1000, .off = 2, .zone = 1e-5, .out = 0 },
+    .{ .r = 1000, .off = 1000, .zone = 1e-5, .out = 0 },
+    .{ .r = 10, .off = 100, .zone = 1e-5, .out = 0 },
+    .{ .r = 50, .off = 2, .zone = 1e-5, .out = 1e4 },
+    .{ .r = 1000, .off = 2, .zone = 1e-4, .out = 1e4 },
+    .{ .r = 5000, .off = 1.5, .zone = 1e-4, .out = 0 },
+    // A rule by the radius a root reads, allowed the rounding, passes the others and fails here
+    .{ .r = 3000, .off = 1.2, .zone = 1e-5, .out = 0 },
+};
 
 /// A body with its face index, for the queries.
 const Indexed = struct {
@@ -473,4 +499,246 @@ test "ray cast and containment agree on random segments through every kind" {
         const want: point_in_body.Place = if (r < 3) .inside else .outside;
         try testing.expectEqual(want, try bodies[2].place(p));
     }
+}
+
+/// The solid a disc of radius `r` centred `major` from the y axis sweeps about it, its part past
+/// the axis cut off, turned by `angle` and moved: a spindle, its answers by its profile.
+const Spindle = struct {
+    major: f64,
+    r: f64,
+    angle: f64,
+    /// How far a point asked is from where the answer changes, at least.
+    clear: f64,
+    map: mat.Affine,
+    back: mat.Affine,
+    solid: Indexed,
+
+    fn init(t: tolerance.Tolerance, major: f64, r: f64, angle: f64, map: mat.Affine) !Spindle {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        const h = @sqrt((r - major) * (r + major));
+        const arc: primitives.OutlineArc = .{ .c = .{ major, 0 }, .r = r, .ccw = true };
+        var profile = try primitives.outlines(testing.allocator, t, &.{&.{ .{ .a = .{ 0, -h }, .b = .{ 0, h }, .arc = arc }, .{ .a = .{ 0, h }, .b = .{ 0, -h } } }}, &diag);
+        defer profile.deinit();
+        var turned = try sweep.revolve(testing.allocator, &profile, vec.ZERO3, vec.Y3, angle, .{}, &diag);
+        defer turned.deinit();
+        return .{ .major = major, .r = r, .angle = angle, .clear = SPINDLE_CLEAR * t.zone, .map = map, .back = map.inverse().?, .solid = try Indexed.of(try transform.transform(testing.allocator, &turned, &map, .{}, &diag)) };
+    }
+
+    fn deinit(self: *Spindle) void {
+        self.solid.deinit();
+    }
+
+    /// The height of the poles, where the arc meets the axis.
+    fn pole(self: *const Spindle) f64 {
+        return @sqrt((self.r - self.major) * (self.r + self.major));
+    }
+
+    /// The point `rho` from the axis at height `y`, `turn` round from the profile.
+    fn at(self: *const Spindle, rho: f64, y: f64, turn: f64) Vec3 {
+        return self.map.point(.{ rho * @cos(turn), y, -rho * @sin(turn) });
+    }
+
+    /// Whether a point is inside by the profile: over 0 inside the arc and between the ends
+    /// of the turn, under it outside.
+    fn depth(self: *const Spindle, p: Vec3) f64 {
+        const q = self.back.point(p);
+        const rho = std.math.hypot(q[0], q[2]);
+        const arc = self.r - std.math.hypot(rho - self.major, q[1]);
+        if (self.angle == 2 * PI) return arc;
+        // The first end's plane holds the profile, the other is turned by the angle; past half
+        // a turn the solid is the union of the two half spaces, not their overlap
+        const first = -q[2];
+        const last = q[0] * @sin(self.angle) + q[2] * @cos(self.angle);
+        return @min(arc, if (self.angle < PI) @min(first, last) else @max(first, last));
+    }
+
+    fn expectPlace(self: *Spindle, p: Vec3) !void {
+        const d = self.depth(p);
+        if (@abs(d) < self.clear) return;
+        errdefer std.debug.print("major {d} r {d} angle {d}: {any} at {any} from the profile, depth {d}\n", .{ self.major, self.r, self.angle, p, self.back.point(p), d });
+        try testing.expectEqual(if (d > 0) point_in_body.Place.inside else .outside, try self.solid.place(p));
+    }
+
+    /// Where the ray crosses the profile between `from` and `to`, on two sides of it.
+    fn crossingBetween(self: *const Spindle, o: Vec3, dir: Vec3, from: f64, to: f64) f64 {
+        const inside = self.depth(vec.addScaled(o, dir, from)) > 0;
+        var lo = from;
+        var hi = to;
+        for (0..60) |_| {
+            const mid = (lo + hi) / 2;
+            if ((self.depth(vec.addScaled(o, dir, mid)) > 0) == inside) lo = mid else hi = mid;
+        }
+        return lo;
+    }
+
+    /// The hits from `o` to `e` against the profile's crossings between them; whether the ray
+    /// was asked (not where it all but touches the solid).
+    fn expectCrossings(self: *Spindle, o: Vec3, e: Vec3) !bool {
+        const length = vec.distance(o, e);
+        const dir = vec.scale(vec.sub(e, o), 1 / length);
+        var want: std.ArrayList(f64) = .empty;
+        defer want.deinit(testing.allocator);
+        const step = length / @as(f64, @floatFromInt(SPINDLE_STEPS));
+        // The steps, and between two of them the depth's turn towards 0 they pass over
+        var before: [2]f64 = .{ 0, self.depth(o) };
+        var last = before;
+        for (1..SPINDLE_STEPS + 1) |i| {
+            const t = step * @as(f64, @floatFromInt(i));
+            const next: [2]f64 = .{ t, self.depth(vec.addScaled(o, dir, t)) };
+            // Through the axis of a part turn, an edge: in and out at one place
+            if (@abs(next[1]) < CLOSE) return false;
+            const side: f64 = if (last[1] > 0) 1 else -1;
+            if (i > 1 and side * before[1] > 0 and side * next[1] > 0 and side * last[1] <= side * before[1] and side * last[1] <= side * next[1]) {
+                var lo = before[0];
+                var hi = next[0];
+                for (0..80) |_| {
+                    const a = lo + (hi - lo) / 3;
+                    const b = hi - (hi - lo) / 3;
+                    if (side * self.depth(vec.addScaled(o, dir, a)) < side * self.depth(vec.addScaled(o, dir, b))) hi = b else lo = a;
+                }
+                const least = side * self.depth(vec.addScaled(o, dir, lo));
+                if (@abs(least) < self.clear) return false;
+                if (least < 0) {
+                    try want.append(testing.allocator, self.crossingBetween(o, dir, before[0], lo));
+                    try want.append(testing.allocator, self.crossingBetween(o, dir, lo, next[0]));
+                }
+            }
+            if ((last[1] > 0) != (next[1] > 0)) try want.append(testing.allocator, self.crossingBetween(o, dir, last[0], next[0]));
+            before = last;
+            last = next;
+        }
+        const hits = try self.solid.cast(o, e);
+        defer testing.allocator.free(hits);
+        errdefer std.debug.print("major {d} r {d} angle {d}: from {any} to {any}, want {any}, hits {any}\n", .{ self.major, self.r, self.angle, o, e, want.items, hits });
+        try testing.expectEqual(want.items.len, hits.len);
+        var crossing: i32 = if (self.depth(o) > 0) -1 else 1;
+        for (hits, want.items) |hit, t| {
+            // At the crossing; where the two sheets are nearer than the zone, at the critical
+            // point between them at most, within the zone of the solid's own
+            if (@abs(t - hit.t) > 1e-7) {
+                try testing.expect(@abs(self.depth(hit.point)) <= self.clear / SPINDLE_CLEAR);
+                try testing.expectApproxEqAbs(t, hit.t, SPINDLE_NEAR * self.clear);
+            }
+            try testing.expectEqual(crossing, hit.crossing);
+            crossing = -crossing;
+        }
+        return true;
+    }
+};
+
+/// The places the spindles are asked in: as drawn, turned askew, mirrored, and far out.
+fn spindleFrames() [4]mat.Affine {
+    const askew = mat.Affine.rotate(vec.normalized(.{ 1, 2, -0.7 }).?, 1.1);
+    return .{ mat.Affine.translate(vec.ZERO3), askew, askew.compose(&mat.Affine.mirror(vec.X3)), mat.Affine.translate(.{ 300, -200, 100 }).compose(&askew) };
+}
+
+test "containment: an apple's and a lemon's inside is their profile's, whole and in part, in every frame, by the tube past the axis and by the poles too (find ml)" {
+    // The ray of a point's classification met the torus's quartic, zero as well on the tube
+    // carried on past the axis, and the point there was read as one of the face the tube's
+    // own side is: 1 in 900 of an apple's points was in where it was out, or out where in
+    for (spindleFrames()) |map| for (SPINDLES) |major| for (SPINDLE_ANGLES) |angle| {
+        var spindle = try Spindle.init(tol, major, 1, angle, map);
+        defer spindle.deinit();
+        var random = std.Random.DefaultPrng.init(7);
+        const r = random.random();
+        const pole = spindle.pole();
+        for (0..50) |_| {
+            const turn = 2 * PI * r.float(f64);
+            // Anywhere about it
+            try spindle.expectPlace(spindle.at(2.2 * r.float(f64), 2.4 * r.float(f64) - 1.2, turn));
+            // On either side of the tube past the axis, where it is on this side of it
+            const v = 2 * PI * r.float(f64);
+            const off = 1 + (if (r.boolean()) @as(f64, 1) else -1) * SPINDLE_NEAR * tol.zone;
+            const hidden = -major + off * @cos(v);
+            if (hidden > 0) try spindle.expectPlace(spindle.at(hidden, off * @sin(v), turn));
+            // By a pole, down to a few zones from it
+            const near = std.math.pow(f64, 10, -4 + 3 * r.float(f64));
+            const round = 2 * PI * r.float(f64);
+            try spindle.expectPlace(spindle.at(near * @abs(@cos(round)), (if (r.boolean()) pole else -pole) + near * @sin(round), turn));
+        }
+    };
+}
+
+test "containment and ray cast: a spindle all but a sphere, to radius 5000, far out and at a coarser zone, is its profile's by the poles as elsewhere (find ml: its torus's two sheets nearer there than the quartic's rounding)" {
+    // The quartic's roots taken or left by the sheet each reads on lost crossings here: a
+    // root, or the critical point standing for two, reads on either sheet, and of a disc of
+    // radius 1000 centred 2 zones off the axis 1 point in 150 was in where it was out
+    var asked: usize = 0;
+    var rays: usize = 0;
+    for (NEAR_SPHERES) |case| for ([_]f64{ 1, -1 }) |way| for ([_]f64{ 2 * PI, 1.9 }) |angle| {
+        const askew = mat.Affine.rotate(vec.normalized(.{ 1, 2, -0.7 }).?, 1.1);
+        const map = mat.Affine.translate(.{ case.out, -0.7 * case.out, 0.3 * case.out }).compose(&askew);
+        var spindle = try Spindle.init(tolerance.Tolerance.fromZone(case.zone), way * case.off * case.zone, case.r, angle, map);
+        defer spindle.deinit();
+        var random = std.Random.DefaultPrng.init(7);
+        const r = random.random();
+        const nearest = @log10(SPINDLE_NEAR * case.zone);
+        for (0..300) |i| {
+            // About it, and by a pole, down to `SPINDLE_NEAR` zones from it
+            const near = std.math.pow(f64, 10, nearest + (@log10(case.r) - nearest) * r.float(f64));
+            const round = 2 * PI * r.float(f64);
+            const turn = 2 * PI * r.float(f64);
+            const p = if (i % 3 == 0)
+                spindle.at(1.3 * case.r * r.float(f64), 1.2 * case.r * (2 * r.float(f64) - 1), turn)
+            else
+                spindle.at(near * @abs(@cos(round)), spindle.pole() + near * @sin(round), turn);
+            try spindle.expectPlace(p);
+            // A ray through it, any way
+            const up = 2 * r.float(f64) - 1;
+            const around = 2 * PI * r.float(f64);
+            const dir: Vec3 = .{ @sqrt(1 - up * up) * @cos(around), up, @sqrt(1 - up * up) * @sin(around) };
+            rays += 1;
+            asked += @intFromBool(try spindle.expectCrossings(vec.addScaled(p, dir, -3 * case.r), vec.addScaled(p, dir, 3 * case.r)));
+        }
+    };
+    errdefer std.debug.print("{d} rays of {d} asked\n", .{ asked, rays });
+    try testing.expect(asked * 10 > rays * 8);
+}
+
+test "ray cast: an apple and a lemon crossed where their profile says, across, along and through the axis and by the poles, and past the tube beyond the axis, crossed or touched, with no hit (find ml)" {
+    var asked: usize = 0;
+    var rays: usize = 0;
+    const frames = spindleFrames();
+    // Two of the frames each, every one met by every angle and by apples and lemons
+    for (0..2) |half| for (SPINDLES, 0..) |major, m| for (SPINDLE_ANGLES, 0..) |angle, k| {
+        const map = frames[(m + k + 2 * half) % frames.len];
+        var spindle = try Spindle.init(tol, major, 1, angle, map);
+        defer spindle.deinit();
+        const pole = spindle.pole();
+        const reach = 3;
+        // Lines in the profile's own frame: a point of each and its direction
+        var lines: std.ArrayList([2]Vec3) = .empty;
+        defer lines.deinit(testing.allocator);
+        for ([_]f64{ 0.3, 2.7, 4.4 }) |turn| {
+            const out: Vec3 = .{ @cos(turn), 0, -@sin(turn) };
+            const side: Vec3 = .{ @sin(turn), 0, @cos(turn) };
+            for ([_]f64{ 0, 0.3, -0.6, 0.97 }) |share| {
+                const y = share * pole;
+                // Through the axis across it and leaning, and across it to one side
+                try lines.append(testing.allocator, .{ .{ 0, y, 0 }, out });
+                try lines.append(testing.allocator, .{ .{ 0, y, 0 }, vec.normalized(vec.add(out, .{ 0, 0.8, 0 })).? });
+                for ([_]f64{ 0.02, 0.3 }) |aside| try lines.append(testing.allocator, .{ vec.add(.{ 0, y, 0 }, vec.scale(side, aside)), out });
+            }
+            // Along the axis, beside it, and by a pole
+            for ([_]f64{ 1e-3, 0.03, 0.2, 0.6 }) |rho| try lines.append(testing.allocator, .{ vec.scale(out, rho), vec.Y3 });
+            try lines.append(testing.allocator, .{ vec.add(.{ 0, pole, 0 }, vec.scale(side, 2e-3)), vec.normalized(vec.add(out, .{ 0, 0.1, 0 })).? });
+            // Touching the tube past the axis, in the axis's plane and across it, inside an
+            // apple and beside a lemon
+            for ([_]f64{ 0, 0.4, 0.8 }) |v| {
+                const rho = @cos(v) - major;
+                if (rho <= 0) continue;
+                const p = vec.add(vec.scale(out, rho), .{ 0, @sin(v), 0 });
+                try lines.append(testing.allocator, .{ p, side });
+                try lines.append(testing.allocator, .{ p, vec.normalized(vec.add(vec.scale(out, -@sin(v)), .{ 0, @cos(v), 0 })).? });
+            }
+        }
+        for (lines.items) |line| {
+            rays += 1;
+            asked += @intFromBool(try spindle.expectCrossings(map.point(vec.addScaled(line[0], line[1], -reach)), map.point(vec.addScaled(line[0], line[1], reach))));
+        }
+    };
+    // The rest touch the solid, or pass the axis where a part turn has an edge along it
+    errdefer std.debug.print("{d} rays of {d} asked\n", .{ asked, rays });
+    try testing.expect(asked * 10 > rays * 7);
 }

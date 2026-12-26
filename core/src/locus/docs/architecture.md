@@ -1491,6 +1491,15 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   cylinder, any other curve a linear-extrusion surface; around an axis a line parallel to
   it gives a cylinder, oblique a cone, an arc a torus or sphere, any other curve a
   revolution surface; a generator vertex on the axis gives a degenerate edge and no face.
+  An edge along the axis gives no face either: one whose ends are on the axis and whose
+  farthest point from it is within the zone too, the axis between its ends (a line at every
+  angle). One reading, decided once a revolve (`edgesAlongAxis`, a verdict, D27) and taken
+  by the faces, the caps, the lines asked as a set and the touches of the axis. By its ends
+  alone an arc from the axis to the axis was one, and a half disc whose arc was one edge
+  turned into an empty solid, a block with such a bite into the block whole, with no finding
+  (find mh, 2026-12-26). An outline every edge of which lies along the axis would sweep
+  nothing and is refused, `below_feature_size` (`refuseSweepingNothing`): a revolve never
+  returns nothing, nor drops a region or a hole, silently.
   The topology is the Euler sequence `mev; (mev, mef)*; mef` (S p.144). The copy of a
   sheet's arc keeps the sheet's edge's own sweep, from its start's parameter on the copy
   (`arcOn`): whether an edge is a full turn is the sheet's decision (its two vertices are
@@ -1527,6 +1536,34 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   round): the edge then runs it the other way (`copyCurve`, `arcOn`). Read its own way, an
   arc centred on the axis turned by π, on the profile's own circle reversed, ran from the
   wrong end, and no full or half sphere was made (`gap_too_large`, 2 off; the same audit).
+  An arc about a centre off the axis is split before the sweep at the point of its circle
+  farthest from the axis, its torus's seam (D7), and at the nearest where that is on the axis
+  and no end of the arc on the axis is within two shortest edges of it (`splitArcs`). So a
+  profile touching the axis has a vertex there wherever its own vertices lie: turned fully
+  `pinched`, turned partway made (find mh: touching it inside an edge, a horn torus touching
+  itself was made). A vertex near the touch is on the axis too, up to √(2·r·zone) along the
+  arc, and the arc between the two is along the axis and sweeps nothing; that is no line of
+  the profile along the axis for the touch (`linesOnAxis`). A vertex that splits one line or
+  circle decides nothing: a run of edges along the axis is asked of the two curves the outline
+  comes to the axis and leaves it by, their pieces joined, and where they carry on over all of
+  it (`carriedOn`) the profile touches the axis at a point. A line's pieces are told by their
+  vertices, on the straight way from its far end to the rounding at the size of the profile's vertices, never
+  by the zone nor by the sheet's curve record, which two lines share within the zone by which
+  was asked first: a flank at 1 in 1000 holds the first hundredth of a line along the axis
+  within the zone, and a sound cone standing on that line was refused `pinched` (find mh's third
+  review). So a line along the axis is one however short and however shallow the flank beside
+  it, also where the sheet holds both on one record, since a line is swept from its vertices. A
+  circle's pieces are told by the circle, one within the zone all round
+  (`canonical.sameCircle`), which touches the axis where the other does. A corner within the
+  rounding of a flank's line cannot be told from a vertex on it, and the turn is refused (D27):
+  5.2e5 from the origin, where the band is 7.4e-9, a line along the axis 1e-4 long under a flank
+  at 5e-5. At a zone of 1e-5 no line whose corners are on the axis is refused so within about 59
+  of the origin; one drawn within the zone but off the axis is sooner, its flank rising less to
+  leave the zone (within 50, at 0.9 zones off a line up to 4e-5 long under the shallowest
+  flanks, at 0.99 up to 1e-4). An arc
+  about a centre on the axis runs from pole to pole and stays whole, as the sphere primitive's
+  meridian. A spindle's profile (an apple, a lemon, a bite of either) is sound where it stays
+  on its side of the axis; across it, refused.
 - A profile's regions may touch at a vertex (an outline crossing itself): the line or
   circle swept from it bounds two solids, each with an edge of its own there, one per
   passage of the profile through the vertex (`sew.EdgeSpec.copy`), never one edge of
@@ -3361,7 +3398,10 @@ with every face's surface whose box the segment meets, in closed form for planes
 cylinders, cones, spheres and tori (`math/poly.zig`: the roots of the implicit equation
 along the line, degree 1, 2 or 4, by derivative isolation and bisection, the parameter
 measured from the line's point nearest the centre, axis or apex so the coefficients
-don't cancel; a critical point within the zone of the surface is a tangency), by
+don't cancel; a critical point within the zone of the surface is a tangency; a spindle
+torus's quartic is zero too on the tube carried on past the axis, no sheet of the surface, so
+its roots are the sign changes of the height over the own sheet between the quartic's critical
+points, `poly.signChanges`, however near the two sheets lie, find ml), by
 Levenberg–Marquardt and then Newton on `S(u, v) = O + t·d` from a 16 × 16 grid of seeds for
 extrusion, revolution and NURBS surfaces (sampled: a grazing pair between seeds may be
 missed); kept when in the face or on its boundary. A meeting is on the boundary within
@@ -3657,7 +3697,11 @@ Variable-radius and vertex blends are therefore a roadmap entry, not a non-goal.
 ### 7.9 Input and output
 
 STEP AP214 writer for every geometry kind (the current writer plus cones, tori, ellipses,
-B-spline curves and surfaces, extrusion and revolution surfaces, pcurves optional), one
+B-spline curves and surfaces, extrusion and revolution surfaces, pcurves optional; a torus's
+radii positive, a spindle's a `DEGENERATE_TOROIDAL_SURFACE`, an apple its outer sheet and a
+lemon its inner, find mn: OpenCascade reads no `select_outer` and takes the normal against the
+standard's, so where its shape healing does not turn it back, as for a disc centred half its
+radius past the axis, a lemon comes out of it inside out), one
 `MANIFOLD_SOLID_BREP` per outer shell, a `BREP_WITH_VOIDS` for a body of one outer shell
 and voids (each void written as the cavity's own shell reversed under an
 `ORIENTED_CLOSED_SHELL` of orientation `.F.`, 2026-11-13; a body of several outer shells

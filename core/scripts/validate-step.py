@@ -34,8 +34,22 @@ from OCP.TopoDS import TopoDS
 
 KUPCAD = pathlib.Path(__file__).resolve().parent.parent / "zig-out" / "bin" / "kupcad"
 
-# Each model: its script, the faces and solids its STEP holds, and its exact volume.
 PI = math.pi
+# A disc of radius 1 centred so far from the axis, the part past the axis cut off, turned.
+SPINDLE = (
+    "(circle(r: 1, segments: 64).translate({}, 0) - square(4, 4).translate(-4, -2))"
+    ".revolve(segments: 64)"
+)
+
+
+def spindle_volume(centre):
+    """The volume `SPINDLE` sweeps: 2 pi times the moment of the disc's part about the axis."""
+    half = math.acos(-centre)
+    segment = half - math.sin(half) * math.cos(half)
+    return 2 * PI * (centre * segment + 2 / 3 * math.sin(half) ** 3)
+
+
+# Each model: its script, the faces and solids its STEP holds, and its exact volume.
 MODELS = {
     "box": ("cube(2, 3, 4)", 6, 1, 24),
     "cylinder": ("cylinder(r: 2, h: 5)", 4, 1, PI * 4 * 5),
@@ -51,6 +65,18 @@ MODELS = {
     # A full turn's planar caps are one face each, bounded by whole circles, as the
     # primitives' (2 cylinder halves + 2 annuli; Locus `sweep.planeWhole`)
     "ring": ("square(2, 3).translate(1, 0).revolve(segments: 64)", 6, 1, PI * (9 - 1) * 3),
+    # A disc past its axis cut there and turned, its larger part an apple and its smaller a
+    # lemon: DEGENERATE_TOROIDAL_SURFACE's outer sheet and inner, split at the seam and the
+    # turn (the lemons `EITHER_WAY_OUT`)
+    "apple": (SPINDLE.format(0.5), 4, 1, spindle_volume(0.5)),
+    "lemon": (SPINDLE.format(-0.5), 4, 1, spindle_volume(-0.5)),
+    # The same mirrored, the frame left-handed
+    "lemon_mirrored": (
+        SPINDLE.format(-0.5) + ".mirror(x: 1).translate(1, 2, 3)",
+        4,
+        1,
+        spindle_volume(-0.5),
+    ),
     # 2 cone halves + 1 whole disc
     "spun_cone": ("polygon([[0, 0], [2, 0], [0, 3]]).revolve(segments: 64)", 3, 1, PI * 4 * 3 / 3),
     "moved": ("cube(2, 3, 4).translate(1, 2, 3).rotate(30, 40, 50)", 6, 1, 24),
@@ -76,6 +102,14 @@ MODELS = {
         8 - 0.5 * 1 * 0.5 / 6,
     ),
 }
+# The models whose volume OpenCascade may read negative, its size alone checked: it takes a
+# DEGENERATE_TOROIDAL_SURFACE for a plain torus, its normal the parametrization's, where ISO
+# 10303-42 (4.5.64, NOTE 1) has the inner sheet's point out of the volume, against the
+# parametrization's. A lemon's faces, written to the standard, come out facing in where its
+# shape healing does not turn the solid: of a disc centred at -0.5 in most places, at the
+# other centres tried in none. The sense written is held by Locus's own test ("step: a
+# lemon's faces ...").
+EITHER_WAY_OUT = {"lemon", "lemon_mirrored"}
 VOLUME_TOLERANCE = 1e-6
 # The chordal deflection a shape is triangulated to when its volume is measured on its
 # triangles (`problems`' `triangulated`), relative to its box's diagonal; the triangles lie
@@ -120,12 +154,13 @@ def reported(path):
     return {name: int(n) for n, name in re.findall(r"(\d+) (\w+)", match.group(1))}
 
 
-def problems(path, faces, solids, volume, slack=None, triangulated=False):
+def problems(path, faces, solids, volume, slack=None, triangulated=False, either_way_out=False):
     """What is wrong with the STEP file at `path`, which should read as a valid shape of
     `faces` faces, `solids` solids and `volume`, to `slack` (by default, VOLUME_TOLERANCE
     of it). `triangulated` measures the volume on the shape's triangles, closed by the
     nodes its faces share along each edge, to DEFLECTION over its curved area as well: for a
-    shape whose faces, each rebuilt from its own region, need not close."""
+    shape whose faces, each rebuilt from its own region, need not close. `either_way_out`
+    takes the volume's size alone (`EITHER_WAY_OUT`)."""
     try:
         shape, complained = read(path)
     except (ValueError, RuntimeError) as err:
@@ -165,7 +200,8 @@ def problems(path, faces, solids, volume, slack=None, triangulated=False):
         BRepGProp.VolumeProperties_s(shape, props, False, False, True)
     else:
         BRepGProp.VolumeProperties_s(shape, props)
-    if abs(props.Mass() - volume) > allowed:
+    measured = abs(props.Mass()) if either_way_out else props.Mass()
+    if abs(measured - volume) > allowed:
         found.append(f"volume {props.Mass()}, not {volume}")
     return found
 
@@ -202,7 +238,7 @@ def main():
             script.write_text(f"CAD.config(engine: :brep)\n{source}\n")
             out = tmp / f"{name}.step"
             build(script, "-o", str(out))
-            found = problems(out, faces, solids, volume)
+            found = problems(out, faces, solids, volume, either_way_out=name in EITHER_WAY_OUT)
             if found:
                 failed = True
                 print(f"{out.name}: {len(found)} problems", file=sys.stderr)

@@ -519,7 +519,7 @@ fn surfaceRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfac
     const form = analytic(surface, origin, dir) orelse return freeFormRoots(allocator, body, surface, uv_box, origin, dir, lo, hi, out);
     const s_lo = lo - form.t_c;
     const s_hi = hi - form.t_c;
-    const roots = poly.roots(form.f, s_lo, s_hi);
+    const roots = if (form.spindle) |spindle| poly.signChanges(spindle, SpindleLine.height, form.f, s_lo, s_hi) else poly.roots(form.f, s_lo, s_hi);
     for (roots.slice()) |s| try keep(body, surface, origin, dir, form.t_c + s, out, allocator);
     // A tangency: the segment's nearest approach to the surface, within the zone of it
     const crit = poly.criticalPoints(form.f, s_lo, s_hi);
@@ -569,8 +569,32 @@ fn keep(body: *const Body, surface: surfaces.Surface, origin: Vec3, dir: Vec3, t
 }
 
 /// An analytic surface's implicit equation along the line, as a polynomial in the
-/// parameter less `t_c` (the line's point nearest the surface's centre, axis or apex).
-const Form = struct { f: poly.Poly, t_c: f64 };
+/// parameter less `t_c` (the line's point nearest the surface's centre, axis or apex). For a
+/// spindle torus the line in its frame too, since not every root is a meeting with it.
+const Form = struct { f: poly.Poly, t_c: f64, spindle: ?SpindleLine = null };
+
+/// The line `o + s·d` in the frame of a spindle torus, whose tube's circle crosses the axis
+/// (`|R| < r`: a disc cut by the axis and turned about it, an apple or a lemon). Its quartic
+/// `(ρ² + z² + R² − r²)² = 4R²ρ²` is as well zero on the tube carried on past the axis,
+/// `(ρ + R)² + z² = r²`, a sheet no face lies on; `Torus.project` takes a point of that one to
+/// the surface's own sheet, so it passed for a point of a face and an apple's points read in
+/// for out (find ml). The roots are therefore those of `height`, whose sign says the side of
+/// the own sheet alone, between the quartic's critical points (`poly.signChanges`). Not the
+/// quartic's roots sorted by the sheet they read on: by the poles of a disc turned nearly about
+/// its centre the two sheets are nearer than the quartic's rounding tells apart, `√ε·r²/R` of
+/// the axis, and a root there, or the critical point standing for two, reads on either.
+const SpindleLine = struct {
+    major: f64,
+    minor: f64,
+    o: Vec3,
+    d: Vec3,
+
+    /// How far outside the disc the line's point at `s` is, inside it under 0.
+    fn height(self: SpindleLine, s: f64) f64 {
+        const p = vec.addScaled(self.o, self.d, s);
+        return std.math.hypot(std.math.hypot(p[0], p[1]) - self.major, p[2]) - self.minor;
+    }
+};
 
 fn analytic(surface: surfaces.Surface, origin: Vec3, dir: Vec3) ?Form {
     switch (surface) {
@@ -615,7 +639,8 @@ fn analytic(surface: surfaces.Surface, origin: Vec3, dir: Vec3) ?Form {
             const o = vec.addScaled(o0, d, t_c);
             const g = poly.Poly.of(&.{ vec.dot(o, o) + s.major * s.major - s.minor * s.minor, 2 * vec.dot(o, d), vec.dot(d, d) });
             const h = poly.Poly.of(&.{ o[0] * o[0] + o[1] * o[1], 2 * (o[0] * d[0] + o[1] * d[1]), d[0] * d[0] + d[1] * d[1] });
-            return .{ .f = g.mul(g).add(h.scale(-4 * s.major * s.major)), .t_c = t_c };
+            const spindle: ?SpindleLine = if (@abs(s.major) < s.minor) .{ .major = s.major, .minor = s.minor, .o = o, .d = d } else null;
+            return .{ .f = g.mul(g).add(h.scale(-4 * s.major * s.major)), .t_c = t_c, .spindle = spindle };
         },
         .extrusion, .revolution, .nurbs => return null,
     }

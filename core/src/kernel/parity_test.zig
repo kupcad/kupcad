@@ -297,6 +297,23 @@ test "parity: each shape's volume agrees on both engines within the chordal boun
     }
 }
 
+test "parity: half a disc whose arc is one edge, revolved, is a ball on both engines (find mh: nothing on the B-Rep engine, with no error)" {
+    // Cut through the disc's own two vertices and turned upright, its arc from the axis to
+    // the axis; the same half as a bite off a drum, and a part turn
+    const HALF = "(circle(r: 5, segments: 64) - square(20, 10).translate(-10, 0)).rotate(90)";
+    const ball = 4.0 / 3.0 * std.math.pi * 125.0;
+    const cases = [_]struct { script: []const u8, volume: f64 }{
+        .{ .script = HALF ++ ".revolve(segments: 64)", .volume = ball },
+        .{ .script = HALF ++ ".revolve(deg: 90, segments: 64)", .volume = ball / 4.0 },
+        .{ .script = "(square(8, 16).translate(0, -8) - " ++ HALF ++ ").revolve(segments: 64)", .volume = std.math.pi * 64 * 16 - ball },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("script: {s}\n", .{case.script});
+        try testing.expectApproxEqRel(case.volume, try volumeOn(.brep_native, case.script), 1e-9);
+        try testing.expectApproxEqRel(case.volume, try volumeOn(.manifold, case.script), 1e-2);
+    }
+}
+
 /// A solid on the B-Rep engine and what its volume must be under a change of it.
 const BREP_INVARIANTS = [_]struct { base: []const u8, changed: []const u8, factor: f64 }{
     .{ .base = "cylinder(r: 2, h: 5, segments: 64)", .changed = "cylinder(r: 2, h: 5, segments: 64).translate(3, -2, 9).rotate(37, 11, 5)", .factor = 1 },

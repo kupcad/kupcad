@@ -6,7 +6,9 @@
 //! other curve (or an arc swept askew) a linear-extrusion surface; about an axis, a line
 //! along it a cylinder, across it a plane, oblique a cone, an arc centred on the axis a
 //! sphere, off it a torus, any other curve a surface of revolution; a vertex on the axis
-//! sweeps a degenerate edge and an edge on the axis no face. The faces are sewn, as the
+//! sweeps a degenerate edge and an edge along the axis no face (`edgesAlongAxis`: its ends
+//! on the axis and nothing of it off it, so a line, never an arc bulging from the axis back
+//! to it, which sweeps a ball or a lens). The faces are sewn, as the
 //! primitives are, with every loop counter-clockwise about its face's outward normal,
 //! which is the traversal's tangent turned about the sheet's normal; a hole of the sheet
 //! is a hole through the solid. A full turn is split at 0 and π (D7), a turn past π at
@@ -27,6 +29,7 @@ const trace = @import("../io/trace.zig");
 const types = @import("../topology/types.zig");
 const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
+const euler = @import("../topology/euler.zig");
 const sew = @import("sew.zig");
 const primitives = @import("primitives.zig");
 const check = @import("../topology/check.zig");
@@ -45,6 +48,12 @@ const Error = diagnostics.Error;
 const SIDE_EDGES = 4;
 /// The points a face asks a partial turn's cap to hold (`capHolds`).
 const CAP_HOLDS = 2;
+/// How near a touch of the axis an end of its arc on the axis stands for it (`splitArcs`), in
+/// shortest edges: past it both pieces are edges clear of the shortest. Less than one is too
+/// few (tested); how many more decides next to nothing: at 50, 500 and with no limit every test
+/// holds, and of 13,258 random discs with a vertex or two beside the touch only some with one
+/// about a zone off the axis differ, made here or refused.
+const TOUCH_CLEAR: f64 = 2;
 
 /// The sheet swept along `direction` (its length the height): a solid whose bottom cap is
 /// the sheet and whose top cap is the sheet moved by `direction`. The sheet must be flat
@@ -272,10 +281,11 @@ fn decideExtruded(b: *Builder, sheet: *const Body, direction: Vec3, d_hat: Vec3,
     try b.decidePlanes(faces);
 }
 
-/// The lines `revolve` asks for, each as it asks: each straight edge of the profile between
+/// The lines `revolve` asks for, each as it asks: each straight edge of the profile, and
+/// each edge along the axis (`edgesAlongAxis`), which is a line whatever its curve, between
 /// its vertices at each of the `splits` angles (`verts`, the profile's vertices at each);
 /// decided as a set.
-fn decideRevolved(b: *Builder, sheet: *const Body, verts: []const types.VertexIndex, splits: usize) Error!void {
+fn decideRevolved(b: *Builder, sheet: *const Body, along: []const bool, verts: []const types.VertexIndex, splits: usize) Error!void {
     const allocator = b.allocator;
     const n_vertices = sheet.vertices.items.len;
     var pieces: std.ArrayList(intern_set.Piece) = .empty;
@@ -288,7 +298,8 @@ fn decideRevolved(b: *Builder, sheet: *const Body, verts: []const types.VertexIn
             while (loops.next() catch return corrupt(b.diag)) |l| {
                 var it = traverse.Coedges.init(sheet, l);
                 while (it.next() catch return corrupt(b.diag)) |c| {
-                    if (sheet.geometry.curve(sheet.edge(sheet.coedge(c).edge).curve) != .line) continue;
+                    const e = sheet.coedge(c).edge;
+                    if (sheet.geometry.curve(sheet.edge(e).curve) != .line and !along[@backingInt(e)]) continue;
                     const ia = @backingInt(sheet.coedgeStart(c));
                     const ib = @backingInt(sheet.coedgeEnd(c));
                     for (0..splits) |k| try pieces.append(allocator, .{ b.body.point(verts[k * n_vertices + ia]), b.body.point(verts[k * n_vertices + ib]) });
@@ -306,7 +317,9 @@ fn decideRevolved(b: *Builder, sheet: *const Body, verts: []const types.VertexIn
 /// intersection tolerance of each other at the profile's smallest radius off the axis is
 /// refused (`below_feature_size`, `Turn.of`). The sheet must lie on one side of
 /// the axis; a point on it is allowed (an apex, a pole), an edge along it too (it sweeps
-/// nothing). The input is untouched.
+/// nothing, `edgesAlongAxis`), but not an outline of nothing else (`refuseSweepingNothing`):
+/// a profile never turns into nothing, or loses a hole or a region, without a finding. The
+/// input is untouched.
 pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, axis: Vec3, angle: f64, options: diagnostics.Options, diag: *Diagnostics) Error!Body {
     for (origin) |c| try diagnostics.input.finite(diag, "the axis origin", c);
     for (axis) |c| try diagnostics.input.finite(diag, "the axis", c);
@@ -330,8 +343,8 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
     const reach = profileReach(input, frame, tol);
     const turn = try Turn.of(angle, reach, tol, diag);
 
-    // The profile with every arc across its torus's seam split there (D7)
-    var profile = try splitAtTorusSeams(allocator, input, frame, tol, diag);
+    // The profile with every arc split at its torus's seam (D7) and where it touches the axis
+    var profile = try splitArcs(allocator, input, frame, tol, diag);
     defer profile.deinit();
     const sheet = &profile;
     const counts = try countSheet(sheet, diag);
@@ -374,11 +387,14 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
         }
     }
 
-    try refuseTouchingAxis(allocator, sheet, places, turn.full, diag);
+    const along = try edgesAlongAxis(allocator, sheet, frame, places, tol, diag);
+    defer allocator.free(along);
+    try refuseSweepingNothing(sheet, along, frame, tol, diag);
+    try refuseTouchingAxis(allocator, sheet, places, along, turn.full, drawnReach(sheet, frame), tol, diag);
 
     // Every line the solid asks for, decided as a set (`Builder.decideLines`): the copies
     // of the profile's straight edges at each split angle, as the generators below ask
-    try decideRevolved(&b, sheet, verts, turn.splits);
+    try decideRevolved(&b, sheet, along, verts, turn.splits);
 
     // A partial turn's caps, decided as one set (`Builder.decidePlanes`): one item per
     // end (`capFrame`), holding every face's points there (`capHolds`), so every face's
@@ -459,14 +475,14 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
                     const ia = @backingInt(sheet.coedgeStart(c));
                     const ib = @backingInt(sheet.coedgeEnd(c));
                     const curve = sheet.geometry.curve(edge.curve);
-                    const on_axis = places[ia].on_axis and places[ib].on_axis;
+                    const on_axis = along[@backingInt(coedge.edge)];
                     // The generator at each split angle: the curve turned there, between
-                    // the vertices there; an edge on the axis is itself at every angle
+                    // the vertices there; an edge along the axis is the axis between its
+                    // ends, the same line at every angle
                     for (0..turn.splits) |k| {
-                        const at: f64 = if (on_axis) 0 else turn.placeOf(k);
                         const qa = b.body.point(verts[k * n_vertices + ia]);
                         const qb = b.body.point(verts[k * n_vertices + ib]);
-                        gens[k * counts.coedges + ci] = try copyCurve(&b, curve, edge.t1 - edge.t0, &Affine.rotateAbout(origin, z, at), qa, qb, coedge.same_sense);
+                        gens[k * counts.coedges + ci] = if (on_axis) try copyLine(&b, qa, qb) else try copyCurve(&b, curve, edge.t1 - edge.t0, &Affine.rotateAbout(origin, z, turn.placeOf(k)), qa, qb, coedge.same_sense);
                     }
                     if (caps) |*cap| {
                         const last = turn.splits - 1;
@@ -673,8 +689,13 @@ const ProfileFrame = struct {
     /// and, moved 3e5 out whole, a hole 2e-5 across, two solids for one model (the audit
     /// of tolerance semantics, 2026-12-10).
     fn decided(self: ProfileFrame, p: Vec3, tol: Tolerance, entity: diagnostics.EntityRef, diag: *Diagnostics) Error!Place {
+        return self.decidedAt(p, canonical.magnitude(&.{ p, self.origin }), tol, entity, diag);
+    }
+
+    /// `decided` for a point computed among coordinates of size `scale` (an arc's nearest
+    /// point, of its centre and radius: `curveScale`).
+    fn decidedAt(self: ProfileFrame, p: Vec3, scale: f64, tol: Tolerance, entity: diagnostics.EntityRef, diag: *Diagnostics) Error!Place {
         const at = self.place(p);
-        const scale = canonical.magnitude(&.{ p, self.origin });
         const on_axis = switch (onAxisVerdict(at.radius, scale, tol)) {
             .same => true,
             .apart => false,
@@ -690,16 +711,17 @@ const ProfileFrame = struct {
         return vec.length(self.onAxis(at.axial)) + @abs(at.radius);
     }
 
+    /// The size `curve`'s distances from the axis are measured among (D27's band): its
+    /// reach from the origin, and the axis's place.
+    fn curveScale(self: ProfileFrame, curve: curves.Curve) f64 {
+        return @max(check.curveReach(curve, vec.ZERO3), canonical.magnitude(&.{self.origin}));
+    }
+
     fn onAxis(self: ProfileFrame, axial: f64) Vec3 {
         return vec.addScaled(self.origin, self.z, axial);
     }
 };
 
-/// A copy of the profile in which every arc that crosses the seam of the torus it will
-/// sweep (the point of its circle farthest from the axis, where the torus's `v` is 0) is
-/// split at that point, so no swept face's UV box wraps or leaves the domain (D7); an arc
-/// about a centre on the axis sweeps a sphere, whose `v` runs from pole to pole with no
-/// seam in reach.
 /// The sheet's tag rows as the solid's own table, before any face is made: the caps take
 /// the sheet face's tag, a row of the sheet's table, which must resolve in the solid's
 /// (architecture §8). The rows copied as they are, as a moved body keeps them
@@ -709,8 +731,19 @@ fn keepSheetTags(b: *Builder, sheet: *const Body) Error!void {
     b.body.tags = sheet.tags.clone(b.body.allocator) catch |e| return b.fail(e);
 }
 
-fn splitAtTorusSeams(allocator: std.mem.Allocator, input: *const Body, frame: ProfileFrame, tol: Tolerance, diag: *Diagnostics) Error!Body {
-    const euler = @import("../topology/euler.zig");
+/// A copy of the profile in which every arc about a centre off the axis is split at up to two
+/// points of its circle inside it (`insideArc`): the farthest from the axis, the seam of the
+/// torus it will sweep (where the torus's `v` is 0), so no swept face's UV box wraps or leaves
+/// the domain (D7); and the nearest, where that is on the axis and no end of the arc on the
+/// axis is by it (`TOUCH_CLEAR`), so a touch of the axis is at a vertex, which
+/// `refuseTouchingAxis` reads and a partial turn's caps meet at: a disc touching the axis in
+/// the middle of an edge was turned into a horn torus touching itself at its centre (find mh).
+/// An end nearer the touch than that is the vertex, and a split beside it an edge too short.
+/// The piece from the touch to an end on the axis farther along is along the axis and sweeps
+/// nothing (`edgesAlongAxis`); it is the touch's all the same (`linesOnAxis`). An arc about a
+/// centre on the axis sweeps a sphere, whose `v` runs from pole to pole with no seam in reach,
+/// and stays whole.
+fn splitArcs(allocator: std.mem.Allocator, input: *const Body, frame: ProfileFrame, tol: Tolerance, diag: *Diagnostics) Error!Body {
     var profile = input.clone(allocator) catch return diag.fail(error.OutOfMemory, .{ .code = .limit_exceeded, .label = "the profile's copy" });
     errdefer profile.deinit();
     const n_edges = profile.edges.items.len;
@@ -722,13 +755,44 @@ fn splitAtTorusSeams(allocator: std.mem.Allocator, input: *const Body, frame: Pr
             .line, .ellipse, .nurbs => continue,
         };
         if ((try frame.decided(circle.c, tol, .of(.edge, i), diag)).on_axis) continue;
-        const seam_point = vec.addScaled(circle.c, frame.r_dir, circle.r);
-        const t = circle.project(seam_point);
-        if (!(t > e.t0 + tol.param and t < e.t1 - tol.param)) continue;
-        const point = profile.geometry.addPoint(allocator, circle.eval(t)) catch return diag.fail(error.OutOfMemory, .{ .code = .limit_exceeded, .label = "the profile's copy" });
-        _ = euler.mevSplitEdge(&profile, e.coedge, t, point) catch return corrupt(diag);
+        const farthest = vec.addScaled(circle.c, frame.r_dir, circle.r);
+        const nearest = vec.addScaled(circle.c, frame.r_dir, -circle.r);
+        const second = try splitAt(&profile, types.EdgeIndex.of(i), circle, farthest, tol, diag);
+        // On the axis by the reading its vertex will have, at the zone from it to rounding
+        // refused as a vertex is
+        for ([_]?types.EdgeIndex{ types.EdgeIndex.of(i), second }) |half| {
+            const piece = half orelse continue;
+            const range = profile.edge(piece);
+            if (insideArc(circle, range.t0, range.t1, nearest, tol) == null) continue;
+            if (!(try frame.decidedAt(nearest, frame.curveScale(.{ .circle = circle }), tol, .of(.edge, i), diag)).on_axis) continue;
+            const by_end = for ([2]types.VertexIndex{ range.start, range.end }) |v| {
+                const end = profile.point(v);
+                if (vec.distance(end, nearest) <= TOUCH_CLEAR * check.shortest(tol) and (try frame.decided(end, tol, .of(.vertex, @backingInt(v)), diag)).on_axis) break true;
+            } else false;
+            if (!by_end) _ = try splitAt(&profile, piece, circle, nearest, tol, diag);
+        }
     }
     return profile;
+}
+
+/// The parameter of `p`, a point of `circle`, where it lies inside its arc over `[t0, t1]`:
+/// farther from both ends than the parametric tolerance and, on a circle of more than about
+/// the shortest edge over it, than the shortest edge (`check.shortest`); null elsewhere. By
+/// the parametric tolerance alone, as radians, a seam 10 from both ends of an arc of radius
+/// 1e6 was no point inside it.
+fn insideArc(circle: curves.Circle, t0: f64, t1: f64, p: Vec3, tol: Tolerance) ?f64 {
+    const t = circle.project(p);
+    const slack = @min(tol.param, check.shortest(tol) / circle.r);
+    return if (t > t0 + slack and t < t1 - slack) t else null;
+}
+
+/// The profile's edge `edge`, an arc of `circle`, split at `p` where it lies inside the arc
+/// (`insideArc`): the new edge, from `p` on, or null.
+fn splitAt(profile: *Body, edge: types.EdgeIndex, circle: curves.Circle, p: Vec3, tol: Tolerance, diag: *Diagnostics) Error!?types.EdgeIndex {
+    const e = profile.edge(edge);
+    const t = insideArc(circle, e.t0, e.t1, p, tol) orelse return null;
+    const point = profile.geometry.addPoint(profile.allocator, circle.eval(t)) catch return diag.fail(error.OutOfMemory, .{ .code = .limit_exceeded, .label = "the profile's copy" });
+    return (euler.mevSplitEdge(profile, profile.edge(edge).coedge, t, point) catch return corrupt(diag)).edge;
 }
 
 /// The profile's frame, every face checked on one plane through the axis, and every edge
@@ -810,9 +874,21 @@ fn profileReach(sheet: *const Body, frame: ProfileFrame, tol: Tolerance) Reach {
         // its nearest point: the gap read there errs toward refusing. Only lines and arcs
         // reach a revolve's profile today
         const nearest = @max(curve_surface.heights(curve, e.t0, e.t1, radial).least, 0);
-        if (ProfileFrame.onAxisVerdict(nearest, @max(check.curveReach(curve, vec.ZERO3), canonical.magnitude(&.{frame.origin})), tol) == .apart) reach.least = @min(reach.least orelse nearest, nearest);
+        if (ProfileFrame.onAxisVerdict(nearest, frame.curveScale(curve), tol) == .apart) reach.least = @min(reach.least orelse nearest, nearest);
     }
     return reach;
+}
+
+/// The profile's size by its vertices alone: the farthest from the origin one of them reaches as
+/// it is swept (`ProfileFrame.sweptReach`), what they are rounded at. Not `Reach.scale`, which an
+/// arc's centre and radius go into: a part of size 5 with a wall of radius 1e6 would be read as
+/// one far out.
+fn drawnReach(sheet: *const Body, frame: ProfileFrame) f64 {
+    var most: f64 = 0;
+    for (sheet.vertices.items) |v| {
+        if (!v.tombstone) most = @max(most, frame.sweptReach(sheet.geometry.point(v.point)));
+    }
+    return most;
 }
 
 /// An edge's greatest distance from the axis, by `curve_surface.heights` over the plane
@@ -1091,11 +1167,66 @@ fn planeSector(b: *Builder, r: RevolvedEdge, outward: Vec3, edges: []sew.EdgeSpe
     return .{ .spec = .{ .surface = facing.surface, .same_sense = facing.same_sense, .loops = &.{}, .uv_box = box }, .edge_count = kept };
 }
 
+/// Which edges of the profile lie along the axis, by edge: those whose ends are on it
+/// (`places`) and whose farthest point from it is within the zone too (`curveReach`; at the
+/// zone to rounding refused, `at_tolerance`, D27). Such an edge is the axis between its
+/// ends: it sweeps no face, its copies at every angle are one line, and at a vertex of one
+/// the solid does not touch itself. The one reading of it (`revolve`'s faces and caps,
+/// `decideRevolved`, `refuseSweepingNothing`, `refuseTouchingAxis`). By the ends
+/// alone an arc from the axis to the axis was one: a half disc whose arc was one edge (a
+/// disc cut in half through its two vertices) turned into nothing with no finding, a block
+/// with a half round bite off the axis into the block without the bite, and turned partway
+/// both were refused `edge_off_surface` (find mh).
+fn edgesAlongAxis(allocator: std.mem.Allocator, sheet: *const Body, frame: ProfileFrame, places: []const Place, tol: Tolerance, diag: *Diagnostics) Error![]bool {
+    const along = try allocator.alloc(bool, sheet.edges.items.len);
+    errdefer allocator.free(along);
+    const radial = frame.radial();
+    for (sheet.edges.items, along, 0..) |e, *on_axis, i| {
+        on_axis.* = false;
+        if (e.flags.tombstone) continue;
+        if (!(places[@backingInt(e.start)].on_axis and places[@backingInt(e.end)].on_axis)) continue;
+        // A line is farthest from the axis at an end
+        if (e.curve.kind == .line) {
+            on_axis.* = true;
+            continue;
+        }
+        const curve = sheet.geometry.curve(e.curve);
+        on_axis.* = switch (ProfileFrame.onAxisVerdict(curveReach(curve, e.t0, e.t1, radial), frame.curveScale(curve), tol)) {
+            .same => true,
+            .apart => false,
+            .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, i), .label = "an edge of the profile from the axis to the axis whose farthest point is the zone from it to rounding: along it or not, either could be computed", .measured = c.measured, .threshold = c.limit }),
+        };
+    }
+    return along;
+}
+
+/// An outline of the profile every edge of which lies along the axis (`edgesAlongAxis`)
+/// sweeps nothing: the region or the hole it bounds is within the zone of the axis, under
+/// any solid's feature size, and refused as such, never dropped from the solid.
+fn refuseSweepingNothing(sheet: *const Body, along: []const bool, frame: ProfileFrame, tol: Tolerance, diag: *Diagnostics) Error!void {
+    const radial = frame.radial();
+    for (sheet.faces.items, 0..) |face, fi| {
+        if (face.flags.tombstone) continue;
+        var loops = traverse.Loops.init(sheet, types.FaceIndex.of(fi));
+        while (loops.next() catch return corrupt(diag)) |l| {
+            var reach: f64 = 0;
+            var it = traverse.Coedges.init(sheet, l);
+            const sweeps = while (it.next() catch return corrupt(diag)) |c| {
+                const e = sheet.coedge(c).edge;
+                if (!along[@backingInt(e)]) break true;
+                const edge = sheet.edge(e);
+                reach = @max(reach, curveReach(sheet.geometry.curve(edge.curve), edge.t0, edge.t1, radial));
+            } else false;
+            if (!sweeps) return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, fi), .label = "an outline of the profile lying along the axis, which sweeps nothing", .measured = reach, .threshold = tol.xsect });
+        }
+    }
+}
+
 /// A profile with a vertex on the axis (`places`, `ProfileFrame.decided`'s reading, its band
 /// refused there) where the solid touches itself, refused `pinched` as a body touching
 /// itself is (Leo, 2026-11-14), for both kinds of turn. Turned fully, a vertex whose edges
-/// all leave the axis, none on it as the generators read one (both ends on it, sweeping
-/// nothing): the profile touches the axis at that point alone, and the solid's faces about
+/// all leave the axis, on no line of the profile along it (`linesOnAxis`, told at the vertices'
+/// size, `scale`): the profile touches the axis at that point alone, and the solid's faces about
 /// it are two fans (a cone's apex or a sphere's pole in a disc's centre). Turned either way,
 /// a vertex one face's loops pass more than once (a hole touching the outer loop there, one
 /// loop through it twice): each passage sweeps a fan of its own, and two fans of one face
@@ -1111,24 +1242,16 @@ fn planeSector(b: *Builder, r: RevolvedEdge, outward: Vec3, edges: []sew.EdgeSpe
 /// was whole, its sectors' corner at the apex left the body's Euler characteristic wrong,
 /// `NotValid`). The same touch, read where it can be read: no second decision of what
 /// `pinchOf` decides.
-fn refuseTouchingAxis(allocator: std.mem.Allocator, sheet: *const Body, places: []const Place, full: bool, diag: *Diagnostics) Error!void {
+fn refuseTouchingAxis(allocator: std.mem.Allocator, sheet: *const Body, places: []const Place, along: []const bool, full: bool, scale: f64, tol: Tolerance, diag: *Diagnostics) Error!void {
     const n = sheet.vertices.items.len;
-    // Each vertex on the axis with an edge along it
-    const along = try allocator.alloc(bool, n);
-    defer allocator.free(along);
-    @memset(along, false);
-    for (sheet.edges.items) |e| {
-        if (e.flags.tombstone) continue;
-        const a = @backingInt(e.start);
-        const b = @backingInt(e.end);
-        if (!(places[a].on_axis and places[b].on_axis)) continue;
-        along[a] = true;
-        along[b] = true;
+    if (full) {
+        const on_line_at = try linesOnAxis(allocator, sheet, places, along, scale, tol, diag);
+        defer allocator.free(on_line_at);
+        for (sheet.vertices.items, on_line_at, 0..) |v, on_line, i| {
+            if (v.tombstone or !places[i].on_axis or on_line) continue;
+            return pinchedAt(i, diag);
+        }
     }
-    if (full) for (sheet.vertices.items, along, 0..) |v, on_line, i| {
-        if (v.tombstone or !places[i].on_axis or on_line) continue;
-        return pinchedAt(i, diag);
-    };
     // Each face's passages through each vertex on the axis: the coedges leaving it
     const passages = try allocator.alloc(u32, n);
     defer allocator.free(passages);
@@ -1146,6 +1269,161 @@ fn refuseTouchingAxis(allocator: std.mem.Allocator, sheet: *const Body, places: 
             }
         }
     }
+}
+
+/// Which vertices of the profile a line of it along the axis reaches, by vertex: those of every
+/// run of edges along the axis (`along`) that is more than the ends of the two curves the
+/// outline comes to the axis and leaves it by, and every vertex edges along the axis join to one
+/// of those. A vertex that splits one line or one circle decides nothing, so what lies along the
+/// axis is asked of the whole line or circle, its pieces joined: a disc touching the axis is
+/// within the zone of it √(2·r·zone) either side of the touch, a flank leaving it at 1 in 1000
+/// the first hundredth, and a piece of either between two vertices there is along the axis by its
+/// distance and no line of the profile. So of a run between two edges that leave the axis, the
+/// stretch that carries the first edge's curve on from one side and the last's from the other is
+/// theirs (`carriedOn`): where nothing is left between, the profile touches the axis at a point.
+/// A line along the axis is one however short it is and however shallow the flank beside it: the
+/// corner between them is a corner of the profile, told by the rounding, not by the zone, within
+/// which the flank's line holds the first of the axis's.
+fn linesOnAxis(allocator: std.mem.Allocator, sheet: *const Body, places: []const Place, along: []const bool, scale: f64, tol: Tolerance, diag: *Diagnostics) Error![]bool {
+    const n = sheet.vertices.items.len;
+    const on_line_at = try allocator.alloc(bool, n);
+    errdefer allocator.free(on_line_at);
+    @memset(on_line_at, false);
+    // The vertices edges along the axis join, by the least of each set
+    const parent = try allocator.alloc(u32, n);
+    defer allocator.free(parent);
+    for (parent, 0..) |*p, i| p.* = @intCast(i);
+    var outline: std.ArrayList(types.CoedgeIndex) = .empty;
+    defer outline.deinit(allocator);
+    for (sheet.faces.items, 0..) |face, fi| {
+        if (face.flags.tombstone) continue;
+        var loops = traverse.Loops.init(sheet, types.FaceIndex.of(fi));
+        while (loops.next() catch return corrupt(diag)) |l| {
+            outline.clearRetainingCapacity();
+            var it = traverse.Coedges.init(sheet, l);
+            while (it.next() catch return corrupt(diag)) |c| try outline.append(allocator, c);
+            const m = outline.items.len;
+            for (outline.items, 0..) |c, i| {
+                if (along[@backingInt(sheet.coedge(c).edge)]) continue;
+                // The run along the axis after this edge, up to the next that leaves the axis:
+                // this one again where it is the outline's only one
+                var count: usize = 0;
+                while (along[@backingInt(sheet.coedge(outline.items[(i + 1 + count) % m]).edge)]) count += 1;
+                if (count == 0) continue;
+                var length: f64 = 0;
+                for (0..count) |k| length += axialLength(sheet, places, outline.items[(i + 1 + k) % m]);
+                const theirs = carriedOn(sheet, places, outline.items, i, count, false, scale, tol) + carriedOn(sheet, places, outline.items, (i + 1 + count) % m, count, true, scale, tol);
+                const touch = theirs >= length - canonical.roundingAt(scale);
+                for (0..count) |k| {
+                    const e = sheet.edge(sheet.coedge(outline.items[(i + 1 + k) % m]).edge);
+                    const a = rootOf(parent, @backingInt(e.start));
+                    const b = rootOf(parent, @backingInt(e.end));
+                    const line = !touch or on_line_at[a] or on_line_at[b];
+                    parent[@max(a, b)] = @min(a, b);
+                    on_line_at[@min(a, b)] = line;
+                }
+            }
+        }
+    }
+    for (0..n) |i| on_line_at[i] = on_line_at[rootOf(parent, @intCast(i))];
+    return on_line_at;
+}
+
+fn rootOf(parent: []const u32, i: u32) u32 {
+    var root = i;
+    while (parent[root] != root) root = parent[root];
+    return root;
+}
+
+/// How far along the axis the `count` edges along it next to edge `leaving` of an outline, after
+/// it or before it (`back`), carry its curve on: the one line or circle it is a piece of.
+///
+/// A line's stretch is told by the vertices alone, each within the rounding of the straight way
+/// from the leaving edge's far end to the stretch's (never carried on past the points it is
+/// drawn through, which would magnify the rounding), the band of this placement at the size of
+/// the profile's vertices (`scale`, `drawnReach`, D27; not at the vertex's own, since a vertex
+/// near the origin that splits a line was computed from its far ends). A vertex computed from a
+/// circle far larger than the profile may lie off the line by that circle's rounding (1e-10 at a
+/// radius of 1e6): it is a corner then, and the edge past it, within the zone of the axis, a line
+/// along it, a sound body within the zone of the other. A vertex that splits a line lies on it to rounding, and where
+/// a corner cannot be told from one the answer only refuses: a line along the axis whose corner
+/// is within the band of the flank's line is as far as that the flank's, to a point inside an
+/// edge, so a vertex on it decides nothing there either. Not by the zone: a flank at 1 in 1000
+/// holds the first hundredth of a line along the axis within it, and a sound cone standing on
+/// that line was refused `pinched`. Nor by the curve's record, which the two share within the
+/// zone too, by which was asked first.
+///
+/// A circle's is told by the circle, the same record or one within the zone all round
+/// (`canonical.sameCircle`, at the zone to rounding too, since the answer only refuses): it
+/// touches the axis where the other does, not over a piece alone as two lines are within the
+/// zone, and a sheet's arcs within the zone of one circle may or may not share its record.
+fn carriedOn(sheet: *const Body, places: []const Place, outline: []const types.CoedgeIndex, leaving: usize, count: usize, back: bool, scale: f64, tol: Tolerance) f64 {
+    const first = outline[leaving];
+    const source = sheet.edge(sheet.coedge(first).edge);
+    var carried: f64 = 0;
+    if (source.curve.kind != .line) {
+        for (1..count + 1) |k| {
+            const c = pieceAt(outline, leaving, k, back);
+            if (!oneCircle(sheet, source.curve, sheet.edge(sheet.coedge(c).edge).curve, tol)) break;
+            carried += axialLength(sheet, places, c);
+        }
+        return carried;
+    }
+    // The way along the axis from the far end, and the slopes that pass every vertex so far
+    // within the rounding
+    const far = places[@backingInt(if (back) sheet.coedgeEnd(first) else sheet.coedgeStart(first))];
+    var last = places[@backingInt(if (back) sheet.coedgeStart(first) else sheet.coedgeEnd(first))];
+    const way: f64 = if (last.axial < far.axial) -1 else 1;
+    const band = canonical.roundingAt(scale);
+    var run = way * (last.axial - far.axial);
+    // Square to the axis to rounding, the line carries nothing along it (nor has it a slope: a
+    // rise over 1e-308 is none)
+    if (!(run > band)) return 0;
+    var least = (last.radius - far.radius - band) / run;
+    var greatest = (last.radius - far.radius + band) / run;
+    for (1..count + 1) |k| {
+        const c = pieceAt(outline, leaving, k, back);
+        if (sheet.edge(sheet.coedge(c).edge).curve.kind != .line) break;
+        const next = places[@backingInt(if (back) sheet.coedgeStart(c) else sheet.coedgeEnd(c))];
+        const on = way * (next.axial - last.axial);
+        // Turned back along the axis
+        if (!(on > 0)) break;
+        const rise = next.radius - far.radius;
+        const bound = if (rise > greatest * (run + on)) greatest else if (rise < least * (run + on)) least else {
+            carried += on;
+            run += on;
+            least = @max(least, (rise - band) / run);
+            greatest = @min(greatest, (rise + band) / run);
+            last = next;
+            continue;
+        };
+        // The piece leaves the line: where along it the way from the far end meets the bound
+        const room = bound * run - (last.radius - far.radius);
+        const past = rise - bound * (run + on);
+        carried += on * std.math.clamp(room / (room + past), 0, 1);
+        break;
+    }
+    return carried;
+}
+
+/// How long an edge of the profile is along the axis.
+fn axialLength(sheet: *const Body, places: []const Place, c: types.CoedgeIndex) f64 {
+    return @abs(places[@backingInt(sheet.coedgeEnd(c))].axial - places[@backingInt(sheet.coedgeStart(c))].axial);
+}
+
+/// The edge `k` on from edge `from` of an outline, or `k` before it (`back`).
+fn pieceAt(outline: []const types.CoedgeIndex, from: usize, k: usize, back: bool) types.CoedgeIndex {
+    const m = outline.len;
+    return outline[if (back) (from + m - k) % m else (from + k) % m];
+}
+
+/// Whether two curves of the profile, the first no line, are one: a record, or two circles the
+/// same within the zone.
+fn oneCircle(sheet: *const Body, a: geometry.CurveRef, b: geometry.CurveRef, tol: Tolerance) bool {
+    if (a.eql(b)) return true;
+    const c = sheet.geometry.curve(a);
+    const d = sheet.geometry.curve(b);
+    return c == .circle and d == .circle and canonical.verdict(&canonical.sameCircle(c.circle, d.circle, tol)) != .apart;
 }
 
 fn pinchedAt(vertex: usize, diag: *Diagnostics) Error {
@@ -1291,16 +1569,19 @@ fn passageAt(c: types.CoedgeIndex) u32 {
 /// sheet's edge's own range, `t1 − t0`, which a closed curve's copy keeps (`arcOn`).
 const Copied = struct { curve: geometry.CurveRef, t0: f64, t1: f64, forward: bool };
 
+/// A straight generator from `pa` to `pb` (`Copied`): the line through them.
+fn copyLine(b: *Builder, pa: Vec3, pb: Vec3) Error!Copied {
+    const ref = try b.line(pa, pb);
+    const l = b.body.geometry.curve(ref).line;
+    const ta = l.project(pa);
+    const tb = l.project(pb);
+    return .{ .curve = ref, .t0 = @min(ta, tb), .t1 = @max(ta, tb), .forward = ta < tb };
+}
+
 fn copyCurve(b: *Builder, curve: curves.Curve, sweep: f64, map: *const Affine, pa: Vec3, pb: Vec3, same_sense: bool) Error!Copied {
     const g = &b.body.geometry;
     switch (curve) {
-        .line => {
-            const ref = try b.line(pa, pb);
-            const l = g.curve(ref).line;
-            const ta = l.project(pa);
-            const tb = l.project(pb);
-            return .{ .curve = ref, .t0 = @min(ta, tb), .t1 = @max(ta, tb), .forward = ta < tb };
-        },
+        .line => return copyLine(b, pa, pb),
         .circle => |c| {
             const asked: curves.Circle = .{ .c = map.point(c.c), .x = map.vector(c.x), .y = map.vector(c.y), .r = c.r };
             const ref = b.interner.circle(b.allocator, g, asked) catch |e| return b.fail(e);

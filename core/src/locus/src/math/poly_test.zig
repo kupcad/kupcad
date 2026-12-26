@@ -70,3 +70,20 @@ test "poly: random products of linear factors give back their roots" {
         for (rs[0..degree], got.slice()) |w, g| try testing.expectApproxEqAbs(w, g, 1e-9);
     }
 }
+
+test "poly: the sign changes of a factor, between the product's critical points, are its own roots, never the other factor's, however near" {
+    // `(t² − 1)·((t − gap)² − 1)`: by the poles of a spindle torus, its two sheets (find ml)
+    const Factor = struct {
+        fn at(_: @This(), t: f64) f64 {
+            return (t - 1) * (t + 1);
+        }
+    };
+    const factor: Factor = .{};
+    for ([_]f64{ 0.5, 1e-3, 1e-7, 1e-9, 1e-12, 0 }) |gap| {
+        const product = Poly.of(&.{ -1, 0, 1 }).mul(Poly.of(&.{ gap * gap - 1, -2 * gap, 1 }));
+        const found = poly.signChanges(factor, Factor.at, product, -3, 3);
+        try testing.expectEqual(@as(usize, 2), found.len);
+        try testing.expectEqual(@as(f64, -1), found.t[0]);
+        try testing.expectEqual(@as(f64, 1), found.t[1]);
+    }
+}
