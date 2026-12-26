@@ -1,0 +1,5 @@
+{
+  "what": "a cylinder's seam edge not flagged one",
+  "level": "geometric",
+  "first": "seam_flag"
+}

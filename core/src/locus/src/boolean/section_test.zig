@@ -38,6 +38,7 @@ const sketch_query = @import("../sketch/query.zig");
 const point_in_body = @import("../query/point_in_body.zig");
 const FaceIndex = @import("../query/index.zig").FaceIndex;
 const test_helpers = @import("../test_helpers.zig");
+const smooth_mod = @import("../topology/smooth.zig");
 const test_renumber = @import("../test_renumber.zig");
 const areaOf = test_helpers.areaOf;
 const Vec2 = vec.Vec2;
@@ -3575,6 +3576,11 @@ test "slice: a torus's face with a hole in it, its bounds round the tube too, is
     var own = ring.geometry.surface(faces[0].surface).torus;
     own.minor -= tol.approx / 100;
     faces[0].surface = try ring.geometry.addTorus(ring.allocator, own);
+    // Its four edges are then no seams
+    for (ring.edges.items) |*e| {
+        e.flags.seam = smooth_mod.isSeam(&ring, e);
+        e.regularity = if (e.flags.seam) .g1 else .c0;
+    }
     try test_helpers.expectValid(&ring);
     for ([_]f64{ -0.5, 0.5, -0.95, 0.95 }) |h| {
         errdefer std.debug.print("at {d}\n", .{h});

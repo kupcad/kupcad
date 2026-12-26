@@ -34,7 +34,8 @@ const surfaces = @import("../geometry/surfaces.zig");
 const diagnostics = @import("../diagnostics.zig");
 const types = @import("../topology/types.zig");
 const check = @import("../topology/check.zig");
-const Smooth = @import("../topology/smooth.zig").Smooth;
+const smooth_mod = @import("../topology/smooth.zig");
+const Smooth = smooth_mod.Smooth;
 const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
 const planar_faces = @import("../intersect/planar_faces.zig");
@@ -92,7 +93,7 @@ pub fn slice(allocator: std.mem.Allocator, body: *const Body, height: f64, optio
     _ = o.addInput() catch |e| return overlayError(diag, e);
     var section: Section = .{ .allocator = allocator, .body = body, .tol = tol, .plane = Plane.level(height), .o = &o, .diag = diag };
     defer section.deinit();
-    section.seams = try seamsOf(allocator, body);
+    section.seams = try smooth_mod.seamsOf(allocator, body);
     section.cuts = try allocator.alloc(?Cut, body.edges.items.len);
     @memset(section.cuts, null);
     section.exact_cuts = try allocator.alloc(?Cut, body.edges.items.len);
@@ -414,7 +415,7 @@ const Section = struct {
     plane: Plane,
     o: *Overlay,
     diag: *Diagnostics,
-    /// The edges that bound nothing: one curved surface on both sides (`seamsOf`).
+    /// The edges that bound nothing: one curved surface on both sides (`smooth.seamsOf`).
     seams: []bool = &.{},
     /// How many ends of other edges each vertex has.
     real_ends: []u32 = &.{},
@@ -510,7 +511,7 @@ const Section = struct {
         return size;
     }
 
-    /// The patch face `f` is in: every face joined to it across seams (`seamsOf`), and its bounds,
+    /// The patch face `f` is in: every face joined to it across seams (`smooth.seamsOf`), and its bounds,
     /// each loop's strands in their order, a seam in the way stepped across.
     fn gather(self: *Section, f: types.FaceIndex) Error!void {
         const body = self.body;
@@ -1815,23 +1816,6 @@ fn crownDecided(height: f64, beside: bool) ?Side {
     if (height > 0 and beside) return .above;
     if (height < 0 and !beside) return .below;
     return null;
-}
-
-/// Which edges of `body` bound nothing: those with one curved surface, one way out, on both
-/// sides, whether a sweep flagged them seams or not (a torus's circle at the start of its
-/// tube's angle, the circle a smooth vertex of a profile sweeps).
-fn seamsOf(allocator: std.mem.Allocator, body: *const Body) Error![]bool {
-    const out = try allocator.alloc(bool, body.edges.items.len);
-    for (out, body.edges.items) |*seam, e| {
-        seam.* = false;
-        if (e.flags.tombstone or e.flags.degenerate or e.coedge == .none) continue;
-        const partner = body.coedge(e.coedge).partner;
-        if (partner == .none) continue;
-        const f = body.face(body.loop(body.coedge(e.coedge).loop).face);
-        const g = body.face(body.loop(body.coedge(partner).loop).face);
-        seam.* = f.surface.kind != .plane and f.surface.eql(g.surface) and f.same_sense == g.same_sense;
-    }
-    return out;
 }
 
 /// The angle about `torus`'s tube, from its outermost circle, of point `p` of it, within half a

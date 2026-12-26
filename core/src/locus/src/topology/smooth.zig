@@ -26,6 +26,30 @@ const Body = body_mod.Body;
 
 pub const Error = error{OutOfMemory};
 
+/// Whether edge `e` of `b` is only a seam (D7): its two faces lie on one curved surface
+/// record, one way out, so it bounds nothing and lies where the parameterization puts it.
+/// The one rule, by geometry: the sewing sets the flag by it (`flags.seam`, `construct/
+/// sew.zig`), the checker holds the flag to it, and the slice reads it (`seamsOf`). A plane
+/// has no seam: an edge between two faces of one plane is a cut the overlay or a
+/// simplification left (`redundant_topology`). Said by each builder of its own edges, the
+/// flag was set on a part turn's cap edges past a half turn (find mz), and not on a smooth
+/// vertex's latitude (find mg) nor on any edge of the torus primitive.
+pub fn isSeam(b: *const Body, e: *const types.Edge) bool {
+    if (e.flags.tombstone or e.flags.degenerate or e.coedge == .none) return false;
+    const partner = b.coedge(e.coedge).partner;
+    if (partner == .none) return false;
+    const f = b.face(b.loop(b.coedge(e.coedge).loop).face);
+    const g = b.face(b.loop(b.coedge(partner).loop).face);
+    return f.surface.kind != .plane and f.surface.eql(g.surface) and f.same_sense == g.same_sense;
+}
+
+/// Which edges of `b` are only seams (`isSeam`), one flag an edge; the caller frees it.
+pub fn seamsOf(allocator: std.mem.Allocator, b: *const Body) Error![]bool {
+    const out = try allocator.alloc(bool, b.edges.items.len);
+    for (out, b.edges.items) |*seam, *e| seam.* = isSeam(b, e);
+    return out;
+}
+
 /// A body's vertices that decide nothing: each vertex's edge arriving and edge leaving (by
 /// the edges' parameter) when smooth, inside a run of arcs, else `NONE`; and whether seams
 /// alone meet at it, on no run. A body with no arc between two vertices and no seam has
@@ -56,7 +80,7 @@ pub const Smooth = struct {
         // box ×1000 ran 5-10% slower for them, every check of a solid building three,
         // 2026-12-10)
         for (b.edges.items, 0..) |e, i| {
-            const seam = isSeam(b, seams, i);
+            const seam = readAsSeam(b, seams, i);
             if ((seam and !e.flags.tombstone) or isArc(e, seam)) break;
         } else return .{ .arriving = &.{}, .leaving = &.{}, .on_seams = &.{} };
         work.add(.smooth_steps, b.edges.items.len);
@@ -74,7 +98,7 @@ pub const Smooth = struct {
         @memset(on_seams, false);
         @memset(count, 0);
         for (b.edges.items, 0..) |e, i| {
-            const seam = isSeam(b, seams, i);
+            const seam = readAsSeam(b, seams, i);
             if (e.flags.tombstone) continue;
             if (seam) {
                 on_seams[@backingInt(e.start)] = true;
@@ -131,7 +155,8 @@ pub const Smooth = struct {
         return !e.flags.tombstone and !seam and !e.flags.degenerate and e.curve.kind == .circle and e.start != e.end;
     }
 
-    fn isSeam(b: *const Body, seams: ?[]const bool, i: usize) bool {
+    /// Whether edge `i` is taken for none: by `seams`, or by its flag.
+    fn readAsSeam(b: *const Body, seams: ?[]const bool, i: usize) bool {
         return if (seams) |list| list[i] else b.edges.items[i].flags.seam;
     }
 

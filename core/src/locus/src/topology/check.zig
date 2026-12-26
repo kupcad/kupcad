@@ -23,7 +23,8 @@ const work = @import("../work.zig");
 const grid = @import("../spatial/grid.zig");
 const bvh = @import("../spatial/bvh.zig");
 const condition = @import("condition.zig");
-const Smooth = @import("smooth.zig").Smooth;
+const smooth_mod = @import("smooth.zig");
+const Smooth = smooth_mod.Smooth;
 const integrals = @import("integrals.zig");
 const signed_area = @import("../math/area.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
@@ -809,6 +810,9 @@ const Checker = struct {
                     .apart => {},
                 }
             }
+            // The seam flag says what the edge's faces do (`smooth_mod.isSeam`), smooth
+            // across: every rule that leaves a seam out stands on it (finds mz and mg)
+            if (e.flags.seam != smooth_mod.isSeam(b, &e) or (e.flags.seam and e.regularity == .c0)) try self.add(.seam_flag, .of(.edge, i), 0, 0);
             // The gaps are ordered: vertex ≥ edge
             for ([_]VertexIndex{ e.start, e.end }) |v| {
                 if (b.vertex(v).gap < e.gap) try self.add(.gap_order, .of(.edge, i), e.gap, b.vertex(v).gap);

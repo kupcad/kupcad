@@ -5,12 +5,14 @@
 //! every back reference, and gives each connected set of faces a shell of its own (two
 //! pieces are two shells: a sketch difference that leaves two regions, the extrusion of
 //! it). A set in which an edge would be used more than twice, or twice the same way round,
-//! is refused.
+//! is refused. An edge whose two faces lie on one curved surface record is flagged a seam
+//! here (D7, `topology/smooth.zig`'s rule), whoever built it: no specification says so.
 
 const std = @import("std");
 const geometry = @import("../geometry/types.zig");
 const types = @import("../topology/types.zig");
 const body_mod = @import("../topology/body.zig");
+const smooth = @import("../topology/smooth.zig");
 const Body = body_mod.Body;
 const VertexIndex = types.VertexIndex;
 const EdgeIndex = types.EdgeIndex;
@@ -38,6 +40,7 @@ pub const EdgeSpec = struct {
     t1: f64,
     /// Whether the loop runs the edge from `t0` to `t1`.
     forward: bool = true,
+    /// Whether the edge is degenerate, or approximate; a seam the sewing tells itself.
     flags: types.EdgeFlags = .{},
     regularity: types.Regularity = .c0,
     /// The coedge's image in the face's UV box; `none` on a plane.
@@ -116,9 +119,9 @@ pub fn sew(body: *Body, faces: []const FaceSpec, kind: types.ShellKind) Error!ty
                     edge = found.?.value_ptr.*;
                     const rec = body.edge(edge);
                     if (rec.coedge == .none or body.coedge(rec.coedge).partner != .none) return error.NotManifold;
-                    // One edge, one answer whether it is a seam: the first use's kept and the
-                    // other's dropped, a revolve past a half turn had its caps' edges seams
-                    // for as long as its sides said so (find mz)
+                    // One edge, one answer: the first use's kept and the other's dropped, a
+                    // revolve past a half turn had its caps' edges seams for as long as its
+                    // sides said so (find mz)
                     if (rec.flags != e.flags or rec.regularity != e.regularity) return error.UsesDisagree;
                     rec.gap = @max(rec.gap, e.gap);
                 }
@@ -134,6 +137,10 @@ pub fn sew(body: *Body, faces: []const FaceSpec, kind: types.ShellKind) Error!ty
                 } else {
                     body.coedge(rec.coedge).partner = coedge;
                     body.coedge(coedge).partner = rec.coedge;
+                    if (smooth.isSeam(body, rec)) {
+                        rec.flags.seam = true;
+                        rec.regularity = .g1;
+                    }
                 }
                 if (body.vertex(e.start).coedge == .none) body.vertex(e.start).coedge = coedge;
                 if (prev != .none) {

@@ -380,15 +380,15 @@ test "extrude: a plate with a hole has the hole through it; downward and askew s
     try expectVec(.{ 10, 10, 0 }, db.max, 1e-12);
     try expectOutward(&down, Solids.plateDown);
 
-    // Askew: a circle's side is an extrusion surface (a polygon's, planes: the askew tests
-    // below)
+    // Askew: a circle's side is an extrusion surface, one for its two arcs (a polygon's,
+    // planes: the askew tests below)
     var ci = try primitives.circle(talloc.allocator(), tol, 2, &diag);
     defer ci.deinit();
     var skew = try sweep.extrude(talloc.allocator(), &ci, .{ 1, 0, 4 }, .{}, &diag);
     defer skew.deinit();
     try expectCounts(&skew, 4, 6, 4, 4);
     try expectValid(&skew);
-    try testing.expectEqual(@as(usize, 2), skew.geometry.extrusions.items.len);
+    try testing.expectEqual(@as(usize, 1), skew.geometry.extrusions.items.len);
     try expectOutward(&skew, Solids.skew);
 
     // Refusals: no rise, a solid as a profile
@@ -2422,7 +2422,7 @@ test "revolve: past a half turn a cap's edges are edges, not seams: a thin lens 
     }
 }
 
-test "revolve: an edge is flagged a seam exactly between two faces of one curved surface, below a half turn, past it and turned fully, a disc, a square, a ball's quarter (find mz, find mg)" {
+test "sweeps and primitives: an edge is flagged a seam exactly between two faces of one curved surface: a disc, a square and a ball's quarter turned below a half turn, past it and fully, extruded straight and askew; the round primitives (find mz, find mg)" {
     const Outline = primitives.OutlineEdge;
     const x = MG_CENTRE;
     const round: primitives.OutlineArc = .{ .c = .{ x, 0 }, .r = 1, .ccw = true };
@@ -2437,6 +2437,13 @@ test "revolve: an edge is flagged a seam exactly between two faces of one curved
         var extruded = try sweep.extrude(testing.allocator, &profile, vec.Z3, .{}, &diag);
         defer extruded.deinit();
         try expectSeamsByFaces(&extruded);
+        // Askew a circle sweeps no cylinder, its two arcs' faces one extrusion's record
+        for (SKEW_DISC_DIRECTIONS) |direction| {
+            var askew = try sweep.extrude(testing.allocator, &profile, direction, .{}, &diag);
+            defer askew.deinit();
+            try expectSeamsByFaces(&askew);
+            if (outline.len == disc.len) try testing.expectEqual(@as(usize, 2), seamCount(&askew));
+        }
         for (MZ_ANGLES ++ [_]f64{ std.math.pi, 2 * std.math.pi }) |angle| {
             errdefer std.debug.print("outline {d}, angle {d}: {f}\n", .{ i, angle, diag });
             var solid = try sweep.revolve(testing.allocator, &profile, vec.ZERO3, vec.Y3, angle, .{}, &diag);
@@ -2444,6 +2451,27 @@ test "revolve: an edge is flagged a seam exactly between two faces of one curved
             try expectSeamsByFaces(&solid);
         }
     }
+    // The primitives' builders say nothing of seams (the torus's never did, and none of its
+    // eight edges was flagged): the sewing tells them
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var solids = [_]Body{
+        try primitives.torus(testing.allocator, tol, 3, 1, &diag),
+        try primitives.sphere(testing.allocator, tol, 1, &diag),
+        try primitives.cylinder(testing.allocator, tol, 1, 2, false, &diag),
+        try primitives.cone(testing.allocator, tol, 2, 1, 2, false, &diag),
+    };
+    defer for (&solids) |*solid| solid.deinit();
+    for (&solids, [_]usize{ 8, 2, 2, 2 }) |*solid, seams| {
+        try expectSeamsByFaces(solid);
+        try testing.expectEqual(seams, seamCount(solid));
+    }
+}
+
+fn seamCount(body: *const Body) usize {
+    var n: usize = 0;
+    for (body.edges.items) |e| n += @intFromBool(!e.flags.tombstone and e.flags.seam);
+    return n;
 }
 
 test "sew: two uses of an edge that say different things of it are refused, a builder's fault (find mz: the first kept, the other dropped)" {
@@ -2460,7 +2488,7 @@ test "sew: two uses of an edge that say different things of it are refused, a bu
         const plane = try b.plane(geometry.Frame.world, &.{});
         const low = [3]sew.EdgeSpec{ try b.straight(v[0], v[1]), try b.straight(v[1], v[2]), try b.straight(v[2], v[0]) };
         var high = [3]sew.EdgeSpec{ try b.straight(v[0], v[2]), try b.straight(v[2], v[3]), try b.straight(v[3], v[0]) };
-        if (differ) high[0].flags = primitives.SEAM;
+        if (differ) high[0].regularity = .g1;
         const faces = [2]sew.FaceSpec{ .{ .surface = plane, .loops = &.{.{ .edges = &low }} }, .{ .surface = plane, .loops = &.{.{ .edges = &high }} } };
         const sewn = sew.sew(&b.body, &faces, .sheet);
         if (differ) try testing.expectError(error.UsesDisagree, sewn) else _ = try sewn;

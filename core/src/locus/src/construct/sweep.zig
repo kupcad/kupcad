@@ -34,7 +34,6 @@ const sew = @import("sew.zig");
 const primitives = @import("primitives.zig");
 const check = @import("../topology/check.zig");
 const intern_set = @import("../spatial/intern_set.zig");
-const Smooth = @import("../topology/smooth.zig").Smooth;
 const canonical = @import("../geometry/canonical.zig");
 const curve_surface = @import("../intersect/curve_surface.zig");
 const Body = body_mod.Body;
@@ -129,10 +128,6 @@ pub fn extrude(allocator: std.mem.Allocator, sheet: *const Body, direction: Vec3
     // order of the sheet's loops, which a mirror reverses (a notch's two sides on one plane,
     // one end lifted half the zone, one record in place and two mirrored, 2026-12-09)
     try decideExtruded(&b, sheet, direction, d_hat, tol);
-    // The sheet's smooth vertices (a seam the build split a circle at, D7): each sweeps a
-    // seam of the side faces, no feature (Leo, 2026-12-10: seams decide nothing)
-    var smooth = Smooth.init(allocator, sheet) catch return diag.fail(error.OutOfMemory, .{ .code = .limit_exceeded, .label = "the profile's smooth vertices" });
-    defer smooth.deinit(allocator);
 
     // What the face specifications point into: the caps' edges (bottom, then top, in
     // coedge order), the caps' loops (bottom, then top, in loop order), each side's four
@@ -189,7 +184,7 @@ pub fn extrude(allocator: std.mem.Allocator, sheet: *const Body, direction: Vec3
                     const curve = sheet.geometry.curve(edge.curve);
                     const low = try copyCurve(&b, curve, edge.t1 - edge.t0, &Affine.identity, pa, pb, coedge.same_sense);
                     const high = try copyCurve(&b, curve, edge.t1 - edge.t0, &Affine.translate(direction), vec.add(pa, direction), vec.add(pb, direction), coedge.same_sense);
-                    const ends = Ends{ .bottom_a = bottom[@backingInt(va)], .bottom_b = bottom[@backingInt(vb)], .top_a = top[@backingInt(va)], .top_b = top[@backingInt(vb)], .passage_a = passageAt(c), .passage_b = passageAt(coedge.next), .seam_a = smooth.at(va), .seam_b = smooth.at(vb) };
+                    const ends = Ends{ .bottom_a = bottom[@backingInt(va)], .bottom_b = bottom[@backingInt(vb)], .top_a = top[@backingInt(va)], .top_b = top[@backingInt(vb)], .passage_a = passageAt(c), .passage_b = passageAt(coedge.next) };
                     cap_edges[ci] = .{ .start = ends.bottom_a, .end = ends.bottom_b, .curve = low.curve, .t0 = low.t0, .t1 = low.t1, .forward = low.forward };
                     cap_edges[counts.coedges + ci] = .{ .start = ends.top_a, .end = ends.top_b, .curve = high.curve, .t0 = high.t0, .t1 = high.t1, .forward = high.forward };
                     growByCurve(&bottom_box, b.body.geometry.surface(bottom_plane).plane, b.body.geometry.curve(low.curve), low.t0, low.t1);
@@ -392,12 +387,6 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
     try refuseSweepingNothing(sheet, along, frame, tol, diag);
     try refuseTouchingAxis(allocator, sheet, places, along, turn.full, drawnReach(sheet, frame), tol, diag);
 
-    // The profile's smooth vertices (a seam the build split a circle at, the point
-    // `splitArcs` split an arc at): each sweeps a latitude between two faces of one torus or
-    // sphere, a seam (D7) as an extrusion's upright from one is, no feature (find mg)
-    var smooth = Smooth.init(allocator, sheet) catch return diag.fail(error.OutOfMemory, .{ .code = .limit_exceeded, .label = "the profile's smooth vertices" });
-    defer smooth.deinit(allocator);
-
     // Every line the solid asks for, decided as a set (`Builder.decideLines`): the copies
     // of the profile's straight edges at each split angle, as the generators below ask
     try decideRevolved(&b, sheet, along, verts, turn.splits);
@@ -518,12 +507,10 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
                             .frame = frame,
                             .u0 = turn.at(k),
                             .u1 = turn.spanEnd(k),
-                            .seam_low = turn.isSeam(k),
-                            .seam_high = turn.isSeam(k_end),
                             .low = gens[k * counts.coedges + ci],
                             .high = gens[k_end * counts.coedges + ci],
                             .base = gens[turn.zeroSplit() * counts.coedges + ci],
-                            .ends = .{ .bottom_a = verts[k * n_vertices + ia], .bottom_b = verts[k * n_vertices + ib], .top_a = verts[k_end * n_vertices + ia], .top_b = verts[k_end * n_vertices + ib], .passage_a = passageAt(c), .passage_b = passageAt(coedge.next), .seam_a = smooth.at(sheet.coedgeStart(c)), .seam_b = smooth.at(sheet.coedgeEnd(c)) },
+                            .ends = .{ .bottom_a = verts[k * n_vertices + ia], .bottom_b = verts[k * n_vertices + ib], .top_a = verts[k_end * n_vertices + ia], .top_b = verts[k_end * n_vertices + ib], .passage_a = passageAt(c), .passage_b = passageAt(coedge.next) },
                             .place_a = places[ia],
                             .place_b = places[ib],
                         }, outward, side_edges[SIDE_EDGES * si ..][0..SIDE_EDGES]);
@@ -647,15 +634,6 @@ const Turn = struct {
 
     fn spanEnd(self: Turn, k: usize) f64 {
         return if (self.full and k == 1) geometry.TWO_PI else self.at(k + 1);
-    }
-
-    /// Whether the generators at split `k` are seams (D7), between two faces of one swept
-    /// surface: a full turn's every split, a partial turn's middle, never a cap's edge at
-    /// its start or its end. Asked of each of a span's two sides: one answer for both
-    /// flagged every edge of both caps past a half turn, which the length rule and the
-    /// nearest features then left out (find mz).
-    fn isSeam(self: Turn, k: usize) bool {
-        return self.full or (k > 0 and k < self.splits - 1);
     }
 };
 
@@ -992,9 +970,6 @@ const RevolvedEdge = struct {
     frame: ProfileFrame,
     u0: f64,
     u1: f64,
-    /// Whether the generator at `u0`, and at `u1`, is a seam (`Turn.isSeam`).
-    seam_low: bool,
-    seam_high: bool,
     /// The generator at `u0`, at `u1`, and at the profile's own place (angle 0), which a
     /// surface of revolution measures its angle from.
     low: Copied,
@@ -1012,21 +987,16 @@ const SideFace = struct { spec: sew.FaceSpec, edge_count: usize };
 /// about `outward`. The edges go to `edges` in the natural order (the generator at `u0`,
 /// the director arc at `b`, the generator at `u1` back, the director arc at `a` back),
 /// reversed when the surface's own orientation asks; a director arc of a point on the
-/// axis is a degenerate edge, left out on a plane (which has no singularity there); that of
-/// a smooth vertex of the profile a seam (`directorFlags`).
+/// axis is a degenerate edge, left out on a plane (which has no singularity there).
 fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3, edges: []sew.EdgeSpec) Error!SideFace {
     const g = &b.body.geometry;
     const tol = b.body.tol;
     const frame = r.frame;
     edges[0] = specOf(r.low, r.ends.bottom_a, r.ends.bottom_b);
-    edges[1] = .{ .start = r.ends.bottom_b, .end = r.ends.top_b, .curve = try directorArc(b, frame, r.place_b), .t0 = r.u0, .t1 = r.u1, .flags = directorFlags(r.place_b, r.ends.seam_b), .regularity = seamRegularity(r.ends.seam_b and !r.place_b.on_axis), .copy = r.ends.passage_b };
+    edges[1] = .{ .start = r.ends.bottom_b, .end = r.ends.top_b, .curve = try directorArc(b, frame, r.place_b), .t0 = r.u0, .t1 = r.u1, .flags = if (r.place_b.on_axis) primitives.DEGENERATE else .{}, .copy = r.ends.passage_b };
     edges[2] = specOf(r.high, r.ends.top_b, r.ends.top_a);
     edges[2].forward = !r.high.forward;
-    edges[3] = .{ .start = r.ends.top_a, .end = r.ends.bottom_a, .curve = try directorArc(b, frame, r.place_a), .t0 = r.u0, .t1 = r.u1, .forward = false, .flags = directorFlags(r.place_a, r.ends.seam_a), .regularity = seamRegularity(r.ends.seam_a and !r.place_a.on_axis), .copy = r.ends.passage_a };
-    edges[0].flags = seamFlags(r.seam_low);
-    edges[2].flags = seamFlags(r.seam_high);
-    edges[0].regularity = seamRegularity(r.seam_low);
-    edges[2].regularity = seamRegularity(r.seam_high);
+    edges[3] = .{ .start = r.ends.top_a, .end = r.ends.bottom_a, .curve = try directorArc(b, frame, r.place_a), .t0 = r.u0, .t1 = r.u1, .forward = false, .flags = if (r.place_a.on_axis) primitives.DEGENERATE else .{}, .copy = r.ends.passage_a };
 
     const d_axial = r.place_b.axial - r.place_a.axial;
     const d_radial = r.place_b.radius - r.place_a.radius;
@@ -1092,7 +1062,7 @@ fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3
         },
         .ellipse, .nurbs => {
             // From the generator at angle 0, so the surface's u is the absolute angle
-            surface = g.addRevolution(b.allocator, r.base.curve, frame.origin, frame.z) catch |e| return b.fail(e);
+            surface = b.interner.revolution(b.allocator, g, r.base.curve, frame.origin, frame.z) catch |e| return b.fail(e);
             v_a = if (r.base.forward) r.base.t0 else r.base.t1;
             v_b = if (r.base.forward) r.base.t1 else r.base.t0;
         },
@@ -1558,11 +1528,6 @@ const Ends = struct {
     top_b: types.VertexIndex,
     passage_a: u32,
     passage_b: u32,
-    /// Whether the profile's vertex at each end is smooth (`topology/smooth.zig`): the edge
-    /// swept from it, an extrusion's upright or a turn's latitude, is a seam (D7), its ends
-    /// no features.
-    seam_a: bool,
-    seam_b: bool,
 };
 
 /// The passage of the profile through the vertex coedge `c` leaves, as an edge copy
@@ -1640,23 +1605,6 @@ fn arcOn(ref: geometry.CurveRef, curve: curves.Curve, sweep: f64, pa: Vec3, pb: 
     return .{ .curve = ref, .t0 = start, .t1 = start + sweep, .forward = same_sense };
 }
 
-/// The flags of the arc a point of the profile at `place` sweeps about the axis: on the axis
-/// a degenerate edge, from a smooth vertex (`seam`) a seam between two faces of one torus or
-/// sphere.
-fn directorFlags(place: Place, seam: bool) types.EdgeFlags {
-    return if (place.on_axis) primitives.DEGENERATE else seamFlags(seam);
-}
-
-/// A swept edge's flags: a seam (D7) where it lies between two faces of one swept surface.
-fn seamFlags(seam: bool) types.EdgeFlags {
-    return if (seam) primitives.SEAM else .{};
-}
-
-/// A swept edge's regularity: a seam's two faces are one surface across it.
-fn seamRegularity(seam: bool) types.Regularity {
-    return if (seam) .g1 else .c0;
-}
-
 /// The face swept by one edge: a plane for a line, a cylinder for an arc swept along its
 /// normal, a linear-extrusion surface for any other curve; its loop counter-clockwise
 /// about `outward`. The four edges go to `edges`.
@@ -1673,9 +1621,9 @@ fn sideFace(b: *Builder, curve: curves.Curve, low: Copied, high: Copied, ends: E
     // The natural order: along the bottom, up at b, back along the top, down at a
     edges.* = .{
         .{ .start = ends.bottom_a, .end = ends.bottom_b, .curve = low.curve, .t0 = low.t0, .t1 = low.t1, .forward = low.forward },
-        .{ .start = ends.bottom_b, .end = ends.top_b, .curve = up_b, .t0 = @min(tb0, tb1), .t1 = @max(tb0, tb1), .forward = tb0 < tb1, .copy = ends.passage_b, .flags = seamFlags(ends.seam_b), .regularity = seamRegularity(ends.seam_b) },
+        .{ .start = ends.bottom_b, .end = ends.top_b, .curve = up_b, .t0 = @min(tb0, tb1), .t1 = @max(tb0, tb1), .forward = tb0 < tb1, .copy = ends.passage_b },
         .{ .start = ends.top_b, .end = ends.top_a, .curve = high.curve, .t0 = high.t0, .t1 = high.t1, .forward = !high.forward },
-        .{ .start = ends.top_a, .end = ends.bottom_a, .curve = up_a, .t0 = @min(ta0, ta1), .t1 = @max(ta0, ta1), .forward = ta1 < ta0, .copy = ends.passage_a, .flags = seamFlags(ends.seam_a), .regularity = seamRegularity(ends.seam_a) },
+        .{ .start = ends.top_a, .end = ends.bottom_a, .curve = up_a, .t0 = @min(ta0, ta1), .t1 = @max(ta0, ta1), .forward = ta1 < ta0, .copy = ends.passage_a },
     };
     switch (curve) {
         .line => {
@@ -1706,7 +1654,7 @@ fn sideFace(b: *Builder, curve: curves.Curve, low: Copied, high: Copied, ends: E
         surface = b.interner.cylinder(b.allocator, g, .{ .frame = Frame.init(c.c, c.x, z), .r = c.r }) catch |e| return b.fail(e);
     } else {
         z = d_hat;
-        surface = g.addExtrusion(b.allocator, low.curve, d_hat) catch |e| return b.fail(e);
+        surface = b.interner.extrusion(b.allocator, g, low.curve, d_hat) catch |e| return b.fail(e);
     }
     const v_top = vec.dot(direction, z);
     const u_a = if (low.forward) low.t0 else low.t1;

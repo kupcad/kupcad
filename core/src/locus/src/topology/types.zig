@@ -73,7 +73,8 @@ pub const ShellKind = enum(u8) { outer, void, sheet };
 pub const EdgeFlags = packed struct(u8) {
     /// The 3D curve is a point (`start == end`): a sphere's pole, a cone's apex.
     degenerate: bool = false,
-    /// On the split of a periodic surface (D7): both faces lie on one surface.
+    /// On the split of a periodic surface (D7): both faces lie on one curved surface record,
+    /// one way out (`smooth.isSeam`, which the sewing sets this by and the checker holds it to).
     seam: bool = false,
     /// The curve is an approximation within `approx` (a marched intersection).
     approx: bool = false,
