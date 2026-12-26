@@ -17,6 +17,7 @@ const tolerance = @import("../tolerance.zig");
 const diagnostics = @import("../diagnostics.zig");
 const chords = @import("chords.zig");
 const types = @import("../topology/types.zig");
+const geometry = @import("../geometry/types.zig");
 const curves = @import("../geometry/curves.zig");
 const body_mod = @import("../topology/body.zig");
 const Vec3 = vec.Vec3;
@@ -29,7 +30,10 @@ const Tolerance = tolerance.Tolerance;
 /// range), and still count as its own rather than the end's: the parameters' rounding. A
 /// circle's grid point is the vertex's also within the zone of it (`discretizeRefined`).
 const END_SLACK: f64 = 1e-9;
-const TWO_PI: f64 = 2 * std.math.pi;
+const TWO_PI = geometry.TWO_PI;
+/// How far past its vertex a circle edge's end may lie, in zones: one its seam's snap to a
+/// vertex, one its circle's, the interner's for the edge's own.
+const ARC_END_PAST: f64 = 2;
 /// How often a circle's grid may be doubled: 2^8 times the resolution's count at most.
 pub const MAX_DOUBLINGS: u8 = 8;
 
@@ -148,6 +152,9 @@ pub fn discretizeRefined(allocator: std.mem.Allocator, body: *const Body, resolu
         try params.append(allocator, e.t0);
         std.mem.sort(Interior, interior[i].items, {}, Interior.lessThan);
         for (interior[i].items) |between| {
+            // Outside the edge the polyline would run back over itself, and every face beside
+            // it be refined to the last doubling, for hours: a defect here, said at once
+            if (!(between.t >= e.t0 - END_SLACK and between.t <= e.t1 + END_SLACK)) return diag.fail(error.NotValid, .{ .code = .limit_exceeded, .entity = .of(.edge, i), .label = "the parameter of a point of its polyline (outside the edge's range)", .measured = between.t, .threshold = if (between.t < e.t0) e.t0 else e.t1 });
             try points.append(allocator, between.p);
             try params.append(allocator, between.t);
         }
@@ -329,8 +336,16 @@ fn matchCusp(allocator: std.mem.Allocator, body: *const Body, interior: []std.Ar
         var known = false;
         for (interior[flat_end.edge].items) |have| known = known or vec.distance(have.p, p) <= tol.zone;
         if (known) continue;
-        var t = flat.circle.project(p);
-        if (t < flat_edge.t0 - END_SLACK) t += TWO_PI;
+        // In the edge's own turn, which may start before 0 (a revolved copy on the profile's
+        // circle): left a turn on, the point was put after the edge's end, the polyline
+        // crossed itself and no refinement mended it (the review of find nd)
+        const inside = tol.zone / flat.circle.r;
+        const past = ARC_END_PAST * inside;
+        const t = geometry.atOrAfter(flat.circle.project(p), flat_edge.t0 - past);
+        // Within the zone of an end inside the range the point is the vertex's, as a grid
+        // point is; past an end, between it and its vertex, it is the vertex's too. Farther
+        // out it is none of the edge's, and refused as a defect (`discretizeRefined`)
+        if (t <= flat_edge.t0 + inside or (t >= flat_edge.t1 - inside and t <= flat_edge.t1 + past)) continue;
         try interior[flat_end.edge].append(allocator, .{ .t = t, .p = p });
     }
 }

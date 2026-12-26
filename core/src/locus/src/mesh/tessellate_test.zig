@@ -121,6 +121,30 @@ const CUSP_SQUARE = [2]Vec2{ .{ -150, -150 }, .{ 150, 150 } };
 const ELLIPSE_INSETS = [_]f64{ 0.001, 0.003, 0.005, 0.01 };
 const ELLIPSE_HOLE_SIDES = [_]f64{ 0.05, 0.1 };
 
+/// The crescents of the test of a revolved cusp: between an arc of radius 1 about the axis
+/// and one of `CRESCENT_R` tangent to it inside at the angle `CRESCENT_CUSPS` (or its
+/// negative, the cusp at the arcs' other end), both cut off `CRESCENT_SPAN` on by a line
+/// between them, drawn turned by each of `CRESCENT_TURNS` equal steps of a turn: where the
+/// arcs' circles have their seams.
+const CRESCENT_R: f64 = 0.6;
+const CRESCENT_CUSPS = [_]f64{ -0.8, 0.1 };
+const CRESCENT_SPAN: f64 = 1.1;
+const CRESCENT_TURNS = 24;
+
+/// The crescents of the test of a cusp on the axis: between an arc of radius `POLE_R`
+/// centred by the axis and a tighter one of `POLE_TIGHT_R` inside it, tangent to it on the
+/// axis, each spanning `POLE_SPANS`; the centres `POLE_OFFS` zones off the axis, so a half
+/// turn's copy is taken for the profile's own circle and its end lies as much as the zone
+/// off its vertex; drawn turned so that a grid point of the tighter arc lies `POLE_BESIDE`
+/// zones from the cusp.
+const POLE_R: f64 = 1000;
+const POLE_TIGHT_R: f64 = 300;
+const POLE_SPANS = [_]f64{ 0.4, 2.5 };
+const POLE_OFFS = [_][2]f64{ .{ -0.49, 0.49 }, .{ 0.49, -0.49 }, .{ -0.3, 0.3 }, .{ 0, 0 } };
+const POLE_BESIDE = [_]f64{ -1.8, -1.4, -1.2, -1.02, 1.02, 1.2, 1.4, 1.8 };
+const POLE_ANGLES = [_]f64{ PI, -3.3 };
+const POLE_SEGMENTS = 8;
+
 fn meshOf(body: *const Body, resolution: tolerance.Resolution) !Mesh {
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
@@ -162,6 +186,16 @@ fn expectNoDegenerate(mesh: Mesh) !void {
         const b = mesh.positions[t[1]];
         const c = mesh.positions[t[2]];
         try testing.expect(vec.lengthSq(vec.cross(vec.sub(b, a), vec.sub(c, a))) > 0);
+    }
+}
+
+fn expectPointsInOrder(body: *const Body, points: edges.EdgePoints) !void {
+    for (body.edges.items, 0..) |e, i| {
+        if (e.flags.tombstone or e.flags.degenerate) continue;
+        const params = points.paramsOf(.of(i));
+        try testing.expectEqual(e.t0, params[0]);
+        try testing.expectEqual(e.t1, params[params.len - 1]);
+        for (params[0 .. params.len - 1], params[1..]) |s, t| try testing.expect(s < t);
     }
 }
 
@@ -1109,4 +1143,122 @@ test "tessellate: three tangent arcs on chords along one line, their points in o
         try testing.expect(sheet.counts().faces >= 2);
         try expectSheetAndSolidMeshed(&sheet);
     };
+}
+
+/// The moment about the y axis, `∮ x²/2 dy`, of the arc of radius `r` about `c` from angle
+/// `from` to `to`.
+fn arcMoment(c: Vec2, r: f64, from: f64, to: f64) f64 {
+    const sines = @sin(to) - @sin(from);
+    const cos2 = (to - from) / 2 + (@sin(2 * to) - @sin(2 * from)) / 4;
+    const cos3 = sines - (std.math.pow(f64, @sin(to), 3) - std.math.pow(f64, @sin(from), 3)) / 3;
+    return r / 2 * (c[0] * c[0] * sines + 2 * c[0] * r * cos2 + r * r * cos3);
+}
+
+test "tessellate: a crescent about an axis, its outer arc centred on it, is revolved and meshed closed, every edge's points in order inside its range, wherever its arcs' seams are (the review of find nd: a range starting before 0, a cusp's point a turn past it, refined without end)" {
+    // The outer arc's copy at half a turn lies on the profile's own circle the other way
+    // round, over a range that may start before the circle's seam. The points it takes from
+    // the inner arc at their cusp are at its circle's angles in [0, 2π), and were not taken
+    // back into the range: sorted past its end, the polyline ran back over itself
+    talloc.begin();
+    defer talloc.end();
+    var before_seam: usize = 0;
+    for (CRESCENT_CUSPS) |cusp| for ([_]bool{ false, true }) |low| for (0..CRESCENT_TURNS) |turn| for ([_]f64{ 2 * PI, -PI }) |angle| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("cusp {d}, low {}, turn {d}, angle {d}: {f}\n", .{ cusp, low, turn, angle, diag });
+        const from = if (low) -cusp else cusp;
+        const to = if (low) from - CRESCENT_SPAN else from + CRESCENT_SPAN;
+        const c: Vec2 = .{ (1 - CRESCENT_R) * @cos(from), (1 - CRESCENT_R) * @sin(from) };
+        const psi = 2 * PI * @as(f64, @floatFromInt(turn)) / CRESCENT_TURNS;
+        const at = struct {
+            fn at(centre: Vec2, r: f64, t: f64, turned: f64) Vec2 {
+                const p: Vec2 = .{ centre[0] + r * @cos(t), centre[1] + r * @sin(t) };
+                return .{ @cos(turned) * p[0] - @sin(turned) * p[1], @sin(turned) * p[0] + @cos(turned) * p[1] };
+            }
+        }.at;
+        const tip = at(.{ 0, 0 }, 1, from, psi);
+        const a = at(.{ 0, 0 }, 1, to, psi);
+        const b = at(c, CRESCENT_R, to, psi);
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&.{
+            .{ .a = tip, .b = a, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = !low } },
+            .{ .a = a, .b = b },
+            .{ .a = b, .b = tip, .arc = .{ .c = at(c, 0, 0, psi), .r = CRESCENT_R, .ccw = low } },
+        }}, &diag);
+        defer sheet.deinit();
+        var profile = try transform.transform(talloc.allocator(), &sheet, &mat.Affine.rotate(vec.Z3, -psi), .{}, &diag);
+        defer profile.deinit();
+        var solid = try sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Y3, angle, .{}, &diag);
+        defer solid.deinit();
+        for (solid.edges.items) |e| before_seam += @intFromBool(!e.flags.tombstone and e.curve.kind == .circle and e.t0 < -0.1);
+        const resolution: tolerance.Resolution = .{ .segments = 48 };
+        var points = try edges.discretize(talloc.allocator(), &solid, resolution, &diag);
+        defer points.deinit(talloc.allocator());
+        try expectPointsInOrder(&solid, points);
+        // Pappus: the crescent's moment about the axis, its line's between the two arcs'
+        const p = at(.{ 0, 0 }, 1, to, 0);
+        const q = at(c, CRESCENT_R, to, 0);
+        const line = (q[1] - p[1]) * (p[0] * p[0] + p[0] * q[0] + q[0] * q[0]) / 6;
+        const want = @abs(angle * (arcMoment(.{ 0, 0 }, 1, from, to) + line + arcMoment(c, CRESCENT_R, to, from)));
+        try testing.expectApproxEqRel(want, (try mass.mass(&solid, .{}, &diag)).volume, 1e-6);
+        var mesh = try tessellate.tessellate(talloc.allocator(), &solid, resolution, .{}, &diag);
+        defer mesh.deinit(talloc.allocator());
+        try testing.expectEqual(@as(usize, 0), countStatus(mesh, .failed));
+        try expectEdgePairs(mesh);
+        try testing.expectApproxEqRel(want, signedVolume(mesh), 0.03);
+    };
+    // The family has the ranges it is about
+    try testing.expect(before_seam > 0);
+}
+
+test "tessellate: a crescent whose cusp is on the axis is meshed, no point of an edge outside its range or out of order (the second review of find nd: a point a hundredth of the zone from the cusp was before its arc's start, lifted a whole turn on, and the mesh refused)" {
+    // The flatter arc is sampled from the vertex on, and its own end lies as much as the zone
+    // before or past the vertex: the points between are the vertex's, none of the edge's
+    talloc.begin();
+    defer talloc.end();
+    const turned = struct {
+        fn turned(p: Vec2, t: f64) Vec2 {
+            return .{ @cos(t) * p[0] - @sin(t) * p[1], @sin(t) * p[0] + @cos(t) * p[1] };
+        }
+    }.turned;
+    var made: usize = 0;
+    for (POLE_SPANS) |span| for ([_]f64{ 1, -1 }) |low| for (POLE_OFFS) |offs| for (POLE_BESIDE) |beside| for (POLE_ANGLES) |angle| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("span {d}, low {d}, centres off {any}, beside {d}, angle {d}: {f}\n", .{ span, low, offs, beside, angle, diag });
+        const cusp = low * PI / 2.0;
+        const end = cusp - low * span;
+        const psi = beside * tol.zone / POLE_TIGHT_R - cusp;
+        const c: Vec2 = .{ offs[0] * tol.zone, 0 };
+        const d: Vec2 = .{ offs[1] * tol.zone, low * (POLE_R - POLE_TIGHT_R) };
+        const tip = turned(.{ 0, low * POLE_R }, psi);
+        const a = turned(.{ c[0] + POLE_R * @cos(end), c[1] + POLE_R * @sin(end) }, psi);
+        const b = turned(.{ d[0] + POLE_TIGHT_R * @cos(end), d[1] + POLE_TIGHT_R * @sin(end) }, psi);
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&.{
+            .{ .a = tip, .b = a, .arc = .{ .c = turned(c, psi), .r = POLE_R, .ccw = low < 0 } },
+            .{ .a = a, .b = b },
+            .{ .a = b, .b = tip, .arc = .{ .c = turned(d, psi), .r = POLE_TIGHT_R, .ccw = low > 0 } },
+        }}, &diag);
+        defer sheet.deinit();
+        var profile = try transform.transform(talloc.allocator(), &sheet, &mat.Affine.rotate(vec.Z3, -psi), .{}, &diag);
+        defer profile.deinit();
+        // A half turn whose split of the sphere comes within the shortest edge of the cusp is
+        // refused still (finds mg, ni: a seam decides there)
+        var solid = sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Y3, angle, .{}, &diag) catch |e| {
+            if (diag.first()) |first| if (first.code == .edge_too_short) continue;
+            return e;
+        };
+        defer solid.deinit();
+        made += 1;
+        const resolution: tolerance.Resolution = .{ .segments = POLE_SEGMENTS };
+        var points = try edges.discretize(talloc.allocator(), &solid, resolution, &diag);
+        defer points.deinit(talloc.allocator());
+        try expectPointsInOrder(&solid, points);
+        // The whole mesh for a few, the rest are the polylines' to say
+        if (angle != PI or offs[0] != POLE_OFFS[0][0] or @abs(beside) != 1.2) continue;
+        var mesh = try tessellate.tessellate(talloc.allocator(), &solid, resolution, .{}, &diag);
+        defer mesh.deinit(talloc.allocator());
+        try testing.expectEqual(@as(usize, 0), countStatus(mesh, .failed));
+    };
+    // All of the turns past a half are made
+    try testing.expect(made > POLE_SPANS.len * 2 * POLE_OFFS.len * POLE_BESIDE.len);
 }

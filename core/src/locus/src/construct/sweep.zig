@@ -781,7 +781,7 @@ fn splitArcs(allocator: std.mem.Allocator, input: *const Body, frame: ProfileFra
 /// the parametric tolerance alone, as radians, a seam 10 from both ends of an arc of radius
 /// 1e6 was no point inside it.
 fn insideArc(circle: curves.Circle, t0: f64, t1: f64, p: Vec3, tol: Tolerance) ?f64 {
-    const t = circle.project(p);
+    const t = geometry.atOrAfter(circle.project(p), t0);
     const slack = @min(tol.param, check.shortest(tol) / circle.r);
     return if (t > t0 + slack and t < t1 - slack) t else null;
 }

@@ -205,6 +205,19 @@ test "inTurn: a range is in the turn its middle is in, its ends at the seam to r
     try testing.expectEqual([2]f64{ 0.3, 6.1 }, types.inTurn(0.3, 6.1));
 }
 
+test "atOrAfter: a periodic parameter is moved to its first value from a range's start on, wherever the range starts" {
+    const TAU = types.TWO_PI;
+    for ([_]f64{ 0, -0.5, -TAU, 1, TAU, 3 * TAU + 1 }) |from| for ([_]f64{ 0, 1, 5.98, 6.2, -0.3, -TAU - 1, 2 * TAU }) |t| {
+        const at = types.atOrAfter(t, from);
+        try testing.expect(at >= from - 1e-14 and at < from + TAU);
+        try testing.expectApproxEqAbs(@cos(t), @cos(at), 1e-14);
+        try testing.expectApproxEqAbs(@sin(t), @sin(at), 1e-14);
+    };
+    // One already there, kept to the bit
+    try testing.expectEqual(@as(f64, 0.7), types.atOrAfter(0.7, 0));
+    try testing.expectEqual(@as(f64, -0.3), types.atOrAfter(-0.3, -0.5));
+}
+
 /// The least distance from `p` to the ellipse, by brute force: the best of `n` samples,
 /// then golden-section search about it.
 fn bruteEllipseDistance(e: curves.Ellipse, p: Vec3, n: usize) f64 {

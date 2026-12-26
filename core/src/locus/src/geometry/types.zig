@@ -330,3 +330,12 @@ pub fn inTurn(from: f64, to: f64) [2]f64 {
     const turns = @floor((from + (to - from) / 2) / TWO_PI);
     return .{ from - turns * TWO_PI, to - turns * TWO_PI };
 }
+
+/// The periodic parameter `t` moved by whole turns to the first value at or after `from`:
+/// the turn a range that starts at `from` has it in. A range may start anywhere, before 0
+/// or past a turn (`inTurn` places it by its middle), where a projection's angle is in
+/// `[0, 2π)` (`angleOf`): the one decision of where on a range such an angle lies, before
+/// it is compared with the range's ends or put in order with its other parameters.
+pub fn atOrAfter(t: f64, from: f64) f64 {
+    return t + TWO_PI * @ceil((from - t) / TWO_PI);
+}

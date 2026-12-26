@@ -394,7 +394,7 @@ pub const Arc = struct {
 
     /// Whether the circle's parameter `t`, a whole turn either way, lies on the arc.
     pub fn holds(self: Arc, t: f64) bool {
-        return t + geometry.TWO_PI * @ceil((self.from - t) / geometry.TWO_PI) <= self.to;
+        return geometry.atOrAfter(t, self.from) <= self.to;
     }
 
     pub fn ends(self: Arc) [2]Vec3 {

@@ -1535,7 +1535,7 @@ test "revolve: a half or a quarter disc whose arc is centred on the axis is a sp
     // way round, which the interner keeps (a circle is the same either way round): the copy
     // read the kept record its own way, the quarter below the axis's foot on the far side
     // ran as the near side's, a seam edge 2 off its sphere (`gap_too_large`), and no full or
-    // half turn of such a profile was made (`arcOn`)
+    // half turn of such a profile was made (`keptRange`)
     for (ROUND_CENTRES) |zones| for ([_]bool{ false, true }) |quarter| for (ROUND_ANGLES) |angle| {
         var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
@@ -2312,7 +2312,7 @@ test "sweep: a D whose arc starts or ends at its circle's seam, to rounding or p
     };
 }
 
-test "extrude: a sheet whose arc's or ellipse's ranges are a turn on, as one read from outside may have them, is swept in the turn its surface has" {
+test "extrude: a sheet whose arc's or ellipse's ranges are a turn on, as one read from outside may have them, is swept and turned in the turn its surface has" {
     const test_bodies = @import("test_bodies.zig");
     for ([_]f64{ 0, 2 * std.math.pi, -2 * std.math.pi }) |on| {
         var diag = Diagnostics.init(talloc.allocator());
@@ -2333,6 +2333,12 @@ test "extrude: a sheet whose arc's or ellipse's ranges are a turn on, as one rea
             try expectValid(&solid);
             try testing.expectApproxEqRel(3 * std.math.pi * area, (try mass.mass(&solid, .{}, &diag)).volume, 1e-9);
         }
+        // Revolved about a line beside it, the disc's point farthest from the axis, its
+        // torus's seam, is the middle of an arc, found there in the turn the arc's range is in
+        var ring = try sweep.revolve(talloc.allocator(), &disc, .{ 0, -5, 0 }, vec.neg(vec.X3), 2 * std.math.pi, .{}, &diag);
+        defer ring.deinit();
+        try expectValid(&ring);
+        try testing.expectApproxEqRel(2 * std.math.pi * 5 * std.math.pi * 4, (try mass.mass(&ring, .{}, &diag)).volume, 1e-9);
     }
 }
 
