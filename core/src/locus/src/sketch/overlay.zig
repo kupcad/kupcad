@@ -172,9 +172,15 @@ fn circleCrossings(s: [2]Vec2, arc: Arc) Found {
     return found;
 }
 
-/// Whether two arcs are of one circle, bit for bit (as the overlay welds them).
+/// Whether two arcs are of one circle, bit for bit (as the overlay welds them), whichever
+/// way round each runs.
 fn oneCircle(x: Arc, y: Arc) bool {
-    return sameBits(x.c, y.c) and @as(u64, @bitCast(x.r)) == @as(u64, @bitCast(y.r));
+    return std.mem.eql(u64, &circleBits(x), &circleBits(y));
+}
+
+/// The bits an arc's circle is told from another by (`oneCircle`), and sorted by.
+fn circleBits(arc: Arc) [3]u64 {
+    return .{ @bitCast(arc.c[0]), @bitCast(arc.c[1]), @bitCast(arc.r) };
 }
 
 /// The unit tangent of `arc` at `p`, the way it runs.
@@ -645,11 +651,7 @@ pub const Overlay = struct {
         }
         const ByCircle = struct {
             fn lessThan(list: []const ?Arc, x: u32, y: u32) bool {
-                const cx = list[x / 2].?;
-                const cy = list[y / 2].?;
-                const kx = [3]u64{ @bitCast(cx.c[0]), @bitCast(cx.c[1]), @bitCast(cx.r) };
-                const ky = [3]u64{ @bitCast(cy.c[0]), @bitCast(cy.c[1]), @bitCast(cy.r) };
-                return switch (std.mem.order(u64, &kx, &ky)) {
+                return switch (std.mem.order(u64, &circleBits(list[x / 2].?), &circleBits(list[y / 2].?))) {
                     .lt => true,
                     .gt => false,
                     .eq => x < y,
@@ -662,8 +664,7 @@ pub const Overlay = struct {
             const circle = circles[slots.items[start] / 2].?;
             var end = start + 1;
             while (end < slots.items.len) : (end += 1) {
-                const other = circles[slots.items[end] / 2].?;
-                if (!sameBits(other.c, circle.c) or @as(u64, @bitCast(other.r)) != @as(u64, @bitCast(circle.r))) break;
+                if (!oneCircle(circles[slots.items[end] / 2].?, circle)) break;
             }
             defer start = end;
             self.scratch_points.clearRetainingCapacity();
@@ -951,7 +952,7 @@ pub const Overlay = struct {
         for (added, own_of) |a, *o| {
             const arc = a.edge.arc orelse continue;
             const c = arc.c;
-            const entry = try own_seen.getOrPut(allocator, .{ @bitCast(c[0]), @bitCast(c[1]), @bitCast(arc.r) });
+            const entry = try own_seen.getOrPut(allocator, circleBits(arc));
             if (!entry.found_existing) {
                 const centre = try centre_seen.getOrPut(allocator, .{ @bitCast(c[0]), @bitCast(c[1]) });
                 if (!centre.found_existing) {
@@ -1761,7 +1762,7 @@ pub const Overlay = struct {
         const ey = self.edges.items[y];
         const ax = ex.arc orelse return false;
         const ay = ey.arc orelse return false;
-        if (@as(u64, @bitCast(ax.c[0])) != @as(u64, @bitCast(ay.c[0])) or @as(u64, @bitCast(ax.c[1])) != @as(u64, @bitCast(ay.c[1])) or @as(u64, @bitCast(ax.r)) != @as(u64, @bitCast(ay.r))) return false;
+        if (!oneCircle(ax, ay)) return false;
         // Along the run: into `v` on `x`, out of it on `y`
         const x_back = ex.a == v;
         const y_back = ey.b == v;
@@ -1911,7 +1912,6 @@ pub const Overlay = struct {
         }
         const reach = self.reachPast(self.tol.zone, size);
         std.mem.sort(u32, order_by_x, boxes, byMinX);
-        // Each box's reach across y and along x, as the comparisons have them
         // Each box's reach across y, as the comparisons have it (the sweeps')
         // Under the reference scan (`spatial/scan.zig`, the index-vs-scan contract) every
         // pair and every edge's vertices are asked, in the same order
@@ -3018,7 +3018,7 @@ pub const Overlay = struct {
             if (componentOf(root, @intCast(o)) != k) continue;
             const arc = self.edges.items[y].arc orelse break false;
             const own = first.arc orelse break false;
-            if (!sameBits(arc.c, own.c) or @as(u64, @bitCast(arc.r)) != @as(u64, @bitCast(own.r))) break false;
+            if (!oneCircle(arc, own)) break false;
         } else true;
         if (one_circle) return .{ .edge = group[k] };
         var bulges: std.ArrayList(f64) = .empty;
@@ -4076,7 +4076,7 @@ fn readingOf(v: Vec2, x: Leaving, y: Leaving, star: ?f64) Reading {
 fn sharedCircleReading(v: Vec2, x: Leaving, y: Leaving) ?Reading {
     const circle = x.circle orelse return null;
     const other = y.circle orelse return null;
-    if (!sameBits(circle.c, other.c) or circle.r != other.r or circle.ccw != other.ccw) return null;
+    if (!oneCircle(circle, other) or circle.ccw != other.ccw) return null;
     // To the left where more than 0: inside a circle that turns left
     const x_off = turnsOff(circle, x.last, x.zone);
     const y_off = turnsOff(circle, y.last, y.zone);
@@ -4392,6 +4392,12 @@ fn sideOfEnds(asked: [2]bool, x_side: f64, y_side: f64) ?f64 {
 /// side of an arc of 1,075 zones beside it, 2,084 off, and was put on the arc's other side
 /// (find mb's stars). A curve past a half turn has come back past where it goes, and has no
 /// side there.
+///
+/// The two zones are an upper allowance, the most the welding can have moved the ends, and
+/// no case is known that needs them to be no more. Measured on 2026-12-26: some allowance is
+/// needed (with none an order of find mb's fails, arcs near half a circle with their ends off
+/// it), and with 0, 1, 2, 3 or 5 zones the sheets of the star, wedge and lens oracles asked
+/// were the same.
 fn runsBeside(v: Vec2, c: Leaving, p: Vec2) bool {
     const welded = if (c.returns) 0 else 2 * c.zone;
     if (vec.distance2(p, v) > c.goes + welded) return false;
