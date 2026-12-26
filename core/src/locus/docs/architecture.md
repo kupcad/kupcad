@@ -1543,7 +1543,7 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   `pinched`, turned partway made (find mh: touching it inside an edge, a horn torus touching
   itself was made). A vertex near the touch is on the axis too, up to √(2·r·zone) along the
   arc, and the arc between the two is along the axis and sweeps nothing; that is no line of
-  the profile along the axis for the touch (`linesOnAxis`). A vertex that splits one line or
+  the profile along the axis for the touch (`touchesBetween`). A vertex that splits one line or
   circle decides nothing: a run of edges along the axis is asked of the two curves the outline
   comes to the axis and leaves it by, their pieces joined, and where they carry on over all of
   it (`carriedOn`) the profile touches the axis at a point. A line's pieces are told by their
@@ -2084,12 +2084,21 @@ across a box's face it took the crossings beside it into its reach (met nothing 
 full turn met a chord each cap), and at the intersection tolerance it was refused
 `at_tolerance` where the turn put aside was not (find kx, the M5 entry gate's middle split
 probe; Leo's A2 rule).
-A profile touching the axis at a point (a vertex on it, as `ProfileFrame.decided` reads
-one, none of whose edges lies along it) turned fully touches itself there, a cone's apex
-or a sphere's pole in the whole disc's centre, which records no vertex there: refused
-`pinched` from the profile, before the body is built (`sweep.refuseTouchingAxis`), as
-`overlap.pinchOf` refuses a made body whose faces about a vertex are two fans; a partial
-turn's faces about the point are one fan, made.
+A face of the profile touching the axis at a point (a vertex on it, as `ProfileFrame.decided`
+reads one, neither of the face's edges there lying along it) turned fully touches itself
+there, a cone's apex or a sphere's pole in the whole disc's centre, which records no vertex
+there: refused `pinched` from the profile, before the body is built
+(`sweep.refuseTouchingAxis`), as `overlap.pinchOf` refuses a made body whose faces about a
+vertex are two fans; a partial turn's faces about the point are one fan, made. Each face is
+a solid of its own and asked by itself: solids may touch at a point, and another face's line
+along the axis there closes nothing of this one's (asked of the sheet's faces together, a pit
+whose apex is in the disc under it was made beside a face whose line along the axis ended
+there; find my, 2026-12-26). A face through the point twice, its outer loop or a hole, is two
+fans either way it is turned. The overlap rules did not see such a body: they meet planar
+faces alone until M5, and no vertex or edge the faces share is at the touch. They now ask each
+corner of a curved face against the planar faces of its solid too (`overlap.CornersOnFaces`,
+`pinched`, within the intersection tolerance and the corner's gap); a curved face touching
+another away from any corner is M5's still.
 
 A run of arcs of one circle may lap itself: an arc given in two pieces, 270° and 127°
 about one centre, was joined at the smooth vertex between them into the arc from the
@@ -3452,13 +3461,16 @@ with every face's surface whose box the segment meets, in closed form for planes
 cylinders, cones, spheres and tori (`math/poly.zig`: the roots of the implicit equation
 along the line, degree 1, 2 or 4, by derivative isolation and bisection, the parameter
 measured from the line's point nearest the centre, axis or apex so the coefficients
-don't cancel; a critical point within the zone of the surface is a tangency; a spindle
+don't cancel; a critical point within the zone of the surface is a tangency, marked so
+(`Meeting.tangent`) and never a crossing, whatever the cosine there, which is no zero on a
+torus or a cone: the equation's critical point is only near the ray's nearest point, and by the
+cosine a ray 0.9 zones outside a ring entered it and never left, find mm; a spindle
 torus's quartic is zero too on the tube carried on past the axis, no sheet of the surface, so
 its roots are the sign changes of the height over the own sheet between the quartic's critical
 points, `poly.signChanges`, however near the two sheets lie, find ml), by
 Levenberg–Marquardt and then Newton on `S(u, v) = O + t·d` from a 16 × 16 grid of seeds for
 extrusion, revolution and NURBS surfaces (sampled: a grazing pair between seeds may be
-missed); kept when in the face or on its boundary. A meeting is on the boundary within
+missed; a meeting Newton does not bring to rounding is a tangency too); kept when in the face or on its boundary. A meeting is on the boundary within
 the zone of an edge, and in an edge's sliver (`in_face.meeting`, `inSliver`): an edge a
 boolean kept on its source's line (D28) lies off the surface of one of its faces by its
 lift, up to the reach, and the two surfaces' own line runs the lift over the sine of the
@@ -3498,7 +3510,11 @@ reach, the intersection tolerance and the larger gap of their vertices
 edge at a shallow angle stay within it of each other from the edge to their true line,
 and which comes first there is not the body's to say, D28; a plate's top 0.8° off a box's,
 its edge the tolerance under it, lay under the box's top for 0.014, and a ray from the
-pocket below read the nearer, the fuzzer, 2026-11-19), and so are places the segment
+pocket below read the nearer, the fuzzer, 2026-11-19), the segment nowhere farther from that
+face between the two than the reach, or than the zone where both are on one surface
+(`raycast.strays`, at the critical points of the surface's equation: a segment leaves a curved
+face and meets it again, and by its two ends alone a touch of a ring's waist from inside the
+tube was one place with the way out 0.8 on; found with mm, 2026-12-26), and so are places the segment
 stays on the boundary between (the
 point halfway between them within the zone of it: at 13° to a face, a segment 3.3e-6 from
 the edge two regions touched at met that face 1.4e-5 along from the others, and the place
@@ -3513,7 +3529,8 @@ within the zone of its edge from cap to cap, was one run from the bottom to the 
 its far side sampled halfway from the run's first candidate to the segment's end, on
 the edge still, so in: an entry and no exit, find jg, 2026-12-11); a place
 that is one candidate strictly inside its face, not tangent, crosses by the sign of its
-normal; any other (edge, vertex, tangency) is decided by classifying the points halfway to its neighbours (the segment's ends the neighbours of
+normal (`raycast.Candidate.isClean`, the one decision of it, a point's classification
+asking the same); any other (edge, vertex, tangency) is decided by classifying the points halfway to its neighbours (the segment's ends the neighbours of
 the first and the last: along a tangent the segment stays within the zone of a curved
 face for √(2·r·zone), and a side 16 zones off was on the boundary, a touch counted as an
 exit, 2026-11-16), the difference being the crossing, no

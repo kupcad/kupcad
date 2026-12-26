@@ -2842,3 +2842,130 @@ test "extrude: a ring's two circles swept askew are two surfaces, one for each c
     try testing.expectEqual(@as(usize, 4), seamCount(&ring));
     try testing.expectApproxEqRel(0.75 * std.math.pi, (try mass.mass(&ring, .{}, &diag)).volume, 1e-9);
 }
+
+/// ∫ x²/2 dy round `outline`: what it sweeps a radian, whichever way it runs.
+fn radianVolume(outline: []const vec.Vec2) f64 {
+    var sum: f64 = 0;
+    for (outline, 0..) |p, i| {
+        const q = outline[(i + 1) % outline.len];
+        sum += (q[1] - p[1]) * (p[0] * p[0] + p[0] * q[0] + q[0] * q[0]) / 6;
+    }
+    return @abs(sum);
+}
+
+test "revolve: a face of a profile touching the axis at a point is pinched turned fully whatever other faces have there, a line along the axis among it; turned partway each face is made that passes the point once (find my: another face's line along the axis hid the touch, a body touching itself made)" {
+    const Code = @import("../diagnostics.zig").Code;
+    const P = []const vec.Vec2;
+    // About the point (0, 0) of the axis, each outline with one corner there: a pit's profile
+    // over a disc, a ring with a cone in and out, and one over it that leaves the axis steeply
+    const pit: P = &.{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 1 } };
+    const wedge: P = &.{ .{ 0, 0 }, .{ 2, -1 }, .{ 2, 1 } };
+    const steep: P = &.{ .{ 0, 0 }, .{ 1, 2 }, .{ 0.5, 3 } };
+    // Lines along the axis up from the point, down from it, and past it on both sides
+    const up: P = &.{ .{ 0, 0 }, .{ 0.4, 2 }, .{ 0.2, 3 }, .{ 0, 3 } };
+    const down: P = &.{ .{ 0, 0 }, .{ 0, -3 }, .{ 0.2, -3 }, .{ 0.4, -2 } };
+    const block: P = &.{ .{ 0, -4 }, .{ 4, -4 }, .{ 4, 4 }, .{ 0, 4 } };
+    // A line along the axis that ends at the pit's point from a corner of its own between
+    const corner: P = &.{ .{ 0, 0 }, .{ 0, -1 }, .{ 0.2, -1 }, .{ 0.2, -2 }, .{ 0.6, -2 }, .{ 0.3, -0.6 } };
+    // Over `up`, touching the axis at the other end of its line
+    const above: P = &.{ .{ 0, 3 }, .{ 2, 3.5 }, .{ 2, 4 } };
+    const cases = [_]struct { of: []const P, less: []const P = &.{}, whole: ?Code, part: ?Code = null, shells: usize }{
+        .{ .of = &.{pit}, .whole = .pinched, .shells = 1 },
+        .{ .of = &.{ pit, down }, .whole = .pinched, .shells = 2 },
+        .{ .of = &.{ pit, up }, .whole = .pinched, .shells = 2 },
+        .{ .of = &.{ pit, corner }, .whole = .pinched, .shells = 2 },
+        .{ .of = &.{ pit, up, down }, .whole = .pinched, .shells = 3 },
+        .{ .of = &.{ wedge, up }, .whole = .pinched, .shells = 2 },
+        .{ .of = &.{ wedge, down }, .whole = .pinched, .shells = 2 },
+        .{ .of = &.{ steep, down }, .whole = .pinched, .shells = 2 },
+        .{ .of = &.{ up, above }, .whole = .pinched, .shells = 2 },
+        // Every face with a line of its own: solids touching at a point
+        .{ .of = &.{up}, .whole = null, .shells = 1 },
+        .{ .of = &.{ up, down }, .whole = null, .shells = 2 },
+        .{ .of = &.{ up, corner }, .whole = null, .shells = 2 },
+        // One face through the point twice, its line on both sides: two fans in either turn
+        .{ .of = &.{block}, .less = &.{pit}, .whole = .pinched, .part = .pinched, .shells = 1 },
+        .{ .of = &.{block}, .less = &.{wedge}, .whole = .pinched, .part = .pinched, .shells = 1 },
+    };
+    for (cases, 0..) |case, which| for ([_]bool{ false, true }) |last_first| for ([_]f64{ 2 * std.math.pi, -2 * std.math.pi, 2, -4 }) |angle| for ([_]usize{ 0, 4, 20 }) |k| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("case {d}, last first {}, angle {d}, frame {d}: {f}\n", .{ which, last_first, angle, k, diag });
+        var contours: [4]P = undefined;
+        var volume: f64 = 0;
+        for (case.of, 0..) |outline, i| {
+            contours[i] = outline;
+            volume += radianVolume(outline);
+        }
+        for (case.less, case.of.len..) |outline, i| contours[i] = outline;
+        const drawn = contours[0 .. case.of.len + case.less.len];
+        if (last_first) std.mem.reverse(P, drawn);
+        var profile = try primitives.polygonsEvenOdd(talloc.allocator(), tol, drawn, &diag);
+        defer profile.deinit();
+        try testing.expectEqual(case.of.len, profile.counts().faces);
+        const swept = revolvedInFrame(&profile, k, angle, &diag);
+        if (if (@abs(angle) == 2 * std.math.pi) case.whole else case.part) |code| {
+            try testing.expectError(error.Degenerate, swept);
+            try testing.expectEqual(code, diag.first().?.code);
+            continue;
+        }
+        var solid = try swept;
+        defer solid.deinit();
+        try test_helpers.expectValidAt(&solid, .global);
+        try testing.expectEqual(case.shells, solid.counts().shells);
+        try testing.expectApproxEqRel(@abs(angle) * volume, (try mass.mass(&solid, .{}, &diag)).volume, 1e-9);
+    };
+}
+
+test "revolve: a pit whose apex stops within the intersection tolerance of the disc under it is a solid touching itself, refused pinched as the overlap rules read it; past the tolerance made (find my: the rules read no curved face's corner)" {
+    const overlap = @import("../query/overlap.zig");
+    // Drawn finer than the zone it is turned at: its line along the axis is that short
+    const fine = Tolerance.fromZone(MH_FINE_ZONE);
+    for ([_]f64{ 1.1, 1.5, 1.9, 2.1, 3 }) |zones| for ([_]f64{ 0, 0.3 }) |lean| for ([_]f64{ 1, -1 }) |way| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{d} zones, leaning {d}, {d}: {f}\n", .{ zones, lean, way, diag });
+        const depth = zones * tol.zone;
+        var drawn = try primitives.polygonsEvenOdd(talloc.allocator(), fine, &.{&.{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, way }, .{ 0, way * depth } }}, &diag);
+        defer drawn.deinit();
+        const turn = @import("../math/mat.zig").Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, lean);
+        var profile = try @import("transform.zig").transform(talloc.allocator(), &drawn, &turn, .{}, &diag);
+        defer profile.deinit();
+        const swept = sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, turn.vector(vec.Y3), 2 * std.math.pi, .{ .tolerance = tol }, &diag);
+        if (depth < tol.xsect) {
+            try testing.expectError(error.Degenerate, swept);
+            try testing.expectEqual(@import("../diagnostics.zig").Code.pinched, diag.first().?.code);
+            continue;
+        }
+        var solid = try swept;
+        defer solid.deinit();
+        try test_helpers.expectValidAt(&solid, .global);
+        try overlap.check(talloc.allocator(), &solid, .{}, &diag);
+    };
+}
+
+test "revolve: a pit the intersection tolerance deep to rounding is refused at_tolerance in every frame, and a cone that thin by the overlap rules, neither made in one and pinched in the next (D27)" {
+    const overlap = @import("../query/overlap.zig");
+    const fine = Tolerance.fromZone(MH_FINE_ZONE);
+    for ([_]f64{ 0.4, 1, 7 }) |size| for (0..OFF_AXIS_FRAMES) |k| {
+        // Far out the tolerance is below the frame's rounding
+        if (k % 3 == 2) continue;
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("size {d}, frame {d}: {f}\n", .{ size, k, diag });
+        var drawn = try primitives.polygonsEvenOdd(talloc.allocator(), fine, &.{&.{ .{ 0, 0 }, .{ 2 * size, 0 }, .{ 2 * size, size }, .{ 0, tol.xsect } }}, &diag);
+        defer drawn.deinit();
+        const frame = offAxisFrame(k);
+        var profile = try @import("transform.zig").transform(talloc.allocator(), &drawn, &frame.map, .{}, &diag);
+        defer profile.deinit();
+        const along = frame.map.vector(vec.Y3);
+        try testing.expectError(error.Degenerate, sweep.revolve(talloc.allocator(), &profile, frame.map.point(vec.ZERO3), if (frame.mirrored) vec.neg(along) else along, 2 * std.math.pi, .{ .tolerance = tol }, &diag));
+        try testing.expectEqual(@import("../diagnostics.zig").Code.at_tolerance, diag.first().?.code);
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var thin = try primitives.cone(talloc.allocator(), tol, 1, 0, tol.xsect, false, &diag);
+    defer thin.deinit();
+    try testing.expectError(error.Degenerate, overlap.check(talloc.allocator(), &thin, .{}, &diag));
+    try testing.expectEqual(@import("../diagnostics.zig").Code.at_tolerance, diag.first().?.code);
+}

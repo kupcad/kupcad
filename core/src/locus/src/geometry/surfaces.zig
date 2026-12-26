@@ -537,6 +537,22 @@ pub const Surface = union(types.SurfaceKind) {
         };
     }
 
+    /// The size of the largest numbers the surface's points are computed from, which they
+    /// round at however near the origin they lie (`Circle.lengthReach`: a length, the same in
+    /// every turn): where it stands and how large it is, a swept one's curve's, a NURBS
+    /// one's control points'. How far along a line or a plane's or a cylinder's length a
+    /// point is, its own size says.
+    pub fn computedAt(self: Surface) f64 {
+        return switch (self) {
+            .plane => |s| vec.length(s.frame.origin),
+            inline .cylinder, .cone, .sphere => |s| vec.length(s.frame.origin) + s.r,
+            .torus => |s| vec.length(s.frame.origin) + @abs(s.major) + s.minor,
+            .extrusion => |s| s.curve.computedAt(),
+            .revolution => |s| vec.length(s.frame.origin) + s.curve.computedAt(),
+            .nurbs => |s| nurbs.largestPoint(s.points),
+        };
+    }
+
     /// The point and its derivatives to second order.
     pub fn sample(self: Surface, u: f64, v: f64) Sample {
         return switch (self) {
