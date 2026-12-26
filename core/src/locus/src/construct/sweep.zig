@@ -740,7 +740,7 @@ fn keepSheetTags(b: *Builder, sheet: *const Body) Error!void {
 /// the middle of an edge was turned into a horn torus touching itself at its centre (find mh).
 /// An end nearer the touch than that is the vertex, and a split beside it an edge too short.
 /// The piece from the touch to an end on the axis farther along is along the axis and sweeps
-/// nothing (`edgesAlongAxis`); it is the touch's all the same (`linesOnAxis`). An arc about a
+/// nothing (`edgesAlongAxis`); it is the touch's all the same (`touchesBetween`). An arc about a
 /// centre on the axis sweeps a sphere, whose `v` runs from pole to pole with no seam in reach,
 /// and stays whole.
 fn splitArcs(allocator: std.mem.Allocator, input: *const Body, frame: ProfileFrame, tol: Tolerance, diag: *Diagnostics) Error!Body {
@@ -1224,115 +1224,89 @@ fn refuseSweepingNothing(sheet: *const Body, along: []const bool, frame: Profile
 
 /// A profile with a vertex on the axis (`places`, `ProfileFrame.decided`'s reading, its band
 /// refused there) where the solid touches itself, refused `pinched` as a body touching
-/// itself is (Leo, 2026-11-14), for both kinds of turn. Turned fully, a vertex whose edges
-/// all leave the axis, on no line of the profile along it (`linesOnAxis`, told at the vertices'
-/// size, `scale`): the profile touches the axis at that point alone, and the solid's faces about
-/// it are two fans (a cone's apex or a sphere's pole in a disc's centre). Turned either way,
-/// a vertex one face's loops pass more than once (a hole touching the outer loop there, one
-/// loop through it twice): each passage sweeps a fan of its own, and two fans of one face
-/// meet at the point (find lf: turned partway, `NotValid` by the Euler characteristic, and
-/// so turned fully where edges along the axis met there). A partial turn's faces about a
-/// vertex each face passes once are one fan, its caps closing them, no touch (a cone's
-/// apex, a disc tangent to the axis, find lc); two faces meeting only there are two solids
-/// touching at a point, each its own shell, as the boolean passes them. Asked of the
-/// profile, before any body is built, since the body would not record the touch: a full
-/// turn's disc, a plane bounded by its circle alone (`planeWhole`), has no vertex at its
-/// centre, and `overlap.pinchOf`, which judges a made body by the vertices and edges its
-/// faces share, finds no two fans there (made, the apex inside the disc; before the disc
-/// was whole, its sectors' corner at the apex left the body's Euler characteristic wrong,
-/// `NotValid`). The same touch, read where it can be read: no second decision of what
+/// itself is (Leo, 2026-11-14). Each face of the profile sweeps a solid of its own, and two
+/// solids meeting at a point touch, each its own shell, as the boolean passes them: so each
+/// face is asked by itself, and what another has at the vertex, a line along the axis among
+/// it, says nothing (find my: a pit whose apex is in the disc under it was made because a
+/// second face's line along the axis ended there, a valid body by the checker, which reads no
+/// curved face against another before M5).
+///
+/// About a vertex on the axis a face is a sector of the profile's half plane per passage of
+/// its outlines through it, outer and holes alike, each sweeping a fan of faces of its own.
+/// More than one passage is more than one fan, for either kind of turn (a hole touching the
+/// outer loop there, one loop through it twice; find lf: turned partway, `NotValid` by the
+/// Euler characteristic, and so turned fully where edges along the axis met there): between
+/// two sectors is room the turn carries round the axis, never material closing it. Of one
+/// passage, turned partway, the fan is one, the caps closing it (a cone's apex, a disc
+/// tangent to the axis, find lc). Turned fully, it is one where the sector reaches the axis
+/// by a line of the profile along it, on one side or both; where both its edges leave the
+/// axis the material is a ring round it, its faces two fans (a cone's apex or a sphere's pole
+/// in a disc's centre). What is a line along the axis there and what the ends of two curves
+/// touching it, `touchesBetween` says.
+///
+/// Asked of the profile, before any body is built, since the body would not record the
+/// touch: a full turn's disc, a plane bounded by its circle alone (`planeWhole`), has no
+/// vertex at its centre, and `overlap.pinchOf`, which judges a made body by the vertices and
+/// edges its faces share, finds no two fans there (made, the apex inside the disc; before the
+/// disc was whole, its sectors' corner at the apex left the body's Euler characteristic
+/// wrong, `NotValid`). The same touch, read where it can be read: no second decision of what
 /// `pinchOf` decides.
 fn refuseTouchingAxis(allocator: std.mem.Allocator, sheet: *const Body, places: []const Place, along: []const bool, full: bool, scale: f64, tol: Tolerance, diag: *Diagnostics) Error!void {
-    const n = sheet.vertices.items.len;
-    if (full) {
-        const on_line_at = try linesOnAxis(allocator, sheet, places, along, scale, tol, diag);
-        defer allocator.free(on_line_at);
-        for (sheet.vertices.items, on_line_at, 0..) |v, on_line, i| {
-            if (v.tombstone or !places[i].on_axis or on_line) continue;
-            return pinchedAt(i, diag);
-        }
-    }
-    // Each face's passages through each vertex on the axis: the coedges leaving it
-    const passages = try allocator.alloc(u32, n);
+    // The face's passages through each vertex on the axis: the coedges leaving it
+    const passages = try allocator.alloc(u32, sheet.vertices.items.len);
     defer allocator.free(passages);
+    var outline: std.ArrayList(types.CoedgeIndex) = .empty;
+    defer outline.deinit(allocator);
     for (sheet.faces.items, 0..) |face, fi| {
         if (face.flags.tombstone) continue;
         @memset(passages, 0);
         var loops = traverse.Loops.init(sheet, types.FaceIndex.of(fi));
         while (loops.next() catch return corrupt(diag)) |l| {
+            outline.clearRetainingCapacity();
             var it = traverse.Coedges.init(sheet, l);
             while (it.next() catch return corrupt(diag)) |c| {
+                try outline.append(allocator, c);
                 const i = @backingInt(sheet.coedgeStart(c));
                 if (!places[i].on_axis) continue;
                 passages[i] += 1;
                 if (passages[i] > 1) return pinchedAt(i, diag);
             }
-        }
-    }
-}
-
-/// Which vertices of the profile a line of it along the axis reaches, by vertex: those of every
-/// run of edges along the axis (`along`) that is more than the ends of the two curves the
-/// outline comes to the axis and leaves it by, and every vertex edges along the axis join to one
-/// of those. A vertex that splits one line or one circle decides nothing, so what lies along the
-/// axis is asked of the whole line or circle, its pieces joined: a disc touching the axis is
-/// within the zone of it √(2·r·zone) either side of the touch, a flank leaving it at 1 in 1000
-/// the first hundredth, and a piece of either between two vertices there is along the axis by its
-/// distance and no line of the profile. So of a run between two edges that leave the axis, the
-/// stretch that carries the first edge's curve on from one side and the last's from the other is
-/// theirs (`carriedOn`): where nothing is left between, the profile touches the axis at a point.
-/// A line along the axis is one however short it is and however shallow the flank beside it: the
-/// corner between them is a corner of the profile, told by the rounding, not by the zone, within
-/// which the flank's line holds the first of the axis's.
-fn linesOnAxis(allocator: std.mem.Allocator, sheet: *const Body, places: []const Place, along: []const bool, scale: f64, tol: Tolerance, diag: *Diagnostics) Error![]bool {
-    const n = sheet.vertices.items.len;
-    const on_line_at = try allocator.alloc(bool, n);
-    errdefer allocator.free(on_line_at);
-    @memset(on_line_at, false);
-    // The vertices edges along the axis join, by the least of each set
-    const parent = try allocator.alloc(u32, n);
-    defer allocator.free(parent);
-    for (parent, 0..) |*p, i| p.* = @intCast(i);
-    var outline: std.ArrayList(types.CoedgeIndex) = .empty;
-    defer outline.deinit(allocator);
-    for (sheet.faces.items, 0..) |face, fi| {
-        if (face.flags.tombstone) continue;
-        var loops = traverse.Loops.init(sheet, types.FaceIndex.of(fi));
-        while (loops.next() catch return corrupt(diag)) |l| {
-            outline.clearRetainingCapacity();
-            var it = traverse.Coedges.init(sheet, l);
-            while (it.next() catch return corrupt(diag)) |c| try outline.append(allocator, c);
-            const m = outline.items.len;
+            if (!full) continue;
             for (outline.items, 0..) |c, i| {
                 if (along[@backingInt(sheet.coedge(c).edge)]) continue;
-                // The run along the axis after this edge, up to the next that leaves the axis:
-                // this one again where it is the outline's only one
-                var count: usize = 0;
-                while (along[@backingInt(sheet.coedge(outline.items[(i + 1 + count) % m]).edge)]) count += 1;
-                if (count == 0) continue;
-                var length: f64 = 0;
-                for (0..count) |k| length += axialLength(sheet, places, outline.items[(i + 1 + k) % m]);
-                const theirs = carriedOn(sheet, places, outline.items, i, count, false, scale, tol) + carriedOn(sheet, places, outline.items, (i + 1 + count) % m, count, true, scale, tol);
-                const touch = theirs >= length - canonical.roundingAt(scale);
-                for (0..count) |k| {
-                    const e = sheet.edge(sheet.coedge(outline.items[(i + 1 + k) % m]).edge);
-                    const a = rootOf(parent, @backingInt(e.start));
-                    const b = rootOf(parent, @backingInt(e.end));
-                    const line = !touch or on_line_at[a] or on_line_at[b];
-                    parent[@max(a, b)] = @min(a, b);
-                    on_line_at[@min(a, b)] = line;
-                }
+                const end = @backingInt(sheet.coedgeEnd(c));
+                if (places[end].on_axis and touchesBetween(sheet, places, along, outline.items, i, scale, tol)) return pinchedAt(end, diag);
             }
         }
     }
-    for (0..n) |i| on_line_at[i] = on_line_at[rootOf(parent, @intCast(i))];
-    return on_line_at;
 }
 
-fn rootOf(parent: []const u32, i: u32) u32 {
-    var root = i;
-    while (parent[root] != root) root = parent[root];
-    return root;
+/// Whether an outline of the profile, come to the axis by edge `leaving` of it, touches the
+/// axis at a point there: whether the run of edges along the axis (`along`) after that edge, up
+/// to the next that leaves the axis, is no more than the ends of the two curves the outline
+/// comes to the axis and leaves it by. A vertex that splits one line or one circle decides
+/// nothing, so what lies along the axis is asked of the whole line or circle, its pieces joined:
+/// a disc touching the axis is within the zone of it √(2·r·zone) either side of the touch, a
+/// flank leaving it at 1 in 1000 the first hundredth, and a piece of either between two vertices
+/// there is along the axis by its distance and no line of the profile. So the stretch of the run
+/// that carries the first edge's curve on from one side and the last's from the other is theirs
+/// (`carriedOn`): where nothing is left between, or the run is empty, the profile touches the
+/// axis at a point. A line along the axis is one however short it is and however shallow the
+/// flank beside it: the corner between them is a corner of the profile, told by the rounding, not
+/// by the zone, within which the flank's line holds the first of the axis's.
+fn touchesBetween(sheet: *const Body, places: []const Place, along: []const bool, outline: []const types.CoedgeIndex, leaving: usize, scale: f64, tol: Tolerance) bool {
+    var count: usize = 0;
+    var length: f64 = 0;
+    while (true) : (count += 1) {
+        const c = pieceAt(outline, leaving, count + 1, false);
+        // The next that leaves the axis: this one again where it is the outline's only one
+        if (!along[@backingInt(sheet.coedge(c).edge)]) break;
+        length += axialLength(sheet, places, c);
+    }
+    if (count == 0) return true;
+    const next = (leaving + 1 + count) % outline.len;
+    const theirs = carriedOn(sheet, places, outline, leaving, count, false, scale, tol) + carriedOn(sheet, places, outline, next, count, true, scale, tol);
+    return theirs >= length - canonical.roundingAt(scale);
 }
 
 /// How far along the axis the `count` edges along it next to edge `leaving` of an outline, after

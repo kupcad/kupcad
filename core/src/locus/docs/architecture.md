@@ -1543,7 +1543,7 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   `pinched`, turned partway made (find mh: touching it inside an edge, a horn torus touching
   itself was made). A vertex near the touch is on the axis too, up to √(2·r·zone) along the
   arc, and the arc between the two is along the axis and sweeps nothing; that is no line of
-  the profile along the axis for the touch (`linesOnAxis`). A vertex that splits one line or
+  the profile along the axis for the touch (`touchesBetween`). A vertex that splits one line or
   circle decides nothing: a run of edges along the axis is asked of the two curves the outline
   comes to the axis and leaves it by, their pieces joined, and where they carry on over all of
   it (`carriedOn`) the profile touches the axis at a point. A line's pieces are told by their
@@ -2030,12 +2030,18 @@ across a box's face it took the crossings beside it into its reach (met nothing 
 full turn met a chord each cap), and at the intersection tolerance it was refused
 `at_tolerance` where the turn put aside was not (find kx, the M5 entry gate's middle split
 probe; Leo's A2 rule).
-A profile touching the axis at a point (a vertex on it, as `ProfileFrame.decided` reads
-one, none of whose edges lies along it) turned fully touches itself there, a cone's apex
-or a sphere's pole in the whole disc's centre, which records no vertex there: refused
-`pinched` from the profile, before the body is built (`sweep.refuseTouchingAxis`), as
-`overlap.pinchOf` refuses a made body whose faces about a vertex are two fans; a partial
-turn's faces about the point are one fan, made.
+A face of the profile touching the axis at a point (a vertex on it, as `ProfileFrame.decided`
+reads one, neither of the face's edges there lying along it) turned fully touches itself
+there, a cone's apex or a sphere's pole in the whole disc's centre, which records no vertex
+there: refused `pinched` from the profile, before the body is built
+(`sweep.refuseTouchingAxis`), as `overlap.pinchOf` refuses a made body whose faces about a
+vertex are two fans; a partial turn's faces about the point are one fan, made. Each face is
+a solid of its own and asked by itself: solids may touch at a point, and another face's line
+along the axis there closes nothing of this one's (asked of the sheet's faces together, a pit
+whose apex is in the disc under it was made beside a face whose line along the axis ended
+there; find my, 2026-12-26). A face through the point twice, its outer loop or a hole, is two
+fans either way it is turned. The checker does not see such a body: its overlap rules meet
+planar faces alone until M5, and no vertex or edge the faces share is at the touch.
 
 A run of arcs of one circle may lap itself: an arc given in two pieces, 270° and 127°
 about one centre, was joined at the smooth vertex between them into the arc from the

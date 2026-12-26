@@ -2232,3 +2232,77 @@ test "revolve: an outline of the profile lying along the axis sweeps nothing and
         try testing.expectEqual(Code.below_feature_size, diag.first().?.code);
     };
 }
+
+/// ∫ x²/2 dy round `outline`: what it sweeps a radian, whichever way it runs.
+fn radianVolume(outline: []const vec.Vec2) f64 {
+    var sum: f64 = 0;
+    for (outline, 0..) |p, i| {
+        const q = outline[(i + 1) % outline.len];
+        sum += (q[1] - p[1]) * (p[0] * p[0] + p[0] * q[0] + q[0] * q[0]) / 6;
+    }
+    return @abs(sum);
+}
+
+test "revolve: a face of a profile touching the axis at a point is pinched turned fully whatever other faces have there, a line along the axis among it; turned partway each face is made that passes the point once (find my: another face's line along the axis hid the touch, a body touching itself made)" {
+    const Code = @import("../diagnostics.zig").Code;
+    const P = []const vec.Vec2;
+    // About the point (0, 0) of the axis, each outline with one corner there: a pit's profile
+    // over a disc, a ring with a cone in and out, and one over it that leaves the axis steeply
+    const pit: P = &.{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 1 } };
+    const wedge: P = &.{ .{ 0, 0 }, .{ 2, -1 }, .{ 2, 1 } };
+    const steep: P = &.{ .{ 0, 0 }, .{ 1, 2 }, .{ 0.5, 3 } };
+    // Lines along the axis up from the point, down from it, and past it on both sides
+    const up: P = &.{ .{ 0, 0 }, .{ 0.4, 2 }, .{ 0.2, 3 }, .{ 0, 3 } };
+    const down: P = &.{ .{ 0, 0 }, .{ 0, -3 }, .{ 0.2, -3 }, .{ 0.4, -2 } };
+    const block: P = &.{ .{ 0, -4 }, .{ 4, -4 }, .{ 4, 4 }, .{ 0, 4 } };
+    // A line along the axis that ends at the pit's point from a corner of its own between
+    const corner: P = &.{ .{ 0, 0 }, .{ 0, -1 }, .{ 0.2, -1 }, .{ 0.2, -2 }, .{ 0.6, -2 }, .{ 0.3, -0.6 } };
+    // Over `up`, touching the axis at the other end of its line
+    const above: P = &.{ .{ 0, 3 }, .{ 2, 3.5 }, .{ 2, 4 } };
+    const cases = [_]struct { of: []const P, less: []const P = &.{}, whole: ?Code, part: ?Code = null, shells: usize }{
+        .{ .of = &.{pit}, .whole = .pinched, .shells = 1 },
+        .{ .of = &.{ pit, down }, .whole = .pinched, .shells = 2 },
+        .{ .of = &.{ pit, up }, .whole = .pinched, .shells = 2 },
+        .{ .of = &.{ pit, corner }, .whole = .pinched, .shells = 2 },
+        .{ .of = &.{ pit, up, down }, .whole = .pinched, .shells = 3 },
+        .{ .of = &.{ wedge, up }, .whole = .pinched, .shells = 2 },
+        .{ .of = &.{ wedge, down }, .whole = .pinched, .shells = 2 },
+        .{ .of = &.{ steep, down }, .whole = .pinched, .shells = 2 },
+        .{ .of = &.{ up, above }, .whole = .pinched, .shells = 2 },
+        // Every face with a line of its own: solids touching at a point
+        .{ .of = &.{up}, .whole = null, .shells = 1 },
+        .{ .of = &.{ up, down }, .whole = null, .shells = 2 },
+        .{ .of = &.{ up, corner }, .whole = null, .shells = 2 },
+        // One face through the point twice, its line on both sides: two fans in either turn
+        .{ .of = &.{block}, .less = &.{pit}, .whole = .pinched, .part = .pinched, .shells = 1 },
+        .{ .of = &.{block}, .less = &.{wedge}, .whole = .pinched, .part = .pinched, .shells = 1 },
+    };
+    for (cases, 0..) |case, which| for ([_]bool{ false, true }) |last_first| for ([_]f64{ 2 * std.math.pi, -2 * std.math.pi, 2, -4 }) |angle| for ([_]usize{ 0, 4, 20 }) |k| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("case {d}, last first {}, angle {d}, frame {d}: {f}\n", .{ which, last_first, angle, k, diag });
+        var contours: [4]P = undefined;
+        var volume: f64 = 0;
+        for (case.of, 0..) |outline, i| {
+            contours[i] = outline;
+            volume += radianVolume(outline);
+        }
+        for (case.less, case.of.len..) |outline, i| contours[i] = outline;
+        const drawn = contours[0 .. case.of.len + case.less.len];
+        if (last_first) std.mem.reverse(P, drawn);
+        var profile = try primitives.polygonsEvenOdd(talloc.allocator(), tol, drawn, &diag);
+        defer profile.deinit();
+        try testing.expectEqual(case.of.len, profile.counts().faces);
+        const swept = revolvedInFrame(&profile, k, angle, &diag);
+        if (if (@abs(angle) == 2 * std.math.pi) case.whole else case.part) |code| {
+            try testing.expectError(error.Degenerate, swept);
+            try testing.expectEqual(code, diag.first().?.code);
+            continue;
+        }
+        var solid = try swept;
+        defer solid.deinit();
+        try test_helpers.expectValidAt(&solid, .global);
+        try testing.expectEqual(case.shells, solid.counts().shells);
+        try testing.expectApproxEqRel(@abs(angle) * volume, (try mass.mass(&solid, .{}, &diag)).volume, 1e-9);
+    };
+}
