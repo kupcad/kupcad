@@ -1,8 +1,9 @@
 //! The checker (docs/architecture.md §9.1): `run(body, level)` is a pure function giving
 //! the findings, in the order of the rules, stopping at the first structural failure so no
 //! geometric rule reads a corrupt graph. Level 0: structural; 1: and orientation and
-//! geometric; 2: and the global rules (holes inside their outer loops, the pcurve rules
-//! at nine samples, redundant topology and singular vertices as warnings). From level 1
+//! geometric, a face's pcurves inside its UV box and joining among them; 2: and the global
+//! rules (holes inside their outer loops, pcurves on their edges at nine samples,
+//! redundant topology and singular vertices as warnings). From level 1
 //! the report grades every shell in the vocabulary the mesh validator uses too
 //! (`condition.zig`: irregular < regular < oriented < closed, and singular vertices).
 //! Every test ends with it; every operation's result passes it or the operation fails
@@ -47,8 +48,9 @@ pub const EDGE_SAMPLES = 7;
 /// Points per coedge of a loop's sampled polygon.
 const LOOP_SAMPLES: usize = 4;
 
-/// Samples per pcurve of the level-2 pcurve rules, the ends among them (OpenGeometry's
-/// nine, research/opengeometry.md §6): a fixed count keeps the check linear.
+/// Samples per pcurve of the pcurve rules (`pcurvesInBoxes`, `pcurvesOnEdges`), the ends
+/// among them (OpenGeometry's nine, research/opengeometry.md §6): a fixed count keeps the
+/// check linear.
 const PCURVE_SAMPLES: usize = 9;
 /// The rounding of `insidePolygon`'s crossing abscissae, in units of the last place of the
 /// polygon's largest abscissa: an edge's difference of abscissae, its product with a
@@ -153,6 +155,9 @@ pub fn run(allocator: std.mem.Allocator, body: *const Body, level: Level) Error!
     if (!report.ok() or level == .structural) return report;
     try checker.orientation();
     try checker.geometric();
+    // After the level's other rules, which name the cause where they find a fault; a size
+    // alone found does not hide one here (`refusal`)
+    if (report.onlySizes()) try checker.pcurvesInBoxes();
     if (!report.ok() or level == .geometric) return report;
     try checker.global();
     return report;
@@ -1098,13 +1103,15 @@ const Checker = struct {
         return trusted;
     }
 
-    /// OpenGeometry's two pcurve rules (research/opengeometry.md §6): every coedge's
-    /// pcurve, at `PCURVE_SAMPLES` parameters from the edge's start to its end, lifts onto
-    /// the edge's curve within `approx` (plus the edge's gap) and lies in its face's UV box
-    /// within the zone over the surface's metric there; and consecutive coedges of a loop
-    /// join in UV within that slack, a period apart counting as joined. A coedge without
-    /// a pcurve (on a plane) takes no part.
-    fn pcurveRules(self: *Checker) Error!void {
+    /// The first half of OpenGeometry's pcurve rules (research/opengeometry.md §6): every
+    /// coedge's pcurve, at `PCURVE_SAMPLES` parameters from the edge's start to its end, lies
+    /// in its face's UV box within the zone over the surface's metric there; and consecutive
+    /// coedges of a loop join in UV within that slack, a period apart counting as joined. A
+    /// coedge without a pcurve (on a plane) takes no part. A level-1 rule, which every solid
+    /// an operation makes is held to: a face is measured and meshed over its box and its
+    /// pcurves, and one whose pcurves ran a turn past its box was made and measured wrong,
+    /// every other rule of the level holding (find nd: a leaning disc of 4.18879 for 3.14159).
+    fn pcurvesInBoxes(self: *Checker) Error!void {
         const b = self.body;
         const tol = b.tol;
         for (b.faces.items, 0..) |face, fi| {
@@ -1123,42 +1130,57 @@ const Checker = struct {
                         continue;
                     }
                     const e = b.edge(coedge.edge);
-                    const curve = b.geometry.curve(e.curve);
                     const pc = b.geometry.pcurve(coedge.pcurve);
                     const from = if (coedge.same_sense) e.t0 else e.t1;
                     const to = if (coedge.same_sense) e.t1 else e.t0;
-                    var start_uv: Vec2 = undefined;
-                    var end_uv: Vec2 = undefined;
-                    var k: usize = 0;
-                    while (k < PCURVE_SAMPLES) : (k += 1) {
-                        const t = from + (to - from) * @as(f64, @floatFromInt(k)) / (PCURVE_SAMPLES - 1);
-                        const uv = pc.eval(t);
-                        if (k == 0) start_uv = uv;
-                        if (k == PCURVE_SAMPLES - 1) end_uv = uv;
-                        const p = curve.eval(t);
-                        const dl = vec.distance(surface.eval(uv[0], uv[1]), p);
-                        if (!(dl <= tol.approx + e.gap)) {
-                            try self.add(.pcurve_off_edge, .of(.coedge, @backingInt(c)), dl, tol.approx + e.gap);
-                            break;
-                        }
+                    const start_uv = pc.eval(from);
+                    const end_uv = pc.eval(to);
+                    for (0..PCURVE_SAMPLES) |k| {
+                        const uv = if (k == 0) start_uv else if (k == PCURVE_SAMPLES - 1) end_uv else pc.eval(pcurveSample(from, to, k));
+                        // The metric is asked only of a point outside
+                        if (inBox(face.uv_box, uv)) continue;
                         const out = outsideBox(face.uv_box, uv, uvSlack(surface, uv, tol.zone));
                         if (!(out <= 1)) {
                             try self.add(.pcurve_outside_box, .of(.coedge, @backingInt(c)), out * tol.zone, tol.zone);
                             break;
                         }
                     }
-                    if (previous_end) |prev| {
-                        const gap = uvGap(prev, start_uv, uvSlack(surface, start_uv, tol.zone), periods);
-                        if (!(gap <= 1)) try self.add(.pcurves_disjoint, .of(.coedge, @backingInt(c)), gap * tol.zone, tol.zone);
-                    }
+                    if (previous_end) |prev| try self.joined(surface, prev, start_uv, periods, c);
                     if (first == null) first = .{ .coedge = c, .uv = start_uv };
                     previous_end = end_uv;
                 }
                 // Round the loop: the last pcurve's end to the first's start
-                if (previous_end) |prev| if (first) |f| {
-                    const gap = uvGap(prev, f.uv, uvSlack(surface, f.uv, tol.zone), periods);
-                    if (!(gap <= 1)) try self.add(.pcurves_disjoint, .of(.coedge, @backingInt(f.coedge)), gap * tol.zone, tol.zone);
-                };
+                if (previous_end) |prev| if (first) |f| try self.joined(surface, prev, f.uv, periods, f.coedge);
+            }
+        }
+    }
+
+    /// Whether coedge `c`'s pcurve starts, at `start`, where the one before it ends, at `end`.
+    fn joined(self: *Checker, surface: anytype, end: Vec2, start: Vec2, periods: [2]?f64, c: CoedgeIndex) Error!void {
+        if (end[0] == start[0] and end[1] == start[1]) return;
+        const gap = uvGap(end, start, uvSlack(surface, start, self.body.tol.zone), periods);
+        if (!(gap <= 1)) try self.add(.pcurves_disjoint, .of(.coedge, @backingInt(c)), gap * self.body.tol.zone, self.body.tol.zone);
+    }
+
+    /// The other half: every coedge's pcurve lifts onto its edge's curve within `approx`
+    /// (plus the edge's gap) at the same parameters, the ends among them, where level 1 asks
+    /// it between them (`EDGE_SAMPLES`).
+    fn pcurvesOnEdges(self: *Checker) Error!void {
+        const b = self.body;
+        for (b.coedges.items, 0..) |coedge, i| {
+            if (coedge.tombstone or coedge.pcurve.isNone()) continue;
+            const surface = b.geometry.surface(b.face(b.loop(coedge.loop).face).surface);
+            const e = b.edge(coedge.edge);
+            const curve = b.geometry.curve(e.curve);
+            const pc = b.geometry.pcurve(coedge.pcurve);
+            const allowed = b.tol.approx + e.gap;
+            for (0..PCURVE_SAMPLES) |k| {
+                const t = pcurveSample(e.t0, e.t1, k);
+                const uv = pc.eval(t);
+                const d = vec.distance(surface.eval(uv[0], uv[1]), curve.eval(t));
+                if (d <= allowed) continue;
+                try self.add(.pcurve_off_edge, .of(.coedge, i), d, allowed);
+                break;
             }
         }
     }
@@ -1294,14 +1316,14 @@ const Checker = struct {
 
     /// What needs the whole face or shell: a hole loop lies inside its face's outer loop
     /// and in no other hole (by a point of it against the sampled UV polygons, even-odd);
-    /// the pcurve rules (`pcurveRules`); and, as warnings, topology that a simplification
-    /// could remove: an edge whose two faces are one face, or lie on one surface the same
+    /// every pcurve lies on its edge (`pcurvesOnEdges`); and, as warnings, topology that a
+    /// simplification could remove: an edge whose two faces are one face, or lie on one surface the same
     /// way (never across a seam, which D7 keeps). The rules that need an intersector
     /// (faces of a shell meeting only along shared edges, voids inside the outer shell)
     /// wait for it.
     fn global(self: *Checker) Error!void {
         const b = self.body;
-        try self.pcurveRules();
+        try self.pcurvesOnEdges();
         // A solid touching itself at a point: valid topology, worth a word (a sheet's
         // regions touching at a corner are its own business)
         for (self.report.shells.items) |sg| {
@@ -1393,6 +1415,16 @@ fn uvSlack(surface: anytype, uv: Vec2, distance: f64) Vec2 {
     const du = vec.length(s.du);
     const dv = vec.length(s.dv);
     return .{ if (du > 0) distance / du else std.math.inf(f64), if (dv > 0) distance / dv else std.math.inf(f64) };
+}
+
+/// Parameter `k` of the `PCURVE_SAMPLES` from `from` to `to`.
+fn pcurveSample(from: f64, to: f64, k: usize) f64 {
+    return from + (to - from) * @as(f64, @floatFromInt(k)) / (PCURVE_SAMPLES - 1);
+}
+
+/// Whether `uv` is inside `box`, no slack.
+fn inBox(box: geometry.Box2, uv: Vec2) bool {
+    return uv[0] >= box.min[0] and uv[0] <= box.max[0] and uv[1] >= box.min[1] and uv[1] <= box.max[1];
 }
 
 /// How far `uv` lies outside `box`, as a share of `slack` in the worse direction (at

@@ -870,7 +870,7 @@ test "global rules: the pcurves of every curved primitive and of a rounded extru
     }
 
     // The cylinder's first side face given a UV box of a quarter turn: its pcurves leave
-    // it (a level-1 rule still holds: the box is inside the domain, without wrap)
+    // it, the box inside the domain, without wrap: a level-1 rule, which a made solid is held to
     {
         var small = try cylinder.clone(testing.allocator);
         defer small.deinit();
@@ -879,25 +879,82 @@ test "global rules: the pcurves of every curved primitive and of a rounded extru
             f.uv_box.max[0] = f.uv_box.min[0] + std.math.pi / 2.0;
             break;
         }
-        var geometric = try check.run(testing.allocator, &small, .geometric);
-        defer geometric.deinit(testing.allocator);
-        try testing.expect(geometric.ok());
-        try expectRule(&small, .global, .pcurve_outside_box);
+        try expectRule(&small, .geometric, .pcurve_outside_box);
     }
     // The bottom circle's pcurve moved up by 1.2 zones: within the lift's slack once the
-    // edges and vertices carry a gap of a zone (level 1 holds), but a zone and a fifth
-    // from the seams' pcurves it should meet (level 2 names the coedge after it)
+    // edges and vertices carry a gap of a zone, but a zone and a fifth from the seams'
+    // pcurves it should meet (the coedge after it is named, at level 1 too)
     {
         var astray = try cylinder.clone(testing.allocator);
         defer astray.deinit();
         astray.geometry.lines2.items[0].o[1] += 1.2 * tol.zone;
         for (astray.edges.items) |*e| e.gap = tol.zone;
         for (astray.vertices.items) |*v| v.gap = tol.zone;
-        var geometric = try check.run(testing.allocator, &astray, .geometric);
-        defer geometric.deinit(testing.allocator);
-        try testing.expect(geometric.ok());
-        try expectRule(&astray, .global, .pcurves_disjoint);
+        try expectRule(&astray, .geometric, .pcurves_disjoint);
     }
+}
+
+test "geometric rules: pcurves a turn past their face's box, which lift onto their edges and join, are named, and no producer passes the body on (find nd: a leaning disc so made measured 4.18879 for 3.14159)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const primitives = @import("../construct/primitives.zig");
+    const sweep = @import("../construct/sweep.zig");
+    const transform = @import("../construct/transform.zig");
+    var cylinder = try primitives.cylinder(testing.allocator, tol, 3, 5, false, &diag);
+    defer cylinder.deinit();
+    var torus = try primitives.torus(testing.allocator, tol, 5, 1, &diag);
+    defer torus.deinit();
+    var disc = try primitives.circle(testing.allocator, tol, 1, &diag);
+    defer disc.deinit();
+    var leaning = try sweep.extrude(testing.allocator, &disc, .{ 0.5, 0.2, 1 }, .{}, &diag);
+    defer leaning.deinit();
+    var named: usize = 0;
+    for ([_]*const Body{ &cylinder, &torus, &leaning }) |body| for (0..body.faces.items.len) |fi| for (0..2) |k| for ([_]f64{ -1, 1 }) |way| {
+        const surface = body.geometry.surface(body.faces.items[fi].surface);
+        const domain = if (k == 0) surface.domainU() else surface.domainV();
+        if (body.faces.items[fi].surface.kind == .plane or !domain.periodic) continue;
+        errdefer std.debug.print("face {d} of {d}, direction {d}, {d} turns: {f}\n", .{ fi, body.faces.items.len, k, way, diag });
+        // Every pcurve of the face, each a record of its own
+        var turned = try body.clone(testing.allocator);
+        defer turned.deinit();
+        for (turned.coedges.items) |*c| {
+            if (c.tombstone or turned.loop(c.loop).face != types.FaceIndex.of(fi)) continue;
+            var line = turned.geometry.lines2.items[c.pcurve.index];
+            line.o[k] += way * domain.span();
+            c.pcurve = try turned.geometry.addLine2(testing.allocator, line);
+        }
+        // Nothing else is wrong with it by the level's other rules
+        var report = try check.run(testing.allocator, &turned, .geometric);
+        defer report.deinit(testing.allocator);
+        try testing.expect(!report.ok());
+        for (report.findings.items) |f| try testing.expectEqual(check.Rule.pcurve_outside_box, f.code);
+        diag.clear();
+        try testing.expectError(error.NotValid, transform.transform(testing.allocator, &turned, &Affine.translate(.{ 1, 2, 3 }), .{}, &diag));
+        try testing.expectEqual(check.Rule.pcurve_outside_box, diag.first().?.code);
+        named += 1;
+    };
+    // The cylinder's and the leaning disc's two sides one way, the torus's four both ways
+    try testing.expectEqual(@as(usize, 2 * (2 + 2 + 4 * 2)), named);
+}
+
+test "geometric rules: pcurves a turn past their face's box are named beside a size alone, which hides no fault: the body is refused as invalid, not as too small" {
+    // A cylinder at a zone of its height: its ends' vertices within the zone, its caps
+    // slivers, sizes alone
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const primitives = @import("../construct/primitives.zig");
+    var body = try primitives.cylinder(testing.allocator, tol, 3, 5, false, &diag);
+    defer body.deinit();
+    body.tol = Tolerance.fromZone(5.1);
+    var small = try check.run(testing.allocator, &body, .geometric);
+    defer small.deinit(testing.allocator);
+    try testing.expect(!small.ok() and small.onlySizes());
+    try testing.expectEqual(error.Degenerate, small.refusedAs(small.refusal().?));
+    for (body.geometry.lines2.items) |*line| line.o[0] += 2 * std.math.pi;
+    var turned = try check.run(testing.allocator, &body, .geometric);
+    defer turned.deinit(testing.allocator);
+    try testing.expectEqual(small.first().?.code, turned.first().?.code);
+    try testing.expectEqual(error.NotValid, turned.refusedAs(turned.refusal().?));
 }
 
 test "check: a planar face narrower than the zone is a sliver, its edges long and its vertices apart" {
