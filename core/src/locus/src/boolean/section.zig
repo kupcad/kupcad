@@ -587,16 +587,7 @@ const Section = struct {
 
     /// The first edge of the strand edge `e` is in (`Strand.first`).
     fn firstOf(self: *const Section, e: types.EdgeIndex) types.EdgeIndex {
-        const edges = self.body.edges.items;
-        const i: u32 = @backingInt(e);
-        var first = i;
-        var least = i;
-        while (self.smooth.leavingAt(edges[first].start) == first) {
-            first = self.smooth.arrivingAt(edges[first].start);
-            least = @min(least, first);
-            if (first == i) return types.EdgeIndex.of(least);
-        }
-        return types.EdgeIndex.of(first);
+        return types.EdgeIndex.of(self.smooth.firstOf(self.body, @backingInt(e)));
     }
 
     /// The strand whose first edge is `first`.

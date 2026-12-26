@@ -67,6 +67,18 @@ pub const Smooth = struct {
     /// those two vertices, where the run starts and where it ends.
     pub const Span = struct { from: f64, to: f64, start: types.VertexIndex, end: types.VertexIndex };
 
+    /// A whole circle no real vertex lies on, its pieces joined at smooth vertices around it:
+    /// its least edge, which stands for it; that edge's start on the circle and a turn on; and
+    /// the largest gap of its vertices, the reach it lies in a plane by.
+    pub const Whole = struct { first: u32, from: f64, to: f64, gap: f64 };
+
+    /// What a circle's edge is a piece of (`run`). A run that closes on itself is an answer of
+    /// its own, never no answer: it has no ends, and which pieces it lies in decides nothing.
+    /// Told that there was no run, a reader took each piece for an edge between two vertices,
+    /// and a disc turned 1.1e-5 rad in its plane, its seam that far from the one its turn
+    /// about an axis splits it at, was refused `edge_too_short` (the review of find mz).
+    pub const Run = union(enum) { open: Span, whole: Whole };
+
     pub fn init(allocator: std.mem.Allocator, b: *const Body) Error!Smooth {
         return without(allocator, b, null);
     }
@@ -160,34 +172,47 @@ pub const Smooth = struct {
         return if (seams) |list| list[i] else b.edges.items[i].flags.seam;
     }
 
-    /// The span of the run of edges across smooth vertices circle edge `i` is a piece of,
+    /// The first edge of the run edge `i` is a piece of, the one that leaves its first real
+    /// vertex; where the run closes on itself, its least.
+    pub fn firstOf(self: *const Smooth, b: *const Body, i: u32) u32 {
+        const edges = b.edges.items;
+        var first = i;
+        var least = i;
+        while (self.leavingAt(edges[first].start) == first) {
+            first = self.arrivingAt(edges[first].start);
+            if (first == i) return least;
+            least = @min(least, first);
+        }
+        return first;
+    }
+
+    /// The run of edges across smooth vertices circle edge `i` is a piece of: its span
     /// between the real vertex before it and the real one after, over their own places on
     /// the circle (not the parameters the build takes from the seam for an end within the
     /// zone of it, `arcSpecs`, a measure of where the seam lies: an arc 2.05e-5 long, its
     /// ends 0.9 zones before the seam and 1.15 after, measured 1.15e-5 there and 2.05e-5
-    /// turned 0.5). Null for an edge on no circle, and for a run that closes on itself (a
-    /// whole circle, no real vertex on it), each of whose edges is its own.
-    pub fn run(self: *const Smooth, b: *const Body, i: u32) ?Span {
-        const e = b.edges.items[i];
-        const circle = switch (b.geometry.curve(e.curve)) {
+    /// turned 0.5), or the whole circle where the run closes on itself. Null for an edge on
+    /// no circle.
+    pub fn run(self: *const Smooth, b: *const Body, i: u32) ?Run {
+        const edges = b.edges.items;
+        const circle = switch (b.geometry.curve(edges[i].curve)) {
             .circle => |c| c,
             .line, .ellipse, .nurbs => return null,
         };
-        var sweep = e.t1 - e.t0;
-        var last = i;
-        while (self.arrivingAt(b.edges.items[last].end) == last) {
-            last = self.leavingAt(b.edges.items[last].end);
-            if (last == i) return null;
-            sweep += b.edges.items[last].t1 - b.edges.items[last].t0;
+        const start = self.firstOf(b, i);
+        const first = edges[start];
+        var gap = b.vertex(first.start).gap;
+        var sweep = first.t1 - first.t0;
+        var last = start;
+        while (self.arrivingAt(edges[last].end) == last) {
+            last = self.leavingAt(edges[last].end);
+            if (last == start) return .{ .whole = .{ .first = last, .from = first.t0, .to = first.t0 + geometry.TWO_PI, .gap = gap } };
+            gap = @max(gap, b.vertex(edges[last].start).gap);
+            sweep += edges[last].t1 - edges[last].t0;
         }
-        var first = i;
-        while (self.leavingAt(b.edges.items[first].start) == first) {
-            first = self.arrivingAt(b.edges.items[first].start);
-            sweep += b.edges.items[first].t1 - b.edges.items[first].t0;
-        }
-        const from = circle.project(b.point(b.edges.items[first].start));
-        const to = circle.project(b.point(b.edges.items[last].end));
+        const from = circle.project(b.point(first.start));
+        const to = circle.project(b.point(edges[last].end));
         const turns = @round((sweep - (to - from)) / geometry.TWO_PI);
-        return .{ .from = from, .to = to + turns * geometry.TWO_PI, .start = b.edges.items[first].start, .end = b.edges.items[last].end };
+        return .{ .open = .{ .from = from, .to = to + turns * geometry.TWO_PI, .start = first.start, .end = edges[last].end } };
     }
 };

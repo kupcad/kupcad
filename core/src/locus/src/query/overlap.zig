@@ -407,11 +407,13 @@ const ArcItem = struct { arc: distance.Arc, start: types.VertexIndex, end: types
 fn arcItem(body: *const Body, smooth: *const Smooth, i: u32) ?ArcItem {
     const e = body.edges.items[i];
     const circle = body.geometry.curve(e.curve).circle;
-    if (smooth.run(body, i)) |span| {
-        if (smooth.at(e.start)) return null;
-        return .{ .arc = .{ .circle = circle, .from = span.from, .to = span.to }, .start = span.start, .end = span.end };
+    switch (smooth.run(body, i).?) {
+        .open => |span| {
+            if (smooth.at(e.start)) return null;
+            return .{ .arc = .{ .circle = circle, .from = span.from, .to = span.to }, .start = span.start, .end = span.end };
+        },
+        .whole => return .{ .arc = .{ .circle = circle, .from = e.t0, .to = e.t1 }, .start = e.start, .end = e.end },
     }
-    return .{ .arc = .{ .circle = circle, .from = e.t0, .to = e.t1 }, .start = e.start, .end = e.end };
 }
 
 /// A vertex at `p` with gap `gap` and one of `nearest`'s edges it does not end, `edge`,
@@ -540,9 +542,12 @@ fn curvedBetweenCorners(allocator: std.mem.Allocator, body: *const Body, index: 
             .circle => |c| c.normal(),
             .ellipse => |el| el.normal(),
         };
-        // Each run once, from its first edge: a run around a whole circle has no real end
+        // Each run once, from its first edge: a whole circle has no end to be a corner
         if (smooth.at(e.start)) continue;
-        const span: Smooth.Span = smooth.run(body, @intCast(i)) orelse .{ .from = e.t0, .to = e.t1, .start = e.start, .end = e.end };
+        const span: Smooth.Span = if (smooth.run(body, @intCast(i))) |run| switch (run) {
+            .open => |span| span,
+            .whole => continue,
+        } else .{ .from = e.t0, .to = e.t1, .start = e.start, .end = e.end };
         near.out.clearRetainingCapacity();
         index.bvh.query(geometry.Box3.ofPoint(body.point(span.start)), &near, Collect.visit);
         if (near.failed) return error.OutOfMemory;

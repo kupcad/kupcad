@@ -803,7 +803,14 @@ const Checker = struct {
                 const d = vec.distance(p0, p1);
                 if (!(d <= tol.xsect)) try self.add(.degenerate_edge_not_point, .of(.edge, i), d, tol.xsect);
             } else if (!e.flags.seam) {
-                const len = if (smooth.run(b, @intCast(i))) |span| chordLength(curve, span.from, span.to) else chordLength(curve, e.t0, e.t1);
+                const len = if (smooth.run(b, @intCast(i))) |piece_of| switch (piece_of) {
+                    .open => |span| chordLength(curve, span.from, span.to),
+                    // A whole circle has no ends to be too near each other: it is as long as
+                    // each half of it, the farthest along it two of its points lie, whatever
+                    // pieces it is in. By its whole turn, a hole 1.2 zones across was long
+                    // enough, which no other rule names
+                    .whole => |whole| chordLength(curve, whole.from, (whole.from + whole.to) / 2),
+                } else chordLength(curve, e.t0, e.t1);
                 switch (lengthVerdict(len, extent, tol)) {
                     .same => try self.add(.edge_too_short, .of(.edge, i), len, shortest(tol)),
                     .at_tolerance => |c| try self.add(.at_tolerance, .of(.edge, i), c.measured, c.limit),

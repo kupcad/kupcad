@@ -227,6 +227,17 @@ const MZ_LENS_THIN: f64 = 1.9e-5;
 const MZ_LENS_WIDE: f64 = 2.5e-5;
 const MZ_TIP_GAP: f64 = 2.5e-5;
 const MZ_ANGLES = [_]f64{ 1.3, 3.1, 3.2, 4, 1.5 * std.math.pi, -4 };
+/// The tests of a whole circle's seam (the review of find mz): a disc of each radius, its
+/// centre `MG_CENTRE` from the axis, its halves meeting `WHOLE_SEAMS` along the circle from
+/// its point farthest from the axis, where the turn splits it, or `WHOLE_SEAM_ANGLES` round,
+/// so two of its pieces are as short as that; turned by each of `WHOLE_TURNS`, in every
+/// `MG_FRAME_STEP`th of `OFF_AXIS_FRAMES`. And a hole of radius `WHOLE_SMALL_HOLE`, 1.2 zones
+/// across, each half of it under the shortest edge and its whole turn over it.
+const WHOLE_RADII = [_]f64{ 1.3e-5, 1.5e-5, 0.3, 1 };
+const WHOLE_SEAMS = [_]f64{ 0, 4e-6, 1.1e-5, 1.5e-5, 2.1e-5 };
+const WHOLE_SEAM_ANGLES = [_]f64{ 0.3, 0.25 * std.math.pi, 0.5 * std.math.pi - 0.1, 2.5 };
+const WHOLE_TURNS = [_]f64{ 1.3, 3.1, std.math.pi, 3.2, 4, -4, 2 * std.math.pi };
+const WHOLE_SMALL_HOLE: f64 = 6e-6;
 
 /// How far into a face from its first edge the probe point sits, and how far off the face
 /// the two probes are placed (the first small against any curvature).
@@ -2492,5 +2503,65 @@ test "sew: two uses of an edge that say different things of it are refused, a bu
         const faces = [2]sew.FaceSpec{ .{ .surface = plane, .loops = &.{.{ .edges = &low }} }, .{ .surface = plane, .loops = &.{.{ .edges = &high }} } };
         const sewn = sew.sew(&b.body, &faces, .sheet);
         if (differ) try testing.expectError(error.UsesDisagree, sewn) else _ = try sewn;
+    }
+}
+
+/// The circle of radius `r` about `c` in halves from its point `at` round, counter-clockwise
+/// or, a hole, clockwise.
+fn circleHalves(c: vec.Vec2, r: f64, at: f64, ccw: bool) [2]primitives.OutlineEdge {
+    const a = vec.Vec2{ c[0] + r * @cos(at), c[1] + r * @sin(at) };
+    const b = vec.Vec2{ c[0] - r * @cos(at), c[1] - r * @sin(at) };
+    const round: primitives.OutlineArc = .{ .c = c, .r = r, .ccw = ccw };
+    return .{ .{ .a = a, .b = b, .arc = round }, .{ .a = b, .b = a, .arc = round } };
+}
+
+/// The disc of radius `r` about (`MG_CENTRE`, 0), its halves meeting `at` round from its
+/// point farthest from the y axis: a sheet's circle is split at its +x point, so it is made
+/// about the origin and turned in its plane there.
+fn discSplitAt(r: f64, at: f64, diag: *Diagnostics) !Body {
+    const transform = @import("transform.zig");
+    const mat = @import("../math/mat.zig");
+    var made = try primitives.outlines(talloc.allocator(), tol, &.{&circleHalves(.{ 0, 0 }, r, 0, true)}, diag);
+    defer made.deinit();
+    return transform.transform(talloc.allocator(), &made, &mat.Affine.translate(.{ MG_CENTRE, 0, 0 }).compose(&mat.Affine.rotate(vec.Z3, at)), .{}, diag);
+}
+
+test "revolve: a disc is made at every turn, whatever its radius, wherever its circle is split (the review of find mz: refused edge_too_short but turned fully, two of its pieces shorter than the shortest edge)" {
+    talloc.begin();
+    defer talloc.end();
+    // No real vertex lies on a cap's circle. Its run closes on itself, which was no run, so
+    // each piece between two seams was measured alone
+    for (WHOLE_RADII) |r| for (0..WHOLE_SEAMS.len + WHOLE_SEAM_ANGLES.len) |i| {
+        const at = if (i < WHOLE_SEAMS.len) WHOLE_SEAMS[i] / r else WHOLE_SEAM_ANGLES[i - WHOLE_SEAMS.len];
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("radius {e}, split at {e}: {f}\n", .{ r, at, diag });
+        var profile = try discSplitAt(r, at, &diag);
+        defer profile.deinit();
+        for (WHOLE_TURNS) |angle| {
+            var k: usize = 0;
+            while (k < OFF_AXIS_FRAMES) : (k += MG_FRAME_STEP) {
+                errdefer std.debug.print("angle {d}, frame {d}\n", .{ angle, k });
+                var solid = try revolvedInFrame(&profile, k, angle, &diag);
+                defer solid.deinit();
+                try test_helpers.expectValidAt(&solid, .global);
+            }
+        }
+    };
+}
+
+test "outlines: a hole 1.2 zones across is refused too short an edge, by the length of its circle's halves (its whole turn is long enough)" {
+    const Code = @import("../diagnostics.zig").Code;
+    for ([_]f64{ 0, 0.4 }) |at| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        const rim = circleHalves(.{ 0, 0 }, 1, 0, true);
+        const hole = circleHalves(.{ 0.2, 0.1 }, WHOLE_SMALL_HOLE, at, false);
+        if (primitives.outlines(testing.allocator, tol, &.{ &rim, &hole }, &diag)) |made| {
+            var body = made;
+            body.deinit();
+            return error.TestMadeSmallHole;
+        } else |e| try testing.expectEqual(error.Degenerate, e);
+        try testing.expectEqual(Code.edge_too_short, diag.first().?.code);
     }
 }

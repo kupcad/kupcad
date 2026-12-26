@@ -2009,7 +2009,11 @@ seam `arcSpecs` splits an arc at, D7, the point a whole circle's halves meet at,
 the overlay kept on a run back where it started) is no feature: the length rule measures
 an arc as the run of edges across such vertices between two real ones, over the sweep
 between those vertices' own places on the circle, not the parameters the build took from
-the seam for an end within the zone of it; the vertices kept apart ask none
+the seam for an end within the zone of it; a run that closes on itself, a whole circle no
+real vertex lies on, is an answer of its own (`Smooth.Run`), measured by half its turn, what
+each of its halves is long, whatever pieces it is in (each measured alone, a disc turned
+1.1e-5 rad in its plane, its seam that far from its torus's, was refused `edge_too_short`
+at every part turn); the vertices kept apart ask none
 (`topology/smooth.zig`); and the seam's point is no point another is welded onto or refused
 against (`Interner.seam`, `Builder.seamVertex`). The seam stays where D7 puts it. By each
 edge's own length, a disc united with a triangle whose tip lay 1.01e-5 above the seam, the

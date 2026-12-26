@@ -718,16 +718,18 @@ fn crossings(allocator: std.mem.Allocator, body: *const Body, smooth: *const Smo
             const own = body.edge(index);
             if (own.flags.degenerate) continue;
             any = true;
-            // A whole circle bounding `f`, its pieces all joined at smooth vertices, is one
-            // closed curve with no real end, asked once, from its least piece
-            if (try wholeCircleOn(body, smooth, f, @backingInt(index))) |whole| {
-                if (whole.least != @backingInt(index)) continue;
-                if (try closedCrossings(allocator, body, own, whole.gap, plane, tol, marks, diag)) continue;
-                every_in = false;
-                continue;
-            }
-            // The run this edge is a piece of, asked once, from its first edge
-            const span: Smooth.Span = runOn(body, smooth, f, @backingInt(index)) orelse .{ .from = own.t0, .to = own.t1, .start = own.start, .end = own.end };
+            const span: Smooth.Span = if (runOn(body, smooth, f, @backingInt(index))) |run| switch (run) {
+                // The run this edge is a piece of, asked once, from its first edge
+                .open => |span| span,
+                // A whole circle is one closed curve with no real end, asked once, from its
+                // least piece
+                .whole => |whole| {
+                    if (whole.first != @backingInt(index)) continue;
+                    if (try closedCrossings(allocator, body, own.curve, whole, plane, tol, marks, diag)) continue;
+                    every_in = false;
+                    continue;
+                },
+            } else .{ .from = own.t0, .to = own.t1, .start = own.start, .end = own.end };
             if (span.start != own.start) continue;
             const edge: types.Edge = run: {
                 var whole = own.*;
@@ -795,56 +797,32 @@ fn crossings(allocator: std.mem.Allocator, body: *const Body, smooth: *const Smo
 /// seam edge between its halves) turns there onto the split: that vertex is a corner of
 /// each half, and each half's arc its own. No producer makes such a face since a
 /// revolution's planes are whole across its splits (finds kk and kx).
-fn runOn(body: *const Body, smooth: *const Smooth, f: types.FaceIndex, i: u32) ?Smooth.Span {
-    const span = smooth.run(body, i) orelse return null;
-    var e = i;
-    while (body.edges.items[e].start != span.start) e = smooth.arrivingAt(body.edges.items[e].start);
+fn runOn(body: *const Body, smooth: *const Smooth, f: types.FaceIndex, i: u32) ?Smooth.Run {
+    const run = smooth.run(body, i) orelse return null;
+    const first = smooth.firstOf(body, i);
+    var e = first;
     while (true) {
         const edge = body.edges.items[e];
         if (!edgeBounds(body, &edge, f)) return null;
-        if (edge.end == span.end) return span;
         e = smooth.leavingAt(edge.end);
+        if (e == Smooth.NONE or e == first) return run;
     }
 }
 
-/// A whole circle bounding face `f` (`wholeCircleOn`): its least piece, and the largest gap
-/// of its smooth vertices, the reach it lies in a plane by.
-const WholeCircle = struct { least: u32, gap: f64 };
-
-/// The whole circle edge `i` is a piece of, its pieces joined at smooth vertices around it
-/// (`Smooth.run` null for a run that closes), where every piece bounds face `f`; else null.
-fn wholeCircleOn(body: *const Body, smooth: *const Smooth, f: types.FaceIndex, i: u32) Error!?WholeCircle {
-    const first = body.edges.items[i];
-    if (first.curve.kind != .circle or !smooth.at(first.start) or smooth.run(body, i) != null) return null;
-    var whole: WholeCircle = .{ .least = i, .gap = 0 };
-    var e = i;
-    while (true) {
-        const edge = body.edges.items[e];
-        if (!edgeBounds(body, &edge, f)) return null;
-        whole.least = @min(whole.least, e);
-        whole.gap = @max(whole.gap, body.vertex(edge.start).gap);
-        e = smooth.leavingAt(edge.end);
-        if (e == i) return whole;
-        if (e == Smooth.NONE) return null;
-    }
-}
-
-/// Appends to `marks` where the whole circle `piece` is a piece of (`wholeCircleOn`, its
-/// smooth vertices reaching `gap`) meets `plane`: true when it lies in the plane within its
-/// reach (`curve_surface.liesIn`, at the reach to rounding refused, D27), else its exact
-/// crossings around the turn from the piece's start, none of them a vertex. Read piece by
+/// Appends to `marks` where the whole circle `whole` of record `ref` meets `plane`: true
+/// when it lies in the plane within its reach (its smooth vertices' largest gap,
+/// `curve_surface.liesIn`, at the reach to rounding refused, D27), else its exact crossings
+/// around the turn from its least piece's start, none of them a vertex. Read piece by
 /// piece, a seam the intersection tolerance from the plane to rounding was refused onto it
 /// in the frame that put it there alone (the review of find kk).
-fn closedCrossings(allocator: std.mem.Allocator, body: *const Body, piece: *const types.Edge, gap: f64, plane: Plane, tol: Tolerance, marks: *std.ArrayList(Mark), diag: *Diagnostics) Error!bool {
-    const curve = body.geometry.curve(piece.curve);
-    const t0 = piece.t0;
-    const t1 = t0 + geometry.TWO_PI;
-    switch (try curve_surface.liesIn(curve, t0, t1, plane, incidence.reach(tol, gap), diag)) {
+fn closedCrossings(allocator: std.mem.Allocator, body: *const Body, ref: geometry.CurveRef, whole: Smooth.Whole, plane: Plane, tol: Tolerance, marks: *std.ArrayList(Mark), diag: *Diagnostics) Error!bool {
+    const curve = body.geometry.curve(ref);
+    switch (try curve_surface.liesIn(curve, whole.from, whole.to, plane, incidence.reach(tol, whole.gap), diag)) {
         .same => return true,
         .apart => {},
         .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "a whole circle whose farthest point from a face's plane is the reach from it to within rounding: lying in it or crossing it, either could be computed", .measured = c.measured, .threshold = c.limit }),
     }
-    const crossed = try curve_surface.curvePlane(curve, t0, t1, plane, 0, .{ false, false }, diag);
+    const crossed = try curve_surface.curvePlane(curve, whole.from, whole.to, plane, 0, .{ false, false }, diag);
     for (crossed.params()) |t| try marks.append(allocator, .{ .p = curve.eval(t), .gap = 0 });
     return false;
 }
