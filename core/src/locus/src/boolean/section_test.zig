@@ -1845,7 +1845,7 @@ test "slice: a torus whose inner circle's radius is under the zone is cut in its
                 var cut = section.slice(talloc.allocator(), &moved, z, .{}, &d2) catch |e| {
                     try testing.expect(m != 0);
                     try testing.expectEqual(error.Degenerate, e);
-                    try testing.expectEqual(diagnostics.Code.edge_too_short, d2.first().?.code);
+                    try testing.expectEqual(diagnostics.Code.below_feature_size, d2.first().?.code);
                     continue;
                 };
                 cut.deinit();
@@ -3952,6 +3952,70 @@ test "slice: a ring touched at its rim by another, the rim half on the plane and
             try maFrames(&solid, stand, corner[1] - under * tol.zone, want, 40 * tol.zone * corner[0]);
         };
     };
+}
+
+/// The strips a plane cuts from a turned solid (`narrowProfile`): how wide, in zones, how much of a
+/// turn, how far they lean, in zones over their radius, and how steep their two sides stand; the
+/// profile is `NARROW_AT` from the axis.
+const NARROW_WIDE = [_]f64{ 0.6, 0.98, 0.99, 1.01, 1.5, 1.99, 2.5 };
+const NARROW_TURNS = [_]f64{ 0.02, 1.37, 2 * PI };
+const NARROW_LEANS = [_]f64{ 0, 0.1, 0.2 };
+const NARROW_AT: f64 = 2;
+const NARROW_SLOPE: f64 = 10;
+
+/// The profile of a ridge narrowing to its top, or of a groove to its floor, both at height 1.
+fn narrowProfile(groove: bool) [7]Vec2 {
+    const w = 1 / NARROW_SLOPE;
+    if (groove) return .{ .{ 1, 0 }, .{ 3, 0 }, .{ 3, 2 }, .{ NARROW_AT + w, 2 }, .{ NARROW_AT, 1 }, .{ NARROW_AT - w, 2 }, .{ 1, 2 } };
+    return .{ .{ 1, -1 }, .{ 3, -1 }, .{ 3, 0 }, .{ NARROW_AT + w, 0 }, .{ NARROW_AT, 1 }, .{ NARROW_AT - w, 0 }, .{ 1, 0 } };
+}
+
+test "slice: a ridge or a groove no wider than two zones at the plane is cut or refused below the feature size, never by a rule of the sheet's, in every frame (the review of 2026-12-26)" {
+    // Its two arcs' ends stand on one ray from the axis: the edge between them was an arc of no
+    // length, refused `edge_range_reversed` as a fault of the sheet, or `edge_too_short` or `sliver_face`
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var refused: usize = 0;
+    for ([_]bool{ false, true }) |groove| for (NARROW_TURNS) |turn| {
+        const profile = narrowProfile(groove);
+        var outline: [profile.len]primitives.OutlineEdge = undefined;
+        for (&outline, profile, 0..) |*e, p, i| e.* = .{ .a = p, .b = profile[(i + 1) % profile.len] };
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+        defer sheet.deinit();
+        var solid = try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, turn, .{}, &diag);
+        defer solid.deinit();
+        for (NARROW_WIDE) |wide| for (NARROW_LEANS) |lean| for (0..16) |k| {
+            // How a leaning groove's two arcs are cut, past the zone apart, is the overlay's (finds lt, lv)
+            if (groove and lean > 0 and wide > 1) continue;
+            errdefer std.debug.print("groove {}, turned {d}, {d} zones wide, leaning {d}, frame {d}\n", .{ groove, turn, wide, lean, k });
+            const deep = wide / 2 * NARROW_SLOPE * tol.zone;
+            const under = k % 4 >= 2;
+            const spin = Affine.rotate(vec.Y3, @as(f64, @floatFromInt(k)) * 0.61);
+            var place = placement(k % 4, k % 2 == 1, LK_MOVES[k / 8]).compose(&Affine.rotate(vec.X3, PI / 2.0 + lean * tol.zone / NARROW_AT)).compose(&spin);
+            if (under) place = Affine.mirror(vec.Z3).compose(&place);
+            const height = if (groove) 1 + deep else 1 - deep;
+            var moved = try turned(&solid, place);
+            defer moved.deinit();
+            const got = try tiltOutcome(&moved, if (under) -height else height);
+            errdefer std.debug.print("ended {any}\n", .{got});
+            if (got.code) |code| {
+                refused += 1;
+                // One zone wide or two to rounding, somewhere along it, it may be either (D27)
+                if (code != .at_tolerance or @min(@abs(wide - 1), @abs(wide - 2)) > lean) try testing.expectEqual(diagnostics.Code.below_feature_size, code);
+                try testing.expect(wide <= 2);
+                continue;
+            }
+            const strip = turn * NARROW_AT * wide * tol.zone;
+            const want = if (groove) turn * (9 - 1) / 2 - strip else strip;
+            // Its two sides may be welded: no strip. Leaning, it is wider on one side of the axis
+            const leant = turn * NARROW_AT * 2 * lean / NARROW_SLOPE * tol.zone;
+            const slack = leant + 1e-9 + strip * @as(f64, if (wide > 2) 1e-3 else 1);
+            try testing.expectApproxEqAbs(want, got.area, slack);
+        };
+    };
+    try testing.expect(refused > 0);
 }
 
 const LrRing = struct {

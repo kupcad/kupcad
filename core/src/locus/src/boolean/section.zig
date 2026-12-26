@@ -143,7 +143,8 @@ pub fn slice(allocator: std.mem.Allocator, body: *const Body, height: f64, optio
     const keep = try allocator.alloc(bool, o.faces.items.len);
     defer allocator.free(keep);
     for (keep, 0..) |*k, f| k.* = o.windingOf(@intCast(f), 0) > 0;
-    var sheet = try sketch_boolean.build(allocator, tol, &o, keep, diag);
+    const at = diag.findings.items.len;
+    var sheet = sketch_boolean.build(allocator, tol, &o, keep, diag) catch |err| return tooNarrow(tol, diag, at, err);
     errdefer sheet.deinit();
     try trace.phase(allocator, &options, &sheet, "slice", "section");
     return sheet;
@@ -1922,6 +1923,25 @@ fn closedOutline(allocator: std.mem.Allocator, o: *const Overlay, diag: *Diagnos
     }
     if (std.mem.allEqual(i32, balance, 0)) return;
     return diag.fail(error.IntersectionFailed, .{ .code = .loop_not_closed, .label = "the section's outline, left open," });
+}
+
+/// `err`, the outline's sheet refused with the findings from `at` on: for a size, the section's own
+/// refusal. A strip of it no wider than two zones has no edge at its end, or is no face, by the
+/// sheet's rules, whose entities are none the caller has: it is the solid's features there that are
+/// too near.
+fn tooNarrow(tol: Tolerance, diag: *Diagnostics, at: usize, err: Error) Error {
+    if (err != error.Degenerate) return err;
+    for (diag.findings.items[at..]) |*f| {
+        if (f.severity != .failure) continue;
+        // How wide the strip is: a sliver's area over half its perimeter, its limit over the zone
+        const width = switch (f.code) {
+            .edge_too_short, .vertices_too_close => f.measured,
+            .sliver_face => if (f.threshold > 0) f.measured / f.threshold * tol.zone else 0,
+            else => continue,
+        };
+        f.* = .{ .code = .below_feature_size, .label = "the sides or the ends of a strip of the section, seen from over the plane,", .measured = width, .threshold = check.shortest(tol) };
+    }
+    return err;
 }
 
 fn flat(p: Vec3) Vec2 {

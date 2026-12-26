@@ -1770,7 +1770,9 @@ face's axis tilted from the plane or its normal by the zone over the face to rou
 vertices and its arcs' turns (`steepEnough`, find ea and the audit of curved edges), and a
 cylinder lying in the plane within the zone over its length and crossing it past its crown at
 one end only, its two lines with a start and no end each (`unbalanced`; the audit of 2026-12-06,
-C2), both `below_feature_size`; a trace that is an ellipse, which has no sketch edge, naming
+C2), both `below_feature_size`; so is a strip of the section no wider than two zones where the
+sheet cannot hold it, an edge across it too short or itself a sliver (`tooNarrow`): the sheet's
+own rules name edges and faces the caller has not; a trace that is an ellipse, which has no sketch edge, naming
 the face. A trace is asked for only of a patch that crosses the plane, so a cone touching it
 across its axis is none to refuse. The traces come in closed form from
 `surface_surface.planeSurface` (a cylinder in a

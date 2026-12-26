@@ -460,7 +460,7 @@ const SKETCH_SCENES = [_]Scene{
     .{ .name = "a ball's slice", .limit = tol.zone, .size = DISC_CENTRE[0] + DISC_RADIUS, .far = false, .run = ballSliced, .pair = false, .under = "empty", .past = "made" },
     .{ .name = "a ring's slice", .limit = tol.zone, .size = DISC_CENTRE[0] + DISC_RADIUS, .far = false, .run = ringSliced, .pair = false, .under = "empty", .past = "made" },
     .{ .name = "a tip over a far circle's crest", .limit = tol.zone, .size = 2 * CREST_RADIUS, .far = false, .run = tipOverCrest, .space = false, .under = "made", .past = "below_feature_size" },
-    .{ .name = "a wedge's slice", .limit = tol.zone, .size = 1.5, .run = wedgeSliced, .pair = false, .under = "empty", .past = "edge_too_short" },
+    .{ .name = "a wedge's slice", .limit = tol.zone, .size = 1.5, .run = wedgeSliced, .pair = false, .under = "empty", .past = "below_feature_size" },
 };
 
 fn everyFrame(scenes: []const Scene) !void {

@@ -16,6 +16,7 @@ const diagnostics = @import("../diagnostics.zig");
 const types = @import("../topology/types.zig");
 const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
+const check = @import("../topology/check.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const sew = @import("../construct/sew.zig");
 const primitives = @import("../construct/primitives.zig");
@@ -683,6 +684,9 @@ fn arcSpecs(b: *Builder, pts: *const Points, piece: Piece, start: types.VertexIn
     // two halves, as `wholeCircle` makes them
     if (piece.a == piece.b and from <= slack) return twoHalves(arc, ref, start, try b.vertex(.{ arc.c[0] - arc.r, arc.c[1], 0 }), out);
     if (to <= geometry.TWO_PI + slack) {
+        // Two vertices past the zone apart along the circle's radius, at one angle of it: ends of
+        // two arcs a strip no wider than two zones apart. It has no length to be an edge by
+        if (@min(to, geometry.TWO_PI) <= from) return b.diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "an arc of the sheet, its two ends at one angle of its circle,", .measured = vec.distance2(pts.at(piece.a), pts.at(piece.b)), .threshold = check.shortest(b.body.tol) });
         out[0] = .{ .start = start, .end = end, .curve = ref, .t0 = from, .t1 = @min(to, geometry.TWO_PI), .forward = arc.ccw };
         return 1;
     }
