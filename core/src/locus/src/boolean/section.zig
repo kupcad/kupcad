@@ -269,7 +269,11 @@ const Cut = struct {
 /// An edge walked along its two cuts (`Reading`) together: its stretches between
 /// neighbouring crossings of either, and whether each is over the plane by the shared cut
 /// and by the exact one. A closed strand is walked round from its first crossing to it again:
-/// its start is no place of the solid's, and the stretch it lies in is one.
+/// its start is no place of the solid's, and the stretch it lies in is one. That alone keeps a
+/// crossing from being moved past the start: a circle is over the plane in one bump, crossed twice
+/// or not at all, by the same two roots in both cuts where both its turns are past the zone, and
+/// by none in the shared one where a turn is not. So a stretch the two differ on is the whole bump
+/// or all the rest of the circle, and its crossings go together or stay (`Section.exactCut`).
 const Walk = struct {
     from: Place,
     /// Where the walk ends.
@@ -646,7 +650,8 @@ const Section = struct {
         var sides = try self.boundarySides();
         const surface = body.geometry.surface(body.face(f).surface);
         // The size of the patch's largest face in its surface's own frame, the same however the
-        // body is turned (`surface_surface.ownExtent`), else its box's in the world's axes
+        // body is turned (`surface_surface.ownExtent`), else its box's in the world's axes. Not
+        // the same wherever its seams are, which say how large its faces are (find ms)
         var extent: f64 = 0;
         for (self.faces.items) |g| extent = @max(extent, surface_surface.ownExtent(surface, body.face(g).uv_box) orelse vec.distance(box.min, box.max));
         const region: surface_surface.Region = .{ .near = vec.scale(vec.add(box.min, box.max), 0.5), .extent = extent, .scale = self.scale, .round = self.roundOf(surface) };
@@ -891,8 +896,8 @@ const Section = struct {
     /// The side of the plane a point `height` over it lies on, its height rounded at
     /// `scale`: on it within the zone, D27's band about the zone refused (`at_tolerance`,
     /// naming `entity` with `label`), else below or above: a vertex's (`sideOf`), a
-    /// sphere's or a torus's highest or lowest point's (`crownSides`); a curve's turn is read by the same comparison, its band asked only where it decides
-    /// (`turnSide`).
+    /// sphere's or a torus's highest or lowest point's (`crownSides`). A curve's turn is read by
+    /// the same comparison, its band asked only where it decides (`turnSide`).
     fn sideAt(self: *Section, height: f64, scale: f64, entity: diagnostics.EntityRef, label: []const u8) Error!Side {
         return switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(height), self.tol.zone, scale)})) {
             .same => .on,
@@ -1603,10 +1608,6 @@ const Section = struct {
             if (x.dropped) continue;
             settled.items[settled.count] = x;
             settled.count += 1;
-        }
-        // Moved past a closed strand's start, its last crossing is its first, or its first its last
-        for (settled.items[0..settled.count]) |*x| {
-            if (strand.ends == null and x.t >= strand.t[1]) x.t -= TWO_PI;
         }
         std.mem.sort(Crossing, settled.items[0..settled.count], {}, Crossing.before);
         self.exact_cuts[i] = settled;
