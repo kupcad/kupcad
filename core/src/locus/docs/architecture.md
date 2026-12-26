@@ -1691,6 +1691,8 @@ flowchart LR
   it but for whole turns, which each stretch being in the face or out of it settles
   (`circleChain`). A run of the face's edges in the plane that it rises from is itself its
   piece (`runs`: a plate's bottom with three edges in the plane at its low end, find hp).
+  On a torus it is a piece of the circle it is on alone (`risenOn`): the other, crossed by no
+  edge, is still whole or none (the review of 2026-12-26).
   Before, a mark went to the trace nearest it, a gap between two marks was kept by a point of
   it inside the face, and an edge in the plane by the face's slope: three metric tests, each
   able to contradict the crossings (finds cc, ed, ff, hm, hv, lk).

@@ -3914,6 +3914,46 @@ test "slice: a ring with a hole a hair wide, whole and in part, leaning within t
     };
 }
 
+/// The rings squared off inside, a corner of their profile only touched by a wedge outside it: the
+/// ring's radii, the corner's angle round the tube, where on the tube's top its arc is cut, how
+/// far they lean, in zones over the corner's rim, and how far under it the plane is, in zones.
+const PINCH_RINGS = [_]Vec2{ .{ 3, 1 }, .{ 7, 3 } };
+const PINCH_CORNER: f64 = PI / 6.0;
+const PINCH_SEAMS = [_]f64{ 0.7, 1.3, PI / 2.0 };
+const PINCH_LEANS = [_]f64{ 0, 0.2, 0.33 };
+const PINCH_UNDER = [_]f64{ -0.7, 0.3, 0.9 };
+
+test "slice: a ring touched at its rim by another, the rim half on the plane and half over it, keeps its hole, wherever its seams are, in every frame (the review of 2026-12-26)" {
+    // The rim's seams end at corners, for four of its edges meet there: the half in the plane was taken
+    // as the ring's run there, and its other circle, with no mark, for no circle: 46.95 for 32.65
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (PINCH_RINGS) |radii| for (PINCH_SEAMS) |seam| {
+        const major, const minor = radii;
+        const corner = Vec2{ major + minor * @cos(PINCH_CORNER), minor * @sin(PINCH_CORNER) };
+        const cut = Vec2{ major + minor * @cos(seam), minor * @sin(seam) };
+        const low = Vec2{ major, -minor };
+        const arc: primitives.OutlineArc = .{ .c = .{ major, 0 }, .r = minor, .ccw = true };
+        const ring = [_]primitives.OutlineEdge{ .{ .a = corner, .b = cut, .arc = arc }, .{ .a = cut, .b = low, .arc = arc }, .{ .a = low, .b = corner } };
+        const wedge = [_]Vec2{ corner, vec.add2(corner, .{ minor, -minor }), vec.add2(corner, .{ minor, -minor / 2 }) };
+        const touching = [_]primitives.OutlineEdge{ .{ .a = wedge[0], .b = wedge[1] }, .{ .a = wedge[1], .b = wedge[2] }, .{ .a = wedge[2], .b = wedge[0] } };
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &.{ &ring, &touching }, &diag);
+        defer sheet.deinit();
+        var solid = try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, 2 * PI, .{}, &diag);
+        defer solid.deinit();
+        const inner = 2 * major - corner[0];
+        const want = PI * (corner[0] - inner) * (corner[0] + inner);
+        for (PINCH_LEANS) |zones| for (PINCH_UNDER) |under| for (0..8) |way| {
+            errdefer std.debug.print("radii {any}, seam {d}, leaning {d} zones, {d} under, way {d}\n", .{ radii, seam, zones, under, way });
+            const spin = Affine.rotate(vec.Y3, @as(f64, @floatFromInt(way)) * PI / 4.0);
+            const stand = Affine.rotate(vec.X3, PI / 2.0 + zones * tol.zone / corner[0]).compose(&spin);
+            try maFrames(&solid, stand, corner[1] - under * tol.zone, want, 40 * tol.zone * corner[0]);
+        };
+    };
+}
+
 const LrRing = struct {
     major: f64,
     minor: f64,

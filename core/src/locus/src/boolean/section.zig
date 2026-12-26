@@ -1118,7 +1118,7 @@ const Section = struct {
                 const circles = trace_of.slice();
                 for (circles, 0..) |curve, k| {
                     self.takeRound(axis, k);
-                    if (self.traced.items.len == 0 and whole[k] and self.risen.items.len == 0) return self.exactly(f, trace_of, axis, whole);
+                    if (self.traced.items.len == 0 and whole[k] and !try self.risenOn(axis, k)) return self.exactly(f, trace_of, axis, whole);
                     rounds[k] = self.sharedRound(curve.circle, axis) orelse return self.exactly(f, trace_of, axis, whole);
                     rounds[k].aside = trace_of.aside[k];
                     if (try self.strays(.{ .round = .{ .along = rounds[k], .axis = axis, .k = k, .whole = whole[k] } })) return self.exactly(f, trace_of, axis, whole);
@@ -1291,6 +1291,19 @@ const Section = struct {
         for (self.marks.items) |mark| {
             if (!mark.taken and axis.holds(k, mark.at)) self.traced.appendAssumeCapacity(mark);
         }
+    }
+
+    /// Whether an edge the patch's runs in the plane take (`runs`) is of circle `k` of its trace
+    /// about `axis`: the circle bounds the patch there, and with no mark is not whole in it.
+    /// Asked of the patch, not of the circle, a ring whose rim was half in the plane and half
+    /// over it, a corner of it touched by another ring, lost its other circle: its hole was
+    /// filled, or nothing was left (the review of 2026-12-26).
+    fn risenOn(self: *Section, axis: Axis, k: usize) Error!bool {
+        for (self.risen.items) |i| {
+            const s = try self.strandOf(self.bounds.items[i].strand);
+            if (axis.holds(k, s.curve.eval((s.t[0] + s.t[1]) / 2))) return true;
+        }
+        return false;
     }
 
     /// How far `p` lies from the plane's normal through `c`.
