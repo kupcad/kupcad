@@ -61,6 +61,11 @@ const WAIST_MAJOR: f64 = 1.01;
 const GRAZE_SIZES = [_]f64{ 0.1, 1, 30 };
 /// How far off the surface a ray grazes it, outward, in zones.
 const GRAZE_ZONES = [_]f64{ -5, -2, -1.02, -0.9, -0.5, -0.1, 0, 0.1, 0.5, 0.9, 1.02, 2, 5 };
+/// The points asked along each grazing ray, and how far from the boundary, in zones: two places
+/// a ray stays within the zone of the boundary halfway between are one, and between a quarter
+/// and halfway it may be a little farther.
+const GRAZE_STEPS: usize = 120;
+const GRAZE_CLEAR: f64 = 1.3;
 /// Points beside a lemon's pole, 4 to 12 zones outside it, whose rays graze it on the way: the
 /// disc's centre and radius, and the point from the axis, up it and round it.
 const GRAZED_FROM = [_]struct { major: f64, r: f64, rho: f64, y: f64, turn: f64 }{
@@ -897,4 +902,26 @@ test "containment: a point beside a needle lemon's pole whose ray grazes the lem
         try testing.expect(spindle.depth(p) < -4 * tol.zone);
         try testing.expectEqual(point_in_body.Place.outside, try spindle.solid.place(p));
     }
+}
+
+test "ray cast: along a ray grazing a curved face the crossings so far say in or out wherever the profile is clear of the zone (find mm's oracle: a ray touching a ring's waist from inside, or shallow under a cone's side, was out of the solid from the touch to its far side)" {
+    try forEachGraze(struct {
+        fn ask(kind: Grazed, s: f64, back: *const mat.Affine, o: Vec3, dir: Vec3, graze: f64, length: f64, hits: []const raycast.Hit) anyerror!void {
+            for (0..GRAZE_STEPS) |i| {
+                // Even steps along it, and ever nearer the graze from both sides
+                const share = @as(f64, @floatFromInt(i / 2)) / @as(f64, @floatFromInt(GRAZE_STEPS / 2));
+                const near = s * std.math.pow(f64, 10, 1.4 - 5 * share);
+                const t = if (i % 2 == 0) length * share else if (i % 4 == 1) graze - near else graze + near;
+                if (t < 0 or t > length) continue;
+                const off = kind.outside(s, back.point(vec.addScaled(o, dir, t)));
+                if (@abs(off) < GRAZE_CLEAR * tol.zone) continue;
+                var inside: i32 = 0;
+                for (hits) |hit| {
+                    if (hit.t < t) inside += hit.crossing;
+                }
+                errdefer std.debug.print("{d} past the graze, {d} outside\n", .{ t - graze, off });
+                try testing.expectEqual(@as(i32, @intFromBool(off < 0)), inside);
+            }
+        }
+    }.ask);
 }

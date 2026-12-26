@@ -3453,7 +3453,11 @@ reach, the intersection tolerance and the larger gap of their vertices
 edge at a shallow angle stay within it of each other from the edge to their true line,
 and which comes first there is not the body's to say, D28; a plate's top 0.8° off a box's,
 its edge the tolerance under it, lay under the box's top for 0.014, and a ray from the
-pocket below read the nearer, the fuzzer, 2026-11-19), and so are places the segment
+pocket below read the nearer, the fuzzer, 2026-11-19), the segment nowhere farther from that
+face between the two than the reach, or than the zone where both are on one surface
+(`raycast.strays`, at the critical points of the surface's equation: a segment leaves a curved
+face and meets it again, and by its two ends alone a touch of a ring's waist from inside the
+tube was one place with the way out 0.8 on; found with mm, 2026-12-26), and so are places the segment
 stays on the boundary between (the
 point halfway between them within the zone of it: at 13° to a face, a segment 3.3e-6 from
 the edge two regions touched at met that face 1.4e-5 along from the others, and the place

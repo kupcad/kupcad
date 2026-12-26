@@ -135,7 +135,8 @@ const Meeting = struct {
 
 /// Whether two meetings of the line `origin + t·dir` with `body`, `first` the nearer, are
 /// one place, not a crossing each: within the zone of each other along the line (an edge
-/// or a vertex), or `other`'s point on `first`'s face within their reach, the intersection
+/// or a vertex), or the line on `first`'s face from the one to the other within their reach,
+/// `other`'s point in that face and the line nowhere farther between (`strays`), the intersection
 /// tolerance and the larger gap of the two faces' vertices (`incidence.reach`, as a
 /// boolean holds an edge on a face). Two faces a boolean joined along an edge at a
 /// shallow angle stay within that of each other from the edge to their surfaces' true
@@ -152,7 +153,39 @@ pub fn onePlace(body: *const Body, origin: Vec3, dir: Vec3, first: Candidate, ot
     const uv = in_face.uvOf(body, first.face, p);
     const foot = body.geometry.surface(body.face(first.face).surface).eval(uv[0], uv[1]);
     if (vec.distance(foot, p) > reach) return false;
+    if (strays(body, first.face, origin, dir, first.t, other.t, if (oneSurface(body, first.face, other.face)) body.tol.zone else reach)) return false;
     return try in_face.meeting(body, first.face, foot, uv, diag) != .outside;
+}
+
+/// Whether the line `origin + t·dir` goes farther than `reach` from face `f`'s surface between
+/// `from` and `to`, near it at both: asked where it can be farthest, at the critical points of
+/// the surface's equation along the line, as a tangency is (`surfaceRoots`; a plane has none);
+/// halfway for a free-form surface (M5). A line leaves a curved face and comes back to it, and
+/// where it comes back is a point of the face as good as where it left: by the two ends alone
+/// a ray touching a ring's waist inside the tube, or running shallow and 1.7 zones deep under
+/// a cone's side, was one place with its way out of the same face, 0.8 on, and out of the
+/// solid from the touch on.
+fn strays(body: *const Body, f: types.FaceIndex, origin: Vec3, dir: Vec3, from: f64, to: f64, reach: f64) bool {
+    const surface = body.geometry.surface(body.face(f).surface);
+    const form = analytic(surface, origin, dir) orelse return offSurface(body, surface, vec.addScaled(origin, dir, (from + to) / 2)) > reach;
+    const crit = poly.criticalPoints(form.f, from - form.t_c, to - form.t_c);
+    for (crit.slice()) |s| {
+        if (offSurface(body, surface, vec.addScaled(origin, dir, form.t_c + s)) > reach) return true;
+    }
+    return false;
+}
+
+/// Whether two faces lie on one surface: the same face, or the pieces of one a seam or a cut
+/// parts. Between two meetings with it nothing but the zone holds the line on the boundary:
+/// the reach is for a second face lying off the first's surface by its gap.
+fn oneSurface(body: *const Body, f: types.FaceIndex, g: types.FaceIndex) bool {
+    return f == g or body.face(f).surface.eql(body.face(g).surface);
+}
+
+/// How far `p` is from `surface`.
+fn offSurface(body: *const Body, surface: surfaces.Surface, p: Vec3) f64 {
+    const uv = surface.project(p, body.tol.approx, in_face.NEWTON_STEPS);
+    return vec.distance(surface.eval(uv[0], uv[1]), p);
 }
 
 /// The crossings of the segment from `origin` to `end` with `body`'s boundary, nearest
@@ -548,9 +581,7 @@ fn surfaceRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfac
     const crit = poly.criticalPoints(form.f, s_lo, s_hi);
     for (crit.slice()) |s| {
         const t = form.t_c + s;
-        const p = vec.addScaled(origin, dir, t);
-        const uv = surface.project(p, body.tol.approx, in_face.NEWTON_STEPS);
-        if (vec.distance(surface.eval(uv[0], uv[1]), p) > body.tol.zone) continue;
+        if (offSurface(body, surface, vec.addScaled(origin, dir, t)) > body.tol.zone) continue;
         var near = false;
         for (out.items) |*known| {
             near = near or @abs(known.t - t) <= body.tol.zone;
