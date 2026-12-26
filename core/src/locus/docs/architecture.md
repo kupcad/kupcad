@@ -2015,7 +2015,9 @@ each of its halves is long, whatever pieces it is in (each measured alone, a dis
 1.1e-5 rad in its plane, its seam that far from its torus's, was refused `edge_too_short`
 at every part turn); the vertices kept apart ask none
 (`topology/smooth.zig`); and the seam's point is no point another is welded onto or refused
-against (`Interner.seam`, `Builder.seamVertex`). The seam stays where D7 puts it. By each
+against (`Interner.seam`, `Builder.seamVertex`), in the sheet and in the solid swept from it
+alike, nor the line it is extruded along or the circle it is turned along (`sweptVertex`,
+`Builder.seamLines`, `Place.latitude`). The seam stays where D7 puts it. By each
 edge's own length, a disc united with a triangle whose tip lay 1.01e-5 above the seam, the
 build's edge from the tip to the seam was refused `edge_too_short` in place, mirrored in y
 and far out, and made mirrored in x and turned, where the seam lay by the circle's other

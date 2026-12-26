@@ -165,6 +165,19 @@ pub const Builder = struct {
         self.decided_lines = table;
     }
 
+    /// The lines of `pieces`, edges that decide nothing (a seam's upright), each its own
+    /// record, after `decideLines`: none asked against another, nor any against it, as a
+    /// seam's point is (`seamVertex`).
+    pub fn seamLines(self: *Builder, pieces: []const intern_set.Piece) Error!void {
+        const table = &self.decided_lines.?;
+        for (pieces) |piece| {
+            const entry = try table.getOrPut(self.allocator, endsKey(piece[0], piece[1]));
+            if (entry.found_existing) continue;
+            errdefer table.removeByPtr(entry.key_ptr);
+            self.interner.lineSet(self.body.allocator, &self.body.geometry, &.{piece}, entry.value_ptr[0..1]) catch |e| return self.fail(e);
+        }
+    }
+
     /// Every plane the construction will ask for with its corners (`facingPlane`), decided
     /// as one set (`Interner.planeSet`), as `decideLines`. A plane asked with no corners
     /// (one of exact geometry) is asked one at a time still. Once.

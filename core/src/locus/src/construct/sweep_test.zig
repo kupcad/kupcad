@@ -230,14 +230,26 @@ const MZ_ANGLES = [_]f64{ 1.3, 3.1, 3.2, 4, 1.5 * std.math.pi, -4 };
 /// The tests of a whole circle's seam (the review of find mz): a disc of each radius, its
 /// centre `MG_CENTRE` from the axis, its halves meeting `WHOLE_SEAMS` along the circle from
 /// its point farthest from the axis, where the turn splits it, or `WHOLE_SEAM_ANGLES` round,
-/// so two of its pieces are as short as that; turned by each of `WHOLE_TURNS`, in every
+/// so two of its pieces are as short as that (none the parametric tolerance from the split to
+/// rounding, which the UV box's rule refuses, whatever the vertex: 1e-5 on a radius of 1);
+/// turned by each of `WHOLE_TURNS`, in every
 /// `MG_FRAME_STEP`th of `OFF_AXIS_FRAMES`. And a hole of radius `WHOLE_SMALL_HOLE`, 1.2 zones
 /// across, each half of it under the shortest edge and its whole turn over it.
-const WHOLE_RADII = [_]f64{ 1.3e-5, 1.5e-5, 0.3, 1 };
-const WHOLE_SEAMS = [_]f64{ 0, 4e-6, 1.1e-5, 1.5e-5, 2.1e-5 };
+const WHOLE_RADII = [_]f64{ 1.02e-5, 1.1e-5, 1.3e-5, 1.5e-5, 0.3, 0.9 };
+const WHOLE_SEAMS = [_]f64{ 0, 4e-6, 1e-5, 1.1e-5, 1.5e-5, 2.1e-5 };
 const WHOLE_SEAM_ANGLES = [_]f64{ 0.3, 0.25 * std.math.pi, 0.5 * std.math.pi - 0.1, 2.5 };
 const WHOLE_TURNS = [_]f64{ 1.3, 3.1, std.math.pi, 3.2, 4, -4, 2 * std.math.pi };
 const WHOLE_SMALL_HOLE: f64 = 6e-6;
+/// The test of a seam's point: a segment of a disc of radius `r`, its corner `delta` along
+/// the arc from the seam at `place`, within the zone of it or the zone from it to rounding
+/// (a hair past, where the sheet's build still splits the arc there).
+const SEAM_POINT_CASES = [_]struct { place: MgPlace, r: f64, delta: f64 }{
+    .{ .place = .split_farthest, .r = 0.3, .delta = 5e-6 },
+    .{ .place = .split_farthest, .r = 0.3, .delta = 1e-5 },
+    .{ .place = .split_farthest, .r = 0.9, .delta = 1e-5 + 1e-14 },
+    .{ .place = .built_farthest, .r = 0.9, .delta = 1e-5 + 1e-14 },
+    .{ .place = .built_nearest, .r = 0.9, .delta = 1e-5 + 1e-14 },
+};
 
 /// How far into a face from its first edge the probe point sits, and how far off the face
 /// the two probes are placed (the first small against any curvature).
@@ -2548,6 +2560,50 @@ test "revolve: a disc is made at every turn, whatever its radius, wherever its c
             }
         }
     };
+}
+
+test "sweeps: a seam's point and its upright are their own: a corner of the profile within the zone of a seam, or the zone from it to rounding, is made at every turn and extruded (the review of find mz: one point, or refused at_tolerance)" {
+    talloc.begin();
+    defer talloc.end();
+    const transform = @import("transform.zig");
+    for (SEAM_POINT_CASES) |case| {
+        const x: f64 = if (case.place == .built_farthest) MG_CENTRE else -MG_CENTRE;
+        const from = @as(f64, if (case.place == .split_farthest) std.math.pi else 0) - case.delta / case.r;
+        const p = vec.Vec2{ x + case.r * @cos(from), case.r * @sin(from) };
+        const q = vec.Vec2{ x + case.r * @cos(from + MG_FAR_CORNER), case.r * @sin(from + MG_FAR_CORNER) };
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("seam {t}, radius {d}, delta {e}: {f}\n", .{ case.place, case.r, case.delta, diag });
+        var profile = try primitives.outlines(talloc.allocator(), tol, &.{&.{ .{ .a = p, .b = q, .arc = .{ .c = .{ x, 0 }, .r = case.r, .ccw = true } }, .{ .a = q, .b = p } }}, &diag);
+        defer profile.deinit();
+        var extruded = try sweep.extrude(talloc.allocator(), &profile, vec.Z3, .{}, &diag);
+        defer extruded.deinit();
+        try test_helpers.expectValidAt(&extruded, .global);
+        for (MG_ANGLES) |angle| {
+            var k: usize = 0;
+            while (k < OFF_AXIS_FRAMES) : (k += MG_FRAME_STEP) {
+                errdefer std.debug.print("angle {d}, frame {d}\n", .{ angle, k });
+                const frame = offAxisFrame(k);
+                var moved = try transform.transform(talloc.allocator(), &profile, &frame.map, .{}, &diag);
+                defer moved.deinit();
+                const along = vec.scale(frame.map.vector(vec.Y3), if (frame.mirrored == (x > 0)) -1 else 1);
+                var solid = try sweep.revolve(talloc.allocator(), &moved, frame.map.point(vec.ZERO3), along, angle, .{}, &diag);
+                defer solid.deinit();
+                try test_helpers.expectValidAt(&solid, .global);
+                try expectVerticesOnCurves(&solid);
+            }
+        }
+    }
+}
+
+/// Every vertex of `body` on its edges' curves to well within the zone.
+fn expectVerticesOnCurves(body: *const Body) !void {
+    for (body.edges.items) |e| {
+        if (e.flags.tombstone or e.flags.degenerate) continue;
+        const curve = body.geometry.curve(e.curve);
+        try testing.expect(vec.distance(curve.eval(e.t0), body.point(e.start)) <= tol.zone / 100);
+        try testing.expect(vec.distance(curve.eval(e.t1), body.point(e.end)) <= tol.zone / 100);
+    }
 }
 
 test "outlines: a hole 1.2 zones across is refused too short an edge, by the length of its circle's halves (its whole turn is long enough)" {

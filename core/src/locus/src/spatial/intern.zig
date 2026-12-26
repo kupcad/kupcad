@@ -105,6 +105,8 @@ pub const Interner = struct {
     scratch: std.ArrayList(u32) = .empty,
     /// The points no other is welded onto or refused against (`seam`), by index.
     seams: std.ArrayList(u32) = .empty,
+    /// The circles seams' points are turned along, as `seams` (`seamCircle`).
+    seam_circles: std.ArrayList(u32) = .empty,
     /// The point the lines', planes' and axes' keys are taken from (`canonical.lineKey`):
     /// the first point given, so it moves with the model and the keys are the model's size
     /// from it, whatever its distance from the origin.
@@ -140,6 +142,7 @@ pub const Interner = struct {
         self.swept.deinit(allocator);
         self.scratch.deinit(allocator);
         self.seams.deinit(allocator);
+        self.seam_circles.deinit(allocator);
         self.* = undefined;
     }
 
@@ -175,20 +178,24 @@ pub const Interner = struct {
         return null;
     }
 
+    /// The lookup's candidates without those of `own`, records of seams.
+    fn leaveOut(self: *Interner, own: []const u32) void {
+        if (own.len == 0) return;
+        var kept: usize = 0;
+        for (self.scratch.items) |i| {
+            if (std.mem.indexOfScalar(u32, own, i) != null) continue;
+            self.scratch.items[kept] = i;
+            kept += 1;
+        }
+        self.scratch.shrinkRetainingCapacity(kept);
+    }
+
     /// The index of `p` in the arena: the first kept point within `zone`, else `p` added.
     pub fn point(self: *Interner, allocator: std.mem.Allocator, g: *Geometry, p: Vec3) Error!PointIndex {
         _ = self.keyOrigin(p);
         try self.points.near(allocator, g.points.items, p, try self.reach(&.{p}, 0), &self.scratch);
         // A seam is no point another is the same as (`seam`)
-        if (self.seams.items.len > 0) {
-            var kept: usize = 0;
-            for (self.scratch.items) |i| {
-                if (std.mem.indexOfScalar(u32, self.seams.items, i) != null) continue;
-                self.scratch.items[kept] = i;
-                kept += 1;
-            }
-            self.scratch.shrinkRetainingCapacity(kept);
-        }
+        self.leaveOut(self.seams.items);
         const Points = struct {
             kept: []const Vec3,
             p: Vec3,
@@ -307,10 +314,23 @@ pub const Interner = struct {
     /// about a centre 6e6 out passed, its points computed at 1.2e7 (find lh).
     pub fn circle(self: *Interner, allocator: std.mem.Allocator, g: *Geometry, item: curves.Circle) Error!CurveRef {
         try self.circles.candidates(allocator, item.c, try self.reach(&.{item.c}, item.coordinateReach()), &self.scratch);
+        self.leaveOut(self.seam_circles.items);
         if (try self.first(Records(curves.Circle, canonical.sameCircle){ .kept = g.circles.items, .item = item, .tol = self.tol })) |i| return CurveRef.of(.circle, i);
         const ref = try g.addCircle(allocator, item);
         errdefer _ = g.circles.pop();
         try self.circles.add(allocator, item.c);
+        return ref;
+    }
+
+    /// The circle `item` a seam's point sweeps, added as it is, no kept circle taken for it
+    /// and none asked later taken for it, as the point (`seam`).
+    pub fn seamCircle(self: *Interner, allocator: std.mem.Allocator, g: *Geometry, item: curves.Circle) Error!CurveRef {
+        _ = try self.reach(&.{item.c}, item.coordinateReach());
+        try self.seam_circles.ensureUnusedCapacity(allocator, 1);
+        const ref = try g.addCircle(allocator, item);
+        errdefer _ = g.circles.pop();
+        try self.circles.add(allocator, item.c);
+        self.seam_circles.appendAssumeCapacity(ref.index);
         return ref;
     }
 

@@ -324,3 +324,19 @@ test "Interner: two circles a fraction of a degree apart about one centre are tw
     // A tilt whose rim moves a fraction of the zone is the same circle
     try testing.expect(ci.eql(try interner.circle(testing.allocator, &g, curves.Circle.inPlane(.{ 1, 1, 1 }, .{ 0, @sin(1e-6), @cos(1e-6) }, 2))));
 }
+
+test "Interner: a seam's circle is no circle another is the same as, asked before it or after" {
+    var g: Geometry = .empty;
+    defer g.deinit(testing.allocator);
+    var interner = Interner.init(Tolerance.fromZone(1e-5));
+    defer interner.deinit(testing.allocator);
+    const rim: curves.Circle = .{ .c = vec.ZERO3, .x = vec.X3, .y = vec.Y3, .r = 1 };
+    var near = rim;
+    near.r = 1 + 2e-6;
+    const seam = try interner.seamCircle(testing.allocator, &g, near);
+    const kept = try interner.circle(testing.allocator, &g, rim);
+    try testing.expect(!kept.eql(seam));
+    try testing.expect(!(try interner.seamCircle(testing.allocator, &g, rim)).eql(kept));
+    // The records' places in the arena and in the lookup stay one count
+    try testing.expect(kept.eql(try interner.circle(testing.allocator, &g, near)));
+}
