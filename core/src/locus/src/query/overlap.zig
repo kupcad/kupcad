@@ -15,7 +15,7 @@
 //!   point inside a face of one, a corner on a face, pass too: a point splits no face.
 //! - A curved edge between two corners of a planar face lies in its plane over it only as
 //!   an edge of it (`CurvedOnFace`), and a corner of a curved face lies inside a planar face
-//!   of its own solid nowhere (`cornersOnFaces`, `pinched`): the two curved readings, which the
+//!   of its own solid nowhere (`CornersOnFaces`, `pinched`): the two curved readings, which the
 //!   planar pairs cannot make (finds is and my).
 //! - Each shell lies where the other shells put no material (an outer shell) or one solid's
 //!   worth (a void): at a point inside one of its faces, the other shells' winding numbers
@@ -115,7 +115,11 @@ fn rules(allocator: std.mem.Allocator, body: *const Body, index: *const index_mo
         try curvedBetweenCorners(allocator, body, index, &smooth, &faces, tol, &rule, diag);
     }
     try facePairs(allocator, body, index, &solids, &smooth, near, tol, options, diag);
-    try cornersOnFaces(allocator, body, index, &solids, &smooth, tol, options, diag);
+    var asked: FacesAsked = .{ .allocator = allocator, .body = body, .reach = 2 * tol.xsect };
+    defer asked.deinit();
+    var corners: CornersOnFaces = .{ .allocator = allocator, .body = body, .index = index, .solids = &solids, .decide = .{ .tol = tol, .scale = checker.extentOf(body) }, .diag = diag, .faces = &asked };
+    defer corners.near.deinit(allocator);
+    try corners.all(&smooth, options);
     try shellCounts(allocator, body, options, diag);
 }
 
@@ -619,56 +623,91 @@ const CurvedOnFace = struct {
 /// than that from its boundary, is the solid touching itself at a point (`pinched`): a cone's
 /// apex or a ball's pole in the disc under it. The planar faces' pairs find such a corner of
 /// theirs (`touching`), and read no curved face (M5), so a body touching itself so passed every
-/// rule (find my: a revolve made one).
-fn cornersOnFaces(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, solids: *const Solids, smooth: *const Smooth, tol: Tolerance, options: diagnostics.Options, diag: *Diagnostics) Error!void {
-    const Collect = struct {
-        allocator: std.mem.Allocator,
-        out: std.ArrayList(u32) = .empty,
-        failed: bool = false,
-        fn visit(c: *@This(), item: u32) bool {
-            c.out.append(c.allocator, item) catch {
-                c.failed = true;
-                return false;
-            };
-            return true;
-        }
-    };
-    var near: Collect = .{ .allocator = allocator };
-    defer near.out.deinit(allocator);
-    var faces: FacesAsked = .{ .allocator = allocator, .body = body, .reach = 2 * tol.xsect };
-    defer faces.deinit();
-    for (index.faces) |g| {
-        if (planar_faces.frameOf(body, g) != null) continue;
-        try options.checkCancel();
-        const shell = body.face(g).shell;
-        var loops = traverse.Loops.init(body, g);
-        while (loops.next() catch return corrupt(diag)) |l| {
-            var it = traverse.Coedges.init(body, l);
-            while (it.next() catch return corrupt(diag)) |c| {
-                const v = body.coedgeStart(c);
-                if (smooth.at(v)) continue;
-                const p = body.point(v);
-                const reach = incidence.reach(tol, body.vertex(v).gap);
-                near.out.clearRetainingCapacity();
-                index.bvh.query(geometry.Box3.ofPoint(p).inflated(reach), &near, Collect.visit);
-                if (near.failed) return error.OutOfMemory;
-                for (near.out.items) |item| {
-                    const f = index.faces[item];
-                    const frame = planar_faces.frameOf(body, f) orelse continue;
-                    if (shell != body.face(f).shell and !solids.same(shell, body.face(f).shell)) continue;
-                    const plane = planar_faces.planeOf(frame);
-                    const h = plane.height(p);
-                    if (@abs(h) > reach) continue;
-                    const asked = try faces.of(f, diag);
-                    if (faces.hasCorner(asked, v)) continue;
-                    const foot = vec.addScaled(p, plane.n, -h);
-                    if (try in_face.classifyIn(body, f, foot, in_face.uvOf(body, f, foot), reach, if (asked.edges) |*i| i else null, diag) != .inside) continue;
-                    return diag.fail(error.Degenerate, pinchFinding(shell, f));
+/// rule (find my: a revolve made one). Read as those pairs and the paves read a vertex on a
+/// face: its height by `Decider.onPlane`, its place in it by `planar_faces.placed`; at the
+/// tolerance to rounding, in the face, refused (`at_tolerance`, D27), the rounding the body's,
+/// as `nearRules` found the two near by. The corner's own size says too little of it: a pit
+/// at the origin of a body turned about it is computed from the body's numbers. A foot at the
+/// tolerance of the boundary is refused so only from inside it: outside the face and on its
+/// boundary are one answer (finds lc and le: a disc turned partway about an axis the tolerance
+/// off it was refused far out for a corner outside its other cap). By a plain comparison with
+/// the reach a pit the tolerance deep was made in one frame of seven and pinched in the others.
+/// The corners are a loop's vertices, one alone in its loop as well, but a smooth one's, which a seam puts
+/// anywhere along its edge. A corner of the planar face itself is on its boundary, known from
+/// the face's corners without a walk of its edges (`FacesAsked.hasCorner`): a plate's every
+/// slot has corners on its top.
+const CornersOnFaces = struct {
+    allocator: std.mem.Allocator,
+    body: *const Body,
+    index: *const index_mod.FaceIndex,
+    solids: *const Solids,
+    decide: incidence.Decider,
+    diag: *Diagnostics,
+    /// The planar faces' corners.
+    faces: *FacesAsked,
+    /// The faces about the corner asked, as the index holds them.
+    near: std.ArrayList(u32) = .empty,
+    failed: bool = false,
+
+    fn visit(self: *CornersOnFaces, item: u32) bool {
+        self.near.append(self.allocator, item) catch {
+            self.failed = true;
+            return false;
+        };
+        return true;
+    }
+
+    /// Asks the corners of every curved face.
+    fn all(self: *CornersOnFaces, smooth: *const Smooth, options: diagnostics.Options) Error!void {
+        const b = self.body;
+        for (self.index.faces) |g| {
+            if (planar_faces.frameOf(b, g) != null) continue;
+            try options.checkCancel();
+            const shell = b.face(g).shell;
+            var loops = traverse.Loops.init(b, g);
+            while (loops.next() catch return corrupt(self.diag)) |l| {
+                if (b.loop(l).vertex != .none) try self.ask(b.loop(l).vertex, shell);
+                var it = traverse.Coedges.init(b, l);
+                while (it.next() catch return corrupt(self.diag)) |c| {
+                    const v = b.coedgeStart(c);
+                    if (!smooth.at(v)) try self.ask(v, shell);
                 }
             }
         }
     }
-}
+
+    /// Asks corner `v` of a curved face of `shell` against the planar faces about it.
+    fn ask(self: *CornersOnFaces, v: types.VertexIndex, shell: types.ShellIndex) Error!void {
+        const b = self.body;
+        const p = b.point(v);
+        const gap = b.vertex(v).gap;
+        self.near.clearRetainingCapacity();
+        self.index.bvh.query(geometry.Box3.ofPoint(p).inflated(self.decide.reachOf(incidence.reach(self.decide.tol, gap))), self, visit);
+        if (self.failed) return error.OutOfMemory;
+        for (self.near.items) |item| {
+            const f = self.index.faces[item];
+            const frame = planar_faces.frameOf(b, f) orelse continue;
+            if (shell != b.face(f).shell and !self.solids.same(shell, b.face(f).shell)) continue;
+            const plane = planar_faces.planeOf(frame);
+            const verdict = self.decide.onPlane(plane.height(p), gap);
+            if (verdict == .apart or self.faces.hasCorner(try self.faces.of(f, self.diag), v)) continue;
+            const foot = vec.addScaled(p, plane.n, -plane.height(p));
+            switch (try planar_faces.placed(b, .own, f, foot, gap, self.decide.tol, self.diag)) {
+                .inside => {},
+                .outside, .boundary => continue,
+                // On the boundary or not says something of a foot inside alone
+                .at_tolerance => if (try in_face.byLoops(b, f, foot, null, self.diag) != .inside) continue else {
+                    _ = try planar_faces.place(b, f, foot, gap, self.decide.tol, self.diag);
+                },
+            }
+            return switch (verdict) {
+                .apart => {},
+                .same => self.diag.fail(error.Degenerate, pinchFinding(shell, f)),
+                .at_tolerance => |c| self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.vertex, @backingInt(v)), .label = "a curved face's corner on a face of its solid or not", .measured = c.measured, .threshold = c.limit }),
+            };
+        }
+    }
+};
 
 /// `best` made the pair `a`, `b` when `d` is within `within` (and `band`) and farther
 /// inside it than the pair kept is inside its own. Pairs differ in their limits by their

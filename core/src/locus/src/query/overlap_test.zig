@@ -25,10 +25,18 @@ const mat = @import("../math/mat.zig");
 const index_mod = @import("index.zig");
 const incidence = @import("../geometry/incidence.zig");
 const canonical = @import("../geometry/canonical.zig");
+const in_face = @import("in_face.zig");
+const euler = @import("../topology/euler.zig");
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
 
 const tol = Tolerance.fromZone(1e-5);
+/// What the solids of the curved corners' tests are made at, features within `tol` of each
+/// other among them: finer than the tolerance they are asked at.
+const fine = Tolerance.fromZone(1e-7);
+/// How far a curved face's corner is held from a planar face of its solid: between the zone
+/// and the intersection tolerance.
+const CORNER_OVER: f64 = 1.5e-5;
 /// Two sheets whose faces cross along the x axis (the audit of order and frame,
 /// 2026-11-27): one in z = 0, a square with a V notch from its top whose apex lies
 /// `NOTCH_APEX` intersection tolerances over the axis; one in y = 0, drawn in (x, z), a
@@ -982,4 +990,41 @@ test "overlap: a vertex within a gapped seam's segment limit of an indexed face'
         try testing.expectApproxEqAbs(KZ_SEAM_APART, near.distance, 1e-9);
         try testing.expectApproxEqAbs(tol.xsect * 2 + 2 * KZ_SEAM_GAP, near.limit, 1e-12);
     }
+}
+
+/// What the overlap rules say of `body` at `tol`: null when it passes them, else the code.
+fn codeAt(body: *const Body, diag: *Diagnostics) !?diagnostics.Code {
+    diag.clear();
+    overlap.check(testing.allocator, body, .{ .tolerance = tol }, diag) catch |e| switch (e) {
+        error.OutOfMemory => return e,
+        else => return diag.first().?.code,
+    };
+    return null;
+}
+
+test "overlap: a curved face's vertex alone in its loop, within the tolerance of a planar face of its solid, is pinched as its corners are (find my)" {
+    const a = testing.allocator;
+    var diag = Diagnostics.init(a);
+    defer diag.deinit();
+    errdefer std.debug.print("{f}\n", .{diag});
+    // A drilled block, the hole's side close over the bottom, and a vertex put on the side there
+    const c: vec.Vec2 = .{ 2, 1 + CORNER_OVER };
+    const bore: primitives.OutlineArc = .{ .c = c, .r = 1, .ccw = true };
+    const left: vec.Vec2 = .{ c[0] - 1, c[1] };
+    const right: vec.Vec2 = .{ c[0] + 1, c[1] };
+    var sheet = try primitives.outlines(a, fine, &.{
+        &.{ .{ .a = .{ 0, 0 }, .b = .{ 4, 0 } }, .{ .a = .{ 4, 0 }, .b = .{ 4, 4 } }, .{ .a = .{ 4, 4 }, .b = .{ 0, 4 } }, .{ .a = .{ 0, 4 }, .b = .{ 0, 0 } } },
+        &.{ .{ .a = right, .b = left, .arc = bore }, .{ .a = left, .b = right, .arc = bore } },
+    }, &diag);
+    defer sheet.deinit();
+    var solid = try sweep.extrude(a, &sheet, .{ 0, 0, 4 }, .{}, &diag);
+    defer solid.deinit();
+    try testing.expectEqual(null, try codeAt(&solid, &diag));
+    const low: Vec3 = .{ 2, CORNER_OVER, 2 };
+    const side = for (0..solid.faces.items.len) |i| {
+        const f: types.FaceIndex = @fromBackingInt(@intCast(i));
+        if (solid.geometry.surface(solid.face(f).surface) != .plane and try in_face.classify(&solid, f, low, in_face.uvOf(&solid, f, low), 0, &diag) == .inside) break f;
+    } else return error.TestUnexpectedResult;
+    _ = try euler.mvh(&solid, side, try solid.geometry.addPoint(a, low));
+    try testing.expectEqual(diagnostics.Code.pinched, try codeAt(&solid, &diag));
 }

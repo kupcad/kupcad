@@ -2042,7 +2042,7 @@ whose apex is in the disc under it was made beside a face whose line along the a
 there; find my, 2026-12-26). A face through the point twice, its outer loop or a hole, is two
 fans either way it is turned. The overlap rules did not see such a body: they meet planar
 faces alone until M5, and no vertex or edge the faces share is at the touch. They now ask each
-corner of a curved face against the planar faces of its solid too (`overlap.cornersOnFaces`,
+corner of a curved face against the planar faces of its solid too (`overlap.CornersOnFaces`,
 `pinched`, within the intersection tolerance and the corner's gap); a curved face touching
 another away from any corner is M5's still.
 

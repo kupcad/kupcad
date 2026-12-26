@@ -2333,3 +2333,29 @@ test "revolve: a pit whose apex stops within the intersection tolerance of the d
         try overlap.check(talloc.allocator(), &solid, .{}, &diag);
     };
 }
+
+test "revolve: a pit the intersection tolerance deep to rounding is refused at_tolerance in every frame, and a cone that thin by the overlap rules, neither made in one and pinched in the next (D27)" {
+    const overlap = @import("../query/overlap.zig");
+    const fine = Tolerance.fromZone(MH_FINE_ZONE);
+    for ([_]f64{ 0.4, 1, 7 }) |size| for (0..OFF_AXIS_FRAMES) |k| {
+        // Far out the tolerance is below the frame's rounding
+        if (k % 3 == 2) continue;
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("size {d}, frame {d}: {f}\n", .{ size, k, diag });
+        var drawn = try primitives.polygonsEvenOdd(talloc.allocator(), fine, &.{&.{ .{ 0, 0 }, .{ 2 * size, 0 }, .{ 2 * size, size }, .{ 0, tol.xsect } }}, &diag);
+        defer drawn.deinit();
+        const frame = offAxisFrame(k);
+        var profile = try @import("transform.zig").transform(talloc.allocator(), &drawn, &frame.map, .{}, &diag);
+        defer profile.deinit();
+        const along = frame.map.vector(vec.Y3);
+        try testing.expectError(error.Degenerate, sweep.revolve(talloc.allocator(), &profile, frame.map.point(vec.ZERO3), if (frame.mirrored) vec.neg(along) else along, 2 * std.math.pi, .{ .tolerance = tol }, &diag));
+        try testing.expectEqual(@import("../diagnostics.zig").Code.at_tolerance, diag.first().?.code);
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var thin = try primitives.cone(talloc.allocator(), tol, 1, 0, tol.xsect, false, &diag);
+    defer thin.deinit();
+    try testing.expectError(error.Degenerate, overlap.check(talloc.allocator(), &thin, .{}, &diag));
+    try testing.expectEqual(@import("../diagnostics.zig").Code.at_tolerance, diag.first().?.code);
+}
