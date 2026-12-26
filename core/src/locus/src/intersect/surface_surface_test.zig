@@ -314,3 +314,45 @@ test "planeSurface: an axis tilted from the normal or the plane by the zone over
         }
     };
 }
+
+test "planeSurface: a short sector's trace lies no farther from its circle than it says, leaning many zones over its ring or cone (the audit of 2026-12-25)" {
+    // The circle was read from the trace all the way round, whose far side the plane passed over
+    for ([_][2]f64{ .{ 91, 3.7 }, .{ 257, 34 }, .{ 13, 0.8 } }) |size| for ([_]f64{ 0.03, 0.4, 2 }) |angle| for (0..LEAN_WAYS) |i| for ([_]f64{ 1, 3, 50, 1e4 }) |under| {
+        errdefer std.debug.print("radii {any}, {d} round, way {d}, {d} zones under the crown\n", .{ size, angle, i, under });
+        const from = @as(f64, @floatFromInt(i)) * 2 * PI / LEAN_WAYS;
+        const extent = 2 * (size[0] + size[1]) * @sin(angle / 2) + size[1];
+        const sin = 0.95 * tol.zone / extent;
+        const cos = @sqrt((1 - sin) * (1 + sin));
+        // Leaning towards the axis's x, the sector starting `from` round from it
+        const surface: Surface = .{ .torus = .{ .frame = Frame.fromAxis(vec.ZERO3, .{ -sin, 0, cos }), .major = size[0], .minor = size[1] } };
+        const e = Vec3{ cos, 0, sin };
+        const frame = surface.torus.frame;
+        const start = std.math.atan2(vec.dot(e, frame.y), vec.dot(e, frame.x)) + from;
+        const height = size[1] + size[0] * sin * @cos(from + angle / 2) - under * tol.zone;
+        var region = regionAt(height);
+        region.extent = extent;
+        region.round = .{ start, start + angle };
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        const cut = try surface_surface.planeSurface(Plane.level(height), surface, region, tol, &diag);
+        for (cut.slice(), cut.aside[0..2], [_]f64{ 1, -1 }) |curve, aside, way| {
+            var worst: f64 = 0;
+            const missed = for (0..33) |k| {
+                const t = from + angle * @as(f64, @floatFromInt(k)) / 32;
+                const line = Vec2{ sin * @cos(t), cos };
+                const len = vec.length2(line);
+                const h = (height - size[0] * line[0]) / len;
+                // The plane is over the tube there: the sector's crown is not all past it
+                if (@abs(h) >= size[1]) break true;
+                const half = @sqrt((size[1] - h) * (size[1] + h));
+                const rho = size[0] + (h * line[0] + way * half * line[1]) / len;
+                const w = (h * line[1] - way * half * line[0]) / len;
+                const p = vec.add(vec.scale(e, rho * @cos(t)), vec.add(.{ 0, rho * @sin(t), 0 }, vec.scale(.{ -sin, 0, cos }, w)));
+                worst = @max(worst, @abs(vec.distance(p, curve.circle.c) - curve.circle.r));
+            } else false;
+            if (missed) continue;
+            errdefer std.debug.print("{e} off, {e} said\n", .{ worst, aside });
+            try testing.expect(worst <= aside + 100 * CLOSE);
+        }
+    };
+}

@@ -202,6 +202,7 @@ test {
     _ = @import("intersect/surface_surface_test.zig");
     _ = @import("intersect/planar_faces_test.zig");
     _ = @import("boolean/section_test.zig");
+    _ = @import("boolean/section_csg_test.zig");
     _ = @import("boolean/pipeline_test.zig");
     _ = @import("boolean/pave_test.zig");
     _ = @import("boolean/simplify_test.zig");

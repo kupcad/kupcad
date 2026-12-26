@@ -1782,15 +1782,29 @@ question has one owner and one answer, which every face reads:
 
 ```mermaid
 flowchart LR
-  V["vertex: below, on, over (sideOf)"] --> E["edge: its crossings, each up or down (cutOf)"]
+  B["body"] --> G["patches: one surface's faces joined across seams (gather)"]
+  B --> S["strands: one circle's arcs joined across smooth vertices (strandOf)"]
+  V["corner: below, on, over (sideOf)"] --> E["strand: its crossings, each up or down (cutOf)"]
+  S --> E
   T["a curve's turns, each by its own height (turnSide)"] --> E
-  E --> M["face: a mark for each crossing, a start or an end by the coedge (loopMarks)"]
-  C["a sphere's own highest and lowest points (sphereSides)"] --> M
+  E --> M["patch: a mark for each crossing, a start or an end by the coedge (loopMarks)"]
+  G --> M
+  C["a sphere's and a torus's own highest and lowest points (crownSides)"] --> M
   M --> P["the pieces: the chain from the starts to the ends (crossing)"]
   P --> O["overlay: the faces wound once"]
 ```
 
-- **A vertex's side** (`sideOf`) is decided once, on the plane within the zone with D27's
+- **Seams are gone before anything is asked** (D7; the audit of 2026-12-25). An edge with one
+  curved surface on both its sides, the same way out, bounds nothing (`seamsOf`), whether a
+  sweep flagged it a seam or a profile's smooth vertex swept it. The faces it joins are one
+  *patch*, whose loops step across it (`gather`, `bindLoop`), and a vertex where only two arcs of
+  one circle and such edges end (`Smooth.without`) is a point of one *strand* and no station; a
+  strand that closes starts at its highest point. Read edge by edge, a seam's vertex within the
+  zone of the plane was a corner on it, the crossing where the slice ended: a lying cylinder of
+  radius 1 sliced 1.01 zones under its crown, a seam 0.99 zones over the plane, was 5.05e-3
+  wide for 8.94e-3, and a ball lost 0.99 of its circle (find ma). Finds le, lk, lr and lm had
+  each made one reading of a seam's vertex agree with the crown's beside it.
+- **A corner's side** (`sideOf`) is decided once, on the plane within the zone with D27's
   band. The band's size is the solid's farthest point from the origin (`Section.farthest`: a
   vertex, a point of an arc, a sphere's or a torus's farthest inside its face), a length of
   the shape alone: a turn keeps it, and so do the seams' places, which a sheet's build puts at
@@ -1798,34 +1812,36 @@ flowchart LR
   made in some turns and refused in others by where its seams fell; with a circle counted whole
   (`|c| + r`) where it has a seam vertex, an arc between two corners would be, having one or
   not by the turn; with every circle whole, a corner of an arc of radius 1e4 is read at 1e4
-  (find le). A smooth vertex on a crown of its circle is read as the crown is
-  without one (`curve_surface.curveScale`), alike wherever the seam falls: a
-  seam vertex on a crown, or as high as it to rounding, is the crown (`Section.crownAt`), refused
-  at the zone only where the crown is. A crown at the zone to rounding is on the side of a
-  corner its run of arcs ends at as high as it to rounding, whether a turn of an edge or a seam
-  vertex (`cornerSide`), and one past those corners is no crown of the solid.
-- **An edge's crossings** (`cutOf`) are read from its stations: its ends, by their vertices'
+  (find le). A crown at the zone to rounding is on the side of a corner its strand ends at as
+  high as it to rounding (`cornerSide`), of two such corners the one on the plane.
+- **A strand's crossings** (`cutOf`) are read from its stations: its corners, by their vertices'
   sides (never the curve's own ends, which lie off them by up to the tolerance: an arc whose
   corner lay 6e-6 inside its circle crossed at the corner while the corner's other edge
   crossed 1.4e-5 from it, the one-question audit, 2026-12-11), and its curve's turns
-  (`curve_surface.turns`), each by its own height. A turn at an end's vertex is that vertex's
+  (`curve_surface.turns`), each by its own height. A turn at a corner is that corner's
   point; a turn on the plane is a touch and passed over. The stations left are over the plane
-  or not, a vertex on it not, and between two that differ the edge crosses once: at the vertex
+  or not, a corner on it not, and between two that differ the strand crosses once: at the vertex
   where it is on the plane, else at the curve's root there (`curve_surface.crossingBetween`).
   So a curve leaving a vertex on the plane at a shallow angle meets it there once, however far
   on its own root lies (find fv), until it turns past the zone; then the turn is a station and
   the far crossing a second one. A turn at the zone to rounding is refused `at_tolerance`, but
   where it decides nothing, or a vertex as high to rounding was decided (find le).
-- **A face's stations** are its edges'. A height over a plane is linear along the rulings of a
-  plane, a cylinder and a cone and turns only on their boundary, and a torus cut along its axis
-  turns where its profile's arcs do; a sphere alone has a highest and a lowest point of its
-  own, a station where the face holds them, a pole vertex there being the point
-  (`sphereSides`). No station over the plane: no section. None under it: its edges in the
+- **A patch's stations** are its strands'. A height over a plane is linear along the rulings of a
+  plane, a cylinder and a cone and turns only on their boundary. A sphere and a
+  torus have a highest and a lowest point of their own, stations where the patch holds them, a
+  corner there being the point (`crownSides`): a torus's on the half plane of its axis it leans over
+  the plane to, a level one's any point of two circles, which a part turned's end arcs have for
+  turns. Beside a seam or a pole a face holds what is within the zone of it (`holding`), for
+  between two faces' own ends rounding leaves a gap. Whether each of the two circles the plane cuts
+  from a ring whole round its axis is in it where no strand crosses it is read from the order round
+  the tube of its rims and the circles it is highest and lowest on (`tubeWhole`), a pole a rim of
+  no radius; a ring with a hole in it has no such order and is refused, `not_implemented`.
+  No station over the plane: no section. None under it: its edges in the
   plane, each run as its coedge runs, the face and so the material on its left; two faces
   rising from one edge run it opposite ways and cancel (a groove's floor). No slope is read, so
   the noise in the normal of a face parallel to the plane within the angular tolerance, or of a
   cylinder beside its lowest generator, decides nothing (finds ee, ez, it and it's open case).
-- **A face that crosses the plane** has a mark at each crossing of its boundary: a start where
+- **A patch that crosses the plane** has a mark at each crossing of its boundary: a start where
   its coedge goes under the plane, an end where it comes over it, the section running along
   `n_plane × n_face`. Along a loop they alternate, so they are as many, and the face across the
   edge has the same point as the other kind. The pieces are the chain from the starts to the
@@ -1835,6 +1851,8 @@ flowchart LR
   it but for whole turns, which each stretch being in the face or out of it settles
   (`circleChain`). A run of the face's edges in the plane that it rises from is itself its
   piece (`runs`: a plate's bottom with three edges in the plane at its low end, find hp).
+  On a torus it is a piece of the circle it is on alone (`risenOn`): the other, crossed by no
+  edge, is still whole or none (the review of 2026-12-26).
   Before, a mark went to the trace nearest it, a gap between two marks was kept by a point of
   it inside the face, and an edge in the plane by the face's slope: three metric tests, each
   able to contradict the crossings (finds cc, ed, ff, hm, hv, lk).
@@ -1863,7 +1881,12 @@ flowchart LR
   (`exactly`, `straightTrace`). Drawn, the trace bounded what no solid holds: a ball's wedge of
   radius 40 sliced 1.1 zones over its lowest point, a corner on the plane, had the whole circle
   through that corner, 2e-2 past its flat side (find lr); a plate tilted 0.0145 rad, a
-  notch's tip 0.9 zones over the plane, was sliced straight over the tip (find ly).
+  notch's tip 0.9 zones over the plane, was sliced straight over the tip (find ly). So it is where
+  the marks themselves are no trace (`tangled`): a stretch run twice or backwards, or a line
+  through pieces that meet end to end farther than the zone from the straight one between the first's
+  start and the last's end (`bends`). A corner on the plane lies
+  up to the zone over the slope from the face's trace, past the other wall of a slot as
+  narrow, and the slot was filled: 5e-4 wide on a plate tilted 0.0145 rad (the audit of 2026-12-25).
   An edge's stretch, seen from over the plane, is drawn straight where it bends by no more than
   the zone, and an arc of a circle leaning, an ellipse from there, as the arc through its ends
   and its middle where the ellipse stays within half a zone of that all along (`seenArc`);
@@ -1873,7 +1896,10 @@ flowchart LR
   about its axis: its centre is moved the way the plane leans by the lean over the surface's
   slope there, times its radius (`surface_surface.Lean`): 4e-4 for a cone 0.01 steep, radius 2,
   tilted 2e-6 rad, which moves none of it by the zone. The centre and the radius are read from
-  the exact trace towards the lean, away from it and across it; an ellipse's two axes differ by
+  the exact trace towards the lean, away from it and across it, or on a part of a turn where its
+  own angles are nearest those (`Region.round`): a short sector may lean by the zone over its own
+  extent, many zones over the ring it is of, whose other side the plane passes over (the audit
+  of 2026-12-25). An ellipse's two axes differ by
   half the square of the lean over the slope, in height over the cone less than the lean moves
   it by. An arc's end on the surface's own trace is off the circle by that much, and is bent
   to by that much more (`Trace.aside`); drawn about the axis, a part of such a cone was refused
@@ -1882,6 +1908,10 @@ flowchart LR
   their own ones, each moved by its slope, may stand in a row within the zone of each other
   that the overlay can't weld. The trace alone decides (`Lean.trace`), not where a face's
   edges cross it: by the marks, of two faces moved alike one was about the axis and one not.
+  The way the section runs round such a circle, and which of a torus's two a mark is on, are asked
+  of the surface's own axis (`section.Axis`), never of the circle's centre, further from it than
+  a narrow hole's rim is: part of a ring with a hole 1e-4 wide had the rest of the turn for its
+  section (the review of 2026-12-26).
 
 What the section leaves out is bounded in height, not in width. A strip whose every station
 is within the zone of the plane is dropped, or a gap as deep filled: it is up to `2√(2·r·zone)`
@@ -1900,8 +1930,12 @@ face's axis tilted from the plane or its normal by the zone over the face to rou
 vertices and its arcs' turns (`steepEnough`, find ea and the audit of curved edges), and a
 cylinder lying in the plane within the zone over its length and crossing it past its crown at
 one end only, its two lines with a start and no end each (`unbalanced`; the audit of 2026-12-06,
-C2), both `below_feature_size`; a trace that is an ellipse, which has no sketch edge, naming
-the face. The traces come in closed form from `surface_surface.planeSurface` (a cylinder in a
+C2), both `below_feature_size`; so is a strip of the section no wider than two zones where the
+sheet cannot hold it, an edge across it too short or itself a sliver (`tooNarrow`): the sheet's
+own rules name edges and faces the caller has not; a trace that is an ellipse, which has no sketch edge, naming
+the face. A trace is asked for only of a patch that crosses the plane, so a cone touching it
+across its axis is none to refuse. The traces come in closed form from
+`surface_surface.planeSurface` (a cylinder in a
 circle, two lines or an ellipse, a cone along its axis, a sphere and a torus along its axis in
 circles, a torus's inner one however small, C10), which says what is parallel at the face's
 size in its surface's own frame (`ownExtent`, the same however the body is turned) and leaves

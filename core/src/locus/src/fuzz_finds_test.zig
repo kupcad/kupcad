@@ -3007,15 +3007,15 @@ const KvCase = struct { step: f64, refused: ?diagnostics.Code };
 /// tolerances, the tunnel's triangle narrower and wider there: its short side under the
 /// minimum feature size up to a tolerance off and 3 tolerances up, made 3 down and 10 off.
 const KV_CASES = [_]KvCase{
-    .{ .step = 0, .refused = .edge_too_short },
-    .{ .step = -1e-6, .refused = .edge_too_short },
-    .{ .step = 1e-6, .refused = .edge_too_short },
-    .{ .step = -3e-6, .refused = .edge_too_short },
-    .{ .step = 3e-6, .refused = .edge_too_short },
-    .{ .step = -1e-5, .refused = .edge_too_short },
-    .{ .step = 1e-5, .refused = .edge_too_short },
+    .{ .step = 0, .refused = .below_feature_size },
+    .{ .step = -1e-6, .refused = .below_feature_size },
+    .{ .step = 1e-6, .refused = .below_feature_size },
+    .{ .step = -3e-6, .refused = .below_feature_size },
+    .{ .step = 3e-6, .refused = .below_feature_size },
+    .{ .step = -1e-5, .refused = .below_feature_size },
+    .{ .step = 1e-5, .refused = .below_feature_size },
     .{ .step = -3e-5, .refused = null },
-    .{ .step = 3e-5, .refused = .edge_too_short },
+    .{ .step = 3e-5, .refused = .below_feature_size },
     .{ .step = -1e-4, .refused = null },
     .{ .step = 1e-4, .refused = null },
 };
@@ -7435,13 +7435,13 @@ test "Fuzz solids: a section a strip about the zone across, its ends cut a hair 
             };
             defer joined.deinit();
             try expectSliced(&joined, &diag);
-            // The find: its section refused, a sliver
+            // The find: its section refused, a sliver its sheet cannot hold
             if (xsects == HD_TETRA_XSECTS[0] and k == 0 and m == 0) {
                 var index = try solid_query.FaceIndex.build(talloc.allocator(), &joined, &diag);
                 defer index.deinit(talloc.allocator());
                 const z = index.box.min[2] + oracle.SLICE_AT * index.box.size()[2];
                 try testing.expectError(error.Degenerate, section.slice(talloc.allocator(), &joined, z, .{}, &diag));
-                try testing.expectEqual(diagnostics.Code.sliver_face, diag.first().?.code);
+                try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
             }
             diag.clear();
         }
@@ -13630,7 +13630,7 @@ test "Fuzz solids: a section's hole narrower than the zone whose sides' lines cr
     // sliver limit of no area runs neither way, a hole as an outer loop
     // (`check.windings`): the short side refused as such (`Degenerate`). At heights
     // stepping about the find's, the result moved by each of the families' moves: each
-    // section made and holding what the solid holds, or refused `edge_too_short`
+    // section made and holding what the solid holds, or refused `below_feature_size`
     // (`KV_CASES`, pinned: the same in every frame)
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();

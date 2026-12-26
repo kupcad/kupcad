@@ -80,8 +80,10 @@ pub const Trace = struct {
 
 /// What a surface is cut over: a face's box, its centre `near` and its diagonal `extent`, which
 /// decide where a line's origin is put and what is parallel, and the size `scale` of the solid
-/// it is on, which its axis's directions and its points are rounded at (D27).
-pub const Region = struct { near: Vec3, extent: f64, scale: f64 };
+/// it is on, which its axis's directions and its points are rounded at (D27). `round`: the
+/// angles about its axis a face of a surface of revolution goes from and to, null where it goes
+/// all the way.
+pub const Region = struct { near: Vec3, extent: f64, scale: f64, round: ?[2]f64 = null };
 
 /// The trace of `plane` on `surface` about `region`. Whether the plane crosses a round face,
 /// touches it at its crown or misses it is the caller's, who has the face's vertices and
@@ -203,13 +205,13 @@ fn planeCylinder(plane: Plane, cyl: surfaces.Cylinder, region: Region, tol: Tole
 fn planeCone(plane: Plane, cone: surfaces.Cone, region: Region, tol: Tolerance, diag: *Diagnostics) Error!Trace {
     const f = cone.frame;
     if (!try alongNormal(plane, f.z, region, tol, diag)) return diagnostics.notImplemented(diag, "a plane's section of a cone across its axis (a conic)", SURFACE_INTERSECTIONS);
-    var lean = Lean.of(plane, f);
+    var lean = Lean.of(plane, f, region.round);
     const slope = @tan(cone.half_angle);
     // Leaning as steeply as the cone, the plane cuts an open conic: no face the zone lets
     // lean so reaches over the plane and under it, and the axis's circle bounds nothing
     if (@abs(slope) * lean.sin >= @abs(lean.cos)) lean.sin = 0;
     var ends: [3]Vec2 = undefined;
-    for (Lean.WAYS, &ends) |way, *end| {
+    for (lean.ways, &ends) |way, *end| {
         // The generator `r + w tan α` from the axis at `w` along it
         const w = (lean.d - cone.r * way * lean.sin) / (lean.cos + slope * way * lean.sin);
         end.* = .{ cone.radiusAt(w / @cos(cone.half_angle)), w };
@@ -229,13 +231,14 @@ fn planeTorus(plane: Plane, torus: surfaces.Torus, region: Region, tol: Toleranc
     // outer circle, then the inner, however small it is: the tube's edges cross the
     // plane on it, and dropped within the zone, a torus of radius 1 + 9e-6 and tube 1 sliced
     // 1e-3 off its middle was left open (the audit of 2026-12-06, C10)
-    const lean = Lean.of(plane, f);
+    const lean = Lean.of(plane, f, region.round);
     var outer: [3]Vec2 = undefined;
     var inner: [3]Vec2 = undefined;
-    for (Lean.WAYS, &outer, &inner) |way, *far, *near| {
+    for (lean.ways, &outer, &inner) |way, *far, *near| {
         // The line's normal, the tube's centre's height over it, and half the chord along it
-        const n = Vec2{ way * lean.sin, lean.cos };
-        const h = torus.major * n[0] - lean.d;
+        const long = std.math.hypot(way * lean.sin, lean.cos);
+        const n = Vec2{ way * lean.sin / long, lean.cos / long };
+        const h = torus.major * n[0] - lean.d / long;
         const s = halfChord(torus.minor, h);
         const foot = Vec2{ torus.major - h * n[0], -h * n[1] };
         const along = vec.scale2(.{ @abs(n[1]), -n[0] * std.math.sign(n[1]) }, s);
@@ -256,18 +259,34 @@ const Lean = struct {
     cos: f64,
     sin: f64,
     e: Vec3,
-    /// The plane in the axis's frame: `w cos + ρ sin = d` for a point `w` along the axis and
-    /// `ρ` from it towards `e`, `w cos - ρ sin = d` away from `e`, `w cos = d` beside it.
+    /// The plane in the axis's frame: `w cos + ρ c sin = d` for a point `w` along the axis and
+    /// `ρ` from it, `c` the cosine of its angle from `e`.
     d: f64,
+    /// That cosine where the face is highest towards the lean, where lowest, and half way: 1, -1
+    /// and 0 on a face going all the way round. A face may lean by the zone over its own extent,
+    /// and its surface, gone on round, by many times that: a ring's sector 6 wide at a radius of
+    /// 91 leant 17 zones over the ring, whose other side was over its crown there, and its circle
+    /// lay 4.8e-3 from its trace for 1.1e-3 said (the audit of 2026-12-25).
+    ways: [3]f64,
 
-    /// Towards the lean, away from it and across it.
-    const WAYS = [3]f64{ 1, -1, 0 };
-
-    fn of(plane: Plane, f: geometry.Frame) Lean {
+    fn of(plane: Plane, f: geometry.Frame, round: ?[2]f64) Lean {
         const cos = vec.dot(plane.n, f.z);
         const off = vec.addScaled(plane.n, f.z, -cos);
         const sin = vec.length(off);
-        return .{ .cos = cos, .sin = sin, .e = if (sin > 0) vec.scale(off, 1 / sin) else f.x, .d = -plane.height(f.origin) };
+        var ways = [3]f64{ 1, -1, 0 };
+        if (round) |u| {
+            const at = trig.atan2(vec.dot(off, f.y), vec.dot(off, f.x));
+            const from = [2]f64{ @cos(u[0] - at), @cos(u[1] - at) };
+            if (!holds(u, at)) ways[0] = @max(from[0], from[1]);
+            if (!holds(u, at + std.math.pi)) ways[1] = @min(from[0], from[1]);
+            ways[2] = (ways[0] + ways[1]) / 2;
+        }
+        return .{ .cos = cos, .sin = sin, .e = if (sin > 0) vec.scale(off, 1 / sin) else f.x, .d = -plane.height(f.origin), .ways = ways };
+    }
+
+    /// Whether the angles from `round[0]` to `round[1]` hold `at`.
+    fn holds(round: [2]f64, at: f64) bool {
+        return at + @ceil((round[0] - at) / geometry.TWO_PI) * geometry.TWO_PI <= round[1];
     }
 
     /// The trace of circles through `list`'s points: each the leaning surface's own, or the
@@ -282,9 +301,9 @@ const Lean = struct {
     fn trace(self: Lean, plane: Plane, f: geometry.Frame, list: []const [3]Vec2, bend: f64, tol: Tolerance) Trace {
         var out: Trace = .{ .kind = .curves, .count = @intCast(list.len) };
         for (list, out.curves[0..list.len], out.aside[0..list.len]) |at, *curve, *aside| {
-            const own, const apart = self.circle(plane, f, at);
+            const own, const apart = self.circle(plane, f, at, tol);
             const unround = bend * apart;
-            const axial = circleIn(plane, vec.addScaled(f.origin, f.z, at[2][1]), @abs(at[2][0]));
+            const axial = circleIn(plane, vec.addScaled(f.origin, f.z, self.d / self.cos), @abs(at[2][0]));
             const shift = vec.distance(own.circle.c, axial.circle.c);
             const one = shift <= tol.zone;
             curve.* = if (one) axial else own;
@@ -293,19 +312,30 @@ const Lean = struct {
         return out;
     }
 
-    /// The circle through the trace's points in the half planes of the axis `WAYS`, each
-    /// its distance from the axis and its place along it: half way between the two along the
-    /// lean, of the middle of its radii there and across. A cone's trace is an ellipse, its
-    /// axes apart by half the square of its eccentricity (the lean over the slope): in height
-    /// over the cone, less than the tilt moves the face by. With it half what its
-    /// radii are apart by, how far the trace lies from the circle in those half planes.
-    fn circle(self: Lean, plane: Plane, f: geometry.Frame, at: [3]Vec2) struct { Curve, f64 } {
-        const towards = (at[0][0] - at[1][0]) / 2;
-        const up = (at[0][1] + at[1][1]) / 2;
-        const long = std.math.hypot(at[0][0] + at[1][0], at[0][1] - at[1][1]) / 2;
-        const across = std.math.hypot(at[2][0], std.math.hypot(towards, up - at[2][1]));
-        const c = vec.addScaled(vec.addScaled(f.origin, f.z, up), self.e, towards);
-        return .{ circleIn(plane, c, (long + across) / 2), @abs(long - across) / 2 };
+    /// The circle through the trace's points in the half planes of the axis `ways`, each its
+    /// distance from the axis and its place along it: as far from the first two, its centre on
+    /// the lean's line through the axis, and of the middle of its radii there and at the third. A
+    /// cone's trace is an ellipse, its axes apart by half the square of its eccentricity (the lean
+    /// over the slope): in height over the cone, less than the tilt moves the face by. With
+    /// it half what its radii are apart by, how far the trace lies from the circle in those
+    /// half planes.
+    fn circle(self: Lean, plane: Plane, f: geometry.Frame, at: [3]Vec2, tol: Tolerance) struct { Curve, f64 } {
+        // In the plane, from the axis's origin's foot: along the lean, and the square across it
+        var along: [3]f64 = undefined;
+        var across: [3]f64 = undefined;
+        for (at, self.ways, &along, &across) |p, way, *x, *y| {
+            x.* = p[0] * way * self.cos - p[1] * self.sin;
+            y.* = p[0] * p[0] * (1 - way) * (1 + way);
+        }
+        // Two points as one, a sector's too narrow to tell a centre from or an apex's: about the axis
+        const step = along[0] - along[1];
+        const x = if (canonical.tieToRounding(tol, along[0], along[1])) 0 else (step * (along[0] + along[1]) + across[0] - across[1]) / (2 * step);
+        var radii: [3]f64 = undefined;
+        for (along, across, &radii) |a, y, *r| r.* = @sqrt((a - x) * (a - x) + y);
+        const ends = (radii[0] + radii[1]) / 2;
+        const lean = vec.addScaled(vec.scale(self.e, self.cos), f.z, -self.sin);
+        const c = vec.addScaled(vec.addScaled(f.origin, plane.n, self.d), lean, x);
+        return .{ circleIn(plane, c, (ends + radii[2]) / 2), @abs(ends - radii[2]) / 2 };
     }
 };
 
