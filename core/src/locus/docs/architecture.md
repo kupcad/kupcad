@@ -1501,8 +1501,8 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   nothing and is refused, `below_feature_size` (`refuseSweepingNothing`): a revolve never
   returns nothing, nor drops a region or a hole, silently.
   The topology is the Euler sequence `mev; (mev, mef)*; mef` (S p.144). The copy of a
-  sheet's arc keeps the sheet's edge's own sweep, from its start's parameter on the copy
-  (`arcOn`): whether an edge is a full turn is the sheet's decision (its two vertices are
+  sheet's arc keeps the sheet's edge's own range, carried over with its curve
+  (`copyCurve`), never asked of a vertex (find nd): whether an edge is a full turn is the sheet's decision (its two vertices are
   one), not a small difference of its ends' angles, which read an arc piece sweeping
   under the parametric tolerance (1e-5, as radians: 2.5e-5 long on a radius of 2.5, a
   legal edge) as a turn and a bit, and its extrusion was not manifold (2026-11-22, audit).
@@ -1533,7 +1533,7 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   and an arc's largest radius grew 14% turned 45°, closing a turn in place that it left
   open turned (the audit of curved edges, 2026-12-11). A generator's copy is read on the
   circle the interner keeps, which may turn the other way (a circle is the same either way
-  round): the edge then runs it the other way (`copyCurve`, `arcOn`). Read its own way, an
+  round): the edge then runs it the other way (`copyCurve`, `keptRange`). Read its own way, an
   arc centred on the axis turned by π, on the profile's own circle reversed, ran from the
   wrong end, and no full or half sphere was made (`gap_too_large`, 2 off; the same audit).
   An arc about a centre off the axis is split before the sweep at the point of its circle

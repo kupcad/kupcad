@@ -238,7 +238,7 @@ pub fn turns(curve: Curve, t0: f64, t1: f64, plane: Plane, diag: *Diagnostics) E
     const height = (try conicHeight(curve, plane, diag)) orelse return out;
     if (height.m == 0) return out;
     // The highest at φ, the lowest half a turn on
-    var t = into(height.phi, t0);
+    var t = geometry.atOrAfter(height.phi, t0);
     var highest = true;
     if (t - std.math.pi > t0) {
         t -= std.math.pi;
@@ -271,7 +271,7 @@ pub fn crossingBetween(curve: Curve, ta: f64, tb: f64, plane: Plane, up: bool, d
         2 * std.math.asin(@sqrt((height.m + height.b) / (2 * height.m)))
     else
         std.math.pi - 2 * std.math.asin(@sqrt((height.m - height.b) / (2 * height.m)));
-    const t = into(if (up) height.phi - spread else height.phi + spread, ta);
+    const t = geometry.atOrAfter(if (up) height.phi - spread else height.phi + spread, ta);
     return if (t <= tb) t else null;
 }
 
@@ -311,7 +311,7 @@ const ConicHeight = struct {
         const b = self.at(tb);
         var out: Heights = .{ .least = @min(a, b), .greatest = @max(a, b) };
         for ([_]f64{ self.phi, self.phi + std.math.pi }) |turn| {
-            const t = into(turn, ta);
+            const t = geometry.atOrAfter(turn, ta);
             if (t > tb) continue;
             const h = self.at(t);
             out.least = @min(out.least, h);
@@ -356,13 +356,13 @@ fn conicPlane(curve: Curve, c: Vec3, x: Vec3, y: Vec3, radius: f64, t0: f64, t1:
     // At an end, on the plane or off it, the touch is the vertex's (`crownBeside`). Within
     // the step of both ends of a short arc, off either is off: the end on the plane is a
     // crossing already, and off only adds the roots the arc has past it. A turn past the
-    // step of either end is no point of the range (`into` takes one before the start past
-    // the end): nothing there to touch, the range has the roots it holds. Read as the far
-    // end's, or as a touch, an arc from 5e-4 past the crown round to its far root lost its
-    // root by the start, and the same arc run the other way kept it (le's review,
-    // 2026-12-24). A whole turn ends a step before its start: its seam's window is the step
-    // either side of it
-    const turn = into(if (k > 0) phi else phi + std.math.pi, t0 - same);
+    // step of either end is no point of the range (`geometry.atOrAfter` takes one before
+    // the start past the end): nothing there to touch, the range has the roots it holds.
+    // Read as the far end's, or as a touch, an arc from 5e-4 past the crown round to its far
+    // root lost its root by the start, and the same arc run the other way kept it (le's
+    // review, 2026-12-24). A whole turn ends a step before its start: its seam's window is
+    // the step either side of it
+    const turn = geometry.atOrAfter(if (k > 0) phi else phi + std.math.pi, t0 - same);
     const near_start = turn <= t0 + same;
     const near_end = !whole and turn >= last - same and turn <= last + same;
     const beyond = !whole and turn > last + same;
@@ -379,7 +379,7 @@ fn conicPlane(curve: Curve, c: Vec3, x: Vec3, y: Vec3, radius: f64, t0: f64, t1:
     // when k reaches −1
     const spread = if (k >= 1) 0 else if (k <= -1) std.math.pi else std.math.acos(k);
     for ([_]f64{ phi - spread, phi + spread }) |root| {
-        const t = into(root, t0 - same);
+        const t = geometry.atOrAfter(root, t0 - same);
         if (inRange(t, t0, last, same, .{ ends[0], end_on })) out.add(std.math.clamp(t, t0, last), same);
     }
     return out;
@@ -393,9 +393,4 @@ fn inRange(t: f64, t0: f64, last: f64, same: f64, ends: [2]bool) bool {
     if (t < t0) return ends[0];
     if (t > last) return ends[1] and t <= last + same;
     return true;
-}
-
-/// `t` moved by whole turns to the first value at or after `from`.
-fn into(t: f64, from: f64) f64 {
-    return t + TWO_PI * @ceil((from - t) / TWO_PI);
 }

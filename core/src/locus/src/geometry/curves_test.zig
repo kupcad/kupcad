@@ -186,6 +186,38 @@ test "Box3 and Frame: the small shared types" {
     try testing.expectApproxEqAbs(@as(f64, 3.0 * std.math.pi / 2.0), types.angleOf(0, -1), 1e-15);
 }
 
+test "inTurn: a range is in the turn its middle is in, its ends at the seam to rounding either side of it" {
+    const TAU = types.TWO_PI;
+    // Starting at the seam, read there or a turn on, a rounding before it or after
+    for ([_]f64{ 0, 1e-15, -1e-15, TAU, TAU - 1e-15, -TAU, 3 * TAU }) |from| {
+        const range = types.inTurn(from, from + 1);
+        try testing.expectApproxEqAbs(@as(f64, 0), range[0], 1e-14);
+        try testing.expectApproxEqAbs(@as(f64, 1), range[1], 1e-14);
+    }
+    // Ending there
+    for ([_]f64{ 0, 1e-15, -1e-15, TAU, TAU + 1e-15, -TAU }) |to| {
+        const range = types.inTurn(to - 1, to);
+        try testing.expectApproxEqAbs(TAU - 1, range[0], 1e-14);
+        try testing.expectApproxEqAbs(TAU, range[1], 1e-14);
+    }
+    // A whole turn, and a range already in its turn, kept to the bit
+    try testing.expectEqual([2]f64{ 0, TAU }, types.inTurn(0, TAU));
+    try testing.expectEqual([2]f64{ 0.3, 6.1 }, types.inTurn(0.3, 6.1));
+}
+
+test "atOrAfter: a periodic parameter is moved to its first value from a range's start on, wherever the range starts" {
+    const TAU = types.TWO_PI;
+    for ([_]f64{ 0, -0.5, -TAU, 1, TAU, 3 * TAU + 1 }) |from| for ([_]f64{ 0, 1, 5.98, 6.2, -0.3, -TAU - 1, 2 * TAU }) |t| {
+        const at = types.atOrAfter(t, from);
+        try testing.expect(at >= from - 1e-14 and at < from + TAU);
+        try testing.expectApproxEqAbs(@cos(t), @cos(at), 1e-14);
+        try testing.expectApproxEqAbs(@sin(t), @sin(at), 1e-14);
+    };
+    // One already there, kept to the bit
+    try testing.expectEqual(@as(f64, 0.7), types.atOrAfter(0.7, 0));
+    try testing.expectEqual(@as(f64, -0.3), types.atOrAfter(-0.3, -0.5));
+}
+
 /// The least distance from `p` to the ellipse, by brute force: the best of `n` samples,
 /// then golden-section search about it.
 fn bruteEllipseDistance(e: curves.Ellipse, p: Vec3, n: usize) f64 {

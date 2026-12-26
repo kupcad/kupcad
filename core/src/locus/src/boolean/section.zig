@@ -490,8 +490,7 @@ const Section = struct {
                 .circle => |circle| {
                     // The end of the diameter through the origin's foot, the far one
                     const t = circle.project(vec.ZERO3) + std.math.pi;
-                    const turns = @ceil((e.t0 - t) / TWO_PI);
-                    if (t + turns * TWO_PI <= e.t1) size = @max(size, vec.length(circle.eval(t)));
+                    if (geometry.atOrAfter(t, e.t0) <= e.t1) size = @max(size, vec.length(circle.eval(t)));
                 },
                 // No solid has one yet (M5): its curve's reach, which holds every point of it
                 .ellipse => |ellipse| size = @max(size, check.curveReach(.{ .ellipse = ellipse }, vec.ZERO3)),

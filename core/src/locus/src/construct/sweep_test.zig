@@ -137,6 +137,26 @@ const OFF_AXIS_FAR: Vec3 = .{ 3e5, -3e5, 3e5 };
 /// the angles they are turned by.
 const OFF_AXIS_INNER = [_]f64{ 0, 0.5 };
 const OFF_AXIS_ANGLES = [_]f64{ 2 * std.math.pi, 1 };
+/// The tests of an arc beside its circle's seam (find nd): a D of each of `SEAM_ARC_RADII`,
+/// `SEAM_ARC_SPAN` round, its arc starting or ending off the seam (`+x` of its centre, and a
+/// revolved arc's farthest point from the axis) by each of `SEAM_ARC_ROUNDING` radians or
+/// `SEAM_ARC_ZONES` zones: nothing, a rounding either side, or the part of the zone a sheet
+/// takes for being on it, which on the small radius is past the parametric tolerance; the D
+/// `SEAM_ARC_OUT` radii from the axis, alone or a hole in a square `SEAM_ARC_FRAME` radii to
+/// its middle's side.
+const SEAM_ARC_RADII = [_]f64{ 0.1, 1 };
+const SEAM_ARC_SPAN: f64 = 1;
+const SEAM_ARC_ROUNDING = [_]f64{ 0, 1e-16, -4e-16 };
+const SEAM_ARC_ZONES = [_]f64{ 0.5, -0.5, 0.95, -0.95 };
+const SEAM_ARC_OUT: f64 = 3;
+const SEAM_ARC_FRAME: f64 = 2;
+/// How each is swept: up, leaning, turned part of the way, back past a half turn, fully.
+const SeamSweep = enum { up, leaning, turned, back, full };
+/// The balls of the test of an arc past its sphere's pole: radii, and how far their arc's
+/// centre is from the axis, in zones, within it: at a half of it a full turn's two generators
+/// are the zone apart.
+const POLE_RADII = [_]f64{ 0.1, 1 };
+const POLE_CENTRES = [_]f64{ 0.3, -0.3, 0.9, -0.9 };
 /// The disc of the tests of a turn short of the full one by an arc's reach: radius
 /// `REACH_DISC_RADIUS` about `REACH_DISC_CENTRE` from the axis, so farthest from it at
 /// their sum; the turn short there by each of `REACH_SHORT_ZONES` zones (within the zone,
@@ -1515,7 +1535,7 @@ test "revolve: a half or a quarter disc whose arc is centred on the axis is a sp
     // way round, which the interner keeps (a circle is the same either way round): the copy
     // read the kept record its own way, the quarter below the axis's foot on the far side
     // ran as the near side's, a seam edge 2 off its sphere (`gap_too_large`), and no full or
-    // half turn of such a profile was made (`arcOn`)
+    // half turn of such a profile was made (`keptRange`)
     for (ROUND_CENTRES) |zones| for ([_]bool{ false, true }) |quarter| for (ROUND_ANGLES) |angle| {
         var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
@@ -2230,5 +2250,156 @@ test "revolve: an outline of the profile lying along the axis sweeps nothing and
         defer profile.deinit();
         try testing.expectError(error.Degenerate, sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Y3, angle, .{ .tolerance = tol }, &diag));
         try testing.expectEqual(Code.below_feature_size, diag.first().?.code);
+    };
+}
+
+test "sweep: a D whose arc starts or ends at its circle's seam, to rounding or part of the zone either side, alone or a hole, is swept up, leaning and round an axis as anywhere else, in every frame (find nd: read at a whole turn less a rounding, its side ran past the turn, uv_box_outside_domain)" {
+    // An arc's copy was put on its circle by asking the angle of the vertex it starts at: at
+    // the seam a rounding, or the zone a sheet lets the vertex lie off, before it. A D turned
+    // about z and extruded was refused in a third of the frames, one starting half a zone
+    // before its seam in every one; turned about an axis, the torus's angle was asked of the
+    // vertex as well
+    talloc.begin();
+    defer talloc.end();
+    const transform = @import("transform.zig");
+    const Edge = primitives.OutlineEdge;
+    for (SEAM_ARC_RADII) |r| for (0..SEAM_ARC_ROUNDING.len + SEAM_ARC_ZONES.len) |i| for ([_]bool{ false, true }) |ends| for ([_]bool{ false, true }) |hole| {
+        const off = if (i < SEAM_ARC_ROUNDING.len) SEAM_ARC_ROUNDING[i] else SEAM_ARC_ZONES[i - SEAM_ARC_ROUNDING.len] * tol.zone / r;
+        const from = if (ends) off - SEAM_ARC_SPAN else off;
+        const to = from + SEAM_ARC_SPAN;
+        const x = SEAM_ARC_OUT * r;
+        const a: vec.Vec2 = .{ x + r * @cos(from), r * @sin(from) };
+        const b: vec.Vec2 = .{ x + r * @cos(to), r * @sin(to) };
+        const dee = [_]Edge{ .{ .a = a, .b = b, .arc = .{ .c = .{ x, 0 }, .r = r, .ccw = true } }, .{ .a = b, .b = a } };
+        const half = SEAM_ARC_FRAME * r;
+        const corners = [4]vec.Vec2{ .{ x - half, -half }, .{ x + half, -half }, .{ x + half, half }, .{ x - half, half } };
+        var around: [4]Edge = undefined;
+        for (&around, 0..) |*e, k| e.* = .{ .a = corners[k], .b = corners[(k + 1) % 4] };
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var sheet = try primitives.outlines(talloc.allocator(), tol, if (hole) &.{ &around, &dee } else &.{&dee}, &diag);
+        defer sheet.deinit();
+        // The D's area, and its moment about the axis
+        const cut = r * r * (SEAM_ARC_SPAN - @sin(SEAM_ARC_SPAN)) / 2;
+        const cut_moment = cut * x + 2 * std.math.pow(f64, r * @sin(SEAM_ARC_SPAN / 2), 3) / 3 * @cos((from + to) / 2);
+        const whole = 4 * half * half;
+        const area = if (hole) whole - cut else cut;
+        const moment = if (hole) whole * x - cut_moment else cut_moment;
+        // An arc's end the sheet took for on the seam is as far from its vertex: a crack that
+        // wide round the solid, as far out as the solid reaches
+        const slack = @abs(off) * r * (x + r) + 1e-6 * area;
+        for (0..OFF_AXIS_FRAMES) |k| for ([_]SeamSweep{ .up, .leaning, .turned, .back, .full }) |how| {
+            errdefer std.debug.print("radius {d}, off {d}, ends {}, hole {}, frame {d}, {s}: {f}\n", .{ r, off, ends, hole, k, @tagName(how), diag });
+            diag.clear();
+            const map = offAxisFrame(k).map;
+            const angle: f64 = switch (how) {
+                .up, .leaning => 0,
+                .turned => 1,
+                .back => -4,
+                .full => 2 * std.math.pi,
+            };
+            var solid = if (angle != 0) try revolvedInFrame(&sheet, k, angle, &diag) else up: {
+                var moved = try transform.transform(talloc.allocator(), &sheet, &map, .{}, &diag);
+                defer moved.deinit();
+                break :up try sweep.extrude(talloc.allocator(), &moved, map.vector(.{ if (how == .leaning) r / 2 else 0, 0, r }), .{}, &diag);
+            };
+            defer solid.deinit();
+            try expectValid(&solid);
+            const want = if (angle != 0) @abs(angle) * moment else area * r;
+            const reach = if (angle != 0) @abs(angle) * (x + r) else r;
+            try testing.expectApproxEqAbs(want, (try mass.mass(&solid, .{}, &diag)).volume, reach * slack);
+        };
+    };
+}
+
+test "extrude: a sheet whose arc's or ellipse's ranges are a turn on, as one read from outside may have them, is swept and turned in the turn its surface has" {
+    const test_bodies = @import("test_bodies.zig");
+    for ([_]f64{ 0, 2 * std.math.pi, -2 * std.math.pi }) |on| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("ranges {d} on: {f}\n", .{ on, diag });
+        var disc = try primitives.circle(talloc.allocator(), tol, 2, &diag);
+        defer disc.deinit();
+        for (disc.edges.items) |*e| {
+            e.t0 += on;
+            e.t1 += on;
+        }
+        var oval = try test_bodies.ellipseDisc(talloc.allocator(), tol, vec.X3, vec.Y3, 2, 1, on, std.math.pi, &diag);
+        defer oval.deinit();
+        for ([_]*const Body{ &disc, &oval }, [_]f64{ 4, 2 }) |sheet, area| {
+            try expectValid(sheet);
+            var solid = try sweep.extrude(talloc.allocator(), sheet, .{ 0.5, 0, 3 }, .{}, &diag);
+            defer solid.deinit();
+            try expectValid(&solid);
+            try testing.expectApproxEqRel(3 * std.math.pi * area, (try mass.mass(&solid, .{}, &diag)).volume, 1e-9);
+        }
+        // Revolved about a line beside it, the disc's point farthest from the axis, its
+        // torus's seam, is the middle of an arc, found there in the turn the arc's range is in
+        var ring = try sweep.revolve(talloc.allocator(), &disc, .{ 0, -5, 0 }, vec.neg(vec.X3), 2 * std.math.pi, .{}, &diag);
+        defer ring.deinit();
+        try expectValid(&ring);
+        try testing.expectApproxEqRel(2 * std.math.pi * 5 * std.math.pi * 4, (try mass.mass(&ring, .{}, &diag)).volume, 1e-9);
+    }
+}
+
+test "revolve: a small half or quarter disc whose arc's centre is off the axis within the zone is a ball or half of one, its arc's end past the pole the pole (find nd's class: the sphere's latitude past its pole, uv_box_outside_domain)" {
+    // The arc runs past the axis by its centre's distance from it; on a radius of 0.1 that
+    // is past the parametric tolerance as an angle, and the sphere's face past its pole
+    const Edge = primitives.OutlineEdge;
+    for (POLE_RADII) |r| for (POLE_CENTRES) |zones| for ([_]bool{ false, true }) |quarter| for (OFF_AXIS_ANGLES) |angle| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const x = zones * tol.zone;
+        const arc: primitives.OutlineArc = .{ .c = .{ x, 0 }, .r = r, .ccw = true };
+        const top: vec.Vec2 = .{ 0, r };
+        const low: vec.Vec2 = if (quarter) .{ 0, 0 } else .{ 0, -r };
+        const side: vec.Vec2 = .{ x + r, 0 };
+        const ball = [_]Edge{ .{ .a = top, .b = low }, .{ .a = low, .b = top, .arc = arc } };
+        const cap = [_]Edge{ .{ .a = top, .b = low }, .{ .a = low, .b = side }, .{ .a = side, .b = top, .arc = arc } };
+        var profile = try primitives.outlines(talloc.allocator(), tol, &.{if (quarter) &cap else &ball}, &diag);
+        defer profile.deinit();
+        const want = angle * r * r * r * @as(f64, if (quarter) 1 else 2) / 3;
+        for (0..OFF_AXIS_FRAMES) |k| {
+            errdefer std.debug.print("radius {d}, centre {d} zones, quarter {}, angle {d}, frame {d}: {f}\n", .{ r, zones, quarter, angle, k, diag });
+            diag.clear();
+            var solid = try revolvedInFrame(&profile, k, angle, &diag);
+            defer solid.deinit();
+            try test_helpers.expectValidAt(&solid, .global);
+            try testing.expectApproxEqRel(want, (try mass.mass(&solid, .{}, &diag)).volume, 10 * tol.zone / r);
+        }
+    };
+}
+
+test "extrude: a disc, a half disc and a segment turned about z in steps of 15 degrees, swept up or leaning, have their area times their height for a volume (find nd: a third refused, and a leaning disc of 4.18879 for 3.14159, one of its halves a part of a turn off)" {
+    const transform = @import("transform.zig");
+    const Edge = primitives.OutlineEdge;
+    const at = [_]vec.Vec2{ .{ 0, 0 }, .{ 3, 2 } };
+    for (at) |c| for (0..3) |shape| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        // The ends about the centre of a full disc's halves, a half disc's quarters, a segment's arc
+        const far: f64 = if (shape == 2) 2 else std.math.pi;
+        const arc: primitives.OutlineArc = .{ .c = c, .r = 1, .ccw = true };
+        const ends = [3]f64{ if (shape == 1) -std.math.pi / 2.0 else 0, if (shape == 1) 0 else far, if (shape == 1) std.math.pi / 2.0 else 2 * std.math.pi };
+        var p: [3]vec.Vec2 = undefined;
+        for (ends, &p) |t, *q| q.* = .{ c[0] + @cos(t), c[1] + @sin(t) };
+        const outline: []const Edge = switch (shape) {
+            0 => &.{ .{ .a = p[0], .b = p[1], .arc = arc }, .{ .a = p[1], .b = p[2], .arc = arc } },
+            1 => &.{ .{ .a = p[0], .b = p[1], .arc = arc }, .{ .a = p[1], .b = p[2], .arc = arc }, .{ .a = p[2], .b = p[0] } },
+            else => &.{ .{ .a = p[0], .b = p[1], .arc = arc }, .{ .a = p[1], .b = p[0] } },
+        };
+        const areas = [3]f64{ std.math.pi, std.math.pi / 2.0, (2 - @sin(2.0)) / 2.0 };
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &.{outline}, &diag);
+        defer sheet.deinit();
+        for (0..24) |step| for ([_]Vec3{ vec.Z3, .{ 0.5, 0.2, 1 }, .{ 1, 0, -1 } }) |direction| {
+            errdefer std.debug.print("shape {d} about {any}, turned {d} steps, along {any}: {f}\n", .{ shape, c, step, direction, diag });
+            diag.clear();
+            var turned = try transform.transform(talloc.allocator(), &sheet, &@import("../math/mat.zig").Affine.rotate(vec.Z3, @as(f64, @floatFromInt(step)) * std.math.pi / 12.0), .{}, &diag);
+            defer turned.deinit();
+            var solid = try sweep.extrude(talloc.allocator(), &turned, direction, .{}, &diag);
+            defer solid.deinit();
+            try expectValid(&solid);
+            try testing.expectApproxEqRel(areas[shape], (try mass.mass(&solid, .{}, &diag)).volume, 1e-9);
+        };
     };
 }
