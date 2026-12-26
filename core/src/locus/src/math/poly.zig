@@ -99,8 +99,20 @@ pub fn roots(p: Poly, lo: f64, hi: f64) Roots {
         if (t >= lo and t <= hi) out.push(t);
         return out;
     }
+    return signChanges(p, Poly.eval, p, lo, hi);
+}
+
+/// The roots in `[lo, hi]`, in increasing order, of `value(context, t)`, a continuous
+/// function every root of which is one of `p`'s: between two critical points of `p`, where
+/// `p` has one root at most, `value` has one where its sign changes and none where it does
+/// not. For a function `p` is a product with: `p`'s other roots are never looked for, however
+/// near the function's they lie, and rounding puts a critical point on one side or the other
+/// of a root, never loses the root.
+pub fn signChanges(context: anytype, comptime value: fn (@TypeOf(context), f64) f64, p: Poly, lo: f64, hi: f64) Roots {
+    var out: Roots = .{};
+    if (!(lo <= hi) or p.degree == 0) return out;
     // The pieces between the derivative's roots, on each of which `p` is monotone
-    const crit = roots(p.derivative(), lo, hi);
+    const crit = criticalPoints(p, lo, hi);
     var cuts: [MAX_DEGREE + 2]f64 = undefined;
     var n: usize = 0;
     cuts[n] = lo;
@@ -116,8 +128,8 @@ pub fn roots(p: Poly, lo: f64, hi: f64) Roots {
     for (0..n - 1) |i| {
         const a = cuts[i];
         const b = cuts[i + 1];
-        const fa = p.eval(a);
-        const fb = p.eval(b);
+        const fa = value(context, a);
+        const fb = value(context, b);
         if (fa == 0) {
             out.push(a);
             continue;
@@ -127,7 +139,7 @@ pub fn roots(p: Poly, lo: f64, hi: f64) Roots {
             continue;
         }
         if ((fa < 0) == (fb < 0)) continue;
-        out.push(bisect(p, a, b, fa));
+        out.push(bisect(context, value, a, b, fa));
     }
     return out;
 }
@@ -138,8 +150,8 @@ pub fn criticalPoints(p: Poly, lo: f64, hi: f64) Roots {
     return roots(p.derivative(), lo, hi);
 }
 
-/// The root of `p` in `[a, b]`, `p` monotone there with a sign change, `fa = p(a)`.
-fn bisect(p: Poly, a0: f64, b0: f64, fa0: f64) f64 {
+/// The root of `value` in `[a, b]`, one there with a sign change, `fa0` its value at `a`.
+fn bisect(context: anytype, comptime value: fn (@TypeOf(context), f64) f64, a0: f64, b0: f64, fa0: f64) f64 {
     var a = a0;
     var b = b0;
     const a_negative = fa0 < 0;
@@ -147,7 +159,7 @@ fn bisect(p: Poly, a0: f64, b0: f64, fa0: f64) f64 {
     while (step < MAX_BISECTIONS) : (step += 1) {
         const m = a + (b - a) / 2;
         if (m == a or m == b) break;
-        const fm = p.eval(m);
+        const fm = value(context, m);
         if (fm == 0) return m;
         if ((fm < 0) == a_negative) a = m else b = m;
     }
