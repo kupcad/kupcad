@@ -107,14 +107,30 @@ pub const Candidate = struct {
     normal: Vec3,
     /// The normal against the segment's direction.
     cosine: f64,
+    /// Whether it is the segment's nearest approach to the surface and not a crossing of it
+    /// (`Meeting.tangent`).
+    tangent: bool = false,
 
     fn lessThan(_: void, a: Candidate, b: Candidate) bool {
         return a.t < b.t;
     }
 
-    fn isClean(self: Candidate) bool {
-        return self.place == .inside and @abs(self.cosine) > CLEAN_COSINE;
+    /// Whether the segment crosses the boundary there by the sign of `cosine` alone: strictly
+    /// inside the face, through its surface and not along it. The one decision of it, for the
+    /// crossings (`cast`) and a point's classification (`point_in_body.decide`). Not by the
+    /// cosine alone: a tangency's is no zero (find mm).
+    pub fn isClean(self: Candidate) bool {
+        return self.place == .inside and !self.tangent and @abs(self.cosine) > CLEAN_COSINE;
     }
+};
+
+/// Where a line meets a surface, at `t` along it.
+const Meeting = struct {
+    t: f64,
+    /// Whether the line only comes near the surface there and turns back, within the zone of
+    /// it on either side (`surfaceRoots`), or touches it: the place says nothing of which side
+    /// the line goes on to.
+    tangent: bool = false,
 };
 
 /// Whether two meetings of the line `origin + t·dir` with `body`, `first` the nearer, are
@@ -326,21 +342,21 @@ pub fn candidates(allocator: std.mem.Allocator, body: *const Body, index: *const
     work.add(.ray_faces, items.items.len);
     std.mem.sort(u32, items.items, {}, std.sort.asc(u32));
 
-    var ts: std.ArrayList(f64) = .empty;
-    defer ts.deinit(allocator);
+    var meetings: std.ArrayList(Meeting) = .empty;
+    defer meetings.deinit(allocator);
     for (items.items) |item| {
         const f = index.faces[item];
         const face = body.face(f);
         const surface = body.geometry.surface(face.surface);
-        ts.clearRetainingCapacity();
-        try surfaceRoots(allocator, body, surface, face.uv_box, origin, dir, lo, hi, &ts);
-        for (ts.items) |t| {
-            const p = vec.addScaled(origin, dir, t);
+        meetings.clearRetainingCapacity();
+        try surfaceRoots(allocator, body, surface, face.uv_box, origin, dir, lo, hi, &meetings);
+        for (meetings.items) |m| {
+            const p = vec.addScaled(origin, dir, m.t);
             const uv = in_face.uvOf(body, f, p);
             const place = try in_face.meetingIn(allocator, body, f, p, uv, try index.edgesOf(item, body, diag), diag);
             if (place == .outside) continue;
             const normal = in_face.outwardNormal(body, f, uv);
-            try out.append(allocator, .{ .t = t, .face = f, .place = place, .normal = normal, .cosine = vec.dot(normal, dir) });
+            try out.append(allocator, .{ .t = m.t, .face = f, .place = place, .normal = normal, .cosine = vec.dot(normal, dir), .tangent = m.tangent });
         }
     }
 }
@@ -513,14 +529,21 @@ fn readBeyond(body: *const Body) f64 {
     return incidence.reach(body.tol, body.tol.zone);
 }
 
-/// Appends to `out` the parameters in `[lo, hi]` at which the line `origin + t·dir`
-/// (`dir` unit) meets `surface`: crossings and tangencies within the zone.
-fn surfaceRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfaces.Surface, uv_box: geometry.Box2, origin: Vec3, dir: Vec3, lo: f64, hi: f64, out: *std.ArrayList(f64)) Error!void {
+/// Appends to `out` where in `[lo, hi]` the line `origin + t·dir` (`dir` unit) meets
+/// `surface`: its crossings, and its tangencies, the critical points of the surface's equation
+/// along the line within the zone of the surface, marked so. A tangency is a crossing nowhere:
+/// the line passes the surface up to a zone outside it, or up to a zone inside it with a
+/// crossing either side. By the cosine there it was one: the equation's critical point is the
+/// line's nearest point to a cylinder or a sphere, but to a torus or a cone only within the
+/// zone over the size of the surface, and the normal there leans off the square by as much, so
+/// a ray 0.9 zones outside a ring of tube 1 entered it once and never left, 1 time in 4 (find
+/// mm). A root that is the critical point itself is a double one, a tangency.
+fn surfaceRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfaces.Surface, uv_box: geometry.Box2, origin: Vec3, dir: Vec3, lo: f64, hi: f64, out: *std.ArrayList(Meeting)) Error!void {
     const form = analytic(surface, origin, dir) orelse return freeFormRoots(allocator, body, surface, uv_box, origin, dir, lo, hi, out);
     const s_lo = lo - form.t_c;
     const s_hi = hi - form.t_c;
     const roots = if (form.spindle) |spindle| poly.signChanges(spindle, SpindleLine.height, form.f, s_lo, s_hi) else poly.roots(form.f, s_lo, s_hi);
-    for (roots.slice()) |s| try keep(body, surface, origin, dir, form.t_c + s, out, allocator);
+    for (roots.slice()) |s| try keep(body, surface, origin, dir, .{ .t = form.t_c + s }, out, allocator);
     // A tangency: the segment's nearest approach to the surface, within the zone of it
     const crit = poly.criticalPoints(form.f, s_lo, s_hi);
     for (crit.slice()) |s| {
@@ -529,8 +552,11 @@ fn surfaceRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfac
         const uv = surface.project(p, body.tol.approx, in_face.NEWTON_STEPS);
         if (vec.distance(surface.eval(uv[0], uv[1]), p) > body.tol.zone) continue;
         var near = false;
-        for (out.items) |known| near = near or @abs(known - t) <= body.tol.zone;
-        if (!near) try keep(body, surface, origin, dir, t, out, allocator);
+        for (out.items) |*known| {
+            near = near or @abs(known.t - t) <= body.tol.zone;
+            if (known.t == t) known.tangent = true;
+        }
+        if (!near) try keep(body, surface, origin, dir, .{ .t = t, .tangent = true }, out, allocator);
     }
 }
 
@@ -558,14 +584,14 @@ fn polish(surface: surfaces.Surface, origin: Vec3, dir: Vec3, x: *[3]f64) void {
     }
 }
 
-/// Appends `t` unless the surface's form rules the point out (a cone's other nappe).
-fn keep(body: *const Body, surface: surfaces.Surface, origin: Vec3, dir: Vec3, t: f64, out: *std.ArrayList(f64), allocator: std.mem.Allocator) Error!void {
+/// Appends `meeting` unless the surface's form rules the point out (a cone's other nappe).
+fn keep(body: *const Body, surface: surfaces.Surface, origin: Vec3, dir: Vec3, meeting: Meeting, out: *std.ArrayList(Meeting), allocator: std.mem.Allocator) Error!void {
     if (surface == .cone) {
         const cone = surface.cone;
-        const local = cone.frame.toLocal(vec.addScaled(origin, dir, t));
+        const local = cone.frame.toLocal(vec.addScaled(origin, dir, meeting.t));
         if (cone.r + local[2] * @tan(cone.half_angle) < -body.tol.zone) return;
     }
-    try out.append(allocator, t);
+    try out.append(allocator, meeting);
 }
 
 /// An analytic surface's implicit equation along the line, as a polynomial in the
@@ -650,8 +676,10 @@ fn analytic(surface: surfaces.Surface, origin: Vec3, dir: Vec3) ?Form {
 /// every cell of a `FREE_FORM_GRID` square grid whose box (its corners' and centre's,
 /// grown by `CELL_BULGE`) the segment meets, Newton (Levenberg–Marquardt) on
 /// `S(u, v) − (O + t·d) = 0`; a root is kept when its residual is within `approx`, its
-/// parameters in the box and `t` in range, once (within the zone).
-fn freeFormRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfaces.Surface, box: geometry.Box2, origin: Vec3, dir: Vec3, lo: f64, hi: f64, out: *std.ArrayList(f64)) Error!void {
+/// parameters in the box and `t` in range, once (within the zone). One `polish` does not
+/// bring to rounding is a tangency (`Meeting.tangent`): the line's nearest approach within
+/// `approx` of the surface, or two roots so near each other that Newton's steps crawl.
+fn freeFormRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfaces.Surface, box: geometry.Box2, origin: Vec3, dir: Vec3, lo: f64, hi: f64, out: *std.ArrayList(Meeting)) Error!void {
     if (box.isEmpty()) return;
     const tol = body.tol;
     const n: f64 = @floatFromInt(FREE_FORM_GRID);
@@ -685,8 +713,12 @@ fn freeFormRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfa
             if (x[0] < box.min[0] - slack_u or x[0] > box.max[0] + slack_u or x[1] < box.min[1] - slack_v or x[1] > box.max[1] + slack_v) continue;
             if (x[2] < lo or x[2] > hi) continue;
             var known = false;
-            for (out.items) |t| known = known or @abs(t - x[2]) <= tol.zone;
-            if (!known) try out.append(allocator, x[2]);
+            for (out.items) |m| known = known or @abs(m.t - x[2]) <= tol.zone;
+            if (known) continue;
+            // No root to the last bits: the least distance found, a tangency
+            const p = vec.addScaled(origin, dir, x[2]);
+            const off = vec.distance(surface.eval(x[0], x[1]), p);
+            try out.append(allocator, .{ .t = x[2], .tangent = off > canonical.roundingAt(canonical.magnitude(&.{ origin, p })) });
         }
     }
 }

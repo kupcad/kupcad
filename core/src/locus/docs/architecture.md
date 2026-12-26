@@ -3404,13 +3404,16 @@ with every face's surface whose box the segment meets, in closed form for planes
 cylinders, cones, spheres and tori (`math/poly.zig`: the roots of the implicit equation
 along the line, degree 1, 2 or 4, by derivative isolation and bisection, the parameter
 measured from the line's point nearest the centre, axis or apex so the coefficients
-don't cancel; a critical point within the zone of the surface is a tangency; a spindle
+don't cancel; a critical point within the zone of the surface is a tangency, marked so
+(`Meeting.tangent`) and never a crossing, whatever the cosine there, which is no zero on a
+torus or a cone: the equation's critical point is only near the ray's nearest point, and by the
+cosine a ray 0.9 zones outside a ring entered it and never left, find mm; a spindle
 torus's quartic is zero too on the tube carried on past the axis, no sheet of the surface, so
 its roots are the sign changes of the height over the own sheet between the quartic's critical
 points, `poly.signChanges`, however near the two sheets lie, find ml), by
 Levenberg–Marquardt and then Newton on `S(u, v) = O + t·d` from a 16 × 16 grid of seeds for
 extrusion, revolution and NURBS surfaces (sampled: a grazing pair between seeds may be
-missed); kept when in the face or on its boundary. A meeting is on the boundary within
+missed; a meeting Newton does not bring to rounding is a tangency too); kept when in the face or on its boundary. A meeting is on the boundary within
 the zone of an edge, and in an edge's sliver (`in_face.meeting`, `inSliver`): an edge a
 boolean kept on its source's line (D28) lies off the surface of one of its faces by its
 lift, up to the reach, and the two surfaces' own line runs the lift over the sine of the
@@ -3465,7 +3468,8 @@ within the zone of its edge from cap to cap, was one run from the bottom to the 
 its far side sampled halfway from the run's first candidate to the segment's end, on
 the edge still, so in: an entry and no exit, find jg, 2026-12-11); a place
 that is one candidate strictly inside its face, not tangent, crosses by the sign of its
-normal; any other (edge, vertex, tangency) is decided by classifying the points halfway to its neighbours (the segment's ends the neighbours of
+normal (`raycast.Candidate.isClean`, the one decision of it, a point's classification
+asking the same); any other (edge, vertex, tangency) is decided by classifying the points halfway to its neighbours (the segment's ends the neighbours of
 the first and the last: along a tangent the segment stays within the zone of a curved
 face for √(2·r·zone), and a side 16 zones off was on the boundary, a touch counted as an
 exit, 2026-11-16), the difference being the crossing, no

@@ -54,6 +54,24 @@ const NEAR_SPHERES = [_]struct { r: f64, off: f64, zone: f64, out: f64 }{
     .{ .r = 3000, .off = 1.2, .zone = 1e-5, .out = 0 },
 };
 
+/// The solids of the graze tests: a cone all but a needle, by its foot's radius over its size,
+/// and a ring all but closed at its waist.
+const SPIKE_FOOT: f64 = 0.02;
+const WAIST_MAJOR: f64 = 1.01;
+const GRAZE_SIZES = [_]f64{ 0.1, 1, 30 };
+/// How far off the surface a ray grazes it, outward, in zones.
+const GRAZE_ZONES = [_]f64{ -5, -2, -1.02, -0.9, -0.5, -0.1, 0, 0.1, 0.5, 0.9, 1.02, 2, 5 };
+/// Points beside a lemon's pole, 4 to 12 zones outside it, whose rays graze it on the way: the
+/// disc's centre and radius, and the point from the axis, up it and round it.
+const GRAZED_FROM = [_]struct { major: f64, r: f64, rho: f64, y: f64, turn: f64 }{
+    .{ .major = -0.9999, .r = 1, .rho = 0.00005072367465495571, .y = 0.013474996143257952, .turn = 2.6607863655440007 },
+    .{ .major = -99.99, .r = 100, .rho = 0.00011480671427541621, .y = 1.4136512503023742, .turn = 2.1972593266183984 },
+    .{ .major = -99.99, .r = 100, .rho = 0.00012255270788667357, .y = 1.4139368857031305, .turn = 2.4240067242828 },
+    .{ .major = -99.99, .r = 100, .rho = 0.00010042118863960342, .y = 1.413422749493295, .turn = 2.5034258448470674 },
+    .{ .major = -9.99, .r = 10, .rho = 0.00011543354834041752, .y = 0.4467645194171895, .turn = 2.505821942997305 },
+    .{ .major = -9.99, .r = 10, .rho = 0.00011542095424993093, .y = 0.44680730709908895, .turn = 2.4924930342186613 },
+};
+
 /// A body with its face index, for the queries.
 const Indexed = struct {
     body: Body,
@@ -741,4 +759,142 @@ test "ray cast: an apple and a lemon crossed where their profile says, across, a
     // The rest touch the solid, or pass the axis where a part turn has an edge along it
     errdefer std.debug.print("{d} rays of {d} asked\n", .{ asked, rays });
     try testing.expect(asked * 10 > rays * 7);
+}
+
+/// A solid of revolution a ray grazes, of size `s`, and its profile in closed form.
+const Grazed = enum {
+    ball,
+    column,
+    cone,
+    spike,
+    ring,
+    waist,
+    apple,
+    lemon,
+
+    fn made(kind: Grazed, s: f64, diag: *Diagnostics) !Body {
+        const a = testing.allocator;
+        return switch (kind) {
+            .ball => primitives.sphere(a, tol, s, diag),
+            .column => primitives.cylinder(a, tol, s, 4 * s, false, diag),
+            .cone => primitives.cone(a, tol, s, 0, 2 * s, false, diag),
+            .spike => primitives.cone(a, tol, SPIKE_FOOT * s, 0, 2 * s, false, diag),
+            .ring => primitives.torus(a, tol, 5 * s, s, diag),
+            .waist => primitives.torus(a, tol, WAIST_MAJOR * s, s, diag),
+            .apple, .lemon => {
+                var spindle = try Spindle.init(tol, kind.major() * s, s, 2 * PI, mat.Affine.rotate(vec.X3, PI / 2.0));
+                spindle.solid.index.deinit(a);
+                spindle.solid.diag.deinit();
+                return spindle.solid.body;
+            },
+        };
+    }
+
+    fn major(kind: Grazed) f64 {
+        return switch (kind) {
+            .ring => 5,
+            .waist => WAIST_MAJOR,
+            .apple => 0.5,
+            .lemon => -0.9,
+            else => 0,
+        };
+    }
+
+    /// How far outside the solid `p` is, about z: under 0 inside, no farther than the boundary.
+    fn outside(kind: Grazed, s: f64, p: Vec3) f64 {
+        const rho = std.math.hypot(p[0], p[1]);
+        const foot: f64 = if (kind == .spike) SPIKE_FOOT else 1;
+        return switch (kind) {
+            .ball => vec.length(p) - s,
+            .column => @max(rho - s, @max(-p[2], p[2] - 4 * s)),
+            .cone, .spike => @max((rho - foot * (s - p[2] / 2)) / @sqrt(1 + foot * foot / 4), -p[2]),
+            .ring, .waist, .apple, .lemon => std.math.hypot(rho - kind.major() * s, p[2]) - s,
+        };
+    }
+};
+
+/// Asks rays grazing each solid at each distance of `GRAZE_ZONES`, each size and frame: along
+/// the surface four ways at four places, moved off it along the normal. `ask` gets the solid,
+/// its kind and size, the way back to its own frame, the ray, how far along it the graze is and
+/// its hits.
+fn forEachGraze(comptime ask: fn (kind: Grazed, s: f64, back: *const mat.Affine, o: Vec3, dir: Vec3, graze: f64, length: f64, hits: []const raycast.Hit) anyerror!void) !void {
+    for (std.enums.values(Grazed)) |kind| for (GRAZE_SIZES) |s| for (spindleFrames()) |map| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var made = try kind.made(s, &diag);
+        defer made.deinit();
+        var solid = try Indexed.of(try transform.transform(testing.allocator, &made, &map, .{}, &diag));
+        defer solid.deinit();
+        const back = map.inverse().?;
+        for (solid.index.faces) |f| {
+            const face = solid.body.face(f);
+            const surface = solid.body.geometry.surface(face.surface);
+            if (surface == .plane) continue;
+            const box = face.uv_box;
+            for ([_][2]f64{ .{ 0.21, 0.13 }, .{ 0.83, 0.58 } }) |share| for ([_]f64{ 0, 0.7, 1.4, 2.4 }) |way| for (GRAZE_ZONES) |zones| {
+                const u = box.min[0] + share[0] * (box.max[0] - box.min[0]);
+                const v = box.min[1] + share[1] * (box.max[1] - box.min[1]);
+                const at = surface.sample(u, v);
+                const dir = vec.add(vec.scale(vec.normalized(at.du).?, @cos(way)), vec.scale(vec.normalized(at.dv).?, @sin(way)));
+                const q = vec.addScaled(at.p, in_face.outwardNormal(&solid.body, f, .{ u, v }), zones * tol.zone);
+                const before = 13 * s;
+                const o = vec.addScaled(q, dir, -before);
+                const length = 30 * s;
+                const hits = try solid.cast(o, vec.addScaled(o, dir, length));
+                defer testing.allocator.free(hits);
+                errdefer std.debug.print("{s} of size {d}, face {d} at {any} way {d}, {d} zones off: hits {any}\n", .{ @tagName(kind), s, @backingInt(f), share, way, zones, hits });
+                try ask(kind, s, &back, o, dir, before, length, hits);
+            };
+        }
+    };
+}
+
+test "ray cast: a ray grazing a curved face up to 5 zones off it either way goes in as often as out, on a ball, a column, cones, rings and spindles, of any size and in every frame (find mm: a ring grazed 0.9 zones off was entered and never left)" {
+    try forEachGraze(struct {
+        fn ask(kind: Grazed, s: f64, back: *const mat.Affine, o: Vec3, dir: Vec3, _: f64, length: f64, hits: []const raycast.Hit) anyerror!void {
+            try testing.expect(kind.outside(s, back.point(o)) > 0 and kind.outside(s, back.point(vec.addScaled(o, dir, length))) > 0);
+            var inside: i32 = 0;
+            for (hits) |hit| {
+                inside += hit.crossing;
+                try testing.expect(inside == 0 or inside == 1);
+            }
+            try testing.expectEqual(@as(i32, 0), inside);
+        }
+    }.ask);
+}
+
+test "ray cast: a ray grazing a free-form side goes in as often as out, also where the solver stops short of it (find mm)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var profile = try test_bodies.ellipseSheet(testing.allocator, tol, &diag);
+    defer profile.deinit();
+    var slab = try Indexed.of(try sweep.extrude(testing.allocator, &profile, .{ 0, 0, 4 }, .{}, &diag));
+    defer slab.deinit();
+    // Its side bulges to the half ellipse about (2, 1.5), 0.8 across and 1.5 along,
+    // and rays graze it all along; near its ends, leaning most, the solver stopped short
+    for (0..60) |i| for ([_]f64{ -5, -0.5, -0.1, 0, 0.1, 0.4, 0.49, 0.5, 0.51, 1, 5 }) |zones| {
+        const end = @as(f64, @floatFromInt(40 + i % 20)) / 599 - 0.5;
+        const share = if (i < 20) end else if (i < 40) -end else @as(f64, @floatFromInt(i - 40)) / 20 - 0.5;
+        const at = 2.6 * share;
+        const lean = 2.2 * @sin(7 * share);
+        const normal = vec.normalized(.{ 1.5 * @cos(at), 0.8 * @sin(at), 0 }).?;
+        const dir = vec.add(vec.scale(vec.cross(vec.Z3, normal), @cos(lean)), .{ 0, 0, @sin(lean) });
+        const q = vec.addScaled(.{ 2 + 0.8 * @cos(at), 1.5 + 1.5 * @sin(at), 2 + share }, normal, zones * tol.zone);
+        const hits = try slab.cast(vec.addScaled(q, dir, -11), vec.addScaled(q, dir, 10));
+        defer testing.allocator.free(hits);
+        var inside: i32 = 0;
+        for (hits) |hit| inside += hit.crossing;
+        errdefer std.debug.print("at {d} leaning {d}, {d} zones off: hits {any}\n", .{ at, lean, zones, hits });
+        try testing.expectEqual(@as(i32, 0), inside);
+    };
+}
+
+test "containment: a point beside a needle lemon's pole whose ray grazes the lemon is outside it (find mm)" {
+    for (GRAZED_FROM) |case| {
+        var spindle = try Spindle.init(tol, case.major, case.r, 2 * PI, mat.Affine.identity);
+        defer spindle.deinit();
+        const p = spindle.at(case.rho, case.y, case.turn);
+        try testing.expect(spindle.depth(p) < -4 * tol.zone);
+        try testing.expectEqual(point_in_body.Place.outside, try spindle.solid.place(p));
+    }
 }
