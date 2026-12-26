@@ -1031,3 +1031,65 @@ test "ray cast: along a ray grazing a curved face the crossings so far say in or
         }
     }.ask);
 }
+
+test "ray cast: a ray touching a free-form ring's waist from inside is in the solid to where it leaves, not out of it from the touch on (find mm: a free-form face's line goes far from it halfway)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    errdefer std.debug.print("{f}\n", .{diag});
+    // The ellipse sheet's bulge turned about the axis beyond it: a waist of radius 1 about
+    // (3.8, 1.5, 0), where the wall curves away from a leaning ray and comes back to it
+    var sheet = try test_bodies.ellipseSheet(testing.allocator, tol, &diag);
+    defer sheet.deinit();
+    var ring = try Indexed.of(try sweep.revolve(testing.allocator, &sheet, .{ 3.8, 0, 0 }, vec.neg(vec.Y3), 2 * PI, .{}, &diag));
+    defer ring.deinit();
+    for (0..12) |i| for ([_]f64{ 1, -1 }) |way| for ([_]f64{ -0.5, 0, 0.5, 1.5 }) |deep| {
+        const turn = 0.3 + 2 * PI * @as(f64, @floatFromInt(i)) / 12;
+        const out: Vec3 = .{ @cos(turn), 0, @sin(turn) };
+        const lean = std.math.atan2(@as(f64, 1.3), @as(f64, 0.98)) * way;
+        const dir = vec.add(vec.scale(vec.cross(out, vec.Y3), @cos(lean)), vec.scale(vec.Y3, @sin(lean)));
+        const waist = vec.addScaled(.{ 3.8, 1.5, 0 }, out, 1 + deep * tol.zone);
+        const hits = try ring.cast(vec.addScaled(waist, dir, -4), vec.addScaled(waist, dir, 4));
+        defer testing.allocator.free(hits);
+        errdefer std.debug.print("ray {d}, {d}, {d} zones inside: {any}\n", .{ i, way, deep, hits });
+        // In the solid halfway from the touch to either end of its chord, 1.6 off, and out past them
+        for ([_]f64{ -2, -0.8, 0.8, 2 }) |t| {
+            var inside: i32 = 0;
+            for (hits) |hit| {
+                if (hit.t < 4 + t) inside += hit.crossing;
+            }
+            try testing.expectEqual(@as(i32, @intFromBool(@abs(t) < 1)), inside);
+        }
+    };
+}
+
+test "ray cast: a ray running shallow under a cone's side and out past the seam that parts it is in the solid between, as where one face holds both ends (find mm: two pieces of one surface lie off each other nowhere)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    // Its two halves meet along the seams at 0 and π about the axis
+    var spike = try Indexed.of(try primitives.cone(testing.allocator, tol, 1, 0, 1, false, &diag));
+    defer spike.deinit();
+    // In far from the apex, out near it, `fall` zones the length of its chord times its slope:
+    // half that deep halfway, over the zone, and deepest, at eight tenths, about the
+    // intersection tolerance
+    const near = 0.01;
+    for ([_]f64{ 2.2, 2.5, 2.9 }) |fall| for ([_]f64{ -20, -1.5, -0.5, 0, 0.5, 1.5, 20 }) |past| for ([_]f64{ 0, PI }) |seam| for ([_]f64{ 1, -1 }) |way| {
+        const across = std.math.acos(1 - fall * tol.zone * @sqrt(2.0) / near);
+        const out_at = seam - way * past * tol.zone / near;
+        const in_at = out_at + way * across;
+        const from: Vec3 = .{ 0.9 * @cos(in_at), 0.9 * @sin(in_at), 0.1 };
+        const to: Vec3 = .{ near * @cos(out_at), near * @sin(out_at), 1 - near };
+        const dir = vec.normalized(vec.sub(to, from)).?;
+        const chord = vec.distance(from, to);
+        const hits = try spike.cast(vec.addScaled(from, dir, -1), vec.addScaled(to, dir, 0.5));
+        defer testing.allocator.free(hits);
+        errdefer std.debug.print("falling {d} zones, out {d} past the seam at {d}, {d}: {any}\n", .{ fall, past, seam, way, hits });
+        var inside: i32 = 0;
+        var in_all: i32 = 0;
+        for (hits) |hit| {
+            in_all += hit.crossing;
+            if (hit.t < 1 + 0.9 * chord) inside += hit.crossing;
+        }
+        try testing.expectEqual(@as(i32, 0), in_all);
+        try testing.expectEqual(@as(i32, 1), inside);
+    };
+}

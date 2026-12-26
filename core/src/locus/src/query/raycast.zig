@@ -570,7 +570,8 @@ fn readBeyond(body: *const Body) f64 {
 /// line's nearest point to a cylinder or a sphere, but to a torus or a cone only within the
 /// zone over the size of the surface, and the normal there leans off the square by as much, so
 /// a ray 0.9 zones outside a ring of tube 1 entered it once and never left, 1 time in 4 (find
-/// mm). A root that is the critical point itself is a double one, a tangency.
+/// mm). A root that is the critical point itself is a double one, a tangency its cosine tells,
+/// zero to rounding (`CLEAN_COSINE`).
 fn surfaceRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfaces.Surface, uv_box: geometry.Box2, origin: Vec3, dir: Vec3, lo: f64, hi: f64, out: *std.ArrayList(Meeting)) Error!void {
     const form = analytic(surface, origin, dir) orelse return freeFormRoots(allocator, body, surface, uv_box, origin, dir, lo, hi, out);
     const s_lo = lo - form.t_c;
@@ -583,10 +584,7 @@ fn surfaceRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfac
         const t = form.t_c + s;
         if (offSurface(body, surface, vec.addScaled(origin, dir, t)) > body.tol.zone) continue;
         var near = false;
-        for (out.items) |*known| {
-            near = near or @abs(known.t - t) <= body.tol.zone;
-            if (known.t == t) known.tangent = true;
-        }
+        for (out.items) |known| near = near or @abs(known.t - t) <= body.tol.zone;
         if (!near) try keep(body, surface, origin, dir, .{ .t = t, .tangent = true }, out, allocator);
     }
 }
