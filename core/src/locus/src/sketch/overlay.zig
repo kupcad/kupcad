@@ -343,6 +343,23 @@ pub const Overlay = struct {
             return !x.ccw and y.ccw;
         }
     };
+    /// An end of a class at `p`, its given place (`plainWhereMore`).
+    const ClassEnd = struct {
+        key: ClassKey,
+        arriving: bool,
+        slot: u32,
+        p: Vec2,
+
+        fn lessThan(_: void, x: ClassEnd, y: ClassEnd) bool {
+            if (!std.meta.eql(x.key, y.key)) return x.key.lessThan(y.key);
+            inline for (0..2) |k| {
+                const px: u64 = @bitCast(x.p[k]);
+                const py: u64 = @bitCast(y.p[k]);
+                if (px != py) return px < py;
+            }
+            return x.slot < y.slot;
+        }
+    };
     /// A smooth vertex and a welded circle it ends arcs of, either way round, bit for bit
     /// (`cutAt`).
     const CircleAt = struct {
@@ -506,6 +523,7 @@ pub const Overlay = struct {
             }
             try self.given.append(allocator, .{ .a = a, .b = b, .arc = circles[k], .input = added.input });
         }
+        try self.refuseOpened();
         // The inputs' own points: a whole circle's point opposite its vertex among them
         self.input_points = self.points.items.len;
     }
@@ -703,48 +721,132 @@ pub const Overlay = struct {
     /// smooth vertex never moves a plain one (W3). Read once, at the welded vertex, never
     /// at the given bits: read twice, at the bits and again welded, a vertex was smooth or
     /// plain as a frame rounded its ends together or apart (jm's family, the audit of
-    /// 2026-12-14, O1-b). Whether any end was made plain.
+    /// 2026-12-14, O1-b).
+    ///
+    /// A circle's seams are joined through any two within the zone, so another input's
+    /// seams between them join two ends over the zone apart, which the plain ends beside
+    /// them, welded as a set, never are. An arc between two such ends is then no point, and
+    /// is counted; and a class is one vertex's only where the places it does not balance by
+    /// itself are within the zone of each other (`oneVertexOf`). An arc 1.23 zones long left
+    /// out as a point, its neighbour on the circle ending at its one end and a line of its
+    /// outline starting at the other, made the neighbour's end plain and not its own: the
+    /// outline was left open and a union lost the sheet (find mk). Whether any end was made
+    /// plain.
     fn plainWhereMore(self: *const Overlay, smooth: []bool, of: []const u32, circles: []const ?Arc) Error!bool {
         const allocator = self.allocator;
-        // Each candidate's class, by vertex, then class, arriving first
-        const End = struct {
-            key: ClassKey,
-            arriving: bool,
-            slot: u32,
-            fn less(_: void, x: @This(), y: @This()) bool {
-                if (!std.meta.eql(x.key, y.key)) return x.key.lessThan(y.key);
-                if (x.arriving != y.arriving) return x.arriving;
-                return x.slot < y.slot;
-            }
-        };
-        var ends: std.ArrayList(End) = .empty;
+        // Each candidate's class, by vertex, then class, then place
+        var ends: std.ArrayList(ClassEnd) = .empty;
         defer ends.deinit(allocator);
         for (self.added.items, 0..) |added, k| {
             const a = 2 * k;
             const b = a + 1;
-            // An arc wholly at one vertex is not counted unless it is a whole circle by its
-            // own extent (`wholeAt`); one whose other end is plain is counted at its smooth
-            // end (left out, the smooth vertex's class there read short, plain in its turn,
-            // along the whole circle)
-            if (smooth[a] and smooth[b] and of[a] == of[b] and !try self.wholeAt(k, circles[k])) continue;
+            // An arc wholly at one vertex, its ends within the zone of each other, is not
+            // counted unless it is a whole circle by its own extent (`wholeAt`); one whose
+            // other end is plain is counted at its smooth end (left out, the smooth
+            // vertex's class there read short, plain in its turn, along the whole circle)
+            if (smooth[a] and smooth[b] and of[a] == of[b] and self.endsMeet(added.edge.a, added.edge.b) and !try self.wholeAt(k, circles[k])) continue;
             for ([2]usize{ a, b }) |slot| {
-                if (smooth[slot]) try ends.append(allocator, .{ .key = ClassKey.of(of[slot], added.input, circles[k].?), .arriving = slot == b, .slot = @intCast(slot) });
+                if (smooth[slot]) try ends.append(allocator, .{ .key = ClassKey.of(of[slot], added.input, circles[k].?), .arriving = slot == b, .slot = @intCast(slot), .p = if (slot == a) added.edge.a else added.edge.b });
             }
         }
-        std.mem.sort(End, ends.items, {}, End.less);
+        std.mem.sort(ClassEnd, ends.items, {}, ClassEnd.lessThan);
+        var places: std.ArrayList(Vec2) = .empty;
+        defer places.deinit(allocator);
         var made = false;
         var class: usize = 0;
         while (class < ends.items.len) {
             var class_end = class + 1;
             while (class_end < ends.items.len and std.meta.eql(ends.items[class_end].key, ends.items[class].key)) class_end += 1;
             defer class = class_end;
-            var arriving: usize = 0;
-            while (class + arriving < class_end and ends.items[class + arriving].arriving) arriving += 1;
-            if (2 * arriving == class_end - class) continue;
+            if (try self.oneVertexOf(ends.items[class..class_end], &places)) continue;
             for (ends.items[class..class_end]) |e| smooth[e.slot] = false;
             made = true;
         }
         return made;
+    }
+
+    /// Whether a class's ends at one joined vertex (`ends`, by place) are that vertex's
+    /// alone: as many arriving as leaving, and the places where they are not, taken each by
+    /// itself, within the zone of each other. Whatever else its input ends at such a place
+    /// is plain or another class's, so two of them farther apart are two plain vertices:
+    /// the class at one vertex between them leaves the input open at both. `places` is
+    /// scratch.
+    fn oneVertexOf(self: *const Overlay, ends: []const ClassEnd, places: *std.ArrayList(Vec2)) Error!bool {
+        places.clearRetainingCapacity();
+        var over: isize = 0;
+        var start: usize = 0;
+        while (start < ends.len) {
+            var end = start;
+            var here: isize = 0;
+            while (end < ends.len and sameBits(ends[end].p, ends[start].p)) : (end += 1) {
+                here += if (ends[end].arriving) 1 else -1;
+            }
+            if (here != 0) try places.append(self.allocator, ends[start].p);
+            over += here;
+            start = end;
+        }
+        if (over != 0) return false;
+        for (places.items, 0..) |p, i| for (places.items[i + 1 ..]) |q| {
+            if (!self.endsMeet(p, q)) return false;
+        };
+        return true;
+    }
+
+    /// Whether two given ends are one point to the weld: within the zone of each other. At
+    /// it to rounding they are not, and the plain weld refuses them (D27).
+    fn endsMeet(self: *const Overlay, p: Vec2, q: Vec2) bool {
+        const size = self.sizeAt(@max(magnitude2(p), magnitude2(q)));
+        return canonical.verdict(&.{canonical.Comparison.distance(vec.distance2(p, q), self.tol.zone, size)}) == .same;
+    }
+
+    /// Refuses an input given closed that the weld left open (`NotOnePoint`): its ends at
+    /// one place in two vertices, by chains of points no one vertex holds. The windings of
+    /// an open input say nothing (`consistent`), so it is asked here, where its ends are
+    /// put, and never answered for. An input given open is its caller's (a section).
+    fn refuseOpened(self: *Overlay) Error!void {
+        const allocator = self.allocator;
+        const over = try allocator.alloc(i32, self.points.items.len);
+        defer allocator.free(over);
+        @memset(over, 0);
+        // The edges are in the order their inputs were opened
+        var start: usize = 0;
+        while (start < self.given.items.len) {
+            const input = self.given.items[start].input;
+            var end = start;
+            while (end < self.given.items.len and self.given.items[end].input == input) : (end += 1) {
+                over[self.given.items[end].a] += 1;
+                over[self.given.items[end].b] -= 1;
+            }
+            var open = false;
+            for (self.given.items[start..end]) |g| {
+                open = open or over[g.a] != 0 or over[g.b] != 0;
+            }
+            if (open and try self.givenClosed(input)) return error.NotOnePoint;
+            for (self.given.items[start..end]) |g| {
+                over[g.a] = 0;
+                over[g.b] = 0;
+            }
+            start = end;
+        }
+    }
+
+    /// Whether as many of `input`'s edges as given arrive at every point as leave it.
+    fn givenClosed(self: *const Overlay, input: u32) Error!bool {
+        const allocator = self.allocator;
+        var over = std.AutoHashMapUnmanaged([2]u64, i32).empty;
+        defer over.deinit(allocator);
+        for (self.added.items) |added| {
+            if (added.input != input) continue;
+            for ([2]Vec2{ added.edge.a, added.edge.b }, [2]i32{ 1, -1 }) |p, step| {
+                const entry = try over.getOrPutValue(allocator, .{ @bitCast(p[0]), @bitCast(p[1]) }, 0);
+                entry.value_ptr.* += step;
+            }
+        }
+        var it = over.valueIterator();
+        while (it.next()) |x| {
+            if (x.* != 0) return false;
+        }
+        return true;
     }
 
     /// The plain vertex a smooth vertex at `q` on `arc`'s circle gives way to: of `plain`
@@ -3296,8 +3398,9 @@ pub const Overlay = struct {
     /// a vertex whose edges were ordered by readings no order holds (`sortAbout` refuses
     /// those it sees), or a crossing `settle` was not shown. It says no more than that: a
     /// map may hold here and two of its edges still cross. An input whose edges do not close
-    /// (`closedInputs`) has no windings for any map to hold, which its caller answers for (a
-    /// section left open).
+    /// (`closedInputs`) has no windings for any map to hold: it was given so, by a caller
+    /// that answers for it (a section left open), since one given closed that the weld opens
+    /// is refused there (`refuseOpened`).
     pub fn consistent(self: *const Overlay) Error!void {
         const inputs = self.inputs;
         const net = try self.allocator.alloc(i32, inputs);

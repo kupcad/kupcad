@@ -514,6 +514,60 @@ const TOLD_APART = [_]Arrangement{
         },
     } },
 };
+/// Two sheets about one point, their arcs' circles welded into one and a seam of one within
+/// the zone of two ends of the other's farther apart than that; the second's area by its
+/// corners, in square zones (its loops add under 20 of them). In zones.
+const Seams = struct { name: []const u8, area: f64, outlines: [2]Outline };
+const SEAMS_BETWEEN_ENDS = [_]Seams{
+    // The first's seam between both ends of an arc of the second, 1.23 zones long
+    .{ .name = "one arc", .area = 1414711, .outlines = .{
+        &.{
+            .{ .a = .{ -2.3915, 0.2389 }, .b = .{ 0.7517, 0.5321 }, .arc = .{ .c = .{ -1.2686, 0.5321 }, .r = 2.0203, .ccw = true } },
+            .{ .a = .{ 0.7517, 0.5321 }, .b = .{ -2.5757, 1.3982 }, .arc = .{ .c = .{ -1.2686, 0.5321 }, .r = 2.0203, .ccw = true } },
+            .{ .a = .{ -2.5757, 1.3982 }, .b = .{ -894.0817, 485.3511 } },
+            .{ .a = .{ -894.0817, 485.3511 }, .b = .{ -974.2515, 292.8852 } },
+            .{ .a = .{ -974.2515, 292.8852 }, .b = .{ -2.3915, 0.2389 } },
+        },
+        &.{
+            .{ .a = .{ -2.5757, 1.3982 }, .b = .{ 0.7593, 0.9644 }, .arc = .{ .c = .{ -1.2190, 0.9644 }, .r = 1.9783, .ccw = false } },
+            .{ .a = .{ 0.7593, 0.9644 }, .b = .{ 0, 0 }, .arc = .{ .c = .{ -1.2190, 0.9644 }, .r = 1.9783, .ccw = false } },
+            .{ .a = .{ 0, 0 }, .b = .{ 950.0292, -363.8576 } },
+            .{ .a = .{ 950.0292, -363.8576 }, .b = .{ 942.1871, 383.7073 } },
+            .{ .a = .{ 942.1871, 383.7073 }, .b = .{ 425.5249, 924.0543 } },
+            .{ .a = .{ 425.5249, 924.0543 }, .b = .{ -320.9385, 965.3737 } },
+            .{ .a = .{ -320.9385, 965.3737 }, .b = .{ -894.0817, 485.3511 } },
+            .{ .a = .{ -894.0817, 485.3511 }, .b = .{ -2.5757, 1.3982 } },
+        },
+    } },
+    // The same with the second's arcs beyond going on the same way round: as many arrive at
+    // the seam as leave, at two places
+    .{ .name = "two arcs", .area = 2154415, .outlines = .{
+        &.{
+            .{ .a = .{ 0, 0 }, .b = .{ 0.7722, 0.5052 }, .arc = .{ .c = .{ -0.4093, 0.5052 }, .r = 1.1816, .ccw = true } },
+            .{ .a = .{ 0.7722, 0.5052 }, .b = .{ -0.8961, 1.8095 }, .arc = .{ .c = .{ -0.4093, 0.5052 }, .r = 1.1816, .ccw = true } },
+            .{ .a = .{ -0.8961, 1.8095 }, .b = .{ -128.5343, 1007.5541 } },
+            .{ .a = .{ -128.5343, 1007.5541 }, .b = .{ -630.0111, 796.7261 } },
+            .{ .a = .{ -630.0111, 796.7261 }, .b = .{ -2.3982, 3.0327 } },
+            .{ .a = .{ -2.3982, 3.0327 }, .b = .{ 0, 0 }, .arc = .{ .c = .{ -0.4093, 0.5052 }, .r = 1.8714, .ccw = false } },
+        },
+        &.{
+            .{ .a = .{ 0, 0 }, .b = .{ -2.3982, 3.0327 }, .arc = .{ .c = .{ -0.6797, 0.7831 }, .r = 1.8714, .ccw = true } },
+            .{ .a = .{ -2.3982, 3.0327 }, .b = .{ -630.0111, 796.7261 } },
+            .{ .a = .{ -630.0111, 796.7261 }, .b = .{ -1011.8821, -88.2107 } },
+            .{ .a = .{ -1011.8821, -88.2107 }, .b = .{ -482.6466, -893.7219 } },
+            .{ .a = .{ -482.6466, -893.7219 }, .b = .{ 481.1676, -894.519 } },
+            .{ .a = .{ 481.1676, -894.519 }, .b = .{ 1011.7348, -89.8844 } },
+            .{ .a = .{ 1011.7348, -89.8844 }, .b = .{ 631.3282, 795.6828 } },
+            .{ .a = .{ 631.3282, 795.6828 }, .b = .{ 1.4523, 1.8304 } },
+            .{ .a = .{ 1.4523, 1.8304 }, .b = .{ 1.5942, 0.2815 }, .arc = .{ .c = .{ 0.2832, 0.2815 }, .r = 1.311, .ccw = false } },
+            .{ .a = .{ 1.5942, 0.2815 }, .b = .{ 0, 0 }, .arc = .{ .c = .{ 0.2832, 0.2815 }, .r = 1.311, .ccw = false } },
+        },
+    } },
+};
+const SEAMS_CLOSE: f64 = 5000;
+/// A corner of an outline, and the unit circle's centre its next edge runs about (`addRound`).
+const RoundCorner = struct { p: Vec2, about: ?Vec2 = null };
+const NOTCHES = [_]f64{ 1.05, 1.2, 1.9 };
 /// Two edges crossing at less than this angle's sine lie along each other there (a touch, or
 /// a lens merged): no crossing a vertex must stand at.
 const ALONG_SINE: f64 = 1e-3;
@@ -847,4 +901,105 @@ test "planar: a map whose windings either side of an edge are not what the edge 
     try open.addEdge(.{ .a = square[2], .b = square[0] });
     try open.addEdge(.{ .a = square[2], .b = square[3] });
     try open.run();
+}
+
+test "planar: arcs whose ends another outline's seams join into one are still edges, their outline closed (find mk)" {
+    // The seams of one circle are joined through any two within the zone: one of another
+    // sheet lay within it of both ends of an arc 1.23 zones long, which was then a point
+    // and dropped, one end at the point and the edge before it ending at its seam. The
+    // outline was open between them, and its sheet covered by nothing: a union lost it
+    talloc.begin();
+    defer talloc.end();
+    for (SEAMS_BETWEEN_ENDS) |case| for (QUARTER_TURNS) |turn| for ([_]f64{ 1, -1 }) |mirror| for ([_]Vec2{ .{ 0, 0 }, .{ 9.3, -4.7 } }) |shift| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("{s}, turned {any}, mirrored {d}, shifted {any}, the second first {}\n", .{ case.name, turn, mirror, shift, reversed });
+        const at = struct {
+            fn of(p: Vec2, by: Vec2, x: f64, to: Vec2) Vec2 {
+                const q: Vec2 = .{ x * p[0] * tol.zone, p[1] * tol.zone };
+                return .{ q[0] * by[0] - q[1] * by[1] + to[0], q[0] * by[1] + q[1] * by[0] + to[1] };
+            }
+        }.of;
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        for (0..case.outlines.len) |k| {
+            _ = try o.addInput();
+            for (case.outlines[if (reversed) 1 - k else k]) |e| try o.addEdge(.{
+                .a = at(e.a, turn, mirror, shift),
+                .b = at(e.b, turn, mirror, shift),
+                .arc = if (e.arc) |arc| .{ .c = at(arc.c, turn, mirror, shift), .r = arc.r * tol.zone, .ccw = arc.ccw == (mirror > 0) } else null,
+            });
+        }
+        try o.run();
+        const second: u32 = if (reversed) 0 else 1;
+        var area: f64 = 0;
+        for (o.faces.items, 0..) |f, i| {
+            if (o.windingOf(@intCast(i), second) != 0) area += o.cycles.items[f.outer].area;
+        }
+        try testing.expectApproxEqAbs(case.area, area / (tol.zone * tol.zone), SEAMS_CLOSE);
+    };
+}
+
+/// `points` joined by edges into `o`'s last input, turned by a quarter turn, each on the
+/// circle about the centre given with the point it starts from, counter-clockwise, or a line.
+fn addRound(o: *overlay.Overlay, points: []const RoundCorner, turn: Vec2) !void {
+    for (points, 0..) |x, i| {
+        const a = test_helpers.movedPoint(x.p, turn, .{ 0, 0 });
+        const b = test_helpers.movedPoint(points[(i + 1) % points.len].p, turn, .{ 0, 0 });
+        try o.addEdge(.{ .a = a, .b = b, .arc = if (x.about) |c| .{ .c = test_helpers.movedPoint(c, turn, .{ 0, 0 }), .r = 1, .ccw = true } else null });
+    }
+}
+
+test "planar: a disc's arcs either side of a notch over the zone wide, another disc's seam in it, end at its two corners" {
+    // The seam within the zone of both corners joins them, and there as many of the disc's
+    // arcs arrive as leave: read as one smooth vertex, the notch's two lines were left
+    // ending at two others, the disc's outline open
+    talloc.begin();
+    defer talloc.end();
+    for (NOTCHES) |wide| for (QUARTER_TURNS) |turn| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("{d} zones, turned {any}, the plain disc first {}\n", .{ wide, turn, reversed });
+        const half = wide * tol.zone / 2;
+        const x = @sqrt(1 - half * half);
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        for (0..2) |k| {
+            _ = try o.addInput();
+            if ((k == 0) == reversed) {
+                try addRound(&o, &.{ .{ .p = .{ 1, 0 }, .about = .{ 0, 0 } }, .{ .p = .{ -1, 0 }, .about = .{ 0, 0 } } }, turn);
+            } else {
+                try addRound(&o, &.{ .{ .p = .{ x, half }, .about = .{ 0, 0 } }, .{ .p = .{ -1, 0 }, .about = .{ 0, 0 } }, .{ .p = .{ x, -half } }, .{ .p = .{ 0.5, 0 } } }, turn);
+            }
+        }
+        try o.run();
+        for (0..2) |input| {
+            var area: f64 = 0;
+            for (o.faces.items, 0..) |f, i| {
+                if (o.windingOf(@intCast(i), @intCast(input)) != 0) area += o.cycles.items[f.outer].area;
+            }
+            try testing.expectApproxEqAbs(std.math.pi, area, AREA_CLOSE);
+        }
+    };
+}
+
+test "planar: an input given closed whose ends no weld can close is refused, never left open" {
+    // Two circles through one corner, an arc of each ending there and another beginning or
+    // ending 0.9 zones on: each circle's two are one smooth vertex, and the lines at their
+    // other ends 1.27 zones apart, two plain ones
+    talloc.begin();
+    defer talloc.end();
+    const on = 0.9 * tol.zone;
+    for (QUARTER_TURNS) |turn| {
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        _ = try o.addInput();
+        try addRound(&o, &.{
+            .{ .p = .{ 0, -1 }, .about = .{ 0, 0 } },
+            .{ .p = .{ 1, 0 }, .about = .{ 1, 1 } },
+            .{ .p = .{ 2, 1 } },
+            .{ .p = .{ 3, 3 } },
+            .{ .p = .{ 1, on }, .about = .{ 0, 0 } },
+            .{ .p = .{ -1, 0 } },
+            .{ .p = .{ 0, 1 }, .about = .{ 1, 1 } },
+            .{ .p = .{ 1 - on, 0 } },
+        }, turn);
+        try testing.expectError(error.NotOnePoint, o.run());
+    }
 }

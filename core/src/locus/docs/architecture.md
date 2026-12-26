@@ -2057,6 +2057,15 @@ changed by them on d1b5e5d6), and each question has one owner:
   once the circle is cut at each and merged (`cutAt`, `mergeSmooth`). Welded as a set,
   refused at the zone to rounding, one circle given twice in halves, the copy's seams a
   chord of the zone on, was refused where seams far apart built (case D).
+- One vertex or two: joined through any two, two ends of a class may stand over the zone
+  apart with another input's seam between them, where the plain ends beside them weld as a
+  set and stay two. So an arc is a point only where its own ends are within the zone of
+  each other, and a class is smooth only where the places it does not balance by itself
+  are (`oneVertexOf`). An arc 1.23 zones long, left out as a point, left its outline open,
+  and a union lost the sheet (find mk). An input given closed that the weld still leaves
+  open, its places welded in two by chains no one vertex holds, is refused
+  `below_feature_size` where its ends are put (`refuseOpened`), as the windings of an open
+  input say nothing.
 - On this circle: a seam gives way to a plain vertex (`plainUnder`) or a meeting's place
   (`yieldSmooth`) only where that point lies on the seam's circle (`nearestOnCircle`, the
   cut's `onCircle`, at it to rounding refused as the cut there would be), within the zone
