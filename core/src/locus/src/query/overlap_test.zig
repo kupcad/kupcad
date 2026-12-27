@@ -1792,3 +1792,33 @@ test "overlap: a face passing through two folded back soundly, away from any nea
         }
     }
 }
+
+test "overlap: a circle nearly a round face's own is cut where the two cross, a middle inside the face and one outside, on any radius (find rb: cut beside the crossings, or nowhere, at 1e4 and more)" {
+    const a = testing.allocator;
+    for ([_]f64{ 1, 1e4, 1e5 }) |r| for ([_]f64{ 5, 60, 1000 }) |zones| for ([_]f64{ 0, 0.5, -0.8 }) |share| for ([_]f64{ 0.3, 2, 4.4 }) |turn| {
+        errdefer std.debug.print("radius {e}, {d} zones apart, the radii {d} of it, turned {d}\n", .{ r, zones, share, turn });
+        var diag = Diagnostics.init(a);
+        defer diag.deinit();
+        const rim: primitives.OutlineArc = .{ .c = .{ 0, 0 }, .r = r, .ccw = true };
+        var disc = try primitives.outlines(a, tol, &.{&.{ .{ .a = .{ r, 0 }, .b = .{ -r, 0 }, .arc = rim }, .{ .a = .{ -r, 0 }, .b = .{ r, 0 }, .arc = rim } }}, &diag);
+        defer disc.deinit();
+        const f: types.FaceIndex = @fromBackingInt(0);
+        const plane = @import("../intersect/planar_faces.zig").planeOf(@import("../intersect/planar_faces.zig").frameOf(&disc, f).?);
+        const apart = zones * tol.zone;
+        const other = r + share * apart;
+        const circle: @import("../geometry/curves.zig").Circle = .{ .c = .{ apart * @cos(turn), apart * @sin(turn), 0 }, .x = vec.X3, .y = vec.Y3, .r = other };
+        var middles: std.ArrayList(Vec3) = .empty;
+        defer middles.deinit(a);
+        try overlap.pieceMiddles(a, &disc, f, plane, .{ .circle = circle, .from = 0, .to = 2 * std.math.pi }, true, tol.zone / 1000, &middles, &diag);
+        try testing.expectEqual(2, middles.items.len);
+        // The outer middle on the side the circle's centre lies to, its inner across from it
+        var out: usize = 0;
+        for (middles.items) |p| {
+            const off = std.math.hypot(p[0], p[1]) - r;
+            const way = std.math.sign(p[0] * @cos(turn) + p[1] * @sin(turn));
+            try testing.expectApproxEqAbs(way * apart + share * apart, off, 1e-3 * apart);
+            if (off > 0) out += 1;
+        }
+        try testing.expectEqual(1, out);
+    };
+}

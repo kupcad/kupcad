@@ -34,6 +34,7 @@ pub const geometry = struct {
     pub const nurbs = @import("geometry/nurbs.zig");
     pub const canonical = @import("geometry/canonical.zig");
     pub const incidence = @import("geometry/incidence.zig");
+    pub const meeting = @import("geometry/meeting.zig");
     pub const transform = @import("geometry/transform.zig");
     pub const arena = @import("geometry/arena.zig");
     pub const Geometry = arena.Geometry;
@@ -153,6 +154,7 @@ test {
     _ = @import("geometry/surfaces_test.zig");
     _ = @import("geometry/canonical_test.zig");
     _ = @import("geometry/incidence_test.zig");
+    _ = @import("geometry/meeting_test.zig");
     _ = @import("spatial/intern_test.zig");
     _ = @import("spatial/weld_set_test.zig");
     _ = @import("spatial/intern_set_test.zig");

@@ -1821,7 +1821,7 @@ test "overlay: an island's ray through a circle's lowest point, a line's vertex 
     // The overlay fuzz target's find (2026-11-20, bo), reduced: a small circle about
     // (6, 2.75), an island touching nothing; to its west a circle of radius 0.25 about
     // (4.5, 3) whose lowest point (4.5, 2.75) is on the island's ray, and a triangle whose
-    // side runs through that point, welded with the circle at (4.500000000000003,
+    // side ran through that point, welded with the circle at (4.500000000000003,
     // 2.750000000000004): 1.8e-15 east of the lowest point and 4e-15 over the ray. The
     // circle's arc into that vertex has a piece down its west half to the lowest point
     // and one 4e-15 high up to the vertex; the side crosses the ray 2e-16 west of the
@@ -1830,22 +1830,22 @@ test "overlay: an island's ray through a circle's lowest point, a line's vertex 
     // vertex, was ordered that way: the side beat the east piece, the west piece beat the
     // side, the east piece the west, and the island was placed outside the triangle. The
     // find's side ran from (6.000000000000001, 5.75) down to (3.5000000000000004, 0.75),
-    // its crossing with the circle built from the upper end; built from the lesser end
-    // (the audit of 2026-12-14, K4) it lands on the lowest point, so the side here runs
-    // on to (2.75, -0.75), the lesser end from which the crossing lands where the find's
-    // did, the side 4e-16 west of the lowest point on the ray
+    // its crossing with the circle built from the upper end. Built from the foot of the
+    // circle's centre (`meeting.LineCircle`, find rb) it lands nearer that point, so the side here is
+    // another, whose crossing is as the find's was: a double east of the lowest point and
+    // one over the ray, the side 2e-16 west of the lowest point on the ray
     var o = Overlay.init(talloc.allocator(), tol);
     defer o.deinit();
     _ = try o.addInput();
     try circle(&o, .{ 6, 2.75 }, 0.25);
     _ = try o.addInput();
-    try polygon(&o, &.{ .{ 6.000000000000001, 5.75 }, .{ 2.75, -0.75 }, .{ 9, -0.75 } });
+    try polygon(&o, &.{ .{ 6.125000000000001, 4.21875 }, .{ -2, -3.125 }, .{ 9, -3.125 } });
     _ = try o.addInput();
     try circle(&o, LOWEST_CENTRE, LOWEST_RADIUS);
     try o.run();
     try expectPlanar(&o);
     // As the find had it: the welded vertex east of the lowest point and over the ray
-    const welded: Vec2 = .{ 4.500000000000003, 2.750000000000004 };
+    const welded: Vec2 = .{ 4.500000000000002, 2.7500000000000004 };
     var found = false;
     for (o.points.items) |p| found = found or (p[0] == welded[0] and p[1] == welded[1]);
     try testing.expect(found);

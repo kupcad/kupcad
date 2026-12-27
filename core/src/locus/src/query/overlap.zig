@@ -55,6 +55,7 @@ const curves = @import("../geometry/curves.zig");
 const incidence = @import("../geometry/incidence.zig");
 const bbox = @import("../topology/bbox.zig");
 const canonical = @import("../geometry/canonical.zig");
+const meeting = @import("../geometry/meeting.zig");
 const overlay_mod = @import("../sketch/overlay.zig");
 const sketch_overlap = @import("../sketch/overlap.zig");
 const triangulate = @import("../mesh/triangulate.zig");
@@ -1264,28 +1265,30 @@ pub fn pieceMiddles(allocator: std.mem.Allocator, body: *const Body, f: types.Fa
             if (e.flags.degenerate) continue;
             // The foot of the centre on the line, or on the line the two circles cross on, the
             // way along it, and the crossings half their distance to either side
+            // (`geometry/meeting.zig`)
             var foot: Vec3 = undefined;
             var way: Vec3 = undefined;
+            var half: f64 = undefined;
             switch (body.geometry.curve(e.curve)) {
                 .line => {
                     const a = body.point(e.start);
                     way = vec.normalized(vec.sub(body.point(e.end), a)) orelse continue;
                     foot = vec.addScaled(a, way, vec.dot(vec.sub(centre, a), way));
+                    half = meeting.halfChord(circle.r, vec.distance(foot, centre));
                 },
                 .circle => |other| {
                     const between = vec.sub(other.c, centre);
                     const apart = vec.length(between);
                     if (!(apart > 0)) continue;
-                    const along = (apart * apart + circle.r * circle.r - other.r * other.r) / (2 * apart);
-                    foot = vec.addScaled(centre, between, along / apart);
+                    const chord = meeting.CommonChord.of(circle.r, other.r, apart);
+                    foot = vec.addScaled(centre, between, 0.5 + chord.from_middle / apart);
+                    half = chord.half;
                     way = vec.normalized(vec.cross(plane.n, between)) orelse continue;
                 },
                 .ellipse, .nurbs => continue,
             }
-            const off = vec.sub(foot, centre);
-            const half2 = circle.r * circle.r - vec.dot(off, off);
-            if (!(half2 > 0)) continue;
-            for ([_]f64{ -@sqrt(half2), @sqrt(half2) }) |s| {
+            if (!(half > 0)) continue;
+            for ([_]f64{ -half, half }) |s| {
                 const x = vec.addScaled(foot, way, s);
                 if (in_face.boundaryEdgeDistance(body, body.coedge(c).edge, x) > slack) continue;
                 const t = geometry.atOrAfter(circle.project(x), arc.from);

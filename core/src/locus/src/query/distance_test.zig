@@ -15,6 +15,7 @@ const primitives = @import("../construct/primitives.zig");
 const transform = @import("../construct/transform.zig");
 const tessellate = @import("../mesh/tessellate.zig");
 const distance = @import("distance.zig");
+const canonical = @import("../geometry/canonical.zig");
 const Vec3 = vec.Vec3;
 
 const tol = tolerance.Tolerance.fromZone(1e-5);
@@ -481,5 +482,19 @@ test "distance: two equal circles about one axis, all but level with each other,
         try testing.expectEqual(near, distance.arcArc(b, a));
         const reach = @min(sampledLeast(a, b, Along.arc, b.from, b.to), sampledLeast(b, a, Along.arc, a.from, a.to));
         try testing.expectApproxEqAbs(reach, near, RATIO_CLOSE * radius);
+    };
+}
+
+test "distance: two circles of nearly one that cross are no distance apart, on any radius, and as far apart as their planes in parallel ones (find rb)" {
+    for ([_]f64{ 1, 1e4, 1e5 }) |r| for ([_]f64{ 1.5, 7, 300 }) |zones| for ([_]f64{ 0, 0.5, -0.9 }) |share| for ([_]f64{ 0, 3e-5 }) |height| for ([_]f64{ 0, 0.7, 2.5 }) |turn| {
+        errdefer std.debug.print("radius {e}, {d} zones apart, the radii {d} of it, {e} up, turned {d}\n", .{ r, zones, share, height, turn });
+        const apart = zones * tol.zone;
+        const x: Vec3 = .{ @cos(turn), @sin(turn), 0 };
+        const y: Vec3 = .{ -@sin(turn), @cos(turn), 0 };
+        const a: distance.Arc = .{ .circle = .{ .c = vec.ZERO3, .x = vec.X3, .y = vec.Y3, .r = r }, .from = 0, .to = 2 * std.math.pi };
+        const b: distance.Arc = .{ .circle = .{ .c = vec.addScaled(vec.scale(vec.Z3, height), x, apart), .x = y, .y = vec.neg(x), .r = r + share * apart }, .from = 0, .to = 2 * std.math.pi };
+        const rounding = canonical.roundingAt(r);
+        try testing.expectApproxEqAbs(height, distance.arcArc(a, b), rounding);
+        try testing.expectApproxEqAbs(height, distance.arcArc(b, a), rounding);
     };
 }

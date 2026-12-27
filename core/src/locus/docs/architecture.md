@@ -219,7 +219,7 @@ locus/
     root.zig          public API: Body, Tolerance, Resolution, ops, results, check, io
     math/             vec.zig mat.zig predicates.zig (exact orient/incircle) ray_crossing.zig (point in a loop of lines and arcs) area.zig (a ring's signed area, about its first point, with its rounding) solve.zig (Newton, LM, Jacobi)
     tolerance.zig     Tolerance, Resolution
-    geometry/         types.zig curves.zig pcurves.zig surfaces.zig nurbs.zig arena.zig runs.zig (the fewest runs of a chain)
+    geometry/         types.zig curves.zig pcurves.zig surfaces.zig nurbs.zig arena.zig runs.zig (the fewest runs of a chain) meeting.zig (where a line and a circle, and two circles, cross)
     topology/         types.zig body.zig euler.zig traverse.zig check.zig tags.zig bbox.zig integrals.zig smooth.zig (the vertices that decide nothing)
     spatial/          aabb.zig grid.zig (hashed welding grid) bvh.zig (preorder flat) treap.zig (ordered sequence, interval tree) scan.zig (the tests' reference scan)
     sketch/           region.zig overlay.zig offset.zig hull.zig contours.zig
@@ -1395,7 +1395,11 @@ followed the order they came in, two boxes' sides in one plane, corners the zone
 edge so moved lay at the zone of a third point to rounding one way round only, a union made
 A ∪ B and refused B ∪ A (find fq, 2026-11-29). Every decision about a circle is exact too (D26, 2026-11-11): whether a
 line meets, touches or misses a circle and where each crossing lies along the segment
-(`lineCircleDiscriminant`, `lineCircleCrossing`; two crossings within the zone of each
+(`lineCircleDiscriminant`, `lineCircleCrossing`; the crossing's point has one owner too,
+`geometry/meeting.zig`, read by the overlay, by a circle's pieces on a face and by two arcs'
+distance: from the centre's foot on the line, and a difference of squares as a product, so it is on
+both curves to rounding: two discs of radius 1e5 a zone apart had a union 800 zones times the radius
+too large, valid, find rb, 2026-12-27; two crossings within the zone of each
 other, a line or a circle touching a circle to the rounding of its radius, are one touch
 at their middle (`contact`), never whichever root came first, which lies `√(2·r·δ)` off it: the
 crossings' set weld, find ic, 2026-12-07, a root 4.2e-8 off a touch welded first moved a
