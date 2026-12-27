@@ -403,6 +403,29 @@ pub fn roundedSum(values: []const f64, partials: []f64) f64 {
     return hi;
 }
 
+/// The normal of the plane through `a`, `b` and `c`, `(b − a) × (c − a)`: each coordinate
+/// the exact cross product's, rounded once (`roundedSum` of its six products, each exact).
+/// Crossed in floats, a long thin triangle's is the rounding its long sides' products
+/// leave where they cancel. The same whichever corner is first, and negated exactly run
+/// the other way or mirrored; zero only when the three lie on one line. For coordinates
+/// whose products neither overflow nor underflow (`expansionsHold`; a model's do not).
+pub fn planeNormal(a: [3]f64, b: [3]f64, c: [3]f64) [3]f64 {
+    var n: [3]f64 = undefined;
+    for (0..3) |k| {
+        const i = (k + 1) % 3;
+        const j = (k + 2) % 3;
+        var terms: [12]f64 = undefined;
+        for ([_][2][3]f64{ .{ a, b }, .{ b, c }, .{ c, a } }, 0..) |side, s| {
+            const p = twoProduct(side[0][i], side[1][j]);
+            const q = twoProduct(-side[0][j], side[1][i]);
+            terms[4 * s ..][0..4].* = .{ p.hi, p.lo, q.hi, q.lo };
+        }
+        var partials: [12]f64 = undefined;
+        n[k] = roundedSum(&terms, &partials);
+    }
+    return n;
+}
+
 /// An expansion of up to `capacity` components, with its length.
 fn Expansion(comptime capacity: usize) type {
     return struct {
@@ -624,6 +647,9 @@ pub fn orient3d(a: [3]f64, b: [3]f64, c: [3]f64, d: [3]f64) f64 {
         (@abs(adxbdy) + @abs(bdxady)) * @abs(cdz);
     const errbound = O3D_ERR_BOUND_A * permanent;
     if (det > errbound or -det > errbound) return det;
+    // Every product has a coordinate's difference that is exactly zero: the four in a plane
+    // square to an axis, say (a cap's points against its triangles)
+    if (permanent == 0) return 0;
     return orient3dAdapt(a, b, c, d, permanent);
 }
 

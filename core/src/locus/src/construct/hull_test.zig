@@ -160,6 +160,35 @@ const NEAR_SAME: f64 = 1e-9;
 /// other corners (indices into the corner, the first point and the second), and whether
 /// the three go first in the list or last.
 const NEAR_ORDERS = [_][3]usize{ .{ 0, 1, 2 }, .{ 0, 2, 1 }, .{ 1, 0, 2 }, .{ 1, 2, 0 }, .{ 2, 0, 1 }, .{ 2, 1, 0 } };
+/// Five points along a line 7e4 long, a few thousandths about it: the hull took heights
+/// from thin triangles' normals and indexed a face that was not there, a panic (the
+/// rounding audit of 2026-12-27, D1).
+const LONG_THIN = [_]Vec3{
+    .{ 64231.68565332868, -25990.399511651005, -16846.160678077813 },
+    .{ 71588.98243473606, -28967.422079600998, -18775.7722643602 },
+    .{ 15989.276673062164, -6469.8245725936995, -4193.537025732267 },
+    .{ 7850.753096833473, -3176.6904637963003, -2059.0316357065713 },
+    .{ -0.0002108324657655855, -0.0004398093696273429, -0.00045491195194393417 },
+};
+/// The family about it: points about a line `long` long within `wide` of it, every third
+/// on one side of the box and every third on another, turned anyhow, some at one end; how
+/// many points, and the draws of each. A few zones wide, a hull may be refused for its
+/// sizes, and no more.
+const THIN_LONG = [_]f64{ 1e2, 1e4, 1e5, 1e6 };
+const THIN_WIDE = [_]f64{ 1e-4, 1e-3, 1e-2, 1 };
+const THIN_COUNT = [_]usize{ 5, 8, 12, 40 };
+const THIN_CASES = 4;
+/// Points about the two ends of a bar 1e4 long, within ten zones of them: how many, and
+/// the draws. Which of those passed by at first were corners hung on the order they were
+/// listed in, one set in five (`Quickhull.passedOutside`).
+const ENDS_LONG = 1e4;
+const ENDS_WIDE = 1e-4;
+const ENDS_COUNT = 40;
+const ENDS_CASES = 40;
+/// The points of a grid of 21 by 21 by 7, turned: more than half of them on the hull's
+/// faces to rounding. The hull took a point within rounding of a face for over it or under
+/// it by its rounded height, and was refused with a surface it could not close.
+const GRID = [3]usize{ 21, 21, 7 };
 /// The labels of the hull's two `at_tolerance` refusals (hull.zig).
 const ON_LINE_LABEL = "a point of the hull on the line of its neighbours or not, the tolerance to rounding";
 const OVER_FACE_LABEL = "a point within the zone of a face of the hull or outside it, the zone to rounding";
@@ -645,4 +674,145 @@ test "hull: points on a hull's edge within the zone of its line, over a face by 
         const pts = ksPoints(ulps, &move.affine, order);
         try testing.expectEqual(KS_MADE, try ksHull(&pts));
     };
+}
+
+/// What the hull of a family's points came to: its counts, or the code it was refused by.
+const Came = union(enum) { made: [3]usize, refused: diagnostics.Code };
+
+/// The hull of `pts`, made, valid and holding each of them, or refused for a size of
+/// theirs: never a fault of its own, `error.NotValid`.
+fn thinHull(pts: []const Vec3) !Came {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var made = hull.hull(talloc.allocator(), tol, pts, &diag) catch |err| switch (err) {
+        error.Degenerate => return .{ .refused = diag.first().?.code },
+        else => return err,
+    };
+    defer made.deinit();
+    var report = try check.run(talloc.allocator(), &made, .geometric);
+    defer report.deinit(talloc.allocator());
+    try testing.expect(report.ok());
+    try expectHolds(&made, pts);
+    return .{ .made = .{ made.vertices.items.len, made.edges.items.len, made.faces.items.len } };
+}
+
+test "hull: points about a long line, which panicked, make a hull that holds them, turned, mirrored and far and in every order (find D1)" {
+    for (moves.AFFINES) |move| {
+        var pts = LONG_THIN;
+        for (&pts) |*p| p.* = move.point(p.*);
+        const came = try thinHull(&pts);
+        try testing.expect(came == .made);
+        std.mem.reverse(Vec3, &pts);
+        try testing.expectEqual(came, try thinHull(&pts));
+    }
+}
+
+test "hull: long thin sets of points make hulls that hold them within the zone or are refused for their sizes, whatever order they are listed in (find D1)" {
+    var prng = std.Random.DefaultPrng.init(0xd1);
+    const random = prng.random();
+    var made: usize = 0;
+    var buffer: [THIN_COUNT[THIN_COUNT.len - 1]]Vec3 = undefined;
+    for (THIN_LONG) |long| for (THIN_WIDE) |wide| for (THIN_COUNT) |count| for (0..THIN_CASES) |_| {
+        const axis = vec.normalized(.{ random.floatNorm(f64), random.floatNorm(f64), random.floatNorm(f64) }).?;
+        const m = Affine.rotate(axis, 3 * random.float(f64));
+        const pts = buffer[0..count];
+        for (pts, 0..) |*p, i| {
+            const along = random.float(f64) * if (i >= 4 and i < 8) 1e-3 else long;
+            p.* = m.point(.{ along, if (i % 3 == 0) 0 else wide * random.float(f64), if (i % 3 == 1) 0 else wide * random.float(f64) });
+        }
+        const came = try thinHull(pts);
+        made += @intFromBool(came == .made);
+        for (0..2) |_| {
+            random.shuffle(Vec3, pts);
+            try testing.expectEqual(came, try thinHull(pts));
+        }
+    };
+    // Most are wide enough
+    try testing.expect(4 * made > 3 * THIN_LONG.len * THIN_WIDE.len * THIN_COUNT.len * THIN_CASES);
+}
+
+test "hull: points about the two ends of a long bar, many within the zone of its hull, make one hull whatever order they are listed in" {
+    var prng = std.Random.DefaultPrng.init(0xe7d);
+    const random = prng.random();
+    for (0..ENDS_CASES) |_| {
+        const axis = vec.normalized(.{ random.floatNorm(f64), random.floatNorm(f64), random.floatNorm(f64) }).?;
+        const m = Affine.rotate(axis, 3 * random.float(f64));
+        var pts: [ENDS_COUNT]Vec3 = undefined;
+        for (&pts, 0..) |*p, i| {
+            const in = ENDS_WIDE * random.float(f64);
+            p.* = m.point(.{ if (i % 2 == 0) in else ENDS_LONG - in, ENDS_WIDE * random.float(f64), ENDS_WIDE * random.float(f64) });
+        }
+        const came = try thinHull(&pts);
+        for (0..3) |_| {
+            random.shuffle(Vec3, &pts);
+            try testing.expectEqual(came, try thinHull(&pts));
+        }
+    }
+}
+
+test "hull: of two points as far over a box's top, or as far off a roof's ridge, each within the zone of the hull with the other, one is a corner whichever is listed first" {
+    const off = 1.2 * tol.zone;
+    // The ridge's two are 0.85 of the zone over each slope, no face's outside points
+    for ([_][]const Vec3{
+        &.{ .{ -5, -5, 0 }, .{ 5, -5, 0 }, .{ -5, 5, 0 }, .{ 5, 5, 0 }, .{ -5, -5, 10 }, .{ 5, -5, 10 }, .{ -5, 5, 10 }, .{ 5, 5, 10 } },
+        &.{ .{ -10, -5, 0 }, .{ 10, -5, 0 }, .{ 0, -5, 10 }, .{ -10, 5, 0 }, .{ 10, 5, 0 }, .{ 0, 5, 10 } },
+    }) |corners| {
+        const pair = [2]Vec3{ .{ 0, -2, 10 + off }, .{ 0, 2, 10 + off } };
+        var taken: [2]Vec3 = undefined;
+        for (&taken, 0..) |*t, order| {
+            var buffer: [10]Vec3 = undefined;
+            const pts = buffer[0 .. corners.len + 2];
+            @memcpy(pts[0..corners.len], corners);
+            pts[corners.len] = pair[order];
+            pts[corners.len + 1] = pair[1 - order];
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            var made = try hull.hull(talloc.allocator(), tol, pts, &diag);
+            defer made.deinit();
+            var count: usize = 0;
+            for (0..made.vertices.items.len) |v| for (pair) |p| {
+                if (!std.meta.eql(made.point(.of(@intCast(v))), p)) continue;
+                t.* = p;
+                count += 1;
+            };
+            try testing.expectEqual(1, count);
+        }
+        try testing.expectEqual(taken[0], taken[1]);
+    }
+}
+
+test "hull: a point the zone off a roof's ridge to rounding is refused alone, and held when another clearly off the ridge is a corner, whichever is listed first" {
+    const pair = [2]Vec3{ .{ 0, -2, 10 + tol.zone }, .{ 0, 2, 10 + 1.2 * tol.zone } };
+    var pts = [8]Vec3{ .{ -10, -5, 0 }, .{ 10, -5, 0 }, .{ 0, -5, 10 }, .{ -10, 5, 0 }, .{ 10, 5, 0 }, .{ 0, 5, 10 }, pair[0], undefined };
+    try testing.expectEqual(Came{ .refused = .at_tolerance }, try thinHull(pts[0..7]));
+    for (0..2) |order| {
+        pts[6] = pair[order];
+        pts[7] = pair[1 - order];
+        try testing.expect(try thinHull(&pts) == .made);
+    }
+}
+
+test "hull: a turned grid of points, most on its faces to rounding, makes its box" {
+    const m = Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, 0.7);
+    var pts: [GRID[0] * GRID[1] * GRID[2]]Vec3 = undefined;
+    for (&pts, 0..) |*p, i| p.* = m.point(.{ @floatFromInt(i % GRID[0]), @floatFromInt(i / GRID[0] % GRID[1]), @floatFromInt(i / (GRID[0] * GRID[1])) });
+    try testing.expectEqual(Came{ .made = .{ 8, 12, 6 } }, try thinHull(&pts));
+}
+
+test "hull: points past the scale guard are refused as too large, not by what their products come to" {
+    for ([_]f64{ 1e8, 1e200 }) |size| {
+        const pts = [_]Vec3{ .{ size, 0, 0 }, .{ 0, size, 0 }, .{ 0, 0, size }, .{ 0, 0, 0 }, .{ size, size, size } };
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        try testing.expectError(error.InvalidInput, hull.hull(talloc.allocator(), tol, &pts, &diag));
+        try testing.expectEqual(diagnostics.Code.too_large_for_tolerance, diag.first().?.code);
+    }
+    // The guard holds coordinates, not distances from the origin: a cube's far corner √3 of
+    // the guard away is inside it
+    const g = tol.zone / diagnostics.SCALE_GUARD;
+    var pts: [8]Vec3 = undefined;
+    for (&pts, 0..) |*p, i| {
+        for (0..3) |k| p[k] = if (i >> @intCast(k) & 1 == 0) 0 else g;
+    }
+    try testing.expectEqual(Came{ .made = .{ 8, 12, 6 } }, try thinHull(&pts));
 }

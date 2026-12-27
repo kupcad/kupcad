@@ -759,11 +759,13 @@ test "Tag stability: a polyhedron's triangles listed in other orders" {
 test "Tag stability: a hull's points listed in other orders" {
     talloc.begin();
     defer talloc.end();
-    // A house's hull from its points in other orders lists its faces otherwise
+    // A house's hull from its points in other orders: made the same way whichever comes
+    // first (the hull's ties by place, `Quickhull.assignOutside`), its faces listed alike
+    // since the rounding fixes of 2026-12-27; faces listed otherwise are the polyhedron's
+    // test above and the renumbered moves
     var a = try hullOf(ZONE, &HOUSE);
     defer a.deinit();
     try nameLike(&a, &a, A_NAMES);
-    var reordered: usize = 0;
     for (HOUSE_BOXES) |corners| for (HOUSE_ORDERS, 0..) |order, k| {
         var b = try boxAt(ZONE, corners[0], corners[1]);
         defer b.deinit();
@@ -772,13 +774,11 @@ test "Tag stability: a hull's points listed in other orders" {
         for (&points, order) |*p, i| p.* = HOUSE[i];
         var x = try hullOf(ZONE, &points);
         defer x.deinit();
-        if (!sameFaceOrder(&a, &x)) reordered += 1;
+        try testing.expect(sameFaceOrder(&a, &x));
         try nameLike(&x, &a, A_NAMES);
         var buf: [96]u8 = undefined;
         try expectOrderFree(try std.fmt.bufPrint(&buf, "a house's points in order {d}, the box from z = {d}", .{ k, corners[0][2] }), &a, &b, &x, &b);
     };
-    // Not vacuous: some order lists the faces otherwise
-    try testing.expect(reordered > 0);
 }
 
 test "Tag stability: an extrusion whose profile starts at another corner or runs the other way" {

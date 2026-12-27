@@ -37,6 +37,16 @@ const Vec3 = vec.Vec3;
 
 pub const Verdict = canonical.Verdict;
 
+/// The square of the least sine of the angle a triangle's normal is crossed at in floats
+/// (`CornersPlane.through`): two sides within 30° of one line leave the cross product more
+/// than twice its rounding, and the exact one is taken.
+const SQUARE_ENOUGH: f64 = 0.25;
+/// What a height over a plane through three corners is good to, in ulps of the farthest of
+/// the point and the corners from each other and of the largest coordinate: the normal's
+/// rounding (its two sides', each product's and the length's, over the sine), the offset's
+/// and the middle's. Well under D27's band (`canonical.AT_TOLERANCE_ULPS`).
+pub const HEIGHT_ULPS: f64 = 12;
+
 /// How far a vertex with gap `gap` reaches: the intersection tolerance and its gap.
 pub fn reach(tol: Tolerance, gap: f64) f64 {
     return tol.xsect + gap;
@@ -112,6 +122,52 @@ pub fn planeCrossing(p0: Vec3, h0: f64, p1: Vec3, h1: f64) Vec3 {
     if (a1 < a0) return vec.lerp(p1, p0, h1 / (h1 - h0));
     return vec.scale(vec.add(vec.lerp(p0, p1, h0 / (h0 - h1)), vec.lerp(p1, p0, h1 / (h1 - h0))), 0.5);
 }
+
+/// The plane through a triangle's three corners, and a point's height over it: the one
+/// reading of it (the hull's, `distance.closestOnTriangle`'s), good to `HEIGHT_ULPS` of
+/// the point's distance and its size however thin the triangle: the exact turn of the
+/// three and the point over the normal's length, taken as the point's offset along the
+/// normal. The normal is crossed at the corner across from the longest side, whose two
+/// sides are the shortest and meet at the widest angle, so a needle's is as good as any;
+/// where they lie near one line (`SQUARE_ENOUGH`), or two sides tie for the longest, it is
+/// the exact one rounded (`predicates.planeNormal`). Crossed at the corner given first, a
+/// triangle 1e5 long and 1e-2 wide read heights 8 zones off: the hull indexed a face that
+/// was not there, left points three zones outside itself and refused sound ones, and a
+/// triangle's nearest point was 58 zones off at 1e-4 wide (the rounding audit of
+/// 2026-12-27, D1 and D6). `predicates.orient3d`'s value over the length does not serve:
+/// its sign alone is exact. The same to the last bit whichever corner is first, and
+/// negated run the other way or mirrored.
+pub const CornersPlane = struct {
+    /// A point of the triangle: the corner the normal is crossed at, or the corners' middle.
+    on: Vec3,
+    /// Unit; the corners run counter-clockwise about it.
+    normal: Vec3,
+
+    /// Null when the corners lie on one line, exactly.
+    pub fn through(t: [3]Vec3) ?CornersPlane {
+        // Each side by the corner across from it
+        const across: [3]Vec3 = .{ vec.sub(t[2], t[1]), vec.sub(t[0], t[2]), vec.sub(t[1], t[0]) };
+        const lens: [3]f64 = .{ vec.lengthSq(across[0]), vec.lengthSq(across[1]), vec.lengthSq(across[2]) };
+        for (0..3) |i| {
+            const j = (i + 1) % 3;
+            const k = (i + 2) % 3;
+            if (!(lens[i] > lens[j] and lens[i] > lens[k])) continue;
+            const n = vec.cross(across[j], across[k]);
+            if (!(vec.lengthSq(n) >= SQUARE_ENOUGH * lens[j] * lens[k])) break;
+            return .{ .on = t[i], .normal = vec.normalized(n) orelse break };
+        }
+        const normal = vec.normalized(predicates.planeNormal(t[0], t[1], t[2])) orelse return null;
+        var on: Vec3 = undefined;
+        var partials: [3]f64 = undefined;
+        for (&on, 0..) |*x, k| x.* = predicates.roundedSum(&.{ t[0][k], t[1][k], t[2][k] }, &partials) / 3;
+        return .{ .on = on, .normal = normal };
+    }
+
+    /// The signed height of `p` over the plane.
+    pub fn height(self: CornersPlane, p: Vec3) f64 {
+        return vec.dot(vec.sub(p, self.on), self.normal);
+    }
+};
 
 /// The foot of `q` on the segment from `from` to `to`, measured from `from`.
 fn footFrom(from: Vec3, to: Vec3, q: Vec3) Vec3 {

@@ -305,22 +305,14 @@ pub fn triangleTriangle(a: [3]Vec3, b: [3]Vec3) Near {
 /// lies over the triangle, else the nearest point of its sides (each measured from its end
 /// nearer `p`, `incidence.segmentFoot`), the first of the sides as near in the order given.
 /// Everything it decides by and measures is the same to the last bit whichever corner the
-/// triangle starts at and whichever way it runs, mirrored or turned a quarter: the normal
-/// is the three corners' cross products summed correctly rounded (`predicates.roundedSum`,
-/// a sum no order of its terms rounds otherwise and a negation negates), each side's area
-/// seen from `p` is measured from `p` itself, and the height over the plane is the three
-/// corners' summed so. RTCD §5.1.5's Voronoi regions about the first corner solved from
-/// there: a point 2e-5 and a band over a triangle read apart, and at the tolerance with
-/// the corners started at the second (the symmetry audit of 2026-12-10, find B). The sum
-/// of the three normals errs as their mean, never past the worst corner's.
+/// triangle starts at and whichever way it runs, mirrored or turned a quarter: the height
+/// over the plane is `incidence.CornersPlane`'s, and each side's area seen from `p` is
+/// measured from `p` itself. RTCD §5.1.5's Voronoi regions about the first corner solved
+/// from there: a point 2e-5 and a band over a triangle read apart, and at the tolerance
+/// with the corners started at the second (the symmetry audit of 2026-12-10, find B).
 pub fn closestOnTriangle(p: Vec3, t: [3]Vec3) Vec3 {
-    const n = triangleNormal(t);
-    const nn = vec.dot(n, n);
-    if (nn > 0 and over(p, t, n)) {
-        var heights: [3]f64 = undefined;
-        for (t, &heights) |corner, *h| h.* = vec.dot(vec.sub(p, corner), n);
-        var partials: [3]f64 = undefined;
-        return vec.addScaled(p, n, -predicates.roundedSum(&heights, &partials) / (3 * nn));
+    if (incidence.CornersPlane.through(t)) |plane| {
+        if (over(p, t, plane.normal)) return vec.addScaled(p, plane.normal, -plane.height(p));
     }
     var best = incidence.segmentFoot(t[0], t[1], p);
     var best_d = vec.distanceSq(p, best);
@@ -333,18 +325,6 @@ pub fn closestOnTriangle(p: Vec3, t: [3]Vec3) Vec3 {
         }
     }
     return best;
-}
-
-/// Triangle `t`'s normal, twice its area long: the cross products of its sides at each
-/// corner summed correctly rounded per coordinate, so the same whichever corner is first
-/// and negated exactly run the other way.
-fn triangleNormal(t: [3]Vec3) Vec3 {
-    var at: [3]Vec3 = undefined;
-    for (0..3) |i| at[i] = vec.cross(vec.sub(t[(i + 1) % 3], t[i]), vec.sub(t[(i + 2) % 3], t[i]));
-    var n: Vec3 = undefined;
-    var partials: [3]f64 = undefined;
-    for (0..3) |k| n[k] = predicates.roundedSum(&[3]f64{ at[0][k], at[1][k], at[2][k] }, &partials) / 3;
-    return n;
 }
 
 /// Whether `p` lies over triangle `t` of normal `n` (its foot on the plane inside the

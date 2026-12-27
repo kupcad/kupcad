@@ -584,7 +584,31 @@ test "orient3d: the side of a plane, and zero for coplanar points" {
     try testing.expect(orient3d(a, b, c, .{ 0, 0, -1 }) > 0);
     try testing.expect(orient3d(a, b, c, .{ 0, 0, 1 }) < 0);
     try testing.expectEqual(@as(f64, 0), orient3d(a, b, c, .{ 5, -3, 0 }));
+    // Four points square to an axis lie in one plane, exactly
+    for ([_]f64{ 1, 1e-5, 1e-30 }) |s| {
+        try testing.expectEqual(@as(f64, 0), orient3d(.{ s, 7 * s, 3 * s }, .{ s, 2 * s, 9 * s }, .{ s, 5 * s, 4 * s }, .{ s, 0.1 * s, 0.7 * s }));
+    }
     try testing.expectEqual(@as(f64, 0), orient3d(.{ 1e-90, 2e-90, 3e-90 }, .{ 2e-90, 4e-90, 6e-90 }, .{ 3e-90, 6e-90, 9e-90 }, .{ 0, 0, 1e-90 }));
+}
+
+test "orient3d: a side read past its rounding is as sure however small the points are" {
+    // A point off a plane by its rounding alone, and the four a power of two smaller, which
+    // is exact: the same side
+    var prng = std.Random.DefaultPrng.init(SEED);
+    const random = prng.random();
+    var sides: usize = 0;
+    for (0..200) |_| {
+        var p: [4][3]f64 = undefined;
+        for (p[0..3]) |*q| q.* = .{ random.float(f64), random.float(f64), random.float(f64) };
+        for (0..3) |k| p[3][k] = 0.25 * p[0][k] + 0.5 * p[1][k] + 0.25 * p[2][k];
+        const side = signOfFloat(orient3d(p[0], p[1], p[2], p[3]));
+        sides += @intFromBool(side != 0);
+        for (&p) |*q| {
+            for (q) |*c| c.* *= 0x1p-40;
+        }
+        try testing.expectEqual(side, signOfFloat(orient3d(p[0], p[1], p[2], p[3])));
+    }
+    try testing.expect(sides > 100);
 }
 
 test "orient3d: agrees with big-integer arithmetic on random near-degenerate points" {
@@ -999,6 +1023,42 @@ test "roundedSum: the exact sum rounded once, whatever the order, a mirror's the
         try testing.expectEqual(want, predicates.roundedSum(&ordered, &partials));
         try testing.expectEqual(-want, predicates.roundedSum(&negated, &partials));
     }
+}
+
+test "planeNormal: the exact cross product rounded once, a long thin triangle's too, whichever corner is first, the negation run the other way or mirrored" {
+    var prng = std.Random.DefaultPrng.init(0x9e37);
+    const random = prng.random();
+    for (0..2000) |_| {
+        // Up to 1e6 long and down to 1e-5 wide, anywhere in a box its own size
+        const long = std.math.pow(f64, 10, 6 * random.float(f64));
+        const wide = std.math.pow(f64, 10, -5 + 5 * random.float(f64));
+        var along: [3]f64 = undefined;
+        for (&along) |*x| x.* = 2 * random.float(f64) - 1;
+        var t: [3][3]f64 = undefined;
+        for (&t) |*p| {
+            const s = long * random.float(f64);
+            for (p, along) |*x, d| x.* = d * s + wide * random.float(f64);
+        }
+        const n = predicates.planeNormal(t[0], t[1], t[2]);
+        for (0..3) |k| {
+            const i = (k + 1) % 3;
+            const j = (k + 2) % 3;
+            // Exact in f128 but for its last bits: coordinates' differences of 53 bits
+            const want = (@as(f128, t[1][i]) - t[0][i]) * (@as(f128, t[2][j]) - t[0][j]) - (@as(f128, t[1][j]) - t[0][j]) * (@as(f128, t[2][i]) - t[0][i]);
+            try testing.expect(@abs(@as(f128, n[k]) - want) <= 0.51 * std.math.floatEps(f64) * @abs(want));
+        }
+        try testing.expectEqual(n, predicates.planeNormal(t[1], t[2], t[0]));
+        const back = predicates.planeNormal(t[0], t[2], t[1]);
+        var flipped = t;
+        for (&flipped) |*p| p[0] = -p[0];
+        const mirrored = predicates.planeNormal(flipped[0], flipped[1], flipped[2]);
+        for (0..3) |k| {
+            try testing.expectEqual(-n[k], back[k]);
+            try testing.expectEqual(if (k == 0) n[k] else -n[k], mirrored[k]);
+        }
+    }
+    // On one line exactly, though each side is rounded: the zero vector
+    try testing.expectEqual([3]f64{ 0, 0, 0 }, predicates.planeNormal(.{ 0.1, 0.2, 0.3 }, .{ 0.2, 0.4, 0.6 }, .{ 0.4, 0.8, 1.2 }));
 }
 
 /// An arrow's vector over big integers: `to − from`, turned as it says.

@@ -31,6 +31,13 @@ const KR_ENDS = [2]Vec3{
 };
 const KR_NORMAL: Vec3 = .{ 0, 4.6656056766778126e-1, 8.844892518835474e-1 };
 const KR_OFFSET = -3.409188730504217;
+/// Triangles of each shape and size the height of a point over three corners is read at,
+/// their lengths and widths (`CornersPlane`), the shape of the third corner's place along
+/// the first two (beside an end a needle, between them a cap), and the draws of each.
+const PLANE_LONG = [_]f64{ 1, 1e2, 1e4, 1e5, 1e6 };
+const PLANE_WIDE = [_]f64{ 1e-4, 1e-2, 1, 1e2 };
+const PLANE_THIRD = [_]f64{ 1e-6, 0.3, 1 };
+const PLANE_CASES = 60;
 /// The planes of the crossing test about find kr's: its own, and moved along the edge both
 /// ways, a quarter and a hair.
 const KR_SHIFTS = [_]f64{ 0, 0.25, -0.25, 1e-3, -1e-3 };
@@ -178,4 +185,40 @@ test "incidence: an edge's crossing of a plane is the same to the last bit which
     const tie = incidence.planeCrossing(KR_ENDS[0], -0.75, KR_ENDS[1], 0.75);
     try std.testing.expectEqual(tie, incidence.planeCrossing(KR_ENDS[1], 0.75, KR_ENDS[0], -0.75));
     try std.testing.expect(vec.distance(tie, vec.lerp(KR_ENDS[0], KR_ENDS[1], 0.5)) <= 4 * std.math.floatEps(f64) * 4);
+}
+
+/// The height of `p` over the plane of `t`, exactly but for f128's rounding.
+fn heightExactly(t: [3]Vec3, p: Vec3) f128 {
+    var d: [3][3]f128 = undefined;
+    for ([_]Vec3{ t[1], t[2], p }, &d) |q, *v| for (v, q, t[0]) |*x, a, b| {
+        x.* = @as(f128, a) - b;
+    };
+    const n: [3]f128 = .{ d[0][1] * d[1][2] - d[0][2] * d[1][1], d[0][2] * d[1][0] - d[0][0] * d[1][2], d[0][0] * d[1][1] - d[0][1] * d[1][0] };
+    return (n[0] * d[2][0] + n[1] * d[2][1] + n[2] * d[2][2]) / @sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+}
+
+test "incidence: a point's height over a triangle's plane is good to a few ulps of its size however long and thin, to the last bit the same from any corner, negated run the other way (find D1)" {
+    var prng = std.Random.DefaultPrng.init(0xd1);
+    const random = prng.random();
+    for (PLANE_LONG) |long| for (PLANE_WIDE) |wide| for (PLANE_THIRD) |third| for (0..PLANE_CASES) |_| {
+        const axis = vec.normalized(.{ random.floatNorm(f64), random.floatNorm(f64), random.floatNorm(f64) }).?;
+        const m = mat.Affine.rotate(axis, 3 * random.float(f64));
+        const w = @min(wide, long);
+        var t = [3]Vec3{ .{ 0, 0, 0 }, .{ long, 0, 0 }, .{ long * third, w, 0 } };
+        for (&t) |*c| c.* = m.point(c.*);
+        const p = m.point(.{ long * random.float(f64), w * random.float(f64), 1e-5 * (2 * random.float(f64) - 1) });
+        const plane = incidence.CornersPlane.through(t).?;
+        const h = plane.height(p);
+        const size = 2 * canonical.magnitude(&(t ++ [1]Vec3{p}));
+        const off: f64 = @floatCast(@abs(h - heightExactly(t, p)));
+        if (!(off <= incidence.HEIGHT_ULPS * std.math.floatEps(f64) * size)) {
+            std.debug.print("{any} {any}: {e} off, {e} ulps of the size\n", .{ t, p, off, off / (std.math.floatEps(f64) * size) });
+            return error.TestUnexpectedResult;
+        }
+        try std.testing.expectEqual(h, incidence.CornersPlane.through(.{ t[1], t[2], t[0] }).?.height(p));
+        try std.testing.expectEqual(h, incidence.CornersPlane.through(.{ t[2], t[0], t[1] }).?.height(p));
+        try std.testing.expectEqual(-h, incidence.CornersPlane.through(.{ t[1], t[0], t[2] }).?.height(p));
+    };
+    // Corners on one line exactly have no plane
+    try std.testing.expectEqual(null, incidence.CornersPlane.through(.{ .{ 0.1, 0.2, 0.3 }, .{ 0.4, 0.8, 1.2 }, .{ 0.2, 0.4, 0.6 } }));
 }

@@ -24,6 +24,12 @@ const CLOSE = 1e-7;
 /// their nearest points the second's inner end (its second) and the first's middle.
 const IM_FIRST = [2]Vec3{ .{ 2.000019998000057, 4.000019999999943, 2.5 }, .{ 4.000019998000057, 4.0000200019999435, 2.5 } };
 const IM_SECOND = [2]Vec3{ .{ 4.000019999000077, 3.9999800000000567, 2.5 }, .{ 3.000020000000057, 3.9999800000000567, 2.5 } };
+/// The lengths and widths of the thin triangles a point's distance is read from, the draws
+/// of each, and what each distance is good to, in zones (find D6).
+const THIN_LONG = [_]f64{ 1e3, 1e4, 1e5, 1e6 };
+const THIN_WIDE = [_]f64{ 1e-4, 1e-2, 1 };
+const THIN_CASES = 60;
+const THIN_CLOSE = 1e-3;
 /// Their least distance: the second's inner end against the first.
 const IM_LEAST: f64 = 4.000099988665795e-5;
 /// Segments drawn against brute force, and the samples along each.
@@ -178,6 +184,31 @@ test "distance: the triangle distances against brute force on random pairs" {
         try testing.expect(brute - near.distance <= 0.25);
         try testing.expectApproxEqAbs(near.distance, vec.distance(near.p, near.q), 1e-12);
     }
+}
+
+test "distance: a point over a long thin triangle is as far from it as it lies over it, not by a normal rounded from the corner given first (find D6)" {
+    // Crossed at a far corner, 1e5 long and 1e-4 wide: up to 58 zones off
+    var prng = std.Random.DefaultPrng.init(0xd6);
+    const random = prng.random();
+    for (THIN_LONG) |long| for (THIN_WIDE) |wide| for (0..THIN_CASES) |_| {
+        const axis = vec.normalized(.{ random.floatNorm(f64), random.floatNorm(f64), random.floatNorm(f64) }).?;
+        const m = mat.Affine.rotate(axis, 3 * random.float(f64));
+        const u = random.float(f64);
+        // Over the middle of the triangle's width where it stands
+        const t = [3]Vec3{ m.point(.{ 0, 0, 0 }), m.point(.{ long, 0, 0 }), m.point(.{ long * u, wide, 0 }) };
+        const high = 4e-5 * random.float(f64);
+        const s = 0.1 + 0.8 * random.float(f64);
+        const across = wide * (if (s < u) s / u else (1 - s) / (1 - u));
+        const p = m.point(.{ long * s, across / 2, high });
+        for ([_][3]usize{ .{ 0, 1, 2 }, .{ 1, 2, 0 }, .{ 2, 1, 0 } }) |order| {
+            const got = vec.distance(p, distance.closestOnTriangle(p, .{ t[order[0]], t[order[1]], t[order[2]] }));
+            // The coordinates' own rounding, 1e-10 at 1e6, is under it
+            if (!(@abs(got - high) <= THIN_CLOSE * tol.zone)) {
+                std.debug.print("{any} {any} {any}: {e} for {e}\n", .{ t, order, p, got, high });
+                return error.TestUnexpectedResult;
+            }
+        }
+    };
 }
 
 test "distance: two segments parallel to rounding are measured at their nearest ends, whichever end each starts at, whichever is given first, mirrored alike" {

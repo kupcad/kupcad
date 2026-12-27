@@ -21,6 +21,7 @@ const canonical = @import("../geometry/canonical.zig");
 const types = @import("../topology/types.zig");
 const work = @import("../work.zig");
 const predicates = @import("../math/predicates.zig");
+const incidence = @import("../geometry/incidence.zig");
 const query_distance = @import("../query/distance.zig");
 const intern_set = @import("../spatial/intern_set.zig");
 const planar_faces = @import("../intersect/planar_faces.zig");
@@ -38,9 +39,8 @@ const HalfEdge = struct {
 };
 
 const Face = struct {
-    /// The plane through the triangle's corners.
-    normal: Vec3,
-    distance: f64,
+    /// The plane through the triangle's corners, which every height over it is read from.
+    through: incidence.CornersPlane,
     first: u32,
     /// The face whose plane this one's face of the hull lies in: itself, or a neighbour's
     /// it was merged into (`Quickhull.merge`), whose own `plane` is itself.
@@ -98,31 +98,30 @@ pub const Quickhull = struct {
     /// a point 1e-10 over its top, 2e-5 from an edge, was a sliver face refused in place
     /// and the box moved (the audit of 2026-11-22, kind 8, C4).
     epsilon: f64,
-    /// The points' size (`canonical.magnitude`), which every height's band is read at: at the
-    /// point's and the face's first corner's, a point the zone and most of a band over a box's
-    /// top was refused or made by which corner the face began at, which a turn changes (find
-    /// lg).
-    size: f64,
+    /// The band of every height against `epsilon` (D27), read at the points' size
+    /// (`canonical.magnitude`): at the point's and the face's first corner's, a point the
+    /// zone and most of a band over a box's top was refused or made by which corner the
+    /// face began at, which a turn changes (find lg).
+    band: f64,
+    /// The middle of the points' box, which ties go by (`tieBefore`).
+    centre: Vec3,
     /// The tolerance whose zone `epsilon` is, for ties (`canonical.tieToRounding`).
     tol: Tolerance,
     /// The points found over a face they were tested against by no more than the zone and
-    /// its band: outside the hull of the moment or on it to rounding, so that a face made
-    /// later may hold them at the band (`passedAtBand` asks only these again). A point
-    /// under every face it was tested against is inside the hull, and stays inside as the
-    /// hull grows.
+    /// its band: outside the hull of the moment, so that a face made later may hold them at
+    /// the band (`passedOutside` and `passedAtBand` ask only these again). A point exactly
+    /// over none of the faces that replace those it lay over (`liesOver`) is inside the
+    /// hull, and stays inside as the hull grows: a new face through an edge of the horizon
+    /// has for its normal a combination, neither part negative, of the normals of the two
+    /// faces that met there, so a point over both of them is over it. By the rounded
+    /// height's sign, a point over a face by less than its rounding was let go.
     near: std.DynamicBitSetUnmanaged = .{},
     /// The live faces with outside points, by their farthest outside point's height, the
     /// farthest first and of faces as far the first made (a face's points are all given it
     /// as it is made; a face removed since is passed over when it comes up).
     pending: std.PriorityQueue(u32, *const Quickhull, fartherFirst) = undefined,
-    /// The points that are corners of the hull (the first tetrahedron's and each eye), and
-    /// whether every live half-edge has had its own reverse for its opposite, each pair of
-    /// points joined one way by one half-edge alone: a round then stitches only its new
-    /// faces (`stitchNew`). A round whose horizon passes a point twice, or whose eye is a
-    /// corner already, which only rounding at the zone makes, stitches every half-edge
-    /// (`stitch`), and so does every round after it.
+    /// The points that are corners of the hull (the first tetrahedron's and each eye).
     corner: std.DynamicBitSetUnmanaged = .{},
-    simple: bool = true,
     /// Each point's last round in a round's points to place again (`build`'s `unassigned`),
     /// so a point outside several of the removed faces is placed once.
     placed_in: []u32 = &.{},
@@ -133,7 +132,9 @@ pub const Quickhull = struct {
     shaped_at_band: ?canonical.Comparison = null,
 
     pub fn init(allocator: std.mem.Allocator, points: []const Vec3, tol: Tolerance) Quickhull {
-        return .{ .allocator = allocator, .points = points, .epsilon = tol.zone, .size = canonical.magnitude(points), .tol = tol };
+        var box = geometry.Box3.empty;
+        for (points) |p| box.grow(p);
+        return .{ .allocator = allocator, .points = points, .epsilon = tol.zone, .band = canonical.Comparison.distance(0, tol.zone, canonical.magnitude(points)).band, .centre = vec.scale(vec.add(box.min, box.max), 0.5), .tol = tol };
     }
 
     pub fn deinit(self: *Quickhull) void {
@@ -148,15 +149,9 @@ pub const Quickhull = struct {
         self.faces.deinit(self.allocator);
     }
 
-    fn height(normal: Vec3, distance: f64, p: Vec3) f64 {
-        return vec.dot(normal, p) - distance;
-    }
-
-    fn addFace(self: *Quickhull, v0: u32, v1: u32, v2: u32) error{OutOfMemory}!u32 {
-        const p0 = self.points[v0];
-        const p1 = self.points[v1];
-        const p2 = self.points[v2];
-        const normal = vec.normalized(vec.cross(vec.sub(p1, p0), vec.sub(p2, p0))) orelse vec.X3;
+    fn addFace(self: *Quickhull, v0: u32, v1: u32, v2: u32) error{ OutOfMemory, Open }!u32 {
+        // Never on one line: an eye exactly over a face is off each of its edges' lines
+        const through = incidence.CornersPlane.through(.{ self.points[v0], self.points[v1], self.points[v2] }) orelse return error.Open;
         const face_index: u32 = @intCast(self.faces.items.len);
         const he: u32 = @intCast(self.half_edges.items.len);
         try self.half_edges.appendSlice(self.allocator, &.{
@@ -164,7 +159,7 @@ pub const Quickhull = struct {
             .{ .end = v2, .face = face_index, .next = he + 2 },
             .{ .end = v0, .face = face_index, .next = he },
         });
-        try self.faces.append(self.allocator, .{ .normal = normal, .distance = vec.dot(normal, p0), .first = he, .plane = face_index, .next_in_plane = face_index });
+        try self.faces.append(self.allocator, .{ .through = through, .first = he, .plane = face_index, .next_in_plane = face_index });
         return face_index;
     }
 
@@ -193,11 +188,12 @@ pub const Quickhull = struct {
     /// The new faces' half-edges paired, the faces `first_face` on, one for each half-edge
     /// of `horizon` in order (`build`): each face's edge along the horizon with the reverse
     /// the removed face's half-edge there had, and its two edges to the eye with its
-    /// neighbours'. When the hull's half-edges were all paired with their reverses, one
-    /// half-edge to a pair of points, and the horizon passes each point once and the eye is
-    /// new, `stitch` pairs them so too, the rest as they were. Else false, nothing changed.
-    fn stitchNew(self: *Quickhull, horizon: []const u32, first_face: u32, eye: u32) error{OutOfMemory}!bool {
-        if (!self.simple or self.corner.isSet(eye)) return false;
+    /// neighbours'. The faces an eye lies over exactly are one patch of a closed convex
+    /// surface, whose border passes each point once, and the eye is no corner yet
+    /// (`seenFrom`). Where that does not hold the surface is open: `error.Open`, never an
+    /// index followed that is not there.
+    fn stitchNew(self: *Quickhull, horizon: []const u32, first_face: u32, eye: u32) error{ OutOfMemory, Open }!void {
+        if (horizon.len < 3 or self.corner.isSet(eye)) return error.Open;
         // Each new face's edge from the eye, by the point it runs to
         var from_eye = std.AutoHashMapUnmanaged(u32, u32).empty;
         defer from_eye.deinit(self.allocator);
@@ -205,12 +201,8 @@ pub const Quickhull = struct {
             const he = self.faces.items[first_face + i].first;
             const to = self.half_edges.items[he + 2].end;
             const entry = try from_eye.getOrPut(self.allocator, to);
-            if (entry.found_existing) return false;
+            if (entry.found_existing) return error.Open;
             entry.value_ptr.* = he + 2;
-        }
-        for (0..horizon.len) |i| {
-            const he = self.faces.items[first_face + i].first;
-            if (!from_eye.contains(self.half_edges.items[he].end)) return false;
         }
         work.add(.hull_steps, 3 * horizon.len);
         for (horizon, 0..) |old, i| {
@@ -218,11 +210,10 @@ pub const Quickhull = struct {
             const across = self.half_edges.items[old].opposite;
             self.half_edges.items[he].opposite = across;
             self.half_edges.items[across].opposite = he;
-            const back = from_eye.get(self.half_edges.items[he].end).?;
+            const back = from_eye.get(self.half_edges.items[he].end) orelse return error.Open;
             self.half_edges.items[he + 1].opposite = back;
             self.half_edges.items[back].opposite = he + 1;
         }
-        return true;
     }
 
     fn fartherFirst(self: *const Quickhull, x: u32, y: u32) std.math.Order {
@@ -233,23 +224,30 @@ pub const Quickhull = struct {
     }
 
     /// Point `p`'s height over face `face` against the zone, at the points' size
-    /// (`size`).
+    /// (`band`).
     fn heightCmp(self: *const Quickhull, face: u32, p: Vec3) canonical.Comparison {
         work.add(.hull_steps, 1);
-        const f = self.faces.items[face];
-        return canonical.Comparison.distance(height(f.normal, f.distance, p), self.epsilon, self.size);
+        const f = &self.faces.items[face];
+        return .{ .measured = f.through.height(p), .limit = self.epsilon, .band = self.band };
     }
 
     fn atBand(cmp: canonical.Comparison) bool {
         return @abs(cmp.measured - cmp.limit) <= cmp.band;
     }
 
-    /// Point `point`'s height over face `face`, the point marked `near` when it is over the
-    /// face by no more than the zone and its band.
+    /// Point `point`'s height over face `face`, the point marked `near` when it lies over the
+    /// face (`liesOver`) by no more than the zone and its band.
     fn heightOver(self: *Quickhull, face: u32, point: u32) f64 {
         const cmp = self.heightCmp(face, self.points[point]);
-        if (cmp.measured > 0 and cmp.measured <= cmp.limit + cmp.band) self.near.set(point);
+        if (cmp.measured >= -cmp.band and cmp.measured <= cmp.limit + cmp.band and !self.near.isSet(point) and self.liesOver(face, point, cmp)) self.near.set(point);
         return cmp.measured;
+    }
+
+    /// Whether point `point`, `cmp` its height over face `face`, lies over the face at all:
+    /// by the height, and exactly (`seenFrom`) where that is 0 to rounding.
+    fn liesOver(self: *const Quickhull, face: u32, point: u32, cmp: canonical.Comparison) bool {
+        if (@abs(cmp.measured) > cmp.band) return cmp.measured > 0;
+        return self.seenFrom(face, self.points[point]);
     }
 
     /// A comparison remembered when it is its limit to rounding (`shaped_at_band`).
@@ -402,7 +400,11 @@ pub const Quickhull = struct {
     /// though within the zone of each face's plane (over an edge or a corner of the hull,
     /// where its distance from the hull is more than its height over any face), given to
     /// the face it lies farthest over as that face's outside point, an eye to come: that
-    /// face, or null when there is none. Whether a point is a corner of the hull is its
+    /// face, or null when there is none. Of several such points, the farthest from the
+    /// hull (`tieBefore` where they are as far), so that the hull does not hang on the
+    /// order they are listed in: the first listed taken, points a few zones about the ends
+    /// of a bar 1e4 long had a hull of 12 corners or 13 by that order (the rounding audit
+    /// of 2026-12-27). Whether a point is a corner of the hull is its
     /// distance from the hull of the others against the zone, as the interner has a point
     /// on a plane, a line or a point (`canonical.planeHolds`, `sameLine`, the weld), and
     /// as the hull decides it of its corners after (`merge`, `straightThrough`). Taken by
@@ -412,16 +414,18 @@ pub const Quickhull = struct {
     /// roof's ridge the zone from its line was refused at the band as a corner and made
     /// without it as a point passed by: what the hull was hung on which points its first
     /// tetrahedron took, the model turned a quarter about z or not (2026-12-09). Of a
-    /// distance the zone to rounding, remembered (`shaped_at_band`). The faces a point lies
+    /// distance the zone to rounding, remembered (`shaped_at_band`), once no point is
+    /// clearly outside: the hull grown by one that is may hold it. The faces a point lies
     /// over are those it is seen from (`seenFrom`, exact), as the round it starts has them,
     /// its distance from the hull the least from those (the hull's nearest point lies on a
     /// face it is over): by the sign of its rounded height, a point 6e-6 off the hull's
     /// edge, 2.2e-16 over a face by rounding and exactly under it, was measured from that
     /// face alone, more than the zone, an eye; the face, not seen from it, was replaced
     /// all the same, and the triangle across the horizon from it faced inward, a face of
-    /// the hull wound backwards (find ks, 2026-12-19). Points asked in their order, the
-    /// same in every placement.
+    /// the hull wound backwards (find ks, 2026-12-19).
     fn passedOutside(self: *Quickhull) error{OutOfMemory}!?u32 {
+        var best: ?struct { point: u32, face: u32, off: f64, height: f64 } = null;
+        var at_band: ?canonical.Comparison = null;
         var it = self.near.iterator(.{});
         while (it.next()) |i| {
             if (self.corner.isSet(i)) continue;
@@ -430,8 +434,10 @@ pub const Quickhull = struct {
             var most = -std.math.inf(f64);
             var nearest = std.math.inf(f64);
             for (self.faces.items, 0..) |f, fi| {
-                if (f.disabled or !self.seenFrom(@intCast(fi), p)) continue;
-                const h = self.heightCmp(@intCast(fi), p).measured;
+                if (f.disabled) continue;
+                const cmp = self.heightCmp(@intCast(fi), p);
+                if (!self.liesOver(@intCast(fi), @intCast(i), cmp)) continue;
+                const h = cmp.measured;
                 const c = self.cornersOf(@intCast(fi));
                 nearest = @min(nearest, vec.distance(p, query_distance.closestOnTriangle(p, .{ self.points[c[0]], self.points[c[1]], self.points[c[2]] })));
                 if (h > most) {
@@ -439,30 +445,42 @@ pub const Quickhull = struct {
                     over = @intCast(fi);
                 }
             }
-            const face = over orelse continue;
-            const cmp = canonical.Comparison.distance(nearest, self.epsilon, self.size);
+            // Under every face: inside the hull, and stays inside as it grows
+            const face = over orelse {
+                self.near.unset(i);
+                continue;
+            };
+            const cmp: canonical.Comparison = .{ .measured = nearest, .limit = self.epsilon, .band = self.band };
             if (atBand(cmp)) {
-                self.noteBand(cmp);
+                if (at_band == null) at_band = cmp;
                 continue;
             }
             if (cmp.measured <= cmp.limit) continue;
-            const f = &self.faces.items[face];
-            try f.outside.append(self.allocator, @intCast(i));
-            f.farthest_point = @intCast(i);
-            f.farthest_dist = most;
-            return face;
+            if (best) |b| {
+                if (nearest < b.off or (nearest == b.off and !tieBefore(self.points, self.centre, @intCast(i), b.point))) continue;
+            }
+            best = .{ .point = @intCast(i), .face = face, .off = nearest, .height = most };
         }
-        return null;
+        const eye = best orelse {
+            if (at_band) |cmp| self.noteBand(cmp);
+            return null;
+        };
+        const f = &self.faces.items[eye.face];
+        try f.outside.append(self.allocator, eye.point);
+        f.farthest_point = eye.point;
+        f.farthest_dist = eye.height;
+        return eye.face;
     }
 
     /// Point `point` in face `face`'s outside set when it lies over it by more than the
-    /// zone; whether it does.
+    /// zone; whether it does. The face's farthest is its next eye, of points as far the one
+    /// before by `tieBefore`, not the one listed first.
     fn assignOutside(self: *Quickhull, face: u32, point: u32) error{OutOfMemory}!bool {
         const f = &self.faces.items[face];
         const d = self.heightOver(face, point);
         if (d <= self.epsilon) return false;
         try f.outside.append(self.allocator, point);
-        if (d > f.farthest_dist) {
+        if (d > f.farthest_dist or (d == f.farthest_dist and tieBefore(self.points, self.centre, point, f.farthest_point))) {
             f.farthest_dist = d;
             f.farthest_point = point;
         }
@@ -476,13 +494,11 @@ pub const Quickhull = struct {
     /// points 0.6 and 1.2 zones beyond it along y, all three at the box's greatest x, gave
     /// the hull its corner at whichever of them was listed first (the audit of order and
     /// direction, 2026-12-10).
-    fn initialTetrahedron(self: *Quickhull) error{ OutOfMemory, Degenerate }!void {
+    fn initialTetrahedron(self: *Quickhull) error{ OutOfMemory, Degenerate, Open }!void {
         const pts = self.points;
         if (pts.len < 4) return error.Degenerate;
         self.near = try std.DynamicBitSetUnmanaged.initEmpty(self.allocator, pts.len);
-        var box = geometry.Box3.empty;
-        for (pts) |p| box.grow(p);
-        const centre = vec.scale(vec.add(box.min, box.max), 0.5);
+        const centre = self.centre;
         var v0: u32 = 0;
         var v1: u32 = 0;
         for (pts, 0..) |p, i| {
@@ -501,19 +517,18 @@ pub const Quickhull = struct {
                 v2 = @intCast(i);
             }
         }
-        const normal = vec.normalized(vec.cross(vec.sub(pts[v1], pts[v0]), vec.sub(pts[v2], pts[v0]))) orelse return error.Degenerate;
-        const distance = vec.dot(normal, pts[v0]);
+        const plane = incidence.CornersPlane.through(.{ pts[v0], pts[v1], pts[v2] }) orelse return error.Degenerate;
         var v3: u32 = v0;
         best = -1;
         for (pts, 0..) |p, i| {
-            const d = @abs(height(normal, distance, p));
+            const d = @abs(plane.height(p));
             if (d > best or (d == best and tieBefore(pts, centre, @intCast(i), v3))) {
                 best = d;
                 v3 = @intCast(i);
             }
         }
         if (best <= self.epsilon) return error.Degenerate; // all coplanar
-        if (height(normal, distance, pts[v3]) < 0) std.mem.swap(u32, &v1, &v2);
+        if (plane.height(pts[v3]) < 0) std.mem.swap(u32, &v1, &v2);
         self.corner = try std.DynamicBitSetUnmanaged.initEmpty(self.allocator, pts.len);
         for ([_]u32{ v0, v1, v2, v3 }) |v| self.corner.set(v);
         _ = try self.addFace(v0, v2, v1);
@@ -537,7 +552,10 @@ pub const Quickhull = struct {
         }
     }
 
-    pub fn build(self: *Quickhull) error{ OutOfMemory, Degenerate }!void {
+    /// The hull found. `error.Open` when its surface is not the closed convex one each
+    /// round needs (`stitchNew`), or points are left outside it after a round for each: no
+    /// input is known to reach either, the sides exact.
+    pub fn build(self: *Quickhull) error{ OutOfMemory, Degenerate, Open }!void {
         try self.initialTetrahedron();
         self.pending = .initContext(self);
         defer self.pending.deinit(self.allocator);
@@ -557,14 +575,16 @@ pub const Quickhull = struct {
         defer queue.deinit(self.allocator);
         // Each round adds one point and removes at least one face: bounded by the points
         var rounds: usize = 0;
-        while (rounds <= self.points.len) : (rounds += 1) {
+        while (true) : (rounds += 1) {
             // The face with the farthest outside point, by index for determinism
             const start = while (self.pending.pop()) |f| {
                 work.add(.hull_steps, 1);
                 if (!self.faces.items[f].disabled) break f;
             } else (try self.passedOutside()) orelse break;
+            if (rounds == self.points.len) return error.Open;
             const eye = self.faces.items[start].farthest_point;
             const eye_pt = self.points[eye];
+            if (!self.seenFrom(start, eye_pt)) return error.Open;
             // Whether the eye is a corner, its height over the face it is outside of
             self.noteBand(self.heightCmp(start, eye_pt));
             visible.clearRetainingCapacity();
@@ -579,17 +599,17 @@ pub const Quickhull = struct {
                 var he = f.first;
                 for (0..3) |_| {
                     const edge = self.half_edges.items[he];
-                    if (edge.opposite != NONE) {
-                        const other = self.half_edges.items[edge.opposite].face;
-                        const of = &self.faces.items[other];
-                        if (!of.disabled and !of.visible) {
-                            if (self.seenFrom(other, eye_pt)) {
-                                of.visible = true;
-                                try visible.append(self.allocator, other);
-                                try queue.append(self.allocator, other);
-                            } else {
-                                try horizon.append(self.allocator, he);
-                            }
+                    if (edge.opposite == NONE) return error.Open;
+                    const other = self.half_edges.items[edge.opposite].face;
+                    const of = &self.faces.items[other];
+                    if (of.disabled) return error.Open;
+                    if (!of.visible) {
+                        if (self.seenFrom(other, eye_pt)) {
+                            of.visible = true;
+                            try visible.append(self.allocator, other);
+                            try queue.append(self.allocator, other);
+                        } else {
+                            try horizon.append(self.allocator, he);
                         }
                     }
                     he = edge.next;
@@ -631,10 +651,7 @@ pub const Quickhull = struct {
                     if (try self.assignOutside(new_face, p)) out.* = true;
                 }
             }
-            if (!try self.stitchNew(horizon.items, first_face, eye)) {
-                self.simple = false;
-                try self.stitch();
-            }
+            try self.stitchNew(horizon.items, first_face, eye);
             for (unassigned.items, placed_outside.items) |p, out| {
                 if (!out) try self.assignCoplanar(first_face, p);
             }
@@ -686,7 +703,7 @@ pub const Quickhull = struct {
         errdefer out.deinit(allocator);
         for (self.faces.items, 0..) |f, i| {
             if (f.disabled) continue;
-            try out.append(allocator, .{ .corners = self.cornersOf(@intCast(i)), .face = f.plane, .normal = self.faces.items[f.plane].normal, .on = self.cornersOf(f.plane)[0] });
+            try out.append(allocator, .{ .corners = self.cornersOf(@intCast(i)), .face = f.plane, .normal = self.faces.items[f.plane].through.normal, .on = self.cornersOf(f.plane)[0] });
         }
         return out.toOwnedSlice(allocator);
     }
@@ -717,6 +734,7 @@ pub const Quickhull = struct {
 pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, diag: *Diagnostics) Error!Body {
     try diagnostics.input.nonEmpty(diag, "points", points.len);
     for (points) |p| for (p) |c| try diagnostics.input.finite(diag, "a point", c);
+    try diagnostics.input.scale(diag, canonical.largestCoordinate(points), tol);
     var b = try primitives.Builder.init(allocator, tol, .solid, diag);
     defer b.deinit();
     errdefer b.body.deinit();
@@ -745,6 +763,7 @@ pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, 
     qh.build() catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Degenerate => return flat(diag, points.len),
+        error.Open => return diag.fail(error.NotValid, .{ .code = .open_edge_in_closed_shell, .label = "the hull's surface, a fault of the hull's own" }),
     };
     // A corner the hull took, or a face it replaced, by a height the zone to rounding; or
     // a point it passed by the zone from one of its faces to rounding
@@ -781,8 +800,6 @@ pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, 
             const t = tri.corners;
             const p0 = kept.items[t[0]];
             const p1 = kept.items[t[1]];
-            // A flat triangle is refused below, where it is asked for
-            if (vec.normalized(vec.cross(vec.sub(p1, p0), vec.sub(kept.items[t[2]], p0))) == null) continue;
             asked[tri.face] = true;
             const x = vec.normalized(vec.sub(p1, p0)).?;
             try asks.append(allocator, .{ .frame = geometry.Frame.init(kept.items[tri.on], x, tri.normal), .holds = holds[at[tri.face]..at[tri.face + 1]] });
@@ -796,12 +813,10 @@ pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, 
     const face_group = try allocator.alloc(u32, qh.faces.items.len);
     defer allocator.free(face_group);
     @memset(face_group, NONE);
-    for (tris, group_of, 0..) |tri, *g, i| {
+    for (tris, group_of) |tri, *g| {
         const t = tri.corners;
         const p0 = kept.items[t[0]];
         const p1 = kept.items[t[1]];
-        const p2 = kept.items[t[2]];
-        if (vec.normalized(vec.cross(vec.sub(p1, p0), vec.sub(p2, p0))) == null) return diag.fail(error.Degenerate, .{ .code = .face_without_loop, .label = "a flat triangle of the hull", .measured = @floatFromInt(i) });
         if (face_group[tri.face] == NONE) {
             const x = vec.normalized(vec.sub(p1, p0)).?;
             const facing = try b.facingPlane(geometry.Frame.init(kept.items[tri.on], x, tri.normal), holds[at[tri.face]..at[tri.face + 1]]);
