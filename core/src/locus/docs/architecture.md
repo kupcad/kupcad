@@ -4063,7 +4063,8 @@ them from its end down, so an edge's two coedges walk one polygon and a slit, a 
 an edge there and back where two solids touch along a line, bounds no area but its sum's
 rounding: each coedge stepping from its own start, a slit 3.7e5 out read as a hole of 7e-15
 wound backwards, find fr, 2026-11-29); no two vertices within `zone` of each
-other; UV boxes inside the surface domain without wrap; every pcurve inside its face's UV
+other (at it to rounding `at_tolerance`, D27, as the length and width rules read theirs, find
+ri; a section's sheet reads these bands at its solid's size, `check.runFrom`); UV boxes inside the surface domain without wrap; every pcurve inside its face's UV
 box and joining the one before it (OpenGeometry's rules, below; of level 2 until find nd,
 2026-12-26: a leaning disc whose side's pcurves ran a turn past their box was made and
 measured 4.18879 for 3.14159, and level 1 is what a made solid is held to; asked last, of a

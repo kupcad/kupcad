@@ -93,7 +93,7 @@ pub const Report = struct {
         return null;
     }
 
-    /// Whether every failure is of a size (two vertices within the zone, an edge no longer
+    /// Whether every failure is of a size (two vertices within the zone or at it to rounding, an edge no longer
     /// than twice it or that long to rounding, a face narrower than it or that wide to
     /// rounding): what an
     /// operation's input brings about when its features are too small for the tolerance,
@@ -107,9 +107,12 @@ pub const Report = struct {
             if (f.severity != .failure) continue;
             switch (f.code) {
                 .vertices_too_close, .edge_too_short, .sliver_face => {},
-                // The edge-length rule's band (D27) and the sliver rule's, the verdicts the
-                // checker gives
-                .at_tolerance => if (f.entity.kind != .edge and f.entity.kind != .face) return false,
+                // The band (D27) of the rules of two vertices, an edge's length and a sliver,
+                // the verdicts the checker gives
+                .at_tolerance => switch (f.entity.kind) {
+                    .vertex, .edge, .face => {},
+                    else => return false,
+                },
                 else => return false,
             }
         }
@@ -151,9 +154,17 @@ pub const Report = struct {
 
 /// Checks `body` up to `level`.
 pub fn run(allocator: std.mem.Allocator, body: *const Body, level: Level) Error!Report {
+    return runFrom(allocator, body, level, 0);
+}
+
+/// `run` on a body whose points were computed from coordinates of size `source`
+/// (`Overlay.source_size`: a section's, from its solid's), which the rules of its sizes read
+/// D27's band at, at least: a disc cut two zones across from a cone, small as it lies, was
+/// clearly too narrow or made by how the cone's numbers rounded (find ri).
+pub fn runFrom(allocator: std.mem.Allocator, body: *const Body, level: Level, source: f64) Error!Report {
     var report: Report = .{};
     errdefer report.deinit(allocator);
-    var checker = Checker{ .allocator = allocator, .body = body, .report = &report };
+    var checker = Checker{ .allocator = allocator, .body = body, .report = &report, .source = source };
     try checker.structural();
     if (!report.ok() or level == .structural) return report;
     try checker.orientation();
@@ -404,6 +415,9 @@ const Checker = struct {
     allocator: std.mem.Allocator,
     body: *const Body,
     report: *Report,
+    /// The size of the coordinates the body's points were computed from, where larger than
+    /// its own (`runFrom`).
+    source: f64,
 
     fn add(self: *Checker, rule: Rule, entity: EntityRef, measured: f64, threshold: f64) Error!void {
         try self.report.findings.append(self.allocator, .{ .code = rule, .entity = entity, .measured = measured, .threshold = threshold });
@@ -789,7 +803,7 @@ const Checker = struct {
             }
         }
         if (!(tol.zone >= magnitude * diagnostics.SCALE_GUARD)) try self.add(.too_large_for_tolerance, .{ .kind = .body }, magnitude, tol.zone / diagnostics.SCALE_GUARD);
-        const extent = extentOf(b);
+        const extent = @max(extentOf(b), self.source);
         // The smooth vertices decide nothing: a circle's edge ending at one is as long as
         // its run between real vertices (`topology/smooth.zig`)
         var smooth_stack: [SMOOTH_STACK_BYTES]u8 = undefined;
@@ -897,7 +911,7 @@ const Checker = struct {
             }
         }
         try self.windings(extent);
-        try self.verticesApart(&smooth);
+        try self.verticesApart(&smooth, extent);
         try self.slivers(extent);
     }
 
@@ -1274,15 +1288,20 @@ const Checker = struct {
         }
     }
 
-    /// No two vertices within the zone of each other: sorted along x, each against the
+    /// No two vertices within the zone of each other, at it to rounding `at_tolerance` (D27),
+    /// the rounding at the body's size `extent` (`extentOf`), as the rules beside it read an
+    /// edge's length and a face's width. By the plain comparison a gap squashed to the zone
+    /// 1e5 from the origin was made in 2 turns of 8 and refused in the others (find ri).
+    /// Sorted along x, each against the
     /// ones that follow within the zone, those a grid finds within the zone of it (in the
     /// order along x: the same findings in the same order as a sweep over every one
     /// following within the zone along x, which asked `k²` pairs of a column of `k`
     /// vertices, `n^1.5` on a grid of holes; the complexity guards, 2026-12-07). A body
     /// whose coordinates the grid cannot place (not finite, or past the scale guard) is
     /// swept.
-    fn verticesApart(self: *Checker, smooth: *const Smooth) Error!void {
+    fn verticesApart(self: *Checker, smooth: *const Smooth, extent: f64) Error!void {
         const b = self.body;
+        const reach = b.tol.zone + canonical.Comparison.distance(0, b.tol.zone, extent).band;
         var order = std.ArrayList(u32).empty;
         defer order.deinit(self.allocator);
         // A smooth vertex, or one where seams alone meet, is no feature
@@ -1299,7 +1318,7 @@ const Checker = struct {
         };
         std.mem.sort(u32, order.items, Ctx{ .body = b }, Ctx.lessThan);
         // The grid's items are the vertices in that order
-        var cells = grid.Grid.init(2 * b.tol.zone);
+        var cells = grid.Grid.init(2 * reach);
         defer cells.deinit(self.allocator);
         const placed = for (order.items, 0..) |i, k| {
             cells.insert(self.allocator, @intCast(k), b.point(VertexIndex.of(i))) catch |err| switch (err) {
@@ -1307,7 +1326,7 @@ const Checker = struct {
                 error.OutOfRange => break false,
             };
         } else true;
-        if (!placed) return self.verticesSwept(order.items);
+        if (!placed) return self.verticesSwept(order.items, extent, reach);
         const Near = struct {
             allocator: std.mem.Allocator,
             after: u32,
@@ -1330,7 +1349,7 @@ const Checker = struct {
             work.add(.check_pairs, 1);
             near.after = @intCast(k);
             near.out.clearRetainingCapacity();
-            cells.query(p, b.tol.zone, &near, Near.visit) catch |err| switch (err) {
+            cells.query(p, reach, &near, Near.visit) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 // Placed, a point's neighbours' cells are too
                 error.OutOfRange => unreachable,
@@ -1341,25 +1360,33 @@ const Checker = struct {
                 work.add(.check_pairs, 1);
                 const j = order.items[m];
                 const q = b.point(VertexIndex.of(j));
-                if (q[0] - p[0] > b.tol.zone) break;
-                const d = vec.distance(p, q);
-                if (d <= b.tol.zone) try self.add(.vertices_too_close, .of(.vertex, j), d, b.tol.zone);
+                if (q[0] - p[0] > reach) break;
+                try self.apart(p, q, j, extent);
             }
+        }
+    }
+
+    /// Vertex `j` at `q` against one before it at `p` (`verticesApart`).
+    fn apart(self: *Checker, p: Vec3, q: Vec3, j: u32, extent: f64) Error!void {
+        const d = vec.distance(p, q);
+        switch (canonical.verdict(&.{canonical.Comparison.distance(d, self.body.tol.zone, extent)})) {
+            .same => try self.add(.vertices_too_close, .of(.vertex, j), d, self.body.tol.zone),
+            .at_tolerance => |c| try self.add(.at_tolerance, .of(.vertex, j), c.measured, c.limit),
+            .apart => {},
         }
     }
 
     /// `verticesApart` by the sweep along x: each vertex of `order` against every one
     /// following it within the zone along x.
-    fn verticesSwept(self: *Checker, order: []const u32) Error!void {
+    fn verticesSwept(self: *Checker, order: []const u32, extent: f64, reach: f64) Error!void {
         const b = self.body;
         for (order, 0..) |i, k| {
             const p = b.point(VertexIndex.of(i));
             for (order[k + 1 ..]) |j| {
                 work.add(.check_pairs, 1);
                 const q = b.point(VertexIndex.of(j));
-                if (q[0] - p[0] > b.tol.zone) break;
-                const d = vec.distance(p, q);
-                if (d <= b.tol.zone) try self.add(.vertices_too_close, .of(.vertex, j), d, b.tol.zone);
+                if (q[0] - p[0] > reach) break;
+                try self.apart(p, q, j, extent);
             }
         }
     }

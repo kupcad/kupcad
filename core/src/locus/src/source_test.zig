@@ -507,6 +507,7 @@ const Closings = std.EnumSet(Closing);
 /// file's import (`check.run(`) or within the file.
 const CLOSING_STEPS = [_]struct { path: []const u8, name: []const u8, step: Closing }{
     .{ .path = "topology/check.zig", .name = "run", .step = .checker },
+    .{ .path = "topology/check.zig", .name = "runFrom", .step = .checker },
     .{ .path = "query/overlap.zig", .name = "refuseMade", .step = .made_rules },
     .{ .path = "query/overlap.zig", .name = "refuseNear", .step = .made_rules },
     .{ .path = "topology/cover.zig", .name = "coverEdge", .step = .cover },

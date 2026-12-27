@@ -1909,7 +1909,7 @@ fn tooNarrow(tol: Tolerance, diag: *Diagnostics, at: usize, err: Error) Error {
         if (f.severity != .failure) continue;
         // At one of those rules' limits to rounding it is refused at the tolerance still (D27),
         // without the sheet's entity: a sliver a hair wider is a face, and made
-        if (f.code == .at_tolerance and (f.entity.kind == .face or f.entity.kind == .edge)) {
+        if (f.code == .at_tolerance and (f.entity.kind == .face or f.entity.kind == .edge or f.entity.kind == .vertex)) {
             f.* = .{ .code = .at_tolerance, .label = "a strip of the section, seen from over the plane, as wide as a face or as long as an edge must be to rounding,", .measured = f.measured, .threshold = f.threshold };
             continue;
         }

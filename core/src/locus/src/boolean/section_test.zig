@@ -4098,3 +4098,27 @@ const LrRing = struct {
         return std.math.hypot(std.math.hypot(p[0], p[2]) - self.major, p[1]) - self.minor;
     }
 };
+
+/// A cone's height and radius, and how far past two zones a disc cut near its apex is, in bands
+/// at the cone's size.
+const DISC_CONES = [_][2]f64{ .{ 1, 0.05 }, .{ 100, 30 }, .{ 5000, 1000 } };
+const DISC_SHARES = [_]f64{ -5, -1, 0, 1, 5 };
+
+test "slice: a disc two zones across to the solid's rounding is refused at the tolerance, not as clearly too small or made (find ri)" {
+    for (DISC_CONES) |size| for (DISC_SHARES) |share| {
+        errdefer std.debug.print("a cone {d} high, {d} bands past two zones\n", .{ size[0], share });
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var cone = try primitives.cone(testing.allocator, tol, size[1], 0, size[0], false, &diag);
+        defer cone.deinit();
+        const across = 2 * tol.zone + share * canonical.roundingAt(@max(size[0], size[1]));
+        const made = section.slice(testing.allocator, &cone, size[0] - across / 2 * size[0] / size[1], .{}, &diag);
+        if (share > 2) {
+            var sheet = try made;
+            sheet.deinit();
+            continue;
+        }
+        try testing.expectError(error.Degenerate, made);
+        try testing.expectEqual(if (share < -2) diagnostics.Code.below_feature_size else .at_tolerance, diag.first().?.code);
+    };
+}

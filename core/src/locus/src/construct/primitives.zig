@@ -124,6 +124,9 @@ pub const Builder = struct {
     /// are the height apart, and nothing else of theirs is apart at all: a circle, a cap or an
     /// apex at one end is no nearer any of the other's, whatever the radii.
     apart: ?f64 = null,
+    /// The size of the coordinates the body's points were computed from, where the
+    /// construction's own are smaller (`check.runFrom`).
+    source_size: f64 = 0,
     /// The lines and the planes the construction decided as sets (`decideLines`,
     /// `decidePlanes`), which `line` and `facingPlane` then read: a line by its two ends
     /// either way round, a plane by the corners it was asked with.
@@ -385,7 +388,7 @@ pub const Builder = struct {
     }
 
     fn checked(self: *Builder, level: check.Level) Error!Body {
-        var report = check.run(self.body.allocator, &self.body, level) catch return error.OutOfMemory;
+        var report = check.runFrom(self.body.allocator, &self.body, level, self.source_size) catch return error.OutOfMemory;
         defer report.deinit(self.body.allocator);
         // A size the input brought (two points past the zone but too near, a hull's edge
         // between them; audit of 2026-11-22) refused as such, any other fault as the body's

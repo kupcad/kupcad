@@ -186,6 +186,7 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
     const n_cycles = starts.items.len - 1;
 
     var b = try Builder.init(allocator, tol, .sheet, diag);
+    b.source_size = o.source_size;
     defer b.deinit();
     errdefer b.body.deinit();
     if (n_cycles == 0) return b.body;
