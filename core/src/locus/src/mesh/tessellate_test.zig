@@ -152,11 +152,10 @@ const POLE_SEGMENTS = 8;
 /// but for `PAST_R` and `PAST_SPAN`: as above, of radii `PAST_R` and `PAST_TIGHT_R` and
 /// `PAST_SPAN` wide, both its centres `PAST_CENTRES` off the axis. The cusp is drawn
 /// `PAST_BESIDE` from the world's axis, so the flatter arc's end is on its circle's seam,
-/// nearly the zone past the cusp, and the half turn's copy of that arc is taken for the
-/// profile's own circle, its end as much farther: `PAST_LEAST` at least. The copy of the
-/// tighter arc is taken for the circle of a sliver beside the profile, its centre
-/// `PAST_TWIN` off the axis, and ends nearly the zone short of the cusp, so its points,
-/// `PAST_STEP` apart and the zone clear of its end, begin right at the cusp.
+/// nearly the zone past the cusp: `PAST_LEAST` at least. A sliver beside the profile has an
+/// arc whose circle the half turn's copy of the tighter arc's is within the zone of, its
+/// centre `PAST_TWIN` off the axis. That copy ends at the cusp, on a circle of its own, no
+/// farther short of it than `PAST_SHORT`, its points `PAST_STEP` apart.
 const PAST_R: f64 = 0.03;
 const PAST_TIGHT_R: f64 = 360;
 const PAST_CENTRES: f64 = -0.49;
@@ -164,7 +163,8 @@ const PAST_BESIDE: f64 = 1.48;
 const PAST_TWIN: f64 = 1.45;
 const PAST_STEP: f64 = 0.1;
 const PAST_SPAN: f64 = 0.25;
-const PAST_LEAST: f64 = 1.9;
+const PAST_LEAST: f64 = 0.98;
+const PAST_SHORT: f64 = 1e-6;
 
 fn meshOf(body: *const Body, resolution: tolerance.Resolution) !Mesh {
     var diag = Diagnostics.init(talloc.allocator());
@@ -1284,9 +1284,10 @@ test "tessellate: a crescent whose cusp is on the axis is meshed, no point of an
     try testing.expect(made > POLE_SPANS.len * 2 * POLE_OFFS.len * POLE_BESIDE.len);
 }
 
-test "tessellate: a cusp's point is its vertex's as far as an arc's end may lie past it, nearly twice the zone" {
-    // The flatter arc's end lies past the cusp by the zone twice: on its circle's seam, and
-    // on another record of its circle. A point the tighter arc has between them is the
+test "tessellate: a cusp's point is its vertex's as far as an arc's end may lie past it, nearly the zone" {
+    // The flatter arc's end lies past the cusp by nearly the zone, on its circle's seam: twice
+    // that, and the tighter arc's short of it, while a sweep's copies were looked up among
+    // each other's circles (find og). A point the tighter arc has between the two is the
     // vertex's; taken as the edge's, it is a whole turn on, and the mesh is refused
     talloc.begin();
     defer talloc.end();
@@ -1337,7 +1338,7 @@ test "tessellate: a cusp's point is its vertex's as far as an arc's end may lie 
             short = @max(short, -into);
         }
     }
-    try testing.expect(past > PAST_LEAST and short > PAST_LEAST / 2);
+    try testing.expect(past > PAST_LEAST and short < PAST_SHORT);
     const resolution: tolerance.Resolution = .{ .segments = @intFromFloat(2 * PI * PAST_TIGHT_R / PAST_STEP) };
     var points = try edges.discretize(talloc.allocator(), &solid, resolution, &diag);
     defer points.deinit(talloc.allocator());

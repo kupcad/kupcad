@@ -333,10 +333,10 @@ test "Interner: a seam's circle is no circle another is the same as, asked befor
     const rim: curves.Circle = .{ .c = vec.ZERO3, .x = vec.X3, .y = vec.Y3, .r = 1 };
     var near = rim;
     near.r = 1 + 2e-6;
-    const seam = try interner.seamCircle(testing.allocator, &g, near);
+    const seam = try interner.ownCircle(testing.allocator, &g, near);
     const kept = try interner.circle(testing.allocator, &g, rim);
     try testing.expect(!kept.eql(seam));
-    try testing.expect(!(try interner.seamCircle(testing.allocator, &g, rim)).eql(kept));
+    try testing.expect(!(try interner.ownCircle(testing.allocator, &g, rim)).eql(kept));
     // The records' places in the arena and in the lookup stay one count
     try testing.expect(kept.eql(try interner.circle(testing.allocator, &g, near)));
 }

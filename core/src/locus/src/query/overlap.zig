@@ -905,10 +905,7 @@ fn generatorAxis(body: *const Body, e: *const types.Edge) ?Vec3 {
 /// generator says something of its face and not of where the seam lies: a ball's cap turned
 /// 181 degrees, the seam at 180 from pole to pole a degree inside it, 1.75 zones over it in
 /// the ball's own material, was refused `below_feature_size` (find ny). No edge is asked against
-/// a face it bounds (`bounds`): the arc of a cap a degree from the half turn may be the other
-/// cap's record, the two within the zone, and so at an angle to its own cap's plane, which it
-/// then lies in and over; refused as that ball was, at a radius of 50 zones (find ny). Free-form
-/// edges are M5's.
+/// a face it bounds (`bounds`), on whose boundary it lies. Free-form edges are M5's.
 fn curvedBetweenCorners(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, smooth: *const Smooth, faces: *FacesAsked, tol: Tolerance, visitor: anytype, diag: *Diagnostics) Error!void {
     const Collect = struct {
         allocator: std.mem.Allocator,

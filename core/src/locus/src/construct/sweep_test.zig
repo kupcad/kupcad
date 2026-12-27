@@ -287,6 +287,31 @@ const SEAM_POINT_CASES = [_]struct { place: MgPlace, r: f64, delta: f64 }{
     .{ .place = .built_nearest, .r = 0.9, .delta = 1e-5 + 1e-14 },
 };
 
+/// The test of a turn close to a half (find oe): a rectangle from `inner` zones off the axis,
+/// each of `HALF_RIMS` zones across and `height` times that high (against the axis, a drum's
+/// wall about a narrow hole and about a wider one), turned by a half turn less or more by
+/// what is each of `HALF_ZONES` at its rim. And how near the exact volume a turned solid's is.
+const HALF_PROFILES = [_]struct { inner: f64, height: f64 }{ .{ .inner = 0, .height = 2 }, .{ .inner = 5, .height = 1 }, .{ .inner = 40, .height = 1 } };
+const HALF_RIMS = [_]f64{ 10, 100 };
+const HALF_ZONES = [_]f64{ 0.1, 0.9, 1.5, 10 };
+const TURNED_RELATIVE: f64 = 1e-9;
+/// The frames of `offAxisFrame` those tests take: in place, turned and mirrored, turned out
+/// of the xy plane, and that mirrored; never far out, where such a body's volume is the
+/// coordinates' rounding away.
+const HALF_FRAMES = [_]usize{ 0, 13, 18, 19 };
+/// The test of a ball's caps (find og): half discs of each of `BALL_ZONES` zones about a centre
+/// each of `BALL_CENTRES` zones behind the axis, a sphere's still, turned by each of
+/// `BALL_TURNS` degrees: about a quarter, a half (the caps within the zone of one another's
+/// circle, one plane or two), three quarters, and a whole turn. How far an arc's end may be
+/// from its vertex, in zones: a rounding.
+const BALL_ZONES = [_]f64{ 5, 57, 1000 };
+const BALL_CENTRES = [_]f64{ 0, 0.4 };
+const BALL_TURNS = [_]f64{ 90, 175, 178, 179.5, 180, 180.05, 181, 185, 270, 360 };
+const BALL_ARC_END: f64 = 1e-3;
+
+/// How far along the axis its origin is given, the rounding there past the profile's own.
+const FAR_ORIGIN: f64 = 1e5;
+
 /// How far into a face from its first edge the probe point sits, and how far off the face
 /// the two probes are placed (the first small against any curvature).
 const INTO_FACE = 5e-3;
@@ -1690,10 +1715,11 @@ test "revolve: a half or a quarter disc whose arc is centred on the axis is a sp
     talloc.begin();
     defer talloc.end();
     // An arc centred on the axis, turned by π, lies on the profile's own circle the other
-    // way round, which the interner keeps (a circle is the same either way round): the copy
-    // read the kept record its own way, the quarter below the axis's foot on the far side
+    // way round, which the interner gave for it (a circle is the same either way round): the
+    // copy read that record its own way, the quarter below the axis's foot on the far side
     // ran as the near side's, a seam edge 2 off its sphere (`gap_too_large`), and no full or
-    // half turn of such a profile was made (`keptRange`)
+    // half turn of such a profile was made. Each copy has a circle of its own since find og,
+    // but a full turn's two, one circle the other way round (`CopiedCircles`)
     for (ROUND_CENTRES) |zones| for ([_]bool{ false, true }) |quarter| for (ROUND_ANGLES) |angle| {
         var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
@@ -3459,4 +3485,123 @@ test "revolve: a ball or a lemon turned about a half turn is made, its caps eith
             try testing.expectEqual(null, near);
         } else try testing.expectApproxEqRel(reach * @abs(@sin(angle)), near.?.distance, 1e-6);
     };
+}
+
+test "revolve: a profile whose corners stand near the axis is made at every turn close to a half turn, either way, as anywhere: a long turn is split at its middle, never beside its far cap (find oe: refused edge_coedge_count, or made with the split's corner welded to the cap's)" {
+    // Split a half turn from its start, a turn 0.1 to 10 zones past the half at its rim had
+    // its split's corners that near its end's: within the zone one vertex, the rest of the
+    // turn an edge of no length used by nothing else, and an inner corner so short of it welded
+    // alone, the hole's wall between left out (0.5 % of the volume, valid at `.global`)
+    for (HALF_PROFILES) |shape| for (HALF_RIMS) |zones| for (HALF_ZONES) |off| for ([_]f64{ -1, 1 }) |side| for (HALF_FRAMES, [_]f64{ 1, 1, -1, -1 }) |k, way| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const inner = shape.inner * tol.zone;
+        const outer = inner + zones * tol.zone;
+        const height = shape.height * (outer - inner);
+        const angle = std.math.pi + side * off * tol.zone / outer;
+        errdefer std.debug.print("from {d} zones, {d} across, {d} zones off a half turn {d}, frame {d}: {f}\n", .{ shape.inner, zones, side * off, way, k, diag });
+        const corners = [_]vec.Vec2{ .{ inner, 0 }, .{ outer, 0 }, .{ outer, height }, .{ inner, height } };
+        var outline: [4]primitives.OutlineEdge = undefined;
+        // Started at another corner in each frame
+        for (&outline, 0..) |*e, i| e.* = .{ .a = corners[(i + k) % 4], .b = corners[(i + k + 1) % 4] };
+        var profile = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+        defer profile.deinit();
+        var solid = try revolvedInFrame(&profile, k, way * angle, &diag);
+        defer solid.deinit();
+        try test_helpers.expectValidAt(&solid, .global);
+        // Two caps, a floor and a roof, and a side a span: one within a half turn, two past it
+        const walls: usize = if (inner > 0) 2 else 1;
+        try testing.expectEqual(4 + walls * @as(usize, if (side > 0) 2 else 1), solid.counts().faces);
+        const cap = (outer - inner) * height;
+        try expectTurnedVolume(&solid, cap, cap * (outer + inner) / 2, angle, k, &diag);
+    };
+}
+
+test "revolve: a full turn's two copies of an arc centred on the axis are on one circle, however far along the axis its origin is given (find nc's rule reads a dome's arc from rim to rim by it)" {
+    for (HALF_FRAMES) |k| for ([_]f64{ 0, FAR_ORIGIN, -FAR_ORIGIN }) |along| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("origin {d} along, frame {d}: {f}\n", .{ along, k, diag });
+        const frame = offAxisFrame(k);
+        var drawn = try primitives.outlines(talloc.allocator(), tol, &.{&.{
+            .{ .a = .{ 0, 0 }, .b = .{ 1, 0 } },
+            .{ .a = .{ 1, 0 }, .b = .{ 0, 1 }, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true } },
+            .{ .a = .{ 0, 1 }, .b = .{ 0, 0 } },
+        }}, &diag);
+        defer drawn.deinit();
+        var profile = try @import("transform.zig").transform(talloc.allocator(), &drawn, &frame.map, .{}, &diag);
+        defer profile.deinit();
+        const axis = frame.map.vector(vec.Y3);
+        var solid = try sweep.revolve(talloc.allocator(), &profile, frame.map.point(.{ 0, along, 0 }), if (frame.mirrored) vec.neg(axis) else axis, 2 * std.math.pi, .{}, &diag);
+        defer solid.deinit();
+        try test_helpers.expectValidAt(&solid, .global);
+        var upright: usize = 0;
+        for (solid.geometry.circles.items) |c| upright += @intFromBool(c.r > 0 and @abs(vec.dot(c.normal(), axis)) < 0.5);
+        try testing.expectEqual(@as(usize, 1), upright);
+    };
+}
+
+test "revolve: a ball turned near a half turn has each cap's arcs on their own circle, a sphere's faces ending where its caps do: the volume its own, at any size (find og: 1.027 of it at 185 degrees and 10 zones, valid)" {
+    // Every copy of an arc centred on the axis lies on one circle about its centre, turned.
+    // The interner took two copies, their rims within the zone all round, for one circle, and
+    // the far cap's arc lay on the near one's, up to the zone from where the sphere's faces
+    // end and from its own vertex: by its centre a part of the zone off the axis, a ball a
+    // whole turn too
+    for (BALL_CENTRES) |off| for (BALL_ZONES) |zones| for (BALL_TURNS) |degrees| for (HALF_FRAMES) |k| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{d} zones, its centre {d} behind the axis, turned {d} degrees, frame {d}: {f}\n", .{ zones, off, degrees, k, diag });
+        const r = zones * tol.zone;
+        const behind = off * tol.zone;
+        const half = @sqrt(r * r - behind * behind);
+        const arc = primitives.OutlineEdge{ .a = .{ 0, -half }, .b = .{ 0, half }, .arc = .{ .c = .{ -behind, 0 }, .r = r, .ccw = true } };
+        const chord = primitives.OutlineEdge{ .a = .{ 0, half }, .b = .{ 0, -half } };
+        // Started at either corner
+        var profile = try primitives.outlines(talloc.allocator(), tol, &.{&(if (k % 2 == 0) [_]primitives.OutlineEdge{ arc, chord } else .{ chord, arc })}, &diag);
+        defer profile.deinit();
+        const angle = degrees * std.math.pi / 180.0;
+        var solid = try revolvedInFrame(&profile, k, angle, &diag);
+        defer solid.deinit();
+        try test_helpers.expectValidAt(&solid, .global);
+        // Every arc runs from its vertex to its vertex
+        for (solid.edges.items) |e| {
+            if (e.flags.tombstone or e.flags.degenerate or e.curve.kind != .circle) continue;
+            const circle = solid.geometry.curve(e.curve);
+            for ([_]f64{ e.t0, e.t1 }, [_]@TypeOf(e.start){ e.start, e.end }) |t, v| {
+                try testing.expect(vec.distance(circle.eval(t), solid.point(v)) <= BALL_ARC_END * tol.zone + behind);
+            }
+        }
+        // The arc's two pieces, split at its circle's seam, on one record at each angle it is
+        // copied at: the caps', and a long turn's middle; a whole turn's two are one circle
+        // where its centre is on the axis
+        const axis = offAxisFrame(k).map.vector(vec.Y3);
+        var copies: usize = 0;
+        for (solid.geometry.circles.items) |c| copies += @intFromBool(c.r > 0 and @abs(vec.dot(c.normal(), axis)) < 0.5);
+        try testing.expectEqual(@as(usize, if (degrees > 180 and degrees < 360) 3 else if (degrees == 360 and off == 0) 1 else 2), copies);
+        // The half disc less the strip behind the axis
+        const segment = r * r * std.math.acos(behind / r) - behind * half;
+        const moment = 2.0 / 3.0 * half * half * half - behind * segment;
+        // A sphere stands about the axis, its centre put there from up to `behind` off it
+        if (off == 0) try expectTurnedVolume(&solid, segment, moment, angle, k, &diag);
+    };
+}
+
+/// `solid`, a profile of area `cap` and moment `moment` about the axis turned by `angle` in
+/// frame `k`, encloses its exact volume (Pappus). Where the two caps are one plane, within the
+/// zone of both of them (`Builder.decidePlanes`), it stands up to half the zone off each, and
+/// the volume off by no more than the caps' area times that.
+fn expectTurnedVolume(solid: *const Body, cap: f64, moment: f64, angle: f64, k: usize, diag: *Diagnostics) !void {
+    const want = moment * angle;
+    const welded = capsOnePlane(solid, offAxisFrame(k).map.vector(vec.Y3));
+    const allowed = TURNED_RELATIVE * want + if (welded) cap * tol.zone else 0;
+    try testing.expectApproxEqAbs(want, (try mass.mass(solid, .{}, diag)).volume, allowed);
+}
+
+/// Whether two of `solid`'s planar faces along `axis`, a partial turn's caps, are on one record.
+fn capsOnePlane(solid: *const Body, axis: Vec3) bool {
+    for (solid.faces.items, 0..) |f, i| {
+        if (f.surface.kind != .plane or @abs(vec.dot(solid.geometry.planes.items[f.surface.index].frame.z, axis)) > 0.5) continue;
+        for (solid.faces.items[i + 1 ..]) |other| if (other.surface.eql(f.surface)) return true;
+    }
+    return false;
 }
