@@ -25,10 +25,18 @@ const mat = @import("../math/mat.zig");
 const index_mod = @import("index.zig");
 const incidence = @import("../geometry/incidence.zig");
 const canonical = @import("../geometry/canonical.zig");
+const in_face = @import("in_face.zig");
+const euler = @import("../topology/euler.zig");
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
 
 const tol = Tolerance.fromZone(1e-5);
+/// What the solids of the curved corners' tests are made at, features within `tol` of each
+/// other among them: finer than the tolerance they are asked at.
+const fine = Tolerance.fromZone(1e-7);
+/// How far a curved face's corner is held from a planar face of its solid: between the zone
+/// and the intersection tolerance.
+const CORNER_OVER: f64 = 1.5e-5;
 /// Two sheets whose faces cross along the x axis (the audit of order and frame,
 /// 2026-11-27): one in z = 0, a square with a V notch from its top whose apex lies
 /// `NOTCH_APEX` intersection tolerances over the axis; one in y = 0, drawn in (x, z), a
@@ -989,4 +997,217 @@ test "overlap: a vertex within a gapped edge's segment limit of an indexed face'
             try testing.expectApproxEqAbs(tol.xsect * 2 + 2 * KZ_EDGE_GAP, near.limit, 1e-12);
         }
     }
+}
+
+/// A can about the y axis, radius 4 and 4 high, with a cavity in it: `cavity`'s outline, its
+/// ends on the axis, turned about it, then the cavity alone moved by `map`, the records of its
+/// faces, edges and vertices with it (none of them the can's).
+fn canWithCavity(cavity: []const vec.Vec2, map: *const mat.Affine, diag: *Diagnostics) !Body {
+    const a = testing.allocator;
+    var outline: std.ArrayList(vec.Vec2) = .empty;
+    defer outline.deinit(a);
+    try outline.appendSlice(a, &.{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 4 }, .{ 0, 4 } });
+    try outline.appendSlice(a, cavity);
+    var sheet = try primitives.polygonsEvenOdd(a, fine, &.{outline.items}, diag);
+    defer sheet.deinit();
+    var solid = try sweep.revolve(a, &sheet, vec.ZERO3, vec.Y3, 2 * std.math.pi, .{}, diag);
+    errdefer solid.deinit();
+    // Each record once, however many share it
+    var moved: std.AutoHashMapUnmanaged([2]u32, void) = .empty;
+    defer moved.deinit(a);
+    const g = &solid.geometry;
+    for (solid.faces.items, 0..) |face, i| {
+        if (solid.shell(face.shell).kind != .void) continue;
+        if (!(try moved.getOrPut(a, .{ 0, @bitCast(face.surface) })).found_existing) {
+            const frame = switch (face.surface.kind) {
+                .plane => &g.planes.items[face.surface.index].frame,
+                .cylinder => &g.cylinders.items[face.surface.index].frame,
+                .cone => &g.cones.items[face.surface.index].frame,
+                .sphere, .torus, .extrusion, .revolution, .nurbs => return error.TestUnexpectedResult,
+            };
+            moveFrame(frame, map);
+        }
+        var loops = traverse.Loops.init(&solid, @fromBackingInt(@intCast(i)));
+        while (try loops.next()) |l| {
+            var it = traverse.Coedges.init(&solid, l);
+            while (try it.next()) |c| {
+                const v = solid.vertex(solid.coedgeStart(c)).point;
+                if (!(try moved.getOrPut(a, .{ 1, @backingInt(v) })).found_existing) {
+                    g.points.items[@backingInt(v)] = map.point(g.point(v));
+                }
+                const curve = solid.edge(solid.coedge(c).edge).curve;
+                if ((try moved.getOrPut(a, .{ 2, @bitCast(curve) })).found_existing) continue;
+                switch (curve.kind) {
+                    .line => {
+                        const line = &g.lines.items[curve.index];
+                        line.o = map.point(line.o);
+                        line.d = map.vector(line.d);
+                    },
+                    .circle => {
+                        const circle = &g.circles.items[curve.index];
+                        circle.c = map.point(circle.c);
+                        circle.x = map.vector(circle.x);
+                        circle.y = map.vector(circle.y);
+                    },
+                    .ellipse, .nurbs => return error.TestUnexpectedResult,
+                }
+            }
+        }
+    }
+    try expectChecked(&solid);
+    return solid;
+}
+
+fn moveFrame(frame: *geometry.Frame, map: *const mat.Affine) void {
+    frame.* = .{ .origin = map.point(frame.origin), .x = map.vector(frame.x), .y = map.vector(frame.y), .z = map.vector(frame.z) };
+}
+
+/// What the overlap rules say of `body` at `tol`: null when it passes them, else the code.
+fn codeAt(body: *const Body, diag: *Diagnostics) !?diagnostics.Code {
+    diag.clear();
+    overlap.check(testing.allocator, body, .{ .tolerance = tol }, diag) catch |e| switch (e) {
+        error.OutOfMemory => return e,
+        else => return diag.first().?.code,
+    };
+    return null;
+}
+
+test "overlap: a cavity's apex within the tolerance of a face of its solid is pinched, over the floor and under the roof alike, and another solid's stays apart (find my)" {
+    const a = testing.allocator;
+    const w = CORNER_OVER;
+    const Case = struct { pinched: bool, contours: []const []const vec.Vec2 };
+    // Profiles about the y axis
+    const cases = [_]Case{
+        .{ .pinched = true, .contours = &.{&.{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 3 }, .{ 0, 3 }, .{ 0, 1 }, .{ 1, 1 }, .{ 0, w } }} },
+        .{ .pinched = true, .contours = &.{&.{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 3 }, .{ 0, 3 }, .{ 0, 3 - w }, .{ 1, 1 }, .{ 0, 1 } }} },
+        .{ .pinched = false, .contours = &.{ &.{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, -1 }, .{ 0, -1 } }, &.{ .{ 0, w }, .{ 1, 1 }, .{ 0, 1 } } } },
+    };
+    for (cases, 0..) |case, i| {
+        var diag = Diagnostics.init(a);
+        defer diag.deinit();
+        errdefer std.debug.print("case {d}: {f}\n", .{ i, diag });
+        var sheet = try primitives.polygonsEvenOdd(a, fine, case.contours, &diag);
+        defer sheet.deinit();
+        var solid = try sweep.revolve(a, &sheet, vec.ZERO3, vec.Y3, 2 * std.math.pi, .{}, &diag);
+        defer solid.deinit();
+        try testing.expectEqual(if (case.pinched) diagnostics.Code.pinched else null, try codeAt(&solid, &diag));
+    }
+}
+
+test "overlap: a curved face's corner reaches a planar face by its gap as well, as a planar face's does (find my)" {
+    const a = testing.allocator;
+    var diag = Diagnostics.init(a);
+    defer diag.deinit();
+    errdefer std.debug.print("{f}\n", .{diag});
+    var sheet = try primitives.polygonsEvenOdd(a, fine, &.{&.{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 1 }, .{ 0, tol.xsect + 0.5 * tol.zone } }}, &diag);
+    defer sheet.deinit();
+    var solid = try sweep.revolve(a, &sheet, vec.ZERO3, vec.Y3, 2 * std.math.pi, .{}, &diag);
+    defer solid.deinit();
+    try testing.expectEqual(null, try codeAt(&solid, &diag));
+    for (0..solid.vertices.items.len) |i| {
+        const v = solid.vertex(@fromBackingInt(@intCast(i)));
+        const p = solid.point(@fromBackingInt(@intCast(i)));
+        if (@abs(p[0]) + @abs(p[2]) < tol.zone and p[1] > tol.zone) v.gap = tol.zone;
+    }
+    try testing.expectEqual(diagnostics.Code.pinched, try codeAt(&solid, &diag));
+}
+
+test "overlap: a curved face's vertex alone in its loop, within the tolerance of a planar face of its solid, is pinched as its corners are (find my)" {
+    const a = testing.allocator;
+    var diag = Diagnostics.init(a);
+    defer diag.deinit();
+    errdefer std.debug.print("{f}\n", .{diag});
+    // A drilled block, the hole's side close over the bottom, and a vertex put on the side there
+    const c: vec.Vec2 = .{ 2, 1 + CORNER_OVER };
+    const bore: primitives.OutlineArc = .{ .c = c, .r = 1, .ccw = true };
+    const left: vec.Vec2 = .{ c[0] - 1, c[1] };
+    const right: vec.Vec2 = .{ c[0] + 1, c[1] };
+    var sheet = try primitives.outlines(a, fine, &.{
+        &.{ .{ .a = .{ 0, 0 }, .b = .{ 4, 0 } }, .{ .a = .{ 4, 0 }, .b = .{ 4, 4 } }, .{ .a = .{ 4, 4 }, .b = .{ 0, 4 } }, .{ .a = .{ 0, 4 }, .b = .{ 0, 0 } } },
+        &.{ .{ .a = right, .b = left, .arc = bore }, .{ .a = left, .b = right, .arc = bore } },
+    }, &diag);
+    defer sheet.deinit();
+    var solid = try sweep.extrude(a, &sheet, .{ 0, 0, 4 }, .{}, &diag);
+    defer solid.deinit();
+    try testing.expectEqual(null, try codeAt(&solid, &diag));
+    const low: Vec3 = .{ 2, CORNER_OVER, 2 };
+    const side = for (0..solid.faces.items.len) |i| {
+        const f: types.FaceIndex = @fromBackingInt(@intCast(i));
+        if (solid.geometry.surface(solid.face(f).surface) != .plane and try in_face.classify(&solid, f, low, in_face.uvOf(&solid, f, low), 0, &diag) == .inside) break f;
+    } else return error.TestUnexpectedResult;
+    _ = try euler.mvh(&solid, side, try solid.geometry.addPoint(a, low));
+    try testing.expectEqual(diagnostics.Code.pinched, try codeAt(&solid, &diag));
+}
+
+test "overlap: where a round cavity's seam meets its rim says nothing of a face near by: the rules read a rim the same there as between (find my)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    errdefer std.debug.print("{f}\n", .{diag});
+    // Leaning, its rim's lowest point over the floor, a seam there or a part of a turn on
+    const lean = 0.3;
+    const down = mat.Affine.rotate(vec.Z3, -lean);
+    const over = mat.Affine.translate(.{ 0, @sin(lean) + CORNER_OVER, 0 });
+    var at_seam: ?diagnostics.Code = null;
+    for ([_]f64{ 0, 0.5, 1, 2 }) |turn| {
+        errdefer std.debug.print("the seam turned {d}\n", .{turn});
+        const map = over.compose(&down).compose(&mat.Affine.rotate(vec.Y3, turn)).compose(&mat.Affine.translate(.{ 0, -1, 0 }));
+        var solid = try canWithCavity(&.{ .{ 0, 2 }, .{ 1, 2 }, .{ 1, 1 }, .{ 0, 1 } }, &map, &diag);
+        defer solid.deinit();
+        const code = try codeAt(&solid, &diag);
+        if (turn == 0) at_seam = code;
+        try testing.expectEqual(at_seam, code);
+    }
+}
+
+test "overlap: a cavity's apex within the tolerance of a face is pinched in the face, and beside the face's edge on its boundary, no pinch of the face (find my)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    errdefer std.debug.print("{f}\n", .{diag});
+    for ([_]f64{ 1.5, 2.5, 100 }) |aside| {
+        errdefer std.debug.print("{d} zones in from the rim\n", .{aside});
+        // The apex under the roof, the cavity leaning in from the rim
+        const map = mat.Affine.translate(.{ 4 - aside * tol.zone, 4 - CORNER_OVER, 0 }).compose(&mat.Affine.rotate(vec.Z3, -std.math.pi / 4.0)).compose(&mat.Affine.translate(.{ 0, -2, 0 }));
+        var solid = try canWithCavity(&.{ .{ 0, 2 }, .{ 0.3, 1 }, .{ 0, 1 } }, &map, &diag);
+        defer solid.deinit();
+        try testing.expectEqual(if (aside * tol.zone > tol.xsect) diagnostics.Code.pinched else null, try codeAt(&solid, &diag));
+    }
+}
+
+test "overlap: a curved face's vertex whose foot is the tolerance from a planar face's edge is at the tolerance inside the face, and on its boundary or outside it alike no pinch (finds my, lc and le)" {
+    const a = testing.allocator;
+    // Under a ledge beside a wall going up: past the ledge's edge the vertex is still in the solid
+    const near = tol.zone / 5;
+    const Case = struct { in: f64, code: ?diagnostics.Code };
+    const cases = [_]Case{
+        .{ .in = tol.xsect + near, .code = .pinched }, .{ .in = tol.xsect, .code = .at_tolerance },
+        .{ .in = tol.xsect - near, .code = null },     .{ .in = 0, .code = null },
+        .{ .in = near - tol.xsect, .code = null },     .{ .in = -tol.xsect, .code = null },
+        .{ .in = -tol.xsect - near, .code = null },
+    };
+    const turned = mat.Affine.translate(.{ 100, -70, 30 }).compose(&mat.Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, 1.1));
+    for (cases) |case| for ([_]mat.Affine{ mat.Affine.identity, turned }, 0..) |map, frame| {
+        var diag = Diagnostics.init(a);
+        defer diag.deinit();
+        errdefer std.debug.print("{e} in from the edge, frame {d}: {f}\n", .{ case.in, frame, diag });
+        const c: vec.Vec2 = .{ 3 + case.in, 2.5 - CORNER_OVER };
+        const bore: primitives.OutlineArc = .{ .c = c, .r = 0.5, .ccw = true };
+        const left: vec.Vec2 = .{ c[0] - 0.5, c[1] };
+        const right: vec.Vec2 = .{ c[0] + 0.5, c[1] };
+        const corners = [_]vec.Vec2{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 3 }, .{ 3, 3 }, .{ 3, 5 }, .{ 0, 5 } };
+        var outer: [corners.len]primitives.OutlineEdge = undefined;
+        for (&outer, 0..) |*e, i| e.* = .{ .a = corners[i], .b = corners[(i + 1) % corners.len] };
+        var sheet = try primitives.outlines(a, fine, &.{ &outer, &.{ .{ .a = right, .b = left, .arc = bore }, .{ .a = left, .b = right, .arc = bore } } }, &diag);
+        defer sheet.deinit();
+        var drawn = try sweep.extrude(a, &sheet, .{ 0, 0, 4 }, .{}, &diag);
+        defer drawn.deinit();
+        var solid = try transform.transform(a, &drawn, &map, .{}, &diag);
+        defer solid.deinit();
+        // The bore's crown, a vertex alone on one of its two halves
+        const side = for (0..solid.faces.items.len) |i| {
+            const f: types.FaceIndex = @fromBackingInt(@intCast(i));
+            if (solid.geometry.surface(solid.face(f).surface) != .plane) break f;
+        } else return error.TestUnexpectedResult;
+        _ = try euler.mvh(&solid, side, try solid.geometry.addPoint(a, map.point(.{ c[0], 3 - CORNER_OVER, 2 })));
+        try testing.expectEqual(case.code, try codeAt(&solid, &diag));
+    };
 }

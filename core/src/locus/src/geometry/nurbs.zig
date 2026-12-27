@@ -41,6 +41,14 @@ const BINOMIAL: [MAX_DERIV + 1][MAX_DERIV + 1]f64 = .{ .{ 1, 0, 0 }, .{ 1, 1, 0 
 
 pub const Error = error{OutOfMemory};
 
+/// The length from the origin of the farthest of control points `points`: the size a curve's or
+/// a surface's points are computed at, none of them farther (`Surface.computedAt`).
+pub fn largestPoint(points: []const Vec4) f64 {
+    var most: f64 = 0;
+    for (points) |q| most = @max(most, vec.length(vec.project4(q)));
+    return most;
+}
+
 // ---------------------------------------------------------------------------------------
 // Basis functions (ch. 2)
 

@@ -107,19 +107,36 @@ pub const Candidate = struct {
     normal: Vec3,
     /// The normal against the segment's direction.
     cosine: f64,
+    /// Whether it is the segment's nearest approach to the surface and not a crossing of it
+    /// (`Meeting.tangent`).
+    tangent: bool = false,
 
     fn lessThan(_: void, a: Candidate, b: Candidate) bool {
         return a.t < b.t;
     }
 
-    fn isClean(self: Candidate) bool {
-        return self.place == .inside and @abs(self.cosine) > CLEAN_COSINE;
+    /// Whether the segment crosses the boundary there by the sign of `cosine` alone: strictly
+    /// inside the face, through its surface and not along it. The one decision of it, for the
+    /// crossings (`cast`) and a point's classification (`point_in_body.decide`). Not by the
+    /// cosine alone: a tangency's is no zero (find mm).
+    pub fn isClean(self: Candidate) bool {
+        return self.place == .inside and !self.tangent and @abs(self.cosine) > CLEAN_COSINE;
     }
+};
+
+/// Where a line meets a surface, at `t` along it.
+const Meeting = struct {
+    t: f64,
+    /// Whether the line only comes near the surface there and turns back, within the zone of
+    /// it on either side (`surfaceRoots`), or touches it: the place says nothing of which side
+    /// the line goes on to.
+    tangent: bool = false,
 };
 
 /// Whether two meetings of the line `origin + t·dir` with `body`, `first` the nearer, are
 /// one place, not a crossing each: within the zone of each other along the line (an edge
-/// or a vertex), or `other`'s point on `first`'s face within their reach, the intersection
+/// or a vertex), or the line on `first`'s face from the one to the other within their reach,
+/// `other`'s point in that face and the line nowhere farther between (`strays`), the intersection
 /// tolerance and the larger gap of the two faces' vertices (`incidence.reach`, as a
 /// boolean holds an edge on a face). Two faces a boolean joined along an edge at a
 /// shallow angle stay within that of each other from the edge to their surfaces' true
@@ -136,7 +153,39 @@ pub fn onePlace(body: *const Body, origin: Vec3, dir: Vec3, first: Candidate, ot
     const uv = in_face.uvOf(body, first.face, p);
     const foot = body.geometry.surface(body.face(first.face).surface).eval(uv[0], uv[1]);
     if (vec.distance(foot, p) > reach) return false;
+    if (strays(body, first.face, origin, dir, first.t, other.t, if (oneSurface(body, first.face, other.face)) body.tol.zone else reach)) return false;
     return try in_face.meeting(body, first.face, foot, uv, diag) != .outside;
+}
+
+/// Whether the line `origin + t·dir` goes farther than `reach` from face `f`'s surface between
+/// `from` and `to`, near it at both: asked where it can be farthest, at the critical points of
+/// the surface's equation along the line, as a tangency is (`surfaceRoots`; a plane has none);
+/// halfway for a free-form surface (M5). A line leaves a curved face and comes back to it, and
+/// where it comes back is a point of the face as good as where it left: by the two ends alone
+/// a ray touching a ring's waist inside the tube, or running shallow and 1.7 zones deep under
+/// a cone's side, was one place with its way out of the same face, 0.8 on, and out of the
+/// solid from the touch on.
+fn strays(body: *const Body, f: types.FaceIndex, origin: Vec3, dir: Vec3, from: f64, to: f64, reach: f64) bool {
+    const surface = body.geometry.surface(body.face(f).surface);
+    const form = analytic(surface, origin, dir) orelse return offSurface(body, surface, vec.addScaled(origin, dir, (from + to) / 2)) > reach;
+    const crit = poly.criticalPoints(form.f, from - form.t_c, to - form.t_c);
+    for (crit.slice()) |s| {
+        if (offSurface(body, surface, vec.addScaled(origin, dir, form.t_c + s)) > reach) return true;
+    }
+    return false;
+}
+
+/// Whether two faces lie on one surface: the same face, or the pieces of one a seam or a cut
+/// parts. Between two meetings with it nothing but the zone holds the line on the boundary:
+/// the reach is for a second face lying off the first's surface by its gap.
+fn oneSurface(body: *const Body, f: types.FaceIndex, g: types.FaceIndex) bool {
+    return f == g or body.face(f).surface.eql(body.face(g).surface);
+}
+
+/// How far `p` is from `surface`.
+fn offSurface(body: *const Body, surface: surfaces.Surface, p: Vec3) f64 {
+    const uv = surface.project(p, body.tol.approx, in_face.NEWTON_STEPS);
+    return vec.distance(surface.eval(uv[0], uv[1]), p);
 }
 
 /// The crossings of the segment from `origin` to `end` with `body`'s boundary, nearest
@@ -326,21 +375,21 @@ pub fn candidates(allocator: std.mem.Allocator, body: *const Body, index: *const
     work.add(.ray_faces, items.items.len);
     std.mem.sort(u32, items.items, {}, std.sort.asc(u32));
 
-    var ts: std.ArrayList(f64) = .empty;
-    defer ts.deinit(allocator);
+    var meetings: std.ArrayList(Meeting) = .empty;
+    defer meetings.deinit(allocator);
     for (items.items) |item| {
         const f = index.faces[item];
         const face = body.face(f);
         const surface = body.geometry.surface(face.surface);
-        ts.clearRetainingCapacity();
-        try surfaceRoots(allocator, body, surface, face.uv_box, origin, dir, lo, hi, &ts);
-        for (ts.items) |t| {
-            const p = vec.addScaled(origin, dir, t);
+        meetings.clearRetainingCapacity();
+        try surfaceRoots(allocator, body, surface, face.uv_box, origin, dir, lo, hi, &meetings);
+        for (meetings.items) |m| {
+            const p = vec.addScaled(origin, dir, m.t);
             const uv = in_face.uvOf(body, f, p);
             const place = try in_face.meetingIn(allocator, body, f, p, uv, try index.edgesOf(item, body, diag), diag);
             if (place == .outside) continue;
             const normal = in_face.outwardNormal(body, f, uv);
-            try out.append(allocator, .{ .t = t, .face = f, .place = place, .normal = normal, .cosine = vec.dot(normal, dir) });
+            try out.append(allocator, .{ .t = m.t, .face = f, .place = place, .normal = normal, .cosine = vec.dot(normal, dir), .tangent = m.tangent });
         }
     }
 }
@@ -513,24 +562,30 @@ fn readBeyond(body: *const Body) f64 {
     return incidence.reach(body.tol, body.tol.zone);
 }
 
-/// Appends to `out` the parameters in `[lo, hi]` at which the line `origin + t·dir`
-/// (`dir` unit) meets `surface`: crossings and tangencies within the zone.
-fn surfaceRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfaces.Surface, uv_box: geometry.Box2, origin: Vec3, dir: Vec3, lo: f64, hi: f64, out: *std.ArrayList(f64)) Error!void {
+/// Appends to `out` where in `[lo, hi]` the line `origin + t·dir` (`dir` unit) meets
+/// `surface`: its crossings, and its tangencies, the critical points of the surface's equation
+/// along the line within the zone of the surface, marked so. A tangency is a crossing nowhere:
+/// the line passes the surface up to a zone outside it, or up to a zone inside it with a
+/// crossing either side. By the cosine there it was one: the equation's critical point is the
+/// line's nearest point to a cylinder or a sphere, but to a torus or a cone only within the
+/// zone over the size of the surface, and the normal there leans off the square by as much, so
+/// a ray 0.9 zones outside a ring of tube 1 entered it once and never left, 1 time in 4 (find
+/// mm). A root that is the critical point itself is a double one, a tangency its cosine tells,
+/// zero to rounding (`CLEAN_COSINE`).
+fn surfaceRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfaces.Surface, uv_box: geometry.Box2, origin: Vec3, dir: Vec3, lo: f64, hi: f64, out: *std.ArrayList(Meeting)) Error!void {
     const form = analytic(surface, origin, dir) orelse return freeFormRoots(allocator, body, surface, uv_box, origin, dir, lo, hi, out);
     const s_lo = lo - form.t_c;
     const s_hi = hi - form.t_c;
     const roots = if (form.spindle) |spindle| poly.signChanges(spindle, SpindleLine.height, form.f, s_lo, s_hi) else poly.roots(form.f, s_lo, s_hi);
-    for (roots.slice()) |s| try keep(body, surface, origin, dir, form.t_c + s, out, allocator);
+    for (roots.slice()) |s| try keep(body, surface, origin, dir, .{ .t = form.t_c + s }, out, allocator);
     // A tangency: the segment's nearest approach to the surface, within the zone of it
     const crit = poly.criticalPoints(form.f, s_lo, s_hi);
     for (crit.slice()) |s| {
         const t = form.t_c + s;
-        const p = vec.addScaled(origin, dir, t);
-        const uv = surface.project(p, body.tol.approx, in_face.NEWTON_STEPS);
-        if (vec.distance(surface.eval(uv[0], uv[1]), p) > body.tol.zone) continue;
+        if (offSurface(body, surface, vec.addScaled(origin, dir, t)) > body.tol.zone) continue;
         var near = false;
-        for (out.items) |known| near = near or @abs(known - t) <= body.tol.zone;
-        if (!near) try keep(body, surface, origin, dir, t, out, allocator);
+        for (out.items) |known| near = near or @abs(known.t - t) <= body.tol.zone;
+        if (!near) try keep(body, surface, origin, dir, .{ .t = t, .tangent = true }, out, allocator);
     }
 }
 
@@ -558,14 +613,14 @@ fn polish(surface: surfaces.Surface, origin: Vec3, dir: Vec3, x: *[3]f64) void {
     }
 }
 
-/// Appends `t` unless the surface's form rules the point out (a cone's other nappe).
-fn keep(body: *const Body, surface: surfaces.Surface, origin: Vec3, dir: Vec3, t: f64, out: *std.ArrayList(f64), allocator: std.mem.Allocator) Error!void {
+/// Appends `meeting` unless the surface's form rules the point out (a cone's other nappe).
+fn keep(body: *const Body, surface: surfaces.Surface, origin: Vec3, dir: Vec3, meeting: Meeting, out: *std.ArrayList(Meeting), allocator: std.mem.Allocator) Error!void {
     if (surface == .cone) {
         const cone = surface.cone;
-        const local = cone.frame.toLocal(vec.addScaled(origin, dir, t));
+        const local = cone.frame.toLocal(vec.addScaled(origin, dir, meeting.t));
         if (cone.r + local[2] * @tan(cone.half_angle) < -body.tol.zone) return;
     }
-    try out.append(allocator, t);
+    try out.append(allocator, meeting);
 }
 
 /// An analytic surface's implicit equation along the line, as a polynomial in the
@@ -650,8 +705,10 @@ fn analytic(surface: surfaces.Surface, origin: Vec3, dir: Vec3) ?Form {
 /// every cell of a `FREE_FORM_GRID` square grid whose box (its corners' and centre's,
 /// grown by `CELL_BULGE`) the segment meets, Newton (Levenberg–Marquardt) on
 /// `S(u, v) − (O + t·d) = 0`; a root is kept when its residual is within `approx`, its
-/// parameters in the box and `t` in range, once (within the zone).
-fn freeFormRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfaces.Surface, box: geometry.Box2, origin: Vec3, dir: Vec3, lo: f64, hi: f64, out: *std.ArrayList(f64)) Error!void {
+/// parameters in the box and `t` in range, once (within the zone). One `polish` does not
+/// bring to rounding is a tangency (`Meeting.tangent`): the line's nearest approach within
+/// `approx` of the surface, or two roots so near each other that Newton's steps crawl.
+fn freeFormRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfaces.Surface, box: geometry.Box2, origin: Vec3, dir: Vec3, lo: f64, hi: f64, out: *std.ArrayList(Meeting)) Error!void {
     if (box.isEmpty()) return;
     const tol = body.tol;
     const n: f64 = @floatFromInt(FREE_FORM_GRID);
@@ -668,6 +725,7 @@ fn freeFormRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfa
         }
     };
     const ctx: Ctx = .{ .surface = surface, .origin = origin, .dir = dir };
+    const computed_at = surface.computedAt();
     for (0..FREE_FORM_GRID) |i| {
         for (0..FREE_FORM_GRID) |j| {
             const cell_u = box.min[0] + du * @as(f64, @floatFromInt(i));
@@ -685,8 +743,15 @@ fn freeFormRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfa
             if (x[0] < box.min[0] - slack_u or x[0] > box.max[0] + slack_u or x[1] < box.min[1] - slack_v or x[1] > box.max[1] + slack_v) continue;
             if (x[2] < lo or x[2] > hi) continue;
             var known = false;
-            for (out.items) |t| known = known or @abs(t - x[2]) <= tol.zone;
-            if (!known) try out.append(allocator, x[2]);
+            for (out.items) |m| known = known or @abs(m.t - x[2]) <= tol.zone;
+            if (known) continue;
+            // No root to the last bits: the least distance found, a tangency. The last bits
+            // are the larger numbers', the ray's or those the surface's points come from: by
+            // the ray's alone, square crossings of a wall of radius 1000 passing the origin
+            // were tangencies, and a point between two such had no ray to say its side
+            const p = vec.addScaled(origin, dir, x[2]);
+            const off = vec.distance(surface.eval(x[0], x[1]), p);
+            try out.append(allocator, .{ .t = x[2], .tangent = off > canonical.roundingAt(@max(canonical.magnitude(&.{ origin, p }), computed_at)) });
         }
     }
 }

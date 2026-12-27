@@ -157,6 +157,19 @@ const SeamSweep = enum { up, leaning, turned, back, full };
 /// are the zone apart.
 const POLE_RADII = [_]f64{ 0.1, 1 };
 const POLE_CENTRES = [_]f64{ 0.3, -0.3, 0.9, -0.9 };
+/// The pies of the test of a cone's apex: their radii, and from what angle up to the axis
+/// they are cut of a ball about a point of it, `APEX_PIE_HEIGHTS` radii along it, their
+/// corner there off it by each of `APEX_PIE_ZONES` zones.
+const APEX_PIE_RADII = [_]f64{ 1, 7 };
+const APEX_PIE_FROM: f64 = 0.3;
+const APEX_PIE_HEIGHTS = [_]f64{ 0, 1, 0.37 };
+const APEX_PIE_ZONES = [_]f64{ 0, 0.5, -0.5 };
+/// The needles of the test of a slanted line from the axis: how far off it in zones the line
+/// starts, all of them on it, and how far off it ends, `NEEDLE_RISE` zones up, with the turn
+/// it is revolved by and whether it is made.
+const NEEDLE_STARTS = [_]f64{ 0, -0.95, -0.5, 0.5, 0.95 };
+const NEEDLE_RISE: f64 = 1000;
+const NEEDLES = [_]struct { end: f64, angle: f64, made: bool }{ .{ .end = 1.5, .angle = 3, .made = true }, .{ .end = 2.1, .angle = -1, .made = false }, .{ .end = 9, .angle = -1, .made = true } };
 /// The disc of the tests of a turn short of the full one by an arc's reach: radius
 /// `REACH_DISC_RADIUS` about `REACH_DISC_CENTRE` from the axis, so farthest from it at
 /// their sum; the turn short there by each of `REACH_SHORT_ZONES` zones (within the zone,
@@ -2111,6 +2124,12 @@ test "revolve: flanks touching the axis at a point are pinched wherever vertices
         // edge under it a line of the profile within the zone of the axis
         const off: vec.Vec2 = .{ near[1][0] + MH_CORNER * tol.zone, near[1][1] };
         const bent = right ++ [_]E{ .{ .a = top, .b = off }, .{ .a = off, .b = .{ 0, 0 } } } ++ down;
+        // Both corners by the origin are within the zone of the axis, so on it, and the flanks
+        // are cones from there: as drawn, the lower one's 0.67 zones off, the volume is 1.5e-4
+        // less (find nm)
+        const at_off: vec.Vec2 = .{ 0, off[1] };
+        const at_low: vec.Vec2 = .{ 0, low[1] };
+        const swept = right ++ [_]E{ .{ .a = top, .b = at_off }, .{ .a = at_off, .b = at_low }, .{ .a = at_low, .b = foot } };
         for ([_]usize{ 0, 4 }) |k| {
             var diag = Diagnostics.init(talloc.allocator());
             defer diag.deinit();
@@ -2119,7 +2138,7 @@ test "revolve: flanks touching the axis at a point are pinched wherever vertices
             var solid = try revolvedInFrame(&profile, k, 2 * std.math.pi, &diag);
             defer solid.deinit();
             try test_helpers.expectValidAt(&solid, .global);
-            try testing.expectApproxEqAbs(turnedVolume(&bent), (try mass.mass(&solid, .{}, &diag)).volume, tol.zone);
+            try testing.expectApproxEqAbs(turnedVolume(&swept), (try mass.mass(&solid, .{}, &diag)).volume, tol.zone);
         }
     };
 }
@@ -2841,4 +2860,190 @@ test "extrude: a ring's two circles swept askew are two surfaces, one for each c
     try testing.expectEqual(@as(usize, 2), ring.geometry.extrusions.items.len);
     try testing.expectEqual(@as(usize, 4), seamCount(&ring));
     try testing.expectApproxEqRel(0.75 * std.math.pi, (try mass.mass(&ring, .{}, &diag)).volume, 1e-9);
+}
+
+/// ∫ x²/2 dy round `outline`: what it sweeps a radian, whichever way it runs.
+fn radianVolume(outline: []const vec.Vec2) f64 {
+    var sum: f64 = 0;
+    for (outline, 0..) |p, i| {
+        const q = outline[(i + 1) % outline.len];
+        sum += (q[1] - p[1]) * (p[0] * p[0] + p[0] * q[0] + q[0] * q[0]) / 6;
+    }
+    return @abs(sum);
+}
+
+test "revolve: a face of a profile touching the axis at a point is pinched turned fully whatever other faces have there, a line along the axis among it; turned partway each face is made that passes the point once (find my: another face's line along the axis hid the touch, a body touching itself made)" {
+    const Code = @import("../diagnostics.zig").Code;
+    const P = []const vec.Vec2;
+    // About the point (0, 0) of the axis, each outline with one corner there: a pit's profile
+    // over a disc, a ring with a cone in and out, and one over it that leaves the axis steeply
+    const pit: P = &.{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 1 } };
+    const wedge: P = &.{ .{ 0, 0 }, .{ 2, -1 }, .{ 2, 1 } };
+    const steep: P = &.{ .{ 0, 0 }, .{ 1, 2 }, .{ 0.5, 3 } };
+    // Lines along the axis up from the point, down from it, and past it on both sides
+    const up: P = &.{ .{ 0, 0 }, .{ 0.4, 2 }, .{ 0.2, 3 }, .{ 0, 3 } };
+    const down: P = &.{ .{ 0, 0 }, .{ 0, -3 }, .{ 0.2, -3 }, .{ 0.4, -2 } };
+    const block: P = &.{ .{ 0, -4 }, .{ 4, -4 }, .{ 4, 4 }, .{ 0, 4 } };
+    // A line along the axis that ends at the pit's point from a corner of its own between
+    const corner: P = &.{ .{ 0, 0 }, .{ 0, -1 }, .{ 0.2, -1 }, .{ 0.2, -2 }, .{ 0.6, -2 }, .{ 0.3, -0.6 } };
+    // Over `up`, touching the axis at the other end of its line
+    const above: P = &.{ .{ 0, 3 }, .{ 2, 3.5 }, .{ 2, 4 } };
+    const cases = [_]struct { of: []const P, less: []const P = &.{}, whole: ?Code, part: ?Code = null, shells: usize }{
+        .{ .of = &.{pit}, .whole = .pinched, .shells = 1 },
+        .{ .of = &.{ pit, down }, .whole = .pinched, .shells = 2 },
+        .{ .of = &.{ pit, up }, .whole = .pinched, .shells = 2 },
+        .{ .of = &.{ pit, corner }, .whole = .pinched, .shells = 2 },
+        .{ .of = &.{ pit, up, down }, .whole = .pinched, .shells = 3 },
+        .{ .of = &.{ wedge, up }, .whole = .pinched, .shells = 2 },
+        .{ .of = &.{ wedge, down }, .whole = .pinched, .shells = 2 },
+        .{ .of = &.{ steep, down }, .whole = .pinched, .shells = 2 },
+        .{ .of = &.{ up, above }, .whole = .pinched, .shells = 2 },
+        // Every face with a line of its own: solids touching at a point
+        .{ .of = &.{up}, .whole = null, .shells = 1 },
+        .{ .of = &.{ up, down }, .whole = null, .shells = 2 },
+        .{ .of = &.{ up, corner }, .whole = null, .shells = 2 },
+        // One face through the point twice, its line on both sides: two fans in either turn
+        .{ .of = &.{block}, .less = &.{pit}, .whole = .pinched, .part = .pinched, .shells = 1 },
+        .{ .of = &.{block}, .less = &.{wedge}, .whole = .pinched, .part = .pinched, .shells = 1 },
+    };
+    for (cases, 0..) |case, which| for ([_]bool{ false, true }) |last_first| for ([_]f64{ 2 * std.math.pi, -2 * std.math.pi, 2, -4 }) |angle| for ([_]usize{ 0, 4, 20 }) |k| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("case {d}, last first {}, angle {d}, frame {d}: {f}\n", .{ which, last_first, angle, k, diag });
+        var contours: [4]P = undefined;
+        var volume: f64 = 0;
+        for (case.of, 0..) |outline, i| {
+            contours[i] = outline;
+            volume += radianVolume(outline);
+        }
+        for (case.less, case.of.len..) |outline, i| contours[i] = outline;
+        const drawn = contours[0 .. case.of.len + case.less.len];
+        if (last_first) std.mem.reverse(P, drawn);
+        var profile = try primitives.polygonsEvenOdd(talloc.allocator(), tol, drawn, &diag);
+        defer profile.deinit();
+        try testing.expectEqual(case.of.len, profile.counts().faces);
+        const swept = revolvedInFrame(&profile, k, angle, &diag);
+        if (if (@abs(angle) == 2 * std.math.pi) case.whole else case.part) |code| {
+            try testing.expectError(error.Degenerate, swept);
+            try testing.expectEqual(code, diag.first().?.code);
+            continue;
+        }
+        var solid = try swept;
+        defer solid.deinit();
+        try test_helpers.expectValidAt(&solid, .global);
+        try testing.expectEqual(case.shells, solid.counts().shells);
+        try testing.expectApproxEqRel(@abs(angle) * volume, (try mass.mass(&solid, .{}, &diag)).volume, 1e-9);
+    };
+}
+
+test "revolve: a pit whose apex stops within the intersection tolerance of the disc under it is a solid touching itself, refused pinched as the overlap rules read it; past the tolerance made (find my: the rules read no curved face's corner)" {
+    const overlap = @import("../query/overlap.zig");
+    // Drawn finer than the zone it is turned at: its line along the axis is that short
+    const fine = Tolerance.fromZone(MH_FINE_ZONE);
+    for ([_]f64{ 1.1, 1.5, 1.9, 2.1, 3 }) |zones| for ([_]f64{ 0, 0.3 }) |lean| for ([_]f64{ 1, -1 }) |way| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{d} zones, leaning {d}, {d}: {f}\n", .{ zones, lean, way, diag });
+        const depth = zones * tol.zone;
+        var drawn = try primitives.polygonsEvenOdd(talloc.allocator(), fine, &.{&.{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, way }, .{ 0, way * depth } }}, &diag);
+        defer drawn.deinit();
+        const turn = @import("../math/mat.zig").Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, lean);
+        var profile = try @import("transform.zig").transform(talloc.allocator(), &drawn, &turn, .{}, &diag);
+        defer profile.deinit();
+        const swept = sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, turn.vector(vec.Y3), 2 * std.math.pi, .{ .tolerance = tol }, &diag);
+        if (depth < tol.xsect) {
+            try testing.expectError(error.Degenerate, swept);
+            try testing.expectEqual(@import("../diagnostics.zig").Code.pinched, diag.first().?.code);
+            continue;
+        }
+        var solid = try swept;
+        defer solid.deinit();
+        try test_helpers.expectValidAt(&solid, .global);
+        try overlap.check(talloc.allocator(), &solid, .{}, &diag);
+    };
+}
+
+test "revolve: a pit the intersection tolerance deep to rounding is refused at_tolerance in every frame, and a cone that thin by the overlap rules, neither made in one and pinched in the next (D27)" {
+    const overlap = @import("../query/overlap.zig");
+    const fine = Tolerance.fromZone(MH_FINE_ZONE);
+    for ([_]f64{ 0.4, 1, 7 }) |size| for (0..OFF_AXIS_FRAMES) |k| {
+        // Far out the tolerance is below the frame's rounding
+        if (k % 3 == 2) continue;
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("size {d}, frame {d}: {f}\n", .{ size, k, diag });
+        var drawn = try primitives.polygonsEvenOdd(talloc.allocator(), fine, &.{&.{ .{ 0, 0 }, .{ 2 * size, 0 }, .{ 2 * size, size }, .{ 0, tol.xsect } }}, &diag);
+        defer drawn.deinit();
+        const frame = offAxisFrame(k);
+        var profile = try @import("transform.zig").transform(talloc.allocator(), &drawn, &frame.map, .{}, &diag);
+        defer profile.deinit();
+        const along = frame.map.vector(vec.Y3);
+        try testing.expectError(error.Degenerate, sweep.revolve(talloc.allocator(), &profile, frame.map.point(vec.ZERO3), if (frame.mirrored) vec.neg(along) else along, 2 * std.math.pi, .{ .tolerance = tol }, &diag));
+        try testing.expectEqual(@import("../diagnostics.zig").Code.at_tolerance, diag.first().?.code);
+    };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var thin = try primitives.cone(talloc.allocator(), tol, 1, 0, tol.xsect, false, &diag);
+    defer thin.deinit();
+    try testing.expectError(error.Degenerate, overlap.check(talloc.allocator(), &thin, .{}, &diag));
+    try testing.expectEqual(@import("../diagnostics.zig").Code.at_tolerance, diag.first().?.code);
+}
+
+test "revolve: a cone from its apex on the axis has radius 0 there, exactly, in every frame, the apex drawn on the axis or part of the zone off it (find nm: a rounding below 0, written to STEP, where OpenCASCADE dropped the face)" {
+    talloc.begin();
+    defer talloc.end();
+    const Edge = primitives.OutlineEdge;
+    for (APEX_PIE_RADII) |r| for (APEX_PIE_HEIGHTS) |height| for (APEX_PIE_ZONES) |zones| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const y = height * r;
+        const apex: vec.Vec2 = .{ zones * tol.zone, y };
+        const side: vec.Vec2 = .{ r * @cos(APEX_PIE_FROM), y + r * @sin(APEX_PIE_FROM) };
+        const top: vec.Vec2 = .{ 0, y + r };
+        var pie = try primitives.outlines(talloc.allocator(), tol, &.{&[_]Edge{
+            .{ .a = apex, .b = side },
+            .{ .a = side, .b = top, .arc = .{ .c = .{ 0, y }, .r = r, .ccw = true } },
+            .{ .a = top, .b = apex },
+        }}, &diag);
+        defer pie.deinit();
+        for ([_]f64{ -1, 1, 2 * std.math.pi }) |angle| for (0..OFF_AXIS_FRAMES) |k| {
+            errdefer std.debug.print("radius {d}, height {d}, apex {d} zones off, angle {d}, frame {d}: {f}\n", .{ r, height, zones, angle, k, diag });
+            diag.clear();
+            var solid = try revolvedInFrame(&pie, k, angle, &diag);
+            defer solid.deinit();
+            try expectValid(&solid);
+            try testing.expect(solid.geometry.cones.items.len > 0);
+            // Widening along the axis it begins at its apex; in a mirrored frame the axis runs
+            // down, and it begins at its rim
+            for (solid.geometry.cones.items) |cone| {
+                if (cone.half_angle > 0) try testing.expectEqual(@as(f64, 0), cone.r) else try testing.expect(cone.r > r / 2);
+            }
+            const want = @abs(angle) * r * r * r * (1 - @sin(APEX_PIE_FROM)) / 3;
+            try testing.expectApproxEqRel(want, (try mass.mass(&solid, .{}, &diag)).volume, 10 * tol.zone / r);
+        };
+    };
+}
+
+test "revolve: a slanted line from the axis is made or refused alike wherever within the zone of the axis its end is drawn, the vertex being on it (find nm: its slope read from the end as measured, a needle was made or refused by it)" {
+    for (NEEDLES) |needle| for (NEEDLE_STARTS) |start| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("from {d} zones to {d}, angle {d}: {f}\n", .{ start, needle.end, needle.angle, diag });
+        const rise = NEEDLE_RISE * tol.zone;
+        const a: vec.Vec2 = .{ start * tol.zone, 0 };
+        const b: vec.Vec2 = .{ needle.end * tol.zone, rise };
+        const c: vec.Vec2 = .{ 1, rise + 2 };
+        const d: vec.Vec2 = .{ 0, rise + 3 };
+        var sheet = try primitives.outlines(testing.allocator, tol, &.{&[_]primitives.OutlineEdge{ .{ .a = a, .b = b }, .{ .a = b, .b = c }, .{ .a = c, .b = d }, .{ .a = d, .b = a } }}, &diag);
+        defer sheet.deinit();
+        if (sweep.revolve(testing.allocator, &sheet, vec.ZERO3, vec.Y3, needle.angle, .{}, &diag)) |made| {
+            var solid = made;
+            defer solid.deinit();
+            try testing.expect(needle.made);
+            try expectValid(&solid);
+        } else |_| {
+            try testing.expect(!needle.made);
+            try testing.expectEqual(check.Rule.below_feature_size, diag.first().?.code);
+        }
+    };
 }

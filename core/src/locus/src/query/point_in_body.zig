@@ -118,7 +118,7 @@ fn decide(allocator: std.mem.Allocator, body: *const Body, index: *const FaceInd
     for (found.items, 0..) |c, i| {
         if (i != nearest and try raycast.onePlace(body, p, dir, first, c, diag)) return null;
     }
-    if (first.place != .inside or @abs(first.cosine) <= raycast.CLEAN_COSINE) return null;
+    if (!first.isClean()) return null;
     if (try passesEdge(allocator, body, index, p, dir, first.t, diag)) return null;
     return if (first.cosine > 0) .inside else .outside;
 }
