@@ -21,7 +21,7 @@ One not seen to is named, and the exit code is 1. A file whose new names the oth
 does not compile put back, so a test that only it holds needs the fix undone by hand.
 
 Builds are ReleaseSafe, run at low priority under --limit seconds, and kept under
-core/src/locus/.zig-cache/probe, with each run's lines in a log there. Zig 0.17 on the PATH (or
+core/.zig-cache/probe, with each run's lines in a log there. Zig 0.17 on the PATH (or
 --zig); no Python package beyond the standard library.
 """
 
@@ -42,7 +42,8 @@ import typing
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 LOCUS = pathlib.PurePosixPath("core/src/locus")
-WORK = ROOT / LOCUS / ".zig-cache" / "probe"
+# Not under core/src: a test of core reads every source there
+WORK = ROOT / "core" / ".zig-cache" / "probe"
 TREE = "this tree"
 # How far two measures of one sound body may differ, relative to their size, and be the same
 SAME = 1e-9
