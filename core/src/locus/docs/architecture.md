@@ -4369,6 +4369,13 @@ the table (`-Dupdate-snapshots`) and are the body reader's fuzz seeds too.
   commit of the change it excuses, so the review sees the kernel change judged against the
   old file first. The per-family summary lines (`edge matrix, <family>: …`, `  refused
   <code>: …`) print as before.
+- **Rounding oracle** (`rounding_oracle_test.zig`, the rounding audit of 2026-12-27): one table
+  of the functions that own a height, a distance, a centroid or a ray's hit, each with the
+  ulps of its points' size it may be off, drawn from a hundredth to a million long and down
+  to a billionth as wide or as lean, turned and mirrored, and judged from the stored numbers
+  in `f128` (`test_exact.zig`, which their own tests read too). Each had been wrong by many
+  zones on long thin shapes, by a formula that cancels there: a new owner of such a number is
+  a row more. 200 draws a cell with the tests, 20,000 in the nightly (`-Doracle-draws`).
 - **Mutation sweep of the band and tie sites** (`core/scripts/locus-mutants.py`, M4's
   closing check, 2026-12-07; brepkit's `cargo mutants` run per diff): every D27 band use
   and tie (a `Comparison` made, a verdict read, a paves' `Decider` call, `either`/`both`,

@@ -1,6 +1,7 @@
 const std = @import("std");
 const canonical = @import("canonical.zig");
 const incidence = @import("incidence.zig");
+const exact = @import("../test_exact.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const Decider = incidence.Decider;
 const Verdict = incidence.Verdict;
@@ -194,16 +195,6 @@ test "incidence: an edge's crossing of a plane is the same to the last bit which
     try std.testing.expect(vec.distance(tie, vec.lerp(KR_ENDS[0], KR_ENDS[1], 0.5)) <= 4 * std.math.floatEps(f64) * 4);
 }
 
-/// The height of `p` over the plane of `t`, exactly but for f128's rounding.
-fn heightExactly(t: [3]Vec3, p: Vec3) f128 {
-    var d: [3][3]f128 = undefined;
-    for ([_]Vec3{ t[1], t[2], p }, &d) |q, *v| for (v, q, t[0]) |*x, a, b| {
-        x.* = @as(f128, a) - b;
-    };
-    const n: [3]f128 = .{ d[0][1] * d[1][2] - d[0][2] * d[1][1], d[0][2] * d[1][0] - d[0][0] * d[1][2], d[0][0] * d[1][1] - d[0][1] * d[1][0] };
-    return (n[0] * d[2][0] + n[1] * d[2][1] + n[2] * d[2][2]) / @sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-}
-
 test "incidence: a point's height over a triangle's plane is good to a few ulps of its size however long and thin, to the last bit the same from any corner, negated run the other way (find D1)" {
     var prng = std.Random.DefaultPrng.init(0xd1);
     const random = prng.random();
@@ -217,7 +208,7 @@ test "incidence: a point's height over a triangle's plane is good to a few ulps 
         const plane = incidence.CornersPlane.through(t).?;
         const h = plane.height(p);
         const size = 2 * canonical.magnitude(&(t ++ [1]Vec3{p}));
-        const off: f64 = @floatCast(@abs(h - heightExactly(t, p)));
+        const off: f64 = @floatCast(@abs(h - exact.height(t, p)));
         if (!(off <= incidence.HEIGHT_ULPS * std.math.floatEps(f64) * size)) {
             std.debug.print("{any} {any}: {e} off, {e} ulps of the size\n", .{ t, p, off, off / (std.math.floatEps(f64) * size) });
             return error.TestUnexpectedResult;
@@ -228,49 +219,6 @@ test "incidence: a point's height over a triangle's plane is good to a few ulps 
     };
     // Corners on one line exactly have no plane
     try std.testing.expectEqual(null, incidence.CornersPlane.through(.{ .{ 0.1, 0.2, 0.3 }, .{ 0.4, 0.8, 1.2 }, .{ 0.2, 0.4, 0.6 } }));
-}
-
-const Q3 = [3]f128;
-
-fn quad(p: Vec3) Q3 {
-    return .{ p[0], p[1], p[2] };
-}
-
-fn plusQ(a: Q3, k: f128, b: Q3) Q3 {
-    return .{ a[0] + k * b[0], a[1] + k * b[1], a[2] + k * b[2] };
-}
-
-fn dotQ(a: Q3, b: Q3) f128 {
-    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
-fn crossQ(a: Q3, b: Q3) Q3 {
-    return .{ a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
-}
-
-/// How far `p` is from the segment between `a` and `b`, exactly but for f128's rounding.
-fn footExactly(p: Q3, a: Q3, b: Q3) f128 {
-    const d = plusQ(b, -1, a);
-    const s = @max(0, @min(1, dotQ(plusQ(p, -1, a), d) / dotQ(d, d)));
-    const off = plusQ(plusQ(p, -1, a), -s, d);
-    return @sqrt(dotQ(off, off));
-}
-
-/// How far apart two segments are, exactly but for f128's rounding: the least of their ends'
-/// and, where the common perpendicular falls inside both, its length, `(c − a)·n / |n|`.
-fn segmentsExactly(s: [4]Vec3) f128 {
-    const a, const b, const c, const e = .{ quad(s[0]), quad(s[1]), quad(s[2]), quad(s[3]) };
-    const least = @min(@min(footExactly(a, c, e), footExactly(b, c, e)), @min(footExactly(c, a, b), footExactly(e, a, b)));
-    const u = plusQ(b, -1, a);
-    const v = plusQ(e, -1, c);
-    const w = plusQ(c, -1, a);
-    const n = crossQ(u, v);
-    const nn = dotQ(n, n);
-    if (!(nn > 0)) return least;
-    const x = dotQ(crossQ(w, v), n) / nn;
-    const y = dotQ(crossQ(w, u), n) / nn;
-    if (!(x > 0 and x < 1 and y > 0 and y < 1)) return least;
-    return @min(least, @abs(dotQ(w, n)) / @sqrt(nn));
 }
 
 test "incidence: two segments' distance is good to a few ulps of their size however long and nearly parallel, and is that of the two points named (find od)" {
@@ -286,13 +234,13 @@ test "incidence: two segments' distance is good to a few ulps of their size howe
         for (&s) |*p| p.* = m.point(p.*);
         const near = incidence.segmentsNearest(s[0], s[1], s[2], s[3]);
         const allowed = SEGMENTS_ULPS * std.math.floatEps(f64) * canonical.magnitude(&s);
-        const off: f64 = @floatCast(@abs(near.distance - segmentsExactly(s)));
+        const off: f64 = @floatCast(@abs(near.distance - exact.segments(s)));
         if (!(off <= allowed)) {
             std.debug.print("{any}: {e} off, {e} allowed\n", .{ s, off, allowed });
             return error.TestUnexpectedResult;
         }
         try std.testing.expect((near.distance - vec.distance(near.p, near.q)) <= allowed);
-        const on = [_]f128{ footExactly(quad(near.p), quad(s[0]), quad(s[1])), footExactly(quad(near.q), quad(s[2]), quad(s[3])) };
+        const on = [_]f128{ exact.pointSegment(near.p, s[0], s[1]), exact.pointSegment(near.q, s[2], s[3]) };
         for (on) |d| try std.testing.expect(d <= allowed);
     };
 }

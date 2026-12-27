@@ -182,7 +182,8 @@ jobs:
     # differs from the file's fails the job and is listed (re-blessed in a commit of its
     # own, docs/architecture.md §9.2). On Linux x86_64, macOS arm64 and wasm32, each writing
     # its fingerprint (the matrix's outcome summary and src/fingerprint_test.zig's hashes of a
-    # fixed sample of chains) for `fingerprints` to compare.
+    # fixed sample of chains) for `fingerprints` to compare. With them the rounding oracle
+    # (src/rounding_oracle_test.zig) at a hundred times the draws of the pull-request tests.
     name: Locus edge-case matrix (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
@@ -218,7 +219,7 @@ jobs:
         working-directory: core/src/locus
         run: |
           set -o pipefail
-          zig build test -Dtarget=${{ matrix.target }} -Doptimize=ReleaseSafe -Dedge-matrix=true -Dfingerprint=true -Dtest-filter="edge matrix" -Dtest-filter="fingerprint" --summary line 2>&1 | tee matrix.log
+          zig build test -Dtarget=${{ matrix.target }} -Doptimize=ReleaseSafe -Dedge-matrix=true -Dfingerprint=true -Doracle-draws=20000 -Dtest-filter="edge matrix" -Dtest-filter="fingerprint" -Dtest-filter="rounding oracle" --summary line 2>&1 | tee matrix.log
 
       # The families' summaries, their refusals by code (each prefixed with its family) and
       # the chains' hashes, sorted: the runner prints a failing test's output after the

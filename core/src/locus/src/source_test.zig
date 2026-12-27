@@ -133,6 +133,8 @@ const TEST_HELPERS = [_][]const u8{
     "construct/test_bodies.zig",
     // The checks and measures the test files share (only tests import it)
     "test_helpers.zig",
+    // Distances and centroids in f128, the owners' judge (only tests import it)
+    "test_exact.zig",
 };
 
 const MAX_SOURCE = 1 << 22;

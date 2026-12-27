@@ -8,6 +8,7 @@
 const std = @import("std");
 const testing = std.testing;
 const vec = @import("../math/vec.zig");
+const Wall = @import("../test_exact.zig").Wall;
 const mat = @import("../math/mat.zig");
 const tolerance = @import("../tolerance.zig");
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
@@ -1102,85 +1103,57 @@ test "ray cast: a ray running shallow under a cone's side and out past the seam 
     };
 }
 
-/// A cone from `[0]` to `[1]` in radius over the height `[2]`, or a ring of radius `[0]` and
-/// tube `[1]`, and how far a point is outside its wall, by `f128`.
-const Wall = union(enum) {
-    cone: [3]f64,
-    ring: [2]f64,
+/// The solid a wall bounds.
+fn solidOf(wall: Wall, diag: *Diagnostics) !Body {
+    return switch (wall) {
+        .cone => |c| primitives.cone(testing.allocator, tol, c[0], c[1], c[2], false, diag),
+        .ring => |t| primitives.torus(testing.allocator, tol, t[0], t[1], diag),
+    };
+}
 
-    fn off(self: Wall, p: Vec3) f64 {
-        const z: f128 = p[2];
-        const rho = @sqrt(@as(f128, p[0]) * p[0] + @as(f128, p[1]) * p[1]);
-        switch (self) {
-            .cone => |c| {
-                const slope = (@as(f128, c[1]) - c[0]) / c[2];
-                return @floatCast((rho - (c[0] + slope * z)) / @sqrt(1 + slope * slope));
-            },
-            .ring => |t| return @floatCast(@sqrt((rho - t[0]) * (rho - t[0]) + z * z) - t[1]),
-        }
-    }
-
-    /// The point `out` outside the wall, `turn` about the axis, at `at` of 0 to 1 up the cone
-    /// or round the tube.
-    fn point(self: Wall, turn: f64, at: f64, out: f64) Vec3 {
-        const rho, const z = switch (self) {
-            .cone => |c| .{ c[0] + (c[1] - c[0]) * at + out, c[2] * at },
-            .ring => |t| .{ t[0] + (t[1] + out) * @cos(2 * PI * at), (t[1] + out) * @sin(2 * PI * at) },
+/// Rays into the wall and points either side of it, as drawn, turned and mirrored.
+fn expectWall(self: Wall, random: std.Random) !void {
+    errdefer std.debug.print("{any}\n", .{self});
+    const askew = mat.Affine.rotate(vec.normalized(.{ 1, 2, -0.7 }).?, 1.1);
+    for ([_]mat.Affine{ mat.Affine.identity, askew, askew.compose(&mat.Affine.mirror(vec.X3)) }) |map| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var made = try solidOf(self, &diag);
+        defer made.deinit();
+        var indexed = try Indexed.of(try transform.transform(testing.allocator, &made, &map, .{}, &diag));
+        defer indexed.deinit();
+        const back = map.inverse().?;
+        const zone = tol.zone;
+        const size = switch (self) {
+            .cone => |c| @min(@max(c[0], c[1]), c[2]) / 4,
+            .ring => |t| t[1],
         };
-        return .{ rho * @cos(turn), rho * @sin(turn), z };
-    }
-
-    fn solid(self: Wall, diag: *Diagnostics) !Body {
-        return switch (self) {
-            .cone => |c| primitives.cone(testing.allocator, tol, c[0], c[1], c[2], false, diag),
-            .ring => |t| primitives.torus(testing.allocator, tol, t[0], t[1], diag),
-        };
-    }
-
-    /// Rays into the wall and points either side of it, as drawn, turned and mirrored.
-    fn expect(self: Wall, random: std.Random) !void {
-        errdefer std.debug.print("{any}\n", .{self});
-        const askew = mat.Affine.rotate(vec.normalized(.{ 1, 2, -0.7 }).?, 1.1);
-        for ([_]mat.Affine{ mat.Affine.identity, askew, askew.compose(&mat.Affine.mirror(vec.X3)) }) |map| {
-            var diag = Diagnostics.init(testing.allocator);
-            defer diag.deinit();
-            var made = try self.solid(&diag);
-            defer made.deinit();
-            var indexed = try Indexed.of(try transform.transform(testing.allocator, &made, &map, .{}, &diag));
-            defer indexed.deinit();
-            const back = map.inverse().?;
-            const zone = tol.zone;
-            const size = switch (self) {
-                .cone => |c| @min(@max(c[0], c[1]), c[2]) / 4,
-                .ring => |t| t[1],
-            };
-            for (0..WALL_RAYS) |_| {
-                const turn = 2 * PI * random.float(f64);
-                const at = 0.1 + 0.8 * random.float(f64);
-                for ([_]f64{ -BY_WALL * zone, BY_WALL * zone }) |out| {
-                    const p = self.point(turn, at, out);
-                    if (@abs(self.off(p)) < 2 * zone) continue;
-                    try testing.expectEqual(if (self.off(p) < 0) point_in_body.Place.inside else .outside, try indexed.place(map.point(p)));
-                }
-                // From within to without: one hit, on the wall
-                const from = self.point(turn, at, -size * (0.1 + 0.3 * random.float(f64)));
-                const to = self.point(turn, at, size * (0.5 + random.float(f64)));
-                const hits = try indexed.cast(map.point(from), map.point(to));
-                defer testing.allocator.free(hits);
-                try testing.expectEqual(1, hits.len);
-                try testing.expectEqual(-1, hits[0].crossing);
-                const beside = self.off(back.point(hits[0].point));
-                errdefer std.debug.print("{d} zones off the wall, from {any} to {any}\n", .{ beside / zone, from, to });
-                try testing.expect(@abs(beside) <= ON_WALL * zone);
+        for (0..WALL_RAYS) |_| {
+            const turn = 2 * PI * random.float(f64);
+            const at = 0.1 + 0.8 * random.float(f64);
+            for ([_]f64{ -BY_WALL * zone, BY_WALL * zone }) |out| {
+                const p = self.point(turn, at, out);
+                if (@abs(self.off(p)) < 2 * zone) continue;
+                try testing.expectEqual(if (self.off(p) < 0) point_in_body.Place.inside else .outside, try indexed.place(map.point(p)));
             }
+            // From within to without: one hit, on the wall
+            const from = self.point(turn, at, -size * (0.1 + 0.3 * random.float(f64)));
+            const to = self.point(turn, at, size * (0.5 + random.float(f64)));
+            const hits = try indexed.cast(map.point(from), map.point(to));
+            defer testing.allocator.free(hits);
+            try testing.expectEqual(1, hits.len);
+            try testing.expectEqual(-1, hits[0].crossing);
+            const beside = self.off(back.point(hits[0].point));
+            errdefer std.debug.print("{d} zones off the wall, from {any} to {any}\n", .{ beside / zone, from, to });
+            try testing.expect(@abs(beside) <= ON_WALL * zone);
         }
     }
-};
+}
 
 test "containment and ray cast: a wall hardly drafted and a ring however thin are hit on the wall, and points beside them are on their side (the rounding audit, D2 and D3)" {
     var prng = std.Random.DefaultPrng.init(0xd2);
-    for (DRAFTED) |c| try (Wall{ .cone = c }).expect(prng.random());
-    for (RINGS) |t| try (Wall{ .ring = t }).expect(prng.random());
+    for (DRAFTED) |c| try expectWall(.{ .cone = c }, prng.random());
+    for (RINGS) |t| try expectWall(.{ .ring = t }, prng.random());
 }
 
 test "ray cast: a ray beside a ring's middle plane, across it, along a chord of its hole, by its waist and in its tube alone, crosses it where its two radii there say, from a wire to a fat ring (find D3)" {
