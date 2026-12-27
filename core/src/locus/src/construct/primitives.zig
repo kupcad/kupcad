@@ -443,6 +443,30 @@ pub fn box(allocator: std.mem.Allocator, tol: Tolerance, x: f64, y: f64, z: f64,
     return b.finish(&specs, .outer);
 }
 
+/// Refuses a cylinder or a cone whose smaller circle (`ends`, about the axis, an apex's of
+/// radius 0) is clearly too short for the two halves D7 splits it into, by the checker's own
+/// measure and verdict, before anything is built of it. Under half a zone the halves' two
+/// ends are one point's record and the generators from them one line's, and what the checker
+/// then meets first in the body is by its edges' order: a cone from an apex to a top of 0.3
+/// zones was refused `pcurve_off_edge`, a fault of the body's, and upside down
+/// `edge_too_short` (the second review of find nc). At the shortest edge to rounding the
+/// halves' ends are points of their own, and what the body is refused by is the checker's.
+fn refuseShortCircle(ends: [2]curves.Circle, tol: Tolerance, diag: *Diagnostics) Error!void {
+    const smaller = if (ends[1].r == 0 or (ends[0].r > 0 and ends[0].r <= ends[1].r)) ends[0] else ends[1];
+    // The size the checker reads the body's edges at (`check.extentOf`)
+    const extent = @max(ends[0].lengthReach(), ends[1].lengthReach());
+    const half = check.chordLength(smaller, 0, PI);
+    if (check.lengthVerdict(half, extent, tol) != .same) return;
+    // The scale guard's refusal, which the first point past it takes, holds before a size's
+    try diagnostics.input.scale(diag, canonical.largestCoordinate(&.{ .{ ends[0].r, ends[1].r, 0 }, ends[0].c, ends[1].c }), tol);
+    return diag.fail(error.Degenerate, .{ .code = .edge_too_short, .entity = .{ .kind = .argument }, .label = "half the circle of the smaller radius", .measured = half, .threshold = check.shortest(tol) });
+}
+
+/// A circle about the z axis at height `z`, from the x axis.
+fn aboutAxis(z: f64, r: f64) curves.Circle {
+    return .{ .c = .{ 0, 0, z }, .x = vec.X3, .y = vec.Y3, .r = r };
+}
+
 /// A cylinder of radius `r` and `height` along `z` from the origin, or about it when
 /// `center`: two half-faces on one cylindrical surface split at `u = 0` and `u = π` (D7),
 /// two planar caps, two seam edges, four arcs, four vertices.
@@ -456,6 +480,7 @@ pub fn cylinder(allocator: std.mem.Allocator, tol: Tolerance, r: f64, height: f6
     b.apart = height;
     const z0: f64 = if (center) -height / 2.0 else 0;
     const z1 = z0 + height;
+    try refuseShortCircle(.{ aboutAxis(z0, r), aboutAxis(z1, r) }, tol, diag);
     const g = &b.body.geometry;
     // Vertices at angles 0 and π on each cap
     const v0 = try b.vertex(.{ r, 0, z0 });
@@ -464,8 +489,8 @@ pub fn cylinder(allocator: std.mem.Allocator, tol: Tolerance, r: f64, height: f6
     const v3 = try b.vertex(.{ -r, 0, z1 });
     // The surface and the curves
     const side = b.interner.cylinder(allocator, g, .{ .frame = Frame.init(.{ 0, 0, z0 }, vec.X3, vec.Z3), .r = r }) catch |e| return b.fail(e);
-    const bottom_circle = b.interner.circle(allocator, g, .{ .c = .{ 0, 0, z0 }, .x = vec.X3, .y = vec.Y3, .r = r }) catch |e| return b.fail(e);
-    const top_circle = b.interner.circle(allocator, g, .{ .c = .{ 0, 0, z1 }, .x = vec.X3, .y = vec.Y3, .r = r }) catch |e| return b.fail(e);
+    const bottom_circle = b.interner.circle(allocator, g, aboutAxis(z0, r)) catch |e| return b.fail(e);
+    const top_circle = b.interner.circle(allocator, g, aboutAxis(z1, r)) catch |e| return b.fail(e);
     const seam0 = try b.line(.{ r, 0, z0 }, .{ r, 0, z1 });
     const seam1 = try b.line(.{ -r, 0, z0 }, .{ -r, 0, z1 });
     // Pcurves on the side: arcs are horizontal lines, seams vertical ones, in (u, v)
@@ -575,6 +600,7 @@ pub fn cone(allocator: std.mem.Allocator, tol: Tolerance, r1: f64, r2: f64, heig
     b.apart = height;
     const z0: f64 = if (center) -height / 2.0 else 0;
     const z1 = z0 + height;
+    try refuseShortCircle(.{ aboutAxis(z0, r1), aboutAxis(z1, r2) }, tol, diag);
     const g = &b.body.geometry;
     // The surface: v is the distance along a generator from the bottom, where the radius
     // is r1; the half-angle is negative for a cone that narrows upward
@@ -586,8 +612,8 @@ pub fn cone(allocator: std.mem.Allocator, tol: Tolerance, r1: f64, r2: f64, heig
     const bottom_pi = if (r1 > 0) try b.vertex(.{ -r1, 0, z0 }) else bottom_0;
     const top_0 = try b.vertex(.{ r2, 0, z1 });
     const top_pi = if (r2 > 0) try b.vertex(.{ -r2, 0, z1 }) else top_0;
-    const bottom_curve = if (r1 > 0) b.interner.circle(allocator, g, .{ .c = .{ 0, 0, z0 }, .x = vec.X3, .y = vec.Y3, .r = r1 }) catch |e| return b.fail(e) else try b.pointCurve(.{ 0, 0, z0 });
-    const top_curve = if (r2 > 0) b.interner.circle(allocator, g, .{ .c = .{ 0, 0, z1 }, .x = vec.X3, .y = vec.Y3, .r = r2 }) catch |e| return b.fail(e) else try b.pointCurve(.{ 0, 0, z1 });
+    const bottom_curve = if (r1 > 0) b.interner.circle(allocator, g, aboutAxis(z0, r1)) catch |e| return b.fail(e) else try b.pointCurve(.{ 0, 0, z0 });
+    const top_curve = if (r2 > 0) b.interner.circle(allocator, g, aboutAxis(z1, r2)) catch |e| return b.fail(e) else try b.pointCurve(.{ 0, 0, z1 });
     const bottom_flags: types.EdgeFlags = if (r1 > 0) .{} else DEGENERATE;
     const top_flags: types.EdgeFlags = if (r2 > 0) .{} else DEGENERATE;
     const pc_bottom = try b.pcurveLine(.{ 0, 0 }, .{ 1, 0 });

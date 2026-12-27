@@ -1726,7 +1726,7 @@ pub fn edgeLength(body: *const Body, e: types.Edge) f64 {
 
 /// The length of the polyline through `EDGE_SAMPLES + 1` points of the curve over the
 /// range: a lower bound on the edge's length, enough to tell a short edge.
-fn chordLength(curve: anytype, t0: f64, t1: f64) f64 {
+pub fn chordLength(curve: anytype, t0: f64, t1: f64) f64 {
     var len: f64 = 0;
     var prev = curve.eval(t0);
     var k: usize = 1;

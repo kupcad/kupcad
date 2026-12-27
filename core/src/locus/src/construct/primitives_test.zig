@@ -932,3 +932,49 @@ test "primitives: a cylinder, a frustum or a cone thinner than the zone, its two
         try testing.expectEqual(if (top == 0) Code.pinched else Code.loop_winding, diag.first().?.code);
     };
 }
+
+test "primitives: a cylinder or a cone one end of which is too small a circle is refused edge_too_short either way up, whatever the other end and the height (the second review of find nc: pcurve_off_edge from an apex to a top of 0.3 zones)" {
+    const Code = @import("../diagnostics.zig").Code;
+    // The halves of a circle of 2 / pi zones are the shortest edge long: at half a zone their
+    // ends are the zone apart to rounding, below it one point
+    for ([_]f64{ 0.1, 0.26, 0.3, 0.4, 0.49, 0.5, 0.51, 0.63 }) |zones| for ([_]f64{ 0, 0.5, 0.7, 1, 2, 1e5 }) |other| for ([_]f64{ 0.5, 5, 50, 1e5 }) |high| for ([_]bool{ false, true }) |upside| for ([_]bool{ false, true }) |center| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("{d} zones and {d}, {d} high, upside down {}, centred {}: {f}\n", .{ zones, other, high, upside, center, diag });
+        const small = zones * tol.zone;
+        const large = if (other == 1) small else other * tol.zone;
+        try testing.expectError(error.Degenerate, primitives.cone(testing.allocator, tol, if (upside) large else small, if (upside) small else large, high * tol.zone, center, &diag));
+        try testing.expectEqual(1, diag.findings.items.len);
+        try testing.expectEqual(Code.edge_too_short, diag.first().?.code);
+    };
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    // As long as the shortest edge to rounding, the checker's own verdicts: the end's cap is
+    // clearly a sliver, which it reports before the edge's band
+    const least = check.shortest(tol) / check.chordLength(@import("../geometry/curves.zig").Circle{ .c = vec.ZERO3, .x = vec.X3, .y = vec.Y3, .r = 1 }, 0, std.math.pi);
+    for ([_][2]f64{ .{ least, 0 }, .{ 0, least }, .{ least, 1 }, .{ 1, least }, .{ least, least } }) |r| {
+        diag.clear();
+        try testing.expectError(error.Degenerate, primitives.cone(testing.allocator, tol, r[0], r[1], 1, false, &diag));
+        try testing.expectEqual(Code.sliver_face, diag.first().?.code);
+    }
+    // Past the scale guard, the guard's refusal, as for any size of the other end
+    for ([_][2]f64{ .{ 1e8, 0.3 * tol.zone }, .{ 0.3 * tol.zone, 1e8 } }) |r| {
+        diag.clear();
+        try testing.expectError(error.InvalidInput, primitives.cone(testing.allocator, tol, r[0], r[1], 1, false, &diag));
+        try testing.expectEqual(Code.too_large_for_tolerance, diag.first().?.code);
+    }
+}
+
+test "primitives: a cone so wide and low that its half angle's rounding lifts its pcurves off its edges carries the lift in its gaps, past the made-solid rules' reach too (the second review of find nc: no test held it)" {
+    for ([_]f64{ 4.5e-5, 5e-5, 6e-5 }) |height| for ([_]bool{ false, true }) |upside| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("{e} high, upside down {}: {f}\n", .{ height, upside, diag });
+        var solid = try primitives.cone(testing.allocator, tol, if (upside) 0 else 2000, if (upside) 2000 else 0, height, false, &diag);
+        defer solid.deinit();
+        try testing.expect(!@import("../query/overlap.zig").mayRefuseMade(&solid, height, .{}));
+        var gap: f64 = 0;
+        for (solid.edges.items) |e| gap = @max(gap, e.gap);
+        try testing.expect(gap > 0.1 * tol.approx);
+    };
+}
