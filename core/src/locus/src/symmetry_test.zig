@@ -392,10 +392,10 @@ test "symmetry: segment distances, either segment first, either way round, mirro
             reverse.expect(sameNear(r, rx), "{any}: {any} against {any}", .{ x, r, rx });
         }
         // The distance bit for bit: every candidate is measured from references that move
-        // with the geometry (the middles, an end's nearer end of the other), not from the
+        // with the geometry (an end's nearer end of the other), not from the
         // lesser ends, an order of coordinates a mirror or a turn reverses (find A); near
-        // parallel too, where the perpendicular is solved by the cross product (a mirror
-        // rounds it alike). Which of several pairs as near is named goes by that order
+        // parallel too, where the perpendicular is the nearer of two readings (a mirror
+        // rounds each alike). Which of several pairs as near is named goes by that order
         for (EXACT) |m| {
             const x = moved(4, m, s);
             const rx = distance.segmentSegment(x[0], x[1], x[2], x[3]);
@@ -406,8 +406,8 @@ test "symmetry: segment distances, either segment first, either way round, mirro
             const rx = distance.segmentSegment(x[0], x[1], x[2], x[3]);
             rounding.expect(nearToRounding(r.distance, rx.distance, &x), "{t} {t} {any}: {e} against {e}", .{ m, shape, s, r.distance, rx.distance });
         }
-        // The common perpendicular's feet are on the first first, solved about the
-        // segments' middles, and it is null where they fall outside either.
+        // The common perpendicular's feet are on the first first, each read
+        // from the end nearer it, and it is null where they fall outside either.
         // `segmentSegment` is its symmetric form (it asks the ends too); `triangleTriangle`
         // asks it in the triangles' order, compared below
         const c = distance.commonPerpendicular(s[0], s[1], s[2], s[3]);
@@ -703,38 +703,31 @@ test "symmetry: lines and planes the same, either way round, their points in eit
 }
 
 // ---------------------------------------------------------------------------------------
-// The paves' edge–edge: closest points of two lines and of two segments (incidence)
+// The paves' edge–edge: parallel lines and the closest points of two segments (incidence)
 
 fn sameSegmentsNear(a: incidence.SegmentsNear, b: incidence.SegmentsNear) bool {
     return a.parallel == b.parallel and same(a.distance, b.distance) and sameVec(a.p, b.p) and sameVec(a.q, b.q);
 }
 
-test "symmetry: the paves' closest points of two lines and of two segments, swapped, reversed, mirrored and turned" {
+test "symmetry: the paves' parallel lines and closest points of two segments, swapped, reversed, mirrored and turned" {
     var prng = std.Random.DefaultPrng.init(SEED +% 5);
     const g: Gen = .{ .r = prng.random() };
-    var lines_swap: Check = .{ .name = "closestOnLines: swapped" };
-    var lines_rev: Check = .{ .name = "closestOnLines: a direction reversed" };
-    var lines_exact: Check = .{ .name = "closestOnLines: mirrored or turned about z" };
+    var lines_swap: Check = .{ .name = "parallelLines: swapped" };
+    var lines_rev: Check = .{ .name = "parallelLines: a direction reversed" };
+    var lines_exact: Check = .{ .name = "parallelLines: mirrored or turned about z" };
     var segs_swap: Check = .{ .name = "segmentsNearest: swapped" };
     var segs_rev: Check = .{ .name = "segmentsNearest: either segment or both reversed" };
     var segs_exact: Check = .{ .name = "segmentsNearest: mirrored or turned about z" };
     var segs_rounding: Check = .{ .name = "segmentsNearest: far out or turned about x, the distance" };
     for (SHAPES) |shape| for (PLACEMENTS) |placement| for (0..CASES) |_| {
         const s = segmentPair(g, shape, placement);
-        const p = s[0];
         const d = vec.sub(s[1], s[0]);
-        const q = s[2];
         const e = vec.sub(s[3], s[2]);
-        const l = incidence.closestOnLines(p, d, q, e);
-        const lsw = incidence.closestOnLines(q, e, p, d);
-        lines_swap.expect((l == null) == (lsw == null) and (l == null or (same(l.?[0], lsw.?[1]) and same(l.?[1], lsw.?[0]))), "{any}: {any} against {any}", .{ s, l, lsw });
-        const lrev = incidence.closestOnLines(p, vec.neg(d), q, e);
-        lines_rev.expect((l == null) == (lrev == null) and (l == null or (same(l.?[0], -lrev.?[0]) and same(l.?[1], lrev.?[1]))), "{any}: {any} against {any}", .{ s, l, lrev });
-        for (EXACT) |m| {
-            const lx = incidence.closestOnLines(m.apply(p), m.apply(d), m.apply(q), m.apply(e));
-            lines_exact.expect((l == null) == (lx == null) and (l == null or (same(l.?[0], lx.?[0]) and same(l.?[1], lx.?[1]))), "{t} {any}: {any} against {any}", .{ m, s, l, lx });
-        }
-        // Every rewrite that rounds nothing, bit for bit: each segment read from its middle,
+        const l = incidence.parallelLines(d, e);
+        lines_swap.expect(l == incidence.parallelLines(e, d), "{any}", .{s});
+        lines_rev.expect(l == incidence.parallelLines(vec.neg(d), e), "{any}", .{s});
+        for (EXACT) |m| lines_exact.expect(l == incidence.parallelLines(m.apply(d), m.apply(e)), "{t} {any}", .{ m, s });
+        // Every rewrite that rounds nothing, bit for bit: each point read from the end nearer it,
         // the ties at their centroid
         const r = incidence.segmentsNearest(s[0], s[1], s[2], s[3]);
         const sw = incidence.segmentsNearest(s[2], s[3], s[0], s[1]);

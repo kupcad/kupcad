@@ -38,6 +38,13 @@ const PLANE_LONG = [_]f64{ 1, 1e2, 1e4, 1e5, 1e6 };
 const PLANE_WIDE = [_]f64{ 1e-4, 1e-2, 1, 1e2 };
 const PLANE_THIRD = [_]f64{ 1e-6, 0.3, 1 };
 const PLANE_CASES = 60;
+/// Two segments' lengths, the angles between them in radians, the least of their lines'
+/// distance (find od, `segmentsNearest`), and the draws of each.
+const SEGMENTS_LONG = [_]f64{ 1e-3, 1, 1e3, 1e4, 1e5, 1e6 };
+const SEGMENTS_LEAN = [_]f64{ 1e-13, 1e-11, 1e-9, 1e-7, 1e-5, 1e-3, 1 };
+const SEGMENTS_CASES = 40;
+/// What two segments' distance is good to, in ulps of their points' size.
+const SEGMENTS_ULPS = 4;
 /// The planes of the crossing test about find kr's: its own, and moved along the edge both
 /// ways, a quarter and a hair.
 const KR_SHIFTS = [_]f64{ 0, 0.25, -0.25, 1e-3, -1e-3 };
@@ -221,4 +228,71 @@ test "incidence: a point's height over a triangle's plane is good to a few ulps 
     };
     // Corners on one line exactly have no plane
     try std.testing.expectEqual(null, incidence.CornersPlane.through(.{ .{ 0.1, 0.2, 0.3 }, .{ 0.4, 0.8, 1.2 }, .{ 0.2, 0.4, 0.6 } }));
+}
+
+const Q3 = [3]f128;
+
+fn quad(p: Vec3) Q3 {
+    return .{ p[0], p[1], p[2] };
+}
+
+fn plusQ(a: Q3, k: f128, b: Q3) Q3 {
+    return .{ a[0] + k * b[0], a[1] + k * b[1], a[2] + k * b[2] };
+}
+
+fn dotQ(a: Q3, b: Q3) f128 {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+fn crossQ(a: Q3, b: Q3) Q3 {
+    return .{ a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+}
+
+/// How far `p` is from the segment between `a` and `b`, exactly but for f128's rounding.
+fn footExactly(p: Q3, a: Q3, b: Q3) f128 {
+    const d = plusQ(b, -1, a);
+    const s = @max(0, @min(1, dotQ(plusQ(p, -1, a), d) / dotQ(d, d)));
+    const off = plusQ(plusQ(p, -1, a), -s, d);
+    return @sqrt(dotQ(off, off));
+}
+
+/// How far apart two segments are, exactly but for f128's rounding: the least of their ends'
+/// and, where the common perpendicular falls inside both, its length, `(c − a)·n / |n|`.
+fn segmentsExactly(s: [4]Vec3) f128 {
+    const a, const b, const c, const e = .{ quad(s[0]), quad(s[1]), quad(s[2]), quad(s[3]) };
+    const least = @min(@min(footExactly(a, c, e), footExactly(b, c, e)), @min(footExactly(c, a, b), footExactly(e, a, b)));
+    const u = plusQ(b, -1, a);
+    const v = plusQ(e, -1, c);
+    const w = plusQ(c, -1, a);
+    const n = crossQ(u, v);
+    const nn = dotQ(n, n);
+    if (!(nn > 0)) return least;
+    const x = dotQ(crossQ(w, v), n) / nn;
+    const y = dotQ(crossQ(w, u), n) / nn;
+    if (!(x > 0 and x < 1 and y > 0 and y < 1)) return least;
+    return @min(least, @abs(dotQ(w, n)) / @sqrt(nn));
+}
+
+test "incidence: two segments' distance is good to a few ulps of their size however long and nearly parallel, and is that of the two points named (find od)" {
+    var prng = std.Random.DefaultPrng.init(0x0d);
+    const random = prng.random();
+    for (SEGMENTS_LONG) |long| for (SEGMENTS_LONG) |other| for (SEGMENTS_LEAN) |lean| for (0..SEGMENTS_CASES) |_| {
+        const axis = vec.normalized(.{ random.floatNorm(f64), random.floatNorm(f64), random.floatNorm(f64) }).?;
+        const m = mat.Affine.rotate(axis, 3 * random.float(f64));
+        const x = random.float(f64);
+        const y = random.float(f64);
+        const gap = 4e-5 * random.float(f64);
+        var s = [4]Vec3{ .{ -x * long, 0, 0 }, .{ (1 - x) * long, 0, 0 }, .{ -y * other, -y * other * lean, gap }, .{ (1 - y) * other, (1 - y) * other * lean, gap } };
+        for (&s) |*p| p.* = m.point(p.*);
+        const near = incidence.segmentsNearest(s[0], s[1], s[2], s[3]);
+        const allowed = SEGMENTS_ULPS * std.math.floatEps(f64) * canonical.magnitude(&s);
+        const off: f64 = @floatCast(@abs(near.distance - segmentsExactly(s)));
+        if (!(off <= allowed)) {
+            std.debug.print("{any}: {e} off, {e} allowed\n", .{ s, off, allowed });
+            return error.TestUnexpectedResult;
+        }
+        try std.testing.expect((near.distance - vec.distance(near.p, near.q)) <= allowed);
+        const on = [_]f128{ footExactly(quad(near.p), quad(s[0]), quad(s[1])), footExactly(quad(near.q), quad(s[2]), quad(s[3])) };
+        for (on) |d| try std.testing.expect(d <= allowed);
+    };
 }

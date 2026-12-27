@@ -796,8 +796,13 @@ refused, and mirrored, its foot a rounding past the end, off it and the union ma
 ih, 2026-12-09); one decision, the edge's reach, read one way on both sides of the end.
 Two edges are read the same way: each reading to its nearest points, clamped to its ends
 (`incidence.segmentsNearest`: the least of the common perpendicular strictly inside both
-and each end against the other, each segment read from its middle and each end's foot
-from the other's end nearer it, `incidence.segmentFoot`, so neither the operands' order, an edge's direction nor a mirror rounds it; the lines' parameters taken
+and each end against the other, each point's foot read
+from the other's end nearer it, `incidence.segmentFoot`, so neither the operands' order, an edge's direction nor a mirror rounds it. The perpendicular is found across
+each segment in turn: how far the other is off its line, a short vector at each of the
+other's ends, is linear between them, and one division says where it is least. Solved for
+the two lines' parameters, each was rounded apart by ε over the lines' angle, and two
+segments 1e6 long 1e-7 rad apart measured 270 zones more than they are, find od,
+2026-12-27; the lines' parameters taken
 wherever both fell on the segments read two nearly parallel edges overlapping 9.1e-3
 apart, the symmetry audit's find D, 2026-12-10), so an edge passing beside another's end
 within the two edges' reach meets it there, in the end's strip, and is refused. The lines' crossing past either
@@ -856,9 +861,9 @@ by the coordinates' rounding over the turn's sine (the audit of 2026-12-07).
 A denominator is guarded by its own rounding, D27's band at its terms' size, never by a
 number under it: pave's `PARALLEL` (1e-20 on `|d|²|e|² − (d·e)²`) lay below that
 difference's rounding, so edges 1e-10 to 1.2e-7 rad apart had crossing parameters of
-rounding noise; `closestOnLines` now takes the cross product, whose square is the same
+rounding noise; `incidence.parallelLines` takes the cross product, whose square is the same
 denominator without the cancellation, and calls lines parallel when it is zero to its
-rounding (the audit of 2026-12-07). The source test reads the code with comments
+rounding (the audit of 2026-12-07), and no parameter is divided by it (find od). The source test reads the code with comments
 and strings blanked, so an epsilon in a function's body, a local constant's included,
 fails it (research/brepkit-booleans.md, idea 10).
 
@@ -880,7 +885,7 @@ where the other operand reached such a pair, and costing about 3% of a boolean).
 edges' distance there is their least over both segments: their common perpendicular
 where it meets both inside them, else an end of one against the other
 (`distance.segmentSegment`, the paves' one solve, `incidence.segmentsNearest`, each
-segment read from its middle, each end's foot by `incidence.segmentFoot`; OCCT's `Extrema_ExtCC` adds the trimmed curves' bounds to
+foot by `incidence.segmentFoot`; OCCT's `Extrema_ExtCC` adds the trimmed curves' bounds to
 the extrema of their lines). RTCD's solve with its clamp and recompute (§5.1.9) found a side's
 least only from the side it started on, and for two edges parallel to rounding (its
 denominator 0, the first's start taken) measured from whichever end the edge began at:
@@ -2597,8 +2602,8 @@ importing only those before it, which the layering test holds):**
   `2·xsect` is not split but refused, `TooSmallEdge` naming it; both lengths decided as
   every distance is, a foot at a strip's bound to rounding refused `at_tolerance`, D27, as
   it was a pave or the strip's refusal by the rounding a placement moved, 2026-11-18);
-  edge–edge by the closest points of the two lines (from their directions' cross
-  product, parallel only when it is zero to its rounding: `closestOnLines`), within `xsect`
+  edge–edge by the closest points of the two segments (parallel only when their
+  directions' cross product is zero to its rounding: `parallelLines`), within `xsect`
   and both edges' gaps (`edgesMeet`; by `xsect` alone a box's edge between corners with gaps of 3.5e-5, its
   face in another's plane by them, missed that face's edge crossing it, 2026-11-16; a
   crossing whose vertex would lie past the zone from both refused, `gap_too_large`, as a
