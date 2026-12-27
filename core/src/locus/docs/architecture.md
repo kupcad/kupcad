@@ -1757,7 +1757,11 @@ within the zone is kept with each face it lies over (Qhull's coplanar sets) and 
 again, as an outside point is, when one of them is replaced: passed by for good against
 the faces of the moment, a point 1.5 zones out of a box's bottom by its edge was left
 outside the box made, and points within the zone of two faces lay up to 1.8 zones over
-faces made later, 2026-12-07; a hull of two
+faces made later, 2026-12-07; the points passed by wait by their last distance, the farthest
+first, since a hull that grows comes no farther from a point, so about one is measured for
+each corner taken from them, not them all; and a face is the triangles of one plane joined
+side to side, so two faces may share a plane's record: as one face, two parts meeting at a
+point were refused `singular_vertex`, 2026-12-27; a hull of two
   cubes 1e-5 apart along each axis, corners 1.73 zones apart past the zone it welds at,
   an edge too short: `NotValid` before), any other fault `NotValid`; an extrusion's height
   is checked against the shortest edge (`check.shortest`, twice the zone), not the zone. A
@@ -4664,8 +4668,7 @@ those within the zone, in the order along x: the same findings in the same order
 `topology/` may import `spatial/`, the other half of its layer. And quickhull's
 bookkeeping (17.2 times on a sphere's points): the next face from a priority queue in the
 scan's order, the removed faces' points placed again once each, and a round stitching
-only its new faces while the hull's half-edges pair one to one (else every half-edge, as
-before): the same hull, faces in the same order, and the same band decisions
+only its new faces: the same hull, faces in the same order, and the same band decisions
 (`shaped_at_band`, `near`, `passedAtBand`), compared with the old on 65,800 point sets. And a ray's meeting
 with a face of many holes, which walked the face's loops four times (its edges' distance,
 the crossing count, the chords and the slivers: 15.6 times for four times the holes): the

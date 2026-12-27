@@ -3,9 +3,8 @@
 //! added, the faces it lies over at all removed (exactly) and the horizon joined to it, and
 //! a point passed by but farther than the zone from the hull added so too; then the
 //! triangles merged into faces, a face within the zone of a neighbour's plane taking
-//! it), and the hull as a body: a face for each plane of its triangles as the interner
-//! keeps them, over the points its faces use. Flat-faced
-//! solids only: a curved solid's hull from its vertices is not its hull (the driver refuses
+//! it), and the hull as a body: a face for the triangles joined side to side on one plane
+//! as the interner keeps them, over the points its faces use. Flat-faced solids only: a curved solid's hull from its vertices is not its hull (the driver refuses
 //! it, `curved_solid_hull`).
 
 const std = @import("std");
@@ -229,6 +228,8 @@ pub const Quickhull = struct {
         return std.math.order(x, y);
     }
 
+    /// The order of `waiting`: the farthest when last measured first, points equally far to
+    /// the last bit by where they are (`tieBefore`), never by how they are listed.
     fn fartherOff(self: *const Quickhull, x: u32, y: u32) std.math.Order {
         const ox = self.last_off[x];
         const oy = self.last_off[y];
@@ -438,10 +439,13 @@ pub const Quickhull = struct {
     /// edge, 2.2e-16 over a face by rounding and exactly under it, was measured from that
     /// face alone, more than the zone, an eye; the face, not seen from it, was replaced
     /// all the same, and the triangle across the horizon from it faced inward, a face of
-    /// the hull wound backwards (find ks, 2026-12-19).A hull that grows
-    /// comes no farther from a point, so a point is as far as when last measured at most,
-    /// but for the rounding of the two measures, which the band holds twice over
-    /// (`incidence.HEIGHT_ULPS`, `canonical.AT_TOLERANCE_ULPS`): the first of `waiting`
+    /// the hull wound backwards (find ks, 2026-12-19).
+    ///
+    /// A hull that grows comes no farther from a point, so a point is as far as when last
+    /// measured at most, but for the rounding of the two measures: 48 ulps of the points'
+    /// size for two heights over planes (`incidence.HEIGHT_ULPS` each, on up to twice the
+    /// size), within the band's 64 (`canonical.AT_TOLERANCE_ULPS`). Of 400,000 measured
+    /// anew, from planes, sides and corners, none grew by a hundredth of the band. The first of `waiting`
     /// measured anew, still as far to rounding as the next one was, is the farthest, and
     /// one under the zone by twice its band is never outside again. Every such point
     /// measured against every face for each eye, a drum of 4,800 points, a third about its
@@ -756,9 +760,10 @@ pub const Quickhull = struct {
 /// quickhull's faces of the hull given the plane record for its plane (`Quickhull.merge`,
 /// which chooses only the plane a face asks the interner for, a plane of the hull's, never
 /// a sliver's own), asked for once holding all the face's corners, and its sense, which
-/// each of its triangles takes, the triangles of one record and sense one face, bounded by
-/// their group's boundary (no fans: a group may be merged across a crease within the zone
-/// and so not convex), and a boundary point between two of the hull's faces on the line of
+/// each of its triangles takes, the triangles of one record and sense joined side to side one
+/// face, bounded by their boundary (no fans: a face may be merged across a crease within the
+/// zone and so not convex; two faces may share one record, meeting at a point or not at
+/// all), and a boundary point between two of the hull's faces on the line of
 /// its neighbours there, within the tolerance, dropped from both (a point quickhull kept
 /// on an edge of the hull). The hull's own coplanarity test grouped a flat tetrahedron's
 /// upper faces, 1.5e-5 apart at their far corners, as one, while the interner gave them
@@ -905,7 +910,7 @@ pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, 
         const a = tri.corners[k];
         const c = tri.corners[(k + 1) % 3];
         if (sides.get(.{ c, a })) |across| if (face_of[across] == g) continue;
-        try boundary.append(allocator, .{ .from = a, .to = c, .group = g });
+        try boundary.append(allocator, .{ .from = a, .to = c, .face = g });
     };
     const drop = try straightThrough(allocator, &b, kept.items, boundary.items, diag);
     defer allocator.free(drop);
@@ -940,7 +945,7 @@ pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, 
         // touching itself
         next.clearRetainingCapacity();
         for (boundary.items) |s| {
-            if (s.group != g) continue;
+            if (s.face != g) continue;
             if ((try next.getOrPut(allocator, s.from)).found_existing) return diag.fail(error.Degenerate, .{ .code = .singular_vertex, .label = "a face of the hull touching itself" });
             next.putAssumeCapacity(s.from, s.to);
         }
@@ -1007,12 +1012,13 @@ pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, 
     return b.finish(specs.items, .outer);
 }
 
-/// A face of the hull: the plane record its triangles were given, and their sense on it.
+/// What the triangles of a face have in common: the plane record they were given, and their
+/// sense on it. Those joined side to side are one face.
 const Group = struct { plane: u32, same_sense: bool };
 
-/// A side of a group's boundary, from point `from` to `to` (indices of the welded points),
-/// the way the group's triangles run it.
-const Side = struct { from: u32, to: u32, group: u32 };
+/// A side of a face's boundary, from point `from` to `to` (indices of the points), the way
+/// the face's triangles run it.
+const Side = struct { from: u32, to: u32, face: u32 };
 
 /// Which points lie on a straight run of the hull's boundary, to be dropped from both of
 /// its faces: a point on exactly two boundary sides, one into it and one out of it in each
