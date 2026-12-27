@@ -31,10 +31,10 @@
 //! the sign of its normal against the segment. Any other (an edge, a vertex, a tangency)
 //! is decided by what is on either side: the points halfway from the place's ends to the
 //! neighbouring places (a place along a face the segment lies in reaches from its first
-//! candidate to its last, `Sides.span`; the segment's ends neighbouring the first and the
-//! last, since along a tangent the segment stays within the zone of a curved face for
-//! √(2·r·zone), past any fixed step)
-//! are classified (`point_in_body.zig`), but past a candidate crossing cleanly at either
+//! candidate to its last, `Sides.span`; past the first and the last the segment's own ends,
+//! `Sides.toEnd`, since along a tangent the segment stays within the zone of a curved face for
+//! √(2·r·zone), past any fixed step; an end on the boundary leaves it to the normals of the
+//! place's faces where they agree) are classified (`point_in_body.zig`), but past a candidate crossing cleanly at either
 //! end of the place its normal says the side; the difference is the crossing; no
 //! difference is a touch, reported as an entry and an exit at the same distance, which
 //! cancel (as the mesh engine reports a grazed corner).
@@ -73,8 +73,8 @@ pub const CLEAN_COSINE: f64 = 1e-6;
 const FREE_FORM_GRID: usize = 16;
 /// How far beyond its corners' box a free-form cell may bulge, as a share of its size.
 const CELL_BULGE: f64 = 0.5;
-/// How far from a place a sample point stands at least when it is the first or the last
-/// and the segment's end is nearer than twice this, in zones.
+/// How far from the first or the last place a sample point stands at least where the segment's
+/// own end and the place's normals say nothing (`Sides.toEnd`), in zones.
 const SIDE_STEP_ZONES: f64 = 16;
 /// Newton steps polishing a free-form root to the last bits after Levenberg–Marquardt.
 const POLISH_STEPS: usize = 4;
@@ -122,7 +122,13 @@ pub const Candidate = struct {
     /// crossings (`cast`) and a point's classification (`point_in_body.decide`). Not by the
     /// cosine alone: a tangency's is no zero (find mm).
     pub fn isClean(self: Candidate) bool {
-        return self.place == .inside and !self.tangent and @abs(self.cosine) > CLEAN_COSINE;
+        return self.place == .inside and self.goesThrough();
+    }
+
+    /// Whether the segment goes through the face's surface there by the sign of `cosine`, inside
+    /// the face or on its boundary.
+    fn goesThrough(self: Candidate) bool {
+        return !self.tangent and @abs(self.cosine) > CLEAN_COSINE;
     }
 };
 
@@ -242,9 +248,8 @@ pub fn cast(allocator: std.mem.Allocator, body: *const Body, index: *const FaceI
             try hits.append(allocator, .{ .t = t, .point = point, .normal = place[0].normal, .crossing = if (place[0].cosine < 0) 1 else -1, .face = place[0].face });
             continue;
         }
-        // Decided by the sides: halfway to the neighbouring places, the segment's ends the
-        // neighbours of the first and the last (nothing meets it between), or a step out
-        // when the place is nearer an end than that. Never a fixed step from the place
+        // Decided by the sides: halfway to the neighbouring places, and before the first and
+        // past the last at the segment's own ends (`Sides.toEnd`). Never a fixed step from the place
         // alone: along a tangent the segment stays within the zone of a curved face for
         // √(2·r·zone), and a side sampled there is on the boundary (the locus fuzzer's
         // find, the nightly of 2026-11-16: a touch 16 zones from its side was an exit)
@@ -255,11 +260,10 @@ pub fn cast(allocator: std.mem.Allocator, body: *const Body, index: *const FaceI
         // the other 5.7e-5 on, the two within the zone of each other between)
         const before_place = if (last > first and sides.clean(first))
             cleanSide(place[0], .before)
-        else if (first > 0) try sides.between(first - 1) else try sides.at(@min(place[0].t / 2, place[0].t - SIDE_STEP_ZONES * zone));
-        const end_t = sides.span(last)[1];
+        else if (first > 0) try sides.between(first - 1) else try sides.toEnd(place, 0, .before);
         const after_place = if (last > first and sides.clean(last))
             cleanSide(found.items[runs.items[last][0]], .after)
-        else if (last + 1 < runs.items.len) try sides.between(last) else try sides.at(@max((end_t + length) / 2, end_t + SIDE_STEP_ZONES * zone));
+        else if (last + 1 < runs.items.len) try sides.between(last) else try sides.toEnd(place, length, .after);
         // In the solid or on its boundary, within the zone, is 1
         const before: i32 = @intFromBool(before_place != .outside);
         const after: i32 = @intFromBool(after_place != .outside);
@@ -290,9 +294,20 @@ pub fn cast(allocator: std.mem.Allocator, body: *const Body, index: *const FaceI
     return hits.toOwnedSlice(allocator);
 }
 
+const Side = enum { before, after };
+
+/// Whether the segment goes through every face it meets at `place` the same way, along none:
+/// into the solid or out of it there, at an edge or a vertex as inside a face.
+fn crosses(place: []const Candidate) bool {
+    for (place) |c| {
+        if (!c.goesThrough() or (c.cosine < 0) != (place[0].cosine < 0)) return false;
+    }
+    return true;
+}
+
 /// The side of a clean crossing `c` the segment is on just before or just after it: inside
 /// before an exit and after an entry (the normal against the segment), outside otherwise.
-fn cleanSide(c: Candidate, side: enum { before, after }) in_face.Place {
+fn cleanSide(c: Candidate, side: Side) in_face.Place {
     const entry = c.cosine < 0;
     return if (entry == (side == .after)) .inside else .outside;
 }
@@ -346,6 +361,30 @@ const Sides = struct {
         const place = try self.at((self.span(k)[1] + self.span(k + 1)[0]) / 2);
         self.gaps[k] = place;
         return place;
+    }
+
+    /// The side before `place` toward the segment's origin (`end` 0) or after it toward its far
+    /// end (`end` its length). Nothing meets the segment between, so it is the end's own, where
+    /// the end lies past the place and clear of the boundary. Halfway to it is not as good: a
+    /// segment from 3.5 zones off a round wall to a touch is 0.9 zones off it there, on the
+    /// boundary, so in, and the touch was a lone exit from a solid it never entered; nor is a
+    /// step past the end, which from inside a wire 10 zones thick was out on its other side (find
+    /// or2).
+    ///
+    /// An end on the boundary says nothing. A place whose every meeting crosses its face the same
+    /// way (`crosses`) then says it, as a clean crossing does: a shallow way in through a ring's
+    /// seam from 0.06 zones off was a touch, and beside the seam an entry. Else halfway, or a
+    /// step out where the end is nearer than twice that.
+    fn toEnd(self: *const Sides, place: []const Candidate, end: f64, side: Side) Error!in_face.Place {
+        const way: f64 = if (side == .after) 1 else -1;
+        const t = if (side == .after) place[place.len - 1].t else place[0].t;
+        const left = way * (end - t);
+        if (left > 0) {
+            const own = try self.at(end);
+            if (own != .boundary) return own;
+        }
+        if (crosses(place)) return cleanSide(place[0], side);
+        return self.at(t + way * @max(left / 2, SIDE_STEP_ZONES * self.body.tol.zone));
     }
 
     /// At `t` along the segment.

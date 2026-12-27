@@ -49,6 +49,9 @@ const RINGS = [_][2]f64{ .{ 1e5, 1e-3 }, .{ 1e4, 1e-3 }, .{ 1e5, 1 }, .{ 100, 0.
 const WALL_RAYS = 40;
 const ON_WALL: f64 = 1e-3;
 const BY_WALL: f64 = 3;
+/// How far off the wall a segment that touches it starts or ends (find or2), in zones: within
+/// four of the zone halfway to the touch is on the boundary.
+const TOUCH_STARTS = [_]f64{ 1.2, 2, 3.5, 5, 100 };
 /// Spindles nearly spheres: the disc's radius, its centre off the axis in zones, the zone, and
 /// how far out the solid lies. By their poles the torus's two sheets are one to its quartic's
 /// rounding.
@@ -1187,4 +1190,94 @@ test "ray cast: a ray beside a ring's middle plane, across it, along a chord of 
             }
         }
     };
+}
+
+test "ray cast: a ray that starts or ends a few zones off a wall it only touches goes in as often as out, and one from inside a wire leaves it once (find or2)" {
+    // Halfway from the segment's end to the touch is within the zone of the wall, on the
+    // boundary, and was read as inside: a lone exit, or a lone entry the other way
+    const Case = struct { wall: Wall, z: f64, r: f64 };
+    for ([_]Case{
+        .{ .wall = .{ .ring = .{ 10, 1 } }, .z = 0, .r = 11 },
+        .{ .wall = .{ .ring = .{ 1, 5e-3 } }, .z = 0, .r = 1.005 },
+        .{ .wall = .{ .cone = .{ 5, 5, 10 } }, .z = 5, .r = 5 },
+        .{ .wall = .{ .cone = .{ 5, 5.1, 10 } }, .z = 5, .r = 5.05 },
+    }) |case| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var solid = try Indexed.of(try solidOf(case.wall, &diag));
+        defer solid.deinit();
+        for (TOUCH_STARTS) |near| for (TOUCH_STARTS) |far| for ([_]f64{ 0, 0.7, PI / 2.0 }) |turn| {
+            const out: Vec3 = .{ @cos(turn), @sin(turn), 0 };
+            const along: Vec3 = .{ -@sin(turn), @cos(turn), 0 };
+            const at = vec.add(vec.scale(out, case.r), .{ 0, 0, case.z });
+            const hits = try solid.cast(vec.addScaled(at, along, -@sqrt(2 * case.r * near * tol.zone)), vec.addScaled(at, along, @sqrt(2 * case.r * far * tol.zone)));
+            defer testing.allocator.free(hits);
+            errdefer std.debug.print("{any} from {d} zones off to {d}, turned {d}: {any}\n", .{ case.wall, near, far, turn, hits });
+            try testing.expectEqual(2, hits.len);
+            try testing.expectEqual(1, hits[0].crossing);
+            try testing.expectEqual(-1, hits[1].crossing);
+        };
+    }
+    // Out through its seams from 2.2 zones inside the wall: a step back past the start is over
+    // the wire's far side
+    const wire = 5.2 * tol.zone;
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var ring = try Indexed.of(try primitives.torus(testing.allocator, tol, 1, wire, &diag));
+    defer ring.deinit();
+    for ([_]f64{ 1, -1 }) |way| {
+        const from: Vec3 = .{ 1 + way * 3 * tol.zone, 0, 0 };
+        const leaving = try ring.cast(from, vec.add(from, .{ way * 0.1, 0, 0 }));
+        defer testing.allocator.free(leaving);
+        try testing.expectEqual(1, leaving.len);
+        try testing.expectEqual(-1, leaving[0].crossing);
+        const entering = try ring.cast(vec.add(from, .{ way * 0.1, 0, 0 }), from);
+        defer testing.allocator.free(entering);
+        try testing.expectEqual(1, entering.len);
+        try testing.expectEqual(1, entering[0].crossing);
+    }
+}
+
+test "ray cast: a ray that starts on the boundary to the zone and rises off it is outside when it touches a corner farther on (find or2)" {
+    // A step's floor, half a zone under the start, and its corner. The start's own side is the
+    // boundary's, which counts as in: halfway to the corner says it
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var profile = try primitives.polygon(testing.allocator, tol, &.{ .{ -1, 0 }, .{ 12, 0 }, .{ 12, 2 }, .{ 10, 2 }, .{ 10, 1 }, .{ -1, 1 } }, &diag);
+    defer profile.deinit();
+    var step = try Indexed.of(try sweep.extrude(testing.allocator, &profile, .{ 0, 0, 2 }, .{}, &diag));
+    defer step.deinit();
+    const low: Vec3 = .{ 0, 1 + 0.5 * tol.zone, 1 };
+    const high = vec.addScaled(low, vec.sub(.{ 10, 2, 1 }, low), 1.5);
+    for ([_][2]Vec3{ .{ low, high }, .{ high, low } }) |ends| {
+        const hits = try step.cast(ends[0], ends[1]);
+        defer testing.allocator.free(hits);
+        errdefer std.debug.print("{any}\n", .{hits});
+        try testing.expectEqual(2, hits.len);
+        try testing.expectEqual(1, hits[0].crossing);
+        try testing.expectEqual(-1, hits[1].crossing);
+    }
+}
+
+test "ray cast: a ray in a ring's middle plane, whose seams it meets, goes in and out as one beside the plane does, from a start a hair off the wall too (find or2)" {
+    // Along chords by the waist and in the tube alone, from two tube radii off: on a ring 1e5
+    // in radius 0.06 zones from the wall, so shallow is the way in, which says nothing of the
+    // side: the faces' normals there do, at a seam as beside it
+    for (RINGS) |t| {
+        const major, const minor = t;
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var ring = try Indexed.of(try primitives.torus(testing.allocator, tol, major, minor, &diag));
+        defer ring.deinit();
+        for ([_]f64{ major - 3 * minor, major - 0.7 * minor, major + 0.5 * minor }) |past| {
+            // The ring too fat for a chord of its hole there
+            if (past < 0) continue;
+            const far = @sqrt((major + minor - past) * (major + minor + past)) + 2 * minor;
+            const hits = try ring.cast(.{ past, -far, 0 }, .{ past, far, 0 });
+            defer testing.allocator.free(hits);
+            errdefer std.debug.print("ring {any}, {d} from the axis: {any}\n", .{ t, past, hits });
+            try testing.expectEqual(@as(usize, if (past < major - minor) 4 else 2), hits.len);
+            for (hits, 0..) |hit, i| try testing.expectEqual(@as(i32, if (i % 2 == 0) 1 else -1), hit.crossing);
+        }
+    }
 }

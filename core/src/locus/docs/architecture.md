@@ -3659,10 +3659,12 @@ its far side sampled halfway from the run's first candidate to the segment's end
 the edge still, so in: an entry and no exit, find jg, 2026-12-11); a place
 that is one candidate strictly inside its face, not tangent, crosses by the sign of its
 normal (`raycast.Candidate.isClean`, the one decision of it, a point's classification
-asking the same); any other (edge, vertex, tangency) is decided by classifying the points halfway to its neighbours (the segment's ends the neighbours of
-the first and the last: along a tangent the segment stays within the zone of a curved
-face for √(2·r·zone), and a side 16 zones off was on the boundary, a touch counted as an
-exit, 2026-11-16), the difference being the crossing, no
+asking the same); any other (edge, vertex, tangency) is decided by classifying the points halfway to its neighbours, before the first and past the
+last the segment's own ends (`Sides.toEnd`: along a tangent the segment stays within the zone
+of a curved face for √(2·r·zone), and a side 16 zones off, or halfway to an end 3.5 zones off
+the wall, was on the boundary, a touch counted as an exit, 2026-11-16 and find or2; an end on
+the boundary itself leaves it to the normals of the place's faces where they agree), the
+difference being the crossing, no
 difference a touch reported as an entry and an exit at one distance (as the mesh engine
 reports a grazed corner), the entry first, but where both sides are strictly inside (the
 line two solids of the body touch along, crossed from one into the other) the exit first,
