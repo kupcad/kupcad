@@ -197,11 +197,27 @@ pub const At = struct { p: Vec3, gap: f64, vertex: Vertices = .{}, ends: [2]Vert
 /// first.
 pub const Band = struct {
     world: World,
-    /// The first point read at a face's boundary to rounding: its face and comparison.
+    /// The first point read at a face's boundary to rounding, or the two faces' angle at the
+    /// angular tolerance to rounding (`parallel`): the face, what was compared and how.
     met: ?Met = null,
 
     pub const World = enum { boundary, loops };
-    pub const Met = struct { face: types.FaceIndex, comparison: canonical.Comparison };
+    pub const Met = struct { face: types.FaceIndex, label: []const u8 = "a point on a face's boundary or not", comparison: canonical.Comparison };
+
+    /// Whether planes of unit normals `n_a` and `n_b`, the second face `f`'s, are parallel
+    /// within the angular tolerance: at it to rounding, in the first world alone. Taken by
+    /// the plain comparison, a bottom at that angle under a top it met off one line lay on
+    /// it in one frame and not in another (nt).
+    fn parallel(self: *Band, n_a: Vec3, n_b: Vec3, f: types.FaceIndex, tol: Tolerance) bool {
+        return switch (parallelPlanes(n_a, n_b, tol)) {
+            .same => true,
+            .apart => false,
+            .at_tolerance => |c| {
+                if (self.met == null) self.met = .{ .face = f, .label = "two faces parallel within the angular tolerance or not", .comparison = c };
+                return self.world == .boundary;
+            },
+        };
+    }
 
     /// `p`'s place in face `f` of `body` as `placedAt` read it (`placed_at`), taken in this
     /// world.
@@ -611,12 +627,12 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
     var starts: std.ArrayList(usize) = .empty;
     defer starts.deinit(allocator);
     try starts.resize(allocator, 2 * points.len + 1);
-    const places: usize = if (tol.parallel(frame_a.z, frame_b.z)) one: {
+    const places: usize = if (band.parallel(frame_a.z, frame_b.z, fb, tol)) one: {
         starts.items[0] = 0;
         starts.items[1] = points.len;
         break :one 1;
     } else places: {
-        const order = Along.init(along, outward(a, fa), outward(b, fb), tol.zone, tol);
+        const order: Along = .{ .line = along, .opposite = false, .one = tol.zone };
         break :places switch (order.places(Mark, points, {}, markPoint, markInBoth, tol.angleSine(), starts.items)) {
             .groups => |n| n,
             .refused => |refusal| return switch (refusal) {

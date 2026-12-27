@@ -60,6 +60,7 @@ const sketch_overlap = @import("../sketch/overlap.zig");
 const triangulate = @import("../mesh/triangulate.zig");
 const condition = @import("../topology/condition.zig");
 const Smooth = @import("../topology/smooth.zig").Smooth;
+const work = @import("../work.zig");
 const Body = body_mod.Body;
 const Piece = planar_faces.Piece;
 const Vec2 = vec.Vec2;
@@ -84,6 +85,13 @@ const GENERATOR_LEAN: f64 = 0.5;
 /// How far past its ends a whole circle's arc is read (`arcPlaces`), in radians: any amount will
 /// do that leaves a turn and twice it with at most `curve_surface.MAX_TURNS` turns of its height.
 const PAST_SPLIT: f64 = 1;
+/// How far off the line of the corners they share, in intersection tolerances, a corner of two
+/// faces makes them `foldsBack`'s: with every one within half the tolerance of one line, a
+/// point of the chain between two of them and the point beside it of their chord lie within
+/// the tolerance of each other, which is on the boundary by the overlap rules.
+const FOLD_REACH: f64 = 0.5;
+/// What the overlap rules find of a body asked for a fold alone (`foldsBack`).
+const FOLDED_LABEL = "a face of the solid made and one it shares corners with, folded back over it, off one line,";
 
 /// No solid: a shell taken away, or a void inside no outer shell.
 pub const NO_SOLID: u32 = std.math.maxInt(u32);
@@ -151,10 +159,20 @@ fn rules(allocator: std.mem.Allocator, body: *const Body, index: *const index_mo
 /// a zone of 1e-5, extruded with its end face, 3.4e-5 across, in its side's plane by its
 /// corners; `faces_intersect` from a sweep that asked only for a pinch).
 pub fn nearRules(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, near: Near, label: []const u8, options: diagnostics.Options, diag: *Diagnostics) Error!void {
+    return refuseFound(allocator, body, index, .{ .code = .below_feature_size, .label = label, .measured = near.distance, .threshold = near.limit }, options, diag);
+}
+
+/// The rules on a body an operation made (`rules`, `near` set): faces they find on each other
+/// refused as `refusal`, naming the face found, any other refusal theirs.
+fn refuseFound(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, refusal: diagnostics.Finding, options: diagnostics.Options, diag: *Diagnostics) Error!void {
     var scratch = Diagnostics.init(allocator);
     defer scratch.deinit();
     rules(allocator, body, index, true, options, &scratch) catch |e| switch (e) {
-        error.NotValid => return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = scratch.first().?.entity, .label = label, .measured = near.distance, .threshold = near.limit }),
+        error.NotValid => {
+            var found = refusal;
+            found.entity = scratch.first().?.entity;
+            return diag.fail(error.Degenerate, found);
+        },
         else => {
             for (scratch.findings.items) |f| try diag.add(f);
             return e;
@@ -224,11 +242,23 @@ pub fn warnTouching(allocator: std.mem.Allocator, body: *const Body, diag: *Diag
 /// rounding once moved to 3e5 (2.00005e-5 against 2e-5, a band of 4.3e-9), was made where
 /// the rules on it refused it (`at_tolerance`), and in place too, the corners of no gap
 /// and the mouth 4e-5 and a rounding wide (the locus session on 35e1aa5e, hb).
+///
+/// And the rules on it where a face is folded back over one it shares corners with
+/// (`foldsBack`), no two features near: what they find there is refused alike, null when
+/// they find nothing. The one place it is asked, of the finished body, whose faces are those
+/// its maker joined: a boolean's coplanar faces are one only after its simplification,
+/// whether the paves put them in one plane or the operand had them on one plane record.
 pub fn refuseNear(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, label: []const u8, options: diagnostics.Options, diag: *Diagnostics) Error!?Near {
     const tol = options.tolerance orelse body.tol;
-    const near = try nearest(allocator, body, index, tol, nearBand(body, tol), diag) orelse return null;
-    try nearRules(allocator, body, index, near, label, options, diag);
-    return near;
+    if (try nearest(allocator, body, index, tol, nearBand(body, tol), diag)) |near| {
+        try nearRules(allocator, body, index, near, label, options, diag);
+        return near;
+    }
+    const decide: incidence.Decider = .{ .tol = tol, .scale = checker.extentOf(body) };
+    if (try foldsBack(allocator, body, index, decide, diag)) {
+        try refuseFound(allocator, body, index, .{ .code = .below_feature_size, .label = FOLDED_LABEL, .threshold = tol.xsect }, options, diag);
+    }
+    return null;
 }
 
 /// How far past its limit a pair of `body`'s features still has the rules run (`refuseNear`).
@@ -250,6 +280,7 @@ fn nearReach(tol: Tolerance) f64 {
 /// sides, by the rules' band and as much again for `apart`'s own rounding. For a solid of one
 /// shell whose faces about each vertex are one fan and no two of whose edges run along one
 /// curve, whatever its sizes: `refusePinched` and `warnTouching` find nothing of those either.
+/// Nor does `foldsBack`, no two planar faces of such a solid sharing a corner.
 /// Every primitive cylinder paid for the search, half its cost again and more (the bench,
 /// 2026-12-27).
 pub fn mayRefuseMade(body: *const Body, apart: f64, options: diagnostics.Options) bool {
@@ -260,6 +291,168 @@ pub fn mayRefuseMade(body: *const Body, apart: f64, options: diagnostics.Options
     }
     return apart < nearReach(tol) + 2 * gap + 2 * nearBand(body, tol);
 }
+
+/// Whether a planar face of `body`, whose faces `index` holds, may lie back over another it
+/// shares corners with, features no nearer than the minimum feature size: two faces facing
+/// opposite ways, parallel within the angular tolerance or at it to rounding, that share
+/// corners off one line. Being within the tolerance is not transitive (Segal and Séquin 1988,
+/// R1): each corner lies on both faces, so between corners off one line each lies within the
+/// tolerance of the other over the region the corners span, where the two are one face to
+/// the rules (`planar_faces.meet` asks every pair of the points such faces share), and
+/// `nearest` measures no pair of features there, each corner being both faces' own. A
+/// plate's top and the 8e-5 chamfer along its end, both in a box's bottom's plane by the
+/// tolerance, became one face its bottom, 0.0085 rad off it, met along two lines 4.7e-3 out
+/// of one (the solids fuzzer on 4f718eec, nt); a wedge's top, two triangles on one plane
+/// record, joined by a union with a box far away; a hull's top taking the chamfer beside it
+/// (nx).
+///
+/// A sign, not the finding: what lies on what is the rules' (a corner a little off the line
+/// is on the boundary of both, by its gap farther than the tolerance alone), so all that is
+/// at a limit counts and D27 refuses nothing here. Complete for a chain the two share: its
+/// corners within half the tolerance of one line (`FOLD_REACH`, half since a chain may
+/// pass either side of it), so is every chord between them of the chain. Two faces crossing at
+/// corners on one line, or at one, part from there by more than the features they then have
+/// near, which `nearest` sees; two facing one way have a face of the other way between them.
+/// Planar faces with straight edges, as the rules are until M5.
+///
+/// The faces about each corner are paired, so a body whose faces meet few to a corner costs
+/// its corners alone. A pair shares three or more, so one is asked for at the corners of the
+/// first face but the two with the most faces about them: a cone's apex, about which each
+/// pair of its faces would be asked, is one of those.
+pub fn foldsBack(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, decide: incidence.Decider, diag: *Diagnostics) Error!bool {
+    var corners = try Corners.init(allocator, body, index, diag);
+    defer corners.deinit(allocator);
+    const outward = try allocator.alloc(Vec3, index.faces.len);
+    defer allocator.free(outward);
+    for (index.faces, outward) |f, *n| n.* = if (planar_faces.frameOf(body, f) == null) vec.ZERO3 else planar_faces.outward(body, f);
+    // The last face each was asked against, itself for none
+    const asked = try allocator.alloc(u32, index.faces.len);
+    defer allocator.free(asked);
+    for (asked, 0..) |*x, i| x.* = @intCast(i);
+    var shared: std.ArrayList(Vec3) = .empty;
+    defer shared.deinit(allocator);
+    for (0..index.faces.len) |i| {
+        const own = corners.of(i);
+        if (own.len < 3) continue;
+        const left_out = corners.busiest(own);
+        for (own, 0..) |v, k| {
+            if (k == left_out[0] or k == left_out[1]) continue;
+            for (corners.about(v)) |j| {
+                work.add(.fold_pairs, 1);
+                if (j <= i or asked[j] == i) continue;
+                asked[j] = @intCast(i);
+                if (vec.dot(outward[i], outward[j]) >= 0 or planar_faces.parallelPlanes(outward[i], outward[j], decide.tol) == .apart) continue;
+                shared.clearRetainingCapacity();
+                const other = corners.of(j);
+                const fewer, const more = if (own.len < other.len) .{ own, other } else .{ other, own };
+                for (fewer) |w| {
+                    if (std.sort.binarySearch(u32, more, w, orderU32) != null) try shared.append(allocator, body.point(types.VertexIndex.of(w)));
+                }
+                if (offOneLine(shared.items, decide)) return true;
+            }
+        }
+    }
+    return false;
+}
+
+/// Whether one of `points` is `FOLD_REACH` tolerances or more, or that to rounding, off the
+/// line of the two farthest apart: off any such line where pairs tie to rounding, so the
+/// points' order decides nothing.
+fn offOneLine(points: []const Vec3, decide: incidence.Decider) bool {
+    if (points.len < 3) return false;
+    var longest: f64 = 0;
+    for (points, 0..) |p, i| for (points[i + 1 ..]) |q| {
+        longest = @max(longest, vec.distance(p, q));
+    };
+    for (points, 0..) |p, i| for (points[i + 1 ..]) |q| {
+        const span = vec.distance(p, q);
+        if (!canonical.tieToRounding(decide.tol, span, longest)) continue;
+        const d = vec.scale(vec.sub(q, p), 1 / span);
+        for (points) |r| {
+            if (decide.within(vec.length(vec.cross(vec.sub(r, p), d)), FOLD_REACH * decide.tol.xsect) != .same) return true;
+        }
+    };
+    return false;
+}
+
+/// The corners of a body's planar faces and the planar faces about each vertex: a face by its
+/// place in the index, a vertex by its own.
+const Corners = struct {
+    /// Each face's corners, in order, from `starts[i]` to `starts[i + 1]`: none for a curved one.
+    corners: std.ArrayList(u32) = .empty,
+    starts: []u32,
+    /// Each vertex's faces, in order, likewise.
+    faces: []u32 = &.{},
+    faces_from: []u32 = &.{},
+
+    fn init(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, diag: *Diagnostics) Error!Corners {
+        var self: Corners = .{ .starts = try allocator.alloc(u32, index.faces.len + 1) };
+        errdefer self.deinit(allocator);
+        self.starts[0] = 0;
+        for (index.faces, 0..) |f, i| {
+            const from = self.corners.items.len;
+            if (planar_faces.frameOf(body, f) != null) {
+                var loops = traverse.Loops.init(body, f);
+                while (loops.next() catch return corrupt(diag)) |l| {
+                    var it = traverse.Coedges.init(body, l);
+                    while (it.next() catch return corrupt(diag)) |c| try self.corners.append(allocator, @backingInt(body.coedgeStart(c)));
+                }
+                const own = self.corners.items[from..];
+                std.sort.pdq(u32, own, {}, std.sort.asc(u32));
+                // A corner two of its loops pass through, once
+                var kept: usize = 0;
+                for (own) |v| {
+                    if (kept > 0 and own[kept - 1] == v) continue;
+                    own[kept] = v;
+                    kept += 1;
+                }
+                self.corners.shrinkRetainingCapacity(from + kept);
+            }
+            self.starts[i + 1] = @intCast(self.corners.items.len);
+        }
+        self.faces_from = try allocator.alloc(u32, body.vertices.items.len + 1);
+        @memset(self.faces_from, 0);
+        for (self.corners.items) |v| self.faces_from[v + 1] += 1;
+        for (self.faces_from[1..], self.faces_from[0..body.vertices.items.len]) |*to, from| to.* += from;
+        self.faces = try allocator.alloc(u32, self.corners.items.len);
+        const filled = try allocator.dupe(u32, self.faces_from);
+        defer allocator.free(filled);
+        for (0..index.faces.len) |i| for (self.of(i)) |v| {
+            self.faces[filled[v]] = @intCast(i);
+            filled[v] += 1;
+        };
+        return self;
+    }
+
+    fn deinit(self: *Corners, allocator: std.mem.Allocator) void {
+        self.corners.deinit(allocator);
+        allocator.free(self.starts);
+        allocator.free(self.faces);
+        allocator.free(self.faces_from);
+        self.* = undefined;
+    }
+
+    fn of(self: *const Corners, face: usize) []const u32 {
+        return self.corners.items[self.starts[face]..self.starts[face + 1]];
+    }
+
+    fn about(self: *const Corners, v: u32) []const u32 {
+        return self.faces[self.faces_from[v]..self.faces_from[v + 1]];
+    }
+
+    /// The places in `own` (three or more corners) of the two with the most faces about them.
+    fn busiest(self: *const Corners, own: []const u32) [2]usize {
+        var first: usize = 0;
+        for (own, 0..) |v, k| {
+            if (self.about(v).len > self.about(own[first]).len) first = k;
+        }
+        var second: usize = if (first == 0) 1 else 0;
+        for (own, 0..) |v, k| {
+            if (k != first and self.about(v).len > self.about(own[second]).len) second = k;
+        }
+        return .{ first, second };
+    }
+};
 
 /// Two features of a body that do not meet, the distance between them, and the least
 /// distance they must keep (twice the tolerance and their vertices' gaps).
@@ -1434,8 +1627,8 @@ fn facePairs(allocator: std.mem.Allocator, body: *const Body, index: *const inde
 /// faces meeting away from their boundaries or lying on each other (`intersect`).
 const Finding = enum { none, pinched, intersect };
 
-/// The finding of faces `f` and `g` (`pairIn`), a point at a face's boundary to rounding
-/// read in both worlds (`planar_faces.Band`): refused (`at_tolerance`) only where the two
+/// The finding of faces `f` and `g` (`pairIn`), a point at a face's boundary to rounding, or
+/// the faces' angle at the angular tolerance to rounding, read in both worlds (`planar_faces.Band`): refused (`at_tolerance`) only where the two
 /// findings differ, the point then deciding the pair; where they agree, that finding.
 fn pairFinding(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g: types.FaceIndex, solids: *const Solids, smooth: *const Smooth, near: bool, tol: Tolerance, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!Finding {
     var band: planar_faces.Band = .{ .world = .boundary };
@@ -1443,7 +1636,7 @@ fn pairFinding(allocator: std.mem.Allocator, body: *const Body, f: types.FaceInd
     const met = band.met orelse return finding;
     var other: planar_faces.Band = .{ .world = .loops };
     if (try pairIn(allocator, body, f, g, solids, smooth, near, tol, &other, pieces, diag) == finding) return finding;
-    return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(met.face)), .label = "a point on a face's boundary or not", .measured = met.comparison.measured, .threshold = met.comparison.limit });
+    return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(met.face)), .label = met.label, .measured = met.comparison.measured, .threshold = met.comparison.limit });
 }
 
 /// The finding of faces `f` and `g` with a point at a face's boundary to rounding taken in

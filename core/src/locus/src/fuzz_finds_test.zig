@@ -54,6 +54,7 @@ const degeneracy = @import("boolean/degeneracy_test.zig");
 const solid_hull = @import("construct/hull.zig");
 const sketch_hull = @import("sketch/hull.zig");
 const hull_test = @import("sketch/hull_test.zig");
+const overlap_test = @import("query/overlap_test.zig");
 const expectSolid = oracle.expectSolid;
 /// The fuzz harness's, which the finds' tests share with it.
 const fuzz = @import("fuzz_test.zig");
@@ -3238,6 +3239,137 @@ const KY_EDGE_CASES = [_]struct { tolerances: f64, nudge: f64 = 0, refused: ?dia
     .{ .tolerances = 2, .refused = null },
 };
 
+/// Find nt (the locus_solids smoke on 4f718eec): a plate's top 2 by 1 and a chamfer `NT_WIDE`
+/// wide along its end, the plate's bottom rising at `slope` to the corner of the two, and a
+/// box from `NT_BOX` over them, its bottom at z = 0. The top lies `top` intersection
+/// tolerances over that bottom, the chamfer's far edge `drop` times that under the top.
+/// `shift`: the box moved, a unit down (its top there, the intersection keeping the plate's
+/// faces) and over the plate's corner or not.
+const NtCase = struct {
+    slope: f64 = NT_SLOPE,
+    top: f64,
+    drop: f64 = 2,
+    shift: vec.Vec3 = vec.ZERO3,
+    /// By `oracle.OPS`: the code each is refused with, or made.
+    refused: [oracle.OPS.len]?diagnostics.Code,
+};
+const NT_WIDE: f64 = 8e-5;
+const NT_BOX = [2]vec.Vec3{ .{ 1, -1, 0 }, .{ 3, 2, 1 } };
+const NT_UNDER: vec.Vec3 = .{ 0, 0, -1 };
+const NT_UNDER_CORNER: vec.Vec3 = .{ -2, 0, -1 };
+/// The find's: the bottom's angle to the box's bottom, and the nudges two of D27's bands
+/// inside the tolerance.
+const NT_SLOPE: f64 = 0.0085;
+const NT_NUDGE: f64 = 1.999999987210231e-5;
+/// The bottom at the angular tolerance to the box's bottom (`1 − cos`), to rounding.
+const NT_SLOPE_AT = @sqrt(1.0 / ((1.0 - tol.angle) * (1.0 - tol.angle)) - 1.0);
+const NT_MADE = [oracle.OPS.len]?diagnostics.Code{ null, null, null };
+const NT_AT = [oracle.OPS.len]?diagnostics.Code{ .at_tolerance, .at_tolerance, .at_tolerance };
+const NT_NEAR = [oracle.OPS.len]?diagnostics.Code{ .below_feature_size, .below_feature_size, .below_feature_size };
+const NT_FOLDED = [oracle.OPS.len]?diagnostics.Code{ .below_feature_size, null, .below_feature_size };
+const NT_CASES = [_]NtCase{
+    // The find's own nudge, and less of it, the top and the chamfer's far edge both within
+    // the tolerance of the box's bottom
+    .{ .top = NT_NUDGE / tol.xsect, .refused = NT_FOLDED },
+    .{ .top = 0.9, .refused = NT_FOLDED },
+    .{ .top = 0.9, .drop = 1, .refused = NT_FOLDED },
+    .{ .top = 0.25, .drop = 2.5, .refused = NT_FOLDED },
+    // The chamfer's far edge past the tolerance: the top alone in the box's plane
+    .{ .top = 0.9, .drop = 2.5, .refused = NT_MADE },
+    // The top at the tolerance, and past it: the paves' question
+    .{ .top = 1, .refused = NT_AT },
+    .{ .top = 1.1, .refused = NT_MADE },
+    // The bottom's angle within the angular tolerance, at it and past it
+    .{ .slope = 0.001, .top = 0.9, .refused = NT_FOLDED },
+    .{ .slope = 0.0141, .top = 0.9, .refused = NT_FOLDED },
+    .{ .slope = NT_SLOPE_AT, .top = 0.9, .refused = .{ .at_tolerance, null, .at_tolerance } },
+    .{ .slope = 0.0142, .top = 0.9, .refused = NT_MADE },
+    .{ .slope = 0.1, .top = 0.9, .refused = NT_MADE },
+    // The box under the plate's top, its own top there, past the corner, which the
+    // intersection leaves out; and over the corner, where the paves refuse the box's top
+    // itself (`sandwiched`, `heldToPlane`), or make it where no rule holds
+    .{ .top = 0.9, .shift = NT_UNDER, .refused = NT_FOLDED },
+    .{ .top = 0.9, .shift = NT_UNDER_CORNER, .refused = NT_NEAR },
+    .{ .top = 0.25, .drop = 2.5, .shift = NT_UNDER_CORNER, .refused = NT_NEAR },
+    .{ .slope = 0.1, .top = 0.9, .shift = NT_UNDER_CORNER, .refused = NT_MADE },
+};
+/// The solids beside the find's that must not be refused, each with the find's box:
+/// a face going on from the top and its chamfer on their other side, falling 0.0085 rad from
+/// the corner; a top one face of the hull's, a corner of it 3e-5 off the line of two others
+/// with the bottom (within the zone of its plane: no chamfer); and two wedges on one bottom's
+/// plane, their tops `NT_WEDGE_TOP` tolerances over and under the box's bottom, hinged on
+/// lines `2 NT_WEDGE_TOP xsect / slope` apart.
+const NT_BESIDE = [_]vec.Vec3{ .{ 0, 0, NT_NUDGE }, .{ 0, 1, NT_NUDGE }, .{ 2, 0, NT_NUDGE }, .{ 2, 1, NT_NUDGE }, .{ 2, -NT_WIDE, -NT_NUDGE }, .{ -2 * NT_NUDGE / NT_SLOPE, -NT_WIDE, -NT_NUDGE }, .{ -2, 1, NT_NUDGE - 2 * NT_SLOPE }, .{ -2, -NT_WIDE, NT_NUDGE - 2 * NT_SLOPE }, .{ -2, -NT_WIDE, -1 }, .{ -2, 1, -1 }, .{ 2, -NT_WIDE, -1 }, .{ 2, 1, -1 } };
+const NT_ONE_TOP: f64 = 5e-6;
+const NT_ONE_OFF: f64 = 3e-5;
+const NT_ONE_CORNER = [_]vec.Vec3{ .{ 0, 0, NT_ONE_TOP }, .{ 0, 1, NT_ONE_TOP }, .{ NT_ONE_OFF, 1 + 2 * tol.xsect, NT_ONE_TOP - NT_ONE_OFF * NT_SLOPE }, .{ 2, 0, NT_ONE_TOP }, .{ 2, 1 + 2 * tol.xsect, NT_ONE_TOP }, .{ 2, 0, NT_ONE_TOP - 2 * NT_SLOPE }, .{ 2, 1 + 2 * tol.xsect, NT_ONE_TOP - 2 * NT_SLOPE } };
+const NT_WEDGE_TOP: f64 = 0.3;
+const NT_WEDGE_TRIANGLES = [_][3]u32{ .{ 0, 1, 4 }, .{ 0, 4, 3 }, .{ 1, 2, 5 }, .{ 1, 5, 4 }, .{ 0, 3, 5 }, .{ 0, 5, 2 }, .{ 0, 2, 1 }, .{ 3, 4, 5 } };
+/// A wedge whose flat top, two faces on either side of x = 1.5 (left apart, as a polyhedron's
+/// are), is hinged with its bottom along y = 0, under the find's box moved by `NT_HINGE_SHIFT`
+/// clear of the hinge; the middle one of the hinge's corners, both faces' own, `off`
+/// intersection tolerances off the line of the other two (at the bottom's slope): a hinge,
+/// one whose chord's middle is at the tolerance of it to rounding, and one plane.
+const NT_HINGE_TOP: f64 = 0.75;
+const NT_HINGE_SHIFT: vec.Vec3 = .{ 0, 1.5, 0 };
+const NT_HINGE_TRIANGLES = [_][3]u32{ .{ 0, 1, 4 }, .{ 0, 4, 3 }, .{ 1, 2, 5 }, .{ 1, 5, 4 }, .{ 0, 6, 7 }, .{ 0, 7, 1 }, .{ 1, 7, 2 }, .{ 0, 3, 6 }, .{ 2, 7, 5 }, .{ 3, 4, 6 }, .{ 4, 7, 6 }, .{ 4, 5, 7 } };
+const NT_HINGE_CASES = [_]struct { off: f64, refused: [oracle.OPS.len]?diagnostics.Code }{
+    .{ .off = 0, .refused = NT_MADE },
+    .{ .off = 0.9, .refused = NT_MADE },
+    // Past the tolerance, and the middle of the chord between the ends within it of the
+    // hinge still: sound by the rules, up to 1.5 tolerances
+    .{ .off = 1.0 / @sqrt(1.0 + NT_SLOPE * NT_SLOPE), .refused = NT_MADE },
+    .{ .off = 1.4, .refused = NT_MADE },
+    .{ .off = 1.5 / @sqrt(1.0 + NT_SLOPE * NT_SLOPE), .refused = .{ .at_tolerance, null, .at_tolerance } },
+    .{ .off = 1.6, .refused = NT_FOLDED },
+};
+/// The review of find nt's first rule: solids no face of which is in a coplanar group, the
+/// faces of a polyhedron on one plane record, which a boolean's simplification joins. The
+/// wedge's top over z = 0 hinged along a chain, its corners past the ends' line by `offs`
+/// tolerances at `NT_JOINED_AT` of its length (as many as it has; `NT_SLOPE` for the
+/// bottom), with a post through it and with a box clear of it.
+const NT_JOINED_AT = [_]f64{ 0.25, 0.5, 0.75 };
+const NT_CLEAR = [2]vec.Vec3{ .{ 5, 5, 5 }, .{ 6, 6, 6 } };
+const NT_POST = [2]vec.Vec3{ .{ 0.3, 0.4, -1 }, .{ 0.6, 0.6, 1 } };
+const NT_JOINED_CASES = [_]struct { offs: [3]f64, refused: [oracle.OPS.len]?diagnostics.Code }{
+    .{ .offs = .{ 0, 0, 0 }, .refused = NT_MADE },
+    .{ .offs = .{ 0, 0.9, 0 }, .refused = NT_MADE },
+    .{ .offs = .{ 0, 2, 0 }, .refused = NT_FOLDED },
+    .{ .offs = .{ 2, 2, 2 }, .refused = NT_FOLDED },
+    .{ .offs = .{ 0, 40, 0 }, .refused = NT_FOLDED },
+    // Every corner within the tolerance of the line, on either side of it: two of them are
+    // farther than the tolerance from the chain between them
+    .{ .offs = .{ 0.95, -0.95, 0.95 }, .refused = NT_FOLDED },
+    .{ .offs = .{ 0.4, -0.4, 0.4 }, .refused = NT_MADE },
+};
+/// The review's block, its top four triangles on one plane record, and the hull on it, its
+/// bottom at `NT_SLOPE` hinged on a chain whose middle corner is `off` tolerances out.
+const NT_SPLIT_CORNERS = [_]vec.Vec3{ .{ 0, -1, 0 }, .{ 1.5, -1, 0 }, .{ 3, -1, 0 }, .{ 0, 2, 0 }, .{ 1.5, 2, 0 }, .{ 3, 2, 0 }, .{ 0, -1, -1 }, .{ 3, -1, -1 }, .{ 0, 2, -1 }, .{ 3, 2, -1 } };
+const NT_SPLIT_TRIANGLES = [_][3]u32{ .{ 0, 1, 4 }, .{ 0, 4, 3 }, .{ 1, 2, 5 }, .{ 1, 5, 4 }, .{ 0, 6, 1 }, .{ 1, 6, 7 }, .{ 1, 7, 2 }, .{ 2, 7, 9 }, .{ 2, 9, 5 }, .{ 0, 3, 8 }, .{ 0, 8, 6 }, .{ 3, 4, 8 }, .{ 4, 9, 8 }, .{ 4, 5, 9 }, .{ 6, 8, 9 }, .{ 6, 9, 7 } };
+const NT_SPLIT_CASES = [_]struct { off: f64, refused: [oracle.OPS.len]?diagnostics.Code }{
+    .{ .off = 10, .refused = .{ .below_feature_size, null, null } },
+    .{ .off = 2, .refused = .{ .below_feature_size, null, null } },
+    .{ .off = 0, .refused = NT_MADE },
+};
+/// Find nx (the fix of nt, its probe): a plate's top 1 by `length`, `top` over z = 0, a
+/// chamfer `wide` along its end falling `drop`, within the zone of the top's plane, and the
+/// under face at `slope` meeting the two at their corner: the hull gave the top and the
+/// chamfer one face, the under face lying on it.
+const NxCase = struct { top: f64, drop: f64, wide: f64, slope: f64, length: f64 = 2, refused: ?diagnostics.Code };
+const NX_TOP: f64 = 3.5226260929731788e-6;
+const NX_DROP: f64 = NX_TOP + 3.170915992999107e-6;
+const NX_WIDE: f64 = 0.0015663249993013335;
+const NX_SLOPE: f64 = 0.012294142411830513 / 2.0 + NX_TOP / 2.0;
+const NX_CASES = [_]NxCase{
+    .{ .top = NX_TOP, .drop = NX_DROP, .wide = NX_WIDE, .slope = NX_SLOPE, .refused = .below_feature_size },
+    .{ .top = NX_TOP, .drop = NX_DROP, .wide = 10 * NX_WIDE, .slope = NX_SLOPE, .refused = .below_feature_size },
+    .{ .top = NX_TOP, .drop = NX_DROP, .wide = NX_WIDE, .slope = 0.001, .refused = .below_feature_size },
+    .{ .top = 0, .drop = NX_DROP / 2, .wide = NX_WIDE, .slope = NX_SLOPE, .length = 1, .refused = .below_feature_size },
+    // The bottom's angle past the angular tolerance: the two faces have a line
+    .{ .top = NX_TOP, .drop = NX_DROP, .wide = NX_WIDE, .slope = 0.0142, .refused = null },
+    // The chamfer a face of its own
+    .{ .top = NX_TOP, .drop = 5e-5, .wide = NX_WIDE, .slope = NX_SLOPE, .refused = null },
+};
 /// Find lb's check (the locus_solids smoke on 13ca768f): the box from (2, 1, 2) to (4, 3, 3)
 /// scaled (0.5, 1, 1), moved (0, 1, 1) and nudged `LB_BOX_NUDGE` along x, united with the
 /// hull of `LB_HULL_POINTS` nudged `LB_HULL_NUDGE_X` along x, down y by the edge's length
@@ -14275,4 +14407,226 @@ test "Fuzz solids: an edge simplification leaves because its cluster's merge is 
         failed += 1;
     };
     try testing.expectEqual(0, failed);
+}
+
+/// Find nt's plate and box as `case` has them (`NtCase`), both moved by `move`.
+fn ntOperands(case: NtCase, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    const top = case.top * tol.xsect;
+    const edge = top - case.drop * top;
+    const corners = [_]vec.Vec3{ .{ 0, 0, top }, .{ 0, 1, top }, .{ 2, 0, top }, .{ 2, 1, top }, .{ (top - edge) / case.slope, -NT_WIDE, edge }, .{ 2, -NT_WIDE, edge }, .{ 2, -NT_WIDE, top - 2 * case.slope }, .{ 2, 1, top - 2 * case.slope } };
+    var plate = try solid_hull.hull(talloc.allocator(), tol, &corners, diag);
+    defer plate.deinit();
+    return ntWithBox(&plate, case.shift, move, diag);
+}
+
+/// `solid`, sound, and find nt's box shifted by `shift`, both moved by `move`.
+fn ntWithBox(solid: *const Body, shift: vec.Vec3, move: *const Affine, diag: *Diagnostics) ![2]Body {
+    try expectSolid(solid, diag);
+    var box = try boxFrom(vec.add(NT_BOX[0], shift), vec.add(NT_BOX[1], shift), tol, diag);
+    defer box.deinit();
+    var a = try transform.transform(talloc.allocator(), solid, move, .{}, diag);
+    errdefer a.deinit();
+    return .{ a, try transform.transform(talloc.allocator(), &box, move, .{}, diag) };
+}
+
+test "Fuzz solids: a plate's top and the chamfer along its end, both in a box's bottom's plane, their corner on the plate's bottom at 0.0085 rad, are refused, never made one face the bottom lies on, either way round, renumbered, mirrored, turned and far (find nt)" {
+    // The third step of the find's chain, its operand's one corner that matters: the top and
+    // the chamfer share an edge, so both may lie in the box's plane and not in one
+    // (`pave.Filler.coplanarTogether`), D28 gives both that plane, and the plate's bottom,
+    // parallel to it within the angular tolerance, met it along the top's edge and along the
+    // chamfer's, 4e-3 off one line: the union and the plate less the box were made with the
+    // bottom and that face on each other (`faces_intersect`). Refused by the overlap rules,
+    // run on a made solid with a face folded back so (`overlap.foldsBack`)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+    for (MOVES, 0..) |move, m| {
+        errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+        var solids = try ntOperands(NT_CASES[0], &move, &diag);
+        defer for (&solids) |*body| body.deinit();
+        outcomes[m] = try expectStepRenumbered(&solids[0], &solids[1], &diag);
+    }
+    try expectMovedAlike(&outcomes);
+    try expectKoOutcomes(NT_FOLDED, &outcomes[0]);
+}
+
+test "Fuzz solids: a plate's top and chamfer within, at and past the tolerance of a box's bottom or top, the plate's bottom within, at and past the angular tolerance of it, decided alike mirrored, turned, far, renumbered and either way round (find nt's family)" {
+    // Find nt's family: each of `NT_CASES`, both solids moved by each of the moves, the step
+    // either way round and renumbered through the solids oracles (a result made is sound);
+    // mirrored and far as in place, turned made alike or refused; in place, as recorded
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (NT_CASES, 0..) |case, i| {
+        errdefer std.debug.print("case {d}: {any}\n", .{ i, case });
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var solids = try ntOperands(case, &move, &diag);
+            defer for (&solids) |*body| body.deinit();
+            outcomes[m] = try expectStepRenumbered(&solids[0], &solids[1], &diag);
+        }
+        try expectMovedAlike(&outcomes);
+        try expectKoOutcomes(case.refused, &outcomes[0]);
+    }
+}
+
+test "Fuzz solids: a face going on from a top and its chamfer, a top one corner off its line with the bottom, and two wedges hinged on one bottom's plane along two lines are made with a box in the tops' plane (find nt's controls)" {
+    // What tells find nt's plate from its neighbours: the two faces facing opposite ways,
+    // far enough off one line, and their corners those of one pair of the result's faces
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var wedges: [2 * 6]vec.Vec3 = undefined;
+    var triangles: [2 * NT_WEDGE_TRIANGLES.len][3]u32 = undefined;
+    for ([2]f64{ 1, -1 }, 0..) |side, k| {
+        const top = side * NT_WEDGE_TOP * tol.xsect;
+        for ([2]f64{ 0, 0.5 }, 0..) |along, j| {
+            const y = 0.75 * @as(f64, @floatFromInt(k)) + along;
+            wedges[6 * k + 3 * j ..][0..3].* = .{ .{ -top / NT_SLOPE, y, top }, .{ 2, y, top }, .{ 2, y, -2 * NT_SLOPE } };
+        }
+        for (NT_WEDGE_TRIANGLES, 0..) |t, i| {
+            for (t, &triangles[NT_WEDGE_TRIANGLES.len * k + i]) |v, *out| out.* = v + @as(u32, @intCast(6 * k));
+        }
+    }
+    var solids = [_]Body{
+        try solid_hull.hull(talloc.allocator(), tol, &NT_BESIDE, &diag),
+        try solid_hull.hull(talloc.allocator(), tol, &NT_ONE_CORNER, &diag),
+        try primitives.polyhedron(talloc.allocator(), tol, &wedges, &triangles, &diag),
+    };
+    defer for (&solids) |*body| body.deinit();
+    for (&solids, 0..) |*solid, i| {
+        errdefer std.debug.print("control {d}\n", .{i});
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var pair = try ntWithBox(solid, vec.ZERO3, &move, &diag);
+            defer for (&pair) |*body| body.deinit();
+            outcomes[m] = try expectStepRenumbered(&pair[0], &pair[1], &diag);
+        }
+        try expectMovedAlike(&outcomes);
+        try expectKoOutcomes(NT_MADE, &outcomes[0]);
+    }
+}
+
+test "Fuzz solids: a wedge's top of two faces hinged with its bottom, the hinge's middle corner on the line of the others, within, at and past the tolerance of it, a box in the top's plane clear of it (find nt's hinge)" {
+    // The corners the two share along several faces: on one line a hinge, as along one
+    // face. Past the tolerance the union was made with the bottom on the top (1.5 tolerances
+    // off it, `faces_intersect`)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (NT_HINGE_CASES, 0..) |case, i| {
+        errdefer std.debug.print("case {d}: {any}\n", .{ i, case });
+        const top = NT_HINGE_TOP * tol.xsect;
+        const off = case.off * tol.xsect;
+        const corners = [_]vec.Vec3{ .{ 0, 0, top }, .{ 1.5, -off, top + off * NT_SLOPE }, .{ 2, 0, top }, .{ 0, 1, top }, .{ 1.5, 1, top }, .{ 2, 1, top }, .{ 0, 1, top - NT_SLOPE }, .{ 2, 1, top - NT_SLOPE } };
+        var solid = try primitives.polyhedron(talloc.allocator(), tol, &corners, &NT_HINGE_TRIANGLES, &diag);
+        defer solid.deinit();
+        var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+        for (MOVES, 0..) |move, m| {
+            errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+            var pair = try ntWithBox(&solid, NT_HINGE_SHIFT, &move, &diag);
+            defer for (&pair) |*body| body.deinit();
+            outcomes[m] = try expectStepRenumbered(&pair[0], &pair[1], &diag);
+        }
+        try expectMovedAlike(&outcomes);
+        try expectKoOutcomes(case.refused, &outcomes[0]);
+    }
+}
+
+/// `solid` (sound) and the box between `box`'s corners through a step in every one of the
+/// moves, either way round and renumbered: moved as in place, in place `refused` by
+/// operation.
+fn expectNtStep(solid: *const Body, box: [2]vec.Vec3, refused: [oracle.OPS.len]?diagnostics.Code, diag: *Diagnostics) !void {
+    try expectSolid(solid, diag);
+    var other = try boxFrom(box[0], box[1], tol, diag);
+    defer other.deinit();
+    try expectNtPair(solid, &other, refused, diag);
+}
+
+fn expectNtPair(first: *const Body, second: *const Body, refused: [oracle.OPS.len]?diagnostics.Code, diag: *Diagnostics) !void {
+    var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
+    for (MOVES, 0..) |move, m| {
+        errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
+        var a = try transform.transform(talloc.allocator(), first, &move, .{}, diag);
+        defer a.deinit();
+        var b = try transform.transform(talloc.allocator(), second, &move, .{}, diag);
+        defer b.deinit();
+        outcomes[m] = try expectStepRenumbered(&a, &b, diag);
+    }
+    try expectMovedAlike(&outcomes);
+    try expectKoOutcomes(refused, &outcomes[0]);
+}
+
+test "Fuzz solids: a wedge whose top is faces on one plane record, hinged with its bottom along corners off one line, is not made with the top one face the bottom lies on, a post through it or a box clear of it (find nt's review)" {
+    // Sound as built, each face of the top sharing one edge with the bottom. No face of it is
+    // in a plane of the box's, so no coplanar group is made; the simplification joins the
+    // top by its record, and the union was made `faces_intersect`, the box anywhere
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (NT_JOINED_CASES) |case| {
+        errdefer std.debug.print("the corners {any} tolerances off\n", .{case.offs});
+        var solid = try overlap_test.stripWedge(talloc.allocator(), tol, &NT_JOINED_AT, &case.offs, NT_SLOPE, &diag);
+        defer solid.deinit();
+        for ([_][2]vec.Vec3{ NT_POST, NT_CLEAR }) |box| try expectNtStep(&solid, box, case.refused, &diag);
+    }
+}
+
+test "Fuzz solids: a hull hinged at 0.0085 rad on a block's top of four faces on one plane record, along corners off one line, is not joined to it with the two lying on each other (find nt's review)" {
+    // The hull's bottom shares the chain with the block's top, over two of its faces: along
+    // each one line. The union joined the top, `faces_intersect`; the block built as one box
+    // is refused by the paves, which read the two faces' corners off one line
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var block = try primitives.polyhedron(talloc.allocator(), tol, &NT_SPLIT_CORNERS, &NT_SPLIT_TRIANGLES, &diag);
+    defer block.deinit();
+    for (NT_SPLIT_CASES) |case| {
+        errdefer std.debug.print("the corner {d} tolerances off\n", .{case.off});
+        const off = case.off * tol.xsect;
+        var hull = try solid_hull.hull(talloc.allocator(), tol, &.{ .{ 0.5, 0, 0 }, .{ 1.5, -off, -off * NT_SLOPE }, .{ 2.5, 0, 0 }, .{ 0.5, 1, NT_SLOPE }, .{ 2.5, 1, NT_SLOPE }, .{ 0.5, 0, 1 }, .{ 1.5, -off, 1 }, .{ 2.5, 0, 1 }, .{ 0.5, 1, 1 }, .{ 2.5, 1, 1 } }, &diag);
+        defer hull.deinit();
+        try expectSolid(&hull, &diag);
+        try expectNtPair(&block, &hull, case.refused, &diag);
+    }
+}
+
+test "Fuzz solids: a hull whose top takes the chamfer beside it, a shallow face beneath sharing the corners of both, is refused, never made with the two lying on each other, its points in any order, mirrored, turned and far (find nx)" {
+    // The hull's facets within the zone of one plane are one face: the top and the chamfer
+    // are, and the under face at 0.006 rad met that face along two lines (54 tolerances out
+    // of one), its features no nearer than the minimum, so no overlap rule was run
+    talloc.begin();
+    defer talloc.end();
+    for (NX_CASES, 0..) |case, i| {
+        const low = case.top - case.length * case.slope;
+        const edge = case.top - case.drop;
+        const corners = [_]vec.Vec3{ .{ 0, 0, case.top }, .{ 0, 1, case.top }, .{ case.length, 0, case.top }, .{ case.length, 1, case.top }, .{ case.length, 0, low }, .{ case.length, 1, low }, .{ case.drop / case.slope, -case.wide, edge }, .{ case.length, -case.wide, edge }, .{ case.length, -case.wide, low } };
+        for (MOVES, 0..) |move, m| for (0..corners.len) |first| for ([_]bool{ false, true }) |backwards| {
+            errdefer std.debug.print("case {d}, move {d} ({s}), from point {d}, backwards {}\n", .{ i, m, test_moves.MOVES[m].name, first, backwards });
+            var points: [corners.len]vec.Vec3 = undefined;
+            for (&points, 0..) |*p, k| {
+                const at = (first + if (backwards) corners.len - k else k) % corners.len;
+                p.* = move.point(corners[at]);
+            }
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            var made = solid_hull.hull(talloc.allocator(), tol, &points, &diag) catch |err| {
+                try testing.expectEqual(error.Degenerate, err);
+                try testing.expectEqual(case.refused, diag.first().?.code);
+                continue;
+            };
+            defer made.deinit();
+            try expectSolid(&made, &diag);
+            try testing.expectEqual(case.refused, null);
+        };
+    }
 }

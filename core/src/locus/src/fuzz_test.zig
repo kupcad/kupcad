@@ -4328,6 +4328,12 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // its cluster not collapsed, which the checker, reading it at the body's extent,
         // found at the tolerance: `NotValid`, now refused by design (`TooSmallEdge`)
         "solids 0 2 4 1 3 2 3 1 0 0 1 1 11 2 2 9 3 0 1 -1 -1 5 0 2 1 6 4 4 2 1 3 0 2 4 3 2 1 0 2 4 3 3 4 4 3 3 9 12 5 5 0",
+        // nt (the locus_solids smoke on 4f718eec): (box − box turned 0.0141) ∩ hull, a wedge
+        // whose top and a chamfer 8e-5 wide along it lie the tolerance less two bands over
+        // and under the last box's bottom; both took its plane, and the wedge's near-flat
+        // under face, meeting them along two lines 4.7e-3 out of one, lay on it
+        // (`faces_intersect`; refused by the overlap rules, `overlap.foldsBack`)
+        "solids 0 0 4 2 3 1 3 3 1 1 10 15 11 3 1 0 1 4 2 4 1 3 0 3 5 2 -1 0 10 15 1 1 1 8 3 4 3 0 1 0 2 3 3 0 4 4 1 2 3 4 2 3 3 4 0 4 2 2 1 1 8 9 16 1 0 6 2 3 0 2 4 2 4 3 4 3 1 1 7 0 12 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
