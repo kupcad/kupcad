@@ -1651,11 +1651,12 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   operation made of its input (`Builder.made`: the sweeps, the hull, polyhedron) and on the
   cylinder and the cone, whose two ends no measured edge joins (one 1.5 zones high was made
   and its check called it `pinched`; the box's upright edges, the checker refuses, and the
-  sphere and the torus have nothing the rules read), those two only where their height is
-  within what the rules can refuse (`Builder.apart`, `overlap.mayRefuseMade`: the reach,
-  the gaps and the rules' bands), their ends being the only features apart; past it the
-  search would find nothing, at half such a solid's cost again and more, and is not run and by `transform` under a general map (its `refuseNear` under a similarity
-  whose gaps it grew, ia); the boolean runs `refuseNear` after
+  sphere and the torus have nothing the rules read) and by `transform`
+  under a general map (its `refuseNear` under a similarity whose gaps it grew, ia). The
+  cylinder and the cone run it only where their height is within what the rules can refuse
+  (`Builder.apart`, `overlap.mayRefuseMade`: the reach, the gaps and the rules' bands),
+  their ends being the only features apart: past it the search would find nothing, at half
+  such a solid's cost again and more. The boolean runs `refuseNear` after
   its own pinch test (audit of 2026-11-22: the hull and polyhedron made a tetrahedron
   whose sides lay in its base's plane, a transform squashed one so). A source test holds
   it (source_test.zig, "Producers"): every public function that hands out a body is on a

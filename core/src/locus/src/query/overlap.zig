@@ -781,6 +781,10 @@ const CurvedNear = struct {
 /// or not: the pair is then as near as the plane says. Two caps of a ball always lie so, the wall
 /// through the axis and each on one side of it: the one's edge is past the other's wall when
 /// they are turned more than a quarter turn apart and less than three.
+///
+/// The edge's distance alone, not that of the curved face it bounds: a thin rounded bar whose
+/// two caps lean apart has its flat side behind both their walls and its round side as near all
+/// along. No operation makes one yet; the pair of a planar and a curved face is M5's to measure.
 fn strayed(body: *const Body, pair: CurvedPair, gap: f64, decide: incidence.Decider, diag: *Diagnostics) Error!f64 {
     const a = body.point(pair.span.start);
     const b = body.point(pair.span.end);
