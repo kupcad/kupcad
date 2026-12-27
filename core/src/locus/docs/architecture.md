@@ -3622,7 +3622,11 @@ midpoint's containment.
 A polygon's signed area, and so its way round, has one measure, `math/area.zig`: the
 shoelace summed about each ring's own first point, with the size of its products (`|u|·|v|`
 for each pair of points from the first, turned alike), a sign within 64 ulps of which is
-none and refused by a caller that decides by it (D27). The triangulator's area check, the
+none and refused by a caller that decides by it (D27). Those 64 ulps bound the rounding of
+any number of terms, since they are summed compensated (`area.Sum`): added in order, the
+sum's own rounding grows with their number, and the 5,600 triangles of a plate's face with
+400 twelve-sided holes came to 332.99999999996993 for 333, past the bound, a sound
+face the triangulator refused as not simple (find oc, 2026-12-27). The triangulator's area check, the
 checker's curved loops' windings, the overlap rules' interior points (`interiorPoints`,
 `facePoint`, `pointInside`, the boolean's fragment samples and void owners) and the outline
 builders' tests take it; the interior points' copy summed about the frame's origin, which a
